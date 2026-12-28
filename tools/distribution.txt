@@ -131,6 +131,8 @@
 - bench/retention.py
 - bench/scan-reuse.json
 - bench/scan-reuse.md
+- bench/scope-lookup.json
+- bench/scope-lookup.md
 - bench/scope_lookup.py
 - bench/seed-llvm.md
 - bench/seed-results.md
