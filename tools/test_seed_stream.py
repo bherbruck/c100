@@ -453,6 +453,18 @@ def acceptance(folder, compiler, level, tools):
     print(f"Direct compiler -O{level} passed all {len(cases)} manifest cases including spans")
 
 
+def optimized_compiler(folder, first, source, tools):
+    # The optimizer can turn a copy loop into an external libc routine.
+    # Link the whole compiler from its single object, then use it to
+    # reproduce the original module and run the application corpus.
+    opt = os.environ["C100_OPT"]
+    optimized = command([opt, "-passes=default<O2>", "-S", "-o", "-", "-"], first)
+    _, exe = compile_module(folder, "optimized", optimized, 2, tools)
+    assert command([exe, "--compiler"], source) == first
+    acceptance(folder, exe, 2, tools)
+    print("Full O2 compiler linked standalone and reproduced its own LLVM module")
+
+
 def main():
     tools = tool_env()
     path = ROOT / "compiler/seed.c100"
@@ -464,6 +476,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="self-host ", dir=BUILD) as tmp:
         for level in (0, 2):
             check(Path(tmp), first, source, level, tools)
+        if os.environ.get("C100_OPT") not in (None, "", "off"):
+            optimized_compiler(Path(tmp), first, source, tools)
 
 
 if __name__ == "__main__":

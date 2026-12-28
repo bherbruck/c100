@@ -216,3 +216,54 @@ python3 tools/test_seed_stream.py
 Use the test host dependencies described in [direct builds](seed-native.md).
 The independent Python test and C-based comparison tools run outside
 the isolated job.
+
+## Run full LLVM O2 on the compiler
+
+The package recipe uses `llc -O=2` alone for the compiler. To test a
+separate optimized compiler, take the same-version `gen3.ll` above and
+use a matching pair of LLVM tools. Keep `gen3.ll` as the comparison
+input. LLVM can rename and eliminate internal functions in the optimized
+copy.
+
+```sh
+opt -passes='default<O2>' -S -o optimized.ll - < gen3.ll
+link_module optimized
+./optimized --compiler < "$src" > rebuilt.ll
+cmp gen3.ll rebuilt.ll
+```
+
+An older compiler may supply its own platform code to the first generation.
+Rebuild through the unoptimized path first when upgrading from 0.105.
+The older compiler IR contains two copy loops in `session_open` and
+`session_update` that LLVM 19 converts to calls to libc `memcpy`. The
+new platform code uses volatile byte stores in those two loops. This
+keeps the standalone link independent of libc. No application access
+or compiler checking rule changes.
+
+To compare edit times, copy a matching standalone installation twice
+and replace only `bin/c100-ir` in each copy with `gen3` and `optimized`,
+respectively. Use the same source in all runs.
+
+```sh
+for dir in codegen full full codegen; do
+    "$dir/bin/c100" bench "$src" --replace '48 <= c' '49 <= c' \\
+        --samples 11 --warmup 2 --call digit 48
+done
+```
+
+On a shared x86-64 Linux builder using LLVM 19.1.7, the 22 measured
+reloads per compiler gave the following nearest-rank times. Other builds
+were active and the two codegen-only batch medians varied from 410 to
+597 ms. Use these measurements for investigation. Repeat on an idle
+host before making a release policy decision.
+
+| Compiler pipeline | Median | P95 | Peak RSS | ELF text |
+| --- | ---: | ---: | ---: | ---: |
+| Codegen O2 | 442.488 ms | 792.212 ms | 39,348 KiB | 1,277,832 bytes |
+| Full O2 | 138.934 ms | 143.547 ms | 39,576 KiB | 1,780,838 bytes |
+
+Both versions alternated between 1 and 0, reusing 1,526 of 1,719
+semantic and IR bodies per edit. With full O2 the largest mean phases
+were checking or relocating bodies (62.3 ms), lexing (33.1 ms) and
+checking declarations (18.4 ms). The first interpreted call itself
+averaged 0.42 ms. The benchmark excludes building the compiler.
