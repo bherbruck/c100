@@ -935,8 +935,36 @@ The public command requires a distinct edit.
 
 The shell adapter uses `cp`, `cat`, `mktemp` and `rm`. The compiler uses
 Linux CLOCK_MONOTONIC and getrusage. No external timer, language runtime
-or code generation tool is required. Project graphs, native patches,
+or code generation tool is required for the interpreter. Project graphs,
 async functions and guarded campaigns remain outside this command.
+
+### Measure native patches
+
+Supply absolute paths to trusted LLVM llc and GNU ld immediately after
+the replacement pair. For example, use this from a standalone installation.
+
+```sh
+bin/c100 bench compiler/seed.c100 --replace '48 <= c' '49 <= c' \
+    --native "$(realpath "$(command -v llc)")" "$(realpath "$(command -v ld)")" \
+    --samples 5 --warmup 1 --call digit 48
+```
+
+This uses the [native live profile](seed-live-native.md). Tools are
+pinned for the session. Both reference calls compile independent
+complete images. The measured iterations alternate the two inputs,
+patch the previous successful object and run the resulting executable.
+The driver checks the type and result bits on every call. A trap,
+failed edit, rejected tool or bad result stops the run without a report.
+The original file stays untouched.
+
+The engine name is `standalone-native`. The totals add
+`native_emitted` and `native_reused` for top-level definitions in
+the measured patches. These counts are independent of checker reuse.
+The additional `native` phase covers the native profile and dependency
+checks, emission, machine code generation, linking and startup probe.
+The remaining compatibility and publication work stays in `publish`.
+Startup of the first user call is in `execute`. Peak RSS now includes
+waited backend and linker descendants.
 
 ## Keep a checked program running
 
@@ -975,7 +1003,7 @@ The compiler compares all declaration tokens outside function bodies, plus the i
 effects. This can refuse a change that the hosted driver permits. A
 byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
 can reuse unchanged bodies when all signatures match. In a mixed module
-the interpreter reuses only byte-identical integer or Boolean bodies
+the file engines reuse only byte-identical integer or Boolean bodies
 with scalar arguments, supported instructions and no contracts.
 Declarations must retain their token positions and all text outside
 the bodies must match. The compiler rebuilds direct call edges and

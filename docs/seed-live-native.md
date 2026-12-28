@@ -493,16 +493,27 @@ interface comparison. Every token outside function bodies must match,
 including signatures, contracts and global constants. Changes to those
 tokens or inferred effects reject the revision. Within that compatible
 interface, the compiler compares each complete function declaration
-byte for byte, including comments and whitespace. It emits LLVM
-definitions for changed declarations and for each declaration containing
-a lambda, creating a thin function value, borrowing a callback or
-making an indirect call. Each group includes its private helpers.
-The dispatchers and borrowing table share the revision marker's
-COMDAT group. Replacing these together keeps selectors, borrow sites,
-signature groups and capture layouts in the same revision.
-Other identical callers retain their machine code even when a callee
-changes. The linker resolves their existing references to the new
-implementation.
+byte for byte, including comments and whitespace. It emits LLVM definitions
+for changed declarations. Other identical callers can retain their
+machine code when a callee changes. The linker resolves their existing
+references to the new implementation.
+
+The callback dispatchers and borrow table share one COMDAT group.
+Each declaration containing a lambda still includes its private
+helpers. A changed producer, borrower or indirect caller rebuilds every
+such site and the dispatcher group. Even deleting the last site emits
+an empty replacement group to retire old dispatch tables.
+
+A [mixed file edit](direct-dist.md#keep-a-checked-program-running)
+can keep all those sites and dispatchers together if the declaration
+positions are fixed, neither image has a lambda, and **every** changed
+body qualified as a checked scalar body in both images. This preserves
+the declaration tokens, signature groups, effect bounds and borrow sites.
+A changed scalar target still receives calls from the earlier dispatcher
+through its ordinal. The [live tests](../tools/test_seed_live_native.py)
+patch a target through both a thin value and a borrowed call, then
+replace and remove a callback producer. Moving a declaration, changing
+the token count or introducing a private helper disables this shortcut.
 
 The compiler invokes llc at O0 for the patch and passes that object
 first to GNU ld with `-r -x`. The linker selects each replacement group

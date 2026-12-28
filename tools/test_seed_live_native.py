@@ -2758,6 +2758,50 @@ def heap_project(args, entry, leaf, issue):
         assert changed[trap["start"]:trap["end"]] == "x/0"
 
 
+def stable_dispatch(exe, source, tools):
+    # Unchanged producers and consumers share a generation of dispatch
+    # tables. Patching a named target must update old indirect calls too.
+    original = """module dispatch;
+type Step=fn_ref(i32)->i32 #pure;
+#pure i32 use(Step f,i32 x){return f(x);}
+#pure i32 inc(i32 n){return n+1;}
+#pure i32 alt(i32 n){return n+3;}
+i32 pick(i32 n){auto f=inc;return use(borrow_fn(f),n);}
+i32 direct(i32 n){auto f=inc;return f(n);}
+i32 main(){return pick(40)+direct(0);}
+"""
+    source.write_text(original)
+    vm = [exe, "--live", source]
+    with loan_session(native(exe, source, tools)) as ask:
+        def edit(revision, text, count, value):
+            source.write_text(text)
+            row = ask(f"reload {revision}")
+            assert row["ok"] and row["native_emitted"] == count, row
+            assert row["native_reused"] == 6-count, row
+            hot = ask("call main")
+            cold = batch(vm, "call main\nquit\n")[1]
+            assert hot == {**cold, "revision": revision+1}, hot
+            if isinstance(value, int):
+                assert hot["value"] == value
+            else:
+                assert hot["trap"] == value and text[hot["start"]:hot["end"]] == "n/0"
+
+        edit(1, original.replace("n+1", "n+102"), 1, 244)
+        edit(2, original.replace("n+1", "n/0"), 1, "T0002")
+        source.write_text(original.replace("n+1", "n+missing"))
+        assert ask("reload 3")["diagnostics"][0]["code"] == "E0301"
+        assert ask("call main")["trap"] == "T0002"
+        edit(3, original, 1, 42)
+        alternate = original.replace("auto f=inc", "auto f=alt", 1)
+        edit(4, alternate, 3, 44)
+        edit(5, alternate.replace("n+3", "n+4"), 1, 45)
+        # Removing a site with no other declaration movement must
+        # still rebuild the surviving dispatchers as a unit.
+        simple = alternate.replace("auto f=inc;return f(n);", "i32 f=n;return inc(f);")
+        edit(6, simple, 4, 44)
+        edit(7, original, 3, 42)
+
+
 def mixed_reload(exe, source, tools):
     # This non-scalar module permits reuse only of checked scalar bodies.
     # A new call can invalidate a pure caller two reused edges away.
@@ -2809,6 +2853,7 @@ def exercise(exe, folder, tools):
     source = folder / "hot $ file.c100"
     count = differential(exe, source, tools)
     mixed_reload(exe, source, tools)
+    stable_dispatch(exe, source, tools)
     heap_calls(exe, source, tools)
     heap_first_edit(exe, source, tools)
     heap_reload(exe, source, tools)
