@@ -704,6 +704,7 @@
 - tools/test_seed_projected_views.py
 - tools/test_seed_propagation.py
 - tools/test_seed_record_native.py
+- tools/test_seed_reductions.py
 - tools/test_seed_remainders.py
 - tools/test_seed_sanitize.py
 - tools/test_seed_slice_captures.py

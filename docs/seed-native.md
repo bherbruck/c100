@@ -235,3 +235,22 @@ See [standalone checking and locks](self-rebuild.md#compiler-services) and
 [the graph tests](../tools/test_seed_modules_native.py) for the exact
 ordered input, equivalent locked translation, shared imports, trap
 locations and rejection cases.
+
+## Bounded slice reductions
+
+The direct emitter recognizes a unit-stride loop that adds each unsigned
+8- or 16-bit slice element to an i32 or u32 accumulator. The checked loop
+is always emitted. A second path requires the same resolved index,
+accumulator and slice bindings throughout the two assignments. It excludes
+calls, additional statements, invariants and the fuel-metered export ABI.
+
+If the index is already at or past the end, neither local changes.
+Otherwise let the remaining length be n and the largest element be M.
+First require n ≤ floor((2^32 − 1) / M). Then use signed 64-bit arithmetic
+to check that the initial accumulator plus n × M is no larger than the
+destination maximum. Speculative arithmetic has no LLVM nowrap flags.
+Every term is nonnegative, so these checks bound every prefix. The index
+only advances below the slice length, which also proves each access and
+the final increment. The fast path writes the resulting sum and terminal
+index. If either bound fails the original loop retains all traps and spans.
+See the [boundary and exclusion cases](../tools/test_seed_reductions.py).

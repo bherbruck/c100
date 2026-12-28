@@ -12107,14 +12107,113 @@ void irRestore(i32 token) {
     /* call void @llvm.stackrestore(ptr %mark */ irText(7265361395332100323); irText(8423626240297738272); irText(8277567317271572961); irText(7051112024681223269); irChars(114107000); irNum(head); /* )\n */ irChars(41010000);
 }
 
+// The fast path requires a checked, side-effect-free unit-stride
+// reduction. Verify the full statement shape and resolved identities.
+// In particular exclude contracts on the loop, calls, other writes,
+// mixed views, pre-increment and ABI fuel. Nothing here authorizes a
+// source program or skips the normal type and ownership checks.
+bool irSameId(i32 a, i32 b) {
+    return kind(a) == ID && kind(b) == ID && io_get(LEFT,a) == io_get(LEFT,b);
+}
+bool irReduction(i32 t) {
+    // while (i < xs.len) { acc = acc + cast<T>(xs[i]); i = i + 1; }
+    // All indices are token offsets, independent of spelling and trivia.
+    if (irApi() || reg(CLAUSE) != 0 || at() != t+31 || io_get(PUBLIC,t) != t+8) { return false; }
+    i32 i = t+2;
+    i32 xs = t+4;
+    i32 a = t+9;
+    i32 k = valueType(xs);
+    if (kind(i) != ID || valueType(i) != USIZE || kind(xs) != ID || !sliceType(k) ||
+        kind(t+3) != 60 || kind(t+5) != LENGTH || io_get(LEFT,t+5) != xs ||
+        io_get(LEFT,t+3) != i || io_get(RIGHT,t+3) != t+5) { return false; }
+    if ((element(k) != U8 && element(k) != U16) ||
+        (valueType(a) != I32 && valueType(a) != U32)) { return false; }
+    if (!irSameId(a,a+2) || kind(a+1) != 61 || kind(a+3) != 43 ||
+        io_get(LEFT,a+3) != a+2 || io_get(RIGHT,a+3) != a+4 ||
+        kind(a+4) != CAST || valueType(a+4) != valueType(a) || io_get(RIGHT,a+4) != a+10 ||
+        !irSameId(xs,a+9) || kind(a+10) != INDEX || !irSameId(i,a+11) ||
+        io_get(LEFT,a+10) != a+9 || io_get(RIGHT,a+10) != a+11 || kind(a+14) != 59) { return false; }
+    return irSameId(i,a+15) && kind(a+16) == 61 && irSameId(i,a+17) && kind(a+18) == 43 &&
+           io_get(LEFT,a+18) == a+17 && io_get(RIGHT,a+18) == a+19 &&
+           kind(a+19) == INT && magnitude(a+19,0) == 1 && kind(a+20) == 59 && kind(a+21) == 125;
+}
+
+void irReduce(i32 t, i32 head) {
+    i32 i = t+2;
+    i32 xs = t+4;
+    i32 a = t+9;
+    i32 k = valueType(xs);
+    i32 item = element(k);
+    i32 first = irExpr(i,0);
+    i32 seq = irExpr(xs,0);
+    i32 n = irExtent(k,seq);
+    i32 init = irExpr(a,0);
+    // A strict unsigned range makes each read valid and excludes
+    // wraparound of the last increment. An empty range does no writes.
+    i32 more = irFresh();
+    i32 check = irFresh();
+    irDef(more); /* icmp ult i64  */ irText(2371624221749768681); irText(67967849); irPair(first,n); irByte(10);
+    irBranch(more,check,head+2);
+    irLabel(check);
+    // All terms are nonnegative. The sum of the remaining elements
+    // fits UINT32_MAX before adding the initial accumulator if the trip
+    // count fits UINT32_MAX / max(item). Otherwise use the checked loop.
+    i32 count = irFresh();
+    i32 fits = irFresh();
+    i32 bound = irFresh();
+    i32 startWide = irFresh();
+    i32 upper = irFresh();
+    i32 safe = irFresh();
+    i32 both = irFresh();
+    irDef(count); /* sub i64  */ irText(18244980608383731); irPair(n,first); irByte(10);
+    irDef(fits); /* icmp ule i64  */ irText(2363179972448449001); irText(67967849); irRef(count);
+    if (item == U8) { /* , 16843009\n */ irText(3486012213809664044); irChars(57010000); } else { /* , 65537\n */ irText(5873158778097708); }
+    // No nowrap flags on the speculative bound calculation.
+    irDef(bound); /* mul i64  */ irText(18244980608547565); irRef(count);
+    if (item == U8) { /* , 255\n */ irText(357936435244); } else { /* , 65535\n */ irText(5864362685075500); }
+    irDef(startWide);
+    if (valueType(a) == I32) { /* sext i32  */ irText(2334218423864537843); } else { /* zext i32  */ irText(2334218423864537850); }
+    irRef(init); /*  to i64\n */ irText(5860081633327648);
+    irDef(upper); /* add i64  */ irText(18244980608414305); irPair(startWide,bound); irByte(10);
+    irDef(safe); /* icmp sle i64  */ irText(2363179903728972265); irText(67967849); irRef(upper);
+    if (valueType(a) == I32) { /* , 2147483647\n */ irText(3706693095592333356); irText(21879350); } else { /* , 4294967295\n */ irText(3993819460334850092); irText(21847218); }
+    irDef(both); /* and i1  */ irText(142449370019681); irPair(fits,safe); irByte(10);
+    i32 fast = irFresh();
+    i32 done = irFresh();
+    irBranch(both,fast,head);
+    irLabel(fast);
+    i32 pos = irFresh();
+    i32 sum = irFresh();
+    i32 next = irFresh();
+    i32 total = irFresh();
+    irDef(pos); /* phi i64 [  */ irText(6575486038059938928); irChars(32000000); irRef(first); /* , %b */ irText(206131244); irNum(check);
+    /*  ], [  */ irText(1124007095968); irRef(next); /* , %b */ irText(206131244); irNum(fast); /*  ]\n */ irChars(32093010);
+    irDef(sum); /* phi i32 [  */ irText(6575477138887701616); irChars(32000000); irRef(init); /* , %b */ irText(206131244); irNum(check);
+    /*  ], [  */ irText(1124007095968); irRef(total); /* , %b */ irText(206131244); irNum(fast); /*  ]\n */ irChars(32093010);
+    i32 cell = irCellAddress(k,seq,pos);
+    i32 v = irReadCell(cell,item);
+    i32 termValue = irFresh();
+    irDef(termValue); /* zext  */ irText(8835183354); irValue(item,v); /*  to i32\n */ irText(5851182461090336);
+    irDef(total); /* add i32  */ irText(18236081436176993); irPair(sum,termValue); irByte(10);
+    irDef(next); /* add i64  */ irText(18244980608414305); irRef(pos); /* , 1\n */ irText(21778476);
+    i32 again = irFresh();
+    irDef(again); /* icmp ult i64  */ irText(2371624221749768681); irText(67967849); irPair(next,n); irByte(10);
+    irBranch(again,fast,done);
+    irLabel(done);
+    /* store i32  */ irText(3632053071269067379); irChars(32000000); irRef(total); irSlot(io_get(LEFT,a));
+    /* store i64  */ irText(3777857109205187187); irChars(32000000); irRef(n); irSlot(io_get(LEFT,i));
+    irJump(head+2);
+}
+
 void irLoopHead(i32 token) {
     i32 head = irFresh();
     i32 body = irFresh();
     i32 end = irFresh();
+    i32 dispatch = irFresh();
     set(NATIVE_NAMES,token,head);
     set(NATIVE_NAMES,token+1,0);
     /* %mark */ irText(28963272357); irNum(head); /*  = call ptr @llvm.stacksave()\n */ irText(8088943656878743200); irText(3376533580133448052); irText(7344675683147741811); irChars(40041010);
-    irJump(head);
+    irJump(dispatch);
     irLabel(head);
 }
 
@@ -12128,6 +12227,9 @@ void irLoopTest(i32 token, i32 test) {
 void irLoopEnd(i32 token, i32 leaves) {
     i32 head = io_get(NATIVE_NAMES,token);
     if (leaves == 0) { irRestore(token); irJump(head); }
+    irLabel(head+3);
+    if (irReduction(token)) { irReduce(token,head); }
+    else { irJump(head); }
     irLabel(head+2);
     irRestore(token);
 }
