@@ -102,7 +102,7 @@ def compile_objects(folder, args, tools, envs, report):
     builds = {}
     rng = random.Random(5)
     report["build_order"] = []
-    for cycle in range(args.build_rounds+1):
+    for cycle in range(1 if args.check else args.build_rounds+1):
         order = rng.sample(list(commands), len(commands))
         report["build_order"].append(order)
         for name in order:
@@ -129,7 +129,9 @@ def compile_objects(folder, args, tools, envs, report):
     report["input_ir_sha256"] = {
         shape: verify(src, {mode: paths[shape+"/"+mode] for mode in PIPELINES}, args, tools, envs)
         for shape, src in sources.items()}
-    for name, entry in builds.items():
+    for entry in builds.values():
+        if args.check:
+            continue
         for clock in ("wall_ns", "child_cpu_ns"):
             entry["median_"+clock] = median(sample[clock] for sample in entry["samples"])
     report["builds"] = builds
@@ -303,6 +305,18 @@ def summarize(rows):
     return summary
 
 
+def source_base():
+    # A source archive can live in an unrelated checkout or on a machine
+    # without Git. Binary and source hashes remain available in both cases.
+    try:
+        root, head = subprocess.check_output(
+            ["git", "-C", HERE, "rev-parse", "--show-toplevel", "HEAD"],
+            stderr=subprocess.DEVNULL, text=True).splitlines()
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return None
+    return head if Path(root).resolve() == HERE.parent else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
@@ -312,7 +326,9 @@ def main():
     parser.add_argument("--rounds", type=int, default=31)
     parser.add_argument("--build-rounds", type=int, default=11)
     parser.add_argument("--edit-rounds", type=int, default=3)
-    parser.add_argument("--json", type=Path, required=True)
+    output = parser.add_mutually_exclusive_group(required=True)
+    output.add_argument("--json", type=Path)
+    output.add_argument("--check", action="store_true", help="verify the complete matrix without a timing report")
     args = parser.parse_args()
     if min(args.rounds, args.build_rounds, args.edit_rounds) < 1 or not __debug__:
         parser.error("Use positive rounds with Python assertions enabled")
@@ -325,7 +341,7 @@ def main():
                 "planner": args.cli.with_name("c100-plan")}
     report = dict(cpu=args.cpu, allowed_cpus=allowed, platform=platform.platform(), python=platform.python_version(),
                   cpu_model=re.search(r"model name\s*:\s*(.+)", Path("/proc/cpuinfo").read_text())[1],
-                  source_base=run("git", "-C", HERE, "rev-parse", "HEAD").decode().strip(),
+                  source_base=source_base(),
                   compiler_revision=args.compiler_revision,
                   stage0=run(args.zero, "--version").decode().strip(),
                   binary_sha256={k: sha(v.read_bytes()) for k, v in binaries.items()},
@@ -342,7 +358,11 @@ def main():
         # timing samples. The same checks also run in every measured round.
         originals(libs, 1)
         combined.measure(drivers, 1)
-        report["startup"] = process_startup(launchers(paths, tools, runtime, 2), args.rounds)
+        binaries_for_startup = launchers(paths, tools, runtime, 2)
+        if args.check:
+            print("Validated 15 objects, six installed pipeline reproductions and all runtime fixtures")
+            return
+        report["startup"] = process_startup(binaries_for_startup, args.rounds)
         rows = dict(kernels=originals(libs, args.rounds),
                     combined=combined.measure(drivers, args.rounds))
         report.update(cases=rows, relative_to_c=summarize(rows))
