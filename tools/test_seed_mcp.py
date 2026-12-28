@@ -60,6 +60,9 @@ def parity(args, direct):
     items = query(args, messages)
     assert [i["id"] for i in items] == [0, 1234567890123456789012345, "🌒", 3, 4, -1, 5, "escape"]
     assert items[0]["result"]["protocolVersion"] == "2025-06-18"
+    compiler = args[2] if direct else args[0]
+    expected_version = command([compiler, "--version"]).decode().split()[1]
+    assert items[0]["result"]["serverInfo"]["version"] == expected_version
     assert items[1]["result"] == items[-1]["result"] == {}
     tools = items[2]["result"]["tools"]
     assert [t["name"] for t in tools] == ["c100_" + n for n in (DIRECT_NAMES if direct else NAMES)]

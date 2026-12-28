@@ -36,9 +36,13 @@ REQUESTS
 ```
 
 Use one UTF-8 JSON-RPC 2.0 object per line. The server advertises MCP
-2025-06-18, supports `ping` and handles calls sequentially. It preserves
-string and integer IDs and ignores notifications. Each tool returns a
-JSON report in `structuredContent` and its equivalent text in `content`.
+2025-06-18, supports `ping` and handles calls sequentially. The
+`initialize` reply reports the compiler release in `serverInfo.version`.
+The compiler embeds its release when it builds the editor executable.
+Keep the editor and checker together when updating an installation.
+The server preserves string and integer IDs and ignores notifications.
+Each tool returns a JSON report in `structuredContent` and its equivalent
+text in `content`.
 A compiler rejection sets `isError`. JSON-RPC errors distinguish invalid
 arguments, including inaccessible files, from checker failures.
 
@@ -333,6 +337,17 @@ Optional `--zero` compares the shared subset with stage zero, including
 all symbol rows for the midpoint and async examples after normalizing
 paths, plus concrete generic calls. Optional
 `--trace` checks the process and file syscall boundary with strace.
+
+To check the protocol against either CLI, run these commands from the
+checkout. They run the server with no programs on its search path
+and compare its reported release with `c100 --version`. The installed test
+checks the eighth tool, `c100_certificate_coverage`, and verifies that
+absolute file names and targets without a library scope are refused.
+
+```sh
+python3 tools/test_mcp.py build/c100
+python3 tools/test_mcp.py --standalone build/c100-ir-linux-x86_64/bin/c100
+```
 
 Run the shared CLI, LSP and MCP suite from the checkout with one
 installed package. The standalone mode selects the library explicitly,
