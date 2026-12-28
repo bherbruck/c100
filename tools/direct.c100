@@ -21,6 +21,7 @@ const i32 OUTPUT = 7;
 const i32 OPT = 8;
 const i32 PRINT = 9;
 const i32 TEST = 10;
+const i32 C_API = 11;
 
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
@@ -56,6 +57,8 @@ i32 keyword(i32 start, i32 end) {
     if (size == 8 && a == 45045108 && b == 111099107 && c == 101100000) { return PIN; }
     // -o
     if (size == 2 && a == 45111000) { return OUTPUT; }
+    // --c-api
+    if (size == 7 && a == 45045099 && b == 45097112 && c == 105000000) { return C_API; }
     // --opt
     if (size == 5 && a == 45045111 && b == 112116000) { return OPT; }
     // --print-result
@@ -86,6 +89,14 @@ const i32 PUBLISH = 11;
 const i32 EXECUTE = 12;
 const i32 TEST_BATCH = 13;
 const i32 TEST_RESULT = 14;
+const i32 API_SNAPSHOT = 15;
+const i32 API_HEADER = 16;
+const i32 API_MODULE = 17;
+const i32 API_DEBUG = 18;
+const i32 API_OPT = 19;
+const i32 API_LINK = 20;
+const i32 API_INSPECT = 21;
+const i32 API_PUBLISH = 22;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -169,7 +180,156 @@ i32 testResult() {
     return 3;
 }
 
+// The private --tokens entry reads the compiler-generated C header to
+// obtain exactly the scalar ABI names. With a NUL followed by the linked
+// image, verify that same list without loading or executing the library.
+const i32 NAME = 0;
+const i32 LENGTH = 1;
+const i32 SEEN = 2;
+
+i32 findName(i32 count, i32 pos, i32 size) {
+    i32 i = 0;
+    while (i < count) {
+        if (io_get(LENGTH,i) == size) {
+            i32 first = io_get(NAME,i);
+            i32 j = 0;
+            while (j < size && io_read(first+j) == io_read(pos+j)) { j = j+1; }
+            if (j == size) { return i; }
+        }
+        i = i+1;
+    }
+    return -1;
+}
+
+// Little-endian field reader. Every size and offset used here fits the
+// 2 MiB input limit. Cap the decoded fields before any offset arithmetic.
+i32 field(i32 pos, i32 bytes) {
+    i32 value = 0;
+    while (bytes > 0) {
+        bytes = bytes-1;
+        i32 digit = io_read(pos+bytes);
+        if (digit < 0 || value > 65535) { return -1; }
+        value = 256*value + digit;
+    }
+    return value;
+}
+
+bool elfHeader(i32 base, i32 kind) {
+    return io_read(base) == 127 && field(base+1,3) == 4607045 &&
+        io_read(base+4) == 2 && io_read(base+5) == 1 && io_read(base+6) == 1 &&
+        field(base+16,2) == kind && field(base+18,2) == 62 && field(base+52,2) == 64;
+}
+
+// Mirror the hosted producer's dynamic symbol checks. Reject undefined
+// nonlocal symbols as well. Do not trust section lengths or termination.
+bool validExports(i32 base, i32 count) {
+    if (!elfHeader(base,3) || field(base+58,2) != 64) { return false; }
+    i32 sections = field(base+40,8);
+    i32 total = field(base+60,2);
+    if (sections < 64 || total <= 0 || io_read(base+sections+64*total-1) < 0) { return false; }
+    i32 table = 0;
+    i32 i = 0;
+    while (i < total) {
+        i32 at = base+sections+64*i;
+        if (field(at+4,4) == 11) {
+            if (table != 0) { return false; }
+            table = at;
+        }
+        i = i+1;
+    }
+    if (table == 0 || field(table+56,8) != 24) { return false; }
+    i32 symbols = field(table+24,8);
+    i32 size = field(table+32,8);
+    i32 link = field(table+40,4);
+    if (symbols < 0 || size <= 0 || size%24 != 0 || size > 4096*24 ||
+        io_read(base+symbols+size-1) < 0 || link < 0 || link >= total) { return false; }
+    i32 strings = base+sections+64*link;
+    i32 names = field(strings+24,8);
+    i32 bytes = field(strings+32,8);
+    if (field(strings+4,4) != 3 || names < 0 || bytes <= 0 || bytes > 1048576 ||
+        io_read(base+names+bytes-1) < 0) { return false; }
+    i32 found = 0;
+    i = 0;
+    while (i < size) {
+        i32 symbol = base+symbols+i;
+        i = i+24;
+        i32 info = io_read(symbol+4);
+        if (info/16 == 0) { continue; }
+        i32 section = field(symbol+6,2);
+        i32 name = field(symbol,4);
+        if (info != 18 || io_read(symbol+5)%4 != 0 || section <= 0 || section >= total ||
+            name < 0 || name >= bytes || found >= count) { return false; }
+        i32 start = base+names+name;
+        i32 length = 0;
+        while (name+length < bytes && io_read(start+length) != 0) {
+            length = length+1;
+            if (length > 8191) { return false; }
+        }
+        if (name+length >= bytes) { return false; }
+        i32 matchIndex = findName(count,start,length);
+        if (matchIndex < 0 || io_get(SEEN,matchIndex) != 0) { return false; }
+        i32 ignored = io_set(SEEN,matchIndex,1);
+        found = found+1;
+    }
+    return found == count;
+}
+
+void put(i32 byte) { i32 ignored = io_write(byte); }
+
+i32 exportPlan() {
+    if (io_read(0) == 127) {
+        if (elfHeader(0,1)) { return 0; }
+        return 2;
+    }
+    i32 count = 0;
+    i32 pos = 0;
+    while (io_read(pos) > 0) {
+        if (triple(pos,pos+3) == 101120116) {
+            // extern int c100abi1_
+            if (count >= 64 || triple(pos+3,pos+20) != 101114110 ||
+                triple(pos+6,pos+20) != 32105110 ||
+                triple(pos+9,pos+20) != 116032099 ||
+                triple(pos+12,pos+20) != 49048048 ||
+                triple(pos+15,pos+20) != 97098105 ||
+                triple(pos+18,pos+20) != 49095000) { return 2; }
+            i32 start = pos+11;
+            pos = pos+20;
+            while (io_read(pos) != 40) {
+                i32 c = io_read(pos);
+                if (pos-start >= 8191 || !(c == 95 || (c >= 48 && c <= 57) ||
+                    (c >= 65 && c <= 90) || (c >= 97 && c <= 122))) { return 2; }
+                pos = pos+1;
+            }
+            if (pos == start+9 || findName(count,start,pos-start) >= 0) { return 2; }
+            i32 ignored = io_set(NAME,count,start);
+            ignored = io_set(LENGTH,count,pos-start);
+            count = count+1;
+        }
+        while (io_read(pos) > 0 && io_read(pos) != 10) { pos = pos+1; }
+        if (io_read(pos) == 10) { pos = pos+1; }
+    }
+    if (count == 0) { return 2; }
+    if (io_read(pos) == 0) {
+        if (validExports(pos+1,count)) { return 0; }
+        return 2;
+    }
+
+    // GNU ld version script. All names above are ASCII identifiers.
+    put(123); put(32); put(103); put(108); put(111); put(98); put(97); put(108); put(58); put(10);
+    i32 i = 0;
+    while (i < count) {
+        i32 first = io_get(NAME,i);
+        i32 end = first+io_get(LENGTH,i);
+        while (first < end) { put(io_read(first)); first = first+1; }
+        put(59); put(10);
+        i = i+1;
+    }
+    put(108); put(111); put(99); put(97); put(108); put(58); put(32); put(42); put(59); put(32); put(125); put(59); put(10);
+    return io_finish();
+}
+
 i32 main() {
+    if (io_mode() == 2) { return exportPlan(); }
     if (io_mode() == 1) { return testResult(); }
     i32 end = limit(0);
     if (end < 0) { return 2; }
@@ -184,6 +344,7 @@ i32 main() {
     i32 pin = 0;
     i32 output = 0;
     bool print = false;
+    bool api = false;
     i32 opt = -1;
     i32 index = 2;
     while (io_read(end+1) != 0) {
@@ -192,6 +353,10 @@ i32 main() {
         if (end < 0) { return 2; }
         index = index+1;
         i32 key = keyword(start,end);
+        if (key == C_API && command == BUILD && !api) {
+            api = true;
+            continue;
+        }
         if (key == PRINT && native && !print) {
             print = true;
             continue;
@@ -223,6 +388,17 @@ i32 main() {
     send(root);
     send(pin);
     send(output);
+    if (api) {
+        if (print || root != 0 || pin != 0) { return 2; }
+        send(API_SNAPSHOT);
+        send(API_HEADER);
+        send(API_MODULE);
+        if (opt == 2) { send(API_OPT); } else { send(API_DEBUG); }
+        send(API_LINK);
+        send(API_INSPECT);
+        send(API_PUBLISH);
+        return io_finish();
+    }
     if (command == CHECK) {
         if (pin != 0) { send(VERIFY_PIN); } else { send(VERIFY); }
         return io_finish();

@@ -221,15 +221,25 @@ exercise_cli() {
         --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
         -e C100_LLC=/bin/llc -e C100_LD=/bin/ld -v "$project:/project" \
         -v "$root/commands.sh:/commands.sh:ro" -w /project "$@" "$image" \
-        /bin/strace -ff -qq -s 1024 -o trace -e trace=execve,execveat,open,openat,openat2,creat \
+        /bin/strace -ff -qq -s 1024 -o trace -e trace=execve,execveat,open,openat,openat2,creat,renameat2 \
         /bin/sh /commands.sh /install
     awk -F'"' -v requested="$requested" '
     function reject() { print "Unexpected CLI operation:", $0; bad=1 }
-    FNR==1 { linker=0 }
+    FNR==1 { linker=0; map="" }
+    /^renameat2/ && $2=="/proc/self/fd/9/api" {
+        if ($4 !~ /^\/proc\/self\/fd\/7\/ABI (debug|optimized)$/ ||
+            $0 !~ /RENAME_NOREPLACE[)] = 0$/) reject()
+        published++
+    }
     /^execve/ {
         if ($1!="execve(" || $0 !~ / = 0$/) reject()
         if ($2=="/install/bin/c100") { commands++; next }
-        if ($2=="/install/bin/c100-plan") { plans++; next }
+        if ($2=="/bin/wc" && NF==7 && $4=="wc" && $6=="-c") next
+        if ($2=="/install/bin/c100-plan") {
+            if ($6=="--tokens") inspections++
+            else plans++
+            next
+        }
         if ($2=="/install/bin/c100-ir") { compiles++; next }
         if ($2=="/bin/opt") {
             if (!requested || NF!=15 || $4!=$2 || $6!="-passes=default<O2>" ||
@@ -238,7 +248,11 @@ exercise_cli() {
             next
         }
         if ($2=="/bin/llc") {
-            if (NF!=15 || $4!=$2 || $6!="-filetype=obj" || $10!="-o" ||
+            if ($10=="-relocation-model=pic") {
+                if (NF!=19 || $4!=$2 || $6!="-filetype=obj" || $12!="-mtriple=x86_64-unknown-linux-gnu" ||
+                    $14!="-o" || $16!="/proc/self/fd/9/module.o" || $18!="-") reject()
+                pic++
+            } else if (NF!=15 || $4!=$2 || $6!="-filetype=obj" || $10!="-o" ||
                 $12 !~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/module[.]o$/ || $14!="-") reject()
             if ($8=="-O=0") debug++
             else if ($8=="-O=2") opt++
@@ -248,6 +262,16 @@ exercise_cli() {
         if ($2=="/bin/ld") {
             linker=1
             links++
+            if ($6=="-m") {
+                map="/proc/self/fd/9/map"
+                output="/proc/self/fd/9/api/libc100.so"
+                input="/proc/self/fd/9/module.o"
+                if (NF!=29 || $4!=$2 || $8!="elf_x86_64" || $10!="-shared" || $12!="-z" ||
+                    $14!="defs" || $16!="--fatal-warnings" || $18!="--build-id=none" ||
+                    $20!="--version-script" || $22!=map || $24!="-o" ||
+                    $26!=output || $28!=input) reject()
+                next
+            }
             if (NF!=21 || $4!=$2 || $6!="-static" || $8!="-e" || $10!="_start" ||
                 $12!="--build-id=none" || $14!="--fatal-warnings" || $16!="-o" ||
                 $18 !~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/product$/) reject()
@@ -262,15 +286,17 @@ exercise_cli() {
         reject()
     }
     linker && /^(open|creat)/ && / = [0-9]+$/ {
-        if ($2 ~ /^\/lib\// || $2 ~ /^\/proc\// || $2=="/dev/null") next
         if ($2==input && /O_RDONLY/) { reads++; next }
+        if ($2==map && /O_RDONLY/) { scripts++; next }
         if ($2==output) next
+        if ($2 ~ /^\/lib\// || $2=="/dev/null") next
         reject()
     }
     END {
         print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links,", passes+0, "optimizer calls"
-        if (bad || commands<20 || plans!=commands || !compiles || debug!=4 ||
-            opt!=2 || passes!=requested*opt || links!=5 || reads!=links) exit 1
+        if (bad || commands<20 || plans!=commands || !compiles || debug!=5 ||
+            opt!=3 || passes!=requested*opt || links!=7 || reads!=links ||
+            inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }
 ' "$project"/trace.*
 }

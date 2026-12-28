@@ -52,6 +52,45 @@ or add the extracted bin directory to PATH. Only the direct package
 installs this command adapter. The full distribution retains its own
 development driver.
 
+## Build a scalar C library
+
+From a writable directory in the extracted installation, run
+
+```sh
+set -eu
+mkdir -p build
+printf '%s\n' 'module mathlib; pub i32 add(i32 x,i32 y){return x+y;}' > build/mathlib.c100
+bin/c100 build build/mathlib.c100 --c-api --opt 2 -o build/mathlib
+```
+
+This creates a **new directory** containing `c100.h` and `libc100.so`
+together. The library producer uses LLVM and GNU ld. Compiling a C
+caller is a separate task. For example, with a valid `int32_t answer`
+the inline call `c100_mathlib_add(40, 2, &answer)` returns status 0 and
+stores 42. A checked failure returns its trap status and preserves the
+previous output value.
+
+The standalone command exports every public function from **one module**
+using Linux x86-64 ABI 1. Inputs and results may use the integer types,
+`bool`, `f32` and `f64`. A `void` result omits the output pointer.
+Provide valid C objects and at least 8 MiB of available thread stack.
+Depth and execution fuel limits still apply. This mode excludes imports,
+allocation, arenas, parallel maps, async tasks and aggregate interfaces.
+It rejects `--export`, `--root`, `--locked` and `--print-result`. Optional
+callback support still needs the separate callback headers and runtime.
+
+The adapter takes a private source snapshot for the header and IR,
+rejects LLVM code generation warnings, and links one position-independent
+object with a restricted export list. The C100 planner checks the ELF
+dynamic function symbols against the header without loading the library.
+The object, header, and combined header plus separator plus library
+must each fit the 2 MiB stream limit. Inputs and the output parent must
+use paths free of symbolic links. Use a trusted, stable directory tree
+and tools. Linux procfs, GNU `cp`, `wc`, `mkdir` and GNU `mv -nT` with Linux
+no-replace rename support are required. A failed build leaves no partial
+directory. An existing destination, including a concurrent creator,
+wins. This provides atomic visibility without crash durability.
+
 ## Optional LLVM optimization
 
 By default `--opt 2` uses `llc -O=2` directly. To run LLVM's standard
