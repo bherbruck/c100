@@ -27,7 +27,7 @@ def put(path, value):
 
 
 @contextmanager
-def watch(tool, root, *args, log=None, file=False):
+def watch(tool, root, *args, log=None, file=False, timeout=8):
     target = [root] if file else ["--project", str(root) + "//"]
     command = [tool, "watch", *target, *args]
     if log:
@@ -37,7 +37,7 @@ def watch(tool, root, *args, log=None, file=False):
             command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err,
             cwd=root.parent, env=OFFLINE, bufsize=0, start_new_session=True) as proc:
         def event(revision, ok=True, **want):
-            data = proc.stdout.readline() if select.select([proc.stdout], [], [], 8)[0] else b""
+            data = proc.stdout.readline() if select.select([proc.stdout], [], [], timeout)[0] else b""
             if not data:
                 err.seek(0)
                 raise AssertionError((args, proc.poll(), err.read()[-500:]))
@@ -295,6 +295,32 @@ def file_guards(cli, work):
             assert p.returncode == 2 and not p.stdout, argv
 
 
+def indexed_edits(cli, work):
+    # Both function names hash to 28568 in the live declaration table.
+    src = work / "collision.c100"
+    text = """module collision;
+const i32 delta=1;
+i32 fn110(){return 40;}
+i32 fn4105(){return delta+1;}
+i32 main(){i32 n=fn4105();return fn110()+n;}
+"""
+    put(src, text)
+    with watch(cli, src, "--call", "main", file=True) as (event, quiet):
+        event(1, semantic_checked=3, semantic_reused=0)
+        event(1, value=42)
+        put(src, text.replace("fn4105(){", "fn110(){"))
+        assert event(1, False)["diagnostics"][0]["code"] == "E0302"
+        put(src, text.replace("return 40", "return 30"))
+        event(2, semantic_checked=3, semantic_reused=0)
+        event(2, value=32)
+        put(src, text.replace("delta+1", "missing+1"))
+        assert event(2, False)["diagnostics"][0]["code"] == "E0301"
+        put(src, text)
+        event(3, semantic_checked=3, semantic_reused=0)
+        event(3, value=42)
+        quiet()
+
+
 def compiler_edits(cli, work):
     seed = (Path(__file__).resolve().parents[1] / "compiler/seed.c100").read_text()
     src = work / "compiler source.c100"
@@ -320,6 +346,7 @@ def main():
         log = work / "file.trace" if args.trace else None
         assert file_edits(cli, work / "file", log) == file_edits(args.zero.resolve(), work / "reference")
         file_guards(cli, work)
+        indexed_edits(cli, work)
         compiler_edits(cli, work)
         root = work / "project $(touch invoked)"
         assert compare(cli, root) == compare(args.zero.resolve(), work / "oracle")

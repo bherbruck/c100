@@ -23239,7 +23239,13 @@ void resolveAliases() {
 }
 
 void collectDeclarations() {
-    bool indexing=liveMode() && io_get(VM_FRAME,LIVE_MIXED)!=0;
+    // A watch also resolves file input as a project. With one module
+    // its global scope has exactly the same lookup rules as --live.
+    // Index that scope for this check only. Never infer body reuse
+    // or a lock hit from the index. Imports and proofs keep their paths.
+    bool singleWatch=liveProject() && reg(MODULE_HEAD)==1 && !liveRequired() &&
+        !liveNative() && io_lock(39,-1,0)>=0;
+    bool indexing=singleWatch || (liveMode() && io_get(VM_FRAME,LIVE_MIXED)!=0);
     if (indexing) { liveIndexModule(); }
     while (peek() != 0) {
         i32 first = at();

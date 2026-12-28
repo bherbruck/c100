@@ -1531,6 +1531,10 @@ Place both options before an optional `--call NAME [ARG ...]` or
 File and project watches share the action, rollback and polling rules
 [below](#watch-a-project-in-the-interpreter). Each detected edit triggers
 a full graph check, including edits to a single file without imports.
+For a single module the checker indexes top-level names while reading
+declarations. It walks local bindings first and compares exact names on
+hash collisions. The index belongs to one check and cannot satisfy a
+later lock, proof or body check.
 The foreground command does not accept `--native`, `--extend` or
 `--require-cert`.
 
