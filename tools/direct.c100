@@ -1532,6 +1532,13 @@ i32 certificatePlan(i32 command, i32 cursor) {
     return io_finish();
 }
 
+// In project campaigns a missing option value must not turn the next
+// flag into an input or output path. Prefix literal -- names with ./.
+i32 campaignEnd(i32 start,bool project) {
+    if (project && io_read(start)==45 && io_read(start+1)==45) { return -1; }
+    return limit(start);
+}
+
 // A single named target precedes the campaign options. Pass numbers as
 // original argv indices so the compiler can check the entire u64 seed.
 i32 samplePlan(i32 command,i32 end) {
@@ -1542,12 +1549,12 @@ i32 samplePlan(i32 command,i32 end) {
     i32 count=3;
     if (project) {
         if (command==ENUMERATE) { return 2; }
-        end=limit(end+1);
+        end=campaignEnd(end+1,project);
         if (end<0) { return 2; }
         count=4;
     }
     i32 name=end+1;
-    end=limit(name);
+    end=campaignEnd(name,project);
     if (end<0 || (command!=REPLAY_CASE && !taskName(name,end))) { return 2; }
     i32 save=0;
     i32 prior=0;
@@ -1567,13 +1574,13 @@ i32 samplePlan(i32 command,i32 end) {
         count=count+1;
         if (key==JSON && !report) { report=true; continue; }
         i32 start=end+1;
-        end=limit(start);
+        end=campaignEnd(start,project);
         if (end<0) { return 2; }
         count=count+1;
         if (key==REQUIRE_CERT) {
             if (!addRequirement(guards,count,start,end)) { return 2; }
             guards=guards+1;
-            end=limit(end+1);
+            end=campaignEnd(end+1,project);
             if (end<0) { return 2; }
             count=count+1;
             continue;

@@ -37,7 +37,8 @@ def report(*args, status=0):
     p = invoke(*args, status=status)
     assert not p.stderr, p
     data = json.loads(p.stdout)
-    assert data["schema"] == 1 and data["ok"] == (status == 0), data
+    verdict = "reproduced" if installed and args[0] == "replay" else "ok"
+    assert data["schema"] == 1 and data[verdict] == (status == 0), data
     return data
 
 
@@ -47,11 +48,14 @@ def reject(*args, status=2):
     return p.stderr
 
 
-def interrupt(args, target):
+def interrupt(args, target, *, replace=False):
     # A lease on the witness blocks open after the initial project freshness
     # check. Edit a previously read input or take the output slot before the
     # VM executes. No timing assumptions about compilation or execution.
     before = target.read_bytes() if target.exists() else None
+    if replace:
+        # Prepare the replacement before leasing the original witness.
+        copy = Path(shutil.copy2(target, work / "replacement"))
     mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
     try:
         with tape.open("r+b") as gate:
@@ -60,7 +64,11 @@ def interrupt(args, target):
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
                 try:
                     assert signal.sigtimedwait({signal.SIGIO}, 30) is not None
-                    if target == tape:
+                    if replace:
+                        # An atomic install can change file identity while
+                        # leaving the bytes and permission bits identical.
+                        copy.replace(target)
+                    elif target == tape:
                         gate.write(b"!")
                         gate.flush()
                     else:
@@ -85,21 +93,40 @@ def interrupt(args, target):
 
 with tempfile.TemporaryDirectory(prefix='fuzz "$ offline" ') as tmp:
     work = Path(tmp)
-    tools = work / "install/tools"
-    tools.mkdir(parents=True)
-    (work / "install/build").mkdir()
-    driver = Path(shutil.copy2(CC, work / "install/build/c100"))
-    for name in ("accept", "lock", "cert", "derive", "fuzz"):
-        shutil.copy2(ROOT / "tools" / (name + ".c100"), tools)
-    (work / "install/std").mkdir()
-    shutil.copy2(ROOT / "std/math.c100", work / "install/std")
-    shutil.copy2(ROOT / "std/fuzz.c100", work / "install/std")
+    with CC.open("rb") as executable:
+        installed = executable.read(10) == b"#!/bin/sh\n" and all(
+            CC.with_name(name).is_file() for name in ("c100-plan", "c100-ir"))
+    if installed:
+        tools = work / "install/bin"
+        tools.mkdir(parents=True)
+        driver = Path(shutil.copy2(CC, tools / "c100"))
+        for name in ("c100-plan", "c100-ir"):
+            shutil.copy2(CC.with_name(name), tools)
+        helpers = [tools / "c100-plan", tools / "c100-ir", work / "install/std/math.c100"]
+        (work / "install/std").mkdir()
+        shutil.copy2(CC.parent.parent / "std/math.c100", work / "install/std")
+        utilities = work / "file utilities"
+        utilities.mkdir()
+        for name in ("mktemp", "mkdir", "cp", "cmp", "cat", "mv", "rm", "wc", "ln", "stat"):
+            (utilities / name).symlink_to(shutil.which(name))
+    else:
+        tools = work / "install/tools"
+        tools.mkdir(parents=True)
+        (work / "install/build").mkdir()
+        driver = Path(shutil.copy2(CC, work / "install/build/c100"))
+        for name in ("accept", "lock", "cert", "derive", "fuzz"):
+            shutil.copy2(ROOT / "tools" / (name + ".c100"), tools)
+        (work / "install/std").mkdir()
+        shutil.copy2(ROOT / "std/math.c100", work / "install/std")
+        shutil.copy2(ROOT / "std/fuzz.c100", work / "install/std")
+        helpers = [tools / "accept.c100", tools / "lock.c100", tools / "fuzz.c100",
+                   work / "install/std/fuzz.c100"]
     root = work / "app $(touch invoked)"
     root.mkdir()
     hook = root / "build.sh"
     hook.write_text("#!/bin/sh\n: > invoked\nexit 2\n")
     hook.chmod(0o755)
-    offline = dict(os.environ, PATH="", C100_CLANG=str(hook))
+    offline = dict(os.environ, PATH=str(utilities) if installed else "", C100_CLANG=str(hook))
     usage = invoke("--help").stdout
     assert "fuzz --project DIR" in usage and "replay --project DIR" in usage
     src = root / "main.c100"
@@ -146,6 +173,10 @@ with tempfile.TemporaryDirectory(prefix='fuzz "$ offline" ') as tmp:
         invoke("prove", src, "--certify", fn, "-o", path)
     for fn in ("main", "missing", "sum", "lib.sum", "identity", "bytes"):
         reject(*fuzz, fn, *locked)
+    # Repeat with a valid project, so a missing entry cannot mask
+    # accidentally parsing a following flag as a literal file name.
+    reject(*risk, "--save", "--locked")
+    assert not (work / "--locked").exists()
     run = ("midpoint", "--runs", "257", *seed, *save)
     clean = report(*fuzz, *run, *policy, "--json")
     assert clean == report("fuzz", src, *run) == report(*fuzz, *run)
@@ -156,17 +187,33 @@ with tempfile.TemporaryDirectory(prefix='fuzz "$ offline" ') as tmp:
     assert limited["status"] == "limit" and limited["witness"]["trap"] == "T0010"
     signed = report(*fuzz, "broken", *save, status=1)
     assert signed["witness"]["args"] == [0]
-    new.write_bytes(new.read_bytes().replace(b"[0]", b"[-0]"))
+    if installed:
+        assert new.read_bytes().endswith(b",0]\n")
+        new.write_bytes(new.read_bytes().replace(b",0]\n", b",-0]\n"))
+    else:
+        new.write_bytes(new.read_bytes().replace(b"[0]", b"[-0]"))
     reject("replay", *project, new)
     new.unlink()
     case = report(*risk, *policy, *seed, "--save", tape, status=1)
     assert case == report("fuzz", src, "hazard", *seed, status=1)
     original = tape.read_bytes()
     assert tape.stat().st_mode & 0o077 == 0
-    witness = json.loads(original)
-    assert case["witness"] == witness and case["reductions"] > 0
+    stored = json.loads(original)
+    witness = case["witness"]
+    assert case["reductions"] > 0
     assert witness["args"] == [1, 4294967295] and witness["origin"] == "leaf"
-    assert witness["trap"] == "T0001" and witness["seed"] == 2**64-1
+    assert witness["trap"] == "T0001"
+    if installed:
+        # The direct VM persists graph byte offsets and argument bits.
+        # Reported locations use module offsets and the seed belongs
+        # to the campaign rather than its replayable single input.
+        assert stored[:3] == ["direct-vm-1", "hazard", case["fuel"]]
+        assert stored[4] == 1 and stored[7:] == witness["args"]
+        assert stored[6] - stored[5] == witness["end"] - witness["start"]
+        assert leaf.read_bytes()[witness["start"]:witness["end"]] == b"a+b"
+        assert case["seed"] == 2**64-1
+    else:
+        assert stored == witness and witness["seed"] == 2**64-1
     assert report(*replay, *policy) == report("replay", src, tape)
     assert report(*replay, "--json")["reproduced"]
     report("fuzz", src, "hazard", *seed, *save, status=1)
@@ -188,12 +235,22 @@ with tempfile.TemporaryDirectory(prefix='fuzz "$ offline" ') as tmp:
             reject(*risk, "--from", new)
         new.unlink()
     assert tape.read_bytes() == original
-    for data in (b"{}", b"x"*65536, original+b"\x00", original.replace(b"ir64-v4", b"ir64-v0"),
-                 original.replace(b"T0001", b"T1"), original.replace(b"[1,", b"[01,")):
+    if installed:
+        invalid = (original.replace(b"direct-vm-1", b"direct-vm-0"),
+                   original.replace(b",1,", b",01,", 1), original.replace(b",1,429", b",01,429"))
+    else:
+        invalid = (original.replace(b"ir64-v4", b"ir64-v0"),
+                   original.replace(b"T0001", b"T1"), original.replace(b"[1,", b"[01,"))
+    for data in (b"{}", b"x"*65536, original+b"\x00", *invalid):
         tape.write_bytes(data)
         reject(*replay)
         reject(*again)
-    tape.write_text(json.dumps(dict(witness, path=witness["path"] ^ 1), separators=(",", ":")))
+    if installed:
+        wrong_span = stored.copy()
+        wrong_span[5] ^= 1
+        tape.write_text(json.dumps(wrong_span, separators=(",", ":")) + "\n")
+    else:
+        tape.write_text(json.dumps(dict(witness, path=witness["path"] ^ 1), separators=(",", ":")))
     assert not report(*replay, *locked, status=1)["reproduced"]
     tape.write_bytes(original)
     src.write_text(ENTRY + "\n")
@@ -210,13 +267,19 @@ with tempfile.TemporaryDirectory(prefix='fuzz "$ offline" ') as tmp:
     for args in ((*risk, *save), replay):
         assert "E0700" in reject(*args, *wrong, status=1)
     assert not new.exists()
-    for target in (src, leaf, lock, proofs[1], tools / "accept.c100", tools / "lock.c100", tools / "fuzz.c100", work / "install/std/fuzz.c100", tape, new):
+    for target in (src, leaf, lock, proofs[1], *helpers, tape, new):
         interrupt(again, target)
+    if installed:
+        for target in (driver, tape, proofs[0]):
+            interrupt(again, target, replace=True)
     interrupt((*replay, *policy), lib)
     assert report(*replay, *policy)["reproduced"]
     # A seed case need not trap. Even a clean, otherwise successful report
     # must be withheld when the project changes during the run.
-    tape.write_text(json.dumps(dict(witness, args=[1, 1]), separators=(",", ":")))
+    if installed:
+        tape.write_text(json.dumps(stored[:-2] + [1, 1], separators=(",", ":")) + "\n")
+    else:
+        tape.write_text(json.dumps(dict(witness, args=[1, 1]), separators=(",", ":")))
     assert report(*again)["status"] == "passed"
     interrupt(again, src)
     tape.write_bytes(original)
