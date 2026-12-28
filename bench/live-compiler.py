@@ -17,10 +17,11 @@ def exchange(process, command=None):
     return json.loads(process.stdout.readline())
 
 
-def measure(path, original, rounds):
+def measure(path, original, rounds, reuse=False):
     plain = original.read_bytes()
     changed = plain.replace(b"48 <= c", b"49 <= c", 1)
     assert plain != changed and plain.count(b"48 <= c") == 1
+    counts = {}
     samples = {key: [] for key in path}
     order = list(path)
     shuffle = random.Random(75)
@@ -47,7 +48,12 @@ def measure(path, original, rounds):
                     result = exchange(child,"call digit 48")
                     elapsed = time.monotonic_ns()-begin
                     assert info["ok"] and info["revision"] == rev+1
-                    assert info["semantic_checked"] == count and not info["semantic_reused"]
+                    checks = (info["semantic_checked"],info["semantic_reused"])
+                    assert sum(checks)==count and counts.setdefault(key,checks)==checks
+                    if reuse and key=="after":
+                        assert checks[1]>0 and checks[0]>0
+                    else:
+                        assert checks==(count,0)
                     assert result["value"] == 1-rev%2
                     if rev>2:
                         samples[key].append(elapsed/1e6)
@@ -64,7 +70,8 @@ def measure(path, original, rounds):
                 if child.poll() is None:
                     child.kill()
                     child.wait()
-    rows = {key:dict(median_ms=statistics.median(v),p95_ms=sorted(v)[(95*rounds-1)//100],
+    rows = {key:dict(checked=counts[key][0], reused=counts[key][1],
+                     median_ms=statistics.median(v),p95_ms=sorted(v)[(95*rounds-1)//100],
                      sha256=hashlib.sha256(path[key].read_bytes()).hexdigest(),samples_ms=v)
             for key,v in samples.items()}
     return dict(functions=count,source_bytes=len(plain),sha256=hashlib.sha256(plain).hexdigest(),
@@ -77,8 +84,9 @@ if __name__ == "__main__":
     parser.add_argument("after",type=Path)
     parser.add_argument("source",type=Path)
     parser.add_argument("--rounds",type=int,default=21)
+    parser.add_argument("--reuse",action="store_true",help="require body reuse in the second compiler")
     args=parser.parse_args()
     if args.rounds<1:
         parser.error("positive rounds required")
     print(json.dumps(measure(dict(before=args.before.resolve(),after=args.after.resolve()),
-                             args.source,args.rounds),indent=2))
+                             args.source,args.rounds,args.reuse),indent=2))

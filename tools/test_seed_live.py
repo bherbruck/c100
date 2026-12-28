@@ -159,6 +159,52 @@ i32 main(){return A()+B();}
             finally:
                 if child.poll() is None:
                     child.kill()
+        # Reconstruct every reverse edge on reused bodies. A fresh call
+        # through two reused functions must still fail the pure contract.
+        effects = """module deep;
+const i32 extra=1;
+i32 pureCall(i32 x){return x+extra;}
+i32 impureCall(i32 x){i32[1] arr=[x];auto xs=view_mut(arr,0,1);return xs[0];}
+i32 choose(i32 x){return pureCall(x);}
+i32 forward(i32 x){return choose(x)+extra;}
+#pure i32 main(){return forward(40);}
+i32 fail(i32 x){return 12/x;}
+"""
+        source.write_text(effects)
+        with subprocess.Popen([exe, "--live", source],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                              env={"PATH":""},text=True) as child:
+            try:
+                assert json.loads(child.stdout.readline())["semantic_checked"] == 6
+                for rev, amount in enumerate([2,105,51,999,0,23],1):
+                    text=effects.replace("x+extra",f"x+{amount}")
+                    source.write_text(text)
+                    info=request(f"reload {rev}")
+                    assert info["ok"] and info["semantic_reused"]==4,info
+                    assert request("call main")["value"]==41+amount
+                    trap=request("call fail 0")
+                    assert trap["trap"]=="T0002" and text[trap["start"]:trap["end"]]=="12/x",trap
+                    if rev==2:
+                        broken=text.replace("return pureCall","return impureCall")
+                        source.write_text(broken)
+                        result=request("reload 3")
+                        assert result["diagnostics"][0]["code"]=="E0600",result
+                        assert request("call main")["value"]==41+amount
+                for invalid in (effects.replace("extra=1","extra=0"),
+                                effects.replace("return x+extra;","#prove(false);return x+extra;")):
+                    source.write_text(invalid)
+                    assert not request("reload 7")["ok"]
+                    assert request("call main")["value"]==64
+                # A token-count change invalidates every mixed cache slot.
+                source.write_text(effects.replace("x+extra","x+extra+1"))
+                info=request("reload 7")
+                assert info["ok"] and info["semantic_checked"]==6,info
+                assert request("call main")["value"]==43
+                print("quit",file=child.stdin,flush=True)
+                assert child.wait(timeout=5)==0
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
         source.write_text(base.replace("EXPR","x+1"))
         env = {"PATH":""}
         with subprocess.Popen([exe, "--live", source],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
