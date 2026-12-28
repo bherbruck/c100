@@ -482,6 +482,75 @@ def byte_addresses(fn):
             assert result.value == (42 if n else -1)
 
 
+def project_ir(stream, mode, src, pin=None, error=None, install=ROOT):
+    # Project inputs are explicit directories and an optional regular file.
+    command = 'exec "$1" "$2" < "$3" 3< "$4" 4< "$5"'
+    inputs = [stream, mode, src, src.parent, install]
+    if pin is not None:
+        command += ' 5< "$6"'
+        inputs.append(pin)
+    else:
+        command += ' 5<&-'
+    p = subprocess.run(["/bin/sh", "-c", command, "test", *inputs], env={"PATH": ""},
+                       timeout=15, capture_output=True)
+    if error is None:
+        assert p.returncode == 0 and not p.stderr, (inputs, p.returncode, p.stderr[:600])
+    else:
+        assert p.returncode == 1 and not p.stdout and p.stderr.startswith(error), (inputs, p.stderr)
+    return p.stdout
+
+
+def packet_ir(args, mode, src, arm):
+    target = ["--target", cross.ARM] if arm else []
+    pin = src.parent/"entry.lock"
+    pin.unlink(missing_ok=True)
+    run(args.zero, "lock", src, "--freestanding", *target, "-o", pin)
+    lock = "--transform-aarch64-lock-project" if arm else "--lock-project"
+    other = "--lock-project" if arm else "--transform-aarch64-lock-project"
+    assert project_ir(args.stream, lock, src) == pin.read_bytes()
+    graph = mode+"-project"
+    locked = graph+"-locked"
+    ir = project_ir(args.stream, graph, src)
+    assert ir == project_ir(args.stream, locked, src, pin)
+    project_ir(args.stream, locked, src, error=b"E0304")
+    previous = pin.read_bytes()
+    for stale in (previous[:-1], previous+b"x", previous.replace(b"size > 64", b"size > 63"),
+                  project_ir(args.stream, other, src)):
+        assert stale != previous
+        pin.write_bytes(stale)
+        project_ir(args.stream, locked, src, pin, b"E0304")
+    # A stream bundle must not impersonate an installed standard module.
+    bundle = src.read_bytes()+b"\0"+(ROOT/"std/text.c100").read_bytes()
+    assert not run(args.stream, mode, data=bundle, env={"PATH": ""}, status=1)
+    project_ir(args.stream, graph, src, install=src.parent, error=b"E0")
+    return ir
+
+
+def local_graph(tmp, stream):
+    root = tmp/"local.c100"
+    unit = tmp/"dep.c100"
+    root.write_text("module local; import dep; i32 transform_main(slice<u8> x, slice_mut<u8> y)"
+                    "{return dep.count(x);}")
+    unit.write_text("module dep; pub i32 count(slice<u8> x){return cast<i32>(x.len);}")
+    bundle = root.read_bytes()+b"\0"+unit.read_bytes()
+    for mode in ("--transform", "--transform-aarch64"):
+        ir = run(stream, mode, data=bundle, env={"PATH": ""})
+        assert ir == project_ir(stream, mode+"-project", root)
+        assert b"define i32 @c100_transform(" in ir
+        for bad in (root.read_bytes(), bundle+b"\0", bundle.replace(b"module dep", b"module other"),
+                    bundle+b"async i32 job(){return 1;}", bundle+b"f32 bad(){return 1.0;}"):
+            assert not run(stream, mode, data=bad, env={"PATH": ""}, status=1)
+    # Only the root can select the entry even if a dependency has the right signature.
+    unit.write_text(unit.read_text()+"i32 bytes_main(slice<u8> x){return 42;}")
+    project_ir(stream, "--transform-project", root)
+    root.write_text("module local; import dep;")
+    project_ir(stream, "--transform-project", root, error=b"E0301")
+
+
+def packet_budget(frames):
+    return cross.PACKET.replace("needed > 6", f"needed == {5+sum(frames.values())}")
+
+
 def probe(tmp, args, name, source, tests, symbol="c100_transform"):
     src = tmp / (name + ".c100")
     src.write_text(source)
@@ -502,7 +571,10 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             run(args.ld, "-static", "-e", "_start", tmp/"entry.o", tmp/"caller.o", ref, "-o", exe)
             run(*([cross.QEMU, exe] if arm else [exe]))
         mode = "--transform-aarch64" if arm else "--transform"
-        ir = run(args.stream, mode, data=source.encode(), env={"PATH": ""})
+        if name == "packet":
+            ir = packet_ir(args, mode, src, arm)
+        else:
+            ir = run(args.stream, mode, data=source.encode(), env={"PATH": ""})
         if name in ("products", "kernels", "combined", "split"):
             assert ir.count(b"icmp ult i128") == 2
         if name == "staging":
@@ -518,7 +590,11 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             assert len(re.findall(rb"icmp ult i32 %x\d+, 512", ir)) == 3*6+2*2
             assert ir.count(b"icmp ult i32 %next, 512") == 1
         actual = re.findall(rb"^%needed = add i64 0, (\d+)", ir, re.M)
-        assert list(map(int, actual)) == list(frames.values()), (name, actual, frames)
+        # The direct backend emits dependencies before the root.
+        expected = list(frames.values())
+        if name == "packet":
+            expected = [frames["parse_message"], frames["bytes_main"]]
+        assert list(map(int, actual)) == expected, (name, actual, frames)
         assert b"@guard(" not in ir and b"asm " not in ir
         for level in ("0", "2", "opt"):
             module = ir
@@ -607,6 +683,9 @@ def main():
     combined = (ROOT/"bench/combined.c100").read_text()
     with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
         tmp = Path(folder)
+        local_graph(tmp, args.stream)
+        probe(tmp, args, "packet", (ROOT/"examples/packet.c100").read_text(),
+              packet_budget, "c100_run")
         probe(tmp, args, "bytes", BYTES, byte_budget, "c100_run")
         probe(tmp, args, "recovery", cross.TRAPS, cross.RECOVERY, "c100_run")
         probe(tmp, args, "transform", abi.SOURCE, abi.CHECK_TRANSFORM)
