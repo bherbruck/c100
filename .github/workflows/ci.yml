@@ -398,7 +398,10 @@ jobs:
           python3 tools/test_seed_float_native.py
           python3 tools/test_seed_stream.py
           python3 tools/test_seed_modules_native.py
+          python3 tools/test_seed_parallel_native.py
       - name: Rebuild the direct compiler three times in isolation
         run: sh .github/installed-self.sh
       - name: Reproduce the extracted direct package offline
         run: sh .github/installed-package-ir.sh
+      - name: Cross-check the packaged C100 command planner on the test host
+        run: python3 tools/test_direct_commands.py

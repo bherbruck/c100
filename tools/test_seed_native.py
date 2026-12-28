@@ -126,7 +126,86 @@ i32 main() {
 """
 
 
+CAPTURES = """module captures;
+type Apply = fn_ref(i32)->i32 #pure;
+#pure i32 send(Apply f,i32 x){return f(x);}
+#pure i32 relay(fn_ref(i32)->i32 #pure f){return send(f,1);}
+struct Part { i32 x; bool on; };
+#pure i32 main(){
+    auto a=[3,39];
+    auto live=view(a,1,2);
+    auto empty=view(a,2,2);
+    auto data=Part{x:1,on:true};
+    auto other=[1,2];
+    const i32 offset=1;
+    auto f=fn[live,&empty,data,other,&offset](i32 n)->i32{
+        #check(data.on && empty.len==0 && live.len==1 && other[1]==2);
+        auto inner=fn[&data,live,offset]()->i32{return data.x+live[0]+offset;};
+        return inner()+n;
+    };
+    data.x=99;
+    other[1]=8;
+    auto copy=f;
+    #check(f(1)==42 && relay(borrow_fn(copy))==42);
+    a[1]=0;
+    return fn[a]()->i32{return a[0]+39;}();
+}
+"""
+
+ADAPTERS = """module adapters;
+type Pair = i32[2];
+type Transform = fn_ref(Pair)->Pair;
+type Change = fn_ref(slice_mut<i32>)->void;
+Pair call(Transform f,Pair a){return f(a);}
+void write(Change f,slice_mut<i32> dst){f(dst);}
+Pair inc(Pair a){a[1]=a[1]+1;return a;}
+i32 main(){
+    auto plain=inc;
+    auto add=fn[plain](Pair a)->Pair{return plain(a);};
+    auto a=[0,40];
+    auto b=call(borrow_fn(plain),a);
+    auto c=call(borrow_fn(add),b);
+    #check(a[1]==40 && b[1]==41 && c[1]==42);
+    auto change=fn[c](slice_mut<i32> dst)->void{dst[0]=c[1];};
+    write(borrow_fn(change),view_mut(a,0,1));
+    return a[0];
+}
+"""
+
+INVOKE = "i32 invoke(Read f,i32 n){return f(n);}"
+DESCEND = """i32 down(i32 n){
+    if(n==0){return 42;}
+    auto step=down;
+    return invoke(borrow_fn(step),n-1);
+}"""
+THUNK_DEPTH = """module depth;
+type Read=fn_ref(i32)->i32;
+""" + INVOKE + "\n" + DESCEND + "\n"
+
+CALL_GUARD = """module guard;
+type Op=fn_ref(i32 x)->i32 #requires(x > 0);
+i32 apply(Op g){return g(0);}
+i32 positive(i32 x) #requires(x>0){return x;}
+i32 main(){auto f=positive;return apply(borrow_fn(f));}
+"""
+
+
 def fixtures():
+    yield "lambda", (ROOT / "examples/seed_lambdas.c100").read_text(), 0
+    yield "borrowed", (ROOT / "examples/borrowed.c100").read_text(), 42
+    yield "captures", CAPTURES, 42
+    yield "adapters", ADAPTERS, 42
+    yield "borrow_guard", CALL_GUARD, ("T0004", "#requires(x>0)")
+    # Each step adds invoke, the thin adapter and down. Shift the entry
+    # by zero, one or two frames to check every possible trap origin.
+    for name, entry, expected in [
+        ("limit", "i32 main(){return down(170);}", 42),
+        ("invoke", "i32 main(){return down(171);}", ("T0011", INVOKE)),
+        ("source", "i32 a(){return down(170);}i32 main(){return a();}", ("T0011", DESCEND)),
+        ("site", "i32 a(){return down(170);}i32 b(){return a();}i32 main(){return b();}",
+         ("T0011", "borrow_fn(step)")),
+    ]:
+        yield "depth_" + name, THUNK_DEPTH + entry, expected
     yield "enum_table", THIN.replace("Test copy = accepts;", "Test copy = accepts; const Phase[2] steps = [Phase.Two,Phase.One]; #check(steps[1]==START);"), 42
     yield "computed", THIN, 42
     yield "computed_trap", THIN.replace("return n != 0;", "return 1 / (n - 3) > 0;"), ("T0002", "1 / (n - 3)")
@@ -250,6 +329,9 @@ def refusal(folder, env):
     # locations, even when the native build cannot launch either tool.
     for code, declaration in [
         ("E0301", "i32 main(){return unknown(1);}"),
+        ("E0500", "i32 main(){i32 x=1;auto f=fn[&x]()->i32{return x;};auto g=f;x=2;return g();}"),
+        ("E0500", "i32 run(fn_ref()->i32 f){auto copy=f;return copy();}i32 main(){return 0;}"),
+        ("E0600", "#pure i32 run(fn_ref()->i32 f){return f();}i32 main(){return 0;}"),
         ("E0400", "i32 main(){return false;}"),
         ("E0401", "i32 main(){u8 x=256;return 1;}"),
         ("E0700", "#terminates i32 main(){return 1/0;}"),

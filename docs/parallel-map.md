@@ -92,11 +92,11 @@ an external token or cancels an async task.
 ## Validation and limits
 
 Freestanding, custom host, C import and cached object builds reject both
-operations. The self-hosted direct LLVM path (`emit-llvm` and
-`build --native`) also rejects them. Hosted builds still use the C
-worker runtime and POSIX threads. The direct path needs worker startup,
-per-worker trap handling, cancellation and join support before it can
-execute a batch. Async task migration remains outside both operations.
+operations. The [direct LLVM path](seed-parallel-map.md#direct-llvm-workers)
+executes `parallel_map` with one serial worker or a pool of Linux child
+processes. It rejects `parallel_try_map`. Hosted builds still use the C
+worker runtime and POSIX threads. Async task migration remains outside
+both operations.
 
 The proof inventory records a guarded batch obligation. Run
 `python3 tools/test_parallel_map.py build/c100` to check native results,

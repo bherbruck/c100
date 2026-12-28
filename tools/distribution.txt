@@ -222,6 +222,7 @@
 - docs/0.52.md
 - docs/0.53.md
 - docs/0.54.md
+- docs/0.55.md
 - docs/0.6.md
 - docs/0.7.md
 - docs/0.8.md
@@ -483,6 +484,8 @@
 - tools/ci.c100
 - tools/decimal.c100
 - tools/derive.c100
+- tools/direct.c100
+- tools/direct.sh
 - tools/discover.c100
 - tools/dist.c100
 - tools/distribution.txt
@@ -547,6 +550,7 @@
 - tools/test_decimal.py
 - tools/test_derive_jobs.py
 - tools/test_developer.py
+- tools/test_direct_commands.py
 - tools/test_discovery.py
 - tools/test_dist.py
 - tools/test_doc.py
@@ -688,6 +692,7 @@
 - tools/test_seed_nested.py
 - tools/test_seed_ownership.py
 - tools/test_seed_parallel_map.py
+- tools/test_seed_parallel_native.py
 - tools/test_seed_projected_loans.py
 - tools/test_seed_projected_proofs.py
 - tools/test_seed_projected_views.py

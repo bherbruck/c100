@@ -1,6 +1,6 @@
 # Who builds and runs C100
 
-The Linux x86-64 default in 0.54 is the C99 driver `build/c100`.
+The Linux x86-64 default in 0.55 is the C99 driver `build/c100`.
 Use the installed self-hosted compiler for [issue #6](https://github.com/bherbruck/c100/issues/6).
 
 ```sh
@@ -32,8 +32,12 @@ The [isolated rebuild](../.github/installed-self.sh) traces these jobs.
 `C100_LLC` and `C100_LD` select the direct tools. `CC` selects the cold
 bootstrap compiler and `C100_CLANG` the legacy application driver.
 
-The optional [direct package](direct-dist.md) carries one static
-executable built from `compiler/seed.c100`. It includes
+The optional [direct package](direct-dist.md) carries two static
+executables. The compiler comes from `compiler/seed.c100`. The command
+planner comes from `tools/direct.c100`, compiled by that compiler.
+The shell adapter `tools/direct.sh` is installed as `bin/c100` and
+invokes the planner, compiler, LLVM, GNU ld, generated application and
+the file utilities listed in the package guide. The package includes
 `tools/package.c100`, compiled at packaging time with the same stream
 services. The package also includes the standard library sources and both
 examples. The adapter generates a temporary C100 module importing each
@@ -63,7 +67,8 @@ uses an extracted archive and audits those executions independently.
   seed header. Tasks add `task.o` and a hosted or shared entry object.
   Both [hosted batch operations](parallel-map.md) add `runtime/map.c`
   and pthreads. The interpreter and live generations execute serially.
-  The self-hosted direct LLVM path rejects these operations.
+  [Direct parallel maps](seed-parallel-map.md#direct-llvm-workers)
+  use Linux process workers. The direct path rejects cancellable maps.
   Hosted strict floats use libm. The [direct scalar float backend](seed-float.md#direct-llvm)
   emits its own integer helper for fused multiply-add.
   Hosted links rely on the platform driver for startup files and libc.
@@ -119,11 +124,11 @@ the installed products from [the package manifest](../tools/distribution.txt).
 | runtime | `strict.h` | Port | Extend direct scalar IEEE operations and environment checks to aggregates, tasks and the hosted ABI. |
 | runtime | `host.h` | Host | Fixed scalar service signatures for explicitly hosted compiler and tool builds. |
 | runtime | `task.c task.h` | Port | Move cooperative task scheduling, cancellation and cleanup to C100. |
-| runtime | `map.c map.h` | Port | Move synchronous worker admission, ordered cancellation, joins and staged output to C100 over OS threads and waits. |
+| runtime | `map.c map.h` | Port | Extend direct worker launch, ordered joins and staged output to typed cancellation and the hosted ABI. |
 | runtime | `parallel.c parallel.h` | Port | Port the C host adapter for independent freestanding jobs, retaining isolated scratch and trap state. |
 | runtime | `callback.c callback.h` | Host | Optional C embedding ABI for loading, replacing and draining typed callback registrations. |
 | runtime | `network.c network.h network_adapter.c network_filter.c network_tls.h network_resolver.c tcp.h` | Port | Move grants, deadlines, buffer policy and connection lifecycle into the library. Keep socket calls, system DNS and OpenSSL bindings. |
-| tools | `accept.c100 bench.c100 ci.c100 dist.c100 lock.c100 manifest.c100 package.c100 rebuild.c100` | C100 | Project, measurement, build, validation and archive policies. |
+| tools | `accept.c100 bench.c100 ci.c100 direct.c100 dist.c100 lock.c100 manifest.c100 package.c100 rebuild.c100` | C100 | Project, measurement, build, validation and archive policies. |
 | tools | `cert.c100 derive.c100 decimal.c100 ieee.c100 rounding.c100` | C100 | Certificate kernel and constructor, decimal reference, arithmetic and rounding evidence. |
 | tools | `discover.c100 doc.c100 format.c100 fuzz.c100 lsp.c100 mcp.c100 schedule.c100` | C100 | Discovery, rendering, campaigns, protocol handling and schedule exploration. |
 | tools | `gzip.c100` | C100 | Compress release tar streams. |

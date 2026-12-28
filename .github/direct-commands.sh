@@ -1,0 +1,62 @@
+#!/bin/sh
+# Run from an empty writable directory with the direct install root as $1.
+set -eu
+export TMPDIR=.
+cli=$1/bin/c100
+mkdir 'local $src'
+src='entry
+with space $name.c100'
+helper='local $src/answer.c100'
+pin='my lock'
+out='@response file'
+printf 'module answer; import std.math; pub i32 get(){return math.clamp(60,0,42);}\n' > "$helper"
+printf 'module demo; import answer; i32 main(){return answer.get();}\n' > "$src"
+"$cli" check "$src" --root 'local $src'
+"$cli" lock "$src" -o "$pin" --root 'local $src'
+"$cli" check "$src" --root 'local $src' --locked "$pin"
+"$cli" build "$src" -o "$out" --root 'local $src' --locked "$pin" --print-result --opt 2
+"./$out" > answer
+printf '42\n' | cmp - answer
+cp "$out" saved
+cp "$pin" saved.lock
+"$cli" run "$src" --root 'local $src' --opt 0 --print-result --locked "$pin" > answer
+printf '42\n' | cmp - answer
+"$cli" run "$1/examples/modules.c100" --locked "$1/examples/modules.lock" --print-result > answer
+printf '0\n' | cmp - answer
+
+# Propagate ordinary process status and distinguish source and tool failures.
+expect() {
+    want=$1
+    shift
+    status=0
+    "$cli" "$@" >stdout 2>stderr || status=$?
+    if [ "$want" != "$status" ] || [ -s stdout ]; then cat stderr; exit 1; fi
+    cmp saved "$out"
+    cmp saved.lock "$pin"
+}
+expect 42 run "$src" --root 'local $src'
+expect 2 build "$src" -o "$out" --print-result --print-result
+expect 2 build "$src" -o "$out" --opt 1
+expect 2 build "$src" -o "$out" --opt 0 --opt 2
+expect 2 build "$src" -o "$pin" --locked "$pin"
+expect 2 build "$src" -o "$src"
+expect 2 run "$src" -o "$out"
+expect 2 check "$src" --opt 0
+expect 2 lock "$src" -o "$pin" --locked "$pin"
+expect 2 build "$src" --root 'local $src'
+expect 2 run "$src" --root ''
+expect 2 run "$src" --other
+C100_LLC=false expect 2 build "$src" --root 'local $src' -o "$out"
+C100_LD=false expect 2 build "$src" --root 'local $src' -o "$out"
+printf '\n' >> "$helper"
+expect 1 build "$src" --root 'local $src' --locked "$pin" -o "$out"
+case $(cat stderr) in 'E0304 at '*) ;; *) exit 1 ;; esac
+printf 'module demo; i32 main(){return false;}\n' > "$src"
+expect 1 build "$src" -o "$out"
+case $(cat stderr) in 'E0400 at '*) ;; *) exit 1 ;; esac
+expect 1 lock "$src" -o "$pin"
+printf 'module demo; i32 main(){#check(false);return 0;}\n' > "$src"
+expect 101 run "$src" --print-result
+case $(cat stderr) in 'T0003 at '*) ;; *) exit 1 ;; esac
+for file in .c100.*; do [ ! -e "$file" ] || exit 1; done
+echo 'Direct CLI passed locked projects, optimized and unoptimized execution, status, traps and rollback.'
