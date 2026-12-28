@@ -31,7 +31,18 @@ static Machine *c100_machine;
 static _Thread_local Machine *c100_worker;
 #endif
 
+#ifdef C100_EXPORTS
+#include <setjmp.h>
+static _Thread_local jmp_buf c100_return;
+static _Thread_local int c100_status;
+static _Thread_local unsigned c100_fuel;
+#endif
+
 static inline void trap(int code, int start, int end) {
+#ifdef C100_EXPORTS
+    c100_status = code;
+    longjmp(c100_return, 1);
+#endif
 #ifdef C100_MAP
     if (c100_worker) {
         Machine *m = c100_worker;
@@ -74,10 +85,14 @@ static inline void *c100_stage_view(c100_views *views, size_t n, size_t width, s
     return NULL;
 }
 
+#endif
+
+#if defined(C100_IMPORTS) || defined(C100_EXPORTS)
+#include <string.h>
 /* Source and target may represent floating words by different C types.
  * The seed always emits one transfer per field, excluding padding. */
 #define C100_COPY(a,b) do { \
-    _Static_assert(sizeof(a) == sizeof(b), "import value width"); \
+    _Static_assert(sizeof(a) == sizeof(b), "C ABI value width"); \
     memcpy(&(a), &(b), sizeof(a)); \
 } while (0)
 #endif
@@ -250,7 +265,7 @@ static inline int64_t fs(int from, int to, uint64_t a, int start, int end) {
 #endif
 
 /* Generated functions push once and pop before every normal return. */
-#ifdef C100_MAP
+#if defined(C100_MAP) || defined(C100_EXPORTS)
 static _Thread_local unsigned depth;
 #else
 static unsigned depth;
@@ -316,8 +331,67 @@ static inline uint64_t *c100_map_cells(const void *input, size_t a, size_t size_
     } \
 } while (0)
 #endif
+#ifdef C100_EXPORTS
+/* Each wrapper owns a transaction and private copies of borrowed views.
+ * Only successful calls publish changes. A trapped call never returns into
+ * a C100 frame, including when invoked concurrently by foreign threads. */
+typedef struct { uintptr_t lo, hi; int write; } c100_range;
+typedef struct {
+    c100_range ranges[65];
+    void *buffers[64];
+    size_t count, used, total;
+} c100_tx;
+
+static inline int c100_finish(c100_tx *tx, int status) {
+    while (tx->used) free(tx->buffers[--tx->used]);
+    return status;
+}
+
+static inline int c100_claim(c100_tx *tx, const void *p, size_t n, size_t size,
+                             size_t align, size_t width, int write) {
+    if (width && n > (1048576 - tx->total) / width) return -3;
+    tx->total += n*width;
+    if (!n) return 0;
+    uintptr_t lo = (uintptr_t)p;
+    if (!lo || lo%align || n > (UINTPTR_MAX-lo)/size) return width ? -3 : -1;
+    uintptr_t hi = lo+n*size;
+    for (size_t i = 0; i < tx->count; ++i) {
+        const c100_range *r = &tx->ranges[i];
+        if ((write || r->write) && lo < r->hi && r->lo < hi) return -4;
+    }
+    if (tx->count >= 65) return -3;
+    tx->ranges[tx->count++] = (c100_range){lo,hi,write};
+    return 0;
+}
+#define C100_CLAIM(ptr,n,type,width,write) do { \
+    int status = c100_claim(&tx,ptr,n,sizeof(type),_Alignof(type),width,write); \
+    if (status) return status; \
+} while (0)
+#define C100_STAGE(ptr,n) do { \
+    if (tx.used >= 64) return c100_finish(&tx,-3); \
+    (ptr) = calloc((n) ? (n) : 1, sizeof *(ptr)); \
+    if (!(ptr)) return c100_finish(&tx,-2); \
+    tx.buffers[tx.used++] = (ptr); \
+} while (0)
+
+/* The generated body cannot call external code. Only one boundary can
+ * be active per thread. All transaction fields are fixed before setjmp,
+ * only heap contents and thread-local trap state change during a call. */
+#define C100_READY() do { \
+    depth = 0; c100_fuel = 10000000; \
+    if (setjmp(c100_return)) return c100_finish(&tx,c100_status); \
+} while (0)
+static inline void c100_tick(void) {
+    if (!c100_fuel) trap(10,0,0);
+    --c100_fuel;
+}
+#endif
+
 static inline void p(int start, int end) {
     if (++depth > 512) trap(11, start, end);
+#ifdef C100_EXPORTS
+    c100_tick();
+#endif
 }
 
 static inline void q(void) {

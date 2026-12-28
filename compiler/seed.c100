@@ -7,6 +7,7 @@ i32 io_host() { return 0; }
 i32 io_async(i32 begin, i32 end) { return 0; }
 i32 io_read(i32 offset) { return -1; }
 i32 io_load(i32 offset, i32 count) { return -1; }
+i32 io_export(i32 begin, i32 end) { return 0; }
 i32 io_lock(i32 action, i32 begin, i32 end) { return 0; }
 i32 io_get(i32 bank, i32 index) { return 0; }
 i32 io_set(i32 bank, i32 index, i32 value) { return 0; }
@@ -587,6 +588,7 @@ i32 external(i32 t) {
 
 // Only the declared ABI may use the host bridge.
 i32 hostArity(i32 t) {
+    if (longWord(t, /* io_export */ 105111095, 101120112, 111114116) == 1) { return 2; }
     if (longWord(t, /* io_async */ 105111095, 97115121, 110099000) == 1) { return 2; }
     if (longWord(t, /* io_mode */ 105111095, 109111100, 101000000) == 1) { return 0; }
     if (longWord(t, /* io_host */ 105111095, 104111115, 116000000) == 1) { return 0; }
@@ -6539,6 +6541,7 @@ i32 loopStatement(i32 t) {
         loopHeader(test);
     }
     /* if(! */ chars(105102040); put(33); temp(v); /* )break; */ chars(41098114); chars(101097107); put(59);
+    if (io_mode() == EXPORT_BUILD) { /* c100_tick(); */ chars(99049048); chars(48095116); chars(105099107); chars(40041059); }
     // The condition is inside the generated for loop, so continue
     // reevaluates it and both jumps target the innermost loop.
     set(PUBLIC, t, at());
@@ -7242,9 +7245,14 @@ void headerStart() {
     channel = io_write(257);
 }
 
+i32 cNameLimit() {
+    if (io_mode() == EXPORT_BUILD) { return 128; }
+    return 127;
+}
+
 void cIdentifier(i32 t) {
     // Only validated ASCII identifier tokens enter generated C.
-    if (kind(t) != ID || finish(t)-start(t) > 127) { reject(400,t); }
+    if (kind(t) != ID || finish(t)-start(t) > cNameLimit()) { reject(400,t); }
     i32 i = start(t);
     while (i < finish(t)) {
         i32 ch = io_read(i);
@@ -7255,6 +7263,10 @@ void cIdentifier(i32 t) {
 }
 
 void cType(i32 ty) {
+    if (io_mode() == EXPORT_BUILD) {
+        if (ty == BOOL) { /* bool */ chars(98111111); put(108); return; }
+        if (recordType(ty)) { /* c100_record_ */ chars(99049048); chars(48095114); chars(101099111); chars(114100095); cIdentifier(ty-STRUCT_BASE); return; }
+    }
     if (recordType(ty)) { /* struct c100_record_ */ chars(115116114); chars(117099116); chars(32099049); chars(48048095); chars(114101099); chars(111114100);
     put(95); cIdentifier(ty-STRUCT_BASE); return; }
     if (ty == VOID) { /* void */ chars(118111105); put(100); return; }
@@ -7335,12 +7347,12 @@ bool cValue(i32 ty) {
     if (numberType(ty) || ty == BOOL) { return true; }
     if (!recordType(ty)) { return false; }
     i32 s = ty-STRUCT_BASE;
-    if (io_get(PUBLIC,s) == 0 || lookup(s) != s || finish(s)-start(s) > 127) { return false; }
+    if (io_get(PUBLIC,s) == 0 || lookup(s) != s || finish(s)-start(s) > cNameLimit()) { return false; }
     i32 field = io_get(ARITY,s);
     if (field == 0) { return false; }
     while (field != 0) {
         i32 k = valueType(field);
-        if ((!numberType(k) && k != BOOL) || finish(field)-start(field) > 127) { return false; }
+        if ((!numberType(k) && k != BOOL) || finish(field)-start(field) > cNameLimit()) { return false; }
         field = io_get(LINK,field);
     }
     i32 i = 0;
@@ -7870,6 +7882,7 @@ void function(i32 pass) {
     put(41);
     if (pass != 1) {
         if (external(s) == 1 && reg(MODULE_ID) != 1) { reject(700, s); }
+        if (count > 64 && io_mode() == EXPORT_BUILD) { reject(400,s); }
         if (count > 64) { reject(200, s); }
         set(ARITY, s, count);
         line();
@@ -8234,6 +8247,7 @@ void recordLayout() {
         if (ty == STRUCT_BASE + s) { fail(400, start(first), finish(io_get(OPERAND, s))); }
         if (ty == VOID) { fail(400, start(begin), finish(at() - 1)); }
         if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { fail(500, start(begin), finish(at() - 1)); }
+        if (count >= 64 && io_mode() == EXPORT_BUILD) { reject(400,begin); }
         if (!slotType(ty) || count >= 64) { reject(200, begin); }
         if (last == 0) { set(ARITY, s, name); }
         else { set(LINK, last, name); }
@@ -8832,7 +8846,11 @@ void instanceBodies() {
     // needs at least one concrete use, including in imported libraries.
     i32 s = reg(TEMPLATES);
     while (s != 0) {
-        if (io_get(OPERAND, s + 1) == 0) { reject(200, s); }
+        if (io_get(OPERAND, s + 1) == 0) {
+            if (io_mode() == EXPORT_BUILD && io_get(VALUE,s) == 1 && io_get(PUBLIC,s) == 1 &&
+                io_export(0,0) == 0) { reject(400,s); }
+            reject(200,s);
+        }
         s = io_get(LINK, s + 1);
     }
 }
@@ -8960,6 +8978,469 @@ void visitModules(Phase phase) {
     }
 }
 
+// C exports are produced only after the complete program has passed
+// checking. Reuse the now-idle conversion area for one symbol at a time.
+const i32 EXPORT_BUILD = 7;
+const i32 API_NAMES = 130;
+const i32 API_LENGTH = 194;
+
+void abiByte(i32 ch) {
+    i32 n = reg(API_LENGTH);
+    if (n >= 8191) { fail(400,0,0); }
+    save(CONV_BASE+n, ch);
+    save(API_LENGTH,n+1);
+}
+
+void abiSize(i32 size) {
+    if (size >= 10) { abiSize(size/10); }
+    abiByte(48+size%10);
+}
+
+void abiIdentifier(i32 t, bool sized) {
+    if (kind(t) != ID || finish(t)-start(t) > 128) { reject(400,t); }
+    if (sized) { abiSize(finish(t)-start(t)); abiByte(95); }
+    i32 i = start(t);
+    while (i < finish(t)) {
+        abiByte(io_read(i));
+        i = i+1;
+    }
+}
+
+void apiModule(bool symbol) {
+    i32 t = 2;
+    i32 n = 0;
+    while (kind(t) != 59) {
+        i32 i = start(t);
+        while (i < finish(t)) {
+            i32 ch = io_read(i);
+            n = n+1;
+            if (n > 128) { reject(400,t); }
+            if (ch == 46 || ch == 95 || ch == 90) {
+                if (symbol) { abiByte(90); } else { put(90); }
+                if (ch == 46) { ch = 100; }
+                if (ch == 95) { ch = 117; }
+            }
+            if (symbol) { abiByte(ch); } else { put(ch); }
+            i = i+1;
+        }
+        t = t+1;
+    }
+}
+
+i32 abiCode(i32 k) {
+    if (k == VOID) { return 118; }
+    if (k == BOOL) { return 98; }
+    if (k == I8) { return 97; }
+    if (k == U8) { return 65; }
+    if (k == I16) { return 104; }
+    if (k == U16) { return 72; }
+    if (k == I32) { return 105; }
+    if (k == U32) { return 73; }
+    if (k == I64) { return 108; }
+    if (k == U64) { return 76; }
+    if (k == ISIZE) { return 122; }
+    if (k == USIZE) { return 90; }
+    if (k == F32) { return 102; }
+    if (k == F64) { return 100; }
+    fail(400,0,0);
+    return 0;
+}
+
+void abiShape(i32 k) {
+    if (sliceType(k)) {
+        if (mutableSlice(k)) { abiByte(77); } else { abiByte(83); }
+        k = element(k);
+    }
+    if (!recordType(k)) { abiByte(abiCode(k)); return; }
+    abiByte(82);
+    i32 name = k-STRUCT_BASE;
+    abiIdentifier(name,true);
+    abiSize(cells(k)); abiByte(95);
+    i32 field = io_get(ARITY,name);
+    while (field != 0) {
+        abiByte(abiCode(valueType(field)));
+        abiIdentifier(field,true);
+        field = io_get(LINK,field);
+    }
+}
+
+void apiSymbol(bool array) {
+    i32 i = 0;
+    while (i < reg(API_LENGTH)) {
+        i32 ch = reg(CONV_BASE+i);
+        if (array) {
+            put(39); put(ch); put(39); put(44);
+            if (i%20 == 19) { put(10); }
+        } else { put(ch); }
+        i = i+1;
+    }
+}
+
+void encodeApi(i32 s, bool register) {
+    i32 resultType = io_get(SYMBOL,s);
+    bool extended = recordType(resultType);
+    i32 allowed = 0;
+    if (resultType != VOID && !cValue(resultType)) { reject(400,s); }
+    i32 i = 0;
+    i32 p = firstType(s);
+    while (i < io_get(ARITY,s)) {
+        i32 k = namedType(p);
+        if (sliceType(k)) {
+            if (mutableSlice(k)) { allowed = EXTERNAL; }
+            extended = true;
+            k = element(k);
+        }
+        if (recordType(k)) { extended = true; }
+        if (!cValue(k)) { reject(400,p); }
+        p = nextType(p);
+        i = i+1;
+    }
+    if (!fitsBound(inferredBound(s),allowed) ||
+        (declaredBound(s) != UNKNOWN && !fitsBound(declaredBound(s),allowed))) { reject(600,s); }
+    save(API_LENGTH,0);
+    // ABI 1 is scalar. ABI 2 prefixes the function name with its
+    // length and encodes record fields and slice mutability in order.
+    abiByte(99); abiByte(49); abiByte(48); abiByte(48); abiByte(97); abiByte(98); abiByte(105);
+    if (extended) { abiByte(50); } else { abiByte(49); }
+    abiByte(95); apiModule(true); abiByte(95); abiIdentifier(s,extended); abiByte(95);
+    abiShape(resultType);
+    i = 0;
+    p = firstType(s);
+    while (i < io_get(ARITY,s)) {
+        abiShape(namedType(p));
+        p = nextType(p);
+        i = i+1;
+    }
+    if (!register) { return; }
+    i32 stream = io_write(258);
+    apiSymbol(false);
+    stream = io_write(259);
+}
+
+void apiName(i32 s) { apiModule(false); put(95); cIdentifier(s); }
+
+void apiArgs(i32 s, bool types, bool context) {
+    put(40);
+    if (context) { /* void *context */ chars(118111105); chars(100032042); chars(99111110); chars(116101120); put(116); }
+    i32 i = 0;
+    i32 p = firstType(s);
+    while (i < io_get(ARITY,s)) {
+        if (i != 0 || context) { /* ,  */ chars(44032000); }
+        i32 k = namedType(p);
+        if (types) {
+            if (sliceType(k)) {
+                if (!mutableSlice(k)) { /* const  */ chars(99111110); chars(115116032); }
+                cType(element(k)); /*  * */ chars(32042000);
+            } else { cType(k); put(32); }
+        }
+        put(97); num(i);
+        if (sliceType(k)) {
+            /* ,  */ chars(44032000);
+            if (types) { /* size_t  */ chars(115105122); chars(101095116); put(32); }
+            put(110); num(i);
+        }
+        p = nextType(p);
+        i = i+1;
+    }
+    if (io_get(SYMBOL,s) != VOID) {
+        if (i != 0 || context) { /* ,  */ chars(44032000); }
+        if (types) { cType(io_get(SYMBOL,s)); /*  * */ chars(32042000); }
+        /* out */ chars(111117116);
+    } else {
+        if (types && !context && i == 0) { /* void */ chars(118111105); put(100); }
+    }
+    put(41);
+}
+
+// The callback implementation lives in the caller. Only its guarded
+// invocation enters a replaceable image. Keep invoke fully prototyped.
+void apiCallbacks(i32 s) {
+    /* #ifdef C100_CALLBACKS\ntypedef struct {\n    int (*invoke) */ chars(35105102); chars(100101102); chars(32067049); chars(48048095); chars(67065076); chars(76066065);
+    chars(67075083); chars(10116121); chars(112101100); chars(101102032); chars(115116114); chars(117099116);
+    chars(32123010); chars(32032032); chars(32105110); chars(116032040); chars(42105110); chars(118111107);
+    chars(101041000);
+    apiArgs(s,true,true);
+    /* ;\n    C100Callback *context;\n} c100cb_type_ */ chars(59010032); chars(32032032); chars(67049048); chars(48067097); chars(108108098); chars(97099107);
+    chars(32042099); chars(111110116); chars(101120116); chars(59010125); chars(32099049); chars(48048099);
+    chars(98095116); chars(121112101); put(95); apiName(s); line();
+    /* static inline int c100cb_linked_ */ chars(115116097); chars(116105099); chars(32105110); chars(108105110); chars(101032105); chars(110116032);
+    chars(99049048); chars(48099098); chars(95108105); chars(110107101); chars(100095000); apiName(s); apiArgs(s,true,true);
+    /*  {\n    if (context) return C100_CB_INVALID;\n    C100CallbackCall call;\n */ chars(32123010); chars(32032032); chars(32105102); chars(32040099); chars(111110116); chars(101120116);
+    chars(41032114); chars(101116117); chars(114110032); chars(67049048); chars(48095067); chars(66095073);
+    chars(78086065); chars(76073068); chars(59010032); chars(32032032); chars(67049048); chars(48067097);
+    chars(108108098); chars(97099107); chars(67097108); chars(108032099); chars(97108108); chars(59010000);
+    /*     int status=c100cb_borrow(&call);\n    if (status) return status;\n    status=c100_ */ chars(32032032); chars(32105110); chars(116032115); chars(116097116); chars(117115061); chars(99049048);
+    chars(48099098); chars(95098111); chars(114114111); chars(119040038); chars(99097108); chars(108041059);
+    chars(10032032); chars(32032105); chars(102032040); chars(115116097); chars(116117115); chars(41032114);
+    chars(101116117); chars(114110032); chars(115116097); chars(116117115); chars(59010032); chars(32032032);
+    chars(115116097); chars(116117115); chars(61099049); chars(48048095);
+    apiName(s); apiArgs(s,false,false);
+    /* ;\n    c100cb_leave(&call);\n    return status;\n}\n */ chars(59010032); chars(32032032); chars(99049048); chars(48099098); chars(95108101); chars(97118101);
+    chars(40038099); chars(97108108); chars(41059010); chars(32032032); chars(32114101); chars(116117114);
+    chars(110032115); chars(116097116); chars(117115059); chars(10125010);
+    /* static inline c100cb_type_ */ chars(115116097); chars(116105099); chars(32105110); chars(108105110); chars(101032099); chars(49048048);
+    chars(99098095); chars(116121112); chars(101095000); apiName(s); /*  c100cb_borrow_ */ chars(32099049); chars(48048099); chars(98095098); chars(111114114); chars(111119095); apiName(s);
+    /* (void) {\n    return (c100cb_type_ */ chars(40118111); chars(105100041); chars(32123010); chars(32032032); chars(32114101); chars(116117114);
+    chars(110032040); chars(99049048); chars(48099098); chars(95116121); chars(112101095); apiName(s); /* ){c100cb_linked_ */ chars(41123099); chars(49048048); chars(99098095); chars(108105110); chars(107101100); put(95); apiName(s); /* ,NULL};\n}\n */ chars(44078085); chars(76076125); chars(59010125); put(10);
+    /* static const char c100cb_symbol_ */ chars(115116097); chars(116105099); chars(32099111); chars(110115116); chars(32099104); chars(97114032);
+    chars(99049048); chars(48099098); chars(95115121); chars(109098111); chars(108095000); apiName(s); /* []= */ chars(91093061);
+    if (reg(API_LENGTH) > 4095) {
+        put(123); put(10); apiSymbol(true); /* 0};\n */ chars(48125059); put(10);
+    } else { put(34); apiSymbol(false); put(34); line(); }
+    /* static inline int c100cb_retained_ */ chars(115116097); chars(116105099); chars(32105110); chars(108105110); chars(101032105); chars(110116032);
+    chars(99049048); chars(48099098); chars(95114101); chars(116097105); chars(110101100); put(95); apiName(s); apiArgs(s,true,true);
+    /*  {\n    C100CallbackCall call;\n    int status=c100cb_enter(context,c100cb_symbol_ */ chars(32123010); chars(32032032); chars(32067049); chars(48048067); chars(97108108); chars(98097099);
+    chars(107067097); chars(108108032); chars(99097108); chars(108059010); chars(32032032); chars(32105110);
+    chars(116032115); chars(116097116); chars(117115061); chars(99049048); chars(48099098); chars(95101110);
+    chars(116101114); chars(40099111); chars(110116101); chars(120116044); chars(99049048); chars(48099098);
+    chars(95115121); chars(109098111); chars(108095000);
+    apiName(s); /* ,&call);\n    if (status) return status;\n    int (*fn) */ chars(44038099); chars(97108108); chars(41059010); chars(32032032); chars(32105102); chars(32040115);
+    chars(116097116); chars(117115041); chars(32114101); chars(116117114); chars(110032115); chars(116097116);
+    chars(117115059); chars(10032032); chars(32032105); chars(110116032); chars(40042102); chars(110041000);
+    apiArgs(s,true,false);
+    /* ;\n    memcpy(&fn,&call.address,sizeof fn);\n    status=fn */ chars(59010032); chars(32032032); chars(109101109); chars(99112121); chars(40038102); chars(110044038);
+    chars(99097108); chars(108046097); chars(100100114); chars(101115115); chars(44115105); chars(122101111);
+    chars(102032102); chars(110041059); chars(10032032); chars(32032115); chars(116097116); chars(117115061);
+    chars(102110000); apiArgs(s,false,false);
+    /* ;\n    c100cb_leave(&call);\n    return status;\n}\n */ chars(59010032); chars(32032032); chars(99049048); chars(48099098); chars(95108101); chars(97118101);
+    chars(40038099); chars(97108108); chars(41059010); chars(32032032); chars(32114101); chars(116117114);
+    chars(110032115); chars(116097116); chars(117115059); chars(10125010);
+    /* static inline int c100cb_register_ */ chars(115116097); chars(116105099); chars(32105110); chars(108105110); chars(101032105); chars(110116032);
+    chars(99049048); chars(48099098); chars(95114101); chars(103105115); chars(116101114); put(95); apiName(s); /* (const char *path,c100cb_type_ */ chars(40099111); chars(110115116); chars(32099104); chars(97114032); chars(42112097); chars(116104044);
+    chars(99049048); chars(48099098); chars(95116121); chars(112101095);
+    apiName(s); /*  *out) {\n    if (!out) return C100_CB_INVALID;\n    C100Callback *context;\n */ chars(32042111); chars(117116041); chars(32123010); chars(32032032); chars(32105102); chars(32040033);
+    chars(111117116); chars(41032114); chars(101116117); chars(114110032); chars(67049048); chars(48095067);
+    chars(66095073); chars(78086065); chars(76073068); chars(59010032); chars(32032032); chars(67049048);
+    chars(48067097); chars(108108098); chars(97099107); chars(32042099); chars(111110116); chars(101120116);
+    chars(59010000);
+    /*     int status=c100cb_open(path,c100cb_symbol_ */ chars(32032032); chars(32105110); chars(116032115); chars(116097116); chars(117115061); chars(99049048);
+    chars(48099098); chars(95111112); chars(101110040); chars(112097116); chars(104044099); chars(49048048);
+    chars(99098095); chars(115121109); chars(98111108); put(95); apiName(s); /* ,&context);\n */ chars(44038099); chars(111110116); chars(101120116); chars(41059010);
+    /*     if (!status) *out=(c100cb_type_ */ chars(32032032); chars(32105102); chars(32040033); chars(115116097); chars(116117115); chars(41032042);
+    chars(111117116); chars(61040099); chars(49048048); chars(99098095); chars(116121112); chars(101095000); apiName(s); /* ){c100cb_retained_ */ chars(41123099); chars(49048048); chars(99098095); chars(114101116); chars(97105110); chars(101100095); apiName(s);
+    /* ,context};\n    return status;\n}\n#endif\n */ chars(44099111); chars(110116101); chars(120116125); chars(59010032); chars(32032032); chars(114101116);
+    chars(117114110); chars(32115116); chars(97116117); chars(115059010); chars(125010035); chars(101110100);
+    chars(105102010);
+}
+
+void apiDeclaration(i32 s) {
+    /* \nextern int  */ chars(10101120); chars(116101114); chars(110032105); chars(110116032); apiSymbol(false); apiArgs(s,true,false); line();
+    /* static inline int c100_ */ chars(115116097); chars(116105099); chars(32105110); chars(108105110); chars(101032105); chars(110116032);
+    chars(99049048); chars(48095000); apiName(s); apiArgs(s,true,false);
+    /*  {\n    return  */ chars(32123010); chars(32032032); chars(32114101); chars(116117114); chars(110032000); apiSymbol(false); apiArgs(s,false,false); /* ;\n}\n */ chars(59010125); put(10);
+    apiCallbacks(s);
+}
+
+void apiHeader() {
+    /* / * Generated by C100. Experimental Linux x86-64 API.\n */ chars(47042032); chars(71101110); chars(101114097); chars(116101100); chars(32098121); chars(32067049);
+    chars(48048046); chars(32069120); chars(112101114); chars(105109101); chars(110116097); chars(108032076);
+    chars(105110117); chars(120032120); chars(56054045); chars(54052032); chars(65080073); chars(46010000);
+    /*  * Status 0 succeeds. Positive codes are C100 traps. On failure\n */ chars(32042032); chars(83116097); chars(116117115); chars(32048032); chars(115117099); chars(99101101);
+    chars(100115046); chars(32080111); chars(115105116); chars(105118101); chars(32099111); chars(100101115);
+    chars(32097114); chars(101032067); chars(49048048); chars(32116114); chars(97112115); chars(46032079);
+    chars(110032102); chars(97105108); chars(117114101); put(10);
+    /*  * the result and mutable views are untouched. Call the c100_ inline functions. * /\n */ chars(32042032); chars(116104101); chars(32114101); chars(115117108); chars(116032097); chars(110100032);
+    chars(109117116); chars(97098108); chars(101032118); chars(105101119); chars(115032097); chars(114101032);
+    chars(117110116); chars(111117099); chars(104101100); chars(46032067); chars(97108108); chars(32116104);
+    chars(101032099); chars(49048048); chars(95032105); chars(110108105); chars(110101032); chars(102117110);
+    chars(99116105); chars(111110115); chars(46032042); chars(47010000);
+    /* #ifndef C100_API1_ */ chars(35105102); chars(110100101); chars(102032067); chars(49048048); chars(95065080); chars(73049095); apiModule(false); /* _H\n#define C100_API1_ */ chars(95072010); chars(35100101); chars(102105110); chars(101032067); chars(49048048); chars(95065080);
+    chars(73049095); apiModule(false);
+    /* _H\n#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n */ chars(95072010); chars(35105110); chars(99108117); chars(100101032); chars(60115116); chars(100105110);
+    chars(116046104); chars(62010035); chars(105110099); chars(108117100); chars(101032060); chars(115116100);
+    chars(100101102); chars(46104062); chars(10035105); chars(110099108); chars(117100101); chars(32060115);
+    chars(116100098); chars(111111108); chars(46104062); put(10);
+    /* #ifdef C100_CALLBACKS\n#include "callback.h"\n#include <string.h>\n#endif\n */ chars(35105102); chars(100101102); chars(32067049); chars(48048095); chars(67065076); chars(76066065);
+    chars(67075083); chars(10035105); chars(110099108); chars(117100101); chars(32034099); chars(97108108);
+    chars(98097099); chars(107046104); chars(34010035); chars(105110099); chars(108117100); chars(101032060);
+    chars(115116114); chars(105110103); chars(46104062); chars(10035101); chars(110100105); chars(102010000);
+    /* #if !defined(__linux__) || !defined(__x86_64__) || UINTPTR_MAX != UINT64_MAX\n */ chars(35105102); chars(32033100); chars(101102105); chars(110101100); chars(40095095); chars(108105110);
+    chars(117120095); chars(95041032); chars(124124032); chars(33100101); chars(102105110); chars(101100040);
+    chars(95095120); chars(56054095); chars(54052095); chars(95041032); chars(124124032); chars(85073078);
+    chars(84080084); chars(82095077); chars(65088032); chars(33061032); chars(85073078); chars(84054052);
+    chars(95077065); chars(88010000);
+    /* #error C100 API requires x86-64 Linux LP64\n#endif\n */ chars(35101114); chars(114111114); chars(32067049); chars(48048032); chars(65080073); chars(32114101);
+    chars(113117105); chars(114101115); chars(32120056); chars(54045054); chars(52032076); chars(105110117);
+    chars(120032076); chars(80054052); chars(10035101); chars(110100105); chars(102010000);
+    /* #define C100_CALL_BAD_OUTPUT (-1)\n#define C100_CALL_NO_MEMORY (-2)\n */ chars(35100101); chars(102105110); chars(101032067); chars(49048048); chars(95067065); chars(76076095);
+    chars(66065068); chars(95079085); chars(84080085); chars(84032040); chars(45049041); chars(10035100);
+    chars(101102105); chars(110101032); chars(67049048); chars(48095067); chars(65076076); chars(95078079);
+    chars(95077069); chars(77079082); chars(89032040); chars(45050041); put(10);
+    /* #define C100_CALL_BAD_VIEW (-3)\n#define C100_CALL_ALIAS (-4)\n */ chars(35100101); chars(102105110); chars(101032067); chars(49048048); chars(95067065); chars(76076095);
+    chars(66065068); chars(95086073); chars(69087032); chars(40045051); chars(41010035); chars(100101102);
+    chars(105110101); chars(32067049); chars(48048095); chars(67065076); chars(76095065); chars(76073065);
+    chars(83032040); chars(45052041); put(10);
+}
+
+// Match the natural LP64 C layout. Assertions remain outside the
+// record guard to check earlier declarations from another header.
+i32 apiWidth(i32 k) {
+    if (k == BOOL) { return 1; }
+    i32 bits = cast<i32>(integerWidth(storageKind(k)));
+    if (bits < 0) { bits = -bits; }
+    return bits/8;
+}
+
+void apiRecord(i32 ty) {
+    i32 s = ty-STRUCT_BASE;
+    /* \n#ifndef  */ chars(10035105); chars(102110100); chars(101102032); cGuard(s); /* _DEFINED\n#define  */ chars(95068069); chars(70073078); chars(69068010); chars(35100101); chars(102105110); chars(101032000); cGuard(s); /* _DEFINED\n#define  */ chars(95068069); chars(70073078); chars(69068010); chars(35100101); chars(102105110); chars(101032000);
+    cGuard(s); /* _FIELD_COUNT  */ chars(95070073); chars(69076068); chars(95067079); chars(85078084); put(32); num(cells(ty)); /* \ntypedef struct  */ chars(10116121); chars(112101100); chars(101102032); chars(115116114); chars(117099116); put(32); cType(ty); /*  {\n */ chars(32123010);
+    i32 field = io_get(ARITY,s);
+    i32 align = 1;
+    i32 size = 0;
+    while (field != 0) {
+        i32 k = valueType(field);
+        chars(32032032); put(32); cType(k); put(32); cField(field); line();
+        i32 width = apiWidth(k);
+        if (align < width) { align = width; }
+        size = (size+width-1)/width*width+width;
+        field = io_get(LINK,field);
+    }
+    /* }  */ chars(125032000); cType(ty); /* ;\n#endif\n_Static_assert( */ chars(59010035); chars(101110100); chars(105102010); chars(95083116); chars(97116105); chars(99095097);
+    chars(115115101); chars(114116040); cGuard(s); /* _FIELD_COUNT== */ chars(95070073); chars(69076068); chars(95067079); chars(85078084); chars(61061000); num(cells(ty));
+    /*  && sizeof( */ chars(32038038); chars(32115105); chars(122101111); chars(102040000); cType(ty); /* )== */ chars(41061061); num((size+align-1)/align*align);
+    /*  && _Alignof( */ chars(32038038); chars(32095065); chars(108105103); chars(110111102); put(40); cType(ty); /* )== */ chars(41061061); num(align); /* , "C100  */ chars(44032034); chars(67049048); chars(48032000); cType(ty); /*  layout");\n */ chars(32108097); chars(121111117); chars(116034041); chars(59010000);
+    field = io_get(ARITY,s);
+    size = 0;
+    while (field != 0) {
+        i32 k = valueType(field);
+        i32 width = apiWidth(k);
+        size = (size+width-1)/width*width;
+        /* _Static_assert(offsetof( */ chars(95083116); chars(97116105); chars(99095097); chars(115115101); chars(114116040); chars(111102102);
+    chars(115101116); chars(111102040); cType(ty); put(44); cField(field); /* )== */ chars(41061061); num(size);
+        /*  && _Generic(&(( */ chars(32038038); chars(32095071); chars(101110101); chars(114105099); chars(40038040); put(40); cType(ty); /*  *)0)-> */ chars(32042041); chars(48041045); put(62); cField(field); put(44); cType(k);
+        /*  *:1,default:0), "C100  */ chars(32042058); chars(49044100); chars(101102097); chars(117108116); chars(58048041); chars(44032034);
+    chars(67049048); chars(48032000); cType(ty); put(46); cField(field); /* ");\n */ chars(34041059); put(10);
+        size = size+width;
+        field = io_get(LINK,field);
+    }
+}
+
+// Marshal in both directions using the same field transfers as imports.
+// A typed temporary establishes each private view element's effective
+// type before it is used by generated C100 code.
+void apiView(i32 k, i32 i, bool write) {
+    i32 ty = element(k);
+    if (!write) {
+        typeName(ty); /* *v */ chars(42118000); num(i); /* ;C100_STAGE(v */ chars(59067049); chars(48048095); chars(83084065); chars(71069040); put(118); num(i); /* ,n */ chars(44110000); num(i); put(41); line();
+    }
+    /* for(size_t j=0;j<n */ chars(102111114); chars(40115105); chars(122101095); chars(116032106); chars(61048059); chars(106060110); num(i); /* ;++j){ */ chars(59043043); chars(106041123);
+    if (write) {
+        cTransfer(ty,false); put(97); num(i); /* [j] */ chars(91106093); cSecond(ty); put(118); num(i); /* [j]); */ chars(91106093); chars(41059000);
+    } else {
+        typeName(ty); /* x={0}; */ chars(120061123); chars(48125059); cTransfer(ty,true); put(120); cSecond(ty); put(97); num(i);
+        /* [j]);v */ chars(91106093); chars(41059118); num(i); /* [j]=x; */ chars(91106093); chars(61120059);
+    }
+    put(125); put(10);
+    if (!write) {
+        typeName(k); cArgument(i); /* ={v */ chars(61123118); num(i); /* ,n */ chars(44110000); num(i); /* };\n */ chars(125059010);
+    }
+}
+
+void apiFunction(i32 s) {
+    i32 ty = io_get(SYMBOL,s);
+    integer(); apiSymbol(false); apiArgs(s,true,false);
+    /* {\nc100_tx tx={0};\n */ chars(123010099); chars(49048048); chars(95116120); chars(32116120); chars(61123048); chars(125059010);
+    if (ty != VOID) { /* C100_CLAIM(out,1, */ chars(67049048); chars(48095067); chars(76065073); chars(77040111); chars(117116044); chars(49044000); cType(ty); /* ,0,1);\n */ chars(44048044); chars(49041059); put(10); }
+    i32 i = 0;
+    i32 p = firstType(s);
+    while (i < io_get(ARITY,s)) {
+        i32 k = namedType(p);
+        if (sliceType(k)) {
+            /* C100_CLAIM(a */ chars(67049048); chars(48095067); chars(76065073); chars(77040097); num(i); /* ,n */ chars(44110000); num(i); put(44); cType(element(k)); put(44);
+            num(cells(element(k))); put(44);
+            if (mutableSlice(k)) { put(49); } else { put(48); }
+            put(41); line();
+        }
+        p = nextType(p);
+        i = i+1;
+    }
+    i = 0;
+    p = firstType(s);
+    while (i < io_get(ARITY,s)) {
+        i32 k = namedType(p);
+        if (sliceType(k)) { apiView(k,i,false); }
+        else {
+            typeName(k); cArgument(i); /* ={0}; */ chars(61123048); chars(125059000); cTransfer(k,true); cArgument(i);
+            cSecond(k); put(97); num(i); put(41); line();
+        }
+        p = nextType(p);
+        i = i+1;
+    }
+    /* C100_READY();\n */ chars(67049048); chars(48095082); chars(69065068); chars(89040041); chars(59010000);
+    if (ty != VOID) { typeName(ty); /* r= */ chars(114061000); }
+    functionName(s); put(40);
+    i = 0;
+    while (i < io_get(ARITY,s)) {
+        if (i > 0) { put(44); }
+        cArgument(i);
+        i = i+1;
+    }
+    put(41); line();
+    if (ty != VOID) {
+        cTransfer(ty,false); /* *out */ chars(42111117); put(116); cSecond(ty); /* r);\n */ chars(114041059); put(10);
+    }
+    i = 0;
+    p = firstType(s);
+    while (i < io_get(ARITY,s)) {
+        i32 k = namedType(p);
+        if (sliceType(k) && mutableSlice(k)) { apiView(k,i,true); }
+        p = nextType(p);
+        i = i+1;
+    }
+    /* return c100_finish(&tx,0);\n}\n */ chars(114101116); chars(117114110); chars(32099049); chars(48048095); chars(102105110); chars(105115104);
+    chars(40038116); chars(120044048); chars(41059010); chars(125010000);
+}
+
+void cApi() {
+    if (reg(TASK_RUNTIME) != 0) { fail(600,0,0); }
+    save(MODULE_ID,1);
+    save(SCOPE,io_get(SYMBOL,1));
+    save(C_RECORDS,0);
+    i32 selected = io_export(0,0);
+    i32 count = 0;
+    i32 s = reg(SCOPE);
+    while (s != 0) {
+        if (io_get(PUBLIC,s) == 1) {
+            if (io_get(SYMBOL,s) == TEMPLATE && selected == 0) { reject(400,s); }
+            if (kind(s+1) == 40 && (selected == 0 || io_export(start(s),finish(s)) == 1)) {
+                if (count == 64) { reject(400,s); }
+                save(API_NAMES+count,s);
+                count = count+1;
+            }
+        }
+        s = io_get(LINK,s);
+    }
+    if (count == 0 || (selected != 0 && count != selected)) { fail(301,0,0); }
+    // The scope chain is newest first. Emit in source order.
+    i32 i = count;
+    while (i > 0) { i = i-1; encodeApi(reg(API_NAMES+i),true); }
+    i32 channel = io_write(256);
+    apiHeader();
+    i = 0;
+    while (i < reg(C_RECORDS)) { apiRecord(reg(C_FIRST+i)); i = i+1; }
+    channel = io_write(257);
+    i = 0;
+    while (i < reg(C_RECORDS)) {
+        recordTransfer(reg(C_FIRST+i),true);
+        recordTransfer(reg(C_FIRST+i),false);
+        i = i+1;
+    }
+    i = count;
+    while (i > 0) {
+        i = i-1;
+        s = reg(API_NAMES+i);
+        encodeApi(s,false);
+        channel = io_write(256);
+        apiDeclaration(s);
+        channel = io_write(257);
+        apiFunction(s);
+    }
+    channel = io_write(256);
+    /* #endif\n */ chars(35101110); chars(100105102); put(10);
+    channel = io_write(257);
+}
+
 void taskEntry() {
     i32 count = io_async(-2, -2);
     /* INPUT( */ chars(73078080); chars(85084040);
@@ -8996,7 +9477,7 @@ void compile() {
     if (reg(SELECT_TASK) != 0) {
         if (reg(TASK_ENTRY) == 0) { fail(400, 0, 0); }
     } else {
-        if (reg(ENTRY) == 0 && io_mode() != 1 && io_mode() != 4 && io_mode() != C_HEADER) { fail(301, 0, 0); }
+        if (reg(ENTRY) == 0 && io_mode() != 1 && io_mode() != 4 && io_mode() != C_HEADER && io_mode() != EXPORT_BUILD) { fail(301, 0, 0); }
     }
     constants();
     visitModules(Phase.Calls);
@@ -9009,6 +9490,7 @@ void compile() {
     checkEffects();
     adapters();
     proveTermination();
+    if (io_mode() == EXPORT_BUILD) { cApi(); return; }
     if (reg(TASK_ENTRY) != 0) { taskEntry(); }
     else {
         if (reg(ENTRY) != 0) {

@@ -3,6 +3,7 @@
 #define _XOPEN_SOURCE 700
 #include "../runtime/host.h"
 #include "lock_stream.h"
+#include "export_elf.h"
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -15,7 +16,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { BUILD, CHECK_ONLY, TOKENS, EMIT_C, WRITE_LOCK, C_HEADER, IMPORT_BUILD };
+enum { BUILD, CHECK_ONLY, TOKENS, EMIT_C, WRITE_LOCK, C_HEADER, IMPORT_BUILD, EXPORT_BUILD };
 enum { MAX_BYTES = 2 * 1024 * 1024, MAX_ITEMS = 262144, BANKS = 12,
        PATH_BANK = 9, MAX_PATH = 4096, MAX_SOURCES = 1024 };
 typedef struct {
@@ -42,7 +43,11 @@ static size_t async_length;
 static int script_length;
 static unsigned char script[32768];
 static FILE *stream, *prototypes;
-static int writing_header;
+static int writing_header, api, writing_symbol;
+enum { MAX_EXPORTS = 64, MAX_SIGNATURE = 8192 };
+static const char *requested[MAX_EXPORTS], *expected[MAX_EXPORTS];
+static char signatures[MAX_EXPORTS][MAX_SIGNATURE];
+static unsigned nrequested, nexpected, siglen;
 static LockStream pin;
 static int lock_started, lock_complete_ok;
 extern char **environ;
@@ -103,6 +108,14 @@ void c100_host_init(int argc, char **argv) {
                  !output && i + 1 < argc) output = argv[++i];
         else if (!strcmp(argv[i], "--c-imports") && mode == BUILD && !adapter &&
                  i + 1 < argc && *argv[i+1]) adapter = argv[++i];
+        else if (!strcmp(argv[i], "--c-api") && mode == BUILD && !api) api = 1;
+        else if (!strcmp(argv[i], "--export") && mode == BUILD && nrequested < MAX_EXPORTS &&
+                 i + 1 < argc && *argv[i+1]) {
+            const char *name = argv[++i];
+            for (unsigned j = 0; j < nrequested; ++j)
+                if (!strcmp(name, requested[j])) fail("duplicate --export");
+            requested[nrequested++] = name;
+        }
         else if (!strcmp(argv[i], "--c-object") && mode == BUILD && !c_object &&
                  i + 1 < argc && *argv[i+1]) c_object = argv[++i];
         else if (!strcmp(argv[i], "--host") && i + 1 < argc && !bridge && mode != TOKENS) {
@@ -119,6 +132,8 @@ void c100_host_init(int argc, char **argv) {
         (print_result && script_length < 0) ||
         (async_name && (bridge || (mode != BUILD && mode != EMIT_C))))
         fail("invalid async options");
+    if ((nrequested && !api) || (api && (bridge || adapter || async_name || print_result)))
+        fail("invalid C export options");
     if ((c_object && !adapter) || (adapter && (bridge || async_name || lock)))
         fail("invalid C import options");
     if (bridge && (print_result || lock || mode == WRITE_LOCK || mode == C_HEADER)) fail("invalid host options");
@@ -138,7 +153,8 @@ void c100_host_init(int argc, char **argv) {
             >= (int)sizeof header) fail("installation path too long");
         struct stat src, dest;
         const char *sources[] = {input, header, "runtime/host.h", bridge ? bridge : adapter ? adapter : lock,
-                                 bridge ? "bootstrap/lock_stream.h" : c_object, NULL};
+                                 bridge ? "bootstrap/lock_stream.h" : c_object,
+                                 bridge ? "bootstrap/export_elf.h" : NULL, NULL};
         if (!stat(output, &dest)) {
             for (size_t i = 0; sources[i]; ++i)
                 if (!stat(sources[i], &src) && src.st_ino == dest.st_ino && src.st_dev == dest.st_dev)
@@ -159,7 +175,7 @@ void c100_host_init(int argc, char **argv) {
     if (fclose(src) || bad) fail("read failed");
     if (length > MAX_BYTES) fail("source exceeds 2 MiB");
     files[count++] = (SeedSource){input, 0, length, meta.st_dev, meta.st_ino};
-    if (mode == C_HEADER || adapter) {
+    if (mode == C_HEADER || adapter || api) {
         prototypes = tmpfile();
         if (!prototypes) fail(strerror(errno));
     }
@@ -169,7 +185,19 @@ void c100_host_init(int argc, char **argv) {
     } else if (mode == TOKENS) stream = stdout;
 }
 
-int io_mode(void) { return adapter ? IMPORT_BUILD : mode; }
+int io_mode(void) { return api ? EXPORT_BUILD : adapter ? IMPORT_BUILD : mode; }
+
+/* Match a checked declaration's source bytes to an explicit CLI selector.
+ * The compiler never copies raw option values into the output. */
+int io_export(int begin, int end) {
+    if (!api) fail("unexpected export request");
+    if (!begin && !end) return (int)nrequested;
+    if (begin < 0 || begin >= end || (size_t)end > files[0].size) fail("invalid export span");
+    size_t n = (size_t)(end - begin);
+    for (unsigned i = 0; i < nrequested; ++i)
+        if (strlen(requested[i]) == n && !memcmp(requested[i], data + begin, n)) return 1;
+    return 0;
+}
 int io_host(void) { return bridge != NULL; }
 
 /* Only a validated source span is compared with the requested entry.
@@ -324,6 +352,27 @@ int io_set(int bank, int index, int value) {
 }
 
 int io_write(int ch) {
+    /* Keep a bounded list of exact identifiers for linker visibility
+     * and the same post-link ELF validation used in stage zero. */
+    if (ch == 258 && api && !writing_symbol && nexpected < MAX_EXPORTS) {
+        writing_symbol = 1;
+        siglen = 0;
+        return 0;
+    }
+    if (writing_symbol && ch == 259 && siglen) {
+        expected[nexpected] = signatures[nexpected];
+        ++nexpected;
+        writing_symbol = 0;
+        return 0;
+    }
+    if (writing_symbol) {
+        if (siglen + 1 >= MAX_SIGNATURE ||
+            !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+              (ch >= '0' && ch <= '9' && siglen) || ch == '_')) fail("invalid export symbol");
+        signatures[nexpected][siglen++] = (char)ch;
+        return 0;
+    }
+    if (ch < 0 || ch > 257) fail("invalid output channel");
     /* Two byte streams, both private until semantic checking succeeds. */
     if (ch == 256 || ch == 257) {
         if (!prototypes || writing_header != (ch == 257)) fail("invalid output channel");
@@ -336,6 +385,7 @@ int io_write(int ch) {
 }
 
 int io_number(int value) {
+    if (writing_symbol) fail("expected symbol byte");
     FILE *dest = writing_header ? prototypes : stream;
     if (dest && fprintf(dest, "%d", value) < 0) fail("write failed");
     return 0;
@@ -520,6 +570,63 @@ static int native_dependency(const char *path, char *resolved) {
     return !fclose(f) && ok;
 }
 
+/* The self-hosting translation unit may pre-include the C99 seed runtime
+ * before GNU feature macros can take effect. Use the Linux libc declaration. */
+#ifndef RENAME_NOREPLACE
+extern int renameat2(int, const char *, int, const char *, unsigned);
+#define RENAME_NOREPLACE 1u
+#endif
+
+static int write_exports(const char *decl, const char *map) {
+    FILE *f = fopen(decl, "wb");
+    if (!f) return 0;
+    int ch;
+    while ((ch = getc(prototypes)) != EOF)
+        if (putc(ch, f) == EOF) break;
+    if (fclose(f) || ch != EOF || ferror(prototypes)) return 0;
+    f = fopen(map, "w");
+    if (!f) return 0;
+    fputs("{ global:\n", f);
+    for (unsigned i = 0; i < nexpected; ++i) fprintf(f, "  %s;\n", expected[i]);
+    fputs("local: *; };\n", f);
+    int bad = ferror(f);
+    return !fclose(f) && !bad;
+}
+
+static int compile_api(char *cc, char *include_dir) {
+    if (writing_symbol || !nexpected) fail("expected C exports");
+    struct stat st;
+    if (output[strlen(output)-1] == '/' || !lstat(output, &st) || errno != ENOENT)
+        fail("--c-api requires a new output directory");
+    char *base = strdup(output);
+    if (!base) fail("out of memory");
+    char *slash = strrchr(base, '/');
+    if (slash) slash[1] = 0;
+    char parent[MAX_PATH], tmp[MAX_PATH], lib[MAX_PATH], decl[MAX_PATH], map[MAX_PATH];
+    if (!realpath(slash ? base : ".", parent)) fail("invalid output directory");
+    free(base);
+    if (snprintf(tmp, sizeof tmp, "%s/.c100-api-XXXXXX", parent) >= (int)sizeof tmp ||
+        snprintf(lib, sizeof lib, "%s/libc100.so", tmp) >= (int)sizeof lib)
+        fail("output path too long");
+    if (!mkdtemp(tmp)) fail(strerror(errno));
+    /* All basenames, including the slash and NUL, fit the checked suffix. */
+    strcat(strcpy(lib, tmp), "/libc100.so");
+    strcat(strcpy(decl, tmp), "/c100.h");
+    strcat(strcpy(map, tmp), "/map");
+    char *cmd[] = {cc, "-std=c11", opt, "-fPIC", "-shared", "-Wl,-z,defs",
+        "-Wframe-larger-than=8192", "-Werror", "-o", lib, "-Xlinker", "--version-script",
+        "-Xlinker", map, "-DC100_EXPORTS", "-include", header, "-include", decl,
+        "-x", "c", "-", has_float ? "-DC100_STRICT" : NULL, "-iquote", include_dir, "-lm", NULL};
+    if (write_exports(decl, map) && seed_cc(cmd) && export_library(lib, expected, nexpected) &&
+        !unlink(map) && !renameat2(AT_FDCWD, tmp, AT_FDCWD, output, RENAME_NOREPLACE)) return 0;
+    unlink(map);
+    unlink(decl);
+    unlink(lib);
+    rmdir(tmp);
+    fputs("c100 seed: C API build or publication failed\n", stderr);
+    return 2;
+}
+
 /* stdin is the unpublished translation unit. An absolute temporary output
  * in the destination directory avoids Clang option or response-file parsing. */
 static int compile_native(void) {
@@ -564,6 +671,11 @@ static int compile_native(void) {
             if (!stat(output, &dest) && src.st_ino == dest.st_ino && src.st_dev == dest.st_dev)
                 fail("output would overwrite installed input");
         }
+    }
+    if (api) {
+        int status = compile_api(cc, include_dir);
+        while (used) close(fd[--used]);
+        return status;
     }
     char *parent = strdup(output);
     if (!parent) fail("out of memory");
@@ -659,6 +771,7 @@ static int compile_native(void) {
 int io_finish(void) {
     if ((lock || mode == WRITE_LOCK) && !lock_complete_ok) lock_failure();
     if (async_name && !has_tasks) return io_error(400, 0, 0);
+    if (api && (has_tasks || has_map)) return io_error(600, 0, 0);
     if (has_map && (bridge || adapter)) return io_error(200, 0, 0);
     if (adapter && has_tasks) return io_error(600, 0, 0);
     if (writing_header || (prototypes && (fflush(prototypes) || fseek(prototypes, 0, SEEK_SET))))

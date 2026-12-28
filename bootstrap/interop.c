@@ -2,6 +2,7 @@
  * Keep the internal LLVM slots and runtime local to this shared object. */
 #define _GNU_SOURCE
 #include "interop.h"
+#include "export_elf.h"
 #include "numerical.h"
 #include <elf.h>
 #include <errno.h>
@@ -469,66 +470,6 @@ static void visibility(FILE *out, const Interface *api) {
     fputs("local: *; };\n",out);
 }
 
-/* Do not dlopen newly built code in the compiler. Read the ELF export
- * table to catch stale or misconfigured linker output before publication. */
-static bool symbols(FILE *in, size_t size, const Interface *api) {
-    Elf64_Ehdr h;
-    if (fread(&h,sizeof h,1,in)!=1 || memcmp(h.e_ident,ELFMAG,SELFMAG) ||
-        h.e_ident[EI_CLASS]!=ELFCLASS64 || h.e_ident[EI_DATA]!=ELFDATA2LSB ||
-        h.e_machine!=EM_X86_64 || h.e_type!=ET_DYN || h.e_shentsize!=sizeof(Elf64_Shdr) ||
-        h.e_shoff>size || h.e_shnum>(size-h.e_shoff)/sizeof(Elf64_Shdr) ||
-        fseeko(in,(off_t)h.e_shoff,SEEK_SET)) return false;
-    Elf64_Shdr table={0}, strings;
-    for (unsigned i=0; i<h.e_shnum; ++i) {
-        Elf64_Shdr s;
-        if (fread(&s,sizeof s,1,in)!=1) return false;
-        if (s.sh_type==SHT_DYNSYM) {
-            if (table.sh_type) return false;
-            table=s;
-        }
-    }
-    if (table.sh_entsize!=sizeof(Elf64_Sym) || table.sh_size%sizeof(Elf64_Sym) ||
-        table.sh_size>4096*sizeof(Elf64_Sym) || table.sh_offset>size ||
-        table.sh_size>size-table.sh_offset || table.sh_link>=h.e_shnum ||
-        fseeko(in,(off_t)(h.e_shoff+sizeof(Elf64_Shdr)*table.sh_link),SEEK_SET) ||
-        fread(&strings,sizeof strings,1,in)!=1 || strings.sh_type!=SHT_STRTAB ||
-        strings.sh_size>1024*1024 || strings.sh_offset>size ||
-        strings.sh_size>size-strings.sh_offset ||
-        fseeko(in,(off_t)strings.sh_offset,SEEK_SET)) return false;
-    char *names=malloc(strings.sh_size);
-    if (!names) return false;
-    bool valid=fread(names,strings.sh_size,1,in)==1 && !fseeko(in,(off_t)table.sh_offset,SEEK_SET);
-    bool found[C_API_EXPORTS]={false};
-    unsigned count=0;
-    for (size_t i=0; valid && i<table.sh_size/sizeof(Elf64_Sym); ++i) {
-        Elf64_Sym s;
-        if (fread(&s,sizeof s,1,in)!=1) { valid=false; break; }
-        if (s.st_shndx==SHN_UNDEF || ELF64_ST_BIND(s.st_info)==STB_LOCAL) continue;
-        if (ELF64_ST_TYPE(s.st_info)!=STT_FUNC || s.st_shndx>=h.e_shnum ||
-            ELF64_ST_VISIBILITY(s.st_other)!=STV_DEFAULT || s.st_name>=strings.sh_size ||
-            !memchr(names+s.st_name,0,strings.sh_size-s.st_name)) {
-            valid=false;
-            break;
-        }
-        unsigned j=0;
-        while (j<api->count && strcmp(names+s.st_name,api->items[j].symbol)) ++j;
-        if (j==api->count || found[j]) { valid=false; break; }
-        found[j]=true;
-        ++count;
-    }
-    free(names);
-    return valid && count==api->count;
-}
-
-static bool library(const char *path, const Interface *api) {
-    struct stat st;
-    if (lstat(path,&st) || !S_ISREG(st.st_mode) || st.st_size<=0) return false;
-    FILE *in=fopen(path,"rb");
-    if (!in) return false;
-    bool ok=symbols(in,(size_t)st.st_size,api);
-    return !fclose(in) && ok;
-}
-
 int c_api(Context *c, Program *p, const Options *o, const CExports *request) {
     Interface *api=arena_alloc(c,sizeof *api);
     if (!exports(c,p,request,api)) {
@@ -581,7 +522,9 @@ int c_api(Context *c, Program *p, const Options *o, const CExports *request) {
                  "-std=c11","-I",headers,"-shared","-fPIC","-Wl,-z,defs",
                  "-Xlinker","--version-script","-Xlinker",path[MAP],
                  path[ADAPTER],path[IR],rt,c->uses_float ? "-lm" : NULL,NULL};
-    if (spawn_tool(cmd) || !library(path[LIBRARY],api)) {
+    const char *expected[C_API_EXPORTS];
+    for (unsigned j=0; j<api->count; ++j) expected[j]=api->items[j].symbol;
+    if (spawn_tool(cmd) || !export_library(path[LIBRARY],expected,api->count)) {
         fputs("c100: failed to build the requested C API exports\n",stderr);
         goto cleanup;
     }
