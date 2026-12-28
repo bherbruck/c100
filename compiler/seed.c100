@@ -14530,6 +14530,12 @@ void importFunction(i32 pass) {
         checkImport(first,s,ty,count);
         if (guardDiagnostic()) { coverageEntry(s); }
         if (io_mode()==DOC_GRAPH) { docSave(first,s,at()-1); }
+        if (navigating()) {
+            // The semicolon delimits a foreign signature.
+            set(VM_MID,s,io_get(VM_SITE,at()-1));
+            set(VM_SIZE,s,first+1);
+            set(VM_SIZE,s+1,at()-1);
+        }
         declare(s,ty,first,at()-1);
         set(ARITY,s,count);
         set(ARITY,s+1,first);
@@ -24421,6 +24427,257 @@ void bindingTemplate(i32 s,u64 revision) {
     irByte(93); irByte(125);
 }
 
+// The API table describes named concrete declarations in the root file.
+// Use the parser's original token spans for type spellings and clauses.
+// Resolved payload names share the navigation type printer's node bound.
+void bindingApiText(i32 first,i32 end) {
+    irByte(34);
+    while (first<end) { jsonChar(io_read(first)); first=first+1; }
+    irByte(34);
+}
+
+void bindingApiEffects(i32 mask) {
+    if (mask==UNKNOWN) { /* "unknown" */ irText(2512409903385787042); return; }
+    irByte(91);
+    i32 bit=1;
+    while (bit<=256) {
+        if (mask/bit%2!=0) {
+            if (mask%bit!=0) { irByte(44); }
+            irByte(34); docEffectBit(bit); irByte(34);
+        }
+        bit=bit*2;
+    }
+    irByte(93);
+}
+
+void bindingApiAllocation(i32 mask) {
+    if (mask==UNKNOWN) { /* "unknown" */ irText(2512409903385787042); return; }
+    if (mask%2!=0) { /* "possible" */ irText2(7339050240243922978,34); return; }
+    /* "none" */ irText(1195575605026);
+}
+
+void bindingApiMode(i32 ty) {
+    if (ownedPtr(ty)) { /* "own" */ irText(9359456162); return; }
+    if (mutPtr(ty) || mutableSlice(ty)) { /* "exclusive" */ irText2(8562415666223526562,4453); return; }
+    if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { /* "shared" */ irText(19583604207794594); return; }
+    /* "value" */ irText(153035549997858);
+}
+
+void bindingApiResolved(i32 ty) {
+    set(VM_SIZE,0,4096);
+    irByte(34); docType(ty); irByte(34);
+}
+
+void bindingApiErrors(i32 ty) {
+    if (!tagged(ty)) { /* ,"errors":[] */ irText2(2515202664008601900,1535418); return; }
+    i32 err=errorType(ty);
+    if (err==0) { /* ,"family":"Option" */ irText2(2518553767913820460,2512374514475847994); }
+    else { /* ,"family":"Result" */ irText2(2518553767913820460,2515739432082247994); }
+    /* ,"successType": */ irText2(8351810190139248940,2002205293780); bindingApiResolved(successType(ty));
+    if (err!=0) { /* ,"errorType": */ irText2(8766761896752271660,122204912); bindingApiResolved(err); }
+    /* ,"errors":[ */ irText2(2515202664008601900,11706);
+    if (err==0) { /* "None" */ irText(1195575600930); }
+    else {
+        if (enumType(err)) {
+            i32 s=err-ENUM_BASE;
+            i32 member=s+2;
+            while (true) {
+                irByte(34); docQualified(s); irByte(46); indexName(member); irByte(34);
+                if (kind(member+1)!=44 || kind(member+2)!=ID) { break; }
+                irByte(44); member=member+2;
+            }
+        } else { bindingApiResolved(err); }
+    }
+    irByte(93);
+}
+
+void bindingApiClauses(i32 s,i32 tag) {
+    irByte(91);
+    i32 q=io_get(ARITY,s-1);
+    bool first=true;
+    while (q!=0) {
+        if (kind(q)==tag || (tag==ENSURES && kind(q)==ACCURACY)) {
+            if (!first) { irByte(44); }
+            first=false;
+            i32 end=finish(q)-1;
+            if (kind(q)==ACCURACY) {
+                // Accuracy is verified separately and has no ordinary
+                // expression tree. Locate its outer closing delimiter.
+                i32 t=q+2;
+                i32 depth=1;
+                while (depth>0 && t<io_get(VM_FRAME,0)) {
+                    if (kind(t)==40) { depth=depth+1; }
+                    if (kind(t)==41) { depth=depth-1; }
+                    t=t+1;
+                }
+                if (depth!=0) { reject(700,q); }
+                end=io_get(VM_SITE,t-1);
+            }
+            bindingApiText(io_get(VM_END,q+1),end);
+        }
+        q=io_get(RIGHT,q);
+    }
+    irByte(93);
+}
+
+// use=0 publishes the declaration's interface. Indirect use=1 consumes
+// only the promised effect bound. Direct use=2 consumes inferred effects.
+void bindingApiCallable(i32 s,i32 use) {
+    bool apiSlot=alias(s) || callbackToken(s);
+    bool borrowed=callbackRef(-s);
+    bool polling=asyncDecl(s);
+    i32 declared=declaredBound(s);
+    i32 inferredMask=inferredBound(s);
+    if (apiSlot) { inferredMask=UNKNOWN; }
+    i32 published=declared;
+    if (published==UNKNOWN) { published=inferredMask; }
+    i32 effective=published;
+    if (use==1) { effective=declared; }
+    if (use==2) { effective=inferredMask; }
+    if (polling) { /* "kind":"async" */ irText2(7008983202100049314,9336241395); }
+    else { /* "kind":"sync" */ irText2(8306019894782752162,72939385); }
+    if (borrowed) { /* ,"representation":"fn_ref" */ irText3(7343004392460423468,4198968380093921902,19592400296719138); }
+    else { /* ,"representation":"thin" */ irText3(7343004392460423468,4198968380093921902,1197980924450); }
+    /* ,"callingConvention":"c100","effectSummary":{ */ irText5(7484322215714410796,8058016663647008707,2477192611560853870,6046521404279050540,8895888885880157941);
+    /* "version":2,"declared": */ irText3(2512374514211978018,7050824120502262074,15642211058); bindingApiEffects(declared);
+    /* ,"inferred": */ irText2(7342498167769420076,954724); bindingApiEffects(inferredMask);
+    /* ,"published": */ irText2(7559194556877246764,122204773); bindingApiEffects(published);
+    /* },"effects": */ irText2(8414860688772077181,954739); bindingApiEffects(effective);
+    if (polling) {
+        /* ,"creationEffects":["alloc"],"pollEffects": */ irText5(8058016216961831212,2515211044269957870,2506182165887757754,7389196868561442397,256286043730662); bindingApiEffects(effective);
+        /* ,"pollAllocation": */ irText2(7843308364166336812,4198968380093919727); bindingApiAllocation(effective);
+        /* ,"frameAllocation":"dynamic","requiresAt":"creation" */ irText6(7819259877256696108,2512374514444728300,7193294304611733818,8274193946876876322,8270449301529852389,153343171047653);
+        /* ,"ensuresAt":"completion","progress":"unknown" */ irText6(8343986688151343404,8132303671196695105,2474881338411135724,2515206718434834800,7993818380318363962,34);
+        /* ,"requiresExecutor":true,"allocation":"required" */ irText6(7342459138040697132,8277567385427124979,7008923936123329826,7989288595862845036,8274193946876878114,569957);
+    } else { /* ,"allocation": */ irText2(8413726303636181292,15642376169); bindingApiAllocation(effective); }
+    /* ,"modes":[ */ irText2(4198990025376616748,91);
+    i32 p=firstType(s);
+    i32 n=io_get(ARITY,s);
+    while (n>0) {
+        if (n!=io_get(ARITY,s)) { irByte(44); }
+        if (apiSlot) { bindingApiMode(io_get(VM_SIZE,p)); }
+        else { bindingApiMode(io_get(VM_MID,typeEnd(p)+1)); }
+        p=nextType(p); n=n-1;
+    }
+    /* ],"result": */ irText2(8419998053532472925,7458);
+    i32 resultType=io_get(SYMBOL,s);
+    i32 begin=io_get(VM_SIZE,s);
+    i32 last=s-1;
+    if (apiSlot) {
+        if (kind(p)==41) { p=p+1; }
+        begin=p+1;
+        last=typeEnd(begin);
+    }
+    bindingApiText(io_get(VM_SITE,begin),io_get(VM_END,last));
+    /* ,"typeArguments":[] */ irText3(7486397854273835308,6590045671072036597,93);
+    bindingApiErrors(resultType);
+    /* ,"resultMode": */ irText2(5614215975713673516,15642227311); bindingApiMode(resultType);
+    /* ,"requires": */ irText2(7342459138040697132,954739); bindingApiClauses(s,REQUIRES);
+    /* ,"ensures": */ irText2(8343986688151343404,7458); bindingApiClauses(s,ENSURES);
+    if (borrowed) { /* ,"size":16 */ irText2(3563626242043072812,54); }
+    else { /* ,"size":8 */ irText(4068029400308568364); }
+    /* ,"alignment":8,"captures":[] */ irText4(7339665895336726828,7045469727632177774,6590045667054156400,93);
+}
+
+// A null capability prefix is conservative. Grant the external-write
+// exception only for checked mutable slices or observed cancellation,
+// excluding unknown calls, pointer operations and captured state.
+i32 bindingApiCaps(i32 s) {
+    i32 mask=declaredBound(s);
+    if (mask==UNKNOWN) { mask=inferredBound(s); }
+    bool polling=asyncDecl(s);
+    i32 count=1;
+    if (polling) {
+        if (mask>=128 || mask/4%2!=0) { return 0; }
+        count=3;
+        if (mask/32%2!=0) { count=4; }
+        if (mask/2%2==0) { return count; }
+    } else {
+        if (mask==0 || mask==1) { return mask+1; }
+        if (mask!=EXTERNAL) { return 0; }
+        i32 p=firstType(s);
+        i32 n=io_get(ARITY,s);
+        while (n>0 && !mutableSlice(io_get(VM_MID,typeEnd(p)+1))) {
+            n=n-1; p=nextType(p);
+        }
+        if (n==0) { return 0; }
+    }
+    if (mask!=inferredBound(s)) { return 0; }
+    i32 t=io_get(VM_SIZE,s+1);
+    bool observed=false;
+    while (t<io_get(VALUE,s+1)) {
+        if (kind(t)==CANCEL || kind(t)==CANCELLED) { observed=true; }
+        if (kind(t)==FN || kind(t)==ARENA || viewKeyword(kind(t)) || pointer(valueType(t))) { return 0; }
+        if (polling && (kind(t)==SPAWN || kind(t)==WAIT || mutableSlice(valueType(t)))) { return 0; }
+        if (kind(t)==40 && io_get(LEFT,t)!=0) {
+            i32 callee=io_get(LEFT,t);
+            if (kind(callee)!=ID || !directName(callee) ||
+                inferredBound(-valueType(callee))!=0 || asyncDecl(-valueType(callee))) { return 0; }
+            i32 promise=declaredBound(-valueType(callee));
+            if (polling && promise!=UNKNOWN && promise/2%2!=0) { return 0; }
+        }
+        t=t+1;
+    }
+    if (polling && !observed) { return 0; }
+    return count;
+}
+
+void bindingApiRow(i32 s,u64 revision) {
+    /* {"schema":1,"id":" */ irText2(2505047228301496699,2482762292400953530); docQualified(s);
+    /* ","revision": */ irText2(7631252495310296610,122206063); writeRevision(revision);
+    /* ,"public": */ irText2(2506155774967550252,58); ivBool(io_get(PUBLIC,s)==1);
+    /* ,"start": */ irText(4198994869305004332); irNum(io_get(VM_LOW,s));
+    /* ,"end": */ irText(256282004640044); irNum(io_get(VM_HIGH,s));
+    bindingSignature(s); irByte(34); irByte(44);
+    bindingApiCallable(s,0);
+    /* ,"parameters":[ */ irText2(8416021604466430252,3142378649957);
+    i32 p=firstType(s);
+    i32 n=io_get(ARITY,s);
+    while (n>0) {
+        if (n!=io_get(ARITY,s)) { irByte(44); }
+        i32 last=typeEnd(p);
+        i32 ty=io_get(VM_MID,last+1);
+        /* {"name":" */ irText(2482762327967633787); indexName(last+1);
+        /* ","type": */ irText(4198928836328986146); bindingApiText(io_get(VM_SITE,p),io_get(VM_END,last));
+        /* ,"mode": */ irText(32804128291508524); bindingApiMode(ty);
+        if (ty<0) {
+            /* ,"callable":{ */ irText2(7837819602090905900,258904421); bindingApiCallable(-ty,1); irByte(125);
+        }
+        irByte(125);
+        p=nextType(p); n=n-1;
+    }
+    /* ],"targets":["x86_64-pc-linux-gnu"], */ irText4(8415995795778082397,6876121154179731827,7985921651303471670,3223042066752437365);
+    /* "availability":"available","verification": */ irText5(7621646819172135074,8557553777786041580,3190122376146400481,7045783995071167266,2002224149748);
+    if (terminating(s)) { /* "verified" */ irText2(7263082677091793698,34); }
+    else { /* "unknown" */ irText(2512409903385787042); }
+    /* ,"stability":"experimental","capabilities": */ irText5(7627311157373358380,7341398637777829108,2511187418241791218,7841764272927985964,256286012373609);
+    i32 count=bindingApiCaps(s);
+    if (count==0) { /* null */ irText(228276974); }
+    else {
+        /* ["core" */ irText(153034751005019);
+        if (count>=2) { /* ,"alloc" */ irText(19579548170998060); }
+        if (count>=3) { /* ,"async" */ irText(19579517315600684); }
+        if (count>=4) { /* ,"io" */ irText(9361314092); }
+        irByte(93);
+    }
+    irByte(125);
+}
+
+void bindingApi(u64 revision) {
+    /* ,"api":[ */ irText(51484729112285484);
+    i32 t=1;
+    bool first=true;
+    while (t<io_get(VM_FRAME,1026)) {
+        if (io_get(VM_OP,t)==t && io_get(VM_ARG,t)==12 && io_get(SYMBOL,t)!=TEMPLATE) {
+            if (!first) { irByte(44); }
+            first=false;
+            bindingApiRow(t,revision);
+        }
+        t=t+1;
+    }
+    irByte(93);
+}
+
 // A postfix call owns the opening parenthesis. Keep the spelling at
 // the point of dispatch before outer groups change expression spans.
 // VM_FRAME holds only a token per call after the specialization table.
@@ -24474,20 +24731,6 @@ void bindingCallName(i32 s) {
     irByte(34); docQualified(s); irByte(34);
 }
 
-void bindingCallEffects(i32 mask) {
-    if (mask==UNKNOWN) { /* "unknown" */ irText2(62451706096237218,34); return; }
-    irByte(91);
-    i32 bit=1;
-    while (bit<=256) {
-        if (mask/bit%2!=0) {
-            if (mask%bit!=0) { irByte(44); }
-            irByte(34); docEffectBit(bit); irByte(34);
-        }
-        bit=bit*2;
-    }
-    irByte(93);
-}
-
 void bindingCallRecord(i32 t) {
     i32 caller=io_get(VM_LOW,t);
     i32 s=io_get(VM_HIGH,t);
@@ -24513,8 +24756,8 @@ void bindingCallRecord(i32 t) {
         if (callbackRef(-s)) { /* fn_ref */ irText(3532045940582); } else { /* thin */ irText(232420468); }
     }
     /* ","callingConvention":"c100","effects": */ irText5(59588471230600738,62372781784888302,55883581194237172,57866278060955697,256286043730662);
-    if (direct) { bindingCallEffects(inferredBound(s)); }
-    else { bindingCallEffects(declaredBound(s)); }
+    if (direct) { bindingApiEffects(inferredBound(s)); }
+    else { bindingApiEffects(declaredBound(s)); }
     irByte(125);
 }
 
@@ -24554,15 +24797,15 @@ void bindingTaskRecord(i32 t) {
         else { if (poll) { /* await */ irText(31360318433); } else { /* join */ irText(232421354); } }
     }
     /* ","callerTypeArguments": */ irText3(57336671416915490,58487483236510322,32804613620594421); bindingCallArgs(caller);
-    /* ,"operationEffects": */ irText3(65732749467308332,56179780306581481,122206708); bindingCallEffects(effects);
+    /* ,"operationEffects": */ irText3(65732749467308332,56179780306581481,122206708); bindingApiEffects(effects);
     if (creation!=0) {
         /* ,"creation":{"start": */ irText3(59623278751830316,65809171316520815,15642474849); irNum(start(creation));
         /* ,"end": */ irText(256282004640044); irNum(finish(creation)); irByte(125);
         if (poll) {
             /* ,"pollEffects": */ irText2(57728100535636268,256286043730662);
             i32 s=io_get(VM_HIGH,creation);
-            if (s>0) { bindingCallEffects(inferredBound(s)); }
-            else { bindingCallEffects(declaredBound(-s)); }
+            if (s>0) { bindingApiEffects(inferredBound(s)); }
+            else { bindingApiEffects(declaredBound(-s)); }
         }
     }
     irByte(125);
@@ -24613,6 +24856,7 @@ void bindingReport() {
     // Compute the graph digest once, even for a large template library.
     u64 revision=revisionValue();
     bindingMetadata(revision);
+    bindingApi(revision);
     /* ,"templates":[ */ irText2(8413765920668586284,24549833189);
     first=true;
     t=1;
@@ -25476,7 +25720,13 @@ void function(i32 pass) {
             skipGroup();
         }
         if (io_mode()==DOC_GRAPH && pass==0) { docSave(first,s,at()); set(VM_LOW,s,resultStart); }
-        if (navigating() && pass==0) { navSignature(s); }
+        if (navigating() && pass==0) {
+            navSignature(s);
+            // A named concrete declaration and its opening parenthesis
+            // have no template tuple or callback parameter type slots.
+            set(VM_SIZE,s,resultStart);
+            set(VM_SIZE,s+1,at());
+        }
         i32 bodyStart=at();
         skipBlock();
         if (polling) { taskSignature(s, first, k, count); }

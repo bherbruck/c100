@@ -2205,9 +2205,16 @@ def discovery_commands(folder):
         for field in ("schema", "ok", "module", "revision", "runtimeABI", "target",
                       "executor", "diagnostics", "templates"):
             assert report[field] == hosted[field], (path, field, report[field])
+        # The API table covers concrete source declarations. Synthetic
+        # instances have a firstUse and remain outside this projection.
+        expected = [row for row in hosted["api"] if "firstUse" not in row]
+        assert report["api"] == expected, (path, report["api"], expected)
+        assert all(row["revision"] == report["revision"] and not row["typeArguments"]
+                   for row in report["api"])
         return report, hosted["symbols"]
 
-    for path in sorted((BUILD.parent / "examples").glob("*.c100")):
+    examples = BUILD.parent / "examples"
+    for path in sorted([*examples.glob("*.c100"), *examples.glob("*/*.c100")]):
         report, rows = detail(path)
         if path.name not in ("midpoint.c100", "async.c100"):
             continue
@@ -2224,10 +2231,59 @@ def discovery_commands(folder):
         source.write_bytes(b"module kind;\r\npub async T one<T>(T x){return x;}\r\n"
                            b"async i32 answer(){return await one::<i32>(42);}"
                            b"T unused<T,U>(T x,U y) /* } */ {return x;}")
-        templates = detail(source)[0]["templates"]
+        template_report, _ = detail(source)
+        assert [f["id"] for f in template_report["api"]] == ["kind.answer"]
+        templates = template_report["templates"]
         assert [t["kind"] for t in templates] == ["async", "sync"]
         assert [t["typeParameters"] for t in templates] == [["T"], ["T", "U"]]
         assert all(t["verification"] == "unknown" for t in templates)
+        # Preserve escaped source spellings, contract text, typed errors,
+        # and the distinction between a slot's promised and inferred effects.
+        source.write_text("""module codec;
+            enum Code { Missing, Dirty, Fault };
+            type Item=u32;
+            type Work=fn_ref(Item input) -> Result<Item, Code> #pure;
+            type Async=async fn(i32) -> i32;
+            pub #pure Result<Item, Code> run(Work fn_value, Item n)
+                #requires(n != 0)
+                #ensures( true /* ) 🌒 } "quoted" */ )
+                {return fn_value(n);}
+            pub #pure Option<Item> maybe(Item n){if(n==0){return None;}return Some(n);}
+            pub void clear(slice_mut<u8> data){if(data.len>0){data[0]=0;}}
+            void callback(Async f){}
+            pub #pure #terminates u32 keep(u32 n){return n;}
+        """.replace("\n", "\r\n"))
+        rows = detail(source)[0]["api"]
+        assert rows[0]["errors"] == ["codec.Code." + e for e in ("Missing", "Dirty", "Fault")]
+        assert rows[0]["ensures"] == [' true /* ) 🌒 } "quoted" */ ']
+        work = rows[0]["parameters"][0]["callable"]
+        assert work["representation"] == "fn_ref" and work["size"] == 16
+        assert work["effectSummary"]["inferred"] == "unknown" and work["effects"] == []
+        assert rows[1]["errors"] == ["None"]
+        assert rows[2]["modes"] == ["exclusive"] and rows[2]["capabilities"] == ["core"]
+        assert rows[3]["parameters"][0]["callable"]["pollAllocation"] == "unknown"
+        assert [f["id"] for f in rows if f["verification"] == "verified"] == ["codec.keep"]
+        source.write_text("""module caps;
+            type Call=fn(slice_mut<u8> bytes)->void #effects(external_write);
+            void apply(Call writer,slice_mut<u8> bytes){writer(bytes);}
+            void direct(slice_mut<u8> bytes){if(bytes.len!=0){bytes[0]=2;}}
+            void wrapper(slice_mut<u8> bytes){direct(bytes);}
+            void subview(slice_mut<u8> bytes){if(bytes.len>1){auto a=view_mut(bytes,0,1);a[0]=2;}}
+        """)
+        rows = detail(source)[0]["api"]
+        assert [r["capabilities"] for r in rows] == [None, ["core"], None, None]
+        source.write_text("module ffi; #extern_c i32 sample(i32 x) /* ; */ ;")
+        foreign, = detail(source)[0]["api"]
+        assert foreign["signature"] == "#extern_c i32 sample(i32 x) /* ; */ "
+        assert foreign["result"] == "i32" and foreign["verification"] == "unknown"
+        assert foreign["capabilities"] is None and "foreign" in foreign["effects"]
+        # A failure after a valid declaration must not publish any API rows.
+        source.write_text("module broken; i32 early(){return 0;}"
+                          "pub #pure #terminates u8 bad(u8 n){return n+1;}")
+        failed = run("index", source, "--bindings", status=1)
+        assert not failed.stdout and b"E0700" in failed.stderr
+        source.write_text("module empty; type Number=u32;")
+        assert not detail(source)[0]["api"]
         source.write_text("module entry; import answer; i32 main(){return answer.get();}")
         dep.write_text("module answer; pub i32 get(){return 42;}")
         subprocess.run([cli, "lock", source, "--root", root, "-o", pin], check=True, timeout=15)
@@ -2235,6 +2291,8 @@ def discovery_commands(folder):
         expected = run("index", source, "--root", root).stdout
         snapshot = json.loads(expected)
         assert snapshot["revision"] == json.loads(run("check", source, *opts, "--json").stdout)["revision"]
+        main, = snapshot["api"]
+        assert main["id"] == "entry.main" and main["effects"] == []
         rows = snapshot["symbols"]
         use, = [r for r in rows if r["name"] == "get"]
         assert use["file"] == dep.name and not use["declaration"]
@@ -2251,9 +2309,15 @@ def discovery_commands(folder):
         changed = json.loads(run("status", source, "--root", root).stdout)
         assert changed["revision"] != snapshot["revision"]
         assert changed["symbols"] == rows
+        assert changed["api"] == [dict(main, revision=changed["revision"])]
         for command in ("index", "status"):
             assert not run(command, source, *opts, status=1).stdout
-        dep.write_text(dep.read_text().replace("43", "true"))
+        dep.write_text("module answer; pub i32 get(){auto p=alloc(43);free(p);return 43;}")
+        changed = json.loads(run("index", source, "--bindings", "--root", root).stdout)
+        assert changed["api"][0]["effects"] == ["alloc", "external"]
+        assert changed["api"][0]["revision"] == changed["revision"] != snapshot["revision"]
+        assert not run("index", source, "--bindings", *opts, status=1).stdout
+        dep.write_text("module answer; pub i32 get(){return true;}")
         assert not run("index", source, "--root", root, status=1).stdout
         dep.unlink()
         dep.symlink_to(source)
