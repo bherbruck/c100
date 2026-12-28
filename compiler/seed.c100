@@ -2103,7 +2103,12 @@ i32 pointerExpr(i32 t) {
         projected = place;
         a = io_get(LEFT, a);
     }
-    if (sliceType(valueType(a))) { reject(200, place); }
+    if (sliceType(valueType(a))) {
+        if (exclusive && !mutableSlice(valueType(a))) { reject(500, place); }
+        // A named slice remains in the loan chain. A temporary view
+        // has no binding, so link directly to its checked source.
+        if (viewKeyword(kind(a))) { a = io_get(LEFT, a); }
+    }
     if (kind(a) == DEREF) { a = io_get(LEFT, a); }
     if (kind(a) != ID) { reject(500, place); }
     i32 source = io_get(LEFT, a);
@@ -2881,15 +2886,20 @@ i32 firstProjection(i32 t) {
     return t;
 }
 
-// Check every subscript exactly once in source order, before loading
-// the value or evaluating a store's RHS. Only the root can be a slice.
-void checkPath(i32 first, i32 last, i32 place) {
+// Evaluate any temporary root (including a view and both its bounds)
+// once before checking subscripts in order. Only the root can be a
+// slice. Keep a named object in place so index side effects are visible.
+// Loads, stores and address-taking all use these same checked indices.
+i32 checkPath(i32 base, i32 first, i32 last) {
+    i32 place = 0;
+    if (kind(base) != ID && kind(base) != DEREF) { place = emit(base, valueType(base)); }
     i32 t = first;
     while (t != 0) {
         if (kind(t) == INDEX) { set(OPERAND, t, checkedIndex(t, place)); }
-        if (t == last) { return; }
+        if (t == last) { break; }
         t = io_get(NEXT, t);
     }
+    return place;
 }
 
 // A bare owner assignment refills its slot. Only a dereference or
@@ -2922,12 +2932,8 @@ i32 readPlace(i32 t) {
     i32 first = firstProjection(last);
     i32 base = last;
     if (first != 0) { base = io_get(LEFT, first); }
-    i32 place = 0;
     // Even .len evaluates its base, including calls and checked indices.
-    // Load from the original object after the checked indices. A
-    // snapshot taken here would miss writes made by the index itself.
-    if (kind(base) != ID && kind(base) != DEREF) { place = emit(base, valueType(base)); }
-    checkPath(first, last, place);
+    i32 place = checkPath(base, first, last);
     i32 dest = newTemp(valueType(t));
     if (kind(t) == LENGTH) { sequenceLength(last, place); }
     else { emitPlace(base, place, first, last); }
@@ -3083,9 +3089,10 @@ i32 pointerValue(i32 t) {
         // aggregate would give the loan the wrong address and lifetime.
         i32 last = io_get(RIGHT, t);
         i32 first = firstProjection(last);
-        checkPath(first, last, 0);
+        i32 base = io_get(LEFT, first);
+        i32 place = checkPath(base, first, last);
         i32 ref = newTemp(valueType(t));
-        put(38); emitPlace(io_get(LEFT, first), 0, first, last); line();
+        put(38); emitPlace(base, place, first, last); line();
         return ref;
     }
     i32 dest = newTemp(valueType(t));
@@ -5589,12 +5596,12 @@ i32 statement() {
                 if (sharedPtr(valueType(ptr)) || io_get(SYMBOL, path) != ID) { reject(400, target); }
                 checkAccess(path, target, EXCLUSIVE, at());
                 advance();
-                checkPath(access, target, 0);
+                i32 place = checkPath(base, access, target);
                 save(DESTINATION, path);
                 i32 v = expression(valueType(target));
                 save(DESTINATION, 0);
                 expect(59);
-                emitPlace(base, 0, access, target);
+                emitPlace(base, place, access, target);
                 put(61); temp(v); line();
                 return 0;
             }
@@ -5641,9 +5648,7 @@ i32 statement() {
             }
             bool full = ownedPtr(valueType(base)) && liveOwner(s);
             advance();
-            i32 place = 0;
-            if (temporary) { place = emit(base, valueType(base)); }
-            checkPath(access, target, place);
+            i32 place = checkPath(base, access, target);
             if (access != 0 && provingLoop()) { i32 ignored = rangeExpr(access, 0); }
             // Hold the destination address through RHS evaluation.
             i32 outer = reg(HELD);

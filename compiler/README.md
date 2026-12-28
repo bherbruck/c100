@@ -456,6 +456,13 @@ freezes writes. A mutable slice cannot be copied or rebound. Use a fresh
 `view` when a callee expects a shared slice. A `const` binding cannot be
 used to mutate elements or passed for mutation.
 
+Borrow an element with `&s[i]` or, for a writable mutable slice,
+`&mut s[i]`. A loan can also select a field of the element or index an
+immediate view, as in `&view(data, lo, hi)[0]`. The checker follows the
+loan through the slice to the original array. See the
+[slice element example](../docs/seed-ownership.md#borrowing-through-a-slice)
+for lifetime and bounds rules.
+
 The seed keeps each borrowed argument live through subsequent arguments
 and the call. It reserves the source while evaluating range bounds and
 the destination while evaluating a store. It also keeps a named parent

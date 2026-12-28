@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 from test_seed_aggregate_ownership import ARRAYS, ORDER, PROJECTIONS, RECORDS
-from test_seed_projected_loans import FIELDS, ORDER as LOAN_ORDER
+from test_seed_projected_loans import FIELDS, ORDER as LOAN_ORDER, SLICES, SLICE_ORDER
 from test_seed_ownership import ARENAS, FLOW, LOANS, TRANSFERS, TYPED
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(prefix="seed checks ", dir=ROOT/"build") as tmp
     app = work / "owner"
     examples = [(ROOT/f"examples/{name}.c100").read_text() for name in ("ownership", "regions")]
     for text in [*examples, TRANSFERS, FLOW, LOANS, ARENAS, TYPED,
-                 ARRAYS, ORDER, PROJECTIONS, RECORDS, FIELDS, LOAN_ORDER]:
+                 ARRAYS, ORDER, PROJECTIONS, RECORDS, FIELDS, LOAN_ORDER, SLICES, SLICE_ORDER]:
         owner.write_text(text)
         unit.write_bytes(run(compiler, "emit-c", owner))
         for opt in ("-O0", "-O2"):

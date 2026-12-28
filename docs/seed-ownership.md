@@ -164,6 +164,48 @@ constant index. Moving or freeing an owner also conflicts with a live
 loan of any part of that owner. A member name after a dot does not
 extend the lifetime of a local with the same spelling.
 
+## Borrowing through a slice
+
+A `slice<T>` permits a shared loan of an element. A writable
+`slice_mut<T>` also permits an exclusive loan. The selected element
+can itself be a struct, so `&s[i].field` and `&mut s[i].field` use the
+same rules as projections through fixed arrays.
+
+```c100
+module readings;
+
+void increment(mut u8* p) { *p = *p + 1; }
+#pure u8 read(u8* p) { return *p; }
+
+i32 main() {
+    u8[4] data = [0, 1, 41, 3];
+    auto pair = view_mut(data, 1, 3);
+    auto target = &mut pair[1];
+    increment(target);
+    u8 answer = read(&view(data, 2, 3)[0]);
+    return cast<i32>(answer);
+}
+```
+
+The program returns 42. The loan `target` refers to `data[2]`.
+It keeps the original array exclusively borrowed until the last use
+of `target`, even though the variable `pair` is no longer mentioned.
+The subsequent read borrows through a temporary shared view.
+The pointer refers to an element of the underlying storage and does
+not depend on keeping the temporary slice descriptor alive.
+
+The compiler checks the half-open range when it creates a view, then
+checks the index against the view's length. An empty view is valid,
+but borrowing any element from it traps with `T0006` at the subscript.
+A bad range traps first, before the index expression runs. Indexing
+a mutable slice counts as an external effect even for a shared loan.
+
+The seed reserves a temporary view while computing a subscript. If the
+index expression must also borrow the source for mutation, use a named
+mutable slice and pass that same slice to the index function, or
+compute the index before creating the view. Stage zero accepts some
+such expressions directly.
+
 ## Allocation and effects
 
 The generated C uses typed pointers for loads and stores. The runtime
@@ -186,8 +228,9 @@ Reading through a shared pointer can remain pure.
 ## Limits and checks
 
 - Use a named pointer for field and element access. The seed rejects
-  temporary pointer roots such as `(&*p).field`, borrowing a slice
-  element and taking a slice of a projected array. The borrowed value
+  temporary pointer roots such as `(&*p).field` and taking a slice of
+  a projected array. A view requires a named array or slice as its
+  source, even when the view is immediately indexed. The borrowed value
   must be a supported scalar, enum, struct or fixed array. Array
   elements may be scalar, enum or struct values.
 - Pointer arithmetic, nested pointers, array loan captures in lambdas
