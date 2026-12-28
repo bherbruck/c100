@@ -4,6 +4,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from test_intervals import SAFE, MIXED, WITNESSES
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
 STAGES = [BUILD / name for name in ("c100", "stage1", "stage2", "stage3")]
@@ -234,12 +236,18 @@ bool valid(u32 x){return x>0;}
         check(path, "E0700", STAGES[:1])
         check(path, "E0700", STAGES[1:])
 
+    for fixture in (SAFE, MIXED):
+        path.write_text(fixture)
+        compare(path, out)
+    for ty, _, body, _ in WITNESSES:
+        source(f"#terminates void witness({ty} x){{{body}}}")
+        check(path, "E0700")
+
     # Unsupported proofs must neither emit code nor replace a previous binary.
     for decl in (
         "#terminates void f(){while(false){}}",
         "i32 f(i32 x){return x+1;}#terminates i32 g(i32 x)#requires(x<2147483647){return f(x);}",
         "#terminates void f(){i32 x=0;x=1;}",
-        "#terminates i64 f(i32 x){return cast<i64>(x);}",
     ):
         source(decl)
         check(path, stages=STAGES[:1])

@@ -5020,6 +5020,54 @@ bool checkedTry(i32 operand) {
     return true;
 }
 
+// The endpoints of every signed operation through i32 fit in i64,
+// including a product of two i32 minima. Check each operation in its
+// own type before using its bounds. Never multiply i64 endpoints here.
+struct SignedInterval { i64 lo; i64 hi; };
+
+SignedInterval signedBounds(i32 t,i32 depth) {
+    proofStep(depth);
+    i32 ty=valueType(t);
+    i32 width=cast<i32>(integerWidth(ty));
+    SignedInterval unknown=SignedInterval{lo:1,hi:0};
+    if (width>=0 || width< -32) { return unknown; }
+    i64 max=cast<i64>(literalLimit(ty,0));
+    i64 min= -max-1;
+    i32 op=kind(t);
+    i32 a=io_get(LEFT,t);
+    i32 b=io_get(RIGHT,t);
+    if (op==INT || (op==45 && a==0 && b==0)) {
+        i64 n=0;
+        if (op==INT) { n=cast<i64>(magnitude(t,0)); }
+        else { n= -cast<i64>(magnitude(t+1,1)); }
+        return SignedInterval{lo:n,hi:n};
+    }
+    if (op==CAST && integerWidth(valueType(b))<0 && integerWidth(valueType(b))>=integerWidth(ty)) {
+        return signedBounds(b,depth+1);
+    }
+    if (a==0 || (op!=43 && op!=45 && op!=42)) { return SignedInterval{lo:min,hi:max}; }
+    SignedInterval x=signedBounds(a,depth+1);
+    SignedInterval y=signedBounds(b,depth+1);
+    if (x.lo>x.hi || y.lo>y.hi) { return unknown; }
+    i64 lo=x.lo+y.lo;
+    i64 hi=x.hi+y.hi;
+    if (op==45) { lo=x.lo-y.hi; hi=x.hi-y.lo; }
+    if (op==42) {
+        lo=x.lo*y.lo;
+        hi=lo;
+        i64[3] other=[x.lo*y.hi,x.hi*y.lo,x.hi*y.hi];
+        usize i=0;
+        while (i<other.len) {
+            if (other[i]<lo) { lo=other[i]; }
+            if (other[i]>hi) { hi=other[i]; }
+            i=i+1;
+        }
+    }
+    if (lo<min || hi>max) { return unknown; }
+    return SignedInterval{lo:lo,hi:hi};
+}
+
+
 void safeExpression(i32 t, i32 depth) {
     if (t == 0) { return; }
     // Numerical helpers use their independently replayed rule. An
@@ -5066,6 +5114,7 @@ void safeExpression(i32 t, i32 depth) {
     if (k == CAST) {
         safeExpression(b, depth + 1);
         if (valueType(t) == valueType(b) && integerWidth(valueType(t)) != 0) { return; }
+        if (integerWidth(valueType(b))<0 && integerWidth(valueType(t))<=integerWidth(valueType(b))) { return; }
         requireProof(nonnegativeCast(valueType(t), b) &&
                      (unsignedMax(b, depth + 1) <= literalLimit(valueType(t), 0) ||
                       safePlus(b, 0, valueType(t))));
@@ -5143,6 +5192,10 @@ void safeExpression(i32 t, i32 depth) {
     safeExpression(b, depth + 1);
     if (valueType(t) == BOOL) { return; }
     bool unsignedType = integerWidth(valueType(t)) > 0;
+    if (!unsignedType && (k==43 || k==45 || k==42)) {
+        SignedInterval range=signedBounds(t,depth);
+        if (range.lo<=range.hi) { return; }
+    }
     if (k == 43 && (boundedSum(t) != 0 || safePlus(a, b, valueType(t)) ||
                     ((unsignedType || kind(a) == INT) && safePlus(b, a, valueType(t))))) { return; }
     if (k == 45 && unsignedType && (ordered(b, a, false) ||
@@ -6068,7 +6121,8 @@ i32 matchStatement() {
 
 // Functions with a variant or theorem use a forward proof over immutable
 // values. A path is a persistent list of bindings (tag 0), <= (1) and
-// < (2) edges, Boolean equivalences (4) and sums tagged by unsigned type.
+// < (2) edges, Boolean equivalences (4), dead arms (10), signed
+// literal relations (17..22) and sums tagged by unsigned type.
 // In the unsigned graph, positive identities denote
 // declarations or expressions. Negative keys denote lengths and derived
 // sums, which occupy disjoint ranges. Zero denotes the literal 0.
@@ -6579,6 +6633,55 @@ bool signedPredicate(i32 k, i32 a, i32 b) {
     return !less && !equalValues;
 }
 
+// Signed comparisons never enter the unsigned order graph, whose
+// implicit lower bound is zero. Record only a comparison of the same
+// unchanged integer parameter with an exact literal. In forward proof
+// mode signed assignments and pointer aliases are rejected by the checker.
+// Masks 1, 2 and 4 mean less, equal and greater, respectively.
+const i32 SIGNED_RELATION=16;
+i32 comparisonMask(i32 k,bool reversed,bool yes) {
+    i32 mask=0;
+    if (k==EQ) { mask=2; }
+    if (k==NE) { mask=5; }
+    if (k==60 || k==LE) { mask=1; if (reversed) { mask=4; } }
+    if (k==62 || k==GE) { mask=4; if (reversed) { mask=1; } }
+    if (k==LE || k==GE) { mask=mask+2; }
+    if (!yes) { return 7-mask; }
+    return mask;
+}
+
+bool signedRelation(i32 k,i32 a,i32 b,bool yes,bool learn) {
+    bool reversed=kind(a)!=ID;
+    if (reversed) { i32 swap=a; a=b; b=swap; }
+    if (kind(a)!=ID || b==0 || !signedAtom(b) || valueType(a)!=valueType(b)) { return learn; }
+    i32 binding=io_get(LEFT,a);
+    if (io_get(SYMBOL,binding)!=ID || io_get(ARITY,binding)<=0 ||
+        bindingType(binding)!=valueType(a)) { return learn; }
+    i32 mask=comparisonMask(k,reversed,yes);
+    if (learn) { rangeEdge(SIGNED_RELATION+mask,binding,b); return true; }
+    i32 p=reg(RANGE_HEAD);
+    while (p!=0) {
+        proofStep(0);
+        i32 prior=reg(p+1)-SIGNED_RELATION;
+        if (prior>0 && prior<7 && reg(p+2)==binding && signedPredicate(EQ,b,reg(p+3))) {
+            // A value distinct from its minimum must be greater. At the
+            // maximum the dual fact holds. Use unsigned magnitudes so
+            // that even the i64 minimum needs no signed negation.
+            i32 ty=valueType(a);
+            if (literalKey(b) && keyNumber(b)==literalLimit(ty,0)) {
+                if (prior>=4) { prior=prior-4; }
+            }
+            if (!literalKey(b) && magnitude(b+1,1)==literalLimit(ty,1)) {
+                if (prior%2==1) { prior=prior-1; }
+            }
+            if (prior!=0 && prior%2<=mask%2 && prior/2%2<=mask/2%2 && prior/4<=mask/4) { return true; }
+        }
+        p=reg(p);
+    }
+    return false;
+}
+
+
 // Equality against a constant is either a copy or a negation. Other
 // comparisons receive their own opaque snapshot when stored in a local.
 i32 comparisonKey(i32 t, i32 x, i32 y) {
@@ -6663,6 +6766,7 @@ bool knownRange(i32 t, bool yes, bool learn, i32 depth) {
         return booleanFact(x, y, (k == EQ) == yes, learn);
     }
     if (integerWidth(ty) < 0) {
+        if (kind(a)==ID || kind(b)==ID) { return signedRelation(k,a,b,yes,learn); }
         if (learn) { return true; }
         if (kind(a) == RESULT) { a = reg(RETURNED); }
         if (kind(b) == RESULT) { b = reg(RETURNED); }
@@ -6725,6 +6829,9 @@ bool knownRange(i32 t, bool yes, bool learn, i32 depth) {
         // Unsigned values unequal to zero are strictly positive.
         if (learn && x == 0) { rangeEdge(2, x, y); }
         if (learn && y == 0) { rangeEdge(2, y, x); }
+        // At the opposite endpoint, excluding MAX is a strict upper bound.
+        if (learn && literalKey(x) && keyNumber(x)==literalLimit(ty,0)) { rangeEdge(2,y,x); }
+        if (learn && literalKey(y) && keyNumber(y)==literalLimit(ty,0)) { rangeEdge(2,x,y); }
         return learn || ranged(x, y, true) || ranged(y, x, true);
     }
     if ((k == 62 || k == GE) == yes) {
@@ -7131,6 +7238,20 @@ void provePolls() {
     save(CURRENT,current);
 }
 
+// The literal arms below are never entered. Keep parsing the entire
+// clause and selecting its source site. Scope this marker to the same
+// path as the condition's ordinary proof facts.
+const i32 DEAD_ARM=10;
+bool prunedAssertion() {
+    i32 p=reg(RANGE_HEAD);
+    while (p!=0) {
+        proofStep(0);
+        if (reg(p+1)==DEAD_ARM) { return true; }
+        p=reg(p);
+    }
+    return false;
+}
+
 // Check and bind an assertion using the ordinary clause rules. Suppress
 // all output, including checked arithmetic temporaries. Its safety and
 // truth must both follow from the facts on every reaching path.
@@ -7152,6 +7273,7 @@ void theorem(i32 t) {
     if (reg(POLLING)!=0) { pollObligation(t,root); return; }
     save(THEOREM, t);
     requireProof(provingLoop());
+    if (prunedAssertion()) { save(THEOREM,0); return; }
     i32 answer = claim(root, 0);
     if (answer < 0) { proofFailure(reg(CURRENT), 701); }
     requireProof(answer == 1);
@@ -7422,6 +7544,7 @@ i32 statement() {
         if (provingLoop()) { rangePredicate(root, true, true, 0); }
         if (proving) { premise(t + 1, root); }
         i32 incoming = reg(OWNED);
+        if (assertionsOnly() && kind(root)==FALSE) { rangeEdge(DEAD_ARM,0,0); }
         i32 a = block();
         if (irMode()) {
             if (a == 0) { irJump(join); }
@@ -7446,6 +7569,7 @@ i32 statement() {
         if (peek() == ELSE) {
             advance();
             /* else */ chars(101108115); put(101);
+            if (assertionsOnly() && kind(root)==TRUE) { rangeEdge(DEAD_ARM,0,0); }
             z = block();
         }
         save(FACTS, prior);
@@ -14475,6 +14599,51 @@ bool ivCan(i32 test,i32 depth) {
     return false;
 }
 
+// Excluding the exact upper endpoint permits x+1. Excluding the lower
+// endpoint permits x-1. Compare the actual term and source type. A fact
+// about a wider cast against its own maximum cannot justify the step.
+bool ivEndpoint(i32 ref,i32 ty,bool high) {
+    if (ivTerm(ref,4)==ty) {
+        if (high && ivTerm(ref,0)==IV_HIGH) { return true; }
+        if (!high && ivTerm(ref,0)==IV_LOW) { return true; }
+    }
+    i64 n=ivKnown(ref);
+    if (n<0) { return false; }
+    if (high) { return cast<u64>(n)==literalLimit(ty,0); }
+    return n==0 && integerWidth(ty)>0;
+}
+
+bool ivUnitStep(i32 t) {
+    bool high=kind(t)==43;
+    if (!high && kind(t)!=45) { return false; }
+    i32 a=io_get(LEFT,t);
+    i32 b=io_get(RIGHT,t);
+    i32 ty=valueType(t);
+    if (kind(a)!=ID || kind(b)!=INT || integerWidth(ty)==0 || magnitude(b,0)!=1) { return false; }
+    i32 x=io_get(VM_MID,io_get(LEFT,a));
+    if (x<=0 || ivTerm(x,0)!=IV_VAR || ivTerm(x,4)!=ty || ivTerm(x,3)!=iv(IV_CONTEXT)) { return false; }
+    i32 f=iv(IV_CHAIN);
+    while (f!=0) {
+        ivTick();
+        i32 test=ivFact(f,1);
+        bool yes=ivFact(f,7)!=0;
+        if (ivTerm(test,0)==33) { yes=!yes; test=ivTerm(test,1); }
+        i32 op=ivTerm(test,0);
+        i32 left=ivTerm(test,1);
+        i32 right=ivTerm(test,2);
+        if (op==EQ && !yes) {
+            if ((left==x && ivEndpoint(right,ty,high)) ||
+                (right==x && ivEndpoint(left,ty,high))) { return true; }
+        }
+        if ((op==60 && yes) || (op==LE && !yes)) {
+            if (yes==high && left==x && ivEndpoint(right,ty,high)) { return true; }
+            if (yes!=high && right==x && ivEndpoint(left,ty,high)) { return true; }
+        }
+        f=ivFact(f,4);
+    }
+    return false;
+}
+
 void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
     i32 site=ivSelect(t,op,end);
     if (iv(IV_PRUNE)!=0) { return; }
@@ -14489,7 +14658,8 @@ void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
         else {
             if (ivLiteral(predicate)==0 || op==IV_EMPTY) { verdict=IV_FAILED; }
             if (verdict==IV_OPEN && (ivLiteral(predicate)==1 || op==IV_PROVE ||
-                ((op==IV_PRE || op==IV_POST || op==IV_CHECK) && ivCan(predicate,0)) || (op==IV_ADD && ivAddBound(predicate)) ||
+                ((op==IV_PRE || op==IV_POST || op==IV_CHECK) && ivCan(predicate,0)) ||
+                (op==IV_ADD && (ivAddBound(predicate) || ivUnitStep(t))) ||
                 (op==IV_TIMER && ivTerm(ivTerm(predicate,2),0)==IV_HIGH) ||
                 (iv(IV_THEOREM)!=0 && (op==IV_ADD || op==IV_NZ || op==IV_POST)))) { verdict=IV_PROVED; }
             if (summary && ivFn(f,10)==0) { verdict=IV_PROVED; }
@@ -14757,7 +14927,10 @@ i32 ivExpr(i32 t,i32 depth) {
     if (op==INT) {
         if (floatType(ty)) { return 0; }
         u64 n=magnitude(t,0);
-        if (n>4294967295) { return 0; }
+        if (n>4294967295) {
+            if (integerWidth(ty)!=0 && n==literalLimit(ty,0)) { return ivNew(IV_HIGH,0,0,ty,0); }
+            return 0;
+        }
         return ivUInt(cast<i64>(n));
     }
     if (op==TRUE || op==FALSE) { return ivTruth(op==TRUE); }
@@ -14839,6 +15012,9 @@ i32 ivExpr(i32 t,i32 depth) {
         return 0;
     }
     if (op==CAST || op==33 || (op==45 && a==0)) {
+        if (op==45 && b==0 && integerWidth(ty)<0 && magnitude(t+1,1)==literalLimit(ty,1)) {
+            return ivNew(IV_LOW,0,0,ty,0);
+        }
         if (b==0) { return 0; }
         i32 x=ivExpr(b,depth+1);
         if (op==33) { return ivOp(33,x,0); }

@@ -75,7 +75,12 @@ delay can still have an unresolved deadline check.
 The decision procedure folds nonnegative constants through `4294967295`.
 It checks arithmetic and cast bounds in the source type. A product above
 this folding limit stays symbolic. The pass also handles guarded unsigned
-additions and directly opposed integer premises.
+additions and directly opposed integer premises. It represents exact
+type endpoints separately, including the minimum of `i64` and maximum
+of `u64`. On a path excluding the maximum of an immutable input's own
+type, the decision procedure can establish that adding one fits. The
+dual rule covers subtracting one after excluding the minimum. The
+premise may come from a runtime guard, which remains enforced.
 
 A pure ordered quotient helper must match the checked shape
 `a + (b - a) / K` on `u8`, `u16` or `u32`, with literal `1 <= K <= 2147483647`,
@@ -162,7 +167,8 @@ excluded. Imported definitions count once per report in which they occur.
 | Standalone `2d71233` | 4,531 | 4,891 | 4,337 | 513 | 41 |
 | Standalone `2c9c807` | 4,531 | 4,891 | 4,356 | 496 | 39 |
 | Standalone with explicit loop edges and arena allocation | 4,532 | 5,053 | 4,517 | 497 | 39 |
-| Stage zero 0.77 | 4,532 | 5,053 | 4,789 | 43 | 221 |
+| Standalone with exact integer endpoints | 4,532 | 5,053 | 4,518 | 488 | 47 |
+| Stage zero 0.77 and 0.83 | 4,532 | 5,053 | 4,789 | 43 | 221 |
 
 No run reported refutations or timeouts. Nested quotients and identities
 added 19 proofs in `quarter` (14), `modules` (4) and `count` (1). One
@@ -170,9 +176,11 @@ added 19 proofs in `quarter` (14), `modules` (4) and `count` (1). One
 edges account for 161 previously unreported mandatory checks. The
 remaining new obligation is a guarded allocation in `regions`.
 
+Keeping exact integer endpoints made nine more predicates available.
+One overflow obligation was proved and eight remained inconclusive.
 The two current inventories agree on the sites and generated occurrences
-in this sample. They still differ on symbolic decisions. Of 536 standalone
-unknowns, the largest groups are overflow (158), index bounds (132),
+in this sample. They still differ on symbolic decisions. Of 535 standalone
+unknowns, the largest groups are overflow (157), index bounds (132),
 assertions (80), view bounds (48) and casts (44). Other programs can have
 different occurrence counts when a solver prunes additional paths.
 

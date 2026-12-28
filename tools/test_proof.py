@@ -5,6 +5,8 @@ import subprocess
 import sys
 import tempfile
 
+from test_intervals import ENDPOINTS, GUARD
+
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
 CC = Path(sys.argv[1]).resolve(strict=True)
@@ -151,19 +153,9 @@ def verify(directory):
 
     # Both endpoint directions work at full width, including reversed
     # comparisons. A mandatory assertion can still depend on a runtime guard.
-    src.write_text("""module endpoints;
-        u64 inc(u64 x) { if (18446744073709551615==x) {return x;}
-            #prove(x<18446744073709551615); return x+1; }
-        i64 pred(i64 x) { if (x!=-9223372036854775808) {
-            #prove(x>-9223372036854775808); return x-1; } return x; }
-        i8 step(i8 x) { if (127!=x) { #prove(x<127); return x+1; } return x; }
-        #terminates u32 sub(u32 x) { if (x==0) {return 0;} #prove(x>0); return x-1; }
-    """)
+    src.write_text(ENDPOINTS)
     report("prove", src, "--strict")
-    src.write_text("""module guard;
-        u32 sub(u32 x) { #check(0!=x); #prove(x>0); return x-1; }
-        i32 main() { auto ignored=sub(0); return 0; }
-    """)
+    src.write_text(GUARD)
     obj = report("prove", src)
     assert any(o["kind"] == "check" and o["enforcement"] == "guarded"
                for o in obj["obligations"])
