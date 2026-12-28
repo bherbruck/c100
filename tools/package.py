@@ -6,7 +6,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.18-linux-x86_64"
+NAME = "c100-0.19-linux-x86_64"
 BUILD = ROOT / "build"
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
 
@@ -112,6 +112,15 @@ def main():
             ["build/seed-generics"],
             ["build/stage3", "build", "examples/positions.c100", "--opt", "2", "-o", "build/seed-positions"],
             ["build/seed-positions"],
+            ["build/stage3", "build", "examples/binary.c100", "--opt", "2", "-o", "build/seed-binary"],
+            ["build/seed-binary"],
+            ["build/stage3", "build", "examples/csv_fields.c100", "-o", "build/seed-csv"],
+            ["build/seed-csv"],
+            ["build/stage3", "check", "tools/derive.c100", "--json"],
+            ["build/stage3", "check", "tools/ieee.c100", "--json"],
+            ["build/c100", "prove", "std/math.c100", "--certify", "midpoint", "-o", "build/math.cert",
+             "--proof-cache", "build/lemmas", "--json"],
+            ["build/c100", "replay-proof", "std/math.c100", "midpoint", "build/math.cert", "--json"],
             ["build/stage3", "check", "tools/cert.c100", "--json"],
             ["build/stage3", "check", "tools/bench.c100", "--json"],
             ["build/c100", "bench", "compiler/seed.c100", "--replace", "48 <= c", "49 <= c",

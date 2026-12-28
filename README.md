@@ -21,7 +21,7 @@ i32 main() {
 
 ## Try it
 
-Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.18 distribution](docs/0.18.md), skip the first command.
+Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.19 distribution](docs/0.19.md), skip the first command.
 
 ```sh
 sh bootstrap/stage0.sh
@@ -59,7 +59,7 @@ The midpoint evaluation prints `42`. The interpreter and compiled program exit s
 | `make sanitize` | Repeat the suite with a stage-zero compiler instrumented by AddressSanitizer and UndefinedBehaviorSanitizer |
 | `make ci` | Run the normal, sanitized and distribution checks used by continuous integration |
 | `make bootstrap` | Build stages 1–3, compare token boundaries, intermediate output and executable bytes, test stages 2 and 3 |
-| `make dist` | Run bootstrap, package the binaries and matching source in `build/c100-0.18-linux-x86_64.tar.gz`, then smoke-test an extracted copy |
+| `make dist` | Run bootstrap, package the binaries and matching source in `build/c100-0.19-linux-x86_64.tar.gz`, then smoke-test an extracted copy |
 | `make bench` | Print measurements for 100, 1,000 and 10,000 functions |
 | `make clean` | Remove the generated build directory |
 
@@ -83,7 +83,7 @@ The initial result is 1. For an in-memory benchmark without modifying the source
 | --- | --- |
 | Tooling | [Addendum 002](spec/C100-Addendum-002.md) and [current status](docs/tooling.md) |
 | Addendum | [Revision 2](spec/C100-Addendum-001.md), [implemented and deferred features](docs/addendum-001.md) |
-| Proof certificates | [Addendum 003](spec/C100-Addendum-003.md), [implementation checklist and replay](docs/certificates.md) |
+| Proof certificates | [Addendum 003](spec/C100-Addendum-003.md), [implementation checklist](docs/certificates.md), [live replay](docs/live-certificates.md), [proof cache](docs/proof-cache.md), [numerical reference evaluator](docs/ieee.md) |
 | Language | [Draft reference](spec/language.md), [grammar](spec/grammar.md) and [checker decisions](docs/semantics.md) |
 | Execution | [Driver, IR, runtime and command reference](bootstrap/README.md), [trap codes](runtime/README.md) |
 | Functions and storage | [Function values and closure layouts](examples/callables.c100), [callbacks](examples/callback.c100), [records and views](examples/ledger.c100), [loans and closures](examples/ownership.c100), [regions](examples/regions.c100) |
@@ -100,4 +100,4 @@ The [original roadmap](docs/roadmap.md) and [compiler design](docs/compiler.md) 
 
 No project license has been selected.
 
-Stage zero 0.18 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md) and virtual time. The [freestanding compiler](docs/freestanding.md) can cross-compile synchronous code for AArch64 Linux. General OS event handling, parallel execution and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.
+Stage zero 0.19 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md) and virtual time. The [freestanding compiler](docs/freestanding.md) can cross-compile synchronous code for AArch64 Linux. General OS event handling, parallel execution and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.

@@ -1,0 +1,19 @@
+module derive;
+
+// Candidate construction for ordered-quotient-v1. The replay kernel has
+// its own rule table and checks all coefficients sent by this tool.
+i32 io_goal(i32 field) { return -1; }
+i32 io_offer(i32 first, i32 times, i32 second, i32 weight) { return 2; }
+
+i32 main() {
+    if (io_goal(2) != 1) { return 1; }
+    i32 divisor = io_goal(1);
+    if (divisor < 1) { return 1; }
+    // Start with U - y and x. Then reduce the division inequality
+    // y - x - K*q >= 0 to the range bound y - x - q >= 0.
+    if (io_offer(4, 1, 1, 1) != 0) { return 2; }
+    if (io_offer(7, 1, 6, divisor - 1) != 0) { return 2; }
+    if (io_offer(8, 1, 9, 1) != 0) { return 2; }
+    if (io_offer(1, 1, 6, 1) != 0) { return 2; }
+    return io_offer(4, 1, 9, 1);
+}

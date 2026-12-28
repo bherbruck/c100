@@ -7,7 +7,7 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -57,9 +57,21 @@ jobs:
           build/stage3 check tools/lock.c100 --json
           build/stage3 check tools/bench.c100 --json
           build/stage3 check tools/cert.c100 --json
+          build/stage3 check tools/derive.c100 --json
+          build/stage3 check tools/ieee.c100 --json
+          sum=$(build/c100 eval tools/ieee.c100 add64 4845873199050653696 4607182418800017408)
+          [ "$sum" = 4845873199050653696 ]
+          result=$(build/c100 eval tools/ieee.c100 fma64 4607182418833571840 4607182418732908544 13830554455654793216)
+          [ "$result" = 13587360075776786432 ]
           build/c100 bench compiler/seed.c100 --replace '48 <= c' '49 <= c' --samples 4 --call digit 48
           build/c100 prove examples/midpoint.c100 --certify midpoint -o build/midpoint.cert --strict --json
           build/c100 replay-proof examples/midpoint.c100 midpoint build/midpoint.cert --json
+          build/c100 prove examples/midpoint.c100 --certify midpoint -o build/checked.cert --proof-cache build/lemmas --json
+          cmp build/checked.cert build/midpoint.cert
+          reply=$(build/c100 prove std/math.c100 --certify midpoint -o build/math.cert --proof-cache build/lemmas --json)
+          case "$reply" in *'"cacheHit":true'*) ;; *) exit 1 ;; esac
+          reply=$(printf 'call midpoint 40 44\nquit\n' | build/c100 live examples/midpoint.c100 --require-cert midpoint build/midpoint.cert)
+          case "$reply" in *'"activeCertificate"'*'"value":42'*) ;; *) exit 1 ;; esac
           printf 'damage' >> build/midpoint.cert
           result=0
           build/c100 replay-proof examples/midpoint.c100 midpoint build/midpoint.cert --json || result=$?
@@ -107,6 +119,10 @@ jobs:
           build/seed-generics
           build/stage3 build examples/positions.c100 --opt 2 -o build/seed-positions
           build/seed-positions
+          build/stage3 build examples/binary.c100 --opt 2 -o build/seed-binary
+          build/seed-binary
+          build/stage3 build examples/csv_fields.c100 -o build/seed-csv
+          build/seed-csv
           build/stage3 build examples/memory.c100 --opt 2 -o build/seed-memory
           build/seed-memory
           build/c100 run examples/compress.c100

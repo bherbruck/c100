@@ -7,12 +7,16 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <time.h>
 
 /* Only the elaborated program supplies the goal. No name lookup, type,
  * axiom, source offset or verdict in the artifact can establish a premise. */
 enum { GOAL=1, STEP, CAP=8192 };
 typedef struct {
-    unsigned width, divisor;
+    unsigned width, divisor, offered;
+    const char *cache;
+    long long derive_ns, replay_ns;
+    bool hit;
     unsigned steps[5][4];
 } ProofData;
 
@@ -67,19 +71,45 @@ static uint32_t read_fact(void *data, unsigned id, const uint64_t *args) {
     return UINT32_MAX;
 }
 
-static int check(ProofData *d) {
+static uint32_t offer(void *data, unsigned id, const uint64_t *args) {
+    ProofData *d=data;
+    if (id==GOAL) return read_fact(data,id,args);
+    if (id!=STEP || d->offered>=5) return 2;
+    for (unsigned j=0;j<4;j++) {
+        if (args[j]>INT32_MAX) return 2;
+        d->steps[d->offered][j]=(unsigned)args[j];
+    }
+    ++d->offered;
+    return 0;
+}
+
+/* Time the two independent installed programs including their startup.
+ * Ordinary replay never reads or executes the candidate constructor. */
+static int solve(ProofData *d,bool generate) {
+    static const ToolService maker[]={
+        [GOAL]={"io_goal",1},[STEP]={"io_offer",4},{0}
+    };
+
     static const ToolService api[]={
         [GOAL]={"io_goal",1},[STEP]={"io_step",2},{0}
     };
     Context tool={0};
-    ToolIO io={.invoke=read_fact,.data=d};
-    Program *p=load_tool(&tool,"../tools/cert.c100",api,&io);
+    ToolIO io={.invoke=generate ? offer : read_fact,.data=d};
+    struct timespec begin,end;
+    if (clock_gettime(CLOCK_MONOTONIC,&begin)) return 2;
+    Program *p=generate ? load_tool(&tool,"../tools/derive.c100",maker,&io)
+                        : load_tool(&tool,"../tools/cert.c100",api,&io);
     int rc=2;
     if (p) {
         Outcome out=evaluate_tool(&tool,p->entry->decl,NULL,1000000,&io);
         if (!out.trap && out.value<=1) rc=(int)out.value;
     }
     context_free(&tool);
+    if (clock_gettime(CLOCK_MONOTONIC,&end)) return 2;
+    long long ns=(end.tv_sec-begin.tv_sec)*1000000000LL+end.tv_nsec-begin.tv_nsec;
+    if (generate) d->derive_ns+=ns;
+    else d->replay_ns+=ns;
+    if (generate && !rc && d->offered!=5) return 2;
     return rc;
 }
 
@@ -130,7 +160,8 @@ static int publish(Context *c,const char *path,const char *buffer,size_t size) {
     struct stat dest,src;
     if (lstat(path,&dest)==0) {
         const char *kernel=sibling(c,"../tools/cert.c100");
-        if (!S_ISREG(dest.st_mode) || dest.st_nlink!=1 || !kernel ||
+        const char *maker=sibling(c,"../tools/derive.c100");
+        if (!maker || same_file(path,maker) || !S_ISREG(dest.st_mode) || dest.st_nlink!=1 || !kernel ||
             same_file(path,kernel) || same_file(path,"/proc/self/exe")) ok=false;
         for (Module *m=c->modules;ok && m;m=m->next)
             if (stat(m->source->path,&src) ||
@@ -141,38 +172,104 @@ static int publish(Context *c,const char *path,const char *buffer,size_t size) {
     return 2;
 }
 
-static int execute(Context *c,Node *fn,ProofData *d,const char *path,bool replay) {
-    char header[CAP],bytes[CAP+1];
-    int n=snprintf(header,sizeof header,
-        "C100-CERT 1\nprofile checked-unsigned-v1 " C100_TARGET "\n"
+static int goal(char *header,const char *format,const char *module,const char *name,ProofData *d) {
+    return snprintf(header,CAP,
+        "%s 1\nprofile checked-unsigned-v1 " C100_TARGET "\n"
         "rule ordered-quotient-v1\nmodule %s\nfunction %s\n"
         "forall x y u%u\nrequires x<=y\nreturn x+(y-x)/%u\n"
         "ensures x<=result<=y\n"
         "goals sub-safe divisor-nonzero add-safe range\n"
         "dependencies natural-division-v1 nonnegative-linear-v1\n",
-        c->modules->name,fn->name,d->width,d->divisor);
-    if (n<0 || (size_t)n>=sizeof header) return 2;
+        format,module,name,d->width,d->divisor);
+}
+
+/* A bounded direct-mapped library of 64 proofs. The filename is only a
+ * slot. A hit requires the complete typed, versioned proposition and a
+ * fresh replay of all five evidence rows. Replace source names with
+ * non-identifier placeholders only in the universal lemma, never in a
+ * certificate returned to a caller. */
+static const char *slot(Context *c,ProofData *d,const char *path) {
+    struct stat dir,entry;
+    if (mkdir(d->cache,0700) && errno!=EEXIST) return NULL;
+    if (lstat(d->cache,&dir) || !S_ISDIR(dir.st_mode) ||
+        dir.st_uid!=geteuid() || (dir.st_mode&077)) return NULL;
+    size_t n=strlen(d->cache)+40;
+    char *file=arena_alloc(c,n);
+    snprintf(file,n,"%s/c100-proof-%02u",d->cache,(d->width*7+d->divisor)%64);
+    /* Even a nonexistent destination must not alias this slot. */
+    const char *tail=strrchr(path,'/');
+    if (!strncmp(tail ? tail+1 : path,"c100-proof-",11)) {
+        char *parent=arena_str(c,path);
+        if (tail) parent[tail-path+1]=0;
+        if (same_file(tail ? parent : ".",d->cache)) return NULL;
+    }
+    if (lstat(file,&entry)) return errno==ENOENT ? file : NULL;
+    if (!S_ISREG(entry.st_mode) || entry.st_nlink!=1 || entry.st_uid!=geteuid()) return NULL;
+    /* Never replace a source, lock, or unrelated file occupying a slot. */
+    int fd=open(file,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if (fd<0) return NULL;
+    char prefix[12];
+    ssize_t got=read(fd,prefix,sizeof prefix);
+    if (close(fd) || got!=(ssize_t)sizeof prefix || memcmp(prefix,"C100-LEMMA 1",12))
+        return NULL;
+    return file;
+}
+
+static int encode(ProofData *d,char *buffer,size_t *len) {
+    for (unsigned i=0;i<5;i++) {
+        unsigned *r=d->steps[i];
+        int n=snprintf(buffer+*len,CAP+1-*len,"lin %u %u %u %u\n",r[0],r[1],r[2],r[3]);
+        if (n<0 || (size_t)n>CAP-*len) return 2;
+        *len+=(size_t)n;
+    }
+    return 0;
+}
+
+static int lookup(Context *c,ProofData *d,const char *path) {
+    char header[CAP],bytes[CAP+1];
+    int n=goal(header,"C100-LEMMA","*","*",d);
+    if (n<0 || n>=CAP) return 2;
+    const char *file=slot(c,d,path);
+    if (!file) return 2;
+    size_t size=0;
+    if (!read_artifact(file,bytes,&size) && size>=(size_t)n &&
+        !memcmp(bytes,header,n) && parse(d,bytes+n,size-(size_t)n)) {
+        int status=solve(d,false);
+        if (status==2) return 2;
+        if (!status) { d->hit=true; return 0; }
+    }
+    int status=solve(d,true);
+    if (status) return status;
+    status=solve(d,false);
+    if (status) return status;
+    memcpy(bytes,header,n);
+    size=(size_t)n;
+    if (encode(d,bytes,&size)) return 2;
+    return publish(c,file,bytes,size);
+}
+
+static int execute(Context *c,Node *fn,ProofData *d,const char *path,bool replay) {
+    char header[CAP],bytes[CAP+1];
+    int n=goal(header,"C100-CERT",c->modules->name,fn->name,d);
+    if (n<0 || n>=CAP) return 2;
     size_t size=(size_t)n;
     if (replay) {
         int status=read_artifact(path,bytes,&size);
         if (status) return status;
-        if (size<(size_t)n || memcmp(bytes,header,n)) return 1;
-    } else {
-        memcpy(bytes,header,size);
-        int written=snprintf(bytes+size,sizeof bytes-size,
-            "lin 4 1 1 1\nlin 7 1 6 %u\nlin 8 1 9 1\nlin 1 1 6 1\nlin 4 1 9 1\n",
-            d->divisor-1);
-        if (written<0 || (size_t)written>CAP-size) return 2;
-        size+=(size_t)written;
+        if (size<(size_t)n || memcmp(bytes,header,n) ||
+            !parse(d,bytes+n,size-(size_t)n)) return 1;
+        return solve(d,false);
     }
-    if (!parse(d,bytes+n,size-(size_t)n)) return 1;
-    int status=check(d);
-    if (replay || status) return status;
+    int status=d->cache ? lookup(c,d,path) : solve(d,true);
+    if (status) return status;
+    if (!d->cache && (status=solve(d,false))!=0) return status;
+    memcpy(bytes,header,size);
+    if (encode(d,bytes,&size)) return 2;
     return publish(c,path,bytes,size);
 }
 
-int certificate(Context *c,const char *name,const char *path,bool replay,bool json) {
-    ProofData d={0};
+int certificate(Context *c,const char *name,const char *path,bool replay,bool json,const char *cache) {
+    ProofData d={.cache=cache};
     Node *fn=find_function(c,name);
     bool supported=reconstruct(fn,&d);
     int status=supported ? execute(c,fn,&d,path,replay) : 1;
@@ -183,6 +280,8 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
                "\"scope\":\"typed-ast\",\"profile\":\"checked-unsigned-v1\","
                "\"rule\":\"ordered-quotient-v1\",\"function\":",status?"false":"true",result);
         if (fn) json_string(stdout,fn->name); else fputs("null",stdout);
+        if (cache) printf(",\"cacheHit\":%s,\"derive_ns\":%lld,\"replay_ns\":%lld",
+                          d.hit?"true":"false",d.derive_ns,d.replay_ns);
         if (supported) printf(",\"start\":%zu,\"end\":%zu,\"width\":%u,\"divisor\":%u",
                               fn->span.start,fn->span.end,d.width,d.divisor);
         printf(",\"checked\":%s,\"trusted\":[\"frontend\",\"goal reconstruction\","
@@ -191,4 +290,11 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
                status?"[]":"[\"sub-safe\",\"divisor-nonzero\",\"add-safe\",\"range\"]");
     } else fprintf(status?stderr:stdout,"C100 certificate %s for %s (typed function only)\n",result,name);
     return ferror(stdout)?2:status;
+}
+
+int replay_required(Context *c,const char *name,const char *path) {
+    ProofData d={0};
+    Node *fn=find_function(c,name);
+    if (!reconstruct(fn,&d)) return 1;
+    return execute(c,fn,&d,path,true);
 }

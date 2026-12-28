@@ -1,5 +1,5 @@
 #define _XOPEN_SOURCE 700
-#include "driver.h"
+#include "tool.h"
 #include "watch.h"
 #include "session.h"
 #include "patch.h"
@@ -41,6 +41,7 @@ typedef struct {
     Site *sites;
     bool *visible;
     NativePatch *image;
+    const char *checked_function; /* evidence checked for this generation */
     unsigned rev;
     /* A root pins this generation, including every frame and poll entry.
        Do not unload the image or replace the program until it drains. */
@@ -238,6 +239,11 @@ static void respond(Snapshot *s, const char *err, Context *candidate) {
     if (candidate) write_diagnostics(candidate,s->out); else fputs("[]",s->out);
     if (err) { fputs(",\"error\":",s->out); json_string(s->out,err); }
     if (s->run) progress(s,true);
+    if (s->checked_function) {
+        fputs(",\"activeCertificate\":{\"function\":",s->out);
+        json_string(s->out,s->checked_function);
+        fprintf(s->out,",\"revision\":%u,\"scope\":\"typed-ast\",\"status\":\"checked\"}",s->rev);
+    }
     fprintf(s->out,",\"semantic_reused\":%u,\"semantic_checked\":%u",
             s->ctx.semantic_reused,s->ctx.semantic_checked);
     if (s->image)
@@ -246,16 +252,16 @@ static void respond(Snapshot *s, const char *err, Context *candidate) {
     fputs("}\n",s->out);
 }
 
-static bool publish(Snapshot *current, Options o, Watch *files) {
+static int publish(Snapshot *current, Options o, Watch *files) {
     if (current->run) {
         respond(current,"busy",NULL);
-        return false;
+        return 1;
     }
     Configuration config = {C100_TARGET, o.opt, C100_RUNTIME_ABI,
                             EFFECT_SUMMARY_VERSION, o.shared, o.host != NULL, o.llvm_lib != NULL};
     if (current->p && (!same_config(current->config,config) || current->rev == UINT_MAX)) {
         respond(current,"incompatible configuration, restart required",NULL);
-        return false;
+        return 1;
     }
     Snapshot next = {.out=current->out,.rev=current->rev+1, .config=config};
     o.previous = current->p ? &current->ctx : NULL;
@@ -270,14 +276,25 @@ static bool publish(Snapshot *current, Options o, Watch *files) {
     if (!next.p) err = next.ctx.failed ? "tool failure" : "rejected";
     else if (current->p && (!compatible(&current->ctx,&next.ctx) || !environments(current,&next)))
         err = "incompatible interface, restart required";
-    else if (o.shared) {
+    /* Reconstruct the claim from this checked candidate on every attempt,
+     * even for fully reused code. A failed replay cannot install a slot or
+     * start compilation of a native patch. No evidence is ever issued here. */
+    int failure=1;
+    if (!err && o.required_function) {
+        int rc=replay_required(&next.ctx,o.required_function,o.required_artifact);
+        if (rc) {
+            failure=rc;
+            err=rc==1 ? "certificate rejected" : "certificate tool failure";
+        } else next.checked_function=o.required_function;
+    }
+    if (!err && o.shared) {
         next.image = patch_prepare(&next.ctx,next.p,o,current->image);
         if (!next.image) err = "native build failed";
     }
     if (err) {
         respond(current,err,&next.ctx);
         discard(&next);
-        return false;
+        return failure;
     }
     if (current->p) {
         for (unsigned i=1; i<=next.p->count; ++i)
@@ -290,7 +307,7 @@ static bool publish(Snapshot *current, Options o, Watch *files) {
     *current = next;
     discard(&retired);
     respond(current,NULL,NULL);
-    return true;
+    return 0;
 }
 
 static Function *lookup(Snapshot *s, const char *name) {
@@ -434,7 +451,8 @@ static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
 int live(Options *o) {
     Snapshot current = {.out=stdout};
     uint64_t state = 0;
-    if (!publish(&current,*o,NULL)) return 1;
+    int rc=publish(&current,*o,NULL);
+    if (rc) return rc;
     char *line = NULL;
     size_t cap = 0;
     while (!fflush(stdout) && getline(&line,&cap,stdin) >= 0) {
@@ -455,7 +473,7 @@ int watch(Options *o, const char *action) {
     Watch *files = watch_open();
     if (!files) return 2;
     do {
-        if (publish(&current,*o,files) && action) {
+        if (publish(&current,*o,files)==0 && action) {
             char *line = strdup(action);
             if (!line) break;
             request(&current,o,line,&state);
@@ -488,9 +506,8 @@ int serve(Options *o, const char *name) {
     int fd = session_listen(name);
     if (fd<0) return 2;
     Session session = {.active={.out=stdout},.options=o};
-    int rc = 1;
-    if (publish(&session.active,*o,NULL) && !fflush(stdout))
-        rc = session_loop(fd,remote_request,&session);
+    int rc=publish(&session.active,*o,NULL);
+    if (!rc) rc=fflush(stdout) ? 2 : session_loop(fd,remote_request,&session);
     close(fd);
     discard(&session.active);
     return rc;

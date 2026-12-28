@@ -2236,7 +2236,7 @@ void proofStep(i32 depth) {
 
 // Only the callee's parameter declarations carry temporary argument
 // substitutions. The caller's own bindings retain their identity.
-// Assigned variables are excluded by the marked-function profile.
+// The loop-free profile checks assignments separately at each use.
 i32 term(i32 t) {
     if (kind(t) == RESULT) { return reg(RETURNED); }
     if (kind(t) == ID) {
@@ -2245,6 +2245,24 @@ i32 term(i32 t) {
             io_get(PUBLIC, s) != 0) { return io_get(PUBLIC, s); }
     }
     return t;
+}
+
+// Without loops, every path visits statement tokens in increasing order.
+// A write takes effect after its RHS. Chain the trailing semicolons in
+// reverse order and invalidate equality across any possible intervening
+// write, even in a branch that may not have executed.
+bool sameRead(i32 a, i32 b) {
+    i32 s = io_get(LEFT, a);
+    if (s != io_get(LEFT, b)) { return false; }
+    if (io_get(SYMBOL, s) != ID || integerWidth(valueType(a)) <= 0) { return true; }
+    if (a > b) { i32 swap = a; a = b; b = swap; }
+    i32 write = io_get(OPERAND, s);
+    while (write > a) {
+        proofStep(0);
+        if (write < b) { return false; }
+        write = io_get(ARITY, write);
+    }
+    return true;
 }
 
 bool identical(i32 x, i32 y, i32 depth) {
@@ -2256,7 +2274,8 @@ bool identical(i32 x, i32 y, i32 depth) {
     if (k != kind(b) || valueType(a) != valueType(b)) { return false; }
     if (k == TRUE || k == FALSE) { return true; }
     if (k == INT) { return magnitude(a, 0) == magnitude(b, 0); }
-    if (k == ID || k == MEMBER) { return io_get(LEFT, a) == io_get(LEFT, b); }
+    if (k == ID) { return sameRead(a, b); }
+    if (k == MEMBER) { return io_get(LEFT, a) == io_get(LEFT, b); }
     if (k == LENGTH) { return identical(io_get(LEFT, a), io_get(LEFT, b), depth + 1); }
     if (k == 33) { return identical(io_get(RIGHT, a), io_get(RIGHT, b), depth + 1); }
     if (precedence(k) == 0 || io_get(LEFT, a) == 0 || io_get(LEFT, b) == 0) {
@@ -2626,10 +2645,12 @@ bool fixedExtent(i32 hi, i32 base) {
     return arrayType(valueType(base)) && n <= cast<u64>(arrayLength(valueType(base)));
 }
 
-// On failure ? returns immediately. Without an enclosing postcondition
-// the return is safe once the checked, typed direct call is safe.
+// On failure ? returns immediately. With no enclosing postcondition,
+// either tag of a named value or a checked direct call is safe.
 bool checkedTry(i32 operand) {
-    if (kind(operand) != 40 || !directName(io_get(LEFT, operand))) { return false; }
+    if (kind(operand) != ID && (kind(operand) != 40 || !directName(io_get(LEFT, operand)))) {
+        return false;
+    }
     i32 clause = io_get(ARITY, reg(CURRENT) - 1);
     while (clause != 0) {
         if (kind(clause) == ENSURES) { return false; }
@@ -2649,7 +2670,7 @@ void safeExpression(i32 t, i32 depth) {
         safeExpression(a, depth + 1);
         return;
     }
-    if (tagged(valueType(t)) && k != 40) {
+    if (tagged(valueType(t)) && k != 40 && k != ID) {
         // A constructor is total exactly when its payload is safe.
         requireProof(compatibleTag(k, valueType(t)));
         if (k != NONE) { safeExpression(b, depth + 1); }
@@ -2664,8 +2685,10 @@ void safeExpression(i32 t, i32 depth) {
         return;
     }
     if (k == INDEX) {
-        requireProof(kind(a) == ID && sliceType(valueType(a)) && valueType(t) == U8);
+        requireProof(kind(a) == ID && sequence(valueType(a)) && valueType(t) == U8);
         safeExpression(b, depth + 1);
+        if (arrayType(valueType(a)) &&
+            unsignedMax(b, depth + 1) < cast<u64>(arrayLength(valueType(a)))) { return; }
         requireProof(checkedByte(a, b));
         return;
     }
@@ -3119,6 +3142,35 @@ void resultFloor(i32 t, i32 callSite, i32 depth) {
     }
 }
 
+// A callee's clause refers to its own parameter bindings. Resolve those
+// to snapshots of the actual arguments in the current caller path. Do
+// not confuse the extent of a subview with its parent's length.
+i32 argumentBound(i32 t) {
+    if (kind(t) == LENGTH) {
+        i32 base = term(io_get(LEFT, t));
+        rangeRequire(kind(base) == ID);
+        return -io_get(LEFT, base);
+    }
+    i32 arg = term(t);
+    rangeRequire(simpleRange(arg) && integerWidth(valueType(arg)) > 0);
+    return rangeAtom(arg);
+}
+
+void requireOrder(i32 t, i32 depth) {
+    proofStep(depth);
+    i32 k = kind(t);
+    i32 a = io_get(LEFT, t);
+    i32 b = io_get(RIGHT, t);
+    if (k == AND) {
+        requireOrder(a, depth + 1);
+        requireOrder(b, depth + 1);
+        return;
+    }
+    rangeRequire(k == 60 || k == LE || k == 62 || k == GE);
+    if (k == 62 || k == GE) { i32 swap = a; a = b; b = swap; }
+    rangeRequire(ranged(argumentBound(a), argumentBound(b), k == 60 || k == 62));
+}
+
 bool loopCallee(i32 target, i32 callSite) {
     if (!terminating(reg(CURRENT)) || !directName(target)) { return false; }
     i32 s = -valueType(target);
@@ -3131,14 +3183,20 @@ bool loopCallee(i32 target, i32 callSite) {
         n = n - 1;
     }
     if (kind(t) == 123) { return true; }
-    // Only already bound postconditions can be used here. The final
-    // topological check must prove them independently at every return.
-    if (kind(t) != ENSURES || io_get(ARITY, s - 1) != t) { return false; }
+    // Accept only already bound clauses. Every precondition must hold
+    // at this call, and the final topological check independently proves
+    // the callee's postconditions at each return.
+    if (s == reg(CURRENT) || io_get(ARITY, s - 1) != t) { return false; }
+    bindArguments(s, io_get(RIGHT, callSite));
     while (t != 0) {
-        if (kind(t) != ENSURES) { return false; }
-        if (valueType(callSite) == USIZE) { resultFloor(io_get(LEFT, t), callSite, 0); }
+        if (kind(t) == REQUIRES) { requireOrder(io_get(LEFT, t), 0); }
+        else {
+            rangeRequire(kind(t) == ENSURES);
+            if (valueType(callSite) == USIZE) { resultFloor(io_get(LEFT, t), callSite, 0); }
+        }
         t = io_get(RIGHT, t);
     }
+    bindArguments(s, 0);
     return true;
 }
 
@@ -3187,11 +3245,11 @@ i32 rangeExpr(i32 t, i32 depth) {
     i32 a = io_get(LEFT, t);
     i32 b = io_get(RIGHT, t);
     if (k == 40) {
-        rangeRequire(loopCallee(a, t));
         while (b != 0) {
             i32 ignored = rangeExpr(b, depth + 1);
             b = io_get(NEXT, b);
         }
+        rangeRequire(loopCallee(a, t));
         return t;
     }
     if (k == 63 || k == 46) {
@@ -3199,7 +3257,7 @@ i32 rangeExpr(i32 t, i32 depth) {
         i32 ignored = rangeExpr(a, depth + 1);
         return t;
     }
-    if (tagged(valueType(t))) {
+    if (tagged(valueType(t)) && k != ID) {
         rangeRequire(compatibleTag(k, valueType(t)));
         if (k != NONE) { i32 ignored = rangeExpr(b, depth + 1); }
         return t;
@@ -3639,8 +3697,8 @@ i32 statement() {
             if (integerWidth(k) > 0) { rangeEdge(0, s, key); }
         } else {
             obligation(at(), root);
-            // These scalar locals cannot be reassigned. Retain each
-            // initializer for value bounds after all bindings are known.
+            // A later assignment replaces the negative initializer
+            // with a write chain. Only immutable bounds survive.
             if (terminating(reg(CURRENT))) {
                 if (integerWidth(k) > 0) { set(OPERAND, s, -root); }
                 // Negative arity is local metadata, never a parameter.
@@ -3671,11 +3729,15 @@ i32 statement() {
                 }
             } else {
                 if (terminating(reg(CURRENT))) {
-                    requireProof(kind(target) == INDEX && valueType(target) == U8 &&
-                                 mutableSlice(valueType(io_get(LEFT, target))));
-                    // The assignment token stores the address obligation,
-                    // the trailing semicolon the independent value check.
-                    obligation(at(), target);
+                    if (kind(target) == ID) {
+                        requireProof(integerWidth(valueType(target)) > 0 &&
+                                     (io_get(ARITY, io_get(LEFT, target)) == 0 || reg(POST) == 0));
+                    } else {
+                        requireProof(kind(target) == INDEX && valueType(target) == U8 &&
+                                     mutableSlice(valueType(io_get(LEFT, target))));
+                        // Check the address separately from the value.
+                        obligation(at(), target);
+                    }
                 }
             }
             i32 access = firstProjection(target);
@@ -3708,7 +3770,13 @@ i32 statement() {
                 i32 key = rangeExpr(reg(LAST_EXPR), 0);
                 if (access == 0) { rangeEdge(0, s, key); }
                 save(WRITES, reg(WRITES) + 1);
-            } else { obligation(at(), reg(LAST_EXPR)); }
+            } else {
+                obligation(at(), reg(LAST_EXPR));
+                if (terminating(reg(CURRENT)) && access == 0) {
+                    set(ARITY, at(), io_get(OPERAND, s));
+                    set(OPERAND, s, at());
+                }
+            }
             save(HELD, outer);
             emitPlace(base, place, access, target);
             put(61); temp(v);
@@ -3912,15 +3980,6 @@ void function(i32 pass) {
         save(TEMP, 0);
         save(FACTS, 0);
         if (terminating(s)) {
-            // Constructed results are checked at each return. Tagged
-            // parameters and tag-dependent control flow are unsupported.
-            i32 arg = firstType(s);
-            i32 remaining = count;
-            while (remaining > 0) {
-                if (tagged(namedType(arg))) { unproved(s); }
-                arg = nextType(arg);
-                remaining = remaining - 1;
-            }
             set(LINK, s + 1, reg(TERMS));
             save(TERMS, s);
         }

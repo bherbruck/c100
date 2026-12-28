@@ -93,6 +93,7 @@ static bool elaborate(Context *c, Options *o) {
     c->host = o->host != NULL;
     watch_file(c->watch,o->file);
     if (o->locked) watch_file(c->watch,o->locked);
+    if (o->required_artifact) watch_file(c->watch,o->required_artifact);
     Module *root = parse_module(c, o->overlay ? o->overlay : load_source(c, o->file));
     if (!root) return false;
     c->modules = root;
@@ -175,16 +176,16 @@ static int usage(FILE *stream) {
           "       c100 rebuild|bootstrap\n"
           "       c100 package [--gzip|--verify]\n"
           "       c100 build FILE -o PATH [--locked PATH] [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
-          "       c100 prove FILE --certify FUNCTION -o ARTIFACT [--strict] [--json]\n"
+          "       c100 prove FILE --certify FUNCTION -o ARTIFACT [--proof-cache DIR] [--strict] [--json]\n"
           "       c100 replay-proof FILE FUNCTION ARTIFACT [--json]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX | --stdin | --input-file [PATH]] ...\n"
           "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
-          "       c100 serve FILE --session NAME [--root DIR] [--native [--llvm-lib ABS_PATH]]\n"
+          "       c100 serve FILE --session NAME [--root DIR] [--require-cert FUNCTION ARTIFACT] [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 client NAME COMMAND [ARGS...]\n"
           "       c100 bench FILE --replace FROM TO [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]\n"
-          "       c100 watch FILE [--native [--llvm-lib ABS_PATH]] [--root DIR] [--call FUNCTION ARGS... | --step FUNCTION]\n"
-          "       c100 live FILE [--native [--llvm-lib ABS_PATH]]\n"
+          "       c100 watch FILE [--native [--llvm-lib ABS_PATH]] [--root DIR] [--require-cert FUNCTION ARTIFACT] [--call FUNCTION ARGS... | --step FUNCTION]\n"
+          "       c100 live FILE [--native [--llvm-lib ABS_PATH]] [--require-cert FUNCTION ARTIFACT]\n"
           "       c100 run|ir|llvm|tokens|index FILE\n"
           "       c100 eval|fuzz FILE FUNCTION [--locked PATH] ... | replay FILE WITNESS [--locked PATH]\n"
           "       c100 search|describe|examples|capabilities ...\n"
@@ -240,11 +241,12 @@ static int driver(Context *c, int argc, char **argv) {
     bool build = EQS(cmd,"build"), proof = EQS(cmd,"prove"), run = EQS(cmd,"run");
     if (EQS(cmd,"client")) return argc<4 ? usage(stderr) : session_client(argv[2],argc-3,argv+3);
     bool watching = EQS(cmd,"watch"), serving = EQS(cmd,"serve");
+    bool interactive = watching || serving || EQS(cmd,"live");
     const char *session = NULL;
     const char *action = NULL;
     bool eval = EQS(cmd,"eval"), fuzz = EQS(cmd,"fuzz") || EQS(cmd,"replay");
     bool replay = EQS(cmd,"replay-proof");
-    const char *certify = NULL, *evidence = NULL;
+    const char *certify = NULL, *evidence = NULL, *proof_cache = NULL;
     if (replay) {
         if (argc<5) return usage(stderr);
         certify=argv[3];
@@ -282,6 +284,8 @@ static int driver(Context *c, int argc, char **argv) {
         else if (EQS(arg,"--root") && i+1<argc && !o.root) o.root = argv[++i];
         else if (!locking && !EQS(cmd,"tokens") && EQS(arg,"--locked") && !o.locked &&
                  i+1<argc && *argv[i+1]) o.locked = argv[++i];
+        else if (proof && EQS(arg,"--proof-cache") && !proof_cache && i+1<argc && *argv[i+1])
+            proof_cache=argv[++i];
         else if (proof && EQS(arg,"--certify") && i+1<argc && !certify) certify=argv[++i];
         else if (proof && EQS(arg,"-o") && i+1<argc && !evidence) evidence=argv[++i];
         else if (proof && EQS(arg,"--exhaustive") && i+1<argc && !finite) finite = argv[++i];
@@ -320,14 +324,24 @@ static int driver(Context *c, int argc, char **argv) {
         else if (profile && EQS(arg,"--target") && i+1<argc && !o.target) o.target = argv[++i];
         else if (build && EQS(arg,"--shared")) o.shared = true;
         else if (serving && EQS(arg,"--session") && !session && i+1<argc) session = argv[++i];
-        else if ((serving || watching || EQS(cmd,"live")) && EQS(arg,"--native")) o.shared = true;
-        else if ((serving || watching || EQS(cmd,"live")) && EQS(arg,"--llvm-lib") &&
+        else if (interactive && EQS(arg,"--require-cert")) {
+            if (o.required_function || i+2>=argc) return usage(stderr);
+            const char *name=argv[++i], *path=argv[++i];
+            if (!*name || (*name>='0' && *name<='9') ||
+                name[strspn(name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")] ||
+                !*path || !strncmp(path,"--",2)) return usage(stderr);
+            o.required_function=name;
+            o.required_artifact=path;
+        }
+        else if (interactive && EQS(arg,"--native")) o.shared = true;
+        else if (interactive && EQS(arg,"--llvm-lib") &&
                  i+1<argc && !o.llvm_lib && argv[i+1][0]=='/') o.llvm_lib = argv[++i];
         else if (watching && (EQS(arg,"--call") || EQS(arg,"--step")) && i+1<argc) {
             if (argc-i>258 || (EQS(arg,"--step") && i+2!=argc)) return usage(stderr);
             size_t size = 6;
             for (int j=i+1; j<argc; ++j) {
-                if (!*argv[j] || strpbrk(argv[j]," \t\r\n")) return usage(stderr);
+                if (!*argv[j] || EQS(argv[j],"--require-cert") || strpbrk(argv[j]," \t\r\n"))
+                    return usage(stderr);
                 size += strlen(argv[j])+1;
             }
             char *line = arena_alloc(c,size);
@@ -341,7 +355,7 @@ static int driver(Context *c, int argc, char **argv) {
         fputs("c100: --target requires --freestanding and " C100_AARCH64 " or " C100_TARGET "\n",stderr);
         return 2;
     }
-    if (certify || evidence) {
+    if (certify || evidence || proof_cache) {
         if (!certify || !*certify || !evidence || !*evidence || finite || o.timeout!=-1 ||
             (!replay && o.locked && same_file(o.locked,evidence))) return usage(stderr);
         /* Replay needs checked bindings, never a solver verdict or lowered
@@ -349,7 +363,7 @@ static int driver(Context *c, int argc, char **argv) {
         if (elaborate(c,&o)) {
             if (!replay) verify(c,NULL,o.strict,o.timeout,NULL,false);
             if (!c->failed && !c->errors)
-                return certificate(c,certify,evidence,replay,o.json);
+                return certificate(c,certify,evidence,replay,o.json,proof_cache);
         }
         print_diagnostics(c,o.json);
         return c->failed ? 2 : 1;

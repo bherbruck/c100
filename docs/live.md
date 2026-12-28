@@ -1,5 +1,7 @@
 # Live development and tools
 
+Require [certificate replay](live-certificates.md) for a selected root function with `--require-cert FUNCTION ARTIFACT`.
+
 ## Automatic updates
 
 ```sh

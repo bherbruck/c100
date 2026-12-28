@@ -1,0 +1,53 @@
+# Experimental binary arithmetic reference
+
+The [Addendum 003](../spec/C100-Addendum-003.md) numerical profile is under
+review. [The reference evaluator](../tools/ieee.c100) takes IEEE bit
+patterns as unsigned C100 integers. It does not add floating types to the
+language, certify numerical results or enable native floating-point code
+generation.
+
+## Reproduce the cancellation witness
+
+Here 4845873199050653696 encodes 2⁵³ in binary64 and 4607182418800017408
+encodes 1. The first operation rounds back to the original input. Subtracting
+that input then produces positive zero.
+
+```sh
+sum=$(build/c100 eval tools/ieee.c100 add64 4845873199050653696 4607182418800017408)
+build/c100 eval tools/ieee.c100 sub64 "$sum" 4845873199050653696
+```
+
+For the contraction witness, the exact product of 1+2⁻²⁷ and 1−2⁻²⁷ is
+1−2⁻⁵⁴. A separate binary64 multiplication rounds that product to 1.
+Adding −1 then produces zero. The single-rounding fused operation returns
+−2⁻⁵⁴, with unsigned encoding 13587360075776786432.
+
+```sh
+a=4607182418833571840
+b=4607182418732908544
+minus_one=13830554455654793216
+product=$(build/c100 eval tools/ieee.c100 mul64 "$a" "$b")
+build/c100 eval tools/ieee.c100 add64 "$product" "$minus_one"
+build/c100 eval tools/ieee.c100 fma64 "$a" "$b" "$minus_one"
+```
+
+## Operations and limits
+
+Use `add`, `sub`, `mul`, `div`, `fma`, `equal` and `less` with a `32` or
+`64` suffix. The operands are `u32` or `u64` respectively. Arithmetic
+returns an encoding of the same width. Comparisons return a boolean.
+The tool models nearest rounding with ties to even, subnormal results,
+signed zeros, infinities and canonical arithmetic NaNs. It excludes
+decimal conversion, alternate rounding modes and observable exception flags.
+
+```sh
+python3 tools/test_numerical_profile.py
+python3 tools/test_ieee.py build/c100
+```
+
+The [independent oracle](../tools/test_numerical_profile.py) uses integer
+encodings and rational arithmetic. The [comparison](../tools/test_ieee.py)
+runs selected examples in the VM and hosted native builds, plus a larger
+corpus through the freestanding ABI at both optimization levels. This
+checks C100 integer implementations against the proposed semantics.
+Conformance of a future floating-point backend remains open.

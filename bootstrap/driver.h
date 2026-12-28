@@ -1,10 +1,11 @@
 #ifndef C100_DRIVER_H
 #define C100_DRIVER_H
-#define C100_VERSION "0.18"
+#define C100_VERSION "0.19"
 #define C100_AARCH64 "aarch64-linux-gnu"
 #include "ir.h"
 typedef struct {
     const char *file, *root, *output, *opt, *host, *cache_dir, *llvm_lib, *locked, *target;
+    const char *required_function, *required_artifact;
     bool json, strict, shared, executable, core;
     long timeout;
     Source *overlay; /* optional unsaved editor root */

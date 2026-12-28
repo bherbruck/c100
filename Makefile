@@ -101,8 +101,11 @@ test: all
 	python3 tools/test_package_gzip.py $(TEST_CC)
 	python3 tools/test_proof.py $(TEST_CC)
 	python3 tools/test_certificate.py $(TEST_CC)
+	python3 tools/test_proof_cache.py $(TEST_CC)
+	python3 tools/test_live_certificate.py $(TEST_CC)
 	python3 tools/test_inventory.py $(TEST_CC)
 	python3 tools/test_numerical_profile.py
+	python3 tools/test_ieee.py $(TEST_CC)
 	python3 tools/test_intervals.py $(TEST_CC)
 	python3 tools/test_extension_syntax.py $(TEST_CC)
 	python3 tools/test_extension_sema.py $(TEST_CC)
@@ -164,6 +167,7 @@ bootstrap: all
 	python3 tools/test_seed_tags.py
 	python3 tools/test_seed_io.py
 	python3 tools/test_seed_unicode.py
+	python3 tools/test_seed_binary.py
 	python3 tools/test_seed_generics.py
 	python3 tools/test_seed_nested.py
 	python3 tools/test_seed_std.py

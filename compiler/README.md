@@ -431,7 +431,8 @@ name. It refuses symlinks at every imported path component, duplicate
 physical files and output paths that would overwrite an input. It performs
 no network lookup. Stages 1–3 resolve `std.*` against the installed library
 beside the compiler's binary directory. A project cannot substitute its
-own standard library. The installed `std.core`, `std.io`, `std.math`, `std.mem`, `std.position`, `std.search`, `std.slice`, `std.text` and `std.utf8`
+own standard library. The installed `std.core`, `std.csv`, `std.io`, `std.math`,
+`std.mem`, `std.position`, `std.search`, `std.slice`, `std.text` and `std.utf8`
 sources fit the seed profile. Other modules still require stage 0.
 
     build/stage3 check std/math.c100 --json
@@ -556,11 +557,13 @@ still check the enclosing function's postconditions.
 The profile allows up to 32 levels of nesting and 8,192 distinct tagged
 types per compilation, subject to temporary limits. It excludes borrowed
 and callable payloads, tagged record fields and arrays of tags. The
-loop-free verifier checks tagged constructors and their payloads.
-It can follow a marked direct call through a match and check both
-arms separately. Propagation requires a marked direct call and an
-enclosing function without postconditions. Tagged parameters remain
-unsupported in marked functions.
+verifier checks tagged constructors and their payloads. A marked
+function can match a tagged parameter, local or marked direct call.
+The verifier checks both arms independently and assumes no specific tag
+or payload value. In marked functions, `?` can propagate a named value
+or a marked direct call when the enclosing function has no postconditions.
+See the [binary record example](../examples/binary.c100) for generic
+helpers that inspect both alternatives of a `Result`.
 
 ## Loop guards
 
@@ -599,6 +602,13 @@ and the end cursor `offset + 2`. The cursor can equal the length.
 See the [endian codecs](../std/io.c100) and the
 [negative tests](../tools/test_seed_io.py).
 
+Loop-free functions can reassign unsigned locals. Each assignment checks
+its right-hand side before invalidating comparisons across that write.
+Even a conditional write can invalidate an earlier guard. Only immutable
+locals supply initializer bounds. Unsigned parameter writes require a
+function without postconditions. Fixed byte arrays also admit reads when
+the verifier proves the index below the declared length.
+
 Other assignments, indirect calls, host replacements and unrecognized
 arithmetic remain unsupported in this loop-free fragment.
 A proof search has a 50,000-step budget per function and a depth limit
@@ -618,14 +628,20 @@ A function with `#decreases` uses a bounded forward proof. Each loop
 must declare an unsigned variant of the form `hi - lo` or `hi`. The
 verifier supports unit increments and decrements, midpoints with
 positive literal divisors, reads from named slices and early returns.
-A `break` discards loop facts at exit. Marked helper calls with no
-preconditions can supply a checked lower result bound. Short-circuit
-conditions and checked sums support the guarded strides in
+A `break` discards loop facts at exit. Short-circuit conditions and
+checked sums support the guarded strides in
 [UTF-16 positions](../std/position.c100).
-It rejects nested loops, calls requiring preconditions, parameter writes in functions
-with postconditions, and branches whose two reachable
-paths would require merging mutations. Use stage zero for more complex
-proofs.
+
+Marked helpers whose contracts have already been checked can supply a
+lower result bound. At each call, the verifier can discharge a conjunction
+of unsigned order comparisons using literals, names and lengths of named
+sequences. It substitutes the caller's current values for the helper's
+parameters. For example, the [CSV reader](../std/csv.c100) checks that a
+quoted field ends before or at its closing cursor and that the cursor
+fits the input, including the call after a loop. The verifier rejects
+unsupported or unresolved preconditions, nested loops, parameter writes
+in functions with postconditions and joins that would need to merge
+mutations. Use stage zero for more complex proofs.
 
 ### Byte slices and memory operations
 
@@ -674,6 +690,7 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_tags.py
     python3 tools/test_seed_io.py
     python3 tools/test_seed_unicode.py
+    python3 tools/test_seed_binary.py
     python3 tools/test_seed_std.py
     python3 tools/test_seed_enums.py
     python3 tools/test_seed_structs.py

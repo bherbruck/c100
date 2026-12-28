@@ -90,8 +90,11 @@ with tempfile.TemporaryDirectory(prefix="replay evidence ") as tmp:
     kernel = installed / "tools/cert.c100"
     shutil.copy2(CC,driver)
     shutil.copy2(ROOT/"tools/cert.c100",kernel)
+    maker = installed / "tools/derive.c100"
+    shutil.copy2(ROOT/"tools/derive.c100",maker)
     previous,CC = CC,driver
-    for output in (kernel,driver):
+    run(*create)
+    for output in (kernel,driver,maker):
         original = output.read_bytes()
         run("prove",src,"--certify","midpoint","-o",output,status=2)
         assert output.read_bytes()==original

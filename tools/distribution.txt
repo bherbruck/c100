@@ -4,6 +4,8 @@
 - bench/bootstrap.md
 - bench/cache-results.md
 - bench/cache.py
+- bench/certificate-results.md
+- bench/certificate.py
 - bench/diagnostics-results.md
 - bench/diagnostics.py
 - bench/editor-comparison.md
@@ -95,6 +97,7 @@
 - docs/0.16.md
 - docs/0.17.md
 - docs/0.18.md
+- docs/0.19.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -118,13 +121,16 @@
 - docs/generics.md
 - docs/gzip.md
 - docs/http.md
+- docs/ieee.md
 - docs/json.md
+- docs/live-certificates.md
 - docs/live.md
 - docs/llvm-live.md
 - docs/lock.md
 - docs/macros.md
 - docs/mcp.md
 - docs/position.md
+- docs/proof-cache.md
 - docs/proof-inventory.md
 - docs/rebuild.md
 - docs/roadmap.md
@@ -244,12 +250,14 @@
 - tools/bench.c100
 - tools/bootstrap.py
 - tools/cert.c100
+- tools/derive.c100
 - tools/discover.c100
 - tools/distribution.txt
 - tools/doc.c100
 - tools/format.c100
 - tools/gzip.c100
 - tools/gzip_host.c
+- tools/ieee.c100
 - tools/lock.c100
 - tools/lsp.c100
 - tools/mcp.c100
@@ -287,6 +295,7 @@
 - tools/test_generics.py
 - tools/test_gzip.py
 - tools/test_http.py
+- tools/test_ieee.py
 - tools/test_input_file.py
 - tools/test_intervals.py
 - tools/test_inventory.py
@@ -297,6 +306,7 @@
 - tools/test_json_members.py
 - tools/test_json_pointer.py
 - tools/test_live.py
+- tools/test_live_certificate.py
 - tools/test_llvm.py
 - tools/test_lock.py
 - tools/test_lsp.py
@@ -308,9 +318,11 @@
 - tools/test_patch.py
 - tools/test_position.py
 - tools/test_proof.py
+- tools/test_proof_cache.py
 - tools/test_rebuild.py
 - tools/test_schedule.py
 - tools/test_seed_arrays.py
+- tools/test_seed_binary.py
 - tools/test_seed_callbacks.py
 - tools/test_seed_contracts.py
 - tools/test_seed_decreases.py

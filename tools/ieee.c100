@@ -1,0 +1,302 @@
+module tools.ieee;
+
+// Experimental Addendum 003 arithmetic. Inputs and outputs are unsigned
+// IEEE encodings. Use import tools.ieee with the checkout as --root.
+// The 32 suffix accepts u32 words and the 64 suffix accepts u64 words.
+// No floating types, host floating-point operations or certificate claims.
+// Only round-to-nearest, ties-to-even, with gradual underflow. Exceptions
+// are masked. Decimal conversion and exception flags are outside this tool.
+
+struct Format {
+    u64 sign;
+    u64 unit;
+    i32 bias;
+};
+
+#pure Format single() {
+    return Format{sign: 2147483648, unit: 8388608, bias: 127};
+}
+
+#pure Format double_width() {
+    return Format{sign: 9223372036854775808, unit: 4503599627370496, bias: 1023};
+}
+
+#pure u64 infinity(Format fmt) { return fmt.sign - fmt.unit; }
+#pure u64 quiet_nan(Format fmt) { return infinity(fmt) + fmt.unit / 2; }
+
+#pure u64 signed_bits(Format fmt, bool negative, u64 magnitude) {
+    if (negative) { return fmt.sign + magnitude; }
+    return magnitude;
+}
+
+// Magnitude = coefficient * 2^power. A subnormal has no hidden bit.
+struct Parts {
+    u64 coefficient;
+    i32 power;
+};
+
+#pure Parts unpack(Format fmt, u64 magnitude) {
+    i32 exponent = cast<i32>(magnitude / fmt.unit);
+    u64 coefficient = magnitude % fmt.unit;
+    if (exponent == 0) { exponent = 1; }
+    else { coefficient = coefficient + fmt.unit; }
+    i32 fraction_bits = 23;
+    if (fmt.bias == 1023) { fraction_bits = 52; }
+    return Parts{coefficient: coefficient, power: exponent - fmt.bias - fraction_bits};
+}
+
+// Two radix-2^60 limbs. Keep the leading one at bit 118 so addition
+// has one carry bit. Even a 53-by-53 product fits exactly with at least
+// 13 trailing zero bits before alignment.
+const u64 RADIX = 1152921504606846976;
+const u64 HALF_LIMB = 1073741824;
+const u64 LEAD = 288230376151711744;
+
+struct Term {
+    bool negative;
+    i32 power;
+    u64 high;
+    u64 low;
+};
+
+#pure bool empty_term(Term t) { return t.high == 0 && t.low == 0; }
+
+// This also normalizes a nonzero difference after cancellation.
+#pure Term normalize(Term t) {
+    if (empty_term(t)) { return t; }
+    if (t.high == 0) {
+        t.high = t.low;
+        t.low = 0;
+        t.power = t.power - 60;
+        // A full 60-bit low limb needs a shift of 59 instead.
+        if (t.high >= 2 * LEAD) { return shift_right(t, 1); }
+    }
+    while (t.high < LEAD) {
+        u64 factor = 2;
+        i32 shift = 1;
+        if (t.high < LEAD / 256) { factor = 256; shift = 8; }
+        u64 split = RADIX / factor;
+        t.high = t.high * factor + t.low / split;
+        t.low = (t.low % split) * factor;
+        t.power = t.power - shift;
+    }
+    return t;
+}
+
+#pure Term finite(Format fmt, u64 bits) {
+    auto value = unpack(fmt, bits % fmt.sign);
+    return normalize(Term{negative: bits >= fmt.sign, power: value.power,
+        high: 0, low: value.coefficient});
+}
+
+#pure Term product(Format fmt, u64 a, u64 b) {
+    auto x = unpack(fmt, a % fmt.sign);
+    auto y = unpack(fmt, b % fmt.sign);
+    u64 x0 = x.coefficient % HALF_LIMB;
+    u64 x1 = x.coefficient / HALF_LIMB;
+    u64 y0 = y.coefficient % HALF_LIMB;
+    u64 y1 = y.coefficient / HALF_LIMB;
+    u64 cross = x0 * y1 + x1 * y0;
+    u64 low = x0 * y0 + (cross % HALF_LIMB) * HALF_LIMB;
+    u64 high = x1 * y1 + cross / HALF_LIMB + low / RADIX;
+    return normalize(Term{negative: (a >= fmt.sign) != (b >= fmt.sign),
+        power: x.power + y.power, high: high, low: low % RADIX});
+}
+
+// Divide the significand by a power of two. Set its low bit whenever
+// any bit fell off the right, including across multiple alignments.
+#pure Term shift_right(Term t, i32 distance) #requires(distance >= 0) {
+    t.power = t.power + distance;
+    bool discarded = false;
+    if (distance >= 60) {
+        discarded = t.low != 0;
+        t.low = t.high;
+        t.high = 0;
+        distance = distance - 60;
+    }
+    if (distance >= 60) {
+        discarded = discarded || t.low != 0;
+        t.low = 0;
+        distance = 0;
+    }
+    while (distance > 0) {
+        u64 divisor = 2;
+        i32 shift = 1;
+        if (distance >= 8) { divisor = 256; shift = 8; }
+        discarded = discarded || t.low % divisor != 0;
+        t.low = (t.high % divisor) * (RADIX / divisor) + t.low / divisor;
+        t.high = t.high / divisor;
+        distance = distance - shift;
+    }
+    if (discarded && t.low % 2 == 0) { t.low = t.low + 1; }
+    return t;
+}
+
+// Larger magnitude first, including when the signs differ. For an
+// exponent gap of zero or one, alignment is exact and any cancellation
+// is safe. Larger gaps can lose at most one leading bit to subtraction.
+// A nonzero discarded tail then stays below the rounding bit and can
+// only distinguish an exact tie from a value on either side of it.
+#pure Term combine(Term x, Term y) {
+    if (empty_term(x) && empty_term(y)) {
+        x.negative = x.negative && y.negative;
+        return x;
+    }
+    if (empty_term(x)) { return y; }
+    if (empty_term(y)) { return x; }
+    bool less_magnitude = x.high < y.high || (x.high == y.high && x.low < y.low);
+    if (x.power < y.power || (x.power == y.power && less_magnitude)) {
+        auto other = x;
+        x = y;
+        y = other;
+    }
+    y = shift_right(y, x.power - y.power);
+    if (x.negative == y.negative) {
+        u64 sum = x.low + y.low;
+        x.low = sum % RADIX;
+        x.high = x.high + y.high + sum / RADIX;
+        if (x.high >= 2 * LEAD) { return shift_right(x, 1); }
+        return x;
+    }
+    if (x.low < y.low) {
+        x.low = x.low + RADIX;
+        x.high = x.high - 1;
+    }
+    x.low = x.low - y.low;
+    x.high = x.high - y.high;
+    if (empty_term(x)) { x.negative = false; }
+    return normalize(x);
+}
+
+#pure u64 pack(Format fmt, Term t) {
+    if (empty_term(t)) { return signed_bits(fmt, t.negative, 0); }
+    i32 exponent = t.power + 118;
+    if (exponent > fmt.bias) { return signed_bits(fmt, t.negative, infinity(fmt)); }
+    if (exponent < 1 - fmt.bias) {
+        t = shift_right(t, 1 - fmt.bias - exponent);
+        exponent = 1 - fmt.bias;
+    }
+    u64 step = LEAD / fmt.unit;
+    u64 kept = t.high / step;
+    u64 rest = t.high % step;
+    if (rest > step / 2 || (rest == step / 2 && (t.low != 0 || kept % 2 != 0))) {
+        kept = kept + 1;
+    }
+    // The hidden bit supplies one unit of the encoded exponent. Carries
+    // to the minimum normal, next binade or infinity follow automatically.
+    u64 magnitude = cast<u64>(exponent + fmt.bias - 1) * fmt.unit + kept;
+    return signed_bits(fmt, t.negative, magnitude);
+}
+
+#pure u64 addition(Format fmt, u64 a, u64 b) {
+    u64 x = a % fmt.sign;
+    u64 y = b % fmt.sign;
+    u64 inf = infinity(fmt);
+    if (x > inf || y > inf) { return quiet_nan(fmt); }
+    if (x == inf && y == inf && a != b) { return quiet_nan(fmt); }
+    if (x == inf) { return a; }
+    if (y == inf) { return b; }
+    return pack(fmt, combine(finite(fmt, a), finite(fmt, b)));
+}
+
+#pure u64 subtraction(Format fmt, u64 a, u64 b) {
+    return addition(fmt, a, signed_bits(fmt, b < fmt.sign, b % fmt.sign));
+}
+
+#pure u64 multiplication(Format fmt, u64 a, u64 b) {
+    u64 x = a % fmt.sign;
+    u64 y = b % fmt.sign;
+    u64 inf = infinity(fmt);
+    if (x > inf || y > inf) { return quiet_nan(fmt); }
+    if (x == inf || y == inf) {
+        if (x == 0 || y == 0) { return quiet_nan(fmt); }
+        return signed_bits(fmt, (a >= fmt.sign) != (b >= fmt.sign), inf);
+    }
+    return pack(fmt, product(fmt, a, b));
+}
+
+#pure u64 fused(Format fmt, u64 a, u64 b, u64 c) {
+    u64 inf = infinity(fmt);
+    if (a % fmt.sign >= inf || b % fmt.sign >= inf) {
+        return addition(fmt, multiplication(fmt, a, b), c);
+    }
+    if (c % fmt.sign > inf) { return quiet_nan(fmt); }
+    if (c % fmt.sign == inf) { return c; }
+    // Never round the finite product, even if it would overflow alone.
+    return pack(fmt, combine(product(fmt, a, b), finite(fmt, c)));
+}
+
+#pure Parts normalized_parts(Format fmt, u64 magnitude) #requires(magnitude > 0) {
+    auto value = unpack(fmt, magnitude);
+    while (value.coefficient < fmt.unit) {
+        value.coefficient = value.coefficient * 2;
+        value.power = value.power - 1;
+    }
+    return value;
+}
+
+#pure u64 division(Format fmt, u64 a, u64 b) {
+    u64 x = a % fmt.sign;
+    u64 y = b % fmt.sign;
+    bool negative = (a >= fmt.sign) != (b >= fmt.sign);
+    u64 inf = infinity(fmt);
+    if (x > inf || y > inf || (x == y && (x == 0 || x == inf))) { return quiet_nan(fmt); }
+    if (x == inf || y == 0) { return signed_bits(fmt, negative, inf); }
+    if (y == inf || x == 0) { return signed_bits(fmt, negative, 0); }
+
+    // Produce 59 leading bits of a quotient in [1,2). The remainder
+    // records all lower bits and never needs more than 54 bits.
+    auto numerator = normalized_parts(fmt, x);
+    auto denominator = normalized_parts(fmt, y);
+    i32 power = numerator.power - denominator.power - 118;
+    u64 remainder = numerator.coefficient;
+    u64 divisor = denominator.coefficient;
+    if (remainder < divisor) {
+        remainder = remainder * 2;
+        power = power - 1;
+    }
+    u64 quotient = 0;
+    i32 digits = 0;
+    while (digits < 59) {
+        quotient = quotient * 2 + remainder / divisor;
+        remainder = (remainder % divisor) * 2;
+        digits = digits + 1;
+    }
+    u64 sticky = 0;
+    if (remainder != 0) { sticky = 1; }
+    return pack(fmt, Term{negative: negative, power: power, high: quotient, low: sticky});
+}
+
+#pure bool equal(Format fmt, u64 a, u64 b) {
+    u64 x = a % fmt.sign;
+    u64 y = b % fmt.sign;
+    if (x > infinity(fmt) || y > infinity(fmt)) { return false; }
+    return a == b || (x == 0 && y == 0);
+}
+
+#pure bool less(Format fmt, u64 a, u64 b) {
+    if (a % fmt.sign > infinity(fmt) || b % fmt.sign > infinity(fmt) || equal(fmt, a, b)) {
+        return false;
+    }
+    if ((a >= fmt.sign) != (b >= fmt.sign)) { return a >= fmt.sign; }
+    if (a >= fmt.sign) { return a > b; }
+    return a < b;
+}
+
+pub #pure u32 add32(u32 a, u32 b) { return cast<u32>(addition(single(), cast<u64>(a), cast<u64>(b))); }
+pub #pure u32 sub32(u32 a, u32 b) { return cast<u32>(subtraction(single(), cast<u64>(a), cast<u64>(b))); }
+pub #pure u32 mul32(u32 a, u32 b) { return cast<u32>(multiplication(single(), cast<u64>(a), cast<u64>(b))); }
+pub #pure u32 div32(u32 a, u32 b) { return cast<u32>(division(single(), cast<u64>(a), cast<u64>(b))); }
+pub #pure u32 fma32(u32 a, u32 b, u32 c) {
+    return cast<u32>(fused(single(), cast<u64>(a), cast<u64>(b), cast<u64>(c)));
+}
+pub #pure bool equal32(u32 a, u32 b) { return equal(single(), cast<u64>(a), cast<u64>(b)); }
+pub #pure bool less32(u32 a, u32 b) { return less(single(), cast<u64>(a), cast<u64>(b)); }
+
+pub #pure u64 add64(u64 a, u64 b) { return addition(double_width(), a, b); }
+pub #pure u64 sub64(u64 a, u64 b) { return subtraction(double_width(), a, b); }
+pub #pure u64 mul64(u64 a, u64 b) { return multiplication(double_width(), a, b); }
+pub #pure u64 div64(u64 a, u64 b) { return division(double_width(), a, b); }
+pub #pure u64 fma64(u64 a, u64 b, u64 c) { return fused(double_width(), a, b, c); }
+pub #pure bool equal64(u64 a, u64 b) { return equal(double_width(), a, b); }
+pub #pure bool less64(u64 a, u64 b) { return less(double_width(), a, b); }

@@ -11,9 +11,9 @@ certification and floating-point language support remain open.
 | --- | --- | --- |
 | P0 · Versioned coverage | [Symbolic inventory](proof-inventory.md) and [consistency tests](../tools/test_inventory.py) account for generated obligations and potential sites, unsupported checks, timeouts and omitted domains. | Extend coverage with each new domain. Report-local IDs cannot identify reusable proofs. |
 | P1 · Integer replay | [C100 kernel](../tools/cert.c100), [goal reconstruction](../bootstrap/certificate.c) and [adversarial tests](../tools/test_certificate.py) cover midpoint range, subtraction, division and addition. | Generalize beyond ordered unsigned quotient functions. |
-| P2 · Strict floating point | [Proposed profile](../spec/C100-Addendum-003.md#2-numerical-profile) under review. The [optional independent oracle](../tools/test_numerical_profile.py) exercises exact rational test vectors. | Confirm the language profile. Compare binary32 and binary64 results across an independent reference evaluator, interpreter and both native optimization levels. |
+| P2 · Strict floating point | [Proposed profile](../spec/C100-Addendum-003.md#2-numerical-profile) under review. The [C100 reference evaluator](ieee.md) runs against an exact rational oracle. | Confirm the language profile. Compare binary32 and binary64 results across an independent reference evaluator, interpreter and both native optimization levels. |
 | P3 · Rounding and error bounds | Proposed product bound and cancellation counterexample. | Check rounding steps, exact rational enclosures and finite conversion. Replay counterexamples against actual operations. |
-| P4 · Reuse and publication | Comments and source shifts preserve the canonical P1 proposition. Replaying an artifact always checks it again. | Version library dependencies, invalidate proof caches, reject stale completions during live updates and measure search and replay separately. |
+| P4 · Reuse and publication | [Cached lemmas](proof-cache.md) require exact matching and fresh replay. [Live publication](live-certificates.md) rejects stale and invalid candidates. [Measurements](../bench/certificate-results.md) separate construction and replay. | Generalize to other domains, imported proof dependencies and asynchronous work. |
 | P5 · Domain coverage | The inventory names gaps in the current proof domains. | Add replay rules and both positive and adversarial tests for each admitted family. |
 
 ## Issue and replay a certificate
@@ -38,8 +38,9 @@ The third command runs in a fresh process. It type-checks the source,
 reconstructs the selected function's proposition and checks the supplied
 evidence. It skips symbolic search on the target. Replay can succeed even
 if an unrelated mandatory theorem fails, so a build must still run its
-normal publication gates. There is no live publication or guard removal
-in either evidence command.
+normal publication gates. Neither command publishes live code or removes guards. Use
+[`--require-cert`](live-certificates.md) to gate live publication or
+[`--proof-cache`](proof-cache.md) to reuse a checked derivation.
 
 A successful report identifies the checked goals, function span and trust
 boundary. Exit 1 covers rejected source, unsupported theorems and invalid
