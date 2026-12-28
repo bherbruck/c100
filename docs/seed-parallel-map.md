@@ -98,8 +98,14 @@ types and both loans are checked before emission. The view expressions
 and worker count are evaluated once in source order. Run-time checks
 include equal lengths, the 65,536-job ceiling, the 1–16 worker bound,
 alignment, address arithmetic and disjoint storage. Invalid batches
-trap with T0006. The direct compiler's current array layout limits each
-backing array to 256 cells. A valid empty batch starts no worker.
+trap with T0006. A valid empty batch starts no worker.
+
+Each range uses its own element width for alignment, wrap and overlap
+checks. A `u8` range can begin at any byte. Other scalar views require
+eight-byte alignment. Both widths keep the 256 logical cell limit per
+backing array. Workers stage one private word per result at either
+width. The successful commit to a `u8` view stores only the low byte
+of each staged word and leaves neighboring bytes untouched.
 
 The pool width is the smaller of the requested count and input length.
 At width one the caller executes jobs in order with a fresh depth budget.
