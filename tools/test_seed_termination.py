@@ -136,12 +136,110 @@ i32 main(){
     source("#terminates i32 f(){return 1;}i32 g(){return 2;}void h(){auto x=f;x=g;}")
     check(path, "E0400")
 
+    source("#terminates async i32 f(){return 1;}")
+    check(path, "E0400")
+    source("async i32 hidden(){return 0;}#terminates i32 f(){return hidden();}")
+    check(path, "E0400")
+    source("#terminates i32 f(i32 x){auto g=fn[x]()->i32{return x;};return g();}")
+    check(path, "E0700")
+
+    # Only direct calls in the reachable proof graph count. The explicitly
+    # instantiated, imported and forward-referenced leaves keep ordinary
+    # function types. A private proof never changes callback compatibility.
+    (work / "helpers.c100").write_text("""module helpers;
+pub #pure u32 sub(u32 n) #requires(n>0){return n-1;}
+pub i32 id<T>(T x){return 42;}
+""")
+    source("""import helpers;
+#terminates i32 answer(){return first();}
+i32 first(){return second();}
+i32 second(){return cast<i32>(leaf());}
+i32 leaf(){return 42;}
+#terminates u32 pred(u32 x) #requires(x>0){return guarded(x);}
+u32 guarded(u32 x) #requires(x>0){return helpers.sub(x);}
+#terminates i32 concrete(){return helpers.id::<u8>(2);}
+#terminates bool twice(bool b){return flip(flip(b));}
+bool flip(bool x){return !x;}
+i32 unused(){return unused();}
+""", "#check(twice(true) && pred(42)==41 && concrete()==42); return answer();")
+    compare(path, out, 42)
+    source("""#terminates i32 start(){return step();}
+i32 step(){return inc(41);}
+i32 inc(i32 x){return 1+x;}
+i32 other(){return inc(2147483647);}
+""", "return start();")
+    compare(path, out, 42)
+    source("""#terminates i32 start(){return step();}
+i32 step(){return inc(41);}
+i32 inc(i32 x){return 1+x;}
+""", "return inc(2147483647);")
+    compare(path, out, 101, b"T0001")
+    source("""i32 inc(i32 x) #requires(x<2147483647) #ensures(result==x+1){return x+1;}
+#terminates i32 call_inc(i32 x) #requires(x<2147483647){return inc(x);}
+""", "return inc(2147483647);")
+    compare(path, out, 101, b"T0004")
+    source("""#terminates i32 value(){return next();}
+i32 next(){return known();}
+#terminates i32 known(){return 42;}
+#terminates i32 signed_copy(i32 x){return cast<i32>(x);}
+""", "#check(signed_copy(-2147483648)==-2147483648);return value();")
+    compare(path, out, 42)
+    source("""#terminates void walk(u32 n) {
+    while(n>0) #decreases(n) {auto ok=valid(n); n=n-1;}
+}
+bool valid(u32 x){return x>0;}
+""", "walk(31);return 42;")
+    compare(path, out, 42)
+
+    # Include calls through unmarked intermediate helpers, repeated
+    # edges and explicit promises in cycles. Preserve failure rollback.
+    for decl in (
+        "i32 f(){return f();}#terminates i32 g(){return f();}",
+        "i32 f(){return h();}i32 h(){return f();}#terminates i32 g(){return f();}",
+        "i32 f(){return h();}i32 h(){return g();}#terminates i32 g(){return f();}",
+        "i32 f(){return 42;}#terminates i32 g(){auto a=f;return a();}",
+        "i32 f(){while(true){}return 1;}#terminates i32 g(){return f();}",
+        "i32 f(){return 1/0;}i32 h(){return f();}#terminates i32 g(){return h();}",
+        "i32 f(i32 x){return x+1;}#terminates i32 g(i32 x){return f(x);}",
+        "i32 f(i32 x){return x+1;}#terminates i32 g(){return f(2147483647);}",
+        "u8 f(u8 x){return 2+x;}#terminates u8 g(){auto a=f(1);return f(254);}",
+        "u8 f(u8 x){return x+1;}#terminates u8 g(){return f(2);}#terminates u8 h(){return f(255);}",
+        "i32 f(i32 x) #requires(x>=1){return x;}i32 h(){return f(0);}#terminates i32 g(){return h();}",
+        "i32 f(i32 x) #ensures(false){return x;}i32 h(){return f(0);}#terminates i32 g(){return h();}",
+        "i32 f(i32 x) #ensures(result==2){return x;}#terminates i32 g(){return f(1);}",
+        "i32 f(i32 x){return cast<i32>(cast<f32>(x));}#terminates i32 g(){return f(2147483647);}",
+        "#terminates i32 f(i32 x){return x+1;}#terminates i32 g(){return f(1);}",
+        "bool f(u32 x){return x/0>0;}#terminates void g(u32 n){"
+        "while(n>0) #decreases(n){auto v=f(n);n=n-1;}}",
+    ):
+        source(decl)
+        out.write_bytes(b"old")
+        for cc in STAGES:
+            info = json.loads(run(cc,"check",path,"--json",status=1).stdout)
+            assert info["diagnostics"][0]["code"] in ("E0700","E0701"), (decl, info)
+            run(cc,"build",path,"-o",out,status=1)
+            assert out.read_bytes() == b"old"
+
+    # Both the depth and total work limits fail closed without unfolding
+    # a recursive proof or exponentially expanding the source graph.
+    def chain(count, fanout):
+        return ("bool part0(){return true;}" + "".join(
+            f"bool part{i}(){{return part{i-1}()" + (f"==part{i-1}()" if fanout else "") + ";}"
+            for i in range(1,count)) + f"#terminates bool top(){{return part{count-1}();}}")
+
+    source(chain(32,False))
+    check(path)
+    for spec in [(33,False),(24,True)]:
+        source(chain(*spec))
+        check(path, "E0700", STAGES[:1])
+        check(path, "E0700", STAGES[1:])
+
     # Unsupported proofs must neither emit code nor replace a previous binary.
     for decl in (
         "#terminates void f(){while(false){}}",
-        "i32 leaf(){return 1;}#terminates i32 f(){return leaf();}",
+        "i32 f(i32 x){return x+1;}#terminates i32 g(i32 x)#requires(x<2147483647){return f(x);}",
         "#terminates void f(){i32 x=0;x=1;}",
-        "#terminates i32 f(i32 x){return cast<i32>(x);}",
+        "#terminates i64 f(i32 x){return cast<i64>(x);}",
     ):
         source(decl)
         check(path, stages=STAGES[:1])
@@ -157,10 +255,14 @@ i32 main(){
     check(path, "E0700", STAGES[:1])
     check(path, "E0700", STAGES[1:])
 
-    source("#terminates i32 io_mode(){return 0;}", "return io_mode();")
-    check(path)
-    for cc in STAGES:
-        p = run(cc, "build", path, "--host", "bootstrap/host.c", "-o", out, status=1)
-        assert b"E0700" in p.stderr, (cc, p.stderr)
+    for decl in (
+        "#terminates i32 io_mode(){return 0;}",
+        "i32 io_mode(){return 0;}#terminates i32 user(){return io_mode();}",
+    ):
+        source(decl, "return io_mode();")
+        check(path)
+        for cc in STAGES:
+            p = run(cc, "build", path, "--host", "bootstrap/host.c", "-o", out, status=1)
+            assert b"E0700" in p.stderr, (cc, p.stderr)
 
 print("Seed loop-free termination, arithmetic, contract proofs, call graph and rejection checks passed")

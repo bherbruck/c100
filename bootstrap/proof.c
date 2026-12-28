@@ -134,7 +134,7 @@ typedef struct {
     FILE *out;
     char *json;
     size_t used, capacity;
-    unsigned count, unknown, refuted, depth, ordinal;
+    unsigned count, unknown, refuted, depth, ordinal, inline_work;
     unsigned functions, total, asynchronous, suspensions;
     bool strict, required, timeout, terminating, noted_instance;
     clock_t start;
@@ -1015,6 +1015,20 @@ static Term *await_task(Proof *p, State *s, Node *n) {
     return value;
 }
 
+/* Only a prechecked, acyclic call graph can enable nested specialization.
+ * Charge syntax at each use, even for repeated calls to the same helper.
+ * The ordinary solver imposes independent bounds on symbolic terms. */
+static bool inline_cost(Proof *p, Node *nodes) {
+    for (Node *n=nodes; n; n=n->next) {
+        if (!p->inline_work) return false;
+        --p->inline_work;
+        if (n->kind==N_LAMBDA || n->kind==N_TRY ||
+            !inline_cost(p,n->left) || !inline_cost(p,n->right) ||
+            !inline_cost(p,n->args)) return false;
+    }
+    return true;
+}
+
 static Term *call(Proof *p, State *s, Node *n) {
     Context *c = &p->store;
     Node *callee = n->left;
@@ -1050,6 +1064,12 @@ static Term *call(Proof *p, State *s, Node *n) {
     if (n->type->kind == TY_TASK) obligation(p,s,n,"task allocation",NULL);
     args.facts = s->facts;
     args.path = s->path;
+    /* Bound repeated specialization of contracts as well as bodies.
+     * Running out of work blocks this proof before any summary is used. */
+    if (p->terminating && p->depth && !inline_cost(p,signature->clauses)) {
+        obligation(p,s,n,"call termination",NULL);
+        return fresh(c,n->type);
+    }
     /* Only the exact call whose two guards were checked by the linked
      * numerical rule gets that proof. Calls elsewhere keep ordinary VCs. */
     ProductGoal goal;
@@ -1072,12 +1092,18 @@ static Term *call(Proof *p, State *s, Node *n) {
     }
     if (may_write(callee)) invalidate(p,s,true);
     Term *result = atom(p,n->type,"call-result",n,NULL);
-    /* Specialize a leaf return expression. No unfolding of recursion. */
+    /* Keep the usual one-level specialization for ordinary verification.
+     * A total caller can also follow unmarked pure scalar return chains.
+     * Every precondition, arithmetic guard and postcondition still applies. */
     Node *stmt = direct && target->body ? target->body->body : NULL;
+    bool unmarked = direct && !(target->flags & F_TERMINATES);
+    bool scalar = n->type->kind==TY_INT || n->type->kind==TY_BOOL || n->type->kind==TY_FLOAT;
+    bool nested = p->depth && p->depth<32 && unmarked && scalar && p->inline_work;
     bool prove_guards = false;
     if (stmt && stmt->kind == N_RETURN && stmt->left && !target->effects &&
-        !p->depth && target != p->fn && !propagates(stmt->left)) {
-        prove_guards = p->terminating && !(target->flags & F_TERMINATES);
+        target != p->fn && (!p->depth ? !propagates(stmt->left) :
+        (nested && inline_cost(p,stmt->left)))) {
+        prove_guards = p->terminating && unmarked;
         ++p->depth;
         result = expression(p, &args, stmt->left);
         --p->depth;
@@ -1514,11 +1540,13 @@ static void function(Proof *p, Node *fn, Node *old) {
     }
     unsigned failed = p->unknown + p->refuted;
     State s = {0};
+    p->inline_work=0;
     if (p->terminating && !leaf) {
         Path root = {fn, NULL};
         int budget = 50000;
         if (!acyclic(fn->body, &root, 0, &budget))
             obligation(p, &s, fn, "acyclic call graph", NULL);
+        else p->inline_work=8192;
     }
     for (Node *a = fn->params; a; a = a->next)
         bind(p, &s, a, atom(p,a->type,"input",a,NULL));

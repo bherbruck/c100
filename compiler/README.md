@@ -715,10 +715,32 @@ requires proof of strict progress at compile time.
 `#terminates` on a named function requires a proof at compile time even
 when the function is private or unused. A failed or unsupported proof
 gives `E0700`. The verifier collects proof obligations during checking,
-then processes the marked direct-call graph from leaves to callers.
-Every callee must be marked. Recursion and marked call paths longer
-than 128 frames are rejected. The dynamic 512-frame limit still applies
-to the whole program, including callers outside the marked graph.
+then walks the direct-call graph from marked roots. A named synchronous
+helper may omit `#terminates` when it has no effects and consists of a single
+return expression over integer and Boolean parameters and result. The
+[verified numerical product](../docs/seed-float.md) has a separate rule.
+These are local proofs. They do not add a promise to a function type or
+qualify a worker for `parallel_map`. Indirect calls, replaced host functions
+and recursion remain outside this rule.
+
+The seed checks each reached helper before its callers, using its own
+preconditions. All calls must establish the callee's preconditions. All
+return paths must establish its postconditions. A narrow exception allows
+a bare parameter plus a nonnegative integer literal in an unmarked,
+contract-free helper. Every call in the proof graph must then pass an
+integer literal whose sum fits. Ordinary callers outside that graph retain
+all runtime checks. Stage zero can also specialize using a caller's branch
+facts. For example, if the caller proves `x < 2147483647` before invoking
+`i32 inc(i32 x){return x+1;}`, the seed still needs
+`#requires(x<2147483647)` on `inc` for a nonliteral argument.
+
+The seed allows up to 128 frames, 32 consecutive inferred helpers and
+50,000 expanded call edges per root, counting repeated calls separately.
+The dynamic 512-frame limit still applies to the whole program. Stage zero
+uses an independent acyclicity check and limits nested specialization to
+32 levels and 8,192 additional syntax nodes per total function. A proof
+that exceeds a limit can give `E0700` even when the other compiler accepts
+it. See the [cross-stage cases](../tools/test_seed_termination.py).
 
 The verifier looks for a witness satisfying all preconditions using
 four assignments of zero and one to integer, boolean and slice-length

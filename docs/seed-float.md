@@ -171,8 +171,11 @@ local or imported two-parameter product of the same type. The seed
 checks those declarations before their users, including forward references.
 The actual operands must be the caller's first two parameters in order.
 The caller's guards entail the helper's guards. A caller marked
-`#terminates` also needs the helper marked `#terminates` under the seed's
-existing call-graph check. Stage zero can infer termination for this leaf. The checked multiplication
+`#terminates` may use an unmarked product helper only after replay verifies
+both the exact product rule and its use in the caller. The direct edge
+still counts toward the termination graph limits. This rule does not
+infer totality for arbitrary floating-point helpers or indirect calls.
+The checked multiplication
 body permits the same tighter product enclosure on the caller's box as
 for the inline operation. A matching signature alone is insufficient.
 See [numerical dependencies](numerical-dependencies.md). If the imported

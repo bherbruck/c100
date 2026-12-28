@@ -289,6 +289,28 @@ def live(directory):
         print("quit", file=process.stdin, flush=True)
         assert process.wait(timeout=10) == 0
 
+    # An unchanged total caller still depends on the bodies and guards
+    # of all specialized helpers. Reject a bad edit before activating it.
+    leaf = "i32 leaf(i32 x) #ensures(result==x){return x;}"
+    chain = ("module nested; " + leaf + " i32 relay(i32 x){return leaf(x);}"
+             "#terminates i32 top(){return relay(42);}i32 main(){return top();}")
+    src.write_text(chain)
+    with subprocess.Popen([CC, "live", src], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True) as process:
+        assert json.loads(process.stdout.readline())["ok"]
+        for bad in ("return x+1;", "return relay(x);", "return x/0;"):
+            src.write_text(chain.replace("return x;", bad))
+            fresh = report("check", src, status=1)
+            update = request("reload 1")
+            assert not update["ok"] and update["revision"] == 1, update
+            assert update["diagnostics"] == fresh["diagnostics"]
+            assert request("call main")["value"] == 42
+        src.write_text(chain.replace("return x;", "return x+0;"))
+        assert request("reload 1")["ok"]
+        assert request("call main")["value"] == 42
+        print("quit", file=process.stdin, flush=True)
+        assert process.wait(timeout=10) == 0
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="c100 proof ") as tmp:

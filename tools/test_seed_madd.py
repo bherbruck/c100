@@ -8,7 +8,7 @@ from test_float_madd import BIG, EXAMPLE, FORMATS, MAX, expected, program
 from test_seed_borrowed import BUILD, NO_TOOLS, ROOT, STAGES, check, compare, run
 from test_seed_float_proofs import goal, refuse
 
-ZERO, *SEEDS = STAGES
+ZERO = STAGES[0]
 IMPORT = ROOT / "examples/numerical/product_add.c100"
 BOXES = (BIG, (1, 1, 1), (1, 1, 1000), (8, 7, 8), (768, 769, 1), (769, 768, 1))
 
@@ -127,11 +127,17 @@ def dependencies(src, out):
         assert proposal(src, fmt, 2, (1, 1, 1), 1, 1 << (fmt.f + 1), imported=True) == "E0700"
         assert proposal(src, fmt, 2, box, 2, scale, imported=True) is None
         caller = src.read_text()
-        # The seed also enforces its ordinary marked-call graph. An
-        # unmarked leaf can only be called by an unmarked caller here.
-        src.write_text(caller.replace("#pure", "#pure #terminates"))
-        check(src, stages=[ZERO])
-        check(src, "E0700", stages=SEEDS)
+        # Ordinary helper inference follows the exact product replay.
+        # It cannot bypass a refuted imported proof or a guard mismatch.
+        marked = caller.replace("#pure", "#pure #terminates")
+        src.write_text(marked)
+        check(src)
+        dep.write_text(goal(fmt.width, 1, scale + 1))
+        check(src, "E0701")
+        dep.write_text(leaf)
+        src.write_text(marked.replace("product(x,y)", "product(x,z)"))
+        check(src, "E0700")
+        src.write_text(marked)
         dep.write_text(leaf.replace("#pure", "#pure #terminates"))
         check(src)
         dep.write_text(leaf)

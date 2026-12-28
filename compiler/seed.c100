@@ -1194,12 +1194,17 @@ bool directName(i32 t) {
     return kind(t) == ID && valueType(t) < 0 && io_get(LEFT, t) == -valueType(t);
 }
 
-void recordCall(i32 edge, i32 target) {
+void recordCall(i32 edge, i32 target, i32 callNode) {
     i32 s = -valueType(target);
-    if (terminating(reg(CURRENT))) {
-        requireProof(directName(target) && terminating(s));
-        i32 key = reg(CURRENT) + 1;
-        set(OPERAND, key, io_get(OPERAND, key) + 1);
+    // The closing parenthesis also holds a forward edge for termination
+    // discovery after all bodies are known. Zero marks an indirect call.
+    i32 caller = reg(CURRENT);
+    if (kind(caller) == ID && !asyncDecl(caller)) {
+        set(ARITY,edge,callNode);
+        set(LINK,edge,io_get(OPERAND,caller+1));
+        set(OPERAND,caller+1,edge);
+        if (kind(target) == ID && directName(target)) { set(TYPE_BINDING,edge,s); }
+        else { set(TYPE_BINDING,edge,0); }
     }
     // A concrete closure can be copied but never rebound.
     if (!directName(target) && !closure(-s)) {
@@ -3090,7 +3095,7 @@ i32 invocation(i32 target) {
     // A valid cold task must execute once in this same function.
     // Charge its poll effects here, before a slot can be reassigned.
     // recordCall uses the declared bound for indirect constructors.
-    recordCall(at() - 1, target);
+    recordCall(at() - 1, target, t);
     if (asyncDecl(s)) {
         if (reg(POLLING) == 0) { reject(400, t); }
         includeEffects(reg(CURRENT), 1);
@@ -4866,6 +4871,9 @@ bool checkedTry(i32 operand) {
 
 void safeExpression(i32 t, i32 depth) {
     if (t == 0) { return; }
+    // Numerical helpers use their independently replayed rule. An
+    // ordinary inferred helper never gets integer facts about float bits.
+    if (floatType(valueType(t))) { unproved(reg(CURRENT)); }
     proofStep(depth);
     i32 k = kind(t);
     i32 a = io_get(LEFT, t);
@@ -4906,6 +4914,7 @@ void safeExpression(i32 t, i32 depth) {
     }
     if (k == CAST) {
         safeExpression(b, depth + 1);
+        if (valueType(t) == valueType(b) && integerWidth(valueType(t)) != 0) { return; }
         requireProof(nonnegativeCast(valueType(t), b) &&
                      (unsignedMax(b, depth + 1) <= literalLimit(valueType(t), 0) ||
                       safePlus(b, 0, valueType(t))));
@@ -4998,7 +5007,39 @@ void safeExpression(i32 t, i32 depth) {
     unproved(reg(CURRENT));
 }
 
+// A single increment can be safe at every relevant call without
+// being total on its entire input type. Specialize only a plain,
+// unannotated parameter plus a nonnegative integer literal. Check
+// every incoming call in the proof graph, including repeated uses.
+bool literalIncrements(i32 s) {
+    if (io_get(TYPE_BINDING,s+1)/256%128 == 0 || io_get(ARITY,s) != 1 ||
+        io_get(ARITY,s-1) != 0) { return false; }
+    i32 t = io_get(TYPE_BINDING,io_get(SYMBOL,s+1));
+    i32 ty = valueType(t);
+    if (kind(t) != 43 || integerWidth(ty) == 0) { return false; }
+    i32 a = io_get(LEFT,t);
+    i32 b = io_get(RIGHT,t);
+    if (kind(a) == INT) { i32 swap = a; a = b; b = swap; }
+    if (kind(a) != ID || io_get(LEFT,a) != typeEnd(firstType(s))+1 ||
+        kind(b) != INT || valueType(a) != ty || valueType(b) != ty) { return false; }
+    u64 room = literalLimit(ty,0)-magnitude(b,0);
+    i32 edge = io_get(VALUE,s);
+    bool used = false;
+    while (edge != 0) {
+        if (terminating(io_get(VALUE,edge))) {
+            i32 callNode = io_get(ARITY,edge);
+            i32 arg = io_get(RIGHT,callNode);
+            if (kind(callNode) != 40 || io_get(TYPE_BINDING,edge) != s ||
+                kind(arg) != INT || valueType(arg) != ty || magnitude(arg,0) > room) { return false; }
+            used = true;
+        }
+        edge = io_get(OPERAND,edge);
+    }
+    return used;
+}
+
 void proveFunction(i32 s) {
+    if (literalIncrements(s)) { return; }
     if (kind(io_get(SYMBOL,s+1)) == TOTAL_FLOAT_RETURN) { return; }
     // Exact replay has checked the single total expression, all guards
     // and any direct product call. Keep its frames in the depth graph.
@@ -5040,10 +5081,75 @@ void proveFunction(i32 s) {
     }
 }
 
+// A return-only helper has no local control flow, assignments or
+// declarations. Keep its typed return for possible checking later. This
+// is not a public promise and must not alter conversions or effect bounds.
+void rememberHelper(i32 s, i32 body, i32 ty, i32 product) {
+    if (kind(s) != ID || terminating(s) || kind(body+1) != RETURN || !batchScalar(ty)) { return; }
+    if (product == 0) {
+        if (floatType(ty)) { return; }
+        i32 i = 0;
+        i32 p = firstType(s);
+        while (i < io_get(ARITY,s)) {
+            i32 input = bindingType(typeEnd(p)+1);
+            if (!batchScalar(input) || floatType(input)) { return; }
+            p = nextType(p);
+            i = i+1;
+        }
+    }
+    set(SYMBOL,s+1,body+1);
+    set(TYPE_BINDING,body+1,reg(LAST_EXPR));
+}
+
+// Discover only helpers reached from explicit termination roots, after
+// ordinary checking and numerical replay. The temporary work queue uses
+// the opening parenthesis of each synchronous signature. A discovered
+// helper gets its own proof under its own preconditions. The caller must
+// independently establish those preconditions at each use.
+void terminationGraph() {
+    i32 pending = reg(TERMS);
+    i32 item = pending;
+    while (item != 0) {
+        set(PUBLIC,item+1,io_get(LINK,item+1));
+        item = io_get(LINK,item+1);
+    }
+    while (pending != 0) {
+        i32 caller = pending;
+        pending = io_get(PUBLIC,caller+1);
+        i32 edge = io_get(OPERAND,caller+1);
+        i32 count = 0;
+        while (edge != 0) {
+            i32 s = io_get(TYPE_BINDING,edge);
+            if (s == 0 || io_get(VALUE,edge) != caller || kind(edge) != 41 ||
+                kind(s) != ID || asyncDecl(s) || external(s) == 1) { unproved(caller); }
+            if (!terminating(s)) {
+                i32 event = io_get(SYMBOL,s+1);
+                if (event == 0 || kind(event) != RETURN || inferredBound(s) != 0) { unproved(caller); }
+                save(FACTS,0);
+                i32 clause = io_get(ARITY,s-1);
+                while (clause != 0) {
+                    if (kind(clause) == REQUIRES) { premise(clause,io_get(LEFT,clause)); }
+                    clause = io_get(RIGHT,clause);
+                }
+                set(OPERAND,event,reg(FACTS));
+                set(TYPE_BINDING,s+1,257);
+                set(LINK,s+1,reg(TERMS));
+                save(TERMS,s);
+                set(PUBLIC,s+1,pending);
+                pending = s;
+            }
+            count = count+1;
+            edge = io_get(LINK,edge);
+        }
+        set(OPERAND,caller+1,count);
+    }
+}
+
 // Use the existing reverse direct-call graph to discharge leaves first.
 // Every marked edge contributes one pending dependency. A nonempty
 // remainder means a recursive dependency, including self-recursion.
 void proveTermination() {
+    terminationGraph();
     i32 s = reg(TERMS);
     i32 ready = 0;
     while (s != 0) {
@@ -5061,13 +5167,19 @@ void proveTermination() {
         while (edge != 0) {
             i32 caller = io_get(VALUE, edge);
             if (terminating(caller)) {
-                // Each mark starts at one and grows to the longest
-                // path in frames, keeping headroom below T0011.
-                i32 frames = io_get(TYPE_BINDING, s + 1) + 1;
-                if (frames > 128) { unproved(caller); }
-                if (frames > io_get(TYPE_BINDING, caller + 1)) {
-                    set(TYPE_BINDING, caller + 1, frames);
-                }
+                // Each signature's proof word packs the maximum stack
+                // height, leading inferred depth (zero on an explicit
+                // root) and expanded work. Charge shared dependencies
+                // once per use. The largest encoding is below 2^31.
+                i32 child = io_get(TYPE_BINDING,s+1);
+                i32 parent = io_get(TYPE_BINDING,caller+1);
+                i32 work = parent/32768 + child/32768 + 1;
+                i32 helpers = parent/256%128;
+                i32 frames = child%256 + 1;
+                if (helpers != 0 && child/256%128 >= helpers) { helpers = child/256%128+1; }
+                if (frames > 128 || helpers > 32 || work > 50000) { unproved(caller); }
+                if (frames < parent%256) { frames = parent%256; }
+                set(TYPE_BINDING,caller+1,work*32768+helpers*256+frames);
                 i32 remaining = io_get(OPERAND, caller + 1) - 1;
                 set(OPERAND, caller + 1, remaining);
                 if (remaining == 0) {
@@ -5975,7 +6087,9 @@ void requireOrder(i32 t, i32 depth) {
 bool loopCallee(i32 target, i32 callSite) {
     if (!terminating(reg(CURRENT)) || !directName(target)) { return false; }
     i32 s = -valueType(target);
-    if (!terminating(s)) { return false; }
+    // A contract-free named helper can be forward declared. The final
+    // graph must prove it independently before accepting this loop.
+    if (kind(target) != ID) { return false; }
     i32 t = firstType(s);
     i32 n = io_get(ARITY, s);
     if (n == 0) { t = t + 1; }
@@ -5984,6 +6098,7 @@ bool loopCallee(i32 target, i32 callSite) {
         n = n - 1;
     }
     if (kind(t) == 123) { return true; }
+    if (!terminating(s)) { return false; }
     // Accept only already bound clauses. Every precondition must hold
     // at this call, and the final topological check independently proves
     // the callee's postconditions at each return.
@@ -7917,6 +8032,7 @@ void functionBody(i32 s, i32 k, i32 count) {
         fail(400, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
     }
     if (returns == 0) { obligation(at() - 1, 0); }
+    rememberHelper(s,body,k,product);
     if (product != 0) { rememberAccuracy(product,s); }
     if (unary) { checkFloatLeaf(s,body); }
     if (reg(POST) != 0) { leaveFunction(k); }
