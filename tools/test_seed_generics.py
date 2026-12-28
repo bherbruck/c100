@@ -247,11 +247,20 @@ def exercise(tmp):
         check(path, "E0400")
         reject_build(path, out)
 
-    # The source fits, but copies of this body cannot fit in the same
-    # token arena. Reject before an out-of-range access or host failure.
-    path.write_text("module budget;void f<T>(){" + "if(false){}" * 1000 +
-                    "}i32 main(){" + "".join(f"f::<u8[{i}]>();" for i in range(1, 65)) +
-                    "return 0;}")
+    # Each copied if contributes six tokens. The old stress input now
+    # fits the 524,288-cell arena (384,000 body tokens plus overhead).
+    # Doubling it must still fail before publication, even though the
+    # original source by itself is small enough to tokenize.
+    def budget(blocks):
+        return ("module budget;void f<T>(){" + "if(false){}" * blocks +
+                "}i32 main(){" + "".join(f"f::<u8[{i}]>();" for i in range(1, 65)) +
+                "return 0;}")
+
+    path.write_text(budget(1000))
+    check(path, stages=STAGES[1:])
+    path.write_text(budget(2000))
+    for cc in STAGES[1:]:
+        run(cc, "tokens", path)
     check(path, "E0200", STAGES[1:])
     reject_build(path, out)
 
