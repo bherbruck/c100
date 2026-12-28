@@ -115,6 +115,7 @@ test: all
 	python3 tools/test_parallel_map.py $(TEST_CC)
 	python3 tools/test_network.py $(TEST_CC)
 	python3 tools/test_network_programs.py $(TEST_CC)
+	python3 tools/test_network_deadlines.py $(TEST_CC)
 	python3 tools/test_interop.py $(TEST_CC)
 	python3 tools/test_imports.py $(TEST_CC)
 	python3 tools/test_c_object.py $(TEST_CC)
@@ -262,6 +263,7 @@ bootstrap: all
 	python3 tools/test_seed_async_expressions.py
 	python3 tools/test_seed_float.py
 	python3 tools/test_seed_float_proofs.py
+	python3 tools/test_seed_madd.py
 	python3 tools/test_seed_imports.py
 	python3 tools/test_seed_exports.py
 	python3 tools/test_callbacks.py build/stage3

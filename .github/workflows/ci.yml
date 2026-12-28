@@ -24,6 +24,7 @@ jobs:
         run: |
           python3 tools/test_network_tls.py build/c100
           python3 tools/test_network_programs.py --tls build/c100 build/stage1 build/stage2 build/stage3
+          C100_NETWORK_SANITIZE=1 python3 tools/test_network_deadlines.py --tls build/c100 build/stage1 build/stage2 build/stage3
       - name: Validate the optional LLVM backend
         run: |
           lib=$(ldconfig -p | awk '/libLLVM(-18[.]so|[.]so[.]18)/ && /x86-64/ && !found {print $NF; found=1}')

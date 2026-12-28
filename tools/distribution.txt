@@ -94,6 +94,7 @@
 - bootstrap/build_cache.h
 - bootstrap/certificate.c
 - bootstrap/check.c
+- bootstrap/ci.c
 - bootstrap/decimal.c
 - bootstrap/decimal.h
 - bootstrap/discovery.c
@@ -257,6 +258,7 @@
 - docs/map-certificate.md
 - docs/mcp.md
 - docs/multiply-add-proofs.md
+- docs/network-deadlines.md
 - docs/network-programs.md
 - docs/network.md
 - docs/numerical-dependencies.md
@@ -333,6 +335,9 @@
 - examples/message.c100
 - examples/midpoint.c100
 - examples/modules.c100
+- examples/network/deadline_host.c
+- examples/network/deadline_script.c
+- examples/network/deadlines.c100
 - examples/network/frames.c100
 - examples/network/loopback.c
 - examples/network/program.c100
@@ -457,6 +462,7 @@
 - tools/bench.c100
 - tools/bootstrap.py
 - tools/cert.c100
+- tools/ci.c100
 - tools/decimal.c100
 - tools/derive.c100
 - tools/discover.c100
@@ -510,6 +516,7 @@
 - tools/test_certificate_set.py
 - tools/test_channels.py
 - tools/test_chunked.py
+- tools/test_ci.py
 - tools/test_clock.py
 - tools/test_combined.py
 - tools/test_compact.py
@@ -576,6 +583,8 @@
 - tools/test_nested_cache.py
 - tools/test_network.c
 - tools/test_network.py
+- tools/test_network_deadlines.c
+- tools/test_network_deadlines.py
 - tools/test_network_programs.py
 - tools/test_network_tls.c
 - tools/test_network_tls.py
@@ -646,6 +655,7 @@
 - tools/test_seed_library.py
 - tools/test_seed_loan_captures.py
 - tools/test_seed_lock.py
+- tools/test_seed_madd.py
 - tools/test_seed_mem.py
 - tools/test_seed_modules.py
 - tools/test_seed_mutable.py

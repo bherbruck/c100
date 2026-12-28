@@ -1,5 +1,7 @@
 # C100 programs with explicit network access
 
+See [socket deadlines](network-deadlines.md) for cancellation during a blocked operation using an explicit host grant.
+
 A synchronous Linux x86-64 C100 executable can use a trusted
 [`#extern_c` adapter](c-imports.md) to operate TCP, UDP, DNS and optional
 TLS. The [program](../examples/network/program.c100) contains the typed
