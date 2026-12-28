@@ -5,14 +5,39 @@ import tempfile
 
 from test_seed_array_native import array_fixtures
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, oracle, run, scalar_fixtures, tool_env
+from test_seed_record_native import FIELDS, deep, record_fixtures, wide
 from test_seed_stream import command, compile_module
 
 
 def cases():
     yield from scalar_fixtures()
     yield from array_fixtures()
-    for name in ("count", "finite", "seed_arrays", "seed_slices", "seed_mutable"):
+    yield from record_fixtures()
+    for name in ("count", "finite", "seed_arrays", "seed_slices", "seed_mutable",
+                 "seed_nested", "ledger"):
         yield name, (ROOT / f"examples/{name}.c100").read_text(), 0
+    yield "record_stride", """module stride;
+enum State {Idle,Ready};
+type Phase=State;
+const Phase DONE=Phase.Ready;
+struct Entry {i32[2] cells; Phase phase;};
+type Row=Entry;
+void edit(slice_mut<Row> rows) {
+    auto tail=view_mut(rows,1,rows.len);
+    tail[0].cells[1]=tail[0].cells[1]+1;
+    tail[0].phase=DONE;
+    rows[0]=rows[1];
+}
+i32 main(){
+    Row x=Row{cells:[1,41],phase:State.Idle};
+    auto a=[x,x,x];
+    edit(view_mut(a,1,3));
+    a[1].cells[1]=2;
+    #check(a[0].phase==State.Idle && a[0].cells[1]==41);
+    #check(a[1].phase==DONE && a[2].phase==State.Ready);
+    return a[2].cells[1];
+}
+""", 42
     yield "recursive_loan", """module recursive_loan;
 void fill(slice_mut<i32> p) #requires(p.len>0) #ensures(p.len>0) {
     p[0]=42;
@@ -122,6 +147,7 @@ def rejection(exe):
         assert command([exe, "--interpret"], prefix + suffix, 1) == expected
     for suffix in [
         b"void f(){auto a=[main];}",
+        b"struct Bad{f32 x;};",
         b"type Bad=f32[2];",
         b"type Bad=slice<f64>;",
         b"type Bad=i32*;",
@@ -185,6 +211,21 @@ def loans(folder, exe):
             assert actual == expected, (suffix, mode, expected, actual)
 
 
+def layouts(exe):
+    # Preserve the self-hosted layout budgets and whole-record loans.
+    for code, text in [
+        ("E0200", deep(33)),
+        ("E0200", wide().replace("Row d;", "Row d;bool tail;")),
+        ("E0200", wide().replace("u8 x63;", "u8 x63;u8 extra;")),
+        ("E0400", "module bad;struct A{B b;};struct B{A a;};i32 main(){return 0;}"),
+        ("E0400", FIELDS.replace("Sheet a=make(r)", "const Sheet a=make(r)")),
+        ("E0500", FIELDS.replace("v[1]=v[0]+1;", "a.tail=0;v[1]=v[0]+1;")),
+    ]:
+        expected = command([exe, "--check"], text.encode(), 1)
+        assert expected.startswith(code.encode() + b" at ["), expected
+        assert command([exe, "--interpret"], text.encode(), 1) == expected
+
+
 def check(folder, exe):
     count = manifest(exe)
     for name, text, result in cases():
@@ -196,6 +237,7 @@ def check(folder, exe):
         count += 1
     rejection(exe)
     loans(folder, exe)
+    layouts(exe)
     print(f"{exe.name} interpreted {count} cases and passed rejection, loan and fuel checks")
 
 

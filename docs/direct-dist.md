@@ -127,8 +127,16 @@ functions, short-circuit operators, branches and loops including
 parameter entry values in postconditions. Loop invariants run before
 every condition test. Proof-only expressions never run.
 
-Fixed arrays of up to 256 integers or Booleans have value semantics.
-Arguments, assignments and return values copy their elements. Pass
+Enums, records and fixed arrays have value semantics. Arguments,
+assignments and returns copy the whole value. The interpreter accepts
+up to 64 fields per record, 32 levels of nested records and 256 scalar
+slots per record or fixed array. Fields occupy consecutive slots in
+declaration order. Even an empty record occupies one slot. For example,
+`struct Row { u8[2] bytes; bool valid; };` uses three slots, so an array
+of 85 rows fits and an array of 86 exceeds the limit. Aliases retain
+the same layout and enum identity.
+
+Pass
 `view(a, lo, hi)` or `view_mut(a, lo, hi)` to a helper to borrow the
 half-open range instead. The interpreter supports aliases of these
 types, `.len`, indexing and reborrowing. The checker rejects conflicting
@@ -148,8 +156,13 @@ i32 main() {
 EOF
 ```
 
-This prints `42`. Use a single synchronous module. Imports, records,
-enums, tagged values, pointers, callbacks, floats, generics and tasks fall
+This prints `42`. A view of an array field borrows the enclosing
+record. A mutable view prevents even a sibling field from being
+modified until the last use of the view. A view of records indexes
+whole records and can be reborrowed with another checked range.
+
+Use a single synchronous module. Imports, tagged values, pointers,
+callbacks, floats, generics and tasks fall
 outside this profile. Unsupported constructs are rejected even in
 functions that would never run.
 
@@ -158,7 +171,7 @@ instruction buffer. The interpreter uses explicit frames and the same
 checked integer arithmetic as constant evaluation. Calls beyond 512
 active frames trap with `T0011`. Each run has a budget of 10,000,000
 interpreter instructions and 262,144 value slots shared by arguments,
-entry copies, results, locals and temporary operands. Each array element
+entry copies, results, locals and temporary operands. Each scalar
 uses one slot, including a byte. A slice uses one slot. Exhausting either
 budget traps with `T0010`. Instruction counts are specific to this
 interpreter. The compiler rejects expression nesting beyond 128 levels

@@ -7313,10 +7313,9 @@ i32 valueStatement(i32 t, i32 k) {
             if (irMode()) { irAssign(target,s,reg(LAST_EXPR)); }
             if (interpreting()) {
                 // Hold a checked destination across all RHS evaluation.
-                if (kind(target) == INDEX) { vmIndex(target,0,true); }
-                else { if (kind(target) != ID) { reject(700,target); } }
+                if (kind(target) != ID) { vmPlace(target,0); }
                 vmExpr(reg(LAST_EXPR),0);
-                if (kind(target) == INDEX) { vmEmit(VM_WRITE,0,target); }
+                if (kind(target) != ID) { vmEmit(VM_WRITE,0,target); }
                 else { vmEmit(VM_STORE,io_get(VM_ADDR,s),target); }
             }
             save(DESTINATION, 0);
@@ -7624,6 +7623,7 @@ void vmProfile() {
     while (kind(t) != 0) {
         i32 k = kind(t);
         if (!(k == ID || k == INT || k == MODULE || k == BOOL || integerWidth(k) != 0 ||
+            k == ENUM || k == STRUCT || k == 58 ||
             k == TYPE || k == 91 || k == 93 || sliceKeyword(k) || viewKeyword(k) ||
             k == VOID || k == RETURN || k == IF || k == ELSE || k == TRUE || k == FALSE ||
             k == CHECK || k == AUTO || k == CONST || k == PUB || k == REQUIRES || k == ENSURES ||
@@ -7638,20 +7638,18 @@ void vmProfile() {
 }
 
 void vmScalar(i32 k, i32 t) {
-    if (k != BOOL && integerWidth(k) == 0) { reject(700,t); }
+    if (k != BOOL && !enumType(k) && integerWidth(k) == 0) { reject(700,t); }
 }
 
 void vmType(i32 k, i32 t) {
     if (sequence(k)) { k = element(k); }
-    vmScalar(k,t);
+    if (!recordType(k)) { vmScalar(k,t); }
 }
 
-// Use one value slot for each array element, even a single byte. A
-// slice occupies one descriptor slot. The checker forbids escaping it.
-#pure i32 vmWidth(i32 k) {
-    if (arrayType(k)) { return arrayLength(k); }
-    return 1;
-}
+// Use the checked layout directly. Each scalar, including a byte,
+// occupies one cell. Empty records have one placeholder. A borrowed
+// slice occupies a single descriptor slot and cannot escape.
+i32 vmWidth(i32 k) { return tagCells(k); }
 
 // Three instruction columns. Address and end are indexed by declaration
 // or loop token. A local declaration's address is a frame-relative location.
@@ -7684,6 +7682,9 @@ const i32 VM_LEN = 15;
 const i32 VM_READ = 16;
 const i32 VM_TARGET = 17;
 const i32 VM_WRITE = 18;
+const i32 VM_FIELD = 19;
+const i32 VM_EXTRACT = 20;
+const i32 VM_ZERO = 21;
 // Guards encode the trap number above this base.
 const i32 VM_GUARD = 100;
 
@@ -7728,6 +7729,29 @@ i32 vmLocation(i32 t) {
     return location;
 }
 
+// A chain rooted in a local, parameter or loan denotes live storage.
+// Never turn a projected field of a temporary into a borrowed address.
+bool vmStable(i32 t) {
+    while (kind(t) == 46 || kind(t) == INDEX) { t = io_get(LEFT,t); }
+    return kind(t) == ID || kind(t) == RESULT || viewKeyword(kind(t));
+}
+
+i32 vmField(i32 t) { return io_get(VM_ADDR,io_get(RIGHT,t)); }
+
+void vmPlace(i32 t, i32 depth) {
+    if (depth > 128) { reject(700,t); }
+    if (kind(t) == 46) {
+        vmPlace(io_get(LEFT,t),depth+1);
+        vmEmit(VM_FIELD,vmField(t),t);
+    } else {
+        if (kind(t) == INDEX) { vmIndex(t,depth,true); }
+        else {
+            if (kind(t) != ID && kind(t) != RESULT) { reject(700,t); }
+            vmEmit(VM_REF,vmLocation(t),t);
+        }
+    }
+}
+
 // Named arrays and slices yield a descriptor. An array literal or
 // call instead leaves all of its temporary elements on the stack.
 // Return the temporary width so the consumer can discard them.
@@ -7735,8 +7759,8 @@ i32 vmStorage(i32 t, i32 depth) {
     i32 k = valueType(t);
     if (!sequence(k)) { reject(700,t); }
     vmType(k,t);
-    if (arrayType(k) && (kind(t) == ID || kind(t) == RESULT)) {
-        vmEmit(VM_REF,vmLocation(t),t);
+    if (arrayType(k) && vmStable(t)) {
+        vmPlace(t,depth+1);
         return 0;
     }
     vmExpr(t,depth+1);
@@ -7768,6 +7792,20 @@ void vmExpr(i32 t, i32 depth) {
         return;
     }
     vmType(valueType(t),t);
+    if (op == RECORD) {
+        i32 field = io_get(LINK,t);
+        if (field == 0) { vmEmit(VM_ZERO,0,t); }
+        while (field != 0) {
+            vmExpr(io_get(RIGHT,field),depth+1);
+            field = io_get(LINK,field);
+        }
+        return;
+    }
+    if (op == 46) {
+        vmExpr(a,depth+1);
+        vmEmit(VM_EXTRACT,vmField(t),t);
+        return;
+    }
     if (op == ARRAY) {
         while (a != 0) {
             vmExpr(a,depth+1);
@@ -7792,7 +7830,7 @@ void vmExpr(i32 t, i32 depth) {
         vmEmit(VM_LOAD,vmLocation(t),t);
         return;
     }
-    if (op == ID || op == TRUE || op == FALSE || op == INT || (op == 45 && a == 0 && b == 0)) {
+    if (op == ID || op == MEMBER || op == TRUE || op == FALSE || op == INT || (op == 45 && a == 0 && b == 0)) {
         vmEmit(VM_LITERAL,0,t);
         return;
     }
@@ -7861,9 +7899,9 @@ Number vmGet(i32 location) {
     return Number{negative:neg,size:high*RADIX+cast<u64>(io_get(VM_LOW,location))};
 }
 
-// Local loads, stores and argument snapshots never overlap. When a
-// returned array overlaps the argument area, the destination starts
-// at or below the source, so copying forwards is safe.
+// Local loads, stores and argument snapshots never overlap. Extracting
+// a field or returning a value can overlap its source, always with the
+// destination at or below it, so copying forwards is safe.
 void vmCopy(i32 dst, i32 src, i32 width) {
     i32 i = 0;
     while (i < width) {
@@ -7883,15 +7921,33 @@ void vmDescriptor(i32 top, i32 address, i32 length) {
     set(VM_HIGH,top,0);
 }
 
+#pure i32 vmExtent(i32 ty) {
+    if (arrayType(ty)) { return arrayLength(ty); }
+    return 1;
+}
+
 i32 vmSequence(i32 op, i32 arg, i32 t, i32 base, i32 sp) {
-    if (op == VM_REF) {
+    if (op == VM_ZERO || op == VM_REF) {
         if (sp >= 262144) { reject(-10,t); }
-        vmDescriptor(sp,base+arg,arrayLength(valueType(t)));
+        if (op == VM_ZERO) { vmPut(sp,booleanNumber(false)); }
+        else { vmDescriptor(sp,base+arg,vmExtent(valueType(t))); }
         return sp+1;
     }
+    if (op == VM_FIELD) {
+        vmDescriptor(sp-1,io_get(VM_MID,sp-1)+arg,vmExtent(valueType(t)));
+        return sp;
+    }
+    if (op == VM_EXTRACT) {
+        i32 first = sp-vmWidth(valueType(io_get(LEFT,t)));
+        i32 width = vmWidth(valueType(t));
+        vmCopy(first,first+arg,width);
+        return first+width;
+    }
     if (op == VM_WRITE) {
-        vmCopy(io_get(VM_MID,sp-2),sp-1,1);
-        return sp-2;
+        i32 width = vmWidth(valueType(t));
+        i32 dst = sp-width-1;
+        vmCopy(io_get(VM_MID,dst),dst+1,width);
+        return dst;
     }
     if (op == VM_VIEW) {
         Number lo = vmGet(sp-2);
@@ -7899,7 +7955,8 @@ i32 vmSequence(i32 op, i32 arg, i32 t, i32 base, i32 sp) {
         i32 limit = io_get(VM_LOW,sp-3);
         if (lo.size > hi.size || hi.size > cast<u64>(limit)) { reject(-6,t); }
         i32 originIndex = io_get(VM_MID,sp-3);
-        vmDescriptor(sp-3,originIndex+cast<i32>(lo.size),cast<i32>(hi.size-lo.size));
+        i32 stride = vmWidth(element(valueType(t)));
+        vmDescriptor(sp-3,originIndex+cast<i32>(lo.size)*stride,cast<i32>(hi.size-lo.size));
         return sp-2;
     }
     // A positive arg means a temporary array immediately below the
@@ -7907,21 +7964,26 @@ i32 vmSequence(i32 op, i32 arg, i32 t, i32 base, i32 sp) {
     i32 top = sp;
     if (op != VM_LEN) { top = top-1; }
     i32 address = top-arg;
-    i32 length = arg;
+    i32 length = 0;
     top = address;
     if (arg == 0) {
         top = top-1;
         address = io_get(VM_MID,top);
         length = io_get(VM_LOW,top);
-    }
+    } else { length = arrayLength(valueType(io_get(LEFT,t))); }
     if (op == VM_LEN) {
         vmPut(top,Number{negative:false,size:cast<u64>(length)});
     } else {
         Number index = vmGet(sp-1);
         if (index.size >= cast<u64>(length)) { reject(-6,t); }
-        address = address+cast<i32>(index.size);
+        i32 width = vmWidth(valueType(t));
+        address = address+cast<i32>(index.size)*width;
         if (op == VM_TARGET) { vmDescriptor(top,address,1); }
-        else { vmCopy(top,address,1); }
+        else {
+            if (top+width > 262144) { reject(-10,t); }
+            vmCopy(top,address,width);
+            return top+width;
+        }
     }
     return top+1;
 }
@@ -7984,7 +8046,7 @@ void vmExecute() {
             }
             continue;
         }
-        if (op >= VM_REF && op <= VM_WRITE) {
+        if (op >= VM_REF && op <= VM_ZERO) {
             sp = vmSequence(op,arg,t,base,sp);
             continue;
         }
@@ -9314,6 +9376,7 @@ void recordLayout() {
         if (!slotType(ty) || count >= 64) { reject(200, begin); }
         // Validate even unused declarations. No alternate backend gets
         // a chance to supply the layout for an unsupported field.
+        if (interpreting()) { vmType(ty,begin); }
         if (irMode() && !irFieldType(ty)) {
             reject(700,begin);
         }
@@ -9394,6 +9457,7 @@ i32 defineRecord(i32 s, i32 depth) {
         i32 ty = valueType(field);
         i32 child = defineField(ty, depth + 1, field);
         if (height <= child) { height = child + 1; }
+        if (interpreting()) { set(VM_ADDR,field,total); }
         // Charge resolved sizes, including the tag and larger alternative.
         total = total + tagCells(ty);
         if (total > 256) { reject(200, field); }
