@@ -2,9 +2,9 @@
 
 The stage-zero compiler resolves the installed standard library and its
 examples locally. The CLI, language server and MCP server use the same
-query implementation. Run these commands after `make` from the repository
-root. Discovery needs Python 3 and the compiler. Clang is only needed to
-build native examples.
+[C100 query implementation](../tools/discover.c100). Run these commands
+after `sh bootstrap/stage0.sh` from the repository root. Command-line
+discovery runs without Python or Clang. The protocol servers use Python.
 
 ```sh
 build/c100 capabilities --json
@@ -23,6 +23,11 @@ lists supported targets. The shipped profile is `x86_64-pc-linux-gnu`.
 There is no implicit fallback, network lookup or hosted service. A search
 with no matches succeeds with an empty array. An unknown qualified ID
 produces an availability error. Omit `--json` for plain text.
+
+Search uses ASCII letters and digits, ignoring case. All words must occur
+in the function ID, signature or adjacent comments. Queries and target
+names accept up to 4,096 UTF-8 bytes each. Use `--` before a positional
+argument that starts with a hyphen. A malformed request exits 2.
 
 ## Shared queries
 
@@ -141,7 +146,15 @@ records, documentation and published examples. For queries spanning
 multiple modules, `revision` is the index revision. The service rebuilds
 the catalogue per request so a signature, ownership mode, effect, contract
 or availability change cannot leave a stale registry. These fingerprints
-are for comparison only.
+are for comparison only. Version 0.7 derives the presentation revision
+with the compiler's byte mixer. Compare revisions within a toolchain.
+The installed catalogue accepts up to 1,024 files per directory, 4,096
+functions and 64 MiB of combined source and serialized metadata. Each unit
+is checked in its own temporary compiler context. An invalid unit fails
+the request before a partial list can reach the caller.
+
+Run `python3 tools/test_discovery.py build/c100` for a differential check
+against the previous Python query implementation and installation tests.
 
 Run `python3 tools/test_service.py build/c100` to compare all three
 interfaces, test unavailable queries and compile the published examples.

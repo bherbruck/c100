@@ -51,3 +51,27 @@ and compares fresh evaluation, explicit live reload and automatic watch. See als
 Run `python3 bench/patch.py` for the [native publication measurements](patch-results.md).
 A saved handle exercises an unchanged call chain after every patch. The benchmark checks the number
 of emitted functions and loaded images. The cold sample includes startup and a full native build.
+
+## Native executable cache
+
+Build stage zero and run `python3 bench/cache.py > bench/cache-results.md`
+to reproduce the [native cache measurements](cache-results.md). The default
+run discards one warm-up and records 20 trials per program. For a quick check,
+use `python3 bench/cache.py --warmup 0 --samples 1`.
+
+Each trial copies the input into a private temporary directory and launches
+four separate `c100 build` processes with `--opt 2 --cache DIR`. The first
+build creates a cache record. The second restores it to a new destination.
+The third changes the program's final return value to 42 and must create a
+second record. The fourth restores the source and must reuse the original
+record. The benchmark checks executable bytes, exit status and both output
+streams outside the timed interval. Cold means an empty C100 cache. The OS
+page cache and host load can still affect the results.
+
+To use a separate toolchain, pass `--compiler /path/to/build/c100` and
+`--source-root /path/to/checkout`. The runtime and standard library come
+from the compiler's installation. The source root supplies the two examples.
+
+The recorded run used a private copy of the integrated stage-zero binary,
+runtime object and standard library to keep the toolchain fixed while other
+builds ran on the same machine.

@@ -11,6 +11,7 @@ Run `sh bootstrap/stage0.sh` or `make` at the repository root. The build compile
 | `bootstrap` | Build stages 1–3 from a trusted checkout and compare the last two executables |
 | `check FILE [--json]` | Check a library or executable including mandatory proofs |
 | `build FILE -o PATH [--opt 0\|2]` | Emit textual LLVM IR, compile and link. Default optimization is 0 |
+| `build FILE --cache DIR -o PATH` | Reuse [checked native build results](../docs/build-cache.md) in a trusted local directory |
 | `build FILE --freestanding -o PATH` | Produce a [relocatable core object](../docs/freestanding.md) with caller-provided storage |
 | `run FILE --async FUNCTION --stdin` | Use standard input for [hosted reads](../docs/tasks.md#hosted-standard-input). On `build` the executable reads at run time |
 | `run FILE --async FUNCTION [--input-hex HEX] [--trace]` | Drive a cooperative task. Native `build` also accepts the entry and script options |

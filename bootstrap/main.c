@@ -165,7 +165,7 @@ int invoke(Context *c, Node *fn, int argc, char **argv, bool run) {
 static int usage(FILE *stream) {
     fputs("usage: c100 check FILE [--json] [--root DIR]\n"
           "       c100 rebuild|bootstrap|package\n"
-          "       c100 build FILE -o PATH [--opt 0|2] [--host FILE.c | --shared | --freestanding]\n"
+          "       c100 build FILE -o PATH [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX | --stdin] ...\n"
           "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
@@ -204,9 +204,10 @@ static int driver(Context *c, int argc, char **argv) {
         cmd="run";
     }
     if (argc==3 && argv[2][0]!='-' && EQS(cmd,"status")) cmd="index";
-    if (EQS(cmd,"schedule") || EQS(cmd,"search") || EQS(cmd,"describe") || EQS(cmd,"examples") || EQS(cmd,"capabilities") ||
-        EQS(cmd,"lsp") || EQS(cmd,"mcp") ||
-        EQS(cmd,"status")) return adapter(cmd, argc-2, argv+2);
+    if (EQS(cmd,"search") || EQS(cmd,"describe") || EQS(cmd,"examples") ||
+        EQS(cmd,"capabilities") || EQS(cmd,"status")) return discovery_tool(c,argc,argv);
+    if (EQS(cmd,"schedule")) return explore_tool(c,argc,argv);
+    if (EQS(cmd,"lsp") || EQS(cmd,"mcp")) return adapter(cmd, argc-2, argv+2);
     if (EQS(cmd,"rebuild")) return argc==2 ? rebuild_tool(c) : usage(stderr);
     if (EQS(cmd,"package")) return argc==2 ? package_tool(c) : usage(stderr);
     if (EQS(cmd,"bootstrap")) return argc==2 ? bootstrap_tool() : usage(stderr);
@@ -253,6 +254,7 @@ static int driver(Context *c, int argc, char **argv) {
         }
         else if (build && EQS(arg,"-o") && i+1<argc && !o.output) o.output = argv[++i];
         else if (build && EQS(arg,"--opt") && i+1<argc) o.opt = argv[++i];
+        else if (build && EQS(arg,"--cache") && i+1<argc && !o.cache_dir) o.cache_dir = argv[++i];
         else if (build && EQS(arg,"--host") && i+1<argc) o.host = argv[++i];
         else if (build && EQS(arg,"--freestanding")) o.core = true;
         else if (build && EQS(arg,"--shared")) o.shared = true;
@@ -276,6 +278,7 @@ static int driver(Context *c, int argc, char **argv) {
                   (!EQS(o.opt,"0") && !EQS(o.opt,"2")))) return usage(stderr);
     if (use_stdin && (!async || trace || hex)) return usage(stderr);
     if ((!async && (trace || hex)) || (!trace && configured)) return usage(stderr);
+    if (o.cache_dir && (!*o.cache_dir || async || o.shared || o.core || o.host)) return usage(stderr);
     if (async && (o.shared || o.core || o.host)) return usage(stderr);
     o.executable = !async && (run || (build && !o.shared && !o.core));
     if (serving) return session ? serve(&o,session) : usage(stderr);

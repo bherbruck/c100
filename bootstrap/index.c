@@ -22,21 +22,21 @@ static const char *kind(Node *n) {
 
 /* Identifiers are ASCII by grammar. Source spellings can contain comments
  * and must be escaped. Each source has one trailing NUL byte. */
-static void spelling(Span span) {
+static void spelling(FILE *out, Span span) {
     char *text = span.source->data;
     char end = text[span.end];
     text[span.end] = 0;
-    json_string(stdout,text + span.start);
+    json_string(out,text + span.start);
     text[span.end] = end;
 }
 
-static void signature(Node *fn) {
+static void signature(FILE *out, Node *fn) {
     Span span = fn->span;
     if (fn->body) span.end = fn->body->span.start;
-    spelling(span);
+    spelling(out,span);
 }
 
-static const char *source_name(Node *n) {
+const char *index_name(Node *n) {
     return n->generic_origin ? n->generic_origin->name : n->name;
 }
 
@@ -102,34 +102,34 @@ static void type_name(FILE *out, Type *t, unsigned *budget) {
     }
 }
 
-static void resolved(Type *t) {
+static void resolved(FILE *out, Type *t) {
     unsigned budget = 4096;
-    putchar('"');
-    type_name(stdout,t,&budget);
-    putchar('"');
+    fputc('"',out);
+    type_name(out,t,&budget);
+    fputc('"',out);
 }
 
-static void arguments(Node *fn) {
-    putchar('[');
+static void arguments(FILE *out, Node *fn) {
+    fputc('[',out);
     for (Node *a=fn->type_args; a; a=a->next) {
-        if (a != fn->type_args) putchar(',');
-        resolved(a->type);
+        if (a != fn->type_args) fputc(',',out);
+        resolved(out,a->type);
     }
-    putchar(']');
+    fputc(']',out);
 }
 
-static void errors(Type *t) {
+static void errors(FILE *out, Type *t) {
     if (t->kind == TY_RESULT || t->kind == TY_OPTION) {
-        printf(",\"family\":\"%s\",\"successType\":",t->name);
-        resolved(t->elem);
+        fprintf(out,",\"family\":\"%s\",\"successType\":",t->name);
+        resolved(out,t->elem);
         if (t->error) {
-            fputs(",\"errorType\":",stdout);
-            resolved(t->error);
+            fputs(",\"errorType\":",out);
+            resolved(out,t->error);
         }
     }
-    fputs(",\"errors\":[",stdout);
-    error_names(stdout,t,true);
-    putchar(']');
+    fputs(",\"errors\":[",out);
+    error_names(out,t,true);
+    fputc(']',out);
 }
 
 void error_names(FILE *out, Type *t, bool json) {
@@ -174,72 +174,72 @@ void effect_names_list(FILE *out, unsigned mask, bool json) {
     if (json) fputc(']',out);
 }
 
-static void effects(unsigned mask) { effect_names_list(stdout,mask,true); }
+static void effects(FILE *out, unsigned mask) { effect_names_list(out,mask,true); }
 
-static void clauses(Node *fn, NodeKind which) {
+static void clauses(FILE *out, Node *fn, NodeKind which) {
     bool first = true;
-    putchar('[');
+    fputc('[',out);
     for (Node *q = fn->clauses; q; q=q->next) if (q->kind == which) {
-        if (!first) putchar(',');
+        if (!first) fputc(',',out);
         Span expression = q->span;
         expression.start += q->clause_offset;
         --expression.end; /* exclude the outer closing parenthesis */
-        spelling(expression);
+        spelling(out,expression);
         first = false;
     }
-    putchar(']');
+    fputc(']',out);
 }
 
 typedef enum { INTERFACE, DIRECT, INDIRECT } Use;
 
 /* Direct call analysis reads the inferred summary. A function value's
  * type only promises its declared upper bound. Publish both distinctly. */
-static void callable(Type *type, Use use) {
+static void callable(FILE *out, Type *type, Use use) {
     Node *fn = type->decl;
     EffectSummary s = type->effects;
     unsigned effective = use == INTERFACE ? s.published : use == DIRECT ? s.inferred : s.declared;
     bool async = (type->flags & F_ASYNC) != 0;
-    printf("\"kind\":\"%s\",\"representation\":\"%s\",\"callingConvention\":\"c100\","
+    fprintf(out,"\"kind\":\"%s\",\"representation\":\"%s\",\"callingConvention\":\"c100\","
            "\"effectSummary\":{\"version\":%d,\"declared\":",
            async ? "async" : "sync",type->representation == CALL_CLOSURE ? "closure" :
            type->representation == CALL_BORROWED ? "fn_ref" : "thin", EFFECT_SUMMARY_VERSION);
-    effects(s.declared);
-    fputs(",\"inferred\":",stdout);
-    effects(s.inferred);
-    fputs(",\"published\":",stdout);
-    effects(s.published);
-    fputs("},\"effects\":",stdout);
-    effects(effective);
+    effects(out,s.declared);
+    fputs(",\"inferred\":",out);
+    effects(out,s.inferred);
+    fputs(",\"published\":",out);
+    effects(out,s.published);
+    fputs("},\"effects\":",out);
+    effects(out,effective);
     const char *allocation = effective == EFFECT_UNKNOWN ? "unknown" :
                              effective & EFFECT_ALLOC ? "possible" : "none";
     if (async) {
-        fputs(",\"creationEffects\":",stdout);
-        effects(EFFECT_ALLOC);
-        fputs(",\"pollEffects\":",stdout);
-        effects(effective);
-        printf(",\"pollAllocation\":\"%s\",\"frameAllocation\":\"dynamic\","
+        fputs(",\"creationEffects\":",out);
+        effects(out,EFFECT_ALLOC);
+        fputs(",\"pollEffects\":",out);
+        effects(out,effective);
+        fprintf(out,",\"pollAllocation\":\"%s\",\"frameAllocation\":\"dynamic\","
                "\"requiresAt\":\"creation\",\"ensuresAt\":\"completion\","
                "\"progress\":\"unknown\",\"requiresExecutor\":true",allocation);
     }
-    printf(",\"allocation\":\"%s\",\"modes\":[",async ? "required" : allocation);
+    fprintf(out,",\"allocation\":\"%s\",\"modes\":[",async ? "required" : allocation);
     for (Node *a = fn->params; a; a=a->next)
-        printf("%s\"%s\"",a == fn->params ? "" : ",",mode(a->type));
-    fputs("],\"result\":",stdout);
-    if (fn->generic_origin) resolved(type->elem);
-    else spelling(fn->type_ref->span);
-    fputs(",\"typeArguments\":",stdout);
-    arguments(fn);
-    errors(type->elem);
-    printf(",\"resultMode\":\"%s\",\"requires\":",mode(type->elem));
-    clauses(fn,N_REQUIRES);
-    fputs(",\"ensures\":",stdout);
-    clauses(fn,N_ENSURES);
-    printf(",\"size\":%u,\"alignment\":%u,\"captures\":[",closure_size(type),closure_alignment(type));
+        fprintf(out,"%s\"%s\"",a == fn->params ? "" : ",",mode(a->type));
+    fputs("],\"result\":",out);
+    if (fn->generic_origin) resolved(out,type->elem);
+    else spelling(out,fn->type_ref->span);
+    fputs(",\"typeArguments\":",out);
+    arguments(out,fn);
+    errors(out,type->elem);
+    fprintf(out,",\"resultMode\":\"%s\",\"requires\":",mode(type->elem));
+    clauses(out,fn,N_REQUIRES);
+    fputs(",\"ensures\":",out);
+    clauses(out,fn,N_ENSURES);
+    fprintf(out,",\"size\":%u,\"alignment\":%u,\"captures\":[",closure_size(type),closure_alignment(type));
     for (Node *a=fn->captures; a; a=a->next)
-        printf("%s{\"name\":\"%s\",\"mode\":\"%s\",\"offset\":%u,\"size\":%u,\"alignment\":%u}",
+        fprintf(out,"%s{\"name\":\"%s\",\"mode\":\"%s\",\"offset\":%u,\"size\":%u,\"alignment\":%u}",
                a==fn->captures ? "" : ",",a->name,a->flags & F_REF ? "shared" : "copy",
                capture_offset(a),capture_size(a),capture_alignment(a));
-    putchar(']');
+    fputc(']',out);
 }
 
 /* The external effect also covers freeing an owner and invoking an
@@ -263,51 +263,64 @@ static bool slice_writer(Node *fn) {
     return false;
 }
 
-static void entry(Context *ctx, Node *fn) {
-    printf("{\"schema\":1,\"id\":\"%s.%s\",\"revision\":\"r%016" PRIx64 "\","
+/* Capabilities form a prefix for each supported profile. */
+const char *const capabilities[] = {"core","alloc","async","io",NULL};
+
+unsigned index_capabilities(Node *fn) {
+    unsigned mask = fn->type->effects.published;
+    if (fn->flags & F_ASYNC) {
+        if (mask & ~(EFFECT_ALLOC | EFFECT_SUSPEND | EFFECT_SPAWN | EFFECT_CLOCK | EFFECT_IO)) return 0;
+        return mask & EFFECT_IO ? 4 : 3;
+    }
+    if (mask == EFFECT_EXTERNAL && slice_writer(fn)) return 1;
+    if (mask & ~EFFECT_ALLOC) return 0;
+    return mask & EFFECT_ALLOC ? 2 : 1;
+}
+
+void index_fields(FILE *out, Context *ctx, Node *fn) {
+    fprintf(out,"\"id\":\"%s.%s\",\"revision\":\"r%016" PRIx64 "\","
            "\"public\":%s,\"start\":%zu,\"end\":%zu,\"signature\":",
-           fn->module->name,source_name(fn),ctx->revision,fn->flags & F_PUB ? "true" : "false",
+           fn->module->name,index_name(fn),ctx->revision,fn->flags & F_PUB ? "true" : "false",
            fn->span.start,fn->span.end);
-    signature(fn);
+    signature(out,fn);
     if (fn->generic_use) {
         Span use = fn->generic_use->span;
-        fputs(",\"firstUse\":{\"file\":",stdout);
-        json_string(stdout,use.source->path);
-        printf(",\"start\":%zu,\"end\":%zu}",use.start,use.end);
+        fputs(",\"firstUse\":{\"file\":",out);
+        json_string(out,use.source->path);
+        fprintf(out,",\"start\":%zu,\"end\":%zu}",use.start,use.end);
     }
-    putchar(',');
-    callable(fn->type,INTERFACE);
-    fputs(",\"parameters\":[",stdout);
+    fputc(',',out);
+    callable(out,fn->type,INTERFACE);
+    fputs(",\"parameters\":[",out);
     for (Node *a = fn->params; a; a=a->next) {
-        printf("%s{\"name\":\"%s\",\"type\":",a == fn->params ? "" : ",",a->name);
-        if (fn->generic_origin) resolved(a->type);
-        else spelling(a->type_ref->span);
-        printf(",\"mode\":\"%s\"",mode(a->type));
+        fprintf(out,"%s{\"name\":\"%s\",\"type\":",a == fn->params ? "" : ",",a->name);
+        if (fn->generic_origin) resolved(out,a->type);
+        else spelling(out,a->type_ref->span);
+        fprintf(out,",\"mode\":\"%s\"",mode(a->type));
         if (a->type->kind == TY_FN) {
-            fputs(",\"callable\":{",stdout);
-            callable(a->type,INDIRECT);
-            putchar('}');
+            fputs(",\"callable\":{",out);
+            callable(out,a->type,INDIRECT);
+            fputc('}',out);
         }
-        putchar('}');
+        fputc('}',out);
     }
     /* A checked #terminates body has discharged every safety and return
      * obligation. Merely having a checked signature gives no such proof. */
-    printf("],\"targets\":[\"%s\"],"
+    fprintf(out,"],\"targets\":[\"%s\"],"
            "\"availability\":\"available\",\"verification\":\"%s\","
            "\"stability\":\"experimental\",\"capabilities\":",
            C100_TARGET,fn->flags & F_TERMINATES ? "verified" : "unknown");
-    unsigned mask = fn->type->effects.published;
-    if (fn->flags & F_ASYNC) {
-        if (mask & ~(EFFECT_ALLOC | EFFECT_SUSPEND | EFFECT_SPAWN | EFFECT_CLOCK | EFFECT_IO))
-            fputs("null",stdout);
-        else if (mask & EFFECT_IO) fputs("[\"core\",\"alloc\",\"async\",\"io\"]",stdout);
-        else fputs("[\"core\",\"alloc\",\"async\"]",stdout);
+    unsigned count = index_capabilities(fn);
+    if (!count) fputs("null",out);
+    else {
+        fputc('[',out);
+        for (unsigned i=0; i<count; ++i) {
+            if (i) fputc(',',out);
+            json_string(out,capabilities[i]);
+        }
+        fputc(']',out);
     }
-    else if (mask == EFFECT_EXTERNAL && slice_writer(fn)) fputs("[\"core\"]",stdout);
-    else if (mask & ~EFFECT_ALLOC) fputs("null",stdout);
-    else if (mask & EFFECT_ALLOC) fputs("[\"core\",\"alloc\"]",stdout);
-    else fputs("[\"core\"]",stdout);
-    putchar('}');
+
 }
 
 static void call_site(Node *n, Node *caller) {
@@ -315,16 +328,16 @@ static void call_site(Node *n, Node *caller) {
     bool direct = is_direct_callee(callee);
     Node *decl = callee->type->decl;
     printf("{\"caller\":\"%s.%s\",\"start\":%zu,\"end\":%zu,\"target\":",
-           caller->module->name,source_name(caller),n->span.start,n->span.end);
-    if (direct && decl->kind == N_FUNC) printf("\"%s.%s\"",decl->module->name,source_name(decl));
+           caller->module->name,index_name(caller),n->span.start,n->span.end);
+    if (direct && decl->kind == N_FUNC) printf("\"%s.%s\"",decl->module->name,index_name(decl));
     else fputs("null",stdout);
     printf(",\"dispatch\":\"%s\",\"consumed\":\"%s\",\"callee\":",
            direct ? "direct" : "indirect",direct ? "inferred" : "declared");
-    spelling(callee->span);
+    spelling(stdout,callee->span);
     fputs(",\"callerTypeArguments\":",stdout);
-    arguments(caller);
+    arguments(stdout,caller);
     putchar(',');
-    callable(callee->type,direct ? DIRECT : INDIRECT);
+    callable(stdout,callee->type,direct ? DIRECT : INDIRECT);
     putchar('}');
 }
 
@@ -349,11 +362,11 @@ static void task_event(Node *n, Node *caller, bool *first) {
     if (!*first) putchar(',');
     *first = false;
     printf("{\"caller\":\"%s.%s\",\"start\":%zu,\"end\":%zu,\"operation\":\"%s\","
-           "\"callerTypeArguments\":",caller->module->name,source_name(caller),
+           "\"callerTypeArguments\":",caller->module->name,index_name(caller),
            n->span.start,n->span.end,operation);
-    arguments(caller);
+    arguments(stdout,caller);
     fputs(",\"operationEffects\":",stdout);
-    effects(n->effects);
+    effects(stdout,n->effects);
     if (handle) {
         Node *creation = handle->type->decl;
         printf(",\"creation\":{\"start\":%zu,\"end\":%zu}",creation->span.start,creation->span.end);
@@ -361,14 +374,15 @@ static void task_event(Node *n, Node *caller, bool *first) {
             Node *callee = creation->left;
             EffectSummary summary = callee->type->effects;
             fputs(",\"pollEffects\":",stdout);
-            effects(is_direct_callee(callee) ? summary.inferred : summary.declared);
+            effects(stdout,is_direct_callee(callee) ? summary.inferred : summary.declared);
         }
     }
     putchar('}');
 }
 
-typedef enum { SYMBOLS, CALLS, TASK_EVENTS } Stream;
-static void visit(Node *n, Node *caller, Stream stream, bool *first) {
+typedef enum { SYMBOLS, CALLS, TASK_EVENTS, REFERENCES } Stream;
+typedef struct { IndexRef add; void *data; } Collector;
+static void visit(Node *n, Node *caller, Stream stream, bool *first, Collector *refs) {
     for (; n; n=n->next) {
         if (n->kind == N_FUNC) caller = n;
         if (stream == TASK_EVENTS && caller) task_event(n,caller,first);
@@ -378,70 +392,82 @@ static void visit(Node *n, Node *caller, Stream stream, bool *first) {
             call_site(n,caller);
         }
         Node *d = kind(n) ? n : n->binding;
+        if (stream == REFERENCES && d && d!=n && d->kind == N_FUNC)
+            refs->add(refs->data,d);
         if (stream == SYMBOLS && d && d->name && kind(d)) {
             if (!*first) putchar(',');
             *first = false;
             fputs("{\"name\":",stdout);
-            json_string(stdout,source_name(d));
+            json_string(stdout,index_name(d));
             printf(",\"kind\":\"%s\",\"start\":%zu,\"end\":%zu,\"declaration\":%s,"
                    "\"definition\":%zu,\"definitionEnd\":%zu,\"file\":",
                    kind(d),n->span.start,n->span.end,n==d?"true":"false",d->span.start,d->span.end);
             json_string(stdout,d->span.source->path);
             printf(",\"effects\":%u,\"type\":",d->effects);
             if (d->type && (d->type->kind == TY_TASK || d->type->kind == TY_JOIN)) {
-                resolved(d->type);
+                resolved(stdout,d->type);
                 fputs(",\"linear\":true",stdout);
             } else json_string(stdout,d->type && d->type->name ? d->type->name : "");
             if (d->kind == N_FUNC || d->kind == N_ALIAS || d->kind == N_CONST ||
                 d->kind == N_ENUM || d->kind == N_STRUCT)
-                printf(",\"id\":\"%s.%s\"",d->module->name,source_name(d));
+                printf(",\"id\":\"%s.%s\"",d->module->name,index_name(d));
             if (d->kind == N_FUNC) {
                 fputs(",\"signature\":",stdout);
-                signature(d);
+                signature(stdout,d);
                 fputs(",\"typeArguments\":",stdout);
-                arguments(d);
+                arguments(stdout,d);
             } else if (n == d && d->type && d->type->kind == TY_FN) {
                 fputs(",\"callable\":{",stdout);
-                callable(d->type,INDIRECT);
+                callable(stdout,d->type,INDIRECT);
                 putchar('}');
             }
             putchar('}');
         }
-        visit(n->type_ref,caller,stream,first);
-        if (!n->generic_origin) visit(n->type_args,caller,stream,first);
-        visit(n->params,caller,stream,first);
-        visit(n->captures,caller,stream,first);
-        visit(n->clauses,caller,stream,first);
-        visit(n->body,caller,stream,first);
-        visit(n->other,caller,stream,first);
-        visit(n->left,caller,stream,first);
-        visit(n->right,caller,stream,first);
-        visit(n->args,caller,stream,first);
+        visit(n->type_ref,caller,stream,first,refs);
+        if (!n->generic_origin) visit(n->type_args,caller,stream,first,refs);
+        visit(n->params,caller,stream,first,refs);
+        visit(n->captures,caller,stream,first,refs);
+        visit(n->clauses,caller,stream,first,refs);
+        visit(n->body,caller,stream,first,refs);
+        visit(n->other,caller,stream,first,refs);
+        visit(n->left,caller,stream,first,refs);
+        visit(n->right,caller,stream,first,refs);
+        visit(n->args,caller,stream,first,refs);
     }
 }
+
+void index_references(Module *module, IndexRef add, void *data) {
+    Collector refs = {add,data};
+    visit(module->decls,NULL,REFERENCES,NULL,&refs);
+}
+
+const char executor_json[] =
+    "{\"kind\":\"cooperative\",\"queue\":\"fifo\",\"clock\":\"virtual\","
+    "\"frameAllocation\":\"dynamic\",\"progress\":\"unknown\","
+    "\"cancellation\":\"cooperative\",\"input\":\"scripted-bytes\",\"hostedInput\":[\"stdin\"]}";
 
 void index_module(Context *ctx) {
     bool first = true;
     printf("{\"schema\":1,\"ok\":true,\"revision\":\"r%016" PRIx64 "\","
            "\"target\":\"%s\",\"runtimeABI\":%d,"
-           "\"executor\":{\"kind\":\"cooperative\",\"queue\":\"fifo\",\"clock\":\"virtual\","
-           "\"frameAllocation\":\"dynamic\",\"progress\":\"unknown\","
-           "\"cancellation\":\"cooperative\",\"input\":\"scripted-bytes\",\"hostedInput\":[\"stdin\"]},\"module\":",
-           ctx->revision,C100_TARGET,C100_RUNTIME_ABI);
+           "\"executor\":%s,\"module\":",
+           ctx->revision,C100_TARGET,C100_RUNTIME_ABI,executor_json);
     json_string(stdout,ctx->modules->name);
     fputs(",\"symbols\":[",stdout);
-    visit(ctx->modules->decls,NULL,SYMBOLS,&first);
+    visit(ctx->modules->decls,NULL,SYMBOLS,&first,NULL);
     fputs("],\"calls\":[",stdout);
     first = true;
-    visit(ctx->modules->decls,NULL,CALLS,&first);
+    visit(ctx->modules->decls,NULL,CALLS,&first,NULL);
     fputs("],\"taskEvents\":[",stdout);
     first = true;
-    visit(ctx->modules->decls,NULL,TASK_EVENTS,&first);
+    visit(ctx->modules->decls,NULL,TASK_EVENTS,&first,NULL);
     fputs("],\"api\":[",stdout);
     first = true;
     for (Node *fn=ctx->modules->decls; fn; fn=fn->next) if (fn->kind == N_FUNC) {
         if (!first) putchar(',');
-        entry(ctx,fn);
+        fputs("{\"schema\":1,",stdout);
+        index_fields(stdout,ctx,fn);
+        putchar('}');
         first = false;
     }
     fputs("],\"templates\":[",stdout);
@@ -451,7 +477,7 @@ void index_module(Context *ctx) {
                "\"verification\":\"unknown\",\"revision\":\"r%016" PRIx64 "\",\"signature\":",
                fn->module->name,fn->name,fn->flags & F_PUB ? "true" : "false",
                fn->span.start,fn->span.end,ctx->revision);
-        signature(fn);
+        signature(stdout,fn);
         printf(",\"kind\":\"%s\",\"typeParameters\":[",fn->flags & F_ASYNC ? "async" : "sync");
         for (Node *a=fn->type_params; a; a=a->next) {
             if (a != fn->type_params) putchar(',');

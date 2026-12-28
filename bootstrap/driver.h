@@ -1,9 +1,9 @@
 #ifndef C100_DRIVER_H
 #define C100_DRIVER_H
-#define C100_VERSION "0.6"
+#define C100_VERSION "0.7"
 #include "ir.h"
 typedef struct {
-    const char *file, *root, *output, *opt, *host;
+    const char *file, *root, *output, *opt, *host, *cache_dir;
     bool json, strict, shared, executable, core;
     long timeout;
     Context *previous;
@@ -11,6 +11,7 @@ typedef struct {
 } Options;
 bool set_script(Context *, Program *, const char *);
 int drive_entry(Context *, Program *, bool trace, uint64_t seed, unsigned budget);
+int trace_entry(Context *, Program *, FILE *, uint64_t, unsigned, Outcome *, unsigned *);
 void index_module(Context *);
 Program *compile(Context *, Options *, FILE *report);
 int native(Context *, Program *, Options *);

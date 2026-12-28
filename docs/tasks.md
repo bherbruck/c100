@@ -1,6 +1,6 @@
 # Cooperative tasks
 
-Stage zero 0.6 runs a single-threaded executor on Linux x86-64. The
+Stage zero 0.7 runs a single-threaded executor on Linux x86-64. The
 interpreter and LLVM backend use the same [scheduler](../runtime/task.c).
 Every run owns its queue and virtual clock. The default byte source is a script. Ordinary
 synchronous programs still use `i32 main()` and do not link the task object.
@@ -146,7 +146,7 @@ the outcome. Replay regenerates the schedule and compares the complete
 record, including every dispatch. It does not execute commands from the
 record. The `--save` option creates a new file exclusively.
 
-The default and maximum dispatch budget is 10,000. Set `--steps N` to
+The [schedule explorer](explore.md) checks one source snapshot and starts a fresh executor for each trial. The default and maximum dispatch budget is 10,000. Set `--steps N` to
 lower it. The instruction allowance is ten million per exploration run.
 `--shrink` tries shorter input suffixes and simpler seeds while preserving
 a failure's kind and source span. The result need not be globally minimal.

@@ -1,7 +1,6 @@
 """Small stdio clients for the compiler's versioned diagnostics and symbol queries."""
 import argparse
 import bisect
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -40,44 +39,6 @@ def documentation(data, offset):
     return "\n".join(reversed(comments))
 
 
-def catalogue():
-    """Resolve the installed core and its examples afresh, independent of cwd."""
-    entries = {}
-    examples = []
-    profiles = set()
-    for src in sorted((ROOT / "std").glob("*.c100")):
-        index = query("index", src)
-        if not index["ok"]:
-            raise ValueError(f"cannot index {src.name}: {index['diagnostics']}")
-        profiles.add((index["target"], index["runtimeABI"], json.dumps(index["executor"], sort_keys=True)))
-        data = src.read_bytes()
-        for entry in index["api"]:
-            if not entry["public"]:
-                continue
-            entry["documentation"] = documentation(data, entry["start"])
-            entry["examples"] = []
-            entries[entry["id"]] = entry
-    if len(profiles) != 1:
-        raise ValueError("missing or inconsistent toolchain profile")
-    target, abi, executor = profiles.pop()
-    for src in sorted((ROOT / "examples").glob("*.c100")):
-        index = query("index", src, ROOT)
-        if not index["ok"]:
-            raise ValueError(f"cannot index {src.name}: {index['diagnostics']}")
-        if not any(e["id"] == index["module"] + ".main" for e in index["api"]):
-            continue
-        used = sorted({s["id"] for s in index["symbols"]
-                       if not s["declaration"] and s.get("id") in entries})
-        if not used:
-            continue
-        name = src.relative_to(ROOT).as_posix()
-        for identifier in used:
-            entries[identifier]["examples"].append(name)
-        examples.append(dict(id=name, source=src.read_bytes().decode(), symbols=used,
-                             revision=index["revision"], target=target))
-    return target, abi, json.loads(executor), entries, examples
-
-
 def discovery(cmd, args):
     field = DISCOVERY[cmd]
     allowed = {"target"} | ({field} if field else set())
@@ -85,35 +46,15 @@ def discovery(cmd, args):
             (field and field not in args) or
             any(not isinstance(x, str) or not x.strip() for x in args.values())):
         raise ValueError(f"expected {field or 'optional target'} for {cmd}")
-    host, abi, executor, entries, examples = catalogue()
-    target = args.get("target", host)
-    # A presentation revision over all semantic and documentation inputs.
-    # Never use it to authorize reads or accept cached proof results.
-    payload = json.dumps([target, host, abi, executor, entries, examples], sort_keys=True).encode()
-    rev = "i" + hashlib.blake2b(payload, digest_size=8).hexdigest()
-    modules = sorted({key.rsplit(".", 1)[0] for key in entries})
-    report = dict(schema=1, ok=True, diagnostics=[], target=target, runtimeABI=abi,
-                  revision=rev, indexRevision=rev, availability="available", targets=[host], executor=executor)
-    if target != host:
-        return dict(report, ok=False, availability="unavailable", modules=[], capabilities=[], executor=None,
-                    reason=f"Unsupported target {target}. This toolchain supports {host}.")
-    if cmd == "capabilities":
-        caps = sorted({c for entry in entries.values() for c in (entry["capabilities"] or [])})
-        return dict(report, capabilities=caps, modules=modules)
-    if cmd == "search":
-        words = re.findall("[a-z0-9]+", args["query"].casefold())
-        def matches(entry):
-            text = " ".join((entry["id"], entry["signature"], entry["documentation"])).casefold()
-            return words and all(word in text for word in words)
-        return dict(report, matches=[entries[key] for key in sorted(entries) if matches(entries[key])])
-    key = args["id"]
-    if cmd == "describe" and key in entries:
-        return {**report, **entries[key]}
-    if cmd == "examples" and (key in modules or key in entries):
-        return dict(report, examples=[item for item in examples if any(
-            ref == key or ref.startswith(key + ".") for ref in item["symbols"])])
-    return dict(report, ok=False, availability="unavailable", modules=modules,
-                reason=f"{key} is unavailable for {target}. Installed modules: {', '.join(modules)}.")
+    argv = [CC, cmd, "--json"]
+    if "target" in args:
+        argv.append("--target=" + args["target"])
+    if field:
+        argv.extend(["--", args[field]])
+    proc = subprocess.run(argv, capture_output=True, timeout=20)
+    if proc.returncode not in (0, 1):
+        raise ValueError(proc.stderr.decode(errors="replace").strip() or "discovery failed")
+    return json.loads(proc.stdout)
 
 
 def discovery_cli(parser, args):

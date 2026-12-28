@@ -82,6 +82,10 @@ const i32 I8 = 284;
 const i32 U8 = 285;
 const i32 I16 = 286;
 const i32 U16 = 287;
+const i32 I64 = 288;
+const i32 U64 = 289;
+const i32 ISIZE = 290;
+const i32 USIZE = 291;
 const i32 OR = 124124;
 const i32 AND = 38038;
 const i32 EQ = 61061;
@@ -155,13 +159,13 @@ i32 keyword(i32 t) {
     if (word(t, /* cast */ 99097115, 116000000) == 1) { return CAST; }
     if (word(t, /* i8 */ 105056000, 0) == 1) { return I8; }
     if (word(t, /* i16 */ 105049054, 0) == 1) { return I16; }
-    if (word(t, /* i64 */ 105054052, 0) == 1) { return UNSUPPORTED; }
-    if (word(t, /* isize */ 105115105, 122101000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* i64 */ 105054052, 0) == 1) { return I64; }
+    if (word(t, /* isize */ 105115105, 122101000) == 1) { return ISIZE; }
     if (word(t, /* u8 */ 117056000, 0) == 1) { return U8; }
     if (word(t, /* u16 */ 117049054, 0) == 1) { return U16; }
     if (word(t, /* u32 */ 117051050, 0) == 1) { return U32; }
-    if (word(t, /* u64 */ 117054052, 0) == 1) { return UNSUPPORTED; }
-    if (word(t, /* usize */ 117115105, 122101000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* u64 */ 117054052, 0) == 1) { return U64; }
+    if (word(t, /* usize */ 117115105, 122101000) == 1) { return USIZE; }
     if (word(t, /* bool */ 98111111, 108000000) == 1) { return BOOL; }
     if (word(t, /* alloc */ 97108108, 111099000) == 1) { return UNSUPPORTED; }
     if (word(t, /* free */ 102114101, 101000000) == 1) { return UNSUPPORTED; }
@@ -344,20 +348,22 @@ void declare(i32 t, i32 k, i32 first, i32 last) {
     save(SCOPE, t);
 }
 
-// Accumulate negative values so the signed minimum always fits.
-i32 literal(i32 t, i32 negative) {
+// Accumulate unsigned magnitudes so the sign is applied only after the
+// range check. Test the prefix before extending it to avoid overflow.
+const u64 MAX_DECIMAL = 18446744073709551615;
+
+u64 magnitude(i32 t, i32 negative) {
     i32 i = start(t);
-    i32 x = 0;
+    u64 x = 0;
     while (i < finish(t)) {
-        i32 d = io_read(i) - 48;
-        if (x < -214748364 || (x == -214748364 && d > 7 + negative)) {
+        u64 d = cast<u64>(io_read(i) - 48);
+        if (x > MAX_DECIMAL / 10 || (x == MAX_DECIMAL / 10 && d > MAX_DECIMAL % 10)) {
             fail(401, start(t - negative), finish(t));
         }
-        x = x * 10 - d;
+        x = x * 10 + d;
         i = i + 1;
     }
-    if (negative == 1) { return x; }
-    return -x;
+    return x;
 }
 
 void chars(i32 packed) {
@@ -587,10 +593,10 @@ bool samePredicate(i32 a, i32 b) {
         if (k != kind(b)) {
             // The signed literals 0 and -0 are the same integer node.
             if (k == 45 && x == 0 && io_get(RIGHT, a) == 0 && kind(b) == INT) {
-                return literal(a + 1, 1) == 0 && literal(b, 0) == 0;
+                return magnitude(a + 1, 1) == 0 && magnitude(b, 0) == 0;
             }
             if (kind(b) == 45 && y == 0 && io_get(RIGHT, b) == 0 && k == INT) {
-                return literal(b + 1, 1) == 0 && literal(a, 0) == 0;
+                return magnitude(b + 1, 1) == 0 && magnitude(a, 0) == 0;
             }
             return false;
         }
@@ -601,18 +607,9 @@ bool samePredicate(i32 a, i32 b) {
         if (k == INT || (k == 45 && x == 0 && io_get(RIGHT, a) == 0)) {
             if (k == 45) {
                 if (y != 0 || io_get(RIGHT, b) != 0) { return false; }
-                return literal(a + 1, 1) == literal(b + 1, 1);
+                return magnitude(a + 1, 1) == magnitude(b + 1, 1);
             }
-            i32 i = start(a);
-            i32 j = start(b);
-            while (i < finish(a) && io_read(i) == 48) { i = i + 1; }
-            while (j < finish(b) && io_read(j) == 48) { j = j + 1; }
-            while (i < finish(a) && j < finish(b)) {
-                if (io_read(i) != io_read(j)) { return false; }
-                i = i + 1;
-                j = j + 1;
-            }
-            return i == finish(a) && j == finish(b);
+            return magnitude(a, 0) == magnitude(b, 0);
         }
         if (!samePredicate(io_get(RIGHT, a), io_get(RIGHT, b))) { return false; }
         a = x;
@@ -667,6 +664,8 @@ type TypeTest = fn(i32) -> bool #pure;
     if (k == U16) { return 16; }
     if (k == I32) { return -32; }
     if (k == U32) { return 32; }
+    if (k == I64 || k == ISIZE) { return -64; }
+    if (k == U64 || k == USIZE) { return 64; }
     return 0;
 }
 
@@ -708,37 +707,44 @@ i32 newTemp(i32 k) {
     return x;
 }
 
-// Validate u32 magnitude before emission, without narrowing through the
-// i32 host interface. Strip leading zeroes so C never reads octal syntax.
-void unsignedLiteral(i32 t) {
+// Keep address-width types distinct during checking, even though their
+// representation and bounds match those of i64 and u64 on this target.
+#pure u64 literalLimit(i32 k, i32 negative) {
+    if (k == U8) { return 255; }
+    if (k == U16) { return 65535; }
+    if (k == U32) { return 4294967295; }
+    if (k == U64 || k == USIZE) { return MAX_DECIMAL; }
+    u64 extra = cast<u64>(negative);
+    if (k == I8) { return 127 + extra; }
+    if (k == I16) { return 32767 + extra; }
+    if (k == I32) { return 2147483647 + extra; }
+    return 9223372036854775807 + extra;
+}
+
+u64 checkedMagnitude(i32 k, i32 t, i32 negative) {
+    u64 n = magnitude(t, negative);
+    if (negative != 0 && integerWidth(k) > 0) { fail(400, start(t - 1), finish(t)); }
+    if (n > literalLimit(k, negative)) { fail(401, start(t - negative), finish(t)); }
+    return n;
+}
+
+// Emit decimal digits directly, bypassing the i32 host printer. Omit
+// padding to avoid C octal syntax. INT64_MIN has no positive signed
+// counterpart, so use the C99 macro for that one negative literal.
+void emitLiteral(i32 k, i32 t, i32 negative) {
+    u64 n = checkedMagnitude(k, t, negative);
+    if (negative != 0 && n == 9223372036854775808) {
+        /* INT64_MIN */ chars(73078084); chars(54052095); chars(77073078);
+        return;
+    }
+    if (negative != 0) { put(45); }
     i32 i = start(t);
     i32 end = finish(t);
     while (i + 1 < end && io_read(i) == 48) { i = i + 1; }
-    if (end - i > 10) { reject(401, t); }
-    if (end - i == 10) {
-        i32 prefix = 0;
-        i32 j = i;
-        while (j < end - 1) {
-            prefix = prefix * 10 + (io_read(j) - 48);
-            j = j + 1;
-        }
-        if (prefix > 429496729 || (prefix == 429496729 && io_read(j) > 53)) { reject(401, t); }
-    }
     while (i < end) { put(io_read(i)); i = i + 1; }
-    put(117);
-}
-
-// The token t contains the magnitude. The preceding minus, if present,
-// belongs to the literal and its diagnostic span.
-void emitLiteral(i32 k, i32 t, i32 negative) {
-    if (negative != 0 && integerWidth(k) > 0) { fail(400, start(t - 1), finish(t)); }
-    if (k == U32) { unsignedLiteral(t); return; }
-    i32 n = literal(t, negative);
-    if ((k == I8 && (n < -128 || n > 127)) || (k == U8 && n > 255) ||
-        (k == I16 && (n < -32768 || n > 32767)) || (k == U16 && n > 65535)) {
-        fail(401, start(t - negative), finish(t));
-    }
-    num(n);
+    i8 bits = integerWidth(k);
+    if (bits > 0) { put(85); }
+    if (bits == 64 || bits == -64) { put(76); put(76); }
 }
 
 i32 precedence(i32 op) {
@@ -967,12 +973,11 @@ i32 call(i32 t) {
 
 i32 operation(i32 t, i32 a, i32 z, i32 k) {
     i32 v = newTemp(valueType(t));
-    if (k == U32) { /* u( */ chars(117040000); }
-    else {
-        if (k == I32 || k == BOOL) { /* b( */ chars(98040000); }
-        else { /* n( */ chars(110040000); num(cast<i32>(integerWidth(k))); put(44); }
-    }
-    num(kind(t)); put(44);
+    i32 bits = cast<i32>(integerWidth(k));
+    if (k == BOOL) { bits = 1; }
+    if (bits < 0) { /* b( */ chars(98040000); }
+    else { /* u( */ chars(117040000); }
+    num(bits); put(44); num(kind(t)); put(44);
     if (a == 0) { put(48); } else { temp(a); }
     put(44); temp(z);
     put(44); num(start(t)); put(44); num(finish(t)); put(41); line();
@@ -1004,8 +1009,10 @@ i32 atom(i32 t) {
         i32 input = emit(child, from);
         if (ty == from) { return input; }
         i32 dest = newTemp(ty);
-        /* c( */ chars(99040000); num(cast<i32>(integerWidth(ty))); put(44); temp(input);
-        /* ,9, */ chars(44057044); num(start(t)); put(44); num(finish(t)); put(41); line();
+        if (integerWidth(from) < 0) { /* c( */ chars(99040000); }
+        else { /* d( */ chars(100040000); }
+        num(cast<i32>(integerWidth(ty))); put(44); temp(input);
+        put(44); num(start(t)); put(44); num(finish(t)); put(41); line();
         return dest;
     }
     if (k == 33) {
@@ -1358,7 +1365,7 @@ void function(i32 pass) {
         if (peek() == 45) { advance(); negative = 1; }
         i32 token = at();
         expect(INT);
-        i32 ignored = literal(token, negative);
+        u64 ignored = checkedMagnitude(I32, token, negative);
         expect(59);
         expect(125);
         save(SCOPE, saved);

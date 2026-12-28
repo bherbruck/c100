@@ -17,7 +17,7 @@ The [scalar body cache](live.md#publication-and-reuse) can replay eligible type 
 
 ## Extension gates
 
-Stage zero 0.6 supports synchronous and cooperative async execution. The baseline
+Stage zero 0.7 supports synchronous and cooperative async execution. The baseline
 self-hosting corpus is unchanged. These additional tests run under `make test`.
 
 | Slice | Implemented behavior | Tests |

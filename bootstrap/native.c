@@ -1,5 +1,6 @@
 #define _XOPEN_SOURCE 700
 #include "patch.h"
+#include "build_cache.h"
 #include "../runtime/host.h"
 #include <errno.h>
 #include <limits.h>
@@ -50,7 +51,7 @@ int adapter(const char *name, int argc, char **argv) {
     exe[len] = 0;
     char **cmd = arena_alloc(&c, sizeof(char *)*((size_t)argc+6));
     cmd[0] = "python3";
-    cmd[1] = sibling(&c, !strcmp(name,"schedule") ? "../tools/schedule.py" : "../tools/service.py");
+    cmd[1] = sibling(&c,"../tools/service.py");
     cmd[2] = "--compiler";
     cmd[3] = exe;
     cmd[4] = (char *)name;
@@ -132,6 +133,10 @@ int native(Context *c, Program *p, Options *o) {
 }
 
 int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
+    if (o->cache_dir && (selected || o->shared || o->host || o->core || p->tasks)) {
+        fputs("c100: --cache supports ordinary synchronous executable builds only\n", stderr);
+        return 2;
+    }
     if (selected && (!o->shared || p->tasks || o->core || o->host)) return 2;
     if (p->tasks && (o->core || o->host)) {
         diagnose(c,(Span){c->modules->source,0,0},"E0600","Async functions require the hosted task runtime");
@@ -171,6 +176,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
     sprintf(ll, "%s/unit.ll", tmp);
     sprintf(out, "%s/output", tmp);
     int rc = 2;
+    BuildCache *cache = NULL;
     FILE *file = fopen(ll, "w");
     if (!file) { perror("c100: IR"); goto done; }
     if (selected) emit_selected(p,file,selected);
@@ -204,14 +210,18 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         cmd[10] = "-fPIC";
         cmd[11] = "-fno-builtin";
     }
-    if (spawn(cmd) || lstat(out, &dst) || !S_ISREG(dst.st_mode) || !dst.st_size ||
+    int hit = o->cache_dir ? build_cache_lookup(c,&cache,o,parent,cmd) : 0;
+    if (hit < 0) goto done;
+    if ((!hit && spawn(cmd)) || lstat(out, &dst) || !S_ISREG(dst.st_mode) || !dst.st_size ||
         (!o->core && access(out, X_OK))) {
         fputs("c100: Clang failed to produce the requested output\n", stderr);
         goto done;
     }
+    if (cache && !build_cache_prepare(cache,hit)) goto done;
     if (rename(out, dest)) { perror("c100: publish"); goto done; }
     rc = 0;
 done:
+    build_cache_close(cache,rc == 0);
     unlink(ll);
     unlink(out);
     rmdir(tmp);

@@ -11,11 +11,13 @@
 | Format a source | [C100 formatter](../tools/format.c100) in the checked interpreter with a bounded byte and token adapter |
 | Run or inspect one file | `c100 test FILE` and `c100 status FILE` use the interpreter and index directly |
 | Document a module | [C100 Markdown generator](../tools/doc.c100) using the compiler's checked declarations, errors and effects |
-| Editor, agent, discovery and schedule commands | Python adapters over the compiler's checked metadata and command protocols |
+| Library discovery | [C100 query engine](../tools/discover.c100) over checked compiler metadata and resolved example references |
+| Schedule exploration | [C100 coordinator](../tools/schedule.c100) using standard JSON support and the interpreter |
+| Editor and agent protocols | Python LSP and MCP servers delegate discovery to the same C100 queries as the CLI |
 | Acceptance | [C100 runner](acceptance.md) for installed stages, checked independently by Python |
 | Package stages and sources | [C100 tar writer](../tools/package.c100) and [bounded file adapter](../bootstrap/package.c). Python independently verifies the archive, compresses and smoke-tests it |
 | Additional test harnesses and benchmark reports | Python standard library |
 
 An installed compiler can already check, run, build, format, document and watch individual C100 programs without Make or Python. Rebuilding the development compiler, testing the toolchain and producing a distribution have separate dependencies. The self-hosted seed supports a subset of stage zero.
 
-The [source bootstrap CI job](../.github/workflows/ci.yml) starts from a clean checkout. Its restricted PATH contains a shell, the C toolchain and basic filesystem utilities. It supplies Clang separately by absolute path. It exercises cold and warm incremental builds, builds all stages, checks the coordinator, rebuild scheduler, formatter, acceptance runner, documentation generator and packager with stage 3, compares the formatter's output on its own source, runs all 26 cases against all four stages and runs interpreted and native programs before creating a tar archive. The full CI job also exercises Make, Python and sanitizers.
+The [source bootstrap CI job](../.github/workflows/ci.yml) starts from a clean checkout. Its restricted PATH contains a shell, the C toolchain and basic filesystem utilities. It supplies Clang separately by absolute path. It exercises cold and warm incremental builds, builds all stages, checks the coordinator, rebuild scheduler, formatter, acceptance runner, documentation generator, discovery queries and packager with stage 3, compares the formatter's output on its own source, runs all 26 cases against all four stages and checks discovery, saves and replays a schedule, and runs interpreted and cached native programs before creating a tar archive. The full CI job also exercises Make, Python and sanitizers.

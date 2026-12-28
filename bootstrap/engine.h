@@ -10,6 +10,7 @@ typedef struct {
     unsigned *services; /* indexed by function ID, zero means ordinary C100 */
 } ToolIO;
 Outcome evaluate_tool(Context *, Node *, const uint64_t *, uint64_t, ToolIO *);
+Outcome evaluate_tool_bytes(Node *, const unsigned char *, size_t, uint64_t, ToolIO *);
 Outcome evaluate(Context *, Node *function, const uint64_t *args, uint64_t fuel);
 typedef struct AsyncRun AsyncRun;
 AsyncRun *async_open(Node *fn, uint64_t fuel, void (*entry)(Machine *,uint64_t *,uint64_t *));

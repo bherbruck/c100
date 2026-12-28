@@ -86,8 +86,10 @@ test: all
 	python3 tools/test_session.py $(TEST_CC)
 	python3 tools/test_semantic_cache.py $(TEST_CC)
 	python3 tools/test_patch.py $(TEST_CC)
+	python3 tools/test_build_cache.py $(TEST_CC)
 	python3 tools/test_abi.py $(TEST_CC)
 	python3 tools/test_service.py $(TEST_CC)
+	python3 tools/test_discovery.py $(TEST_CC)
 	python3 tools/test_format.py $(TEST_CC)
 	python3 tools/test_doc.py $(TEST_CC)
 	python3 tools/test_package.py $(TEST_CC)
@@ -109,6 +111,7 @@ test: all
 	python3 tools/test_async_sema.py $(TEST_CC)
 	python3 tools/test_async_metadata.py $(TEST_CC)
 	python3 tools/test_schedule.py $(TEST_CC)
+	python3 tools/test_explore.py $(TEST_CC)
 	python3 tools/test_stdin.py $(TEST_CC)
 
 .PHONY: sanitize
@@ -127,6 +130,7 @@ bootstrap: all
 	python3 tools/test_seed_effects.py
 	python3 tools/test_seed_callbacks.py
 	python3 tools/test_seed_widths.py
+	python3 tools/test_seed_wide.py
 
 .PHONY: dist bench
 dist: bootstrap

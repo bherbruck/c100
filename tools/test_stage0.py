@@ -29,10 +29,10 @@ with tempfile.TemporaryDirectory(prefix="c100 bootstrap ") as tmp:
         (tools / name).symlink_to(shutil.which(name))
     env = dict(os.environ, PATH=str(tools), LC_ALL="C")
     env.pop("CC", None)
-    for folder in ("bootstrap", "runtime", "std"):
+    for folder in ("bootstrap", "runtime", "std", "examples"):
         shutil.copytree(ROOT / folder, root / folder)
     (root / "tools").mkdir()
-    for name in ("format", "doc", "accept"):
+    for name in ("format", "doc", "accept", "discover", "schedule"):
         shutil.copyfile(ROOT / f"tools/{name}.c100", root / f"tools/{name}.c100")
     shutil.copytree(ROOT / "tests", root / "tests")
     for name in ("midpoint", "async"):
@@ -49,6 +49,10 @@ with tempfile.TemporaryDirectory(prefix="c100 bootstrap ") as tmp:
     run(root, env, "build/c100", "test", "midpoint.c100")
     run(root, env, "build/c100", "status", "midpoint.c100")
     run(root, env, "build/c100", "test", "--lint")
+    assert "std.math" in run(root, env, "build/c100", "status").stdout
+    assert "std.slice.is_empty" in run(root, env, "build/c100", "search", "empty slice").stdout
+    run(root, env, "build/c100", "schedule", "async.c100", "answer", "--save", "trace.json")
+    run(root, env, "build/c100", "schedule", "async.c100", "answer", "--replay", "trace.json")
     assert "## midpoint" in run(root, env, "build/c100", "doc", "midpoint.c100").stdout
     formatted = run(root, env, "build/c100", "fmt", "tools/format.c100")
     assert formatted.stdout == (root / "tools/format.c100").read_text()

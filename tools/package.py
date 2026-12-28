@@ -7,7 +7,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.6-linux-x86_64"
+NAME = "c100-0.7-linux-x86_64"
 BUILD = ROOT / "build"
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
 
@@ -47,6 +47,11 @@ def main():
             ["build/c100", "check", "examples/callback.c100", "--json"],
             ["build/c100", "build", "examples/midpoint.c100", "-o", "build/smoke", "--opt", "2"],
             ["build/smoke"],
+            ["build/c100", "build", "examples/modules.c100", "--cache", "build/cache", "-o", "build/cold"],
+            ["build/c100", "build", "examples/modules.c100", "--cache", "build/cache", "-o", "build/warm"],
+            ["build/warm"],
+            ["build/c100", "search", "empty slice", "--json"],
+            ["build/c100", "status"],
             ["build/c100", "run", "examples/modules.c100"],
             ["build/c100", "run", "examples/callables.c100"],
             ["build/c100", "describe", "std.text.parse_message", "--json"],
@@ -77,6 +82,7 @@ def main():
             subprocess.run(command, cwd=install, check=True, timeout=30, stdout=subprocess.DEVNULL)
         subprocess.run(["build/c100", "run", "examples/stream.c100", "--async", "packet", "--stdin"],
                        input=b"\x00", cwd=install, check=True, timeout=10)
+        assert (install / "build/cold").read_bytes() == (install / "build/warm").read_bytes()
         assert (install / "build" / plain.name).read_bytes() == plain.read_bytes()
         # Exercise both paths in the extracted toolchain after comparing
         # the exact archive. Rebuilding can change debug source paths.

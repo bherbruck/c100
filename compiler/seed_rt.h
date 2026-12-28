@@ -30,80 +30,90 @@ static inline void q(void) {
     --depth;
 }
 
-/* Arguments have already been evaluated in order. No signed C operation
- * below can overflow, even when lowering the negation of INT32_MIN. */
-static inline int b(int op, int x, int y, int start, int end) {
-    int64_t n = 0;
-    switch (op) {
-    case '+': n = (int64_t)x + y; break;
-    case '-': n = (int64_t)x - y; break;
-    case '*': n = (int64_t)x * y; break;
-    case '/': case '%':
-        if (!y) trap(2, start, end);
-        if (x == INT_MIN && y == -1) trap(1, start, end);
-        return op == '/' ? x / y : x % y;
-    case '<': return x < y;
-    case '>': return x > y;
-    case '<'*1000+'=': return x <= y;
-    case '>'*1000+'=': return x >= y;
-    case '='*1000+'=': return x == y;
-    case '!'*1000+'=': return x != y;
-    default: abort();
-    }
-    if (n < INT_MIN || n > INT_MAX) trap(1, start, end);
-    return (int)n;
+/* A negative width denotes signed storage. Count value bits without a
+ * shift by 64, even at the two full-width limits. */
+static inline uint64_t upper(int width) {
+    int bits = width < 0 ? -(width + 1) : width;
+    if (bits < 1 || bits > 64) abort();
+    return UINT64_MAX >> (64 - bits);
 }
 
-/* Widen before the operation. Every u32 product fits in uint64_t. */
-static inline uint32_t u(int op, uint32_t x, uint32_t y, int start, int end) {
-    uint64_t n;
-    switch (op) {
-    case '+': n = (uint64_t)x + y; break;
-    case '-':
-        if (x < y) trap(1, start, end);
-        return x - y;
-    case '*': n = (uint64_t)x * y; break;
-    case '/': case '%':
-        if (!y) trap(2, start, end);
-        return op == '/' ? x / y : x % y;
-    case '<': return x < y;
-    case '>': return x > y;
-    case '<'*1000+'=': return x <= y;
-    case '>'*1000+'=': return x >= y;
-    case '='*1000+'=': return x == y;
-    case '!'*1000+'=': return x != y;
-    default: abort();
-    }
-    if (n > UINT32_MAX) trap(1, start, end);
-    return (uint32_t)n;
-}
-
-/* The seed emits negative widths for signed integers and positive widths
- * for unsigned integers. Every supported value fits exactly in int64_t.
- * Check the destination before C can narrow or change the sign. */
-static inline int64_t minimum(int width) {
-    return width < 0 ? -(INT64_C(1) << (-width - 1)) : 0;
-}
-
-static inline int64_t c(int width, int64_t x, int code, int start, int end) {
-    int64_t low = minimum(width);
-    int64_t high = width < 0 ? -low - 1 : (INT64_C(1) << width) - 1;
-    if (x < low || x > high) trap(code, start, end);
+/* Cast helpers preserve the source sign until the destination range is
+ * known to fit. The generated assignment performs the final conversion. */
+static inline int64_t c(int width, int64_t x, int start, int end) {
+    uint64_t high = upper(width);
+    if (x < 0) {
+        if (width > 0 || x < -(int64_t)high - 1) trap(9, start, end);
+    } else if ((uint64_t)x > high) trap(9, start, end);
     return x;
 }
 
-/* Both narrow operands fit int. Use the widened arithmetic above before
- * checking the narrower result. For remainder, the result alone cannot
- * reveal an overflowing signed quotient. Check the operands first. */
-static inline int n(int width, int op, int x, int y, int start, int end) {
-    int64_t result;
-    if (width < 0) {
-        if ((op == '/' || op == '%') && x == minimum(width) && y == -1)
-            trap(1, start, end);
-        result = b(op, x, y, start, end);
-    } else {
-        result = u(op, (uint32_t)x, (uint32_t)y, start, end);
+static inline uint64_t d(int width, uint64_t x, int start, int end) {
+    if (x > upper(width)) trap(9, start, end);
+    return x;
+}
+
+static inline uint64_t magnitude(int64_t x) {
+    return x < 0 ? (uint64_t)(-(x + 1)) + 1 : (uint64_t)x;
+}
+
+/* Operands have already been evaluated, left to right. Check each signed
+ * operation before computing it. The multiplication limit has one extra
+ * unit of magnitude when its result is negative. */
+static inline int64_t b(int width, int op, int64_t x, int64_t y, int start, int end) {
+    int64_t high = (int64_t)upper(width);
+    int64_t low = -high - 1;
+    switch (op) {
+    case '+':
+        if (y > 0 ? x > high - y : x < low - y) trap(1, start, end);
+        return x + y;
+    case '-':
+        if (y > 0 ? x < low + y : x > high + y) trap(1, start, end);
+        return x - y;
+    case '*': {
+        uint64_t limit = (uint64_t)high + ((x < 0) != (y < 0));
+        uint64_t factor = magnitude(y);
+        if (factor && magnitude(x) > limit / factor) trap(1, start, end);
+        return x * y;
     }
-    return (int)c(width, result, 1, start, end);
+    case '/': case '%':
+        if (!y) trap(2, start, end);
+        if (x == low && y == -1) trap(1, start, end);
+        return op == '/' ? x / y : x % y;
+    case '<': return x < y;
+    case '>': return x > y;
+    case '<'*1000+'=': return x <= y;
+    case '>'*1000+'=': return x >= y;
+    case '='*1000+'=': return x == y;
+    case '!'*1000+'=': return x != y;
+    default: abort();
+    }
+}
+
+/* Check before every unsigned operation as well. A wrapped intermediate
+ * would lose information even if the eventual result were in range. */
+static inline uint64_t u(int width, int op, uint64_t x, uint64_t y, int start, int end) {
+    uint64_t high = upper(width);
+    switch (op) {
+    case '+':
+        if (x > high - y) trap(1, start, end);
+        return x + y;
+    case '-':
+        if (x < y) trap(1, start, end);
+        return x - y;
+    case '*':
+        if (y && x > high / y) trap(1, start, end);
+        return x * y;
+    case '/': case '%':
+        if (!y) trap(2, start, end);
+        return op == '/' ? x / y : x % y;
+    case '<': return x < y;
+    case '>': return x > y;
+    case '<'*1000+'=': return x <= y;
+    case '>'*1000+'=': return x >= y;
+    case '='*1000+'=': return x == y;
+    case '!'*1000+'=': return x != y;
+    default: abort();
+    }
 }
 #endif

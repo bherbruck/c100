@@ -1,0 +1,98 @@
+module discover;
+
+// Inputs are immutable checked catalogue rows. Each hit selects a row
+// for rendering. Selection never executes the example under inspection.
+i32 io_info(i32 field) { return -1; }
+i32 io_get(i32 field, i32 row, i32 pos) { return -1; }
+i32 io_used(i32 sample, i32 row) { return -1; }
+i32 io_select(i32 row) { return -1; }
+
+const i32 SEARCH = 0;
+const i32 DESCRIBE = 1;
+const i32 EXAMPLES = 2;
+const i32 CAPABILITIES = 3;
+const i32 QUERY = 0;
+const i32 ID = 1;
+const i32 MODULE = 2;
+const i32 SIGNATURE = 3;
+const i32 PROSE = 4;
+const i32 HOST = 5;
+const i32 TARGET = 6;
+
+bool same(i32 a, i32 b, i32 row) {
+    i32 pos = 0;
+    while (io_get(a, row, pos) == io_get(b, row, pos)) {
+        if (io_get(a, row, pos) < 0) { return true; }
+        pos = pos + 1;
+    }
+    return false;
+}
+
+i32 fold(i32 c) {
+    if (65 <= c && c <= 90) { return c + 32; }
+    return c;
+}
+
+bool word(i32 c) {
+    return (48 <= c && c <= 57) || (97 <= fold(c) && fold(c) <= 122);
+}
+
+bool contains(i32 field, i32 row, i32 first, i32 end) {
+    i32 start = 0;
+    while (io_get(field, row, start) >= 0) {
+        i32 pos = first;
+        while (pos < end && fold(io_get(field, row, start + (pos - first))) ==
+        fold(io_get(QUERY, 0, pos))) {
+            pos = pos + 1;
+        }
+        if (pos == end) { return true; }
+        start = start + 1;
+    }
+    return false;
+}
+
+// A query must contain at least one ASCII word. All its words must match,
+// though each may appear in a different field.
+bool matches(i32 row) {
+    i32 pos = 0;
+    bool found = false;
+    while (io_get(QUERY, 0, pos) >= 0) {
+        if (word(io_get(QUERY, 0, pos))) {
+            i32 first = pos;
+            while (word(io_get(QUERY, 0, pos))) { pos = pos + 1; }
+            if (!contains(ID, row, first, pos) && !contains(SIGNATURE, row, first, pos) &&
+            !contains(PROSE, row, first, pos)) { return false; }
+            found = true;
+        } else { pos = pos + 1; }
+    }
+    return found;
+}
+
+i32 main() {
+    if (!same(HOST, TARGET, 0)) { return 1; }
+    i32 mode = io_info(0);
+    if (mode == CAPABILITIES) { return 0; }
+    i32 count = io_info(1);
+    i32 samples = io_info(2);
+    i32 row = 0;
+    bool known = mode == SEARCH;
+    while (row < count) {
+        if (mode == EXAMPLES) {
+            if (same(QUERY, ID, row) || same(QUERY, MODULE, row)) {
+                known = true;
+                i32 sample = 0;
+                while (sample < samples) {
+                    if (io_used(sample, row) == 1 && io_select(sample) != 0) { return 2; }
+                    sample = sample + 1;
+                }
+            }
+        }
+        if ((mode == SEARCH && matches(row)) || (mode == DESCRIBE && same(QUERY, ID, row))) {
+            known = true;
+            if (io_select(row) != 0) { return 2; }
+        }
+        row = row + 1;
+    }
+    if (known) { return 0; }
+    return 1;
+}

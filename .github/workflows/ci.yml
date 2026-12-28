@@ -46,6 +46,8 @@ jobs:
           build/stage3 check tools/format.c100 --json
           build/stage3 check tools/accept.c100 --json
           build/stage3 check tools/doc.c100 --json
+          build/stage3 check tools/discover.c100 --json
+          build/c100 check tools/schedule.c100 --json
           build/stage3 check tools/package.c100 --json
           build/stage3 check tools/rebuild.c100 --json
           build/stage3 build examples/callback.c100 -o build/seed-callback
@@ -63,7 +65,16 @@ jobs:
           cmp tools/format.c100 build/formatted.c100
           build/c100 test examples/midpoint.c100
           build/c100 status examples/midpoint.c100 > build/status.json
-          build/c100 build examples/modules.c100 -o build/modules
+          build/c100 status
+          build/c100 capabilities --json
+          build/c100 describe std.json.validate --json
+          build/c100 search "empty slice"
+          build/c100 examples std.math --json
+          build/c100 schedule examples/async.c100 answer --save build/trace.json
+          build/c100 schedule examples/async.c100 answer --replay build/trace.json
+          build/c100 build examples/modules.c100 --cache build/cache -o build/cold
+          build/c100 build examples/modules.c100 --cache build/cache -o build/modules
+          cmp build/cold build/modules
           build/modules
           build/c100 run examples/json_tokens.c100
           build/c100 run examples/csv_fields.c100

@@ -115,16 +115,8 @@ Outcome evaluate(Context *c, Node *function, const uint64_t *args, uint64_t fuel
     return evaluate_tool(c,function,args,fuel,NULL);
 }
 
-Outcome evaluate_tool(Context *c, Node *function, const uint64_t *args, uint64_t fuel, ToolIO *tool) {
-    Function *fn = function->codegen;
-    if (!c || !fn || fn->result != 1) return (Outcome){.trap=-1};
-    unsigned count = 0;
-    for (Node *p = function->params; p; p = p->next) {
-        TypeKind k = p->type->kind;
-        if (k != TY_INT && k != TY_BOOL && k != TY_ENUM) return (Outcome){.trap=-1};
-        count++;
-    }
-    if (count+1 != fn->input || (count && !args)) return (Outcome){.trap=-1};
+static Outcome evaluate_cells(Function *fn, const uint64_t *args, unsigned count,
+                              uint64_t fuel, ToolIO *tool) {
     VM *vm = calloc(1, sizeof(*vm));
     uint64_t *in = calloc(fn->input, sizeof(*in));
     if (!vm || !in) {
@@ -141,6 +133,40 @@ Outcome evaluate_tool(Context *c, Node *function, const uint64_t *args, uint64_t
     Outcome out = vm->out;
     rt_clear(&vm->m);
     free(vm); free(in);
+    return out;
+}
+
+Outcome evaluate_tool(Context *c, Node *function, const uint64_t *args, uint64_t fuel, ToolIO *tool) {
+    Function *fn = function->codegen;
+    if (!c || !fn || fn->result != 1) return (Outcome){.trap=-1};
+    unsigned count = 0;
+    for (Node *p = function->params; p; p = p->next) {
+        TypeKind k = p->type->kind;
+        if (k != TY_INT && k != TY_BOOL && k != TY_ENUM) return (Outcome){.trap=-1};
+        count++;
+    }
+    if (count+1 != fn->input || (count && !args)) return (Outcome){.trap=-1};
+    return evaluate_cells(fn,args,count,fuel,tool);
+}
+
+/* Private entry for an installed tool reading one bounded, borrowed input.
+ * The ordinary scalar evaluate APIs never accept pointers from callers. */
+Outcome evaluate_tool_bytes(Node *function, const unsigned char *data, size_t size,
+                            uint64_t fuel, ToolIO *tool) {
+    Outcome failed = {.trap=-1};
+    if (!function || !data || !tool || size>2000000 || function->flags || function->clauses ||
+        !function->params || function->params->next || !function->codegen ||
+        strcmp(function->type->elem->name,"i32")) return failed;
+    Type *t = function->params->type;
+    Function *fn = function->codegen;
+    if (t->kind!=TY_SLICE || (t->flags & F_MUT) || strcmp(t->elem->name,"u8") ||
+        fn->input!=3 || fn->result!=1) return failed;
+    uint64_t *cells = calloc(size ? size : 1,sizeof *cells);
+    if (!cells) return failed;
+    for (size_t i=0; i<size; ++i) cells[i] = data[i];
+    uint64_t args[] = {(uintptr_t)cells,size};
+    Outcome out = evaluate_cells(fn,args,2,fuel,tool);
+    free(cells);
     return out;
 }
 

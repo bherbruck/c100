@@ -13,6 +13,15 @@ typedef struct {
 uint32_t tool_write(ToolOutput *, uint64_t byte);
 int tool_finish(ToolOutput *, int status);
 int document_module(Module *);
+int discovery_tool(Context *, int argc, char **argv);
+int explore_tool(Context *, int argc, char **argv);
+const char *index_name(Node *);
+void index_fields(FILE *, Context *, Node *);
+unsigned index_capabilities(Node *);
+extern const char *const capabilities[];
+extern const char executor_json[];
+typedef void (*IndexRef)(void *, Node *);
+void index_references(Module *, IndexRef, void *);
 void error_names(FILE *, Type *, bool json);
 void effect_names_list(FILE *, unsigned mask, bool json);
 int rebuild_tool(Context *);

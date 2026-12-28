@@ -1,0 +1,176 @@
+module schedule;
+import std.json;
+
+// The trusted adapter provides two private trace slots and a stream of
+// checked JSON bytes. The program under test cannot call these services.
+i32 io_config(i32 field) { return -1; }
+i32 io_run(i32 iteration, i32 length, i32 selector) { return 2; }
+i32 io_field(i32 slot, i32 field) { return -1; }
+i32 io_keep() { return 2; }
+i32 io_scan(i32 actual) { return 2; }
+i32 io_key(i32 begin, i32 end) { return -1; }
+i32 io_value(i32 record, i32 key, i32 begin, i32 end) { return 2; }
+i32 io_report(i32 runs, i32 reductions, i32 verdict) { return 2; }
+
+const i32 RUNS = 0;
+const i32 LENGTH = 1;
+const i32 REPLAY = 2;
+const i32 SHRINK = 3;
+const i32 ACTUAL = 4;
+
+// Inspect the witness, then the regenerated trace. Record zero holds the
+// outer object. Records 1..10000 are dispatches in their original order.
+// Use field names, never object member order. A different valid JSON shape
+// is a mismatch, unless it prevents extracting the replay parameters.
+const i32 SCHEDULE = 5;
+
+i32 inspect(slice<u8> data) {
+    if (io_config(ACTUAL) == 0) {
+        match (json.validate(data)) {
+            Ok(root) => { if (root != json.Kind.ObjectStart) { return 2; } }
+            Err(code) => { return 2; }
+        }
+    }
+    usize offset = 0;
+    i32 depth = 0;
+    i32 key = 0;
+    i32 record = 0;
+    bool events = false;
+    bool different = false;
+    while (offset < data.len) {
+        match (json.next(data, offset)) {
+            Err(code) => { return 2; }
+            Ok(t) => {
+                offset = t.end;
+                json.Kind k = t.kind;
+                if (k == json.Kind.End) { break; }
+                if (k == json.Kind.Colon || k == json.Kind.Comma) { continue; }
+                if (k == json.Kind.ArrayEnd || k == json.Kind.ObjectEnd) {
+                    depth = depth - 1;
+                    if (depth == 1) { events = false; }
+                    continue;
+                }
+                bool container = k == json.Kind.ArrayStart || k == json.Kind.ObjectStart;
+                if (events && depth == 2) {
+                    if (k != json.Kind.ObjectStart) { different = true; }
+                    record = record + 1;
+                }
+                if (depth == 1 || (events && depth == 3)) {
+                    if (key == 0) {
+                        key = io_key(cast<i32>(t.start), cast<i32>(t.end));
+                    } else {
+                        i32 index = 0;
+                        if (depth == 3) { index = record; }
+                        if (depth == 1 && key == SCHEDULE && k == json.Kind.ArrayStart) {
+                            events = true;
+                        } else {
+                            if (container) { different = true; }
+                        }
+                        i32 verdict = io_value(index, key, cast<i32>(t.start), cast<i32>(t.end));
+                        if (verdict == 2) { return 2; }
+                        if (verdict != 0) { different = true; }
+                        key = 0;
+                    }
+                }
+                if (container) { depth = depth + 1; }
+            }
+        }
+    }
+    // Include the dispatch count, even if an extra object is empty.
+    if (io_value(record, 0, 0, 0) != 0 || different) { return 1; }
+    return 0;
+}
+
+const i32 KEPT = 0;
+const i32 TRIAL = 1;
+const i32 STATE = 0;
+const i32 STEPS = 1;
+const i32 TRAP = 2;
+const i32 START = 3;
+const i32 END = 4;
+const i32 SEEDED = 5;
+const i32 BIT = 6;
+
+const i32 COMPLETE = 0;
+const i32 LIMIT = 1;
+const i32 ITERATE = 0;
+const i32 UNCHANGED = 1;
+const i32 FIFO = 2;
+const i32 CLEAR = 3;
+
+bool same_failure() {
+    return io_field(KEPT, STATE) == io_field(TRIAL, STATE) &&
+    io_field(KEPT, TRAP) == io_field(TRIAL, TRAP) &&
+    io_field(KEPT, START) == io_field(TRIAL, START) &&
+    io_field(KEPT, END) == io_field(TRIAL, END);
+}
+
+// Try successively smaller power-of-two suffixes. Then try clearing each
+// seed bit from high to low, followed by FIFO, without increasing steps.
+i32 reduce(i32 length) {
+    i32 count = 0;
+    i32 remove = 32768;
+    while (remove > 0) {
+        if (remove <= length) {
+            if (io_run(0, length - remove, UNCHANGED) != 0) { return -1; }
+            if (same_failure()) {
+                if (io_keep() != 0) { return -1; }
+                length = length - remove;
+                count = count + 1;
+            }
+        }
+        remove = remove / 2;
+    }
+    i32 bit = 63;
+    while (bit >= -1) {
+        i32 selector = FIFO;
+        bool attempt = io_field(KEPT, SEEDED) != 0;
+        if (bit >= 0) {
+            selector = CLEAR + bit;
+            attempt = io_field(KEPT, BIT + bit) != 0;
+        }
+        if (attempt) {
+            if (io_run(0, length, selector) != 0) { return -1; }
+            if (same_failure() && io_field(TRIAL, STEPS) <= io_field(KEPT, STEPS)) {
+                if (io_keep() != 0) { return -1; }
+                count = count + 1;
+            }
+        }
+        bit = bit - 1;
+    }
+    return count;
+}
+
+i32 main() {
+    bool replay = io_config(REPLAY) == 1;
+    i32 different = 0;
+    if (replay) {
+        different = io_scan(0);
+        if (different == 2) { return 2; }
+    }
+    i32 length = io_config(LENGTH);
+    i32 runs = io_config(RUNS);
+    if (length < 0 || length > 32768 || runs < 1 || runs > 1000) { return 2; }
+    i32 n = 0;
+    while (n < runs) {
+        i32 status = io_run(n, length, ITERATE);
+        if (status != 0) { return status; }
+        if (io_keep() != 0) { return 2; }
+        n = n + 1;
+        if (io_field(KEPT, STATE) != COMPLETE) { break; }
+    }
+    if (replay) {
+        i32 check = io_scan(1);
+        if (check == 2) { return 2; }
+        if (check == 1) { different = 1; }
+        return io_report(n, 0, different);
+    }
+    i32 reductions = 0;
+    i32 state = io_field(KEPT, STATE);
+    if (io_config(SHRINK) == 1 && state > LIMIT) {
+        reductions = reduce(length);
+        if (reductions < 0) { return 2; }
+    }
+    if (state == COMPLETE) { return io_report(n, reductions, 0); }
+    return io_report(n, reductions, 1);
+}
