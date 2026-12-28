@@ -1072,14 +1072,16 @@ i32 arrayID(i32 elem, i32 count, i32 t) {
 }
 
 // Tag IDs are structural across imports and aliases. After graph loading
-// the high end of the path bank holds 8192 four-cell entries followed by
+// the path bank holds 8192 four-cell entries followed by
 // 16384 hash buckets. Links are one-based, with zero for an empty chain.
-// Entries store success type, error type (zero for Option), depth and size, source token and link.
+// Entries store success type, error type (zero for Option), depth and size, and link.
+// Keep full origin tokens separate. Only 18 bits would fit beside a link.
 const i32 TAG_TABLE = 212992;
 // The last cell before the tag table records how many sequence
 // typedefs are visible at file scope, independent of the block stack.
 const i32 FILE_TYPES = TAG_TABLE - 1;
 const i32 BUCKETS = 245760;
+const i32 TAG_ORIGINS = 262144;
 #pure i32 tagIndex(i32 k) { return TAG_TABLE + 4 * (k - TAG_BASE); }
 i32 successType(i32 k) { return io_get(PATH_BYTES, tagIndex(k)); }
 i32 errorType(i32 k) { return io_get(PATH_BYTES, tagIndex(k) + 1); }
@@ -1106,7 +1108,7 @@ i32 internTag(i32 a, i32 b, i32 t) {
     while (link != 0) {
         i32 k = TAG_BASE + link - 1;
         if (successType(k) == a && errorType(k) == b) { return k; }
-        link = io_get(PATH_BYTES, tagIndex(k) + 3) % 8192;
+        link = io_get(PATH_BYTES, tagIndex(k) + 3);
     }
     i32 depth = payloadDepth(a);
     if (payloadDepth(b) > depth) { depth = payloadDepth(b); }
@@ -1119,9 +1121,8 @@ i32 internTag(i32 a, i32 b, i32 t) {
     set(PATH_BYTES, index, a);
     set(PATH_BYTES, index + 1, b);
     set(PATH_BYTES, index + 2, depth + 1);
-    // The previous head is at most n (8191), leaving 18 bits for
-    // the token that introduced this tag, including across modules.
-    set(PATH_BYTES, index + 3, t * 8192 + io_get(PATH_BYTES, bucket));
+    set(PATH_BYTES, index + 3, io_get(PATH_BYTES, bucket));
+    set(PATH_BYTES, TAG_ORIGINS + n, t);
     set(PATH_BYTES, bucket, n + 1);
     save(TAG_COUNT, n + 1);
     return k;
@@ -1166,7 +1167,7 @@ u64 layoutCells(i32 k, i32 site) {
     i32 code = LAYOUT_OK;
     if (b > a) { a = b; code = LAYOUT_ERR; }
     if (a >= MAX_LAYOUT) {
-        i32 intro = io_get(PATH_BYTES,index+1)/8192;
+        i32 intro = io_get(PATH_BYTES,TAG_ORIGINS+(k-TAG_BASE));
         if (tagSpelling(intro)) { fail(400,start(intro),finish(payloadEnd(intro))); }
         reject(400,site);
     }

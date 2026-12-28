@@ -282,6 +282,8 @@ type Flags=State[2];
 type Fn=fn(i32 x)->i32;
 i32 add(i32 x){return x+2;}
 i32 main(){
+    // A first tag above token 262143 must not overflow its origin slot.
+    Option<i32> answer=Some(42);
     Item a=Item{n:40};
     own Items* p=alloc([a,a]);
     auto items=*p;
