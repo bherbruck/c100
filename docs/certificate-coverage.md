@@ -63,7 +63,7 @@ python3 tools/test_certificate_matrix.py build/c100
 The checker reads these rows and the [driver registry](../bootstrap/certificate.c).
 For each of the 28 current issuance rules it compares individual issuance,
 module coverage and independent replay. The remaining rule, `slice-scan-v1`,
-only replays [frozen evidence](../tests/replay/scan-v1.txt). For all 29
+only replays [frozen evidence](../tests/replay/scan-v1.json). For all 29
 it compares the bound goals with the reported claims and checks the
 profile, evidence format and rule pin. It rejects a wrong pin, an
 extra goal and a modified proof row in separate trials. The linked suites

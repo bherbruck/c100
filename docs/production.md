@@ -29,11 +29,8 @@ and [rule matrix](certificate-coverage.md).
   and increment counterexample. Reject nonfinite conversion to real values.
   The [integer encoding exercises](rounding.md) are preliminary evidence.
 - [x] Check [fused and separate multiply-add bounds](multiply-add-proofs.md) and replay exact tie cases.
-- [ ] P4. Extend existing proof libraries, dependency invalidation and
-  [live replay](live-certificates.md) to the accepted numerical domains.
-  Measure construction and replay separately. Reject stale publication.
-- [ ] P5. Maintain the rule matrix as domains expand, include positive
-  and adversarial tests for each family, and identify all unproved claims.
+- [x] P4. Replay [imported product lemmas](numerical-dependencies.md), invalidate dependents on edits and reject stale live updates. Measure construction, cache handling and replay separately. General proof composition remains open.
+- [x] P5. Audit [all admitted rule families](certificate-coverage.md), their claims, positive replays and adversarial inputs. The [executable matrix](../tools/test_certificate_matrix.py) also checks explicit omissions. Broader coverage still requires new rules.
 
 ## Full self-hosting and C100 tools
 
@@ -56,6 +53,8 @@ and [rule matrix](certificate-coverage.md).
 
 - [x] Export pure scalar functions to [C99 callers](c-api.md) with a generated header and recoverable trap status.
 - [x] Generate Linux x86-64 headers for [imports](c-imports.md) and [exports](c-api.md) including scalar views and flat records. Compare the [seed import header](seed-imports.md) with stage zero.
+- [x] Compare [all four stages](seed-exports.md) on generated declarations, C object imports, native export calls, layouts, traps and transactional outputs.
+- [x] Bind [typed callback registrations](c-api.md#typed-callbacks) to a generation, drain earlier calls and reject stale replacement and unregister.
 - [ ] Check imports and exports against explicit C declarations and
   generated headers. Test signed and unsigned widths, views, record
   layout, calling conventions and incompatible signatures on each target.
@@ -76,6 +75,7 @@ and [rule matrix](certificate-coverage.md).
   failure cleanup, deterministic replay and live-generation lifetime.
   The [cooperative executor](tasks.md) is single-threaded.
 - [x] Provide [bounded socket and DNS operations](network.md) to C hosts of checked transforms.
+- [x] Exercise [C100 clients and servers](network-programs.md) through explicit grants, deterministic scripts, loopback TCP and UDP, DNS and verified TLS with every compiler stage.
 - [ ] Require explicit network capabilities for Linux TCP clients and
   servers, UDP, DNS, IPv4 and IPv6. Test nonblocking connections,
   partial reads and writes, timeouts, backpressure, cancellation, orderly

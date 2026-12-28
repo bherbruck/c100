@@ -54,6 +54,7 @@
 - bench/move-before.json
 - bench/move-pair.json
 - bench/move-results.md
+- bench/numerical_proofs.py
 - bench/patch-llvm.md
 - bench/patch-results.md
 - bench/patch.py
@@ -65,6 +66,8 @@
 - bench/reach-results.json
 - bench/reach-results.md
 - bench/results.md
+- bench/scan-reuse.json
+- bench/scan-reuse.md
 - bench/seed-llvm.md
 - bench/seed-results.md
 - bench/seed.py
@@ -99,6 +102,7 @@
 - bootstrap/driver.h
 - bootstrap/engine.h
 - bootstrap/explore.c
+- bootstrap/export_elf.h
 - bootstrap/format.c
 - bootstrap/fuzz.c
 - bootstrap/generic.h
@@ -203,6 +207,7 @@
 - docs/0.44.md
 - docs/0.45.md
 - docs/0.46.md
+- docs/0.47.md
 - docs/0.5.md
 - docs/0.6.md
 - docs/0.7.md
@@ -252,7 +257,9 @@
 - docs/map-certificate.md
 - docs/mcp.md
 - docs/multiply-add-proofs.md
+- docs/network-programs.md
 - docs/network.md
+- docs/numerical-dependencies.md
 - docs/order-certificate.md
 - docs/parallel-map.md
 - docs/parallel.md
@@ -273,6 +280,7 @@
 - docs/seed-borrowed.md
 - docs/seed-callable-fields.md
 - docs/seed-compress.md
+- docs/seed-exports.md
 - docs/seed-float.md
 - docs/seed-imports.md
 - docs/seed-json.md
@@ -325,10 +333,16 @@
 - examples/message.c100
 - examples/midpoint.c100
 - examples/modules.c100
+- examples/network/frames.c100
+- examples/network/loopback.c
+- examples/network/program.c100
 - examples/network/reply.c100
+- examples/network/script.c
+- examples/network/scripted.c100
 - examples/numerical/accuracy.c100
 - examples/numerical/increment_delta.c100
 - examples/numerical/multiply_add.c100
+- examples/numerical/product_add.c100
 - examples/ownership.c100
 - examples/packet.c100
 - examples/packets.c100
@@ -357,6 +371,8 @@
 - examples/url.c100
 - examples/ws.c100
 - runtime/README.md
+- runtime/callback.c
+- runtime/callback.h
 - runtime/cast.h
 - runtime/codes.h
 - runtime/core.c
@@ -366,6 +382,7 @@
 - runtime/map.h
 - runtime/network.c
 - runtime/network.h
+- runtime/network_adapter.c
 - runtime/network_filter.c
 - runtime/network_resolver.c
 - runtime/network_tls.h
@@ -432,6 +449,10 @@
 - tests/cases/zero_div.c100
 - tests/cases/zero_rem.c100
 - tests/manifest.json
+- tests/replay/scalars.c100
+- tests/replay/scan-v1.json
+- tests/replay/scan.c100
+- tests/replay/unsupported.c100
 - tools/accept.c100
 - tools/bench.c100
 - tools/bootstrap.py
@@ -479,9 +500,13 @@
 - tools/test_build_cache.py
 - tools/test_build_certificate.py
 - tools/test_byte_certificate.py
+- tools/test_c_object.py
 - tools/test_call_certificate.py
+- tools/test_callbacks.c
+- tools/test_callbacks.py
 - tools/test_certificate.py
 - tools/test_certificate_coverage.py
+- tools/test_certificate_matrix.py
 - tools/test_certificate_set.py
 - tools/test_channels.py
 - tools/test_chunked.py
@@ -509,6 +534,7 @@
 - tools/test_extension_syntax.py
 - tools/test_fill_certificate.py
 - tools/test_float.py
+- tools/test_float_dependencies.py
 - tools/test_float_live.py
 - tools/test_float_madd.py
 - tools/test_float_proofs.py
@@ -550,6 +576,7 @@
 - tools/test_nested_cache.py
 - tools/test_network.c
 - tools/test_network.py
+- tools/test_network_programs.py
 - tools/test_network_tls.c
 - tools/test_network_tls.py
 - tools/test_numerical_profile.py
@@ -573,6 +600,7 @@
 - tools/test_project_fuzz.py
 - tools/test_project_lock.py
 - tools/test_project_lsp.py
+- tools/test_project_prove.py
 - tools/test_project_session.py
 - tools/test_project_watch.py
 - tools/test_proof.py
@@ -605,6 +633,7 @@
 - tools/test_seed_effect_sets.py
 - tools/test_seed_effects.py
 - tools/test_seed_enums.py
+- tools/test_seed_exports.py
 - tools/test_seed_float.py
 - tools/test_seed_float_proofs.py
 - tools/test_seed_flow.py

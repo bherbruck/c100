@@ -69,6 +69,7 @@ def run(args, tmp):
         inputs = [(b'\xff' + data[1:], initial) for data, initial in inputs]
     labels = ['C', *libraries]
     times = {k: {tag: [] for tag in labels} for k in LABELS}
+    thread = {k: {tag: [] for tag in labels} for k in LABELS}
     expected = {}
     for cycle in range(args.rounds + args.warmup):
         for idx in rng.sample(range(6), 6):
@@ -81,14 +82,18 @@ def run(args, tmp):
             for tag in rng.sample(labels, len(labels)):
                 out.raw = initial+b'\x7f'
                 if tag == 'C':
+                    begin_cpu = time.thread_time_ns()
                     start = time.perf_counter_ns()
                     answer = ref(*params)
                     elapsed = time.perf_counter_ns()-start
+                    cpu_ns = time.thread_time_ns()-begin_cpu
                 else:
                     fn = libraries[tag]
+                    begin_cpu = time.thread_time_ns()
                     start = time.perf_counter_ns()
                     trap = fn(*core)
                     elapsed = time.perf_counter_ns()-start
+                    cpu_ns = time.thread_time_ns()-begin_cpu
                     assert trap == 0, (tag, name, trap)
                     answer = result.value
                 actual = (answer, out.raw)
@@ -96,6 +101,7 @@ def run(args, tmp):
                 assert buf.raw == src+b'\0' and out.raw[-1] == 127
                 if cycle >= args.warmup:
                     times[name][tag].append(elapsed/1000)
+                    thread[name][tag].append(cpu_ns/1000)
     if args.staging:
         for name, (_, initial) in zip(LABELS, inputs):
             assert expected[name] == (-1, initial+b'\x7f')
@@ -111,7 +117,7 @@ def run(args, tmp):
     if args.json:
         args.json.write_text(json.dumps(dict(cpu=cpu, staging=args.staging, rounds=args.rounds, warmup=args.warmup,
             clang=subprocess.check_output([clang, '--version'], text=True).splitlines()[0],
-            objects=objects, times_us=times, results={k:v[0] for k,v in expected.items()}), indent=2)+'\n')
+            objects=objects, times_us=times, thread_us=thread, results={k:v[0] for k,v in expected.items()}), indent=2)+'\n')
 
 
 if __name__ == '__main__':

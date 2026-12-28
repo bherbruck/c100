@@ -1,5 +1,7 @@
 # Explicit Linux network adapter
 
+See [C100 network programs](network-programs.md) for a checked client and server using explicit C imports. This page describes the underlying host API.
+
 A trusted C99 host can link [network.c](../runtime/network.c) and pass
 complete messages to a checked C100 `transform_main`. The
 [public header](../runtime/network.h) is the contract for the host.

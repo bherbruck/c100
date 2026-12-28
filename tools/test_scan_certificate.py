@@ -31,7 +31,7 @@ i32 main(){return probe();}
 """
 
 # Frozen v1 artifact for BASE. Do not synthesize from the new header.
-LEGACY = (ROOT / "tests/replay/scan-v1.txt").read_bytes()
+LEGACY = "".join(json.loads((ROOT / "tests/replay/scan-v1.json").read_text())).encode("ascii")
 
 
 def run(*args, status=0, cc=CC, native=False):

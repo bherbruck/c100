@@ -99,7 +99,7 @@ def coverage(path):
 def exercise(directory, rule, name, path, profile, tag, other):
     proof = directory / f"{rule}.cert"
     if rule == LEGACY:
-        proof.write_bytes((ROOT / "tests/replay/scan-v1.txt").read_bytes())
+        proof.write_bytes("".join(json.loads((ROOT / "tests/replay/scan-v1.json").read_text())).encode("ascii"))
     else:
         issued = report("prove", path, "--certify", name, "-o", proof)
         assert issued == coverage(path)[name], (rule, path, issued)
