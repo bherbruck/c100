@@ -83,3 +83,46 @@ and passes it directly to the linker, regardless of its suffix. Output
 aliases of the dependency are rejected. The linker checks sections,
 relocations and symbol resolution. A shared library must also be available
 to the dynamic loader at execution time.
+
+## Direct LLVM imports
+
+On Linux x86-64 the standalone compiler emits a C11 header and a checked
+LLVM application with a platform `main`. Feed each mode the same root or
+the same NUL-separated local module stream, root first, dependencies in
+first-visit order. This entry requires at least one explicit import and
+does not accept async declarations or dependency pins.
+
+```sh
+set -eu
+mkdir -p build
+app=examples/c-imports/samples.c100
+bin/c100-ir --c-header < "$app" > build/imports.h
+bin/c100-ir --c-imports < "$app" > build/application.ll
+llc -filetype=obj -O=2 -o build/application.o build/application.ll
+cc -std=c11 -include build/imports.h -c examples/c-imports/adapter.c -o build/adapter.o
+cc -no-pie build/application.o build/adapter.o -o build/application
+build/application
+```
+
+Use the examples from the source checkout with the extracted binaries.
+Only the explicitly selected C source needs a C frontend. The last
+command that uses `cc` selects the platform startup objects, linker and
+C library. The resulting program runs through the standard C startup
+and returns through the CRT, including normal exit handlers. Fatal traps
+terminate the process with status 101 and do not invoke foreign cleanup.
+
+The wrapper implements the AMD64 System V convention for flat records
+with natural alignment. Records over 16 bytes pass through memory.
+Smaller arguments use integer and SSE registers when both classes fit.
+Otherwise the entire record goes to the stack. A hidden return buffer
+consumes one integer register. The emitter copies named fields separately
+and treats floating scalars as exact bits at the boundary. The ordinary
+C100 view checks still apply. One temporary mapping holds distinct,
+aligned copies of borrowed ranges, with a nonnull address for each
+empty view. Only mutable views copy back after a normal return. The
+adapter must follow the declarations and lifetime rules above.
+
+The [network program test](../tools/test_network_programs.py) exercises
+the same interface with deterministic partial operations, denied
+capabilities, TCP, UDP, local DNS and OpenSSL on loopback. The adapter,
+socket library, resolver and TLS library are explicit foreign inputs.

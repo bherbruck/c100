@@ -81,7 +81,12 @@ uses an extracted archive and audits those executions independently.
   Freestanding stage-zero builds combine LLVM with `runtime/core.c` into
   a relocatable object using `-nostdlib -r`, with LLD on AArch64.
 * **Explicit foreign code.** Import adapters receive generated declarations.
-  The seed separately builds `adapter.o`. Either driver may add a requested
+  The [stream import modes](seed-imports.md#direct-llvm-imports) emit the
+  declarations and the application module with a hosted main. The caller
+  supplies the trusted foreign adapter, startup objects and platform
+  libraries to the linker. For exported libraries the direct emitter
+  supplies the scalar wrapper, ABI checks and header.
+  The hosted seed separately builds `adapter.o`. Either driver may add a requested
   foreign ELF object or library. Exports produce `c100.h` and `libc100.so`
   with a generated linker map. Stage zero compiles generated `adapter.c`,
   LLVM and `shared.o`. The seed emits the wrapper in its generated C.

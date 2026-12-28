@@ -48,7 +48,10 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 ## Direct LLVM builds
 
 The installed self-hosted compiler supports [direct LLVM compilation](../docs/seed-native.md)
-for an integer and Boolean subset, including checked loops and contracts.
+for checked scalar and aggregate programs, including loops, contracts,
+tasks, parallel maps and ownership. The [stream package](../docs/direct-dist.md)
+also supports explicit foreign application objects and freestanding
+transforms on Linux x86-64 and AArch64.
 Use `build/stage3 emit-llvm FILE` to inspect the IR. The [stream compiler](../docs/self-rebuild.md) now reproduces itself from the complete seed source. The ordinary bootstrap
 still uses the broader C backend.
 

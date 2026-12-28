@@ -56,12 +56,12 @@ Shared and exclusive views keep the seed's loan rules and pass a data
 address and length. Views of scalars, enums and records can start at a named array, another
 view or a projected array field such as `view_mut(a.rows[i].x, 1, 3)`.
 The view borrows the original storage. See the [record tests](../tools/test_seed_record_native.py)
-for copies, nested bounds checks and loan conflicts. C imports
-remain outside this path. [Direct C exports](seed-exports.md#direct-llvm-exports)
+for copies, nested bounds checks and loan conflicts. Use the explicit
+[foreign object modes](seed-imports.md#direct-llvm-imports) for C imports. [Direct C exports](seed-exports.md#direct-llvm-exports)
 support scalar ABI 1. The [direct parallel maps](seed-parallel-map.md#direct-llvm-workers)
 `parallel_map` and `parallel_try_map` work over supported scalar views,
 subject to the same loan and worker rules as the hosted backend.
-Unsupported constructs such as external C imports produce a diagnostic
+An import without the explicit foreign mode produces a diagnostic
 before any backend process starts. A direct LLVM build never retries
 with C. Use `check` for the full seed language. A successful check alone
 does not establish support in this backend. Direct expression lowering

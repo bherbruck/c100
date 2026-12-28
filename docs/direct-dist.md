@@ -334,3 +334,14 @@ The adapter requires a POSIX shell and Linux utilities `mkdir`, `mktemp`,
 sources and tools stable throughout. No C frontend, stage zero, Make,
 Python or external archiver runs during packaging. Extract the archive
 with a separate tar reader. The full distribution remains unchanged.
+
+## Foreign application objects
+
+Use `bin/c100-ir --c-header` and `bin/c100-ir --c-imports` on identical
+input containing private `#extern_c` declarations. The first mode writes
+the C11 prototypes. The second writes LLVM IR with a hosted `main`.
+Each accepts a single module or a NUL-separated local module stream.
+There is no implicit search for an adapter. Lower the IR with llc and
+link the object with the trusted adapter and platform CRT. Async
+declarations and pins are unsupported in these two modes. Generating
+an object alone cannot verify the actual foreign implementation.
