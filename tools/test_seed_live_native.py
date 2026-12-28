@@ -3018,7 +3018,7 @@ i32 main(){return pick(40)+direct(0);}
 
 
 def mixed_reload(exe, source, tools):
-    # This non-scalar module permits reuse only of checked scalar bodies.
+    # The mutable view in dirty still needs a fresh check.
     # A new call can invalidate a pure caller two reused edges away.
     base = """module hybrid;
 const i32 extra=1;
@@ -3062,6 +3062,90 @@ i32 fail(i32 x){return 12/x;}
             row = ask("reload 7")
             assert row["semantic_checked"] == 6 and row["semantic_reused"] == 0, row
             assert ask("call main")["value"] == 43
+
+
+def record_reload(exe, source, tools):
+    # Reuse the nominal layout, including projections whose operand
+    # is a call or an aggregate literal without its own instruction.
+    base = """module shapes;
+struct Pair { bool flag; i32 high; };
+struct Single { i32 x; };
+i32 project(i32 n){return forward(n).high;}
+Pair forward(i32 n){Pair p=choose(n);Pair q=p;return q;}
+Pair choose(i32 n){return clean(n);}
+Pair dirty(i32 n){i32[1] a=[n];auto v=view_mut(a,0,1);return clean(v[0]);}
+Pair clean(i32 n){return Pair{flag:true,high:n+1};}
+i32 literal(i32 n){return Pair{flag:false,high:n}.high;}
+i32 fail(i32 n){return 12/forward(n).high;}
+Single single(i32 n){return Single{x:n};}
+i32 unwrap(Single n){return n.x;}
+#pure i32 main(){return literal(project(41));}
+"""
+    vm = [exe, "--live", source]
+    compiled = native(exe, source, tools)
+    for args in (vm, compiled):
+        source.write_text(base)
+        with loan_session(args) as ask:
+            assert ask("call main")["value"] == 42
+            assert ask("call single 1")["error"] == "invalid scalar arguments"
+            assert ask("call unwrap 1")["error"] == "invalid scalar arguments"
+            for rev, amount in enumerate((15, 2, 711), 1):
+                text = base.replace("n+1", f"n+{amount}")
+                source.write_text(text)
+                row = ask(f"reload {rev}")
+                # Only clean and the mutable view in dirty need checking.
+                assert row["ok"] and row["semantic_reused"] == 8, row
+                if args == compiled:
+                    assert row["native_emitted"] == 1 and row["native_reused"] == 9, row
+                reply = ask("call main")
+                assert reply["value"] == 41 + amount, reply
+                trap = ask(f"call fail -{amount}")
+                assert trap["trap"] == "T0002" and text[trap["start"]:trap["end"]] == "12/forward(n).high", trap
+                cold = batch(vm, f"call main\ncall fail -{amount}\nquit\n")
+                assert reply == {**cold[1], "revision": rev + 1}
+                assert trap == {**cold[2], "revision": rev + 1}
+                assert ask("call unwrap 1")["error"] == "invalid scalar arguments"
+                source.write_text(text.replace("return clean(n)", "return dirty(n)"))
+                rejected = ask(f"reload {rev + 1}")
+                assert rejected["diagnostics"][0]["code"] == "E0600", rejected
+                assert ask("call main") == reply
+            for edit in (text.replace("bool flag", "i32 flag"),
+                         text.replace("n.x;", "n.high;"),
+                         text.replace("bool flag; i32 high;", "i32 high; bool flag;")):
+                source.write_text(edit)
+                assert not ask("reload 4")["ok"]
+                assert ask("call main") == reply
+            source.write_text(text.replace("n+711", "n+2+3"))
+            row = ask("reload 4")
+            assert row["ok"] and row["semantic_reused"] == 0, row
+            assert ask("call main")["value"] == 46
+
+        # Declaration identity, layout and effects all matter. A write,
+        # a nested field and a floating field cannot use read-only slots.
+        restricted = """module limits;
+struct Box { i32 n; };
+struct Twin { i32 n; };
+struct Nest { Box b; };
+struct Float { f32 n; };
+struct Empty {};
+i32 field(Box b){return b.n;}
+i32 nested(Nest x){return x.b.n;}
+i32 mutate(Box b){b.n=42;return b.n;}
+f32 floating(Float f){return f.n;}
+Empty empty(){return Empty{};}
+i32 change(){return 2;}
+i32 main(){return field(Box{n:change()});}
+"""
+        source.write_text(restricted)
+        with loan_session(args) as ask:
+            text = restricted.replace("return 2;", "return 11;")
+            source.write_text(text)
+            row = ask("reload 1")
+            assert row["ok"] and row["semantic_reused"] == 2 and row["semantic_checked"] == 5, row
+            assert ask("call main")["value"] == 11
+            source.write_text(text.replace("field(Box", "field(Twin"))
+            assert not ask("reload 2")["ok"]
+            assert ask("call main")["value"] == 11
 
 
 def insert_helpers(exe, source, tools):
@@ -3164,6 +3248,7 @@ def exercise(exe, folder, tools):
     count = differential(exe, source, tools)
     insert_helpers(exe, source, tools)
     mixed_reload(exe, source, tools)
+    record_reload(exe, source, tools)
     stable_dispatch(exe, source, tools)
     heap_calls(exe, source, tools)
     heap_first_edit(exe, source, tools)

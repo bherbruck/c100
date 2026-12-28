@@ -10982,41 +10982,86 @@ bool liveMixed() {
 
 bool liveInteger(i32 k) { return k==BOOL || integerWidth(k)!=0; }
 
-// A one-cell record can have exactly the same width as an integer.
-// Test the actual types before exposing a scalar protocol entry.
-bool liveScalarSignature(i32 s) {
+// The mixed cache can retain whole-value copies of nonempty records
+// with integer or Boolean fields. Their declarations are rechecked and
+// occupy identical token slots. Never classify them by cell count.
+bool liveCellType(i32 ty,bool records) {
+    if (liveInteger(ty)) { return true; }
+    if (!records || !recordType(ty) || declarationOnly(ty)) { return false; }
+    i32 field=io_get(ARITY,ty-STRUCT_BASE);
+    if (field==0) { return false; }
+    i32 width=0;
+    while (field!=0) {
+        if (!liveInteger(valueType(field)) || io_get(VM_ADDR,field)!=width) { return false; }
+        width=width+1;
+        field=io_get(LINK,field);
+    }
+    return width==vmWidth(ty);
+}
+
+bool liveValueSignature(i32 s,bool records) {
     i32 resultType=io_get(SYMBOL,s);
-    if (resultType!=VOID && !liveInteger(resultType)) { return false; }
+    if (resultType!=VOID && !liveCellType(resultType,records)) { return false; }
     i32 param=firstType(s);
     i32 count=io_get(ARITY,s);
     while (count>0) {
-        if (!liveInteger(bindingType(typeEnd(param)+1))) { return false; }
+        if (!liveCellType(bindingType(typeEnd(param)+1),records)) { return false; }
         param=nextType(param);
         count=count-1;
     }
     return true;
 }
 
+// Entry arguments remain scalars, even for one-cell records.
+bool liveScalarSignature(i32 s) { return liveValueSignature(s,false); }
+
 // Check both syntax and lowered operations. In particular, auto or an
 // alias can hide a callback or an aggregate behind an identifier.
-bool liveScalarBody(i32 s) {
-    if (asyncDecl(s) || terminating(s) || !liveScalarSignature(s)) { return false; }
+bool liveValueBody(i32 s,bool records) {
+    if (asyncDecl(s) || terminating(s) || !liveValueSignature(s,records)) { return false; }
     i32 t=io_get(ARITY,s+1);
     i32 last=io_get(VALUE,s+1);
     while (t<last) {
-        if (!liveScalarToken(t)) { return false; }
+        i32 k=kind(t);
+        if (records && k==RECORD) {
+            if (!liveCellType(valueType(t),true)) { return false; }
+        } else {
+            if (!(records && (k==46 || k==58)) && !liveScalarToken(t)) { return false; }
+        }
         t=t+1;
     }
     i32 pc=io_get(VM_ADDR,s);
     while (pc<io_get(VM_END,s)) {
         i32 op=io_get(VM_OP,pc);
-        if (op>VM_DONE && op<VM_GUARD) { return false; }
         i32 site=io_get(VM_SITE,pc);
-        if (op>=VM_LITERAL && op<=VM_BINARY && !liveInteger(valueType(site))) { return false; }
+        if (op==VM_EXTRACT && records) {
+            i32 ty=valueType(io_get(LEFT,site));
+            if (!recordType(ty) || !liveCellType(ty,true) || !liveInteger(valueType(site))) { return false; }
+        } else {
+            if (op>VM_DONE && op<VM_GUARD) { return false; }
+        }
+        if (op==VM_LOAD || op==VM_STORE) {
+            if (!liveCellType(valueType(site),records)) { return false; }
+        } else {
+            if (op>=VM_LITERAL && op<=VM_BINARY && !liveInteger(valueType(site))) { return false; }
+        }
         if (op==VM_CALL) {
-            if (valueType(site)!=VOID && !liveInteger(valueType(site))) { return false; }
+            if (valueType(site)!=VOID && !liveCellType(valueType(site),records)) { return false; }
             i32 callee=io_get(LEFT,site);
             if (callee<=s || callee>=last || kind(callee)!=ID || !directName(callee)) { return false; }
+            if (records) {
+                // Forward callees can lack parameter bindings until
+                // their bodies are checked. Inspect the typed arguments
+                // consumed by vmExpr, bounded by the declared arity.
+                i32 count=io_get(ARITY,io_get(VM_ARG,pc));
+                i32 arg=io_get(RIGHT,site);
+                while (count>0) {
+                    if (arg==0 || !liveCellType(valueType(arg),true)) { return false; }
+                    arg=io_get(NEXT,arg);
+                    count=count-1;
+                }
+                if (arg!=0) { return false; }
+            }
         }
         if (op==VM_BINARY && !liveInteger(valueType(io_get(LEFT,site)))) { return false; }
         if (op==VM_UNARY && kind(site)==CAST && !liveInteger(valueType(io_get(RIGHT,site)))) { return false; }
@@ -11196,7 +11241,8 @@ void livePlan() {
         i32 currentByte = start(brace);
         i32 oldByte = liveOld(START,prevBrace);
         i32 limit = finish(end);
-        if ((!mixed || liveOld(VM_FRAME,LIVE_DECLS+cacheIndex)==prior) &&
+        i32 marker=liveOld(VM_FRAME,LIVE_DECLS+cacheIndex);
+        if ((!mixed || marker==prior || marker==0-prior) &&
             end-i == prevEnd-j && limit-currentByte == liveOld(END,prevEnd)-oldByte) {
             while (currentByte < limit && io_read(currentByte) == io_lock(15,oldByte,0)) {
                 currentByte = currentByte+1;
@@ -11227,7 +11273,7 @@ void livePlan() {
 }
 
 // A reused body has the same tokens but may start at a different byte,
-// token or instruction. Copy only the metadata the scalar VM consumes.
+// token or instruction. Copy only the metadata the VM consumes.
 // Branches are instruction-relative here, while calls name declarations.
 bool liveReuse(i32 s) {
     if (io_get(VM_FRAME,LIVE_PLANNED) == 0) { return false; }
@@ -11276,7 +11322,18 @@ bool liveReuse(i32 s) {
             op == VM_CALL || op == VM_UNARY || op == VM_BINARY) {
             set(VALUE,t,liveOld(VALUE,site));
         }
-        // Only the integer path is eligible. Preserve operand type lookups
+        if (op==VM_EXTRACT) {
+            // Only mixed reuse permits field reads. All declarations and
+            // tokens retain their indices. A literal record has no VM
+            // instruction for its root, so copy its type explicitly.
+            i32 source=liveOld(LEFT,site);
+            set(VALUE,t,liveOld(VALUE,site));
+            set(LEFT,t,source);
+            set(VALUE,source,liveOld(VALUE,source));
+            set(RIGHT,t,liveOld(RIGHT,site));
+            if (tokens!=0 || arg!=vmField(t)) { reject(700,s); }
+        }
+        // Preserve integer operand type lookups
         // for binary operations and casts. Literal minus has no children.
         if (op==VM_BINARY) { set(LEFT,t,liveOld(LEFT,site)+tokens); }
         if (op==VM_LITERAL && kind(t)==ID) {
@@ -11292,6 +11349,9 @@ bool liveReuse(i32 s) {
         if (op == VM_UNARY && kind(t) == CAST) { set(RIGHT,t,liveOld(RIGHT,site)+tokens); }
         vmEmit(op,arg,t);
         pc = pc+1;
+    }
+    if (io_get(VM_FRAME,LIVE_MIXED)!=0 && liveOld(VM_FRAME,LIVE_DECLS+cacheIndex)==0-prior) {
+        set(VM_FRAME,LIVE_DECLS+cacheIndex,0-s);
     }
     set(VM_SIZE,s,liveOld(VM_SIZE,prior));
     set(VM_END,s,exitPC+offset);
@@ -26031,8 +26091,13 @@ void functionBody(i32 s, i32 k, i32 count) {
     }
     if (irMode()) { irEnd(k); }
     if (interpreting()) { vmEmit(VM_RETURN,s,s); }
-    if (liveMode() && io_get(VM_FRAME,LIVE_MIXED)!=0 && kind(s)==ID && !liveScalarBody(s)) {
-        set(VM_FRAME,LIVE_DECLS+io_get(VM_FRAME,LIVE_COUNT)-1,0);
+    if (liveMode() && io_get(VM_FRAME,LIVE_MIXED)!=0 && kind(s)==ID && !liveValueBody(s,false)) {
+        // Use a negative marker for record copies and projections.
+        // nativePlan permits only positive scalar markers to preserve
+        // the dispatch group across an edit to the marked body.
+        i32 marker=0;
+        if (liveValueBody(s,true)) { marker=0-s; }
+        set(VM_FRAME,LIVE_DECLS+io_get(VM_FRAME,LIVE_COUNT)-1,marker);
     }
     save(SPECIAL_PROOF,0);
     put(125); put(10);

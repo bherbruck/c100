@@ -1307,8 +1307,14 @@ The compiler compares all declaration tokens outside function bodies, plus the i
 effects. This can refuse a change that the hosted driver permits. A
 byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
 can reuse unchanged bodies when all signatures match. In a mixed module
-the file engines reuse only byte-identical integer or Boolean bodies
-with scalar arguments, supported instructions and no contracts.
+the file engines can reuse byte-identical bodies over integers,
+Booleans and flat records of those types. Eligible bodies have no
+contracts. Records must be nonempty and use one cell per declared
+field. Whole-value copies, direct calls, constructors and field reads
+are eligible. A field write, nested record, array or floating-point
+field requires a fresh check. Command arguments and results remain
+scalar even for a one-cell record.
+
 Declarations must retain their token positions and all text outside
 the bodies must match. The compiler rebuilds direct call edges and
 checks inferred effects again before publication. Proof requirements,

@@ -536,7 +536,16 @@ positions are fixed, neither image has a lambda, and **every** changed
 body qualified as a checked scalar body in both images. This preserves
 the declaration tokens, signature groups, effect bounds and borrow sites.
 A changed scalar target still receives calls from the earlier dispatcher
-through its ordinal. The [live tests](../tools/test_seed_live_native.py)
+through its ordinal.
+
+The mixed cache separately marks [flat record
+bodies](direct-dist.md#watch-a-file-in-the-interpreter). The markers
+survive repeated edits. A change to one of these bodies disables the
+dispatcher shortcut. Unchanged bodies can reuse their checked
+instructions when the nominal declarations and token positions match.
+The compiler rechecks field layouts and direct call effects, restores
+the types of constructor operands and validates extraction offsets.
+The public dispatcher still tests for a scalar signature. The [live tests](../tools/test_seed_live_native.py)
 patch a target through both a thin value and a borrowed call, then
 replace and remove a callback producer. Moving a declaration, changing
 the token count or introducing a private helper disables this shortcut.
