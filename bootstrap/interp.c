@@ -200,11 +200,11 @@ Outcome evaluate_tool(Context *c, Node *function, const uint64_t *args, uint64_t
 
 /* Private entry for an installed tool reading one bounded, borrowed input.
  * The ordinary scalar evaluate APIs never accept pointers from callers. */
-Outcome evaluate_tool_buffer(Node *function, const unsigned char *data, size_t size,
-                             size_t scratch, uint64_t fuel, ToolIO *tool) {
+static Outcome tool_buffer(Node *function, const unsigned char *data, size_t size,
+                           size_t scratch, uint64_t fuel, ToolIO *tool, size_t limit) {
     Outcome failed = {.trap=-1};
-    if (!function || !data || !tool || size>2000000 || function->flags || function->clauses ||
-        !function->params || scratch>2000000 || !function->codegen ||
+    if (!function || !data || !tool || size>limit || function->flags || function->clauses ||
+        !function->params || scratch>limit || !function->codegen ||
         strcmp(function->type->elem->name,"i32")) return failed;
     Type *t = function->params->type;
     Function *fn = function->codegen;
@@ -221,6 +221,17 @@ Outcome evaluate_tool_buffer(Node *function, const unsigned char *data, size_t s
     Outcome out = evaluate_cells(fn,args,scratch ? 4 : 2,fuel,tool);
     free(cells);
     return out;
+}
+
+Outcome evaluate_tool_buffer(Node *function, const unsigned char *data, size_t size,
+                             size_t scratch, uint64_t fuel, ToolIO *tool) {
+    return tool_buffer(function,data,size,scratch,fuel,tool,2000000);
+}
+
+Outcome evaluate_lsp_buffer(Node *function, const unsigned char *data, size_t size,
+                            bool scratch, uint64_t fuel, ToolIO *tool) {
+    size_t work = scratch ? (size ? size : 1) : 0;
+    return tool_buffer(function,data,size,work,fuel,tool,LSP_MAX_FRAME);
 }
 
 struct AsyncRun {

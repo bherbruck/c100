@@ -137,7 +137,7 @@ select or replace those descriptors. Requests accept relative regular
 `.c100` paths up to 4,095 bytes. Absolute paths, empty components,
 `.`, `..`, backslashes, symlinks and crossing mounts are refused.
 The host uses `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_XDEV`
-with no fallback. It reads an entry snapshot of at most 2,000,000 bytes.
+with no fallback. It reads an entry snapshot of at most 4 MiB.
 The direct compiler resolves imports under those same restrictions and
 rejects cycles, mismatched module names, repeated dependency identities
 and project shadows of separately installed standard modules. The graph

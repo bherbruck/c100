@@ -10,7 +10,7 @@
 /* The C100 handler owns request validation, method dispatch and reference
  * selection. This adapter supplies framing, document storage, the checked
  * compiler index and JSON serialization. No client program is evaluated. */
-enum { MAX_FRAME=2000000, MAX_OPEN=64, MAX_TEXT=16*1024*1024, MAX_SYMBOLS=200000 };
+enum { MAX_DOCUMENT=4*1024*1024, MAX_OPEN=64, MAX_TEXT=16*1024*1024, MAX_SYMBOLS=200000 };
 enum { MAX_CHANGES=1024, MAX_EDIT_WORK=64*1024*1024, MAX_RETAINED=64*1024*1024 };
 enum { CLEAR=1, BYTE, SYMBOL, SAVE, NUMBER, GET, SYM, SAME, SEND, RESET_TEXT,
        BEGIN_CHANGES, OFFSET, UNITS, SPLICE, COPY_RUN, CACHE };
@@ -154,7 +154,7 @@ static const char *current(Request *r) {
 static uint32_t splice_text(Request *r, size_t start, size_t end) {
     if (!r->base || !r->strings[TEXT] || start>end || end>r->size) return 1;
     size_t size=r->size-(end-start)+r->text_size;
-    if (size>MAX_FRAME || size>r->available) return 1;
+    if (size>MAX_DOCUMENT || size>r->available) return 1;
     char *next=malloc(size+1);
     if (!next) return 1;
     const char *text=current(r);
@@ -458,7 +458,7 @@ static bool symbols(FILE *out, Server *s, Request *r, Context *ctx, Document *do
         r->count=n;
         r->selected=arena_alloc(ctx,n*sizeof *r->selected);
     }
-    Outcome result=evaluate_tool_bytes(s->select,(unsigned char *)doc->text,doc->size,
+    Outcome result=evaluate_lsp_buffer(s->select,(unsigned char *)doc->text,doc->size,false,
                                       UINT64_C(3000000000),&s->io);
     if (result.trap || result.value) return false;
     if (r->method==HOVER) {
@@ -627,7 +627,7 @@ static bool document(FILE *out, Server *s, Request *r, Context *ctx, bool *silen
         r->text_size=r->size;
         r->staged=NULL;
     }
-    if (update && s->bytes-doc->size+r->text_size>MAX_TEXT) return false;
+    if (update && (r->text_size>MAX_DOCUMENT || s->bytes-doc->size+r->text_size>MAX_TEXT)) return false;
     char *text=update ? r->strings[TEXT] : doc->text;
     size_t size=update ? r->text_size : doc->size;
     if (s->root && !update && r->has[REVISION] && r->number[REVISION]!=doc->version) {
@@ -675,12 +675,12 @@ static void failure(FILE *out, int code, const char *message) {
 static int respond(Server *s, Request *r) {
     s->io.data=r;
     if (r->length>=4096) {
-        Outcome pre=evaluate_tool_bytes(s->prefetch,(unsigned char *)r->raw,r->length,
+        Outcome pre=evaluate_lsp_buffer(s->prefetch,(unsigned char *)r->raw,r->length,false,
                                         UINT64_C(4000000000),&s->io);
         if (pre.trap && r->cached) return 2;
     }
-    Outcome status=evaluate_tool_buffer(s->process,(unsigned char *)r->raw,r->length,
-                                       r->length ? r->length : 1,UINT64_C(4000000000),&s->io);
+    Outcome status=evaluate_lsp_buffer(s->process,(unsigned char *)r->raw,r->length,true,
+                                       UINT64_C(4000000000),&s->io);
     r->method=status.trap ? INVALID : (unsigned)status.value;
     if (!r->method) return -1;
     if (r->method==EXIT) return s->shutdown ? 0 : 1;
@@ -755,7 +755,7 @@ static int frame(Request *r) {
         char *end;
         errno=0;
         unsigned long size=strtoul(colon,&end,10);
-        if (errno || size>MAX_FRAME || end[strspn(end," \t\r\n")]) return 2;
+        if (errno || size>LSP_MAX_FRAME || end[strspn(end," \t\r\n")]) return 2;
         length=true;
         r->length=size;
     }

@@ -11,6 +11,9 @@ typedef struct {
 } ToolIO;
 Outcome evaluate_tool(Context *, Node *, const uint64_t *, uint64_t, ToolIO *);
 Outcome evaluate_tool_buffer(Node *, const unsigned char *, size_t, size_t, uint64_t, ToolIO *);
+/* Only the editor may exceed the ordinary protocol buffer bound. */
+enum { LSP_MAX_FRAME = 5*1024*1024 };
+Outcome evaluate_lsp_buffer(Node *, const unsigned char *, size_t, bool, uint64_t, ToolIO *);
 Outcome evaluate_tool_bytes(Node *, const unsigned char *, size_t, uint64_t, ToolIO *);
 Outcome evaluate(Context *, Node *function, const uint64_t *args, uint64_t fuel);
 typedef struct AsyncRun AsyncRun;

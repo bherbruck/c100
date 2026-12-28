@@ -175,11 +175,11 @@ the saved value. Each frame has its own buffer and prefetch instruction
 budget of four billion. See the [paired measurements](../bench/editor-comparison.md).
 
 Plain `lsp` keeps at most 64 documents and 16 MiB of decoded source text, with
-2,000,000 bytes per document including intermediate edits. The same per-document
+4 MiB per document including intermediate edits. The same per-document
 limit applies in project mode. A batch
 allows up to 1,024 changes and a total of 64 MiB of input snapshots,
 counting the document size in UTF-8 bytes before each change. A frame
-may contain at most 2,000,000 bytes including JSON escapes, with up to
+may contain at most 5 MiB including JSON escapes, with up to
 31 header lines of at most 4,095 bytes each. Paths and query strings
 use at most 4,096 decoded bytes. The index accepts 200,000 occurrences
 before deduplication. Request parsing and symbol filtering have budgets

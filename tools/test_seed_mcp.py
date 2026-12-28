@@ -255,7 +255,10 @@ def projects(exe, stream, folder, trace):
     extra.write_text("module wrong;")
     assert not report(query(plain, [check])[0])["ok"]
     caps = report(query(plain, [call("capabilities", 1)])[0])
-    assert (caps["source_bytes"], caps["graph_bytes"]) == (2000000, 4194304)
+    assert (caps["source_bytes"], caps["graph_bytes"]) == (4194304, 4194304)
+    large = root / "full.c100"
+    large.write_bytes(b"module full; i32 answer(){return 42;}".rjust(caps["source_bytes"]))
+    assert report(query(plain, [call("check", 2, file=large.name)])[0])["ok"]
     full = "module extra;".rjust(caps["graph_bytes"] - entry.stat().st_size - 1)
     extra.write_text(full)
     assert report(query(plain, [check])[0])["ok"]
@@ -431,7 +434,7 @@ def main():
         (root / "empty.c100").write_text("module empty;")
         (root / "imports.c100").write_text("module app; import empty; i32 main(){return 0;}")
         (root / "nul.c100").write_bytes(MIDPOINT.read_bytes() + b"\0bad")
-        (root / "big.c100").write_bytes(b" " * 2000001)
+        (root / "big.c100").write_bytes(b" " * 4194305)
         (root / "folder.c100").mkdir()
         os.mkfifo(root / "fifo.c100")
         outside = folder / "outside.c100"

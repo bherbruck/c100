@@ -227,8 +227,10 @@ diagnostics or function-level incremental semantic checks.
 ## Limits and process boundary
 
 The server accepts up to 64 documents, 16 MiB of open source in total,
-2,000,000 bytes per frame or document, and 4,096 decoded bytes per URI
-or request ID. JSON nesting is bounded at 64 and token count at 262,143.
+4 MiB per decoded document and 4,096 decoded bytes per URI or request
+ID. The document limit applies to initial text and every intermediate
+edit. Each LSP message body may use up to 5 MiB, including JSON escapes
+and other fields. JSON nesting is bounded at 64 and token count at 262,143.
 A batch may contain up to 1,024 changes with at most 64 MiB of cumulative
 pre-edit snapshots. A malformed JSON payload consumes one known-length
 frame. Invalid framing stops the server with status 2. Navigation accepts
