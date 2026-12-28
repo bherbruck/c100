@@ -548,9 +548,8 @@ static void function(Builder *b, Function *f) {
     } else emit(b, decl, K_RET, 0, 0, 0, 0);
 }
 
-/* Compatibility has established identical declaration order, public and
-   private signatures, effects, constants, imports and layouts. Compare actual
-   bytes instead of trusting a hash. Rebase origins into the new snapshot. */
+/* The caller has established slot and dependency compatibility. Compare
+   actual bytes instead of trusting a hash. Rebase origins into the new snapshot. */
 static bool reuse(Context *ctx, Function *f, Function *old) {
     Span a = f->decl->span, b = old->decl->span;
     if (a.end-a.start != b.end-b.start ||

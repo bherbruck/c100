@@ -188,6 +188,9 @@ bootstrap: all
 	python3 tools/test_seed_binary.py
 	python3 tools/test_seed_base64.py
 	python3 tools/test_seed_url.py
+	python3 tools/test_seed_compress.py
+	python3 tools/test_seed_ws.py
+	python3 tools/test_seed_json.py
 	python3 tools/test_seed_generics.py
 	python3 tools/test_seed_nested.py
 	python3 tools/test_seed_std.py

@@ -57,8 +57,10 @@ def measure(cc, source, samples, warmup, native, library):
                            semantic_reused=total+rev-2, reused=total+rev-2)
                     expect(called, ok=True, revision=rev+1, value=1-rev%2)
                     if native:
-                        assert update['native_emitted'] in (2, total+rev)
-                        assert 1 <= update['native_images'] <= 32
+                        # Each old helper stays reachable by its slot. The only
+                        # full emission should consolidate 32 retained images.
+                        assert update['native_emitted'] == (2 if rev % 32 else total+rev), update
+                        assert update['native_images'] == 1 + rev % 32, update
                     records.append(dict(revision=rev+1, warmup=rev<=warmup,
                         publication_ms=(ready-start)/1e6, value_ms=(done-start)/1e6,
                         reused=update['reused'], emitted=update.get('native_emitted'),

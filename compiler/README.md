@@ -431,10 +431,10 @@ name. It refuses symlinks at every imported path component, duplicate
 physical files and output paths that would overwrite an input. It performs
 no network lookup. Stages 1–3 resolve `std.*` against the installed library
 beside the compiler's binary directory. A project cannot substitute its
-own standard library. The installed `std.base64`, `std.core`, `std.csv`,
-`std.http`, `std.io`, `std.math`, `std.mem`, `std.position`, `std.search`,
-`std.slice`, `std.text`, `std.url` and `std.utf8` sources fit the seed
-profile. Other modules still require stage 0.
+own standard library. The installed `std.base64`, `std.compress`, `std.core`, `std.csv`,
+`std.http`, `std.io`, `std.json`, `std.math`, `std.mem`, `std.position`, `std.search`,
+`std.slice`, `std.text`, `std.url`, `std.utf8` and `std.ws` sources fit the seed
+profile. Only `std.stream` still requires stage 0.
 
     build/stage3 check std/math.c100 --json
     build/stage3 build examples/seed_library.c100 -o build/scanline
@@ -557,9 +557,10 @@ still check the enclosing function's postconditions.
 
 The profile allows up to 32 levels of nesting and 8,192 distinct tagged
 types per compilation, subject to temporary limits. It excludes borrowed
-and callable payloads, tagged record fields and arrays of tags. The
+and callable payloads and arrays of tags. A [record field](../docs/seed-ws.md)
+can hold a tagged value. The
 verifier checks tagged constructors and their payloads. A marked
-function can match a tagged parameter, local or marked direct call.
+function can match a tagged parameter, local, field or marked direct call.
 The verifier checks both arms independently and assumes no specific tag
 or payload value. In marked functions, `?` can propagate a named value
 or a marked direct call when the enclosing function has no postconditions.
@@ -605,8 +606,10 @@ See the [endian codecs](../std/io.c100) and the
 
 Loop-free functions can reassign unsigned locals. Each assignment checks
 its right-hand side before invalidating comparisons across that write.
-Even a conditional write can invalidate an earlier guard. Only immutable
-locals supply initializer bounds. Unsigned parameter writes require a
+Even a conditional write can invalidate an earlier guard. The verifier can exclude a write when the current path
+and the write require opposite outcomes of one condition occurrence.
+An unsigned copy retains the value read at initialization until a
+possible assignment to the copy. Unsigned parameter writes require a
 function without postconditions. Fixed byte arrays also admit reads when
 the verifier proves the index below the declared length.
 
@@ -660,8 +663,10 @@ scans for possible writes to unsigned variables, gives each such binding
 an unknown value at the loop head and retains facts about unchanged
 bindings. It checks every resolved assignment against the scan before
 accepting the proof. An `if` with two continuing branches forgets the
-values of variables assigned on either path. A continuing `match` arm
-with scalar writes remains outside this proof fragment.
+values of variables assigned on either path. A `match` starts each arm with the incoming bounds and
+forgets bounds for variables written in any arm at a continuing join.
+The [JSON parser](../docs/seed-json.md) exercises these joins, checks on
+slice endpoints and immutable copies of cursor values.
 
 The [URL example](../examples/url.c100) parses an HTTP request and
 escapes one component. The [decoder](../std/url.c100) first checks

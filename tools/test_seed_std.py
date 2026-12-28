@@ -29,8 +29,8 @@ def compare(source, status):
 
 with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
     folder = Path(tmp)
-    for module in ("base64", "core", "csv", "http", "io", "math", "mem", "position",
-                   "search", "slice", "text", "url", "utf8"):
+    for module in ("base64", "compress", "core", "csv", "http", "io", "json", "math", "mem", "position",
+                   "search", "slice", "text", "url", "utf8", "ws"):
         src = ROOT / "std" / (module + ".c100")
         for cc in STAGES:
             data, _ = run(cc, "check", src, "--json", env=NO_TOOLS)

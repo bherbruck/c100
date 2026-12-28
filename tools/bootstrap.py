@@ -123,11 +123,18 @@ def main():
         same("LLVM IR", translations[0][1], ir)
     same("stage 2/3 executable", STAGES[2].read_bytes(), STAGES[3].read_bytes())
     print("Token boundaries, generated C, LLVM IR and stage 2/3 binaries match")
-    for cc in STAGES[1:]:
-        for tool in ("tools/format.c100", "tools/accept.c100", "tools/doc.c100",
-                     "tools/package.c100", "tools/gzip.c100", "tools/discover.c100", "tools/rebuild.c100", "compiler/build.c100"):
-            run(cc, "check", tool, "--json")
-    print("Self-hosted stages accepted the discovery tool, formatter, documentation generator, acceptance runner, tar and gzip writers, rebuild scheduler and build coordinator")
+    tools = sorted((ROOT / "tools").glob("*.c100"))
+    for path in [*tools, ROOT / "compiler/build.c100"]:
+        tool = path.relative_to(ROOT)
+        translations = []
+        for cc in STAGES[1:]:
+            run(cc, "check", tool, "--root", ".", "--json")
+            # These reference libraries have no executable entry point.
+            if path.name not in {"decimal.c100", "ieee.c100", "rounding.c100"}:
+                translations.append(run(cc, "emit-c", tool, "--root", "."))
+        for translation in translations[1:]:
+            same(f"generated C for {tool}", translations[0], translation)
+    print(f"Self-hosted stages checked {len(tools)} tool sources and the build coordinator, with identical C for executable roots")
     for cc in STAGES[2:]:
         profile_tests(cc)
         result = run(sys.executable, "tools/test.py", "--compiler", cc)

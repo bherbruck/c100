@@ -13,6 +13,7 @@
 - bench/editor.py
 - bench/editor_compare.py
 - bench/edits.py
+- bench/extensions.md
 - bench/extensions.py
 - bench/kernel-pre-inline.json
 - bench/kernel-results.json
@@ -116,6 +117,7 @@
 - docs/0.19.md
 - docs/0.20.md
 - docs/0.21.md
+- docs/0.22.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -158,6 +160,9 @@
 - docs/rebuild.md
 - docs/roadmap.md
 - docs/rounding.md
+- docs/seed-compress.md
+- docs/seed-json.md
+- docs/seed-ws.md
 - docs/semantics.md
 - docs/stream.md
 - docs/tasks.md
@@ -367,6 +372,7 @@
 - tools/test_seed_base64.py
 - tools/test_seed_binary.py
 - tools/test_seed_callbacks.py
+- tools/test_seed_compress.py
 - tools/test_seed_contracts.py
 - tools/test_seed_decreases.py
 - tools/test_seed_effect_sets.py
@@ -376,6 +382,7 @@
 - tools/test_seed_generics.py
 - tools/test_seed_invariants.py
 - tools/test_seed_io.py
+- tools/test_seed_json.py
 - tools/test_seed_library.py
 - tools/test_seed_mem.py
 - tools/test_seed_modules.py
@@ -392,6 +399,7 @@
 - tools/test_seed_url.py
 - tools/test_seed_wide.py
 - tools/test_seed_widths.py
+- tools/test_seed_ws.py
 - tools/test_selection_certificate.py
 - tools/test_sema.py
 - tools/test_semantic_cache.py

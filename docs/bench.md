@@ -20,7 +20,7 @@ imports, check the candidate with the previous baseline, lower it and
 execute the selected function. The benchmark also accepts reversible
 private helper additions and constant initializer edits under the
 [editor rules](live.md#publication-and-reuse). Both directions must agree
-with their own clean result. Other interface changes, new import contents, a trap,
+with their own clean result. See the [measured helper insertions](../bench/extensions.md) for live, native and editor costs. Other interface changes, new import contents, a trap,
 an invalid program or a mismatched result stop the run without a timing report.
 
 `cold_us` lists original then edited latency. `times_us` contains the
