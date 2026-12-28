@@ -310,6 +310,9 @@ const i32 PUBLISH_INSTALL = 85;
 const i32 START_SESSION = 52;
 const i32 REQUIRE_SESSION = 53;
 const i32 CLIENT_REQUEST = 54;
+const i32 WATCH_FILE_STATUS = 135;
+const i32 WATCH_FILE_CALL = 136;
+const i32 WATCH_FILE_STEP = 137;
 const i32 WATCH_STATUS = 119;
 const i32 WATCH_CALL = 120;
 const i32 WATCH_STEP = 121;
@@ -1485,10 +1488,18 @@ bool watchArgument(i32 start,i32 end) {
 
 i32 watchPlan(i32 cursor) {
     i32 end=limit(cursor+1);
-    if (end<0 || keyword(cursor+1,end)!=PROJECT) { return 2; }
-    end=limit(end+1);
     if (end<0) { return 2; }
-    i32 count=3;
+    bool project=keyword(cursor+1,end)==PROJECT;
+    i32 count=2;
+    i32 root=0;
+    if (project) {
+        end=limit(end+1);
+        if (end<0) { return 2; }
+        count=3;
+        root=3;
+    } else {
+        if (io_read(cursor+1)==45 && io_read(cursor+2)==45) { return 2; }
+    }
     i32 pin=0;
     i32 action=WATCH_STATUS;
     while (io_read(end+1)>0) {
@@ -1496,11 +1507,12 @@ i32 watchPlan(i32 cursor) {
         end=limit(start);
         if (end<0) { return 2; }
         count=count+1;
-        if (keyword(start,end)==PIN && pin==0) {
+        i32 flag=keyword(start,end);
+        if ((flag==PIN && pin==0) || (flag==ROOT && root==0)) {
             end=limit(end+1);
             if (end<0) { return 2; }
             count=count+1;
-            pin=count;
+            if (flag==PIN) { pin=count; } else { root=count; }
             continue;
         }
         if (end-start!=6) { return 2; }
@@ -1526,7 +1538,12 @@ i32 watchPlan(i32 cursor) {
         break;
     }
     if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
-    send(count); send(3); send(pin); send(0); send(action);
+    if (!project) {
+        if (action==WATCH_STATUS) { action=WATCH_FILE_STATUS; }
+        if (action==WATCH_CALL) { action=WATCH_FILE_CALL; }
+        if (action==WATCH_STEP) { action=WATCH_FILE_STEP; }
+    }
+    send(count); send(root); send(pin); send(0); send(action);
     return io_finish();
 }
 

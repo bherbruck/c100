@@ -1,4 +1,4 @@
-"""Exercise the foreground project watcher and compare publications with stage zero."""
+"""Exercise foreground file and project watches and compare publications with stage zero."""
 import argparse
 from contextlib import contextmanager
 import json
@@ -27,8 +27,9 @@ def put(path, value):
 
 
 @contextmanager
-def watch(tool, root, *args, log=None):
-    command = [tool, "watch", "--project", str(root) + "//", *args]
+def watch(tool, root, *args, log=None, file=False):
+    target = [root] if file else ["--project", str(root) + "//"]
+    command = [tool, "watch", *target, *args]
     if log:
         command = [shutil.which("strace"), "-f", "-qq", "-o", log, "-e",
                    "trace=execve,execveat,openat2,connect,socket,creat", *command]
@@ -171,6 +172,142 @@ def pinned(cli, root, log):
         assert programs == {str(cli), str(cli.with_name("c100-ir")), str(cli.with_name("c100-plan"))}
 
 
+def file_edits(tool, directory, log=None):
+    # Pin and source live outside the granted import root. A sibling
+    # decoy must never satisfy an import when --root is present.
+    directory.mkdir()
+    root = directory / "module root"
+    root.mkdir()
+    src = directory / "entry $(touch invoked).c100"
+    body = "module demo; import lib; i32 tick(i32 n){return lib.inc(n);}"
+    lib = root / "lib.c100"
+    leaf = root / "nested/value.c100"
+    leaf.parent.mkdir()
+    put(directory / "lib.c100", "invalid")
+    pin = directory / "reviewed locks/selected.lock"
+    pin.parent.mkdir()
+
+    def issue():
+        tmp = pin.with_suffix(".tmp")
+        subprocess.run([tool, "lock", src, "--root", root, "-o", tmp], check=True, timeout=15)
+        tmp.replace(pin)
+
+    put(src, body)
+    put(lib, LIB)
+    put(leaf, LEAF)
+    issue()
+    events = []
+    with watch(tool, src, "--locked", pin, "--root", root, "--step", "tick",
+               file=True, log=log) as (event, quiet):
+        def read(rev, ok=True, **want):
+            item = event(rev, ok, **want)
+            events.append((item["revision"], item["ok"], item.get("value"),
+                           [d["code"] for d in item.get("diagnostics", [])]))
+
+        read(1)
+        read(1, value=1)
+        put(directory / "lib.c100", "still invalid")
+        put(pin.parent / "unused.lock", "invalid")
+        quiet()
+        put(leaf, LEAF.replace("+1", "+4"))
+        read(1, False)
+        quiet()
+        issue()
+        read(2)
+        read(2, value=5)
+        put(src, "/*")
+        read(2, False)
+        put(src, body.replace("lib.inc(n)", "lib.inc(n)+2"))
+        read(3)
+        read(3, value=11)
+        quiet()
+    if log:
+        lines = log.read_text().splitlines()
+        programs = {s.split('"')[1] for s in lines if 'execve("' in s}
+        assert programs == {str(tool), str(tool.with_name("c100-ir")), str(tool.with_name("c100-plan"))}
+        assert not any(k in s for s in lines for k in ("execveat(", "socket(", "connect(", "creat("))
+        probes = {s.split("openat2(", 1)[1].split('",', 1)[0] for s in lines if "openat2(" in s}
+        assert probes == {f'6, "{src.name}', f'5, "{pin.name}', '3, "lib.c100',
+                          '3, "nested/value.c100'}, probes
+        assert all("RESOLVE_BENEATH" in s and "RESOLVE_NO_SYMLINKS" in s
+                   for s in lines if "openat2(" in s)
+    with watch(tool, src, "--root", root, "--locked", pin, "--call", "tick", "-1",
+               file=True) as (event, quiet):
+        event(1)
+        event(1, value=5)
+        quiet()
+    assert not (directory / "invoked").exists()
+    return events
+
+
+def file_guards(cli, work):
+    # Missing files are recoverable. No watch input may follow a symlink,
+    # read a FIFO, run an implicit action or be retargeted by a directory swap.
+    root = work / "entry directory"
+    root.mkdir()
+    src = root / "no-main.c100"
+    source = "module demo; import lib; i32 tick(i32 n){return lib.inc(n);}"
+    with watch(cli, src, file=True) as (event, quiet):
+        event(0, False)
+        put(src, source)
+        assert event(0, False)["diagnostics"][0]["code"] == "E0301"
+        put(root / "lib.c100", "module lib; pub i32 inc(i32 n){return n+1;}")
+        event(1)
+        quiet()
+        saved = work / "stable grant"
+        root.rename(saved)
+        root.mkdir()
+        put(src, "invalid")
+        quiet()
+        active = saved / src.name
+        link = saved / "link"
+        link.symlink_to(src)
+        link.replace(active)
+        event(1, False, error="source unavailable")
+        active.unlink()
+        put(active, source)
+        event(2)
+        quiet()
+    # Two explicit basenames must not consume any of the 64 scalar slots
+    # available to the action, or enlarge unrelated raw command limits.
+    params = ",".join(f"i32 a{i}" for i in range(64))
+    put(src, f"module many; i32 last({params}){{return a63;}}")
+    reviewed = root / "many.lock"
+    subprocess.run([cli, "lock", src, "-o", reviewed], timeout=15, check=True)
+    call = [src, "--locked", reviewed, "--call", "last", *map(str, range(64))]
+    with watch(cli, *call, file=True) as (event, quiet):
+        event(1)
+        event(1, value=63)
+        quiet()
+    pin = root / "pin"
+    pin.symlink_to(src)
+    fifo = root / "pipe"
+    os.mkfifo(fifo)
+    for args in ([*call, "64"], [pin], [fifo], [src, "--locked", pin], [src, "--locked", fifo],
+                 [src, "--root", root, "--root", root], [src, "--locked", src, "--locked", src],
+                 [src, "--root"], [src, "--locked"], [src, "--extend"], [src, "--native"]):
+        p = subprocess.run([cli, "watch", *args], capture_output=True, env=OFFLINE, timeout=5)
+        assert p.returncode == 2 and not p.stdout, args
+    for basename in ("", ".", "..", "nested/name", "/outside", "x" * 256):
+        for argv in (["--watch-file", basename], ["--watch-file-locked", "ok", basename]):
+            p = subprocess.run([cli.with_name("c100-ir"), *argv, "status"],
+                               capture_output=True, env=OFFLINE, timeout=5)
+            assert p.returncode == 2 and not p.stdout, argv
+
+
+def compiler_edits(cli, work):
+    seed = (Path(__file__).resolve().parents[1] / "compiler/seed.c100").read_text()
+    src = work / "compiler source.c100"
+    put(src, seed)
+    with watch(cli, src, "--call", "digit", "48", file=True) as (event, quiet):
+        event(1)
+        event(1, value=1)
+        put(src, seed.replace("48 <= c", "49 <= c"))
+        event(2)
+        event(2, value=0)
+        quiet()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--zero", required=True, type=Path)
@@ -180,6 +317,10 @@ def main():
     cli = args.cli.resolve()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
+        log = work / "file.trace" if args.trace else None
+        assert file_edits(cli, work / "file", log) == file_edits(args.zero.resolve(), work / "reference")
+        file_guards(cli, work)
+        compiler_edits(cli, work)
         root = work / "project $(touch invoked)"
         assert compare(cli, root) == compare(args.zero.resolve(), work / "oracle")
         pinned(cli, root, work / "trace" if args.trace else None)
@@ -191,7 +332,7 @@ def main():
             proc = subprocess.run(command, env=OFFLINE, cwd=work, timeout=5, capture_output=True)
             assert proc.returncode == 2 and not proc.stdout, (bad, proc)
         assert not (work / "invoked").exists() and not (work / "program").exists()
-    print("Project watch passed differential updates, lock renewal, rollback and safe directory probes")
+    print("File and project watches passed differential updates, lock renewal, rollback and safe directory probes")
 
 
 if __name__ == "__main__":

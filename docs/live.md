@@ -17,6 +17,13 @@ The [optional LLVM library backend](llvm-live.md) works with `live`,
 `watch` and `serve`. Set `--native --llvm-lib ABS_PATH` before a watch
 action. A session keeps one backend and one library identity.
 
+The [standalone file watcher](direct-dist.md#watch-a-file-in-the-interpreter)
+accepts `bin/c100 watch FILE [--root DIR] [--locked PIN]` followed
+by an optional `--call` or `--step`. PIN is a lock file for this source.
+The interpreter checks the full graph after each detected change. It
+polls metadata at 100 ms intervals while idle. The source and lock
+parents and the import root must exist when the session starts.
+
 ## Watching a project entry
 
 The [standalone package](direct-dist.md#watch-a-project-in-the-interpreter)
