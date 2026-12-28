@@ -34,7 +34,12 @@ def tagged_records(path, cli, zero, compare):
     assert all(g["mandatory"] and g["status"] == "proved" for g in head_goals)
     assert head_goals[0]["expression"] == "input[0]"
     root = report["inventory"]["formulas"]["roots"][head_goals[0]["id"] - 1]
-    assert root["kind"] == "omitted" and root["verifier"] == "mandatory"
+    assert root["kind"] == "predicate" and root["complete"]
+    terms = report["inventory"]["formulas"]["terms"]
+    predicate = terms[root["predicate"]-1]
+    assert predicate["op"] == "lt"
+    bound = terms[predicate["args"][1]-1]
+    assert bound["role"] == "input" and bound["type"]["model"] == "usize-length"
 
     head = TAGGED.split("#pure Result<i32,")[0]
     two = (head.replace("i32 field;", "i32 field; Option<i32> second;")
@@ -44,8 +49,10 @@ def tagged_records(path, cli, zero, compare):
     assert direct["proved"] == other["proved"] == 3
     assert [g["expression"] for g in direct["obligations"][:2]] == ["input[0]", "input[1]"]
     path.write_text(two.replace("#terminates ", ""))
-    ordinary, _ = compare(path)
-    assert all(not g["mandatory"] and g["status"] == "unknown" for g in ordinary["obligations"])
+    ordinary, other = compare(path)
+    for result in (ordinary, other):
+        assert all(not g["mandatory"] for g in result["obligations"])
+        assert [g["status"] for g in result["obligations"]] == ["proved", "unknown"]
 
     # A length bound proves no element value, no larger index, and
     # nothing about a second slice or a shorter projection.
@@ -170,6 +177,105 @@ def exercise(folder, cli, zero):
         for args in (("interpret",path), ("run",path,"--opt","0"), ("run",path,"--opt","2")):
             result = subprocess.run([cli,*args], capture_output=True, timeout=30)
             assert (result.returncode,result.stderr) == (101,oracle.stderr), result
+
+    # An exact array extent, the lengths of its projected views and
+    # fresh payloads from each read are distinct pieces of evidence.
+    word = """module words;
+        u32 word(slice<u8> data) {
+            if(data.len<4){return 0;}
+            u32 a=cast<u32>(data[0])*256+cast<u32>(data[1]);
+            u32 b=cast<u32>(data[2])*256+cast<u32>(data[3]);
+            return a*65536+b;
+        }
+        u8 high(u16 n){return cast<u8>(n/256);}
+        u8 low(u32 n){return cast<u8>(n%256);}
+    """
+    path.write_text(word)
+    direct, other = compare(path, "--strict")
+    assert direct["proved"] == other["proved"] == 18
+    assert direct == report(cli, path, "--strict")
+    terms = direct["inventory"]["formulas"]["terms"]
+    reads = [t for t in terms if t.get("role") == "element"]
+    assert len(reads) == 4 and all(t["type"]["name"]=="u8" for t in reads)
+    assert [word[t["source"]["start"]:t["source"]["end"]] for t in reads] == [
+        "data[0]", "data[1]", "data[2]", "data[3]"]
+    timed, _ = compare(path, "--timeout", "0")
+    assert timed["timeout"] and not timed["proved"]
+    path.write_text(word + """i32 main(){
+        u8[4] data=[255,255,255,255];
+        #check(word(view(data,0,4))==4294967295);
+        #check(high(65535)==255 && low(4294967295)==255);
+        return 42;
+    }""")
+    assert subprocess.check_output([cli,"interpret",path], timeout=30) == b"42\n"
+    for args in ((zero,"run",path), (cli,"run",path,"--opt","0"),
+                 (cli,"run",path,"--opt","2")):
+        assert subprocess.run(args, capture_output=True, timeout=30).returncode == 42
+
+    nested = ("module sub;i32 main(){i32[3] a=[11,22,33];auto b=view(a,1,a.len);"
+              "auto c=view(b,1,2);return c[0];}")
+    path.write_text(nested)
+    direct, other = compare(path, "--strict")
+    assert direct["proved"] == other["proved"] == 3
+    stale = ("module changed;i32 main(){u8[2] a=[1,2];auto b=view_mut(a,0,2);"
+             "u8 old=b[0];b[0]=2;#check(old==b[0]);return 0;}")
+    traps(stale, b"T0003")
+    direct, other = compare(path, "--strict", status=1)
+    assert direct["inventory"]["symbolic"] == other["inventory"]["symbolic"]
+    terms = direct["inventory"]["formulas"]["terms"]
+    reads = [t for t in terms if t.get("role")=="element"]
+    assert len(reads) == 2 and reads[0]["id"] != reads[1]["id"]
+    assert direct["obligations"][-1]["enforcement"] == "blocked"
+
+    def denied(source, kind, trap):
+        traps(source, trap)
+        for result in compare(path, "--strict", status=1):
+            assert any(g["kind"] == kind and g["enforcement"] == "blocked"
+                       for g in result["obligations"]), (kind, source)
+
+    denied(nested.replace("view(b,1,2)", "view(b,1,3)"), "view bounds", b"T0006")
+    denied(nested.replace("c[0]", "c[1]"), "index bounds", b"T0006")
+    for stmt, kind, trap in [
+            ("u16 n=cast<u16>(x)*258;", "overflow", b"T0001"),
+            ("u8 n=cast<u8>(cast<u16>(x)+1);", "cast", b"T0009")]:
+        denied("module scale;void f(u8 x){" + stmt + "}i32 main(){f(255);return 0;}", kind, trap)
+    denied("module divide;u8 f(u16 n){return cast<u8>(n/255);}"
+           "i32 main(){auto x=f(65535);return 0;}", "cast", b"T0009")
+    denied("module remainder;u8 f(u16 n){return cast<u8>(n%257);}"
+           "i32 main(){auto x=f(256);return 0;}", "cast", b"T0009")
+
+    # The selected index must refer to the guarded slice on every path.
+    read = ("module inputs;u8 read(slice<u8> a,slice<u8> b){BODY}"
+            "i32 main(){u8[2] x=[1,2];auto n=read(view(x,0,2),view(x,0,1));return 0;}")
+    for body in [
+            "if(a.len<2){return 0;}return b[1];",
+            "if(a.len<2 && b.len<2){return 0;}return b[1];",
+            "if(b.len>1){}return b[1];",
+            "if(a.len<2){return 0;}usize i=a.len-2;return b[i+1];",
+            "if(a.len<2){return 0;}usize i=a.len-2;return a[i+2];"]:
+        denied(read.replace("BODY",body), "index bounds", b"T0006")
+    path.write_text(read.replace("BODY","if(a.len<2){return 0;}usize i=a.len-2;return a[i+1];"))
+    direct, other = compare(path, "--strict")
+    assert direct["proved"] == other["proved"] == 5
+
+
+    # These premises are stronger than the old inventory could retain.
+    # A callee can rewrite a mutable slice's elements but not its length.
+    projected = ROOT/"examples/seed_mutable.c100"
+    direct, _ = compare(projected)
+    checks_by_expr = {g["expression"]:g["status"] for g in direct["obligations"]}
+    for expression in ("view_mut(tail, 1, tail.len)", "tail[0]", "tail[1]"):
+        assert checks_by_expr[expression] == "proved"
+    for cc in (zero, cli):
+        subprocess.run([cc,"run",projected], capture_output=True, check=True, timeout=30)
+
+    # A false disjunction excludes the empty input. Changing it to a
+    # conjunction leaves that input possible, as a concrete call shows.
+    guard = read.replace("BODY","if(a.len==0 || a.len>b.len){return 0;}usize p=a.len-1;return a[0];")
+    path.write_text(guard)
+    direct, _ = compare(path)
+    assert direct["proved"] == 4 and not direct["unknown"]
+    denied(guard.replace("||", "&&").replace("view(x,0,2)", "view(x,0,0)"), "overflow", b"T0001")
 
     path.write_text(narrow + "i32 main(){return 0;}")
     unit = subprocess.check_output([cli,"emit-llvm",path], timeout=30)
