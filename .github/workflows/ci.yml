@@ -263,6 +263,7 @@ jobs:
           build/c100 doc tools/doc.c100 > build/doc.md
           build/c100 test --lint
           build/c100 test --stage all
+          PATH="" build/c100 test --examples
           PATH="" build/c100 lock --project examples/project --entry -o build/entry-pins
           PATH="" build/c100 lock --project examples/project --entry --verify build/entry-pins
           PATH="" build/c100 check --project examples/project --entry --locked build/entry-pins --json

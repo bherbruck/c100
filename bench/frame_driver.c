@@ -28,9 +28,9 @@ static int square(size_t length) {
 }
 #endif
 
-static uint64_t now(void) {
+static uint64_t now(clockid_t clock) {
     struct timespec t;
-    if (clock_gettime(CLOCK_MONOTONIC,&t)) exit(2);
+    if (clock_gettime(clock,&t)) exit(2);
     return (uint64_t)t.tv_sec*1000000000+t.tv_nsec;
 }
 
@@ -58,9 +58,11 @@ int main(int argc,char **argv) {
     memset(scratch,0xa5,sizeof scratch);
 #endif
     for (int i=0;i<3;++i) if (square(length)!=expected) return 1;
-    uint64_t begin=now();
+    uint64_t cpu=now(CLOCK_THREAD_CPUTIME_ID);
+    uint64_t begin=now(CLOCK_MONOTONIC);
     for (unsigned i=0;i<reps;++i) if (square(length)!=expected) return 1;
-    uint64_t elapsed=now()-begin;
-    printf("%.6f\n",(double)elapsed/reps);
+    uint64_t elapsed=now(CLOCK_MONOTONIC)-begin;
+    cpu=now(CLOCK_THREAD_CPUTIME_ID)-cpu;
+    printf("%.6f %.6f\n",(double)elapsed/reps,(double)cpu/reps);
     return 0;
 }

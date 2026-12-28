@@ -36,17 +36,23 @@ def measure(executables, rounds):
         value = expected(n)
         reps = min(100000, max(4, 10000000 // max(1, n**3)))
         samples = {key: [] for key in executables}
+        cpu = {key: [] for key in executables}
         for _ in range(rounds):
             for key in rng.sample(list(samples), len(samples)):
-                t = float(subprocess.check_output(
-                    [executables[key], str(n), str(reps), str(value)], timeout=30))
-                if not 0 < t < math.inf:
-                    raise RuntimeError(f"bad timing {key} {n} {t}")
-                samples[key].append(t)
+                wall, thread = map(float, subprocess.check_output(
+                    [executables[key], str(n), str(reps), str(value)], timeout=30).split())
+                if not (0 < wall < math.inf and 0 < thread < math.inf):
+                    raise RuntimeError(f"bad timing {key} {n} {wall} {thread}")
+                samples[key].append(wall)
+                cpu[key].append(thread)
         medians = {k: median(v) for k, v in samples.items()}
-        print(n, value, *[f"{v:.2f}" for v in medians.values()], flush=True)
+        thread_medians = {k: median(v) for k, v in cpu.items()}
+        print(n, value, *[f"{v:.2f}" for v in medians.values()],
+              "| CPU", *[f"{v:.2f}" for v in thread_medians.values()], flush=True)
         sizes[n] = dict(result=value, reps=reps, median_ns=medians,
-                        p95_ns={k: p95(v) for k, v in samples.items()}, times_ns=samples)
+                        p95_ns={k: p95(v) for k, v in samples.items()}, times_ns=samples,
+                        cpu_median_ns=thread_medians, cpu_times_ns=cpu,
+                        cpu_p95_ns={k: p95(v) for k, v in cpu.items()})
     return sizes
 
 
@@ -79,7 +85,7 @@ if __name__ == "__main__":
             flags = [] if key == "C" else ["-DC100"]
             subprocess.run([gcc, "-O2", "-no-pie", *flags, HERE/"frame_driver.c",
                             exe.with_suffix(".o"), "-o", exe], check=True)
-        print("dimension answer", *programs, "(median ns)")
+        print("dimension answer", *programs, "(wall | CPU, median ns)")
         sizes = measure(programs, args.rounds)
     if args.json:
         versions = {key: subprocess.check_output([path, "--version"], text=True).strip()

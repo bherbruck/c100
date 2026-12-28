@@ -5,6 +5,7 @@
 - bench/async-patches.md
 - bench/auto_session.py
 - bench/bootstrap.md
+- bench/buffer-validation.md
 - bench/cache-results.md
 - bench/cache.py
 - bench/certificate-results.md
@@ -78,6 +79,8 @@
 - bench/tool-rechecks.json
 - bench/tool-sessions.md
 - bench/tool_sessions.py
+- bench/validation-frame.json
+- bench/validation-staging.json
 - bootstrap/README.md
 - bootstrap/accept.c
 - bootstrap/bench.c
@@ -182,6 +185,7 @@
 - docs/0.38.md
 - docs/0.39.md
 - docs/0.4.md
+- docs/0.40.md
 - docs/0.5.md
 - docs/0.6.md
 - docs/0.7.md
@@ -223,6 +227,7 @@
 - docs/lock.md
 - docs/macros.md
 - docs/manifest.md
+- docs/map-certificate.md
 - docs/mcp.md
 - docs/order-certificate.md
 - docs/position.md
@@ -408,6 +413,7 @@
 - tools/test_bisect_certificate.py
 - tools/test_bootstrap.py
 - tools/test_borrowed.py
+- tools/test_buffer_ranges.py
 - tools/test_build_cache.py
 - tools/test_build_certificate.py
 - tools/test_byte_certificate.py
@@ -431,6 +437,7 @@
 - tools/test_doc.py
 - tools/test_driver.py
 - tools/test_equal_certificate.py
+- tools/test_examples.py
 - tools/test_explore.py
 - tools/test_extend.py
 - tools/test_extension_flow.py
@@ -459,6 +466,7 @@
 - tools/test_lock.py
 - tools/test_lsp.py
 - tools/test_manifest.py
+- tools/test_map_certificate.py
 - tools/test_mcp.py
 - tools/test_mem.py
 - tools/test_move_object.py
@@ -476,6 +484,7 @@
 - tools/test_project_doc.py
 - tools/test_project_entry.py
 - tools/test_project_format.py
+- tools/test_project_fuzz.py
 - tools/test_project_lock.py
 - tools/test_project_session.py
 - tools/test_project_watch.py
@@ -523,6 +532,7 @@
 - tools/test_seed_projected_loans.py
 - tools/test_seed_projected_proofs.py
 - tools/test_seed_projected_views.py
+- tools/test_seed_propagation.py
 - tools/test_seed_sanitize.py
 - tools/test_seed_slices.py
 - tools/test_seed_std.py

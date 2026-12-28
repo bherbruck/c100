@@ -56,3 +56,9 @@ Platinum 8573C, Clang 19.1.7 and GCC 14.2.0 on Linux x86-64.
 python3 bench/frame_cost.py --cpu 2 --before "$OLD" --rounds 31 --compile-rounds 7 --json build/frame.json
 python3 bench/combined.py --compiler before "$OLD" --compiler after build/c100 --cpu 2 --rounds 21 --compile-rounds 7 --markdown build/comparison.md
 ```
+
+Since 0.40 the driver records both elapsed and thread CPU nanoseconds
+for each batch. The existing `times_ns`, `median_ns` and `p95_ns` fields
+remain elapsed times. The corresponding `cpu_` fields exclude waiting
+for a CPU. Their interval includes the two elapsed-clock reads, amortized
+across the batch. Historical tables above use the elapsed clock alone.

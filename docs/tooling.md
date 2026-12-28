@@ -17,6 +17,8 @@
 | Run or inspect one file | `c100 test FILE` and `c100 status FILE` use the interpreter and index directly |
 | Document a module or [project](acceptance.md#documenting-a-project-offline) | [C100 Markdown generator](../tools/doc.c100) using the compiler's checked declarations, errors and effects |
 | Library discovery | [C100 query engine](../tools/discover.c100) over checked compiler metadata and resolved example references |
+| Test library examples | [C100 example runner](acceptance.md#testing-published-library-examples) checks the published catalogue and runs each referenced example once with the stage-zero interpreter |
+| Fuzz and replay a project | [Entry selection](verification.md#fuzzing-a-project-entry) in C100 with checked execution, shrinking and witness storage in the C99 host |
 | Schedule exploration | [C100 coordinator](../tools/schedule.c100) using standard JSON support and the interpreter |
 | Editor and agent protocols | [C100 MCP](mcp.md) and [LSP](editor.md) handlers with C99 host adapters. Both use the C100 discovery queries |
 | Acceptance | [C100 runner](acceptance.md) checks one stage or all four with `c100 test --stage all`. The same runner executes [project tests](acceptance.md#testing-a-local-project-offline) offline with optional locks or [across native stages](acceptance.md#testing-a-project-across-compiler-stages) with Clang. [Scripted async tests](acceptance.md#scripted-async-project-tests) run in either mode. Python supplies independent checks |
