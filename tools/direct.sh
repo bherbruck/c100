@@ -95,7 +95,7 @@ esac
 # Keep the scanner off the user's PATH and out of the working tree.
 # A missing final marker invalidates the whole scan, including any
 # successful compilation earlier in the pipeline.
-if [ "$actions" = 190 ] || [ "$actions" = 191 ]; then
+if [ "$actions" = 57 ] || [ "$actions" = 190 ] || [ "$actions" = 191 ]; then
     home=$bin/..
     catalogue() (
         export LC_ALL=C
@@ -128,6 +128,8 @@ if [ "$actions" = 190 ] || [ "$actions" = 191 ]; then
         done
         printf 'Z\000'
     )
+fi
+if [ "$actions" = 190 ] || [ "$actions" = 191 ]; then
     # JSON status reports go to stdout. A plain unavailable reason goes
     # to stderr. Preserve every newline in the returned example sources.
     status=0
@@ -417,8 +419,15 @@ EOF
     51|57)
         service=--stdio
         if [ "$actions" = 57 ]; then
-            service=--mcp
-            if [ "$argc" -le 2 ]; then exec "$bin/c100-lsp" --mcp "$bin/c100-ir" "${2:-.}" "$bin/.."; fi
+            # Only fixed installation inputs reach the scanner. Keep RPC
+            # stdin separate and close the startup descriptor in the editor.
+            library=$(catalogue mcp | "$bin/c100-plan" --document 0) || fail 'cannot read installed library and examples'
+            exec 9<<EOF
+$library
+EOF
+            unset library
+            service=--mcp-library
+            if [ "$argc" -le 2 ]; then exec "$bin/c100-lsp" "$service" "$bin/c100-ir" "${2:-.}" "$home"; fi
         fi
         if [ "$argc" = 1 ]; then exec "$bin/c100-lsp" --stdio "$bin/c100-ir"; fi
         # Canonical absolute paths identify the source URIs independently

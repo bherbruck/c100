@@ -3,7 +3,7 @@
 The [editor executable](../tools/editor.c100) has a separate MCP mode
 for checking sources, indexing declarations and uses, reporting symbolic
 obligations and certificate coverage, replaying a named proof and
-discovering the server's own tools. It shares the LSP JSON
+discovering the installed library and the server's own tools. It shares the LSP JSON
 parser. A pinned [direct compiler](direct-dist.md) handles each compiler
 query. No stage-zero compiler, build tool or script interpreter is needed
 to serve requests.
@@ -103,9 +103,9 @@ a source without imports.
 | `c100_index` | `file` | Checked root functions by default. Set `scope` to `bindings` for declarations and bound uses |
 | `c100_prove` | `file` | Symbolic proof inventory including imported concrete functions. Supplying an optional `function` requests certificate issue and replay for that root function instead |
 | `c100_certificate_coverage` | `file` | Root function coverage with checked, unsupported, rejected and failed counts |
-| `c100_search` | `query` | ASCII case-insensitive substring search of server tool names and descriptions |
-| `c100_describe` | `id` | Input schema and description of a tool such as `c100_prove` |
-| `c100_examples` | `id` | Sample arguments for the named tool |
+| `c100_search` | `query` | Search server tools or installed library exports |
+| `c100_describe` | `id` | Tool schema or checked library function description |
+| `c100_examples` | `id` | Tool arguments or checked examples for a library function or module |
 | `c100_capabilities` | none | This server's target, limits and tool list |
 
 A file-only `c100_prove` returns the [symbolic inventory](proof-inventory.md)
@@ -119,9 +119,46 @@ bytes. A successful replay covers one typed function, lists certificate
 dependencies for supported call graphs and explicitly
 excludes whole-program and native-code verification.
 
-The [stage-zero server](mcp.md) also supports installed library
-discovery. This profile accepts no target override. Discovery describes
-only this server.
+## Discover the installed library
+
+The installed launcher supports the following queries in file and
+project sessions, including locked projects.
+
+```sh
+bin/c100 mcp . <<'REQUESTS'
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"c100_search","arguments":{"scope":"library","query":"midpoint overflow"}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"c100_describe","arguments":{"id":"std.math.midpoint"}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"c100_examples","arguments":{"id":"std.math"}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"c100_search","arguments":{"scope":"server","query":"certificate"}}}
+REQUESTS
+```
+
+For these three tools the optional `scope` selects `library` or
+`server`. With no scope, search first uses the original ASCII
+case-insensitive substring search over tool names and descriptions.
+If no tool matches, it searches the library. Describe and examples
+route IDs beginning with `std.` to the library. Use `c100_prove` and
+other `c100_` names to discover server tools. Raw `--mcp` launches
+offer only server discovery and omit the optional scope.
+
+Successful library reports match the corresponding [CLI JSON
+queries](direct-dist.md#discover-the-installed-standard-library) for
+`x86_64-pc-linux-gnu`. Every ASCII search word must occur in the
+qualified ID, signature or documentation, ignoring ASCII case. Search
+returns an empty array when nothing matches. Unknown library IDs set
+`isError` and include the available modules. The server accepts no
+target override, installation path or example filename.
+
+At startup the installed launcher uses the CLI scanner to check its own
+`std` modules and top-level examples. The C100 planner emits a compact
+JSON snapshot with the catalogue revision. The private `--mcp-library`
+mode reads that snapshot from descriptor 9 and closes it before pinning
+the worker and directories. Its size must be below 400,000 bytes before
+the final LF. An incomplete scan, invalid snapshot or oversized catalogue
+aborts startup. Keep the installation trusted and stable during the scan.
+Discovery uses this snapshot for the whole session, independently of
+project files and locks. It never runs examples or starts subprocesses
+for queries. Restart the server to pick up installed library changes.
 
 ## Indexing declarations and uses
 
@@ -277,7 +314,9 @@ eight tools, imported proofs, entry lock changes, stale inputs, malformed
 and oversized lines, denied paths, root and checker replacement after
 startup and indexing the actual compiler. Binding tests cover escaped
 file names, same-named locals, imported generics, lock rejection,
-concurrent edits and report overflow.
+concurrent edits and report overflow. Interactive library tests compare
+with the CLI, replace an example after startup, interleave project
+requests and reject invalid arguments, symlinks and incomplete scans.
 Optional `--zero` compares the shared subset with stage zero, including
 all symbol rows for the midpoint and async examples after normalizing
 paths, plus concrete generic calls. Optional

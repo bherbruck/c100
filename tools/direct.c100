@@ -3151,6 +3151,46 @@ i32 examplePlan(i32 count,i32 samples) {
     return io_finish();
 }
 
+// Private startup snapshot for the installed editor. Keep query keys
+// beside their already serialized CLI objects. All input comes from the
+// same completed, checked scan as search, describe and examples.
+i32 librarySnapshot(i32 target,u64 hash,i32 count,i32 modules,i32 samples) {
+    put(91);
+    header(target,false,true,true,false,hash); put(125); put(44);
+    header(target,false,true,true,true,hash); put(125); put(44);
+    header(target,false,false,true,false,hash);
+    /* ,"modules":[ */ lit(8343960295847973164); lit(1498402);
+    moduleList(modules,true,false); put(93); put(125);
+    put(44); put(91);
+    i32 i=0;
+    while (i<count) {
+        if (i>0) { put(44); }
+        i32 r=io_get(1,i);
+        put(91); stringField(io_get(4,r)); put(44); stringField(r); put(44);
+        stringField(r+3); put(44); stringField(r+4); put(44);
+        put(123); rowFields(r,samples,target); put(125); put(93);
+        i=i+1;
+    }
+    put(93); put(44); put(91);
+    i=0;
+    while (i<samples) {
+        if (i>0) { put(44); }
+        i32 sample=io_get(3,i);
+        put(91); sampleFields(sample,count,target,false,true);
+        i32 j=0;
+        while (j<count) {
+            i32 r=io_get(1,j);
+            if (used(sample,r)) {
+                put(44); stringField(r); put(44); stringField(io_get(4,r));
+            }
+            j=j+1;
+        }
+        put(93); i=i+1;
+    }
+    put(93); put(93); put(10);
+    return io_finish();
+}
+
 i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
     // Consume the install path separately from the checked catalog.
     // Relocating the compiler must not affect source graph revisions.
@@ -3254,6 +3294,7 @@ i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
         while (j<16) { hash=mixByte(hash,io_get(5,(key+1)*16+j)); j=j+1; }
         i=i+1;
     }
+    if (cmd==MCP) { return librarySnapshot(target,hash,count,modules,samples); }
     if (!supported) { modules=0; max=0; ok=false; }
     if (json) {
         header(target,core,ok,supported,cmd==DESCRIBE,hash);
@@ -3334,6 +3375,10 @@ i32 discover(bool render) {
     remember(0,fields,p);
     if (fields<2) { return 2; }
     i32 cmd=keyword(0,discoveryStop(0));
+    if (render && cmd==MCP) {
+        if (fields<5 || !empty(1) || keyword(discoveryPos(2),discoveryStop(2))!=X86_TARGET) { return 2; }
+        return present(MCP,0,2,true,3,fields);
+    }
     if (cmd==TEST) {
         if (fields<3 || keyword(discoveryPos(1),discoveryStop(1))!=TEST_EXAMPLES || !empty(2)) { return 2; }
         if (!render) {

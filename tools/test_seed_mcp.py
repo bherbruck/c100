@@ -319,6 +319,7 @@ def denied(args, outside):
         call("prove", 103, function="midpoint"), call("prove", 104, file=FILE, function="--check"),
         call("prove", 105, file=FILE, function="bad\0suffix"),
         call("prove", 106, file=FILE, function="a" * 128),
+        call("search", 123, query="std", scope="library"),
         call("search", 107, query="x" * 4097), call("search", 108, query=" "),
         call("describe", 109, query="name"), call("capabilities", 110, target="x"),
         call("certificate_coverage", 114, file=FILE, function="main"),
@@ -467,6 +468,82 @@ def projects(exe, stream, folder, trace):
     assert report(query(project, [check])[0])["diagnostics"][0]["code"] == "E0302"
 
 
+def installed_library(driver, project, locked):
+    """Use the real installed launcher with a tiny complete checked catalogue."""
+    home = driver.parent.parent
+    name = "std.math.midpoint"
+    rows = [("search", "OVERflow midPOINT"), ("describe", name),
+            ("examples", name), ("examples", "std.math")]
+    expected = [json.loads(command([driver, tool, key, "--json"])) for tool, key in rows]
+    assert [m["id"] for m in expected[0]["matches"]] == [name]
+    assert expected[2]["examples"][0]["id"] == "examples/quarter.c100"
+    calls = [call(tool, i, **{"query" if tool == "search" else "id": key})
+             for i, (tool, key) in enumerate(rows)]
+    assert list(map(report, query(locked, calls))) == expected
+    # Changing the installation after the first response cannot change this
+    # session's library. Requests never become a new scan or a file lookup.
+    example = home / "examples/quarter.c100"
+    saved = example.read_bytes()
+    with subprocess.Popen([driver, "mcp", project], env=ENV, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        def ask(msg):
+            proc.stdin.write(encode(msg) + b"\n")
+            proc.stdin.flush()
+            reply = json.loads(proc.stdout.readline())
+            if isinstance(msg, dict):
+                assert reply["id"] == msg["id"]
+            return reply
+        try:
+            listing = ask(request("tools/list", 0))["result"]["tools"]
+            for tool in listing[3:6]:
+                props = tool["inputSchema"]["properties"]
+                assert props["scope"] == {"type": "string", "enum": ["server", "library"]}
+            example.write_text("invalid replacement")
+            assert report(ask(call("search", 9, query="CERTIFICATE")))["matches"] == [
+                "c100_prove", "c100_certificate_coverage"]
+            assert report(ask(call("search", 10, scope="server", query="midpoint")))["matches"] == []
+            assert report(ask(call("search", 11, scope="library", query="std")))["matches"]
+            assert report(ask(call("describe", 12, id="c100_check")))["tool"]["name"] == "c100_check"
+            for i, msg in enumerate(calls):
+                assert report(ask(msg)) == expected[i]
+                assert report(ask(call("index", "🌒", file="main.c100")))["ok"]
+            for msg in [call("describe", 13, id=name, target="x86_64-pc-linux-gnu"),
+                        call("examples", 14, id=name, file="../outside.c100"),
+                        call("search", 15, query="std", scope="project"),
+                        call("search", 16, query="std", scope=0),
+                        call("search", 17, query="std", root=str(home)),
+                        call("examples", 18, id=name+"\0"),
+                        call("capabilities", 19, scope="library"),
+                        b'{"jsonrpc":"2.0","method":"tools/call","id":20,"params":{"name":"c100_search",'
+                        b'"arguments":{"scope":"library","query":"math","s\\u0063ope":"server"}}}']:
+                assert ask(msg)["error"]["code"] == -32602
+            for key in ("std.math.absent", "../outside.c100", "--document", "c100_prove"):
+                denied = report(ask(call("examples", 21, scope="library", id=key)))
+                assert not denied["ok"] and "examples" not in denied
+            assert report(ask(calls[2])) == expected[2]
+            proc.stdin.close()
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            example.write_bytes(saved)
+    # Fail closed on a new malformed scan, including a trusted name that
+    # now points outside the installation. No partial catalogue or RPC.
+    try:
+        example.write_text("invalid replacement")
+        command([driver, "mcp", project], encode(request("ping", 1)), status=2)
+        example.unlink()
+        example.symlink_to(ROOT / "examples/quarter.c100")
+        command([driver, "mcp", project], encode(request("ping", 1)), status=2)
+    finally:
+        example.unlink(missing_ok=True)
+        example.write_bytes(saved)
+    for data in (b"", b"[]\n", b"[]\n{}\n", b"x" * 400001):
+        command(["/bin/sh", "-c", 'exec "$1" --mcp-library "$2" "$3" "$4" 9<&0 </dev/null',
+                 "bad-snapshot", driver.with_name("c100-lsp"), driver.with_name("c100-ir"),
+                 project, home], data, status=2)
+
+
 def entries(exe, stream, folder, level, tools, trace):
     """Check the actual launcher and verify pinned entry requests stay read-only."""
     package = folder / "install"
@@ -474,6 +551,8 @@ def entries(exe, stream, folder, level, tools, trace):
     binary.mkdir(parents=True)
     (package / "std").mkdir()
     shutil.copy2(ROOT / "std/math.c100", package / "std")
+    (package / "examples").mkdir()
+    shutil.copy2(ROOT / "examples/quarter.c100", package / "examples")
     driver = Path(shutil.copy2(ROOT / "tools/direct.sh", binary / "c100"))
     driver.chmod(0o700)
     shutil.copy2(exe, binary / "c100-lsp")
@@ -498,6 +577,7 @@ def entries(exe, stream, folder, level, tools, trace):
     pin.write_bytes(expected)
     base = [driver, "mcp", "--project", project]
     locked = [*base, "--locked", pins]
+    installed_library(driver, project, locked)
     for args in ([driver, "mcp", "--project"], [*base, "--locked", pin], [*locked, "--locked", pins]):
         command(args, status=2)
     calls = [call("check", 1, file=src.name), call("prove", 2, file=src.name),

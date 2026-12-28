@@ -118,7 +118,8 @@ Run `bin/c100 index examples/midpoint.c100` for a JSON function index
 with half-open byte spans. For a persistent read-only client connection,
 use `bin/c100 mcp ROOT`. The [MCP guide](seed-mcp.md) lists supported
 queries and how the server confines file reads to its root. This
-profile also resolves project imports and discovers the server's own tools.
+profile resolves project imports and discovers installed library exports
+and the server's own tools.
 
 ## Identify the installation
 
@@ -190,8 +191,9 @@ source availability. A native build still checks the selected backend's
 type and instruction limits.
 
 This catalogue covers the shipped library signatures and sample set.
-It is separate from LSP and MCP queries. Each source revision covers
-the checked graph. The standalone `indexRevision` summarizes its target,
+The [installed MCP server](seed-mcp.md#discover-the-installed-library)
+takes a snapshot of the host catalogue at startup. LSP queries are
+separate. Each source revision covers the checked graph. The standalone `indexRevision` summarizes its target,
 export IDs, module and example paths and graph revisions. Its value can
 differ from the bootstrap's presentation hash. Never use either digest
 to approve a dependency lock or proof. A scan is bounded to 4 MiB of
