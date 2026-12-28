@@ -196,3 +196,28 @@ affect both clocks. There is no timing threshold in CI.
   results. The matrix fixtures return checksums, with different
   reductions in issues 3 and 4. The fixtures are compared within each
   family.
+
+## Repeating the measurements with 0.94
+
+The [0.94 run](pipeline-0.94.json) uses the installed compiler from
+`2c92b31` and the benchmark checkout at `e58854e`. The intervening commit
+changes certificate coverage counts in a test and its documentation.
+The three full O2 objects and the combined C control are byte-identical
+to the original run. We used logical CPU 3 on a shared builder, 31 runtime
+rounds, 11 build rounds and three edit rounds. Use the same command above
+with `--cpu 3` and the corresponding compiler revision.
+
+| Layout | Codegen O2 / C | Full O2 / C | Worst full O2 / C | Full build median | Text bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Issue 3 kernels | 1.775× | 1.003× | 1.25× square | 231.26 ms | 2,744 |
+| Issue 4 combined | 1.563× | 1.031× | 1.24× Fibonacci | 217.59 ms | 2,520 |
+| Issue 4 split | 1.582× | 1.093× | 1.78× insertion | 234.29 ms | 2,472 |
+
+Ratios use thread CPU time and the same aggregation as above. The worst
+elapsed median relative to C was 1.79× for split insertion sort. The
+largest combined-to-split ratios were 1.30× by thread CPU and 1.31× by
+elapsed time for byte sum. All 18 full O2 medians stayed below 2× C on
+both clocks. The change in absolute build times across these runs
+includes concurrent builds. These measurements support the relative
+runtime target on this matrix. They do not isolate a compiler speed
+change between releases.

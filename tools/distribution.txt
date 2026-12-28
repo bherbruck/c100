@@ -101,6 +101,7 @@
 - bench/patch.py
 - bench/pending-results.md
 - bench/pending.py
+- bench/pipeline-0.94.json
 - bench/pipeline-results.json
 - bench/pipeline-results.md
 - bench/pipeline.cpp
