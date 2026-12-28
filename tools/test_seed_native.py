@@ -235,7 +235,8 @@ def fixtures():
             return a[1](42);
         }""", 42
     yield "higher_order", HIGHER_ORDER, 42
-    yield "higher_guard", HIGHER_ORDER.replace("inc,41", "inc,0"), ("T0004", "#requires(n>0)")
+    # The alias repeats this contract. Only the callee owns the trap.
+    yield "higher_guard", HIGHER_ORDER.replace("inc,41", "inc,0"), ("T0004", ("i32 inc(i32 n)", "#requires(n>0)"))
     yield "inline_functions", INLINE_FUNCS, 42
     yield "inline_precondition", INLINE_FUNCS.replace("checked(positive,41)", "checked(positive,0)"), ("T0004", "#requires(n>0)")
     yield "lambda", (ROOT / "examples/seed_lambdas.c100").read_text(), 0
@@ -294,8 +295,9 @@ def oracle(src, text, expected):
         status, streams = 0, (f"{expected}\n".encode(), b"")
     else:
         code, span = expected
-        data, needle = text.encode(), span.encode()
-        start = data.index(needle)
+        anchor, token = span if isinstance(span, tuple) else ("", span)
+        data, needle = text.encode(), token.encode()
+        start = data.index(needle, data.index(anchor.encode()) + len(anchor.encode()))
         status, streams = 101, (b"", f"{code} at [{start},{start+len(needle)})\n".encode())
     actual = run(ZERO, "run", src, "--print-result", status=status)
     assert actual == streams, (src, actual, streams)
