@@ -42,7 +42,7 @@ help_text() {
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 schedule FILE [--root DIR] [--locked PIN] NAME [--seed N] [--steps N] [--runs N] [--input-hex HEX] [--shrink] [--save FILE]' \
         'c100 schedule FILE [--root DIR] [--locked PIN] NAME --replay FILE' \
-        'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
+        'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...] [--fuel N]' \
         'c100 prove --project DIR --entry [--locked PINS] [--strict] [--timeout 0] --json' \
         'c100 prove --project DIR --certificate-coverage --json [--locked PINS]' \
         'c100 prove FILE --json [--strict | --timeout 0] [--root DIR] [--locked PIN]' \

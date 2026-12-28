@@ -113,9 +113,13 @@ source digests. An intentionally endless loop runs only in the direct
 VM, where it must hit the instruction limit at the loop condition.
 Ordinary stage-zero runs have no instruction limit. The million-iteration
 nested loop must return 1,000,001 in stage zero and exhaust direct VM
-fuel at the inner increment. The [native test](../tools/test_seed_native.py)
-also requires 1,000,001 at O0 and O2. The report lists both resource
-outcomes separately from matching results and traps.
+fuel at the inner increment with the default limit. The job then runs
+the same input with [an explicit budget](direct-dist.md#evaluate-a-function)
+of 100 million instructions and requires 1,000,001 in the VM. Only
+that digest receives a second run. The report records the successful
+comparison in `matchedResultWithExplicitFuel`. The
+[native test](../tools/test_seed_native.py) also requires 1,000,001
+at O0 and O2.
 
 The installed command runs with an empty PATH. Its revision must match
 the reference and its first code and byte range must match the direct

@@ -93,7 +93,7 @@ def verify_emission(zero, stream, opt, source, data, origin):
     return "verified"
 
 
-def compare_vm(zero, stream, source, data, origin, digest):
+def compare_vm(zero, stream, source, data, origin, digest, cli=None):
     """Run only verified, synchronous modules requiring no foreign adapter."""
     def execute(argv, stdin):
         result = subprocess.run(argv, input=stdin, env={"PATH": "", "LC_ALL": "C"},
@@ -111,7 +111,13 @@ def compare_vm(zero, stream, source, data, origin, digest):
     if digest == "2c7547b03120940ff602949b932b65c722a88d7f38bdf8983d0523f09d6b78af":
         assert reference == (0, b"1000001\n", b""), (origin, reference)
         assert direct == (101, b"", b"T0010 at [392,397)\n"), (origin, direct)
-        return "finiteLoopDirectFuelLimit", reference
+        # Preserve the original guard and show the complete result with
+        # an explicit synchronous budget. Never retry arbitrary traps.
+        flags = ["main", "--fuel", "100000000"]
+        args = [cli, "eval", source, *flags] if cli else [stream, "--eval", *flags]
+        extended = execute(args, b"" if cli else data)
+        assert extended == reference, (origin, reference, extended)
+        return "matchedResultWithExplicitFuel", reference
     assert reference == direct, (origin, reference, direct)
     status, out, err = direct
     if status == 0:
@@ -317,7 +323,7 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
             kind = verify_emission(zero, stream, opt, source, data, origin)
             emission[kind] += 1
             if vm and kind == "verified":
-                outcome, reference = compare_vm(zero, stream, source, data, origin, digest.hex())
+                outcome, reference = compare_vm(zero, stream, source, data, origin, digest.hex(), cli)
                 execution[outcome] += 1
                 if native:
                     optimized[compare_native(cli, opt, source, origin, reference)] += 1
@@ -407,8 +413,9 @@ if __name__ == "__main__":
             if not args.verify_llvm or report["llvm"]["verified"] < previous["llvm"]["verified"]:
                 raise SystemExit("Missing or reduced direct LLVM coverage")
         if "vm" in previous:
-            if not args.compare_vm or any(report["vm"][key] < previous["vm"][key]
-                                          for key in ("matchedResult", "matchedTrap")):
+            if not args.compare_vm or any(report["vm"].get(key, 0) < previous["vm"].get(key, 0)
+                                          for key in ("matchedResult", "matchedTrap", "infiniteLoopDirectOnly",
+                                                      "matchedResultWithExplicitFuel")):
                 raise SystemExit("Missing or reduced interpreter comparison coverage")
         if "async" in previous:
             if not args.compare_vm or any(report["async"][key] < previous["async"].get(key, 0)

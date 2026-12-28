@@ -1263,6 +1263,16 @@ data and cannot introduce source code. An evaluated function can use
 owners and loans internally. Pointer parameters and pointer results
 are rejected at the command boundary.
 
+To limit a synchronous call or allow a longer calculation, append
+`--fuel N` after all arguments, for example
+`bin/c100 eval examples/midpoint.c100 midpoint 40 44 --fuel 1000`.
+Supply a decimal integer from 1 to 100,000,000 without leading zeros.
+The two option words count toward the byte limit. This setting changes
+only the instruction budget for that call. Depth, storage, contracts
+and arithmetic checks still apply. An exhausted budget traps with
+`T0010`. Async evaluation, ordinary interpretation, live calls and
+schedule replay retain their existing budgets.
+
 ### Run a cooperative task
 
 Select a zero-argument async function returning `i32` or `u32` in the
@@ -1539,7 +1549,7 @@ that would never run.
 The C100 checker lowers expressions and control flow into a private
 instruction buffer. The interpreter uses explicit frames and the same
 checked integer arithmetic as constant evaluation. Calls beyond 512
-active frames trap with `T0011`. Each run has a budget of 10,000,000
+active frames trap with `T0011`. By default each run has a budget of 10,000,000
 interpreter instructions and 262,144 value slots shared by arguments,
 entry copies, results, locals, capture environments and temporary
 operands. Each scalar, slice or function descriptor uses one slot.

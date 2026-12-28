@@ -1077,9 +1077,17 @@ i32 streamPlan(i32 command, i32 cursor) {
         // knows the signature and can validate the argument types.
         i32 first = end+1;
         while (io_read(end+1) > 0) {
-            end = limit(end+1);
+            i32 arg = end+1;
+            end = limit(arg);
             count = count+1;
-            if (end < 0 || end-first >= 32768 || count-prefix > 65) { return 2; }
+            if (end < 0 || end-first >= 32768) { return 2; }
+            if (count>prefix+1 && keyword(arg,end)==FUEL_ARG) {
+                end = limit(end+1);
+                count = count+1;
+                if (end<0 || end-first>=32768) { return 2; }
+                break;
+            }
+            if (count-prefix > 65) { return 2; }
         }
         if (count == prefix) { return 2; }
         action = VM_EVAL;

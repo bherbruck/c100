@@ -1796,6 +1796,8 @@ def stream_commands(folder):
     cases = [
         ("eval", ["dec","-99"], ["--eval","dec","-99"], b"module demo; i32 dec(i32 x){return x-1;}", 0),
         ("eval", ["main"], ["--eval","main"], main, 0),
+        ("eval", ["main","--fuel","100"], ["--eval","main","--fuel","100"], main, 0),
+        ("eval", ["main","--fuel","1"], ["--eval","main","--fuel","1"], main, 101),
         ("eval", ["missing"], ["--eval","missing"], main, 2),
         ("interpret", [], ["--interpret"], main, 0),
         ("interpret", [], ["--interpret"], main.replace(b"-123", b"1/0"), 101),
@@ -1826,6 +1828,11 @@ def stream_commands(folder):
         for flags in (["--locked", "path"], ["--opt", "2"], ["--stdin"],
                       ["--print-result", "--transform"], ["--c-imports", "--c-api"]):
             result([cli, command, source, *flags], 2)
+    params = ",".join(f"i32 a{i}" for i in range(64))
+    source.write_text(f"module many; i32 last({params}){{return a63;}}")
+    full = [cli, "eval", source, "last", *map(str, range(64))]
+    assert result([*full, "--fuel", "1000"], 0) == (b"63\n", b"")
+    result([*full, "64", "--fuel", "1000"], 2)
     # Root entry selection and trap ranges belong to their defining files.
     root = folder / "local $ modules"
     root.mkdir()
@@ -1842,6 +1849,10 @@ def stream_commands(folder):
     race = folder / "race.c100"
     race.write_text("module race;async i32 race(){await yield_now();return 42;}")
     flags = ["race", "--trace", "--seed", "0", "--input-hex", "2a"]
+    assert result([*call,"call","1","--fuel","100"],0) == (b"42\n",b"")
+    result([cli, "eval", race, "race", "--fuel", "1"], 2)
+    result([*call,"call","1","--fuel","0"],2)
+    result([*call,"call","1","--fuel","2","--fuel","1"],2)
     event, err = result([cli, "eval", race, *flags], 0)
     assert not err and json.loads(event)["value"] == 42
     assert result([raw, "--eval", *flags], 0, race.read_bytes()) == (event, b"")

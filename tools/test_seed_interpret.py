@@ -451,6 +451,13 @@ i32 scalar(i32 n){auto p=box(n);auto x=read(p);drop(move p);return x;}
     params = ",".join(f"i32 a{i}" for i in range(64))
     many = f"module many; i32 last({params}){{return a63;}}".encode()
     assert command([exe, "--eval", "last", *map(str, range(64))], many) == b"63\n"
+    assert command([exe, "--eval", "last", *map(str, range(64)), "--fuel", "100000000"], many) == b"63\n"
+    for bad in ([], ["0"], ["01"], ["+1"], ["-1"], ["1 "], ["100000001"],
+                ["18446744073709551616"], ["2", "0"], ["1", "--fuel", "1"]):
+        command([exe, "--eval", "guard", "2", "--fuel", *bad], data, 2)
+    guard = [exe, "--eval", "guard", "0"]
+    assert command(guard + ["--fuel", "100"], data, 101) == command(guard, data, 101)
+    assert command(guard + ["--fuel", "1"], data, 101).startswith(b"T0010 at [")
     private = b"module e;T id<T>(T x){return x;} i32 main(){return id::<i32>(42);}"
     assert command([exe,"--eval","main"], private) == b"42\n"
     command([exe,"--eval","id","1"], private, 2)
