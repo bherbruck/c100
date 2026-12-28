@@ -17,7 +17,7 @@
 #include <unistd.h>
 
 enum { BUILD, CHECK_ONLY, TOKENS, EMIT_C, WRITE_LOCK, C_HEADER, IMPORT_BUILD, EXPORT_BUILD,
-       EMIT_LLVM, LLVM_BUILD };
+       EMIT_LLVM, LLVM_BUILD, LLVM_API = 30 };
 enum { MAX_BYTES = 2 * 1024 * 1024, MAX_ITEMS = 262144, BANKS = 13,
        PATH_BANK = 9, MAX_PATH = 4096, MAX_SOURCES = 1024 };
 typedef struct {
@@ -115,8 +115,8 @@ void c100_host_init(int argc, char **argv) {
                  !output && i + 1 < argc) output = argv[++i];
         else if (!strcmp(argv[i], "--c-imports") && mode == BUILD && !adapter &&
                  i + 1 < argc && *argv[i+1]) adapter = argv[++i];
-        else if (!strcmp(argv[i], "--c-api") && mode == BUILD && !api) api = 1;
-        else if (!strcmp(argv[i], "--export") && mode == BUILD && nrequested < MAX_EXPORTS &&
+        else if (!strcmp(argv[i], "--c-api") && (mode == BUILD || mode == EMIT_LLVM) && !api) api = 1;
+        else if (!strcmp(argv[i], "--export") && (mode == BUILD || mode == EMIT_LLVM) && nrequested < MAX_EXPORTS &&
                  i + 1 < argc && *argv[i+1]) {
             const char *name = argv[++i];
             for (unsigned j = 0; j < nrequested; ++j)
@@ -140,13 +140,13 @@ void c100_host_init(int argc, char **argv) {
     if (compiler_stream && print_result) fail("--compiler cannot print a program result");
     if (json && mode == BUILD) fail("--json needs check, emit-llvm or build --native");
     if ((mode == EMIT_LLVM || mode == LLVM_BUILD) &&
-        (opts > 1 || bridge || adapter || api || c_object || nrequested || async_name || byte_source))
+        (opts > 1 || bridge || adapter || c_object || async_name || byte_source))
         fail("invalid native options");
     if ((byte_source && !async_name) ||
         (print_result && script_length < 0) ||
         (async_name && (bridge || (mode != BUILD && mode != EMIT_C))))
         fail("invalid async options");
-    if ((nrequested && !api) || (api && (bridge || adapter || async_name || print_result)))
+    if ((nrequested && !api) || (api && (bridge || adapter || async_name || print_result || compiler_stream)))
         fail("invalid C export options");
     if ((c_object && !adapter) || (adapter && (bridge || async_name || lock)))
         fail("invalid C import options");
@@ -210,7 +210,10 @@ void c100_host_init(int argc, char **argv) {
     } else if (mode == TOKENS) stream = stdout;
 }
 
-int io_mode(void) { return api ? EXPORT_BUILD : adapter ? IMPORT_BUILD : mode; }
+int io_mode(void) {
+    if (api) return mode == BUILD ? EXPORT_BUILD : LLVM_API;
+    return adapter ? IMPORT_BUILD : mode;
+}
 
 /* Match a checked declaration's source bytes to an explicit CLI selector.
  * The compiler never copies raw option values into the output. */
@@ -566,12 +569,14 @@ static int installed_input(char *file, int directory, char *name) {
     return pass;
 }
 
-static int seed_cc(char **cmd) {
+static int seed_tool(char **cmd, FILE *diagnostics) {
     posix_spawn_file_actions_t actions;
     pid_t pid;
     int err = posix_spawn_file_actions_init(&actions);
     if (!err) {
         err = posix_spawn_file_actions_adddup2(&actions, fileno(stream), STDIN_FILENO);
+        if (!err && diagnostics)
+            err = posix_spawn_file_actions_adddup2(&actions, fileno(diagnostics), STDERR_FILENO);
         if (!err) err = posix_spawnp(&pid, cmd[0], &actions, NULL, cmd, environ);
         posix_spawn_file_actions_destroy(&actions);
     }
@@ -581,6 +586,8 @@ static int seed_cc(char **cmd) {
     if (!err) do done = waitpid(pid, &status, 0); while (done < 0 && errno == EINTR);
     return done > 0 && WIFEXITED(status) && !WEXITSTATUS(status);
 }
+
+static int seed_cc(char **cmd) { return seed_tool(cmd, NULL); }
 
 /* Match the driver's trusted ELF input profile. Reject named pipes and
  * scripts before launch. The linker checks sections and relocations. */
@@ -620,6 +627,39 @@ static int write_exports(const char *decl, const char *map) {
     return !fclose(f) && !bad;
 }
 
+static int llvm_file(const char *path, unsigned type);
+
+/* The same allow-list and atomic publication apply to both implementations.
+ * llc reports stack-size violations as warnings even with --fatal-warnings.
+ * Require a clean diagnostic stream before handing the object to ld. */
+static int llvm_api(char *tmp, char *lib, char *map) {
+    char *llc = getenv("C100_LLC"), *ld = getenv("C100_LD");
+    if (!llc || !*llc) llc = "llc";
+    if (!ld || !*ld) ld = "ld";
+    char obj[MAX_PATH];
+    if (snprintf(obj, sizeof obj, "%s/module.o", tmp) >= (int)sizeof obj) return 0;
+    char *lower[] = {llc, "-filetype=obj", opt[2] == '2' ? "-O=2" : "-O=0",
+                     "-relocation-model=pic", "-mtriple=x86_64-unknown-linux-gnu",
+                     "-o", obj, "-", NULL};
+    char *linker[] = {ld, "-m", "elf_x86_64", "-shared", "-z", "defs",
+                      "--fatal-warnings", "--build-id=none", "--version-script", map,
+                      "-o", lib, obj, NULL};
+    FILE *diag = tmpfile();
+    if (!diag) return 0;
+    int ok = seed_tool(lower, diag);
+    if (fseek(diag, 0, SEEK_SET)) ok = 0;
+    int c;
+    while ((c = getc(diag)) != EOF) {
+        ok = 0;
+        putc(c, stderr);
+    }
+    if (ferror(diag)) ok = 0;
+    if (fclose(diag)) ok = 0;
+    ok = ok && llvm_file(obj, ET_REL) && seed_cc(linker);
+    if (unlink(obj)) ok = 0;
+    return ok;
+}
+
 static int compile_api(char *cc, char *include_dir) {
     if (writing_symbol || !nexpected) fail("expected C exports");
     struct stat st;
@@ -644,7 +684,9 @@ static int compile_api(char *cc, char *include_dir) {
         "-Wframe-larger-than=8192", "-Werror", "-o", lib, "-Xlinker", "--version-script",
         "-Xlinker", map, "-DC100_EXPORTS", "-include", header, "-include", decl,
         "-x", "c", "-", has_float ? "-DC100_STRICT" : NULL, "-iquote", include_dir, "-lm", NULL};
-    if (write_exports(decl, map) && seed_cc(cmd) && export_library(lib, expected, nexpected) &&
+    if (write_exports(decl, map) &&
+        (mode == LLVM_BUILD ? llvm_api(tmp, lib, map) : seed_cc(cmd)) &&
+        export_library(lib, expected, nexpected) &&
         !unlink(map) && !renameat2(AT_FDCWD, tmp, AT_FDCWD, output, RENAME_NOREPLACE)) return 0;
     unlink(map);
     unlink(decl);
@@ -874,6 +916,11 @@ int io_finish(void) {
         mode == EMIT_LLVM || mode == LLVM_BUILD) {
         if (fseek(stream, 0, SEEK_SET)) fail("seek failed");
         if (mode == BUILD) return compile_native();
+        if (mode == LLVM_BUILD && api) {
+            int result = compile_api(NULL, NULL);
+            if (json) report(result ? -1 : 0, 0, 0);
+            return result;
+        }
         if (mode == LLVM_BUILD) return compile_llvm();
         int c;
         while ((c = getc(stream)) != EOF) if (putchar(c) == EOF) fail("write failed");

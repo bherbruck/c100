@@ -354,7 +354,7 @@ def refusal(folder, env):
     assert b"_start" in raw and not errors
     cmd = (cc, "build", src, "--native", "-o", out)
     for bad in (("--native",), ("--opt", "1"), ("--host", "bootstrap/host.c"),
-                ("--c-api",), ("--async", "main"), ("--opt", "0", "--opt", "2")):
+                ("--c-api", "--print-result"), ("--async", "main"), ("--opt", "0", "--opt", "2")):
         run(*cmd, *bad, env=env, status=2)
         assert out.read_bytes() == marker
     for var in ("C100_LLC", "C100_LD"):
@@ -378,6 +378,90 @@ def refusal(folder, env):
     assert run(out, status=42) == (b"", b"")
 
 
+def exports(folder, env):
+    import test_interop as api
+
+    def build_native(src, dest, *args):
+        run(SEEDS[-1], "build", src, "--native", "--c-api", *args, "-o", dest, env=env)
+        assert sorted(p.name for p in dest.iterdir()) == ["c100.h", "libc100.so"]
+
+    # Reuse the independent scalar caller, including pthread races, all
+    # integer widths, null output, two library handles, depth and fuel.
+    # PATH remains empty for every actual library build.
+    api.execution(folder, build_native)
+    src = folder / "scalar.c100"
+    src.write_text("""module scalar;
+pub f64 same(f64 x){return x;}
+pub f32 add(f32 a,f32 b){return a+b;}
+pub f64 div(f64 a,f64 b){return a/b;}
+pub i32 nested(i32 n){auto sum=fn[n](i32 y)->i32{return n+y;};return sum(1);}
+pub i32 index(usize i){i32[2] a=[1,2];return a[i];}
+pub i32 unwrap(i32 n){
+    match(step(n)){Some(v)=>{return v;}None=>{return -1;}}
+}
+Option<i32> step(i32 n){return Some(n+1);}
+""")
+    irs = {run(cc, "emit-llvm", src, "--c-api", env=env) for cc in SEEDS}
+    assert len(irs) == 1
+    ir, errors = irs.pop()
+    assert not errors and b"define i32 @c100abi1_scalar_" in ir
+    assert not any(item in ir for item in (b"#include", b"_start:", b"@exit(", b"@report("))
+    legacy = folder / "reference"
+    run(SEEDS[-1], "build", src, "--c-api", "-o", legacy)
+    caller = folder / "float.c"
+    caller.write_text("""#include "c100.h"
+#include <assert.h>
+#include <fenv.h>
+#include <string.h>
+int main(void){
+    uint64_t bits=UINT64_C(0x7ff8000000000123), raw=0;
+    double x, y;
+    memcpy(&x,&bits,sizeof x);
+    assert(!c100_scalar_same(x,&y));
+    memcpy(&raw,&y,sizeof y);
+    assert(raw==bits);
+    assert(!c100_scalar_div(-0.0,2,&y));
+    memcpy(&raw,&y,sizeof y);
+    assert(raw==UINT64_C(0x8000000000000000));
+    float f=1;
+    assert(!fesetround(FE_DOWNWARD));
+    assert(c100_scalar_add(f,1,&f)==14 && f==1);
+    assert(!fesetround(FE_TONEAREST));
+    assert(!c100_scalar_add(f,1,&f) && f==2);
+    int32_t out=42;
+    assert(c100_scalar_nested(INT32_MAX,&out)==1 && out==42);
+    assert(c100_scalar_unwrap(INT32_MAX,&out)==1 && out==42);
+    assert(c100_scalar_index(2,&out)==6 && out==42);
+    assert(c100_scalar_index(2,(int32_t *)(uintptr_t)1)==-1);
+    assert(c100_scalar_index(2,(int32_t *)(UINTPTR_MAX-3))==-1);
+    assert(!c100_scalar_unwrap(6,&out) && out==7);
+    return 0;
+}
+""")
+    for level in ("0", "2"):
+        dest = folder / ("strict " + level)
+        build_native(src, dest, "--opt", level)
+        assert (dest / "c100.h").read_bytes() == (legacy / "c100.h").read_bytes()
+        exe = folder / "run"
+        run(api.CC, "-std=c99", "-I", legacy, caller, dest / "libc100.so", "-lm", "-o", exe)
+        run(exe, env=env)
+
+    src.write_text("module mixed;pub i32 ok(){return 42;}pub i32 first(slice<i32> a){return a[0];}")
+    dest = folder / "selected"
+    blocked = dict(env, C100_LLC="/missing/llc", C100_LD="/missing/ld")
+    args = (SEEDS[-1], "build", src, "--native", "--c-api", "-o", dest)
+    raw, err = run(*args, "--json", status=1, env=blocked)
+    assert not err and json.loads(raw)["diagnostics"][0]["code"] == "E0700"
+    assert not dest.exists()
+    run(*args, "--export", "ok", status=2, env=blocked)
+    assert not dest.exists() and not list(folder.glob(".c100-api-*"))
+    run(*args, "--export", "ok", env=env)
+    header = (dest / "c100.h").read_bytes()
+    assert b"c100_mixed_ok" in header and b"c100_mixed_first" not in header
+    run(*args, "--export", "ok", env=env, status=2)
+    assert (dest / "c100.h").read_bytes() == header
+
+
 def main():
     env = tool_env()
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="native seed '") as tmp:
@@ -385,6 +469,8 @@ def main():
         differential(folder, env)
         stack_limit(folder, env)
         refusal(folder, env)
+        with tempfile.TemporaryDirectory(dir=BUILD, prefix="api caller ") as temp:
+            exports(Path(temp), env)
     print("Seed LLVM parity, checked widths, traps, depth, contracts and rollback passed")
 
 

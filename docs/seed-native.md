@@ -42,8 +42,9 @@ Shared and exclusive views keep the seed's loan rules and pass a data
 address and length. Views of scalars, enums and records can start at a named array, another
 view or a projected array field such as `view_mut(a.rows[i].x, 1, 3)`.
 The view borrows the original storage. See the [record tests](../tools/test_seed_record_native.py)
-for copies, nested bounds checks and loan conflicts. Tasks and C bindings
-remain outside this path. The [direct parallel maps](seed-parallel-map.md#direct-llvm-workers)
+for copies, nested bounds checks and loan conflicts. Tasks and C imports
+remain outside this path. [Direct C exports](seed-exports.md#direct-llvm-exports)
+support scalar ABI 1. The [direct parallel maps](seed-parallel-map.md#direct-llvm-workers)
 `parallel_map` and `parallel_try_map` work over supported scalar views,
 subject to the same loan and worker rules as the hosted backend.
 Unsupported constructs such as external C imports produce a diagnostic
@@ -130,8 +131,8 @@ rest of the expression and runs the function's postcondition. See the
 [The C100 implementation](../compiler/seed.c100) emits integer operands
 at their source widths and booleans as `i1`. The checked call graph uses
 private functions and an extra depth parameter. A 513th active call traps
-at the function span. This is an executable entry point, with no exported
-C ABI. The [C library interface](seed-exports.md) remains separate.
+at the function span. The default output is an executable.
+Use [the library profile](seed-exports.md#direct-llvm-exports) to export scalar functions.
 
 * Addition, subtraction, multiplication and negation inspect the overflow
   bit of signed or unsigned LLVM intrinsics. Division and remainder reject

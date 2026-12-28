@@ -111,7 +111,7 @@ int main(void) {
 """
 
 
-def execution(tmp):
+def execution(tmp, build=build):
     demo = tmp / "demo"
     exe = tmp / "caller"
     build(DEMO / "numbers.c100", demo)
