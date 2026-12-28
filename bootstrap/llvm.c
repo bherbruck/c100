@@ -314,6 +314,90 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
     line("  br label %%i%u\n", pc+1);
 }
 
+/* Let LLVM promote a bounded leaf's private cells. A frame address may
+ * only flow directly to a load/store in its own basic block. In particular
+ * it cannot be copied, returned, indexed, live across a join or passed to
+ * a callee. Scratch reservation, zero initialization and traps stay intact. */
+enum { LEAF_CELLS=128, LEAF_OPS=512 };
+typedef struct {
+    unsigned address[LEAF_CELLS]; /* local cell + 1, zero for ordinary data */
+    unsigned defined[LEAF_CELLS];
+    bool leader[LEAF_OPS];
+} Leaf;
+
+static bool data_cells(const Leaf *leaf, unsigned at, uint64_t n, unsigned slots) {
+    if (at>=slots || n>slots-at) return false;
+    for (unsigned i=0; i<n; ++i) if (leaf->address[at+i]) return false;
+    return true;
+}
+
+static bool private_leaf(Leaf *leaf, const Function *f) {
+    if (f->slots>LEAF_CELLS || f->count>LEAF_OPS || !f->slots) return false;
+    bool loop = false;
+    memset(leaf,0,sizeof *leaf);
+    for (unsigned pc=0; pc<f->count; ++pc) {
+        Ins x = f->code[pc];
+        if (x.op==K_ADDR) {
+            if (x.dst<f->input || leaf->address[x.dst]) return false;
+            leaf->address[x.dst] = x.a+1;
+            leaf->defined[x.dst] = pc;
+        } else if (x.op==K_BRANCH || x.op==K_JUMP) {
+            if (x.imm<=pc) loop = true;
+            leaf->leader[x.imm] = true;
+            if (pc+1<f->count) leaf->leader[pc+1] = true;
+        } else if (x.op==K_CALL) return false;
+    }
+    if (!loop) return false;
+    unsigned first = 0;
+    for (unsigned pc=0; pc<f->count; ++pc) {
+        if (leaf->leader[pc]) first = pc;
+        Ins x = f->code[pc];
+        uint64_t a=0, b=0, dst=0;
+        switch (x.op) {
+        case K_ADDR: case K_JUMP: continue;
+        case K_CONST: dst=1; break;
+        case K_COPY: dst=a=x.imm; break;
+        case K_LOAD: case K_STORE: {
+            unsigned at = x.op==K_LOAD ? x.a : x.dst;
+            if (leaf->address[at]) {
+                if (leaf->defined[at]<first || leaf->defined[at]>=pc ||
+                    !data_cells(leaf,leaf->address[at]-1,x.imm,f->slots)) return false;
+            }
+            unsigned indirect = leaf->address[at] ? 0 : 1;
+            a = x.op==K_LOAD ? indirect : x.imm;
+            dst = x.op==K_LOAD ? x.imm : indirect;
+            break;
+        }
+        case K_VIEW: dst=a=b=2; break;
+        case K_INDEX: a=2; b=dst=1; break;
+        case K_OP: a=b=dst=1; break;
+        case K_CAST: a=dst=1; break;
+        case K_BRANCH: case K_GUARD: a=1; break;
+        case K_RET: a=x.imm; break;
+        default: return false;
+        }
+        if ((a && !data_cells(leaf,x.a,a,f->slots)) ||
+            (b && !data_cells(leaf,x.b,b,f->slots)) ||
+            (dst && !data_cells(leaf,x.dst,dst,f->slots))) return false;
+    }
+    return true;
+}
+
+static void local_instruction(Emitter *e, const Leaf *leaf, Ins x, unsigned pc) {
+    if (x.op==K_ADDR) {
+        line("  br label %%i%u\n",pc+1);
+        return;
+    }
+    if (x.op==K_LOAD && leaf->address[x.a]) {
+        x.a = leaf->address[x.a]-1;
+        x.op = K_COPY;
+    } else if (x.op==K_STORE && leaf->address[x.dst]) {
+        x.dst = leaf->address[x.dst]-1;
+        x.op = K_COPY;
+    }
+    instruction(e,x,pc);
+}
+
 static void bridge(Emitter *e, Function *f) {
     unsigned count = f->input-1;
     for (unsigned i = 1; i <= count; i++) {
@@ -357,6 +441,7 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
          "declare i64 @rt_alloc(ptr,ptr,i32,i32,i64,i64)\n"
          "declare void @rt_free(ptr,i64,i64,i64)\n"
          "declare i64 @rt_mark(ptr)\ndeclare void @rt_release(ptr,i64)\n",target,move_helper(e));
+    if (core) line("declare void @llvm.memset.inline.p0.i64(ptr, i8, i64, i1)\n");
     if (p->tasks)
         line("declare i64 @rt_create(ptr,ptr,i32,ptr,i32,i32,i32,i64,i64)\n"
              "declare void @rt_cancel(ptr,i64)\ndeclare i64 @rt_cancelled(ptr)\n"
@@ -391,10 +476,17 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
             continue;
         }
         e->async = (f->decl->flags & F_ASYNC) != 0;
+        Leaf leaf;
+        bool local = core && !e->async && private_leaf(&leaf,f);
         if (e->async) coroutine(e,f);
         else {
-            line("  %%frame = call ptr @rt_enter(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n",
-                 f->slots, selected ? f->id : f->origin.start, selected ? 0 : f->origin.end);
+            line("  %s = call ptr @rt_enter(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n",
+                 local ? "%reserved" : "%frame", f->slots, selected ? f->id : f->origin.start, selected ? 0 : f->origin.end);
+            if (local) {
+                line("  %%frame = alloca [%u x i64], align 8\n",f->slots);
+                line("  call void @llvm.memset.inline.p0.i64(ptr %%frame, i8 0, i64 %u, i1 false)\n",
+                     f->slots*8);
+            }
             move_bytes(e,(Pointer){"%frame"},(Pointer){"%args"},(uint64_t)f->input*8);
             line("  br label %%i0\n");
         }
@@ -408,7 +500,8 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
             if (shared)
                 line("  call void @rt_tick(ptr %%m, i64 %zu, i64 %zu)\n",
                      x.span.start, x.span.end);
-            instruction(e, x, i);
+            if (local) local_instruction(e,&leaf,x,i);
+            else instruction(e, x, i);
         }
         line("}\n");
     }

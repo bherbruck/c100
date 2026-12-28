@@ -220,3 +220,22 @@ compare the generated code against [the runtime](../runtime/cast.h) on
 boundary values, noncanonical high bits and arbitrary raw cells. Use
 `python3 bench/kernel_counts.py build/c100` to count helper calls separately
 from timing on x86-64 with the GNU linker.
+
+## Private loop temporaries
+
+Freestanding synchronous leaf functions containing loops can use local
+LLVM storage for up to 128 cells and 512 checked instructions. The driver
+still reserves the entire frame with `rt_enter`, keeping the original
+scratch requirement, call-depth limit, trap order and spans. The bounded
+local array starts zeroed and may use up to 1 KiB of additional native
+stack in a leaf. The external input and output buffers follow ABI 2.
+
+The selector requires each address temporary to have one definition.
+Every use must load or store the addressed local in the same basic block,
+with no jump into the middle. It checks all cells of every operand.
+The selected code replaces those pairs with direct frame transfers.
+Calls, captures, escaping addresses, indirect access to local addresses,
+joins across an address lifetime, oversized frames and unsupported
+operations retain the original lowering. [Tests](../tools/test_leaf.py)
+inspect the actual selected functions, stress overlapping ranges and
+compare loop results, exact scratch thresholds and depth failures.

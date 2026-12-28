@@ -63,6 +63,10 @@ def run(args, tmp):
     inputs = [(bytes([0,28]), b''), (b'\1', b'\xa5'*100000),
               (b'\2', rng.randbytes(2048)), (b'\3'+rng.randbytes(100000), b''),
               (b'\4', b''), (b'\5'+rng.randbytes(96*96), b'')]
+    if args.staging:
+        # An unknown tag returns -1 after dispatch while the ABI still
+        # stages and publishes the same number of input and output bytes.
+        inputs = [(b'\xff' + data[1:], initial) for data, initial in inputs]
     labels = ['C', *libraries]
     times = {k: {tag: [] for tag in labels} for k in LABELS}
     expected = {}
@@ -92,16 +96,20 @@ def run(args, tmp):
                 assert buf.raw == src+b'\0' and out.raw[-1] == 127
                 if cycle >= args.warmup:
                     times[name][tag].append(elapsed/1000)
-    assert expected['fib28'][0] == 317811 and expected['sieve'][0] == 9592
-    assert expected['insertion'][1][:-1] == bytes(sorted(inputs[2][1]))
-    assert expected['sum'][0] == sum(inputs[3][0][1:])
-    assert expected['gcds'][0] == sum(math.gcd(i,100000) for i in range(1,100001))
+    if args.staging:
+        for name, (_, initial) in zip(LABELS, inputs):
+            assert expected[name] == (-1, initial+b'\x7f')
+    else:
+        assert expected['fib28'][0] == 317811 and expected['sieve'][0] == 9592
+        assert expected['insertion'][1][:-1] == bytes(sorted(inputs[2][1]))
+        assert expected['sum'][0] == sum(inputs[3][0][1:])
+        assert expected['gcds'][0] == sum(math.gcd(i,100000) for i in range(1,100001))
     print('CPU', cpu, 'objects', objects)
     print('Median microseconds', *labels)
     for name, row in times.items():
         print(name, *(f'{median(row[tag]):.3f}' for tag in labels), 'result', expected[name][0])
     if args.json:
-        args.json.write_text(json.dumps(dict(cpu=cpu, rounds=args.rounds, warmup=args.warmup,
+        args.json.write_text(json.dumps(dict(cpu=cpu, staging=args.staging, rounds=args.rounds, warmup=args.warmup,
             clang=subprocess.check_output([clang, '--version'], text=True).splitlines()[0],
             objects=objects, times_us=times, results={k:v[0] for k,v in expected.items()}), indent=2)+'\n')
 
@@ -112,6 +120,8 @@ if __name__ == '__main__':
     parser.add_argument('--rounds', type=int, default=11)
     parser.add_argument('--warmup', type=int, default=2)
     parser.add_argument('--cpu', type=int)
+    parser.add_argument('--staging', action='store_true',
+                        help='time dispatch and buffer staging with each original buffer size')
     parser.add_argument('--json', type=Path)
     options = parser.parse_args()
     if options.rounds < 1 or options.warmup < 0:

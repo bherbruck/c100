@@ -322,6 +322,7 @@
 - tools/test_json_encode.py
 - tools/test_json_members.py
 - tools/test_json_pointer.py
+- tools/test_leaf.py
 - tools/test_live.py
 - tools/test_live_certificate.py
 - tools/test_llvm.py
