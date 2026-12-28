@@ -105,7 +105,7 @@ The default engine uses checked IR. Both engines limit each live call to ten mil
 
 For synchronous native sessions the first publication compiles all functions. On later edits the [native patch loader](../bootstrap/patch.c) compares lowered operations, operands and frame layouts per slot. An unchanged slot retains its machine code. Changed functions compile together in a new private image and all entries resolve before the active table switches. Transitive calls use the same table. Byte positions for traps come from the active IR, including after comment-only edits. Such an edit can bypass Clang entirely. The loader releases images that no longer own slots and rebuilds the whole program if a patch would exceed 32 retained images. Async programs use whole images and pin the running generation until completion.
 
-The lexer reuses token ranges of byte-identical declarations in unchanged prefixes and suffixes. It scans the intervening trivia and enters a cached range only in neutral lexical state. The parser copies syntax into a fresh arena. [Semantic reuse](../bootstrap/semantic_cache.c) requires matching module paths, imports, declaration order, headers including contracts, and non-function declarations. Eligible unchanged synchronous scalar bodies with direct calls reuse their type checks. The checker rebinds names to the new snapshot, reconstructs call edges and recomputes effects. It fully checks more complex bodies and disables replay for host builds and graphs with generic templates. Unchanged IR can be copied with rebased spans. Lambda-bearing generations conservatively rebuild IR. Unchanged call-free functions can reuse mandatory proofs.
+The lexer reuses token ranges of byte-identical declarations in unchanged prefixes and suffixes. It scans the intervening trivia and enters a cached range only in neutral lexical state. The parser copies syntax into a fresh arena. [Semantic reuse](../bootstrap/semantic_cache.c) requires matching module paths, imports, declaration order, names, template headers and non-function declarations. A change to an ordinary function header invalidates its own body and direct callers, including qualified calls from another module. Eligible unchanged synchronous scalar bodies with direct calls reuse their type checks. The checker rebinds names to the new snapshot, reconstructs call edges and recomputes effects. It checks generic calls and instances afresh, so independent scalar functions can still reuse analysis in a project that uses generics. Complex bodies and host builds use the full checker. Unchanged IR can be copied with rebased spans. Lambda-bearing generations conservatively rebuild IR. Unchanged call-free functions can reuse mandatory proofs.
 
 Publication and status replies describe the active generation, including after a rejected candidate.
 
@@ -116,7 +116,7 @@ Publication and status replies describe the active generation, including after a
 | `reused`, `proof_reused` | Copied IR bodies and reused proof results |
 | `native_emitted`, `native_images` | Newly emitted native functions and retained shared objects |
 
-See [interpreter latency](../bench/results.md), [native patch latency](../bench/patch-results.md) and [real compiler edits](../bench/seed-results.md).
+See [interpreter latency](../bench/results.md), [generic edits](../bench/mixed-results.md), [native patch latency](../bench/patch-results.md) and [real compiler edits](../bench/seed-results.md).
 
 ## Editor and agent protocols
 

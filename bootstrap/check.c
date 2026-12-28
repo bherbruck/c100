@@ -1262,12 +1262,13 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
 }
 
 static void bodies(Checker *c) {
-    const Module *baseline = semantic_baseline(c->ctx);
+    SemanticChanges *changes;
+    const Module *baseline = semantic_baseline(c->ctx,&changes);
     for (Module *m=c->ctx->modules; m; m=m->next) {
         const Node *old = baseline ? baseline->decls : NULL;
         EACH(d,m->decls) {
             if (d->kind == N_FUNC) {
-                if (reusable_body(d,old)) {
+                if (reusable_body(d,old,changes)) {
                     c->fn = d;
                     EACH(p,d->params) if (p->name) push(c,&c->locals,p);
                     replay_body(c,d->body,old->body);

@@ -4,6 +4,8 @@ Generate 100, 1,000 and 10,000 function modules with a fixed seed. Include a lon
 
 Time from accepted edit to diagnostics, then to first successful call of the changed implementation. Separate native Clang process and link time from interpreter publication. Test a private leaf edit, contract edit, shared record edit, syntax error and repair. Track background verification latency separately. Initial goals on a named reference machine are under 5 ms p95 for warm local checking and 20 ms p95 for compatible interpreter publication on the 1,000-function private edit. These are targets awaiting measurement.
 
+The [mixed generic benchmark](mixed-results.md) separately measures a leaf change, a parameter comment and a template implementation change in the same module.
+
 ## Running the protocol
 
 From the repository root on Linux, run the following commands with the same compiler settings for both steps.

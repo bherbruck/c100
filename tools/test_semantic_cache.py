@@ -87,10 +87,10 @@ def scalar_edits(src, native):
             assert error in [d["code"] for d in result["diagnostics"]], result
             assert query("call answer")["value"] == 51
 
-        # Equal signatures with changed header bytes force conservative
-        # rechecking. A semantic contract edit also requires a restart.
+        # Only the changed header and its direct caller need a fresh body check.
+        # A semantic contract edit also requires a restart.
         header = shifted.replace("leaf(Num x)", "leaf(/* count */ Num x)")
-        counts(reload(3, header), 0, 4)
+        counts(reload(3, header), 2, 2)
         result = reload(4, header.replace("x>=0", "x>=1"))
         assert "restart" in result["error"], result
         assert query("call caller 0")["value"] == 10
@@ -124,6 +124,23 @@ i32 answer(){return read();}
         dependency.write_text(library)
         counts(reload(9, root), 2, 1)
         assert query("call answer")["value"] == 42
+        annotated = library.replace("step(i32", "step(/* in */ i32")
+        dependency.write_text(annotated)
+        counts(reload(10, root), 1, 2)
+        # A prior replay must not bypass a later change in visibility,
+        # parameter count or result type of a qualified callee.
+        counts(reload(11, root), 3, 0)
+        for invalid, code in [
+            (annotated.replace("pub #", "#"), "E0301"),
+            (annotated.replace("i32 x)", "i32 x,i32 y)"), "E0400"),
+            (annotated.replace("i32 step", "bool step").replace("x+2", "true"), "E0400"),
+        ]:
+            dependency.write_text(invalid)
+            result = reload(12, root)
+            assert code in [d["code"] for d in result["diagnostics"]], result
+            assert query("call answer")["value"] == 42
+        dependency.write_text(library)
+        counts(reload(12, root), 1, 2)
 
 
 def fallback(src):
@@ -143,10 +160,31 @@ async i32 task(){await yield_now();return 1;}
     generic = """module demo;
 T id<T>(T x){return x;}
 i32 answer(){return id::<i32>(42);}
+i32 keep(){return answer()+1;}
+i32 stable(){return 17;}
 """
-    with session(src, generic, 2) as (query, reload):
-        counts(reload(1, generic), 0, 2)
-        assert query("call answer")["value"] == 42
+    for native in (False, True):
+        generic_edits(src, generic, native)
+
+
+def generic_edits(src, generic, native):
+    with session(src, generic, 4, native) as (query, reload):
+        counts(reload(1, generic), 2, 2)
+        changed = generic.replace("return x;", "return x+1;")
+        counts(reload(2, changed), 2, 2)
+        assert query("call keep")["value"] == 44
+        bad = changed.replace("return x+1;", "return missing;")
+        assert not reload(3, bad)["ok"]
+        assert query("call keep")["value"] == 44
+        counts(reload(3, generic), 2, 2)
+        assert query("call keep")["value"] == 43
+        # Recover from a rejected specialization with a freshly checked
+        # call site, a new instance and unchanged scalar callers.
+        bad = generic.replace("return x;", "return true;")
+        assert not reload(4, bad)["ok"]
+        counts(reload(4, generic.replace("(42)", "(10)")), 2, 2)
+        assert query("call keep")["value"] == 11
+        assert query("call answer")["value"] == 10
 
 
 def main():
