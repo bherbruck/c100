@@ -1045,6 +1045,8 @@ const i32 APP_LOCK = 66;
 const i32 SUITE_LOCK = 67;
 const i32 APP_VERIFY = 68;
 const i32 SUITE_VERIFY = 69;
+const i32 PROJECT_LIVE = 96;
+const i32 PROJECT_LIVE_PIN = 97;
 
 // Parse --project DIR as an explicit authority. There is no implicit
 // search of parent directories or execution of project configuration.
@@ -1055,7 +1057,7 @@ i32 projectPlan(i32 command,i32 start) {
     i32 pin=0;
     i32 output=0;
     i32 opt= -1;
-    bool entry=command==RUN || command==BUILD || command==INTERPRET;
+    bool entry=command==RUN || command==BUILD || command==INTERPRET || command==LIVE;
     bool print=false;
     i32 guards=0;
     while (io_read(end+1)!=0) {
@@ -1113,6 +1115,10 @@ i32 projectPlan(i32 command,i32 start) {
         return io_finish();
     }
     if (entry) { send(APP); } else { send(SUITE); }
+    if (command==LIVE) {
+        if (pin==0) { send(PROJECT_LIVE); } else { send(PROJECT_LIVE_PIN); }
+        return io_finish();
+    }
     emitRequirements(guards);
     bool pinned=pin!=0 || guards!=0 || command==BUILD;
     if (command==CHECK) {
@@ -1166,7 +1172,7 @@ i32 main() {
     }
     if (command == FUZZ || command == ENUMERATE) { return samplePlan(command,end); }
     if (command == PROVE || command == REPLAY) { return certificatePlan(command,end); }
-    if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET || command==DOCUMENT) {
+    if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET || command==DOCUMENT || command==LIVE) {
         i32 next=limit(end+1);
         if (next>0 && keyword(end+1,next)==PROJECT) { return projectPlan(command,next+1); }
     }

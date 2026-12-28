@@ -92,6 +92,195 @@ i32 main(){return read();}
     print(f"Standalone live session passed {edits} replacements, rollback, handles, traps and recovery")
 
 
+def project_live(folder):
+    """Exercise graph snapshots from installed tools with no build tools."""
+    import shutil
+    from contextlib import contextmanager
+
+    offline = dict(PATH="", C100_LLC="/missing", C100_LD="/missing")
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        work = Path(tmp)
+        (work / "bin").mkdir()
+        for tool in ("c100", "c100-plan", "c100-ir"):
+            shutil.copy(folder / "bin" / tool, work / "bin" / tool)
+        (work / "std").mkdir()
+        math = work / "std/math.c100"
+        shutil.copy(Path(__file__).resolve().parents[1] / "std/math.c100", math)
+        cli = work / "bin/c100"
+        root = work / "project $ input"
+        pins = work / "project pins"
+        (root / "pkg").mkdir(parents=True)
+        entry = root / "main.c100"
+        dep = root / "pkg/numbers.c100"
+        helper = root / "helper.c100"
+        tail = root / "settings.c100"
+        app = """module app;
+import helper;
+import std.math;
+import settings;
+i32 tick(i32 n){return helper.next(n);}
+i32 main(){return math.clamp(tick(40),0,100);}
+"""
+        util = "module helper; import pkg.numbers; pub i32 next(i32 n){return numbers.plus(n);}"
+        # Force the lock reader across its 4096-byte refill boundary.
+        util += " " * 4096
+        base = "module pkg.numbers; pub i32 plus(i32 n){return n+2;}"
+        settings = "module settings; const i32 cap=100;"
+        entry.write_text(app)
+        helper.write_text(util)
+        dep.write_text(base)
+        tail.write_text(settings)
+        lock = pins / "main.c100.lock"
+        args = [cli, "live", "--project", root]
+        locked = [*args, "--locked", pins]
+
+        def issue():
+            fresh = work / "fresh pins"
+            subprocess.run([cli, "lock", "--project", root, "--entry", "-o", fresh],
+                           check=True, cwd=work, timeout=10)
+            pins.mkdir(exist_ok=True)
+            (fresh / lock.name).replace(lock)
+            fresh.rmdir()
+
+        def save(path, text):
+            pending = work / "edit"
+            pending.write_text(text)
+            pending.replace(path)
+
+        @contextmanager
+        def session(command):
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, cwd=work, env=offline) as proc:
+                def request(line=None, ok=True):
+                    if line is not None:
+                        proc.stdin.write(line.encode()+b"\n")
+                        proc.stdin.flush()
+                    reply = json.loads(proc.stdout.readline())
+                    assert reply["ok"] is ok, (line, reply)
+                    return reply
+
+                try:
+                    assert request()["revision"] == 1
+                    yield request
+                    assert len(os.listdir(f"/proc/{proc.pid}/fd")) == (6 if command == locked else 5)
+                    proc.stdin.write(b"quit\n")
+                    proc.stdin.flush()
+                    assert proc.wait(timeout=5) == 0 and not proc.stdout.read() and not proc.stderr.read()
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+
+        with session(args) as request:
+            assert request("handle tick")["handle"] == "@1"
+            assert request("handle main")["handle"] == "@2"
+            for name in ("next", "plus", "clamp", "@3", "@4", "helper.next"):
+                assert request("call "+name, False)["error"] == "unknown function"
+            assert request("step @1")["value"] == 2
+            assert request("call main")["value"] == 42
+            save(dep, base.replace("n+2", "n+3"))
+            assert request("call main")["value"] == 42
+            assert request("reload 0", False)["error"] == "stale revision"
+            changed = request("reload 1")
+            assert changed["semantic_checked"] == 7 and changed["semantic_reused"] == 0, changed
+            assert request("call @2")["value"] == 43
+            assert request("reload 2")["reused"] == 0
+            trapping = "/* moved */" + base.replace("n+2", "1/(n-2)")
+            save(dep, trapping)
+            request("reload 3")
+            result = request("step tick", False)
+            start = trapping.index("1/(n-2)")
+            assert (result["origin"], result["trap"], result["start"], result["end"]) == (
+                "pkg.numbers", "T0002", start, start+7), result
+            save(dep, base)
+            request("reload 4")
+            assert request("step tick")["value"] == 4
+            for path, text, error in (
+                    (dep, base.replace("n+2", "true"), None),
+                    (dep, base.replace("n+2", "n+4")+"i32 extra(){return 0;}", "incompatible interface"),
+                    (dep, base.replace("{return", "#requires(n>=0){return"), "incompatible interface"),
+                    (entry, app.replace("import helper;", ""), None),
+                    (dep, base+"async i32 task(){return 0;}", None),
+                    (tail, settings.replace("100", "200"), "incompatible interface"),
+                    (helper, util.replace("next", "renamed"), None),
+                    (dep, base+" "*2097152, None)):
+                old = path.read_text()
+                save(path, text)
+                response = request("reload 5", False)
+                assert response["revision"] == 5, response
+                if error:
+                    assert response["error"] == error, response
+                else:
+                    assert response["diagnostics"], response
+                assert request("call @2")["value"] == 42
+                save(path, old)
+            for path in (entry, dep):
+                moved = work / "moved"
+                path.rename(moved)
+                path.symlink_to(moved)
+                assert request("reload 5", False)["revision"] == 5
+                moved.replace(path)
+            (root / "std").mkdir()
+            shadow = root / "std/math.c100"
+            shutil.copy(math, shadow)
+            assert request("reload 5", False)["revision"] == 5
+            shadow.unlink()
+            assert request("reload 5")["revision"] == 6
+            # The directory descriptor, not the path, identifies the project.
+            original = work / "original"
+            root.rename(original)
+            root.mkdir()
+            entry.write_text("module other;")
+            assert request("reload 6")["revision"] == 7
+            assert request("call main")["value"] == 42
+            entry.unlink()
+            root.rmdir()
+            original.rename(root)
+        issue()
+        with session(locked) as request:
+            # Project locks permit entry body edits. Dependency bytes and
+            # lock files must both be reread even for an unchanged entry.
+            save(entry, app.replace("tick(40)", "tick(41)"))
+            request("reload 1")
+            assert request("call main")["value"] == 43
+            saved = lock.read_bytes()
+            for invalid in (saved[:-1], saved+b"extra"):
+                lock.write_bytes(invalid)
+                assert request("reload 2", False)["diagnostics"][0]["code"] == "E0304"
+            lock.unlink()
+            assert request("reload 2", False)["diagnostics"][0]["code"] == "E0304"
+            other = work / "good lock"
+            other.write_bytes(saved)
+            lock.symlink_to(other)
+            assert request("reload 2", False)["diagnostics"][0]["code"] == "E0304"
+            other.replace(lock)
+            save(dep, base.replace("n+2", "n+4"))
+            assert request("reload 2", False)["diagnostics"][0]["code"] == "E0304"
+            assert request("call main")["value"] == 43
+            issue()
+            # The child's lock reader must not consume queued commands.
+            assert request("reload 2\ncall main\nstatus")["revision"] == 3
+            assert request()["value"] == 45
+            assert request()["semantic_reused"] == 0
+            save(math, math.read_text()+"\n")
+            assert request("reload 3", False)["diagnostics"][0]["code"] == "E0304"
+            assert request("call @2")["value"] == 45
+        error = subprocess.run(locked, input=b"call main\n", capture_output=True, env=offline, timeout=5)
+        assert error.returncode == 1 and json.loads(error.stdout)["revision"] == 0
+        for flags in (["--native", "/llc", "/ld"], ["--entry"], ["--root", root],
+                      ["--locked", pins, "--locked", pins], ["--watch"], ["--require-cert", "tick", lock]):
+            bad = subprocess.run([*args, *flags], input=b"", capture_output=True, env=offline, timeout=5)
+            assert bad.returncode == 2 and not bad.stdout, bad
+        # Even a currently import-free project must take the graph path.
+        save(entry, "module bare; i32 read(){return 42;}")
+        with session(args) as request:
+            assert request("call read")["value"] == 42
+            assert request("reload 1")["semantic_reused"] == 0
+            save(entry, "module bare; i32 read(){return 43;}")
+            assert request("reload 2")["semantic_checked"] == 1
+            assert request("call @1")["value"] == 43
+    print("Standalone project sessions passed locked transitive reload, snapshots, traps and rollback")
+
+
 def reuse(exe, edits=80):
     """Check relocation, cache invalidation, hash collisions and rollback."""
     import re

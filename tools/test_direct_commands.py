@@ -1000,8 +1000,9 @@ if __name__ == "__main__":
                 path.chmod(0o700)
         project_commands(folder)
         stream_commands(folder)
-        from test_seed_live import live_commands, reuse, guarded_live, shared_sessions
+        from test_seed_live import live_commands, project_live, reuse, guarded_live, shared_sessions
         live_commands(folder)
+        project_live(folder)
         guarded_live(folder)
         shared_sessions(folder)
         reuse(folder/"bin/c100-ir")
