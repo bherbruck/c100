@@ -1,11 +1,11 @@
 {
-  "corpusSHA256": "745fc3df1ea849f8bbc3c72f97f59d5c5a952b1a971b8cedab4cbec776128676",
+  "corpusSHA256": "df61dc0a4024a7388aa024f74b9d0e912d348214631a4c5d23255145a9b821db",
   "counts": {
-    "accepted": 644,
-    "rejected": 120
+    "accepted": 648,
+    "rejected": 121
   },
   "gaps": [],
-  "inputs": 764,
+  "inputs": 769,
   "installedCLI": true,
   "llvm": {
     "explicitAdapter": 11,
