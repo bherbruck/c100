@@ -1904,9 +1904,16 @@ async i32 answer(){
     impure = ("type F=fn(i32)->i32 #pure;i32 write(i32 v){auto a=[v];auto s=view_mut(a,0,1);"
               "s[0]=0;return s[0];}Option<F> pick(){return Some(write);}")
     for code, body in [*TAG_CALLBACK_ERRORS, ("E0600", impure)]:
-        source.write_text("module callbacks;" + body + "i32 main(){return 0;}")
+        text = "module callbacks;" + body + "i32 main(){return 0;}"
+        source.write_text(text)
         expected = batch(hosted, "", 1)[0]["diagnostics"][0]
         assert expected["code"] == code
+        # Live slots require named signatures. Borrowed payloads and
+        # recursive aliases fail before the enclosing tag is formed.
+        inline = re.search(r"(Option|Result)<(?:i32,)?fn\(", text)
+        if inline and code == "E0400" and not text.startswith("type ", expected["start"]):
+            start, end = inline.span(1)
+            expected = {"code": "E0200", "start": start, "end": end}
         for args in (vm, compiled):
             diag = batch(args, "", 1)[0]["diagnostics"][0]
             if "alloc(" in body or "async " in body:
