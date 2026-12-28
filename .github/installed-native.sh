@@ -43,6 +43,7 @@ cp tests/cases/add_overflow.c100 "$base/src/overflow.c100"
 sed 's/40, 44/44, 40/' examples/midpoint.c100 > "$base/src/precondition.c100"
 echo 'module demo; i32 main() { f32[2] pair = [1,2]; #check(pair[1]==2.0); return 0; }' > "$base/src/array.c100"
 echo 'module demo; i32 main() { auto p=alloc(42); free(p); return 0; }' > "$base/src/owner.c100"
+echo 'module demo; #extern_c i32 host(i32 v);i32 main(){return host(42);}' > "$base/src/foreign.c100"
 # x and y are 1 +/- 2^-27. Only the explicit fused operation keeps
 # the exact residual -2^-54. No external math library may be linked.
 cat > "$base/src/rounding.c100" <<'EOF'
@@ -146,12 +147,12 @@ grep -Fx 'module asm "_start:"' "$root/out"
 grep -E '^define .*@c100_start\(' "$root/out"
 # The ordinary checker accepts this program. The native subset must
 # explicitly reject it before either downstream tool starts.
-compile 0 0 0 check /src/owner.c100
-compile 1 0 0 build /src/owner.c100 --native -o /work/program
-grep -E '^/src/owner\.c100:[0-9]+-[0-9]+: E0700$' "$root/err"
+compile 0 0 0 check /src/foreign.c100
+compile 1 0 0 build /src/foreign.c100 --native -o /work/program
+grep -E '^/src/foreign\.c100:[0-9]+-[0-9]+: E0700$' "$root/err"
 test ! -e "$work/program"
 for level in 0 2; do
-    for sample in midpoint rounding array overflow precondition; do
+    for sample in midpoint rounding array owner overflow precondition; do
         compile 0 1 "$level" build "/src/$sample.c100" --native --opt "$level" \
             --print-result -o /work/program
         readelf -lW "$work/program" > "$root/segments"
@@ -160,7 +161,7 @@ for level in 0 2; do
         isolated /work/program > "$root/out" 2> "$root/err" || actual=$?
         cat "$root/err" >&2
         case "$sample" in
-            midpoint|rounding|array)
+            midpoint|rounding|array|owner)
                 test "$actual" = 0
                 test ! -s "$root/err"
                 printf '0\n' | cmp - "$root/out"
@@ -175,4 +176,4 @@ for level in 0 2; do
         esac
     done
 done
-echo 'Installed stage 3 passed isolated LLVM builds, strict rounding, traps, float arrays and unsupported allocation checks'
+echo 'Installed stage 3 passed isolated LLVM builds, strict rounding, traps, float arrays and owners and unsupported C import checks'

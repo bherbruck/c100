@@ -10093,7 +10093,7 @@ void irProfile(i32 first) {
                           (kind(i+3) == BOOL || numberType(kind(i+3))) &&
                           (kind(i+4) == 59 || (kind(i+4) == 91 && kind(i+5) == INT && kind(i+6) == 93));
         bool namedAlias = k == TYPE && kind(i+1) == ID && kind(i+2) == 61 &&
-                          kind(i+3) == ID && (kind(i+4) == 59 ||
+                          kind(i+3) == ID && (kind(i+4) == 59 || kind(i+4) == 46 ||
                           (kind(i+4) == 91 && kind(i+5) == INT && kind(i+6) == 93));
         bool pointerAlias = k == TYPE && kind(i+1) == ID && kind(i+2) == 61 &&
                             (kind(i+3) == OWN || kind(i+3) == MUT || kind(i+4) == 42);

@@ -307,7 +307,7 @@ def refusal(folder, env):
     src, out = folder / "native.c100", folder / "old"
     marker = b"existing binary\n"
     out.write_bytes(marker)
-    src.write_text("module unsupported; i32 main(){auto p=alloc(42);free(p);return 0;}")
+    src.write_text("module unsupported; #extern_c i32 host(i32 v);i32 main(){return host(42);}")
     # A valid C-backend program outside this profile must fail at the source
     # level even if no tools are available and an output already exists.
     none = dict(env, C100_LD="/missing/ld", C100_LLC="/missing/llc")

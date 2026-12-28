@@ -77,7 +77,7 @@ def exercise(folder, seeds, stream, tools):
         (bundle + b"\0" + SHARED, b"E0303"),
         (bundle + b"\0", b"E0303"),
         (bundle.replace(SHARED, b"module shared; import left;"), b"E0303"),
-        (bundle.replace(SHARED, SHARED + b" void unsupported(){auto p=alloc(42);free(p);}"), b"E0700"),
+        (bundle.replace(SHARED, SHARED + b" async i32 unsupported(){await yield_now();return 0;}"), b"E0700"),
         (bundle.replace(b"pub i32 plus", b"i32 plus"), b"E0301"),
         (b"module main;import std.x;i32 main(){return 0;}\0module std.x;", b"E0301"),
     ):
@@ -87,7 +87,7 @@ def exercise(folder, seeds, stream, tools):
             assert command([stream, "--check-modules"], malformed) == b""
         else:
             assert command([stream, "--check-modules"], malformed, 1) == err
-    shared.write_bytes(SHARED + b" void unsupported(){auto p=alloc(42);free(p);}")
+    shared.write_bytes(SHARED + b" async i32 unsupported(){await yield_now();return 0;}")
     for cc in seeds:
         err = command([cc, "emit-llvm", root], status=1)
         assert b"E0700" in err and b"shared.c100" in err, err
@@ -176,7 +176,7 @@ def applications(folder, stream, tools):
     cases = """
         base64 binary callback chunked compress count csv_fields finite fuzz
         generics http json_encode json_members json_pointer json_tokens ledger
-        memory message midpoint modules positions quarter ratios seed_arrays
+        memory message midpoint modules ownership positions quarter ratios regions seed_arrays
         seed_dispatch seed_enums seed_library seed_mutable seed_nested seed_slices seed_structs
         seed_tags unicode url ws network/scripted
     """.split()
