@@ -293,7 +293,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         if (mode=="--project-locked-print-result") readlock[$2]++
     }
     linker && /^(open|creat)/ && / = [0-9]+$/ {
-        if ($2 ~ /^\/lib\// || $2 ~ /^\/proc\// || $2=="/dev/null") next
+        if ($2 ~ /^\/lib\// || $2=="/dev/null") next
         if ($2==input && /O_RDONLY/) { reads++; next }
         if ($2==output) next
         reject()
@@ -308,6 +308,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         if (planChecks!=(self ? 2 : 1)) bad=1
         if (self && (commands!=1 || plans!=1 || one!=1 || two!=6)) bad=1
         expected=self ? 15 : 9
+        print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected || verified!=1 || maps!=1 || fmtchecks!=1 ||
             checks!=count+1 || lock!=1 || locked!=1 || generated!=count+(self ? 25 : 17)) exit 1
     }
