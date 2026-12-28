@@ -9385,7 +9385,7 @@ void vmExpr(i32 t, i32 depth) {
         return;
     }
     if (op == BATCH) {
-        if (liveMode()) { reject(700,t); }
+        if (liveMode() && liveNative()) { reject(700,t); }
         i32 output = io_get(NEXT,b);
         i32 worker = io_get(NEXT,output);
         vmExpr(b,depth+1);

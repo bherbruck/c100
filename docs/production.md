@@ -139,9 +139,14 @@ both optimization settings. Keep timing separate from CI correctness.
   in the hosted interpreter, live backends and all four hosted compiler
   stages. Test competing cancellations and traps, first-index ordering,
   mandatory joins and unchanged output on failure.
-- [ ] Implement both batch operations on the direct LLVM path. Replace the
-  C worker scheduler and adapters while preserving loan checks, per-job
-  trap isolation, cancellation ordering, cleanup and synchronous joins.
+- [x] Implement both batch operations on the [direct LLVM path](seed-parallel-map.md).
+  The standalone pool and isolated processes use checked C100 scheduling
+  and Linux primitives. Verify loan checks, per-job traps, cancellation
+  order, cleanup and synchronous joins without the C worker runtime.
+- [x] Run both maps in the standalone live interpreter. Retain the active
+  task's generation, stage outputs and reject a worker with a failed proof.
+- [ ] Support native live maps and preserve worker generation lifetime
+  across pooled dispatch and replacement.
 - [x] Read from [one inherited TCP connection](tcp.md) and expose [virtual ticks](tasks.md#observing-virtual-time) for deadline checks.
 - [ ] Extend checked transfer and sharing beyond scalar batches to parallel
   task scopes. Test ordered results, mandatory joins, cancellation,

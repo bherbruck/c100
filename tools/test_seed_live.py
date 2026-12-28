@@ -105,6 +105,7 @@ i32 main(){return read();}
     print(f"Standalone live session passed {edits} replacements, rollback, handles, traps and recovery")
     live_async(folder)
     live_captures(folder)
+    live_maps(folder)
 
 
 CAPTURE_ROWS = """module rows;
@@ -116,6 +117,86 @@ async i32 answer(){
     return f();
 }
 """
+
+
+def live_maps(folder):
+    """Serial live VM batches stage all outputs and pin the checked worker."""
+    from test_seed_parallel_native import cases
+    from test_seed_parallel_map import TRY_WORDS, TRY_WORKER
+
+    cli = folder / "bin/c100"
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        src = root / "main.c100"
+        (root / "worker.c100").write_text(TRY_WORKER)
+        for name, text, expected in [*cases(), ("project", TRY_WORDS, 0)]:
+            src.write_text(text)
+            args = ["--project", root] if name == "project" else [src]
+            commands = "call main\nreload 1\ncall main\nquit\n"
+            proc = subprocess.run([cli, "live", *args], input=commands, text=True,
+                                  capture_output=True, timeout=20, env={"PATH": ""})
+            assert proc.returncode == 0 and not proc.stderr, (name, proc)
+            opened, first, reload, second = map(json.loads, proc.stdout.splitlines())
+            assert opened["revision"] == 1 and reload["revision"] == 2
+            for rev, row in enumerate((first, second), 1):
+                assert row["revision"] == rev, (name, row)
+                if isinstance(expected, str):
+                    assert not row["ok"] and row["trap"] == expected, (name, row)
+                    assert 0 <= row["start"] < row["end"] <= len(text.encode())
+                else:
+                    assert row["ok"] and row["value"] == expected, (name, row)
+
+        source = """module live_maps;
+#pure #terminates i32 inc(i32 x) #requires(x < 90){return x+1;}
+i32 map(i32 x){
+    auto input=alloc([1,x,3]);
+    auto output=alloc([0,0,0]);
+    parallel_map(view(*input,0,3),view_mut(*output,0,3),inc,3);
+    i32 y=(*output)[1];
+    free(input);
+    free(output);
+    return y;
+}
+async i32 task(){
+    await yield_now();
+    return map(41);
+}
+"""
+        src.write_text(source)
+        with subprocess.Popen([cli, "live", src], text=True, env={"PATH": ""},
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as proc:
+            def query(line=None, ok=True):
+                if line:
+                    print(line, file=proc.stdin, flush=True)
+                result = json.loads(proc.stdout.readline())
+                assert result["ok"] == ok, (line, result)
+                return result
+
+            try:
+                assert query()["revision"] == 1
+                assert query("start task")["generation"] == 1
+                assert query("poll")["pending"]
+                trap = query("call map 90", False)
+                assert trap["trap"] == "T0004" and trap["pending"]
+                assert source[trap["start"]:trap["end"]] == "#requires(x < 90)"
+                edited = source.replace("return x+1", "return x+2")
+                src.write_text(edited)
+                assert query("reload 1", False)["error"] == "busy"
+                assert query("drain")["value"] == 42
+                assert query("reload 1")["revision"] == 2
+                assert query("call map 41")["value"] == 43
+                for bad, code in (("return x+2147483647", "E0700"), ("return false", "E0400")):
+                    src.write_text(source.replace("return x+1", bad))
+                    report = query("reload 2", False)
+                    assert report["revision"] == 2 and report["diagnostics"][0]["code"] == code, report
+                    assert query("call map 41")["value"] == 43
+                out, err = proc.communicate("quit\n", timeout=10)
+                assert proc.returncode == 0 and not out and not err
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    print("Live batches passed ordered traps, cancellation, active tasks and rollback")
 
 
 def live_captures(folder):

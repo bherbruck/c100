@@ -1465,6 +1465,8 @@ The views and worker count are evaluated once. The width must be
 widths trap with `T0006`. No destination element changes until every
 job succeeds. The first failing input determines the trap or cancellation
 index. A map inside an async task completes before that task can yield.
+This also applies to interpreted live calls. Reloads cannot replace a
+worker while an async task using its generation remains pending.
 
 Each interpreted worker shares the caller's instruction and depth
 budgets. A caller at depth 511 can enter the worker. At depth 512
