@@ -684,8 +684,17 @@ static void block(Proof *p, State *s, Node *block_node, Loop *loop) {
         case N_IF: branch(p, s, n, loop); break;
         case N_MATCH: match(p, s, n, loop); break;
         case N_WHILE: iteration(p, s, n); break;
-        case N_BREAK: loop->breaks = true; s->dead = true; break;
-        case N_CONTINUE: backedge(p, *s, loop); s->dead = true; break;
+        case N_BREAK: case N_CONTINUE:
+            /* The checker already rejects jumps outside loops. Fail closed
+             * if an invalid control-flow tree ever reaches verification. */
+            if (!loop) {
+                p->ctx->failed = true;
+                return;
+            }
+            if (n->kind==N_BREAK) loop->breaks = true;
+            else backedge(p,*s,loop);
+            s->dead = true;
+            break;
         case N_CHECK: assertion(p, s, n, "check"); break;
         case N_PROVE:
             p->required = true;

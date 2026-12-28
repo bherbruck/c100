@@ -86,6 +86,44 @@ with tempfile.TemporaryDirectory(prefix="c100 rebuild ") as tmp:
     run("build/c100", "check", "tools/rebuild.c100")
     assert run("build/c100", "fmt", "tools/rebuild.c100").stdout == (root / "tools/rebuild.c100").read_text()
 
+    # A short read can deliver valid bytes and set ferror at the same time.
+    # The next read on that stream must never be attempted.
+    partial = root / "partial.c"
+    partial.write_text(r"""
+#define _GNU_SOURCE
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <assert.h>
+static int calls;
+static ssize_t short_read(void *cookie, char *out, size_t n) {
+    (void)cookie;
+    ++calls;
+    if (calls == 1) {
+        assert(n >= 7);
+        memcpy(out, "partial", 7);
+        return 7;
+    }
+    if (calls == 2) { errno = EIO; return -1; }
+    return 0;
+}
+static FILE *opened(const char *name, const char *mode) {
+    if (!strcmp(name, "partial"))
+        return fopencookie(NULL, "r", (cookie_io_functions_t){.read=short_read});
+    return fopen(name, mode);
+}
+#define fopen opened
+#include "bootstrap/rebuild.c"
+int main(void) {
+    assert(!copy_output("partial", "failed-output", false));
+    assert(calls == 2);
+}
+""")
+    run("cc", "-std=c99", "-O2", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+        partial, "-o", root / "short-read")
+    run(root / "short-read")
+    assert not (root / "failed-output").read_bytes()
+
     # No unclaimed cache directory can be exchanged and discarded.
     cache.mkdir()
     marker = cache / "keep"

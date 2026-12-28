@@ -29,6 +29,9 @@ typedef struct {
 
 void rt_tick(Machine *, uint64_t, uint64_t);
 void rt_clear(Machine *);
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noreturn))
+#endif
 void rt_fail(Machine *, int, uint64_t start, uint64_t end);
 uint64_t *rt_enter(Machine *, unsigned slots, uint64_t start, uint64_t end);
 void rt_leave(Machine *);

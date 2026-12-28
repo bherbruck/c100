@@ -1,10 +1,14 @@
 """Hosted input is opt-in and works through the interpreter and native tasks."""
+import array
+import fcntl
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import termios
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve()
@@ -77,19 +81,29 @@ def commands(src, entry, work):
         yield [exe]
 
 
-def pipe(args, fragments, expected):
+def pipe(args, fragments, expected, *, blocking=False, wait_for_read=False):
     # Leave the producer open. A reader that waits for EOF or blocks
     # a cancellation timer will hang and fail this test.
     reader, writer = os.pipe()
     try:
-        os.set_blocking(reader, False)
+        os.set_blocking(reader, blocking)
         with subprocess.Popen(args, stdin=reader, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
             try:
                 for data in fragments:
                     os.write(writer, data)
+                    if wait_for_read:
+                        # Observe the pipe length without consuming input.
+                        deadline = time.monotonic() + 5
+                        remaining = array.array("i", [0])
+                        while True:
+                            fcntl.ioctl(reader, termios.FIONREAD, remaining, True)
+                            if remaining[0] == 0:
+                                break
+                            assert time.monotonic() < deadline and child.poll() is None
+                            time.sleep(0.001)
                 stdout, stderr = child.communicate(timeout=10)
                 assert child.returncode == expected, (args, child.returncode, stderr, stdout)
-                assert not os.get_blocking(reader)
+                assert os.get_blocking(reader) == blocking
             finally:
                 if child.poll() is None:
                     child.kill()
@@ -106,6 +120,9 @@ def main(work):
                                (b"A", 254), (b"\x04C100", 4), (bytes([64])+bytes(range(64)), 64)]:
             run(args, expected, input=data)
         pipe(args, [b"\x04", b"C", b"100"], 4)
+        for blocking in (False, True):
+            pipe(args, [bytes([x]) for x in [8, *range(8)]], 8,
+                 blocking=blocking, wait_for_read=True)
         # A directory is a readable descriptor that fails on read(2).
         fd = os.open(work, os.O_RDONLY | os.O_DIRECTORY)
         try:

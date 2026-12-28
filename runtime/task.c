@@ -245,8 +245,8 @@ retry:
         m->choice = m->rng % m->ready;
     }
     Task *previous = NULL, *t = m->head;
-    for (uint64_t i=0; i<m->choice; ++i) { previous=t; t=t->next; }
-    require(m,t->state == READY);
+    for (uint64_t i=0; i<m->choice && t; ++i) { previous=t; t=t->next; }
+    require(m,t && t->state == READY);
     --m->ready;
     if (previous) previous->next=t->next;
     else m->head = t->next;

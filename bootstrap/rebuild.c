@@ -85,11 +85,11 @@ static bool copy_output(const char *src, const char *dst, bool executable) {
     bool ok = in && out;
     if (ok) {
         unsigned char buf[16384];
-        size_t n;
-        while ((n=fread(buf,1,sizeof buf,in))) {
-            if (fwrite(buf,1,n,out)!=n) { ok = false; break; }
+        for (;;) {
+            size_t n = fread(buf,1,sizeof buf,in);
+            if (ferror(in) || (n && fwrite(buf,1,n,out)!=n)) { ok = false; break; }
+            if (n<sizeof buf) { ok = feof(in) && !ferror(out); break; }
         }
-        if (!feof(in) || ferror(in) || ferror(out)) ok = false;
         struct stat st;
         if (executable && (fstat(fileno(in),&st) || fchmod(fileno(out),st.st_mode & 0777)))
             ok = false;
@@ -341,10 +341,12 @@ static bool claim(Rebuild *r) {
 static void discard(const char *name) {
     DIR *d = opendir(name);
     if (!d) return;
+    int fd = dirfd(d);
+    if (fd<0) { perror("c100: temporary directory"); closedir(d); return; }
     struct dirent *entry;
     while ((entry=readdir(d))) {
         if (!strcmp(entry->d_name,".") || !strcmp(entry->d_name,"..")) continue;
-        if (unlinkat(dirfd(d),entry->d_name,0)) perror("c100: remove temporary file");
+        if (unlinkat(fd,entry->d_name,0)) perror("c100: remove temporary file");
     }
     closedir(d);
     if (rmdir(name)) perror("c100: remove temporary directory");

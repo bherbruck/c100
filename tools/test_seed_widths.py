@@ -44,6 +44,43 @@ def reject(path, source, code):
     assert errors[0][0] == code and len(set(errors)) == 1, (source, errors)
 
 
+def byte_pairs(path, out):
+    # Compare every byte pair with widened arithmetic. A separate corpus
+    # checks operations that must trap instead of yielding a value.
+    source = ["module byte_pairs;"]
+    for ty, low, high in (("i8", -128, 127), ("u8", 0, 255)):
+        source.append(f"""#pure void pairs_{ty}() {{
+            i32 i = {low};
+            while (i <= {high}) {{
+                i32 j = {low};
+                while (j <= {high}) {{
+                    {ty} a = cast<{ty}>(i);
+                    {ty} b = cast<{ty}>(j);""")
+        for op in ("<", ">", "<=", ">=", "==", "!="):
+            source.append(f"    #check((a {op} b) == (i {op} j));")
+        for op in ("+", "-", "*"):
+            source.append(f"""if ({low} <= i {op} j && i {op} j <= {high}) {{
+                #check(cast<i32>(a {op} b) == i {op} j);
+            }}""")
+        source.append("""
+                    if (j != 0 && !(i == -128 && j == -1)) {
+                        #check(cast<i32>(a / b) == i / j);
+                        #check(cast<i32>(a % b) == i % j);
+                    }
+                    j = j + 1;
+                }
+                i = i + 1;
+            }
+        }""")
+    source.append("i32 main() { pairs_i8(); pairs_u8(); return 0; }")
+    path.write_text("\n".join(source))
+    run(STAGES[0], "run", path)
+    for cc in STAGES:
+        for opt in ("0", "2"):
+            run(cc, "build", path, "--opt", opt, "-o", out)
+            run(out)
+
+
 def conversions():
     # Both endpoints of the common range for every source and destination,
     # including cases that cross the sign boundary without losing a bit.
@@ -100,6 +137,7 @@ i32 main(){return cast<i32>(apply(mix));}
 with tempfile.TemporaryDirectory(dir=BUILD) as directory:
     path = Path(directory) / "widths.c100"
     out = path.with_suffix(".out")
+    byte_pairs(path, out)
     compare(path, out, conversions())
     compare(path, out, BOUNDS)
     compare(path, out, CALLBACK)
