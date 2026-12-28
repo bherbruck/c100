@@ -37,6 +37,7 @@ const i32 TRANSFORM = 22;
 const i32 TRANSFORM_ARM = 23;
 const i32 EVAL = 24;
 const i32 LOOPBACK = 25;
+const i32 LIVE = 26;
 
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
@@ -60,6 +61,8 @@ i32 keyword(i32 start, i32 end) {
     if (size == 16 && a == 45045108 && b == 105110117 && c == 120045108 &&
         triple(start+9,end) == 111111112 && triple(start+12,end) == 98097099 &&
         triple(start+15,end) == 107000000) { return LOOPBACK; }
+    // live
+    if (size == 4 && a == 108105118 && b == 101000000) { return LIVE; }
     // eval
     if (size == 4 && a == 101118097 && b == 108000000) { return EVAL; }
     // interpret
@@ -159,6 +162,7 @@ const i32 NET_COMPILE = 34;
 const i32 NET_PINNED = 35;
 const i32 NET_LOCK = 36;
 const i32 NET_GRANT = 37;
+const i32 VM_LIVE = 38;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -469,6 +473,7 @@ i32 streamPlan(i32 command, i32 cursor) {
         action = VM_EVAL;
     }
     if (command == INTERPRET) { action = VM_RUN; }
+    if (command == LIVE) { action = VM_LIVE; }
     if (command == TOKENS) { action = TOKEN_SPANS; }
     if (command == C_HEADER) { action = ADAPTER_HEADER; }
     if (command == EMIT_LLVM && io_read(end+1) != 0) {
@@ -496,7 +501,7 @@ i32 main() {
     i32 end = limit(0);
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);
-    if (command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
+    if (command == LIVE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
     if (command == TEST) { return testPlan(end); }
     if (command < CHECK || command > RUN) { return 2; }
     end = limit(end+1);

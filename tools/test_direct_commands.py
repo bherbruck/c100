@@ -559,6 +559,8 @@ if __name__ == "__main__":
                 path.write_bytes(archive.extractfile(entry).read())
                 path.chmod(0o700)
         stream_commands(folder)
+        from test_seed_live import live_commands
+        live_commands(folder)
         loopback_commands(folder)
         verify(folder / "bin/c100-plan")
         task_plans(folder / "bin/c100-plan")

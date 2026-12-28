@@ -35,6 +35,9 @@ printf '42\n' | cmp - answer
 PATH='' "$cli" interpret "$src" --locked "$pin" --root 'local $src' > answer
 printf '42\n' | cmp - answer
 
+printf 'handle midpoint\ncall @1 40 44\nreload 1\nquit\n' | PATH='' "$cli" live "$1/examples/midpoint.c100" > answer
+case $(cat answer) in *'"value":42'*'"revision":2,"ok":true'*) ;; *) exit 1 ;; esac
+
 # Propagate ordinary process status and distinguish source and tool failures.
 expect() {
     want=$1

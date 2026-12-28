@@ -12,6 +12,7 @@ usage() {
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH)' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
+        'c100 live FILE' \
         'c100 interpret FILE [--root DIR] [--locked PIN]' \
         'c100 tokens FILE' \
         'c100 c-header FILE' \
@@ -276,6 +277,7 @@ perform() {
             34) scratch; compile --linux-loopback-project > "$work/module.ll" ;;
             35) scratch; compile --linux-loopback-project-locked > "$work/module.ll" ;;
             36) scratch; compile --linux-loopback-lock > "$work/product" ;;
+            38) exec "$bin/c100-ir" --live "$source" ;;
             *) fail 'unknown command action' ;;
         esac
     done
