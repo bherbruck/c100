@@ -9835,6 +9835,10 @@ void irProfile() {
     i32 i = 1;
     while (kind(i) != 0) {
         i32 k = kind(i);
+        bool sliceAlias = k == TYPE && kind(i+1) == ID && kind(i+2) == 61 &&
+                          sliceKeyword(kind(i+3)) && kind(i+4) == 60 &&
+                          (kind(i+5) == BOOL || integerWidth(kind(i+5)) != 0) && kind(i+6) == 62 && kind(i+7) == 59;
+        if (sliceAlias || sliceKeyword(k) || viewKeyword(k)) { i = i + 1; continue; }
         bool fixedAlias = k == TYPE && kind(i+1) == ID && kind(i+2) == 61 &&
                           (kind(i+3) == BOOL || integerWidth(kind(i+3)) != 0) &&
                           (kind(i+4) == 59 || (kind(i+4) == 91 && kind(i+5) == INT && kind(i+6) == 93));
@@ -9870,6 +9874,7 @@ void irType(i32 k) {
     if (enumType(k)) { /* i32 */ irChars(105051050); return; }
     if (k < 0 && !closure(k) && !callbackRef(k) && !asyncDecl(-k)) { /* ptr */ irChars(112116114); return; }
     if (irAggregate(k)) { i32 size = irCells(k); /* ptr */ irChars(112116114); return; }
+    if (sliceType(k)) { i32 ty = irSliceItem(k); /* { ptr, i64 } */ irChars(123032112); irChars(116114044); irChars(32105054); irChars(52032125); return; }
     if (k == VOID) { /* void */ irChars(118111105); irChars(100000000); return; }
     if (k == BOOL) { /* i1 */ irChars(105049000); return; }
     i32 width = cast<i32>(integerWidth(k));
@@ -10067,20 +10072,80 @@ i32 irReadCell(i32 ptr, i32 ty) {
     return v;
 }
 
+// A slice argument or local contains only the borrowed base and its
+// current extent in cells. Copying a descriptor never copies its data.
+// The existing loan checker controls lifetime and mutable access.
+i32 irSliceItem(i32 k) {
+    if (!sliceType(k)) { reject(700,reg(CURRENT)); }
+    i32 ty = element(k);
+    if (ty != BOOL && integerWidth(ty) == 0) { reject(700,reg(CURRENT)); }
+    return ty;
+}
+
+i32 irSlicePart(i32 descriptor, i32 index) {
+    i32 v = irFresh();
+    irDef(v); /* extractvalue { ptr, i64 }  */ irChars(101120116); irChars(114097099); irChars(116118097); irChars(108117101); irChars(32123032); irChars(112116114); irChars(44032105); irChars(54052032); irChars(125032000); irRef(descriptor); /* ,  */ irChars(44032000); irNum(index); irByte(10);
+    return v;
+}
+
+i32 irExtent(i32 k, i32 storage) {
+    if (sliceType(k)) { return irSlicePart(storage,1); }
+    i32 v = irFresh();
+    irDef(v); /* add i64 0,  */ irChars(97100100); irChars(32105054); irChars(52032048); irChars(44032000); irNum(arrayLength(k)); irByte(10);
+    return v;
+}
+
+i32 irCellAddress(i32 k, i32 storage, i32 index) {
+    if (sliceType(k)) { storage = irSlicePart(storage,0); }
+    i32 address = irFresh();
+    irDef(address); /* getelementptr i64, ptr  */ irChars(103101116); irChars(101108101); irChars(109101110); irChars(116112116); irChars(114032105); irChars(54052044); irChars(32112116); irChars(114032000); irRef(storage); /* , i64  */ irChars(44032105); irChars(54052032); irRef(index); irByte(10);
+    return address;
+}
+
+// Evaluate source, lo and hi exactly once in that order. An empty
+// suffix may point one cell past the end, but cannot be indexed.
+i32 irView(i32 t, i32 depth) {
+    i32 base = io_get(LEFT,t);
+    i32 k = valueType(base);
+    i32 ty = irSliceItem(valueType(t));
+    if (kind(base) != ID || !sequence(k) || element(k) != ty) { reject(700,t); }
+    i32 storage = irExpr(base,depth+1);
+    i32 lo = irExpr(io_get(RIGHT,t),depth+1);
+    i32 hi = irExpr(io_get(TYPE_BINDING,t),depth+1);
+    i32 size = irExtent(k,storage);
+    i32 orderedBounds = irFresh();
+    irDef(orderedBounds); /* icmp ule i64  */ irChars(105099109); irChars(112032117); irChars(108101032); irChars(105054052); irChars(32000000); irPair(lo,hi); irByte(10);
+    i32 fits = irFresh();
+    irDef(fits); /* icmp ule i64  */ irChars(105099109); irChars(112032117); irChars(108101032); irChars(105054052); irChars(32000000); irPair(hi,size); irByte(10);
+    i32 ok = irFresh();
+    irDef(ok); /* and i1  */ irChars(97110100); irChars(32105049); irChars(32000000); irPair(orderedBounds,fits); irByte(10);
+    irGuard(ok,6,start(t),finish(t));
+    i32 address = irCellAddress(k,storage,lo);
+    i32 length = irFresh();
+    irDef(length); /* sub i64  */ irChars(115117098); irChars(32105054); irChars(52032000); irPair(hi,lo); irByte(10);
+    i32 first = irFresh();
+    irDef(first); /* insertvalue { ptr, i64 } poison, ptr  */ irChars(105110115); irChars(101114116); irChars(118097108); irChars(117101032); irChars(123032112); irChars(116114044); irChars(32105054); irChars(52032125); irChars(32112111); irChars(105115111); irChars(110044032); irChars(112116114); irChars(32000000); irRef(address); /* , 0\n */ irChars(44032048); irChars(10000000);
+    i32 v = irFresh();
+    irDef(v); /* insertvalue { ptr, i64 }  */ irChars(105110115); irChars(101114116); irChars(118097108); irChars(117101032); irChars(123032112); irChars(116114044); irChars(32105054); irChars(52032125); irChars(32000000); irRef(first); /* , i64  */ irChars(44032105); irChars(54052032); irRef(length); /* , 1\n */ irChars(44032049); irChars(10000000);
+    return v;
+}
+
 // Check the complete usize before forming the address, and compute an
 // assignment's address before emitting a single instruction of its RHS.
 i32 irIndex(i32 t, i32 depth) {
     i32 base = io_get(LEFT,t);
     i32 k = valueType(base);
-    if (irItem(k) != valueType(t)) { reject(700,t); }
+    i32 item = 0;
+    if (sliceType(k)) { item = irSliceItem(k); }
+    else { item = irItem(k); }
+    if (item != valueType(t)) { reject(700,t); }
     i32 storage = irExpr(base,depth+1);
     i32 index = irExpr(io_get(RIGHT,t),depth+1);
+    i32 size = irExtent(k,storage);
     i32 ok = irFresh();
-    irDef(ok); /* icmp ult i64  */ irChars(105099109); irChars(112032117); irChars(108116032); irChars(105054052); irChars(32000000); irRef(index); /* ,  */ irChars(44032000); irNum(arrayLength(k)); irByte(10);
+    irDef(ok); /* icmp ult i64  */ irChars(105099109); irChars(112032117); irChars(108116032); irChars(105054052); irChars(32000000); irPair(index,size); irByte(10);
     irGuard(ok,6,start(t),finish(t));
-    i32 address = irFresh();
-    irDef(address); /* getelementptr i64, ptr  */ irChars(103101116); irChars(101108101); irChars(109101110); irChars(116112116); irChars(114032105); irChars(54052044); irChars(32112116); irChars(114032000); irRef(storage); /* , i64  */ irChars(44032105); irChars(54052032); irRef(index); irByte(10);
-    return address;
+    return irCellAddress(k,storage,index);
 }
 
 // Every field is a whole-cell interval in declaration order. The layout
@@ -10145,12 +10210,11 @@ i32 irArrayLiteral(i32 t, i32 depth) {
 i32 irLength(i32 t, i32 depth) {
     i32 base = io_get(LEFT,t);
     i32 k = valueType(base);
+    if (sliceType(k)) { return irExtent(k,irExpr(base,depth+1)); }
     i32 elem = irItem(k);
     // A temporary base can trap even though its size is static.
     if (kind(base) != ID && kind(base) != RESULT) { i32 ignored = irExpr(base,depth+1); }
-    i32 v = irFresh();
-    irDef(v); /* add i64 0,  */ irChars(97100100); irChars(32105054); irChars(52032048); irChars(44032000); irNum(arrayLength(k)); irByte(10);
-    return v;
+    return irExtent(k,0);
 }
 
 void irAssign(i32 target, i32 name, i32 root) {
@@ -10260,6 +10324,7 @@ i32 irExpr(i32 t, i32 depth) {
     if (op == INDEX) { return irReadCell(irIndex(t,depth),k); }
     if (op == LENGTH) { return irLength(t,depth); }
     if (op == CAST) { return irCast(t,b,depth); }
+    if (viewKeyword(op)) { return irView(t,depth); }
     if (precedence(op) > 0 && a != 0) {
         i32 x = irExpr(a,depth+1);
         if (op == AND || op == OR) { return irLogic(t,x,depth); }
