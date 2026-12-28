@@ -34,9 +34,14 @@ The schema 1 report uses scope `root-source-functions`. Read
 `summary.checked`, `unsupported`, `rejected` and `failed` alongside
 `total`. Top-level `ok` means the scan returned no rejected derivations
 or tool failures. A module containing only unsupported functions or
-zero functions also exits 0. Rejected evidence sets exit 1. A tool
-failure sets exit 2 and prevents subsequent supported rows from using
-that tool. Those rows also report tool failure. Only a row with
+zero functions also exits 0. Rejected evidence sets exit 1. A failure
+of the shared checker or constructor sets exit 2 and blocks later rows
+from using that tool. Those rows also report tool failure.
+
+Exceeding the 8 KiB artifact cap affects only the selected root. The row
+records `failure: "artifact-size-limit"` and `limitBytes: 8192`, counts
+toward `failed` and sets exit 2. The scan still checks later independent
+roots, including those that use the same checker. Only a row with
 `certificate` equal to `checked` carries claims. For a build requiring
 specific proofs use [the publication gate](build-certificates.md).
 

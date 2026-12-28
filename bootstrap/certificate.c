@@ -149,6 +149,7 @@ typedef struct {
     Affine affine;
     Node *active[FUNCTIONS];
     unsigned count;
+    bool oversized;
 } ProofGraph;
 
 static bool op(Node *n, const char *name) {
@@ -1741,10 +1742,17 @@ static int encode(ProofData *d,char *buffer,size_t *len) {
     return 0;
 }
 
-static int lookup(Context *c,ProofData *d,const char *path) {
+/* The artifact cap belongs to this root. Unlike failure of a shared
+ * tool, exceeding it cannot invalidate another coverage candidate. */
+static int artifact_limit(ProofGraph *g) {
+    g->oversized=true;
+    return 2;
+}
+
+static int lookup(Context *c,ProofGraph *g,ProofData *d,const char *path) {
     char header[CAP],bytes[CAP+1];
     int n=goal(header,"C100-LEMMA","*","*",d);
-    if (n<0 || n>=CAP) return 2;
+    if (n<0 || n>=CAP) return artifact_limit(g);
     const char *file=slot(c,d,path,header,n);
     if (!file) return 2;
     size_t size=0,at=(size_t)n;
@@ -1760,7 +1768,7 @@ static int lookup(Context *c,ProofData *d,const char *path) {
     if (status) return status;
     memcpy(bytes,header,n);
     size=(size_t)n;
-    if (encode(d,bytes,&size)) return 2;
+    if (encode(d,bytes,&size)) return artifact_limit(g);
     return publish(c,file,bytes,size);
 }
 
@@ -1773,7 +1781,7 @@ static int execute(Context *c,ProofGraph *g,const char *path,bool replay,
     int n=goal(header,"C100-CERT",c->modules->name,root->subject->name,root);
     Rule current=root->rule;
     Rule legacy=current==FIRST ? SCAN : current==LOWER_BOUND ? BISECT : UNKNOWN;
-    if ((n<0 || n>=CAP) && !(replay && legacy!=UNKNOWN)) return 2;
+    if ((n<0 || n>=CAP) && !(replay && legacy!=UNKNOWN)) return artifact_limit(g);
     size_t size=0;
     if (replay) {
         const Evidence *file=kernel->evidence;
@@ -1790,7 +1798,7 @@ static int execute(Context *c,ProofGraph *g,const char *path,bool replay,
         if (legacy!=UNKNOWN && (n<0 || n>=CAP || size<(size_t)n || memcmp(data,header,n))) {
             root->rule=legacy;
             n=goal(header,"C100-CERT",c->modules->name,root->subject->name,root);
-            if (n<0 || n>=CAP) return 2;
+            if (n<0 || n>=CAP) return artifact_limit(g);
             if (size<(size_t)n || memcmp(data,header,n)) {
                 root->rule=current;
                 return 1;
@@ -1812,14 +1820,14 @@ static int execute(Context *c,ProofGraph *g,const char *path,bool replay,
         d->cache=cache;
         int status;
         if (replay) status=solve(d,false);
-        else if (cache) status=lookup(c,d,path);
+        else if (cache) status=lookup(c,g,d,path);
         else {
             status=solve(d,true);
             if (!status) status=solve(d,false);
         }
         if (status) return status;
         d->verified=true;
-        if (!replay && encode(d,bytes,&size)) return 2;
+        if (!replay && encode(d,bytes,&size)) return artifact_limit(g);
     }
     /* Live derivation keeps the same size bound and independent replay.
      * It cannot write a file or replace a required artifact. */
@@ -1829,6 +1837,7 @@ static int execute(Context *c,ProofGraph *g,const char *path,bool replay,
 typedef struct {
     ReplayKernel kernel, constructor;
     unsigned checked, unsupported, rejected, failed;
+    bool unavailable;
 } CertificateBatch;
 
 /* A fixed-size exact set is also a publication policy. Bit x, counting
@@ -1857,11 +1866,13 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
     ProofGraph graph={0};
     ProofData *root=fn && fn->type_params ? NULL : reconstruct(&graph,fn);
     bool supported=root!=NULL;
-    int status=!supported ? 1 : batch->failed ? 2 :
+    int status=!supported ? 1 : batch->unavailable ? 2 :
         execute(c,&graph,path,replay,cache,&batch->kernel,&batch->constructor);
     if (!supported) batch->unsupported++;
-    else if (status==2) batch->failed++;
-    else if (status) batch->rejected++;
+    else if (status==2) {
+        batch->failed++;
+        if (!graph.oversized) batch->unavailable=true;
+    } else if (status) batch->rejected++;
     else batch->checked++;
     ProofData d=root ? *root : (ProofData){0};
     const char *result=!supported ? "unsupported" : status==2 ? "tool failure" :
@@ -1872,6 +1883,8 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
                "\"scope\":\"typed-ast\",\"profile\":\"%s\",\"rule\":\"%s\",\"function\":",
                status?"false":"true",result,info->profile,info->name);
         if (fn) json_string(out,fn->name); else fputs("null",out);
+        if (graph.oversized)
+            fprintf(out,",\"failure\":\"artifact-size-limit\",\"limitBytes\":%u",CAP);
         if (cache) {
             long long derive=0,replay_time=0;
             unsigned hits=0;
@@ -1934,7 +1947,9 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
             fprintf(out,",\"natural-division-v1\",\"nonnegative-linear-v1\"");
         fprintf(out,"],\"whole_program\":false,\"native_code\":false}");
         if (path) fputc('\n',out);
-    } else fprintf(status?stderr:out,"C100 certificate %s for %s (typed function only)\n",result,name);
+    } else if (graph.oversized)
+        fprintf(stderr,"C100 certificate for %s exceeds the %u-byte artifact limit\n",name,CAP);
+    else fprintf(status?stderr:out,"C100 certificate %s for %s (typed function only)\n",result,name);
     return ferror(out)?2:status;
 }
 

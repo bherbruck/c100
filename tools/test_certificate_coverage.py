@@ -67,6 +67,55 @@ def libraries(tmp):
     print(f'Coverage matched {total} library declarations and {checked} independent replays')
 
 
+def size_limits(tmp):
+    # Use the largest dependency count, sharing a chain between eight
+    # call sites. Fill the last byte of the root bundle without changing
+    # the executable predicate. The lemma cache erases only root names.
+    helpers=["module helpers;", "pub bool f0(u8 x){return x==255;}"]
+    helpers.extend(f"pub bool f{i}(u8 x){{return f{i-1}(x);}}" for i in range(1,15))
+    (tmp/"helpers.c100").write_text("\n".join(helpers))
+    txt=" || ".join(f"helpers.f{i}(x)" for i in range(7,15))
+    src=tmp/"caps.c100"
+    path=tmp/"caps.cert"
+    cache=tmp/"caps-cache"
+
+    def subject(name):
+        return f"bool {name}(u8 x){{return {txt};}}\n"
+
+    def issue(name,status):
+        return request("prove",src,"--json","--certify",name,"-o",path,
+                       "--proof-cache",cache,status=status)
+
+    head="module caps;import helpers;\n"
+    src.write_text(head+subject("root"))
+    assert issue("root",0)["acceptedBytes"]==[255]
+    limit=8192
+    fits="root"+"x"*(limit-path.stat().st_size)
+    overflow=fits+"x"
+    huge="p"*limit
+    src.write_text(head+subject(fits)+subject(overflow)+subject(huge)+
+                   "bool tail(u8 x){return x<2;}\n")
+    good=issue(fits,0)
+    assert good["acceptedBytes"]==[255] and good["lemmas"]==16
+    saved=path.read_bytes()
+    assert len(saved)==limit
+    assert request("replay-proof",src,fits,path,"--json")["acceptedBytes"]==[255]
+    # One extra byte exceeds the row encoding budget. The larger name
+    # exceeds the header budget even before any rows have been replayed.
+    for name in (overflow,huge):
+        bad=issue(name,2)
+        assert bad["failure"]=="artifact-size-limit" and bad["limitBytes"]==limit
+        assert not bad["checked"] and not bad["cacheHit"] and "acceptedBytes" not in bad
+        assert path.read_bytes()==saved
+    first,large,larger,tail=report(src,status=2)
+    assert first["acceptedBytes"]==[255]
+    for row in (large,larger):
+        assert row["certificate"]=="tool failure" and not row["checked"]
+        assert row["failure"]=="artifact-size-limit" and row["limitBytes"]==limit
+    assert tail["acceptedBytes"]==[0,1] and tail["certificate"]=="checked"
+    assert request("prove",src,"--json","--certify","tail","-o",path)==tail
+
+
 def failures(tmp):
     src=tmp/'mixed.c100'
     (tmp/'dep.c100').write_text('module dep; pub i32 f(){return 0;}')
@@ -119,4 +168,5 @@ u32 mid(u32 a,u32 b)#requires(a<=b)#ensures(a<=result&&result<=b){return a+(b-a)
 with tempfile.TemporaryDirectory(prefix='certificate inventory ') as folder:
     temp=Path(folder)
     failures(temp)
+    size_limits(temp)
     libraries(temp)
