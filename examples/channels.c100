@@ -32,7 +32,7 @@ async Result<u8, channels.ChannelError> collect() {
 
 async i32 example() {
     match (await collect()) {
-        Ok(answer) => { return cast<i32>(answer); }
+        Ok(answer) => { #check(answer == 42); return 0; }
         Err(error) => { return -1; }
     }
 }

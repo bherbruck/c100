@@ -120,13 +120,13 @@ def main():
     assert "examples/channels.c100" in info["examples"]
     example = ROOT / "examples/channels.c100"
     args = ["--async", "example"]
-    assert subprocess.run([CC, "run", example, *args], timeout=15).returncode == 42
+    assert subprocess.run([CC, "run", example, *args], timeout=15).returncode == 0
     with tempfile.TemporaryDirectory() as name:
         folder = Path(name)
         for opt in ("0", "2"):
             exe = folder / "answer"
             subprocess.run([CC, "build", example, *args, "--opt", opt, "-o", exe], check=True)
-            assert subprocess.run([exe], timeout=15).returncode == 42
+            assert subprocess.run([exe], timeout=15).returncode == 0
             exercise(build(folder, opt))
     print("Channel FIFO passed all 255 capacities, invalid state, wraparound, close, rollback and async delivery")
 

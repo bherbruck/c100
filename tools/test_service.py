@@ -156,7 +156,7 @@ def discovery(folder):
     assert {"examples/modules.c100", "examples/message.c100", "examples/memory.c100",
             "examples/binary.c100", "examples/unicode.c100", "examples/json_tokens.c100",
             "examples/csv_fields.c100", "examples/packets.c100", "examples/http.c100", "examples/chunked.c100",
-            "examples/ws.c100"} <= published
+            "examples/ws.c100", "examples/channels.c100"} <= published
     parser = json.loads(run("describe", "std.text.parse_message", "--json"))
     assert parser["family"] == "Result" and parser["successType"] == "usize"
     assert parser["errorType"] == "std.text.MessageError"

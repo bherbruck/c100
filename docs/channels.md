@@ -30,7 +30,6 @@ independent channel. There are no shared endpoints or suspended waiters.
 
 ```sh
 build/c100 run examples/channels.c100 --async example --trace
-test "$?" -eq 42
 build/c100 describe std.channels.try_send --json
 build/c100 prove std/channels.c100 --strict
 python3 tools/test_channels.py build/c100
