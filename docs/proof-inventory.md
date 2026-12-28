@@ -311,16 +311,13 @@ python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100
 
 ### Standard library coverage
 
-A strict report on an entry that imports all 25 standard modules
-checks 1,821 obligations. The standalone build at `110df28` proved
-1,801. The additional 20 proofs cover 18 checked integer operations
-in `std.real.sqrt`, one deadline in `std.async.delay` and one invariant
-backedge in `std.stream.read_message`. Stage zero and the updated
-standalone compiler both prove all 1,821, with identical counts by
-source occurrence.
+Stage zero and the standalone compiler both prove all 1,829 obligations
+for an entry importing all 25 standard modules. The test compares each
+source occurrence. Eight obligations come from `std.net.with_connection`,
+added in 0.111.
 
 Checking each module in its own importer also passes all 25 strict
-runs. That counts 2,019 obligations because imported dependencies recur
+runs. That counts 2,027 obligations because imported dependencies recur
 in different reports. To check a single module, import it in a fresh
 local entry file.
 
