@@ -168,3 +168,28 @@ LLVM and linker. The source input is identical in both revisions' runs.
 git show 450727f:compiler/seed.c100 >build/watch.c100
 python3 bench/watch-compiler.py /before/bin/c100 /after/bin/c100 build/watch.c100
 ```
+
+### Reusing scalar bodies in an interpreted watch
+
+Repeat the same measurement against the indexed watcher on the larger
+0.101 compiler. Build the two standalone distributions from `5c591ee`
+and `8c9f024` with the same LLVM 19.1.7 and GNU ld. Run this command
+from a checkout with the incremental benchmark option.
+
+```sh
+git show 5c591ee:compiler/seed.c100 >build/watch.c100
+python3 bench/watch-compiler.py /before/bin/c100 /after/bin/c100 build/watch.c100 --incremental --rounds 17
+```
+
+| Watch | Bodies checked per edit | Reused | Median ms | p95 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Indexed | 1,630 | 0 | 1,190.39 | 1,733.58 |
+| Indexed and incremental | 157 | 1,473 | 829.36 | 1,108.19 |
+
+The [raw samples](watch-incremental.json) include both cold starts.
+The p95 is the nearest rank, which is the maximum for 17 observations.
+These paired wall times include other builds on the Linux x86-64 host.
+Compare within this run. Absolute timings differ from the earlier
+experiment. Each edit still reads and lexes the file, checks signatures
+and effects, compares source bytes, relocates eligible VM instructions
+and checks every ineligible function.

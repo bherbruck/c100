@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from test_seed_project_watch import put, watch
 
 
-def run(before, after, source, rounds):
+def run(before, after, source, rounds, incremental=False):
     text = source.read_text()
     assert text.count("48 <= c") == 1
     changed = text.replace("48 <= c", "49 <= c")
@@ -42,9 +42,17 @@ def run(before, after, source, rounds):
                 path, event = clients[key]
                 start = time.monotonic_ns()
                 put(path, text if i % 2 else changed)
-                event(i+2, semantic_reused=0, semantic_checked=count)
+                response = event(i+2)
                 event(i+2, value=i % 2)
                 elapsed = time.monotonic_ns() - start
+                reused = response["semantic_reused"]
+                assert reused + response["semantic_checked"] == count
+                assert response["reused"] == reused
+                if incremental and key == "after":
+                    assert 0 < reused < count
+                else:
+                    assert reused == 0
+                assert rows[key].setdefault("edit_reused", reused) == reused
                 if i:
                     rows[key]["times_ms"].append(elapsed/1e6)
     for key, tool in (("before", before), ("after", after)):
@@ -59,6 +67,8 @@ if __name__ == "__main__":
     parser.add_argument("after", type=Path)
     parser.add_argument("source", type=Path)
     parser.add_argument("--rounds", type=int, default=7)
+    parser.add_argument("--incremental", action="store_true",
+                        help="require the second watcher to reuse unchanged scalar bodies")
     args = parser.parse_args()
     if not __debug__ or args.rounds < 1:
         parser.error("positive round count and enabled Python assertions required")
