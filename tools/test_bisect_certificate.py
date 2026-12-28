@@ -190,7 +190,10 @@ def legacy():
                      .replace(b"function lower_bound",b"function *"))
     assert not report(*args)["cacheHit"] and proof.read_bytes() == new
     assert report(*args)["cacheHit"]
+    pin = ["--require-cert", NAME+"@slice-bisect-v2", proof]
+    assert report("check",source,*pin)["requiredRule"] == "slice-bisect-v2"
     proof.write_bytes(LEGACY)
+    assert report("check",source,*pin,status=1)["certificate"] == "rejected"
     assert report(*replay)["rule"] == "slice-bisect-v1"
     run("check",source,*flags)
     run("run",source,*flags,status=1)
@@ -377,8 +380,14 @@ def live(native):
         assert read("call " + slot)["value"] == 3
         quit_session(p)
     source.write_text(BASE+PROBE)
-    with start("live",source,"--derive-cert",NAME,*option,cc=CC) as (p,read):
-        assert read()["activeCertificate"]["evidence"] == "derived"
+    with start("live",source,"--derive-cert",NAME+"@slice-bisect-v2",*option,cc=CC) as (p,read):
+        active = read()["activeCertificate"]
+        assert active["evidence"] == "derived" and active["requiredRule"] == "slice-bisect-v2"
+        # A valid safety-only proof of a different partition cannot meet
+        # a first-position policy, even when the code remains compatible.
+        source.write_text(BASE.replace("] < key", "] <= key")+PROBE)
+        assert read("reload 1")["error"] == "certificate rejected"
+        assert read("call probe")["value"] == 1
         source.write_text(BASE.replace("/ 2;","/ 3;")+PROBE)
         assert read("prepare 1")["proofJob"]["ticket"] == 1
         wait(read,1)

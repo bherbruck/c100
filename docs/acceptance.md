@@ -97,7 +97,9 @@ it is specialized. In the example, `support/range.c100` includes both
 
 The aggregate `summary` counts `modules` and sums the per-module
 `total`, `checked`, `unsupported`, `rejected` and `failed` counters.
-Read each function's `checked` array for its precise claims. Only a
+Read each function's `checked` array for its unconditional claims.
+For [lower bound](bisect-certificate.md), the additional
+`conditional.checked` array applies only to nondecreasing inputs. Only a
 successful construction and replay contributes claims. A dependency
 listed in a caller's evidence does not add another source row.
 

@@ -149,7 +149,7 @@ i32 main(){#check(false);return dep.identity::<i32>(shared.one());}
     # Exercise rule-specific fields via local modules, without assuming a
     # particular library census or a fixed version of a scan rule.
     order = [first, dep, leaf, shared, second]
-    for name in ("io", "mem"):
+    for name in ("io", "mem", "search"):
         local = tests / f"{name}.c100"
         local.write_text((ROOT / f"std/{name}.c100").read_text().replace(
             f"module std.{name};", f"module tests.{name};", 1))
@@ -160,6 +160,11 @@ i32 main(){#check(false);return dep.identity::<i32>(shared.one());}
     for path, unit in result.items():
         standalone = run("prove", root / path, "--root", root, *FLAGS)
         assert unit == json.loads(standalone.stdout), path
+    lower = next(r for r in result["tests/search.c100"]["functions"]
+                 if r["function"] == "lower_bound")
+    assert lower["conditional"]["assumption"] == "nondecreasing(a)"
+    assert "first-position" in lower["conditional"]["checked"]
+    assert "first-position" not in lower["checked"]
     generic, private = result["dep.c100"]["functions"]
     assert generic["function"] == "identity" and generic["certificate"] == "unsupported"
     assert private["function"] == "private_range" and private["certificate"] == "checked"

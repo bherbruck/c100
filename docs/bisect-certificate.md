@@ -38,7 +38,7 @@ Run the following from a built checkout.
 ```sh
 build/c100 prove std/search.c100 --strict --certify lower_bound -o build/search.cert --json
 build/c100 replay-proof std/search.c100 lower_bound build/search.cert --json
-build/c100 check std/search.c100 --require-cert lower_bound build/search.cert --json
+build/c100 check std/search.c100 --require-cert lower_bound@slice-bisect-v2 build/search.cert --json
 python3 tools/test_bisect_certificate.py build/c100
 ```
 
@@ -194,8 +194,9 @@ original thirteen rows and carries no `conditional` field. A v1 cache
 record cannot supply a v2 hit. Replacing only a version, assumption or
 row count cannot turn a v1 proof into a v2 proof.
 
-For a first-position requirement, retain a checked `slice-bisect-v2`
-artifact and verify the reported condition. A successful safety-only
+For a first-position requirement, [pin the rule](build-certificates.md#requiring-a-particular-rule)
+as in the example above. Verify the reported condition and establish
+that the input is nondecreasing separately. A successful safety-only
 replay does not establish this result. Evidence for `a[mid] <= v`, for
 example, cannot establish the same position on duplicates.
 
