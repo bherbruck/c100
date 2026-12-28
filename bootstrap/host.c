@@ -33,7 +33,7 @@ static char install[MAX_PATH], header[MAX_PATH];
 static unsigned char data[MAX_BYTES + MAX_SOURCES + 1];
 static int cells[BANKS][MAX_ITEMS];
 static char *input, *output, *bridge, *opt = "-O0";
-static int mode, json, print_result, has_tasks;
+static int mode, json, print_result, has_tasks, has_float;
 static const char *async_name;
 static size_t async_length;
 /* As in stage zero, a script is at most 65536 hexadecimal digits.
@@ -162,6 +162,12 @@ int io_host(void) { return bridge != NULL; }
 /* Only a validated source span is compared with the requested entry.
  * Arguments never enter the generated C as identifiers or source text. */
 int io_async(int begin, int end) {
+    /* Seed-selected runtime dependencies. Only static compiler flags
+     * and the installed headers can be requested through these tags. */
+    if (begin == -3 && end == -3) {
+        has_float = 1;
+        return 0;
+    }
     if (begin == -1 && end == -1) {
         has_tasks = 1;
         return 0;
@@ -349,6 +355,8 @@ static void report(int code, int start, int end) {
     } else if (code == 304) fprintf(stderr, "%s:0-0: E0304 %s\n", path, LOCK_DIAGNOSTIC);
     else if (code == 400 && async_name && !start && !end)
         fprintf(stderr, "%s:0-0: E0400 Expected async i32 or u32 entry with no parameters\n", path);
+    else if (code == 600 && bridge && has_float && !start && !end)
+        fprintf(stderr, "%s:0-0: E0600 Floating arithmetic unavailable in compiler bridge\n", path);
     else if (code == 600 && bridge && has_tasks && !start && !end)
         fprintf(stderr, "%s:0-0: E0600 Async functions require the hosted task runtime\n", path);
     else if (code) fprintf(stderr, "%s:%d-%d: E%04d\n", path, start, end, code);
@@ -467,17 +475,19 @@ static int compile_native(void) {
         char relative[] = "compiler/seed_rt.h";
         fd[used++] = installed_input(relative, 0, header);
     }
-    if (has_tasks) {
+    if (has_tasks || has_float) {
         char dir[] = "runtime", task[] = "build/task.o", entry[] = "build/runtime.o", shared[] = "build/shared.o";
         int headers_fd = installed_input(dir, 1, include_dir);
         fd[used++] = headers_fd;
-        fd[used++] = installed_input(task, 0, tasks);
-        fd[used++] = installed_input(async_name ? entry : shared, 0, runtime);
-        const char *headers[] = {"task.h", "runtime.h", "codes.h"};
-        for (size_t i = 0; i < sizeof headers / sizeof *headers; ++i) {
+        if (has_tasks) {
+            fd[used++] = installed_input(task, 0, tasks);
+            fd[used++] = installed_input(async_name ? entry : shared, 0, runtime);
+        }
+        const char *headers[] = {"task.h", "runtime.h", "codes.h", "strict.h"};
+        for (size_t i = has_tasks ? 0 : 2; i < (has_float ? 4u : 3u); ++i) {
             struct stat src, dest;
             if (fstatat(headers_fd, headers[i], &src, AT_SYMLINK_NOFOLLOW) || !S_ISREG(src.st_mode))
-                fail("missing installed task runtime header");
+                fail("missing installed runtime header");
             if (!stat(output, &dest) && src.st_ino == dest.st_ino && src.st_dev == dest.st_dev)
                 fail("output would overwrite installed input");
         }
@@ -501,7 +511,7 @@ static int compile_native(void) {
         fail("out of memory");
     }
     snprintf(dest, capacity, "%s/program", tmp);
-    char *cmd[23] = {cc, "-std=c99", "-D_XOPEN_SOURCE=700", opt, "-Wl,--build-id=none",
+    char *cmd[26] = {cc, "-std=c99", "-D_XOPEN_SOURCE=700", opt, "-Wl,--build-id=none",
                      "-include", header, "-x", "c", "-", "-o", dest};
     int argc = 0;
     while (cmd[argc]) ++argc;
@@ -510,10 +520,16 @@ static int compile_native(void) {
         cmd[argc++] = bridge;
     }
     if (print_result) cmd[argc++] = "-DC100_TEST_RESULT";
-    if (has_tasks) {
-        cmd[argc++] = "-DC100_ASYNC";
+    if (has_tasks || has_float) {
         cmd[argc++] = "-iquote";
         cmd[argc++] = include_dir;
+    }
+    if (has_float) {
+        cmd[argc++] = "-DC100_STRICT";
+        cmd[argc++] = "-lm";
+    }
+    if (has_tasks) {
+        cmd[argc++] = "-DC100_ASYNC";
         cmd[argc++] = "-x";
         cmd[argc++] = "none";
         cmd[argc++] = tasks;
@@ -550,7 +566,7 @@ static int compile_native(void) {
 int io_finish(void) {
     if ((lock || mode == WRITE_LOCK) && !lock_complete_ok) lock_failure();
     if (async_name && !has_tasks) return io_error(400, 0, 0);
-    if (bridge && has_tasks) return io_error(600, 0, 0);
+    if (bridge && (has_tasks || has_float)) return io_error(600, 0, 0);
     if (mode == WRITE_LOCK) publish_lock();
     if (mode == CHECK_ONLY) report(0, 0, 0);
     if (stream && fflush(stream)) fail("write failed");

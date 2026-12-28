@@ -146,6 +146,59 @@ C100_SCALAR(u64, uint64_t)
 C100_SCALAR(b, _Bool)
 #undef C100_SCALAR
 
+#ifdef C100_STRICT
+#include "strict.h"
+
+/* Floating slots carry unsigned object representations. Perform each
+ * operation through the same checked primitive as the interpreter. */
+static inline uint64_t fp(int width, int op, uint64_t a, uint64_t z, uint64_t extra,
+                          int start, int end) {
+    unsigned code;
+    switch (op) {
+    case 0: code = FP_NEG; break;
+    case 1: code = FP_FINITE; break;
+    case 2: code = FP_FUSED; break;
+    case '+': code = ADD; break;
+    case '-': code = SUB; break;
+    case '*': code = MUL; break;
+    case '/': code = DIV; break;
+    case '<': code = LT; break;
+    case '>': code = GT; break;
+    case '<'*1000+'=': code = LE; break;
+    case '>'*1000+'=': code = GE; break;
+    case '='*1000+'=': code = EQ; break;
+    case '!'*1000+'=': code = NE; break;
+    default: abort();
+    }
+    uint64_t value = 0;
+    int err = strict_float(code, width, a, z, extra, &value);
+    if (err) trap(err, start, end);
+    return value;
+}
+
+/* Float widths add 100. Integer widths follow the regular cast helpers. */
+static inline unsigned fp_type(int kind) {
+    if (kind == 132) return FLOATING | 32;
+    if (kind == 164) return FLOATING | 64;
+    return kind < 0 ? SIGNED | (unsigned)-kind : (unsigned)kind;
+}
+
+static inline uint64_t fc(int from, int to, uint64_t a, int start, int end) {
+    uint64_t value = 0;
+    int err = strict_cast(fp_type(from), fp_type(to), a, &value);
+    if (err) trap(err, start, end);
+    return value;
+}
+
+/* Convert two's-complement payloads without an out-of-range signed cast. */
+static inline int64_t fs(int from, int to, uint64_t a, int start, int end) {
+    uint64_t raw = fc(from, to, a, start, end);
+    uint64_t sign = UINT64_C(1) << (-to - 1);
+    int64_t lo = (int64_t)(raw & (sign - 1));
+    return (raw & sign) ? lo - (int64_t)(sign - 1) - 1 : lo;
+}
+#endif
+
 /* Generated functions push once and pop before every normal return. */
 static unsigned depth;
 static inline void p(int start, int end) {
