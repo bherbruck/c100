@@ -241,7 +241,7 @@ static int configuration(Rebuild *r) {
     }
     FILE *f = fopen(key,"ab");
     if (!f) return -1;
-    const char *args[] = {"rebuild-v2",r->cc,r->exe,cwd,r->mode->driver,"-fPIC",PREPROCESSED,LIBS,
+    const char *args[] = {"rebuild-v2",r->cc,r->exe,cwd,r->mode->driver,"-fPIC",PREPROCESSED,LIBS,"-lm",
                           profiles[INTERPRETER],profiles[HOST],profiles[SHARED],NULL};
     bool ok = fprintf(f,"%c%ju %ju %jd %jd %ld%c",0,(uintmax_t)st.st_dev,(uintmax_t)st.st_ino,
                       (intmax_t)st.st_size,(intmax_t)st.st_ctim.tv_sec,st.st_ctim.tv_nsec,0)>0;
@@ -322,10 +322,11 @@ static int make_driver(Rebuild *r, uint64_t reuse) {
     if (r->linked!=r->count+2 || reuse>1) return -1;
     char *dest = path(r,r->stage,"c100");
     if (reuse) return reuse_pair(r,path(r,r->mode->cache,"c100"),dest);
-    char *argv[MAX_SOURCES+6] = {0};
+    char *argv[MAX_SOURCES+7] = {0};
     unsigned n = 0;
     for (unsigned i=0; i<r->linked; ++i) argv[n++] = r->objects[i];
     argv[n++] = LIBS;
+    argv[n++] = "-lm";
     argv[n++] = "-o";
     argv[n] = dest;
     r->relink = true;

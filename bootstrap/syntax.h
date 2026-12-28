@@ -28,7 +28,8 @@ typedef enum {
     N_INT, N_BOOL, N_ID, N_BINARY, N_UNARY, N_CALL, N_INDEX, N_DOT,
     N_ARRAY, N_RECORD, N_INIT, N_CAST, N_LAMBDA,
     N_TRY, N_MATCH, N_ARM, N_VARIANT, N_BORROW_FN,
-    N_SCOPE, N_AWAIT, N_SPAWN, N_PAUSE, N_CANCEL, N_CANCELLED, N_READ_BYTE, N_NOW_TICKS
+    N_SCOPE, N_AWAIT, N_SPAWN, N_PAUSE, N_CANCEL, N_CANCELLED, N_READ_BYTE, N_NOW_TICKS,
+    N_FLOAT, N_FLOAT_BUILTIN, N_ACCURACY
 } NodeKind;
 
 enum {
@@ -103,6 +104,7 @@ typedef struct {
     struct Watch *watch; /* borrowed only during one watch compilation */
     Module *baseline; /* borrowed during live parsing and semantic checks */
     bool host; /* native build replaces bootstrap host stubs */
+    bool uses_float;
     bool failed; /* tool failure */
     uint64_t revision;
     const char *json_fields; /* trusted extra fields in diagnostics envelope */

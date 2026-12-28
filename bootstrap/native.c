@@ -351,6 +351,11 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
             cmd[at++] = "-fuse-ld=lld";
         }
     }
+    if (c->uses_float) {
+        unsigned at=0;
+        while (cmd[at]) ++at;
+        cmd[at] = "-lm";
+    }
     int hit = o->cache_dir ? build_cache_lookup(c,&cache,o,parent,cmd) : 0;
     if (hit < 0) goto done;
     int failure = 0;

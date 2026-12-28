@@ -221,6 +221,9 @@ static void expression(Flow *f, Node *n) {
         else expression(f,n->left);
         if (n->kind == N_AWAIT) step(f,n,SUSPEND,NULL);
         break;
+    case N_FLOAT_BUILTIN:
+        for (Node *a=n->args; a; a=a->next) expression(f,a);
+        break;
     case N_CANCEL: expression(f,n->args); break;
     case N_CANCELLED: case N_NOW_TICKS: break;
     case N_PAUSE: case N_READ_BYTE:

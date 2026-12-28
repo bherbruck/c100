@@ -56,7 +56,7 @@ typedef struct Pending {
 /* Optional, report-local identities. A source site may yield zero goals
  * (a pruned branch), or many (returns, backedges, inlined expressions).
  * Only JSON reporting retains temporary symbolic arenas. */
-typedef enum { INTEGER, MEMORY, CONTRACT, RESOURCE, FLOATING, LIBRARY, DOMAIN_COUNT } Domain;
+typedef enum { INTEGER, MEMORY, CONTRACT, RESOURCE, FLOAT_DOMAIN, LIBRARY, DOMAIN_COUNT } Domain;
 static const char *const domains[] = {
     "integer-boolean", "memory", "functions-loops", "tasks-resources",
     "floating-point", "domain-libraries"
@@ -206,6 +206,7 @@ static void snippet(Proof *p, Node *n) {
 }
 
 static Domain domain(const char *kind) {
+    if (!strcmp(kind,"floating conversion") || !strcmp(kind,"accuracy")) return FLOAT_DOMAIN;
     if (!strcmp(kind,"overflow") || !strcmp(kind,"cast") ||
         !strcmp(kind,"division overflow") || !strcmp(kind,"nonzero divisor")) return INTEGER;
     if (!strcmp(kind,"index bounds") || !strcmp(kind,"view bounds")) return MEMORY;
@@ -283,14 +284,20 @@ static void candidates(Proof *p, Definition *def, Node *nodes) {
         switch (n->kind) {
         case N_LAMBDA: continue; /* inventoried in its own definition */
         case N_BINARY:
+            if (n->left->type->kind==TY_FLOAT) break;
             if (strchr("+-*",n->name[0])) SITE("overflow");
             else if (strchr("/%",n->name[0])) {
                 SITE("nonzero divisor");
                 if (n->type->is_signed) SITE("division overflow");
             }
             break;
-        case N_UNARY: if (n->name[0]=='-') SITE("overflow"); break;
-        case N_CAST: SITE("cast"); break;
+        case N_UNARY:
+            if (n->name[0]=='-' && n->type->kind!=TY_FLOAT) SITE("overflow");
+            break;
+        case N_CAST:
+            if (n->type->kind==TY_INT)
+                SITE(n->left->type->kind==TY_FLOAT ? "floating conversion" : "cast");
+            break;
         case N_INDEX: SITE("index bounds"); break;
         case N_PAUSE: if (n->left) SITE("timer deadline"); break;
         case N_AWAIT: SITE("await target"); break;
@@ -475,7 +482,7 @@ static void atom_type(Proof *p, const Type *t) {
         [TY_ERROR]="error",[TY_VOID]="void",[TY_INT]="integer",[TY_BOOL]="boolean",
         [TY_ENUM]="enum",[TY_STRUCT]="struct",[TY_ARRAY]="array",[TY_PTR]="pointer",
         [TY_SLICE]="slice",[TY_FN]="function",[TY_ARENA]="arena",[TY_OPTION]="option",
-        [TY_RESULT]="result",[TY_TASK]="task",[TY_JOIN]="join"
+        [TY_RESULT]="result",[TY_TASK]="task",[TY_JOIN]="join",[TY_FLOAT]="float"
     };
     if (!t) { append(p,"null"); return; }
     append(p,"{\"kind\":\"%s\",\"name\":\"%s\"",kinds[t->kind],t->name ? t->name : "unknown");
@@ -596,13 +603,14 @@ static void inventory(Proof *p) {
            "\"domains\":[",inv->overall.proved,inv->guarded,inv->blocked,p->count);
     for (unsigned d=0; d<DOMAIN_COUNT; ++d) {
         append(p,"%s{\"domain\":\"%s\",\"coverage\":\"%s\",\"symbolic\":",
-               d ? "," : "",domains[d],d>=FLOATING ? "omitted" : "partial");
+               d ? "," : "",domains[d],d>FLOAT_DOMAIN || (d==FLOAT_DOMAIN && !p->ctx->uses_float) ? "omitted" : "partial");
         coverage(p,&inv->domain[d]);
         append(p,"}");
     }
-    append(p,"],\"omitted\":[\"floating-point\",\"domain-libraries\",\"ownership-and-loans\","
+    append(p,"],\"omitted\":[\"%s\",\"domain-libraries\",\"ownership-and-loans\","
            "\"initialized-memory\",\"scheduler-progress\",\"peak-resources\",\"native-code\","
-           "\"foreign-behavior\"],\"functions\":[");
+           "\"foreign-behavior\"],\"functions\":[",
+           p->ctx->uses_float ? "floating-point-arithmetic" : "floating-point");
     for (Definition *d=inv->functions; d; d=d->next) {
         Node *fn=d->fn;
         const char *name=fn->generic_origin ? fn->generic_origin->name : fn->name;
@@ -1100,13 +1108,31 @@ static Term *expression(Proof *p, State *s, Node *n) {
         /* Constructing a shared callback reference does not invoke it. */
         expression(p,s,n->args);
         break;
-    case N_INT: case N_BOOL: return literal(c, n->type, n->value);
+    /* An IEEE comparison is opaque, even if both terms are identical.
+     * Evaluate operands first to preserve obligations and effects. */
+    case N_FLOAT_BUILTIN:
+        for (Node *a=n->args; a; a=a->next) expression(p,s,a);
+        return atom(p,n->type,"floating",n,NULL);
+    case N_FLOAT: return atom(p,n->type,"floating",n,NULL);
+    case N_INT: case N_BOOL:
+        if (n->type->kind == TY_FLOAT) return atom(p,n->type,"floating",n,NULL);
+        return literal(c,n->type,n->value);
     case N_ID: return lookup(p, s, n);
-    case N_BINARY: return binary(p, s, n);
+    case N_BINARY:
+        if (n->left->type->kind != TY_FLOAT) return binary(p,s,n);
+        expression(p,s,n->left);
+        expression(p,s,n->right);
+        return atom(p,n->type,"floating",n,NULL);
     case N_CALL: return call(p, s, n);
-    case N_CAST: return checked(p, s, n, expression(p, s, n->left));
+    case N_CAST:
+        if (n->left->type->kind != TY_FLOAT && n->type->kind != TY_FLOAT)
+            return checked(p,s,n,expression(p,s,n->left));
+        expression(p,s,n->left);
+        if (n->type->kind == TY_INT) obligation(p,s,n,"floating conversion",NULL);
+        return atom(p,n->type,"floating",n,NULL);
     case N_UNARY: {
         Term *a = expression(p, s, n->left);
+        if (n->type->kind == TY_FLOAT) return atom(p,n->type,"floating",n,NULL);
         if (n->type->kind == TY_TASK || n->type->kind == TY_JOIN) return a;
         if (*n->name == '!') return combine(c, S_NOT, a, NULL);
         if (*n->name == '-') return checked(p, s, n, combine(c, S_SUB, number(c, 0), a));

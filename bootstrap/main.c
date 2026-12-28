@@ -188,7 +188,12 @@ static bool elaborate(Context *c, Options *o) {
     struct stat disk;
     imports(c, root, project_root(c,o), 0, o->overlay && !stat(o->file,&disk) ? &disk : NULL,o);
     if (c->failed || c->errors || (o->locked && !check_lock(c,o->locked,o->target))) return false;
-    return check_program(c, root, o->executable);
+    if (!check_program(c,root,o->executable)) return false;
+    if (c->uses_float && (o->core || o->host)) {
+        diagnose(c,(Span){root->source,0,0},"E0200","Floating operations require a hosted target without a custom host");
+        return false;
+    }
+    return true;
 }
 
 static bool require_certificates(Context *c, Options *o) {

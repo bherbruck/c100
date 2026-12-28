@@ -122,11 +122,12 @@ static bool key(BuildCache *b, bool verify) {
     Key k = {b->stage,UINT64_C(14695981039346656037),verify};
     uint64_t profile[] = {C100_RUNTIME_ABI,mask};
     /* Ignore random temporary filenames. No other arguments may be omitted. */
-    if (fseeko(k.stage,0,SEEK_SET) || cmd[6] || strcmp(cmd[2],"-o") ||
+    if (fseeko(k.stage,0,SEEK_SET) || (cmd[6] && (strcmp(cmd[6],"-lm") || cmd[7])) ||
+        strcmp(cmd[2],"-o") ||
         !field(&k,"C100 native executable v1") || !field(&k,C100_VERSION) ||
         !field(&k,C100_TARGET) || !bytes(&k,profile,sizeof profile) ||
         !getcwd(cwd,sizeof cwd) || !field(&k,cwd) || !field(&k,cmd[0]) ||
-        !field(&k,cmd[1]) || !field(&k,cmd[2]) || !field(&k,cmd[5]) ||
+        !field(&k,cmd[1]) || !field(&k,cmd[2]) || !field(&k,cmd[5]) || !field(&k,cmd[6] ? cmd[6] : "") ||
         !tool(b,&k,"/proc/self/exe",true) || !tool(b,&k,cmd[0],true) ||
         !tool(b,&k,"ld",false)) return false;
     for (int i=0; settings[i]; ++i) {

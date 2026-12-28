@@ -145,6 +145,7 @@ static inline int strict_float(unsigned op, unsigned width, uint64_t a, uint64_t
     uint64_t sign=UINT64_C(1)<<(width-1);
     uint64_t inf=strict_infinity(width);
     if (op==FP_FINITE) { *result=(a & (sign-1))<inf; return 0; }
+    if (op==FP_ABS) { *result=a & (sign-1); return 0; }
     if (op==FP_NEG) { *result=(width==32 ? (uint32_t)a : a) ^ sign; return 0; }
     uint64_t bits;
     if (width==32) {

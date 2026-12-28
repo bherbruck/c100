@@ -177,6 +177,65 @@ static void number(Emitter *e, Ins x) {
     store(e, x.dst, z);
 }
 
+static unsigned floating_operand(Emitter *e, unsigned at, unsigned bits, const char *type) {
+    unsigned a=narrow(e,at,bits), z=++e->id;
+    line("  %%v%u = bitcast i%u %%v%u to %s\n",z,bits,a,type);
+    return z;
+}
+
+/* Keep source operands as words at frame boundaries, including NaN payloads.
+ * No fast-math flags or implicit multiply/add contraction. */
+static void floating(Emitter *e, Ins x) {
+    unsigned op=(x.imm>>16)&65535, bits=x.imm&65535;
+    const char *type=bits==32 ? "float" : "double";
+    line("  call void @rt_float_env(ptr %%m, i64 %zu, i64 %zu)\n",x.span.start,x.span.end);
+    if (op==FP_NEG || op==FP_ABS || op==FP_FINITE) {
+        uint64_t sign=UINT64_C(1)<<(bits-1);
+        unsigned a=load(e,x.a), z=++e->id;
+        line("  %%v%u = %s i64 %%v%u, %" PRIu64 "\n",z,op==FP_NEG ? "xor" : "and",
+             a,op==FP_NEG ? sign : sign-1);
+        if (op==FP_FINITE) {
+            uint64_t infinity=bits==32 ? UINT32_C(0x7f800000) : UINT64_C(0x7ff0000000000000);
+            unsigned cmp=++e->id;
+            line("  %%v%u = icmp ult i64 %%v%u, %" PRIu64 "\n",cmp,z,infinity);
+            z=++e->id;
+            line("  %%v%u = zext i1 %%v%u to i64\n",z,cmp);
+        }
+        store(e,x.dst,z);
+        return;
+    }
+    unsigned a=floating_operand(e,x.a,bits,type), b=floating_operand(e,x.b,bits,type);
+    unsigned z=++e->id;
+    if (op>=EQ && op<=GE) {
+        static const char *const pred[]={"oeq","une","olt","ole","ogt","oge"};
+        line("  %%v%u = fcmp %s %s %%v%u, %%v%u\n",z,pred[op-EQ],type,a,b);
+        unsigned word=++e->id;
+        line("  %%v%u = zext i1 %%v%u to i64\n",word,z);
+        store(e,x.dst,word);
+        return;
+    }
+    if (op==FP_FUSED) {
+        unsigned c=floating_operand(e,x.imm>>32,bits,type);
+        line("  %%v%u = call %s @llvm.fma.f%u(%s %%v%u, %s %%v%u, %s %%v%u)\n",
+             z,type,bits,type,a,type,b,type,c);
+    } else {
+        static const char *const arithmetic[]={"fadd","fsub","fmul","fdiv"};
+        line("  %%v%u = %s %s %%v%u, %%v%u\n",z,arithmetic[op],type,a,b);
+    }
+    unsigned nan=++e->id, raw=++e->id, normalized=++e->id;
+    uint64_t canonical=bits==32 ? UINT32_C(0x7fc00000) : UINT64_C(0x7ff8000000000000);
+    line("  %%v%u = fcmp uno %s %%v%u, %%v%u\n",nan,type,z,z);
+    line("  %%v%u = bitcast %s %%v%u to i%u\n",raw,type,z,bits);
+    line("  %%v%u = select i1 %%v%u, i%u %" PRIu64 ", i%u %%v%u\n",
+         normalized,nan,bits,canonical,bits,raw);
+    if (bits==32) {
+        unsigned word=++e->id;
+        line("  %%v%u = zext i32 %%v%u to i64\n",word,normalized);
+        normalized=word;
+    }
+    store(e,x.dst,normalized);
+}
+
 static void instruction(Emitter *e, Ins x, unsigned pc) {
     unsigned a, b, d, z = ++e->id;
     size_t s = x.span.start, end = x.span.end;
@@ -252,6 +311,13 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
         break;
     }
     case K_OP: number(e, x); break;
+    case K_FLOAT: floating(e,x); break;
+    case K_FLOAT_CAST:
+        a=load(e,x.a);
+        line("  %%v%u = call i64 @rt_float_cast(ptr %%m, i32 %u, i32 %" PRIu64 ", i64 %%v%u, i64 %zu, i64 %zu)\n",
+             z,x.b,x.imm,a,s,end);
+        store(e,x.dst,z);
+        break;
     case K_CAST:
         a = load(e, x.a);
         if (e->core) {
@@ -743,6 +809,11 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
          "declare i64 @rt_alloc(ptr,ptr,i32,i32,i64,i64)\n"
          "declare void @rt_free(ptr,i64,i64,i64)\n"
          "declare i64 @rt_mark(ptr)\ndeclare void @rt_release(ptr,i64)\n",target,move_helper(e));
+    if (!core && !host)
+        line("declare void @rt_float_env(ptr,i64,i64)\n"
+             "declare i64 @rt_float_cast(ptr,i32,i32,i64,i64,i64)\n"
+             "declare float @llvm.fma.f32(float,float,float)\n"
+             "declare double @llvm.fma.f64(double,double,double)\n");
     if (packed) line("declare i32 @llvm.vector.reduce.add.v16i32(<16 x i32>)\n"
                      "declare hidden ptr @c100_reserve(ptr,i32,i64,i64)\n");
     if (core) line("declare void @llvm.memset.inline.p0.i64(ptr, i8, i64, i1)\n"

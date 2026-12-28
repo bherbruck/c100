@@ -17,7 +17,8 @@ static void collect_templates(Checker *c, Module *m) {
         unsigned count = 0;
         EACH(t,fn->type_params) {
             if (++count > 32) BAD(t,"At most 32 type parameters are supported");
-            if (lookup(c,m,t->name) || intrinsic(t->name) || IS(t->name,"result"))
+            if (IS(t->name,"f32") || IS(t->name,"f64") ||
+                lookup(c,m,t->name) || intrinsic(t->name) || IS(t->name,"result"))
                 FAIL(t,"E0302","Type parameter '%s' shadows a visible name",t->name);
             for (Node *p=fn->type_params; p!=t; p=p->next)
                 if (IS(p->name,t->name)) FAIL(t,"E0302","Duplicate type parameter '%s'",t->name);

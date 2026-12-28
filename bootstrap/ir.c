@@ -47,7 +47,7 @@ unsigned capture_alignment(Node *p) {
     if (p->flags & F_REF) return 8;
     Type *t = p->type;
     if (t->kind == TY_BOOL) return 1;
-    if (t->kind == TY_INT || t->kind == TY_ENUM) return t->bits/8;
+    if (t->kind == TY_INT || t->kind == TY_FLOAT || t->kind == TY_ENUM) return t->bits/8;
     return 8;
 }
 
@@ -152,7 +152,7 @@ static void entry_constant(Builder *b, Node *n, unsigned dst, Function *target) 
 
 static unsigned encoding(Type *t) {
     unsigned bits = t->kind == TY_BOOL ? 1 : t->kind == TY_ENUM ? 32 : t->bits;
-    return (t->is_signed ? SIGNED : 0) | bits;
+    return (t->kind == TY_FLOAT ? FLOATING : t->is_signed ? SIGNED : 0) | bits;
 }
 
 static Function *declare(Builder *b, Node *decl) {
@@ -276,7 +276,7 @@ static unsigned expr(Builder *b, Node *n) {
     unsigned a, v;
     Node *d = n->binding;
     switch (n->kind) {
-    case N_BOOL: case N_INT:
+    case N_BOOL: case N_INT: case N_FLOAT:
         emit(b, n, K_CONST, r, 0, 0, n->value);
         break;
     case N_DOT: case N_ID:
@@ -305,6 +305,8 @@ static unsigned expr(Builder *b, Node *n) {
         if (!strcmp(n->name, "move")) return a;
         if (!strcmp(n->name, "*")) emit(b, n, K_LOAD, r, a, 0, size);
         else if (!strcmp(n->name, "!")) emit(b, n, K_OP, r, a, a, (NOT<<16)|1);
+        else if (n->type->kind == TY_FLOAT)
+            emit(b,n,K_FLOAT,r,a,0,(FP_NEG<<16)|n->type->bits);
         else emit(b, n, K_OP, r, constant(b, n, 0), a, (SUB<<16)|encoding(n->type));
         break;
     case N_BINARY: {
@@ -322,12 +324,26 @@ static unsigned expr(Builder *b, Node *n) {
         unsigned i = 0;
         while (i < sizeof(ops)/sizeof(*ops) && strcmp(n->name, ops[i])) i++;
         if (i > GE) abort();
-        emit(b, n, K_OP, r, a, v, (i<<16)|encoding(n->left->type));
+        if (n->left->type->kind == TY_FLOAT)
+            emit(b,n,K_FLOAT,r,a,v,(i<<16)|n->left->type->bits);
+        else emit(b, n, K_OP, r, a, v, (i<<16)|encoding(n->left->type));
         break;
     }
     case N_CAST:
         a = expr(b, n->left);
-        emit(b, n, K_CAST, r, a, encoding(n->left->type), encoding(n->type));
+        emit(b,n,n->type->kind == TY_FLOAT || n->left->type->kind == TY_FLOAT ?
+             K_FLOAT_CAST : K_CAST,r,a,encoding(n->left->type),encoding(n->type));
+        break;
+    case N_FLOAT_BUILTIN:
+        a = expr(b,n->args);
+        if (!strcmp(n->name,"fma")) {
+            v = expr(b,n->args->next);
+            uint64_t third = expr(b,n->args->next->next);
+            emit(b,n,K_FLOAT,r,a,v,(third<<32)|(FP_FUSED<<16)|n->type->bits);
+        } else if (!strcmp(n->name,"finite") || !strcmp(n->name,"abs")) {
+            unsigned op = !strcmp(n->name,"finite") ? FP_FINITE : FP_ABS;
+            emit(b,n,K_FLOAT,r,a,0,(op<<16)|n->args->type->bits);
+        } else return a; /* Bit conversions preserve the entire cell. */
         break;
     case N_AWAIT: case N_SPAWN:
         a = expr(b,n->left);
@@ -612,6 +628,18 @@ static bool valid(Function *f, Ins x) {
     case K_INDEX: return range(f,x.a,2) && x.b < f->slots && x.imm;
     case K_VIEW: return range(f,x.a,2) && range(f,x.b,2) && range(f,x.dst,2) && x.imm;
     case K_OP: return x.b < f->slots && (x.imm>>16) <= NOT && numeric(x.imm & 65535);
+    case K_FLOAT: {
+        unsigned op=(x.imm>>16)&65535, bits=x.imm&65535;
+        return (bits==32 || bits==64) && x.b < f->slots &&
+               (op<=DIV || (op>=EQ && op<=GE) || (op>=FP_NEG && op<=FP_ABS)) &&
+               (op==FP_FUSED ? (x.imm>>32)<f->slots : (x.imm>>32)==0);
+    }
+    case K_FLOAT_CAST: {
+        bool a=x.b==(FLOATING|32) || x.b==(FLOATING|64);
+        bool b=x.imm==(FLOATING|32) || x.imm==(FLOATING|64);
+        return (a || b) && (a || (numeric(x.b) && (x.b&255)>1)) &&
+               (b || (numeric(x.imm) && (x.imm&255)>1));
+    }
     case K_CAST: return numeric(x.b) && numeric(x.imm);
     case K_GUARD: return x.imm >= CHECK && x.imm <= INVARIANT;
     case K_BRANCH: return x.b <= 1 && x.imm < f->count;
@@ -731,7 +759,7 @@ Program *lower(Context *ctx, Program *previous, const Module *prior, EditKind ed
 void dump_ir(Program *p, FILE *out) {
     static const char *const ops[] = {"const","copy","addr","load","store","offset",
         "index","view","op","cast","guard","branch","jump","call","ret","alloc","free","mark","release","pack","unpack",
-        "cold","await","spawn","pause","cancel","cancelled","read_byte","now_ticks"};
+        "cold","await","spawn","pause","cancel","cancelled","read_byte","now_ticks","float","float_cast"};
     for (Function *f = p->first; f; f = f->next) {
         fprintf(out, "fn %u %s slots=%u input=%u result=%u callable_bytes=%u\n",
                 f->id, f->name ? f->name : "<lambda>", f->slots, f->input,

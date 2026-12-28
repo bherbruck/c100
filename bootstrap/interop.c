@@ -330,7 +330,7 @@ int c_api(Context *c, Program *p, const Options *o, const CExports *request) {
                  !strcmp(o->opt,"2") ? "-O2" : "-O0", "-o",path[LIBRARY],
                  "-std=c99","-I",headers,"-shared","-fPIC","-Wl,-z,defs",
                  "-Xlinker","--version-script","-Xlinker",path[MAP],
-                 path[ADAPTER],path[IR],rt,NULL};
+                 path[ADAPTER],path[IR],rt,c->uses_float ? "-lm" : NULL,NULL};
     if (spawn_tool(cmd) || !library(path[LIBRARY],api)) {
         fputs("c100: failed to build the requested C API exports\n",stderr);
         goto cleanup;

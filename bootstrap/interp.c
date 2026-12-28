@@ -72,6 +72,10 @@ static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args
             break;
         }
         case K_OP: *d = rt_number(m, x->imm >> 16, x->imm & 65535, *a, v[x->b], s, e); break;
+        case K_FLOAT:
+            *d = rt_float(m,(x->imm>>16)&65535,x->imm&65535,*a,v[x->b],v[x->imm>>32],s,e);
+            break;
+        case K_FLOAT_CAST: *d = rt_float_cast(m,x->b,x->imm,*a,s,e); break;
         case K_CAST: *d = rt_cast(m, x->b, x->imm, *a, s, e); break;
         case K_GUARD: if (!*a) rt_fail(m, x->imm, s, e); break;
         case K_BRANCH:

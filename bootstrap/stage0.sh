@@ -50,7 +50,7 @@ for source in bootstrap/*.c; do
     esac
     set -- "$@" "$source"
 done
-compile -DC100_INTERPRETER "$@" runtime/trap.c runtime/task.c -ldl -o "$stage/c100"
+compile -DC100_INTERPRETER "$@" runtime/trap.c runtime/task.c -ldl -lm -o "$stage/c100"
 
 # Verify every output before publishing any of them. Publish the driver last.
 for file in $outputs; do

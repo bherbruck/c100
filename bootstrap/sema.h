@@ -4,7 +4,7 @@
 
 typedef enum {
     TY_ERROR, TY_VOID, TY_INT, TY_BOOL, TY_ENUM,
-    TY_STRUCT, TY_ARRAY, TY_PTR, TY_SLICE, TY_FN, TY_ARENA, TY_OPTION, TY_RESULT, TY_TASK, TY_JOIN
+    TY_STRUCT, TY_ARRAY, TY_PTR, TY_SLICE, TY_FN, TY_ARENA, TY_OPTION, TY_RESULT, TY_TASK, TY_JOIN, TY_FLOAT
 } TypeKind;
 
 /* Unknown is a distinct top element. It includes all known operations, so

@@ -136,8 +136,10 @@ def lexer(src):
         run(C100, "check", src, status=1)
     for name in ("f32", "f64"):
         src.write_text(f"module demo; i32 {name}(){{return 0;}}")
+        run(C100, "check", src)
+        src.write_text(f"module demo; type {name}=i32;")
         result = json.loads(run(C100, "check", src, "--json", status=1))
-        assert result["diagnostics"][0]["code"] == "E0100"
+        assert result["diagnostics"][0]["code"] == "E0302"
 
 
 if __name__ == "__main__":

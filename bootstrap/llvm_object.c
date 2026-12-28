@@ -210,6 +210,7 @@ int live_object(Context *ctx, Options *o, const char *ir, char *obj, char *out, 
         return 2;
     }
     if (done==LAST || ++worker.jobs==BATCH) retire();
-    char *link[] = {"ld","-shared","-z","noexecstack","-o",out,obj,rt,tasks,NULL};
+    char *link[] = {"ld","-shared","-z","noexecstack","-o",out,obj,rt,tasks,NULL,NULL};
+    if (ctx->uses_float) link[tasks ? 9 : 8] = "-lm";
     return spawn_tool(link);
 }

@@ -65,10 +65,10 @@ $(MISSING:.d=.o): FORCE
 # The PIC runtime objects must be beside each compiler, but are only linked
 # into programs it generates.
 build/c100: $(OBJECTS) build/.link | $(RUNTIME)
-	$(CC) $(CFLAGS) $(OBJECTS) $(LDFLAGS) -ldl -o $@
+	$(CC) $(CFLAGS) $(OBJECTS) $(LDFLAGS) -ldl -lm -o $@
 
 build/c100-sanitize: $(SANOBJECTS) build/.link | $(RUNTIME)
-	$(CC) $(SANFLAGS) -no-pie $(SANOBJECTS) $(LDFLAGS) -ldl -o $@
+	$(CC) $(SANFLAGS) -no-pie $(SANOBJECTS) $(LDFLAGS) -ldl -lm -o $@
 
 TEST_CC ?= build/c100
 

@@ -32,7 +32,7 @@ static bool letter(char c) {
 static TokenKind classify(const char *s) {
     static const char *const names[] = {
         "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize",
-        "f32", "f64", "bool", "void"
+        "bool", "void"
     };
     static const char *const words[] = {
         "module", "import", "pub", "type", "struct", "enum", "const",
@@ -494,8 +494,8 @@ static Node *atom(Parser *p) {
     if (is(t, "(")) return parenthesized(p);
     if (is(t, "fn")) return lambda(p);
     Node *n = node(p, N_ID);
-    if (kind(t) == INT) {
-        n->kind = N_INT;
+    if (kind(t) == INT || kind(t) == FLOAT) {
+        n->kind = kind(t) == INT ? N_INT : N_FLOAT;
         n->name = advance(p);
     } else if (is(t, "true") || is(t, "false")) {
         n->kind = N_BOOL;
@@ -536,7 +536,7 @@ static Node *prefix(Parser *p) {
         /* Keep ordinary calls, subscripts and arithmetic on existing
          * identifiers in synchronous code. Unambiguous uses outside async
          * still reach the checker for a targeted diagnostic. */
-        if (kind(u) == ID || kind(u) == INT || is(u, "fn") || is(u, "cast") ||
+        if (kind(u) == ID || kind(u) == INT || kind(u) == FLOAT || is(u, "fn") || is(u, "cast") ||
             is(u, "true") || is(u, "false") || is(u, "!") || is(u, "&") ||
             is(u, "move") || is(u, "slice") ||
             (p->async_body && (is(u, "(") || is(u, "[") || is(u, "-") || is(u, "*")))) {
@@ -861,13 +861,17 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
         CHILD(params); CHILD(type_ref); CHILD(clauses); CHILD(body);
         CHILD(type_params); CHILD(type_args); CHILD(effect_names);
         CHILD(other); CHILD(captures); CHILD(right); CHILD(args);
-        if (n->kind == N_PAUSE || n->kind == N_READ_BYTE) {
+        if (n->kind == N_ACCURACY) {
+            copy->kind = N_ENSURES;
+            copy->right = NULL;
+            copy->left = clone_tree(p,n->variant_callee,base,offset,false);
+        } else if (n->kind == N_PAUSE || n->kind == N_READ_BYTE) {
             copy->kind = N_AWAIT;
             copy->left = clone_tree(p,n->pause_call,base,offset,false);
         } else CHILD(left);
         /* Intrinsic and constructor names are contextual. Re-resolve after edits. */
         if (n->kind == N_BORROW_FN || n->kind == N_CANCEL || n->kind == N_CANCELLED ||
-            n->kind == N_NOW_TICKS) {
+            n->kind == N_NOW_TICKS || n->kind == N_FLOAT_BUILTIN) {
             copy->kind = N_CALL;
             copy->name = NULL;
         }

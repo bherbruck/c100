@@ -194,7 +194,7 @@ int main(int argc, char **argv) {
 ''')
     binary = work / "lifetime"
     run([os.environ.get("CC", "cc"), "-std=c99", "-O2", "-DC100_INTERPRETER", "-I", ROOT,
-         probe, ROOT/"runtime/task.c", ROOT/"runtime/trap.c", "-o", binary])
+         probe, ROOT/"runtime/task.c", ROOT/"runtime/trap.c", "-lm", "-o", binary])
     with connection() as (reader, writer):
         fd = reader.fileno()
         writer.sendall(b"*")

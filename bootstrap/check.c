@@ -1,4 +1,5 @@
 #include "sema.h"
+#include "decimal.h"
 #include "semantic_cache.h"
 #include <errno.h>
 #include <setjmp.h>
@@ -26,6 +27,8 @@ static Type primitives[] = {
     { .kind=TY_INT, .name="isize", .bits=64, .is_signed=true },
     INT_TYPE(i,8,true), INT_TYPE(i,16,true), INT_TYPE(i,64,true),
     INT_TYPE(u,8,false), INT_TYPE(u,16,false), INT_TYPE(u,64,false),
+    { .kind=TY_FLOAT, .name="f32", .bits=32 },
+    { .kind=TY_FLOAT, .name="f64", .bits=64 },
 };
 #define VOID (&primitives[0])
 #define BOOL (&primitives[1])
@@ -34,6 +37,12 @@ static Type primitives[] = {
 #define USIZE (&primitives[4])
 #define U8 (&primitives[9])
 #define U64 (&primitives[11])
+#define F32 (&primitives[12])
+#define F64 (&primitives[13])
+
+static bool numeric(Type *t) {
+    return t && (t->kind == TY_INT || t->kind == TY_FLOAT);
+}
 
 typedef struct Symbol {
     Node *decl;
@@ -171,7 +180,11 @@ static void bind(Checker *c, Node *n, bool global) {
         EACH(t,c->instance->generic_origin->type_params)
             if (IS(s,t->name)) FAIL(n,"E0302","Name '%s' shadows a type parameter",s);
     }
-    if (intrinsic(s) || IS(s,"result") || lookup(c,n->module,s))
+    /* f32 and f64 are contextual so existing generated value names
+     * remain valid. Never let a type declaration silently hide one. */
+    bool type_name = n->kind==N_ALIAS || n->kind==N_STRUCT || n->kind==N_ENUM;
+    if ((type_name && (IS(s,"f32") || IS(s,"f64"))) ||
+        intrinsic(s) || IS(s,"result") || lookup(c,n->module,s))
         FAIL(n,"E0302","Name '%s' is reserved or already visible",s);
     push(c, global ? bucket(n->module,s) : &c->locals, n);
 }
@@ -220,8 +233,14 @@ static bool equal_expr(Comparison *m, Node *a, Node *b) {
             b->binding->kind != N_PARAM || a->binding->index != b->binding->index)
             return false;
     }
-    if (a->kind == N_INT || a->kind == N_BOOL) return a->value == b->value;
+    if (a->kind == N_INT || a->kind == N_FLOAT || a->kind == N_BOOL) return a->value == b->value;
     if (a->kind != N_ID && a->name && (!b->name || !IS(a->name,b->name))) return false;
+    if (a->kind == N_FLOAT_BUILTIN) {
+        Node *x=a->args, *y=b->args;
+        for (; x && y; x=x->next, y=y->next)
+            if (!equal_expr(m,x,y)) return false;
+        return !x && !y;
+    }
     return equal_expr(m,a->left,b->left) && equal_expr(m,a->right,b->right);
 }
 
@@ -235,7 +254,8 @@ static bool invocation(Comparison *m, const Type *a, const Type *b) {
     x = a->decl->clauses;
     y = b->decl->clauses;
     for (; x && y; x=x->next,y=y->next)
-        if (x->kind != y->kind || !equal_expr(m,x->left,y->left)) return false;
+        if (x->kind==N_ACCURACY || y->kind==N_ACCURACY ||
+            x->kind != y->kind || !equal_expr(m,x->left,y->left)) return false;
     return !x && !y;
 }
 
@@ -379,7 +399,7 @@ static Type *resolve(Checker *c, Node *n) {
     }
     case N_ALIAS: case N_CONST:
         t = resolve(c,n->type_ref);
-        if (n->kind == N_CONST && t->kind != TY_INT && t != BOOL && t->kind != TY_ENUM)
+        if (n->kind == N_CONST && !numeric(t) && t != BOOL && t->kind != TY_ENUM)
             BAD(n,"Expected a scalar constant");
         break;
     case N_ENUM: case N_STRUCT:
@@ -452,6 +472,7 @@ static Type *resolve(Checker *c, Node *n) {
     }
     c->depth--;
     n->state = 0;
+    if (t->kind == TY_FLOAT) c->ctx->uses_float = true;
     return n->type = t;
 }
 
@@ -461,6 +482,14 @@ static uint64_t mask(Type *t) {
 
 static void literal(Checker *c, Node *n, Type *t) {
     bool negative = n->name[0] == '-';
+    if (t->kind == TY_FLOAT) {
+        char *spelling = n->name + negative;
+        Source src = {.data=spelling,.length=strlen(spelling)};
+        if (!decimal_bits(c->ctx,(Span){&src,0,src.length},t->bits,&n->value))
+            FAIL(n,"E0401","Invalid or excessive %s literal",t->name);
+        if (negative) n->value ^= UINT64_C(1) << (t->bits-1);
+        return;
+    }
     uint64_t v = decimal(c,n,n->name + negative);
     if (negative && !t->is_signed) BAD(n,"Unsigned literal cannot be negative");
     uint64_t max = t->is_signed ? (mask(t) >> 1) + negative : mask(t);
@@ -680,7 +709,43 @@ static Type *consume(Checker *c, Node *n) {
     return join;
 }
 
+static bool untyped(Node *n);
+
+static Type *float_builtin(Checker *c, Node *n, Type *expected) {
+    char *name = n->left->name;
+    bool fused = IS(name,"fma"), finite = IS(name,"finite"), absolute = IS(name,"abs");
+    bool bits = IS(name,"f32_bits") || IS(name,"f64_bits");
+    if (!(fused || finite || absolute || bits || IS(name,"f32_from_bits") || IS(name,"f64_from_bits"))
+        || lookup(c,n->module,name)) return NULL;
+    Node *a = n->args;
+    if (!a || (fused ? !a->next || !a->next->next || a->next->next->next : a->next != NULL))
+        BAD(n,"Wrong number of arguments to %s",name);
+    if (c->clause == N_CONST) BAD(n,"Floating intrinsic in constant");
+    n->kind = N_FLOAT_BUILTIN;
+    n->name = name;
+    if (finite || fused || absolute) {
+        Type *t = !finite && expected && expected->kind == TY_FLOAT ? expected : NULL;
+        Node *first = a;
+        if (!t) {
+            EACH(x,a) if (!untyped(x)) { first=x; break; }
+            if (untyped(first)) t=F64;
+        }
+        t = expr(c,first,t);
+        if (t->kind != TY_FLOAT) BAD(n,"%s requires floating operands",name);
+        EACH(x,a) if (x != first) expr(c,x,t);
+        return finite ? BOOL : t;
+    }
+    Type *u = name[1]=='3' ? U32 : U64;
+    Type *f = name[1]=='3' ? F32 : F64;
+    expr(c,a,bits ? f : u);
+    return bits ? u : f;
+}
+
 static Type *call(Checker *c, Node *n, Type *expected) {
+    if (!n->type_args && n->left->kind == N_ID) {
+        Type *t = float_builtin(c,n,expected);
+        if (t) return t;
+    }
     if (c->clause) BAD(n,"Calls are forbidden in specifications and constants");
     if (erasure(c,n)) RESOURCE(n,"borrow_fn is only valid as a callback argument");
     if (!n->type_args && n->left->kind == N_ID) {
@@ -746,8 +811,8 @@ static Type *unary(Checker *c, Node *n, Type *expected) {
     Node *a = n->left;
     if (IS(op,"!")) return expr(c,a,BOOL);
     if (IS(op,"-")) {
-        Type *t = expr(c,a,expected && expected->kind == TY_INT ? expected : NULL);
-        if (t->kind != TY_INT) BAD(n,"Negation requires an integer");
+        Type *t = expr(c,a,numeric(expected) ? expected : NULL);
+        if (!numeric(t)) BAD(n,"Negation requires a number");
         return t;
     }
     if (c->clause) BAD(n,"Forbidden operation in a specification or constant");
@@ -774,10 +839,16 @@ static Type *unary(Checker *c, Node *n, Type *expected) {
 }
 
 static bool untyped(Node *n) {
-    if (n->kind == N_INT) return true;
+    if (n->kind == N_INT || n->kind == N_FLOAT) return true;
     if (n->kind == N_UNARY && IS(n->name,"-")) return untyped(n->left);
     return n->kind == N_BINARY && strchr("+-*/%",n->name[0]) &&
         untyped(n->left) && untyped(n->right);
+}
+
+/* Called only on untyped arithmetic subtrees. */
+static bool has_decimal(Node *n) {
+    if (n->kind == N_FLOAT) return true;
+    return (n->left && has_decimal(n->left)) || (n->right && has_decimal(n->right));
 }
 
 static Type *binary(Checker *c, Node *n, Type *expected) {
@@ -789,12 +860,14 @@ static Type *binary(Checker *c, Node *n, Type *expected) {
     }
     bool arithmetic = strchr("+-*/%",op[0]) != NULL;
     bool equality = IS(op,"==") || IS(op,"!=");
-    Type *hint = arithmetic && expected && expected->kind == TY_INT ? expected : NULL;
+    Type *hint = arithmetic && numeric(expected) ? expected : NULL;
     Node *a = n->left, *b = n->right;
+    if (!hint && untyped(a) && untyped(b) && (has_decimal(a) || has_decimal(b))) hint = F64;
     if (!hint && untyped(a) && !untyped(b)) { a=n->right; b=n->left; }
     Type *t = expr(c,a,hint);
     expr(c,b,t);
-    if (t->kind != TY_INT && !(equality && (t == BOOL || t->kind == TY_ENUM)))
+    if (t->kind == TY_FLOAT && IS(op,"%")) BAD(n,"Remainder requires integers");
+    if (!numeric(t) && !(equality && (t == BOOL || t->kind == TY_ENUM)))
         BAD(n,"Incompatible operands for '%s'",op);
     return arithmetic ? t : BOOL;
 }
@@ -940,8 +1013,9 @@ static Type *expr(Checker *c, Node *n, Type *expected) {
     else switch (n->kind) {
     case N_AWAIT: case N_SPAWN: t = consume(c,n); break;
     case N_TRY: t = propagate(c,n,expected); break;
-    case N_INT:
-        t = expected && expected->kind == TY_INT ? expected : I32;
+    case N_FLOAT: case N_INT:
+        t = numeric(expected) && (n->kind == N_INT || expected->kind == TY_FLOAT)
+            ? expected : n->kind == N_FLOAT ? F64 : I32;
         literal(c,n,t);
         break;
     case N_BOOL:
@@ -961,8 +1035,11 @@ static Type *expr(Checker *c, Node *n, Type *expected) {
     case N_CALL: t = call(c,n,expected); break;
     case N_CAST:
         t = resolve(c,n->type_ref);
-        if (t->kind != TY_INT || expr(c,n->left,NULL)->kind != TY_INT)
-            BAD(n,"cast requires integer source and destination");
+        if (!numeric(t) || !numeric(expr(c,n->left,t->kind == TY_FLOAT &&
+                                               (n->left->kind == N_FLOAT || n->left->kind == N_INT ||
+                                                (n->left->kind == N_UNARY && IS(n->left->name,"-") &&
+                                                 n->left->left->kind == N_FLOAT)) ? t : NULL)))
+            BAD(n,"cast requires numeric source and destination");
         break;
     case N_INDEX: {
         Type *base = expr(c,n->left,NULL);
@@ -979,6 +1056,7 @@ static Type *expr(Checker *c, Node *n, Type *expected) {
         break;
     default: BAD(n,"Expected an expression");
     }
+    if (t->kind == TY_FLOAT) c->ctx->uses_float = true;
     n->type = t;
     if (expected && !assignable(c,n,expected,t)) {
         if (t->kind == TY_FN && expected->kind == TY_FN)
@@ -1011,11 +1089,16 @@ static uint64_t eval(Checker *c, Node *n) {
 }
 
 static uint64_t eval_inner(Checker *c, Node *n) {
-    if (n->kind == N_INT || n->kind == N_BOOL) return n->value;
+    if (n->kind == N_INT || n->kind == N_FLOAT || n->kind == N_BOOL) return n->value;
     if (n->kind == N_ID || n->kind == N_DOT) {
         if (n->binding && n->binding->kind == N_MEMBER) return n->binding->value;
         if (n->binding && n->binding->kind == N_CONST) return constant(c,n->binding);
         BAD(n,"Expected scalar constant");
+    }
+    if (n->type->kind == TY_FLOAT || n->left->type->kind == TY_FLOAT) {
+        if (n->kind == N_UNARY && IS(n->name,"-"))
+            return eval(c,n->left) ^ (UINT64_C(1) << (n->type->bits-1));
+        BAD(n,"Floating constants require a literal or a constant reference");
     }
     uint64_t x = eval(c,n->left);
     Type *t = n->left->type;
@@ -1274,7 +1357,7 @@ static void replay_bind(Checker *c, Node *n) {
  * current nominal declarations. The eligibility walk bounds expansion
  * including repeated references to the same alias. */
 static Type *replay_payload(Checker *c,Node *at,Type *old) {
-    if (!old || old->kind==TY_INT || old->kind==TY_BOOL || old->kind==TY_VOID) return old;
+    if (!old || numeric(old) || old->kind==TY_BOOL || old->kind==TY_VOID) return old;
     if (old->kind==TY_STRUCT || old->kind==TY_ENUM) {
         for (Module *m=c->ctx->modules;m;m=m->next) if (IS(m->name,old->decl->module->name)) {
             const Node *d=semantic_global(m,old->decl->name);
