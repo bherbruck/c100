@@ -157,7 +157,8 @@ in different scopes. The root file uses the supplied relative path.
 For an import, `file` is the module path relative to its directory
 grant, such as `support/lib.c100` under the project or `std/math.c100`
 under the installation. An imported function use spans the qualifier
-and name. A field use selects its name. The index lists no unrelated
+and name. A field read spans its receiver and name. An initializer spans
+the field name and value. Enum members include the qualifier. The index lists no unrelated
 declarations from dependencies.
 
 Functions, constants, aliases, structs and enums have module-qualified
@@ -212,10 +213,17 @@ task body. The `creation` range identifies the original constructor
 through an intermediate local, spawn, cancellation and join. Joining
 does not charge the task body's effects again.
 
-The [hosted index](discovery.md#where-the-information-comes-from)
-also emits duplicate name uses from specialization bodies. The
-standalone `symbols` table follows original name tokens. Type displays
-and selection spans can differ. Expanded reports
+Each root specialization contributes a function declaration, parameter
+and local declarations, and uses to `symbols`. Their byte ranges refer
+to the template source. Multiple rows may share the same span. Check
+`typeArguments` on functions and `type` on local and parameter rows.
+Named callback declarations include `callable` metadata. Captures have
+kind `capture`, and the declaration of a shared capture includes `&`.
+
+The standalone index displays qualified names and resolved types
+where the [hosted index](discovery.md#where-the-information-comes-from)
+gives type categories. It also reports template names, local arenas
+and parameters in real-valued accuracy clauses. Expanded reports
 still have the compact JSON size limit. A report that exceeds it
 produces `-32603` with no partial results.
 

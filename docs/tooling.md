@@ -57,8 +57,14 @@ specializations, call sites and task events. The comparison checks the
 hosted `firstUse.file` against the input path and normalizes that field
 to the CLI's null root marker. It compares all other API fields directly,
 including the first-use byte span. Row order may differ. Duplicate rows
-and per-instance type arguments count. Separate editor and MCP tests
-exercise name resolution and imports in the `symbols` table.
+and per-instance type arguments count.
+
+The comparison requires every hosted `symbols` row, including all
+specialized declarations and repeated name uses. It normalizes the
+root filename and reduces the standalone type display to the hosted
+type category. Additional template declarations, arena names and
+parameter uses in accuracy annotations are counted separately. The
+editor and MCP tests also exercise name resolution across imports.
 
 The LLVM check selects accepted inputs containing the text `i32 main()`
 with optional whitespace. For each, CI requests LLVM from both backends

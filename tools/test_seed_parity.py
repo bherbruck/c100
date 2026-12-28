@@ -203,6 +203,58 @@ def compare_native(cli, opt, source, origin, reference, flags=(), bound=False):
     return "matchedTrap" if native.returncode else "matchedResult"
 
 
+def symbol_rows(expected, actual, source, totals):
+    """Compare each hosted binding, preserving duplicate instantiated bodies."""
+    # The standalone human-readable type includes e.g. slice element
+    # types and qualified names. Compare to the hosted type category.
+    functions = {(r["definition"], r["type"]) for r in actual if "callable" in r}
+    def category(row):
+        text = row["type"]
+        # fn()->u8[2] is a callable returning an array. Arrays of
+        # callbacks do not carry declaration-level callable metadata.
+        if (row["definition"], text) in functions:
+            assert text.startswith(("fn(", "fn_ref(", "closure fn(", "async fn(")), row
+            return "function"
+        if text.endswith("]"):
+            return "array"
+        if text.startswith(("fn(", "fn_ref(", "closure fn(", "async fn(")):
+            return "function"
+        if text.endswith("*"):
+            return "pointer"
+        if text.startswith(("slice<", "slice_mut<")):
+            return "slice"
+        if text.startswith(("Result<", "Option<")):
+            return text.partition("<")[0]
+        if text.startswith(("Task<", "Join<")):
+            return text
+        return text.rsplit(".", 1)[-1]
+
+    def key(row):
+        return json.dumps(row, sort_keys=True)
+    host = Counter()
+    for row in expected:
+        assert row["file"] == str(source)
+        host[key(dict(row, file=None))] += 1
+    direct = Counter(key(dict(row, type=category(row))) for row in actual)
+    assert not host-direct, next(iter(host-direct))
+    totals["symbols"] += len(expected)
+    for extra, count in (direct-host).items():
+        r = json.loads(extra)
+        assert r["file"] is None and 0 <= r["start"] < r["end"] <= source.stat().st_size, r
+        if r["kind"] == "template" and r["declaration"]:
+            totals["templateNames"] += count
+        elif r["type"] == "arena":
+            totals["arenaNames"] += count
+        elif r["kind"] == "parameter" and not r["declaration"]:
+            # The hosted AST omits references in real-valued accuracy
+            # annotations. Require a matching real(parameter) site.
+            span = source.read_bytes()[r["start"]-5:r["end"]+1]
+            assert span == ("real(" + r["name"] + ")").encode(), r
+            totals["accuracyNames"] += count
+        else:
+            raise AssertionError(r)
+
+
 def compare_index(zero, cli, source, origin, totals):
     """Check full rows, preserving duplicate calls in different instantiations."""
     def index(argv):
@@ -233,6 +285,10 @@ def compare_index(zero, cli, source, origin, totals):
         a, b = rows(wanted), rows(actual[key])
         assert a == b, (origin, key, next(iter(a-b), None), next(iter(b-a), None))
         totals[key] += len(wanted)
+    try:
+        symbol_rows(expected["symbols"], actual["symbols"], source, totals)
+    except AssertionError as exc:
+        raise AssertionError((origin, "symbols", str(exc))) from exc
     totals["modules"] += 1
 
 
