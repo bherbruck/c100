@@ -1,13 +1,14 @@
 """Check timer planning, ready queue order and cancellation at the last yield."""
+import argparse
 import json
 from pathlib import Path
 import random
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve()
+CC = ROOT / "build/c100"
+STANDALONE = False
 EXAMPLE = ROOT / "examples/retry.c100"
 CANCEL = """module turns;
 import std.async;
@@ -27,7 +28,8 @@ async i32 example() {
 
 def exercise(path, out, clock, cancels, yields, answer=42):
     flags = ["--async", "example"]
-    p = subprocess.run([CC, "run", path, *flags, "--trace"], capture_output=True, timeout=20)
+    cmd = ["eval", path, "example"] if STANDALONE else ["run", path, *flags]
+    p = subprocess.run([CC, *cmd, "--trace"], capture_output=True, timeout=20)
     assert p.returncode == 0, (path, p.stderr, p.stdout[:300])
     result = json.loads(p.stdout)
     assert result["clock"] == clock and result["value"] == answer
@@ -48,15 +50,27 @@ def cases():
     return values
 
 
-def main():
-    result = json.loads(subprocess.check_output(
-        [CC, "prove", ROOT / "std/async.c100", "--strict", "--json"]))
+def verify(path):
+    if STANDALONE:
+        # std is an installed namespace. Prove the library as a dependency
+        # instead of asking the checked user root to declare a std module.
+        path.write_text("module probe; import std.async;")
+    else:
+        path = ROOT / "std/async.c100"
+    result = json.loads(subprocess.check_output([CC, "prove", path, "--strict", "--json"]))
     assert result["ok"] and result["progress"]["status"] == "unknown"
     assert all(r["status"] == "proved" for r in result["obligations"])
+    if STANDALONE:
+        assert {r["module"] for r in result["obligations"]} == {"std.async"}
+        assert result["progress"]["asyncFunctions"] == 2
     info = json.loads(subprocess.check_output([CC, "describe", "std.async.yield_turns", "--json"]))
     assert info["kind"] == "async" and info["examples"] == ["examples/retry.c100"]
+
+
+def main():
     with tempfile.TemporaryDirectory() as tmp:
         path, out = Path(tmp) / "run.c100", Path(tmp) / "test"
+        verify(path)
         exercise(EXAMPLE, out, 6, 0, 1, 0)
         for turns, pause in [(0, ""), (1, "await yield_now();"), (4294967295, "await yield_now();")]:
             path.write_text(CANCEL.replace("TURNS", str(turns)).replace("PAUSE", pause))
@@ -67,9 +81,29 @@ def main():
             checks.append(f"#check(math.backoff({initial},{retries},{cap})=={value});")
         path.write_text("module run;import std.math;async i32 example(){\n"
                         + "\n".join(checks) + "\nreturn 42;}")
+        if STANDALONE:
+            # The original generated body exceeds the standalone per-function
+            # budget. Keep that refusal and run all the checks in order using
+            # the same async entry with four ordinary helpers.
+            rejected = subprocess.run([CC, "check", path, "--json"], capture_output=True, timeout=20)
+            assert rejected.returncode == 1, rejected
+            issue = json.loads(rejected.stdout)["diagnostics"][0]
+            assert issue["code"] == "E0200" and issue["resource"] == "temporary-slots-per-function", issue
+            groups = [checks[i:i+50] for i in range(0, len(checks), 50)]
+            helpers = [f"void block{i}(){{" + "\n".join(group) + "}" for i, group in enumerate(groups)]
+            calls = [f"block{i}();" for i in range(len(groups))]
+            path.write_text("module run;import std.math;\n" + "\n".join(helpers)
+                            + "\nasync i32 example(){" + "".join(calls) + "return 42;}")
         exercise(path, out, 0, 0, 0)
     print("Async helpers passed 200 retry delays, virtual deadlines, yields and cancellation")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compiler", nargs="?", type=Path)
+    parser.add_argument("--standalone", action="store_true")
+    args = parser.parse_args()
+    STANDALONE = args.standalone
+    default = ROOT / "build/c100-ir-linux-x86_64/bin/c100" if STANDALONE else CC
+    CC = (args.compiler or default).resolve()
     main()
