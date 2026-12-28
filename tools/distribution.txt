@@ -134,8 +134,6 @@
 - bench/scope-lookup.json
 - bench/scope-lookup.md
 - bench/scope_lookup.py
-- bench/table-access.json
-- bench/table-access.md
 - bench/seed-llvm.md
 - bench/seed-results.md
 - bench/seed.py
@@ -146,6 +144,8 @@
 - bench/staging.md
 - bench/staging.py
 - bench/staging_driver.c
+- bench/table-access.json
+- bench/table-access.md
 - bench/task-replay-repeat.json
 - bench/task-replay.json
 - bench/task-replay.md
