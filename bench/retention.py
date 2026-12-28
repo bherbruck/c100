@@ -19,7 +19,7 @@ def grow(source, sample, count):
     lines = [line for line in sample.splitlines() if pattern.fullmatch(line)]
     if count and not lines:
         raise ValueError("supply an unbatched seed as --sample")
-    if count < 0 or (count and count*min(map(len, lines)) > 2000000):
+    if count < 0 or (count and count*min(map(len, lines)) > 4*1024*1024):
         raise ValueError("choose a nonnegative line count within the LSP frame")
     for i in range(0, count, 30):
         chosen = [lines[len(lines)*j//count] for j in range(i, min(i+30, count))]
@@ -76,7 +76,8 @@ def main():
         for path in args.sources:
             for count in args.lines:
                 source = grow(path.read_text(), sample, count)
-                if len(json.dumps(source, ensure_ascii=False).encode()) > 1999000:
+                if (len(source.encode()) > 4*1024*1024 or
+                        len(json.dumps(source, ensure_ascii=False).encode()) > 5*1024*1024-1000):
                     parser.error("choose a nonnegative line count that fits the LSP frame")
                 result = trial(args.compiler.resolve(), source, Path(name))
                 print(json.dumps(dict(path=str(path), added_lines=count, **result)))
