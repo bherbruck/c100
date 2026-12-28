@@ -25597,7 +25597,7 @@ void ivTextFailure(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
     if (code<10) { irByte(48); }
     irNum(code); irByte(32);
     if (id!=0) { capacityMessage(id,limit,requested,false); }
-    else { jsonMessage(code); }
+    else { jsonMessage(code,begin,end); }
     irByte(10);
     i32 sent=io_finish();
 }
