@@ -29,6 +29,9 @@ usage() {
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
         'c100 fuzz --project DIR NAME [--runs N] [--seed N] [--fuel N] [--locked DIR]' \
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
+        'c100 fuzz also accepts --save NEW_CASE and --from CASE' \
+        'c100 replay FILE CASE [--root DIR] [--locked PIN]' \
+        'c100 replay --project DIR CASE [--locked DIR]' \
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
         'c100 prove --project DIR --entry [--locked PINS] [--strict] [--timeout 0] --json' \
@@ -319,6 +322,9 @@ if [ "$outarg" != 0 ]; then
     out=$selected
     case $out in */|*.c100) fail 'invalid output path' ;; esac
     [ ! -L "$out" ] || fail 'symlink output'
+    if [ "$1" = fuzz ]; then
+        [ ! -e "$out" ] || fail 'case already exists'
+    fi
     if [ -e "$out" ]; then
         case $actions in
             '15 '*) fail 'C API requires a new directory' ;;
@@ -330,6 +336,9 @@ if [ "$outarg" != 0 ]; then
         done
     fi
     case $out in */*) parent=${out%/*}; parent=${parent:-/} ;; *) parent=. ;; esac
+    if [ "$1" = fuzz ] && [ "$project" = 61 ] && [ -n "$pins" ]; then
+        [ ! "$parent" -ef "$pins" ] || fail 'cannot save a case in the lock directory'
+    fi
 fi
 case $parent in /*) ;; *) parent=./$parent ;; esac
 # Only export commands consume the appended selector list.
@@ -1081,6 +1090,12 @@ case $actions in
 esac
 # Replay each requirement against the exact bytes used by the compiler.
 # The root still refers to the original project, never the scratch directory.
+# The planner reuses the bounded input stream of the editor symbol mode.
+case_words() {
+    "$bin/c100-plan" --editor-symbols < "$1"
+}
+campaign_source=${source:-}
+campaign_pin=$pin
 case $actions in
     55) exec "$bin/c100-ir" --serve-watch "$4" "$source" ;;
     56) exec "$bin/c100-ir" --serve-watch "$4" "$source" --require-cert "$7" "$8" ;;
@@ -1104,7 +1119,8 @@ EOF
     53) exec "$bin/c100-ir" --serve "$4" "$source" --require-cert "$6" "$7" ;;
     48) exec "$bin/c100-ir" --live "$source" --require-cert "$4" "$5" ;;
     '47 '*) proof_snapshot ;;
-    '49 '*) if [ "$project" = 61 ]; then proof_snapshot; fi ;;
+    '49 '*)
+        if [ "$project" = 61 ] || [ -n "$out" ] || [ "${actions##* }" != 0 ]; then proof_snapshot; fi ;;
     '15 '*) : ;;
     *) if [ "$project" = 61 ] && [ -n "$out" ]; then proof_snapshot; fi ;;
 esac
@@ -1117,7 +1133,7 @@ EOF
     pick "$certarg" "$@"; certificate=$selected
     [ -f "$certificate" ] && [ ! -L "$certificate" ] || fail 'invalid certificate file'
     if [ -n "$out" ] && [ "$out" -ef "$certificate" ]; then fail 'output aliases evidence'; fi
-    if [ "$project" = 61 ] && [ "$1" = fuzz ]; then
+    if [ "$1" = fuzz ] || [ "$1" = replay ]; then
         cp -P -- "$certificate" "$work/guard.$certarg" || fail 'cannot snapshot evidence'
         certificate=$work/guard.$certarg
         [ -f "$certificate" ] && [ ! -L "$certificate" ] || fail 'invalid campaign evidence'
@@ -1126,29 +1142,60 @@ EOF
 done
 case $actions in
     '49 '*|'50 '*)
-        read -r op runarg seedarg fuelarg <<EOF
+        read -r op runarg seedarg fuelarg priorarg <<EOF
 $actions
 EOF
         runs=1000 seed=1 fuel=100000
         if [ "$runarg" != 0 ]; then pick "$runarg" "$@"; runs=$selected; fi
         if [ "$seedarg" != 0 ]; then pick "$seedarg" "$@"; seed=$selected; fi
         if [ "$fuelarg" != 0 ]; then pick "$fuelarg" "$@"; fuel=$selected; fi
-        if [ "$project" = 61 ]; then
-            # Only a completed campaign produces a report. A failure to
-            # validate any captured input supersedes even a genuine trap.
+        if [ "$op" = 49 ] && [ -n "$work" ]; then
+            target=$3
+            entry=
+            if [ "$project" = 61 ]; then target=$4; entry=--entry; fi
+            flags=0
+            prior=
+            words=
+            if [ -n "$out" ]; then flags=1; fi
+            if [ "$priorarg" != 0 ]; then
+                pick "$priorarg" "$@"; prior=$selected
+                [ -f "$prior" ] && [ ! -L "$prior" ] || fail 'invalid saved case'
+                size=$(wc -c < "$prior")
+                [ "$size" -lt 65536 ] || fail 'oversized saved case'
+                cp -P -- "$prior" "$work/input" || fail 'cannot snapshot case'
+                [ -f "$work/input" ] && [ ! -L "$work/input" ] || fail 'unsafe case snapshot'
+                words=$(case_words "$work/input") || fail 'invalid saved case'
+                read -r recorded allowance words <<EOF
+$words
+EOF
+                if [ "$1" = replay ]; then
+                    flags=4 runs=1 fuel=$allowance target=$recorded
+                else
+                    [ "$recorded" = "$target" ] || fail 'case belongs to another function'
+                    flags=$((flags+2))
+                fi
+            fi
+            # Only the planner can supply extra VM arguments. These are
+            # decimal words, with glob expansion disabled. Paths never
+            # pass through this split.
             status=0
-            compile --eval-project-locked "$4" --fuzz --entry "$runs" "$seed" "$fuel" \
+            if [ "$flags" = 0 ]; then flags=; fi
+            compile --eval-project-locked "$target" --fuzz $entry "$runs" "$seed" "$fuel" $flags $words \
                 > "$work/report" || status=$?
             [ "$status" -le 1 ] || exit "$status"
             if [ ! -s "$work/report" ]; then
                 [ "$status" != 0 ] || fail 'missing campaign report'
                 exit "$status"
             fi
-            [ -f "$base/main.c100" ] && [ ! -L "$base/main.c100" ] &&
-                cmp -s -- "$source" "$base/main.c100" || fail 'project entry changed'
-            if [ -n "$pins" ]; then
-                [ -f "$pins/main.c100.lock" ] && [ ! -L "$pins/main.c100.lock" ] &&
-                    cmp -s -- "$pin" "$pins/main.c100.lock" || fail 'project lock changed'
+            [ -f "$campaign_source" ] && [ ! -L "$campaign_source" ] &&
+                cmp -s -- "$source" "$campaign_source" || fail 'campaign source changed'
+            if [ -n "$campaign_pin" ]; then
+                [ -f "$campaign_pin" ] && [ ! -L "$campaign_pin" ] &&
+                    cmp -s -- "$pin" "$campaign_pin" || fail 'campaign lock changed'
+            fi
+            if [ -n "$prior" ]; then
+                [ -f "$prior" ] && [ ! -L "$prior" ] &&
+                    cmp -s -- "$work/input" "$prior" || fail 'saved case changed'
             fi
             while [ "$guard_actions" != "${guard_actions#47 }" ]; do
                 read -r prefix namearg certarg guard_actions <<EOF
@@ -1159,7 +1206,22 @@ EOF
                     cmp -s -- "$work/guard.$certarg" "$selected" || fail 'project evidence changed'
             done
             compile --check-project-locked || fail 'project dependencies changed'
-            cat "$work/report" || fail 'cannot write report'
+            if [ -n "$out" ]; then
+                {
+                    IFS= read -r saved || fail 'incomplete case'
+                    cat > "$work/json" || fail 'cannot capture report'
+                } < "$work/report"
+                [ -s "$work/json" ] || fail 'empty campaign report'
+                if [ "$saved" != - ]; then
+                    [ "$status" = 1 ] || fail 'unexpected failure case'
+                    printf '%s\n' "$saved" > "$work/case"
+                    case_words "$work/case" > /dev/null || fail 'invalid generated case'
+                    ln -T -- "$work/case" "$out" || fail 'cannot publish case'
+                fi
+                cat "$work/json" || fail 'cannot write report'
+            else
+                cat "$work/report" || fail 'cannot write report'
+            fi
             exit "$status"
         fi
         if [ "$op" = 49 ]; then set -- "$3" --fuzz "$runs" "$seed" "$fuel"

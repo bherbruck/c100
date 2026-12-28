@@ -101,6 +101,51 @@ def campaigns(cli, zero):
             assert json.loads(direct)["witness"][key] == ref["witness"][key]
         run(cli,*project,"--root",folder,status=2)
         run(cli,*project,"--locked",lock,status=2)
+        # A project failure can be replayed against the exact root file.
+        # Saving is exclusive even on filesystems where rename replaces.
+        saved = folder/"case $ space.json"
+        prior = folder/"again.json"
+        assert run(cli,*locked,"--save",saved,status=1,native=True).stdout == direct
+        raw = saved.read_bytes()
+        data = json.loads(raw)
+        assert data[:3] == ["direct-vm-1","target",100000] and data[-1] == 0
+        replay = ("replay","--project",folder,saved,"--locked",pins)
+        for opts in (replay, ("replay",entry,saved,"--locked",pins/"main.c100.lock")):
+            assert json.loads(run(cli,*opts,native=True).stdout)["reproduced"]
+        single = ("fuzz",entry,"target","--runs","1","--from",saved)
+        resumed = run(cli,*single,"--save",prior,status=1,native=True)
+        assert json.loads(resumed.stdout)["witness"] == json.loads(direct)["witness"]
+        assert prior.read_bytes() == raw
+        for options in ((*locked,"--save",saved), (*locked,"--save",pins/"case"),
+                        (*locked,"--from",saved,"--from",prior),
+                        (*replay,"--runs","2"), (*replay,"--fuel","12"),
+                        (*replay,"--save",folder/"other"), ("fuzz",entry,"main","--from",saved)):
+            run(cli,*options,status=2,native=True)
+        assert saved.read_bytes() == raw and not (pins/"case").exists()
+        # Reject a malformed, foreign, out-of-range or stale witness.
+        # A well-formed case with a different outcome is a mismatch.
+        def encoded(values):
+            return json.dumps(values,separators=(",",":")).encode()+b"\n"
+
+        for bad in (raw[:-1], raw+b"\n", raw.replace(b",100000,",b",0100000,"),
+                    b"check\0file\0\0", raw.replace(b"target",b"target; false"),
+                    raw.replace(b"direct-vm-1",b"direct-vm-2"), bytes(65536),
+                    encoded(data[:-1]),encoded(data+[0]),encoded(data[:-1]+[2**32]),
+                    encoded(data[:3]+[2**64]+data[4:]),encoded(data[:3]+[0]+data[4:])):
+            saved.write_bytes(bad)
+            run(cli,*replay,status=2,native=True)
+        for mismatch in (data[:-1]+[1],data[:4]+[1]+data[5:],data[:5]+[0,1]+data[7:]):
+            saved.write_bytes(encoded(mismatch))
+            assert not json.loads(run(cli,*replay,status=1,native=True).stdout)["reproduced"]
+        saved.write_bytes(raw)
+        entry.write_bytes(entry.read_bytes()+b" ")
+        run(cli,*replay,status=2,native=True)
+        entry.write_bytes(entry.read_bytes()[:-1])
+        prior.unlink()
+        prior.symlink_to(saved)
+        run(cli,"replay",entry,prior,status=2,native=True)
+        run(cli,*locked,"--save",prior,status=2,native=True)
+        prior.unlink()
         # Simulate a dependency changing just after successful evaluation.
         front = folder/"test driver"
         front.mkdir()
@@ -123,6 +168,9 @@ exit "$rc"
             assert stale.returncode == 2 and not stale.stdout, stale
             src.write_bytes(data)
 
+        changed_during_run(saved, replay)
+        changed_during_run(saved, (*single,"--save",prior))
+        assert not prior.exists()
         for src in (entry, imported, pins/"main.c100.lock"):
             changed_during_run(src, locked)
         imported.write_text(imported.read_text().replace("42/d","43/d"))
@@ -145,9 +193,25 @@ exit "$rc"
         assert json.loads(run(cli,*gated,native=True).stdout)["ok"]
         entry.write_bytes(path.read_bytes())
         guarded = ("fuzz","--project",folder,"midpoint","--require-cert","midpoint",cert)
-        assert json.loads(run(cli,*guarded,native=True).stdout)["ok"]
+        assert json.loads(run(cli,*guarded,"--save",prior,native=True).stdout)["ok"]
+        assert not prior.exists()
+        run(cli,*guarded,"--save",saved,status=2,native=True)
+        # A fuel failure and a negative signed argument both round trip.
+        limited = run(cli,*guarded,"--fuel","1","--save",prior,native=True,status=1)
+        assert json.loads(limited.stdout)["status"] == "limit"
+        policy = ("replay","--project",folder,prior,"--require-cert","midpoint",cert)
+        assert json.loads(run(cli,*policy,native=True).stdout)["reproduced"]
+        changed_during_run(cert, policy)
+        path.write_text("module sample; #pure i64 target(i64 n,bool b){if(n<0 && b){return 1/(n+1);}return 1;}")
+        signed = folder/"signed"
+        found = run(cli,"fuzz",path,"target","--save",signed,native=True,status=1)
+        assert json.loads(found.stdout)["witness"]["args"] == [-1,True]
+        assert json.loads(signed.read_bytes())[-2:] == [2**64-1,1]
+        assert json.loads(run(cli,"replay",path,signed,native=True).stdout)["reproduced"]
+        path.write_bytes(entry.read_bytes())
         changed_during_run(cert, guarded)
         cert.write_bytes(cert.read_bytes()[:-1])
+        assert not run(cli,*policy,status=1,native=True).stdout
         assert not run(cli,*guarded,status=1,native=True).stdout
         assert not run(cli,*gated,status=1,native=True).stdout
 

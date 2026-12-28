@@ -1142,8 +1142,40 @@ the last input, counters and trap across a fork. Shrink probes use
 fresh workers and preserve the trap code and exact graph location.
 The reported span is local to the named origin. Use the witness
 arguments with `eval` on the same sources to reproduce a failure.
-These inline results do not support the hosted driver's persistent
-witness files, revision checks or replay command.
+To save the first failure and reproduce it in a fresh process, try
+
+    printf '%s\n' 'module demo; #pure i32 ratio(i32 n){return 42/n;}' > build/div.c100
+    bin/c100 fuzz build/div.c100 ratio --save build/case.json
+    bin/c100 replay build/div.c100 build/case.json
+    bin/c100 fuzz build/div.c100 ratio --from build/case.json --runs 1
+
+The failing fuzz commands exit 1. Replay runs the exact reduced arguments
+once with the recorded fuel and exits 0 only on a matching trap and
+graph span. A different outcome returns 1 with `reproduced` set to false.
+A malformed file or stale revision exits 2. Use `--from` for the first
+trial of a new campaign with its own fuel. It can be combined with
+`--save` at a different path. A prior case replaces the first boundary
+sample. Exhaustive mode takes neither option.
+
+For a project, use `replay --project DIR CASE`. Apply `--locked` and
+`--require-cert` again as needed. Replay checks the requested policy
+independently of the case. File commands support `--root`. As with
+project fuzzing, the driver revalidates input snapshots, including a
+prior case, before publishing a result. Keep the directories stable.
+Only failures create a case. Choose a new name outside the lock directory,
+without a `.c100` suffix. The adapter uses temporary files and GNU
+`ln -T` to publish by hard link without replacing an existing file. These
+operations also use `wc`, `cat`, `cp`, `cmp`, `mktemp` and `rm`.
+
+A standalone case is a canonical single-line JSON array ending in LF
+and smaller than 64 KiB. It contains the engine string `direct-vm-1`,
+function name, fuel, unsigned 64-bit graph revision, positive trap
+number, graph byte range and one unsigned bit pattern per argument.
+Use a lossless integer reader. The revision is the same fingerprint
+used by `check --json` in decimal form. It detects ordinary edits and
+does not authenticate the source. Retain the exact sources, toolchain
+and policies for reproduction. The hosted VM uses a different case
+format and instruction budget.
 
 The first 49 trials cover adjacent pairs of boundary slots. Subsequent
 trials mix SplitMix64 samples with single-bit mutations of inputs that

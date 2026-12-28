@@ -11,6 +11,7 @@ already rebuilds its own compiler and tools without a C compiler.
 | Rebuild an installation | The C100 compiler emits LLVM IR. A shell adapter invokes LLVM and GNU ld. `self-rebuild --verify` compares stage 2 and 3 IR, objects, executables and rebuilt tools. |
 | Check, build, test and run | The C100 checker, VM and native emitter handle files and project entries. `test` runs the installed manifest. [Supported profiles](direct-dist.md) differ by mode. |
 | Diagnose and prove | `check --json` reports the first error. [Project proofs](acceptance.md) and [coverage](seed-certificates.md) use standalone checking. Some [proof obligations](proof-inventory.md) remain unknown even when stage zero can discharge them. |
+| Fuzz and replay | The [standalone VM](direct-dist.md#fuzz-and-enumerate-checked-functions) runs file and project campaigns, shrinks traps and replays cases in its own format. |
 | Edit a project | C100 handles formatting, documentation, [editor queries](seed-editor.md), watch, live reload and shared sessions. Check command-specific limits before switching a project. |
 | Cross-compile | [ABI 2 transforms](freestanding.md#direct-stream-transforms) support x86-64 and AArch64 object builds. The separate execution oracle uses QEMU and a foreign caller. |
 | Use platform services | C100 owns the [loopback API](seed-platform.md) with a separate TLS provider. Foreign C source explicitly requests a C compiler. Precompiled foreign objects can use the linker directly. |

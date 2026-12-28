@@ -75,6 +75,18 @@ case $(cat answer) in *'"revision":2,"ok":true'*'"value":42'*) ;; *) exit 1 ;; e
 PATH='' "$cli" fuzz "$1/examples/midpoint.c100" midpoint --seed 84 --runs 1000 > answer
 case $(cat answer) in *'"accepted":492,"rejected":508'*'"status":"passed"'*) ;; *) exit 1 ;; esac
 
+printf 'module sample; #pure i32 divide(i32 x){return 1/x;} i32 main(){return 0;}\n' > main.c100
+rc=0
+"$cli" fuzz --project . divide --save case.json > answer || rc=$?
+[ "$rc" = 1 ] && [ -s case.json ] || exit 1
+case $(cat answer) in *'"trap":"T0002"'*) ;; *) exit 1 ;; esac
+"$cli" replay --project . case.json > answer
+case $(cat answer) in *'"reproduced":true'*) ;; *) exit 1 ;; esac
+rc=0
+"$cli" fuzz main.c100 divide --from case.json --runs 1 > answer || rc=$?
+[ "$rc" = 1 ] || exit 1
+case $(cat answer) in *'"trap":"T0002"'*) ;; *) exit 1 ;; esac
+
 # An in-memory buffer need not have a backing file. The pinned checker
 # accepts no project flags, environment or executable chosen by the client.
 payload='{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///bad.c100","version":1,"text":"module bad; i32 main(){return missing;}"}}}'

@@ -58,6 +58,9 @@ const i32 LOOPBACK_TLS = 31;
 const i32 TLS_FILES = 32;
 const i32 REQUIRE_CERT = 33;
 
+const i32 PRIOR_CASE = 146;
+const i32 SAVE_CASE = 147;
+const i32 REPLAY_CASE = 148;
 const i32 FUZZ = 34;
 const i32 ENUMERATE = 35;
 const i32 SEED_ARG = 36;
@@ -140,6 +143,12 @@ i32 keyword(i32 start, i32 end) {
     if (size == 8 && a == 45045110 && b == 97116105 && c == 118101000) { return NATIVE_FLAG; }
     // lsp
     if (size == 3 && a == 108115112) { return LSP; }
+    // --from
+    if (size == 6 && a == 45045102 && b == 114111109) { return PRIOR_CASE; }
+    // --save
+    if (size == 6 && a == 45045115 && b == 97118101) { return SAVE_CASE; }
+    // replay
+    if (size == 6 && a == 114101112 && b == 108097121) { return REPLAY_CASE; }
     // fuzz
     if (size == 4 && a == 102117122 && b == 122000000) { return FUZZ; }
     // exhaustive
@@ -1078,14 +1087,17 @@ i32 samplePlan(i32 command,i32 end) {
     bool project=keyword(file,end)==PROJECT;
     i32 count=3;
     if (project) {
-        if (command!=FUZZ) { return 2; }
+        if (command==ENUMERATE) { return 2; }
         end=limit(end+1);
         if (end<0) { return 2; }
         count=4;
     }
     i32 name=end+1;
     end=limit(name);
-    if (end<0 || !taskName(name,end)) { return 2; }
+    if (end<0 || (command!=REPLAY_CASE && !taskName(name,end))) { return 2; }
+    i32 save=0;
+    i32 prior=0;
+    if (command==REPLAY_CASE) { prior=count; }
     i32 runs=0;
     i32 seed=0;
     i32 fuel=0;
@@ -1116,17 +1128,19 @@ i32 samplePlan(i32 command,i32 end) {
         if (key==PIN && pin==0) { pin=count; continue; }
         if (key==RUNS_ARG && command==FUZZ && runs==0) { runs=count; continue; }
         if (key==SEED_ARG && command==FUZZ && seed==0) { seed=count; continue; }
-        if (key==FUEL_ARG && fuel==0) { fuel=count; continue; }
+        if (key==SAVE_CASE && command==FUZZ && save==0) { save=count; continue; }
+        if (key==PRIOR_CASE && command==FUZZ && prior==0) { prior=count; continue; }
+        if (key==FUEL_ARG && fuel==0 && command!=REPLAY_CASE) { fuel=count; continue; }
         return 2;
     }
     if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
     if (project) {
         if (root!=0) { return 2; }
-        send(count); send(3); send(pin); send(0); send(APP);
-    } else { send(count); send(root); send(pin); send(0); }
+        send(count); send(3); send(pin); send(save); send(APP);
+    } else { send(count); send(root); send(pin); send(save); }
     emitRequirements(guards);
-    if (command==FUZZ) { send(SAMPLE_VM); } else { send(ENUMERATE_VM); }
-    send(runs); send(seed); send(fuel);
+    if (command!=ENUMERATE) { send(SAMPLE_VM); } else { send(ENUMERATE_VM); }
+    send(runs); send(seed); send(fuel); send(prior);
     return io_finish();
 }
 
@@ -1742,7 +1756,45 @@ i32 watchPlan(i32 cursor) {
     return io_finish();
 }
 
+// A persistent case is a canonical JSON array. Only a validated
+// identifier and decimal words may cross back to the argument adapter.
+// The VM checks the revision, signature, widths, trap and graph span.
+i32 witnessWords() {
+    if (io_read(0)!=91 || io_read(1)!=34 || io_read(2)!=100 || io_read(3)!=105 ||
+        io_read(4)!=114 || io_read(5)!=101 || io_read(6)!=99 || io_read(7)!=116 ||
+        io_read(8)!=45 || io_read(9)!=118 || io_read(10)!=109 || io_read(11)!=45 ||
+        io_read(12)!=49 || io_read(13)!=34 || io_read(14)!=44 || io_read(15)!=34) { return 2; }
+    i32 pos=16;
+    while (io_read(pos)>0 && io_read(pos)!=34 && pos<65534) { pos=pos+1; }
+    if (io_read(pos)!=34 || !taskName(16,pos)) { return 2; }
+    i32 i=16;
+    while (i<pos) { put(io_read(i)); i=i+1; }
+    pos=pos+1;
+    i32 fields=0;
+    while (io_read(pos)==44 && fields<37) {
+        put(32);
+        pos=pos+1;
+        i32 first=pos;
+        u64 word=0;
+        while (io_read(pos)>=48 && io_read(pos)<=57) {
+            u64 d=cast<u64>(io_read(pos)-48);
+            if (word>(18446744073709551615-d)/10) { return 2; }
+            word=word*10+d;
+            put(io_read(pos));
+            pos=pos+1;
+        }
+        if (first==pos || (io_read(first)==48 && pos>first+1)) { return 2; }
+        if ((fields==0 && (word==0 || word>100000000)) ||
+            (fields==2 && (word==0 || word>14))) { return 2; }
+        fields=fields+1;
+    }
+    if (fields<5 || pos>=65534 || io_read(pos)!=93 ||
+        io_read(pos+1)!=10 || io_read(pos+2)!= -1) { return 2; }
+    return io_finish();
+}
+
 i32 main() {
+    if (io_mode()==82) { return witnessWords(); }
     if (io_mode()==87) { return fixture(); }
     if (io_mode()==71) {
         if (io_read(0)==33 && (io_read(1)==88 || io_read(1)==120)) {
@@ -1783,7 +1835,7 @@ i32 main() {
         if (command == MCP) { send(START_MCP); } else { send(START_EDITOR); }
         return io_finish();
     }
-    if (command == FUZZ || command == ENUMERATE) { return samplePlan(command,end); }
+    if (command == FUZZ || command == ENUMERATE || command == REPLAY_CASE) { return samplePlan(command,end); }
     if (command == PROVE || command == REPLAY) { return certificatePlan(command,end); }
     if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET || command==DOCUMENT || command==FORMAT || command==LIVE) {
         i32 next=limit(end+1);

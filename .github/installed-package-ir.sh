@@ -189,7 +189,7 @@ mv "$install" "$base/install"
 cp "$archive" "$root/work/"
 cp -L "${C100_LLC:-$(command -v llc)}" "$base/bin/llc"
 cp -L "${C100_LD:-$(command -v ld)}" "$base/bin/ld"
-for tool in sh mkdir mktemp rm cp mv cmp cat wc strace; do
+for tool in sh mkdir mktemp rm cp mv cmp cat wc ln strace; do
     cp -L "$(command -v "$tool")" "$base/bin/$tool"
 done
 cp -L /lib64/ld-linux-x86-64.so.2 "$base/lib64/"
@@ -400,6 +400,12 @@ exercise_cli() {
             editors++
             next
         }
+        if ($2=="/bin/ln") {
+            if (NF!=13 || $4!="ln" || $6!="-T" || $8!="--" ||
+                $10 !~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/case$/ || $12!="case.json") reject()
+            saved++
+            next
+        }
         if ($2=="/bin/wc" && NF==7 && $4=="wc" && $6=="-c") next
         if ($2=="/install/bin/c100-fmt") {
             formatter=1
@@ -412,6 +418,7 @@ exercise_cli() {
         if ($2=="/install/bin/c100-plan") {
             if ($6=="--tokens") inspections++
             else if ($6=="--interpret" && NF==7 && $4==$2) projectPlans++
+            else if ($6=="--editor-symbols" && NF==7 && $4==$2) cases++
             else if ($6=="--symbols" && NF==7 && $4==$2) verdicts++
             else if ($6=="--format-map" && NF==7 && $4==$2) fixtures++
             else plans++
@@ -476,7 +483,7 @@ exercise_cli() {
     END {
         print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links,", passes+0, "optimizer calls"
         if (bad || editors!=1 || editorChecks!=1 || pins!=2 || servers!=1 ||
-            roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands ||
+            roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=3 ||
             projectPlans!=2 || !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=24 ||
             fixtures!=78 || verdicts!=133 || opt!=22 || passes!=requested*opt || links!=45 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
