@@ -59,7 +59,8 @@ uses an extracted archive and audits those executions independently.
   seed header. Tasks add `task.o` and a hosted or shared entry object.
   Both [hosted batch operations](parallel-map.md) add `runtime/map.c`
   and pthreads. The interpreter and live generations execute serially.
-  The self-hosted direct LLVM path rejects these operations.
+  [Direct parallel maps](seed-parallel-map.md#direct-llvm-workers)
+  use Linux process workers. The direct path rejects cancellable maps.
   Hosted strict floats use libm. The [direct scalar float backend](seed-float.md#direct-llvm)
   emits its own integer helper for fused multiply-add.
   Hosted links rely on the platform driver for startup files and libc.
@@ -115,7 +116,7 @@ the installed products from [the package manifest](../tools/distribution.txt).
 | runtime | `strict.h` | Port | Extend direct scalar IEEE operations and environment checks to aggregates, tasks and the hosted ABI. |
 | runtime | `host.h` | Host | Fixed scalar service signatures for explicitly hosted compiler and tool builds. |
 | runtime | `task.c task.h` | Port | Move cooperative task scheduling, cancellation and cleanup to C100. |
-| runtime | `map.c map.h` | Port | Move synchronous worker admission, ordered cancellation, joins and staged output to C100 over OS threads and waits. |
+| runtime | `map.c map.h` | Port | Extend direct worker launch, ordered joins and staged output to typed cancellation and the hosted ABI. |
 | runtime | `parallel.c parallel.h` | Port | Port the C host adapter for independent freestanding jobs, retaining isolated scratch and trap state. |
 | runtime | `callback.c callback.h` | Host | Optional C embedding ABI for loading, replacing and draining typed callback registrations. |
 | runtime | `network.c network.h network_adapter.c network_filter.c network_tls.h network_resolver.c tcp.h` | Port | Move grants, deadlines, buffer policy and connection lifecycle into the library. Keep socket calls, system DNS and OpenSSL bindings. |

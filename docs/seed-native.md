@@ -44,7 +44,9 @@ view or a projected array field such as `view_mut(a.rows[i].x, 1, 3)`.
 The view borrows the original storage. See the [record tests](../tools/test_seed_record_native.py)
 for copies, nested bounds checks and loan conflicts. Float arrays, float slices,
 float fields, closures,
-tasks, parallel maps and C bindings remain outside this path.
+tasks, cancellable maps and C bindings remain outside this path.
+[Direct parallel maps](seed-parallel-map.md#direct-llvm-workers) work over
+supported scalar views, subject to the same loan and worker rules.
 Unsupported constructs such as float array declarations produce a diagnostic
 before any backend process starts. A direct LLVM build never retries
 with C. Use `check` for the full seed language. A successful check alone
@@ -104,6 +106,7 @@ python3 tools/test_seed_array_native.py
 python3 tools/test_seed_record_native.py
 python3 tools/test_seed_float_native.py
 python3 tools/test_seed_modules_native.py
+python3 tools/test_seed_parallel_native.py
 python3 tools/test_implementation.py
 ```
 
