@@ -1,0 +1,78 @@
+module datagrams;
+import transport;
+import frames;
+
+#extern_c i64 linux_clock();
+#extern_c i64 linux_timer(i32 ms);
+#extern_c i64 linux_wait(i64 key, i64 timer, i32 direction, i32 timeout);
+#extern_c i64 linux_datagram();
+#extern_c i64 linux_send(i64 local, i64 peer, slice<u8> bytes);
+#extern_c i64 linux_recv(i64 local, i64 peer, slice_mut<u8> bytes);
+#extern_c i64 linux_close(i64 key);
+
+// Each successful invocation sends exactly one message. Never split or
+// retry a short send as a second packet.
+i64 send_packet(i64 local, i64 peer, slice<u8> bytes, transport.Budget budget) {
+    while (true) {
+        i64 status=transport.ready_with(linux_clock,linux_wait,local,budget,1);
+        if (status!=0) { return status; }
+        i64 sent=linux_send(local,peer,bytes);
+        if (sent==-4 || sent==-11) { continue; }
+        if (sent<0) { return sent; }
+        if (cast<usize>(sent)!=bytes.len) { return -5; }
+        return sent;
+    }
+    return -110;
+}
+
+// A zero count is a complete empty packet. Only EINTR and EAGAIN are
+// retried. A bad sender or oversized packet is consumed once.
+i64 receive_packet(i64 local, i64 peer, slice_mut<u8> bytes, transport.Budget budget) {
+    while (true) {
+        i64 status=transport.ready_with(linux_clock,linux_wait,local,budget,0);
+        if (status!=0) { return status; }
+        i64 got=linux_recv(local,peer,bytes);
+        if (got!=-4 && got!=-11) { return got; }
+    }
+    return -110;
+}
+
+bool exchange(i64 server, i64 client, i64 timer) {
+    u8[5] request=[4,112,105,110,103];
+    u8[6] input=[0,0,0,0,0,99];
+    u8[5] reply=[0,0,0,0,0];
+    auto cancel=transport.deadline_with(linux_clock,2000,timer);
+    if (receive_packet(server,client,view_mut(input,0,6),cancel)!=-125) { return false; }
+
+    auto budget=transport.deadline_with(linux_clock,2000,0);
+    if (send_packet(client,server,view(request,0,5),budget)!=5) { return false; }
+    if (send_packet(client,server,view(request,0,0),budget)!=0) { return false; }
+    // The expired timer beats readability without consuming the first packet.
+    if (receive_packet(server,client,view_mut(input,0,6),cancel)!=-125) { return false; }
+    if (receive_packet(server,client,view_mut(input,0,6),budget)!=5 || input[5]!=99) { return false; }
+    if (receive_packet(server,client,view_mut(input,0,6),budget)!=0) { return false; }
+    if (frames.respond(view(input,0,5),view_mut(reply,0,5))!=5) { return false; }
+    if (send_packet(server,client,view(reply,0,5),budget)!=5) { return false; }
+    return receive_packet(client,server,view_mut(input,0,6),budget)==5 &&
+           frames.expected(view(input,0,5)) && input[5]==99;
+}
+
+bool serve(i64 server, i64 client) {
+    i64 timer=linux_timer(5);
+    if (timer<0) { return false; }
+    bool ok=exchange(server,client,timer);
+    return linux_close(timer)==0 && ok;
+}
+
+i32 main() {
+    i64 server=linux_datagram();
+    if (server<0) { return 1; }
+    i64 client=linux_datagram();
+    if (client<0) { #check(linux_close(server)==0); return 1; }
+    bool ok=serve(server,client);
+    bool closedClient=linux_close(client)==0;
+    bool closedServer=linux_close(server)==0;
+    #check(closedClient && closedServer);
+    if (ok) { return 0; }
+    return 1;
+}

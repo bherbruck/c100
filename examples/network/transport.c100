@@ -11,22 +11,32 @@ pub struct Budget { i64 until; i64 timer; };
 pub struct Transfer { usize count; i64 error; bool eof; };
 
 pub Budget deadline(Driver driver, i32 ms, i64 timer) {
+    return deadline_with(driver.clock,ms,timer);
+}
+
+// Datagram applications can use the same deadline and readiness policy
+// without importing any stream operations.
+pub Budget deadline_with(Clock clock, i32 ms, i64 timer) {
     if (ms < 1 || ms > 60000) { return Budget{until:-22,timer:0}; }
-    i64 now = driver.clock();
+    i64 now = clock();
     if (now < 0) { return Budget{until:now,timer:0}; }
     if (now > 9223372036854775807-cast<i64>(ms)) { return Budget{until:-75,timer:0}; }
     return Budget{until:now+cast<i64>(ms),timer:timer};
 }
 
 pub i64 ready(Driver driver, i64 key, Budget budget, i32 direction) {
+    return ready_with(driver.clock,driver.wait,key,budget,direction);
+}
+
+pub i64 ready_with(Clock clock, Wait wait, i64 key, Budget budget, i32 direction) {
     if (budget.until < 0) { return budget.until; }
     while (true) {
-        i64 now = driver.clock();
+        i64 now = clock();
         if (now < 0) { return now; }
         if (now >= budget.until) { return -110; }
         i64 remaining = budget.until-now;
         if (remaining > 60000) { return -22; }
-        i64 status = driver.wait(key,budget.timer,direction,cast<i32>(remaining));
+        i64 status = wait(key,budget.timer,direction,cast<i32>(remaining));
         if (status != -4) { return status; }
     }
     return -110;
