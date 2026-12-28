@@ -324,6 +324,85 @@ quit
     assert result[1]["trap"] == "T0010"
 
 
+def enum_values(exe, source, tools):
+    """Nominal values stay internal, including across patches and rollback."""
+    from test_seed_native import ZERO
+
+    hosted = [ZERO, "live", source]
+    vm = [exe, "--live", source]
+    compiled = native(exe, source, tools)
+    sample = (ROOT / "examples/seed_enums.c100").read_text()
+    for text, expected in [(sample, 0), (sample.replace("return Light.Green;", "return Light.Red;"),
+                                         ("T0005", "#ensures(result != current)"))]:
+        source.write_text(text)
+        oracle(source, text, expected)
+        lines = "call main\nquit\n"
+        reference = batch(hosted, lines)[1]
+        assert batch(vm, lines)[1] == batch(compiled, lines)[1] == reference
+
+    original = """module game;
+enum Color { Red, Green, Blue };
+enum Failure { Bad, Missing };
+type Shade=Color;
+type Row=Shade[2];
+const Shade bright=Shade.Blue;
+struct Palette { Color line; Row picks; };
+Shade pick(bool b){if(b){return bright;}return Color.Green;}
+bool red(Color c){return c==Color.Red;}
+Result<Color,Failure> lookup(slice<Shade> a,usize n){
+    if(n==9){return Err(Failure.Missing);}
+    return Ok(a[n]);
+}
+Result<bool,Failure> ok(Row a,usize n){
+    Shade c=lookup(view(a,0,2),n)?;
+    return Ok(red(c));
+}
+i32 calc(usize n){
+    Palette p=Palette{line:pick(true),picks:[Color.Red,pick(false)]};
+    match(ok(p.picks,n)){
+        Ok(good)=>{if(good && p.line!=Color.Green){return 42;}return 0;}
+        Err(c)=>{if(c==Failure.Missing){return -1;}return -2;}
+    }
+}
+i32 main(){return calc(0);}
+"""
+    # Recompile one callee. The cached bounds trap must move with lookup.
+    patch = "/* shift */"+original.replace("return bright;", "Shade c=Color.Green;return c;")
+    for text, expected in [(original, 42), (patch, 0)]:
+        source.write_text(text)
+        oracle(source, text, expected)
+    for args in (hosted, vm, compiled):
+        source.write_text(original)
+        with loan_session(args) as ask:
+            assert ask("call main")["value"] == 42
+            assert ask("call calc 1")["value"] == 0
+            assert ask("call calc 9")["value"] == -1
+            for line in ("call pick 1", "call red 0", "call red 2"):
+                denied = ask(line)
+                assert not denied["ok"] and "scalar" in denied["error"], denied
+            source.write_text(patch)
+            row = ask("reload 1")
+            assert row["ok"] and row["revision"] == 2, row
+            if args == compiled:
+                assert row["native_emitted"] == 1 and row["native_reused"] == 5, row
+            assert ask("call main")["value"] == 0
+            trap = ask("call calc 2")
+            assert trap["trap"] == "T0006" and patch[trap["start"]:trap["end"]] == "a[n]", trap
+            for before, after, code in [("Red, Green", "Green, Red", None),
+                                        ("c=Color.Green", "c=Failure.Bad", "E0400"),
+                                        ("c=Color.Green", "c=Color.Nope", "E0301")]:
+                source.write_text(patch.replace(before, after))
+                failed = ask("reload 2")
+                assert not failed["ok"] and failed["revision"] == 2, failed
+                if code:
+                    assert failed["diagnostics"][0]["code"] == code, failed
+                else:
+                    assert failed["error"].startswith("incompatible interface"), failed
+                assert ask("call main")["value"] == 0 and ask("call calc 2") == trap
+            source.write_text(original)
+            assert ask("reload 2")["revision"] == 3 and ask("call main")["value"] == 42
+
+
 def sequences(exe, source, tools):
     """Compare temporary and borrowed storage, projection, traps and patching."""
     from test_seed_array_native import array_fixtures, table
@@ -1024,17 +1103,11 @@ i32 main(){return tick(13);}
     # imported child must satisfy the native profile on initial load.
     template = template.replace("return n+1;", "Nested h=Nested{item:Hidden{x:n+1}};return h.item.x;")
     template += "struct Nested { Hidden item; };"
-    invalid = template+"struct Unused { Child child; };struct Child { Shade tint; };enum Shade { Blue };"
-    leaf.write_text(invalid)
+    unused = template+"struct Unused { Child child; };struct Child { Shade tint; };enum Shade { Blue };"
+    leaf.write_text(unused)
     issue()
     assert cold()["value"] == 42
-    failed, = batch(args, "", 1)
-    diag = failed["diagnostics"][0]
-    # Publication diagnostics use byte offsets in the combined input
-    # (entry, left, leaf, right, separated by one byte).
-    prefix = len(entry.read_bytes())+len((root / "left.c100").read_bytes())+2
-    start = prefix+invalid.index("tint")
-    assert (diag["code"], diag["start"], diag["end"]) == ("E0700", start, start+4), failed
+    assert batch(args, "call main\nquit\n")[1] == cold()
     leaf.write_text(template)
     issue()
     for index in (-1, -2):
@@ -1252,6 +1325,7 @@ pub Op pick(){return inc;}
 
     borrowed_project(args, entry, leaf, issue, cold)
     loan_project(args, entry, leaf, issue, cold)
+    enum_project(args, entry, leaf, issue, cold)
     tagged_callbacks_project(args, entry, leaf, issue, cold)
     heap_project(vm, entry, leaf, issue)
     heap_project(args, entry, leaf, issue)
@@ -2372,6 +2446,29 @@ def loan_reload(exe, source, tools):
             assert ask("step @4")["value"] == 9
 
 
+def enum_project(args, entry, leaf, issue, cold):
+    """The declaration in the locked import fixes the caller's ordinals."""
+    entry.write_text("module root;import leaf;i32 main(){leaf.Color c=leaf.pick();"
+                     "if(c==leaf.Color.Green){return 42;}return 0;}")
+    original = "module leaf;pub enum Color{Red,Green};pub Color pick(){return Color.Green;}"
+    leaf.write_text(original)
+    issue()
+    with loan_session(args) as ask:
+        assert ask("call main") == cold() and ask("call @1")["value"] == 42
+        patch = original.replace("return Color.Green;", "return Color.Red;")
+        leaf.write_text(patch)
+        issue()
+        row = ask("reload 1")
+        assert row["native_emitted"] == row["native_reused"] == 1, row
+        assert ask("call main") == {**cold(), "revision": 2} and ask("call @1")["value"] == 0
+        leaf.write_text(original.replace("Red,Green", "Green,Red"))
+        issue()
+        assert cold()["value"] == 42
+        failed = ask("reload 2")
+        assert failed["revision"] == 2 and failed["error"].startswith("incompatible interface"), failed
+        assert ask("call @1")["value"] == 0
+
+
 def loan_project(args, entry, leaf, issue, cold):
     entry.write_text("module root;import leaf;i32 main(){arena a{auto p=alloc(a,[41,0]);"
                      "leaf.bump(p);return (*p)[0];}}")
@@ -2495,16 +2592,15 @@ def heap_calls(exe, source, tools):
         lines = "call main\nquit\n"
         reference = batch([ZERO, "live", source], lines)[1]
         if text in (objects.ARRAYS, tagged.GENERIC):
-            # These require enum arrays or generic calls beyond live.
+            # Both templates use explicit generic calls beyond live.
             for args in (vm, compiled):
                 assert batch(args, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
             continue
         actual = batch(vm, lines)[1]
         assert actual == reference, (text, actual, reference)
         if text in (scalar.TYPED, tagged.OWNERS):
-            # Native live still refuses enum declarations. Exercise
-            # these same owner paths with in-profile scalar types.
-            assert batch(compiled, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
+            # Compare enum payloads and their integer equivalents.
+            assert batch(compiled, lines)[1] == reference
             text = text.replace("enum State{Low,High};", "type State=i32;")
             text = text.replace("State.High", "1").replace("State.Low", "0")
             text = text.replace("enum Error{Empty,Other};", "type Error=i32;").replace("Error.Empty", "0")
@@ -2677,6 +2773,7 @@ def exercise(exe, folder, tools):
     captures(exe, source, tools)
     capture_reload(exe, source, tools)
     floating(exe, source, tools)
+    enum_values(exe, source, tools)
     tagged(exe, source, tools)
     records(exe, source, tools)
     nested_records(exe, source, tools)
@@ -2714,6 +2811,7 @@ def main():
         thin_reload(optimized, folder / "guest.c100", tools)
         capture_reload(optimized, folder / "guest.c100", tools)
         floating(optimized, folder / "guest.c100", tools)
+        enum_values(optimized, folder / "guest.c100", tools)
         sequences(optimized, folder / "guest.c100", tools)
         for level in (0, 2):
             _, exe = compile_module(folder, f"live-O{level}", module, level, tools)

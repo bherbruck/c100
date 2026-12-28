@@ -64,6 +64,16 @@ Option<i32> next(i32 x){return Some(find(x)?+1);}
 i32 read(i32 x){match(next(x)){Some(n)=>{return n;}None=>{return -1;}}}
 ```
 
+Native code can pass and return enums internally and use them in
+records, arrays, slices, tagged values and thin callbacks. The checker
+preserves nominal identity through aliases. Each enum value occupies
+one cell with the member's zero-based ordinal. A command cannot supply
+an ordinal as an enum or receive an enum result. In
+[seed_enums.c100](../examples/seed_enums.c100), use `call main` to exercise
+the `Light` callback and its postcondition. Editing a function body can
+reuse other compiled functions. Changing the order of members changes
+the interface and requires a fresh session, including in locked imports.
+
 For a record example, save this module and try `call tick 41`. The
 answer is 42. The parameter `p` is a copy, so changing its count inside
 `bump` leaves the original count in `tick` unchanged.
@@ -138,7 +148,7 @@ toward the layout depth limit of 32 and the 1,023-cell limit per stored
 record. Larger declarations are checked without allocating storage
 and cannot be used as values. Each fixed array occupies at most 256
 guest cells, counting the full width of records and nested arrays.
-Tasks, async callbacks, generics, enums and foreign code are outside this profile.
+Tasks, async callbacks, generics and foreign code are outside this profile.
 There is no automatic interpreter fallback.
 
 The compiler lowers checked instructions into native LLVM blocks
