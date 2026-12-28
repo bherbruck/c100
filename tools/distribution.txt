@@ -91,6 +91,8 @@
 - bootstrap/build_cache.h
 - bootstrap/certificate.c
 - bootstrap/check.c
+- bootstrap/decimal.c
+- bootstrap/decimal.h
 - bootstrap/discovery.c
 - bootstrap/dist.c
 - bootstrap/document.c
@@ -119,6 +121,8 @@
 - bootstrap/manifest.c
 - bootstrap/mcp.c
 - bootstrap/native.c
+- bootstrap/numerical.c
+- bootstrap/numerical.h
 - bootstrap/ownership.c
 - bootstrap/package.c
 - bootstrap/packed.h
@@ -195,6 +199,7 @@
 - docs/0.42.md
 - docs/0.43.md
 - docs/0.44.md
+- docs/0.45.md
 - docs/0.5.md
 - docs/0.6.md
 - docs/0.7.md
@@ -225,6 +230,8 @@
 - docs/explore.md
 - docs/ffi.md
 - docs/fill-certificate.md
+- docs/float-proofs.md
+- docs/float-testing.md
 - docs/fold-certificate.md
 - docs/freestanding.md
 - docs/generics.md
@@ -240,6 +247,7 @@
 - docs/manifest.md
 - docs/map-certificate.md
 - docs/mcp.md
+- docs/network.md
 - docs/order-certificate.md
 - docs/parallel.md
 - docs/position.md
@@ -259,6 +267,7 @@
 - docs/seed-borrowed.md
 - docs/seed-callable-fields.md
 - docs/seed-compress.md
+- docs/seed-float.md
 - docs/seed-json.md
 - docs/seed-lambdas.md
 - docs/seed-ownership.md
@@ -306,6 +315,9 @@
 - examples/message.c100
 - examples/midpoint.c100
 - examples/modules.c100
+- examples/network/reply.c100
+- examples/numerical/accuracy.c100
+- examples/numerical/increment_delta.c100
 - examples/ownership.c100
 - examples/packet.c100
 - examples/packets.c100
@@ -338,9 +350,15 @@
 - runtime/core.c
 - runtime/core.h
 - runtime/host.h
+- runtime/network.c
+- runtime/network.h
+- runtime/network_filter.c
+- runtime/network_resolver.c
+- runtime/network_tls.h
 - runtime/parallel.c
 - runtime/parallel.h
 - runtime/runtime.h
+- runtime/strict.h
 - runtime/task.c
 - runtime/task.h
 - runtime/tcp.h
@@ -476,6 +494,11 @@
 - tools/test_extension_sema.py
 - tools/test_extension_syntax.py
 - tools/test_fill_certificate.py
+- tools/test_float.py
+- tools/test_float_live.py
+- tools/test_float_proofs.py
+- tools/test_float_runtime.py
+- tools/test_float_snapshot.py
 - tools/test_fold_certificate.py
 - tools/test_format.py
 - tools/test_fuzz_campaign.py
@@ -496,6 +519,7 @@
 - tools/test_json_pointer.py
 - tools/test_large_frame.py
 - tools/test_leaf.py
+- tools/test_literals.py
 - tools/test_live.py
 - tools/test_live_certificate.py
 - tools/test_llvm.py
@@ -507,6 +531,10 @@
 - tools/test_mem.py
 - tools/test_move_object.py
 - tools/test_nested_cache.py
+- tools/test_network.c
+- tools/test_network.py
+- tools/test_network_tls.c
+- tools/test_network_tls.py
 - tools/test_numerical_profile.py
 - tools/test_order_certificate.py
 - tools/test_package.py
@@ -559,6 +587,7 @@
 - tools/test_seed_effect_sets.py
 - tools/test_seed_effects.py
 - tools/test_seed_enums.py
+- tools/test_seed_float.py
 - tools/test_seed_flow.py
 - tools/test_seed_generics.py
 - tools/test_seed_invariants.py
@@ -602,6 +631,7 @@
 - tools/test_stage0.py
 - tools/test_stdin.py
 - tools/test_stream.py
+- tools/test_strict.c
 - tools/test_syntax.py
 - tools/test_target.py
 - tools/test_task_fifo.py

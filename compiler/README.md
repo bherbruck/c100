@@ -50,6 +50,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 [seed.c100](seed.c100) is the complete self-hosted compiler source. The profile covers every feature used by that source.
 
 - Dotted module names, offline project and standard library imports. Executables use a root `i32 main()` or an explicitly selected [async entry](../docs/seed-async.md). Libraries can be checked separately. A module can export functions, scalar constants, enums, structs and type aliases with `pub`. Only the root entry starts the program.
+- [Hosted binary32 and binary64](../docs/seed-float.md), including direct decimal rounding, bit conversions, explicit fused operations and checked casts.
 - The scalar types `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize` and `bool` for constants, locals, parameters and return values. Top-level constants accept [checked scalar expressions](#top-level-constants). Only signed literals may have a leading minus.
 - Nominal enums, named scalar aliases, qualified members and equality tests.
 - Nominal structs with up to 64 fields, including nested structs and inline arrays, ordered construction and mutable field access.

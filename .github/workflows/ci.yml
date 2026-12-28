@@ -20,6 +20,8 @@ jobs:
           nm --version
       - name: Check, bootstrap and package
         run: make ci-compiler
+      - name: Exercise optional OpenSSL 3 transport on loopback
+        run: python3 tools/test_network_tls.py build/c100
       - name: Validate the optional LLVM backend
         run: |
           lib=$(ldconfig -p | awk '/libLLVM(-18[.]so|[.]so[.]18)/ && /x86-64/ && !found {print $NF; found=1}')

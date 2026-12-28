@@ -48,6 +48,20 @@ void *arena_alloc(Context *ctx, size_t size) {
     return b->units + b->available;
 }
 
+/* Move a separately compiled kernel into its owning snapshot. Its module
+ * pointers remain valid after the temporary compilation context goes away.
+ * Include all slabs in the editor's retained-byte budget. */
+void arena_adopt(Context *owner, Context *child) {
+    if (!child->arena) return;
+    if (child->arena_bytes > SIZE_MAX-owner->arena_bytes) exhausted();
+    ArenaBlock *last=child->arena;
+    while (last->next) last=last->next;
+    last->next=owner->arena;
+    owner->arena=child->arena;
+    owner->arena_bytes+=child->arena_bytes;
+    *child=(Context){0};
+}
+
 void context_free(Context *ctx) {
     while (ctx->arena) {
         ArenaBlock *b = ctx->arena;

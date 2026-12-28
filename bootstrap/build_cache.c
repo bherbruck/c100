@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "build_cache.h"
+#include "numerical.h"
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -17,13 +18,16 @@
  * This detects accidental damage in a trusted cache, not malicious writers. */
 struct BuildCache {
     Context *ctx;
+    const Options *options;
     char **cmd;
     const char *dest;
     int lock;
     char *pending, *entry;
     FILE *stage;
     off_t prefix;
-    bool ready;
+    bool ready, occupied;
+    dev_t device;
+    ino_t inode;
 };
 
 typedef struct {
@@ -241,14 +245,13 @@ static int lookup(BuildCache *b, Options *o, const char *parent) {
         (st.st_mode&0077)) { close(fd); return -1; }
     /* A mismatched record is normally replaceable on a miss. Never replace
      * this invocation's proof input even if placed at that exact cache key. */
-    for (unsigned i=0; o->required && i<o->required->count; ++i) {
-        struct stat proof;
-        if (stat(o->required->artifact[i],&proof) ||
-            (proof.st_dev==st.st_dev && proof.st_ino==st.st_ino)) {
-            close(fd);
-            return -1;
-        }
+    if (proof_input(&st,o)) {
+        close(fd);
+        return -1;
     }
+    b->occupied=true;
+    b->device=st.st_dev;
+    b->inode=st.st_ino;
     FILE *record = fdopen(fd,"rb");
     if (!record) { close(fd); return -1; }
     int result = restore(b,record,st.st_size);
@@ -259,6 +262,7 @@ static int lookup(BuildCache *b, Options *o, const char *parent) {
 int build_cache_lookup(Context *c, BuildCache **handle, Options *o, const char *parent, char **cmd) {
     BuildCache *b = *handle = arena_alloc(c,sizeof *b);
     b->ctx = c;
+    b->options = o;
     b->cmd = cmd;
     b->dest = o->output;
     b->lock = -1;
@@ -284,8 +288,18 @@ static bool save(BuildCache *b) {
     return true;
 }
 
+/* Even with a private cache lock, do not replace a file that appeared
+ * during linking or acquired a protected alias since lookup. */
+static bool replaceable(const BuildCache *b) {
+    struct stat st;
+    if (fstatat(b->lock,b->entry,&st,AT_SYMLINK_NOFOLLOW))
+        return errno==ENOENT && !b->occupied;
+    return b->occupied && b->device==st.st_dev && b->inode==st.st_ino &&
+           S_ISREG(st.st_mode) && st.st_nlink==1 && !proof_input(&st,b->options);
+}
+
 bool build_cache_prepare(BuildCache *b, bool hit) {
-    bool ok = key(b,true) && (hit || save(b));
+    bool ok = key(b,true) && (hit || (save(b) && replaceable(b)));
     if (fclose(b->stage)) ok = false;
     b->stage = NULL;
     if (!ok) fputs("c100: build inputs changed or failed to stage cached executable\n",stderr);

@@ -110,6 +110,7 @@ test: all
 	python3 tools/test_project_lock.py $(TEST_CC)
 	python3 tools/test_abi.py $(TEST_CC)
 	python3 tools/test_parallel.py $(TEST_CC)
+	python3 tools/test_network.py $(TEST_CC)
 	python3 tools/test_interop.py $(TEST_CC)
 	python3 tools/test_service.py $(TEST_CC)
 	python3 tools/test_examples.py $(TEST_CC)
@@ -157,6 +158,8 @@ test: all
 	python3 tools/test_literals.py $(TEST_CC)
 	python3 tools/test_float.py $(TEST_CC)
 	python3 tools/test_float_live.py $(TEST_CC)
+	python3 tools/test_float_proofs.py $(TEST_CC)
+	python3 tools/test_float_snapshot.py $(TEST_CC)
 	python3 tools/test_float_runtime.py
 	$(CC) $(CFLAGS) $(WARN) -DC100_INTERPRETER tools/test_strict.c runtime/trap.c -lm -o build/test-strict
 	build/test-strict
@@ -247,6 +250,7 @@ bootstrap: all
 	python3 tools/test_seed_async.py
 	python3 tools/test_seed_async_callbacks.py
 	python3 tools/test_seed_async_expressions.py
+	python3 tools/test_seed_float.py
 	python3 tools/test_clock.py build/c100 --stages
 	python3 tools/test_tcp.py build/c100
 	python3 tools/test_async_project.py build/c100

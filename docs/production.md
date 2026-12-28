@@ -20,11 +20,11 @@ and [rule matrix](certificate-coverage.md).
 - [x] P2 entry gate. The maintainer approved [§2](../spec/C100-Addendum-003.md#2-numerical-profile)
   as written. Round decimal literals directly to the selected format,
   use binary64 by default and require explicit conversions between formats.
-- [ ] P2 implementation. Check binary32 and binary64,
+- [x] [P2 implementation](float-testing.md). Check binary32 and binary64,
   decimal conversions, explicit fused operations, subnormal results,
   signed zeros, infinities and NaNs against the independent evaluator,
   interpreter and native code at both optimization levels.
-- [ ] P3. Bind exact rounding and rational bounds to typed source operations.
+- [x] [P3 product and increment rules](float-proofs.md). Bind exact rounding and rational bounds to typed source operations.
   Certify the product example and replay both the tight-bound failure
   and increment counterexample. Reject nonfinite conversion to real values.
   The [integer encoding exercises](rounding.md) are preliminary evidence.
@@ -72,12 +72,13 @@ and [rule matrix](certificate-coverage.md).
   model. Test explicit bounded scopes, ordered results, mandatory joins, cancellation,
   failure cleanup, deterministic replay and live-generation lifetime.
   The [cooperative executor](tasks.md) is single-threaded.
+- [x] Provide [bounded socket and DNS operations](network.md) to C hosts of checked transforms.
 - [ ] Require explicit network capabilities for Linux TCP clients and
   servers, UDP, DNS, IPv4 and IPv6. Test nonblocking connections,
   partial reads and writes, timeouts, backpressure, cancellation, orderly
   and abrupt disconnects and resource exhaustion. Cover both loopback
   and deterministic scripted execution. Keep ordinary tests offline.
-- [ ] Record supported protocols, targets and provider versions, including
+- [x] Record [supported protocols](network.md), targets and provider versions, including
   optional system OpenSSL 3 with default hostname and certificate checks. The current
   [protocol codecs](../std/README.md) operate on supplied bytes.
 

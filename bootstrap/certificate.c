@@ -1664,7 +1664,7 @@ static uint32_t offer(void *data, unsigned id, const uint64_t *args) {
 
 /* Time the two independent installed programs including their startup.
  * Ordinary replay never reads or executes the candidate constructor. */
-static int solve(ProofData *d,bool generate) {
+static int solve(Context *c,ProofData *d,bool generate) {
     static const ToolService maker[]={
         [GOAL]={"io_goal",1},[STEP]={"io_offer",4},{0}
     };
@@ -1679,7 +1679,7 @@ static int solve(ProofData *d,bool generate) {
     /* Numerical candidates use a different checked C100 program.
      * Recheck the selected profile even on a matching cache entry. */
     if (d->rule==IEEE_PRODUCT) {
-        int result=numerical_replay(&d->product,d->steps,generate);
+        int result=numerical_replay(c,&d->product,d->steps,generate);
         if (clock_gettime(CLOCK_MONOTONIC,&end)) return 2;
         long long elapsed=(end.tv_sec-begin.tv_sec)*1000000000LL+end.tv_nsec-begin.tv_nsec;
         if (generate) d->derive_ns+=elapsed;
@@ -1791,15 +1791,13 @@ static int publish(Context *c,const char *path,const char *buffer,size_t size) {
     if (close(fd)) ok=false;
     struct stat dest,src;
     if (lstat(path,&dest)==0) {
-        const char *kernel=sibling(c,"../tools/cert.c100");
-        const char *maker=sibling(c,"../tools/derive.c100");
-        if (!maker || same_file(path,maker) || !S_ISREG(dest.st_mode) || dest.st_nlink!=1 || !kernel ||
-            same_file(path,kernel) || same_file(path,"/proc/self/exe")) ok=false;
+        if (!S_ISREG(dest.st_mode) || dest.st_nlink!=1 || proof_input(&dest,NULL) ||
+            same_file(path,"/proc/self/exe")) ok=false;
         for (Module *m=c->modules;ok && m;m=m->next)
             if (stat(m->source->path,&src) ||
                 (dest.st_dev==src.st_dev && dest.st_ino==src.st_ino)) ok=false;
     } else if (errno!=ENOENT) ok=false;
-    if (ok && !rename(staging,path)) return 0;
+    if (ok && numerical_current(c) && !rename(staging,path)) return 0;
     unlink(staging);
     return 2;
 }
@@ -2395,13 +2393,13 @@ static int lookup(Context *c,ProofGraph *g,ProofData *d,const char *path) {
     size_t size=0,at=(size_t)n;
     if (!read_artifact(file,bytes,&size) && size>=(size_t)n &&
         !memcmp(bytes,header,n) && parse(d,bytes,size,&at) && at==size) {
-        int status=solve(d,false);
+        int status=solve(c,d,false);
         if (status==2) return 2;
         if (!status) { d->hit=true; return 0; }
     }
-    int status=solve(d,true);
+    int status=solve(c,d,true);
     if (status) return status;
-    status=solve(d,false);
+    status=solve(c,d,false);
     if (status) return status;
     memcpy(bytes,header,n);
     size=(size_t)n;
@@ -2456,11 +2454,11 @@ static int execute(Context *c,ProofGraph *g,const char *path,bool replay,
         d->constructor=constructor;
         d->cache=cache;
         int status;
-        if (replay) status=solve(d,false);
+        if (replay) status=solve(c,d,false);
         else if (cache) status=lookup(c,g,d,path);
         else {
-            status=solve(d,true);
-            if (!status) status=solve(d,false);
+            status=solve(c,d,true);
+            if (!status) status=solve(c,d,false);
         }
         if (status) return status;
         d->verified=true;

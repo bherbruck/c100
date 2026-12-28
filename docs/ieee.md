@@ -69,5 +69,5 @@ encodings and rational arithmetic. The [comparison](../tools/test_ieee.py)
 runs selected examples in the VM and hosted native builds, plus a larger
 corpus through the freestanding ABI at both optimization levels. This
 checks C100 integer implementations against the accepted semantics.
-Conformance of a future floating-point backend remains open.
+The [typed floating-point suite](float-testing.md) checks these cases against the interpreter and native LLVM backend.
 See [the experimental rounding checks](rounding.md) for a product enclosure and exact replay of two counterexamples.

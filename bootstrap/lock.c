@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "tool.h"
+#include "numerical.h"
 #include "lock_stream.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -89,7 +90,7 @@ bool check_lock(Context *ctx, const char *path, const char *target) {
 static bool destination(Module *root, const char *path) {
     struct stat output, source;
     if (lstat(path,&output)) return errno==ENOENT;
-    if (!S_ISREG(output.st_mode)) return false;
+    if (!S_ISREG(output.st_mode) || proof_input(&output,NULL)) return false;
     for (Module *m=root; m; m=m->next)
         if (stat(m->source->path,&source) ||
             (source.st_dev==output.st_dev && source.st_ino==output.st_ino)) return false;
@@ -111,7 +112,8 @@ int write_lock(Context *ctx, const char *path, const char *target) {
     strcat(strcpy(tmp,path),suffix);
     int fd = mkstemp(tmp);
     if (fd>=0) {
-        if (write_lock_fd(ctx,fd,target) && destination(ctx->modules,path) && !rename(tmp,path))
+        if (write_lock_fd(ctx,fd,target) && destination(ctx->modules,path) &&
+            numerical_current(ctx) && !rename(tmp,path))
             return 0;
         unlink(tmp);
     }

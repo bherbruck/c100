@@ -1,10 +1,16 @@
 /* One exact postcondition over stored IEEE operands. The checker consumes
  * words and integer ratios only. No host floating operation decides a claim. */
+#define _POSIX_C_SOURCE 200809L
 #include "numerical.h"
+#include "tool.h"
 #include "semantic_cache.h"
+#include <errno.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 static bool binary(Node *n,const char *op) {
     return n && n->kind==N_BINARY && !strcmp(n->name,op);
@@ -138,6 +144,52 @@ bool numerical_increment(Node *fn) {
            reference(r->left->left,x) && literal(r->left->right,width,one);
 }
 
+/* Optional installed tools can be missing in a partial installation.
+ * An explicit lock or proof, when requested, must remain readable. */
+static bool aliases(const struct stat *target,const char *path,bool optional) {
+    struct stat input;
+    if (stat(path,&input)) return !optional || errno!=ENOENT;
+    return input.st_dev==target->st_dev && input.st_ino==target->st_ino;
+}
+
+/* Reject output and cache replacements of installed proof/lock tools,
+ * including aliases through hard links, symlinks or directory spellings.
+ * This check uses no candidate storage and needs no module to be loaded. */
+bool proof_input(const struct stat *target,const Options *o) {
+    if (o && o->locked && aliases(target,o->locked,false)) return true;
+    if (o && o->required) {
+        for (unsigned i=0;i<o->required->count;i++) {
+            const char *path=o->required->artifact[i];
+            if (path && aliases(target,path,false)) return true;
+        }
+    }
+    static const char *files[]={"../tools/rounding.c100","../tools/ieee.c100",
+        "../std/proof.c100","../tools/cert.c100","../tools/derive.c100","../tools/lock.c100"};
+    char path[PATH_MAX];
+    ssize_t n=readlink("/proc/self/exe",path,sizeof path);
+    if (n<0 || (size_t)n>=sizeof path) return true;
+    path[n]=0;
+    char *end=strrchr(path,'/');
+    if (!end) return true;
+    ++end;
+    for (unsigned i=0;i<sizeof files/sizeof *files;i++) {
+        if (strlen(files[i])>=sizeof path-(size_t)(end-path)) return true;
+        strcpy(end,files[i]);
+        if (aliases(target,path,true)) return true;
+    }
+    return false;
+}
+
+static bool current(const Module *kernel) {
+    for (const Module *m=kernel;m;m=m->next)
+        if (!source_current(m->source)) return false;
+    return true;
+}
+
+bool numerical_current(const Context *c) {
+    return !c->modules || current(c->modules->numerical);
+}
+
 /* Resolve the integer replay program and its dependencies exclusively from
  * the installation. An installed checker cannot recursively check itself.
  * The command driver and each forked verifier are single-threaded. */
@@ -151,14 +203,20 @@ static int query(Context *kernel,const char *name,const uint64_t *args,unsigned 
         loading=true;
         Program *p=compile(kernel,&o,NULL);
         loading=false;
-        if (!p || p->tasks || kernel->failed || kernel->errors) return -1;
+        if (!p || p->tasks || kernel->failed || kernel->errors || kernel->uses_float) return -1;
+        /* Only this closed integer program is part of the trusted profile. */
+        Module *m=kernel->modules;
+        const char *names[]={"tools.rounding","tools.ieee","std.proof"};
+        for (unsigned i=0;i<sizeof names/sizeof *names;i++,m=m->next)
+            if (!m || strcmp(m->name,names[i])) return -1;
+        if (m) return -1;
     }
     Node *fn=find_function(kernel,name);
-    if (!fn || fn->effects || strcmp(fn->type->elem->name,"i32")) return -1;
+    if (!fn || fn->effects || fn->type->elem->kind!=TY_INT || strcmp(fn->type->elem->name,"i32")) return -1;
     unsigned i=0;
     for (Node *a=fn->params; a; a=a->next,++i) {
         const char *type=!i ? "u32" : !strcmp(name,"product_bound") && i>=3 ? "i32" : "u64";
-        if (strcmp(a->type->name,type)) return -1;
+        if (a->type->kind!=TY_INT || strcmp(a->type->name,type)) return -1;
     }
     if (i!=count) return -1;
     Outcome out=evaluate(kernel,fn,args,UINT64_C(10000000));
@@ -180,7 +238,8 @@ static int bound(Context *kernel,const ProductGoal *g,unsigned top,unsigned spac
 
 /* First row: operand limits, endpoint, top binade. Second: precision
  * without the hidden bit, exponent bias and negative gap/half-gap powers. */
-int numerical_replay(const ProductGoal *g,unsigned steps[][4],bool generate) {
+int numerical_replay(const Context *c,const ProductGoal *g,unsigned steps[][4],bool generate) {
+    if (!c->modules || !c->modules->numerical) return 2;
     unsigned *range=steps[0],*grid=steps[1];
     if (generate) {
         range[0]=range[1]=1000;
@@ -196,9 +255,9 @@ int numerical_replay(const ProductGoal *g,unsigned steps[][4],bool generate) {
     if (range[0]!=1000 || range[1]!=1000 || range[2]!=1000000 || range[3]!=19 ||
         grid[0]!=(g->width==64 ? 52u : 23u) || grid[1]!=(g->width==64 ? 1023u : 127u) ||
         grid[2]+range[3]!=grid[0] || grid[3]!=grid[2]+1) return 1;
-    Context kernel={0};
+    /* Borrow the frozen checked IR. A worker must not reopen any source. */
+    Context kernel={.modules=c->modules->numerical};
     int status=bound(&kernel,g,range[3],grid[2]);
-    context_free(&kernel);
     return status<0 ? 2 : status ? 0 : 1;
 }
 
@@ -224,7 +283,7 @@ static bool refute(Context *c,Context *kernel,Node *fn,const ProductGoal *g,
     uint64_t increment[]={width,x,second,y};
     int rc=query(kernel,action,g ? product : increment,g ? 6 : 4);
     if (expired(start,timeout)) return false;
-    if (rc!=1) { c->failed=true; return false; }
+    if (rc!=1 || !current(kernel->modules)) { c->failed=true; return false; }
     char premise[96]="";
     if (g) snprintf(premise,sizeof premise,"\"%" PRIu64 "\",\"%" PRIu64 "\",",
                     g->numerator,g->denominator);
@@ -250,7 +309,9 @@ static void unavailable(Context *c,Span where) {
 }
 
 int numerical_counterexample(Context *c,Node *fn,bool json) {
-    Context kernel={0};
+    /* A graph with an exact product already has a frozen checker. The
+     * temporary context borrows its modules and owns no parent slabs. */
+    Context kernel={.modules=c->modules->numerical};
     if (!refute(c,&kernel,fn,NULL,0,-1)) unavailable(c,fn->span);
     context_free(&kernel);
     print_diagnostics(c,json);
@@ -258,8 +319,8 @@ int numerical_counterexample(Context *c,Node *fn,bool json) {
 }
 
 bool numerical_check(Context *c,long timeout) {
-    Context kernel={0};
-    clock_t start=clock();
+    Context kernel={.pool=c->pool,.watch=c->watch};
+    clock_t start=timeout<0 ? 0 : clock();
     unsigned count=0;
     for (Module *m=c->modules; m; m=m->next) {
         for (Node *fn=m->decls; fn; fn=fn->next) {
@@ -284,6 +345,16 @@ timed_out:
                 diagnose(c,q->span,"E0700","Exact product proof unknown (timeout)");
                 goto done;
             }
+        }
+    }
+    if (kernel.modules) {
+        if (!current(kernel.modules)) unavailable(c,(Span){c->modules->source,0,0});
+        else {
+            /* Coverage may select an imported module as its own root.
+             * Each view borrows the same program. Never attach caller
+             * diagnostics, baseline, watch state or a previous snapshot. */
+            for (Module *m=c->modules;m;m=m->next) m->numerical=kernel.modules;
+            arena_adopt(c,&kernel);
         }
     }
 done:

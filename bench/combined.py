@@ -128,7 +128,7 @@ def build(tmp, compilers, clang, gcc, rounds, unused_helper=False):
                               compile_median_ms=median(samples[label]), compile_p95_ms=p95(samples[label]))
         exe = obj.with_suffix("")
         flags = [] if label == "C" else ["-DC100"]
-        subprocess.run([gcc, "-O2", "-no-pie", *flags, HERE/"combined_driver.c", obj,
+        subprocess.run([gcc, "-O2", "-no-pie", "-DREPORT_THREAD_TIME", *flags, HERE/"combined_driver.c", obj,
                         "-o", exe], check=True, timeout=30)
         executables[label] = exe
     names = [combined, split, HERE/"combined.c", HERE/"combined_driver.c"]
@@ -140,19 +140,24 @@ def measure(executables, rounds):
     data = {}
     for op,(name, reps, expected) in enumerate(zip(WORK, REPS, inputs()), 1):
         samples = {label: [] for label in executables}
+        cpu = {label: [] for label in executables}
         for _ in range(rounds):
             for label in rng.sample(list(samples), len(samples)):
                 raw = subprocess.check_output([executables[label], str(op), str(reps)], timeout=60)
                 line, buf = raw.split(b"\n", 1)
-                answer, ns = line.split()
+                answer, ns, thread_ns = line.split()
                 if (int(answer), buf) != expected:
                     raise RuntimeError(f"wrong output {label} {name}: {answer!r}, {len(buf)} bytes")
                 elapsed = float(ns)/1000
-                if not (0 < elapsed < math.inf):
+                active = float(thread_ns)/1000
+                if not (0 < elapsed < math.inf and 0 < active < math.inf):
                     raise RuntimeError(f"invalid measurement for {label} {name}")
                 samples[label].append(elapsed)
+                cpu[label].append(active)
         data[name] = dict(reps=reps, result=expected[0], output_bytes=len(expected[1]),
                           output_sha256=sha(expected[1]), times_us=samples,
+                          thread_us=cpu, thread_median_us={k: median(v) for k,v in cpu.items()},
+                          thread_p95_us={k: p95(v) for k,v in cpu.items()},
                           median_us={k: median(v) for k, v in samples.items()},
                           p95_us={k: p95(v) for k, v in samples.items()})
     return data
@@ -185,6 +190,16 @@ def report(data):
             lines.append(f"| {name} | {c:.3f} | {a:.3f} | {b:.3f} | {p95(combined):.3f} | "
                          f'{a/b:.2f}× | {a/c:.2f}× | {item["result"]} |')
         lines.append("")
+        if all("thread_median_us" in w for w in workloads.values()):
+            lines.extend([f"### {label} thread CPU time", "",
+                          "These medians include both monotonic clock reads and exclude time off CPU.", "",
+                          "| Workload | C | Combined | Split | Combined / split | Combined / C |",
+                          "| --- | ---: | ---: | ---: | ---: | ---: |"])
+            for name, item in workloads.items():
+                t = item["thread_median_us"]
+                c, a, b = t["C"], t[label+"/combined"], t[label+"/split"]
+                lines.append(f"| {name} | {c:.3f} | {a:.3f} | {b:.3f} | {a/b:.2f}× | {a/c:.2f}× |")
+            lines.append("")
     for label in labels[1:]:
         lines.extend([f"## Speedup from {labels[0]} to {label}", "",
                       "| Workload | Combined | Split |", "| --- | ---: | ---: |"])

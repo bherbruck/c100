@@ -156,6 +156,7 @@ static const char *project_root(Context *c, const Options *o) {
 }
 
 bool sources_match(Context *c, const Options *o, const Source *disk_entry) {
+    if (!numerical_current(c)) return false;
     const char *root=project_root(c,o);
     for (Module *m=c->modules; m; m=m->next) {
         Source *s=m->source;
