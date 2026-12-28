@@ -150,6 +150,11 @@ ordinal. Session counters include every compiled definition in the
 graph. Project sessions reject `--require-cert`. Keep certificate
 requirements on single-file sessions.
 
+For a [shared project server](direct-dist.md#share-a-project-entry), run
+`bin/c100 serve --project hot --session demo --native /absolute/llc /absolute/ld`.
+The server also accepts `--locked pins` and `--watch`. A valid synchronous
+`main` is required. Use `bin/c100 client demo call main` to call it.
+
 Raw clients use `bin/c100-ir --live-project-native LLC LD 3< hot 4< .`
 or `bin/c100-ir --live-project-native-locked LLC LD 3< hot 4< . 5< pins`.
 Use absolute tool paths. The directory grants remain with the compiler.

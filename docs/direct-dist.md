@@ -637,11 +637,11 @@ Publish edits by replacing individual files inside those directories.
 Reload reads the files in turn, so finish related edits before sending
 the command. These modes require Linux openat2 and the same synchronous
 interpreter profile as a file session, extended to project imports.
-For a scalar graph, add `--native /absolute/llc /absolute/ld` after the
+For a supported graph, add `--native /absolute/llc /absolute/ld` after the
 directory to use [native project sessions](seed-live-native.md#reload-a-project).
 The lock check still runs on every reload. Only the native object can
-reuse unchanged code. Project sessions reject certificate and
-shared-session options.
+reuse unchanged code. Project sessions reject certificate requirements.
+Use [serve](#share-a-project-entry) to share a project across clients.
 
 ## Evaluate a function
 
@@ -1262,7 +1262,8 @@ not trigger another update. Changes during a short burst can coalesce.
 Use a stable tree and publish individual files by atomic replacement.
 The process reserves a 9 MiB shared mapping for up to 2,052 probes.
 Each attempt rechecks the graph. The watch command currently supports
-the interpreter without certificate requirements or shared sessions.
+the interpreter without certificate requirements. To watch a shared
+project, use [serve with --watch](#share-a-project-entry).
 
 ## Share a running session
 
@@ -1310,6 +1311,57 @@ one second for the packet after accepting a peer. The client waits up
 to 30 seconds for one reply. Exit 2 means transport or invocation failure.
 Inspect the JSON `ok` field for the command result. A lost reply does
 not roll back an executed command. Check status before retrying.
+
+### Share a project entry
+
+Start a foreground server for a directory containing `main.c100` and
+its imports. The first publication requires a valid synchronous
+`main`. Startup and automatic reloads never invoke application functions.
+
+```sh
+mkdir shared-demo
+printf '%s\n' 'module demo; import math; i32 main(){return math.inc(41);}' > shared-demo/main.c100
+printf '%s\n' 'module math; pub i32 inc(i32 n){return n+1;}' > shared-demo/math.c100
+bin/c100 lock --project shared-demo --entry -o project-pins
+bin/c100 serve --project shared-demo --session demo --locked project-pins --watch
+```
+
+From a second terminal, inspect the last attempted update and call the
+entry in the active revision.
+
+```sh
+bin/c100 client demo update
+bin/c100 client demo status
+bin/c100 client demo call main
+bin/c100 client demo stop
+```
+
+Omit `--watch` to publish only on an explicit `client demo reload REVISION`.
+Omit `--locked project-pins` for unpinned development. Add
+`--native /absolute/llc /absolute/ld` to use the
+[native project profile](seed-live-native.md#reload-a-project).
+Specify `--session NAME` immediately after the project directory.
+The watch, lock and native options may then appear in any order.
+
+The server holds the project, installation and optional lock directory
+grants for its lifetime. Native mode also pins both tools. Clients cannot
+change these settings. The [project reload rules](#reload-a-project-in-the-interpreter)
+apply to each candidate. Only root declarations have handles. A failed
+check, changed interface, stale lock or failed native build leaves the
+revision, code and step state intact. A watched server monitors the
+[paths probed by the last attempt](#watch-a-project-in-the-interpreter),
+including missing imports and the lock. For a dependency edit in a
+locked project, review the new entry lock and replace `main.c100.lock`
+inside the original lock directory. The watcher retries automatically.
+Project servers do not accept certificate requirements, asynchronous
+tasks or background proof jobs.
+
+Raw clients use `bin/c100-ir --serve-project NAME 3< ROOT 4< INSTALL`.
+Use `--serve-project-watch` for automatic reloads. Append `-locked` to
+either flag and pass the pin directory on descriptor 5 for a locked
+session. To run native code, supply the two absolute tool paths
+immediately after the name. The ordinary `client` command works with
+all four variants.
 
 ### Acceptance cases
 

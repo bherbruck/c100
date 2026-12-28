@@ -43,6 +43,7 @@ usage() {
         'c100 watch FILE [--root DIR] [--locked PIN] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 watch --project DIR [--locked DIR] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 serve FILE --session NAME [--watch] [--require-cert FUNCTION CERT]' \
+        'c100 serve --project DIR --session NAME [--watch] [--locked PINS] [--native /path/to/llc /path/to/ld]' \
         'c100 client NAME COMMAND [ARG ...]' \
         'c100 live --project DIR [--locked PINS] [--native /path/to/llc /path/to/ld]' \
         'c100 live FILE --native /path/to/llc /path/to/ld [--require-cert NAME CERT]' \
@@ -224,6 +225,30 @@ EOF
             exec "$bin/c100-ir" --watch-project-locked "$@" < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins"
         fi
         exec "$bin/c100-ir" --watch-project "$@" < /dev/null 3< "$root" 4< "$bin/.." ;;
+    '172 '*|'173 '*)
+        directory "$3"
+        root=$path
+        name=$5
+        option=--serve-project
+        if [ "${actions%% *}" = 173 ]; then option=--serve-project-watch; fi
+        if [ "$pinarg" != 0 ]; then
+            pick "$pinarg" "$@"
+            directory "$selected"
+            pins=$path
+            option=$option-locked
+        fi
+        backend=${actions#* }
+        if [ "$backend" = 0 ]; then
+            set --
+        else
+            pick "$backend" "$@"; llc=$selected
+            pick "$((backend+1))" "$@"
+            set -- "$llc" "$selected"
+        fi
+        if [ "$pinarg" != 0 ]; then
+            exec "$bin/c100-ir" "$option" "$name" "$@" < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins"
+        fi
+        exec "$bin/c100-ir" "$option" "$name" "$@" < /dev/null 3< "$root" 4< "$bin/.." ;;
     54) shift; exec "$bin/c100-ir" --client "$@" ;;
     57) exec "$bin/c100-lsp" --mcp "$bin/c100-ir" "${2:-.}" "$bin/.." ;;
     51) if [ "$argc" = 2 ]; then exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "$2" "$bin/.."; fi
