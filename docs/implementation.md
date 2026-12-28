@@ -1,6 +1,6 @@
 # Who builds and runs C100
 
-The Linux x86-64 default in 0.113 is the C99 driver `build/c100`.
+The Linux x86-64 default in 0.114 is the C99 driver `build/c100`.
 Use the installed self-hosted compiler for [issue #6](https://github.com/bherbruck/c100/issues/6).
 
 ```sh
@@ -36,7 +36,7 @@ instruction and frame banks. [Named sessions](direct-dist.md#share-a-running-ses
 peer credentials, poll and file metadata. For a pending interpreted task,
 a private socket pair connects the server to the scheduler worker.
 The Linux adapter uses a parent-death signal and reaps the child with
-`wait4`. C100 decides when the generation can accept an edit. [Native scalar live sessions](seed-live-native.md) pin LLVM and GNU ld
+`wait4`. C100 decides when the generation can accept an edit. [Native live sessions](seed-live-native.md) pin LLVM and GNU ld
 and build an isolated executable. The direct interpreter also supports explicit project live sessions
 and a lock directory. It rechecks all reachable dependencies before publication.
 
@@ -48,8 +48,10 @@ executables. The compiler comes from `compiler/seed.c100`. The command
 planner comes from `tools/direct.c100`, compiled by that compiler.
 The [standalone benchmark](direct-dist.md#time-edits-to-the-compiler)
 uses the planner to validate arguments and generate the edited snapshot.
-The compiler runs a private interpreter session against both files and
-computes nearest ranks. Its Linux adapter alternates the input paths and
+The compiler checks both cold results and computes nearest ranks
+over a private interpreted or native session. In the
+[native benchmark](../bench/native-compiler.md) the compiler pins
+llc and ld and reports checked body reuse and native emission separately. Its Linux adapter alternates the input paths and
 reads the monotonic clock and process resource usage.
 For discovery the planner receives checked catalogue records from the
 compiler, matches resolved references to examples and filters by target.
@@ -86,6 +88,8 @@ cancellation, the cumulative scratch budget for foreign views and
 the mapping sizes and release checks for owners and foreign buffers. For loopback
 programs the [resource policy](seed-platform.md#ownership-and-waiting)
 checks keys, kinds, publication, cancellation priority and cleanup.
+[The C100 TLS policy](seed-tls.md) checks verification, retry,
+read publication and shutdown. The OS adapter invokes OpenSSL.
 The templates still implement task field access, stack switching, descriptor
 polling, atomic claims, worker entry, data transfer and Linux system calls. The rebuild compares
 the final two stages and duplicate tool builds. The package also includes
