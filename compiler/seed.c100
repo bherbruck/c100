@@ -537,7 +537,10 @@ i32 equal(i32 a, i32 z) {
 }
 
 i32 lookupIn(i32 t, i32 s) {
+    i32 indexed = 0;
+    if (liveMode()) { indexed = io_get(VM_FRAME,LIVE_ROOT); }
     while (s != 0) {
+        if (s == indexed) { return liveLookup(t); }
         if (equal(t, s) == 1) { return s; }
         s = io_get(LINK, s);
     }
@@ -8422,6 +8425,31 @@ const i32 LIVE_NAMES = 1027;
 // Reuse only ordinary, effect-free integer and boolean declarations.
 // A broader language feature still gets a complete check. Two ordered
 // lists retain distinct token IDs for old and new program layouts.
+// During checking only, index the head of the exact module scope.
+// Earlier snapshots and local prefixes still walk their own chains.
+// Hash collisions use the same full byte comparison as a linear search.
+const i32 LIVE_ROOT = 66999;
+const i32 LIVE_BUCKETS = 199000;
+
+i32 liveBucket(i32 t) {
+    i32 i = start(t);
+    i32 hash = 0;
+    while (i < finish(t)) {
+        hash = (hash*131+io_read(i))%63001;
+        i = i+1;
+    }
+    return LIVE_BUCKETS+hash;
+}
+
+i32 liveLookup(i32 t) {
+    i32 p = io_get(VM_FRAME,liveBucket(t));
+    while (p != 0) {
+        if (equal(t,p) == 1) { return p; }
+        p = io_get(VM_LOW,p);
+    }
+    return 0;
+}
+
 const i32 LIVE_SIMPLE = 67000;
 const i32 LIVE_PLANNED = 67001;
 const i32 LIVE_TOTAL = 67002;
@@ -8448,6 +8476,17 @@ bool liveSimple() {
 void liveDeclaration(i32 s) {
     i32 i = io_get(VM_FRAME,LIVE_TOTAL);
     if (i >= 65536) { reject(200,s); }
+    if (io_get(VM_FRAME,LIVE_SIMPLE) != 0) {
+        if (io_get(LINK,s) != io_get(VM_FRAME,LIVE_ROOT)) {
+            set(VM_FRAME,LIVE_SIMPLE,0);
+            set(VM_FRAME,LIVE_ROOT,0);
+        } else {
+            i32 bucket = liveBucket(s);
+            set(VM_LOW,s,io_get(VM_FRAME,bucket));
+            set(VM_FRAME,bucket,s);
+            set(VM_FRAME,LIVE_ROOT,s);
+        }
+    }
     set(VM_FRAME,LIVE_DECLS+i,s);
     set(VM_FRAME,LIVE_TOTAL,i+1);
 }
@@ -8804,6 +8843,7 @@ i32 liveReload(i32 rev) {
         set(VM_FRAME,1024,start(reg(LEX_NEXT)-1));
         if (liveSimple()) { set(VM_FRAME,LIVE_SIMPLE,1); }
         compile();
+        set(VM_FRAME,LIVE_ROOT,0);
         if (rev != 0 && !liveCompatible()) { liveReject(10001,0,0); }
         liveEnd(0);
     }
@@ -9864,7 +9904,6 @@ void function(i32 pass) {
             skipGroup();
         }
         skipBlock();
-        if (liveMode() && pass == 0) { liveDeclaration(s); }
         if (polling) { taskSignature(s, first, k, count); }
         if (irTransform() && reg(MODULE_ID) == 1) { irTransformSignature(s,first,k,count); }
         if (reg(MODULE_ID) == 1 && mainName(s)) {
@@ -9884,6 +9923,7 @@ void function(i32 pass) {
         // template already occupies the public name in module scope.
         if (pass == 2) { set(SYMBOL, s, k); }
         else { declare(s, k, first, at() - 1); }
+        if (liveMode() && pass == 0) { liveDeclaration(s); }
         signatureInfo(s);
         signatureType(s);
         if (external(s) == 1) {
