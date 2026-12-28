@@ -140,11 +140,11 @@ void c100_host_init(int argc, char **argv) {
     if (compiler_stream && print_result) fail("--compiler cannot print a program result");
     if (json && mode == BUILD) fail("--json needs check, emit-llvm or build --native");
     if ((mode == EMIT_LLVM || mode == LLVM_BUILD) &&
-        (opts > 1 || bridge || adapter || c_object || async_name || byte_source))
+        (opts > 1 || bridge || adapter || c_object || (compiler_stream && async_name)))
         fail("invalid native options");
     if ((byte_source && !async_name) ||
         (print_result && script_length < 0) ||
-        (async_name && (bridge || (mode != BUILD && mode != EMIT_C))))
+        (async_name && (bridge || (mode != BUILD && mode != EMIT_C && mode != EMIT_LLVM && mode != LLVM_BUILD))))
         fail("invalid async options");
     if ((nrequested && !api) || (api && (bridge || adapter || async_name || print_result || compiler_stream)))
         fail("invalid C export options");

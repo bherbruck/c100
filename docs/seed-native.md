@@ -20,7 +20,10 @@ code and half-open byte interval to standard error, then exits with 101.
 
 ## Input profile
 
-Use a root module with an `i32 main()` entry. Supported constructs include
+Use a root module with an `i32 main()` entry or select a zero-argument
+`async i32` or `async u32` function with `--async NAME`. See
+[direct tasks](seed-async.md#direct-llvm-tasks) for input options, FIFO
+scheduling, cancellation and per-task stack limits. Supported constructs include
 the ten signed and unsigned integer types, `bool`, [scalar binary32 and binary64](seed-float.md#direct-llvm), constant expressions,
 parameters, initialized locals, assignment, casts, ordinary direct calls,
 recursion, void functions, branches, loops, `break`, `continue` and early
@@ -53,7 +56,7 @@ Shared and exclusive views keep the seed's loan rules and pass a data
 address and length. Views of scalars, enums and records can start at a named array, another
 view or a projected array field such as `view_mut(a.rows[i].x, 1, 3)`.
 The view borrows the original storage. See the [record tests](../tools/test_seed_record_native.py)
-for copies, nested bounds checks and loan conflicts. Tasks and C imports
+for copies, nested bounds checks and loan conflicts. C imports
 remain outside this path. [Direct C exports](seed-exports.md#direct-llvm-exports)
 support scalar ABI 1. The [direct parallel maps](seed-parallel-map.md#direct-llvm-workers)
 `parallel_map` and `parallel_try_map` work over supported scalar views,

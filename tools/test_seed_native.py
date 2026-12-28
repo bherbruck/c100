@@ -354,7 +354,7 @@ def refusal(folder, env):
     assert b"_start" in raw and not errors
     cmd = (cc, "build", src, "--native", "-o", out)
     for bad in (("--native",), ("--opt", "1"), ("--host", "bootstrap/host.c"),
-                ("--c-api", "--print-result"), ("--async", "main"), ("--opt", "0", "--opt", "2")):
+                ("--c-api", "--print-result"), ("--async",), ("--opt", "0", "--opt", "2")):
         run(*cmd, *bad, env=env, status=2)
         assert out.read_bytes() == marker
     for var in ("C100_LLC", "C100_LD"):

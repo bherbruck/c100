@@ -286,7 +286,7 @@ def close_stdin():
     os.close(0)
 
 
-def hosted(folder, exe):
+def hosted(folder, exe, builds=builds):
     path = folder / "data $ raw"
     pin = folder / "packets.lock"
     run(ZERO, "lock", PACKETS, "-o", pin)
