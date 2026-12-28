@@ -1,4 +1,9 @@
-#define _XOPEN_SOURCE 700
+#define _GNU_SOURCE
+#include <errno.h>
+#include <signal.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include "tool.h"
 #include "watch.h"
 #include "session.h"
@@ -43,7 +48,8 @@ typedef struct {
     bool *visible;
     NativePatch *image;
     const RequiredProofs *checked; /* immutable session policy, replayed for this generation */
-    unsigned rev;
+    unsigned rev, ticket;
+    struct ProofJob *job;
     /* A root pins this generation, including every frame and poll entry.
        Do not unload the image or replace the program until it drains. */
     AsyncRun *run;
@@ -51,6 +57,17 @@ typedef struct {
     uint64_t task, clock;
     unsigned slot;
 } Snapshot;
+
+/* A single candidate, owned by the session until commit or discard.
+ * The worker sees a fork snapshot. It never touches the active table. */
+typedef struct ProofJob {
+    Snapshot next;
+    Context inputs;
+    ProofInputs *frozen;
+    pid_t worker;
+    unsigned base, failed;
+    int result;
+} ProofJob;
 
 static bool interface(Type *a, Type *b) {
     return a && b && a->kind == TY_FN && b->kind == TY_FN &&
@@ -276,6 +293,66 @@ static void discard(Snapshot *s) {
     context_free(&s->ctx);
 }
 
+/* A worker can only report success by explicitly exiting with VERIFIED.
+ * A signal, an allocator exit, a failed wait or any other status fails shut. */
+enum { VERIFIED=64, INVALID, UNAVAILABLE=INVALID+REQUIRED_LIMIT };
+
+/* live and serve are single-threaded and have at most one proof worker.
+ * Collect its status even when the next client might be hours away.
+ * Never reap a compiler or linker child belonging to another operation. */
+static volatile sig_atomic_t watched, completion;
+
+static void collect_worker(int signal_number) {
+    (void)signal_number;
+    int saved=errno, status;
+    pid_t pid=watched;
+    if (pid>0) {
+        pid_t done;
+        do done=waitpid(pid,&status,WNOHANG); while (done<0 && errno==EINTR);
+        if (done==pid) {
+            watched=0;
+            completion=WIFEXITED(status) ? WEXITSTATUS(status) : 2;
+        }
+    }
+    errno=saved;
+}
+
+static bool enable_collection(void) {
+    struct sigaction action={.sa_handler=collect_worker,.sa_flags=SA_RESTART|SA_NOCLDSTOP};
+    sigset_t set;
+    return !sigemptyset(&action.sa_mask) && !sigaction(SIGCHLD,&action,NULL) &&
+           !sigemptyset(&set) && !sigaddset(&set,SIGCHLD) && !sigprocmask(SIG_UNBLOCK,&set,NULL);
+}
+
+static void refresh(ProofJob *job) {
+    if (!job || !job->worker || completion<0) return;
+    job->worker=0;
+    job->result=2;
+    unsigned code=(unsigned)completion;
+    if (code==VERIFIED) job->result=0;
+    else if (code>=INVALID && code<UNAVAILABLE+REQUIRED_LIMIT) {
+        job->result=code<UNAVAILABLE ? 1 : 2;
+        job->failed=code<UNAVAILABLE ? code-INVALID : code-UNAVAILABLE;
+    }
+}
+
+static void drop_job(Snapshot *s) {
+    ProofJob *job=s->job;
+    if (!job) return;
+    /* Disarm before inspecting completion. A child that exits after this
+     * point remains waitable and its PID cannot be recycled under kill. */
+    watched=0;
+    refresh(job);
+    if (job->worker) {
+        kill(job->worker,SIGKILL);
+        while (waitpid(job->worker,NULL,0)<0 && errno==EINTR) {}
+    }
+    discard(&job->next);
+    context_free(&job->inputs);
+    free(job);
+    s->job=NULL;
+}
+
 static void progress(Snapshot *s, bool pending) {
     fprintf(s->out,",\"pending\":%s,\"generation\":%u,\"function_id\":%u,"
            "\"slot\":%u,\"task\":%" PRIu64 ",\"clock\":%" PRIu64,
@@ -291,6 +368,13 @@ static void reply(Snapshot *s, const char *err, Context *candidate, const char *
     if (failed) {
         fputs(",\"failedCertificate\":",s->out);
         json_string(s->out,failed);
+    }
+    if (s->job) {
+        ProofJob *job=s->job;
+        const char *state=job->worker ? "running" : job->result==1 ? "rejected" :
+                          job->result ? "failed" : "checked";
+        fprintf(s->out,",\"proofJob\":{\"ticket\":%u,\"base\":%u,\"state\":\"%s\"}",
+                s->ticket,job->base,state);
     }
     if (s->checked) {
         bool many=s->checked->count>1;
@@ -319,18 +403,18 @@ static void respond(Snapshot *s, const char *err, Context *candidate) {
     reply(s,err,candidate,NULL);
 }
 
-static int publish(Snapshot *current, Options o, Watch *files) {
+static bool candidate(Snapshot *current, Options o, Watch *files, Snapshot *result) {
     if (current->run) {
         respond(current,"busy",NULL);
-        return 1;
+        return false;
     }
     Configuration config = {C100_TARGET, o.opt, C100_RUNTIME_ABI,
                             EFFECT_SUMMARY_VERSION, o.shared, o.host != NULL, o.llvm_lib != NULL};
     if (current->p && (!same_config(current->config,config) || current->rev == UINT_MAX)) {
         respond(current,"incompatible configuration, restart required",NULL);
-        return 1;
+        return false;
     }
-    Snapshot next = {.out=current->out,.rev=current->rev+1, .config=config};
+    Snapshot next = {.rev=current->rev+1, .config=config};
     o.previous = current->p ? &current->ctx : NULL;
     o.cache = current->p;
     next.ctx.watch = files;
@@ -343,29 +427,40 @@ static int publish(Snapshot *current, Options o, Watch *files) {
     if (!next.p) err = next.ctx.failed ? "tool failure" : "rejected";
     else if (current->p && !publishable(current,&next,o.extend))
         err = "incompatible interface, restart required";
-    /* Reconstruct the claim from this checked candidate on every attempt,
-     * even for fully reused code. A failed replay cannot install a slot or
-     * start compilation of a native patch. No evidence is ever issued here. */
-    int failure=1;
-    const char *failed=NULL;
-    if (!err && o.required) {
-        unsigned checked;
-        int rc=replay_required(&next.ctx,o.required,&checked);
-        if (rc) {
-            failed=o.required->function[checked];
-            failure=rc;
-            err=rc==1 ? "certificate rejected" : "certificate tool failure";
-        } else next.checked=o.required;
+    if (err) {
+        respond(current,err,&next.ctx);
+        discard(&next);
+        return false;
     }
+    *result=next;
+    return true;
+}
+
+static const char *proof_error(int rc) {
+    return rc==1 ? "certificate rejected" : "certificate tool failure";
+}
+
+/* Both paths pass the proof gate before invoking any native tool. During
+ * delayed commits, check inputs again after a potentially slow link. */
+static int install(Snapshot *current,Snapshot next,Options o,const ProofInputs *inputs) {
+    const char *err=NULL;
+    next.checked=o.required;
+    next.out=current->out;
+    next.ticket=current->ticket;
+    if (inputs && (!proofs_current(inputs,o.required) || !sources_current(&next.ctx,&o)))
+        err="stale inputs";
     if (!err && o.shared) {
-        next.image = patch_prepare(&next.ctx,next.p,o,current->image);
-        if (!next.image) err = "native build failed";
+        next.image=patch_prepare(&next.ctx,next.p,o,current->image);
+        if (!next.image) err="native build failed";
+        else if (inputs && (!proofs_current(inputs,o.required) || !sources_current(&next.ctx,&o)))
+            err="stale inputs";
     }
     if (err) {
-        reply(current,err,&next.ctx,failed);
+        respond(current,err,&next.ctx);
         discard(&next);
-        return failure;
+        return 1;
     }
+    drop_job(current);
     if (current->p) {
         for (unsigned i=1; i<=current->p->count; ++i)
             next.visible[i] |= current->visible[i];
@@ -378,6 +473,98 @@ static int publish(Snapshot *current, Options o, Watch *files) {
     discard(&retired);
     respond(current,NULL,NULL);
     return 0;
+}
+
+static int publish(Snapshot *current,Options o,Watch *files) {
+    Snapshot next;
+    if (!candidate(current,o,files,&next)) return 1;
+    if (o.required) {
+        unsigned checked;
+        int rc=replay_required(&next.ctx,o.required,&checked);
+        if (rc) {
+            reply(current,proof_error(rc),&next.ctx,o.required->function[checked]);
+            discard(&next);
+            return rc;
+        }
+    }
+    return install(current,next,o,NULL);
+}
+
+static void worker(ProofJob *job,const RequiredProofs *set,pid_t parent) {
+    /* Do not keep the listener or client connections alive. The worker
+     * owns no output stream and cannot send a publication reply. */
+#ifdef SYS_close_range
+    if (syscall(SYS_close_range,3U,~0U,0U)) _exit(2);
+#else
+    _exit(2);
+#endif
+    if (prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=parent) _exit(2);
+    close(STDIN_FILENO);
+    close(STDOUT_FILENO);
+    alarm(30);
+    unsigned checked;
+    int rc=replay_frozen(&job->next.ctx,set,job->frozen,&checked);
+    if (!rc && checked==set->count) _exit(VERIFIED);
+    if ((rc!=1 && rc!=2) || checked>=set->count) _exit(2);
+    _exit((rc==1 ? INVALID : UNAVAILABLE)+checked);
+}
+
+static void prepare(Snapshot *s,Options *o) {
+    if (!o->required) { respond(s,"no certificate requirements",NULL); return; }
+    if (s->job) { respond(s,"proof job exists",NULL); return; }
+    if (s->ticket==UINT_MAX) { respond(s,"ticket limit, restart required",NULL); return; }
+    ProofJob *job=calloc(1,sizeof *job);
+    if (!job) { respond(s,"proof worker unavailable",NULL); return; }
+    if (!candidate(s,*o,NULL,&job->next)) { free(job); return; }
+    unsigned failed;
+    int rc=freeze_proofs(&job->inputs,o->required,&job->frozen,&failed);
+    if (!rc) {
+        job->base=s->rev;
+        job->failed=o->required->count;
+        pid_t parent=getpid();
+        job->worker=enable_collection() ? fork() : -1;
+        if (!job->worker) worker(job,o->required,parent);
+        if (job->worker>0) {
+            completion=-1;
+            watched=job->worker;
+            collect_worker(0); /* also catch exit before registration */
+            ++s->ticket;
+            s->job=job;
+            respond(s,NULL,NULL);
+            return;
+        }
+        respond(s,"proof worker unavailable",NULL);
+    } else reply(s,proof_error(rc),NULL,o->required->function[failed]);
+    discard(&job->next);
+    context_free(&job->inputs);
+    free(job);
+}
+
+static void finish_job(Snapshot *s,Options *o,const char *arg,bool cancel) {
+    char key[32];
+    snprintf(key,sizeof key,"%u",s->ticket);
+    ProofJob *job=s->job;
+    if (!job || !arg || strcmp(key,arg)) { respond(s,"stale ticket",NULL); return; }
+    if (cancel || s->rev!=job->base) {
+        drop_job(s);
+        respond(s,cancel ? NULL : "stale revision",NULL);
+        return;
+    }
+    if (job->worker) { respond(s,"proof pending",NULL); return; }
+    if (s->run) { respond(s,"busy",NULL); return; }
+    if (job->result) {
+        const char *err=proof_error(job->result);
+        const char *name=job->failed<o->required->count ? o->required->function[job->failed] : NULL;
+        drop_job(s);
+        reply(s,err,NULL,name);
+        return;
+    }
+    /* Transfer ownership of next to install. Tickets are never reused,
+     * even after a failed installation or an explicit discard. */
+    s->job=NULL;
+    install(s,job->next,*o,job->frozen);
+    context_free(&job->inputs);
+    free(job);
 }
 
 static Function *lookup(Snapshot *s, const char *name) {
@@ -440,19 +627,23 @@ static void poll_run(Snapshot *s, bool drain) {
 }
 
 static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
+    refresh(s->job);
     const char *ws = " \r\n\t";
     char *cmd = strtok(line,ws), *arg = strtok(NULL,ws);
     if (!cmd) { respond(s,"empty command",NULL); return; }
+    bool stage=!strcmp(cmd,"prepare"), commit=!strcmp(cmd,"commit"), cancel=!strcmp(cmd,"discard");
     if ((!strcmp(cmd,"status") && arg) ||
-        ((!strcmp(cmd,"reload") || !strcmp(cmd,"handle")) && strtok(NULL,ws))) {
+        ((stage || commit || cancel || !strcmp(cmd,"reload") || !strcmp(cmd,"handle")) && strtok(NULL,ws))) {
         respond(s,"extra arguments",NULL);
         return;
     }
     if (!strcmp(cmd,"status")) { respond(s,NULL,NULL); return; }
-    if (!strcmp(cmd,"reload")) {
+    if (commit || cancel) { finish_job(s,o,arg,cancel); return; }
+    if (stage || !strcmp(cmd,"reload")) {
         char rev[32];
         snprintf(rev,sizeof(rev),"%u",s->rev);
         if (!arg || strcmp(arg,rev)) respond(s,"stale revision",NULL);
+        else if (stage) prepare(s,o);
         else publish(s,*o,NULL);
         return;
     }
@@ -530,6 +721,7 @@ int live(Options *o) {
         request(&current,o,line,&state);
     }
     free(line);
+    drop_job(&current);
     discard(&current);
     return ferror(stdin) || ferror(stdout) ? 2 : 0;
 }
@@ -579,6 +771,7 @@ int serve(Options *o, const char *name) {
     int rc=publish(&session.active,*o,NULL);
     if (!rc) rc=fflush(stdout) ? 2 : session_loop(fd,remote_request,&session);
     close(fd);
+    drop_job(&session.active);
     discard(&session.active);
     return rc;
 }

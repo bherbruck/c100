@@ -23,10 +23,17 @@ static bool bind_tool(Context *ctx, Program *p, const ToolService *api, ToolIO *
 }
 
 Program *load_tool(Context *ctx, const char *relative, const ToolService *api, ToolIO *io) {
+    return load_tool_source(ctx,relative,api,io,NULL);
+}
+
+Program *load_tool_source(Context *ctx, const char *relative, const ToolService *api,
+                          ToolIO *io, Source *source) {
     Options opts = {.file=sibling(ctx,relative),.executable=true,.host=relative,.timeout=-1};
     if (!opts.file) return NULL;
+    opts.overlay = source;
     Program *program = compile(ctx,&opts,NULL);
-    if (!program || !program->entry || program->tasks || !bind_tool(ctx,program,api,io)) {
+    if (!program || !program->entry || program->tasks ||
+        (source && ctx->modules->next) || !bind_tool(ctx,program,api,io)) {
         print_diagnostics(ctx,false);
         fprintf(stderr,"c100: invalid installed tool %s\n",relative);
         return NULL;

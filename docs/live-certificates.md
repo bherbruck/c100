@@ -34,14 +34,74 @@ second check fails, a successful first check cannot update any part of
 the active generation. Watch monitors all requested files, including
 ones after the first failure. A successful retry replays the full set.
 
-## Publication order
+## Synchronous publication order
 
 1. A stale reload base or an active async task prevents a new attempt. The session keeps the running generation pinned.
 2. The compiler checks the candidate and its normal mandatory obligations, prepares its checked IR and compares interfaces against the active generation.
 3. For an eligible candidate the compiler reconstructs each selected claim from that candidate's typed syntax and replays the supplied evidence synchronously. It checks the artifact again even when every function body is reused. This operation never issues or replaces evidence.
 4. Only successful replay allows native patch compilation and publication to proceed. The compiler switches the active table only after all required work succeeds. A failure leaves the previous revision, callable handles, code and step state intact.
 
-There is no background proof queue. A replay result belongs to the checked candidate inside that one serialized publication attempt. File events during a watch attempt can schedule a later attempt. Changing or removing the on-disk artifact does not revoke an already active revision.
+Ordinary `reload`, startup and watch updates remain synchronous.
+File events during a watch attempt can schedule a later attempt.
+Changing or removing the on-disk artifact does not revoke an already
+active revision.
+
+## Background replay
+
+In `live` or `serve` with at least one required certificate, use
+`prepare REVISION` to keep calling the old code while the checker runs.
+After the first example above, send these commands on separate lines.
+
+```text
+prepare 1
+call midpoint 40 46
+status
+```
+
+A successful prepare reply reports the still-active revision and a
+`proofJob` object. The first job looks like this.
+
+```json
+{"ticket":1,"base":1,"state":"running"}
+```
+
+Use the actual ticket in the reply. A client that disconnects can
+recover it through `status`. Check the state and choose an action.
+
+| State | Meaning | Next command |
+| --- | --- | --- |
+| `running` | The worker has not reported a verdict. | `status` again later. An early `commit 1` returns `proof pending` if still running. |
+| `checked` | All proofs matched the staged candidate. | `commit 1` attempts publication. The new revision is active only on success. |
+| `rejected` or `failed` | A proof failed or the worker encountered a tool error. | `commit 1` consumes the job and reports the error. |
+
+Use `discard 1` at any time to cancel that ticket. An earlier ticket
+cannot commit or discard a newer job. There is room for one candidate.
+A second prepare returns `proof job exists`. A successful ordinary
+reload retires the job. A running async root keeps its current code
+pinned. A `busy` commit may be retried after the task drains.
+
+Preparation checks the program, mandatory proofs and interface on the
+session thread. It captures the checked candidate, installed standalone
+checker and all artifact bytes before starting one Linux worker process.
+Replay runs there with a fresh interpreter and fuel budget for each
+proof, a 30-second worker alarm and no publication access. The session
+collects its exit status even when no requests are arriving. A signal,
+an abnormal exit or a checker error cannot authorize publication.
+Closing the session discards the staged code and stops any worker.
+The background path requires Linux `close_range` support to release
+inherited sockets. The synchronous path does not use a worker.
+
+Commit compares the current revision, source and import bytes, module
+locations, lock when supplied, checker and all artifacts. A change gives
+`stale inputs` and consumes the ticket. These checks repeat after native
+compilation, before any slot switch. As with a regular build, checks on
+multiple files are sequential. They do not lock out external writers.
+A commit always installs the exact checked snapshot. To apply later disk
+edits, prepare a new candidate. There is no background proof construction
+or automatic publication. Native compilation and the final switch are
+serialized. The [tests](../tools/test_proof_jobs.py) cover input
+replacement during native compilation, malformed evidence, pinned tasks,
+concurrent commit attempts, cancellation and stale tickets.
 
 ## Reading results and recovering
 

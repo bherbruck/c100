@@ -4,6 +4,7 @@
 
 typedef struct { const char *name; unsigned arity; } ToolService;
 /* Index zero is reserved for ordinary C100 calls. The last entry is null. */
+Program *load_tool_source(Context *, const char *, const ToolService *, ToolIO *, Source *);
 Program *load_tool(Context *, const char *relative, const ToolService *, ToolIO *);
 int lsp_server(Context *);
 char *compiler_query(char **, bool *);
@@ -33,6 +34,12 @@ void error_names(FILE *, Type *, bool json);
 void effect_names_list(FILE *, unsigned mask, bool json);
 bool check_lock(Context *, const char *path, const char *target);
 int write_lock(Context *, const char *path, const char *target);
+typedef struct ProofInputs ProofInputs;
+int freeze_proofs(Context *, const RequiredProofs *, ProofInputs **, unsigned *);
+bool proofs_current(const ProofInputs *, const RequiredProofs *);
+bool sources_current(Context *, const Options *);
+bool source_current(const Source *);
+int replay_frozen(Context *, const RequiredProofs *, const ProofInputs *, unsigned *);
 int replay_required(Context *, const RequiredProofs *, unsigned *checked);
 int certificate(Context *, const char *, const char *, bool, bool, const char *);
 int bench_tool(Context *, int argc, char **argv);

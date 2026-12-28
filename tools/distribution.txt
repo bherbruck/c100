@@ -372,6 +372,7 @@
 - tools/test_position.py
 - tools/test_proof.py
 - tools/test_proof_cache.py
+- tools/test_proof_jobs.py
 - tools/test_rebuild.py
 - tools/test_recursion.py
 - tools/test_reduction.py

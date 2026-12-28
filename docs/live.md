@@ -64,7 +64,7 @@ Sessions share the active code, handles, scalar state and pending task. Use dist
 
 ### Shared session limits
 
-The server tracks up to 32 accepted connections. Additional clients may wait in the kernel's listen queue. The server polls for ready commands and dispatches them one at a time, in accept order among those ready together. A client waiting to send its command or read its response leaves the compiler available to others. Compilation and execution still run synchronously. An expensive reload can delay every request.
+The server tracks up to 32 accepted connections. Additional clients may wait in the kernel's listen queue. The server polls for ready commands and dispatches them one at a time, in accept order among those ready together. A client waiting to send its command or read its response leaves the compiler available to others. An expensive synchronous reload can delay every request. With required certificates, [background replay](live-certificates.md#background-replay) allows calls between `prepare REVISION` and `commit TICKET`. Source checks, native compilation and execution remain serialized.
 
 Each connection carries one command packet of up to 16 KiB. Embedded line breaks, NUL bytes and oversized packets close the connection without dispatch. Extra arguments to a command such as `reload 1 junk` produce an error without changing the active revision. The server gives an accepted connection two seconds to supply its packet. After dispatch it allows a separate two seconds to send a complete reply, including all packets. These deadlines are checked between commands. Slow readers retain only their serialized replies, so a diagnostic from a rejected edit can arrive after another client has published a newer revision.
 

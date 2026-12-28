@@ -38,10 +38,22 @@ static const RuleInfo rules[]={
         "[\"false\",\"true\",\"selected-binder\"]",
         "boolean-cases-v1","binder-substitution-v1"}
 };
+typedef struct {
+    char bytes[CAP+1];
+    size_t size;
+} Evidence;
+
+struct ProofInputs {
+    Source *checker;
+    Evidence artifacts[REQUIRED_LIMIT];
+};
+
 /* One immutable checker program per requirement set. Its arena and
  * service bindings never outlive the single publication attempt. */
 typedef struct {
     Context context;
+    Source *checker;
+    const Evidence *evidence;
     Program *program;
     unsigned *services;
 } ReplayKernel;
@@ -276,7 +288,7 @@ static int solve(ProofData *d,bool generate) {
     if (clock_gettime(CLOCK_MONOTONIC,&begin)) return 2;
     if (!tool->program) {
         tool->program=generate ? load_tool(&tool->context,"../tools/derive.c100",maker,&io)
-                               : load_tool(&tool->context,"../tools/cert.c100",api,&io);
+                               : load_tool_source(&tool->context,"../tools/cert.c100",api,&io,tool->checker);
         tool->services=io.services;
     }
     int rc=2;
@@ -328,6 +340,33 @@ static int read_artifact(const char *path, char *buffer, size_t *size) {
     bool ok=!ferror(f);
     if (fclose(f) || !ok) return 2;
     return *size<=CAP ? 0 : 1;
+}
+
+/* Explicit background jobs own their input bytes. The worker cannot
+ * accidentally replay a replacement artifact against an older candidate. */
+int freeze_proofs(Context *pool,const RequiredProofs *set,ProofInputs **out,unsigned *failed) {
+    ProofInputs *inputs=arena_alloc(pool,sizeof *inputs);
+    *failed=0;
+    const char *path=sibling(pool,"../tools/cert.c100");
+    if (!path || !(inputs->checker=load_source(pool,path))) return 2;
+    for (unsigned i=0;i<set->count;i++) {
+        Evidence *file=&inputs->artifacts[i];
+        int rc=read_artifact(set->artifact[i],file->bytes,&file->size);
+        if (rc) { *failed=i; return rc; }
+    }
+    *out=inputs;
+    return 0;
+}
+
+bool proofs_current(const ProofInputs *inputs,const RequiredProofs *set) {
+    if (!source_current(inputs->checker)) return false;
+    for (unsigned i=0;i<set->count;i++) {
+        const Evidence *old=&inputs->artifacts[i];
+        Evidence file;
+        if (read_artifact(set->artifact[i],file.bytes,&file.size) ||
+            file.size!=old->size || memcmp(file.bytes,old->bytes,file.size)) return false;
+    }
+    return true;
 }
 
 static int publish(Context *c,const char *path,const char *buffer,size_t size) {
@@ -483,10 +522,15 @@ static int execute(Context *c,Node *fn,ProofData *d,const char *path,bool replay
     if (n<0 || n>=CAP) return 2;
     size_t size=(size_t)n;
     if (replay) {
-        int status=read_artifact(path,bytes,&size);
-        if (status) return status;
-        if (size<(size_t)n || memcmp(bytes,header,n) ||
-            !parse(d,bytes+n,size-(size_t)n)) return 1;
+        const Evidence *file=d->kernel ? d->kernel->evidence : NULL;
+        if (file) size=file->size;
+        else {
+            int status=read_artifact(path,bytes,&size);
+            if (status) return status;
+        }
+        const char *data=file ? file->bytes : bytes;
+        if (size<(size_t)n || memcmp(data,header,n) ||
+            !parse(d,data+n,size-(size_t)n)) return 1;
         return solve(d,false);
     }
     int status=d->cache ? lookup(c,d,path) : solve(d,true);
@@ -535,10 +579,15 @@ static int replay_one(Context *c,const char *name,const char *path,ReplayKernel 
 /* Certificates are separate scoped claims. No replay can supply an
  * assumption for another. A failure stops the whole publication. */
 int replay_required(Context *c,const RequiredProofs *set,unsigned *checked) {
-    ReplayKernel kernel={0};
+    return replay_frozen(c,set,NULL,checked);
+}
+
+int replay_frozen(Context *c,const RequiredProofs *set,const ProofInputs *inputs,unsigned *checked) {
+    ReplayKernel kernel={.checker=inputs ? inputs->checker : NULL};
     int rc=0;
     *checked=0;
     for (unsigned i=0; i<set->count; ++i) {
+        if (inputs) kernel.evidence=&inputs->artifacts[i];
         rc=replay_one(c,set->function[i],set->artifact[i],&kernel);
         if (rc) break;
         ++*checked;

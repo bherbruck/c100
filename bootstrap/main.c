@@ -4,6 +4,7 @@
 #include "session.h"
 #include "proof.h"
 #include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <sys/stat.h>
@@ -89,6 +90,50 @@ static void imports(Context *c, Module *m, const char *root, unsigned depth) {
     m->symbols = m; /* finished DFS, replaced by symbol table in sema */
 }
 
+/* A staged publication can be delayed arbitrarily. Compare complete
+ * input bytes, never just a revision hash, filename or timestamp. */
+bool source_current(const Source *src) {
+    int fd = open(src->path,O_RDONLY|O_NONBLOCK|O_CLOEXEC);
+    if (fd<0) return false;
+    struct stat st;
+    bool ok = !fstat(fd,&st) && S_ISREG(st.st_mode);
+    size_t at=0;
+    char buf[8192];
+    while (ok) {
+        ssize_t n=read(fd,buf,sizeof buf);
+        if (n<0 && errno==EINTR) continue;
+        if (!n) break;
+        if (n<0 || (size_t)n>src->length-at || memcmp(buf,src->data+at,(size_t)n)) {
+            ok=false;
+            break;
+        }
+        at+=(size_t)n;
+    }
+    return !close(fd) && ok && at==src->length;
+}
+
+static const char *project_root(Context *c, const Options *o) {
+    if (o->root) return o->root;
+    char *dir = arena_str(c,o->file), *slash = strrchr(dir,'/');
+    if (!slash) return ".";
+    slash[1]=0;
+    return dir;
+}
+
+bool sources_current(Context *c, const Options *o) {
+    const char *root=project_root(c,o);
+    for (Module *m=c->modules; m; m=m->next) {
+        Source *s=m->source;
+        if (!strncmp(m->name,"std.",4)) {
+            const char *project=m==c->modules ? s->path : module_path(c,root,m->name);
+            char *path=library(c,(Span){s,0,0},m->name,project);
+            if (!path || !same_file(path,s->path)) return false;
+        } else if (m!=c->modules && !inside(root,s->path)) return false;
+        if (!source_current(s)) return false;
+    }
+    return !o->locked || check_lock(c,o->locked,o->target);
+}
+
 static bool elaborate(Context *c, Options *o) {
     c->host = o->host != NULL;
     watch_file(c->watch,o->file);
@@ -100,9 +145,7 @@ static bool elaborate(Context *c, Options *o) {
     c->modules = root;
     if (!strncmp(root->name,"std.",4) &&
         !library(c,(Span){root->source,0,0},root->name,root->source->path)) return false;
-    char *dir = arena_str(c, o->file), *slash = strrchr(dir, '/');
-    if (slash) slash[1] = 0; else dir = ".";
-    imports(c, root, o->root ? o->root : dir, 0);
+    imports(c, root, project_root(c,o), 0);
     if (c->failed || c->errors || (o->locked && !check_lock(c,o->locked,o->target))) return false;
     return check_program(c, root, o->executable);
 }
