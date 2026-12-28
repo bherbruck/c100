@@ -92,7 +92,7 @@ static bool project_file(const char *root, const char *name, char *path) {
 /* A fresh copy of the same compiler isolates project checks from the
  * server's installed tool services. Cap wall time and buffer the complete
  * one-line reply before publishing any part of the result. */
-static char *query(char **argv, bool *error) {
+char *compiler_query(char **argv, bool *error) {
     int pipefd[2];
     if (pipe2(pipefd,O_CLOEXEC)) return NULL;
     pid_t child = fork();
@@ -170,7 +170,7 @@ static void dispatch(Request *r, unsigned code, char *root) {
         }
     }
     bool error = false;
-    char *report = query(argv,&error);
+    char *report = compiler_query(argv,&error);
     if (!report) { failure(-32603,"Compiler query failed or exceeded its limit"); return; }
     fputs("\"result\":{\"content\":[{\"type\":\"text\",\"text\":",stdout);
     json_string(stdout,report);

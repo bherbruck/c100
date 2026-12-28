@@ -1,0 +1,288 @@
+module lsp;
+import std.json;
+import std.position;
+
+// The platform adapter interns fixed protocol names, captures validated
+// fields and provides span metadata from the current checked document.
+i32 io_clear_change() { return 0; }
+i32 io_clear() { return 0; }
+i32 io_byte(i32 value) { return 0; }
+i32 io_symbol() { return 0; }
+i32 io_save(i32 field) { return 0; }
+i32 io_number(i32 field, i32 begin, i32 end) { return 0; }
+i32 io_get(i32 field) { return 0; }
+i32 io_sym(i32 index, i32 field) { return 0; }
+i32 io_same(i32 a, i32 b) { return 0; }
+i32 io_send(i32 index) { return 0; }
+
+const i32 INIT = 1;
+const i32 SHUTDOWN = 2;
+const i32 EXIT = 3;
+const i32 OPEN = 4;
+const i32 CHANGE = 5;
+const i32 CLOSE = 6;
+const i32 SYMBOLS = 7;
+const i32 HOVER = 8;
+const i32 DEFINITION = 9;
+const i32 REFERENCES = 10;
+const i32 SEARCH = 11;
+const i32 DESCRIBE = 12;
+const i32 EXAMPLES = 13;
+const i32 CAPABILITIES = 14;
+const i32 RPC = 15;
+const i32 VERSION = 16;
+const i32 METHOD = 17;
+const i32 ID = 18;
+const i32 PARAMS = 19;
+const i32 DOCUMENT = 20;
+const i32 URI = 21;
+const i32 TEXT = 22;
+const i32 REVISION = 23;
+const i32 CHANGES = 24;
+const i32 POSITION = 25;
+const i32 LINE = 26;
+const i32 CHARACTER = 27;
+const i32 CONTEXT = 28;
+const i32 INCLUDE = 29;
+const i32 QUERY = 30;
+const i32 TARGET = 31;
+const i32 RANGE = 32;
+
+const i32 PARSE_ERROR = 40;
+const i32 INVALID = 41;
+const i32 UNKNOWN = 42;
+const i32 BAD_PARAMS = 43;
+
+bool unpack(slice<u8> data, usize at, slice_mut<u8> scratch) {
+    match (json.decode_string(data, at, scratch)) {
+        Err(e) => { return false; }
+        Ok(n) => {
+            if (io_clear() != 0) { return false; }
+            usize i = 0;
+            while (i < n) {
+                if (io_byte(cast<i32>(scratch[i])) != 0) { return false; }
+                i = i + 1;
+            }
+            return true;
+        }
+    }
+}
+
+i32 name(slice<u8> data, usize at, slice_mut<u8> scratch) {
+    if (!unpack(data, at, scratch)) { return -1; }
+    return io_symbol();
+}
+
+bool store(slice<u8> data, json.Member item, slice_mut<u8> scratch, i32 field) {
+    return item.kind == json.Kind.String && unpack(data, item.start, scratch) && io_save(field) == 0;
+}
+
+bool number(json.Member item, i32 field) {
+    return item.kind == json.Kind.Number &&
+        io_number(field, cast<i32>(item.start), cast<i32>(item.end)) == 0;
+}
+
+bool fields(slice<u8> data, usize pos, slice_mut<u8> scratch, i32 group, i32 method) {
+    while (pos < data.len) {
+        match (json.member(data, pos)) {
+            Err(e) => { return false; }
+            Ok(m) => {
+                if (m.done) { return true; }
+                pos = m.next;
+                i32 key = name(data, m.key_start, scratch);
+                if (group == DOCUMENT) {
+                    if (key == URI && !store(data, m, scratch, URI)) { return false; }
+                    if (key == REVISION && !number(m, REVISION)) { return false; }
+                }
+                if ((group == CHANGES || (group == DOCUMENT && method == OPEN)) &&
+                    key == TEXT && !store(data, m, scratch, TEXT)) { return false; }
+                if (group == CHANGES && key == RANGE) { return false; }
+                if (group == POSITION && (key == LINE || key == CHARACTER) && !number(m, key)) {
+                    return false;
+                }
+                if (group == CONTEXT && key == INCLUDE) {
+                    if (m.kind != json.Kind.True && m.kind != json.Kind.False) { return false; }
+                    if (io_number(INCLUDE, cast<i32>(m.start), cast<i32>(m.end)) != 0) { return false; }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+// Full synchronization accepts complete replacements only. LSP applies
+// changes in order, so the last full replacement determines the document.
+bool replacements(slice<u8> data, usize pos, slice_mut<u8> scratch) {
+    bool changed = false;
+    while (pos < data.len) {
+        match (json.element(data, pos)) {
+            Err(e) => { return false; }
+            Ok(v) => {
+                if (v.done) { break; }
+                if (v.kind != json.Kind.ObjectStart) { return false; }
+                if (io_clear_change() != 0 || !fields(data, v.start, scratch, CHANGES, CHANGE) ||
+                    io_get(TEXT) == 0) { return false; }
+                changed = true;
+                pos = v.next;
+            }
+        }
+    }
+    return changed;
+}
+
+bool params(slice<u8> data, usize pos, slice_mut<u8> scratch, i32 method) {
+    bool document = false;
+    bool changes = false;
+    bool location = false;
+    bool context = false;
+    while (pos < data.len) {
+        match (json.member(data, pos)) {
+            Err(e) => { return false; }
+            Ok(m) => {
+                if (m.done) { break; }
+                pos = m.next;
+                i32 key = name(data, m.key_start, scratch);
+                if (method >= SEARCH) {
+                    if (key == QUERY && method == SEARCH) {
+                        if (!store(data, m, scratch, QUERY)) { return false; }
+                        continue;
+                    }
+                    if (key == ID && (method == DESCRIBE || method == EXAMPLES)) {
+                        if (!store(data, m, scratch, QUERY)) { return false; }
+                        continue;
+                    }
+                    if (key == TARGET) {
+                        if (!store(data, m, scratch, TARGET)) { return false; }
+                    } else { return false; }
+                    continue;
+                }
+                if (key == CHANGES && method == CHANGE) {
+                    if (changes || m.kind != json.Kind.ArrayStart ||
+                        !replacements(data, m.start, scratch)) { return false; }
+                    changes = true;
+                    continue;
+                }
+                if (key == DOCUMENT || key == POSITION || key == CONTEXT) {
+                    if (key == DOCUMENT) {
+                        if (document) { return false; }
+                        document = true;
+                    }
+                    if (key == POSITION) {
+                        if (location) { return false; }
+                        location = true;
+                    }
+                    if (key == CONTEXT) {
+                        if (context) { return false; }
+                        context = true;
+                    }
+                    if (m.kind != json.Kind.ObjectStart || !fields(data, m.start, scratch, key, method)) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    if (method >= SEARCH) { return method == CAPABILITIES || io_get(QUERY) == 1; }
+    if (!document || io_get(URI) == 0) { return false; }
+    if (method == OPEN || method == CHANGE) { return io_get(TEXT) == 1 && io_get(REVISION) == 1; }
+    if (method >= HOVER) { return location && io_get(LINE) == 1 && io_get(CHARACTER) == 1; }
+    return true;
+}
+
+i32 process(slice<u8> data, slice_mut<u8> scratch) {
+    match (json.validate(data)) {
+        Err(e) => { return PARSE_ERROR; }
+        Ok(kind) => { if (kind != json.Kind.ObjectStart) { return INVALID; } }
+    }
+    usize pos = 0;
+    usize param = data.len;
+    i32 method = -1;
+    bool version = false;
+    bool id = false;
+    bool supplied = false;
+    while (pos < data.len) {
+        match (json.member(data, pos)) {
+            Err(e) => { return INVALID; }
+            Ok(m) => {
+                if (m.done) { break; }
+                pos = m.next;
+                i32 key = name(data, m.key_start, scratch);
+                if (key == RPC) {
+                    if (version || m.kind != json.Kind.String || name(data, m.start, scratch) != VERSION) {
+                        return INVALID;
+                    }
+                    version = true;
+                }
+                if (key == ID) {
+                    if (id || (m.kind != json.Kind.Number && m.kind != json.Kind.String) ||
+                        io_number(ID, cast<i32>(m.start), cast<i32>(m.end)) != 0) { return INVALID; }
+                    id = true;
+                }
+                if (key == METHOD) {
+                    if (method != -1 || m.kind != json.Kind.String) { return INVALID; }
+                    method = name(data, m.start, scratch);
+                }
+                if (key == PARAMS) {
+                    if (supplied) { return INVALID; }
+                    supplied = true;
+                    if (m.kind == json.Kind.ObjectStart) { param = m.start; }
+                }
+            }
+        }
+    }
+    if (!version || method < 0) { return INVALID; }
+    if (method == 0 || method > CAPABILITIES) {
+        if (id) { return UNKNOWN; }
+        return 0;
+    }
+    if (method >= EXIT && method <= CLOSE) {
+        if (id) { return INVALID; }
+    } else { if (!id) { return 0; } }
+    if (method <= EXIT) { return method; }
+    if (!params(data, param, scratch, method)) { return BAD_PARAMS; }
+    return method;
+}
+
+// Query the checked index by source span. Prefer the smallest enclosing
+// symbol. An opaque identity joins a declaration and all its references.
+i32 select_symbols(slice<u8> data) {
+    i32 method = io_get(0);
+    i32 count = io_get(1);
+    i32 i = 0;
+    if (method == SYMBOLS) {
+        while (i < count) {
+            if (io_sym(i, 2) > 1 && io_send(i) != 0) { return 1; }
+            i = i + 1;
+        }
+        return 0;
+    }
+    i32 chosen = -1;
+    i32 width = 2147483647;
+    match (position.offset_at(data, cast<usize>(io_get(2)), cast<usize>(io_get(3)))) {
+        Err(e) => { return 1; }
+        Ok(offset) => {
+            i32 at = cast<i32>(offset);
+            while (i < count) {
+                i32 a = io_sym(i, 0);
+                i32 b = io_sym(i, 1);
+                if (a <= at && at < b && b - a < width) {
+                    chosen = i;
+                    width = b - a;
+                }
+                i = i + 1;
+            }
+        }
+    }
+    if (chosen < 0) { return 0; }
+    if (method == HOVER || method == DEFINITION) { return io_send(chosen); }
+    i = 0;
+    while (i < count) {
+        if (io_same(i, chosen) == 1 && (io_get(4) == 1 || io_sym(i, 2) == 0)) {
+            if (io_send(i) != 0) { return 1; }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+i32 main() { return 0; }

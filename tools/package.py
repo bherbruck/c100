@@ -6,7 +6,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.11-linux-x86_64"
+NAME = "c100-0.12-linux-x86_64"
 BUILD = ROOT / "build"
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
 
@@ -91,6 +91,10 @@ def main():
             ["build/seed-structs"],
             ["build/stage3", "build", "examples/seed_arrays.c100", "-o", "build/seed-arrays"],
             ["build/seed-arrays"],
+            ["build/stage3", "build", "examples/seed_slices.c100", "-o", "build/seed-slices"],
+            ["build/seed-slices"],
+            ["build/c100", "run", "examples/json_pointer.c100"],
+            ["build/c100", "run", "examples/positions.c100"],
             ["build/c100", "run", "examples/json_encode.c100"],
             ["build/c100", "run", "examples/base64.c100"],
             ["build/c100", "run", "examples/url.c100"],
@@ -107,6 +111,7 @@ def main():
         reply = subprocess.check_output(["build/c100", "mcp"], cwd=install,
                                         input=b'{"jsonrpc":"2.0","method":"ping","id":1}\n', timeout=15)
         assert reply.strip()==b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        subprocess.run(["python3", "tools/test_lsp.py", "build/c100"], cwd=install, check=True, timeout=30)
         assert (install / "build/cold").read_bytes() == (install / "build/warm").read_bytes()
         assert (install / "build" / archive.name).read_bytes() == archive.read_bytes()
         assert (install / "build" / plain.name).read_bytes() == plain.read_bytes()

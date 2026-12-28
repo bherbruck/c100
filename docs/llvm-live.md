@@ -38,14 +38,14 @@ C100's contracts and proof checks still run before code generation.
 
 ## Measurements
 
-On this Linux machine with LLVM 19, both backends ran 50 native edits
-per workload. Each cell shows median / p95 milliseconds to the first
+On this Linux machine with LLVM 19, both backends ran 50 generated edits
+and 30 edits of the compiler. Each cell shows median / p95 milliseconds to the first
 correct result. The compiler edit includes the save, while the generated
 workload starts immediately after writing the file.
 
 | Workload | Clang | LLVM library and ld |
 | --- | ---: | ---: |
-| Compiler lexer through watch | [61.534 / 77.128](../bench/seed-results.md) | [13.777 / 15.123](../bench/seed-llvm.md) |
+| Compiler lexer through watch | [66.358 / 77.730](../bench/seed-results.md) | [15.794 / 20.158](../bench/seed-llvm.md) |
 | 10,000 generated functions through live | [83.124 / 107.742](../bench/patch-results.md) | [37.590 / 45.359](../bench/patch-llvm.md) |
 
 Both native paths emitted one function per edit. At 10,000 functions the

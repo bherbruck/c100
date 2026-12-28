@@ -1,0 +1,36 @@
+module positions;
+import std.position;
+
+#terminates
+i32 main() {
+    // A, grinning face, b, CRLF, e-acute, CR, c, LF.
+    u8[13] source = [65, 240, 159, 152, 128, 98, 13, 10, 195, 169, 13, 99, 10];
+    auto text = view(source, 0, source.len);
+
+    // The face takes four UTF-8 bytes and two UTF-16 code units.
+    match (position.position_at(text, 5)) {
+        Err(code) => { return 1; }
+        Ok(p) => {
+            if (p.line != 0 || p.character != 3) { return 2; }
+            match (position.offset_at(text, p.line, p.character)) {
+                Err(error) => { return 3; }
+                Ok(offset) => { if (offset != 5) { return 4; } }
+            }
+        }
+    }
+    match (position.offset_at(text, 0, 2)) {
+        Ok(offset) => { return 5; }
+        Err(code) => { if (code != position.PositionError.SplitSurrogate) { return 6; } }
+    }
+
+    // A long column stops before CRLF. A trailing LF starts another line.
+    match (position.offset_at(text, 0, 99)) {
+        Err(code) => { return 7; }
+        Ok(offset) => { if (offset != 6) { return 8; } }
+    }
+    match (position.position_at(text, text.len)) {
+        Err(code) => { return 9; }
+        Ok(p) => { if (p.line != 3 || p.character != 0) { return 10; } }
+    }
+    return 0;
+}

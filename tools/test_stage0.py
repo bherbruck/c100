@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix="c100 bootstrap ") as tmp:
     for folder in ("bootstrap", "runtime", "std", "examples"):
         shutil.copytree(ROOT / folder, root / folder)
     (root / "tools").mkdir()
-    for name in ("format", "doc", "accept", "discover", "schedule", "mcp"):
+    for name in ("format", "doc", "accept", "discover", "schedule", "mcp", "lsp"):
         shutil.copyfile(ROOT / f"tools/{name}.c100", root / f"tools/{name}.c100")
     shutil.copytree(ROOT / "tests", root / "tests")
     for name in ("midpoint", "async"):
@@ -47,6 +47,10 @@ with tempfile.TemporaryDirectory(prefix="c100 bootstrap ") as tmp:
     assert all(data for _, data in before.values())
     run(root, env, "build/c100", "check", "midpoint.c100")
     run(root, env, "build/c100", "test", "midpoint.c100")
+    initialize = b'{"jsonrpc":"2.0","id":1,"method":"initialize"}'
+    frame = b"Content-Length: %d\r\n\r\n" % len(initialize) + initialize
+    response = subprocess.check_output(["build/c100","lsp"],cwd=root,env=env,input=frame,timeout=10)
+    assert b'"positionEncoding":"utf-16"' in response
     run(root, env, "build/c100", "status", "midpoint.c100")
     run(root, env, "build/c100", "test", "--lint")
     assert "std.math" in run(root, env, "build/c100", "status").stdout

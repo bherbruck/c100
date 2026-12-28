@@ -41,6 +41,7 @@
 - bootstrap/live.c
 - bootstrap/llvm.c
 - bootstrap/llvm_object.c
+- bootstrap/lsp.c
 - bootstrap/main.c
 - bootstrap/mcp.c
 - bootstrap/native.c
@@ -80,6 +81,7 @@
 - compiler/seed_rt.h
 - docs/0.10.md
 - docs/0.11.md
+- docs/0.12.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -93,6 +95,7 @@
 - docs/compiler.md
 - docs/csv.md
 - docs/discovery.md
+- docs/editor.md
 - docs/explore.md
 - docs/ffi.md
 - docs/freestanding.md
@@ -104,6 +107,7 @@
 - docs/llvm-live.md
 - docs/macros.md
 - docs/mcp.md
+- docs/position.md
 - docs/rebuild.md
 - docs/roadmap.md
 - docs/semantics.md
@@ -128,6 +132,7 @@
 - examples/http.c100
 - examples/json_encode.c100
 - examples/json_members.c100
+- examples/json_pointer.c100
 - examples/json_tokens.c100
 - examples/ledger.c100
 - examples/memory.c100
@@ -137,12 +142,14 @@
 - examples/ownership.c100
 - examples/packet.c100
 - examples/packets.c100
+- examples/positions.c100
 - examples/project/main.c100
 - examples/project/support/limits.c100
 - examples/project/support/range.c100
 - examples/regions.c100
 - examples/seed_arrays.c100
 - examples/seed_enums.c100
+- examples/seed_slices.c100
 - examples/seed_structs.c100
 - examples/stream.c100
 - examples/unicode.c100
@@ -171,6 +178,7 @@
 - std/json.c100
 - std/math.c100
 - std/mem.c100
+- std/position.c100
 - std/search.c100
 - std/slice.c100
 - std/stream.c100
@@ -213,6 +221,7 @@
 - tools/format.c100
 - tools/gzip.c100
 - tools/gzip_host.c
+- tools/lsp.c100
 - tools/mcp.c100
 - tools/package.c100
 - tools/package.py
@@ -250,13 +259,16 @@
 - tools/test_json_document.py
 - tools/test_json_encode.py
 - tools/test_json_members.py
+- tools/test_json_pointer.py
 - tools/test_live.py
 - tools/test_llvm.py
+- tools/test_lsp.py
 - tools/test_mcp.py
 - tools/test_mem.py
 - tools/test_package.py
 - tools/test_package_gzip.py
 - tools/test_patch.py
+- tools/test_position.py
 - tools/test_proof.py
 - tools/test_rebuild.py
 - tools/test_schedule.py
@@ -268,6 +280,7 @@
 - tools/test_seed_flow.py
 - tools/test_seed_modules.py
 - tools/test_seed_sanitize.py
+- tools/test_seed_slices.py
 - tools/test_seed_structs.py
 - tools/test_seed_types.py
 - tools/test_seed_wide.py

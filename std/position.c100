@@ -1,0 +1,90 @@
+module std.position;
+import std.utf8;
+
+pub struct Position {
+    usize line;
+    usize character;
+};
+
+pub enum PositionError { InvalidUtf8, SplitScalar, SplitSurrogate };
+
+struct Cursor {
+    usize offset;
+    usize line;
+    usize character;
+};
+
+// Called only on a leading byte after validation of the complete document.
+#pure #terminates
+usize width(u8 lead)
+    #ensures(1 <= result && result <= 4)
+{
+    if (lead < 128) { return 1; }
+    if (lead < 224) { return 2; }
+    if (lead < 240) { return 3; }
+    return 4;
+}
+
+#pure #terminates
+Result<Cursor, PositionError> locate(slice<u8> text, bool by_byte, usize offset,
+                                     usize target_line, usize target_character) {
+    // Invalid text anywhere, even after the requested point, takes precedence.
+    match (utf8.validate(text)) {
+        Err(code) => { return Err(PositionError.InvalidUtf8); }
+        Ok(count) => {}
+    }
+    usize i = 0;
+    usize line = 0;
+    usize character = 0;
+    while (i < text.len)
+        #invariant(i <= text.len && line <= i && character <= i)
+        #decreases(text.len - i)
+    {
+        if (by_byte && i >= offset) { break; }
+        if (!by_byte && line == target_line && character >= target_character) { break; }
+        u8 c = text[i];
+        if (c == 13 || c == 10) {
+            // Clamp a long column before either byte of a line ending.
+            if (!by_byte && line == target_line) { break; }
+            if (c == 13 && i + 1 < text.len && text[i + 1] == 10) {
+                // The point inside CRLF maps to the preceding line end.
+                i = i + 1;
+                continue;
+            }
+            line = line + 1;
+            character = 0;
+            i = i + 1;
+            continue;
+        }
+        usize n = width(c);
+        if (text.len - i < n) { return Err(PositionError.InvalidUtf8); }
+        if (by_byte && offset < i + n) { return Err(PositionError.SplitScalar); }
+        if (n == 4) {
+            if (!by_byte && line == target_line && target_character == character + 1) {
+                return Err(PositionError.SplitSurrogate);
+            }
+            character = character + 2;
+            i = i + n;
+            continue;
+        }
+        character = character + 1;
+        i = i + n;
+    }
+    return Ok(Cursor{offset: i, line: line, character: character});
+}
+
+// Convert a UTF-8 byte offset to a zero-based LSP line and UTF-16 column.
+// Past EOF clamps to EOF. A byte offset inside a scalar is an error.
+pub #pure #terminates
+Result<Position, PositionError> position_at(slice<u8> text, usize offset) {
+    Cursor point = locate(text, true, offset, 0, 0)?;
+    return Ok(Position{line: point.line, character: point.character});
+}
+
+// Convert an LSP line and UTF-16 column to a UTF-8 byte offset. Clamp
+// oversized lines to EOF and oversized columns to the line end.
+pub #pure #terminates
+Result<usize, PositionError> offset_at(slice<u8> text, usize line, usize character) {
+    Cursor point = locate(text, false, 0, line, character)?;
+    return Ok(point.offset);
+}

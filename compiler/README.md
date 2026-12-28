@@ -43,8 +43,9 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - Nominal enums, named scalar aliases, qualified members and equality tests.
 - Nominal structs with up to 64 scalar fields, ordered construction, field access and mutable assignment.
 - Fixed-size arrays of scalars and scalar-field structs with checked indexing, `.len`, assignments and value copies.
+- Shared `slice<T>` parameters and locals, checked `view` ranges, read-only indexing and `.len`.
 - Named parameters, forward calls, mutual recursion and `void` functions.
-- Named thin function aliases with scalar, struct or array parameters and a data or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
+- Named thin function aliases with scalar, struct, array or shared slice parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
 - Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<T>(x)` between any two supported integer types. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
 - Checked `#pure`, `#noalloc` and `#noblock` promises on functions, including mutually recursive functions.
@@ -135,7 +136,7 @@ i32 next(i32 x)
 i32 main() { return next(41); }
 ```
 
-Predicates may contain scalar parameters, constants, fixed-array lengths,
+Predicates may contain scalar parameters, constants, array and slice lengths,
 comparisons, checked arithmetic and boolean logic. Calls and casts in a predicate are rejected.
 A false precondition traps with `T0004`, a false postcondition with `T0005`
 and a failed body `#check` with `T0003`. Arithmetic traps retain their own
@@ -258,7 +259,57 @@ The seed accepts arrays up to 256 scalar cells. A struct element counts
 once per field, with a minimum of one cell even for an empty struct.
 For example, an array of two-field structs holds at most 128 elements.
 Stages 1–3 reject nested arrays, arrays of callbacks and array fields
-inside structs. Use stage zero for those representations and for slices.
+inside structs. Use stage zero for those representations.
+
+## Read-only slices
+
+A `slice<T>` borrows a contiguous range of a named array or shared slice.
+Use `view(source, lo, hi)` to borrow the elements from `lo` up to but
+excluding `hi`. Both bounds are evaluated once, left to right, as `usize`.
+The range must satisfy `lo <= hi && hi <= source.len`. An invalid range
+or index traps with `T0006`. Empty ranges at either end are valid.
+Elements can be scalars or scalar-field structs.
+
+```c
+module scores;
+#pure i32 first(slice<i32> scores)
+    #requires(scores.len > 0)
+{
+    return scores[0];
+}
+i32 main() {
+    auto data = [11, 42, 17];
+    const auto middle = view(data, 1, 2);
+    i32 score = first(middle);
+    data[1] = 0;
+    return score;
+}
+```
+
+A slice copy refers to the same elements. It can be passed to another
+function or callback, or used as the source of a narrower view. A slice
+cannot be reassigned, returned, stored in an aggregate or used to mutate
+its elements. Store a temporary array in a local before taking a view.
+The generated C represents a slice with a pointer to const elements and
+a length. No additional allocation is needed.
+
+While a shared view is live, the checker rejects writes to the entire
+source array, including writes to disjoint elements. It follows copies
+and narrower views back to the original binding. Straight-line code may
+write the array after the last possible reference to every alias. The
+seed conservatively counts later identifiers with the same spelling,
+including occurrences in other branches, and considers earlier uses in
+the outermost enclosing loop reachable again. A block around a local view
+makes the end of its lifetime explicit. Stage zero performs more precise
+control-flow analysis and also supports `slice_mut` and `view_mut`.
+
+The [binary search example](../examples/seed_slices.c100) passes views
+of different lengths to a pure function. Contracts can inspect a slice's
+length. Creating a view or indexing its elements inside a contract is
+rejected.
+
+    build/stage2 build examples/seed_slices.c100 -o build/seed-slices
+    build/seed-slices
 
 ## Offline project imports
 
@@ -372,13 +423,14 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_enums.py
     python3 tools/test_seed_structs.py
     python3 tools/test_seed_arrays.py
+    python3 tools/test_seed_slices.py
     python3 tools/test_seed_sanitize.py
 
 ## Implementation limits
 
 The scanner validates UTF-8 and records byte spans in indexed buffers. The
-parser collects type names, resolves struct layouts, array types and
-aliases, collects ordinary declarations and finally checks bodies and
+parser collects type names, resolves struct layouts, array and slice
+types and aliases, collects ordinary declarations and finally checks bodies and
 contracts. It resolves names, tracks fallthrough and builds each
 expression in token-indexed buffers. It propagates operand types before
 emitting typed temporaries and branches in C. The seed accumulates decimal
@@ -397,7 +449,7 @@ paths may use at most 4,095 bytes including the `.c100` extension. The
 compiler limits unresolved alias chains to 128, combined block and
 expression recursion to 128 and parameters to 64. The 1,024 temporary
 slots per function charge one slot per expression temporary plus one for
-each copied record field or array cell. The compiler reports the first error using byte
+each copied record field or array cell. A slice temporary costs two slots. The compiler reports the first error using byte
 offsets. Integer overloads, inferred function signatures, rich diagnostics
 and library-only builds are outside this profile.
 

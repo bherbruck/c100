@@ -1,32 +1,32 @@
 # Save to diagnostic and recovery on real C100 sources
 
-Each program ran 800 measured rejection and repair cycles per mode after 80 warm-ups. Times are median / nearest-rank p95 milliseconds. Each row uses the same invalid bytes in all three modes.
+Each program ran 400 measured rejection and repair cycles per mode after 40 warm-ups. Times are median / nearest-rank p95 milliseconds. Each row uses the same invalid bytes in all three modes.
 
 | Source | Diagnostic | Samples | Fresh check | Live | Watch | Live repair to value | Watch repair to value |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| seed | E0100 | 200 | 5.845 / 8.034 | 1.892 / 3.012 | 1.853 / 3.042 | 3.272 / 5.278 | 3.169 / 5.507 |
-| seed | E0301 | 200 | 5.879 / 8.950 | 2.020 / 3.988 | 2.005 / 3.868 | 3.320 / 4.698 | 3.188 / 5.512 |
-| seed | E0400 | 200 | 5.947 / 8.169 | 2.004 / 3.201 | 1.989 / 4.017 | 3.335 / 5.238 | 3.238 / 6.098 |
-| seed | E0401 | 200 | 5.838 / 7.880 | 2.014 / 3.642 | 1.987 / 2.981 | 3.296 / 4.687 | 3.179 / 4.235 |
-| seed | All | 800 | 5.871 / 8.174 | 1.993 / 3.764 | 1.965 / 3.868 | 3.315 / 4.971 | 3.193 / 5.154 |
-| accept | E0100 | 200 | 3.018 / 3.518 | 0.901 / 1.424 | 0.905 / 1.391 | 1.218 / 1.735 | 1.181 / 1.609 |
-| accept | E0301 | 200 | 3.129 / 3.703 | 0.904 / 1.480 | 0.950 / 1.722 | 1.208 / 2.204 | 1.196 / 2.699 |
-| accept | E0400 | 200 | 3.022 / 3.666 | 0.917 / 1.498 | 0.960 / 1.454 | 1.223 / 1.799 | 1.176 / 1.804 |
-| accept | E0401 | 200 | 3.030 / 3.575 | 0.922 / 1.545 | 0.961 / 1.673 | 1.212 / 1.815 | 1.196 / 2.666 |
-| accept | All | 800 | 3.049 / 3.639 | 0.912 / 1.498 | 0.936 / 1.648 | 1.214 / 1.831 | 1.184 / 2.098 |
+| seed | E0100 | 100 | 6.159 / 8.256 | 2.774 / 4.641 | 2.729 / 4.611 | 4.492 / 7.337 | 4.395 / 7.847 |
+| seed | E0301 | 100 | 6.617 / 10.024 | 2.893 / 6.075 | 2.874 / 6.655 | 4.597 / 8.960 | 4.475 / 9.715 |
+| seed | E0400 | 100 | 6.690 / 8.518 | 2.905 / 4.257 | 2.864 / 5.019 | 4.565 / 7.984 | 4.468 / 7.549 |
+| seed | E0401 | 100 | 6.401 / 8.580 | 2.877 / 4.402 | 2.878 / 4.038 | 4.537 / 5.954 | 4.371 / 9.307 |
+| seed | All | 400 | 6.471 / 8.854 | 2.853 / 4.984 | 2.819 / 5.623 | 4.552 / 7.984 | 4.415 / 8.994 |
+| accept | E0100 | 100 | 2.810 / 3.842 | 0.950 / 2.257 | 0.904 / 1.686 | 1.247 / 2.539 | 1.159 / 2.574 |
+| accept | E0301 | 100 | 2.756 / 3.619 | 0.969 / 2.715 | 0.968 / 3.156 | 1.247 / 2.778 | 1.146 / 1.919 |
+| accept | E0400 | 100 | 2.793 / 3.657 | 1.011 / 4.038 | 0.940 / 2.715 | 1.194 / 2.722 | 1.149 / 2.771 |
+| accept | E0401 | 100 | 2.746 / 4.521 | 0.944 / 4.119 | 1.005 / 4.297 | 1.264 / 3.373 | 1.175 / 4.974 |
+| accept | All | 400 | 2.779 / 3.842 | 0.966 / 3.357 | 0.962 / 3.156 | 1.237 / 3.033 | 1.155 / 3.751 |
 
 ## Peak resident memory
 
 | Source | Bytes | SHA-256 prefix | Fresh check KiB | Live KiB | Watch KiB |
 | --- | ---: | --- | ---: | ---: | ---: |
-| [compiler/seed.c100](../compiler/seed.c100) | 75,265 | `4530313bf05e815d` | 6,564 | 16,164 | 16,348 |
-| [tools/accept.c100](../tools/accept.c100) | 15,193 | `8229c52ca6f64ac4` | 1,964 | 3,728 | 3,980 |
+| [compiler/seed.c100](../compiler/seed.c100) | 81,222 | `79a92c23a76ac163` | 6,964 | 17,340 | 17,548 |
+| [tools/accept.c100](../tools/accept.c100) | 15,193 | `8229c52ca6f64ac4` | 1,968 | 3,788 | 3,940 |
 
 Linux `VmHWM` covers each persistent driver from startup through the last repair. The fresh column takes the largest of four separate untimed checks, one per error. A full pipe pauses each at the JSON write for sampling. Memory excludes the Python harness. The fresh samples and session peaks cover different lifetimes.
 
 ## Correctness and scope
 
-All 3,200 measured warm rejections matched the complete ordered fresh diagnostic arrays, including paths, codes, messages and byte spans. Rejections retained the published revision. All 1,600 post-rejection live calls through the original handle returned the old value. All 3,200 measured warm repairs advanced exactly one revision and returned the expected new value, cross-checked with 1,600 fresh evaluations. Watch has no call channel during rejection. Its rollback check uses the retained revision and the next publication and call.
+All 1,600 measured warm rejections matched the complete ordered fresh diagnostic arrays, including paths, codes, messages and byte spans. Rejections retained the published revision. All 800 post-rejection live calls through the original handle returned the old value. All 1,600 measured warm repairs advanced exactly one revision and returned the expected new value, cross-checked with 800 fresh evaluations. Watch has no call channel during rejection. Its rollback check uses the retained revision and the next publication and call.
 
 The edits alternate the lower bound in the seed lexer's `digit(48)` between 48 and 49 and the subtraction in the acceptance runner's `hex(65)` between 55 and 54. The values alternate between 1 and 0, and 10 and 11 respectively. Invalid edits rotate through incomplete expressions, unresolved identifiers, type mismatches and out-of-range literals. Leading spaces vary the error spans.
 
@@ -36,10 +36,10 @@ The mode order rotates each cycle. Each driver works in a separate directory wit
 
 ## Reproduction
 
-INTEL(R) XEON(R) PLATINUM 8573C, Linux 6.18.64 x86_64, Python 3.12.14. Driver `c100 0.11 (stage 0, x86_64-pc-linux-gnu)`, SHA-256 prefix `d924c1e644eb2904`. Linux procfs must expose `VmHWM` and the pipe wait channel.
+INTEL(R) XEON(R) PLATINUM 8573C, Linux 6.18.64 x86_64, Python 3.12.14. Driver `c100 0.12 (stage 0, x86_64-pc-linux-gnu)`, SHA-256 prefix `1a3ee7f74add3fde`. Linux procfs must expose `VmHWM` and the pipe wait channel.
 
     make -B CFLAGS='-O2 -g' all
-    CFLAGS='-O2 -g' python3 bench/diagnostics.py --samples 200 --warmup 20 --compiler build/c100
+    CFLAGS='-O2 -g' python3 bench/diagnostics.py --samples 100 --warmup 10 --compiler build/c100
 
 The harness copies the driver and both inputs to private temporary directories. Commands below use `$C100` for that copy. Each live session starts with `handle FUNCTION` and `call @SLOT ARG`. Each attempt sends `reload REVISION` then `call @SLOT ARG`. Watch receives saves only.
 

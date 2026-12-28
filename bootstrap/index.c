@@ -102,6 +102,11 @@ static void type_name(FILE *out, Type *t, unsigned *budget) {
     }
 }
 
+void index_type(FILE *out, Type *t) {
+    unsigned budget = 4096;
+    type_name(out,t,&budget);
+}
+
 static void resolved(FILE *out, Type *t) {
     unsigned budget = 4096;
     fputc('"',out);
@@ -406,8 +411,8 @@ static void task_event(Node *n, Node *caller, bool *first) {
     putchar('}');
 }
 
-typedef enum { SYMBOLS, CALLS, TASK_EVENTS, REFERENCES } Stream;
-typedef struct { IndexRef add; void *data; } Collector;
+typedef enum { SYMBOLS, CALLS, TASK_EVENTS, REFERENCES, EDITOR } Stream;
+typedef struct { IndexRef add; void *data; IndexSymbol symbol; } Collector;
 static void visit(Node *n, Node *caller, Stream stream, bool *first, Collector *refs) {
     for (; n; n=n->next) {
         if (n->kind == N_FUNC) caller = n;
@@ -420,6 +425,8 @@ static void visit(Node *n, Node *caller, Stream stream, bool *first, Collector *
         Node *d = kind(n) ? n : n->binding;
         if (stream == REFERENCES && d && d!=n && d->kind == N_FUNC)
             refs->add(refs->data,d);
+        if (stream == EDITOR && d && d->name && kind(d))
+            refs->symbol(refs->data,n,d);
         if (stream == SYMBOLS && d && d->name && kind(d)) {
             if (!*first) putchar(',');
             *first = false;
@@ -462,8 +469,14 @@ static void visit(Node *n, Node *caller, Stream stream, bool *first, Collector *
     }
 }
 
+void index_symbols(Module *module, IndexSymbol add, void *data) {
+    Collector refs = {.data=data,.symbol=add};
+    for (Node *t=module->templates; t; t=t->next) add(data,t,t);
+    visit(module->decls,NULL,EDITOR,NULL,&refs);
+}
+
 void index_references(Module *module, IndexRef add, void *data) {
-    Collector refs = {add,data};
+    Collector refs = {.add=add,.data=data};
     visit(module->decls,NULL,REFERENCES,NULL,&refs);
 }
 

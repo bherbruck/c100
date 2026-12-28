@@ -1,6 +1,6 @@
 # C100 library
 
-The compiler ships these ordinary C100 sources with the toolchain. The fourteen portable modules use no foreign calls, heap allocation or executor. The async `std.stream` module uses the hosted task runtime. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
+The compiler ships these ordinary C100 sources with the toolchain. The fifteen portable modules use no foreign calls, heap allocation or executor. The async `std.stream` module uses the hosted task runtime. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
 
 Run from the repository root.
 
@@ -74,7 +74,13 @@ iterates a document and decodes strings into caller-owned storage. The
 [encoder example](../examples/json_encode.c100) measures a string,
 escapes it and round-trips the result through the decoder.
 
+[JSON Pointer](../examples/json_pointer.c100) selects a nested value by
+its RFC 6901 path. A successful lookup returns a span in the input.
+
 ## Decoding UTF-8
+
+[std.position](../docs/position.md) converts between UTF-8 byte offsets
+and UTF-16 line and column positions, including CRLF and surrogate pairs.
 
 [std.utf8](utf8.c100) accepts borrowed bytes. `decode(bytes, offset)`
 returns one Unicode scalar value and the byte offset immediately after it.

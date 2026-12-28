@@ -160,7 +160,7 @@ Outcome evaluate_tool_buffer(Node *function, const unsigned char *data, size_t s
                              size_t scratch, uint64_t fuel, ToolIO *tool) {
     Outcome failed = {.trap=-1};
     if (!function || !data || !tool || size>2000000 || function->flags || function->clauses ||
-        !function->params || scratch>65536 || !function->codegen ||
+        !function->params || scratch>2000000 || !function->codegen ||
         strcmp(function->type->elem->name,"i32")) return failed;
     Type *t = function->params->type;
     Function *fn = function->codegen;

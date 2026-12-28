@@ -15,7 +15,8 @@ pub struct Token {
 pub enum JsonError {
     InvalidOffset, UnexpectedByte, InvalidLiteral, InvalidNumber,
     UnterminatedString, UnescapedControl, InvalidEscape, InvalidSurrogate, InvalidUtf8,
-    UnexpectedToken, UnexpectedEnd, DepthLimit, OutputTooSmall, LengthOverflow
+    UnexpectedToken, UnexpectedEnd, DepthLimit, OutputTooSmall, LengthOverflow,
+    InvalidPointer, InvalidArrayIndex, PointerNotFound, AmbiguousMember, NotContainer
 };
 
 #pure #terminates
@@ -630,4 +631,175 @@ Result<usize, JsonError> encode_string(slice<u8> text, slice_mut<u8> out) {
     if (pos >= out.len) { return Err(JsonError.OutputTooSmall); }
     out[pos] = 34;
     return Ok(pos + 1);
+}
+
+// Check the complete pointer before lookup. Input is the UTF-8 string
+// itself, after any JSON string or URI fragment decoding by the caller.
+#pure #terminates
+bool pointer_syntax(slice<u8> path) {
+    if (path.len < 1) { return true; }
+    if (path[0] != 47) { return false; }
+    match (utf8.validate(path)) {
+        Err(code) => { return false; }
+        Ok(count) => {}
+    }
+    usize i = 1;
+    while (i < path.len)
+        #invariant(i <= path.len)
+        #decreases(path.len - i)
+    {
+        if (path[i] == 126) {
+            if (path.len - i < 2 || (path[i + 1] != 48 && path[i + 1] != 49)) { return false; }
+            i = i + 2;
+            continue;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Compare the decoded key and pointer segment as streams. A tilde escape
+// always represents one ASCII byte, so it cannot occur within a multi-byte
+// UTF-8 sequence. Decode ~01 as '~' followed by '1' in one pass.
+#pure #terminates
+Result<bool, JsonError> pointer_key(slice<u8> bytes, usize start, usize end, slice<u8> segment) {
+    if (start >= end || end > bytes.len || end - start < 2) { return Err(JsonError.InvalidOffset); }
+    usize i = start + 1;
+    usize stop = end - 1;
+    usize pos = 0;
+    while (i < stop)
+        #invariant(i <= stop && pos <= segment.len)
+        #decreases(stop - i)
+    {
+        Chunk key = chunk(bytes, i)?;
+        usize after = key.after;
+        usize width = key.width;
+        if (after <= i || after > stop || width < 1 || width > 4) { return Err(JsonError.InvalidOffset); }
+        if (width > segment.len - pos) { return Ok(false); }
+        if (segment[pos] == 126) {
+            if (width != 1 || segment.len - pos < 2) { return Ok(false); }
+            u8 c = segment[pos + 1];
+            if ((c == 48 && key.a != 126) || (c == 49 && key.a != 47)) { return Ok(false); }
+            pos = pos + 2;
+            i = after;
+            continue;
+        }
+        if (segment[pos] != key.a) { return Ok(false); }
+        if (width >= 2 && segment[pos + 1] != key.b) { return Ok(false); }
+        if (width >= 3 && segment[pos + 2] != key.c) { return Ok(false); }
+        if (width >= 4 && segment[pos + 3] != key.d) { return Ok(false); }
+        pos = pos + width;
+        i = after;
+    }
+    return Ok(pos == segment.len);
+}
+
+// A decoded name must match exactly once. Other names may be repeated.
+#pure #terminates
+Result<Token, JsonError> pointer_member(slice<u8> bytes, usize offset, slice<u8> segment) {
+    if (offset > bytes.len) { return Err(JsonError.InvalidOffset); }
+    Token found = Token{kind: Kind.End, start: 0, end: 0};
+    while (offset < bytes.len)
+        #invariant(offset <= bytes.len)
+        #decreases(bytes.len - offset)
+    {
+        Member entry = member(bytes, offset)?;
+        if (entry.done) { break; }
+        bool matches = pointer_key(bytes, entry.key_start, entry.key_end, segment)?;
+        if (matches) {
+            if (found.kind != Kind.End) { return Err(JsonError.AmbiguousMember); }
+            found = Token{kind: entry.kind, start: entry.start, end: entry.end};
+        }
+        usize boundary = entry.next;
+        if (boundary <= offset || boundary > bytes.len) { return Err(JsonError.InvalidOffset); }
+        offset = boundary;
+    }
+    if (found.kind == Kind.End) { return Err(JsonError.PointerNotFound); }
+    return Ok(found);
+}
+
+// Saturate at MAX_SIZE, which is never a valid element index.
+#pure #terminates
+usize index_sum(usize a, usize b) {
+    if (b > MAX_SIZE - a) { return MAX_SIZE; }
+    return a + b;
+}
+
+// Even an arbitrarily large decimal index has valid syntax. Keep checking
+// digits after overflow so an invalid suffix is still reported.
+#pure #terminates
+Result<usize, JsonError> pointer_index(slice<u8> segment) {
+    if (segment.len < 1) { return Err(JsonError.InvalidArrayIndex); }
+    if (segment[0] == 45 && segment.len == 1) { return Err(JsonError.PointerNotFound); }
+    if (segment[0] == 48 && segment.len > 1) { return Err(JsonError.InvalidArrayIndex); }
+    usize index = 0;
+    usize i = 0;
+    while (i < segment.len)
+        #invariant(i <= segment.len)
+        #decreases(segment.len - i)
+    {
+        u8 c = segment[i];
+        if (c < 48 || c > 57) { return Err(JsonError.InvalidArrayIndex); }
+        usize d = cast<usize>(c - 48);
+        usize twice = index_sum(index, index);
+        usize four = index_sum(twice, twice);
+        usize eight = index_sum(four, four);
+        index = index_sum(index_sum(eight, twice), d);
+        i = i + 1;
+    }
+    if (index == MAX_SIZE) { return Err(JsonError.PointerNotFound); }
+    return Ok(index);
+}
+
+#pure #terminates
+Result<Token, JsonError> pointer_element(slice<u8> bytes, usize offset, slice<u8> segment) {
+    usize remaining = pointer_index(segment)?;
+    if (offset > bytes.len) { return Err(JsonError.InvalidOffset); }
+    while (offset < bytes.len)
+        #invariant(offset <= bytes.len)
+        #decreases(bytes.len - offset)
+    {
+        Element entry = element(bytes, offset)?;
+        if (entry.done) { return Err(JsonError.PointerNotFound); }
+        if (remaining < 1) {
+            return Ok(Token{kind: entry.kind, start: entry.start, end: entry.end});
+        }
+        remaining = remaining - 1;
+        usize boundary = entry.next;
+        if (boundary <= offset || boundary > bytes.len) { return Err(JsonError.InvalidOffset); }
+        offset = boundary;
+    }
+    return Err(JsonError.PointerNotFound);
+}
+
+// Resolve a plain RFC 6901 JSON Pointer against one complete document.
+// Return the value's first token kind and the span of the entire value.
+// An empty pointer selects the root, excluding surrounding whitespace.
+pub #pure #terminates
+Result<Token, JsonError> pointer(slice<u8> bytes, slice<u8> path) {
+    Token value = scan(bytes, 0, true)?;
+    if (!pointer_syntax(path)) { return Err(JsonError.InvalidPointer); }
+    usize i = 0;
+    while (i < path.len)
+        #invariant(i <= path.len)
+        #decreases(path.len - i)
+    {
+        usize start = i + 1;
+        usize end = start;
+        while (end < path.len && path[end] != 47)
+            #invariant(start <= end && end <= path.len)
+            #decreases(path.len - end)
+        {
+            end = end + 1;
+        }
+        auto segment = view(path, start, end);
+        if (value.kind == Kind.ObjectStart) {
+            value = pointer_member(bytes, value.start, segment)?;
+        } else {
+            if (value.kind != Kind.ArrayStart) { return Err(JsonError.NotContainer); }
+            value = pointer_element(bytes, value.start, segment)?;
+        }
+        i = end;
+    }
+    return Ok(value);
 }

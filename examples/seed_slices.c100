@@ -1,0 +1,26 @@
+module seed_slices;
+
+#pure usize lower_bound(slice<i32> values, i32 key)
+    #ensures(result <= values.len)
+{
+    usize lo = 0;
+    usize hi = values.len;
+    while (lo < hi) {
+        usize mid = lo + (hi - lo) / 2;
+        if (values[mid] < key) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+i32 main() {
+    const auto numbers = [-1, 10, 20, 20, 30, 45];
+    slice<i32> sorted = view(numbers, 1, numbers.len);
+    #check(lower_bound(sorted, 20) == 1);
+    #check(lower_bound(view(sorted, 1, 4), 21) == 2);
+    #check(lower_bound(view(sorted, 0, 0), 42) == 0);
+    return 0;
+}

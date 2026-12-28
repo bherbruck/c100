@@ -1,6 +1,6 @@
 # Editing the compiler's digit predicate
 
-Each trial saves a private copy of [the seed compiler](../compiler/seed.c100) (75,265 bytes, 150 functions). It alternates the lower bound in `digit` between 48 and 49. Every call to `digit(48)` must alternate between 0 and 1. Every warm session must publish exactly the next revision.
+Each trial saves a private copy of [the seed compiler](../compiler/seed.c100) (81,222 bytes, 160 functions). It alternates the lower bound in `digit` between 48 and 49. Every call to `digit(48)` must alternate between 0 and 1. Every warm session must publish exactly the next revision.
 
 ## Interpreter
 
@@ -8,14 +8,14 @@ Median / nearest-rank p95 wall time in milliseconds over 200 edits per mode afte
 
 | Mode | Save to value | Rename to value | Save to reload reply | Syntax reused | IR reused | Rechecked | Emitted |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| eval | 10.091 / 12.116 | 10.007 / 11.986 | — | — | — | — | — |
-| live | 3.266 / 4.550 | 3.187 / 4.470 | 3.196 / 4.234 | 242 | 149 | 1 | — |
-| watch | 3.942 / 5.166 | 3.880 / 5.077 | 3.938 / 5.162 | 242 | 149 | 1 | — |
+| eval | 11.421 / 20.060 | 11.217 / 19.003 | — | — | — | — | — |
+| live | 4.825 / 10.293 | 4.693 / 10.155 | 4.752 / 10.121 | 257 | 159 | 1 | — |
+| watch | 4.639 / 8.377 | 4.504 / 8.161 | 4.633 / 8.371 | 257 | 159 | 1 | — |
 
 Save-to-value time compared with fresh `eval`
 
-- `live` median 67.6% lower, p95 62.4% lower
-- `watch` median 60.9% lower, p95 57.4% lower
+- `live` median 57.7% lower, p95 48.7% lower
+- `watch` median 59.4% lower, p95 58.2% lower
 
 Each mode uses the same compiler binary and its own file. The order rotates every round. Save time starts before writing a sibling temporary file. Rename time starts immediately before replacing the source with that file. Both end when the caller decodes the new result. The reload column ends at the first decoded reply. Watch can buffer both replies until the automatic call finishes.
 
@@ -27,18 +27,18 @@ The two persistent sessions start before timing. This comparison includes proces
 
 ## Native sessions
 
-Separate `--native` trials include object generation, linking and image loading. Each mode ran 50 edits after 2 warm-ups. Percentiles use the nearest rank.
+Separate `--native` trials include object generation, linking and image loading. Each mode ran 30 edits after 2 warm-ups. Percentiles use the nearest rank.
 
 | Mode | Save to value | Rename to value | Save to reload reply | Syntax reused | IR reused | Rechecked | Emitted |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| live | 59.711 / 69.282 | 59.628 / 69.204 | 59.657 / 69.203 | 242 | 149 | 1 | 1 |
-| watch | 61.534 / 77.128 | 61.408 / 76.652 | 61.528 / 77.122 | 242 | 149 | 1 | 1 |
+| live | 65.779 / 92.268 | 65.583 / 92.097 | 65.585 / 92.172 | 257 | 159 | 1 | 1 |
+| watch | 66.358 / 77.730 | 66.117 / 77.477 | 66.352 / 77.723 | 257 | 159 | 1 | 1 |
 
 ## Reproduction
 
 INTEL(R) XEON(R) PLATINUM 8573C, Linux x86_64, Python 3.12.14.
-Host compiler cc (Debian 14.2.0-19) 14.2.0 with `-O2 -g`.
+Host compiler cc (Debian 14.2.0-19) 14.2.0 with `-O2 -g -Werror`.
 Native backend Debian clang version 19.1.7 (3+b1) with `-O0`.
 
-    make -B CFLAGS='-O2 -g' all
-    CFLAGS='-O2 -g' python3 bench/seed.py --samples 200 --warmup 20 --native-samples 50 --native-warmup 2
+    make -B CFLAGS='-O2 -g -Werror' all
+    CFLAGS='-O2 -g -Werror' python3 bench/seed.py --samples 200 --warmup 20 --native-samples 30 --native-warmup 2

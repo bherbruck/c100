@@ -4,7 +4,7 @@ The stage-zero compiler resolves the installed standard library and its
 examples locally. The CLI, language server and MCP server use the same
 [C100 query implementation](../tools/discover.c100). Run these commands
 after `sh bootstrap/stage0.sh` from the repository root. Command-line
-discovery and [MCP](mcp.md) run without Python or Clang. LSP uses Python.
+discovery, [MCP](mcp.md) and [LSP](editor.md) run without Python or Clang.
 
 ```sh
 build/c100 capabilities --json

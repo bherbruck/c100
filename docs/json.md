@@ -31,6 +31,66 @@ propagate from the tokenizer. The [document tests](../tools/test_json_document.p
 exercise all sequences of up to four representative tokens, valid and
 mutated documents, Unicode and nesting limits.
 
+## Looking up a value with JSON Pointer
+
+`json.pointer(bytes, path)` resolves a plain [RFC 6901](https://www.rfc-editor.org/rfc/rfc6901)
+pointer against one complete JSON document. Both inputs are `slice<u8>`.
+The result is `Result<json.Token, json.JsonError>`. On success, `kind`
+identifies the first token and `[start, end)` covers the **whole value**,
+including any quotes or container delimiters. Leading and trailing
+whitespace are excluded. Use `view(bytes, value.start, value.end)` for
+the original spelling, or pass `value.start` to `decode_string`, `member`
+or `element` on the original slice. A lookup of a member selects its value.
+Use `member` when you also need the range of the key.
+
+For the document `{"a/b":[{"m~n":"ok"}],"":"empty"}` the following
+pointers select these values.
+
+| Pointer | Selected JSON |
+| --- | --- |
+| Empty path | The entire object |
+| `/` | `"empty"` |
+| `/a~1b` | `[{"m~n":"ok"}]` |
+| `/a~1b/0` | `{"m~n":"ok"}` |
+| `/a~1b/0/m~0n` | `"ok"` |
+
+Supply the pointer's actual UTF-8 bytes. If the pointer comes from a JSON
+string, decode it first. URI fragments such as `#/foo` are outside this
+API. A percent sign is literal. A slash begins each segment, including
+an empty one. Within a segment, `~1` represents a slash and `~0` a tilde.
+Decode once, so `~01` represents the two characters `~1`. Object names
+are compared after decoding both the key's JSON escapes and the pointer
+escapes. Comparison preserves case, embedded zero bytes and Unicode
+normalization forms. For example, `"\u00e9"` matches `/é` and the
+decomposed sequence `e` followed by U+0301 is distinct.
+
+The entire document is validated first using the same rules and errors as
+`validate`, including its 64-level depth limit. The entire pointer syntax
+is then checked before resolving segments in order.
+
+| `json.JsonError` | Condition |
+| --- | --- |
+| `InvalidPointer` | The pointer is invalid UTF-8, a nonempty path lacks a leading slash, or a tilde is followed by anything except `0` or `1`, including end of input |
+| `InvalidArrayIndex` | An array segment is empty or has invalid index syntax. Indices use ASCII decimal digits with no leading zeros except for `0` itself |
+| `PointerNotFound` | An object key is absent, an array index is out of range, or `-` refers to the nonexistent position past the end of an array |
+| `AmbiguousMember` | Two or more keys in the selected object decode to the requested name. Duplicates of other names are allowed |
+| `NotContainer` | A segment attempts to descend into a string, number, boolean or null |
+
+A valid decimal index may exceed `usize`. Its lookup fails with
+`PointerNotFound`. A later non-digit still gives `InvalidArrayIndex`.
+Numeric spellings, empty names and `-` are ordinary keys in an object.
+
+Lookup has no allocations or caller scratch buffers. It streams key
+comparisons and uses the fixed validation stack. At each step it scans
+the selected object for duplicate matches or advances through the array
+to the requested index. A query can rescan nested content at each of the
+64 levels. Use the iterators for many entries of the same container.
+
+The [lookup example](../examples/json_pointer.c100) follows a pointer
+through an array and decodes the selected string. Run
+`python3 tools/test_json_pointer.py build/c100` for the RFC examples,
+typed errors, Unicode names and exact byte ranges checked against Python.
+
 ## Iterating objects and arrays
 
 A cursor is a byte offset into the original slice. To read an object, pass

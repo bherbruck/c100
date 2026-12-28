@@ -68,6 +68,13 @@ jobs:
           build/seed-structs
           build/stage3 build examples/seed_arrays.c100 -o build/seed-arrays
           build/seed-arrays
+          build/stage3 build examples/seed_slices.c100 -o build/seed-slices
+          build/seed-slices
+          build/c100 run examples/positions.c100
+          build/c100 run examples/json_pointer.c100
+          init='{"jsonrpc":"2.0","id":1,"method":"initialize"}'
+          reply=$(printf 'Content-Length: %s\r\n\r\n%s' "${#init}" "$init" | build/c100 lsp)
+          case "$reply" in *'"positionEncoding":"utf-16"'*) ;; *) exit 1 ;; esac
           build/c100 run examples/json_encode.c100
           build/c100 run examples/base64.c100
           build/c100 run examples/url.c100

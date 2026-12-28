@@ -5,6 +5,11 @@
 typedef struct { const char *name; unsigned arity; } ToolService;
 /* Index zero is reserved for ordinary C100 calls. The last entry is null. */
 Program *load_tool(Context *, const char *relative, const ToolService *, ToolIO *);
+int lsp_server(Context *);
+char *compiler_query(char **, bool *);
+typedef void (*IndexSymbol)(void *, Node *, Node *);
+void index_symbols(Module *, IndexSymbol, void *);
+void index_type(FILE *, Type *);
 int mcp_server(Context *, const char *root);
 int run_tool(Context *, const char *relative, const ToolService *, ToolIO *);
 typedef struct {

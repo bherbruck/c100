@@ -1,0 +1,28 @@
+module json_pointer;
+import std.json;
+
+// Resolve a pointer, then pass the returned offset to the string decoder.
+#noalloc #terminates
+Result<bool, json.JsonError> read_status(slice<u8> bytes, slice<u8> path) {
+    json.Token value = json.pointer(bytes, path)?;
+    if (value.kind != json.Kind.String) { return Ok(false); }
+    u8[2] status = [0, 0];
+    usize n = json.decode_string(bytes, value.start, view_mut(status, 0, status.len))?;
+    return Ok(n == 2 && status[0] == 111 && status[1] == 107);
+}
+
+#noalloc #terminates
+i32 main() {
+    // {"a\u002fb":[{"m~n":"ok"}]}
+    u8[27] data = [
+        123, 34, 97, 92, 117, 48, 48, 50, 102, 98, 34, 58, 91, 123,
+        34, 109, 126, 110, 34, 58, 34, 111, 107, 34, 125, 93, 125
+    ];
+    // /a~1b/0/m~0n
+    u8[12] query = [47, 97, 126, 49, 98, 47, 48, 47, 109, 126, 48, 110];
+    match (read_status(view(data, 0, data.len), view(query, 0, query.len))) {
+        Err(code) => { return 1; }
+        Ok(valid) => { if (!valid) { return 2; } }
+    }
+    return 0;
+}

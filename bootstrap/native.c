@@ -43,24 +43,6 @@ char *sibling(Context *c, const char *name) {
     return strcat(strcpy(result, path), name);
 }
 
-int adapter(const char *name, int argc, char **argv) {
-    Context c = {0};
-    char exe[PATH_MAX];
-    ssize_t len = readlink("/proc/self/exe", exe, sizeof exe);
-    if (len < 0 || len >= (ssize_t)sizeof exe) return 2;
-    exe[len] = 0;
-    char **cmd = arena_alloc(&c, sizeof(char *)*((size_t)argc+6));
-    cmd[0] = "python3";
-    cmd[1] = sibling(&c,"../tools/service.py");
-    cmd[2] = "--compiler";
-    cmd[3] = exe;
-    cmd[4] = (char *)name;
-    for (int i=0; i<argc; i++) cmd[5+i] = argv[i];
-    int r = cmd[1] ? spawn_tool(cmd) : 2;
-    context_free(&c);
-    return r;
-}
-
 static bool host_integer(Type *t) {
     return t->kind == TY_INT && t->bits == 32 && t->is_signed;
 }

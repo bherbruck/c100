@@ -92,7 +92,7 @@ static void imports(Context *c, Module *m, const char *root, unsigned depth) {
 Program *compile(Context *c, Options *o, FILE *report) {
     c->host = o->host != NULL;
     watch_file(c->watch,o->file);
-    Module *root = parse_module(c, load_source(c, o->file));
+    Module *root = parse_module(c, o->overlay ? o->overlay : load_source(c, o->file));
     if (!root) return NULL;
     c->modules = root;
     if (!strncmp(root->name,"std.",4) &&
@@ -210,7 +210,7 @@ static int driver(Context *c, int argc, char **argv) {
         EQS(cmd,"capabilities") || EQS(cmd,"status")) return discovery_tool(c,argc,argv);
     if (EQS(cmd,"schedule")) return explore_tool(c,argc,argv);
     if (EQS(cmd,"mcp")) return argc<=3 ? mcp_server(c,argc==3 ? argv[2] : ".") : usage(stderr);
-    if (EQS(cmd,"lsp")) return adapter(cmd, argc-2, argv+2);
+    if (EQS(cmd,"lsp")) return argc==2 ? lsp_server(c) : usage(stderr);
     if (EQS(cmd,"rebuild")) return argc==2 ? rebuild_tool(c) : usage(stderr);
     if (EQS(cmd,"package")) {
         if (argc==2 || (argc==3 && EQS(argv[2],"--gzip"))) return package_tool(c,argc==3);
