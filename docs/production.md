@@ -68,12 +68,15 @@ Work follows the [self-hosting cutover](#full-self-hosting-and-c100-tools).
 Use the same checks, traps, source spans and transactional guarantees at
 both optimization settings. Keep timing separate from CI correctness.
 
-- [ ] [#7](https://github.com/bherbruck/c100/issues/7) Make full O2 the
+- [x] [#7](https://github.com/bherbruck/c100/issues/7) Make full O2 the
   standalone release default, test both pipelines and compare the six
-  kernels and combined versus split fixtures.
+  kernels and combined versus split fixtures. See the
+  [paired release measurements](../bench/pipeline-results.md).
 - [ ] [#8](https://github.com/bherbruck/c100/issues/8) Compare geometric,
   text, allocation, service and parallel workloads against C, C++ and Rust.
-  Validate complete outputs and record unsupported runs.
+  Validate complete outputs and record unsupported runs. The
+  [3D transforms and bounding boxes](../bench/geometry.md) have results.
+  Mesh processing, allocation, text and service workloads remain open.
 - [ ] [#9](https://github.com/bherbruck/c100/issues/9) Reuse bounded
   workers. Preserve deterministic serial execution, isolation, ordered
   failures, cancellation, joins, generation lifetime and atomic output.
