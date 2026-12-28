@@ -21,7 +21,7 @@ code and half-open byte interval to standard error, then exits with 101.
 ## Input profile
 
 Use a root module with an `i32 main()` entry. Supported constructs include
-the ten signed and unsigned integer types and `bool`, constant expressions,
+the ten signed and unsigned integer types, `bool`, [scalar binary32 and binary64](seed-float.md#direct-llvm), constant expressions,
 parameters, initialized locals, assignment, casts, ordinary direct calls,
 recursion, void functions, branches, loops, `break`, `continue` and early
 return. The ordinary semantic checker runs. The emitter preserves
@@ -34,7 +34,7 @@ views. Arrays use flat 64-bit cells, checked indices and by-value
 copies. Shared and exclusive views keep the seed's loan rules and pass
 a data address and length. The supported views start at named arrays
 or views. Nested scalar records use separate caller storage for returned
-values. Arrays in record fields, closures, floats, tasks,
+values. Float arrays, slices and record fields, arrays in record fields, closures, tasks,
 parallel maps and C bindings remain outside this path.
 Unsupported constructs such as float array declarations produce a diagnostic
 before any backend process starts. A direct LLVM build never retries
@@ -93,6 +93,7 @@ python3 tools/test_seed_native.py
 python3 tools/test_seed_cast_native.py
 python3 tools/test_seed_array_native.py
 python3 tools/test_seed_record_native.py
+python3 tools/test_seed_float_native.py
 python3 tools/test_seed_modules_native.py
 python3 tools/test_implementation.py
 ```
@@ -101,7 +102,7 @@ The first test prepares an offline Linux container with the installed
 compiler, LLVM code generator, linker, resolved libraries and a tracing
 observer. The outer host needs Docker, strace, binutils and shell tools.
 The script checks process arguments, file access, static linking, the
-midpoint result, overflow, a failed precondition and rejection of an
+midpoint result, separate and fused rounding, overflow, a failed precondition and rejection of an
 unsupported float array. Python runs separate differential checks, including
 the legacy C and interpreter oracles, without entering that container.
 

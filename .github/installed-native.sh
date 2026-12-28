@@ -42,6 +42,19 @@ cp examples/midpoint.c100 "$base/src/midpoint.c100"
 cp tests/cases/add_overflow.c100 "$base/src/overflow.c100"
 sed 's/40, 44/44, 40/' examples/midpoint.c100 > "$base/src/precondition.c100"
 echo 'module demo; i32 main() { f32[2] pair = [1,2]; return 0; }' > "$base/src/array.c100"
+# x and y are 1 +/- 2^-27. Only the explicit fused operation keeps
+# the exact residual -2^-54. No external math library may be linked.
+cat > "$base/src/rounding.c100" <<'EOF'
+module rounding;
+i32 main() {
+    f64 x = 1.000000007450580596923828125;
+    f64 y = 0.999999992549419403076171875;
+    #check(f64_bits(x*y-1) == 0);
+    #check(f64_bits(fma(x,y,-1)) == 13587360075776786432);
+    #check(f32_bits(1.0000000596046448) == 1065353217);
+    return 0;
+}
+EOF
 chmod -R a+rX "$base"
 tar -C "$base" -cf "$root/base.tar" .
 image=$(docker import "$root/base.tar")
@@ -137,7 +150,7 @@ compile 1 0 0 build /src/array.c100 --native -o /work/program
 grep -E '^/src/array\.c100:[0-9]+-[0-9]+: E0700$' "$root/err"
 test ! -e "$work/program"
 for level in 0 2; do
-    for sample in midpoint overflow precondition; do
+    for sample in midpoint rounding overflow precondition; do
         compile 0 1 "$level" build "/src/$sample.c100" --native --opt "$level" \
             --print-result -o /work/program
         readelf -lW "$work/program" > "$root/segments"
@@ -146,7 +159,7 @@ for level in 0 2; do
         isolated /work/program > "$root/out" 2> "$root/err" || actual=$?
         cat "$root/err" >&2
         case "$sample" in
-            midpoint)
+            midpoint|rounding)
                 test "$actual" = 0
                 test ! -s "$root/err"
                 printf '0\n' | cmp - "$root/out"
@@ -161,4 +174,4 @@ for level in 0 2; do
         esac
     done
 done
-echo 'Installed stage 3 passed isolated LLVM builds, traps and unsupported float array checks'
+echo 'Installed stage 3 passed isolated LLVM builds, strict rounding, traps and unsupported float array checks'

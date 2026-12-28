@@ -2,7 +2,7 @@
 
 Stages 1–3 use the hosted Linux x86-64 floating-point profile. The
 compiler written in C100 scans and rounds decimal tokens, checks types
-and emits C99. The generated program uses the same [strict arithmetic
+and emits C99 or [direct LLVM IR](#direct-llvm). The generated C program uses the same [strict arithmetic
 helpers](../runtime/strict.h) as the stage-zero interpreter.
 
 ## Example
@@ -230,3 +230,46 @@ cases, deferred execution, traps with source offsets, and a build
 using an incompatible fast-math configuration that must trap.
 Set `C100_SEED_FLOAT_SANITIZE=1 CC=cc` to also instrument generated
 synchronous C examples with AddressSanitizer and UndefinedBehaviorSanitizer.
+
+## Direct LLVM
+
+`build/stage3 build build/round.c100 --native --opt 2 -o build/round`
+uses [the direct emitter](seed-native.md) for the example above.
+A [standalone compiler](self-rebuild.md) can also translate it with
+`./c100-ir --print-result < build/round.c100 > build/round.ll`.
+This profile covers scalar values, constants, calls, contracts and
+arithmetic. Floating arrays, slices and record fields remain unsupported.
+The checker still replays mandatory exact product and multiply-add claims
+before publishing any IR.
+
+The Linux x86-64 backend carries values as integer payloads through
+calls, storage and bit conversions. Before a checked numerical operation
+it validates MXCSR and the x87 control word against the same masks as
+the hosted profile. Unsupported modes trap with T0014. LLVM arithmetic
+uses the declared format without fast-math flags. Each result is repacked
+immediately, with canonical arithmetic NaNs. The sign operations work
+on the stored bits. Float-to-integer casts split the exponent and
+significand, truncate the magnitude with bounded shifts in i128 and
+apply the checked integer narrowing guard. Nonfinite or oversized inputs
+produce an out-of-range sentinel for that guard. No out-of-range floating
+conversion instruction is executed.
+
+Explicit `fma` uses integer IR emitted by the C100 compiler. It needs
+neither a hardware FMA extension nor libm. Each finite term is factored
+into an unsigned significand and a power of two. An i128 product keeps
+all 106 possible significant bits. The helper aligns each leading bit
+at position 125 before shifting the smaller term right by the exponent
+difference. A nonzero shifted-out tail sets the low bit. Since the
+product has at least 20 trailing zeros after alignment, discarding any
+bits requires a gap of at least 21 positions. Such a gap cannot cause
+deep cancellation. Near cancellation therefore retains every bit.
+The signed sum is normalized and rounded once to nearest, ties to even,
+using the subnormal spacing when needed. Zeros, infinities and invalid
+operations have separate bit rules.
+
+The [native checks](../tools/test_seed_float_native.py) use the
+independent exact-rational oracle, the interpreter, all three installed
+stages and a standalone stream compiler. They exercise rounding at both
+optimization levels, traps with source spans and injected incompatible
+floating environments. The [offline job](../.github/installed-native.sh)
+also checks separate and fused rounding in a statically linked program.

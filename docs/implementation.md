@@ -48,7 +48,8 @@ bootstrap compiler and `C100_CLANG` the legacy application driver.
   Both [hosted batch operations](parallel-map.md) add `runtime/map.c`
   and pthreads. The interpreter and live generations execute serially.
   The self-hosted direct LLVM path rejects these operations.
-  Strict floats use libm.
+  Hosted strict floats use libm. The [direct scalar float backend](seed-float.md#direct-llvm)
+  emits its own integer helper for fused multiply-add.
   Hosted links rely on the platform driver for startup files and libc.
   Freestanding stage-zero builds combine LLVM with `runtime/core.c` into
   a relocatable object using `-nostdlib -r`, with LLD on AArch64.
@@ -99,7 +100,7 @@ the installed products from [the package manifest](../tools/distribution.txt).
 | bootstrap | `discovery.c document.c format.c index.c lsp.c mcp.c` | Port | Serve tokens, checked declarations, editor updates and agent requests from the same self-hosted queries. |
 | bootstrap | `ci.c rebuild.c dist.c manifest.c package.c` | Port | Migrate command recipes and artifact validation to C100. Leave file and process operations at the boundary. |
 | runtime | `trap.c runtime.h cast.h codes.h core.c core.h` | Port | Preserve traps, scratch limits, depth, ownership bookkeeping, alias checks and staged writes in a C100 runtime. |
-| runtime | `strict.h` | Port | Lower strict IEEE operations and enforce the floating environment in the native backend. |
+| runtime | `strict.h` | Port | Extend direct scalar IEEE operations and environment checks to aggregates, tasks and the hosted ABI. |
 | runtime | `host.h` | Host | Fixed scalar service signatures for explicitly hosted compiler and tool builds. |
 | runtime | `task.c task.h` | Port | Move cooperative task scheduling, cancellation and cleanup to C100. |
 | runtime | `map.c map.h` | Port | Move synchronous worker admission, ordered cancellation, joins and staged output to C100 over OS threads and waits. |

@@ -662,6 +662,7 @@
 - tools/test_seed_enums.py
 - tools/test_seed_exports.py
 - tools/test_seed_float.py
+- tools/test_seed_float_native.py
 - tools/test_seed_float_proofs.py
 - tools/test_seed_flow.py
 - tools/test_seed_generics.py
