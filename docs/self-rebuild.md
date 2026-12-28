@@ -3,7 +3,7 @@
 An installed Linux x86-64 release can compile the entire
 [compiler source](../compiler/seed.c100) to a static executable.
 That compiler can then reproduce itself from the same source. Each
-generation emits plain LLVM IR, reads one file on standard input and
+generation emits plain LLVM IR, reads its input on standard input and
 writes the translation to standard output. It needs no C runtime.
 
 Start in a clean, writable directory. Set `release` to the absolute path
@@ -59,8 +59,8 @@ filenames to the backend may embed different source names in the objects.
   with a half-open byte range, and exits with status 1. An invalid
   invocation or stream limit returns 2. Check exit status before using
   redirected output. An I/O error may interrupt a write.
-* This single-module compiler does not run the linker or load project
-  modules. The full hosted seed, interpreter, development tools and
+* The compiler can also translate [local imports](seed-native.md#local-imports)
+  supplied together on standard input. It cannot run the linker or read files. The full hosted seed, interpreter, development tools and
   package builder still use the [existing bootstrap](implementation.md).
   A fixed point demonstrates reproducibility for this compiler, target
   and input. It does not establish full language or runtime parity.

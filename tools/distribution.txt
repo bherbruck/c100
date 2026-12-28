@@ -218,6 +218,7 @@
 - docs/0.49.md
 - docs/0.5.md
 - docs/0.50.md
+- docs/0.51.md
 - docs/0.6.md
 - docs/0.7.md
 - docs/0.8.md
@@ -675,6 +676,7 @@
 - tools/test_seed_madd.py
 - tools/test_seed_mem.py
 - tools/test_seed_modules.py
+- tools/test_seed_modules_native.py
 - tools/test_seed_mutable.py
 - tools/test_seed_native.py
 - tools/test_seed_nested.py

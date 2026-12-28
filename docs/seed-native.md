@@ -20,7 +20,7 @@ code and half-open byte interval to standard error, then exits with 101.
 
 ## Input profile
 
-Use one module with an `i32 main()` entry. Supported constructs include
+Use a root module with an `i32 main()` entry. Supported constructs include
 the ten signed and unsigned integer types and `bool`, constant expressions,
 parameters, initialized locals, assignment, casts, ordinary direct calls,
 recursion, void functions, branches, loops, `break`, `continue` and early
@@ -34,7 +34,7 @@ views. Arrays use flat 64-bit cells, checked indices and by-value
 copies. Shared and exclusive views keep the seed's loan rules and pass
 a data address and length. The supported views start at named arrays
 or views. Nested scalar records use separate caller storage for returned
-values. Arrays in record fields, closures, imports, floats, tasks,
+values. Arrays in record fields, closures, floats, tasks,
 parallel maps and C bindings remain outside this path.
 Unsupported constructs such as float array declarations produce a diagnostic
 before any backend process starts. A direct LLVM build never retries
@@ -93,6 +93,7 @@ python3 tools/test_seed_native.py
 python3 tools/test_seed_cast_native.py
 python3 tools/test_seed_array_native.py
 python3 tools/test_seed_record_native.py
+python3 tools/test_seed_modules_native.py
 python3 tools/test_implementation.py
 ```
 
@@ -108,3 +109,42 @@ The [component inventory](implementation.md) identifies the remaining
 C dependencies. The [direct self-rebuild](self-rebuild.md) compiles
 the compiler through this emitter. The cold bootstrap keeps a separate
 stage 2 and 3 check for the legacy path.
+
+## Local imports
+
+With the installed file driver, run the following commands from a local
+project directory containing a root module and its dependencies.
+
+```sh
+stage3 lock main.c100 -o project.lock
+stage3 build main.c100 --native --locked project.lock --opt 2 -o program
+```
+
+Here `stage3` refers to the installed executable. The same module graph
+and lock rules apply to `emit-llvm`. An incompatible dependency or pin
+stops the build before publication. A trap in a dependency reports
+offsets in that module, measured in bytes from the start of its source.
+
+The standalone compiler can read a graph from a single input stream.
+Choose `--modules` to use the application return status or
+`--modules-print-result` for decimal output. Separate the source files
+by a single NUL byte, with no trailing separator. Start with the root
+and supply each new dependency once, in depth-first first-visit order.
+For instance, if the root imports left and right, both of which import
+shared, supply main, left, shared, right.
+
+```sh
+{ cat main.c100 && printf '\\0' && cat left.c100 && printf '\\0' &&
+  cat shared.c100 && printf '\\0' && cat right.c100; } |
+  ./c100-ir --modules-print-result > program.ll
+```
+
+The compiler checks each declared module name, export visibility and
+cycle, then rejects leftover input. The 2 MiB input bound applies to
+the whole stream. Compile diagnostics refer to positions in the stream.
+The stream receives all bytes from the caller. It has no file lookup,
+lock directory or installed standard library and rejects `std.*` imports.
+A caller requiring lock validation should use the file driver. See
+[the graph tests](../tools/test_seed_modules_native.py) for the exact
+ordered input, equivalent locked translation, shared imports, trap
+locations and rejection cases.
