@@ -101,6 +101,7 @@
 - bench/transform-recursion.json
 - bench/transform-results.json
 - bench/transform-results.md
+- bench/transform-vector.json
 - bench/transform.py
 - bench/validation-frame.json
 - bench/validation-staging.json

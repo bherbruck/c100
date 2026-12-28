@@ -190,8 +190,11 @@ A call past depth 512 returns 11 even when scratch also runs out.
 LLVM can keep values in registers or on the native stack. The caller
 still needs sufficient native stack independently of the scratch count.
 The direct compiler uses compact byte storage for staged data and retains
-the one-cell-per-byte charge. A local status word propagates the first
-trap to the caller without publishing either result.
+the one-cell-per-byte charge. After the pairwise range checks, one
+shared copy helper transfers whole groups of 16 bytes with alignment
+one, then any remaining bytes individually. A zero length touches no
+memory. A local status word propagates the first trap to the caller
+without publishing either result.
 
 The [cross-target test](../tools/test_seed_transform_native.py) needs
 a stage-zero executable solely to check slot counts, Clang and LLD for
@@ -213,6 +216,14 @@ path for a nonempty range, the emitter checks the exclusive bound
 against the actual slice length. A failed bound or accumulator guard
 runs the original loop, so an earlier overflow can still trap before
 a later out-of-bounds index.
+
+For a proven byte sum with `count > 0`, the compiler processes
+`(count - 1) & -16` bytes as unaligned groups of 16, leaving 1 to 16
+bytes for the scalar loop. Each group sums zero-extended bytes into
+an `i32` and contributes at most 4,080. All terms are nonnegative,
+so the existing accumulator guard covers every partial sum. The
+[ABI measurements](../bench/transform-results.md#byte-sums-and-abi-staging)
+include both staging and reduction.
 
 The direct emitter also recognizes an inner loop accumulating byte
 products into an `i32` or `u32`. Each index is a product plus an
