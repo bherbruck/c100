@@ -774,6 +774,7 @@
 - tools/test_seed_ownership_native.py
 - tools/test_seed_parallel_map.py
 - tools/test_seed_parallel_native.py
+- tools/test_seed_parity.py
 - tools/test_seed_platform.py
 - tools/test_seed_project_watch.py
 - tools/test_seed_projected_loans.py
