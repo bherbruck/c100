@@ -50,6 +50,7 @@ functions in [std.io](../std/io.c100) have replayable claims.
 
 | Rule or domain | Inputs and checked claim | Positive and adversarial cases |
 | --- | --- | --- |
+| `checked-affine-v1` | [Affine arithmetic](affine-certificate.md) on one or two signed or unsigned 8-, 16- or 32-bit inputs. Check an entry witness, both bounds for every addition and subtraction, and result comparisons. | [Generated arithmetic](../tools/test_affine_certificate.py). Reject infeasible assumptions, unsafe intermediate operations, altered coefficients, stale premises and forged bounds. |
 | `ordered-quotient-v1` | Ordered `u8`, `u16`, or `u32` inputs, positive representable divisor up to 2³¹−1. Subtraction and addition fit, division is defined, and the result lies between the inputs. | [Midpoint and alternative divisors](../tools/test_certificate.py). Reject a changed coefficient, forward reference, zero divisor or weakened premise. |
 | `branch-selection-v1` | Three integers of one fixed-width type with ordered lower and upper bounds. Check both branches, the final exit and the result range. | [Clamp and generated functions](../tools/test_order_certificate.py). Reject a changed exit, missing rank class or false bound. |
 | `integer-minimum-v1` | Two integers of one fixed-width type. The result equals an input and is no greater than either input. | [Minimum tests](../tools/test_selection_certificate.py). Reject swapped returns and an incorrect binder on equal inputs. |

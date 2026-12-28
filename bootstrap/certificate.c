@@ -16,7 +16,7 @@ enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, BISECT_ROWS=13, COMPARE_RO
  * family fixes the row count from its rule and typed goal. */
 typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
-    BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND
+    BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND, AFFINE
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -90,6 +90,9 @@ static const RuleInfo rules[]={
         "\"add-safe\",\"strict-decrease\",\"early-bound\",\"exit-bound\",\"termination\","
         "\"prefix-exclusion\",\"first-match\",\"absence\"]",
         "shared-slice-usize-v1","first-match-induction-v1"},
+    [AFFINE]={"checked-affine-v1","checked-integer-v1","aff",0,0,
+        "[\"entry-witness\",\"checked-intermediates\",\"result-bounds\"]",
+        "integer-differences-v1","nonnegative-linear-v1"},
     [LOWER_BOUND]={"slice-bisect-v2","checked-slice-v1","bis",29,7,
         bisection_bounds,
         "shared-slice-usize-v1","sorted-interval-induction-v1"}
@@ -113,6 +116,12 @@ typedef struct {
     Program *program;
     unsigned *services;
 } ReplayKernel;
+enum { PRE=8, OPS=12, POST=4 }; /* 1 + 2 * OPS + POST == MAX_ROWS */
+typedef struct {
+    unsigned arity,pres,ops,posts,bounds,result,clauses;
+    unsigned lines[PRE+OPS+POST][7],shapes[PRE+POST];
+    Node *local[OPS];
+} Affine;
 typedef struct ProofData ProofData;
 struct ProofData {
     ReplayKernel *kernel, *constructor;
@@ -126,12 +135,14 @@ struct ProofData {
     Rule rule;
     bool signed_type, explicit_else;
     Node *subject;
+    Affine *affine;
     ProofData *callee[CALLS];
     bool verified;
 };
 
 typedef struct {
     ProofData entries[FUNCTIONS];
+    Affine affine;
     Node *active[FUNCTIONS];
     unsigned count;
 } ProofGraph;
@@ -886,12 +897,118 @@ static ProofData *slice_equality(ProofGraph *g,Node *fn) {
     return d;
 }
 
+/* Typed, straight-line arithmetic. The host exports the expression graph,
+ * not any simplified value, proposed bound or symbolic verdict. Operand 0
+ * carries two raw literal limbs, 1/2 name inputs, 3 denotes the result in
+ * postconditions and 4+i denotes the ith checked operation in postorder. */
+static bool affine_atom(ProofData *d,Node *n,bool post,unsigned *out) {
+    Node *fn=d->subject;
+    if (!n || !same_type(n->type,fn->type->elem)) return false;
+    if (n->kind==N_INT) {
+        uint64_t bits=n->value&((UINT64_C(1)<<d->width)-1);
+        out[1]=(unsigned)(bits>>16);
+        out[2]=(unsigned)(bits&65535);
+    } else if (ref(n,fn->params)) out[0]=1;
+    else if (fn->params->next && ref(n,fn->params->next)) out[0]=2;
+    else if (post && ref(n,NULL)) out[0]=3;
+    else return false;
+    return true;
+}
+
+/* Preserve both comparison order and conjunction/contract boundaries.
+ * One shape bit in prefix order per node, after a leading sentinel. */
+static bool affine_clause(ProofData *d,Node *test,bool post,unsigned *shape) {
+    Affine *a=d->affine;
+    unsigned *count=post ? &a->posts : &a->pres;
+    unsigned limit=post ? POST : PRE;
+    if (*count>=limit || *shape>=(1u<<(2*limit-1))) return false;
+    *shape*=2;
+    if (op(test,"&&")) {
+        ++*shape;
+        return affine_clause(d,test->left,post,shape) && affine_clause(d,test->right,post,shape);
+    }
+    unsigned *line=a->lines[(post ? PRE+OPS : 0)+*count];
+    unsigned k=0;
+    while (k<5 && !op(test,comparisons[k])) ++k;
+    if (k>=5 || (!post && k==4) || !affine_atom(d,test->left,post,line+1) ||
+        !affine_atom(d,test->right,post,line+4)) return false;
+    if (post) {
+        if ((line[1]==3)==(line[4]==3)) return false;
+        a->bounds+=1+(k==4);
+        if (a->bounds>POST) return false;
+    } else if (!line[1] && !line[4]) return false;
+    line[0]=k;
+    ++*count;
+    return true;
+}
+
+static bool affine_expr(ProofData *d,Node *n,unsigned depth,unsigned *out) {
+    Affine *a=d->affine;
+    if (!n || !same_type(n->type,d->subject->type->elem)) return false;
+    if (affine_atom(d,n,false,out)) return true;
+    if (n->kind==N_ID) {
+        for (unsigned i=0;i<a->ops;i++)
+            if (a->local[i] && ref(n,a->local[i])) { out[0]=4+i; return true; }
+        return false;
+    }
+    if (depth>=OPS || (!op(n,"+") && !op(n,"-"))) return false;
+    unsigned line[7]={op(n,"+") ? 5 : 6};
+    if (!affine_expr(d,n->left,depth+1,line+1) || !affine_expr(d,n->right,depth+1,line+4) ||
+        a->ops>=OPS) return false;
+    memcpy(a->lines[PRE+a->ops],line,sizeof line);
+    out[0]=4+a->ops++;
+    return true;
+}
+
+static bool affine_function(ProofGraph *g,Node *fn) {
+    if (!fn || fn->generic_origin || fn->type_params || (fn->flags&F_ASYNC) ||
+        !fn->params || (fn->params->next && fn->params->next->next)) return false;
+    Type *t=fn->type->elem;
+    if (!integer_width(t) || t->bits>32 || !same_type(fn->params->type,t) ||
+        (fn->params->next && !same_type(fn->params->next->type,t))) return false;
+    /* Discard any partial dependency walk from older rule recognition. */
+    memset(g,0,sizeof *g);
+    ProofData *d=g->entries;
+    Affine *a=d->affine=&g->affine;
+    d->subject=fn;
+    d->rule=AFFINE;
+    d->width=t->bits;
+    d->signed_type=t->is_signed;
+    a->arity=fn->params->next ? 2 : 1;
+    for (Node *q=fn->clauses;q;q=q->next) {
+        bool post=q->kind==N_ENSURES;
+        if ((!post && (q->kind!=N_REQUIRES || a->posts)) || a->clauses>=PRE+POST) return false;
+        unsigned *shape=&a->shapes[a->clauses++];
+        *shape=1;
+        if (!affine_clause(d,q->left,post,shape)) return false;
+    }
+    if (!a->posts) return false;
+    Node *s=fn->body ? fn->body->body : NULL;
+    while (s && s->kind==N_LOCAL) {
+        unsigned out[3]={0},before=a->ops;
+        if (!same_type(s->type,t) || !affine_expr(d,s->left,0,out) || a->ops==before)
+            return false;
+        a->local[a->ops-1]=s;
+        s=s->next;
+    }
+    unsigned result[3]={0};
+    if (!s || s->kind!=N_RETURN || s->next || !affine_expr(d,s->left,0,result) ||
+        result[0]<4) return false;
+    a->result=result[0];
+    return true;
+}
+
 static ProofData *reconstruct(ProofGraph *g,Node *fn) {
     if (fn && fn->type->elem->kind==TY_BOOL) return slice_equality(g,fn);
-    if (ordered_signature(fn)) return ordered_function(g,fn,0);
+    if (ordered_signature(fn)) {
+        ProofData *ordered=ordered_function(g,fn,0);
+        if (ordered) return ordered;
+        memset(g,0,sizeof *g);
+    }
     ProofData *d=g->entries;
     if (!(select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) ||
-          fill_loop(fn,d) || compare_loop(fn,d) || byte_codec(fn,d) || byte_partition(fn,d)))
+          fill_loop(fn,d) || compare_loop(fn,d) || byte_codec(fn,d) || byte_partition(fn,d) ||
+          affine_function(g,fn)))
         return NULL;
     d->subject=fn;
     g->count=1;
@@ -899,6 +1016,7 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
 }
 
 static unsigned rows(ProofData *d) {
+    if (d->rule==AFFINE) return 1+2*d->affine->ops+d->affine->bounds;
     if (d->rule==BYTE_WRITE) return 13+4*(d->width/8);
     if (d->rule==BYTE_READ) return 7+3*(d->width/8);
     if (d->rule==COMPOSE) return d->branch[0];
@@ -911,12 +1029,29 @@ static unsigned calls(ProofData *d) {
     return d->rule==COMPOSE ? rows(d) : 0;
 }
 
+static unsigned *affine_line(Affine *a,unsigned i) {
+    if (i<a->pres) return a->lines[i];
+    i-=a->pres;
+    if (i<a->ops) return a->lines[PRE+i];
+    return a->lines[PRE+OPS+i-a->ops];
+}
+
 static uint32_t read_fact(void *data, unsigned id, const uint64_t *args) {
     ProofData *d=data;
     if (id==GOAL) {
         if (args[0]==0) return d->width;
         if (args[0]==1) return d->divisor;
         if (args[0]==2) return d->rule;
+        if (d->rule==AFFINE) {
+            Affine *a=d->affine;
+            const unsigned info[]={d->signed_type,a->arity,a->pres,a->ops,a->posts,a->result,rows(d)};
+            if (args[0]<10) return info[args[0]-3];
+            if (args[0]<10+7*(a->pres+a->ops+a->posts)) {
+                unsigned at=(unsigned)args[0]-10;
+                return affine_line(a,at/7)[at%7];
+            }
+            return UINT32_MAX;
+        }
         if ((d->rule==FIRST && args[0]==9) || (d->rule==LOWER_BOUND && args[0]==10))
             return d->signed_type;
         /* A constructor, artifact or cache entry cannot assert this fact.
@@ -1158,6 +1293,52 @@ static int codec_goal(char *body,size_t space,ProofData *d) {
     return n<0 ? -1 : at+n;
 }
 
+static void affine_operand(char *s,unsigned *v,ProofData *d) {
+    if (v[0]) snprintf(s,24,"v%u",v[0]);
+    else {
+        long long value=65536LL*v[1]+v[2];
+        if (d->signed_type && value>=(1LL<<(d->width-1))) value-=1LL<<d->width;
+        snprintf(s,24,"%lld",value);
+    }
+}
+
+static int affine_goal(char *body,size_t space,ProofData *d) {
+    Affine *a=d->affine;
+    Node *fn=d->subject;
+    int n=snprintf(body,space,
+        "forall v1%s %c%u\nsignature %u %u %u\nconjunctions",
+        a->arity==2 ? " v2" : "",d->signed_type ? 'i' : 'u',d->width,fn->flags,
+        fn->type->effects.declared,fn->type->effects.inferred);
+    for (unsigned i=0;i<a->clauses;i++) {
+        if (n<0 || (size_t)n>=space) return -1;
+        int extra=snprintf(body+n,space-n," %u",a->shapes[i]);
+        if (extra<0 || (size_t)extra>=space-n) return -1;
+        n+=extra;
+    }
+    for (unsigned i=0;i<a->pres+a->ops+a->posts;i++) {
+        if (n<0 || (size_t)n>=space) return -1;
+        unsigned *line=affine_line(a,i);
+        char left[24],right[24];
+        affine_operand(left,line+1,d);
+        affine_operand(right,line+4,d);
+        int extra;
+        if (line[0]<5)
+            extra=snprintf(body+n,space-n,"\n%s %s%s%s",i<a->pres ? "requires" : "ensures",
+                           left,comparisons[line[0]],right);
+        else {
+            unsigned j=i-a->pres;
+            extra=snprintf(body+n,space-n,"\n%s v%u=%s%c%s",a->local[j] ? "local" : "temp",
+                           j+4,left,line[0]==5 ? '+' : '-',right);
+        }
+        if (extra<0 || (size_t)extra>=space-n) return -1;
+        n+=extra;
+    }
+    if (n<0 || (size_t)n>=space) return -1;
+    int end=snprintf(body+n,space-n,"\nresult v3=v%u\ngoals entry-witness checked-intermediates "
+                     "result-bounds\n",a->result);
+    return end<0 || (size_t)end>=space-n ? -1 : n+end;
+}
+
 static int unit_goal(char *header,const char *format,const char *module,const char *name,ProofData *d) {
     const RuleInfo *info=&rules[d->rule];
     int prefix=snprintf(header,CAP,
@@ -1174,6 +1355,9 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
     size_t space=CAP-prefix;
     int n;
     switch (d->rule) {
+    case AFFINE:
+        n=affine_goal(body,space,d);
+        break;
     case COMPOSE: {
         Node *caller=d->subject;
         n=snprintf(body,space,"forall x y u%u\nrequires x<=y\n"
@@ -1398,7 +1582,7 @@ static const char *slot(Context *c,ProofData *d,const char *path,const char *hea
     size_t n=strlen(d->cache)+40;
     char *file=arena_alloc(c,n);
     unsigned key=d->width*7+d->divisor;
-    if (calls(d)) {
+    if (calls(d) || d->rule==AFFINE) {
         for (int i=0;i<length;i++) key=key*31+(unsigned char)header[i];
     } else if (d->rule!=QUOTIENT) {
         key+=d->signed_type;
@@ -1581,6 +1765,9 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
         }
         if (!supported && fn && !path)
             fprintf(out,",\"start\":%zu,\"end\":%zu",fn->span.start,fn->span.end);
+        if (d.rule==AFFINE && !status)
+            fprintf(out,",\"operations\":%u,\"preconditions\":%u,\"postconditions\":%u",
+                    d.affine->ops,d.affine->pres,d.affine->posts);
         if (d.rule==LOWER_BOUND && !status)
             fprintf(out,",\"conditional\":{\"assumption\":\"nondecreasing(a)\","
                    "\"predicate\":\"a[i]>=v\",\"checked\":[\"prefix-less\",\"suffix-at-least\","

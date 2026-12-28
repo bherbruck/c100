@@ -284,7 +284,155 @@ i32 codec() {
     return 0;
 }
 
+// Search for short proofs of affine goals. A constraint here means
+// a*X+b*Y+c <= 0. Replay uses its own nonnegative form and never calls
+// this constructor or relies on its witness and weight selection.
+struct Plane {
+    i64 a;
+    i64 b;
+    i64 c;
+};
+
+Plane difference(Plane l, Plane r) {
+    return Plane{a:l.a-r.a,b:l.b-r.b,c:l.c-r.c};
+}
+
+Plane relation(Plane l, Plane r, i32 cmp) {
+    Plane p = difference(l,r);
+    if (cmp >= 2 && cmp < 4) { p = difference(r,l); }
+    if (cmp == 0 || cmp == 2) { p.c = p.c+1; }
+    return p;
+}
+
+Plane term_at(i32 field, slice<Plane> env, i64 modulus) {
+    i32 ref = io_goal(field);
+    if (ref > 0) { return env[cast<usize>(ref)]; }
+    i64 v = 65536*cast<i64>(io_goal(field+1)) + cast<i64>(io_goal(field+2));
+    if (io_goal(3) == 1 && v >= modulus/2) { v = v-modulus; }
+    return Plane{a:0,b:0,c:v};
+}
+
+// Every premise restricts a single coordinate or a difference. Start
+// at the greatest input pair and propagate upper bounds along both
+// possible edges before checking all lower and upper bounds together.
+i32 witness(slice<Plane> input, i64 lower, i64 upper) {
+    i64 x = upper;
+    i64 y = upper;
+    if (io_goal(4) == 1) { y = 0; }
+    i32 round = 0;
+    while (round < 2) {
+        usize i = 5;
+        while (i < input.len) {
+            Plane p = input[i];
+            i64 excess = p.a*x+p.b*y+p.c;
+            if (excess > 0 && p.a == 1) { x = x-excess; }
+            if (excess > 0 && p.b == 1) { y = y-excess; }
+            i = i+1;
+        }
+        round = round+1;
+    }
+    usize i = 1;
+    while (i < input.len) {
+        Plane p = input[i];
+        if (p.a*x+p.b*y+p.c > 0) { return 1; }
+        i = i+1;
+    }
+    x = x-lower;
+    y = y-lower;
+    return io_offer(cast<i32>(x/65536),cast<i32>(x%65536),cast<i32>(y/65536),cast<i32>(y%65536));
+}
+
+// In two dimensions try all pairs of source half-planes. The normals
+// are signed unit or difference vectors, so each independent pair has
+// determinant +1 or -1. Cramer's rule gives exact integral weights.
+// Keep only positive terms in ascending order, with zero padding.
+i32 combine_pair(slice<Plane> input, Plane target) {
+    if (target.a == 0 && target.b == 0) {
+        if (target.c > 0) { return 1; }
+        return io_offer(0,0,0,0);
+    }
+    usize i = 1;
+    while (i < input.len) {
+        Plane p = input[i];
+        usize j = i+1;
+        while (j < input.len) {
+            Plane q = input[j];
+            i64 det = p.a*q.b-q.a*p.b;
+            if (det == 1 || det == -1) {
+                i64 u = (target.a*q.b-target.b*q.a)*det;
+                i64 v = (p.a*target.b-p.b*target.a)*det;
+                if (u >= 0 && v >= 0 && u*p.c+v*q.c >= target.c) {
+                    if (u == 0) { return io_offer(cast<i32>(j),cast<i32>(v),0,0); }
+                    if (v == 0) { return io_offer(cast<i32>(i),cast<i32>(u),0,0); }
+                    return io_offer(cast<i32>(i),cast<i32>(u),cast<i32>(j),cast<i32>(v));
+                }
+            }
+            j = j+1;
+        }
+        i = i+1;
+    }
+    return 1;
+}
+
+i32 affine() {
+    i64 modulus = 256;
+    if (io_goal(0) == 16) { modulus = 65536; }
+    if (io_goal(0) == 32) { modulus = 4294967296; }
+    i64 lower = 0;
+    if (io_goal(3) == 1) { lower = -(modulus/2); }
+    i64 upper = lower+modulus-1;
+    Plane lo = Plane{a:0,b:0,c:lower};
+    Plane hi = Plane{a:0,b:0,c:upper};
+    Plane x = Plane{a:1,b:0,c:0};
+    Plane y = Plane{a:0,b:1,c:0};
+    Plane zero = Plane{a:0,b:0,c:0};
+    auto env = [zero,x,y,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero,zero];
+    auto premises = [zero,difference(lo,x),difference(x,hi),difference(lo,y),difference(y,hi),
+                     zero,zero,zero,zero,zero,zero,zero,zero];
+    i32 pre = io_goal(5);
+    i32 ops = io_goal(6);
+    i32 j = 0;
+    while (j < pre) {
+        i32 at = 10+7*j;
+        Plane l = term_at(at+1,view(env,0,16),modulus);
+        Plane r = term_at(at+4,view(env,0,16),modulus);
+        premises[cast<usize>(j+5)] = relation(l,r,io_goal(at));
+        j = j+1;
+    }
+    auto input = view(premises,0,cast<usize>(5+pre));
+    i32 rc = witness(input,lower,upper);
+    if (rc != 0) { return rc; }
+    while (j < pre+ops) {
+        i32 at = 10+7*j;
+        Plane l = term_at(at+1,view(env,0,16),modulus);
+        Plane r = term_at(at+4,view(env,0,16),modulus);
+        if (io_goal(at) == 5) { r = difference(zero,r); }
+        Plane value = difference(l,r);
+        rc = combine_pair(input,difference(lo,value));
+        if (rc != 0) { return rc; }
+        rc = combine_pair(input,difference(value,hi));
+        if (rc != 0) { return rc; }
+        env[cast<usize>(j-pre+4)] = value;
+        j = j+1;
+    }
+    env[3] = env[cast<usize>(io_goal(8))];
+    while (j < pre+ops+io_goal(7)) {
+        i32 at = 10+7*j;
+        Plane l = term_at(at+1,view(env,0,16),modulus);
+        Plane r = term_at(at+4,view(env,0,16),modulus);
+        rc = combine_pair(input,relation(l,r,io_goal(at)));
+        if (rc != 0) { return rc; }
+        if (io_goal(at) == 4) {
+            rc = combine_pair(input,difference(r,l));
+            if (rc != 0) { return rc; }
+        }
+        j = j+1;
+    }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 17) { return affine(); }
     if (io_goal(2) == 13 || io_goal(2) == 14) { return codec(); }
     if (io_goal(2) == 12) { return equality(); }
     if (io_goal(2) == 11) { return lexicographic(); }

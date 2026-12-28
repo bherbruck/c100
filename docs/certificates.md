@@ -2,7 +2,7 @@
 
 [Addendum 003](../spec/C100-Addendum-003.md) tracks six milestones.
 Each replay selects one function. A [build](build-certificates.md#requiring-several-functions-together) or [live update](live-certificates.md#several-required-functions) can require up to 16 independent replays together. The [coverage matrix](certificate-coverage.md)
-lists thirteen rule families. A successful replay establishes the claims in
+lists fourteen rule families. A successful replay establishes the claims in
 the selected rule's `checked` array. Whole-program
 certification and floating-point language support remain open.
 
@@ -11,7 +11,7 @@ certification and floating-point language support remain open.
 | Milestone | Evidence in this tree | Remaining work |
 | --- | --- | --- |
 | P0 · Versioned coverage | [Symbolic inventory](proof-inventory.md) and [consistency tests](../tools/test_inventory.py) account for generated obligations and potential sites, unsupported checks, timeouts and omitted domains. Bounded formula graphs expose predicates and path assumptions, with explicit omissions. | Extend coverage with each new domain. Report-local IDs cannot identify reusable proofs. |
-| P1 · Integer replay | [C100 kernel](../tools/cert.c100), [goal reconstruction](../bootstrap/certificate.c) and [adversarial tests](../tools/test_certificate.py) cover midpoint range, subtraction, division and addition. | Generalize arithmetic beyond ordered unsigned quotients. |
+| P1 · Integer replay | [C100 kernel](../tools/cert.c100), [goal reconstruction](../bootstrap/certificate.c) and [adversarial tests](../tools/test_certificate.py) cover midpoint range, subtraction, division and addition. [Affine replay](affine-certificate.md) checks every intermediate and result bound for straight-line signed and unsigned sums and differences with a concrete entry witness. | Extend arithmetic to more variables, widths and operations. |
 | P2 · Strict floating point | [Proposed profile](../spec/C100-Addendum-003.md#2-numerical-profile) under review. The [C100 reference evaluator and decimal converter](ieee.md) run against an exact rational oracle. | Confirm the language profile. Compare binary32 and binary64 results across an independent reference evaluator, interpreter and both native optimization levels. |
 | P3 · Rounding and error bounds | [Experimental grid enclosure and independent dyadic replay](rounding.md) for the proposed product and increment examples. | Bind proofs and counterexamples to actual typed floating operations after profile acceptance. Generalize beyond these fixed claims. |
 | P4 · Reuse and publication | [Cached lemmas](proof-cache.md) require exact matching and fresh replay. [Ordinary builds](build-certificates.md) can require evidence even on cache hits. [Live publication](live-certificates.md) rejects stale and invalid candidates, including after [background replay](live-certificates.md#background-replay). [Watched sessions](live-certificates.md#schedule-proof-work-on-save) schedule replay on save. [Measurements](../bench/certificate-results.md) separate construction and replay. | Extend [imported range proofs](call-certificate.md) to more contracts. Broader proof composition remains open. |
@@ -26,6 +26,7 @@ ordinary symbolic obligations separately.
 
 | Rule or domain | Positive evidence | Adversarial evidence or gap |
 | --- | --- | --- |
+| Checked sums and differences | [Bounded affine formulas](affine-certificate.md) with signed and unsigned operands | [Generated and adversarial cases](../tools/test_affine_certificate.py) include vacuous inputs and overflow hidden by cancellation. |
 | Unsigned arithmetic and integer division | [Midpoint](../examples/midpoint.c100) on ordered arguments | [Mutated premises, coefficients, forward references and divisors](../tools/test_certificate.py) fail replay. |
 | Integer comparisons and branch selection | [Clamp](../std/math.c100) under ordered bounds, including equal bounds | [Changed exits, conditions and rank rows](../tools/test_order_certificate.py) fail replay. |
 | Integer extrema | [Minimum and maximum](certificate-coverage.md) with all three order classes | [Modified exits and rank witnesses](../tools/test_selection_certificate.py) fail replay. |
@@ -112,6 +113,8 @@ versioned rule dependencies. Quotient evidence has five ordered
 `lin` rows for goals 8 through 12. Each contains two pairs of earlier fact
 IDs and nonnegative coefficients in canonical decimal. Unknown rules,
 leading zeros, missing rows, trailing bytes and altered references fail.
+[Affine arithmetic](affine-certificate.md) uses an entry witness, two
+rows per checked operation and one through four result inequalities.
 The [clamp rule](order-certificate.md) uses eight exit rows.
 [Extrema and Boolean selectors](certificate-coverage.md) require three
 or two rows respectively. [Slice scans](scan-certificate.md) use fifteen rows for bounds, prefix
