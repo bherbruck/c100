@@ -325,7 +325,7 @@ directory_names() {
 project=
 entries=
 case $actions in
-    '61 '*|'62 '*|66|67|68|69|91|107|143|144|'157 '*|158)
+    '61 '*|'62 '*|'66 68'|'67 69'|68|69|91|107|'143 144'|144|'157 '*|158)
         project=${actions%% *}
         actions=${actions#* }
         directory "$3"
@@ -786,7 +786,16 @@ case $project in
             [ ! "$parent" -ef "$root/tests" ] || fail 'cannot publish under tests'
             scratch
             pins=$work/locks
-            mkdir "$pins"
+            mkdir "$pins" "$work/inputs"
+            while IFS= read -r name; do
+                source=$work/inputs/$name
+                cp -P -- "$base/$name" "$source" || fail 'cannot snapshot project source'
+                [ -f "$source" ] && [ ! -L "$source" ] || fail 'unsafe project snapshot'
+                pin=
+                compile --lock-project > "$pins/$name.lock"
+            done <<EOF
+$names
+EOF
         else
             # Every expected name was validated above. Count all directory
             # entries here so hidden extras and broken links also fail.
@@ -800,18 +809,34 @@ case $project in
         fi
         while IFS= read -r name; do
             source=$base/$name
-            pin=
-            if [ -n "$out" ]; then compile --lock-project > "$pins/$name.lock"; fi
+            if [ -n "$out" ]; then source=$work/inputs/$name; fi
             pin=$pins/$name.lock
-            case $project in
-                66|68) compile --project-locked > /dev/null ;;
-                143|144) compile --c-api-project-locked "$@" > /dev/null ;;
-                67|69) compile --check-project-locked ;;
+            case $actions in
+                68) compile --project-locked > /dev/null ;;
+                144) compile --c-api-project-locked "$@" > /dev/null ;;
+                69) compile --check-project-locked ;;
+                *) fail 'missing project verification pass' ;;
             esac
         done <<EOF
 $names
 EOF
         if [ -n "$out" ]; then
+            # The root is deliberately absent from dependency locks.
+            # Compare every captured source after the locked graph pass.
+            directory "$root"
+            directory "$base"
+            while IFS= read -r name; do
+                [ -f "$base/$name" ] && [ ! -L "$base/$name" ] &&
+                    cmp -s -- "$work/inputs/$name" "$base/$name" ||
+                    fail 'project source changed while locking'
+            done <<EOF
+$names
+EOF
+            if [ "$project" = 67 ]; then
+                current=$(directory_names "$base" | "$bin/c100-plan" --interpret) ||
+                    fail 'invalid test inventory'
+                [ "$current" = "$names" ] || fail 'project inventory changed while locking'
+            fi
             mv -Tn -- "$pins" "$out" || fail 'cannot publish lock set'
             [ ! -e "$pins" ] || fail 'lock set already exists'
         fi

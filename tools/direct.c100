@@ -1893,14 +1893,19 @@ i32 projectPlan(i32 command,i32 start) {
     if (command==FORMAT) { send(CHECK_FORMAT_PROJECT); return io_finish(); }
     if (command==DOCUMENT) { send(DOCUMENT_PROJECT); return io_finish(); }
     if (command==LOCK) {
+        // Finish writing every private lock before checking any member
+        // of the set for publication. Existing sets skip the write pass.
         if (api) {
-            if (pin==0) { send(API_LOCK_SET); } else { send(API_VERIFY_SET); }
+            if (pin==0) { send(API_LOCK_SET); }
+            send(API_VERIFY_SET);
             return io_finish();
         }
         if (entry) {
-            if (pin==0) { send(APP_LOCK); } else { send(APP_VERIFY); }
+            if (pin==0) { send(APP_LOCK); }
+            send(APP_VERIFY);
         } else {
-            if (pin==0) { send(SUITE_LOCK); } else { send(SUITE_VERIFY); }
+            if (pin==0) { send(SUITE_LOCK); }
+            send(SUITE_VERIFY);
         }
         return io_finish();
     }

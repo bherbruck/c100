@@ -2052,6 +2052,69 @@ def async_project_commands(folder):
     print("Async project scripts, fresh input, locks, traps and full results passed")
 
 
+def project_lock_edits(folder):
+    """Edit a previous root or its only dependency during the last lock write."""
+    from concurrent.futures import ThreadPoolExecutor
+    import shutil
+
+    app = folder/"changing project"
+    tests = app/"tests"
+    tests.mkdir(parents=True)
+    first, last = tests/"a.c100", tests/"b.c100"
+    dep = app/"dep.c100"
+    first.write_text("module a; import dep; i32 main(){return dep.answer();}")
+    last.write_text("module b; i32 main(){return 0;}")
+    dep.write_text("module dep; pub i32 answer(){return 0;}")
+    target = app/"new locks"
+    bin_dir = app/"installation"/"bin"
+    bin_dir.mkdir(parents=True)
+    for exe in ("c100", "c100-plan"):
+        shutil.copy2(folder/"bin"/exe, bin_dir/exe)
+    # This test-only adapter runs as part of the private test installation.
+    # No executable under the test root should ever be discovered or run.
+    helper = bin_dir/"c100-ir"
+    helper.write_text("""#!/bin/sh
+set -eu
+if [ "$1" = --lock-project ] && [ -n "$EDIT" ]; then
+    if [ -e "$MARK" ]; then
+        printf ' ' >> "$EDIT"
+    else
+        : > "$MARK"
+    fi
+fi
+exec "$ENGINE" "$@"
+""")
+    helper.chmod(0o700)
+    mark = app/"mark"
+    def lock(edit):
+        return subprocess.run([bin_dir/"c100", "lock", "--project", app, "-o", target],
+                              cwd=app, capture_output=True, timeout=30,
+                              env=dict(os.environ, ENGINE=str(folder/"bin/c100-ir"),
+                                       EDIT=str(edit), MARK=str(mark)))
+
+    for path, status in [(first, 2), (dep, 1), (tests/"new.c100", 2)]:
+        before = path.read_bytes() if path.exists() else b""
+        result = lock(path)
+        assert path.read_bytes() == before+b" ", result
+        assert result.returncode == status and not target.exists(), result
+        assert not list(app.glob(".c100.*"))
+        if path == dep:
+            assert b"E0304" in result.stderr
+        mark.unlink()
+        if before:
+            path.write_bytes(before)
+        else:
+            path.unlink()
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lock, [""]*4))
+    assert sorted(r.returncode for r in results) == [0, 2, 2, 2], results
+    assert sorted(p.name for p in target.iterdir()) == ["a.c100.lock", "b.c100.lock"]
+    assert not list(app.glob(".c100.*"))
+    subprocess.run([folder/"bin/c100", "lock", "--project", app, "--verify", target],
+                   cwd=app, env={"PATH": ""}, check=True, timeout=30)
+    print("Project lock revalidation rejected mid-build edits and preserved one complete winner")
+
+
 def project_commands(folder):
     """Exercise the actual launcher, including directory discovery without PATH."""
     cli=folder/"bin/c100"
@@ -3352,6 +3415,7 @@ if __name__ == "__main__":
         native_cache(folder)
         manifest_commands(folder)
         project_commands(folder)
+        project_lock_edits(folder)
         async_project_commands(folder)
         schedule_commands(folder)
         stream_commands(folder)

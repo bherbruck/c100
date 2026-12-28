@@ -372,10 +372,17 @@ The runner reports full nonzero signed and unsigned results. It ignores
 Use individual file commands for live input descriptors.
 
 Use a new directory for each lock set. Each file is an ordinary direct
-package lock named after the source with `.lock` appended. Verification
-rejects extra files. Use trusted, stable directories throughout. Checks
-of path types, snapshots and imports do not exclude concurrent writes
-after the last check. The source-bootstrap package uses its own locks.
+package lock named after the source with `.lock` appended. The planner
+orders separate write and verification passes. The launcher copies each
+root into private storage and writes its lock, then verifies every graph
+against the completed set. Before publishing, it compares the source bytes
+and repeats suite discovery. Competing writers to the same new directory
+can publish only one complete set. Verification rejects extra files.
+
+A lock pins imports. Editing a root after publication is allowed. Use
+trusted, stable directories throughout. These per-file checks cannot
+exclude a write after the last check of that file. The source-bootstrap
+package uses its own locks.
 
 ## Build or run an application
 
