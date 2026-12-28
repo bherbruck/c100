@@ -451,6 +451,47 @@ int main(void) {
     print("Standalone ABI 1 passed C calls, traps, ELF checks, warnings, refusal and publication races")
 
 
+def stream_commands(folder):
+    # Neither the CLI nor streams may discover tools from the surrounding host.
+    env = dict(PATH="", C100_LLC="/missing", C100_LD="/missing", C100_OPT="/missing")
+    cli, raw = folder/"bin/c100", folder/"bin/c100-ir"
+    source = folder/"a $ \n path.c100"
+    main = b"module demo;i32 main(){return -123;}"
+    bridge = b"module demo;#extern_c i32 helper();i32 main(){return helper();}"
+    transform = b"module demo;i32 transform_main(slice<u8> src,slice_mut<u8> dst){return 0;}"
+    cases = [
+        ("interpret", [], ["--interpret"], main, 0),
+        ("interpret", [], ["--interpret"], main.replace(b"-123", b"1/0"), 101),
+        ("interpret", [], ["--interpret"], main.replace(b"-123", b"true"), 1),
+        ("tokens", [], ["--tokens"], main, 0),
+        ("emit-llvm", [], [], main, 0),
+        ("c-header", [], ["--c-header"], bridge, 0),
+    ]
+    for flag, data in [("--print-result", main), ("--c-imports", bridge),
+                       ("--c-api", b"module demo;pub i32 f(){return 7;}"),
+                       ("--transform", transform), ("--transform-aarch64", transform)]:
+        cases.append(("emit-llvm", [flag], [flag], data, 0))
+
+    def result(args, status, data=None):
+        p = subprocess.run(args, input=data, env=env, capture_output=True, timeout=10)
+        assert p.returncode == status, (args, status, p.stderr[:500])
+        assert bool(p.stdout) == (status == 0), (args, p.stdout[:100])
+        return p.stdout, p.stderr
+
+    for command, flags, expected, data, status in cases:
+        source.write_bytes(data)
+        actual = result([cli, command, source, *flags], status)
+        assert actual == result([raw, *expected], status, data)
+        if command == "interpret" and status == 0:
+            assert actual == (b"-123\n", b"")
+    for command in ("interpret", "tokens", "emit-llvm", "c-header"):
+        result([cli, command], 2)
+        for flags in (["--locked", "path"], ["--opt", "2"], ["--stdin"],
+                      ["--print-result", "--transform"], ["--c-imports", "--c-api"]):
+            result([cli, command, source, *flags], 2)
+    print("Standalone interpretation, token spans and LLVM emission passed with empty PATH")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         folder = Path(tmp)
@@ -462,6 +503,7 @@ if __name__ == "__main__":
                 assert entry.isfile() and entry.mode == 0o755
                 path.write_bytes(archive.extractfile(entry).read())
                 path.chmod(0o700)
+        stream_commands(folder)
         verify(folder / "bin/c100-plan")
         task_plans(folder / "bin/c100-plan")
         exercise_tasks(folder)

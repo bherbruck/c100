@@ -10,6 +10,10 @@ fail() {
 usage() {
     printf '%s\n' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
+        'c100 interpret FILE' \
+        'c100 tokens FILE' \
+        'c100 c-header FILE' \
+        'c100 emit-llvm FILE [--print-result | --c-api | --c-imports | --transform | --transform-aarch64]' \
         'c100 check FILE [--root DIR] [--locked PIN]' \
         'c100 lock FILE [--root DIR] -o PIN' \
         'c100 build FILE --c-api [--opt 0|2] -o NEW_DIR' \
@@ -247,6 +251,15 @@ perform() {
                 # GNU mv -n leaves the source in place if another creator wins.
                 mv -nT -- "$work/api" "$out" || fail 'cannot publish API directory'
                 [ ! -e "$work/api" ] || fail 'API destination already exists' ;;
+            24) "$bin/c100-ir" --interpret < "$source" ;;
+            25) "$bin/c100-ir" --tokens < "$source" ;;
+            26) "$bin/c100-ir" --c-header < "$source" ;;
+            27) "$bin/c100-ir" < "$source" ;;
+            28) "$bin/c100-ir" --c-imports < "$source" ;;
+            29) "$bin/c100-ir" --transform < "$source" ;;
+            30) "$bin/c100-ir" --transform-aarch64 < "$source" ;;
+            31) "$bin/c100-ir" --c-api < "$source" ;;
+            32) "$bin/c100-ir" --print-result < "$source" ;;
             *) fail 'unknown command action' ;;
         esac
     done

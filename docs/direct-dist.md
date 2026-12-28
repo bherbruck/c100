@@ -208,12 +208,29 @@ select stages, compare engines, enforce a timeout or sandbox test code.
 Use `run --locked PIN` for a single locked graph. Only execute trusted
 tests and tools.
 
+## Inspect source and emit LLVM
+
+The single-input commands write their products to standard output.
+They run only the installed planner and compiler. The command adapter
+does not start a C compiler, optimizer, linker or application.
+
+    bin/c100 tokens examples/midpoint.c100
+    bin/c100 emit-llvm examples/midpoint.c100 --print-result
+
+Use one optional flag after the file with `emit-llvm`. Choose
+`--c-api` for an export module, `--transform` or `--transform-aarch64`
+for the freestanding ABI, or `--c-imports` for a hosted object with
+foreign calls. Use `bin/c100 c-header FILE` for the adapter declarations.
+The two import commands accept a single source or a local module stream.
+
 ## Interpret a scalar program
 
 The installed compiler can check and execute one module from standard
 input. No linker, LLVM tools, C frontend or temporary files are needed.
 
 ```sh
+bin/c100 interpret examples/midpoint.c100
+# Equivalent raw stream command
 bin/c100-ir --interpret < examples/midpoint.c100
 ```
 

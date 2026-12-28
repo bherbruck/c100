@@ -24,6 +24,10 @@ printf '42\n' | cmp - answer
 "$cli" run "$1/examples/modules.c100" --locked "$1/examples/modules.lock" --print-result > answer
 printf '0\n' | cmp - answer
 
+# Execution by the checked interpreter needs no compiler or linker.
+C100_LLC=/missing C100_LD=/missing C100_OPT=/missing "$cli" interpret "$1/examples/midpoint.c100" > answer
+printf '0\n' | cmp - answer
+
 # Propagate ordinary process status and distinguish source and tool failures.
 expect() {
     want=$1

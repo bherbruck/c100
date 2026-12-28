@@ -28,6 +28,14 @@ const i32 STDIN = 14;
 const i32 FILE_INPUT = 15;
 const i32 TCP_INPUT = 16;
 
+const i32 INTERPRET = 17;
+const i32 TOKENS = 18;
+const i32 C_HEADER = 19;
+const i32 EMIT_LLVM = 20;
+const i32 IMPORTS = 21;
+const i32 TRANSFORM = 22;
+const i32 TRANSFORM_ARM = 23;
+
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
 i32 triple(i32 start, i32 end) {
@@ -46,6 +54,20 @@ i32 keyword(i32 start, i32 end) {
     i32 b = triple(start+3,end);
     i32 c = triple(start+6,end);
     i32 size = end-start;
+    // interpret
+    if (size == 9 && a == 105110116 && b == 101114112 && c == 114101116) { return INTERPRET; }
+    // tokens
+    if (size == 6 && a == 116111107 && b == 101110115) { return TOKENS; }
+    // c-header
+    if (size == 8 && a == 99045104 && b == 101097100 && c == 101114000) { return C_HEADER; }
+    // emit-llvm
+    if (size == 9 && a == 101109105 && b == 116045108 && c == 108118109) { return EMIT_LLVM; }
+    // --c-imports
+    if (size == 11 && a == 45045099 && b == 45105109 && c == 112111114 && triple(start+9,end) == 116115000) { return IMPORTS; }
+    // --transform
+    if (size == 11 && a == 45045116 && b == 114097110 && c == 115102111 && triple(start+9,end) == 114109000) { return TRANSFORM; }
+    // --transform-aarch64
+    if (size == 19 && a == 45045116 && b == 114097110 && c == 115102111 && triple(start+9,end) == 114109045 && triple(start+12,end) == 97097114 && triple(start+15,end) == 99104054 && triple(start+18,end) == 52000000) { return TRANSFORM_ARM; }
     // check
     if (size == 5 && a == 99104101 && b == 99107000) { return CHECK; }
     // lock
@@ -115,6 +137,15 @@ const i32 API_PUBLISH = 22;
 // Prefix the translation actions with three numbers. Keep the entry,
 // script bytes and runtime path or descriptor out of the plan itself.
 const i32 TASK_ARGS = 23;
+const i32 VM_RUN = 24;
+const i32 TOKEN_SPANS = 25;
+const i32 ADAPTER_HEADER = 26;
+const i32 LLVM = 27;
+const i32 LLVM_IMPORTS = 28;
+const i32 LLVM_TRANSFORM = 29;
+const i32 LLVM_TRANSFORM_ARM = 30;
+const i32 LLVM_EXPORTS = 31;
+const i32 LLVM_PRINT = 32;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -384,12 +415,42 @@ bool descriptor(i32 pos, i32 end) {
     return value >= 3;
 }
 
+// Stream-only commands have exactly one source, no writable output,
+// and at most one explicitly selected emission mode. Validate the
+// complete argv before returning an action to the process adapter.
+i32 streamPlan(i32 command, i32 cursor) {
+    i32 end = limit(cursor+1);
+    if (end < 0) { return 2; }
+    i32 count = 2;
+    i32 action = LLVM;
+    if (command == INTERPRET) { action = VM_RUN; }
+    if (command == TOKENS) { action = TOKEN_SPANS; }
+    if (command == C_HEADER) { action = ADAPTER_HEADER; }
+    if (command == EMIT_LLVM && io_read(end+1) != 0) {
+        i32 start = end+1;
+        end = limit(start);
+        if (end < 0) { return 2; }
+        i32 key = keyword(start,end);
+        if (key == IMPORTS) { action = LLVM_IMPORTS; }
+        if (key == TRANSFORM) { action = LLVM_TRANSFORM; }
+        if (key == TRANSFORM_ARM) { action = LLVM_TRANSFORM_ARM; }
+        if (key == C_API) { action = LLVM_EXPORTS; }
+        if (key == PRINT) { action = LLVM_PRINT; }
+        if (action == LLVM) { return 2; }
+        count = 3;
+    }
+    if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
+    send(count); send(0); send(0); send(0); send(action);
+    return io_finish();
+}
+
 i32 main() {
     if (io_mode() == 2) { return exportPlan(); }
     if (io_mode() == 1) { return testResult(); }
     i32 end = limit(0);
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);
+    if (command >= INTERPRET && command <= EMIT_LLVM) { return streamPlan(command,end); }
     if (command == TEST) { return testPlan(end); }
     if (command < CHECK || command > RUN) { return 2; }
     end = limit(end+1);
