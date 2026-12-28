@@ -264,16 +264,19 @@ build/pack --check <build/refreshed.c100
 ```
 
 Review the diff before replacing `compiler/seed.c100`. The two-input
-mode finds the `//+pool` marker and replaces that literal block with
-the first five scalar functions from the packer's module. It renames
-their definitions to avoid collisions with application symbols. Their
+mode requires exactly one marker per runtime component. It replaces
+`//+pool` with the first five scalar functions from the packer's module,
+`//+task` with the next two [mapping functions](seed-async.md#stack-allocation-and-rollback),
+and `//+view` with the eighth function for [scratch accounting](seed-imports.md).
+Only programs using the corresponding runtime receive each block.
+The packer renames their definitions to avoid collisions with application symbols. Their
 bodies, including contracts, overflow checks and stack restoration,
 remain byte-identical to the compiler's output. The packer is a text
 transformer and assumes compiler-generated input. It cannot verify
 arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input `--check-modules` additionally checks the scheduling
+The two-input `--check-modules` additionally checks all eight runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run

@@ -392,7 +392,34 @@ usize outcome(slice<u8> data,usize i){
     if(index==0){return 65536;}
     return cast<usize>(index)-1;
 }
+isize testReserve(usize bytes){#check(bytes==8527872);return 8192;}
+isize refused(usize bytes){return -12;}
+isize nullMap(usize bytes){return 0;}
+isize unexpected(isize handle,usize bytes){#check(false);return -1;}
+isize testProtect(isize handle,usize bytes){#check(handle==8192 && bytes==4096);return 0;}
+isize denied(isize handle,usize bytes){#check(handle==8192 && bytes==4096);return -1;}
+isize testRelease(isize handle,usize bytes){#check(handle==8192 && bytes==8527872);return 0;}
+isize broken(isize handle,usize bytes){#check(handle==8192 && bytes==8527872);return -1;}
+void memory(){
+    #check(acquireTask(testReserve,testProtect,unexpected)==8192);
+    #check(acquireTask(refused,unexpected,unexpected)==0);
+    #check(acquireTask(nullMap,unexpected,unexpected)==0);
+    #check(acquireTask(testReserve,denied,testRelease)==0);
+    #check(acquireTask(testReserve,denied,broken)==0);
+    #check(!releaseTask(0,unexpected) && !releaseTask(-1,unexpected));
+    #check(releaseTask(8192,testRelease) && !releaseTask(8192,broken));
+    usize maximum=18446744073709551615;
+    #check(chargeView(0,0,0,1)==1 && chargeView(1,1,0,8)==2);
+    #check(chargeView(0,0,1048576,1)==1048577 && chargeView(0,0,1048577,1)==0);
+    #check(chargeView(0,0,524288,2)==1048577 && chargeView(0,0,524289,2)==0);
+    #check(chargeView(1048605,31,1,2)==1048608 && chargeView(1048605,31,1,3)==0);
+    #check(chargeView(1048607,31,0,1)==1048608 && chargeView(1048608,32,0,1)==0);
+    #check(chargeView(0,0,maximum,1)==0 && chargeView(0,0,1,maximum)==0);
+    #check(chargeView(maximum,0,0,1)==0 && chargeView(0,maximum,0,1)==0);
+    #check(chargeView(0,1,0,1)==0 && chargeView(0,0,1,0)==0);
+}
 i32 main(){
+    memory();
     #check(teamWidth(0,0,0)==17 && teamWidth(0,0,17)==17);
     #check(teamWidth(0,0,1)==0 && teamWidth(1,1,16)==1);
     #check(teamWidth(9,9,1)==1 && teamWidth(3,3,5)==3);
@@ -424,6 +451,7 @@ def checked_policy(folder, stream, tools):
     for name, fixture in [
         ("ok", POLICY_CASE),
         ("cleanup", POLICY_CASE.replace("stopTeam(2,stop)", "stopTeam(3,stop)")),
+        ("rollback", POLICY_CASE.replace("testReserve,denied,testRelease", "testReserve,denied,unexpected")),
         ("bad-records", POLICY_CASE.replace("view(records,0,64)", "view(records,0,63)", 1)),
     ]:
         src = folder / f"policy-{name}.c100"
@@ -432,7 +460,7 @@ def checked_policy(folder, stream, tools):
         status = 0 if name == "ok" else 101
         reference = run(ZERO, "run", src, "--print-result", status=status)
         if status:
-            trap = b"T0003" if name == "cleanup" else b"T0004"
+            trap = b"T0004" if name == "bad-records" else b"T0003"
             assert reference[1].startswith(trap + b" at [")
         else:
             assert reference == (b"42\n", b"")
@@ -445,7 +473,7 @@ def checked_policy(folder, stream, tools):
 
     # Regeneration is C100-only. Compare the exact checked module with
     # the functions embedded in the standalone emitter. The sole edit
-    # to these functions is namespacing the five definition symbols.
+    # to these functions is namespacing the eight definition symbols.
     seed = (ROOT / "compiler/seed.c100").read_bytes()
     pack_ir = command([stream, "--compiler"], source)
     _, pack = compile_module(folder, "pack", pack_ir, 0, tools)
@@ -454,20 +482,29 @@ def checked_policy(folder, stream, tools):
     assert command([pack, "--modules"], joined) == seed
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 5
-    for i, body in enumerate(definitions[:5]):
-        expected = re.sub(rb"@f\d+\(", f"@queue{i}(".encode(), body, count=1)
-        assert emitted.count(expected) == 1
-    marker = b"    //+pool\n"
-    compact = marker + b"    //|\n"
+    assert len(definitions) >= 8
+    tasks = command([stream, "--async", "test"], b"module job;async i32 test(){return 0;}")
+    views = command([stream, "--c-imports"],
+                    b"module ffi;#extern_c void use(slice<u8> data);i32 main(){return 0;}")
+    for i, body in enumerate(definitions[:8]):
+        prefix = "queue" if i < 5 else "pages" if i < 7 else "views"
+        expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), body, count=1)
+        for module, role in ((emitted, "queue"), (tasks, "pages"), (views, "views")):
+            assert module.count(expected) == (role == prefix)
+    markers = [b"    //+" + group + b"\n    //|\n" for group in (b"pool", b"task", b"view")]
+    compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
-    changed = pack_ir.replace(definitions[0], definitions[0].replace(b"65536", b"65535", 1))
-    assert changed != pack_ir
-    assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
+    for i, literal in ((0, b"65536"), (5, b"4096"), (7, b"1048576")):
+        changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
+        assert changed != pack_ir
+        assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
+    for marker in markers:
+        for malformed in (compact + marker, compact.replace(marker, b"")):
+            assert command([pack, "--modules"], malformed + b"\0" + pack_ir, 2) == b""
     foreign = pack_ir.replace(definitions[1], definitions[1].replace(b"@guard", b"@f123", 1))
     for malformed in (compact, compact + b"\0", compact + b"\0" + foreign,
                       compact + b"\0" + pack_ir + b"\0other",
-                      compact + b"\0" + pack_ir[:pack_ir.index(definitions[4])],
+                      compact + b"\0" + pack_ir[:pack_ir.index(definitions[7])],
                       compact + compact + b"\0" + pack_ir):
         assert command([pack, "--modules"], malformed, 2) == b""
 

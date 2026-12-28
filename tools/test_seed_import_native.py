@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -240,6 +241,48 @@ def exercise(folder, stream, zero, source, adapter, extra=None, status=0):
     return expected
 
 
+def scratch_budget(work, stream, zero):
+    # Ordinary local arrays are too small to reach the ABI's aggregate
+    # limit. Give the emitted wrapper real, disjoint static byte arrays
+    # and replace only the test driver call with two larger descriptors.
+    root = work/"scratch.c100"
+    root.write_text("module scratch;\n#extern_c i32 transfer(slice<u8> a,slice_mut<u8> b);\n"
+                    "i32 main(){u8[2] a=[4,2];u8[2] b=[0,0];"
+                    "return transfer(view(a,0,2),view_mut(b,0,2));}\n")
+    header, ir = translate(stream, zero, root, [root])
+    (work/"scratch.h").write_bytes(header)
+    adapter = work/"scratch.c"
+    adapter.write_text("""
+#include "scratch.h"
+int32_t c100_import_transfer(const uint8_t *a, size_t na, uint8_t *b, size_t nb) {
+    if (!a || !b || a==b || na+nb>1048576 || (na && a[na-1])) return 1;
+    if (nb) b[nb-1]=42;
+    return 0;
+}
+""")
+    obj, foreign, app = work/"scratch.o", work/"foreign.o", work/"probe"
+    clean(CC, *WARNINGS, "-c", adapter, "-o", foreign)
+    wrapper, = re.findall(rb"define internal i32 (@f\d+)\(i32 %depth, \{ ptr, i64 \}", ir)
+    driver, = re.findall(rb"^%result = call i32 @f\d+\(i32 0\)$", ir, re.M)
+    for a, b in ((0, 0), (1048576, 0), (524288, 524288), (524289, 524288), (0, 1048577)):
+        call = (b"%result = call i32 " + wrapper + b"(i32 0, "
+                b"{ ptr, i64 } { ptr @left, i64 %d }, { ptr, i64 } { ptr @right, i64 %d })" % (a, b))
+        unit = ir.replace(driver, call) + b"""
+@left = internal global [1048577 x i8] zeroinitializer
+@right = internal global [1048577 x i8] zeroinitializer
+"""
+        for level in ("0", "2"):
+            module = unit
+            if OPT and level == "2":
+                module = clean(OPT, "-passes=default<O2>", "-S", "-o", "-", "-", data=unit)
+            clean(LLC, "-filetype=obj", "-relocation-model=pic", "-O="+level,
+                  "-o", obj, "-", data=module)
+            clean(CC, obj, foreign, "-o", app)
+            over = a+b>1048576
+            result = run(app, status=101 if over else 0, isolated=True)
+            assert result == (b"", b"T0007 at [16,68)\n" if over else b""), (a, b, result)
+
+
 def positives(work, stream, zero):
     for name, source, adapter in (
         ("sample", SAMPLE.read_text(), ADAPTER.read_text()),
@@ -432,6 +475,7 @@ def main():
         negatives(work, stream, zero)
         mismatches(work, stream, zero)
         positives(work, stream, zero)
+        scratch_budget(work, stream, zero)
     print("Standalone C imports passed header, register, adapter, view, trap and rejection checks")
 
 

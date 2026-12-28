@@ -1,5 +1,7 @@
 """Exercise the stand-alone LLVM task executor against the stage-zero scheduler."""
 from pathlib import Path
+import re
+import shutil
 import tempfile
 
 import test_tcp
@@ -93,6 +95,53 @@ def descriptors(folder, env):
         test_tcp.exercise([exe], src)
 
 
+def mapping_faults(folder, env):
+    # Distinct root and child spans. On an error the process exits at the
+    # original guard. A failed child must never release the parent's stack.
+    src, exe, log = folder / "frames.c100", folder / "frames", folder / "syscalls"
+    src.write_text("module frames;\nasync i32 child(){await yield_now();return 42;}\n"
+                   "async i32 answer(){return await child();}\n")
+    observer = shutil.which("strace")
+    assert observer
+    root, child, release = b"T0007 at [63,104)\n", b"T0007 at [15,62)\n", b"T0007 at [0,0)\n"
+    for level in ("0", "2"):
+        run(SEEDS[-1], "build", src, "--native", "--async", "answer", "--print-result",
+            "--opt", level, "-o", exe, env=env)
+        for faults, trap, order in (
+            ([], b"", "MPMPRR"),
+            (["mmap:1"], root, "M"),
+            (["mprotect:1"], root, "MPR"),
+            (["mprotect:1", "munmap:1"], root, "MPR"),
+            (["mmap:2"], child, "MPM"),
+            (["mprotect:2"], child, "MPMPR"),
+            (["mprotect:2", "munmap:1"], child, "MPMPR"),
+            (["munmap:1"], release, "MPMPR"),
+            (["munmap:2"], release, "MPMPRR"),
+        ):
+            args = [observer, "-qq", "-o", log, "-e", "trace=mmap,mprotect,munmap"]
+            for fault in faults:
+                call, when = fault.split(":")
+                args.extend(["-e", f"inject={call}:error=ENOMEM:when={when}"])
+            result = run(*args, exe, status=101 if faults else 0, env=env)
+            assert result == (b"" if faults else b"42\n", trap), (faults, result)
+            trace = log.read_text()
+            assert trace.count("(INJECTED)") == len(faults), trace
+            lines = trace.splitlines()
+            assert len(lines) == len(order), trace
+            mappings = []
+            for op, line in zip(order, lines):
+                if op == "M":
+                    assert line.startswith("mmap(NULL, 8527872, PROT_READ|PROT_WRITE, "), line
+                    if "(INJECTED)" not in line:
+                        addr = line.split(" = ")[-1]
+                        assert re.fullmatch("0x[0-9a-f]+", addr) and addr not in mappings
+                        mappings.append(addr)
+                elif op == "P":
+                    assert line.startswith(f"mprotect({mappings[-1]}, 4096, PROT_NONE)"), line
+                else:
+                    assert line.startswith(f"munmap({mappings.pop()}, 8527872)"), line
+
+
 def rejection(folder, env):
     src, out = folder / "bad.c100", folder / "preserved"
     out.write_bytes(b"previous")
@@ -124,6 +173,7 @@ def rejection(folder, env):
 
 def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="direct tasks ") as tmp:
+        mapping_faults(Path(tmp), tool_env())
         rejection(Path(tmp), tool_env())
         descriptors(Path(tmp), tool_env())
         differential(Path(tmp), tool_env())
