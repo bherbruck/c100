@@ -13,7 +13,9 @@ package. The server tracks UTF-16 edits and reports the first diagnostic
 for each standalone module. Identical text and exact repairs can reuse
 cached results. For imports, start `bin/c100 lsp ROOT`.
 The launcher grants the specified project and installed standard
-library directories. Changed functions still need a full document check.
+library directories. The editor also resolves definitions, references,
+outlines and hover text in the open buffer. Changed functions still need
+a full document check.
 
 ## Query checked declarations
 
@@ -292,8 +294,10 @@ do not revoke an already published revision.
 
 For [native scalar live execution](seed-live-native.md), launch
 `bin/c100 live FILE --native /absolute/llc /absolute/ld` with regular
-executables. The current backend generates an image per changed
-revision. A failed tool or rejected edit preserves the running image.
+executables. A compatible body edit compiles changed functions, reuses
+unchanged machine code and links a new static image. Edits outside all
+declarations can avoid both compilation and linking. A failed tool or
+rejected edit preserves the running image.
 
 ## Keep a checked program running
 
