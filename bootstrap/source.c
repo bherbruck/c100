@@ -210,9 +210,16 @@ Source *source_text(Context *ctx, const char *path, const char *data, size_t len
     /* Revision is a presentation identifier, never a cache hit criterion. */
     uint64_t hash = ctx->revision ? ctx->revision : UINT64_C(14695981039346656037);
     const unsigned char *s = (const unsigned char *)src->data;
-    for (size_t i = 0; i < length; ++i)
+    /* Almost all compiler edits use plain ASCII with LF line endings.
+     * Recognize that case in the mandatory revision pass. A zero, CR or
+     * high bit anywhere still requires the full byte-accurate diagnostic. */
+    bool simple = true;
+    for (size_t i = 0; i < length; ++i) {
         hash = (hash ^ s[i]) * UINT64_C(1099511628211);
+        if (!s[i] || s[i] >= 128 || s[i] == '\r') simple = false;
+    }
     ctx->revision = (hash ^ UINT64_C(255)) * UINT64_C(1099511628211);
+    if (simple) return src;
 
     for (size_t i = 0; i < length;) {
         size_t width = utf8_width(s + i, length - i);

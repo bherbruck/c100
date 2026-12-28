@@ -65,6 +65,64 @@ measured generation. Memory excludes separate compiler and linker
 processes. See the [consolidation measurements](../bench/compaction.md)
 for a different experiment that keeps inserting new helpers.
 
+## Reusing syntax and cleared storage
+
+A warm edit still reads the source, constructs a fresh tree and rebases
+every retained span. The lexer now finds the common prefix and suffix
+by comparing 256-byte blocks and then individual bytes at each boundary.
+The normal trivia scan, declaration checks and full-token retry still
+decide which declarations can be copied. Cloning skips absent children.
+The revision hash pass recognizes nonzero ASCII with no carriage returns.
+Any other input takes the full UTF-8 and line-ending validation path.
+
+The interpreter benchmark and `live`, `serve` and `watch` now use the
+editor's bounded pool of cleared arena blocks. The pool belongs to one
+session. Only retired storage can return to it, after clearing. The limit
+is 24 MiB of spare blocks per session, independent of live allocations,
+native images and pending proof jobs. Oversized blocks go back to the
+allocator. The pool is drained on session close.
+
+### Seed compiler measurements
+
+The two drivers used the same 206,184-byte seed compiler with 307
+functions. Each accepted edit changed the lower bound of `digit`,
+rechecked one function and reused 306 semantic results and 306 IR bodies.
+The in-memory benchmark checked each answer against a clean call. The
+editor also replaced the lower bound with an unknown name, checked the
+diagnostic and repaired the edit.
+
+| Measurement in ms | 0.26 at `43eda0b`, p50 / p95 | Updated, p50 / p95 |
+| --- | ---: | ---: |
+| In-memory edit through first answer | 7.288 / 9.507 | 6.008 / 7.020 |
+| Editor range edit through diagnostics | 8.770 / 10.532 | 6.927 / 8.856 |
+| Editor unknown name | 4.820 / 6.434 | 3.189 / 4.476 |
+| Editor repair | 9.049 / 11.049 | 6.977 / 8.953 |
+
+The first row combines six runs per binary of the first command below,
+reversing binary order each round. Select ranks 300 and 570 of 600 sorted
+`times_us` entries. Median cold reference time across the twelve clean
+calls changed from 25.125 to 22.945 ms. Maximum peak process memory
+changed from 47,972 to 48,676 KiB. The in-memory timer excludes retiring
+the previous snapshot, including clearing blocks. Editor times include
+retirement and use the median and nearest-rank p95 of 40 requests per
+edit class. The LSP already used a pool in 0.26.
+
+Build both drivers with GCC 14.2.0, `-O2 -g`, in separate checkouts and
+use the same seed file for each. These runs used Linux x86-64 on a shared
+Intel Xeon Platinum 8573C, logical CPU 4, with Python 3.12.14 supervising
+the editor. Host scheduling affects tail latency. Select an available CPU.
+
+```sh
+before=../baseline/build/c100
+for driver in "$before" build/c100
+do
+    taskset -c 4 "$driver" bench compiler/seed.c100 \
+        --replace '48 <= c' '49 <= c' --samples 100 --warmup 10 --call digit 48
+done
+taskset -c 4 python3 bench/editor_compare.py "$before" build/c100 \
+    --rounds 4 --samples 10 --warmup 2 --mode Range
+```
+
 ## Declaration ranges
 
 On the 193,898-byte [seed compiler](../compiler/seed.c100) at `bd18bc5`,

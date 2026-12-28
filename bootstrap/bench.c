@@ -21,6 +21,7 @@ typedef struct {
     Options options;
     Source *source[2];
     Snapshot active;
+    ArenaPool pool;
     char **call;
     int argc, status;
     unsigned warmup, samples, used, seen;
@@ -153,7 +154,7 @@ static uint32_t service(void *data, unsigned op, const uint64_t *args) {
     if (op==TIME) return i<b->used ? b->times[i] : UINT32_MAX;
     if (op==STEP && i<=1 && args[1]<=2 && b->used<b->samples &&
         (args[1] ? b->seen==3 : !(b->seen & (1u<<i)))) {
-        Snapshot next={0};
+        Snapshot next={.ctx={.pool=&b->pool}};
         if (trial(b,i,(unsigned)args[1],&next)) {
             discard(&next);
             return 2;
@@ -259,7 +260,9 @@ int bench_tool(Context *ctx,int argc,char **argv) {
     ToolIO io={.invoke=service,.data=&b};
     int rc=run_tool(&tool,"../tools/bench.c100",api,&io);
     context_free(&tool);
+    b.active.ctx.pool=NULL;
     discard(&b.active);
+    arena_pool_trim(&b.pool,0);
     if (b.status) return b.status;
     return rc || !b.reported ? 2 : report(&b);
 usage:

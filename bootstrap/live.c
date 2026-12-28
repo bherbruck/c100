@@ -353,6 +353,16 @@ static void drop_job(Snapshot *s) {
     s->job=NULL;
 }
 
+/* The pool belongs to the session, never to a movable generation.
+ * On exit release any staged candidate before draining the idle slabs. */
+static void close_session(Snapshot *s) {
+    ArenaPool *pool = s->ctx.pool;
+    drop_job(s);
+    s->ctx.pool = NULL;
+    discard(s);
+    arena_pool_trim(pool, 0);
+}
+
 static void progress(Snapshot *s, bool pending) {
     fprintf(s->out,",\"pending\":%s,\"generation\":%u,\"function_id\":%u,"
            "\"slot\":%u,\"task\":%" PRIu64 ",\"clock\":%" PRIu64,
@@ -414,7 +424,7 @@ static bool candidate(Snapshot *current, Options o, Watch *files, Snapshot *resu
         respond(current,"incompatible configuration, restart required",NULL);
         return false;
     }
-    Snapshot next = {.rev=current->rev+1, .config=config};
+    Snapshot next = {.rev=current->rev+1, .config=config, .ctx={.pool=current->ctx.pool}};
     o.previous = current->p ? &current->ctx : NULL;
     o.cache = current->p;
     next.ctx.watch = files;
@@ -710,10 +720,14 @@ static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
 }
 
 int live(Options *o) {
-    Snapshot current = {.out=stdout};
+    ArenaPool pool = {0};
+    Snapshot current = {.out=stdout, .ctx={.pool=&pool}};
     uint64_t state = 0;
     int rc=publish(&current,*o,NULL);
-    if (rc) return rc;
+    if (rc) {
+        close_session(&current);
+        return rc;
+    }
     char *line = NULL;
     size_t cap = 0;
     while (!fflush(stdout) && getline(&line,&cap,stdin) >= 0) {
@@ -721,8 +735,7 @@ int live(Options *o) {
         request(&current,o,line,&state);
     }
     free(line);
-    drop_job(&current);
-    discard(&current);
+    close_session(&current);
     return ferror(stdin) || ferror(stdout) ? 2 : 0;
 }
 
@@ -730,7 +743,8 @@ int live(Options *o) {
  * previous generation while the failed source graph remains watchable.
  * Register before reads so an edit during compilation queues another pass. */
 int watch(Options *o, const char *action) {
-    Snapshot current = {.out=stdout};
+    ArenaPool pool = {0};
+    Snapshot current = {.out=stdout, .ctx={.pool=&pool}};
     uint64_t state = 0;
     Watch *files = watch_open();
     if (!files) return 2;
@@ -743,7 +757,7 @@ int watch(Options *o, const char *action) {
         }
     } while (watch_wait(files));
     watch_close(files);
-    discard(&current);
+    close_session(&current);
     return 2;
 }
 
@@ -767,11 +781,11 @@ static bool remote_request(void *data, char *line, FILE *out) {
 int serve(Options *o, const char *name) {
     int fd = session_listen(name);
     if (fd<0) return 2;
-    Session session = {.active={.out=stdout},.options=o};
+    ArenaPool pool = {0};
+    Session session = {.active={.out=stdout, .ctx={.pool=&pool}},.options=o};
     int rc=publish(&session.active,*o,NULL);
     if (!rc) rc=fflush(stdout) ? 2 : session_loop(fd,remote_request,&session);
     close(fd);
-    drop_job(&session.active);
-    discard(&session.active);
+    close_session(&session.active);
     return rc;
 }

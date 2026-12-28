@@ -59,7 +59,15 @@ static Token *lex(Context *ctx, Source *src, Module *prior, bool *retry) {
     if (prior) {
         Source *prev = prior->source;
         size_t n = src->length < prev->length ? src->length : prev->length;
+        /* Compare whole blocks until the block containing the first
+         * differing byte. Keep exact endpoints for lexical boundaries. */
+        enum { CHUNK = 256 };
+        while (n-prefix >= CHUNK && !memcmp(s+prefix, prev->data+prefix, CHUNK))
+            prefix += CHUNK;
         while (prefix < n && s[prefix] == prev->data[prefix]) prefix++;
+        while (n-prefix-suffix >= CHUNK &&
+               !memcmp(s+src->length-suffix-CHUNK, prev->data+prev->length-suffix-CHUNK, CHUNK))
+            suffix += CHUNK;
         while (suffix < n-prefix && s[src->length-1-suffix] == prev->data[prev->length-1-suffix]) suffix++;
     }
     for (;;) {
@@ -830,7 +838,8 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
         copy->module = p->module;
         copy->span = (Span){p->module->source, offset+(n->span.start-base), offset+(n->span.end-base)};
         if (n->name) copy->name = arena_str(p->ctx,n->name);
-#define CHILD(field) copy->field = clone_tree(p,n->field,base,offset,true)
+        /* Most of these links are empty. The new node is zero-filled. */
+#define CHILD(field) do { if (n->field) copy->field = clone_tree(p,n->field,base,offset,true); } while (0)
         CHILD(params); CHILD(type_ref); CHILD(clauses); CHILD(body);
         CHILD(type_params); CHILD(type_args); CHILD(effect_names);
         CHILD(other); CHILD(captures); CHILD(right); CHILD(args);

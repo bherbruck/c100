@@ -60,6 +60,52 @@ def declaration_ranges(src):
             assert proc.wait(timeout=10) == 0
 
 
+def block_edges(src):
+    # Put the exact shared prefix and suffix on either side of the lexer
+    # block size. Vary the edit length so reused traps need rebased spans.
+    before = b"module hot; i32 pick(){return "
+    after = (b";} i32 plus(i32 x){return x+1;} i32 fail(){return 6/0;}"
+             b" i32 main(){return plus(pick());}")
+    src.write_bytes(before + b"7" + after)
+    with subprocess.Popen([CC, "live", src], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True) as proc:
+        def request(line):
+            print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        try:
+            assert json.loads(proc.stdout.readline())["ok"]
+            rev = 1
+            for size in (255, 256, 257, 511, 512, 513):
+                left, right = before.ljust(size), after.ljust(size)
+                for value in (b"7", b"13", b"7"):
+                    text = left + value + right
+                    src.write_bytes(text)
+                    reply = request(f"reload {rev}")
+                    rev += 1
+                    assert reply["ok"] and reply["revision"] == rev, reply
+                    if value == b"13":
+                        assert reply["syntax_reused"] == 3, reply
+                    assert request("call main")["value"] == int(value)+1
+                    trap = request("call fail")
+                    start = text.index(b"6/0")
+                    assert (trap["trap"], trap["start"], trap["end"]) == ("T0002", start, start+3)
+
+                # Force a rejection in each of the source, lexer and checker.
+                # Scratch reused after a rejection must act like fresh storage.
+                for bad in (b"/*\x00*/7", b"/*\xc2*/7", b"/*\r*/7", b"/*", b"missing"):
+                    src.write_bytes(left + bad + right)
+                    fresh = subprocess.run([CC, "check", src, "--json"], capture_output=True, timeout=5)
+                    reply = request(f"reload {rev}")
+                    assert fresh.returncode == 1 and not reply["ok"] and reply["revision"] == rev
+                    assert reply["diagnostics"] == json.loads(fresh.stdout)["diagnostics"]
+                    assert request("call main")["value"] == 8
+        finally:
+            if proc.poll() is None:
+                print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0
+
+
 def session(src, native):
     src.write_text(BASE)
     with subprocess.Popen([CC,"live",src] + (["--native"] if native else []),
@@ -225,6 +271,7 @@ def callable_session(src, native):
 
 with tempfile.TemporaryDirectory() as tmp:
     declaration_ranges(Path(tmp)/"ranges.c100")
+    block_edges(Path(tmp)/"edges.c100")
     for native in (False,True):
         callable_session(Path(tmp)/"values.c100", native)
         session(Path(tmp)/"edit.c100",native)
