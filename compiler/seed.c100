@@ -12537,8 +12537,12 @@ void vmExecute() {
     if (asyncDecl(entry)) { vmEmit(VM_START,entry,entry); }
     vmEmit(VM_DONE,0,entry);
     set(VM_OP,0,-1);
-    if (jobGet(TRACE_SERIES)==1) { exploreTrials(entry,pc); }
-    if (jobGet(TRACE_LIMIT)>0) { traceHeader(entry); }
+    // Live snapshots store the declaration index in these same frame
+    // cells. Only --eval can request a trace, never a live call.
+    if (evaluating() && jobGet(TRACE_LIMIT)>0) {
+        if (jobGet(TRACE_SERIES)==1) { exploreTrials(entry,pc); }
+        traceHeader(entry);
+    }
     i32 resultCode = vmRun(entry,pc,10000000,false);
 }
 

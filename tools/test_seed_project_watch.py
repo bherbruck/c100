@@ -359,6 +359,21 @@ i32 main(){return scalar()+array();}
         quiet()
 
 
+def large_live_table(cli, work):
+    # More than 424 declarations put live token IDs in all frame cells
+    # used by schedule metadata during a separate --eval invocation.
+    src = work / "many.c100"
+    text = "module many;\n" + "".join(f"i32 f{i}(){{return {i};}}\n" for i in range(512))
+    put(src, text)
+    with watch(cli, src, "--call", "f413", file=True) as (event, quiet):
+        event(1, semantic_checked=512)
+        event(1, value=413)
+        put(src, text.replace("return 413;", "return 900;"))
+        event(2, semantic_checked=1, semantic_reused=511)
+        event(2, value=900)
+        quiet()
+
+
 def compiler_edits(cli, work):
     seed = (Path(__file__).resolve().parents[1] / "compiler/seed.c100").read_text()
     src = work / "compiler source.c100"
@@ -392,6 +407,7 @@ def main():
         file_guards(cli, work)
         indexed_edits(cli, work)
         mixed_edits(cli, work)
+        large_live_table(cli, work)
         compiler_edits(cli, work)
         root = work / "project $(touch invoked)"
         assert compare(cli, root) == compare(args.zero.resolve(), work / "oracle")
