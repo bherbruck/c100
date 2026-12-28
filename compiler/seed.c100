@@ -7650,8 +7650,16 @@ void vmProfile() {
     i32 t = 1;
     while (kind(t) != 0) {
         i32 k = kind(t);
+        // Only a capture list can contain '&'. The parser checks its shape.
+        if (k == FN && kind(t+1) == 91) {
+            t = t+2;
+            while (kind(t) == 38 || kind(t) == ID || kind(t) == 44) { t = t+1; }
+            if (kind(t) != 93) { reject(700,t); }
+            t = t+1;
+            continue;
+        }
         if (!(k == ID || k == INT || k == DECIMAL || k == MODULE || k == BOOL || integerWidth(k) != 0 ||
-            k == ENUM || k == STRUCT || k == 58 || k == 63 || k == ARM_ARROW || k == APPLY ||
+            k == FN || k == 45062 || k == ENUM || k == STRUCT || k == 58 || k == 63 || k == ARM_ARROW || k == APPLY ||
             k == TYPE || k == 91 || k == 93 || sliceKeyword(k) || viewKeyword(k) ||
             k == VOID || k == RETURN || k == IF || k == ELSE || k == TRUE || k == FALSE ||
             k == CHECK || k == AUTO || k == CONST || k == PUB || k == REQUIRES || k == ENSURES ||
@@ -7671,6 +7679,10 @@ void vmScalar(i32 k, i32 t) {
 
 void vmType(i32 k, i32 t) {
     if (sequence(k)) { k = element(k); }
+    if (k < 0) {
+        if (asyncDecl(-k)) { reject(700,t); }
+        return;
+    }
     if (!recordType(k) && !tagged(k)) { vmScalar(k,t); }
 }
 
@@ -7681,6 +7693,7 @@ i32 vmWidth(i32 k) { return tagCells(k); }
 
 // Three instruction columns. Address and end are indexed by declaration
 // or loop token. A local declaration's address is a frame-relative location.
+// Captures use VM_END for the source offset and VM_ADDR in the lifted body.
 const i32 VM_OP = 13;
 const i32 VM_ARG = 14;
 const i32 VM_SITE = 15;
@@ -7720,6 +7733,9 @@ const i32 VM_NEGATIVE = 25;
 const i32 VM_BIND = 26;
 const i32 VM_DROP = 27;
 const i32 VM_FLOAT = 28;
+const i32 VM_FUNCTION = 29;
+const i32 VM_INVOKE = 30;
+const i32 VM_BORROW = 31;
 // Guards encode the trap number above this base.
 const i32 VM_GUARD = 100;
 
@@ -7754,6 +7770,11 @@ void vmBegin(i32 s, i32 k, i32 count) {
     set(VM_SIZE,s+1,width);
     // Parameters, entry copies for ensures, result, then all locals.
     set(VM_SIZE,s,width*2+vmWidth(k));
+    i32 cap = firstCapture(s);
+    while (cap != 0) {
+        i32 ignored = vmLocal(cap,valueType(cap));
+        cap = nextCapture(cap);
+    }
 }
 
 i32 vmLocal(i32 s, i32 k) {
@@ -7820,21 +7841,56 @@ void vmIndex(i32 t, i32 depth, bool writing) {
     } else { vmEmit(VM_READ,width,t); }
 }
 
+// A capturing literal cannot escape its lexical scope. Reserve its
+// environment in the defining frame, once per site. Shared captures
+// use a single stack index, while value captures retain full copies.
+i32 vmEnvironment(i32 s) {
+    i32 owner = reg(CURRENT);
+    i32 offset = io_get(VM_SIZE,owner);
+    i32 end = offset;
+    i32 cap = firstCapture(s);
+    while (cap != 0) {
+        // Declaring the lifted parameter will reuse LEFT as a scope link.
+        set(VM_END,cap,io_get(VM_ADDR,io_get(LEFT,cap)));
+        if (kind(cap-1) == 38) { end = end+1; }
+        else { end = end+vmWidth(valueType(cap)); }
+        cap = nextCapture(cap);
+    }
+    set(VM_SIZE,owner,end);
+    return offset;
+}
+
 void vmExpr(i32 t, i32 depth) {
     if (depth > 128) { reject(700,t); }
     i32 op = kind(t);
     i32 a = io_get(LEFT,t);
     i32 b = io_get(RIGHT,t);
     if (op == 40) {
-        if (!directName(a)) { reject(700,t); }
+        // Evaluate a computed callee once, before any arguments.
+        bool indirect = !directName(a) || closure(valueType(a));
+        if (indirect) { vmExpr(a,depth+1); }
+        i32 width = 0;
         while (b != 0) {
             vmExpr(b,depth+1);
+            width = width+vmWidth(valueType(b));
             b = io_get(NEXT,b);
         }
-        vmEmit(VM_CALL,-valueType(a),t);
+        if (indirect) { vmEmit(VM_INVOKE,width,t); }
+        else { vmEmit(VM_CALL,-valueType(a),t); }
         return;
     }
     vmType(valueType(t),t);
+    if (directName(t)) {
+        i32 offset = 0;
+        if (closure(valueType(t))) { offset = vmEnvironment(-valueType(t)); }
+        vmEmit(VM_FUNCTION,offset,t);
+        return;
+    }
+    if (op == ERASE) {
+        vmExpr(a,depth+1);
+        vmEmit(VM_BORROW,0,t);
+        return;
+    }
     if (floatBuiltin(op)) {
         i32 count = 0;
         while (b != 0) {
@@ -8331,6 +8387,46 @@ void vmPrint(Number n) {
     ignored = io_write(10);
 }
 
+// Function descriptors carry the checked declaration, a stack index
+// and (for an erased thin target only) the adapter's borrow site.
+// No code pointer or host address is accessible to the program.
+void vmFunction(i32 sp, i32 base, i32 offset, i32 t) {
+    if (sp >= 262144) { reject(-10,t); }
+    i32 s = -valueType(t);
+    i32 cap = firstCapture(s);
+    i32 env = 0;
+    if (cap != 0) { env = base+offset; }
+    vmDescriptor(sp,env,s);
+    while (cap != 0) {
+        i32 src = base+io_get(VM_END,cap);
+        if (kind(cap-1) == 38) {
+            vmDescriptor(env,src,1);
+            env = env+1;
+        } else {
+            i32 width = vmWidth(valueType(cap));
+            vmCopy(env,src,width);
+            env = env+width;
+        }
+        cap = nextCapture(cap);
+    }
+}
+
+// Materialize read-only lambda parameters at call time. The checker
+// keeps shared sources live and immutable for the duration of the loan.
+void vmCaptures(i32 s, i32 base, i32 env) {
+    i32 cap = firstCapture(s);
+    while (cap != 0) {
+        i32 width = vmWidth(valueType(cap));
+        i32 src = env;
+        if (kind(cap-1) == 38) {
+            src = io_get(VM_MID,env);
+            env = env+1;
+        } else { env = env+width; }
+        vmCopy(base+io_get(VM_ADDR,cap),src,width);
+        cap = nextCapture(cap);
+    }
+}
+
 // The dispatch loop never recurses on the compiler's own stack. Each
 // call consumes its arguments and leaves only its result, if any.
 void vmExecute() {
@@ -8432,6 +8528,35 @@ void vmExecute() {
             }
             continue;
         }
+        if (op == VM_FUNCTION) {
+            vmFunction(sp,base,arg,t);
+            sp = sp+1;
+            continue;
+        }
+        if (op == VM_BORROW) {
+            if (firstCapture(io_get(VM_LOW,sp-1)) == 0) { set(VM_HIGH,sp-1,t); }
+            continue;
+        }
+        i32 env = 0;
+        if (op == VM_INVOKE) {
+            i32 target = sp-arg-1;
+            i32 s = io_get(VM_LOW,target);
+            if (s <= 0 || s >= 262143 || io_get(VM_ADDR,s) <= 0 ||
+                io_get(VM_SIZE,s+1) != arg) { reject(700,t); }
+            env = io_get(VM_MID,target);
+            i32 adapter = io_get(VM_HIGH,target);
+            // Thin borrows consume an extra frame. Keep its source span
+            // distinct from both the caller and the underlying target.
+            if (adapter != 0) {
+                if (depth == 512) { reject(-11,adapter); }
+                set(VM_FRAME,depth*2,-1);
+                depth = depth+1;
+            }
+            vmCopy(target,target+1,arg);
+            sp = sp-1;
+            arg = s;
+            op = VM_CALL;
+        }
         if (op == VM_CALL) {
             if (depth == 512) {
                 fail(-11,start(io_get(ARITY,arg+1)),finish(io_get(VALUE,arg+1)));
@@ -8444,6 +8569,7 @@ void vmExecute() {
             sp = base+io_get(VM_SIZE,arg);
             if (sp > 262144) { reject(-10,t); }
             vmCopy(base+count,base,count);
+            if (firstCapture(arg) != 0) { vmCaptures(arg,base,env); }
             pc = io_get(VM_ADDR,arg);
             continue;
         }
@@ -8458,6 +8584,7 @@ void vmExecute() {
             depth = depth-1;
             pc = io_get(VM_FRAME,depth*2);
             base = io_get(VM_FRAME,depth*2+1);
+            if (depth > 0 && io_get(VM_FRAME,(depth-1)*2) == -1) { depth = depth-1; }
             continue;
         }
         if (op == VM_DONE) { vmPrint(vmGet(0)); return; }
@@ -9294,6 +9421,7 @@ void callbackSignature(i32 s, bool check) {
         while (true) {
             i32 first = at();
             i32 input = readType();
+            if (interpreting()) { vmType(input,first); }
             if (asyncDecl(s) && (pointer(input) || sliceType(input) || callbackRef(input))) {
                 if (peek() == ID) { advance(); }
                 fail(500, start(first), finish(at() - 1));
@@ -9314,6 +9442,7 @@ void callbackSignature(i32 s, bool check) {
     if (kind(baseEnd(at()) + 1) == 91) { reject(100, baseEnd(at()) + 1); }
     i32 resultStart = at();
     i32 ty = readResult(slotType);
+    if (interpreting() && ty != VOID) { vmType(ty,resultStart); }
     if (ty < 0 && !callbackRef(ty)) { reject(400, resultStart); }
     i32 flags = promises();
     if (reg(TERMINATING) != 0) {
@@ -9869,7 +9998,7 @@ void aliasName() {
         set(PUBLIC, s + 1, 262144);
     }
     if (refWord(at())) { set(KIND, at(), REF_SIG); }
-    if (interpreting() && callbackToken(at())) { reject(700,at()); }
+    if (interpreting() && peek() == ASYNC_SIG) { reject(700,at()); }
     if (callbackToken(at())) {
         // The next pass checks the signature, then emits its typedef.
         set(TYPE_BINDING, s, -s);

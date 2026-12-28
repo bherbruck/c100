@@ -3,18 +3,73 @@ import json
 from pathlib import Path
 import tempfile
 
-from test_seed_array_native import array_fixtures
+from test_seed_array_native import cases as array_fixtures
+from test_seed_borrowed import CONTEXTUAL, FORWARD, REJECT, SIDE_EFFECTS, STORED
 from test_seed_float_native import BAD, fixtures as float_fixtures, proof_example
 from test_seed_generics import AGGREGATES, RECURSION, chain, count, params
-from test_seed_native import BUILD, ROOT, SEEDS, ZERO, oracle, run, scalar_fixtures, tool_env
-from test_seed_record_native import FIELDS, TAGS, TAG_FLOW, TAG_POST, deep, record_fixtures, wide
+from test_seed_native import BUILD, ROOT, SEEDS, ZERO, fixtures as native_fixtures, oracle, run, tool_env
+from test_seed_record_native import DISPATCH, FIELDS, TAG_BITS, TAGS, TAG_FLOW, TAG_POST, deep, record_fixtures, wide
 from test_seed_stream import command, compile_module
 
 
 def cases():
-    yield from scalar_fixtures()
+    yield from native_fixtures()
     yield from array_fixtures()
     yield from record_fixtures()
+    yield "nested_dispatch", DISPATCH, 42
+    yield "invalid_index", DISPATCH.replace("ops[1](x)", "ops[2](1/0)"), ("T0006", "ops[2]")
+    yield "tag_bits", TAG_BITS, 42
+    yield "callback", (ROOT / "examples/callback.c100").read_text(), 42
+    yield "forward", FORWARD, 42
+    yield "contextual", CONTEXTUAL, 42
+    yield "stored", STORED, 42
+    yield "side_effects", SIDE_EFFECTS, 42
+    values = ",".join(["42"]*256)
+    for mode, capture in (("copy", "a"), ("shared", "&a")):
+        text = ("module max_capture;type V=u8[256];"
+                f"i32 main(){{V a=[{values}];"
+                f"auto f=fn[{capture}]()->i32{{return cast<i32>(a[255]);}};"
+                "return f();}")
+        yield "capture_" + mode, text, 42
+    # Each recursion adds invoke, the closure and down. Two extra
+    # callers shift the first over-budget call to the lambda span.
+    literal = "fn[&n]()->i32{return down(n-1);}"
+    recurse = ("module depth;type Read=fn_ref()->i32;"
+               "i32 invoke(Read f){return f();}"
+               "i32 down(i32 n){if(n==0){return 42;}"
+               "auto step=" + literal + ";return invoke(borrow_fn(step));}")
+    yield "nested_depth", recurse + "i32 main(){return down(170);}", 42
+    yield "closure_depth", (recurse + "i32 a(){return down(170);}i32 b(){return a();}"
+                            "i32 main(){return b();}"), ("T0011", literal)
+    yield "snapshots", """module snapshots;
+type Op=fn(i32)->i32;
+i32 inc(i32 x){return x+1;}
+i32 same(i32 x){return x;}
+T retain<T>(T value){return fn[value]()->T{return value;}();}
+i32 main(){
+    auto ops=[inc,same];
+    auto saved=fn[ops](i32 x)->i32{return ops[0](x);};
+    ops[0]=same;
+    #check(saved(41)==42 && ops[0](41)==41);
+    #check(retain::<f64>(-0.0)==0 && f64_bits(retain::<f64>(-0.0))==9223372036854775808);
+    auto call=fn()->Op{return fn(i32 x)->i32{return x+1;};};
+    i32 sum=0;
+    while(sum<42){
+        auto next=fn[sum]()->i32{return fn[&sum]()->i32{return sum+1;}();};
+        sum=next();
+    }
+    return call()(sum-1);
+}
+""", 42
+    yield "callee_once", """module order;
+type Op=fn(i32)->i32;
+i32 inc(i32 x){return x+1;}
+Op select(slice_mut<i32> a){a[0]=a[0]+1;return inc;}
+i32 main(){
+    auto a=[40];
+    return select(view_mut(a,0,1))(a[0]);
+}
+""", 42
     yield "float_bits", """module bitcopy;
 const f64 minus=-0.0;
 T id<T>(T x){return x;}
@@ -106,7 +161,7 @@ i32 main(){
 }
 """, 42
     for name in ("count", "finite", "seed_arrays", "seed_slices", "seed_mutable",
-                 "seed_nested", "ledger", "generics"):
+                 "seed_nested", "ledger", "generics", "seed_dispatch", "seed_enums", "seed_structs", "callables"):
         yield name, (ROOT / f"examples/{name}.c100").read_text(), 0
     yield "record_stride", """module stride;
 enum State {Idle,Ready};
@@ -238,11 +293,11 @@ def rejection(exe):
         assert expected.startswith(code + b" at [")
         assert command([exe, "--interpret"], prefix + suffix, 1) == expected
     for suffix in [
-        b"void f(){auto a=[main];}",
+        b"type Later=async fn()->i32;",
         b"type Bad=i32*;",
         b"async i32 f(){return 0;}",
         b"i32 f(i32* p){return 0;}",
-        b"void f(){auto fnptr=main;}",
+        b"void f(){auto g=fn(i32* p)->i32{return 0;};}",
     ]:
         error = command([exe, "--interpret"], prefix + suffix, 1)
         assert error.startswith(b"E0700 at ["), (suffix, error)
@@ -267,6 +322,17 @@ def rejection(exe):
               f"i32 main(){{return f([{values}],true);}}").encode()
     start = stress.index(b"xs,yes")
     expected = f"T0010 at [{start},{start+2})\n".encode()
+    assert command([exe, "--interpret"], stress, 101) == expected
+
+    # Each frame owns the 256-element array and its captured copy,
+    # plus its result, function descriptor and 16 slots of padding.
+    # The next call exhausts the stack before the 512-frame limit.
+    pad = ",".join(["1"]*16)
+    stress = (f"module stack;i32 f(){{auto a=[{values}];"
+              "auto g=fn[a]()->i32{return a[0];};"
+              f"auto pad=[{pad}];return f();}}i32 main(){{return f();}}").encode()
+    start = stress.index(b"return f()") + 7
+    expected = f"T0010 at [{start},{start+3})\n".encode()
     assert command([exe, "--interpret"], stress, 101) == expected
 
 
@@ -338,6 +404,33 @@ def wrong_environment(folder, module, tools):
     assert command([exe, "--interpret"], source.replace(b"f64", b"i32")) == b"2\n"
 
 
+def callback_rejections(exe):
+    # Failed lifetime, signature and effect checks prevent any execution,
+    # including an earlier entry that would trap.
+    for code, text in REJECT:
+        if "main()" not in text:
+            text += "i32 main(){return 1/0;}"
+        expected = command([exe, "--check"], text.encode(), 1)
+        assert expected.startswith(code.encode() + b" at ["), (text, expected)
+        assert command([exe, "--interpret"], text.encode(), 1) == expected
+    prefix = "module late;i32 main(){return 1/0;}void test(){i32 x=1;"
+    values = ",".join(["x"] * 256)
+    for code, body in [
+        ("E0200", "auto a=[" + values + "];auto f=fn[a,x]()->i32{return x;};"),
+        ("E0301", "auto f=fn()->i32{return x;};"),
+        ("E0302", "auto f=fn[x,&x]()->i32{return x;};"),
+        ("E0400", "auto f=fn[&x]()->void{x=2;};"),
+        ("E0500", "auto f=fn[x]()->i32{return x;};auto saved=[f];"),
+        ("E0500", "auto f=fn[&x]()->i32{return x;};auto copy=f;x=2;#check(copy()==1);"),
+        ("E0500", "auto a=[x];auto v=view_mut(a,0,1);auto f=fn[v]()->i32{return v[0];};"),
+        ("E0701", "auto f=fn()->void{#prove(false);};"),
+    ]:
+        text = (prefix + body + "}").encode()
+        expected = command([exe, "--check"], text, 1)
+        assert expected.startswith(code.encode() + b" at ["), (text, expected)
+        assert command([exe, "--interpret"], text, 1) == expected
+
+
 def generic_rejections(exe):
     source = "module late;i32 main(){return 1/0;}"
     for code, text in [
@@ -388,6 +481,7 @@ def check(folder, exe):
     loans(folder, exe)
     layouts(exe)
     generic_rejections(exe)
+    callback_rejections(exe)
     print(f"{exe.name} interpreted {count} cases and passed rejection, loan and fuel checks")
 
 
