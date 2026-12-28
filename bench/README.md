@@ -21,6 +21,9 @@ comparison compilers.
 
 ## Edit latency protocol
 
+See [the 0.98 compiler edit](../docs/0.98.md#measure-the-compiler-editing-itself)
+for the installed VM and C99 interpreter on the same lexer change.
+
 The [compiler edit phase measurements](scan-reuse.md) separate verification, semantic checking and other work using a real seed change.
 
 For native execution costs see the [small-copy benchmarks](kernel-results.md), [paired combined and split workloads](combined.md) and [transform staging](staging.md).

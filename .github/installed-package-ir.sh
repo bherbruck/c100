@@ -525,6 +525,13 @@ exercise_cli() {
         }
         if ($2=="/install/bin/c100-ir") {
             compiles++
+            if ($6=="--bench") {
+                candidate=$8
+                if (NF!=11 || $4!=$2 || $8 !~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/original$/ ||
+                    !sub(/original$/, "candidate", candidate) || $10!=candidate) reject()
+                benchmarks++
+                next
+            }
             if ($6=="--document") {
                 scan=1
                 if (NF!=11 || $4!=$2 || $8!="0") reject()
@@ -611,7 +618,7 @@ exercise_cli() {
             strictChecks!=1 || expiredChecks!=1 ||
             interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=6 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=25 ||
-            cacheLocks!=2 || cacheHits!=1 || cachePlans!=4 ||
+            cacheLocks!=2 || cacheHits!=1 || cachePlans!=5 || benchmarks!=1 ||
             llcVersions!=opt+1 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||
             fixtures!=78 || verdicts!=133 || opt!=23 || passes!=requested*opt || links!=47 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1

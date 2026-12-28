@@ -10,6 +10,10 @@ for level in 0 2; do
     "$cli" test --opt "$level" > answer
     printf '26 cases, 0 failures\n' | cmp - answer
 done
+# Time one compiler edit and its reversal. No optimizer or linker is involved.
+"$cli" bench "$1/compiler/seed.c100" --replace '48 <= c' '49 <= c' \
+    --samples 2 --warmup 0 --call digit 48 > answer
+case $(cat answer) in *'"results":[1,0]'*) ;; *) exit 1 ;; esac
 mkdir 'local $src'
 src='entry
 with space $name.c100'
