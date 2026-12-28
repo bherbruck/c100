@@ -540,6 +540,81 @@ isize drainResources(SlotWord readKey,InspectInput closeKey) {
     return firstError;
 }
 
+// The native live image owns one buddy tree per invocation. Zero means
+// wholly free, 1+largest marks a split node and 32768+width an owner.
+// The descriptor names a logical cell starting at 262144 (above stack).
+// Never publish padding as accessible or consume an interior pointer.
+usize liveOwnerNode(slice<usize> tree,usize address,usize width) {
+    if(tree.len!=65536 || width==0 || width>32768){return 0;}
+    bool dropping=address!=0;
+    usize size=32768;
+    usize node=1;
+    usize first=262144;
+    usize state=tree[node];
+    if(!dropping && state!=0 && (state>32768 || state<=width)){return 0;}
+    while(size/2>=width){
+        size=size/2;
+        node=node*2;
+        state=tree[node];
+        if((dropping && address>=first+size) ||
+           (!dropping && state!=0 && (state>32768 || state<=width))){
+            node=node+1;
+            first=first+size;
+        }
+    }
+    if(dropping && address!=first){return 0;}
+    return node;
+}
+
+// Called immediately after liveOwnerNode on the same private tree.
+// Check the selected node and the exact width before changing any cell.
+usize liveOwnerCells(slice_mut<usize> tree,usize node,usize width,bool dropping) {
+    if(tree.len!=65536 || width==0 || width>32768){return 0;}
+    usize size=32768;
+    while(size/2>=width){size=size/2;}
+    if(node>=65536){return 0;}
+    usize position=node*size;
+    if(position<32768 || position>=65536){return 0;}
+    usize first=262144+(position-32768);
+    if(dropping){
+        if(tree[node]!=32768+width){return 0;}
+        tree[node]=0;
+    }else{
+        if(tree[node]!=0){return 0;}
+        tree[node]=32768+width;
+    }
+    while(node>1){
+        node=node/2;
+        usize left=tree[node*2];
+        usize right=tree[node*2+1];
+        usize best=0;
+        if(left!=0 || right!=0){
+            if(left==0 || right==0){best=size+1;}
+            else{
+                best=1;
+                if(left<=32768 && left>best){best=left;}
+                if(right<=32768 && right>best){best=right;}
+            }
+        }
+        tree[node]=best;
+        size=size*2;
+    }
+    return first;
+}
+
+// Unrounded per-cell limits authorize projected loads and stores.
+usize liveOwnerBounds(slice_mut<usize> bounds,usize first,usize width,bool dropping) {
+    if(bounds.len!=32768 || width==0 || width>32768 || first<262144 || first>294912-width){return 0;}
+    usize i=0;
+    while(i<width){
+        usize remaining=0;
+        if(!dropping){remaining=width-i;}
+        bounds[first-262144+i]=remaining;
+        i=i+1;
+    }
+    return first;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -651,12 +726,12 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the twenty-eight leading scalar policy functions
+// checked --compiler output. Only the thirty-one leading scalar policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
 // @socks15, @cells16, @reaps17, @gates18, @stops19, @works20..21, @doors22
-// and @slots23..25 and @waits26..27.
+// @slots23..25, @waits26..27 and @buddy28..30.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -710,6 +785,9 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+door\n */ 752786611936898863)) { return 13; }
     if (bytesAt(p+4,/* //+slot\n */ 753349549257076527)) { return 14; }
     if (bytesAt(p+4,/* //+wait\n */ 753342905009778479)) { return 15; }
+    if (bytesAt(p+4,/* //+live\n */ 749135108185468719)) { return 16; }
+    if (bytesAt(p+4,/* //+mark\n */ 750819525656260399)) { return 17; }
+    if (bytesAt(p+4,/* //+span\n */ 751645323413892911)) { return 18; }
     return 0;
 }
 
@@ -741,6 +819,9 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==13) { first=22; limit=23; prefix=495841144676; }
     if (policy==14) { first=23; limit=26; prefix=495874698355; }
     if (policy==15) { first=26; limit=28; prefix=495874302327; }
+    if (policy==16) { first=28; limit=29; prefix=521375348066; }
+    if (policy==17) { first=29; limit=30; prefix=521375348066; }
+    if (policy==18) { first=30; limit=31; prefix=521375348066; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -827,7 +908,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[15] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[18] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -894,7 +975,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=15)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=18)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

@@ -147,7 +147,7 @@ order, short circuiting, checked widths, contract sites, 512-frame
 call limit, 262,144-cell value stack and 10,000,000-instruction call
 budget. Scalars and empty records occupy one cell each. An array or
 record copy uses the full width of its contents. A view or pending
-assignment uses one descriptor cell containing a guest stack index and
+assignment uses one descriptor cell containing a guest cell index and
 element count. Descriptors never contain host pointers and remain
 private to a single invocation. Index and view checks compare the full
 unsigned `usize` value before converting it to a guest offset. A trap
@@ -219,9 +219,34 @@ commands.
 
 An arena allocation has an allocation effect. Adding the first one to
 a function may change its inferred effects and require a restart.
-The [live interpreter](direct-dist.md#heap-ownership-in-live-calls)
-also accepts heap owners. Native live sessions reject `own`, `move`,
-`free` and heap allocation, including in unused helpers.
+
+## Heap ownership
+
+Both live engines support [checked heap ownership](direct-dist.md#heap-ownership-in-live-calls)
+inside synchronous code. The checker enforces moves, borrowing and
+release on every normal path. Functions can return or take ownership,
+including across a locked import. Command arguments and results remain
+scalar. A function that starts allocating or freeing may change its
+inferred effects and make the edit incompatible.
+
+Each `call` or `step` starts with a private 32,768-cell heap in the
+worker image. Payload cells, the buddy tree and the bounds table occupy
+1 MiB of zero-initialized virtual storage. No per-owner syscall is
+required. The three checked C100 routines in `tools/pack-ir.c100` select
+the lowest available block of the required power-of-two size, update
+the tree and record the actual payload extent at each accessible cell.
+An array of 255 integers occupies a 256-cell block. The padding stays
+inaccessible. A release must name the exact live base and payload width.
+Free siblings coalesce before another allocation can reuse them.
+
+Heap and stack operands have disjoint guest index ranges. Every
+projected load or store checks the whole payload range and the full
+stack operand before copying. Heap exhaustion traps at the allocating
+expression with `T0007`. Copying the value onto a full operand stack
+still traps with `T0010`, and the usual call limit traps with `T0011`.
+A normal return to the command dispatcher requires an empty heap.
+A trap discards the worker, including any remaining owners, and leaves
+the last successful step value intact.
 
 ## Thin functions
 
@@ -481,6 +506,10 @@ and executable. There is no chain of prior revisions to replay.
 The first image includes closure, floating-point and array helpers even
 for an integer-only program. A compatible edit can introduce these operations
 without rebuilding callers or appending a new runtime copy.
+The initial object reserves private storage for heap owners. The
+allocator itself is linked once, in the first image or compatible patch
+that needs it. Its presence is part of the publication snapshot. A failed
+patch cannot mark the allocator as linked or expose new code.
 A floating-point literal written with integer syntax, such as `42`
 returned by an `f64` function, still needs its rounded payload. The
 checker skips integer-only relocation for such snapshots. Unchanged
@@ -559,6 +588,10 @@ Array tests cover the compiler's 171-limb arithmetic, reads from
 temporary arrays, projected mutable views, full-width invalid indices,
 stack exhaustion and traps during a step. They run with O0 and O2
 guest objects and compare the trap ranges against the interpreter.
+Heap tests compare owner transfers, depth, scratch and allocation failures,
+locked imports, first-use patches and rollback. Modified copies of the
+guest image exercise interior and wrong-width releases, double release,
+overlapping padding, stale reads and leaked owners.
 Thin function tests replace and remove private dispatch targets,
 check trap ranges and locked imports, and inject invalid selectors
 into isolated copies of emitted code to check runtime rejection.

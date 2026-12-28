@@ -968,8 +968,8 @@ syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
 
 The file command checks a single module without templates, imports or
 foreign code. Both engines support
-[stack loans and scoped arenas](seed-live-native.md#stack-loans-and-scoped-arenas).
-The live interpreter also supports [heap ownership](#heap-ownership-in-live-calls).
+[stack loans and scoped arenas](seed-live-native.md#stack-loans-and-scoped-arenas)
+and [heap ownership](#heap-ownership-in-live-calls).
 The compiler compares all declaration tokens outside function bodies, plus the inferred
 effects. This can refuse a change that the hosted driver permits. A
 byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
@@ -1002,7 +1002,7 @@ untrusted native code. The static compiler starts no LLVM tool or C frontend.
 
 ### Heap ownership in live calls
 
-The interpreter checks [owners and loans](seed-ownership.md) before
+Both engines check [owners and loans](seed-ownership.md) before
 publishing an edit. Functions can transfer an owner to another function
 or return it to the caller. The command interface still accepts only
 scalars. For this module, `call tick 41` returns 42 and `call take 1`
@@ -1024,8 +1024,8 @@ i32 tick(i32 n){
 
 Each `call` and `step` runs with a fresh 32,768-cell heap. A trap
 discards that call's heap and leaves the previous step value intact.
-An async run shares one heap among its jobs, saved frames, results and
-guest allocations. A synchronous call while the run is suspended has
+In the interpreter, an async run shares one heap among its jobs, saved
+frames, results and guest allocations. A synchronous call while the run is suspended has
 its own full budget. Exhaustion traps with `T0007`. The operand stack
 and synchronous call-depth limits still apply independently.
 
@@ -1034,7 +1034,8 @@ column, separate from the reload tables. The opcode column serves
 synchronous calls. The argument column serves the suspended worker
 and its jobs. The instruction limit remains 262,143. The interpreter
 uses the same checked heap addresses and buddy allocator as `eval`.
-Native live sessions reject heap ownership with E0700.
+The [native live allocator](seed-live-native.md#heap-ownership) enforces
+the same limit in a private static image for each synchronous call.
 
 ### Poll a task in a live interpreter
 

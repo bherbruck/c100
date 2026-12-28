@@ -520,10 +520,10 @@ quit
             oracle(source, incompatible, 42)
             assert query("reload 1")["error"] == "incompatible interface"
             assert query("status") == initial and query("call main")["value"] == 42
-            # Keep the ABI but insert an unsupported local. Refuse the
-            # changed producer without invalidating the old generation.
+            # Adding a heap effect changes the checked interface even
+            # when the allocated value does not affect the result.
             source.write_text(program.replace("r.low=42;", "auto a=alloc(1);free(a);r.low=42;"))
-            assert query("reload 1")["diagnostics"][0]["code"] == "E0700"
+            assert query("reload 1")["error"] == "incompatible interface"
             assert query("status") == initial
             trapped = program.replace("next(r.num)", "next(r.num+2147483646)")
             source.write_text(trapped)
@@ -1254,6 +1254,7 @@ pub Op pick(){return inc;}
     loan_project(args, entry, leaf, issue, cold)
     tagged_callbacks_project(args, entry, leaf, issue, cold)
     heap_project(vm, entry, leaf, issue)
+    heap_project(args, entry, leaf, issue)
 
 
 def tagged_callbacks_project(args, entry, leaf, issue, cold):
@@ -1817,10 +1818,7 @@ i32 read(i32 n){
         vm = batch([exe, "--live", source], "", 1)[0]["diagnostics"][0]
         denied, = batch(native(exe, source, tools), "", 1)
         assert denied["revision"] == 0
-        if "free(alloc(" in text:
-            assert denied["diagnostics"][0]["code"] == "E0700"
-        else:
-            assert denied["diagnostics"][0] == vm, denied
+        assert denied["diagnostics"][0] == vm, denied
         for key in ("code", "start", "end"):
             assert vm[key] == expected[key], (text, vm, expected)
 
@@ -1931,9 +1929,10 @@ def tagged_callbacks(exe, source, tools):
         assert batch(vm, lines)[1] == batch(compiled, lines)[1] == expected
         return expected
 
-    # Omit the generic helper and owned storage outside the live profile.
+    # Only the generic helper remains outside the live profile.
     checks = TAG_CALLBACKS.replace("Option<T> wrap<T>(T x){return Some(x);}", "")
     checks = checks.replace("return wrap::<Op>(f);", "return Some(f);")
+    assert compare(checks)["value"] == 42
     checks = checks.replace("own Option<Op>* saved=alloc(select(true));", "Option<Op> saved=select(true);")
     checks = checks.replace("*saved", "saved").replace("free(saved);", "")
     assert compare(checks)["value"] == 42
@@ -2039,7 +2038,7 @@ async i32 answer(){
             expected = {"code": "E0200", "start": start, "end": end}
         for args in (vm, compiled):
             diag = batch(args, "", 1)[0]["diagnostics"][0]
-            if (args == compiled and "alloc(" in body) or "async " in body:
+            if "async " in body:
                 assert diag["code"] == "E0700", diag
             else:
                 assert all(diag[k] == expected[k] for k in ("code", "start", "end")), diag
@@ -2169,16 +2168,14 @@ def stack_loans(exe, source, tools):
         for args in (hosted, vm, compiled):
             assert batch(args, "call main\nquit\n")[1]["value"] == 42, body
 
-    # The interpreter can also borrow from a heap owner. Native live
-    # retains only the scoped form of this program.
+    # Heap loans use the same descriptor and projection checks.
     owned = STACK_LOANS.replace("mut Cell* p=alloc(r,c);", "own Cell* p=alloc(c);")
     owned = owned.replace("bump(p);", "bump(&mut *p);")
     owned = owned.replace("return read(&p.values);", "i32 y=read(&p.values);free(p);return y;")
     source.write_text(owned)
     assert command([exe, "--eval", "main"], owned.encode()) == b"42\n"
-    for args in (hosted, vm):
+    for args in (hosted, vm, compiled):
         assert batch(args, "call main\nquit\n")[1]["value"] == 42
-    assert batch(compiled, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
 
     # More than a heap's worth of loop iterations use one array slot.
     # Three lexical sites per recursion instead reserve three payloads.
@@ -2397,9 +2394,97 @@ def loan_project(args, entry, leaf, issue, cold):
         assert trap["origin"] == "leaf" and failed[trap["start"]:trap["end"]] == "*p)[2]", trap
 
 
+def heap_gate(exe, folder, tools):
+    """Check the live policy bodies and inject impossible owner operations."""
+    source = folder / "heap.c100"
+    source.write_text("module heap;i32 main(){auto p=alloc([41,0,1]);auto data=*p;"
+                      "free(p);return data[0]+data[2];}")
+    log = folder / "heap.trace"
+    args = [shutil.which("strace"), "-qq", "-f", "-s", "262144", "-e", "trace=pwrite64",
+            "-o", log, *native(exe, source, tools)]
+    assert batch(args, "call main\nquit\n")[1]["value"] == 42
+    row, = [r for r in log.read_text().splitlines() if "define internal i64 @buddy28(" in r]
+    module, _ = json.JSONDecoder().raw_decode(row.split(", ", 1)[1])
+    pack = command([exe, "--compiler"], (ROOT / "tools/pack-ir.c100").read_bytes()).decode()
+    definitions = re.findall(r'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack, re.M | re.S)
+    for i in (28, 29, 30):
+        expected = re.sub(r"@f\d+\(", f"@buddy{i}(", definitions[i], count=1)
+        assert module.count(expected) == 1
+
+    # Cell 262147 is padding after the three-cell array. Reject even
+    # a partial overrun before writing, and never let stack exhaustion
+    # address the adjacent heap. The command packet carries no pointers.
+    release, = re.findall(r"call void @release\(i32 3, i32 \d+, i32 \d+\)", module)
+    request = (1).to_bytes(4, "little") + bytes(768)
+    for name, injected, trap in (
+        ("live", release, 0),
+        ("wrong-width", release.replace("i32 3,", "i32 4,"), 7),
+        ("interior", "call i32 @reserve(i32 262145, i32 3, i32 1, i32 2)", 7),
+        ("padding", "call void @payload(i32 262145, i32 0, i32 3, i1 false, i32 1, i32 2)", 7),
+        ("stale", release+"\ncall void @payload(i32 262144, i32 0, i32 1, i1 true, i32 1, i32 2)", 7),
+        ("double", release+"\ncall i32 @reserve(i32 262144, i32 3, i32 1, i32 2)", 7),
+        ("stack", "call void @payload(i32 262144, i32 262142, i32 3, i1 true, i32 1, i32 2)", 10),
+        ("leak", "call ptr @pop()", 7),
+    ):
+        local = module.replace(release, injected)
+        _, image = compile_module(folder, "heap-"+name, local.encode(), 2, tools)
+        run = subprocess.run([image], input=request, capture_output=True, timeout=10, env=ENV)
+        assert run.returncode == 0 and len(run.stdout) == 16 and not run.stderr, run
+        if trap:
+            assert int.from_bytes(run.stdout[:4], "little", signed=True) == -trap, (name, run)
+        else:
+            assert run.stdout[12:] == b"*\0\0\0", run
+
+
+def heap_first_edit(exe, source, tools):
+    """Only the first allocating generation should link the buddy routines."""
+    initial = ("module first;type Op=fn(i32)->i32;i32 next(i32 n){return n+1;}"
+               "i32 tick(i32 n){Op f=next;return f(n);}")
+    # The unconstrained indirect call already accounts for these effects.
+    changed = initial.replace("return f(n);", "auto p=alloc(f(n));i32 x=*p;free(p);return x+1;")
+    source.write_text(initial)
+    log = source.with_suffix(".first-heap")
+    args = [shutil.which("strace"), "-qq", "-f", "-s", "262144", "-e", "trace=pwrite64",
+            "-o", log, *native(exe, source, tools)]
+    with loan_session(args) as ask:
+        assert ask("step @2")["value"] == 1
+        for rev, (text, value) in enumerate(((changed, 3), ("  "+changed, 5), (initial, 6), (changed, 8)), 1):
+            source.write_text(text)
+            accepted = ask(f"reload {rev}")
+            assert accepted["revision"] == rev+1 and accepted["native_reused"] == 1, accepted
+            assert ask("step @2")["value"] == value
+    modules = [r for r in log.read_text().splitlines() if "define void @fn2(" in r]
+    assert len(modules) == 5
+    assert ["define internal i64 @buddy28(" in r for r in modules] == [False, True, False, False, False]
+
+    # If sealing the first allocating patch fails, the previous image
+    # still runs and a retry must link the allocator again.
+    source.write_text(initial)
+    with subprocess.Popen(native(exe, source, tools), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, env=ENV, text=True) as proc:
+        def query(line):
+            print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        try:
+            assert json.loads(proc.stdout.readline())["revision"] == 1
+            assert query("step @2")["value"] == 1
+            source.write_text(changed)
+            with limit_fds(proc.pid, 11):
+                assert query("reload 1")["error"] == "worker failed"
+            assert query("step @2")["value"] == 2
+            assert query("reload 1")["revision"] == 2
+            assert query("step @2")["value"] == 4
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def heap_calls(exe, source, tools):
     from test_seed_native import ZERO
-    from test_seed_ownership_native import fixtures, objects, tagged
+    from test_seed_ownership_native import fixtures, objects, scalar, tagged
 
     vm = [exe, "--live", source]
     compiled = native(exe, source, tools)
@@ -2411,10 +2496,21 @@ def heap_calls(exe, source, tools):
         reference = batch([ZERO, "live", source], lines)[1]
         if text in (objects.ARRAYS, tagged.GENERIC):
             # These require enum arrays or generic calls beyond live.
-            assert batch(vm, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
+            for args in (vm, compiled):
+                assert batch(args, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
             continue
         actual = batch(vm, lines)[1]
         assert actual == reference, (text, actual, reference)
+        if text in (scalar.TYPED, tagged.OWNERS):
+            # Native live still refuses enum declarations. Exercise
+            # these same owner paths with in-profile scalar types.
+            assert batch(compiled, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
+            text = text.replace("enum State{Low,High};", "type State=i32;")
+            text = text.replace("State.High", "1").replace("State.Low", "0")
+            text = text.replace("enum Error{Empty,Other};", "type Error=i32;").replace("Error.Empty", "0")
+            source.write_text(text)
+            assert batch(vm, lines)[1] == reference
+        assert batch(compiled, lines)[1] == actual, (text, actual)
         if isinstance(expected, bytes):
             assert actual["trap"] == expected.decode()
         else:
@@ -2458,6 +2554,18 @@ def heap_calls(exe, source, tools):
         assert ask("step tick")["value"] == 2
         assert ask("call fill 127")["value"] == 42
 
+    # No async declaration may enter the native profile, even unused.
+    assert batch(compiled, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
+    # Release in a different order from acquisition, split a freed
+    # block, then require all 128 large blocks in the same invocation.
+    merge = ("i32 merge(){auto p=alloc([1,2,3]);auto q=alloc(7);auto r=alloc(8);"
+             "free(p);auto s=alloc(*r+*q);free(q);free(r);#check(*s==15);free(s);return fill(127);}")
+    source.write_text(pressure.split("async i32 answer")[0]+merge)
+    calls = "call depth 511\ncall depth 512\ncall fill 127\ncall fill 128\ncall fill 127\ncall merge\nquit\n"
+    results = batch(vm, calls)[1:]
+    assert batch(compiled, calls)[1:] == results
+    assert [r.get("value", r.get("trap")) for r in results] == [512, "T0011", 42, "T0007", 42, 42]
+
     # An owner fits, but materializing two copies of its pointee in
     # every recursive frame eventually exhausts the operand stack.
     stack = ("module pressure;type Big=i32[256];"
@@ -2467,7 +2575,7 @@ def heap_calls(exe, source, tools):
     trap = batch(vm, "call main\nquit\n")[1]
     assert trap["trap"] == "T0010" and trap["start"] == stack.index("*p;")
     assert stack[trap["start"]:trap["end"]] == "*p"
-    assert batch(compiled, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
+    assert batch(compiled, "call main\nquit\n")[1] == trap
 
 
 def heap_reload(exe, source, tools):
@@ -2490,40 +2598,45 @@ i32 tick(i32 n){
 i32 main(){return tick(41);}
 """
     vm = [exe, "--live", source]
-    source.write_text(original)
-    assert batch(native(exe, source, tools), "", 1)[0]["diagnostics"][0]["code"] == "E0700"
-    with loan_session(vm) as ask:
-        assert ask("call main")["value"] == 42 and ask("step @3")["value"] == 1
-        assert ask("call make 1")["error"] == ask("call take 0")["error"] == "invalid scalar arguments"
-        changed = original.replace("[n,1]", "[n,2]")
-        source.write_text(changed)
-        accepted = ask("reload 1")
-        assert accepted["revision"] == 2 and accepted["semantic_checked"] == 4, accepted
-        assert ask("step @3")["value"] == 3
-        for invalid in (
-            changed.replace("free(p);", ""),
-            changed.replace("free(p);", "free(p);free(p);"),
-            changed.replace("free(p);", "free(p);auto stale=*p;"),
-            changed.replace("free(p);", "auto loan=&*p;free(p);auto stale=*loan;"),
-            changed.replace("take(move p)", "take(p)"),
-            changed+"async i32 suspend(){auto p=make(41);await yield_now();return take(move p);}",
-        ):
-            source.write_text(invalid)
-            expected = batch([ZERO, "live", source], "", 1)[0]["diagnostics"][0]
-            rejected = ask("reload 2")
-            assert rejected["revision"] == 2 and not rejected["ok"], rejected
-            diag = rejected["diagnostics"][0]
-            assert diag["code"] == "E0500" and all(diag[k] == expected[k] for k in ("code", "start", "end"))
-            assert ask("call main")["value"] == 43
-        # Trap with an unreleased owner. The previous step state survives
-        # and the next call after a successful edit starts with a fresh heap.
-        failed = changed.replace("auto copy=*p;", "auto copy=*p;copy.data[0]=1/0;")
-        source.write_text(failed)
-        assert ask("reload 2")["revision"] == 3
-        trap = ask("step @3")
-        assert trap["trap"] == "T0002" and failed[trap["start"]:trap["end"]] == "1/0"
+    for args in (vm, native(exe, source, tools)):
         source.write_text(original)
-        assert ask("reload 3")["revision"] == 4 and ask("step @3")["value"] == 4
+        with loan_session(args) as ask:
+            assert ask("call main")["value"] == 42 and ask("step @3")["value"] == 1
+            assert ask("call make 1")["error"] == ask("call take 0")["error"] == "invalid scalar arguments"
+            changed = original.replace("[n,1]", "[n,2]")
+            source.write_text(changed)
+            accepted = ask("reload 1")
+            assert accepted["revision"] == 2 and accepted["semantic_checked"] == 4, accepted
+            if args != vm:
+                assert accepted["native_emitted"] == 1 and accepted["native_reused"] == 3
+            assert ask("step @3")["value"] == 3
+            for invalid in (
+                changed.replace("free(p);", ""),
+                changed.replace("free(p);", "free(p);free(p);"),
+                changed.replace("free(p);", "free(p);auto stale=*p;"),
+                changed.replace("free(p);", "auto loan=&*p;free(p);auto stale=*loan;"),
+                changed.replace("take(move p)", "take(p)"),
+                changed+"async i32 suspend(){auto p=make(41);await yield_now();return take(move p);}",
+            ):
+                source.write_text(invalid)
+                expected = batch([ZERO, "live", source], "", 1)[0]["diagnostics"][0]
+                rejected = ask("reload 2")
+                assert rejected["revision"] == 2 and not rejected["ok"], rejected
+                diag = rejected["diagnostics"][0]
+                if "async " in invalid and args != vm:
+                    assert diag["code"] == "E0700"
+                else:
+                    assert diag["code"] == "E0500" and all(diag[k] == expected[k] for k in ("code", "start", "end"))
+                assert ask("call main")["value"] == 43
+            # Trap with an unreleased owner. The previous step state survives
+            # and the next call after a successful edit starts with a fresh heap.
+            failed = changed.replace("auto copy=*p;", "auto copy=*p;copy.data[0]=1/0;")
+            source.write_text(failed)
+            assert ask("reload 2")["revision"] == 3
+            trap = ask("step @3")
+            assert trap["trap"] == "T0002" and failed[trap["start"]:trap["end"]] == "1/0"
+            source.write_text(original)
+            assert ask("reload 3")["revision"] == 4 and ask("step @3")["value"] == 4
 
 
 def heap_project(args, entry, leaf, issue):
@@ -2550,6 +2663,7 @@ def exercise(exe, folder, tools):
     source = folder / "hot $ file.c100"
     count = differential(exe, source, tools)
     heap_calls(exe, source, tools)
+    heap_first_edit(exe, source, tools)
     heap_reload(exe, source, tools)
     map_reload(exe, source, tools)
     stack_loans(exe, source, tools)
@@ -2588,6 +2702,9 @@ def main():
         assert module.count(flag) == 1
         variant = module.replace(flag, flag[:-1]+b"2")
         _, optimized = compile_module(folder, "guest-O2", variant, 0, tools)
+        heap_gate(optimized, folder, tools)
+        heap_first_edit(optimized, folder / "guest.c100", tools)
+        heap_reload(optimized, folder / "guest.c100", tools)
         borrowed_gate(optimized, folder, tools)
         thin_gate(optimized, folder, tools)
         map_reload(optimized, folder / "guest.c100", tools)
