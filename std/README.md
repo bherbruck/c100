@@ -16,12 +16,15 @@ for file in std/*.c100; do build/c100 prove "$file" --strict; done
 
 [std.core](core.c100) selects one of two unsigned values. [std.slice](slice.c100) tests a borrowed byte slice for emptiness. [std.math](math.c100) provides an overflow-safe unsigned midpoint and a signed clamp. [std.search](search.c100) provides lower-bound search on an ascending slice of signed integers. The slice may be empty. With duplicate keys, search returns the first matching index. A key larger than every element returns the slice length.
 
-The verifier checks arithmetic, index safety, the stated result bounds and termination. In the search loop, the invariant establishes that the interval lies within the slice. A nonempty interval has a midpoint strictly below its upper bound. Each branch reduces its length. The result contract covers bounds only. Ordering of the input and the first-match property are outside the current contract language.
+The verifier checks arithmetic, index safety, the stated result bounds and termination. In the search loop, the invariant establishes that the interval lies within the slice. A nonempty interval has a midpoint strictly below its upper bound. Each branch reduces its length. The result contract covers bounds only. For a nondecreasing input, the [independent bisection proof](../docs/bisect-certificate.md)
+also checks that the result is the first position with a value at least
+as large as the key, or the slice length. The caller must establish the
+ordering premise.
 
 [Stages 1–3](../compiler/README.md) can check and import `std.base64`, `std.compress`, `std.core`, `std.csv`,
-`std.http`, `std.io`, `std.json`, `std.math`, `std.mem`, `std.position`, `std.search`, `std.slice`, `std.text`, `std.url`, `std.utf8` and `std.ws` from the installed library. The asynchronous `std.stream` module
-still requires stage zero. See the [scanline
-example](../examples/seed_library.c100).
+`std.http`, `std.io`, `std.json`, `std.math`, `std.mem`, `std.position`, `std.search`, `std.slice`, `std.text`, `std.url`, `std.utf8` and `std.ws` from the installed library. The self-hosted [task profile](../docs/seed-async.md)
+also supports the asynchronous `std.stream` module. See the [scanline
+example](../examples/seed_library.c100) for synchronous library calls.
 
 ## Protocols and streams
 

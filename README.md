@@ -21,7 +21,7 @@ i32 main() {
 
 ## Try it
 
-Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.35 distribution](docs/0.35.md), skip the first command.
+Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.36 distribution](docs/0.36.md), skip the first command.
 
 ```sh
 sh bootstrap/stage0.sh
@@ -49,6 +49,8 @@ build/stage3 build examples/midpoint.c100 --opt 2 -o build/seed-midpoint
 build/seed-midpoint
 build/c100 test --stage all
 build/c100 check --project examples/project
+build/c100 run --project examples/project
+build/c100 build --project examples/project --opt 2 -o build/project-main
 build/c100 test --project examples/project
 build/c100 test --project examples/project --stage all
 build/c100 package
@@ -111,4 +113,4 @@ The [original roadmap](docs/roadmap.md) and [compiler design](docs/compiler.md) 
 
 No project license has been selected.
 
-Stage zero 0.35 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md) and virtual time. The [freestanding compiler](docs/freestanding.md) can cross-compile synchronous code for AArch64 Linux. General OS event handling, parallel execution and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.
+Stage zero 0.36 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md) and virtual time. The [freestanding compiler](docs/freestanding.md) can cross-compile synchronous code for AArch64 Linux. General OS event handling, parallel execution and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.

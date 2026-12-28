@@ -98,6 +98,7 @@ test: all
 	python3 tools/test_project_format.py $(TEST_CC)
 	python3 tools/test_project_doc.py $(TEST_CC)
 	python3 tools/test_project_coverage.py $(TEST_CC)
+	python3 tools/test_project_entry.py $(TEST_CC)
 	python3 tools/test_project_lock.py $(TEST_CC)
 	python3 tools/test_abi.py $(TEST_CC)
 	python3 tools/test_service.py $(TEST_CC)
@@ -245,11 +246,14 @@ dist: bootstrap
 bench: all
 	python3 bench/edits.py
 
-.PHONY: ci
+.PHONY: ci ci-compiler
 ci:
+	$(MAKE) ci-compiler
+	$(MAKE) sanitize
+
+ci-compiler:
 	python3 tools/test_stage0.py
 	$(MAKE) CFLAGS="-O2 -g -Werror" test
-	$(MAKE) sanitize
 	$(MAKE) dist
 	python3 tools/test_seed_sanitize.py
 	python3 tools/test_bootstrap.py
