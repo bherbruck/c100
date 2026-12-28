@@ -32,6 +32,11 @@ def run(*args, status=0, env=None):
 def bench(*args, env=None):
     data = json.loads(run("bench", *args, env=env))
     n = data["samples"]
+    assert len(data["thread_cpu_ns"]) == n and min(data["thread_cpu_ns"]) >= 0
+    phases = data["phases_ns"]
+    assert set(phases) == {"parse","check","verify","lower","prepare","execute"}
+    assert all(len(series) == n and min(series) >= 0 for series in phases.values())
+    assert [sum(row)//1000 for row in zip(*phases.values())] == data["times_us"]
     times = sorted(data["times_us"])
     assert len(times) == n and times[0] >= 0
     assert times[(n-1)//2] == data["p50_us"]

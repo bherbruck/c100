@@ -22,6 +22,9 @@ typedef struct {
     Context *previous;
     Program *cache;
     struct ProjectEntry *entry;
+    /* Non-null only inside one measured bench trial. Three monotonic
+     * boundaries after parsing, type/loan checking and verification. */
+    struct timespec *phase;
     char *live_project; /* resolve a fresh entry for every watch or session attempt */
 } Options;
 bool same_file(const char *, const char *);

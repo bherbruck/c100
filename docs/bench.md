@@ -47,6 +47,25 @@ the replacement, comparing results, retiring snapshots and formatting JSON.
 See the [watch benchmark](../bench/seed-results.md) for filesystem and
 native publication costs.
 
+Each measured edit also has six wall-clock intervals in `phases_ns`.
+Their sum divided by 1000, rounded down, equals that edit's
+`times_us` value. Use the samples at the same array index for comparisons.
+The median of a sum need not equal the sum of medians.
+
+| Field | Interval |
+| --- | --- |
+| `parse` | Create the source overlay, parse, resolve imports and check any lock |
+| `check` | Check declarations, types, effects, loans and C import shapes |
+| `verify` | Check numerical claims, compare interfaces, verify contracts and replay any required certificates |
+| `lower` | Choose a compatible baseline and construct or reuse checked IR |
+| `prepare` | Resolve arguments, validate inputs, prepare and activate any native patch |
+| `execute` | Call the selected function and check for traps |
+
+`thread_cpu_ns` measures CPU use on the calling thread, sampled immediately
+outside the elapsed timer. It excludes descheduling, worker threads and
+subprocesses such as Clang and the linker. Use elapsed time for user-visible
+latency. The additional clocks run only on measured benchmark trials.
+
 Both quantiles use nearest rank, including the lower middle sample for an
 even sample count at p50. The default is 30 samples after three warm-up
 edits. The limits are 1–256 measured edits and 0–64 warm-ups. Reuse

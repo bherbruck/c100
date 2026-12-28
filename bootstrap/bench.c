@@ -13,7 +13,8 @@
  * quantiles. Only the benchmark adapter sees clocks or compiler contexts.
  * The measured program always runs with an ordinary, empty service table. */
 enum { COUNT=1, STEP, TIME, REPORT };
-enum { LIMIT=256 };
+enum { LIMIT=256, PHASES=6 };
+static const char *const phase_names[PHASES]={"parse","check","verify","lower","prepare","execute"};
 typedef struct {
     Context ctx;
     Program *program;
@@ -30,6 +31,7 @@ typedef struct {
     int argc, status;
     unsigned warmup, samples, used, steps;
     unsigned cold[2], times[LIMIT], p50, p95;
+    uint64_t phases[PHASES][LIMIT], cpu[LIMIT];
     uint64_t expected[2], checked, reused, ir, proofs;
     uint64_t emitted, compacted;
     unsigned full, images;
@@ -83,11 +85,17 @@ static bool current(Bench *b, Context *c, const Options *o) {
     return project_file_current(b->coordinator,&b->tool_file) && project_entry_current(c,o);
 }
 
+static int64_t elapsed_ns(struct timespec start, struct timespec end) {
+    return (end.tv_sec-start.tv_sec)*INT64_C(1000000000)+end.tv_nsec-start.tv_nsec;
+}
+
 static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
-    struct timespec begin,end;
+    struct timespec begin,end,phase[PHASES+1],cpu_begin,cpu_end;
+    if (mode==2 && clock_gettime(CLOCK_THREAD_CPUTIME_ID,&cpu_begin)) return fail(b,"CPU clock unavailable");
     if (clock_gettime(CLOCK_MONOTONIC,&begin)) return fail(b,"clock unavailable");
     Context *c=&next->ctx;
     Options o=b->options;
+    if (mode==2) o.phase=&phase[1];
     Source *s=b->source[side];
     o.overlay=source_text(c,o.file,s->data,s->length);
     if (mode) {
@@ -105,6 +113,7 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
         b->status=c->failed ? 2 : 1;
         return 2;
     }
+    if (mode==2 && clock_gettime(CLOCK_MONOTONIC,&phase[4])) return fail(b,"clock unavailable");
     Node *fn=find_function(c,b->call[0]);
     if (!fn || fn->type_params || !fn->codegen ||
         (fn->type->elem->kind!=TY_BOOL && fn->type->elem->kind!=TY_INT))
@@ -143,6 +152,7 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
          * comparison terminates the run and releases both generations. */
         patch_activate(next->image);
     }
+    if (mode==2 && clock_gettime(CLOCK_MONOTONIC,&phase[5])) return fail(b,"clock unavailable");
     Outcome out=execute(c,fn,args,next->image);
     if (out.trap<0) return fail(b,"evaluation failed");
     if (out.trap) {
@@ -151,7 +161,8 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
         return 2;
     }
     if (clock_gettime(CLOCK_MONOTONIC,&end)) return fail(b,"clock unavailable");
-    int64_t elapsed=(end.tv_sec-begin.tv_sec)*INT64_C(1000000000)+end.tv_nsec-begin.tv_nsec;
+    if (mode==2 && clock_gettime(CLOCK_THREAD_CPUTIME_ID,&cpu_end)) return fail(b,"CPU clock unavailable");
+    int64_t elapsed=elapsed_ns(begin,end);
     if (elapsed<0 || elapsed/1000>INT_MAX) return fail(b,"duration out of range");
     unsigned us=(unsigned)(elapsed/1000);
     if (!mode && o.shared) {
@@ -167,6 +178,16 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
     } else if (out.value!=b->expected[side]) {
         return fail(b,"incremental result differs from clean evaluation");
     } else if (mode==2) {
+        phase[0]=begin;
+        phase[PHASES]=end;
+        for (unsigned i=0;i<PHASES;i++) {
+            int64_t duration=elapsed_ns(phase[i],phase[i+1]);
+            if (duration<0) return fail(b,"non-monotonic phase clock");
+            b->phases[i][b->used]=duration;
+        }
+        int64_t cpu=elapsed_ns(cpu_begin,cpu_end);
+        if (cpu<0) return fail(b,"non-monotonic CPU clock");
+        b->cpu[b->used]=cpu;
         b->times[b->used++]=us;
         b->checked+=c->semantic_checked;
         b->reused+=c->semantic_reused;
@@ -260,7 +281,15 @@ static int report(Bench *b) {
                (unsigned long long)b->emitted,(unsigned long long)b->compacted,b->full,b->images);
     fputs("},\"times_us\":[",stdout);
     for (unsigned i=0; i<b->used; i++) printf("%s%u",i?",":"",b->times[i]);
-    puts("]}");
+    fputs("],\"thread_cpu_ns\":[",stdout);
+    for (unsigned i=0;i<b->used;i++) printf("%s%" PRIu64,i?",":"",b->cpu[i]);
+    fputs("],\"phases_ns\":{",stdout);
+    for (unsigned j=0;j<PHASES;j++) {
+        printf("%s\"%s\":[",j?",":"",phase_names[j]);
+        for (unsigned i=0;i<b->used;i++) printf("%s%" PRIu64,i?",":"",b->phases[j][i]);
+        putchar(']');
+    }
+    puts("}}");
     return (fflush(stdout) || ferror(stdout)) ? 2 : 0;
 }
 

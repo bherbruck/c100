@@ -19,6 +19,11 @@ def run(*args,status=0,env=None):
     data = json.loads(p.stdout)
     times = sorted(data["times_us"])
     n = data["samples"]
+    assert len(data["thread_cpu_ns"]) == n and min(data["thread_cpu_ns"]) >= 0
+    phases = data["phases_ns"]
+    assert set(phases) == {"parse","check","verify","lower","prepare","execute"}
+    assert all(len(series) == n and min(series) >= 0 for series in phases.values())
+    assert [sum(row)//1000 for row in zip(*phases.values())] == data["times_us"]
     assert n==len(times) and times[0]>=0 and data["peak_rss_kib"]>0
     assert times[(n-1)//2]==data["p50_us"] and times[(95*n-1)//100]==data["p95_us"]
     assert len(data["cold_us"])==2 and min(data["cold_us"])>=0

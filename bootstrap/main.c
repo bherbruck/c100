@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
 
 #define EQS(a,b) (!strcmp((a),(b)))
 
@@ -191,9 +192,12 @@ static bool elaborate(Context *c, Options *o) {
     struct stat disk;
     imports(c, root, project_root(c,o), 0, o->overlay && !stat(o->file,&disk) ? &disk : NULL,o);
     if (c->failed || c->errors || (o->locked && !check_lock(c,o->locked,o->target))) return false;
+    if (o->phase && clock_gettime(CLOCK_MONOTONIC,&o->phase[0])) return false;
     /* Proof-only clauses have no executable fallback. Check them even for
      * interface queries, cached builds and candidate live generations. */
-    if (!check_program(c,root,o->executable) || !validate_imports(c,o) || !numerical_check(c,o->timeout)) return false;
+    if (!check_program(c,root,o->executable) || !validate_imports(c,o)) return false;
+    if (o->phase && clock_gettime(CLOCK_MONOTONIC,&o->phase[1])) return false;
+    if (!numerical_check(c,o->timeout)) return false;
     if (c->uses_parallel && (o->core || o->host || o->c_imports || o->cache_dir)) {
         diagnose(c,(Span){root->source,0,0},"E0200","parallel_map requires hosted execution without a custom adapter or build cache");
         return false;
@@ -260,6 +264,7 @@ static Program *compile_candidate(Context *c, Options *o, FILE *report, bool sta
     /* Standalone checks gate lowering itself, including every native cache
      * lookup. Live sessions replay separately after interface compatibility. */
     if (standalone && o->required && !require_certificates(c,o)) return NULL;
+    if (o->phase && clock_gettime(CLOCK_MONOTONIC,&o->phase[2])) return NULL;
     /* Proof reuse still requires full compatibility. Only an editor can
      * undo a helper insertion, since it publishes no callable handles. */
     EditKind edit=EDIT_BODY;
