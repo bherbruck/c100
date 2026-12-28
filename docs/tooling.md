@@ -21,20 +21,21 @@ already rebuilds its own compiler and tools without a C compiler.
 The default switch requires the remaining language, diagnostics, proof,
 runtime, tooling and packaging checks in [issue 6](https://github.com/bherbruck/c100/issues/6).
 The [independent literal comparison](../tools/test_seed_parity.py)
-measures acceptance and first errors. The optional interpreter check
-runs the accepted synchronous subset in both engines.
+measures acceptance and first errors. The optional execution checks run
+the accepted synchronous subset through both interpreters and an
+optimized standalone build.
 Its totals change as the validation suite grows. A matching count alone
 cannot establish equivalent traps, resource bounds or code generation.
 
 ### Reproduce the standalone check comparison
 
-With a freshly built bootstrap, unpacked standalone compiler and LLVM
-`opt` on PATH, run
+With a freshly built bootstrap, unpacked standalone compiler, matching
+LLVM `opt` and `llc`, and GNU `ld` on PATH, run
 
 ```sh
 direct=build/c100-ir-linux-x86_64/bin
 python3 tools/test_seed_parity.py --zero build/c100 --stream "$direct/c100-ir" \
-    --cli "$direct/c100" --require-parity --compare-vm --verify-llvm "$(command -v opt)" \
+    --cli "$direct/c100" --require-parity --compare-vm --compare-native --verify-llvm "$(command -v opt)" \
     --baseline docs/check-parity.json --report build/check-parity.json
 ```
 
@@ -43,7 +44,7 @@ and the SHA-256 of each input. The corpus digest covers the concatenated
 binary digests of the unique inputs in scan order. Compare digests before
 comparing totals across versions. The inputs are static, import-free
 module literals from the Python validation sources. Some are deliberately
-unfinished or malformed. This check excludes generated cases, imports,
+unfinished or malformed. The initial checker comparison excludes generated cases, imports,
 runtime behavior, additional diagnostics and message wording.
 
 The LLVM check selects accepted inputs containing the text `i32 main()`
@@ -62,6 +63,15 @@ interpreter. It compares the full signed decimal result or the trap
 code and byte span with stage zero. Neither interpreter gets a foreign
 adapter, host input or executable search path. The job treats a timeout
 as a failure.
+
+With `--compare-native`, each program that has a stage-zero execution
+result is also built with `c100 build --opt 2 --print-result` using
+the installed CLI and the same LLVM optimizer. No object cache or
+foreign adapter is requested. The test runs each fresh executable with
+empty standard input and an empty PATH. It compares the exit status,
+standard output and standard error byte for byte, including full-width
+results and trap spans. The baseline records separate minimum counts
+for successful results and traps.
 
 Two inputs have explicit resource expectations tied to their exact
 source digests. An intentionally endless loop runs only in the direct
