@@ -1,0 +1,534 @@
+{
+  "schema": 1,
+  "compiler_revision": "cca243f71bded5e88e9b568d3109dc1fbe7abb95",
+  "mode": "serial correctness",
+  "system": "Linux",
+  "arch": "x86_64",
+  "python": "3.12.14",
+  "decimal_precision": 80,
+  "relative_tolerance": "1E-13",
+  "source_sha256": {
+    "mesh.py": "8fbf5d45d1fc6044ce2b5019ad34a36d2120b09836a80c062976b5e83adc260d",
+    "mesh.c100": "ffd028bba47a246fbc6a868b5d19200a19c8b3b92069695c4e6cb74ce920d2f6",
+    "mesh_run.c100": "46006cf1624c46d4f3d6b0ab9a89f49cf1e8acb517a3e6ec8f25c803e12ea8ad",
+    "mesh.c": "2ffa59eb0dfe8af7202934d3e9d6049b30243aac2cb3a84fb073880a1581b025",
+    "mesh.rs": "91046cd801967f9c48d95e12dcf62c52d138a30590d0a15d4d48d61b97ae489b"
+  },
+  "fixtures": {
+    "winding": {
+      "vertices": 4,
+      "faces": 2,
+      "expected_exit": 0,
+      "oracle": {
+        "words": 15,
+        "total": 1.0,
+        "bounds": [
+          -0.0,
+          0.0,
+          0.0,
+          1.0,
+          1.0,
+          3.0
+        ],
+        "worst": {
+          "absolute": {
+            "error": 0.0,
+            "face": 0,
+            "field": "nx",
+            "value": 0.0,
+            "reference": 0.0
+          },
+          "face_absolute": {
+            "error": 0.0,
+            "face": 0,
+            "field": "nx",
+            "value": 0.0,
+            "reference": 0.0
+          },
+          "relative": {
+            "error": 0.0,
+            "face": 0,
+            "field": "nx",
+            "value": 0.0,
+            "reference": 0.0
+          },
+          "face_relative": {
+            "error": 0.0,
+            "face": 0,
+            "field": "nx",
+            "value": 0.0,
+            "reference": 0.0
+          }
+        }
+      },
+      "sha256": "03817fd9cb12310ef97c685a4420fc7c78913077a93aa34c4c492bbf7d93fa5c"
+    },
+    "degenerate": {
+      "vertices": 4,
+      "faces": 4,
+      "expected_exit": 0,
+      "oracle": {
+        "words": 23,
+        "total": 3.1622776601683795,
+        "bounds": [
+          0.0,
+          0.0,
+          0.0,
+          2.0,
+          4.0,
+          6.0
+        ],
+        "worst": {
+          "absolute": {
+            "error": 5.551115123125783e-17,
+            "face": 2,
+            "field": "nz",
+            "value": 0.3162277660168379,
+            "reference": 0.31622776601683794
+          },
+          "face_absolute": {
+            "error": 5.551115123125783e-17,
+            "face": 2,
+            "field": "nz",
+            "value": 0.3162277660168379,
+            "reference": 0.31622776601683794
+          },
+          "relative": {
+            "error": 1.7554167342883504e-16,
+            "face": 2,
+            "field": "nz",
+            "value": 0.3162277660168379,
+            "reference": 0.31622776601683794
+          },
+          "face_relative": {
+            "error": 1.7554167342883504e-16,
+            "face": 2,
+            "field": "nz",
+            "value": 0.3162277660168379,
+            "reference": 0.31622776601683794
+          }
+        }
+      },
+      "sha256": "2d84dcaf62a9f666cfa54042ef64ec7e27b595bc58e05becba63e2f08a92ba40"
+    },
+    "scales": {
+      "vertices": 7,
+      "faces": 8,
+      "expected_exit": 0,
+      "oracle": {
+        "words": 39,
+        "total": 8.660254037844387e+159,
+        "bounds": [
+          0.0,
+          0.0,
+          0.0,
+          1e+80,
+          1e+80,
+          1e+80
+        ],
+        "worst": {
+          "absolute": {
+            "error": 1.1102230246251565e-16,
+            "face": 0,
+            "field": "nx",
+            "value": 0.5773502691896258,
+            "reference": 0.5773502691896257
+          },
+          "face_absolute": {
+            "error": 1.1102230246251565e-16,
+            "face": 0,
+            "field": "nx",
+            "value": 0.5773502691896258,
+            "reference": 0.5773502691896257
+          },
+          "relative": {
+            "error": 1.922962686383564e-16,
+            "face": 0,
+            "field": "nx",
+            "value": 0.5773502691896258,
+            "reference": 0.5773502691896257
+          },
+          "face_relative": {
+            "error": 1.922962686383564e-16,
+            "face": 0,
+            "field": "nx",
+            "value": 0.5773502691896258,
+            "reference": 0.5773502691896257
+          }
+        }
+      },
+      "sha256": "7915a55a8bd4b6066771126303d18c487319aa477663fab1940502e634bda693"
+    },
+    "grid32": {
+      "vertices": 25,
+      "faces": 32,
+      "expected_exit": 0,
+      "oracle": {
+        "words": 135,
+        "total": 17.705487766419502,
+        "bounds": [
+          0.0,
+          0.0,
+          0.0,
+          4.0,
+          4.0,
+          0.75
+        ],
+        "worst": {
+          "absolute": {
+            "error": 3.552713678800501e-15,
+            "face": null,
+            "field": "total",
+            "value": 17.705487766419502,
+            "reference": 17.705487766419505
+          },
+          "face_absolute": {
+            "error": 1.1102230246251565e-16,
+            "face": 2,
+            "field": "nz",
+            "value": 0.8479983040050879,
+            "reference": 0.847998304005088
+          },
+          "relative": {
+            "error": 2.094764613337708e-16,
+            "face": 20,
+            "field": "ny",
+            "value": -0.5299989400031799,
+            "reference": -0.52999894000318
+          },
+          "face_relative": {
+            "error": 2.094764613337708e-16,
+            "face": 20,
+            "field": "ny",
+            "value": -0.5299989400031799,
+            "reference": -0.52999894000318
+          }
+        }
+      },
+      "sha256": "934c53590a570d4401d78e3b38af50cea5bea372fcd6fec4f32b781f46154ed2"
+    },
+    "grid64": {
+      "vertices": 45,
+      "faces": 64,
+      "expected_exit": 0,
+      "oracle": {
+        "words": 263,
+        "total": 35.40122490614365,
+        "bounds": [
+          0.0,
+          0.0,
+          0.0,
+          8.0,
+          4.0,
+          0.75
+        ],
+        "worst": {
+          "absolute": {
+            "error": 7.105427357601002e-15,
+            "face": null,
+            "field": "total",
+            "value": 35.40122490614365,
+            "reference": 35.40122490614366
+          },
+          "face_absolute": {
+            "error": 1.1102230246251565e-16,
+            "face": 2,
+            "field": "nz",
+            "value": 0.8479983040050879,
+            "reference": 0.847998304005088
+          },
+          "relative": {
+            "error": 2.094764613337708e-16,
+            "face": 36,
+            "field": "ny",
+            "value": -0.5299989400031799,
+            "reference": -0.52999894000318
+          },
+          "face_relative": {
+            "error": 2.094764613337708e-16,
+            "face": 36,
+            "field": "ny",
+            "value": -0.5299989400031799,
+            "reference": -0.52999894000318
+          }
+        }
+      },
+      "sha256": "3d318d1ece18e03587f33458b3e1edee686f817e87b3a8179e784b2ea1718c29"
+    },
+    "invalid_late": {
+      "vertices": 4,
+      "faces": 2,
+      "expected_exit": 4,
+      "sha256": "eb9df739d3cc4647ea77908b8b8fe67d6d3f2b3cdb7814ff007778fb5794e268"
+    },
+    "invalid_first": {
+      "vertices": 4,
+      "faces": 1,
+      "expected_exit": 4,
+      "sha256": "8b93a5bb8cca0a8d42d217d4e90c40215b63676cb37ad85e3e171b7ace260eed"
+    },
+    "nonfinite": {
+      "vertices": 5,
+      "faces": 2,
+      "expected_exit": 6,
+      "sha256": "a8aa687d0702a0ab465b6e05faff4776cd4cf0f7f908f6a316152e6114c72c62"
+    },
+    "empty_vertices": {
+      "vertices": 0,
+      "faces": 0,
+      "expected_exit": 5,
+      "sha256": "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+    },
+    "grid8192": {
+      "vertices": 4225,
+      "faces": 8192,
+      "expected_exit": 3,
+      "oracle": {
+        "words": 32775,
+        "total": 4096.0,
+        "bounds": [
+          0.0,
+          0.0,
+          0.0,
+          64.0,
+          64.0,
+          0.0
+        ],
+        "worst": {
+          "absolute": {
+            "error": 0.0,
+            "face": 0,
+            "field": "nx",
+            "value": 0.0,
+            "reference": 0.0
+          },
+          "face_absolute": {
+            "error": 0.0,
+            "face": 0,
+            "field": "nx",
+            "value": 0.0,
+            "reference": 0.0
+          },
+          "relative": {
+            "error": 0.0,
+            "face": 0,
+            "field": "nx",
+            "value": 0.0,
+            "reference": 0.0
+          },
+          "face_relative": {
+            "error": 0.0,
+            "face": 0,
+            "field": "nx",
+            "value": 0.0,
+            "reference": 0.0
+          }
+        }
+      },
+      "sha256": "2782dd1c24ba54c8b7da9471acfcf59fa46a3b494ebf3d38e7c10262bf079f65"
+    }
+  },
+  "builds": {
+    "standalone_O0": {
+      "flags": [
+        "--linux-loopback",
+        "--opt",
+        "0"
+      ],
+      "exits": {
+        "winding": 0,
+        "degenerate": 0,
+        "scales": 0,
+        "grid32": 0,
+        "grid64": 0,
+        "invalid_late": 4,
+        "invalid_first": 4,
+        "nonfinite": 6,
+        "empty_vertices": 5,
+        "grid8192": 3,
+        "wrong_normal": 7,
+        "wrong_area": 7,
+        "wrong_total": 8,
+        "wrong_bound": 8,
+        "short_payload": 1,
+        "short_trailer": 8,
+        "trailing_byte": 1
+      },
+      "valid_faces": 110,
+      "checked_scalars": 475
+    },
+    "codegen_O2": {
+      "flags": [
+        "--linux-loopback",
+        "--opt",
+        "2"
+      ],
+      "toolchain": {
+        "schema": 1,
+        "pipeline": "codegen",
+        "llc": "19.1.7",
+        "opt": null,
+        "level": 2
+      },
+      "exits": {
+        "winding": 0,
+        "degenerate": 0,
+        "scales": 0,
+        "grid32": 0,
+        "grid64": 0,
+        "invalid_late": 4,
+        "invalid_first": 4,
+        "nonfinite": 6,
+        "empty_vertices": 5,
+        "grid8192": 3,
+        "wrong_normal": 7,
+        "wrong_area": 7,
+        "wrong_total": 8,
+        "wrong_bound": 8,
+        "short_payload": 1,
+        "short_trailer": 8,
+        "trailing_byte": 1
+      },
+      "valid_faces": 110,
+      "checked_scalars": 475
+    },
+    "full_O2": {
+      "flags": [
+        "--linux-loopback",
+        "--opt",
+        "2"
+      ],
+      "toolchain": {
+        "schema": 1,
+        "pipeline": "default<O2>",
+        "llc": "19.1.7",
+        "opt": "19.1.7",
+        "level": 2
+      },
+      "exits": {
+        "winding": 0,
+        "degenerate": 0,
+        "scales": 0,
+        "grid32": 0,
+        "grid64": 0,
+        "invalid_late": 4,
+        "invalid_first": 4,
+        "nonfinite": 6,
+        "empty_vertices": 5,
+        "grid8192": 3,
+        "wrong_normal": 7,
+        "wrong_area": 7,
+        "wrong_total": 8,
+        "wrong_bound": 8,
+        "short_payload": 1,
+        "short_trailer": 8,
+        "trailing_byte": 1
+      },
+      "valid_faces": 110,
+      "checked_scalars": 475
+    },
+    "C17": {
+      "flags": [
+        "-std=c17",
+        "-O3",
+        "-fno-fast-math",
+        "-ffp-contract=off",
+        "-Wall",
+        "-Wextra"
+      ],
+      "compiler": "cc (Debian 14.2.0-19) 14.2.0",
+      "exits": {
+        "winding": 0,
+        "degenerate": 0,
+        "scales": 0,
+        "grid32": 0,
+        "grid64": 0,
+        "invalid_late": 4,
+        "invalid_first": 4,
+        "nonfinite": 6,
+        "empty_vertices": 5,
+        "grid8192": 0,
+        "wrong_normal": 7,
+        "wrong_area": 7,
+        "wrong_total": 8,
+        "wrong_bound": 8,
+        "short_payload": 1,
+        "short_trailer": 8,
+        "trailing_byte": 1
+      },
+      "valid_faces": 8302,
+      "checked_scalars": 33250
+    },
+    "C++20": {
+      "flags": [
+        "-x",
+        "c++",
+        "-std=c++20",
+        "-O3",
+        "-fno-fast-math",
+        "-ffp-contract=off",
+        "-Wall",
+        "-Wextra"
+      ],
+      "compiler": "c++ (Debian 14.2.0-19) 14.2.0",
+      "exits": {
+        "winding": 0,
+        "degenerate": 0,
+        "scales": 0,
+        "grid32": 0,
+        "grid64": 0,
+        "invalid_late": 4,
+        "invalid_first": 4,
+        "nonfinite": 6,
+        "empty_vertices": 5,
+        "grid8192": 0,
+        "wrong_normal": 7,
+        "wrong_area": 7,
+        "wrong_total": 8,
+        "wrong_bound": 8,
+        "short_payload": 1,
+        "short_trailer": 8,
+        "trailing_byte": 1
+      },
+      "valid_faces": 8302,
+      "checked_scalars": 33250
+    },
+    "Rust": {
+      "flags": [
+        "--edition=2021",
+        "-C",
+        "opt-level=3"
+      ],
+      "compiler": "rustc 1.85.1 (4eb161250 2025-03-15) (built from a source tarball)",
+      "exits": {
+        "winding": 0,
+        "degenerate": 0,
+        "scales": 0,
+        "grid32": 0,
+        "grid64": 0,
+        "invalid_late": 4,
+        "invalid_first": 4,
+        "nonfinite": 6,
+        "empty_vertices": 5,
+        "grid8192": 0,
+        "wrong_normal": 7,
+        "wrong_area": 7,
+        "wrong_total": 8,
+        "wrong_bound": 8,
+        "short_payload": 1,
+        "short_trailer": 8,
+        "trailing_byte": 1
+      },
+      "valid_faces": 8302,
+      "checked_scalars": 33250
+    }
+  },
+  "unsupported": {
+    "grid8192": "The contiguous C100 driver uses 256-cell arrays. Its capacity is 85 vertices and 64 triangles."
+  },
+  "installation": {
+    "c100": "706240e224762bb4a2b79054f0b4ca16d51ae80f7d5de561896fe5bb06698ba1",
+    "c100-plan": "e0ebd117737e13e87bdb914e4a176e2bbea4c3aef0993bb0e6506fcda44956e5",
+    "c100-ir": "bcbc5447caf3ad519e0c5fa5584854c32483d032ed5dfae7ff273c53118970eb"
+  }
+}
