@@ -692,6 +692,101 @@ def codec_source(writing=False, width=32, order="little"):
     return (src + f"return Ok({value});}}").encode()
 
 
+CURSOR_CASES = {
+    "locate": ("slice-scan-v2", "ind", 15, """#pure #terminates
+        usize locate(slice<u16> a,u16 v) #ensures(result<=a.len){
+        usize i=0;while(i<a.len)#invariant(i<=a.len)#decreases(a.len-i){
+        if(a[i]==v){return i;}i=i+1;}return a.len;}"""),
+    "set_all": ("slice-fill-v1", "fil", 12, """#effects(external) #terminates
+        void set_all(i16 v,slice_mut<i16> a){usize i=0;
+        while(a.len>i)#invariant(i<=a.len)#decreases(a.len-i){
+        a[i]=v;i=i+1;}return;}"""),
+    "order": ("slice-compare-v1", "lex", 20, """#pure #terminates
+        i32 order(slice<i16> a,slice<i16> b)
+        #ensures(-1<=result&&result<=1)#ensures(result!=0||a.len==b.len){
+        usize i=0;while(i<a.len&&i<b.len)#invariant(i<=a.len&&i<=b.len)#decreases(b.len-i){
+        i16 x=a[i];i16 y=b[i];if(y>x){return -1;}if(x>y){return 1;}i=i+1;}
+        if(a.len<b.len){return -1;}if(a.len>b.len){return 1;}return 0;}"""),
+    "bisect": ("slice-bisect-v2", "bis", 29, """#pure #terminates
+        usize bisect(slice<u16> a,u16 v)#ensures(result<=a.len){
+        usize lo=0;usize hi=a.len;while(lo<hi)#invariant(lo<=hi&&hi<=a.len)#decreases(hi-lo){
+        usize mid=lo+(hi-lo)/2;if(a[mid]<v){lo=mid+1;continue;}hi=mid;}return lo;}"""),
+    "allowed": ("byte-range-v1", "rng", 24, """#pure #terminates
+        bool allowed(slice<u8> a,usize s,usize e){if(e>a.len||s>e){return false;}
+        usize i=s;while(i<e)#invariant(i<=e&&e<=a.len)#decreases(e-i){
+        u8 x=a[i];if(x<20||x>=220){return false;}i=i+1;}return true;}""")
+}
+
+
+def check_cursors(issue, replay, interchange):
+    sources = {}
+    proofs = {}
+    for name,(rule,label,count,body) in CURSOR_CASES.items():
+        src = sources[name] = ("module cursors;" + body).encode()
+        proof = proofs[name] = interchange(src,name)
+        row = json.loads(replay(src,proof,name))
+        assert row["rule"] == rule and row["signed"] == (name in ("set_all","order"))
+        if name == "allowed":
+            assert row["acceptedBytes"] == list(range(20,220))
+        if name == "bisect":
+            assert row["conditional"]["assumption"] == "nondecreasing(a)"
+        lines = proof.splitlines(keepends=True)
+        base = next(i for i,line in enumerate(lines) if line.startswith(label.encode()+b" "))
+        assert len(lines)-base == count
+        # Every coefficient, reference, order class, region, mask limb
+        # and exit is checked. Exercise every field of every proof row.
+        for i in range(base,len(lines)):
+            for j in range(1,5):
+                words = lines[i].split()
+                words[j] = str(int(words[j])+1).encode()
+                forged = b"".join(lines[:i]+[b" ".join(words)+b"\n"]+lines[i+1:])
+                assert replay(src,forged,name,1).startswith(b"E0700")
+        for extra in (proof+lines[-1], proof[:-1], b"".join(lines[:-1])):
+            assert replay(src,extra,name,1).startswith(b"E0700")
+
+    # Every relation has a first-match proof. For bisection only
+    # the strict less-than test establishes a conditional lower bound.
+    for op in OPS:
+        scan = sources["locate"].replace(b"]==v", b"]"+op.encode()+b"v")
+        assert json.loads(replay(scan,interchange(scan,"locate"),"locate"))["predicate"] == "a[i]"+op+"v"
+        bs = sources["bisect"].replace(b"]<v", b"]"+op.encode()+b"v")
+        evidence = interchange(bs,"bisect")
+        report = json.loads(replay(bs,evidence,"bisect"))
+        assert ("conditional" in report) == (op=="<")
+        assert report["rule"] == ("slice-bisect-v2" if op=="<" else "slice-bisect-v1")
+        if op!="<":
+            assert replay(bs,proofs["bisect"],"bisect",1).startswith(b"E0700")
+
+    # Matching edits to the statement and the header cannot authorize
+    # a false iteration, order, guard result or byte mask.
+    for name,old,new,claim,replacement in (
+            ("order", "y>x", "y<x", "y>x", "y<x"),
+            ("allowed", "x<20", "x<21", "x<20", "x<21"),
+            ("allowed", "return true;", "return false;", "return true", "return false"),
+            ("allowed", "e>a.len", "e>=a.len", "e>a.len", "e>=a.len"),
+            ("locate", "i=i+1", "i=i+0", "i=i+1", "i=i+0"),
+            ("set_all", "i=i+1", "i=i+2", "i=i+1", "i=i+2"),
+            ("bisect", "(hi-lo)/2", "(hi-lo)/1", "(hi-lo)/2", "(hi-lo)/1")):
+        changed = sources[name].replace(old.encode(),new.encode(),1)
+        forged = proofs[name].replace(claim.encode(),replacement.encode(),1)
+        assert changed != sources[name] and forged != proofs[name]
+        assert replay(changed,forged,name,1).startswith(b"E0700")
+
+    for name,old,new in (
+            ("order", "i16 y=b[i]", "i16 y=a[i]"),
+            ("locate", "return i;", "return a.len;"),
+            ("locate", "i=i+1", "i=i+1;#check(true)"),
+            ("set_all", "a[i]=v", "a[i]=v;a[i]=v"),
+            ("set_all", "a[i]=v", "a[i]=0"),
+            ("bisect", "hi=mid", "hi=mid;#check(true)"),
+            ("allowed", "u8 x=a[i]", "u8 x=0"),
+            ("allowed", "x>=220", "x>=x")):
+        changed = sources[name].replace(old.encode(),new.encode())
+        assert changed != sources[name]
+        assert replay(changed,proofs[name],name,1).startswith(b"E0700")
+        assert issue(changed,name,1).startswith(b"E0700")
+
+
 def check_codecs(issue, replay, interchange):
     for writing, width, order in product((False,True),(16,32),("little","big")):
         data = codec_source(writing,width,order)
@@ -1251,6 +1346,15 @@ def coverage(folder, stream, zero):
     assert [row["certificate"] for row in rows] == ["checked","rejected","checked"]
     assert not {"byteOrder","errorType"} & rows[1].keys()
 
+    # Clearing a range predicate must also clear the first scratch
+    # node. Exercise accepted and rejected goals followed by a predicate.
+    cursor = ("module consecutive;" + CURSOR_CASES["allowed"][3]).encode()
+    tail = b"bool whitespace(u8 v){return v==32||v==9;}"
+    assert scan(cursor+tail)["functions"][1]["acceptedBytes"] == [9,32]
+    rows = scan(cursor.replace(b"return true;",b"return false;")+tail,1)["functions"]
+    assert rows[0]["certificate"] == "rejected" and "acceptedMask" not in rows[0]
+    assert rows[1]["acceptedBytes"] == [9,32]
+
     # Cross-check source membership independently, including private
     # declarations, on every installed standard library module.
     total = 0
@@ -1278,6 +1382,12 @@ def coverage(folder, stream, zero):
             assert json.loads(run(folder,zero,"replay-proof",original,name,proof,"--json")) == ref
 
         for row, ref in zip(observed["functions"],baseline["functions"]):
+            if ref["rule"] in ("slice-scan-v2","slice-fill-v1","slice-bisect-v2","slice-compare-v1",
+                                "byte-range-v1"):
+                assert row["ok"] and row["width"] == ref["width"] and row["signed"] == ref["signed"]
+                for key in ("acceptedBytes", "acceptedMask", "predicate", "conditional"):
+                    assert row.get(key) == ref.get(key)
+                exchange(row,ref)
             if ref["rule"] in ("byte-map-v1", "byte-result-map-v1"):
                 name = ref["function"]
                 assert row["ok"] and row["outputMap"] == ref["outputMap"]
@@ -1435,6 +1545,7 @@ def exercise(folder, stream, zero):
     check_calls(issue, replay, interchange)
     check_predicates(issue, replay, interchange)
     check_partitions(issue, replay, interchange)
+    check_cursors(issue, replay, interchange)
     check_codecs(issue, replay, interchange)
     check_result_maps(issue, replay, interchange)
     check_maps(issue, replay, interchange)

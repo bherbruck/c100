@@ -7943,6 +7943,11 @@ i32 loopStatement(i32 t) {
     if (provingLoop()) {
         confirmBindings(t, writes, incoming, framed);
         loopExit(test, ignored, framed);
+        if (certificateMode() || liveRequired()) {
+            set(LEFT,t,test);
+            set(RIGHT,t,reg(INVARIANTS));
+            set(TYPE_BINDING,t,reg(VARIANT));
+        }
         save(VARIANT, priorVariant);
         save(INVARIANTS, priorInvariants);
         save(LOOP_HEADER, priorHeader);
@@ -8199,6 +8204,7 @@ i32 valueStatement(i32 t, i32 k) {
             i32 key = rangeExpr(root, 0);
             if (tracked(k)) { rangeEdge(0, s, key); }
             if (flowProof()) { flowLocal(s,k,root); }
+            certCursorStep(t,-s,root);
         } else {
             obligation(at(), root);
             if (k==U16 || k==U32) { certCodecStep(t,-s); }
@@ -8345,6 +8351,7 @@ i32 valueStatement(i32 t, i32 k) {
                 save(OWNED, reg(OWNED) + io_get(OPERAND, s));
             }
             if (provingLoop()) {
+                certCursorStep(t,target,reg(LAST_EXPR));
                 // A store changes no length. The graph records immutable
                 // snapshots of reads and never assumes any current element.
                 i32 key = rangeExpr(reg(LAST_EXPR), 0);
@@ -13715,6 +13722,1106 @@ void certMapReport() {
     /* ","checked":["byte-coverage","first-exit","arithmetic-safe","exact-values","termination"], */ irText6(7338491547910444578,7343654732628398436,7336231397916144045,3308403647062775330,8269322920587328613,3298789585051073129); irText4(8703920284597072115,7344160496070504929,7627913797751738739,3223041826508058862);
 }
 
+// A bounded loop keeps its test, unique invariant and measure on the
+// while token. On the statement semicolon, distinguish declaration
+// (-binding) from assignment (+place) and bind the exact start and RHS.
+// Leave the write history in LEFT/RIGHT/ARITY intact.
+void certCursorStep(i32 first,i32 target,i32 expr) {
+    if ((certificateMode() || liveRequired()) && terminating(reg(CURRENT)) && peek()==59) {
+        set(PUBLIC,at(),first);
+        set(VALUE,at(),target);
+        set(TYPE_BINDING,at(),expr);
+    }
+}
+
+// Cells 970..996 use the verifier's goal fields. The proof rows live
+// elsewhere and are never consulted when recognizing a typed loop.
+const i32 CERT_BISECT=9;
+const i32 CERT_FILL=10;
+const i32 CERT_LEX=11;
+const i32 CERT_FIRST=15;
+const i32 CERT_LOWER=16;
+bool cursorRule(i32 rule) {
+    return rule==CERT_BISECT || rule==CERT_LOWER || rule==CERT_FILL ||
+           rule==CERT_FIRST || rule==CERT_LEX || rule==CERT_RANGE;
+}
+i32 cur(i32 field) { return io_get(CERT_STATE,970+field); }
+void curSet(i32 field,i32 n) { set(CERT_STATE,970+field,n); }
+bool curPure(i32 s) {
+    i32 t=io_get(ARITY,s+1);
+    while (t<s && kind(t)!=PURE) { t=t+1; }
+    return t<s;
+}
+
+struct CursorStmt { i32 name; i32 expr; i32 next; };
+CursorStmt curStmt(i32 t,i32 ty) {
+    CursorStmt invalid=CursorStmt{name:0,expr:0,next:0};
+    i32 end=t;
+    while (kind(end)!=59) {
+        if (kind(end)==123 || kind(end)==125 || kind(end)==0) { return invalid; }
+        end=end+1;
+    }
+    if (io_get(PUBLIC,end)!=t || t==0) { return invalid; }
+    i32 name=valueType(end);
+    if (ty!=0) {
+        if (name>=0) { return invalid; }
+        name= -name;
+        if (name<t || name>=end || kind(name)!=ID || bindingType(name)!=ty) { return invalid; }
+    } else {
+        if (name<t || name>=end) { return invalid; }
+    }
+    i32 expr=io_get(TYPE_BINDING,end);
+    if (expr<t || expr>=end) { return invalid; }
+    return CursorStmt{name:name,expr:expr,next:end+1};
+}
+
+bool curLength(i32 t,i32 data) {
+    return kind(t)==LENGTH && valueType(t)==USIZE && certParameter(io_get(LEFT,t),data);
+}
+bool curBound(i32 test,i32 op,i32 i,i32 data) {
+    return kind(test)==op && certParameter(io_get(LEFT,test),i) && curLength(io_get(RIGHT,test),data);
+}
+bool curIndex(i32 t,i32 data,i32 i) {
+    return kind(t)==INDEX && certParameter(io_get(LEFT,t),data) &&
+           certParameter(io_get(RIGHT,t),i) && valueType(t)==element(bindingType(data));
+}
+bool curLoop(i32 t) {
+    if (kind(t)!=WHILE || kind(io_get(PUBLIC,t))!=123) { return false; }
+    i32 clause=io_get(RIGHT,t);
+    return kind(clause)==INVARIANT && io_get(RIGHT,clause)==0 && kind(io_get(TYPE_BINDING,t))==DECREASES;
+}
+i32 curInvariant(i32 t) { return io_get(LEFT,io_get(RIGHT,t)); }
+i32 curVariant(i32 t) { return io_get(LEFT,io_get(TYPE_BINDING,t)); }
+
+i32 curBranch(i32 t) {
+    if (kind(t)!=IF) { return 0; }
+    i32 brace=io_get(RIGHT,t);
+    if (kind(brace)!=123 || kind(brace+1)!=RETURN || kind(io_get(RIGHT,brace+1)+1)!=125) { return 0; }
+    return brace+1;
+}
+bool curLast(i32 t,i32 end) {
+    return kind(t)==RETURN && io_get(RIGHT,t)+1==end && kind(end)==125;
+}
+bool curTest(i32 t,i32 data,i32 i,i32 v) {
+    if (kind(t)!=IF) { return false; }
+    i32 test=io_get(LEFT,t);
+    curSet(5,certComparison(kind(test)));
+    return cur(5)>=0 && curIndex(io_get(LEFT,test),data,i) && certParameter(io_get(RIGHT,test),v);
+}
+bool curStep(CursorStmt step,i32 i,i32 base,i32 reversed) {
+    if (step.next==0 || !certParameter(step.name,i) || kind(step.expr)!=43 ||
+        valueType(step.expr)!=USIZE) { return false; }
+    i32 a=io_get(LEFT,step.expr);
+    i32 b=io_get(RIGHT,step.expr);
+    if (reversed>0) {
+        curSet(reversed,0);
+        if (certParameter(b,base)) {
+            curSet(reversed,1);
+            b=a;
+            a=io_get(RIGHT,step.expr);
+        }
+    }
+    curSet(6,certLiteral(b,USIZE));
+    return cur(6)>=0 && certParameter(a,base);
+}
+bool curPair(i32 t,i32 op,i32 a,i32 b) {
+    return kind(t)==op && certParameter(io_get(LEFT,t),a) && certParameter(io_get(RIGHT,t),b);
+}
+
+bool curBisect(i32 t,i32 end,i32 data,i32 v,i32 lo) {
+    CursorStmt upper=curStmt(t,USIZE);
+    if (upper.next==0 || !curLength(upper.expr,data) || !curLoop(upper.next)) { return false; }
+    i32 hi=upper.name;
+    t=upper.next;
+    i32 test=io_get(LEFT,t);
+    i32 inv=curInvariant(t);
+    i32 measure=curVariant(t);
+    curSet(4,certComparison(kind(test)));
+    if (cur(4)<0 || cur(4)>1 || !curPair(test,kind(test),lo,hi) || kind(inv)!=AND ||
+        !curPair(io_get(LEFT,inv),LE,lo,hi) || !curBound(io_get(RIGHT,inv),LE,hi,data) ||
+        !curPair(measure,45,hi,lo) || valueType(measure)!=USIZE) { return false; }
+    CursorStmt mid=curStmt(io_get(PUBLIC,t)+1,USIZE);
+    if (mid.next==0 || kind(mid.expr)!=43 || valueType(mid.expr)!=USIZE ||
+        !certParameter(io_get(LEFT,mid.expr),lo)) { return false; }
+    i32 div=io_get(RIGHT,mid.expr);
+    if (kind(div)!=47 || valueType(div)!=USIZE || !curPair(io_get(LEFT,div),45,hi,lo)) { return false; }
+    curSet(9,certLiteral(io_get(RIGHT,div),USIZE));
+    if (cur(9)<0 || !curTest(mid.next,data,mid.name,v)) { return false; }
+    i32 brace=io_get(RIGHT,mid.next);
+    if (kind(brace)!=123) { return false; }
+    CursorStmt take=curStmt(brace+1,0);
+    if (!curStep(take,lo,mid.name,0) || kind(take.next)!=CONTINUE ||
+        kind(take.next+1)!=59 || kind(take.next+2)!=125) { return false; }
+    CursorStmt skip=curStmt(take.next+3,0);
+    if (skip.next==0 || !certParameter(skip.name,hi) || !certParameter(skip.expr,mid.name) ||
+        kind(skip.next)!=125 || !curLast(skip.next+1,end)) { return false; }
+    i32 last=io_get(LEFT,skip.next+1);
+    curSet(7,0);
+    if (certParameter(last,lo)) { curSet(7,1); }
+    else { if (!certParameter(last,hi)) { return false; } }
+    curSet(2,CERT_BISECT);
+    if (cur(5)==0) { curSet(2,CERT_LOWER); }
+    curSet(10,cur(1));
+    return true;
+}
+
+bool curSingle(i32 t,i32 end,i32 data,i32 v,i32 i,bool fill) {
+    if (!curLoop(t)) { return false; }
+    i32 test=io_get(LEFT,t);
+    i32 measure=curVariant(t);
+    if (!curBound(curInvariant(t),LE,i,data) || kind(measure)!=45 || valueType(measure)!=USIZE ||
+        !curLength(io_get(LEFT,measure),data) || !certParameter(io_get(RIGHT,measure),i)) { return false; }
+    i32 op=certComparison(kind(test));
+    if (op<0 || op>3) { return false; }
+    if (op>1) {
+        if (!fill || !curLength(io_get(LEFT,test),data) || !certParameter(io_get(RIGHT,test),i)) { return false; }
+    } else { if (!curBound(test,kind(test),i,data)) { return false; } }
+    curSet(4,op%2);
+    t=io_get(PUBLIC,t)+1;
+    if (fill) {
+        curSet(2,CERT_FILL);
+        curSet(5,op/2);
+        CursorStmt store=curStmt(t,0);
+        if (store.next==0 || !curIndex(store.name,data,i) || !certParameter(store.expr,v)) { return false; }
+        CursorStmt step=curStmt(store.next,0);
+        if (!curStep(step,i,i,7) || kind(step.next)!=125) { return false; }
+        curSet(10,0);
+        if (step.next+1==end) { return true; }
+        curSet(10,1);
+        return curLast(step.next+1,end) && io_get(LEFT,step.next+1)==0;
+    }
+    curSet(2,CERT_FIRST);
+    curSet(9,cur(1));
+    i32 early=curBranch(t);
+    if (early==0 || !curTest(t,data,i,v) || !certParameter(io_get(LEFT,early),i)) { return false; }
+    CursorStmt step=curStmt(io_get(RIGHT,early)+2,0);
+    if (!curStep(step,i,i,0) || kind(step.next)!=125 || !curLast(step.next+1,end)) { return false; }
+    i32 last=io_get(LEFT,step.next+1);
+    curSet(7,0);
+    if (curLength(last,data)) { curSet(7,1); return true; }
+    return certParameter(last,i);
+}
+
+// Lexicographic exits encode -1,0,1 as 0,1,2. Only direct
+// literals qualify. Bind both arguments, even on an unreachable arm.
+i32 curOrder(i32 t) {
+    if (kind(t)==45 && kind(t+1)==INT && io_get(LEFT,t)==0 &&
+        io_get(RIGHT,t)==0 && magnitude(t+1,0)==1) { return 0; }
+    i32 n=certLiteral(t,I32);
+    if (n<0 || n>1) { return -1; }
+    return n+1;
+}
+
+bool curLexPost(i32 post,i32 a,i32 b) {
+    if (kind(post)!=ENSURES) { return false; }
+    i32 second=io_get(RIGHT,post);
+    if (kind(second)!=ENSURES || io_get(RIGHT,second)!=0) { return false; }
+    i32 bound=io_get(LEFT,post);
+    i32 zero=io_get(LEFT,second);
+    if (kind(bound)!=AND || kind(zero)!=OR) { return false; }
+    i32 low=io_get(LEFT,bound);
+    i32 high=io_get(RIGHT,bound);
+    i32 nz=io_get(LEFT,zero);
+    i32 eq=io_get(RIGHT,zero);
+    return kind(low)==LE && curOrder(io_get(LEFT,low))==0 && kind(io_get(RIGHT,low))==RESULT &&
+           kind(high)==LE && kind(io_get(LEFT,high))==RESULT && curOrder(io_get(RIGHT,high))==2 &&
+           kind(nz)==NE && kind(io_get(LEFT,nz))==RESULT && curOrder(io_get(RIGHT,nz))==1 &&
+           kind(eq)==EQ && curLength(io_get(LEFT,eq),a) && curLength(io_get(RIGHT,eq),b);
+}
+
+i32 curSide(i32 t,i32 a,i32 b,bool sizes) {
+    if (sizes) {
+        if (curLength(t,a)) { return 0; }
+        if (curLength(t,b)) { return 1; }
+    } else {
+        if (certParameter(t,a)) { return 0; }
+        if (certParameter(t,b)) { return 1; }
+    }
+    return -1;
+}
+
+i32 curExits(i32 t,i32 a,i32 b,i32 base) {
+    i32 j=0;
+    while (j<2) {
+        i32 ret=curBranch(t);
+        if (ret==0) { return 0; }
+        i32 test=io_get(LEFT,t);
+        i32 k=base+3*j;
+        curSet(k,curSide(io_get(LEFT,test),a,b,base==17));
+        curSet(k+1,certComparison(kind(test)));
+        curSet(k+2,curSide(io_get(RIGHT,test),a,b,base==17));
+        curSet(base+6+j,curOrder(io_get(LEFT,ret)));
+        if (cur(k)<0 || cur(k+1)<0 || cur(k+2)<0 || cur(base+6+j)<0) { return 0; }
+        t=io_get(RIGHT,ret)+2;
+        j=j+1;
+    }
+    return t;
+}
+
+bool curLex(i32 t,i32 end,i32 a,i32 b,i32 i) {
+    if (!curLoop(t)) { return false; }
+    i32 test=io_get(LEFT,t);
+    i32 inv=curInvariant(t);
+    i32 measure=curVariant(t);
+    if (kind(test)!=AND || kind(inv)!=AND || kind(measure)!=45 || valueType(measure)!=USIZE ||
+        !certParameter(io_get(RIGHT,measure),i)) { return false; }
+    curSet(7,curSide(io_get(LEFT,measure),a,b,true));
+    if (cur(7)<0) { return false; }
+    i32 x=io_get(LEFT,test);
+    i32 y=io_get(RIGHT,test);
+    curSet(4,certComparison(kind(x)));
+    curSet(5,certComparison(kind(y)));
+    if (cur(4)<0 || cur(4)>1 || cur(5)<0 || cur(5)>1 || !curBound(x,kind(x),i,a) ||
+        !curBound(y,kind(y),i,b) || !curBound(io_get(LEFT,inv),LE,i,a) ||
+        !curBound(io_get(RIGHT,inv),LE,i,b)) { return false; }
+    CursorStmt left=curStmt(io_get(PUBLIC,t)+1,element(bindingType(a)));
+    if (left.next==0 || !curIndex(left.expr,a,i)) { return false; }
+    CursorStmt right=curStmt(left.next,element(bindingType(b)));
+    if (right.next==0 || !curIndex(right.expr,b,i)) { return false; }
+    t=curExits(right.next,left.name,right.name,9);
+    if (t==0) { return false; }
+    CursorStmt step=curStmt(t,0);
+    if (!curStep(step,i,i,26) || kind(step.next)!=125) { return false; }
+    t=curExits(step.next+1,a,b,17);
+    if (t==0 || !curLast(t,end)) { return false; }
+    curSet(25,curOrder(io_get(LEFT,t)));
+    curSet(2,CERT_LEX);
+    return cur(25)>=0;
+}
+
+bool certCursor(i32 s,i32 body) {
+    i32 out=io_get(SYMBOL,s);
+    if ((out!=USIZE && out!=VOID && out!=I32) || io_get(ARITY,s)!=2 || asyncDecl(s) ||
+        !terminating(s) || (out!=VOID && !curPure(s))) { return false; }
+    i32 p=firstType(s);
+    i32 a=typeEnd(p)+1;
+    i32 b=typeEnd(nextType(p))+1;
+    curSet(9,0);
+    if (out==VOID && !sliceType(bindingType(a))) {
+        i32 swap=a; a=b; b=swap; curSet(9,1);
+    }
+    i32 ty=bindingType(a);
+    if (!sliceType(ty) || mutableSlice(ty)!=(out==VOID)) { return false; }
+    i32 item=element(ty);
+    if (item==USIZE || item==ISIZE || integerWidth(item)==0) { return false; }
+    i32 width=cast<i32>(integerWidth(item));
+    curSet(1,0);
+    if (width<0) { width= -width; curSet(1,1); }
+    curSet(0,width); curSet(8,64);
+    CursorStmt first=curStmt(body+1,USIZE);
+    if (first.next==0) { return false; }
+    curSet(3,certLiteral(first.expr,USIZE));
+    if (cur(3)<0) { return false; }
+    i32 post=io_get(ARITY,s-1);
+    i32 end=io_get(VALUE,s+1);
+    if (out==I32) {
+        return bindingType(b)==ty && curLexPost(post,a,b) && curLex(first.next,end,a,b,first.name);
+    }
+    if (bindingType(b)!=item) { return false; }
+    if (out==VOID) { return post==0 && curSingle(first.next,end,a,b,first.name,true); }
+    if (kind(post)!=ENSURES || io_get(RIGHT,post)!=0) { return false; }
+    i32 bound=io_get(LEFT,post);
+    if (kind(bound)!=LE || kind(io_get(LEFT,bound))!=RESULT || !curLength(io_get(RIGHT,bound),a)) { return false; }
+    if (kind(first.next)!=WHILE) { return curBisect(first.next,end,a,b,first.name); }
+    return curSingle(first.next,end,a,b,first.name,false);
+}
+
+void curType() {
+    if (cur(1)==1) { certByte(105); } else { certByte(117); }
+    certNumber(cur(0));
+}
+void curSign(i32 n) {
+    if (n==0) { certByte(45); certByte(49); }
+    else { certNumber(n-1); }
+}
+void curSideText(i32 base,i32 field) {
+    if (base==9) { certByte(120+cur(field)); }
+    else { certByte(97+cur(field)); /* .len */ certText(232355374); }
+}
+void curExitText(i32 base) {
+    i32 j=0;
+    while (j<2) {
+        /* if  */ certText(537449);
+        curSideText(base,base+3*j);
+        certComparisonText(cur(base+3*j+1));
+        curSideText(base,base+3*j+2);
+        /*  return  */ certText(18502132287764768);
+        curSign(cur(base+6+j)); certByte(10);
+        j=j+1;
+    }
+}
+void curStepText(i32 reverse) {
+    /* i= */ certText(7913);
+    if (reverse==0) { /* i+ */ certText(5609); }
+    certNumber(cur(6));
+    if (reverse!=0) { /* +i */ certText(13483); }
+    certByte(10);
+}
+void curHeader(i32 s,i32 rule) {
+    if (rule==CERT_RANGE) { curRangeHeader(s); return; }
+    if (rule==CERT_LEX) {
+        /* \nforall a b slice< */ certText(7008079746342581002); certText(4380752631181095200); curType();
+        /* > cursor usize64 returns i32\n */ certText(2370511469285003326); certText(8232810700047284725); certText(3734191759670737509); certText(1330);
+        certSignature(s);
+        /* \nrequires true\ni= */ certText(8343986276377655562); certText(34802112998980128); certNumber(cur(3));
+        /* \nwhile i */ certText(59253982144117642); certComparisonText(cur(4)); /* a.len&&i */ certText(59278206288205665); certComparisonText(cur(5));
+        /* b.len\ninvariant i<=a.len&&i<=b.len\ndecreases  */ certText(8565182759574378338); certText(4382710140335978849); certText(7587610404890325181); certText(7211876187865915068); certText(2371030434176610789);
+        certByte(97+cur(7)); /* .len-i\nx=a[i] y=b[i]\n */ certText(4463114831273752110); certText(6612682600038952417); certText(175849);
+        curExitText(9);
+        curStepText(cur(26));
+        curExitText(17);
+        /* return  */ certText(144547908498162); curSign(cur(25));
+        /* \nensures -1<=result<=1\nensures result!=0||a.len==b.len\n */ certText(2371030405214876298); certText(7848594577059420333); certText(8495965005318938228); certText(7848594576999510770); certText(7808546758460395764); certText(7983669885474404197); certText(10);
+        /* goals both-invariant-entries variant-bounds both-indices-safe both-invariant-steps add-safe strict-decrease termination equal-prefix first-difference exhaustion lexicographic-order result-range zero-implies-equal-lengths\ndependencies shared-slice-usize-v1 lexicographic-induction-v1\n */ certText(8421600492397295591); certText(7049201108892931816); certText(7337432135712340590); certText(8421035652367093875); certText(7080167855324131629); certText(7193255167368247919); certText(7080106347897518565); certText(8269694643146996335); certText(8127822614633361641); certText(7404988085942374515); certText(3308332971527557221); certText(2363210090105336548); certText(7631779987078296308); certText(3303820987822782319); certText(7623613158289668464); certText(7335690128536189426); certText(7561989103885726450); certText(7800722182083771105); certText(8125561624090803301); certText(8271867417172964584); certText(8240412384124565792); certText(8063017636289181537); certText(3307778816048067757); certText(7983669853875435749); certText(7341315034212612711); certText(2371030091134759534); certText(7847160776159163507); certText(7346962669904687593); certText(7193342819837967149); certText(3298789175661999087); certText(7989288596437284713); certText(21789485);
+        return;
+    }
+    /* \nforall a slice */ certText(7008079746342581002); certText(3497130670496);
+    if (rule==CERT_FILL) { /* _mut */ certText(245200607); }
+    certByte(60); curType(); /* > v  */ certText(69046334); curType(); /*  cursor usize64\n */ certText(8449258123291357600); certText(45781880845555);
+    if (rule==CERT_FILL) {
+        if (cur(9)==0) { /* parameters a v returns void\n */ certText(8271937338812969200); certText(8416041362253172851); certText(7265361395346815349); certText(10); }
+        else { /* parameters v a returns void\n */ certText(8271937338812969200); certText(8416041356616372339); certText(7265361395346815349); certText(10); }
+        certSignature(s);
+        /* \nrequires true\ni= */ certText(8343986276377655562); certText(34802112998980128); certNumber(cur(3));
+        /* \nwhile  */ certText(144237034879882);
+        if (cur(5)==0) { certByte(105); } else { /* a.len */ certText(29741487969); }
+        certComparisonText(2*cur(5)+cur(4));
+        if (cur(5)==1) { certByte(105); } else { /* a.len */ certText(29741487969); }
+        /* \ninvariant i<=a.len\ndecreases a.len-i\na[i]=v\n */ certText(7981407227835298954); certText(7338821252336472180); certText(8341677606339937646); certText(3304964152684460517); certText(787275539553994089);
+        curStepText(cur(7));
+        if (cur(10)==1) { /* return\n */ certText(47790885253874); } else { /* fallthrough\n */ certText(8493730929349177574); certText(177255); }
+        /* ensures each index in [0,a.len) written once with v\n */ certText(7296340672871462757); certText(8704212842323784161); certText(3369450659037033632); certText(8418296128297743084); certText(2363140170550326004); certText(48043724190967);
+        /* goals invariant-entry variant-bounds index-safe invariant-step add-safe strict-decrease exit-equality termination prefix-preservation written-value exact-coverage\ndependencies exclusive-slice-usize-v1 prefix-induction-v1\n */ certText(8565183516845307879); certText(7983395217023334753); certText(7049201108729624948); certText(8343406144912063086); certText(7054527928907576480); certText(7630654363381805798); certText(2369341623390517089); certText(2363152919114101345); certText(7334313917792696947); certText(8703913468744005987); certText(7627276630098672233); certText(7985928420716985588); certText(7342487003004041825); certText(7343004392343090406); certText(8593355716500683634); certText(7056216435204109554); certText(8414843714649291500); certText(7336231397916144045); certText(7983636901038486026); certText(7838483446232610019); certText(7627353317850118645); certText(3299989877565387491); certText(8706473131575351542); certText(8058016289947104429); certText(2789054190);
+        return;
+    }
+    /* requires true\n */ certText(2371030401997894386); certText(2898098548);
+    if (rule==CERT_FIRST) {
+        /* i= */ certText(7913); certNumber(cur(3));
+        /* \nwhile i */ certText(59253982144117642); certComparisonText(cur(4));
+        /* a.len\ninvariant i<=a.len\ndecreases a.len-i\nif a[i] */ certText(8565182759574378337); certText(4382710140335978849); certText(7334159780548423869); certText(7008110296946014563); certText(7409031937527477806); certText(25186201760);
+        certComparisonText(cur(5)); /* v return i\n */ certText(2368272932833890422); certText(1385);
+        curStepText(0);
+        /* return  */ certText(144547908498162);
+        if (cur(7)==1) { /* a.len */ certText(29741487969); } else { certByte(105); }
+        /* \nensures result<=a.len\n */ certText(2371030405214876298); certText(7024194466596319986); certText(2916709934);
+        certSignature(s);
+        /* \npredicate P(j)=a[j] */ certText(8413726095315875850); certText(6612116921059119205); certText(12010); certComparisonText(cur(5));
+        /* v\nensures result=first j in [0,a.len) with P(j) or a.len if none\n */ certText(8343986688151340406); certText(7384728454924171552); certText(7985589477737036137); certText(7983669885170101664); certText(2927484100052635689); certText(7808543594811757802); certText(7989307701230843749); certText(1381);
+        /* goals invariant-entry variant-bounds index-safe invariant-step add-safe strict-decrease early-bound exit-bound termination prefix-exclusion first-match absence\ndependencies shared-slice-usize-v1 first-match-induction-v1\n */ certText(8565183516845307879); certText(7983395217023334753); certText(7049201108729624948); certText(8343406144912063086); certText(7054527928907576480); certText(7630654363381805798); certText(2369341623390517089); certText(2363152919114101345); certText(7334313917792696947); certText(7046588805871663459); certText(7268202310444938866); certText(8493658533374341792); certText(7985928420716982894); certText(7342487003004041825); certText(8491976654388606182); certText(8351264917451175155); certText(7008061849983473396); certText(7334159470779005410); certText(7337365956439290608); certText(3299334873014915187); certText(7631302763577243251); certText(8274125179090334458); certText(3301577945464404595); certText(7989288596437284713); certText(21789485);
+        return;
+    }
+    /* lo= */ certText(1013740); certNumber(cur(3)); /*  hi=a.len\nwhile lo */ certText(7983669885206688800); certText(8059335770214382474);
+    certComparisonText(cur(4));
+    /* hi\ninvariant lo<=hi&&hi<=a.len\ndecreases hi-lo\nmid=lo+(hi-lo)/ */ certText(7630654363381445864); certText(7528597452884883297); certText(3369525842052485993); certText(7342432196325257964); certText(7808018281129408993); certText(3161441100493440367); certText(26642810735850536);
+    certNumber(cur(9));
+    /* \nif a[mid] */ certText(7265351688814965898); certText(93); certComparisonText(cur(5)); /* v set lo=mid+ */ certText(4458476801030410358); certText(91829485);
+    certNumber(cur(6));
+    /*  continue\nhi=mid\nreturn  */ certText(7344169566640796064); certText(8220638661670761482); certText(1129280535141);
+    if (cur(7)==1) { /* lo */ certText(14316); } else { /* hi */ certText(13544); }
+    /* \nensures result<=a.len\n */ certText(2371030405214876298); certText(7024194466596319986); certText(2916709934);
+    /* goals invariant-entry variant-bounds divisor-nonzero midpoint-safe index-safe increment-safe both-invariant-steps both-strict-decreases exit-bound termination\n */ certText(8565183516845307879); certText(7983395217023334753); certText(7049201108729624948); certText(8343406144912063086); certText(3307260189364351520); certText(7872784276186183662); certText(8312470043652534889); certText(8704212842323735393); certText(7196089226353998253); certText(7054527793886622450); certText(7591841534455591654); certText(3308381072740875118); certText(8421600492405750387); certText(3308332971527558888); certText(8343990395253355236); certText(8493658533374341792); certText(7985928420716982894); certText(373359802977);
+    if (rule==CERT_LOWER) {
+        certSignature(s);
+        /* \nconditional 1 nondecreasing(a)\nthen a[j]<v on [0,result) and a[j]>=v on [result,a.len)\n */ certText(8058016491563118986); certText(7989307686851916014); certText(7985954224877400804); certText(7983654674806363239); certText(8016928392980394144); certText(8495925878702133358); certText(7008044630516857452); certText(7988967597445444955); certText(3236315372462058912); certText(45418955872097);
+        /* then result=first i in [0,a.len) with a[i]>=v or a.len if none\n */ certText(8495925875611104372); certText(2371654924570163820); certText(7014570661420617833); certText(8418315131793536558); certText(8537411946351710312); certText(7983669885146019744); certText(777921514318705824);
+        /* conditional-goals prefix-less suffix-at-least first-position absence\n */ certText(7989288598012409827); certText(2371060605788059233); certText(7338817656463128944); certText(8706473166746696179); certText(8423850262975557805); certText(8061645261926724384); certText(7116394908276831475); certText(370918798067);
+        /* dependencies shared-slice-usize-v1 sorted-interval-induction-v1\n */ certText(7196073973044228836); certText(7342423507384201961); certText(8456518883067352804); certText(8304857283892786419); certText(8421068771405150575); certText(7268147268937431397); certText(3597451924044853749); certText(10);
+    } else {
+        /* dependencies shared-slice-usize-v1 integer-bisection-v1\n */ certText(7196073973044228836); certText(7342423507384201961); certText(8456518883067352804); certText(7584281343513507059); certText(7621418325850552942); certText(8528616471857263347); certText(1329);
+    }
+}
+void curPredicate() {
+    /* ,"predicate":"a[i] */ irText2(7045783925278118188,6760869555012678388);
+    i32 op=cur(5);
+    if (op==0 || op==1) { irByte(60); }
+    if (op==2 || op==3) { irByte(62); }
+    if (op==4) { irByte(61); }
+    if (op==5) { irByte(33); }
+    if (op!=0 && op!=2) { irByte(61); }
+    /* v" */ irText(4470);
+}
+
+const i32 CERT_RANGE=25;
+i32 curLiteralBool(i32 t) {
+    if (kind(t)==TRUE) { return 1; }
+    if (kind(t)==FALSE) { return 0; }
+    return -1;
+}
+
+bool curByteRange(i32 s,i32 body) {
+    if (io_get(SYMBOL,s)!=BOOL || io_get(ARITY,s)!=3 || asyncDecl(s) || !terminating(s) ||
+        io_get(ARITY,s-1)!=0) { return false; }
+    i32 p=firstType(s);
+    i32 data=typeEnd(p)+1;
+    i32 lo=typeEnd(nextType(p))+1;
+    i32 hi=typeEnd(nextType(nextType(p)))+1;
+    if (bindingType(data)!=SLICE_BASE+packElement(U8) || bindingType(lo)!=USIZE ||
+        bindingType(hi)!=USIZE) { return false; }
+    i32 invalid=curBranch(body+1);
+    if (invalid==0) { return false; }
+    i32 test=io_get(LEFT,body+1);
+    if (kind(test)!=OR) { return false; }
+    i32 a=io_get(LEFT,test);
+    i32 b=io_get(RIGHT,test);
+    curSet(3,certComparison(kind(a)));
+    curSet(5,certComparison(kind(b)));
+    curSet(9,curLiteralBool(io_get(LEFT,invalid)));
+    if (cur(3)<0 || cur(5)<0 || cur(9)<0 || !curBound(a,kind(a),hi,data) ||
+        !curPair(b,kind(b),lo,hi)) { return false; }
+    CursorStmt initial=curStmt(io_get(RIGHT,invalid)+2,USIZE);
+    i32 t=initial.next;
+    i32 i=initial.name;
+    if (t==0 || !certParameter(initial.expr,lo) || !curLoop(t)) { return false; }
+    test=io_get(LEFT,t);
+    curSet(4,certComparison(kind(test)));
+    i32 inv=curInvariant(t);
+    if (cur(4)<0 || cur(4)>1 || !curPair(test,kind(test),i,hi) || kind(inv)!=AND ||
+        !curPair(io_get(LEFT,inv),LE,i,hi) || !curBound(io_get(RIGHT,inv),LE,hi,data) ||
+        !curPair(curVariant(t),45,hi,i)) { return false; }
+    CursorStmt load=curStmt(io_get(PUBLIC,t)+1,U8);
+    if (load.next==0 || !curIndex(load.expr,data,i)) { return false; }
+    i32 bad=curBranch(load.next);
+    if (bad==0) { return false; }
+    CursorStmt step=curStmt(io_get(RIGHT,bad)+2,0);
+    if (!curStep(step,i,i,0) || kind(step.next)!=125 || !curLast(step.next+1,io_get(VALUE,s+1))) {
+        return false;
+    }
+    curSet(10,curLiteralBool(io_get(LEFT,bad)));
+    curSet(11,curLiteralBool(io_get(LEFT,step.next+1)));
+    if (cur(10)<0 || cur(11)<0) { return false; }
+    // Only closed rejection tests. A helper call would require its own
+    // bound child proof, never just a supplied acceptance mask.
+    curSet(12,io_get(LEFT,load.next));
+    // Include the scratch node in the coverage reset even on failure.
+    set(CERT_STATE,CERT_COUNT,1);
+    certStore(1,3,0); certStore(1,14,0);
+    if (!certPredicateTerm(1,cur(12),load.name,0) || certNode(1,3)!=0) { return false; }
+    curSet(0,8); curSet(1,0); curSet(2,CERT_RANGE); curSet(7,0); curSet(8,64);
+    return true;
+}
+
+void curBoolText(i32 n) {
+    if (n==0) { /* false */ certText(27354935526); } else { /* true */ certText(213743988); }
+}
+void curRangeHeader(i32 s) {
+    /* \nforall a slice<u8> s e usize64 returns bool\n */ certText(7008079746342581002); certText(4101357790595594656); certText(7631302316760289342); certText(8496488825442120442); certText(781866558818154354);
+    certSignature(s);
+    /* \nif e */ certText(27180774538); certComparisonText(cur(3));
+    /* a.len || s */ certText(2376195290458429281); certText(115); certComparisonText(cur(5));
+    /* e return  */ certText(2368272932833890405); curBoolText(cur(9));
+    /* \ni=s\nwhile i */ certText(7841791389778015370); certText(1724517); certComparisonText(cur(4));
+    /* e\ninvariant i<=e && e<=a.len\ndecreases e-i\nx=a[i]\nif bool postfix */ certText(7049201108892927333); certText(2756649286919273070); certText(7338821252336406566); certText(8341677606339937646); certText(4463114831253748197); certText(7080110825624202721); certText(7415686405878921199); certText(15465);
+    certPostfix(1);
+    /*  return  */ certText(18502132287764768); curBoolText(cur(10));
+    /* \ni=i+ */ certText(11763938442); certNumber(cur(6));
+    /* \nreturn  */ certText(18502132287764746); curBoolText(cur(11));
+    certByte(10);
+    /* goals ["invalid-range-false","empty-range-true","index-safe","add-safe","invariant-step","strict-decrease","exact-accepted-set","all-members","termination"]\ndependencies shared-slice-usize-v1 byte-range-induction-v1\n */ certText(7585589025241069543); certText(7053964292849695598); certText(7343034591868449774); certText(3311222727228560930); certText(8495426544040915186); certText(8704212842326987109); certText(7008921629700422061); certText(3190122169756250724); certText(7981407227835298978); certText(2474881404469303028); certText(7334313917792696947); certText(2474881030230210915); certText(7189862043191114853); certText(8416046202289469541); certText(7339380194893403682); certText(8378015920204378477); certText(8058016219359050085); certText(7983689367876489582); certText(8305146986948702948); certText(7627353317546176744); certText(3299989877565387491); certText(8240346689341757686); certText(8487520902961559393); certText(748681033535879779);
+}
+
+void curRangeDerive() {
+    curSet(27,0);
+    if (curOfferCursorRows(0)!=0) { certReject(); }
+    certOffer(6,10,1,6,1);
+    certOffer(7,4,1,7,0);
+    certOffer(8,7,1,4,1);
+    i32 i=0;
+    while (i<6) {
+        i32 op=cur(3+2*(i/3));
+        i32 proceed=1;
+        if (certOrdered(op,i%3,1)) { proceed=0; }
+        certOffer(9+i,i/3,i%3,op,proceed);
+        i=i+1;
+    }
+    certOffer(15,0,1,10,1);
+    certOffer(16,0,0,1,8); certOffer(17,0,1,2,11);
+    certOffer(18,1,0,10,14); certOffer(19,0,3,1,16);
+    certSetFrom(cur(12),20,true);
+}
+
+bool curRangeCheck() {
+    if (cur(7)!=0 || cur(9)!=0 || cur(10)!=0 || cur(11)!=1 ||
+        !curCursorInduction() || !curInduction(14,10,6) || !curInduction(15,4,7) ||
+        !curInduction(16,7,4) || !certExactRow(15,0,1,10,1)) { return false; }
+    i32 i=0;
+    while (i<6) {
+        i32 op=cur(3+2*(i/3));
+        i32 proceed=1;
+        if (i%3==2) { proceed=0; }
+        if (certOrdered(op,i%3,1)!=(proceed==0) || !certExactRow(9+i,i/3,i%3,op,proceed)) {
+            return false;
+        }
+        i=i+1;
+    }
+    // Empty prefix, extension by exactly one byte, rejection witness,
+    // exhaustion. Check the complement of the rejection test on all bytes.
+    return cur(6)==1 && certExactRow(16,0,0,1,8) && certExactRow(17,0,1,2,11) &&
+           certExactRow(18,1,0,10,14) && certExactRow(19,0,3,1,16) && certCheckSet(1,20,true);
+}
+
+// Cursor and interval checks from tools/cert.c100, reading only the
+// typed goals and the rows decoded by the stream checker.
+bool curCompareRank(i32 localAt, i32 x, i32 a, i32 b) {
+    return certOrdered(cur(localAt+1),certRank(cur(localAt),x,a,b),certRank(cur(localAt+2),x,a,b));
+}
+
+bool curFixedWidth() {
+    i32 width = cur(0);
+    return width == 8 || width == 16 || width == 32 || width == 64;
+}
+
+// Tags 6, 10, 11, 15, 21 and 25. Reuse four coefficients as (U, L, I, 1), where U is
+// the usize maximum, L the length and I the cursor at an arbitrary head.
+// The host binds the slice mode, exact loop, indexed access and exits.
+CertForm curScanForm(i32 id, i32 side) {
+    i64 localStart = cast<i64>(cur(3));
+    i64 gap = 1 - cast<i64>(cur(4 + side));
+    i64 stride = cast<i64>(cur(6));
+    // For 21 and 25 the initial I=S is symbolic. The entry case split
+    // proves L-S instead of a literal start at 0. Facts 1 and 8
+    // refer only to that initial I, never an arbitrary loop head.
+    if ((cur(2) == 21 || cur(2) == 25) && (id == 1 || id == 8)) {
+        return CertForm{u:0, x:1, y:-1, q:0};
+    }
+    // 1,2 from length type; 3 from cursor type; 4 the induction
+    // hypothesis; 5 the true guard; 6 a unit; 7 the false guard.
+    if (id == 1) { return CertForm{u:0, x:1, y:0, q:0}; }
+    if (id == 2) { return CertForm{u:1, x:-1, y:0, q:0}; }
+    if (id == 3) { return CertForm{u:0, x:0, y:1, q:0}; }
+    if (id == 4) { return CertForm{u:0, x:1, y:-1, q:0}; }
+    if (id == 5) { return CertForm{u:0, x:1, y:-1, q:-gap}; }
+    if (id == 6) { return CertForm{u:0, x:0, y:0, q:1}; }
+    if (id == 7) { return CertForm{u:0, x:-1, y:1, q:gap-1}; }
+    // 8: L-start >= 0 on entry. 9: U-(L-I) >= 0 at the head.
+    if (id == 8) { return CertForm{u:0, x:1, y:0, q:-localStart}; }
+    if (id == 9) { return CertForm{u:1, x:-1, y:1, q:0}; }
+    // 10: index strictly below L. 11: invariant on the successor.
+    // 12: successor fits. 13: L-I-1 dominates L-(I+stride).
+    if (id == 10 || id == 13) { return CertForm{u:0, x:1, y:-1, q:-1}; }
+    if (id == 11) { return CertForm{u:0, x:1, y:-1, q:-stride}; }
+    if (id == 12) { return CertForm{u:1, x:0, y:-1, q:-stride}; }
+    // For fill or a failed side of comparison, 14 combines the head invariant L-I and the false guard
+    // to give zero. Since both are nonnegative, this forces I = L.
+    if (id == 14 && (cur(2) == 10 || cur(2) == 11)) { return CertForm{u:0, x:0, y:0, q:0}; }
+    // Tag 15 also needs the equality I=L on exhaustion, even when
+    // the body explicitly returns L and fact 15 only bounds that L.
+    if (id == 16 && (cur(2) == 15 || cur(2) == 21 || cur(2) == 25)) { return CertForm{u:0, x:0, y:0, q:0}; }
+    // For scan, 14: early return I. 15: fallthrough I or L.
+    if (id == 14 || cur(7) == 0) { return CertForm{u:0, x:1, y:-1, q:0}; }
+    return CertForm{u:0, x:0, y:0, q:0};
+}
+
+// Every row derives its target as A + n*B. The allowed IDs enforce
+// premise scopes: no hypothesis on entry and no true guard on loop
+// exit. IDs less than 8 refer to the typed premises above. Fact 13
+// must contain fact 11 with unit weight, proving actual descent.
+bool curSideInduction(i32 side, i32 id, i32 left, i32 right) {
+    // Fact IDs 17..30 are solely about the second slice. Neither
+    // head invariant nor guard can justify a read on the other side.
+    i32 offset = side * 16;
+    i32 row = side * 7 + id - 8;
+    i32 a = certField(row, 0);
+    i32 p = certField(row, 1);
+    i32 b = certField(row, 2);
+    i32 r = certField(row, 3);
+    if (left >= id || right >= id || p != 1 || r < 0 ||
+        a != left + offset || b != right + offset) { return false; }
+    CertForm first = curScanForm(left,side);
+    CertForm second = curScanForm(right,side);
+    CertForm target = curScanForm(id,side);
+    // Coefficients and nonnegative weights have magnitude <= 2^31-1.
+    i64 n = cast<i64>(r);
+    return first.u + n*second.u == target.u &&
+           first.x + n*second.x == target.x &&
+           first.y + n*second.y == target.y &&
+           first.q + n*second.q == target.q;
+}
+
+bool curInduction(i32 id, i32 left, i32 right) {
+    return curSideInduction(0,id,left,right);
+}
+
+bool curCursorInduction() {
+    if (!curFixedWidth() || cur(8) != 64 || cur(3) < 0 || cur(6) < 0 ||
+        cur(4) < 0 || cur(4) > 1) { return false; }
+    return curInduction(8,1,6) && curInduction(9,2,3) && curInduction(10,5,6) &&
+           curInduction(11,10,6) && curInduction(12,11,2) && curInduction(13,11,6);
+}
+
+// Tag 15. At each head no j in [0,I) satisfies a[j] op v.
+// Endpoints 0,1,2,3 denote zero, I, I+stride and L. A stable shared
+// slice and unchanged parameter preserve the prefix between heads.
+bool curFirstMatch() {
+    if (!curInduction(16,7,4)) { return false; }
+    // The typed order and entry position are fixed for all cases.
+    if (cur(9) < 0 || cur(9) > 1 || cur(3) != 0 ||
+        certField(9,0) != 0 || certField(9,1) != cur(0) ||
+        certField(9,2) != cur(9) || certField(9,3) != 8) { return false; }
+    // Preserve [0,I) on both paths. Fact 4 places it within [0,L).
+    if (certField(10,0) != 0 || certField(10,1) != 1 ||
+        certField(10,2) != 1 || certField(10,3) != 4) { return false; }
+    i32 order = 0;
+    while (order < 3) {
+        // Compare the actual element to the value in less, equal and
+        // greater order. Rank one represents the parameter.
+        i32 row = 11 + order;
+        if (certField(row,0) != order || certField(row,1) != cur(5)) { return false; }
+        if (certOrdered(cur(5),order,1)) {
+            // Fact 10 gives a valid match at I. Return that very
+            // index (14) after the inherited nonmatching prefix.
+            if (certField(row,2) != 1 || certField(row,3) != 14) { return false; }
+        } else {
+            // The singleton [I,I+1) is a miss, so adjoining it proves
+            // the invariant for exactly the successor in fact 11.
+            if (cur(6) != 1 || certField(row,2) != 2 || certField(row,3) != 11) {
+                return false;
+            }
+        }
+        order = order + 1;
+    }
+    // Fact 16 makes [0,I) all of [0,L). The actual final return
+    // selects I or L, both equal to the absence sentinel.
+    i32 exit = 1;
+    if (cur(7) == 1) { exit = 3; }
+    return certField(14,0) == 0 && certField(14,1) == 3 &&
+           certField(14,2) == exit && certField(14,3) == 16;
+}
+
+i32 curCheckScan() {
+    if (cur(5) < 0 || cur(5) > 5 || cur(7) < 0 || cur(7) > 1) { return 1; }
+    if (!curCursorInduction() || !curInduction(14,10,6) || !curInduction(15,4,7)) { return 1; }
+    if (cur(2) == 15 && !curFirstMatch()) { return 1; }
+    return 0;
+}
+
+// Tag 10. At a loop head, [0,I) was written once with V and [I,L)
+// has not been written. Each evidence row names a half-open interval
+// with endpoints 0=zero, 1=I, 2=I+stride, 3=L, its source and a fact.
+// Source 0 is untouched, 1 inherits the filled prefix, and 2+p means
+// this iteration stores the value of parameter p (zero based).
+bool curWholeRegion(i32 row, i32 source, i32 fact_id) {
+    return certField(row,0) == 0 && certField(row,1) == 3 &&
+           certField(row,2) == source && certField(row,3) == fact_id;
+}
+
+i32 curCheckFill() {
+    i32 slice_slot = cur(9);
+    if (slice_slot < 0 || slice_slot > 1 || cur(10) < 0 || cur(10) > 1 ||
+        cur(5) < 0 || cur(5) > 1 || cur(7) < 0 || cur(7) > 1) { return 1; }
+    if (!curCursorInduction() || !curInduction(14,4,7)) { return 1; }
+    // Empty prefix on entry. An empty slice witnesses a legal input.
+    if (cur(3) != 0 || !curWholeRegion(7,0,8)) { return 1; }
+    i32 lower = 0;
+    i32 row = 8;
+    while (row < 11) {
+        i32 upper = certField(row,1);
+        if (certField(row,0) != lower || upper != lower + 1) { return 1; }
+        i32 source = certField(row,2);
+        i32 fact_id = certField(row,3);
+        if (upper == 1) {
+            // Before I, the old prefix is unchanged by a store at I.
+            if (source != 1 || fact_id != 4) { return 1; }
+        } else {
+            if (upper == 2) {
+                // By fact 10 the store is in bounds. A unit stride makes
+                // this entire region the singleton I from the old suffix.
+                if (fact_id != 10 || cur(6) != 1 ||
+                    source < 2 || source > 3 || source - 2 == slice_slot) { return 1; }
+            } else {
+                // Fact 11 orders the new cursor before or at L. None of
+                // the cells in the remaining suffix have been touched.
+                if (source != 0 || fact_id != 11) { return 1; }
+            }
+        }
+        lower = upper;
+        row = row + 1;
+    }
+    // The partition covers the whole slice. On exit I = L by fact 14.
+    if (lower != 3 || !curWholeRegion(11,1,14)) { return 1; }
+    return 0;
+}
+// Tags 9 and 16. A row describes a nonnegative form in (U,L,A,B,Q,1), where
+// U is the usize maximum, L the shared length, A and B the two bounds,
+// and Q=floor((B-A)/D). The only rounded step uses integrality of Q.
+struct IntervalForm {
+    i64 u;
+    i64 len;
+    i64 lo;
+    i64 hi;
+    i64 q;
+    i64 one;
+};
+
+IntervalForm curIntervalFact(i32 id) {
+    i64 localStart = cast<i64>(cur(3));
+    i64 gap = 1 - cast<i64>(cur(4));
+    i64 stride = cast<i64>(cur(6));
+    i64 divisor = cast<i64>(cur(9));
+    // Type bounds L, U-L, A. Induction hypotheses B-A, L-B. Guard
+    // B-A-gap, unit 1. Only after checking the variant and D>0 may
+    // the quotient premises Q and B-A-DQ be used.
+    if (id == 1) { return IntervalForm{u:0,len:1,lo:0,hi:0,q:0,one:0}; }
+    if (id == 2) { return IntervalForm{u:1,len:-1,lo:0,hi:0,q:0,one:0}; }
+    if (id == 3) { return IntervalForm{u:0,len:0,lo:1,hi:0,q:0,one:0}; }
+    if (id == 4) { return IntervalForm{u:0,len:0,lo:-1,hi:1,q:0,one:0}; }
+    if (id == 5) { return IntervalForm{u:0,len:1,lo:0,hi:-1,q:0,one:0}; }
+    if (id == 6) { return IntervalForm{u:0,len:0,lo:-1,hi:1,q:0,one:-gap}; }
+    if (id == 7) { return IntervalForm{u:0,len:0,lo:0,hi:0,q:0,one:1}; }
+    if (id == 8) { return IntervalForm{u:0,len:0,lo:0,hi:0,q:1,one:0}; }
+    if (id == 9) { return IntervalForm{u:0,len:0,lo:-1,hi:1,q:-divisor,one:0}; }
+    // Initial L-start, U-B, U-(B-A).
+    if (id == 10) { return IntervalForm{u:0,len:1,lo:0,hi:0,q:0,one:-localStart}; }
+    if (id == 11) { return IntervalForm{u:1,len:0,lo:0,hi:-1,q:0,one:0}; }
+    if (id == 12) { return IntervalForm{u:1,len:0,lo:1,hi:-1,q:0,one:0}; }
+    // B-A-2Q, 2(B-A-Q)-1, B-A-Q-1. Since M=A+Q, the last
+    // form gives M<B and strict progress on the high update B'=M.
+    if (id == 13) { return IntervalForm{u:0,len:0,lo:-1,hi:1,q:-2,one:0}; }
+    if (id == 14) { return IntervalForm{u:0,len:0,lo:-2,hi:2,q:-2,one:-1}; }
+    if (id == 15) { return IntervalForm{u:0,len:0,lo:-1,hi:1,q:-1,one:-1}; }
+    // Index and addition bounds L-M-1 and U-M-1.
+    if (id == 16) { return IntervalForm{u:0,len:1,lo:-1,hi:0,q:-1,one:-1}; }
+    if (id == 17) { return IntervalForm{u:1,len:0,lo:-1,hi:0,q:-1,one:-1}; }
+    // Low update A'=M+stride. B-A', U-A', A'-A-1.
+    if (id == 18) { return IntervalForm{u:0,len:0,lo:-1,hi:1,q:-1,one:-stride}; }
+    if (id == 19) { return IntervalForm{u:1,len:0,lo:-1,hi:0,q:-1,one:-stride}; }
+    if (id == 20) { return IntervalForm{u:0,len:0,lo:0,hi:0,q:1,one:stride-1}; }
+    // L-M for the high update. Q>=0 gives A<=M.
+    if (id == 21) { return IntervalForm{u:0,len:1,lo:-1,hi:0,q:-1,one:0}; }
+    // Only on exhaustion: 23 is the false guard A-B+gap-1.
+    // Together with fact 4 it forces A=B, even for an empty slice.
+    if (id == 23) { return IntervalForm{u:0,len:0,lo:1,hi:-1,q:0,one:gap-1}; }
+    if (id == 24) { return IntervalForm{u:0,len:0,lo:0,hi:0,q:0,one:0}; }
+    // Both exits L-A and L-B follow without the true guard.
+    if (cur(7) == 1) { return IntervalForm{u:0,len:1,lo:-1,hi:0,q:0,one:0}; }
+    return IntervalForm{u:0,len:1,lo:0,hi:-1,q:0,one:0};
+}
+
+bool curIntervalRow(i32 id, i32 left, i32 right) {
+    i32 row = id - 10;
+    i32 a = certField(row,0);
+    i32 p = certField(row,1);
+    i32 b = certField(row,2);
+    i32 n = certField(row,3);
+    if (a != left || b != right || a >= id || b >= id || n < 0) { return false; }
+    IntervalForm first = curIntervalFact(a);
+    IntervalForm second = curIntervalFact(b);
+    IntervalForm target = curIntervalFact(id);
+    if (id == 15) {
+        // Check first = 2*target+1. A negative integer target would
+        // imply first <= -1, contradicting the preceding row.
+        return p == 2 && n == 1 && first.u == 2*target.u && first.len == 2*target.len &&
+               first.lo == 2*target.lo && first.hi == 2*target.hi &&
+               first.q == 2*target.q && first.one == 2*target.one+1;
+    }
+    // Other rows add two nonnegative forms. All coefficient magnitudes
+    // and weights are <= 2^31-1. Their product plus one coefficient fits.
+    i64 k = cast<i64>(n);
+    return p == 1 && first.u + k*second.u == target.u &&
+           first.len + k*second.len == target.len && first.lo + k*second.lo == target.lo &&
+           first.hi + k*second.hi == target.hi && first.q + k*second.q == target.q &&
+           first.one + k*second.one == target.one;
+}
+
+bool curExactRow(i32 row, i32 a, i32 b, i32 c, i32 d) {
+    return certField(row,0) == a && certField(row,1) == b &&
+           certField(row,2) == c && certField(row,3) == d;
+}
+
+// Only under assumption 1 (nondecreasing input). The lower prefix
+// [0,A) is below v and the upper suffix [B,L) is at least v. Endpoint
+// IDs 0..5 denote 0,A,M,M+1,B,L. The shared input and key are stable.
+// Compare both the pivot and any newly excluded element to v, using
+// ranks 0,1,2 for less, equal and greater. There are nine pairs.
+bool curSortedStep(i32 pivot, i32 localElement) {
+    i32 row = 18 + 3*pivot + localElement;
+    if (certField(row,0) != pivot || certField(row,1) != localElement) { return false; }
+    i32 left = certField(row,2);
+    i32 right = certField(row,3);
+    if (certOrdered(cur(5),pivot,1)) {
+        // Low update extends the prefix by [A,M+1). For every j
+        // there, j<=M implies a[j]<=a[M], so its rank cannot exceed
+        // the pivot rank. Equal ranks must still be considered.
+        if (localElement > pivot) { return left == 0 && right == 0; }
+        return left == 1 && right == 3 && localElement < 1;
+    }
+    // High update extends the suffix by [M,B). Every j there is
+    // at least M, so its rank cannot be below the pivot rank.
+    if (localElement < pivot) { return left == 0 && right == 0; }
+    return left == 2 && right == 4 && localElement >= 1;
+}
+
+bool curSortedPosition() {
+    // Bind exactly a[mid]<v, the element order and the named premise.
+    if (cur(5) != 0 || cur(10) < 0 || cur(10) > 1 ||
+        certField(13,0) != 1 || certField(13,1) != cur(0) ||
+        certField(13,2) != cur(10) || certField(13,3) != cur(5)) { return false; }
+    // Establish A=B on exit independently of the sortedness premise.
+    if (!curIntervalRow(24,23,4)) { return false; }
+    // Both regions start empty. Inherit [0,A) and [B,L) on both
+    // updates. Facts 4 and 5 place the endpoints in the original slice.
+    if (cur(3) != 0 || !curExactRow(15,0,0,5,5) ||
+        !curExactRow(16,0,1,1,4) || !curExactRow(17,4,5,1,5)) { return false; }
+    // Facts 8 and 15 give A<=M<B. The unit increment is essential
+    // for the new prefix to include M but no unexamined index above M.
+    if (cur(6) != 1) { return false; }
+    i32 pivot = 0;
+    while (pivot < 3) {
+        i32 localElement = 0;
+        while (localElement < 3) {
+            if (!curSortedStep(pivot,localElement)) { return false; }
+            localElement = localElement + 1;
+        }
+        pivot = pivot + 1;
+    }
+    // [0,A) and [B,L) meet by fact 24. The returned endpoint is
+    // the first >= v (operator 3), or L when the suffix is empty.
+    i32 exit = 4;
+    if (cur(7) == 1) { exit = 1; }
+    return curExactRow(27,0,1,4,5) && curExactRow(28,exit,24,3,5);
+}
+
+i32 curCheckBisect() {
+    if (!curFixedWidth() || cur(8) != 64 || cur(3) < 0 || cur(6) < 0 ||
+        cur(4) < 0 || cur(4) > 1 || cur(5) < 0 || cur(5) > 5 ||
+        cur(7) < 0 || cur(7) > 1 || cur(9) <= 0) { return 1; }
+    if (!curIntervalRow(10,1,7) || !curIntervalRow(11,2,5) || !curIntervalRow(12,11,3) ||
+        !curIntervalRow(13,9,8) || !curIntervalRow(14,13,6) || !curIntervalRow(15,14,7) ||
+        !curIntervalRow(16,15,5) || !curIntervalRow(17,15,11) || !curIntervalRow(18,15,7) ||
+        !curIntervalRow(19,18,11) || !curIntervalRow(20,8,7) || !curIntervalRow(21,16,7) ||
+        !curIntervalRow(22,5,4)) { return 1; }
+    // All safety and termination checks above are unconditional.
+    if (cur(2) == 16 && !curSortedPosition()) { return 1; }
+    return 0;
+}
+
+// Tag 11. Each pair of loads is ordered by a unique pair of ranks
+// (0,0), (0,1) or (1,0). So are the lengths on exit. A proof row is
+// (exhausted mask, order, taken arm, outcome). Outcome 3 advances, and
+// outcomes 0..2 encode literal returns -1, 0, 1. Respect first match.
+bool curLexCase(i32 row, i32 mask, i32 x, i32 y) {
+    i32 localAt = 9;
+    if (mask != 0) { localAt = 17; }
+    i32 arm = 2;
+    if (curCompareRank(localAt,x,y,-1)) { arm = 0; }
+    else { if (curCompareRank(localAt+3,x,y,-1)) { arm = 1; } }
+    i32 outcome = 3;
+    if (arm != 2 || mask != 0) { outcome = cur(localAt+6+arm); }
+    i32 order = 1 + x - y;
+    if (certField(row,0) != mask || certField(row,1) != order ||
+        certField(row,2) != arm || certField(row,3) != outcome) { return false; }
+    // Advance by one exactly on equal elements, extending the common
+    // prefix. Every other path must return the sign of this pair.
+    if (mask == 0 && x == y) { return outcome == 3; }
+    if (outcome < 0 || outcome > 2) { return false; }
+    if (outcome == 1 && (mask != 3 || x != y)) { return false; }
+    return outcome == order;
+}
+
+i32 curCheckCompare() {
+    if (cur(5) < 0 || cur(5) > 1 || cur(7) < 0 || cur(7) > 1 ||
+        cur(26) < 0 || cur(26) > 1) { return 1; }
+    i32 field = 9;
+    while (field <= 25) {
+        i32 limit = 1;
+        if (field == 10 || field == 13 || field == 18 || field == 21) { limit = 5; }
+        if (field == 15 || field == 16 || field >= 23) { limit = 2; }
+        if (cur(field) < 0 || cur(field) > limit) { return 1; }
+        field = field + 1;
+    }
+    // Check both guarded reads, both preserved bounds and descent
+    // for both lengths. Either can supply the selected variant.
+    if (!curCursorInduction() || !curInduction(14,4,7) ||
+        !curSideInduction(1,8,1,6) || !curSideInduction(1,9,2,3) ||
+        !curSideInduction(1,10,5,6) || !curSideInduction(1,11,10,6) ||
+        !curSideInduction(1,12,11,2) || !curSideInduction(1,13,11,6) ||
+        !curSideInduction(1,14,4,7)) { return 1; }
+    // Empty prefix initially. At an arbitrary guarded head, unequal
+    // elements give the first difference. A unit stride leaves no gap.
+    if (cur(3) != 0 || cur(6) != 1) { return 1; }
+    i32 pair = 0;
+    while (pair < 3) {
+        i32 x = pair / 2;
+        i32 y = pair % 2;
+        if (!curLexCase(14 + pair,0,x,y)) { return 1; }
+        // On exit the conjunction failed. Facts 14 and 30 give I=L
+        // conditionally on the respective guard failing. Thus at least
+        // one length equals I, and neither is below I. The minimal rank
+        // is exactly the exhausted set, including both on a tie.
+        i32 mask = 0;
+        if (x == 0) { mask = 1; }
+        if (y == 0) { mask = mask + 2; }
+        if (!curLexCase(17 + pair,mask,x,y)) { return 1; }
+        pair = pair + 1;
+    }
+    return 0;
+}
+
+// Bounded issuer adapted from tools/derive.c100. Each call proposes
+// one row. Never write outside the candidate buffer.
+i32 cursorPush(i32 a,i32 b,i32 c,i32 d) {
+    i32 i=cur(27);
+    if (i>=29) { return 2; }
+    certOffer(i,a,b,c,d);
+    curSet(27,i+1);
+    return 0;
+}
+bool curOfferTake(i32 localStart, i32 x, i32 a, i32 b) {
+    auto ranks = [x, a, b];
+    i32 l = ranks[cast<usize>(cur(localStart))];
+    i32 r = ranks[cast<usize>(cur(localStart + 2))];
+    i32 op = cur(localStart + 1);
+    if (l == r) { return op == 1 || op == 3 || op == 4; }
+    if (l < r) { return op == 0 || op == 1 || op == 5; }
+    return op == 2 || op == 3 || op == 5;
+}
+// The next cursor needs slack 1-stride for preservation and stride-1
+// for progress. Offer nonnegative weights and let the kernel establish
+// both equations against the source. The two witnesses cannot compensate
+// for one another.
+i32 curOfferCursorRows(i32 base) {
+    i32 stride = cur(6);
+    i32 room = 0;
+    i32 drop = 0;
+    if (stride == 0) { room = 1; }
+    if (stride > 1) { drop = stride - 1; }
+    if (cursorPush(base+1,1,base+6,0) != 0 || cursorPush(base+2,1,base+3,1) != 0 ||
+        cursorPush(base+5,1,base+6,0) != 0 || cursorPush(base+10,1,base+6,room) != 0 ||
+        cursorPush(base+11,1,base+2,1) != 0 || cursorPush(base+11,1,base+6,drop) != 0) { return 2; }
+    return 0;
+}
+
+// V2 extends the eight scan bounds with exhaustion equality,
+// a typed empty prefix, its inheritance and all order classes.
+i32 curOfferScan() {
+    if (curOfferCursorRows(0) != 0 || cursorPush(10,1,6,1) != 0 ||
+        cursorPush(4,1,7,cur(7)) != 0 || cursorPush(7,1,4,1) != 0 ||
+        cursorPush(0,cur(0),cur(9),8) != 0 || cursorPush(0,1,1,4) != 0) { return 2; }
+    i32 op = cur(5);
+    i32 rank = 0;
+    while (rank < 3) {
+        bool hit = op == 1 || op == 3 || op == 4;
+        if (rank == 0) { hit = op == 0 || op == 1 || op == 5; }
+        if (rank == 2) { hit = op == 2 || op == 3 || op == 5; }
+        if (hit) {
+            if (cursorPush(rank,op,1,14) != 0) { return 2; }
+        } else {
+            if (cursorPush(rank,op,2,11) != 0) { return 2; }
+        }
+        rank = rank + 1;
+    }
+    return cursorPush(0,3,1+2*cur(7),16);
+}
+// Propose integer slack for the divisor and low update. Row 15 proposes
+// the only integer cut. The separate kernel reconstructs every form.
+i32 curOfferBisect() {
+    i32 divisor = cur(9);
+    i32 extra = 0;
+    if (divisor > 2) { extra = divisor - 2; }
+    i32 stride = cur(6);
+    i32 room = 0;
+    i32 drop = 0;
+    if (stride == 0) { room = 1; }
+    if (stride > 1) { drop = stride - 1; }
+    if (cursorPush(1,1,7,0) != 0 || cursorPush(2,1,5,1) != 0 ||
+        cursorPush(11,1,3,1) != 0 || cursorPush(9,1,8,extra) != 0 ||
+        cursorPush(13,1,6,1) != 0 || cursorPush(14,2,7,1) != 0 ||
+        cursorPush(15,1,5,1) != 0 || cursorPush(15,1,11,1) != 0 ||
+        cursorPush(15,1,7,room) != 0 || cursorPush(18,1,11,1) != 0 ||
+        cursorPush(8,1,7,drop) != 0 || cursorPush(16,1,7,1) != 0) { return 2; }
+    if (cursorPush(5,1,4,cur(7)) != 0) { return 2; }
+    if (cur(2) == 9) { return 0; }
+
+    // V2 adds a conditional partition proof. Bind assumption 1 and
+    // propose equality of the endpoints on exhaustion, empty outer
+    // regions on entry and the inherited prefix and suffix.
+    if (cursorPush(1,cur(0),cur(10),cur(5)) != 0 ||
+        cursorPush(23,1,4,1) != 0 || cursorPush(0,0,5,5) != 0 ||
+        cursorPush(0,1,1,4) != 0 || cursorPush(4,5,1,5) != 0) { return 2; }
+    // For every pivot class propose the allowed element ranks and
+    // the newly classified interval. A zero pair excludes that case.
+    i32 pivot = 0;
+    while (pivot < 3) {
+        i32 rank = 0;
+        while (rank < 3) {
+            i32 left = 0;
+            i32 right = 0;
+            if (pivot == 0 && rank == 0) {
+                left = 1;
+                right = 3;
+            }
+            if (pivot > 0 && rank >= pivot) {
+                left = 2;
+                right = 4;
+            }
+            if (cursorPush(pivot,rank,left,right) != 0) { return 2; }
+            rank = rank + 1;
+        }
+        pivot = pivot + 1;
+    }
+    if (cursorPush(0,1,4,5) != 0) { return 2; }
+    return cursorPush(4-3*cur(7),24,3,5);
+}
+
+// Induction for a mutable slice. At exit use the negated guard to
+// close the invariant to an equality. Propose an empty initial prefix
+// and partition the update into old prefix, single write and suffix.
+i32 curOfferFill() {
+    if (curOfferCursorRows(0) != 0 || cursorPush(4,1,7,1) != 0) { return 2; }
+    i32 source = 3;
+    if (cur(9) == 1) { source = 2; }
+    if (cursorPush(0,3,0,8) != 0 ||
+        cursorPush(0,1,1,4) != 0 ||
+        cursorPush(1,2,source,10) != 0 ||
+        cursorPush(2,3,0,11) != 0) { return 2; }
+    return cursorPush(0,3,1,14);
+}
+
+// The constructor follows the two comparison statements in source
+// order. For equal inputs the third path means continuation for an
+// element pair or the final return for a length pair.
+i32 curOfferLex(i32 mask, i32 order, i32 x, i32 y) {
+    i32 localAt = 9;
+    if (mask != 0) { localAt = 17; }
+    if (curOfferTake(localAt,x,y,-1)) { return cursorPush(mask,order,0,cur(localAt+6)); }
+    if (curOfferTake(localAt+3,x,y,-1)) { return cursorPush(mask,order,1,cur(localAt+7)); }
+    if (mask == 0) { return cursorPush(mask,order,2,3); }
+    return cursorPush(mask,order,2,cur(localAt+8));
+}
+
+i32 curOfferLexicographic() {
+    if (curOfferCursorRows(0) != 0 || cursorPush(4,1,7,1) != 0 ||
+        curOfferCursorRows(16) != 0 || cursorPush(20,1,23,1) != 0) { return 2; }
+    if (curOfferLex(0,1,0,0) != 0 || curOfferLex(0,0,0,1) != 0 ||
+        curOfferLex(0,2,1,0) != 0) { return 2; }
+    if (curOfferLex(3,1,0,0) != 0 || curOfferLex(1,0,0,1) != 0 ||
+        curOfferLex(2,2,1,0) != 0) { return 2; }
+    return 0;
+}
+
+
+
+bool cursorCheck(i32 rule,i32 width) {
+    if (cur(0)!=width || cur(2)!=rule) { return false; }
+    if (rule==CERT_RANGE) { return curRangeCheck(); }
+    if (rule==CERT_FIRST) { return curCheckScan()==0; }
+    if (rule==CERT_FILL) { return curCheckFill()==0; }
+    if (rule==CERT_LEX) { return curCheckCompare()==0; }
+    if (rule==CERT_BISECT) { return curCheckBisect()==0; }
+    if (rule==CERT_LOWER) { return curCheckBisect()==0; }
+    return false;
+}
+void cursorDerive(i32 rule) {
+    curSet(27,0);
+    i32 status=2;
+    if (rule==CERT_RANGE) { curRangeDerive(); return; }
+    if (rule==CERT_FIRST) { status=curOfferScan(); }
+    if (rule==CERT_FILL) { status=curOfferFill(); }
+    if (rule==CERT_LEX) { status=curOfferLexicographic(); }
+    if (rule==CERT_BISECT) { status=curOfferBisect(); }
+    if (rule==CERT_LOWER) { status=curOfferBisect(); }
+    if (status!=0 || cur(27)!=certRowCount(rule,0)) { certReject(); }
+}
+
 // On the statement semicolon, distinguish a declaration (-binding)
 // from a write (+index expression). Record the exact starting token.
 // The termination pass already records its expression in TYPE_BINDING.
@@ -14679,6 +15786,21 @@ bool certPredicateBody(i32 node, i32 s, i32 root) {
     return true;
 }
 
+void certPostfix(i32 node) {
+    i32 i=0;
+    while (i<certNode(node,14)) {
+        i32 wordCode=io_get(CERT_STATE,certOpIndex(node,i));
+        i32 op=wordCode/256;
+        certByte(32);
+        if (op<6) { certByte(120); certComparisonText(op); certNumber(wordCode%256); }
+        if (op==6) { /* && */ certText(4902); }
+        if (op==7) { /* || */ certText(15996); }
+        if (op==8) { certByte(33); }
+        if (op==9) { /* call */ certText(228274403); certNumber(wordCode%256); }
+        i=i+1;
+    }
+}
+
 void certPredicateGoal(i32 node) {
     /* \nforall x u8\n */ certText(8665404409214923530); certText(21904032);
     certSignature(certNode(node,0));
@@ -14691,18 +15813,7 @@ void certPredicateGoal(i32 node) {
         i=i+1;
     }
     /* \nreturn bool postfix */ certText(7080146348004702474); certText(7415686405878921199); certText(15465);
-    i=0;
-    while (i<certNode(node,14)) {
-        i32 wordCode=io_get(CERT_STATE,certOpIndex(node,i));
-        i32 op=wordCode/256;
-        certByte(32);
-        if (op<6) { certByte(120); certComparisonText(op); certNumber(wordCode%256); }
-        if (op==6) { /* && */ certText(4902); }
-        if (op==7) { /* || */ certText(15996); }
-        if (op==8) { certByte(33); }
-        if (op==9) { /* call */ certText(228274403); certNumber(wordCode%256); }
-        i=i+1;
-    }
+    certPostfix(node);
     /* \ngoals byte-coverage exact-accepted-set termination\n */ certText(8774282692079121290); certText(7054211203520492276); certText(3308332698227454695); certText(3299334945754378721); certText(7627913797748732659); certText(47790054781166);
     /* dependencies unsigned-byte-v1 boolean-table-substitution-v1\n */ certText(7196073973044228836); certText(7481551517411767017); certText(3299964034328638190); certText(7046923399931107574); certText(8312404002327041774); certText(7631868154181644661); certText(356998936431);
 }
@@ -14727,19 +15838,18 @@ bool certPredicateValue(i32 t, i32 x, i32 bit) {
     return certOrdered(certComparison(k),x,cast<i32>(magnitude(b,0)));
 }
 
-void certDeriveSet(i32 node) {
-    i32 root=io_get(CERT_STATE,certReturnSlot(certNode(node,0))+1);
+void certSetFrom(i32 root,i32 offset,bool invert) {
     i32 limb=0;
     while (limb<16) {
         i32 bits=0;
         i32 j=0;
         i32 bit=1;
         while (j<16) {
-            if (certPredicateValue(root,limb*16+j,bit)) { bits=bits+bit; }
+            if (certPredicateValue(root,limb*16+j,bit)!=invert) { bits=bits+bit; }
             bit=bit*2;
             j=j+1;
         }
-        set(CERT_STATE,CERT_FIELDS+limb,bits);
+        set(CERT_STATE,CERT_FIELDS+4*offset+limb,bits);
         limb=limb+1;
     }
 }
@@ -14747,7 +15857,7 @@ void certDeriveSet(i32 node) {
 // The expression contains only total operations. Eager checking of both
 // short-circuit arms therefore preserves the source result. An operand
 // from a call reads only a previously verified mask of this graph.
-bool certCheckSet(i32 node) {
+bool certCheckSet(i32 node,i32 offset,bool invert) {
     i32 size=certNode(node,14);
     i32 calls=certNode(node,3);
     if (size<1 || size>31 || calls<0 || calls>8) { return false; }
@@ -14759,7 +15869,7 @@ bool certCheckSet(i32 node) {
     i32 bit=1;
     while (x<256) {
         i32 limb=x/16;
-        i32 claimed=certField(limb/4,limb%4);
+        i32 claimed=certField(offset+limb/4,limb%4);
         if (claimed<0 || claimed>65535) { return false; }
         usize top=0;
         i32 used=0;
@@ -14789,7 +15899,7 @@ bool certCheckSet(i32 node) {
             }
             i=i+1;
         }
-        if (top!=1 || used!=calls || stack[0]!=(claimed/bit%2!=0)) { return false; }
+        if (top!=1 || used!=calls || (stack[0]!=invert)!=(claimed/bit%2!=0)) { return false; }
         bit=bit*2;
         if (bit==65536) { certStore(node,15+limb,claimed); bit=1; }
         x=x+1;
@@ -14824,7 +15934,7 @@ void certPredicateReport() {
         if (bit==65536) { bit=1; }
         x=x+1;
     }
-    /* ],"checked":["byte-coverage","exact-accepted-set","termination"], */ irText6(7338491547910444637,7343654732628398436,7336231397916144045,3308332698227480098,3299334945754378721,8271935019130106611); irText2(2512374514444907757,5725);
+    irByte(93);
 }
 
 i32 certTerm(i32 node, i32 t, i32 x, i32 y, i32 depth) {
@@ -14958,9 +16068,9 @@ bool certCallExchange(i32 width) {
         i32 node=certPost(i);
         if (predicate) {
             if (width!=8) { return false; }
-            if (!replayEvidence()) { certDeriveSet(node); }
+            if (!replayEvidence()) { certSetFrom(io_get(CERT_STATE,certReturnSlot(certNode(node,0))+1),0,false); }
             certRows(CERT_PREDICATE,node);
-            if (!certCheckSet(node)) { return false; }
+            if (!certCheckSet(node,0,false)) { return false; }
             certStore(node,5,width);
             i=i+1;
             continue;
@@ -15025,6 +16135,8 @@ void certSelect(i32 s, i32 body, i32 divisor) {
     set(CERT_STATE,CERT_DIVISOR,divisor);
     if (divisor!=0) { certSet(2,CERT_QUOTIENT); }
     else {
+        if (curByteRange(s,body)) { certSet(2,CERT_RANGE); return; }
+        if (certCursor(s,body)) { certSet(2,cur(2)); return; }
         if (certCodec(s,body)) { certSet(2,codec(2)); return; }
         if (certMap(s,body)) { certSet(2,CERT_MAP); return; }
         if (certWindow(s,body)) { certSet(2,CERT_WINDOW); return; }
@@ -15311,7 +16423,7 @@ void certHeader(i32 s, i32 width, i32 divisor, i32 node, bool lemma) {
     } else {
         /* C100-CERT 1\nprofile  */ certText(6099305574859282627); certText(7841782346717239456); certText(4197);
     } }
-    if (rule==CERT_WINDOW || codecRule(rule)) { /* checked-slice-v1 */ certText(8312399366182237283); certText(219571021214956); }
+    if (rule==CERT_WINDOW || codecRule(rule) || cursorRule(rule)) { /* checked-slice-v1 */ certText(8312399366182237283); certText(219571021214956); }
     else { if (rule==CERT_QUOTIENT || rule==CERT_CALLS) { /* checked-unsigned-v1 */ certText(8456514554258093155); certText(8528572149109783022); certText(49); }
     else {
         if (rule==CERT_SELECT) { /* checked-boolean-v1 */ certText(7087420267537462371); certText(3597451920278239215); }
@@ -15326,6 +16438,12 @@ void certHeader(i32 s, i32 width, i32 divisor, i32 node, bool lemma) {
         if (mapTagged()) { /* byte-result-map-v1 */ certText(8495925879082138850); certText(3597451989013461612); }
         else { /* byte-map-v1 */ certText(3306072494506327266); certText(6390); }
     }
+    if (rule==CERT_RANGE) { /* byte-range-v1 */ certText(7484287220597996770); certText(104699621); }
+    if (rule==CERT_FIRST) { /* slice-scan-v2 */ certText(7045826015926056563); certText(106796782); }
+    if (rule==CERT_FILL) { /* slice-fill-v1 */ certText(7841780075459147379); certText(104699628); }
+    if (rule==CERT_LEX) { /* slice-compare-v1 */ certText(7917202175078069875); certText(219571021459696); }
+    if (rule==CERT_BISECT) { /* slice-bisect-v1 */ certText(8346165641538598515); certText(1715398848997); }
+    if (rule==CERT_LOWER) { /* slice-bisect-v2 */ certText(8346165641538598515); certText(1749758587365); }
     if (rule==CERT_READ) { /* byte-read-v1 */ certText(7260813681275780322); certText(817965); }
     if (rule==CERT_WRITE) { /* byte-write-v1 */ certText(8418296131913333986); certText(104699621); }
     if (rule==CERT_WINDOW) { /* byte-literal-v1 */ certText(7343584710456327394); certText(1715398717682); }
@@ -15346,6 +16464,7 @@ void certHeader(i32 s, i32 width, i32 divisor, i32 node, bool lemma) {
     if (lemma) { certByte(42); } else { certModule(m); }
     /* \nfunction  */ certText(7989288596422882058); certText(32);
     if (lemma) { certByte(42); } else { certName(s); }
+    if (cursorRule(rule)) { curHeader(s,rule); return; }
     if (codecRule(rule)) { codecHeader(s,width); return; }
     if (rule==CERT_MAP) { certMapHeader(s); return; }
     if (rule==CERT_WINDOW) { certWindowGoal(s); return; }
@@ -15409,6 +16528,7 @@ void certOfferChoice(i32 c) {
 }
 
 void certOrderDerive(i32 rule) {
+    if (cursorRule(rule)) { cursorDerive(rule); return; }
     if (codecRule(rule)) { codecDerive(); return; }
     if (rule==CERT_MAP) { certMapDerive(); return; }
     if (rule==CERT_WINDOW) { certDeriveWindow(); return; }
@@ -15452,6 +16572,12 @@ i32 certReadNumber() {
 
 i32 certRowCount(i32 rule, i32 node) {
     i32 count = 3;
+    if (rule==CERT_RANGE) { count=24; }
+    if (rule==CERT_FIRST) { count=15; }
+    if (rule==CERT_FILL) { count=12; }
+    if (rule==CERT_LEX) { count=20; }
+    if (rule==CERT_BISECT) { count=13; }
+    if (rule==CERT_LOWER) { count=29; }
     if (rule==CERT_READ) { count=7+3*(codec(0)/8); }
     if (rule==CERT_WRITE) { count=13+4*(codec(0)/8); }
     if (rule==CERT_MAP) { count=22; }
@@ -15485,6 +16611,12 @@ void certRows(i32 rule, i32 node) {
             if (mapTagged()) { /* tag  */ certText(68808948); }
             else { /* map  */ certText(68956397); }
         }
+        if (rule==CERT_RANGE) { /* rng  */ certText(68810610); }
+        if (rule==CERT_FIRST) { /* ind  */ certText(68761449); }
+        if (rule==CERT_FILL) { /* fil  */ certText(68891878); }
+        if (rule==CERT_LEX) { /* lex  */ certText(69087980); }
+        if (rule==CERT_BISECT) { /* bis  */ certText(69006562); }
+        if (rule==CERT_LOWER) { /* bis  */ certText(69006562); }
         if (rule==CERT_READ) { /* byt  */ certText(69024994); }
         if (rule==CERT_WRITE) { /* wrt  */ certText(69024119); }
         if (rule==CERT_WINDOW) { /* lit  */ certText(69022956); }
@@ -15832,6 +16964,7 @@ bool certNumericCheck(i32 rule, i32 width) {
 
 bool certReplay(i32 rule, i32 width, i32 divisor) {
     if (certNumerical(rule)) { return certNumericCheck(rule,width); }
+    if (cursorRule(rule)) { return cursorCheck(rule,width); }
     if (codecRule(rule)) { return width==codec(0) && codec(2)==rule && codecCheck(); }
     if (rule==CERT_MAP) { return width==8 && certMapCheck(); }
     if (rule==CERT_WINDOW) { return width==8 && certCheckWindow(); }
@@ -15912,6 +17045,12 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
         if (mapTagged()) { /* "profile":"checked-byte-v1","rule":"byte-result-map-v1", */ irText6(2507294766995912738,7263091369010843962,2478063288040976685,2482762327741206828,8495925879082138850,3597451989013461612); irText(5666); }
         else { /* "profile":"checked-byte-v1","rule":"byte-map-v1", */ irText6(2507294766995912738,7263091369010843962,2478063288040976685,2482762327741206828,3306072494506327266,92838134); }
     }
+    if (rule==CERT_RANGE) { /* "profile":"checked-slice-v1","rule":"byte-range-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,7981444440501678370,194695679144679); }
+    if (rule==CERT_FIRST) { /* "profile":"checked-slice-v1","rule":"slice-scan-v2", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,7198642463621986722,194695947581281); }
+    if (rule==CERT_FILL) { /* "profile":"checked-slice-v1","rule":"slice-fill-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,7623669678455077282,194695679145580); }
+    if (rule==CERT_LEX) { /* "profile":"checked-slice-v1","rule":"slice-compare-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,8054326392822380962,2478063288036391021); irText(44); }
+    if (rule==CERT_BISECT) { /* "profile":"checked-slice-v1","rule":"slice-bisect-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,7621417878641392034,3189894007137825523); }
+    if (rule==CERT_LOWER) { /* "profile":"checked-slice-v1","rule":"slice-bisect-v2", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,7621417878641392034,3189898405184336627); }
     if (rule==CERT_READ) { /* "profile":"checked-slice-v1","rule":"byte-read-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,7046947517822300450,1521059993316); }
     if (rule==CERT_WRITE) { /* "profile":"checked-slice-v1","rule":"byte-write-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,7630748609752756514,194695679144692); }
     if (rule==CERT_WINDOW) { /* "profile":"checked-slice-v1","rule":"byte-literal-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,8418267216077549858,3189894007121017189); }
@@ -15956,15 +17095,23 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
             /* ,"checked":["sub-safe","divisor-nonzero","add-safe","range"], */ irText6(7263091369010843948,8312391121856027938,8562346826351080289,8853442942558009833,7262482189761902949,8233900728345196973); irText(196718842476385);
         }
     } else {
-        if (integerWidth(io_get(SYMBOL,s))<0) { /* ,"signed":true */ irText2(2506701202771464492,27359230522); }
+        bool signedValue=integerWidth(io_get(SYMBOL,s))<0;
+        if (cursorRule(rule)) { signedValue=cur(1)==1; }
+        if (signedValue) { /* ,"signed":true */ irText2(2506701202771464492,27359230522); }
         else { /* ,"signed":false */ irText2(2506701202771464492,3501431747386); }
         if (status==0) {
+            if (rule==CERT_RANGE) { certPredicateReport(); /* ,"checked":["invalid-range-false","empty-range-true","index-safe","add-safe","invariant-step","strict-decrease","exact-accepted-set","all-members","termination"], */ irText6(7263091369010843948,7837349078896139554,3299906481642238569,7297152005879574758,7484287220639938669,2474881030802970341); irText6(7404988091313239913,8312399329000886629,8565183566350742369,8423622080598800737,7630737802657314917,7046949373213375075); irText6(7188839200371290867,7343615270754735860,7008921633725142756,8271858446730229356,7627913797751738739,3223041826508058862); }
+            if (rule==CERT_FIRST) { curPredicate(); /* ,"checked":["invariant-entry","variant-bounds","index-safe","invariant-step","add-safe","strict-decrease","early-bound","exit-bound","termination","prefix-exclusion","first-match","absence"], */ irText6(7263091369010843948,8269694643123707170,8280355182695133417,7049201108732547449,8343406144912063086,3310593394537436706); irText6(7985596144031478003,8312470041492500726,7262482189761917684,8305958322383124909,7191001137237621108,7297152005879395058); irText6(7992692051474594145,3308359871539908964,8378015916169721826,8058016219359050085,7623916419076002158,7631304927747856120); irText4(8351264917848373103,3190135265880135412,2507255356115693730,5725); }
+            if (rule==CERT_FILL) { /* ,"checked":["invariant-entry","variant-bounds","index-safe","invariant-step","add-safe","strict-decrease","exit-equality","termination","prefix-preservation","written-value","exact-coverage"], */ irText6(7263091369010843948,8269694643123707170,8280355182695133417,7049201108732547449,8343406144912063086,3310593394537436706); irText6(7985596144031478003,8312470041492500726,7262482189761917684,8305958322383124909,7191001137237621108,7297152005879395058); irText6(7837344782878586104,8271935019130190441,2512374514444907757,3310611053047189804,8413809967734815088,7630748216322668521); irText4(8491967774679726708,8414843714652541285,7336231397916144045,732834); }
+            if (rule==CERT_LEX) { /* ,"checked":["both-invariant-entries","variant-bounds","both-indices-safe","both-invariant-steps","add-safe","strict-decrease","termination","equal-prefix","first-difference","exhaustion","lexicographic-order","result-range","zero-implies-equal-lengths"], */ irText6(7263091369010843948,3301652540568296738,8421035652367103849,2515145283249877677,8421035652367094060,3190183677182865709); irText6(7268147267903418658,7335668467283620329,7591841534455617058,3308381072740875118,7008921633479555699,3190122169756250724); irText6(7231605755132852642,3190122616404619749,8413774476270467618,8494797229987182569,8706473131575572065,3308403647062775330); irText6(7196074451666580708,8485806195109204325,7801555166552554099,8125561624090803301,8271867417172964584,8419998053532472866); irText5(2474881027036182829,7845753558035903226,7837344782878569193,2515158852381013549,5725); }
+            if (rule==CERT_BISECT) { /* ,"checked":["invariant-entry","variant-bounds","divisor-nonzero","midpoint-safe","index-safe","increment-safe","both-invariant-steps","both-strict-decreases","exit-bound","termination"], */ irText6(7263091369010843948,8269694643123707170,8280355182695133417,7049201108732547449,8343406144912063086,8063598060582245922); irText6(8063017657248225010,7629030864410154530,3190122169756252782,7054527928907576482,8270785167820894950,7404988090258388709); irText6(3301652540567523685,8421035652367103849,2474881510469876141,7630737805737277410,7046949373213375075,7634046751206077171); irText3(3190118051948828404,8413774476270467618,1536866105321); }
+            if (rule==CERT_LOWER) { /* ,"conditional":{"assumption":"nondecreasing(a)","predicate":"a[i]>=v","checked":["prefix-less","suffix-at-least","first-position","absence"]},"checked":["invariant-entry","variant-bounds","divisor-nonzero","midpoint-safe","index-safe","increment-safe","both-invariant-steps","both-strict-decreases","exit-bound","termination"], */ irText6(7631814829199118636,7009269882035926895,7989288599910447603,7191003369300335906,7012561426606224114,7622790519169159465); irText6(6611998738720043235,7153036822253121257,6590045151643103976,7808084304948148258,7416246691883186661,7338817516757464294); irText6(8274125246292638177,7631815344864852595,7342990593146533743,7153039942222442990,6590045151643103976,7981407227835298978); irText6(3190210548094031604,3308381072740875042,2474881507267540962,7952173314401481956,2474881373567891311,3308381349225247981); irText6(7985596144031478003,2507268107190285028,7339626689268961580,3190122169756252782,8565183960586121506,8423622080598800737); irText6(8421600541902960741,3308332971527558888,8343990395253355236,7087490777213343266,7343270247175797487,7989288595885815538); irText(732834); }
             if (codecRule(rule)) { codecReport(); }
             if (rule==CERT_MAP) { certMapReport(); }
             if (rule==CERT_WINDOW) { certWindowReport(); }
             if (rule==CERT_FOLD) { certFoldReport(); }
             if (rule==CERT_PARTITION) { /* ,"checked":["byte-coverage","first-exit","range"], */ irText6(7263091369010843948,3299964034305416482,2507272505085769699,7303663901323399468,7981444047071687928,12006765287); }
-            if (rule==CERT_PREDICATE) { certPredicateReport(); }
+            if (rule==CERT_PREDICATE) { certPredicateReport(); /* ,"checked":["byte-coverage","exact-accepted-set","termination"], */ irText6(7263091369010843948,3299964034305416482,2507272505085769699,7015432970883911980,8312399368625418723,7918902242471098981); irText2(6720984171421398889,44); }
             if (rule==CERT_CALLS) { /* ,"checked":["callee-ranges","call-preconditions","range"], */ irText6(7263091369010843948,7339093941365955874,2515145213416871653,8277817767247794476,8058016491563119077,7484287217524324846); irText(93802853); }
             if (rule==CERT_CLAMP) { /* ,"checked":["first","second","fallthrough","range"], */ irText6(7263091369010843948,8423925165571104034,7268175510799685154,7559770700669031970,8233900729152927730,196718842476385); }
             if (rule==CERT_MIN) { /* ,"checked":["less","equal","greater","minimum"], */ irText6(7263091369010843948,2515206716679183650,3190152789648560428,2514582706658784162,7920625919276568876,732834); }
@@ -15980,6 +17127,12 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
         else { /* "unsigned-byte-v1","ordered-byte-map-v1"], */ irText5(7263104701686332066,2478063288040976685,7263122223808631084,8125537638344978733,1536865106733); }
         certReportEnd(); return;
     }
+    if (rule==CERT_RANGE) { /* "shared-slice-usize-v1","byte-range-induction-v1","integer-total-order-v1","linear-induction-v1","unsigned-byte-v1","boolean-table-substitution-v1"], */ irText6(8312399368057141666,8850646025467655404,8774289028665939685,3299906481642238708,7989288596437284713,8421068378274036525); irText6(7055380997488604133,8528633719099741932,7046931988926370097,7631789022349252338,8450073496533038959,7087420268351224302); irText5(2474879244220070521,8384500801654749154,8342310944901902689,3305008048904156404,12006758646); certReportEnd(); return; }
+    if (rule==CERT_FIRST) { /* "shared-slice-usize-v1","first-match-induction-v1","linear-induction-v1","integer-total-order-v1"], */ irText6(8312399368057141666,8850646025467655404,7623619323872777957,7550235360978876914,8058016289947104429,7626997023593305838); irText5(8487520902988722926,2478063290446150243,8271880166114480428,8277254814381636141,3223039732317205220); certReportEnd(); return; }
+    if (rule==CERT_FILL) { /* "exclusive-slice-usize-v1","prefix-induction-v1"], */ irText6(8562415666223526562,8456518883067352805,3189894007106745587,7591911522834364450,3305008048866423406,12006758646); certReportEnd(); return; }
+    if (rule==CERT_LEX) { /* "shared-slice-usize-v1","lexicographic-induction-v1","integer-total-order-v1","nonnegative-linear-v1"], */ irText6(8312399368057141666,8850646025467655404,7338766647441594085,7557470730132714744,8414930990952837609,2474879244220217321); irText6(8384518531802019689,7334617196713769583,8060468487727716082,7344710899203667822,8528633581920745005,93802801); certReportEnd(); return; }
+    if (rule==CERT_BISECT) { /* "shared-slice-usize-v1","integer-bisection-v1","natural-division-v1","nonnegative-linear-v1"], */ irText6(8312399368057141666,8850646025467655404,7985596143922681573,8346165645032420084,3597451924044853733,7054281499809977890); irText5(8058012098337773292,8060468487727716078,7344710899203667822,8528633581920745005,93802801); certReportEnd(); return; }
+    if (rule==CERT_LOWER) { /* "shared-slice-usize-v1","sorted-interval-induction-v1","integer-bisection-v1","integer-total-order-v1","natural-division-v1","nonnegative-linear-v1"], */ irText6(8312399368057141666,8850646025467655404,8063283237494822629,7343606597607324274,8487520902976142194,2478063290446150243); irText6(8271880166114480428,8058016285683511597,7985596143922681582,8421680103628075764,3307215695903422049,8496471096336881910); irText5(8346255663671488754,2474879244220217321,7631779745488418798,8269619876487459574,1536865106733); certReportEnd(); return; }
     if (codecRule(rule)) {
         if (rule==CERT_READ) { /* "shared-slice-usize-v1","typed-byte-fold-v1", */ irText5(8312399368057141666,8850646025467655404,8784422127827523301,3299964034328638192,3189894007104419814); }
         else { /* "exclusive-slice-usize-v1","typed-byte-store-v1","natural-division-v1","euclidean-remainder-v1", */ irText6(8562415666223526562,8456518883067352805,3189894007106745587,8774339349440264738,3299954899615970036,8496471096336881910); irText5(8346255663671488754,2474879244220217321,7981389156739250917,7334599412330101037,1521059993330); }
@@ -16101,6 +17254,11 @@ i32 certAttempt(i32 s) {
         rule=certNumericalGoal(s);
         certSet(2,rule);
     }
+    if (cursorRule(rule)) {
+        i32 allowed=0;
+        if (rule==CERT_FILL) { allowed=EXTERNAL; }
+        if (inferredBound(s)!=allowed) { certSet(2,0); return CERT_UNSUPPORTED; }
+    }
     if ((rule==CERT_READ && inferredBound(s)!=0) || (rule==CERT_WRITE && inferredBound(s)!=EXTERNAL)) {
         certSet(2,0); return CERT_UNSUPPORTED;
     }
@@ -16115,6 +17273,7 @@ i32 certAttempt(i32 s) {
     if (rule==0) { return CERT_UNSUPPORTED; }
     i32 width = cast<i32>(integerWidth(io_get(SYMBOL,s)));
     if (width<0) { width= -width; }
+    if (cursorRule(rule)) { width=cur(0); }
     if (codecRule(rule)) { width=codec(0); }
     if (rule==CERT_PREDICATE || rule==CERT_WINDOW || rule==CERT_MAP) { width=8; }
     if (io_get(SYMBOL,s)==F32) { width=32; }
