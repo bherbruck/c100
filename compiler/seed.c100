@@ -5964,6 +5964,9 @@ i32 matchStatement() {
     permitWait(root);
     i32 v = emit(root, ty);
     obligation(matchToken, root);
+    // Both arms and the join inherit only the incoming path. The
+    // subject was evaluated once by the preceding obligation event.
+    if (inventoryMode()) { ivNote(IV_MATCH,matchToken,0,0); }
     i32 facts = reg(FACTS);
     i32 before = reg(RANGE_HEAD);
     i32 writes = reg(WRITES);
@@ -6034,6 +6037,7 @@ i32 matchStatement() {
         // Prove each arm independently. Do not export local facts or
         // silently discard a changed binding on a path to the join.
         i32 exits = block();
+        if (inventoryMode()) { ivNote(-2,matchToken,0,0); }
         if (exits == 0) {
             if (irMode()) { irJump(join); }
             if (interpreting() && count == 0) {
@@ -13678,6 +13682,7 @@ const i32 INV_NORMAL=95;
 const i32 INV_STRICT=96;
 const i32 INV_EXPIRED=97;
 bool inventoryMode() { return io_mode()>=INV_NORMAL && io_mode()<=INV_EXPIRED; }
+const i32 IV_MATCH= -70;
 const i32 IV_FNS=1;
 const i32 IV_EVENTS=2;
 const i32 IV_SITES=3;
@@ -14298,6 +14303,11 @@ void ivAnalyze(i32 f) {
         i32 root=ivEvent(i,2);
         i32 end=ivEvent(i,3);
         i=i+1;
+        if (op==IV_MATCH) {
+            set(VM_LOW,t,iv(IV_CHAIN));
+            set(VM_LOW,t+1,iv(IV_PRUNE));
+            continue;
+        }
         if (op== -1 || op== -2) {
             ivSet(IV_CHAIN,io_get(VM_LOW,t));
             ivSet(IV_PRUNE,io_get(VM_LOW,t+1));
