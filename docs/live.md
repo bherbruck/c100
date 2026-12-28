@@ -247,6 +247,10 @@ Handles belong to one session. Each accepted generation owns the entry table, co
 ## Polling an async root
 
 Start `build/c100 live examples/async.c100`. Add `--native` to run the same commands against compiled code.
+The [installed interpreter](direct-dist.md#poll-a-task-in-a-live-interpreter)
+supports the sequence below through `bin/c100 live examples/async.c100`.
+Its interactive sessions also accept a scripted `--input-hex` argument
+on `start`. Installed native live sessions require synchronous code.
 
 ```text
 start answer

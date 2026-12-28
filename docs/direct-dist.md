@@ -894,8 +894,8 @@ an i32-to-i32 function with a signed state initially zero. Only a
 successful step replaces the state. Use the integer and boolean argument
 syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
 
-The file command checks a single synchronous module without templates,
-imports, native code, pointers or external effects. It
+The file command checks a single module without templates, imports,
+native code, pointers or external effects. It
 compares all declaration tokens outside function bodies, plus the inferred
 effects. This can refuse a change that the hosted driver permits. A
 byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
@@ -905,10 +905,11 @@ with scalar arguments, supported instructions and no contracts.
 Declarations must retain their token positions and all text outside
 the bodies must match. The compiler rebuilds direct call edges and
 checks inferred effects again before publication. Proof requirements,
-termination dependencies and project imports disable this optimization.
+termination dependencies, async declarations and project imports disable
+this optimization.
 See the [compiler edit measurements](../bench/live-mixed.md) in the
 source checkout. Diagnostics report a code and byte range.
-The hosted driver also supports async commands. For automatic updates,
+For automatic updates,
 see [file watch](#watch-a-file-in-the-interpreter) and
 [project watch](#watch-a-project-in-the-interpreter).
 
@@ -917,10 +918,56 @@ fork, wait4, memfd_create, ftruncate and mmap. The caller supplies a regular
 file. The compiler reopens it without following a final symlink. It checks
 a candidate in a child process with a fresh anonymous file mapping. Only
 success publishes a private mapping to the parent. A call runs in a
-forked copy of the checked program. A shared page carries a scalar result
-or a diagnostic. The child executes no new program. The process boundary
+forked copy of the checked program. One shared page carries results and
+diagnostics. A second page keeps buffered command bytes and the input
+cursor in sync when a worker takes over the session. The child executes
+no new program. The process boundary
 provides rollback for compiler and VM data. It is unsuitable for running
 untrusted native code. The static compiler starts no LLVM tool or C frontend.
+
+### Poll a task in a live interpreter
+
+Open `bin/c100 live examples/async.c100` and send these lines.
+
+```text
+handle answer
+start @2
+poll
+status
+reload 1
+drain
+reload 1
+quit
+```
+
+`start NAME` or `start @SLOT` selects one zero-argument async function
+returning `i32` or `u32`. It pins the checked generation and waits for
+a command. Each `poll` dispatches one FIFO task. Status includes the root
+`function_id`, the most recently dispatched function `slot`, its `task`
+serial and the virtual `clock`. Task zero means no dispatch yet. Here
+the first poll spawns two children. While `pending` is true a second
+start or a reload returns `busy` without reading or queuing edits.
+`drain` finishes the run, returning 42 at tick 3. Retry the reload to
+check and publish the edit, including any required certificate or lock.
+
+For scripted input try `bin/c100 live examples/cancel.c100`, then
+`start race --input-hex 41` and `drain`. The cancelled reader leaves the
+byte for its parent, which returns 65. Omit the option for immediate
+EOF. The worker checks every hex pair and saves the bytes before
+acknowledging the request. Guest reads never consume protocol input.
+
+One forked worker holds the scheduler, task frames, script, clock and
+remaining instruction budget across polls. It never repeats the prefix.
+A synchronous `call` or `step` between polls gets its own isolated copy.
+A successful step survives even if the task later traps. A terminal
+result or trap releases the worker and leaves the generation available.
+Quit or end of input drops any pending run. In a project only root
+functions can start a run, but imported tasks can participate.
+
+The installed live task commands require interactive interpreted file
+or project sessions. Native live, watchers, named servers and edit
+benchmarks still reject async declarations. Live sessions also exclude
+async callback signatures and captures.
 
 ## Reload a project in the interpreter
 
@@ -932,7 +979,7 @@ bin/c100 live --project live-demo --locked live-pins
 ```
 
 Use `call main`, `status`, `reload 1` and `quit` on separate lines. The
-same handle, call, step and revision rules apply as in the file session.
+same handle, call, step, task and revision rules apply as in the file session.
 Only functions declared in `main.c100` have handles. A module can omit
 the `main` function. Imported functions remain callable through checked
 C100 code. A project trap includes the
@@ -958,7 +1005,7 @@ The locked form uses `--live-project-locked` and additionally takes a
 granted directories stable. The grants remain open for the session.
 Publish edits by replacing individual files inside those directories.
 Reload reads the files in turn, so finish related edits before sending
-the command. These modes require Linux openat2 and the same synchronous
+the command. These modes require Linux openat2 and the same
 interpreter profile as a file session, extended to project imports.
 For a supported graph, add `--native /absolute/llc /absolute/ld` after the
 directory to use [native project sessions](seed-live-native.md#reload-a-project).
@@ -1074,7 +1121,7 @@ below. Exhausting either the task table or heap traps with `T0007`.
 The [checker limits](seed-async.md) on live owners, loans, captured
 arguments and suspension state also apply. Each dispatched job starts
 with zero synchronous calls active and shares the run's instruction
-budget. Live reload rejects async declarations.
+budget. The same bounds apply to [live tasks](#poll-a-task-in-a-live-interpreter).
 
 ## Interpret a project
 
@@ -1754,7 +1801,8 @@ reloads with the same base can succeed. Clients can use the live
 `call`, `step` and `handle` commands. State and handles belong to the
 server. The source path and any `--require-cert FUNCTION CERT` pair
 are fixed at launch. Put that pair after `--watch` when using both.
-The live single-module restrictions apply.
+The live single-module restrictions apply. Named servers accept only
+synchronous declarations.
 
 With automatic reload, `update` returns the last attempted publication,
 including errors. `status` reports the active revision. The server

@@ -8721,7 +8721,7 @@ void vmScalar(i32 k, i32 t) {
 
 void vmType(i32 k, i32 t) {
     if (handle(k)) {
-        if (liveMode()) { reject(700,t); }
+        if (liveMode() && !liveInteractive()) { reject(700,t); }
         return;
     }
     if (pointer(k)) {
@@ -9178,8 +9178,8 @@ void vmCopy(i32 dst, i32 src, i32 width) {
     }
 }
 
-// Heap addresses start past the last stack slot. Outside live mode
-// VM_FRAME holds only 1,024 call words and the entry selector. Use
+// Heap addresses start past the last stack slot. The running VM
+// retains its 1,024 call words and selector below the job cells. Use
 // its remaining space for a binary buddy tree (nodes 1..65535),
 // per-cell accessible widths, then three words per heap cell.
 const i32 VM_HEAP = 262144;
@@ -9221,7 +9221,7 @@ i32 vmHeap(i32 address, i32 width, i32 t) {
     i32 size = VM_HEAP_SIZE;
     i32 node = 1;
     i32 first = VM_HEAP;
-    if (liveMode() || width <= 0 || width > size) { reject(-7,t); }
+    if ((liveMode() && jobGet(LIVE_RUNNING)==0) || width <= 0 || width > size) { reject(-7,t); }
     if (!release && vmAvailable(node,size) < width) { reject(-7,t); }
     while (size/2 >= width) {
         size = size/2;
@@ -9262,7 +9262,7 @@ void vmTransfer(i32 dst, i32 src, i32 width, i32 t) {
     i32 atStack = dst;
     if (store) { atHeap = dst; atStack = src; }
     i32 offset = atHeap-VM_HEAP;
-    if (liveMode() || atStack < 0 || atStack > VM_HEAP-width ||
+    if ((liveMode() && jobGet(LIVE_RUNNING)==0) || atStack < 0 || atStack > VM_HEAP-width ||
         offset >= VM_HEAP_SIZE || io_get(VM_FRAME,VM_BOUNDS+offset) < width) { reject(-7,t); }
     i32 cellWord = VM_DATA+offset*3;
     i32 i = 0;
@@ -9760,7 +9760,9 @@ i32 vmSelect() {
 // Compiling and executing each run in an isolated child. Only successful
 // checks publish a new mapping. A trapping step cannot publish state.
 const i32 LIVE_COUNT = 1026;
-const i32 LIVE_NAMES = 1027;
+// 65,536 slots between the open braces and the private input script.
+// Do not overlap the scheduler, its trace cells or the task heap.
+const i32 LIVE_NAMES = 393216;
 
 // Reuse only ordinary, effect-free integer and boolean declarations.
 // A broader language feature still gets a complete check. Two ordered
@@ -9811,7 +9813,7 @@ bool liveScalarToken(i32 t) {
             k == WHILE || k == BREAK || k == CONTINUE || k == CAST ||
             k == 40 || k == 41 || k == 123 || k == 125 || k == 33 || k == 44 ||
             k == 61 || k == 59 || precedence(k) != 0)) { return false; }
-    if (k == ID && tagSpelling(t)) { return false; }
+    if (k == ID && (tagSpelling(t) || word(t, /* async */ 97115121,110099000)==1)) { return false; }
     return true;
 }
 
@@ -9823,7 +9825,7 @@ bool liveMixed() {
     while (kind(t)!=0) {
         i32 k=kind(t);
         if (k==TERMINATES || k==DECREASES || k==PROVE || k==ACCURACY ||
-            k==IMPORT) { return false; }
+            k==IMPORT || (k==ID && word(t, /* async */ 97115121,110099000)==1)) { return false; }
         t=t+1;
     }
     return true;
@@ -10112,7 +10114,7 @@ i32 liveOpen(i32 end,bool old) {
 }
 
 const i32 LIVE_GRAPH_END = 66994;
-const i32 LIVE_CALLABLE = 66995;
+const i32 LIVE_CALLABLE = 1027;
 
 // Bodies are checked in reverse module discovery order, in source order
 // within each module. Restore lexical order for the graph comparison.
@@ -10241,12 +10243,117 @@ i32 liveIndex() {
     return 0;
 }
 
+// A task root is exclusive to an interactive interpreted session.
+// Watchers and named servers must never consume a command from stdin.
+bool liveInteractive() {
+    return !liveNative() && io_lock(23,0,0)==0 &&
+        (!liveProject() || io_lock(39,-1,0)<0);
+}
+
+// Only an executing child borrows the checker's dead workspace for
+// task frames. Keep callable names, script and wait state outside it.
+const i32 LIVE_RUNNING=1028;
+const i32 LIVE_DRAIN=1029;
+const i32 LIVE_PC=1030;
+const i32 LIVE_SCRIPT=458752;
+
+void livePrepare(i32 pos) {
+    // Validate every hex pair before acknowledging the request. Later
+    // commands overwrite the input line but cannot affect the script.
+    i32 field=JOB_HEAD;
+    while (field<=TRACE_SHRINK) { jobSet(field,0); field=field+1; }
+    vmScript(pos);
+    i32 source=jobGet(JOB_SCRIPT);
+    if (source!=0) {
+        i32 dst=LIVE_SCRIPT;
+        while (vmByte(source)>0) {
+            jobSet(dst,vmHex(vmByte(source))*16+vmHex(vmByte(source+1)));
+            source=source+2;
+            dst=dst+1;
+        }
+        jobSet(dst,-1);
+        jobSet(JOB_SCRIPT,LIVE_SCRIPT);
+    }
+    // VM_TREE overlays the end of the live index and the start of the
+    // declaration table. Its other cells are unused before execution.
+    i32 cell=LIVE_GRAPH_END;
+    while (cell<VM_BOUNDS) { jobSet(cell,0); cell=cell+1; }
+    jobSet(LIVE_RUNNING,1);
+    jobSet(LIVE_PC,vmHere()-1);
+}
+
+// Mailbox 14..20 holds lifecycle, generation, root, dispatched symbol,
+// task serial and two clock limbs. Only resolve a public slot when a
+// response is needed, never per instruction or per drained dispatch.
+void liveProgress(bool pending) {
+    if (pending) { /* ,"pending":true */ irText2(7484321941381976364,3501981506850); }
+    else { /* ,"pending":false */ irText2(7484321941381976364,448183263665442); }
+    /* ,"generation": */ irText2(8413791931258753324,15642376169); irNum(liveRead(15));
+    /* ,"function_id": */ irText2(8058016288103567660,2002203078638); irNum(liveRead(16));
+    i32 which=liveRead(17);
+    i32 index=0;
+    while (index<jobGet(LIVE_COUNT) && jobGet(LIVE_NAMES+index)!=which) { index=index+1; }
+    /* ,"slot": */ irText(32804646634180908); irNum(index+1);
+    /* ,"task": */ irText(32804338447225132); irNum(liveRead(18));
+    /* ,"clock": */ irText(4198954775231385900); irMagnitude(cast<u64>(liveRead(19))*RADIX+cast<u64>(liveRead(20)));
+}
+
+// A successful interleaved step commits independently of whether the
+// root later traps. Do not alias the last cell of a running task stack.
+void liveSaveState(i32 cell) {
+    liveSend(21,io_get(VM_HIGH,cell));
+    liveSend(22,io_get(VM_MID,cell));
+    liveSend(23,io_get(VM_LOW,cell));
+}
+
+void liveRestoreState() {
+    set(VM_HIGH,262143,liveRead(21));
+    set(VM_MID,262143,liveRead(22));
+    set(VM_LOW,262143,liveRead(23));
+}
+
+// The original process waits for this worker. The worker owns the
+// suspended scheduler and is the sole command reader until completion.
+// A nested sync call gets a private fork, never this scheduler's stack.
+void liveWait(bool initial) {
+    if (jobGet(LIVE_DRAIN)!=0) { return; }
+    i32 rev=liveRead(15);
+    if (initial) {
+        liveSend(14,1);
+        liveStatus(rev);
+    } else { liveHeader(rev,true); }
+    while (true) {
+        liveProgress(true);
+        liveFlush();
+        i32 cmd=liveLine();
+        if (cmd==6) { liveSend(14,2); liveEnd(0); }
+        if (cmd==9 || cmd==10) {
+            if (cmd==10) { jobSet(LIVE_DRAIN,1); }
+            return;
+        }
+        if (cmd==4) { liveStatus(rev); }
+        else {
+            if (cmd>=1 && cmd<=3) { liveCall(rev,cmd); }
+            else {
+                if (cmd==5 || cmd==8) { liveError(rev,11); }
+                else { liveError(rev,6); }
+            }
+        }
+    }
+}
+
 i32 liveTarget() {
     i32 s = liveRead(4);
     i32 ty = io_get(SYMBOL,s);
     i32 count = io_get(ARITY,s);
     i32 pos = liveAfter(liveAfter(0));
     i32 p = firstType(s);
+    if (liveRead(5)==8) {
+        if (!asyncDecl(s) || count!=0 || (ty!=I32 && ty!=U32)) { liveReject(10005,0,0); }
+        livePrepare(pos);
+        return s;
+    }
+    if (asyncDecl(s)) { liveReject(10006,0,0); }
     if (liveRead(5) == 2) {
         if (ty != I32 || count != 1 || bindingType(typeEnd(p)+1) != I32 ||
             pos != io_async(-2,-2)) { liveReject(10002,0,0); }
@@ -10273,6 +10380,9 @@ void liveResult(i32 ty) {
 }
 
 i32 liveCommand() {
+    if (vmByte(0)==115 && vmByte(1)==116 && vmByte(2)==97 && vmByte(3)==114 && vmByte(4)==116 && vmByte(5)==0) { return 8; }
+    if (vmByte(0)==112 && vmByte(1)==111 && vmByte(2)==108 && vmByte(3)==108 && vmByte(4)==0) { return 9; }
+    if (vmByte(0)==100 && vmByte(1)==114 && vmByte(2)==97 && vmByte(3)==105 && vmByte(4)==110 && vmByte(5)==0) { return 10; }
     if (vmByte(0) == 99 && vmByte(1) == 97 && vmByte(2) == 108 && vmByte(3) == 108 && vmByte(4) == 0) { return 1; }
     if (vmByte(0) == 115 && vmByte(1) == 116 && vmByte(2) == 101 && vmByte(3) == 112 && vmByte(4) == 0) { return 2; }
     if (vmByte(0) == 104 && vmByte(1) == 97 && vmByte(2) == 110 && vmByte(3) == 100 && vmByte(4) == 108 && vmByte(5) == 101 && vmByte(6) == 0) { return 3; }
@@ -10282,6 +10392,9 @@ i32 liveCommand() {
     return 0;
 }
 
+// The second shared mailbox page holds the input cursor and 4,088
+// unread bytes. A forked scheduler can return at any command boundary
+// without losing, replaying or reordering commands already read ahead.
 // Normalize whitespace to NUL separators and drain a whole malformed
 // line before processing another request.
 i32 liveLine() {
@@ -10305,7 +10418,7 @@ i32 liveLine() {
     if (bad || n == 0) { return 0; }
     if (!space) { i32 ended = io_lock(11,0,n); }
     i32 cmd = liveCommand();
-    if ((cmd == 4 || cmd == 6) && liveAfter(0) != io_async(-2,-2)) { return 0; }
+    if ((cmd == 4 || cmd == 6 || cmd>=9) && liveAfter(0) != io_async(-2,-2)) { return 0; }
     return cmd;
 }
 
@@ -10323,6 +10436,11 @@ void liveError(i32 rev,i32 code) {
     if (code == 5) { /* ,"error":"incompatible interface" */ irText4(4198985974691746092,8413783410308002978,7343606594119872873,1195552306034); }
     if (code == 6) { /* ,"error":"invalid command" */ irText3(4198985974691746092,2362603536578753698,19583908907284451); }
     if (code == 7) { /* ,"error":"worker failed" */ irText3(4198985974691746092,7368393866977475490,1195288245473); }
+    if (code == 9) { /* ,"error":"start expects async i32() or u32()" */ irText5(4198985974691746092,8703913983871891874,8784135864370918128,2329101611062276590,2473216799163300207); }
+    if (code == 10) { /* ,"error":"async function requires start" */ irText5(4198985974691746092,8488303566572548258,7342137839598776814,8423564869254150897,73218401); }
+    if (code == 11) { /* ,"error":"busy" */ irText2(4198985974691746092,1200954896674); }
+    if (code == 12) { /* ,"error":"no async run" */ irText3(4198985974691746092,7196162445736146722,9359423776); }
+    if (code == 13) { /* ,"error":"invalid input script" */ irText4(4198985974691746092,2362603536578753698,8270804671958628201,73218153); }
     if (code == 8) { /* ,"error":"source unavailable" */ irText4(4198985974691746092,8449200536107612578,7837819601285918958,4453); }
     /* ,"diagnostics":[] */ irText2(8349598109620834604,52756570135131380);
 }
@@ -10333,6 +10451,8 @@ void liveFailed(i32 rev,i32 workerStatus) {
     if (code == 0) { liveError(rev,3); return; }
     if (code == 10001) { liveError(rev,5); return; }
     if (code == 10002) { liveError(rev,4); return; }
+    if (code == 10005) { liveError(rev,9); return; }
+    if (code == 10006) { liveError(rev,10); return; }
     if (code == 10003) { liveError(rev,8); return; }
     liveHeader(rev,false);
     bool trap = code < 0;
@@ -11007,6 +11127,11 @@ i32 liveExecute(i32 index,i32 cmd) {
     liveSend(5,cmd);
     i32 status = io_lock(12,0,0);
     if (status == 0) {
+        if (jobGet(LIVE_RUNNING)!=0) {
+            set(VM_OP,0,jobGet(LIVE_PC));
+            jobSet(LIVE_RUNNING,0);
+            liveRestoreState();
+        }
         if (liveNative()) { nativeInvoke(index); }
         else { vmExecute(); }
         liveEnd(99);
@@ -11024,11 +11149,16 @@ void liveCall(i32 rev,i32 cmd) {
         return;
     }
     i32 status=liveExecute(index,cmd);
+    if (cmd==8 && status==2 && liveRead(0)==0 && liveRead(14)==0) { liveError(rev,13); return; }
     if (status != 1) { liveFailed(rev,status); return; }
+    if (cmd==8 && liveRead(14)==2) { return; }
     set(VM_HIGH,0,liveRead(1));
     set(VM_MID,0,liveRead(2));
     set(VM_LOW,0,liveRead(3));
-    if (cmd == 2) { vmPut(262143,vmGet(0)); }
+    if (cmd == 2) {
+        if (jobGet(LIVE_RUNNING)!=0) { liveSaveState(0); }
+        else { vmPut(262143,vmGet(0)); }
+    }
     liveHeader(rev,true);
     /* ,"value": */ irText(4198929004599546156);
     if (liveRead(0) == VOID) { /* null */ irText(228276974); }
@@ -11060,7 +11190,7 @@ i32 sessionRequest() {
     if (size==7 && vmByte(0)==117 && vmByte(1)==112 && vmByte(2)==100 &&
         vmByte(3)==97 && vmByte(4)==116 && vmByte(5)==101) { return 7; }
     i32 cmd=liveCommand();
-    if (cmd==6 || (cmd==4 && size!=7)) { return 0; }
+    if (cmd>=8 || cmd==6 || (cmd==4 && size!=7)) { return 0; }
     return cmd;
 }
 
@@ -11350,6 +11480,26 @@ i32 liveSession() {
             }
         }
         if (cmd >= 1 && cmd <= 3) { liveCall(rev,cmd); }
+        if (cmd>=8) {
+            if (!liveInteractive()) { liveError(rev,6); }
+            else {
+                if (cmd!=8) { liveError(rev,12); }
+                else {
+                    i32 index=liveIndex();
+                    if (index==0) { liveError(rev,2); }
+                    else {
+                        liveSend(14,0); liveSend(15,rev); liveSend(16,index);
+                        liveSend(17,jobGet(LIVE_NAMES+index-1));
+                        liveSend(18,0); liveSend(19,0); liveSend(20,0);
+                        liveSaveState(262143);
+                        liveCall(rev,8);
+                        liveRestoreState();
+                        if (liveRead(14)==2) { return 0; }
+                        if (liveRead(14)==1) { liveProgress(false); }
+                    }
+                }
+            }
+        }
         if (role==1 || role==3) { sessionFlush(); } else { liveFlush(); }
     }
     return 0;
@@ -11897,13 +12047,17 @@ i32 jobInput(i32 job, i32 sp, i32 t) {
     bool decoded=reg(SELECT_TASK)!=0;
     bool present=jobGet(job+JOB_CANCEL)==0;
     if (decoded) { present=present && pos<io_async(-2,-2); }
-    else { present=present && pos!=0 && vmByte(pos)!=0; }
+    else {
+        if (liveMode()) { present=present && pos!=0 && jobGet(pos)>=0; }
+        else { present=present && pos!=0 && vmByte(pos)!=0; }
+    }
     if (jobGet(TRACE_LIMIT)>0 && pos>=jobGet(TRACE_END)) { present=false; }
     if (sp+2 > VM_HEAP) { reject(-10,t); }
     i32 value = 0;
     if (present) {
-        if (decoded) {
-            value=vmByte(pos);
+        if (decoded || liveMode()) {
+            if (liveMode()) { value=jobGet(pos); }
+            else { value=vmByte(pos); }
             jobSet(JOB_SCRIPT,pos+1);
         } else {
             value = vmHex(vmByte(pos))*16+vmHex(vmByte(pos+1));
@@ -11992,7 +12146,14 @@ Resume vmSchedule(i32 op, i32 arg, i32 t, i32 pc, i32 sp) {
         traceEvent(job,event);
         if (jobGet(TRACE_COUNT)>=jobGet(TRACE_LIMIT)) { traceFinish(false,0,0,0); }
     }
+    if (liveMode() && op!=VM_START) { liveWait(false); }
     i32 next = jobNext(t);
+    if (liveMode()) {
+        liveSend(17,jobGet(next+JOB_SLOT));
+        liveSend(18,jobGet(next+JOB_SERIAL));
+        liveSend(19,jobGet(JOB_NOW));
+        liveSend(20,jobGet(JOB_NOW+1));
+    }
     sp = jobLoad(next,0,t);
     i32 pending = jobGet(next+JOB_READ);
     if (pending != 0) { sp = jobInput(next,sp,pending); }
@@ -12537,6 +12698,7 @@ void vmExecute() {
     if (asyncDecl(entry)) { vmEmit(VM_START,entry,entry); }
     vmEmit(VM_DONE,0,entry);
     set(VM_OP,0,-1);
+    if (liveMode() && jobGet(LIVE_RUNNING)!=0) { liveWait(true); }
     if (jobGet(TRACE_SERIES)==1) { exploreTrials(entry,pc); }
     if (jobGet(TRACE_LIMIT)>0) { traceHeader(entry); }
     i32 resultCode = vmRun(entry,pc,10000000,false);
@@ -12699,7 +12861,7 @@ i32 vmRun(i32 entry, i32 pc, i32 fuel, bool trial) {
             // The constructor has already checked requires and copied
             // arguments. Return its cold handle without entering the body.
             i32 job = vmCreate(base,sp,pc,t);
-            if (jobGet(TRACE_LIMIT)>0) {
+            if (liveMode() || jobGet(TRACE_LIMIT)>0) {
                 jobSet(TRACE_CREATED,jobGet(TRACE_CREATED)+1);
                 jobSet(job+JOB_SERIAL,jobGet(TRACE_CREATED));
                 jobSet(job+JOB_SLOT,arg);
@@ -12712,7 +12874,7 @@ i32 vmRun(i32 entry, i32 pc, i32 fuel, bool trial) {
             continue;
         }
         if (op >= VM_START && op <= VM_FINISH) {
-            if (depth != 0 || base != 0 || liveMode()) { reject(700,t); }
+            if (depth != 0 || base != 0 || (liveMode() && jobGet(LIVE_RUNNING)==0)) { reject(700,t); }
             auto next = vmSchedule(op,arg,t,pc,sp);
             pc = next.pc;
             sp = next.sp;
@@ -12758,7 +12920,7 @@ i32 vmRun(i32 entry, i32 pc, i32 fuel, bool trial) {
             continue;
         }
         if (op == VM_DONE) {
-            if (!liveMode() && io_get(VM_FRAME,VM_TREE+1) != 0) { reject(-7,t); }
+            if ((!liveMode() || jobGet(LIVE_RUNNING)!=0) && io_get(VM_FRAME,VM_TREE+1) != 0) { reject(-7,t); }
             if (trial) { return 1; }
             if (liveMode()) { liveResult(io_get(SYMBOL,entry)); }
             else {
@@ -23524,7 +23686,7 @@ void function(i32 pass) {
     expect(ID);
     // Host declarations are checked, including their inert stub bodies.
     // Only their prototypes are forwarded to the native compiler.
-    if (liveMode() && polling) { reject(700,s); }
+    if (liveMode() && polling && !liveInteractive()) { reject(700,s); }
     if (pass == 1 && external(s) == 1) {
         i32 saved = reg(SCOPE);
         expect(40);
@@ -36365,7 +36527,7 @@ void irStreamSession() {
     //|  %source_stack = phi ptr [%stack, %bench_setup], [%stack, %project_session], [%stack, %native_open], [%live_stack, %listen], [%live_stack, %live_proof], [%live_stack, %choose_session]
     //|  %live_slot = getelementptr i64, ptr %source_stack, i64 3
     //|  %path_live = load ptr, ptr %live_slot
-    //|  %space_live = call i64 @live_sys(i64 9, i64 0, i64 4096, i64 3, i64 33, i64 -1, i64 0)
+    //|  %space_live = call i64 @live_sys(i64 9, i64 0, i64 8192, i64 3, i64 33, i64 -1, i64 0)
     //|  %ok_live = icmp sge i64 %space_live, 0
     //|  br i1 %ok_live, label %live_accept, label %bad
     //|live_accept:
@@ -36386,7 +36548,7 @@ void irStreamSession() {
     irBlob(3927811122305658031,14153792650010347274,11197760049405193371,8029857505360910946,15375957019056382310,14309584650736434021,6877430418567765867,8181592932400546035,8181629653783046517,8181571199148843615,8484064659293074271,8348385127056972656);
     irBlob(7627809723666953661,14008842948463412838,6905883424309261659,2691888540114337139,7379534366589940327,6903009357192914374,6593935831586792819,7333661648063524389,9393841362693746350,11571270733098530139,15811203939637625437,3844810044552998856);
     irBlob(6874027328705834550,9730692972050343283,10763433112235241331,16918169372479548358,15465469621662291237,6593935542016897887,7669569341893285157,6751988152098054092,7975430490769677186,2691888540927843259,7596638449383627628,15811053466750394517);
-    irBlob(8054929193381381781,15811053466750379631,8317990004616578709,6751988152098053989,18119280321746470666,7305808869231666822,9730646704688371039,14547405716096334704,9730718164489825446,13890346307702648947,16029289037251252358,3907207154297944352);
+    irBlob(8054929193381381781,15811053466750379631,8317990004616578709,6751988152098053989,18119280321746470666,7305808869231666822,9730646704688371039,14547405716096334704,9730718164489825446,13890346307702648947,16029289037251252358,3618977894837729568);
     irBlob(3543663524068668319,13025655181625764043,7333672685385639795,6914089581369650271,7305901666247361644,15811024049986565232,7892454393464054726,7974402059949336929,7333672685387962740,17368916847302569055,7809079478745661641,7811882153111502532);
     irBlob(6874950923052511498,7546749688313988204,14296230458275655946,15993626321655086693,6879742757463067368,10616421,0,0,0,0,0,0);
     irProofOptions();
@@ -39337,18 +39499,32 @@ void irLiveClock() {
     //|  %reply = select i1 %ask, i32 %length, i32 -1
     //|  ret i32 %reply
     //|input:
-    //|  %i = load i32, ptr @pinpos
-    //|  %n = load i32, ptr @pincount
+    //|  %mail_in = phi ptr [null, %stdio], [%current, %protocol]
+    //|  %single_live = icmp eq i32 %iface, 56
+    //|  %graph_number = sub i32 %iface, 90
+    //|  %graph_live = icmp ult i32 %graph_number, 2
+    //|  %live_input = or i1 %single_live, %graph_live
+    //|  %shared = select i1 %live_input, ptr %mail_in, ptr null
+    //|  %private_input = icmp eq ptr %shared, null
+    //|  %shared_pos = getelementptr i8, ptr %shared, i64 4096
+    //|  %shared_count = getelementptr i8, ptr %shared, i64 4100
+    //|  %shared_buf = getelementptr i8, ptr %shared, i64 4104
+    //|  %read_pos = select i1 %private_input, ptr @pinpos, ptr %shared_pos
+    //|  %read_count = select i1 %private_input, ptr @pincount, ptr %shared_count
+    //|  %read_buf = select i1 %private_input, ptr @pinbuf, ptr %shared_buf
+    //|  %read_addr = ptrtoint ptr %read_buf to i64
+    //|  %i = load i32, ptr %read_pos
+    //|  %n = load i32, ptr %read_count
     //|  %empty = icmp eq i32 %i, %n
     //|  br i1 %empty, label %refill, label %take
     //|refill:
-    //|  %chunk = call i64 @live_sys(i64 0, i64 0, i64 ptrtoint (ptr @pinbuf to i64), i64 4096, i64 0, i64 0, i64 0)
+    //|  %chunk = call i64 @live_sys(i64 0, i64 0, i64 %read_addr, i64 4088, i64 0, i64 0, i64 0)
     //|  %retry = icmp eq i64 %chunk, -4
     //|  br i1 %retry, label %refill, label %check
     //|check:
     //|  %positive = icmp sgt i64 %chunk, 0
     //|  %size = trunc i64 %chunk to i32
-    //|  store i32 %size, ptr @pincount
+    //|  store i32 %size, ptr %read_count
     //|  br i1 %positive, label %take, label %eof
     //|eof:
     irBlob(8396857694209424238,12927992600696548713,3783783902456751081,14294255262892345303,6905883423998699892,7526763591713515892,11556811433860554672,9773286650337845206,8340260664244005236,13794369939024474981,16817739220220610314,735356342019650723);
@@ -39370,19 +39546,23 @@ void irLiveClock() {
     irBlob(7310345562940076979,8749491915687453043,9970919494133852200,7596556573031493747,9773300936959090642,10286333096520348554,7160639713427420048,12133120212963846508,17614619863132316637,9773203212008255882,14547318141830657217,6878340674059813310);
     irBlob(14156157812029832048,7598911230159711924,751213207010723430,8416799484367174023,760784121830360734,8531236559863260125,11275151303961190571,16314417638571542433,7305859678811307662,12354383709550439519,7831304156711793765,7886795851227752352);
     irBlob(4071924367764272290,7033086080688732465,7178926331023834978,12354383809846151525,9999973190336753253,12355174089644728730,8746658870361154464,17630312110295587740,11351219079234084838,7331530321406049123,748130137234516854,11360000079707599495);
-    irBlob(8531373549152746339,7311029255782244523,7021816414710168201,7323940456450564215,8502338035589884790,11629890125117616116,3279290835302864263,17328000271900936754,11559865495349808269,15994302913621554279,8112683295381162659,13731161256774169717);
-    irBlob(7964345956935177840,16100196690660593378,16823606136740973172,11918150836526410147,7812735342713993588,7594910603985122459,13865421990281702508,16029289037251252358,8401141335725912096,7382915562416954400,4120851517245151520,8756557365748956470);
-    irBlob(3759804663752732649,7388889084888532746,750880502082989161,8317990764607678934,15469711232712623288,7312404918541904863,7773167530647979401,8854538598046685472,8421572301722533477,11224298977244530442,7381230032379404660,693208311050);
+    irBlob(8531373549152746339,7311029255782244523,7021816414710168201,7323940456450564215,8502338035589884790,11629890125117616116,3279290835302864263,17328000271900936754,11559865495349808269,15994302913621554279,8112683295381162659,7811882151705670773);
+    irBlob(16918169372479559263,8028058404803893358,9976165193268036189,8026498035035829358,13792157806776442220,14296230219856768095,8243706120853881445,7092454105085931617,14296230217586700464,7021788602153140837,8419678259093923952,7953190298840098723);
+    irBlob(9730645481773755765,12072308323892255596,14153793004599931806,7809075110764242862,7244710051821587140,8112913038321683952,6875986598260274293,9730709621703741846,8391737271831474632,7244710051821177321,7526507881111776898,18118948254269082209);
+    irBlob(11485457100670478035,7526507880195371060,8421572300798986849,7244710051823670267,7526508760562480287,18115295616512068193,11485457100670478035,11135861506521968948,11442676817109938271,8391737271831474632,8333475082963153086,8317990591787589992);
+    irBlob(16100196455138625290,16983576254153093236,10840373710476580447,7018987178019483491,753472707179275402,17322662082098399879,10835638377284291725,8458488461131019632,6873771082243090022,6888970892616299874,8401141335350994074,7382915326897979593);
+    irBlob(10295907726840486176,753068091131988646,6888971027983003271,11918080467886108515,751729956562237812,7388889084605064647,17612277921214131305,15458501733019903626,8348385702253194207,9999621955216372601,3473576526272421786,9622652712877111352);
+    irBlob(3279302087802874233,9987710213090118196,7757967796149709158,8030067262967371274,12642843800587516019,8854507702062931926,16129271958960703845,16259104107386183787,8026364078260118906,13291089455466837215,7321557131091811268,45430099872999023);
     // A second poll after EOF must refill rather than read beyond the buffer.
-    //|  store i32 0, ptr @pinpos
-    //|  store i32 0, ptr @pincount
+    //|  store i32 0, ptr %read_pos
+    //|  store i32 0, ptr %read_count
     //|  ret i32 -1
     //|take:
     //|  %where = phi i32 [0, %check], [%i, %input]
-    //|  %pos = getelementptr i8, ptr @pinbuf, i32 %where
+    //|  %pos = getelementptr i8, ptr %read_buf, i32 %where
     //|  %ch = load i8, ptr %pos
     //|  %next = add i32 %where, 1
-    //|  store i32 %next, ptr @pinpos
+    //|  store i32 %next, ptr %read_pos
     //|  %v = zext i8 %ch to i32
     //|  ret i32 %v
     //|put:
@@ -39390,8 +39570,8 @@ void irLiveClock() {
     //|  br i1 %fits, label %save, label %bad
     //|save:
     //|  %p = getelementptr i8, ptr @task_bytes, i32 %b
-    irBlob(8030083546572964593,10840373419719068275,3297440914168835939,8613030269334680823,14008842948465812840,9393782774960107611,8391737273148319067,15274929483623631453,8639142639554687166,15268001562225173864,14874975098207432870,7307221939059853684);
-    irBlob(8416786404020290186,9730716867354849470,15456586419769346422,753970157391370528,8338527442791855472,4002717528986278068,11201499449766066230,764031506354430323,18118130428173246835,8746658343054261971,44608811932,0);
+    irBlob(8097360575319818993,9990726437193806703,15927671535144492954,11629819679072529858,7525666204835936135,7757967876746363497,8112863545376080477,8317990762073388149,8458428167511004155,9730742113036395622,753068092326929110,11773705241014201991);
+    irBlob(11813495437609232503,8097360575324278382,14878355461136610159,760784122133140340,11634052861477168093,11778277195027867271,14342337768826110562,7311138194239764582,7311138191809602203,15381128445042919329,7125947626295549803,10);
 }
 
 void irLivePart5() {
