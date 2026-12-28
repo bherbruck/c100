@@ -6803,6 +6803,7 @@ i32 loopStatement(i32 t) {
     i32 outerOwners = reg(LOOP_OWNED);
     i32 outerToken = reg(LOOP_TOKEN);
     save(LOOP_TOKEN, t);
+    if (irMode()) { irLoopHead(t); }
     save(LOOP_OWNED, reg(OWNED));
     if (reg(LOOPS) == 0) { save(OUTER_LOOP, t); }
     advance();
@@ -6850,6 +6851,7 @@ i32 loopStatement(i32 t) {
     }
     permitWait(test);
     i32 v = emit(test, BOOL);
+    if (irMode()) { irLoopTest(t,test); }
     i32 incoming = reg(RANGE_HEAD);
     i32 framed = incoming;
     i32 writes = reg(WRITES);
@@ -6875,6 +6877,7 @@ i32 loopStatement(i32 t) {
     save(OWNED, reg(LOOP_OWNED));
     save(LOOP_OWNED, outerOwners);
     save(LOOP_TOKEN, outerToken);
+    if (irMode()) { irLoopEnd(t,ignored); }
     if (provingLoop()) {
         confirmBindings(t, writes, incoming, framed);
         loopExit(test, ignored, framed);
@@ -6948,6 +6951,7 @@ i32 statement() {
             skipBlock();
             fail(500, start(reg(LOOP_TOKEN)), finish(at() - 1));
         }
+        if (irMode()) { irLoopJump(k); }
         if (k == BREAK) { /* break */ chars(98114101); chars(97107000); }
         else { /* continue */ chars(99111110); chars(116105110); chars(117101000); }
         line();
@@ -7513,6 +7517,7 @@ void constants() {
     while (p != 0) {
         i32 s = io_get(SYMBOL, p);
         Number value = constantValue(s, 0);
+        if (irMode()) { irConstant(s,value); }
         // Only immutable, nonnegative results can enter the unsigned
         // and Boolean proof graphs. Give the saved value its own key.
         if (io_get(OPERAND, s) == 0 && (integerWidth(valueType(s)) > 0 || valueType(s) == BOOL)) {
@@ -9828,6 +9833,7 @@ void irProfile() {
         if (!(k == ID || k == INT || k == MODULE || k == BOOL || integerWidth(k) != 0 ||
             k == RETURN || k == IF || k == ELSE || k == TRUE || k == FALSE || k == CHECK ||
             k == AUTO || k == CONST || k == VOID || k == PUB || k == REQUIRES || k == ENSURES ||
+            k == CAST || k == WHILE || k == BREAK || k == CONTINUE || k == INVARIANT || k == DECREASES ||
             k == PURE || k == NOALLOC || k == NOBLOCK || k == TERMINATES || k == PROVE ||
             k == 40 || k == 41 || k == 123 || k == 125 || k == 59 || k == 44 ||
             k == 33 || k == 61 || k == 46 || precedence(k) != 0)) { reject(700,i); }
@@ -10010,6 +10016,7 @@ i32 irExpr(i32 t, i32 depth) {
     i32 a = io_get(LEFT,t);
     i32 b = io_get(RIGHT,t);
     if (op == 40) { return irCall(t,depth); }
+    if (op == CAST) { return irCast(t,b,depth); }
     if (precedence(op) > 0 && a != 0) {
         i32 x = irExpr(a,depth+1);
         if (op == AND || op == OR) { return irLogic(t,x,depth); }
@@ -10024,6 +10031,10 @@ i32 irExpr(i32 t, i32 depth) {
     }
     if (op == 45 && b != 0) { return irBinary(t,k,0,irExpr(b,depth+1)); }
     irDef(v);
+    if (op == ID && io_get(NATIVE_NAMES,a) == -1) {
+        /* load  */ irChars(108111097); irChars(100032000); irType(k); /* , ptr @g */ irChars(44032112); irChars(116114032); irChars(64103000); irNum(a); irByte(10);
+        return v;
+    }
     if (op == ID && reg(CLAUSE) == ENSURES) {
         /* or  */ irChars(111114032); irType(k); /*  0, %p */ irChars(32048044); irChars(32037112); irNum(a); irByte(10);
     } else {
@@ -10098,6 +10109,81 @@ void irEntry() {
         /* call void @print(i32 %result)\ncall void @exit(i32 0)\n */ irChars(99097108); irChars(108032118); irChars(111105100); irChars(32064112); irChars(114105110); irChars(116040105); irChars(51050032); irChars(37114101); irChars(115117108); irChars(116041010); irChars(99097108); irChars(108032118); irChars(111105100); irChars(32064101); irChars(120105116); irChars(40105051); irChars(50032048); irChars(41010000);
     } else { /* call void @exit(i32 %result)\n */ irChars(99097108); irChars(108032118); irChars(111105100); irChars(32064101); irChars(120105116); irChars(40105051); irChars(50032037); irChars(114101115); irChars(117108116); irChars(41010000); }
     /* unreachable\n}\n */ irChars(117110114); irChars(101097099); irChars(104097098); irChars(108101010); irChars(125010000);
+}
+
+// Extend both the original and narrowed values to a common exact
+// representation. Equality covers every signed/unsigned combination.
+i32 irExtend(i32 ty, i32 v) {
+    i32 n = irFresh();
+    irDef(n);
+    if (integerWidth(ty) < 0) { /* sext  */ irChars(115101120); irChars(116032000); } else { /* zext  */ irChars(122101120); irChars(116032000); }
+    irValue(ty,v); /*  to i128\n */ irChars(32116111); irChars(32105049); irChars(50056010);
+    return n;
+}
+
+i32 irCast(i32 t, i32 child, i32 depth) {
+    i32 ty = valueType(t);
+    i32 from = valueType(child);
+    i32 original = irExpr(child,depth+1);
+    if (ty == from) { return original; }
+    i32 wide = irExtend(from,original);
+    i32 v = irFresh();
+    irDef(v); /* trunc i128  */ irChars(116114117); irChars(110099032); irChars(105049050); irChars(56032000); irRef(wide); /*  to  */ irChars(32116111); irChars(32000000); irType(ty); irByte(10);
+    i32 again = irExtend(ty,v);
+    i32 ok = irFresh();
+    irDef(ok); /* icmp eq i128  */ irChars(105099109); irChars(112032101); irChars(113032105); irChars(49050056); irChars(32000000); irPair(wide,again); irByte(10);
+    irGuard(ok,9,start(t),finish(t));
+    return v;
+}
+
+void irConstant(i32 s, Number value) {
+    set(NATIVE_NAMES,s,-1);
+    /* @g */ irChars(64103000); irNum(s); /*  = internal constant  */ irChars(32061032); irChars(105110116); irChars(101114110); irChars(97108032); irChars(99111110); irChars(115116097); irChars(110116032); irType(valueType(s)); irByte(32);
+    if (value.negative) { irByte(45); }
+    u64 scale = 1;
+    while (value.size / scale >= 10) { scale = scale * 10; }
+    while (scale > 0) {
+        irByte(48 + cast<i32>(value.size / scale % 10));
+        scale = scale / 10;
+    }
+    irByte(10);
+}
+
+// Each loop owns three consecutive labels and a stack mark. The test
+// and the body can contain temporary storage. Reclaim it on every back
+// edge, break and false condition. Returns unwind the entire frame.
+void irRestore(i32 head) {
+    /* call void @llvm.stackrestore(ptr %mark */ irChars(99097108); irChars(108032118); irChars(111105100); irChars(32064108); irChars(108118109); irChars(46115116); irChars(97099107); irChars(114101115); irChars(116111114); irChars(101040112); irChars(116114032); irChars(37109097); irChars(114107000); irNum(head); /* )\n */ irChars(41010000);
+}
+
+void irLoopHead(i32 token) {
+    i32 head = irFresh();
+    i32 body = irFresh();
+    i32 end = irFresh();
+    set(NATIVE_NAMES,token,head);
+    /* %mark */ irChars(37109097); irChars(114107000); irNum(head); /*  = call ptr @llvm.stacksave()\n */ irChars(32061032); irChars(99097108); irChars(108032112); irChars(116114032); irChars(64108108); irChars(118109046); irChars(115116097); irChars(99107115); irChars(97118101); irChars(40041010);
+    irJump(head);
+    irLabel(head);
+    irRestore(head);
+}
+
+void irLoopTest(i32 token, i32 test) {
+    i32 head = io_get(NATIVE_NAMES,token);
+    irBranch(irExpr(test,0),head+1,head+2);
+    irLabel(head+1);
+}
+
+void irLoopEnd(i32 token, i32 leaves) {
+    i32 head = io_get(NATIVE_NAMES,token);
+    if (leaves == 0) { irJump(head); }
+    irLabel(head+2);
+    irRestore(head);
+}
+
+void irLoopJump(i32 k) {
+    i32 head = io_get(NATIVE_NAMES,reg(LOOP_TOKEN));
+    if (k == BREAK) { irJump(head+2); }
+    else { irJump(head); }
 }
 
 // Linux x86-64 entry, checked exits and decimal output. Each comment
@@ -10215,6 +10301,8 @@ void irPrelude() {
     irPrelude4();
     irPrelude5();
     irIntrinsics();
+    /* declare ptr @llvm.stacksave()\n */ irChars(100101099); irChars(108097114); irChars(101032112); irChars(116114032); irChars(64108108); irChars(118109046); irChars(115116097); irChars(99107115); irChars(97118101); irChars(40041010);
+    /* declare void @llvm.stackrestore(ptr)\n */ irChars(100101099); irChars(108097114); irChars(101032118); irChars(111105100); irChars(32064108); irChars(108118109); irChars(46115116); irChars(97099107); irChars(114101115); irChars(116111114); irChars(101040112); irChars(116114041); irChars(10000000);
 }
 
 void compile() {
@@ -10241,7 +10329,6 @@ void compile() {
         if (reg(ENTRY) == 0 && io_mode() != 1 && io_mode() != 4 && io_mode() != C_HEADER && io_mode() != EXPORT_BUILD) { fail(301, 0, 0); }
     }
     if (irMode()) {
-        if (reg(CONST_HEAD) != 0) { reject(700,reg(CONST_HEAD)); }
         irPrelude();
     }
     constants();
