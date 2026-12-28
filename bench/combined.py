@@ -20,6 +20,7 @@ ROOT = HERE.parent
 WORK = ("fib28", "sieve", "insertion", "sum", "gcds", "square")
 REPS = (5, 10, 5, 100, 3, 4)
 SHAPES = ("combined", "split")
+UNUSED_HELPER = "u8 spare(){u8[2] pair=[4,5];return pair[1];}"
 
 
 def split_program(source: str) -> str:
@@ -93,10 +94,15 @@ def inputs():
             (4+100+sum(stream[2:]), b""), (gcds, b""), (square, b"")]
 
 
-def build(tmp, compilers, clang, gcc, rounds):
+def build(tmp, compilers, clang, gcc, rounds, unused_helper=False):
     combined = HERE / "combined.c100"
     split = tmp / "split.c100"
-    split.write_text(split_program(combined.read_text()))
+    text = combined.read_text()
+    extra = "\n" + UNUSED_HELPER + "\n" if unused_helper else ""
+    if unused_helper:
+        combined = tmp / combined.name
+        combined.write_text(text + extra)
+    split.write_text(split_program(text) + extra)
     jobs = {"C": [clang, "-O2", "-std=c17", "-c", HERE/"combined.c"]}
     for label, compiler in compilers.items():
         for shape, source in zip(SHAPES, (combined, split)):
@@ -166,6 +172,8 @@ def report(data):
              'Times are medians in µs per call. The p95 column uses nearest rank on process means.',
              'Ratios use medians. Every return and complete output buffer matched the independent oracle.',
              'See [method and commands](combined.md).', ""]
+    if data.get("unused_helper"):
+        lines.extend([f"Both C100 sources append the unused helper `{UNUSED_HELPER}`.", ""])
     for label in labels:
         lines.extend([f"## {label}", "",
                       "| Workload | C | Combined | Split | Combined p95 | Combined / split | Combined / C | Result |",
@@ -203,6 +211,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", action="append", nargs=2, metavar=("LABEL", "PATH"),
                         help="repeat to pair each compiler with both shapes, first label is baseline")
+    parser.add_argument("--unused-helper", action="store_true",
+                        help="append one unused array helper to both C100 sources")
     parser.add_argument("--cpu", type=int, default=min(os.sched_getaffinity(0)))
     parser.add_argument("--rounds", type=int, default=11)
     parser.add_argument("--compile-rounds", type=int, default=5)
@@ -237,8 +247,11 @@ def main():
                 clang=version(clang), gcc=version(gcc), labels=list(compilers),
                 compiler_sha256={k:sha(p.read_bytes()) for k, p in compilers.items()},
                 rounds=args.rounds, compile_rounds=args.compile_rounds, warmup_calls=3, seed=5)
+    if args.unused_helper:
+        data["unused_helper"] = True
     with tempfile.TemporaryDirectory(prefix="paired transforms ") as work:
-        executables, objects, sources = build(Path(work), compilers, clang, gcc, args.compile_rounds)
+        executables, objects, sources = build(Path(work), compilers, clang, gcc, args.compile_rounds,
+                                              args.unused_helper)
         data.update(objects=objects, source_sha256=sources, workloads=measure(executables, args.rounds))
     text = report(data)
     if args.json:
