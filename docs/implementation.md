@@ -55,7 +55,11 @@ checking, declaration spans and certificate issue and replay. The
 formatter comes from `tools/format.c100` and consumes a brace map from
 the compiler. Each executable links only its own LLVM object. The shell adapter `tools/direct.sh` is installed as `bin/c100` and
 invokes the planner, compiler, LLVM, GNU ld, generated application and
-the file utilities listed in the package guide. With `--opt 2`, the
+the file utilities listed in the package guide. For
+[cached builds](build-cache.md#standalone-builds) the planner selects
+slots, validates exact keys, checks both copies of a static executable
+and emits records. The shell adapter obtains tool identities, locks
+the private directory and handles file publication. With `--opt 2`, the
 adapter runs a matching LLVM `opt` on checked IR before llc unless
 `C100_OPT=off` selects code generation alone. The planner validates
 the version words from both tools. Saving a VM failure also requires
@@ -69,7 +73,8 @@ compiles `tools/pack-ir.c100` to check the emitter templates and
 the compiled C100 runtime policies. Team size, growth, dispatch, failure
 selection and shutdown decisions come from this module. It also controls
 task stack reservations, rollback and release, FIFO dispatch, timer wakeups,
-cancellation and the cumulative scratch budget for foreign views. The
+cancellation, the cumulative scratch budget for foreign views and
+the mapping sizes and release checks for owners and foreign buffers. The
 templates still implement task field access, stack switching, descriptor
 polling, atomic claims, worker entry, data transfer and Linux system calls. The rebuild compares
 the final two stages and duplicate tool builds. The package also includes
