@@ -53,6 +53,7 @@ usage() {
         'c100 lock FILE [--root DIR] -o PIN' \
         'c100 build --project DIR --c-api [--locked PINS] [--opt 0|2] -o NEW_DIR' \
         'c100 build FILE --c-api [--root DIR] [--locked PIN] [--opt 0|2] -o NEW_DIR' \
+        'each --c-api command accepts repeated --export NAME selectors' \
         'c100 build FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result] -o FILE' \
         'c100 run FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result]' \
         'build and run also accept --async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]' \
@@ -71,6 +72,18 @@ pick() {
     while [ "$n" -gt 1 ]; do shift; n=$((n-1)); done
     selected=$1
 }
+# Append the selected argv words without re-tokenizing names as shell
+# text. Original positions remain valid until every path is resolved.
+case $actions in
+    '150 '*)
+        actions=${actions#150 }
+        while [ "${actions%% *}" != 0 ]; do
+            pick "${actions%% *}" "$@"
+            set -- "$@" "$selected"
+            actions=${actions#* }
+        done
+        actions=${actions#0 } ;;
+esac
 resolve_source() {
     [ -f "$source" ] && [ ! -L "$source" ] || fail 'expected a regular source'
     case $source in */*) root=${source%/*}; root=${root:-/} ;; *) root=. ;; esac
@@ -307,6 +320,8 @@ if [ "$outarg" != 0 ]; then
     case $out in */*) parent=${out%/*}; parent=${parent:-/} ;; *) parent=. ;; esac
 fi
 case $parent in /*) ;; *) parent=./$parent ;; esac
+# Only export commands consume the appended selector list.
+case $actions in '15 '*|31|143|144) shift "$argc" ;; esac
 work=
 scratch() {
     [ -z "$work" ] || return 0
@@ -426,7 +441,7 @@ case $project in
             pin=$pins/$name.lock
             case $project in
                 66|68) compile --project-locked > /dev/null ;;
-                143|144) compile --c-api-project-locked > /dev/null ;;
+                143|144) compile --c-api-project-locked "$@" > /dev/null ;;
                 67|69) compile --check-project-locked ;;
             esac
         done <<EOF
@@ -862,10 +877,10 @@ perform() {
                 exec 6<&-
                 pin=$work/pin ;;
             16)
-                compile --c-api-header-project-locked > "$work/api/c100.h"
+                compile --c-api-header-project-locked "$@" > "$work/api/c100.h"
                 "$bin/c100-plan" --tokens < "$work/api/c100.h" > "$work/map" ||
                     fail 'invalid ABI header' ;;
-            17) compile --c-api-project-locked > "$work/module.ll" ;;
+            17) compile --c-api-project-locked "$@" > "$work/module.ll" ;;
             18) api_lower -O=0 ;;
             19) api_lower -O=2 ;;
             20)
@@ -931,7 +946,7 @@ perform() {
             28) "$bin/c100-ir" --c-imports < "$source" ;;
             29) "$bin/c100-ir" --transform < "$source" ;;
             30) "$bin/c100-ir" --transform-aarch64 < "$source" ;;
-            31) "$bin/c100-ir" --c-api < "$source" ;;
+            31) "$bin/c100-ir" --c-api "$@" < "$source" ;;
             32) "$bin/c100-ir" --print-result < "$source" ;;
             34) scratch; compile --linux-loopback-project > "$work/module.ll" ;;
             35) scratch; compile --linux-loopback-project-locked > "$work/module.ll" ;;
@@ -1052,7 +1067,7 @@ EOF
         exec "$bin/c100-ir" --eval-project "$@" < "$source" 3< "$root" 4< "$bin/.." ;;
 esac
 if [ -z "$entries" ]; then
-    perform
+    case $actions in '15 '*|31) perform "$@" ;; *) perform ;; esac
     exit 0
 fi
 

@@ -282,17 +282,36 @@ the inline call `c100_mathlib_add(40, 2, &answer)` returns status 0 and
 stores 42. A checked failure returns its trap status and preserves the
 previous output value.
 
-The standalone command exports the public functions of the **entry
-module** using Linux x86-64 ABI 1. Public functions in imported modules
+By default the standalone command exports all public functions of the
+**entry module** using Linux x86-64 ABI 1. Public functions in imported modules
 can be called by C100 code but remain private to the library. Inputs and
 results may use the integer types, `bool`, `f32` and `f64`. A `void`
 result omits the output pointer. Provide valid C objects and at least
 8 MiB of available thread stack. Depth and execution fuel limits still
 apply. The full graph must fit the export profile. Allocation, arenas,
 parallel maps, async tasks, C imports, unused templates and aggregate
-interfaces are excluded. The command rejects `--export`, `--require-cert`
-and `--print-result`. Optional callback support still needs the separate
+interfaces are excluded. The command rejects `--require-cert` and
+`--print-result`. Optional callback support still needs the separate
 callback headers and runtime.
+
+Repeat `--export NAME` to select up to 64 distinct, public, non-generic
+entry functions. For example, the following library exports `add` while
+keeping the checked `first` helper private to the implementation.
+
+```sh
+printf '%s\n' 'module mixed; pub i32 add(i32 x,i32 y){return x+y;} pub i32 first(slice<i32> xs){return xs[0];}' > build/mixed.c100
+bin/c100 build build/mixed.c100 --c-api --export add -o build/mixed
+```
+
+The order of declarations in the header follows the source. Names match
+exactly, including case. A missing, private, imported, qualified or
+unsupported selection fails the entire build. Omitting a function from
+the interface permits it to use supported internal types, including
+slices. It cannot bypass type checking, mandatory proofs, graph locks
+or backend restrictions. The same selectors are available to
+`emit-llvm FILE --c-api` for a single module and to the project commands
+below. A dependency pin identifies imports, so it can be reused for
+different export lists. Supply the desired names on each invocation.
 
 For file builds use `--root DIR` to select a local import directory
 other than the entry file's parent. Create a dependency pin with
@@ -321,7 +340,9 @@ Raw `bin/c100-ir --c-api-header-project-locked` and
 `bin/c100-ir --c-api-project-locked` take a regular entry file on standard
 input, import and installation directories on descriptors 3 and 4 and
 the lock **file** on descriptor 5. Existing raw `--c-api-header` and
-`--c-api` remain single-module operations.
+`--c-api` remain single-module operations. In all four raw modes, pass
+the selected names as separate trailing words **without** `--export`.
+Use identical names, sources and dependency pins for the header and IR.
 
 The adapter rejects LLVM code generation warnings and links one
 position-independent object with a restricted export list. The C100

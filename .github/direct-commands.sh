@@ -131,15 +131,15 @@ printf 'module demo; i32 main(){#check(false);return 0;}\n' > "$src"
 expect 101 run "$src" --opt 2 --print-result
 case $(cat stderr) in 'T0003 at '*) ;; *) exit 1 ;; esac
 # The producer has no C frontend, C headers or runtime objects.
-printf 'module numbers; import answer; pub i32 value(){return answer.get();}\n' > "$src"
+printf 'module numbers; import answer; pub i32 value(){return answer.get();} pub i32 first(slice<i32> xs){return xs[0];}\n' > "$src"
 cp "$src" 'local $src/main.c100'
-"$cli" lock --project 'local $src' --c-api --entry -o 'ABI pins'
-"$cli" build "$src" --root 'local $src' --c-api -o 'ABI debug'
-"$cli" build --project 'local $src' --locked 'ABI pins' --opt 2 --c-api -o 'ABI optimized'
+"$cli" lock --project 'local $src' --c-api --entry --export value -o 'ABI pins'
+"$cli" build "$src" --root 'local $src' --c-api --export value -o 'ABI debug'
+"$cli" build --project 'local $src' --locked 'ABI pins' --opt 2 --export value --c-api -o 'ABI optimized'
 cmp 'ABI debug/c100.h' 'ABI optimized/c100.h'
 [ -s 'ABI debug/libc100.so' ] && [ -s 'ABI optimized/libc100.so' ] || exit 1
-expect 2 build "$src" --c-api -o 'ABI debug'
-expect 1 build "$src" --root 'local $src' --c-api --locked "$pin" -o api
+expect 2 build "$src" --c-api --export value -o 'ABI debug'
+expect 1 build "$src" --root 'local $src' --c-api --export value --locked "$pin" -o api
 case $(cat stderr) in 'E0304 at '*) ;; *) exit 1 ;; esac
 printf 'module numbers; pub i32 bad(){return false;}\n' > "$src"
 expect 1 build "$src" --c-api -o api

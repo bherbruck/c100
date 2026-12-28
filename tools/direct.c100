@@ -24,6 +24,7 @@ const i32 PRINT = 9;
 const i32 TEST = 10;
 const i32 SELF_REBUILD = 70;
 const i32 C_API = 11;
+const i32 EXPORT_NAME = 120;
 const i32 TASK = 12;
 const i32 HEX = 13;
 const i32 STDIN = 14;
@@ -215,6 +216,8 @@ i32 keyword(i32 start, i32 end) {
     if (size == 8 && a == 45045108 && b == 111099107 && c == 101100000) { return PIN; }
     // -o
     if (size == 2 && a == 45111000) { return OUTPUT; }
+    // --export
+    if (size == 8 && a == 45045101 && b == 120112111 && c == 114116000) { return EXPORT_NAME; }
     // --c-api
     if (size == 7 && a == 45045099 && b == 45097112 && c == 105000000) { return C_API; }
     // --async
@@ -257,6 +260,7 @@ const i32 PUBLISH = 11;
 const i32 EXECUTE = 12;
 const i32 TEST_BATCH = 13;
 const i32 TEST_RESULT = 14;
+const i32 API_SELECT = 150;
 const i32 API_SNAPSHOT = 15;
 const i32 API_HEADER = 16;
 const i32 API_MODULE = 17;
@@ -639,6 +643,31 @@ bool descriptor(i32 pos, i32 end) {
     return value >= 3;
 }
 
+// Store distinct selector positions separately from certificate guards.
+// The compiler, which has the checked root namespace, decides eligibility.
+bool addExport(i32 count,i32 index,i32 start,i32 end) {
+    if (count>=64 || end<=start) { return false; }
+    i32 i=0;
+    while (i<count) {
+        if (io_get(2,i)==end-start && sameRange(start,end,io_get(1,i))) { return false; }
+        i=i+1;
+    }
+    i32 ignored=io_set(1,count,start);
+    ignored=io_set(2,count,end-start);
+    ignored=io_set(3,count,index);
+    return true;
+}
+void emitExports(i32 count) {
+    if (count==0) { return; }
+    send(API_SELECT);
+    i32 i=0;
+    while (i<count) {
+        send(io_get(3,i));
+        i=i+1;
+    }
+    send(0);
+}
+
 // Stream-only commands have exactly one source, no writable output,
 // and at most one explicitly selected emission mode. Validate the
 // complete argv before returning an action to the process adapter.
@@ -647,6 +676,7 @@ i32 streamPlan(i32 command, i32 cursor) {
     if (end < 0) { return 2; }
     i32 count = 2;
     i32 action = LLVM;
+    i32 exports=0;
     i32 root = 0;
     i32 pin = 0;
     i32 prefix = 2;
@@ -728,21 +758,31 @@ i32 streamPlan(i32 command, i32 cursor) {
         action = ADAPTER_HEADER;
         if (root != 0 || pin != 0) { action = FOREIGN_HEADER; }
     }
-    if (command == EMIT_LLVM && io_read(end+1) != 0) {
+    while (command == EMIT_LLVM && io_read(end+1) != 0) {
         i32 start = end+1;
         end = limit(start);
         if (end < 0) { return 2; }
         i32 key = keyword(start,end);
+        count=count+1;
+        if (key==EXPORT_NAME) {
+            start=end+1;
+            end=limit(start);
+            count=count+1;
+            if (!addExport(exports,count,start,end)) { return 2; }
+            exports=exports+1;
+            continue;
+        }
+        if (action!=LLVM) { return 2; }
         if (key == IMPORTS) { action = LLVM_IMPORTS; }
         if (key == TRANSFORM) { action = LLVM_TRANSFORM; }
         if (key == TRANSFORM_ARM) { action = LLVM_TRANSFORM_ARM; }
         if (key == C_API) { action = LLVM_EXPORTS; }
         if (key == PRINT) { action = LLVM_PRINT; }
         if (action == LLVM) { return 2; }
-        count = 3;
     }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
-    send(count); send(root); send(pin); send(0); send(action);
+    if (exports!=0 && action!=LLVM_EXPORTS) { return 2; }
+    send(count); send(root); send(pin); send(0); emitExports(exports); send(action);
     if (action == VM_EVAL) { send(prefix); }
     return io_finish();
 }
@@ -1154,6 +1194,7 @@ i32 projectPlan(i32 command,i32 start) {
     bool print=false;
     bool checkFormat=false;
     bool api=false;
+    i32 exports=0;
     i32 guards=0;
     while (io_read(end+1)!=0) {
         start=end+1;
@@ -1190,6 +1231,11 @@ i32 projectPlan(i32 command,i32 start) {
             continue;
         }
         if (key==PIN && command!=LOCK && pin==0) { pin=index; continue; }
+        if (key==EXPORT_NAME) {
+            if (!addExport(exports,index,start,end)) { return 2; }
+            exports=exports+1;
+            continue;
+        }
         if (key==VERIFY_SET && command==LOCK && pin==0) { pin=index; continue; }
         if (key==OUTPUT && output==0 && (command==LOCK || command==BUILD)) {
             output=index;
@@ -1217,7 +1263,9 @@ i32 projectPlan(i32 command,i32 start) {
         (command==LOCK && (pin==0)==(output==0))) { return 2; }
     if (command==FORMAT && !checkFormat) { return 2; }
     if (api && (!entry || print || guards!=0)) { return 2; }
+    if (!api && exports!=0) { return 2; }
     send(index); send(3); send(pin); send(output);
+    emitExports(exports);
     if (command==FORMAT) { send(CHECK_FORMAT_PROJECT); return io_finish(); }
     if (command==DOCUMENT) { send(DOCUMENT_PROJECT); return io_finish(); }
     if (command==LOCK) {
@@ -1631,6 +1679,7 @@ i32 main() {
     i32 output = 0;
     bool print = false;
     bool api = false;
+    i32 exports=0;
     bool local = false;
     bool secure = false;
     bool adapterLock = false;
@@ -1700,6 +1749,11 @@ i32 main() {
             index = index+1;
             continue;
         }
+        if (key == EXPORT_NAME) {
+            if (!addExport(exports,index,start,end)) { return 2; }
+            exports=exports+1;
+            continue;
+        }
         if (key == IMPORTS && native && adapter == 0) {
             adapter = index;
             continue;
@@ -1742,12 +1796,14 @@ i32 main() {
         (input != 0 && (command != RUN || input != FILE_INPUT)))) { return 2; }
     if ((input != 0 && task == 0 && !local) || (print && input >= STDIN) || (api && task != 0)) { return 2; }
 
+    if (!api && exports!=0) { return 2; }
     if (guards > 0 && (api || task != 0 || local)) { return 2; }
     if ((adapterLock || object!=0 || adapter!=0) && (local || task!=0 || api || print || guards!=0)) { return 2; }
     send(index);
     send(root);
     send(pin);
     send(output);
+    emitExports(exports);
     emitRequirements(guards);
     if (adapterLock) { send(FOREIGN_LOCK); send(PUBLISH); return io_finish(); }
     if (object!=0 || adapter!=0) {
