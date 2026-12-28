@@ -161,8 +161,15 @@ record. A mutable view prevents even a sibling field from being
 modified until the last use of the view. A view of records indexes
 whole records and can be reborrowed with another checked range.
 
-Use a single synchronous module. Imports, tagged values, pointers,
-callbacks, floats, generics and tasks fall
+Use `Option<T>` and `Result<T, E>` with the supported value types.
+The interpreter reserves space for the larger payload and one tag
+slot. A two-arm `match` evaluates its subject once and copies the
+selected payload into its local binding. A failed `?` skips pending
+operands and stores, then checks the enclosing function's postconditions
+before returning `None` or the original error.
+
+Use a single synchronous module. Imports, pointers, callbacks, floats,
+generic functions and tasks fall
 outside this profile. Unsupported constructs are rejected even in
 functions that would never run.
 

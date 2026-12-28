@@ -5,7 +5,7 @@ import tempfile
 
 from test_seed_array_native import array_fixtures
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, oracle, run, scalar_fixtures, tool_env
-from test_seed_record_native import FIELDS, deep, record_fixtures, wide
+from test_seed_record_native import FIELDS, TAGS, TAG_FLOW, TAG_POST, deep, record_fixtures, wide
 from test_seed_stream import command, compile_module
 
 
@@ -13,6 +13,46 @@ def cases():
     yield from scalar_fixtures()
     yield from array_fixtures()
     yield from record_fixtures()
+    yield "tags", TAGS, 42
+    yield "tag_flow", TAG_FLOW, 42
+    yield "tag_post", TAG_POST, ("T0005", "#ensures(n>0)")
+    yield "tag_cleanup", """module partial;
+type Large=Result<i32[5],u8[3]>;
+type Small=Result<i32,u8[3]>;
+Small update(slice_mut<i32> dst, Large item) #ensures(dst.len==1) {
+    dst[0]=5+item?[1];
+    return Ok(dst[0]);
+}
+i32 main(){
+    auto a=[12];
+    match(update(view_mut(a,0,1),Err([1,2,3]))){
+        Ok(x)=>{return -1;}
+        Err(e)=>{#check(e[2]==3 && a[0]==12);}
+    }
+    match(update(view_mut(a,0,1),Ok([0,37,0,0,0]))){
+        Err(e)=>{return -2;}
+        Ok(x)=>{#check(a[0]==42);return x;}
+    }
+}
+""", 42
+    yield "tag_once", """module reads;
+Option<i32> next(slice_mut<i32> count) {
+    count[0]=count[0]+1;
+    if(count[0]>1){return None;}
+    return Some(42);
+}
+Option<u8> read(slice_mut<i32> count){return Some(cast<u8>(next(count)?));}
+i32 main(){
+    auto data=[0];
+    auto first=read(view_mut(data,0,1));
+    #check(data[0]==1);
+    match(read(view_mut(data,0,1))){
+        Some(v)=>{return -1;}
+        None=>{#check(data[0]==2);}
+    }
+    match(first){Some(v)=>{return cast<i32>(v);} None=>{return -2;}}
+}
+""", 42
     for name in ("count", "finite", "seed_arrays", "seed_slices", "seed_mutable",
                  "seed_nested", "ledger"):
         yield name, (ROOT / f"examples/{name}.c100").read_text(), 0
@@ -148,6 +188,7 @@ def rejection(exe):
     for suffix in [
         b"void f(){auto a=[main];}",
         b"struct Bad{f32 x;};",
+        b"type Bad=Option<Result<i32,f64>>;",
         b"type Bad=f32[2];",
         b"type Bad=slice<f64>;",
         b"type Bad=i32*;",
@@ -215,6 +256,11 @@ def layouts(exe):
     # Preserve the self-hosted layout budgets and whole-record loans.
     for code, text in [
         ("E0200", deep(33)),
+        ("E0400", TAG_FLOW.replace("Err(8)?", "None?")),
+        ("E0401", TAG_FLOW.replace("Err(8)?", "Err(256)?")),
+        ("E0400", TAG_FLOW.replace("Err(e)=>{break;}", "Ok(e)=>{break;}")),
+        ("E0400", TAGS.replace("Result<i32[5], i32[3]>", "Result<i32[5], i32[2]>")),
+        ("E0500", "module bad;type T=Option<slice<u8>>;i32 main(){return 0;}"),
         ("E0200", wide().replace("Row d;", "Row d;bool tail;")),
         ("E0200", wide().replace("u8 x63;", "u8 x63;u8 extra;")),
         ("E0400", "module bad;struct A{B b;};struct B{A a;};i32 main(){return 0;}"),
