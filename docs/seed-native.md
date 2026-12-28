@@ -28,9 +28,15 @@ return. The ordinary semantic checker runs. The emitter preserves
 `#check`, preconditions, postconditions and loop invariants. The seed
 verifier still checks mandatory proof expressions.
 
-Imports, floats, records, arrays, views, indirect calls, tasks, parallel
-maps, C bindings and compiler host services are outside this path.
-Unsupported constructs such as array declarations produce a diagnostic
+Direct compilation also handles nominal enums, thin function pointers,
+fixed arrays of integer, Boolean or enum elements, and borrowed scalar
+views. Arrays use flat 64-bit cells, checked indices and by-value
+copies. Shared and exclusive views keep the seed's loan rules and pass
+a data address and length. The supported views start at named arrays
+or views. Nested scalar records use separate caller storage for returned
+values. Arrays in record fields, closures, imports, floats, tasks,
+parallel maps and C bindings remain outside this path.
+Unsupported constructs such as float array declarations produce a diagnostic
 before any backend process starts. A direct LLVM build never retries
 with C. Use `check` for the full seed language. A successful check alone
 does not establish support in this backend. Direct expression lowering
@@ -85,6 +91,8 @@ After a cold bootstrap, run the following commands from a checkout.
 sh .github/installed-native.sh
 python3 tools/test_seed_native.py
 python3 tools/test_seed_cast_native.py
+python3 tools/test_seed_array_native.py
+python3 tools/test_seed_record_native.py
 python3 tools/test_implementation.py
 ```
 
@@ -93,10 +101,10 @@ compiler, LLVM code generator, linker, resolved libraries and a tracing
 observer. The outer host needs Docker, strace, binutils and shell tools.
 The script checks process arguments, file access, static linking, the
 midpoint result, overflow, a failed precondition and rejection of an
-unsupported array. Python runs separate differential checks, including
+unsupported float array. Python runs separate differential checks, including
 the legacy C and interpreter oracles, without entering that container.
 
 The [component inventory](implementation.md) identifies the remaining
-C dependencies. The compiler cannot yet compile its own full source
-through this emitter. Stage 2 and 3 bootstrap equality still exercises
-the legacy path.
+C dependencies. The [direct self-rebuild](self-rebuild.md) compiles
+the compiler through this emitter. The cold bootstrap keeps a separate
+stage 2 and 3 check for the legacy path.

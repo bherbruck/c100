@@ -1,0 +1,88 @@
+# Rebuild the C100 compiler directly with LLVM
+
+An installed Linux x86-64 release can compile the entire
+[compiler source](../compiler/seed.c100) to a static executable.
+That compiler can then reproduce itself from the same source. Each
+generation emits plain LLVM IR, reads one file on standard input and
+writes the translation to standard output. It needs no C runtime.
+
+Start in a clean, writable directory. Set `release` to the absolute path
+of the extracted distribution. Only the first compilation needs the
+installed `build/stage3`. The rest use the new executable, the C100
+source, `llc` with the x86 backend and GNU `ld`. The shell handles
+redirection and `cmp` checks the results.
+
+```sh
+set -eu
+src="$release/compiler/seed.c100"
+"$release/build/stage3" emit-llvm "$src" --compiler > gen1.ll
+
+link_module() {
+    llc -filetype=obj -O=2 -o "$1.o" - < "$1.ll"
+    ld -static -e _start --build-id=none --fatal-warnings -o "$1" "$1.o"
+}
+
+link_module gen1
+./gen1 --compiler < "$src" > gen2.ll
+link_module gen2
+./gen2 --compiler < "$src" > gen3.ll
+link_module gen3
+for ext in .ll .o ''; do
+    cmp "gen1$ext" "gen2$ext"
+    cmp "gen2$ext" "gen3$ext"
+done
+
+./gen3 --print-result < "$release/examples/midpoint.c100" > midpoint.ll
+link_module midpoint
+./midpoint
+```
+
+Expect silent comparisons followed by `0`. The application checks the
+midpoint of 40 and 44. Use the same target, LLVM binary, linker, flags
+and input naming convention in every generation. Passing different IR
+filenames to the backend may embed different source names in the objects.
+
+## Interface and boundaries
+
+* **No arguments** translates one ordinary [native module](seed-native.md)
+  with a process exit status. **--print-result** selects decimal output
+  instead. **--compiler** builds the trusted seed compiler with its
+  thirteen host service declarations. The flags are mutually exclusive.
+  Use the compiler flag only for the trusted compiler source.
+* The emitted compiler uses Linux x86-64 system calls for standard input,
+  standard output, diagnostics and process exit. The generated adapter
+  provides thirteen banks of 262,144 32-bit cells. Input is limited to
+  2 MiB and translation output to 64 MiB. There is no dynamic loader,
+  startup object, bundled backend, stage-zero library or implicit import.
+* The compiler buffers the translation until checking succeeds. It
+  reports a rejected program as `Edddd at [begin,end)` on standard error,
+  with a half-open byte range, and exits with status 1. An invalid
+  invocation or stream limit returns 2. Check exit status before using
+  redirected output. An I/O error may interrupt a write.
+* This single-module compiler does not run the linker or load project
+  modules. The full hosted seed, interpreter, development tools and
+  package builder still use the [existing bootstrap](implementation.md).
+  A fixed point demonstrates reproducibility for this compiler, target
+  and input. It does not establish full language or runtime parity.
+
+## Evidence
+
+The [isolated job](../.github/installed-self.sh) starts with one installed
+compiler, the seed and midpoint sources. Each offline invocation can
+see only its own executable, the test observer and the explicitly mounted
+inputs and dynamic dependencies. The job checks process executions,
+open files, stream byte counts, static ELF headers and byte equality of
+all three translations, objects and executables. It exercises LLVM code
+generation at level zero. The separate [differential test](../tools/test_seed_stream.py)
+does the same generation comparisons at levels zero and two, then
+runs the full [acceptance manifest](../tests/manifest.json) through the
+last compiler, including diagnostic and trap intervals.
+
+```sh
+sh .github/installed-self.sh
+python3 tools/test_seed_stream.py
+```
+
+Use the test host dependencies described in [direct builds](seed-native.md).
+The independent Python test and C-based comparison tools run outside
+the isolated job.

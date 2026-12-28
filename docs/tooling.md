@@ -4,6 +4,7 @@
 
 | Task | Current implementation |
 | --- | --- |
+| Rebuild the direct compiler | [C100 compiler and stream adapter](self-rebuild.md), LLVM code generation and GNU ld |
 | Build a scalar application without C | [C100 LLVM emitter](seed-native.md), LLVM `llc` and GNU `ld` in a separate [installed-toolchain job](../.github/installed-native.sh) |
 | Validate a checkout | [C100 validation plan](ci.md), bounded command adapter and isolated source job |
 | Build the development compiler | [C99 source bootstrap](../bootstrap/stage0.sh) via POSIX shell and host C compiler, then a [C100 incremental scheduler](rebuild.md). The [per-file Make build](../bench/bootstrap.md) remains available |

@@ -39,7 +39,8 @@ The [component inventory](implementation.md) assigns migration work.
 The C99 source bootstrap and independent oracles keep separate jobs.
 
 - [x] [Build midpoint](seed-native.md) and arithmetic and contract failures using the installed C100 compiler, LLVM and a linker. Audit subprocesses and inputs offline with no C frontend, headers, stage zero, Make or Python. Reject unsupported features without fallback.
-- [ ] Rebuild the compiler, runtime, library and tools from C100 on that path. Compare stages 2 and 3 and repeat the entire parity corpus.
+- [x] [Rebuild the direct compiler](self-rebuild.md) from the complete seed source. Compare three generations of LLVM IR, objects and executables and run the acceptance manifest.
+- [ ] Rebuild the full hosted runtime, library and tools from C100 on that path. Compare stages 2 and 3 and repeat the entire parity corpus.
 - [ ] Move runtime policy and compiler services to C100. Use narrow OS interfaces, keep foreign code opt-in and inventory every component and tool dependency.
 - [ ] Make the self-hosted toolchain the installed default after parity, publish the evidence and remove the old development engine from the distribution.
 

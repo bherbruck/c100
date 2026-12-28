@@ -41,7 +41,7 @@ done
 cp examples/midpoint.c100 "$base/src/midpoint.c100"
 cp tests/cases/add_overflow.c100 "$base/src/overflow.c100"
 sed 's/40, 44/44, 40/' examples/midpoint.c100 > "$base/src/precondition.c100"
-echo 'module demo; i32 main() { i32[2] pair = [1,2]; return pair[0]; }' > "$base/src/array.c100"
+echo 'module demo; i32 main() { f32[2] pair = [1,2]; return 0; }' > "$base/src/array.c100"
 chmod -R a+rX "$base"
 tar -C "$base" -cf "$root/base.tar" .
 image=$(docker import "$root/base.tar")
@@ -161,4 +161,4 @@ for level in 0 2; do
         esac
     done
 done
-echo 'Installed stage 3 passed isolated LLVM builds, traps and unsupported array checks'
+echo 'Installed stage 3 passed isolated LLVM builds, traps and unsupported float array checks'
