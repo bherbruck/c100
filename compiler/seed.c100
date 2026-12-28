@@ -6454,6 +6454,21 @@ bool belowLimit(i32 x, u64 limit) {
 
 // Every read or helper evaluation is a fresh opaque value. Only a
 // separately checked guard can constrain the data it returns.
+// A direct, parameterless total integer leaf with exactly one literal
+// return has no precondition, mutable inputs, or alternate exit. Check
+// the complete body boundary even when the declaration follows the use.
+// The ordinary pass still checks its type, effects and termination.
+i32 constantLeaf(i32 target) {
+    if (kind(target)!=ID || !directName(target)) { return 0; }
+    i32 s= -valueType(target);
+    if (io_get(ARITY,s)!=0 || integerWidth(io_get(SYMBOL,s))==0 ||
+        !terminating(s) || asyncDecl(s) || external(s)!=0 || s==reg(CURRENT)) { return 0; }
+    i32 open=firstType(s)+1;
+    if (kind(open)!=123 || kind(open+1)!=RETURN || kind(open+2)!=INT ||
+        kind(open+3)!=59 || kind(open+4)!=125 || io_get(VALUE,s+1)!=open+4) { return 0; }
+    return open+2;
+}
+
 i32 rangeExpr(i32 t, i32 depth) {
     proofStep(depth);
     if (t == 0) { return 0; }
@@ -6464,6 +6479,10 @@ i32 rangeExpr(i32 t, i32 depth) {
         while (b != 0) {
             i32 ignored = rangeExpr(b, depth + 1);
             b = io_get(NEXT, b);
+        }
+        if (assertionsOnly() && io_get(RIGHT,t)==0) {
+            i32 leaf=constantLeaf(a);
+            if (leaf!=0) { return leaf; }
         }
         rangeRequire(loopCallee(a, t));
         return t;
@@ -6659,6 +6678,7 @@ bool signedPredicate(i32 k, i32 a, i32 b) {
 // mode signed assignments and pointer aliases are rejected by the checker.
 // Masks 1, 2 and 4 mean less, equal and greater, respectively.
 const i32 SIGNED_RELATION=16;
+const i32 SIGNED_VALUE=23;
 i32 comparisonMask(i32 k,bool reversed,bool yes) {
     i32 mask=0;
     if (k==EQ) { mask=2; }
@@ -6675,8 +6695,21 @@ bool signedRelation(i32 k,i32 a,i32 b,bool yes,bool learn) {
     if (reversed) { i32 swap=a; a=b; b=swap; }
     if (kind(a)!=ID || b==0 || !signedAtom(b) || valueType(a)!=valueType(b)) { return learn; }
     i32 binding=io_get(LEFT,a);
-    if (io_get(SYMBOL,binding)!=ID || io_get(ARITY,binding)<=0 ||
-        bindingType(binding)!=valueType(a)) { return learn; }
+    if (io_get(SYMBOL,binding)!=ID || bindingType(binding)!=valueType(a)) { return learn; }
+    if (io_get(ARITY,binding)<=0) {
+        if (learn) { return true; }
+        i32 edge=reg(RANGE_HEAD);
+        while (edge!=0) {
+            proofStep(0);
+            if (reg(edge+1)==SIGNED_VALUE && reg(edge+2)==binding) {
+                i32 literal=reg(edge+3);
+                if (reversed) { return signedPredicate(k,b,literal)==yes; }
+                return signedPredicate(k,literal,b)==yes;
+            }
+            edge=reg(edge);
+        }
+        return false;
+    }
     i32 mask=comparisonMask(k,reversed,yes);
     if (learn) { rangeEdge(SIGNED_RELATION+mask,binding,b); return true; }
     i32 p=reg(RANGE_HEAD);
@@ -7670,6 +7703,12 @@ i32 valueStatement(i32 t, i32 k) {
         if (provingLoop()) {
             i32 key = rangeExpr(root, 0);
             if (tracked(k)) { rangeEdge(0, s, key); }
+            // Signed scalar assignments and aliases are prohibited in
+            // this proof profile. Keep exact values out of unsigned bounds.
+            if (assertionsOnly() && integerWidth(k)<0 && key>0 && kind(key)==INT &&
+                (kind(root)==40 || kind(root)==INT)) {
+                rangeEdge(SIGNED_VALUE,s,key);
+            }
         } else {
             obligation(at(), root);
             // A later assignment replaces the negative initializer

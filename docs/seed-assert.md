@@ -111,3 +111,13 @@ the offending operation. A failed `#terminates` obligation gives
 `E0700` at the enclosing function. The
 [differential tests](../tools/test_seed_assert.py) compare byte spans,
 generated C, interpreter results, native results and runtime trap locations.
+
+### Exact local integer values
+
+A local assertion can use an integer literal returned by a direct call
+to a parameterless `#terminates` function. The entire body must be a
+single nonnegative literal return, with no contracts. Declaration order
+does not matter. The compiler still verifies the function and emits
+the ordinary call. Signed locals initialized to a literal in this profile
+keep their exact value in a separate fact. The checker rejects a write
+to such a local before it can reuse a stale value.

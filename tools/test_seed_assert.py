@@ -358,6 +358,21 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed assert ") as tmp:
     for cc in STAGES:
         run(cc, "check", path, status=1)
 
+    # A zero-argument total helper's literal is the value at the call.
+    leaf = "#pure #terminates i32 leaf(){return 42;}"
+    body = "i32 main(){auto x=leaf();#prove(x==42);return x;}"
+    for program in (leaf+body, body+leaf):
+        path.write_text("module exact;" + program)
+        compare(path, exe, 42)
+    path.write_text("module exact;" + leaf.replace("42", "41") + body)
+    check(path, "E0701")
+    for program in (leaf+body.replace("#prove", "x=0;#prove"),
+                    leaf.replace("return 42;", "return 43;")+body,
+                    leaf.replace("(){", "() #requires(false) {")+body):
+        path.write_text("module exact;" + program)
+        for cc in STAGES:
+            run(cc, "check", path, status=1)
+
     # Unsupported proofs must fail closed even for unused functions.
     path.write_text("module limit;void f(i32 x){if(x>1){#prove(x>0);}}i32 main(){return 0;}")
     check(path, stages=STAGES[:1])
