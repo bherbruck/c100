@@ -342,6 +342,96 @@ def signed_guards(path, report, cli):
     assert not checks_by_start and proved >= 8
 
 
+def slice_results(path, compare, denied):
+    # An exact result bound belongs to one particular successful call.
+    # Keep both nonempty binary searches and the unchecked read open.
+    for module, origin in (("seed_slices", "seed_slices"), ("modules", "std.search")):
+        source = ROOT / "examples" / (module + ".c100")
+        direct, other = compare(source)
+        def proved(d):
+            return occurrences({"obligations": [g for g in d["obligations"] if g["status"] == "proved"]})
+        assert proved(direct) == proved(other)
+        goals = direct["obligations"]
+        empty, = [g for g in goals if g["kind"] == "check" and
+                  "lower_bound(view(sorted, 0, 0)" in g["expression"]]
+        assert empty["status"] == "proved"
+        graph = direct["inventory"]["formulas"]
+        terms = graph["terms"]
+        root = graph["roots"][empty["id"] - 1]
+        fact = next(checks.chain(graph, root))
+        assert fact["role"] == "callee-ensures" and fact["basis"]["module"] == origin
+        result, extent = terms[fact["test"] - 1]["args"]
+        assert terms[result - 1]["role"] == "call-result" and terms[extent - 1]["value"] == "0"
+        assert terms[root["predicate"] - 1]["args"][0] == result
+        if module == "seed_slices":
+            assert [g["status"] for g in goals if g["kind"] == "overflow"] == ["proved"] * 3
+            assert [g["kind"] for g in goals if g["status"] != "proved"] == [
+                "index bounds", "ensures", "check", "check"]
+            timed, _ = compare(source, "--timeout", "0")
+            assert timed["timeout"] and not timed["proved"]
+
+    # Different parameter position, reversed comparison and a nonzero
+    # start offset. The second call must not inherit the first bound.
+    source = """module slices;
+#pure usize size(slice<u8> a,slice<u8> b) #ensures(b.len>=result) {
+    usize n=b.len;return n;
+}
+i32 main(){
+    u8[1] data=[7];
+    auto empty=view(data,1,1);
+    auto full=view(data,0,1);
+    #check(0==size(full,empty));
+    return 0;
+}
+"""
+    path.write_text(source)
+    direct, other = compare(path)
+    assert all(r["obligations"][-1]["status"] == "proved" for r in (direct, other))
+    denied(source.replace("return 0;", "#check(size(empty,full)==0);return 0;"), "check", b"T0003")
+    denied(source.replace("b.len>=result", "b.len<=result").replace("n=b.len", "n=1"), "check", b"T0003")
+    # A normal-return bound cannot certify the callee's own postcondition.
+    denied(source.replace("n=b.len", "n=1"), "ensures", b"T0005")
+
+
+def midpoint_bounds(path, report, cli, denied):
+    # Exhaust all u8 endpoint pairs for each expression. Track the
+    # subtraction, midpoint and successor sites separately.
+    import itertools
+    import operator
+    source = "module splits;\n"
+    expected = {}
+    pairs = itertools.product((("<", operator.lt), ("<=", operator.le)), (1, 2, 3, 255), (False, True))
+    for i, ((op, ordered), d, swap) in enumerate(pairs):
+        source += f"u8 split_{i}(u8 a,u8 b){{if(a{op}b){{u8 m="
+        source += f"(b-a)/{d}+a" if swap else f"a+(b-a)/{d}"
+        source += ";return "
+        expected[len(source)] = max(a+(b-a)//d for a in range(256)
+                                    for b in range(256) if ordered(a, b)) < 255
+        source += ("1+m" if swap else "m+1")+";}return 0;}\n"
+    path.write_text(source)
+    direct = report(cli, path)
+    successor = [g for g in direct["obligations"] if g["start"] in expected]
+    assert len(successor) == len(expected)
+    assert all((g["status"] == "proved") == expected[g["start"]] for g in successor)
+    assert all(g["status"] == "proved" for g in direct["obligations"] if g["start"] not in expected)
+
+    # A checked cast can make the quotient fit without bounding hi.
+    denied("module narrow;u8 f(u8 x,u16 y){if(cast<u16>(x)<y){"
+           "return x+cast<u8>((y-cast<u16>(x))/2);}return 0;}"
+           "i32 main(){auto v=f(254,258);return 0;}", "overflow", b"T0001")
+    denied("module extra;usize f(usize a,usize b){if(a<b){"
+           "usize m=a+(b-a)/2;return m+2;}return 0;}"
+           "i32 main(){auto v=f(18446744073709551614,18446744073709551615);return 0;}",
+           "overflow", b"T0001")
+    for condition, delta, d, args in [
+            ("a<=b", "b-a", 2, "255,255,0"),
+            ("a<b", "b-a", 1, "254,255,0"),
+            ("a<b", "b-c", 2, "254,255,251")]:
+        denied(f"module split;u8 f(u8 a,u8 b,u8 c){{if({condition}){{"
+               f"u8 m=a+({delta})/{d};return m+1;}}return 0;}}"
+               f"i32 main(){{auto v=f({args});return 0;}}", "overflow", b"T0001")
+
+
 def byte_offsets(path, report, cli):
     """Enumerate every potentially trapping pair for 216 guarded u8 updates."""
     import itertools
@@ -611,6 +701,8 @@ def exercise(folder, cli, zero):
     assert direct["proved"] == other["proved"] == 5
 
 
+    slice_results(path, compare, denied)
+    midpoint_bounds(path, report, cli, denied)
     byte_offsets(path, report, cli)
     signed_guards(path, report, cli)
     # A verified interval justifies both endpoints, not an arbitrary

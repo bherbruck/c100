@@ -15504,6 +15504,11 @@ bool ivCan(i32 test,i32 depth) {
             i32 relation=ivTerm(prior,0);
             i32 a=ivTerm(prior,1);
             i32 b=ivTerm(prior,2);
+            // A fresh usize result bounded above by zero is zero.
+            // Match the exact call, even when several share a callee.
+            if (op==EQ && role==IV_ENSURES && relation==LE && ivKnown(b)==0 &&
+                ivTerm(a,0)==IV_VAR && ivTerm(a,1)== -5 && ivTerm(a,4)==USIZE &&
+                ((x==a && ivKnown(y)==0) || (y==a && ivKnown(x)==0))) { return true; }
             if (relation==op && ivSameValue(a,x) && ivSameValue(b,y)) { return true; }
             if (op==EQ && relation==EQ && ivSameValue(a,y) && ivSameValue(b,x)) { return true; }
             if (op==LE && role==IV_ENSURES && relation==AND &&
@@ -16150,6 +16155,39 @@ bool ivAddSmall(i32 sum) {
     return ivOrder(addend.atom,addend.offset+step,-2,1);
 }
 
+// Only accept endpoints that fit the destination without any narrowing
+// assumption. A checked cast of the quotient need not bound its dividend.
+bool ivEndpointFits(i32 ref,i32 ty) {
+    if (ivExactPositive(ref)) { return ivUnsigned(ref)<=literalLimit(ty,0); }
+    if (ivTerm(ref,0)!=IV_VAR) { return false; }
+    i32 source=ivTerm(ref,4);
+    if (sliceType(source)) { return integerWidth(ty)==64; }
+    return integerWidth(source)>0 && integerWidth(source)<=integerWidth(ty);
+}
+
+// For ordered unsigned endpoints and d>=1, lo+floor((hi-lo)/d)
+// is at most hi. Adding one still fits when lo<hi and d>=2.
+// Keep the original subtraction and division obligations independent.
+bool ivMidpoint(i32 sum,i32 ty,bool next) {
+    if (ivTerm(sum,0)!=43) { return false; }
+    i32 lo=ivTerm(sum,1);
+    i32 quotient=ivTerm(sum,2);
+    if (ivTerm(lo,0)==47) { i32 swapped=quotient; quotient=lo; lo=swapped; }
+    if (ivTerm(quotient,0)!=47) { return false; }
+    i64 d=ivKnown(ivTerm(quotient,2));
+    i32 delta=ivTerm(quotient,1);
+    if (d<1 || (next && d==1) || ivTerm(delta,0)!=45 ||
+        !ivSameValue(lo,ivTerm(delta,2))) { return false; }
+    i32 hi=ivTerm(delta,1);
+    if (!ivEndpointFits(lo,ty) || !ivEndpointFits(hi,ty)) { return false; }
+    IvLine a=ivLine(lo,0);
+    IvLine b=ivLine(hi,0);
+    i64 need=a.offset-b.offset;
+    if (next) { need=need+1; }
+    ivSet(IV_RELATIONS,96);
+    return ivOrder(a.atom,need,b.atom,1);
+}
+
 bool ivArithmetic(i32 t,i32 test) {
     // The difference of two nonnegative signed operands lies within
     // [-MAX,MAX]. Higher and lower limits remain independent checks.
@@ -16172,6 +16210,12 @@ bool ivArithmetic(i32 t,i32 test) {
     i32 upper=ivTerm(test,2);
     if (ivTerm(upper,0)!=LE || ivTerm(ivTerm(upper,2),0)!=IV_HIGH) { return false; }
     if (kind(t)==43 && valueType(t)==USIZE && ivAddSmall(ivTerm(upper,1))) { return true; }
+    if (kind(t)==43 && ivTerm(ivTerm(upper,1),0)==43) {
+        i32 add=ivTerm(upper,1);
+        if (ivMidpoint(add,valueType(t),false) ||
+            (ivKnown(ivTerm(add,2))==1 && ivMidpoint(ivTerm(add,1),valueType(t),true)) ||
+            (ivKnown(ivTerm(add,1))==1 && ivMidpoint(ivTerm(add,2),valueType(t),true))) { return true; }
+    }
     if (kind(t)==CAST && ivTerm(ivTerm(upper,1),0)==45 &&
         ivOrdered(ivTerm(test,1)) && ivOrdered(upper)) { return true; }
     IvLine x=ivLine(ivTerm(upper,1),0);
@@ -16385,6 +16429,40 @@ i32 ivBandResult(i32 s,i32 site,i32 depth) {
     return answer;
 }
 
+// A normal return has passed the callee's postcondition, even if its
+// body is opaque or its postcondition still needs a runtime guard.
+// Retain only result <= parameter.len for this exact bound argument.
+i32 ivSliceResult(i32 s,i32 site) {
+    if (io_get(SYMBOL,s)!=USIZE || asyncDecl(s)) { return 0; }
+    i32 q=io_get(ARITY,s-1);
+    while (kind(q)==REQUIRES) { q=io_get(RIGHT,q); }
+    if (kind(q)!=ENSURES || io_get(RIGHT,q)!=0) { return 0; }
+    i32 test=io_get(LEFT,q);
+    i32 left=io_get(LEFT,test);
+    i32 right=io_get(RIGHT,test);
+    if (kind(test)==GE) { i32 swapped=right; right=left; left=swapped; }
+    else { if (kind(test)!=LE) { return 0; } }
+    if (kind(left)!=RESULT || kind(right)!=LENGTH) { return 0; }
+    i32 base=io_get(LEFT,right);
+    if (kind(base)!=ID || !sliceType(valueType(base))) { return 0; }
+    i32 param=firstType(s);
+    i32 arg=io_get(RIGHT,site);
+    while (arg!=0) {
+        ivTick();
+        i32 name=typeEnd(param)+1;
+        if (io_get(LEFT,base)==name && io_get(VM_LOW,name)==0) {
+            i32 extent=io_get(VM_LOW,arg);
+            if (extent==0 || ivTerm(extent,3)!=iv(IV_CONTEXT)) { return 0; }
+            i32 answer=ivNew(IV_VAR,-5,site,USIZE,site);
+            ivLearn(IV_ENSURES,ivOp(LE,answer,extent),site,q,true);
+            return answer;
+        }
+        param=nextType(param);
+        arg=io_get(NEXT,arg);
+    }
+    return 0;
+}
+
 i32 ivCall(i32 t,i32 depth) {
     i32 a=io_get(LEFT,t);
     i32 arg=io_get(RIGHT,t);
@@ -16487,6 +16565,7 @@ i32 ivCall(i32 t,i32 depth) {
     }
     bool identity=fresh && outer && pure && !inlineCall && ivIdentity(s);
     if (fresh && outer && pure && !inlineCall && !identity && !ivExpired()) {
+        if (io_get(SYMBOL,s)==USIZE) { return ivSliceResult(s,t); }
         return ivBandResult(s,t,depth);
     }
     if (identity) { value=ivNew(IV_VAR,-5,t,io_get(SYMBOL,s),t); }
