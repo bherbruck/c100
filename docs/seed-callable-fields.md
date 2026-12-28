@@ -53,7 +53,8 @@ such nested sequence types by identity. Direct callback payloads of
 `Option` and `Result`, borrowed `fn_ref` callbacks and lambda expressions
 remain outside this profile.
 
-After building stage zero, run the following from the repository root.
+See [the case conversion table](../examples/seed_dispatch.c100) for a
+complete program. After building stage zero, run the following from the repository root.
 
 ```sh
 build/c100 bootstrap

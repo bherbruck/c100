@@ -30,8 +30,8 @@ combined. Inline arrays contribute their element's depth. The 256-cell record
 limit charges one cell for the discriminant and the larger alternative's size
 for the payload. A repeated layout is checked at every use, including when an
 earlier declaration already computed its size. Cycles through either alternative
-are rejected. The seed still excludes arrays of tags, callback fields and
-borrowed fields.
+are rejected. Named thin [callback fields](seed-callable-fields.md) also participate
+in the dependency order. The seed excludes arrays of tags and borrowed fields.
 
 ## Endpoint proofs
 

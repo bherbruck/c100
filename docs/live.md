@@ -1,6 +1,6 @@
 # Live development and tools
 
-Require [certificate replay](live-certificates.md) for a selected root function with `--require-cert FUNCTION ARTIFACT`.
+Require [certificate replay](live-certificates.md) for selected root functions by repeating `--require-cert FUNCTION ARTIFACT`. Every listed proof must pass on the same candidate.
 
 ## Automatic updates
 

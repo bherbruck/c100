@@ -175,6 +175,7 @@ bootstrap: all
 	python3 tools/test_seed_invariants.py
 	python3 tools/test_seed_effects.py
 	python3 tools/test_seed_effect_sets.py
+	python3 tools/test_seed_callable_fields.py
 	python3 tools/test_seed_callbacks.py
 	python3 tools/test_seed_widths.py
 	python3 tools/test_seed_wide.py

@@ -132,6 +132,8 @@ jobs:
           build/stage3 check examples/gunzip.c100 --json
           build/stage3 build examples/count.c100 --opt 2 -o build/seed-count
           build/seed-count
+          build/stage3 build examples/seed_dispatch.c100 --opt 2 -o build/seed-dispatch
+          build/seed-dispatch
           build/c100 bench compiler/seed.c100 --native --replace '48 <= c' '49 <= c' --samples 3 --warmup 1 --call digit 48
           build/c100 prove std/core.c100 --certify select_u32 -o build/pick.cert --strict --json
           build/c100 replay-proof std/core.c100 select_u32 build/pick.cert --json

@@ -42,12 +42,12 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - The scalar types `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize` and `bool` for constants, locals, parameters and return values. Top-level constants accept decimal or boolean literals and enum members. Only signed literals may have a leading minus.
 - Nominal enums, named scalar aliases, qualified members and equality tests.
 - Nominal structs with up to 64 fields, including nested structs and inline arrays, ordered construction and mutable field access.
-- Fixed-size arrays of scalars and structs with checked indexing, `.len`, assignments and value copies.
+- Fixed-size arrays of scalars, thin functions and structs with checked indexing, `.len`, assignments and value copies.
 - Shared `slice<T>` and exclusive `slice_mut<T>` parameters and locals, checked `view` and `view_mut` ranges, indexed access and `.len`.
 - [Tagged values](#tagged-values), exhaustive two-arm matches and early error propagation.
 - [Explicit generic functions](#explicit-generic-functions) with checked concrete instances.
 - Named parameters, forward calls, mutual recursion and `void` functions.
-- Named thin function aliases with scalar, struct, array or slice parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
+- Named thin function aliases with scalar, struct, array or slice parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals, [record fields and array elements](../docs/seed-callable-fields.md) can store, copy and reassign them.
 - Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<T>(x)` between any two supported integer types. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
 - Checked `#pure`, `#noalloc`, `#noblock` and `#effects(...)` promises on functions, including mutually recursive functions.
@@ -213,10 +213,10 @@ using the module qualifier, for example `scores.Score{value: 1, active: true}`.
 
 Compare individual fields in ordinary expressions or `#check`. Record
 equality, top-level record constants and field selection in `#requires`
-or `#ensures` are rejected. Stages 1–3 also reject callback, tagged and
-borrowed fields. A struct can declare up to 64 fields. The longest chain
-of contained structs can include up to 32 declarations, counting the
-outermost one. Cycles are invalid, including through aliases and arrays.
+or `#ensures` are rejected. Fields can hold named thin callbacks or tagged values.
+Borrowed fields remain outside the profile. A struct can declare up to 64 fields. The longest chain
+of record, tag and callback dependencies has a depth limit of 32,
+counting the outermost declaration. Cycles are invalid, including through aliases and arrays.
 
 The [queue example](../examples/seed_nested.c100) stores an array of
 frames, each with a header and its own byte array. Assigning
@@ -273,7 +273,7 @@ An array counts its length times the size of its element. A struct
 counts the sum of its fields, with a minimum of one cell for an empty
 struct. For example, a record with a `usize` length and `u8[65]` buffer
 costs 66 cells. Three fit in one array. Four exceed the limit. Arrays
-whose elements are themselves arrays or callbacks require stage zero.
+whose elements are themselves arrays still require stage zero.
 
 ## Read-only slices
 

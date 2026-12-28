@@ -121,6 +121,7 @@
 - docs/0.21.md
 - docs/0.22.md
 - docs/0.23.md
+- docs/0.24.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -164,6 +165,7 @@
 - docs/roadmap.md
 - docs/rounding.md
 - docs/seed-assert.md
+- docs/seed-callable-fields.md
 - docs/seed-compress.md
 - docs/seed-json.md
 - docs/seed-transform.md
@@ -209,6 +211,7 @@
 - examples/project/support/range.c100
 - examples/regions.c100
 - examples/seed_arrays.c100
+- examples/seed_dispatch.c100
 - examples/seed_enums.c100
 - examples/seed_library.c100
 - examples/seed_mutable.c100
@@ -378,6 +381,7 @@
 - tools/test_seed_assert.py
 - tools/test_seed_base64.py
 - tools/test_seed_binary.py
+- tools/test_seed_callable_fields.py
 - tools/test_seed_callbacks.py
 - tools/test_seed_compress.py
 - tools/test_seed_contracts.py

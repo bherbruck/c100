@@ -1,0 +1,33 @@
+module seed_dispatch;
+
+type Convert = fn(u8) -> u8 #pure;
+struct CaseMap {
+    Convert[2] methods;
+};
+
+#pure u8 lowercase(u8 c) {
+    if (65 <= c && c <= 90) { return c + 32; }
+    return c;
+}
+
+#pure u8 uppercase(u8 c) {
+    if (97 <= c && c <= 122) { return c - 32; }
+    return c;
+}
+
+#pure usize mode(bool upper) {
+    if (upper) { return 1; }
+    #prove(!upper);
+    return 0;
+}
+
+i32 main() {
+    auto table = CaseMap{methods: [lowercase, uppercase]};
+    auto copy = table;
+    copy.methods[0] = uppercase;
+    #check(table.methods[mode(false)](65) == 97);
+    #check(table.methods[mode(true)](122) == 90);
+    #check(copy.methods[0](97) == 65);
+    #check(table.methods[1](33) == 33);
+    return 0;
+}
