@@ -1,0 +1,2 @@
+module demo;
+i32 main() { return 6 * 7 + 8 / 2 - 4; }

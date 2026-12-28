@@ -1,0 +1,106 @@
+[
+  {
+    "file": "cases/zero.c100",
+    "expect": 0
+  },
+  {
+    "file": "cases/precedence.c100",
+    "expect": 42
+  },
+  {
+    "file": "cases/group.c100",
+    "expect": 42
+  },
+  {
+    "file": "cases/signed.c100",
+    "expect": 3
+  },
+  {
+    "file": "cases/remainder.c100",
+    "expect": 1
+  },
+  {
+    "file": "cases/logic.c100",
+    "expect": 9
+  },
+  {
+    "file": "cases/or_skip.c100",
+    "expect": 0
+  },
+  {
+    "file": "cases/and_skip.c100",
+    "expect": 1
+  },
+  {
+    "file": "cases/min.c100",
+    "expect": 0
+  },
+  {
+    "file": "cases/add_overflow.c100",
+    "expect": "T0001"
+  },
+  {
+    "file": "cases/sub_overflow.c100",
+    "expect": "T0001"
+  },
+  {
+    "file": "cases/mul_overflow.c100",
+    "expect": "T0001"
+  },
+  {
+    "file": "cases/neg_overflow.c100",
+    "expect": "T0001"
+  },
+  {
+    "file": "cases/div_overflow.c100",
+    "expect": "T0001"
+  },
+  {
+    "file": "cases/rem_overflow.c100",
+    "expect": "T0001"
+  },
+  {
+    "file": "cases/zero_div.c100",
+    "expect": "T0002"
+  },
+  {
+    "file": "cases/zero_rem.c100",
+    "expect": "T0002"
+  },
+  {
+    "file": "cases/order.c100",
+    "expect": "T0002"
+  },
+  {
+    "file": "cases/assert.c100",
+    "expect": "T0003"
+  },
+  {
+    "file": "cases/lex.c100",
+    "expect": "E0001"
+  },
+  {
+    "file": "cases/syntax.c100",
+    "expect": "E0100"
+  },
+  {
+    "file": "cases/unknown.c100",
+    "expect": "E0301"
+  },
+  {
+    "file": "cases/bad_return.c100",
+    "expect": "E0400"
+  },
+  {
+    "file": "cases/bad_check.c100",
+    "expect": "E0400"
+  },
+  {
+    "file": "cases/bad_skip.c100",
+    "expect": "E0400"
+  },
+  {
+    "file": "cases/literal.c100",
+    "expect": "E0401"
+  }
+]

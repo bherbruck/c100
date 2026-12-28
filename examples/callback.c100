@@ -1,0 +1,5 @@
+module callback;
+type Op = fn(i32, i32) -> i32;
+i32 add(i32 a, i32 b) { return a + b; }
+i32 apply(Op f, i32 x) { return f(x, 1); }
+i32 main() { return apply(add, 41); }

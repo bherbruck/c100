@@ -1,0 +1,14 @@
+module demo;
+
+#pure
+u32 midpoint(u32 a, u32 b)
+    #requires(a <= b)
+    #ensures(a <= result && result <= b)
+{
+    return a + (b - a) / 2;
+}
+
+i32 main() {
+    #check(midpoint(40, 44) == 42);
+    return 0;
+}

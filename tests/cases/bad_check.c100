@@ -1,0 +1,2 @@
+module demo;
+i32 main() { #check(1); return 0; }

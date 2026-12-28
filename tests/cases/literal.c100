@@ -1,0 +1,2 @@
+module demo;
+i32 main() { return 2147483648; }
