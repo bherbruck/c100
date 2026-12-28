@@ -164,7 +164,7 @@ async i32 task(){await yield_now();return 1;}
 """
     with session(src, source, 5) as (query, reload):
         for i in range(4):
-            counts(reload(i+1, source.replace("return x;", f"return x+{i};")), 1, 4)
+            counts(reload(i+1, source.replace("return x;", f"return x+{i};")), 2, 3)
             assert query("call compose 41")["value"] == 42+2*i
     generic = """module demo;
 T id<T>(T x){return x;}
@@ -486,10 +486,114 @@ i32 checked(){auto k=numbers.leaf();#prove(k==42);return k;}
         assert query("call top")["value"] == 42
 
 
+def cancel_tasks(src, native):
+    source = """module cancel;
+async i32 worker() {
+    await yield_now();
+    if (cancelled()) {return 42;}
+    return 0;
+}
+async i32 root() {
+    scope {
+        auto j=spawn worker();
+        request_cancel(j);
+        return await j;
+    }
+}
+"""
+    with session(src, source, 2, native) as (query, reload):
+        def result():
+            assert query("start root")["pending"]
+            return query("drain")["value"]
+
+        counts(reload(1, "// changed offset\n"+source), 2, 0)
+        assert result() == 42
+        for suffix in ["i32 cancelled(){return 0;}", "void request_cancel(){}"]:
+            bad = reload(2, source+suffix)
+            assert bad["diagnostics"][0]["code"] == "E0400", bad
+            assert result() == 42
+        counts(reload(2, source.replace("request_cancel(j);", "")), 1, 1)
+        assert result() == 0
+        counts(reload(3, source), 1, 1)
+        assert result() == 42
+
+
+def tasks(src, native):
+    source = """module jobs;
+async i32 compute(i32 n) {
+    await yield_now();
+    return n+1;
+}
+#effects(alloc,spawn,suspend)
+async i32 root() {
+    auto cold = compute(20);
+    scope {
+        auto left = spawn cold;
+        auto right = spawn compute(20);
+        return await left + await right;
+    }
+}
+async i32 input() {
+    await sleep_ticks(3);
+    match (await read_byte()) {
+        Some(x) => {return cast<i32>(x);}
+        None => {return -1;}
+    }
+}
+i32 bump(){return 0;}
+"""
+    with session(src, source, 4, native) as (query, reload):
+        root = query("handle root")["handle"]
+
+        def answer():
+            assert query("start "+root)["pending"]
+            return query("drain")
+
+        rev = 1
+        for i in range(1,7):
+            changed = source.replace("n+1", f"n+{i+1}")
+            counts(reload(rev, changed), 3, 1)
+            rev += 1
+            assert answer()["value"] == 42+2*i
+            assert query("start input")["pending"]
+            result = query("drain")
+            assert result["value"] == -1 and result["clock"] == 3, result
+        counts(reload(rev, changed), 4, 0)
+        rev += 1
+        # Fresh checking must still detect changed declarations, propagated
+        # effects, conflicting local names and newly shadowed intrinsics.
+        for bad, code in [
+            (changed.replace("yield_now()", "sleep_ticks(1)"), "E0600"),
+            (changed.replace("compute(i32 n)", "compute(i32 n,i32 m)"), "E0400"),
+            (changed+"async i32 yield_now(){return 1;}", "E0400"),
+            (changed+"async i32 sleep_ticks(u32 x){return 1;}", "E0400"),
+            (changed+"async i32 read_byte(){return 1;}", "E0400"),
+            (changed.replace("await right", "await left"), "E0500"),
+            (changed+"i32 left(){return 3;}", "E0302"),
+        ]:
+            reply = reload(rev, bad)
+            assert not reply["ok"] and reply["diagnostics"][0]["code"] == code, (bad,reply)
+            assert answer()["value"] == 54
+        bad = changed.replace("n+7", "1 / (n-20)")
+        counts(reload(rev, bad), 3, 1)
+        before = answer()
+        assert before["trap"] == "T0002"
+        prefix = "// shift 🚦\n"
+        counts(reload(rev+1, prefix+bad), 4, 0)
+        after = answer()
+        assert after["trap"] == "T0002"
+        for field in ("start", "end"):
+            assert after[field] == before[field]+len(prefix.encode())
+        counts(reload(rev+2, source), 3, 1)
+        assert answer()["value"] == 42
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="semantic-cache-") as tmp:
         src = Path(tmp) / "edit.c100"
         for native in (False, True):
+            tasks(src, native)
+            cancel_tasks(src, native)
             tags_and_loans(src, native)
             proof_dependencies(src, native)
             imported_proofs(src, native)

@@ -17,15 +17,19 @@ typedef struct Changed {
 enum { BUCKETS = 257 };
 struct SemanticChanges {
     Changed *bucket[BUCKETS];
-    /* A bare constructor depends on the absence of a visible declaration. */
-    unsigned constructors;
+    /* A contextual constructor or task intrinsic depends on a negative lookup. */
+    unsigned contextual;
 };
 
-static unsigned constructor_bit(const char *name) {
-    if (!strcmp(name,"Some")) return 1;
-    if (!strcmp(name,"None")) return 2;
-    if (!strcmp(name,"Ok")) return 4;
-    if (!strcmp(name,"Err")) return 8;
+static const char *const contextual_names[]={
+    "Some","None","Ok","Err","yield_now","sleep_ticks","read_byte",
+    "cancelled","request_cancel"
+};
+enum { CONTEXTUAL_COUNT=sizeof contextual_names/sizeof *contextual_names };
+
+static unsigned contextual_bit(const char *name) {
+    for (unsigned i=0;i<CONTEXTUAL_COUNT;i++)
+        if (!strcmp(name,contextual_names[i])) return 1u<<i;
     return 0;
 }
 
@@ -78,11 +82,11 @@ static bool fixed_headers(const Node *a, const Node *b, const Node *end) {
  * lookup for every parameter and local they could now shadow. */
 static void value_changes(Context *ctx, SemanticChanges **changes,
                           const Module *current, const Module *prior) {
-    static const char *const names[]={"Some","None","Ok","Err"};
-    for (unsigned i=0;i<sizeof names/sizeof *names;i++) {
-        if (!semantic_global(current,names[i]) || semantic_global(prior,names[i])) continue;
+    for (unsigned i=0;i<CONTEXTUAL_COUNT;i++) {
+        const char *name=contextual_names[i];
+        if (!semantic_global(current,name) || semantic_global(prior,name)) continue;
         if (!*changes) *changes=arena_alloc(ctx,sizeof **changes);
-        (*changes)->constructors |= constructor_bit(names[i]);
+        (*changes)->contextual |= 1u<<i;
     }
     for (const Node *b=prior->decls; b && b!=prior->instances; b=b->next) {
         if (b->kind!=N_FUNC && b->kind!=N_CONST) continue;
@@ -157,14 +161,14 @@ static bool thin_callback(const Type *t) {
 static bool simple_signature(const Node *fn) {
     if (!fn) return false;
     if (fn->kind==N_PARAM) return thin_callback(fn->type);
-    if (fn->kind!=N_FUNC || (fn->flags & F_ASYNC) || !replay_type(fn->type->elem))
+    if (fn->kind!=N_FUNC || !replay_type(fn->type->elem))
         return false;
     for (const Node *p=fn->params; p; p=p->next)
         if (!replay_type(p->type) && !thin_callback(p->type)) return false;
     return true;
 }
 
-/* Replay runs fresh ownership analysis for slices. Reject other resources,
+/* Replay runs fresh ownership analysis for slices and tasks. Reject other resources,
  * unsupported type layouts and untracked conversions. New
  * syntax defaults to a full check. Visit all edges used by replay_body. */
 static bool simple(const Node *n, const SemanticChanges *changes, bool arguments) {
@@ -177,15 +181,19 @@ static bool simple(const Node *n, const SemanticChanges *changes, bool arguments
                 !thin_callback(n->type)) return false;
             continue;
         }
-        if (n->type && !primitive(n->type)) {
+        if (n->type && task_handle(n->type)) {
+            if ((n->kind!=N_ID && n->kind!=N_LOCAL && n->kind!=N_CALL && n->kind!=N_SPAWN) ||
+                !replay_type(n->type->elem)) return false;
+        } else if (n->type && !primitive(n->type)) {
             if (!replay_type(n->type) || (n->kind != N_ID && n->kind != N_DOT &&
                 n->kind != N_LOCAL && n->kind != N_CALL && n->kind != N_RECORD &&
                 n->kind != N_ARRAY && n->kind != N_INDEX && n->kind != N_TRY &&
-                n->kind != N_MATCH && n->kind != N_VARIANT)) return false;
+                n->kind != N_MATCH && n->kind != N_VARIANT &&
+                n->kind != N_AWAIT && n->kind != N_READ_BYTE)) return false;
         }
         switch (n->kind) {
         case N_VARIANT:
-            if ((changes && (changes->constructors & constructor_bit(n->name))) ||
+            if ((changes && (changes->contextual & contextual_bit(n->name))) ||
                 !simple(n->args,changes,false)) return false;
             continue;
         case N_MATCH:
@@ -193,7 +201,19 @@ static bool simple(const Node *n, const SemanticChanges *changes, bool arguments
             for (const Node *a=n->args; a; a=a->next)
                 if (!simple(a->body,changes,false)) return false;
             continue;
-        case N_TRY: break;
+        case N_CANCEL: case N_CANCELLED:
+            if (changes && (changes->contextual & contextual_bit(n->left->name)))
+                return false;
+            /* The only possible argument is the local join handle.
+             * Replay checks the intrinsic and rebinds the handle afresh. */
+            continue;
+        case N_PAUSE: case N_READ_BYTE:
+            /* Parsed as await again. A new ordinary callable of the
+             * same name could change the type of the whole expression. */
+            if (changes && (changes->contextual & contextual_bit(n->pause_call->left->name)))
+                return false;
+            break;
+        case N_SCOPE: case N_AWAIT: case N_SPAWN: case N_TRY: break;
         case N_CALL:
             /* Only view and view_mut can return a slice. Recheck each
              * intrinsic, including its place and argument conversions. */

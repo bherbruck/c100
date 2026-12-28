@@ -1278,6 +1278,21 @@ static Type *replay_payload(Checker *c,Node *at,Type *old) {
 static void replay_body(Checker *c, Node *n, const Node *prior) {
     Symbol *saved = c->locals;
     for (; n; n=n->next,prior=prior->next) {
+        if (n->kind==N_SCOPE) {
+            ++c->scopes;
+            replay_body(c,n->body,prior->body);
+            --c->scopes;
+            continue;
+        }
+        /* Recreate task and join types in the candidate. Every consumption
+         * must refer to its own cold call and restore the execution edge.
+         * Intrinsic pauses are parsed as ordinary awaits before replay. */
+        if (n->kind==N_AWAIT || n->kind==N_SPAWN ||
+            prior->kind==N_CANCEL || prior->kind==N_CANCELLED ||
+            (n->kind==N_CALL && prior->type && task_handle(prior->type))) {
+            expr(c,n,NULL);
+            continue;
+        }
         if (prior->kind==N_VARIANT) {
             /* Parsing restores the original contextual name or call. A new
              * declaration of this name forced fresh checking in reusable_body. */
@@ -1333,7 +1348,7 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
          * from the new bindings, fresh callees or replayed initializers. */
         bool rebind = prior->type && (prior->type->kind == TY_ENUM ||
                       prior->type->kind == TY_STRUCT || prior->type->kind == TY_ARRAY ||
-                      prior->type->kind == TY_SLICE || is_tagged(prior->type));
+                      prior->type->kind == TY_SLICE || task_handle(prior->type) || is_tagged(prior->type));
         n->type = rebind ? NULL : prior->type;
         n->value = prior->value;
         if (n->type_ref) resolve(c,n->type_ref);
@@ -1415,6 +1430,8 @@ static void bodies(Checker *c) {
                 if (reusable_body(d,old,changes)) {
                     c->fn = d;
                     d->body->state = BODY_REUSED;
+                    /* Always rebuild task consumption and suspension facts. */
+                    if (d->flags & F_ASYNC) d->body->state |= BODY_LOANS;
                     EACH(p,d->params) {
                         if (p->type->kind==TY_SLICE) d->body->state |= BODY_LOANS;
                         replay_bind(c,p);

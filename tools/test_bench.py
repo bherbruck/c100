@@ -131,8 +131,9 @@ i32 answer(){return identity(current());}
                                     ("n+5", "n+6", ["scale", "2"])]:
             trial=run(src,*flags,"--replace",before,after,"--samples","4","--warmup","1",
                       "--call",*call,env=env)
+            counts=trial["totals"]
+            assert counts["semantic_checked"]==4 and counts["semantic_reused"]==8, trial
             if flags:
-                counts=trial["totals"]
                 assert counts["native_emitted"]==4 and counts["native_full"]==0, trial
                 assert counts["peak_images"]==2, trial
         edits=("--replace","return x;","return x / 0;","--call")
