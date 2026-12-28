@@ -1,6 +1,6 @@
 #ifndef C100_DRIVER_H
 #define C100_DRIVER_H
-#define C100_VERSION "0.65"
+#define C100_VERSION "0.66"
 #define C100_AARCH64 "aarch64-linux-gnu"
 #include "ir.h"
 enum { REQUIRED_LIMIT = 16 };
