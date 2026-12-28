@@ -98,3 +98,65 @@ Recorded on a shared Intel Xeon Platinum 8573C, logical CPU 2, Linux
 6.18.64 x86-64, C100 0.25.2 stage zero built with GCC 14.2.0 `-O2 -g`,
 Clang 19.1.7 `-O0` for native sessions and Python 3.12.14. Tail latencies
 include process startup and host scheduling noise.
+
+## Which checks remain after a repair?
+
+The [0.26 baseline](https://github.com/bherbruck/c100/commit/43eda0b)
+rechecked 47 functions on each repair. The edit changes one function.
+In the other 46 functions, the first unsupported signature component
+was a result type in 29 cases, a slice in 15 and an option in two.
+Supporting read-only slice parameters, length and indexing alone would
+have made just three additional bodies eligible.
+
+The [revised checker](https://github.com/bherbruck/c100/commit/1c51556)
+rebinds the tagged values and restores each match arm in its own
+scope. It recomputes loan analysis for functions that use slices.
+It also checks the complete dependency chain before accepting a
+[previous symbolic proof](../docs/verification.md#incremental-mandatory-checks).
+The [combined driver](https://github.com/bherbruck/c100/commit/4b08e39)
+includes the [parser and arena changes](bench.md#reusing-syntax-and-cleared-storage).
+
+The following in-memory benchmark uses the same slash edit with one space
+as the replacement. Each of 240 samples per compiler includes the first
+interpreted answer. Time starts inside the running process. Saving files,
+starting clients, generating native code and retiring the previous
+snapshot are outside this timer. The protocol benchmark above measures
+the end-to-end path.
+
+| Driver | p50 ms | p95 ms | Type checks reused | Rechecked | IR reused | Symbolic proofs reused | Peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 43eda0b | 12.577 | 18.036 | 34 | 47 | 80 | 13 | 11,556 |
+| 1c51556 | 3.304 | 4.544 | 80 | 1 | 80 | 47 | 11,580 |
+| 4b08e39 | 2.161 | 2.984 | 80 | 1 | 80 | 47 | 11,708 |
+
+The [raw runs](tool-rechecks.json) cover all six driver orders once,
+with five untimed warmups before each 40-sample block. Each timed edit
+must produce the same result as the corresponding independent cold
+execution. Select ranks 120 and 228 from each driver's 240 sorted
+microsecond samples. Peak resident memory is the largest value in the
+six runs. This was a shared Linux x86-64 host with GCC 14.2.0 on logical
+CPU 2. Individual run medians vary with host load.
+
+To reproduce, build each revision in its own checkout with
+`sh bootstrap/stage0.sh --release`. Use the same source and standard library
+for each driver. Run this from the repository root with the directory
+containing the three checkouts as argument 1.
+
+```sh
+set -eu
+for order in 'baseline replay combined' 'replay combined baseline' \
+             'combined baseline replay' 'combined replay baseline' \
+             'baseline combined replay' 'replay baseline combined'
+do
+    for name in $order
+    do
+        taskset -c 2 "$1/$name/build/c100" bench tools/lsp.c100 \
+            --replace ' || c == 47' ' ' --warmup 5 --samples 40 --call simple_escape 47
+    done
+done
+```
+
+Use directory names `baseline`, `replay` and `combined` in table order.
+The [functional tests](../tools/test_bench.py) assert the expected reuse
+and the [invalidation tests](../tools/test_semantic_cache.py) compare
+diagnostics with fresh builds. Machine timings stay outside the CI gates.
