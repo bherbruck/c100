@@ -41,6 +41,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - One unqualified module and a required zero-argument i32 main.
 - Three scalar types, `i32`, `u32` and `bool`, for constants, locals, parameters and return values. Top-level constants accept decimal or boolean literals. Only signed literals may have a leading minus.
 - Named parameters, forward calls, mutual recursion and `void` functions.
+- Named thin function aliases with scalar parameters and a scalar or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
 - Initialized locals with explicit scalar types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<i32>(x)` and `cast<u32>(x)` on integers. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
 - Checked `#pure`, `#noalloc` and `#noblock` promises on functions, including mutually recursive functions.
@@ -99,22 +100,74 @@ A false precondition traps with `T0004`, a false postcondition with `T0005`
 and a failed body `#check` with `T0003`. Arithmetic traps retain their own
 code and expression span. Replaced host stubs cannot carry contracts.
 
-In this scalar profile, only substituted host stubs introduce effects. The
-checker treats those effects as unknown and follows reverse call edges to
-every caller, including calls inside an unreachable branch. Any of the
-three promises on a function that can reach a host stub gives `E0600`.
-Each function enters the worklist at most once. A pure function may still
-trap or diverge. The seed rejects `#terminates` and explicit `#effects` lists.
+## Thin callbacks and effects
 
-After bootstrap, try the [midpoint example](../examples/midpoint.c100)
-to exercise `#pure` with both contracts.
+The [callback example](../examples/callback.c100) passes a named function to
+another function. A callback type can also constrain its effects and
+carry predicates. This program accepts an unannotated implementation
+because the compiler infers that `next` is pure.
+
+```c
+module guarded_callback;
+type Step = fn(i32 x) -> i32 #pure #requires(x < 100) #ensures(result == x + 1);
+i32 next(i32 n) #requires(n < 100) #ensures(result == n + 1) { return n + 1; }
+#pure i32 apply(Step step) { return step(41); }
+i32 main() { return apply(next); }
+```
+
+Callback parameter names are optional. Contracts compare each predicate
+in source order, matching parameters by position and constants by their
+declarations. The selected function checks its own guards at runtime.
+The compiler emits typed C function pointers and evaluates the callee
+before its arguments, each once from left to right. A callback cannot be
+cast, compared or used in arithmetic.
+
+A direct call uses the target's inferred effects. An indirect call uses
+the declared bound of the slot, even if its initializer was pure. For
+example, `auto f = next;` preserves the unbounded declaration of `next`.
+Use `Step f = next;` to require purity when assigning the pointer.
+The checker rejects an incompatible signature or a stronger demand on
+an existing slot with `E0400`. An implementation whose inferred effects
+exceed a required bound gives `E0600`.
+
+The seed tracks allocation, blocking and other effects. Host stubs
+replaced under `--host` and unbounded callbacks may have all three.
+The checker propagates new effects through reverse direct-call edges
+until the summaries stabilize, including calls inside an unreachable
+branch. A pure function may still trap or diverge. The seed rejects
+`#terminates`, explicit `#effects` lists, inline function types, callback
+types nested inside aliases, anonymous functions and closures.
+
+After bootstrap, build the midpoint and callback examples.
 
     build/stage2 build examples/midpoint.c100 --opt 2 -o build/seed-midpoint
     build/seed-midpoint
+    build/stage2 build examples/callback.c100 --opt 2 -o build/seed-callback
+    build/seed-callback
+    echo $?
 
-Run `python3 tools/test_seed_types.py`, `python3 tools/test_seed_flow.py`, `python3 tools/test_seed_contracts.py` and `python3 tools/test_seed_effects.py` to compare the seed stages with the stage-zero interpreter. These suites check wide literals, nested loops, block scope, inferred locals, recursive contracts, invalid declarations and trap spans at both optimization levels.
+The callback example returns exit status 42. Run the differential suites
+to compare the seed with stage zero at both optimization levels.
 
-The scanner validates UTF-8 and records byte spans in indexed buffers. The first parser pass collects top-level signatures. The second resolves names, tracks fallthrough and builds each expression in token-indexed buffers. It propagates operand types before emitting typed temporaries and branches in C. Unsigned decimal literals are range-checked and emitted directly from their digits, avoiding any narrowing through the signed host interface. Calls consume already-evaluated argument values. Only the selected arm of a short-circuit expression evaluates its right operand. [seed_rt.h](seed_rt.h) checks each arithmetic domain and limits generated call depth to 512. No generated source reaches Clang until the compiler accepts the whole file.
+    python3 tools/test_seed_types.py
+    python3 tools/test_seed_flow.py
+    python3 tools/test_seed_contracts.py
+    python3 tools/test_seed_effects.py
+    python3 tools/test_seed_callbacks.py
+
+## Implementation limits
+
+The scanner validates UTF-8 and records byte spans in indexed buffers. The
+parser collects callback aliases before function signatures, then checks
+bodies and contracts. It resolves names, tracks fallthrough and builds each
+expression in token-indexed buffers. It propagates operand types before
+emitting typed temporaries and branches in C. Unsigned decimal literals
+are range-checked and emitted directly from their digits, avoiding any
+narrowing through the signed host interface. Only the selected arm of a
+short-circuit expression evaluates its right operand.
+[seed_rt.h](seed_rt.h) checks each arithmetic domain and limits generated
+call depth to 512. No generated source reaches Clang until the compiler
+accepts the whole file.
 
 The profile limits input to 2 MiB, tokens to 262,141, combined block and expression recursion to 128, parameters to 64 and expression temporaries to 1,024 per function. It reports the first error using byte offsets. Integer overloads, inferred function signatures, rich diagnostics and library-only builds are outside this profile.
 
