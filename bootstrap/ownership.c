@@ -128,7 +128,7 @@ static void access(Flow *f, Node *n, Action action) {
 }
 
 static void captures(Flow *f, Node *lambda, bool create) {
-    for (Node *p=lambda->captures; p; p=p->next) {
+    for (Node *p=node_extra(lambda)->captures; p; p=p->next) {
         bool loan = (p->flags & F_REF) || borrow(p->type);
         if (create) {
             step(f,p,loan ? SHARED : READ,p->binding);
@@ -318,7 +318,7 @@ static void statement(Flow *f, Node *n) {
         /* Both tagged alternatives have copyable, borrow-free payloads.
          * The same owner agreement and backward loan union apply as in if. */
         Node *first = n->kind == N_MATCH ? n->args->body : n->body;
-        Node *second = n->kind == N_MATCH ? n->args->next->body : n->other;
+        Node *second = n->kind == N_MATCH ? n->args->next->body : node_extra(n)->other;
         expression(f,n->left);
         Event *branch = step(f,n,NONE,NULL);
         statement(f,first);

@@ -47,7 +47,7 @@ static bool changed(const SemanticChanges *map, const Node *fn) {
 /* Changes to the module graph, type declarations or generic headers still
  * require a full check. Generated instances are never source declarations. */
 static const Node *next_fixed(const Node *n, const Node *end) {
-    while (n && n!=end && (n->kind==N_CONST || (n->kind==N_FUNC && !n->type_params)))
+    while (n && n!=end && (n->kind==N_CONST || (n->kind==N_FUNC && !node_extra(n)->type_params)))
         n=n->next;
     return n==end ? NULL : n;
 }
@@ -56,7 +56,7 @@ static bool same_input(const Node *now, const Node *prior) {
     if (!now || now->kind!=prior->kind) return false;
     Span left=now->span, right=prior->span;
     if (prior->kind==N_FUNC) {
-        if (!!now->type_params!=!!prior->type_params) return false;
+        if (!!node_extra(now)->type_params!=!!node_extra(prior)->type_params) return false;
         left.end=now->body->span.start;
         right.end=prior->body->span.start;
     } else if (prior->kind==N_CONST && now->value!=prior->value) {
@@ -181,10 +181,10 @@ static bool thin_callback(const Type *t) {
 }
 
 static bool callback_source(const Node *n, const SemanticChanges *changes) {
-    if ((n->kind!=N_ID && n->kind!=N_DOT) || !n->binding || n->type_args ||
+    if ((n->kind!=N_ID && n->kind!=N_DOT) || !n->binding || node_extra(n)->type_args ||
         !thin_callback(n->type)) return false;
     const Node *d=n->binding;
-    if (d->kind==N_FUNC) return !d->generic_origin && !changed(changes,d);
+    if (d->kind==N_FUNC) return !node_extra(d)->generic_origin && !changed(changes,d);
     return n->kind==N_ID && (d->kind==N_LOCAL || d->kind==N_PARAM);
 }
 
@@ -259,7 +259,7 @@ static bool simple(const Node *n, const SemanticChanges *changes, bool arguments
             /* Template headers are fixed by semantic_baseline. Replay
              * resolves primitive arguments and enqueues the instance
              * anew, with its current body and use location. */
-            for (const Node *arg=n->type_args; arg; arg=arg->next)
+            for (const Node *arg=node_extra(n)->type_args; arg; arg=arg->next)
                 if (!primitive(arg->type)) return false;
             if ((n->left->kind!=N_ID && n->left->kind!=N_DOT) ||
                 !simple_signature(n->left->binding) ||
@@ -292,14 +292,14 @@ static bool simple(const Node *n, const SemanticChanges *changes, bool arguments
         default: return false;
         }
         if ((n->left && !simple(n->left,changes,false)) || (n->right && !simple(n->right,changes,false)) ||
-            (n->body && !simple(n->body,changes,false)) || (n->other && !simple(n->other,changes,false)) ||
+            (n->body && !simple(n->body,changes,false)) || (node_extra(n)->other && !simple(node_extra(n)->other,changes,false)) ||
             (n->clauses && !simple(n->clauses,changes,false))) return false;
     }
     return true;
 }
 
 bool reusable_body(const Node *current, const Node *prior, const SemanticChanges *changes) {
-    if (!prior || prior->kind!=N_FUNC || prior->type_params || changed(changes,prior) ||
+    if (!prior || prior->kind!=N_FUNC || node_extra(prior)->type_params || changed(changes,prior) ||
         !equal_bytes(current->body->span,prior->body->span))
         return false;
     if (!changes && (prior->body->state & BODY_REUSED)) return true;

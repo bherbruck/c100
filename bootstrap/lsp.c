@@ -371,10 +371,10 @@ static void hover(FILE *out, Symbol *s) {
     if (d->body) span.end = d->body->span.start;
     while (span.end>span.start && isspace((unsigned char)text[span.end-1])) --span.end;
     fwrite(text+span.start,1,span.end-span.start,out);
-    if (d->type_args) {
+    if (node_extra(d)->type_args) {
         fputs("\n\nType arguments ",out);
-        for (Node *p=d->type_args; p; p=p->next) {
-            if (p!=d->type_args) fputs(", ",out);
+        for (Node *p=node_extra(d)->type_args; p; p=p->next) {
+            if (p!=node_extra(d)->type_args) fputs(", ",out);
             index_type(out,p->type);
         }
     }

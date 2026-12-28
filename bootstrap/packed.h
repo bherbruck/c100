@@ -44,7 +44,7 @@ static bool packed_tree(const Node *n) {
         default: return false;
         }
         if (!packed_tree(n->left) || !packed_tree(n->right) || !packed_tree(n->body) ||
-            !packed_tree(n->other) || !packed_tree(n->clauses)) return false;
+            !packed_tree(node_extra(n)->other) || !packed_tree(n->clauses)) return false;
     }
     return true;
 }
@@ -59,7 +59,7 @@ static bool packed_number(PackedKind k) {
 static bool packed_signature(const Function *f, PackedKind *cells, unsigned count, bool init) {
     if (!f || count!=f->input || !count || !f->decl || f->decl->kind!=N_FUNC ||
         !f->decl->type || f->decl->type->kind!=TY_FN ||
-        f->decl->captures || !packed_scalar(f->decl->type->elem) || f->result!=1) return false;
+        node_extra(f->decl)->captures || !packed_scalar(f->decl->type->elem) || f->result!=1) return false;
     unsigned at=1; /* zero environment */
     for (Node *n=f->decl->params; n; n=n->next) {
         bool slice = byte_slice_type(n->type);

@@ -115,7 +115,7 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
     }
     if (mode==2 && clock_gettime(CLOCK_MONOTONIC,&phase[4])) return fail(b,"clock unavailable");
     Node *fn=find_function(c,b->call[0]);
-    if (!fn || fn->type_params || !fn->codegen ||
+    if (!fn || node_extra(fn)->type_params || !fn->codegen ||
         (fn->type->elem->kind!=TY_BOOL && fn->type->elem->kind!=TY_INT))
         return fail(b,"expected integer or boolean function");
     if ((fn->flags & F_ASYNC) &&

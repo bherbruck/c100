@@ -471,7 +471,7 @@ static bool private_frame(Leaf *leaf, const Function *f, bool optimize) {
     if (leaf->recursive) {
         Node *d = f->decl;
         if (!optimize || loop || f->slots>64 || f->count>128 || f->input!=2 || f->result!=1 ||
-            !d || d->kind!=N_FUNC || (d->flags & F_ASYNC) || d->captures || d->effects ||
+            !d || d->kind!=N_FUNC || (d->flags & F_ASYNC) || node_extra(d)->captures || d->effects ||
             !d->params || d->params->next || !d->params->type || d->params->type->kind!=TY_INT ||
             !d->type || !d->type->elem || d->type->elem->kind!=TY_INT) return false;
     } else if (!loop) return false;

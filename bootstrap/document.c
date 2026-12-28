@@ -27,14 +27,14 @@ static bool select_function(Document *doc, Node *fn) {
     for (unsigned i=PARAMS; i<=CREATION; ++i) {
         ToolOutput *field = &doc->fields[i];
         field->size = 0;
-        if (fn->type_params && i!=PARAMS) continue;
-        if (i==PARAMS && !fn->type_params) continue;
+        if (node_extra(fn)->type_params && i!=PARAMS) continue;
+        if (i==PARAMS && !node_extra(fn)->type_params) continue;
         if (i==CREATION && !(fn->flags & F_ASYNC)) continue;
         FILE *out = tool_stream(field);
         if (!out) return false;
         if (i==PARAMS) {
-            for (Node *p=fn->type_params; p; p=p->next) {
-                if (p!=fn->type_params) fputs(", ",out);
+            for (Node *p=node_extra(fn)->type_params; p; p=p->next) {
+                if (p!=node_extra(fn)->type_params) fputs(", ",out);
                 fputs(p->name,out);
             }
         } else if (i==ERRORS) error_names(out,fn->type->elem,false);
@@ -91,7 +91,7 @@ int document_section(Module *root, char *relative, ToolOutput *output) {
     doc.functions = arena_alloc(&tool,capacity*sizeof(Node *));
     for (int i=0; i<2; ++i)
         for (Node *n=lists[i]; n; n=n->next)
-            if (n->kind==N_FUNC && !n->generic_origin && (!relative || (n->flags & F_PUB)))
+            if (n->kind==N_FUNC && !node_extra(n)->generic_origin && (!relative || (n->flags & F_PUB)))
                 doc.functions[doc.count++] = n;
     qsort(doc.functions,doc.count,sizeof(Node *),source_order);
     ToolIO io = {.data=&doc,.invoke=service};

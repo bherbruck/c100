@@ -179,7 +179,7 @@ static void bind(Checker *c, Node *n, bool global) {
     if (!n->name) return;
     const char *s = short_name(n);
     if (c->instance) {
-        EACH(t,c->instance->generic_origin->type_params)
+        EACH(t,node_extra(node_extra(c->instance)->generic_origin)->type_params)
             if (IS(s,t->name)) FAIL(n,"E0302","Name '%s' shadows a type parameter",s);
     }
     /* f32 and f64 are contextual so existing generated value names
@@ -358,7 +358,7 @@ static unsigned declared_effects(Checker *c, Node *n) {
     unsigned bound = EFFECT_UNKNOWN;
     if (n->flags & F_EFFECTS) {
         bound = 0;
-        EACH(a,n->effect_names) {
+        EACH(a,node_extra(n)->effect_names) {
             unsigned mask = 0;
             for (unsigned i=0; effect_names[i]; ++i)
                 if (IS(a->name,effect_names[i])) mask = 1u << i;
@@ -381,8 +381,8 @@ static Type *resolve(Checker *c, Node *n) {
     Type *t = NULL;
     switch (n->kind) {
     case N_TYPE: {
-        if (n->type_args) {
-            Node *a = n->type_args;
+        if (node_extra(n)->type_args) {
+            Node *a = node_extra(n)->type_args;
             if (IS(n->name,"Option") && !a->next) {
                 t = tagged(c,n,resolve(c,a),NULL);
             } else if (IS(n->name,"Result") && a->next && !a->next->next) {
@@ -447,7 +447,7 @@ static Type *resolve(Checker *c, Node *n) {
         }
         if (t->flags & F_PURE) t->flags |= F_NOALLOC;
         t->representation = n->flags & F_FN_REF ? CALL_BORROWED :
-                            n->captures ? CALL_CLOSURE : CALL_THIN;
+                            node_extra(n)->captures ? CALL_CLOSURE : CALL_THIN;
         t->effects.declared = declared_effects(c,n);
         if (n->kind == N_FN_TYPE) t->effects.inferred = EFFECT_UNKNOWN;
         t->effects.published = t->effects.declared;
@@ -624,7 +624,7 @@ static Type *builtin(Checker *c, Node *n, Type *expected) {
 }
 
 static bool erasure(Checker *c, Node *n) {
-    return n->kind == N_CALL && !n->type_args && n->left->kind == N_ID &&
+    return n->kind == N_CALL && !node_extra(n)->type_args && n->left->kind == N_ID &&
            IS(n->left->name,"borrow_fn") && !lookup(c,n->module,n->left->name);
 }
 
@@ -682,7 +682,7 @@ static Type *consume(Checker *c, Node *n) {
     if (a->kind != N_ID && a->kind != N_CALL)
         BAD(a,"Expected a named handle or a cold call");
     n->effects = spawn ? EFFECT_SPAWN : EFFECT_SUSPEND;
-    if (!spawn && a->kind == N_CALL && !a->type_args && a->left->kind == N_ID &&
+    if (!spawn && a->kind == N_CALL && !node_extra(a)->type_args && a->left->kind == N_ID &&
         !lookup(c,a->module,a->left->name)) {
         const char *name = a->left->name;
         bool timer = IS(name,"sleep_ticks");
@@ -783,13 +783,13 @@ static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
 }
 
 static Type *call(Checker *c, Node *n, Type *expected) {
-    if (!n->type_args && n->left->kind == N_ID) {
+    if (!node_extra(n)->type_args && n->left->kind == N_ID) {
         Type *t = float_builtin(c,n,expected);
         if (t) return t;
     }
     if (c->clause) BAD(n,"Calls are forbidden in specifications and constants");
     if (erasure(c,n)) RESOURCE(n,"borrow_fn is only valid as a callback argument");
-    if (!n->type_args && n->left->kind == N_ID) {
+    if (!node_extra(n)->type_args && n->left->kind == N_ID) {
         const char *name = n->left->name;
         if (intrinsic(name)) return builtin(c,n,expected);
         if ((IS(name,"parallel_map") || IS(name,"parallel_try_map")) && !lookup(c,n->module,name))
@@ -819,7 +819,7 @@ static Type *call(Checker *c, Node *n, Type *expected) {
             return VOID;
         }
     }
-    Type *f = n->type_args ? instantiate(c,n) : expr(c,n->left,NULL);
+    Type *f = node_extra(n)->type_args ? instantiate(c,n) : expr(c,n->left,NULL);
     if (f->kind != TY_FN) BAD(n,"Expected a callable value");
     Node *p = f->decl->params;
     EACH(a,n->args) {
@@ -925,7 +925,7 @@ static Node *qualified_expr(Checker *c, Node *n) {
 }
 
 static Type *reference(Checker *c, Node *n, Node *d) {
-    if (d->type_params) BAD(n,"Generic function '%s' requires explicit type arguments",d->name);
+    if (node_extra(d)->type_params) BAD(n,"Generic function '%s' requires explicit type arguments",d->name);
     if (d->kind != N_CONST && d->kind != N_FUNC && d->kind != N_PARAM &&
         d->kind != N_CAPTURE && d->kind != N_LOCAL && d->kind != N_ARENA)
         BAD(n,"Expected a value for '%s'",n->name);
@@ -997,7 +997,7 @@ static Type *aggregate(Checker *c, Node *n, Type *expected) {
 static Node *constructor(Checker *c, Node *n) {
     Node *id;
     if (n->kind == N_ID && IS(n->name,"None")) id = n;
-    else if (n->kind == N_CALL && !n->type_args && n->left->kind == N_ID) {
+    else if (n->kind == N_CALL && !node_extra(n)->type_args && n->left->kind == N_ID) {
         id = n->left;
         if (!IS(id->name,"Ok") && !IS(id->name,"Err") && !IS(id->name,"Some"))
             return NULL;
@@ -1260,7 +1260,7 @@ static bool statement(Checker *c, Node *n) {
     case N_IF: {
         expr(c,n->left,BOOL);
         bool yes = block(c,n->body);
-        bool no = n->other && block(c,n->other);
+        bool no = node_extra(n)->other && block(c,node_extra(n)->other);
         return yes && no;
     }
     case N_WHILE:
@@ -1312,7 +1312,7 @@ static void function(Checker *c, Node *n) {
     Symbol *saved = c->locals;
     unsigned loops = c->loops, scopes = c->scopes;
     unsigned i = 0;
-    EACH(cap,n->captures) {
+    EACH(cap,node_extra(n)->captures) {
         Node *d = cap->binding = named(c,cap);
         if (d->kind != N_LOCAL && d->kind != N_PARAM && d->kind != N_CAPTURE)
             BAD(cap,"Expected a local capture");
@@ -1327,7 +1327,7 @@ static void function(Checker *c, Node *n) {
         effect(c,EFFECT_UNKNOWN);
     c->locals = NULL;
     c->loops = c->scopes = 0;
-    EACH(cap,n->captures) bind(c,cap,false);
+    EACH(cap,node_extra(n)->captures) bind(c,cap,false);
     EACH(p,n->params) {
         if (find(saved,p->name)) FAIL(p,"E0302","Parameter shadows '%s'",p->name);
         bind(c,p,false);
@@ -1566,7 +1566,7 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
         if (n->kind == N_CALL) {
             /* Even a reused call site discovers the current specialization.
              * Reallocation and expansion limits apply to every snapshot. */
-            Type *callee = n->type_args ? instantiate(c,n) : expr(c,n->left,NULL);
+            Type *callee = node_extra(n)->type_args ? instantiate(c,n) : expr(c,n->left,NULL);
             if (rebind) n->type = callee->elem;
             if (n->args) replay_body(c,n->args,prior->args);
             execution(c,n->left);
@@ -1575,7 +1575,7 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
         if (n->left) replay_body(c,n->left,prior->left);
         if (n->right) replay_body(c,n->right,prior->right);
         if (n->body) replay_body(c,n->body,prior->body);
-        if (n->other) replay_body(c,n->other,prior->other);
+        if (node_extra(n)->other) replay_body(c,node_extra(n)->other,node_extra(prior)->other);
         if (n->clauses) replay_body(c,n->clauses,prior->clauses);
         if (n->kind == N_LOCAL) {
             if (rebind) n->type = n->left->type;
@@ -1664,11 +1664,11 @@ bool check_program(Context *ctx, Module *root, bool require_main) {
          * repeating identical locations along an expanding recursive chain. */
         unsigned notes = 0;
         Node *last = NULL;
-        for (Node *fn=c->instance; fn && notes < 8; fn=fn->generic_parent) {
-            Node *use = fn->generic_use;
+        for (Node *fn=c->instance; fn && notes < 8; fn=node_extra(fn)->generic_parent) {
+            Node *use = node_extra(fn)->generic_use;
             if (last && last->span.source == use->span.source &&
                 last->span.start == use->span.start) continue;
-            diagnose(ctx,use->span,"E0400","While specializing '%s'",fn->generic_origin->name);
+            diagnose(ctx,use->span,"E0400","While specializing '%s'",node_extra(fn)->generic_origin->name);
             last = use;
             ++notes;
         }

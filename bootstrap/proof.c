@@ -342,7 +342,7 @@ static void candidates(Proof *p, Definition *def, Node *nodes) {
         candidates(p,def,n->right);
         candidates(p,def,n->args);
         candidates(p,def,n->body);
-        candidates(p,def,n->other);
+        candidates(p,def,node_extra(n)->other);
         candidates(p,def,n->clauses);
     }
 }
@@ -618,7 +618,7 @@ static void inventory(Proof *p) {
            p->ctx->uses_float ? "floating-point-arithmetic" : "floating-point");
     for (Definition *d=inv->functions; d; d=d->next) {
         Node *fn=d->fn;
-        const char *name=fn->generic_origin ? fn->generic_origin->name : fn->name;
+        const char *name=node_extra(fn)->generic_origin ? node_extra(fn)->generic_origin->name : fn->name;
         append(p,"%s{\"id\":%u,\"function\":\"%s\",\"source\":",d->id==1 ? "" : ",",
                d->id,name ? name : "<lambda>");
         source(p,fn);
@@ -631,7 +631,7 @@ static void inventory(Proof *p) {
             append(p,"}");
         }
         append(p,"]");
-        if (fn->generic_use) { append(p,",\"firstUse\":"); source(p,fn->generic_use); }
+        if (node_extra(fn)->generic_use) { append(p,",\"firstUse\":"); source(p,node_extra(fn)->generic_use); }
         append(p,",\"obligations\":%u,\"entry\":\"%s\",\"assumptions\":[",
                d->count,d->infeasible ? "infeasible" : "not-established");
         unsigned count=0;
@@ -679,8 +679,8 @@ static void record(Proof *p, State s, Node *at, const char *kind, Verdict verdic
     bool blocked = (mandatory || p->strict) && verdict != PROVED;
     const char *mode = blocked ? "blocked" : verdict == PROVED ? "static" : "guarded";
     const char *result = verdict == PROVED ? "proved" : verdict == REFUTED ? "refuted" : "unknown";
-    Node *fn = p->fn, *use = fn->generic_use;
-    const char *name = fn->generic_origin ? fn->generic_origin->name : fn->name;
+    Node *fn = p->fn, *use = node_extra(fn)->generic_use;
+    const char *name = node_extra(fn)->generic_origin ? node_extra(fn)->generic_origin->name : fn->name;
     if (blocked) {
         const char *code = verdict == REFUTED ? "E0701" : "E0700";
         diagnose(p->ctx, at->span, code, "%s %s%s", kind, result, p->timeout ? " (timeout)" : "");
@@ -833,7 +833,7 @@ static void forget_writes(Proof *p, State *s, Node *nodes) {
         forget_writes(p, s, n->right);
         forget_writes(p, s, n->args);
         forget_writes(p, s, n->body);
-        forget_writes(p, s, n->other);
+        forget_writes(p, s, node_extra(n)->other);
     }
 }
 static Term *expression(Proof *p, State *s, Node *n);
@@ -1345,12 +1345,12 @@ static void branch(Proof *p, State *s, Node *n, Loop *loop) {
     if (v == REFUTED) yes.dead = true;
     else block(p, &yes, n->body, loop);
     if (v == PROVED) no.dead = true;
-    else if (n->other) block(p, &no, n->other, loop);
+    else if (node_extra(n)->other) block(p, &no, node_extra(n)->other, loop);
     if (yes.dead) *s = no;
     else if (no.dead) *s = yes;
     else if (bindings_changed(s,&yes) || bindings_changed(s,&no)) {
         forget_writes(p, s, n->body);
-        forget_writes(p, s, n->other);
+        forget_writes(p, s, node_extra(n)->other);
     }
 }
 
@@ -1443,7 +1443,7 @@ static bool scan(Proof *p, Node *nodes, bool *leaf, bool *nested) {
         mandatory |= scan(p, n->right, leaf, nested);
         mandatory |= scan(p, n->args, leaf, nested);
         mandatory |= scan(p, n->body, leaf, nested);
-        mandatory |= scan(p, n->other, leaf, nested);
+        mandatory |= scan(p, node_extra(n)->other, leaf, nested);
         mandatory |= scan(p, n->clauses, leaf, nested);
     }
     return mandatory;
@@ -1471,7 +1471,7 @@ static bool acyclic(Node *list, Path *path, unsigned depth, int *budget) {
         if (!acyclic(n->left, path, depth+1, budget) ||
             !acyclic(n->right, path, depth+1, budget) ||
             !acyclic(n->body, path, depth+1, budget) ||
-            !acyclic(n->other, path, depth+1, budget) ||
+            !acyclic(node_extra(n)->other, path, depth+1, budget) ||
             !acyclic(n->args, path, depth+1, budget)) return false;
     }
     return true;
@@ -1498,14 +1498,14 @@ static bool stable_calls(Proof *p,const Node *n,unsigned depth) {
         }
         if (!stable_calls(p,n->left,depth+1) || !stable_calls(p,n->right,depth+1) ||
             !stable_calls(p,n->args,depth+1) || !stable_calls(p,n->body,depth+1) ||
-            !stable_calls(p,n->other,depth+1) || !stable_calls(p,n->clauses,depth+1))
+            !stable_calls(p,node_extra(n)->other,depth+1) || !stable_calls(p,n->clauses,depth+1))
             return false;
     }
     return true;
 }
 
 static bool stable_function(Proof *p,const Node *fn,unsigned depth) {
-    if (depth>512 || fn->generic_origin || !fn->body || !(fn->body->state & BODY_REUSED))
+    if (depth>512 || node_extra(fn)->generic_origin || !fn->body || !(fn->body->state & BODY_REUSED))
         return false;
     ProofReuse **slot=&p->reuse[((uintptr_t)fn>>4)%257];
     for (ProofReuse *r=*slot;r;r=r->next) if (r->fn==fn) return r->stable;
@@ -1516,7 +1516,7 @@ static bool stable_function(Proof *p,const Node *fn,unsigned depth) {
     for (const Module *m=p->ctx->modules;m && prior;m=m->next,prior=prior->next) {
         if (m!=fn->module) continue;
         const Node *old=semantic_global(prior,fn->name);
-        if (old && old->kind==N_FUNC && !old->generic_origin && old->effects==fn->effects &&
+        if (old && old->kind==N_FUNC && !node_extra(old)->generic_origin && old->effects==fn->effects &&
             same_declaration(fn,old))
             r->stable=stable_calls(p,fn->body,depth+1);
         break;
@@ -1531,7 +1531,7 @@ static void function(Proof *p, Node *fn, Node *old) {
      * Never bypass scanning for a report, a bounded proof or host code. */
     unsigned facts=BODY_REUSED|BODY_NO_DIRECTIVES;
     if (!p->strict && !p->out && p->limit<0 && !p->ctx->host &&
-        !(fn->flags & (F_ASYNC|F_TERMINATES)) && !fn->generic_origin &&
+        !(fn->flags & (F_ASYNC|F_TERMINATES)) && !node_extra(fn)->generic_origin &&
         (fn->body->state & facts)==facts) return;
     bool leaf = true, nested = false;
     bool mandatory = scan(p, fn->body, &leaf, &nested);
@@ -1553,7 +1553,7 @@ static void function(Proof *p, Node *fn, Node *old) {
     if (!mandatory && !p->terminating && !p->strict && !p->out) return;
     /* The driver compared complete interfaces and accepted the baseline.
      * Fresh reports and bounded runs always execute the verifier. */
-    if (old && !fn->generic_origin && !old->generic_origin && !p->strict && !p->out &&
+    if (old && !node_extra(fn)->generic_origin && !node_extra(old)->generic_origin && !p->strict && !p->out &&
         p->limit < 0 && (leaf ? same_declaration(fn,old) : stable_function(p,fn,0))) {
         ++p->ctx->proof_reused;
         return;
