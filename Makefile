@@ -115,6 +115,7 @@ test: all
 	python3 tools/test_bisect_certificate.py $(TEST_CC)
 	python3 tools/test_fill_certificate.py $(TEST_CC)
 	python3 tools/test_compare_certificate.py $(TEST_CC)
+	python3 tools/test_equal_certificate.py $(TEST_CC)
 	python3 tools/test_byte_certificate.py $(TEST_CC)
 	python3 tools/test_call_certificate.py $(TEST_CC)
 	python3 tools/test_proof_cache.py $(TEST_CC)

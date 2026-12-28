@@ -57,9 +57,8 @@ def report(*args, status=0, cc=CC):
 def oracle():
     d = report("prove", MEM, "--certify", "find_byte", "-o", proof, "--strict")
     assert d == report("replay-proof", MEM, "find_byte", proof)
-    for name in ("fill", "compare"):
+    for name in ("fill", "compare", "equal"):
         assert report("replay-proof", MEM, name, proof, status=1)["certificate"] == "rejected"
-    assert report("replay-proof", MEM, "equal", proof, status=1)["certificate"] == "unsupported"
     for sign, width, op, end in itertools.product("iu", (8,16,32,64), OPS, ("i","data.len")):
         typed = BASE.replace("u8", sign+str(width)).replace("==", op)
         source.write_text(typed.replace("return data.len;", f"return {end};"))

@@ -2,7 +2,7 @@
 
 [Addendum 003](../spec/C100-Addendum-003.md) tracks six milestones.
 Each replay selects one function. A [build](build-certificates.md#requiring-several-functions-together) or [live update](live-certificates.md#several-required-functions) can require up to 16 independent replays together. The [coverage matrix](certificate-coverage.md)
-lists eleven rule families. A successful replay establishes the claims in
+lists twelve rule families. A successful replay establishes the claims in
 the selected rule's `checked` array. Whole-program
 certification and floating-point language support remain open.
 
@@ -15,7 +15,7 @@ certification and floating-point language support remain open.
 | P2 · Strict floating point | [Proposed profile](../spec/C100-Addendum-003.md#2-numerical-profile) under review. The [C100 reference evaluator and decimal converter](ieee.md) run against an exact rational oracle. | Confirm the language profile. Compare binary32 and binary64 results across an independent reference evaluator, interpreter and both native optimization levels. |
 | P3 · Rounding and error bounds | [Experimental grid enclosure and independent dyadic replay](rounding.md) for the proposed product and increment examples. | Bind proofs and counterexamples to actual typed floating operations after profile acceptance. Generalize beyond these fixed claims. |
 | P4 · Reuse and publication | [Cached lemmas](proof-cache.md) require exact matching and fresh replay. [Ordinary builds](build-certificates.md) can require evidence even on cache hits. [Live publication](live-certificates.md) rejects stale and invalid candidates, including after [background replay](live-certificates.md#background-replay). [Watched sessions](live-certificates.md#schedule-proof-work-on-save) schedule replay on save. [Measurements](../bench/certificate-results.md) separate construction and replay. | Extend [imported range proofs](call-certificate.md) to more contracts. Broader proof composition remains open. |
-| P5 · Domain coverage | The [integer order rule](order-certificate.md) covers all three return paths in clamp. [Selection rules](certificate-coverage.md) cover extrema and Boolean selection with generated adversarial cases. [Slice induction](scan-certificate.md) covers a bounded scan and its termination. [Bisection](bisect-certificate.md) checks both loop updates, arithmetic, indexing, progress and the exit bound. [Mutable fill](fill-certificate.md) checks write safety, the value stored and exact coverage. [Slice comparison](compare-certificate.md) proves lexicographic order from the first difference or exhaustion. [Byte partitions](byte-certificate.md) check classifier ranges on every byte. | Add replay rules and both positive and adversarial tests for each admitted family. |
+| P5 · Domain coverage | The [integer order rule](order-certificate.md) covers all three return paths in clamp. [Selection rules](certificate-coverage.md) cover extrema and Boolean selection with generated adversarial cases. [Slice induction](scan-certificate.md) covers a bounded scan and its termination. [Bisection](bisect-certificate.md) checks both loop updates, arithmetic, indexing, progress and the exit bound. [Mutable fill](fill-certificate.md) checks write safety, the value stored and exact coverage. [Slice comparison](compare-certificate.md) proves lexicographic order from the first difference or exhaustion. [Slice equality](equal-certificate.md) composes the bound comparison theorem with a Boolean test. [Byte partitions](byte-certificate.md) check classifier ranges on every byte. | Add replay rules and both positive and adversarial tests for each admitted family. |
 
 ## Replay coverage
 
@@ -33,10 +33,11 @@ ordinary symbolic obligations separately.
 | Byte classifiers | [width](byte-certificate.md) on all 256 inputs | [Changed cuts and forged out-of-range traces](../tools/test_byte_certificate.py) fail replay. |
 | Memory and ownership | [Shared slice scan](scan-certificate.md) and [slice bisection](bisect-certificate.md) check the read index. [Mutable fill](fill-certificate.md) checks a write at each index. | [Forged store and coverage evidence](../tools/test_fill_certificate.py) fails replay. Replay does not check caller initialization, moves or loan validity. |
 | Two shared slices | [Lexicographic comparison](compare-certificate.md) checks both reads, progress, the first difference and all exhaustion cases. | [Forged ordering and swapped slice proofs](../tools/test_compare_certificate.py) fail replay. |
+| Slice equality | [Equality replay](equal-certificate.md) uses the comparison’s full order theorem to check length and content agreement. | [Forged calls and stale dependencies](../tools/test_equal_certificate.py) fail replay. |
 | Calls and loops | [Scan induction](scan-certificate.md) checks the invariant, strict decrease and termination. | [Ordered calls](call-certificate.md) use verified callee ranges. General substitution and loop replay remain open. |
 | Floating point | None | [Mathematical witnesses](rounding.md) run separately. No floating-point source certificates. |
 | Tasks and resources | None | No scheduling, cancellation or storage proofs. |
-| Domain libraries | [find_byte](scan-certificate.md) and [lower_bound](bisect-certificate.md) result bounds and safety, [fill](fill-certificate.md) write coverage, [compare](compare-certificate.md) lexicographic order | No first-match, geometry or approximation rules. |
+| Domain libraries | [find_byte](scan-certificate.md) and [lower_bound](bisect-certificate.md) result bounds and safety, [fill](fill-certificate.md) write coverage, [compare](compare-certificate.md) lexicographic order, [equal](equal-certificate.md) slice equality | No first-match, geometry or approximation rules. |
 
 ## Issue and replay a certificate
 
@@ -114,6 +115,7 @@ The [clamp rule](order-certificate.md) uses eight exit rows.
 or two rows respectively. [Slice scans](scan-certificate.md) use eight induction rows.
 [Mutable fills](fill-certificate.md) use seven linear identities and five interval rows.
 [Slice comparisons](compare-certificate.md) use fourteen linear identities and six order rows.
+[Slice equality](equal-certificate.md) includes a comparison proof followed by a substitution row and five cases.
 [Byte classifiers](byte-certificate.md) use two through eight interval rows.
 Source locations are reconstructed on each invocation.
 

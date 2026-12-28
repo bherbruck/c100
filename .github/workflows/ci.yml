@@ -177,6 +177,9 @@ jobs:
           build/c100 replay-proof std/mem.c100 fill build/fill.cert --json
           build/c100 prove std/mem.c100 --certify compare -o build/compare.cert --strict --json
           build/c100 replay-proof std/mem.c100 compare build/compare.cert --json
+          build/c100 prove std/mem.c100 --certify equal -o build/equal.cert --strict --json
+          build/c100 replay-proof std/mem.c100 equal build/equal.cert --json
+          build/c100 check std/mem.c100 --require-cert equal build/equal.cert --json
           build/c100 prove std/position.c100 --certify width -o build/width.cert --strict --json
           build/c100 replay-proof std/position.c100 width build/width.cert --json
           reply=$(printf 'prepare 1\ncall midpoint 40 44\ndiscard 1\nquit\n' | build/c100 live std/math.c100 --require-cert midpoint build/math.cert)

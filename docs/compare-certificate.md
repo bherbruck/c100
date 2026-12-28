@@ -130,8 +130,9 @@ and contents during the call. They may overlap, coincide or be empty.
 Replay trusts the [common components](certificates.md#artifact-and-trust-boundary),
 integer total order, nonnegative linear combinations and the two-slice
 induction above. It does not validate caller loans, resource limits,
-constant-time execution, generated machine code or the separate
-`std.mem.equal` function.
+constant-time execution or generated machine code. The separate
+[equality rule](equal-certificate.md) uses this comparison theorem to
+check `std.mem.equal`.
 
 The [suite](../tools/test_compare_certificate.py) checks 128 typed loops
 and compares overlapping subviews with an independent list-order oracle

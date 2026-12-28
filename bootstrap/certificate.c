@@ -16,7 +16,7 @@ enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, BISECT_ROWS=13, COMPARE_RO
  * family fixes the row count from its rule and typed goal. */
 typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
-    BISECT, FILL, COMPARE
+    BISECT, FILL, COMPARE, EQUAL
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -65,7 +65,12 @@ static const RuleInfo rules[]={
         "\"both-invariant-steps\",\"add-safe\",\"strict-decrease\",\"termination\","
         "\"equal-prefix\",\"first-difference\",\"exhaustion\",\"lexicographic-order\","
         "\"result-range\",\"zero-implies-equal-lengths\"]",
-        "shared-slice-usize-v1","lexicographic-induction-v1"}
+        "shared-slice-usize-v1","lexicographic-induction-v1"},
+    [EQUAL]={"slice-equal-v1","checked-slice-v1","equ",6,9,
+        "[\"comparison-replayed\",\"argument-binding\",\"unequal-length-exit\","
+        "\"equal-length-call\",\"termination\",\"true-implies-equal-lengths\","
+        "\"slice-equality\"]",
+        "slice-compare-v1","equality-substitution-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -666,7 +671,63 @@ static ProofData *ordered_function(ProofGraph *g,Node *fn,unsigned depth) {
     return &g->entries[g->count++];
 }
 
+/* Equality uses the stronger conclusion of a replayed comparison, not
+ * the callee's declared (one-way) postcondition. Extract both functions
+ * and the actual argument bindings even for a qualified imported call. */
+static ProofData *slice_equality(ProofGraph *g,Node *fn) {
+    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC) ||
+        !(fn->flags&F_PURE) || !(fn->flags&F_TERMINATES) ||
+        fn->type->elem->kind!=TY_BOOL) return NULL;
+    Node *a=fn->params,*b=a ? a->next : NULL;
+    Node *guard=fn->body ? fn->body->body : NULL,*last=guard ? guard->next : NULL;
+    if (!b || b->next || !last || last->next || last->kind!=N_RETURN ||
+        guard->kind!=N_IF || guard->other || !guard->body) return NULL;
+    Node *early=guard->body->body,*test=last->left;
+    if (!early || early->next || early->kind!=N_RETURN || !early->left ||
+        early->left->kind!=N_BOOL || (!op(test,"==") && !op(test,"!="))) return NULL;
+    ProofData *child=&g->entries[0],*d=&g->entries[1];
+    unsigned *r=d->branch;
+    r[8]=test->right->kind==N_CALL;
+    Node *call=r[8] ? test->right : test->left;
+    if (call->kind!=N_CALL || call->type_args || !call->left ||
+        (call->left->kind!=N_ID && call->left->kind!=N_DOT) ||
+        !call->args || !call->args->next || call->args->next->next) return NULL;
+    Node *target=call->left->binding;
+    if (!target || target->kind!=N_FUNC || !target->module || target==fn ||
+        !compare_loop(target,child) || !same_type(call->type,target->type->elem) ||
+        !same_type(a->type,target->params->type) || !same_type(b->type,a->type)) return NULL;
+    Type *cursor=target->body->body->type;
+    Node *post=fn->clauses;
+    if (!post || post->kind!=N_ENSURES || post->next || !op(post->left,"||") ||
+        !negation(post->left->left,NULL) || !op(post->left->right,"==") ||
+        !length_of(post->left->right->left,a,cursor) ||
+        !length_of(post->left->right->right,b,cursor)) return NULL;
+
+    while (r[1]<6 && !op(guard->left,comparisons[r[1]])) r[1]++;
+    if (r[1]==6) return NULL;
+    for (unsigned j=0;j<2;j++) {
+        Node *len=j ? guard->left->right : guard->left->left;
+        r[2*j]=length_of(len,b,cursor);
+        if (!r[2*j] && !length_of(len,a,cursor)) return NULL;
+        r[4+j]=binder(fn,j ? call->args->next : call->args);
+        if (r[4+j]>1) return NULL;
+    }
+    r[3]=(unsigned)early->left->value;
+    r[6]=op(test,"!=") ? 5 : 4;
+    r[7]=order_literal(r[8] ? test->left : test->right,call->type);
+    if (r[7]>2) return NULL;
+    child->subject=target;
+    d->callee[0]=child;
+    d->subject=fn;
+    d->rule=EQUAL;
+    d->width=child->width;
+    d->signed_type=child->signed_type;
+    g->count=2;
+    return d;
+}
+
 static ProofData *reconstruct(ProofGraph *g,Node *fn) {
+    if (fn && fn->type->elem->kind==TY_BOOL) return slice_equality(g,fn);
     if (ordered_signature(fn)) return ordered_function(g,fn,0);
     ProofData *d=g->entries;
     if (!(select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) ||
@@ -682,6 +743,12 @@ static unsigned rows(ProofData *d) {
     return d->rule==PARTITION ? d->branch[0]+1 : rules[d->rule].rows;
 }
 
+/* Unlike ordered calls, the equality proof has multiple rows per call. */
+static unsigned calls(ProofData *d) {
+    if (d->rule==EQUAL) return 1;
+    return d->rule==COMPOSE ? rows(d) : 0;
+}
+
 static uint32_t read_fact(void *data, unsigned id, const uint64_t *args) {
     ProofData *d=data;
     if (id==GOAL) {
@@ -690,6 +757,12 @@ static uint32_t read_fact(void *data, unsigned id, const uint64_t *args) {
         if (args[0]==2) return d->rule;
         /* A constructor, artifact or cache entry cannot assert this fact.
          * Supply only a theorem already replayed for this very program. */
+        if (d->rule==EQUAL && (args[0]==28 || args[0]==29)) {
+            ProofData *child=d->callee[0];
+            if (!child->verified || child->rule!=COMPARE || child->width!=d->width ||
+                child->signed_type!=d->signed_type) return UINT32_MAX;
+            return args[0]==28 ? child->width : child->rule;
+        }
         if (d->rule==COMPOSE && args[0]>=28 && args[0]<28+rows(d)) {
             ProofData *child=d->callee[args[0]-28];
             return child->verified ? child->width : UINT32_MAX;
@@ -919,6 +992,21 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             sign,d->width,sign,d->width,r[5],r[0],comparisons[r[1]],comparisons[r[2]],
             r[3],r[4] ? "a.len" : "i");
         break;
+    case EQUAL: {
+        Node *fn=d->subject,*target=d->callee[0]->subject;
+        const char *literal=r[7]==0 ? "-1" : r[7]==1 ? "0" : "1";
+        n=snprintf(body,space,
+            "forall a b slice<%c%u> returns bool\nsignature %u %u %u\nrequires true\n"
+            "if %c.len%s%c.len return %s\ncall order %s %s %c %c\nreturn %s%s%s\n"
+            "ensures !result||a.len==b.len\n"
+            "goals comparison-replayed argument-binding unequal-length-exit equal-length-call "
+            "termination true-implies-equal-lengths slice-equality\n",
+            sign,d->width,fn->flags,fn->type->effects.declared,fn->type->effects.inferred,
+            "ab"[r[0]],comparisons[r[1]],"ab"[r[2]],r[3] ? "true" : "false",
+            target->module->name,target->name,"ab"[r[4]],"ab"[r[5]],
+            r[8] ? literal : "order",comparisons[r[6]],r[8] ? "order" : literal);
+        break;
+    }
     case COMPARE: {
         Node *fn=d->subject;
         n=snprintf(body,space,
@@ -996,9 +1084,7 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
  * The reconstructed graph is acyclic with at most FUNCTIONS vertices. */
 static void collect(ProofData *d,ProofData **list,unsigned *count) {
     for (unsigned i=0;i<*count;i++) if (list[i]==d) return;
-    if (d->rule==COMPOSE) {
-        for (unsigned i=0;i<rows(d);i++) collect(d->callee[i],list,count);
-    }
+    for (unsigned i=0;i<calls(d);i++) collect(d->callee[i],list,count);
     list[(*count)++]=d;
 }
 
@@ -1007,7 +1093,7 @@ static void collect(ProofData *d,ProofData **list,unsigned *count) {
  * Exact headers, not hashes, bind the signatures, operations and targets. */
 static int goal(char *header,const char *format,const char *module,const char *name,ProofData *d) {
     int n=unit_goal(header,format,module,name,d);
-    if (n<0 || d->rule!=COMPOSE) return n;
+    if (n<0 || !calls(d)) return n;
     char part[CAP];
     ProofData *list[FUNCTIONS];
     unsigned count=0;
@@ -1019,7 +1105,7 @@ static int goal(char *header,const char *format,const char *module,const char *n
         if (len<0 || len>=CAP-n) return -1;
         memcpy(header+n,part,len);
         n+=len;
-        if (child->rule==COMPOSE) continue; /* signature already recorded */
+        if (child->rule==COMPOSE || child->rule==COMPARE) continue; /* signature already recorded */
         int extra=snprintf(header+n,CAP-n,"signature %u %u %u\n",
             fn->flags,fn->type->effects.declared,fn->type->effects.inferred);
         if (extra<0 || extra>=CAP-n) return -1;
@@ -1041,7 +1127,7 @@ static const char *slot(Context *c,ProofData *d,const char *path,const char *hea
     size_t n=strlen(d->cache)+40;
     char *file=arena_alloc(c,n);
     unsigned key=d->width*7+d->divisor;
-    if (d->rule==COMPOSE) {
+    if (calls(d)) {
         for (int i=0;i<length;i++) key=key*31+(unsigned char)header[i];
     } else if (d->rule!=QUOTIENT) {
         key+=d->signed_type;
@@ -1174,9 +1260,9 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
             }
             printf(",\"cacheHit\":%s,\"derive_ns\":%lld,\"replay_ns\":%lld",
                 !status && hits==graph.count?"true":"false",derive,replay_time);
-            if (d.rule==COMPOSE) printf(",\"lemmaHits\":%u,\"lemmas\":%u",hits,graph.count);
+            if (calls(&d)) printf(",\"lemmaHits\":%u,\"lemmas\":%u",hits,graph.count);
         }
-        if (d.rule==COMPOSE) {
+        if (calls(&d)) {
             printf(",\"dependencies\":[");
             for (unsigned i=0;i+1<graph.count;i++) {
                 ProofData *child=&graph.entries[i];
@@ -1198,7 +1284,8 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
         printf(",\"checked\":%s,\"trusted\":[\"frontend\",\"goal reconstruction\","
                "\"C100 checker and interpreter\"",status?"[]":info->goals);
         if (supported) printf(",\"%s\",\"%s\"",info->premise,info->inference);
-        if (d.rule==COMPARE) printf(",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");
+        if (d.rule==EQUAL) printf(",\"shared-slice-usize-v1\",\"lexicographic-induction-v1\"");
+        if (d.rule==COMPARE || d.rule==EQUAL) printf(",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");
         if (d.rule==COMPOSE || d.rule==BISECT)
             printf(",\"natural-division-v1\",\"nonnegative-linear-v1\"");
         printf("],\"whole_program\":false,\"native_code\":false}\n");

@@ -152,7 +152,33 @@ i32 lexicographic() {
     return 0;
 }
 
+// Propose the path through a length guard and, on fallthrough, the
+// order returned by the substituted comparison. The kernel must check
+// the bound declaration's proof and the wrapper's stronger equivalence.
+i32 offer_equality(i32 left, i32 right, i32 order) {
+    i32 lengths = 1 + left - right;
+    if (take(3,left,right,-1)) { return io_offer(lengths,3,0,io_goal(6)); }
+    i32 actual = order;
+    if (io_goal(7) == 1) { actual = 2 - order; }
+    i32 answer = 0;
+    if (actual == io_goal(10)) { answer = 1; }
+    if (io_goal(9) == 5) { answer = 1 - answer; }
+    return io_offer(lengths,actual,1,answer);
+}
+
+i32 equality() {
+    if (io_offer(11,io_goal(7),io_goal(8),io_goal(0)) != 0 ||
+        offer_equality(0,1,0) != 0 || offer_equality(1,0,2) != 0) { return 2; }
+    i32 order = 0;
+    while (order < 3) {
+        if (offer_equality(0,0,order) != 0) { return 2; }
+        order = order + 1;
+    }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 12) { return equality(); }
     if (io_goal(2) == 11) { return lexicographic(); }
     if (io_goal(2) == 10) { return fill(); }
     if (io_goal(2) == 9) { return bisect(); }
