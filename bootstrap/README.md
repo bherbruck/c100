@@ -42,6 +42,7 @@ The `live`, `watch` and `serve` commands accept [`--require-cert FUNCTION ARTIFA
 | `fmt FILE --check` | Compare a regular file with the formatter output without rewriting it |
 | `fmt --project DIR --check [--locked LOCKDIR]` | [Check reachable project files](../docs/acceptance.md#checking-project-formatting) once per physical source |
 | `doc FILE` | Run the [C100 Markdown generator](../tools/doc.c100) on checked declarations |
+| `doc --project DIR [--locked LOCKDIR]` | [Document public functions](../docs/acceptance.md#documenting-a-project-offline) from test roots and their local dependencies in one Markdown document |
 | `status [FILE]` | Report target and ABI information or the current source index |
 | `search TEXT`, `describe ID`, `examples ID`, `capabilities` | [Discover installed public APIs](../docs/discovery.md) with optional `--target TRIPLE` and `--json` |
 | `lsp` and `mcp [ROOT]` | Start the [C100 language server](../docs/editor.md) or [C100 agent service](../docs/mcp.md) over stdio |

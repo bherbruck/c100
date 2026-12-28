@@ -27,6 +27,7 @@ const i32 LOCK_SET = 11;
 const i32 VERIFY_SET = 12;
 const i32 CHECK_PROJECT = 13;
 const i32 FORMAT_PROJECT = 14;
+const i32 DOC_PROJECT = 15;
 const i32 SNAPSHOT = 0;
 const i32 WRITE_LOCKS = 1;
 const i32 CHECK_LOCKS = 2;
@@ -649,6 +650,14 @@ i32 main() {
     auto mode = io_mode();
     bool native = mode >= NATIVE;
     i32 count = io_count();
+    if (mode == DOC_PROJECT) {
+        // The doc renderer needs each root's checked declarations. Buffer
+        // all sections until the entire inventory has passed validation.
+        auto status = checkProject(count);
+        if (status != 0) { return status; }
+        if (io_sources() <= 0) { return 2; }
+        return 0;
+    }
     if (mode == FORMAT_PROJECT) { return formatProject(count); }
     if (mode == CHECK_PROJECT) { return checkProject(count); }
     if (mode == LOCK_SET || mode == VERIFY_SET) {

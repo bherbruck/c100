@@ -305,7 +305,9 @@ static int usage(FILE *stream) {
           "       c100 mcp [ROOT]\n"
           "       c100 fmt FILE [--check]\n"
           "       c100 fmt --project DIR --check [--locked LOCKDIR]\n"
-          "       c100 doc|status|lsp ...\n", stream);
+          "       c100 doc FILE [--root DIR] [--locked PATH]\n"
+          "       c100 doc --project DIR [--locked LOCKDIR]\n"
+          "       c100 status|lsp ...\n", stream);
     return 2;
 }
 
@@ -320,10 +322,12 @@ static int driver(Context *c, int argc, char **argv) {
     if (EQS(cmd,"--help")) { usage(stdout); return 0; }
     if (EQS(cmd,"bench")) return bench_tool(c,argc,argv);
     if (EQS(cmd,"--version")) { puts("c100 " C100_VERSION " (stage 0, " C100_TARGET ")"); return 0; }
-    if (EQS(cmd,"check") && argc>=3 && EQS(argv[2],"--project")) {
+    if ((EQS(cmd,"check") || EQS(cmd,"doc")) && argc>=3 && EQS(argv[2],"--project")) {
         if ((argc!=4 && argc!=6) || !*argv[3] ||
             (argc==6 && (!EQS(argv[4],"--locked") || !*argv[5]))) return usage(stderr);
-        return project_checks(c,argv[3],argc==6 ? argv[5] : NULL);
+        char *locks=argc==6 ? argv[5] : NULL;
+        if (EQS(cmd,"doc")) return project_docs(c,argv[3],locks);
+        return project_checks(c,argv[3],locks);
     }
     if (EQS(cmd,"lock") && argc>=3 && EQS(argv[2],"--project")) {
         if (argc!=6 || !*argv[3] || !*argv[5] ||

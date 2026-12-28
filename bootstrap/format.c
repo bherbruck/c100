@@ -76,20 +76,22 @@ typedef struct File {
     struct File *next;
 } File;
 
-struct FormatPlan {
+struct SourcePlan {
     Context *ctx;
+    const char *command;
     File *buckets[BUCKETS], *rows[FILES];
     unsigned count;
     size_t bytes;
 };
 
-FormatPlan *format_plan(Context *ctx) {
-    FormatPlan *p=arena_alloc(ctx,sizeof *p);
+SourcePlan *source_plan(Context *ctx, const char *command) {
+    SourcePlan *p=arena_alloc(ctx,sizeof *p);
     p->ctx=ctx;
+    p->command=command;
     return p;
 }
 
-static bool remember(FormatPlan *p, Source *src) {
+bool retain_source(SourcePlan *p, Source *src) {
     struct stat st;
     if (stat(src->path,&st) || !S_ISREG(st.st_mode)) return false;
     File **bucket=&p->buckets[(st.st_dev ^ st.st_ino)%BUCKETS];
@@ -99,7 +101,7 @@ static bool remember(FormatPlan *p, Source *src) {
                !memcmp(file->source.data,src->data,src->length);
     }
     if (p->count==FILES || src->length>SOURCE_BYTES-p->bytes) {
-        fputs("c100 fmt: project exceeds 16384 files or 128 MiB of source\n",stderr);
+        fprintf(stderr,"c100 %s: project exceeds 16384 files or 128 MiB of source\n",p->command);
         return false;
     }
     File *file=arena_alloc(p->ctx,sizeof *file);
@@ -116,23 +118,11 @@ static bool remember(FormatPlan *p, Source *src) {
     return true;
 }
 
-bool collect_formats(FormatPlan *p, Module *root) {
-    for (Module *m=root; m; m=m->next) {
-        /* std.* imports always resolve to the toolchain. */
-        if (m!=root && !strncmp(m->name,"std.",4)) continue;
-        if (!remember(p,m->source)) {
-            fprintf(stderr,"c100 fmt: cannot retain stable source %s\n",m->source->path);
-            return false;
-        }
-    }
-    return true;
-}
-
-unsigned format_count(FormatPlan *p) {
+unsigned source_count(SourcePlan *p) {
     return p->count;
 }
 
-int format_index(FormatPlan *p, unsigned i) {
+int format_index(SourcePlan *p, unsigned i) {
     if (i>=p->count) return 2;
     Context fmt={0};
     int status=render(&fmt,&p->rows[i]->source,true);
@@ -140,13 +130,13 @@ int format_index(FormatPlan *p, unsigned i) {
     return status;
 }
 
-bool formats_current(FormatPlan *p) {
+bool plan_current(SourcePlan *p) {
     for (unsigned i=0; i<p->count; ++i) {
         File *file=p->rows[i];
         struct stat st;
         if (stat(file->source.path,&st) || st.st_dev!=file->device || st.st_ino!=file->inode ||
             !source_current(&file->source)) {
-            fprintf(stderr,"c100 fmt: source changed during check: %s\n",file->source.path);
+            fprintf(stderr,"c100 %s: source changed during check: %s\n",p->command,file->source.path);
             return false;
         }
     }

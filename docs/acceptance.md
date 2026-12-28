@@ -64,6 +64,59 @@ and no completed summary. For a single root's JSON diagnostics use
 Run `python3 tools/test_project_check.py build/c100` to exercise the
 offline install, exact diagnostics, lock handling and discovery guards.
 
+## Documenting a project offline
+
+Use `c100 doc --project DIR` to write a single Markdown document for the
+public functions reachable from the project's test roots. The installed
+[C100 coordinator](../tools/accept.c100) and [Markdown generator](../tools/doc.c100)
+run inside stage zero. They execute no project code or hooks and need no
+external programs, network access or writable project directory.
+
+```sh
+PATH='' build/c100 doc --project examples/project
+PATH='' build/c100 lock --project examples/project -o build/doc-pins
+PATH='' build/c100 doc --project examples/project --locked build/doc-pins
+```
+
+The [project example](../examples/project/tests/range.c100) contributes
+three modules. The document shows `tests.range_boundary`, then
+`support.limits` and `support.range`. The public `remaining` function
+includes its signature and inferred effects. The private `distance`
+helper is omitted. Run `c100 doc FILE` to inspect both public and
+private functions of an individual file.
+
+The coordinator uses the same [checked inventory and lock rules](#checking-a-project-without-executing-tests)
+as `check --project DIR`. It visits test roots in byte order and each
+root's imports in depth-first order. Each physical project source appears
+once under its first relative path. A module heading and path distinguish
+independent roots even when their declared module names match. Installed
+`std.*` imports participate in checking and locking and have no sections
+in this document. Files outside the test graph are skipped.
+
+The document starts with a **Project API** heading. Each module has a
+second-level heading, an indented path and third-level headings for its
+public functions in declaration order. The renderer preserves signatures
+and adjacent line comments and includes checked effects, typed errors
+and generic parameters. A generic declaration appears once across all
+specializations. Modules without public functions have an explicit
+`No public functions.` entry. Constants and types have no separate
+sections. An empty test inventory is an error.
+
+A successful command exits 0. A rejected root or stale lock exits 1.
+An invalid inventory, missing lock, observed concurrent edit, rendering
+failure or exceeded resource limit exits 2. Diagnostics go to stderr.
+The adapter stages the entire document privately and rechecks local
+source bytes, test entries and required lock metadata before writing
+anything to stdout. As with other project tools, use a trusted, stable
+checkout. The check cannot prevent an edit after the last read. The
+document is limited to 64 MiB in total, with the same local source limits
+as [project formatting](#checking-project-formatting).
+
+Run `python3 tools/test_project_doc.py build/c100` to exercise a minimal
+offline install, repeated module names, shared dependencies and concurrent
+edits. `python3 tools/test_doc.py build/c100` compares single-file output
+with the independent Python renderer.
+
 ## Checking project formatting
 
 Use `fmt --project DIR --check` to compare every reachable project source
