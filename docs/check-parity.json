@@ -1,11 +1,11 @@
 {
-  "corpusSHA256": "88022be6ccfcdafd2c955d18b132a4dda39232185101b17499b8a1b3ecc099c1",
+  "corpusSHA256": "c2db6a10573a0576b945522e401d89c6d4b9f90e57818a2ca9583a7c281d20af",
   "counts": {
     "accepted": 526,
-    "rejected": 103
+    "rejected": 104
   },
   "gaps": [],
-  "inputs": 629,
+  "inputs": 630,
   "installedCLI": true,
   "schema": 1
 }

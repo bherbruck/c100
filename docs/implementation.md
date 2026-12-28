@@ -91,7 +91,9 @@ uses an extracted archive and audits those executions independently.
   Both [hosted batch operations](parallel-map.md) add `runtime/map.c`
   and pthreads. The interpreter and live generations execute serially.
   [Direct parallel maps](seed-parallel-map.md#direct-llvm-workers)
-  use Linux process workers with ordered traps and typed cancellation.
+  use a bounded Linux process pool, shared mappings and socket pairs.
+  The raw isolated modes retain fresh workers per batch. Both preserve
+  ordered traps and typed cancellation.
   [Direct owners](seed-native.md#owned-values-and-loans) use Linux mmap and munmap.
   Hosted strict floats use libm. The [direct scalar float backend](seed-float.md#direct-llvm)
   emits its own integer helper for fused multiply-add.
