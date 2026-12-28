@@ -402,7 +402,11 @@ jobs:
           python3 tools/test_seed_parallel_native.py
       - name: Rebuild the direct compiler three times in isolation
         run: sh .github/installed-self.sh
-      - name: Reproduce the extracted direct package offline
+      - name: Reproduce the direct package offline and audit with and without LLVM opt
+        env:
+          C100_OPT: /usr/lib/llvm-18/bin/opt
         run: sh .github/installed-package-ir.sh
       - name: Cross-check the packaged C100 command planner on the test host
+        env:
+          C100_OPT: /usr/lib/llvm-18/bin/opt
         run: python3 tools/test_direct_commands.py

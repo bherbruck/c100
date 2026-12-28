@@ -210,16 +210,20 @@ echo 'The extracted direct compiler reproduced the archive offline.'
 
 # Exercise the installed CLI separately from the repack. The clean
 # project directory contains no checkout, compiler or prebuilt outputs.
-mkdir "$root/project"
 cp .github/direct-commands.sh "$root/commands.sh"
-docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
-    --security-opt=no-new-privileges --user "$(id -u):$(id -g)" \
-    --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
-    -e C100_LLC=/bin/llc -e C100_LD=/bin/ld -v "$root/project:/project" \
-    -v "$root/commands.sh:/commands.sh:ro" -w /project "$image" \
-    /bin/strace -ff -qq -s 1024 -o trace -e trace=execve,execveat,open,openat,openat2,creat \
-    /bin/sh /commands.sh /install
-awk -F'"' '
+exercise_cli() {
+    project=$1
+    requested=$2
+    shift 2
+    mkdir "$project"
+    docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
+        --security-opt=no-new-privileges --user "$(id -u):$(id -g)" \
+        --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
+        -e C100_LLC=/bin/llc -e C100_LD=/bin/ld -v "$project:/project" \
+        -v "$root/commands.sh:/commands.sh:ro" -w /project "$@" "$image" \
+        /bin/strace -ff -qq -s 1024 -o trace -e trace=execve,execveat,open,openat,openat2,creat \
+        /bin/sh /commands.sh /install
+    awk -F'"' -v requested="$requested" '
     function reject() { print "Unexpected CLI operation:", $0; bad=1 }
     FNR==1 { linker=0 }
     /^execve/ {
@@ -227,6 +231,12 @@ awk -F'"' '
         if ($2=="/install/bin/c100") { commands++; next }
         if ($2=="/install/bin/c100-plan") { plans++; next }
         if ($2=="/install/bin/c100-ir") { compiles++; next }
+        if ($2=="/bin/opt") {
+            if (!requested || NF!=15 || $4!=$2 || $6!="-passes=default<O2>" ||
+                $8!="-S" || $10!="-o" || $12!="-" || $14!="-") reject()
+            passes++
+            next
+        }
         if ($2=="/bin/llc") {
             if (NF!=15 || $4!=$2 || $6!="-filetype=obj" || $10!="-o" ||
                 $12 !~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/module[.]o$/ || $14!="-") reject()
@@ -258,8 +268,18 @@ awk -F'"' '
         reject()
     }
     END {
-        print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links"
-        if (bad || commands<20 || plans!=commands || !compiles || debug!=5 ||
-            opt!=1 || links!=5 || reads!=links) exit 1
+        print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links,", passes+0, "optimizer calls"
+        if (bad || commands<20 || plans!=commands || !compiles || debug!=4 ||
+            opt!=2 || passes!=requested*opt || links!=5 || reads!=links) exit 1
     }
-' "$root"/project/trace.*
+' "$project"/trace.*
+}
+
+# The baseline image never contains opt. Only the explicitly requested
+# second run receives it. Use the same LLVM library closure as llc.
+exercise_cli "$root/project" 0
+if [ -n "${C100_OPT:-}" ]; then
+    cp -L "$C100_OPT" "$root/opt"
+    chmod a+rx "$root/opt"
+    exercise_cli "$root/optimized" 1 -v "$root/opt:/bin/opt:ro" -e C100_OPT=/bin/opt
+fi
