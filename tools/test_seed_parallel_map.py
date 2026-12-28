@@ -1,0 +1,164 @@
+"""Checked parallel jobs, exact trap order, loans and installation on stages 1–3."""
+from pathlib import Path
+import os
+import shutil
+import tempfile
+
+from test_seed_borrowed import BUILD, NO_TOOLS, ROOT, STAGES, check, run
+
+ZERO, *SEEDS = STAGES
+BATCH = (ROOT / "examples/parallel/batch.c100").read_text()
+ORDERED = BATCH.replace("#requires(x <= 4294967290)",
+                        "#requires(x != 1) #requires(x != 4) #requires(x <= 4294967290)")
+SCALARS = """module words;
+#pure #terminates bool is_finite(f64 x){return finite(x);}
+#pure #terminates u32 bits(f32 x){return f32_bits(x);}
+#pure #terminates f32 affine(f32 x){return fma(x,2.0,1.0);}
+#pure #terminates i8 signed_copy(i8 x){return x;}
+#pure #terminates bool flip(bool x){return !x;}
+usize width(mut usize* count){*count=*count+1;return *count;}
+i32 main(){
+    f64[4] data=[-0.0,1.0/0.0,0.0/0.0,1.0];
+    bool[4] out=[false,false,false,false];
+    auto src=view(data,0,4);
+    auto dst=view_mut(out,0,4);
+    parallel_map(src,dst,is_finite,2);
+    #check(out[0] && !out[1] && !out[2] && out[3]);
+    bool[4] flipped=[false,false,false,false];
+    parallel_map(view(out,0,4),view_mut(flipped,0,4),flip,16);
+    #check(!flipped[0] && flipped[1] && flipped[2] && !flipped[3]);
+    f32[2] words=[-0.0,f32_from_bits(2143289357)];
+    u32[2] enc=[0,0];
+    parallel_map(view(words,0,2),view_mut(enc,0,2),bits,1);
+    #check(enc[0]==2147483648 && enc[1]==2143289357);
+    f32[2] updated=[0,0];
+    parallel_map(view(words,0,2),view_mut(updated,0,2),affine,2);
+    #check(updated[0]==1.0 && !finite(updated[1]));
+    i8[3] input=[-128,0,127];
+    i8[4] copied=[1,1,1,1];
+    usize count=0;
+    (parallel_map)(view(input,0,3),view_mut(copied,1,4),signed_copy,width(&mut count));
+    #check(count==1 && copied[0]==1 && copied[1]==-128 && copied[2]==0 && copied[3]==127);
+    return 0;
+}
+"""
+
+
+def execute(src, out, text, trap=None, entry=None):
+    src.write_text(text)
+    check(src)
+    args = ["--async", entry] if entry else []
+    status = 101 if trap else 0
+    reference = run(ZERO, "run", src, *args, status=status)
+    if trap:
+        assert reference[1].startswith(trap + b" at ["), reference
+    generated = {run(cc, "emit-c", src, *args, env=NO_TOOLS)[0] for cc in SEEDS}
+    assert len(generated) == 1
+    for cc in SEEDS:
+        for opt in ("0", "2"):
+            run(cc, "build", src, *args, "--opt", opt, "-o", out)
+            for _ in range(5 if trap == b"T0004" else 1):
+                assert run(out, status=status, env=NO_TOOLS) == reference, (cc, opt, text)
+
+
+def invalid(src, out):
+    def reject(text, code=None):
+        src.write_text(text)
+        if code:
+            check(src, code)
+        else:
+            for cc in STAGES:
+                run(cc, "check", src, env=NO_TOOLS, status=1)
+        for cc in SEEDS:
+            run(cc, "build", src, "-o", out, env=NO_TOOLS, status=1)
+            assert out.read_bytes() == b"prior"
+
+    out.write_bytes(b"prior")
+    for old, new, code in [
+        ("view_mut(output", "view_mut(input", "E0500"),
+        ("view_mut(output", "view(output", "E0500"),
+        ("view(input", "view_mut(input", "E0500"),
+        ("add_five, 3", "add_five, true", "E0400"),
+        ("add_five, 3", "add_five", "E0400"),
+        ("#pure ", "", "E0400"), ("#terminates", "", "E0400"),
+        ("u32[5] output", "u64[5] output", "E0400"),
+        ("x + 5", "x + 6", "E0700"),
+        ("x + 5", "add_five(x)", "E0700"),
+        ("add_five, 3", "fn(u32 a)->u32{return a;}, 3", "E0400"),
+        ("add_five, 3", "add_five, cast<usize>(output[0])", "E0500"),
+    ]:
+        assert old in BATCH
+        reject(BATCH.replace(old, new), code)
+    for flags in ["#pure", "#noalloc", "#noblock", "#effects(alloc,external,block)"]:
+        reject(BATCH.replace("i32 main", flags+" i32 main"), "E0600")
+    reject(BATCH.replace("i32 main", "#terminates i32 main"), "E0700")
+    # The final operand is still inside the input and output loans.
+    for ty, base in [("slice_mut", "input"), ("slice", "output"), ("slice_mut", "output")]:
+        view = "view_mut" if ty == "slice_mut" else "view"
+        text = BATCH.replace("i32 main", f"usize w({ty}<u32> d){{return 2;}} i32 main")
+        reject(text.replace("add_five, 3", f"add_five, w({view}({base},0,1))"), "E0500")
+    reject(BATCH.replace("parallel_map(", "auto job=add_five; parallel_map(")
+           .replace("add_five, 3", "job, 3"), "E0400")
+    reject(BATCH.replace("parallel_map(", "u32 z=0;auto job=fn[z](u32 a)->u32{return z;};parallel_map(")
+           .replace("add_five, 3", "job, 3"), "E0400")
+    reject(BATCH.replace("return x + 5;", "return helper(x);")
+           .replace("i32 main", "#pure #terminates u32 helper(u32 x){return add_five(x);} i32 main"))
+    reject(BATCH.replace("return x + 5;", "u32[1] a=[x];u32[1] b=[0];"
+                         "parallel_map(view(a,0,1),view_mut(b,0,1),add_five,1);return b[0];"))
+    for ty, expr in [("i32", "cast<i32>(x)"), ("u64", "f64_bits(x)+1")]:
+        reject(f"module trap; #pure #terminates {ty} f(f64 x){{return {expr};}}i32 main(){{return 0;}}",
+               "E0700")
+    # No async suspension may occur while the mapped views are held.
+    reject(BATCH.replace("i32 main", "async usize width(){return 2;}async i32 go")
+           .replace("add_five, 3", "add_five, await width()") + "i32 main(){return 0;}")
+    src.write_text(BATCH)
+    for cc in SEEDS:
+        run(cc, "build", src, "--host", "bootstrap/host.c", "-o", out, env=NO_TOOLS, status=1)
+        assert out.read_bytes() == b"prior"
+
+
+def installed(src, out):
+    # No driver, source checkout, symlinks or compiler bridge required.
+    src.write_text(BATCH)
+    root = out.parent / 'isolated "map" install'
+    files = ["build/stage3", "build/shared.o", "compiler/seed_rt.h", "runtime/map.h",
+             "runtime/runtime.h", "runtime/codes.h", "runtime/map.c"]
+    for file in files:
+        dest = root / file
+        dest.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copy2(ROOT / file, dest)
+    cc = root / files[0]
+    run(cc, "build", src, "-o", out)
+    run(out, env=NO_TOOLS)
+    for file in files[1:]:
+        alias = root / "alias"
+        os.link(root / file, alias)
+        run(cc, "build", src, "-o", alias, status=2, env=NO_TOOLS)
+        alias.unlink()
+    (root / "runtime/map.c").unlink()
+    run(cc, "build", src, "-o", out, status=2)
+    run(out, env=NO_TOOLS)
+
+
+def main():
+    with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed map ") as tmp:
+        src, out = Path(tmp) / "job.c100", Path(tmp) / "exe"
+        execute(src, out, BATCH)
+        execute(src, out, SCALARS)
+        execute(src, out, ORDERED, b"T0004")
+        # A worker trap under the event loop must reach the caller thread.
+        execute(src, out, ORDERED.replace("i32 main()", "async i32 go()")
+                .replace("[5, 4, 1", "[5, 1, 4"), b"T0004", "go")
+        for old, new in [("add_five, 3", "add_five, 0"), ("add_five, 3", "add_five, 17"),
+                         ("view_mut(output, 0, 5)", "view_mut(output, 1, 5)")]:
+            execute(src, out, BATCH.replace(old, new), b"T0006")
+        execute(src, out, BATCH.replace("0, 5)", "0, 0)").split("#check")[0]+"return 0;}")
+        execute(src, out, "module shadow;void parallel_map(i32 x){#check(x==7);}"
+                "i32 main(){parallel_map(7);return 0;}")
+        invalid(src, out)
+        installed(src, out)
+    print("Seed parallel_map loans, workers, ordered traps and installed runtime passed")
+
+
+if __name__ == "__main__":
+    main()
