@@ -39,11 +39,11 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 [seed.c100](seed.c100) is the complete self-hosted compiler source. The profile covers every feature used by that source.
 
 - One unqualified module and a required zero-argument i32 main.
-- Three scalar types, `i32`, `u32` and `bool`, for constants, locals, parameters and return values. Top-level constants accept decimal or boolean literals. Only signed literals may have a leading minus.
+- The scalar types `i8`, `u8`, `i16`, `u16`, `i32`, `u32` and `bool` for constants, locals, parameters and return values. Top-level constants accept decimal or boolean literals. Only signed literals may have a leading minus.
 - Named parameters, forward calls, mutual recursion and `void` functions.
 - Named thin function aliases with scalar parameters and a scalar or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
 - Initialized locals with explicit scalar types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
-- Checked `cast<i32>(x)` and `cast<u32>(x)` on integers. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
+- Checked `cast<T>(x)` between any two supported integer types. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
 - Checked `#pure`, `#noalloc` and `#noblock` promises on functions, including mutually recursive functions.
 - Executable `#requires` and `#ensures` clauses on scalar and void functions. The seed checks predicates at runtime. Use stage 0 for static verification.
 - Arithmetic and ordering on matching integers, equality on matching scalars, and boolean logic with short-circuit evaluation. A typed arithmetic peer or the enclosing declaration, argument or return type selects literal width. Unconstrained integers default to `i32`.
@@ -60,6 +60,27 @@ i32 main() {
     return 0;
 }
 ```
+
+Each operation checks the range of its own integer type. For example,
+combine two bytes by widening each one before doing arithmetic.
+
+```c
+module bytes;
+#pure u16 combine(u8 low, u8 high) {
+    return cast<u16>(low) + cast<u16>(high) * 256;
+}
+i32 main() {
+    #check(combine(255, 255) == 65535);
+    return cast<i32>(combine(42, 0));
+}
+```
+
+An out-of-range literal such as `u8 x = 256;` fails at compile time with
+`E0401`. An arithmetic overflow traps with `T0001`, including division or
+remainder of the signed minimum by `-1`. Division or remainder by zero
+traps with `T0002`. A cast checks its input after the input expression
+finishes. For example, given `u8 x = 255;`, `cast<u16>(x + 1)` traps during
+addition. Writing `cast<u16>(x) + 1` produces 256.
 
 A loop jump targets the innermost enclosing loop. A `continue` reevaluates its condition. The checker treats a loop as potentially falling through, even with a literal `true` condition. For example, this function infers `n` as `u32` and checks the conversion to `i32` on return.
 
@@ -154,6 +175,7 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_contracts.py
     python3 tools/test_seed_effects.py
     python3 tools/test_seed_callbacks.py
+    python3 tools/test_seed_widths.py
 
 ## Implementation limits
 
@@ -161,7 +183,7 @@ The scanner validates UTF-8 and records byte spans in indexed buffers. The
 parser collects callback aliases before function signatures, then checks
 bodies and contracts. It resolves names, tracks fallthrough and builds each
 expression in token-indexed buffers. It propagates operand types before
-emitting typed temporaries and branches in C. Unsigned decimal literals
+emitting typed temporaries and branches in C. Decimal `u32` literals
 are range-checked and emitted directly from their digits, avoiding any
 narrowing through the signed host interface. Only the selected arm of a
 short-circuit expression evaluates its right operand.

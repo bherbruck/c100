@@ -78,13 +78,32 @@ static inline uint32_t u(int op, uint32_t x, uint32_t y, int start, int end) {
     return (uint32_t)n;
 }
 
-static inline int cast_i32(uint32_t x, int start, int end) {
-    if (x > INT32_MAX) trap(9, start, end);
-    return (int)x;
+/* The seed emits negative widths for signed integers and positive widths
+ * for unsigned integers. Every supported value fits exactly in int64_t.
+ * Check the destination before C can narrow or change the sign. */
+static inline int64_t minimum(int width) {
+    return width < 0 ? -(INT64_C(1) << (-width - 1)) : 0;
 }
 
-static inline uint32_t cast_u32(int x, int start, int end) {
-    if (x < 0) trap(9, start, end);
-    return (uint32_t)x;
+static inline int64_t c(int width, int64_t x, int code, int start, int end) {
+    int64_t low = minimum(width);
+    int64_t high = width < 0 ? -low - 1 : (INT64_C(1) << width) - 1;
+    if (x < low || x > high) trap(code, start, end);
+    return x;
+}
+
+/* Both narrow operands fit int. Use the widened arithmetic above before
+ * checking the narrower result. For remainder, the result alone cannot
+ * reveal an overflowing signed quotient. Check the operands first. */
+static inline int n(int width, int op, int x, int y, int start, int end) {
+    int64_t result;
+    if (width < 0) {
+        if ((op == '/' || op == '%') && x == minimum(width) && y == -1)
+            trap(1, start, end);
+        result = b(op, x, y, start, end);
+    } else {
+        result = u(op, (uint32_t)x, (uint32_t)y, start, end);
+    }
+    return (int)c(width, result, 1, start, end);
 }
 #endif

@@ -78,6 +78,10 @@ const i32 NOALLOC = 280;
 const i32 NOBLOCK = 281;
 const i32 TYPE = 282;
 const i32 FN = 283;
+const i32 I8 = 284;
+const i32 U8 = 285;
+const i32 I16 = 286;
+const i32 U16 = 287;
 const i32 OR = 124124;
 const i32 AND = 38038;
 const i32 EQ = 61061;
@@ -149,12 +153,12 @@ i32 keyword(i32 t) {
     if (word(t, /* auto */ 97117116, 111000000) == 1) { return AUTO; }
     if (word(t, /* move */ 109111118, 101000000) == 1) { return UNSUPPORTED; }
     if (word(t, /* cast */ 99097115, 116000000) == 1) { return CAST; }
-    if (word(t, /* i8 */ 105056000, 0) == 1) { return UNSUPPORTED; }
-    if (word(t, /* i16 */ 105049054, 0) == 1) { return UNSUPPORTED; }
+    if (word(t, /* i8 */ 105056000, 0) == 1) { return I8; }
+    if (word(t, /* i16 */ 105049054, 0) == 1) { return I16; }
     if (word(t, /* i64 */ 105054052, 0) == 1) { return UNSUPPORTED; }
     if (word(t, /* isize */ 105115105, 122101000) == 1) { return UNSUPPORTED; }
-    if (word(t, /* u8 */ 117056000, 0) == 1) { return UNSUPPORTED; }
-    if (word(t, /* u16 */ 117049054, 0) == 1) { return UNSUPPORTED; }
+    if (word(t, /* u8 */ 117056000, 0) == 1) { return U8; }
+    if (word(t, /* u16 */ 117049054, 0) == 1) { return U16; }
     if (word(t, /* u32 */ 117051050, 0) == 1) { return U32; }
     if (word(t, /* u64 */ 117054052, 0) == 1) { return UNSUPPORTED; }
     if (word(t, /* usize */ 117115105, 122101000) == 1) { return UNSUPPORTED; }
@@ -346,7 +350,9 @@ i32 literal(i32 t, i32 negative) {
     i32 x = 0;
     while (i < finish(t)) {
         i32 d = io_read(i) - 48;
-        if (x < -214748364 || (x == -214748364 && d > 7 + negative)) { reject(401, t); }
+        if (x < -214748364 || (x == -214748364 && d > 7 + negative)) {
+            fail(401, start(t - negative), finish(t));
+        }
         x = x * 10 - d;
         i = i + 1;
     }
@@ -652,7 +658,19 @@ bool sameSignature(i32 a, i32 b) {
 
 type TypeTest = fn(i32) -> bool #pure;
 
-#pure bool scalar(i32 k) { return k == I32 || k == U32 || k == BOOL; }
+// A negative width denotes a signed integer, positive an unsigned one.
+// Zero is reserved for non-integers. The runtime uses the same encoding.
+#pure i8 integerWidth(i32 k) {
+    if (k == I8) { return -8; }
+    if (k == U8) { return 8; }
+    if (k == I16) { return -16; }
+    if (k == U16) { return 16; }
+    if (k == I32) { return -32; }
+    if (k == U32) { return 32; }
+    return 0;
+}
+
+#pure bool scalar(i32 k) { return integerWidth(k) != 0 || k == BOOL; }
 #pure bool slotType(i32 k) { return k < 0 || scalar(k); }
 
 // Regular functions can return a named callback. A callback alias
@@ -667,7 +685,13 @@ i32 readResult(TypeTest accepts) {
 void typeName(i32 k) {
     if (k < 0) { signatureName(-k); put(32); return; }
     if (k == I32) { integer(); return; }
-    if (k == U32) { /* uint32_t  */ chars(117105110); chars(116051050); chars(95116032); return; }
+    i32 bits = cast<i32>(integerWidth(k));
+    if (bits != 0) {
+        if (bits > 0) { put(117); }
+        else { bits = -bits; }
+        /* intN_t  */ chars(105110116); num(bits); chars(95116032);
+        return;
+    }
     if (k == BOOL) { /* _Bool  */ chars(95066111); chars(111108032); return; }
     /* void  */ chars(118111105); chars(100032000);
 }
@@ -702,6 +726,19 @@ void unsignedLiteral(i32 t) {
     }
     while (i < end) { put(io_read(i)); i = i + 1; }
     put(117);
+}
+
+// The token t contains the magnitude. The preceding minus, if present,
+// belongs to the literal and its diagnostic span.
+void emitLiteral(i32 k, i32 t, i32 negative) {
+    if (negative != 0 && integerWidth(k) > 0) { fail(400, start(t - 1), finish(t)); }
+    if (k == U32) { unsignedLiteral(t); return; }
+    i32 n = literal(t, negative);
+    if ((k == I8 && (n < -128 || n > 127)) || (k == U8 && n > 255) ||
+        (k == I16 && (n < -32768 || n > 32767)) || (k == U16 && n > 65535)) {
+        fail(401, start(t - negative), finish(t));
+    }
+    num(n);
 }
 
 i32 precedence(i32 op) {
@@ -797,7 +834,7 @@ i32 primary() {
         expect(40);
         i32 child = tree(1);
         expect(41);
-        if ((dest != I32 && dest != U32) || valueType(child) == BOOL ||
+        if (integerWidth(dest) == 0 || valueType(child) == BOOL ||
             valueType(child) == VOID || valueType(child) < 0) {
             fail(400, start(t), finish(at() - 1));
         }
@@ -930,8 +967,12 @@ i32 call(i32 t) {
 
 i32 operation(i32 t, i32 a, i32 z, i32 k) {
     i32 v = newTemp(valueType(t));
-    if (k == U32) { put(117); } else { put(98); }
-    put(40); num(kind(t)); put(44);
+    if (k == U32) { /* u( */ chars(117040000); }
+    else {
+        if (k == I32 || k == BOOL) { /* b( */ chars(98040000); }
+        else { /* n( */ chars(110040000); num(cast<i32>(integerWidth(k))); put(44); }
+    }
+    num(kind(t)); put(44);
     if (a == 0) { put(48); } else { temp(a); }
     put(44); temp(z);
     put(44); num(start(t)); put(44); num(finish(t)); put(41); line();
@@ -963,9 +1004,8 @@ i32 atom(i32 t) {
         i32 input = emit(child, from);
         if (ty == from) { return input; }
         i32 dest = newTemp(ty);
-        /* cast_ */ chars(99097115); chars(116095000);
-        if (ty == I32) { chars(105051050); } else { chars(117051050); }
-        put(40); temp(input); put(44); num(start(t)); put(44); num(finish(t)); put(41); line();
+        /* c( */ chars(99040000); num(cast<i32>(integerWidth(ty))); put(44); temp(input);
+        /* ,9, */ chars(44057044); num(start(t)); put(44); num(finish(t)); put(41); line();
         return dest;
     }
     if (k == 33) {
@@ -982,13 +1022,8 @@ i32 atom(i32 t) {
     else {
         if (k == FALSE) { put(48); }
         else {
-            if (k == 45) {
-                if (ty == U32) { reject(400, t); }
-                num(literal(t + 1, 1));
-            } else {
-                if (ty == U32) { unsignedLiteral(t); }
-                else { num(literal(t, 0)); }
-            }
+            if (k == 45) { emitLiteral(ty, t + 1, 1); }
+            else { emitLiteral(ty, t, 0); }
         }
     }
     line();
@@ -1003,7 +1038,7 @@ i32 emit(i32 root, i32 expected) {
     i32 want = expected;
     while (true) {
         i32 ty = valueType(t);
-        if (ty == INT && (want == I32 || want == U32)) {
+        if (ty == INT && integerWidth(want) != 0) {
             ty = want;
             set(VALUE, t, ty);
         }
@@ -1263,15 +1298,10 @@ void constant() {
         advance();
     } else {
         i32 negative = 0;
-        if (peek() == 45) {
-            if (k == U32) { reject(400, at()); }
-            advance();
-            negative = 1;
-        }
+        if (peek() == 45) { advance(); negative = 1; }
         i32 token = at();
         expect(INT);
-        if (k == U32) { unsignedLiteral(token); }
-        else { num(literal(token, negative)); }
+        emitLiteral(k, token, negative);
     }
     expect(59);
     declare(t, CONST, t - 2, at() - 1);
