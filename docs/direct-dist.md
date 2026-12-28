@@ -11,8 +11,9 @@ not need dynamic libraries.
 Configure an LSP client to launch `bin/c100 lsp` from the extracted
 package. The server tracks UTF-16 edits and reports the first diagnostic
 for each standalone module. Identical text and exact repairs can reuse
-cached results. Imports, symbol navigation and incremental analysis of
-changed functions are still outside this server.
+cached results. For imports, start `bin/c100 lsp ROOT`.
+The launcher grants the specified project and installed standard
+library directories. Changed functions still need a full document check.
 
 ## Query checked declarations
 
@@ -20,7 +21,7 @@ Run `bin/c100 index examples/midpoint.c100` for a JSON function index
 with half-open byte spans. For a persistent read-only client connection,
 use `bin/c100 mcp ROOT`. The [MCP guide](seed-mcp.md) lists supported
 queries and how the server confines file reads to its root. This
-profile checks standalone modules and discovers the server's own tools.
+profile also resolves project imports and discovers the server's own tools.
 
 ## Build or run an application
 
@@ -289,6 +290,11 @@ redirected or malformed evidence prevents publication. The previous
 revision and handles stay available. Changes to files between reloads
 do not revoke an already published revision.
 
+For [native scalar live execution](seed-live-native.md), launch
+`bin/c100 live FILE --native /absolute/llc /absolute/ld` with regular
+executables. The current backend generates an image per changed
+revision. A failed tool or rejected edit preserves the running image.
+
 ## Keep a checked program running
 
 ```sh
@@ -324,7 +330,7 @@ effects. This can refuse a change that the hosted driver permits. A
 byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
 can reuse unchanged bodies when all signatures match. More complex changes
 receive a full check. Diagnostics report a code and byte range.
-The hosted driver provides the richer diagnostic messages, native reload,
+The hosted driver provides the richer diagnostic messages, incremental native patches,
 project sessions, async commands and project watching.
 
 The raw command is `bin/c100-ir --live FILE`. It needs Linux x86-64 with

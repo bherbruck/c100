@@ -33,8 +33,8 @@ The [isolated rebuild](../.github/installed-self.sh) traces these jobs.
 The [standalone CLI](direct-dist.md) can also execute checked
 programs inside the static compiler. Only that interpreter uses the
 instruction and frame banks. [Named sessions](direct-dist.md#share-a-running-session) use Linux Unix sockets,
-peer credentials, poll and file metadata. Native live compilation and
-project sessions still use the hosted engine.
+peer credentials, poll and file metadata. [Native scalar live sessions](seed-live-native.md) pin LLVM and GNU ld
+and build an isolated executable. Project live sessions use the hosted engine.
 
 `C100_LLC` and `C100_LD` select the direct tools. `CC` selects the cold
 bootstrap compiler and `C100_CLANG` the legacy application driver.
@@ -43,8 +43,8 @@ The optional [direct package](direct-dist.md) carries two static
 executables. The compiler comes from `compiler/seed.c100`. The command
 planner comes from `tools/direct.c100`, compiled by that compiler.
 The [editor service](seed-editor.md) comes from `tools/editor.c100`.
-It starts a pinned copy of the same installed executable with a single
-fixed `--check` argument for changed documents. The [MCP mode](seed-mcp.md) of the same editor
+It pins the installed compiler and requests a check on changed documents.
+With a project grant, the checker receives the project and standard library directories. The [MCP mode](seed-mcp.md) of the same editor
 binary adds a pinned root directory and fixed query arguments for
 checking, declaration spans and certificate issue and replay. Both tools link only
 their own LLVM object. The shell adapter `tools/direct.sh` is installed as `bin/c100` and

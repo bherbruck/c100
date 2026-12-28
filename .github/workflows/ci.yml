@@ -402,6 +402,7 @@ jobs:
           python3 tools/test_seed_modules_native.py
           python3 tools/test_seed_ownership_native.py
           python3 tools/test_seed_parallel_native.py
+          python3 tools/test_seed_live_native.py
           python3 tools/test_seed_task_native.py
       - name: Rebuild the direct compiler three times in isolation
         run: sh .github/installed-self.sh

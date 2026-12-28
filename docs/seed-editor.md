@@ -12,7 +12,9 @@ while serving requests.
 
 In the extracted direct package, configure your editor to run
 `bin/c100 lsp` over stdio. The launcher always supplies the
-adjacent compiler as the checker. Extra arguments are rejected.
+adjacent compiler as the checker. For imports use `bin/c100 lsp ROOT`
+with one explicit project directory. It also grants access to the
+installed standard library.
 
 ## Build and launch from source
 

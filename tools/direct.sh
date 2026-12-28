@@ -14,7 +14,7 @@ usage() {
         'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
         'c100 mcp [ROOT]' \
         'c100 index FILE' \
-        'c100 lsp' \
+        'c100 lsp [ROOT]' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
@@ -24,6 +24,7 @@ usage() {
         'c100 replay-proof FILE NAME CERT [--root DIR] [--locked PIN] [--json]' \
         'c100 serve FILE --session NAME [--watch] [--require-cert FUNCTION CERT]' \
         'c100 client NAME COMMAND [ARG ...]' \
+        'c100 live FILE --native /path/to/llc /path/to/ld' \
         'c100 live FILE [--require-cert NAME CERT]' \
         'ordinary check, build, run, fuzz and exhaustive accept up to 32 --require-cert NAME CERT pairs' \
         'c100 interpret FILE [--root DIR] [--locked PIN]' \
@@ -60,8 +61,9 @@ resolve_source() {
 entries=
 case $actions in
     54) shift; exec "$bin/c100-ir" --client "$@" ;;
-    57) exec "$bin/c100-lsp" --mcp "$bin/c100-ir" "${2:-.}" ;;
-    51) exec "$bin/c100-lsp" --stdio "$bin/c100-ir" ;;
+    57) exec "$bin/c100-lsp" --mcp "$bin/c100-ir" "${2:-.}" "$bin/.." ;;
+    51) if [ "$argc" = 2 ]; then exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "$2" "$bin/.."; fi
+        exec "$bin/c100-lsp" --stdio "$bin/c100-ir" ;;
     '13 '*)
         actions=${actions#13 }
         entries=${actions#* 0 }
@@ -370,6 +372,7 @@ perform() {
 case $actions in
     55) exec "$bin/c100-ir" --serve-watch "$4" "$source" ;;
     56) exec "$bin/c100-ir" --serve-watch "$4" "$source" --require-cert "$7" "$8" ;;
+    59) exec "$bin/c100-ir" --live-native "$source" "$4" "$5" ;;
     58) exec "$bin/c100-ir" --symbols < "$source" ;;
     52) exec "$bin/c100-ir" --serve "$4" "$source" ;;
     53) exec "$bin/c100-ir" --serve "$4" "$source" --require-cert "$6" "$7" ;;

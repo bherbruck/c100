@@ -10,7 +10,7 @@ module hot;
 i32 tick(i32 n){return n+1;}
 i32 read(){return tick(41);}
 C100
-bin/c100-ir --live-native hot.c100 /usr/bin/llc /usr/bin/ld
+bin/c100 live hot.c100 --native "$(realpath "$(command -v llc)")" "$(realpath "$(command -v ld)")"
 ```
 
 The first JSON line includes `"native":true` and revision 1. Enter
