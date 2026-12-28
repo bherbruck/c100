@@ -351,6 +351,33 @@ def guarded_replay(stream):
             proc.stdin.flush()
             assert proc.wait(timeout=5) == 0 and not proc.stderr.read()
 
+        # On a changed literal the old proof cannot authorize the new
+        # behavior, even if only one byte changes inside the same window.
+        app = (b"module bytes;" + window(b"\x00\xff") +
+               b"i32 main(){u8[2] a=[0,255];if(test(view(a,0,2),0,2)){return 1;}return 0;}")
+        src.write_bytes(app)
+        good = run(tmp, stream, "--certify", "test", data=app)
+        proof.write_bytes(good)
+        with subprocess.Popen([stream, "--live", src, "--require-cert", "test", proof],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env={"PATH": ""}) as proc:
+            assert request()["revision"] == 1
+            assert request("call main")["value"] == 1
+            changed = app.replace(b"]==255", b"]==254")
+            src.write_bytes(changed)
+            assert not request("reload 1")["ok"]
+            assert request("call main")["value"] == 1
+            updated = run(tmp, stream, "--certify", "test", data=changed)
+            proof.write_bytes(updated.replace(b"lit 1 1 0 254", b"lit 1 1 1 254"))
+            assert not request("reload 1")["ok"]
+            assert request("call main")["value"] == 1
+            proof.write_bytes(updated)
+            assert request("reload 1")["revision"] == 2
+            assert request("call main")["value"] == 0
+            proc.stdin.write(b"quit\n")
+            proc.stdin.flush()
+            assert proc.wait(timeout=5) == 0 and not proc.stderr.read()
+
 
 def interval_fn(name, expression):
     return (f"#pure u32 {name}(u32 x,u32 y)#requires(x<=y)"
@@ -521,6 +548,83 @@ def project_proofs(folder, stream, zero):
     helper.write_bytes(helper.read_bytes().replace(b"x>=48",b"x>=49"))
     assert command("--replay-proof-project-locked", "test", 1).startswith(b"E0304")
     assert command("--replay-proof-project", "test", 1).startswith(b"E0700")
+
+
+def window(data, name="test"):
+    tests = ["a[s]=="+str(data[0])] + [f"a[s+{j}]=={x}" for j,x in enumerate(data[1:],1)]
+    return (f"bool {name}(slice<u8> a,usize s,usize e){{"
+            f"if(e>a.len||s>e||e-s!={len(data)}){{return false;}}"
+            "return "+" && ".join(tests)+";}").encode()
+
+
+def check_windows(issue, replay, interchange):
+    module = b"module windows;"
+    for length in range(1,17):
+        literal = bytes((i*255) % 256 for i in range(length))
+        src = module + window(literal)
+        proof = interchange(src, "test")
+        result = json.loads(replay(src, proof, "test"))
+        assert result["literalHex"] == literal.hex() and result["windowLength"] == length
+        assert result["rule"] == "byte-literal-v1" and result["profile"] == "checked-slice-v1"
+        assert proof.count(b"\nlit ") == 13+length
+
+    # All four fields of every row are binding, including intermediate
+    # actions, the existence witness, slack and the final byte.
+    lines = proof.splitlines(keepends=True)
+    for i,line in enumerate(lines):
+        if not line.startswith(b"lit "):
+            continue
+        for j in range(1,5):
+            words = line.split()
+            words[j] = str(int(words[j])+1).encode()
+            forged = b"".join(lines[:i]+[b" ".join(words)+b"\n"]+lines[i+1:])
+            assert replay(src, forged, "test", 1).startswith(b"E0700")
+    for bad in (proof[:-1], proof+lines[-1], proof.replace(b"lit 0 ", b"lit 00 ", 1),
+                proof.replace(b"lit 0 ", b"lit 2147483648 ", 1)):
+        assert replay(src, bad, "test", 1).startswith(b"E0700")
+
+    src = module+window(b"\x00\xff")
+    proof = issue(src, "test")
+    for attr in (b"pub #pure ", b"#effects(io) ", b"#noblock #noalloc "):
+        changed = module+attr+window(b"\x00\xff")
+        interchange(changed, "test")
+        assert replay(changed, proof, "test", 1).startswith(b"E0700")
+    assert interchange(src.replace(b"e-s!=2", b"((e)-(s))!=(2)").replace(
+        b"a[s+1]", b"(a[(s)+(1)])"), "test") == proof
+    assert replay(module+window(b"\x00\xfe"), proof, "test", 1).startswith(b"E0700")
+
+    # Forge the goal text as well as rows to match the edited source.
+    # Replay must independently require safe offsets and exact equality.
+    for old,new,row,replacement in (
+            (b"a[s+1]",b"a[s+0]",b"lit 1 1 0 255",b"lit 1 0 1 255"),
+            (b"a[s+1]",b"a[s+2]",b"lit 1 1 0 255",b"lit 1 2 0 255"),
+            (b"e-s!=2",b"e-s!=1",b"lit 2 0 2 2",b"lit 1 0 1 1"),
+            (b"e-s!=2",b"e-s==2",b"lit 2 1 5 1",b"lit 2 1 4 0"),
+            (b"e>a.len",b"e>=a.len",b"lit 0 1 2 1",b"lit 0 1 3 0"),
+            (b"s>e",b"s<=e",b"lit 1 1 2 1",b"lit 1 1 1 0"),
+            (b"return false",b"return true",b"lit 0 2 2 0",b"lit 0 2 2 0"),
+            (b"]==255",b"]!=255",b"lit 1 4 1 1",b"lit 1 5 0 0")):
+        bad = src.replace(old,new)
+        assert old in src and old in proof and row in proof
+        fake = proof.replace(old,new).replace(row,replacement)
+        assert issue(bad, "test", 1).startswith(b"E0700"), bad
+        assert replay(bad, fake, "test", 1).startswith(b"E0700")
+
+    for bad in (
+            module+window(bytes(17)),
+            src.replace(b"e>a.len||s>e", b"s>e||e>a.len"),
+            src.replace(b"e-s", b"s-e"),
+            src.replace(b"s>e", b"e>s"),
+            src.replace(b"a[s]", b"a[e]"),
+            src.replace(b"s+1", b"e+1"),
+            src.replace(b" && ", b" || "),
+            src.replace(b"if(", b"#check(true);if("),
+            src.replace(b"return false", b"#check(true);return false"),
+            src.replace(b"return a", b"#check(true);return a"),
+            src.replace(b"slice<u8>", b"slice_mut<u8>"),
+            src.replace(b"{if", b"#requires(true){if")):
+        assert issue(bad, "test", 1).startswith(b"E0700"), bad
+        assert replay(bad, proof, "test", 1).startswith(b"E0700")
 
 
 def check_folds(issue, replay, interchange):
@@ -731,6 +835,14 @@ def coverage(folder, stream, zero):
         bad = scan(invalid, 1, reference=False)
         assert bad["diagnostics"] and "functions" not in bad
 
+    # A rejected window cannot contaminate the row or goal storage of
+    # the next proof. Exercise both maximum length and one-byte cases.
+    windows = (b"module many;" + window(bytes(range(16)), "first") +
+               window(b"abc", "bad").replace(b"s+1", b"s+2") +
+               window(b"z", "last") + interval_fn("mid", "x+(y-x)/2"))
+    assert [r["certificate"] for r in scan(windows, 1)["functions"]] == [
+        "checked", "rejected", "checked", "checked"]
+
     # Cross-check source membership independently, including private
     # declarations, on every installed standard library module.
     total = 0
@@ -753,6 +865,16 @@ def coverage(folder, stream, zero):
                     assert row["acceptedMask"] == ref["acceptedMask"] and row["acceptedBytes"] == ref["acceptedBytes"]
             else:
                 assert row["certificate"] == "unsupported" and not row["checked"]
+        if source.name == "http.c100":
+            for name, expected in (("options_method", b"OPTIONS"), ("connect_method", b"CONNECT")):
+                row = next(r for r in observed["functions"] if r["function"] == name)
+                assert row["rule"] == "byte-literal-v1" and row["literalHex"] == expected.hex()
+                assert row["windowLength"] == len(expected)
+                proof = folder/"method.cert"
+                run(folder, zero, "prove", original, "--certify", name, "-o", proof, "--json")
+                issue = 'exec "$1" --certify-project "$4" < "$2" 3< "$3" 4< "$3"'
+                direct = run(folder, "/bin/sh", "-c", issue, "method", stream, source, ROOT, name)
+                assert direct == proof.read_bytes()
         total += observed["summary"]["total"]
     assert total > 100
 
@@ -864,6 +986,7 @@ def exercise(folder, stream, zero):
     check_calls(issue, replay, interchange)
     check_predicates(issue, replay, interchange)
     check_partitions(issue, replay, interchange)
+    check_windows(issue, replay, interchange)
     check_folds(issue, replay, interchange)
     check_ieee(issue, replay, interchange)
     project_proofs(folder, stream, zero)

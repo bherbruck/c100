@@ -1,7 +1,7 @@
 # Integer and numerical certificates with the standalone compiler
 
 The Linux x86-64 stream compiler can issue and replay six integer
-rules, three byte rules and four numerical rules using only its own
+rules, four byte rules and four numerical rules using only its own
 executable. It accepts the same `C100-CERT 1`
 artifact bytes as stage zero. Run from the direct package directory.
 
@@ -119,6 +119,40 @@ implemented behavior. To require a particular protocol policy, compare
 it with an independent specification. The standalone gate takes a
 function name and artifact. The stage-zero driver also supports pinning
 an explicit expected mask.
+
+## Matching an exact byte sequence
+
+The [`byte-literal-v1` rule](window-certificate.md#literal-matching)
+covers a recognizer with one shared byte slice and two `usize` positions.
+It checks the range guard, the exact length and a left-to-right sequence
+of 1 to 16 byte comparisons. A reversed or out-of-bounds range returns
+false. For an in-bounds range, the result is true exactly when the bytes
+equal the literal in the report. `literalHex` preserves leading zeros
+and `windowLength` counts bytes.
+
+For example, in the direct installation directory, pass the directory
+itself as the project and standard library roots. This lets the checker
+verify that the declaration belongs to the installed `std.http`.
+
+```sh
+mkdir -p build
+bin/c100-ir --certify-project options_method <std/http.c100 3<. 4<. >build/options.cert
+bin/c100-ir --replay-proof-project options_method <std/http.c100 3<. 4<. 6<build/options.cert
+```
+
+The replay report gives `4f5054494f4e53` for `OPTIONS`. The same rule
+checks `connect_method` against `CONNECT`. Across the 25 standard modules,
+these two proofs raise the standalone count from 16 to 18 of 165 named
+functions. The stage-zero checker covers 42. Neither recognizer proof
+establishes the correctness of its HTTP caller.
+
+Replay checks the three order classes for each guard, one successful
+witness, all byte comparison outcomes and a separate row per read.
+The first two guards establish `start <= end <= data.len` before the
+subtraction. The third requires `end - start == n`. Each displacement
+`d` must be the next position from zero, and its row must give the
+exact remaining space `n - d - 1`. Thus both `start + d` and the read
+fit, even at positions skipped by short-circuit evaluation.
 
 ## Checking a classifier’s return range
 
