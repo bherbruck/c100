@@ -584,13 +584,16 @@ i32 punctuation(i32 c) {
 
 void validate(i32 base) {
     i32 i = base;
-    while (io_read(i) >= 0) {
+    // Validate the complete input before tokenizing, including comments.
+    // Ordinary ASCII needs neither a lookahead nor a second load.
+    while (true) {
         i32 c = io_read(i);
-        i32 d = io_read(i + 1);
-        if (c == 0 || (c == 13 && d != 10)) { fail(1, i, i + 1); }
-        if (i == base && c == 239 && d == 187 && io_read(i + 2) == 191) { fail(1, i, i + 3); }
+        if (c < 0) { break; }
+        if (c == 0 || (c == 13 && io_read(i + 1) != 10)) { fail(1, i, i + 1); }
         i32 n = 1;
         if (c >= 128) {
+            i32 d = io_read(i + 1);
+            if (i == base && c == 239 && d == 187 && io_read(i + 2) == 191) { fail(1, i, i + 3); }
             if (c < 194 || c > 244 || (c == 224 && d < 160) ||
                 (c == 237 && d > 159) || (c == 240 && d < 144) ||
                 (c == 244 && d > 143)) { fail(1, i, i + 1); }
@@ -621,25 +624,32 @@ i32 scan(i32 t,i32 offset) { return scanFrom(t,offset,-1); }
 
 i32 triviaFrom(i32 offset,i32 priorSize) {
     i32 i = offset;
-    while (scanByte(i,priorSize) >= 0) {
+    while (true) {
         i32 c = scanByte(i,priorSize);
-        i32 d = scanByte(i + 1,priorSize);
-        if (c == 47 && d == 47) {
-            i = i + 2;
-            while (scanByte(i,priorSize) >= 0 && scanByte(i,priorSize) != 10) { i = i + 1; }
-        } else {
-            if (c == 47 && d == 42) {
+        if (c == 47) {
+            i32 d = scanByte(i + 1,priorSize);
+            if (d == 47) {
+                i = i + 2;
+                while (true) {
+                    i32 b = scanByte(i,priorSize);
+                    if (b < 0 || b == 10) { break; }
+                    i = i + 1;
+                }
+            } else {
+                if (d != 42) { break; }
                 i32 begin = i;
                 i = i + 2;
-                while (scanByte(i,priorSize) != 42 || scanByte(i + 1,priorSize) != 47) {
-                    if (scanByte(i,priorSize) < 0) { fail(1, begin, i); }
+                while (true) {
+                    i32 b = scanByte(i,priorSize);
+                    if (b < 0) { fail(1, begin, i); }
+                    if (b == 42 && scanByte(i + 1,priorSize) == 47) { break; }
                     i = i + 1;
                 }
                 i = i + 2;
-            } else {
-                if (c != 32 && c != 9 && c != 10 && c != 13) { return i; }
-                i = i + 1;
             }
+        } else {
+            if (c != 32 && c != 9 && c != 10 && c != 13) { break; }
+            i = i + 1;
         }
     }
     return i;
@@ -653,7 +663,10 @@ i32 scanFrom(i32 t,i32 offset,i32 priorSize) {
     if (c < 0) { set(END, t, i); return 0; }
     if (letter(c) == 1 || (c == 35 && letter(d) == 1)) {
         i = i + 1;
-        while (letter(scanByte(i,priorSize)) == 1 || digit(scanByte(i,priorSize)) == 1) { i = i + 1; }
+        while (letter(d) == 1 || digit(d) == 1) {
+            i = i + 1;
+            d = scanByte(i,priorSize);
+        }
         set(END, t, i);
         // Replaying an old token only needs its extent. Exact spelling
         // determines the same keyword in the freshly lexed candidate.
