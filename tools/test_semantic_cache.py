@@ -522,6 +522,25 @@ def tags_and_loans(src, native):
         assert query("call main")["value"] == 42
 
 
+def scan_directives(src, native):
+    # A skipped scan is only a negative syntactic fact. Editing a body
+    # into one with a directive has to clear that fact, even when a
+    # previous candidate with the same signature was rejected.
+    source = "module edit; i32 leaf(){return 1;} i32 read(){return leaf();}"
+    with session(src, source, 2, native) as (query, reload):
+        edited = source.replace("return 1;", "return 2;")
+        counts(reload(1, edited), 1, 1)
+        invalid = edited.replace("return leaf();", "#prove(false);return leaf();")
+        assert not reload(2, invalid)["ok"]
+        assert query("call read")["value"] == 2
+        proof = edited.replace("return leaf();", "auto x=leaf();#prove(x==2);return x;")
+        counts(reload(2, proof), 1, 1)
+        assert not reload(3, proof.replace("return 2;", "return 3;"))["ok"]
+        assert query("call read")["value"] == 2
+        counts(reload(3, source), 0, 2)
+        assert query("call read")["value"] == 1
+
+
 def proof_dependencies(src, native):
     # A diamond of terminating functions and a proof using an inlined value.
     with session(src, TREE, 6, native) as (query, reload):
@@ -811,6 +830,7 @@ def main():
             cancel_tasks(src, native)
             ordered_headers(src, native)
             tags_and_loans(src, native)
+            scan_directives(src, native)
             proof_dependencies(src, native)
             imported_proofs(src, native)
         generic_limit(src)

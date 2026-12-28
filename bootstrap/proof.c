@@ -1354,22 +1354,22 @@ static void block(Proof *p, State *s, Node *block_node, Loop *loop) {
 /* Traverse lambdas separately, including those nested in dead branches.
  * Ordinary builds need symbolic execution only for mandatory directives. */
 static void function(Proof *p, Node *fn, Node *old);
-static bool scan(Proof *p, Node *nodes, bool *leaf) {
+static bool scan(Proof *p, Node *nodes, bool *leaf, bool *nested) {
     bool mandatory = false;
     for (Node *n = nodes; n; n = n->next) {
-        if (n->kind == N_LAMBDA) { *leaf = false; function(p, n, NULL); continue; }
+        if (n->kind == N_LAMBDA) { *nested = true; *leaf = false; function(p, n, NULL); continue; }
         if (n->kind == N_PARALLEL || n->kind == N_CALL || n->kind == N_AWAIT || n->kind == N_PAUSE ||
             n->kind == N_SPAWN || n->kind == N_CANCEL || n->kind == N_CANCELLED ||
             n->kind == N_READ_BYTE || n->kind == N_NOW_TICKS) *leaf = false;
         if (n->kind == N_AWAIT || n->kind == N_PAUSE || n->kind == N_READ_BYTE)
             ++p->suspensions;
         if (n->kind == N_PROVE || n->kind == N_DECREASES) mandatory = true;
-        mandatory |= scan(p, n->left, leaf);
-        mandatory |= scan(p, n->right, leaf);
-        mandatory |= scan(p, n->args, leaf);
-        mandatory |= scan(p, n->body, leaf);
-        mandatory |= scan(p, n->other, leaf);
-        mandatory |= scan(p, n->clauses, leaf);
+        mandatory |= scan(p, n->left, leaf, nested);
+        mandatory |= scan(p, n->right, leaf, nested);
+        mandatory |= scan(p, n->args, leaf, nested);
+        mandatory |= scan(p, n->body, leaf, nested);
+        mandatory |= scan(p, n->other, leaf, nested);
+        mandatory |= scan(p, n->clauses, leaf, nested);
     }
     return mandatory;
 }
@@ -1450,8 +1450,18 @@ static bool stable_function(Proof *p,const Node *fn,unsigned depth) {
 }
 
 static void function(Proof *p, Node *fn, Node *old) {
-    bool leaf = true;
-    bool mandatory = scan(p, fn->body, &leaf);
+    /* A reused block is byte-identical to the checked prior body.
+     * The cached fact concerns syntax alone. Recheck function promises,
+     * contracts and numerical requirements independently of that fact.
+     * Never bypass scanning for a report, a bounded proof or host code. */
+    unsigned facts=BODY_REUSED|BODY_NO_DIRECTIVES;
+    if (!p->strict && !p->out && p->limit<0 && !p->ctx->host &&
+        !(fn->flags & (F_ASYNC|F_TERMINATES)) && !fn->generic_origin &&
+        (fn->body->state & facts)==facts) return;
+    bool leaf = true, nested = false;
+    bool mandatory = scan(p, fn->body, &leaf, &nested);
+    if (!mandatory && !nested && fn->kind==N_FUNC)
+        fn->body->state |= BODY_NO_DIRECTIVES;
     p->terminating = (fn->flags & F_TERMINATES) != 0;
     if (fn->flags & F_ASYNC) {
         ++p->asynchronous;

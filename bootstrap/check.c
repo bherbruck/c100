@@ -1578,7 +1578,7 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
 static void checked_body(Checker *c, Node *d, const Node *old, const SemanticChanges *changes) {
     if (reusable_body(d,old,changes)) {
         c->fn = d;
-        d->body->state = BODY_REUSED;
+        d->body->state = BODY_REUSED | (old->body->state & BODY_NO_DIRECTIVES);
         /* Always rebuild task consumption and suspension facts. */
         if (d->flags & F_ASYNC) d->body->state |= BODY_LOANS;
         EACH(p,d->params) {
@@ -1640,7 +1640,8 @@ static void check(Checker *c, Module *root, bool require_main) {
     effects(c);
     /* Rebuild every loan graph, including those in replayed bodies. */
     for (Symbol *s=c->functions; s; s=s->next)
-        if (s->decl->body->state != BODY_REUSED) check_ownership(c->ctx,s->decl);
+        if ((s->decl->body->state & (BODY_REUSED|BODY_LOANS)) != BODY_REUSED)
+            check_ownership(c->ctx,s->decl);
 }
 
 bool check_program(Context *ctx, Module *root, bool require_main) {
