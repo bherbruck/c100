@@ -614,7 +614,7 @@ static bool valid(Function *f, Ins x) {
  * also remove a suffix, but a hole forces a fresh program. No old arena
  * pointer survives this operation, including on a failed attempt. */
 static bool pin_slots(Context *ctx, Program *p, Program *previous, const Module *prior) {
-    if (p->tasks || previous->tasks) return false;
+    if (p->tasks != previous->tasks) return false;
     for (Function *f=previous->first; f; f=f->next)
         if (f->decl->kind!=N_FUNC || f->decl->generic_origin) return false;
     Function **order=arena_alloc(ctx,((size_t)p->count+1)*sizeof *order);

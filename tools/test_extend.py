@@ -119,6 +119,80 @@ def exercise(tmp,native,library=None):
         assert 'restart' in q('reload 1')['error']
 
 
+def task_growth(tmp,native,library=None):
+    src=tmp/'tasks.c100'
+    old="""module tasks;
+async i32 child(i32 n){await yield_now();return 84 / n;}
+async i32 entry(){return await child(2);}
+i32 sync(){return 42;}
+"""
+    inserted='async i32 extra(){await yield_now();return await child(3);}\n'
+    added=old.replace('async i32 child',inserted+'async i32 child')
+    src.write_text(old)
+    with start(src,native,library=library) as q:
+        entry=q('handle entry')['handle']
+        sync=q('handle sync')['handle']
+        def answer(handle=entry):
+            assert q('start '+handle)['pending']
+            return q('drain')
+
+        def publish(rev,text,ids):
+            src.write_text(text)
+            log=tmp/'calls'
+            if native and not library:
+                log.write_text('')
+            reply=q(f'reload {rev}')
+            assert reply['ok'] and reply['revision']==rev+1,reply
+            if native:
+                assert reply['native_emitted']==len(ids),reply
+                if not library:
+                    assert [json.loads(row) for row in log.read_text().splitlines()]==([ids] if ids else [])
+            assert q('handle entry')['handle']==entry and q('call '+sync)['value']==42
+            return reply
+
+        assert q('start '+entry)['pending'] and q('poll')['pending']
+        src.write_text(added)
+        assert q('reload 1')['error']=='busy'
+        assert q('drain')['value']==42 and not q('handle extra')['ok']
+        assert publish(1,added,[4])['reused']==3
+        extra=q('handle extra')['handle']
+        assert extra=='@4' and answer(extra)['value']==28 and answer()['value']==42
+        changed=added.replace('async i32 extra','i32 divisor(){return 4;}\nasync i32 extra')
+        changed=changed.replace('child(3)','child(divisor())').replace('child(2)','extra()')
+        if native and not library:
+            src.write_text(changed)
+            (tmp/'failure').write_text('binding')
+            assert q('reload 2')['error']=='native build failed'
+            (tmp/'failure').write_text('')
+            assert not q('handle divisor')['ok'] and answer()['value']==42
+        publish(2,changed,[2,4,5])
+        assert answer()['value']==21 and answer(extra)['value']==21
+        assert not q('reload 2')['ok']
+        for bad in (old,changed+'pub async i32 fresh(){return 1;}',
+                    changed+'async i32 main(){return 1;}',
+                    changed+'async i32 fresh(){return missing;}',
+                    changed.replace('child(i32 n)','child(i32 n) #requires(n>0)')):
+            src.write_text(bad)
+            assert not q('reload 3')['ok'] and answer()['value']==21
+        zero=changed.replace('return 4;', 'return 0;')
+        publish(3,zero,[5])
+        moved='// shifted 🕰\n'+zero
+        publish(4,moved,[])
+        for h in (entry,extra):
+            trap=answer(h)
+            off=moved.encode().index(b'84 / n')
+            assert trap['trap']=='T0002' and (trap['start'],trap['end'])==(off,off+6),trap
+        publish(5,changed,[5])
+        assert answer()['value']==21
+    # Adding the first task would change the program's runtime. Growing
+    # the table within a task program still needs an explicit opt-in.
+    for initial,text,extend in [(old,added,False),(SOURCE,SOURCE+'async i32 taskfn(){return 0;}',True)]:
+        src.write_text(initial)
+        with start(src,native,extend,library) as q:
+            src.write_text(text)
+            assert 'restart' in q('reload 1')['error']
+
+
 def certified(tmp):
     from test_live_certificate import BASE, issue
     src, proof=tmp/'cert.c100',tmp/'evidence'
@@ -140,9 +214,11 @@ def main():
         tmp=Path(folder)
         for native in (False,True):
             exercise(tmp,native)
+            task_growth(tmp,native)
         certified(tmp)
         if len(sys.argv)>2:
             exercise(tmp,True,sys.argv[2])
+            task_growth(tmp,True,sys.argv[2])
     print('Private helper growth, stable callbacks, imports, native selection and rollback passed')
 
 

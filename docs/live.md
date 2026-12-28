@@ -163,8 +163,10 @@ build/c100 serve compiler/seed.c100 --session lexer --extend
 build/c100 watch compiler/seed.c100 --extend --call digit 48
 ```
 
-With `--extend`, a synchronous program may insert ordinary private
-functions anywhere among existing root declarations. The old declarations
+With `--extend`, a program may insert private synchronous functions
+anywhere among existing root declarations. A program that already uses
+tasks can also add private async functions. It must drain its active
+root before publication. The old declarations
 must retain their order and compatible interfaces. Existing handles and
 references to imports keep their numeric slots. The compiler assigns new
 helpers fresh slots at the end before lowering bodies. Changing an old
@@ -173,10 +175,11 @@ proof, effect and native publication checks apply to the whole candidate.
 
 This mode cannot add a new `main`, public entry, dependency, type, template
 or global constant. Removing a function still requires a restart. Programs
-with generic templates, lambdas, generated adapters or tasks cannot grow
-the table. Omit the flag to keep the original fixed interface.
+with generic templates, lambdas or generated adapters cannot grow the
+table. Adding the first async function requires a restart to switch
+runtimes. Omit the flag to keep the original fixed interface.
 [Regression tests](../tools/test_extend.py) exercise retained callbacks,
-rollback, certificate failures and rebased traps. The [real compiler
+suspended roots, calls across new and retained task constructors, rollback, certificate failures and rebased traps. The [real compiler
 benchmark](../bench/extensions.py) calls a saved lexer handle on each edit.
 
 ## Publication and reuse

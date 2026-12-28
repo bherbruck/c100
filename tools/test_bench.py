@@ -72,8 +72,17 @@ async i32 other(){await yield_now();return 1;}
     stats=run(src,"--replace","#effects","bool cancelled(){return true;} #effects",
               "--samples","6","--warmup","0","--call","entry")["totals"]
     assert stats["semantic_checked"]==9 and stats["semantic_reused"]==6,stats
-    # Structural task edits conservatively rebuild all IR.
-    assert stats["ir_reused"]==0,stats
+    # Only the independent task keeps its IR across both edits.
+    assert stats["ir_reused"]==6,stats
+    # An inserted async helper can move before all declarations. Toggle
+    # the insertion and undo it while retaining both old task references.
+    src.write_text("""module tasks;
+async i32 child(){await yield_now();return 42;}
+async i32 entry(){return await child();}
+""")
+    stats=run(src,"--replace","async i32 child","async i32 extra(){return 0;} async i32 child",
+              "--samples","6","--warmup","0","--call","entry")["totals"]
+    assert stats["semantic_checked"]==3 and stats["semantic_reused"]==stats["ir_reused"]==12,stats
     # A constant operand can change through an unchanged initializer.
     # A dependency appearing only in a contract must also refresh its guard.
     src.write_text("""module demo;

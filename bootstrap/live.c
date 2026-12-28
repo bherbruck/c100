@@ -143,7 +143,7 @@ bool structural_edit(Context *prior, Context *next, EditKind kind) {
             !shape(x->imports,y->imports,true)) return false;
         Node *a=x->decls;
         for (Node *b=y->decls; b; b=b->next) {
-            if (kind==EDIT_HELPERS && x==prior->modules && b->kind==N_FUNC && !(b->flags & (F_PUB|F_ASYNC)) &&
+            if (kind==EDIT_HELPERS && x==prior->modules && b->kind==N_FUNC && !(b->flags & F_PUB) &&
                 strcmp(b->name,"main") && !semantic_global(x,b->name)) {
                 changed=true;
                 continue;
@@ -298,7 +298,7 @@ static bool publishable(Snapshot *active, Snapshot *next, bool extend, bool same
     if (active->p->pinned && !next->p->pinned) return false;
     if (same_interface) return environments(active,next);
     if (!extend || !next->p->pinned || next->p->count<=active->p->count ||
-        next->p->tasks || active->p->tasks || !structural_edit(&active->ctx,&next->ctx,EDIT_HELPERS)) return false;
+        next->p->tasks != active->p->tasks || !structural_edit(&active->ctx,&next->ctx,EDIT_HELPERS)) return false;
     /* Anonymous slots (including borrowed callback adapters) are assigned
      * during lowering. Reject them even if their source text looks stable. */
     for (Function *f=next->p->first; f; f=f->next)
