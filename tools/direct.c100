@@ -570,38 +570,47 @@ i32 certificatePlan(i32 command, i32 cursor) {
     bool issue = command == PROVE;
     i32 end = limit(cursor+1);
     if (end < 0) { return 2; }
-    if (issue) {
+    i32 count = 2;
+    i32 name = 0;
+    i32 output = 0;
+    i32 root = 0;
+    i32 pin = 0;
+    bool report = false;
+    if (!issue) {
+        i32 target = end+1;
+        end = limit(target);
+        if (end < 0 || !taskName(target,end)) { return 2; }
+        end = limit(end+1);
+        if (end < 0) { return 2; }
+        count = 4;
+    }
+    while (io_read(end+1) > 0) {
         i32 flag = end+1;
         end = limit(flag);
-        if (end < 0 || keyword(flag,end) != CERTIFY) { return 2; }
-    }
-    i32 name = end+1;
-    end = limit(name);
-    if (end < 0 || !taskName(name,end)) { return 2; }
-    i32 count = 4;
-    if (issue) {
-        i32 dest = end+1;
-        end = limit(dest);
-        if (end < 0 || keyword(dest,end) != OUTPUT) { return 2; }
-        count = 6;
-    }
-    end = limit(end+1);
-    if (end < 0) { return 2; }
-    bool report = io_read(end+1) > 0;
-    if (report) {
-        i32 json = end+1;
-        end = limit(json);
-        if (end < 0 || keyword(json,end) != JSON) { return 2; }
+        if (end < 0) { return 2; }
+        i32 key = keyword(flag,end);
         count = count+1;
+        if (key == JSON && !report) { report = true; continue; }
+        i32 start = end+1;
+        end = limit(start);
+        if (end < 0) { return 2; }
+        count = count+1;
+        if (key == ROOT && root == 0) { root = count; continue; }
+        if (key == PIN && pin == 0) { pin = count; continue; }
+        if (issue && key == OUTPUT && output == 0) { output = count; continue; }
+        if (issue && key == CERTIFY && name == 0 && taskName(start,end)) {
+            name = count;
+            continue;
+        }
+        return 2;
     }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
-    send(count); send(0);
+    if (issue && (name == 0 || output == 0)) { return 2; }
+    send(count); send(root); send(pin); send(output);
     if (issue) {
-        send(0); send(6); send(ISSUE_CERT); send(PUBLISH);
+        send(ISSUE_CERT); send(name); send(PUBLISH);
         if (report) { send(PRINT_CERT); }
-    } else {
-        send(4); send(0); send(VERIFY_CERT);
-    }
+    } else { send(VERIFY_CERT); }
     return io_finish();
 }
 
@@ -805,7 +814,7 @@ i32 main() {
         return io_finish();
     }
     if (command == CHECK) {
-        if (pin != 0) { send(VERIFY_PIN); } else { send(VERIFY); }
+        if (pin != 0 || guards > 0) { send(VERIFY_PIN); } else { send(VERIFY); }
         return io_finish();
     }
     if (command == LOCK) {
@@ -831,7 +840,7 @@ i32 main() {
             if (pin != 0) { send(NET_PINNED); } else { send(NET_COMPILE); }
         }
     } else {
-        if (pin != 0) {
+        if (pin != 0 || guards > 0) {
             if (print) { send(TRANSLATE_PIN_PRINT); } else { send(TRANSLATE_PIN); }
         } else {
             if (print) { send(TRANSLATE_PRINT); } else { send(TRANSLATE); }

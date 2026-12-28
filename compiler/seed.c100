@@ -10776,12 +10776,20 @@ void captureSequences(i32 s) {
     }
 }
 
-// Single-source certificate service. The argv buffer names
-// exactly one root function. In replay mode the first EOF separates
-// source from evidence. No certificate bytes enter the syntax tree.
+// Select one ordinary root function. A single-file replay reads evidence
+// after the first EOF. A project replay reads a separate descriptor so
+// arbitrary artifact bytes can never alter source or module boundaries.
 const i32 ISSUE_CERT = 60;
 const i32 REPLAY_CERT = 61;
-bool certificateMode() { return io_mode() == ISSUE_CERT || io_mode() == REPLAY_CERT; }
+const i32 ISSUE_PROJECT = 62;
+const i32 REPLAY_PROJECT = 63;
+const i32 ISSUE_PINNED = 64;
+const i32 REPLAY_PINNED = 65;
+
+bool certificateProject() { return io_mode()>=ISSUE_PROJECT && io_mode()<=REPLAY_PINNED; }
+bool certificateMode() { return io_mode()==ISSUE_CERT || io_mode()==REPLAY_CERT || certificateProject(); }
+bool projectEvidence() { return io_mode()==REPLAY_PROJECT || io_mode()==REPLAY_PINNED; }
+bool replayEvidence() { return io_mode()==REPLAY_CERT || projectEvidence() || liveMode(); }
 
 // No IR is emitted in either mode. This bank holds the original EOF
 // token, selected declaration, reconstructed divisor, artifact cursor
@@ -10847,6 +10855,7 @@ i32 quotientDivisor(i32 s, i32 body, i32 root) {
 // source populates this table. Field 2 is the rule number.
 const i32 CERT_GOAL = 36;
 const i32 CERT_ELSE = 48;
+const i32 CERT_GRAPH_END = 49;
 const i32 CERT_QUOTIENT = 1;
 const i32 CERT_CLAMP = 2;
 const i32 CERT_MIN = 3;
@@ -11040,7 +11049,7 @@ void certRemember(i32 s, i32 body) {
 bool liveRequired() { return liveMode() && io_lock(20,0,0) != 0; }
 
 i32 certInput(i32 pos) {
-    if (liveMode()) { return io_lock(21,pos,0); }
+    if (liveMode() || projectEvidence()) { return io_lock(21,pos,0); }
     return io_read(pos);
 }
 
@@ -11048,7 +11057,7 @@ void certReject() { reject(700,io_get(CERT_STATE,CERT_FUNCTION)); }
 
 void certByte(i32 byte) {
     i32 pos = io_get(CERT_STATE,CERT_CURSOR);
-    if (io_mode() == REPLAY_CERT || liveMode()) {
+    if (replayEvidence()) {
         if (certInput(pos) != byte) { certReject(); }
     } else {
         if (pos >= 8192) { certReject(); }
@@ -11123,15 +11132,20 @@ i32 certNumericalGoal(i32 s) {
             i32 mul = io_get(LEFT,root);
             if (kind(mul)==42) { rule=CERT_SEPARATE; }
             else {
-                // Single-source proofs can bind one ordinary local
-                // product. Never serialize a call as an inline multiply.
+                // Resolve a checked product by declaration identity. Module
+                // tokens are linked in reverse order of first discovery.
+                // Exclude later synthesized generic and lambda bodies.
                 if (!directProduct(mul,ty,x,y)) { return 0; }
                 i32 helper = io_get(LEFT,io_get(LEFT,mul));
                 i32 child = certAccuracy(helper);
-                if (child==0 || helper>=io_get(CERT_STATE,CERT_EOF) ||
+                if (child==0 || helper>=io_get(CERT_STATE,CERT_GRAPH_END) ||
                     kind(io_get(OPERAND,child))!=42) { return 0; }
+                i32 m=reg(MODULE_HEAD);
+                while (m>helper) { m=io_get(LINK,m); }
+                if (m==0 || kind(m)!=MODULE) { return 0; }
                 certSet(7,helper);
                 certSet(8,child);
+                certSet(9,m);
                 rule=CERT_LINKED;
             }
         }
@@ -11153,8 +11167,8 @@ void certUnsigned(u64 n) {
     certByte(48+cast<i32>(n%10));
 }
 
-void certModule() {
-    i32 t = 2;
+void certModule(i32 m) {
+    i32 t = m+1;
     while (kind(t)!=59) { certName(t); t=t+1; }
 }
 
@@ -11198,7 +11212,7 @@ void certNumericHeader(i32 rule, i32 width, i32 q) {
         /* &&abs(y)<= */ certText(4347070159460520742); certText(61); certNumber(certGoal(4));
         /* &&abs(z)<= */ certText(4347074557507031846); certText(61); certNumber(certGoal(5));
         if (rule==CERT_LINKED) {
-            /* \ncall p  */ certText(18508108449477002); certModule(); certByte(32); certName(certGoal(7));
+            /* \ncall p  */ certText(18508108449477002); certModule(certGoal(9)); certByte(32); certName(certGoal(7));
             /*  x y\nreturn add-rne(p,z)\n */ certText(8496488819680885792); certText(7990713013976446834); certText(45422057624677);
         }
         if (rule==CERT_FUSED) { /* \nreturn fma-rne(x,y,z)\n */ certText(7368376724156414218); certText(3238267554041131245); certText(2772342393); }
@@ -11219,7 +11233,7 @@ void certNumericHeader(i32 rule, i32 width, i32 q) {
     if (rule==CERT_LINKED) {
         /* dyadic-product-link-v1\n */ certText(8277817457211112676); certText(7985921655840797295); certText(2789054187);
         /* C100-DEPENDENCY 1\nprofile strict-ieee-v1 x86_64-pc-linux-gnu\n */ certText(5017315798743259331); certText(748304301751886414); certText(8305085654822025584); certText(7335138315546032500); certText(6876121153555764965); certText(7985921651303471670); certText(48030299159669);
-        /* rule ieee-product-v1\nmodule  */ certText(7335122762399955698); certText(3308333380075829293); certText(7339133630240954614); certText(32); certModule();
+        /* rule ieee-product-v1\nmodule  */ certText(7335122762399955698); certText(3308333380075829293); certText(7339133630240954614); certText(32); certModule(certGoal(9));
         /* \nfunction  */ certText(7989288596422882058); certText(32); certName(certGoal(7));
         certNumericHeader(CERT_PRODUCT,width,certGoal(8));
         certSignature(certGoal(7)); certByte(10);
@@ -11308,7 +11322,7 @@ void certHeader(i32 s, i32 width, i32 divisor) {
     if (rule==CERT_SEPARATE) { /* ieee-mul-add-v1 */ certText(3303908655622615785); certText(1715398586977); }
     if (rule==CERT_LINKED) { /* ieee-product-add-v1 */ certText(7268752086508597993); certText(8528572111138927093); certText(49); }
     /* \nmodule  */ certText(18462343677343370);
-    certModule();
+    certModule(1);
     /* \nfunction  */ certText(7989288596422882058); certText(32); certName(s);
     if (certNumerical(rule)) { certNumericHeader(rule,width,certGoal(6)); return; }
     if (rule!=CERT_QUOTIENT) {
@@ -11427,7 +11441,7 @@ void certRows() {
         if (rule==CERT_SELECT) { /* sel  */ certText(68891379); }
         i32 j = 0;
         while (j < 4) {
-            if (io_mode() == REPLAY_CERT || liveMode()) {
+            if (replayEvidence()) {
                 set(CERT_STATE,CERT_FIELDS+4*row+j,certReadNumber());
             } else { certNumber(certField(row,j)); }
             if (j == 3) { certByte(10); } else { certByte(32); }
@@ -11777,7 +11791,7 @@ void certNumericReport(i32 rule) {
     if (rule==CERT_LINKED) {
         i32 q = certGoal(8);
         /* ,"dependencies":[{"module":" */ irText4(7334599278900875564,8914568798438846958,4198928697784006306,34);
-        i32 t = 2;
+        i32 t = certGoal(9)+1;
         while (kind(t)!=59) { certReportName(t); t=t+1; }
         /* ","function":" */ irText2(7631788786376545826,9249011567); certReportName(certGoal(7));
         /* ","rule":"ieee-product-v1","absoluteError":{"numerator":" */ irText6(4198928697812096546,8063063387622962338,3189894007137827556,7343637504760262818,2519457327325428037,8277566702258715374); irText(564514);
@@ -11867,10 +11881,10 @@ void certFinish() {
     if (io_get(SYMBOL,s)==F32) { width=32; }
     if (io_get(SYMBOL,s)==F64) { width=64; }
     certSet(0,width);
-    bool replay = io_mode() == REPLAY_CERT || liveMode();
+    bool replay = replayEvidence();
     if (replay) {
         i32 first = finish(io_get(CERT_STATE,CERT_EOF))+1;
-        if (liveMode()) { first = 0; }
+        if (liveMode() || projectEvidence()) { first = 0; }
         i32 size = certInput(-2)-first;
         if (size <= 0 || size > 8192) { certReject(); }
         set(CERT_STATE,CERT_CURSOR,first);
@@ -14065,11 +14079,12 @@ const i32 LOCK_PROJECT = 17;
 const i32 PROJECT_LOCKED = 18;
 const i32 CHECK_PROJECT_LOCKED = 19;
 bool pinnedDirectory() {
-    return io_mode() == PROJECT_LOCKED || io_mode() == CHECK_PROJECT_LOCKED ||
+    return io_mode() == ISSUE_PINNED || io_mode() == REPLAY_PINNED ||
+           io_mode() == PROJECT_LOCKED || io_mode() == CHECK_PROJECT_LOCKED ||
            io_mode() == 54 || io_mode() == 55 || io_mode() == LOOPBACK_PINNED || io_mode() == TLS_PINNED;
 }
 bool directoryMode() {
-    return vmProject() || loopbackProject() || (io_mode() >= IR_PROJECT && !irApi() && !interpreting() &&
+    return certificateProject() || vmProject() || loopbackProject() || (io_mode() >= IR_PROJECT && !irApi() && !interpreting() &&
                            !irTransform() && !importStream() && !certificateMode());
 }
 bool makePin() {
@@ -19022,6 +19037,10 @@ void irLoopJump(i32 k) {
 // checking succeeds and expose just the thirteen bounded seed services.
 // The regular program profile emits none of this storage or code.
 void irStream0() {
+    /* @issue_graph = private constant [18 x i8] c"--certify-project\00"\n */ irText6(8272970881928328384,7630717365836724321,8349039402818547958,2337586846455542004,3262168561322971256,3311160915966652845); irText2(3511069511880800624,168240);
+    /* @replay_graph = private constant [23 x i8] c"--replay-proof-project\00"\n */ irText6(7475947957231647040,8277758957349253362,7989259322474920809,3703486146720332403,2505834190875409440,3311139027712513709); irText2(8063063387912534384,739929019236545258);
+    /* @issue_lock = private constant [25 x i8] c"--certify-project-locked\00"\n */ irText6(8059612849581651136,8562411075896096227,8423907778734160481,8665160522009491297,3268077423592092832,8096318976903918307); irText2(8059393457790826482,739929019203024355);
+    /* @replay_lock = private constant [30 x i8] c"--replay-proof-project-locked\00"\n */ irText6(7836235927421286720,7630717365836771823,8349039402818547958,2333092042921193716,3262168561322971256,8096318805901932845); irText3(7701097650738427890,7338491892469674469,352825650788);
     /* @proof_issue = private constant [10 x i8] c"--certify\00"\n */ irText6(8346154408613820480,7630717365836675827,8349039402818547958,2333083246828171508,3262168561322971256,6697867835749265837); irText(21534768);
     /* @proof_replay = private constant [15 x i8] c"--replay-proof\00"\n */ irText6(7342414641663621184,8277758957384660592,7989259322474920809,3847038384842766963,2505834190875409440,3311139027712513709); irText2(2477194089997269360,10);
     /* @flag45 = private constant [12 x i8] c"--transform\00"\n */ irText6(4413762545848628032,2363214492696623136,2371632353202911203,6733344369594374363,7981446864860393888,2477194091882607475); irText(10);
@@ -19102,16 +19121,36 @@ void irStream1() {
 void irProofOptions() {
     /*   %issue = call i1 @equals(ptr %flag, ptr @proof_issue)\n */ irText6(2363219508411846688,3590076330503884861,2947521359723978784,7477016835106060912,8277898720442060844,7344191897486342127); irText(1321);
     /*   %replay = call i1 @equals(ptr %flag, ptr @proof_replay)\n */ irText6(8774053888736710688,7584540498613247648,8347852570478252081,7050835097533888552,8106624015139346023,7845718696304310258); irText(21658849);
-    /*   %proof = or i1 %issue, %replay\n */ irText4(2363755932393492512,2684364498795221053,8235537145276463593,376283281509);
+    /*   %ig = call i1 @equals(ptr %flag, ptr @issue_graph)\n */ irText6(7151985616482816032,7313988244219836001,8280361901617609457,8088662010123358880,7344191897420183924,5813423124034527);
+    /*   %rg = call i1 @equals(ptr %flag, ptr @replay_graph)\n */ irText6(7151985616501690400,7313988244219836001,8280361901617609457,8088662010123358880,7050881298927729012,744118159876419577);
+    /*   %il = call i1 @equals(ptr %flag, ptr @issue_lock)\n */ irText6(7151985617824993312,7313988244219836001,8280361901617609457,8088662010123358880,7344191897420183924,45418146428511);
+    /*   %rl = call i1 @equals(ptr %flag, ptr @replay_lock)\n */ irText6(7151985617843867680,7313988244219836001,8280361901617609457,8088662010123358880,7050881298927729012,5813522742849529);
+    /*   %stream_proof = or i1 %issue, %replay\n */ irText5(7909332046704103456,2340327228585064543,8345896900077566319,8127811134839945971,22966508);
+    /*   %graph_proof = or i1 %ig, %rg\n */ irText4(6904514173681094688,8016676744683321712,3228981057759629426,2902233760);
+    /*   %pinned_proof = or i1 %il, %rl\n */ irText4(7263104942197002272,2340327228585064543,7841493741812070767,372828098604);
+    /*   %directory_proof = or i1 %graph_proof, %pinned_proof\n */ irText6(8414861101892194336,7412854167137319279,2333890482161589920,8278037533208392613,7985938950484768751,7412854167136973550); irText(10);
+    /*   %proof = or i1 %stream_proof, %directory_proof\n */ irText6(2363755932393492512,2684364498795221053,8278037700988942963,8274116550078347247,8278038117890208229,22657007);
     /*   br i1 %proof, label %certificate, label %try_eval\n */ irText6(2684364498795008032,7050527493580388720,8423304817402393314,2331061021839094633,8280031771357655276,47717604225017);
     /* certificate:\n */ irText2(7045783995075572451,21934836);
     /*   %one_name = icmp eq i64 %argc, 3\n */ irText4(7051932431068778528,8132251100266377965,2684375960011960992,5854911438387553);
     /*   br i1 %one_name, label %proof_name, label %bad\n */ irText6(2684364498795008032,3227874832657512303,8091424156183721504,7339608958553552882,2684623863781462060,22622434);
     /* proof_name:\n */ irText2(7909370972522412400,171365);
-    /*   %proof_reader = select i1 %replay, i32 10, i32 8\n */ irText6(6903384356782952480,2340327638194221810,3590076602974417651,3239081433674584736,2330825605719585952,358697703913);
-    /*   %proof_interface = select i1 %replay, i32 61, i32 60\n */ irText6(6903384356782952480,7333979189239691113,8414860894691401376,7845718680587236512,3909346159483370721,3489306280691504689); irText(10);
+    /*   %single_reader = select i1 %replay, i32 10, i32 8\n */ irText6(7339072399589593120,4414032509507565919,7584575374841444768,8774053888736710705,3197772352754176044,45913306100896);
+    /*   %proof_reader = select i1 %directory_proof, i32 15, i32 %single_reader\n */ irText6(6903384356782952480,2340327638194221810,3590076602974417651,8064134040568533664,3228447060849589490,2330847595952141472); irText3(7484322437036546537,8271866830517695212,10);
+    /*   %single_request = select i1 %replay, i32 61, i32 60\n */ irText6(7339072399589593120,2371654481138514271,2371584109953470525,7050881298871097577,3561363874729432697,747836145697181740);
+    /*   %graph_request = select i1 %rg, i32 63, i32 62\n */ irText6(6904514173681094688,4414041786947498738,7584575374841444768,3734189318248943665,3632053055835181106,21797664);
+    /*   %locked_request = select i1 %rl, i32 65, i32 64\n */ irText6(7263091371702571040,2371654481138514271,2371584109953470525,7584259028069914857,3734189304701262131,2794295346);
+    /*   %directory_request = select i1 %pinned_proof, i32 %locked_request, i32 %graph_request\n */ irText6(8414861101892194336,7344182622773213551,7339063755586157171,7629261609372236387,8061385634345482094,7803191773759018598); irText4(8199870740115943919,3632053055972504309,8268507237305668256,47997278583013);
+    /*   %proof_interface = select i1 %directory_proof, i32 %directory_request, i32 %single_request\n */ irText6(6903384356782952480,7333979189239691113,8414860894691401376,7342458533378290848,8063065111006018147,2684367060838593391); irText5(8783637368960496868,3236345609593649503,7985952144636048544,7344182622772885095,178803);
     /*   store i32 %proof_reader, ptr @mode\n */ irText5(7584509922241204256,7412854167014218035,2331117681848711519,7334603938795928176,10);
     /*   store i32 %proof_interface, ptr @interface\n */ irText5(7584509922241204256,7412854167014218035,7188760500348105951,7602220856873850469,777872652795214446);
+    /*   %needs_evidence = or i1 %rg, %rl\n */ irText4(6910653980574568480,2363140168008498021,2684364498795221053,6108415567541234);
+    /*   br i1 %needs_evidence, label %proof_fd, label %proof_args\n */ irText6(2684364498795008032,7632922966440375022,7050527493286769380,8061385618633732834,7116726461756190694,7412854167014225509); irText(374685348063);
+    /* proof_fd:\n */ irText2(4236087342076262768,10);
+    /*   %artifact_size = call i32 @read_regular_fd(i64 6, ptr @evidence, i64 8193)\n */ irText6(7047473328346976288,4413976057837255267,3632053073135301024,7342414569165070368,2939050652585376487,8421873567063153513); irText3(7983636733779513458,4053470246731461347,2771180721);
+    /*   store i32 %artifact_size, ptr @evidence_len\n */ irText6(7584509922241204256,7409498453499713843,3227932283482485217,7632921879037949984,7983671569987384036,10);
+    /*   br label %proof_args\n */ irText3(7333416423459950624,6903384356782952556,2927229281);
+    /* proof_args:\n */ irText2(7486538382898362736,171379);
     /*   %copied = call i1 @save_eval(ptr %stack, i64 %argc)\n */ irText6(7263083022267273248,7584540498613247648,7331745526832959537,2684650771095171318,3950362101406005875,744095864932880436);
     /*   br i1 %copied, label %input, label %bad\n */ irText5(2684364498795008032,7800431531960055779,8132838102136353121,7839512471903353461,370645963424);
     /* try_eval:\n */ irText2(4240569741443234164,10);
@@ -19771,6 +19810,11 @@ void irLivePart0() {
     /* entry:\n */ irText(46006051616613);
     /*   %arg = ptrtoint ptr %path to i64\n */ irText4(2340327263719477280,2371632626740804208,7559722443344755312,5860081633327648);
     /*   %fd = call i64 @live_sys(i64 2, i64 %arg, i64 657408, i64 0, i64 0, i64 0, i64 0)\n */ irText6(7151985615671218208,4629930999035934305,2947579146873451756,3950362085963930473,7584258856397131828,4062477466433231414); irText4(2330825026982006828,3950362085427059561,2335357517758730292,169136);
+    /*   %size = call i32 @read_regular_fd(i64 %fd, ptr %text, i64 %cap)\n */ irText6(4413976057836294176,3632053073135301024,7342414569165070368,2939050652585376487,2331056126508735337,8426683101238573680); irText2(7045482508373872684,169200);
+    /*   ret i32 %size\n */ irText2(3632053075268374560,47483769901728);
+    /* }\n */ irText(1405);
+    /* define internal i32 @read_regular_fd(i64 %fd, ptr %text, i64 %cap) {\n */ irText6(7985589326853026532,3734191515654468340,8268489130796650546,7263602056737158117,3227279013765297320,8704280683383437344); irText2(7154673496942450292,376682739809);
+    /* entry:\n */ irText(46006051616613);
     /*   %open = icmp sge i64 %fd, 0\n */ irText4(4414014920571047968,7336307748188517536,3227279013765297312,170016);
     /*   br i1 %open, label %stat, label %bad\n */ irText5(2684364498795008032,7116726461777148015,3236266959455139429,7082617839652730400,176737);
     /* stat:\n */ irText(359411513971);
@@ -19979,6 +20023,9 @@ void irLivePart4() {
     /*   store ptr %mailbox, ptr @live_mail\n */ irText5(8088913080506699808,7122907967802325364,4630205810101402735,7841760282643641580,10);
     /*   ret i32 1\n */ irText2(3632053075268374560,170144);
     /* mail_ready:\n */ irText2(7260813694712049901,171385);
+    /*   %request_evidence = icmp eq i32 %action, 21\n */ irText6(8343999741101166624,7196073971737522164,2369376220934525029,7010558239341820133,3559111884608797283,10);
+    /*   br i1 %request_evidence, label %evidence_byte, label %mail_check\n */ irText6(2684364498795008032,7331811395530158834,2331060441217316086,8559817898208047340,8774559285584163433,7839512471903351540); irText2(7550143378994451104,22737381);
+    /* mail_check:\n */ irText2(7191020579231265005,171371);
     /*   %current = load ptr, ptr @live_mail\n */ irText5(7983698615395242016,2362568458057502836,2370533334273800816,7621136198070335040,1388);
     /*   %enabled = icmp ne ptr %current, null\n */ irText5(7339049963993255968,2369376220934525028,7154675643903914734,7944547272199289205,22754933);
     /*   br i1 %enabled, label %dispatch, label %none\n */ irText6(2684364498795008032,2331056111347070821,7622506225761562860,7800431668884961395,7989307854246474081,1381);
@@ -20571,6 +20618,7 @@ void compile() {
     save(CONVERSIONS, CONV_BASE);
     resolveModule(1, 0, ModulePath{first: 0, last: 0}, 0);
     projectLock();
+    if (certificateMode() || liveRequired()) { set(CERT_STATE,CERT_GRAPH_END,reg(LEX_NEXT)-1); }
     headerStart();
     // Resolve every signature before any body, including recursive calls.
     const Phase[7] passes = [
