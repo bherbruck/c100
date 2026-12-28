@@ -14,7 +14,7 @@
 enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, BISECT_ROWS=13 };
 /* Numeric tags are shared with the constructor and replay kernel. Each
  * family fixes the row count from its rule and typed goal. */
-typedef enum { UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE, BISECT } Rule;
+typedef enum { UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE, BISECT, FILL } Rule;
 typedef struct {
     const char *name, *profile, *row;
     unsigned rows, fields;
@@ -51,7 +51,12 @@ static const RuleInfo rules[]={
         "[\"invariant-entry\",\"variant-bounds\",\"divisor-nonzero\",\"midpoint-safe\","
         "\"index-safe\",\"increment-safe\",\"both-invariant-steps\",\"both-strict-decreases\","
         "\"exit-bound\",\"termination\"]",
-        "shared-slice-usize-v1","integer-bisection-v1"}
+        "shared-slice-usize-v1","integer-bisection-v1"},
+    [FILL]={"slice-fill-v1","checked-slice-v1","fil",12,8,
+        "[\"invariant-entry\",\"variant-bounds\",\"index-safe\",\"invariant-step\","
+        "\"add-safe\",\"strict-decrease\",\"exit-equality\",\"termination\","
+        "\"prefix-preservation\",\"written-value\",\"exact-coverage\"]",
+        "exclusive-slice-usize-v1","prefix-induction-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -341,6 +346,69 @@ static bool bisect(Node *fn, ProofData *d) {
     return r[4] || ref(last->left,hi);
 }
 
+/* The scan and fill rules use the same invariant and variant. */
+static bool cursor_clauses(Node *loop,Node *slice,Node *i) {
+    Type *cursor=i->type;
+    Node *inv=loop->clauses,*variant=inv ? inv->next : NULL;
+    return variant && !variant->next && inv->kind==N_INVARIANT && variant->kind==N_DECREASES &&
+        op(inv->left,"<=") && ref(inv->left->left,i) &&
+        length_of(inv->left->right,slice,cursor) && op(variant->left,"-") &&
+        length_of(variant->left->left,slice,cursor) && ref(variant->left->right,i) &&
+        same_type(variant->left->type,cursor);
+}
+
+/* A single indexed store of the unmodified value parameter, before
+ * the increment. No other statement, escape, call or slice origin.
+ * The kernel must derive the entry, stride and guard strictness. */
+static bool fill_loop(Node *fn,ProofData *d) {
+    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC) ||
+        !(fn->flags&F_TERMINATES) || fn->clauses || fn->type->elem->kind!=TY_VOID ||
+        fn->type->effects.inferred!=EFFECT_EXTERNAL) return false;
+    Node *first=fn->params,*second=first ? first->next : NULL;
+    if (!second || second->next) return false;
+    bool reversed=first->type->kind!=TY_SLICE;
+    Node *slice=reversed ? second : first,*value=reversed ? first : second;
+    if (slice->type->kind!=TY_SLICE || slice->type->flags!=F_MUT ||
+        !integer_width(value->type) || !strcmp(value->type->name,"isize") ||
+        !same_type(slice->type->elem,value->type)) return false;
+    unsigned *r=d->branch;
+    Node *i=fn->body ? fn->body->body : NULL;
+    if (!i || i->kind!=N_LOCAL) return false;
+    Type *cursor=i->type;
+    if (cursor->kind!=TY_INT || strcmp(cursor->name,"usize") ||
+        cursor->bits!=64 || cursor->is_signed || !scan_literal(i->left,cursor,&r[0]))
+        return false;
+    Node *loop=i->next;
+    if (!loop || loop->kind!=N_WHILE || !loop->body || !cursor_clauses(loop,slice,i))
+        return false;
+    Node *test=loop->left;
+    r[2]=op(test,">") || op(test,">=");
+    r[1]=op(test,"<=") || op(test,">=");
+    if ((!r[2] && !r[1] && !op(test,"<")) ||
+        !ref(r[2] ? test->right : test->left,i) ||
+        !length_of(r[2] ? test->left : test->right,slice,cursor)) return false;
+    Node *store=loop->body->body;
+    if (!store || store->kind!=N_ASSIGN || store->left->kind!=N_INDEX ||
+        !ref(store->left->left,slice) || !ref(store->left->right,i) ||
+        !same_type(store->left->type,value->type) || !ref(store->right,value)) return false;
+    Node *step=store->next;
+    if (!step || step->next || step->kind!=N_ASSIGN || !ref(step->left,i) ||
+        !op(step->right,"+") || !same_type(step->right->type,cursor)) return false;
+    r[4]=ref(step->right->right,i);
+    if (!ref(r[4] ? step->right->right : step->right->left,i) ||
+        !scan_literal(r[4] ? step->right->left : step->right->right,cursor,&r[3]))
+        return false;
+    Node *last=loop->next;
+    if (last && (last->kind!=N_RETURN || last->left || last->next)) return false;
+    r[5]=cursor->bits;
+    r[6]=reversed;
+    r[7]=last!=NULL;
+    d->width=value->type->bits;
+    d->signed_type=value->type->is_signed;
+    d->rule=FILL;
+    return true;
+}
+
 static bool scan(Node *fn,ProofData *d) {
     Node *slice=fn->params, *i=fn->body->body;
     Type *cursor=fn->type->elem;
@@ -350,12 +418,7 @@ static bool scan(Node *fn,ProofData *d) {
         (!op(loop->left,"<") && !op(loop->left,"<=")) || !ref(loop->left->left,i) ||
         !length_of(loop->left->right,slice,cursor)) return false;
     r[1]=op(loop->left,"<=");
-    Node *inv=loop->clauses,*variant=inv ? inv->next : NULL;
-    if (!variant || variant->next || inv->kind!=N_INVARIANT || variant->kind!=N_DECREASES ||
-        !op(inv->left,"<=") || !ref(inv->left->left,i) ||
-        !length_of(inv->left->right,slice,cursor) || !op(variant->left,"-") ||
-        !length_of(variant->left->left,slice,cursor) || !ref(variant->left->right,i) ||
-        !same_type(variant->left->type,cursor)) return false;
+    if (!cursor_clauses(loop,slice,i)) return false;
 
     Node *branch=loop->body->body;
     if (!slice_test(branch,slice,i,&r[2])) return false;
@@ -502,7 +565,8 @@ static ProofData *ordered_function(ProofGraph *g,Node *fn,unsigned depth) {
 static ProofData *reconstruct(ProofGraph *g,Node *fn) {
     if (ordered_signature(fn)) return ordered_function(g,fn,0);
     ProofData *d=g->entries;
-    if (!(select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) || byte_partition(fn,d)))
+    if (!(select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) ||
+          fill_loop(fn,d) || byte_partition(fn,d)))
         return NULL;
     d->subject=fn;
     g->count=1;
@@ -751,6 +815,21 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             sign,d->width,sign,d->width,r[5],r[0],comparisons[r[1]],comparisons[r[2]],
             r[3],r[4] ? "a.len" : "i");
         break;
+    case FILL: {
+        Node *fn=d->subject;
+        n=snprintf(body,space,
+            "forall a slice_mut<%c%u> v %c%u cursor usize%u\nparameters %s returns void\n"
+            "signature %u %u %u\nrequires true\ni=%u\nwhile %s%s%s\n"
+            "invariant i<=a.len\ndecreases a.len-i\na[i]=v\ni=%s%u%s\n%s\n"
+            "ensures each index in [0,a.len) written once with v\n"
+            "goals invariant-entry variant-bounds index-safe invariant-step add-safe "
+            "strict-decrease exit-equality termination prefix-preservation written-value exact-coverage\n",
+            sign,d->width,sign,d->width,r[5],r[6] ? "v a" : "a v",
+            fn->flags,fn->type->effects.declared,fn->type->effects.inferred,r[0],
+            r[2] ? "a.len" : "i",comparisons[r[2]*2+r[1]],r[2] ? "i" : "a.len",
+            r[4] ? "" : "i+",r[3],r[4] ? "+i" : "",r[7] ? "return" : "fallthrough");
+        break;
+    }
     case BISECT:
         n=snprintf(body,space,
             "forall a slice<%c%u> v %c%u cursor usize%u\nrequires true\n"

@@ -16,11 +16,12 @@ program or generated machine code.
 | `boolean-selection-v1` | A Boolean and two integers of one fixed-width type. The true case returns the first integer and the false case returns the second. | [Standard selector](../std/core.c100) and [selector tests](../tools/test_selection_certificate.py). Reject a changed condition, exit, binder or claim. |
 | `slice-scan-v1` | [Shared slice scan](scan-certificate.md) with a cursor and fixed-width integer comparison. Check the invariant, index, increment, strict decrease, termination and both result bounds. | [find_byte and generated scans](../tools/test_scan_certificate.py). Reject a changed index, unsafe guard, invalid stride, altered induction row or stale live certificate. |
 | `slice-bisect-v1` | [Shared slice bisection](bisect-certificate.md) checks the midpoint, read, both interval updates, strict progress, termination and result bound. Sortedness and first-position semantics remain outside the theorem. | [lower_bound and generated loops](../tools/test_bisect_certificate.py). Reject unsafe guards, invalid divisors or strides, a forged integer cut and stale evidence. |
+| `slice-fill-v1` | [Exclusive slice fill](fill-certificate.md) with one direct store. Check entry, bounds, arithmetic, strict progress, termination, the stored value and exactly one write per index. | [fill and generated loops](../tools/test_fill_certificate.py). Reject a skipped or duplicate index, wrong payload, incomplete prefix, forged exit or stale artifact. |
 | `byte-partition-v1` | [Byte classifier](byte-certificate.md) with ordered literal cuts. Check complete coverage, first exit and the result bound on all 256 inputs. | [width and generated classifiers](../tools/test_byte_certificate.py). Reject a gap, wrong boundary, unreachable arm, changed operator or forged out-of-range value. |
 | General integer and Boolean expressions | Unsupported beyond the exact rules above. | No arbitrary arithmetic, conversions or propositional formulas. |
-| Other memory, ownership and resources | Unsupported beyond the scan and bisection reads. | No initialization, loan, move, allocation, task or scheduling evidence. |
+| Other memory, ownership and resources | Unsupported beyond the scan and bisection reads and the exclusive fill writes. | No initialization, loan, move, allocation, task or scheduling evidence. |
 | `ordered-calls-v1` | [Direct calls](call-certificate.md) over ordered unsigned inputs. Replay each reachable range theorem and prove the preconditions at each use. | [Quarter, shared dependencies and substitution tests](../tools/test_call_certificate.py). Reject stale imports, cycles and reversed operands. |
-| Other calls and loops | Unsupported beyond ordered calls, scan and bisection. | No arbitrary contracts or general induction. |
+| Other calls and loops | Unsupported beyond ordered calls, scan, bisection and fill. | No arbitrary contracts or general induction. |
 | Floating point and mathematical libraries | Unsupported for typed source replay. | The separate [rounding experiments](rounding.md) do not establish language support, geometry or approximation results. |
 
 For the selection rules, fixed-width types are `i8`, `u8`, `i16`, `u16`,
@@ -53,7 +54,7 @@ build/c100 replay-proof build/min.c100 least build/least.cert --json
 
 ## Exact claims and evidence
 
-The new rules accept a single `#ensures` and no entry restriction. The
+The extrema and Boolean selection rules accept a single `#ensures` and no entry restriction. The
 all-zero inputs witness a nonempty domain. Each body has one `if` with
 a single return, followed by a single return or an `else` containing
 that return. Both returns select integer parameters directly. Extra

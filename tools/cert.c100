@@ -189,10 +189,9 @@ i32 check_choice() {
     return 0;
 }
 
-// Tag 6. Reuse four coefficients as (U, L, I, 1), where U is the
-// usize maximum, L the length and I the cursor at an arbitrary head.
-// The host binds the read-only slice, exact loop, index and both exits.
-// No element value is assumed: both outcomes are checked independently.
+// Tags 6 and 10. Reuse four coefficients as (U, L, I, 1), where U is
+// the usize maximum, L the length and I the cursor at an arbitrary head.
+// The host binds the slice mode, exact loop, indexed access and exits.
 Form scan_form(i32 id) {
     i64 start = cast<i64>(io_goal(3));
     i64 gap = 1 - cast<i64>(io_goal(4));
@@ -214,7 +213,10 @@ Form scan_form(i32 id) {
     if (id == 10 || id == 13) { return Form{u:0, x:1, y:-1, q:-1}; }
     if (id == 11) { return Form{u:0, x:1, y:-1, q:-stride}; }
     if (id == 12) { return Form{u:1, x:0, y:-1, q:-stride}; }
-    // 14: early return I. 15: fallthrough I or L.
+    // For fill, 14 combines the head invariant L-I and the false guard
+    // to give zero. Since both are nonnegative, this forces I = L.
+    if (id == 14 && io_goal(2) == 10) { return Form{u:0, x:0, y:0, q:0}; }
+    // For scan, 14: early return I. 15: fallthrough I or L.
     if (id == 14 || io_goal(7) == 0) { return Form{u:0, x:1, y:-1, q:0}; }
     return Form{u:0, x:0, y:0, q:0};
 }
@@ -241,13 +243,63 @@ bool induction(i32 id, i32 left, i32 right) {
            first.q + n*second.q == target.q;
 }
 
-i32 check_scan() {
+bool cursor_induction() {
     if (!fixed_width() || io_goal(8) != 64 || io_goal(3) < 0 || io_goal(6) < 0 ||
-        io_goal(4) < 0 || io_goal(4) > 1 || io_goal(5) < 0 || io_goal(5) > 5 ||
-        io_goal(7) < 0 || io_goal(7) > 1) { return 1; }
-    if (!induction(8,1,6) || !induction(9,2,3) || !induction(10,5,6) ||
-        !induction(11,10,6) || !induction(12,11,2) || !induction(13,11,6) ||
-        !induction(14,10,6) || !induction(15,4,7)) { return 1; }
+        io_goal(4) < 0 || io_goal(4) > 1) { return false; }
+    return induction(8,1,6) && induction(9,2,3) && induction(10,5,6) &&
+           induction(11,10,6) && induction(12,11,2) && induction(13,11,6);
+}
+
+i32 check_scan() {
+    if (io_goal(5) < 0 || io_goal(5) > 5 || io_goal(7) < 0 || io_goal(7) > 1) { return 1; }
+    if (!cursor_induction() || !induction(14,10,6) || !induction(15,4,7)) { return 1; }
+    return 0;
+}
+
+// Tag 10. At a loop head, [0,I) was written once with V and [I,L)
+// has not been written. Each evidence row names a half-open interval
+// with endpoints 0=zero, 1=I, 2=I+stride, 3=L, its source and a fact.
+// Source 0 is untouched, 1 inherits the filled prefix, and 2+p means
+// this iteration stores the value of parameter p (zero based).
+bool whole_region(i32 row, i32 source, i32 fact_id) {
+    return io_step(row,0) == 0 && io_step(row,1) == 3 &&
+           io_step(row,2) == source && io_step(row,3) == fact_id;
+}
+
+i32 check_fill() {
+    i32 slice_slot = io_goal(9);
+    if (slice_slot < 0 || slice_slot > 1 || io_goal(10) < 0 || io_goal(10) > 1 ||
+        io_goal(5) < 0 || io_goal(5) > 1 || io_goal(7) < 0 || io_goal(7) > 1) { return 1; }
+    if (!cursor_induction() || !induction(14,4,7)) { return 1; }
+    // Empty prefix on entry. An empty slice witnesses a legal input.
+    if (io_goal(3) != 0 || !whole_region(7,0,8)) { return 1; }
+    i32 lower = 0;
+    i32 row = 8;
+    while (row < 11) {
+        i32 upper = io_step(row,1);
+        if (io_step(row,0) != lower || upper != lower + 1) { return 1; }
+        i32 source = io_step(row,2);
+        i32 fact_id = io_step(row,3);
+        if (upper == 1) {
+            // Before I, the old prefix is unchanged by a store at I.
+            if (source != 1 || fact_id != 4) { return 1; }
+        } else {
+            if (upper == 2) {
+                // By fact 10 the store is in bounds. A unit stride makes
+                // this entire region the singleton I from the old suffix.
+                if (fact_id != 10 || io_goal(6) != 1 ||
+                    source < 2 || source > 3 || source - 2 == slice_slot) { return 1; }
+            } else {
+                // Fact 11 orders the new cursor before or at L. None of
+                // the cells in the remaining suffix have been touched.
+                if (source != 0 || fact_id != 11) { return 1; }
+            }
+        }
+        lower = upper;
+        row = row + 1;
+    }
+    // The partition covers the whole slice. On exit I = L by fact 14.
+    if (lower != 3 || !whole_region(11,1,14)) { return 1; }
     return 0;
 }
 
@@ -422,6 +474,7 @@ i32 check_bisect() {
 }
 
 i32 main() {
+    if (io_goal(2) == 10) { return check_fill(); }
     if (io_goal(2) == 9) { return check_bisect(); }
     if (io_goal(2) == 8) { return check_calls(); }
     if (io_goal(2) == 7) { return check_bytes(); }
