@@ -42,8 +42,9 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - The scalar types `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize` and `bool` for constants, locals, parameters and return values. Top-level constants accept decimal or boolean literals and enum members. Only signed literals may have a leading minus.
 - Nominal enums, named scalar aliases, qualified members and equality tests.
 - Nominal structs with up to 64 scalar fields, ordered construction, field access and mutable assignment.
+- Fixed-size arrays of scalars and scalar-field structs with checked indexing, `.len`, assignments and value copies.
 - Named parameters, forward calls, mutual recursion and `void` functions.
-- Named thin function aliases with scalar or struct parameters and a scalar, struct or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
+- Named thin function aliases with scalar, struct or array parameters and a data or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
 - Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<T>(x)` between any two supported integer types. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
 - Checked `#pure`, `#noalloc` and `#noblock` promises on functions, including mutually recursive functions.
@@ -134,8 +135,8 @@ i32 next(i32 x)
 i32 main() { return next(41); }
 ```
 
-Predicates may contain scalar parameters, constants, comparisons, checked
-arithmetic and boolean logic. Calls and casts in a predicate are rejected.
+Predicates may contain scalar parameters, constants, fixed-array lengths,
+comparisons, checked arithmetic and boolean logic. Calls and casts in a predicate are rejected.
 A false precondition traps with `T0004`, a false postcondition with `T0005`
 and a failed body `#check` with `T0003`. Arithmetic traps retain their own
 code and expression span. Replaced host stubs cannot carry contracts.
@@ -211,6 +212,53 @@ equality, top-level record constants and field selection in `#requires`
 or `#ensures` are rejected. Stages 1–3 also reject nested record fields,
 callback fields and records with more than 64 fields. Use stage zero for
 those storage layouts.
+
+## Fixed-size arrays
+
+An array type consists of its element type and positive decimal length.
+The initializer must supply exactly that many elements. An explicit
+element type sets the width of integer literals. With `auto`, the first
+typed element sets the width, and an all-literal integer array defaults
+to `i32` elements. The type of `.len` and every index is `usize`.
+
+```c
+module scores;
+type Scores = u8[3];
+i32 main() {
+    Scores values = [10, 20, 11];
+    values[2] = values[2] + 1;
+    i32 total = 0;
+    usize i = 0;
+    while (i < values.len) {
+        total = total + cast<i32>(values[i]);
+        i = i + 1;
+    }
+    return total;
+}
+```
+
+The seed evaluates the array and index once, in that order. An index
+greater than or equal to the length traps with `T0006` at the subscript
+expression. An assignment checks its destination before evaluating the
+value to store. Accessing `.len` evaluates its base, including any calls
+or traps. Contracts permit `.len` on array parameters and results. They
+reject indexing and array constructors.
+
+Arrays copy by value when assigned, passed or returned. A callback with
+an array result uses a named alias for the result type. The seed wraps
+each distinct array type in a C struct to preserve these copy semantics.
+The compiler itself iterates over a `Phase[5]` array of declaration passes.
+The [array example](../examples/seed_arrays.c100) checks that an update in
+a callee leaves the caller's original array intact.
+
+    build/stage2 build examples/seed_arrays.c100 -o build/seed-arrays
+    build/seed-arrays
+
+The seed accepts arrays up to 256 scalar cells. A struct element counts
+once per field, with a minimum of one cell even for an empty struct.
+For example, an array of two-field structs holds at most 128 elements.
+Stages 1–3 reject nested arrays, arrays of callbacks and array fields
+inside structs. Use stage zero for those representations and for slices.
 
 ## Offline project imports
 
@@ -323,14 +371,15 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_modules.py
     python3 tools/test_seed_enums.py
     python3 tools/test_seed_structs.py
+    python3 tools/test_seed_arrays.py
     python3 tools/test_seed_sanitize.py
 
 ## Implementation limits
 
 The scanner validates UTF-8 and records byte spans in indexed buffers. The
-parser collects type names, resolves struct layouts and aliases, collects
-ordinary declarations and finally checks bodies and contracts. It resolves
-names, tracks fallthrough and builds each
+parser collects type names, resolves struct layouts, array types and
+aliases, collects ordinary declarations and finally checks bodies and
+contracts. It resolves names, tracks fallthrough and builds each
 expression in token-indexed buffers. It propagates operand types before
 emitting typed temporaries and branches in C. The seed accumulates decimal
 magnitudes in `u64`, checking each digit before multiplication. It emits
@@ -348,7 +397,7 @@ paths may use at most 4,095 bytes including the `.c100` extension. The
 compiler limits unresolved alias chains to 128, combined block and
 expression recursion to 128 and parameters to 64. The 1,024 temporary
 slots per function charge one slot per expression temporary plus one for
-each copied record field. The compiler reports the first error using byte
+each copied record field or array cell. The compiler reports the first error using byte
 offsets. Integer overloads, inferred function signatures, rich diagnostics
 and library-only builds are outside this profile.
 

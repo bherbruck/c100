@@ -1,4 +1,4 @@
-# Reading JSON from borrowed bytes
+# Reading JSON and encoding UTF-8 strings
 
 Import [std.json](../std/json.c100) to scan a UTF-8 byte slice without allocation or I/O. The [example](../examples/json_tokens.c100) counts tokens, checks the exact span of a decimal number and handles a truncated exponent.
 
@@ -85,6 +85,37 @@ Result<usize, json.JsonError> member_count(slice<u8> bytes) {
     return Err(json.JsonError.UnexpectedEnd);
 }
 ```
+
+## Encoding a UTF-8 string
+
+`json.encoded_length(text)` accepts an unquoted `slice<u8>` and returns
+the exact number of bytes needed for one JSON string, including both
+quotes. `json.encode_string(text, out)` writes that string to a caller-owned
+`slice_mut<u8>` and returns the same byte count. Both functions return
+`Result<usize, json.JsonError>`. They use constant extra space and run in
+linear time. The encoder performs its own preflight, so callers with a
+sufficient buffer can skip the separate length call.
+
+The encoder escapes the quote and backslash as `\"` and `\\`. It uses
+`\b`, `\t`, `\n`, `\f` and `\r` for the five named control characters and
+lowercase `\u00xx` escapes for every other byte below 32. It preserves
+all other valid UTF-8 bytes, including `/` and non-ASCII characters.
+For example, the three input bytes `61 00 62` produce `"a\u0000b"`,
+ten bytes with the quotes. The output has no trailing terminator.
+Embedding JSON in HTML requires separate handling for the HTML context.
+
+Invalid UTF-8, including encoded surrogate code points, gives
+`InvalidUtf8`. If the quoted size exceeds `usize`, the result is
+`LengthOverflow`. Both checks precede the capacity check, which gives
+`OutputTooSmall` if the string will not fit. Errors leave the destination
+unchanged. Success preserves every byte past the written prefix.
+
+The [round-trip example](../examples/json_encode.c100) sizes the buffer,
+encodes a string with an embedded zero and an emoji, checks the resulting
+document and decodes the written prefix. Run
+`python3 tools/test_json_encode.py build/c100` to compare with Python's
+`json.dumps` using `ensure_ascii=False`, check guard bytes and round-trip
+the output through `decode_string`.
 
 ## Decoding a string into UTF-8
 

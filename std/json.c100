@@ -15,7 +15,7 @@ pub struct Token {
 pub enum JsonError {
     InvalidOffset, UnexpectedByte, InvalidLiteral, InvalidNumber,
     UnterminatedString, UnescapedControl, InvalidEscape, InvalidSurrogate, InvalidUtf8,
-    UnexpectedToken, UnexpectedEnd, DepthLimit, OutputTooSmall
+    UnexpectedToken, UnexpectedEnd, DepthLimit, OutputTooSmall, LengthOverflow
 };
 
 #pure #terminates
@@ -537,4 +537,97 @@ Result<usize, JsonError> decode_string(slice<u8> bytes, usize offset, slice_mut<
         i = after;
     }
     return Ok(pos);
+}
+
+// Return the byte following a backslash in a short JSON escape, or zero
+// if the input byte needs no short escape.
+#pure #terminates
+u8 short_escape(u8 c) {
+    if (c == 34 || c == 92) { return c; }
+    if (c == 8) { return 98; }
+    if (c == 9) { return 116; }
+    if (c == 10) { return 110; }
+    if (c == 12) { return 102; }
+    if (c == 13) { return 114; }
+    return 0;
+}
+
+#pure #terminates
+usize encoded_width(u8 c) {
+    if (short_escape(c) != 0) { return 2; }
+    if (c < 32) { return 6; }
+    return 1;
+}
+
+#pure #terminates
+u8 hex_digit(u8 value) {
+    u8 digit_value = value % 16;
+    if (digit_value < 10) { return 48 + digit_value; }
+    return 87 + digit_value;
+}
+
+// usize is 64 bits on the current target.
+const usize MAX_SIZE = 18446744073709551615;
+
+// Return the exact byte length of the quoted JSON string, including both
+// quotes. Validate the entire input as UTF-8 before reporting its size.
+pub #pure #terminates
+Result<usize, JsonError> encoded_length(slice<u8> text) {
+    match (utf8.validate(text)) {
+        Err(code) => { return Err(JsonError.InvalidUtf8); }
+        Ok(count) => {}
+    }
+    usize size = 2;
+    usize i = 0;
+    while (i < text.len)
+        #invariant(i <= text.len)
+        #decreases(text.len - i)
+    {
+        usize width = encoded_width(text[i]);
+        if (width > MAX_SIZE - size) { return Err(JsonError.LengthOverflow); }
+        size = size + width;
+        i = i + 1;
+    }
+    return Ok(size);
+}
+
+// Produce one quoted UTF-8 JSON string with no trailing terminator. Short
+// escapes take priority over Unicode escapes. Preserve all other UTF-8 bytes.
+pub #effects(external_write) #noalloc #noblock #terminates
+Result<usize, JsonError> encode_string(slice<u8> text, slice_mut<u8> out) {
+    usize size = encoded_length(text)?;
+    if (size > out.len || out.len < 2) { return Err(JsonError.OutputTooSmall); }
+    // The same width function determined the required space for these
+    // immutable bytes. Keep local bounds checks for the verifier.
+    out[0] = 34;
+    usize pos = 1;
+    usize i = 0;
+    while (i < text.len)
+        #invariant(i <= text.len && pos <= out.len)
+        #decreases(text.len - i)
+    {
+        u8 c = text[i];
+        usize width = encoded_width(c);
+        if (width < 1 || width > out.len - pos) { return Err(JsonError.OutputTooSmall); }
+        if (width == 2) {
+            out[pos] = 92;
+            out[pos + 1] = short_escape(c);
+        } else {
+            if (width == 6) {
+                out[pos] = 92;
+                out[pos + 1] = 117;
+                out[pos + 2] = 48;
+                out[pos + 3] = 48;
+                out[pos + 4] = hex_digit(c / 16);
+                out[pos + 5] = hex_digit(c);
+            } else {
+                out[pos] = c;
+            }
+        }
+        pos = pos + width;
+        i = i + 1;
+    }
+    if (pos >= out.len) { return Err(JsonError.OutputTooSmall); }
+    out[pos] = 34;
+    return Ok(pos + 1);
 }

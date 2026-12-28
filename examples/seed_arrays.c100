@@ -1,0 +1,21 @@
+module seed_arrays;
+
+type Buffer = u8[3];
+
+#pure Buffer increment(Buffer bytes)
+    #ensures(result.len == bytes.len)
+{
+    usize i = 0;
+    while (i < bytes.len) {
+        bytes[i] = bytes[i] + 1;
+        i = i + 1;
+    }
+    return bytes;
+}
+
+i32 main() {
+    const Buffer original = [1, 41, 3];
+    auto copy = increment(original);
+    #check(copy[1] == 42 && original[1] == 41);
+    return 0;
+}

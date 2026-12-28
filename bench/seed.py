@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import shlex
 import shutil
 import signal
 from statistics import median
@@ -43,15 +44,20 @@ def receive(proc):
 
 
 @contextmanager
-def session(cc, src, mode, native):
+def session(cc, src, mode, native, library):
     cmd = [cc, mode, src]
     if native:
         cmd.append("--native")
+        if library:
+            cmd.extend(["--llvm-lib", library])
     if mode == "watch":
         cmd.extend(["--call", "digit", "48"])
     with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
-            expect(receive(proc), ok=True, revision=1)
+            first = receive(proc)
+            expect(first, ok=True, revision=1)
+            if native:
+                expect(first, native_backend="llvm" if library else "clang")
             if mode == "live":
                 send(proc, "call digit 48")
             expect(receive(proc), ok=True, revision=1, value=1)
@@ -100,7 +106,7 @@ def edit(cc, src, mode, proc, text, index):
     return done - start, done - rename, None if ready is None else ready - start, reply
 
 
-def measure(directory, cc, texts, native, warmup, count):
+def measure(directory, cc, texts, native, warmup, count, library=None):
     modes = ["live", "watch"] if native else ["eval", "live", "watch"]
     times = {mode: [] for mode in modes}
     with ExitStack() as stack:
@@ -112,7 +118,7 @@ def measure(directory, cc, texts, native, warmup, count):
             path.write_bytes(texts[0])
             sources[mode] = path
             sessions[mode] = None if mode == "eval" else stack.enter_context(
-                session(cc, path, mode, native))
+                session(cc, path, mode, native, library))
         for i in range(1, warmup + count + 1):
             # Rotate the order to limit drift and first-position effects.
             offset = (i - 1) % len(modes)
@@ -155,7 +161,13 @@ def main():
     parser.add_argument("--warmup", type=int, default=20)
     parser.add_argument("--native-samples", type=int, default=0)
     parser.add_argument("--native-warmup", type=int, default=2)
+    parser.add_argument("--llvm-lib", type=Path, help="absolute LLVM shared library for native sessions")
     args = parser.parse_args()
+    if args.llvm_lib:
+        args.llvm_lib = args.llvm_lib.resolve(strict=True)
+    option = f" --llvm-lib {shlex.quote(str(args.llvm_lib))}" if args.llvm_lib else ""
+    if args.llvm_lib and not args.native_samples:
+        parser.error("--llvm-lib needs --native-samples")
     if args.samples < 1 or min(args.warmup, args.native_samples, args.native_warmup) < 0:
         parser.error("expected positive samples and nonnegative warmups and native samples")
 
@@ -176,7 +188,7 @@ def main():
         interpreted = measure(base / "ir", cc, texts, False, args.warmup, args.samples)
         if args.native_samples:
             shutil.copy2(args.compiler.parent / "shared.o", base)
-            native = measure(base / "native", cc, texts, True, args.native_warmup, args.native_samples)
+            native = measure(base / "native", cc, texts, True, args.native_warmup, args.native_samples, args.llvm_lib)
     signal.alarm(0)
 
     print("# Editing the compiler's digit predicate\n")
@@ -207,7 +219,7 @@ def main():
           "rebuilding the self-hosted compiler executable.\n")
     if args.native_samples:
         print("## Native sessions\n")
-        print(f"Separate `--native` trials include Clang compilation, linking and image loading. "
+        print(f"Separate `--native` trials include object generation, linking and image loading. "
               f"Each mode ran {args.native_samples} edits after {args.native_warmup} warm-ups. "
               "Percentiles use the nearest rank.\n")
         report(native)
@@ -218,13 +230,15 @@ def main():
     print("## Reproduction\n")
     print(f"{cpu}, {platform.system()} {platform.machine()}, Python {platform.python_version()}.")
     print(f"Host compiler {version(os.environ.get('CC') or 'cc', '--version')} with `{flags}`.")
-    if args.native_samples:
+    if args.llvm_lib:
+        print(f"Native backend `{args.llvm_lib}` and {version('ld','--version')} with `-O0`.")
+    elif args.native_samples:
         print(f"Native backend {version(os.environ.get('C100_CLANG') or 'clang', '--version')} "
               "with `-O0`.")
     print(f"\n    make -B CFLAGS='{flags}' all")
     print(f"    CFLAGS='{flags}' python3 bench/seed.py --samples {args.samples} "
           f"--warmup {args.warmup} --native-samples {args.native_samples} "
-          f"--native-warmup {args.native_warmup}")
+          f"--native-warmup {args.native_warmup}{option}")
 
 
 if __name__ == "__main__":

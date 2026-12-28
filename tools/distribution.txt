@@ -4,14 +4,18 @@
 - bench/bootstrap.md
 - bench/cache-results.md
 - bench/cache.py
+- bench/diagnostics-results.md
+- bench/diagnostics.py
 - bench/edits.py
 - bench/mixed-results.md
 - bench/mixed.py
+- bench/patch-llvm.md
 - bench/patch-results.md
 - bench/patch.py
 - bench/pending-results.md
 - bench/pending.py
 - bench/results.md
+- bench/seed-llvm.md
 - bench/seed-results.md
 - bench/seed.py
 - bootstrap/README.md
@@ -36,6 +40,7 @@
 - bootstrap/linear.h
 - bootstrap/live.c
 - bootstrap/llvm.c
+- bootstrap/llvm_object.c
 - bootstrap/main.c
 - bootstrap/mcp.c
 - bootstrap/native.c
@@ -74,6 +79,7 @@
 - compiler/seed.c100
 - compiler/seed_rt.h
 - docs/0.10.md
+- docs/0.11.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -95,6 +101,7 @@
 - docs/http.md
 - docs/json.md
 - docs/live.md
+- docs/llvm-live.md
 - docs/macros.md
 - docs/mcp.md
 - docs/rebuild.md
@@ -119,6 +126,7 @@
 - examples/finite.c100
 - examples/generics.c100
 - examples/http.c100
+- examples/json_encode.c100
 - examples/json_members.c100
 - examples/json_tokens.c100
 - examples/ledger.c100
@@ -133,6 +141,7 @@
 - examples/project/support/limits.c100
 - examples/project/support/range.c100
 - examples/regions.c100
+- examples/seed_arrays.c100
 - examples/seed_enums.c100
 - examples/seed_structs.c100
 - examples/stream.c100
@@ -239,8 +248,10 @@
 - tools/test_io.py
 - tools/test_json.py
 - tools/test_json_document.py
+- tools/test_json_encode.py
 - tools/test_json_members.py
 - tools/test_live.py
+- tools/test_llvm.py
 - tools/test_mcp.py
 - tools/test_mem.py
 - tools/test_package.py
@@ -249,6 +260,7 @@
 - tools/test_proof.py
 - tools/test_rebuild.py
 - tools/test_schedule.py
+- tools/test_seed_arrays.py
 - tools/test_seed_callbacks.py
 - tools/test_seed_contracts.py
 - tools/test_seed_effects.py

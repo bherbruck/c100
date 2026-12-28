@@ -1,6 +1,6 @@
 # Addendum 001 implementation status
 
-[Revision 2](../spec/C100-Addendum-001.md) applies to the stage-zero compiler. The bootstrap acceptance manifest stays unchanged. The [self-hosted profile](../compiler/README.md) now includes project imports, nominal enums and scalar-field structs. Names from proposed extensions can still be used as ordinary identifiers.
+[Revision 2](../spec/C100-Addendum-001.md) applies to the stage-zero compiler. The bootstrap acceptance manifest stays unchanged. The [self-hosted profile](../compiler/README.md) now includes project imports, nominal enums, scalar-field structs and fixed arrays. Names from proposed extensions can still be used as ordinary identifiers.
 
 ## Changes in this release
 
@@ -17,7 +17,7 @@ The [function body cache](live.md#publication-and-reuse) can replay eligible typ
 
 ## Extension gates
 
-Stage zero 0.10 supports synchronous and cooperative async execution. The baseline
+Stage zero 0.11 supports synchronous and cooperative async execution. The baseline
 self-hosting corpus is unchanged. These additional tests run under `make test`.
 
 | Slice | Implemented behavior | Tests |

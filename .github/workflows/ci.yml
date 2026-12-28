@@ -20,6 +20,14 @@ jobs:
           nm --version
       - name: Check, sanitize, bootstrap and package
         run: make ci
+      - name: Validate the optional LLVM backend
+        run: |
+          lib=$(ldconfig -p | awk '/libLLVM(-18[.]so|[.]so[.]18)/ && /x86-64/ && !found {print $NF; found=1}')
+          test -n "$lib"
+          python3 tools/test_llvm.py build/c100 "$lib"
+          ASAN_OPTIONS=detect_leaks=1 python3 tools/test_llvm.py build/c100-sanitize "$lib"
+      - name: Check real compiler diagnostics and recovery
+        run: python3 bench/diagnostics.py --samples 2 --warmup 1
 
   source-bootstrap:
     runs-on: ubuntu-24.04
@@ -58,6 +66,9 @@ jobs:
           build/seed-enums
           build/stage3 build examples/seed_structs.c100 -o build/seed-structs
           build/seed-structs
+          build/stage3 build examples/seed_arrays.c100 -o build/seed-arrays
+          build/seed-arrays
+          build/c100 run examples/json_encode.c100
           build/c100 run examples/base64.c100
           build/c100 run examples/url.c100
           build/stage3 check tools/rebuild.c100 --json

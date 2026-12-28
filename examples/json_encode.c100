@@ -1,0 +1,35 @@
+module json_encode;
+import std.json;
+import std.mem;
+
+// Encode the raw bytes as a JSON string, then decode exactly that prefix.
+#noalloc #terminates
+Result<bool, json.JsonError> round_trip(slice<u8> text) {
+    usize needed = json.encoded_length(text)?;
+    u8[20] buffer = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    if (needed > buffer.len) { return Err(json.JsonError.OutputTooSmall); }
+    usize n = json.encode_string(text, view_mut(buffer, 0, needed))?;
+    if (n != needed || n > buffer.len) { return Ok(false); }
+    auto quoted = view(buffer, 0, n);
+    json.Kind kind = json.validate(quoted)?;
+    if (kind != json.Kind.String) { return Ok(false); }
+
+    u8[8] restored = [0, 0, 0, 0, 0, 0, 0, 0];
+    usize size = json.decode_string(quoted, 0, view_mut(restored, 0, restored.len))?;
+    if (size > restored.len) { return Ok(false); }
+    return Ok(mem.equal(text, view(restored, 0, size)));
+}
+
+#noalloc #terminates
+i32 main() {
+    // A quote, a backslash, a newline, a zero byte and a four-byte emoji.
+    u8[8] raw = [34, 92, 10, 0, 240, 159, 152, 131];
+    match (round_trip(view(raw, 0, raw.len))) {
+        Ok(valid) => { if (!valid) { return 1; } }
+        Err(code) => { return 2; }
+    }
+    return 0;
+}

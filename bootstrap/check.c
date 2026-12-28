@@ -1247,13 +1247,34 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
                 continue;
             }
         }
-        /* Nominal type identity is specific to the candidate. Recover it
-         * from a new binding, the new callee or the replayed initializer. */
-        bool nominal = prior->type &&
-                       (prior->type->kind == TY_ENUM || prior->type->kind == TY_STRUCT);
-        n->type = nominal ? NULL : prior->type;
+        /* Aggregate and enum types belong to the candidate. Recover them
+         * from the new bindings, fresh callees or replayed initializers. */
+        bool rebind = prior->type && (prior->type->kind == TY_ENUM ||
+                      prior->type->kind == TY_STRUCT || prior->type->kind == TY_ARRAY);
+        n->type = rebind ? NULL : prior->type;
         n->value = prior->value;
         if (n->type_ref) resolve(c,n->type_ref);
+        if (n->kind == N_ARRAY) {
+            replay_body(c,n->args,prior->args);
+            Type *array = type(c,TY_ARRAY,"array");
+            array->length = prior->type->length;
+            array->elem = n->args->type;
+            include_type(c,n,array,array->elem);
+            storage(c,n,array);
+            n->type = array;
+            continue;
+        }
+        if (n->kind == N_INDEX) {
+            replay_body(c,n->left,prior->left);
+            replay_body(c,n->right,prior->right);
+            n->type = n->left->type->elem;
+            continue;
+        }
+        if (n->kind == N_DOT && !prior->binding) {
+            replay_body(c,n->left,prior->left);
+            n->type = USIZE;
+            continue;
+        }
         if (n->kind == N_RECORD) {
             n->binding = named(c,n);
             n->type = n->binding->type;
@@ -1275,13 +1296,13 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
             continue;
         }
         if (n->kind == N_ID || n->kind == N_DOT) {
-            if (nominal) n->type = expr(c,n,NULL);
+            if (rebind) n->type = expr(c,n,NULL);
             else n->binding = n->kind == N_ID ? named(c,n) : qualified_expr(c,n);
             continue;
         }
         if (n->kind == N_CALL) {
             Type *callee = expr(c,n->left,NULL);
-            if (nominal) n->type = callee->elem;
+            if (rebind) n->type = callee->elem;
             if (n->args) replay_body(c,n->args,prior->args);
             execution(c,n->left);
             continue;
@@ -1292,7 +1313,7 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
         if (n->other) replay_body(c,n->other,prior->other);
         if (n->clauses) replay_body(c,n->clauses,prior->clauses);
         if (n->kind == N_LOCAL) {
-            if (nominal) n->type = n->left->type;
+            if (rebind) n->type = n->left->type;
             push(c,&c->locals,n);
         }
     }

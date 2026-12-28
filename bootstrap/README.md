@@ -1,6 +1,6 @@
 # Stage zero
 
-Run `sh bootstrap/stage0.sh` or `make` at the repository root. The build compiles the C99 core and a Linux host adapter. The resulting `build/c100` uses no solver, LLVM library or third-party package. Native builds launch Clang by argument vector and link the matching private runtime object.
+Run `sh bootstrap/stage0.sh` or `make` at the repository root. The build compiles the C99 core and a Linux host adapter. The resulting `build/c100` uses no solver, LLVM library or third-party package. Native builds launch Clang by argument vector and link the matching private runtime object. Native live sessions can opt into the [LLVM shared library](../docs/llvm-live.md) and system linker.
 
 ## Command reference
 
@@ -25,10 +25,10 @@ Run `sh bootstrap/stage0.sh` or `make` at the repository root. The build compile
 | `prove FILE [--strict] [--timeout MS] [--exhaustive FUNCTION] [--json]` | Check safety and contract obligations |
 | `fuzz FILE FUNCTION [--seed N] [--runs N] [--fuel N] [--save PATH] [--from PATH]` | Exercise a pure scalar function, report and shrink a failing input |
 | `replay FILE PATH` | Reproduce a saved witness against matching source |
-| `watch FILE [--native] [--call FUNCTION ARGS... \| --step FUNCTION]` | [Check and optionally call on save](../docs/live.md) |
-| `serve FILE --session NAME [--native]` | Start a [shared live process](../docs/live.md#sharing-a-warm-compiler) |
+| `watch FILE [--native [--llvm-lib ABS_PATH]] [--call FUNCTION ARGS... \| --step FUNCTION]` | [Check and optionally call on save](../docs/live.md) |
+| `serve FILE --session NAME [--native [--llvm-lib ABS_PATH]]` | Start a [shared live process](../docs/live.md#sharing-a-warm-compiler) |
 | `client NAME COMMAND [ARGS...]` | Send one request to a named session |
-| `live FILE [--native]` | Start a versioned line-oriented session |
+| `live FILE [--native [--llvm-lib ABS_PATH]]` | Start a versioned line-oriented session |
 | `test [FILE \| --lint \| --stage 0..3]` | Run the [C100 acceptance suite](../docs/acceptance.md), lint its manifest or execute one file |
 | `fmt FILE` | Run the [C100 formatter](../tools/format.c100) with tokenized braces. Writes to stdout |
 | `doc FILE` | Run the [C100 Markdown generator](../tools/doc.c100) on checked declarations |

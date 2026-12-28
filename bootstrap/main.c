@@ -169,10 +169,11 @@ static int usage(FILE *stream) {
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX | --stdin | --input-file [PATH]] ...\n"
           "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
-          "       c100 serve FILE --session NAME [--root DIR] [--native]\n"
+          "       c100 serve FILE --session NAME [--root DIR] [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 client NAME COMMAND [ARGS...]\n"
-          "       c100 watch FILE [--native] [--root DIR] [--call FUNCTION ARGS... | --step FUNCTION]\n"
-          "       c100 run|ir|llvm|tokens|index|live FILE\n"
+          "       c100 watch FILE [--native [--llvm-lib ABS_PATH]] [--root DIR] [--call FUNCTION ARGS... | --step FUNCTION]\n"
+          "       c100 live FILE [--native [--llvm-lib ABS_PATH]]\n"
+          "       c100 run|ir|llvm|tokens|index FILE\n"
           "       c100 eval|fuzz FILE FUNCTION ... | replay FILE WITNESS\n"
           "       c100 search|describe|examples|capabilities ...\n"
           "       c100 test [FILE | --lint | --stage 0|1|2|3]\n"
@@ -273,6 +274,8 @@ static int driver(Context *c, int argc, char **argv) {
         else if (build && EQS(arg,"--shared")) o.shared = true;
         else if (serving && EQS(arg,"--session") && !session && i+1<argc) session = argv[++i];
         else if ((serving || watching || EQS(cmd,"live")) && EQS(arg,"--native")) o.shared = true;
+        else if ((serving || watching || EQS(cmd,"live")) && EQS(arg,"--llvm-lib") &&
+                 i+1<argc && !o.llvm_lib && argv[i+1][0]=='/') o.llvm_lib = argv[++i];
         else if (watching && (EQS(arg,"--call") || EQS(arg,"--step")) && i+1<argc) {
             if (argc-i>258 || (EQS(arg,"--step") && i+2!=argc)) return usage(stderr);
             size_t size = 6;
@@ -295,6 +298,7 @@ static int driver(Context *c, int argc, char **argv) {
     if (o.cache_dir && (!*o.cache_dir || async || o.shared || o.core || o.host)) return usage(stderr);
     if (async && (o.shared || o.core || o.host)) return usage(stderr);
     o.executable = !async && (run || (build && !o.shared && !o.core));
+    if (o.llvm_lib && !o.shared) return usage(stderr);
     if (serving) return session ? serve(&o,session) : usage(stderr);
     if (watching) return watch(&o,action);
     if (EQS(cmd,"live")) return live(&o);

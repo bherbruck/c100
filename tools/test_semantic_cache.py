@@ -284,6 +284,38 @@ i32 answer(){
         assert query("call answer")["value"] == 45
 
 
+def array_edits(src, native):
+    source = """module values;
+enum Direction { East, West };
+type Pair=Direction[2];
+Pair pair(){return [Direction.West,Direction.East];}
+Direction first(Pair p){return p[0];}
+i32 answer(){
+    Pair v=pair();
+    auto p=[Direction.East,first(v)];
+    u8[2] a=[252,253];
+    v[0]=p[0];
+    if(p.len==2 && v[0]==Direction.East && p[1]==Direction.West){return cast<i32>(a[0]);}
+    return 0;
+}
+i32 trap(){return cast<i32>([1,2][2]);}
+i32 bump(){return 1;}
+"""
+    with session(src, source, 5, native) as (query, reload):
+        for i in range(5):
+            shifted = "/* shift 🌎 */\n" * i + source.replace("return 1;",f"return {i+2};")
+            counts(reload(i+1, shifted), 4, 1)
+            assert query("call answer")["value"] == 252
+            trap = query("call trap")
+            assert trap["trap"] == "T0006", trap
+            assert shifted.encode()[trap["start"]:trap["end"]] == b"[1,2][2]", trap
+        assert not reload(6, shifted.replace("Direction[2]", "Direction[3]"))["ok"]
+        assert not reload(6, shifted.replace("Pair pair()", "i32 pair()"))["ok"]
+        assert query("call answer")["value"] == 252
+        counts(reload(6, shifted.replace("252","251")), 4, 1)
+        assert query("call answer")["value"] == 251
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="semantic-cache-") as tmp:
         src = Path(tmp) / "edit.c100"
@@ -295,6 +327,8 @@ def main():
         enum_edits(src, True)
         record_edits(src, False)
         record_edits(src, True)
+        array_edits(src, False)
+        array_edits(src, True)
     print("Semantic reuse, effect propagation, fresh diagnostics, offsets and conservative fallback passed")
 
 

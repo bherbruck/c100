@@ -21,7 +21,7 @@ i32 main() {
 
 ## Try it
 
-Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.10 distribution](docs/0.10.md), skip the first command.
+Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.11 distribution](docs/0.11.md), skip the first command.
 
 ```sh
 sh bootstrap/stage0.sh
@@ -58,7 +58,7 @@ The midpoint evaluation prints `42`. The interpreter and compiled program exit s
 | `make sanitize` | Repeat the suite with a stage-zero compiler instrumented by AddressSanitizer and UndefinedBehaviorSanitizer |
 | `make ci` | Run the normal, sanitized and distribution checks used by continuous integration |
 | `make bootstrap` | Build stages 1–3, compare token boundaries, intermediate output and executable bytes, test stages 2 and 3 |
-| `make dist` | Run bootstrap, package the binaries and matching source in `build/c100-0.10-linux-x86_64.tar.gz`, then smoke-test an extracted copy |
+| `make dist` | Run bootstrap, package the binaries and matching source in `build/c100-0.11-linux-x86_64.tar.gz`, then smoke-test an extracted copy |
 | `make bench` | Print measurements for 100, 1,000 and 10,000 functions |
 | `make clean` | Remove the generated build directory |
 
@@ -90,12 +90,12 @@ The initial result is 1. Changing the lower bound from 48 to 49 makes it 0. This
 | Embedding | [Freestanding objects](docs/freestanding.md), [byte parser](examples/packet.c100), [CSV fields](docs/csv.md), [JSON documents](docs/json.md), [borrowed callbacks](examples/borrowed.c100) |
 | Protocols | [HTTP/1.1 lines and headers](docs/http.md), [WebSocket frame headers](docs/ws.md), [async messages](docs/stream.md), [Base64](docs/base64.md), [URL components](docs/url.md) |
 | Library | [Portable modules](std/README.md), [API discovery](docs/discovery.md), [module imports](examples/modules.c100) |
-| Live development | [Interpreter and native reload, editor and MCP protocol](docs/live.md), [interpreter measurements](bench/results.md), [native patch measurements](bench/patch-results.md) |
+| Live development | [Interpreter and native reload, editor and MCP protocol](docs/live.md), [interpreter measurements](bench/results.md), [native patch measurements](bench/patch-results.md), [optional LLVM library](docs/llvm-live.md), [error recovery](bench/diagnostics-results.md) |
 | Verification | [Counterexamples, replay, strict and exhaustive verification](docs/verification.md), [loop termination](examples/count.c100) |
 | Self-hosting | [Frozen profile and reproducibility](compiler/README.md), [C100 compiler source](compiler/seed.c100), [host ABI](docs/ffi.md) |
 
-The [original roadmap](docs/roadmap.md) and [compiler design](docs/compiler.md) describe a longer-term architecture. Stage zero supports the wider draft language. Stages 1–3 implement the seed with [project imports](examples/project/main.c100), [nominal enums](examples/seed_enums.c100), [structs](examples/seed_structs.c100), contracts and thin callbacks. Live updates reuse syntax, eligible function checks, IR, selected proofs and synchronous native functions. [Named sessions](docs/live.md#sharing-a-warm-compiler) keep these results available between clients. Live state is one host-owned `i32`. A general foreign interface, persistent semantic and proof caches, background verification and cross-target execution are future work. The checker and proof engines have conservative limits. They provide no proof of compiler or native machine-code correctness.
+The [original roadmap](docs/roadmap.md) and [compiler design](docs/compiler.md) describe a longer-term architecture. Stage zero supports the wider draft language. Stages 1–3 implement the seed with [project imports](examples/project/main.c100), [nominal enums](examples/seed_enums.c100), [structs](examples/seed_structs.c100), [fixed arrays](examples/seed_arrays.c100), contracts and thin callbacks. Live updates reuse syntax, eligible function checks, IR, selected proofs and synchronous native functions. [Named sessions](docs/live.md#sharing-a-warm-compiler) keep these results available between clients. Live state is one host-owned `i32`. A general foreign interface, persistent semantic and proof caches, background verification and cross-target execution are future work. The checker and proof engines have conservative limits. They provide no proof of compiler or native machine-code correctness.
 
 No project license has been selected.
 
-Stage zero 0.10 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md) and virtual time. General OS event handling, parallel execution and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.
+Stage zero 0.11 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md) and virtual time. General OS event handling, parallel execution and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.

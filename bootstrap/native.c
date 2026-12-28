@@ -215,9 +215,18 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
     }
     int hit = o->cache_dir ? build_cache_lookup(c,&cache,o,parent,cmd) : 0;
     if (hit < 0) goto done;
-    if ((!hit && spawn_tool(cmd)) || lstat(out, &dst) || !S_ISREG(dst.st_mode) || !dst.st_size ||
+    int failure = 0;
+    if (o->llvm_lib) {
+        if (!o->shared || o->core || o->host || o->cache_dir || strcmp(o->opt,"0")) goto done;
+        char *obj = arena_alloc(c,strlen(tmp)+16);
+        sprintf(obj,"%s/unit.o",tmp);
+        failure = live_object(o->llvm_lib,ll,obj,out,rt,p->tasks ? cmd[8] : NULL);
+        unlink(obj);
+    } else if (!hit) failure = spawn_tool(cmd);
+    if (failure || lstat(out, &dst) || !S_ISREG(dst.st_mode) || !dst.st_size ||
         (!o->core && access(out, X_OK))) {
-        fputs("c100: Clang failed to produce the requested output\n", stderr);
+        fputs(o->llvm_lib ? "c100: LLVM live build failed\n" :
+              "c100: Clang failed to produce the requested output\n", stderr);
         goto done;
     }
     if (cache && !build_cache_prepare(cache,hit)) goto done;

@@ -15,12 +15,12 @@
 typedef struct {
     const char *target, *opt;
     unsigned runtime_abi, effect_version;
-    bool native, host;
+    bool native, host, llvm;
 } Configuration;
 
 static bool same_config(Configuration a, Configuration b) {
     return a.runtime_abi == b.runtime_abi && a.effect_version == b.effect_version &&
-           a.native == b.native && a.host == b.host && !strcmp(a.target,b.target) &&
+           a.native == b.native && a.llvm == b.llvm && a.host == b.host && !strcmp(a.target,b.target) &&
            !strcmp(a.opt,b.opt);
 }
 
@@ -241,8 +241,8 @@ static void respond(Snapshot *s, const char *err, Context *candidate) {
     fprintf(s->out,",\"semantic_reused\":%u,\"semantic_checked\":%u",
             s->ctx.semantic_reused,s->ctx.semantic_checked);
     if (s->image)
-        fprintf(s->out,",\"native_emitted\":%u,\"native_images\":%u",
-                patch_emitted(s->image),patch_images(s->image));
+        fprintf(s->out,",\"native_emitted\":%u,\"native_images\":%u,\"native_backend\":\"%s\"",
+                patch_emitted(s->image),patch_images(s->image),s->config.llvm ? "llvm" : "clang");
     fputs("}\n",s->out);
 }
 
@@ -252,7 +252,7 @@ static bool publish(Snapshot *current, Options o, Watch *files) {
         return false;
     }
     Configuration config = {C100_TARGET, o.opt, C100_RUNTIME_ABI,
-                            EFFECT_SUMMARY_VERSION, o.shared, o.host != NULL};
+                            EFFECT_SUMMARY_VERSION, o.shared, o.host != NULL, o.llvm_lib != NULL};
     if (current->p && (!same_config(current->config,config) || current->rev == UINT_MAX)) {
         respond(current,"incompatible configuration, restart required",NULL);
         return false;

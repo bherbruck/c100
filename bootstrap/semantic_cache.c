@@ -83,6 +83,7 @@ static bool scalar(const Type *t) {
  * ordinary checking path. */
 static bool replay_type(const Type *t) {
     if (scalar(t)) return true;
+    if (t->kind==TY_ARRAY) return scalar(t->elem);
     if (t->kind != TY_STRUCT) return false;
     for (const Node *p=t->decl->params; p; p=p->next)
         if (!scalar(p->type)) return false;
@@ -122,7 +123,8 @@ static bool simple(const Node *n, const SemanticChanges *changes, bool arguments
         }
         if (n->type && !primitive(n->type)) {
             if (!replay_type(n->type) || (n->kind != N_ID && n->kind != N_DOT &&
-                n->kind != N_LOCAL && n->kind != N_CALL && n->kind != N_RECORD)) return false;
+                n->kind != N_LOCAL && n->kind != N_CALL && n->kind != N_RECORD &&
+                n->kind != N_ARRAY && n->kind != N_INDEX)) return false;
         }
         switch (n->kind) {
         case N_CALL:
@@ -131,13 +133,20 @@ static bool simple(const Node *n, const SemanticChanges *changes, bool arguments
                 changed(changes,n->left->binding) || !simple(n->args,changes,true))
                 return false;
             continue;
+        case N_ARRAY:
+            if (!simple(n->args,changes,false)) return false;
+            continue;
+        case N_INDEX:
+            if (n->left->type->kind!=TY_ARRAY) return false;
+            break;
         case N_RECORD:
             for (const Node *a=n->args; a; a=a->next)
                 if (!simple(a->left,changes,false)) return false;
             continue;
         case N_DOT:
-            if (!n->binding) return false;
-            if (n->binding->kind == N_FIELD) {
+            if (!n->binding) {
+                if (n->left->type->kind!=TY_ARRAY || !simple(n->left,changes,false)) return false;
+            } else if (n->binding->kind == N_FIELD) {
                 if (n->left->type->kind != TY_STRUCT || !simple(n->left,changes,false)) return false;
             } else if (n->binding->kind != N_CONST && n->binding->kind != N_MEMBER)
                 return false;

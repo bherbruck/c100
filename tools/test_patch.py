@@ -59,8 +59,11 @@ os.execvp(cc, [cc, *sys.argv[1:]])
 
 
 @contextmanager
-def session(src, env=None):
-    with subprocess.Popen([CC, "live", src, "--native"], text=True, env=env,
+def session(src, env=None, library=None):
+    args = [CC, "live", src, "--native"]
+    if library:
+        args += ["--llvm-lib", library]
+    with subprocess.Popen(args, text=True, env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE) as proc:
         def request(cmd=None):
@@ -144,7 +147,7 @@ def replacements(src):
         assert request("call capture 38")["value"] == 74
 
 
-def retirement(src):
+def retirement(src, library=None):
     count = 33
 
     def source(n):
@@ -153,7 +156,7 @@ def retirement(src):
         return "module many;\n" + "\n".join(funcs) + f"\ni32 sum(){{return {total};}}\n"
 
     src.write_text(source(0))
-    with session(src) as (proc, request):
+    with session(src, library=library) as (proc, request):
         assert request()["native_emitted"] == count + 1
         handle = request("handle sum")["handle"]
         for n in range(1, count + 1):
@@ -168,10 +171,10 @@ def retirement(src):
             assert len(paths) == reply["native_images"], (paths, reply)
 
 
-def async_fallback(src):
+def async_fallback(src, library=None):
     example = (ROOT / "examples/async.c100").read_text()
     src.write_text(example)
-    with session(src) as (_, request):
+    with session(src, library=library) as (_, request):
         assert request()["native_emitted"] == 2
         src.write_text(example.replace("a + b", "a + b + 1"))
         reply = request("reload 1")

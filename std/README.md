@@ -70,7 +70,9 @@ incrementally received prefix. It returns offsets and a separator. The
 tokens. It validates UTF-8, escapes, number spelling and document structure.
 The [example](../examples/json_tokens.c100) validates an object and extracts
 the byte span of a number. The [member example](../examples/json_members.c100)
-iterates a document and decodes strings into caller-owned storage.
+iterates a document and decodes strings into caller-owned storage. The
+[encoder example](../examples/json_encode.c100) measures a string,
+escapes it and round-trips the result through the decoder.
 
 ## Decoding UTF-8
 

@@ -26,7 +26,7 @@ The generator uses a chain of up to 400 calls, one fan-out function calling an e
 | syntax | Append an unterminated comment and confirm source rejection |
 | repair | Submit a malformed comment, then time its repair and a changed return value |
 
-The clock starts after the source write completes, immediately before sending the reload request. It stops after receiving and decoding the reply, then again after the changed function returns. Each call's result and revision must match the edit. Rejections leave the active generation unchanged. They have no first-call measurement. The counters for rejected candidates describe the previous generation, so those cells are left blank. Syntax reuse counts declarations, including the shared record. IR and proof reuse count functions. Semantic counters report scalar bodies replayed and named bodies fully checked. Both record accessors require fresh checks in this generator.
+The clock starts after the source write completes, immediately before sending the reload request. It stops after receiving and decoding the reply, then again after the changed function returns. Each call's result and revision must match the edit. Rejections leave the active generation unchanged. They have no first-call measurement. The counters for rejected candidates describe the previous generation, so those cells are left blank. Syntax reuse counts declarations, including the shared record. IR and proof reuse count functions. Semantic counters report bodies replayed and named bodies fully checked. Both record accessors qualify for reuse on a private leaf edit.
 
 Reported percentiles use nearest rank. Peak resident memory is the live process's Linux VmHWM for all edit classes at a given size. Native compilation and linking are separate single samples on the final repaired source and are sensitive to host load. The recorded machine is a shared cloud instance. Compare these figures with repeated runs on the intended development host before drawing performance conclusions.
 
@@ -51,6 +51,17 @@ and compares fresh evaluation, explicit live reload and automatic watch. See als
 Run `python3 bench/patch.py` for the [native publication measurements](patch-results.md).
 A saved handle exercises an unchanged call chain after every patch. The benchmark checks the number
 of emitted functions and loaded images. The cold sample includes startup and a full native build.
+
+The [optional LLVM library](../docs/llvm-live.md) runs the same
+[compiler](seed-llvm.md) and [generated](patch-llvm.md) trials. The
+measurement includes the system linker. See the command at the end
+of each report for the exact sample count and library choice.
+
+## Rejection and repair
+
+Run `python3 bench/diagnostics.py` to reproduce [diagnostics and
+recovery](diagnostics-results.md) on the compiler and the acceptance
+runner. Add `--raw build/diagnostics.jsonl` to retain individual trials.
 
 ## Native executable cache
 

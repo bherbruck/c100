@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -21,11 +22,15 @@ def measure(cc, src, size, args):
     variant = program(size)
     src.write_bytes(variant(0))
     before = perf_counter_ns()
-    proc = subprocess.Popen([cc, "live", src, "--native"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    cmd = [cc, "live", src, "--native"]
+    if args.llvm_lib:
+        cmd.extend(["--llvm-lib", args.llvm_lib])
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     try:
         ready = json.loads(proc.stdout.readline())
         cold = perf_counter_ns() - before
-        require(ready, revision=1, native_emitted=size, native_images=1)
+        require(ready, revision=1, native_emitted=size, native_images=1,
+                native_backend="llvm" if args.llvm_lib else "clang")
         handle = round_trip(proc, "handle main")["handle"]
         require(round_trip(proc, f"call {handle}"), revision=1, value=0)
         published, called, replies = [], [], []
@@ -63,7 +68,11 @@ def main():
     parser.add_argument("--sizes", type=int, nargs="+", default=[100, 1000, 10000])
     parser.add_argument("--samples", type=int, default=10)
     parser.add_argument("--warmup", type=int, default=2)
+    parser.add_argument("--llvm-lib", type=Path, help="absolute LLVM shared library for native sessions")
     args = parser.parse_args()
+    if args.llvm_lib:
+        args.llvm_lib = args.llvm_lib.resolve(strict=True)
+    option = f" --llvm-lib {shlex.quote(str(args.llvm_lib))}" if args.llvm_lib else ""
     if min(args.sizes) < 10 or args.samples < 1 or args.warmup < 0:
         parser.error("expected at least ten functions, positive samples and nonnegative warmup")
     times, counters = [], []
@@ -86,7 +95,7 @@ def main():
     print("Peak memory covers the live process.\n")
     table(["Functions", "Cold ms", "Warm publication ms", "Through first call ms", "Peak KiB"], times)
     print("\nTiming starts after the source write, immediately before sending the reload "
-          "request. Publication includes checking, LLVM emission, Clang compilation, linking "
+          "request. Publication includes checking, LLVM emission, object generation, linking "
           "and loading. First call includes publication and one `call leaf` response.\n")
     print("Every edit must publish one new function, keep two images and return the new "
           "value. Outside the timed interval, a handle saved before the first edit calls "
@@ -101,13 +110,16 @@ def main():
     flags = os.environ.get("CFLAGS") or "-O2 -g"
     clang = os.environ.get("C100_CLANG") or "clang"
     print("## Reproduction\n")
-    print(f"{cpu}, {platform.system()} {platform.machine()}, {version(clang, '-dumpmachine')}.")
+    print(f"{cpu}, {platform.system()} {platform.machine()}.")
     print(f"Python {platform.python_version()}, seed {SEED}.")
     print(f"Host compiler {version(os.environ.get('CC') or 'cc', '--version')} with `{flags}`.")
-    print(f"Native backend {version(clang, '--version')} with `-O0`.\n")
+    if args.llvm_lib:
+        print(f"Native backend `{args.llvm_lib}` and {version('ld','--version')} with `-O0`.\n")
+    else:
+        print(f"Native backend {version(clang, '--version')} with `-O0`.\n")
     print(f"    make -B CFLAGS='{flags}' all")
     print(f"    CFLAGS='{flags}' python3 bench/patch.py --warmup {args.warmup} --samples "
-          f"{args.samples} --sizes {' '.join(map(str, args.sizes))}")
+          f"{args.samples} --sizes {' '.join(map(str, args.sizes))}{option}")
 
 
 if __name__ == "__main__":

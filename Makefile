@@ -111,6 +111,7 @@ test: all
 	python3 tools/test_json.py $(TEST_CC)
 	python3 tools/test_json_document.py $(TEST_CC)
 	python3 tools/test_json_members.py $(TEST_CC)
+	python3 tools/test_json_encode.py $(TEST_CC)
 	python3 tools/test_async.py $(TEST_CC)
 	python3 tools/test_async_sema.py $(TEST_CC)
 	python3 tools/test_async_metadata.py $(TEST_CC)
@@ -144,6 +145,7 @@ bootstrap: all
 	python3 tools/test_seed_modules.py
 	python3 tools/test_seed_enums.py
 	python3 tools/test_seed_structs.py
+	python3 tools/test_seed_arrays.py
 
 .PHONY: dist bench
 dist: bootstrap
