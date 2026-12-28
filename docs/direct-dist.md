@@ -2641,9 +2641,11 @@ Each attempt resolves the graph and checks the current pin. The watcher
 also probes the supplied certificate path, even if it was missing during
 the last attempt. Replacing only that file triggers another check. A
 rejected proof prevents the action from running. Guarded sessions
-recheck the whole program. An unguarded single module can reuse the
-same [scalar bodies](#watch-a-file-in-the-interpreter) as a file watch.
-Unguarded imported graphs use the [project rules](#reuse-scalar-bodies-across-imports).
+always recheck the selected function and replay its proof. Unchanged
+scalar bodies around a guarded quotient follow the
+[project rules](#reuse-scalar-bodies-across-imports). An unguarded
+single module can reuse the same [scalar bodies](#watch-a-file-in-the-interpreter)
+as a file watch.
 To share the session across clients, use
 [serve with --watch](#share-a-project-entry).
 

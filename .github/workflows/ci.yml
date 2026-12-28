@@ -444,6 +444,10 @@ jobs:
           python3 tools/test_project_entry.py --standalone build/c100-ir-linux-x86_64/bin/c100
           python3 tools/test_seed_project_watch.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100 --trace
           python3 tools/test_project_watch.py --standalone build/c100-ir-linux-x86_64/bin/c100
+          python3 tools/test_project_bench.py --standalone build/c100-ir-linux-x86_64/bin/c100
+          python3 tools/test_project_coverage.py --standalone build/c100-ir-linux-x86_64/bin/c100
+          python3 tools/test_project_fuzz.py --standalone build/c100-ir-linux-x86_64/bin/c100
+          python3 tools/test_mcp.py --standalone build/c100-ir-linux-x86_64/bin/c100
           python3 tools/test_seed_mcp.py --stream "$direct" --zero build/c100 --trace
           python3 tools/test_service.py --standalone
           python3 tools/test_async_sema.py build/c100-ir-linux-x86_64/bin/c100
