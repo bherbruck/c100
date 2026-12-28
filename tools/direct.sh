@@ -16,6 +16,7 @@ usage() {
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
+        'c100 prove FILE --certificate-coverage --json [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certify NAME -o CERT [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME CERT [--root DIR] [--locked PIN] [--json]' \
         'c100 live FILE [--require-cert NAME CERT]' \
@@ -340,6 +341,10 @@ perform() {
                 replay "$proof_target" "$work/product" > "$work/report" ;;
             40) replay "$proof_target" "$certificate" ;;
             41) cat "$work/report" ;;
+            60)
+                if [ -n "$pin" ]; then compile --certificate-coverage-project-locked
+                else compile --certificate-coverage-project
+                fi ;;
             42) scratch; compile --linux-loopback-tls-project > "$work/module.ll" ;;
             43) scratch; compile --linux-loopback-tls-project-locked > "$work/module.ll" ;;
             44) scratch; compile --linux-loopback-tls-lock > "$work/product" ;;

@@ -41,6 +41,7 @@ const i32 LIVE = 26;
 const i32 PROVE = 27;
 const i32 REPLAY = 28;
 const i32 CERTIFY = 29;
+const i32 COVERAGE = 46;
 const i32 JSON = 30;
 const i32 LOOPBACK_TLS = 31;
 const i32 TLS_FILES = 32;
@@ -94,6 +95,11 @@ i32 keyword(i32 start, i32 end) {
     if (size == 5 && a == 112114111 && b == 118101000) { return PROVE; }
     // replay-proof
     if (size == 12 && a == 114101112 && b == 108097121 && c == 45112114 && triple(start+9,end) == 111111102) { return REPLAY; }
+    // --certificate-coverage
+    if (size == 22 && a == 45045099 && b == 101114116 && c == 105102105 &&
+        triple(start+9,end) == 99097116 && triple(start+12,end) == 101045099 &&
+        triple(start+15,end) == 111118101 && triple(start+18,end) == 114097103 &&
+        triple(start+21,end) == 101000000) { return COVERAGE; }
     // --certify
     if (size == 9 && a == 45045099 && b == 101114116 && c == 105102121) { return CERTIFY; }
     // --json
@@ -205,6 +211,7 @@ const i32 VM_LIVE = 38;
 const i32 ISSUE_CERT = 39;
 const i32 VERIFY_CERT = 40;
 const i32 PRINT_CERT = 41;
+const i32 COVERAGE_REPORT = 60;
 const i32 TLS_COMPILE = 42;
 const i32 TLS_PINNED = 43;
 const i32 TLS_LOCK = 44;
@@ -572,6 +579,7 @@ i32 certificatePlan(i32 command, i32 cursor) {
     i32 root = 0;
     i32 pin = 0;
     bool report = false;
+    bool scan = false;
     if (!issue) {
         i32 target = end+1;
         end = limit(target);
@@ -586,6 +594,7 @@ i32 certificatePlan(i32 command, i32 cursor) {
         if (end < 0) { return 2; }
         i32 key = keyword(flag,end);
         count = count+1;
+        if (issue && key == COVERAGE && !scan) { scan = true; continue; }
         if (key == JSON && !report) { report = true; continue; }
         i32 start = end+1;
         end = limit(start);
@@ -601,6 +610,11 @@ i32 certificatePlan(i32 command, i32 cursor) {
         return 2;
     }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
+    if (scan) {
+        if (!report || name != 0 || output != 0) { return 2; }
+        send(count); send(root); send(pin); send(0); send(COVERAGE_REPORT);
+        return io_finish();
+    }
     if (issue && (name == 0 || output == 0)) { return 2; }
     send(count); send(root); send(pin); send(output);
     if (issue) {

@@ -183,6 +183,49 @@ and omit descriptor 5. These modes use the ordinary project limits and
 resolver. Evidence is read separately from the source graph. Missing,
 truncated, oversized or nonregular evidence fails replay.
 
+## Scanning a module
+
+The standalone driver reports the certificate status of every named
+function in a checked entry file. With the direct installation on PATH,
+run these commands from the checkout.
+
+```sh
+c100 prove examples/midpoint.c100 --certificate-coverage --json
+c100 prove examples/numerical/product_add.c100 --certificate-coverage --json --locked build/product.lock
+```
+
+Use `--root DIR` for a different import root. The scan checks the source
+graph once. It visits private and public declarations, async functions
+and generic templates in source order. Specializations, anonymous bodies
+and imported functions do not add rows. The seed still requires at least
+one concrete use of every generic template. Source errors and mandatory
+proof failures return a diagnostic with no partial inventory.
+
+Each root gets a fresh proof graph and candidate. The checker counts
+serialized evidence bytes and replays the rows in memory without writing
+artifacts or consulting a proof cache. The schema 1 report uses
+`scope: "root-source-functions"` and the following outcomes.
+
+| Row | Meaning | Effect on exit status |
+| --- | --- | --- |
+| `checked` | All listed claims passed replay. | 0 |
+| `unsupported` | No implemented rule matches this declaration. | 0 |
+| `rejected` | A recognized proposition failed verification. | 1 |
+| `tool failure` | The candidate exceeded 8 KiB. The row records the limit and the next declaration still runs. | 2 |
+
+The highest status wins. An empty module succeeds. Read
+`summary.checked` and `summary.unsupported` alongside `ok`. A successful
+scan can contain functions with no replayed claims. Use `--require-cert`
+when specific evidence is mandatory. The standalone scan covers one
+entry at a time. The stage-zero driver retains the broader
+[rule matrix](certificate-coverage.md), strict symbolic verification and
+project-directory aggregation.
+
+The raw single-file form is `c100-ir --certificate-coverage`. For a file
+with imports use `--certificate-coverage-project` or
+`--certificate-coverage-project-locked` with the same source and
+directory descriptors as issuance.
+
 ## Reading a refusal
 
 Both commands run the ordinary seed checker, including mandatory
