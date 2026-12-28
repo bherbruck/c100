@@ -2266,7 +2266,22 @@ Use the current revision from `status`. Exactly one of two competing
 reloads with the same base can succeed. Clients can use the live
 `call`, `step` and `handle` commands. State and handles belong to the
 server. The source path and any `--require-cert FUNCTION CERT` pair
-are fixed at launch. Put that pair after `--watch` when using both.
+are fixed at launch. For synchronous native execution, start the
+server with the absolute paths to trusted LLVM and linker executables.
+
+```sh
+bin/c100 serve examples/midpoint.c100 --session math --watch \
+    --native /usr/bin/llc /usr/bin/ld --require-cert midpoint build/mid.cert
+```
+
+The server pins both tools before publishing its first revision. A missing
+tool, failed build or rejected proof cannot start an interpreted session.
+Subsequent failed edits keep the old native image. Use `--extend` to
+allow private additions. The file server accepts its options in any
+order after the session name. The raw forms are `--serve NAME FILE`
+and `--serve-watch NAME FILE`, optionally followed by the two absolute
+tool paths, then the optional certificate triple.
+
 The live single-module restrictions apply. Async tasks can run with
 [manual reload](#resume-a-task-from-another-client) or with
 [automatic updates](#save-an-edit-while-a-task-runs).

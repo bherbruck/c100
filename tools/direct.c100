@@ -382,7 +382,6 @@ const i32 PUBLISH_INSTALL = 85;
 const i32 WRITE_DIST = 86;
 const i32 COMPARE_DIST = 87;
 const i32 START_SESSION = 52;
-const i32 REQUIRE_SESSION = 53;
 const i32 CLIENT_REQUEST = 54;
 const i32 WATCH_FILE_STATUS = 135;
 const i32 WATCH_FILE_CALL = 136;
@@ -391,7 +390,6 @@ const i32 WATCH_STATUS = 119;
 const i32 WATCH_CALL = 120;
 const i32 WATCH_STEP = 121;
 const i32 WATCH_SESSION = 55;
-const i32 WATCH_REQUIRED = 56;
 const i32 START_MCP = 57;
 const i32 CHECKED_INDEX = 58;
 const i32 BINDINGS = 186;
@@ -1576,39 +1574,31 @@ i32 sessionPlan(i32 command,i32 end) {
     i32 name=end+1;
     end=limit(name);
     if (end<0 || end-name>64) { return 2; }
+    i32 backend=0;
+    i32 guards=0;
     if (server) {
         action=START_SESSION;
-        if (io_read(end+1)>0) {
-            i32 next=limit(end+1);
-            if (next<0) { return 2; }
-            if (keyword(end+1,next)==EXTEND) {
-                end=next;
-                count=count+1;
-                grow=true;
-            }
-        }
-        if (io_read(end+1)>0) {
-            i32 option=end+1;
-            i32 next=limit(option);
-            if (next<0) { return 2; }
-            if (keyword(option,next)==WATCH) {
-                end=next;
-                count=count+1;
-                action=WATCH_SESSION;
-            }
-        }
-        if (io_read(end+1)>0) {
+        while (io_read(end+1)>0) {
             i32 flag=end+1;
             end=limit(flag);
-            if (end<0 || keyword(flag,end)!=REQUIRE_CERT) { return 2; }
-            i32 fnName=end+1;
-            end=limit(fnName);
-            if (end<0 || requirementName(fnName,end)<0) { return 2; }
+            if (end<0) { return 2; }
+            i32 key=keyword(flag,end);
+            count=count+1;
+            if (key==EXTEND && !grow) { grow=true; continue; }
+            if (key==WATCH && action==START_SESSION) { action=WATCH_SESSION; continue; }
+            i32 first=end+1;
+            end=limit(first);
+            if (end<0) { return 2; }
+            if (key==NATIVE_FLAG && backend==0) {
+                if (io_read(first)!=47 || io_read(end+1)!=47) { return 2; }
+                backend=count+1;
+            } else {
+                if (key!=REQUIRE_CERT || guards!=0 || !addRequirement(0,count+1,first,end)) { return 2; }
+                guards=1;
+            }
             end=limit(end+1);
             if (end<0) { return 2; }
-            count=count+3;
-            if (action==WATCH_SESSION) { action=WATCH_REQUIRED; }
-            else { action=REQUIRE_SESSION; }
+            count=count+2;
         }
     } else {
         while (io_read(end+1)>0) {
@@ -1620,8 +1610,9 @@ i32 sessionPlan(i32 command,i32 end) {
     }
     if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
     send(count); send(0); send(0); send(0);
-    if (grow) { send(EXTEND); send(5); }
+    if (grow) { send(EXTEND); send(0); }
     send(action);
+    if (server) { send(backend); emitRequirements(guards); }
     return io_finish();
 }
 

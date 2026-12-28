@@ -50,7 +50,7 @@ help_text() {
         'c100 prove FILE --certificate-coverage --json [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certify NAME -o CERT [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME[@RULE] CERT [--root DIR] [--locked PIN] [--json]' \
-        'c100 serve FILE --session NAME [--extend] [--watch] [--require-cert FUNCTION[@RULE] CERT]' \
+        'c100 serve FILE --session NAME [--extend] [--watch] [--native /path/to/llc /path/to/ld] [--require-cert FUNCTION[@RULE] CERT]' \
         'c100 serve --project DIR --session NAME [--extend] [--watch] [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
         'c100 watch FILE [--extend] [--root DIR] [--locked PIN] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 watch --project DIR [--extend] [--locked DIR] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
@@ -100,7 +100,6 @@ EOF
         case $at in
             0) ;;
             3) cmd=$1; file=$2; shift 3; set -- "$cmd" "$file" "$@" ;;
-            5) cmd=$1; file=$2; flag=$3; name=$4; shift 5; set -- "$cmd" "$file" "$flag" "$name" "$@" ;;
             *) fail 'invalid extension plan' ;;
         esac
         growth=--extend ;;
@@ -437,12 +436,21 @@ EOF
             exec "$bin/c100-ir" ${growth:+"$growth"} --watch-project-locked "$@" < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins"
         fi
         exec "$bin/c100-ir" ${growth:+"$growth"} --watch-project "$@" < /dev/null 3< "$root" 4< "$bin/.." ;;
-    '172 '*|'173 '*)
-        directory "$3"
-        root=$path
-        name=$5
-        option=--serve-project
-        if [ "${actions%% *}" = 173 ]; then option=--serve-project-watch; fi
+    '52 '*|'55 '*|'172 '*|'173 '*)
+        case ${actions%% *} in
+            52|55)
+                source=$2
+                resolve_source "$@"
+                name=$4
+                option=--serve
+                if [ "${actions%% *}" = 55 ]; then option=--serve-watch; fi ;;
+            *)
+                directory "$3"
+                root=$path
+                name=$5
+                option=--serve-project
+                if [ "${actions%% *}" = 173 ]; then option=--serve-project-watch; fi ;;
+        esac
         if [ "$pinarg" != 0 ]; then
             pick "$pinarg" "$@"
             directory "$selected"
@@ -461,6 +469,9 @@ EOF
             set -- "$llc" "$selected"
         fi
         if [ -n "$options" ]; then set -- "$@" --require-cert "$selector" "$evidence"; fi
+        case $op in
+            52|55) exec "$bin/c100-ir" ${growth:+"$growth"} "$option" "$name" "$source" "$@" ;;
+        esac
         if [ "$pinarg" != 0 ]; then
             exec "$bin/c100-ir" ${growth:+"$growth"} "$option" "$name" "$@" < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins"
         fi
@@ -1821,8 +1832,6 @@ if [ -n "$native_cache" ]; then
     cache_pin=$pin
 fi
 case $actions in
-    55) exec "$bin/c100-ir" ${growth:+"$growth"} --serve-watch "$4" "$source" ;;
-    56) exec "$bin/c100-ir" ${growth:+"$growth"} --serve-watch "$4" "$source" --require-cert "$7" "$8" ;;
     96|97|'96 '*|'97 '*|'114 '*|'115 '*)
         read -r op options <<EOF
 $actions
@@ -1854,8 +1863,6 @@ EOF
     103) exec "$bin/c100-ir" ${growth:+"$growth"} --live-native "$source" "$4" "$5" --require-cert "$7" "$8" ;;
     104) exec "$bin/c100-ir" ${growth:+"$growth"} --live-native "$source" "$7" "$8" --require-cert "$4" "$5" ;;
     58) exec "$bin/c100-ir" --symbols < "$source" ;;
-    52) exec "$bin/c100-ir" ${growth:+"$growth"} --serve "$4" "$source" ;;
-    53) exec "$bin/c100-ir" ${growth:+"$growth"} --serve "$4" "$source" --require-cert "$6" "$7" ;;
     48) exec "$bin/c100-ir" ${growth:+"$growth"} --live "$source" --require-cert "$4" "$5" ;;
     '47 '*' 164') guarded_check_json "$@" ;;
     '47 '*) proof_snapshot ;;

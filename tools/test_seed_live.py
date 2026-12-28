@@ -1948,6 +1948,50 @@ def shared_sessions(folder):
             finally:
                 if proc.poll() is None:
                     proc.kill()
+        # Native tools are fixed by the server. Clients cannot change the
+        # tool paths, the source, or the guard during a reload.
+        from test_seed_native import tool_env
+        tools = tool_env()
+        backend = ["--native", tools["C100_LLC"], tools["C100_LD"]]
+        guard = ["--require-cert", "midpoint", proof]
+        original = src.read_text()
+        for watched in (False, True):
+            src.write_text(original)
+            opts = [*guard, *backend, "--extend"]
+            if watched:
+                opts.append("--watch")
+            with subprocess.Popen([*server,*opts],stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env) as proc:
+                try:
+                    startup = proc.stdout.readline()
+                    assert startup and json.loads(startup)["native"], (startup,proc.poll())
+                    handle = request("handle","midpoint")["handle"]
+                    assert request("call",handle,"4","6")["value"]==5
+                    assert not request("reload","1",*backend)["ok"]
+                    proof.write_bytes(saved[:-1])
+                    failure = await_update(1,False) if watched else request("reload","1")
+                    assert failure["diagnostics"][0]["code"]=="E0700",failure
+                    assert request("call",handle,"4","6")["value"]==5
+                    proof.write_bytes(saved)
+                    fixed = await_update(2,True) if watched else request("reload","1")
+                    assert fixed["ok"] and fixed["revision"]==2 and fixed["native_emitted"]==0, fixed
+                    replace.write_text(original+"\ni32 extra(){return 42;}\n")
+                    os.replace(replace,src)
+                    more = await_update(3,True) if watched else request("reload","2")
+                    assert more["ok"] and more["native_emitted"]==3,more
+                    assert request("call","extra")["value"]==42
+                    assert request("call",handle,"4","6")["value"]==5
+                    assert request("stop")["ok"] and proc.wait(timeout=8)==0
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+        for flags in (backend+backend, backend[:-1], ["--native","llc","ld"], guard+guard,
+                      ["--watch","--watch"], ["--extend","--extend"]):
+            result = subprocess.run([*server,*flags],env=env,capture_output=True,timeout=5)
+            assert result.returncode==2 and not result.stdout,(flags,result)
+        failed = subprocess.run([*server,"--native","/bin/false",backend[2]],
+                                env=env,capture_output=True,timeout=10)
+        assert failed.returncode==1 and json.loads(failed.stdout)["error"]=="worker failed", failed
+        request("status",status=2)
         for args in ([*server,"extra"],[cli,"client",name],[*server[:-1],"x"*65],
                      [*server[:-1],"bad/name"],[*server[:-1],"bad name"]):
             assert subprocess.run(args,env=env,capture_output=True,timeout=4).returncode==2
