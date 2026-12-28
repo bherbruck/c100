@@ -6,8 +6,9 @@ command reads two private file snapshots. It reports wall time through
 checked publication and first execution, including snapshot reads. The
 [standalone project benchmark](direct-dist.md#time-edits-to-a-project-entry)
 supports entry edits with imports, optional locks and native publication.
-The development compiler below uses in-memory edits and also accepts
-async functions and certificate requirements.
+Both compilers accept interpreted async calls. The development compiler
+below also accepts native async calls and certificate requirements and
+uses in-memory edits.
 
 ```sh
 build/c100 bench compiler/seed.c100 --replace '48 <= c' '49 <= c' \

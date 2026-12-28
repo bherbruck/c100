@@ -899,8 +899,25 @@ Boolean arguments. The planner checks their syntax. The interpreter
 checks types and ranges. Choose 1 to 256 samples and 0 to 64 warmups.
 The defaults are 30 and 3 respectively.
 
+For an interpreted benchmark, you can also select a zero-argument
+async function returning `i32` or `u32`. For example, from the source
+checkout with the installed compiler on PATH, run
+
+```sh
+c100 bench examples/async.c100 --replace 'identity(22)' 'identity(23)' \
+    --samples 10 --warmup 1 --call answer
+```
+
+The results must be 42 and 43. Each call runs in a fresh worker with
+an empty input script and virtual time starting at zero. The execution
+interval includes scheduling the root, draining its children and
+collecting the result. A trap in any awaited task aborts the run.
+Native benchmarks still require synchronous programs.
+
 The compiler first checks and calls the edited and original modules
-independently with reuse disabled. Then it alternates reloads, starting
+independently with reuse disabled. For native runs it also checks both
+cold values against the interpreter outside the timed interval.
+Then it alternates reloads, starting
 with the edit. Warmups also alternate. Every call must agree with the
 clean return type and all scalar result bits for that revision. Failed
 checks, incompatible declarations, traps and inconsistent results
@@ -938,8 +955,8 @@ The public command requires a distinct edit.
 
 The shell adapter uses `cp`, `cat`, `mktemp` and `rm`. The compiler uses
 Linux CLOCK_MONOTONIC and getrusage. No external timer, language runtime
-or code generation tool is required for the interpreter. Benchmarks of
-async functions and campaigns requiring certificates remain unsupported.
+or code generation tool is required for the interpreter. Campaigns requiring
+certificates remain unsupported.
 
 ### Time edits to a project entry
 
@@ -957,8 +974,8 @@ directory for `reviewed-pins`.
     --samples 5 --warmup 1 --call main
 ```
 
-The edit applies only to `DIR/main.c100`. Select a synchronous scalar
-function declared in that entry, which must also have a synchronous
+The edit applies only to `DIR/main.c100`. Select a scalar or interpreted
+async function declared in that entry, which must also have a synchronous
 `main`. Imported helpers can be called by the project. They cannot be
 selected directly with `--call`. The project's build scripts and test
 files are never run.

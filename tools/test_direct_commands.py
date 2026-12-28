@@ -2921,6 +2921,14 @@ def project_bench_commands(folder):
                  ("--replace", "i32 go", "u32 go", *call), ("--replace", "import lib;", "import lib;import leaf;", *call),
                  ("--replace", "+2", "+missing", *call), ("--replace", "+2", "/0", *native, *counts, *call)]:
         run(*args, failure=True)
+    before = src.read_bytes()
+    src.write_bytes(before + b"async i32 timed(){await yield_now();return go(39);}")
+    data = run(*locked, *edit, *counts, "--call", "timed")
+    assert data["results"] == [42, 44] and data["project"]["locked"]
+    assert data["project"]["result_bits"] == ["000000000000002a", "000000000000002c"]
+    run(*edit, *counts, "--call", "timed", "1", failure=True)
+    run(*locked, *edit, *native, *counts, "--call", "timed", failure=True)
+    src.write_bytes(before)
     for path in (leaf, pin):
         original = path.read_bytes()
         path.write_bytes(original + b" ")
@@ -3065,6 +3073,16 @@ i32 main() { return go(40); }
     original.write_bytes(b"module unsigned;u64 result64(){return 18446744073709551615;}")
     r = run("--replace", "615", "614", "--samples", "2", "--call", "result64")
     assert r["results"] == [2**64 - 1, 2**64 - 2]
+    # Timer wakeups and both joins must complete before the result
+    # comparison. Dispatch progress must not overwrite the cold results.
+    original.write_bytes((BUILD.parent / "examples/async.c100").read_bytes())
+    async_edit = ("--replace", "identity(22)", "identity(23)")
+    r = run(*async_edit, *fast, "--call", "answer")
+    assert r["results"] == [42, 43]
+    run(*async_edit, *fast, "--call", "identity", "20", failure=True)
+    run(*async_edit, *fast, "--call", "answer", "1", failure=True)
+    run(*async_edit, *native, *fast, "--call", "answer", failure=True)
+    run("--replace", "identity(22)", "identity(1)", *fast, "--call", "answer", failure=True)
     original.write_bytes((BUILD.parent / "compiler/seed.c100").read_bytes())
     r = run("--replace", "48 <= c", "49 <= c", "--samples", "2", "--warmup", "0",
             "--call", "digit", "48")
