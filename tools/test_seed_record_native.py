@@ -321,6 +321,10 @@ def fixtures():
     yield "tag_bits", TAG_BITS, 42
     yield "tag_post", TAG_POST, ("T0005", "#ensures(n>0)")
     yield "seed_tags", (ROOT / "examples/seed_tags.c100").read_text(), 0
+    yield from record_fixtures()
+
+
+def record_fixtures():
     yield "copy", COPY, 42
     yield "fields", FIELDS, 42
     for i, (body, code, span) in enumerate([
