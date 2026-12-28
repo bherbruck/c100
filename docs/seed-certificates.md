@@ -1,6 +1,6 @@
 # Integer and numerical certificates with the standalone compiler
 
-The Linux x86-64 stream compiler can issue and replay six integer
+The Linux x86-64 stream compiler can issue and replay seven integer
 rules, nine byte rules, five slice loop rules, three rules that use
 other checked declarations and four numerical rules using only its own
 executable. It accepts the same `C100-CERT 1`
@@ -43,6 +43,7 @@ the generated machine code is certified. No runtime guards are removed.
 | `integer-minimum-v1` | The result equals an input and is at most both inputs. | 3 |
 | `integer-maximum-v1` | The result equals an input and is at least both inputs. | 3 |
 | `boolean-selection-v1` | A true flag selects the first integer and a false flag selects the second. | 2 |
+| [`checked-affine-v1`](affine-certificate.md) | All intermediate sums and differences fit the integer type and the result satisfies the declared bounds on a nonempty input domain. | 1 + 2 per operation + 1 per postcondition inequality |
 
 For the four selection rules, the integer parameters and result share
 an 8-, 16-, 32- or 64-bit signed or unsigned type. The profile treats
@@ -65,6 +66,43 @@ bin/c100-ir --certify least <tests/replay/scalars.c100 >build/least.cert
     cat build/least.cert
 } | bin/c100-ir --replay-proof least
 ```
+
+## Checking every addition and subtraction
+
+A final result that fits can still require an overflowing intermediate.
+For example, `(x + 1) - 1` returns `x` in mathematical integers but its
+first addition fails at the unsigned maximum. The following proof binds
+that step to a strict upper bound on the input.
+
+```sh
+cat >build/roundtrip.c100 <<'C100'
+module example;
+u32 roundtrip(u32 x)
+    #requires(x < 4294967295)
+    #ensures(result == x)
+{
+    auto y = x + 1;
+    return y - 1;
+}
+C100
+bin/c100 prove build/roundtrip.c100 --certify roundtrip -o build/roundtrip.cert --json
+bin/c100 replay-proof build/roundtrip.c100 roundtrip build/roundtrip.cert --json
+```
+
+Replay checks an input satisfying every precondition. It then rebuilds
+each typed addition and subtraction in evaluation order, including
+unused local initializers. Every intermediate needs a lower and upper
+bound. Postcondition equality requires both inequalities. Changing
+`<` to `<=` above invalidates the previous evidence, and the compiler
+cannot issue a new proof because the first addition can now overflow.
+
+Use one or two inputs of the same signed or unsigned 8-, 16- or 32-bit
+type as the result. The limit is eight input inequalities, twelve
+operations and four output inequalities. The [affine rule](affine-certificate.md)
+details the accepted expressions and the `aff` evidence rows. The
+standalone constructor and replay checker derive their linear forms
+separately from the typed expression tree. Ordinary runtime checks
+and mandatory proofs still apply.
 
 ## Checking a range across calls
 

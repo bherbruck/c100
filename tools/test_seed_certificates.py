@@ -432,6 +432,31 @@ def guarded_replay(stream):
             proc.stdin.flush()
             assert proc.wait(timeout=5) == 0 and not proc.stderr.read()
 
+        # Replaying a stale affine bound must not replace the running
+        # arithmetic, even if the edited code passes ordinary checking.
+        app = (b"module shift;i32 next(i32 x)#requires(0<=x&&x<=40)"
+               b"#ensures(0<=result&&result<=42){return x+1;}")
+        src.write_bytes(app)
+        good = run(tmp,stream,"--certify","next",data=app)
+        proof.write_bytes(good)
+        with subprocess.Popen([stream,"--live",src,"--require-cert","next",proof],
+                              stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                              env={"PATH": ""}) as proc:
+            assert request()["revision"] == 1
+            for new,cert in ((b"x+2",good),(b"x+3",good.replace(b"v1+1",b"v1+3"))):
+                src.write_bytes(app.replace(b"x+1",new))
+                proof.write_bytes(cert)
+                assert request("reload 1")["diagnostics"][0]["code"] == "E0700"
+                assert request("call next 40")["value"] == 41
+            changed = app.replace(b"x+1",b"x+2")
+            src.write_bytes(changed)
+            proof.write_bytes(run(tmp,stream,"--certify","next",data=changed))
+            assert request("reload 1")["revision"] == 2
+            assert request("call next 40")["value"] == 42
+            proc.stdin.write(b"quit\n")
+            proc.stdin.flush()
+            assert proc.wait(timeout=5) == 0 and not proc.stderr.read()
+
         # A fresh child with a stale root and a fully stale artifact both
         # fail. Execute the old revision after each rejection, then the new.
         for name,source,old,new,probe,tag,before,after in (
@@ -769,6 +794,99 @@ u32 join(u8 x,u8 y){return cast<u32>(y)*16+cast<u32>(x);}
 EQUAL_SOURCE = (b"module app;#pure #terminates bool same(slice<i16> a,slice<i16> b)"
                 b"#ensures(!result||a.len==b.len){if(a.len!=b.len){return false;}"
                 b"return 0==order(b,a);}" + CURSOR_CASES["order"][3].encode())
+
+
+AFFINE = (b"module demo; i32 sum(i32 a,i32 b)"
+          b"#requires(-30<=a && a<=20)#requires(a<b && b<=100)"
+          b"#ensures(-59<=result && result<=120){auto t=a+b;return (t-a)+a;}")
+
+
+def check_affine(issue, replay, interchange):
+    proof = interchange(AFFINE,"sum")
+    row = json.loads(replay(AFFINE,proof,"sum"))
+    assert row["rule"] == "checked-affine-v1" and row["operations"] == 3
+    assert (row["preconditions"],row["postconditions"]) == (4,2)
+    # Replay checks feasibility, not whether the constructor picked this
+    # particular point. The lower left corner (-30,-29) works as well.
+    other = proof.replace(b"aff 32768 20 32768 100", b"aff 32767 65506 32767 65507")
+    assert other != proof and json.loads(replay(AFFINE,other,"sum")) == row
+    for old,new in (
+            (b"32768 20 32768 100",b"32768 20 32768 20"),
+            (b"32768 20",b"65536 20"),
+            (b"conjunctions 12",b"conjunctions 2"),
+            (b"v3=v6",b"v3=v4"),(b"local v4",b"temp v4"),
+            (b"aff 5 2 7 1",b"aff 5 2 8 1"),(b"aff 5 2 7 1",b"aff 7 1 5 2"),
+            (b"aff 5 2",b"aff 5 8193"),(b"aff 5 2",b"aff 2147483647 2"),
+            (b"aff 5 2",b"aff 5 02"),(b"aff 3 1 0 0",b"aff 3 1 1 0"),
+            (b"aff 3 1 0 0",b"aff 3 2 4 1")):
+        assert old in proof
+        assert replay(AFFINE,proof.replace(old,new,1),"sum",1).startswith(b"E0700")
+    for bad in (proof[:-1],proof+b"aff 0 0 0 0\n",proof.split(b"\naff")[0]+b"\n"):
+        assert replay(AFFINE,bad,"sum",1).startswith(b"E0700")
+    for src,old,new,claim,replacement in (
+            (AFFINE,b"-59",b"-58",b"-59",b"-58"),
+            (AFFINE,b"a<b",b"a<=b",b"v1<v2",b"v1<=v2"),
+            (b"module m;i32 sum(i32 x)#requires(x>=0&&x<1)#ensures(result==x){return x+0;}",
+             b"x<1",b"x<0",b"v1<1",b"v1<0"),
+            (b"module m;u32 sum(u32 x)#requires(x<4294967295)#ensures(result==x){return (x+1)-1;}",
+             b"x<4",b"x<=4",b"v1<4",b"v1<=4")):
+        good = interchange(src,"sum")
+        changed = src.replace(old,new)
+        assert claim in good and changed != src
+        assert issue(changed,"sum",1).startswith(b"E0700")
+        assert replay(changed,good.replace(claim,replacement),"sum",1).startswith(b"E0700")
+    for sign,width in product("iu",(8,16,32)):
+        ty = sign+str(width)
+        high = 2**(width-int(sign=="i"))-1
+        low = -high-1 if sign=="i" else 0
+        for end,op in ((low,"<="),(high,">=")):
+            src = (f"module edge;{ty} edge({ty} x)#requires(x{op}{end})#ensures(result=={end})"
+                   f"{{return (x-({end}))+({end});}}").encode()
+            evidence = interchange(src,"edge")
+            assert f"forall v1 {ty}\n".encode() in evidence
+            if end == -2147483648:
+                assert b"aff 0 0 32768 0" in evidence
+
+    # The ordered-call matcher sees these clauses first. Its failed
+    # traversal must not supply a premise or preclude affine replay.
+    interchange(b"module local;u32 sum(u32 x,u32 y)#requires(x<=y)"
+                b"#ensures(x<=result&&result<=y){return (y-x)+x;}","sum")
+    pre = "#requires(x<=x)"*4+"#requires(-5<=x&&x<=8)#requires(-5<=y&&y<=8)"
+    post = "#ensures(-20480<=result&&result<=32768)#ensures(result>=-20480&&result<=32768)"
+    ops = "auto a0=x+y;"+"".join(f"auto a{j}=a{j-1}+a{j-1};" for j in range(1,12))
+    limit = "module m;i32 sum(i32 x,i32 y)"+pre+post+"{"+ops+"return a11;}"
+    full = interchange(limit.encode(),"sum")
+    assert full.count(b"\naff ") == 29 and b"aff 10 2048 12 2048" in full
+    for old,new in (("return a11;","return a11+a11;"),(pre,pre+"#requires(x<9)"),
+                    (post,post+"#ensures(result<=32768)"),("a0=x+y","a0=x*y"),
+                    ("auto a0","x=x+1;auto a0"),("auto a0","#check(true);auto a0"),
+                    ("a0=x+y","a0=x"),("x<=x","x==x"),("x<=x","x<=y||x>y")):
+        changed = limit.replace(old,new,1).encode()
+        assert issue(changed,"sum",1).startswith(b"E0700")
+        assert replay(changed,full,"sum",1).startswith(b"E0700")
+
+
+def affine_coverage(scan):
+    # Exhaust feasible byte-sized boxes near both type limits. Every
+    # intermediate must fit independently of the final equality.
+    cases = []
+    expected = []
+    for ty,lo,hi in (("i8",-128,127),("u8",0,255)):
+        for left,right,op in product((lo,hi-4),(lo,hi-4),("<","<=",">=",">")):
+            for first,second in (("+","-"),("-","+")):
+                name = f"f{len(cases)}"
+                cases.append(f"{ty} {name}({ty} x,{ty} y)"
+                             f"#requires({left}<=x&&x<={left+4}&&{right}<=y&&y<={right+4}&&x{op}y)"
+                             f"#ensures(result==x){{auto t=x{first}y;return t{second}y;}}")
+                points = [x+y if first=="+" else x-y for x in range(left,left+5)
+                          for y in range(right,right+5) if OPS[op](x,y)]
+                expected.append(bool(points) and min(points)>=lo and max(points)<=hi)
+    cases.append("i8 dead(i8 x)#ensures(result==x){i8 t=127+1;return x+0;}")
+    expected.append(False)
+    rows = scan(("module cases;"+"".join(cases)).encode(),1)["functions"]
+    assert any(expected) and all(r["rule"]=="checked-affine-v1" for r in rows)
+    assert [r["certificate"] for r in rows] == ["checked" if ok else "rejected" for ok in expected]
+    assert all(r["ok"] or "operations" not in r for r in rows)
 
 
 def check_bundles(issue, replay, interchange):
@@ -1500,6 +1618,8 @@ def coverage(folder, stream, zero):
         assert not {"weights","minimumValue","maximumValue","byteMap"} & rows[0].keys()
         assert all(r["ok"] for r in rows[1:])
 
+    affine_coverage(scan)
+
     # Cross-check source membership independently, including private
     # declarations, on every installed standard library module.
     total = 0
@@ -1696,6 +1816,7 @@ def exercise(folder, stream, zero):
     check_predicates(issue, replay, interchange)
     check_partitions(issue, replay, interchange)
     check_cursors(issue, replay, interchange)
+    check_affine(issue, replay, interchange)
     check_bundles(issue, replay, interchange)
     check_codecs(issue, replay, interchange)
     check_result_maps(issue, replay, interchange)

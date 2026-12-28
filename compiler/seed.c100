@@ -8207,8 +8207,9 @@ i32 valueStatement(i32 t, i32 k) {
             certCursorStep(t,-s,root);
         } else {
             obligation(at(), root);
-            // Bind an optional first byte-map local to its exact RHS.
-            if (k==U8 && (certificateMode() || liveRequired()) && peek()==59) {
+            // Preserve the statement and RHS of byte-map and affine
+            // locals, including intermediate results that are never read.
+            if ((certificateMode() || liveRequired()) && integerWidth(k)!=0 && peek()==59) {
                 set(PUBLIC,at(),t); set(VALUE,at(),-s); set(TYPE_BINDING,at(),root);
             }
             if (k==U16 || k==U32) { certCodecStep(t,-s); }
@@ -16677,6 +16678,543 @@ void bundleReport(i32 rule) {
     }
 }
 
+// Tag 17 uses scratch between the editor file table and predicate
+// programs. Cells 0..9 hold the header, 10..177 the typed statements,
+// 180..191 contract shapes, 192..203 local declarations, 204..205
+// parameter binders and 300..415 bounded symbolic workspace. These
+// cells are separate from all untrusted certificate rows.
+const i32 CERT_AFFINE=17;
+i32 affRaw(i32 i) { return io_get(CERT_STATE,445100+i); }
+void affPut(i32 i,i32 v) { set(CERT_STATE,445100+i,v); }
+
+// Keep the three groups separate during extraction. Present a dense
+// sequence of premises, arithmetic operations and postconditions.
+i32 affGoal(i32 i) {
+    if (i<10) { return affRaw(i); }
+    i32 j=i-10;
+    if (j<7*affRaw(5)) { return affRaw(i); }
+    j=j-7*affRaw(5);
+    if (j<7*affRaw(6)) { return affRaw(66+j); }
+    return affRaw(150+j-7*affRaw(6));
+}
+
+// Negative references identify literal tokens, positive references
+// identify the two parameters, the result, or a postorder temporary.
+i32 affAtom(i32 t,bool post) {
+    i32 ty=affRaw(1);
+    if (kind(t)==INT || (kind(t)==45 && kind(t+1)==INT && io_get(LEFT,t)==0 && io_get(RIGHT,t)==0)) {
+        if (valueType(t)!=ty && valueType(t)!=INT) { return 0; }
+        i32 neg=0;
+        if (kind(t)==45) { neg=1; }
+        if ((neg==1 && integerWidth(ty)>0) || magnitude(t+neg,neg)>literalLimit(ty,neg)) { return 0; }
+        return -t;
+    }
+    if (valueType(t)!=ty) { return 0; }
+    if (certParameter(t,affRaw(204))) { return 1; }
+    if (affRaw(4)==2 && certParameter(t,affRaw(205))) { return 2; }
+    if (post && kind(t)==RESULT) { return 3; }
+    return 0;
+}
+
+void affOperand(i32 field,i32 id) {
+    i64 bits=0;
+    if (id<0) {
+        i32 t= -id;
+        if (kind(t)==45) {
+            i64 n=cast<i64>(magnitude(t+1,1));
+            if (n!=0) { bits=certMaximum(affRaw(0))+1-n; }
+        } else { bits=cast<i64>(magnitude(t,0)); }
+        id=0;
+    }
+    affPut(field,id);
+    affPut(field+1,cast<i32>(bits/65536));
+    affPut(field+2,cast<i32>(bits%65536));
+}
+
+bool affClause(i32 t,bool post,i32 shape) {
+    i32 count=5;
+    i32 limit=8;
+    i32 field=10;
+    i32 cap=32768;
+    if (post) { count=7; limit=4; field=150; cap=128; }
+    if (affRaw(count)>=limit || affRaw(shape)>=cap) { return false; }
+    affPut(shape,affRaw(shape)*2);
+    if (kind(t)==AND) {
+        affPut(shape,affRaw(shape)+1);
+        return affClause(io_get(LEFT,t),post,shape) && affClause(io_get(RIGHT,t),post,shape);
+    }
+    i32 k=certComparison(kind(t));
+    if (k<0 || k>4 || (!post && k==4)) { return false; }
+    i32 a=affAtom(io_get(LEFT,t),post);
+    i32 b=affAtom(io_get(RIGHT,t),post);
+    if (a==0 || b==0 || (a<0 && b<0)) { return false; }
+    if (post) {
+        if ((a==3)==(b==3)) { return false; }
+        affPut(9,affRaw(9)+1);
+        if (k==4) { affPut(9,affRaw(9)+1); }
+        if (affRaw(9)>4) { return false; }
+    }
+    field=field+7*affRaw(count);
+    affPut(field,k);
+    affOperand(field+1,a); affOperand(field+4,b);
+    affPut(count,affRaw(count)+1);
+    return true;
+}
+
+i32 affExpr(i32 t,i32 depth) {
+    i32 id=affAtom(t,false);
+    if (id!=0) { return id; }
+    if (valueType(t)!=affRaw(1)) { return 0; }
+    if (kind(t)==ID) {
+        i32 j=0;
+        while (j<affRaw(6)) {
+            if (affRaw(192+j)!=0 && certParameter(t,affRaw(192+j))) { return 4+j; }
+            j=j+1;
+        }
+        return 0;
+    }
+    if (depth>=12 || (kind(t)!=43 && kind(t)!=45) || io_get(LEFT,t)==0 || io_get(RIGHT,t)==0) { return 0; }
+    i32 a=affExpr(io_get(LEFT,t),depth+1);
+    if (a==0) { return 0; }
+    i32 b=affExpr(io_get(RIGHT,t),depth+1);
+    i32 op=affRaw(6);
+    if (b==0 || op>=12) { return 0; }
+    i32 field=66+7*op;
+    affPut(field,5);
+    if (kind(t)==45) { affPut(field,6); }
+    affOperand(field+1,a); affOperand(field+4,b);
+    affPut(192+op,0); affPut(6,op+1);
+    return 4+op;
+}
+
+bool certAffine(i32 s) {
+    i32 ty=io_get(SYMBOL,s);
+    i32 width=cast<i32>(integerWidth(ty));
+    i32 count=io_get(ARITY,s);
+    i32 body=io_get(CERT_STATE,certReturnSlot(s)+4);
+    if (body==0 || count<1 || count>2 || asyncDecl(s) || inferredBound(s)!=0 ||
+        width==0 || width< -32 || width>32) { return false; }
+    affPut(3,0);
+    if (width<0) { width= -width; affPut(3,1); }
+    affPut(0,width); affPut(1,ty); affPut(2,0); affPut(4,count);
+    affPut(5,0); affPut(6,0); affPut(7,0); affPut(9,0);
+    i32 p=firstType(s);
+    i32 i=0;
+    while (i<count) {
+        i32 name=typeEnd(p)+1;
+        if (bindingType(name)!=ty) { return false; }
+        affPut(204+i,name);
+        i=i+1;
+        if (i<count) { p=nextType(p); }
+    }
+    i32 q=io_get(ARITY,s-1);
+    while (q!=0) {
+        bool post=kind(q)==ENSURES;
+        if ((!post && (kind(q)!=REQUIRES || affRaw(7)!=0)) || affRaw(2)>=12) { return false; }
+        i32 shape=180+affRaw(2);
+        affPut(shape,1);
+        if (!affClause(io_get(LEFT,q),post,shape)) { return false; }
+        affPut(2,affRaw(2)+1);
+        q=io_get(RIGHT,q);
+    }
+    if (affRaw(7)==0) { return false; }
+    i32 t=body+1;
+    while (kind(t)!=RETURN) {
+        CursorStmt init=curStmt(t,ty);
+        if (init.next==0) { return false; }
+        i32 before=affRaw(6);
+        if (affExpr(init.expr,0)==0 || affRaw(6)==before) { return false; }
+        affPut(192+affRaw(6)-1,init.name);
+        t=init.next;
+    }
+    if (!curLast(t,io_get(VALUE,s+1))) { return false; }
+    affPut(8,affExpr(io_get(LEFT,t),0));
+    affPut(9,1+2*affRaw(6)+affRaw(9));
+    return affRaw(8)>=4;
+}
+
+void affPrintOperand(i32 field) {
+    if (affGoal(field)!=0) { certByte(118); certNumber(affGoal(field)); return; }
+    i64 value=65536*cast<i64>(affGoal(field+1))+cast<i64>(affGoal(field+2));
+    i64 mask=certMaximum(affGoal(0));
+    if (affGoal(3)==1 && value>mask/2) { certByte(45); value=mask+1-value; }
+    certUnsigned(cast<u64>(value));
+}
+void affHeader(i32 s) {
+    /* \nforall v1 */ certText(8521289221139067658); certText(49); if (affGoal(4)==2) { /*  v2 */ certText(834336); }
+    certByte(32);
+    if (affGoal(3)==1) { certByte(105); } else { certByte(117); }
+    certNumber(affGoal(0)); certByte(10); certSignature(s);
+    /* \nconjunctions */ certText(8414900787680637322); certText(242989033);
+    i32 i=0;
+    while (i<affGoal(2)) { certByte(32); certNumber(affRaw(180+i)); i=i+1; }
+    i=0;
+    while (i<affGoal(5)+affGoal(6)+affGoal(7)) {
+        i32 field=10+7*i;
+        i32 op=affGoal(field);
+        if (op<5) {
+            if (i<affGoal(5)) { /* \nrequires  */ certText(8343986276377655562); certText(32); } else { /* \nensures  */ certText(2371030405214876298); }
+            affPrintOperand(field+1); certComparisonText(op);
+        } else {
+            i32 j=i-affGoal(5);
+            if (affRaw(192+j)==0) { /* \ntemp v */ certText(520099294968330); } else { /* \nlocal v */ certText(66572569091503626); }
+            certNumber(4+j); certByte(61);
+            affPrintOperand(field+1);
+            if (op==5) { certByte(43); } else { certByte(45); }
+        }
+        affPrintOperand(field+4);
+        i=i+1;
+    }
+    /* \nresult v3=v */ certText(8521324410881800458); certText(1941171); certNumber(affGoal(8));
+    /* \ngoals entry-witness checked-intermediates result-bounds\n */ certText(7983338007522177930); certText(7340255305915070836); certText(7338491547910420979); certText(7339683421760411364); certText(7342138008735872228); certText(7992692051464108787); certText(178660);
+    /* dependencies integer-differences-v1 nonnegative-linear-v1\n */ certText(7196073973044228836); certText(7479304112423367401); certText(8271875799452973413); certText(2333948103691401061); certText(7631779745488418798); certText(8269619876487459574); certText(21789485);
+}
+
+// Search for short proofs of affDerive goals. A constraint here means
+// a*X+b*Y+c <= 0. Replay uses its own nonnegative form and never calls
+// this constructor or relies on its affWitness and weight selection.
+struct AffPlane {
+    i64 a;
+    i64 b;
+    i64 c;
+};
+
+
+// Two i32 cells hold the constant in base 65536, with a signed
+// remainder. Even 12 doublings of a u32 literal fit this encoding.
+void affSavePlane(i32 index,AffPlane v) {
+    i32 field=300+4*index;
+    affPut(field,cast<i32>(v.a)); affPut(field+1,cast<i32>(v.b));
+    affPut(field+2,cast<i32>(v.c/65536)); affPut(field+3,cast<i32>(v.c%65536));
+}
+AffPlane affReadPlane(i32 index) {
+    i32 field=300+4*index;
+    return AffPlane{a:cast<i64>(affRaw(field)),b:cast<i64>(affRaw(field+1)),
+                    c:65536*cast<i64>(affRaw(field+2))+cast<i64>(affRaw(field+3))};
+}
+
+AffPlane affDifference(AffPlane l, AffPlane r) {
+    return AffPlane{a:l.a-r.a,b:l.b-r.b,c:l.c-r.c};
+}
+
+AffPlane affRelation(AffPlane l, AffPlane r, i32 cmp) {
+    AffPlane p = affDifference(l,r);
+    if (cmp >= 2 && cmp < 4) { p = affDifference(r,l); }
+    if (cmp == 0 || cmp == 2) { p.c = p.c+1; }
+    return p;
+}
+
+AffPlane affTerm(i32 field, i64 modulus) {
+    i32 id = affGoal(field);
+    if (id > 0) { return affReadPlane(id); }
+    i64 v = 65536*cast<i64>(affGoal(field+1)) + cast<i64>(affGoal(field+2));
+    if (affGoal(3) == 1 && v >= modulus/2) { v = v-modulus; }
+    return AffPlane{a:0,b:0,c:v};
+}
+
+// Every premise restricts a single coordinate or a affDifference. Start
+// at the greatest input pair and propagate upper bounds along both
+// possible edges before checking all lower and upper bounds together.
+i32 affWitness(i64 lower, i64 upper) {
+    i64 x = upper;
+    i64 y = upper;
+    if (affGoal(4) == 1) { y = 0; }
+    i32 round = 0;
+    while (round < 2) {
+        i32 i = 5;
+        while (i < affGoal(5)+5) {
+            AffPlane p = affReadPlane(16+i);
+            i64 excess = p.a*x+p.b*y+p.c;
+            if (excess > 0 && p.a == 1) { x = x-excess; }
+            if (excess > 0 && p.b == 1) { y = y-excess; }
+            i = i+1;
+        }
+        round = round+1;
+    }
+    i32 i = 1;
+    while (i < affGoal(5)+5) {
+        AffPlane p = affReadPlane(16+i);
+        if (p.a*x+p.b*y+p.c > 0) { return 1; }
+        i = i+1;
+    }
+    x = x-lower;
+    y = y-lower;
+    return cursorPush(cast<i32>(x/65536),cast<i32>(x%65536),cast<i32>(y/65536),cast<i32>(y%65536));
+}
+
+// In two dimensions try all pairs of source half-planes. The normals
+// are signed unit or affDifference vectors, so each independent pair has
+// determinant +1 or -1. Cramer's rule gives exact integral weights.
+// Keep only positive terms in ascending order, with zero padding.
+i32 affPair(AffPlane target) {
+    if (target.a == 0 && target.b == 0) {
+        if (target.c > 0) { return 1; }
+        return cursorPush(0,0,0,0);
+    }
+    i32 i = 1;
+    while (i < affGoal(5)+5) {
+        AffPlane p = affReadPlane(16+i);
+        i32 j = i+1;
+        while (j < affGoal(5)+5) {
+            AffPlane q = affReadPlane(16+j);
+            i64 det = p.a*q.b-q.a*p.b;
+            if (det == 1 || det == -1) {
+                i64 u = (target.a*q.b-target.b*q.a)*det;
+                i64 v = (p.a*target.b-p.b*target.a)*det;
+                if (u >= 0 && v >= 0 && u*p.c+v*q.c >= target.c) {
+                    if (u == 0) { return cursorPush(j,cast<i32>(v),0,0); }
+                    if (v == 0) { return cursorPush(i,cast<i32>(u),0,0); }
+                    return cursorPush(i,cast<i32>(u),j,cast<i32>(v));
+                }
+            }
+            j = j+1;
+        }
+        i = i+1;
+    }
+    return 1;
+}
+
+i32 affDerive() {
+    i64 modulus = 256;
+    if (affGoal(0) == 16) { modulus = 65536; }
+    if (affGoal(0) == 32) { modulus = 4294967296; }
+    i64 lower = 0;
+    if (affGoal(3) == 1) { lower = -(modulus/2); }
+    i64 upper = lower+modulus-1;
+    AffPlane lo = AffPlane{a:0,b:0,c:lower};
+    AffPlane hi = AffPlane{a:0,b:0,c:upper};
+    AffPlane x = AffPlane{a:1,b:0,c:0};
+    AffPlane y = AffPlane{a:0,b:1,c:0};
+    AffPlane zero = AffPlane{a:0,b:0,c:0};
+    curSet(27,0);
+    affSavePlane(1,x); affSavePlane(2,y);
+    affSavePlane(17,affDifference(lo,x)); affSavePlane(18,affDifference(x,hi));
+    affSavePlane(19,affDifference(lo,y)); affSavePlane(20,affDifference(y,hi));
+    i32 pre = affGoal(5);
+    i32 ops = affGoal(6);
+    i32 j = 0;
+    while (j < pre) {
+        i32 base = 10+7*j;
+        AffPlane l = affTerm(base+1,modulus);
+        AffPlane r = affTerm(base+4,modulus);
+        affSavePlane(21+j,affRelation(l,r,affGoal(base)));
+        j = j+1;
+    }
+    i32 rc = affWitness(lower,upper);
+    if (rc != 0) { return rc; }
+    while (j < pre+ops) {
+        i32 base = 10+7*j;
+        AffPlane l = affTerm(base+1,modulus);
+        AffPlane r = affTerm(base+4,modulus);
+        if (affGoal(base) == 5) { r = affDifference(zero,r); }
+        AffPlane value = affDifference(l,r);
+        rc = affPair(affDifference(lo,value));
+        if (rc != 0) { return rc; }
+        rc = affPair(affDifference(value,hi));
+        if (rc != 0) { return rc; }
+        affSavePlane(j-pre+4,value);
+        j = j+1;
+    }
+    affSavePlane(3,affReadPlane(affGoal(8)));
+    while (j < pre+ops+affGoal(7)) {
+        i32 base = 10+7*j;
+        AffPlane l = affTerm(base+1,modulus);
+        AffPlane r = affTerm(base+4,modulus);
+        rc = affPair(affRelation(l,r,affGoal(base)));
+        if (rc != 0) { return rc; }
+        if (affGoal(base) == 4) {
+            rc = affPair(affDifference(r,l));
+            if (rc != 0) { return rc; }
+        }
+        j = j+1;
+    }
+    if (cur(27)!=affGoal(9)) { return 1; }
+    return 0;
+}
+
+// Tag 17. Rebuild typed affine values, never constructor-supplied
+// normalized expressions. A fact (x,y,k) means x*X + y*Y + k >= 0.
+// Facts 1..4 are the two input intervals and 5..12 are source premises.
+// Fact 0 is padding, valid only at weight zero.
+struct AffLinear {
+    i64 x;
+    i64 y;
+    i64 k;
+};
+
+
+// Two i32 cells hold the constant in base 65536, with a signed
+// remainder. Even 12 doublings of a u32 literal fit this encoding.
+void affSaveLinear(i32 index,AffLinear v) {
+    i32 field=300+4*index;
+    affPut(field,cast<i32>(v.x)); affPut(field+1,cast<i32>(v.y));
+    affPut(field+2,cast<i32>(v.k/65536)); affPut(field+3,cast<i32>(v.k%65536));
+}
+AffLinear affReadLinear(i32 index) {
+    i32 field=300+4*index;
+    return AffLinear{x:cast<i64>(affRaw(field)),y:cast<i64>(affRaw(field+1)),
+                    k:65536*cast<i64>(affRaw(field+2))+cast<i64>(affRaw(field+3))};
+}
+
+AffLinear affPlus(AffLinear a, AffLinear b) {
+    return AffLinear{x:a.x+b.x, y:a.y+b.y, k:a.k+b.k};
+}
+
+AffLinear affMinus(AffLinear a, AffLinear b) {
+    return AffLinear{x:a.x-b.x, y:a.y-b.y, k:a.k-b.k};
+}
+
+// Reject malformed occurrences, including references to any later value.
+// A negative limit disallows temporaries. Only postconditions see v3.
+bool affValid(i32 base, i32 limit, bool post, i64 mask) {
+    i32 id = affGoal(base);
+    i32 hi = affGoal(base+1);
+    i32 lo = affGoal(base+2);
+    if (id == 0) {
+        return hi >= 0 && hi <= 65535 && lo >= 0 && lo <= 65535 &&
+               cast<i64>(hi)*65536 + cast<i64>(lo) <= mask;
+    }
+    if (hi != 0 || lo != 0) { return false; }
+    if (id == 3) { return post; }
+    if (id >= 4) { return id < limit; }
+    return id == 1 || (id == 2 && affGoal(4) == 2);
+}
+
+AffLinear affValue(i32 base, i64 mask, i64 upper) {
+    i32 id = affGoal(base);
+    if (id != 0) { return affReadLinear(id); }
+    i64 k = cast<i64>(affGoal(base+1))*65536 + cast<i64>(affGoal(base+2));
+    if (k > upper) { k = k - (mask+1); }
+    return AffLinear{x:0,y:0,k:k};
+}
+
+// LESS and GREATER require one full unit of positive integer slack.
+// Equality uses this result and its negation as two separate goals.
+AffLinear affCompare(i32 op, AffLinear a, AffLinear b) {
+    AffLinear test = affMinus(b,a);
+    if (op == 2 || op == 3) { test = affMinus(a,b); }
+    if (op == 0 || op == 2) { test.k = test.k-1; }
+    return test;
+}
+
+// A point in the input box is necessary even when all the rows would
+// follow from inconsistent assumptions. Witness limbs encode offsets
+// from the lower endpoint. The absent second input is fixed at zero.
+bool affEntry(i64 lower) {
+    i32 j = 0;
+    while (j < 4) {
+        if (certField(0,j) < 0 || certField(0,j) > 65535) { return false; }
+        j = j+1;
+    }
+    i64 x = lower + cast<i64>(certField(0,0))*65536 + cast<i64>(certField(0,1));
+    i64 y = lower + cast<i64>(certField(0,2))*65536 + cast<i64>(certField(0,3));
+    if (affGoal(4) == 1 && y != 0) { return false; }
+    i32 i = 1;
+    while (i < affGoal(5)+5) {
+        AffLinear p = affReadLinear(16+i);
+        if (p.x*x + p.y*y + p.k < 0) { return false; }
+        i = i+1;
+    }
+    return true;
+}
+
+// A checked combination must reproduce both symbolic coefficients
+// exactly. Only nonnegative constant slack may be left over. Neither
+// another target nor a prior checked result is available as a premise.
+bool affStep(i32 row, AffLinear target) {
+    i32 i = certField(row,0);
+    i32 j = certField(row,2);
+    i32 m = certField(row,1);
+    i32 n = certField(row,3);
+    if (i < 0 || j < 0 || i >= affGoal(5)+5 || j >= affGoal(5)+5 ||
+        m < 0 || m > 8192 || n < 0 || n > 8192) { return false; }
+    if ((i == 0) != (m == 0) || (j == 0) != (n == 0) ||
+        (j != 0 && (i == 0 || i >= j))) { return false; }
+    AffLinear a = affReadLinear(16+i);
+    AffLinear b = affReadLinear(16+j);
+    if (j != 0 && a.x*b.y == a.y*b.x) { return false; }
+    if (i != 0 && a.x == 0 && a.y == 0) { return false; }
+    i64 p = cast<i64>(m);
+    i64 q = cast<i64>(n);
+    return p*a.x+q*b.x == target.x && p*a.y+q*b.y == target.y &&
+           p*a.k+q*b.k <= target.k;
+}
+
+// No overflow arithmetic is assumed. At most 12 doublings give absolute
+// coefficients <= 4096 and constant magnitude < 2^44. Each premise's
+// constant magnitude is <= 2^32. Two weighted constants fit in i64.
+i32 affCheck() {
+    i64 mask = certMaximum(affGoal(0));
+    i32 sign = affGoal(3);
+    i32 pre = affGoal(5);
+    i32 ops = affGoal(6);
+    i32 post = affGoal(7);
+    i32 returned = affGoal(8);
+    if (mask < 0 || sign < 0 || sign > 1 || affGoal(4) < 1 || affGoal(4) > 2 ||
+        pre < 0 || pre > 8 || ops < 1 || ops > 12 || post < 1 || post > 4 ||
+        returned < 4 || returned >= 4+ops || affGoal(9) > 29) { return 1; }
+    i64 upper = mask;
+    if (sign == 1) { upper = mask/2; }
+    i64 lower = upper-mask;
+    AffLinear z = AffLinear{x:0,y:0,k:0};
+    AffLinear x = AffLinear{x:1,y:0,k:0};
+    AffLinear y = AffLinear{x:0,y:1,k:0};
+    AffLinear lo = AffLinear{x:0,y:0,k:lower};
+    AffLinear hi = AffLinear{x:0,y:0,k:upper};
+    affSaveLinear(1,x); affSaveLinear(2,y); affSaveLinear(16,z);
+    affSaveLinear(17,affMinus(x,lo)); affSaveLinear(18,affMinus(hi,x));
+    affSaveLinear(19,affMinus(y,lo)); affSaveLinear(20,affMinus(hi,y));
+    i32 base = 10;
+    i32 i = 0;
+    while (i < pre) {
+        i32 cmp = affGoal(base);
+        if (cmp < 0 || cmp > 3 || !affValid(base+1,-1,false,mask) ||
+            !affValid(base+4,-1,false,mask)) { return 1; }
+        AffLinear a = affValue(base+1,mask,upper);
+        AffLinear b = affValue(base+4,mask,upper);
+        affSaveLinear(i+21,affCompare(cmp,a,b));
+        base = base+7;
+        i = i+1;
+    }
+    if (!affEntry(lower)) { return 1; }
+    i32 row = 1;
+    i = 0;
+    while (i < ops) {
+        i32 op = affGoal(base);
+        if ((op != 5 && op != 6) || !affValid(base+1,4+i,false,mask) ||
+            !affValid(base+4,4+i,false,mask)) { return 1; }
+        AffLinear a = affValue(base+1,mask,upper);
+        AffLinear b = affValue(base+4,mask,upper);
+        AffLinear v = affPlus(a,b);
+        if (op == 6) { v = affMinus(a,b); }
+        if (!affStep(row,affMinus(v,lo)) ||
+            !affStep(row+1,affMinus(hi,v))) { return 1; }
+        affSaveLinear(i+4,v);
+        row = row+2;
+        base = base+7;
+        i = i+1;
+    }
+    affSaveLinear(3,affReadLinear(returned));
+    i = 0;
+    while (i < post) {
+        i32 cmp = affGoal(base);
+        if (cmp < 0 || cmp > 4 || (affGoal(base+1) == 3) == (affGoal(base+4) == 3) ||
+            !affValid(base+1,-1,true,mask) || !affValid(base+4,-1,true,mask)) { return 1; }
+        AffLinear a = affValue(base+1,mask,upper);
+        AffLinear b = affValue(base+4,mask,upper);
+        if (!affStep(row,affCompare(cmp,a,b))) { return 1; }
+        row = row+1;
+        if (cmp == 4) {
+            if (!affStep(row,affMinus(a,b))) { return 1; }
+            row = row+1;
+        }
+        i = i+1;
+        base = base+7;
+    }
+    if (row != affGoal(9) || row > 1+2*ops+4) { return 1; }
+    return 0;
+}
+
 void certRemember(i32 s, i32 body) {
     // Generic copies follow the graph EOF. Lambdas have no identifier
     // declaration here. Async constructors never enter functionBody.
@@ -16990,13 +17528,14 @@ void certHeader(i32 s, i32 width, i32 divisor, i32 node, bool lemma) {
     if (rule==CERT_WINDOW || codecRule(rule) || cursorRule(rule) || bundleRule(rule)) { /* checked-slice-v1 */ certText(8312399366182237283); certText(219571021214956); }
     else { if (rule==CERT_QUOTIENT || rule==CERT_CALLS) { /* checked-unsigned-v1 */ certText(8456514554258093155); certText(8528572149109783022); certText(49); }
     else {
-        if (rule==CERT_SELECT) { /* checked-boolean-v1 */ certText(7087420267537462371); certText(3597451920278239215); }
+        if (rule==CERT_AFFINE) { /* checked-integer-v1 */ certText(7591823425802957923); certText(3597452058795014766); }
+        else { if (rule==CERT_SELECT) { /* checked-boolean-v1 */ certText(7087420267537462371); certText(3597451920278239215); }
         else { if (certNumerical(rule)) { /* strict-ieee-v1 */ certText(7337128667559803507); certText(13401551589); }
             else { if (rule==CERT_MAP || rule==CERT_FOLD || rule==CERT_PARTITION || rule==CERT_PREDICATE) { /* checked-byte-v1 */ certText(7087420267537462371); certText(1715398605433); }
                 else { /* checked-order-v1 */ certText(8024168990030525539); certText(219571048510066); }
             }
         }
-    } }
+    } } }
     /*  x86_64-pc-linux-gnu\nrule  */ certText(8096013859611884576); certText(7447796749231134435); certText(18462343705049838);
     if (rule==CERT_MAP) {
         if (mapTagged()) { /* byte-result-map-v1 */ certText(8495925879082138850); certText(3597451989013461612); }
@@ -17005,6 +17544,7 @@ void certHeader(i32 s, i32 width, i32 divisor, i32 node, bool lemma) {
     if (rule==CERT_EQUAL) { /* slice-equal-v1 */ certText(8494797623381358195); certText(13401552481); }
     if (rule==CERT_PREFIX) { /* byte-prefix-v1 */ certText(7407237775050489058); certText(13401554025); }
     if (rule==CERT_MAPPED) { /* mapped-byte-fold-v1 */ certText(8774339349440114925); certText(8528572389893305076); certText(49); }
+    if (rule==CERT_AFFINE) { /* checked-affine-v1 */ certText(7015362673499534435); certText(28105090738582374); }
     if (rule==CERT_RANGE) { /* byte-range-v1 */ certText(7484287220597996770); certText(104699621); }
     if (rule==CERT_FIRST) { /* slice-scan-v2 */ certText(7045826015926056563); certText(106796782); }
     if (rule==CERT_FILL) { /* slice-fill-v1 */ certText(7841780075459147379); certText(104699628); }
@@ -17031,6 +17571,7 @@ void certHeader(i32 s, i32 width, i32 divisor, i32 node, bool lemma) {
     if (lemma) { certByte(42); } else { certModule(m); }
     /* \nfunction  */ certText(7989288596422882058); certText(32);
     if (lemma) { certByte(42); } else { certName(s); }
+    if (rule==CERT_AFFINE) { affHeader(s); return; }
     if (bundleRule(rule)) { bundleHeader(s,rule); return; }
     if (cursorRule(rule)) { curHeader(s,rule); return; }
     if (codecRule(rule)) { codecHeader(s,width); return; }
@@ -17143,6 +17684,7 @@ i32 certRowCount(i32 rule, i32 node) {
     if (rule==CERT_EQUAL) { count=6; }
     if (rule==CERT_PREFIX) { count=20; }
     if (rule==CERT_MAPPED) { count=18+bun(3); }
+    if (rule==CERT_AFFINE) { count=affGoal(9); }
     if (rule==CERT_RANGE) { count=24; }
     if (rule==CERT_FIRST) { count=15; }
     if (rule==CERT_FILL) { count=12; }
@@ -17185,6 +17727,7 @@ void certRows(i32 rule, i32 node) {
         if (rule==CERT_EQUAL) { /* equ  */ certText(69040357); }
         if (rule==CERT_PREFIX) { /* pfx  */ certText(69088112); }
         if (rule==CERT_MAPPED) { /* win  */ certText(68924663); }
+        if (rule==CERT_AFFINE) { /* aff  */ certText(68793185); }
         if (rule==CERT_RANGE) { /* rng  */ certText(68810610); }
         if (rule==CERT_FIRST) { /* ind  */ certText(68761449); }
         if (rule==CERT_FILL) { /* fil  */ certText(68891878); }
@@ -17544,6 +18087,7 @@ bool certReplay(i32 rule, i32 width, i32 divisor) {
     if (rule==CERT_WINDOW) { return width==8 && certCheckWindow(); }
     if (rule==CERT_FOLD) { return width==32 && certCheckFold(); }
     if (rule==CERT_PARTITION) { return certCheckCuts(width); }
+    if (rule==CERT_AFFINE) { return width==affGoal(0) && affCheck()==0; }
     if (rule==CERT_QUOTIENT) { return certCheck(width,divisor); }
     if (rule==CERT_CLAMP) { return certCheckOrders(); }
     if (rule==CERT_MIN || rule==CERT_MAX) { return certCheckExtremum(rule==CERT_MIN); }
@@ -17603,17 +18147,7 @@ void certNumericReport(i32 rule, i32 status) {
     certReportEnd();
 }
 
-void certReport(i32 s, i32 width, i32 divisor, i32 status) {
-    i32 rule = certGoal(2);
-    if (status==0) {
-        /* {"schema":1,"ok":true,"certificate":"checked","scope":"typed-ast", */ irText6(2505047228301496699,8391485245639825594,8423304816622140146,4198928967291007849,2506701098609947042,4198928833610305836); irText2(8341430835259275810,725364);
-    } else {
-        /* {"schema":1,"ok":false,"certificate":" */ irText5(2505047228301496699,7382678929108834490,8271860252479911521,2507329675672007924,4410);
-        if (status==CERT_UNSUPPORTED) { /* unsupported */ irText2(8423349264855136117,12901); }
-        if (status==CERT_REJECTED) { /* rejected */ irText(56743210558075634); }
-        if (status==CERT_OVERSIZE) { /* tool failure */ irText2(7841760025228605428,1669493); }
-        /* ","scope":"typed-ast", */ irText3(2507312564542150178,7015362674888085818,92846707);
-    }
+void certRuleProfile(i32 rule) {
     if (rule==0) { /* "profile":"unsupported","rule":"unsupported", */ irText5(2507294766995912738,8061939965394506042,8495065851875654258,8495965561535640300,3190117742449260656); }
     if (rule==CERT_MAP) {
         if (mapTagged()) { /* "profile":"checked-byte-v1","rule":"byte-result-map-v1", */ irText6(2507294766995912738,7263091369010843962,2478063288040976685,2482762327741206828,8495925879082138850,3597451989013461612); irText(5666); }
@@ -17622,6 +18156,7 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
     if (rule==CERT_EQUAL) { /* "profile":"checked-slice-v1","rule":"slice-equal-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,8199567480805079458,24921046930632949); }
     if (rule==CERT_PREFIX) { /* "profile":"checked-slice-v1","rule":"byte-prefix-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,7342487447275467042,24921046930830566); }
     if (rule==CERT_MAPPED) { /* "profile":"checked-slice-v1","rule":"mapped-byte-fold-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,7087420268906837666,3299365557479504505); irText(92838134); }
+    if (rule==CERT_AFFINE) { /* "profile":"checked-integer-v1","rule":"checked-affine-v1", */ irText6(2507294766995912738,7263091369010843962,3307215795504526509,7339134090471839990,7338491547910446370,3299937097486980836); irText(92838134); }
     if (rule==CERT_RANGE) { /* "profile":"checked-slice-v1","rule":"byte-range-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,7981444440501678370,194695679144679); }
     if (rule==CERT_FIRST) { /* "profile":"checked-slice-v1","rule":"slice-scan-v2", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,7198642463621986722,194695947581281); }
     if (rule==CERT_FILL) { /* "profile":"checked-slice-v1","rule":"slice-fill-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,7623669678455077282,194695679145580); }
@@ -17644,6 +18179,20 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
     if (rule==CERT_FUSED) { /* "profile":"strict-ieee-v1","rule":"ieee-fma-v1", */ irText6(2507294766995912738,3308332971527557434,3189894007106401001,7585443954667911458,8528559227578970853,725297); }
     if (rule==CERT_SEPARATE) { /* "profile":"strict-ieee-v1","rule":"ieee-mul-add-v1", */ irText6(2507294766995912738,3308332971527557434,3189894007106401001,7585443954667911458,7015398408051061477,194695679144548); }
     if (rule==CERT_LINKED) { /* "profile":"strict-ieee-v1","rule":"ieee-product-add-v1", */ irText6(2507294766995912738,3308332971527557434,3189894007106401001,7585443954667911458,8487525628113416933,3597451577476741731); irText(5666); }
+}
+
+void certReport(i32 s, i32 width, i32 divisor, i32 status) {
+    i32 rule = certGoal(2);
+    if (status==0) {
+        /* {"schema":1,"ok":true,"certificate":"checked","scope":"typed-ast", */ irText6(2505047228301496699,8391485245639825594,8423304816622140146,4198928967291007849,2506701098609947042,4198928833610305836); irText2(8341430835259275810,725364);
+    } else {
+        /* {"schema":1,"ok":false,"certificate":" */ irText5(2505047228301496699,7382678929108834490,8271860252479911521,2507329675672007924,4410);
+        if (status==CERT_UNSUPPORTED) { /* unsupported */ irText2(8423349264855136117,12901); }
+        if (status==CERT_REJECTED) { /* rejected */ irText(56743210558075634); }
+        if (status==CERT_OVERSIZE) { /* tool failure */ irText2(7841760025228605428,1669493); }
+        /* ","scope":"typed-ast", */ irText3(2507312564542150178,7015362674888085818,92846707);
+    }
+    certRuleProfile(rule);
     /* "function":" */ irText2(7989288596422882082,564514);
     certReportName(s);
     i32 first=io_get(ARITY,s+1);
@@ -17681,6 +18230,12 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
             if (rule==CERT_EQUAL) { /* , */ irText(44); /* "checked":["comparison-replayed","argument-binding","unequal-length-exit","equal-length-call","termination","true-implies-equal-lengths","slice-equality"], */ irText6(2506701098609947042,8269668222230900154,7845718682899315177,8269322920553708769,7621418396981885671,8450073511012758126); irText6(7338817242030437102,8418321901723399150,3303820987822806562,7045520183929844460,7918902242471097964,3190162063562930025); irText6(8132275445601974818,7055952228141069548,8345683851707356908,3299888720612202018,2518588952017729765,5725); }
             if (rule==CERT_PREFIX) { /* , */ irText(44); /* "checked":["predicate-replayed","exact-accepted-set","start-bound","index-safe","add-safe","invariant-step","strict-decrease","result-bounds","first-rejected","exhaustion","termination"], */ irText6(2506701098609947042,7193254860685880762,7050881298889013857,7057585998902407929,8422178934273833571,2474881541905019493); irText6(8493658533392841331,7334599395281252974,2474881026740770552,2507268107189957217,7049201108892930348,3190170519008410222); irText6(7231605755132852642,3190122616404619749,7087490879517718818,7369209603644177135,7337937824925940073,8703920284594960995); irText3(2512374514482770152,7051976687465861420,196718861481204); }
             if (rule==CERT_MAPPED) { /* , */ irText(44); /* "checked":["map-replayed","fold-replayed","entry-witness","offset-safe","index-safe","mapped-positional-value","tight-bounds","termination"], */ irText6(2506701098609947042,7342195079171845562,2474880992162641520,7845718682878293990,7983344344215682273,7340255305915070836); irText6(8344496633505430003,3190122169756252773,7054527928907576482,8133931291973825254,7631815344864850533,8491967774675466095); irText4(8417684341329170789,3190183677182865709,8413774476270467618,1536866105321); }
+            if (rule==CERT_AFFINE) {
+                /* ,"operations": */ irText2(7631780123449741612,15642457967); irNum(affGoal(6));
+                /* ,"preconditions": */ irText2(7268175510798864684,32804612012145257); irNum(affGoal(5));
+                /* ,"postconditions": */ irText2(7989262212440789292,4198990337554592996); irNum(affGoal(7));
+                /* ,"checked":["entry-witness","checked-intermediates","result-bounds"], */ irText6(7263091369010843948,8783659153430600994,2515206717388258221,7263091369010843948,7263100680525296813,8233900732101505257); irText2(8493658533380585957,1536866185838);
+            }
             if (rule==CERT_RANGE) { certPredicateReport(); /* ,"checked":["invalid-range-false","empty-range-true","index-safe","add-safe","invariant-step","strict-decrease","exact-accepted-set","all-members","termination"], */ irText6(7263091369010843948,7837349078896139554,3299906481642238569,7297152005879574758,7484287220639938669,2474881030802970341); irText6(7404988091313239913,8312399329000886629,8565183566350742369,8423622080598800737,7630737802657314917,7046949373213375075); irText6(7188839200371290867,7343615270754735860,7008921633725142756,8271858446730229356,7627913797751738739,3223041826508058862); }
             if (rule==CERT_FIRST) { curPredicate(); /* ,"checked":["invariant-entry","variant-bounds","index-safe","invariant-step","add-safe","strict-decrease","early-bound","exit-bound","termination","prefix-exclusion","first-match","absence"], */ irText6(7263091369010843948,8269694643123707170,8280355182695133417,7049201108732547449,8343406144912063086,3310593394537436706); irText6(7985596144031478003,8312470041492500726,7262482189761917684,8305958322383124909,7191001137237621108,7297152005879395058); irText6(7992692051474594145,3308359871539908964,8378015916169721826,8058016219359050085,7623916419076002158,7631304927747856120); irText4(8351264917848373103,3190135265880135412,2507255356115693730,5725); }
             if (rule==CERT_FILL) { /* ,"checked":["invariant-entry","variant-bounds","index-safe","invariant-step","add-safe","strict-decrease","exit-equality","termination","prefix-preservation","written-value","exact-coverage"], */ irText6(7263091369010843948,8269694643123707170,8280355182695133417,7049201108732547449,8343406144912063086,3310593394537436706); irText6(7985596144031478003,8312470041492500726,7262482189761917684,8305958322383124909,7191001137237621108,7297152005879395058); irText6(7837344782878586104,8271935019130190441,2512374514444907757,3310611053047189804,8413809967734815088,7630748216322668521); irText4(8491967774679726708,8414843714652541285,7336231397916144045,732834); }
@@ -17711,6 +18266,7 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
     if (rule==CERT_EQUAL) { /* "slice-compare-v1","equality-substitution-v1","shared-slice-usize-v1","lexicographic-induction-v1","integer-total-order-v1","nonnegative-linear-v1"], */ irText6(8054326392822380962,2478063288036391021,8418269007072284972,8418304804828010233,2478063290446150261,3299334873014915372); irText6(7631302763577243251,7801555150191686394,8125561624090803301,7200010566809220328,3189894007125439732,3307215795504526498); irText5(7270425457030150132,7945670338267543909,8562419375737124719,3307198136991815397,12006758646); certReportEnd(); return; }
     if (rule==CERT_PREFIX) { /* "shared-slice-usize-v1","byte-prefix-induction-v1","linear-induction-v1","unsigned-byte-v1","boolean-table-substitution-v1"], */ irText6(8312399368057141666,8850646025467655404,8774289028665939685,8706473131575571188,8058016289947104429,7626997023593305838); irText6(8487520902988722926,2478063290446150243,7340198130372923692,3597451616182638308,7046923399931139618,8312404002327041774); irText2(7631868154181644661,25179997908727663); certReportEnd(); return; }
     if (rule==CERT_MAPPED) { /* "shared-slice-usize-v1","mapped-window-v1","unsigned-byte-v1","ordered-byte-map-v1","radix-expansion-v1"], */ irText6(8312399368057141666,8850646025467655404,7051099221243303653,7268149794652649584,8450073496533040111,7087420268351224302); irText6(2474879244220070521,7087420269420689775,8528624787838827129,8706464197879992625,8058012264514335405,196718733661934); certReportEnd(); return; }
+    if (rule==CERT_AFFINE) { /* "integer-differences-v1","nonnegative-linear-v1"], */ irText6(3307215795504526498,7196074451666580708,7945670338267544037,8562419375737124719,3307198136991815397,12006758646); certReportEnd(); return; }
     if (rule==CERT_RANGE) { /* "shared-slice-usize-v1","byte-range-induction-v1","integer-total-order-v1","linear-induction-v1","unsigned-byte-v1","boolean-table-substitution-v1"], */ irText6(8312399368057141666,8850646025467655404,8774289028665939685,3299906481642238708,7989288596437284713,8421068378274036525); irText6(7055380997488604133,8528633719099741932,7046931988926370097,7631789022349252338,8450073496533038959,7087420268351224302); irText5(2474879244220070521,8384500801654749154,8342310944901902689,3305008048904156404,12006758646); certReportEnd(); return; }
     if (rule==CERT_FIRST) { /* "shared-slice-usize-v1","first-match-induction-v1","linear-induction-v1","integer-total-order-v1"], */ irText6(8312399368057141666,8850646025467655404,7623619323872777957,7550235360978876914,8058016289947104429,7626997023593305838); irText5(8487520902988722926,2478063290446150243,8271880166114480428,8277254814381636141,3223039732317205220); certReportEnd(); return; }
     if (rule==CERT_FILL) { /* "exclusive-slice-usize-v1","prefix-induction-v1"], */ irText6(8562415666223526562,8456518883067352805,3189894007106745587,7591911522834364450,3305008048866423406,12006758646); certReportEnd(); return; }
@@ -17870,6 +18426,7 @@ i32 certAttempt(i32 s) {
         if (io_get(SYMBOL,s)==BOOL) { rule=CERT_PREDICATE; }
         certSet(2,rule);
     }
+    if (rule==0 && certAffine(s)) { rule=CERT_AFFINE; certSet(2,rule); }
     if (rule==0 && io_get(CERT_STATE,CERT_COUNT)==0) {
         rule=bundleGoal(s);
         if (rule!=0) { node=1; certSet(2,rule); }
@@ -17896,7 +18453,13 @@ i32 certAttempt(i32 s) {
         if (certNumerical(rule)) { certNumericDerive(rule,width); }
         else {
             if (rule==CERT_QUOTIENT) { certDerive(divisor); }
-            else { if (rule!=CERT_CALLS && rule!=CERT_PREDICATE && !bundleRule(rule)) { certOrderDerive(rule); } }
+            else {
+                if (rule==CERT_AFFINE) {
+                    if (affDerive()!=0) { return CERT_REJECTED; }
+                } else {
+                    if (rule!=CERT_CALLS && rule!=CERT_PREDICATE && !bundleRule(rule)) { certOrderDerive(rule); }
+                }
+            }
         }
     }
     certHeader(s,width,divisor,node,false);
