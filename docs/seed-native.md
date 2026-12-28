@@ -71,6 +71,13 @@ with C. Use `check` for the full seed language. A successful check alone
 does not establish support in this backend. Direct expression lowering
 limits nesting to 128, including left operands.
 
+Fixed array fields made entirely of nonnegative integer literals are
+written directly into the fresh record buffer. A short final byte group
+retains zero padding. Mixed arrays keep their own storage and evaluate
+each element in order. The [record tests](../tools/test_seed_record_native.py)
+exercise 513 and 1,023 logical cells, including full-width and packed
+storage and the independent per-function temporary limit.
+
 ## Owned values and loans
 
 The [ownership checks](seed-ownership.md) apply to allocation, moves,

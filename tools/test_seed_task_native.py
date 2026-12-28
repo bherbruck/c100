@@ -39,6 +39,18 @@ def fixtures(src):
     ):
         src.write_text(source)
         yield src, "answer", data, 42
+    # The first table needs no separate spill. The constructed
+    # record must contain both tables despite the intervening suspension.
+    src.write_text("""module tables;
+struct Wide { u8[3] first; i32 n; u64[2] last; };
+async i32 slow(){await yield_now();return 39;}
+async i32 answer(){
+    auto item=Wide{first:[0,1,3],n:await slow(),last:[0,18446744073709551615]};
+    #check(item.last[1]==18446744073709551615);
+    return item.n+cast<i32>(item.first[2]);
+}
+""")
+    yield src, "answer", b"", 42
     # A suspended task is outside the active synchronous call chain.
     for depth, expected in ((511, 42), (512, "T0011")):
         src.write_text("module depth;i32 recurse(i32 n){if(n==0){return 42;}return recurse(n-1);}"

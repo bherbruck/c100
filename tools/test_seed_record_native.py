@@ -1,5 +1,6 @@
 """Checked record and tagged-value layout and by-value semantics in the seed LLVM backend."""
 import json
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -321,8 +322,28 @@ def record_layout(n):
     return f"""module layout;
 struct Wide {{ u64[256] first; u64[256] second; {middle} u64[{end+1}] tail; }};
 Wide identity(Wide value) {{ return value; }}
-void inspect(Wide value) {{ #check(value.tail[{end}]==42); }}
+void inspect(Wide value) {{
+    #check(value.first[0]==0 && value.first[255]==255 && value.second[254]==254);
+    #check(value.tail[{end}]==42);
+}}
 void forward(Wide value) {{ inspect(value); }}
+"""
+
+
+def initialized_layout(n, packed=False):
+    # An initializer and a forwarding call each use their entire own
+    # 1024-slot budget at the upper boundary. An extra copy cannot fit.
+    assert n in (513, 1023)
+    table = ",".join(map(str, range(256)))
+    tail = ["0"]*(n-769 if n == 1023 else 0) + ["00042"]
+    prefix = record_layout(n)
+    if packed:
+        prefix = prefix.replace("u64[", "u8[")
+    middle = f"middle:[{table}]," if n == 1023 else ""
+    return prefix + f"""
+Wide make() {{ return Wide{{first:[{table}],second:[{table}],{middle}tail:[{','.join(tail)}]}}; }}
+void exercise() {{ forward(make()); }}
+i32 main() {{ exercise();return 42; }}
 """
 
 
@@ -347,7 +368,10 @@ def record_limits():
     yield LARGE + "type List=Packet[1];"
     yield LARGE + "void use(Packet p){auto f=fn[p]()->bool{return p.valid;};}"
     yield record_frame(9)  # 9,216 cells exceed the 8,192-word task frame
-    yield large_record(255)  # 1,025 temporary slots, though only 511 record cells
+    # Keep the 1025-slot case. With only one computed element the
+    # entire first table still needs ordered evaluation and storage.
+    yield (large_record(255).replace("first:[0,", "first:[id(),") +
+           "u64 id(){return 0;}")
 
 
 def deep(n):
@@ -436,7 +460,17 @@ i32 main(){auto v=[42];auto ignored=head(view(v,0,0));return 1;}
     yield "plain_513", "module over;struct S{u64[256] a;u64[256] b;bool c;};i32 main(){return 0;}", 0
     yield "tagged_513", "module over;struct S{Option<T> x;};struct T{u8[256] a;u8[256] b;};i32 main(){return 0;}", 0
     for n in (513, 1023):
-        yield f"layout_{n}", record_layout(n) + "i32 main(){return 42;}", 42
+        yield f"layout_{n}", initialized_layout(n), 42
+    yield "packed_1023", initialized_layout(1023, packed=True), 42
+    yield "literal_copy", large_record(255), 42
+    yield "table_order", """module tables;
+struct T{u64[2] limits; i32[2] first; i32[2] second;};
+i32 fail(){#check(false);return 0;}
+i32 main(){
+    auto t=T{limits:[00042,18446744073709551615],first:[fail(),0],second:[1/0,1]};
+    return 1;
+}
+""", ("T0003", "#check(false);")
     # The discriminant and the complete inactive union payload must be
     # reserved across both calls, including on the VM operand stack.
     yield "tagged_forward", """module tagged;
@@ -480,6 +514,12 @@ def compare(folder, env):
         assert len(modules) == 1, name
         ir, errors = modules.pop()
         assert not errors and b"#include" not in ir and b"_start" in ir, name
+        if name in ("layout_1023", "packed_1023"):
+            # No separate alloca for a field. Copies of the record use
+            # its full physical width, including the final partial byte group.
+            width = b"128" if name == "packed_1023" else b"1023"
+            assert set(re.findall(rb"alloca i64, i64 (\d+)", ir)) == {width}
+            assert set(re.findall(rb"call void @copy_cells\(.*?, i64 (\d+)\)", ir)) == {width}
         for level in ("0", "2"):
             cc = SEEDS[(i + int(level)) % len(SEEDS)]
             args = (cc, "build", src, "--opt", level, "--print-result", "-o", out)
@@ -501,6 +541,8 @@ def reject(folder, env):
     for code, text in [
         ("E0400", TAG_FLOW.replace("Err(8)?", "None?")),
         ("E0401", TAG_FLOW.replace("Err(8)?", "Err(256)?")),
+        ("E0401", initialized_layout(1023, packed=True).replace("00042", "256")),
+        ("E0400", initialized_layout(513).replace("tail:[00042]", "tail:[42,42]")),
         ("E0400", TAG_FLOW.replace("Err(e)=>{break;}", "Ok(e)=>{break;}")),
         ("E0400", TAGS.replace("Result<i32[5], i32[3]>", "Result<i32[5], i32[2]>")),
         ("E0500", "module bad;type T=Option<slice<u8>>;i32 main(){return 0;}"),
