@@ -9,6 +9,7 @@ from test_seed_float_native import BAD, fixtures as float_fixtures, proof_exampl
 from test_seed_generics import AGGREGATES, RECURSION, chain, count, params
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, fixtures as native_fixtures, oracle, run, tool_env
 from test_seed_record_native import DISPATCH, FIELDS, TAG_BITS, TAGS, TAG_FLOW, TAG_POST, deep, record_fixtures, wide
+from test_seed_ownership_native import fixtures as ownership_fixtures, objects, scalar, tagged
 from test_seed_stream import command, compile_module
 
 
@@ -16,6 +17,45 @@ def cases():
     yield from native_fixtures()
     yield from array_fixtures()
     yield from record_fixtures()
+    for name in ("ownership", "regions"):
+        yield name, (ROOT / f"examples/{name}.c100").read_text(), 0
+    yield "heap_alias", """module alias;
+struct Item {i32 n; f64 value;};
+type Block=Item[2];
+void set(mut i32* p){*p=42;}
+i32 main(){
+    auto item=Item{n:10,value:-0.0};
+    auto p=alloc([item,item]);
+    auto q=&mut (*p)[1];
+    q.value=f64_from_bits(9221120237041090561);
+    set(&mut q.n);
+    auto copy=*p;
+    free(p);
+    #check(copy[0].n==10 && f64_bits(copy[0].value)==9223372036854775808);
+    #check(f64_bits(copy[1].value)==9221120237041090561);
+    return copy[1].n;
+}
+""", 42
+    yield "heap_reuse", """module reuse;
+i32 main(){
+    auto live=alloc([40,2,0]);
+    i32 n=0;
+    while(n<5000){
+        auto a=alloc([n,n,n,n,n,n,n,n,n]);
+        auto b=alloc(n);
+        free(a);
+        auto c=alloc([n,n,n,n,n,n,n]);
+        #check(*b==n && (*c)[6]==n);
+        free(b);
+        free(c);
+        arena temporary{auto d=alloc(temporary,n);#check(*d==n);}
+        n=n+1;
+    }
+    i32 resultValue=(*live)[0]+(*live)[1];
+    free(live);
+    return resultValue;
+}
+""", 42
     yield "nested_dispatch", DISPATCH, 42
     yield "invalid_index", DISPATCH.replace("ops[1](x)", "ops[2](1/0)"), ("T0006", "ops[2]")
     yield "tag_bits", TAG_BITS, 42
@@ -294,10 +334,7 @@ def rejection(exe):
         assert command([exe, "--interpret"], prefix + suffix, 1) == expected
     for suffix in [
         b"type Later=async fn()->i32;",
-        b"type Bad=i32*;",
         b"async i32 f(){return 0;}",
-        b"i32 f(i32* p){return 0;}",
-        b"void f(){auto g=fn(i32* p)->i32{return 0;};}",
     ]:
         error = command([exe, "--interpret"], prefix + suffix, 1)
         assert error.startswith(b"E0700 at ["), (suffix, error)
@@ -374,8 +411,12 @@ bool sign(i64 x, bool y){return (x < 0) == y;}
 void guard(i32 n) #requires(n > 0){#check(n != 1);}
 i32[1] out(){return [1];}
 i32 first(i32[1] a){return a[0];}
+own i32* box(i32 n){return alloc(n);}
+i32 read(i32* p){return *p;}
+void drop(own i32* p){free(p);}
+i32 scalar(i32 n){auto p=box(n);auto x=read(p);drop(move p);return x;}
 """
-    cases = [("guard", ["2"], 0), ("guard", ["0"], 101), ("guard", ["1"], 101),
+    cases = [("scalar", ["42"], 0), ("guard", ["2"], 0), ("guard", ["0"], 101), ("guard", ["1"], 101),
              ("sign", ["-9223372036854775808", "true"], 0),
              ("sign", ["0", "true"], 0), ("inc", ["42"], 0),
              ("inc", ["18446744073709551615"], 101)]
@@ -398,6 +439,7 @@ i32 first(i32[1] a){return a[0];}
             assert actual == (err if status else out), (name, args, actual, out, err)
     for args in ([], [""], ["guard"], ["guard", ""], ["guard", "+"], ["guard", "-"],
                  ["guard", " 2"], ["guard", "2 "], ["guard", "2", "3"], ["missing"],
+                 ["box", "1"], ["read", "1"], ["drop", "1"],
                  ["out"], ["first", "1"], ["sign", "2", "1"], ["guard", "0"*32762],
                  ["guard", "2"] + ["0"]*64):
         command([exe, "--eval", *args], data, 2)
@@ -450,6 +492,77 @@ def wrong_environment(folder, module, tools):
     trap = f"T0014 at [{start},{start+3})\n".encode()
     assert command([exe, "--interpret"], source, 101) == trap
     assert command([exe, "--interpret"], source.replace(b"f64", b"i32")) == b"2\n"
+
+
+def ownership(folder, exe):
+    # Exercise the same scalar, aggregate, tagged and imported owner
+    # cases as native lowering, including the complete trap byte range.
+    path = folder / "owner.c100"
+    (folder / "prim.c100").write_text("module prim;pub type Word=u64;pub enum State{One,Two};"
+                                     "pub own Word* make(){return alloc(0);}")
+    (folder / "objects.c100").write_text(objects.LIB)
+    (folder / "packets.c100").write_text(tagged.LIB)
+    count = 0
+    for text, expected in ownership_fixtures():
+        path.write_text(text)
+        status = 101 if isinstance(expected, bytes) else 0
+        out, err = run(ZERO, "run", path, "--print-result", status=status)
+        if status:
+            assert err.startswith(expected + b" at ["), err
+        else:
+            assert out == f"{expected}\n".encode(), out
+        if "import " in text:
+            actual = command(["/bin/sh", "-c",
+                              'exec "$1" --interpret-project < "$2" 3< "$3" 4< "$4"',
+                              "test", exe, path, folder, ROOT], status=status)
+        else:
+            actual = command([exe, "--interpret"], text.encode(), status)
+        assert actual == (err if status else out), (text, actual, out, err)
+        count += 1
+
+    # 255 cells round to 256. Exactly 128 such blocks fit. Fill the
+    # heap with smaller objects first so the second run must coalesce.
+    small = ",".join(["0"]*128)
+    values = ",".join(["42"]*255)
+    allocation = f"alloc([{values}])"
+    source = ("module pressure;type Big=i32[255];"
+              "void fill(i32 n){auto p=alloc([" + small + "]);if(n>0){fill(n-1);}free(p);}"
+              "i32 stack(i32 n){own Big* p=" + allocation + ";"
+              "if(n>0){#check(stack(n-1)==42);}auto x=(*p)[254];free(p);return x;}"
+              "i32 main(){fill(255);#check(stack(127)==42);return stack(127);}")
+    assert command([exe, "--interpret"], source.encode()) == b"42\n"
+    full = source.replace("return stack(127)", "return stack(128)")
+    start = full.index(allocation)
+    expected = f"T0007 at [{start},{start+len(allocation)})\n".encode()
+    assert command([exe, "--interpret"], full.encode(), 101) == expected
+
+    # Each recursive frame leaves two array copies in its locals.
+    # The descriptor still fits in the last frame, the payload does not.
+    array = ",".join(["0"]*256)
+    stack = ("module pressure;type Big=i32[256];"
+             "void touch(Big* p){auto a=*p;auto b=*p;touch(p);}"
+             "i32 main(){auto data=alloc([" + array + "]);touch(data);free(data);return 0;}")
+    start = stack.index("*p;")
+    expected = f"T0010 at [{start},{start+2})\n".encode()
+    assert command([exe, "--interpret"], stack.encode(), 101) == expected
+
+    # Diagnostics must match checking even for nonexecuted code. In
+    # particular an invalid consume cannot be masked by an earlier trap.
+    invalid = [("E0500", "module demo;" + body) for body in scalar.REJECTIONS]
+    for prefix, suite in [(scalar.TYPED_PREFIX, scalar.TYPED_BAD), (objects.PREFIX, objects.BAD),
+                          (objects.P_PREFIX, objects.P_BAD), (tagged.PREFIX, tagged.BAD)]:
+        for code, bodies in suite.items():
+            for body in bodies:
+                invalid.append((code, prefix + "i32 main(){" + body + "return 0;}"))
+    invalid.extend([
+        ("E0600", "module bad;i32 main(){return 1/0;}#noalloc void bad(){free(alloc(1));}"),
+        ("E0500", "module bad;i32 main(){return 1/0;}void bad(){auto p=alloc(42);free(p);free(p);}"),
+    ])
+    for code, text in invalid:
+        expected = command([exe, "--check"], text.encode(), 1)
+        assert expected.startswith(code.encode() + b" at ["), (text, expected)
+        assert command([exe, "--interpret"], text.encode(), 1) == expected
+    return count
 
 
 def callback_rejections(exe):
@@ -526,6 +639,7 @@ def check(folder, exe):
         actual = command([exe, "--interpret"], text.encode(), status)
         assert actual == (err if status else out), (name, actual, out, err)
         count += 1
+    count += ownership(folder, exe)
     rejection(exe)
     loans(folder, exe)
     layouts(exe)

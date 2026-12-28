@@ -259,7 +259,7 @@ successful step replaces the state. Use the integer and boolean argument
 syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
 
 This direct profile checks a single synchronous module without templates,
-imports, native code, external effects or certificate requirements. It
+imports, native code, pointers, external effects or certificate requirements. It
 compares all declaration tokens outside function bodies, plus the inferred
 effects. This can refuse a change that the hosted driver permits. A
 byte-identical reload keeps the complete checked snapshot. Compatible scalar edits
@@ -293,7 +293,9 @@ Use decimal integer arguments in range for the parameter type, or
 or `void`. A bad invocation returns status 2. At most 64 arguments
 are accepted. The function name and arguments together may occupy
 32,768 bytes including a NUL terminator for each word. Arguments are
-data and cannot introduce source code.
+data and cannot introduce source code. An evaluated function can use
+owners and loans internally. Pointer parameters and pointer results
+are rejected at the command boundary.
 
 ## Interpret a project
 
@@ -409,10 +411,40 @@ closure enters its lifted body directly. The [seed limits on
 captures](seed-lambdas.md#boundaries) apply, including 64 captures
 and 256 value cells per literal.
 
+The interpreter supports [owners and loans](seed-ownership.md),
+including `move`, `alloc`, `free`, scoped arenas, shared borrows
+and exclusive reborrows. A projected loan can refer to an array
+element or record field. Dereferencing a record, array or tagged
+value copies its contents. The checker rejects use after move,
+double release, unconsumed owners and conflicting or escaping loans
+before execution.
+
+```sh
+bin/c100-ir --interpret <<'EOF'
+module owned;
+void increment(mut i32* n) { *n = *n + 1; }
+i32 main() {
+    auto pair = alloc([10, 41]);
+    increment(&mut (*pair)[1]);
+    auto saved = *pair;
+    free(pair);
+    return saved[1];
+}
+EOF
+```
+
+This prints `42`. A pointer occupies one slot and contains a private
+VM address. Each run has a separate heap of 32,768 value slots.
+Allocation rounds up to the next power of two. A 255-element array
+of integers occupies 256 heap slots. The interpreter merges adjacent
+free buddy blocks on release. If no block fits, execution traps with
+`T0007` at the allocation expression. An arena allocation instead
+reserves its payload in the current frame. Each site reuses those
+slots across loop iterations, and the loan ends at scope exit.
+
 The raw `--interpret` and `--eval` streams accept a single synchronous
-module without imports. Pointers and tasks fall
-outside this profile. Unsupported constructs are rejected even in
-functions that would never run.
+module without imports. Tasks fall outside this profile. Unsupported
+constructs are rejected even in functions that would never run.
 
 The C100 checker lowers expressions and control flow into a private
 instruction buffer. The interpreter uses explicit frames and the same
