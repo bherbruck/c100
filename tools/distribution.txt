@@ -612,6 +612,7 @@
 - tools/test_derive_jobs.py
 - tools/test_developer.py
 - tools/test_direct_commands.py
+- tools/test_direct_self.py
 - tools/test_discovery.py
 - tools/test_dist.py
 - tools/test_doc.py

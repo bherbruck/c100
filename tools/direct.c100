@@ -21,6 +21,8 @@ const i32 OUTPUT = 7;
 const i32 OPT = 8;
 const i32 PRINT = 9;
 const i32 TEST = 10;
+const i32 SELF_REBUILD = 70;
+const i32 VERIFY_INSTALL = 71;
 const i32 C_API = 11;
 const i32 TASK = 12;
 const i32 HEX = 13;
@@ -124,6 +126,11 @@ i32 keyword(i32 start, i32 end) {
     if (size == 6 && a == 45045114 && b == 117110115) { return RUNS_ARG; }
     // --fuel
     if (size == 6 && a == 45045102 && b == 117101108) { return FUEL_ARG; }
+    // self-rebuild
+    if (size == 12 && a == 115101108 && b == 102045114 && c == 101098117 &&
+        triple(start+9,end) == 105108100) { return SELF_REBUILD; }
+    // --verify
+    if (size == 8 && a == 45045118 && b == 101114105 && c == 102121000) { return VERIFY_INSTALL; }
     // --linux-loopback
     if (size == 16 && a == 45045108 && b == 105110117 && c == 120045108 &&
         triple(start+9,end) == 111111112 && triple(start+12,end) == 98097099 &&
@@ -265,6 +272,12 @@ const i32 GUARDED_LIVE = 48;
 const i32 SAMPLE_VM = 49;
 const i32 ENUMERATE_VM = 50;
 const i32 START_EDITOR = 51;
+const i32 BEGIN_REBUILD = 80;
+const i32 NEXT_STAGE = 81;
+const i32 COMPARE_STAGES = 82;
+const i32 VERIFY_TOOLS = 83;
+const i32 COMPARE_INSTALL = 84;
+const i32 PUBLISH_INSTALL = 85;
 const i32 START_SESSION = 52;
 const i32 REQUIRE_SESSION = 53;
 const i32 CLIENT_REQUEST = 54;
@@ -279,6 +292,30 @@ const i32 VERIFY_FORMAT = 71;
 void send(i32 value) {
     i32 status = io_number(value);
     status = io_write(32);
+}
+
+// Stage 1 incorporates source edits. Require a fixed point at stages 2
+// and 3 and run each of those compilers over every packaged C100 tool.
+i32 rebuildPlan(i32 end) {
+    i32 start = end+1;
+    end = limit(start);
+    if (end < 0) { return 2; }
+    i32 flag = keyword(start,end);
+    i32 count = 2;
+    i32 output = 0;
+    if (flag == OUTPUT) {
+        end = limit(end+1);
+        if (end < 0) { return 2; }
+        count = 3;
+        output = 3;
+    } else { if (flag != VERIFY_INSTALL) { return 2; } }
+    if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
+    send(count); send(0); send(0); send(output);
+    send(BEGIN_REBUILD);
+    send(NEXT_STAGE); send(NEXT_STAGE); send(NEXT_STAGE);
+    send(COMPARE_STAGES); send(VERIFY_TOOLS);
+    if (output == 0) { send(COMPARE_INSTALL); } else { send(PUBLISH_INSTALL); }
+    return io_finish();
 }
 
 // Validate the complete request before starting the first program. The
@@ -1010,6 +1047,7 @@ i32 main() {
         if (next>0 && keyword(end+1,next)==PROJECT) { return projectPlan(command,next+1); }
     }
     if (command == FORMAT || command == INDEX || command == LIVE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
+    if (command == SELF_REBUILD) { return rebuildPlan(end); }
     if (command == TEST) { return testPlan(end); }
     if (command < CHECK || command > RUN) { return 2; }
     end = limit(end+1);
