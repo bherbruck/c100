@@ -1,7 +1,8 @@
 # Integer and numerical certificates with the standalone compiler
 
 The Linux x86-64 stream compiler can issue and replay six integer
-rules, nine byte rules, five slice loop rules and four numerical rules using only its own
+rules, nine byte rules, five slice loop rules, three rules that use
+other checked declarations and four numerical rules using only its own
 executable. It accepts the same `C100-CERT 1`
 artifact bytes as stage zero. Run from the direct package directory.
 
@@ -292,10 +293,35 @@ and `acceptedBytes`. This version accepts closed tests with comparisons
 and Boolean operators. Tests that call another predicate require
 separate evidence and remain unsupported.
 
-On the same 25 standard modules, these five additional declarations
-bring standalone certificate coverage from 33 to 38 of 165 functions.
-Stage zero covers 42. The remaining four are `std.mem.equal`,
-`std.http.skip_space`, `std.json.digits` and `std.json.unit_value`.
+## Checking a caller and its dependencies
+
+| Rule | Standard library examples | Caller rows |
+| --- | --- | ---: |
+| [`slice-equal-v1`](equal-certificate.md) | `std.mem.equal` | 6 |
+| [`byte-prefix-v1`](prefix-certificate.md) | `std.http.skip_space`, `std.json.digits` | 20 |
+| [`mapped-byte-fold-v1`](fold-certificate.md#mapped-fold) | `std.json.unit_value` | 18 + window length |
+
+The certificate binds the called declarations by module, name, signature
+and typed goal. Replay checks dependencies before the caller. A helper
+used more than once needs one proof. The graph has room for 16 functions
+including the caller. The 8 KiB limit applies to the complete artifact.
+
+Slice equality requires a checked lexicographic comparator of the same
+element type. Replay checks both unequal-length exits, both argument
+bindings and all three ordering results at equal lengths. The prefix
+rule checks either a bounded start or a clamp to the slice length. It
+checks the loop's accepted set against the entire predicate table or
+its complement, then checks progress, first rejection and exhaustion.
+The mapped fold reads two to four bytes. Replay checks each offset
+against the guarded window, each positional weight against the fold
+and all 256 map outputs against the proposed extrema. Repeating a
+minimizing or maximizing byte attains each reported bound.
+
+The direct compiler and stage zero now check the same 42 of 165
+declarations across 25 standard modules. The remaining 123 have no
+matching certificate rule. This count measures coverage of the typed
+goals in these modules. It makes no claim about whole programs or
+native code.
 
 ## Checking a classifier’s return range
 

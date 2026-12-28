@@ -849,6 +849,37 @@ def certificate_cache(folder):
     assert not changed["cacheHit"] and changed["lemmaHits"] == 0
     assert b"/66\n" in target.read_bytes()
     assert run("replay-proof",source,"range",target)["certificate"] == "checked"
+    # A comparator can be retrieved as an independent entry. Its own
+    # branch key must match even when first issued inside an equality.
+    source.write_bytes((BUILD.parent/"std/mem.c100").read_bytes().replace(b"module std.mem;",b"module local;"))
+    graph = folder / "equality"
+    assert bundle("equal")["lemmaHits"] == 0
+    assert bundle("equal")["cacheHit"] and bundle("compare")["cacheHit"]
+
+    # Imported byte-map and fold goals occupy separate records. Changing
+    # one child invalidates its parent but leaves its sibling reusable.
+    helper = folder / "transform.c100"
+    helper.write_text("module transform;pub u8 decode(u8 x){if(x<10){return 3;}return x-5;}"
+                      "pub u32 join(u8 x,u8 y){return cast<u32>(y)*16+cast<u32>(x);}")
+    source.write_text("module app;import transform;"
+                      "u32 unit(slice<u8> a,usize i)#requires(i<=a.len&&a.len-i>=2){"
+                      "return transform.join(transform.decode(a[i]),transform.decode(a[i+1]));}")
+    graph = folder / "mapped"
+    cold = bundle("unit")
+    assert cold["lemmas"] == 3 and cold["lemmaHits"] == 0
+    assert bundle("unit")["cacheHit"]
+    assert all(child["module"] == "transform" for child in cold["dependencies"])
+    for old,new in (("x-5","x-6"),("*16","*17")):
+        helper.write_text(helper.read_text().replace(old,new))
+        changed = bundle("unit")
+        assert not changed["cacheHit"] and changed["lemmaHits"] == 1, changed
+        assert bundle("unit")["cacheHit"]
+    # An invalid dependency leaves the published proof untouched.
+    last = target.read_bytes()
+    helper.write_text(helper.read_text().replace("cast<u32>(y)","cast<u32>(x)"))
+    run("prove",source,"--certify","unit","--proof-cache",graph,"-o",target,"--json",status=1)
+    assert target.read_bytes() == last
+
     print("Direct lemma rebinding, replay on hits, tampering, slot safety and collisions passed")
 
 
