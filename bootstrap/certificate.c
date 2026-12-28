@@ -11,18 +11,23 @@
 
 /* Only the elaborated program supplies the goal. No name lookup, type,
  * axiom, source offset or verdict in the artifact can establish a premise. */
-enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, BISECT_ROWS=13, COMPARE_ROWS=20, WRITE_ROWS=29 };
+enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, BISECT_ROWS=13, COMPARE_ROWS=20, MAX_ROWS=29 };
 /* Numeric tags are shared with the constructor and replay kernel. Each
  * family fixes the row count from its rule and typed goal. */
 typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
-    BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST
+    BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
     unsigned rows, fields;
     const char *goals, *premise, *inference;
 } RuleInfo;
+/* The conditional result theorem must never enter this array. */
+static const char bisection_bounds[]=
+    "[\"invariant-entry\",\"variant-bounds\",\"divisor-nonzero\",\"midpoint-safe\","
+    "\"index-safe\",\"increment-safe\",\"both-invariant-steps\",\"both-strict-decreases\","
+    "\"exit-bound\",\"termination\"]";
 static const RuleInfo rules[]={
     [UNKNOWN]={"unsupported","unsupported","",0,0,"[]",NULL,NULL},
     [QUOTIENT]={"ordered-quotient-v1","checked-unsigned-v1","lin",5,0,
@@ -51,9 +56,7 @@ static const RuleInfo rules[]={
         "[\"callee-ranges\",\"call-preconditions\",\"range\"]",
         "ordered-quotient-v1","bound-substitution-v1"},
     [BISECT]={"slice-bisect-v1","checked-slice-v1","bis",BISECT_ROWS,7,
-        "[\"invariant-entry\",\"variant-bounds\",\"divisor-nonzero\",\"midpoint-safe\","
-        "\"index-safe\",\"increment-safe\",\"both-invariant-steps\",\"both-strict-decreases\","
-        "\"exit-bound\",\"termination\"]",
+        bisection_bounds,
         "shared-slice-usize-v1","integer-bisection-v1"},
     [FILL]={"slice-fill-v1","checked-slice-v1","fil",12,8,
         "[\"invariant-entry\",\"variant-bounds\",\"index-safe\",\"invariant-step\","
@@ -86,7 +89,10 @@ static const RuleInfo rules[]={
         "[\"invariant-entry\",\"variant-bounds\",\"index-safe\",\"invariant-step\","
         "\"add-safe\",\"strict-decrease\",\"early-bound\",\"exit-bound\",\"termination\","
         "\"prefix-exclusion\",\"first-match\",\"absence\"]",
-        "shared-slice-usize-v1","first-match-induction-v1"}
+        "shared-slice-usize-v1","first-match-induction-v1"},
+    [LOWER_BOUND]={"slice-bisect-v2","checked-slice-v1","bis",29,7,
+        bisection_bounds,
+        "shared-slice-usize-v1","sorted-interval-induction-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -114,7 +120,7 @@ struct ProofData {
     const char *cache;
     long long derive_ns, replay_ns;
     bool hit;
-    unsigned steps[WRITE_ROWS][4]; /* largest rule */
+    unsigned steps[MAX_ROWS][4]; /* largest rule */
     /* Per-rule source fields, including comparison and return binders. */
     unsigned branch[26];
     Rule rule;
@@ -491,7 +497,9 @@ static bool slice_loop(Node *fn,ProofData *d) {
     r[5]=cursor->bits;
     d->width=value->type->bits;
     d->signed_type=value->type->is_signed;
-    d->rule=two ? BISECT : FIRST;
+    /* Only a[mid] < v has the nondecreasing lower-bound theorem.
+     * Every other bisection predicate still gets the v1 safety proof. */
+    d->rule=!two ? FIRST : r[2]==0 ? LOWER_BOUND : BISECT;
     return true;
 }
 
@@ -909,7 +917,8 @@ static uint32_t read_fact(void *data, unsigned id, const uint64_t *args) {
         if (args[0]==0) return d->width;
         if (args[0]==1) return d->divisor;
         if (args[0]==2) return d->rule;
-        if (d->rule==FIRST && args[0]==9) return d->signed_type;
+        if ((d->rule==FIRST && args[0]==9) || (d->rule==LOWER_BOUND && args[0]==10))
+            return d->signed_type;
         /* A constructor, artifact or cache entry cannot assert this fact.
          * Supply only a theorem already replayed for this very program. */
         if (d->rule==EQUAL && (args[0]==28 || args[0]==29)) {
@@ -1288,7 +1297,7 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             r[4] ? "" : "i+",r[3],r[4] ? "+i" : "",r[7] ? "return" : "fallthrough");
         break;
     }
-    case BISECT:
+    case BISECT: case LOWER_BOUND:
         n=snprintf(body,space,
             "forall a slice<%c%u> v %c%u cursor usize%u\nrequires true\n"
             "lo=%u hi=a.len\nwhile lo%shi\ninvariant lo<=hi&&hi<=a.len\ndecreases hi-lo\n"
@@ -1298,6 +1307,19 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             "increment-safe both-invariant-steps both-strict-decreases exit-bound termination\n",
             sign,d->width,sign,d->width,r[5],r[0],comparisons[r[1]],r[6],comparisons[r[2]],
             r[3],r[4] ? "lo" : "hi");
+        if (d->rule==LOWER_BOUND) {
+            if (n<0 || (size_t)n>=space) return -1;
+            Node *fn=d->subject;
+            int extra=snprintf(body+n,space-n,
+                "signature %u %u %u\n"
+                "conditional 1 nondecreasing(a)\n"
+                "then a[j]<v on [0,result) and a[j]>=v on [result,a.len)\n"
+                "then result=first i in [0,a.len) with a[i]>=v or a.len if none\n"
+                "conditional-goals prefix-less suffix-at-least first-position absence\n",
+                fn->flags,fn->type->effects.declared,fn->type->effects.inferred);
+            if (extra<0 || (size_t)extra>=space-n) return -1;
+            n+=extra;
+        }
         break;
     case BYTE_WRITE:
     case BYTE_READ:
@@ -1444,7 +1466,9 @@ static int execute(Context *c,ProofGraph *g,const char *path,bool replay,
     ProofData *root=&g->entries[g->count-1];
     char header[CAP],bytes[CAP+1];
     int n=goal(header,"C100-CERT",c->modules->name,root->subject->name,root);
-    if ((n<0 || n>=CAP) && !(replay && root->rule==FIRST)) return 2;
+    Rule current=root->rule;
+    Rule legacy=current==FIRST ? SCAN : current==LOWER_BOUND ? BISECT : UNKNOWN;
+    if ((n<0 || n>=CAP) && !(replay && legacy!=UNKNOWN)) return 2;
     size_t size=0;
     if (replay) {
         const Evidence *file=kernel->evidence;
@@ -1458,12 +1482,12 @@ static int execute(Context *c,ProofGraph *g,const char *path,bool replay,
          * This is a single-root rule. Rebuild its complete header and
          * switch both the kernel tag and the reported goals together.
          * Neither cache lookup nor new issuance can take this path. */
-        if (root->rule==FIRST && (n<0 || n>=CAP || size<(size_t)n || memcmp(data,header,n))) {
-            root->rule=SCAN;
+        if (legacy!=UNKNOWN && (n<0 || n>=CAP || size<(size_t)n || memcmp(data,header,n))) {
+            root->rule=legacy;
             n=goal(header,"C100-CERT",c->modules->name,root->subject->name,root);
             if (n<0 || n>=CAP) return 2;
             if (size<(size_t)n || memcmp(data,header,n)) {
-                root->rule=FIRST;
+                root->rule=current;
                 return 1;
             }
         }
@@ -1557,6 +1581,10 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
         }
         if (!supported && fn && !path)
             fprintf(out,",\"start\":%zu,\"end\":%zu",fn->span.start,fn->span.end);
+        if (d.rule==LOWER_BOUND && !status)
+            fprintf(out,",\"conditional\":{\"assumption\":\"nondecreasing(a)\","
+                   "\"predicate\":\"a[i]>=v\",\"checked\":[\"prefix-less\",\"suffix-at-least\","
+                   "\"first-position\",\"absence\"]}");
         if (d.rule==FIRST && !status)
             fprintf(out,",\"predicate\":\"a[i]%sv\"",comparisons[d.branch[2]]);
         if ((d.rule==BYTE_READ || d.rule==BYTE_WRITE) && !status) {
@@ -1573,7 +1601,8 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
             fprintf(out,",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");
         if (d.rule==EQUAL) fprintf(out,",\"shared-slice-usize-v1\",\"lexicographic-induction-v1\"");
         if (d.rule==COMPARE || d.rule==EQUAL) fprintf(out,",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");
-        if (d.rule==COMPOSE || d.rule==BISECT)
+        if (d.rule==LOWER_BOUND) fprintf(out,",\"integer-bisection-v1\",\"integer-total-order-v1\"");
+        if (d.rule==COMPOSE || d.rule==BISECT || d.rule==LOWER_BOUND)
             fprintf(out,",\"natural-division-v1\",\"nonnegative-linear-v1\"");
         fprintf(out,"],\"whole_program\":false,\"native_code\":false}");
         if (path) fputc('\n',out);

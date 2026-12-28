@@ -130,7 +130,38 @@ i32 bisect() {
         io_offer(15,1,5,1) != 0 || io_offer(15,1,11,1) != 0 ||
         io_offer(15,1,7,room) != 0 || io_offer(18,1,11,1) != 0 ||
         io_offer(8,1,7,drop) != 0 || io_offer(16,1,7,1) != 0) { return 2; }
-    return io_offer(5,1,4,io_goal(7));
+    if (io_offer(5,1,4,io_goal(7)) != 0) { return 2; }
+    if (io_goal(2) == 9) { return 0; }
+
+    // V2 adds a conditional partition proof. Bind assumption 1 and
+    // propose equality of the endpoints on exhaustion, empty outer
+    // regions on entry and the inherited prefix and suffix.
+    if (io_offer(1,io_goal(0),io_goal(10),io_goal(5)) != 0 ||
+        io_offer(23,1,4,1) != 0 || io_offer(0,0,5,5) != 0 ||
+        io_offer(0,1,1,4) != 0 || io_offer(4,5,1,5) != 0) { return 2; }
+    // For every pivot class propose the allowed element ranks and
+    // the newly classified interval. A zero pair excludes that case.
+    i32 pivot = 0;
+    while (pivot < 3) {
+        i32 rank = 0;
+        while (rank < 3) {
+            i32 left = 0;
+            i32 right = 0;
+            if (pivot == 0 && rank == 0) {
+                left = 1;
+                right = 3;
+            }
+            if (pivot > 0 && rank >= pivot) {
+                left = 2;
+                right = 4;
+            }
+            if (io_offer(pivot,rank,left,right) != 0) { return 2; }
+            rank = rank + 1;
+        }
+        pivot = pivot + 1;
+    }
+    if (io_offer(0,1,4,5) != 0) { return 2; }
+    return io_offer(4-3*io_goal(7),24,3,5);
 }
 
 // Induction for a mutable slice. At exit use the negated guard to
@@ -258,7 +289,7 @@ i32 main() {
     if (io_goal(2) == 12) { return equality(); }
     if (io_goal(2) == 11) { return lexicographic(); }
     if (io_goal(2) == 10) { return fill(); }
-    if (io_goal(2) == 9) { return bisect(); }
+    if (io_goal(2) == 9 || io_goal(2) == 16) { return bisect(); }
     if (io_goal(2) == 8) { return calls(); }
     if (io_goal(2) == 7) { return partition(); }
     if (io_goal(2) == 15) { return scan(); }

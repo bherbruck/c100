@@ -435,7 +435,7 @@ i32 check_calls() {
     return 0;
 }
 
-// Tag 9. A row describes a nonnegative form in (U,L,A,B,Q,1), where
+// Tags 9 and 16. A row describes a nonnegative form in (U,L,A,B,Q,1), where
 // U is the usize maximum, L the shared length, A and B the two bounds,
 // and Q=floor((B-A)/D). The only rounded step uses integrality of Q.
 struct IntervalForm {
@@ -482,6 +482,10 @@ IntervalForm interval_fact(i32 id) {
     if (id == 20) { return IntervalForm{u:0,len:0,lo:0,hi:0,q:1,one:stride-1}; }
     // L-M for the high update. Q>=0 gives A<=M.
     if (id == 21) { return IntervalForm{u:0,len:1,lo:-1,hi:0,q:-1,one:0}; }
+    // Only on exhaustion: 23 is the false guard A-B+gap-1.
+    // Together with fact 4 it forces A=B, even for an empty slice.
+    if (id == 23) { return IntervalForm{u:0,len:0,lo:1,hi:-1,q:0,one:gap-1}; }
+    if (id == 24) { return IntervalForm{u:0,len:0,lo:0,hi:0,q:0,one:0}; }
     // Both exits L-A and L-B follow without the true guard.
     if (io_goal(7) == 1) { return IntervalForm{u:0,len:1,lo:-1,hi:0,q:0,one:0}; }
     return IntervalForm{u:0,len:1,lo:0,hi:-1,q:0,one:0};
@@ -513,6 +517,64 @@ bool interval_row(i32 id, i32 left, i32 right) {
            first.one + k*second.one == target.one;
 }
 
+bool exact_row(i32 row, i32 a, i32 b, i32 c, i32 d) {
+    return io_step(row,0) == a && io_step(row,1) == b &&
+           io_step(row,2) == c && io_step(row,3) == d;
+}
+
+// Only under assumption 1 (nondecreasing input). The lower prefix
+// [0,A) is below v and the upper suffix [B,L) is at least v. Endpoint
+// IDs 0..5 denote 0,A,M,M+1,B,L. The shared input and key are stable.
+// Compare both the pivot and any newly excluded element to v, using
+// ranks 0,1,2 for less, equal and greater. There are nine pairs.
+bool sorted_step(i32 pivot, i32 element) {
+    i32 row = 18 + 3*pivot + element;
+    if (io_step(row,0) != pivot || io_step(row,1) != element) { return false; }
+    i32 left = io_step(row,2);
+    i32 right = io_step(row,3);
+    if (ordered_test(io_goal(5),pivot,1)) {
+        // Low update extends the prefix by [A,M+1). For every j
+        // there, j<=M implies a[j]<=a[M], so its rank cannot exceed
+        // the pivot rank. Equal ranks must still be considered.
+        if (element > pivot) { return left == 0 && right == 0; }
+        return left == 1 && right == 3 && element < 1;
+    }
+    // High update extends the suffix by [M,B). Every j there is
+    // at least M, so its rank cannot be below the pivot rank.
+    if (element < pivot) { return left == 0 && right == 0; }
+    return left == 2 && right == 4 && element >= 1;
+}
+
+bool sorted_position() {
+    // Bind exactly a[mid]<v, the element order and the named premise.
+    if (io_goal(5) != 0 || io_goal(10) < 0 || io_goal(10) > 1 ||
+        io_step(13,0) != 1 || io_step(13,1) != io_goal(0) ||
+        io_step(13,2) != io_goal(10) || io_step(13,3) != io_goal(5)) { return false; }
+    // Establish A=B on exit independently of the sortedness premise.
+    if (!interval_row(24,23,4)) { return false; }
+    // Both regions start empty. Inherit [0,A) and [B,L) on both
+    // updates. Facts 4 and 5 place the endpoints in the original slice.
+    if (io_goal(3) != 0 || !exact_row(15,0,0,5,5) ||
+        !exact_row(16,0,1,1,4) || !exact_row(17,4,5,1,5)) { return false; }
+    // Facts 8 and 15 give A<=M<B. The unit increment is essential
+    // for the new prefix to include M but no unexamined index above M.
+    if (io_goal(6) != 1) { return false; }
+    i32 pivot = 0;
+    while (pivot < 3) {
+        i32 element = 0;
+        while (element < 3) {
+            if (!sorted_step(pivot,element)) { return false; }
+            element = element + 1;
+        }
+        pivot = pivot + 1;
+    }
+    // [0,A) and [B,L) meet by fact 24. The returned endpoint is
+    // the first >= v (operator 3), or L when the suffix is empty.
+    i32 exit = 4;
+    if (io_goal(7) == 1) { exit = 1; }
+    return exact_row(27,0,1,4,5) && exact_row(28,exit,24,3,5);
+}
+
 i32 check_bisect() {
     if (!fixed_width() || io_goal(8) != 64 || io_goal(3) < 0 || io_goal(6) < 0 ||
         io_goal(4) < 0 || io_goal(4) > 1 || io_goal(5) < 0 || io_goal(5) > 5 ||
@@ -522,6 +584,8 @@ i32 check_bisect() {
         !interval_row(16,15,5) || !interval_row(17,15,11) || !interval_row(18,15,7) ||
         !interval_row(19,18,11) || !interval_row(20,8,7) || !interval_row(21,16,7) ||
         !interval_row(22,5,4)) { return 1; }
+    // All safety and termination checks above are unconditional.
+    if (io_goal(2) == 16 && !sorted_position()) { return 1; }
     return 0;
 }
 
@@ -772,25 +836,20 @@ bool stored_digits(i32 n, i64 limit) {
 // Endpoint IDs 0, 1..N+1 and N+2 denote 0, O..O+N and L.
 // Source 0 preserves input bytes. Source j+1 uses checked digit j.
 // The last field binds the returning guard row or the position fact.
-bool segment(i32 row, i32 left, i32 right, i32 source, i32 support) {
-    return io_step(row,0) == left && io_step(row,1) == right &&
-           io_step(row,2) == source && io_step(row,3) == support;
-}
-
 bool write_frame(i32 n) {
     i32 row = 9 + 3*n;
     // Both errors precede all stores. No offset endpoint is needed
     // for InvalidOffset, where O lies outside the destination.
-    if (!segment(row,0,n+2,0,2) || !segment(row+1,0,n+2,0,3)) { return false; }
+    if (!exact_row(row,0,n+2,0,2) || !exact_row(row+1,0,n+2,0,3)) { return false; }
     // Successful paths cover the prefix, N consecutive singleton
     // stores and the suffix. The two untouched regions may be empty.
-    if (!segment(row+2,0,1,0,2)) { return false; }
+    if (!exact_row(row+2,0,1,0,2)) { return false; }
     i32 j = 0;
     while (j < n) {
-        if (!segment(row+3+j,j+1,j+2,j+1,6+2*j)) { return false; }
+        if (!exact_row(row+3+j,j+1,j+2,j+1,6+2*j)) { return false; }
         j = j + 1;
     }
-    return segment(row+3+n,n+1,n+2,0,6+2*n);
+    return exact_row(row+3+n,n+1,n+2,0,6+2*n);
 }
 
 i32 check_codec() {
@@ -824,7 +883,7 @@ i32 main() {
     if (io_goal(2) == 12) { return check_equality(); }
     if (io_goal(2) == 11) { return check_compare(); }
     if (io_goal(2) == 10) { return check_fill(); }
-    if (io_goal(2) == 9) { return check_bisect(); }
+    if (io_goal(2) == 9 || io_goal(2) == 16) { return check_bisect(); }
     if (io_goal(2) == 8) { return check_calls(); }
     if (io_goal(2) == 7) { return check_bytes(); }
     if (io_goal(2) == 6 || io_goal(2) == 15) { return check_scan(); }

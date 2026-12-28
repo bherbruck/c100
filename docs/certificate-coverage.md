@@ -17,7 +17,10 @@ unsupported row, even when a caller specializes it. Imported functions,
 generated instances and anonymous bodies do not contribute separate
 rows. A checked dependency can still appear in its caller's evidence.
 Each row identifies a source byte range and the same profile, rule,
-assumptions and claims as individual certificate issuance.
+assumptions and claims as individual certificate issuance. For
+`slice-bisect-v2`, read `conditional.checked` only with its stated
+input assumption. Top-level `checked` on that row contains only the
+unconditional claims.
 
 The driver checks the source graph once. It constructs and replays
 each supported proof in memory with the installed C100 tools, sharing
@@ -54,7 +57,8 @@ functions in [std.io](../std/io.c100) have replayable claims.
 | `boolean-selection-v1` | A Boolean and two integers of one fixed-width type. The true case returns the first integer and the false case returns the second. | [Standard selector](../std/core.c100) and [selector tests](../tools/test_selection_certificate.py). Reject a changed condition, exit, binder or claim. |
 | `slice-scan-v2` | [Shared slice scan](scan-certificate.md) over a stable integer slice. Check the cursor invariant, read, arithmetic, termination and both result bounds. Prove the first index satisfying the actual comparison or length on absence. | [find_byte and generated scans](../tools/test_scan_certificate.py). Reject changed predicates, skipped indices, forged rank cases, false exhaustion or stale evidence. |
 | `slice-scan-v1` | [Legacy replay](scan-certificate.md#existing-artifacts) retains the original safety, termination and result bounds. | [Compatibility tests](../tools/test_scan_certificate.py) reject attempts to relabel old evidence as a first-match proof. |
-| `slice-bisect-v1` | [Shared slice bisection](bisect-certificate.md) checks the midpoint, read, both interval updates, strict progress, termination and result bound. Sortedness and first-position semantics remain outside the theorem. | [lower_bound and generated loops](../tools/test_bisect_certificate.py). Reject unsafe guards, invalid divisors or strides, a forged integer cut and stale evidence. |
+| `slice-bisect-v2` | [Lower bound](bisect-certificate.md) checks safety, termination and result bounds for every valid input. The separate `conditional` object proves the first position at least the key or absence on nondecreasing inputs. | [Sorted and unsorted examples](../tools/test_bisect_certificate.py). Reject omitted ordering assumptions, misclassified duplicate keys, forged intervals and stale evidence. |
+| `slice-bisect-v1` | [Bisection safety](bisect-certificate.md#unconditional-integer-induction) for other comparisons and legacy files. No first-position claim. | [Generated loops](../tools/test_bisect_certificate.py). Reject unsafe guards, invalid divisors or strides, a forged integer cut or mixed rule versions. |
 | `slice-fill-v1` | [Exclusive slice fill](fill-certificate.md) with one direct store. Check entry, bounds, arithmetic, strict progress, termination, the stored value and exactly one write per index. | [fill and generated loops](../tools/test_fill_certificate.py). Reject a skipped or duplicate index, wrong payload, incomplete prefix, forged exit or stale artifact. |
 | `slice-compare-v1` | [Two shared slices](compare-certificate.md) with fixed-width integers. Check both indices, arithmetic, termination, agreement up to the first difference, exhaustion, lexicographic order and both postconditions. | [compare and generated orderings](../tools/test_compare_certificate.py). Reject unsafe reads, exchanged slice facts, skipped elements, wrong signs and incorrect exhaustion. |
 | `slice-equal-v1` | [Slice equality](equal-certificate.md) replays the direct comparison dependency and checks termination, the length guard, argument binding and exact equality of lengths and contents. | [equal and generated wrappers](../tools/test_equal_certificate.py). Reject a repeated argument, wrong comparison, changed contract, forged dependency or stale live proof. |
