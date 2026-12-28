@@ -143,6 +143,22 @@ rest of the expression and runs the function's postcondition. See the
 [lookup example](../examples/seed_tags.c100) and the
 [direct tests](../tools/test_seed_record_native.py).
 
+### Guarded record construction
+
+A loop-free `#terminates` function can return a record containing a signed
+integer read from a slice inside an `Ok` or `Some` constructor. For example,
+the [cache fixture](../tools/test_semantic_cache.py) checks `input.len > 0`
+before returning `Ok(Value{field:input[0]})`. The proof checks the address
+of each read against its own slice. It gives no extra bounds on the stored
+integer. Using `input[0] + 1` here would leave a possible overflow.
+
+The [proof inventory](proof-inventory.md) visits all field initializers in
+declaration order, including nested constructors. A mandatory bounds check
+whose formula was discarded keeps the mandatory verifier label. An ordinary
+function can still have an unknown bounds obligation. The emitted read keeps
+its runtime bounds guard in either case. Loan checks apply to the original
+slice throughout the call.
+
 ## Checked operations
 
 [The C100 implementation](../compiler/seed.c100) emits integer operands

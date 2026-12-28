@@ -386,6 +386,24 @@ def fixtures():
 
 
 def record_fixtures():
+    from test_semantic_cache import TAGGED
+
+    yield "guarded_tag", TAGGED + """
+i32 main(){
+    #check(answer(-2147483648)==-2147483647);
+    auto v=[42];
+    match(convert(view(v,0,0))){
+        Some(n)=>{return 1;}
+        None=>{return update();}
+    }
+}
+""", 42
+    # Removing the proof requirement and weakening the branch must
+    # still produce a checked trap inside the record constructor.
+    unchecked = TAGGED.replace("#terminates ", "").replace("input.len>0", "input.len>=0")
+    yield "guarded_tag_trap", unchecked + """
+i32 main(){auto v=[42];auto ignored=head(view(v,0,0));return 1;}
+""", ("T0006", "input[0]")
     yield "copy", COPY, 42
     yield "fields", FIELDS, 42
     for i, (body, code, span) in enumerate([

@@ -5190,8 +5190,11 @@ void safeExpression(i32 t, i32 depth) {
         return;
     }
     if (k == INDEX) {
+        // Signed elements have the same bounds obligation. This checks
+        // the address only. Arithmetic must still admit the full signed
+        // range of a read, including the minimum representable value.
         requireProof(sequence(valueType(a)) &&
-                     (integerWidth(valueType(t)) > 0 || recordType(valueType(t))));
+                     (integerWidth(valueType(t)) != 0 || recordType(valueType(t))));
         if (kind(a) != ID) {
             requireProof(arrayField(a) || viewKeyword(kind(a)));
             safeExpression(a, depth + 1);
@@ -15084,6 +15087,9 @@ i32 ivExpr(i32 t,i32 depth) {
     if (op==RESULT) { return iv(IV_OUT); }
     if (op==40) { return ivCall(t,depth); }
     if (op==ARRAY || op==RECORD || op==BATCH || floatBuiltin(op)) {
+        // Record initializers use LINK for the head and each successor.
+        // Visit them in declaration order even inside a tag constructor.
+        if (op==RECORD) { a=io_get(LINK,t); }
         if (op==BATCH || floatBuiltin(op)) { a=b; }
         while (a!=0) {
             i32 item=a;
