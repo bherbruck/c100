@@ -10,6 +10,8 @@ The [mixed generic benchmark](mixed-results.md) separately measures a leaf chang
 
 The [editor benchmark](editor-results.md) compares full document replacement and ranged updates on the actual compiler. It measures the time to receive diagnostics over a local LSP connection, including rejection and repair. See also the [paired version comparison](editor-comparison.md).
 
+The [named session benchmark](tool-sessions.md) measures real edits to the installed C100 language server, with independent clients reusing a function handle across diagnostics, repairs and stale publications.
+
 ## Running the protocol
 
 From the repository root on Linux, run the following commands with the same compiler settings for both steps.
