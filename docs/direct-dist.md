@@ -52,6 +52,70 @@ or add the extracted bin directory to PATH. Only the direct package
 installs this command adapter. The full distribution retains its own
 development driver.
 
+## Build or run an async entry
+
+Select an `async i32` or `async u32` function with no arguments in the
+root module. The following example uses an installed standard module,
+a locked graph and a public input script. It prints `42`.
+
+```sh
+set -eu
+mkdir -p build
+cat > build/reader.c100 <<'C100'
+module reader;
+import std.math;
+async i32 read() {
+    match (await read_byte()) {
+        Some(byte) => { return math.clamp(cast<i32>(byte), 0, 99); }
+        None => { return -1; }
+    }
+}
+C100
+bin/c100 lock build/reader.c100 -o build/reader.lock
+bin/c100 run build/reader.c100 --locked build/reader.lock --async read --input-hex 2a --print-result
+bin/c100 build build/reader.c100 --async read --stdin -o build/reader
+```
+
+Both `run` and `build` accept `--async NAME` with the usual `--root`,
+`--locked` and `--opt` flags. Choose at most one byte source.
+
+| Input | `run` | `build` | Launching a built program |
+| --- | --- | --- | --- |
+| Embedded script | `--input-hex HEX` | `--input-hex HEX` | No arguments |
+| Standard input | `--stdin` | `--stdin` | Read standard input |
+| Regular file | `--input-file PATH` | `--input-file` | Supply the path as the only argument |
+| Connected TCP stream | `--input-tcp FD` | `--input-tcp` | Inherit the descriptor and pass its number as the only argument |
+
+The default script is empty. Each byte needs two hexadecimal digits,
+up to 32,768 bytes. Script data appears in process arguments and in
+the executable. Use `--print-result` only with scripted input. Without
+it, the program exits with the low byte of its result. For example,
+`printf '\052' | build/reader` returns status 42.
+
+A file must be regular with no final symlink. A TCP descriptor must
+be at least 3 in decimal without leading zeroes. The executable checks
+a private duplicate for a connected IPv4 or IPv6 TCP stream with receive
+low-water mark 1. It preserves descriptor flags. The launcher and tools
+are trusted processes and may inherit the caller's open descriptors.
+The runtime consumes file paths and descriptor numbers at launch.
+They are never embedded in the executable.
+
+The single-threaded executor uses a FIFO ready queue, virtual timers
+and cooperative cancellation. Each live task reserves an 8 MiB stack
+with a guard page, plus 33 pages for metadata and value storage.
+`test` still uses synchronous `main`. Async entries are unavailable
+for `--c-api`, checking, pin generation or test batches.
+
+For raw IR, put `--async NAME` first for a single module or immediately
+after `--modules`, `--locked`, `--project` or `--project-locked`. Follow
+the entry name with any input option in the `build` column. Put
+`--print-result` last when needed.
+
+```sh
+bin/c100-ir --project-locked --async read --input-hex 2a --print-result \
+    < build/reader.c100 3< build 4< . 5< build/reader.lock > build/reader.ll
+```
+
 ## Build a scalar C library
 
 From a writable directory in the extracted installation, run

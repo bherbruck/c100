@@ -69,13 +69,17 @@ the module use `emit-llvm FILE --async NAME` with the same input options.
 The direct backend also accepts synchronous entry through `main` in a
 program that declares tasks.
 
-The [standalone compiler](direct-dist.md) takes the entry name immediately
-after `--async`. Supply input options after the name. With scripted input,
-place an optional `--print-result` last. Use a single module or prefix
-`--async` with `--modules` or `--locked` for a module stream or pinned
-stream. Directory mode cannot be combined with this standalone option.
-File and TCP input belong to the resulting program. The compiler takes
-neither the runtime path nor the descriptor.
+The [standalone launcher](direct-dist.md#build-or-run-an-async-entry)
+supports `bin/c100 build FILE --async NAME` and `bin/c100 run FILE --async NAME`
+including `--root`, `--locked` and the same byte sources. Only `run` takes
+the path or descriptor immediately after `--input-file` or `--input-tcp`.
+Built programs take that argument at launch.
+
+For raw IR from `bin/c100-ir`, put the entry name immediately after
+`--async`, then any build-time input option. With scripted input, place
+an optional `--print-result` last. Use a single module or prefix
+`--async` with `--modules`, `--locked`, `--project` or `--project-locked`.
+The last two modes require the usual directory descriptors.
 
 ```sh
 bin/c100-ir --async race --input-hex 2a --print-result < examples/cancel.c100 > build/race.ll

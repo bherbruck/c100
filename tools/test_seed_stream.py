@@ -128,13 +128,35 @@ def tasks(folder, compiler, level, tools):
     ir = command([compiler, "--modules", *args], bundle)
     assert command([compiler, "--locked", *args], bundle + b"\0\0" + pin) == ir
     assert command([compiler, "--locked", *args], bundle, 1).startswith(b"E0304 ")
+    # Directory grants come only from an explicit prefix. They give
+    # exactly the same graph as a stream and enforce the same lock.
+    entry = folder / "entry.c100"
+    dependency = folder / "workers.c100"
+    lock = folder / "task.lock"
+    entry.write_text(FORWARD)
+    dependency.write_text(WORKERS)
+    lock.write_bytes(pin)
+
+    def project(flag, status=0):
+        shell = 'exec "$1" "$2" --async answer --print-result < "$3" 3< "$4" 4< "$5" 5< "$6"'
+        return command(["/bin/sh", "-c", shell, "async", compiler, flag,
+                        entry, folder, ROOT, lock], status=status)
+
+    assert project("--project") == ir
+    assert project("--project-locked") == ir
+    dependency.write_text(WORKERS+"\n")
+    assert project("--project-locked", 1) == b"E0304 at [0,0)\n"
+    dependency.unlink()
+    dependency.symlink_to(entry)
+    assert project("--project", 1).startswith(b"E0301 ")
+    dependency.unlink()
     _, exe = compile_module(folder, "callbacks", ir, level, tools)
     assert command([exe]) == b"42\n"
     for bad in (["--async"], ["--async", "race", "--stdin", "--print-result"],
                 ["--async", "race", "--input-hex", "2"],
                 ["--async", "race", "--input-hex", "2x"],
                 ["--async", "race", "--input-hex", "00"*32769],
-                ["--project", "--async", "race"]):
+                ["--check-project", "--async", "race"]):
         command([compiler, *bad], data, 2)
     assert command([compiler, "--async", "rac"], data, 1).startswith(b"E0400 ")
 
