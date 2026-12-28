@@ -237,6 +237,7 @@
 - compiler/seed.c100
 - compiler/seed_rt.h
 - docs/0.10.md
+- docs/0.100.md
 - docs/0.11.md
 - docs/0.12.md
 - docs/0.13.md
