@@ -427,6 +427,26 @@ i32 streamPlan(i32 command, i32 cursor) {
     if (end < 0) { return 2; }
     i32 count = 2;
     i32 action = LLVM;
+    i32 root = 0;
+    i32 pin = 0;
+    i32 prefix = 2;
+    if (command == EVAL || command == INTERPRET) {
+        while (io_read(end+1) > 0) {
+            i32 next = limit(end+1);
+            if (next < 0) { return 2; }
+            i32 key = keyword(end+1,next);
+            if (key != ROOT && key != PIN) { break; }
+            end = limit(next+1);
+            if (end < 0) { return 2; }
+            count = count+2;
+            if (key == ROOT && root == 0) { root = count; }
+            else {
+                if (key != PIN || pin != 0) { return 2; }
+                pin = count;
+            }
+        }
+        prefix = count;
+    }
     if (command == EVAL) {
         // File, name and up to 64 scalar inputs. Only the compiler
         // knows the signature and can validate the argument types.
@@ -434,9 +454,9 @@ i32 streamPlan(i32 command, i32 cursor) {
         while (io_read(end+1) > 0) {
             end = limit(end+1);
             count = count+1;
-            if (end < 0 || end-first >= 32768 || count > 67) { return 2; }
+            if (end < 0 || end-first >= 32768 || count-prefix > 65) { return 2; }
         }
-        if (count < 3) { return 2; }
+        if (count == prefix) { return 2; }
         action = VM_EVAL;
     }
     if (command == INTERPRET) { action = VM_RUN; }
@@ -456,7 +476,8 @@ i32 streamPlan(i32 command, i32 cursor) {
         count = 3;
     }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
-    send(count); send(0); send(0); send(0); send(action);
+    send(count); send(root); send(pin); send(0); send(action);
+    if (action == VM_EVAL) { send(prefix); }
     return io_finish();
 }
 

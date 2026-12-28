@@ -30,6 +30,11 @@ printf '42\n' | cmp - answer
 C100_LLC=/missing C100_LD=/missing C100_OPT=/missing "$cli" interpret "$1/examples/midpoint.c100" > answer
 printf '0\n' | cmp - answer
 
+PATH='' "$cli" eval "$src" --root 'local $src' --locked "$pin" main > answer
+printf '42\n' | cmp - answer
+PATH='' "$cli" interpret "$src" --locked "$pin" --root 'local $src' > answer
+printf '42\n' | cmp - answer
+
 # Propagate ordinary process status and distinguish source and tool failures.
 expect() {
     want=$1
@@ -59,6 +64,10 @@ C100_OPT=true expect 2 build "$src" --root 'local $src' --opt 2 -o "$out"
 C100_LLC=false expect 2 build "$src" --root 'local $src' -o "$out"
 C100_LD=false expect 2 build "$src" --root 'local $src' -o "$out"
 printf '\n' >> "$helper"
+expect 1 eval "$src" --root 'local $src' --locked "$pin" main
+case $(cat stderr) in 'E0304 at '*) ;; *) exit 1 ;; esac
+expect 1 interpret "$src" --root 'local $src' --locked "$pin"
+case $(cat stderr) in 'E0304 at '*) ;; *) exit 1 ;; esac
 expect 1 build "$src" --root 'local $src' --locked "$pin" -o "$out"
 case $(cat stderr) in 'E0304 at '*) ;; *) exit 1 ;; esac
 printf 'module demo; i32 main(){return false;}\n' > "$src"

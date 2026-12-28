@@ -492,6 +492,26 @@ def stream_commands(folder):
         for flags in (["--locked", "path"], ["--opt", "2"], ["--stdin"],
                       ["--print-result", "--transform"], ["--c-imports", "--c-api"]):
             result([cli, command, source, *flags], 2)
+    # Root entry selection and trap ranges belong to their defining files.
+    root = folder / "local $ modules"
+    root.mkdir()
+    lib = root / "helper.c100"
+    lib.write_bytes(b"module helper; pub i32 divide(i32 d){return 42/d;}")
+    source.write_bytes(b"module demo;import helper;i32 main(){return helper.divide(0);}"
+                       b"i32 call(i32 n){return helper.divide(n);}")
+    start = lib.read_bytes().index(b"42/d")
+    for args in (["interpret",source,"--root",root], ["eval",source,"--root",root,"call","0"]):
+        assert result([cli,*args],101) == (b"", f"T0002 at [{start},{start+4})\n".encode())
+    call = [cli,"eval",source,"--root",root]
+    assert result([*call,"call","1"],0) == (b"42\n",b"")
+    for args in (["divide","1"], ["--root",root,"call","1"], [], ["--locked"]):
+        result([*call,*args],2)
+    lib.write_bytes(lib.read_bytes()+b"f64 unsupported(){return 1.0;}")
+    assert result([*call,"call","1"],1)[1].startswith(b"E0700 ")
+    lib.unlink()
+    lib.symlink_to(source)
+    assert result([*call,"call","1"],1)[1].startswith(b"E03")
+    lib.unlink()
     print("Standalone interpretation, token spans and LLVM emission passed with empty PATH")
 
 

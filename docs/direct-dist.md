@@ -240,6 +240,25 @@ are accepted. The function name and arguments together may occupy
 32,768 bytes including a NUL terminator for each word. Arguments are
 data and cannot introduce source code.
 
+## Interpret a project
+
+```sh
+bin/c100 interpret examples/modules.c100 --locked examples/modules.lock
+bin/c100 eval examples/modules.c100 --root examples --locked examples/modules.lock main
+```
+
+Both commands print `0`. Use the same project root, standard library
+and optional lock as for a build. Supply `--root DIR` and `--locked PIN`
+after the file, before the function name. Only functions declared
+in the entry module can be selected. The whole graph is checked
+before the first instruction. A stale lock fails with E0304 and
+produces no result. Traps use offsets in the defining source file.
+
+Direct clients can use `--interpret-project`, `--eval-project`
+or their `-locked` variants with the descriptors described under
+[project input](#project-input). The eval modes take a function
+name and arguments after the flag.
+
 ## Interpret a single module
 
 The installed compiler can check and execute one module from standard
@@ -298,7 +317,8 @@ record. A mutable view prevents even a sibling field from being
 modified until the last use of the view. A view of records indexes
 whole records and can be reborrowed with another checked range.
 
-Use a single synchronous module. Imports, tagged values, pointers,
+The raw `--interpret` and `--eval` streams accept a single synchronous
+module without imports. Tagged values, pointers,
 callbacks, floats, generics and tasks fall
 outside this profile. Unsupported constructs are rejected even in
 functions that would never run.

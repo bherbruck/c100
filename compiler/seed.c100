@@ -109,6 +109,19 @@ void put(i32 ch) { if (reg(ALIAS_CHECK) == 0 && ((io_mode() < 8 && io_mode() != 
 void num(i32 n) { if (reg(ALIAS_CHECK) == 0 && ((io_mode() < 8 && io_mode() != 1) || ((irApi() || io_mode() == IR_PROTOTYPES) && io_get(NATIVE_NAMES,3) == -1))) { i32 ignored = io_number(n); } }
 
 void fail(i32 code, i32 begin, i32 end) {
+    // VM traps must refer to the defining file, even when a caller in
+    // another module invokes a guard. Source diagnostics use graph offsets.
+    if (code < 0 && vmProject()) {
+        i32 m = reg(MODULE_HEAD);
+        i32 base = 0;
+        while (m != 0) {
+            i32 offset = io_get(VALUE,m);
+            if (offset <= begin && offset > base) { base = offset; }
+            m = io_get(LINK,m);
+        }
+        begin = begin-base;
+        end = end-base;
+    }
     i32 ignored = io_error(code, begin, end);
 }
 

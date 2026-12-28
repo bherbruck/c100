@@ -10,8 +10,8 @@ fail() {
 usage() {
     printf '%s\n' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
-        'c100 eval FILE FUNCTION [ARG ...]' \
-        'c100 interpret FILE' \
+        'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
+        'c100 interpret FILE [--root DIR] [--locked PIN]' \
         'c100 tokens FILE' \
         'c100 c-header FILE' \
         'c100 emit-llvm FILE [--print-result | --c-api | --c-imports | --transform | --transform-aarch64]' \
@@ -252,7 +252,10 @@ perform() {
                 # GNU mv -n leaves the source in place if another creator wins.
                 mv -nT -- "$work/api" "$out" || fail 'cannot publish API directory'
                 [ ! -e "$work/api" ] || fail 'API destination already exists' ;;
-            24) "$bin/c100-ir" --interpret < "$source" ;;
+            24)
+                if [ -n "$pin" ]; then compile --interpret-project-locked
+                else compile --interpret-project
+                fi ;;
             25) "$bin/c100-ir" --tokens < "$source" ;;
             26) "$bin/c100-ir" --c-header < "$source" ;;
             27) "$bin/c100-ir" < "$source" ;;
@@ -265,10 +268,14 @@ perform() {
         esac
     done
 }
-if [ "$actions" = 33 ]; then
-    shift 2
-    exec "$bin/c100-ir" --eval "$@" < "$source"
-fi
+case $actions in
+    '33 '*)
+        shift "${actions#33 }"
+        if [ -n "$pin" ]; then
+            exec "$bin/c100-ir" --eval-project-locked "$@" < "$source" 3< "$root" 4< "$bin/.." 5< "$pin"
+        fi
+        exec "$bin/c100-ir" --eval-project "$@" < "$source" 3< "$root" 4< "$bin/.." ;;
+esac
 if [ -z "$entries" ]; then
     perform
     exit 0
