@@ -1,0 +1,218 @@
+"""Offline entry proofs and per-module coverage for the standalone C100 driver."""
+import argparse
+from collections import Counter
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import tempfile
+
+from test_seed_inventory import occurrences, sites
+
+ROOT = Path(__file__).resolve().parents[1]
+OFFLINE = {"PATH": "", "TMPDIR": "/unavailable", "C100_CLANG": "/missing", "LC_ALL": "C"}
+SCAN = ("--certificate-coverage", "--json")
+
+
+def run(tool, *args, status=0, trace=False, offline=True):
+    command = [tool, *args]
+    if trace:
+        log = work / "trace"
+        command = [shutil.which("strace"), "-f", "-qq", "-o", log, "-e",
+                   "trace=execve,execveat,connect,socket,creat,openat", *command]
+    p = subprocess.run(command, cwd=work, env=OFFLINE if offline else None,
+                       capture_output=True, timeout=40)
+    assert p.returncode == status, (args, p.returncode, p.stderr[:350], p.stdout[:250])
+    if trace:
+        lines = log.read_text().splitlines()
+        programs = {s.split('"')[1] for s in lines if 'execve("' in s}
+        assert programs == {str(tool), str(tool.with_name("c100-ir")), str(tool.with_name("c100-plan"))}
+        assert not any(k in s for s in lines for k in ("execveat(", "socket(", "connect(", "creat(",
+                                                      "O_WRONLY", "O_RDWR", "O_CREAT"))
+    return p.stdout
+
+
+def report(tool, *args, status=0, **options):
+    data = json.loads(run(tool, *args, status=status, **options))
+    assert data["schema"] == 1 and data["ok"] == (status == 0)
+    return data
+
+
+def entry(cli, zero, trace):
+    project = work / "entry $(touch invoked)"
+    shutil.copytree(ROOT / "examples/project", project)
+    entry = project / "main.c100"
+    (project / "tests/broken.c100").write_text("invalid")
+    (project / "prove.sh").write_text("touch invoked")
+    pins = work / "entry pins"
+    run(zero, "lock", "--project", project, "--entry", "-o", pins)
+    command = ("prove", "--project", project, "--entry")
+    single = ("prove", entry, "--root", project)
+    for options, status in (((), 0), (("--timeout", "0"), 0), (("--strict", "--timeout", "0"), 1)):
+        direct = report(cli, *command, *options, "--json", status=status, trace=trace and not options)
+        ref = report(zero, *command, *options, "--json", status=status)
+        assert sites(direct) == sites(ref) and occurrences(direct) == occurrences(ref)
+        assert direct == report(cli, *command, "--json", "--locked", pins, *options, status=status)
+        if len(options) < 3:
+            assert direct == report(cli, *single, *options, "--json", status=status, offline=False)
+        assert direct["strict"] == ("--strict" in options)
+        assert direct["timeout"] == ("--timeout" in options)
+    helper = project / "support/range.c100"
+    # A trailing comment affects no proof row. Equality of the JSON alone
+    # would miss it after the first read of main.c100.
+    stream = cli.with_name("c100-ir")
+    def frame():
+        script = 'exec "$1" --prove-entry 0 0 < "$2" 3< "$3" 4< "$4"'
+        return run("/bin/sh", "-c", script, "frame", stream, entry, project, cli.parent.parent)
+    before = frame()
+    source = entry.read_bytes()
+    entry.write_bytes(source + b"// trailing edit")
+    after = frame()
+    assert before.split(b"\0")[0] == after.split(b"\0")[0]
+    for payload in (before + after + b"\2", before + after, before + b"{}\n\3"):
+        proc = subprocess.run([stream, "--prove-entry", "J"], input=payload,
+                              capture_output=True, env=OFFLINE, timeout=10)
+        assert proc.returncode == 2 and not proc.stdout
+    entry.write_bytes(source)
+    helper.write_bytes(helper.read_bytes()+b" ")
+    for tool in (cli, zero):
+        stale = report(tool, *command, "--locked", pins, "--json", status=1)
+        assert stale["diagnostics"][0]["code"] == "E0304" and "inventory" not in stale
+    for bad in (("--root", project), ("--entry",), ("--timeout", "1"), ("--strict", "--strict"),
+                ("--timeout", "0", "--timeout", "0"), ("--json",), ("--locked", pins, "--locked", pins),
+                ("--certify", "main", "-o", "proof"), ("--certificate-coverage",)):
+        assert not run(cli, *command, *bad, "--json", status=2)
+    assert not run(cli, *command, status=2)
+    entry.write_text("module demo;i32 main(){#check(3+4==7);return 0;}")
+    proved = report(cli, *command, "--strict", "--json")
+    assert proved["proved"] and proved == report(cli, *single, "--strict", "--json", offline=False)
+    for source, code in (("i32 main(){#prove(false);return 0;}", "E0701"),
+                         ("i32 other(){return 1;}", "E0301"),
+                         ("async i32 main(){return 1;}", "E0400")):
+        entry.write_text("module demo;" + source)
+        assert report(cli, *command, "--json", status=1)["diagnostics"][0]["code"] == code
+    entry.unlink()
+    assert not report(cli, *command, "--json", status=2)["ok"]
+    entry.symlink_to(helper)
+    assert not report(cli, *command, "--json", status=2)["ok"]
+
+
+def coverage(cli, zero, trace):
+    root = work / 'suite $(touch invoked)'
+    tests = root / "tests"
+    tests.mkdir(parents=True)
+    base = ("prove", "--project", root)
+    args = (*base, *SCAN)
+    pins = work / "suite pins"
+    locked = (*args, "--locked", pins)
+    assert not run(cli, *args, status=2)
+    first = tests / 'a "$x" \\suite.c100'
+    first.write_text("""module suite;import dep;import tests.shared;import std.math;
+        i32 main(){#check(false);return dep.identity::<i32>(shared.one());}""")
+    (tests / "shared.c100").write_text("module tests.shared; pub i32 one(){return 1;}")
+    os.link(tests / "shared.c100", tests / "copy.c100")
+    (root / "main.c100").write_text("invalid")
+    (root / "leaf.c100").write_text("""module leaf; // π
+        pub #pure u32 half(u32 x,u32 y)#requires(x<=y)
+        #ensures(x<=result&&result<=y){return x+(y-x)/2;}""")
+    dep = root / "dep.c100"
+    dep.write_text("""module dep;import leaf;
+        pub T identity<T>(T x){return x;}
+        #pure u32 private(u32 x,u32 y)#requires(x<=y)
+        #ensures(x<=result&&result<=y){return leaf.half(x,leaf.half(x,y));}""")
+    (tests / "b.c100").write_text("module suite;import dep;u8 other(){return dep.identity::<u8>(5);}")
+    (tests / "z.c100").write_text("module empty;")
+    run(zero, "lock", "--project", root, "-o", pins)
+    direct = report(cli, *args, trace=trace)
+    assert direct == report(cli, *locked) == report(cli, *base, "--locked", pins, *reversed(SCAN))
+    ref = report(zero, *locked)
+    assert direct["summary"] == ref["summary"]
+    assert direct["scope"] == "project-source-functions" and not direct["whole_program"] and not direct["native_code"]
+    paths = [m["path"] for m in direct["modules"]]
+    assert paths == [m["path"] for m in ref["modules"]] == [
+        "tests/" + first.name, "dep.c100", "leaf.c100", "tests/shared.c100", "tests/b.c100", "tests/z.c100"]
+    census = Counter()
+    for local, hosted in zip(direct["modules"], ref["modules"]):
+        section = local["coverage"]
+        assert section == report(cli, "prove", root / local["path"], "--root", root, *SCAN), local["path"]
+        for key in ("function", "start", "end", "certificate", "checked"):
+            assert [f[key] for f in section["functions"]] == [f[key] for f in hosted["coverage"]["functions"]]
+        census.update(section["summary"])
+    assert direct["summary"] == dict(census, modules=len(paths))
+    generic, private = direct["modules"][1]["coverage"]["functions"]
+    assert generic["certificate"] == "unsupported" and private["dependencies"][0]["module"] == "leaf"
+    for bad in ((), ("--json",), ("--certificate-coverage",), (*SCAN, "--entry"),
+                (*SCAN, "--locked", pins, "--locked", pins), (*SCAN, "--strict"),
+                (*SCAN, "--timeout", "0"), (*SCAN, "--json"), (*SCAN, "--certificate-coverage")):
+        assert not run(cli, *base, *bad, status=2)
+    pin = pins / "b.c100.lock"
+    before = pin.read_bytes()
+    pin.write_bytes(before[:-1])
+    assert not run(cli, *locked, status=1)
+    pin.unlink()
+    assert not run(cli, *locked, status=2)
+    os.mkfifo(pin)
+    assert not run(cli, *locked, status=2)
+    pin.unlink()
+    pin.write_bytes(before)
+    late = tests / "z.c100"
+    for path in (dep, pin, tests / "added.c100"):
+        stale_scan(cli, locked, late, path)
+    assert direct == report(cli, *locked)
+    late.write_text("module bad;void f(){#prove(false);}")
+    assert not run(cli, *args, status=1)
+    late.write_text("""module bad;
+        i32 bad(i32 x,i32 a,i32 b)#requires(a<=b)#ensures(a<=result&&result<=b){
+            if(x<a){return x;}if(x>b){return b;}return x;}""")
+    rejected = report(cli, *args, status=1)
+    assert rejected["summary"]["rejected"] == 1
+    assert rejected["modules"][-1]["coverage"] == report(cli, "prove", late, *SCAN, status=1)
+    name = "m" * 8192
+    late.write_text("module cap; #pure u32 "+name+"(u32 x,u32 y)#requires(x<=y)"
+                    "#ensures(x<=result&&result<=y){return x+(y-x)/2;}")
+    failed = report(cli, *args, status=2)
+    assert failed["summary"]["failed"] == 1 and failed["modules"][:-1] == direct["modules"][:-1]
+
+
+def stale_scan(cli, locked, late, path):
+    # Wait for the first read of a later source before changing earlier
+    # inputs. A failed second pass must not publish the first report.
+    with late.open("r+b") as gate:
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
+        try:
+            fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+            with subprocess.Popen([cli, *locked], env=OFFLINE, cwd=work,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                before = path.read_bytes() if path.exists() else None
+                try:
+                    assert signal.sigtimedwait({signal.SIGIO}, 20) is not None
+                    path.write_bytes(b"module changed;")
+                    fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                    out, err = proc.communicate(timeout=25)
+                    assert proc.returncode == 2 and not out and b"incomplete" in err, (out[:250], err)
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                    if before is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        path.write_bytes(before)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cli", required=True, type=Path)
+    parser.add_argument("--zero", required=True, type=Path)
+    parser.add_argument("--trace", action="store_true")
+    opts = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="proof paths ") as folder:
+        work = Path(folder)
+        entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
+        coverage(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
+        assert not (work / "proof").exists() and not (work / "invoked").exists()
+    print("Offline project proof inventory, coverage, locks and stale report checks passed")

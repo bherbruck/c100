@@ -332,16 +332,41 @@ artifacts or consulting a proof cache. The schema 1 report uses
 The highest status wins. An empty module succeeds. Read
 `summary.checked` and `summary.unsupported` alongside `ok`. A successful
 scan can contain functions with no replayed claims. Use `--require-cert`
-when specific evidence is mandatory. The standalone scan covers one
-entry at a time. The separate [standalone obligation inventory](proof-inventory.md#standalone-inventory)
+when specific evidence is mandatory. The separate [standalone obligation inventory](proof-inventory.md#standalone-inventory)
 reports symbolic outcomes and supports strict refusal without issuing
-evidence. The stage-zero driver retains the broader [rule matrix](certificate-coverage.md),
-symbolic reasoning and project-directory aggregation.
+evidence. The stage-zero driver retains the broader [rule matrix](certificate-coverage.md)
+and symbolic reasoning.
 
 The raw single-file form is `c100-ir --certificate-coverage`. For a file
 with imports use `--certificate-coverage-project` or
 `--certificate-coverage-project-locked` with the same source and
 directory descriptors as issuance.
+
+## Scanning a project
+
+```sh
+c100 prove --project examples/project --certificate-coverage --json
+c100 lock --project examples/project -o build/suite-pins
+c100 prove --project examples/project --certificate-coverage --json --locked build/suite-pins
+```
+
+Run these commands in a checkout with the examples and an existing
+`build` directory. The standalone scan follows the same discovery rules
+as `doc --project`. It visits direct `tests/*.c100` roots in byte order
+and descends through imports in source order. Installed `std.*` modules
+are checked but omitted from the census. Each physical local file appears
+once, under its first relative path. Two files declaring the same module
+remain separate. No application entry is required.
+
+The schema 1 report has scope `project-source-functions`. Each item in
+`modules` contains a `path` and the module's own `coverage` report.
+Declaration spans are byte offsets in that file. Private declarations
+and generic templates are included. The summary counts modules and adds
+their row counters. The highest row status wins across all modules.
+A rejected claim or oversized artifact leaves the other rows visible.
+An invalid root, mandatory proof failure or stale lock suppresses the
+entire report. See [project proof commands](direct-dist.md#prove-a-project-entry-or-scan-a-test-suite)
+for bounds, lock directories and entry-only analysis.
 
 ## Reading a refusal
 
