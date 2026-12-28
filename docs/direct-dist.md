@@ -513,6 +513,18 @@ free buddy blocks on release. If no block fits, execution traps with
 reserves its payload in the current frame. Each site reuses those
 slots across loop iterations, and the loan ends at scope exit.
 
+The interpreter evaluates [`parallel_map` and
+`parallel_try_map`](seed-parallel-map.md) serially in input order.
+The views and worker count are evaluated once. The width must be
+1 through 16 even for an empty batch. Mismatched lengths and invalid
+widths trap with `T0006`. No destination element changes until every
+job succeeds. The first failing input determines the trap or cancellation
+index. A map inside an async task completes before that task can yield.
+
+Each interpreted worker shares the caller's instruction and depth
+budgets. A caller at depth 511 can enter the worker. At depth 512
+the worker call traps with `T0011` at the worker declaration.
+
 The raw `--interpret` and `--eval` streams accept a single module
 without imports. The default `--interpret` entry remains synchronous
 `i32 main()`. Unsupported constructs are rejected even in functions

@@ -76,6 +76,21 @@ the hosted task runtime and block the caller while the batch is in progress.
 The compiler host bridge and the C import adapter cannot be combined
 with this profile.
 
+## Standalone interpreter
+
+```sh
+bin/c100-ir --interpret <examples/parallel/batch.c100
+bin/c100-ir --interpret <examples/parallel/try_map.c100
+```
+
+Both print `0`. The VM executes one job at a time against the
+caller's remaining instruction and call-depth budgets, like stage
+zero. It stores the intermediate values on the operand stack until
+the last successful job. A cancellation returns the first failing
+index without publishing any staged values. Worker entry at caller
+depth 511 succeeds. At depth 512 it traps with `T0011`. The direct
+LLVM workers described below currently start at depth zero.
+
 ## Direct LLVM workers
 
 On Linux x86-64 the direct compiler supports synchronous `parallel_map`
