@@ -973,8 +973,9 @@ bytes and reports before publication. This includes installed imports.
 The coverage command also checks the root list and physical source
 identities. Both passes must fit together in the 8 MiB private pipe
 input, including repeated dependencies, framing and reports. Coverage
-allows up to 16,384 module occurrences per pass. Keep the source and
-pins stable throughout. A difference between passes or a capacity
+allows up to 16,384 module occurrences per pass. Each pass uses five
+bytes per root to check completeness, plus one byte per installed module
+and one per function row. Keep the source and pins stable throughout. A difference between passes or a capacity
 failure discards the report and exits 2. No compiler, solver, cache
 or temporary directory outside the installation is required.
 

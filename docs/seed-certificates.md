@@ -666,7 +666,19 @@ and generic templates are included. The summary counts modules and adds
 their row counters. The highest row status wins across all modules.
 A rejected claim or oversized artifact leaves the other rows visible.
 An invalid root, mandatory proof failure or stale lock suppresses the
-entire report. See [project proof commands](direct-dist.md#prove-a-project-entry-or-scan-a-test-suite)
+entire report.
+
+During both passes, the installed launcher marks each requested root.
+The compiler records the checked module count and marks every function
+row with its replay status. Before publishing, it verifies the module
+count and all four status counts, including on repeated visits to a
+shared file. These checks catch omissions even if both passes lose the
+same records. A missing compiler or planner, an incomplete scan or
+a change detected on the second pass exits 2 without JSON. An individual
+artifact size failure instead produces a `tool failure` row in a complete
+report and exits 2.
+
+See [project proof commands](direct-dist.md#prove-a-project-entry-or-scan-a-test-suite)
 for bounds, lock directories and entry-only analysis.
 
 ## Reading a refusal
