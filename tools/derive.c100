@@ -1,7 +1,7 @@
 module derive;
 
 // Construct quotient and branch-selection evidence. The replay kernel has
-// its own rule table and checks all coefficients sent by this tool.
+// its own rule table and checks all coefficients and case splits.
 i32 io_goal(i32 field) { return -1; }
 i32 io_offer(i32 first, i32 times, i32 second, i32 weight) { return 2; }
 
@@ -32,7 +32,31 @@ i32 orders() {
     return 0;
 }
 
+// Extrema use the equality, ascending and descending order classes.
+// Preserve the actual binder even in the equality case.
+i32 offer_pair(i32 x, i32 y) {
+    if (take(3, x, y, -1)) { return io_offer(x, y, 0, io_goal(6)); }
+    return io_offer(x, y, 1, io_goal(7));
+}
+
+// The two possible conditions determine an exit and a returned binder.
+// Include the branch test separately since the condition may be negated.
+i32 offer_choice(i32 condition) {
+    i32 test = condition;
+    if (io_goal(3) == 1) { test = 1 - test; }
+    if (test == 1) { return io_offer(condition, test, 0, io_goal(4)); }
+    return io_offer(condition, test, 1, io_goal(5));
+}
+
 i32 main() {
+    if (io_goal(2) == 5) {
+        if (offer_choice(0) != 0) { return 2; }
+        return offer_choice(1);
+    }
+    if (io_goal(2) == 3 || io_goal(2) == 4) {
+        if (offer_pair(0,0) != 0 || offer_pair(0,1) != 0) { return 2; }
+        return offer_pair(1,0);
+    }
     if (io_goal(2) == 2) { return orders(); }
     if (io_goal(2) != 1) { return 1; }
     i32 divisor = io_goal(1);

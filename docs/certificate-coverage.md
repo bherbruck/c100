@@ -1,0 +1,101 @@
+# Replay coverage for typed C100 functions
+
+A certificate names a single function and the goals reported in its
+`checked` array. The [symbolic inventory](proof-inventory.md) and
+`prove --strict` remain separate. None of these rules certifies an entire
+program or generated machine code.
+
+## Coverage matrix
+
+| Rule or domain | Inputs and checked claim | Positive and adversarial cases |
+| --- | --- | --- |
+| `ordered-quotient-v1` | Ordered `u8`, `u16`, or `u32` inputs, positive representable divisor up to 2³¹−1. Subtraction and addition fit, division is defined, and the result lies between the inputs. | [Midpoint and alternative divisors](../tools/test_certificate.py). Reject a changed coefficient, forward reference, zero divisor or weakened premise. |
+| `branch-selection-v1` | Three integers of one fixed-width type with ordered lower and upper bounds. Check both branches, the final exit and the result range. | [Clamp and generated functions](../tools/test_order_certificate.py). Reject a changed exit, missing rank class or false bound. |
+| `integer-minimum-v1` | Two integers of one fixed-width type. The result equals an input and is no greater than either input. | [Minimum tests](../tools/test_selection_certificate.py). Reject swapped returns and an incorrect binder on equal inputs. |
+| `integer-maximum-v1` | Two integers of one fixed-width type. The result equals an input and is no less than either input. | [Maximum tests](../tools/test_selection_certificate.py). Reject reversed comparisons and omitted, duplicate or reordered cases. |
+| `boolean-selection-v1` | A Boolean and two integers of one fixed-width type. The true case returns the first integer and the false case returns the second. | [Standard selector](../std/core.c100) and [selector tests](../tools/test_selection_certificate.py). Reject a changed condition, exit, binder or claim. |
+| General integer and Boolean expressions | Unsupported beyond the exact rules above. | No arbitrary arithmetic, conversions or propositional formulas. |
+| Memory, ownership and resources | Unsupported. | No bound, initialization, loan, move, allocation, task or scheduling evidence. |
+| Calls and loops | Unsupported. | No call substitution, loop invariants, termination or progress evidence. |
+| Floating point and mathematical libraries | Unsupported for typed source replay. | The separate [rounding experiments](rounding.md) do not establish language support, geometry or approximation results. |
+
+For the selection rules, fixed-width types are `i8`, `u8`, `i16`, `u16`,
+`i32`, `u32`, `i64` and `u64`. Payload parameters and result use the same
+type. The extractor rejects `usize`, asynchronous functions and generic
+instances. The [quotient](certificates.md) and [clamp](order-certificate.md)
+pages describe their existing evidence formats.
+
+## Issue and replay
+
+From the checkout root, after building the compiler, try the standard
+Boolean selector and an integer minimum.
+
+```sh
+build/c100 prove std/core.c100 --strict --certify select_u32 -o build/pick.cert --json
+build/c100 replay-proof std/core.c100 select_u32 build/pick.cert --json
+
+cat > build/min.c100 <<'C100'
+module low;
+i64 least(i64 x, i64 y)
+    #ensures(result <= x && result <= y && (result == x || result == y))
+{
+    if (x < y) { return x; }
+    return y;
+}
+C100
+build/c100 prove build/min.c100 --strict --certify least -o build/least.cert --json
+build/c100 replay-proof build/min.c100 least build/least.cert --json
+```
+
+## Exact claims and evidence
+
+The new rules accept a single `#ensures` and no entry restriction. The
+all-zero inputs witness a nonempty domain. Each body has one `if` with
+a single return, followed by a single return or an `else` containing
+that return. Both returns select integer parameters directly. Extra
+statements, local writes, calls, literals, casts and extra clauses are
+outside these rules. The [extractor](../bootstrap/certificate.c) checks
+the typed binders and records the actual body independently of its claim.
+
+**Minimum and maximum.** The minimum uses the postcondition above.
+The maximum replaces both `<=` comparisons in the postcondition with
+`>=`. The branch may compare any pair of input binders using `<`, `<=`,
+`>`, `>=`, `==` or `!=`. The `checked-order-v1` profile uses
+`integer-total-order-v1` and `rank-substitution-v1`. Replacing each
+distinct value with its rank preserves the branch, selected binder,
+equality and bounds, including for signed extremes.
+
+Three `ext X Y EXIT BINDER` rows cover all orders. The rank pairs in
+sequence are (0, 0), (0, 1) and (1, 0). Exit 0 is the first return and
+exit 1 the second. Binder 0 is X and binder 1 is Y. The checker compares
+both IDs even on a tie, then verifies membership and both bounds on ranks.
+
+**Boolean selection.** For inputs C, X and Y in declaration order the
+postcondition is `(c && result == x) || (!c && result == y)`. The branch
+tests C or its negation. The `checked-boolean-v1` profile uses
+`boolean-cases-v1` and `binder-substitution-v1`. Each of the two
+`sel C TEST EXIT BINDER` rows gives the condition bit, branch test bit,
+exit and binder. The checker takes C in order 0, 1 and derives the actual
+test and exit. It checks binder identity for arbitrary X and Y. Sampling
+equal payload values would miss a swapped return.
+
+## Trust and regression tests
+
+The [constructor](../tools/derive.c100) proposes rows. The separately
+invocable [kernel](../tools/cert.c100) recomputes every required case.
+The header binds the module, function, target, rule, profile, signedness,
+width, control flow, postcondition, goals and dependencies. Renaming local
+parameters preserves that binding. Changing a comparison from `<` to
+`<=` or spelling a final return as an explicit `else` requires a new
+certificate. The existing 8 KiB limit, exact row counts, canonical decimal
+encoding, interpreter fuel limit and [cache replay](proof-cache.md) apply.
+A successfully replayed entry still trusts the frontend, goal extractor,
+artifact adapter, installed checker, interpreter and stated rules. Runtime
+guards stay in place.
+
+Run `python3 tools/test_selection_certificate.py build/c100` to compare
+all 192 integer branch combinations and eight Boolean combinations with
+an independent oracle. The suite also changes every evidence field, alters
+the checked source, corrupts a cached lemma and substitutes a faulty
+constructor in a temporary installation. A failed issuance preserves the
+last certificate.

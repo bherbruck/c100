@@ -2,8 +2,8 @@ module cert;
 
 // Integer replay kernel, rule set 1. The host supplies a goal
 // reconstructed from checked source and validates artifact framing, version
-// and binding. The artifact supplies untrusted rows for one of two rules.
-// A successful replay covers integer safety and the stated result range
+// and binding. The artifact supplies untrusted rows for one selected rule.
+// A successful replay covers integer safety and the stated postcondition
 // for this goal. It says nothing about other functions or native code.
 i32 io_goal(i32 field) { return -1; }
 i32 io_step(i32 row, i32 field) { return -1; }
@@ -97,9 +97,13 @@ bool compare_rank(i32 at, i32 x, i32 a, i32 b) {
     return left != right;
 }
 
-i32 check_orders() {
+bool fixed_width() {
     i32 width = io_goal(0);
-    if (width != 8 && width != 16 && width != 32 && width != 64) { return 1; }
+    return width == 8 || width == 16 || width == 32 || width == 64;
+}
+
+i32 check_orders() {
+    if (!fixed_width()) { return 1; }
     i32 i = 3;
     while (i < 12) {
         i32 limit = 2;
@@ -133,7 +137,62 @@ i32 check_orders() {
     return 0;
 }
 
+// Tags 3 and 4 claim a minimum and maximum respectively. The inputs
+// range independently over a single fixed-width type. Replacing their
+// values with ranks preserves the comparison, exit, and claimed bounds.
+i32 check_extremum(bool minimum) {
+    if (!fixed_width()) { return 1; }
+    i32 field = 3;
+    while (field <= 7) {
+        i32 limit = 1;
+        if (field == 4) { limit = 5; }
+        if (io_goal(field) < 0 || io_goal(field) > limit) { return 1; }
+        field = field + 1;
+    }
+    // Enumerate the binary rank pairs with no gaps. (1,1) is the same
+    // equality class as (0,0), so it has no additional proof row.
+    i32 row = 0;
+    while (row < 3) {
+        i32 x = row / 2;
+        i32 y = row % 2;
+        i32 exit_id = 1;
+        if (compare_rank(3, x, y, -1)) { exit_id = 0; }
+        i32 selected = io_goal(6 + exit_id);
+        if (io_step(row, 0) != x || io_step(row, 1) != y ||
+            io_step(row, 2) != exit_id || io_step(row, 3) != selected) { return 1; }
+        i32 value = rank_of(selected, x, y, -1);
+        if (value != x && value != y) { return 1; }
+        if (minimum && (value > x || value > y)) { return 1; }
+        if (!minimum && (value < x || value < y)) { return 1; }
+        row = row + 1;
+    }
+    return 0;
+}
+
+// Tag 5 quantifies over a Boolean and two arbitrary integer binders.
+// Check binder identity for each case, independently of payload values.
+i32 check_choice() {
+    if (!fixed_width()) { return 1; }
+    i32 negated = io_goal(3);
+    if (negated < 0 || negated > 1) { return 1; }
+    i32 condition = 0;
+    while (condition <= 1) {
+        i32 exit_id = 0;
+        if (condition == negated) { exit_id = 1; }
+        i32 selected = io_goal(4 + exit_id);
+        if (io_step(condition, 0) != condition || io_step(condition, 1) != 1 - exit_id ||
+            io_step(condition, 2) != exit_id || io_step(condition, 3) != selected) { return 1; }
+        if (condition == 1 && selected != 0) { return 1; }
+        if (condition == 0 && selected != 1) { return 1; }
+        condition = condition + 1;
+    }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 5) { return check_choice(); }
+    if (io_goal(2) == 4) { return check_extremum(false); }
+    if (io_goal(2) == 3) { return check_extremum(true); }
     if (io_goal(2) == 2) { return check_orders(); }
     if (io_goal(2) != 1) { return 1; }
     i64 limit = maximum(io_goal(0));

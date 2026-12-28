@@ -1,0 +1,199 @@
+"""Exhaustive pair/selector shape oracle, artifact binding and independent replay."""
+from itertools import product
+import json
+import operator
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT/"build/c100").resolve()
+OPS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
+       "==": operator.eq, "!=": operator.ne}
+RULES = {"min": "integer-minimum-v1", "max": "integer-maximum-v1",
+         "pick": "boolean-selection-v1"}
+
+
+def run(*args, status=0, cc=CC):
+    p = subprocess.run([cc, *args, "--json"], cwd=folder, env=dict(os.environ, PATH=""),
+                       capture_output=True, timeout=10)
+    assert p.returncode == status, (args, p.returncode, p.stdout[:400], p.stderr[:300])
+    d = json.loads(p.stdout)
+    assert d["ok"] == (status == 0), d
+    return d
+
+
+def source(rule, test, exits="xy", ty="i32", otherwise=False):
+    if rule == "pick":
+        prefix = "bool c,"
+        claim = "(c && result==x) || (!c && result==y)"
+    else:
+        prefix = ""
+        cmp = "<=" if rule == "min" else ">="
+        claim = f"result{cmp}x && result{cmp}y && (result==x || result==y)"
+    final = f"return {exits[1]};"
+    if otherwise:
+        final = "else {" + final + "}"
+    return (f"module choice; {ty} f({prefix}{ty} x,{ty} y) #ensures({claim})"
+            f"{{if({test}){{return {exits[0]};}} {final}}}")
+
+
+def exercise(rule, program, valid):
+    src.write_text(program)
+    old = art.read_bytes()
+    d = run(*issue, status=int(not valid))
+    assert d["rule"] == RULES[rule], (program, d)
+    if valid:
+        assert run(*replay) == d and d["checked"]
+    else:
+        assert d["certificate"] == "rejected" and not d["checked"]
+        assert art.read_bytes() == old
+    return int(valid)
+
+
+def oracle():
+    # Check every comparison, left/right binder pair and pair of exits.
+    # The independent oracle evaluates concrete negative, equal and extreme
+    # inputs and compares the actual result against Python min/max.
+    values = list(product((-2**31, -7, 0, 2**31 - 1), repeat=2))
+    exits = list(product("xy", repeat=2))
+    accepted = 0
+    for rule, bounds in (("min", min), ("max", max)):
+        for op, (l, r), ret in product(OPS, exits, exits):
+            valid = True
+            for x, y in values:
+                v = dict(x=x, y=y)
+                chosen = ret[0] if OPS[op](v[l], v[r]) else ret[1]
+                if v[chosen] != bounds(x, y):
+                    valid = False
+                    break
+            accepted += exercise(rule, source(rule, l + op + r, ret), valid)
+    assert accepted == 16
+    for negated, ret in product((False, True), exits):
+        valid = all(ret[int(c == negated)] == ("x" if c else "y") for c in (False, True))
+        accepted += exercise("pick", source("pick", "!c" if negated else "c", ret), valid)
+    assert accepted == 18
+
+
+def mutate(rule, test):
+    original = source(rule, test)
+    src.write_text(original)
+    d = run(*issue)
+    assert d["rule"] == RULES[rule] and d["certificate"] == "checked"
+    evidence = art.read_bytes()
+    rows = [row for row in evidence.splitlines(keepends=True) if row.startswith((b"ext ", b"sel "))]
+    assert len(rows) == (2 if rule == "pick" else 3)
+
+    def reject(data):
+        assert data != evidence
+        art.write_bytes(data)
+        failure = run(*replay, status=1)
+        assert failure["certificate"] == "rejected" and failure["checked"] == []
+
+    # Alter every row and field in turn, even the binder selected on ties.
+    for row in rows:
+        reject(evidence.replace(row, b""))
+        for field in range(1, 5):
+            words = row.split()
+            words[field] = b"0" if words[field] == b"1" else b"1"
+            reject(evidence.replace(row, b" ".join(words) + b"\n"))
+    reject(evidence.replace(rows[0], rows[1]))
+    reject(evidence.replace(rows[0] + rows[1], rows[1] + rows[0]))
+    reject(evidence + rows[-1])
+    for old, new in ((RULES[rule], "unknown-v1"), ("i32", "u32"), ("true", "false"),
+                     ("if ", "if !"), ("return x", "return y"), ("result", "x"),
+                     (d["trusted"][-1], "untrusted-v1"), ("\n"+rows[0].decode()[:3], "\nlin")):
+        reject(evidence.replace(old.encode(), new.encode(), 1))
+    # Rebind both the header and every case to a function that always
+    # returns Y. This is an accurate trace of a false theorem.
+    src.write_text(original.replace("return x;", "return y;"))
+    forged = evidence.replace(b"return x", b"return y")
+    for row in rows:
+        if row.endswith(b" 0 0\n"):
+            forged = forged.replace(row, row[:-2] + b"1\n")
+    reject(forged)
+    art.write_bytes(evidence)
+
+    # None of these typed functions have the exact claimed shape.
+    changes = [("#ensures", "#requires(false) #ensures"), ("i32", "usize"),
+               ("if(", "x=y; if("), ("return x;", "return x+0;"),
+               ("return x;", "#check(true); return x;"),
+               ("return y;", "auto z=y; return z;"), ("i32 f", "async i32 f"),
+               ("return y;", "else {#check(true);return y;}")]
+    if rule == "pick":
+        changes += [("!c &&", "c &&"), ("result==y", "result==x"), ("if(c)", "if(c==true)")]
+    else:
+        changes += [(" && (result==x || result==y)", ""), ("result==y", "result==x"),
+                    (test, test[:-1] + "0"), (test, test + " && x==x")]
+    for old, new in changes:
+        changed = original.replace(old, new)
+        assert changed != original
+        src.write_text(changed)
+        result = run(*replay, status=1)
+        assert result.get("certificate") == "unsupported", (changed, result)
+    src.write_text(source(rule, test, otherwise=True))
+    assert run(*replay, status=1)["certificate"] == "rejected"
+    assert art.read_bytes() == evidence
+
+
+def cache_and_constructor():
+    src.write_text(source("min", "x<y"))
+    args = [*issue, "--proof-cache", folder/"proofs"]
+    assert not run(*args)["cacheHit"]
+    first = art.read_bytes()
+    src.write_text("// moved\n" + source("min", "x<y"))
+    assert run(*args)["cacheHit"] and art.read_bytes() == first
+    slot, = (folder/"proofs").iterdir()
+    slot.write_bytes(slot.read_bytes().replace(b"ext 0 0 1 1", b"ext 0 0 1 0"))
+    assert not run(*args)["cacheHit"] and art.read_bytes() == first
+    assert run(*args)["cacheHit"]
+    for rule, test in (("min", "x<=y"), ("max", "x>=y"), ("pick", "c")):
+        src.write_text(source(rule, test))
+        assert run(*replay, status=1)["certificate"] == "rejected"
+        assert not run(*args)["cacheHit"]
+        assert run(*replay)["rule"] == RULES[rule]
+    # A faulty constructor offers the opposite binder for each true exit.
+    # Replay and mandatory checks never need to execute that constructor.
+    driver, tools = folder/"install/build/c100", folder/"install/tools"
+    driver.parent.mkdir(parents=True)
+    tools.mkdir()
+    shutil.copy2(CC, driver)
+    shutil.copy2(ROOT/"tools/cert.c100", tools/"cert.c100")
+    maker = (ROOT/"tools/derive.c100").read_text()
+    (tools/"derive.c100").write_text(maker.replace("io_goal(4)", "io_goal(5)")
+                                    .replace("io_goal(6)", "io_goal(7)"))
+    for rule, test in (("min", "x<y"), ("max", "x>y"), ("pick", "c")):
+        src.write_text(source(rule, test))
+        run(*issue)
+        proof = art.read_bytes()
+        assert run(*issue, cc=driver, status=1)["certificate"] == "rejected"
+        assert art.read_bytes() == proof
+        assert run(*replay, cc=driver)["certificate"] == "checked"
+        run("check", src, "--require-cert", "f", art, cc=driver)
+
+
+with tempfile.TemporaryDirectory(prefix="selection proofs ") as tmp:
+    folder = Path(tmp)
+    src, art = folder/"example.c100", folder/"proof.cert"
+    issue = ["prove", src, "--certify", "f", "-o", art]
+    replay = ["replay-proof", src, "f", art]
+    std = ROOT/"std/core.c100"
+    d = run("prove", std, "--certify", "select_u32", "--strict", "-o", art)
+    assert d == run("replay-proof", std, "select_u32", art)
+    assert d["checked"] == ["false", "true", "selected-binder"]
+    assert not d["native_code"] and not d["whole_program"] and d["scope"] == "typed-ast"
+    for sign, width in product("iu", (8, 16, 32, 64)):
+        for rule, test in (("min", "y>=x"), ("max", "y<=x"), ("pick", "!c")):
+            src.write_text(source(rule, test, "yx" if rule == "pick" else "xy",
+                                  sign + str(width), otherwise=True))
+            d = run(*issue)
+            assert d["width"] == width and d["signed"] == (sign == "i")
+            assert d["rule"] == RULES[rule] and run(*replay) == d
+    oracle()
+    for rule, test in (("min", "x<y"), ("max", "x>y"), ("pick", "c")):
+        mutate(rule, test)
+    cache_and_constructor()
+print("Selection certificates passed 8 integer types, 200 branch programs, mutation and independent replay")

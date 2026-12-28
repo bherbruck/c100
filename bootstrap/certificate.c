@@ -12,15 +12,42 @@
 /* Only the elaborated program supplies the goal. No name lookup, type,
  * axiom, source offset or verdict in the artifact can establish a premise. */
 enum { GOAL=1, STEP, CAP=8192 };
+/* Numeric tags are shared with the constructor and replay kernel. Each
+ * family has a fixed number of four-field evidence rows. */
+typedef enum { UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT } Rule;
+typedef struct {
+    const char *name, *profile, *row;
+    unsigned rows, fields;
+    const char *goals, *premise, *inference;
+} RuleInfo;
+static const RuleInfo rules[]={
+    [UNKNOWN]={"unsupported","unsupported","",0,0,"[]",NULL,NULL},
+    [QUOTIENT]={"ordered-quotient-v1","checked-unsigned-v1","lin",5,0,
+        "[\"sub-safe\",\"divisor-nonzero\",\"add-safe\",\"range\"]",
+        "natural-division-v1","nonnegative-linear-v1"},
+    [CLAMP]={"branch-selection-v1","checked-order-v1","ord",8,9,
+        "[\"first\",\"second\",\"fallthrough\",\"range\"]",
+        "integer-total-order-v1","rank-substitution-v1"},
+    [MINIMUM]={"integer-minimum-v1","checked-order-v1","ext",3,5,
+        "[\"less\",\"equal\",\"greater\",\"minimum\"]",
+        "integer-total-order-v1","rank-substitution-v1"},
+    [MAXIMUM]={"integer-maximum-v1","checked-order-v1","ext",3,5,
+        "[\"less\",\"equal\",\"greater\",\"maximum\"]",
+        "integer-total-order-v1","rank-substitution-v1"},
+    [SELECT]={"boolean-selection-v1","checked-boolean-v1","sel",2,3,
+        "[\"false\",\"true\",\"selected-binder\"]",
+        "boolean-cases-v1","binder-substitution-v1"}
+};
 typedef struct {
     unsigned width, divisor, offered;
     const char *cache;
     long long derive_ns, replay_ns;
     bool hit;
     unsigned steps[8][4];
-    /* Two typed binary tests and three selected return binders. */
+    /* Tests and return binders, up to two comparisons and three exits. */
     unsigned branch[9];
-    bool ordered, signed_type;
+    Rule rule;
+    bool signed_type, explicit_else;
 } ProofData;
 
 static bool op(Node *n, const char *name) {
@@ -60,6 +87,7 @@ static bool quotient(Node *fn, ProofData *d) {
         !div->right->value || div->right->value>INT32_MAX) return false;
     d->width=t->bits;
     d->divisor=(unsigned)div->right->value;
+    d->rule=QUOTIENT;
     return true;
 }
 
@@ -75,11 +103,27 @@ static unsigned binder(Node *fn,Node *expr) {
     return 3;
 }
 
+static bool integer_width(Type *t) {
+    return t->kind==TY_INT && strcmp(t->name,"usize") &&
+        (t->bits==8 || t->bits==16 || t->bits==32 || t->bits==64);
+}
+
+static bool comparison(Node *fn,Node *test,unsigned count,unsigned *out) {
+    unsigned k=0;
+    while (k<6 && !op(test,comparisons[k])) k++;
+    if (k==6) return false;
+    unsigned l=binder(fn,test->left),r=binder(fn,test->right);
+    if (l>=count || r>=count) return false;
+    out[0]=l;
+    out[1]=k;
+    out[2]=r;
+    return true;
+}
+
 static bool select_range(Node *fn,ProofData *d) {
     if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC)) return false;
     Type *t=fn->type->elem;
-    if (t->kind!=TY_INT || !strcmp(t->name,"usize") ||
-        (t->bits!=8 && t->bits!=16 && t->bits!=32 && t->bits!=64)) return false;
+    if (!integer_width(t)) return false;
     unsigned count=0;
     for (Node *p=fn->params;p;p=p->next) {
         if (!same_type(t,p->type)) return false;
@@ -99,15 +143,7 @@ static bool select_range(Node *fn,ProofData *d) {
         Node *ret=stmt;
         if (i<2) {
             if (!stmt || stmt->kind!=N_IF || stmt->other || !stmt->body) return false;
-            Node *test=stmt->left;
-            unsigned k=0;
-            while (k<6 && !op(test,comparisons[k])) k++;
-            if (k==6) return false;
-            unsigned l=binder(fn,test->left),r=binder(fn,test->right);
-            if (l==3 || r==3) return false;
-            d->branch[i*3]=l;
-            d->branch[i*3+1]=k;
-            d->branch[i*3+2]=r;
+            if (!comparison(fn,stmt->left,3,d->branch+i*3)) return false;
             ret=stmt->body->body;
             stmt=stmt->next;
         }
@@ -115,25 +151,89 @@ static bool select_range(Node *fn,ProofData *d) {
         d->branch[6+i]=binder(fn,ret->left);
         if (d->branch[6+i]==3) return false;
     }
-    d->ordered=true;
+    d->rule=CLAMP;
     d->signed_type=t->is_signed;
     d->width=t->bits;
     return true;
 }
 
-static bool reconstruct(Node *fn,ProofData *d) {
-    return quotient(fn,d) || select_range(fn,d);
+static bool result_test(Node *test,const char *name,Node *arg) {
+    return op(test,name) && ref(test->left,NULL) && ref(test->right,arg);
 }
 
-static unsigned rows(ProofData *d) { return d->ordered ? 8 : 5; }
+static bool negation(Node *expr,Node *flag) {
+    return expr && expr->kind==N_UNARY && !strcmp(expr->name,"!") && ref(expr->left,flag);
+}
+
+/* For a pair of integer inputs, require both the extremal bounds and
+ * membership in the input pair. For a leading Boolean, require the exact
+ * conditional equality on each exit. No restriction on the entry domain.
+ * Body and claim are extracted separately: the kernel checks agreement. */
+static bool select_pair(Node *fn,ProofData *d) {
+    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC)) return false;
+    Type *t=fn->type->elem;
+    Node *first=fn->params;
+    if (!integer_width(t) || !first) return false;
+    Node *flag=first->type->kind==TY_BOOL ? first : NULL;
+    Node *x=flag ? flag->next : first;
+    Node *y=x ? x->next : NULL;
+    if (!y || y->next || !same_type(t,x->type) || !same_type(t,y->type)) return false;
+    Node *post=fn->clauses;
+    if (!post || post->kind!=N_ENSURES || post->next) return false;
+    Node *claim=post->left;
+    Node *stmt=fn->body ? fn->body->body : NULL;
+    if (!stmt || stmt->kind!=N_IF || !stmt->body || (stmt->other && stmt->next)) return false;
+    Node *yes=stmt->body->body,*no=stmt->other ? stmt->other->body : stmt->next;
+    if (!yes || yes->kind!=N_RETURN || yes->next || !no || no->kind!=N_RETURN || no->next)
+        return false;
+    Rule rule;
+    unsigned *exits;
+    if (flag) {
+        if (!op(claim,"||") || !op(claim->left,"&&") || !op(claim->right,"&&") ||
+            !ref(claim->left->left,flag) || !result_test(claim->left->right,"==",x) ||
+            !negation(claim->right->left,flag) || !result_test(claim->right->right,"==",y))
+            return false;
+        if (!ref(stmt->left,flag) && !negation(stmt->left,flag)) return false;
+        d->branch[0]=negation(stmt->left,flag);
+        exits=d->branch+1;
+        rule=SELECT;
+    } else {
+        if (!op(claim,"&&") || !op(claim->left,"&&") || !op(claim->right,"||") ||
+            !result_test(claim->right->left,"==",x) || !result_test(claim->right->right,"==",y))
+            return false;
+        Node *bounds=claim->left;
+        if (result_test(bounds->left,"<=",x) && result_test(bounds->right,"<=",y)) rule=MINIMUM;
+        else if (result_test(bounds->left,">=",x) && result_test(bounds->right,">=",y)) rule=MAXIMUM;
+        else return false;
+        if (!comparison(fn,stmt->left,2,d->branch)) return false;
+        exits=d->branch+3;
+    }
+    Node *returns[]={yes->left,no->left};
+    for (unsigned i=0;i<2;i++) {
+        if (ref(returns[i],x)) exits[i]=0;
+        else if (ref(returns[i],y)) exits[i]=1;
+        else return false;
+    }
+    d->rule=rule;
+    d->explicit_else=stmt->other!=NULL;
+    d->width=t->bits;
+    d->signed_type=t->is_signed;
+    return true;
+}
+
+static bool reconstruct(Node *fn,ProofData *d) {
+    return quotient(fn,d) || select_range(fn,d) || select_pair(fn,d);
+}
+
+static unsigned rows(ProofData *d) { return rules[d->rule].rows; }
 
 static uint32_t read_fact(void *data, unsigned id, const uint64_t *args) {
     ProofData *d=data;
     if (id==GOAL) {
         if (args[0]==0) return d->width;
         if (args[0]==1) return d->divisor;
-        if (args[0]==2) return d->ordered ? 2 : 1;
-        if (d->ordered && args[0]>=3 && args[0]<12) return d->branch[args[0]-3];
+        if (args[0]==2) return d->rule;
+        if (args[0]>=3 && args[0]<3+rules[d->rule].fields) return d->branch[args[0]-3];
     }
     if (id==STEP && args[0]<rows(d) && args[1]<4) return d->steps[args[0]][args[1]];
     return UINT32_MAX;
@@ -186,7 +286,7 @@ static int solve(ProofData *d,bool generate) {
 static bool parse(ProofData *d, const char *data, size_t size) {
     size_t at=0;
     for (unsigned i=0;i<rows(d);i++) {
-        if (size-at<4 || memcmp(data+at,d->ordered ? "ord " : "lin ",4)) return false;
+        if (size-at<4 || memcmp(data+at,rules[d->rule].row,3) || data[at+3]!=' ') return false;
         at+=4;
         for (unsigned j=0;j<4;j++) {
             unsigned n=0;
@@ -241,28 +341,55 @@ static int publish(Context *c,const char *path,const char *buffer,size_t size) {
 }
 
 static int goal(char *header,const char *format,const char *module,const char *name,ProofData *d) {
-    if (d->ordered) {
-        const char *ids="xab";
-        unsigned *r=d->branch;
-        return snprintf(header,CAP,
-            "%s 1\nprofile checked-order-v1 " C100_TARGET "\n"
-            "rule branch-selection-v1\nmodule %s\nfunction %s\n"
+    const RuleInfo *info=&rules[d->rule];
+    int prefix=snprintf(header,CAP,
+        "%s 1\nprofile %s " C100_TARGET "\nrule %s\nmodule %s\nfunction %s\n",
+        format,info->profile,info->name,module,name);
+    if (prefix<0 || prefix>=CAP) return -1;
+    unsigned *r=d->branch;
+    char sign=d->signed_type ? 'i' : 'u';
+    const char *otherwise=d->explicit_else ? "else " : "";
+    const char *pair="xy";
+    const char *ids="xab";
+    const char *bound=d->rule==MINIMUM ? "<=" : ">=";
+    char *body=header+prefix;
+    size_t space=CAP-prefix;
+    int n;
+    switch (d->rule) {
+    case QUOTIENT:
+        n=snprintf(body,space,
+            "forall x y u%u\nrequires x<=y\nreturn x+(y-x)/%u\n"
+            "ensures x<=result<=y\n"
+            "goals sub-safe divisor-nonzero add-safe range\n",d->width,d->divisor);
+        break;
+    case CLAMP:
+        n=snprintf(body,space,
             "forall x a b %c%u\nrequires a<=b\n"
             "if %c%s%c return %c\nif %c%s%c return %c\nreturn %c\n"
-            "ensures a<=result<=b\ngoals first second fallthrough range\n"
-            "dependencies integer-total-order-v1 rank-substitution-v1\n",
-            format,module,name,d->signed_type ? 'i' : 'u',d->width,
-            ids[r[0]],comparisons[r[1]],ids[r[2]],ids[r[6]],
+            "ensures a<=result<=b\ngoals first second fallthrough range\n",
+            sign,d->width,ids[r[0]],comparisons[r[1]],ids[r[2]],ids[r[6]],
             ids[r[3]],comparisons[r[4]],ids[r[5]],ids[r[7]],ids[r[8]]);
+        break;
+    case MINIMUM: case MAXIMUM:
+        n=snprintf(body,space,
+            "forall x y %c%u\nrequires true\nif %c%s%c return %c\n%sreturn %c\n"
+            "ensures result%sx && result%sy && (result==x || result==y)\n"
+            "goals less equal greater %s\n",
+            sign,d->width,pair[r[0]],comparisons[r[1]],pair[r[2]],pair[r[3]],otherwise,
+            pair[r[4]],bound,bound,d->rule==MINIMUM ? "minimum" : "maximum");
+        break;
+    case SELECT:
+        n=snprintf(body,space,
+            "forall c bool x y %c%u\nrequires true\nif %sc return %c\n%sreturn %c\n"
+            "ensures (c && result==x) || (!c && result==y)\n"
+            "goals false true selected-binder\n",
+            sign,d->width,r[0] ? "!" : "",pair[r[1]],otherwise,pair[r[2]]);
+        break;
+    default: return -1;
     }
-    return snprintf(header,CAP,
-        "%s 1\nprofile checked-unsigned-v1 " C100_TARGET "\n"
-        "rule ordered-quotient-v1\nmodule %s\nfunction %s\n"
-        "forall x y u%u\nrequires x<=y\nreturn x+(y-x)/%u\n"
-        "ensures x<=result<=y\n"
-        "goals sub-safe divisor-nonzero add-safe range\n"
-        "dependencies natural-division-v1 nonnegative-linear-v1\n",
-        format,module,name,d->width,d->divisor);
+    if (n<0 || (size_t)n>=space) return -1;
+    int tail=snprintf(body+n,space-n,"dependencies %s %s\n",info->premise,info->inference);
+    return tail<0 || (size_t)tail>=space-n ? -1 : prefix+n+tail;
 }
 
 /* A bounded direct-mapped library of 64 proofs. The filename is only a
@@ -278,9 +405,10 @@ static const char *slot(Context *c,ProofData *d,const char *path) {
     size_t n=strlen(d->cache)+40;
     char *file=arena_alloc(c,n);
     unsigned key=d->width*7+d->divisor;
-    if (d->ordered) {
+    if (d->rule!=QUOTIENT) {
         key+=d->signed_type;
-        for (unsigned j=0;j<9;j++) key=key*31+d->branch[j];
+        if (d->rule!=CLAMP) key=key*31+d->rule*2+d->explicit_else;
+        for (unsigned j=0;j<rules[d->rule].fields;j++) key=key*31+d->branch[j];
     }
     snprintf(file,n,"%s/c100-proof-%02u",d->cache,key%64);
     /* Even a nonexistent destination must not alias this slot. */
@@ -306,7 +434,7 @@ static int encode(ProofData *d,char *buffer,size_t *len) {
     for (unsigned i=0;i<rows(d);i++) {
         unsigned *r=d->steps[i];
         int n=snprintf(buffer+*len,CAP+1-*len,"%s %u %u %u %u\n",
-                       d->ordered ? "ord" : "lin",r[0],r[1],r[2],r[3]);
+                       rules[d->rule].row,r[0],r[1],r[2],r[3]);
         if (n<0 || (size_t)n>CAP-*len) return 2;
         *len+=(size_t)n;
     }
@@ -364,24 +492,22 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
     const char *result=!supported ? "unsupported" : status==2 ? "tool failure" :
                        status ? "rejected" : "checked";
     if (json) {
+        const RuleInfo *info=&rules[d.rule];
         printf("{\"schema\":1,\"ok\":%s,\"certificate\":\"%s\","
                "\"scope\":\"typed-ast\",\"profile\":\"%s\",\"rule\":\"%s\",\"function\":",
-               status?"false":"true",result,d.ordered ? "checked-order-v1" : "checked-unsigned-v1",
-               d.ordered ? "branch-selection-v1" : "ordered-quotient-v1");
+               status?"false":"true",result,info->profile,info->name);
         if (fn) json_string(stdout,fn->name); else fputs("null",stdout);
         if (cache) printf(",\"cacheHit\":%s,\"derive_ns\":%lld,\"replay_ns\":%lld",
                           d.hit?"true":"false",d.derive_ns,d.replay_ns);
         if (supported) {
             printf(",\"start\":%zu,\"end\":%zu,\"width\":%u",fn->span.start,fn->span.end,d.width);
-            if (d.ordered) printf(",\"signed\":%s",d.signed_type?"true":"false");
+            if (d.rule!=QUOTIENT) printf(",\"signed\":%s",d.signed_type?"true":"false");
             else printf(",\"divisor\":%u",d.divisor);
         }
-        const char *goals=d.ordered ? "[\"first\",\"second\",\"fallthrough\",\"range\"]"
-                                    : "[\"sub-safe\",\"divisor-nonzero\",\"add-safe\",\"range\"]";
         printf(",\"checked\":%s,\"trusted\":[\"frontend\",\"goal reconstruction\","
-               "\"C100 checker and interpreter\",%s],\"whole_program\":false,\"native_code\":false}\n",
-               status?"[]":goals,d.ordered ? "\"integer-total-order-v1\",\"rank-substitution-v1\""
-                                          : "\"natural-division-v1\",\"nonnegative-linear-v1\"");
+               "\"C100 checker and interpreter\"",status?"[]":info->goals);
+        if (supported) printf(",\"%s\",\"%s\"",info->premise,info->inference);
+        printf("],\"whole_program\":false,\"native_code\":false}\n");
     } else fprintf(status?stderr:stdout,"C100 certificate %s for %s (typed function only)\n",result,name);
     return ferror(stdout)?2:status;
 }
