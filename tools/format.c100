@@ -1,10 +1,14 @@
 module format;
 
-// The formatter adapter provides the source, lexer brace map and output.
-// The ordinary stubs describe the three calls to the C100 type checker.
+// Stage zero supplies source bytes, a lexer brace map and private output.
+// Standalone mode gets the same information in one length-preserving
+// stream from c100-ir --format-map. These last two stubs remain ordinary
+// functions in the interpreter.
 i32 io_read(i32 offset) { return -1; }
 i32 io_get(i32 bank, i32 offset) { return 0; }
 i32 io_write(i32 byte) { return 0; }
+i32 io_mode() { return 0; }
+i32 io_finish() { return 0; }
 
 const i32 TAB = 9;
 const i32 LF = 10;
@@ -14,7 +18,30 @@ const i32 OPEN = 123;
 const i32 CLOSE = 125;
 const i32 MAX_DEPTH = 512;
 
+// The lexer validates UTF-8 before marking actual braces, so these
+// bytes cannot occur in an unmarked part of a source file.
+const i32 MARK_OPEN = 254;
+const i32 MARK_CLOSE = 255;
+
+i32 decoded(i32 byte) {
+    if (byte == MARK_OPEN) { return OPEN; }
+    if (byte == MARK_CLOSE) { return CLOSE; }
+    return byte;
+}
+
+i32 brace(i32 pos, i32 byte, bool direct) {
+    if (!direct) { return io_get(0, pos); }
+    if (byte == MARK_OPEN || byte == MARK_CLOSE) { return decoded(byte); }
+    return 0;
+}
+
 i32 main() {
+    i32 mode = io_mode();
+    bool direct = mode != 0;
+    bool check = mode == 1;
+    if (direct && !check && mode != 8) { return 2; }
+    i32 written = 0;
+    bool changed = false;
     i32 pos = 0;
     i32 byte = io_read(pos);
     i32 depth = 0;
@@ -26,7 +53,7 @@ i32 main() {
 
         // Only a leading closing token dedents the current line.
         i32 indent = depth;
-        if (depth > 0 && byte == CLOSE && io_get(0, pos) == CLOSE) {
+        if (depth > 0 && (byte == CLOSE || byte == MARK_CLOSE) && brace(pos, byte, direct) == CLOSE) {
             indent = depth - 1;
         }
 
@@ -35,8 +62,8 @@ i32 main() {
         i32 first = pos;
         i32 end = first;
         while (byte >= 0 && byte != CR && byte != LF) {
-            if (byte == OPEN || byte == CLOSE) {
-                i32 token = io_get(0, pos);
+            if (byte == OPEN || byte == CLOSE || byte == MARK_OPEN || byte == MARK_CLOSE) {
+                i32 token = brace(pos, byte, direct);
                 if (token == OPEN) {
                     if (depth == MAX_DEPTH) { return 1; }
                     depth = depth + 1;
@@ -51,14 +78,22 @@ i32 main() {
         if (first < end) {
             i32 spaces = indent * 4;
             while (spaces > 0) {
+                if (check && io_read(written) != SPACE) { changed = true; }
+                written = written + 1;
                 if (io_write(SPACE) != 0) { return 2; }
                 spaces = spaces - 1;
             }
             while (first < end) {
-                if (io_write(io_read(first)) != 0) { return 2; }
+                i32 ch = io_read(first);
+                if (check && ch != io_read(written)) { changed = true; }
+                written = written + 1;
+                if (direct) { ch = decoded(ch); }
+                if (io_write(ch) != 0) { return 2; }
                 first = first + 1;
             }
         }
+        if (check && io_read(written) != LF) { changed = true; }
+        written = written + 1;
         if (io_write(LF) != 0) { return 2; }
         if (byte == CR) {
             pos = pos + 1;
@@ -69,5 +104,9 @@ i32 main() {
             byte = io_read(pos);
         }
     }
-    return 0;
+    if (check) {
+        if (changed || written != pos) { return 1; }
+        return 0;
+    }
+    return io_finish();
 }

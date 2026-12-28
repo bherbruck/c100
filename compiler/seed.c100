@@ -525,6 +525,31 @@ i32 lex(i32 base) {
     return first;
 }
 
+// Preserve the source length and all trivia for tools/format.c100.
+// Only real lexer tokens can become a marker. Validation excludes
+// both 0xfe and 0xff, even inside comments. No syntax tree is required.
+i32 formatMap() {
+    validate(0);
+    i32 count=0;
+    i32 pos=0;
+    while (true) {
+        // Reuse one scanner slot. The formatter has no AST or need to
+        // retain token identities. Count the EOF as stage zero does.
+        i32 token=trivia(pos);
+        i32 tag=scan(1,token);
+        count=count+1;
+        if (count>1000000) { fail(100,token,finish(1)); }
+        while (pos<token) { irByte(io_read(pos)); pos=pos+1; }
+        if (tag==0) { break; }
+        if (tag==123 || tag==125) {
+            if (tag==123) { irByte(254); } else { irByte(255); }
+            pos=pos+1;
+        }
+        while (pos<finish(1)) { irByte(io_read(pos)); pos=pos+1; }
+    }
+    return io_finish();
+}
+
 void dump() {
     i32 t = 1;
     while (kind(t) != 0) {
@@ -20402,6 +20427,7 @@ void irLoopJump(i32 k) {
 // checking succeeds and expose just the thirteen bounded seed services.
 // The regular program profile emits none of this storage or code.
 void irStream0() {
+    /* @format_flag = private constant [13 x i8] c"--format-map\00"\n */ irText6(7403868373233955648,7630717365836706028,8349039402818547958,2334772096688435444,3262168561322971256,7880124033828385581); irText(45161683302497);
     /* @issue_graph = private constant [18 x i8] c"--certify-project\00"\n */ irText6(8272970881928328384,7630717365836724321,8349039402818547958,2337586846455542004,3262168561322971256,3311160915966652845); irText2(3511069511880800624,168240);
     /* @replay_graph = private constant [23 x i8] c"--replay-proof-project\00"\n */ irText6(7475947957231647040,8277758957349253362,7989259322474920809,3703486146720332403,2505834190875409440,3311139027712513709); irText2(8063063387912534384,739929019236545258);
     /* @issue_lock = private constant [25 x i8] c"--certify-project-locked\00"\n */ irText6(8059612849581651136,8562411075896096227,8423907778734160481,8665160522009491297,3268077423592092832,8096318976903918307); irText2(8059393457790826482,739929019203024355);
@@ -20809,7 +20835,9 @@ void irStream2Part1() {
     /*   %editor_request = select i1 %editor_analysis, i32 81, i32 82\n */ irText6(8277566973377335328,2371654481138514271,2371584109953470525,8064160390854482153,7631322519375998962,3562489774636275315); irText(748970841697046572);
     /*   %regular_request = select i1 %editor_query, i32 %editor_request, i32 %single_index\n */ irText6(7050903354495029280,8423868406377000946,8414860894691401376,8418233938493600928,3239155961314146671,7622787852028146848); irText4(7344182622773098484,2684367060838595187,7985866403242292467,22950628);
     /*   %root_request = select i1 %nav_single, i32 85, i32 %regular_request\n */ irText6(8268559983261077536,2340327710674221285,3590076602974417651,7985954160685847200,2334218423713232487,2684367060838587064); irText2(8268550705333793522,47997278583013);
-    /*   %request = select i1 %nav_project, i32 86, i32 %root_request\n */ irText6(8343999741101166624,7191038245345382516,8557887307078324340,3236275237892700255,2330852234516821152,8421660463402359273); irText(786387412304099679);
+    /*   %nav_request = select i1 %nav_project, i32 86, i32 %root_request\n */ irText6(7342415187657969696,8304907124601354993,2333890482674431589,7701097664193525541,2334218423713477093,2684367060838587192); irText2(8494799992628443122,22886885);
+    /*   %format_map = call i1 @equals(ptr %arg, ptr @format_flag)\n */ irText6(8413770387972247584,7045461509326534367,8199648659443824236,2370533336570081525,8280361607670575269,6911204014759190560); irText(354820847206);
+    /*   %request = select i1 %format_map, i32 87, i32 %nav_request\n */ irText6(8343999741101166624,7191038245345382516,8277503045902422132,2331108750728704237,7584257191424334313,8268568297887766835); irText(47997278583013);
     /*   store i32 %request, ptr @interface\n */ irText5(7584509922241204256,7344182622650112307,4630205810101402227,7333979189239691113,10);
     /*   %export = icmp ne i32 %request, 0\n */ irText4(8423349266967777312,7944846095898123936,7342157133283741797,747739818841701105);
     /*   %sourceMode = or i1 %stream, %dirs\n */ irText5(7334054470649204768,8277196007389345741,7342507427285988512,8351264849909200609,10);
@@ -23132,6 +23160,7 @@ i32 main() {
     if (io_mode() == 57 || io_mode() == 70 || io_mode() == 80) { return 2; }
     // Only the archive writer may consume a wide binary stream.
     if (io_mode() == 66) { return 2; }
+    if (io_mode() == 87) { return formatMap(); }
     if (liveMode()) { return liveSession(); }
     if (directoryMode()) { projectInput(); }
     save(LEX_NEXT, 1);
