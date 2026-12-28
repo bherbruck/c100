@@ -7642,7 +7642,7 @@ void vmProfile() {
     while (kind(t) != 0) {
         i32 k = kind(t);
         if (!(k == ID || k == INT || k == MODULE || k == BOOL || integerWidth(k) != 0 ||
-            k == ENUM || k == STRUCT || k == 58 || k == 63 || k == ARM_ARROW ||
+            k == ENUM || k == STRUCT || k == 58 || k == 63 || k == ARM_ARROW || k == APPLY ||
             k == TYPE || k == 91 || k == 93 || sliceKeyword(k) || viewKeyword(k) ||
             k == VOID || k == RETURN || k == IF || k == ELSE || k == TRUE || k == FALSE ||
             k == CHECK || k == AUTO || k == CONST || k == PUB || k == REQUIRES || k == ENSURES ||
@@ -9720,7 +9720,6 @@ void collectTemplates() {
             fail(400, start(first), finish(at() - 1));
         }
         if (external(s) == 1) { reject(700, s); }
-        if (interpreting()) { reject(700,s); }
         declare(s, TEMPLATE, first, at() - 1);
         if (exported) { set(PUBLIC, s, 1); }
         set(PUBLIC, first, -s);
@@ -10027,6 +10026,10 @@ void discoverCalls(i32 depth) {
             if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { fail(500, start(t), finish(at() - 1)); }
             if (ty == VOID) { reject(400, t); }
             if (!dataType(ty)) { reject(200, t); }
+            // Even an unused type argument must fit the VM profile.
+            // Checked concrete bodies use their own declaration tokens
+            // as ordinary VM function and frame identities.
+            if (interpreting()) { vmType(ty,t); }
             if (sequence(ty) || tagged(ty)) { ensureSequence(ty); }
             save(ARG_BASE + count, ty);
             hash = (hash * 257 + ty % 1024) % 1024;
