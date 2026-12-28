@@ -111,8 +111,8 @@ void num(i32 n) { if (reg(ALIAS_CHECK) == 0 && ((io_mode() < 8 && io_mode() != 1
 // The editor displays diagnostics on the entry buffer, never on a
 // concatenation of source files. The first visits form disjoint
 // depth-first ranges rooted at direct import clauses. Store at most
-// 1023 records above the certificate return slots (end < 198000).
-const i32 EDITOR_EDGES = 200000;
+// 1023 records above the certificate return slots.
+const i32 EDITOR_EDGES = 242000;
 void editorEdge(i32 offset, i32 low, i32 high) {
     i32 n=io_get(CERT_STATE,EDITOR_EDGES);
     i32 row=EDITOR_EDGES+3*n;
@@ -136,6 +136,12 @@ void fail(i32 code, i32 begin, i32 end) {
             n=n-1;
             i32 row=EDITOR_EDGES+3*n;
             if (io_get(CERT_STATE,row+1)<=begin) {
+                // Entry sessions carry the actual dependency span and the
+                // bytes that produced it. No filesystem lookup on reply.
+                if (editorEntry()) {
+                    editorDiagnostic(code,begin,end);
+                    return;
+                }
                 // The private child protocol marks dependency diagnostics.
                 code=code+5000;
                 begin=io_get(CERT_STATE,row+2);
@@ -16915,10 +16921,10 @@ const i32 DOC_GRAPH = 89;
 const i32 FORMAT_GRAPH = 100;
 bool reportGraph() { return io_mode()==DOC_GRAPH || io_mode()==FORMAT_GRAPH || io_mode()==SCAN_GRAPH; }
 bool navigating() { return io_mode()==NAV_SINGLE || io_mode()==NAV_PROJECT; }
-void navStart() {
+void navStart(i32 first) {
     i32 limit=reg(LEX_NEXT)-1;
     set(VM_FRAME,0,limit);
-    i32 i=1;
+    i32 i=first;
     while (i<limit) {
         set(VM_SITE,i,start(i));
         set(VM_END,i,finish(i));
@@ -16958,7 +16964,59 @@ void navUse(i32 t,i32 s) {
 void navOffset(i32 n) {
     irByte(n%256); irByte(n/256%256); irByte(n/65536);
 }
+// Checks use the small bank set. As with JSON diagnostics, capture each
+// request before lexing so invalid source bytes have a location too.
+// At most 1023 imported modules after the direct-edge table.
+const i32 EDITOR_FILES=246000;
+void editorDependency(i32 base,ModulePath path) {
+    i32 i=editorField(0)+1;
+    set(CERT_STATE,EDITOR_FILES,i);
+    set(CERT_STATE,EDITOR_FILES+3*i,base);
+    set(CERT_STATE,EDITOR_FILES+3*i+1,path.first);
+    set(CERT_STATE,EDITOR_FILES+3*i+2,path.last);
+}
+
+i32 editorField(i32 item) { return io_get(CERT_STATE,EDITOR_FILES+item); }
+
+// GRF1 precedes NAV1 for entry requests. Each module has absolute
+// start and end offsets, its directory grant, a NUL-terminated identifier
+// path and exactly end-start original bytes. The paths are slices of
+// disjoint import clauses. Source, paths and bindings fit in 8 MiB.
+void editorGraph(i32 first,i32 last) {
+    irByte(71); irByte(82); irByte(70); irByte(1);
+    navOffset(last-first+1);
+    i32 i=first;
+    while (i<=last) {
+        i32 base=editorField(3*i);
+        i32 end=io_read(-2);
+        if (i<editorField(0)) { end=editorField(3*i+3)-1; }
+        navOffset(base); navOffset(end);
+        i32 t=editorField(3*i+1);
+        i32 final=editorField(3*i+2);
+        if (t!=final && word(t,115116100,0)==1) { irByte(STD_ROOT); }
+        else { irByte(PROJECT_ROOT); }
+        while (t<=final) {
+            if (kind(t)==46) { irByte(47); }
+            else { indexName(t); }
+            t=t+1;
+        }
+        irByte(0);
+        while (base<end) { irByte(io_read(base)); base=base+1; }
+        i=i+1;
+    }
+}
+
+void editorDiagnostic(i32 code,i32 begin,i32 end) {
+    i32 item=editorField(0);
+    while (item>0 && editorField(3*item)>begin) { item=item-1; }
+    if (item==0) { i32 invalid=io_error(0,0,0); return; }
+    editorGraph(item,item);
+    if (editorChanged() || io_finish()!=0) { i32 stale=io_error(0,0,0); return; }
+    i32 sent=io_error(code+5000,begin,end);
+}
+
 void navFinish() {
+    if (editorEntry()) { editorGraph(1,editorField(0)); }
     irByte(78); irByte(65); irByte(86); irByte(1);
     i32 t=1;
     while (t<io_get(VM_FRAME,0)) {
@@ -18173,7 +18231,9 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
             i32 scope = reg(SCOPE);
             if (m==1 && editorProject()) { editorEdge(offset,start(clause),finish(resume-1)); }
             if (io_mode()==CHECK_JSON) { jsonDependency(offset,path); }
+            if (editorEntry()) { editorDependency(offset,path); }
             child = lex(offset);
+            if (io_mode()==NAV_PROJECT && editorEntry()) { navStart(child); }
             if (irMode()) { irProfile(child); }
             if (interpreting()) { vmProfile(child); }
             resolveModule(child, offset, path, depth + 1);
@@ -27791,7 +27851,7 @@ void irEditorEntry() {
     //|  br i1 %requested, label %store, label %bad
     //|store:
     //|  %base = getelementptr ptr, ptr %stack, i64 1
-    //|  %copied = call i1 @save_eval(ptr %base, i64 3)
+    //|  %copied = call i1 @save_eval(ptr %base, i64 4)
     //|  %r = getelementptr ptr, ptr %stack, i64 4
     //|  %root = load ptr, ptr %r
     //|  store ptr %root, ptr @root_path
@@ -27941,7 +28001,7 @@ void irEditorEntry() {
     irBlob(6892680831782414941,8530220933240938862,10333051726611859551,7177998356636024423,6731993510516470379,10838861903734784010,10043763185249987172,8759413822978054082,7431212796108956767,4681259955394405021,7594862797313308271,10043763185249987263);
     irBlob(10353905763526058118,2375836181647417209,735529876381146471,13506400236174537280,10043763185249987176,8088476393361252553,17918249221700416406,7935564143918933792,6891234852382338264,11342070438938852208,751213205372111714,11569911237758548675);
     irBlob(18191366496844740997,3198514242301707925,755232725794337438,8387802248690703751,14342334797444530607,11196377271036767901,9773199893701374820,7766059151032808690,14547303827252065951,8756581552348263078,18191036657905472704,17464811494800517057);
-    irBlob(8462697490061420916,12870835524523431269,14342409578148177848,16184726040608076170,7099821321195512475,7766059151032804821,13885277090909517727,7304668679733743764,12120206281904684286,7766059151032808071,8390047168497071263,9280213534349117922);
+    irBlob(8462697490061420916,12870835524523431269,14342409578148177848,16184726040608076170,7099821321195512475,7766059151032804821,13885277090909517727,7304668679733743764,12120487756881394942,7766059151032808071,8390047168497071263,9280213534349117922);
     irBlob(8029762822947696498,8324633881155231604,3863925505965607419,8333570134682994442,10862229944537837834,14342391117568254613,8328968374883840611,11633807670386516635,13956630722759597447,8029222188622177127,7738201890114891971,17435617977474100402);
     irBlob(8756581791674887587,7178112228549618527,12926627900896817771,14554350348611776756,9730651102734882214,752284523788659044,8124056574806247921,9730705099140854678,6892680831783190771,8051998980776433264,8244230954102534262,7328311016861654440);
     irBlob(7130453324672064929,8325860626247033242,17906705721090276852,7022061219538309268,7261325128468555117,11278995315709538921,758400667731331493,12085605934089433991,11991040101822394463,13516881327951488412,9773298915173098139,767191550578025574);
@@ -28114,7 +28174,10 @@ void irEditoreditor84() {
     //|read:
     //|  %code = load i32, ptr %result
     //|  %report_cap = select i1 %reporting, i64 2000001, i64 128
-    //|  %cap = select i1 %navigating, i64 4194305, i64 %report_cap
+    //|  %legacy_cap = select i1 %navigating, i64 4194305, i64 %report_cap
+    //|  %profile = load i32, ptr @entry_kind
+    //|  %entry_graph = icmp ne i32 %profile, 0
+    //|  %cap = select i1 %entry_graph, i64 8388609, i64 %legacy_cap
     //|  %got = call i64 @live_sys(i64 17, i64 %out, i64 ptrtoint (ptr @source to i64), i64 %cap, i64 0, i64 0, i64 0)
     //|  %small = icmp ult i64 %got, %cap
     //|  br i1 %small, label %report, label %discard
@@ -28131,9 +28194,10 @@ void irEditoreditor84() {
     irBlob(2732143911235520959,6593935788322219110,7598890552663633957,6753267940799243629,13863431427018295050,16029289037251252358,8391800186211568672,8401141335725138529,8097375066747100192,13962611878877227195,3907207154297960039,788857369654831307);
     irBlob(13316862230497718933,10006879247645314230,7021123636176185542,15596962249648139914,760652467545016692,15674929632052483463,8419606542072509590,7021238842904992032,12642843800586317431,7021239121221954416,11220825637934755447,8577779222040504676);
     irBlob(13863684272283564129,16029289037251252358,10792220582896285216,7027771552367343035,7328311725362930023,7018686051777785218,8329015777079827350,11658817177096211568,7255274477316049543,9999973229045638579,7249557945291272289,11135724456484500329);
-    irBlob(12001779386004244385,8109442558013764490,10227798317339735207,7464281694909669068,3575630715240657567,17325454846589548594,7451617219301002381,3763093065727186619,8405810970826715187,8027533339716051807,8751579760238706804,8462199065690562163);
-    irBlob(15861806078842412916,2334381325109130128,18262203570124850905,15615284398973757643,7017644459481870196,9987755189601766000,7166187312902350704,11634107839198946497,16106430777418277767,10293294107789340515,13723839634010796298,12716624977947617644);
-    irBlob(15529102486956665199,8319104414228247431,9788436091012097001,13790692161691673542,9993047426943854473,7171712371632940912,7189608010556749759,8335810389572087909,9730716884346823541,12708988151259295603,9422497319131654002,171324722);
+    irBlob(12001779386004244385,8109442558013764490,10227798317339735207,7464281694909669068,3575630715240657567,8774814996279998514,11442676817058685791,7464359485238567278,3832619582283134111,7017557599003380421,13792667964090550896,7737036299680255714);
+    irBlob(6879676830292010134,7308977605923926631,15529184924537964707,11442676817058685831,8097879393297860000,3474025976591589224,7160575825593484601,13867831643018522721,16029289037251252358,11489937672239526176,8327397742961154440,9716833290860787055);
+    irBlob(12163093877756249385,12642968324266619783,752208218527395687,12065295802775204807,7260193421638540148,7171878454008252938,12638190743961526127,17368851976111288167,7596656080641287075,16820857173550217325,8324859391516829615,11811098437215282037);
+    irBlob(7189583214825140067,12072390705406046309,12065295883528338078,13240410861138843252,8098989209607780233,7166761576402411892,8030911039488091491,12065900275448377973,3833270008744748009,2614,0,0);
 }
 
 void irEditoreditor126() {
@@ -30707,7 +30771,7 @@ i32 main() {
     if (directoryMode()) { projectInput(); }
     save(LEX_NEXT, 1);
     i32 first = lex(0);
-    if (navigating()) { navStart(); }
+    if (navigating()) { navStart(first); }
     if (certificateMode()) { set(CERT_STATE,CERT_EOF,reg(LEX_NEXT)-1); }
     if (io_mode() == 2) { dump(); } else { compile(); }
     if (editorChanged()) { return 2; }

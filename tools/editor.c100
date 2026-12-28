@@ -506,6 +506,12 @@ void invalid(i32 id) {
 // Entry URI storage is shared with REPORT, used only by the MCP server.
 const i32 ENTRY_URI=33000000;
 const i32 ENTRY_SIZE=13;
+const i32 LIBRARY_URI=33010000;
+const i32 LIBRARY_SIZE=14;
+const i32 GRAPH_COUNT=15;
+const i32 NAV_START=16;
+const i32 GRAPH_BYTES=34000000;
+const i32 GRAPH_FILES=9;
 bool entryMode() { return get(ENTRY_SIZE)>0; }
 void stale(i32 id) {
     if (entryMode()) { failure(id,32801); } else { invalid(id); }
@@ -516,25 +522,35 @@ i32 hexDigit(i32 n) {
     return n+55;
 }
 
-bool entryStart() {
-    // io_async supplies the launcher path only, including its final NUL.
-    i32 n=io_async(-2,-2)-1;
-    if (n<1 || n>4095 || io_async(-2,0)!=47) { return false; }
+// The launcher supplies canonical project and installation paths.
+// No URI from the client ever names a directory on disk.
+i32 prefix(i32 first) {
+    if (io_async(-2,first)!=47) { return -1; }
     set(OUT,0);
     /* file:// */ lit(208338876576998);
-    i32 i=0;
-    while (i<n) {
+    i32 i=first;
+    while (i<io_async(-2,-2) && io_async(-2,i)!=0) {
+        if (i-first>=4095) { return -1; }
         i32 c=io_async(-2,i);
         if (digit(c) || (lower(c)>=97 && lower(c)<=122) || c==45 || c==46 ||
             c==47 || c==95 || c==126) { emit(c); }
         else { emit(37); emit(hexDigit(c/16)); emit(hexDigit(c%16)); }
         i=i+1;
     }
-    if (n>1) { emit(47); }
+    if (i-first>1) { emit(47); }
+    return i+1;
+}
+
+bool entryStart() {
+    i32 n=prefix(0);
+    if (n<0) { return false; }
     /* main.c100 */ lit(3486005030058356973);
     if (get(OUT)>4096) { return false; }
     set(ENTRY_SIZE,get(OUT));
     copy(ENTRY_URI,OUTPUT,get(OUT));
+    if (prefix(n)!=io_async(-2,-2)) { return false; }
+    set(LIBRARY_SIZE,get(OUT));
+    copy(LIBRARY_URI,OUTPUT,get(OUT));
     set(OUT,0);
     // A saved source can contain syntax errors. The entry grant still
     // requires a regular, bounded UTF-8 file with valid line endings.
@@ -670,6 +686,7 @@ void writePoint(i32 base, i32 size, i32 pos) {
     }
     while (i<pos) {
         i32 c=byte(base+i);
+        if (base==GRAPH_BYTES && c==0) { line=0; column=0; i=i+1; continue; }
         if (c==10 || (c==13 && (i+1==size || byte(base+i+1)!=10))) {
             line=line+1;
             column=0;
@@ -721,6 +738,72 @@ Snapshot changes(i32 base, i32 size, i32 edits, i32 available) {
     return Snapshot{base:base,size:size};
 }
 
+// GRF1 is a private snapshot from the same checked process as the
+// following Edddd or NAV1. The path is a series of ASCII identifiers.
+// Retain the path indices only until this response has been published.
+i32 graphFirst(i32 i) { return coord(io_get(GRAPH_FILES,i)); }
+i32 graphLast(i32 i) { return coord(io_get(GRAPH_FILES,i)+3); }
+
+i32 graphRead(i32 size,bool complete) {
+    if (io_read(0)!=71 || io_read(1)!=82 || io_read(2)!=70 || io_read(3)!=1 || io_read(6)<0) { return -1; }
+    i32 count=coord(4);
+    if (count>1023 || (!complete && count!=1)) { return -1; }
+    i32 at=7;
+    i32 prev=size;
+    i32 i=1;
+    while (i<=count) {
+        save(GRAPH_FILES,i,at);
+        i32 low=graphFirst(i);
+        i32 high=graphLast(i);
+        i32 dir=io_read(at+6);
+        if ((dir!=3 && dir!=4) || high<low || high>2097152 || low<=prev ||
+            (complete && low!=prev+1)) { return -1; }
+        i32 name=at+7;
+        at=name;
+        bool first=true;
+        while (io_read(at)!=0) {
+            i32 c=io_read(at);
+            if (at-name>=4090 || c<0) { return -1; }
+            if (c==47) { if (first) { return -1; } first=true; }
+            else {
+                if (c!=95 && (lower(c)<97 || lower(c)>122) && (first || !digit(c))) { return -1; }
+                first=false;
+            }
+            at=at+1;
+        }
+        if (first) { return -1; }
+        bool installed=at-name>4 && io_read(name)==115 && io_read(name+1)==116 &&
+                       io_read(name+2)==100 && io_read(name+3)==47;
+        if ((dir==4)!=installed) { return -1; }
+        at=at+1;
+        put(GRAPH_BYTES+low-1,0);
+        while (low<high) {
+            i32 c=io_read(at);
+            if (c<0 || (complete && c==0)) { return -1; }
+            put(GRAPH_BYTES+low,c);
+            low=low+1;
+            at=at+1;
+        }
+        prev=high;
+        i=i+1;
+    }
+    set(GRAPH_COUNT,count);
+    return at;
+}
+
+void graphUri(i32 item) {
+    i32 at=io_get(GRAPH_FILES,item)+6;
+    i32 base=ENTRY_URI;
+    i32 n=get(ENTRY_SIZE)-9;
+    if (io_read(at)==4) { base=LIBRARY_URI; n=get(LIBRARY_SIZE); }
+    emit(34);
+    i32 i=0;
+    while (i<n) { emit(byte(base+i)); i=i+1; }
+    at=at+1;
+    while (io_read(at)>0) { emit(io_read(at)); at=at+1; }
+    /* .c100" */ lit(1181217485230);
+}
+
 // The checker emits exactly one Edddd at [a,b) diagnostic on rejection.
 // Treat every other child failure as an infrastructure error. Never turn
 // a broken checker invocation into an empty diagnostic list.
@@ -741,17 +824,23 @@ Diagnostic check(i32 base, i32 size) {
 Diagnostic diagnostic(i32 rc, i32 size) {
     if (rc==0) { return Diagnostic{code:0,low:0,high:0}; }
     auto bad=Diagnostic{code:-1,low:0,high:0};
-    if (rc!=1 || io_read(0)!=69) { return bad; }
+    i32 start=0;
+    if (rc==1 && entryMode() && io_read(0)==71) {
+        start=graphRead(size,false);
+        if (start<0) { return bad; }
+        size=graphLast(1);
+    }
+    if (rc!=1 || io_read(start)!=69) { return bad; }
     i32 code=0;
-    i32 i=1;
-    while (i<5) {
+    i32 i=start+1;
+    while (i<start+5) {
         if (!digit(io_read(i))) { return bad; }
         code=code*10+io_read(i)-48;
         i=i+1;
     }
-    if (code==0 || io_read(5)!=32 || io_read(6)!=97 || io_read(7)!=116 ||
-        io_read(8)!=32 || io_read(9)!=91) { return bad; }
-    i=10;
+    if (code==0 || io_read(i)!=32 || io_read(i+1)!=97 || io_read(i+2)!=116 ||
+        io_read(i+3)!=32 || io_read(i+4)!=91) { return bad; }
+    i=i+5;
     i32 low=0;
     i32 high=0;
     if (!digit(io_read(i))) { return bad; }
@@ -769,11 +858,40 @@ Diagnostic diagnostic(i32 rc, i32 size) {
         i=i+1;
     }
     if (high<low || io_read(i)!=41 || io_read(i+1)!=10 || io_read(i+2)!=-1) { return bad; }
+    if (entryMode() && ((code>=5000)!=(start>0) || (start>0 && low<graphFirst(1)))) { return bad; }
     return Diagnostic{code:code,low:low,high:high};
+}
+
+void diagnosticMessage(i32 code,bool related,i32 low,i32 high) {
+    if (code==304) { /* Project lock mismatch */ lit(7800748156951198032); lit(7051457579051577839); lit(1716724); }
+    else {
+        if (code==301) { /* Unknown name */ lit(7944837646635431765); lit(1668833); }
+        else {
+            if (code==400) { /* Type mismatch */ lit(7919482543676341460); lit(219740769); }
+            else { /* Source rejected by C100 */ lit(7342137527158798291); lit(8774282174843646698); lit(12986376608); }
+        }
+    }
+    // Only include an unresolved name if the entire span is one
+    // bounded identifier, never arbitrary bytes from malformed input.
+    if (related && code==301 && high>low && high-low<=4096) {
+        i32 i=low;
+        while (i<high) {
+            i32 c=byte(GRAPH_BYTES+i);
+            if (c!=95 && (lower(c)<97 || lower(c)>122) && (i==low || !digit(c))) { return; }
+            i=i+1;
+        }
+        emit(32); emit(39);
+        while (low<high) { emit(byte(GRAPH_BYTES+low)); low=low+1; }
+        emit(39);
+    }
 }
 
 void display(i32 code, i32 base, i32 size, i32 first, i32 last) {
     if (code==0) { return; }
+    bool related=entryMode() && code>=5000;
+    i32 low=first;
+    i32 high=last;
+    if (related) { first=0; last=0; }
     /* {"range":{"start": */ lit(4198928524100014459); lit(4198994869305004411); writePoint(base,size,first); /* ,"end": */ lit(256282004640044); writePoint(base,size,last);
     /* },"severity":1,"source":"c100", */ lit(7630671953172928125); lit(8063283241538862324); lit(3586705689033636213); lit(92837936);
     if (code<0 && entryMode()) { /* "message":"Project inputs unavailable or changed"} */ lit(2507272505383286434); lit(8414860828654965050); lit(8449262693669123232); lit(7837819601285918958); lit(7981402296936026213); lit(33627386599); return; }
@@ -786,16 +904,19 @@ void display(i32 code, i32 base, i32 size, i32 first, i32 last) {
     emit(48+code/10%10);
     emit(48+code%10);
     /* ","message":" */ lit(7477048085448267298); lit(72257893);
-    if (dependency) { /* Imported module:  */ lit(2362586223819372233); lit(18272984778749933); }
-    if (code==304) { /* Project lock mismatch */ lit(7800748156951198032); lit(7051457579051577839); lit(1716724); }
-    else {
-        if (code==301) { /* Unknown name */ lit(7944837646635431765); lit(1668833); }
-        else {
-            if (code==400) { /* Type mismatch */ lit(7919482543676341460); lit(219740769); }
-            else { /* Source rejected by C100 */ lit(7342137527158798291); lit(8774282174843646698); lit(12986376608); }
-        }
+    if (dependency && !related) { /* Imported module:  */ lit(2362586223819372233); lit(18272984778749933); }
+    diagnosticMessage(code,related,low,high);
+    emit(34);
+    if (related) {
+        /* ,"relatedInformation":[{"location":{"uri": */ lit(7263130884582969644); lit(7631779955138475849); lit(8059345317558531951); lit(8895888507134619875); lit(2002213714594); graphUri(1);
+        /* ,"range": */ lit(4198928524100014380);
+        i32 origin=graphFirst(1);
+        sourceRange(GRAPH_BYTES+origin,graphLast(1)-origin,low-origin,high-origin);
+        /* },"message":" */ lit(7477048085448267389); lit(72257893);
+        diagnosticMessage(code,true,low,high);
+        emit(34); emit(125); emit(93);
     }
-    /* "} */ lit(16034);
+    emit(125);
 }
 
 void publish(i32 uri,i32 slot,i32 base,i32 id,bool reused) {
@@ -939,6 +1060,7 @@ void positionIndex(i32 base,i32 size) {
         }
         if (i==size) { break; }
         i32 c=byte(base+i);
+        if (base==GRAPH_BYTES && c==0) { line=0; column=0; i=i+1; continue; }
         if (c==10 || (c==13 && (i+1==size || byte(base+i+1)!=10))) {
             line=line+1;
             column=0;
@@ -959,25 +1081,43 @@ i32 navigation(i32 slot,i32 base,i32 size) {
     set(NAV_SLOT,0);
     i32 rc=checker(27,base,size);
     if (rc==1 && diagnostic(rc,size).code>0) { return 0; }
-    if (rc!=0 || io_read(0)!=78 || io_read(1)!=65 || io_read(2)!=86 || io_read(3)!=1) { return -1; }
-    i32 end=4;
+    if (rc!=0) { return -1; }
+    i32 header=0;
+    if (entryMode()) {
+        header=graphRead(size,true);
+        if (header<0) { return -1; }
+        copy(GRAPH_BYTES,base,size);
+        base=GRAPH_BYTES;
+    }
+    if (io_read(header)!=78 || io_read(header+1)!=65 || io_read(header+2)!=86 || io_read(header+3)!=1) { return -1; }
+    i32 end=header+4;
+    set(NAV_START,end);
     i32 previous=0;
+    i32 item=0;
+    i32 first=0;
+    i32 limit=size;
+    if (get(GRAPH_COUNT)>0) { limit=graphLast(get(GRAPH_COUNT)); }
     while (io_read(end)>=0) {
-        if (end>=4+13*262142 || io_read(end+12)<0) { return -1; }
+        if (end>=header+4+13*262142 || io_read(end+12)<0) { return -1; }
         i32 start=coord(end+1);
         i32 last=coord(end+4);
         i32 low=coord(end+7);
         i32 high=coord(end+10);
-        if (start<previous || start>=last || last>size) { return -1; }
+        while (start>size && item<get(GRAPH_COUNT)) {
+            item=item+1;
+            first=graphFirst(item);
+            size=graphLast(item);
+        }
+        if (start<first || start<previous || start>=last || last>size) { return -1; }
         if (io_read(end)==0) {
-            if (high!=0 || low>=size) { return -1; }
+            if (high!=0 || low>=limit) { return -1; }
         } else {
-            if (low>start || last>high || high>size) { return -1; }
+            if (low<first || low>start || last>high || high>size) { return -1; }
         }
         previous=last;
         end=end+13;
     }
-    positionIndex(base,size);
+    positionIndex(base,limit);
     set(NAV_SLOT,slot+1);
     set(NAV_REV,meta(slot,REV));
     set(NAV_LIMIT,end);
@@ -991,7 +1131,20 @@ void sourceRange(i32 base,i32 size,i32 start,i32 end) {
 }
 
 void location(i32 uri,i32 base,i32 size,i32 start,i32 end) {
-    /* {"uri": */ lit(256283355468155); original(uri); /* ,"range": */ lit(4198928524100014380); sourceRange(base,size,start,end); emit(125);
+    /* {"uri": */ lit(256283355468155);
+    if (start<size) { original(uri); }
+    else {
+        i32 first=1;
+        i32 last=get(GRAPH_COUNT);
+        while (first<last) {
+            i32 mid=(first+last)/2;
+            if (graphLast(mid)<=start) { first=mid+1; }
+            else { last=mid; }
+        }
+        graphUri(first);
+        size=graphLast(first);
+    }
+    /* ,"range": */ lit(4198928524100014380); sourceRange(base,size,start,end); emit(125);
 }
 
 void sourceText(i32 start,i32 end) {
@@ -1008,8 +1161,8 @@ void sourceText(i32 start,i32 end) {
 bool outline(i32 base,i32 size,i32 end) {
     emit(91);
     bool any=false;
-    i32 i=4;
-    while (i<end) {
+    i32 i=get(NAV_START);
+    while (i<end && coord(i+1)<size) {
         i32 tag=io_read(i);
         if (tag==12 || tag==14 || tag==23 || tag==10 || tag==26) {
             i32 name=coord(i+1);
@@ -1030,7 +1183,7 @@ bool outline(i32 base,i32 size,i32 end) {
 }
 
 i32 symbolAt(i32 pos,i32 end) {
-    i32 i=4;
+    i32 i=get(NAV_START);
     while (i<end && coord(i+1)<=pos) {
         if (pos<coord(i+4)) { return i; }
         i=i+13;
@@ -1066,7 +1219,7 @@ bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool inc
     else {
         i32 name=coord(decl+1);
         bool any=false;
-        i32 i=4;
+        i32 i=get(NAV_START);
         while (i<end) {
             bool use=io_read(i)==0 && coord(i+7)==name;
             if (use || (include && i==decl)) {
@@ -1113,6 +1266,7 @@ void navigate(i32 id,i32 kind,i32 params) {
     set(NAV_POINTS,1);
     begin(id);
     /* ,"result": */ lit(2515739432082772268); lit(58);
+    if (entryMode()) { base=GRAPH_BYTES; }
     bool ok=navigationReply(kind,uri,base,size,end,pos,include);
     set(NAV_POINTS,0);
     if (!ok) { set(OUT,0); failure(id,32603); return; }
