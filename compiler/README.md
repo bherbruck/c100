@@ -48,13 +48,14 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - [Explicit generic functions](#explicit-generic-functions) with checked concrete instances.
 - Named parameters, forward calls, mutual recursion and `void` functions.
 - Named thin function aliases with scalar, struct, array or slice parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals, [record fields and array elements](../docs/seed-callable-fields.md) can store, copy and reassign them.
+- [Owned and borrowed i32 values](../docs/seed-ownership.md), including moves, mutable access, shared captures and scoped arena storage.
 - [Borrowed synchronous callbacks](../docs/seed-borrowed.md) with first-order data signatures. Forward a `fn_ref` parameter directly or pass a local function slot or closure with `borrow_fn`.
 - Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<T>(x)` between any two supported integer types. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
 - Checked `#pure`, `#noalloc`, `#noblock` and `#effects(...)` promises on functions, including mutually recursive functions.
 - Executable `#requires` and `#ensures` clauses on functions and `#invariant` predicates on loops. A restricted verifier checks `#terminates` functions, unsigned loop variants and [local `#prove` statements](../docs/seed-assert.md). Use stage 0 for general proof reports.
 - Arithmetic and ordering on matching integers, equality on matching scalars, and boolean logic with short-circuit evaluation. A typed arithmetic peer or the enclosing declaration, argument or return type selects literal width. Unconstrained integers default to `i32`.
-- The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including ownership, live edits and general loop proofs.
+- The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including general ownership, live edits and general loop proofs.
 
 For example, both sides of this comparison use `u32`. The leading decimal literal receives its width from the parameter.
 

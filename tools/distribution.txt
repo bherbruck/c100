@@ -33,6 +33,7 @@
 - bench/kernels.c
 - bench/kernels.c100
 - bench/kernels.py
+- bench/llvm_edits.py
 - bench/mixed-results.md
 - bench/mixed.py
 - bench/move-before.json
@@ -80,6 +81,7 @@
 - bootstrap/llvm.c
 - bootstrap/llvm_object.c
 - bootstrap/lock.c
+- bootstrap/lock_stream.h
 - bootstrap/lsp.c
 - bootstrap/main.c
 - bootstrap/manifest.c
@@ -141,6 +143,7 @@
 - docs/0.25.md
 - docs/0.26.md
 - docs/0.27.md
+- docs/0.28.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -151,6 +154,7 @@
 - docs/addendum-001.md
 - docs/base64.md
 - docs/bench.md
+- docs/bisect-certificate.md
 - docs/build-cache.md
 - docs/build-certificates.md
 - docs/byte-certificate.md
@@ -192,6 +196,7 @@
 - docs/seed-compress.md
 - docs/seed-json.md
 - docs/seed-lambdas.md
+- docs/seed-ownership.md
 - docs/seed-transform.md
 - docs/seed-ws.md
 - docs/semantics.md
@@ -345,6 +350,7 @@
 - tools/test_async_sema.py
 - tools/test_base64.py
 - tools/test_bench.py
+- tools/test_bisect_certificate.py
 - tools/test_bootstrap.py
 - tools/test_borrowed.py
 - tools/test_build_cache.py
@@ -361,6 +367,7 @@
 - tools/test_core_cast.py
 - tools/test_csv.py
 - tools/test_decimal.py
+- tools/test_derive_jobs.py
 - tools/test_discovery.py
 - tools/test_dist.py
 - tools/test_doc.py
@@ -431,10 +438,12 @@
 - tools/test_seed_json.py
 - tools/test_seed_lambdas.py
 - tools/test_seed_library.py
+- tools/test_seed_lock.py
 - tools/test_seed_mem.py
 - tools/test_seed_modules.py
 - tools/test_seed_mutable.py
 - tools/test_seed_nested.py
+- tools/test_seed_ownership.py
 - tools/test_seed_sanitize.py
 - tools/test_seed_slices.py
 - tools/test_seed_std.py

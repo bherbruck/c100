@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from test_seed_ownership import ARENAS, FLOW, LOANS, TRANSFERS
+
 ROOT = Path(__file__).resolve().parents[1]
 ENV = dict(os.environ, ASAN_OPTIONS="detect_leaks=1", LSAN_OPTIONS="exitcode=96")
 
@@ -27,6 +29,20 @@ with tempfile.TemporaryDirectory(prefix="seed checks ", dir=ROOT/"build") as tmp
         "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
         "-include", "compiler/seed_rt.h", src, "bootstrap/host.c", "-o", compiler)
     assert run(compiler, *args) == src.read_bytes()
+    # Exercise the generated programs too. The instrumented compiler
+    # checks the sources and emits each translation without any backend.
+    owner = work / "owner.c100"
+    unit = work / "owner.c"
+    app = work / "owner"
+    examples = [(ROOT/f"examples/{name}.c100").read_text() for name in ("ownership", "regions")]
+    for text in [*examples, TRANSFERS, FLOW, LOANS, ARENAS]:
+        owner.write_text(text)
+        unit.write_bytes(run(compiler, "emit-c", owner))
+        for opt in ("-O0", "-O2"):
+            run(os.environ.get("CC", "cc"), "-std=c99", opt, "-fno-pie", "-no-pie",
+                "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                "-include", "compiler/seed_rt.h", unit, "-o", app)
+            run(app, expected=0 if text in examples else 42)
     # A basename with no parent used to leak its strdup buffer.
     report = run(compiler, "check", "main.c100", "--json", cwd=ROOT/"examples/project")
     assert json.loads(report)["ok"]

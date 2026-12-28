@@ -110,6 +110,7 @@ test: all
 	python3 tools/test_order_certificate.py $(TEST_CC)
 	python3 tools/test_selection_certificate.py $(TEST_CC)
 	python3 tools/test_scan_certificate.py $(TEST_CC)
+	python3 tools/test_bisect_certificate.py $(TEST_CC)
 	python3 tools/test_byte_certificate.py $(TEST_CC)
 	python3 tools/test_call_certificate.py $(TEST_CC)
 	python3 tools/test_proof_cache.py $(TEST_CC)
@@ -187,6 +188,8 @@ bootstrap: all
 	python3 tools/test_seed_callable_fields.py
 	python3 tools/test_seed_lambdas.py
 	python3 tools/test_seed_borrowed.py
+	python3 tools/test_seed_lock.py
+	python3 tools/test_seed_ownership.py
 	python3 tools/test_seed_callbacks.py
 	python3 tools/test_seed_widths.py
 	python3 tools/test_seed_wide.py

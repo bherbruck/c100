@@ -7,7 +7,7 @@
 | Build the development compiler | [C99 source bootstrap](../bootstrap/stage0.sh) via POSIX shell and host C compiler, then a [C100 incremental scheduler](rebuild.md). The [per-file Make build](../bench/bootstrap.md) remains available |
 | Edit a C100 function | [Live, watch and shared sessions](live.md) in the development compiler. [Measured compiler edit](../bench/seed-results.md) and [language server repairs](../bench/tool-sessions.md) |
 | Check, interpret, verify, fuzz and emit LLVM | C99 development compiler with Clang for native builds. Native sessions can use the [optional LLVM library](llvm-live.md) and system linker |
-| Lock project dependencies | [C100 writer](../tools/lock.c100) over resolved import buffers with a bounded C99 [comparison and publication adapter](lock.md) |
+| Lock project dependencies | [C100 writer](../tools/lock.c100) over resolved import buffers with a bounded C99 [comparison and publication adapter](lock.md). Stages 1–3 independently walk the graph to create and compare identical host locks |
 | Cross-compile a freestanding object | [AArch64](freestanding.md) via Clang and LLD. Python and QEMU run the separate execution suite |
 | Recompile the seed | [C100 coordinator](../compiler/build.c100), [C100 compiler](../compiler/README.md), C host services and Clang. Python independently verifies generated code and runs the acceptance suite |
 | Format a source | [C100 formatter](../tools/format.c100) in the checked interpreter with a bounded byte and token adapter |
@@ -19,7 +19,7 @@
 | Acceptance | [C100 runner](acceptance.md) checks one stage or all four with `c100 test --stage all`. The same runner executes [project tests](acceptance.md#testing-a-local-project-offline) offline with optional locks or [across native stages](acceptance.md#testing-a-project-across-compiler-stages) with Clang. Python supplies independent checks |
 | Build and check a clean release | [C100 release coordinator and archive reader](dist.md), the shell bootstrap, host C compiler, Clang and system linker |
 | Package stages and sources | [C100 manifest generator and checker](manifest.md), [C100 tar writer](../tools/package.c100) and [C100 gzip writer](gzip.md) with bounded C99 adapters. Clang builds the compressor and freestanding [decoder](compress.md). `package --verify` compares the decoded archive with a fresh tar. Python independently verifies and smoke-tests the distribution |
-| Replay an integer certificate | Separate [C100 constructor](../tools/derive.c100) and [kernel](../tools/cert.c100) over a [reconstructed typed goal](certificates.md), with optional [background replay](live-certificates.md#background-replay) in live sessions |
+| Replay an integer certificate | Separate [C100 constructor](../tools/derive.c100) and [kernel](../tools/cert.c100) over a [reconstructed typed goal](certificates.md), with optional [background construction and replay](live-certificates.md#in-memory-construction) in live sessions |
 | Time incremental edits | [C100 benchmark coordinator](bench.md) and a C99 clock and compiler adapter for the interpreter and both live native backends |
 | Additional test harnesses and benchmark reports | Python standard library |
 
