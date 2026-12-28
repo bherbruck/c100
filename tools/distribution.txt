@@ -13,8 +13,14 @@
 - bench/editor.py
 - bench/editor_compare.py
 - bench/edits.py
+- bench/kernels.c
+- bench/kernels.c100
+- bench/kernels.py
 - bench/mixed-results.md
 - bench/mixed.py
+- bench/move-before.json
+- bench/move-pair.json
+- bench/move-results.md
 - bench/patch-llvm.md
 - bench/patch-results.md
 - bench/patch.py
@@ -322,6 +328,7 @@
 - tools/test_manifest.py
 - tools/test_mcp.py
 - tools/test_mem.py
+- tools/test_move_object.py
 - tools/test_numerical_profile.py
 - tools/test_order_certificate.py
 - tools/test_package.py
@@ -364,6 +371,7 @@
 - tools/test_semantic_cache.py
 - tools/test_service.py
 - tools/test_session.py
+- tools/test_small_moves.py
 - tools/test_stage0.py
 - tools/test_stdin.py
 - tools/test_stream.py

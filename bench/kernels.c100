@@ -1,0 +1,100 @@
+module kernels;
+
+i32 fib(i32 n) {
+    if (n < 2) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+
+i32 sieve(slice_mut<u8> flags) {
+    usize n = flags.len;
+    usize i = 2;
+    while (i < n) { flags[i] = 1; i = i + 1; }
+    flags[0] = 0;
+    flags[1] = 0;
+    i = 2;
+    while (i * i < n) {
+        if (flags[i] != 0) {
+            usize j = i * i;
+            while (j < n) { flags[j] = 0; j = j + i; }
+        }
+        i = i + 1;
+    }
+    i32 primes = 0;
+    i = 0;
+    while (i < n) { primes = primes + cast<i32>(flags[i]); i = i + 1; }
+    return primes;
+}
+
+i32 insertion(slice_mut<u8> data) {
+    usize i = 1;
+    while (i < data.len) {
+        u8 key = data[i];
+        usize j = i;
+        while (j > 0 && data[j - 1] > key) {
+            data[j] = data[j - 1];
+            j = j - 1;
+        }
+        data[j] = key;
+        i = i + 1;
+    }
+    return cast<i32>(data[data.len / 2]);
+}
+
+i32 sum(slice<u8> data) {
+    i32 total = 0;
+    usize i = 0;
+    while (i < data.len) {
+        total = total + cast<i32>(data[i]);
+        i = i + 1;
+    }
+    return total;
+}
+
+i32 gcds(u32 n) {
+    u32 total = 0;
+    u32 i = 1;
+    while (i <= n) {
+        u32 a = n;
+        u32 b = i;
+        while (b != 0) {
+            auto r = a % b;
+            a = b;
+            b = r;
+        }
+        total = total + a;
+        i = i + 1;
+    }
+    return cast<i32>(total);
+}
+
+i32 square(slice<u8> data) {
+    usize i = 0;
+    u32 checksum = 0;
+    while (i < 96) {
+        usize j = 0;
+        while (j < 96) {
+            u32 dot = 0;
+            usize k = 0;
+            while (k < 96) {
+                dot = dot + cast<u32>(data[i * 96 + k]) * cast<u32>(data[k * 96 + j]);
+                k = k + 1;
+            }
+            checksum = checksum + dot % 65536;
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return cast<i32>(checksum);
+}
+
+i32 transform_main(slice<u8> input, slice_mut<u8> output) {
+    if (input.len < 1) { return -1; }
+    u8 tag = input[0];
+    if (tag == 0 && input.len == 2) { return fib(cast<i32>(input[1])); }
+    if (tag == 1 && output.len == 100000) { return sieve(output); }
+    if (tag == 2 && output.len == 2048) { return insertion(output); }
+    if (tag == 3 && input.len == 100001) { return sum(view(input, 1, input.len)); }
+    if (tag == 4) { return gcds(100000); }
+    if (tag == 5 && input.len == 9217) { return square(view(input, 1, input.len)); }
+    return -1;
+}

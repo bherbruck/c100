@@ -211,3 +211,4 @@ jobs:
           sh bootstrap/stage0.sh
           python3 tools/test_target.py build/c100
           python3 tools/test_aarch64.py build/c100
+          python3 tools/test_move_object.py build/c100 aarch64-linux-gnu

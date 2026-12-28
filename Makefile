@@ -118,6 +118,8 @@ test: all
 	python3 tools/test_generics.py $(TEST_CC)
 	python3 tools/test_borrowed.py $(TEST_CC)
 	python3 tools/test_core.py $(TEST_CC)
+	python3 tools/test_small_moves.py $(TEST_CC)
+	python3 tools/test_move_object.py $(TEST_CC)
 	python3 tools/test_transform.py $(TEST_CC)
 	python3 tools/test_target.py $(TEST_CC)
 	python3 tools/test_mem.py $(TEST_CC)

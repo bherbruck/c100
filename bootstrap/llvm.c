@@ -4,7 +4,7 @@
 
 /* Value names are local to one function. All accesses use explicit offsets
    without inbounds, aliasing or signed overflow assumptions. */
-typedef struct { FILE *out; unsigned id; const char *copy; bool async, patch; } Emitter;
+typedef struct { FILE *out; unsigned id; bool core, async, patch; } Emitter;
 #define line(...) fprintf(e->out, __VA_ARGS__)
 
 static unsigned ptr(Emitter *e, unsigned offset) {
@@ -21,6 +21,52 @@ static void store(Emitter *e, unsigned d, unsigned id) {
     unsigned p = ptr(e, d);
     line("  store i64 %%v%u, ptr %%v%u\n", id, p);
 }
+typedef struct { char name[24]; } Pointer;
+
+static Pointer reg_ptr(unsigned id) {
+    Pointer p;
+    snprintf(p.name,sizeof p.name,"%%v%u",id);
+    return p;
+}
+
+static Pointer cell(Emitter *e, Pointer base, unsigned i) {
+    if (!i) return base;
+    unsigned id = ++e->id;
+    line("  %%v%u = getelementptr i64, ptr %s, i64 %u\n",id,base.name,i);
+    return reg_ptr(id);
+}
+
+static const char *move_helper(Emitter *e) {
+    return e->core ? "c100_move" : "llvm.memmove.p0.p0.i64";
+}
+
+/* Packed captures use bytes, the other IR paths use whole cells. Five
+ * cells cover the environment and both slices of transform_main. Snapshot
+ * every source word before the first store, even for byte-shifted overlap.
+ * Never promise alignment or disjointness, or read beyond a short capture. */
+static void move_bytes(Emitter *e, Pointer dst, Pointer src, uint64_t bytes) {
+    enum { MAX_CELLS=5 };
+    if (!bytes) return;
+    bool small = bytes==1 || bytes==2 || bytes==4;
+    if (!e->core || (!small && (bytes%8 || bytes>8*MAX_CELLS))) {
+        line("  call void @%s(ptr %s, ptr %s, i64 %" PRIu64 ", i1 false)\n",
+             move_helper(e),dst.name,src.name,bytes);
+        return;
+    }
+    unsigned count = small ? 1 : (unsigned)(bytes/8);
+    unsigned bits = small ? (unsigned)bytes*8 : 64;
+    unsigned values[MAX_CELLS];
+    for (unsigned i=0; i<count; ++i) {
+        Pointer at = cell(e,src,i);
+        values[i] = ++e->id;
+        line("  %%v%u = load i%u, ptr %s, align 1\n",values[i],bits,at.name);
+    }
+    for (unsigned i=0; i<count; ++i) {
+        Pointer at = cell(e,dst,i);
+        line("  store i%u %%v%u, ptr %s, align 1\n",bits,values[i],at.name);
+    }
+}
+
 static void fail_if(Emitter *e, unsigned bad, unsigned code, Span sp) {
     line("  br i1 %%v%u, label %%fail%u, label %%ok%u\nfail%u:\n", bad, bad, bad, bad);
     line("  call void @rt_fail(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n  unreachable\nok%u:\n",
@@ -103,8 +149,7 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
         line("  %%v%u = inttoptr i64 %%v%u to ptr\n",remote,addr);
         bool pack = x.op == K_PACK;
         line("  %%v%u = getelementptr i8, ptr %%v%u, i64 %u\n",z,pack?local:remote,x.b);
-        line("  call void @%s(ptr %%v%u, ptr %%v%u, i64 %" PRIu64 ", i1 false)\n",
-             e->copy,pack?z:local,pack?remote:z,x.imm);
+        move_bytes(e,reg_ptr(pack?z:local),reg_ptr(pack?remote:z),x.imm);
         break;
     }
     case K_COPY: case K_LOAD: case K_STORE:
@@ -118,7 +163,7 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
             d = ++e->id;
             line("  %%v%u = inttoptr i64 %%v%u to ptr\n", d, b);
         } else d = ptr(e, x.dst);
-        line("  call void @%s(ptr %%v%u, ptr %%v%u, i64 %" PRIu64 ", i1 false)\n", e->copy,d, a, x.imm*8);
+        move_bytes(e,reg_ptr(d),reg_ptr(a),x.imm*8);
         break;
     case K_INDEX: case K_VIEW: {
         unsigned base = load(e, x.a), len = load(e, x.a+1), lo = load(e, x.b);
@@ -205,7 +250,7 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
     case K_RET:
         if (!x.imm) { line("  unreachable\n"); return; }
         a = ptr(e, x.a);
-        line("  call void @%s(ptr %%out, ptr %%v%u, i64 %" PRIu64 ", i1 false)\n", e->copy,a, x.imm*8);
+        move_bytes(e,(Pointer){"%out"},reg_ptr(a),x.imm*8);
         if (!e->async) line("  call void @rt_leave(ptr %%m)\n");
         line("  ret void\n");
         return;
@@ -265,7 +310,7 @@ static void coroutine(Emitter *e, Function *f) {
 }
 
 static void module(Program *p, FILE *out, bool host, bool shared, bool core, const bool *selected, const char *target) {
-    Emitter state = {out,0,core ? "c100_move" : "llvm.memmove.p0.p0.i64",false,selected!=NULL}, *e = &state;
+    Emitter state = {out,0,core,false,selected!=NULL}, *e = &state;
     line("target triple = \"%s\"\n"
          "declare void @%s(ptr,ptr,i64,i1)\n"
          "declare ptr @rt_enter(ptr,i32,i64,i64)\ndeclare void @rt_leave(ptr)\n"
@@ -273,7 +318,7 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
          "declare i64 @rt_cast(ptr,i32,i32,i64,i64,i64)\n"
          "declare i64 @rt_alloc(ptr,ptr,i32,i32,i64,i64)\n"
          "declare void @rt_free(ptr,i64,i64,i64)\n"
-         "declare i64 @rt_mark(ptr)\ndeclare void @rt_release(ptr,i64)\n",target,e->copy);
+         "declare i64 @rt_mark(ptr)\ndeclare void @rt_release(ptr,i64)\n",target,move_helper(e));
     if (p->tasks)
         line("declare i64 @rt_create(ptr,ptr,i32,ptr,i32,i32,i32,i64,i64)\n"
              "declare void @rt_cancel(ptr,i64)\ndeclare i64 @rt_cancelled(ptr)\n"
@@ -299,7 +344,10 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
     for (Function *f = p->first; f; f = f->next) {
         if (selected && !selected[f->id]) continue;
         e->id = 0;
-        line("define %svoid @f%u(ptr %%m, ptr %%out, ptr %%args) {\n", shared?"":"internal ", f->id);
+        /* Clang's -ffreestanding applies to C, not prebuilt IR. Prevent
+         * loop/store idioms from introducing external libc calls. */
+        line("define %svoid @f%u(ptr %%m, ptr %%out, ptr %%args)%s {\n",
+             shared?"":"internal ", f->id, core?" \"no-builtins\"":"");
         if (host && f->name && !strncmp(f->name, "io_", 3)) {
             bridge(e, f);
             continue;
@@ -309,7 +357,7 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
         else {
             line("  %%frame = call ptr @rt_enter(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n",
                  f->slots, selected ? f->id : f->origin.start, selected ? 0 : f->origin.end);
-            line("  call void @%s(ptr %%frame, ptr %%args, i64 %u, i1 false)\n", e->copy,f->input*8);
+            move_bytes(e,(Pointer){"%frame"},(Pointer){"%args"},(uint64_t)f->input*8);
             line("  br label %%i0\n");
         }
         for (unsigned i = 0; i < f->count; ++i) {
@@ -328,7 +376,7 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
     }
     if (selected) return;
     if (core) {
-        line("define hidden void @c100_core_entry(ptr %%m, ptr %%out, ptr %%args) {\n"
+        line("define hidden void @c100_core_entry(ptr %%m, ptr %%out, ptr %%args) \"no-builtins\" {\n"
              "  call void @f%u(ptr %%m, ptr %%out, ptr %%args)\n  ret void\n}\n", p->entry->id);
     } else if (p->entry && (p->entry->decl->flags & F_ASYNC)) {
         if (p->script_length) {

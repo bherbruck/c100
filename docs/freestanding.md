@@ -181,3 +181,23 @@ preservation, callable values, transform writes, rollback and byte decoding at b
 levels. The QEMU job is separate from the source bootstrap and host
 validation jobs. The AArch64 tests do not cover a physical device,
 an OS loader for hosted programs or asynchronous execution.
+
+## Fixed-size moves
+
+The [LLVM emitter](../bootstrap/llvm.c) uses a common path for environment
+packing and unpacking, frame copies and indirect loads and stores, returns,
+and incoming arguments. Packed widths count bytes. Other widths count
+eight-byte cells. An empty transfer touches neither payload. One, two and
+four bytes and one through five cells use exact-width loads with alignment
+one. Every load precedes every store, including for identical or partially
+overlapping ranges. All other sizes call the direction-aware `c100_move`
+in [the embedded runtime](../runtime/core.c). Hosted IR keeps LLVM memmove.
+
+Freestanding definitions carry LLVM's `"no-builtins"` attribute. Without
+it a series of visible stores, such as initialization of a large zero
+array, can turn into a call to libc even under Clang's freestanding flags.
+[Object tests](../tools/test_move_object.py) check unresolved symbols
+and helper relocations at both optimization levels on both targets.
+[Direct IR and source tests](../tools/test_small_moves.py) cover overlap,
+unaligned offsets, self-copy, fallback and failed guards. See the
+[paired benchmark](../bench/move-results.md) for commands and limits.
