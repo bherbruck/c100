@@ -52,20 +52,20 @@ i32 offer_choice(i32 condition) {
 // for progress. Offer nonnegative weights and let the kernel establish
 // both equations against the source. The two witnesses cannot compensate
 // for one another.
-i32 cursor_rows() {
+i32 cursor_rows(i32 base) {
     i32 stride = io_goal(6);
     i32 room = 0;
     i32 drop = 0;
     if (stride == 0) { room = 1; }
     if (stride > 1) { drop = stride - 1; }
-    if (io_offer(1,1,6,0) != 0 || io_offer(2,1,3,1) != 0 ||
-        io_offer(5,1,6,0) != 0 || io_offer(10,1,6,room) != 0 ||
-        io_offer(11,1,2,1) != 0 || io_offer(11,1,6,drop) != 0) { return 2; }
+    if (io_offer(base+1,1,base+6,0) != 0 || io_offer(base+2,1,base+3,1) != 0 ||
+        io_offer(base+5,1,base+6,0) != 0 || io_offer(base+10,1,base+6,room) != 0 ||
+        io_offer(base+11,1,base+2,1) != 0 || io_offer(base+11,1,base+6,drop) != 0) { return 2; }
     return 0;
 }
 
 i32 scan() {
-    if (cursor_rows() != 0 || io_offer(10,1,6,1) != 0) { return 2; }
+    if (cursor_rows(0) != 0 || io_offer(10,1,6,1) != 0) { return 2; }
     return io_offer(4,1,7,io_goal(7));
 }
 
@@ -120,7 +120,7 @@ i32 bisect() {
 // close the invariant to an equality. Propose an empty initial prefix
 // and partition the update into old prefix, single write and suffix.
 i32 fill() {
-    if (cursor_rows() != 0 || io_offer(4,1,7,1) != 0) { return 2; }
+    if (cursor_rows(0) != 0 || io_offer(4,1,7,1) != 0) { return 2; }
     i32 source = 3;
     if (io_goal(9) == 1) { source = 2; }
     if (io_offer(0,3,0,8) != 0 ||
@@ -130,7 +130,30 @@ i32 fill() {
     return io_offer(0,3,1,14);
 }
 
+// The constructor follows the two comparison statements in source
+// order. For equal inputs the third path means continuation for an
+// element pair or the final return for a length pair.
+i32 offer_lex(i32 mask, i32 order, i32 x, i32 y) {
+    i32 at = 9;
+    if (mask != 0) { at = 17; }
+    if (take(at,x,y,-1)) { return io_offer(mask,order,0,io_goal(at+6)); }
+    if (take(at+3,x,y,-1)) { return io_offer(mask,order,1,io_goal(at+7)); }
+    if (mask == 0) { return io_offer(mask,order,2,3); }
+    return io_offer(mask,order,2,io_goal(at+8));
+}
+
+i32 lexicographic() {
+    if (cursor_rows(0) != 0 || io_offer(4,1,7,1) != 0 ||
+        cursor_rows(16) != 0 || io_offer(20,1,23,1) != 0) { return 2; }
+    if (offer_lex(0,1,0,0) != 0 || offer_lex(0,0,0,1) != 0 ||
+        offer_lex(0,2,1,0) != 0) { return 2; }
+    if (offer_lex(3,1,0,0) != 0 || offer_lex(1,0,0,1) != 0 ||
+        offer_lex(2,2,1,0) != 0) { return 2; }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 11) { return lexicographic(); }
     if (io_goal(2) == 10) { return fill(); }
     if (io_goal(2) == 9) { return bisect(); }
     if (io_goal(2) == 8) { return calls(); }

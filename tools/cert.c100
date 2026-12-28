@@ -189,12 +189,12 @@ i32 check_choice() {
     return 0;
 }
 
-// Tags 6 and 10. Reuse four coefficients as (U, L, I, 1), where U is
+// Tags 6, 10 and 11. Reuse four coefficients as (U, L, I, 1), where U is
 // the usize maximum, L the length and I the cursor at an arbitrary head.
 // The host binds the slice mode, exact loop, indexed access and exits.
-Form scan_form(i32 id) {
+Form scan_form(i32 id, i32 side) {
     i64 start = cast<i64>(io_goal(3));
-    i64 gap = 1 - cast<i64>(io_goal(4));
+    i64 gap = 1 - cast<i64>(io_goal(4 + side));
     i64 stride = cast<i64>(io_goal(6));
     // 1,2 from length type; 3 from cursor type; 4 the induction
     // hypothesis; 5 the true guard; 6 a unit; 7 the false guard.
@@ -213,9 +213,9 @@ Form scan_form(i32 id) {
     if (id == 10 || id == 13) { return Form{u:0, x:1, y:-1, q:-1}; }
     if (id == 11) { return Form{u:0, x:1, y:-1, q:-stride}; }
     if (id == 12) { return Form{u:1, x:0, y:-1, q:-stride}; }
-    // For fill, 14 combines the head invariant L-I and the false guard
+    // For fill or a failed side of comparison, 14 combines the head invariant L-I and the false guard
     // to give zero. Since both are nonnegative, this forces I = L.
-    if (id == 14 && io_goal(2) == 10) { return Form{u:0, x:0, y:0, q:0}; }
+    if (id == 14 && (io_goal(2) == 10 || io_goal(2) == 11)) { return Form{u:0, x:0, y:0, q:0}; }
     // For scan, 14: early return I. 15: fallthrough I or L.
     if (id == 14 || io_goal(7) == 0) { return Form{u:0, x:1, y:-1, q:0}; }
     return Form{u:0, x:0, y:0, q:0};
@@ -225,22 +225,30 @@ Form scan_form(i32 id) {
 // premise scopes: no hypothesis on entry and no true guard on loop
 // exit. IDs less than 8 refer to the typed premises above. Fact 13
 // must contain fact 11 with unit weight, proving actual descent.
-bool induction(i32 id, i32 left, i32 right) {
-    i32 row = id - 8;
+bool side_induction(i32 side, i32 id, i32 left, i32 right) {
+    // Fact IDs 17..30 are solely about the second slice. Neither
+    // head invariant nor guard can justify a read on the other side.
+    i32 offset = side * 16;
+    i32 row = side * 7 + id - 8;
     i32 a = io_step(row, 0);
     i32 p = io_step(row, 1);
     i32 b = io_step(row, 2);
     i32 r = io_step(row, 3);
-    if (a != left || a >= id || p != 1 || b != right || b >= id || r < 0) { return false; }
-    Form first = scan_form(a);
-    Form second = scan_form(b);
-    Form target = scan_form(id);
+    if (left >= id || right >= id || p != 1 || r < 0 ||
+        a != left + offset || b != right + offset) { return false; }
+    Form first = scan_form(left,side);
+    Form second = scan_form(right,side);
+    Form target = scan_form(id,side);
     // Coefficients and nonnegative weights have magnitude <= 2^31-1.
     i64 n = cast<i64>(r);
     return first.u + n*second.u == target.u &&
            first.x + n*second.x == target.x &&
            first.y + n*second.y == target.y &&
            first.q + n*second.q == target.q;
+}
+
+bool induction(i32 id, i32 left, i32 right) {
+    return side_induction(0,id,left,right);
 }
 
 bool cursor_induction() {
@@ -473,7 +481,70 @@ i32 check_bisect() {
     return 0;
 }
 
+// Tag 11. Each pair of loads is ordered by a unique pair of ranks
+// (0,0), (0,1) or (1,0). So are the lengths on exit. A proof row is
+// (exhausted mask, order, taken arm, outcome). Outcome 3 advances, and
+// outcomes 0..2 encode literal returns -1, 0, 1. Respect first match.
+bool lex_case(i32 row, i32 mask, i32 x, i32 y) {
+    i32 at = 9;
+    if (mask != 0) { at = 17; }
+    i32 arm = 2;
+    if (compare_rank(at,x,y,-1)) { arm = 0; }
+    else { if (compare_rank(at+3,x,y,-1)) { arm = 1; } }
+    i32 outcome = 3;
+    if (arm != 2 || mask != 0) { outcome = io_goal(at+6+arm); }
+    i32 order = 1 + x - y;
+    if (io_step(row,0) != mask || io_step(row,1) != order ||
+        io_step(row,2) != arm || io_step(row,3) != outcome) { return false; }
+    // Advance by one exactly on equal elements, extending the common
+    // prefix. Every other path must return the sign of this pair.
+    if (mask == 0 && x == y) { return outcome == 3; }
+    if (outcome < 0 || outcome > 2) { return false; }
+    if (outcome == 1 && (mask != 3 || x != y)) { return false; }
+    return outcome == order;
+}
+
+i32 check_compare() {
+    if (io_goal(5) < 0 || io_goal(5) > 1 || io_goal(7) < 0 || io_goal(7) > 1 ||
+        io_goal(26) < 0 || io_goal(26) > 1) { return 1; }
+    i32 field = 9;
+    while (field <= 25) {
+        i32 limit = 1;
+        if (field == 10 || field == 13 || field == 18 || field == 21) { limit = 5; }
+        if (field == 15 || field == 16 || field >= 23) { limit = 2; }
+        if (io_goal(field) < 0 || io_goal(field) > limit) { return 1; }
+        field = field + 1;
+    }
+    // Check both guarded reads, both preserved bounds and descent
+    // for both lengths. Either can supply the selected variant.
+    if (!cursor_induction() || !induction(14,4,7) ||
+        !side_induction(1,8,1,6) || !side_induction(1,9,2,3) ||
+        !side_induction(1,10,5,6) || !side_induction(1,11,10,6) ||
+        !side_induction(1,12,11,2) || !side_induction(1,13,11,6) ||
+        !side_induction(1,14,4,7)) { return 1; }
+    // Empty prefix initially. At an arbitrary guarded head, unequal
+    // elements give the first difference. A unit stride leaves no gap.
+    if (io_goal(3) != 0 || io_goal(6) != 1) { return 1; }
+    i32 pair = 0;
+    while (pair < 3) {
+        i32 x = pair / 2;
+        i32 y = pair % 2;
+        if (!lex_case(14 + pair,0,x,y)) { return 1; }
+        // On exit the conjunction failed. Facts 14 and 30 give I=L
+        // conditionally on the respective guard failing. Thus at least
+        // one length equals I, and neither is below I. The minimal rank
+        // is exactly the exhausted set, including both on a tie.
+        i32 mask = 0;
+        if (x == 0) { mask = 1; }
+        if (y == 0) { mask = mask + 2; }
+        if (!lex_case(17 + pair,mask,x,y)) { return 1; }
+        pair = pair + 1;
+    }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 11) { return check_compare(); }
     if (io_goal(2) == 10) { return check_fill(); }
     if (io_goal(2) == 9) { return check_bisect(); }
     if (io_goal(2) == 8) { return check_calls(); }

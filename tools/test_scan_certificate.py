@@ -57,10 +57,9 @@ def report(*args, status=0, cc=CC):
 def oracle():
     d = report("prove", MEM, "--certify", "find_byte", "-o", proof, "--strict")
     assert d == report("replay-proof", MEM, "find_byte", proof)
-    assert report("replay-proof", MEM, "fill", proof, status=1)["certificate"] == "rejected"
-    for name in ("compare", "equal"):
-        d = report("replay-proof", MEM, name, proof, status=1)
-        assert d["certificate"] == "unsupported"
+    for name in ("fill", "compare"):
+        assert report("replay-proof", MEM, name, proof, status=1)["certificate"] == "rejected"
+    assert report("replay-proof", MEM, "equal", proof, status=1)["certificate"] == "unsupported"
     for sign, width, op, end in itertools.product("iu", (8,16,32,64), OPS, ("i","data.len")):
         typed = BASE.replace("u8", sign+str(width)).replace("==", op)
         source.write_text(typed.replace("return data.len;", f"return {end};"))
@@ -165,7 +164,7 @@ def cache():
     shutil.copy2(CC, driver)
     shutil.copy2(ROOT/"tools/cert.c100", tools/"cert.c100")
     maker = (ROOT/"tools/derive.c100").read_text()
-    (tools/"derive.c100").write_text(maker.replace("io_offer(11,1,6,drop)", "io_offer(11,1,6,1)"))
+    (tools/"derive.c100").write_text(maker.replace("io_offer(base+11,1,base+6,drop)", "io_offer(base+11,1,base+6,1)"))
     before = proof.read_bytes()
     assert report(*issue, cc=driver, status=1)["certificate"] == "rejected"
     assert proof.read_bytes() == before

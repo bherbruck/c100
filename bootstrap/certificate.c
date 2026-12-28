@@ -11,10 +11,13 @@
 
 /* Only the elaborated program supplies the goal. No name lookup, type,
  * axiom, source offset or verdict in the artifact can establish a premise. */
-enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, BISECT_ROWS=13 };
+enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, BISECT_ROWS=13, COMPARE_ROWS=20 };
 /* Numeric tags are shared with the constructor and replay kernel. Each
  * family fixes the row count from its rule and typed goal. */
-typedef enum { UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE, BISECT, FILL } Rule;
+typedef enum {
+    UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
+    BISECT, FILL, COMPARE
+} Rule;
 typedef struct {
     const char *name, *profile, *row;
     unsigned rows, fields;
@@ -56,7 +59,13 @@ static const RuleInfo rules[]={
         "[\"invariant-entry\",\"variant-bounds\",\"index-safe\",\"invariant-step\","
         "\"add-safe\",\"strict-decrease\",\"exit-equality\",\"termination\","
         "\"prefix-preservation\",\"written-value\",\"exact-coverage\"]",
-        "exclusive-slice-usize-v1","prefix-induction-v1"}
+        "exclusive-slice-usize-v1","prefix-induction-v1"},
+    [COMPARE]={"slice-compare-v1","checked-slice-v1","lex",COMPARE_ROWS,24,
+        "[\"both-invariant-entries\",\"variant-bounds\",\"both-indices-safe\","
+        "\"both-invariant-steps\",\"add-safe\",\"strict-decrease\",\"termination\","
+        "\"equal-prefix\",\"first-difference\",\"exhaustion\",\"lexicographic-order\","
+        "\"result-range\",\"zero-implies-equal-lengths\"]",
+        "shared-slice-usize-v1","lexicographic-induction-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -84,7 +93,7 @@ struct ProofData {
     const char *cache;
     long long derive_ns, replay_ns;
     bool hit;
-    unsigned steps[BISECT_ROWS][4]; /* largest rule */
+    unsigned steps[COMPARE_ROWS][4]; /* largest rule */
     /* Per-rule source fields, including comparison and return binders. */
     unsigned branch[26];
     Rule rule;
@@ -465,6 +474,101 @@ static bool slice_loop(Node *fn,ProofData *d) {
     return true;
 }
 
+/* Lexicographic order. Encode a literal i32 result -1, 0, 1 as 0, 1, 2.
+ * Any different value falls outside the rule. The checker decides which
+ * of these literals is correct on each reachable path. */
+static unsigned order_literal(Node *expr,Type *result) {
+    if (!expr || expr->kind!=N_INT || !same_type(expr->type,result)) return 3;
+    return expr->value==UINT32_MAX ? 0 : expr->value<=1 ? (unsigned)expr->value+1 : 3;
+}
+
+/* Two ordered if-return statements. Bind both operands independently.
+ * In the loop they name the two loaded elements. At exhaustion they
+ * must be lengths of the original parameters. */
+static bool order_exits(Node *stmt,Node *a,Node *b,Type *cursor,Type *result,unsigned *r) {
+    for (unsigned j=0;j<2;j++,stmt=stmt->next) {
+        if (!stmt || stmt->kind!=N_IF || stmt->other || !stmt->body) return false;
+        Node *ret=stmt->body->body;
+        if (!ret || ret->kind!=N_RETURN || ret->next ||
+            (r[6+j]=order_literal(ret->left,result))>2) return false;
+        Node *test=stmt->left;
+        unsigned k=0;
+        while (k<6 && !op(test,comparisons[k])) k++;
+        if (k==6) return false;
+        r[j*3+1]=k;
+        for (unsigned side=0;side<2;side++) {
+            Node *arg=side ? test->right : test->left;
+            bool first=cursor ? length_of(arg,a,cursor) : ref(arg,a);
+            if (!first && !(cursor ? length_of(arg,b,cursor) : ref(arg,b))) return false;
+            r[j*3+side*2]=!first;
+        }
+    }
+    return true;
+}
+
+static bool compare_loop(Node *fn,ProofData *d) {
+    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC) ||
+        !(fn->flags&F_PURE) || !(fn->flags&F_TERMINATES)) return false;
+    Node *a=fn->params,*b=a ? a->next : NULL,*i=fn->body ? fn->body->body : NULL;
+    Type *result=fn->type->elem;
+    if (!b || b->next || a->type->kind!=TY_SLICE || a->type->flags ||
+        !same_type(a->type,b->type) || result->kind!=TY_INT || strcmp(result->name,"i32") ||
+        !i || i->kind!=N_LOCAL) return false;
+    unsigned *r=d->branch;
+    Type *elem=a->type->elem,*cursor=i->type;
+    if (!integer_width(elem) || !strcmp(elem->name,"isize") || cursor->kind!=TY_INT ||
+        strcmp(cursor->name,"usize") || cursor->bits!=64 || cursor->is_signed ||
+        !scan_literal(i->left,cursor,r)) return false;
+
+    Node *range=fn->clauses,*zero=range ? range->next : NULL;
+    if (!zero || zero->next || range->kind!=N_ENSURES || zero->kind!=N_ENSURES ||
+        !op(range->left,"&&") || !op(zero->left,"||")) return false;
+    Node *lo=range->left->left,*hi=range->left->right;
+    Node *nz=zero->left->left,*eq=zero->left->right;
+    if (!op(lo,"<=") || order_literal(lo->left,result)!=0 || !ref(lo->right,NULL) ||
+        !op(hi,"<=") || !ref(hi->left,NULL) || order_literal(hi->right,result)!=2 ||
+        !op(nz,"!=") || !ref(nz->left,NULL) || order_literal(nz->right,result)!=1 ||
+        !op(eq,"==") || !length_of(eq->left,a,cursor) || !length_of(eq->right,b,cursor))
+        return false;
+
+    Node *loop=i->next;
+    if (!loop || loop->kind!=N_WHILE || !loop->body || !op(loop->left,"&&")) return false;
+    Node *inv=loop->clauses,*dec=inv ? inv->next : NULL;
+    if (!dec || dec->next || inv->kind!=N_INVARIANT || !op(inv->left,"&&") ||
+        dec->kind!=N_DECREASES || !op(dec->left,"-") || !ref(dec->left->right,i) ||
+        !same_type(dec->left->type,cursor)) return false;
+    r[4]=length_of(dec->left->left,b,cursor);
+    if (!r[4] && !length_of(dec->left->left,a,cursor)) return false;
+    r[5]=cursor->bits;
+    Node *x=loop->body->body,*y=x ? x->next : NULL;
+    for (unsigned j=0;j<2;j++) {
+        Node *slice=j ? b : a,*load=j ? y : x;
+        Node *test=j ? loop->left->right : loop->left->left;
+        Node *bound=j ? inv->left->right : inv->left->left;
+        r[1+j]=op(test,"<=");
+        if ((!r[1+j] && !op(test,"<")) || !ref(test->left,i) ||
+            !length_of(test->right,slice,cursor) || !op(bound,"<=") ||
+            !ref(bound->left,i) || !length_of(bound->right,slice,cursor) ||
+            !load || load->kind!=N_LOCAL || !same_type(load->type,elem) ||
+            !load->left || load->left->kind!=N_INDEX || !ref(load->left->left,slice) ||
+            !ref(load->left->right,i) || !same_type(load->left->type,elem)) return false;
+    }
+    if (!order_exits(y->next,x,y,NULL,result,r+6) ||
+        !order_exits(loop->next,a,b,cursor,result,r+14)) return false;
+    Node *step=y->next->next->next,*last=loop->next->next->next;
+    if (!step || step->next || step->kind!=N_ASSIGN || !ref(step->left,i) ||
+        !op(step->right,"+") || !same_type(step->right->type,cursor)) return false;
+    r[23]=ref(step->right->right,i);
+    if (!ref(r[23] ? step->right->right : step->right->left,i) ||
+        !scan_literal(r[23] ? step->right->left : step->right->right,cursor,&r[3]) ||
+        !last || last->next || last->kind!=N_RETURN ||
+        (r[22]=order_literal(last->left,result))>2) return false;
+    d->width=elem->bits;
+    d->signed_type=elem->is_signed;
+    d->rule=COMPARE;
+    return true;
+}
+
 /* Up to seven literal cuts followed by a default return. Store each
  * operator separately so even equivalent < and <= edits rebind the goal.
  * Unused fields are zero in a fresh ProofData. No source claim or cut
@@ -566,7 +670,7 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
     if (ordered_signature(fn)) return ordered_function(g,fn,0);
     ProofData *d=g->entries;
     if (!(select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) ||
-          fill_loop(fn,d) || byte_partition(fn,d)))
+          fill_loop(fn,d) || compare_loop(fn,d) || byte_partition(fn,d)))
         return NULL;
     d->subject=fn;
     g->count=1;
@@ -815,6 +919,27 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             sign,d->width,sign,d->width,r[5],r[0],comparisons[r[1]],comparisons[r[2]],
             r[3],r[4] ? "a.len" : "i");
         break;
+    case COMPARE: {
+        Node *fn=d->subject;
+        n=snprintf(body,space,
+            "forall a b slice<%c%u> cursor usize%u returns i32\n"
+            "signature %u %u %u\nrequires true\ni=%u\nwhile i%sa.len&&i%sb.len\n"
+            "invariant i<=a.len&&i<=b.len\ndecreases %c.len-i\nx=a[i] y=b[i]\n"
+            "if %c%s%c return %d\nif %c%s%c return %d\ni=%s%u%s\n"
+            "if %c.len%s%c.len return %d\nif %c.len%s%c.len return %d\nreturn %d\n"
+            "ensures -1<=result<=1\nensures result!=0||a.len==b.len\n"
+            "goals both-invariant-entries variant-bounds both-indices-safe both-invariant-steps "
+            "add-safe strict-decrease termination equal-prefix first-difference exhaustion "
+            "lexicographic-order result-range zero-implies-equal-lengths\n",
+            sign,d->width,r[5],fn->flags,fn->type->effects.declared,fn->type->effects.inferred,
+            r[0],comparisons[r[1]],comparisons[r[2]],"ab"[r[4]],
+            pair[r[6]],comparisons[r[7]],pair[r[8]],(int)r[12]-1,
+            pair[r[9]],comparisons[r[10]],pair[r[11]],(int)r[13]-1,
+            r[23] ? "" : "i+",r[3],r[23] ? "+i" : "",
+            "ab"[r[14]],comparisons[r[15]],"ab"[r[16]],(int)r[20]-1,
+            "ab"[r[17]],comparisons[r[18]],"ab"[r[19]],(int)r[21]-1,(int)r[22]-1);
+        break;
+    }
     case FILL: {
         Node *fn=d->subject;
         n=snprintf(body,space,
@@ -1073,6 +1198,7 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
         printf(",\"checked\":%s,\"trusted\":[\"frontend\",\"goal reconstruction\","
                "\"C100 checker and interpreter\"",status?"[]":info->goals);
         if (supported) printf(",\"%s\",\"%s\"",info->premise,info->inference);
+        if (d.rule==COMPARE) printf(",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");
         if (d.rule==COMPOSE || d.rule==BISECT)
             printf(",\"natural-division-v1\",\"nonnegative-linear-v1\"");
         printf("],\"whole_program\":false,\"native_code\":false}\n");
