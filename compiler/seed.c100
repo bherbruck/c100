@@ -7951,20 +7951,24 @@ bool signedAtom(i32 t) {
            (t > 0 && kind(t) == 45 && io_get(LEFT, t) == 0 && io_get(RIGHT, t) == 0);
 }
 
-bool signedPredicate(i32 k, i32 a, i32 b) {
-    bool negativeA = !literalKey(a);
-    bool negativeB = !literalKey(b);
-    u64 x = 0;
-    u64 y = 0;
-    if (negativeA) { x = magnitude(a + 1, 1); } else { x = keyNumber(a); }
-    if (negativeB) { y = magnitude(b + 1, 1); } else { y = keyNumber(b); }
-    if (x == 0) { negativeA = false; }
-    if (y == 0) { negativeB = false; }
-    bool equalValues = negativeA == negativeB && x == y;
-    bool less = negativeA;
-    if (negativeA == negativeB) {
-        if (negativeA) { less = x > y; } else { less = x < y; }
-    }
+// Module constants carry the declaration's checked sign and magnitude
+// at s+1. Require the matching global declaration and completed fold.
+// A local const, mutable copy or raw expression token is not evidence.
+// Never put signed values into literalKey's unsigned order graph.
+bool signedConstant(i32 s) {
+    if (s<=0 || s>=reg(LEX_NEXT)-1 || kind(s)!=ID || io_get(SYMBOL,s)!=CONST ||
+        integerWidth(valueType(s))>=0 || io_get(TYPE_BINDING,s+1)!=2) { return false; }
+    i32 constSite=io_get(OPERAND,s+1);
+    return constSite>0 && constSite<s && kind(constSite)==CONST && io_get(SYMBOL,constSite)==s;
+}
+
+bool signedKey(i32 x) { return signedAtom(x) || signedConstant(x); }
+
+bool signedPredicate(i32 k,i32 ty,i32 a,i32 b) {
+    u64 x=signedRank(ty,a);
+    u64 y=signedRank(ty,b);
+    bool equalValues=x==y;
+    bool less=x<y;
     if (k == EQ) { return equalValues; }
     if (k == NE) { return !equalValues; }
     if (k == 60) { return less; }
@@ -7995,6 +7999,16 @@ i32 comparisonMask(i32 k,bool reversed,bool yes) {
 // call's literal may not yet have been checked by the ordinary pass.
 u64 signedRank(i32 ty,i32 x) {
     u64 base=literalLimit(ty,1);
+    if (signedConstant(x)) {
+        rangeRequire(valueType(x)==ty);
+        Number folded=savedNumber(x+1);
+        if (folded.negative) {
+            rangeRequire(folded.size<=base);
+            return base-folded.size;
+        }
+        rangeRequire(folded.size<=literalLimit(ty,0));
+        return base+folded.size;
+    }
     if (literalKey(x)) {
         u64 value=keyNumber(x);
         rangeRequire(value<=literalLimit(ty,0));
@@ -8011,12 +8025,12 @@ bool signedRelation(i32 k,i32 a,i32 b,bool yes,bool learn) {
         (kind(b)!=ID && !signedAtom(b))) { return learn; }
     if (kind(a)==ID) { a=rangeAtom(a); }
     if (kind(b)==ID) { b=rangeAtom(b); }
-    if (signedAtom(a) && signedAtom(b)) { return learn || signedPredicate(k,a,b)==yes; }
-    bool reversed=signedAtom(a);
+    if (signedKey(a) && signedKey(b)) { return learn || signedPredicate(k,ty,a,b)==yes; }
+    bool reversed=signedKey(a);
     if (reversed) { i32 tmp=a; a=b; b=tmp; }
     i32 mask=comparisonMask(k,reversed,yes);
     if (a==b) { return learn || mask/2%2==1; }
-    if (!signedAtom(b)) { return learn; }
+    if (!signedKey(b)) { return learn; }
     if (learn) { rangeEdge(SIGNED_RELATION+mask,a,b); return true; }
 
     u64 target=signedRank(ty,b);
@@ -8149,7 +8163,7 @@ bool knownRange(i32 t, bool yes, bool learn, i32 depth) {
         if (learn) { return true; }
         if (kind(a) == RESULT) { a = reg(RETURNED); }
         if (kind(b) == RESULT) { b = reg(RETURNED); }
-        return signedAtom(a) && signedAtom(b) && signedPredicate(k, a, b) == yes;
+        return signedKey(a) && signedKey(b) && signedPredicate(k,ty,a,b) == yes;
     }
     if (integerWidth(ty) > 0 && precedence(k) == 4) {
         i32 lo = a;
