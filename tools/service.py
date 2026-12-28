@@ -133,6 +133,8 @@ def discovery_cli(parser, args):
             print(entry["id"], entry["documentation"].split("\n")[0])
     elif args.command == "describe":
         print(result["id"], result["signature"].strip(), result["documentation"], sep="\n")
+        if result["errors"]:
+            print("Error alternatives", ", ".join(result["errors"]))
     elif args.command == "examples":
         for item in result["examples"]:
             print(item["id"], item["source"], sep="\n")
@@ -194,7 +196,18 @@ class Document:
                 src = Path(tmp) / self.path.name
                 src.write_bytes(self.data)
             self.index = query("index", src, self.path.parent)
-            self.symbols = self.index.get("symbols", [])
+            # Concrete instances share source spans. Keep one editor location
+            # for each occurrence and surface unused generic declarations too.
+            unique = {}
+            for sym in self.index.get("symbols", []):
+                key = (sym["start"], sym["end"], sym["kind"], sym["name"])
+                unique.setdefault(key, sym)
+            for template in self.index.get("templates", []):
+                name = template["id"].rsplit(".", 1)[1]
+                key = (template["start"], template["end"], "function", name)
+                unique[key] = dict(template, name=name, kind="function", type="fn",
+                                   definition=template["start"], declaration=True, file=str(src))
+            self.symbols = list(unique.values())
             self.diagnostics = [d for d in self.index["diagnostics"] if d["file"] == str(src)]
             for item in self.symbols:
                 if item["file"] == str(src):
@@ -233,6 +246,8 @@ class Document:
                     if item["declaration"] and item.get("id") == sym["id"]]
         if method == "textDocument/hover":
             value = sym.get("signature", sym["type"] + " " + sym["name"]).strip()
+            if sym.get("typeArguments"):
+                value += "\n\nType arguments " + ", ".join(sym["typeArguments"])
             if sym.get("id", "").startswith("std.") and target.parent == ROOT / "std":
                 data = target.read_bytes()
                 if data[sym["definition"]:].startswith(value.encode()):
@@ -406,10 +421,16 @@ def main():
         return int(not index["ok"])
     print("#", index["module"])
     data = args.file.read_bytes()
-    for entry in index["api"]:
+    functions = [fn for fn in index["api"] if not fn["typeArguments"]]
+    for entry in sorted(functions + index["templates"], key=lambda fn: fn["start"]):
         name = entry["id"].rsplit(".", 1)[1]
         print(f'\n## {name}\n\n```c\n{entry["signature"].strip()}\n```')
         print(documentation(data, entry["start"]))
+        if "typeParameters" in entry:
+            print("\nGeneric type parameters", ", ".join(entry["typeParameters"]))
+            continue
+        if entry["errors"]:
+            print("\nError alternatives", ", ".join(entry["errors"]))
         effects = entry["effectSummary"]["inferred"]
         print("\nInferred effects", effects if isinstance(effects, str) else ", ".join(effects) or "none")
     return 0

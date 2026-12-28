@@ -11,6 +11,8 @@ build/c100 capabilities --json
 build/c100 search "empty slice" --json
 build/c100 describe std.slice.is_empty --json
 build/c100 examples std.math --json
+build/c100 describe std.text.parse_message --json
+build/c100 index examples/generics.c100
 build/c100 index examples/modules.c100
 build/c100 capabilities --target wasm32 --json
 ```
@@ -54,11 +56,33 @@ module and declaration names. The checked syntax supplies signature,
 parameter and result spellings and ordered contract expressions.
 Resolved types supply modes, representation, calling convention, layout
 and effects. Parameter modes are `value`, `shared`, `exclusive` and
-`own`. All currently supported functions are synchronous. Type argument
-and typed error lists are empty in this profile.
+`own`. All currently supported functions are synchronous. Borrowed
+callbacks have mode `shared`, representation `fn_ref` and a 16-byte
+layout on x86-64. Calling a borrowed callback consumes its slot's bound.
 
-A function's `effectSummary` separates the declared bound, inferred body
-effects and published interface. The top value is `"unknown"`. An empty
+The `templates` array includes each generic declaration, even when
+unused. It lists type parameter names and leaves verification unknown.
+The `api` array includes the checked instances. They retain the source
+ID and signature. Each instance supplies `typeArguments`, resolved
+parameter and result spellings, and the `firstUse` file and byte span.
+Call records include both `callerTypeArguments` and `typeArguments`.
+Resolved types qualify nominal names and expand aliases, with a limit of
+4096 type nodes per display string. Use the checked type system for type
+equality. Display strings may omit nested function contracts or abbreviate
+large expansions with `...`. The language server shows each declaration
+once and includes concrete type arguments on call-site hover.
+
+A tagged result records its `family` and `successType`. For `Option`,
+`errors` contains `None`. For `Result`, `errorType` describes the failure
+payload and `errors` lists its qualified enum alternatives, or the payload
+type itself for other types. For example, the message parser exposes
+`std.text.MessageError.Truncated` and `std.text.MessageError.Oversize`.
+These entries describe possible normal returns. Runtime traps are separate.
+
+A function's version-2 `effectSummary` separates the declared bound,
+inferred body effects and published interface. The atom names are
+`alloc`, `external`, `block`, `suspend`, `spawn`, `io`, `clock`, `random`
+and `foreign`. The top value is `"unknown"`. An empty
 array means the analysis found no effects in its supported vocabulary.
 `calls` describes each user-function invocation in the enclosing named
 function, including the source expression, dispatch kind and actual

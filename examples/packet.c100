@@ -1,0 +1,13 @@
+module packet;
+import std.text;
+
+// Freestanding entry. The host owns its buffer and chooses when to read it.
+#pure i32 bytes_main(slice<u8> input) {
+    match (text.parse_message(input)) {
+        Ok(size) => { return cast<i32>(size); }
+        Err(code) => {
+            if (code == text.MessageError.Truncated) { return -1; }
+            return -2;
+        }
+    }
+}

@@ -92,8 +92,37 @@ static bool host_signatures(Context *c, Program *p) {
     return !c->errors && !c->failed;
 }
 
+/* One explicit, pointer-free C100 result. An optional bytes_main entry
+ * accepts the caller's immutable bytes as a checked shared slice. */
+static bool core_profile(Context *c, Program *p) {
+    Node *bytes = find_function(c,"bytes_main");
+    if (bytes) {
+        Node *arg=bytes->params;
+        if (p->entry || !arg || arg->next || arg->type->kind != TY_SLICE ||
+            arg->type->flags || strcmp(arg->type->elem->name,"u8") ||
+            strcmp(bytes->type->elem->name,"i32")) {
+            diagnose(c,bytes->span,"E0400","Expected just i32 bytes_main(slice<u8> input) or i32 main()");
+            return false;
+        }
+        p->entry = bytes->codegen;
+    }
+    if (!p->entry) {
+        diagnose(c,(Span){c->modules->source,0,0},"E0301","Missing freestanding entry main or bytes_main");
+        return false;
+    }
+    for (Function *f=p->first; f; f=f->next)
+        for (unsigned i=0; i<f->count; ++i) {
+            Ins x=f->code[i];
+            if (x.op == K_ALLOC || x.op == K_FREE || x.op == K_MARK || x.op == K_RELEASE) {
+                diagnose(c,x.span,"E0600","Freestanding code cannot use allocation, free or arenas");
+                return false;
+            }
+        }
+    return true;
+}
+
 int native(Context *c, Program *p, Options *o) {
-    if (o->host && !host_signatures(c,p)) {
+    if ((o->host && !host_signatures(c,p)) || (o->core && !core_profile(c,p))) {
         print_diagnostics(c,false);
         return c->failed ? 2 : 1;
     }
@@ -128,13 +157,13 @@ int native(Context *c, Program *p, Options *o) {
     int rc = 2;
     FILE *file = fopen(ll, "w");
     if (!file) { perror("c100: IR"); goto done; }
-    emit_llvm(p, file, o->host != NULL, o->shared);
+    emit_llvm(p, file, o->host != NULL, o->shared, o->core);
     int bad = ferror(file);
     if (fclose(file) || bad) { fputs("c100: failed writing IR\n", stderr); goto done; }
     char *clang = getenv("C100_CLANG");
-    char *rt = sibling(c, o->host ? "host.o" : o->shared ? "shared.o" : "runtime.o");
+    char *rt = sibling(c, o->core ? "../runtime/core.c" : o->host ? "host.o" : o->shared ? "shared.o" : "runtime.o");
     if (!rt) goto done;
-    char *cmd[] = {clang ? clang : "clang", !strcmp(o->opt,"2") ? "-O2" : "-O0",
+    char *cmd[18] = {clang ? clang : "clang", !strcmp(o->opt,"2") ? "-O2" : "-O0",
                    "-o", out, ll, rt, NULL, NULL, NULL, NULL, NULL, NULL};
     if (o->host) {
         cmd[6] = "-include";
@@ -145,8 +174,17 @@ int native(Context *c, Program *p, Options *o) {
         cmd[10] = host;
     }
     if (o->shared) { cmd[6] = "-shared"; cmd[7] = "-fPIC"; }
-    if (spawn(cmd) || lstat(out, &dst) || !S_ISREG(dst.st_mode) || !dst.st_size || access(out, X_OK)) {
-        fputs("c100: Clang failed to produce an executable\n", stderr);
+    if (o->core) {
+        cmd[6] = "-ffreestanding";
+        cmd[7] = "-nostdlib";
+        cmd[8] = "-r";
+        cmd[9] = "-fno-stack-protector";
+        cmd[10] = "-fPIC";
+        cmd[11] = "-fno-builtin";
+    }
+    if (spawn(cmd) || lstat(out, &dst) || !S_ISREG(dst.st_mode) || !dst.st_size ||
+        (!o->core && access(out, X_OK))) {
+        fputs("c100: Clang failed to produce the requested output\n", stderr);
         goto done;
     }
     if (rename(out, dest)) { perror("c100: publish"); goto done; }

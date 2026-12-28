@@ -41,6 +41,8 @@ Handles belong to one session. Each accepted generation owns the entry table, co
 
 Each reload compares the target, C100 runtime ABI, optimization level, execution mode and effect summary version before using the previous snapshot. This profile supports synchronous C100 calls only. The compiler compares parameter modes, result, callable representation, clauses and published effects. A declared effect bound remains stable if the implementation narrows its effects within the bound. With no declared bound, a change in inferred effects changes the published interface.
 
+The checker specializes each generic declaration again for the current graph. Reload compares the template signature, parameter order and resolved concrete type arguments, including both payload types in a Result. Changing the active specialization set may require a restart. Neither generated instances nor thin-binding callback adapters are public live handles. A borrowed callback exists only for the duration of a synchronous call.
+
 A lambda can retain its identity through a unique local initializer or direct return within the same enclosing function and slot. Multiple return lambdas, repeated binding names in sibling scopes and anonymous uses without such a binding can be ambiguous. Edits to the enclosing declaration then require a restart. A byte-identical enclosing declaration can be carried across edits elsewhere. Native and interpreter sessions check the same capture names, order, copy or reference modes, resolved types, byte offsets, field sizes, alignments and complete environment layout. Swapping equal-sized fields fails the check. A rejected update leaves the generation, existing handles and state unchanged.
 
 ## Publication and reuse

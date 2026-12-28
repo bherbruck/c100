@@ -26,6 +26,7 @@ typedef struct { unsigned slot, entry; } Local;
 
 static unsigned expr(Builder *, Node *);
 static void statement(Builder *, Node *);
+static void finish(Builder *, Node *);
 
 static void limit(Builder *b) {
     diagnose(b->ctx, b->fn->decl->span, "E0401", "Function exceeds seed storage limit");
@@ -53,6 +54,7 @@ static unsigned aligned(unsigned n, unsigned align) {
 
 unsigned closure_size(Type *t) {
     if (t->representation == CALL_THIN) return 8;
+    if (t->representation == CALL_BORROWED) return 16;
     Node *decl = t->decl;
     if (decl->closure_bytes) return decl->closure_bytes;
     unsigned n = 0, max_align = 1;
@@ -70,7 +72,7 @@ unsigned closure_size(Type *t) {
 }
 
 unsigned closure_alignment(Type *t) {
-    if (t->representation == CALL_THIN) return 8;
+    if (t->representation != CALL_CLOSURE) return 8;
     return closure_size(t) ? t->decl->closure_align : 0;
 }
 
@@ -86,6 +88,8 @@ unsigned storage_cells(Type *t) {
         uint64_t size = t->decl->value;
         return size > 8*FRAME_LIMIT ? 0 : (unsigned)((size+7)/8);
     }
+    case TY_OPTION: case TY_RESULT:
+        return t->size_bytes > 8*FRAME_LIMIT ? 0 : (unsigned)(t->size_bytes/8);
     case TY_FN: return (closure_size(t)+7)/8;
     case TY_SLICE: return 2;
     default: return 1;
@@ -231,6 +235,7 @@ static unsigned call(Builder *b, Node *n, unsigned r) {
         fn = constant(b,n,((Function *)type->decl->codegen)->id);
     unsigned input = slots(b, 1);
     if (type->representation == CALL_CLOSURE) emit(b,n,K_ADDR,input,callee,0,0);
+    else if (type->representation == CALL_BORROWED) emit(b,n,K_COPY,input,callee+1,0,1);
     else emit(b,n,K_CONST,input,0,0,0);
     for (Node *p = a; p; p = p->next) slots(b, width(b, p->type));
     unsigned dest = input+1;
@@ -301,6 +306,39 @@ static unsigned expr(Builder *b, Node *n) {
         a = expr(b, n->left);
         emit(b, n, K_CAST, r, a, encoding(n->left->type), encoding(n->type));
         break;
+    case N_BORROW_FN: {
+        /* A concrete lambda already takes its environment in input[0].
+         * A thin binding needs an adapter to read its current entry. */
+        Type *target = n->args->type;
+        Function *entry = target->representation == CALL_CLOSURE ?
+            target->decl->codegen : declare(b,n);
+        unsigned context = place(b,n->args);
+        emit(b,n,K_CONST,r,0,0,entry->id);
+        emit(b,n,K_COPY,r+1,context,0,1);
+        break;
+    }
+    case N_VARIANT:
+        emit(b,n,K_CONST,r,0,0,n->value);
+        if (n->args) {
+            unsigned src = expr(b,n->args);
+            emit(b,n,K_COPY,r+1,src,0,width(b,n->args->type));
+        }
+        break;
+    case N_TRY: {
+        /* Evaluate exactly once. The two success widths can differ, so
+         * transfer just the tag and failure payload on the return edge. */
+        unsigned source = expr(b,n->left);
+        unsigned success = emit(b,n,K_BRANCH,0,source,1,0);
+        unsigned saved = b->result;
+        b->result = slots(b,b->fn->result);
+        Type *error = n->left->type->error;
+        emit(b,n,K_COPY,b->result,source,0,1+(error ? width(b,error) : 0));
+        finish(b,n);
+        b->result = saved;
+        patch(b,success);
+        emit(b,n,K_COPY,r,source+1,0,size);
+        break;
+    }
     case N_CALL: return call(b, n, r);
     case N_RECORD: case N_ARRAY:
         v = r;
@@ -376,6 +414,26 @@ static void statement(Builder *b, Node *n) {
         b->result = n->left ? expr(b, n->left) : constant(b, n, 0);
         finish(b, n);
         break;
+    case N_MATCH: {
+        unsigned tagged = expr(b,n->left), end = 0;
+        for (Node *arm = n->args; arm; arm=arm->next) {
+            unsigned skip = 0;
+            if (arm->next) skip = emit(b,arm,K_BRANCH,0,tagged,!arm->value,0);
+            if (arm->params) {
+                unsigned w = width(b,arm->params->type);
+                unsigned local = slots(b,w);
+                bind(b,arm->params,local);
+                emit(b,arm,K_COPY,local,tagged+1,0,w);
+            }
+            statement(b,arm->body);
+            if (arm->next) {
+                end = emit(b,arm,K_JUMP,0,0,0,0);
+                patch(b,skip);
+            }
+        }
+        patch(b,end);
+        break;
+    }
     case N_IF: {
         unsigned cond = expr(b, n->left);
         unsigned skip = emit(b, n, K_BRANCH, 0, cond, 0, 0);
@@ -430,6 +488,21 @@ static void function(Builder *b, Function *f) {
     b->fn = f;
     f->result = width(b, decl->type->elem);
     slots(b, 1); /* hidden environment argument */
+    if (decl->kind == N_BORROW_FN) {
+        /* Typed adapter. Input cell zero points at a live thin slot.
+         * Read the entry, then forward the arguments with an empty
+         * environment. The real function still runs all its guards. */
+        f->name = "<thin-adapter>";
+        for (Node *p=decl->type->decl->params; p; p=p->next)
+            slots(b,width(b,p->type));
+        f->input = f->slots;
+        unsigned entry = slots(b,1), out = slots(b,f->result);
+        emit(b,decl,K_LOAD,entry,0,0,1);
+        emit(b,decl,K_CONST,0,0,0,0);
+        emit(b,decl,K_CALL,out,entry,0,f->input);
+        emit(b,decl,K_RET,0,out,0,f->result);
+        return;
+    }
     for (Node *p = decl->params; p; p = p->next)
         bind(b, p, slots(b, width(b, p->type)));
     f->input = f->slots;

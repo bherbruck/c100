@@ -50,13 +50,24 @@ static bool interface(Type *a, Type *b) {
 /* Check source modes, qualified type names, result and ordered contracts.
    Sema always runs on the new body. Neither the unoptimized caller IR nor
    the call-free proof cache consumes a callee's narrower inferred effects. */
+static bool field_type(Type *a, Type *b);
+
 static bool shape(Node *a, Node *b, bool top) {
     for (; a && b; a=a->next, b=b->next) {
         if (a->kind != b->kind || a->flags != b->flags ||
             !!a->name != !!b->name || (a->name && strcmp(a->name,b->name))) return false;
-        if ((a->kind == N_FUNC || a->kind == N_FN_TYPE) && !interface(a->type,b->type))
-            return false;
-        if (!shape(a->params,b->params,false) || !shape(a->type_ref,b->type_ref,false) ||
+        if ((a->kind == N_FUNC || a->kind == N_FN_TYPE) && (a->type || b->type) &&
+            !interface(a->type,b->type)) return false;
+        if (!!a->generic_origin != !!b->generic_origin) return false;
+        if (a->generic_origin) {
+            Node *x=a->type_args, *y=b->type_args;
+            for (; x && y; x=x->next, y=y->next)
+                if (!field_type(x->type,y->type)) return false;
+            if (x || y) return false;
+        } else if (!shape(a->type_args,b->type_args,false)) return false;
+        if (!shape(a->type_params,b->type_params,false) ||
+            !shape(a->effect_names,b->effect_names,false) ||
+            !shape(a->params,b->params,false) || !shape(a->type_ref,b->type_ref,false) ||
             !shape(a->clauses,b->clauses,false) || !shape(a->left,b->left,false) ||
             !shape(a->right,b->right,false) || !shape(a->args,b->args,false) ||
             !shape(a->captures,b->captures,false)) return false;
@@ -69,18 +80,37 @@ bool compatible(Context *a, Context *b) {
     Module *x=a->modules, *y=b->modules;
     for (; x && y; x=x->next, y=y->next)
         if (strcmp(x->name,y->name) || !shape(x->imports,y->imports,true) ||
-            !shape(x->decls,y->decls,true)) return false;
+            !shape(x->templates,y->templates,true) || !shape(x->decls,y->decls,true)) return false;
     return x == y;
 }
 
 /* Types in different snapshots cannot be compared by pointer. All module
    definitions have already matched, so a nominal type needs its module
    and declaration name. Inferred arrays and borrows need their elements. */
-static bool field_type(Type *a, Type *b) {
+typedef struct {
+    Type *a[256], *b[256];
+    unsigned count, visits;
+} Compared;
+
+static bool compare_field(Compared *seen, Type *a, Type *b) {
+    if (++seen->visits > 100000) return false;
+    if (a == b) return true;
     if (a->kind != b->kind || a->flags != b->flags || a->length != b->length ||
         strcmp(a->name,b->name)) return false;
     switch (a->kind) {
-    case TY_ARRAY: case TY_PTR: case TY_SLICE: return field_type(a->elem,b->elem);
+    case TY_RESULT: {
+        /* Shared alias graphs can describe exponentially many paths. */
+        for (unsigned i=0; i<seen->count && i<256; ++i)
+            if (seen->a[i] == a && seen->b[i] == b) return true;
+        if (!compare_field(seen,a->error,b->error) || !compare_field(seen,a->elem,b->elem))
+            return false;
+        unsigned i = seen->count++ % 256;
+        seen->a[i] = a;
+        seen->b[i] = b;
+        return true;
+    }
+    case TY_OPTION: case TY_ARRAY: case TY_PTR: case TY_SLICE:
+        return compare_field(seen,a->elem,b->elem);
     case TY_STRUCT: case TY_ENUM:
         return !strcmp(a->decl->module->name,b->decl->module->name);
     case TY_FN:
@@ -90,6 +120,11 @@ static bool field_type(Type *a, Type *b) {
                shape(a->decl->clauses,b->decl->clauses,false);
     default: return true;
     }
+}
+
+static bool field_type(Type *a, Type *b) {
+    Compared seen = {0};
+    return compare_field(&seen,a,b);
 }
 
 /* Anchor a lambda to a unique local initializer or direct return in its
@@ -135,7 +170,8 @@ static void init_slots(Snapshot *s) {
     bool lambdas = false;
     for (Function *f=s->p->first; f; f=f->next) {
         if (f->decl->kind == N_LAMBDA) lambdas = true;
-        else s->visible[f->id] = f->decl->module == s->ctx.modules;
+        else s->visible[f->id] = f->decl->kind == N_FUNC &&
+            !f->decl->generic_origin && f->decl->module == s->ctx.modules;
     }
     if (!lambdas) return;
     s->sites = arena_alloc(&s->ctx,count*sizeof(*s->sites));

@@ -13,6 +13,13 @@ typedef struct Token {
     Node *cached;
 } Token;
 
+/* Semantic specialization may move a template out of its module's decls
+ * and append generated functions. Retain only the original syntax order. */
+typedef struct ParsedDecl {
+    Node *decl;
+    struct ParsedDecl *next;
+} ParsedDecl;
+
 static bool digit(char c) { return '0' <= c && c <= '9'; }
 
 static bool letter(char c) {
@@ -46,7 +53,7 @@ static Token *lex(Context *ctx, Source *src) {
        every declaration they cover. Each declaration ends in } or ;. */
     Module *prior = ctx->baseline;
     while (prior && strcmp(prior->source->path,src->path)) prior = prior->next;
-    Node *decl = prior ? prior->decls : NULL;
+    ParsedDecl *source_decl = prior ? prior->source->syntax : NULL;
     Token *old = prior ? prior->source->tokens : NULL;
     size_t prefix = 0, suffix = 0;
     if (prior) {
@@ -56,13 +63,14 @@ static Token *lex(Context *ctx, Source *src) {
         while (suffix < n-prefix && s[src->length-1-suffix] == prev->data[prev->length-1-suffix]) suffix++;
     }
     for (;;) {
-        while (decl) {
+        while (source_decl) {
+            Node *decl = source_decl->decl;
             Span span = decl->span;
             if (span.end <= prefix) { /* same offset */ }
             else if (span.start >= prior->source->length-suffix) {
                 span.start = src->length - (prior->source->length-span.start);
                 span.end = src->length - (prior->source->length-span.end);
-            } else { decl = decl->next; continue; }
+            } else { source_decl = source_decl->next; continue; }
             if (i < span.start) break;
             if (i == span.start) {
                 while (old->span.start < decl->span.start) old = old->next;
@@ -85,7 +93,7 @@ static Token *lex(Context *ctx, Source *src) {
                 }
                 i = span.end;
             }
-            decl = decl->next;
+            source_decl = source_decl->next;
         }
         size_t start = i;
         TokenKind kind;
@@ -117,11 +125,11 @@ static Token *lex(Context *ctx, Source *src) {
                 diagnose(ctx, (Span){src, start, i}, "E0001", "Suffix on decimal literal");
                 return NULL;
             }
-        } else if (strchr("()[]{}+-*/%&!=<>.;,:", c) || (c == '|' && s[i + 1] == '|')) {
+        } else if (strchr("()[]{}+-*/%&!=<>.;,:?", c) || (c == '|' && s[i + 1] == '|')) {
             kind = OP;
             ++i;
             if ((s[i] == '=' && strchr("!=<>", c)) ||
-                (s[i] == c && (c == '&' || c == '|')) || (c == '-' && s[i] == '>')) ++i;
+                (s[i] == c && (c == '&' || c == '|' || c == ':')) || ((c == '-' || c == '=') && s[i] == '>')) ++i;
         } else {
             ++i;
             while (((unsigned char)s[i] & 0xc0) == 0x80) ++i;
@@ -215,7 +223,8 @@ static Node *node(Parser *p, NodeKind kind) {
  * much deeper than the recursive descent stack that built it. */
 static Node *finish(Parser *p, Node *n) {
     Node *children[] = {n->type_ref, n->params, n->clauses, n->body, n->other,
-                        n->captures, n->left, n->right, n->args};
+                        n->captures, n->left, n->right, n->args, n->type_args,
+                        n->type_params, n->effect_names};
     unsigned height = 1;
     for (size_t i = 0; i < sizeof children / sizeof *children; ++i)
         for (Node *c = children[i]; c; c = c->next)
@@ -249,11 +258,25 @@ static char *path(Parser *p, bool full) {
     return s;
 }
 
-static unsigned flags(Parser *p) {
+/* Empty lists are handled by the caller for #effects() only. */
+static Node *names(Parser *p, NodeKind kind) {
+    Node *head = NULL, **tail = &head;
+    do {
+        Node *n = node(p,kind);
+        n->name = id(p);
+        *tail = finish(p,n);
+        tail = &n->next;
+    } while (eat(p,","));
+    return head;
+}
+
+static unsigned flags(Parser *p, Node *decl) {
     unsigned set = 0;
     for (;;) {
         unsigned f = is(p->token, "#pure") ? F_PURE :
                      is(p->token, "#noalloc") ? F_NOALLOC :
+                     is(p->token, "#noblock") ? F_NOBLOCK :
+                     is(p->token, "#effects") ? F_EFFECTS :
                      is(p->token, "#terminates") ? F_TERMINATES : 0;
         if (!f) return set;
         if (set & f) {
@@ -262,6 +285,13 @@ static unsigned flags(Parser *p) {
         }
         advance(p);
         set |= f;
+        if (f == F_EFFECTS) {
+            expect(p, "(");
+            if (!eat(p, ")")) {
+                decl->effect_names = names(p, N_ID);
+                expect(p, ")");
+            }
+        }
     }
 }
 
@@ -307,21 +337,39 @@ static Node *params(Parser *p, bool optional_names) {
     return head;
 }
 
+static Node *type_args(Parser *p) {
+    Node *head = NULL, **tail = &head;
+    expect(p, "<");
+    do {
+        *tail = type(p);
+        tail = &(*tail)->next;
+    } while (eat(p, ","));
+    expect(p, ">");
+    return head;
+}
+
 static Node *base(Parser *p) {
     Node *n = node(p, N_TYPE);
-    n->name = p->token->kind == PRIMITIVE ? advance(p) : path(p, false);
+    if (p->token->kind == PRIMITIVE) n->name = advance(p);
+    else {
+        n->name = path(p, false);
+        if (is(p->token, "<")) n->type_args = type_args(p);
+    }
     return finish(p, n);
 }
 
 static Node *type(Parser *p) {
     enter(p);
     Node *n = node(p, N_PTR);
-    if (eat(p, "fn")) {
+    bool ref = is(p->token, "fn_ref") && is(p->token->next, "(");
+    if (ref || is(p->token, "fn")) {
+        advance(p);
         n->kind = N_FN_TYPE;
+        if (ref) n->flags |= F_FN_REF;
         n->params = params(p, true);
         expect(p, "->");
         n->type_ref = base(p);
-        n->flags = flags(p);
+        n->flags |= flags(p,n);
         n->clauses = clauses(p, false);
     } else if (is(p->token, "slice_mut") || is(p->token, "slice")) {
         n->kind = N_SLICE;
@@ -444,21 +492,25 @@ static Node *prefix(Parser *p) {
         return finish(p, n);
     }
     Node *n = atom(p);
-    while (is(p->token, "(") || is(p->token, "[") || is(p->token, ".")) {
-        if (is(p->token, "(")) {
+    for (;;) {
+        if (is(p->token, "(") || is(p->token, "::")) {
             n = combine(p, N_CALL, n);
-            advance(p);
+            if (eat(p, "::")) n->type_args = type_args(p);
+            expect(p, "(");
             if (!eat(p, ")")) n->args = args(p, ")", false);
         } else if (is(p->token, "[")) {
             n = combine(p, N_INDEX, n);
             advance(p);
             n->right = expr(p, 1);
             expect(p, "]");
-        } else {
+        } else if (is(p->token, ".")) {
             n = combine(p, N_DOT, n);
             advance(p);
             n->name = id(p);
-        }
+        } else if (is(p->token, "?")) {
+            n = combine(p, N_TRY, n);
+            advance(p);
+        } else break;
         finish(p, n);
     }
     return n;
@@ -501,6 +553,26 @@ static Token *after_group(Token *t) {
     return t;
 }
 
+/* Declaration lookahead only. The type parser validates the contents.
+ * Skip parenthesized contracts so comparisons in them do not change the
+ * angle-bracket depth. A comparison in an ordinary expression is left
+ * untouched when the complete declaration prefix does not match. */
+static Token *after_type_args(Token *t) {
+    if (!is(t, "<")) return t;
+    unsigned depth = 0;
+    do {
+        if (t->kind == END || is(t, ";") || is(t, "{") || is(t, "}")) return t;
+        if (is(t, "(")) {
+            t = after_group(t);
+            continue;
+        }
+        if (is(t, "<")) ++depth;
+        if (is(t, ">")) --depth;
+        t = t->next;
+    } while (depth);
+    return t;
+}
+
 /* A function type can also be the start of a captureless lambda. Look
  * past the parameter list and result type before picking a production. */
 static bool function_local(Token *t) {
@@ -512,6 +584,7 @@ static bool function_local(Token *t) {
     if (t->kind != ID && t->kind != PRIMITIVE) return false;
     t = t->next;
     if (is(t, ".")) t = t->next->next;
+    t = after_type_args(t);
     while (t->kind == DIRECTIVE) {
         t = t->next;
         if (is(t, "(")) t = after_group(t);
@@ -523,23 +596,47 @@ static bool function_local(Token *t) {
  * prefix matches. Otherwise parse the multiplication or subscript. */
 static bool local(Token *t) {
     if (is(t,"slice") && is(t->next,".")) return false;
-    if (is(t, "fn")) return function_local(t);
+    if (is(t, "fn") || (is(t, "fn_ref") && is(t->next, "(")))
+        return function_local(t);
     if (t->kind != ID)
         return t->kind == PRIMITIVE || is(t, "auto") || is(t, "const") ||
                is(t, "own") || is(t, "mut") || is(t, "slice") || is(t, "slice_mut");
     t = t->next;
     if (is(t, ".") && t->next->kind == ID) t = t->next->next;
+    t = after_type_args(t);
     if (is(t, "*")) t = t->next;
     else if (is(t, "[") && t->next->kind == INT && is(t->next->next, "]"))
         t = t->next->next->next;
     return t->kind == ID && is(t->next, "=");
 }
 
+static Node *arm(Parser *p) {
+    Node *n = node(p, N_ARM);
+    n->name = id(p);
+    if (eat(p, "(")) {
+        Node *binding = node(p, N_LOCAL);
+        binding->name = id(p);
+        n->params = finish(p, binding);
+        expect(p, ")");
+    }
+    expect(p, "=>");
+    n->body = block(p);
+    return finish(p, n);
+}
+
 static Node *statement(Parser *p) {
     Token *t = p->token;
     if (is(t, "{")) return block(p);
     Node *n = node(p, N_EXPR);
-    if (eat(p, "if")) {
+    if (is(t, "match") && is(t->next, "(") && is(after_group(t->next), "{")) {
+        advance(p);
+        n->kind = N_MATCH;
+        n->left = parenthesized(p);
+        expect(p, "{");
+        n->args = arm(p);
+        n->args->next = arm(p);
+        expect(p, "}");
+    } else if (eat(p, "if")) {
         n->kind = N_IF;
         n->left = parenthesized(p);
         n->body = block(p);
@@ -636,9 +733,13 @@ static Node *decl(Parser *p) {
         expect(p, "=");
         n->left = expr(p, 1);
     } else {
-        n->flags |= flags(p);
+        n->flags |= flags(p,n);
         n->type_ref = type(p);
         n->name = id(p);
+        if (eat(p, "<")) {
+            n->type_params = names(p, N_PARAM);
+            expect(p, ">");
+        }
         n->params = params(p, false);
         n->clauses = clauses(p, false);
         n->body = block(p);
@@ -663,13 +764,32 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
         if (n->name) copy->name = arena_str(p->ctx,n->name);
 #define CHILD(field) copy->field = clone_tree(p,n->field,base,offset,true)
         CHILD(params); CHILD(type_ref); CHILD(clauses); CHILD(body);
+        CHILD(type_params); CHILD(type_args); CHILD(effect_names);
         CHILD(other); CHILD(captures); CHILD(left); CHILD(right); CHILD(args);
+        /* Constructor names are contextual. Re-resolve them after edits. */
+        if (n->kind == N_BORROW_FN) {
+            copy->kind = N_CALL;
+            copy->name = NULL;
+        }
+        if (n->kind == N_VARIANT) {
+            if (n->variant_callee) {
+                copy->kind = N_CALL;
+                copy->name = NULL;
+                copy->left = clone_tree(p,n->variant_callee,base,offset,false);
+            } else copy->kind = N_ID;
+        }
 #undef CHILD
         *tail = copy;
         tail = &copy->next;
         if (!list) break;
     }
     return head;
+}
+
+Node *clone_syntax(Context *ctx, Node *n) {
+    if (!n) return NULL;
+    Parser p = {.ctx=ctx, .module=n->module};
+    return clone_tree(&p,n,0,0,false);
 }
 
 /* Recover at a full declaration boundary. Never publish a partial module. */
@@ -724,11 +844,15 @@ Module *parse_module(Context *ctx, Source *source) {
         tail = &n->next;
     }
     tail = &m->decls;
+    ParsedDecl **syntax = &source->syntax;
     while (p->token->kind != END && ctx->errors < 100) {
         Node *n = try_decl(p);
         if (n) {
             *tail = n;
             tail = &n->next;
+            *syntax = arena_alloc(ctx,sizeof **syntax);
+            (*syntax)->decl = n;
+            syntax = &(*syntax)->next;
         }
     }
     return initial == ctx->errors && !ctx->failed ? m : NULL;

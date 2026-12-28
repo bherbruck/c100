@@ -107,7 +107,7 @@ def discovery(folder):
     assert [json.loads(r)["result"]["structuredContent"] for r in replies] == cli
     hits, entry, examples, caps, wasm, missing = cli
     assert caps["runtimeABI"] == 2 and caps["capabilities"] == ["core"]
-    assert {"std.math", "std.core", "std.search", "std.slice"} <= set(caps["modules"])
+    assert {"std.math", "std.core", "std.search", "std.slice", "std.text"} <= set(caps["modules"])
     assert wasm["availability"] == missing["availability"] == "unavailable"
     assert not wasm["capabilities"] and wasm["indexRevision"] != caps["indexRevision"]
     assert entry["indexRevision"] == hits["indexRevision"] == examples["indexRevision"]
@@ -151,7 +151,12 @@ def discovery(folder):
             binary = folder / "published example"
             run("build", source, "-o", binary, "--opt", "2")
             subprocess.run([binary], check=True, timeout=10)
-    assert "examples/modules.c100" in published
+    assert {"examples/modules.c100", "examples/message.c100"} <= published
+    parser = json.loads(run("describe", "std.text.parse_message", "--json"))
+    assert parser["family"] == "Result" and parser["successType"] == "usize"
+    assert parser["errorType"] == "std.text.MessageError"
+    assert parser["errors"] == ["std.text.MessageError.Truncated", "std.text.MessageError.Oversize"]
+    assert parser["capabilities"] == ["core"] and parser["verification"] == "verified"
 
 
 def summaries(src):
@@ -159,6 +164,7 @@ def summaries(src):
 type Op = fn(i32) -> i32;
 pub #noalloc i32 identity(i32 x) { return x; }
 pub i32 same(i32 x) { return x; }
+pub #noblock #effects(io,block,clock) i32 read_clock(i32 x) { return x; }
 pub i32 apply(Op f) { return f(0); }
 pub i32 direct() { return identity(1); }
 pub i32 predicate(bool a, bool b)
@@ -167,8 +173,11 @@ pub i32 predicate(bool a, bool b)
 """)
     index = json.loads(run("index", src))
     items = {entry["id"]: entry for entry in index["api"]}
+    noalloc = ["external", "block", "suspend", "spawn", "io", "clock", "random", "foreign"]
+    assert items["effects.read_clock"]["effects"] == ["io", "clock"]
+    assert items["effects.read_clock"]["capabilities"] is None
     assert items["effects.identity"]["effectSummary"] == {
-        "version": 1, "declared": ["external"], "inferred": [], "published": ["external"]
+        "version": 2, "declared": noalloc, "inferred": [], "published": noalloc
     }
     assert items["effects.same"]["effectSummary"]["published"] == []
     assert items["effects.same"]["verification"] == "unknown"
@@ -193,6 +202,51 @@ pub i32 predicate(bool a, bool b)
     assert [field["mode"] for field in closure["captures"]] == ["copy", "copy", "shared"]
 
 
+def specializations(src):
+    src.write_text("""module types;
+pub T id<T>(T x) { return x; }
+pub T unused<T>(T x) { return x; }
+pub Option<T> box<T>(T x) { return Some(id::<T>(x)); }
+i32 main() { auto x = box::<u8>(1); return id::<i32>(0); }
+""")
+    index = json.loads(run("index", src))
+    assert all("$" not in a["id"] for a in index["api"])
+    doc = run("doc", src)
+    assert doc.count(b"## id") == 1 and b"## unused" in doc
+    records = lsp_exchange([
+        msg("initialize", 0),
+        msg("textDocument/didOpen", textDocument=dict(uri=src.as_uri(), text=src.read_text(), version=1)),
+        msg("textDocument/documentSymbol", 1, textDocument=dict(uri=src.as_uri())),
+        msg("shutdown", 2), msg("exit")])
+    names = [s["name"] for s in records[2]["result"]]
+    assert names.count("id") == 1 and "unused" in names
+    templates = {t["id"]: t for t in index["templates"]}
+    assert set(templates) == {"types.id", "types.unused", "types.box"}
+    assert templates["types.unused"]["typeParameters"] == ["T"]
+    ids = [a for a in index["api"] if a["id"] == "types.id"]
+    assert sorted(a["typeArguments"] for a in ids) == [["i32"], ["u8"]]
+    for fn in ids:
+        assert fn["parameters"][0]["type"] == fn["result"] == fn["typeArguments"][0]
+    box = next(a for a in index["api"] if a["id"] == "types.box")
+    assert box["result"] == "Option<u8>" and box["errors"] == ["None"]
+    use = box["firstUse"]
+    assert Path(use["file"]) == src and src.read_text()[use["start"]:use["end"]] == "box::<u8>(1)"
+    site = next(a for a in index["calls"] if a["caller"] == "types.box")
+    assert site["callerTypeArguments"] == site["typeArguments"] == ["u8"]
+    assert site["target"] == "types.id"
+    src.write_text("""module refs;
+type Op = fn_ref(i32) -> i32 #effects();
+pub i32 apply(Op f) { return f(1); }
+""")
+    index = json.loads(run("index", src))
+    param = index["api"][0]["parameters"][0]
+    assert param["mode"] == "shared"
+    for record in (param["callable"], index["calls"][0]):
+        assert record["representation"] == "fn_ref"
+        assert (record["size"], record["alignment"]) == (16, 8)
+        assert record["effects"] == []
+
+
 with tempfile.TemporaryDirectory() as folder:
     src = Path(folder)/"a file.c100"
     content = "module demo; i32 answer(){return 42;}\ni32 main() { return answer(); }\n"
@@ -209,4 +263,5 @@ with tempfile.TemporaryDirectory() as folder:
     run("test",src)
     discovery(Path(folder))
     summaries(src)
+    specializations(src)
 print("LSP, MCP, callable metadata, standard library discovery and CLI protocols passed")

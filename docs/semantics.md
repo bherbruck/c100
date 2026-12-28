@@ -14,19 +14,59 @@ Integer literals use an integer expectation, then an arithmetic peer, then `i32`
 
 Following [Addendum 001, sections 4 and 4.1](../spec/C100-Addendum-001.md), each callable type records its representation separately from its invocation signature. All calls in this profile are synchronous. Function type compatibility checks parameter types and ownership modes, result type, guarantees and ordered contracts. Contract parameter names compare by position.
 
-Named functions and captureless lambdas use the thin representation. A stored plain `fn` occupies one eight-byte entry slot on the reference target, including inside records and arrays. Each capturing expression has a distinct concrete type. Its captures remain read-only in capture-list order. A closure cannot become a plain function by dropping its environment. Borrowed callback erasure and asynchronous calls remain gated design proposals. Their proposed names are still ordinary identifiers.
+Named functions and captureless lambdas use the thin representation. A stored plain `fn` occupies one eight-byte entry slot on the reference target, including inside records and arrays. Each capturing expression has a distinct concrete type. Its captures remain read-only in capture-list order. A closure cannot become a plain function by dropping its environment. An [erased borrowed callback](../examples/borrowed.c100) has the parameter type `fn_ref(i32) -> i32` or a compatible alias. Pass `borrow_fn(local)` as an immediate argument. The resulting pair contains a private entry and context address. A capturing lambda uses its original implementation. An adapter reads a plain function binding when invoked. The borrow covers every argument evaluated afterward and all invocations in the callee. The callee may call the parameter repeatedly or forward it to another synchronous parameter. It cannot store, capture or return the pair. The caller's binding and transitive shared captures must remain valid through return.
 
-The version 1 effect summary distinguishes three facts.
+The version 2 effect summary distinguishes three facts.
 
 | Field | Meaning |
 | --- | --- |
-| Declared | The upper bound promised by `#pure` or `#noalloc`, or unknown for an unconstrained callable |
+| Declared | The intersection of written effect bounds, or unknown for an unconstrained callable |
 | Inferred | The fixed point of operations in the body and effects of callees, or unknown for a function type with no body |
 | Published | The declared bound if present, otherwise the inferred body summary |
 
-The current effect set tracks allocation and external effects, including mutable external access and resource consumption. Unknown includes both and has a separate marker. It propagates through recursive calls and fails both restricted bounds. The checker treats host bridge replacements as unknown. A pure function may still trap.
+The current vocabulary is `alloc`, `external` (also spelled `external_write`), `block`, `suspend`, `spawn`, `io`, `clock`, `random` and `foreign`. A bound such as `#effects(io, alloc)` permits only the listed effects. The empty list permits none. The annotations `#noalloc` and `#noblock` exclude allocation and thread blocking respectively. Neither annotation is a latency guarantee. Several atoms describe operations unavailable to synchronous programs. Declaring an effect grants no capability. Unknown has a separate marker, propagates through recursive calls and fails every restricted bound. The checker treats host bridge replacements as unknown. A pure function may still trap.
 
 A direct call can use the target's inferred effects, including when assigning a known function to a constrained slot. Such a decision depends on that narrower fact. Calls through a function variable rely on its declared guarantees because its target may change. For example, a `#noalloc` function accepting an unconstrained callback cannot invoke it. Declaring that parameter as `fn()->void #noalloc` makes the call admissible and rejects allocating arguments. An exported `#noalloc` function with an empty body still publishes permission for external effects, even though its inferred set is empty.
+
+## Tagged values and propagation
+
+`Option<T>` has alternatives `Some(value)` and `None`. The alternatives of
+`Result<T,E>` are `Ok(value)` and `Err(error)`. Supply the expected type
+through a declaration, parameter or return type. Ambiguous constructors
+are errors. Existing functions and variables with these names take
+precedence. Payloads must be copyable and borrow-free.
+
+```c
+Result<u32, u32> nonzero(u32 x) {
+    if (x == 0) { return Err(1); }
+    return Ok(x);
+}
+
+Result<u32, u32> half(u32 x) {
+    u32 n = nonzero(x)?;
+    return Ok(n / 2);
+}
+
+u32 fallback(u32 x) {
+    match (half(x)) {
+        Ok(n) => { return n; }
+        Err(code) => { return 0; }
+    }
+}
+```
+
+Each arm occurs once. An arm binding is local to its block. For an option,
+use `Some(n) => { ... }` and `None => { ... }`. The compiler rejects missing
+arms, duplicates and fallthrough between arms. The subject is evaluated
+once. Internal storage uses one tag cell followed by space for the larger
+payload. This layout stays private.
+
+The `?` suffix evaluates its operand once. Success yields the payload.
+Failure returns the same error type or `None` from the enclosing function.
+The two success types may differ. This return checks postconditions,
+releases arenas and has the same owner obligations as an explicit return.
+A runtime trap terminates the invocation. [Tests](../tools/test_extension_flow.py)
+cover the return edge, including owners in partially evaluated argument lists.
 
 ## Lifetime checks
 

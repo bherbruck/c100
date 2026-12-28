@@ -1,0 +1,34 @@
+module generics;
+
+// A call selects each concrete type explicitly. The second use shares the first instance.
+#pure T identity<T>(T x) { return x; }
+
+#pure T repeat<T>(T x, u32 n) {
+    if (n == 0) { return x; }
+    return repeat::<T>(x, n - 1);
+}
+
+#effects() Result<T, E> accept<T, E>(bool yes, T value, E problem) {
+    if (yes) { return Ok(value); }
+    return Err(problem);
+}
+
+#noblock Result<u32, i32> widen(bool yes, u8 input) {
+    u8 small = accept::<u8, i32>(yes, input, -1)?;
+    return Ok(cast<u32>(small));
+}
+
+i32 main() {
+    u8 a = identity::<u8>(42);
+    #check(identity::<u8>(a) == a);
+    #check(identity::<u64>(18446744073709551615) == 18446744073709551615);
+    match (widen(false, a)) {
+        Err(code) => { #check(code == -1); }
+        Ok(unexpected) => { return 1; }
+    }
+    match (widen(true, a)) {
+        Ok(value) => { #check(repeat::<u32>(value, 3) == 42); }
+        Err(code) => { return code; }
+    }
+    return 0;
+}

@@ -3,7 +3,7 @@
 #include "ir.h"
 typedef struct {
     const char *file, *root, *output, *opt, *host;
-    bool json, strict, shared, executable;
+    bool json, strict, shared, executable, core;
     long timeout;
     Context *previous;
     Program *cache;

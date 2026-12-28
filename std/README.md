@@ -1,11 +1,13 @@
 # C100 library
 
-The compiler ships these ordinary C100 sources with the toolchain. They use no foreign calls, heap allocation or executor. Programs import them by their dotted module names regardless of project root. The only linked runtime profile currently supported is hosted Linux x86-64.
+The compiler ships these ordinary C100 sources with the toolchain. They use no foreign calls, heap allocation or executor. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
 
 Run from the repository root.
 
 ```sh
 build/c100 run examples/modules.c100
+build/c100 run examples/message.c100
+build/c100 describe std.text.parse_message --json
 build/c100 build examples/modules.c100 -o build/modules --opt 2
 build/modules
 build/c100 search "empty slice" --json
@@ -15,3 +17,20 @@ for file in std/*.c100; do build/c100 prove "$file" --strict; done
 [std.core](core.c100) selects one of two unsigned values. [std.slice](slice.c100) tests a borrowed byte slice for emptiness. [std.math](math.c100) provides an overflow-safe unsigned midpoint and a signed clamp. [std.search](search.c100) provides lower-bound search on an ascending slice of signed integers. The slice may be empty. With duplicate keys, search returns the first matching index. A key larger than every element returns the slice length.
 
 The verifier checks arithmetic, index safety, the stated result bounds and termination. In the search loop, the invariant establishes that the interval lies within the slice. A nonempty interval has a midpoint strictly below its upper bound. Each branch reduces its length. The result contract covers bounds only. Ordering of the input and the first-match property are outside the current contract language.
+
+## Parsing a borrowed byte slice
+
+[std.text](text.c100) reads one message from `slice<u8>`. Its first byte
+gives the payload length. The maximum payload is 64 bytes. The parser
+returns `Err(MessageError.Oversize)` for a larger prefix, even when there
+are fewer bytes available. A missing prefix or incomplete payload returns
+`Err(MessageError.Truncated)`. A zero-length message is valid. Additional
+bytes can belong to the next message.
+
+On `Ok(size)`, the caller can borrow the payload with
+`view(bytes, 1, 1 + size)`. The parser returns a length so the caller
+keeps control of the borrow. The compiler proves the parser's bounds,
+arithmetic safety and termination. The meaning of the returned length
+and the error cases are tested by [the in-memory example](../examples/message.c100).
+The [freestanding entry](../examples/packet.c100) calls the same parser
+with a host-supplied buffer.

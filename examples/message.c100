@@ -1,0 +1,32 @@
+module message;
+import std.text;
+
+i32 main() {
+    u8[6] packet = [3, 67, 49, 48, 0, 65];
+    auto bytes = view(packet, 0, packet.len);
+    match (text.parse_message(bytes)) {
+        Ok(size) => {
+            auto payload = view(bytes, 1, 1 + size);
+            #check(payload.len == 3);
+            #check(payload[0] == 67 && payload[1] == 49 && payload[2] == 48);
+        }
+        Err(code) => { return 1; }
+    }
+    match (text.parse_message(view(bytes, 4, 5))) {
+        Ok(size) => { #check(size == 0); }
+        Err(code) => { return 2; }
+    }
+    match (text.parse_message(view(bytes, 0, 0))) {
+        Err(code) => { #check(code == text.MessageError.Truncated); }
+        Ok(size) => { return 3; }
+    }
+    match (text.parse_message(view(bytes, 0, 3))) {
+        Err(code) => { #check(code == text.MessageError.Truncated); }
+        Ok(size) => { return 4; }
+    }
+    match (text.parse_message(view(bytes, 5, 6))) {
+        Err(code) => { #check(code == text.MessageError.Oversize); }
+        Ok(size) => { return 5; }
+    }
+    return 0;
+}

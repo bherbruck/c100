@@ -2,6 +2,8 @@
 
 Thin functions use one nonzero 64-bit entry slot. Capturing closures store their fields inline, padded to the largest field alignment. The enclosing frame reserves whole cells even when the payload is smaller. Calls pass a private temporary environment address for concrete closures. Rebuild compiled images and restart live sessions when updating from ABI 1.
 
+Erased `fn_ref` callback parameters occupy two cells for an entry and shared context. Tagged values use a private tag and enough cells for the largest alternative. The [freestanding object profile](../docs/freestanding.md) has a separate entry and frame allocator.
+
 The stage-zero interpreter and generated programs share [runtime.h](runtime.h) and [trap.c](trap.c). Each top-level invocation owns a machine with a frame list, a heap and a region stack. A frame holds up to 1,048,576 64-bit cells. An invocation allows 512 frames and 128 MiB of managed storage including block headers. Individual allocations are limited to one frame's cell count. There is no garbage collector.
 
 A trap stops the current invocation before the invalid operation. The host releases remaining private storage without invoking user code. A standalone trap writes its code and half-open byte offsets to stderr and exits 101. A normal return of 101 produces no trap record.
@@ -22,4 +24,4 @@ A trap stops the current invocation before the invalid operation. The host relea
 
 The private `rt_enter` and `rt_leave` pair pushes and pops frames. `rt_alloc` copies initialized cells into a fresh block. Only the owner can pass the block to `rt_free`. `rt_mark` returns a borrowed region checkpoint and `rt_release` releases all newer region allocations. `rt_clear` releases everything still owned by a machine. `rt_fail` transfers control to that machine's execution boundary. Shared objects use `rt_tick` to bound execution. `rt_number` and `rt_cast` operate on value bits without retaining references. The compiler generates `c100_entry` for ordinary root programs. Arguments and result cells belong to the caller.
 
-The [host adapter](../docs/ffi.md) is the only supported interface to foreign code. The self-hosted scalar profile uses [its own compact runtime](../compiler/seed_rt.h).
+Hosted builds can opt into the [trusted bootstrap adapter](../docs/ffi.md). The self-hosted scalar profile uses [its own compact runtime](../compiler/seed_rt.h).

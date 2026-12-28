@@ -69,6 +69,22 @@ steps. Ordinary symbolic verification has no default deadline.
 - Evaluate expressions in source order with distinct terms for successive
   assignments. Split short-circuit expressions and branches. Learn guards
   only on normal continuation. User postconditions refer to entry values.
+- Analyze each checked generic instance separately. Templates without a
+  concrete instance have no proof result. Reports retain the template
+  name and the instance's `firstUse` module and byte span. Follow the active tag and
+  payload of a known constructor, or check both possible `match` arms
+  for an unknown tag. Each `?` evaluates its operand once. A possible
+  failure checks all postconditions against entry parameters, with a
+  negative path premise on the propagation expression. The continuing
+  path learns the success tag. Calls with propagation stay in their own
+  verification context.
+- Track owner obligations on both `match` arms and every possible early
+  exit from `?`. An owner argument remains pending until all arguments
+  finish evaluating. For example, a call like `consume(move p, input?)`
+  can abandon the owner on failure and is rejected with `E0500`.
+  Propagate before acquiring the owner, or match explicitly and consume
+  the owner on both paths. Resource analysis conservatively checks both
+  syntactic alternatives even if a proof could rule one out.
 - Use signed magnitudes, integer type bounds, dominating comparisons and
   bounded linear elimination. Derivations that exceed the mathematical
   representation, row count, term count or expression budget are discarded.
@@ -87,7 +103,9 @@ steps. Ordinary symbolic verification has no default deadline.
   safety by itself makes no termination promise.
 - Index, view and cast safety are obligations. Imprecise pointer facts,
   indirect calls, dynamic allocation and complex control flow can produce
-  unknown results. Replaced `io_*` host functions cannot carry verified
+  unknown results. A borrowed callback uses the declared effect bound
+  for potential writes, and its indirect invocation remains an unresolved
+  safety obligation. Replaced `io_*` host functions cannot carry verified
   contracts. Native host implementations are trusted outside this model.
 
 Live updates reuse mandatory results only for byte-identical call-free

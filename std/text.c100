@@ -1,0 +1,15 @@
+module std.text;
+
+pub enum MessageError { Truncated, Oversize };
+
+// Validate a one-byte length prefix and return the payload length.
+// A length above 64 is oversize. Missing prefix or payload bytes are truncated.
+// The payload begins at offset 1. Trailing bytes may hold another message.
+pub #pure #terminates
+Result<usize, MessageError> parse_message(slice<u8> bytes) {
+    if (bytes.len < 1) { return Err(MessageError.Truncated); }
+    usize size = cast<usize>(bytes[0]);
+    if (size > 64) { return Err(MessageError.Oversize); }
+    if (bytes.len - 1 < size) { return Err(MessageError.Truncated); }
+    return Ok(size);
+}

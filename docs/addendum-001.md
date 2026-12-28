@@ -17,9 +17,24 @@ All declarations still receive semantic analysis on each live update. Changes ca
 
 ## Extension gates
 
-The synchronous part of slice A is available, including rejection of allocating callbacks in a `#noalloc` slot. The effect vocabulary currently covers allocation and external effects. Borrowed callback erasure, `#noblock`, `#effects` and async signatures remain proposals.
+Stage zero 0.2 selects the synchronous extension profile. The baseline
+self-hosting corpus is unchanged. These additional tests run under `make test`.
 
-Slices B and C defer typed errors, exhaustive matching, propagation and generic functions. The four [portable modules](../std/README.md) and public index provide part of D. Its typed length parser awaits B. There is no separate freestanding runtime. Slices E through H defer suspension, structured tasks, cancellation, async replay and additional execution targets. The AArch64 test compiles objects only.
+| Slice | Implemented behavior | Tests |
+| --- | --- | --- |
+| A | Effect summary version 2 with intersecting `#effects`, `#noblock`, `#noalloc` and `#pure` bounds. An unknown operation cannot satisfy a restricted bound. | [Type and effect cases](../tools/test_extension_sema.py) |
+| §4.1 | Two-word `fn_ref` parameters can borrow local closures and thin bindings, with forwarding and contract checks. | [Callbacks and rejected escapes](../tools/test_borrowed.py) |
+| B | Copyable [Option and Result values](semantics.md), exhaustive match and propagation through postconditions and cleanup. | [Flow checks](../tools/test_extension_flow.py) |
+| C | [Explicit specialization](generics.md), recursion through identical instances, concrete type reuse and bounded expansion. | [Generics](../tools/test_generics.py) |
+| D | Five [portable modules](../std/README.md), typed length-prefixed parsing, compiler-derived discovery and [freestanding objects](freestanding.md). | [Embedding](../tools/test_core.py), [discovery](../tools/test_service.py) |
+
+The current runtime executes synchronous code. Slice A's async type checks
+and slices E through H still require suspension, structured tasks,
+cancellation, schedule replay and additional native execution profiles.
+The message tests simulate partial delivery by supplying larger prefixes.
+The AArch64 test compiles objects only. Owner-carrying error payloads,
+parallel execution, a general C callback interface and the wider hosted
+and protocol libraries remain outside the shipped profile.
 
 ## Reproduce the checks
 
@@ -29,6 +44,7 @@ Run from the repository root on Linux x86-64 with Clang and Python available.
 make clean
 make -j4 CFLAGS='-O2 -g -Werror'
 make test
+make sanitize
 make dist
 ```
 

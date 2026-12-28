@@ -4,16 +4,20 @@
 
 typedef enum {
     TY_ERROR, TY_VOID, TY_INT, TY_BOOL, TY_ENUM,
-    TY_STRUCT, TY_ARRAY, TY_PTR, TY_SLICE, TY_FN, TY_ARENA
+    TY_STRUCT, TY_ARRAY, TY_PTR, TY_SLICE, TY_FN, TY_ARENA, TY_OPTION, TY_RESULT
 } TypeKind;
 
 /* Unknown is a distinct top element. It includes all known operations, so
  * existing bit tests and joins remain conservative even for an opaque call. */
 enum {
-    EFFECT_ALLOC = 1, EFFECT_EXTERNAL = 2,
-    EFFECT_UNKNOWN = 4 | EFFECT_ALLOC | EFFECT_EXTERNAL,
-    EFFECT_SUMMARY_VERSION = 1
+    EFFECT_ALLOC = 1, EFFECT_EXTERNAL = 2, EFFECT_BLOCK = 4,
+    EFFECT_SUSPEND = 8, EFFECT_SPAWN = 16, EFFECT_IO = 32,
+    EFFECT_CLOCK = 64, EFFECT_RANDOM = 128, EFFECT_FOREIGN = 256,
+    EFFECT_ALL = 511,
+    EFFECT_UNKNOWN = 512 | EFFECT_ALL,
+    EFFECT_SUMMARY_VERSION = 2
 };
+extern const char *const effect_names[]; /* NULL-terminated, bit i names entry i */
 typedef struct {
     unsigned declared;  /* upper bound, UNKNOWN when unconstrained */
     unsigned inferred;  /* fixed point over the body, UNKNOWN without a body */
@@ -21,7 +25,7 @@ typedef struct {
 } EffectSummary;
 
 /* Every call in this profile is synchronous and uses the private C100 ABI. */
-typedef enum { CALL_THIN, CALL_CLOSURE } CallableRepresentation;
+typedef enum { CALL_THIN, CALL_CLOSURE, CALL_BORROWED } CallableRepresentation;
 
 struct Type {
     TypeKind kind;
@@ -31,6 +35,8 @@ struct Type {
     bool is_signed;
     unsigned flags;    /* F_MUT / F_OWN, or function promises */
     Type *elem;        /* array, slice or pointer payload, function result */
+    Type *error;       /* TY_RESULT failure payload, NULL for TY_OPTION */
+    uint64_t size_bytes; /* checked tagged width, including one tag cell */
     uint64_t length;   /* array length */
     Node *decl;        /* struct/enum or N_FUNC/N_FN_TYPE/N_LAMBDA, params in decl->params */
     CallableRepresentation representation; /* TY_FN only */

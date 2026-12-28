@@ -153,7 +153,19 @@ static void call(Flow *f, Node *n) {
     /* Keep earlier borrowed arguments live through all later arguments. */
     for (; a; a=a->next,p=p->next) {
         expression(f,a);
-        if (borrow(p->type)) {
+        if (a->kind == N_BORROW_FN) {
+            /* Keep both the binding and any loans captured by the lambda
+             * live through evaluation of all subsequent arguments. */
+            Node *origin = a->args->binding;
+            step(f,a,SHARED,origin);
+            track(f,a,origin,false);
+            step(f,a,DEFINE,a);
+        } else if (owner(p->type)) {
+            /* The callee does not own this argument until the entire
+             * argument list has evaluated. A later ? can still exit. */
+            track(f,a,a,false);
+            step(f,a,DEFINE,a);
+        } else if (borrow(p->type)) {
             bool mut = (p->type->flags & F_MUT) != 0;
             Node *origin = base(a);
             step(f,a,mut ? EXCLUSIVE : SHARED,origin);
@@ -162,8 +174,13 @@ static void call(Flow *f, Node *n) {
         }
     }
     p = fn->params;
-    for (a=n->args; a; a=a->next,p=p->next)
-        if (borrow(p->type)) step(f,a,USE,a);
+    for (a=n->args; a; a=a->next,p=p->next) {
+        if (a->kind == N_BORROW_FN) {
+            step(f,a,USE,a);
+            captures(f,a->args->type->decl,false);
+        } else if (owner(p->type)) step(f,a,TAKE,a);
+        else if (borrow(p->type)) step(f,a,USE,a);
+    }
     captures(f,fn,false);
 }
 
@@ -176,6 +193,16 @@ static void expression(Flow *f, Node *n) {
         break;
     case N_LAMBDA: captures(f,n,true); break;
     case N_CALL: call(f,n); break;
+    case N_VARIANT: case N_BORROW_FN: expression(f,n->args); break;
+    case N_TRY: {
+        /* The failure alternative returns normally. Check all live
+         * resources here, including pending owner arguments. */
+        expression(f,n->left);
+        Event *branch = step(f,n,NONE,NULL);
+        branch->alt = vertex(f,n);
+        branch->alt->action = EXIT;
+        break;
+    }
     case N_UNARY:
         if (!strcmp(n->name,"move")) step(f,n,TAKE,n->left->binding);
         else if (n->name[0] == '&') access(f,n->left,n->type->flags & F_MUT ? EXCLUSIVE : SHARED);
@@ -235,14 +262,18 @@ static void statement(Flow *f, Node *n) {
             step(f,n,USE,n);
         }
         break;
-    case N_IF: {
+    case N_IF: case N_MATCH: {
+        /* Both tagged alternatives have copyable, borrow-free payloads.
+         * The same owner agreement and backward loan union apply as in if. */
+        Node *first = n->kind == N_MATCH ? n->args->body : n->body;
+        Node *second = n->kind == N_MATCH ? n->args->next->body : n->other;
         expression(f,n->left);
         Event *branch = step(f,n,NONE,NULL);
-        statement(f,n->body);
+        statement(f,first);
         Event *yes = f->tail;
         f->tail = NULL;
         branch->alt = step(f,n,NONE,NULL);
-        if (n->other) statement(f,n->other);
+        if (second) statement(f,second);
         Event *join = step(f,n,NONE,NULL);
         if (yes) yes->next = join;
         break;

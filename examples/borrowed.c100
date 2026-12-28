@@ -1,0 +1,13 @@
+module borrowed;
+
+type Transform = fn_ref(i32) -> i32;
+
+i32 apply(Transform f, i32 x) {
+    return f(x);
+}
+
+i32 main() {
+    i32 factor = 6;
+    auto scale = fn[factor](i32 x) -> i32 { return x * factor; };
+    return apply(borrow_fn(scale), 7);
+}

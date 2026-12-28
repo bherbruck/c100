@@ -1,12 +1,13 @@
 """Package the checked local stages with their runtime and matching sources."""
 from pathlib import Path
+import gzip
 import os
 import subprocess
 import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.1-linux-x86_64"
+NAME = "c100-0.2-linux-x86_64"
 BUILD = ROOT / "build"
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o")
 
@@ -21,12 +22,15 @@ def main():
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
         tmp = Path(folder)
         archive = tmp / (NAME + ".tar.gz")
-        with tarfile.open(archive, "w:gz") as output:
+        # Metadata is independent of checkout time, uid and temporary names.
+        with archive.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw,
+                                                     mtime=0) as stream, \
+                tarfile.open(fileobj=stream, mode="w") as output:
             for file in sorted(files):
                 if file.is_symlink():
                     raise ValueError(f"unexpected symlink: {file}")
                 member = output.gettarinfo(file, str(Path(NAME) / file.relative_to(ROOT)))
-                member.uid = member.gid = 0
+                member.mtime = member.uid = member.gid = 0
                 member.uname = member.gname = ""
                 member.mode = 0o755 if os.access(file, os.X_OK) else 0o644
                 with file.open("rb") as handle:
@@ -40,7 +44,11 @@ def main():
             ["build/smoke"],
             ["build/c100", "run", "examples/modules.c100"],
             ["build/c100", "run", "examples/callables.c100"],
-            ["build/c100", "describe", "std.slice.is_empty", "--json"],
+            ["build/c100", "describe", "std.text.parse_message", "--json"],
+            ["build/c100", "run", "examples/generics.c100"],
+            ["build/c100", "run", "examples/message.c100"],
+            ["build/c100", "build", "examples/packet.c100", "--freestanding",
+             "--opt", "2", "-o", "build/packet.o"],
             ["build/c100", "doc", "examples/ownership.c100"],
             ["build/stage3", "check", "tests/cases/min.c100", "--json"],
         ]:

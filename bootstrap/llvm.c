@@ -4,7 +4,7 @@
 
 /* Value names are local to one function. All accesses use explicit offsets
    without inbounds, aliasing or signed overflow assumptions. */
-typedef struct { FILE *out; unsigned id; } Emitter;
+typedef struct { FILE *out; unsigned id; const char *copy; } Emitter;
 #define line(...) fprintf(e->out, __VA_ARGS__)
 
 static unsigned ptr(Emitter *e, unsigned offset) {
@@ -103,8 +103,8 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
         line("  %%v%u = inttoptr i64 %%v%u to ptr\n",remote,addr);
         bool pack = x.op == K_PACK;
         line("  %%v%u = getelementptr i8, ptr %%v%u, i64 %u\n",z,pack?local:remote,x.b);
-        line("  call void @llvm.memmove.p0.p0.i64(ptr %%v%u, ptr %%v%u, i64 %" PRIu64 ", i1 false)\n",
-             pack?z:local,pack?remote:z,x.imm);
+        line("  call void @%s(ptr %%v%u, ptr %%v%u, i64 %" PRIu64 ", i1 false)\n",
+             e->copy,pack?z:local,pack?remote:z,x.imm);
         break;
     }
     case K_COPY: case K_LOAD: case K_STORE:
@@ -118,7 +118,7 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
             d = ++e->id;
             line("  %%v%u = inttoptr i64 %%v%u to ptr\n", d, b);
         } else d = ptr(e, x.dst);
-        line("  call void @llvm.memmove.p0.p0.i64(ptr %%v%u, ptr %%v%u, i64 %" PRIu64 ", i1 false)\n", d, a, x.imm*8);
+        line("  call void @%s(ptr %%v%u, ptr %%v%u, i64 %" PRIu64 ", i1 false)\n", e->copy,d, a, x.imm*8);
         break;
     case K_INDEX: case K_VIEW: {
         unsigned base = load(e, x.a), len = load(e, x.a+1), lo = load(e, x.b);
@@ -167,7 +167,7 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
     case K_RET:
         if (!x.imm) { line("  unreachable\n"); return; }
         a = ptr(e, x.a);
-        line("  call void @llvm.memmove.p0.p0.i64(ptr %%out, ptr %%v%u, i64 %" PRIu64 ", i1 false)\n", a, x.imm*8);
+        line("  call void @%s(ptr %%out, ptr %%v%u, i64 %" PRIu64 ", i1 false)\n", e->copy,a, x.imm*8);
         line("  call void @rt_leave(ptr %%m)\n  ret void\n");
         return;
     case K_ALLOC:
@@ -206,16 +206,16 @@ static void bridge(Emitter *e, Function *f) {
     line(")\n");
 }
 
-void emit_llvm(Program *p, FILE *out, bool host, bool shared) {
-    Emitter state = {out,0}, *e = &state;
+void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core) {
+    Emitter state = {out,0,core ? "c100_move" : "llvm.memmove.p0.p0.i64"}, *e = &state;
     line("target triple = \"" C100_TARGET "\"\n"
-         "declare void @llvm.memmove.p0.p0.i64(ptr,ptr,i64,i1)\n"
+         "declare void @%s(ptr,ptr,i64,i1)\n"
          "declare ptr @rt_enter(ptr,i32,i64,i64)\ndeclare void @rt_leave(ptr)\n"
          "declare void @rt_fail(ptr,i32,i64,i64) noreturn\n"
          "declare i64 @rt_cast(ptr,i32,i32,i64,i64,i64)\n"
          "declare i64 @rt_alloc(ptr,ptr,i32,i32,i64,i64)\n"
          "declare void @rt_free(ptr,i64,i64,i64)\n"
-         "declare i64 @rt_mark(ptr)\ndeclare void @rt_release(ptr,i64)\n");
+         "declare i64 @rt_mark(ptr)\ndeclare void @rt_release(ptr,i64)\n",e->copy);
     if (shared) line("declare void @rt_tick(ptr,i64,i64)\n");
     const char *ops[] = {"sadd","ssub","smul","uadd","usub","umul"};
     for (unsigned i = 0; i < 6; ++i)
@@ -233,7 +233,7 @@ void emit_llvm(Program *p, FILE *out, bool host, bool shared) {
         }
         line("  %%frame = call ptr @rt_enter(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n",
              f->slots, f->origin.start, f->origin.end);
-        line("  call void @llvm.memmove.p0.p0.i64(ptr %%frame, ptr %%args, i64 %u, i1 false)\n", f->input*8);
+        line("  call void @%s(ptr %%frame, ptr %%args, i64 %u, i1 false)\n", e->copy,f->input*8);
         line("  br label %%i0\n");
         for (unsigned i = 0; i < f->count; ++i) {
             line("i%u:\n", i);
@@ -244,7 +244,10 @@ void emit_llvm(Program *p, FILE *out, bool host, bool shared) {
         }
         line("}\n");
     }
-    if (p->entry) {
+    if (core) {
+        line("define hidden void @c100_core_entry(ptr %%m, ptr %%out, ptr %%args) {\n"
+             "  call void @f%u(ptr %%m, ptr %%out, ptr %%args)\n  ret void\n}\n", p->entry->id);
+    } else if (p->entry) {
         line("define void @c100_entry(ptr %%m, ptr %%out, ptr %%unused) {\n"
              "  %%env = alloca i64\n  store i64 0, ptr %%env\n"
              "  call void @f%u(ptr %%m, ptr %%out, ptr %%env)\n  ret void\n}\n", p->entry->id);

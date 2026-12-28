@@ -1,0 +1,9 @@
+#ifndef C100_CODES_H
+#define C100_CODES_H
+enum { ADD, SUB, MUL, DIV, REM, EQ, NE, LT, LE, GT, GE, NOT };
+enum { OVERFLOW=1, ZERO, CHECK, REQUIRE, ENSURE, BOUNDS, ALLOCATION,
+       INVARIANT, CAST, FUEL, STACK };
+#define SIGNED 256u
+#define FRAME_LIMIT (1u<<20)
+
+#endif

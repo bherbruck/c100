@@ -8,6 +8,7 @@ Run `make` at the repository root. The build compiles the C99 core and a Linux h
 | --- | --- |
 | `check FILE [--json]` | Check a library or executable including mandatory proofs |
 | `build FILE -o PATH [--opt 0\|2]` | Emit textual LLVM IR, compile and link. Default optimization is 0 |
+| `build FILE --freestanding -o PATH` | Produce a [relocatable core object](../docs/freestanding.md) with caller-provided storage |
 | `run FILE` | Execute the root `i32 main()` in the checked interpreter |
 | `eval FILE FUNCTION [ARGS...]` | Call a scalar function with decimal or boolean arguments and print its result |
 | `tokens FILE` | Print half-open byte ranges of nontrivia tokens |

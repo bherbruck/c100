@@ -10,6 +10,12 @@
 #define BAD(n, ...) FAIL(n, "E0400", __VA_ARGS__)
 #define RESOURCE(n, ...) FAIL(n, "E0500", __VA_ARGS__)
 
+/* Index positions match the bit values in sema.h and metadata emission. */
+const char *const effect_names[] = {
+    "alloc", "external", "block", "suspend", "spawn", "io", "clock",
+    "random", "foreign", NULL
+};
+
 static Type primitives[] = {
     { .kind=TY_VOID, .name="void" },
     { .kind=TY_BOOL, .name="bool", .bits=1 },
@@ -54,6 +60,9 @@ typedef struct {
     Edge *edges;
     Conversion *conversions;
     Node *fn, *region;
+    Symbol *queue, *queue_tail;
+    Node *instance;
+    unsigned specializations, expanded;
     NodeKind clause;
     unsigned loops, depth, eval_depth;
 } Checker;
@@ -79,12 +88,20 @@ static void include_type(Checker *c, Node *at, Type *parent, Type *child) {
     if (parent->depth <= child->depth) parent->depth = child->depth + 1;
 }
 
+static bool callback_ref(const Type *t) {
+    return t->kind == TY_FN && t->representation == CALL_BORROWED;
+}
+
 static bool borrowed(Type *t) {
-    return (t->kind == TY_PTR && !(t->flags & F_OWN)) || t->kind == TY_SLICE;
+    return (t->kind == TY_PTR && !(t->flags & F_OWN)) || t->kind == TY_SLICE || callback_ref(t);
 }
 
 static bool owner(Type *t) {
     return t->kind == TY_PTR && (t->flags & F_OWN);
+}
+
+static bool is_tagged(const Type *t) {
+    return t && (t->kind == TY_OPTION || t->kind == TY_RESULT);
 }
 
 static bool closure(const Type *t) {
@@ -133,6 +150,10 @@ static Node *lookup(Checker *c, Module *m, const char *name) {
 static void bind(Checker *c, Node *n, bool global) {
     if (!n->name) return;
     const char *s = short_name(n);
+    if (c->instance) {
+        EACH(t,c->instance->generic_origin->type_params)
+            if (IS(s,t->name)) FAIL(n,"E0302","Name '%s' shadows a type parameter",s);
+    }
     if (intrinsic(s) || IS(s,"result") || lookup(c,n->module,s))
         FAIL(n,"E0302","Name '%s' is reserved or already visible",s);
     push(c, global ? bucket(n->module,s) : &c->locals, n);
@@ -163,8 +184,8 @@ static Node *member(Checker *c, Node *n, Type *t) {
     FAIL(n,"E0301","Unknown member '%s' of %s",n->name,t->name);
 }
 
-/* Alias expansion can form a DAG. Remember successful function comparisons
- * during one conversion, so fn(A,A) nested through aliases stays tractable. */
+/* Alias expansion can form a DAG. Remember successful comparisons during
+ * one conversion, so repeated fn(A,A) or Result<A,A> nodes stay tractable. */
 typedef struct { const Type *a, *b; } Match;
 typedef struct {
     Match matches[256];
@@ -187,9 +208,7 @@ static bool equal_expr(Comparison *m, Node *a, Node *b) {
     return equal_expr(m,a->left,b->left) && equal_expr(m,a->right,b->right);
 }
 
-static bool signature(Comparison *m, const Type *a, const Type *b) {
-    if (a->representation != b->representation) return false;
-    if (closure(a)) return a->decl == b->decl;
+static bool invocation(Comparison *m, const Type *a, const Type *b) {
     if (!compare_types(m,a->elem,b->elem)) return false;
     Node *x = a->decl->params, *y = b->decl->params;
     for (; x && y; x=x->next,y=y->next)
@@ -202,15 +221,24 @@ static bool signature(Comparison *m, const Type *a, const Type *b) {
     return !x && !y;
 }
 
+static bool signature(Comparison *m, const Type *a, const Type *b) {
+    if (a->representation != b->representation) return false;
+    if (closure(a)) return a->decl == b->decl;
+    return invocation(m,a,b);
+}
+
 static bool compare_types(Comparison *m, const Type *a, const Type *b) {
     if (++m->calls > 1000000) return false;
     if (a == b) return true;
     if (!a || !b || a->kind != b->kind || a->flags != b->flags) return false;
     switch (a->kind) {
-    case TY_FN:
+    case TY_OPTION: case TY_RESULT: case TY_FN:
         for (unsigned i=0; i<m->used && i<256; i++)
             if (m->matches[i].a == a && m->matches[i].b == b) return true;
-        if (!signature(m,a,b)) return false;
+        if (a->kind == TY_FN) {
+            if (a->effects.declared != b->effects.declared || !signature(m,a,b)) return false;
+        } else if (!compare_types(m,a->elem,b->elem) || !compare_types(m,a->error,b->error))
+            return false;
         m->matches[m->used++ % 256] = (Match){a,b};
         return true;
     case TY_ARRAY: case TY_PTR: case TY_SLICE:
@@ -229,6 +257,7 @@ bool same_type(const Type *a, const Type *b) {
 /* Check aggregate size independently of host integer wrap. Scalar slots are
  * at most eight bytes. The native target cannot address more than PTRDIFF_MAX. */
 static uint64_t storage(Checker *c, Node *at, Type *t) {
+    if (is_tagged(t)) return t->size_bytes;
     if (t->kind == TY_ARRAY) {
         uint64_t size = storage(c,at,t->elem);
         if (t->length > INT64_MAX / size) BAD(at,"Array size overflows target address space");
@@ -265,6 +294,44 @@ static void unique_fields(Checker *c, Node *n) {
     }
 }
 
+static Type *tagged(Checker *c, Node *at, Type *success, Type *error) {
+    Type *t = type(c,error ? TY_RESULT : TY_OPTION,error ? "Result" : "Option");
+    t->elem = success;
+    t->error = error;
+    storable(c,at,success);
+    include_type(c,at,t,success);
+    uint64_t payload = storage(c,at,success);
+    if (error) {
+        storable(c,at,error);
+        include_type(c,at,t,error);
+        uint64_t other = storage(c,at,error);
+        if (other > payload) payload = other;
+    }
+    if (payload > INT64_MAX - 8) BAD(at,"Tagged value overflows target address space");
+    t->size_bytes = payload + 8;
+    return t;
+}
+
+static unsigned declared_effects(Checker *c, Node *n) {
+    unsigned bound = EFFECT_UNKNOWN;
+    if (n->flags & F_EFFECTS) {
+        bound = 0;
+        EACH(a,n->effect_names) {
+            unsigned mask = 0;
+            for (unsigned i=0; effect_names[i]; ++i)
+                if (IS(a->name,effect_names[i])) mask = 1u << i;
+            if (IS(a->name,"external_write")) mask = EFFECT_EXTERNAL;
+            if (!mask) FAIL(a,"E0600","Unknown effect '%s'",a->name);
+            if (bound & mask) FAIL(a,"E0600","Duplicate effect '%s'",a->name);
+            bound |= mask;
+        }
+    }
+    if (n->flags & F_NOALLOC) bound &= EFFECT_ALL & ~EFFECT_ALLOC;
+    if (n->flags & F_NOBLOCK) bound &= EFFECT_ALL & ~EFFECT_BLOCK;
+    if (n->flags & F_PURE) bound = 0;
+    return bound;
+}
+
 static Type *resolve(Checker *c, Node *n) {
     if (n->type) return n->type;
     if (n->state || ++c->depth > 256) BAD(n,"Recursive or excessively nested type");
@@ -272,6 +339,16 @@ static Type *resolve(Checker *c, Node *n) {
     Type *t = NULL;
     switch (n->kind) {
     case N_TYPE: {
+        if (n->type_args) {
+            Node *a = n->type_args;
+            if (IS(n->name,"Option") && !a->next) {
+                t = tagged(c,n,resolve(c,a),NULL);
+            } else if (IS(n->name,"Result") && a->next && !a->next->next) {
+                Type *ok = resolve(c,a);
+                t = tagged(c,n,ok,resolve(c,a->next));
+            } else BAD(n,"Expected Option<T> or Result<T,E>");
+            break;
+        }
         for (size_t i=0; i<sizeof primitives / sizeof *primitives; i++)
             if (IS(n->name,primitives[i].name)) t = &primitives[i];
         if (!t) {
@@ -320,11 +397,11 @@ static Type *resolve(Checker *c, Node *n) {
     case N_LAMBDA: case N_FUNC: case N_FN_TYPE:
         t = type(c,TY_FN,"function");
         t->decl = n;
-        t->flags = n->flags & (F_PURE | F_NOALLOC | F_TERMINATES);
+        t->flags = n->flags & (F_PURE | F_NOALLOC | F_TERMINATES | F_EFFECTS | F_NOBLOCK);
         if (t->flags & F_PURE) t->flags |= F_NOALLOC;
-        t->representation = n->captures ? CALL_CLOSURE : CALL_THIN;
-        t->effects.declared = (t->flags & F_PURE) ? 0 :
-            (t->flags & F_NOALLOC) ? EFFECT_EXTERNAL : EFFECT_UNKNOWN;
+        t->representation = n->flags & F_FN_REF ? CALL_BORROWED :
+                            n->captures ? CALL_CLOSURE : CALL_THIN;
+        t->effects.declared = declared_effects(c,n);
         if (n->kind == N_FN_TYPE) t->effects.inferred = EFFECT_UNKNOWN;
         t->effects.published = t->effects.declared;
         t->elem = resolve(c,n->type_ref);
@@ -382,12 +459,10 @@ static Type *slot_type(Checker *c, Type *t) {
     return slot;
 }
 
-static bool assignable(Checker *c, Node *n, Type *target, Type *src) {
-    if (same_type(target,src)) return true;
-    if (target->kind != TY_FN || src->kind != TY_FN) return false;
+static bool convert_function(Checker *c, Node *n, Type *target, Type *src, bool erase) {
     Comparison m;
     m.used = m.calls = 0;
-    if (!signature(&m,target,src)) return false;
+    if (erase ? !invocation(&m,target,src) : !signature(&m,target,src)) return false;
     if ((target->flags & F_TERMINATES) && !(src->flags & F_TERMINATES)) return false;
     unsigned required = target->effects.declared;
     if (!(src->effects.declared & ~required)) return true;
@@ -396,6 +471,12 @@ static bool assignable(Checker *c, Node *n, Type *target, Type *src) {
     *p = (Conversion){n,&src->effects,required,c->conversions};
     c->conversions = p;
     return true;
+}
+
+static bool assignable(Checker *c, Node *n, Type *target, Type *src) {
+    if (same_type(target,src)) return true;
+    return target->kind == TY_FN && src->kind == TY_FN &&
+           convert_function(c,n,target,src,false);
 }
 
 static void effect(Checker *c, unsigned effects) {
@@ -426,6 +507,7 @@ static bool temporary(Node *n) {
 static Type *value(Checker *c, Node *n, Type *expected) {
     Type *t = expr(c,n,expected);
     if (t == VOID || t->kind == TY_ARENA) BAD(n,"Expected a value");
+    if (callback_ref(t)) RESOURCE(n,"Borrowed callbacks cannot escape a parameter");
     if (owner(t) && !temporary(n)) RESOURCE(n,"Named owner requires an explicit move");
     if (borrowed(t) && (t->flags & F_MUT) && n->kind == N_ID)
         RESOURCE(n,"Exclusive borrow cannot be copied");
@@ -476,15 +558,46 @@ static Type *builtin(Checker *c, Node *n, Type *expected) {
     return t;
 }
 
+static bool erasure(Checker *c, Node *n) {
+    return n->kind == N_CALL && !n->type_args && n->left->kind == N_ID &&
+           IS(n->left->name,"borrow_fn") && !lookup(c,n->module,n->left->name);
+}
+
+/* Only an immediate argument can construct the pair. A plain slot may be
+ * rebound, so its declared effects must suffice. A concrete closure has a
+ * unique implementation whose inferred effects are checked at fixed point. */
+static void callback_argument(Checker *c, Node *n, Type *target) {
+    if (!erasure(c,n)) {
+        expr(c,n,target);
+        if (n->kind != N_ID || !n->binding || n->binding->kind != N_PARAM)
+            BAD(n,"Expected a forwarded callback parameter or borrow_fn(binding)");
+        return;
+    }
+    Node *a = n->args;
+    if (!a || a->next || a->kind != N_ID) BAD(n,"borrow_fn requires one local function binding");
+    Type *src = expr(c,a,NULL);
+    if (src->kind != TY_FN || callback_ref(src) || !a->binding ||
+        (a->binding->kind != N_LOCAL && a->binding->kind != N_PARAM))
+        BAD(a,"Expected an addressable local plain function or concrete closure");
+    if (!convert_function(c,a,target,src,true))
+        BAD(a,"Incompatible borrowed callback signature, contracts or effects");
+    n->kind = N_BORROW_FN;
+    n->type = target;
+}
+
+#include "generic.h"
+
 static Type *call(Checker *c, Node *n, Type *expected) {
     if (c->clause) BAD(n,"Calls are forbidden in specifications and constants");
-    if (n->left->kind == N_ID && intrinsic(n->left->name)) return builtin(c,n,expected);
-    Type *f = expr(c,n->left,NULL);
+    if (erasure(c,n)) RESOURCE(n,"borrow_fn is only valid as a callback argument");
+    if (!n->type_args && n->left->kind == N_ID && intrinsic(n->left->name)) return builtin(c,n,expected);
+    Type *f = n->type_args ? instantiate(c,n) : expr(c,n->left,NULL);
     if (f->kind != TY_FN) BAD(n,"Expected a callable value");
     Node *p = f->decl->params;
     EACH(a,n->args) {
         if (!p) BAD(a,"Too many arguments");
-        if (borrowed(p->type)) {
+        if (callback_ref(p->type)) callback_argument(c,a,p->type);
+        else if (borrowed(p->type)) {
             Type *actual = expr(c,a,NULL);
             bool implicit = owner(actual) && a->kind == N_ID && p->type->kind == TY_PTR &&
                 !(p->type->flags & F_MUT) && same_type(p->type->elem,actual->elem);
@@ -574,6 +687,7 @@ static Node *qualified_expr(Checker *c, Node *n) {
 }
 
 static Type *reference(Checker *c, Node *n, Node *d) {
+    if (d->type_params) BAD(n,"Generic function '%s' requires explicit type arguments",d->name);
     if (d->kind != N_CONST && d->kind != N_FUNC && d->kind != N_PARAM &&
         d->kind != N_CAPTURE && d->kind != N_LOCAL && d->kind != N_ARENA)
         BAD(n,"Expected a value for '%s'",n->name);
@@ -626,7 +740,7 @@ static Type *aggregate(Checker *c, Node *n, Type *expected) {
         storage(c,n,t);
         return t;
     }
-    Node *d = n->binding = named(c,n);
+    Node *d = n->binding ? n->binding : (n->binding = named(c,n));
     if ((d->kind != N_STRUCT && d->kind != N_ALIAS) || d->type->kind != TY_STRUCT)
         BAD(n,"Expected a record name");
     Node *p = d->type->decl->params;
@@ -640,13 +754,69 @@ static Type *aggregate(Checker *c, Node *n, Type *expected) {
     return d->type;
 }
 
+/* These are contextual names. A visible declaration always wins, including
+ * after a live edit adds a declaration to a previously checked module. */
+static Node *constructor(Checker *c, Node *n) {
+    Node *id;
+    if (n->kind == N_ID && IS(n->name,"None")) id = n;
+    else if (n->kind == N_CALL && !n->type_args && n->left->kind == N_ID) {
+        id = n->left;
+        if (!IS(id->name,"Ok") && !IS(id->name,"Err") && !IS(id->name,"Some"))
+            return NULL;
+    } else return NULL;
+    return lookup(c,id->module,id->name) ? NULL : id;
+}
+
+/* True is always the branch yielding the payload of a successful '?'. */
+static bool tag(Checker *c, Node *at, Type *t) {
+    if (t->kind == TY_OPTION) {
+        if (IS(at->name,"Some")) return true;
+        if (IS(at->name,"None")) return false;
+    } else if (t->kind == TY_RESULT) {
+        if (IS(at->name,"Ok")) return true;
+        if (IS(at->name,"Err")) return false;
+    }
+    BAD(at,"Invalid alternative '%s' for %s",at->name,t->name);
+}
+
+static Type *variant(Checker *c, Node *n, Node *id, Type *expected) {
+    if (c->clause || !is_tagged(expected)) BAD(n,"Expected an Option or Result type for '%s'",id->name);
+    bool success = tag(c,id,expected);
+    Type *payload = success ? expected->elem : expected->error;
+    if (payload) {
+        if (!n->args || n->args->next) BAD(n,"'%s' requires one payload",id->name);
+        value(c,n->args,payload);
+    }
+    n->name = id->name;
+    n->kind = N_VARIANT;
+    n->value = success;
+    n->variant_callee = n->left;
+    n->left = NULL;
+    return expected;
+}
+
+static Type *propagate(Checker *c, Node *n, Type *expected) {
+    if (c->clause || !c->fn) BAD(n,"Propagation is forbidden in specifications and constants");
+    Type *ret = c->fn->type->elem;
+    if (!is_tagged(ret)) BAD(n,"Propagation requires an Option or Result return type");
+    Type *hint = NULL;
+    if (expected && constructor(c,n->left)) hint = tagged(c,n,expected,ret->error);
+    Type *operand = expr(c,n->left,hint);
+    if (operand->kind != ret->kind || !same_type(operand->error,ret->error))
+        BAD(n,"Propagation requires the same variant family and error type");
+    return operand->elem;
+}
+
 static Type *expr(Checker *c, Node *n, Type *expected) {
     if (++c->depth > 512) BAD(n,"Expression nesting limit exceeded");
     if (c->clause && (n->kind == N_ARRAY || n->kind == N_RECORD || n->kind == N_LAMBDA ||
                       n->kind == N_INDEX || (n->kind == N_CAST && c->clause != N_CONST)))
         BAD(n,"Forbidden expression in specification or constant");
+    Node *id = constructor(c,n);
     Type *t = NULL;
-    switch (n->kind) {
+    if (id) t = variant(c,n,id,expected);
+    else switch (n->kind) {
+    case N_TRY: t = propagate(c,n,expected); break;
     case N_INT:
         t = expected && expected->kind == TY_INT ? expected : I32;
         literal(c,n,t);
@@ -687,8 +857,13 @@ static Type *expr(Checker *c, Node *n, Type *expected) {
     default: BAD(n,"Expected an expression");
     }
     n->type = t;
-    if (expected && !assignable(c,n,expected,t))
+    if (expected && !assignable(c,n,expected,t)) {
+        if (t->kind == TY_FN && expected->kind == TY_FN)
+            BAD(n,"Incompatible callable representation, signature, contracts or effects");
+        if (is_tagged(t) && t->kind == expected->kind)
+            BAD(n,"Incompatible %s payload types",t->name);
         BAD(n,"Expected %s, got %s",expected->name,t->name);
+    }
     c->depth--;
     return t;
 }
@@ -773,10 +948,36 @@ static void clause(Checker *c, Node *n) {
     c->clause = 0;
 }
 
+static bool match_arms(Checker *c, Node *n) {
+    Type *t = n->type = expr(c,n->left,NULL);
+    if (!is_tagged(t)) BAD(n->left,"match requires Option or Result");
+    unsigned seen = 0;
+    bool leaves = true;
+    EACH(a,n->args) {
+        a->value = tag(c,a,t);
+        unsigned bit = 1u << a->value;
+        if (seen & bit) BAD(a,"Repeated match arm '%s'",a->name);
+        seen |= bit;
+        Type *payload = a->value ? t->elem : t->error;
+        if (!!payload != !!a->params)
+            BAD(a,"Expected %s binding for '%s'",payload ? "one" : "no",a->name);
+        Symbol *saved = c->locals;
+        if (payload) {
+            a->params->type = payload;
+            bind(c,a->params,false);
+        }
+        if (!block(c,a->body)) leaves = false;
+        c->locals = saved;
+    }
+    if (seen != 3) BAD(n,"Non-exhaustive match");
+    return leaves;
+}
+
 /* Return true iff control cannot fall through to the next statement. */
 static bool statement(Checker *c, Node *n) {
     switch (n->kind) {
     case N_BLOCK: return block(c,n);
+    case N_MATCH: return match_arms(c,n);
     case N_CHECK: expr(c,n->left,BOOL); break;
     case N_PROVE: clause(c,n); break;
     case N_LOCAL: {
@@ -856,8 +1057,8 @@ static void function(Checker *c, Node *n) {
         Node *d = cap->binding = named(c,cap);
         if (d->kind != N_LOCAL && d->kind != N_PARAM && d->kind != N_CAPTURE)
             BAD(cap,"Expected a local capture");
-        if (owner(d->type) || (d->type->flags & F_MUT) || closure(d->type))
-            RESOURCE(cap,"Cannot capture a linear value or local closure");
+        if (owner(d->type) || (d->type->flags & F_MUT) || closure(d->type) || callback_ref(d->type))
+            RESOURCE(cap,"Cannot capture a linear value, local closure or borrowed callback");
         cap->index = i++;
         cap->type = d->type;
     }
@@ -907,7 +1108,10 @@ static void effects(Checker *c) {
         n->effects = summary->inferred;
         if (summary->inferred & ~summary->declared)
             FAIL(n,"E0600","Function violates its %s promise",
-                 n->flags & F_PURE ? "#pure" : "#noalloc");
+                 n->flags & F_PURE ? "#pure" :
+                 (n->flags & F_NOALLOC) && (summary->inferred & EFFECT_ALLOC) ? "#noalloc" :
+                 (n->flags & F_NOBLOCK) && (summary->inferred & EFFECT_BLOCK) ? "#noblock" :
+                 "#effects");
     }
     for (Conversion *p=c->conversions; p; p=p->next)
         if (p->source->inferred & ~p->required) FAIL(p->at,"E0600","Incompatible function effects");
@@ -918,6 +1122,7 @@ static void check(Checker *c, Module *root, bool require_main) {
         m->symbols = arena_alloc(c->ctx,sizeof(Symbols));
         EACH(p,m->imports) bind(c,p,true);
         EACH(d,m->decls) bind(c,d,true);
+        collect_templates(c,m);
     }
     for (Module *m=c->ctx->modules; m; m=m->next)
         EACH(d,m->decls) resolve(c,d);
@@ -937,13 +1142,29 @@ static void check(Checker *c, Module *root, bool require_main) {
     for (Symbol *s=c->contracts; s; s=s->next) contract(c,s->decl);
     for (Module *m=c->ctx->modules; m; m=m->next)
         EACH(d,m->decls) if (d->kind == N_FUNC) function(c,d);
+    check_instances(c);
     effects(c);
     for (Symbol *s=c->functions; s; s=s->next) check_ownership(c->ctx,s->decl);
 }
 
 bool check_program(Context *ctx, Module *root, bool require_main) {
-    Checker checker = { .ctx=ctx };
     if (ctx->errors || ctx->failed) return false;
-    if (!setjmp(checker.stop)) check(&checker,root,require_main);
+    Checker *c = arena_alloc(ctx,sizeof *c);
+    c->ctx = ctx;
+    if (!setjmp(c->stop)) check(c,root,require_main);
+    else {
+        /* Use spans complement the diagnostic on the template body. Avoid
+         * repeating identical locations along an expanding recursive chain. */
+        unsigned notes = 0;
+        Node *last = NULL;
+        for (Node *fn=c->instance; fn && notes < 8; fn=fn->generic_parent) {
+            Node *use = fn->generic_use;
+            if (last && last->span.source == use->span.source &&
+                last->span.start == use->span.start) continue;
+            diagnose(ctx,use->span,"E0400","While specializing '%s'",fn->generic_origin->name);
+            last = use;
+            ++notes;
+        }
+    }
     return !ctx->errors && !ctx->failed;
 }
