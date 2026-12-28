@@ -285,6 +285,7 @@
 - docs/0.85.md
 - docs/0.86.md
 - docs/0.87.md
+- docs/0.88.md
 - docs/0.9.md
 - docs/acceptance.md
 - docs/addendum-001.md
