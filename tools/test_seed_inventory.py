@@ -242,6 +242,89 @@ def exercise(folder, cli, zero):
         denied = run(cli, "prove", path, "--json")
         assert denied.returncode == 1 and b'"inventory"' not in denied.stdout
 
+    # Direct construction and propagation bind immutable payloads.
+    # Mutating the Boolean parameter must not change its entry snapshot.
+    tagged = """module flow;
+        #terminates i32 payload(){
+            Result<i32,bool> r=Ok(41);
+            match(r) {
+                Ok(x)=>{#prove(x==41);return x+1;}
+                Err(e)=>{#prove(false);return 0;}
+            }
+        }
+        #terminates Option<i32> copy(Option<i32> r, bool g) #requires(g) #ensures(g) {
+            g=false;
+            i32 a=r?;
+            match(r) {
+                Some(b)=>{#prove(a==b);return Some(a);}
+                None=>{#prove(false);return None;}
+            }
+        }
+        Option<bool> short_circuit(bool b) #ensures(!b) {
+            bool result_value=b && None?;
+            return Some(result_value);
+        }
+    """
+    path.write_text(tagged)
+    for flags, status in [((),0), (("--strict",),1), (("--timeout","0"),1)]:
+        actual, expected = compare(path, *flags, status=status)
+        # Site numbering can differ because the seed selects ungenerated
+        # sites immediately. Check site content above and path details here.
+        def paths(result):
+            return [{k:v for k,v in row.items() if k!="siteId"} for row in result["obligations"]]
+        assert paths(actual) == paths(expected)
+        assert actual["proved"] == (0 if "--timeout" in flags else 8)
+    app = tagged + "i32 main(){auto a=copy(None,true);return payload();}"
+    path.write_text(app)
+    assert run(zero,"run",path).returncode == 42
+    for level in ("0","2"):
+        assert run(cli,"run",path,"--opt",level).returncode == 42
+    edits = [
+        ("Ok(41)", "Ok(43)"), ("Ok(41)", "Err(false)"),
+        ("x==41", "x==42"), ("return x+1", "return x+2147483647"),
+        ("match(r) {", "r=Err(false);match(r) {"),
+        ("#prove(x==41);", "x=42;#prove(x==41);"),
+        ("#prove(x==41);", "auto ref=&mut x; *ref=42;#prove(x==41);"),
+        ("i32 a=r?;", "i32 a=r?;r=None;"),
+        ("i32 a=r?;", "i32 a=r?;a=0;"),
+        ("i32 a=r?;", "i32 a=1; if(g){i32 discarded=r?;}"),
+        ("g=false;", "g=false;#prove(g);"),
+        ("#requires(g)", "#requires(!g)"), ("#ensures(g)", "#ensures(!g)"),
+        ("#prove(a==b);", "{i32 a=1;#prove(a==b);}"),
+        ("#prove(a==b);", "{i32 b=1;#prove(a==b);}"),
+        ("#prove(a==b);", "auto ref=&mut b; *ref=1;#prove(a==b);"),
+        ("#prove(a==b);", "#prove(a!=b);"),
+    ]
+    with subprocess.Popen([cli.with_name("c100-ir"),"--live",path], text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={"PATH":""}) as child:
+        def request(command):
+            print(command, file=child.stdin, flush=True)
+            return json.loads(child.stdout.readline())
+
+        try:
+            assert json.loads(child.stdout.readline())["ok"]
+            for old, new in edits:
+                path.write_text(app.replace(old,new,1))
+                diagnostics = []
+                for cc in (zero, cli):
+                    result = run(cc,"check",path,"--json")
+                    assert result.returncode == 1, (cc,old,new)
+                    diagnostics.append(json.loads(result.stdout)["diagnostics"][0]["code"])
+                assert diagnostics[0] == diagnostics[1]
+                report_error = run(cli,"prove",path,"--json")
+                assert report_error.returncode == 1 and b'"inventory"' not in report_error.stdout
+                failure = request("reload 1")
+                assert not failure["ok"] and failure["diagnostics"][0]["code"] == diagnostics[0]
+                assert request("call main")["value"] == 42
+            path.write_text(app.replace("41","42"))
+            assert request("reload 1")["revision"] == 2
+            assert request("call main")["value"] == 43
+            print("quit", file=child.stdin, flush=True)
+            assert child.wait(timeout=5) == 0
+        finally:
+            if child.poll() is None:
+                child.kill()
+
     # A continue reaches the same clauses as a normal iteration end.
     # A break or return does not. Sites are selected in both cases.
     def ordered(data):
