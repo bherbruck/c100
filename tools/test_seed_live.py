@@ -191,6 +191,35 @@ i32 main(){return math.clamp(tick(40),0,100);}
                     if proc.poll() is None:
                         proc.kill()
 
+        # Single-file project sessions share the watch reuse plan.
+        # Locks still gate an exact hit, including after a failed edit.
+        solo = """module solo;
+i32 tick(i32 n){return n+2;}
+i32 main(){return tick(40);}
+"""
+        save(entry, solo)
+        issue()
+        approved = lock.read_text()
+        with session(locked) as request:
+            assert request("step tick")["value"] == 2
+            save(entry, solo.replace("n+2", "n+3"))
+            changed = request("reload 1")
+            assert changed["semantic_reused"] == (0 if native else 1), changed
+            assert request("call @2")["value"] == 43
+            save(entry, solo.replace("n+2", "n+x"))
+            assert request("reload 2", False)["revision"] == 2
+            assert request("step @1")["value"] == 5
+            save(entry, solo.replace("n+2", "n+3"))
+            save(lock, "invalid")
+            assert request("reload 2", False)["revision"] == 2
+            save(lock, approved)
+            same = request("reload 2")
+            assert same["semantic_reused"] == (0 if native else 2), same
+            assert request("call main")["value"] == 43
+        lock.unlink()
+        pins.rmdir()
+        save(entry, app)
+
         with session(args) as request:
             assert request("handle tick")["handle"] == "@1"
             assert request("handle main")["handle"] == "@2"
@@ -422,7 +451,10 @@ i32 main(){return math.clamp(tick(40),0,100);}
         save(entry, "module bare; i32 read(){return 42;}")
         with session(args) as request:
             assert request("call read")["value"] == 42
-            assert request("reload 1")["semantic_reused"] == 0
+            assert request("reload 1")["semantic_reused"] == (0 if native else 1)
+            save(entry, "module bare; import missing; i32 read(){return 42;}")
+            assert request("reload 2", False)["diagnostics"][0]["code"] == "E0301"
+            assert request("call @1")["value"] == 42
             save(entry, "module bare; i32 read(){return 43;}")
             assert request("reload 2")["semantic_checked"] == 1
             assert request("call @1")["value"] == 43
