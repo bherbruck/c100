@@ -111,6 +111,7 @@ void num(i32 n) { if (reg(ALIAS_CHECK) == 0 && ((io_mode() < 8 && io_mode() != 1
 void fail(i32 code, i32 begin, i32 end) {
     // VM traps must refer to the defining file, even when a caller in
     // another module invokes a guard. Source diagnostics use graph offsets.
+    if (liveMode()) { liveReject(code,begin,end); }
     if (code < 0 && vmProject()) {
         i32 m = reg(MODULE_HEAD);
         i32 base = 0;
@@ -7650,7 +7651,8 @@ Number constantValue(i32 s, i32 depth) {
 // targets are live. Nothing runs until all bodies and proofs succeed.
 bool evaluating() { return io_mode() == 51 || io_mode() == 53 || io_mode() == 55; }
 bool vmProject() { return io_mode() >= 52 && io_mode() <= 55; }
-bool interpreting() { return io_mode() == 50 || io_mode() == 51 || vmProject(); }
+bool liveMode() { return io_mode() == 56; }
+bool interpreting() { return io_mode() == 50 || io_mode() == 51 || vmProject() || liveMode(); }
 
 void vmProfile(i32 t) {
     while (kind(t) != 0) {
@@ -7740,6 +7742,7 @@ void vmEmit(i32 op, i32 arg, i32 t) {
 }
 
 void vmBegin(i32 s, i32 k, i32 count) {
+    if (liveMode()) { liveRemember(s); }
     if (k != VOID) { vmType(k,s); }
     // Keep the selected declaration outside the 512 two-word frames.
     if (evaluating() && reg(MODULE_ID) == 1 && io_get(VM_FRAME,1025) == 0 && vmMatches(s)) { set(VM_FRAME,1024,s); }
@@ -8143,6 +8146,7 @@ i32 vmArgument(i32 pos, i32 ty, i32 index) {
 }
 
 i32 vmSelect() {
+    if (liveMode()) { return liveTarget(); }
     if (!evaluating()) { return reg(ENTRY); }
     i32 s = io_get(VM_FRAME,1024);
     if (s == 0) { fail(0,0,0); }
@@ -8160,6 +8164,309 @@ i32 vmSelect() {
     return s;
 }
 
+// The parent retains the checked module, the revision and one i32.
+// Compiling and executing each run in an isolated child. Only successful
+// checks publish a new mapping. A trapping step cannot publish state.
+const i32 LIVE_COUNT = 1026;
+const i32 LIVE_NAMES = 1027;
+
+void liveRemember(i32 s) {
+    if (reg(TEMPLATES) != 0) { reject(700,s); }
+    i32 n = io_get(VM_FRAME,LIVE_COUNT);
+    if (n >= 65536) { reject(200,s); }
+    set(VM_FRAME,LIVE_NAMES+n,s);
+    set(VM_FRAME,LIVE_COUNT,n+1);
+}
+
+void liveSend(i32 index,i32 value) { i32 sent = io_lock(17,index,value); }
+i32 liveRead(i32 index) { return io_lock(16,index,0); }
+void liveEnd(i32 status) { i32 stopped = io_lock(13,status,0); }
+void liveReject(i32 code,i32 lo,i32 hi) {
+    liveSend(0,code);
+    liveSend(1,lo);
+    liveSend(2,hi);
+    liveEnd(1);
+}
+
+i32 liveOld(i32 bank,i32 index) { return io_lock(14,bank,index); }
+
+bool liveSameToken(i32 i,i32 j) {
+    if (kind(i) != liveOld(KIND,j)) { return false; }
+    i32 a = start(i);
+    i32 b = liveOld(START,j);
+    if (finish(i)-a != liveOld(END,j)-b) { return false; }
+    while (a < finish(i)) {
+        if (io_read(a) != io_lock(15,b,0)) { return false; }
+        a = a+1;
+        b = b+1;
+    }
+    return true;
+}
+
+// Find the outer brace from the checked closing token. Contracts may
+// contain aggregate constructors with their own braces.
+i32 liveOpen(i32 end,bool old) {
+    i32 level = 1;
+    while (end > 1) {
+        end = end-1;
+        i32 k = 0;
+        if (old) { k = liveOld(KIND,end); } else { k = kind(end); }
+        if (k == 125) { level = level+1; }
+        if (k == 123) { level = level-1; }
+        if (level == 0) { return end; }
+    }
+    return 0;
+}
+
+bool liveCompatible() {
+    i32 count = io_get(VM_FRAME,LIVE_COUNT);
+    if (count != liveOld(VM_FRAME,LIVE_COUNT)) { return false; }
+    i32 n = 0;
+    i32 i = 1;
+    i32 j = 1;
+    while (n < count) {
+        i32 s = io_get(VM_FRAME,LIVE_NAMES+n);
+        i32 prior = liveOld(VM_FRAME,LIVE_NAMES+n);
+        if (inferredBound(s) != liveOld(VALUE,prior-1)) { return false; }
+        i32 last = io_get(VALUE,s+1);
+        i32 previous = liveOld(VALUE,prior+1);
+        i32 brace = liveOpen(last,false);
+        i32 oldBrace = liveOpen(previous,true);
+        if (brace <= s || oldBrace <= prior || brace-i != oldBrace-j) { return false; }
+        while (i < brace) {
+            if (!liveSameToken(i,j)) { return false; }
+            i = i+1;
+            j = j+1;
+        }
+        i = last+1;
+        j = previous+1;
+        n = n+1;
+    }
+    while (kind(i) != 0) {
+        if (!liveSameToken(i,j)) { return false; }
+        i = i+1;
+        j = j+1;
+    }
+    return liveOld(KIND,j) == 0;
+}
+
+i32 liveNumber(i32 pos) {
+    i32 n = 0;
+    if (vmByte(pos) <= 0) { return -1; }
+    while (vmByte(pos) > 0) {
+        i32 d = vmByte(pos)-48;
+        if (d < 0 || d > 9 || n > (2147483647-d)/10) { return -1; }
+        n = n*10+d;
+        pos = pos+1;
+    }
+    return n;
+}
+
+i32 liveAfter(i32 pos) {
+    while (vmByte(pos) > 0) { pos = pos+1; }
+    return pos+1;
+}
+
+i32 liveIndex() {
+    i32 pos = liveAfter(0);
+    i32 count = io_get(VM_FRAME,LIVE_COUNT);
+    if (vmByte(pos) == 64) {
+        i32 slotNumber = liveNumber(pos+1);
+        if (slotNumber > 0 && slotNumber <= count) { return slotNumber; }
+        return 0;
+    }
+    i32 n = 0;
+    while (n < count) {
+        i32 s = io_get(VM_FRAME,LIVE_NAMES+n);
+        i32 i = 0;
+        while (start(s)+i < finish(s) && io_read(start(s)+i) == vmByte(pos+i)) { i = i+1; }
+        if (start(s)+i == finish(s) && vmByte(pos+i) == 0) { return n+1; }
+        n = n+1;
+    }
+    return 0;
+}
+
+i32 liveTarget() {
+    i32 s = liveRead(4);
+    i32 ty = io_get(SYMBOL,s);
+    i32 count = io_get(ARITY,s);
+    i32 pos = liveAfter(liveAfter(0));
+    i32 p = firstType(s);
+    if (liveRead(5) == 2) {
+        if (ty != I32 || count != 1 || bindingType(typeEnd(p)+1) != I32 ||
+            pos != io_async(-2,-2)) { liveReject(10002,0,0); }
+        vmPut(0,vmGet(262143));
+        return s;
+    }
+    if (ty != VOID && ty != BOOL && integerWidth(ty) == 0) { fail(0,0,0); }
+    i32 i = 0;
+    while (i < count) {
+        pos = vmArgument(pos,bindingType(typeEnd(p)+1),i);
+        p = nextType(p);
+        i = i+1;
+    }
+    if (pos != io_async(-2,-2)) { fail(0,0,0); }
+    return s;
+}
+
+void liveResult(i32 ty) {
+    liveSend(0,ty);
+    liveSend(1,io_get(VM_HIGH,0));
+    liveSend(2,io_get(VM_MID,0));
+    liveSend(3,io_get(VM_LOW,0));
+    liveEnd(0);
+}
+
+i32 liveCommand() {
+    if (vmByte(0) == 99 && vmByte(1) == 97 && vmByte(2) == 108 && vmByte(3) == 108 && vmByte(4) == 0) { return 1; }
+    if (vmByte(0) == 115 && vmByte(1) == 116 && vmByte(2) == 101 && vmByte(3) == 112 && vmByte(4) == 0) { return 2; }
+    if (vmByte(0) == 104 && vmByte(1) == 97 && vmByte(2) == 110 && vmByte(3) == 100 && vmByte(4) == 108 && vmByte(5) == 101 && vmByte(6) == 0) { return 3; }
+    if (vmByte(0) == 115 && vmByte(1) == 116 && vmByte(2) == 97 && vmByte(3) == 116 && vmByte(4) == 117 && vmByte(5) == 115 && vmByte(6) == 0) { return 4; }
+    if (vmByte(0) == 114 && vmByte(1) == 101 && vmByte(2) == 108 && vmByte(3) == 111 && vmByte(4) == 97 && vmByte(5) == 100 && vmByte(6) == 0) { return 5; }
+    if (vmByte(0) == 113 && vmByte(1) == 117 && vmByte(2) == 105 && vmByte(3) == 116 && vmByte(4) == 0) { return 6; }
+    return 0;
+}
+
+// Normalize whitespace to NUL separators and drain a whole malformed
+// line before processing another request.
+i32 liveLine() {
+    i32 n = 0;
+    bool space = true;
+    bool bad = false;
+    while (true) {
+        i32 c = io_lock(10,0,0);
+        if (c < 0) { return 6; }
+        if (c == 10) { break; }
+        if (c == 0 || n >= 32767) { bad = true; }
+        if (bad) { continue; }
+        if (c == 32 || c == 9 || c == 13) {
+            if (space) { continue; }
+            c = 0;
+        }
+        space = c == 0;
+        i32 stored = io_lock(11,c,n);
+        n = n+1;
+    }
+    if (bad || n == 0) { return 0; }
+    if (!space) { i32 ended = io_lock(11,0,n); }
+    i32 cmd = liveCommand();
+    if ((cmd == 4 || cmd == 6) && liveAfter(0) != io_async(-2,-2)) { return 0; }
+    return cmd;
+}
+
+void liveHeader(i32 rev,bool ok) {
+    /* {"schema":1,"revision": */ irText(2505047228301496699); irText(8346255529966508218); irText(15642376169); irNum(rev);
+    if (ok) { /* ,"ok":true */ irText(8495426972740735276); irChars(101000000); } else { /* ,"ok":false */ irText(7837276904540066092); irChars(115101000); }
+}
+
+void liveError(i32 rev,i32 code) {
+    liveHeader(rev,false);
+    if (code == 1) { /* ,"error":"stale revision" */ irText(4198985974691746092); irText(7342137529539049890); irText(153343171032310); }
+    if (code == 2) { /* ,"error":"unknown function" */ irText(4198985974691746092); irText(2368294715309931170); irText(2512374514449103590); }
+    if (code == 3) { /* ,"error":"invalid scalar arguments" */ irText(4198985974691746092); irText(2362603536578753698); irText(8269316546570514931); irText(19650089236265703); }
+    if (code == 4) { /* ,"error":"step expects i32(i32)" */ irText(4198985974691746092); irText(8138449859146234274); irText(2910679176165798373); irText(9213614569); }
+    if (code == 5) { /* ,"error":"incompatible interface" */ irText(4198985974691746092); irText(8413783410308002978); irText(7343606594119872873); irText(1195552306034); }
+    if (code == 6) { /* ,"error":"invalid command" */ irText(4198985974691746092); irText(2362603536578753698); irText(19583908907284451); }
+    if (code == 7) { /* ,"error":"worker failed" */ irText(4198985974691746092); irText(7368393866977475490); irText(1195288245473); }
+    if (code == 8) { /* ,"error":"source unavailable" */ irText(4198985974691746092); irText(8449200536107612578); irText(7837819601285918958); irChars(101034000); }
+    /* ,"diagnostics":[] */ irText(8349598109620834604); irText(52756570135131380);
+}
+
+void liveFailed(i32 rev,i32 workerStatus) {
+    if (workerStatus != 2) { liveError(rev,7); return; }
+    i32 code = liveRead(0);
+    if (code == 0) { liveError(rev,3); return; }
+    if (code == 10001) { liveError(rev,5); return; }
+    if (code == 10002) { liveError(rev,4); return; }
+    if (code == 10003) { liveError(rev,8); return; }
+    liveHeader(rev,false);
+    bool trap = code < 0;
+    if (trap) { /* ,"trap":"T */ irText(2482762702739280172); irChars(84000000); code = -code; }
+    else { /* ,"diagnostics":[{"code":"E */ irText(8349598109620834604); irText(2519603266027320564); irText(38995082572543971); }
+    if (code < 1000) { irByte(48); }
+    if (code < 100) { irByte(48); }
+    if (code < 10) { irByte(48); }
+    irNum(code);
+    /* ","start": */ irText(2515765133463557666); irChars(58000000); irNum(liveRead(1));
+    /* ,"end": */ irText(256282004640044); irNum(liveRead(2));
+    if (!trap) { /* }] */ irChars(125093000); }
+}
+
+void liveStatus(i32 rev,i32 checked) {
+    liveHeader(rev,true);
+    /* ,"reused":0,"proof_reused":0,"syntax_reused":0,"diagnostics":[],"semantic_reused":0,"semantic_checked": */ irText(2506701378319847724); irText(7412854167008122938); irText(4198924058717944159); irText(8702031415722153520); irText(4198924058717944159); irText(8060773793167611440); irText(6752840977296816755); irText(7631836716063314220); irText(2506701378319855587); irText(7981424377999333434); irText(7766342410333385972); irText(122204773);
+    irNum(checked);
+}
+
+i32 liveReload(i32 rev) {
+    i32 status = io_lock(12,1,0);
+    if (status == 0) {
+        if (io_lock(19,0,0) != 0) { liveReject(10003,0,0); }
+        save(LEX_NEXT,1);
+        i32 first = lex(0);
+        compile();
+        if (rev != 0 && !liveCompatible()) { liveReject(10001,0,0); }
+        liveEnd(0);
+    }
+    if (status != 1) { liveFailed(rev,status); return rev; }
+    liveStatus(rev+1,io_get(VM_FRAME,LIVE_COUNT));
+    return rev+1;
+}
+
+void liveCall(i32 rev,i32 cmd) {
+    i32 index = liveIndex();
+    if (index == 0) { liveError(rev,2); return; }
+    if (cmd == 3) {
+        if (liveAfter(liveAfter(0)) != io_async(-2,-2)) { liveError(rev,6); return; }
+        liveHeader(rev,true);
+        /* ,"handle":"@ */ irText(2507294597315170604); irChars(58034064); irNum(index); irByte(34);
+        return;
+    }
+    liveSend(4,io_get(VM_FRAME,LIVE_NAMES+index-1));
+    liveSend(5,cmd);
+    i32 status = io_lock(12,0,0);
+    if (status == 0) { vmExecute(); liveEnd(99); }
+    if (status != 1) { liveFailed(rev,status); return; }
+    set(VM_HIGH,0,liveRead(1));
+    set(VM_MID,0,liveRead(2));
+    set(VM_LOW,0,liveRead(3));
+    if (cmd == 2) { vmPut(262143,vmGet(0)); }
+    liveHeader(rev,true);
+    /* ,"value": */ irText(4198929004599546156);
+    if (liveRead(0) == VOID) { /* null */ irText(228276974); }
+    else { vmPrint(liveRead(0)); }
+}
+
+void liveFlush() {
+    irByte(125); irByte(10);
+    i32 wrote = io_lock(18,0,0);
+}
+
+i32 liveSession() {
+    i32 rev = liveReload(0);
+    liveFlush();
+    if (rev == 0) { return 1; }
+    while (true) {
+        i32 cmd = liveLine();
+        if (cmd == 6) { return 0; }
+        if (cmd == 0) { liveError(rev,6); }
+        if (cmd == 4) { liveStatus(rev,0); }
+        if (cmd == 5) {
+            i32 startArg = liveAfter(0);
+            if (liveNumber(startArg) != rev || rev >= 2147483647 ||
+                liveAfter(startArg) != io_async(-2,-2)) { liveError(rev,1); }
+            else {
+                Number state = vmGet(262143);
+                rev = liveReload(rev);
+                vmPut(262143,state);
+            }
+        }
+        if (cmd >= 1 && cmd <= 3) { liveCall(rev,cmd); }
+        liveFlush();
+    }
+    return 0;
+}
+
 void vmPrint(i32 ty) {
     if (ty == VOID) { /* void */ irText(211449846); }
     else {
@@ -8171,7 +8478,7 @@ void vmPrint(i32 ty) {
             irMagnitude(n.size);
         }
     }
-    irByte(10);
+    if (!liveMode()) { irByte(10); }
 }
 
 // The dispatch loop never recurses on the compiler's own stack. Each
@@ -8298,7 +8605,11 @@ void vmExecute() {
             base = io_get(VM_FRAME,depth*2+1);
             continue;
         }
-        if (op == VM_DONE) { vmPrint(io_get(SYMBOL,entry)); return; }
+        if (op == VM_DONE) {
+            if (liveMode()) { liveResult(io_get(SYMBOL,entry)); }
+            else { vmPrint(io_get(SYMBOL,entry)); }
+            return;
+        }
         reject(700,t);
     }
 }
@@ -16163,7 +16474,7 @@ void irLivePart4() {
     /* dispatch:\n */ irText(4238326667964904676); irChars(10000000);
     /*   %old = load ptr, ptr @live_active\n */ irText(2340327159059009568); irText(3235224462846097388); irText(8562383038462113824); irText(777956494283403237);
     /*   %has = icmp ne ptr %old, null\n */ irText(2340327671487615008); irText(8088912921852867049); irText(2331056352541555060); irText(2912631534);
-    /*   switch i32 %action, label %bad [i32 10, label %input i32 11, label %put i32 12, label %spawn i32 13, label %stop i32 14, label %previous i32 15, label %text i32 16, label %mail i32 17, label %mail i32 18, label %flush i32 19, label %fetch]\n */ irText(2364829225140932640); irText(7631788318078573033); irText(7839512471903352687); irText(3734448389836280480); irText(7116726461646262322); irText(8425042441994253925); irText(2330830003766097056); irText(8493952753657753836); irText(3198898252661018740); irText(8307596938297505312); irText(2334218423851938032); irText(7839512471903345073); irText(3734191656864109216); irText(7116726461654650930); irText(7632923618336847461); irText(3549058189294893807); irText(2367089200400438837); irText(3632053075308018213); irText(7333416423312431264); irText(7584540395555082348); irText(7050527480832596275); irText(7841760266929517282); irText(2330860790091674784); irText(7839804907782189292); irText(3549058189294713333); irText(2367089200400438841); irText(6042118092583717);
+    /*   switch i32 %action, label %bad [i32 0, label %none i32 10, label %input i32 11, label %put i32 12, label %spawn i32 13, label %stop i32 14, label %previous i32 15, label %text i32 16, label %mail i32 17, label %mail i32 18, label %flush i32 19, label %fetch]\n */ irText(2364829225140932640); irText(7631788318078573033); irText(7839512471903352687); irText(3734448389836280480); irText(7333416423312330802); irText(7584509784788389996); irText(7050527478953548083); irText(8494276300110508770); irText(3198335302707597428); irText(8091424156183721504); irText(3630606719000263285); irText(2684623863781462060); irText(3632053073695242355); irText(7333416423312382112); irText(7584558199012413548); irText(7050527480027289907); irText(8560159277365015266); irText(2334218423862392809); irText(7839512471903345329); irText(3734191796687540896); irText(7116726461658845234); irText(2367106761299080805); irText(7800429971659069929); irText(7621134186662424929); irText(3202275952381546604); irText(7370848215804442144); irText(2334218423839292140); irText(7839512471903345841); irText(773391115850715808);
     /* input:\n */ irText(46004715665257);
     /*   %i = load i32, ptr @pinpos\n */ irText(8059334375422644256); irText(8088660176701764193); irText(8061930756081465716); irChars(115010000);
     /*   %n = load i32, ptr @pincount\n */ irText(8059334375433130016); irText(8088660176701764193); irText(8054612406686988660); irText(22886261);
@@ -16740,7 +17051,7 @@ void compile() {
     if (reg(SELECT_TASK) != 0) {
         if (reg(TASK_ENTRY) == 0) { fail(400, 0, 0); }
     } else {
-        if (reg(ENTRY) == 0 && !evaluating() && !checkingOnly() && io_mode() != 4 && !makePin() && io_mode() != C_HEADER && io_mode() != IR_PROTOTYPES && !exportMode()) { fail(301, 0, 0); }
+        if (reg(ENTRY) == 0 && !liveMode() && !evaluating() && !checkingOnly() && io_mode() != 4 && !makePin() && io_mode() != C_HEADER && io_mode() != IR_PROTOTYPES && !exportMode()) { fail(301, 0, 0); }
     }
     if (irMode()) {
         irPrelude();
@@ -16759,6 +17070,7 @@ void compile() {
     replayAccuracy();
     adapters();
     proveTermination();
+    if (liveMode()) { return; }
     if (interpreting()) { vmExecute(); return; }
     if (irApi()) {
         if (reg(TAG_COUNT) != 0) { irTagPadding(); }
@@ -16781,6 +17093,7 @@ void compile() {
 }
 
 i32 main() {
+    if (liveMode()) { return liveSession(); }
     if (directoryMode()) { projectInput(); }
     save(LEX_NEXT, 1);
     i32 first = lex(0);
