@@ -66,6 +66,7 @@ const i32 PROOF_EXPR = 54;
 const i32 LAMBDA_HEAD = 55;
 const i32 LAMBDA_TAIL = 56;
 const i32 DESTINATION = 57;
+const i32 ADAPTERS = 58;
 const i32 CONV_BASE = 8192;
 
 // Additional indexed banks hold relative path bytes, visibility and
@@ -151,6 +152,9 @@ const i32 DECREASES = 320;
 const i32 TEMPLATE = 321;
 const i32 TYPE_ARG = 322;
 const i32 PROVE = 323;
+const i32 REF_SIG = 324;
+const i32 INLINE_REF = 325;
+const i32 ERASE = 326;
 const i32 APPLY = 58058;
 // Nominal IDs sit above every lexer code. The declaring token uniquely
 // identifies an enum even when another module uses the same spelling.
@@ -649,6 +653,24 @@ i32 declaredBound(i32 s) { return io_get(SYMBOL, s - 1); }
 i32 inferredBound(i32 s) { return io_get(VALUE, s - 1); }
 bool alias(i32 s) { return kind(s - 1) == TYPE; }
 
+// fn_ref and borrow_fn are contextual names. Ordinary declarations
+// and calls keep their spelling and lexical binding.
+bool refWord(i32 t) {
+    return kind(t) == ID && kind(t + 1) == 40 &&
+           word(t, /* fn_ref */ 102110095, 114101102) == 1;
+}
+
+bool callbackToken(i32 t) { return kind(t) == FN || kind(t) == REF_SIG; }
+
+bool callbackRef(i32 k) {
+    return k < 0 && (kind(-k) == REF_SIG || (alias(-k) && kind(-k + 2) == REF_SIG));
+}
+
+bool erasure(i32 t) {
+    return kind(t) == ID && kind(t + 1) == 40 &&
+           longWord(t, /* borrow_fn */ 98111114, 114111119, 95102110) == 1 && lookup(t) == 0;
+}
+
 #pure bool enumType(i32 k) { return k >= ENUM_BASE && k < STRUCT_BASE; }
 #pure bool recordType(i32 k) { return k >= STRUCT_BASE && k < ARRAY_BASE; }
 #pure bool arrayType(i32 k) { return k >= ARRAY_BASE && k < SLICE_BASE; }
@@ -758,7 +780,10 @@ i32 baseEnd(i32 t) {
     return t;
 }
 
-i32 typeEnd(i32 t) { return endAtDepth(t, 0); }
+i32 typeEnd(i32 t) {
+    if (kind(t) == INLINE_REF) { return io_get(OPERAND, t); }
+    return endAtDepth(t, 0);
+}
 
 i32 endAtDepth(i32 t, i32 depth) {
     if (tagSpelling(t)) {
@@ -820,6 +845,7 @@ i32 resolveBase(i32 t, i32 scope, i32 depth) {
 }
 
 i32 resolveType(i32 t, i32 scope, i32 depth) {
+    if (kind(t) == INLINE_REF) { return io_get(TYPE_BINDING, t); }
     if (tagSpelling(t)) {
         i32 k = io_get(TYPE_BINDING, t);
         if (k != 0) { return k; }
@@ -829,7 +855,7 @@ i32 resolveType(i32 t, i32 scope, i32 depth) {
         i32 b = 0;
         i32 middle = typeEnd(t + 2) + 1;
         if (middle != end) { b = resolveType(middle + 1, scope, depth + 1); }
-        if (sliceType(a) || sliceType(b)) { fail(500, start(t), finish(end)); }
+        if (sliceType(a) || sliceType(b) || callbackRef(a) || callbackRef(b)) { fail(500, start(t), finish(end)); }
         if (a < 0 || b < 0) { reject(200, t); }
         if (!dataType(a) || (middle != end && !dataType(b))) { fail(400, start(t), finish(end)); }
         k = internTag(a, b, t);
@@ -840,7 +866,7 @@ i32 resolveType(i32 t, i32 scope, i32 depth) {
         i32 end = typeEnd(t);
         i32 item = resolveBase(t + 2, scope, depth);
         if (item == VOID) { fail(400, start(t), finish(end)); }
-        if (sliceType(item)) { fail(500, start(t), finish(end)); }
+        if (sliceType(item) || callbackRef(item)) { fail(500, start(t), finish(end)); }
         if (!elementType(item)) { reject(200, t); }
         if (kind(t) == MUT_SLICE) { return MUT_BASE + packElement(item); }
         return SLICE_BASE + packElement(item);
@@ -850,7 +876,7 @@ i32 resolveType(i32 t, i32 scope, i32 depth) {
     if (kind(last + 1) != 91) { return elem; }
     if (kind(last + 2) != INT) { reject(100, last + 2); }
     if (kind(last + 3) != 93) { reject(100, last + 3); }
-    if (sliceType(elem)) { fail(500, start(t), finish(last + 3)); }
+    if (sliceType(elem) || callbackRef(elem)) { fail(500, start(t), finish(last + 3)); }
     i32 i = start(last + 2);
     u64 n = 0;
     while (i < finish(last + 2)) {
@@ -895,7 +921,7 @@ i32 nextCapture(i32 cap) {
 bool closure(i32 k) { return k < 0 && firstCapture(-k) != 0; }
 
 i32 firstType(i32 s) {
-    if (kind(s) == FN) { return io_get(LINK, s + 1); }
+    if (callbackToken(s)) { return io_get(LINK, s + 1); }
     if (alias(s)) { return s + 4; }
     return s + 2;
 }
@@ -908,6 +934,12 @@ i32 nextType(i32 t) {
 
 void signatureName(i32 s) { put(97); num(s); }
 
+// Borrowed parameters expand to a typed code pointer and an array of
+// read-only object pointers. Function pointers never cast to void *.
+void objectType() { /* const void * */ chars(99111110); chars(115116032); typeName(VOID); put(42); }
+void contextType() { objectType(); put(42); }
+void contextName(i32 t) { put(122); num(t); }
+
 // Emit strictly prototyped C function pointers. Every signature has its
 // own typedef so even auto locals can retain an exact callable shape.
 void signatureType(i32 s) {
@@ -916,9 +948,16 @@ void signatureType(i32 s) {
     put(40); put(42); signatureName(s); put(41); put(40);
     i32 n = io_get(ARITY, s);
     i32 t = firstType(s);
-    if (n == 0) { typeName(VOID); }
+    if (callbackRef(-s)) {
+        contextType();
+        if (n != 0) { put(44); }
+    } else {
+        if (n == 0) { typeName(VOID); }
+    }
     while (n > 0) {
-        typeName(namedType(t));
+        i32 ty = namedType(t);
+        typeName(ty);
+        if (callbackRef(ty)) { put(44); contextType(); }
         t = nextType(t);
         n = n - 1;
         if (n != 0) { put(44); }
@@ -966,7 +1005,7 @@ void recordCall(i32 edge, i32 target) {
 // elements must have exactly the same signature, contracts and flags.
 void conversion(i32 t, i32 want) {
     i32 ty = valueType(t);
-    if (closure(ty) || closure(want)) { reject(400, t); }
+    if (closure(ty) || closure(want) || callbackRef(ty) != callbackRef(want)) { reject(400, t); }
     if (sequence(want) && sequence(ty)) {
         if (element(ty) >= 0 || element(want) >= 0 ||
             arrayType(ty) != arrayType(want) || mutableSlice(ty) != mutableSlice(want) ||
@@ -974,6 +1013,10 @@ void conversion(i32 t, i32 want) {
     } else {
         if (want >= 0 || ty >= 0) { reject(400, t); }
     }
+    queueConversion(t, want);
+}
+
+void queueConversion(i32 t, i32 want) {
     i32 next = reg(CONVERSIONS) + 2;
     if (next >= 262144) { reject(200, t); }
     save(next - 1, t);
@@ -993,7 +1036,7 @@ void checkEffects() {
             continue;
         }
         if (!sameSignature(s, dest) || (terminating(dest) && !terminating(s))) { reject(400, t); }
-        if (!directName(t) && !fitsBound(declaredBound(s), declaredBound(dest))) {
+        if (!directName(t) && !closure(-s) && !fitsBound(declaredBound(s), declaredBound(dest))) {
             reject(400, t);
         }
     }
@@ -1013,7 +1056,7 @@ void checkEffects() {
     next = reg(CONVERSIONS);
     while (next > CONV_BASE) {
         i32 t = reg(next - 1);
-        if (directName(t) && !fitsBound(inferredBound(-valueType(t)), declaredBound(reg(next)))) {
+        if ((directName(t) || closure(valueType(t))) && !fitsBound(inferredBound(-valueType(t)), declaredBound(reg(next)))) {
             reject(600, t);
         }
         next = next - 2;
@@ -1069,7 +1112,7 @@ bool samePredicate(i32 a, i32 b) {
 // require exact flags, even when the outer slot permits weaker effects.
 bool sameSlot(i32 a, i32 b) {
     if (a == b) { return true; }
-    if (a >= 0 || b >= 0) { return false; }
+    if (a >= 0 || b >= 0 || callbackRef(a) != callbackRef(b)) { return false; }
     return io_get(LINK, -a - 1) == io_get(LINK, -b - 1) &&
            terminating(-a) == terminating(-b) && declaredBound(-a) == declaredBound(-b) && sameSignature(-a, -b);
 }
@@ -1313,6 +1356,12 @@ void skipGroup() {
     i32 depth = 1;
     while (depth > 0) {
         i32 k = peek();
+        // Inside a body a rejected borrow_fn argument can itself be
+        // a discovered lambda. Diagnose the entire contextual call.
+        if (k == FN && io_get(LEFT, at()) != 0) {
+            save(CURSOR, io_get(VALUE, io_get(LEFT, at()) + 1) + 1);
+            continue;
+        }
         if (k == 123 && kind(at() - 1) == ID) {
             // A record literal in a contract is always invalid, even
             // when its scalar fields would make a constant predicate.
@@ -1378,7 +1427,7 @@ i32 arrayLiteral() {
     i32 n = 0;
     while (true) {
         i32 item = tree(1);
-        if (sliceType(valueType(item)) || closure(valueType(item))) { reject(500, item); }
+        if (sliceType(valueType(item)) || closure(valueType(item)) || callbackRef(valueType(item))) { reject(500, item); }
         n = n + 1;
         if (head == 0) { head = item; }
         else { set(NEXT, last, item); }
@@ -1653,7 +1702,7 @@ void bindCaptures(i32 s) {
         if ((tag != ID && tag != CONST) || source <= io_get(ARITY, reg(CURRENT) + 1) ||
             source >= cap) { captureError(400, cap); }
         i32 ty = bindingType(source);
-        if (mutableSlice(ty) || closure(ty)) { captureError(500, cap); }
+        if (mutableSlice(ty) || closure(ty) || callbackRef(ty)) { captureError(500, cap); }
         if (sliceType(ty) || tagged(ty)) { captureError(200, cap); }
         if (kind(cap - 1) == 38 && source == reg(DESTINATION)) { captureError(500, cap); }
         if (arrayType(ty)) {
@@ -1771,6 +1820,10 @@ i32 primary() {
     }
     i32 s = lookup(t);
     if (peek() == 123) { return construct(t, s); }
+    if (s == 0 && erasure(t)) {
+        skipGroup();
+        fail(500, start(t), finish(at() - 1));
+    }
     if (s == 0) { return variant(t); }
     if (peek() == 46 && io_get(SYMBOL, s) == IMPORT) {
         advance();
@@ -1819,6 +1872,50 @@ i32 primary() {
     return t;
 }
 
+// Only a complete argument can borrow a local callable. Forwarded
+// parameters keep their original context. No reborrowing or storage.
+i32 argument(i32 param) {
+    if (param == 0) { return tree(1); }
+    i32 expected = namedType(param);
+    if (!callbackRef(expected)) { return tree(1); }
+    i32 t = at();
+    while (kind(t) == 40) { t = t + 1; }
+    if (!erasure(t)) {
+        i32 arg = tree(1);
+        if (kind(arg) != ID || !callbackRef(valueType(arg))) { reject(400, arg); }
+        return arg;
+    }
+    i32 outer = t - at();
+    save(CURSOR, t + 1);
+    skipGroup();
+    set(END, t, finish(at() - 1));
+    i32 a = t + 2;
+    i32 last = at() - 2;
+    while (kind(a) == 40 && kind(last) == 41) { a = a + 1; last = last - 1; }
+    if (a != last || kind(a) != ID) { reject(400, t); }
+    while (outer > 0) { expect(41); outer = outer - 1; }
+    if (peek() != 44 && peek() != 41) { reject(500, t); }
+    i32 source = lookup(a);
+    if (source == 0) { reject(301, a); }
+    i32 tag = io_get(SYMBOL, source);
+    i32 ty = bindingType(source);
+    if ((tag != ID && tag != CONST) || ty >= 0 || callbackRef(ty) ||
+        source <= io_get(ARITY, reg(CURRENT) + 1) || source >= a) { reject(400, a); }
+    i32 cap = firstCapture(reg(CURRENT));
+    while (cap != 0) {
+        if (cap == source) { reject(400, a); }
+        cap = nextCapture(cap);
+    }
+    if (source == reg(DESTINATION)) { reject(500, t); }
+    set(LEFT, a, source);
+    set(VALUE, a, ty);
+    queueConversion(a, expected);
+    set(KIND, t, ERASE);
+    set(LEFT, t, a);
+    set(VALUE, t, expected);
+    return t;
+}
+
 // Postfix call nodes own the opening parenthesis token. This also handles
 // parenthesized callees and immediately invoked function return values.
 i32 invocation(i32 target) {
@@ -1834,14 +1931,18 @@ i32 invocation(i32 target) {
     i32 count = 0;
     i32 outer = reg(HELD);
     if (peek() != 41) {
-        i32 arg = tree(1);
+        i32 param = 0;
+        if (io_get(ARITY, s) > 0) { param = firstType(s); }
+        i32 arg = argument(param);
         if (io_get(ARITY, s) == 0) { reject(400, arg); }
         borrowArgument(arg);
         set(RIGHT, t, arg);
         count = 1;
         while (peek() == 44) {
             advance();
-            i32 nextArg = tree(1);
+            if (count < io_get(ARITY, s)) { param = nextType(param); }
+            else { param = 0; }
+            i32 nextArg = argument(param);
             if (count >= io_get(ARITY, s)) { reject(400, nextArg); }
             borrowArgument(nextArg);
             set(NEXT, arg, nextArg);
@@ -1968,6 +2069,90 @@ i32 tree(i32 min) {
     return a;
 }
 
+// A thunk is emitted once per borrow site, after the source functions
+// have all been defined. It adds no C100 frame, effects or guards.
+void adapterHeader(i32 t) {
+    i32 s = -valueType(t);
+    typeName(io_get(SYMBOL, s)); put(98); num(t); put(40);
+    contextType(); put(122);
+    i32 param = firstType(s);
+    i32 i = 0;
+    while (i < io_get(ARITY, s)) {
+        put(44); typeName(namedType(param)); variable(i);
+        param = nextType(param);
+        i = i + 1;
+    }
+    put(41);
+}
+
+void contextField(i32 ty, i32 i) {
+    bool buffer = arrayType(ty);
+    if (buffer) { ty = arrayElement(ty); }
+    else { put(42); }
+    /* (const  */ put(40); chars(99111110); chars(115116032);
+    typeName(ty); /* *)z[ */ chars(42041000); chars(122091000); num(i); put(93);
+}
+
+void adapters() {
+    i32 t = reg(ADAPTERS);
+    while (t != 0) {
+        i32 s = -valueType(io_get(LEFT, t));
+        adapterHeader(t);
+        put(123);
+        if (io_get(SYMBOL, s) != VOID) { /* return  */ chars(114101116); chars(117114110); put(32); }
+        i32 cap = firstCapture(s);
+        if (cap == 0) {
+            put(40); contextField(-s, 0); put(41);
+        } else { functionName(s); }
+        put(40);
+        i32 index = 0;
+        while (cap != 0) {
+            contextField(valueType(cap), index);
+            index = index + 1;
+            cap = nextCapture(cap);
+            if (cap != 0 || io_get(ARITY, s) != 0) { put(44); }
+        }
+        i32 i = 0;
+        while (i < io_get(ARITY, s)) {
+            if (i != 0) { put(44); }
+            variable(i);
+            i = i + 1;
+        }
+        put(41); line(); put(125); put(10);
+        t = io_get(RIGHT, t);
+    }
+}
+
+// Context slots point to a plain function-pointer object or to the
+// individual typed fields of a concrete environment. Every source
+// outlives the synchronous call, including all forwarded invocations.
+i32 borrowValue(i32 t) {
+    i32 a = io_get(LEFT, t);
+    i32 source = io_get(LEFT, a);
+    adapterHeader(t);
+    line();
+    objectType(); contextName(t); /* []={ */ chars(91093061); put(123);
+    i32 cap = firstCapture(-valueType(a));
+    i32 slots = 0;
+    if (cap == 0) { put(38); variable(source); slots = 1; }
+    while (cap != 0) {
+        bool buffer = arrayType(valueType(cap));
+        if (!buffer && kind(cap - 1) != 38) { put(38); }
+        variable(source); put(46); variable(cap);
+        if (buffer) { put(46); put(100); }
+        slots = slots + 1;
+        cap = nextCapture(cap);
+        if (cap != 0) { put(44); }
+    }
+    put(125); line();
+    save(TEMP, reg(TEMP) + slots);
+    i32 dest = newTemp(valueType(t));
+    put(98); num(t); line();
+    set(RIGHT, t, reg(ADAPTERS));
+    save(ADAPTERS, t);
+    return dest;
+}
+
 i32 call(i32 t) {
     i32 target = io_get(LEFT, t);
     i32 s = -valueType(target);
@@ -1987,6 +2172,10 @@ i32 call(i32 t) {
     if (callee == 0 || cap != 0) { functionName(s); } else { temp(callee); }
     put(40);
     arg = io_get(RIGHT, t);
+    if (callbackRef(-s)) {
+        contextName(io_get(LEFT, target));
+        if (arg != 0) { put(44); }
+    }
     while (cap != 0) {
         if (kind(cap - 1) == 38) { put(42); }
         temp(callee); put(46); variable(cap);
@@ -1996,6 +2185,11 @@ i32 call(i32 t) {
     }
     while (arg != 0) {
         temp(io_get(OPERAND, arg));
+        if (callbackRef(valueType(arg))) {
+            put(44);
+            if (kind(arg) == ERASE) { contextName(arg); }
+            else { contextName(io_get(LEFT, arg)); }
+        }
         arg = io_get(NEXT, arg);
         if (arg != 0) { put(44); }
     }
@@ -2268,6 +2462,7 @@ i32 atom(i32 t) {
     if (k >= SOME && k <= ERR) { return variantValue(t); }
     if (k == 63) { return tryValue(t); }
     if (k == 40) { return call(t); }
+    if (k == ERASE) { return borrowValue(t); }
     if (k == ARRAY) { return arrayValue(t); }
     if (viewKeyword(k)) { return viewValue(t); }
     if (k == INDEX || k == LENGTH || k == 46) { return readPlace(t); }
@@ -4477,6 +4672,10 @@ i32 statement() {
         expect(61);
         i32 root = tree(1);
         if (k == AUTO) { k = inferred(root); }
+        if (callbackRef(k)) {
+            if (!callbackRef(valueType(root))) { reject(400, root); }
+            reject(500, root);
+        }
         i32 v = emit(root, k);
         if (provingLoop()) {
             i32 key = rangeExpr(root, 0);
@@ -4537,7 +4736,7 @@ i32 statement() {
             i32 s = borrowPath(base);
             if (io_get(SYMBOL, s) != ID) { reject(400, target); }
             checkShared(s, target);
-            if (sliceType(valueType(base)) || closure(valueType(base))) {
+            if (sliceType(valueType(base)) || closure(valueType(base)) || callbackRef(valueType(base))) {
                 if (access == 0) {
                     while (peek() != 59 && peek() != 0) { advance(); }
                     fail(500, start(target), finish(at()));
@@ -4675,6 +4874,7 @@ void parameter(i32 definition, i32 index) {
     }
     typeName(k);
     variable(t);
+    if (callbackRef(k)) { put(44); contextType(); contextName(t); }
 }
 
 void hostParameter() {
@@ -4799,7 +4999,7 @@ void function(i32 pass) {
             }
             save(ENTRY, s);
         }
-        if (sliceType(k)) {
+        if (sliceType(k) || callbackRef(k)) {
             if (kind(first - 1) == PUB) { first = first - 1; }
             fail(500, start(first), finish(at() - 1));
         }
@@ -4837,18 +5037,28 @@ void function(i32 pass) {
 // data or void results. Collect them before parsing any signatures so
 // declarations may use a later alias. Bodies are checked in the final pass.
 void callbackType(bool check) {
-    i32 outer = reg(SCOPE);
     expect(TYPE);
     i32 s = at();
     expect(ID);
     expect(61);
-    expect(FN);
+    callbackSignature(s, check);
+    expect(59);
+}
+
+void callbackSignature(i32 s, bool check) {
+    i32 outer = reg(SCOPE);
+    if (!callbackToken(at())) { reject(100, at()); }
+    i32 begin = at();
+    advance();
     expect(40);
     i32 count = 0;
     if (peek() != 41) {
         while (true) {
             i32 first = at();
-            if (!dataType(readType())) { reject(400, first); }
+            i32 input = readType();
+            // A thin callback may itself forward borrowed parameters.
+            // Borrowed signatures stay first-order in this profile.
+            if (!dataType(input) && !(kind(begin) == FN && callbackRef(input))) { reject(400, first); }
             count = count + 1;
             if (count > 64) { reject(200, s); }
             if (peek() == ID) { advance(); }
@@ -4860,7 +5070,9 @@ void callbackType(bool check) {
     expect(45062);
     if (sliceKeyword(peek())) { reject(100, at()); }
     if (kind(baseEnd(at()) + 1) == 91) { reject(100, baseEnd(at()) + 1); }
-    i32 ty = readResult(dataType);
+    i32 resultStart = at();
+    i32 ty = readResult(slotType);
+    if (ty < 0 && !callbackRef(ty)) { reject(400, resultStart); }
     i32 flags = promises();
     if (reg(TERMINATING) != 0) { reject(200, flags); }
     if (check) {
@@ -4896,13 +5108,12 @@ void callbackType(bool check) {
             advance();
             skipGroup();
         }
-        if (sliceType(ty)) { fail(500, start(s + 2), finish(at() - 1)); }
+        if (sliceType(ty) || callbackRef(ty)) { fail(500, start(begin), finish(at() - 1)); }
         set(SYMBOL, s, ty);
         signatureInfo(s);
         set(ARITY, s, count);
         set(OPERAND, s, at());
     }
-    expect(59);
 }
 
 // An import exposes just its last component as a qualifier. Whitespace
@@ -5078,7 +5289,7 @@ void recordLayout() {
         }
         if (ty == STRUCT_BASE + s) { fail(400, start(first), finish(io_get(OPERAND, s))); }
         if (ty == VOID) { fail(400, start(begin), finish(at() - 1)); }
-        if (sliceType(ty)) { fail(500, start(begin), finish(at() - 1)); }
+        if (sliceType(ty) || callbackRef(ty)) { fail(500, start(begin), finish(at() - 1)); }
         if (!slotType(ty) || count >= 64) { reject(200, begin); }
         if (last == 0) { set(ARITY, s, name); }
         else { set(LINK, last, name); }
@@ -5180,7 +5391,7 @@ i32 defineRecord(i32 s, i32 depth) {
 
 void resolveLayouts(bool define) {
     while (peek() != 0) {
-        if (define && peek() == TYPE && kind(at() + 3) == FN) {
+        if (define && peek() == TYPE && callbackToken(at() + 3)) {
             i32 ignored = defineCallback(at() + 1, 0);
             skipType();
             continue;
@@ -5203,7 +5414,8 @@ void aliasName() {
     i32 s = at();
     expect(ID);
     expect(61);
-    if (peek() == FN) {
+    if (refWord(at())) { set(KIND, at(), REF_SIG); }
+    if (callbackToken(at())) {
         // The next pass checks the signature, then emits its typedef.
         set(TYPE_BINDING, s, -s);
         while (peek() != 59) {
@@ -5481,7 +5693,7 @@ i32 declareLambda(i32 parent) {
     i32 body = at();
     skipBlock();
     set(END, t, finish(at() - 1));
-    if (sliceType(resultType)) { reject(500, t); }
+    if (sliceType(resultType) || callbackRef(resultType)) { reject(500, t); }
     if (sequence(resultType) || tagged(resultType)) { ensureSequence(resultType); }
     i32 s = reg(LEX_NEXT) + 1;
     if (s + 1 >= 262142) { reject(200, t); }
@@ -5573,7 +5785,7 @@ void discoverCalls(i32 depth) {
             if (peek() == 62 || peek() == 44) { reject(100, t); }
             if (count >= io_get(ARITY, s)) { fail(400, start(t), finish(typeEnd(t))); }
             i32 ty = readType();
-            if (sliceType(ty)) { fail(500, start(t), finish(at() - 1)); }
+            if (sliceType(ty) || callbackRef(ty)) { fail(500, start(t), finish(at() - 1)); }
             if (ty == VOID) { reject(400, t); }
             if (!dataType(ty)) { reject(200, t); }
             if (sequence(ty) || tagged(ty)) { ensureSequence(ty); }
@@ -5640,6 +5852,27 @@ void instanceBodies() {
 
 // Discover signature and alias sequence types before any C function
 // prototype, including types whose aliases are declared in a later file.
+// An inline fn_ref on an ordinary function parameter has the same
+// metadata as an alias. Reserve four cells, including its layout cache.
+void inlineRef() {
+    i32 t = at();
+    i32 s = reg(LEX_NEXT) + 1;
+    if (s + 2 >= 262142) { reject(200, t); }
+    save(LEX_NEXT, s + 3);
+    set(KIND, t, REF_SIG);
+    set(KIND, s, REF_SIG);
+    set(START, s, start(t));
+    set(LINK, s + 1, t + 2);
+    callbackSignature(s, false);
+    set(END, s, finish(at() - 1));
+    i32 ignored = defineCallback(s, 0);
+    save(CURSOR, t);
+    callbackSignature(s, true);
+    set(KIND, t, INLINE_REF);
+    set(TYPE_BINDING, t, -s);
+    set(OPERAND, t, at() - 1);
+}
+
 void resolveSequences() {
     while (peek() != 0) {
         if (skipTemplate()) { continue; }
@@ -5648,6 +5881,10 @@ void resolveSequences() {
             if (peek() == REQUIRES || peek() == ENSURES) {
                 advance();
                 skipGroup();
+                continue;
+            }
+            if ((kind(at() - 1) == 40 || kind(at() - 1) == 44) && refWord(at())) {
+                inlineRef();
                 continue;
             }
             if (tagSpelling(at()) || sliceKeyword(peek()) || ((peek() == ID || scalar(peek()) || peek() == VOID) &&
@@ -5662,7 +5899,7 @@ void resolveSequences() {
 void resolveAliases() {
     while (peek() != 0) {
         if (peek() == TYPE) {
-            if (kind(at() + 3) == FN) { callbackType(false); }
+            if (callbackToken(at() + 3)) { callbackType(false); }
             else {
                 i32 resolved = namedType(at() + 1);
                 skipType();
@@ -5700,7 +5937,7 @@ void checkBodies() {
         if (peek() == PUB) { advance(); }
         if (skipTemplate()) { continue; }
         if (peek() == TYPE || peek() == ENUM || peek() == STRUCT) {
-            if (peek() == TYPE && kind(at() + 3) == FN) { callbackType(true); }
+            if (peek() == TYPE && callbackToken(at() + 3)) { callbackType(true); }
             else { skipType(); }
         } else {
             if (peek() == CONST) {
@@ -5753,6 +5990,7 @@ void compile() {
     instanceBodies();
     lambdaBodies();
     checkEffects();
+    adapters();
     proveTermination();
     if (reg(ENTRY) != 0) {
         /* ENTRY( */ chars(69078084); chars(82089040); functionName(reg(ENTRY)); put(41); put(10);

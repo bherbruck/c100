@@ -1,0 +1,90 @@
+# Borrowed callbacks in the self-hosted compiler
+
+Stages 1–3 run [the borrowed example](../examples/borrowed.c100)
+unchanged. A `fn_ref` parameter allows synchronous code to call a
+local function or a closure without copying its environment into an
+escaping callback.
+
+```c100
+module example;
+type Step = fn_ref(i32) -> i32 #pure;
+#pure i32 apply(Step op, i32 n) { return op(n); }
+#pure i32 twice(fn_ref(i32) -> i32 #pure f, i32 x) {
+    return apply(f, apply(f, x));
+}
+#pure i32 main() {
+    i32 delta = 1;
+    auto add = fn[&delta](i32 n) -> i32 { return n + delta; };
+    i32 value = twice(borrow_fn(add), 40);
+    delta = 0;
+    return value;
+}
+```
+
+## Binding and lifetime
+
+Use `borrow_fn(name)` as a complete argument to a borrowed callback
+parameter. The name must denote a local plain function slot, a plain
+function parameter or a [local closure](seed-lambdas.md#explicit-captures).
+Bind a named function or a lambda to a local before borrowing it.
+An existing `fn_ref` parameter forwards directly, as `f` does above.
+A visible declaration named `borrow_fn` keeps its ordinary meaning.
+
+The caller owns the binding through the call. A borrowed parameter
+cannot be reassigned, stored in a local or an aggregate, returned,
+captured, reborrowed or used as a generic type argument. A pending
+write to the source also forbids borrowing it on the right-hand side.
+For a closure, each shared capture stays live through the last use of
+every local copy. The seed uses its usual conservative lexical loan
+check, including loop backedges. In the example `delta` can be changed
+after the call.
+
+The callable's parameters, result and contracts must match. The
+borrowed signature sets the effects charged at each invocation. A
+rebindable plain slot needs a sufficient declared bound. A concrete
+closure is tied to one body, so its inferred effects are checked after
+call-graph propagation. The same rule applies to a copy of the closure.
+
+## Generated code and limits
+
+Each borrowed parameter becomes a typed C99 function pointer and a
+context pointer. The caller builds a bounded array of pointers to
+objects in its own frame. For a plain slot this is the address of the
+function-pointer object. For a closure the array identifies the typed
+capture fields, including shared bindings and array buffers. Each
+borrow site generates an adapter that reads those objects with their
+original types and calls the existing implementation. A forwarding
+call passes both pointers on unchanged.
+
+There is no heap allocation, executable trampoline or function-pointer
+cast through a data pointer. The adapter adds no C100 stack frame or
+contract check. The source function retains its own guards, depth
+limit and trap locations. The context consumes one temporary slot
+per pointer against the existing 1,024-slot function budget.
+
+- Use a named `fn_ref` alias for lambda and generic parameters. Ordinary
+  function parameters also accept an inline signature. Each inline
+  signature consumes four additional token-arena slots.
+- A borrowed signature takes up to 64 data arguments and returns
+  data or `void`, subject to the existing callback result restrictions.
+  Use a named alias for contracts that reference module constants.
+  Higher-order `fn_ref` signatures and `#terminates` callback annotations
+  remain outside the seed profile.
+- A [thin callback](seed-callable-fields.md) can accept a named
+  `fn_ref` parameter. The thin callback itself can be stored in a
+  record or array. No borrowed value travels with it.
+- This feature does not add raw mutable pointers, heap allocation or
+  asynchronous calls to the seed.
+
+Run the differential suite after bootstrap.
+
+```sh
+build/c100 bootstrap
+python3 tools/test_seed_borrowed.py
+```
+
+The tests compare all four checking stages, generated C across the
+three self-hosted stages, and native execution at both optimization
+levels against the interpreter. They include forwarded callbacks,
+mutation through a slice, mismatched effects, escape attempts,
+host-bridge replacement and exact trap locations.

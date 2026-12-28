@@ -46,14 +46,16 @@ Each callback occupies one of the 256 available cells in a record or
 fixed array. Signature dependencies count toward depth even though the
 function body occupies no space in the record.
 
-Named callback aliases take data parameters and return data or `void`.
+Named thin callback aliases take data or [borrowed callback](seed-borrowed.md)
+parameters and return data or `void`.
 When a signature itself contains a callback sequence, use the same
 element declaration on both sides of the signature. The seed treats
 such nested sequence types by identity. Direct callback payloads of
-`Option` and `Result` and borrowed `fn_ref` callbacks remain outside this
-profile. [Captureless lambdas](seed-lambdas.md) can supply thin callback
-slots. [Capturing lambdas](seed-lambdas.md#explicit-captures) can use
-thin callbacks but cannot themselves occupy such a slot.
+`Option` and `Result` remain outside this profile. A borrowed `fn_ref`
+can only appear as a parameter. [Captureless lambdas](seed-lambdas.md)
+can supply thin callback slots.
+[Capturing lambdas](seed-lambdas.md#explicit-captures) can use thin
+callbacks but cannot themselves occupy such a slot.
 
 See [the case conversion table](../examples/seed_dispatch.c100) for a
 complete program. After building stage zero, run the following from the repository root.
