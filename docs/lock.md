@@ -79,6 +79,67 @@ Run `python3 tools/test_lock.py build/c100` to exercise relocation,
 conflicting and malformed inputs, concurrent refreshes, cached builds,
 watch recovery and both interpreted and native live sessions.
 
+## A lock directory for project tests
+
+Stage zero can prepare all the per-file locks for a project in one offline
+operation. The output parent must exist. Choose a **new directory** outside
+the test directory for each reviewed revision. A destination that would
+shadow an imported toolchain module such as `std/math.c100` is rejected.
+
+```sh
+PATH='' build/c100 lock --project examples/project -o build/range-pins
+PATH='' build/c100 lock --project examples/project --verify build/range-pins
+PATH='' build/c100 test --project examples/project --locked build/range-pins
+```
+
+The [C100 planner](../tools/accept.c100) uses the same byte-sorted
+`DIR/tests/*.c100` inventory and [filename rules](acceptance.md#testing-a-local-project-offline)
+as project tests. A test called `X.c100` produces `X.c100.lock` using the
+ordinary single-file lock format with `DIR` as the import root. A copied
+file remains usable with `check FILE --root DIR --locked LOCK`. The
+compiler checks each module and its imports without selecting or running
+an entry. This permits a directory containing synchronous tests, async
+tests or both. The separate test command chooses a single entry across
+the suite. A successful lock operation makes no claim about test results.
+
+```sh
+build/c100 lock --project examples/async_project -o build/message-pins
+build/c100 lock --project examples/async_project --verify build/message-pins
+build/c100 test --project examples/async_project --async verify --input-hex 0200ff --locked build/message-pins --stage all
+```
+
+The planner checks every graph before writing any lock. The
+[host adapter](../bootstrap/project_lock.c) retains exact source bytes,
+module names and import edges, rejecting conflicting reads of a shared
+input. Each lock is written privately and compared with the canonical
+stream. Immediately before publication the adapter rechecks all source
+bytes, module resolution and the two directory inventories. On Linux it
+publishes the finished directory with a single `renameat2` using
+`RENAME_NOREPLACE`. An existing destination, even an empty directory or
+a symlink, is never replaced. If two writers race for the same name,
+only one can publish. A failed or interrupted run cannot expose a partial
+set at that name. A forced interruption can leave a private
+`.c100-locks-*` directory in the parent.
+
+`--verify` performs the checks offline without writing files. It requires
+a dedicated lock directory containing exactly the expected regular files.
+An edited test body is allowed between runs because the lock covers the
+entry's import graph. A parse or check error or an E0304 mismatch exits
+1. Invalid inventories, missing or extra locks, an observed change during
+planning, tool failures and publication conflicts exit 2. Both commands
+exit 0 on success. The retained graph arena is limited to 128 MiB and the
+complete set to 256 MiB, in addition to the 64 MiB limit per lock. Test
+basenames must leave room for `.lock` within the host filename limit.
+
+Keep the toolchain, source tree and output parent trusted and stable.
+Rechecking catches changes the compiler observes. It cannot prevent
+another writer from changing a source after its last read. Atomic directory
+installation concerns visibility, without guaranteeing crash durability.
+
+Run `python3 tools/test_project_lock.py build/c100` after the source
+bootstrap to exercise relocation with an empty PATH, competing writers,
+stale inputs and edits during publication.
+
 ## Self-hosted stages
 
 After bootstrap, stages 1–3 can create and verify locks without the

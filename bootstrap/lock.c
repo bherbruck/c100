@@ -96,18 +96,23 @@ static bool destination(Module *root, const char *path) {
     return true;
 }
 
+/* Takes ownership of a newly created private file descriptor. */
+bool write_lock_fd(Context *ctx, int fd, const char *target) {
+    Lock l = {.next=ctx->modules,.target=target,.stream={.file=fdopen(fd,"wb"),.writing=true}};
+    if (!l.stream.file) { close(fd); return false; }
+    bool ok = emit(&l) && !fflush(l.stream.file) && !fsync(fd);
+    if (fclose(l.stream.file)) ok = false;
+    return ok;
+}
+
 int write_lock(Context *ctx, const char *path, const char *target) {
     const char suffix[] = ".tmp.XXXXXX";
     char *tmp = arena_alloc(ctx,strlen(path)+sizeof suffix);
     strcat(strcpy(tmp,path),suffix);
     int fd = mkstemp(tmp);
     if (fd>=0) {
-        Lock l = {.next=ctx->modules,.target=target,.stream={.file=fdopen(fd,"wb"),.writing=true}};
-        if (l.stream.file) {
-            bool ok = emit(&l) && !fflush(l.stream.file) && !fsync(fd);
-            if (fclose(l.stream.file)) ok = false;
-            if (ok && destination(ctx->modules,path) && !rename(tmp,path)) return 0;
-        } else close(fd);
+        if (write_lock_fd(ctx,fd,target) && destination(ctx->modules,path) && !rename(tmp,path))
+            return 0;
         unlink(tmp);
     }
     fprintf(stderr,"c100: cannot publish dependency lock %s\n",path);

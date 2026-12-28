@@ -268,6 +268,7 @@ int invoke(Context *c, Node *fn, int argc, char **argv, bool run) {
 static int usage(FILE *stream) {
     fputs("usage: c100 check FILE [--json] [--root DIR] [--locked PATH] [--require-cert FUNCTION ARTIFACT]...\n"
           "       c100 lock FILE [--root DIR] -o PATH\n"
+          "       c100 lock --project DIR (-o NEW_LOCKDIR | --verify LOCKDIR)\n"
           "       c100 check|lock|build FILE --freestanding [--target TRIPLE] ...\n"
           "       c100 rebuild|bootstrap\n"
           "       c100 dist [--check]\n"
@@ -305,6 +306,11 @@ static int driver(Context *c, int argc, char **argv) {
     if (EQS(cmd,"--help")) { usage(stdout); return 0; }
     if (EQS(cmd,"bench")) return bench_tool(c,argc,argv);
     if (EQS(cmd,"--version")) { puts("c100 " C100_VERSION " (stage 0, " C100_TARGET ")"); return 0; }
+    if (EQS(cmd,"lock") && argc>=3 && EQS(argv[2],"--project")) {
+        if (argc!=6 || !*argv[3] || !*argv[5] ||
+            (!EQS(argv[4],"-o") && !EQS(argv[4],"--verify"))) return usage(stderr);
+        return project_locks(c,argv[3],argv[5],EQS(argv[4],"--verify"));
+    }
     if (EQS(cmd,"fmt")) {
         if (argc==3) return format_source(c,argv[2]);
         if (argc==4 && EQS(argv[2],"--json")) return format_source(c,argv[3]);

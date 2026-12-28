@@ -44,9 +44,21 @@ It supplies `DIR` as the module root so tests can import the project's
 libraries and installed `std.*` modules. Different tests can declare
 the same names. No test executable, cache or lock is written.
 
-To pin dependencies, give each test its own [lock](lock.md). For
-`tests/NAME.c100` the runner expects `LOCKDIR/NAME.c100.lock`. Relative
-directory arguments resolve from the caller's working directory.
+To pin dependencies, create a [project lock directory](lock.md#a-lock-directory-for-project-tests).
+Choose a fresh output name. Relative directories resolve from the caller's
+working directory. You can verify the entire set offline before running
+the tests.
+
+```sh
+build/c100 lock --project examples/project -o build/test-pins
+build/c100 lock --project examples/project --verify build/test-pins
+build/c100 test --project examples/project --locked build/test-pins
+```
+
+Individual [locks](lock.md) also work. For `tests/NAME.c100` the runner
+expects `LOCKDIR/NAME.c100.lock`. The test command can use a shared
+directory with other files, while `lock --project DIR --verify LOCKDIR`
+checks exact directory contents.
 
 ```sh
 build/c100 lock examples/project/tests/range.c100 --root examples/project -o build/range.c100.lock
