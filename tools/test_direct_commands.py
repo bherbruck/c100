@@ -1871,6 +1871,9 @@ def stream_commands(folder):
                        b"i32 call(i32 n){return helper.divide(n);}")
     start = lib.read_bytes().index(b"42/d")
     listing = result([cli, "ir", source, "--root", root], 0)[0]
+    for flags in (["--root",root]*2, ["--c-api","--root",root], ["--root",root,"--transform"],
+                  ["--root",root,"--c-imports"], ["--root", root, "--print-result", "--print-result"]):
+        result([cli, "emit-llvm", source, *flags], 2)
     assert b"helper.divide" in listing and b"demo.main" in listing
     assert f"binary / i32 [{start},{start+4})".encode() in listing
     for args in (["interpret",source,"--root",root], ["eval",source,"--root",root,"call","0"]):
@@ -2145,8 +2148,19 @@ def project_commands(folder):
     invoke("check","--locked",pins,"--entry")
     listing = invoke("ir","--locked",pins).stdout
     assert b"helper.delta" in listing and listing == invoke("ir").stdout
+    for flags in ([], ["--print-result"]):
+        module = invoke("emit-llvm", "--locked", pins, *flags).stdout
+        assert b"@c100_start(" in module and invoke("emit-llvm", *flags).stdout == module
+        for options in ([*flags, "--root", app], ["--root", app, *flags, "--locked", pins/"main.c100.lock"]):
+            result = subprocess.run([cli, "emit-llvm", entry, *options], env={"PATH": ""},
+                                    capture_output=True, timeout=15, check=True)
+            assert result.stdout == module and not result.stderr
+    for args in (["--print-result"]*2, ["--c-api"], ["--root", app], ["--locked",pins]*2):
+        invoke("emit-llvm", *args, status=2)
     prior = helper.read_bytes()
     helper.write_bytes(prior + b" // stale")
+    stale = invoke("emit-llvm", "--locked", pins, "--print-result", status=1)
+    assert not stale.stdout and b"E0304" in stale.stderr
     assert b"E0304" in invoke("ir","--locked",pins,status=1).stderr
     helper.write_bytes(prior)
     assert invoke("interpret","--locked",pins).stdout==b"0\n"

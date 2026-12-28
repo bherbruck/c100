@@ -772,7 +772,17 @@ does not start a C compiler, optimizer, linker or application.
     bin/c100 tokens examples/midpoint.c100
     bin/c100 emit-llvm examples/midpoint.c100 --print-result
 
-Use one optional flag after the file with `emit-llvm`. Choose
+For an application with imports, supply its root or a lock. With
+`--project` the entry is `main.c100` and the lock argument is a directory.
+
+```sh
+bin/c100 emit-llvm examples/modules.c100 --root examples --print-result > modules.ll
+bin/c100 emit-llvm --project demo --locked app-pins > main.ll
+```
+
+These modes emit the same application module that `build` passes to LLVM.
+A stale pin fails before any IR reaches stdout. Use a single input for
+the other emitter profiles. Choose
 `--c-api` for an export module, `--transform` or `--transform-aarch64`
 for the freestanding ABI, or `--c-imports` for a hosted object with
 foreign calls. Use `bin/c100 c-header FILE` for the adapter declarations.

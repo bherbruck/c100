@@ -3,7 +3,7 @@
 These are static test inputs, including incomplete source fragments. Never
 import Python test modules. Execution is opt-in. The interpreters and
 installed native programs receive no foreign adapters or host input.
-Use --imports --zero HOSTED --cli INSTALLED for a separate check-only
+Use --imports --zero HOSTED --cli INSTALLED for a separate
 comparison over standard modules, real examples and static graph variants.
 Each local dependency comes from the same example tree or Python file.
 Ambiguous literals produce separate combinations, including malformed
@@ -135,7 +135,8 @@ def import_cases():
                 yield "literal", label, files
 
 
-def compare_imports(zero, cli, work):
+def compare_imports(zero, cli, work, opt=None, vm=False, native=False):
+    emission, execution, optimized = Counter(), Counter(), Counter()
     counts = Counter()
     groups = {name: Counter() for name in ("std", "example", "literal")}
     outcomes = {"reference": Counter(), "standalone": Counter()}
@@ -170,6 +171,17 @@ def compare_imports(zero, cli, work):
             try:
                 revision, expected = check([zero, *args], files=files)
                 actual, got = check([cli, *args], files=files)
+                data = files[ENTRY]
+                if opt and expected is None and got is None and re.search(rb"\bi32\s+main\s*\(\s*\)", data):
+                    source = root / ENTRY
+                    flags = ["--root", root]
+                    emitted = verify_emission(zero, None, opt, source, data, origin, flags, cli)
+                    emission[emitted] += 1
+                    if vm and emitted == "verified":
+                        outcome, reference = compare_vm(zero, None, source, data, origin, digest.hex(), cli, flags)
+                        execution[outcome] += 1
+                        if native:
+                            optimized[compare_native(cli, opt, source, origin, reference, flags)] += 1
             except (AssertionError, ValueError, subprocess.TimeoutExpired) as exc:
                 raise AssertionError((origin, exc)) from exc
         outcomes["reference"]["rejected" if expected else "accepted"] += 1
@@ -197,9 +209,21 @@ def compare_imports(zero, cli, work):
         groups[group][kind] += 1
     print(len(seen), "imported graphs", json.dumps(groups, sort_keys=True))
     print("Check outcomes", json.dumps(outcomes, sort_keys=True), "revision mismatches", changed_revisions)
-    return dict(schema=1, mode="imports", installedCLI=True, corpusSHA256=corpus.hexdigest(),
+    report = dict(schema=1, mode="imports", installedCLI=True, corpusSHA256=corpus.hexdigest(),
                 inputs=len(seen), counts=counts, groups=groups, outcomes=outcomes,
                 revisionMismatches=changed_revisions, gaps=gaps)
+    if opt:
+        report["llvm"] = emission
+    if vm:
+        assert sum(execution.values()) == emission["verified"]
+        report["vm"] = execution
+    if native:
+        assert sum(optimized.values()) == emission["verified"]
+        report["nativeO2"] = optimized
+    for key in ("llvm", "vm", "nativeO2"):
+        if key in report:
+            print("Imported", key, json.dumps(report[key], sort_keys=True))
+    return report
 
 
 def check(argv, data=None, *, files=None):
@@ -236,14 +260,17 @@ def check(argv, data=None, *, files=None):
     return m[1].decode(), int(m[2]), int(m[3])
 
 
-def verify_emission(zero, stream, opt, source, data, origin):
+def verify_emission(zero, stream, opt, source, data, origin, flags=(), cli=None):
     """A checker match can still hide a refusal or invalid direct LLVM IR."""
     def invoke(argv, stdin=b""):
         return subprocess.run(argv, input=stdin, capture_output=True, timeout=20,
                               env={"PATH": "", "LC_ALL": "C"})
 
-    ref = invoke([zero, "llvm", source])
-    direct = invoke([stream, "--print-result"], data)
+    ref = invoke([zero, "llvm", source, *flags])
+    if flags:
+        direct = invoke([cli, "emit-llvm", source, *flags, "--print-result"])
+    else:
+        direct = invoke([stream, "--print-result"], data)
     if ref.returncode:
         # Foreign calls require an explicit adapter in both engines. The
         # driver's policy diagnostic differs from the raw emitter's refusal.
@@ -262,22 +289,25 @@ def verify_emission(zero, stream, opt, source, data, origin):
     return "verified"
 
 
-def compare_vm(zero, stream, source, data, origin, digest, cli=None):
+def compare_vm(zero, stream, source, data, origin, digest, cli=None, flags=()):
     """Run only verified, synchronous modules requiring no foreign adapter."""
     def execute(argv, stdin):
         result = subprocess.run(argv, input=stdin, env={"PATH": "", "LC_ALL": "C"},
                                 capture_output=True, timeout=30)
         return result.returncode, result.stdout, result.stderr
 
-    direct = execute([stream, "--interpret"], data)
+    if flags:
+        direct = execute([cli, "interpret", source, *flags], b"")
+    else:
+        direct = execute([stream, "--interpret"], data)
     # These two independent resource tests have different execution
     # contracts. Bind exceptions to exact bytes, never to a test filename
     # or a timeout. Stage zero has no instruction budget on ordinary run.
-    if digest == "9ac7d6e301900026236d3a7802a99e8356ab3f8b0115c8ef32fcff323866631a":
+    if not flags and digest == "9ac7d6e301900026236d3a7802a99e8356ab3f8b0115c8ef32fcff323866631a":
         assert direct == (101, b"", b"T0010 at [30,34)\n"), (origin, direct)
         return "infiniteLoopDirectOnly", None
-    reference = execute([zero, "run", source, "--print-result"], b"")
-    if digest == "2c7547b03120940ff602949b932b65c722a88d7f38bdf8983d0523f09d6b78af":
+    reference = execute([zero, "run", source, *flags, "--print-result"], b"")
+    if not flags and digest == "2c7547b03120940ff602949b932b65c722a88d7f38bdf8983d0523f09d6b78af":
         assert reference == (0, b"1000001\n", b""), (origin, reference)
         assert direct == (101, b"", b"T0010 at [392,397)\n"), (origin, direct)
         # Preserve the original guard and show the complete result with
@@ -543,7 +573,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zero", required=True, type=Path)
     parser.add_argument("--stream", type=Path, help="standalone compiler for isolated literals")
-    parser.add_argument("--imports", action="store_true", help="only compare check --json on imported graphs")
+    parser.add_argument("--imports", action="store_true", help="stage standard, example and literal graphs with imports")
     parser.add_argument("--cli", type=Path, help="compare installed check --json and index --bindings")
     parser.add_argument("--verify-llvm", type=Path, metavar="OPT",
                         help="also compare i32 main() emission and verify direct IR with LLVM opt")
@@ -558,8 +588,8 @@ if __name__ == "__main__":
     if args.imports:
         if not args.cli or not __debug__:
             parser.error("--imports requires --cli and enabled assertions")
-        if args.compare_vm or args.compare_native or args.verify_llvm or args.baseline:
-            parser.error("--imports is a separate check-only corpus without a baseline")
+        if args.baseline:
+            parser.error("--imports is a separate corpus without a baseline")
     elif not args.stream:
         parser.error("isolated literals require --stream")
     if args.compare_native and not (args.compare_vm and args.cli):
@@ -570,7 +600,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         if args.imports:
             report = compare_imports(args.zero.resolve(strict=True), args.cli.resolve(strict=True),
-                                     Path(directory))
+                                     Path(directory), args.verify_llvm and args.verify_llvm.resolve(strict=True),
+                                     args.compare_vm, args.compare_native)
         else:
             report = compare(args.zero.resolve(strict=True), args.stream.resolve(strict=True),
                              Path(directory) / "input.c100", args.cli and args.cli.resolve(strict=True),
@@ -580,6 +611,11 @@ if __name__ == "__main__":
         args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     counts = report["counts"]
     if args.imports:
+        if args.verify_llvm and (report["llvm"]["verified"] < 134 or report["llvm"]["explicitAdapter"] < 7):
+            raise SystemExit("Missing imported LLVM or foreign adapter checks")
+        for key in ("vm", "nativeO2"):
+            if key in report and (report[key]["matchedResult"] < 120 or report[key]["matchedTrap"] < 14):
+                raise SystemExit("Reduced imported execution coverage for " + key)
         groups = report["groups"]
         if (counts["unexpected acceptance"] or groups["std"]["accepted"] < 25
                 or groups["example"]["accepted"] < 43

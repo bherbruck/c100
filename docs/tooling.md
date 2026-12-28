@@ -48,7 +48,7 @@ python3 tools/test_seed_parity.py --zero build/c100 --stream "$direct/c100-ir" \
     --cli "$direct/c100" --require-parity --compare-vm --compare-native --verify-llvm "$(command -v opt)" \
     --baseline docs/check-parity.json --report build/check-parity.json
 python3 tools/test_seed_parity.py --imports --zero build/c100 --cli "$direct/c100" \
-    --require-parity --report build/import-parity.json
+    --require-parity --compare-vm --compare-native --verify-llvm "$(command -v opt)" --report build/import-parity.json
 ```
 
 The second command checks imported graphs. It probes every installed
@@ -57,8 +57,14 @@ static module literals with each possible dependency from the same
 Python test file. Some combinations are intentionally invalid or
 incomplete. Each graph runs in a fresh directory. The test compares
 acceptance, revision and the first error's code, file and byte range.
-It executes no application code. The report records a corpus digest,
-counts by source group and the input origin of every difference.
+For accepted graphs with an `i32 main()` entry the second command also
+compares emission, verifies the standalone module with LLVM and compares
+both interpreters and the O2 executable. It checks exact outputs, statuses,
+trap codes and byte ranges. Foreign programs must reject a missing
+adapter. Only run these options on trusted sources. Omit the three
+execution and verification flags for check-only operation. The
+[report](import-parity.json) records the corpus digest, counts by source
+group and the input origin of each check difference.
 
 For the first command, the [recorded report](check-parity.json)
 lists the remaining differences and the SHA-256 of each differing input. The corpus digest covers the concatenated

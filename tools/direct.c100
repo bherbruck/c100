@@ -37,6 +37,8 @@ const i32 TCP_INPUT = 16;
 
 const i32 INTERPRET = 17;
 const i32 CHECKED_IR = 195;
+const i32 PROJECT_LLVM = 196;
+const i32 PROJECT_LLVM_PRINT = 197;
 const i32 TOKENS = 18;
 const i32 C_HEADER = 19;
 const i32 EMIT_LLVM = 20;
@@ -1174,6 +1176,17 @@ i32 streamPlan(i32 command, i32 cursor) {
         if (end < 0) { return 2; }
         i32 key = keyword(start,end);
         count=count+1;
+        if (key==ROOT || key==PIN) {
+            end=limit(end+1);
+            if (end<0) { return 2; }
+            count=count+1;
+            if (key==ROOT && root==0) { root=count; }
+            else {
+                if (key!=PIN || pin!=0) { return 2; }
+                pin=count;
+            }
+            continue;
+        }
         if (key==EXPORT_NAME) {
             start=end+1;
             end=limit(start);
@@ -1192,6 +1205,13 @@ i32 streamPlan(i32 command, i32 cursor) {
     }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
     if (exports!=0 && action!=LLVM_EXPORTS) { return 2; }
+    if (command==EMIT_LLVM && (root!=0 || pin!=0)) {
+        if (action==LLVM) { action=PROJECT_LLVM; }
+        else {
+            if (action!=LLVM_PRINT) { return 2; }
+            action=PROJECT_LLVM_PRINT;
+        }
+    }
     send(count); send(root); send(pin); send(0); emitExports(exports);
     if (grow) { send(EXTEND); send(3); }
     send(action);
@@ -1779,7 +1799,7 @@ i32 projectPlan(i32 command,i32 start) {
     i32 opt= -1;
     i32 backend=0;
     i32 nativeCache=0;
-    bool entry=command==RUN || command==BUILD || command==INTERPRET || command==CHECKED_IR || command==LIVE;
+    bool entry=command==RUN || command==BUILD || command==INTERPRET || command==CHECKED_IR || command==EMIT_LLVM || command==LIVE;
     bool watching=false;
     bool grow=false;
     if (command==SERVE) {
@@ -1818,7 +1838,7 @@ i32 projectPlan(i32 command,i32 start) {
             entry=true;
             continue;
         }
-        if (key==PRINT && !print && (command==RUN || command==BUILD)) {
+        if (key==PRINT && !print && (command==RUN || command==BUILD || command==EMIT_LLVM)) {
             print=true;
             continue;
         }
@@ -1911,6 +1931,10 @@ i32 projectPlan(i32 command,i32 start) {
     }
     if (entry) { send(APP); } else { send(SUITE); }
     if (command==CHECKED_IR) { send(CHECKED_IR); return io_finish(); }
+    if (command==EMIT_LLVM) {
+        if (print) { send(PROJECT_LLVM_PRINT); } else { send(PROJECT_LLVM); }
+        return io_finish();
+    }
     if (nativeCache!=0) { send(BUILD_CACHE); send(nativeCache); }
     if (api) { return apiPlan(opt,pin,guards); }
     if (command==LIVE) {
@@ -3810,7 +3834,7 @@ i32 commandPlan() {
     }
     if (command == FUZZ || command == ENUMERATE || command == REPLAY_CASE) { return samplePlan(command,end); }
     if (command == PROVE || command == REPLAY) { return certificatePlan(command,end); }
-    if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET || command==CHECKED_IR || command==DOCUMENT || command==FORMAT || command==LIVE) {
+    if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET || command==CHECKED_IR || command==EMIT_LLVM || command==DOCUMENT || command==FORMAT || command==LIVE) {
         i32 next=limit(end+1);
         if (command==TEST && next>0 && keyword(end+1,next)==TEST_EXAMPLES) { return discover(false); }
         if (command==TEST && next>0 && keyword(end+1,next)==MANIFEST) { return manifestPlan(next+1); }

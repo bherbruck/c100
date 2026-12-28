@@ -66,7 +66,9 @@ help_text() {
         'c100 lock FILE --c-imports [--root DIR] -o PIN' \
         'c100 build|run FILE --c-imports ADAPTER.c [--c-object EXTRA.o] [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
         'c100 build|run FILE --c-object ADAPTER.o [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
-        'c100 emit-llvm FILE [--print-result | --c-api | --c-imports | --transform | --transform-aarch64]' \
+        'c100 emit-llvm FILE [--root DIR] [--locked PIN] [--print-result]' \
+        'c100 emit-llvm --project DIR [--locked PINS] [--print-result]' \
+        'c100 emit-llvm FILE [--c-api | --c-imports | --transform | --transform-aarch64]' \
         'c100 check|build|lock FILE --freestanding [--target x86_64-pc-linux-gnu|aarch64-linux-gnu] [--root DIR] [--locked PIN] (lock and build require -o FILE, build accepts --opt 0|2)' \
         'c100 check FILE [--json] [--root DIR] [--locked PIN] [--require-cert NAME[@RULE] CERT]...' \
         'c100 lock FILE [--root DIR] -o PIN' \
@@ -1594,6 +1596,14 @@ perform() {
             24)
                 if [ -n "$pin" ]; then compile --interpret-project-locked
                 else compile --interpret-project
+                fi ;;
+            196)
+                if [ -n "$pin" ]; then compile --project-locked
+                else compile --project
+                fi ;;
+            197)
+                if [ -n "$pin" ]; then compile --project-locked-print-result
+                else compile --project-print-result
                 fi ;;
             195)
                 if [ -n "$pin" ]; then compile --eval-project-locked --ir
