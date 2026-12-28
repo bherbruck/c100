@@ -8799,17 +8799,77 @@ const i32 LIVE_USED = 67003;
 const i32 LIVE_DECLS = 67004;
 const i32 LIVE_SAME = 133000;
 
-bool liveSimple() {
-    i32 t = 1;
-    while (kind(t) != 0) {
-        i32 k = kind(t);
-        if (!(k == MODULE || k == PUB || k == ID || k == INT || k == BOOL || k == VOID ||
+const i32 LIVE_MIXED = 66996;
+
+bool liveScalarToken(i32 t) {
+    i32 k=kind(t);
+    if (!(k == MODULE || k == PUB || k == ID || k == INT || k == BOOL || k == VOID ||
             integerWidth(k) != 0 || k == RETURN || k == AUTO || k == CHECK ||
             k == TRUE || k == FALSE || k == PURE || k == IF || k == ELSE ||
             k == WHILE || k == BREAK || k == CONTINUE || k == CAST ||
             k == 40 || k == 41 || k == 123 || k == 125 || k == 33 || k == 44 ||
             k == 61 || k == 59 || precedence(k) != 0)) { return false; }
-        if (k == ID && tagSpelling(t)) { return false; }
+    if (k == ID && tagSpelling(t)) { return false; }
+    return true;
+}
+
+// The mixed path is limited to unguarded interpreted snapshots without
+// cross-body proofs. A proof can depend on the structure of a helper
+// even when its signature and inferred effects are unchanged.
+bool liveMixed() {
+    i32 t=1;
+    while (kind(t)!=0) {
+        i32 k=kind(t);
+        if (k==TERMINATES || k==DECREASES || k==PROVE || k==ACCURACY ||
+            k==IMPORT) { return false; }
+        t=t+1;
+    }
+    return true;
+}
+
+bool liveInteger(i32 k) { return k==BOOL || integerWidth(k)!=0; }
+
+// Check both syntax and lowered operations. In particular, auto or an
+// alias can hide a callback or an aggregate behind an identifier.
+bool liveScalarBody(i32 s) {
+    if (asyncDecl(s) || terminating(s)) { return false; }
+    i32 resultType=io_get(SYMBOL,s);
+    if (resultType!=VOID && !liveInteger(resultType)) { return false; }
+    i32 param=firstType(s);
+    i32 count=io_get(ARITY,s);
+    while (count>0) {
+        if (!liveInteger(bindingType(typeEnd(param)+1))) { return false; }
+        param=nextType(param);
+        count=count-1;
+    }
+    i32 t=io_get(ARITY,s+1);
+    i32 last=io_get(VALUE,s+1);
+    while (t<last) {
+        if (!liveScalarToken(t)) { return false; }
+        t=t+1;
+    }
+    i32 pc=io_get(VM_ADDR,s);
+    while (pc<io_get(VM_END,s)) {
+        i32 op=io_get(VM_OP,pc);
+        if (op>VM_DONE && op<VM_GUARD) { return false; }
+        i32 site=io_get(VM_SITE,pc);
+        if (op>=VM_LITERAL && op<=VM_BINARY && !liveInteger(valueType(site))) { return false; }
+        if (op==VM_CALL) {
+            if (valueType(site)!=VOID && !liveInteger(valueType(site))) { return false; }
+            i32 callee=io_get(LEFT,site);
+            if (callee<=s || callee>=last || kind(callee)!=ID || !directName(callee)) { return false; }
+        }
+        if (op==VM_BINARY && !liveInteger(valueType(io_get(LEFT,site)))) { return false; }
+        if (op==VM_UNARY && kind(site)==CAST && !liveInteger(valueType(io_get(RIGHT,site)))) { return false; }
+        pc=pc+1;
+    }
+    return true;
+}
+
+bool liveSimple() {
+    i32 t = 1;
+    while (kind(t) != 0) {
+        if (!liveScalarToken(t)) { return false; }
         t = t+1;
     }
     return true;
@@ -8856,13 +8916,17 @@ void liveDeclaration(i32 s) {
 // Rebuild the target map even for forward and recursive references.
 // VM_MID is temporary scratch here, before the first program runs.
 void livePlan() {
-    if (liveRead(7) == 0 || io_get(VM_FRAME,LIVE_SIMPLE) == 0 ||
-        liveOld(VM_FRAME,LIVE_SIMPLE) == 0) { return; }
+    if (liveRead(7)==0) { return; }
+    bool mixed=io_get(VM_FRAME,LIVE_MIXED)!=0 && liveOld(VM_FRAME,LIVE_MIXED)!=0;
+    if (!mixed && (io_get(VM_FRAME,LIVE_SIMPLE)==0 ||
+        liveOld(VM_FRAME,LIVE_SIMPLE)==0)) { return; }
     i32 n = io_get(VM_FRAME,LIVE_TOTAL);
     if (n != liveOld(VM_FRAME,LIVE_COUNT)) { return; }
     i32 i = 1;
     i32 j = 1;
     i32 cacheIndex = 0;
+    i32 boundary=0;
+    i32 previousBoundary=0;
     while (cacheIndex < n) {
         i32 s = io_get(VM_FRAME,LIVE_DECLS+cacheIndex);
         i32 prior = liveOld(VM_FRAME,LIVE_NAMES+cacheIndex);
@@ -8871,11 +8935,27 @@ void livePlan() {
         i32 brace = liveOpen(end,false);
         i32 prevBrace = liveOpen(prevEnd,true);
         if (brace <= s || prevBrace <= prior || s-i != prior-j ||
-            brace-i != prevBrace-j || liveOld(VALUE,prior-1) != 0) { return; }
-        while (i < brace) {
-            if (!liveSameToken(i,j)) { return; }
-            i = i+1;
-            j = j+1;
+            brace-i != prevBrace-j || (!mixed && liveOld(VALUE,prior-1)!=0)) { return; }
+        if (mixed) {
+            // Declarations, constants and contracts must match as raw
+            // bytes. Checking can replace their tokens with folded nodes.
+            if (s!=prior || end!=prevEnd || asyncDecl(s) ||
+                start(brace)-boundary!=liveOld(START,prevBrace)-previousBoundary) { return; }
+            while (boundary<start(brace)) {
+                if (io_read(boundary)!=io_lock(15,previousBoundary,0)) { return; }
+                boundary=boundary+1;
+                previousBoundary=previousBoundary+1;
+            }
+            boundary=finish(end);
+            previousBoundary=liveOld(END,prevEnd);
+            i=brace;
+            j=prevBrace;
+        } else {
+            while (i < brace) {
+                if (!liveSameToken(i,j)) { return; }
+                i = i+1;
+                j = j+1;
+            }
         }
         set(VM_MID,prior,s);
         // Checking widens token spans to enclose whole expressions.
@@ -8883,7 +8963,8 @@ void livePlan() {
         i32 currentByte = start(brace);
         i32 oldByte = liveOld(START,prevBrace);
         i32 limit = finish(end);
-        if (end-i == prevEnd-j && limit-currentByte == liveOld(END,prevEnd)-oldByte) {
+        if ((!mixed || liveOld(VM_FRAME,LIVE_DECLS+cacheIndex)==prior) &&
+            end-i == prevEnd-j && limit-currentByte == liveOld(END,prevEnd)-oldByte) {
             while (currentByte < limit && io_read(currentByte) == io_lock(15,oldByte,0)) {
                 currentByte = currentByte+1;
                 oldByte = oldByte+1;
@@ -8928,16 +9009,27 @@ bool liveReuse(i32 s) {
         if (op == VM_CALL) {
             arg = io_get(VM_MID,arg);
             if (arg == 0) { reject(700,s); }
+            if (io_get(VM_FRAME,LIVE_MIXED)!=0) {
+                // Rebuild each reverse edge. The direct callee name is
+                // private to this call and needs no value in the VM.
+                i32 edge=liveOld(LEFT,site);
+                set(LEFT,t,edge);
+                set(VALUE,edge,s);
+                set(OPERAND,edge,io_get(VALUE,arg));
+                set(VALUE,arg,edge);
+            }
         }
         if (op == VM_LOGIC || op == VM_JUMP || op == VM_FALSE) { arg = arg+offset; }
         if (op == VM_RETURN || op == VM_POST || op >= VM_GUARD) { arg = arg+tokens; }
         if (op == VM_LITERAL || op == VM_LOAD || op == VM_STORE ||
-            op == VM_UNARY || op == VM_BINARY) {
+            op == VM_CALL || op == VM_UNARY || op == VM_BINARY) {
             set(VALUE,t,liveOld(VALUE,site));
         }
         // Only the integer path is eligible. Preserve operand type lookups
         // for binary operations and casts. Literal minus has no children.
-        if (op == VM_BINARY) { set(LEFT,t,liveOld(LEFT,site)+tokens); }
+        if (op == VM_BINARY || (op==VM_LITERAL && kind(t)==ID)) {
+            set(LEFT,t,liveOld(LEFT,site)+tokens);
+        }
         if (op == VM_UNARY && kind(t) == CAST) { set(RIGHT,t,liveOld(RIGHT,site)+tokens); }
         vmEmit(op,arg,t);
         pc = pc+1;
@@ -9537,6 +9629,9 @@ i32 liveReload(i32 rev) {
         set(VM_FRAME,1024,start(reg(LEX_NEXT)-1));
         if (guarded) { set(CERT_STATE,CERT_EOF,reg(LEX_NEXT)-1); }
         if (!guarded && liveSimple()) { set(VM_FRAME,LIVE_SIMPLE,1); }
+        else {
+            if (!guarded && !native && liveMixed()) { set(VM_FRAME,LIVE_MIXED,1); }
+        }
         compile();
         if (guarded) { certFinish(); }
         set(VM_FRAME,LIVE_ROOT,0);
@@ -13594,6 +13689,9 @@ void functionBody(i32 s, i32 k, i32 count) {
     }
     if (irMode()) { irEnd(k); }
     if (interpreting()) { vmEmit(VM_RETURN,s,s); }
+    if (liveMode() && io_get(VM_FRAME,LIVE_MIXED)!=0 && kind(s)==ID && !liveScalarBody(s)) {
+        set(VM_FRAME,LIVE_DECLS+io_get(VM_FRAME,LIVE_COUNT)-1,0);
+    }
     save(SPECIAL_PROOF,0);
     put(125); put(10);
 }
