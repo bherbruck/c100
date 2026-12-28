@@ -1,7 +1,7 @@
 # C100 language server
 
 See [standalone editor diagnostics](seed-editor.md) for the static C100
-server, its project entry mode and its entry-local navigation limits.
+server, its project entry mode and its cross-module navigation limits.
 
 Configure the editor command with the absolute path to `build/c100` and
 one argument, `lsp`. The compiler locates the installed tools and library

@@ -47,6 +47,13 @@ The standalone reader rejects symlinks beneath the directory grants,
 including aliases to the entry. The server never runs `main` or writes
 sources or locks.
 
+When the compiler points to a dependency, the main diagnostic uses an
+empty range at the start of the entry. Its `relatedInformation` contains
+the actual file URI, UTF-16 range and diagnostic message. An error on
+the entry's own import clause keeps that clause's range. Save a changed
+dependency and request `textDocument/diagnostic` to get a fresh report.
+Navigation queries also pick up saved changes without reopening the entry.
+
 The checker reopens the saved entry and optional lock relative to the
 pinned directories. It records successful and failed file probes, then
 rechecks their status and file metadata before returning a result.
@@ -100,9 +107,10 @@ request `textDocument/diagnostic` to refresh their effects on an entry.
 Project mode always checks opens, accepted edits and diagnostic pulls
 against the current files. It skips the single-document undo cache
 because dependencies can change without any change to the entry text.
-A diagnostic from an imported file points at the direct import through
-which the compiler first reached the failing file. Its message begins
-with `Imported module`. Entry diagnostics retain their exact ranges.
+In `lsp ROOT`, a diagnostic from an imported file points at the direct
+import through which the compiler first reached the failing file.
+Its message begins with `Imported module`. Use `lsp --project DIR` for
+locations in imported files. Entry diagnostics retain their exact ranges.
 There is no filesystem watcher or cross-document publication.
 
 Project checks use the [same pinned roots and import limits](seed-mcp.md#authority-and-limits)
@@ -145,7 +153,7 @@ and cannot populate the success cache.
 Once the source checks successfully, the editor resolves names using
 the compiler's bindings and original byte spans. Equal spellings in
 different scopes keep their own declaration identities. Results use
-UTF-16 coordinates in the selected document.
+UTF-16 coordinates relative to each file.
 
 | Request | Result |
 | --- | --- |
@@ -160,22 +168,34 @@ inferred types or include documentation comments. If the document
 fails checking or the position is unbound, hover returns `null` and
 the other requests return empty lists. Synthetic declarations and
 references in uninstantiated generic bodies may have no recorded binding.
-Imported declarations and references from other documents are outside
-this profile. Project mode checks the imports before each query and
-returns only locations in the unsaved entry buffer.
+
+With `lsp --project DIR`, select the member name in a qualified use such
+as `lib.answer`. Definition opens the imported declaration, and hover
+shows its prefix. References include bound uses in the entry followed
+by uses in the checked dependencies, in first-visit order. The outline
+still lists only entry declarations. Both local and installed `std.*`
+modules use their physical directory paths. The editor only accepts
+queries about the unsaved entry. The independent-buffer mode `lsp ROOT`
+still returns locations within the queried buffer only.
 
 The server keeps one checked navigation result for a single-document
 version until another compiler request, close or version change. Project
 queries always recheck dependencies. The compiler emits a private binary
 table of declaration ranges and uses linked to declaring name offsets.
-The server validates record bounds and indexes line and column positions
-every 256 source bytes. This avoids rescanning the entire source for
+For entry queries the checker includes the original dependency bytes
+and relative module paths from the same snapshot. Diagnostics include
+only the affected dependency. The editor validates file boundaries,
+identifier paths and record bounds before using them. It never opens a
+path from this metadata. It indexes line and column positions every 256
+source bytes, resetting the counts at each file boundary. This avoids rescanning the entire source for
 each outline item. A checker failure or response budget failure returns
 a JSON-RPC error without publishing a partial list.
 
-Compared with the [stage-zero server](editor.md), the standalone
-service has no imported locations in `relatedInformation`. It also lacks
-workspace diagnostics and function-level incremental semantic checking.
+The standalone service can return references across the checked graph.
+It selects the member name in a qualified call, where the
+[stage-zero server](editor.md) may highlight the whole qualified use.
+Hover text and diagnostic wording may differ. There are no workspace
+diagnostics or function-level incremental semantic checks.
 
 ## Limits and process boundary
 
@@ -186,6 +206,7 @@ A batch may contain up to 1,024 changes with at most 64 MiB of cumulative
 pre-edit snapshots. A malformed JSON payload consumes one known-length
 frame. Invalid framing stops the server with status 2. Navigation accepts
 a compiler table up to 4 MiB and declaration names up to 4,096 bytes.
+Entry responses including the dependency snapshot are capped at 8 MiB.
 Outlines and reference lists stop with an error if another item is
 needed after the response has passed 900,000 bytes.
 
@@ -210,8 +231,9 @@ python3 tools/test_seed_editor.py --stream "$C100_IR" --zero build/c100 --trace 
 
 The suite builds at LLC levels 0 and 2. The optional `--zero` compares
 diagnostics and shared navigation cases with the stage-zero server.
-Entry tests exercise the installed command, lock changes, concurrent
-edits using Linux file leases and recovery from unavailable inputs.
+Entry tests exercise relative launches, transitive diagnostics, local
+and installed navigation, lock changes, concurrent edits using Linux
+file leases and recovery from unavailable inputs.
 The optional
 `--trace` uses strace to verify the pinned executable, fixed arguments,
 process count, project reads and reuse across an edit and repair.

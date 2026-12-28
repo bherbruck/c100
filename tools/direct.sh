@@ -359,14 +359,15 @@ EOF
         esac
         # Canonical absolute paths identify the entry URI independently
         # of the client. The suffix preserves trailing newlines in names.
+        install=$(CDPATH= cd -P -- "$bin/.." && printf '%s.' "$PWD") || fail 'invalid installation root'
         directory "$3"
         root=$(CDPATH= cd -P -- "$path" && printf '%s.' "$PWD") || fail 'invalid project root'
         if [ "$argc" = 5 ]; then
             directory "$5"
             pins=$(CDPATH= cd -P -- "$path" && printf '%s.' "$PWD") || fail 'invalid lock directory'
-            exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "${root%.}" "$bin/.." --entry "${pins%.}"
+            exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "${root%.}" "${install%.}" --entry "${pins%.}"
         fi
-        exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "${root%.}" "$bin/.." --entry ;;
+        exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "${root%.}" "${install%.}" --entry ;;
     '13 '*)
         actions=${actions#13 }
         entries=${actions#* 0 }

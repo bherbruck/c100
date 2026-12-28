@@ -415,14 +415,17 @@ def entry_session(exe, stream, folder, level, tools, zero):
     pins.mkdir()
     entry = project / "main.c100"
     lock = pins / "main.c100.lock"
-    dep = project / "lib.c100"
+    dep = project / "support/lib.c100"
+    dep.parent.mkdir()
     leaf = project / "leaf.c100"
-    original = "module app; import lib; import std.math;\ni32 saved(){return lib.answer();}\n" \
+    original = "module app; import support . lib; import std.math;\ni32 saved(){return lib.answer();}\n" \
                "i32 main(){#check(false);return saved();}"
     overlay = original.replace("saved", "buffer")
     entry.write_text(original)
-    dep.write_text("module lib; import leaf; pub i32 answer(){return leaf.get();}")
-    value = "module leaf; pub i32 get(){return 42;}"
+    declaration = "pub i32 answer(){return leaf.get();}"
+    library = "module support.lib; import leaf;\r\n/* 🌙 */ " + declaration
+    dep.write_bytes(library.encode())
+    value = "module leaf;\r\n/* 🐬 */ pub i32 get(){return 42;}"
     leaf.write_text(value)
     # Use the normal lock writer with the same two directory grants.
     pin = command(["/bin/sh", "-c", 'exec "$1" --lock-project < "$2/main.c100" 3< "$2" 4< "$3"',
@@ -487,7 +490,8 @@ def entry_session(exe, stream, folder, level, tools, zero):
 
     def exercise(compiler, options):
         nonlocal c
-        with subprocess.Popen([compiler, *flags, *options], env={"PATH": ""}, cwd=folder,
+        launch = driver.relative_to(folder) if compiler == driver else compiler
+        with subprocess.Popen([launch, *flags, *options], env={"PATH": ""}, cwd=folder,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
                 c = Client(proc)
@@ -497,6 +501,10 @@ def entry_session(exe, stream, folder, level, tools, zero):
                 assert not pull()
                 assert [x["name"] for x in query("documentSymbol")] == ["buffer", "main"]
                 assert query("definition", position=span(overlay, "buffer", 1)["start"])
+                point = span(overlay, "answer")["start"]
+                definition = dict(uri=dep.as_uri(), range=span(library, declaration))
+                assert query("definition", position=point) == [definition]
+                assert "answer" in query("hover", position=point)["contents"]["value"]
                 denied("documentSymbol", version=0)
                 denied("diagnostic", version=2)
                 for other in (dep.as_uri(), doc["uri"].replace("main", "%6dain")):
@@ -515,7 +523,9 @@ def entry_session(exe, stream, folder, level, tools, zero):
                         content = target.read_bytes()
                         target.write_bytes(content+b" ")
                         assert query("documentSymbol") == []
-                        assert pull()[0]["code"] == "E0304"
+                        mismatch, = pull()
+                        assert mismatch["code"] == "E0304" and "relatedInformation" not in mismatch
+                        assert query("definition", position=point) == []
                         assert not query("definition", position=span(overlay, "buffer", 1)["start"])
                         target.write_bytes(content)
                         assert not pull()
@@ -553,20 +563,69 @@ def entry_session(exe, stream, folder, level, tools, zero):
                             moved.rename(selected)
                             assert not pull()
                 else:
-                    leaf.write_text(value.replace("42", "missing"))
-                    assert pull()[0]["code"] == "E0301" and query("documentSymbol") == []
-                    leaf.write_text(value)
+                    broken = value.replace("42", "missing")
+                    leaf.write_bytes(broken.encode())
+                    issue, = pull()
+                    assert issue["code"] == "E0301" and query("documentSymbol") == []
+                    assert issue["range"] == span(overlay, "") and query("definition", position=point) == []
+                    related, = issue["relatedInformation"]
+                    assert related["location"] == dict(uri=leaf.as_uri(), range=span(broken, "missing")), issue
+                    assert related["message"] == issue["message"] == "Unknown name 'missing'"
+                    assert edit(6, overlay) == [issue]
+                    for body, code in ((b"module leaf; pub i32 get( {", "E0100"),
+                                       (b"module leaf;\xff", "E0001")):
+                        leaf.write_bytes(body)
+                        issue, = pull()
+                        assert issue["code"] == code, issue
+                        assert issue["relatedInformation"][0]["location"]["uri"] == leaf.as_uri()
+                    leaf.write_bytes(value.encode())
                     assert not pull()
+                    moved = "\n" + library
+                    dep.write_bytes(moved.encode())
+                    assert query("definition", position=point) == [dict(uri=dep.as_uri(), range=span(moved, declaration))]
+                    dep.write_bytes(library.encode())
+                    assert query("definition", position=point) == [definition]
                     saved = project / "saved.c100"
                     entry.write_text("module saved; pub i32 old(){return 0;}")
                     saved.hardlink_to(entry)
                     alias = "module app; import saved; i32 main(){return saved.old();}"
-                    assert edit(6, alias)[0]["code"] == "E0303"
+                    assert edit(7, alias)[0]["code"] == "E0303"
                     saved.unlink()
                     saved.symlink_to(entry)
-                    assert edit(7, alias) and query("documentSymbol") == []
+                    assert edit(8, alias) and query("documentSymbol") == []
                     saved.unlink()
                     entry.write_text("broken but editable")
+                    if compiler == driver:
+                        # The declaration and both uses come from the checked
+                        # graph. A homonymous function in another module is
+                        # unrelated. A long comment crosses sparse checkpoints.
+                        other = project / "other.c100"
+                        other.write_text("module other; pub i32 get(){return 33;}")
+                        graph = ("module app; import support.lib; import other; import std.math; import leaf;\n"
+                                 "i32 main(){return math.clamp(leaf.get(),other.get(),lib.answer());}")
+                        assert not edit(9, graph)
+                        assert [x["name"] for x in query("documentSymbol")] == ["main"]
+                        at = span(graph, "get")["start"]
+                        uses = [dict(uri=entry.as_uri(), range=span(graph, "get")),
+                                dict(uri=dep.as_uri(), range=span(library, "get"))]
+                        target = dict(uri=leaf.as_uri(), range=span(value, "pub i32 get(){return 42;}"))
+                        assert query("definition", position=at) == [target]
+                        for include in (False, True):
+                            found = query("references", position=at, context={"includeDeclaration": include})
+                            assert found == uses + ([target] if include else []), found
+                        libmath = package / "std/math.c100"
+                        math_call = span(graph, "clamp")["start"]
+                        loc, = query("definition", position=math_call)
+                        assert loc["uri"] == libmath.as_uri(), loc
+                        clean = libmath.read_bytes()
+                        faulty = "module std.math;\n/*" + "x" * 512 + "🌙*/ pub i32 clamp(){return absent;}"
+                        libmath.write_bytes(faulty.encode())
+                        issue, = pull()
+                        assert issue["relatedInformation"][0]["location"] == dict(
+                            uri=libmath.as_uri(), range=span(faulty, "absent")), issue
+                        libmath.write_bytes(clean)
+                        assert not pull()
+                        other.unlink()
                 c.notify("textDocument/didClose", textDocument=doc)
                 assert not c.diagnostics(doc["uri"], None)
                 denied("diagnostic", -32602)
