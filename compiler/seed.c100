@@ -17857,7 +17857,7 @@ void certOrderHeader(i32 rule, bool negative, i32 width) {
 
 // Only replay accepts FUNCTION@RULE. certByte has just compared every
 // byte in this span against the root rule reconstructed by the checker.
-// Compare the entire suffix, never a dependency rule or an unchecked
+// Compare the entire rule, never a dependency rule or an unchecked
 // header search. The remaining proof and exact EOF must still replay.
 void certRequireRule(i32 s, i32 first, i32 end) {
     i32 p=finish(s)-start(s);
@@ -17868,7 +17868,7 @@ void certRequireRule(i32 s, i32 first, i32 end) {
         p=p+1;
         first=first+1;
     }
-    if (vmByte(p)!=0) { certReject(); }
+    if (vmByte(p)!=0 && vmByte(p)!=61) { certReject(); }
 }
 
 void certHeader(i32 s, i32 width, i32 divisor, i32 node, bool lemma) {
@@ -18778,6 +18778,145 @@ i32 certManifest(i32 s, i32 k, i32 node) {
     return 0;
 }
 
+// The name and rule already matched the checked root header. For an
+// exact pin, compare the canonical parameters to the fields left by
+// successful replay. Each comparison stops at the first mismatch,
+// including premature NUL. No parameter is taken on trust from argv.
+i32 policyByte(i32 p, i32 wanted) {
+    if (vmByte(p)!=wanted) { certReject(); }
+    return p+1;
+}
+
+i32 policyText(i32 p,u64 wanted) {
+    while (wanted!=0) {
+        p=policyByte(p,cast<i32>(wanted%128));
+        wanted=wanted/128;
+    }
+    return p;
+}
+
+i32 policyToken(i32 p, i32 t) {
+    i32 atByte=start(t);
+    while (atByte<finish(t)) { p=policyByte(p,io_read(atByte)); atByte=atByte+1; }
+    return p;
+}
+
+i32 policyNumber(i32 p, u64 n) {
+    if (n>=10) { p=policyNumber(p,n/10); }
+    return policyByte(p,48+cast<i32>(n%10));
+}
+
+i32 policyHex(i32 p, i32 wordValue, i32 scale) {
+    while (scale>0) {
+        i32 d=wordValue/scale%16;
+        if (d>=10) { d=d+39; }
+        p=policyByte(p,48+d);
+        scale=scale/16;
+    }
+    return p;
+}
+
+i32 policyNumeric(i32 p, i32 rule) {
+    p=policyNumber(p,cast<u64>(certGoal(0)));
+    if (rule!=CERT_PRODUCT) {
+        i32 j=3;
+        while (j<=5) {
+            p=policyNumber(policyByte(p,58),cast<u64>(certGoal(j)));
+            j=j+1;
+        }
+    }
+    p=policyNumber(policyByte(p,58),certNumerator());
+    p=policyNumber(policyByte(p,58),certDenominator());
+    if (rule==CERT_LINKED) {
+        i32 q=certGoal(8);
+        p=policyNumber(policyByte(p,58),magnitude(io_get(LEFT,q),0));
+        p=policyNumber(policyByte(p,58),magnitude(valueType(q),0));
+    }
+    return p;
+}
+
+i32 policyMembers(i32 p) {
+    i32 e=mapGoal(18);
+    i32 t=certOwner(e)+1;
+    while (kind(t)!=59) { p=policyToken(p,t); t=t+1; }
+    p=policyToken(policyByte(p,46),e);
+    p=policyByte(p,58);
+    i32 i=0;
+    while (i<mapGoal(19)) {
+        if (i!=0) { p=policyByte(p,44); }
+        p=policyToken(p,e+2+2*i);
+        i=i+1;
+    }
+    return policyByte(p,58);
+}
+
+i32 policyMap(i32 p, bool mapped) {
+    i32 first=p;
+    i32 scale=16;
+    if (!mapped && mapTagged()) { p=policyMembers(p); scale=256; }
+    i32 i=0;
+    while (i<256) {
+        i32 wordValue=0;
+        if (mapped) { wordValue=bundleByte(i); }
+        else {
+            // Each row holds four words of three 9-bit results.
+            wordValue=certField(i/12,i%12/3);
+            if (i%3==1) { wordValue=wordValue/512; }
+            if (i%3==2) { wordValue=wordValue/262144; }
+            wordValue=wordValue%512;
+        }
+        p=policyHex(p,wordValue,scale);
+        i=i+1;
+    }
+    if (p-first>8192) { certReject(); }
+    return p;
+}
+
+i32 policyFields(i32 p,i32 rule) {
+    if (certNumerical(rule)) { return policyNumeric(p,rule); }
+    if (rule==CERT_MAP) { return policyMap(p,false); }
+    if (rule==CERT_MAPPED || rule==CERT_FOLD) {
+        p=policyNumber(p,cast<u64>(certFoldField(7)));
+        p=policyByte(p,58);
+        i32 i=0;
+        while (i<certFoldField(0)) {
+            p=policyByte(p,48+certFoldField(2+i));
+            i=i+1;
+        }
+        if (rule==CERT_MAPPED) { return policyMap(policyByte(p,58),true); }
+        return p;
+    }
+    if (rule==CERT_WINDOW) {
+        i32 j=0;
+        while (j<certWindowField(5)) {
+            p=policyHex(p,certWindowField(8+3*j),16);
+            j=j+1;
+        }
+        return p;
+    }
+    if (rule==CERT_PREDICATE || rule==CERT_PREFIX || rule==CERT_RANGE) {
+        if (rule==CERT_PREFIX) {
+            if (cur(3)==0) { /* bounded: */ p=policyText(p,33094399359285218); }
+            else { /* clamped: */ p=policyText(p,33094402578085475); }
+        }
+        i32 limb=16;
+        while (limb>0) {
+            limb=limb-1;
+            p=policyHex(p,certNode(1,15+limb),4096);
+        }
+        return p;
+    }
+    certReject();
+    return p;
+}
+
+void certRequirePolicy(i32 s,i32 rule) {
+    i32 p=finish(s)-start(s);
+    if (vmByte(p)!=64) { return; }
+    while (vmByte(p)!=0 && vmByte(p)!=61) { p=p+1; }
+    if (vmByte(p)==61 && vmByte(policyFields(p+1,rule))!=0) { certReject(); }
+}
+
 i32 certAttempt(i32 s) {
     i32 divisor = io_get(CERT_STATE,CERT_DIVISOR);
     i32 rule = certGoal(2);
@@ -18852,6 +18991,7 @@ i32 certAttempt(i32 s) {
     if (!replay && io_get(CERT_STATE,CERT_CURSOR)>8192) { return CERT_OVERSIZE; }
     if (replay && io_get(CERT_STATE,CERT_CURSOR) != certInput(-2)) { return CERT_REJECTED; }
     if (!valid) { return CERT_REJECTED; }
+    if (replay) { certRequirePolicy(s,rule); }
     return 0;
 }
 

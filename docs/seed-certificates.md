@@ -39,6 +39,46 @@ establishes safe subtraction, a nonzero divisor, safe addition and the
 declared range at the typed syntax tree. Neither the whole program nor
 the generated machine code is certified. No runtime guards are removed.
 
+### Pin the exact checked values
+
+Append `=PARAMETERS` to a supported rule name in a replay or
+`--require-cert` selector. For example, require a 64-bit product with
+the source bound 1/1,000,000,000 by using
+`product@ieee-product-v1=64:1:1000000000`. The checker compares every
+parameter to the values from the successfully replayed proof. A fresh
+certificate for a different bound fails, including one that rewrites
+the same rational with a different numerator and denominator.
+
+| Rule | Parameters |
+| --- | --- |
+| `byte-predicate-v1`, `byte-range-v1` | `MASK` |
+| `byte-prefix-v1` | `bounded:MASK` or `clamped:MASK` for the effective accepted set |
+| `byte-literal-v1` | 1 through 16 bytes in order, two hex digits per byte |
+| `byte-map-v1` | `TABLE` |
+| `byte-result-map-v1` | `module.Enum:First,Second,...:CODES` with all members in declaration order |
+| `byte-fold-v1` | `RADIX:ORDER` |
+| `mapped-byte-fold-v1` | `RADIX:ORDER:TABLE` |
+| `ieee-product-v1` | `WIDTH:NUM:DEN` |
+| `ieee-fma-v1`, `ieee-mul-add-v1` | `WIDTH:X:Y:Z:NUM:DEN` |
+| `ieee-product-add-v1` | `WIDTH:X:Y:Z:NUM:DEN:CHILD_NUM:CHILD_DEN` including the called product's bound |
+
+Hexadecimal uses lowercase. `MASK` has 64 digits with bit zero at
+the right. `TABLE` and `CODES` contain results for inputs 0 through
+255. Each table result takes two hex digits. Tagged results take
+three digits, a tag of 0 for success or 1 for error followed by the
+byte value or zero-based enum ordinal. The complete tagged parameter
+string must fit in 8192 bytes. The radix ranges from 2 through 256.
+The order is a permutation of the zero-based indices of two to four
+arguments, such as `3210`.
+
+Write unsigned decimal fields without leading zeroes. Width is 32 or
+64, the three input radii range from 1 through 1000, and denominators
+must be positive. Rational components fit unsigned 64-bit integers.
+The command planner rejects malformed policies with status 2. A valid
+policy that fails replay gives E0700 and status 1. Successful replay
+returns the full policy in `requiredRule`. Pinning a rule alone
+leaves its parameters free to change when the proof changes.
+
 ## Supported rules
 
 | Rule | Claim | Rows |

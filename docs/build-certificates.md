@@ -5,7 +5,8 @@ require successful replay of one named root function before interpreting
 a program or producing a native executable or C library. The
 [standalone C library builder](direct-dist.md#require-certificates-for-a-c-library)
 also accepts up to 16 distinct function names with optional
-`@RULE` pins for its [supported rules](seed-certificates.md).
+`@RULE` pins for its [supported rules](seed-certificates.md) and
+[exact parameters](seed-certificates.md#pin-the-exact-checked-values).
 
 ```sh
 build/c100 prove examples/midpoint.c100 --certify midpoint -o build/midpoint.cert

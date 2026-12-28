@@ -760,9 +760,13 @@ The checker reconstructs the rule and verifies the whole proof. A matching
 dependency alone cannot satisfy the request. Successful pinned replay
 reports `requiredRule` alongside `rule`. Unknown names for rules and duplicate
 requests for a pinned function are usage errors, even if one request has
-no pin. Issuance takes a plain function name. Use
-[stage zero](build-certificates.md#requiring-a-particular-rule) for
-parameterized policies such as `NAME@byte-predicate-v1=MASK`.
+no pin. Issuance takes a plain function name.
+
+To [pin the exact checked values](seed-certificates.md#pin-the-exact-checked-values),
+append `=PARAMETERS` to a supported rule. For example,
+`digit@byte-predicate-v1=00000000000000000000000000000000000000000000000003ff000000000000`
+requires exactly the ten ASCII digits. A valid new certificate accepting
+an additional byte still fails that policy.
 
 Ordinary check, build, run, fuzz and exhaustive commands accept up to
 32 requirements. [C library builds](#require-certificates-for-a-c-library)
