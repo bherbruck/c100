@@ -24,7 +24,7 @@ const i32 LINK = 4;
 const i32 SYMBOL = 5;
 const i32 ARITY = 6;
 const i32 VALUE = 7;
-// Positive for a product clause, negative for a unary IEEE leaf.
+// Positive for an accuracy clause, negative for a unary IEEE leaf.
 const i32 SPECIAL_PROOF = 0;
 const i32 CURSOR = 1;
 const i32 SCOPE = 2;
@@ -90,7 +90,7 @@ const i32 CONST_HEAD = 38;
 const i32 CONST_TAIL = 39;
 const i32 PENDING_OWNER = 40;
 // Slot 64 is free once all generic instances have been resolved.
-const i32 PRODUCT_COUNT = 64;
+const i32 ACCURACY_HEAD = 64;
 const i32 CONV_BASE = 8192;
 
 // Additional indexed banks hold relative path bytes, visibility and
@@ -5000,8 +5000,8 @@ void safeExpression(i32 t, i32 depth) {
 
 void proveFunction(i32 s) {
     if (kind(io_get(SYMBOL,s+1)) == TOTAL_FLOAT_RETURN) { return; }
-    // A verified product has a single return, no calls or loops and
-    // only total operations. Keep its frame in the ordinary depth graph.
+    // Exact replay has checked the single total expression, all guards
+    // and any direct product call. Keep its frames in the depth graph.
     i32 annotation = io_get(ARITY,s-1);
     while (annotation != 0) {
         if (kind(annotation) == ACCURACY) { return; }
@@ -5144,7 +5144,8 @@ struct GridPoint { u64 coefficient; i32 exponent; };
 
 #pure bool gridInteger(ProductGrid g, u64 bits, u64 expected) {
     auto p = gridPoint(g,bits);
-    return p.exponent <= 0 && p.exponent >= -43 &&
+    return p.exponent <= 0 && p.exponent >= -52 &&
+           expected <= MAX_DECIMAL/powerTwo(-p.exponent) &&
            p.coefficient == expected*powerTwo(-p.exponent);
 }
 
@@ -5222,6 +5223,101 @@ struct GridPoint { u64 coefficient; i32 exponent; };
     return -1;
 }
 
+// Exact nonnegative fractions. Accumulate floor(d*a/2^p) from the
+// integer quotient and the aligned fractional digits. Here 5 <= p <= 53
+// and a <= 1025 because P+C <= 1001*P and C <= 1000. Thus the low
+// product fits u64, and a/2^p <= 1 bounds the integral part by d.
+#pure i32 compareError(u64 n, u64 d, u64 a, i32 p) {
+    if (d == 0 || p < 5 || p > 53 || a == 0 || a > 1025) { return -1; }
+    u64 den = powerTwo(p);
+    if (a > den) { return -1; }
+    u64 low = (d%den)*a;
+    u64 floor = (d/den)*a + low/den;
+    if (n > floor || (n == floor && low%den == 0)) { return 1; }
+    return 0;
+}
+
+#pure i32 binade(u64 radius) {
+    i32 top = 0;
+    while (radius >= 2) { top = top+1; radius = radius/2; }
+    return top;
+}
+
+// Encode a positive integer exactly, and check the inverse mapping. An
+// upper endpoint representable on this grid bounds the rounded result:
+// every point beyond it is strictly farther away. Reflect for negatives.
+#pure u64 gridWord(ProductGrid g, u64 value) {
+    if (value < 1 || value > 1001000) { return 0; }
+    i32 top = binade(value);
+    u64 coefficient = value * powerTwo(g.fraction-top);
+    if (coefficient < g.unit || coefficient >= 2*g.unit) { return 0; }
+    u64 wordBits = cast<u64>(g.bias+top)*g.unit + (coefficient-g.unit);
+    if (!gridInteger(g,wordBits,value)) { return 0; }
+    return wordBits;
+}
+
+struct InputBox { u64 x; u64 y; u64 z; };
+
+// A failed enclosure alone is inconclusive. Reconstruct one concrete
+// tie, or two ties, checking all input bounds and rounded outputs. The
+// sign of the half-gap addend is negative only in the two-large-tie case.
+#pure bool sumViolation(ProductGrid g, InputBox box, bool fused, u64 n, u64 d) {
+    if (box.x >= 768 && box.y >= 769) {
+        // 768 and its second successor multiply to the exact midpoint
+        // between g.rounded-1 and g.rounded. Verify the even upper end.
+        if (g.witness > gridWord(g,box.x) || g.witness+2 > gridWord(g,box.y) ||
+            !refuteProduct(g,0,1)) { return false; }
+        auto hi = gridPoint(g,g.rounded);
+        auto lo = gridPoint(g,g.rounded-1);
+        if (hi.coefficient != lo.coefficient+1 || hi.exponent != lo.exponent ||
+            hi.exponent != 19-g.fraction) { return false; }
+        i32 p = 1-hi.exponent;
+        // Fused: z = +0. The one tie has error 2^-p.
+        if (fused) { return compareError(n,d,1,p) == 0; }
+        // Separate: z = -2^-p. The rounded product plus z is the same
+        // midpoint, so the final word is again the even upper neighbor.
+        // The exact unrounded sum equals the lower neighbor.
+        u64 magnitudeBits = cast<u64>(g.bias-p)*g.unit;
+        auto half = gridPoint(g,magnitudeBits);
+        if (half.coefficient != g.unit || half.exponent+g.fraction != -p ||
+            magnitudeBits > gridWord(g,box.z)) { return false; }
+        return compareError(n,d,2,p) == 0;
+    }
+    // In a smaller box choose x = y = 1 and z = 2^-(fraction+1).
+    // The product is exact. The final midpoint rounds to even 1 in
+    // either mode. This witness need not attain the enclosure.
+    u64 one = gridWord(g,1);
+    auto next = gridPoint(g,one+1);
+    i32 p = g.fraction+1;
+    u64 z = cast<u64>(g.bias-p)*g.unit;
+    auto half = gridPoint(g,z);
+    if (one == 0 || one%2 != 0 || next.coefficient != g.unit+1 ||
+        next.exponent != -g.fraction || half.coefficient != g.unit ||
+        half.exponent+g.fraction != -p || z > gridWord(g,box.z)) { return false; }
+    return compareError(n,d,1,p) == 0;
+}
+
+// Bound each rounded result by its largest half-gap. The addition
+// receives an already rounded product except for the fused intrinsic.
+#pure i32 sumReplay(i32 ty, InputBox box, bool fused, u64 n, u64 d) {
+    if (!floatType(ty) || d == 0 || box.x < 1 || box.x > 1000 ||
+        box.y < 1 || box.y > 1000 || box.z < 1 || box.z > 1000) { return -1; }
+    auto g = productGrid(ty);
+    u64 product = box.x*box.y;
+    u64 sum = product+box.z;
+    i32 pt = binade(product);
+    i32 st = binade(sum);
+    if (gridWord(g,product) == 0 || gridWord(g,sum) == 0 ||
+        !coversProducts(g,pt,pt-g.fraction) || !coversProducts(g,st,st-g.fraction)) { return -1; }
+    i32 p = g.fraction+1-pt;
+    i32 s = g.fraction+1-st;
+    if (s < 5 || p > 53 || p < s || p-s > 10) { return -1; }
+    if (fused && compareError(n,d,1,s) == 1) { return 1; }
+    if (!fused && compareError(n,d,1+powerTwo(p-s),p) == 1) { return 1; }
+    if (sumViolation(g,box,fused,n,d)) { return 0; }
+    return -1;
+}
+
 // The exact postcondition is proof syntax, never a floating expression.
 // Match whole, balanced token ranges. Only transparent grouping may be
 // stripped. No unrecognized term is emitted or silently dropped.
@@ -5296,7 +5392,7 @@ bool ratioDigits(i32 t) {
     return true;
 }
 
-bool exactClause(i32 t, i32 hi, i32 x, i32 y) {
+bool exactClause(i32 t, i32 hi, i32 x, i32 y, i32 z) {
     auto root = grouped(t+2,hi-1);
     i32 op = exactSplit(root.lo,root.hi,LE);
     if (op == 0) { return false; }
@@ -5309,6 +5405,14 @@ bool exactClause(i32 t, i32 hi, i32 x, i32 y) {
     i32 sub = exactSplit(diff.lo,diff.hi,45);
     if (sub == 0 || !exactReference(diff.lo,sub,0)) { return false; }
     auto product = grouped(sub+1,diff.hi);
+    if (z != 0) {
+        // Addition and subtraction associate left. The sum must be
+        // grouped as the subtrahend, otherwise the sign of z changes.
+        if (exactSplit(sub+1,diff.hi,43) != 0) { return false; }
+        i32 add = exactSplit(product.lo,product.hi,43);
+        if (add == 0 || !exactReference(add+1,product.hi,z)) { return false; }
+        product = grouped(product.lo,add);
+    }
     i32 mul = exactSplit(product.lo,product.hi,42);
     if (mul == 0 || !exactReference(product.lo,mul,x) ||
         !exactReference(mul+1,product.hi,y)) { return false; }
@@ -5327,17 +5431,23 @@ bool exactClause(i32 t, i32 hi, i32 x, i32 y) {
 // Only concrete, ordinary named declarations have this proof syntax.
 // An instance token never resolves to itself in the template namespace.
 i32 productRequest(i32 s, i32 count, i32 ty) {
-    if (count != 2 || !floatType(ty) || kind(s) != ID || lookup(s) != s) { return 0; }
+    if ((count != 2 && count != 3) || !floatType(ty) || kind(s) != ID ||
+        asyncDecl(s) || lookup(s) != s) { return 0; }
     i32 x = typeEnd(firstType(s))+1;
     i32 y = typeEnd(nextType(firstType(s)))+1;
     if (bindingType(x) != ty || bindingType(y) != ty) { return 0; }
+    i32 z = 0;
+    if (count == 3) {
+        z = typeEnd(nextType(nextType(firstType(s))))+1;
+        if (bindingType(z) != ty) { return 0; }
+    }
     i32 first = at();
     i32 goal = 0;
     while (peek() == REQUIRES || peek() == ENSURES) {
         i32 t = at();
         advance();
         skipGroup();
-        if (kind(t) == ENSURES && exactClause(t,at(),x,y)) {
+        if (kind(t) == ENSURES && exactClause(t,at(),x,y,z)) {
             set(END,t,finish(at()-1));
             if (goal != 0) { reject(700,goal); }
             goal = t;
@@ -5352,44 +5462,137 @@ bool productRef(i32 t, i32 param) {
     return kind(t) == ID && io_get(LEFT,t) == param;
 }
 
-bool productGuard(i32 t, i32 param, i32 ty, bool finiteCheck) {
-    if (finiteCheck) { return kind(t) == FINITE && productRef(io_get(RIGHT,t),param); }
-    if (kind(t) != LE) { return false; }
+// The typed literal is the premise. Convert only stored positive
+// integer endpoints in [1,1000], even for decimal spellings near a tie.
+u64 guardLimit(i32 t, i32 param, i32 ty) {
+    if (kind(t) != LE) { return 0; }
     i32 a = io_get(LEFT,t);
     i32 b = io_get(RIGHT,t);
-    return kind(a) == ABS && productRef(io_get(RIGHT,a),param) &&
-           (kind(b) == DECIMAL || kind(b) == INT) && valueType(b) == ty &&
-           floatLiteral(b) == productGrid(ty).bound;
+    if (kind(a) != ABS || !productRef(io_get(RIGHT,a),param) ||
+        (kind(b) != DECIMAL && kind(b) != INT) || valueType(b) != ty) { return 0; }
+    auto g = productGrid(ty);
+    u64 bits = floatLiteral(b);
+    if (bits < g.unit*cast<u64>(g.bias) || bits > g.bound) { return 0; }
+    auto p = gridPoint(g,bits);
+    u64 value = p.coefficient/powerTwo(-p.exponent);
+    if (gridWord(g,value) != bits) { return 0; }
+    return value;
 }
 
-bool productShape(i32 s, i32 ty, i32 q, i32 returned) {
+bool finiteGuard(i32 t, i32 param) {
+    return kind(t) == FINITE && productRef(io_get(RIGHT,t),param);
+}
+
+// Find the exact resolved function among the already replayed products.
+// An unmarked helper with the same name or signature is not a premise.
+bool directProduct(i32 t, i32 ty, i32 x, i32 y) {
+    if (kind(t) != 40) { return false; }
+    i32 callee = io_get(LEFT,t);
+    if (kind(callee) != ID || !directName(callee)) { return false; }
+    i32 s = io_get(LEFT,callee);
+    i32 first = io_get(RIGHT,t);
+    i32 second = io_get(NEXT,first);
+    if (io_get(ARITY,s) != 2 || io_get(SYMBOL,s) != ty || inferredBound(s) != 0 ||
+        !productRef(first,x) || !productRef(second,y) || io_get(NEXT,second) != 0) { return false; }
+    i32 q = reg(ACCURACY_HEAD);
+    while (q != 0) {
+        if (io_get(TYPE_BINDING,q) == s) { return true; }
+        q = io_get(NEXT,q);
+    }
+    return false;
+}
+
+void checkAccuracy(i32 q, i32 s, i32 ty, i32 returned, bool tripleInput) {
     i32 x = typeEnd(firstType(s))+1;
     i32 y = typeEnd(nextType(firstType(s)))+1;
-    i32 p = io_get(ARITY,s-1);
-    i32 i = 0;
-    while (i < 2) {
-        if (p == 0 || kind(p) != REQUIRES) { return false; }
-        i32 both = io_get(LEFT,p);
-        if (kind(both) != AND || !productGuard(io_get(LEFT,both),x,ty,i==0) ||
-            !productGuard(io_get(RIGHT,both),y,ty,i==0)) { return false; }
-        p = io_get(RIGHT,p);
-        i = i+1;
+    i32 z = 0;
+    if (tripleInput) { z = typeEnd(nextType(nextType(firstType(s))))+1; }
+    i32 first = io_get(ARITY,s-1);
+    if (first == 0 || kind(first) != REQUIRES) { reject(700,q); }
+    i32 next = io_get(RIGHT,first);
+    if (next == 0 || kind(next) != REQUIRES) { reject(700,q); }
+    i32 last = io_get(RIGHT,next);
+    if (last == 0 || kind(last) != ENSURES || !finiteGuard(io_get(LEFT,last),0) ||
+        io_get(RIGHT,last) != q || kind(q) != ACCURACY || io_get(RIGHT,q) != 0) { reject(700,q); }
+    i32 finiteTree = io_get(LEFT,first);
+    i32 boxTree = io_get(LEFT,next);
+    u64 c = 0;
+    if (tripleInput) {
+        if (kind(finiteTree) != AND || !finiteGuard(io_get(RIGHT,finiteTree),z) ||
+            kind(boxTree) != AND) { reject(700,q); }
+        c = guardLimit(io_get(RIGHT,boxTree),z,ty);
+        if (c == 0) { reject(700,q); }
+        finiteTree = io_get(LEFT,finiteTree);
+        boxTree = io_get(LEFT,boxTree);
     }
-    return p != 0 && kind(p) == ENSURES && productGuard(io_get(LEFT,p),0,ty,true) &&
-           io_get(RIGHT,p) == q && kind(q) == ACCURACY && io_get(RIGHT,q) == 0 &&
-           kind(returned) == 42 && productRef(io_get(LEFT,returned),x) &&
-           productRef(io_get(RIGHT,returned),y);
-}
-
-void checkProduct(i32 s, i32 ty, i32 q) {
-    if (reg(PRODUCT_COUNT) >= 64 || !productShape(s,ty,q,reg(LAST_EXPR))) { reject(700,q); }
-    save(PRODUCT_COUNT,reg(PRODUCT_COUNT)+1);
-    i32 verdict = productReplay(ty,magnitude(io_get(LEFT,q),0),magnitude(valueType(q),0));
+    if (kind(finiteTree) != AND || !finiteGuard(io_get(LEFT,finiteTree),x) ||
+        !finiteGuard(io_get(RIGHT,finiteTree),y) || kind(boxTree) != AND) { reject(700,q); }
+    u64 a = guardLimit(io_get(LEFT,boxTree),x,ty);
+    u64 b = guardLimit(io_get(RIGHT,boxTree),y,ty);
+    if (a == 0 || b == 0 || (!tripleInput && (a != 1000 || b != 1000))) { reject(700,q); }
+    bool fused = tripleInput && kind(returned) == FUSED;
+    if (fused) {
+        i32 arg = io_get(RIGHT,returned);
+        i32 second = io_get(NEXT,arg);
+        i32 third = io_get(NEXT,second);
+        if (!productRef(arg,x) || !productRef(second,y) ||
+            !productRef(third,z) || io_get(NEXT,third) != 0) { reject(700,q); }
+    } else {
+        i32 mul = returned;
+        if (tripleInput) {
+            if (kind(returned) != 43 || !productRef(io_get(RIGHT,returned),z)) { reject(700,q); }
+            mul = io_get(LEFT,returned);
+        }
+        if (kind(mul) == 42) {
+            if (!productRef(io_get(LEFT,mul),x) || !productRef(io_get(RIGHT,mul),y)) { reject(700,q); }
+        } else {
+            if (!tripleInput || !directProduct(mul,ty,x,y)) { reject(700,q); }
+        }
+    }
+    u64 n = magnitude(io_get(LEFT,q),0);
+    u64 d = magnitude(valueType(q),0);
+    i32 verdict = -1;
+    if (tripleInput) { verdict = sumReplay(ty,InputBox{x:a,y:b,z:c},fused,n,d); }
+    else { verdict = productReplay(ty,n,d); }
     if (verdict < 0) { reject(700,q); }
     if (verdict == 0) {
-        i32 first = io_get(ARITY,s+1);
-        if (kind(first-1) == PUB) { first = first-1; }
-        fail(701,start(first),finish(io_get(VALUE,s+1)));
+        i32 begin = io_get(ARITY,s+1);
+        if (kind(begin-1) == PUB) { begin = begin-1; }
+        fail(701,start(begin),finish(io_get(VALUE,s+1)));
+    }
+}
+
+// Keep the actual expression and declaration on each proof-only token.
+// Postpone replay until all functions and their effect summaries exist.
+// First discharge every two-input product. Only these can be dependencies.
+void rememberAccuracy(i32 q, i32 s) {
+    i32 old = reg(ACCURACY_HEAD);
+    i32 count = 1;
+    while (old != 0) {
+        if (count == 64) { reject(700,q); }
+        count = count+1;
+        old = io_get(NEXT,old);
+    }
+    set(TYPE_BINDING,q,s);
+    set(OPERAND,q,reg(LAST_EXPR));
+    set(NEXT,q,reg(ACCURACY_HEAD));
+    save(ACCURACY_HEAD,q);
+}
+
+void replayAccuracy() {
+    i32 count = 2;
+    while (count <= 3) {
+        i32 q = reg(ACCURACY_HEAD);
+        while (q != 0) {
+            i32 s = io_get(TYPE_BINDING,q);
+            i32 arity = io_get(ARITY,s);
+            if (kind(q) != ACCURACY || (arity != 2 && arity != 3)) { reject(700,q); }
+            if (arity == count) {
+                checkAccuracy(q,s,io_get(SYMBOL,s),io_get(OPERAND,q),count==3);
+            }
+            q = io_get(NEXT,q);
+        }
+        count = count+1;
     }
 }
 
@@ -7661,7 +7864,7 @@ void checkFloatLeaf(i32 s, i32 body) {
     // A finite guard always admits zero. Its executable entry check
     // is retained, including inside each independently invoked job.
     if (clause != 0 && (kind(clause) != REQUIRES || io_get(RIGHT,clause) != 0 ||
-        !productGuard(io_get(LEFT,clause),param,bindingType(param),true))) { unproved(s); }
+        !finiteGuard(io_get(LEFT,clause),param))) { unproved(s); }
     i32 event = io_get(SYMBOL,s+1);
     if (event != body+1 || kind(event) != RETURN || io_get(PUBLIC,event) != 0 ||
         !totalFloatTree(reg(LAST_EXPR),param,0)) { unproved(s); }
@@ -7714,7 +7917,7 @@ void functionBody(i32 s, i32 k, i32 count) {
         fail(400, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
     }
     if (returns == 0) { obligation(at() - 1, 0); }
-    if (product != 0) { checkProduct(s,k,product); }
+    if (product != 0) { rememberAccuracy(product,s); }
     if (unary) { checkFloatLeaf(s,body); }
     if (reg(POST) != 0) { leaveFunction(k); }
     else {
@@ -9482,12 +9685,13 @@ void compile() {
     constants();
     visitModules(Phase.Calls);
     instantiate();
-    save(PRODUCT_COUNT,0);
+    save(ACCURACY_HEAD,0);
     set(PATH_BYTES, FILE_TYPES, reg(TYPE_COUNT));
     visitModules(Phase.Bodies);
     instanceBodies();
     lambdaBodies();
     checkEffects();
+    replayAccuracy();
     adapters();
     proveTermination();
     if (io_mode() == EXPORT_BUILD) { cApi(); return; }

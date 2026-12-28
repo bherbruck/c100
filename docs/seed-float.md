@@ -119,6 +119,77 @@ stage-zero proof CLI. Ordinary executable postconditions such as the
 [increment example](../examples/numerical/increment_delta.c100) can
 still trap at runtime.
 
+## Multiply-add contracts
+
+The same mandatory proof path accepts the [fused and separate
+examples](../examples/numerical/multiply_add.c100) and the [imported
+product](../examples/numerical/product_add.c100). Check them with
+
+```sh
+build/stage3 check examples/numerical/multiply_add.c100 --json
+build/stage3 check examples/numerical/product_add.c100 --json
+python3 tools/test_seed_madd.py
+```
+
+All three forms use a single return, three parameters and a result of
+one floating type. For example, a binary32 separate product and sum
+with unit input radii admits this bound.
+
+```c100
+f32 separate(f32 x, f32 y, f32 z)
+    #requires(finite(x) && finite(y) && finite(z))
+    #requires(abs(x) <= 1.0 && abs(y) <= 1.0 && abs(z) <= 1.0)
+    #ensures(finite(result))
+    #ensures(abs(real(result) - (real(x)*real(y) + real(z))) <= rational(3,16777216))
+{
+    return x*y + z;
+}
+```
+
+The parentheses around the real sum matter. Without them the addend
+would be outside the subtraction. Each radius must round to an integer
+from 1 through 1000 in the declared format. The seed matches each
+guard to its parameter, verifies the result guard and recognizes the
+resolved fused intrinsic or the exact separate operations. The first
+three clauses remain executable. A user declaration named `fma`
+cannot stand in for the intrinsic.
+
+For input radii A, B and C, let P = A × B and S = P + C. Both positive
+endpoints fit exactly, as do their negatives. The seed checks their
+encodings and walks both grids, including every exponent join down to
+the subnormal region. Rounding an exact product inside [−P, P] cannot
+take it outside that interval because either endpoint is representable
+and closer than any point beyond it. Consequently S bounds the input
+to the last rounding in either mode. The [half-gap argument](multiply-add-proofs.md)
+bounds the fused error with a single term. The separate case adds the
+product half-gap. For the example these two half-gaps are respectively
+2/16777216 and 1/16777216. The seed compares the exact aligned sum with
+the requested ratio using quotient and remainder arithmetic within `u64`.
+
+The product may instead be a direct call to a verified, effect-free,
+local or imported two-parameter product of the same type. The seed
+checks those declarations before their users, including forward references.
+The actual operands must be the caller's first two parameters in order.
+The caller's guards entail the helper's guards. A caller marked
+`#terminates` also needs the helper marked `#terminates` under the seed's
+existing call-graph check. Stage zero can infer termination for this leaf. The checked multiplication
+body permits the same tighter product enclosure on the caller's box as
+for the inline operation. A matching signature alone is insufficient.
+See [numerical dependencies](numerical-dependencies.md). If the imported
+body has the wrong shape, the seed diagnoses the helper first. Stage zero
+can diagnose the caller instead. Both give E0700.
+
+A smaller proposed bound fails with E0701 only after the seed checks
+a violating tie. It uses the product near 768 when the box admits both
+operands. For the separate case, adding a negative half-gap to the
+already rounded even product creates a second tie in the same direction.
+For other boxes it tries 1 × 1 plus a positive half-gap above 1. When
+the enclosure is insufficient and this witness fails to violate the
+requested bound, the result is E0700. For example, replacing the ratio
+above with `rational(1,16777216)` yields E0700. Both outcomes block
+emission and publication. The seed emits diagnostics for these checks.
+Only stage zero exposes witness words and replayable certificate files.
+
 ## Execution boundary
 
 The existing integer, pointer and aggregate representations carry

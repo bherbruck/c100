@@ -1,0 +1,196 @@
+"""Cross-stage mandatory proofs for fused, separate and imported multiply-add."""
+from fractions import Fraction
+import json
+from pathlib import Path
+import tempfile
+
+from test_float_madd import BIG, EXAMPLE, FORMATS, MAX, expected, program
+from test_seed_borrowed import BUILD, NO_TOOLS, ROOT, STAGES, check, compare, run
+from test_seed_float_proofs import goal, refuse
+
+ZERO, *SEEDS = STAGES
+IMPORT = ROOT / "examples/numerical/product_add.c100"
+BOXES = (BIG, (1, 1, 1), (1, 1, 1000), (8, 7, 8), (768, 769, 1), (769, 768, 1))
+
+
+def proposal(src, fmt, rounds, box, n, d, *, imported=False):
+    source = program(fmt, rounds, box, (n, d))
+    if imported:
+        source = source.replace("module calc;", "module calc; import accuracy;")
+        source = source.replace("x * y + z", "accuracy.product(x,y) + z")
+    src.write_text(source)
+    limit, _ = expected(fmt, rounds, box)
+    requested = Fraction(n, d)
+    if requested >= limit:
+        check(src)
+        return None
+    # A tight enclosure alone cannot establish falsehood. Check the
+    # actual storage and every rounding of the bounded witness search.
+    if box[0] >= 768 and box[1] >= 769:
+        x = fmt.rounded(768)
+        y = x + 2
+        z = 0 if rounds == 1 else fmt.rounded(-Fraction(1, 1 << (fmt.f - 18)))
+    else:
+        x = y = fmt.one
+        z = fmt.rounded(Fraction(1, 1 << (fmt.f + 1)))
+    a, b, c = map(fmt.real, (x, y, z))
+    assert all(abs(v) <= lim for v, lim in zip((a, b, c), box))
+    product = fmt.mul(x, y) if rounds == 2 else 0
+    out = fmt.fma(x, y, z) if rounds == 1 else fmt.add(product, z)
+    violation = abs(fmt.real(out) - (a * b + c)) > requested
+    code = "E0701" if violation else "E0700"
+    check(src, code)
+    report = json.loads(run(ZERO, "check", src, "--json", status=1)[0])
+    if violation:
+        assert report["certificate"] == "refuted"
+        args = [fmt.width, rounds, *box, n, d, x, y, z, product, out]
+        assert list(map(int, report["witness"]["args"])) == args
+    else:
+        assert report["certificate"] == "unknown" and "witness" not in report
+    return code
+
+
+def boundaries(src, out):
+    check(EXAMPLE)
+    for fmt in FORMATS:
+        for rounds in (1, 2):
+            for box in BOXES:
+                exact, _ = expected(fmt, rounds, box)
+                n, d = exact.numerator, exact.denominator
+                threshold = (n * MAX + d - 1) // d
+                for ratio in ((n, d), (MAX, MAX), (threshold, MAX), (threshold - 1, MAX)):
+                    proposal(src, fmt, rounds, box, *ratio)
+                assert proposal(src, fmt, rounds, box, 0, 1) == "E0701"
+            refuse(src, out)
+            assert proposal(src, fmt, rounds, (1, 1, 1), 1, 1 << (fmt.f + 1)) == "E0700"
+            refuse(src, out)
+            # A maximum numerator and small denominator remain a valid loose bound.
+            assert proposal(src, fmt, rounds, BIG, MAX, 1) is None
+            renamed = src.read_text().replace("pub #pure", "pub #pure #terminates")
+            renamed = renamed.replace("real(x)*real(y)", "((real(x))*(real(y)))")
+            renamed = renamed.replace("z)", "third)").replace("+ z;", "+ third;")
+            src.write_text(renamed.replace("1000.0", "1e3"))
+            check(src)
+
+
+def shape(src, out):
+    for rounds in (1, 2):
+        base = program(FORMATS[1], rounds)
+        result = "fma(x,y,z)" if rounds == 1 else "x * y + z"
+        for old, new in (
+            ("finite(y) && finite(z)", "(finite(y) && finite(z))"),
+            ("finite(z)", "finite(y)"), ("abs(z)", "abs(x)"),
+            ("abs(z) <= 1000.0", "abs(z) < 1000.0"),
+            ("finite(result)", "finite(x)"), ("finite(result)", "true"),
+            ("1000.0", "1001.0"), ("1000.0", "1.5"), ("1000.0", "0.0"),
+            ("1000.0", "1e400"), ("1000.0", "1000.0+0.0"),
+            (result + ";", ("fma(x,z,y)" if rounds == 1 else "y*x + z") + ";"),
+            (result + ";", "x*(y+z);"), (result + ";", "x*y - z;"),
+            ("return ", "#check(true); return "), ("return ", "z = 0; return "),
+            ("#requires(finite", "#requires(true) #requires(finite"),
+        ):
+            assert old in base
+            src.write_text(base.replace(old, new, 1))
+            check(src, "E0700")
+        refuse(src, out)
+        for old, new in (
+            ("(real(x)*real(y) + real(z))", "real(x)*real(y) + real(z)"),
+            ("(real(x)*real(y) + real(z))", "(real(x)*(real(y) + real(z)))"),
+            ("real(z)", "real(x)"), ("real(result)", "real(z)"),
+            ("real(z)", "real(z,z)"), ("real(z)", "real(z)+0"),
+            ("pub #pure", "pub async"), ("pub #pure", "i32 real(i32 n){return n;} pub #pure"),
+        ):
+            assert old in base
+            src.write_text(base.replace(old, new, 1))
+            for cc in STAGES:
+                run(cc, "check", src, status=1, env=NO_TOOLS)
+        for invalid in ("1,0", "1+1,1", f"{MAX+1},1", "1,-1"):
+            pos = base.index("rational(")+9
+            src.write_text(base[:pos] + invalid + base[base.index(")", pos):])
+            check(src, "E0400")
+    # A direct call to a function named fma does not fuse operations.
+    function = "f64 fma(f64 a,f64 b,f64 c){return a*b+c;}"
+    src.write_text(program(FORMATS[1], 1).replace("pub #pure", function+" pub #pure"))
+    check(src, "E0700")
+
+
+def dependencies(src, out):
+    check(IMPORT)
+    dep = src.with_name("accuracy.c100")
+    for fmt in FORMATS:
+        scale = 1 << (fmt.f - 18)
+        leaf = goal(fmt.width, 1, scale)
+        dep.write_text(leaf)
+        box = (768, 769, 1)
+        assert proposal(src, fmt, 2, box, 2, scale, imported=True) is None
+        assert proposal(src, fmt, 2, box, 1, scale, imported=True) == "E0701"
+        assert proposal(src, fmt, 2, (1, 1, 1), 1, 1 << (fmt.f + 1), imported=True) == "E0700"
+        assert proposal(src, fmt, 2, box, 2, scale, imported=True) is None
+        caller = src.read_text()
+        # The seed also enforces its ordinary marked-call graph. An
+        # unmarked leaf can only be called by an unmarked caller here.
+        src.write_text(caller.replace("#pure", "#pure #terminates"))
+        check(src, stages=[ZERO])
+        check(src, "E0700", stages=SEEDS)
+        dep.write_text(leaf.replace("#pure", "#pure #terminates"))
+        check(src)
+        dep.write_text(leaf)
+        compare(src, out, caller + "i32 main(){#check(op(4,5,-1)==19);return 42;}")
+        compare(src, out, caller + "i32 main(){auto x=op(769,5,1);return 42;}", b"T0004")
+        for args in ("y,x", "x,x", "x,z", "x+0,y"):
+            src.write_text(caller.replace("product(x,y)", f"product({args})"))
+            check(src, "E0700")
+        src.write_text(caller)
+        dep.write_text(goal(fmt.width, 1, scale + 1))
+        check(src, "E0701")
+        refuse(src, out)
+        dep.write_text(leaf.replace("x * y;", "x + y;"))
+        # Stage zero inspects the caller's shape first. The seed checks
+        # every product before its users, so it points to the bad helper.
+        for cc in STAGES:
+            data = json.loads(run(cc, "check", src, "--json", status=1)[0])
+            diagnostic = data["diagnostics"][0]
+            where = src if cc == ZERO else dep
+            assert diagnostic["code"] == "E0700" and diagnostic["file"] == str(where), data
+            assert diagnostic["start"] == where.read_text().index("#ensures(abs(real")
+        dep.write_text(leaf[:leaf.index("#ensures(abs(real")] + "{return x*y;}")
+        check(src, "E0700")
+        # Forward local helper and direct binding after a harmless rename.
+        local = caller.replace("import accuracy;", "").replace("accuracy.product", "mul")
+        local += leaf[leaf.index("pub #pure"):].replace("product", "mul")
+        src.write_text(local)
+        check(src)
+        alias = local.replace("return mul(", "auto callback = mul; return callback(")
+        src.write_text(alias)
+        check(src, "E0700")
+
+
+def guards(src, out):
+    for fmt in FORMATS:
+        f = f"f{fmt.width}"
+        x = fmt.one + 1
+        y = fmt.one - 2
+        z = fmt.one | fmt.sign
+        fused = fmt.fma(x, y, z)
+        separate = fmt.add(fmt.mul(x, y), z)
+        assert fused != separate
+        both = program(fmt, 1).replace("op(", "fused(")
+        both += program(fmt, 2).split("module calc;")[1].replace("op(", "separate(")
+        values = ",".join(f"{f}_from_bits({a})" for a in (x, y, z))
+        compare(src, out, both + f"""i32 main(){{
+            #check({f}_bits(fused({values}))=={fused});
+            #check({f}_bits(separate({values}))=={separate});
+            return 42;
+        }}""")
+        compare(src, out, both+"i32 main(){auto x=fused(1,1,0.0/0.0);return 42;}", b"T0004")
+        compare(src, out, both+"i32 main(){auto x=separate(1,1,1001);return 42;}", b"T0004")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=BUILD) as temp:
+        src, out = Path(temp)/"case.c100", Path(temp)/"app"
+        boundaries(src, out)
+        shape(src, out)
+        dependencies(src, out)
+        guards(src, out)
+    print("Seed binary32 and binary64 fused, separate and imported product bounds, ties and unknowns passed")
