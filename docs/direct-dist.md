@@ -29,7 +29,7 @@ backend failures return 2 and a trap returns 101. The usual process
 status range can overlap these values. Use decimal output to separate
 program results from failures.
 
-Each command takes the root source file first. The project directory
+These four commands take the root source file first. The project directory
 defaults to its parent. Use `--root DIR` to select a different local
 import root. Standard imports always use the installation beside
 `bin/c100`. Supply a regular pin with `--locked PIN` to check, build or
@@ -45,12 +45,46 @@ The C100 planner reads NUL-separated arguments. Its result contains
 argument indices and a sequence of fixed operation numbers. The
 installed shell adapter keeps paths in the original argument vector
 and passes them directly to programs or file operations. It never
-evaluates the plan as shell code. It runs `mktemp`, `rm` and GNU `mv`
+evaluates the plan as shell code. It uses `cat` to report nonzero test results. It runs `mktemp`, `rm` and GNU `mv`
 for temporary storage and publication. `C100_LLC` and `C100_LD` each
 select one executable. Invoke the adapter through its installed path
 or add the extracted bin directory to PATH. Only the direct package
 installs this command adapter. The full distribution retains its own
 development driver.
+
+## Test selected programs
+
+Supply one to 256 source files in the order to run them. For example,
+from the extracted installation, run
+
+```sh
+bin/c100 test examples/midpoint.c100 examples/modules.c100
+bin/c100 test --opt 2 --root examples -- examples/modules.c100 examples/midpoint.c100
+```
+
+Each program needs a synchronous `i32 main()`. Success requires a clean
+build, normal execution and a result of exactly zero. The planner checks
+the entire signed decimal result, including values like 256 that would
+wrap to a successful process status. The runner prints each path and
+verdict to standard error along with compiler diagnostics or trap codes
+and byte intervals. A failure in one program leaves the others eligible
+to run. Each program gets its own private temporary directory under
+`TMPDIR` or the current directory. No executable is published.
+
+The command prints the totals to standard output and exits with 0 when
+all tests pass. A source rejection, nonzero result or trap gives exit 1.
+A missing input, usage error or tool failure gives exit 2 and takes
+precedence. Invalid options prevent the entire batch from starting.
+
+Use `--opt 0` (default) or `--opt 2` for the entire batch. By default each
+file gets its own parent as the import root. Use `--root DIR` to share
+one project directory, and `--` before paths beginning with a dash.
+The planner validates the full list, preserves repetitions and emits
+the steps for each test. This command covers explicit native programs
+only. It does not discover files, run the hosted acceptance harness,
+select stages, compare engines, enforce a timeout or sandbox test code.
+Use `run --locked PIN` for a single locked graph. Only execute trusted
+tests and tools.
 
 ## Compile a program with the stream interface
 

@@ -3,6 +3,9 @@ module direct;
 // The adapter passes argv as NUL-terminated strings, plus one extra NUL.
 // Paths stay in the caller. The plan contains only positional indices
 // and fixed actions. An invalid invocation never exposes a partial plan.
+i32 io_mode() { return 0; }
+i32 io_get(i32 bank, i32 index) { return 0; }
+i32 io_set(i32 bank, i32 index, i32 value) { return 0; }
 i32 io_read(i32 index) { return -1; }
 i32 io_write(i32 byte) { return -1; }
 i32 io_number(i32 value) { return -1; }
@@ -17,6 +20,7 @@ const i32 PIN = 6;
 const i32 OUTPUT = 7;
 const i32 OPT = 8;
 const i32 PRINT = 9;
+const i32 TEST = 10;
 
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
@@ -44,6 +48,8 @@ i32 keyword(i32 start, i32 end) {
     if (size == 5 && a == 98117105 && b == 108100000) { return BUILD; }
     // run
     if (size == 3 && a == 114117110) { return RUN; }
+    // test
+    if (size == 4 && a == 116101115 && b == 116000000) { return TEST; }
     // --root
     if (size == 6 && a == 45045114 && b == 111111116) { return ROOT; }
     // --locked
@@ -78,16 +84,97 @@ const i32 LOWER_OPT = 9;
 const i32 LINK = 10;
 const i32 PUBLISH = 11;
 const i32 EXECUTE = 12;
+const i32 TEST_BATCH = 13;
+const i32 TEST_RESULT = 14;
 
 void send(i32 value) {
     i32 status = io_number(value);
     status = io_write(32);
 }
 
+// Validate the complete request before starting the first program. The
+// list contains argv indices in user order. Repeat the action sequence
+// before the zero separator for each selected entry.
+i32 testPlan(i32 end) {
+    i32 root = 0;
+    i32 opt = -1;
+    i32 count = 0;
+    i32 index = 1;
+    bool options = true;
+    while (io_read(end+1) != 0) {
+        i32 start = end+1;
+        end = limit(start);
+        if (end < 0) { return 2; }
+        index = index+1;
+        if (options && io_read(start) == 45) {
+            if (end == start+2 && io_read(start+1) == 45) {
+                options = false;
+                continue;
+            }
+            i32 key = keyword(start,end);
+            start = end+1;
+            end = limit(start);
+            if (end < 0) { return 2; }
+            index = index+1;
+            if (key == ROOT && root == 0) { root = index; continue; }
+            if (key != OPT || opt != -1 || end != start+1) { return 2; }
+            opt = io_read(start)-48;
+            if (opt != 0 && opt != 2) { return 2; }
+            continue;
+        }
+        if (count >= 256) { return 2; }
+        i32 ignored = io_set(0,count,index);
+        count = count+1;
+    }
+    if (count == 0 || io_read(end+2) != -1) { return 2; }
+    send(index);
+    send(root);
+    send(0);
+    send(0);
+    send(TEST_BATCH);
+    send(TRANSLATE_PRINT);
+    if (opt == 2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
+    send(LINK);
+    send(TEST_RESULT);
+    send(0);
+    i32 i = 0;
+    while (i < count) {
+        send(io_get(0,i));
+        i = i+1;
+    }
+    return io_finish();
+}
+
+// The private --check entry receives one program's --print-result
+// output. An ordinary process status would confuse 256 with success.
+// A nonzero i32 returns 3. Malformed or missing output is a tool error.
+i32 testResult() {
+    bool negative = io_read(0) == 45;
+    i32 i = 0;
+    if (negative) { i = 1; }
+    if (io_read(i) == 48) {
+        if (negative || io_read(1) != 10 || io_read(2) != -1) { return 2; }
+        return 0;
+    }
+    i32 first = i;
+    i64 value = 0;
+    while (io_read(i) != 10) {
+        i32 byte = io_read(i);
+        if (byte < 48 || byte > 57 || i-first >= 10) { return 2; }
+        value = value*10 + cast<i64>(byte-48);
+        i = i+1;
+    }
+    if (i == first || io_read(i+1) != -1 || value > 2147483648 ||
+        (!negative && value > 2147483647)) { return 2; }
+    return 3;
+}
+
 i32 main() {
+    if (io_mode() == 1) { return testResult(); }
     i32 end = limit(0);
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);
+    if (command == TEST) { return testPlan(end); }
     if (command < CHECK || command > RUN) { return 2; }
     end = limit(end+1);
     if (end < 0) { return 2; }
