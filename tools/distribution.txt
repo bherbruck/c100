@@ -22,6 +22,9 @@
 - bench/compaction.md
 - bench/diagnostics-results.md
 - bench/diagnostics.py
+- bench/direct-results.json
+- bench/direct-results.md
+- bench/direct.py
 - bench/editor-comparison.md
 - bench/editor-results.md
 - bench/editor.py
