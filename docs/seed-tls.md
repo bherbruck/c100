@@ -16,13 +16,43 @@ tasks and parallel workers are outside both profiles.
 
 ## Build and run
 
-Use a trusted installation of the stream compiler. From the source
-checkout set `C100_IR` to the path of `bin/c100-ir`. Set `CA` to a PEM
+Use a trusted [direct installation](direct-dist.md). Set `CA` to a PEM
 trust file, `CHAIN` to the server certificate and its intermediate chain
 in PEM format, and `KEY` to the corresponding unencrypted PEM private
 key. The certificate must have a matching DNS subject alternative name
 for `localhost`. To test without supplying a key, use the regression suite
 below. It creates its own disposable certificates.
+
+From the extracted installation run
+
+```sh
+mkdir -p build
+src=examples/network/secure.c100
+bin/c100 lock "$src" --linux-loopback-tls -o build/secure.lock
+bin/c100 build "$src" --linux-loopback-tls --locked build/secure.lock --opt 2 -o build/secure
+build/secure --tls "$CA" "$CHAIN" "$KEY"
+bin/c100 run "$src" --linux-loopback-tls --locked build/secure.lock --tls "$CA" "$CHAIN" "$KEY"
+```
+
+Select `--linux-loopback-tls` explicitly for each command. Only `run`
+accepts the three launch paths, and it requires all three. It checks they
+name readable regular files. Pass `--root DIR` to override the import
+directory. The lock covers the source graph. Credentials and provider
+libraries remain separate host responsibilities. Neither a lock file nor
+the presence of a TLS declaration authorizes the dynamic link by itself.
+
+The C100 planner records argument positions and a dedicated link action.
+The launcher passes credential paths only to the resulting application
+after planning. Plain builds keep their static linker path. The planner
+rejects other input grants, `--linux-loopback`, `--c-api`, `--async`
+and `--print-result` in combination with the TLS profile.
+
+## Raw compiler interface
+
+The project flags are `--linux-loopback-tls-project`,
+`--linux-loopback-tls-project-locked` and `--linux-loopback-tls-lock`.
+They use the [project descriptors](direct-dist.md#project-input).
+For a NUL-separated bundle, set `C100_IR` to the path of `bin/c100-ir`.
 
 ```sh
 mkdir -p build
@@ -40,8 +70,6 @@ ld -e _start --dynamic-linker /lib64/ld-linux-x86-64.so.2 --fatal-warnings \
 build/secure --tls "$CA" "$CHAIN" "$KEY"
 ```
 
-This flag is available through the raw stream compiler. The standard
-project planner and static linker path do not select a dynamic provider.
 The Linux dynamic loader, glibc and the two named provider libraries are
 part of the trusted runtime. Use stable trusted paths, a controlled launch
 environment and appropriate permissions. OpenSSL opens these files itself
@@ -96,8 +124,11 @@ so a failed socket write can be handled as a provider error.
 
 ## Verify offline
 
+From the source checkout set `C100_BIN` to the direct installation's
+`bin` directory and run
+
 ```sh
-python3 tools/test_seed_tls.py --stream "$C100_IR" --trace
+python3 tools/test_seed_tls.py --stream "$C100_BIN/c100-ir" --cli "$C100_BIN/c100" --trace
 ```
 
 The suite uses the local OpenSSL 3 command to create two temporary roots
@@ -105,5 +136,6 @@ and signed leaves. It runs at LLC levels 0 and 2, exercises cancelled
 handshakes, retries and truncated connections, rejects an untrusted CA,
 a wrong DNS name, a Common Name without a SAN, encrypted or mismatched
 keys, and checks the separation of TLS and plaintext imports. The
-optional `--trace` requires strace and audits process and descriptor
-cleanup. Add `--zero build/c100` to cross-check the C100 source.
+`--cli` option checks locked builds, launch grants and failed publication.
+The optional `--trace` requires strace and audits process arguments and
+descriptor cleanup. Add `--zero build/c100` to cross-check the C100 source.
