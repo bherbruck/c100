@@ -9831,6 +9831,8 @@ void irProfile() {
     while (kind(i) != 0) {
         i32 k = kind(i);
         if (!(k == ID || k == INT || k == MODULE || k == BOOL || integerWidth(k) != 0 ||
+            k == ENUM || k == TYPE || k == 45062 ||
+            (k == FN && i > 3 && kind(i-3) == TYPE && kind(i-1) == 61) ||
             k == RETURN || k == IF || k == ELSE || k == TRUE || k == FALSE || k == CHECK ||
             k == AUTO || k == CONST || k == VOID || k == PUB || k == REQUIRES || k == ENSURES ||
             k == CAST || k == WHILE || k == BREAK || k == CONTINUE || k == INVARIANT || k == DECREASES ||
@@ -9856,6 +9858,8 @@ void irDef(i32 v) { irRef(v); /*  =  */ irChars(32061032); }
 void irPair(i32 a, i32 b) { irRef(a); /* ,  */ irChars(44032000); irRef(b); }
 void irWidth(i32 n) { irByte(105); irNum(n); }
 void irType(i32 k) {
+    if (enumType(k)) { /* i32 */ irChars(105051050); return; }
+    if (k < 0 && !closure(k) && !callbackRef(k) && !asyncDecl(-k)) { /* ptr */ irChars(112116114); return; }
     if (k == VOID) { /* void */ irChars(118111105); irChars(100000000); return; }
     if (k == BOOL) { /* i1 */ irChars(105049000); return; }
     i32 width = cast<i32>(integerWidth(k));
@@ -9972,7 +9976,10 @@ i32 irBinary(i32 t, i32 ty, i32 a, i32 b) {
 
 i32 irCall(i32 t, i32 depth) {
     i32 callee = io_get(LEFT,t);
-    if (!directName(callee)) { reject(700,t); }
+    // A checked thin function has one code pointer and no environment.
+    // Evaluate a computed callee once, before its arguments.
+    i32 code = 0;
+    if (!directName(callee)) { code = irExpr(callee,depth+1); }
     i32 s = -valueType(callee);
     i32 p = io_get(RIGHT,t);
     while (p != 0) {
@@ -9981,7 +9988,10 @@ i32 irCall(i32 t, i32 depth) {
     }
     i32 v = irFresh();
     if (valueType(t) != VOID) { irDef(v); }
-    /* call  */ irChars(99097108); irChars(108032000); irType(valueType(t)); /*  @f */ irChars(32064102); irNum(s); /* (i32 %next */ irChars(40105051); irChars(50032037); irChars(110101120); irChars(116000000);
+    /* call  */ irChars(99097108); irChars(108032000); irType(valueType(t));
+    if (code == 0) { /*  @f */ irChars(32064102); irNum(s); }
+    else { irByte(32); irRef(code); }
+    /* (i32 %next */ irChars(40105051); irChars(50032037); irChars(110101120); irChars(116000000);
     p = io_get(RIGHT,t);
     while (p != 0) {
         /* ,  */ irChars(44032000); irValue(valueType(p),io_get(NATIVE_NAMES,p));
@@ -10031,12 +10041,20 @@ i32 irExpr(i32 t, i32 depth) {
     }
     if (op == 45 && b != 0) { return irBinary(t,k,0,irExpr(b,depth+1)); }
     irDef(v);
+    if (op == MEMBER) {
+        /* or i32 0,  */ irChars(111114032); irChars(105051050); irChars(32048044); irChars(32000000); irNum(valueType(a)); irByte(10);
+        return v;
+    }
+    if (op == ID && directName(t)) {
+        /* freeze ptr @f */ irChars(102114101); irChars(101122101); irChars(32112116); irChars(114032064); irChars(102000000); irNum(a); irByte(10);
+        return v;
+    }
     if (op == ID && io_get(NATIVE_NAMES,a) == -1) {
         /* load  */ irChars(108111097); irChars(100032000); irType(k); /* , ptr @g */ irChars(44032112); irChars(116114032); irChars(64103000); irNum(a); irByte(10);
         return v;
     }
     if (op == ID && reg(CLAUSE) == ENSURES) {
-        /* or  */ irChars(111114032); irType(k); /*  0, %p */ irChars(32048044); irChars(32037112); irNum(a); irByte(10);
+        /* freeze  */ irChars(102114101); irChars(101122101); irChars(32000000); irType(k); /*  %p */ irChars(32037112); irNum(a); irByte(10);
     } else {
         if (op == ID || op == RESULT) {
             /* load  */ irChars(108111097); irChars(100032000); irType(k);

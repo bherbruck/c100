@@ -106,7 +106,29 @@ i32 main(){
 """
 
 
+THIN = """module types;
+type Test = fn(i32) -> bool #pure;
+enum Phase {One,Two,Three};
+const Phase START = Phase.One;
+#pure bool some(i32 n) { return n != 0; }
+#pure bool zero(i32 n) { return n == 0; }
+Test which(Phase flag) { if (flag == START) { return some; } return zero; }
+i32 test(Test accepts) {
+   Test copy = accepts;
+   if (copy(3)) { return 42; }
+   return 4;
+}
+i32 main() {
+   #check(which(Phase.Two)(0));
+   #check(test(zero) == 4);
+   return test(which(Phase.One));
+}
+"""
+
+
 def fixtures():
+    yield "computed", THIN, 42
+    yield "computed_trap", THIN.replace("return n != 0;", "return 1 / (n - 3) > 0;"), ("T0002", "1 / (n - 3)")
     yield "loops", LOOPS.replace("1000000","41"), 42
     yield "invariant", LOOPS.replace("i >= LO", "i < 5"), ("T0008", "#invariant(i < 5)")
     yield "midpoint", (ROOT / "examples/midpoint.c100").read_text(), 0
