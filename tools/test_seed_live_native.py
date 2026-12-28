@@ -401,6 +401,113 @@ i32 trap(i32 n) #requires(n>=0){return outer(n)/n;}
     assert record.count('"/proc/self/fd/3"') == 3
 
 
+def project(exe, folder, tools):
+    """Observe graph patches with shared imports and repeated function names."""
+    root = folder / (exe.name + " project")
+    root.mkdir()
+    pins = root / "locks"
+    pins.mkdir()
+    lock = pins / "main.c100.lock"
+    entry = root / "main.c100"
+    main = """module root; import left; import right;
+i32 tick(i32 n){return left.value(n)+right.value(n);}
+i32 main(){return tick(13);}
+"""
+    side = root / "right.c100"
+    right = "module right; import leaf; pub i32 value(i32 n){return leaf.value(n)*2;}"
+    leaf = root / "leaf.c100"
+    template = "module leaf; pub i32 value(i32 n){return n+1;}"
+    (root / "left.c100").write_text(right.replace("right", "left").replace("*2", ""))
+    side.write_text(right)
+    entry.write_text(main)
+    grants = [exe, root, folder, pins, tools["C100_LLC"], tools["C100_LD"]]
+    shell = ["/bin/sh", "-c"]
+    args = [*shell, 'exec "$1" --live-project-native-locked "$5" "$6" 3< "$2" 4< "$3" 5< "$4"',
+            "session", *grants]
+
+    def issue():
+        content = command([*shell, 'exec "$1" --lock-project < "$2/main.c100" 3< "$2" 4< "$3"',
+                           "lock", *grants])
+        lock.write_bytes(content)
+
+    def cold():
+        replies = batch([*shell, 'exec "$1" --live-project-locked 3< "$2" 4< "$3" 5< "$4"',
+                         "vm", *grants], "call main\nquit\n")
+        return replies[1]
+
+    # The initial scalar gate must traverse past the first module's EOF.
+    leaf.write_text(template+"struct Hidden { i32 x; };")
+    issue()
+    assert cold()["value"] == 42
+    failed, = batch(args, "", 1)
+    assert failed["diagnostics"][0]["code"] == "E0700", failed
+    leaf.write_text(template)
+    issue()
+    for index in (-1, -2):
+        denied = args.copy()
+        denied[index] = "/bin/false"
+        failed, = batch(denied, "", 1)
+        assert failed["error"] == "worker failed" and failed["revision"] == 0
+    log = root / "calls.trace"
+    traced = [shutil.which("strace"), "-f", "-qq", "-s", "65536", "-e",
+              "trace=execveat,pwrite64", "-o", log, *args]
+    with subprocess.Popen(traced, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, env=ENV, text=True) as proc:
+        def query(line=None):
+            if line is not None:
+                print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        def compare(rev, emitted, value):
+            issue()
+            report = query(f"reload {rev}")
+            assert report["ok"] and report["revision"] == rev+1, report
+            assert report["native_emitted"] == emitted and report["native_reused"] == 5-emitted
+            assert report["semantic_reused"] == 0 and report["semantic_checked"] == 5
+            actual = query("call main")
+            assert actual == {**cold(), "revision": rev+1}, actual
+            if value is None:
+                assert actual["trap"] == "T0002" and actual["origin"] == "leaf"
+                assert actual["start"] == leaf.read_bytes().index(b"1/(n-13)")
+            else:
+                assert actual["value"] == value, actual
+
+        try:
+            initial = query()
+            assert initial["native_emitted"] == 5
+            assert query("call main") == cold()
+            leaf.write_text(template.replace("n+1", "n+2"))
+            assert query("reload 1")["diagnostics"][0]["code"] == "E0304"
+            assert query("status") == initial and query("call main")["value"] == 42
+            compare(1, 1, 45)
+            # A fresh valid pin does not permit changed binding order.
+            entry.write_text(main.replace("import left; import right;", "import right; import left;"))
+            issue()
+            assert cold()["value"] == 45
+            assert query("reload 2")["error"] == "incompatible interface"
+            assert query("call main")["value"] == 45
+            entry.write_text(main.replace("+right", "-right"))
+            side.write_text(right.replace("*2", "*3"))
+            compare(2, 2, -30)
+            trapping = template.replace("n+1", "1/(n-13)")
+            leaf.write_text(trapping)
+            compare(3, 1, None)
+            leaf.write_text("/* updated origin */\n"+trapping)
+            compare(4, 0, None)
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    record = log.read_text()
+    ir = [line for line in record.splitlines() if "pwrite64(" in line and "define void @fn" in line]
+    modules = [re.findall(r"define void @fn(\d+)\(", line) for line in ir]
+    assert modules == [["1", "2", "3", "4", "5"], ["4"], ["1", "5"], ["4"]], modules
+    assert re.findall(r"\\nrun(\d+):", ir[0]) == ["1", "2"], ir[0][-2000:]
+    assert record.count("-filetype=obj") == record.count("-static") == 4
+    assert record.count('"/proc/self/fd/3"') == 3
+
+
 def missing_patch(module, folder, tools):
     # Simulate a successful compiler process that wrote no patch. GNU ld
     # can otherwise accept the empty file and publish the stale code.
@@ -438,6 +545,7 @@ def exercise(exe, folder, tools):
     trace(exe, source, tools)
     guarded(exe, source, tools)
     incremental(exe, source, tools)
+    project(exe, folder, tools)
     print(f"{exe.name} passed {count} native live fixtures, fuel, rollback and pinned tools")
 
 

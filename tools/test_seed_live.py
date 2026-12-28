@@ -92,8 +92,8 @@ i32 main(){return read();}
     print(f"Standalone live session passed {edits} replacements, rollback, handles, traps and recovery")
 
 
-def project_live(folder):
-    """Exercise graph snapshots from installed tools with no build tools."""
+def project_live(folder, native=False):
+    """Exercise the same project edits using the installed VM and native adapters."""
     import shutil
     from contextlib import contextmanager
 
@@ -131,7 +131,13 @@ i32 main(){return math.clamp(tick(40),0,100);}
         dep.write_text(base)
         tail.write_text(settings)
         lock = pins / "main.c100.lock"
-        args = [cli, "live", "--project", root]
+        launch = [cli, "live", "--project", root]
+        backend = []
+        if native:
+            from test_seed_native import tool_env
+            tools = tool_env()
+            backend = ["--native", tools["C100_LLC"], tools["C100_LD"]]
+        args = [*launch, *backend]
         locked = [*args, "--locked", pins]
 
         def issue():
@@ -160,9 +166,11 @@ i32 main(){return math.clamp(tick(40),0,100);}
                     return reply
 
                 try:
-                    assert request()["revision"] == 1
+                    first = request()
+                    assert first["revision"] == 1 and first.get("native", False) == native
                     yield request
-                    assert len(os.listdir(f"/proc/{proc.pid}/fd")) == (6 if command == locked else 5)
+                    expected = 5 + ("--locked" in command) + (4 if native else 0)
+                    assert len(os.listdir(f"/proc/{proc.pid}/fd")) == expected
                     proc.stdin.write(b"quit\n")
                     proc.stdin.flush()
                     assert proc.wait(timeout=5) == 0 and not proc.stdout.read() and not proc.stderr.read()
@@ -182,8 +190,13 @@ i32 main(){return math.clamp(tick(40),0,100);}
             assert request("reload 0", False)["error"] == "stale revision"
             changed = request("reload 1")
             assert changed["semantic_checked"] == 7 and changed["semantic_reused"] == 0, changed
+            if native:
+                assert changed["native_emitted"] == 1 and changed["native_reused"] == 6, changed
             assert request("call @2")["value"] == 43
-            assert request("reload 2")["reused"] == 0
+            same = request("reload 2")
+            assert same["reused"] == 0
+            if native:
+                assert same["native_emitted"] == 0 and same["native_reused"] == 7, same
             trapping = "/* moved */" + base.replace("n+2", "1/(n-2)")
             save(dep, trapping)
             request("reload 3")
@@ -236,6 +249,9 @@ i32 main(){return math.clamp(tick(40),0,100);}
             root.rmdir()
             original.rename(root)
         issue()
+        if native:
+            with session([*launch, "--locked", pins, *backend]) as request:
+                assert request("call main")["value"] == 42
         with session(locked) as request:
             # Project locks permit entry body edits. Dependency bytes and
             # lock files must both be reread even for an unchanged entry.
@@ -266,7 +282,7 @@ i32 main(){return math.clamp(tick(40),0,100);}
             assert request("call @2")["value"] == 45
         error = subprocess.run(locked, input=b"call main\n", capture_output=True, env=offline, timeout=5)
         assert error.returncode == 1 and json.loads(error.stdout)["revision"] == 0
-        for flags in (["--native", "/llc", "/ld"], ["--entry"], ["--root", root],
+        for flags in (["--native", "llc", "ld"], ["--native", "/llc"], ["--entry"], ["--root", root],
                       ["--locked", pins, "--locked", pins], ["--watch"], ["--require-cert", "tick", lock]):
             bad = subprocess.run([*args, *flags], input=b"", capture_output=True, env=offline, timeout=5)
             assert bad.returncode == 2 and not bad.stdout, bad
@@ -278,7 +294,8 @@ i32 main(){return math.clamp(tick(40),0,100);}
             save(entry, "module bare; i32 read(){return 43;}")
             assert request("reload 2")["semantic_checked"] == 1
             assert request("call @1")["value"] == 43
-    print("Standalone project sessions passed locked transitive reload, snapshots, traps and rollback")
+    mode = "native" if native else "interpreted"
+    print(f"Standalone {mode} projects passed locked transitive reload, snapshots, traps and rollback")
 
 
 def reuse(exe, edits=80):

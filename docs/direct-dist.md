@@ -520,7 +520,11 @@ Publish edits by replacing individual files inside those directories.
 Reload reads the files in turn, so finish related edits before sending
 the command. These modes require Linux openat2 and the same synchronous
 interpreter profile as a file session, extended to project imports.
-There is no native, certificate, watch or shared-session option here.
+For a scalar graph, add `--native /absolute/llc /absolute/ld` after the
+directory to use [native project sessions](seed-live-native.md#reload-a-project).
+The lock check still runs on every reload. Only the native object can
+reuse unchanged code. Project sessions reject certificate and
+shared-session options.
 
 ## Evaluate a function
 
