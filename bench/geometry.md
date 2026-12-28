@@ -116,3 +116,43 @@ different boundary. C17 and C++20 compile the same implementation with
 ordinary strict operations. These references rely on the caller for valid
 buffers and the default floating-point environment. None imports a C100
 kernel or supplies missing functionality to C100.
+
+## Recorded run
+
+[Raw results](geometry-results.json) use workload `2a92cc6` and C100
+`81f2669` on an Intel Xeon Platinum 8573C under Linux x86-64. The runner
+and children were pinned to CPU 3. Other checks used different CPUs on
+the same host. LLVM and Clang were 19.1.7, GCC and G++ 14.2.0, rustc
+1.85.1. Each phase discarded two warmups per variant. The table shows
+median wall times across three fresh builds, seven loads and 21
+steady-state batches. The last two columns divide each batch time by
+131,072 points. P95 uses the twentieth ordered batch of 21.
+
+| Variant | Build (ms) | Load + first cloud (µs) | Median ns/point | P95 ns/point |
+| --- | ---: | ---: | ---: | ---: |
+| C100 fast | 48.72 | 473.23 | 83.10 | 96.98 |
+| C100 full O2 | 76.29 | 314.29 | 42.06 | 58.43 |
+| C100 stage-zero public API | 152.44 | 4,324.44 | 934.36 | 1,057.35 |
+| C17 | 57.48 | 168.38 | 4.14 | 4.77 |
+| C++20 | 80.40 | 141.68 | 4.11 | 6.57 |
+| Rust | 229.64 | 412.90 | 4.94 | 8.17 |
+
+The separate seven edit trials had medians of 1.140 ms for the standalone
+server and 0.761 ms for stage zero. The edited body was the only function.
+
+All six variants matched all 12,435 output words. Of these, 12,407 also
+had a finite real comparison. On the timed cloud, maximum absolute error
+was 3.7761×10⁻⁶ and the largest fraction of the stated budget was 0.373.
+Absolute errors depend on scale. The cancellation fixture includes
+operands of magnitude 10¹⁰⁰ and reached 2.78×10⁸³ absolute error while
+using at most 0.125 of its budget. Subtracting nearly equal large terms
+can also erase a small residual entirely.
+
+Full O2 took 10.16 times the C17 steady-state time. Inspecting its LLVM
+and assembly shows ten floating environment checks per coordinate for
+ordinary finite points after the first. Three multiplies, three additions
+and four comparisons each read MXCSR and the x87 control word. These
+checks and the bounds branches warrant separate investigation. The
+timings do not isolate their individual costs. This measurement covers
+point transforms and boxes only. Triangle normals and mesh processing
+remain separate workloads.
