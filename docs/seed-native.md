@@ -31,9 +31,20 @@ verifier still checks mandatory proof expressions.
 Direct compilation also handles nominal enums, thin function pointers,
 fixed arrays of integers, floats, Booleans, enums or records, and borrowed
 views. A record can contain inline arrays, including arrays of records
-with their own array fields. The checked layout assigns up to 256
-64-bit cells in declaration order. Indexing checks the element count
-before scaling the index by the element's cell count. Assignments
+with their own array fields. The type checker still charges up to 256
+logical cells in declaration order, including one for each byte.
+
+In the private direct layout, `u8` arrays store consecutive bytes.
+A nine-byte array takes two 64-bit words. The last word has zeroed
+padding for whole-value copies. Each record field begins on a word
+boundary. Views and element loans into byte arrays may start at any
+byte. A standalone scalar `u8` field still occupies one word. Tags
+reserve their original checked union capacity and zero unused space.
+This layout is internal to one compilation and does not change the
+public scalar C ABI.
+
+Indexing checks the element count before computing a byte address
+or scaling by the physical width of a wider element. Assignments
 check the whole destination before evaluating the value to store.
 Each by-value argument and result has independent storage, including
 when it comes from a field or a subscript.
@@ -58,8 +69,7 @@ limits nesting to 128, including left operands.
 The [ownership checks](seed-ownership.md) apply to allocation, moves,
 explicit release, reborrowing and projections. Heap allocation evaluates
 the initializer once and uses an anonymous private Linux mapping sized
-for the checked layout (eight bytes per cell, rounded to pages by the
-kernel). An owner transfer passes the address. Explicit release calls
+for the private layout (whole words rounded to pages by the kernel). An owner transfer passes the address. Explicit release calls
 munmap with the size of the same layout. A failed mapping or release
 traps with T0007 at its expression. This policy favors independent
 lifetimes and simple cleanup. Small allocations each incur a system
@@ -67,8 +77,8 @@ call and consume a mapping, which can limit throughput and scale.
 
 Arena slots use stack storage and the existing loop stack restores.
 A borrowed field or element addresses its source storage. Loading an
-aggregate by value makes a separate copy. Narrow scalar projections
-access the low bytes of a cell on little-endian Linux x86-64. The
+aggregate by value makes a separate copy. Narrow scalar field projections
+access the low bytes of a word on little-endian Linux x86-64. The
 [direct tests](../tools/test_seed_ownership_native.py) cover checked
 loans, trap order, typed results, full-size arrays, mapping failures
 and cleanup.
@@ -102,7 +112,7 @@ profile. Uninstantiated templates, expansion limits and invalid type
 arguments remain subject to the seed's ordinary diagnostics.
 
 Slice bounds count elements. A view of a multi-cell record scales the
-index by its checked layout width only after a successful bounds check.
+index by its physical width only after a successful bounds check.
 The [standalone tests](../tools/test_seed_stream.py) compare guards and
 trap intervals with the interpreter at both optimization levels.
 

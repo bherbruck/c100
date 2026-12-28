@@ -33,6 +33,32 @@ i32 main(){
 """
 
 
+PACKED = """module packed;
+#pure #terminates u64 widen(u8 x){return cast<u64>(x);}
+#pure #terminates Option<u8> narrow(u64 x){
+    if(x==0){return None;}
+    if(x>255){return None;}
+    return Some(cast<u8>(x));
+}
+i32 main(){
+    u8[11] input=[0,1,2,3,4,5,6,7,8,255,0];
+    u64[9] words=[0,0,0,0,0,0,0,0,0];
+    u8[11] output=[13,0,0,0,0,0,0,0,0,0,12];
+    parallel_map(view(input,1,10),view_mut(words,0,9),widen,3);
+    #check(words[0]==1 && words[7]==8 && words[8]==255);
+    auto first=parallel_try_map(view(words,0,9),view_mut(output,1,10),narrow,3);
+    match(first){Ok(n)=>{#check(n==9);} Err(i)=>{return 1;}}
+    #check(output[0]==13 && output[1]==1 && output[8]==8 && output[9]==255 && output[10]==12);
+    words[0]=55;
+    words[8]=0;
+    auto second=parallel_try_map(view(words,0,9),view_mut(output,1,10),narrow,3);
+    match(second){Ok(n)=>{return 2;} Err(i)=>{#check(i==8);}}
+    #check(output[0]==13 && output[1]==1 && output[8]==8 && output[9]==255 && output[10]==12);
+    return 42;
+}
+"""
+
+
 CANCEL = """module competing;
 #pure #terminates
 Option<u32> pick(u32 x) #requires(x!=99) #requires(x!=98) {
@@ -91,9 +117,13 @@ invoke:
 
 
 def cases():
+    yield "packed", PACKED, 42
+    yield "packed-serial", PACKED.replace(",3);", ",1);"), 42
     yield "example", TRY, 0
     yield "payloads", PAYLOADS, 0
     yield "cancel", CANCEL, 0
+    yield "packed-cancel", CANCEL.replace("u32", "u8"), 0
+    yield "packed-trap", CANCEL.replace("u32", "u8").replace("6,0,99", "6,99,0"), "T0004"
     yield "serial-cancel", CANCEL.replace("pick,3", "pick,1"), 0
     yield "first", CANCEL.replace("6,0,99", "0,6,99").replace("i==1", "i==0"), 0
     yield "last", CANCEL.replace("6,0,99", "6,7,0").replace("i==1", "i==2"), 0
@@ -138,7 +168,7 @@ def inject(folder, exe, fault, workers, text):
             fault, attempt, trace)
 
 
-def watch_output(ir):
+def watch_output(ir, packed=False):
     # The program exits on a failure. For a separate instrumented run,
     # examine its first destination cell just before the parent reports
     # the trap. For each observed case, job zero writes a nonzero word.
@@ -146,7 +176,7 @@ def watch_output(ir):
     report = b"report:\n  call void @report"
     assert ir.count(enter) == ir.count(report) == 1
     ir = ir.replace(enter, enter+b"  store ptr %dst, ptr @watched\n")
-    return ir.replace(report, b"""report:
+    check = b"""report:
   %watched = load ptr, ptr @watched
   %first = load i64, ptr %watched
   %unchanged = icmp eq i64 %first, 0
@@ -155,7 +185,10 @@ lost:
   call void @exit(i32 99)
   unreachable
 continue:
-  call void @report""") + b"\n@watched = internal global ptr null\n"
+  call void @report"""
+    if packed:
+        check = check.replace(b"i64", b"i8")
+    return ir.replace(report, check) + b"\n@watched = internal global ptr null\n"
 
 
 def exercise(folder, stream, tools):
@@ -175,8 +208,9 @@ def exercise(folder, stream, tools):
             _, exe = compile_module(folder, "map", ir, level, tools)
             for _ in range(12 if name == "ordered" else 1):
                 assert run(exe, status=status) == reference, (name, level)
-            if name in ("cancel", "trap-first", "cancel-twice", "trap-twice"):
-                race = force_reverse_completion(watch_output(ir))
+            if name in ("cancel", "trap-first", "cancel-twice", "trap-twice",
+                        "packed-cancel", "packed-trap"):
+                race = force_reverse_completion(watch_output(ir, name.startswith("packed-")))
                 _, reversed_order = compile_module(folder, "reverse", race, level, tools)
                 assert run(reversed_order, status=status) == reference, (name, level)
             if name in ("ordered", "one", "pool", "cancel"):

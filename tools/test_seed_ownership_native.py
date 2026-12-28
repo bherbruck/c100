@@ -9,7 +9,44 @@ from test_seed_native import BUILD, ROOT, SEEDS, ZERO, run, tool_env
 from test_seed_stream import command, compile_module
 
 
+PACKED = """module packed;
+type Row = u8[9];
+struct Packet { u32 start; Row data; u64 tail; };
+Option<Packet> pack(Packet p) { return Some(p); }
+i32 main(){
+    Packet p=Packet{start:5,data:[0,1,2,3,4,5,6,7,255],tail:18446744073709551615};
+    Packet[2] frames=[p,p];
+    auto shared=view(frames[0].data,1,9);
+    auto guard=fn[p,shared]()->u8{#check(p.data[7]==7);return shared[7];};
+    #check(guard()==255);
+    auto slot=&mut frames[1].data[7];
+    *slot=112;
+    auto writable=view_mut(frames[1].data,1,9);
+    writable[7]=42;
+    #check(frames[1].data[6]==6 && frames[1].data[7]==112 && frames[1].start==5);
+    #check(frames[1].tail==18446744073709551615 && frames[0].data[7]==7);
+    auto payload=pack(frames[1]);
+    match(payload){
+        Some(q)=>{
+            auto heap=alloc(q);
+            auto snapshot=*heap;
+            free(heap);
+            #check(snapshot.data[8]==42 && snapshot.tail==18446744073709551615);
+        }
+        None=>{return 1;}
+    }
+    arena a{
+        mut Row* local=alloc(a,frames[1].data);
+        auto saved=*local;
+        #check(saved[7]==112 && saved[8]==42);
+    }
+    return cast<i32>(frames[1].data[8]);
+}
+"""
+
+
 def fixtures():
+    yield PACKED, 42
     for program in (scalar.TRANSFERS, scalar.FLOW, scalar.LOANS, scalar.ARENAS,
                     scalar.TYPED, scalar.QUALIFIED, objects.RECORDS, objects.ARRAYS,
                     objects.ORDER, objects.PROJECTIONS, objects.CLIENT, tagged.OWNERS,
@@ -63,6 +100,11 @@ def check(folder, compiler, tools):
                       'exec "$1" --project-print-result < "$2" 3< "$3" 4< "$4"',
                       "check", compiler, path, folder, ROOT])
         assert ir == command([SEEDS[i % len(SEEDS)], "emit-llvm", path, "--print-result"])
+        if source == PACKED:
+            # One word for start, two for the nine bytes, then one for tail.
+            assert b"i64 9, i64 0, i64 32, i64 3, i64 34" in ir
+            assert b"getelementptr i8, ptr %x" in ir
+            assert b"load i8, ptr %x" in ir and b"store i8 " in ir
         for level in (0, 2):
             _, exe = compile_module(folder, "owner", ir, level, tools)
             assert run(exe, status=status) == reference, (i, level)

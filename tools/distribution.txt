@@ -65,6 +65,8 @@
 - bench/move-pair.json
 - bench/move-results.md
 - bench/numerical_proofs.py
+- bench/packed-results.json
+- bench/packed-results.md
 - bench/patch-llvm.md
 - bench/patch-results.md
 - bench/patch.py

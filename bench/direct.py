@@ -29,7 +29,7 @@ define i32 @bench(ptr %src, i64 %n, ptr %dst, i64 %m) {
 }
 """
 SIGNATURE = (rb"^define internal i32 (@f\d+)\(i32 %depth,"
-             rb" \{ ptr, i64 \} %p\d+, \{ ptr, i64 \} %p\d+\) \{$")
+             rb' \{ ptr, i64 \} %p\d+, \{ ptr, i64 \} %p\d+\)(?: "no-builtins")? \{$')
 
 
 def kernel_cases():
@@ -113,8 +113,13 @@ def build(folder, args, tools, rng):
     combined = (HERE/"combined.c100").read_text()
     sources = dict(kernels=(HERE/"kernels.c100").read_text(),
                    combined=combined, split=split_program(combined))
+    # The compiler marks its private slice layout in the generated module.
+    # Pairing is optional so historical compilers remain measurable.
+    modes = ("llc", "opt")
+    if args.packed_stream:
+        modes += ("packed-llc", "packed-opt")
     variants = ["kernels/C", "combined/C"] + [
-        f"{shape}/{mode}" for shape in sources for mode in ("llc", "opt")]
+        f"{shape}/{mode}" for shape in sources for mode in modes]
     samples = {label: [] for label in variants}
     reports = {}
     functions = {}
@@ -136,9 +141,14 @@ def build(folder, args, tools, rng):
             else:
                 source = (sources[shape] + "\ni32 main(){return 0;}\n").encode()
                 info["source_sha256"] = sha(source)
-                ir = instrument(timed(stages, "stream", args.stream, data=source))
+                compiler = args.packed_stream if mode.startswith("packed-") else args.stream
+                ir = instrument(timed(stages, "stream", compiler, data=source))
+                packed = b"; c100 direct u8 stride 1" in ir.splitlines()
+                if args.packed_stream and packed != mode.startswith("packed-"):
+                    raise ValueError(f"Unexpected private u8 layout for {label}")
+                info["u8_stride"] = 1 if packed else 8
                 info["bridge_ir_sha256"] = sha(ir)
-                if mode == "opt":
+                if mode.endswith("opt"):
                     ir = timed(stages, "opt", tools["opt"], "-passes=default<O2>",
                                "-S", "-o", "-", "-", data=ir)
                 info["ir"] = inspect_ir(ir)
@@ -160,8 +170,11 @@ def build(folder, args, tools, rng):
                 fn.restype = ct.c_int32
                 functions[label] = fn
     for shape in sources:
-        if reports[shape+"/llc"]["bridge_ir_sha256"] != reports[shape+"/opt"]["bridge_ir_sha256"]:
-            raise ValueError(f"Different frontend outputs for {shape}")
+        for mode in modes:
+            if mode.endswith("opt"):
+                direct = reports[shape+"/"+mode.replace("opt", "llc")]
+                if direct["bridge_ir_sha256"] != reports[shape+"/"+mode]["bridge_ir_sha256"]:
+                    raise ValueError(f"Different frontend outputs for {shape}/{mode}")
     for label, entry in reports.items():
         entry["samples"] = samples[label]
         for metric in ("wall_ns", "child_cpu_ns"):
@@ -204,7 +217,7 @@ def prepare(case, cells):
     return measure
 
 
-def measure(args, functions, rng):
+def measure(args, functions, builds, rng):
     jobs = {}
     rows = {}
     for shape, cases in [("kernels", kernel_cases()), ("combined", combined_cases())]:
@@ -221,7 +234,7 @@ def measure(args, functions, rng):
         for name in rng.sample(list(rows), len(rows)):
             times = rows[name]["times"]
             for label in rng.sample(list(times), len(times)):
-                call = jobs[name][not label.endswith("/C")]
+                call = jobs[name][builds[label].get("u8_stride", 1) == 8]
                 cpu, wall = call(functions[label])
                 if cycle >= args.warmup:
                     times[label]["thread_ns"].append(cpu)
@@ -240,6 +253,8 @@ def measure(args, functions, rng):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stream", type=Path, required=True)
+    parser.add_argument("--packed-stream", type=Path,
+                        help="pair a packed compiler with an older eight-byte-cell --stream")
     parser.add_argument("--cpu", type=int, default=min(os.sched_getaffinity(0)))
     parser.add_argument("--rounds", type=int, default=21)
     parser.add_argument("--warmup", type=int, default=3)
@@ -249,6 +264,8 @@ def main():
     if min(args.rounds, args.build_rounds) < 1 or args.warmup < 0:
         parser.error("Use positive sample counts and nonnegative warmups")
     args.stream = args.stream.resolve(strict=True)
+    if args.packed_stream:
+        args.packed_stream = args.packed_stream.resolve(strict=True)
     os.sched_setaffinity(0, {args.cpu})
     tools = {name: os.environ.get("C100_"+name.upper(), name)
              for name in ("clang", "llc", "opt", "ld")}
@@ -257,9 +274,11 @@ def main():
                 rounds=args.rounds, warmup=args.warmup, build_rounds=args.build_rounds,
                 stream_sha256=sha(args.stream.read_bytes()), benchmark_sha256=sha(Path(__file__).read_bytes()),
                 tools={k: run(v, "--version").decode().splitlines()[0] for k, v in tools.items()})
+    if args.packed_stream:
+        info["packed_stream_sha256"] = sha(args.packed_stream.read_bytes())
     with tempfile.TemporaryDirectory(prefix="direct benchmark ") as tmp:
         info["builds"], functions = build(Path(tmp), args, tools, random.Random(13))
-        info["cases"] = measure(args, functions, random.Random(57))
+        info["cases"] = measure(args, functions, info["builds"], random.Random(57))
     if args.json:
         args.json.write_text(json.dumps(info, indent=2)+"\n")
 

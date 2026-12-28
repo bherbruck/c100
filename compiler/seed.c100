@@ -10215,6 +10215,8 @@ void irApiContext() {
 
 void irFunctionStart(bool frame) {
     irByte(41);
+    // Keep LLVM loop idiom recognition from introducing a libc requirement.
+    if (!irApi()) { /*  "no-builtins" */ irText(7841847852215800096); irText(9369793780); }
     if (irApi()) { /*  "warn-stack-size"="8192" */ irText(8423621875514331424); irText(2507356342998200801); irText(151266972799293); }
     /*  {\nentry:\n */ irText(4247962791335607712); irChars(10000000);
     if (frame) { /*   br label %frame\nbody:\n */ irText(7333416423459950624); irText(777916636455325804); irText(359422048226); }
@@ -10834,11 +10836,29 @@ i32 irItem(i32 k) {
 
 #pure bool irAggregate(i32 k) { return recordType(k) || arrayType(k) || tagged(k); }
 
+// Keep the semantic limits in logical cells. For the private direct
+// layout only, pack u8 elements into contiguous bytes. A record still
+// starts each field on a cell boundary, including after an odd length.
+// Tags keep the checked union capacity. irTag zeroes the inactive tail.
 i32 irCells(i32 k) {
     if (tagged(k)) { return tagCells(k); }
-    if (recordType(k)) { return cells(k); }
-    i32 item = irItem(k);
-    return tagCells(k);
+    if (arrayType(k)) {
+        i32 item = irItem(k);
+        if (item == U8) { return (arrayLength(k)+7)/8; }
+        return arrayLength(k)*irCells(item);
+    }
+    if (recordType(k)) {
+        i32 field = io_get(ARITY,k-STRUCT_BASE);
+        if (field == 0) { return 1; }
+        i32 total = 0;
+        while (field != 0) {
+            total = total + irCells(valueType(field));
+            field = io_get(LINK,field);
+        }
+        if (total > cells(k)) { reject(700,reg(CURRENT)); }
+        return total;
+    }
+    return 1;
 }
 
 // One allocation per charged aggregate temporary (newTemp). Fresh
@@ -10943,20 +10963,36 @@ i32 irCellAddress(i32 k, i32 storage, i32 index) {
     if (sliceType(k)) { storage = irSlicePart(storage,0); }
     // The bounds check uses elements. Scale only after that check,
     // when the entire checked array layout fits in 256 cells.
-    i32 stride = cells(element(k));
+    i32 stride = irCells(element(k));
     if (stride > 1) {
         i32 scaled = irFresh();
         irDef(scaled); /* mul i64  */ irText(18244980608547565);
         irRef(index); /* ,  */ irChars(44032000); irNum(stride); irByte(10);
         index = scaled;
     }
-    i32 address = irFresh();
-    irDef(address); /* getelementptr i64, ptr  */ irText(7983676176075666151); irText(3200048646361790580); irText(8830924832); irRef(storage); /* , i64  */ irText(1113585242156); irRef(index); irByte(10);
-    return address;
+    return irElementAddress(storage,index,element(k));
+}
+
+// Dynamic indices have already passed the complete usize bounds
+// check. A worker thunk passes only an index claimed below the limit.
+i32 irElementAddress(i32 base, i32 index, i32 ty) {
+    i32 p = irFresh();
+    irDef(p);
+    if (ty == U8) { /* getelementptr i8, ptr  */ irText(7983676176075666151); irText(2330862714372307060); irText(68991600); }
+    else { /* getelementptr i64, ptr  */ irText(7983676176075666151); irText(3200048646361790580); irText(8830924832); }
+    irRef(base); /* , i64  */ irText(1113585242156); irRef(index); irByte(10);
+    return p;
+}
+
+i32 irReadItem(i32 address, i32 ty) {
+    if (ty != U8) { return irReadCell(address,ty); }
+    i32 v = irFresh();
+    irDef(v); /* load i8, ptr  */ irText(2330862714342635500); irText(68991600); irRef(address); irByte(10);
+    return v;
 }
 
 // Evaluate source, lo and hi exactly once in that order. An empty
-// suffix may point one cell past the end, but cannot be indexed.
+// suffix may point one element past the end, but cannot be indexed.
 i32 irView(i32 t, i32 depth) {
     i32 base = io_get(LEFT,t);
     i32 k = valueType(base);
@@ -11019,10 +11055,10 @@ i32 irFieldAddress(i32 t, i32 depth) {
     i32 field = io_get(ARITY,k-STRUCT_BASE);
     i32 offset = 0;
     while (field != 0 && field != io_get(RIGHT,t)) {
-        offset = offset + tagCells(valueType(field));
+        offset = offset + irCells(valueType(field));
         field = io_get(LINK,field);
     }
-    if (field == 0 || offset+tagCells(valueType(t)) > cells(k)) { reject(700,t); }
+    if (field == 0 || offset+irCells(valueType(t)) > irCells(k)) { reject(700,t); }
     return irOffset(irExpr(base,depth+1),offset);
 }
 
@@ -11054,7 +11090,7 @@ i32 irTag(i32 ty, bool positive, i32 value) {
     i32 used = 1;
     if (payload != 0) {
         irWriteCell(irOffset(dst,1),payload,value);
-        used = used + tagCells(payload);
+        used = used + irCells(payload);
     }
     i32 count = tagCells(ty) - used;
     if (count > 0) {
@@ -11118,7 +11154,7 @@ i32 irRecordLiteral(i32 t, i32 depth) {
         i32 v = irExpr(io_get(RIGHT,name),depth+1);
         i32 address = irOffset(dst,offset);
         irWriteCell(address,ty,v);
-        offset = offset + tagCells(ty);
+        offset = offset + irCells(ty);
         name = io_get(LINK,name);
     }
     return dst;
@@ -11128,11 +11164,20 @@ i32 irArrayLiteral(i32 t, i32 depth) {
     i32 k = valueType(t);
     i32 ty = irItem(k);
     i32 dst = irBuffer(k);
+    // Whole-cell copies include the final short word. Initialize it
+    // before writing its live bytes so its padding is deterministic.
+    if (ty == U8 && arrayLength(k)%8 != 0) {
+        irWriteCell(irOffset(dst,arrayLength(k)/8),I64,0);
+    }
     i32 p = io_get(LEFT,t);
     i32 i = 0;
     while (p != 0) {
         i32 v = irExpr(p,depth+1);
-        irWriteCell(irOffset(dst,i*cells(ty)),ty,v);
+        if (ty == U8) {
+            i32 byteSlot = irFresh();
+            irDef(byteSlot); /* getelementptr i8, ptr  */ irText(7983676176075666151); irText(2330862714372307060); irText(68991600); irRef(dst); /* , i64  */ irText(1113585242156); irNum(i); irByte(10);
+            irSaveThrough(byteSlot,U8,v);
+        } else { irWriteCell(irOffset(dst,i*irCells(ty)),ty,v); }
         i = i+1;
         p = io_get(NEXT,p);
     }
@@ -11167,7 +11212,8 @@ void irAssign(i32 target, i32 name, i32 root) {
     if (kind(target) == INDEX) {
         i32 address = irIndex(target,0);
         i32 value = irExpr(root,0);
-        irWriteCell(address,k,value);
+        if (k == U8) { irSaveThrough(address,k,value); }
+        else { irWriteCell(address,k,value); }
         return;
     }
     if (kind(target) != ID) { reject(700,target); }
@@ -11224,7 +11270,7 @@ i32 irCaptureCells(i32 cap) {
     if ((pointer(ty) && !sharedPtr(ty)) || handle(ty) || mutableSlice(ty) || callbackRef(ty) || closure(ty)) { reject(700,cap); }
     if (kind(cap-1) == 38) { return 1; }
     if (sliceType(ty)) { return 2; }
-    return tagCells(ty);
+    return irCells(ty);
 }
 
 i32 irClosure(i32 s) {
@@ -11423,11 +11469,11 @@ i32 irAllocation(i32 t, i32 depth) {
     if (op == FREE) { ty = valueType(a); }
     if (!pointer(ty)) { reject(700,t); }
     i32 k = pointee(ty);
-    i32 size = 8 * tagCells(k);
+    i32 size = 8 * irCells(k);
     i32 addr = irFresh();
     if (op == SCOPED) {
         irDynamicSlot();
-        irDef(addr); /* alloca i64, i64  */ irText(3950363920350000737); irText(142538910996020); irNum(tagCells(k)); irByte(10);
+        irDef(addr); /* alloca i64, i64  */ irText(3950363920350000737); irText(142538910996020); irNum(irCells(k)); irByte(10);
     } else {
         i32 status = irFresh();
         i32 valid = irFresh();
@@ -11488,7 +11534,7 @@ i32 irExpr(i32 t, i32 depth) {
     }
     if (op == ARRAY) { return irArrayLiteral(t,depth); }
     if (op == ID && irAggregate(k)) { return irBufferAddress(a); }
-    if (op == INDEX) { return irReadCell(irIndex(t,depth),k); }
+    if (op == INDEX) { return irReadItem(irIndex(t,depth),k); }
     if (op == LENGTH) { return irLength(t,depth); }
     if (op == CAST) { return irCast(t,b,depth); }
     if (viewKeyword(op)) { return irView(t,depth); }
@@ -11614,9 +11660,10 @@ void irBatchJob(i32 t) {
     i32 dstTy = irSliceItem(valueType(output));
     i32 srcPtr = irFresh();
     i32 dstPtr = irFresh();
+    i32 index = irFresh();
     /* define internal i1 @job */ irText(7985589326853026532); irText(3590076327578612468); irText(26541203488); irNum(t);
-    /* (ptr  */ irText(8830924840); irRef(srcPtr); /* , ptr  */ irText(1130358378540); irRef(dstPtr); /* ) {\n */ irText(22990889);
-    i32 arg = irReadCell(srcPtr,srcTy);
+    /* (ptr  */ irText(8830924840); irRef(srcPtr); /* , ptr  */ irText(1130358378540); irRef(dstPtr); /* , i64  */ irText(1113585242156); irRef(index); /* ) {\n */ irText(22990889);
+    i32 arg = irReadItem(irElementAddress(srcPtr,index,srcTy),srcTy);
     i32 v = 0;
     if (valueType(t) == VOID) {
         v = irFresh();
@@ -11657,6 +11704,8 @@ i32 irBatch(i32 t, i32 depth) {
     irDef(outcome); /* call i64 @batch(ptr @job */ irText(2335357517893939427); irText(8421910825276043584); irText(3397274046578); irNum(t);
     /* , ptr  */ irText(1130358378540); irRef(a); /* , i64  */ irText(1113585242156); irRef(n);
     /* , ptr  */ irText(1130358378540); irRef(b); /* , i64  */ irText(1113585242156); irRef(m);
+    if (element(valueType(input)) == U8) { /* , i1 true */ irText(7344187514107351084); } else { /* , i1 false */ irText(8347852033230524460); irChars(101000000); }
+    if (element(valueType(output)) == U8) { /* , i1 true */ irText(7344187514107351084); } else { /* , i1 false */ irText(8347852033230524460); irChars(101000000); }
     /* , i64  */ irText(1113585242156); irRef(width);
     /* , i32  */ irText(1113042079788); irNum(start(t)-reg(SOURCE_BASE));
     /* , i32  */ irText(1113042079788); irNum(finish(t)-reg(SOURCE_BASE)); /* )\n */ irChars(41010000);
@@ -11715,9 +11764,8 @@ void irBatchRuntime1() {
     /*   br i1 %valid, label %run, label %done\n */ irText(2684364498795008032); irText(7050527493030883574); irText(3232977130998149858); irText(7226733027728586272); irText(22640495);
     /* run:\n */ irText(2807806706);
     /*   store i32 %index, ptr %record\n */ irText(7584509922241204256); irText(8704212842333083955); irText(7342157150600040492); irText(2895951843);
-    /*   %in = getelementptr i64, ptr %src, i64 %i\n */ irText(7440215994513575968); irText(8421053378525231717); irText(2330843389263395440); irText(3226771521730820720); irText(6092574428083360);
     /*   %out = getelementptr i64, ptr %staged, i64 %i\n */ irText(2340327711230742560); irText(7983676176075666151); irText(3200048646361790580); irText(7055395871765903392); irText(2335357517759591143); irChars(37105010);
-    /*   %some = call i1 %job(ptr %in, ptr %out)\n */ irText(4413975612770308128); irText(2333890480545755552); irText(2370533336534480165); irText(2370533334273733797); irText(354848438181);
+    /*   %some = call i1 %job(ptr %src, ptr %out, i64 %i)\n */ irText(4413975612770308128); irText(2333890480545755552); irText(2370533336534480165); irText(8280361607662188965); irText(3950362103859892896); irText(354824048692);
     /*   br i1 %some, label %claim, label %cancel\n */ irText(2684364498795008032); irText(7116726461758404595); irText(7913817843259946597); irText(2684623863781462060); irText(47718638268643);
     /* cancel:\n */ irText(5888324405014755);
     // Cancellation shares the same claim barrier as a trap. Status zero
@@ -11909,7 +11957,7 @@ void irBatchRuntime8() {
 }
 
 void irBatchRuntime9() {
-    /* define internal i64 @batch(ptr %job, ptr %src, i64 %n, ptr %dst, i64 %out, i64 %request, i32 %a, i32 %b) {\n */ irText(7985589326853026532); irText(3950364297768252148); irText(2941289975251996724); irText(3226195068400220784); irText(7198385159934916640); irText(3232622473851326508); irText(8423861237835446304); irText(8493389788573487148); irText(8235537407511369332); irText(7584259303351875813); irText(3734189316476770611); irText(6171569978691634);
+    /* define internal i64 @batch(ptr %job, ptr %src, i64 %n, ptr %dst, i64 %out, i1 %srcByte, i1 %dstByte, i64 %request, i32 %a, i32 %b) {\n */ irText(7985589326853026532); irText(3950364297768252148); irText(2941289975251996724); irText(3226195068400220784); irText(7198385159934916640); irText(3232622473851326508); irText(8423861237835446304); irText(8493389788573487148); irText(8279468805573842548); irText(3590074129641791843); irText(7343653655179498144); irText(7342157133826904108); irText(3734189321741761265); irText(3632053055931371570); irText(48215390458528);
     /* entry:\n */ irText(46006051616613);
     /*   %equal = icmp eq i64 %n, %out\n */ irText(2367072265329791008); irText(8199510686829269053); irText(2331097872290657440); irText(2929555365);
     /*   %fits = icmp ule i64 %n, 65536\n */ irText(4414037424301756448); irText(7339131294048646304); irText(2331097872290657440); irText(358200728246);
@@ -11927,15 +11975,24 @@ void irBatchRuntime10() {
     /*   %bytes = mul i64 %n, 8\n */ irText(2371030474971238432); irText(3777857111090483261); irText(45913294475936);
     /*   %x = ptrtoint ptr %src to i64\n */ irText(8421874145457426464); irText(8421876056150768242); irText(8063839302752751730); irText(2794304672);
     /*   %y = ptrtoint ptr %dst to i64\n */ irText(8421874145459523616); irText(8421876056150768242); irText(8063839887105282162); irText(2794304672);
-    /*   %low = call i64 @llvm.umin.i64(i64 %x, i64 %y)\n */ irText(2340327812693053472); irText(2335357517893939427); irText(7627925100403832384); irText(3777857370803820398); irText(2335357517759910560); irText(21658789);
-    /*   %high = call i64 @llvm.umax.i64(i64 %x, i64 %y)\n */ irText(4413988599117729824); irText(3777857111071420832); irText(7920348981939085344); irText(3950397546440670305); irText(3777857093915725876); irText(2772325024);
-    /*   %nonzero = icmp ne i64 %low, 0\n */ irText(8271964036892545056); irText(2369376220934525039); irText(7803191843283809006); irText(356550130671);
-    /*   %end = add i64 %high, %bytes\n */ irText(2340327159574908960); irText(2684375960011747937); irText(8774301813288072424); irText(22868724);
-    /*   %nowrap = icmp uge i64 %end, %high\n */ irText(8125562173868560416); irText(8449249254163619488); irText(7298788685018313447); irText(7552439003443311214); irChars(10000000);
-    /*   %delta = sub i64 %high, %low\n */ irText(2360963066264899616); irText(3777857108406227005); irText(2684342493242856096); irText(22935532);
-    /*   %disjoint = icmp uge i64 %delta, %bytes\n */ irText(7629004991508336672); irText(8132251100266379886); irText(2335357517879179936); irText(2684342256220598821); irText(374681189602);
-    /*   %pair = or i64 %x, %y\n */ irText(4414032646171611168); irText(2684375960011978656); irText(376156198520);
-    /*   %offset = and i64 %pair, 7\n */ irText(8416048161351094304); irText(3950364026351394464); irText(2331117818512756788); irChars(55010000);
+    /*   %nonnullX = icmp ne i64 %x, 0\n */ irText(7848572895361585184); irText(8132251100266376300); irText(2684375960011765536); irText(2785547896);
+    /*   %nonnullY = icmp ne i64 %y, 0\n */ irText(7848572895361585184); irText(8132251100266376428); irText(2684375960011765536); irText(2785547897);
+    /*   %nonzero = and i1 %nonnullX, %nonnullY\n */ irText(8271964036892545056); irText(7584505382820597871); irText(7848572895361585201); irText(7988751811782323308); irText(2872784501);
+    /*   %nx = select i1 %srcByte, i64 %n, i64 %bytes\n */ irText(8304907125663551520); irText(2333890482674431589); irText(3227906431814252965); irText(2331097872290657440); irText(7343654733309877097); irChars(115010000);
+    /*   %ny = select i1 %dstByte, i64 %n, i64 %bytes\n */ irText(8304907125931986976); irText(2333890482674431589); irText(3227906431849919013); irText(2331097872290657440); irText(7343654733309877097); irChars(115010000);
+    /*   %endX = add i64 %x, %nx\n */ irText(4413918128630222880); irText(2335357517877031072); irText(6161054686723109);
+    /*   %endY = add i64 %y, %ny\n */ irText(4413922526676733984); irText(2335357517877031072); irText(6165452733234341);
+    /*   %safeX = icmp uge i64 %endX, %x\n */ irText(2355830338785726496); irText(7487941945704730685); irText(7983357130773778533); irText(48113633668196);
+    /*   %safeY = icmp uge i64 %endY, %y\n */ irText(2356393288739147808); irText(7487941945704730685); irText(7983357130773778533); irText(48147993406692);
+    /*   %nowrap = and i1 %safeX, %safeY\n */ irText(8125562173868560416); irText(3590076056161754784); irText(2331003333176513184); irText(47065809320357);
+    /*   %before = icmp ule i64 %endX, %y\n */ irText(7342485007694909472); irText(8449249254163619488); irText(7298788685018313452); irText(6162943156040302);
+    /*   %after = icmp ule i64 %endY, %x\n */ irText(2370467519915446304); irText(7848229915894370365); irText(7983357130773778533); irText(48113633668324);
+    /*   %disjoint = or i1 %before, %after\n */ irText(7629004991508336672); irText(7584566972443540078); irText(7342485007694909489); irText(785200451081031724);
+    /*   %maskX = select i1 %srcByte, i64 0, i64 7\n */ irText(2355857173728808992); irText(2371584109953470525); irText(8756562930078062825); irText(3477009494428037876); irText(5872505677565996);
+    /*   %maskY = select i1 %dstByte, i64 0, i64 7\n */ irText(2356420123682230304); irText(2371584109953470525); irText(8756637727201958121); irText(3477009494428037876); irText(5872505677565996);
+    /*   %offsetX = and i64 %x, %maskX\n */ irText(8416048161351094304); irText(7584505382820597848); irText(7875249180017957430); irText(2870671841);
+    /*   %offsetY = and i64 %y, %maskY\n */ irText(8416048161351094304); irText(7584505382820597849); irText(7875249180286392886); irText(2872768993);
+    /*   %offset = or i64 %offsetX, %offsetY\n */ irText(8416048161351094304); irText(3777857112687255200); irText(6406818651598213792); irText(8416048161351094316); irChars(89010000);
     /*   %aligned = icmp eq i64 %offset, 0\n */ irText(7340198128465301536); irText(2369376220934525028); irText(8019364625397594341); irText(747739818812568422);
     /*   %pointers = and i1 %nonzero, %aligned\n */ irText(7343606615348170784); irText(2362625131285068274); irText(7346984520801327337); irText(7481520262933592050); irText(22622958);
     /*   %ranges = and i1 %nowrap, %disjoint\n */ irText(8343938064297054240); irText(3590076056161754784); irText(3234015092152177312); irText(7985936945668231840); irChars(116010000);
@@ -11998,13 +12055,26 @@ void irBatchRuntime12() {
     /*   call void @guard(i1 %ok, i32 %trap, i32 %begin, i32 %finish)\n */ irText(8064965510249893920); irText(7270366356867396201); irText(2331087222071915688); irText(8125562050761759209); irText(7333149934029000748); irText(2334218423713379559); irText(744118265094763301);
     /*   br label %commit\n */ irText(7333416423459950624); irText(8418273815794634860); irChars(10000000);
     /* commit:\n */ irText(5888600377620451);
+    // Staging uses one private word per result in either layout. Narrow
+    // only on the final commit and only for an output slice of bytes.
+    /*   br i1 %dstByte, label %packed, label %wide\n */ irText(2684364498795008032); irText(2331061028212521444); irText(7052800872899195116); irText(7116726461756175843); irText(777877330120423013);
+    /* packed:\n */ irText(5888049543704816);
+    /*   %pos = phi i64 [0, %commit], [%nextPos, %packed]\n */ irText(2340327675262488608); irText(6575486038059938928); irText(7627892146559260208); irText(8704254310768914164); irText(7052800855748896884); irText(368773264867);
+    /*   %from = getelementptr i64, ptr %scratch, i64 %pos\n */ irText(4414010866639917088); irText(7339626483659928480); irText(3777857112699058798); irText(7198604912477605932); irText(3950362100601008370); irText(47961866850356);
+    /*   %to = getelementptr i8, ptr %dst, i64 %pos\n */ irText(7440215994805080096); irText(8421053378525231717); irText(8088660397203962480); irText(2331126958851111284); irText(785807226476239721);
+    /*   %word = load i64, ptr %from\n */ irText(4413971386530877472); irText(3777857108901099040); irText(8272150473652047916); irChars(111109010);
+    /*   %byte = trunc i64 %word to i8\n */ irText(4413975855937179680); irText(3950363992034949664); irText(8377139058616913972); irText(2803519599);
+    /*   store volatile i8 %byte, ptr %to\n */ irText(8521258644734267424); irText(7584509714471876207); irText(2331061028278325304); irText(6121678427699824);
+    /*   %nextPos = add i64 %pos, 1\n */ irText(8043943258390876192); irText(7584505039223214195); irText(2331122426586864182); irChars(49010000);
+    /*   %hasMore = icmp ult i64 %nextPos, %n\n */ irText(8277395792361771040); irText(2369376220934525029); irText(2684375960012011125); irText(2331122418164052718); irChars(37110010);
+    /*   br i1 %hasMore, label %packed, label %done\n */ irText(2684364498795008032); irText(2331060956831740136); irText(7052800872899195116); irText(7116726461756175843); irText(777921511643690597);
+    /* wide:\n */ irText(359380104439);
     /*   call void @copy_cells(ptr %dst, ptr %scratch, i64 %n)\n */ irText(8064965510249893920); irText(6914084799817200233); irText(8280361901617787619); irText(8421873583880999584); irText(7199434558690381938); irText(7947307031359657576); irChars(41010000);
     /*   br label %done\n */ irText(7333416423459950624); irText(6077511809716332);
     /* done:\n */ irText(359380269028);
     /*   ret i64 %n\n */ irText(3777857113204494368); irText(22778528);
     /* }\n */ irChars(125010000);
     /* declare i64 @llvm.umin.i64(i64, i64)\n */ irText(7584509918466077412); irText(3376533580133440054); irText(2911818273959606005); irText(2983875864100150121); irChars(10000000);
-    /* declare i64 @llvm.umax.i64(i64, i64)\n */ irText(7584509918466077412); irText(3376533580133440054); irText(2911818273980446453); irText(2983875864100150121); irChars(10000000);
 }
 
 void irBatchRuntime() {
@@ -12851,6 +12921,7 @@ void irPrelude5() {
 }
 
 void irPrelude() {
+    /* ; c100 direct u8 stride 1\n */ irText(7622484769069649979); irText(8304888032400044786); irText(5846130648316276);
     if (irApi()) {
         /* target triple = "x86_64-unknown-linux-gnu"\n */ irText(8280012665468530932); irText(8666194425203603561); irText(7772603188638112568); irText(8493128515361568750); irText(45180335544056);
     } else {
