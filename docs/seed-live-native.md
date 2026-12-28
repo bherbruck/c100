@@ -45,7 +45,7 @@ Boolean functions, void results, scalar constants, casts, loops, direct
 calls, contracts and ordinary proof checks. Each function may have up to
 64 arguments. No main function is required. Imports, arrays, pointers,
 tasks, callbacks, generics, tagged values, aggregate types, floating
-point, foreign code and external certificates are outside this profile.
+point and foreign code are outside this profile.
 There is no automatic interpreter fallback.
 
 The compiler lowers checked scalar instructions into native LLVM blocks
@@ -56,6 +56,40 @@ budget. Each invocation executes the published static image in its own
 process. A fixed binary packet transports validated arguments and returns
 a scalar or trap. No user command text becomes source, LLVM syntax or a
 shell command.
+
+## Require a certificate
+
+A native file session can require one [certificate](seed-certificates.md).
+For example, in a writable extracted package run
+
+```sh
+mkdir -p build
+cp examples/midpoint.c100 build/midpoint.c100
+bin/c100 prove build/midpoint.c100 --certify midpoint -o build/mid.cert
+bin/c100 live build/midpoint.c100 --native /usr/bin/llc /usr/bin/ld \
+    --require-cert midpoint build/mid.cert
+```
+
+Supply the absolute paths for your LLVM and linker installation.
+The CLI also accepts `--require-cert NAME CERT` before `--native LLC LD`.
+Raw clients use
+`bin/c100-ir --live-native FILE LLC LD --require-cert NAME CERT`.
+
+The compiler pins both tool executables at startup. Before launching
+either tool it checks the source, replays the supplied evidence for the
+named function and checks interface compatibility on reload. Each
+candidate rereads the source and certificate, including a reload of
+identical code. No semantic or proof cache can authorize publication.
+Successful replay still permits reuse of unchanged native definitions.
+
+Try `call midpoint 4 10`. Changing the divisor from two to three and
+sending `reload 1` with the original certificate rejects the candidate.
+The same call still returns 7. Issue a certificate for the new source
+and repeat `reload 1`. Successful publication advances the revision
+and the call returns 6. Missing, stale, malformed or symlinked evidence
+keeps the last good revision. Editing evidence between reload requests
+does not revoke that revision. A certificate covers only the named
+claim. Runtime traps and resource limits remain active.
 
 ## Function-level publication
 
@@ -143,4 +177,6 @@ failed publication, descriptor exhaustion and a successful linker exit
 with no executable. Syscall traces check the actual LLVM function
 definitions, executable probes and native calls. The suite also injects
 an empty patch, moves trap sites, edits dependencies and checks stable
-artifact sizes over repeated equal-sized replacements.
+artifact sizes over repeated equal-sized replacements. For guarded native
+sessions, traces verify that rejected evidence launches neither compiler
+backend nor linker and that a valid replacement can reuse machine code.

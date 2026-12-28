@@ -417,7 +417,9 @@ do not revoke an already published revision.
 
 For [native scalar live execution](seed-live-native.md), launch
 `bin/c100 live FILE --native /absolute/llc /absolute/ld` with regular
-executables. A compatible body edit compiles changed functions, reuses
+executables. Add `--require-cert NAME CERT` to replay evidence at startup
+and on each reload before invoking the backend or linker. This also
+checks changes to the certificate alone. A compatible body edit compiles changed functions, reuses
 unchanged machine code and links a new static image. Edits outside all
 declarations can avoid both compilation and linking. A failed tool or
 rejected edit preserves the running image.

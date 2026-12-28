@@ -235,6 +235,102 @@ def trace(exe, source, tools):
     assert record.count('["live"], NULL, AT_EMPTY_PATH') == 3, record
 
 
+def guarded(exe, source, tools):
+    """A matching sealed image is never sufficient evidence for a reload."""
+    log = source.with_suffix(".guard-trace")
+    proof = source.with_suffix(".cert")
+    original = (ROOT / "examples/midpoint.c100").read_text() + "i32 tick(i32 n){return n+1;}\n"
+    # The unchanged caller needs the checked proof of its changing callee.
+    original += """#pure u32 quarter(u32 a,u32 b)
+#requires(a<=b) #ensures(a<=result && result<=b) {return midpoint(a,midpoint(a,b));}
+"""
+    changed = original.replace("/ 2", "/ 3")
+    source.write_text(original)
+    good = command([exe, "--certify", "quarter"], original.encode())
+    newer = command([exe, "--certify", "quarter"], changed.encode())
+    assert b"rule ordered-calls-v1" in good and good != newer
+    bad_row = good.replace(b"lin 4 1 1 1", b"lin 4 1 1 0")
+    assert bad_row != good
+    base = native(exe, source, tools)
+    args = [*base, "--require-cert", "quarter", proof]
+    for malformed in (args[:-1], args+["extra"], base+["--proof", "midpoint", proof]):
+        assert batch(malformed, "", 2) == []
+    traced = [shutil.which("strace"), "-f", "-qq", "-e", "trace=execveat", "-o", log, *args]
+    proof.write_bytes(bad_row)
+    denied, = batch(traced, "call main\nquit\n", 1)
+    assert denied["revision"] == 0 and denied["diagnostics"][0]["code"] == "E0700"
+    assert "execveat(" not in log.read_text()
+    proof.write_bytes(good)
+    wrong_name, = batch([*base, "--require-cert", "midpoint", proof], "", 1)
+    assert wrong_name["diagnostics"][0]["code"] == "E0700"
+    # A valid replay cannot turn a failed backend into a VM session.
+    broken = args.copy()
+    broken[3] = "/bin/false"
+    stopped, = batch(broken, "", 1)
+    assert stopped["error"] == "worker failed" and stopped["revision"] == 0
+    with subprocess.Popen(traced, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, env=ENV) as proc:
+        def query(line=None):
+            if line:
+                print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        def deny(previous):
+            reply = query(f"reload {previous['revision']}")
+            assert reply["revision"] == previous["revision"] and not reply["ok"], reply
+            assert reply["diagnostics"][0]["code"] == "E0700", reply
+            assert query("status") == previous
+            assert query("call @1 4 10")["value"] == 7
+
+        try:
+            initial = query()
+            assert initial["native"] and initial["native_emitted"] == 4
+            assert query("handle midpoint")["handle"] == "@1"
+            assert query("call quarter 4 10")["value"] == 5
+            assert query("step tick")["value"] == 1
+            # Change only the detached input. No request may reuse the
+            # previous revision's proof, even if all code still matches.
+            for bad in (bad_row, good[:-1], good+b"\n", b"x"*8193, newer):
+                proof.write_bytes(bad)
+                deny(initial)
+            proof.unlink()
+            deny(initial)
+            other = source.with_suffix(".copy")
+            other.write_bytes(good)
+            proof.symlink_to(other)
+            deny(initial)
+            other.replace(proof)
+            same = query("reload 1")
+            assert same["revision"] == 2 and same["native_reused"] == 4
+            assert same["semantic_checked"] == 4 and same["proof_reused"] == 0
+            assert same["semantic_reused"] == same["native_emitted"] == 0
+            source.write_text(changed)
+            deny(same)
+            proof.write_bytes(newer)
+            source.write_text(changed.replace("tick(i32 n)", "tick(i32 n) #requires(n>0)"))
+            assert query("reload 2")["error"] == "incompatible interface"
+            assert query("status") == same
+            assert query("call @1 4 10")["value"] == 7
+            source.write_text(changed)
+            result = query("reload 2")
+            assert result["revision"] == 3 and result["native_emitted"] == 1, result
+            assert result["native_reused"] == 3 and result["semantic_checked"] == 4
+            assert query("call @1 4 10")["value"] == 6
+            assert query("call quarter 4 10")["value"] == 4
+            assert query("step tick")["value"] == 2
+            assert query("call @1 10 4")["trap"] == "T0004"
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    # Only startup and the final authorized replacement may invoke llc
+    # and ld. Only the latter may merge a patch against the old object.
+    record = log.read_text()
+    assert record.count("-filetype=obj") == record.count("-static") == 2, record
+    assert record.count('"/proc/self/fd/3"') == 1, record
+
+
 def incremental(exe, source, tools):
     # Observe actual IR submitted to llc independently of reuse counters.
     # The same caller must see every changed dependency through relocations.
@@ -340,6 +436,7 @@ def exercise(exe, folder, tools):
     replace(exe, source, tools)
     failures(exe, source, tools)
     trace(exe, source, tools)
+    guarded(exe, source, tools)
     incremental(exe, source, tools)
     print(f"{exe.name} passed {count} native live fixtures, fuel, rollback and pinned tools")
 
