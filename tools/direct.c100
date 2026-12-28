@@ -732,6 +732,91 @@ bool taskName(i32 pos, i32 end) {
     return pos < end;
 }
 
+// Exact rule spellings use three little-endian words of nine ASCII
+// characters each. Reject high bytes before packing. The checker
+// independently binds the required spelling to the verified root.
+u64 ruleWord(i32 start,i32 end) {
+    if (end>start+9) { end=start+9; }
+    u64 n=0;
+    while (end>start) {
+        end=end-1;
+        n=n*128+cast<u64>(io_read(end));
+    }
+    return n;
+}
+
+bool policyRule(i32 start,i32 end) {
+    if (end<=start || end-start>27) { return false; }
+    i32 p=start;
+    while (p<end) {
+        if (io_read(p)<1 || io_read(p)>127) { return false; }
+        p=p+1;
+    }
+    u64 a=ruleWord(start,end);
+    u64 b=ruleWord(start+9,end);
+    u64 c=ruleWord(start+18,end);
+    if (a==8168284179989608815 && b==8528642824680060917 && c==49) { return true; } // ordered-quotient-v1
+    if (a==7342757754787363170 && b==8528616471857263340 && c==49) { return true; } // branch-selection-v1
+    if (a==7880115373536524137 && b==3597451891303937897 && c==0) { return true; } // integer-minimum-v1
+    if (a==7880115373536524137 && b==3597451891303939169 && c==0) { return true; } // integer-maximum-v1
+    if (a==8312443207616821218 && b==3305008048866162277 && c==6390) { return true; } // boolean-selection-v1
+    if (a==7045826015926056563 && b==104699630 && c==0) { return true; } // slice-scan-v1
+    if (a==8423287674185268450 && b==28105093156600425 && c==0) { return true; } // byte-partition-v1
+    if (a==7159477863458617711 && b==219571050722913 && c==0) { return true; } // ordered-calls-v1
+    if (a==8346165641538598515 && b==1715398848997 && c==0) { return true; } // slice-bisect-v1
+    if (a==7841780075459147379 && b==104699628 && c==0) { return true; } // slice-fill-v1
+    if (a==7917202175078069875 && b==219571021459696 && c==0) { return true; } // slice-compare-v1
+    if (a==8494797623381358195 && b==13401552481 && c==0) { return true; } // slice-equal-v1
+    if (a==7260813681275780322 && b==817965 && c==0) { return true; } // byte-read-v1
+    if (a==8418296131913333986 && b==104699621 && c==0) { return true; } // byte-write-v1
+    if (a==7045826015926056563 && b==106796782 && c==0) { return true; } // slice-scan-v2
+    if (a==7015362673499534435 && b==28105090738582374 && c==0) { return true; } // checked-affine-v1
+    if (a==8346165641538598515 && b==1749758587365 && c==0) { return true; } // slice-bisect-v2
+    if (a==7263122586974633186 && b==28105090751033833 && c==0) { return true; } // byte-predicate-v1
+    if (a==3306072494506327266 && b==6390 && c==0) { return true; } // byte-map-v1
+    if (a==8495925879082138850 && b==3597451989013461612 && c==0) { return true; } // byte-result-map-v1
+    if (a==7407237775050489058 && b==13401554025 && c==0) { return true; } // byte-prefix-v1
+    if (a==7267049698911665378 && b==817965 && c==0) { return true; } // byte-fold-v1
+    if (a==8774339349440114925 && b==8528572389893305076 && c==49) { return true; } // mapped-byte-fold-v1
+    if (a==7343584710456327394 && b==1715398717682 && c==0) { return true; } // byte-literal-v1
+    if (a==7484287220597996770 && b==104699621 && c==0) { return true; } // byte-range-v1
+    if (a==7268752086508597993 && b==1715398849013 && c==0) { return true; } // ieee-product-v1
+    if (a==3297680781244723945 && b==6390 && c==0) { return true; } // ieee-fma-v1
+    if (a==3303908655622615785 && b==1715398586977 && c==0) { return true; } // ieee-mul-add-v1
+    if (a==7268752086508597993 && b==8528572111138927093 && c==49) { return true; } // ieee-product-add-v1
+    return false;
+}
+
+// Return the base identifier end, excluding any @RULE suffix. Keep
+// function selectors separate from task names and certificate issuance.
+i32 requirementName(i32 start,i32 end) {
+    if (end-start>=32768) { return -1; }
+    i32 p=start;
+    while (p<end && io_read(p)!=64) { p=p+1; }
+    if (!taskName(start,p)) { return -1; }
+    if (p<end && !policyRule(p+1,end)) { return -1; }
+    return p;
+}
+
+bool addRequirement(i32 count,i32 index,i32 start,i32 end) {
+    i32 nameEnd=requirementName(start,end);
+    if (count>=32 || nameEnd<0) { return false; }
+    // Preserve ordinary repeated unpinned checks. A pinned function
+    // cannot appear a second time, including in an unpinned request.
+    i32 i=0;
+    while (i<count) {
+        i32 other=io_get(4,i);
+        i32 stop=io_get(5,i);
+        if ((nameEnd<end || io_read(stop)==64) && stop-other==nameEnd-start &&
+            sameRange(start,nameEnd,other)) { return false; }
+        i=i+1;
+    }
+    i32 ignored=io_set(0,count,index);
+    ignored=io_set(4,count,start);
+    ignored=io_set(5,count,nameEnd);
+    return true;
+}
+
 bool script(i32 pos, i32 end) {
     if (end-pos > 65536 || (end-pos)%2 != 0) { return false; }
     i32 i = pos;
@@ -838,7 +923,7 @@ i32 streamPlan(i32 command, i32 cursor) {
             i32 name = end+1;
             end = limit(name);
             if (end < 0) { return 2; }
-            if (mode == REQUIRE_CERT && !taskName(name,end)) { return 2; }
+            if (mode == REQUIRE_CERT && requirementName(name,end)<0) { return 2; }
             if (mode == NATIVE_FLAG && (io_read(name) != 47 || io_read(end+1) != 47)) { return 2; }
             end = limit(end+1);
             if (end < 0) { return 2; }
@@ -1155,7 +1240,7 @@ i32 certificatePlan(i32 command, i32 cursor) {
     if (!issue) {
         i32 target = end+1;
         end = limit(target);
-        if (end < 0 || !taskName(target,end)) { return 2; }
+        if (end < 0 || requirementName(target,end)<0) { return 2; }
         end = limit(end+1);
         if (end < 0) { return 2; }
         count = 4;
@@ -1246,8 +1331,8 @@ i32 samplePlan(i32 command,i32 end) {
         end=limit(start);
         if (end<0) { return 2; }
         count=count+1;
-        if (key==REQUIRE_CERT && guards<32 && taskName(start,end)) {
-            i32 ignored=io_set(0,guards,count);
+        if (key==REQUIRE_CERT) {
+            if (!addRequirement(guards,count,start,end)) { return 2; }
             guards=guards+1;
             end=limit(end+1);
             if (end<0) { return 2; }
@@ -1317,7 +1402,7 @@ i32 sessionPlan(i32 command,i32 end) {
             if (end<0 || keyword(flag,end)!=REQUIRE_CERT) { return 2; }
             i32 fnName=end+1;
             end=limit(fnName);
-            if (end<0 || !taskName(fnName,end)) { return 2; }
+            if (end<0 || requirementName(fnName,end)<0) { return 2; }
             end=limit(end+1);
             if (end<0) { return 2; }
             count=count+3;
@@ -1427,16 +1512,16 @@ const i32 PROJECT_SERVE_WATCH = 173;
 // dependency lock, even if the caller did not provide one.
 i32 apiPlan(i32 opt,i32 pin,i32 guards) {
     // Match the C API limit of 16 distinct root functions. Guard names
-    // and export names are independent. Include the terminating NUL so
-    // a shorter function name can be a prefix of another one.
+    // and export names are independent. Compare the base names only.
     if (guards>16) { return 2; }
     i32 i=0;
     while (i<guards) {
         i32 start=io_get(4,i);
-        i32 end=limit(start);
+        i32 end=io_get(5,i);
         i32 j=0;
         while (j<i) {
-            if (sameRange(start,end+1,io_get(4,j))) { return 2; }
+            i32 old=io_get(4,j);
+            if (io_get(5,j)-old==end-start && sameRange(start,end,old)) { return 2; }
             j=j+1;
         }
         i=i+1;
@@ -1548,10 +1633,8 @@ i32 projectPlan(i32 command,i32 start) {
             if (opt!=0 && opt!=2) { return 2; }
             continue;
         }
-        if (key==REQUIRE_CERT && (command==RUN || command==BUILD || command==CHECK) &&
-            guards<32 && taskName(start,end)) {
-            i32 ignored=io_set(0,guards,index);
-            ignored=io_set(4,guards,start);
+        if (key==REQUIRE_CERT && (command==RUN || command==BUILD || command==CHECK)) {
+            if (!addRequirement(guards,index,start,end)) { return 2; }
             guards=guards+1;
             end=limit(end+1);
             if (end<0) { return 2; }
@@ -2923,9 +3006,7 @@ i32 commandPlan() {
         if (end < 0) { return 2; }
         index = index+1;
         if (key == REQUIRE_CERT) {
-            if (command == LOCK || guards == 32 || !taskName(start,end)) { return 2; }
-            i32 ignored = io_set(0,guards,index);
-            ignored = io_set(4,guards,start);
+            if (command == LOCK || !addRequirement(guards,index,start,end)) { return 2; }
             guards = guards+1;
             end = limit(end+1);
             if (end < 0) { return 2; }

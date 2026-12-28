@@ -516,7 +516,7 @@ durability.
 ### Require certificates for a C library
 
 Both `build FILE --c-api` and `build --project DIR --c-api` accept up to
-16 `--require-cert NAME CERT` pairs with distinct unqualified function
+16 `--require-cert NAME[@RULE] CERT` pairs with distinct unqualified function
 names from the entry module. These names are independent of `--export`.
 For example, require a proof of a private helper while exposing its
 checked caller.
@@ -535,7 +535,7 @@ pub u32 center(u32 lo,u32 hi) { return middle(lo,hi); }
 C100
 bin/c100 prove build/interval.c100 --certify middle -o build/middle.cert
 bin/c100 build build/interval.c100 --c-api --export center \
-    --require-cert middle build/middle.cert -o build/interval
+    --require-cert middle@ordered-quotient-v1 build/middle.cert -o build/interval
 ```
 
 The adapter uses GNU `dd` to take a bounded copy of each regular
@@ -546,9 +546,9 @@ The adapter compares the evidence again before publishing the directory.
 As with sources and pins, keep the files stable through publication.
 
 The standalone [proof checker](seed-certificates.md) accepts artifacts
-up to 8 KiB for supported rules. It takes plain function names. Use
-[stage zero](build-certificates.md#requiring-a-particular-rule) for
-`NAME@RULE` or exact policy pins. The example checks a range claim for
+up to 8 KiB for supported rules. An optional
+[rule pin](#require-evidence-before-using-a-program) selects the exact
+version of the root proof. The example checks a range claim for
 `middle`. It leaves every runtime check in place, so passing reversed
 bounds to `c100_interval_center` returns status 4 and preserves the
 caller's previous result.
@@ -731,9 +731,19 @@ or temporary directory outside the installation is required.
 ### Require evidence before using a program
 
     bin/c100 check examples/midpoint.c100 --require-cert midpoint build/mid.cert
-    bin/c100 build examples/midpoint.c100 --require-cert midpoint build/mid.cert -o build/app
+    bin/c100 build examples/midpoint.c100 --require-cert midpoint@ordered-quotient-v1 build/mid.cert -o build/app
     bin/c100 run examples/midpoint.c100 --require-cert midpoint build/mid.cert
     bin/c100 live examples/midpoint.c100 --require-cert midpoint build/mid.cert
+
+Use `NAME@RULE` with `--require-cert` or `replay-proof` to require an exact
+[rule version](seed-certificates.md#supported-rules) on the root function.
+The checker reconstructs the rule and verifies the whole proof. A matching
+dependency alone cannot satisfy the request. Successful pinned replay
+reports `requiredRule` alongside `rule`. Unknown names for rules and duplicate
+requests for a pinned function are usage errors, even if one request has
+no pin. Issuance takes a plain function name. Use
+[stage zero](build-certificates.md#requiring-a-particular-rule) for
+parameterized policies such as `NAME@byte-predicate-v1=MASK`.
 
 Ordinary check, build, run, fuzz and exhaustive commands accept up to
 32 requirements. [C library builds](#require-certificates-for-a-c-library)
@@ -743,6 +753,11 @@ Without `--locked`, it generates a temporary project lock. Every replay
 and the consuming check, translation or VM campaign must match that
 same import graph byte for byte. A proof covers only the named
 proposition. Runtime checks stay enabled.
+
+Guarded native builds and runs use GNU `dd` to snapshot bounded regular
+certificate files. The driver replays them before a native cache lookup
+and compares the inputs again before publication or execution. Reusing
+machine code never skips proof replay. Keep inputs stable throughout.
 
 A single-file live session accepts one requirement. It opens both paths
 at startup and on each accepted reload request. It checks the candidate with fresh
