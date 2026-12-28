@@ -146,17 +146,20 @@ static inline void transfer(uint8_t *restrict to, const uint8_t *restrict from, 
  * The embedder is responsible for the backing storage and permissions. */
 static int valid_buffers(uint64_t *scratch, size_t cells, const uint8_t *input, size_t count,
                          uint8_t *output, size_t capacity, int32_t *result) {
-    if (!scratch || !result || (!input && count) || (!output && capacity) ||
-        (uintptr_t)scratch % sizeof(*scratch) || (uintptr_t)result % sizeof(*result) ||
-        cells > PTRDIFF_MAX/sizeof(*scratch) || count > cells || capacity >= cells-count) return 0;
-    uintptr_t start[] = {(uintptr_t)scratch, (uintptr_t)input, (uintptr_t)output, (uintptr_t)result};
-    size_t size[] = {cells*sizeof(*scratch), count, capacity, sizeof(*result)};
-    for (unsigned i=0; i<4; ++i) {
-        if (!size[i]) continue;
-        if (size[i] > UINTPTR_MAX - start[i]) return 0;
-        for (unsigned j=0; j<i; ++j)
-            if (size[j] && start[i] < start[j]+size[j] && start[j] < start[i]+size[i]) return 0;
-    }
+    if (!scratch || !result || (uintptr_t)scratch % sizeof(*scratch) ||
+        (uintptr_t)result % sizeof(*result) || cells > PTRDIFF_MAX/sizeof(*scratch) ||
+        count >= cells || capacity >= cells-count) return 0;
+    // The scratch and result ranges are always nonempty. Check their
+    // unsigned endpoints before comparing ranges. Empty byte slices
+    // require no address, alignment, overlap or end check.
+    uintptr_t s=(uintptr_t)scratch, r=(uintptr_t)result;
+    uintptr_t s_end=s+cells*sizeof(*scratch), r_end=r+sizeof(*result);
+    if (s_end<s || r_end<r || (s<r_end && r<s_end)) return 0;
+    uintptr_t i=(uintptr_t)input, o=(uintptr_t)output;
+    uintptr_t i_end=i+count, o_end=o+capacity;
+    if (count && (!i || i_end<i || (i<s_end && s<i_end) || (i<r_end && r<i_end))) return 0;
+    if (capacity && (!o || o_end<o || (o<s_end && s<o_end) || (o<r_end && r<o_end) ||
+                     (count && o<i_end && i<o_end))) return 0;
     return 1;
 }
 

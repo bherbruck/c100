@@ -66,3 +66,5 @@ python3 bench/staging.py --before "$OLD/build/c100" --cpu 4 --json build/staging
 python3 bench/frame_cost.py --before "$OLD/build/c100" --cpu 3 --json build/staging-frame.json
 python3 bench/combined.py --compiler before "$OLD/build/c100" --compiler after build/c100 --cpu 3 --rounds 21 --compile-rounds 7 --json build/staging-combined.json --markdown build/staging-combined.md
 ```
+
+See the [follow-up range measurements](buffer-validation.md) for the cost of validating the four ranges.
