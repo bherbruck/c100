@@ -1466,6 +1466,191 @@ i32 newTemp(i32 k) {
     return x;
 }
 
+// The lexer guarantees an unsigned token grammar. Parse the decimal
+// exponent before handling zero. Keep the same byte and exponent limits
+// as stage zero even for underflow, overflow and zero.
+struct DecimalInput { i32 end; i32 digits; i32 scale; };
+
+DecimalInput decimalInput(i32 t) {
+    i32 i = start(t);
+    i32 last = finish(t);
+    if (last - i > 1200) { reject(401, t); }
+    i32 digits = 0;
+    i32 places = 0;
+    bool point = false;
+    while (i < last && io_read(i) != 69 && io_read(i) != 101) {
+        i32 c = io_read(i);
+        if (c == 46) { point = true; }
+        else {
+            if (point) { places = places + 1; }
+            if (digits != 0 || c != 48) { digits = digits + 1; }
+        }
+        i = i + 1;
+    }
+    i32 end = i;
+    i32 power = 0;
+    if (i < last) {
+        i = i + 1;
+        bool neg = io_read(i) == 45;
+        if (neg || io_read(i) == 43) { i = i + 1; }
+        while (i < last) {
+            power = power * 10 + (io_read(i) - 48);
+            if (power > 4096) { reject(401, t); }
+            i = i + 1;
+        }
+        if (neg) { power = -power; }
+    }
+    return DecimalInput{end: end, digits: digits, scale: power - places};
+}
+
+// Base 10^9 limbs as in tools/decimal. After decimal-order cutoffs
+// the denominator is at most 10^1523 and the numerator has at most
+// 1200 digits. Four times either fits the 1539-digit workspace.
+const u64 FP_RADIX = 1000000000;
+type DecimalLimbs = u64[171];
+
+#pure DecimalLimbs decimalBlank() {
+    return [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+}
+
+usize decimalMul(slice_mut<u64> x, usize n, u64 factor, u64 carry) {
+    usize i = 0;
+    while (i < n) {
+        u64 product = x[i] * factor + carry;
+        x[i] = product % FP_RADIX;
+        carry = product / FP_RADIX;
+        i = i + 1;
+    }
+    if (carry != 0) { x[n] = carry; return n + 1; }
+    return n;
+}
+
+usize decimalSub(slice_mut<u64> x, usize n, slice<u64> y) {
+    u64 borrow = 0;
+    usize i = 0;
+    while (i < n) {
+        u64 amount = borrow;
+        if (i < y.len) { amount = amount + y[i]; }
+        borrow = 0;
+        u64 limb = x[i];
+        if (limb < amount) { limb = limb + FP_RADIX; borrow = 1; }
+        x[i] = limb - amount;
+        i = i + 1;
+    }
+    while (n > 0 && x[n-1] == 0) { n = n - 1; }
+    return n;
+}
+
+#pure i32 decimalCompare(slice<u64> x, slice<u64> y) {
+    if (x.len < y.len) { return -1; }
+    if (x.len > y.len) { return 1; }
+    usize i = x.len;
+    while (i > 0) {
+        i = i - 1;
+        if (x[i] < y[i]) { return -1; }
+        if (x[i] > y[i]) { return 1; }
+    }
+    return 0;
+}
+
+// Build and normalize the exact ratio in place. When limb counts
+// differ by two or more, a 29-bit shift cannot overshoot (2^29 < 10^9).
+u64 decimalBits(i32 t, i32 ty) {
+    DecimalInput input = decimalInput(t);
+    i32 bias = 1023;
+    i32 precision = 53;
+    u64 unit = 4503599627370496;
+    i32 low = -324;
+    i32 high = 308;
+    if (ty == F32) {
+        bias = 127;
+        precision = 24;
+        unit = 8388608;
+        low = -46;
+        high = 38;
+    }
+    i32 order = input.digits + input.scale - 1;
+    u64 infinity = cast<u64>(2 * bias + 1) * unit;
+    if (input.digits == 0 || order < low) { return 0; }
+    if (order > high) { return infinity; }
+    auto a = decimalBlank();
+    auto b = decimalBlank();
+    b[0] = 1;
+    usize n = 0;
+    usize d = 1;
+    i32 i = start(t);
+    u64 part = 0;
+    u64 factor = 1;
+    while (i < input.end) {
+        if (io_read(i) != 46) {
+            part = 10 * part + cast<u64>(io_read(i) - 48);
+            factor = factor * 10;
+            if (factor == FP_RADIX) {
+                n = decimalMul(view_mut(a,0,171), n, factor, part);
+                factor = 1;
+                part = 0;
+            }
+        }
+        i = i + 1;
+    }
+    n = decimalMul(view_mut(a,0,171), n, factor, part);
+    i32 scale = input.scale;
+    if (scale < 0) { scale = -scale; }
+    while (scale > 0) {
+        factor = 10;
+        i32 step = 1;
+        if (scale >= 9) { factor = FP_RADIX; step = 9; }
+        if (input.scale < 0) { d = decimalMul(view_mut(b,0,171), d, factor, 0); }
+        else { n = decimalMul(view_mut(a,0,171), n, factor, 0); }
+        scale = scale - step;
+    }
+    i32 e = 0;
+    while (decimalCompare(view(a,0,n),view(b,0,d)) >= 0) {
+        factor = 2;
+        i32 shift = 1;
+        if (n > d + 1) { factor = 536870912; shift = 29; }
+        d = decimalMul(view_mut(b,0,171), d, factor, 0);
+        e = e + shift;
+    }
+    while (decimalCompare(view(a,0,n),view(b,0,d)) < 0) {
+        factor = 2;
+        i32 shift = 1;
+        if (d > n + 1) { factor = 536870912; shift = 29; }
+        n = decimalMul(view_mut(a,0,171), n, factor, 0);
+        e = e - shift;
+    }
+    if (e > bias) { return infinity; }
+    i32 stored = e;
+    if (stored < 1 - bias) { stored = 1 - bias; }
+    i32 bits = precision - (stored - e);
+    if (bits < 0) { return 0; }
+    u64 kept = 0;
+    while (bits > 0) {
+        kept = kept * 2;
+        if (decimalCompare(view(a,0,n),view(b,0,d)) >= 0) {
+            kept = kept + 1;
+            n = decimalSub(view_mut(a,0,171), n, view(b,0,d));
+        }
+        n = decimalMul(view_mut(a,0,171), n, 2, 0);
+        bits = bits - 1;
+    }
+    // Twice the unrounded remainder distinguishes ties even when
+    // bits started at zero near half a minimum subnormal.
+    i32 half = decimalCompare(view(a,0,n),view(b,0,d));
+    if (half > 0 || (half == 0 && kept % 2 == 1)) { kept = kept + 1; }
+    return cast<u64>(stored + bias - 1) * unit + kept;
+}
+
 // Keep address-width types distinct during checking, even though their
 // representation and bounds match those of i64 and u64 on this target.
 #pure u64 literalLimit(i32 k, i32 negative) {
