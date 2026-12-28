@@ -239,3 +239,17 @@ joins across an address lifetime, oversized frames and unsupported
 operations retain the original lowering. [Tests](../tools/test_leaf.py)
 inspect the actual selected functions, stress overlapping ranges and
 compare loop results, exact scratch thresholds and depth failures.
+
+## Bounded scalar recursion
+
+At optimization level 2 a small, synchronous, unary integer function
+may call itself with a scalar argument and an explicit remaining frame
+budget. The outer call enters the runtime normally. A nested call must
+have both an available depth slot and enough scratch for the original
+frame and link cell. The first exhausted limit selects the trap at the
+callee's entry span, with depth taking priority on ties. Returning restores
+the parent's budget. The compiler proves the callee and empty environment
+from the last definitions in the same block. It rejects indirect writes,
+escaping frame addresses, loops, captures, effects and other calls.
+[Regression tests](../tools/test_recursion.py) check selection, arithmetic
+traps, exact capacities, depth and output rollback.

@@ -79,14 +79,27 @@ void rt_fail(Machine *m, int trap, uint64_t start, uint64_t end) {
 #endif
 }
 
+enum { MAX_DEPTH = 512 };
+
 uint64_t *rt_enter(Machine *m, unsigned n, uint64_t start, uint64_t end) {
-    if (++m->depth > 512) rt_fail(m,STACK,start,end);
+    if (++m->depth > MAX_DEPTH) rt_fail(m,STACK,start,end);
     if (n > FRAME_LIMIT || n >= m->capacity - m->used) rt_fail(m,ALLOCATION,start,end);
     uint64_t *frame = m->data + m->used;
     for (unsigned i=0; i<n; ++i) frame[i]=0;
     frame[n] = m->used;
     m->used += (size_t)n+1;
     return frame;
+}
+
+/* A private self-recursive kernel has already entered its first frame.
+ * Each further call needs the same number of cells, including the link.
+ * Depth fails first on a tie, exactly as in rt_enter. */
+__attribute__((visibility("hidden")))
+uint64_t c100_recursive_budget(Machine *m, unsigned slots) {
+    size_t cells = (m->capacity - m->used) / ((size_t)slots + 1);
+    unsigned depth = MAX_DEPTH - m->depth;
+    if (cells < depth) return ((uint64_t)ALLOCATION << 32) | cells;
+    return ((uint64_t)STACK << 32) | depth;
 }
 
 void rt_leave(Machine *m) {

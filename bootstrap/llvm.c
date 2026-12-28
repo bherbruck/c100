@@ -323,6 +323,7 @@ typedef struct {
     unsigned address[LEAF_CELLS]; /* local cell + 1, zero for ordinary data */
     unsigned defined[LEAF_CELLS];
     bool leader[LEAF_OPS];
+    bool recursive;
 } Leaf;
 
 static bool data_cells(const Leaf *leaf, unsigned at, uint64_t n, unsigned slots) {
@@ -331,7 +332,14 @@ static bool data_cells(const Leaf *leaf, unsigned at, uint64_t n, unsigned slots
     return true;
 }
 
-static bool private_leaf(Leaf *leaf, const Function *f) {
+/* A named scalar self call has two argument cells, an empty environment
+ * and an integer. Both the slot ID and the empty environment must be the
+ * latest writes within this basic block. No other calls or stores. */
+static bool direct_constant(const Function *f, unsigned after, unsigned first, uint64_t value) {
+    return after>first && f->code[after-1].op==K_CONST && f->code[after-1].imm==value;
+}
+
+static bool private_frame(Leaf *leaf, const Function *f, bool optimize) {
     if (f->slots>LEAF_CELLS || f->count>LEAF_OPS || !f->slots) return false;
     bool loop = false;
     memset(leaf,0,sizeof *leaf);
@@ -345,9 +353,16 @@ static bool private_leaf(Leaf *leaf, const Function *f) {
             if (x.imm<=pc) loop = true;
             leaf->leader[x.imm] = true;
             if (pc+1<f->count) leaf->leader[pc+1] = true;
-        } else if (x.op==K_CALL) return false;
+        } else if (x.op==K_CALL) leaf->recursive = true;
     }
-    if (!loop) return false;
+    if (leaf->recursive) {
+        Node *d = f->decl;
+        if (!optimize || loop || f->slots>64 || f->count>128 || f->input!=2 || f->result!=1 ||
+            !d || d->kind!=N_FUNC || (d->flags & F_ASYNC) || d->captures || d->effects ||
+            !d->params || d->params->next || !d->params->type || d->params->type->kind!=TY_INT ||
+            !d->type || !d->type->elem || d->type->elem->kind!=TY_INT) return false;
+    } else if (!loop) return false;
+    unsigned written[LEAF_CELLS] = {0};
     unsigned first = 0;
     for (unsigned pc=0; pc<f->count; ++pc) {
         if (leaf->leader[pc]) first = pc;
@@ -356,9 +371,20 @@ static bool private_leaf(Leaf *leaf, const Function *f) {
         switch (x.op) {
         case K_ADDR: case K_JUMP: continue;
         case K_CONST: dst=1; break;
-        case K_COPY: dst=a=x.imm; break;
+        case K_COPY:
+            if (leaf->recursive && x.imm!=1) return false;
+            dst=a=x.imm;
+            break;
+        case K_CALL:
+            if (x.imm!=2 || !direct_constant(f,written[x.a],first,f->id) ||
+                !direct_constant(f,written[x.b],first,0)) return false;
+            a=dst=1;
+            b=2;
+            break;
         case K_LOAD: case K_STORE: {
             unsigned at = x.op==K_LOAD ? x.a : x.dst;
+            if (leaf->recursive && (x.op!=K_LOAD || !leaf->address[at] ||
+                leaf->address[at]==1 || x.imm!=1)) return false;
             if (leaf->address[at]) {
                 if (leaf->defined[at]<first || leaf->defined[at]>=pc ||
                     !data_cells(leaf,leaf->address[at]-1,x.imm,f->slots)) return false;
@@ -368,8 +394,11 @@ static bool private_leaf(Leaf *leaf, const Function *f) {
             dst = x.op==K_LOAD ? x.imm : indirect;
             break;
         }
-        case K_VIEW: dst=a=b=2; break;
-        case K_INDEX: a=2; b=dst=1; break;
+        case K_VIEW: case K_INDEX:
+            if (leaf->recursive) return false;
+            a=2;
+            b=dst=x.op==K_VIEW ? 2 : 1;
+            break;
         case K_OP: a=b=dst=1; break;
         case K_CAST: a=dst=1; break;
         case K_BRANCH: case K_GUARD: a=1; break;
@@ -379,8 +408,42 @@ static bool private_leaf(Leaf *leaf, const Function *f) {
         if ((a && !data_cells(leaf,x.a,a,f->slots)) ||
             (b && !data_cells(leaf,x.b,b,f->slots)) ||
             (dst && !data_cells(leaf,x.dst,dst,f->slots))) return false;
+        /* A constant must dominate each call in its own basic block.
+         * No indirect writes or multi-cell destinations can intervene. */
+        if (leaf->recursive) {
+            if ((a && !x.a) || (b && !x.b) || (dst && !x.dst)) return false;
+            if (dst) written[x.dst] = pc+1;
+        }
     }
     return true;
+}
+
+static bool private_leaf(Leaf *leaf, const Function *f) {
+    return private_frame(leaf,f,false);
+}
+
+/* Keep the first ordinary runtime frame. Nested calls never expose their
+ * cells or inspect the machine. Each consumes one logical frame on entry
+ * and returns to the caller's original budget on normal exit. */
+static void recursive_wrapper(Emitter *e, const Function *f) {
+    line("  %%budget = call i64 @c100_recursive_budget(ptr %%m, i32 %u)\n"
+         "  %%p = getelementptr i64, ptr %%args, i64 1\n"
+         "  %%arg = load i64, ptr %%p\n"
+         "  %%answer = call fastcc i64 @rec%u(ptr %%m, i64 %%arg, i64 %%budget)\n"
+         "  store i64 %%answer, ptr %%out\n"
+         "  call void @rt_leave(ptr %%m)\n  ret void\n}\n"
+         "define internal fastcc i64 @rec%u(ptr %%m, i64 %%arg, i64 %%budget) \"no-builtins\" {\n"
+         "  %%left = trunc i64 %%budget to i32\n"
+         "  %%empty = icmp eq i32 %%left, 0\n"
+         "  %%next = sub i64 %%budget, 1\n",f->slots,f->id,f->id);
+}
+
+static void recursive_call(Emitter *e, const Function *f, Ins x, unsigned pc) {
+    line("  br i1 %%empty, label %%exhausted, label %%call%u\ncall%u:\n",pc,pc);
+    unsigned arg = load(e,x.b+1), result = ++e->id;
+    line("  %%v%u = call fastcc i64 @rec%u(ptr %%m, i64 %%v%u, i64 %%next)\n",result,f->id,arg);
+    store(e,x.dst,result);
+    line("  br label %%i%u\n",pc+1);
 }
 
 static void local_instruction(Emitter *e, const Leaf *leaf, Ins x, unsigned pc) {
@@ -431,7 +494,7 @@ static void coroutine(Emitter *e, Function *f) {
          "  unreachable\n",EXECUTOR);
 }
 
-static void module(Program *p, FILE *out, bool host, bool shared, bool core, const bool *selected, const char *target) {
+static void module(Program *p, FILE *out, bool host, bool shared, bool core, const bool *selected, const char *target, bool optimize) {
     Emitter state = {out,0,core,false,selected!=NULL}, *e = &state;
     line("target triple = \"%s\"\n"
          "declare void @%s(ptr,ptr,i64,i1)\n"
@@ -441,7 +504,8 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
          "declare i64 @rt_alloc(ptr,ptr,i32,i32,i64,i64)\n"
          "declare void @rt_free(ptr,i64,i64,i64)\n"
          "declare i64 @rt_mark(ptr)\ndeclare void @rt_release(ptr,i64)\n",target,move_helper(e));
-    if (core) line("declare void @llvm.memset.inline.p0.i64(ptr, i8, i64, i1)\n");
+    if (core) line("declare void @llvm.memset.inline.p0.i64(ptr, i8, i64, i1)\n"
+                   "declare i64 @c100_recursive_budget(ptr, i32)\n");
     if (p->tasks)
         line("declare i64 @rt_create(ptr,ptr,i32,ptr,i32,i32,i32,i64,i64)\n"
              "declare void @rt_cancel(ptr,i64)\ndeclare i64 @rt_cancelled(ptr)\n"
@@ -477,17 +541,22 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
         }
         e->async = (f->decl->flags & F_ASYNC) != 0;
         Leaf leaf;
-        bool local = core && !e->async && private_leaf(&leaf,f);
+        bool local = core && !e->async &&
+            (optimize ? private_frame(&leaf,f,true) : private_leaf(&leaf,f));
         if (e->async) coroutine(e,f);
         else {
             line("  %s = call ptr @rt_enter(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n",
                  local ? "%reserved" : "%frame", f->slots, selected ? f->id : f->origin.start, selected ? 0 : f->origin.end);
+            if (local && leaf.recursive) recursive_wrapper(e,f);
             if (local) {
                 line("  %%frame = alloca [%u x i64], align 8\n",f->slots);
                 line("  call void @llvm.memset.inline.p0.i64(ptr %%frame, i8 0, i64 %u, i1 false)\n",
                      f->slots*8);
             }
-            move_bytes(e,(Pointer){"%frame"},(Pointer){"%args"},(uint64_t)f->input*8);
+            if (local && leaf.recursive) {
+                unsigned arg = ptr(e,1);
+                line("  store i64 %%arg, ptr %%v%u\n",arg);
+            } else move_bytes(e,(Pointer){"%frame"},(Pointer){"%args"},(uint64_t)f->input*8);
             line("  br label %%i0\n");
         }
         for (unsigned i = 0; i < f->count; ++i) {
@@ -500,9 +569,18 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
             if (shared)
                 line("  call void @rt_tick(ptr %%m, i64 %zu, i64 %zu)\n",
                      x.span.start, x.span.end);
-            if (local) local_instruction(e,&leaf,x,i);
+            if (local && leaf.recursive && x.op==K_CALL) recursive_call(e,f,x,i);
+            else if (local && leaf.recursive && x.op==K_RET && x.imm) {
+                unsigned result = load(e,x.a);
+                line("  ret i64 %%v%u\n",result);
+            } else if (local) local_instruction(e,&leaf,x,i);
             else instruction(e, x, i);
         }
+        if (local && leaf.recursive)
+            line("exhausted:\n  %%reason = lshr i64 %%budget, 32\n"
+                 "  %%trap = trunc i64 %%reason to i32\n"
+                 "  call void @rt_fail(ptr %%m, i32 %%trap, i64 %zu, i64 %zu)\n  unreachable\n",
+                 f->origin.start,f->origin.end);
         line("}\n");
     }
     if (selected) return;
@@ -537,12 +615,18 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
     }
 }
 
+static const char *triple(const char *target) {
+    return target && !strcmp(target,C100_AARCH64) ? "aarch64-unknown-linux-gnu" : C100_TARGET;
+}
+
 void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core, const char *target) {
-    const char *triple = target && !strcmp(target,C100_AARCH64) ?
-        "aarch64-unknown-linux-gnu" : C100_TARGET;
-    module(p,out,host,shared,core,NULL,triple);
+    module(p,out,host,shared,core,NULL,triple(target),false);
+}
+
+void emit_core_optimized(Program *p, FILE *out, const char *target) {
+    module(p,out,false,false,true,NULL,triple(target),true);
 }
 
 void emit_selected(Program *p, FILE *out, const bool *selected) {
-    module(p,out,false,true,false,selected,C100_TARGET);
+    module(p,out,false,true,false,selected,C100_TARGET,false);
 }

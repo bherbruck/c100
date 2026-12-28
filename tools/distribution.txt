@@ -341,6 +341,7 @@
 - tools/test_proof.py
 - tools/test_proof_cache.py
 - tools/test_rebuild.py
+- tools/test_recursion.py
 - tools/test_schedule.py
 - tools/test_seed_arrays.py
 - tools/test_seed_base64.py

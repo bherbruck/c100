@@ -121,6 +121,7 @@ test: all
 	python3 tools/test_small_moves.py $(TEST_CC)
 	python3 tools/test_core_cast.py $(TEST_CC)
 	python3 tools/test_leaf.py $(TEST_CC)
+	python3 tools/test_recursion.py $(TEST_CC)
 	python3 tools/test_move_object.py $(TEST_CC)
 	python3 tools/test_transform.py $(TEST_CC)
 	python3 tools/test_target.py $(TEST_CC)
