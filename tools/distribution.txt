@@ -164,6 +164,7 @@
 - docs/0.31.md
 - docs/0.32.1.md
 - docs/0.32.md
+- docs/0.33.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -209,6 +210,7 @@
 - docs/position.md
 - docs/proof-cache.md
 - docs/proof-inventory.md
+- docs/read-certificate.md
 - docs/rebuild.md
 - docs/roadmap.md
 - docs/rounding.md
@@ -385,6 +387,7 @@
 - tools/test_byte_certificate.py
 - tools/test_call_certificate.py
 - tools/test_certificate.py
+- tools/test_certificate_coverage.py
 - tools/test_certificate_set.py
 - tools/test_chunked.py
 - tools/test_combined.py
@@ -440,17 +443,20 @@
 - tools/test_patch.py
 - tools/test_position.py
 - tools/test_project_check.py
+- tools/test_project_format.py
 - tools/test_project_lock.py
 - tools/test_proof.py
 - tools/test_proof_cache.py
 - tools/test_proof_jobs.py
 - tools/test_reach.py
+- tools/test_read_certificate.py
 - tools/test_rebuild.py
 - tools/test_recursion.py
 - tools/test_reduction.py
 - tools/test_rounding.py
 - tools/test_scan_certificate.py
 - tools/test_schedule.py
+- tools/test_seed_aggregate_ownership.py
 - tools/test_seed_arrays.py
 - tools/test_seed_assert.py
 - tools/test_seed_async.py

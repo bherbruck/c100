@@ -30,7 +30,7 @@ i32 main() {
 
 `alloc(value)` creates a fresh `own T*`. The seed supports `i8`, `u8`,
 `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize`, `bool` and
-nominal enums. Type aliases preserve the identity of the payload. A
+nominal enums, plus [copyable structs and fixed arrays](../compiler/README.md#whole-object-ownership). Type aliases preserve the identity of the payload. A
 `usize*` cannot be used as a `u64*` even on a 64-bit target, and pointers
 to different enum declarations remain distinct.
 
@@ -87,7 +87,7 @@ initializes it without converting the value through `int`. It traps with
 
 For `arena r { ... }`, `alloc(r, value)` targets the innermost arena only.
 A region loan cannot leave its declaring block. The generated C uses a
-fresh block-local scalar for each such site.
+fresh block-local object for each such site.
 The object's lifetime ends automatically on block exit, including
 `return`, `break` and `continue`. The region representation uses the
 seed's bounded temporaries and does not model stage zero's dynamic
@@ -99,9 +99,10 @@ Reading through a shared pointer can remain pure.
 
 ## Limits and checks
 
-- The payload is a single scalar. Borrow a named local or dereference a
-  named pointer. Allocating an array or record, pointer arithmetic,
-  projected borrows, nested pointers, and storing pointers in aggregates
+- Borrow a named local or dereference a named pointer to access a
+  whole payload. Array elements may be scalar, enum or struct values.
+  Projected borrows, pointer arithmetic, nested pointers, array loan
+  captures in lambdas and storing pointers in aggregates
   are outside this profile. Use named function declarations for pointer
   parameters and owner results. A callback type alias cannot contain
   pointer slots.
@@ -115,6 +116,7 @@ Reading through a shared pointer can remain pure.
 ```sh
 build/c100 bootstrap
 python3 tools/test_seed_ownership.py
+python3 tools/test_seed_aggregate_ownership.py
 python3 tools/test_seed_borrowed.py
 python3 tools/test_seed_sanitize.py
 ```

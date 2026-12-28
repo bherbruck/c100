@@ -11,6 +11,7 @@
 | Lock project dependencies | [Atomic test lock sets](lock.md#a-lock-directory-for-project-tests) use the shared C100 project inventory. [C100 writer](../tools/lock.c100) over resolved import buffers with a bounded C99 [comparison and publication adapter](lock.md). Stages 1–3 independently walk the graph to create and compare identical host locks |
 | Cross-compile a freestanding object | [AArch64](freestanding.md) via Clang and LLD. Python and QEMU run the separate execution suite |
 | Recompile the seed | [C100 coordinator](../compiler/build.c100), [C100 compiler](../compiler/README.md), C host services and Clang. Python independently verifies generated code and runs the acceptance suite |
+| Check project formatting | The [C100 project coordinator](acceptance.md#checking-project-formatting) schedules distinct local files for read-only checking with the C100 formatter |
 | Format a source | [C100 formatter](../tools/format.c100) in the checked interpreter with a bounded byte and token adapter |
 | Run or inspect one file | `c100 test FILE` and `c100 status FILE` use the interpreter and index directly |
 | Document a module | [C100 Markdown generator](../tools/doc.c100) using the compiler's checked declarations, errors and effects |
@@ -20,6 +21,7 @@
 | Acceptance | [C100 runner](acceptance.md) checks one stage or all four with `c100 test --stage all`. The same runner executes [project tests](acceptance.md#testing-a-local-project-offline) offline with optional locks or [across native stages](acceptance.md#testing-a-project-across-compiler-stages) with Clang. [Scripted async tests](acceptance.md#scripted-async-project-tests) run in either mode. Python supplies independent checks |
 | Build and check a clean release | [C100 release coordinator and archive reader](dist.md), the shell bootstrap, host C compiler, Clang and system linker |
 | Package stages and sources | [C100 manifest generator and checker](manifest.md), [C100 tar writer](../tools/package.c100) and [C100 gzip writer](gzip.md) with bounded C99 adapters. Clang builds the compressor and freestanding [decoder](compress.md). `package --verify` compares the decoded archive with a fresh tar. Python independently verifies and smoke-tests the distribution |
+| Check certificate coverage | A [module scan](certificate-coverage.md#check-a-module) invokes the installed C100 constructor and replay kernel on independent proofs without writing artifacts |
 | Replay an integer certificate | Separate [C100 constructor](../tools/derive.c100) and [kernel](../tools/cert.c100) over a [reconstructed typed goal](certificates.md), with optional [background construction and replay](live-certificates.md#in-memory-construction) in live sessions |
 | Time incremental edits | [C100 benchmark coordinator](bench.md) and a C99 clock and compiler adapter for the interpreter and both live native backends, including [async roots](../bench/async-patches.md) |
 | Additional test harnesses and benchmark reports | Python standard library |
