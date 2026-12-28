@@ -29,6 +29,15 @@ result = run(ROOT/"compiler/seed.c100","--replace","48 <= c","49 <= c","--sample
              "--warmup","1","--call","digit","48")
 totals = result["totals"]
 assert totals["semantic_checked"]==4 and totals["semantic_reused"]==totals["ir_reused"]>400
+# A real edit must retain all 80 unmodified functions in the language server,
+# including the tagged JSON library and slice operations. Benchmark mode
+# compares each answer against its own clean build before accepting the edit.
+result = run(ROOT/"tools/lsp.c100", "--replace", " || c == 47", " ", "--samples", "4",
+             "--warmup", "1", "--call", "simple_escape", "47")
+totals = result["totals"]
+assert totals["semantic_checked"] == 4, result
+assert totals["semantic_reused"] == totals["ir_reused"] >= 320, result
+assert totals["proof_reused"] >= 4 * 47, result
 with tempfile.TemporaryDirectory(prefix="compiler bench ") as tmp:
     src = Path(tmp)/"input.c100"
     text = "module demo; i32 f(i32 x){return x+5;} bool flag(){return true;}"
@@ -45,6 +54,15 @@ i32 answer(){return apply(target);}
     totals=run(src,"--replace","i32 target","i32 extra(){return 3;} i32 target",
                "--samples","6","--warmup","0","--call","answer")["totals"]
     assert totals["ir_reused"]==18 and totals["semantic_checked"]==3, totals
+    # Adding Some changes a contextual constructor into a direct function
+    # call. Removing it must restore the constructor, including in reused IR.
+    src.write_text("""module variants;
+Option<i32> value(){return Some(42);}
+i32 entry(){match(value()){Some(x)=>{return x;} None=>{return -1;}}}
+""")
+    stats = run(src, "--replace", "i32 entry", "Option<i32> Some(i32 n){return None;} i32 entry",
+                "--samples", "6", "--warmup", "0", "--call", "entry")["totals"]
+    assert stats["semantic_checked"] == 9 and stats["semantic_reused"] == stats["ir_reused"] == 6
     # A constant operand can change through an unchanged initializer.
     # A dependency appearing only in a contract must also refresh its guard.
     src.write_text("""module demo;

@@ -660,7 +660,7 @@ Program *lower(Context *ctx, Program *previous, const Module *prior, EditKind ed
         /* The semantic dependency walk covers the body. A constant used
          * only in a pre/postcondition can change its emitted guard too. */
         bool checked = edit==EDIT_BODY || (d->kind==N_FUNC && d->body &&
-            d->body->state==BODY_REUSED && (edit!=EDIT_CONSTANTS || !d->clauses));
+            (d->body->state & BODY_REUSED) && (edit!=EDIT_CONSTANTS || !d->clauses));
         if (old && checked && reuse(ctx, f, old)) p->reused++;
         else function(&b, f);
         if (old) old = old->next;

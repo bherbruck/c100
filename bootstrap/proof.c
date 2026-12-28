@@ -1,4 +1,5 @@
 #include "proof.h"
+#include "semantic_cache.h"
 #include "linear.h"
 #include "../runtime/runtime.h"
 #include <stdarg.h>
@@ -80,8 +81,18 @@ typedef struct {
     Coverage overall, domain[DOMAIN_COUNT];
 } Inventory;
 
+/* Per-candidate memo. A visiting entry stays false, so a recursive edge
+ * conservatively sends the whole path through fresh proof checking. */
+typedef struct ProofReuse {
+    const Node *fn;
+    bool stable;
+    struct ProofReuse *next;
+} ProofReuse;
+
 typedef struct {
     Context *ctx, store;
+    const Context *previous;
+    ProofReuse *reuse[257];
     Inventory *inventory;
     Node *premise, *exit;
     Pending *pending[256];
@@ -1034,6 +1045,54 @@ static bool acyclic(Node *list, Path *path, unsigned depth, int *budget) {
     }
     return true;
 }
+static bool same_declaration(const Node *fn,const Node *old) {
+    Span a=fn->span,b=old->span;
+    return a.end-a.start==b.end-b.start &&
+        !memcmp(a.source->data+a.start,b.source->data+b.start,a.end-a.start);
+}
+
+static bool stable_function(Proof *p,const Node *fn,unsigned depth);
+
+/* A caller may use a callee's return expression, narrower inferred effects
+ * and the transitive termination graph. Check all direct edges, including
+ * calls in arguments and arms. Unsupported forms never bypass verification. */
+static bool stable_calls(Proof *p,const Node *n,unsigned depth) {
+    if (!n) return true;
+    if (depth>512) return false;
+    for (;n;n=n->next) {
+        if (n->kind==N_CALL) {
+            const Node *target=n->left->binding;
+            if (!target || target->kind!=N_FUNC || !stable_function(p,target,depth+1))
+                return false;
+        }
+        if (!stable_calls(p,n->left,depth+1) || !stable_calls(p,n->right,depth+1) ||
+            !stable_calls(p,n->args,depth+1) || !stable_calls(p,n->body,depth+1) ||
+            !stable_calls(p,n->other,depth+1) || !stable_calls(p,n->clauses,depth+1))
+            return false;
+    }
+    return true;
+}
+
+static bool stable_function(Proof *p,const Node *fn,unsigned depth) {
+    if (depth>512 || fn->generic_origin || !fn->body || !(fn->body->state & BODY_REUSED))
+        return false;
+    ProofReuse **slot=&p->reuse[((uintptr_t)fn>>4)%257];
+    for (ProofReuse *r=*slot;r;r=r->next) if (r->fn==fn) return r->stable;
+    ProofReuse *r=arena_alloc(p->ctx,sizeof *r);
+    *r=(ProofReuse){fn,false,*slot};
+    *slot=r;
+    const Module *prior=p->previous->modules;
+    for (const Module *m=p->ctx->modules;m && prior;m=m->next,prior=prior->next) {
+        if (m!=fn->module) continue;
+        const Node *old=semantic_global(prior,fn->name);
+        if (old && old->kind==N_FUNC && !old->generic_origin && old->effects==fn->effects &&
+            same_declaration(fn,old))
+            r->stable=stable_calls(p,fn->body,depth+1);
+        break;
+    }
+    return r->stable;
+}
+
 static void function(Proof *p, Node *fn, Node *old) {
     bool leaf = true;
     bool mandatory = scan(p, fn->body, &leaf);
@@ -1051,17 +1110,12 @@ static void function(Proof *p, Node *fn, Node *old) {
         return;
     }
     if (!mandatory && !p->terminating && !p->strict && !p->out) return;
-    /* A call-free declaration has no dependency on other function bodies.
-     * The driver has already compared imports, contracts, constants, effects,
-     * type layouts and signatures for the entire generation. Reconfirm the
-     * declaration bytes; fresh reports and failed candidates never reuse. */
-    if (leaf && old && !fn->generic_origin && !old->generic_origin && !p->strict && !p->out && p->limit < 0) {
-        Span a = fn->span, b = old->span;
-        if (a.end - a.start == b.end - b.start &&
-            !memcmp(a.source->data + a.start, b.source->data + b.start, a.end - a.start)) {
-            ++p->ctx->proof_reused;
-            return;
-        }
+    /* The driver compared complete interfaces and accepted the baseline.
+     * Fresh reports and bounded runs always execute the verifier. */
+    if (old && !fn->generic_origin && !old->generic_origin && !p->strict && !p->out &&
+        p->limit < 0 && (leaf ? same_declaration(fn,old) : stable_function(p,fn,0))) {
+        ++p->ctx->proof_reused;
+        return;
     }
     p->fn = fn;
     p->noted_instance = false;
@@ -1107,7 +1161,7 @@ static void function(Proof *p, Node *fn, Node *old) {
     context_free(&p->store);
 }
 void verify(Context *ctx, Context *previous, bool strict, long timeout_ms, FILE *report, bool json) {
-    Proof p = {.ctx = ctx, .out = report, .strict = strict, .start = clock(), .limit = timeout_ms};
+    Proof p = {.ctx = ctx, .previous = previous, .out = report, .strict = strict, .start = clock(), .limit = timeout_ms};
     if (json && report) {
         p.inventory=arena_alloc(ctx,sizeof *p.inventory);
         append(&p, ",\"obligations\":[");

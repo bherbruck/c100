@@ -113,11 +113,37 @@ steps. Ordinary symbolic verification has no default deadline.
   safety obligation. Replaced `io_*` host functions cannot carry verified
   contracts. Native host implementations are trusted outside this model.
 
-Live updates reuse mandatory results only for byte-identical call-free
-functions without nested lambdas after comparing the complete interfaces,
-contracts and effects of both snapshots. `proof_reused` counts those
-functions. Other proofs are recomputed. Failed candidates leave the
-previous generation callable. Fresh reports never use persisted proofs.
+## Incremental mandatory checks
+
+`proof_reused` counts functions whose mandatory symbolic checks can use
+the previous accepted result. The live compiler first compares the full
+interfaces, declarations, constants and contracts across the two programs.
+A byte-identical call-free function without a nested lambda keeps its
+result. A caller can also reuse its result if the complete graph of calls
+meets these conditions.
+
+- All calls resolve directly to synchronous, non-generic functions.
+- The caller and every dependency reused its type check. Each declaration
+  has the same bytes and inferred effects as its counterpart in the last
+  accepted snapshot. The checker compares inferred effects even when the
+  declared upper bound stays the same.
+- The dependency walk finishes without a cycle or an unsupported edge.
+  The walk includes arguments, match arms and dead branches. A depth
+  limit on the combined syntax and call walk forces a fresh check.
+
+The verifier uses a per-candidate table to check shared dependencies once.
+Changing a leaf invalidates all its callers. A caller can depend on the
+leaf's return expression, effects or termination graph. No premises or
+arena pointers are carried over to the next generation. The
+[regressions](../tools/test_semantic_cache.py) include a diamond, an
+imported leaf, a new recursion cycle and a previously true assertion
+invalidated by a changed result.
+
+A fresh report, strict run or time-limited check always runs the verifier.
+[Required certificates](live-certificates.md) still require independent
+replay for every publication. A failed check leaves the previous
+generation callable. See the [language server edit](../bench/tool-sessions.md)
+for an application with imported proofs.
 
 ## Async safety and progress
 

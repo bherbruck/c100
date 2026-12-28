@@ -325,9 +325,174 @@ i32 bump(){return 1;}
         assert query("call answer")["value"] == 251
 
 
+TAGGED = """module test;
+enum Error { Empty, Short };
+struct Value{ i32 field; };
+#pure #terminates Result<Value,Error> head(slice<i32> input) {
+    if(input.len>0){return Ok(Value{field:input[0]});}
+    return Err(Error.Empty);
+}
+#pure Result<i32,Error> read(slice<i32> input) {
+    auto item=head(input)?;
+    return Ok(item.field);
+}
+Option<i32> convert(slice<i32> source) {
+    match(read(source)) {
+        Ok(ok)=>{return Some(ok);}
+        Err(reason)=>{return None;}
+    }
+}
+i32 answer(i32 a){
+    auto values=[a,1];
+    auto region=view(values,0,2);
+    match(convert(region)){
+        Some(val)=>{return val+1;}
+        None=>{return 0;}
+    }
+}
+void write(slice_mut<i32> target){target[0]=41;}
+i32 update(){auto arr=[0];write(view_mut(arr,0,1));return answer(arr[0]);}
+i32 trap(){auto arr=[9];return view(arr,0,0)[0];}
+i32 unrelated(){return 1;}
+"""
+
+
+WRITES = """module edit;
+#effects(external) i32 read(slice_mut<i32> input){return 42;}
+#pure i32 caller(slice_mut<i32> input){return read(input);}
+i32 main(){auto values=[42];return caller(view_mut(values,0,1));}
+"""
+
+
+TREE = """module tree;
+#pure #terminates i32 leaf(){return 42;}
+#pure #terminates i32 left_branch(){return leaf();}
+#pure #terminates i32 right_branch(){return leaf();}
+#pure #terminates bool root(){return left_branch()==right_branch();}
+i32 user(){auto value=leaf();#prove(value==42);return value;}
+i32 spare(){return 17;}
+"""
+
+
+def tags_and_loans(src, native):
+    # A closure forces fresh IR lowering from the replayed typed syntax.
+    extra = "i32 fun(){auto f=fn()->i32{return 1;};return f();}\n"
+    source = TAGGED + extra
+    with session(src, source, 9, native) as (query, reload):
+        for i in range(1, 7):
+            text = "/* tag 🧪 */\n"*i + source.replace("return 1;}", f"return {i+1};}}")
+            result = reload(i, text)
+            counts(result, 7, 2)
+            assert not result["reused"] and result["proof_reused"] == 1
+            assert query("call update")["value"] == 42
+            trap = query("call trap")
+            assert trap["trap"] == "T0006"
+            assert text.encode()[trap["start"]:trap["end"]] == b"view(arr,0,0)[0]"
+        # Contextual constructors and pattern names participate in negative lookup.
+        for name in ("Ok", "Err", "Some", "None"):
+            assert reload(7, text+f"i32 {name}(){{return 3;}}")["diagnostics"][0]["code"] == "E0400"
+        for name in ("val", "reason", "ok", "region"):
+            assert reload(7, text+f"const i32 {name}=0;")["diagnostics"][0]["code"] == "E0302"
+        for old, new, code in [
+            ("target[0]=41", "target[0]=41;target[0]=missing", "E0301"),
+            ("view(values,0,2);", "view(values,0,2);values[0]=0;", "E0500"),
+            ("slice_mut<i32> target", "slice<i32> target", "E0400"),
+            ("head(slice<i32>", "head(slice_mut<i32>", "E0400"),
+            ("return Some(ok)", "return Some(false)", "E0400"),
+            ("if(input.len>0)", "if(input.len>=0)", "E0700"),
+        ]:
+            result = reload(7, text.replace(old, new))
+            assert code in [d["code"] for d in result["diagnostics"]], result
+            assert query("call update")["value"] == 42
+        empty = text.replace("view(values,0,2)", "view(values,0,0)")
+        counts(reload(7, empty), 7, 2)
+        assert query("call update")["value"] == 0
+        counts(reload(8, "/*shift*/"+empty), 8, 1)
+        assert query("call update")["value"] == 0
+    # The published upper bound stays the same. Calls must still propagate
+    # reads through an exclusive borrow, including after replay of the reader.
+    with session(src, WRITES, 3, native) as (query, reload):
+        counts(reload(1, WRITES), 3, 0)
+        impure = WRITES.replace("return 42;", "return input[0];")
+        assert reload(2, impure)["diagnostics"][0]["code"] == "E0600"
+        assert query("call main")["value"] == 42
+    impure = impure.replace("#pure ", "")
+    with session(src, impure, 3, native) as (query, reload):
+        counts(reload(1, impure), 3, 0)
+        assert reload(2, impure.replace("i32 caller", "#pure i32 caller"))["diagnostics"][0]["code"] == "E0600"
+        assert query("call main")["value"] == 42
+
+
+def proof_dependencies(src, native):
+    # A diamond of terminating functions and a proof using an inlined value.
+    with session(src, TREE, 6, native) as (query, reload):
+        text = TREE.replace("return 17;", "return 9;")
+        changed = reload(1, text)
+        counts(changed, 5, 1)
+        assert changed["proof_reused"] == 5
+        for body in ("43", "left_branch()", "leaf()"):
+            failure = reload(2, text.replace("return 42;", f"return {body};"))
+            assert failure["diagnostics"][0]["code"] in ("E0700", "E0701"), failure
+            assert query("call user")["value"] == 42
+        same = text.replace("return 42;", "return 40+2;")
+        changed = reload(2, same)
+        counts(changed, 5, 1)
+        assert changed["proof_reused"] == 0
+        assert query("call root")["value"] is True
+        # Only one branch and its caller need fresh proofs on this edit.
+        edited = same.replace("left_branch(){return leaf();}", "left_branch(){return 41;}")
+        changed = reload(3, edited)
+        counts(changed, 5, 1)
+        assert changed["proof_reused"] == 3
+        assert query("call root")["value"] is False
+        assert reload(4, "/* offset */"+edited)["proof_reused"] == 5
+
+
+def imported_proofs(src, native):
+    dep = src.with_name("numbers.c100")
+    library = """module numbers;
+pub enum Fault { Invalid };
+pub struct Number { i32 bits; };
+pub #pure #terminates i32 leaf(){return 42;}
+pub #pure #terminates i32 middle(){return leaf();}
+pub Result<Number,Fault> number(){return Ok(Number{bits:leaf()});}
+"""
+    source = """module editor;
+import numbers;
+#pure #terminates i32 top(){return numbers.middle();}
+Result<numbers.Number,numbers.Fault> another(){
+    auto got=numbers.number()?;
+    return Ok(got);
+}
+i32 answer(){match(another()){Ok(value)=>{return value.bits;}Err(fault)=>{return 0;}}}
+i32 checked(){auto k=numbers.leaf();#prove(k==42);return k;}
+"""
+    dep.write_text(library)
+    with session(src, source, 7, native) as (query, reload):
+        for rev in range(1, 5):
+            dep.write_text("/* changed offset */"*rev + library)
+            result = reload(rev, source)
+            counts(result, 7, 0)
+            assert result["proof_reused"] == 4, result
+            assert query("call answer")["value"] == 42
+        dep.write_text(library.replace("return 42", "return 43"))
+        assert reload(5, source)["diagnostics"][0]["code"] == "E0701"
+        assert query("call checked")["value"] == 42
+        dep.write_text(library.replace("return 42", "return 6*7"))
+        result = reload(5, source)
+        counts(result, 6, 1)
+        assert result["proof_reused"] == 0
+        assert query("call answer")["value"] == 42
+        assert query("call top")["value"] == 42
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="semantic-cache-") as tmp:
         src = Path(tmp) / "edit.c100"
+        for native in (False, True):
+            tags_and_loans(src, native)
+            proof_dependencies(src, native)
+            imported_proofs(src, native)
         scalar_edits(src, False)
         scalar_edits(src, True)
         imported(src)

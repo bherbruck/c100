@@ -76,8 +76,8 @@ static bool interface(Type *a, Type *b) {
 }
 
 /* Check source modes, qualified type names, result and ordered contracts.
-   Changed bodies receive fresh checks. Neither the unoptimized caller IR nor
-   the call-free proof cache consumes a callee's narrower inferred effects. */
+   Changed bodies receive fresh checks. A caller proof that may depend
+   on narrower inferred effects checks them separately in proof.c. */
 static bool field_type(Type *a, Type *b);
 
 static bool shape(Node *a, Node *b, bool top) {

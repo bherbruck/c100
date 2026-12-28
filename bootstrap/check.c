@@ -1258,18 +1258,73 @@ static void replay_bind(Checker *c, Node *n) {
     else push(c,&c->locals,n);
 }
 
+/* A constructor can depend on a contextual result type without a type
+ * annotation at the call site. The eligibility check admitted only
+ * primitives and fixed nominal declarations in an unchanged module graph. */
+static Type *replay_payload(Checker *c,Node *at,Type *old) {
+    if (!old || old->kind==TY_INT || old->kind==TY_BOOL || old->kind==TY_VOID) return old;
+    if (old->kind==TY_STRUCT || old->kind==TY_ENUM) {
+        for (Module *m=c->ctx->modules;m;m=m->next) if (IS(m->name,old->decl->module->name)) {
+            const Node *d=semantic_global(m,old->decl->name);
+            if (d && d->kind==old->decl->kind) return d->type;
+        }
+    }
+    BAD(at,"Cannot resolve tagged payload");
+}
+
 /* Never copy arena-owned types from the accepted body. Rebind every
  * reference in the new scope, keep the parser's new spans and reconstruct
  * both effect edges and callback conversions. */
 static void replay_body(Checker *c, Node *n, const Node *prior) {
     Symbol *saved = c->locals;
     for (; n; n=n->next,prior=prior->next) {
+        if (prior->kind==N_VARIANT) {
+            /* Parsing restores the original contextual name or call. A new
+             * declaration of this name forced fresh checking in reusable_body. */
+            Node *id=n->left ? n->left : n;
+            n->name=id->name;
+            n->kind=N_VARIANT;
+            n->value=prior->value;
+            n->variant_callee=n->left;
+            n->left=NULL;
+            Type *ok=replay_payload(c,n,prior->type->elem);
+            Type *err=replay_payload(c,n,prior->type->error);
+            n->type=tagged(c,n,ok,err);
+            if (n->args) replay_body(c,n->args,prior->args);
+            continue;
+        }
+        if (n->kind==N_MATCH) {
+            replay_body(c,n->left,prior->left);
+            n->type=n->left->type;
+            const Node *old=prior->args;
+            EACH(a,n->args) {
+                Symbol *outer=c->locals;
+                a->value=old->value;
+                if (a->params) {
+                    a->params->type=a->value ? n->type->elem : n->type->error;
+                    replay_bind(c,a->params);
+                }
+                replay_body(c,a->body,old->body);
+                c->locals=outer;
+                old=old->next;
+            }
+            continue;
+        }
+        if (n->kind==N_TRY) {
+            replay_body(c,n->left,prior->left);
+            n->type=n->left->type->elem;
+            continue;
+        }
+        if (prior->type && prior->type->kind==TY_SLICE)
+            c->fn->body->state |= BODY_LOANS;
         if (n->kind == N_CALL) {
             /* Rebuild signature comparisons, effect constraints and
              * diagnostics for any function-to-slot conversions. */
             Node *arg = prior->args;
             while (arg && arg->type->kind != TY_FN) arg = arg->next;
-            if (arg) {
+            if (arg || prior->type->kind==TY_SLICE) {
+                /* A checked subtree can contain a temporary view. */
+                c->fn->body->state |= BODY_LOANS;
                 expr(c,n,NULL);
                 continue;
             }
@@ -1277,7 +1332,8 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
         /* Aggregate and enum types belong to the candidate. Recover them
          * from the new bindings, fresh callees or replayed initializers. */
         bool rebind = prior->type && (prior->type->kind == TY_ENUM ||
-                      prior->type->kind == TY_STRUCT || prior->type->kind == TY_ARRAY);
+                      prior->type->kind == TY_STRUCT || prior->type->kind == TY_ARRAY ||
+                      prior->type->kind == TY_SLICE || is_tagged(prior->type));
         n->type = rebind ? NULL : prior->type;
         n->value = prior->value;
         if (n->type_ref) resolve(c,n->type_ref);
@@ -1295,6 +1351,7 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
             replay_body(c,n->left,prior->left);
             replay_body(c,n->right,prior->right);
             n->type = n->left->type->elem;
+            if (n->left->type->flags & F_MUT) effect(c,EFFECT_EXTERNAL);
             continue;
         }
         if (n->kind == N_DOT && !prior->binding) {
@@ -1357,9 +1414,12 @@ static void bodies(Checker *c) {
                 const Node *old = baseline ? semantic_global(baseline,d->name) : NULL;
                 if (reusable_body(d,old,changes)) {
                     c->fn = d;
-                    EACH(p,d->params) replay_bind(c,p);
-                    replay_body(c,d->body,old->body);
                     d->body->state = BODY_REUSED;
+                    EACH(p,d->params) {
+                        if (p->type->kind==TY_SLICE) d->body->state |= BODY_LOANS;
+                        replay_bind(c,p);
+                    }
+                    replay_body(c,d->body,old->body);
                     c->ctx->semantic_reused++;
                     c->fn = NULL;
                     c->locals = NULL;
@@ -1396,6 +1456,7 @@ static void check(Checker *c, Module *root, bool require_main) {
     bodies(c);
     check_instances(c);
     effects(c);
+    /* Rebuild every loan graph, including those in replayed bodies. */
     for (Symbol *s=c->functions; s; s=s->next)
         if (s->decl->body->state != BODY_REUSED) check_ownership(c->ctx,s->decl);
 }

@@ -15,7 +15,19 @@ typedef struct Changed {
     struct Changed *next;
 } Changed;
 enum { BUCKETS = 257 };
-struct SemanticChanges { Changed *bucket[BUCKETS]; };
+struct SemanticChanges {
+    Changed *bucket[BUCKETS];
+    /* A bare constructor depends on the absence of a visible declaration. */
+    unsigned constructors;
+};
+
+static unsigned constructor_bit(const char *name) {
+    if (!strcmp(name,"Some")) return 1;
+    if (!strcmp(name,"None")) return 2;
+    if (!strcmp(name,"Ok")) return 4;
+    if (!strcmp(name,"Err")) return 8;
+    return 0;
+}
 
 static unsigned bucket(const Node *fn) {
     return ((uintptr_t)fn >> 4) % BUCKETS;
@@ -66,6 +78,12 @@ static bool fixed_headers(const Node *a, const Node *b, const Node *end) {
  * lookup for every parameter and local they could now shadow. */
 static void value_changes(Context *ctx, SemanticChanges **changes,
                           const Module *current, const Module *prior) {
+    static const char *const names[]={"Some","None","Ok","Err"};
+    for (unsigned i=0;i<sizeof names/sizeof *names;i++) {
+        if (!semantic_global(current,names[i]) || semantic_global(prior,names[i])) continue;
+        if (!*changes) *changes=arena_alloc(ctx,sizeof **changes);
+        (*changes)->constructors |= constructor_bit(names[i]);
+    }
     for (const Node *b=prior->decls; b && b!=prior->instances; b=b->next) {
         if (b->kind!=N_FUNC && b->kind!=N_CONST) continue;
         if (same_input(semantic_global(current,b->name),b)) continue;
@@ -102,16 +120,27 @@ static bool scalar(const Type *t) {
     return primitive(t) || t->kind == TY_ENUM;
 }
 
-/* Record values have no ownership or invocation edges when every
- * field is scalar. Keep nested, borrowed and callback fields on the
- * ordinary checking path. */
-static bool replay_type(const Type *t) {
+/* Payloads have no ownership or invocation edges. No recursive traversal
+ * of an arbitrarily shared type graph during the eligibility walk. */
+static bool payload(const Type *t) {
     if (scalar(t)) return true;
-    if (t->kind==TY_ARRAY) return scalar(t->elem);
     if (t->kind != TY_STRUCT) return false;
     for (const Node *p=t->decl->params; p; p=p->next)
         if (!scalar(p->type)) return false;
     return true;
+}
+
+static bool replay_type(const Type *t) {
+    switch (t->kind) {
+    case TY_SLICE: case TY_ARRAY: return scalar(t->elem);
+    case TY_OPTION: return payload(t->elem);
+    case TY_RESULT: return payload(t->elem) && payload(t->error);
+    default: return payload(t);
+    }
+}
+
+static bool sequence(const Type *t) {
+    return t->kind==TY_ARRAY || t->kind==TY_SLICE;
 }
 
 /* The only admitted callable values are named functions passed to
@@ -135,7 +164,8 @@ static bool simple_signature(const Node *fn) {
     return true;
 }
 
-/* Allow only bodies without resources or untracked conversions. New
+/* Replay runs fresh ownership analysis for slices. Reject other resources,
+ * unsupported type layouts and untracked conversions. New
  * syntax defaults to a full check. Visit all edges used by replay_body. */
 static bool simple(const Node *n, const SemanticChanges *changes, bool arguments) {
     for (; n; n=n->next) {
@@ -150,10 +180,27 @@ static bool simple(const Node *n, const SemanticChanges *changes, bool arguments
         if (n->type && !primitive(n->type)) {
             if (!replay_type(n->type) || (n->kind != N_ID && n->kind != N_DOT &&
                 n->kind != N_LOCAL && n->kind != N_CALL && n->kind != N_RECORD &&
-                n->kind != N_ARRAY && n->kind != N_INDEX)) return false;
+                n->kind != N_ARRAY && n->kind != N_INDEX && n->kind != N_TRY &&
+                n->kind != N_MATCH && n->kind != N_VARIANT)) return false;
         }
         switch (n->kind) {
+        case N_VARIANT:
+            if ((changes && (changes->constructors & constructor_bit(n->name))) ||
+                !simple(n->args,changes,false)) return false;
+            continue;
+        case N_MATCH:
+            if (!simple(n->left,changes,false)) return false;
+            for (const Node *a=n->args; a; a=a->next)
+                if (!simple(a->body,changes,false)) return false;
+            continue;
+        case N_TRY: break;
         case N_CALL:
+            /* Only view and view_mut can return a slice. Recheck each
+             * intrinsic, including its place and argument conversions. */
+            if (n->type->kind==TY_SLICE) {
+                if (!simple(n->args,changes,false)) return false;
+                continue;
+            }
             if (n->type_args || (n->left->kind!=N_ID && n->left->kind!=N_DOT) ||
                 !simple_signature(n->left->binding) ||
                 changed(changes,n->left->binding) || !simple(n->args,changes,true))
@@ -163,7 +210,7 @@ static bool simple(const Node *n, const SemanticChanges *changes, bool arguments
             if (!simple(n->args,changes,false)) return false;
             continue;
         case N_INDEX:
-            if (n->left->type->kind!=TY_ARRAY) return false;
+            if (!sequence(n->left->type)) return false;
             break;
         case N_RECORD:
             for (const Node *a=n->args; a; a=a->next)
@@ -171,7 +218,7 @@ static bool simple(const Node *n, const SemanticChanges *changes, bool arguments
             continue;
         case N_DOT:
             if (!n->binding) {
-                if (n->left->type->kind!=TY_ARRAY || !simple(n->left,changes,false)) return false;
+                if (!sequence(n->left->type) || !simple(n->left,changes,false)) return false;
             } else if (n->binding->kind == N_FIELD) {
                 if (n->left->type->kind != TY_STRUCT || !simple(n->left,changes,false)) return false;
             } else if (n->binding->kind != N_CONST && n->binding->kind != N_MEMBER)
@@ -195,6 +242,6 @@ bool reusable_body(const Node *current, const Node *prior, const SemanticChanges
     if (!prior || prior->kind!=N_FUNC || prior->type_params || changed(changes,prior) ||
         !equal_bytes(current->body->span,prior->body->span))
         return false;
-    if (!changes && prior->body->state == BODY_REUSED) return true;
+    if (!changes && (prior->body->state & BODY_REUSED)) return true;
     return simple_signature(prior) && simple(prior->body,changes,false);
 }
