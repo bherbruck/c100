@@ -1222,7 +1222,15 @@ i32 payloadDepth(i32 k) {
     return 0;
 }
 
+// A stored function payload has exactly one code pointer. Exclude
+// every representation that also carries a borrowed environment.
+bool tagPayload(i32 k) { return dataType(k) || irThin(k); }
+
 i32 internTag(i32 a, i32 b, i32 t) {
+    if (a<0 || b<0) {
+        if (!tagPayload(a) || (b!=0 && !tagPayload(b))) { reject(500,t); }
+        if (liveMode() || exportMode() || writingC() || importStream() || irTransform()) { reject(200,t); }
+    }
     // Check each edge once, including context-inferred constructors.
     // Walking both alternatives recursively would expand shared DAGs.
     if (interpreting()) {
@@ -1234,7 +1242,11 @@ i32 internTag(i32 a, i32 b, i32 t) {
         }
     }
     if (irMode() && (!irPayload(a) || (b != 0 && !irPayload(b)))) { reject(700,t); }
-    i32 bucket = BUCKETS + (a % 16384 * 257 + b % 16384) % 16384;
+    // Signature IDs are negative. Normalize before indexing buckets
+    // so a callback cannot address the preceding tag metadata.
+    i32 hash=(a % 16384 * 257 + b % 16384) % 16384;
+    if (hash<0) { hash=hash+16384; }
+    i32 bucket = BUCKETS + hash;
     i32 link = io_get(PATH_BYTES, bucket);
     while (link != 0) {
         i32 k = TAG_BASE + link - 1;
@@ -1442,8 +1454,7 @@ i32 resolveTag(i32 t, i32 scope, i32 depth) {
     i32 middle = typeEnd(t + 2) + 1;
     if (middle != end) { b = resolveType(middle + 1, scope, depth + 1); }
     if (pointer(a) || pointer(b) || sliceType(a) || sliceType(b) || callbackRef(a) || callbackRef(b)) { fail(500, start(t), finish(end)); }
-    if (a < 0 || b < 0) { reject(200, t); }
-    if (!dataType(a) || (middle != end && !dataType(b))) { fail(400, start(t), finish(end)); }
+    if (!tagPayload(a) || (middle != end && !tagPayload(b))) { fail(400, start(t), finish(end)); }
     k = internTag(a, b, t);
     set(TYPE_BINDING, t, k);
     return k;
@@ -4731,7 +4742,7 @@ i32 emit(i32 root, i32 expected) {
             }
             if (ty == PENDING_TRY && kind(t) != 63 && !numberType(want)) { reject(400, t); }
             if (sliceType(want) || pointer(want)) { reject(500, t); }
-            if (!dataType(want)) { reject(400, t); }
+            if (!tagPayload(want)) { reject(400, t); }
             ty = want;
             set(VALUE, t, ty);
         }

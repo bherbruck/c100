@@ -163,7 +163,10 @@ The direct path accepts `Option<T>`, `Result<T,E>`, their constructors,
 two-arm `match` statements and postfix `?`. Payloads can be scalars
 (including binary32 and binary64), supported arrays and records, or
 other tagged values. A record can also hold a tagged field. Thin
-function pointers can be stored in arrays, records and typed payloads.
+function pointers can be stored in arrays, records and
+[tagged payloads](seed-callable-fields.md#tagged-payloads). The
+pointer occupies one cell and keeps its checked signature through
+matching, copying and error propagation.
 The [dispatch example](../examples/seed_dispatch.c100) copies a table
 of function pointers. Indirect calls evaluate and bounds-check the
 target before evaluating arguments. The existing type, ownership and

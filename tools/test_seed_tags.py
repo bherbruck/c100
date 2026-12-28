@@ -5,6 +5,8 @@ import re
 import subprocess
 import tempfile
 
+from test_seed_record_native import TAG_CALLBACK_ERRORS
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
 STAGES = [BUILD / name for name in ("c100", "stage1", "stage2", "stage3")]
@@ -165,6 +167,7 @@ def body(text):
 
 
 ERRORS = [
+    *TAG_CALLBACK_ERRORS,
     ("E0400", "Option<u32> f(u32 n){while(n>0)#decreases(Some(n)?){n=n-1;}return Some(n);}"),
     ("E0400", "Option<i32> f() #requires((Some(1))??==0){return Some(1);}"),
     ("E0400", "Option<i32> f() #requires(None?==0){return Some(1);}"),

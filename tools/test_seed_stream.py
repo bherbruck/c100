@@ -44,6 +44,7 @@ def check(folder, first, source, level, tools):
     high_tokens(folder, exe, level, tools)
     tasks(folder, exe, level, tools)
     specializations(folder, exe, level, tools)
+    tagged_callbacks(folder, exe, level, tools)
     acceptance(folder, exe, level, tools)
 
     # The last executable has no host driver. Require the same result
@@ -264,6 +265,40 @@ def tasks(folder, compiler, level, tools):
                 ["--check-project", "--async", "race"]):
         command([compiler, *bad], data, 2)
     assert command([compiler, "--async", "rac"], data, 1).startswith(b"E0400 ")
+
+
+def tagged_callbacks(folder, compiler, level, tools):
+    from test_seed_record_native import TAG_CALLBACKS, TAG_CALLBACK_TRAP, TAG_CALLBACK_ERRORS
+
+    path = folder / "callbacks.c100"
+    for text, status in ((TAG_CALLBACKS, 0), (TAG_CALLBACK_TRAP, 101)):
+        path.write_text(text)
+        expected = command([ZERO, "run", path, "--print-result"], status=status)
+        assert command([compiler, "--interpret"], text.encode(), status) == expected
+        module = command([compiler, "--print-result"], text.encode())
+        assert module == command([SEEDS[-1], "emit-llvm", path, "--print-result"])
+        _, exe = compile_module(folder, "callbacks", module, level, tools)
+        assert command([exe], status=status) == expected
+    for code, body in TAG_CALLBACK_ERRORS:
+        text = "module callbacks;" + body + "i32 main(){return 0;}"
+        path.write_text(text)
+        answer, _ = run(ZERO, "check", path, "--json", status=1)
+        diag = json.loads(answer)["diagnostics"][0]
+        assert diag["code"] == code, diag
+        expected = f'{code} at [{diag["start"]},{diag["end"]})\n'.encode()
+        for mode in ([], ["--interpret"]):
+            assert command([compiler, *mode], text.encode(), 1) == expected, (mode, text)
+
+    # Keep live sessions and foreign interfaces closed to this payload.
+    data = b"module test;type F=fn()->i32;Option<F> g(){return None;}pub i32 ok(){return 42;}"
+    path.write_bytes(data)
+    for mode in ("--c-api", "--c-api-header"):
+        assert command([compiler, mode], data, 1).startswith(b"E0200 at [")
+    for args in (["--live", path], ["--live-native", path, tools["C100_LLC"], tools["C100_LD"]]):
+        reply, errors = run(compiler, *args, status=1)
+        report = json.loads(reply)
+        assert not errors and not report["ok"] and report["revision"] == 0, report
+        assert report["diagnostics"][0]["code"] == "E0200", report
 
 
 def specializations(folder, compiler, level, tools):

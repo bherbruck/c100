@@ -221,6 +221,63 @@ i32 main(){
 }
 """
 
+# The table precedes its callback alias. The owned source is overwritten
+# and freed before either copy is called. Both outcomes of choose carry
+# code pointers, including the error repacked by the early return.
+TAG_CALLBACKS = """module callbacks;
+struct Table { Option<Op> entry; };
+type Choice=Result<Op,Op>;
+type Op=fn(i32 x)->i32 #requires(x>0);
+i32 inc(i32 n) #requires(n>0){return n+1;}
+i32 dec(i32 n) #requires(n>0){return n-1;}
+Option<T> wrap<T>(T x){return Some(x);}
+Option<Op> select(bool enabled){
+    if(!enabled){Op missing=None?;return Some(missing);}
+    Op f=Some(inc)?;
+    return wrap::<Op>(f);
+}
+Choice choose(Table t){
+    match(t.entry){
+        Some(f)=>{return Ok(f);}
+        None=>{return Err(dec);}
+    }
+}
+Result<i32,Op> apply(Table t,i32 n){
+    return Ok(choose(t)?(n));
+}
+i32 main(){
+    own Option<Op>* saved=alloc(select(true));
+    Table t=Table{entry:*saved};
+    *saved=select(false);
+    Table empty=Table{entry:*saved};
+    free(saved);
+    match(apply(t,41)){
+        Ok(n)=>{#check(n==42);}
+        Err(f)=>{return -1;}
+    }
+    match(apply(empty,0)){
+        Ok(n)=>{return -2;}
+        Err(f)=>{return f(43);}
+    }
+}
+"""
+TAG_CALLBACK_TRAP = TAG_CALLBACKS.replace("apply(t,41)", "apply(t,0)")
+
+TAG_CALLBACK_ERRORS = [
+    ("E0500", "type Ref=fn_ref(i32)->i32;type Bad=Result<u8,Ref>;"),
+    ("E0400", "type F=fn(i32)->i32;type R=fn_ref(i32)->i32;Option<F> f(R r){return Some(r);}"),
+    ("E0400", "type F=fn(i32)->i32;Option<F> f(i32 x){return Some(fn[x](i32 n)->i32{return n+x;});}"),
+    ("E0400", "type F=fn(i32)->i32;Option<F> f(i32 x){return Some(fn[&x](i32 n)->i32{return n+x;});}"),
+    ("E0400", "type Loop=fn(Option<Loop>)->i32;"),
+    ("E0400", "type Loop=fn()->Result<u8,Loop>;"),
+    ("E0400", "type F=fn(i32)->i32;i32 wrong(u32 n){return 0;}Option<F> f(){F x=Some(wrong)?;return Some(x);}"),
+    ("E0400", "type F=fn(i32)->i32;i32 g(i32 n) #requires(n>0){return n;}Result<u8,F> f(){return Err(g);}"),
+    ("E0400", "type F=fn(i32)->i32;type G=fn(i32 n)->i32 #requires(n>0);Result<i32,F> f(Result<i32,G> x){return Ok(x?);}"),
+    ("E0500", "type F=fn()->i32;Option<F> f(Option<F> x){auto p=alloc(1);auto op=x?;free(p);return Some(op);}"),
+    ("E0600", "type F=fn(i32)->i32 #pure;i32 g(i32 n){auto p=alloc(n);free(p);return n;}Option<F> f(){return Some(g);}"),
+    ("E0400", "type F=fn(i32)->i32;async i32 g(i32 n){return n;}Option<F> f(){return Some(g);}"),
+]
+
 TAG_POST = """module post;
 Option<i32> missing(){return None;}
 Option<u8> test(i32 n) #ensures(n>0){return Some(cast<u8>(missing()?));}
@@ -456,6 +513,8 @@ def fixtures():
     yield "tags", TAGS, 42
     yield "tag_flow", TAG_FLOW, 42
     yield "tag_bits", TAG_BITS, 42
+    yield "tag_callbacks", TAG_CALLBACKS, 42
+    yield "tag_callbacks_trap", TAG_CALLBACK_TRAP, ("T0004", "#requires(n>0)")
     yield "tag_post", TAG_POST, ("T0005", "#ensures(n>0)")
     yield "seed_tags", (ROOT / "examples/seed_tags.c100").read_text(), 0
     yield from record_fixtures()

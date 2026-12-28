@@ -12,7 +12,12 @@ type Op=async fn(i32)->i32 #effects(suspend);
 async i32 step(i32 x){await yield_now();return x+1;}
 async i32 answer(){
     Op f=(identity)::<async fn(i32)->i32 #effects(suspend)>(step);
-    return await identity::<Op>(f)(41);
+    Option<Op> saved=Some(f);
+    await yield_now();
+    match(saved){
+        Some(g)=>{return await identity::<Op>(g)(41);}
+        None=>{return 0;}
+    }
 }
 """
 

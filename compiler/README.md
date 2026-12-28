@@ -728,10 +728,11 @@ checks. This path supports synchronous templates, up to 128 nested parser
 levels and 128 operations in a single unparenthesized expression chain.
 [C API builds](../docs/seed-exports.md) allow unused templates alongside
 selected concrete exports. Some inline callback types and async templates
-remain outside the unused-template parser. Nested callable signatures
-and direct callback payloads in tagged values still require
-[stage zero](../docs/generics.md), which also reports the instantiation
-chain in diagnostics.
+remain outside the unused-template parser. A template can wrap a thin
+callback in `Option<T>` or either slot of `Result<T,E>`. Nested callable
+signatures and inline function types written directly inside a tag still
+require [stage zero](../docs/generics.md), which also reports the
+instantiation chain in diagnostics.
 
 The limits are 32 type parameters per function, 48 instances along one
 expansion path and 1,024 instances per compilation. Each new instance
@@ -750,7 +751,8 @@ from an absent key. The outer value reports empty or unsorted input.
 
 Use `Option<T>` and `Result<T, E>` in function and callback signatures,
 aliases and locals. Payloads may be scalars, enums, supported structs,
-supported fixed arrays or nested tagged values. The surrounding type
+supported fixed arrays, [named thin callbacks](../docs/seed-callable-fields.md#tagged-payloads)
+or nested tagged values. The surrounding type
 determines what `Some`, `None`, `Ok` and `Err` construct. A `match` checks
 both alternatives and copies each payload into an arm-local binding.
 Postfix `?` propagates `None` or an error of the same type. Early returns
@@ -758,7 +760,7 @@ still check the enclosing function's postconditions.
 
 The profile allows up to 32 levels of nesting and 8,192 distinct tagged
 types per compilation, subject to temporary limits. It excludes borrowed
-and callable payloads and arrays of tags. A [record field](../docs/seed-ws.md)
+payloads, capturing closures and arrays of tags. A [record field](../docs/seed-ws.md)
 can hold a tagged value. Use
 [an owner or loan of a tagged value](../docs/seed-ownership.md#owned-options-and-results)
 to store or replace the complete value. A match on `*p` copies the
