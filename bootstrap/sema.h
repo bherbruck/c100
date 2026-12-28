@@ -7,6 +7,22 @@ typedef enum {
     TY_STRUCT, TY_ARRAY, TY_PTR, TY_SLICE, TY_FN, TY_ARENA
 } TypeKind;
 
+/* Unknown is a distinct top element. It includes all known operations, so
+ * existing bit tests and joins remain conservative even for an opaque call. */
+enum {
+    EFFECT_ALLOC = 1, EFFECT_EXTERNAL = 2,
+    EFFECT_UNKNOWN = 4 | EFFECT_ALLOC | EFFECT_EXTERNAL,
+    EFFECT_SUMMARY_VERSION = 1
+};
+typedef struct {
+    unsigned declared;  /* upper bound, UNKNOWN when unconstrained */
+    unsigned inferred;  /* fixed point over the body, UNKNOWN without a body */
+    unsigned published; /* declared bound, otherwise the inferred summary */
+} EffectSummary;
+
+/* Every call in this profile is synchronous and uses the private C100 ABI. */
+typedef enum { CALL_THIN, CALL_CLOSURE } CallableRepresentation;
+
 struct Type {
     TypeKind kind;
     const char *name;  /* primitive name (usize distinct from u64), or descriptive name */
@@ -17,12 +33,13 @@ struct Type {
     Type *elem;        /* array, slice or pointer payload, function result */
     uint64_t length;   /* array length */
     Node *decl;        /* struct/enum or N_FUNC/N_FN_TYPE/N_LAMBDA, params in decl->params */
+    CallableRepresentation representation; /* TY_FN only */
+    EffectSummary effects;                 /* TY_FN only */
 };
 
-enum { EFFECT_ALLOC = 1, EFFECT_EXTERNAL = 2 };
-
 /*
- * N_FUNC, N_LAMBDA, N_FN_TYPE have type TY_FN, effects on N_FUNC/N_LAMBDA.
+ * N_FUNC, N_LAMBDA, N_FN_TYPE have type TY_FN. After checking, Node.effects
+ * mirrors the inferred body effects on N_FUNC/N_LAMBDA for existing consumers.
  * N_ID and qualified N_DOT bind to the declaration (including N_CAPTURE
  * for captured uses, N_MEMBER for enum values). 'result' in postconditions
  * has a NULL binding. Builtins are N_CALL with unbound N_ID callee named
@@ -32,6 +49,9 @@ enum { EFFECT_ALLOC = 1, EFFECT_EXTERNAL = 2 };
  * and N_MEMBER have value (low bits, two's complement where signed).
  */
 bool check_program(Context *ctx, Module *root, bool require_main);
+/* For N_CALL pass its left operand. Direct calls read inferred effects.
+ * Indirect calls read the declared bound. Untyped intrinsic names are separate. */
+bool is_direct_callee(const Node *callee);
 bool same_type(const Type *a, const Type *b);
 void check_ownership(Context *ctx, Node *function);
 

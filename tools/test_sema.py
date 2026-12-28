@@ -20,6 +20,8 @@ CASES = [
     ("", body("", "type A0=i32; type B0=i32;" + "".join(
         f"type {p}{i+1}=fn({p}{i},{p}{i})->i32;" for p in "AB" for i in range(30))
         + "void invoke(A30 a){ B30 b=a; }")),
+    ("", body("auto pair=P{a:E{},b:E{},n:42}; #check(pair.n==42);",
+              "struct E {}; struct P { E a; E b; i32 n; };")),
     ("", body("i8 n = -128; #check(-127 - 1 == n);")),
     ("", body("u64 v = 18446744073709551615; #check(v > 0);")),
     ("", body("u16 n = 42; auto m = 1 + 2 * n;")),
@@ -33,6 +35,26 @@ CASES = [
     ("", body("Op f = inc; #check(f(1) == 2);", """
         type Op = fn(i32 x) -> i32 #pure #requires(x > 0);
         i32 inc(i32 n) #requires(n > 0) { return n + 1; }""")),
+    ("", body("own Op* p=alloc(inc); #check((*p)(41)==42); free(p);",
+              "type Op=fn(i32)->i32 #noalloc; i32 inc(i32 n){return n+1;}")),
+    ("", body("Op f=pass(inc); #check(f(41)==inc(41));", """
+        type Op=fn(i32)->i32;
+        Op pass(Op op){return op;}
+        i32 inc(i32 n){return n+1;}""")),
+    ("", body("Op f=fn(i32 n)->i32{return n+1;}; #check(f(41)==42);",
+              "type Op=fn(i32)->i32 #noalloc;")),
+    ("", body("""
+        i32 k=6;
+        auto first=fn[k](i32 n)->i32{return n*k;};
+        k=7;
+        auto second=fn[k](i32 n)->i32{return n*k;};
+        #check(first(7)==42 && second(6)==42);""")),
+    ("", body("", "type Op=fn()->void; type Fits=Op[1152921504606846975];")),
+    ("E0400", body("", "type Op=fn()->void; type TooBig=Op[1152921504606846976];")),
+    ("", body("i32 async=1; i32 await=2; i32 spawn=3; i32 scope=4; i32 fn_ref=5; i32 borrow_fn=6;")),
+    ("", body("", """
+        type Safe=fn()->void #noalloc;
+        #noalloc void invoke(Safe callback){callback();}""")),
     ("", body("auto f = fn(i32 n) -> i32 { return n + 1; }; #check(f(1)==2);")),
     ("", body("i32 k=3; auto f=fn[k](i32 n)->i32{return k*n;}; k=0; #check(f(2)==6);")),
     ("", body(CLOSURE + "auto g=f; #check(g(2)==6); x=1;")),
@@ -75,6 +97,18 @@ CASES = [
     ("E0400", body("", "i32 f() #requires(result==1) { return 1; }")),
     ("E0400", body("", "i32 f() #requires(f()==1) { return 1; }")),
     ("E0400", body("Op f=inc;", "type Op=fn(i32)->i32; i32 inc(i32 n) #requires(n>0){return n+1;}")),
+    ("E0600", body("Safe callback=allocate;", """
+        type Safe=fn()->void #noalloc;
+        void allocate(){free(alloc(5));}""")),
+    ("E0600", body("Safe callback=invoke;", """
+        type Safe=fn(fn()->void)->void #noalloc;
+        void invoke(fn()->void f){f();}""")),
+    ("E0600", body("", """
+        #noalloc void first(fn()->void f){second(f);}
+        void second(fn()->void f){if(false){first(f);} f();}""")),
+    ("E0600", body("", """
+        type Safe=fn()->void #noalloc;
+        #pure void invoke(Safe callback){callback();}""")),
     ("E0600", body("", "#pure void f(){ g(); } void g(){ free(alloc(0)); }")),
     ("E0600", body("", """
         void harmless() {}

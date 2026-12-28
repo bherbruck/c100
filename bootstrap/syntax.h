@@ -55,7 +55,9 @@ struct Node {
     Node *binding;
     uint64_t value;
     unsigned index, effects, state;
+    size_t clause_offset; /* byte after the opening parenthesis, relative to the clause */
     unsigned height; /* bounded during construction */
+    unsigned capture_byte_offset, closure_bytes, closure_align;
     void *codegen;
 };
 

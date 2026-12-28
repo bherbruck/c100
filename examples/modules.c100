@@ -1,8 +1,14 @@
 module demo;
+import std.core;
+import std.slice;
 import std.math;
 import std.search;
 
 i32 main() {
+    u8[2] bytes = [1, 2];
+    #check(slice.is_empty(view(bytes, 0, 0)));
+    #check(!slice.is_empty(view(bytes, 0, bytes.len)));
+    #check(core.select_u32(true, 42, 0) == 42);
     auto sorted = [10, 20, 20, 30, 45];
     auto values = view(sorted, 0, sorted.len);
     #check(search.lower_bound(values, 20) == 1);

@@ -1,5 +1,7 @@
 #ifndef C100_RUNTIME_H
 #define C100_RUNTIME_H
+#define C100_TARGET "x86_64-pc-linux-gnu"
+#define C100_RUNTIME_ABI 2
 #include <stdint.h>
 #include <stddef.h>
 #include <setjmp.h>

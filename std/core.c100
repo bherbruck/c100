@@ -1,0 +1,10 @@
+module std.core;
+
+// Choose between two unsigned values. Both arguments are evaluated before the call.
+pub #pure #terminates
+u32 select_u32(bool condition, u32 yes, u32 no)
+    #ensures((condition && result == yes) || (!condition && result == no))
+{
+    if (condition) { return yes; }
+    return no;
+}

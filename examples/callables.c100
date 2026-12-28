@@ -1,0 +1,36 @@
+module callables;
+type Op = fn(i32) -> i32;
+struct Callback {
+    Op fn_value;
+    i32 bias;
+};
+
+i32 inc(i32 n) { return n + 1; }
+
+Op identity(Op f) { return f; }
+
+i32 main() {
+    Op op = identity(inc);
+    auto stored = [op, inc];
+    auto callback = Callback{fn_value: stored[0], bias: 1};
+    #check(callback.fn_value(40) + callback.bias == 42);
+    #check(stored[1](41) == inc(41));
+
+    Op double_it = fn(i32 x) -> i32 { return x * 2; };
+    #check(double_it(21) == 42);
+
+    i32 factor = 6;
+    auto six = fn[factor](i32 x) -> i32 { return x * factor; };
+    factor = 7;
+    auto seven = fn[factor](i32 x) -> i32 { return x * factor; };
+    #check(six(7) == 42 && seven(6) == 42);
+
+    u8 delta = 1;
+    i32 offset = 5;
+    auto add = fn[delta, offset, &factor](i32 x) -> i32 {
+        return x + cast<i32>(delta) + offset + factor;
+    };
+    auto copy = add;
+    #check(copy(29) == 42 && add(0) == 13);
+    return 0;
+}

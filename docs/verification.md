@@ -146,7 +146,9 @@ or successful reproduction. Exit 1 means a witness, a vacuous run or a
 replay mismatch. Check `status` for `limit` versus `trap`. Exit 2 indicates
 an invocation, interpreter or file error. `--save PATH` exclusively creates
 a new canonical witness file when a failure occurs. Replay requires that
-format, the recorded VM profile and a matching revision. A revision or
+format, the recorded target, VM profile and a matching revision. ABI 2
+changes the instruction stream for function values. Regenerate witnesses
+from earlier builds because coverage, path and fuel counts can change. A revision or
 path fingerprint is a diagnostic aid, never a trust boundary.
 
 Run `python3 tools/test_proof.py build/c100` for the integration suite.

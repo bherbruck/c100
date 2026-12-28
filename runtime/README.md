@@ -1,4 +1,6 @@
-# Runtime ABI 1
+# Runtime ABI 2
+
+Thin functions use one nonzero 64-bit entry slot. Capturing closures store their fields inline, padded to the largest field alignment. The enclosing frame reserves whole cells even when the payload is smaller. Calls pass a private temporary environment address for concrete closures. Rebuild compiled images and restart live sessions when updating from ABI 1.
 
 The stage-zero interpreter and generated programs share [runtime.h](runtime.h) and [trap.c](trap.c). Each top-level invocation owns a machine with a frame list, a heap and a region stack. A frame holds up to 1,048,576 64-bit cells. An invocation allows 512 frames and 128 MiB of managed storage including block headers. Individual allocations are limited to one frame's cell count. There is no garbage collector.
 

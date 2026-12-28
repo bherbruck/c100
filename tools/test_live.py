@@ -87,7 +87,98 @@ def session(src, native):
             assert proc.wait(timeout=10)==0
 
 
+
+# Host handles, actual C100 function results, concrete closure expressions
+# and a function with a narrower inferred effect than its published bound.
+CALLABLES = """module callbacks;
+type Transform = fn(i32) -> i32;
+i32 named(i32 v) { return v + 1; }
+Transform factory(bool anon) {
+    if (anon) { return fn(i32 v) -> i32 { return v + 2; }; }
+    return named;
+}
+#noalloc i32 writer(mut i32* dest) { *dest = 1; return 1; }
+i32 inferred(mut i32* pointer) { return 0; }
+i32 total() {
+    i32 k = 5;
+    i32 j = 3;
+    auto scale = fn[k,j](i32 n) -> i32 { return k * n + j; };
+    return scale(4);
+}
+i32 arraySample() {
+    i8[2] bytes = [1,2];
+    auto first = fn[bytes]() -> i32 { return cast<i32>(bytes[0]); };
+    return first();
+}
+i32 ambiguous(bool b) {
+    if (b) { auto f = fn[b]() -> i32 { return 15; }; return f(); }
+    auto f = fn[b]() -> i32 { return 16; };
+    return f();
+}
+"""
+
+
+def callable_session(src, native):
+    src.write_text(CALLABLES)
+    args = [CC, "live", src] + (["--native"] if native else [])
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
+        def request(line):
+            print(line, file=proc.stdin, flush=True)
+            response = proc.stdout.readline()
+            assert response, line
+            return json.loads(response)
+
+        try:
+            initial = json.loads(proc.stdout.readline())
+            assert initial["ok"], initial
+            named = request("call factory false")["handle"]
+            anon = request("call factory true")["handle"]
+            assert named == request("handle named")["handle"]
+            assert anon != named
+            assert request(f"call {named} 1")["value"] == 2
+            assert request(f"call {anon} 1")["value"] == 3
+            assert request("call total")["value"] == 23
+
+            # The declared #noalloc bound remains stable as the body narrows.
+            updated = (CALLABLES.replace("v + 1", "v + 3").replace("v + 2", "v + 4")
+                       .replace("*dest = 1; ", "").replace("n + j", "n - j"))
+            src.write_text(updated)
+            published = request("reload 1")
+            assert published["ok"] and published["revision"] == 2, published
+
+            def retained():
+                assert request(f"call {named} 1")["value"] == 4
+                assert request(f"call {anon} 1")["value"] == 5
+                assert request("call total")["value"] == 17
+                assert request("call arraySample")["value"] == 1
+                assert request("call ambiguous true")["value"] == 15
+
+            retained()
+            for old, new in [
+                ("[k,j]", "[j,k]"),                 # same-sized field permutation
+                ("[k,j]", "[k,&j]"),                # mode change
+                ("scale", "multiplier"),            # different expression identity
+                ("i8[2]", "u8[2]"),                 # same size, different element type
+                ("return 15;", "return 99;"),        # ambiguous sibling anchors
+                ("pointer) { return 0;", "pointer) { *pointer = 1; return 0;"),
+                ("#noalloc ", ""),                  # different published effect bound
+                ("i32 writer", "u32 writer"),       # result signature
+                ("mut i32* dest", "i32* dest"),     # parameter mode
+                ("i32* dest) {", "i32* dest) #ensures(result > 0) {"),
+            ]:
+                src.write_text(updated.replace(old, new))
+                rejected = request("reload 2")
+                assert rejected.get("error") == "incompatible interface, restart required", (old, rejected)
+                assert rejected["revision"] == 2 and not rejected["diagnostics"], rejected
+                retained()
+        finally:
+            if proc.poll() is None:
+                print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0
+
+
 with tempfile.TemporaryDirectory() as tmp:
     for native in (False,True):
+        callable_session(Path(tmp)/"values.c100", native)
         session(Path(tmp)/"edit.c100",native)
-print("1,000 incremental/clean comparisons and interpreter/native slot, state and rollback tests passed")
+print("1,000 clean comparisons plus interpreter/native handle, closure, state and rollback tests passed")

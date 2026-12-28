@@ -20,6 +20,37 @@ static bool inside(const char *root, const char *file) {
     return !strncmp(dir,path,n) && (n==1 || path[n]=='/');
 }
 
+static char *module_path(Context *c, const char *base, const char *name) {
+    size_t length = strlen(base)+strlen(name)+8;
+    char *path = arena_alloc(c,length);
+    snprintf(path,length,"%s/%s.c100",base,name);
+    char *rel = path+strlen(base)+1;
+    for (size_t i=0; name[i]; ++i) if (rel[i]=='.') rel[i]='/';
+    return path;
+}
+
+static bool same_file(const char *a, const char *b) {
+    char first[PATH_MAX], second[PATH_MAX];
+    return realpath(a,first) && realpath(b,second) && !strcmp(first,second);
+}
+
+/* std.* has one toolchain root. A matching project path is a conflict,
+   except when compiling examples in the distribution itself. */
+static char *library(Context *c, Span where, const char *name, const char *project) {
+    char *base = sibling(c,"../std");
+    if (!base) { c->failed = true; return NULL; }
+    char *file = module_path(c,base,name+4);
+    if (project && !access(project,F_OK) && !same_file(project,file)) {
+        diagnose(c,where,"E0302","Project file shadows toolchain module %s",name);
+        return NULL;
+    }
+    if (!inside(base,file) || access(file,R_OK)) {
+        diagnose(c,where,"E0200","%s unavailable on %s. This toolchain provides portable core modules only",name,C100_TARGET);
+        return NULL;
+    }
+    return file;
+}
+
 static void imports(Context *c, Module *m, const char *root, unsigned depth) {
     if (depth > 128) {
         diagnose(c, (Span){m->source,0,0}, "E0303", "Import depth exceeded");
@@ -31,12 +62,11 @@ static void imports(Context *c, Module *m, const char *root, unsigned depth) {
         if (*tail) {
             if (!(*tail)->symbols) diagnose(c, n->span, "E0303", "Import cycle through %s", n->name);
         } else {
-            char *rel = arena_str(c, n->name);
-            for (char *p=rel; *p; p++) if (*p == '.') *p = '/';
-            size_t length = strlen(root)+strlen(rel)+8;
-            char *path = arena_alloc(c,length);
-            snprintf(path, length, "%s/%s.c100", root, rel);
-            if (!inside(root,path) || access(path, R_OK)) {
+            char *path = module_path(c,root,n->name);
+            if (!strncmp(n->name,"std.",4)) {
+                path = library(c,n->span,n->name,path);
+                if (!path) return;
+            } else if (!inside(root,path) || access(path,R_OK)) {
                 diagnose(c, n->span, "E0301", "Cannot find module %s", n->name);
                 return;
             }
@@ -58,6 +88,8 @@ Program *compile(Context *c, Options *o, FILE *report) {
     Module *root = parse_module(c, load_source(c, o->file));
     if (!root) return NULL;
     c->modules = root;
+    if (!strncmp(root->name,"std.",4) &&
+        !library(c,(Span){root->source,0,0},root->name,root->source->path)) return NULL;
     char *dir = arena_str(c, o->file), *slash = strrchr(dir, '/');
     if (slash) slash[1] = 0; else dir = ".";
     imports(c, root, o->root ? o->root : dir, 0);
@@ -129,6 +161,7 @@ static int usage(FILE *stream) {
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|ir|llvm|tokens|index|live FILE\n"
           "       c100 eval|fuzz FILE FUNCTION ... | replay FILE WITNESS\n"
+          "       c100 search|describe|examples|capabilities ...\n"
           "       c100 test|fmt|doc|status|lsp|mcp ...\n", stream);
     return 2;
 }
@@ -137,8 +170,9 @@ static int driver(Context *c, int argc, char **argv) {
     if (argc < 2) return usage(stderr);
     const char *cmd = argv[1];
     if (EQS(cmd,"--help")) { usage(stdout); return 0; }
-    if (EQS(cmd,"--version")) { puts("c100 0.1 (stage 0, x86_64-pc-linux-gnu)"); return 0; }
-    if (EQS(cmd,"lsp") || EQS(cmd,"mcp") || EQS(cmd,"fmt") || EQS(cmd,"doc") ||
+    if (EQS(cmd,"--version")) { puts("c100 0.1 (stage 0, " C100_TARGET ")"); return 0; }
+    if (EQS(cmd,"search") || EQS(cmd,"describe") || EQS(cmd,"examples") || EQS(cmd,"capabilities") ||
+        EQS(cmd,"lsp") || EQS(cmd,"mcp") || EQS(cmd,"fmt") || EQS(cmd,"doc") ||
         EQS(cmd,"status") || EQS(cmd,"test")) return adapter(cmd, argc-2, argv+2);
     if (argc < 3) return usage(stderr);
     bool build = EQS(cmd,"build"), proof = EQS(cmd,"prove"), run = EQS(cmd,"run");

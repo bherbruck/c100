@@ -27,7 +27,7 @@ def report(*args, status=0):
 
 
 def verify(directory):
-    for module in ("math", "search"):
+    for module in ("math", "search", "slice", "core"):
         lib = report("prove", ROOT / "std" / (module + ".c100"), "--strict")
         assert lib["proved"] > 0 and lib["termination"]["proved"] == lib["termination"]["functions"]
     safe = report("prove", GOOD, "--strict")
@@ -147,6 +147,10 @@ def fuzz(directory):
     run("replay", GOOD, path, status=2)
     run("fuzz", BAD, "midpoint", "--save", path, status=2)
     assert saved == json.loads(path.read_text())
+    assert saved["target"] == "x86_64-pc-linux-gnu" and saved["vm"] == "c100-ir64-v2"
+    for field, wrong in (("target", "other"), ("vm", "c100-ir64-v1")):
+        path.write_text(json.dumps({**saved, field: wrong}, separators=(",", ":")))
+        run("replay", BAD, path, status=2)
     path.write_bytes(b'{"schema":1,"revision":null}\x00')
     run("replay", BAD, path, status=2)
 

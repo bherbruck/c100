@@ -82,6 +82,17 @@ def modules(folder):
     dep.write_text("module math.lib; import root;")
     err = run(CC, "check", source, status=1)
     assert b"cycle" in err.stderr
+    # The compiler distribution owns std.* independently of the project.
+    source.write_text("module root; import std.math; i32 main(){return math.clamp(9, 0, 3);}")
+    differential(source,3)
+    (folder/"std").mkdir()
+    (folder/"std/math.c100").write_text("module std.math; pub i32 clamp(i32 x,i32 y,i32 z){return 0;}")
+    assert b"shadows" in run(CC,"check",source,status=1).stderr
+    assert b"shadows" in run(CC,"check",folder/"std/math.c100",status=1).stderr
+    source.write_text("module demo; import std.net;")
+    unavailable = run(CC,"check",source,status=1)
+    assert b"unavailable" in unavailable.stderr and b"x86_64" in unavailable.stderr
+    source.write_text(intro + "lib.hidden();}")
     sandbox = folder / "restricted"
     sandbox.mkdir()
     (sandbox / "math").symlink_to(api, target_is_directory=True)
@@ -91,6 +102,8 @@ def modules(folder):
 
 def programs(folder):
     cases = [
+        ("i32 main(){i32 async=10; i32 scope=20; i32 spawn=12; return async+scope+spawn;}",42),
+        ("struct Empty{}; struct Pair{Empty a; Empty b; i32 n;}; i32 main(){auto x=Pair{a:Empty{},b:Empty{},n:42}; return x.n;}",42),
         ("i32 main(){return next(40);} i32 next(i32 n) #ensures(result==n+2) { n=n+2;return n; }",42),
         ("i32 main(){return f(0);} i32 f(i32 n) #requires(n>0){return 10/n;}", "T0004"),
         ("i32 main(){return f();} i32 f() #ensures(result==0){return 1;}", "T0005"),
@@ -101,6 +114,12 @@ def programs(folder):
         ("i32 main(){i64 n=-9223372036854775808;auto x=n%-1;return 0;}", "T0001"),
         ("i32 main(){u64 n=18446744073709551615;auto x=n+1;return 0;}", "T0001"),
         ("i32 main(){i32 n=0;while(true){arena a{auto p=alloc(a,n);n=*p+1;if(n==42){break;}}}return n;}",42),
+        ("i32 main(){arena a{auto x=alloc(a,40);i32 i=0;while(true){arena b{auto y=alloc(b,1);"
+         "i=i+*y;if(i<2){continue;}break;}}return *x+i;}}",42),
+        ("i32 main(){return bad();} i32 bad() #ensures(result==42) {arena a{auto x=alloc(a,41);"
+         "arena b{auto y=alloc(b,*x);return *y;}}}", "T0005"),
+        ("i32 main(){i8 x=-5; bool y=true; i16 z=47; auto f=fn[x,y,z]()->i32{"
+         "if(y){return cast<i32>(x)+cast<i32>(z);}return 0;};return f();}",42),
         ("i32 main(){return sum(1/0,2147483647+1);} i32 sum(i32 x,i32 y){return x+y;}", "T0002"),
         ("i32 main(){auto f=fn(i32 a)->i32{return a+1;};return f(41);}",42),
         ("i32 main(){auto a=[2,3]; auto b=a; a[0]=7; return a[0]*b[0]*b[1];}",42),

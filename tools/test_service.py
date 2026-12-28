@@ -6,12 +6,13 @@ import subprocess
 import sys
 import tempfile
 
+ROOT = Path(__file__).resolve().parents[1]
 CC = Path(sys.argv[1] if len(sys.argv)>1 else "build/c100").resolve()
 
 
-def run(*args, data=b""):
-    p = subprocess.run([CC,*args],input=data,capture_output=True,timeout=15)
-    assert p.returncode == 0, (args, p.stderr)
+def run(*args, data=b"", status=0, cwd=None):
+    p = subprocess.run([CC,*args],input=data,capture_output=True,timeout=15,cwd=cwd)
+    assert p.returncode == status, (args, p.stderr, p.stdout[:400])
     return p.stdout
 
 
@@ -20,6 +21,17 @@ def msg(method, ident=None, **params):
     if ident is not None:
         obj["id"] = ident
     return json.dumps(obj).encode()
+
+
+def lsp_exchange(items):
+    data = b"".join(b"Content-Length: %d\r\n\r\n"%len(item)+item for item in items)
+    stream = io.BytesIO(run("lsp",data=data))
+    results = []
+    while header := stream.readline():
+        length = int(header.split(b":")[1])
+        assert stream.readline() == b"\r\n"
+        results.append(json.loads(stream.read(length)))
+    return results
 
 
 def lsp(src, content):
@@ -38,13 +50,7 @@ def lsp(src, content):
         msg("textDocument/didChange",textDocument=dict(doc,version=2),contentChanges=[{"text":content}]),
         msg("shutdown",6),msg("exit")
     ]
-    data = b"".join(b"Content-Length: %d\r\n\r\n"%len(item)+item for item in items)
-    stream = io.BytesIO(run("lsp",data=data))
-    results = []
-    while header := stream.readline():
-        length = int(header.split(b":")[1])
-        assert stream.readline() == b"\r\n"
-        results.append(json.loads(stream.read(length)))
+    results = lsp_exchange(items)
     assert len(results)==8,results
     assert not results[1]["params"]["diagnostics"]
     assert len(results[2]["result"])==2
@@ -62,9 +68,129 @@ def mcp(src):
     calls.append(msg("tools/call",6,name="c100_check",arguments={"file":"../outside.c100"}))
     data = run("mcp",src.parent,data=b"\n".join(calls)+b"\n")
     result = [json.loads(line) for line in data.splitlines()]
-    assert len(result)==6 and len(result[1]["result"]["tools"])==3
+    assert len(result) == 6
+    tools = result[1]["result"]["tools"]
+    assert {t["name"] for t in tools} == {
+        "c100_check", "c100_prove", "c100_index", "c100_search",
+        "c100_describe", "c100_examples", "c100_capabilities",
+    }
+    assert all(t["annotations"]["readOnlyHint"] for t in tools)
     assert all(r["result"]["structuredContent"]["ok"] for r in result[2:5])
     assert "error" in result[5]
+
+
+def discovery(folder):
+    # Compare the entire response across all interfaces at one revision.
+    queries = [
+        ("search", {"query": "empty slice"}),
+        ("describe", {"id": "std.slice.is_empty"}),
+        ("examples", {"id": "std.math"}),
+        ("capabilities", {}),
+        ("capabilities", {"target": "wasm32"}),
+        ("describe", {"id": "std.fs.read"}),
+    ]
+    cli = []
+    for command, params in queries:
+        args = [params[k] for k in ("query", "id") if k in params]
+        if "target" in params:
+            args += ["--target", params["target"]]
+        unavailable = "target" in params or params.get("id") == "std.fs.read"
+        cli.append(json.loads(run(command, *args, "--json", cwd=folder, status=int(unavailable))))
+    editor = lsp_exchange([msg("initialize", 0)] +
+                          [msg("c100/" + cmd, i, **args) for i, (cmd, args) in enumerate(queries, 1)] +
+                          [msg("shutdown", 9), msg("exit")])
+    assert "c100/search" in editor[0]["result"]["capabilities"]["experimental"]["c100"]["methods"]
+    assert [item["result"] for item in editor[1:-1]] == cli
+    agent = [msg("tools/call", i, name="c100_" + cmd, arguments=args)
+             for i, (cmd, args) in enumerate(queries)]
+    replies = run("mcp", folder, data=b"\n".join(agent) + b"\n").splitlines()
+    assert [json.loads(r)["result"]["structuredContent"] for r in replies] == cli
+    hits, entry, examples, caps, wasm, missing = cli
+    assert caps["runtimeABI"] == 2 and caps["capabilities"] == ["core"]
+    assert {"std.math", "std.core", "std.search", "std.slice"} <= set(caps["modules"])
+    assert wasm["availability"] == missing["availability"] == "unavailable"
+    assert not wasm["capabilities"] and wasm["indexRevision"] != caps["indexRevision"]
+    assert entry["indexRevision"] == hits["indexRevision"] == examples["indexRevision"]
+    assert [m["id"] for m in hits["matches"]] == [entry["id"]]
+    assert entry["verification"] == "verified" and entry["representation"] == "thin"
+    assert entry["modes"] == ["shared"] and entry["parameters"][0]["type"] == "slice<u8>"
+    assert entry["result"] == "bool" and entry["effects"] == [] and entry["allocation"] == "none"
+    assert entry["ensures"] == ["result == (bytes.len == 0)"] and entry["documentation"]
+    assert not json.loads(run("search", "read file", "--json"))["matches"]
+    code = "module demo; import std.slice; bool empty(slice<u8> b) { return slice.is_empty(b); }"
+    doc = {"uri": (folder / "demo.c100").as_uri()}
+    position = {"line": 0, "character": code.index("is_empty")}
+    items = lsp_exchange([
+        msg("initialize", 0),
+        msg("textDocument/didOpen", textDocument=dict(doc, text=code, version=1)),
+        msg("textDocument/hover", 1, textDocument=doc, position=position),
+        msg("textDocument/definition", 2, textDocument=doc, position=position),
+        msg("shutdown", 3), msg("exit")])
+    assert not items[1]["params"]["diagnostics"], items
+    assert entry["documentation"] in items[2]["result"]["contents"]["value"]
+    assert items[3]["result"][0]["uri"] == (ROOT / "std" / "slice.c100").as_uri()
+    # All examples associated with actually exported symbols compile and run.
+    published = set()
+    for module in caps["modules"]:
+        src = ROOT / (module.replace(".", "/") + ".c100")
+        index = json.loads(run("index", src))
+        library = json.loads(run("examples", module, "--json"))
+        for fn in index["api"]:
+            if fn["public"]:
+                described = json.loads(run("describe", fn["id"], "--json"))
+                assert all(described[k] == value for k, value in fn.items())
+                assert described["examples"]
+        for example in library["examples"]:
+            if example["id"] in published:
+                continue
+            published.add(example["id"])
+            source = ROOT / example["id"]
+            assert source.read_text() == example["source"]
+            assert json.loads(run("index", source))["revision"] == example["revision"]
+            run("run", source)
+            binary = folder / "published example"
+            run("build", source, "-o", binary, "--opt", "2")
+            subprocess.run([binary], check=True, timeout=10)
+    assert "examples/modules.c100" in published
+
+
+def summaries(src):
+    src.write_text("""module effects;
+type Op = fn(i32) -> i32;
+pub #noalloc i32 identity(i32 x) { return x; }
+pub i32 same(i32 x) { return x; }
+pub i32 apply(Op f) { return f(0); }
+pub i32 direct() { return identity(1); }
+pub i32 predicate(bool a, bool b)
+    #requires /* ( */ ((a && b) || (!a && !b))
+    { return 0; }
+""")
+    index = json.loads(run("index", src))
+    items = {entry["id"]: entry for entry in index["api"]}
+    assert items["effects.identity"]["effectSummary"] == {
+        "version": 1, "declared": ["external"], "inferred": [], "published": ["external"]
+    }
+    assert items["effects.same"]["effectSummary"]["published"] == []
+    assert items["effects.same"]["verification"] == "unknown"
+    assert items["effects.predicate"]["requires"] == ["(a && b) || (!a && !b)"]
+    assert items["effects.apply"]["effects"] == "unknown"
+    indirect, direct = index["calls"]
+    assert indirect["consumed"] == "declared" and indirect["effects"] == "unknown"
+    assert direct["consumed"] == "inferred" and direct["effects"] == []
+    assert direct["caller"] == "effects.direct" and direct["target"] == "effects.identity"
+    assert direct["size"] == 8 and direct["callingConvention"] == "c100"
+    revisions = set()
+    for mode, ty in [("shared", "i32*"), ("exclusive", "mut i32*")]:
+        src.write_text(f"module effects; pub i32 read({ty} x) {{return *x;}}")
+        fn = json.loads(run("index", src))["api"][0]
+        assert fn["id"] == "effects.read" and fn["modes"] == [mode]
+        revisions.add(fn["revision"])
+    assert len(revisions) == 2
+    sites = json.loads(run("index", ROOT / "examples/callables.c100"))["calls"]
+    closure = next(c for c in sites if c["callee"] == "add")
+    assert closure["representation"] == "closure" and closure["size"] == 16
+    assert [field["offset"] for field in closure["captures"]] == [0, 4, 8]
+    assert [field["mode"] for field in closure["captures"]] == ["copy", "copy", "shared"]
 
 
 with tempfile.TemporaryDirectory() as folder:
@@ -81,4 +207,6 @@ with tempfile.TemporaryDirectory() as folder:
     src.write_bytes(fmt)
     assert run("fmt",src)==fmt
     run("test",src)
-print("LSP, MCP, index, status, doc, fmt and test protocols passed")
+    discovery(Path(folder))
+    summaries(src)
+print("LSP, MCP, callable metadata, standard library discovery and CLI protocols passed")

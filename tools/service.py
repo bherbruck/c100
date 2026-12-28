@@ -1,6 +1,7 @@
 """Small stdio clients for the compiler's versioned diagnostics and symbol queries."""
 import argparse
 import bisect
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -23,6 +24,134 @@ def query(cmd, src, root=None):
     if proc.returncode not in (0, 1):
         raise ValueError(proc.stderr.decode(errors="replace").strip() or "compiler failed")
     return json.loads(proc.stdout)
+
+
+DISCOVERY = {"search": "query", "describe": "id", "examples": "id", "capabilities": None}
+
+
+def documentation(data, offset):
+    """Only adjacent documentation comments supply prose. No signature parsing."""
+    lines = data[:offset].rstrip(b" \t").splitlines()
+    comments = []
+    for line in reversed(lines):
+        if not line.lstrip().startswith(b"//"):
+            break
+        comments.append(line.lstrip()[2:].strip().decode())
+    return "\n".join(reversed(comments))
+
+
+def catalogue():
+    """Resolve the installed core and its examples afresh, independent of cwd."""
+    entries = {}
+    examples = []
+    profiles = set()
+    for src in sorted((ROOT / "std").glob("*.c100")):
+        index = query("index", src)
+        if not index["ok"]:
+            raise ValueError(f"cannot index {src.name}: {index['diagnostics']}")
+        profiles.add((index["target"], index["runtimeABI"]))
+        data = src.read_bytes()
+        for entry in index["api"]:
+            if not entry["public"]:
+                continue
+            entry["documentation"] = documentation(data, entry["start"])
+            entry["examples"] = []
+            entries[entry["id"]] = entry
+    if len(profiles) != 1:
+        raise ValueError("missing or inconsistent toolchain profile")
+    target, abi = profiles.pop()
+    for src in sorted((ROOT / "examples").glob("*.c100")):
+        index = query("index", src, ROOT)
+        if not index["ok"]:
+            raise ValueError(f"cannot index {src.name}: {index['diagnostics']}")
+        if not any(e["id"] == index["module"] + ".main" for e in index["api"]):
+            continue
+        used = sorted({s["id"] for s in index["symbols"]
+                       if not s["declaration"] and s.get("id") in entries})
+        if not used:
+            continue
+        name = src.relative_to(ROOT).as_posix()
+        for identifier in used:
+            entries[identifier]["examples"].append(name)
+        examples.append(dict(id=name, source=src.read_bytes().decode(), symbols=used,
+                             revision=index["revision"], target=target))
+    return target, abi, entries, examples
+
+
+def discovery(cmd, args):
+    field = DISCOVERY[cmd]
+    allowed = {"target"} | ({field} if field else set())
+    if (not isinstance(args, dict) or set(args) - allowed or
+            (field and field not in args) or
+            any(not isinstance(x, str) or not x.strip() for x in args.values())):
+        raise ValueError(f"expected {field or 'optional target'} for {cmd}")
+    host, abi, entries, examples = catalogue()
+    target = args.get("target", host)
+    # A presentation revision over all semantic and documentation inputs.
+    # Never use it to authorize reads or accept cached proof results.
+    payload = json.dumps([target, host, abi, entries, examples], sort_keys=True).encode()
+    rev = "i" + hashlib.blake2b(payload, digest_size=8).hexdigest()
+    modules = sorted({key.rsplit(".", 1)[0] for key in entries})
+    report = dict(schema=1, ok=True, diagnostics=[], target=target, runtimeABI=abi,
+                  revision=rev, indexRevision=rev, availability="available", targets=[host])
+    if target != host:
+        return dict(report, ok=False, availability="unavailable", modules=[], capabilities=[],
+                    reason=f"Unsupported target {target}. This toolchain supports {host}.")
+    if cmd == "capabilities":
+        caps = sorted({c for entry in entries.values() for c in (entry["capabilities"] or [])})
+        return dict(report, capabilities=caps, modules=modules)
+    if cmd == "search":
+        words = re.findall("[a-z0-9]+", args["query"].casefold())
+        def matches(entry):
+            text = " ".join((entry["id"], entry["signature"], entry["documentation"])).casefold()
+            return words and all(word in text for word in words)
+        return dict(report, matches=[entries[key] for key in sorted(entries) if matches(entries[key])])
+    key = args["id"]
+    if cmd == "describe" and key in entries:
+        return {**report, **entries[key]}
+    if cmd == "examples" and (key in modules or key in entries):
+        return dict(report, examples=[item for item in examples if any(
+            ref == key or ref.startswith(key + ".") for ref in item["symbols"])])
+    return dict(report, ok=False, availability="unavailable", modules=modules,
+                reason=f"{key} is unavailable for {target}. Installed modules: {', '.join(modules)}.")
+
+
+def discovery_cli(parser, args):
+    field = DISCOVERY[args.command]
+    if bool(args.file) != bool(field):
+        parser.error(f"{args.command} expects {field or 'no positional arguments'}")
+    fields = {field: args.file} if field else {}
+    if args.target is not None:
+        fields["target"] = args.target
+    result = discovery(args.command, fields)
+    if args.json:
+        print(json.dumps(result))
+    elif not result["ok"]:
+        print(result["reason"], file=sys.stderr)
+    elif args.command == "search":
+        for entry in result["matches"]:
+            print(entry["id"], entry["documentation"].split("\n")[0])
+    elif args.command == "describe":
+        print(result["id"], result["signature"].strip(), result["documentation"], sep="\n")
+    elif args.command == "examples":
+        for item in result["examples"]:
+            print(item["id"], item["source"], sep="\n")
+    else:
+        print(result["target"], *result["capabilities"], *result["modules"], sep="\n")
+    return int(not result["ok"])
+
+
+def tool(cmd):
+    props = {}
+    field = "file" if cmd in QUERIES else DISCOVERY[cmd]
+    if field:
+        props[field] = {"type": "string"}
+    if cmd in DISCOVERY:
+        props["target"] = {"type": "string"}
+    return dict(name="c100_" + cmd, description=f"C100 {cmd} query",
+                inputSchema={"type": "object", "properties": props,
+                             "required": [field] if field else [], "additionalProperties": False},
+                annotations={"readOnlyHint": True})
 
 
 def format_text(src):
@@ -58,8 +187,12 @@ class Document:
         self.lines = [0] + [i + 1 for i, b in enumerate(self.data) if b == 10]
         self.path = Path(unquote(urlparse(uri).path)).resolve()
         with tempfile.TemporaryDirectory(prefix="c100-editor-") as tmp:
-            src = Path(tmp) / self.path.name
-            src.write_bytes(self.data)
+            # Only a saved, canonical std file may declare its installed name.
+            if self.path.parent == ROOT / "std" and self.path.is_file() and self.path.read_bytes() == self.data:
+                src = self.path
+            else:
+                src = Path(tmp) / self.path.name
+                src.write_bytes(self.data)
             self.index = query("index", src, self.path.parent)
             self.symbols = self.index.get("symbols", [])
             self.diagnostics = [d for d in self.index["diagnostics"] if d["file"] == str(src)]
@@ -91,8 +224,19 @@ class Document:
         sym = self.locate(params["position"])
         if not sym:
             return None
+        target = Path(sym["file"]).resolve()
+        if (sym.get("id", "").startswith("std.") and target.parent == ROOT / "std"
+                and method == "textDocument/definition" and target != self.path):
+            # Resolve the ID again in case the library changed since didOpen.
+            current = Document(target.as_uri(), target.read_bytes().decode(), 0)
+            return [dict(uri=current.uri, range=current.span(item)) for item in current.symbols
+                    if item["declaration"] and item.get("id") == sym["id"]]
         if method == "textDocument/hover":
             value = sym.get("signature", sym["type"] + " " + sym["name"]).strip()
+            if sym.get("id", "").startswith("std.") and target.parent == ROOT / "std":
+                data = target.read_bytes()
+                if data[sym["definition"]:].startswith(value.encode()):
+                    value += "\n\n" + documentation(data, sym["definition"])
             return {"contents": {"kind": "plaintext", "value": value}, "range": self.span(sym)}
         key = (sym["file"], sym["definition"])
         return [dict(uri=self.uri, range=self.span(s)) for s in self.symbols
@@ -141,7 +285,11 @@ def language_server():
             if method == "initialize":
                 result = {"capabilities": {"textDocumentSync": 1, "positionEncoding": "utf-16",
                           "documentSymbolProvider": True, "hoverProvider": True,
-                          "referencesProvider": True, "definitionProvider": True}}
+                          "referencesProvider": True, "definitionProvider": True,
+                          "experimental": {"c100": {"schema": 1,
+                                           "methods": ["c100/" + q for q in DISCOVERY]}}}}
+            elif method.startswith("c100/") and method[5:] in DISCOVERY:
+                result = discovery(method[5:], params)
             elif method == "shutdown":
                 result = None
                 shutdown = True
@@ -191,17 +339,21 @@ def mcp(root):
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
-                result = {"tools": [dict(name="c100_" + cmd, description=f"C100 {cmd} query",
-                          inputSchema={"type": "object", "properties": {"file": {"type": "string"}},
-                                       "required": ["file"], "additionalProperties": False},
-                          annotations={"readOnlyHint": True}) for cmd in QUERIES]}
+                result = {"tools": [tool(name) for name in (*QUERIES, *DISCOVERY)]}
             elif method == "tools/call":
                 params = request["params"]
-                cmd = params["name"].removeprefix("c100_")
-                src = (root / params["arguments"]["file"]).resolve()
-                if cmd not in QUERIES or src.suffix != ".c100" or root not in src.parents:
-                    raise ValueError("expected a C100 file inside the project")
-                report = query(cmd, src, root)
+                name = params["name"]
+                if not isinstance(name, str) or not name.startswith("c100_"):
+                    raise ValueError("unknown C100 query")
+                cmd = name.removeprefix("c100_")
+                args = params.get("arguments", {})
+                if cmd in DISCOVERY:
+                    report = discovery(cmd, args)
+                else:
+                    src = (root / args["file"]).resolve()
+                    if cmd not in QUERIES or src.suffix != ".c100" or root not in src.parents:
+                        raise ValueError("expected a C100 file inside the project")
+                    report = query(cmd, src, root)
                 result = {"content": [{"type": "text", "text": json.dumps(report)}],
                           "structuredContent": report, "isError": not report["ok"]}
             else:
@@ -214,10 +366,23 @@ def mcp(root):
 
 
 def main():
+    global CC
     parser = argparse.ArgumentParser(prog="c100")
-    parser.add_argument("command", choices=("lsp", "mcp", "test", "status", "doc", "fmt"))
-    parser.add_argument("file", type=Path, nargs="?")
-    args = parser.parse_args()
+    argv = sys.argv[1:]
+    if argv[:1] == ["--compiler"] and len(argv) >= 2:
+        CC = Path(argv[1]).resolve(strict=True)
+        argv = argv[2:]
+    parser.add_argument("command", choices=("lsp", "mcp", "test", "status", "doc", "fmt", *DISCOVERY))
+    parser.add_argument("file", nargs="?")
+    parser.add_argument("--target")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    if args.command in DISCOVERY:
+        return discovery_cli(parser, args)
+    if args.target is not None:
+        parser.error("--target is available on discovery queries")
+    if args.file:
+        args.file = Path(args.file)
     if args.command == "lsp":
         return language_server()
     if args.command == "mcp":
@@ -225,8 +390,8 @@ def main():
     if args.command == "test" and not args.file:
         return subprocess.call([sys.executable, ROOT / "tools/test.py", "--compiler", CC])
     if args.command == "status" and not args.file:
-        print(json.dumps({"schema": 1, "compiler": str(CC), "target": "x86_64-pc-linux-gnu",
-                          "runtimeABI": 1, "queries": list(QUERIES)}))
+        profile = discovery("capabilities", {})
+        print(json.dumps(dict(profile, compiler=str(CC), queries=[*QUERIES, *DISCOVERY])))
         return 0
     if not args.file:
         parser.error("expected a file")
@@ -240,12 +405,13 @@ def main():
         print(json.dumps(index))
         return int(not index["ok"])
     print("#", index["module"])
-    for s in index["symbols"]:
-        if s["declaration"] and s["kind"] == "function":
-            print(f'\n## {s["name"]}\n\n```c\n{s["signature"].strip()}\n```')
-            effects = [name for bit, name in ((1, "allocation"), (2, "external effects"))
-                       if s["effects"] & bit]
-            print("\n" + (", ".join(effects) if effects else "No inferred external effects"))
+    data = args.file.read_bytes()
+    for entry in index["api"]:
+        name = entry["id"].rsplit(".", 1)[1]
+        print(f'\n## {name}\n\n```c\n{entry["signature"].strip()}\n```')
+        print(documentation(data, entry["start"]))
+        effects = entry["effectSummary"]["inferred"]
+        print("\nInferred effects", effects if isinstance(effects, str) else ", ".join(effects) or "none")
     return 0
 
 

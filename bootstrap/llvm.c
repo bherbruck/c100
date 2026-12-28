@@ -97,6 +97,16 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
         line("  %%v%u = add i64 %%v%u, %" PRIu64 "\n", z, a, x.imm*8);
         store(e, x.dst, z);
         break;
+    case K_PACK: case K_UNPACK: {
+        unsigned addr = load(e,x.a), local = ptr(e,x.dst);
+        unsigned remote = ++e->id;
+        line("  %%v%u = inttoptr i64 %%v%u to ptr\n",remote,addr);
+        bool pack = x.op == K_PACK;
+        line("  %%v%u = getelementptr i8, ptr %%v%u, i64 %u\n",z,pack?local:remote,x.b);
+        line("  call void @llvm.memmove.p0.p0.i64(ptr %%v%u, ptr %%v%u, i64 %" PRIu64 ", i1 false)\n",
+             pack?z:local,pack?remote:z,x.imm);
+        break;
+    }
     case K_COPY: case K_LOAD: case K_STORE:
         if (x.op == K_LOAD) {
             b = load(e, x.a);
@@ -198,7 +208,7 @@ static void bridge(Emitter *e, Function *f) {
 
 void emit_llvm(Program *p, FILE *out, bool host, bool shared) {
     Emitter state = {out,0}, *e = &state;
-    line("target triple = \"x86_64-pc-linux-gnu\"\n"
+    line("target triple = \"" C100_TARGET "\"\n"
          "declare void @llvm.memmove.p0.p0.i64(ptr,ptr,i64,i1)\n"
          "declare ptr @rt_enter(ptr,i32,i64,i64)\ndeclare void @rt_leave(ptr)\n"
          "declare void @rt_fail(ptr,i32,i64,i64) noreturn\n"

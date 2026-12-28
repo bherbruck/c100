@@ -9,7 +9,7 @@
 typedef enum {
     K_CONST, K_COPY, K_ADDR, K_LOAD, K_STORE, K_OFFSET, K_INDEX, K_VIEW,
     K_OP, K_CAST, K_GUARD, K_BRANCH, K_JUMP, K_CALL, K_RET,
-    K_ALLOC, K_FREE, K_MARK, K_RELEASE
+    K_ALLOC, K_FREE, K_MARK, K_RELEASE, K_PACK, K_UNPACK
 } Op;
 
 typedef struct {
@@ -34,6 +34,14 @@ typedef struct {
     unsigned count, reused;
 } Program;
 
+/* Native values use eight-byte frame cells. Environment fields themselves
+   use natural alignment. Offsets and sizes below are in bytes. */
+unsigned storage_cells(Type *);
+unsigned capture_offset(Node *);
+unsigned capture_size(Node *);
+unsigned capture_alignment(Node *);
+unsigned closure_size(Type *);
+unsigned closure_alignment(Type *);
 Program *lower(Context *ctx, Program *previous);
 void dump_ir(Program *p, FILE *out);
 void emit_llvm(Program *p, FILE *out, bool host, bool shared);

@@ -38,6 +38,9 @@ def main():
             ["build/c100", "check", "examples/callback.c100", "--json"],
             ["build/c100", "build", "examples/midpoint.c100", "-o", "build/smoke", "--opt", "2"],
             ["build/smoke"],
+            ["build/c100", "run", "examples/modules.c100"],
+            ["build/c100", "run", "examples/callables.c100"],
+            ["build/c100", "describe", "std.slice.is_empty", "--json"],
             ["build/c100", "doc", "examples/ownership.c100"],
             ["build/stage3", "check", "tests/cases/min.c100", "--json"],
         ]:

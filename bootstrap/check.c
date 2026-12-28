@@ -35,12 +35,14 @@ typedef struct {
 } Symbols;
 
 typedef struct Edge {
-    Node *caller, *callee;
+    EffectSummary *caller;
+    const EffectSummary *callee;
     struct Edge *next;
 } Edge;
 
 typedef struct Conversion {
-    Node *at, *source;
+    Node *at;
+    const EffectSummary *source;
     unsigned required;
     struct Conversion *next;
 } Conversion;
@@ -86,7 +88,7 @@ static bool owner(Type *t) {
 }
 
 static bool closure(const Type *t) {
-    return t->kind == TY_FN && t->decl->captures;
+    return t->kind == TY_FN && t->representation == CALL_CLOSURE;
 }
 
 static void storable(Checker *c, Node *n, Type *t) {
@@ -186,7 +188,8 @@ static bool equal_expr(Comparison *m, Node *a, Node *b) {
 }
 
 static bool signature(Comparison *m, const Type *a, const Type *b) {
-    if (closure(a) || closure(b)) return a == b;
+    if (a->representation != b->representation) return false;
+    if (closure(a)) return a->decl == b->decl;
     if (!compare_types(m,a->elem,b->elem)) return false;
     Node *x = a->decl->params, *y = b->decl->params;
     for (; x && y; x=x->next,y=y->next)
@@ -239,9 +242,10 @@ static uint64_t storage(Checker *c, Node *at, Type *t) {
             if (field > INT64_MAX - size) BAD(at,"Record size overflows target address space");
             size += field;
         }
-        return t->decl->value = size ? size : 1;
+        return t->decl->value = size ? size : 8;
     }
-    return t->kind == TY_FN ? 16 : 8;
+    /* Only thin, one-cell callable values may occur in aggregate storage. */
+    return 8;
 }
 
 static uint64_t decimal(Checker *c, Node *n, const char *digits) {
@@ -318,6 +322,11 @@ static Type *resolve(Checker *c, Node *n) {
         t->decl = n;
         t->flags = n->flags & (F_PURE | F_NOALLOC | F_TERMINATES);
         if (t->flags & F_PURE) t->flags |= F_NOALLOC;
+        t->representation = n->captures ? CALL_CLOSURE : CALL_THIN;
+        t->effects.declared = (t->flags & F_PURE) ? 0 :
+            (t->flags & F_NOALLOC) ? EFFECT_EXTERNAL : EFFECT_UNKNOWN;
+        if (n->kind == N_FN_TYPE) t->effects.inferred = EFFECT_UNKNOWN;
+        t->effects.published = t->effects.declared;
         t->elem = resolve(c,n->type_ref);
         include_type(c,n,t,t->elem);
         if (borrowed(t->elem)) RESOURCE(n,"Cannot return a borrow");
@@ -356,14 +365,21 @@ static void literal(Checker *c, Node *n, Type *t) {
     n->value = negative ? (-v & mask(t)) : v;
 }
 
-static unsigned permitted(unsigned flags) {
-    if (flags & F_PURE) return 0;
-    return EFFECT_EXTERNAL | ((flags & F_NOALLOC) ? 0 : EFFECT_ALLOC);
-}
-
-static bool direct(Node *n) {
+bool is_direct_callee(const Node *n) {
+    if (!n || !n->type || n->type->kind != TY_FN) return false;
     return n->kind == N_LAMBDA || (n->binding && n->binding->kind == N_FUNC)
         || closure(n->type);
+}
+
+/* A materialized slot can be reassigned. Keep its invocation signature,
+ * but never publish the initializer's implementation as a slot guarantee. */
+static Type *slot_type(Checker *c, Type *t) {
+    if (t->kind != TY_FN || closure(t) || t->decl->kind == N_FN_TYPE) return t;
+    Type *slot = arena_alloc(c->ctx,sizeof *slot);
+    *slot = *t;
+    slot->effects.inferred = EFFECT_UNKNOWN;
+    slot->effects.published = slot->effects.declared;
+    return slot;
 }
 
 static bool assignable(Checker *c, Node *n, Type *target, Type *src) {
@@ -373,17 +389,17 @@ static bool assignable(Checker *c, Node *n, Type *target, Type *src) {
     m.used = m.calls = 0;
     if (!signature(&m,target,src)) return false;
     if ((target->flags & F_TERMINATES) && !(src->flags & F_TERMINATES)) return false;
-    unsigned required = permitted(target->flags);
-    if (!(permitted(src->flags) & ~required)) return true;
-    if (!direct(n)) return false;
+    unsigned required = target->effects.declared;
+    if (!(src->effects.declared & ~required)) return true;
+    if (!is_direct_callee(n)) return false;
     Conversion *p = arena_alloc(c->ctx,sizeof *p);
-    *p = (Conversion){n,src->decl,required,c->conversions};
+    *p = (Conversion){n,&src->effects,required,c->conversions};
     c->conversions = p;
     return true;
 }
 
 static void effect(Checker *c, unsigned effects) {
-    if (c->fn) c->fn->effects |= effects;
+    if (c->fn) c->fn->type->effects.inferred |= effects;
 }
 
 static bool place(Node *n, bool writable) {
@@ -431,7 +447,9 @@ static Type *builtin(Checker *c, Node *n, Type *expected) {
         }
         Type *t = type(c,TY_PTR,"pointer");
         t->flags = region ? F_MUT : F_OWN;
-        t->elem = value(c,a,expected && expected->kind == TY_PTR ? expected->elem : NULL);
+        Type *hint = expected && expected->kind == TY_PTR ? expected->elem : NULL;
+        Type *payload = value(c,a,hint);
+        t->elem = hint ? hint : slot_type(c,payload);
         storable(c,a,t->elem);
         include_type(c,n,t,t->elem);
         effect(c,EFFECT_ALLOC);
@@ -477,10 +495,12 @@ static Type *call(Checker *c, Node *n, Type *expected) {
         p = p->next;
     }
     if (p) BAD(n,"Too few arguments");
-    if (!direct(n->left)) effect(c,permitted(f->flags));
+    /* Indirect slots promise only their declaration. Direct calls can use
+     * the narrower fixed point because their target is statically known. */
+    if (!is_direct_callee(n->left)) effect(c,f->effects.declared);
     else {
         Edge *e = arena_alloc(c->ctx,sizeof *e);
-        *e = (Edge){c->fn,f->decl,c->edges};
+        *e = (Edge){&c->fn->type->effects,&f->effects,c->edges};
         c->edges = e;
     }
     return f->elem;
@@ -592,7 +612,7 @@ static Type *aggregate(Checker *c, Node *n, Type *expected) {
         Type *t = type(c,TY_ARRAY,"array");
         if (expected && expected->kind == TY_ARRAY) t->elem = expected->elem;
         if (!t->elem) EACH(a,n->args) if (!untyped(a)) {
-            t->elem = value(c,a,NULL);
+            t->elem = slot_type(c,value(c,a,NULL));
             break;
         }
         EACH(a,n->args) {
@@ -762,7 +782,7 @@ static bool statement(Checker *c, Node *n) {
     case N_LOCAL: {
         Type *expected = n->type_ref ? resolve(c,n->type_ref) : NULL;
         Type *actual = value(c,n->left,expected);
-        n->type = expected ? expected : actual;
+        n->type = expected ? expected : slot_type(c,actual);
         bind(c,n,false);
         break;
     }
@@ -843,7 +863,7 @@ static void function(Checker *c, Node *n) {
     }
     c->fn = n;
     if (c->ctx->host && n->name && !strncmp(n->name,"io_",3))
-        effect(c,EFFECT_ALLOC | EFFECT_EXTERNAL);
+        effect(c,EFFECT_UNKNOWN);
     c->locals = NULL;
     c->loops = 0;
     EACH(cap,n->captures) bind(c,cap,false);
@@ -873,21 +893,24 @@ static void effects(Checker *c) {
     do {
         changed = false;
         for (Edge *e=c->edges; e; e=e->next) {
-            unsigned incoming = e->callee->effects & ~e->caller->effects;
+            unsigned incoming = e->callee->inferred & ~e->caller->inferred;
             if (incoming) {
-                e->caller->effects |= incoming;
+                e->caller->inferred |= incoming;
                 changed = true;
             }
         }
     } while (changed);
     for (Symbol *s=c->functions; s; s=s->next) {
         Node *n = s->decl;
-        if (n->effects & ~permitted(n->flags))
+        EffectSummary *summary = &n->type->effects;
+        if (summary->declared == EFFECT_UNKNOWN) summary->published = summary->inferred;
+        n->effects = summary->inferred;
+        if (summary->inferred & ~summary->declared)
             FAIL(n,"E0600","Function violates its %s promise",
                  n->flags & F_PURE ? "#pure" : "#noalloc");
     }
     for (Conversion *p=c->conversions; p; p=p->next)
-        if (p->source->effects & ~p->required) FAIL(p->at,"E0600","Incompatible function effects");
+        if (p->source->inferred & ~p->required) FAIL(p->at,"E0600","Incompatible function effects");
 }
 
 static void check(Checker *c, Module *root, bool require_main) {

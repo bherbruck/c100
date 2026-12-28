@@ -233,7 +233,11 @@ static char *path(Parser *p, bool full) {
     if (!is(p->token, ".")) return name;
     do {
         advance(p);
-        id(p);
+        /* The portable module std.slice uses the existing type keyword
+           contextually, without reserving any additional identifier. */
+        if (full && is(first,"std") && is(p->token,"slice") && p->token == first->next->next)
+            advance(p);
+        else id(p);
     } while (full && is(p->token, "."));
     char *s = arena_alloc(p->ctx, p->end - first->span.start + 1);
     size_t i = 0;
@@ -279,6 +283,7 @@ static Node *clauses(Parser *p, bool loop) {
         else break;
         Node *n = node(p, k);
         advance(p);
+        n->clause_offset = p->token->span.end - n->span.start;
         n->left = parenthesized(p);
         *tail = finish(p, n);
         tail = &n->next;
@@ -400,6 +405,8 @@ static Node *atom(Parser *p) {
         n->type_ref = base(p);
         expect(p, ">");
         n->left = parenthesized(p);
+    } else if (is(t,"slice") && is(t->next,".")) {
+        n->name = advance(p);
     } else if (t->kind == ID) {
         if (is(t->next, "{") || (is(t->next, ".") && is(t->next->next->next, "{"))) {
             n->kind = N_RECORD;
@@ -515,6 +522,7 @@ static bool function_local(Token *t) {
 /* T * p = ... and T[N] p = ... are declarations only when the full
  * prefix matches. Otherwise parse the multiplication or subscript. */
 static bool local(Token *t) {
+    if (is(t,"slice") && is(t->next,".")) return false;
     if (is(t, "fn")) return function_local(t);
     if (t->kind != ID)
         return t->kind == PRIMITIVE || is(t, "auto") || is(t, "const") ||
@@ -648,6 +656,7 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
         Node *copy = arena_alloc(p->ctx,sizeof(*copy));
         copy->kind = n->kind;
         copy->height = n->height;
+        copy->clause_offset = n->clause_offset;
         copy->flags = n->flags;
         copy->module = p->module;
         copy->span = (Span){p->module->source, offset+(n->span.start-base), offset+(n->span.end-base)};

@@ -22,6 +22,12 @@ static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args
         vm->out.span = x.span;
         if (!vm->fuel--) rt_fail(m, FUEL, s, e);
         switch (x.op) {
+        case K_PACK:
+            memcpy((unsigned char *)d+x.b, (void *)(uintptr_t)*a, x.imm);
+            break;
+        case K_UNPACK:
+            memcpy(d, (unsigned char *)(uintptr_t)*a+x.b, x.imm);
+            break;
         case K_CONST: *d = x.imm; break;
         case K_COPY: memmove(d, a, x.imm*8); break;
         case K_ADDR: *d = (uintptr_t)a; break;

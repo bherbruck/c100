@@ -122,11 +122,15 @@ static int shrink(Witness *w) {
     return reductions;
 }
 
+/* The operation stream affects the fuel, coverage and path recorded below.
+ * Refuse to replay a witness using a different VM layout or host target. */
+#define WITNESS_PROFILE "\"target\":\"" C100_TARGET "\",\"vm\":\"c100-ir64-v%d\","
+
 static void write_witness(FILE *f, const Witness *w) {
-    fprintf(f, "{\"schema\":1,\"revision\":\"r%016" PRIx64 "\",\"target\":\"c100-ir64-v1\","
+    fprintf(f, "{\"schema\":1,\"revision\":\"r%016" PRIx64 "\"," WITNESS_PROFILE
             "\"module\":\"%s\",\"function\":\"%s\",\"seed\":%" PRIu64 ",\"fuel\":%" PRIu64
             ",\"memory\":134217728,\"args\":[",
-            w->c->revision, w->fn->module->name, w->fn->name, w->seed, w->fuel);
+            w->c->revision, C100_RUNTIME_ABI, w->fn->module->name, w->fn->name, w->seed, w->fuel);
     for (unsigned i = 0; i < w->count; i++) {
         Type *t = w->types[i];
         uint64_t x = w->input.v[i];
@@ -182,9 +186,9 @@ static bool read_witness(const char *file, Witness *w) {
     bool io = !ferror(f);
     if (fclose(f) || !io || length == MAX_BYTES || memchr(buf, 0, length)) return false;
     buf[length] = 0;
-    char prefix[96];
+    char prefix[160];
     snprintf(prefix, sizeof prefix, "{\"schema\":1,\"revision\":\"r%016" PRIx64
-             "\",\"target\":\"c100-ir64-v1\",\"module\":\"", w->c->revision);
+             "\"," WITNESS_PROFILE "\"module\":\"", w->c->revision, C100_RUNTIME_ABI);
     const char *s = buf;
     if (!take(&s, prefix) || !take(&s, w->c->modules->name) ||
         !take(&s, "\",\"function\":\"")) return false;

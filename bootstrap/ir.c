@@ -32,22 +32,70 @@ static void limit(Builder *b) {
     longjmp(b->stop, 1);
 }
 
-static unsigned width(Builder *b, Type *t) {
-    uint64_t n = 0;
+unsigned capture_offset(Node *p) { return p->capture_byte_offset; }
+
+unsigned capture_alignment(Node *p) {
+    if (p->flags & F_REF) return 8;
+    Type *t = p->type;
+    if (t->kind == TY_BOOL) return 1;
+    if (t->kind == TY_INT || t->kind == TY_ENUM) return t->bits/8;
+    return 8;
+}
+
+unsigned capture_size(Node *p) {
+    if ((p->flags & F_REF) || p->type->bits) return capture_alignment(p);
+    return 8*storage_cells(p->type);
+}
+
+static unsigned aligned(unsigned n, unsigned align) {
+    return (n+align-1) & ~(align-1);
+}
+
+unsigned closure_size(Type *t) {
+    if (t->representation == CALL_THIN) return 8;
+    Node *decl = t->decl;
+    if (decl->closure_bytes) return decl->closure_bytes;
+    unsigned n = 0, max_align = 1;
+    for (Node *p = decl->captures; p; p = p->next) {
+        unsigned align = capture_alignment(p);
+        if (max_align < align) max_align = align;
+        n = aligned(n,align);
+        p->capture_byte_offset = n;
+        unsigned size = capture_size(p);
+        if (!size || size > 8*FRAME_LIMIT-n) return 0;
+        n += size;
+    }
+    decl->closure_align = max_align;
+    return decl->closure_bytes = aligned(n,max_align);
+}
+
+unsigned closure_alignment(Type *t) {
+    if (t->representation == CALL_THIN) return 8;
+    return closure_size(t) ? t->decl->closure_align : 0;
+}
+
+unsigned storage_cells(Type *t) {
     switch (t->kind) {
-    case TY_ARRAY:
-        n = width(b, t->elem);
-        if (!t->length || t->length > FRAME_LIMIT / n) limit(b);
-        return (unsigned)(t->length*n);
-    case TY_STRUCT:
-        for (Node *f = t->decl->params; f; f = f->next) {
-            n += width(b, f->type);
-            if (n > FRAME_LIMIT) limit(b);
-        }
-        return n ? (unsigned)n : 1;
-    case TY_FN: case TY_SLICE: return 2;
+    case TY_ARRAY: {
+        unsigned elem = storage_cells(t->elem);
+        if (!elem || t->length > FRAME_LIMIT / elem) return 0;
+        return (unsigned)(t->length*elem);
+    }
+    case TY_STRUCT: {
+        /* Sema checked and memoized the record's padded size. */
+        uint64_t size = t->decl->value;
+        return size > 8*FRAME_LIMIT ? 0 : (unsigned)((size+7)/8);
+    }
+    case TY_FN: return (closure_size(t)+7)/8;
+    case TY_SLICE: return 2;
     default: return 1;
     }
+}
+
+static unsigned width(Builder *b, Type *t) {
+    unsigned w = storage_cells(t);
+    if (!w) limit(b);
+    return w;
 }
 
 static unsigned slots(Builder *b, unsigned count) {
@@ -175,9 +223,15 @@ static unsigned call(Builder *b, Node *n, unsigned r) {
         }
         return r;
     }
-    unsigned fn = expr(b, n->left);
+    /* Evaluate the callee before any argument. Only a concrete closure
+       needs an environment. Its implementation is known from its type. */
+    unsigned callee = expr(b, n->left), fn = callee;
+    Type *type = n->left->type;
+    if (type->representation == CALL_CLOSURE)
+        fn = constant(b,n,((Function *)type->decl->codegen)->id);
     unsigned input = slots(b, 1);
-    emit(b, n, K_COPY, input, fn+1, 0, 1);
+    if (type->representation == CALL_CLOSURE) emit(b,n,K_ADDR,input,callee,0,0);
+    else emit(b,n,K_CONST,input,0,0,0);
     for (Node *p = a; p; p = p->next) slots(b, width(b, p->type));
     unsigned dest = input+1;
     for (; a; a = a->next) {
@@ -208,7 +262,6 @@ static unsigned expr(Builder *b, Node *n) {
             emit(b, n, K_CONST, r, 0, 0, d->value);
         } else if (d->kind == N_FUNC) {
             emit(b, n, K_CONST, r, 0, 0, ((Function *)d->codegen)->id);
-            emit(b, n, K_CONST, r+1, 0, 0, 0);
         } else {
             a = place(b, n);
             emit(b, n, K_LOAD, r, a, 0, size);
@@ -261,20 +314,16 @@ static unsigned expr(Builder *b, Node *n) {
         break;
     case N_LAMBDA: {
         Function *fn = declare(b, n);
-        emit(b, n, K_CONST, r, 0, 0, fn->id);
         if (!n->captures) {
-            emit(b, n, K_CONST, r+1, 0, 0, 0);
+            emit(b, n, K_CONST, r, 0, 0, fn->id);
             break;
         }
-        unsigned env = b->fn->slots;
-        for (Node *p = n->captures; p; p = p->next)
-            slots(b, p->flags & F_REF ? 1 : width(b, p->type));
-        emit(b, n, K_ADDR, r+1, env, 0, 0);
+        /* Only the inline payload is stored. No per-instance code word,
+           allocation, or indirection through another closure value. */
         for (Node *p = n->captures; p; p = p->next) {
-            a = variable(b, p, p->binding);
-            unsigned w = p->flags & F_REF ? 1 : width(b, p->type);
-            emit(b, p, p->flags & F_REF ? K_COPY : K_LOAD, env, a, 0, w);
-            env += w;
+            unsigned ptr = variable(b, p, p->binding);
+            if (p->flags & F_REF) ptr = address(b,p,ptr);
+            emit(b,p,K_PACK,r,ptr,capture_offset(p),capture_size(p));
         }
         break;
     }
@@ -392,14 +441,11 @@ static void function(Builder *b, Function *f) {
             emit(b, p, K_COPY, local->entry, local->slot, 0, w);
         }
     }
-    unsigned off = 0;
     for (Node *p = decl->captures; p; p = p->next) {
         unsigned w = p->flags & F_REF ? 1 : width(b, p->type);
-        unsigned at = slots(b, w), ptr = slots(b, 1);
+        unsigned at = slots(b, w);
         bind(b, p, at);
-        emit(b, p, K_OFFSET, ptr, 0, 0, off);
-        emit(b, p, K_LOAD, at, ptr, 0, w);
-        off += w;
+        emit(b,p,K_UNPACK,at,0,capture_offset(p),capture_size(p));
     }
     for (Node *p = decl->clauses; p; p = p->next)
         if (p->kind == N_REQUIRES) guard(b, p, REQUIRE);
@@ -458,7 +504,10 @@ static bool valid(Function *f, Ins x) {
     case K_GUARD: return x.imm >= CHECK && x.imm <= INVARIANT;
     case K_BRANCH: return x.b <= 1 && x.imm < f->count;
     case K_JUMP: return x.imm < f->count;
-    case K_CALL: return range(f,x.a,2) && range(f,x.b,x.imm);
+    case K_CALL: return range(f,x.b,x.imm);
+    case K_PACK: return x.imm && x.b+x.imm <= 8*(f->slots-x.dst);
+    case K_UNPACK: return x.imm && x.b+x.imm <= closure_size(f->decl->type)
+                          && range(f,x.dst,(x.imm+7)/8);
     case K_RET: return !x.imm || (x.imm == f->result && range(f,x.a,x.imm));
     case K_CONST: case K_ADDR: case K_OFFSET: case K_FREE: case K_MARK: case K_RELEASE: return true;
     }
@@ -499,9 +548,11 @@ Program *lower(Context *ctx, Program *previous) {
 
 void dump_ir(Program *p, FILE *out) {
     static const char *const ops[] = {"const","copy","addr","load","store","offset",
-        "index","view","op","cast","guard","branch","jump","call","ret","alloc","free","mark","release"};
+        "index","view","op","cast","guard","branch","jump","call","ret","alloc","free","mark","release","pack","unpack"};
     for (Function *f = p->first; f; f = f->next) {
-        fprintf(out, "fn %u %s slots=%u\n", f->id, f->decl->name ? f->decl->name : "<lambda>", f->slots);
+        fprintf(out, "fn %u %s slots=%u input=%u result=%u callable_bytes=%u\n",
+                f->id, f->name ? f->name : "<lambda>", f->slots, f->input,
+                f->result, closure_size(f->decl->type));
         for (unsigned i = 0; i < f->count; ++i) {
             Ins x = f->code[i];
             fprintf(out, "%5u %-8s %u %u %u %" PRIu64 " [%zu,%zu)\n",

@@ -49,10 +49,11 @@ The reference run used GCC 14.2, Clang 19.1.7 and Python 3.12.14 on Debian 13. K
 
 | Area | Where to start |
 | --- | --- |
+| Addendum | [Revision 2](spec/C100-Addendum-001.md), [implemented and deferred features](docs/addendum-001.md) |
 | Language | [Draft reference](spec/language.md), [grammar](spec/grammar.md) and [checker decisions](docs/semantics.md) |
 | Execution | [Driver, IR, runtime and command reference](bootstrap/README.md), [trap codes](runtime/README.md) |
-| Functions and storage | [Callbacks](examples/callback.c100), [records and views](examples/ledger.c100), [loans and closures](examples/ownership.c100), [regions](examples/regions.c100) |
-| Library | [Checked math and binary search](std/README.md), [module imports](examples/modules.c100) |
+| Functions and storage | [Function values and closure layouts](examples/callables.c100), [callbacks](examples/callback.c100), [records and views](examples/ledger.c100), [loans and closures](examples/ownership.c100), [regions](examples/regions.c100) |
+| Library | [Portable modules](std/README.md), [API discovery](docs/discovery.md), [module imports](examples/modules.c100) |
 | Live development | [Interpreter and native reload, editor and MCP protocol](docs/live.md), [measurements](bench/results.md) |
 | Verification | [Counterexamples, replay, strict and exhaustive verification](docs/verification.md), [loop termination](examples/count.c100) |
 | Self-hosting | [Frozen profile and reproducibility](compiler/README.md), [C100 compiler source](compiler/seed.c100), [host ABI](docs/ffi.md) |
@@ -61,4 +62,4 @@ The [original roadmap](docs/roadmap.md) and [compiler design](docs/compiler.md) 
 
 No project license has been selected.
 
-[Generic functions](docs/generics.md) and [typed macros](docs/macros.md) are separate design proposals. Their syntax remains reserved.
+[Generic functions](docs/generics.md) and [typed macros](docs/macros.md) are separate design proposals. The current compilers do not implement those extensions.

@@ -2,23 +2,60 @@
 #include "driver.h"
 #include <dlfcn.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-/* Revisions publish at the boundary between requests. No pointers into a
-   discarded arena or shared object are retained by a host handle. */
+/* A session is the cache namespace. All calls are synchronous and use
+   the private C100 calling convention. Switching target, ABI or execution
+   mode would invalidate both the stored entries and their dependencies. */
+typedef struct {
+    const char *target, *opt;
+    unsigned runtime_abi, effect_version;
+    bool native, host;
+} Configuration;
+
+static bool same_config(Configuration a, Configuration b) {
+    return a.runtime_abi == b.runtime_abi && a.effect_version == b.effect_version &&
+           a.native == b.native && a.host == b.host && !strcmp(a.target,b.target) &&
+           !strcmp(a.opt,b.opt);
+}
+
+typedef struct Site {
+    Function *owner;
+    const char *anchor;
+    bool ambiguous;
+    struct Site *next;
+} Site;
+
+/* The active generation owns its code, table, layout and visible slots.
+   A host handle contains only a slot number, never an image address. */
 typedef struct {
     Context ctx;
+    Configuration config;
     Program *p;
+    Site *sites;
+    bool *visible;
     void *image;
     unsigned rev;
 } Snapshot;
 
+static bool interface(Type *a, Type *b) {
+    return a && b && a->kind == TY_FN && b->kind == TY_FN &&
+           a->representation == b->representation &&
+           a->effects.published == b->effects.published && a->flags == b->flags;
+}
+
+/* Check source modes, qualified type names, result and ordered contracts.
+   Sema always runs on the new body. Neither the unoptimized caller IR nor
+   the call-free proof cache consumes a callee's narrower inferred effects. */
 static bool shape(Node *a, Node *b, bool top) {
     for (; a && b; a=a->next, b=b->next) {
-        if (a->kind != b->kind || a->flags != b->flags || a->effects != b->effects ||
+        if (a->kind != b->kind || a->flags != b->flags ||
             !!a->name != !!b->name || (a->name && strcmp(a->name,b->name))) return false;
+        if ((a->kind == N_FUNC || a->kind == N_FN_TYPE) && !interface(a->type,b->type))
+            return false;
         if (!shape(a->params,b->params,false) || !shape(a->type_ref,b->type_ref,false) ||
             !shape(a->clauses,b->clauses,false) || !shape(a->left,b->left,false) ||
             !shape(a->right,b->right,false) || !shape(a->args,b->args,false) ||
@@ -36,16 +73,104 @@ bool compatible(Context *a, Context *b) {
     return x == y;
 }
 
-static bool environments(Program *a, Program *b) {
-    Function *x=a->first,*y=b->first;
+/* Types in different snapshots cannot be compared by pointer. All module
+   definitions have already matched, so a nominal type needs its module
+   and declaration name. Inferred arrays and borrows need their elements. */
+static bool field_type(Type *a, Type *b) {
+    if (a->kind != b->kind || a->flags != b->flags || a->length != b->length ||
+        strcmp(a->name,b->name)) return false;
+    switch (a->kind) {
+    case TY_ARRAY: case TY_PTR: case TY_SLICE: return field_type(a->elem,b->elem);
+    case TY_STRUCT: case TY_ENUM:
+        return !strcmp(a->decl->module->name,b->decl->module->name);
+    case TY_FN:
+        return interface(a,b) && !strcmp(a->decl->module->name,b->decl->module->name) &&
+               shape(a->decl->params,b->decl->params,false) &&
+               shape(a->decl->type_ref,b->decl->type_ref,false) &&
+               shape(a->decl->clauses,b->decl->clauses,false);
+    default: return true;
+    }
+}
+
+/* Anchor a lambda to a unique local initializer or direct return in its
+   enclosing function. No byte offset or ordinal alone establishes identity.
+   Repeated names in sibling blocks and multiple direct returns are ambiguous. */
+static void sites(Snapshot *s, Site **buckets, Function *owner, Node *parent, Node *list) {
+    for (Node *n=list; n; n=n->next) {
+        if (n->kind == N_LAMBDA) {
+            Function *fn = n->codegen;
+            if (!fn) continue;
+            Site *site = &s->sites[fn->id];
+            site->owner = owner;
+            if (parent->kind == N_LOCAL) site->anchor = parent->name;
+            else if (parent->kind == N_RETURN) site->anchor = "$return";
+            else site->ambiguous = true;
+            if (site->anchor) {
+                unsigned hash = owner->id;
+                for (const char *p=site->anchor; *p; ++p) hash = hash*31 + (unsigned char)*p;
+                Site **head = &buckets[hash % s->p->count];
+                for (Site *p=*head; p; p=p->next) {
+                    if (owner == p->owner && !strcmp(site->anchor,p->anchor)) {
+                        p->ambiguous = site->ambiguous = true;
+                        break;
+                    }
+                }
+                site->next = *head;
+                *head = site;
+            }
+            sites(s,buckets,fn,n,n->body);
+            continue;
+        }
+        sites(s,buckets,owner,n,n->body);
+        sites(s,buckets,owner,n,n->other);
+        sites(s,buckets,owner,n,n->left);
+        sites(s,buckets,owner,n,n->right);
+        sites(s,buckets,owner,n,n->args);
+    }
+}
+
+static void init_slots(Snapshot *s) {
+    size_t count = (size_t)s->p->count+1;
+    s->visible = arena_alloc(&s->ctx,count*sizeof(*s->visible));
+    bool lambdas = false;
+    for (Function *f=s->p->first; f; f=f->next) {
+        if (f->decl->kind == N_LAMBDA) lambdas = true;
+        else s->visible[f->id] = f->decl->module == s->ctx.modules;
+    }
+    if (!lambdas) return;
+    s->sites = arena_alloc(&s->ctx,count*sizeof(*s->sites));
+    Site **buckets = arena_alloc(&s->ctx,count*sizeof(*buckets));
+    for (Function *f=s->p->first; f && f->decl->kind == N_FUNC; f=f->next)
+        sites(s,buckets,f,f->decl,f->decl->body);
+}
+
+static bool same_site(Site *x, Site *y) {
+    if (!x->owner || !y->owner || x->owner->id != y->owner->id) return false;
+    if (!x->ambiguous && !y->ambiguous) return !strcmp(x->anchor,y->anchor);
+    /* A byte-identical enclosing declaration didn't change any of its
+       sites. Refuse all edits to it when we cannot match sites uniquely. */
+    Span a=x->owner->origin, b=y->owner->origin;
+    return a.end-a.start == b.end-b.start &&
+           !memcmp(a.source->data+a.start,b.source->data+b.start,a.end-a.start);
+}
+
+static bool environments(Snapshot *a, Snapshot *b) {
+    Function *x=a->p->first,*y=b->p->first;
     for (; x && y; x=x->next,y=y->next) {
-        if (x->decl->kind != N_LAMBDA) continue;
         Node *p=x->decl, *q=y->decl;
-        if (!shape(p->captures,q->captures,false) || !shape(p->params,q->params,false) ||
-            !shape(p->type_ref,q->type_ref,false) || p->effects != q->effects) return false;
+        if (x->id != y->id || p->kind != q->kind) return false;
+        if (p->kind != N_LAMBDA) continue;
+        if (!same_site(&a->sites[x->id],&b->sites[y->id]) ||
+            !interface(p->type,q->type) || !shape(p->captures,q->captures,false) ||
+            !shape(p->params,q->params,false) || !shape(p->type_ref,q->type_ref,false) ||
+            !shape(p->clauses,q->clauses,false)) return false;
+        if (!p->captures) continue;
+        if (closure_size(p->type) != closure_size(q->type) ||
+            closure_alignment(p->type) != closure_alignment(q->type)) return false;
         for (Node *i=p->captures,*j=q->captures; i; i=i->next,j=j->next)
-            if (i->type->kind != j->type->kind || strcmp(i->type->name,j->type->name) ||
-                i->type->length != j->type->length) return false;
+            if (!field_type(i->type,j->type) || capture_offset(i) != capture_offset(j) ||
+                capture_size(i) != capture_size(j) || capture_alignment(i) != capture_alignment(j))
+                return false;
     }
     return x == y;
 }
@@ -79,15 +204,22 @@ static void respond(Snapshot *s, const char *err, Context *candidate) {
 }
 
 static bool publish(Snapshot *current, Options o) {
-    Snapshot next = {.rev=current->rev+1};
+    Configuration config = {C100_TARGET, o.opt, C100_RUNTIME_ABI,
+                            EFFECT_SUMMARY_VERSION, o.shared, o.host != NULL};
+    if (current->p && (!same_config(current->config,config) || current->rev == UINT_MAX)) {
+        respond(current,"incompatible configuration, restart required",NULL);
+        return false;
+    }
+    Snapshot next = {.rev=current->rev+1, .config=config};
     o.previous = current->p ? &current->ctx : NULL;
     o.cache = current->p;
     next.ctx.baseline = current->ctx.modules;
     next.p = compile(&next.ctx,&o,NULL);
     next.ctx.baseline = NULL;
+    if (next.p) init_slots(&next);
     const char *err = NULL;
     if (!next.p) err = next.ctx.failed ? "tool failure" : "rejected";
-    else if (current->p && (!compatible(&current->ctx,&next.ctx) || !environments(current->p,next.p)))
+    else if (current->p && (!compatible(&current->ctx,&next.ctx) || !environments(current,&next)))
         err = "incompatible interface, restart required";
     else if (o.shared && !load_image(&next,o)) err = "native build failed";
     if (err) {
@@ -95,8 +227,15 @@ static bool publish(Snapshot *current, Options o) {
         discard(&next);
         return false;
     }
-    discard(current);
+    if (current->p) {
+        for (unsigned i=1; i<=next.p->count; ++i)
+            next.visible[i] |= current->visible[i];
+    }
+    /* The new table and image become reachable before retiring old code.
+       No live request can span this publication boundary. */
+    Snapshot retired = *current;
     *current = next;
+    discard(&retired);
     respond(current,NULL,NULL);
     return true;
 }
@@ -125,10 +264,8 @@ static Function *lookup(Snapshot *s, const char *name) {
     if (name[0]=='@') {
         char *end;
         unsigned long id = strtoul(name+1,&end,10);
-        if (*end) return NULL;
-        for (Function *f=s->p->first; f; f=f->next)
-            if (f->id == id && f->decl->kind == N_FUNC && f->decl->module == s->ctx.modules) return f;
-        return NULL;
+        if (*end || !id || id > s->p->count || !s->visible[id]) return NULL;
+        return s->p->first->table[id];
     }
     Node *fn = find_function(&s->ctx,name);
     return fn ? fn->codegen : NULL;
@@ -157,7 +294,11 @@ static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
     uint64_t input[257] = {0};
     Node *param = f->decl->params;
     Type *t = f->decl->type->elem;
-    if (t->kind != TY_INT && t->kind != TY_BOOL) { respond(s,"expected scalar result",NULL); return; }
+    bool returns_fn = t->kind == TY_FN && t->representation == CALL_THIN;
+    if ((t->kind != TY_INT && t->kind != TY_BOOL && !returns_fn) || f->result != 1) {
+        respond(s,"expected scalar or thin function result",NULL);
+        return;
+    }
     if (step && (!param || param->next || strcmp(t->name,"i32") || param->type!=t)) {
         respond(s,"step expects i32(i32)",NULL);
         return;
@@ -174,6 +315,19 @@ static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
     Outcome out = s->image ? native_call(s->image,f,input) :
                   evaluate(&s->ctx,f->decl,input+1,10000000);
     if (out.trap < 0) { respond(s,"execution failed",NULL); return; }
+    if (!out.trap && returns_fn) {
+        /* The one-cell result is the actual entry selected by C100 code.
+           Only thin entries can survive a request without an environment. */
+        if (!out.value || out.value > s->p->count ||
+            f->table[out.value]->decl->type->representation != CALL_THIN) {
+            respond(s,"invalid function entry",NULL);
+            return;
+        }
+        s->visible[out.value] = true;
+        printf("{\"schema\":1,\"revision\":%u,\"ok\":true,\"handle\":\"@%u\"}\n",
+               s->rev,(unsigned)out.value);
+        return;
+    }
     printf("{\"schema\":1,\"revision\":%u,\"ok\":%s",s->rev,out.trap?"false":"true");
     if (out.trap) printf(",\"trap\":\"T%04d\",\"start\":%zu,\"end\":%zu",out.trap,out.span.start,out.span.end);
     else {

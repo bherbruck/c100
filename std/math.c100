@@ -1,5 +1,6 @@
 module std.math;
 
+// Compute an unsigned midpoint without overflowing at either endpoint.
 pub #pure #terminates
 u32 midpoint(u32 a, u32 b)
     #requires(a <= b)
@@ -8,6 +9,7 @@ u32 midpoint(u32 a, u32 b)
     return a + (b - a) / 2;
 }
 
+// Restrict a signed value to an inclusive range.
 pub #pure #terminates
 i32 clamp(i32 value, i32 lo, i32 hi)
     #requires(lo <= hi)

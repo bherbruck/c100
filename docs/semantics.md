@@ -6,9 +6,27 @@ The [language draft](../spec/language.md) describes the design target. Stage zer
 
 Each file has a table of top-level definitions and import qualifiers. The checker registers every global name before resolving types and checking function bodies. An initializer sees the preceding scope. A lambda starts a new local scope with only its explicit captures and parameters. A block restores its incoming scope on exit.
 
-Primitive types are interned. Structs and enums have declaration identity. Aliases resolve to the underlying type. Function types compare parameter and result types, promises and structurally equal contracts. Contract parameter names compare by position. A direct function can satisfy a stronger effect requirement if its inferred effects fit. Calls through a function variable use the promises in its type, including when the variable was initialized from a named function. The checker propagates effects through direct call edges until no caller changes. A pure function may still trap.
+Primitive types are interned. Structs and enums have declaration identity. Aliases resolve to the underlying type.
 
 Integer literals use an integer expectation, then an arithmetic peer, then `i32`. Comparisons infer operand types independently of their boolean result. Constants use unsigned magnitudes and checked encoding to avoid host signed overflow. Function arithmetic retains runtime traps. Function entry and exit contracts, invariants and mandatory proofs admit a restricted expression language. Executable `#check` also admits calls as in [midpoint](../examples/midpoint.c100).
+
+## Callable types and effects
+
+Following [Addendum 001, sections 4 and 4.1](../spec/C100-Addendum-001.md), each callable type records its representation separately from its invocation signature. All calls in this profile are synchronous. Function type compatibility checks parameter types and ownership modes, result type, guarantees and ordered contracts. Contract parameter names compare by position.
+
+Named functions and captureless lambdas use the thin representation. A stored plain `fn` occupies one eight-byte entry slot on the reference target, including inside records and arrays. Each capturing expression has a distinct concrete type. Its captures remain read-only in capture-list order. A closure cannot become a plain function by dropping its environment. Borrowed callback erasure and asynchronous calls remain gated design proposals. Their proposed names are still ordinary identifiers.
+
+The version 1 effect summary distinguishes three facts.
+
+| Field | Meaning |
+| --- | --- |
+| Declared | The upper bound promised by `#pure` or `#noalloc`, or unknown for an unconstrained callable |
+| Inferred | The fixed point of operations in the body and effects of callees, or unknown for a function type with no body |
+| Published | The declared bound if present, otherwise the inferred body summary |
+
+The current effect set tracks allocation and external effects, including mutable external access and resource consumption. Unknown includes both and has a separate marker. It propagates through recursive calls and fails both restricted bounds. The checker treats host bridge replacements as unknown. A pure function may still trap.
+
+A direct call can use the target's inferred effects, including when assigning a known function to a constrained slot. Such a decision depends on that narrower fact. Calls through a function variable rely on its declared guarantees because its target may change. For example, a `#noalloc` function accepting an unconstrained callback cannot invoke it. Declaring that parameter as `fn()->void #noalloc` makes the call admissible and rejects allocating arguments. An exported `#noalloc` function with an empty body still publishes permission for external effects, even though its inferred set is empty.
 
 ## Lifetime checks
 

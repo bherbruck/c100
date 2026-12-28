@@ -21,9 +21,12 @@ Run `make` at the repository root. The build compiles the C99 core and a Linux h
 | `fmt FILE` | Reindent lines using tokenized braces, preserving comments. Writes to stdout |
 | `doc FILE` | Generate Markdown function signatures and effects on stdout |
 | `status [FILE]` | Report target and ABI information or the current source index |
+| `search TEXT`, `describe ID`, `examples ID`, `capabilities` | [Discover installed public APIs](../docs/discovery.md) with optional `--target TRIPLE` and `--json` |
 | `lsp` and `mcp [ROOT]` | Start a stdio language server or read-only agent service |
 
 Imports map `a.b` to `a/b.c100` under the root file's directory. Use `--root DIR` with check, build, run, prove, index or live to set a different import root. Each module has one source. Imports that resolve outside that directory, name mismatches, cycles and duplicate qualifiers are rejected. Access public imports using the final module component.
+
+The toolchain resolves `std.*` separately in `../std` relative to the stage-zero executable. Project files cannot replace those modules. The final component in `std.slice` can qualify calls such as `slice.is_empty(bytes)`. The type spelling `slice<u8>` is unchanged.
 
 Use `--host bootstrap/host.c` with build only for the [trusted self-hosting profile](../docs/ffi.md). Use `--shared` to produce a native live image with the private slot ABI. The two options are exclusive. Standalone executable builds require a root `main`.
 
