@@ -38,6 +38,7 @@ def check(folder, first, source, level, tools):
         module = command([exe, "--compiler"], source)
         assert module == first, (generation, "compiler changed its own translation")
 
+    root_scope_lookup(folder, exe, level, tools)
     library(folder, exe, level, tools)
     services(folder, exe)
     high_tokens(folder, exe, level, tools)
@@ -62,6 +63,46 @@ def check(folder, first, source, level, tools):
     command([exe, "--print-result", "--compiler"], source, 2)
     source_limits(folder, exe, level)
     print(f"Direct compiler -O{level} passed three generations, application and rejection checks")
+
+
+def root_scope_lookup(folder, compiler, level, tools):
+    # Force a cluster that wraps at the end of the module table. Use
+    # 64 names for the last successful probe and 65 for the fallback.
+    names = []
+    for multiple in range(1, 131**4 // 131071):
+        x = multiple * 131071 - 1
+        chars = []
+        for _ in range(4):
+            x, code = divmod(x, 131)
+            chars.append(chr(code))
+        name = "".join(reversed(chars))
+        if name.isascii() and name[0].isalpha() and name.isalnum():
+            names.append(name)
+        if len(names) == 66:
+            break
+    assert len(names) == 66
+    filler = "".join(f"i32 padding{i}(){{return {i};}}" for i in range(140))
+    for n in (64, 65):
+        functions = "".join(f"i32 {s}(i32 x){{return x+{i};}}" for i, s in enumerate(names[:n]))
+        use = f"{names[0]}({names[n-1]}(arg))"
+        prefix = "module collisions;" + filler + functions
+        source = (prefix + f"i32 main(){{i32 arg={100-n};return {use}-57;}}").encode()
+        # The outer parameter and inner local references must both survive
+        # the fallback. Calls at opposite ends of the cluster have different bodies.
+        command([compiler, "--check"], source)
+        assert command([compiler, "--interpret"], source) == b"42\n"
+        module = command([compiler, "--print-result"], source)
+        _, exe = compile_module(folder, "collisions", module, level, tools)
+        assert command([exe]) == b"42\n"
+        for extra, code in [
+            (f"i32 bad(){{return {names[n]}(0);}}", b"E0301"),
+            (f"i32 bad(){{i32 {names[0]}=3;return 0;}}", b"E0302"),
+            (f"i32 bad(){{return {names[0]}();}}", b"E0400"),
+        ]:
+            bad = (prefix + extra).encode()
+            error = command([compiler, "--symbols"], bad, 1)
+            assert code in error, error
+    print(f"Root lookup collisions, local bindings and fallback passed at O{level}")
 
 
 def source_limits(folder, compiler, level):

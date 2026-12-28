@@ -750,11 +750,72 @@ i32 equal(i32 a, i32 z) {
     return 1;
 }
 
+// Non-C checks can use the dormant late-typedef region after the
+// complete root scope is fixed. A negative head publishes the table.
+// C emission uses a positive flag and live snapshots have their own
+// index. Empty or partially constructed tables never affect lookup.
+const i32 ROOT_SLOTS=131071;
+const i32 ROOT_PROBES=64;
+
+i32 rootBucket(i32 t) {
+    i32 i=start(t);
+    i32 end=finish(t);
+    i32 nameSlot=0;
+    while (i<end) {
+        nameSlot=(nameSlot*131+io_read(i))%ROOT_SLOTS;
+        i=i+1;
+    }
+    return nameSlot;
+}
+
+void indexRootScope() {
+    if (cTranslation() || liveMode() || reg(LEX_NEXT)<1024) { return; }
+    i32 head=io_get(SYMBOL,1);
+    i32 s=head;
+    i32 count=0;
+    while (s!=0) {
+        // On an oversized scope or a long cluster, retain the linked
+        // lookup for the whole compilation. Do not reject the source.
+        if (count>=ROOT_SLOTS/2) { return; }
+        i32 nameSlot=rootBucket(s);
+        i32 probes=0;
+        while (io_get(PATH_BYTES,LATE_ARRAYS+1+nameSlot)!=0) {
+            probes=probes+1;
+            if (probes>=ROOT_PROBES) { return; }
+            nameSlot=(nameSlot+1)%ROOT_SLOTS;
+        }
+        set(PATH_BYTES,LATE_ARRAYS+1+nameSlot,s);
+        count=count+1;
+        s=io_get(LINK,s);
+    }
+    set(PATH_BYTES,LATE_ARRAYS,-head);
+}
+
+i32 rootLookup(i32 t) {
+    i32 nameSlot=rootBucket(t);
+    i32 probes=0;
+    while (probes<ROOT_PROBES) {
+        i32 s=io_get(PATH_BYTES,LATE_ARRAYS+1+nameSlot);
+        if (s==0) { return 0; }
+        if (equal(t,s)==1) {
+            if (navigating()) { navUse(t,s); }
+            return s;
+        }
+        probes=probes+1;
+        nameSlot=(nameSlot+1)%ROOT_SLOTS;
+    }
+    return 0;
+}
+
 i32 lookupIn(i32 t, i32 s) {
     i32 indexed = 0;
     if (liveMode()) { indexed = io_get(VM_FRAME,LIVE_ROOT); }
+    i32 root= -io_get(PATH_BYTES,LATE_ARRAYS);
     while (s != 0) {
         if (s == indexed) { return liveLookup(t); }
+        // Local prefixes, earlier snapshots, imported scopes and
+        // record fields use the original links until this exact head.
+        if (s == root) { return rootLookup(t); }
         if (equal(t, s) == 1) {
             if (navigating()) { navUse(t,s); }
             return s;
@@ -41697,6 +41758,7 @@ void compile() {
         i = i + 1;
     }
     if (liveMode() && !liveProject()) { liveIndexModule(); }
+    indexRootScope();
     finishImports();
     if (reg(SELECT_TASK) != 0) {
         if (reg(TASK_ENTRY) == 0) { fail(400, 0, 0); }
