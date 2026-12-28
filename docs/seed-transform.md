@@ -35,9 +35,15 @@ For integer casts, the seed verifier accepts an unsigned source or a
 nonnegative decimal literal when its upper bound fits the destination.
 It uses the positive maximum for signed destinations, including `isize`.
 Loop-free checks can use a source type bound or a comparison on the
-current path. Loops use the existing range and progress checks. A signed
-variable requires a separate lower-bound argument and remains outside
-this cast proof rule. Unproved casts in marked functions give `E0700`.
+current path. Loops use the existing range and progress checks.
+
+For a narrowing conversion between signed types in loop-free code, both
+endpoints must hold for the same unchanged formal. For example, after
+`if (n > 127 || n < -128) { return -1; }` the cast `cast<i8>(n)` fits.
+A true conjunction also supplies both facts. A false conjunction supplies
+neither. The checker handles strict bounds such as `n < 128` using the
+wider source value. A bound on a different parameter cannot justify the
+cast. Unproved casts in marked functions give `E0700`.
 The generated code retains the checked conversion and its `T0009` trap.
 
 Run `python3 tools/test_seed_transform.py` after bootstrap. The test

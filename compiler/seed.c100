@@ -5061,6 +5061,58 @@ bool checkedTry(i32 operand) {
     return true;
 }
 
+// A true conjunction or a false disjunction supplies both premises.
+// Match the unchanged formal itself. Source guards, including strict
+// bounds one beyond an endpoint, can have wider types than the cast.
+bool signedCastFact(i32 f,i32 source,i32 dest,bool high,i32 depth) {
+    proofStep(depth);
+    i32 sign=1;
+    if (f<0) { f= -f; sign= -1; }
+    i32 op=kind(f);
+    i32 a=io_get(LEFT,f);
+    i32 b=io_get(RIGHT,f);
+    if (op==33) { return signedCastFact(-sign*b,source,dest,high,depth+1); }
+    if ((op==AND && sign>0) || (op==OR && sign<0)) {
+        return signedCastFact(sign*a,source,dest,high,depth+1) ||
+               signedCastFact(sign*b,source,dest,high,depth+1);
+    }
+    if (op!=60 && op!=62 && op!=LE && op!=GE && op!=EQ && op!=NE) { return false; }
+    bool reversed=kind(a)!=ID;
+    if (reversed) { i32 tmp=a; a=b; b=tmp; }
+    if (kind(a)!=ID || io_get(LEFT,a)!=io_get(LEFT,source) ||
+        valueType(a)!=valueType(source) || valueType(a)!=valueType(b) ||
+        b==0 || !signedAtom(b)) { return false; }
+    i32 mask=comparisonMask(op,reversed,sign>0);
+    if (high && mask!=1 && mask!=2 && mask!=3) { return false; }
+    if (!high && mask!=4 && mask!=2 && mask!=6) { return false; }
+    // An upper bound at or below zero always fits the high side.
+    // A nonnegative lower bound always fits the low side.
+    if (high!=literalKey(b)) { return true; }
+    u64 extra=0;
+    if (mask==1 || mask==4) { extra=1; }
+    if (high) { return keyNumber(b)<=literalLimit(dest,0)+extra; }
+    return magnitude(b+1,1)<=literalLimit(dest,1)+extra;
+}
+
+bool signedNarrow(i32 source,i32 dest) {
+    if (kind(source)!=ID || integerWidth(dest)>=0 ||
+        integerWidth(valueType(source))>=integerWidth(dest)) { return false; }
+    i32 binding=io_get(LEFT,source);
+    if (io_get(SYMBOL,binding)!=ID || io_get(ARITY,binding)<=0 ||
+        bindingType(binding)!=valueType(source)) { return false; }
+    bool low=false;
+    bool high=false;
+    i32 p=reg(FACTS);
+    while (p!=0) {
+        i32 f=io_get(TYPE_BINDING,p);
+        low=low || signedCastFact(f,source,dest,false,0);
+        high=high || signedCastFact(f,source,dest,true,0);
+        if (low && high) { return true; }
+        p=io_get(PUBLIC,p);
+    }
+    return false;
+}
+
 // The endpoints of every signed operation through i32 fit in i64,
 // including a product of two i32 minima. Check each operation in its
 // own type before using its bounds. Never multiply i64 endpoints here.
@@ -5107,7 +5159,6 @@ SignedInterval signedBounds(i32 t,i32 depth) {
     if (lo<min || hi>max) { return unknown; }
     return SignedInterval{lo:lo,hi:hi};
 }
-
 
 void safeExpression(i32 t, i32 depth) {
     if (t == 0) { return; }
@@ -5156,6 +5207,7 @@ void safeExpression(i32 t, i32 depth) {
         safeExpression(b, depth + 1);
         if (valueType(t) == valueType(b) && integerWidth(valueType(t)) != 0) { return; }
         if (integerWidth(valueType(b))<0 && integerWidth(valueType(t))<=integerWidth(valueType(b))) { return; }
+        if (signedNarrow(b,valueType(t))) { return; }
         requireProof(nonnegativeCast(valueType(t), b) &&
                      (unsignedMax(b, depth + 1) <= literalLimit(valueType(t), 0) ||
                       safePlus(b, 0, valueType(t))));
@@ -6754,7 +6806,6 @@ bool signedRelation(i32 k,i32 a,i32 b,bool yes,bool learn) {
     }
     return false;
 }
-
 
 // Equality against a constant is either a copy or a negation. Other
 // comparisons receive their own opaque snapshot when stored in a local.

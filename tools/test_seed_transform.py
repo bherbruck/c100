@@ -100,6 +100,17 @@ def counts():
             yield f"if({guard}){{return -1;}} return cast<{dest}>(n);}}"
             for n in (0, high, high+1, 2**64-1):
                 calls.append(f"#check({name}({n})=={n if n <= high else -1});")
+    for dest, bits in TARGETS[:3]:
+        lo, hi = -(1 << bits), (1 << bits)-1
+        for suffix, guard in [
+                ("outside", f"n>{hi} || n<{lo}"),
+                ("reverse", f"{hi+1}<=n || {lo-1}>=n"),
+                ("inside", f"!(n>={lo} && n<={hi})")]:
+            name = f"narrow_{dest}_{suffix}"
+            yield f"#terminates {dest} {name}(i64 n){{"
+            yield f"if({guard}){{return -1;}} return cast<{dest}>(n);}}"
+            for n in (-(1 << 63), lo-1, lo, 0, hi, hi+1, (1 << 63)-1):
+                calls.append(f"#check({name}({n})=={n if lo <= n <= hi else -1});")
     yield """
         #terminates i8 literal() {return cast<i8>(127);}
         #terminates i16 lift(u8 n) {return cast<i16>(n);}
@@ -175,16 +186,31 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed transform ") as tmp:
         path.write_text("module bad;#terminates " + function)
         check(path, True)
 
-    # A signed source remains outside this rule even when stage zero
-    # establishes both endpoints of its interval.
+    # Both bounds must apply to the same unchanged formal. The checked
+    # conversion is still emitted even with a complete interval proof.
     path.write_text("module signed;#terminates i8 f(i32 n){"
                     "if(n>127 || n < -128){return -1;}return cast<i8>(n);}")
-    check(path, stages=STAGES[:1])
-    check(path, True, stages=STAGES[1:])
+    check(path)
+    path.write_text(path.read_text() + "i32 main(){return 0;}")
+    start = path.read_bytes().index(b"cast<i8>(n)")
+    end = start + len("cast<i8>(n)")
+    for cc in STAGES[1:]:
+        unit = run(cc, "emit-c", path, env=NO_TOOLS)[0]
+        assert re.search(rf"c\(-8,t[0-9]+,{start},{end}\)".encode(), unit)
+    for guard, write in [
+            ("n>127 && n< -128", ""), ("n>128 || n< -128", ""),
+            ("n>127 || n< -129", ""), ("n>127 || y< -128", ""),
+            ("y>127 || n< -128", ""), ("n>127 || n< -128", "n=128;"),
+            ("n>127 || n< -128", "auto p=&mut n;*p=128;")]:
+        path.write_text("module signed;#terminates i8 f(i32 n,i32 y){if(" + guard +
+                        "){return -1;}" + write + "return cast<i8>(n);}")
+        check(path, True)
 
     # Omit the proof request deliberately. A lossy cast must still trap
     # at the same source span in the interpreter and every native build.
     path.write_text("module loss;i32 main(){usize n=2147483648;return cast<i32>(n);}")
+    compare(path, exe, b"T0009")
+    path.write_text("module loss;i32 main(){i32 n= -129;auto x=cast<i8>(n);return 0;}")
     compare(path, exe, b"T0009")
 
 print("Seed gunzip transform, signed count boundaries, guard failures and checked casts passed")
