@@ -21,6 +21,46 @@ def occurrences(d):
                     g["module"], g["mandatory"]) for g in d["obligations"])
 
 
+def async_proofs(path, cli, zero):
+    """A checked normal continuation depends on actual guard execution."""
+    from test_async_metadata import PROGRAM, PROOF_CASES, PROOF_REFUSALS
+
+    def invoke(*argv):
+        return subprocess.run(argv, cwd=ROOT, timeout=30, capture_output=True)
+
+    for source, answer in PROOF_CASES:
+        path.write_text(source)
+        oracle = invoke(zero, "run", path, "--async", "answer")
+        trap = isinstance(answer, str)
+        assert oracle.returncode == (101 if trap else answer)
+        actual = invoke(cli, "eval", path, "answer")
+        assert actual.stderr == oracle.stderr
+        if trap:
+            assert actual.returncode == 101 and actual.stderr.startswith(answer.encode())
+        else:
+            assert actual.returncode == 0 and actual.stdout == f"{answer}\n".encode()
+        for level in ("0", "2"):
+            native = invoke(cli, "run", path, "--async", "answer", "--opt", level)
+            assert (native.returncode,native.stdout,native.stderr) == (
+                oracle.returncode,oracle.stdout,oracle.stderr)
+
+    for source, code in [*PROOF_REFUSALS,
+                         (PROGRAM.replace("inc(x)", "inc(40)"), "E0700"),
+                         (PROGRAM.replace("x=0;", "if(true){x=0;}"), "E0700"),
+                         (PROGRAM.replace("x=0;", "while(false){x=0;}"), "E0700")]:
+        path.write_text(source)
+        refusal = invoke(cli, "check", path)
+        assert refusal.returncode == 1 and code.encode() in refusal.stderr, (source,refusal)
+        failure = invoke(cli, "prove", path, "--json")
+        assert failure.returncode == 1 and b'"inventory"' not in failure.stdout
+
+    path.write_text(PROGRAM.replace("y==42", "y==1"))
+    out = path.parent/"kept"
+    out.write_bytes(b"previous executable")
+    refused = invoke(cli, "build", path, "--async", "answer", "-o", out)
+    assert refused.returncode == 1 and out.read_bytes() == b"previous executable"
+
+
 def exercise(folder, cli, zero):
     def report(cc, path, *args, status=0):
         checks.CC = cc
@@ -180,6 +220,74 @@ def exercise(folder, cli, zero):
     wide = report(cli, path, "--strict", status=1)
     assert [(g["kind"],g["status"]) for g in wide["obligations"]] == [
         ("overflow","unknown"), ("cast","refuted")]
+
+    async_proofs(path, cli, zero)
+    # A cold call establishes its entry guards only. On successful
+    # completion the postcondition refers to this handle's snapshot.
+    from test_async_metadata import PROGRAM, PRIVATE, FORWARD, CANCELLED
+    for task, count, blocked in [(PROGRAM,7,4), (PRIVATE,3,0), (FORWARD,7,1), (CANCELLED,2,1)]:
+        path.write_text(task)
+        direct, other = compare(path, "--strict", status=int(bool(blocked)))
+        assert direct["progress"] == other["progress"]
+        assert direct["inventory"]["symbolic"] == other["inventory"]["symbolic"]
+        assert direct["proved"] == count
+        assert direct["inventory"]["enforcement"]["blocked"] == blocked
+        exhausted, reference = compare(path, "--timeout", "0", status=1)
+        assert exhausted["proved"] == 0 and exhausted["timeout"]
+        assert exhausted["inventory"]["symbolic"] == reference["inventory"]["symbolic"]
+        assert all(g["enforcement"] == "blocked" for g in exhausted["obligations"] if g["mandatory"])
+        if task == PROGRAM:
+            graph = direct["inventory"]["formulas"]
+            premise, = [f for f in graph["facts"] if f["role"] == "callee-ensures"]
+            source, basis = premise["source"], premise["basis"]
+            assert task[source["start"]:source["end"]] == "await child"
+            assert task[basis["start"]:basis["end"]] == "#ensures(result==x+1)"
+            timer = next(g for g in direct["obligations"] if g["kind"] == "timer deadline")
+            assert premise not in checks.chain(graph, graph["roots"][timer["id"]-1])
+            assert premise in checks.chain(graph, graph["roots"][-1])
+
+    worker = folder/"job.c100"
+    worker.write_text("""module job;
+        pub async i32 id(i32 n) #requires(n==41) #ensures(result==n+1) {
+            await yield_now();return n+1;
+        }
+    """)
+    path.write_text("""module sites;
+        import job;
+        async i32 answer(){
+            scope {
+                auto child=spawn job.id(41);
+                i32 z=await child;
+                #prove(z==42);
+                return z;
+            }
+        }
+    """)
+    direct, other = compare(path)
+    assert direct["inventory"]["symbolic"] == other["inventory"]["symbolic"]
+    graph = direct["inventory"]["formulas"]
+    fact, = [f for f in graph["facts"] if f["role"] == "callee-ensures"]
+    assert fact["source"]["module"] == "sites" and fact["basis"]["module"] == "job"
+    worker.write_text(worker.read_text().replace("result==n+1", "result==n+2"))
+    rejected = subprocess.run([cli,"check",path],capture_output=True)
+    assert rejected.returncode == 1 and b"E0701" in rejected.stderr
+
+    path.write_text("""module sites;
+        async i32 id(i32 n) #ensures(result==n) {await yield_now();return n;}
+        async i32 answer() {
+            auto a=id(41); auto b=id(1);
+            i32 first=await a; i32 last=await b;
+            #prove(first==41); #prove(last==1);
+            #check(first==41); #check(last==1);
+            return first;
+        }
+    """)
+    direct, other = compare(path)
+    assert all(g["status"] == "proved" for g in direct["obligations"] if g["kind"] in ("check","prove"))
+    assert direct["inventory"]["symbolic"] == other["inventory"]["symbolic"]
+    path.write_text(path.read_text().replace("#prove(first==41)", "#prove(first==1)"))
+    rejected = subprocess.run([cli,"check",path],capture_output=True)
+    assert rejected.returncode == 1 and b"E0701" in rejected.stderr
 
     path.write_text("""module sites;
         type Op=fn(i32)->i32;

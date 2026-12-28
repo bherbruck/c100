@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve(strict=True)
+CC = Path(sys.argv[1] if __name__ == "__main__" and len(sys.argv) > 1 else ROOT / "build/c100").resolve()
 
 PROGRAM = """module testing;
 type Step = async fn(i32) -> i32 #effects(suspend);
@@ -31,6 +31,72 @@ pub async i32 answer() {
     }
 }
 """
+
+
+# Keep these programs shared by stage-zero, seed and standalone tests.
+PRIVATE = """module testing;
+        async i32 f(i32 x) #requires(x>0) #ensures(result==x) {
+            await sleep_ticks(0);
+            #prove(x>0);
+            return x;
+        }
+    """
+
+FORWARD = """module testing;
+async i32 answer(){
+    i32 a=40; i32 b=2;
+    auto job=sum(a,b); a=0; b=1;
+    i32 y=await job;
+    #prove(y==42);
+    return y;
+}
+async i32 sum(i32 x,i32 y) #requires(x==40) #requires(y==2) #ensures(result==x+y) {
+    await yield_now();
+    return x+y;
+}
+"""
+
+CANCELLED = """module testing;
+async i32 f(i32 n) #ensures(result==n) {
+    await yield_now(); return n;
+}
+async i32 answer() {
+    auto t=f(42);
+    scope {
+        auto child=spawn t;
+        request_cancel(child);
+        i32 y=await child;
+        #prove(y==42);
+        return y;
+    }
+}
+"""
+
+PROOF_CASES = [
+    (PROGRAM, 42),
+    (PRIVATE+"async i32 answer(){return await f(42);}", 42),
+    (FORWARD, 42),
+    (CANCELLED, 42),
+    (PROGRAM.replace("return x+1;", "x=x+1; return x;"), 42),
+    # The worker violates the postcondition. No value reaches the caller.
+    (PROGRAM.replace("return x+1;", "return x;"), "T0005"),
+    # Creation must check the precondition ahead of the following guard.
+    ("module testing;async i32 f(i32 x)#requires(x>0){return x;}"
+     "async i32 answer(){auto job=f(0); #prove(true); #check(false); return await job;}", "T0004"),
+]
+
+PROOF_REFUSALS = [
+    (PROGRAM.replace("y==42", "y==1"), "E0701"),
+    (PROGRAM.replace("x==0", "x==41"), "E0701"),
+    (PROGRAM.replace("result==x+1", "result==x+2"), "E0701"),
+    (PROGRAM.replace(" #ensures(result==x+1)", ""), "E0700"),
+    (PRIVATE.replace("#prove", "x=0; #prove"), "E0701"),
+    (PRIVATE.replace("#prove", "auto m=&mut x; *m=0; #prove"), "E0700"),
+    ("module testing;async i32 f(){bool b=cancelled();await yield_now();"
+     "bool c=cancelled();#prove(b==c);return 0;}", "E0700"),
+    ("module testing;async i32 f(bool p) #ensures(p){return 1;} "
+     "async i32 g(bool p){auto t=f(p);#prove(p);return await t;}", "E0700"),
+]
 
 
 def run(*cmd, status=0):
@@ -124,13 +190,7 @@ def safety(path):
                    for o in bad["obligations"]), source
     # Private locals can survive a resume. The ordinary safe proof does
     # not establish scheduler progress or permit an async termination claim.
-    path.write_text("""module testing;
-        async i32 f(i32 x) #requires(x>0) #ensures(result==x) {
-            await sleep_ticks(0);
-            #prove(x>0);
-            return x;
-        }
-    """)
+    path.write_text(PRIVATE)
     report = prove(path, "--strict")
     assert report["progress"]["status"] == "unknown" and report["unknown"] == 0
     assert any(o["kind"] == "timer deadline" for o in report["obligations"])
@@ -173,9 +233,10 @@ def observations(path):
     execute(path, 0)
 
 
-with tempfile.TemporaryDirectory() as directory:
-    src = Path(directory) / "test.c100"
-    metadata(src)
-    safety(src)
-    observations(src)
-print("Async contracts, task summaries, resume proofs, scripted input and cancellation passed")
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory:
+        src = Path(directory) / "test.c100"
+        metadata(src)
+        safety(src)
+        observations(src)
+    print("Async contracts, task summaries, resume proofs, scripted input and cancellation passed")

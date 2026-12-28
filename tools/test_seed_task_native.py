@@ -44,6 +44,9 @@ def fixtures(src):
         src.write_text("module depth;i32 recurse(i32 n){if(n==0){return 42;}return recurse(n-1);}"
                        f"async i32 answer(){{await yield_now();return recurse({depth});}}")
         yield src, "answer", b"", expected
+    for source, expected in tasks.PROOF_CASES:
+        src.write_text(source)
+        yield src, "answer", b"", expected
     for trap, declarations, body in tasks.TRAPS:
         src.write_text("module traps;\n"+declarations+"\nasync i32 answer(){"+body+"}")
         yield src, "answer", b"", trap

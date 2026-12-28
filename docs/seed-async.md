@@ -196,6 +196,57 @@ wake in registration order for equal deadlines. Awaiting a completed child
 continues immediately. A task that never yields can starve other tasks.
 No progress or termination proof is inferred for an async function.
 
+## Proofs after suspension
+
+A local `#prove` in an async function can use private scalar values in a
+straight-line sequence, including nested scopes. The seed remembers the
+write that each initializer observed. For instance, the following
+assertions distinguish the caller's current local from the argument that
+the task captured before the assignment.
+
+```c100
+module resume;
+async i32 inc(i32 x) #requires(x==41) #ensures(result==x+1) {
+    await yield_now();
+    return x+1;
+}
+async i32 answer() {
+    i32 x=41;
+    auto cold=inc(x);
+    x=0;
+    scope {
+        auto child=spawn cold;
+        await sleep_ticks(4);
+        i32 y=await child;
+        #prove(x==0);
+        #prove(y==42);
+        return y;
+    }
+}
+```
+
+A direct task can pass through named handles and `spawn`. Its result
+becomes available to the proof only after successful `await`. The seed
+checks the captured argument values against all creation clauses and
+uses one explicit equality between `result` and a scalar expression.
+The worker can be declared later. Its return expression alone conveys
+no result fact. A failing runtime postcondition traps before delivery,
+including when the parent proved a claim about the normal continuation.
+
+The proof evaluator supports Booleans, nonnegative integer values up to
+`4294967295`, comparisons and checked addition or subtraction within
+the original type. It can also reuse an exact integer comparison from
+a precondition on unchanged parameters. Entry assumptions need a witness
+from the existing finite feasibility check. Each async function has a
+50,000-step budget with at most 48 levels of recursion.
+
+A preceding branch, loop, match or pointer use, an indirect worker,
+unknown values such as cancellation observations, or unsupported
+reasoning can prevent a proof. The compiler rejects an unresolved
+`#prove` with E0700 and a known false assertion with E0701. It keeps
+all ordinary runtime guards. Async `#decreases` remains unsupported
+and `#terminates` is invalid for async functions.
+
 ## Named async callbacks
 
 Use an `async fn` type alias to choose a worker at runtime. The callback
