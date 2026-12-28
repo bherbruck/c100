@@ -64,7 +64,9 @@ filenames to the backend may embed different source names in the objects.
   invocation or stream limit returns 2. Check exit status before using
   redirected output. An I/O error may interrupt a write.
 * The compiler can also translate [local imports](seed-native.md#local-imports)
-  supplied together on standard input. It cannot run the linker or read files. The full hosted seed, interpreter, development tools and
+  supplied together on standard input. [Project modes](direct-dist.md#project-input)
+  can read imports using explicitly supplied directories. The compiler
+  cannot run the linker. The full hosted seed, interpreter, development tools and
   package builder still use the [existing bootstrap](implementation.md).
   A fixed point demonstrates reproducibility for this compiler, target
   and input. It does not establish full language or runtime parity.

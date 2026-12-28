@@ -25,13 +25,54 @@ Source rejections exit with status 1 and an error code and byte interval
 on standard error. A program trap exits with 101. Check each command's
 status before using its file. A failed command can leave an empty file.
 
-The direct backend supports checked scalar programs, fixed scalar arrays,
-views and simple records. Some language features still require the full
+The direct backend supports checked scalar programs, integer and floating-point
+arithmetic, views and records containing arrays. Some language features still require the full
 toolchain. There is no C fallback, bundled standard library, runtime
-object, interpreter or editor service. The executable sees only its
-input and output streams. The compiler accepts at most 2 MiB of input
+object, interpreter or editor service. Single-source and bundled modes use only
+standard streams. Project modes accept explicit directory descriptors. The compiler accepts at most 2 MiB of input
 and buffers up to 64 MiB of output. Use the trusted `--compiler` profile
 only when compiling the included tool sources.
+
+## Project input
+
+Use Linux x86-64 with openat2 support (Linux 5.6 or later). Supply the
+regular entry file on standard input, its project directory on descriptor
+3 and the trusted installation root containing std/ on descriptor 4.
+The small archive does not bundle that library. For a local-only project
+an empty directory works as the installation root. These descriptors are
+explicit inputs only in project modes. The linker remains a separate step.
+
+From a checkout or full installation with the static compiler on PATH,
+this example creates a lock, verifies it and emits LLVM IR.
+
+```sh
+set -e
+mkdir -p build
+c100-ir --check-project < examples/midpoint.c100 3< examples 4< .
+c100-ir --lock-project < examples/midpoint.c100 3< examples 4< . > build/pin.new
+mv build/pin.new build/pin
+c100-ir --project-locked-print-result < examples/midpoint.c100 \
+    3< examples 4< . 5< build/pin > build/mid.ll
+```
+
+Use `--project` for an unlocked translation or `--project-print-result`
+to request decimal output. The corresponding locked modes are
+`--project-locked` and `--project-locked-print-result`. Use
+`--check-project-locked` to verify the graph without emitting IR.
+All three take a regular pin file positioned at its beginning on
+descriptor 5. A mismatch gives E0304. The root body remains editable.
+Create and store the pin separately from untrusted source. Keep the
+source tree stable during the build.
+
+The compiler derives relative filenames from module identifiers.
+It refuses symlinks, project shadows of standard imports and repeated
+file identities under different names. The directory roots may coincide
+when working in the trusted installation itself. A standard module used
+as the entry file must match its installed file identity. The limit is
+1,024 files and 2 MiB combined, counting one separator byte per import
+loaded. The pin is compared incrementally outside that bound. Diagnostics
+index the root followed by first visits in depth-first order with these
+separators. A runtime trap indexes the module that contains the trap.
 
 ## Build or reproduce this distribution
 
