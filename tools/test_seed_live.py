@@ -217,7 +217,8 @@ i32 tail(){return 3;}
         # The worker retains its original evidence while pending. A
         # byte-identical reload must replay it again after completion.
         midpoint = Path(__file__).resolve().parents[1]/"examples/midpoint.c100"
-        src.write_text(midpoint.read_text() + CAPTURE_ROWS.split(";", 1)[1])
+        src.write_text(midpoint.read_text() + CAPTURE_ROWS.split(";", 1)[1] +
+                       "i32 owned(){auto p=alloc(42);i32 n=*p;free(p);return n;}")
         proof = root / "required.cert"
         subprocess.run([cli,"prove",src,"--certify","midpoint","-o",proof], check=True, timeout=10)
         with session(src,"--require-cert","midpoint@ordered-quotient-v1",proof) as ask:
@@ -226,6 +227,7 @@ i32 tail(){return 3;}
             assert ask("reload 1", False)["error"] == "busy"
             assert ask("drain")["value"] == 42
             assert ask("reload 1", False)["diagnostics"][0]["code"] == "E0700"
+            assert ask("call owned")["value"] == 42
             assert ask("start answer")["generation"] == 1 and ask("drain")["value"] == 42
 
         src.write_text("module app; import dep; i32 main(){return dep.add(41);}")
@@ -909,7 +911,7 @@ i32 main(){return adjust(change(39));}
                     compare("recur","5")
                     compare("guard",rng.choice(["0","1","-1","256"]))
                 for broken in (text.replace("i32 "+a+"()", "i32 "+b+"()"),
-                               text.replace("return 22;", "auto p=alloc(22);auto x=*p;free(p);return x;"),
+                               text.replace("return 22;", "auto p=alloc(22);auto x=*p;return x;"),
                                text.replace("return 22;", "i32 x=22;i32* p=&x;x=23;return *p;"),
                                text.replace("return 22;", "arena a{arena b{auto p=alloc(a,22);return *p;}}"),
                                text.replace("i32 "+a+"()", "async i32 "+a+"()"),
@@ -932,10 +934,12 @@ i32 main(){return adjust(change(39));}
                 compare("main")
                 # Allocation is a new effect. Check the new program on its
                 # own and verify the old publication survives the edit.
-                source.write_text(text.replace("return 22;", "arena a{auto p=alloc(a,22);return *p;}"))
-                denied = query(f"reload {edits+3}")
-                assert denied["revision"] == edits+3 and denied["error"] == "incompatible interface", denied
-                compare("main")
+                for replacement in ("arena a{auto p=alloc(a,22);return *p;}",
+                                    "auto p=alloc(22);auto x=*p;free(p);return x;"):
+                    source.write_text(text.replace("return 22;", replacement))
+                    denied = query(f"reload {edits+3}")
+                    assert denied["revision"] == edits+3 and denied["error"] == "incompatible interface", denied
+                    compare("main")
                 print("quit",file=proc.stdin,flush=True)
                 assert proc.wait(timeout=5) == 0
             finally:

@@ -966,10 +966,11 @@ an i32-to-i32 function with a signed state initially zero. Only a
 successful step replaces the state. Use the integer and boolean argument
 syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
 
-The file command checks a single module without templates, imports,
-foreign code, heap ownership or external effects. It accepts
+The file command checks a single module without templates, imports or
+foreign code. Both engines support
 [stack loans and scoped arenas](seed-live-native.md#stack-loans-and-scoped-arenas).
-It compares all declaration tokens outside function bodies, plus the inferred
+The live interpreter also supports [heap ownership](#heap-ownership-in-live-calls).
+The compiler compares all declaration tokens outside function bodies, plus the inferred
 effects. This can refuse a change that the hosted driver permits. A
 byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
 can reuse unchanged bodies when all signatures match. In a mixed module
@@ -979,7 +980,8 @@ Declarations must retain their token positions and all text outside
 the bodies must match. The compiler rebuilds direct call edges and
 checks inferred effects again before publication. Proof requirements,
 termination dependencies, async declarations, explicit lambda captures,
-address expressions, scoped arenas and project imports disable this optimization.
+address expressions, heap operations, scoped arenas and project imports
+disable this optimization.
 See the [compiler edit measurements](../bench/live-mixed.md) in the
 source checkout. Diagnostics report a code and byte range.
 For automatic updates,
@@ -997,6 +999,42 @@ cursor in sync when a worker takes over the session. The child executes
 no new program. The process boundary
 provides rollback for compiler and VM data. It is unsuitable for running
 untrusted native code. The static compiler starts no LLVM tool or C frontend.
+
+### Heap ownership in live calls
+
+The interpreter checks [owners and loans](seed-ownership.md) before
+publishing an edit. Functions can transfer an owner to another function
+or return it to the caller. The command interface still accepts only
+scalars. For this module, `call tick 41` returns 42 and `call take 1`
+fails argument validation.
+
+```c100
+module owned;
+type Pair=i32[2];
+i32 take(own Pair* p){
+    auto data=*p;
+    free(p);
+    return data[0]+data[1];
+}
+i32 tick(i32 n){
+    auto item=alloc([n,1]);
+    return take(move item);
+}
+```
+
+Each `call` and `step` runs with a fresh 32,768-cell heap. A trap
+discards that call's heap and leaves the previous step value intact.
+An async run shares one heap among its jobs, saved frames, results and
+guest allocations. A synchronous call while the run is suspended has
+its own full budget. Exhaustion traps with `T0007`. The operand stack
+and synchronous call-depth limits still apply independently.
+
+The VM stores each heap in the unused upper half of an instruction
+column, separate from the reload tables. The opcode column serves
+synchronous calls. The argument column serves the suspended worker
+and its jobs. The instruction limit remains 262,143. The interpreter
+uses the same checked heap addresses and buddy allocator as `eval`.
+Native live sessions reject heap ownership with E0700.
 
 ### Poll a task in a live interpreter
 
@@ -1095,8 +1133,8 @@ Changing the capture to `fn[&a]` conflicts with the assignment.
 Even if you remove the assignment, the shared loan would survive
 the suspension. Both edits fail with E0500. The usual
 [task frame and loan checks](seed-async.md) apply. The lambda itself
-cannot suspend. Shared and mutable loans stay within their checked
-lifetimes. Heap owners remain unavailable in live mode.
+cannot suspend. Each live owner must be consumed before suspension,
+and no active loan or scoped arena may cross the suspension.
 [Native live](seed-live-native.md#local-captures)
 also accepts local closures, [thin function values](seed-live-native.md#thin-functions)
 and [borrowed callbacks](seed-live-native.md#borrowed-callbacks)

@@ -9099,9 +9099,9 @@ void vmProfile(i32 t) {
         }
         if (k == OWN || k == MUT || k == MOVE || k == 38 ||
             k == ARENA || k == ALLOC || k == FREE) {
-            // The live publication tables share space with the ordinary
-            // interpreter heap. Only lexical allocations use frame slots.
-            if (liveMode() && (k==OWN || k==MOVE || k==FREE ||
+            // Native images still have only stack storage. Reject heap
+            // operations even in declarations that are never called.
+            if (liveMode() && liveNative() && (k==OWN || k==MOVE || k==FREE ||
                 (k==ALLOC && (kind(t+1)!=40 || kind(t+2)!=ID || kind(t+3)!=44)))) { reject(700,t); }
             t = t+1;
             continue;
@@ -9132,7 +9132,7 @@ void vmType(i32 k, i32 t) {
         return;
     }
     if (pointer(k)) {
-        if (liveMode() && !loan(k)) { reject(700,t); }
+        if (liveMode() && liveNative() && !loan(k)) { reject(700,t); }
         k = pointee(k);
     }
     while (sequence(k)) { k = element(k); }
@@ -9151,6 +9151,9 @@ i32 vmWidth(i32 k) { return tagCells(k); }
 // Three instruction columns. Address and end are indexed by declaration
 // or loop token. A local declaration's address is a frame-relative location.
 // Captures use VM_END for the source offset and VM_ADDR in the lifted body.
+// Cell 0 is the instruction count. The upper half of each
+// instruction column is reserved for the runtime during execution.
+const i32 VM_CODE_CELLS = 262144;
 const i32 VM_OP = 13;
 const i32 VM_ARG = 14;
 const i32 VM_SITE = 15;
@@ -9224,7 +9227,7 @@ void vmEmit(i32 op, i32 arg, i32 t) {
         set(VM_FRAME,LIVE_SIMPLE,0);
     }
     i32 pc = vmHere();
-    if (pc >= 262144) { exhausted(t,CAP_INTERPRETER_INSTRUCTIONS,262143,pc); }
+    if (pc >= VM_CODE_CELLS) { exhausted(t,CAP_INTERPRETER_INSTRUCTIONS,VM_CODE_CELLS-1,pc); }
     set(VM_OP,0,pc);
     set(VM_OP,pc,op);
     set(VM_ARG,pc,arg);
@@ -9585,38 +9588,47 @@ void vmCopy(i32 dst, i32 src, i32 width) {
     }
 }
 
-// Heap addresses start past the last stack slot. The running VM
-// retains its 1,024 call words and selector below the job cells. Use
-// its remaining space for a binary buddy tree (nodes 1..65535),
-// per-cell accessible widths, then three words per heap cell.
+// Guest heap addresses start beyond the operand stack. Keep storage
+// separate from the live declaration and reuse tables in VM_FRAME.
+// Cells 262144..458751 of a VM instruction column hold the buddy
+// tree (nodes 1..65535), accessible widths and three words per cell.
 const i32 VM_HEAP = 262144;
 const i32 VM_HEAP_SIZE = 32768;
-const i32 VM_TREE = 2048;
-const i32 VM_BOUNDS = 67584;
-const i32 VM_DATA = 100352;
+const i32 VM_TREE = VM_CODE_CELLS;
+const i32 VM_BOUNDS = VM_TREE + 2*VM_HEAP_SIZE;
+const i32 VM_DATA = VM_BOUNDS + VM_HEAP_SIZE;
+
+// A suspended terminal worker can fork synchronous calls. Leave the
+// task's heap in VM_ARG while the child runs with pristine VM_OP cells.
+// A new revision starts with both ranges zero. Only private invocation
+// copies can ever change them. No per-call clearing or allocation.
+i32 vmHeapBank() {
+    if (liveMode() && jobGet(LIVE_RUNNING)!=0) { return VM_ARG; }
+    return VM_OP;
+}
 
 // Zero means wholly free. A negative node is an allocated block
 // recording its exact payload width. A positive node stores one
 // plus the largest free block in the two subtrees.
-i32 vmAvailable(i32 node, i32 size) {
-    i32 state = io_get(VM_FRAME,VM_TREE+node);
+i32 vmAvailable(i32 bank, i32 node, i32 size) {
+    i32 state = io_get(bank,VM_TREE+node);
     if (state == 0) { return size; }
     if (state < 0) { return 0; }
     return state-1;
 }
 
-void vmUpdate(i32 node, i32 size, i32 state) {
-    set(VM_FRAME,VM_TREE+node,state);
+void vmUpdate(i32 bank, i32 node, i32 size, i32 state) {
+    set(bank,VM_TREE+node,state);
     while (node > 1) {
         node = node/2;
-        i32 left = vmAvailable(node*2,size);
-        i32 right = vmAvailable(node*2+1,size);
+        i32 left = vmAvailable(bank,node*2,size);
+        i32 right = vmAvailable(bank,node*2+1,size);
         i32 value = 0;
         if (left != size || right != size) {
             if (right > left) { left = right; }
             value = left+1;
         }
-        set(VM_FRAME,VM_TREE+node,value);
+        set(bank,VM_TREE+node,value);
         size = size*2;
     }
 }
@@ -9624,33 +9636,34 @@ void vmUpdate(i32 node, i32 size, i32 state) {
 // One bounded descent, then coalesce on the way back. A release
 // must name the start of a live allocation with the exact same width.
 i32 vmHeap(i32 address, i32 width, i32 t) {
+    i32 bank = vmHeapBank();
     bool release = address != 0;
     i32 size = VM_HEAP_SIZE;
     i32 node = 1;
     i32 first = VM_HEAP;
-    if ((liveMode() && jobGet(LIVE_RUNNING)==0) || width <= 0 || width > size) { reject(-7,t); }
-    if (!release && vmAvailable(node,size) < width) { reject(-7,t); }
+    if (width <= 0 || width > size) { reject(-7,t); }
+    if (!release && vmAvailable(bank,node,size) < width) { reject(-7,t); }
     while (size/2 >= width) {
         size = size/2;
         node = node*2;
-        if ((release && address >= first+size) || (!release && vmAvailable(node,size) < width)) {
+        if ((release && address >= first+size) || (!release && vmAvailable(bank,node,size) < width)) {
             node = node+1;
             first = first+size;
         }
     }
-    i32 state = io_get(VM_FRAME,VM_TREE+node);
+    i32 state = io_get(bank,VM_TREE+node);
     if (release) {
         if (address != first || state != -width) { reject(-7,t); }
-        vmUpdate(node,size,0);
+        vmUpdate(bank,node,size,0);
     } else {
         if (state != 0) { reject(-7,t); }
-        vmUpdate(node,size,-width);
+        vmUpdate(bank,node,size,-width);
     }
     i32 i = 0;
     while (i < width) {
         i32 remaining = 0;
         if (!release) { remaining = width-i; }
-        set(VM_FRAME,VM_BOUNDS+(first-VM_HEAP)+i,remaining);
+        set(bank,VM_BOUNDS+(first-VM_HEAP)+i,remaining);
         i = i+1;
     }
     return first;
@@ -9664,24 +9677,25 @@ void vmTransfer(i32 dst, i32 src, i32 width, i32 t) {
         vmCopy(dst,src,width);
         return;
     }
+    i32 bank = vmHeapBank();
     bool store = dst >= VM_HEAP;
     i32 atHeap = src;
     i32 atStack = dst;
     if (store) { atHeap = dst; atStack = src; }
     i32 offset = atHeap-VM_HEAP;
-    if ((liveMode() && jobGet(LIVE_RUNNING)==0) || atStack < 0 || atStack > VM_HEAP-width ||
-        offset >= VM_HEAP_SIZE || io_get(VM_FRAME,VM_BOUNDS+offset) < width) { reject(-7,t); }
+    if (atStack < 0 || atStack > VM_HEAP-width ||
+        offset >= VM_HEAP_SIZE || io_get(bank,VM_BOUNDS+offset) < width) { reject(-7,t); }
     i32 cellWord = VM_DATA+offset*3;
     i32 i = 0;
     while (i < width) {
         if (store) {
-            set(VM_FRAME,cellWord,io_get(VM_LOW,atStack+i));
-            set(VM_FRAME,cellWord+1,io_get(VM_MID,atStack+i));
-            set(VM_FRAME,cellWord+2,io_get(VM_HIGH,atStack+i));
+            set(bank,cellWord,io_get(VM_LOW,atStack+i));
+            set(bank,cellWord+1,io_get(VM_MID,atStack+i));
+            set(bank,cellWord+2,io_get(VM_HIGH,atStack+i));
         } else {
-            set(VM_LOW,atStack+i,io_get(VM_FRAME,cellWord));
-            set(VM_MID,atStack+i,io_get(VM_FRAME,cellWord+1));
-            set(VM_HIGH,atStack+i,io_get(VM_FRAME,cellWord+2));
+            set(VM_LOW,atStack+i,io_get(bank,cellWord));
+            set(VM_MID,atStack+i,io_get(bank,cellWord+1));
+            set(VM_HIGH,atStack+i,io_get(bank,cellWord+2));
         }
         i = i+1;
         cellWord = cellWord+3;
@@ -10240,7 +10254,8 @@ bool liveMixed() {
         i32 k=kind(t);
         // Private capture declarations and stack loans use frame
         // offsets outside the scalar relocation table. Recheck all.
-        if (k==38 || k==MUT || k==ARENA || k==ALLOC || (k==42 && livePointerStar(t)) ||
+        if (k==38 || k==MUT || k==ARENA || k==ALLOC || k==OWN || k==MOVE || k==FREE ||
+            (k==42 && livePointerStar(t)) ||
             (k==FN && kind(t+1)==91) || k==TERMINATES || k==DECREASES || k==PROVE || k==ACCURACY ||
             k==IMPORT || (k==ID && word(t, /* async */ 97115121,110099000)==1)) { return false; }
         t=t+1;
@@ -10708,8 +10723,8 @@ void watchReport(i32 before,i32 rev,i32 op) {
     i32 saved=io_lock(29,op,0);
 }
 
-// Only an executing child borrows the checker's dead workspace for
-// task frames. Keep callable names, script and wait state outside it.
+// Only a task worker sets LIVE_RUNNING. Synchronous children of
+// this worker switch back to the independent synchronous heap.
 const i32 LIVE_RUNNING=1028;
 const i32 LIVE_DRAIN=1029;
 const i32 LIVE_PC=1030;
@@ -10732,10 +10747,6 @@ void livePrepare(i32 pos) {
         jobSet(dst,-1);
         jobSet(JOB_SCRIPT,LIVE_SCRIPT);
     }
-    // VM_TREE overlays the end of the live index and the start of the
-    // declaration table. Its other cells are unused before execution.
-    i32 cell=LIVE_GRAPH_END;
-    while (cell<VM_BOUNDS) { jobSet(cell,0); cell=cell+1; }
     jobSet(LIVE_RUNNING,1);
     jobSet(LIVE_PC,vmHere()-1);
 }
@@ -12635,9 +12646,10 @@ const i32 JOB_COUNT = 1420;
 const i32 JOB_SCRIPT = 1421;
 const i32 JOB_POLLS = 1422;
 
-// Job metadata uses the tail of VM_FRAME above the last heap word.
+// All 4,096 records fit in VM_FRAME[2048..51199] above the call
+// stack and trace counters and below the first live reuse table.
 // The first word links into exactly one of the three lists.
-const i32 JOB_TABLE = 206000;
+const i32 JOB_TABLE = 2048;
 const i32 JOB_STRIDE = 12;
 const i32 JOB_STATE = 1;
 const i32 JOB_CANCEL = 2;
@@ -13987,7 +13999,7 @@ i32 vmRun(i32 entry, i32 pc, i32 fuel, bool trial) {
             continue;
         }
         if (op == VM_DONE) {
-            if ((!liveMode() || jobGet(LIVE_RUNNING)!=0) && io_get(VM_FRAME,VM_TREE+1) != 0) { reject(-7,t); }
+            if (io_get(vmHeapBank(),VM_TREE+1) != 0) { reject(-7,t); }
             if (trial) { return 1; }
             if (liveMode()) { liveResult(io_get(SYMBOL,entry)); }
             else {
@@ -40329,7 +40341,7 @@ void irTaskOptions() {
 }
 
 // Live sessions isolate each tentative module and invocation with fork.
-// A new memfd has 4 KiB of metadata, 23 cell banks of 1 MiB each,
+// A new memfd has 4 KiB of metadata, 23 cell banks of 2 MiB each,
 // and room for the source plus its over-limit sentinel. Only a successful
 // checked child can replace the active private mapping.
 // Entry sessions pin only directories. Each check gets a fresh regular

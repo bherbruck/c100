@@ -193,10 +193,9 @@ commands.
 
 An arena allocation has an allocation effect. Adding the first one to
 a function may change its inferred effects and require a restart.
-For the live interpreter, an active arena or outstanding loan across a
-suspension fails the ordinary task checks. Live sessions exclude `own`,
-`move`, `free` and heap allocation. The ordinary interpreter's heap
-storage overlaps the live publication tables.
+The [live interpreter](direct-dist.md#heap-ownership-in-live-calls)
+also accepts heap owners. Native live sessions reject `own`, `move`,
+`free` and heap allocation, including in unused helpers.
 
 ## Thin functions
 

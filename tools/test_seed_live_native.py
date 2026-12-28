@@ -918,10 +918,10 @@ i32 main(){return tick(13);}
                            "lock", *grants])
         lock.write_bytes(content)
 
+    vm = [*shell, 'exec "$1" --live-project-locked 3< "$2" 4< "$3" 5< "$4"', "vm", *grants]
+
     def cold():
-        replies = batch([*shell, 'exec "$1" --live-project-locked 3< "$2" 4< "$3" 5< "$4"',
-                         "vm", *grants], "call main\nquit\n")
-        return replies[1]
+        return batch(vm, "call main\nquit\n")[1]
 
     # A scalar record is supported even after the final function.
     template += "struct Hidden { i32 x; };"
@@ -1154,6 +1154,7 @@ pub Op pick(){return inc;}
     borrowed_project(args, entry, leaf, issue, cold)
     loan_project(args, entry, leaf, issue, cold)
     tagged_callbacks_project(args, entry, leaf, issue, cold)
+    heap_project(vm, entry, leaf, issue)
 
 
 def tagged_callbacks_project(args, entry, leaf, issue, cold):
@@ -1716,12 +1717,13 @@ i32 read(i32 n){
         assert expected["code"] == code
         vm = batch([exe, "--live", source], "", 1)[0]["diagnostics"][0]
         denied, = batch(native(exe, source, tools), "", 1)
-        assert denied["revision"] == 0 and denied["diagnostics"][0] == vm, denied
+        assert denied["revision"] == 0
         if "free(alloc(" in text:
-            assert vm["code"] == "E0700"  # Outside both live profiles.
+            assert denied["diagnostics"][0]["code"] == "E0700"
         else:
-            for key in ("code", "start", "end"):
-                assert vm[key] == expected[key], (text, vm, expected)
+            assert denied["diagnostics"][0] == vm, denied
+        for key in ("code", "start", "end"):
+            assert vm[key] == expected[key], (text, vm, expected)
 
 
 def borrowed_reload(exe, source, tools):
@@ -1933,12 +1935,12 @@ async i32 answer(){
         # Live slots require named signatures. Borrowed payloads and
         # recursive aliases fail before the enclosing tag is formed.
         inline = re.search(r"(Option|Result)<(?:i32,)?fn\(", text)
-        if inline and code == "E0400" and not text.startswith("type ", expected["start"]):
+        if inline and code in ("E0400", "E0600") and not text.startswith("type ", expected["start"]):
             start, end = inline.span(1)
             expected = {"code": "E0200", "start": start, "end": end}
         for args in (vm, compiled):
             diag = batch(args, "", 1)[0]["diagnostics"][0]
-            if "alloc(" in body or "async " in body:
+            if (args == compiled and "alloc(" in body) or "async " in body:
                 assert diag["code"] == "E0700", diag
             else:
                 assert all(diag[k] == expected[k] for k in ("code", "start", "end")), diag
@@ -2068,16 +2070,16 @@ def stack_loans(exe, source, tools):
         for args in (hosted, vm, compiled):
             assert batch(args, "call main\nquit\n")[1]["value"] == 42, body
 
-    # The interpreter has its own bounded heap outside live mode.
-    # Its successful owner transfers must not enable a live heap.
+    # The interpreter can also borrow from a heap owner. Native live
+    # retains only the scoped form of this program.
     owned = STACK_LOANS.replace("mut Cell* p=alloc(r,c);", "own Cell* p=alloc(c);")
     owned = owned.replace("bump(p);", "bump(&mut *p);")
     owned = owned.replace("return read(&p.values);", "i32 y=read(&p.values);free(p);return y;")
     source.write_text(owned)
     assert command([exe, "--eval", "main"], owned.encode()) == b"42\n"
-    assert batch(hosted, "call main\nquit\n")[1]["value"] == 42
-    for args in (vm, compiled):
-        assert batch(args, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
+    for args in (hosted, vm):
+        assert batch(args, "call main\nquit\n")[1]["value"] == 42
+    assert batch(compiled, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
 
     # More than a heap's worth of loop iterations use one array slot.
     # Three lexical sites per recursion instead reserve three payloads.
@@ -2220,9 +2222,160 @@ def loan_project(args, entry, leaf, issue, cold):
         assert trap["origin"] == "leaf" and failed[trap["start"]:trap["end"]] == "*p)[2]", trap
 
 
+def heap_calls(exe, source, tools):
+    from test_seed_native import ZERO
+    from test_seed_ownership_native import fixtures, objects, tagged
+
+    vm = [exe, "--live", source]
+    compiled = native(exe, source, tools)
+    for text, expected in fixtures():
+        if "import " in text or "alloc(" not in text:
+            continue
+        source.write_text(text)
+        lines = "call main\nquit\n"
+        reference = batch([ZERO, "live", source], lines)[1]
+        if text in (objects.ARRAYS, tagged.GENERIC):
+            # These require enum arrays or generic calls beyond live.
+            assert batch(vm, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
+            continue
+        actual = batch(vm, lines)[1]
+        assert actual == reference, (text, actual, reference)
+        if isinstance(expected, bytes):
+            assert actual["trap"] == expected.decode()
+        else:
+            assert actual["value"] == expected
+
+    # Each call gets the whole 32,768-cell heap, even in a synchronous
+    # child of a suspended worker. Within the worker, its own spawned
+    # jobs and saved frames share that budget with its allocations.
+    allocation = "alloc([" + ",".join(["42"]*255) + "])"
+    pressure = ("module pressure;type Big=i32[255];"
+                "i32 fill(i32 n){own Big* p=" + allocation + ";if(n>0){#check(fill(n-1)==42);}"
+                "auto x=(*p)[254];free(p);return x;}"
+                "i32 tick(i32 n){auto p=alloc(n+1);auto x=*p;free(p);return x;}"
+                "i32 depth(i32 n){auto p=alloc(n);i32 x=0;if(n>0){x=depth(*p-1);}free(p);return x+1;}"
+                "async i32 answer(){auto a=[1,2,40];await yield_now();return a[2]+tick(1);}"
+                "async i32 contend(){scope{auto other=spawn answer();i32 n=fill(127);return n+await other;}}")
+    source.write_text(pressure)
+    start = pressure.index(allocation)
+    failure = f"T0007 at [{start},{start+len(allocation)})\n".encode()
+    assert command([exe, "--eval", "contend"], pressure.encode(), 101) == failure
+    with loan_session(vm) as ask:
+        def full(row):
+            assert row["trap"] == "T0007" and row["start"] == start
+            assert pressure[start:row["end"]] == allocation
+
+        assert ask("call depth 511")["value"] == 512
+        deep = ask("call depth 512")
+        assert deep["trap"] == "T0011" and pressure[deep["start"]:deep["end"]].startswith("i32 depth(")
+        for pending in (False, True):
+            if pending:
+                assert ask("start answer")["pending"] and ask("poll")["pending"]
+            assert ask("call fill 127")["value"] == 42
+            full(ask("call fill 128"))
+            assert ask("call fill 127")["value"] == 42
+            if pending:
+                assert ask("step tick")["value"] == 1
+                assert ask("reload 1")["error"] == "busy"
+                assert ask("drain")["value"] == 42
+        assert ask("start contend")["pending"]
+        full(ask("drain"))
+        assert ask("step tick")["value"] == 2
+        assert ask("call fill 127")["value"] == 42
+
+    # An owner fits, but materializing two copies of its pointee in
+    # every recursive frame eventually exhausts the operand stack.
+    stack = ("module pressure;type Big=i32[256];"
+             "void touch(Big* p){auto a=*p;auto b=*p;touch(p);}"
+             "i32 main(){auto data=alloc([" + ",".join(["0"]*256) + "]);touch(data);free(data);return 0;}")
+    source.write_text(stack)
+    trap = batch(vm, "call main\nquit\n")[1]
+    assert trap["trap"] == "T0010" and trap["start"] == stack.index("*p;")
+    assert stack[trap["start"]:trap["end"]] == "*p"
+    assert batch(compiled, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
+
+
+def heap_reload(exe, source, tools):
+    from test_seed_native import ZERO
+
+    original = """module live;
+type Row=i32[2];
+struct Item { u64 id; Row data; };
+own Item* make(i32 n){return alloc(Item{id:18446744073709551615,data:[n,1]});}
+i32 take(own Item* p){
+    #check(p.id==18446744073709551615);
+    auto copy=*p;
+    free(p);
+    return copy.data[0]+copy.data[1];
+}
+i32 tick(i32 n){
+    auto p=make(n);
+    return take(move p);
+}
+i32 main(){return tick(41);}
+"""
+    vm = [exe, "--live", source]
+    source.write_text(original)
+    assert batch(native(exe, source, tools), "", 1)[0]["diagnostics"][0]["code"] == "E0700"
+    with loan_session(vm) as ask:
+        assert ask("call main")["value"] == 42 and ask("step @3")["value"] == 1
+        assert ask("call make 1")["error"] == ask("call take 0")["error"] == "invalid scalar arguments"
+        changed = original.replace("[n,1]", "[n,2]")
+        source.write_text(changed)
+        accepted = ask("reload 1")
+        assert accepted["revision"] == 2 and accepted["semantic_checked"] == 4, accepted
+        assert ask("step @3")["value"] == 3
+        for invalid in (
+            changed.replace("free(p);", ""),
+            changed.replace("free(p);", "free(p);free(p);"),
+            changed.replace("free(p);", "free(p);auto stale=*p;"),
+            changed.replace("free(p);", "auto loan=&*p;free(p);auto stale=*loan;"),
+            changed.replace("take(move p)", "take(p)"),
+            changed+"async i32 suspend(){auto p=make(41);await yield_now();return take(move p);}",
+        ):
+            source.write_text(invalid)
+            expected = batch([ZERO, "live", source], "", 1)[0]["diagnostics"][0]
+            rejected = ask("reload 2")
+            assert rejected["revision"] == 2 and not rejected["ok"], rejected
+            diag = rejected["diagnostics"][0]
+            assert diag["code"] == "E0500" and all(diag[k] == expected[k] for k in ("code", "start", "end"))
+            assert ask("call main")["value"] == 43
+        # Trap with an unreleased owner. The previous step state survives
+        # and the next call after a successful edit starts with a fresh heap.
+        failed = changed.replace("auto copy=*p;", "auto copy=*p;copy.data[0]=1/0;")
+        source.write_text(failed)
+        assert ask("reload 2")["revision"] == 3
+        trap = ask("step @3")
+        assert trap["trap"] == "T0002" and failed[trap["start"]:trap["end"]] == "1/0"
+        source.write_text(original)
+        assert ask("reload 3")["revision"] == 4 and ask("step @3")["value"] == 4
+
+
+def heap_project(args, entry, leaf, issue):
+    entry.write_text("module root;import leaf;i32 main(){auto p=leaf.make(41);return leaf.take(move p);}")
+    original = ("module leaf;pub own i32* make(i32 n){return alloc(n);}"
+                "pub i32 take(own i32* p){i32 x=*p;free(p);return x+1;}")
+    leaf.write_text(original)
+    issue()
+    with loan_session(args) as ask:
+        assert ask("call @1")["value"] == 42 and not ask("call @2")["ok"]
+        changed = original.replace("x+1", "x/0")
+        leaf.write_text(changed)
+        rejected = ask("reload 1")
+        assert rejected["revision"] == 1 and rejected["diagnostics"][0]["code"] == "E0304"
+        assert ask("call main")["value"] == 42
+        issue()
+        assert ask("reload 1")["revision"] == 2
+        trap = ask("call main")
+        assert trap["trap"] == "T0002" and trap["origin"] == "leaf"
+        assert changed[trap["start"]:trap["end"]] == "x/0"
+
+
 def exercise(exe, folder, tools):
     source = folder / "hot $ file.c100"
     count = differential(exe, source, tools)
+    heap_calls(exe, source, tools)
+    heap_reload(exe, source, tools)
     stack_loans(exe, source, tools)
     loan_reload(exe, source, tools)
     tagged_callbacks(exe, source, tools)
