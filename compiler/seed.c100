@@ -16001,7 +16001,7 @@ void projectLock() {
 
 // Keep the version and target in sync with the distribution header.
 // The native graph test compares the complete pin with the file driver.
-const i32 LOCK_MINOR = 78;
+const i32 LOCK_MINOR = 79;
 void streamLockHeader() {
     /* C100-lock 1  */ lockByte(67); lockByte(49); lockByte(48); lockByte(48); lockByte(45); lockByte(108); lockByte(111); lockByte(99); lockByte(107); lockByte(32); lockByte(49); lockByte(32);
     /* 0. */ lockByte(48); lockByte(46);
