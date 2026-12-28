@@ -1179,9 +1179,10 @@ cp examples/midpoint.c100 quotient/main.c100
 The selector identifies a function declared in the entry. The called
 function can be different. Both VM and native benchmarks replay the
 same supplied bytes against the current graph on each cold check, warmup
-and timed reload. The VM also supports an asynchronous call. A guard
-forces full semantic checking before replay. Native code can still be
-reused after a successful replay. Changing the divisor with
+and timed reload. The VM also supports an asynchronous call. The guarded
+function is always checked afresh. Unaffected scalar bodies can be
+[reused around a closed quotient](../bench/guarded-reuse.md). Native
+code can be reused after successful replay. Changing the divisor with
 `--replace ' / 2;' ' / 4;'` invalidates this certificate and aborts the
 run with exit 2 and no timing report.
 
@@ -1658,11 +1659,17 @@ instructions when an imported implementation changes but its interface
 stays the same. Only the entry's functions have public handles.
 A failed edit leaves the last published graph available for reuse.
 
-A graph with contracts, static proofs, termination claims, templates,
-records, borrowing or tasks stays on the full checking path. An inferred
-callback value can also exclude a snapshot from future reuse. Replaying
-a required certificate always forces a full check. See the [paired
-measurements](../bench/project-reuse.md) for counts and timing limits.
+Static proofs, termination claims, templates, records, borrowing and
+tasks keep the graph on the full checking path. An inferred callback
+can also exclude a snapshot from future reuse. Contracts require full
+checking with one exception. A single guarded ordered quotient over
+its two parameters and a positive literal can retain other scalar
+bodies if its interface and source from name through closing brace
+match the previously verified function. Even a whitespace edit there
+forces full checking. The worker checks the quotient and replays its
+certificate before publication on every edit. See the measurements
+[with](../bench/guarded-reuse.md) and [without](../bench/project-reuse.md)
+a required certificate.
 
 ### Require a certificate on each project reload
 

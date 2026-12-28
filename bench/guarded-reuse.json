@@ -1,0 +1,780 @@
+{
+  "compiler_sha256": {
+    "before": "3c7e9d1e712da2c09b43cfe3ec287929a06f23f76fb819b7417865b0c16ffe06",
+    "after": "cbbfcd054b2a920b8587216b99f39becae4ebbd63c42a966c87bbf30e96aa3e5"
+  },
+  "runs": [
+    {
+      "workload": "guarded",
+      "build": "before",
+      "pair": 0,
+      "command_cpu_us": 311286,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 19,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [
+          {
+            "function": "midpoint",
+            "evidence": "supplied",
+            "requiredRule": "ordered-quotient-v1"
+          }
+        ],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 2524,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        25800,
+        63784
+      ],
+      "p50_us": 46038,
+      "p95_us": 75388,
+      "totals": {
+        "semantic_checked": 2508,
+        "semantic_reused": 0,
+        "ir_reused": 0,
+        "certificate_replays": 19,
+        "proof_reused": 0
+      },
+      "times_us": [
+        27645,
+        32141,
+        46038,
+        32011,
+        73281,
+        31308,
+        63694,
+        32533,
+        65823,
+        35562,
+        24323,
+        75388,
+        53497,
+        46483,
+        53774,
+        42415,
+        57004,
+        41041,
+        61746
+      ],
+      "ready_us": [
+        27438,
+        24299,
+        45837,
+        30935,
+        73070,
+        31071,
+        61562,
+        32175,
+        61180,
+        35354,
+        22722,
+        68230,
+        53315,
+        42151,
+        53536,
+        39891,
+        56809,
+        40828,
+        29849
+      ],
+      "reused": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "phase_totals_us": {
+        "snapshot": 20919,
+        "lex": 844,
+        "declarations": 280365,
+        "plan": 16,
+        "bodies": 484449,
+        "finish": 7478,
+        "publish": 36181,
+        "execute": 65455
+      }
+    },
+    {
+      "workload": "guarded",
+      "build": "after",
+      "pair": 0,
+      "command_cpu_us": 232929,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 19,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [
+          {
+            "function": "midpoint",
+            "evidence": "supplied",
+            "requiredRule": "ordered-quotient-v1"
+          }
+        ],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 2528,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        34980,
+        40314
+      ],
+      "p50_us": 30956,
+      "p95_us": 69761,
+      "totals": {
+        "semantic_checked": 38,
+        "semantic_reused": 2470,
+        "ir_reused": 2470,
+        "certificate_replays": 19,
+        "proof_reused": 0
+      },
+      "times_us": [
+        36606,
+        26562,
+        18597,
+        69761,
+        26469,
+        22787,
+        48690,
+        19296,
+        19732,
+        25205,
+        30956,
+        33856,
+        16775,
+        60208,
+        33323,
+        16666,
+        31008,
+        40946,
+        31925
+      ],
+      "ready_us": [
+        36434,
+        26357,
+        16747,
+        69013,
+        26269,
+        22620,
+        43536,
+        19152,
+        19430,
+        25022,
+        30787,
+        33696,
+        16630,
+        58509,
+        33013,
+        14516,
+        30855,
+        32999,
+        29814
+      ],
+      "reused": [
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130
+      ],
+      "phase_totals_us": {
+        "snapshot": 26266,
+        "lex": 888,
+        "declarations": 276291,
+        "plan": 7914,
+        "bodies": 195889,
+        "finish": 7000,
+        "publish": 71151,
+        "execute": 23969
+      }
+    },
+    {
+      "workload": "guarded",
+      "build": "after",
+      "pair": 1,
+      "command_cpu_us": 242026,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 19,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [
+          {
+            "function": "midpoint",
+            "evidence": "supplied",
+            "requiredRule": "ordered-quotient-v1"
+          }
+        ],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 2524,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        37699,
+        54132
+      ],
+      "p50_us": 36720,
+      "p95_us": 67478,
+      "totals": {
+        "semantic_checked": 38,
+        "semantic_reused": 2470,
+        "ir_reused": 2470,
+        "certificate_replays": 19,
+        "proof_reused": 0
+      },
+      "times_us": [
+        32383,
+        60242,
+        29533,
+        38280,
+        52148,
+        36720,
+        59228,
+        31808,
+        47346,
+        28665,
+        36686,
+        55051,
+        17400,
+        30965,
+        56034,
+        36007,
+        67478,
+        26292,
+        50195
+      ],
+      "ready_us": [
+        27919,
+        56119,
+        29324,
+        29374,
+        50361,
+        34152,
+        56709,
+        23489,
+        47072,
+        19295,
+        36295,
+        52501,
+        16310,
+        28183,
+        51962,
+        31271,
+        67148,
+        26080,
+        47452
+      ],
+      "reused": [
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130
+      ],
+      "phase_totals_us": {
+        "snapshot": 108588,
+        "lex": 825,
+        "declarations": 363898,
+        "plan": 18590,
+        "bodies": 193981,
+        "finish": 3176,
+        "publish": 41958,
+        "execute": 61445
+      }
+    },
+    {
+      "workload": "guarded",
+      "build": "before",
+      "pair": 1,
+      "command_cpu_us": 310495,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 19,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [
+          {
+            "function": "midpoint",
+            "evidence": "supplied",
+            "requiredRule": "ordered-quotient-v1"
+          }
+        ],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 2524,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        65206,
+        39946
+      ],
+      "p50_us": 46073,
+      "p95_us": 81720,
+      "totals": {
+        "semantic_checked": 2508,
+        "semantic_reused": 0,
+        "ir_reused": 0,
+        "certificate_replays": 19,
+        "proof_reused": 0
+      },
+      "times_us": [
+        21917,
+        46073,
+        28171,
+        27836,
+        59701,
+        41673,
+        68419,
+        81720,
+        33342,
+        53722,
+        42089,
+        66822,
+        36361,
+        63779,
+        33830,
+        68075,
+        43112,
+        62418,
+        47228
+      ],
+      "ready_us": [
+        20666,
+        45836,
+        27900,
+        27610,
+        59494,
+        40890,
+        64060,
+        74852,
+        33144,
+        53521,
+        41667,
+        39713,
+        36161,
+        62623,
+        31699,
+        67877,
+        42905,
+        62186,
+        47030
+      ],
+      "reused": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "phase_totals_us": {
+        "snapshot": 38109,
+        "lex": 935,
+        "declarations": 334451,
+        "plan": 50,
+        "bodies": 428172,
+        "finish": 8926,
+        "publish": 69191,
+        "execute": 46454
+      }
+    },
+    {
+      "workload": "guarded",
+      "build": "before",
+      "pair": 0,
+      "command_cpu_us": 648921,
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 5,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [
+          {
+            "function": "midpoint",
+            "evidence": "supplied",
+            "requiredRule": "ordered-quotient-v1"
+          }
+        ],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 41240,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        512239,
+        348903
+      ],
+      "p50_us": 189291,
+      "p95_us": 276644,
+      "totals": {
+        "semantic_checked": 660,
+        "semantic_reused": 0,
+        "ir_reused": 0,
+        "native_emitted": 5,
+        "native_reused": 655,
+        "certificate_replays": 5,
+        "proof_reused": 0
+      },
+      "times_us": [
+        127435,
+        276644,
+        203471,
+        127998,
+        189291
+      ],
+      "ready_us": [
+        126591,
+        272910,
+        197570,
+        117206,
+        184378
+      ],
+      "reused": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "phase_totals_us": {
+        "snapshot": 9507,
+        "lex": 228,
+        "declarations": 54490,
+        "plan": 4,
+        "bodies": 86056,
+        "finish": 276,
+        "native": 741298,
+        "publish": 6796,
+        "execute": 26184
+      }
+    },
+    {
+      "workload": "guarded",
+      "build": "after",
+      "pair": 0,
+      "command_cpu_us": 663742,
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 5,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [
+          {
+            "function": "midpoint",
+            "evidence": "supplied",
+            "requiredRule": "ordered-quotient-v1"
+          }
+        ],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 41140,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        710820,
+        492115
+      ],
+      "p50_us": 164388,
+      "p95_us": 205210,
+      "totals": {
+        "semantic_checked": 10,
+        "semantic_reused": 650,
+        "ir_reused": 650,
+        "native_emitted": 5,
+        "native_reused": 655,
+        "certificate_replays": 5,
+        "proof_reused": 0
+      },
+      "times_us": [
+        115041,
+        146594,
+        197391,
+        164388,
+        205210
+      ],
+      "ready_us": [
+        104993,
+        145325,
+        187693,
+        149949,
+        196901
+      ],
+      "reused": [
+        130,
+        130,
+        130,
+        130,
+        130
+      ],
+      "phase_totals_us": {
+        "snapshot": 3700,
+        "lex": 263,
+        "declarations": 69537,
+        "plan": 1303,
+        "bodies": 26081,
+        "finish": 238,
+        "native": 681450,
+        "publish": 2289,
+        "execute": 43763
+      }
+    },
+    {
+      "workload": "guarded",
+      "build": "after",
+      "pair": 1,
+      "command_cpu_us": 725413,
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 5,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [
+          {
+            "function": "midpoint",
+            "evidence": "supplied",
+            "requiredRule": "ordered-quotient-v1"
+          }
+        ],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 41136,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        891090,
+        829723
+      ],
+      "p50_us": 197913,
+      "p95_us": 211716,
+      "totals": {
+        "semantic_checked": 10,
+        "semantic_reused": 650,
+        "ir_reused": 650,
+        "native_emitted": 5,
+        "native_reused": 655,
+        "certificate_replays": 5,
+        "proof_reused": 0
+      },
+      "times_us": [
+        199988,
+        146069,
+        197913,
+        192272,
+        211716
+      ],
+      "ready_us": [
+        191854,
+        144075,
+        186001,
+        184972,
+        195811
+      ],
+      "reused": [
+        130,
+        130,
+        130,
+        130,
+        130
+      ],
+      "phase_totals_us": {
+        "snapshot": 14497,
+        "lex": 210,
+        "declarations": 66606,
+        "plan": 1806,
+        "bodies": 80040,
+        "finish": 282,
+        "native": 725457,
+        "publish": 13815,
+        "execute": 45245
+      }
+    },
+    {
+      "workload": "guarded",
+      "build": "before",
+      "pair": 1,
+      "command_cpu_us": 741868,
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 5,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [
+          {
+            "function": "midpoint",
+            "evidence": "supplied",
+            "requiredRule": "ordered-quotient-v1"
+          }
+        ],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 41264,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        645371,
+        715893
+      ],
+      "p50_us": 189601,
+      "p95_us": 279538,
+      "totals": {
+        "semantic_checked": 660,
+        "semantic_reused": 0,
+        "ir_reused": 0,
+        "native_emitted": 5,
+        "native_reused": 655,
+        "certificate_replays": 5,
+        "proof_reused": 0
+      },
+      "times_us": [
+        141377,
+        189601,
+        279538,
+        203204,
+        149950
+      ],
+      "ready_us": [
+        141121,
+        181916,
+        276116,
+        202822,
+        149632
+      ],
+      "reused": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "phase_totals_us": {
+        "snapshot": 8518,
+        "lex": 224,
+        "declarations": 82835,
+        "plan": 5,
+        "bodies": 136138,
+        "finish": 294,
+        "native": 717013,
+        "publish": 6580,
+        "execute": 12063
+      }
+    }
+  ]
+}
