@@ -123,6 +123,34 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed constants ") as folder:
     def source(decl):
         path.write_text("module app; /* λ */ " + decl + " i32 main(){return 0;}")
 
+    # Resolve signed comparisons against the full evaluated initializer.
+    # In particular, neither MIN nor a negative expression may be copied
+    # into the unsigned order graph as a nonnegative magnitude.
+    for ty, (lo, hi) in LIMITS.items():
+        if lo >= 0:
+            continue
+        constants = (f"const {ty} Low={lo + 1}-1;const {ty} High={hi - 1}+1;"
+                     f"const {ty} Mid=Low+High;")
+        source(constants + f"void test(){{#prove(Low=={lo});#prove(High=={hi});"
+               "#prove(Mid==-1);#prove(Low<Mid && Mid<High);}")
+        check(path)
+        for claim in ("Low>0", f"High<{hi}", "Mid!=-1"):
+            source(constants + f"void test(){{#prove({claim});}}")
+            check(path, "E0701")
+
+    # Keep the signed snapshot of a copied value. A write invalidates
+    # its old bounds, and a local const can still be an unknown parameter.
+    for body, code in [
+        ("i32 a=Rate;#prove(a<0);a=2;#prove(a>0);", None),
+        ("i32 a=Rate;#prove(a<0);a=2;#prove(a<0);", "E0701"),
+        ("if(x<Rate){#prove(x<0);}", None),
+        ("if(x<Rate){#prove(x>0);}", "E0701"),
+        ("if(x<Rate){x=3;#prove(x<0);}", "E0701"),
+        ("const i32 X=x;#prove(X==Rate);", "E0700"),
+    ]:
+        source("const i32 Rate=0-2; void f(i32 x){" + body + "}")
+        check(path, code)
+
     for ty, (lo, hi) in LIMITS.items():
         for expr in [f"{hi}+1", f"{lo}-1", f"{hi}*2", "1/0", "0%0"] + (
                 [f"{lo}/-1", f"{lo}%-1", f"-({lo})", f"{lo}*-1"] if lo else ["-(1)"]):

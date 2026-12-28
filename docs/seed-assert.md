@@ -54,6 +54,13 @@ checker numbers the values of each signed type from its minimum in
 increasing order. This represents both endpoints of `i64` exactly,
 without assuming that signed inputs are nonnegative.
 
+The same comparisons accept immutable signed module constants.
+For example, after `const i32 Start=41;` and `const i32 End=Start+1;`,
+`#prove(End==42);` succeeds. Changing `Start` to 42 refutes that
+claim. The checker reads the completed constant value, including
+its sign, after resolving the declaration and checking the expression.
+Signed comparisons never use the unsigned lower bound of zero.
+
 A copy keeps the original value even when the source changes. An
 assignment replaces only the destination's snapshot. A possible write
 across a branch join gives the destination an unknown value. The
