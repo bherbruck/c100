@@ -51,6 +51,7 @@
 - bench/fuzz-results.json
 - bench/fuzz.md
 - bench/fuzz.py
+- bench/geometry-results.json
 - bench/geometry.c
 - bench/geometry.c100
 - bench/geometry.md
@@ -90,6 +91,8 @@
 - bench/patch.py
 - bench/pending-results.md
 - bench/pending.py
+- bench/pipeline-results.json
+- bench/pipeline-results.md
 - bench/pipeline.cpp
 - bench/pipeline.py
 - bench/pipeline.rs
