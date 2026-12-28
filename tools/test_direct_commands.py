@@ -1173,6 +1173,85 @@ def stream_commands(folder):
     print("Standalone interpretation, token spans and LLVM emission passed with empty PATH")
 
 
+def async_project_commands(folder):
+    """Check the same eventual result in a PATH-empty VM and both LLVM modes."""
+    cli=folder/"bin/c100"
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        app=Path(tmp)
+        tests=app/"tests"
+        tests.mkdir()
+        helper=app/"helper.c100"
+        helper.write_text("module helper; pub i32 status(){return 0;}")
+        pins=app/"pins"
+        def run(command,*args,status=0,native=False):
+            env=dict(os.environ,script="12")
+            if not native:
+                env["PATH"]=""
+            p=subprocess.run([cli,command,"--project",app,*args],env=env,
+                             capture_output=True,timeout=30)
+            assert p.returncode==status,(args[:4],p.stdout,p.stderr)
+            return p
+
+        reader="""module reader; import helper;
+            i32 main(){return 42;}
+            async i32 verify(){
+                await yield_now();
+                match(await read_byte()){Some(n)=>{#check(n==0);} None=>{return -1;}}
+                match(await read_byte()){Some(n)=>{#check(n==255);} None=>{return -1;}}
+                match(await read_byte()){Some(n)=>{return 1;} None=>{return helper.status();}}
+            }"""
+        for name in (".first source","second"):
+            (tests/(name+".c100")).write_text(reader)
+        run("lock","-o",pins,native=True)
+        flags=("--async","verify")
+        modes=((),("--opt","0"),("--opt","2"))
+        for opt in modes:
+            p=run("test","--input-hex","00fF","--locked",pins,*flags,*opt,native=bool(opt))
+            assert p.stdout==b"2 passed, 0 failed, 0 errors\n" and p.stderr.count(b"--async verify")==2,p
+        for extra in ((),("--input-hex","")):
+            p=run("test",*flags,*extra,status=1)
+            assert p.stderr.count(b"Returned -1\n")==2,p
+        for bad in (("--async",),("--async","a/b"),("--input-hex","00"),
+                    (*flags,"--stdin"),(*flags,*flags),(*flags,"--input-hex","-1"),
+                    (*flags,"--input-hex","0"),(*flags,"--input-hex","00"*32769),
+                    (*flags,"--input-hex","","--input-hex","00")):
+            p=run("test",*bad,status=2)
+            assert b"TEST " not in p.stderr,p
+        helper.write_text("module helper; pub i32 status(){return 1;}")
+        for opt in modes:
+            p=run("test",*flags,"--input-hex","00ff","--locked",pins,*opt,
+                  native=bool(opt),status=1)
+            assert p.stderr.count(b"E0304")==2 and b"Returned" not in p.stderr,p
+        for file in tests.iterdir():
+            file.unlink()
+        examples=["async i32 verify(){return -2147483648;}",
+                  "async i32 verify(){return 256;}",
+                  "async u32 verify(){return 4294967295;}",
+                  "async i32 verify(){return 1/0;}",
+                  "i32 verify(){return 0;}",
+                  "async i32 wrong(){return 0;}",
+                  "async bool verify(){return false;}",
+                  "async i32 verify(i32 a){return a;}",
+                  "async u32 verify(){return 0;}"]
+        for i,decl in enumerate(examples):
+            (tests/f"case{i}.c100").write_text("module t; "+decl)
+        for opt in modes:
+            p=run("test",*flags,*opt,native=bool(opt),status=1)
+            assert p.stdout==b"1 passed, 8 failed, 0 errors\n",p
+            assert p.stderr.count(b"E0400")==4 and p.stderr.count(b"FAIL (trap)")==1,p
+            for n in (-2147483648,256,4294967295):
+                assert f"Returned {n}\n".encode() in p.stderr,p
+        for file in tests.iterdir():
+            file.unlink()
+        (tests/"max.c100").write_text("""module max;
+            async i32 verify(){match(await read_byte()){
+                Some(n)=>{return cast<i32>(n)-255;} None=>{return 1;}
+            }}""")
+        for opt in modes:
+            run("test",*flags,"--input-hex","ff"*32768,*opt,native=bool(opt))
+    print("Async project scripts, fresh input, locks, traps and full results passed")
+
+
 def project_commands(folder):
     """Exercise the actual launcher, including directory discovery without PATH."""
     cli=folder/"bin/c100"
@@ -1547,6 +1626,7 @@ if __name__ == "__main__":
         installed_commands(folder)
         manifest_commands(folder)
         project_commands(folder)
+        async_project_commands(folder)
         stream_commands(folder)
         from test_seed_live import live_commands, project_live, reuse, guarded_live, shared_sessions
         live_commands(folder)

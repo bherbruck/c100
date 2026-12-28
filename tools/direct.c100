@@ -479,11 +479,15 @@ i32 testPlan(i32 end) {
 // output. An ordinary process status would confuse 256 with success.
 // A nonzero i32 returns 3. Malformed or missing output is a tool error.
 i32 testResult() {
-    bool negative = io_read(0) == 45;
+    // The adapter prefixes a task result with '@'. Only task entries
+    // admit u32 as well as i32. Do not widen ordinary test results.
     i32 i = 0;
-    if (negative) { i = 1; }
+    bool task=io_read(0)==64;
+    if (task) { i=1; }
+    bool negative = io_read(i) == 45;
+    if (negative) { i = i+1; }
     if (io_read(i) == 48) {
-        if (negative || io_read(1) != 10 || io_read(2) != -1) { return 2; }
+        if (negative || io_read(i+1) != 10 || io_read(i+2) != -1) { return 2; }
         return 0;
     }
     i32 first = i;
@@ -494,8 +498,8 @@ i32 testResult() {
         value = value*10 + cast<i64>(byte-48);
         i = i+1;
     }
-    if (i == first || io_read(i+1) != -1 || value > 2147483648 ||
-        (!negative && value > 2147483647)) { return 2; }
+    if (i == first || io_read(i+1) != -1 || value > 4294967295 ||
+        (negative && value > 2147483648) || (!negative && !task && value > 2147483647)) { return 2; }
     return 3;
 }
 
@@ -1324,6 +1328,8 @@ i32 projectPlan(i32 command,i32 start) {
     if (end<0) { return 2; }
     i32 index=3;
     i32 pin=0;
+    i32 task=0;
+    i32 dataArg=0;
     i32 output=0;
     i32 opt= -1;
     i32 backend=0;
@@ -1369,9 +1375,18 @@ i32 projectPlan(i32 command,i32 start) {
             continue;
         }
         start=end+1;
-        end=limit(start);
+        if (key==HEX && io_read(start)==0) { end=start; }
+        else { end=limit(start); }
         if (end<0) { return 2; }
         index=index+1;
+        if (key==TASK && command==TEST && task==0 && taskName(start,end)) {
+            task=index;
+            continue;
+        }
+        if (key==HEX && command==TEST && dataArg==0 && script(start,end)) {
+            dataArg=index;
+            continue;
+        }
         if (key==NATIVE_FLAG && (command==LIVE || command==SERVE) && backend==0) {
             if (io_read(start)!=47 || io_read(end+1)!=47) { return 2; }
             backend=index;
@@ -1414,6 +1429,7 @@ i32 projectPlan(i32 command,i32 start) {
     if (command==FORMAT && !checkFormat) { return 2; }
     if (reportCheck && (!entry || guards!=0)) { return 2; }
     if (api && (!entry || print || guards!=0)) { return 2; }
+    if (dataArg!=0 && task==0) { return 2; }
     if (!api && exports!=0) { return 2; }
     send(index); send(3); send(pin); send(output);
     emitExports(exports);
@@ -1446,6 +1462,11 @@ i32 projectPlan(i32 command,i32 start) {
             if (pin==0) { send(PROJECT_LIVE); } else { send(PROJECT_LIVE_PIN); }
         }
         return io_finish();
+    }
+    if (task!=0) {
+        send(TASK_ARGS); send(task);
+        if (dataArg==0) { send(0); } else { send(HEX); }
+        send(dataArg);
     }
     emitRequirements(guards);
     bool pinned=pin!=0 || guards!=0 || command==BUILD;

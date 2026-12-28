@@ -208,10 +208,27 @@ the list and sorts by byte value. No project scripts run. All selected
 files must be regular, with nonempty stems. The planner accepts up to
 16,384 directory entries and 4,096 selected files within the 2 MiB input
 limit. Empty suites fail. Tests use fresh interpreters by default or
-one native optimization level with `--opt 0` or `--opt 2`. A test needs
-a synchronous `i32 main()` returning exactly zero. The suite continues
-after a rejected source, trap or nonzero result. Checking and creating
-suite locks need no such entry. Use file commands for async tasks.
+one native optimization level with `--opt 0` or `--opt 2`. By default
+each test needs a synchronous `i32 main()` returning exactly zero. The
+suite continues after a rejected source, trap or nonzero result.
+Checking and creating suite locks need no such entry.
+
+Use `test --project DIR --async NAME` to select a zero-argument async
+`i32` or `u32` function in each test root. For the checkout fixture,
+set `cli` to the absolute path of the installed `bin/c100` and run
+
+```sh
+"$cli" lock --project examples/async_project -o test-pins
+PATH='' "$cli" test --project examples/async_project --locked test-pins --async verify --input-hex 0200ff
+"$cli" test --project examples/async_project --locked test-pins --async verify --input-hex 0200ff --opt 2
+```
+
+Each test gets the same fresh script of up to 32,768 bytes. An omitted
+or empty script gives immediate EOF. Invalid hex rejects the request
+before any tests run. Each selected function must return exactly zero.
+The runner reports full nonzero signed and unsigned results. It ignores
+`main` here and reports E0400 for missing or incompatible async entries.
+Use individual file commands for live input descriptors.
 
 Use a new directory for each lock set. Each file is an ordinary direct
 package lock named after the source with `.lock` appended. Verification
@@ -316,8 +333,9 @@ They are never embedded in the executable.
 The single-threaded executor uses a FIFO ready queue, virtual timers
 and cooperative cancellation. Each live task reserves an 8 MiB stack
 with a guard page, plus 33 pages for metadata and value storage.
-`test` still uses synchronous `main`. Async entries are unavailable
-for `--c-api`, checking, pin generation or test batches.
+[Project tests](#use-a-project-directory) support scripted async entries.
+Explicit lists of test files still use synchronous `main`. The `--async`
+selector is unavailable for `--c-api`, checking or pin generation.
 
 For raw IR, put `--async NAME` first for a single module or immediately
 after `--modules`, `--locked`, `--project` or `--project-locked`. Follow
