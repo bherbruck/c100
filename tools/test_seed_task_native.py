@@ -1,5 +1,6 @@
 """Exercise the stand-alone LLVM task executor against the stage-zero scheduler."""
 import argparse
+import os
 from pathlib import Path
 import re
 import resource
@@ -172,6 +173,68 @@ def ordered_turns(folder, env):
                 assert got == want, (level, n, index, got, want)
 
 
+def join_checks(folder, env):
+    # The result occupies three physical cells, ten logical ones.
+    # Both spawned children finish before the parent resumes from
+    # awaiting the cold void task. Reuse the scalar slot twice.
+    src = folder / "join.c100"
+    src.write_text("""module joins;
+struct Packet{u8[9] bytes; i32 x;};
+async Packet packet(){await yield_now();return Packet{bytes:[9,8,7,6,5,4,3,2,1],x:39};}
+async i32 step(i32 n){return n+1;}
+async void done(){await sleep_ticks(1);}
+async i32 answer(){
+    scope {
+        auto p=spawn packet();
+        auto first=spawn step(0);
+        await done();
+        auto data=await p;
+        #check(data.bytes[8]==1 && data.bytes[0]==9);
+        return data.x+await first+await step(1);
+    }
+}
+""")
+    args = ["--async", "answer", "--print-result"]
+    oracle = run(ZERO, "run", src, *args)
+    assert oracle == (b"42\n", b"")
+    unit, _ = run(SEEDS[-1], "emit-llvm", src, *args, env=env)
+    assert re.findall(rb"call void @await\(ptr [^\n]+, i64 (\d+)\)", unit) == [b"0", b"3", b"1", b"1"]
+    for level in (0, 2):
+        module = unit
+        if level and env.get("C100_OPT"):
+            module = command([env["C100_OPT"], "-passes=default<O2>", "-S", "-"], module)
+        _, exe = compile_module(folder, "join", module, level, env)
+        assert run(exe, env=env) == oracle
+
+    # Check invariant failures that ordinary source cannot express.
+    # The first join must trap without delivering a result or trying
+    # to unmap either task. The process exit reclaims both mappings.
+    src.write_text("module corrupt; async i32 child(){return 42;}"
+                   "async i32 answer(){return await child();}")
+    unit, _ = run(SEEDS[-1], "emit-llvm", src, *args, env=env)
+    caller = b"  %caller = load i64, ptr @current"
+    take = b"  call void @consume(i64 %item, i64 %caller, ptr %dst, i64 %words)"
+    observer = shutil.which("strace")
+    assert observer
+    for name, before, after in (
+        ("self", caller, b"  %caller = ptrtoint ptr %child to i64"),
+        ("claimed", caller, caller+b"\n  call void @task_claim(i32 0, i64 %item, i64 %caller)"),
+        ("not-waiting", b"store i32 4, ptr %self", b"store i32 2, ptr %self"),
+        ("wrong-caller", b"ptr @task_suspend, ptr @task_current", b"ptr @task_suspend, ptr @task_timers"),
+        ("lost-claim", take, b"  call void @task_claim(i32 0, i64 %item, i64 0)\n"+take),
+        ("unfinished", take, b"  call void @task_mark(i32 0, i64 %item, i64 1)\n"+take),
+        ("consumed", take, b"  call void @task_mark(i32 0, i64 %item, i64 7)\n"+take),
+        ("wrong-width", take, take.replace(b"i64 %words", b"i64 2")),
+        ("missing-output", take, take.replace(b"ptr %dst", b"ptr null")),
+    ):
+        assert unit.count(before) == 1, name
+        for level in (0, 2):
+            _, exe = compile_module(folder, "join-fault", unit.replace(before, after), level, env)
+            log = folder / "release"
+            result = run(observer, "-qq", "-e", "trace=munmap", "-o", log, exe, env=env, status=101)
+            assert result == (b"", b"T0012 at [0,0)\n") and not log.read_bytes(), (name, level, result)
+
+
 def scheduler_faults(folder, env):
     # Test invalid internal states independently of the source checker.
     # The scheduler must issue its original T0012, never wrapping time or
@@ -237,8 +300,14 @@ def descriptor_faults(folder, env):
         options = [observer, "-qq", "-o", log, "-e", "trace="+calls]
         for fault in faults:
             options.extend(["-e", f"inject={fault}:when=1"])
-        result = subprocess.run([*options, *args], input=data, pass_fds=fds, capture_output=True,
-                                timeout=15, env=env)
+        # The exact number of polls assumes that stdin is already ready.
+        # Preload these two-byte scripts before the first nonblocking poll.
+        reader, writer = os.pipe()
+        with os.fdopen(reader, "rb") as feed:
+            with os.fdopen(writer, "wb") as script:
+                script.write(data)
+            result = subprocess.run([*options, *args], stdin=feed, pass_fds=fds,
+                                    capture_output=True, timeout=15, env=env)
         text = log.read_text()
         assert (result.returncode, result.stdout, result.stderr) == (status, b"", error), (result, text)
         assert text.count("(INJECTED)") == len(faults), text
@@ -391,6 +460,8 @@ def rejection(folder, env):
     blocked = dict(env, C100_LLC="/missing/llc", C100_LD="/missing/ld")
     for code, source in [
         ("E0500", "module bad;" + tasks.UNJOINED),
+        ("E0500", "module bad;async i32 child(){return 1;}async i32 test(){scope{"
+                  "auto j=spawn child();auto first=await j;return first+await j;}}"),
         ("E0400", "module bad;async bool test(){return true;}"),
         ("E0600", "module bad;#noalloc async i32 test(){return await test();}"),
         ("E0200", "module bad;async i32 test(){" +
@@ -535,6 +606,7 @@ def main():
         if args.benchmark:
             return benchmark(Path(tmp), tool_env(), args.benchmark)
         ordered_turns(Path(tmp), tool_env())
+        join_checks(Path(tmp), tool_env())
         scheduler_faults(Path(tmp), tool_env())
         descriptor_faults(Path(tmp), tool_env())
         mapping_faults(Path(tmp), tool_env())

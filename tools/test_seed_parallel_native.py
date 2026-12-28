@@ -477,6 +477,42 @@ void idle(){}
 void clearQueue(usize item){#check(item==0);}
 bool finalPoll(usize item){#check(item==1);return true;}
 usize noLink(usize item){#check(item==1);return 0;}
+usize taskState(usize item){
+    if(item==1){return 2;}
+    if(item==2){return 5;}
+    if(item==3){return 4;}
+    if(item==4){return 0;}
+    return 7;
+}
+usize noParent(usize item){return 0;}
+usize claimed(usize item){#check(item==2);return 1;}
+usize oneWord(usize item){#check(item==2);return 1;}
+void claimForOne(usize item,usize caller){#check((item==2 || item==4) && caller==1);}
+void cold(usize item){#check(item==4);}
+void consume(usize item,usize state){#check(item==2 && state==7);}
+void copyResult(usize item,usize destination,usize words){#check(item==2 && destination==42 && words==1);}
+void noCopy(usize item,usize destination,usize words){#check(false);}
+void taskJoins(){
+    #check(validWaiter(2,0,forbidden) && validWaiter(2,3,taskState));
+    #check(!validWaiter(2,2,forbidden) && !validWaiter(2,1,taskState));
+    #check(awaitTask(2,1,taskState,noParent,claimForOne,none,none,noItems));
+    #check(awaitTask(4,1,taskState,noParent,claimForOne,cold,checkOne,oneItem));
+    #check(!awaitTask(4,1,taskState,noParent,claimForOne,cold,checkOne,noItems));
+    #check(!awaitTask(1,1,forbidden,forbidden,badLink,none,none,noItems));
+    #check(!awaitTask(0,1,forbidden,forbidden,badLink,none,none,noItems));
+    #check(!awaitTask(2,1,forbidden,claimed,badLink,none,none,noItems));
+    #check(!awaitTask(5,1,taskState,noParent,badLink,none,none,noItems));
+    #check(consumeTask(2,1,42,1,taskState,claimed,oneWord,consume,copyResult,checkTwo));
+    #check(consumeTask(2,0,42,1,taskState,noParent,oneWord,consume,copyResult,checkTwo));
+    #check(consumeTask(2,1,0,0,taskState,claimed,noParent,consume,noCopy,checkTwo));
+    #check(!consumeTask(2,1,42,8193,taskState,claimed,forbidden,badLink,noCopy,none));
+    #check(!consumeTask(2,1,42,2,taskState,claimed,oneWord,badLink,noCopy,none));
+    #check(!consumeTask(2,1,0,1,taskState,claimed,oneWord,badLink,noCopy,none));
+    #check(!consumeTask(2,1,42,0,taskState,claimed,noParent,badLink,noCopy,none));
+    #check(!consumeTask(2,0,0,0,taskState,noParent,noParent,badLink,noCopy,none));
+    #check(!consumeTask(2,1,42,1,taskState,noParent,forbidden,badLink,noCopy,none));
+    #check(!consumeTask(5,1,42,1,taskState,forbidden,forbidden,badLink,noCopy,none));
+}
 void queues(){
     #check(appendReady(2,0,checkTwo,clearLink,checkTwo,checkTwo));
     #check(!appendReady(0,1,none,badLink,none,none));
@@ -761,6 +797,7 @@ void tlsPolicy(){
 }
 i32 main(){
     tlsPolicy();
+    taskJoins();
     resourcePolicy();
     queues();
     readerPolicy();
@@ -798,6 +835,9 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("claim-cold", POLICY_CASE.replace("claimForOne,cold,checkOne,oneItem", "claimForOne,none,checkOne,oneItem")),
+        ("deliver", POLICY_CASE.replace("oneWord,consume,copyResult,checkTwo", "oneWord,consume,noCopy,checkTwo")),
+        ("retire", POLICY_CASE.replace("noParent,consume,noCopy,checkTwo", "noParent,consume,noCopy,none")),
         ("tls-retry", POLICY_CASE.replace("16384,16384,writeStage,nextTls", "16384,16384,noStage,nextTls")),
         ("tls-prefix", POLICY_CASE.replace("tlsOutcome(0,1,1,2,1,0", "tlsOutcome(0,0,1,2,1,0")),
         ("claim-limit", POLICY_CASE.replace("65536,65536,fakeClaim", "65537,65536,fakeClaim")),
@@ -834,7 +874,7 @@ def checked_policy(folder, stream, tools):
 
     # Regeneration is C100-only. Compare the exact checked module with
     # the functions embedded in the standalone emitter. The sole edit
-    # to these functions is namespacing the thirty-three definition symbols.
+    # to these functions is namespacing the thirty-six definition symbols.
     seed = (ROOT / "compiler/seed.c100").read_bytes()
     pack_ir = command([stream, "--compiler"], source)
     _, pack = compile_module(folder, "pack", pack_ir, 0, tools)
@@ -848,9 +888,9 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 33
+    assert len(definitions) >= 36
     job = b"module job;async i32 test(){return 0;}"
-    roles = {"pages", "tasks"}
+    roles = {"pages", "tasks", "joins"}
     modules = [(emitted, {"queue", "reaps", "stops", "works"}),
                (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates", "works", "doors"}),
                (command([stream, "--async", "test"], job), roles)]
@@ -870,14 +910,14 @@ def checked_policy(folder, stream, tools):
     prefixes = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4
                 + ["reads"] * 2 + ["files", "socks", "cells", "reaps", "gates", "stops"]
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
-                + ["steps"] * 2)
+                + ["steps"] * 2 + ["joins"] * 3)
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         for module, role in modules:
             assert module.count(expected) == (prefix in role), (prefix, i, role)
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
-              b"prep", b"done")
+              b"prep", b"done", b"join", b"take")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -891,7 +931,7 @@ def checked_policy(folder, stream, tools):
     for broken in (pair, b"PKX1"+pair, b"PKC1", b"PKE1"+pair[:-1], b"PKC1"+pair[:-5],
                    b"PKC1"+compact[:-1]+b"\0"+pack_ir+b"\0END1",
                    b"PKC1"+compact+b"\0"+pack_ir[:-1]+b"\0END1",
-                   b"PKC1"+pair+b"x", b"PKC1"+compact+b"\0"+pack_ir[:pack_ir.index(definitions[32])]+b"\0END1",
+                   b"PKC1"+pair+b"x", b"PKC1"+compact+b"\0"+pack_ir[:pack_ir.index(definitions[35])]+b"\0END1",
                    b"PKE1"+pair.replace(b"END1", b"STOP"), b"PKE1"+pair+b"\0END1",
                    b"PKC1"+b"x"*4194305+pair, b"PKC1"+b"x"*8388605):
         assert command([pack, "--archive"], broken, 2) == b""
@@ -901,11 +941,11 @@ def checked_policy(folder, stream, tools):
                        (21, b"65536"), (22, b"512"), (23, b"16"), (24, b"9223372036854775807"),
                        (25, b"9223372036854775807"), (26, b"60000"), (27, b"16"),
                        (28, b"65536"), (29, b"32768"), (30, b"294912"), (31, b"16384"),
-                       (32, b"16384")):
+                       (32, b"16384"), (33, b" 4\n"), (34, b" 6\n"), (35, b"8192")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i==32:
+        if i==35:
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):

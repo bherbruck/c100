@@ -673,6 +673,48 @@ isize tlsOutcome(usize slot,usize data,i32 op,usize count,i32 rc,isize detail,
     return status;
 }
 
+// Only a task suspended for this join may be woken on completion.
+// A child can also finish before any waiter has claimed it.
+bool validWaiter(usize child,usize caller,ReadTask state) {
+    return child!=0 && child!=caller && (caller==0 || state(caller)==4);
+}
+
+// Claim exactly one waiter, including when the result is already ready.
+// A running task cannot wait on itself. Start a cold task at the FIFO
+// tail and suspend only when the child has work left to do.
+bool awaitTask(usize child,usize caller,ReadTask state,ReadTask parent,SetTask claim,
+               TaskAction enqueue,TaskAction suspend,QueueHead current) {
+    if (child==0 || caller==0 || child==caller || parent(child)!=0 || state(caller)!=2) {
+        return false;
+    }
+    usize phase=state(child);
+    if (phase==2 || phase>6) { return false; }
+    claim(child,caller);
+    if (phase!=5) {
+        if (phase==0) { enqueue(child); }
+        suspend(caller);
+        if (current()!=caller || state(caller)!=2) { return false; }
+    }
+    return true;
+}
+
+// Constructor and join site agree on the physical cell count, including
+// packed byte arrays. The checker still charges full logical frame widths.
+// Zero caller is reserved for the driver taking the root's i32/u32.
+// Mark consumed before copying, and retire only after the copy finishes.
+type CopyTask = fn(usize child,usize destination,usize words)->void;
+bool consumeTask(usize child,usize caller,usize destination,usize words,
+                 ReadTask state,ReadTask parent,ReadTask width,SetTask mark,
+                 CopyTask transfer,TaskAction retire) {
+    if (child==0 || child==caller || state(child)!=5 || parent(child)!=caller) { return false; }
+    if (words>8192 || words!=width(child) || (caller==0 && words!=1)) { return false; }
+    if ((words==0)!=(destination==0)) { return false; }
+    mark(child,7);
+    if (words!=0) { transfer(child,destination,words); }
+    retire(child);
+    return true;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -784,12 +826,12 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the thirty-three leading scalar policy functions
+// checked --compiler output. Only the thirty-six leading scalar policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
 // @socks15, @cells16, @reaps17, @gates18, @stops19, @works20..21, @doors22
-// @slots23..25, @waits26..27, @buddy28..30 and @steps31..32.
+// @slots23..25, @waits26..27, @buddy28..30, @steps31..32 and @joins33..35.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -848,6 +890,8 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+span\n */ 751645323413892911)) { return 18; }
     if (bytesAt(p+4,/* //+prep\n */ 752212679953428271)) { return 19; }
     if (bytesAt(p+4,/* //+done\n */ 749126337728032559)) { return 20; }
+    if (bytesAt(p+4,/* //+join\n */ 751654115060952879)) { return 21; }
+    if (bytesAt(p+4,/* //+take\n */ 749122979332042543)) { return 22; }
     return 0;
 }
 
@@ -884,6 +928,8 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==18) { first=30; limit=31; prefix=521375348066; }
     if (policy==19) { first=31; limit=32; prefix=495806936179; }
     if (policy==20) { first=32; limit=33; prefix=495806936179; }
+    if (policy==21) { first=33; limit=35; prefix=495773642602; }
+    if (policy==22) { first=35; limit=36; prefix=495773642602; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -907,7 +953,7 @@ i32 policyBytes(i32 p,i32 policy) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || index>=22)) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32))) { return -1; }
         while (true) {
             bool end=io_read(p)==125 && io_read(p+1)==10;
             while (true) {
@@ -970,7 +1016,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[20] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[22] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -1037,7 +1083,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=20)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=22)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

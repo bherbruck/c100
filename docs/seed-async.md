@@ -212,7 +212,7 @@ PYTHON
 
 ### Checked FIFO scheduler
 
-Four functions in [tools/pack-ir.c100](../tools/pack-ir.c100) now drive
+Seven functions in [tools/pack-ir.c100](../tools/pack-ir.c100) drive
 the direct task executor. They use opaque task handles and private typed
 callbacks. A zero link ends a queue. There is no per-turn allocation.
 
@@ -227,13 +227,35 @@ callbacks. A zero link ends a queue. There is no per-turn allocation.
 * `driveTasks` advances time only when idle. It wakes a complete group
   of tied timers in order, checks input readiness, removes one task from
   the FIFO and resumes it. A completed child wakes its waiting parent.
-  Root completion returns to the native entry for result retrieval
-  and stack release.
+  Root completion returns to the driver for result retrieval and release.
+* `validWaiter` authorizes waking a parent only if it is waiting.
+  An unclaimed result remains in its completed frame.
+* `awaitTask` requires a running caller and a distinct child without
+  a previous waiter. It claims the child, enqueues a cold task and
+  suspends the caller only when necessary. After resumption the same
+  caller must be running.
+* `consumeTask` checks completion, the claimant and the result width.
+  It marks the task consumed, copies the result and releases the mapping
+  in that order. A void result needs no destination or copy. The driver
+  uses this same path with a zero claimant for the single-cell root.
 
-The private LLVM adapters access task fields, swap stacks and issue
-descriptor system calls. Construction, argument snapshots,
-single-join enforcement and consumption of completed results still use
-the native task wrappers. This change adds no tracing API to programs.
+The checker still requires a single join on every ordinary exit path.
+The runtime also checks the claim while the mapping exists. Handles
+are private to checked code. The runtime does not accept external task
+pointers or retain a registry of retired addresses.
+
+The constructor stores the physical result size in the upper 32 bits
+of the state word. This preserves all slot offsets and the mapping size.
+A join checks this size against the destination's layout before copying.
+A nine-byte array uses two cells in this layout but still counts as nine
+toward the 8,192-cell logical limit. Each poll has one reusable scalar
+slot and loads its value before a later await can overwrite it. Aggregate
+results use their usual checked temporary buffers.
+
+The private LLVM adapters construct frames, snapshot arguments, access
+task fields, swap stacks, copy cells and issue descriptor system calls.
+The checked C100 policy uses opaque handles. No instruction in the
+application receives a pointer into a completed child's mapping.
 
 `tools/test_seed_task_native.py` records each return to the scheduler
 in a test-only module. It checks task ID, state, virtual time, input
@@ -242,7 +264,12 @@ Each of three input scripts has 4,045 turns across 512 combinations.
 The uninstrumented differential tests still run at both optimization
 levels. Separate fault fixtures check that virtual clock overflow, a
 missing timer during cancellation and an empty queue before completion
-retain the runtime trap `T0012 at [0,0)`.
+retain the runtime trap `T0012 at [0,0)`. Additional tests inject
+self-joins, duplicate claims, invalid wakeups, a mismatched resumption,
+lost claims, invalid completion states and mismatched destinations.
+These fail with the same trap before either frame is unmapped. A separate
+differential test combines void, packed record and scalar results in
+one expression sequence.
 
 #### Dispatch measurements
 
