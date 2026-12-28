@@ -19,8 +19,12 @@ def sites(d):
 
 
 def occurrences(d):
+    # One call may have several requires clauses. Likewise a single
+    # postcondition can be checked at several independent return sites.
+    # Never let a proof at one exit compensate for a different one.
     return Counter((g["kind"], g["origin"], g["start"], g["end"], g["function"],
-                    g["module"], g["mandatory"]) for g in d["obligations"])
+                    g["module"], g["mandatory"], json.dumps(g.get("clause"), sort_keys=True),
+                    json.dumps(g.get("exit"), sort_keys=True)) for g in d["obligations"])
 
 
 def tagged_records(path, cli, zero, compare):
@@ -1065,6 +1069,16 @@ def exercise(folder, cli, zero):
 
     tagged_records(path, cli, zero, compare)
     async_proofs(path, cli, zero)
+    # Each return evaluates its own copy of the postcondition.
+    # The nested overflow and the predicate must share the exit span.
+    exits = ("module exits;i32 choose(i32 n,bool b)#ensures(result+1>0){"
+             "if(b){return n;}return 3;}")
+    path.write_text(exits)
+    for result in compare(path):
+        for kind in ("overflow", "ensures"):
+            issued = [g["exit"]["site"] for g in result["obligations"] if g["kind"] == kind]
+            assert sorted(exits[g["start"]:g["end"]] for g in issued) == ["return 3;", "return n;"]
+
     # A cold call establishes its entry guards only. On successful
     # completion the postcondition refers to this handle's snapshot.
     from test_async_metadata import PROGRAM, PRIVATE, FORWARD, CANCELLED

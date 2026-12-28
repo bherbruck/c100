@@ -16459,9 +16459,20 @@ void ivExit(i32 t,i32 end,i32 value,i32 how,i32 depth) {
         ivTick();
         if (kind(q)==ENSURES) {
             i32 root=io_get(LEFT,q);
+            i32 firstGoal=iv(IV_GOALS)+1;
             i32 pred=ivExpr(root,depth+1);
             if (kind(root)==ID && valueType(root)==BOOL && io_get(VM_LOW,io_get(LEFT,root))<0) {
                 pred= -io_get(VM_LOW,io_get(LEFT,root));
+            }
+            // Each checked subexpression of the contract belongs to
+            // this exit too. Calls are forbidden in specifications.
+            while (firstGoal<=iv(IV_GOALS)) {
+                ivTick();
+                if (ivGoal(firstGoal,5)==0) {
+                    set(VM_END,12*firstGoal+5,t);
+                    set(VM_END,12*firstGoal+6,end);
+                }
+                firstGoal=firstGoal+1;
             }
             ivRecord(q,q,IV_POST,pred,t,end);
         }
@@ -17427,7 +17438,7 @@ void ivReportGoal(i32 i) {
     if (op==IV_PRE) {
         /* ,"clause": */ irText2(2507325964289626412,58); ivSource(ivGoal(i,6),related,related);
     }
-    if (op==IV_POST || op==IV_ACCURACY) {
+    if (op!=IV_PRE && related!=0) {
         /* ,"exit":{"kind":" */ irText2(8895888711713640748,19396580421039522);
         if (kind(related)==RETURN) { /* return */ irText(3810420142834); }
         else { if (kind(related)==63) { /* propagation */ irText2(7631779744418888048,14191); } else { /* fallthrough */ irText2(8493730929349177574,13415); } }
