@@ -128,6 +128,7 @@
 - docs/bench.md
 - docs/build-cache.md
 - docs/build-certificates.md
+- docs/certificate-coverage.md
 - docs/certificates.md
 - docs/compiler.md
 - docs/compress.md
@@ -391,6 +392,7 @@
 - tools/test_seed_url.py
 - tools/test_seed_wide.py
 - tools/test_seed_widths.py
+- tools/test_selection_certificate.py
 - tools/test_sema.py
 - tools/test_semantic_cache.py
 - tools/test_service.py

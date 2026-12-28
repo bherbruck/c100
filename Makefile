@@ -108,6 +108,7 @@ test: all
 	python3 tools/test_proof.py $(TEST_CC)
 	python3 tools/test_certificate.py $(TEST_CC)
 	python3 tools/test_order_certificate.py $(TEST_CC)
+	python3 tools/test_selection_certificate.py $(TEST_CC)
 	python3 tools/test_proof_cache.py $(TEST_CC)
 	python3 tools/test_live_certificate.py $(TEST_CC)
 	python3 tools/test_build_certificate.py $(TEST_CC)
