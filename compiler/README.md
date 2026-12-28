@@ -49,7 +49,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - Named parameters, forward calls, mutual recursion and `void` functions.
 - Named thin function aliases with scalar, struct, array or slice parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals, [record fields and array elements](../docs/seed-callable-fields.md) can store, copy and reassign them.
 - [Cooperative tasks](../docs/seed-async.md) with direct calls and named async callbacks, scoped spawning, checked suspension, typed results, cancellation, timers and byte input.
-- [Owned and borrowed i32 values](../docs/seed-ownership.md), including moves, mutable access, shared captures and scoped arena storage.
+- [Owned and borrowed scalar values](../docs/seed-ownership.md), including moves, mutable access, shared captures and scoped arena storage.
 - [Borrowed synchronous callbacks](../docs/seed-borrowed.md) with first-order data signatures. Forward a `fn_ref` parameter directly or pass a local function slot or closure with `borrow_fn`.
 - Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<T>(x)` between any two supported integer types. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.

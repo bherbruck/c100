@@ -175,6 +175,8 @@ jobs:
           build/c100 replay-proof std/mem.c100 find_byte build/find.cert --json
           build/c100 prove std/mem.c100 --certify fill -o build/fill.cert --strict --json
           build/c100 replay-proof std/mem.c100 fill build/fill.cert --json
+          build/c100 prove std/mem.c100 --certify compare -o build/compare.cert --strict --json
+          build/c100 replay-proof std/mem.c100 compare build/compare.cert --json
           build/c100 prove std/position.c100 --certify width -o build/width.cert --strict --json
           build/c100 replay-proof std/position.c100 width build/width.cert --json
           reply=$(printf 'prepare 1\ncall midpoint 40 44\ndiscard 1\nquit\n' | build/c100 live std/math.c100 --require-cert midpoint build/math.cert)
@@ -235,6 +237,10 @@ jobs:
           PATH="" build/c100 test --project examples/async_project --async verify --input-hex 0200ff
           build/c100 lock examples/async_project/tests/message.c100 --root examples/async_project -o build/message.c100.lock
           build/c100 test --project examples/async_project --stage all --locked build --async verify --input-hex 0200ff
+          PATH="" build/c100 lock --project examples/async_project -o build/message-pins
+          PATH="" build/c100 lock --project examples/async_project --verify build/message-pins
+          PATH="" build/c100 test --project examples/async_project --locked build/message-pins --async verify --input-hex 0200ff
+          build/c100 bench examples/async.c100 --native --replace "return x;" "return x+2;" --samples 4 --warmup 1 --call answer
           build/c100 fmt tools/format.c100 > build/formatted.c100
           cmp tools/format.c100 build/formatted.c100
           build/c100 test examples/midpoint.c100
