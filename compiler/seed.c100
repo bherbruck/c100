@@ -122,7 +122,93 @@ void editorEdge(i32 offset, i32 low, i32 high) {
     set(CERT_STATE,EDITOR_EDGES,n+1);
 }
 
+// The limit and the charge that crossed it come from the refusing
+// check itself. Do not guess the cause of an unsupported E0200 form.
+const i32 CAP_TEMPORARY_SLOTS_PER_FUNCTION=1;
+const i32 CAP_CELLS_PER_ARRAY=2;
+const i32 CAP_PARAMETERS_PER_FUNCTION=3;
+const i32 CAP_FIELDS_PER_RECORD=4;
+const i32 CAP_CAPTURES_PER_LAMBDA=5;
+const i32 CAP_TAGGED_TYPE_DEPTH=6;
+const i32 CAP_DISTINCT_TAGGED_TYPES=7;
+const i32 CAP_POSTFIX_DEPTH=8;
+const i32 CAP_ASYNC_FRAME_WORDS=9;
+const i32 CAP_INTERPRETER_INSTRUCTIONS=10;
+const i32 CAP_LIVE_FUNCTIONS=11;
+const i32 CAP_PENDING_CONVERSIONS=12;
+const i32 CAP_INVENTORY=100;
+
+// A terminal diagnostic may reuse the poll expression stack. The
+// standalone host writes only these bounded bytes to stderr, never a
+// partially generated program. JSON and live replies use their ordinary
+// output stream, leaving the active live revision's scratch untouched.
+void noteByte(i32 c,bool plain) {
+    if (!plain) { irByte(c); return; }
+    i32 n=reg(SPILLS);
+    if (n<128) { save(SPILLS+n+1,c); save(SPILLS,n+1); }
+}
+
+void noteWord(u64 wordBytes,bool plain,bool human) {
+    while (wordBytes>0) {
+        i32 c=cast<i32>(wordBytes%128);
+        if (human && c==45) { c=32; }
+        noteByte(c,plain);
+        wordBytes=wordBytes/128;
+    }
+}
+
+void noteNumber(u64 n,bool plain) {
+    if (n>=10) { noteNumber(n/10,plain); }
+    noteByte(48+cast<i32>(n%10),plain);
+}
+
+void capacityName(i32 id,bool plain,bool human) {
+    if (id==CAP_TEMPORARY_SLOTS_PER_FUNCTION) { /* temporary-slots-per-function */ noteWord(8783575730834076404,plain,human); noteWord(7341069287449901485,plain,human); noteWord(8058016288103569138,plain,human); noteWord(110,plain,human); return; }
+    if (id==CAP_CELLS_PER_ARRAY) { /* cells-per-array */ noteWord(8271917824115159779,plain,human); noteWord(4183807537325,plain,human); return; }
+    if (id==CAP_PARAMETERS_PER_FUNCTION) { /* parameters-per-function */ noteWord(8271937338812969200,plain,human); noteWord(7992650666470020851,plain,human); noteWord(29762419299,plain,human); return; }
+    if (id==CAP_FIELDS_PER_RECORD) { /* fields-per-record */ noteWord(7341069283148526822,plain,human); noteWord(56800213364152050,plain,human); return; }
+    if (id==CAP_CAPTURES_PER_LAMBDA) { /* captures-per-lambda */ noteWord(3307779127710068963,plain,human); noteWord(7261411248279696112,plain,human); noteWord(97,plain,human); return; }
+    if (id==CAP_TAGGED_TYPE_DEPTH) { /* tagged-type-depth */ noteWord(8784472448582676724,plain,human); noteWord(59060844164248304,plain,human); return; }
+    if (id==CAP_DISTINCT_TAGGED_TYPES) { /* distinct-tagged-types */ noteWord(3308333140910339300,plain,human); noteWord(8784472448582676724,plain,human); noteWord(1897200,plain,human); return; }
+    if (id==CAP_POSTFIX_DEPTH) { /* postfix-depth */ noteWord(7231623552676198384,plain,human); noteWord(220018789,plain,human); return; }
+    if (id==CAP_ASYNC_FRAME_WORDS) { /* async-frame-words */ noteWord(7054213090109192673,plain,human); noteWord(65182996351382253,plain,human); return; }
+    if (id==CAP_INTERPRETER_INSTRUCTIONS) { /* interpreter-instructions */ noteWord(8416044110103525225,plain,human); noteWord(8495428951641651557,plain,human); noteWord(3981132331619,plain,human); return; }
+    if (id==CAP_LIVE_FUNCTIONS) { /* live-functions */ noteWord(7196144393059677420,plain,human); noteWord(31102596340,plain,human); return; }
+    if (id==CAP_PENDING_CONVERSIONS) { /* pending-conversions */ noteWord(7159491364417942256,plain,human); noteWord(7989288566070818671,plain,human); noteWord(115,plain,human); return; }
+    if (id==CAP_INVENTORY+IV_FNS) { /* inventory-functions */ noteWord(8783637371913353065,plain,human); noteWord(7989288596422882093,plain,human); noteWord(115,plain,human); return; }
+    if (id==CAP_INVENTORY+IV_EVENTS) { /* inventory-events */ noteWord(8783637371913353065,plain,human); noteWord(509790820086445,plain,human); return; }
+    if (id==CAP_INVENTORY+IV_SITES) { /* inventory-sites */ noteWord(8783637371913353065,plain,human); noteWord(3978726898093,plain,human); return; }
+    if (id==CAP_INVENTORY+IV_GOALS) { /* inventory-goals */ noteWord(8783637371913353065,plain,human); noteWord(3980566197165,plain,human); return; }
+    if (id==CAP_INVENTORY+IV_TERMS) { /* inventory-terms */ noteWord(8783637371913353065,plain,human); noteWord(3980870122029,plain,human); return; }
+    if (id==CAP_INVENTORY+IV_FACTS) { /* inventory-facts */ noteWord(8783637371913353065,plain,human); noteWord(3982717645613,plain,human); return; }
+    if (id==CAP_INVENTORY+IV_BUDGET) { /* inventory-analysis-steps */ noteWord(8783637371913353065,plain,human); noteWord(8346243021544337581,plain,human); noteWord(3981648411053,plain,human); return; }
+}
+
+void capacityMessage(i32 id,i32 limit,u64 requested,bool plain) {
+    /* Exceeded  */ noteWord(2362585670552714309,plain,true);
+    capacityName(id,plain,true);
+    /*  (limit  */ noteWord(18528209158738976,plain,true); noteNumber(cast<u64>(limit),plain);
+    /* , requested  */ noteWord(8423868406376992812,plain,true); noteWord(537189,plain,true); noteNumber(requested,plain);
+    noteByte(41,plain);
+}
+
+void capacityFields(i32 id,i32 limit,u64 requested) {
+    if (id==0) { return; }
+    /* ,"resource":" */ irText2(7198396520901415212,72257893); capacityName(id,false,false);
+    /* ","limit": */ irText2(2515725960394348066,58); irNum(limit);
+    /* ,"requested": */ irText2(8423868406376993068,122204773); irMagnitude(requested);
+    /* ,"message":" */ irText2(7336231435998286124,564514); capacityMessage(id,limit,requested,false); irByte(34);
+}
+
+void exhausted(i32 t,i32 id,i32 limit,i32 requested) {
+    diagnose(200,start(t),finish(t),id,limit,cast<u64>(requested));
+}
+
 void fail(i32 code, i32 begin, i32 end) {
+    diagnose(code,begin,end,0,0,0);
+}
+
+void diagnose(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
     // Give syntax errors priority over secondary name and type failures.
     // Only the failure path parses twice. Disable retry before entering it.
     if ((code==301 || code==400) && reg(RETRY_SYNTAX)!=0) {
@@ -152,7 +238,15 @@ void fail(i32 code, i32 begin, i32 end) {
     }
     // VM traps must refer to the defining file, even when a caller in
     // another module invokes a guard. Source diagnostics use graph offsets.
-    if (liveMode()) { liveReject(code,begin,end); }
+    if (liveMode()) {
+        if (code==200) {
+            liveSend(10,id); liveSend(11,limit);
+            // Even the largest valid array layout fits in two limbs.
+            liveSend(12,cast<i32>(requested%LAYOUT_RADIX));
+            liveSend(13,cast<i32>(requested/LAYOUT_RADIX));
+        }
+        liveReject(code,begin,end);
+    }
     if (evaluating() && io_get(VM_FRAME,1026) == 1) { liveReject(code,begin,end); }
     if (code < 0 && vmProject()) {
         i32 m = reg(MODULE_HEAD);
@@ -165,8 +259,17 @@ void fail(i32 code, i32 begin, i32 end) {
         begin = begin-base;
         end = end-base;
     }
-    if (io_mode()==CHECK_JSON && code>0) { checkJson(code,begin,end); }
-    if (!editorProject() && (inventoryMode() || certificateCoverage())) { coverageFailure(code,begin,end); }
+    if (io_mode()==CHECK_JSON && code>0) { checkJson(code,begin,end,id,limit,requested); }
+    if (!editorProject() && (inventoryMode() || certificateCoverage())) {
+        coverageFailure(code,begin,end,id,limit,requested);
+    }
+    if (code==200) {
+        save(SPILLS,0);
+        if (id!=0 && !editorProject()) {
+            capacityMessage(id,limit,requested,true);
+            noteByte(10,true);
+        }
+    }
     i32 ignored = io_error(code, begin, end);
 }
 
@@ -963,7 +1066,8 @@ i32 cells(i32 k) {
 
 i32 arrayID(i32 elem, i32 count, i32 t) {
     if (elem == VOID) { reject(400, t); }
-    if (!elementType(elem) || count > ARRAY_CELLS / cells(elem)) { reject(200, t); }
+    if (!elementType(elem)) { reject(200,t); }
+    if (count > ARRAY_CELLS / cells(elem)) { exhausted(t,CAP_CELLS_PER_ARRAY,ARRAY_CELLS,count*cells(elem)); }
     return ARRAY_BASE + packElement(elem) * 512 + count;
 }
 
@@ -1008,7 +1112,8 @@ i32 internTag(i32 a, i32 b, i32 t) {
     if (payloadDepth(b) > depth) { depth = payloadDepth(b); }
     i32 n = reg(TAG_COUNT);
     if (depth>=32 && reg(DIAGNOSTIC_SITE)<0) { badApplication(-reg(DIAGNOSTIC_SITE)); }
-    if (depth >= 32 || n >= 8192) { reject(200, t); }
+    if (depth >= 32) { exhausted(t,CAP_TAGGED_TYPE_DEPTH,32,depth+1); }
+    if (n >= 8192) { exhausted(t,CAP_DISTINCT_TAGGED_TYPES,8192,n+1); }
     i32 k = TAG_BASE + n;
     i32 index = tagIndex(k);
     set(PATH_BYTES, index, a);
@@ -1039,7 +1144,7 @@ bool declarationOnly(i32 k) {
 u64 layoutCells(i32 k, i32 site) {
     if (arrayType(k)) {
         i32 stride = cells(arrayElement(k));
-        if (arrayLength(k) > ARRAY_CELLS/stride) { reject(200,site); }
+        if (arrayLength(k) > ARRAY_CELLS/stride) { exhausted(site,CAP_CELLS_PER_ARRAY,ARRAY_CELLS,arrayLength(k)*stride); }
         return cast<u64>(arrayLength(k)*stride);
     }
     if (recordType(k)) {
@@ -1124,7 +1229,7 @@ i32 typeEnd(i32 t) {
 
 i32 endAtDepth(i32 t, i32 depth) {
     if (tagSpelling(t)) {
-        if (depth >= 32) { reject(200, t); }
+        if (depth >= 32) { exhausted(t,CAP_TAGGED_TYPE_DEPTH,32,depth+1); }
         i32 last = t + 1;
         i32 count = 0;
         while (true) {
@@ -1255,7 +1360,9 @@ i32 resolveType(i32 t, i32 scope, i32 depth) {
     if (elem == VOID || n == 0 || n > 1152921504606846975 / cast<u64>(cells(elem))) {
         fail(400, start(t), finish(last + 3));
     }
-    if (n > 256) { reject(200, t); }
+    if (n > cast<u64>(ARRAY_CELLS)) {
+        diagnose(200,start(t),finish(t),CAP_CELLS_PER_ARRAY,ARRAY_CELLS,n*cast<u64>(cells(elem)));
+    }
     return arrayID(elem, cast<i32>(n), t);
 }
 
@@ -1411,7 +1518,7 @@ void conversion(i32 t, i32 want) {
 
 void queueConversion(i32 t, i32 want) {
     i32 next = reg(CONVERSIONS) + 2;
-    if (next >= 262144) { reject(200, t); }
+    if (next >= 262144) { exhausted(t,CAP_PENDING_CONVERSIONS,(262143-CONV_BASE)/2,(next-CONV_BASE)/2); }
     save(next - 1, t);
     save(next, -want);
     save(CONVERSIONS, next);
@@ -1726,7 +1833,7 @@ i32 newTemp(i32 k) {
     if (objectTypeID(k)) { x = x + tagCells(k); }
     if (sliceType(k)) { x = x + 1; }
     if (closure(k)) { x = x + io_get(SYMBOL, -k + 1); }
-    if (x > TEMP_SLOTS) { reject(200, at()); }
+    if (x > TEMP_SLOTS) { exhausted(at(),CAP_TEMPORARY_SLOTS_PER_FUNCTION,TEMP_SLOTS,x); }
     save(TEMP, x);
     typeName(k);
     temp(x);
@@ -3349,7 +3456,7 @@ i32 tree(i32 min) {
     i32 postfix = 0;
     while (peek() == 40 || peek() == 46 || peek() == 91 || peek() == 63) {
         postfix = postfix + 1;
-        if (postfix > 128) { reject(200, at()); }
+        if (postfix > 128) { exhausted(at(),CAP_POSTFIX_DEPTH,128,postfix); }
         if (peek() == 63) {
             i32 t = at();
             // The failure edge returns here, after evaluating this
@@ -4185,7 +4292,7 @@ i32 transferLocals(i32 t, bool restore) {
                 if (closure(ty) || local == 0) { reject(200, t); }
                 if (needed) {
                     i32 n = taskWords(ty);
-                    if (atWord + n > 8192) { reject(200, t); }
+                    if (atWord + n > 8192) { exhausted(t,CAP_ASYNC_FRAME_WORDS,8192,atWord+n); }
                     slot(atWord, local, n, restore, false);
                     atWord = atWord + n;
                 }
@@ -4203,7 +4310,8 @@ i32 transferLocals(i32 t, bool restore) {
             reject(500, t);
         }
         i32 n = taskWords(ty);
-        if (n <= 0 || atWord + n > 8192) { reject(200, t); }
+        if (n <= 0) { reject(200,t); }
+        if (atWord + n > 8192) { exhausted(t,CAP_ASYNC_FRAME_WORDS,8192,atWord+n); }
         slot(atWord, v, n, restore, true);
         atWord = atWord + n;
         i = i + 1;
@@ -4245,7 +4353,7 @@ i32 taskValue(i32 t) {
     if (k == PAUSE && a != 0) { v = emit(a, U32); }
     i32 offset = transferLocals(t, false);
     i32 words = taskWords(ty);
-    if (offset + words > 8192) { reject(200, t); }
+    if (offset + words > 8192) { exhausted(t,CAP_ASYNC_FRAME_WORDS,8192,offset+words); }
     if (reg(FRAME_WORDS) < offset + words) { save(FRAME_WORDS, offset + words); }
     if (k == WAIT) {
         /* if(!WAIT( */ chars(105102040); chars(33087065); chars(73084040); temp(v); put(44); num(t); put(44); num(offset); put(44); num(words);
@@ -8623,7 +8731,7 @@ void vmEmit(i32 op, i32 arg, i32 t) {
     // Never reuse its body using the scalar relocation rules.
     if (op > VM_DONE && op < VM_GUARD && liveMode()) { set(VM_FRAME,LIVE_SIMPLE,0); }
     i32 pc = vmHere();
-    if (pc >= 262144) { reject(200,t); }
+    if (pc >= 262144) { exhausted(t,CAP_INTERPRETER_INSTRUCTIONS,262143,pc); }
     set(VM_OP,0,pc);
     set(VM_OP,pc,op);
     set(VM_ARG,pc,arg);
@@ -9704,7 +9812,7 @@ void liveExtend(i32 s) {
 
 void liveDeclaration(i32 s) {
     i32 i = io_get(VM_FRAME,LIVE_TOTAL);
-    if (i >= 65536) { reject(200,s); }
+    if (i >= 65536) { exhausted(s,CAP_LIVE_FUNCTIONS,65536,i+1); }
     if (io_get(VM_FRAME,LIVE_SIMPLE) != 0) {
         if (io_get(LINK,s) != io_get(VM_FRAME,LIVE_ROOT)) {
             set(VM_FRAME,LIVE_SIMPLE,0);
@@ -9853,7 +9961,7 @@ bool liveReuse(i32 s) {
 void liveRemember(i32 s) {
     if (reg(TEMPLATES) != 0) { reject(700,s); }
     i32 n = io_get(VM_FRAME,LIVE_COUNT);
-    if (n >= 65536) { reject(200,s); }
+    if (n >= 65536) { exhausted(s,CAP_LIVE_FUNCTIONS,65536,n+1); }
     set(VM_FRAME,LIVE_NAMES+n,s);
     set(VM_FRAME,LIVE_COUNT,n+1);
 }
@@ -10119,6 +10227,9 @@ void liveFailed(i32 rev,i32 workerStatus) {
     if (trap && liveProject()) { base=sampleOrigin(liveRead(1)); }
     /* ","start": */ irText2(2515765133463557666,58); irNum(liveRead(1)-base);
     /* ,"end": */ irText(256282004640044); irNum(liveRead(2)-base);
+    if (!trap && code==200) {
+        capacityFields(liveRead(10),liveRead(11),cast<u64>(liveRead(13))*LAYOUT_RADIX+cast<u64>(liveRead(12)));
+    }
     if (!trap) { /* }] */ irChars(125093000); }
 }
 
@@ -14814,7 +14925,7 @@ void jsonMessage(i32 code) {
     /* Source check failed */ irChars(83111117); irChars(114099101); irChars(32099104); irChars(101099107); irChars(32102097); irChars(105108101); irChars(100000000);
 }
 
-void checkJson(i32 code,i32 begin,i32 end) {
+void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
     /* {"schema":1,"revision": */ irChars(123034115); irChars(99104101); irChars(109097034); irChars(58049044); irChars(34114101); irChars(118105115); irChars(105111110); irChars(34058000);
     graphRevision();
     if (code==0) { /* ,"ok":true,"diagnostics":[]}\n */ irChars(44034111); irChars(107034058); irChars(116114117); irChars(101044034); irChars(100105097); irChars(103110111); irChars(115116105); irChars(99115034); irChars(58091093); irChars(125010000); return; }
@@ -14827,11 +14938,13 @@ void checkJson(i32 code,i32 begin,i32 end) {
     i32 base=jsonPath(begin);
     /* ","start": */ irChars(34044034); irChars(115116097); irChars(114116034); irChars(58000000); irNum(begin-base);
     /* ,"end": */ irChars(44034101); irChars(110100034); irChars(58000000); irNum(end-base);
-    /* ,"message":" */ irChars(44034109); irChars(101115115); irChars(97103101); irChars(34058034); jsonMessage(code); /* "}]}\n */ irChars(34125093); irChars(125010000);
+    if (id!=0) { capacityFields(id,limit,requested); }
+    else { /* ,"message":" */ irChars(44034109); irChars(101115115); irChars(97103101); irChars(34058034); jsonMessage(code); irByte(34); }
+    /* }]}\n */ irText(23031549);
     i32 sent=io_finish();
 }
 
-void coverageFailure(i32 code, i32 begin, i32 end) {
+void coverageFailure(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
     /* {"schema":1,"ok":false,"diagnostics":[{"severity":"error","code":"E */ irText6(2505047228301496699,7382678929108834490,7049137351695332961,2515136487691646823,8271946136384630202,8279187401585097321); irText2(7334603587169335663,145268002);
     i32 n=code%10000;
     if (n<1000) { irByte(48); }
@@ -14842,6 +14955,7 @@ void coverageFailure(i32 code, i32 begin, i32 end) {
     irNum(begin);
     /* ,"end": */ irText(256282004640044);
     irNum(end);
+    capacityFields(id,limit,requested);
     /* }]}\n */ irText(23031549);
     i32 sent=io_finish();
 }
@@ -14965,7 +15079,7 @@ i32 iv(i32 i) { return io_get(VM_FRAME,i); }
 void ivSet(i32 i,i32 n) { set(VM_FRAME,i,n); }
 i32 ivInc(i32 i,i32 maximum) {
     i32 n=iv(i)+1;
-    if (n>maximum) { fail(200,0,0); }
+    if (n>maximum) { diagnose(200,0,0,CAP_INVENTORY+i,maximum,cast<u64>(n)); }
     ivSet(i,n);
     return n;
 }
@@ -17326,7 +17440,7 @@ void pollBody(i32 s, i32 k, i32 outer) {
     save(OWNER_BIT, 1);
     save(VARIANT, 0);
     i32 resultSize = taskWords(k);
-    if (resultSize > 8192) { reject(200, s); }
+    if (resultSize > 8192) { exhausted(s,CAP_ASYNC_FRAME_WORDS,8192,resultSize); }
     /* POLL(g */ chars(80079076); chars(76040103); num(s); /* ){PFRAME(8192, */ chars(41123080); chars(70082065); chars(77069040); chars(56049057); chars(50044000); num(resultSize); put(41); line();
     i32 arg = firstType(s);
     i32 remaining = io_get(ARITY, s);
@@ -17334,7 +17448,7 @@ void pollBody(i32 s, i32 k, i32 outer) {
     while (remaining > 0) {
         i32 name = typeEnd(arg) + 1;
         i32 n = taskWords(bindingType(name));
-        if (offset + n > 8192) { reject(200, name); }
+        if (offset + n > 8192) { exhausted(name,CAP_ASYNC_FRAME_WORDS,8192,offset+n); }
         typeName(bindingType(name)); variable(name); line();
         slot(offset, name, n, true, false);
         offset = offset + n;
@@ -18252,7 +18366,7 @@ void function(i32 pass) {
     if (pass != 1) {
         if (external(s) == 1 && reg(MODULE_ID) != 1) { reject(700, s); }
         if (count > 64 && exportMode()) { reject(400,s); }
-        if (count > 64) { reject(200, s); }
+        if (count > 64) { exhausted(s,CAP_PARAMETERS_PER_FUNCTION,64,count); }
         set(ARITY, s, count);
         line();
         bool annotated = peek() == REQUIRES || peek() == ENSURES;
@@ -18343,7 +18457,7 @@ void callbackSignature(i32 s, bool check) {
             // Borrowed signatures stay first-order in this profile.
             if (!dataType(input) && !(kind(begin) == FN && callbackRef(input))) { reject(400, first); }
             count = count + 1;
-            if (count > 64) { reject(200, s); }
+            if (count > 64) { exhausted(s,CAP_PARAMETERS_PER_FUNCTION,64,count); }
             if (peek() == ID) { advance(); }
             if (peek() != 44) { break; }
             advance();
@@ -18798,7 +18912,8 @@ void recordLayout() {
         if (ty == VOID) { fail(400, start(begin), finish(at() - 1)); }
         if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { fail(500, start(begin), finish(at() - 1)); }
         if (count >= 64 && exportMode()) { reject(400,begin); }
-        if (!slotType(ty) || count >= 64) { reject(200, begin); }
+        if (!slotType(ty)) { reject(200,begin); }
+        if (count >= 64) { exhausted(begin,CAP_FIELDS_PER_RECORD,64,count+1); }
         // Validate even unused declarations. No alternate backend gets
         // a chance to supply the layout for an unsupported field.
         if (interpreting()) { vmType(ty,begin); }
@@ -18854,7 +18969,7 @@ i32 defineField(i32 ty, i32 depth, i32 field) {
         // no size yet. Recheck its full width on every array edge, even
         // under a tag or callback. Arrays do not add a layout level.
         i32 child = defineField(arrayElement(ty), depth, field);
-        if (tagCells(ty) > ARRAY_CELLS) { reject(200, field); }
+        if (tagCells(ty) > ARRAY_CELLS) { exhausted(field,CAP_CELLS_PER_ARRAY,ARRAY_CELLS,tagCells(ty)); }
         return child;
     }
     if (sliceType(ty)) { ty = element(ty); }
@@ -19221,7 +19336,7 @@ i32 declareLambda(i32 parent) {
             if (peek() == 38) { advance(); }
             expect(ID);
             fields = fields + 1;
-            if (fields > 64) { reject(200, t); }
+            if (fields > 64) { exhausted(t,CAP_CAPTURES_PER_LAMBDA,64,fields); }
             if (peek() != 44) { break; }
             advance();
         }
@@ -19239,7 +19354,7 @@ i32 declareLambda(i32 parent) {
             if (!slotType(ty)) { reject(200, first); }
             ensureSlot(ty);
             count = count + 1;
-            if (count > 64) { reject(200, t); }
+            if (count > 64) { exhausted(t,CAP_PARAMETERS_PER_FUNCTION,64,count); }
             if (peek() != 44) { break; }
             advance();
         }
@@ -32064,6 +32179,38 @@ void irStream14() {
 }
 
 void irStream15() {
+    //|define internal void @diagnostic_note(i32 %status, i32 %code) {
+    //|  %source = icmp eq i32 %status, 1
+    //|  %limit = icmp eq i32 %code, 200
+    //|  %detail = and i1 %source, %limit
+    //|  br i1 %detail, label %length, label %done
+    //|length:
+    //|  %count = call i32 @io_get(i32 0, i32 0, i32 4096)
+    //|  %index = sub i32 %count, 1
+    //|  %bounded = icmp ult i32 %index, 128
+    //|  %buf = alloca [128 x i8]
+    //|  br i1 %bounded, label %copy, label %done
+    //|copy:
+    //|  %i = phi i32 [0, %length], [%next, %copy]
+    //|  %slot = add i32 %i, 4097
+    //|  %c = call i32 @io_get(i32 0, i32 0, i32 %slot)
+    //|  %b = trunc i32 %c to i8
+    //|  %at = getelementptr i8, ptr %buf, i32 %i
+    //|  store i8 %b, ptr %at
+    //|  %next = add i32 %i, 1
+    //|  %full = icmp eq i32 %next, %count
+    //|  br i1 %full, label %send, label %copy
+    //|send:
+    //|  %n = zext i32 %count to i64
+    //|  call void @write(i64 2, ptr %buf, i64 %n)
+    //|  br label %done
+    //|done:
+    //|  ret void
+    irBlob(7594476314441415363,6873453546838058849,13516851198469893998,2317598366443533173,7165919078639929979,9399986295782238565,11811174277815502839,9788345308613406563,7257420423248330084,12566559678494897054,13647251619697224044,8387849219325323617);
+    irBlob(7467087980417817448,8421572301474064500,13179326291663425216,13991611752856428684,14093601240436518964,16100196746255528056,7268650792577892980,8701964533794124978,8458471528117449090,3596794332881586534,14342379126149625906,17465974970371764066);
+    irBlob(8787195725586144121,14008842948463658913,7526754815958724699,12570899432366375517,11345560364864107107,3783702787433073012,10286330980557338928,2345450606513056144,8402999903650982960,11773499615505188776,18139240404738449507,750381941641094867);
+    irBlob(9730796268178953201,7612038410080145006,11811091174444758914,8421572302125452910,11561755560179582730,11561596187264129892,8416799484285526372,9716833357365470115,11270665402187027210,14224185539651838174,17632547574927435886,3070788360319844);
+    /* }\n */ irChars(125010000);
     //|define internal i32 @io_error(i32 %d, i32 %code, i32 %a, i32 %b) {
     //|%usage = icmp eq i32 %code, 0
     //|  br i1 %usage, label %invalid, label %diagnose
@@ -32265,15 +32412,19 @@ void irPrelude5() {
     //|  %length = sub i64 %top, %start
     //|  %size = add i64 %length, 2
     //|  call void @write(i64 2, ptr %head, i64 %size)
+    irBlob(8109575521821915843,7198145836360299687,8134735559972406127,8483539131587716746,11237544343048825203,9586598320967214240,9900729896863363169,2321099739705351563,18128553685207077752,3761525376189376211,3474019276498989322,7451640451432425009);
+    irBlob(14537735494830596206,10375294877400917136,7885630906845815957,11486827390315487597,11976254624684439341,11351052799374618467,8338528412432910784,7053870038984385532,12021228470926870440,8116596859997101981,11125413518682711690,9797335172921265026);
+    irBlob(11360000186786410611,3762127404252081567,11975692878987473972,7451640450630709363,13649221578648920174,17435454645956170747,7766094332842025171,13892881815938992829,18191086074168905929,14082584392422027379,15674929637620025256,2349301655138825366);
+    irBlob(9838518940543387353,2347940564042028761,8387849218983364313,12569785907285454952,7312404915101680021,8387849219660356233,8646810761012871784,7540769742833609074,47399374535629413,0,0,0);
+    if (io_host()==1) {
+    //|  call void @diagnostic_note(i32 %status, i32 %code)
+    irBlob(7955434372067206291,11272349748300453231,16461630511496858806,2831380323,0,0,0,0,0,0,0,0);
+    }
     //|  call void @exit(i32 %status)
     //|  unreachable
     //|end:
     //|  ret void
-    irBlob(8109575521821915843,7198145836360299687,8134735559972406127,8483539131587716746,11237544343048825203,9586598320967214240,9900729896863363169,2321099739705351563,18128553685207077752,3761525376189376211,3474019276498989322,7451640451432425009);
-    irBlob(14537735494830596206,10375294877400917136,7885630906845815957,11486827390315487597,11976254624684439341,11351052799374618467,8338528412432910784,7053870038984385532,12021228470926870440,8116596859997101981,11125413518682711690,9797335172921265026);
-    irBlob(11360000186786410611,3762127404252081567,11975692878987473972,7451640450630709363,13649221578648920174,17435454645956170747,7766094332842025171,13892881815938992829,18191086074168905929,14082584392422027379,15674929637620025256,2349301655138825366);
-    irBlob(9838518940543387353,2347940564042028761,8387849218983364313,12569785907285454952,7312404915101680021,8387849219660356233,8646810761012871784,7540769742833609074,10639865698111036005,10772765025082736548,14306492991575127483,11629596105798476136);
-    irBlob(714973,0,0,0,0,0,0,0,0,0,0,0);
+    irBlob(9262979438457365651,10006879248741415829,7250807217172080838,183033249,0,0,0,0,0,0,0,0);
     /* }\n */ irChars(125010000);
 }
 
@@ -32406,7 +32557,7 @@ i32 main() {
     if (certificateMode()) { set(CERT_STATE,CERT_EOF,reg(LEX_NEXT)-1); }
     if (io_mode() == 2) { dump(); } else { compile(); }
     if (editorChanged()) { return 2; }
-    if (io_mode()==CHECK_JSON) { checkJson(0,0,0); }
+    if (io_mode()==CHECK_JSON) { checkJson(0,0,0,0,0,0); }
     i32 status=io_finish();
     if (io_mode()==PROVE_ENTRY || io_mode()==SCAN_GRAPH) { return status; }
     if (status==0 && certificateCoverage()) { return io_get(CERT_STATE,CERT_SCAN_STATUS); }

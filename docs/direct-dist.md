@@ -29,6 +29,39 @@ a separator after each file. An early error can stop graph discovery.
 Treat the ID as a display aid. The lock and certificate paths still
 compare their full inputs independently.
 
+### Identify an exhausted compiler resource
+
+The standalone checker reports `E0200` when a function needs more than
+1,024 temporary slots. A generated fixture with many inline `#check`
+assertions can hit this limit. Array setup and the subexpressions of
+each assertion also consume slots, so the number of assertions that
+fits varies. Split large groups of assertions into helper functions
+and pass each helper a view of the same data. Each function has its own
+budget and all checks still execute.
+
+A plain diagnostic retains the original half-open byte span and adds a
+second line. For example,
+
+~~~text
+E0200 at [5965,5966)
+Exceeded temporary slots per function (limit 1024, requested 1025)
+~~~
+
+In `check --json`, the diagnostic also contains
+`"resource":"temporary-slots-per-function"`, `"limit":1024` and
+`"requested":1025`. The requested amount includes the first charge
+that exceeded the limit. It can jump by multiple slots. Other measured
+limits include cells per array, fields per record, function parameters,
+lambda captures, tagged type depth, async frame words, VM instructions
+and proof inventory counts. Array charges count cells across all
+elements, including their fields. A construct rejected without a
+measured limit can still report `E0200` without these optional fields.
+
+A failed compile still exits 1 and discards partial code. A rejected
+live edit reports the capacity in its diagnostic and keeps the previous
+revision active. The single-file language server displays the same
+message on both live and cached diagnostics.
+
 ## Check unsaved changes
 
 Configure an LSP client to launch `bin/c100 lsp` from the extracted

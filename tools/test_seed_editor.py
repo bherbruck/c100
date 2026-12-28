@@ -75,6 +75,15 @@ def session(args, folder, direct):
             result.append(diagnostics(c, uri, 4))
             if direct:
                 assert c.stats["diagnostic_reused"]
+                # A structured capacity rejection must remain a source
+                # diagnostic across a pull and an identical edit.
+                large = original.replace("return 42;", "#check(true);" * 1025 + "return 42;")
+                update(5, [{"text": large}])
+                item, = c.diagnostics(uri, 5)
+                assert item["code"] == "E0200" and "temporary slots per function (limit 1024" in item["message"]
+                assert c.request("textDocument/diagnostic", textDocument=doc)["items"] == [item]
+                update(6, [{"text": large}])
+                assert c.diagnostics(uri, 6) == [item] and c.stats["diagnostic_reused"]
             # Move the second document during compaction, then edit it.
             c.notify("textDocument/didClose", textDocument=doc)
             assert not c.diagnostics(uri, None)
