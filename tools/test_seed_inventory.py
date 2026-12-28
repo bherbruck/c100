@@ -22,6 +22,50 @@ def occurrences(d):
                     g["module"], g["mandatory"]) for g in d["obligations"])
 
 
+def tagged_records(path, cli, zero, compare):
+    from test_semantic_cache import TAGGED
+
+    # The cache fixture exercises Ok(record), Err, propagation, loans
+    # and a separate ordinary trapping read in one checked module.
+    path.write_text(TAGGED)
+    report, _ = compare(path)
+    head_goals = [g for g in report["obligations"] if g["function"] == "head"]
+    assert [g["kind"] for g in head_goals] == ["index bounds", "termination"]
+    assert all(g["mandatory"] and g["status"] == "proved" for g in head_goals)
+    assert head_goals[0]["expression"] == "input[0]"
+    root = report["inventory"]["formulas"]["roots"][head_goals[0]["id"] - 1]
+    assert root["kind"] == "omitted" and root["verifier"] == "mandatory"
+
+    head = TAGGED.split("#pure Result<i32,")[0]
+    two = (head.replace("i32 field;", "i32 field; Option<i32> second;")
+           .replace("input[0]", "input[0],second:Some(input[1])"))
+    path.write_text(two.replace(">0", ">1"))
+    direct, other = compare(path, "--strict")
+    assert direct["proved"] == other["proved"] == 3
+    assert [g["expression"] for g in direct["obligations"][:2]] == ["input[0]", "input[1]"]
+    path.write_text(two.replace("#terminates ", ""))
+    ordinary, _ = compare(path)
+    assert all(not g["mandatory"] and g["status"] == "unknown" for g in ordinary["obligations"])
+
+    # A length bound proves no element value, no larger index, and
+    # nothing about a second slice or a shorter projection.
+    conflict = head + ("i32 main(){auto a=[42];auto m=view_mut(a,0,1);"
+                       "auto x=head(view(a,0,1));m[0]=0;return 0;}")
+    for bad in (two, head.replace(">0", ">=0"), head.replace("input[0]", "input[1]"),
+                head.replace("input) {", "input,slice<i32> other) {").replace("input[0]", "other[0]"),
+                head.replace("input[0]", "view(input,0,0)[0]"), head.replace("input[0]", "input[0]+1"),
+                head.replace("input[0]", "input[0]/-1"), head.replace("input[0]", "cast<i32>(cast<i8>(input[0]))"),
+                conflict):
+        path.write_text(bad)
+        errors = []
+        for cc in (cli, zero):
+            result = subprocess.run([cc, "check", path, "--json"], timeout=15, capture_output=True)
+            assert result.returncode == 1, (cc, bad)
+            first = json.loads(result.stdout)["diagnostics"][0]
+            errors.append((first["code"], first["start"], first["end"]))
+        assert errors[0] == errors[1] and errors[0][0] == ("E0500" if bad == conflict else "E0700"), errors
+
+
 def async_proofs(path, cli, zero):
     """A checked normal continuation depends on actual guard execution."""
     from test_async_metadata import PROGRAM, PROOF_CASES, PROOF_REFUSALS
@@ -316,6 +360,7 @@ def exercise(folder, cli, zero):
     assert [(g["kind"],g["status"]) for g in wide["obligations"]] == [
         ("overflow","unknown"), ("cast","refuted")]
 
+    tagged_records(path, cli, zero, compare)
     async_proofs(path, cli, zero)
     # A cold call establishes its entry guards only. On successful
     # completion the postcondition refers to this handle's snapshot.
