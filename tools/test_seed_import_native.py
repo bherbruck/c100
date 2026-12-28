@@ -254,7 +254,18 @@ def scratch_budget(work, stream, zero):
     adapter = work/"scratch.c"
     adapter.write_text("""
 #include "scratch.h"
+#include <stdlib.h>
+static int called;
+int64_t refuse_map(int32_t depth, uint64_t n) {
+    if (depth!=1 || n!=48 || called) abort();
+    return -12;
+}
+int64_t refuse_release(int32_t depth, int64_t handle, uint64_t n) {
+    if (depth!=1 || n!=48 || handle<=0 || called!=1) abort();
+    return -12;
+}
 int32_t c100_import_transfer(const uint8_t *a, size_t na, uint8_t *b, size_t nb) {
+    ++called;
     if (!a || !b || a==b || na+nb>1048576 || (na && a[na-1])) return 1;
     if (nb) b[nb-1]=42;
     return 0;
@@ -264,13 +275,23 @@ int32_t c100_import_transfer(const uint8_t *a, size_t na, uint8_t *b, size_t nb)
     clean(CC, *WARNINGS, "-c", adapter, "-o", foreign)
     wrapper, = re.findall(rb"define internal i32 (@f\d+)\(i32 %depth, \{ ptr, i64 \}", ir)
     driver, = re.findall(rb"^%result = call i32 @f\d+\(i32 0\)$", ir, re.M)
-    for a, b in ((0, 0), (1048576, 0), (524288, 524288), (524289, 524288), (0, 1048577)):
+    # Substitute just the low-level OS callback for failure cases. Each
+    # 2+2 payload needs six words including the two view spacers.
+    limits = ((0, 0), (1048576, 0), (524288, 524288), (524289, 524288), (0, 1048577))
+    trials = [(a, b, None) for a, b in limits] + [(2, 2, "map"), (2, 2, "release")]
+    for a, b, fault in trials:
         call = (b"%result = call i32 " + wrapper + b"(i32 0, "
                 b"{ ptr, i64 } { ptr @left, i64 %d }, { ptr, i64 } { ptr @right, i64 %d })" % (a, b))
         unit = ir.replace(driver, call) + b"""
 @left = internal global [1048577 x i8] zeroinitializer
 @right = internal global [1048577 x i8] zeroinitializer
 """
+        if fault == "map":
+            unit = unit.replace(b"ptr @cell_map", b"ptr @refuse_map")
+            unit += b"declare i64 @refuse_map(i32, i64)\n"
+        if fault == "release":
+            unit = unit.replace(b"ptr @cell_unmap", b"ptr @refuse_release")
+            unit += b"declare i64 @refuse_release(i32, i64, i64)\n"
         for level in ("0", "2"):
             module = unit
             if OPT and level == "2":
@@ -278,9 +299,9 @@ int32_t c100_import_transfer(const uint8_t *a, size_t na, uint8_t *b, size_t nb)
             clean(LLC, "-filetype=obj", "-relocation-model=pic", "-O="+level,
                   "-o", obj, "-", data=module)
             clean(CC, obj, foreign, "-o", app)
-            over = a+b>1048576
-            result = run(app, status=101 if over else 0, isolated=True)
-            assert result == (b"", b"T0007 at [16,68)\n" if over else b""), (a, b, result)
+            failed = a+b>1048576 or fault is not None
+            result = run(app, status=101 if failed else 0, isolated=True)
+            assert result == (b"", b"T0007 at [16,68)\n" if failed else b""), (a, b, fault, result)
 
 
 def positives(work, stream, zero):
@@ -294,6 +315,27 @@ def positives(work, stream, zero):
         folder = work/name
         folder.mkdir()
         assert exercise(folder, stream, zero, source, adapter) == (b"", b"")
+
+    # The owner and the temporary view coexist. A normal return copies
+    # the mutable subrange back before the owner moves to free.
+    source = """module both;
+type Row=u8[3];
+#extern_c void bump(slice_mut<u8> values);
+i32 main(){
+    own Row* p=alloc([13,41,17]);
+    bump(view_mut(*p,1,2));
+    auto copy=*p;
+    free(p);
+    #check(copy[0]==13 && copy[2]==17);
+    return cast<i32>(copy[1]);
+}
+"""
+    adapter = """
+void c100_import_bump(uint8_t *a, size_t n) {
+    if (n==1) ++a[0];
+}
+"""
+    assert exercise(work, stream, zero, source, adapter, status=42) == (b"", b"")
 
     source = """module bundled;
 import helper;

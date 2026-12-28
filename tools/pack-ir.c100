@@ -302,6 +302,31 @@ isize acquireSocket(usize source,AcquireInput duplicate,SocketMatch option,
     return -1;
 }
 
+// One private Linux mapping per owner or per foreign call with views.
+// An owner fits a 1023-cell record and up to 32 enclosing tag cells.
+// Each foreign view pays one spacer beyond the shared payload limit.
+// Validate before converting words to bytes on both paths. A failed
+// release must never turn into an acquisition, even with a null handle.
+// Return a positive mapping on acquisition, one on release, zero on error.
+isize mapCells(usize words,usize views,bool dropping,isize handle,
+               MapRegion reserve,PageOp release) {
+    if (words==0 || views>32) { return 0; }
+    if (views==0) {
+        if (words>1055) { return 0; }
+    } else {
+        if (words<views || words>1048576+views) { return 0; }
+    }
+    usize bytes=words*8;
+    if (dropping) {
+        if (handle<=0 || release(handle,bytes)!=0) { return 0; }
+        return 1;
+    }
+    if (handle!=0) { return 0; }
+    isize address=reserve(bytes);
+    if (address<=0) { return 0; }
+    return address;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -413,11 +438,11 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the sixteen leading scalar policy functions
+// checked --compiler output. Only the seventeen leading scalar policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
-// @queue0..4, @pages5..6, @views7 @tasks8..11, @reads12..13, @files14 and
-// @socks15. No inter-function references.
+// @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
+// @socks15 and @cells16. No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11; }
 bool comparing() { return io_mode()==1 || io_mode()==11; }
 
@@ -439,6 +464,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+read\n */ 748830526385368879)) { return 5; }
     if (bytesAt(p+4,/* //+file\n */ 749124112968527663)) { return 6; }
     if (bytesAt(p+4,/* //+sock\n */ 750803093212049199)) { return 7; }
+    if (bytesAt(p+4,/* //+heap\n */ 752208225938124591)) { return 8; }
     return 0;
 }
 
@@ -462,6 +488,7 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==5) { first=12; limit=14; prefix=495605343602; }
     if (policy==6) { first=14; limit=15; prefix=495622842726; }
     if (policy==7) { first=15; limit=16; prefix=495722917747; }
+    if (policy==8) { first=16; limit=17; prefix=495740282211; }
     i32 total=io_read(-2);
     while (io_read(p)>=0) { p=p+1; }
     p=p+1;
@@ -543,7 +570,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[7] found=[false,false,false,false,false,false,false];
+    bool[8] found=[false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -603,7 +630,7 @@ i32 main() {
             p=p+3;
         }
     }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=7)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=8)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
