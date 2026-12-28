@@ -93,6 +93,26 @@ a different slice cannot justify the access. For a length `L` known to
 be at least `k`, the offset `(L - k) + m` fits in `usize` when `m <= k`.
 Using it as an index into the same slice additionally needs `m < k`.
 
+The standalone pass can also compare unsigned terms plus or minus small
+constant offsets. For example, if `i < a.len` and `a.len <= b.len` are
+both known, `b[i]` and the increment `i + 1` fit. The proof follows at
+most two inequalities. A strict integer comparison contributes one to
+the separation. The offset calculation uses checked `i64` arithmetic and
+limits each side to eight `u32` offsets. A search visits at most 96
+comparison and logical nodes. Comparisons can use an established true
+conjunction or false disjunction. An unsupported operand receives a
+fresh, unconstrained Boolean `condition` atom. A proof never depends on
+a particular value for an otherwise unknown condition.
+
+A loop test such as `i < a.len` introduces a fresh unsigned `counter`
+atom for the arbitrary iteration. Its source identifies the use of the
+local in the guard. The initial value cannot justify a read during every
+iteration. A write, nested loop header or exit discards the snapshot.
+Any exclusive pointer loan to the local rules it out. A directly
+preceding initialization or write can supply the value for invariant
+entry or preservation at that edge only. The pass still checks each
+backedge separately and never assumes an unchecked invariant.
+
 Every modeled integer element read has a fresh `element` term. A saved
 immutable local can reuse the value from that read. Repeating a subscript
 does not imply equal contents. The solver checks widening casts by type
@@ -176,7 +196,7 @@ generated count, obligation kind, module, function and mandatory flag.
 ```sh
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 --examples
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 \
-    --baseline /path/to/2c9c807/bin/c100
+    --baseline /path/to/5a04199/bin/c100
 ```
 
 Each of the 74 `examples/**/*.c100` entries was run individually with
@@ -193,6 +213,27 @@ excluded. Imported definitions count once per report in which they occur.
 | Standalone `0c4092e` | 4,532 | 5,053 | 4,518 | 481 | 54 |
 | Standalone with slice bounds and typed reads | 4,532 | 5,053 | 4,626 | 301 | 126 |
 | Stage zero 0.77, 0.83 and 0.86 | 4,532 | 5,053 | 4,789 | 43 | 221 |
+
+On the `5a04199` corpus the same 65 entries produced inventories.
+This comparison uses identical files, imports and selected sites for all
+three runs. The earlier table used an older example and library snapshot.
+
+| Compiler | Selected sites | Generated obligations | Proved | Unsupported | Inconclusive |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Standalone `5a04199` | 4,632 | 5,153 | 4,677 | 342 | 134 |
+| Standalone with guarded unsigned offsets | 4,632 | 5,153 | 4,793 | 226 | 134 |
+| Stage zero `5a04199` | 4,632 | 5,153 | 4,851 | 45 | 257 |
+
+The 116 additional proofs cover 53 index bounds, 51 overflow checks,
+five invariant entries, three backedges, three views and one cast.
+No previously proved source occurrences were lost. The comparison counts
+repeated occurrences of the same source site with multiplicity.
+Stage zero proved 74 checks that remain open in the standalone pass,
+including 26 overflows, 14 index bounds and 13 casts. The standalone
+pass proved 16 checks left open by stage zero. The remaining 360
+standalone unknowns include 111 assertions and 97 overflow checks.
+
+### Earlier example results
 
 No run reported refutations or timeouts. Nested quotients and identities
 added 19 proofs in `quarter` (14), `modules` (4) and `count` (1). One
