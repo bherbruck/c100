@@ -1077,6 +1077,24 @@ i32 main(){
             issue()
             assert ask("reload 2")["error"] == "incompatible interface"
             assert ask("call main")["value"] == 43
+            # A private function in an import retains its owner's
+            # ordinal, source origin and lock, including after relocation.
+            captured = helper.replace("x+2.0", "fn[&x]()->f64{return x+2.0;}()")
+            leaf.write_text(captured)
+            issue()
+            patch = ask("reload 2")
+            assert patch["native_emitted"] == patch["native_reused"] == 1, patch
+            assert ask("call main") == {**cold(), "revision": 3, "value": 42}
+            bad = captured.replace("x+2.0", "cast<f64>(1/0)")
+            leaf.write_text(bad)
+            assert ask("reload 3")["diagnostics"][0]["code"] == "E0304"
+            assert ask("call main")["value"] == 42
+            issue()
+            patch = ask("reload 3")
+            assert patch["native_emitted"] == patch["native_reused"] == 1, patch
+            trap = ask("call main")
+            assert trap == {**cold(), "revision": 4} and trap["trap"] == "T0002", trap
+            assert trap["origin"] == "leaf" and bad[trap["start"]:trap["end"]] == "1/0"
             print("quit", file=proc.stdin, flush=True)
             assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
         finally:
@@ -1113,8 +1131,8 @@ skip:
                 proc.kill()
 
 
-def interpreted_captures(exe, source, tools):
-    """Compare interpreted sessions and keep the native profile closed."""
+def captures(exe, source, tools):
+    """Compare the shared local-call profile and keep wider VM cases distinct."""
     from test_seed_live import CAPTURE_ROWS
     from test_seed_native import ZERO
 
@@ -1132,6 +1150,12 @@ def interpreted_captures(exe, source, tools):
                 assert reference[0]["diagnostics"][0][key] == direct[0]["diagnostics"][0][key]
         return direct
 
+    def all_three(text, lines):
+        vm = compare(text, lines)
+        compiled = batch(native(exe, source, tools), lines)
+        assert compiled[0]["native"] and compiled[1:] == vm[1:], compiled
+        return compiled[1:]
+
     steps = "handle answer\nstart @1\npoll\ndrain\nquit\n"
     assert compare(CAPTURE_ROWS, steps)[-1]["value"] == 42
     assert compare(CAPTURE_ROWS.replace("a[1][2];", "a[1][2]/0;"), steps)[-1]["trap"] == "T0002"
@@ -1141,10 +1165,11 @@ def interpreted_captures(exe, source, tools):
             "auto v=view_mut(a,0,1);return v[0];}();}", "", 1)
     large = ("module hot;i32 f(i32 n){auto a=[" + ",".join(["42"]*256) +
              "];return fn[a]()->i32{return a[255];}();}")
-    assert compare(large, "call f 0\nquit\n")[-1]["value"] == 42
+    assert all_three(large, "call f 0\nquit\n")[-1]["value"] == 42
     source.write_text(large.replace("fn[a]", "fn[a,n]"))
     too_big, = batch([exe, "--live", source], "", 1)
     assert too_big["diagnostics"][0]["code"] == "E0200"
+    assert batch(native(exe, source, tools), "", 1)[0]["diagnostics"] == too_big["diagnostics"]
     literal = "fn[&n]()->i32{return down(n-1);}"
     recurse = ("module depth;type Read=fn_ref()->i32;i32 invoke(Read f){return f();}"
                "i32 down(i32 n){if(n==0){return 42;}auto step=" + literal +
@@ -1155,15 +1180,133 @@ def interpreted_captures(exe, source, tools):
     assert recurse[trapped["start"]:trapped["end"]] == literal
     for capture in ("x", "&x"):
         text = f"module hot;i32 read(i32 x){{return fn[{capture}]()->i32{{return x;}}();}}"
-        assert compare(text, "call read 42\nquit\n")[-1]["value"] == 42
+        assert all_three(text, "call read 42\nquit\n")[-1]["value"] == 42
+    for rejected in (recurse, CAPTURE_ROWS,
+                     "module hot;i32 read(){return fn()->i32{return 42;}();}",
+                     "module hot;i32 a(){return 42;}i32 b(){auto f=a;return f();}"):
+        source.write_text(rejected)
         denied, = batch(native(exe, source, tools), "", 1)
-        assert denied["revision"] == 0 and denied["diagnostics"][0]["code"] == "E0700"
+        assert denied["revision"] == 0 and denied["diagnostics"][0]["code"] == "E0700", denied
+
+    # Multi-cell arguments shift over the descriptor. Shared aliases
+    # observe the lexical frame and value copies stay frozen.
+    sample = """module demo;
+struct Pair { i32 left; i32 right; };
+i32 scalar(i32 x){
+    i32 y=1;auto add=fn[x,&y](i32 z)->i32{return x+y+z;};
+    x=0;auto copy=add;i32 value=copy(1);y=4;return value;
+}
+i32 nested(i32 n){
+    auto values=[[1,2,3],[4,5,n]];
+    auto f=fn[values]()->i32{return fn[&values]()->i32{return values[1][2];}();};
+    values[1][2]=0;return f();
+}
+i32 fields(i32 x){
+    Pair p=Pair{left:1,right:2};
+    auto adjust=fn[x,p](Pair v,i32 z)->Pair{return Pair{left:x+p.left+v.right,right:z};};
+    p.left=0;return adjust(p,42).left;
+}
+i32 views(i32 n){
+    auto a=[1,n,2];auto s=view(a,1,3);
+    auto f=fn[s](i32 z)->i32{return s[0]+s[1]+z;};
+    return f(0);
+}
+i32 tagged(i32 x){
+    Option<i32> n=Some(x); auto plus=fn[n]()->i32{match(n){Some(y)=>{return y+1;}None=>{return 0;}}};
+    return plus();
+}
+i32 traps(i32 x){return fn[x]()->i32{return 42/x;}();}
+i32 recur(i32 n){if(n==0){return 42;}return fn[&n]()->i32{return recur(n-1);}();}
+i32 deep(i32 n){return recur(n);}
+i32 floating(){f64 a=41.0; return fn[a](f64 x)->i32{return cast<i32>(a+x);}(1.0);}
+"""
+    lines = ("call scalar 40\ncall nested 42\ncall fields 39\ncall views 40\ncall tagged 41\n"
+             "call traps 0\ncall recur 255\ncall recur 256\ncall deep 256\ncall floating\nquit\n")
+    replies = all_three(sample, lines)
+    assert [row.get("value", row.get("trap")) for row in replies] == [
+        42, 42, 42, 42, 42, "T0002", 42, "T0011", "T0011", 42]
+
+    # The live stack and instruction budgets are specific to the
+    # standalone engine. Compare exact spans, including inside a literal.
+    source.write_text("module depth;i32 down(i32 n){auto a=[" + ",".join(["42"]*256) +
+                      "];auto f=fn[a]()->i32{return a[0];};if(n>0){return down(n-1);}return f();}"
+                      "i32 busy(i32 n){return fn[n]()->i32{while(true){}return n;}();}")
+    lines = "call down 510\ncall busy 1\ncall down 506\nquit\n"
+    replies = batch(native(exe, source, tools), lines)[1:]
+    assert replies == batch([exe, "--live", source], lines)[1:]
+    assert replies[0]["trap"] == replies[1]["trap"] == "T0010" and replies[2]["value"] == 42
+
+
+def capture_reload(exe, source, tools):
+    """Publish a whole private call graph behind one guarded public slot."""
+    original = (ROOT / "examples/midpoint.c100").read_text() + """
+i32 tick(i32 n){auto f=fn[n]()->i32{return n+1;};return f();}
+i32 read(){return tick(41);}
+"""
+    nested = original.replace("n+1", "fn[&n]()->i32{return n+2;}()")
+    proof = source.with_suffix(".cert")
+    good = command([exe, "--certify", "midpoint"], original.encode())
+    source.write_text(original)
+    proof.write_bytes(good)
+    args = [*native(exe, source, tools), "--require-cert", "midpoint", proof]
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, env=ENV) as proc:
+        def ask(line):
+            print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        def patch(version, text, emitted=1):
+            source.write_text(text)
+            row = ask(f"reload {version}")
+            assert row["ok"] and row["revision"] == version+1, row
+            assert row["native_emitted"] == emitted and row["native_reused"] == 4-emitted, row
+
+        try:
+            assert json.loads(proc.stdout.readline())["native_emitted"] == 4
+            assert ask("handle tick")["handle"] == "@3"
+            assert not ask("call @5")["ok"] and ask("step @3")["value"] == 1
+            source.write_text(nested)
+            proof.write_bytes(good[:-1])
+            denied = ask("reload 1")
+            assert denied["revision"] == 1 and denied["diagnostics"][0]["code"] == "E0700", denied
+            assert ask("call read")["value"] == 42
+            proof.write_bytes(good)
+            patch(1, nested)
+            assert ask("call read")["value"] == 43
+            assert ask("step @3")["value"] == 3
+            source.write_text(original.replace("fn[n]", "fn[&n]").replace("return f();", "n=0;return f();"))
+            denied = ask("reload 2")
+            assert denied["revision"] == 2 and denied["diagnostics"][0]["code"] == "E0500", denied
+            source.write_text(original.replace("return n+1;", "auto a=[n];auto v=view_mut(a,0,1);return v[0];"))
+            assert ask("reload 2")["error"] == "incompatible interface"
+            assert ask("call @3 40")["value"] == 42
+            bad = nested.replace("n+2", "n/0")
+            patch(2, bad)
+            result = ask("step @3")
+            assert result["trap"] == "T0002" and bad[result["start"]:result["end"]] == "n/0", result
+            # Removing and reintroducing all private symbols must not keep
+            # a stale environment or advance the state of the failed step.
+            patch(3, original.replace("auto f=fn[n]()->i32{return n+1;};return f();", "return n+4;"))
+            assert ask("step @3")["value"] == 7
+            patch(4, original)
+            assert ask("call read")["value"] == 42 and not ask("call @5")["ok"]
+            # Shift the unchanged owner, forcing a fresh set of private
+            # ordinals. Its caller and the guarded function remain reusable.
+            shifted = original.replace("return 0;", "i32 k=8;return k;")
+            patch(5, shifted, emitted=2)
+            assert ask("call main")["value"] == 8 and ask("call read")["value"] == 42
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
 
 
 def exercise(exe, folder, tools):
     source = folder / "hot $ file.c100"
     count = differential(exe, source, tools)
-    interpreted_captures(exe, source, tools)
+    captures(exe, source, tools)
+    capture_reload(exe, source, tools)
     floating(exe, source, tools)
     tagged(exe, source, tools)
     records(exe, source, tools)
@@ -1189,6 +1332,7 @@ def main():
         assert module.count(flag) == 1
         variant = module.replace(flag, flag[:-1]+b"2")
         _, optimized = compile_module(folder, "guest-O2", variant, 0, tools)
+        capture_reload(optimized, folder / "guest.c100", tools)
         floating(optimized, folder / "guest.c100", tools)
         sequences(optimized, folder / "guest.c100", tools)
         for level in (0, 2):

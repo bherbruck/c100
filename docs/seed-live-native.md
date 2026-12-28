@@ -132,8 +132,9 @@ Each function may have up to 64 arguments. No main function is required.
 Imports require project mode. Every reachable module must fit this
 profile. A record can have up to 64 fields. Each fixed array occupies
 at most 256 guest cells, counting the full width of records and nested arrays.
-Direct record-valued and tagged fields, pointers, tasks, callbacks,
-generics, enums and foreign code are outside this profile. There is no
+Direct record-valued and tagged fields, pointers, tasks, thin function
+values, erased callbacks, generics, enums and foreign code are outside
+this profile. There is no
 automatic interpreter fallback.
 
 The compiler lowers checked instructions into native LLVM blocks
@@ -155,6 +156,37 @@ invocation executes the published static image in its own
 process. A fixed binary packet transports validated arguments and returns
 a scalar or trap. No user command text becomes source, LLVM syntax or a
 shell command.
+
+## Local captures
+
+A synchronous [lambda](seed-lambdas.md) with an explicit capture list
+can be called directly or through immutable local copies. Each nested
+literal declares its own captures. For example, `call tick 40` returns 42.
+The assignment to `n` leaves the snapshot in `add` intact. Moving the
+assignment to `delta` above the call would violate the shared loan.
+
+```c100
+module counter;
+i32 tick(i32 n){
+    i32 delta=2;
+    auto add=fn[n,&delta]()->i32{return n+delta;};
+    auto copy=add;
+    n=0;
+    i32 value=copy();
+    delta=0;
+    return value;
+}
+```
+
+Each literal accepts up to 64 captures totaling at most 256 value cells.
+The defining frame reserves the environment, including one cell per
+shared capture. Invocation checks the literal identity and environment
+offset on the guest stack before passing any arguments. The private
+helper reads shared bindings from their checked slots in the enclosing
+frame. Its own frame, captured parameters and instructions count toward
+the usual stack, depth and fuel limits. No closure can escape a call,
+cross a generation or receive a public handle. Calls through `fn_ref`
+and literals without captures remain outside the native profile.
 
 ## Require a certificate
 
@@ -243,9 +275,9 @@ through those descriptors.
 
 The initial build lowers the runtime, entry dispatcher and all functions
 to one static image. The session keeps the corresponding sealed ELF
-relocatable object. Each function has its own COMDAT group, keyed by
-its stable declaration ordinal. Calls are ordinary external symbol
-references, including forward calls and recursion. No inlining crosses
+relocatable object. Each top-level function has its own COMDAT group,
+keyed by its stable declaration ordinal. Calls between these functions
+use external symbols, including forward calls and recursion. No inlining crosses
 that boundary.
 
 Each changed revision must still pass the live checker, proofs and
@@ -254,8 +286,11 @@ including signatures, contracts and global constants. Changes to those
 tokens or inferred effects reject the revision. Within that compatible
 interface, the compiler compares each complete function declaration
 byte for byte, including comments and whitespace. It emits LLVM
-definitions only for changed declarations. Identical callers retain
-their machine code even when a callee changes. The linker resolves
+definitions for changed declarations and for each declaration containing
+a lambda. Each such group includes its private helpers. Rebuilding them
+together avoids reusing a previous revision's private identities and
+capture layouts. Other identical callers retain their machine code
+even when a callee changes. The linker resolves
 their existing references to the new implementation.
 
 The compiler invokes llc at O0 for the patch and passes that object
@@ -267,22 +302,26 @@ This catches even a compiler that reports success and produces an empty
 patch. A successful publication replaces the single previous object
 and executable. There is no chain of prior revisions to replay.
 
-The first image includes floating-point and array helpers even for an
-integer-only program. A compatible edit can introduce these operations
+The first image includes closure, floating-point and array helpers even
+for an integer-only program. A compatible edit can introduce these operations
 without rebuilding callers or appending a new runtime copy.
 A floating-point literal written with integer syntax, such as `42`
 returned by an `f64` function, still needs its rounded payload. The
 checker skips integer-only relocation for such snapshots. Unchanged
 machine code remains reusable after checking.
 
-Moving an intact declaration needs no machine-code changes. The worker
-reports traps by function ordinal and declaration-relative byte range.
+Moving an intact declaration without lambdas needs no machine-code
+changes. The worker reports traps by function ordinal and
+declaration-relative byte range.
 The session resolves these against the current checked source, even
-when a preceding edit changes both byte and token counts. If every
-declaration is identical, no LLVM tool runs.
+when a preceding edit changes both byte and token counts. Traps in a
+private helper use the enclosing declaration's ordinal and the helper's
+exact source range. If every declaration qualifies for reuse, no LLVM
+tool runs.
 
 The `native_emitted` and `native_reused` fields in a successful reload
-or status response count function definitions for that publication.
+or status response count top-level function definitions for that
+publication. A function with nested literals counts once.
 The `semantic_checked` and `semantic_reused` fields describe the separate
 checker. For example, a contract can require a fresh check even when
 its function has reusable native code. These counts exclude the runtime,

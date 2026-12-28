@@ -8789,7 +8789,6 @@ void vmProfile(i32 t) {
         // never as a general address operator. The normal checker still
         // binds every source and enforces all loan and suspension rules.
         if (k==FN && kind(t+1)==91 && liveMode()) {
-            if (liveNative()) { reject(700,t); }
             t=t+2;
             while (true) {
                 if (kind(t)==38) { t=t+1; }
@@ -10945,7 +10944,73 @@ void nativeSequence(i32 op,i32 arg,i32 t) {
     nativeFlag(op==VM_TARGET); nativeArg(vmExtent(ty)); nativeEndCall(t);
 }
 
-void nativeInstruction(i32 pc) {
+// The VM gives each literal one immutable environment per active frame.
+// A checked closure copy retains the same declaration and environment.
+// Shared captures always point to a known slot in that same frame. Keep
+// their descriptor space charged, but read the slot directly at entry.
+void nativeCaptures(i32 s,bool creating,i32 t) {
+    i32 env=io_get(VM_HIGH,s);
+    i32 outer=io_get(VM_LOW,s);
+    i32 cap=firstCapture(s);
+    while (cap!=0) {
+        i32 ty=valueType(cap);
+        nativeValue(ty,cap);
+        i32 width=vmWidth(ty);
+        bool shared=kind(cap-1)==38;
+        i32 src=io_get(VM_END,cap);
+        i32 dst=io_get(VM_ADDR,cap);
+        i32 capCells=width;
+        if (shared) { capCells=1; }
+        if (src<0 || src+width>io_get(VM_SIZE,outer) ||
+            env<0 || env+capCells>io_get(VM_SIZE,outer) ||
+            dst<0 || dst+width>io_get(VM_SIZE,s)) { reject(700,t); }
+        if (!creating || !shared) {
+            /* call void @capture(i32 %base */ irText4(7265361395332100323,7342511879962026016,8341661748407628968,101);
+            if (creating) { nativeArg(env); /* , i32 %base */ irText2(7044919557877289004,13043); }
+            else {
+                nativeArg(dst); /* , i32 %outer */ irText2(8493389788030324780,1880820);
+                if (!shared) { src=env; }
+            }
+            nativeArg(src); nativeArg(width); nativeEndCall(t);
+        }
+        env=env+capCells;
+        cap=nextCapture(cap);
+    }
+}
+
+// A closure type is the identity of a single checked literal. Neither
+// erased callback references nor thin function pointers qualify. Only
+// a local descriptor whose exact target and frame match may invoke it.
+void nativeClosure(i32 outer,i32 op,i32 arg,i32 t) {
+    i32 ty=valueType(t);
+    if (op==VM_INVOKE) { ty=valueType(io_get(LEFT,t)); }
+    if (!closure(ty)) { reject(700,t); }
+    i32 s=0-ty;
+    if (op==VM_FUNCTION) {
+        if (io_get(ARITY,s+1)!=t || io_get(VM_MID,s)!=0) { reject(700,t); }
+        set(VM_MID,s,io_get(VM_MID,outer));
+        set(VM_LOW,s,outer);
+        set(VM_HIGH,s,arg);
+        /* call void @reference(i32 %base */ irText4(7265361395332100323,7983698164697571360,7082615833379877603,1669601);
+        nativeArg(arg); nativeArg(s); nativeEndCall(t);
+        nativeCaptures(s,true,t);
+        return;
+    }
+    if (io_get(VM_LOW,s)!=outer || arg!=io_get(VM_SIZE,s+1)) { reject(700,t); }
+    /* call void @unpack(i32 %base */ irText3(7265361395332100323,2942978176329801760,7342986230240156137);
+    nativeArg(io_get(VM_HIGH,s)); nativeArg(s); nativeArg(arg); nativeEndCall(t);
+    /* call void @local */ irText2(7265361395332100323,478348727492640); irNum(s); /* (i32 %next, i32 %base, i32  */ irText3(8704254294969087144,7082615833379739252,2334218423713233377); nativeSpan(t); /* )\n */ irText(1321);
+}
+
+// These functions never cross the command ABI. The enclosing top-level
+// definition owns every private helper, including nested lambdas. Replace
+// the whole COMDAT on edits and attribute traps to its current byte base.
+void nativeLocalHeader(i32 s,i32 id) {
+    /* define internal void @local */ irText3(7985589326853026532,8064965507324621556,7837265551239426665); irNum(s);
+    /* (i32 %depth, i32 %outer, i32 %a, i32 %b) nounwind comdat($fn */ irText6(8127749562200552616,2684367060838593652,3734189321175775983,3632053055931371570,7992692460133847712,7267612542294013175); irText(3807027804769); irNum(id); /* ) {\n */ irText(22990889);
+}
+
+void nativeInstruction(i32 pc,i32 s) {
     i32 op = io_get(VM_OP,pc);
     i32 arg = io_get(VM_ARG,pc);
     i32 t = io_get(VM_SITE,pc);
@@ -10958,6 +11023,11 @@ void nativeInstruction(i32 pc) {
         }
         /* store i32 %prior, ptr @owner\n */ irText4(3632053071269067379,2331118026824094368,7340268691421706864,1394);
         /* ret void\n */ irText(777336576280441586); return;
+    }
+    if (op==VM_FUNCTION || op==VM_INVOKE) {
+        nativeClosure(s,op,arg,t);
+        nativePC(pc+1);
+        return;
     }
     if (op == VM_TRY) { nativeTry(pc,arg,t); return; }
     if (op == VM_FLOAT) { nativeFloat(t,arg); nativePC(pc+1); return; }
@@ -10979,7 +11049,7 @@ void nativeInstruction(i32 pc) {
         irMagnitude(n.size); /* , ptr  */ irText(1130358378540); irRef(addr); irByte(10);
     }
     if (op == VM_LOAD || op == VM_STORE) {
-        nativeValue(valueType(t),t);
+        if (!closure(valueType(t))) { nativeValue(valueType(t),t); }
         nativeWords(arg,vmWidth(valueType(t)),op == VM_LOAD,t);
     }
     if (op == VM_TAG) { nativeTag(-1,arg,vmWidth(valueType(t)),positiveTag(kind(t)),t); }
@@ -11015,28 +11085,34 @@ void nativeFunction(i32 s) {
         i = i+1;
     }
     i32 id = io_get(VM_MID,s);
-    save(SOURCE_BASE,nativeOrigin(s));
-    /* $fn */ irText(1815332); irNum(id); /*  = comdat any\n */ irText2(8413730633748586144,2939924640);
-    /* define void @fn */ irText2(8064965270285431524,3807086391913); irNum(id); /* (i32 %depth, i32 %a, i32 %b) nounwind comdat {\n */ irText6(8127749562200552616,2684367060838593652,7082615833379739233,7985972268028891177,2371575279789854820,1403);
+    if (id<1 || id>io_get(VM_FRAME,LIVE_COUNT)) { reject(700,s); }
+    i32 owner=io_get(VM_FRAME,LIVE_NAMES+id-1);
+    save(SOURCE_BASE,nativeOrigin(owner));
+    if (kind(s)==FN) { nativeLocalHeader(s,id); }
+    else {
+        /* $fn */ irText(1815332); irNum(id); /*  = comdat any\n */ irText2(8413730633748586144,2939924640);
+        /* define void @fn */ irText2(8064965270285431524,3807086391913); irNum(id); /* (i32 %depth, i32 %a, i32 %b) nounwind comdat {\n */ irText6(8127749562200552616,2684367060838593652,7082615833379739233,7985972268028891177,2371575279789854820,1403);
+    }
     // T0011 belongs to the callee declaration. Exhaustion while
     // reserving a frame belongs to the caller's instruction instead.
     /* %prior = load i32, ptr @owner\n */ irText4(2340327640889341989,3198909552285743084,7993816779646122016,178533);
     /* store i32  */ irText2(3632053071269067379,32); irNum(id); /* , ptr @owner\n */ irText2(8637623740678279212,22852334);
     /* %ok = icmp ult i32 %depth, 512\n */ irText4(7910472706361587621,3632053075283103856,2331074220009263776,21797045);
-    /* call void @guard(i1 %ok, i32 11, i32 0 */ irText5(7265361395332100323,7589009120065871904,3734189319316394033,3632053055830904882,6176);
+    /* call void @guard(i1 %ok, i32 11, i32  */ irText5(7265361395332100323,7589009120065871904,3734189319316394033,3632053055830904882,32); irNum(nativeOrigin(s)-reg(SOURCE_BASE));
     /* , i32  */ irText(1113042079788); irNum(finish(io_get(VALUE,s+1))-reg(SOURCE_BASE)); /* )\n */ irText(1321);
     /* %next = add i32 %depth, 1\n */ irText3(7007870431929136933,7226731021455602276,5846115356063845);
     /* store i32 %prior, ptr @owner\n */ irText4(3632053071269067379,2331118026824094368,7340268691421706864,1394);
     /* %base = call i32 @enter(i32  */ irText4(7151985615967908133,4629922099863696993,3632053349609453413,32); irNum(io_get(VM_SIZE,s+1)); /* , i32  */ irText(1113042079788); irNum(io_get(VM_SIZE,s));
     /* , i32 %a, i32 %b)\n */ irText2(3225304123913687084,744089177033602208);
     /* store i32  */ irText2(3632053071269067379,32); irNum(id); /* , ptr @owner\n */ irText2(8637623740678279212,22852334);
+    if (kind(s)==FN) { nativeCaptures(s,false,s); }
     i32 pc = io_get(VM_ADDR,s);
     nativePC(pc);
     while (io_get(VM_OP,pc) != VM_RETURN) {
-        nativeInstruction(pc);
+        nativeInstruction(pc,s);
         pc = pc+1;
     }
-    nativeInstruction(pc);
+    nativeInstruction(pc,s);
     save(SOURCE_BASE,0);
     /* }\n */ irText(1405);
 }
@@ -11091,6 +11167,15 @@ bool nativeCallsMatch(i32 s,i32 prior) {
 // Compare the entire declaration, including trivia, so relative trap
 // offsets, local layouts and literal values cannot change under reuse.
 bool nativeSame(i32 s,i32 prior) {
+    // Synthetic declaration identities and calls inside their bodies
+    // are private to a generation. Never import those edges from cache.
+    if (reg(LAMBDA_HEAD)!=0) {
+        i32 token=io_get(ARITY,s+1);
+        while (token<io_get(VALUE,s+1)) {
+            if (kind(token)==FN) { return false; }
+            token=token+1;
+        }
+    }
     i32 i = nativeOrigin(s);
     i32 j = liveOld(START,liveOld(ARITY,prior+1));
     i32 end = finish(io_get(VALUE,s+1));
@@ -11135,12 +11220,17 @@ void nativeGeneration() {
         i32 k = kind(i);
         if (k == TYPE && !tagSpelling(i+3)) { nativeValue(io_get(TYPE_BINDING,i+1),i+1); }
         if (k == STRUCT) { nativeRecord(i+1); }
-        if (k == FN || k == ENUM) { reject(700,i); }
+        if (k==ENUM || (k==FN && kind(i+1)!=91 && firstCapture(i)==0)) { reject(700,i); }
         i = i+1;
     }
     set(NATIVE_NAMES,0,0);
     i32 count = io_get(VM_FRAME,LIVE_COUNT);
     bool patch = liveRead(7) != 0;
+    i32 local=reg(LAMBDA_HEAD);
+    while (local!=0) {
+        set(VM_MID,local,0);
+        local=io_get(LINK,local);
+    }
     if (nativePlan(count,patch) == 0 && patch) { return; }
     if (patch) { nativeReferences(); }
     else {
@@ -11151,6 +11241,7 @@ void nativeGeneration() {
         irFloatHelpers();
         irFusedHelpers();
     }
+    nativeClosureABI(patch);
     // A successful tool status with an empty patch can otherwise link
     // the complete old object. Probe a symbol replaced by this patch.
     i32 revision = liveRead(7)+1;
@@ -11161,6 +11252,13 @@ void nativeGeneration() {
         i32 s = io_get(VM_FRAME,LIVE_NAMES+i);
         if (io_get(VM_HIGH,s) == 0) { nativeFunction(s); }
         i = i+1;
+    }
+    // Lambdas are queued in parent-before-child order. Reject a missing
+    // owner before publication, even if nobody calls the literal.
+    local=reg(LAMBDA_HEAD);
+    while (local!=0) {
+        nativeFunction(local);
+        local=io_get(LINK,local);
     }
     if (patch) {
         i = 0;
@@ -38732,6 +38830,55 @@ void nativeStorage4() {
     irBlob(13142842322574091411,7053823123974750257,13863721647089410788,9286024852582928526,9622338110220254052,15645616892606899167,13651367485633923726,12355535871457914249,10860556360169973876,11135884444017400679,18421010699422626826,13143020413970114186);
     irBlob(7381369440306364556,8389815568252629862,786121850259530212,9899882246412802698,8047481551314969754,10764877489520207462,11858833721891131106,10139485565145810431,16457123305423725696,7125928144039881591,11773705240742758312,749977617753347428);
     irBlob(752228399340102641,45047539933,0,0,0,0,0,0,0,0,0,0);
+}
+
+// The slot descriptor is evaluated before arguments, as in the VM.
+// Compare both guest fields before sliding arguments over the descriptor.
+// Only compiler-internal corruption can violate the identity check.
+void nativeClosureABI(bool patch) {
+    if (patch) { nativeClosureRefs(); return; }
+    //|define void @capture(i32 %frame, i32 %to, i32 %outer, i32 %from, i32 %width, i32 %a, i32 %b) {
+    //|  %dst = add i32 %frame, %to
+    //|  %src = add i32 %outer, %from
+    //|  call void @transfer(i32 %dst, i32 %src, i32 %width, i32 %a, i32 %b)
+    //|  ret void
+    //|}
+    //|define void @unpack(i32 %frame, i32 %offset, i32 %id, i32 %words, i32 %a, i32 %b) {
+    //|  %env = add i32 %frame, %offset
+    //|  %expected = call i64 @descriptor(i32 %env, i32 %id)
+    //|  %top = load i32, ptr @sp
+    //|  %count = add i32 %words, 1
+    //|  %base = sub i32 %top, %count
+    //|  %p = call ptr @cell(i32 %base)
+    //|  %actual = load i64, ptr %p
+    //|  %same = icmp eq i64 %expected, %actual
+    //|  br i1 %same, label %move, label %bad
+    //|bad:
+    //|  call void @exit(i32 2)
+    //|  unreachable
+    //|move:
+    //|  %empty = icmp eq i32 %words, 0
+    //|  br i1 %empty, label %done, label %shift
+    //|shift:
+    //|  %args = add i32 %base, 1
+    //|  call void @transfer(i32 %base, i32 %args, i32 %words, i32 %a, i32 %b)
+    //|  br label %done
+    //|done:
+    //|  %next = sub i32 %top, 1
+    //|  store i32 %next, ptr @sp
+    //|  ret void
+    //|}
+    irBlob(8390313187905764035,7021787471326644853,15309265537014719853,12355595261386581732,2317492216293255284,7249257824935938683,15685586072638744227,7249257610421176074,8030593986629824419,8338280568124017261,16471181715456831590,7526829408664121971);
+    irBlob(786121850259530212,8133500265518271101,7021787471326636998,13651367485640041837,16461611733403085796,9730725322950894689,8243455820433028768,8315446391839485281,7249855802126043837,7598244870180865728,8547973434597405808,10295915777708567524);
+    irBlob(16100196624519689150,7252897268554697076,17322486160915137139,8026450760615289461,10433081601314944223,15375993419640638819,16324270418741930085,7881707846708012678,7249855802128722277,8342648428814452398,7311153561631812961,10637953540701184667);
+    irBlob(3612041617563647908,7089062490400592808,9773204225720650431,12067293949722928485,8405236188545446756,7526530263369948025,7379544307729196649,11135558443115979124,10662134016706257764,13164134357990244260,7476507982434566284,7053889792512615539);
+    irBlob(12926625196292989668,14874975746517066996,9399251718077018228,8340231989905060343,2952235577051760,0,0,0,0,0,0,0);
+}
+
+void nativeClosureRefs() {
+    //|declare void @capture(i32,i32,i32,i32,i32,i32,i32)
+    //|declare void @unpack(i32,i32,i32,i32,i32,i32)
+    irBlob(8097863554181343588,10117667020734100852,7578586656304556332,12145197935166565516,14299175105535650148,7578586656304576107,3210056274463501452,11045993,0,0,0,0);
 }
 
 void nativeRuntime() {

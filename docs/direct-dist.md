@@ -1062,7 +1062,9 @@ Even if you remove the assignment, the shared loan would survive
 the suspension. Both edits fail with E0500. The usual
 [task frame and loan checks](seed-async.md) apply. The lambda itself
 cannot suspend. General address expressions and ownership operations
-remain unavailable in live mode. Native live still rejects closures.
+remain unavailable in live mode. [Native live](seed-live-native.md#local-captures)
+also accepts synchronous local closures in synchronous programs. Tasks,
+thin functions and erased callbacks remain outside its profile.
 
 ## Reload a project in the interpreter
 
