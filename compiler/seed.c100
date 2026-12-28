@@ -8641,24 +8641,48 @@ void liveFailed(i32 rev,i32 workerStatus) {
     if (!trap) { /* }] */ irChars(125093000); }
 }
 
-void liveStatus(i32 rev,i32 checked) {
+// Single-file live sessions have no dependencies outside this snapshot.
+// Compare every source byte, including trivia, before skipping the checker.
+bool liveIdentical() {
+    i32 size = liveOld(VM_FRAME,1024);
+    if (io_read(size) >= 0) { return false; }
+    i32 i = 0;
+    while (i < size) {
+        if (io_read(i) != io_lock(15,i,0)) { return false; }
+        i = i+1;
+    }
+    return true;
+}
+
+void liveStatus(i32 rev) {
+    i32 reused = liveRead(6);
     liveHeader(rev,true);
-    /* ,"reused":0,"proof_reused":0,"syntax_reused":0,"diagnostics":[],"semantic_reused":0,"semantic_checked": */ irText6(2506701378319847724,7412854167008122938,4198924058717944159,8702031415722153520,4198924058717944159,8060773793167611440); irText6(6752840977296816755,7631836716063314220,2506701378319855587,7981424377999333434,7766342410333385972,122204773);
-    irNum(checked);
+    /* ,"reused": */ irText2(2506701378319847724,58); irNum(reused);
+    /* ,"proof_reused":0,"syntax_reused": */ irText4(8268498410611151148,3197812017419057893,8268577095745960354,256281986005733); irNum(reused);
+    /* ,"diagnostics":[],"semantic_reused": */ irText4(8349598109620834604,3223290707803960564,7193325534099110306,4198924058717944159); irNum(reused);
+    /* ,"semantic_checked": */ irText3(7631836716063314220,7263091369010851811,7458); irNum(io_get(VM_FRAME,LIVE_COUNT)-reused);
 }
 
 i32 liveReload(i32 rev) {
     i32 status = io_lock(12,1,0);
     if (status == 0) {
         if (io_lock(19,0,0) != 0) { liveReject(10003,0,0); }
+        if (rev != 0 && liveIdentical()) { liveReject(10004,0,0); }
         save(LEX_NEXT,1);
         i32 first = lex(0);
+        set(VM_FRAME,1024,start(reg(LEX_NEXT)-1));
         compile();
         if (rev != 0 && !liveCompatible()) { liveReject(10001,0,0); }
         liveEnd(0);
     }
-    if (status != 1) { liveFailed(rev,status); return rev; }
-    liveStatus(rev+1,io_get(VM_FRAME,LIVE_COUNT));
+    if (status == 2 && liveRead(0) == 10004) {
+        // Leave the active mapping and all verified code intact.
+        liveSend(6,io_get(VM_FRAME,LIVE_COUNT));
+    } else {
+        if (status != 1) { liveFailed(rev,status); return rev; }
+        liveSend(6,0);
+    }
+    liveStatus(rev+1);
     return rev+1;
 }
 
@@ -8699,7 +8723,7 @@ i32 liveSession() {
         i32 cmd = liveLine();
         if (cmd == 6) { return 0; }
         if (cmd == 0) { liveError(rev,6); }
-        if (cmd == 4) { liveStatus(rev,0); }
+        if (cmd == 4) { liveStatus(rev); }
         if (cmd == 5) {
             i32 startArg = liveAfter(0);
             if (liveNumber(startArg) != rev || rev >= 2147483647 ||

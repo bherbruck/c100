@@ -75,6 +75,10 @@ i32 main(){return read();}
                     assert request("call main")["value"] == 42+i
                 assert request("step tick")["value"] == edits
                 assert request("status")["revision"] == edits+2
+                same = request(f"reload {edits+2}")
+                assert same["semantic_reused"] == same["reused"] == 5 and not same["semantic_checked"]
+                assert request("status") == same
+                assert request("step tick")["value"] == 2*edits-1
                 assert len(os.listdir(f"/proc/{proc.pid}/fd")) == 3
                 proc.stdin.write(b"quit\n")
                 proc.stdin.flush()
