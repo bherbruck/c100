@@ -50,6 +50,7 @@
 - bench/seed-llvm.md
 - bench/seed-results.md
 - bench/seed.py
+- bench/tool-rechecks.json
 - bench/tool-sessions.md
 - bench/tool_sessions.py
 - bootstrap/README.md
@@ -139,6 +140,7 @@
 - docs/0.25.2.md
 - docs/0.25.md
 - docs/0.26.md
+- docs/0.27.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -185,6 +187,7 @@
 - docs/rounding.md
 - docs/scan-certificate.md
 - docs/seed-assert.md
+- docs/seed-borrowed.md
 - docs/seed-callable-fields.md
 - docs/seed-compress.md
 - docs/seed-json.md
@@ -412,6 +415,7 @@
 - tools/test_seed_assert.py
 - tools/test_seed_base64.py
 - tools/test_seed_binary.py
+- tools/test_seed_borrowed.py
 - tools/test_seed_callable_fields.py
 - tools/test_seed_callbacks.py
 - tools/test_seed_compress.py

@@ -176,6 +176,7 @@ clean:
 .PHONY: bootstrap
 bootstrap: all
 	python3 tools/bootstrap.py
+	python3 tools/test_accept.py build/c100 --stages
 	python3 tools/test_seed_types.py
 	python3 tools/test_seed_flow.py
 	python3 tools/test_seed_contracts.py
@@ -184,6 +185,7 @@ bootstrap: all
 	python3 tools/test_seed_effect_sets.py
 	python3 tools/test_seed_callable_fields.py
 	python3 tools/test_seed_lambdas.py
+	python3 tools/test_seed_borrowed.py
 	python3 tools/test_seed_callbacks.py
 	python3 tools/test_seed_widths.py
 	python3 tools/test_seed_wide.py

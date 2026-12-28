@@ -141,6 +141,10 @@ jobs:
           build/seed-lambdas
           build/stage3 build examples/callables.c100 --opt 2 -o build/seed-callables
           build/seed-callables
+          build/stage3 build examples/borrowed.c100 --opt 2 -o build/seed-borrowed
+          result=0
+          build/seed-borrowed || result=$?
+          [ "$result" -eq 42 ]
           build/c100 bench compiler/seed.c100 --native --replace '48 <= c' '49 <= c' --samples 3 --warmup 1 --call digit 48
           build/c100 prove std/core.c100 --certify select_u32 -o build/pick.cert --strict --json
           build/c100 replay-proof std/core.c100 select_u32 build/pick.cert --json
@@ -202,6 +206,7 @@ jobs:
           build/c100 test --project examples/project
           build/c100 lock examples/project/tests/range.c100 --root examples/project -o build/range.c100.lock
           build/c100 test --project examples/project --locked build
+          build/c100 test --project examples/project --stage all --locked build
           build/c100 fmt tools/format.c100 > build/formatted.c100
           cmp tools/format.c100 build/formatted.c100
           build/c100 test examples/midpoint.c100
