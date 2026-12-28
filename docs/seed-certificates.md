@@ -1,7 +1,7 @@
 # Integer and numerical certificates with the standalone compiler
 
 The Linux x86-64 stream compiler can issue and replay six integer
-rules, eight byte rules and four numerical rules using only its own
+rules, nine byte rules, five slice loop rules and four numerical rules using only its own
 executable. It accepts the same `C100-CERT 1`
 artifact bytes as stage zero. Run from the direct package directory.
 
@@ -254,9 +254,48 @@ Changing the order requires fresh evidence even if the operation
 remains within bounds. The certificate leaves all runtime checks in
 place.
 
-Across 25 standard modules, the eight I/O proofs bring standalone
-certificate coverage from 25 to 33 of 165 functions. Stage zero covers
-42 on those sources.
+## Loop induction over slices
+
+The standalone checker now replays the following rules for checked
+loops with one invariant and one decreasing measure. It binds each
+load, store and return to the original declaration. The rows prove
+index and update bounds, preservation of the invariant, and strict
+decrease before establishing the result or the exact writes.
+
+| Rule | Example | Additional claim |
+| --- | --- | --- |
+| [`slice-scan-v2`](scan-certificate.md) | `std.mem.find_byte` | The first index satisfying the actual comparison or the length if no element matches. |
+| [`slice-fill-v1`](fill-certificate.md) | `std.mem.fill` | Every index in an exclusively borrowed slice receives the supplied value exactly once. |
+| [`slice-compare-v1`](compare-certificate.md) | `std.mem.compare` | The sign of the first differing element or, after a shared prefix, the length comparison. |
+| [`slice-bisect-v1`](bisect-certificate.md) | Bisection with another comparison | The returned position is within the inclusive bounds from zero to the length. |
+| [`slice-bisect-v2`](bisect-certificate.md) | `std.search.lower_bound` | For a nondecreasing input, the first index whose element is at least the key or the length if absent. |
+| [`byte-range-v1`](window-certificate.md) | `std.http.text_bytes` | Invalid ranges return false. A valid half-open range passes exactly when every byte belongs to the reported set. |
+
+From the installation directory, inspect the conditional proof.
+
+```sh
+mkdir -p build
+bin/c100-ir --certify-project lower_bound <std/search.c100 3<. 4<. >build/bound.cert
+bin/c100-ir --replay-proof-project lower_bound <std/search.c100 3<. 4<. 6<build/bound.cert
+```
+
+Bisection proves safety, termination and the result bound on **any**
+input. Only the strict less-than comparison receives the additional
+`conditional` report. The caller must establish its
+`nondecreasing(a)` assumption. The checker does not inspect a runtime
+array for sortedness.
+
+The byte range checker proves the two entry guards, the empty case,
+each step over a byte and exhaustion. It evaluates the rejection test
+on every possible byte and verifies the complement in `acceptedMask`
+and `acceptedBytes`. This version accepts closed tests with comparisons
+and Boolean operators. Tests that call another predicate require
+separate evidence and remain unsupported.
+
+On the same 25 standard modules, these five additional declarations
+bring standalone certificate coverage from 33 to 38 of 165 functions.
+Stage zero covers 42. The remaining four are `std.mem.equal`,
+`std.http.skip_space`, `std.json.digits` and `std.json.unit_value`.
 
 ## Checking a classifier’s return range
 
