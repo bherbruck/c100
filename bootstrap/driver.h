@@ -20,5 +20,6 @@ bool scalar(Type *, const char *, uint64_t *);
 Node *find_function(Context *, const char *);
 int invoke(Context *, Node *, int argc, char **argv, bool run);
 char *sibling(Context *, const char *);
+int bootstrap_tool(void);
 int adapter(const char *name, int argc, char **argv);
 #endif

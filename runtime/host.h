@@ -17,8 +17,15 @@ void c100_host_init(int argc, char **argv);
     X(io_error,  3, (int, int, int))        \
     X(io_finish, 0, (void))
 
+/* Separate, explicit adapter for the build coordinator. */
+#define C100_BUILD_SERVICES(X)                 \
+    X(io_build_stage,    2, (int, int))         \
+    X(io_compare_stages, 2, (int, int))         \
+    X(io_publish_stage,  1, (int))
+
 #define C100_HOST_DECL(name, arity, args) int name args;
 C100_HOST_SERVICES(C100_HOST_DECL)
+C100_BUILD_SERVICES(C100_HOST_DECL)
 #undef C100_HOST_DECL
 
 #endif

@@ -103,10 +103,8 @@ def main():
     version = run(CLANG, "--version")
     print(version.decode().splitlines()[0], run(CLANG, "-dumpmachine").decode().strip())
     print(" ".join(FLAGS))
-    for previous, target in zip(STAGES, STAGES[1:]):
-        run(previous, "build", SEED, "-o", target, "--opt", "2", *HOST)
-        print(f"Built {target.name} with {previous.name}")
-        same("Clang version", version, run(CLANG, "--version"))
+    print(run(STAGES[0], "bootstrap").decode().strip())
+    same("Clang version", version, run(CLANG, "--version"))
 
     for src in [SEED, "examples/midpoint.c100", "examples/callback.c100"]:
         expected = run(STAGES[0], "tokens", src)

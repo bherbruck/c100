@@ -1,5 +1,5 @@
 #define _XOPEN_SOURCE 700
-#include "driver.h"
+#include "patch.h"
 #include "../runtime/host.h"
 #include <errno.h>
 #include <limits.h>
@@ -66,12 +66,18 @@ static bool host_integer(Type *t) {
 
 /* LLVM bridges omit the C100 body, including its guards. Only private,
  * uncontracted stubs for the fixed by-value profile can be replaced. */
-static bool host_signatures(Context *c, Program *p) {
-    static const struct { const char *name; unsigned arity; } services[] = {
+static bool host_signatures(Context *c, Program *p, const char *host) {
+    typedef struct { const char *name; unsigned arity; } Service;
+    static const Service seed[] = {
 #define SERVICE(name, arity, args) { #name, arity },
         C100_HOST_SERVICES(SERVICE)
+    }, build[] = {
+        C100_BUILD_SERVICES(SERVICE)
 #undef SERVICE
     };
+    bool coordinator = !strcmp(host,"compiler/build_host.c");
+    const Service *services = coordinator ? build : seed;
+    size_t length = (coordinator ? sizeof build : sizeof seed)/sizeof *services;
     for (Function *f=p->first; f; f=f->next) {
         Node *n = f->decl;
         if (!n->name || strncmp(n->name, "io_", 3)) continue;
@@ -83,7 +89,7 @@ static bool host_signatures(Context *c, Program *p) {
             if (!host_integer(arg->type)) valid = false;
         }
         bool found = false;
-        for (size_t i=0; i<sizeof services / sizeof *services; ++i)
+        for (size_t i=0; i<length; ++i)
             if (!strcmp(n->name,services[i].name) && count == services[i].arity)
                 found = true;
         if (!valid || !found)
@@ -122,12 +128,17 @@ static bool core_profile(Context *c, Program *p) {
 }
 
 int native(Context *c, Program *p, Options *o) {
+    return native_selected(c,p,o,NULL);
+}
+
+int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
+    if (selected && (!o->shared || p->tasks || o->core || o->host)) return 2;
     if (p->tasks && (o->core || o->host)) {
         diagnose(c,(Span){c->modules->source,0,0},"E0600","Async functions require the hosted task runtime");
         print_diagnostics(c,false);
         return 1;
     }
-    if ((o->host && !host_signatures(c,p)) || (o->core && !core_profile(c,p))) {
+    if ((o->host && !host_signatures(c,p,o->host)) || (o->core && !core_profile(c,p))) {
         print_diagnostics(c,false);
         return c->failed ? 2 : 1;
     }
@@ -162,7 +173,8 @@ int native(Context *c, Program *p, Options *o) {
     int rc = 2;
     FILE *file = fopen(ll, "w");
     if (!file) { perror("c100: IR"); goto done; }
-    emit_llvm(p, file, o->host != NULL, o->shared, o->core);
+    if (selected) emit_selected(p,file,selected);
+    else emit_llvm(p, file, o->host != NULL, o->shared, o->core);
     int bad = ferror(file);
     if (fclose(file) || bad) { fputs("c100: failed writing IR\n", stderr); goto done; }
     char *clang = getenv("C100_CLANG");
@@ -204,4 +216,36 @@ done:
     unlink(out);
     rmdir(tmp);
     return rc;
+}
+
+/* Build the trusted tool from this driver's own checkout. The coordinator
+ * decides the order, requests a fixed-point comparison and publishes only
+ * after all compilers succeed. This path has no Make or Python dependency. */
+int bootstrap_tool(void) {
+    char exe[PATH_MAX], local[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe",exe,sizeof exe);
+    if (n<0 || n>=(ssize_t)sizeof exe) return 2;
+    exe[n] = 0;
+    if (!realpath("build/c100",local) || strcmp(exe,local)) {
+        fputs("c100: run build/c100 bootstrap from its trusted source root\n",stderr);
+        return 2;
+    }
+    char tmp[] = "build/.bootstrap-XXXXXX", tool[128];
+    if (!mkdtemp(tmp)) { perror("c100: bootstrap"); return 2; }
+    snprintf(tool,sizeof tool,"%s/driver",tmp);
+    char *build[] = {exe,"build","compiler/build.c100","--host","compiler/build_host.c",
+                     "--opt","2","-o",tool,NULL};
+    int status = spawn(build);
+    if (!status) {
+        char *run[] = {tool,exe,tmp,NULL};
+        status = spawn(run);
+    }
+    unlink(tool);
+    for (unsigned i=1; i<=3; ++i) {
+        char path[128];
+        snprintf(path,sizeof path,"%s/stage%u",tmp,i);
+        unlink(path);
+    }
+    rmdir(tmp);
+    return status;
 }

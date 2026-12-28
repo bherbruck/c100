@@ -13,7 +13,7 @@
 | Library | [Resolution](../bootstrap/main.c) previously searched the project for every import. Installed modules now own the `std.*` namespace. [Parsing](../bootstrap/parse.c) accepts `slice` as a module qualifier while preserving slice types. | [Import tests](../tools/test_driver.py), [strict proofs](../tools/test_proof.py) |
 | Discovery | The [index](../bootstrap/index.c) emits checked signatures, effects, contracts and call dependencies. [CLI, LSP and MCP](discovery.md) share this data and verified examples. | [Protocol tests](../tools/test_service.py) |
 
-All declarations still receive semantic analysis on each live update. Changes can invalidate a direct caller even if the callee keeps its published effect bound. Capture layout checks are conservative because the host retains only thin handles and scalar state. A change with ambiguous expression identity can require a restart.
+The [scalar body cache](live.md#publication-and-reuse) can replay eligible type checks on a live update. The checker still recomputes effects. Changes can invalidate a direct caller even if the callee keeps its published effect bound. Capture layout checks are conservative because the host retains only thin handles and scalar state. A change with ambiguous expression identity can require a restart.
 
 ## Extension gates
 

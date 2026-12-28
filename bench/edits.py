@@ -100,10 +100,11 @@ def benchmark(n, cc, src, args, clang):
             cold.append(elapsed)
     proc = start(cc, src)
     revision, value = 1, 0
-    rows = [[n, "cold", distribution(cold), "—", 0, 0, 0, n]]
+    rows = [[n, "cold", distribution(cold), "—", 0, 0, 0, 0, n]]
     try:
         for edit in ["leaf", "contract", "layout", "syntax", "repair"]:
             timings, calls, parsed, reused, proofs = [], [], [], [], []
+            semantics, rechecks = [], []
             for i in range(-args.warmup, args.samples):
                 if edit == "repair":
                     src.write_bytes(variant(value, suffix="/*"))
@@ -143,9 +144,13 @@ def benchmark(n, cc, src, args, clang):
                         parsed.append(result["syntax_reused"])
                         reused.append(result["reused"])
                         proofs.append(result["proof_reused"])
+                        semantics.append(result["semantic_reused"])
+                        rechecks.append(result["semantic_checked"])
+                        if rechecks[-1] + semantics[-1] != n:
+                            raise RuntimeError(result)
             rows.append([n, edit, distribution(timings), distribution(calls),
                          min(parsed, default="—"), min(reused, default="—"), min(proofs, default="—"),
-                         0 if edit == "syntax" else n])
+                         min(semantics, default="—"), max(rechecks, default="—")])
         status = Path(f"/proc/{proc.pid}/status").read_text()
         peak = next(line.split()[1] for line in status.splitlines() if line.startswith("VmHWM:"))
     finally:
@@ -193,9 +198,9 @@ def main():
             rows.extend(result)
             native_rows.append(native_row)
     print("Durations are median / p95 in milliseconds. The first call includes publication. "
-          "Reuse counts are minima among accepted edits. All successfully parsed functions "
-          "still receive semantic checks.\n")
-    table(["Functions", "Edit", "Reply", "First call", "Syntax reused", "IR reused", "Proofs reused", "Rechecked"], rows)
+          "Reuse counts are minima among accepted edits. Rechecks are maxima. "
+          "Rejected candidates leave the active counters unchanged.\n")
+    table(["Functions", "Edit", "Reply", "First call", "Syntax reused", "IR reused", "Proofs reused", "Semantic reuse", "Rechecked"], rows)
     print("\nPeak RSS covers the live process. The separate native build uses one Clang "
           "compile and one link per size.\n")
     table(["Functions", "Peak KiB", "LLVM bytes", "Executable bytes", "Compile ms", "Link ms"], native_rows)

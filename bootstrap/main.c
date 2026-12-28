@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 #include "driver.h"
 #include "watch.h"
+#include "session.h"
 #include "proof.h"
 #include <errno.h>
 #include <inttypes.h>
@@ -163,10 +164,13 @@ int invoke(Context *c, Node *fn, int argc, char **argv, bool run) {
 
 static int usage(FILE *stream) {
     fputs("usage: c100 check FILE [--json] [--root DIR]\n"
+          "       c100 bootstrap\n"
           "       c100 build FILE -o PATH [--opt 0|2] [--host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX] ...\n"
           "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
+          "       c100 serve FILE --session NAME [--root DIR] [--native]\n"
+          "       c100 client NAME COMMAND [ARGS...]\n"
           "       c100 watch FILE [--native] [--root DIR] [--call FUNCTION ARGS... | --step FUNCTION]\n"
           "       c100 run|ir|llvm|tokens|index|live FILE\n"
           "       c100 eval|fuzz FILE FUNCTION ... | replay FILE WITNESS\n"
@@ -183,12 +187,15 @@ static int driver(Context *c, int argc, char **argv) {
     if (EQS(cmd,"schedule") || EQS(cmd,"search") || EQS(cmd,"describe") || EQS(cmd,"examples") || EQS(cmd,"capabilities") ||
         EQS(cmd,"lsp") || EQS(cmd,"mcp") || EQS(cmd,"fmt") || EQS(cmd,"doc") ||
         EQS(cmd,"status") || EQS(cmd,"test")) return adapter(cmd, argc-2, argv+2);
+    if (EQS(cmd,"bootstrap")) return argc==2 ? bootstrap_tool() : usage(stderr);
     if (argc < 3) return usage(stderr);
     bool build = EQS(cmd,"build"), proof = EQS(cmd,"prove"), run = EQS(cmd,"run");
-    bool watching = EQS(cmd,"watch");
+    if (EQS(cmd,"client")) return argc<4 ? usage(stderr) : session_client(argv[2],argc-3,argv+3);
+    bool watching = EQS(cmd,"watch"), serving = EQS(cmd,"serve");
+    const char *session = NULL;
     const char *action = NULL;
     bool eval = EQS(cmd,"eval"), fuzz = EQS(cmd,"fuzz") || EQS(cmd,"replay");
-    if (!watching && !build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
+    if (!serving && !watching && !build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
         !EQS(cmd,"index") && !EQS(cmd,"live") && !EQS(cmd,"ir") && !EQS(cmd,"llvm") && !EQS(cmd,"tokens")) return usage(stderr);
     Options o = {.file=argv[2], .opt="0", .timeout=-1};
     if (EQS(cmd,"index")) o.json = true;
@@ -226,7 +233,8 @@ static int driver(Context *c, int argc, char **argv) {
         else if (build && EQS(arg,"--host") && i+1<argc) o.host = argv[++i];
         else if (build && EQS(arg,"--freestanding")) o.core = true;
         else if (build && EQS(arg,"--shared")) o.shared = true;
-        else if ((watching || EQS(cmd,"live")) && EQS(arg,"--native")) o.shared = true;
+        else if (serving && EQS(arg,"--session") && !session && i+1<argc) session = argv[++i];
+        else if ((serving || watching || EQS(cmd,"live")) && EQS(arg,"--native")) o.shared = true;
         else if (watching && (EQS(arg,"--call") || EQS(arg,"--step")) && i+1<argc) {
             if (argc-i>258 || (EQS(arg,"--step") && i+2!=argc)) return usage(stderr);
             size_t size = 6;
@@ -246,6 +254,7 @@ static int driver(Context *c, int argc, char **argv) {
     if ((!async && (trace || hex)) || (!trace && configured)) return usage(stderr);
     if (async && (o.shared || o.core || o.host)) return usage(stderr);
     o.executable = !async && (run || (build && !o.shared && !o.core));
+    if (serving) return session ? serve(&o,session) : usage(stderr);
     if (watching) return watch(&o,action);
     if (EQS(cmd,"live")) return live(&o);
     if (EQS(cmd,"tokens")) dump_tokens(c, load_source(c,o.file), stdout);

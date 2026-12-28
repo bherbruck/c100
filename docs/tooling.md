@@ -5,9 +5,9 @@
 | Task | Current implementation |
 | --- | --- |
 | Build the development compiler | [C99 source bootstrap](../bootstrap/stage0.sh) via POSIX shell and host C compiler, or a [per-file Make build](../bench/bootstrap.md) |
-| Edit a C100 function | [Live and watch](live.md) in the development compiler. [Measured compiler edit](../bench/seed-results.md) |
+| Edit a C100 function | [Live, watch and shared sessions](live.md) in the development compiler. [Measured compiler edit](../bench/seed-results.md) |
 | Check, interpret, verify, fuzz and emit LLVM | C99 development compiler with Clang for native compilation and linking |
-| Recompile the seed | [C100 compiler](../compiler/README.md), C host services and Clang. Python compares stages and runs the acceptance suite |
+| Recompile the seed | [C100 coordinator](../compiler/build.c100), [C100 compiler](../compiler/README.md), C host services and Clang. Python independently verifies generated code and runs the acceptance suite |
 | Editor, agent, format, documentation, discovery and schedule commands | Python adapters over the compiler's checked metadata and command protocols |
 | Test harnesses, benchmark reports and packaging | Python standard library |
 

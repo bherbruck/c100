@@ -80,6 +80,9 @@ test: all
 	python3 tools/test_sema.py $(TEST_CC)
 	python3 tools/test_live.py $(TEST_CC)
 	python3 tools/test_watch.py $(TEST_CC)
+	python3 tools/test_session.py $(TEST_CC)
+	python3 tools/test_semantic_cache.py $(TEST_CC)
+	python3 tools/test_patch.py $(TEST_CC)
 	python3 tools/test_abi.py $(TEST_CC)
 	python3 tools/test_service.py $(TEST_CC)
 	python3 tools/test_proof.py $(TEST_CC)
@@ -104,6 +107,7 @@ clean:
 .PHONY: bootstrap
 bootstrap: all
 	python3 tools/bootstrap.py
+	python3 tools/test_seed_types.py
 
 .PHONY: dist bench
 dist: bootstrap
@@ -118,3 +122,4 @@ ci:
 	$(MAKE) CFLAGS="-O2 -g -Werror" test
 	$(MAKE) sanitize
 	$(MAKE) dist
+	python3 tools/test_bootstrap.py

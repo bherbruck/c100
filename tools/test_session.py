@@ -1,0 +1,70 @@
+"""Exercise independent clients, atomic publication and shared state."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import tempfile
+
+CC = Path(sys.argv[1] if len(sys.argv) > 1 else "build/c100").resolve()
+BASE = "module m; i32 tick(i32 x){return x+1;} i32 answer(){return tick(39);}"
+
+
+def exercise(src, native):
+    name = f"test-{os.getpid()}"
+    src.write_text(BASE)
+    server = [CC, "serve", src, "--session", name] + (["--native"] if native else [])
+
+    def client(*args, status=0):
+        p = subprocess.run([CC, "client", name, *args], capture_output=True, timeout=20)
+        assert p.returncode == status, (args, p.stderr, p.stdout)
+        if not status:
+            return json.loads(p.stdout)
+
+    with subprocess.Popen(server, stdout=subprocess.PIPE) as proc:
+        try:
+            assert json.loads(proc.stdout.readline())["revision"] == 1
+            assert subprocess.run(server, capture_output=True, timeout=5).returncode == 2
+            # A client can disappear at any point. A packet with multiple
+            # commands must never cause even the first action to execute.
+            for payload in [b"", b"stop\nstatus", b"stop\0", b"stop " + b"x" * 17000, b"status"]:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as raw:
+                    raw.connect(f"\0c100.1.{os.geteuid()}.{name}")
+                    if payload:
+                        raw.sendall(payload)
+            assert client("call", "answer")["value"] == 40
+            handle = client("handle", "answer")["handle"]
+            assert client("step", "tick")["value"] == 1
+            src.write_text(BASE.replace("+1", "+3"))
+            with ThreadPoolExecutor(4) as threads:
+                replies = list(threads.map(lambda _: client("reload", "1"), range(4)))
+            assert sum(reply["ok"] for reply in replies) == 1, replies
+            assert all(r["revision"] == 2 and (r["ok"] or r["error"] == "stale revision")
+                       for r in replies)
+            status = client("status")
+            assert status["semantic_reused"] == 1 and status["semantic_checked"] == 1
+            if native:
+                assert status["native_emitted"] == 1
+            assert client("call", handle)["value"] == 42
+            assert client("step", "tick")["value"] == 4
+            src.write_text("module m; " + "@" * 200)
+            rejected = client("reload", "2")
+            assert rejected["revision"] == 2 and not rejected["ok"] and rejected["diagnostics"]
+            assert client("call", handle)["value"] == 42
+            assert client("stop")["ok"]
+            assert proc.wait(timeout=5) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    client("status", status=2)
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    for native in (False, True):
+        exercise(Path(tmp) / "shared file.c100", native)
+    for bad in ("", "bad/name", "a" * 65):
+        assert subprocess.run([CC, "client", bad, "status"], capture_output=True,
+                              timeout=5).returncode == 2
+print("Shared sessions passed client loss, malformed packets, revision races and rollback")

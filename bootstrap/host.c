@@ -2,7 +2,6 @@
  * parser, symbol lookup, language checks or code generation live here. */
 #define _XOPEN_SOURCE 700
 #include "../runtime/host.h"
-#include "../runtime/host.h"
 #include <errno.h>
 #include <spawn.h>
 #include <stdint.h>

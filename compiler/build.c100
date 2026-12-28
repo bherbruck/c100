@@ -1,0 +1,27 @@
+module bootstrap;
+
+// The host owns the stage paths and the process boundary. Ordinary builds
+// without the explicit host fail closed instead of reporting false success.
+i32 io_build_stage(i32 compiler, i32 output) { return 2; }
+i32 io_compare_stages(i32 left, i32 right) { return 2; }
+i32 io_publish_stage(i32 stage) { return 2; }
+
+const i32 LAST = 3;
+
+i32 main() {
+    i32 stage = 1;
+    while (stage <= LAST) {
+        i32 status = io_build_stage(stage - 1, stage);
+        if (status != 0) { return status; }
+        stage = stage + 1;
+    }
+    i32 comparison = io_compare_stages(LAST - 1, LAST);
+    if (comparison != 0) { return comparison; }
+    stage = 1;
+    while (stage <= LAST) {
+        i32 published = io_publish_stage(stage);
+        if (published != 0) { return published; }
+        stage = stage + 1;
+    }
+    return 0;
+}

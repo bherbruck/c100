@@ -33,7 +33,17 @@ build/c100 build examples/midpoint.c100 -o build/midpoint --opt 2
 build/midpoint
 ```
 
-The evaluation prints `42`. The interpreter and compiled program exit successfully without output. Try `eval examples/midpoint.c100 midpoint 44 40` to see the precondition trap. Checking, interpreting, proving and fuzzing work without Clang.
+To build the self-hosted compiler directly, use a trusted checkout with the system C toolchain and Clang available.
+
+```sh
+sh bootstrap/stage0.sh
+build/c100 bootstrap
+build/stage3 check tests/cases/min.c100 --json
+```
+
+The [C100 build coordinator](compiler/build.c100) compiles three generations and compares the last two before publication. The [full validation suite](compiler/README.md) adds independent checks with Python.
+
+The midpoint evaluation prints `42`. The interpreter and compiled program exit successfully without output. Try `eval examples/midpoint.c100 midpoint 44 40` to see the precondition trap. Checking, interpreting, proving and fuzzing work without Clang.
 
 | Command | Result |
 | --- | --- |
@@ -70,11 +80,11 @@ The initial result is 1. Changing the lower bound from 48 to 49 makes it 0. This
 | Async execution | [Tasks, cancellation, virtual I/O and replay](docs/tasks.md), [example](examples/async.c100), [latency with pending tasks](bench/pending-results.md) |
 | Embedding | [Freestanding objects](docs/freestanding.md), [byte parser](examples/packet.c100), [borrowed callbacks](examples/borrowed.c100) |
 | Library | [Portable modules](std/README.md), [API discovery](docs/discovery.md), [module imports](examples/modules.c100) |
-| Live development | [Interpreter and native reload, editor and MCP protocol](docs/live.md), [measurements](bench/results.md) |
+| Live development | [Interpreter and native reload, editor and MCP protocol](docs/live.md), [interpreter measurements](bench/results.md), [native patch measurements](bench/patch-results.md) |
 | Verification | [Counterexamples, replay, strict and exhaustive verification](docs/verification.md), [loop termination](examples/count.c100) |
 | Self-hosting | [Frozen profile and reproducibility](compiler/README.md), [C100 compiler source](compiler/seed.c100), [host ABI](docs/ffi.md) |
 
-The [original roadmap](docs/roadmap.md) and [compiler design](docs/compiler.md) describe a longer-term architecture. Stage zero supports the wider draft language. Stages 1–3 implement the finite scalar seed. Live updates reuse syntax, checked IR and selected proofs, and still recheck semantics across the module graph. Live state is one host-owned `i32`. A general foreign interface, persistent caches, background verification and cross-target execution are future work. The checker and proof engines have conservative limits. They provide no proof of compiler or native machine-code correctness.
+The [original roadmap](docs/roadmap.md) and [compiler design](docs/compiler.md) describe a longer-term architecture. Stage zero supports the wider draft language. Stages 1–3 implement the finite scalar seed. Live updates reuse syntax, eligible scalar body checks, IR, selected proofs and synchronous native functions. [Named sessions](docs/live.md#sharing-a-warm-compiler) keep these results available between clients. Live state is one host-owned `i32`. A general foreign interface, persistent caches, background verification and cross-target execution are future work. The checker and proof engines have conservative limits. They provide no proof of compiler or native machine-code correctness.
 
 No project license has been selected.
 

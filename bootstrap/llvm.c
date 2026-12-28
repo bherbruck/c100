@@ -1,10 +1,10 @@
-#include "ir.h"
+#include "patch.h"
 #include <inttypes.h>
 #include <string.h>
 
 /* Value names are local to one function. All accesses use explicit offsets
    without inbounds, aliasing or signed overflow assumptions. */
-typedef struct { FILE *out; unsigned id; const char *copy; bool async; } Emitter;
+typedef struct { FILE *out; unsigned id; const char *copy; bool async, patch; } Emitter;
 #define line(...) fprintf(e->out, __VA_ARGS__)
 
 static unsigned ptr(Emitter *e, unsigned offset) {
@@ -192,7 +192,11 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
         a = load(e, x.a);
         b = ptr(e, x.b);
         d = ptr(e, x.dst);
-        line("  %%v%u = getelementptr ptr, ptr @slots, i64 %%v%u\n", z, a);
+        if (e->patch) {
+            unsigned slots = ++e->id;
+            line("  %%v%u = load ptr, ptr @c100_live_slots\n",slots);
+            line("  %%v%u = getelementptr ptr, ptr %%v%u, i64 %%v%u\n",z,slots,a);
+        } else line("  %%v%u = getelementptr ptr, ptr @slots, i64 %%v%u\n", z, a);
         a = ++e->id;
         line("  %%v%u = load ptr, ptr %%v%u\n", a, z);
         line("  call void %%v%u(ptr %%m, ptr %%v%u, ptr %%v%u)\n", a, d, b);
@@ -259,8 +263,8 @@ static void coroutine(Emitter *e, Function *f) {
          "  unreachable\n",EXECUTOR);
 }
 
-void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core) {
-    Emitter state = {out,0,core ? "c100_move" : "llvm.memmove.p0.p0.i64",false}, *e = &state;
+static void module(Program *p, FILE *out, bool host, bool shared, bool core, const bool *selected) {
+    Emitter state = {out,0,core ? "c100_move" : "llvm.memmove.p0.p0.i64",false,selected!=NULL}, *e = &state;
     line("target triple = \"" C100_TARGET "\"\n"
          "declare void @%s(ptr,ptr,i64,i1)\n"
          "declare ptr @rt_enter(ptr,i32,i64,i64)\ndeclare void @rt_leave(ptr)\n"
@@ -281,10 +285,17 @@ void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core) {
     for (unsigned i = 0; i < 6; ++i)
         for (unsigned w = 8; w <= 64; w *= 2)
             line("declare {i%u,i1} @llvm.%s.with.overflow.i%u(i%u,i%u)\n", w, ops[i], w, w, w);
-    line("@slots = private constant [%u x ptr] [ptr null", p->count+1);
-    for (Function *f = p->first; f; f = f->next) line(", ptr @f%u", f->id);
-    line("]\n");
+    if (selected) {
+        /* Each image has a distinct cell. The loader binds all retained
+         * images to the new table only after it has resolved every entry. */
+        line("@c100_live_slots = protected global ptr null\n");
+    } else {
+        line("@slots = private constant [%u x ptr] [ptr null", p->count+1);
+        for (Function *f = p->first; f; f = f->next) line(", ptr @f%u", f->id);
+        line("]\n");
+    }
     for (Function *f = p->first; f; f = f->next) {
+        if (selected && !selected[f->id]) continue;
         e->id = 0;
         line("define %svoid @f%u(ptr %%m, ptr %%out, ptr %%args) {\n", shared?"":"internal ", f->id);
         if (host && f->name && !strncmp(f->name, "io_", 3)) {
@@ -295,19 +306,25 @@ void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core) {
         if (e->async) coroutine(e,f);
         else {
             line("  %%frame = call ptr @rt_enter(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n",
-                 f->slots, f->origin.start, f->origin.end);
+                 f->slots, selected ? f->id : f->origin.start, selected ? 0 : f->origin.end);
             line("  call void @%s(ptr %%frame, ptr %%args, i64 %u, i1 false)\n", e->copy,f->input*8);
             line("  br label %%i0\n");
         }
         for (unsigned i = 0; i < f->count; ++i) {
             line("i%u:\n", i);
+            /* A live trap carries (slot, one-based instruction), with zero
+             * reserved for function entry. patch_call maps the location to
+             * the current source even if this machine code predates edits. */
+            Ins x = f->code[i];
+            if (selected) x.span = (Span){NULL,f->id,i+1};
             if (shared)
                 line("  call void @rt_tick(ptr %%m, i64 %zu, i64 %zu)\n",
-                     f->code[i].span.start, f->code[i].span.end);
-            instruction(e, f->code[i], i);
+                     x.span.start, x.span.end);
+            instruction(e, x, i);
         }
         line("}\n");
     }
+    if (selected) return;
     if (core) {
         line("define hidden void @c100_core_entry(ptr %%m, ptr %%out, ptr %%args) {\n"
              "  call void @f%u(ptr %%m, ptr %%out, ptr %%args)\n  ret void\n}\n", p->entry->id);
@@ -329,4 +346,12 @@ void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core) {
              "  %%env = alloca i64\n  store i64 0, ptr %%env\n"
              "  call void @f%u(ptr %%m, ptr %%out, ptr %%env)\n  ret void\n}\n", p->entry->id);
     }
+}
+
+void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core) {
+    module(p,out,host,shared,core,NULL);
+}
+
+void emit_selected(Program *p, FILE *out, const bool *selected) {
+    module(p,out,false,true,false,selected);
 }

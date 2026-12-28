@@ -24,7 +24,7 @@ The generator uses a chain of up to 400 calls, one fan-out function calling an e
 | syntax | Append an unterminated comment and confirm source rejection |
 | repair | Submit a malformed comment, then time its repair and a changed return value |
 
-The clock starts after the source write completes, immediately before sending the reload request. It stops after receiving and decoding the reply, then again after the changed function returns. Each call's result and revision must match the edit. Rejections leave the active generation unchanged. They have no first-call measurement. The counters for rejected candidates describe the previous generation, so those cells are left blank. Syntax reuse counts declarations, including the shared record. IR and proof reuse count functions. The semantic recheck count follows the frontend's whole-module traversal on every parsed candidate.
+The clock starts after the source write completes, immediately before sending the reload request. It stops after receiving and decoding the reply, then again after the changed function returns. Each call's result and revision must match the edit. Rejections leave the active generation unchanged. They have no first-call measurement. The counters for rejected candidates describe the previous generation, so those cells are left blank. Syntax reuse counts declarations, including the shared record. IR and proof reuse count functions. Semantic counters report scalar bodies replayed and named bodies fully checked. Both record accessors require fresh checks in this generator.
 
 Reported percentiles use nearest rank. Peak resident memory is the live process's Linux VmHWM for all edit classes at a given size. Native compilation and linking are separate single samples on the final repaired source and are sensitive to host load. The recorded machine is a shared cloud instance. Compare these figures with repeated runs on the intended development host before drawing performance conclusions.
 
@@ -38,7 +38,14 @@ linking and loading. Both engines check the result after publication.
 
 ## Editing the compiler
 
-Run `python3 bench/seed.py --native-samples 10` for the [real C100 lexer edit](seed-results.md).
+Run `python3 bench/seed.py --native-samples 20` for the [real C100 lexer edit](seed-results.md).
 The benchmark saves private copies, alternates the digit predicate, checks each return value
 and compares fresh evaluation, explicit live reload and automatic watch. See also the
 [C99 development build measurements](bootstrap.md).
+
+
+## Function-level native edits
+
+Run `python3 bench/patch.py` for the [native publication measurements](patch-results.md).
+A saved handle exercises an unchanged call chain after every patch. The benchmark checks the number
+of emitted functions and loaded images. The cold sample includes startup and a full native build.

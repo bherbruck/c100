@@ -131,9 +131,11 @@ def report(times):
         rows.append([mode, distribution(total), distribution(rename),
                      distribution(ready) if ready[0] is not None else "—",
                      min(r["syntax_reused"] for r in replies) if replies[0] else "—",
-                     min(r["reused"] for r in replies) if replies[0] else "—"])
+                     min(r["reused"] for r in replies) if replies[0] else "—",
+                     max(r["semantic_checked"] for r in replies) if replies[0] else "—",
+                     max(r["native_emitted"] for r in replies) if replies[0] and "native_emitted" in replies[0] else "—"])
     table(["Mode", "Save to value", "Rename to value", "Save to reload reply",
-           "Syntax reused", "IR reused"], rows)
+           "Syntax reused", "IR reused", "Rechecked", "Emitted"], rows)
 
 
 def compare(fresh, warm):
@@ -184,7 +186,7 @@ def main():
           "session must publish exactly the next revision.\n")
     print("## Interpreter\n")
     print(f"Median / nearest-rank p95 wall time in milliseconds over {args.samples} edits "
-          f"per mode after {args.warmup} warm-ups. Reuse counts are minimums per edit.\n")
+          f"per mode after {args.warmup} warm-ups. Reuse counts are minimums per edit. Rechecked bodies and native functions emitted are maxima.\n")
     report(interpreted)
     print("\nSave-to-value time compared with fresh `eval`\n")
     for mode in ("live", "watch"):
@@ -207,7 +209,7 @@ def main():
         print("## Native sessions\n")
         print(f"Separate `--native` trials include Clang compilation, linking and image loading. "
               f"Each mode ran {args.native_samples} edits after {args.native_warmup} warm-ups. "
-              "With ten measurements the reported p95 is the maximum.\n")
+              "Percentiles use the nearest rank.\n")
         report(native)
         print()
     cpu = next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()

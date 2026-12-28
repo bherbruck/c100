@@ -1,4 +1,5 @@
 #include "sema.h"
+#include "semantic_cache.h"
 #include <errno.h>
 #include <setjmp.h>
 #include <stdlib.h>
@@ -1159,6 +1160,7 @@ static bool block(Checker *c, Node *n) {
 }
 
 static void function(Checker *c, Node *n) {
+    if (n->kind == N_FUNC) c->ctx->semantic_checked++;
     Node *saved_fn = c->fn;
     Symbol *saved = c->locals;
     unsigned loops = c->loops, scopes = c->scopes;
@@ -1229,6 +1231,58 @@ static void effects(Checker *c) {
         if (p->source->inferred & ~p->required) FAIL(p->at,"E0600","Incompatible function effects");
 }
 
+/* The scalar subset in semantic_cache.c needs only literal values and
+ * interned types from the accepted body. Rebind every reference in the new
+ * scope, keep the parser's new spans, and reconstruct all direct-call edges.
+ * Nothing from the previous arena survives publication. */
+static void replay_body(Checker *c, Node *n, const Node *prior) {
+    Symbol *saved = c->locals;
+    for (; n; n=n->next,prior=prior->next) {
+        n->type = prior->type;
+        n->value = prior->value;
+        if (n->type_ref) resolve(c,n->type_ref);
+        if (n->kind == N_ID || n->kind == N_DOT) {
+            n->binding = n->kind == N_ID ? named(c,n) : qualified_expr(c,n);
+            continue;
+        }
+        if (n->kind == N_CALL) {
+            expr(c,n->left,NULL);
+            if (n->args) replay_body(c,n->args,prior->args);
+            execution(c,n->left);
+            continue;
+        }
+        if (n->left) replay_body(c,n->left,prior->left);
+        if (n->right) replay_body(c,n->right,prior->right);
+        if (n->body) replay_body(c,n->body,prior->body);
+        if (n->other) replay_body(c,n->other,prior->other);
+        if (n->clauses) replay_body(c,n->clauses,prior->clauses);
+        if (n->kind == N_LOCAL) push(c,&c->locals,n);
+    }
+    c->locals = saved;
+}
+
+static void bodies(Checker *c) {
+    const Module *baseline = semantic_baseline(c->ctx);
+    for (Module *m=c->ctx->modules; m; m=m->next) {
+        const Node *old = baseline ? baseline->decls : NULL;
+        EACH(d,m->decls) {
+            if (d->kind == N_FUNC) {
+                if (reusable_body(d,old)) {
+                    c->fn = d;
+                    EACH(p,d->params) if (p->name) push(c,&c->locals,p);
+                    replay_body(c,d->body,old->body);
+                    d->body->state = BODY_REUSED;
+                    c->ctx->semantic_reused++;
+                    c->fn = NULL;
+                    c->locals = NULL;
+                } else function(c,d);
+            }
+            if (old) old = old->next;
+        }
+        if (baseline) baseline = baseline->next;
+    }
+}
+
 static void check(Checker *c, Module *root, bool require_main) {
     for (Module *m=c->ctx->modules; m; m=m->next) {
         m->symbols = arena_alloc(c->ctx,sizeof(Symbols));
@@ -1252,11 +1306,11 @@ static void check(Checker *c, Module *root, bool require_main) {
     for (Module *m=c->ctx->modules; m; m=m->next)
         EACH(d,m->decls) if (d->kind == N_CONST) constant(c,d);
     for (Symbol *s=c->contracts; s; s=s->next) contract(c,s->decl);
-    for (Module *m=c->ctx->modules; m; m=m->next)
-        EACH(d,m->decls) if (d->kind == N_FUNC) function(c,d);
+    bodies(c);
     check_instances(c);
     effects(c);
-    for (Symbol *s=c->functions; s; s=s->next) check_ownership(c->ctx,s->decl);
+    for (Symbol *s=c->functions; s; s=s->next)
+        if (s->decl->body->state != BODY_REUSED) check_ownership(c->ctx,s->decl);
 }
 
 bool check_program(Context *ctx, Module *root, bool require_main) {

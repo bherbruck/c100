@@ -1,11 +1,12 @@
 # Stage zero
 
-Run `make` at the repository root. The build compiles the C99 core and a Linux host adapter. The resulting `build/c100` uses no solver, LLVM library or third-party package. Native builds launch Clang by argument vector and link the matching private runtime object.
+Run `sh bootstrap/stage0.sh` or `make` at the repository root. The build compiles the C99 core and a Linux host adapter. The resulting `build/c100` uses no solver, LLVM library or third-party package. Native builds launch Clang by argument vector and link the matching private runtime object.
 
 ## Command reference
 
 | Command after `build/c100` | Purpose |
 | --- | --- |
+| `bootstrap` | Build stages 1–3 from a trusted checkout and compare the last two executables |
 | `check FILE [--json]` | Check a library or executable including mandatory proofs |
 | `build FILE -o PATH [--opt 0\|2]` | Emit textual LLVM IR, compile and link. Default optimization is 0 |
 | `build FILE --freestanding -o PATH` | Produce a [relocatable core object](../docs/freestanding.md) with caller-provided storage |
@@ -20,6 +21,8 @@ Run `make` at the repository root. The build compiles the C99 core and a Linux h
 | `fuzz FILE FUNCTION [--seed N] [--runs N] [--fuel N] [--save PATH] [--from PATH]` | Exercise a pure scalar function, report and shrink a failing input |
 | `replay FILE PATH` | Reproduce a saved witness against matching source |
 | `watch FILE [--native] [--call FUNCTION ARGS... \| --step FUNCTION]` | [Check and optionally call on save](../docs/live.md) |
+| `serve FILE --session NAME [--native]` | Start a [shared live process](../docs/live.md#sharing-a-warm-compiler) |
+| `client NAME COMMAND [ARGS...]` | Send one request to a named session |
 | `live FILE [--native]` | Start a versioned line-oriented session |
 | `test [FILE]` | Run the acceptance manifest or execute one file's main |
 | `fmt FILE` | Reindent lines using tokenized braces, preserving comments. Writes to stdout |

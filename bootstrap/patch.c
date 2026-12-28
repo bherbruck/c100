@@ -1,0 +1,177 @@
+#define _XOPEN_SOURCE 700
+#include "patch.h"
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* A generation owns its table and the IR used to resolve trap locations.
+ * Each shared object has at most one reference from each generation keeping
+ * any of its slots alive. Objects never retain older generations. */
+enum { MAX_IMAGES = 32 };
+typedef struct {
+    void *handle;
+    NativeEntry **binding;
+    unsigned references;
+} Image;
+
+struct NativePatch {
+    Program *program;
+    NativeEntry *entries;
+    unsigned char *owner;
+    Image *images[MAX_IMAGES];
+    unsigned count, emitted;
+};
+
+static void release(Image *image) {
+    if (--image->references) return;
+    dlclose(image->handle);
+    free(image);
+}
+
+void patch_discard(NativePatch *patch) {
+    if (!patch) return;
+    for (unsigned i=0; i<patch->count; ++i) release(patch->images[i]);
+}
+
+unsigned patch_images(NativePatch *patch) { return patch ? patch->count : 0; }
+unsigned patch_emitted(NativePatch *patch) { return patch ? patch->emitted : 0; }
+
+static Image *load(Context *ctx, Program *p, Options opts, const bool *selected) {
+    char tmp[] = "/tmp/c100-live-XXXXXX";
+    if (!mkdtemp(tmp)) return NULL;
+    char path[128];
+    snprintf(path,sizeof(path),"%s/image.so",tmp);
+    opts.output = path;
+    void *handle = NULL;
+    if (!native_selected(ctx,p,&opts,selected)) {
+        handle = dlopen(path,RTLD_NOW|RTLD_LOCAL);
+        if (!handle) fprintf(stderr,"c100: %s\n",dlerror());
+    }
+    unlink(path);
+    rmdir(tmp);
+    if (!handle) return NULL;
+    Image *image = calloc(1,sizeof *image);
+    if (!image) { dlclose(handle); return NULL; }
+    image->handle = handle;
+    image->references = 1;
+    if (selected) {
+        image->binding = dlsym(handle,"c100_live_slots");
+        if (!image->binding) {
+            release(image);
+            return NULL;
+        }
+    }
+    return image;
+}
+
+/* Match the complete inputs consumed by the synchronous live emitter.
+ * Call sites refer to stable slot IDs, never the body of an inlined callee.
+ * Byte offsets are resolved from the active generation on trap. */
+static bool same_code(Function *a, Function *b) {
+    if (a->id != b->id || a->decl->kind != b->decl->kind || a->slots != b->slots ||
+        a->input != b->input || a->result != b->result || a->count != b->count)
+        return false;
+    for (unsigned i=0; i<a->count; ++i) {
+        Ins *x=&a->code[i], *y=&b->code[i];
+        if (x->op != y->op || x->dst != y->dst || x->a != y->a ||
+            x->b != y->b || x->imm != y->imm) return false;
+    }
+    return true;
+}
+
+NativePatch *patch_prepare(Context *ctx, Program *p, Options opts, NativePatch *old) {
+    NativePatch *patch = arena_alloc(ctx,sizeof *patch);
+    patch->program = p;
+    size_t n = (size_t)p->count + 1;
+    patch->entries = arena_alloc(ctx,n * sizeof(*patch->entries));
+    patch->owner = arena_alloc(ctx,n * sizeof(*patch->owner));
+    bool *selected = arena_alloc(ctx,n * sizeof(*selected));
+    bool needed[MAX_IMAGES] = {false};
+    unsigned kept = 0;
+    /* A coroutine has a separate constructor and poll body. Keep its whole
+     * image together, with ordinary byte spans, until the run drains. */
+    if (p->tasks || (old && old->program->tasks)) old = NULL;
+    if (old && p->count != old->program->count) return NULL;
+    for (Function *f=p->first; f; f=f->next) {
+        unsigned id = f->id;
+        if (!old || !same_code(f,old->program->first->table[id])) {
+            selected[id] = true;
+            ++patch->emitted;
+        } else if (!needed[old->owner[id]]) {
+            needed[old->owner[id]] = true;
+            ++kept;
+        }
+    }
+    /* A long sequence touching distinct functions cannot accumulate a
+     * shared object per function. Compact only if the next would exceed
+     * the bound. Patching the same leaf repeatedly normally keeps two. */
+    if (kept == MAX_IMAGES && patch->emitted) {
+        old = NULL;
+        patch->emitted = p->count;
+        for (unsigned i=1; i<=p->count; ++i) selected[i] = true;
+    }
+    if (patch->emitted) {
+        Image *image = load(ctx,p,opts,p->tasks ? NULL : selected);
+        if (!image) return NULL;
+        patch->images[patch->count++] = image;
+        for (unsigned i=1; i<=p->count; ++i) if (selected[i]) {
+            char name[32];
+            snprintf(name,sizeof(name),"f%u",i);
+            void *symbol = dlsym(image->handle,name);
+            if (!symbol) {
+                patch_discard(patch);
+                return NULL;
+            }
+            memcpy(&patch->entries[i],&symbol,sizeof(patch->entries[i]));
+            /* Selected slots belong to the new image, index zero. */
+        }
+    }
+    if (old) {
+        unsigned char remap[MAX_IMAGES] = {0};
+        for (unsigned j=0; j<old->count; ++j) if (needed[j]) {
+            remap[j] = (unsigned char)patch->count;
+            patch->images[patch->count++] = old->images[j];
+            ++old->images[j]->references;
+        }
+        for (unsigned i=1; i<=p->count; ++i) if (!selected[i]) {
+            patch->entries[i] = old->entries[i];
+            patch->owner[i] = remap[old->owner[i]];
+        }
+    }
+    return patch;
+}
+
+/* No operation from here to the snapshot switch can fail. The live loop is
+ * serialized and refuses publication while a suspended root pins its code. */
+void patch_activate(NativePatch *patch) {
+    if (!patch) return;
+    for (unsigned i=0; i<patch->count; ++i) {
+        Image *image = patch->images[i];
+        if (image->binding) *image->binding = patch->entries;
+    }
+}
+
+NativeEntry patch_entry(NativePatch *patch, unsigned id) {
+    return patch && id && id <= patch->program->count ? patch->entries[id] : NULL;
+}
+
+Outcome patch_call(NativePatch *patch, unsigned id, uint64_t *input) {
+    NativeEntry entry = patch_entry(patch,id);
+    if (!entry) return (Outcome){.trap=-1};
+    Machine *m = calloc(1,sizeof *m);
+    if (!m) return (Outcome){.trap=-1};
+    m->fuel = 10000000;
+    uint64_t value = 0;
+    if (!setjmp(m->unwind)) entry(m,&value,input);
+    Outcome out = {.trap=m->trap,.value=m->trap?0:value,.span={NULL,m->start,m->end}};
+    if (out.trap && !patch->program->tasks) {
+        Function *f = m->start && m->start <= patch->program->count ?
+                      patch->program->first->table[m->start] : NULL;
+        if (!f || m->end > f->count) out.trap = -1;
+        else out.span = m->end ? f->code[m->end-1].span : f->origin;
+    }
+    rt_clear(m);
+    free(m);
+    return out;
+}

@@ -1,7 +1,8 @@
 #define _XOPEN_SOURCE 700
 #include "driver.h"
 #include "watch.h"
-#include <dlfcn.h>
+#include "session.h"
+#include "patch.h"
 #include <inttypes.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -34,11 +35,12 @@ typedef struct Site {
    A host handle contains only a slot number, never an image address. */
 typedef struct {
     Context ctx;
+    FILE *out;
     Configuration config;
     Program *p;
     Site *sites;
     bool *visible;
-    void *image;
+    NativePatch *image;
     unsigned rev;
     /* A root pins this generation, including every frame and poll entry.
        Do not unload the image or replace the program until it drains. */
@@ -55,7 +57,7 @@ static bool interface(Type *a, Type *b) {
 }
 
 /* Check source modes, qualified type names, result and ordered contracts.
-   Sema always runs on the new body. Neither the unoptimized caller IR nor
+   Changed bodies receive fresh checks. Neither the unoptimized caller IR nor
    the call-free proof cache consumes a callee's narrower inferred effects. */
 static bool field_type(Type *a, Type *b);
 
@@ -218,40 +220,30 @@ static bool environments(Snapshot *a, Snapshot *b) {
     return x == y;
 }
 
-static bool load_image(Snapshot *s, Options opt) {
-    char tmp[] = "/tmp/c100-live-XXXXXX";
-    if (!mkdtemp(tmp)) return false;
-    char path[128];
-    snprintf(path,sizeof(path),"%s/image.so",tmp);
-    opt.output = path;
-    if (!native(&s->ctx,s->p,&opt)) {
-        s->image = dlopen(path,RTLD_LOCAL|RTLD_NOW);
-        if (!s->image) fprintf(stderr,"c100: %s\n",dlerror());
-    }
-    unlink(path);
-    rmdir(tmp);
-    return s->image != NULL;
-}
-
 static void discard(Snapshot *s) {
     if (s->run) async_close(s->run);
-    if (s->image) dlclose(s->image);
+    patch_discard(s->image);
     context_free(&s->ctx);
 }
 
 static void progress(Snapshot *s, bool pending) {
-    printf(",\"pending\":%s,\"generation\":%u,\"function_id\":%u,"
+    fprintf(s->out,",\"pending\":%s,\"generation\":%u,\"function_id\":%u,"
            "\"slot\":%u,\"task\":%" PRIu64 ",\"clock\":%" PRIu64,
            pending?"true":"false",s->rev,s->root->id,s->slot,s->task,s->clock);
 }
 
 static void respond(Snapshot *s, const char *err, Context *candidate) {
-    printf("{\"schema\":1,\"revision\":%u,\"ok\":%s,\"reused\":%u,\"proof_reused\":%u,\"syntax_reused\":%u,\"diagnostics\":",
+    fprintf(s->out,"{\"schema\":1,\"revision\":%u,\"ok\":%s,\"reused\":%u,\"proof_reused\":%u,\"syntax_reused\":%u,\"diagnostics\":",
            s->rev,err?"false":"true",s->p?s->p->reused:0,s->ctx.proof_reused,s->ctx.parsed_reused);
-    if (candidate) write_diagnostics(candidate,stdout); else fputs("[]",stdout);
-    if (err) { fputs(",\"error\":",stdout); json_string(stdout,err); }
+    if (candidate) write_diagnostics(candidate,s->out); else fputs("[]",s->out);
+    if (err) { fputs(",\"error\":",s->out); json_string(s->out,err); }
     if (s->run) progress(s,true);
-    puts("}");
+    fprintf(s->out,",\"semantic_reused\":%u,\"semantic_checked\":%u",
+            s->ctx.semantic_reused,s->ctx.semantic_checked);
+    if (s->image)
+        fprintf(s->out,",\"native_emitted\":%u,\"native_images\":%u",
+                patch_emitted(s->image),patch_images(s->image));
+    fputs("}\n",s->out);
 }
 
 static bool publish(Snapshot *current, Options o, Watch *files) {
@@ -265,7 +257,7 @@ static bool publish(Snapshot *current, Options o, Watch *files) {
         respond(current,"incompatible configuration, restart required",NULL);
         return false;
     }
-    Snapshot next = {.rev=current->rev+1, .config=config};
+    Snapshot next = {.out=current->out,.rev=current->rev+1, .config=config};
     o.previous = current->p ? &current->ctx : NULL;
     o.cache = current->p;
     next.ctx.watch = files;
@@ -278,7 +270,10 @@ static bool publish(Snapshot *current, Options o, Watch *files) {
     if (!next.p) err = next.ctx.failed ? "tool failure" : "rejected";
     else if (current->p && (!compatible(&current->ctx,&next.ctx) || !environments(current,&next)))
         err = "incompatible interface, restart required";
-    else if (o.shared && !load_image(&next,o)) err = "native build failed";
+    else if (o.shared) {
+        next.image = patch_prepare(&next.ctx,next.p,o,current->image);
+        if (!next.image) err = "native build failed";
+    }
     if (err) {
         respond(current,err,&next.ctx);
         discard(&next);
@@ -291,34 +286,11 @@ static bool publish(Snapshot *current, Options o, Watch *files) {
     /* The new table and image become reachable before retiring old code.
        No live request can span this publication boundary. */
     Snapshot retired = *current;
+    patch_activate(next.image);
     *current = next;
     discard(&retired);
     respond(current,NULL,NULL);
     return true;
-}
-
-typedef void (*Entry)(Machine *,uint64_t *,uint64_t *);
-static Entry resolve_entry(void *image, Function *fn) {
-    char name[32];
-    snprintf(name,sizeof(name),"f%u",fn->id);
-    void *symbol = dlsym(image,name);
-    Entry entry;
-    memcpy(&entry,&symbol,sizeof(entry));
-    return entry;
-}
-
-static Outcome native_call(void *image, Function *fn, uint64_t *input) {
-    Entry entry = resolve_entry(image,fn);
-    if (!entry) return (Outcome){.trap=-1};
-    Machine *m = calloc(1,sizeof(*m));
-    if (!m) return (Outcome){.trap=-1};
-    m->fuel = 10000000;
-    uint64_t value = 0;
-    if (!setjmp(m->unwind)) entry(m,&value,input);
-    Outcome out = {.trap=m->trap,.value=m->trap?0:value,.span={NULL,m->start,m->end}};
-    rt_clear(m);
-    free(m);
-    return out;
 }
 
 static Function *lookup(Snapshot *s, const char *name) {
@@ -333,16 +305,16 @@ static Function *lookup(Snapshot *s, const char *name) {
     return fn ? fn->codegen : NULL;
 }
 
-static void result(Type *t, Outcome out) {
-    if (out.trap < 0) fputs(",\"error\":\"execution failed\"",stdout);
-    else if (out.trap) printf(",\"trap\":\"T%04d\",\"start\":%zu,\"end\":%zu",
+static void result(Snapshot *s, Type *t, Outcome out) {
+    if (out.trap < 0) fputs(",\"error\":\"execution failed\"",s->out);
+    else if (out.trap) fprintf(s->out,",\"trap\":\"T%04d\",\"start\":%zu,\"end\":%zu",
                               out.trap,out.span.start,out.span.end);
     else {
         uint64_t x = out.value;
-        fputs(",\"value\":",stdout);
-        if (t->kind == TY_BOOL) fputs(x?"true":"false",stdout);
-        else if (t->is_signed && x>>(t->bits-1)) printf("-%" PRIu64,-x & (UINT64_MAX>>(64-t->bits)));
-        else printf("%" PRIu64,x);
+        fputs(",\"value\":",s->out);
+        if (t->kind == TY_BOOL) fputs(x?"true":"false",s->out);
+        else if (t->is_signed && x>>(t->bits-1)) fprintf(s->out,"-%" PRIu64,-x & (UINT64_MAX>>(64-t->bits)));
+        else fprintf(s->out,"%" PRIu64,x);
     }
 }
 
@@ -353,7 +325,7 @@ static void begin(Snapshot *s, Function *f) {
         respond(s,"start expects async i32() or u32()",NULL);
         return;
     }
-    Entry entry = s->image ? resolve_entry(s->image,f) : NULL;
+    NativeEntry entry = patch_entry(s->image,f->id);
     if ((!s->image || entry) && (s->run = async_open(f->decl,10000000,entry))) {
         s->root = f;
         s->slot = f->id;
@@ -369,15 +341,15 @@ static void poll_run(Snapshot *s, bool drain) {
     do {
         done = async_step(s->run,&out,&s->task,&s->clock,&s->slot);
     } while (!done && drain);
-    printf("{\"schema\":1,\"revision\":%u,\"ok\":%s",s->rev,done<0?"false":"true");
+    fprintf(s->out,"{\"schema\":1,\"revision\":%u,\"ok\":%s",s->rev,done<0?"false":"true");
     progress(s,!done);
     if (done) {
-        result(s->root->decl->type->elem,out);
+        result(s,s->root->decl->type->elem,out);
         async_close(s->run);
         s->run = NULL;
         s->root = NULL;
     }
-    puts("}");
+    fputs("}\n",s->out);
 }
 
 static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
@@ -400,7 +372,7 @@ static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
     Function *f = lookup(s,arg);
     if (!f) { respond(s,"unknown function",NULL); return; }
     if (!strcmp(cmd,"handle")) {
-        printf("{\"schema\":1,\"revision\":%u,\"ok\":true,\"handle\":\"@%u\"}\n",s->rev,f->id);
+        fprintf(s->out,"{\"schema\":1,\"revision\":%u,\"ok\":true,\"handle\":\"@%u\"}\n",s->rev,f->id);
         return;
     }
     if (!strcmp(cmd,"start")) {
@@ -432,7 +404,7 @@ static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
         }
     }
     if (strtok(NULL,ws)) { respond(s,"extra arguments",NULL); return; }
-    Outcome out = s->image ? native_call(s->image,f,input) :
+    Outcome out = s->image ? patch_call(s->image,f->id,input) :
                   evaluate(&s->ctx,f->decl,input+1,10000000);
     if (out.trap < 0) { respond(s,"execution failed",NULL); return; }
     if (!out.trap && returns_fn) {
@@ -444,18 +416,18 @@ static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
             return;
         }
         s->visible[out.value] = true;
-        printf("{\"schema\":1,\"revision\":%u,\"ok\":true,\"handle\":\"@%u\"}\n",
+        fprintf(s->out,"{\"schema\":1,\"revision\":%u,\"ok\":true,\"handle\":\"@%u\"}\n",
                s->rev,(unsigned)out.value);
         return;
     }
-    printf("{\"schema\":1,\"revision\":%u,\"ok\":%s",s->rev,out.trap?"false":"true");
+    fprintf(s->out,"{\"schema\":1,\"revision\":%u,\"ok\":%s",s->rev,out.trap?"false":"true");
     if (step && !out.trap) *state = out.value;
-    result(t,out);
-    puts("}");
+    result(s,t,out);
+    fputs("}\n",s->out);
 }
 
 int live(Options *o) {
-    Snapshot current = {0};
+    Snapshot current = {.out=stdout};
     uint64_t state = 0;
     if (!publish(&current,*o,NULL)) return 1;
     char *line = NULL;
@@ -473,7 +445,7 @@ int live(Options *o) {
  * previous generation while the failed source graph remains watchable.
  * Register before reads so an edit during compilation queues another pass. */
 int watch(Options *o, const char *action) {
-    Snapshot current = {0};
+    Snapshot current = {.out=stdout};
     uint64_t state = 0;
     Watch *files = watch_open();
     if (!files) return 2;
@@ -488,4 +460,33 @@ int watch(Options *o, const char *action) {
     watch_close(files);
     discard(&current);
     return 2;
+}
+
+typedef struct {
+    Snapshot active;
+    Options *options;
+    uint64_t state;
+} Session;
+
+static bool remote_request(void *data, char *line, FILE *out) {
+    Session *session = data;
+    Snapshot *s = &session->active;
+    s->out = out;
+    bool stop = !strcmp(line,"stop");
+    if (stop) respond(s,NULL,NULL);
+    else request(s,session->options,line,&session->state);
+    s->out = NULL;
+    return !stop;
+}
+
+int serve(Options *o, const char *name) {
+    int fd = session_listen(name);
+    if (fd<0) return 2;
+    Session session = {.active={.out=stdout},.options=o};
+    int rc = 1;
+    if (publish(&session.active,*o,NULL) && !fflush(stdout))
+        rc = session_loop(fd,remote_request,&session);
+    close(fd);
+    discard(&session.active);
+    return rc;
 }

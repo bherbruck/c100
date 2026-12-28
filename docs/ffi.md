@@ -1,6 +1,6 @@
 # Bootstrap host ABI
 
-Stage zero supports one explicit native host profile. It is intended for the seed compiler's trusted byte I/O, storage and process adapter.
+Stage zero supports explicit native host profiles. It is intended for the seed compiler's trusted byte I/O, storage and process adapter.
 
 ```sh
 make
@@ -30,6 +30,10 @@ All bridge arguments and return values are signed 32-bit integers passed by valu
 | `i32 io_finish()` | Finalizes output and returns a command status |
 
 Stage zero checks the C100 signature before invoking Clang and includes the ABI header while compiling the supplied C file. An invalid C100 signature is a source rejection. An incompatible C definition or link failure is a tool failure. These checks cannot enforce the behavior of a dishonest host. The provided [adapter](../bootstrap/host.c) owns its buffers for the process lifetime and bounds its indexing. A private runtime trap leaves the host through the runtime's execution boundary. Host implementations must not unwind through C100, retain C100 addresses or invoke C100 callbacks.
+
+## Build coordinator
+
+The exact `--host compiler/build_host.c` argument selects a separate service list for [the coordinator](../compiler/build.c100). It accepts `io_build_stage(from, to)`, `io_compare_stages(a, b)` and `io_publish_stage(i)` with signed 32-bit stage numbers and status results. The host restricts transitions to consecutive stages and requires a successful stage 2/3 comparison before publication. The ordinary seed service list and its host restrictions are unchanged. Run `build/c100 bootstrap` only in a trusted checkout. It compiles and executes repository code with the current user's permissions.
 
 ## Layout and portability
 

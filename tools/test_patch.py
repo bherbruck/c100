@@ -1,0 +1,193 @@
+"""Observe live LLVM slot selection, rollback and retirement of native images."""
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve()
+SOURCE = """module sample;
+type Thin=fn(i32)->i32;
+i32 leaf(i32 n){return n+1;}
+i32 linked(i32 n){return leaf(n);}
+i32 outer(i32 n){return linked(n);}
+Thin saved(){return leaf;}
+i32 indirect(Thin cb,i32 x){return cb(x);}
+i32 invoke(){return indirect(saved(),41);}
+i32 capture(i32 n){
+    i32 k=3;
+    auto f=fn[k](i32 x)->i32{return leaf(x)+k;};
+    return f(n);
+}
+i32 zero(i32 n){return 84 / n;}
+i32 divide(i32 n){return zero(n);}
+"""
+
+# Inspect the actual program definitions passed to Clang independently of
+# the counters returned by live. Failure injection takes place after checking.
+WRAPPER = r"""#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+here = Path(__file__).parent
+ll = next(Path(a) for a in sys.argv if a.endswith(".ll"))
+text = ll.read_text()
+ids = [int(i) for i in re.findall(r"^define void @f(\d+)\(", text, re.M)]
+with (here / "calls").open("a") as log:
+    print(json.dumps(ids), file=log)
+failure = (here / "failure").read_text()
+if failure == "clang":
+    sys.exit(1)
+if failure == "load":
+    out = Path(sys.argv[sys.argv.index("-o") + 1])
+    out.write_bytes(b"invalid shared object")
+    out.chmod(0o700)
+    sys.exit(0)
+if failure == "slot":
+    ll.write_text(text.replace("@f1(", "@missing("))
+if failure == "binding":
+    ll.write_text(text.replace("@c100_live_slots", "@missing"))
+cc = os.environ["REAL_CLANG"]
+os.execvp(cc, [cc, *sys.argv[1:]])
+"""
+
+
+@contextmanager
+def session(src, env=None):
+    with subprocess.Popen([CC, "live", src, "--native"], text=True, env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE) as proc:
+        def request(cmd=None):
+            if cmd:
+                print(cmd, file=proc.stdin, flush=True)
+            line = proc.stdout.readline()
+            assert line, (cmd, proc.stderr.read())
+            return json.loads(line)
+
+        try:
+            yield proc, request
+        finally:
+            if proc.poll() is None:
+                print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0, proc.stderr.read()
+
+
+def replacements(src):
+    directory = src.parent
+    wrapper = directory / "clang probe"
+    wrapper.write_text(WRAPPER)
+    wrapper.chmod(0o700)
+    log, failure = directory / "calls", directory / "failure"
+    env = dict(os.environ, REAL_CLANG=os.environ.get("C100_CLANG", "clang"), C100_CLANG=str(wrapper))
+    failure.write_text("")
+    src.write_text(SOURCE)
+    with session(src, env) as (_, request):
+        ready = request()
+        assert ready["native_emitted"] == 10 and ready["native_images"] == 1, ready
+        assert json.loads(log.read_text()) == list(range(1, 11))
+        handle = request("call saved")["handle"]
+        assert request("call " + handle + " 41")["value"] == 42
+        rev = 1
+
+        def reload(text, ids, error=None):
+            nonlocal rev
+            src.write_text(text)
+            log.write_text("")
+            result = request(f"reload {rev}")
+            if error:
+                assert not result["ok"] and error in result["error"], result
+            else:
+                rev += 1
+                assert result["ok"] and result["native_emitted"] == len(ids), result
+            assert result["revision"] == rev, result
+            assert [json.loads(row) for row in log.read_text().splitlines()] == ([ids] if ids else [])
+            return result
+
+        changed = SOURCE.replace("n+1", "n+20")
+        for mode in ("clang", "load", "slot", "binding"):
+            failure.write_text(mode)
+            reload(changed, [1], "native build failed")
+            assert request("call outer 41")["value"] == 42
+            assert request("call " + handle + " 41")["value"] == 42
+        failure.write_text("")
+        reload(changed.replace("n+20", "unknown"), [], "rejected")
+        reload(changed.replace("outer(i32 n)", "outer(i32 n) #requires(n>0)"), [], "restart")
+        assert request("call invoke")["value"] == 42
+        assert reload(changed, [1])["native_images"] == 2
+        for cmd in ("call outer 41", "call " + handle + " 41", "call invoke", "call capture 38"):
+            assert request(cmd)["value"] == 61, cmd
+
+        # No new code is needed for a location-only edit. The trap in the
+        # original image must use this generation's exact byte positions.
+        shifted = "// shift 🌙\n" + changed.replace("84 / n", "84  /  n")
+        assert reload(shifted, [])["native_images"] == 2
+        trap = request("call divide 0")
+        start = shifted.encode().index(b"84  /  n")
+        assert trap["trap"] == "T0002" and (trap["start"], trap["end"]) == (start, start + 8), trap
+
+        patched = shifted.replace("leaf(x)+k", "leaf(x)+k+1")
+        assert reload(patched, [10])["native_images"] == 3
+        assert request("call capture 38")["value"] == 62
+        patched = patched.replace("k=3", "k=5").replace("n+20", "n+30")
+        assert reload(patched, [1, 7])["native_images"] == 3
+        assert request("call capture 38")["value"] == 74
+        assert request("call invoke")["value"] == 71
+        # Reject a late failure without disturbing any already retained slot.
+        failure.write_text("slot")
+        reload(patched.replace("n+30", "n+1"), [1], "native build failed")
+        assert request("call capture 38")["value"] == 74
+
+
+def retirement(src):
+    count = 33
+
+    def source(n):
+        funcs = [f"i32 f{i}(){{return {int(i < n)};}}" for i in range(count)]
+        total = " + ".join(f"f{i}()" for i in range(count))
+        return "module many;\n" + "\n".join(funcs) + f"\ni32 sum(){{return {total};}}\n"
+
+    src.write_text(source(0))
+    with session(src) as (proc, request):
+        assert request()["native_emitted"] == count + 1
+        handle = request("handle sum")["handle"]
+        for n in range(1, count + 1):
+            src.write_text(source(n))
+            reply = request(f"reload {n}")
+            assert reply["ok"] and reply["native_images"] == 1 + n % 32, reply
+            assert reply["native_emitted"] == (count + 1 if n == 32 else 1), reply
+            assert request("call " + handle)["value"] == n
+            # Count mappings by deleted image path to catch a missed dlclose.
+            mappings = Path(f"/proc/{proc.pid}/maps").read_text().splitlines()
+            paths = {line.split()[-2] for line in mappings if "/c100-live-" in line}
+            assert len(paths) == reply["native_images"], (paths, reply)
+
+
+def async_fallback(src):
+    example = (ROOT / "examples/async.c100").read_text()
+    src.write_text(example)
+    with session(src) as (_, request):
+        assert request()["native_emitted"] == 2
+        src.write_text(example.replace("a + b", "a + b + 1"))
+        reply = request("reload 1")
+        assert reply["ok"] and reply["native_emitted"] == 2 and reply["native_images"] == 1, reply
+        assert request("start answer")["pending"]
+        assert request("drain")["value"] == 43
+
+
+def main():
+    with tempfile.TemporaryDirectory() as path:
+        src = Path(path) / "program.c100"
+        replacements(src)
+        retirement(src)
+        async_fallback(src)
+    print("Native LLVM slot selection, rollback, trap spans, image retirement and async fallback passed")
+
+
+if __name__ == "__main__":
+    main()

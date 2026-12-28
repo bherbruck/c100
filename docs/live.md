@@ -34,6 +34,28 @@ The handle names a stable slot. The first call returns 42. The second traps at t
 
 A session also owns one signed 32-bit state value, initially zero. For a function `i32 tick(i32 x) { return x + 1; }`, each `step tick` passes the current value and saves a successful result. A trapping call leaves this value unchanged. There is no migration, pointer retention, rollback of foreign effects or persistent heap. A normal `call` accepts up to 256 scalar arguments. Its result can be an integer, a boolean or a thin function.
 
+## Sharing a warm compiler
+
+Start a named session in one terminal from the repository root.
+
+```sh
+build/c100 serve compiler/seed.c100 --session lexer
+```
+
+The server stays in the foreground and reports its first publication. From another terminal or agent on the same Linux host, run the following commands. Edit the source before the reload.
+
+```sh
+build/c100 client lexer status
+build/c100 client lexer call digit 48
+build/c100 client lexer reload 1
+build/c100 client lexer call digit 48
+build/c100 client lexer stop
+```
+
+Each invocation connects to the same live compiler and returns one JSON line. Use the `revision` from `status` as the base for `reload`. Concurrent edits are serialized. If two clients request the same base, at most one can publish. The command exits 2 for a transport error. For a completed exchange, inspect `ok` and any `error`, diagnostics or trap in the response. A caller that loses its connection after dispatch should check status before retrying a mutation.
+
+Sessions share the active code, handles, scalar state and pending task. Use distinct names for independent projects and tests. The startup file, import root and engine belong to the server. Clients cannot select another file or compile arbitrary command lines. This is a local, same-user trust boundary. Both ends verify the peer user ID on an abstract Unix socket. Anyone running as that user can call or stop the session. Commands are limited to 16 KiB. An idle connection times out after two seconds. Stopping the process discards the in-memory cache and socket. No TCP port, background autostart, disk cache or automatic reload is involved.
+
 ## Saving a function value
 
 Try a session with the following module.
@@ -79,9 +101,22 @@ A lambda can retain its identity through a unique local initializer or direct re
 
 ## Publication and reuse
 
-The default engine uses checked IR. Adding `--native` compiles each generation as a private shared object and loads it before publication. Both engines limit each live call to ten million instructions. Calls and reloads run serially. There are no in-flight callbacks at publication, so the previous image can be closed immediately. Handles resolve against the active table on every invocation. Never retain an internal function address.
+The default engine uses checked IR. Both engines limit each live call to ten million instructions and serialize calls and publication. Handles resolve through the current generation's table every time.
 
-The lexer reuses token ranges of byte-identical declarations in unchanged prefixes and suffixes. It scans the intervening trivia and enters a cached range only in neutral lexical state. The parser copies just the syntax into a fresh arena. All declarations still receive semantic and ownership checking. After checking interfaces, the compiler can copy unchanged IR and rebase spans. The current IR uses published callable interfaces and does not specialize callers using narrower inferred effects. Lambda-bearing generations conservatively rebuild IR. Unchanged call-free functions can reuse mandatory proofs. The response counters `syntax_reused`, `reused` and `proof_reused` report the active generation. No cached proof is read from disk. [The benchmark](../bench/results.md) measures whole-session latency, including communication overhead.
+For synchronous native sessions the first publication compiles all functions. On later edits the [native patch loader](../bootstrap/patch.c) compares lowered operations, operands and frame layouts per slot. An unchanged slot retains its machine code. Changed functions compile together in a new private image and all entries resolve before the active table switches. Transitive calls use the same table. Byte positions for traps come from the active IR, including after comment-only edits. Such an edit can bypass Clang entirely. The loader releases images that no longer own slots and rebuilds the whole program if a patch would exceed 32 retained images. Async programs use whole images and pin the running generation until completion.
+
+The lexer reuses token ranges of byte-identical declarations in unchanged prefixes and suffixes. It scans the intervening trivia and enters a cached range only in neutral lexical state. The parser copies syntax into a fresh arena. [Semantic reuse](../bootstrap/semantic_cache.c) requires matching module paths, imports, declaration order, headers including contracts, and non-function declarations. Eligible unchanged synchronous scalar bodies with direct calls reuse their type checks. The checker rebinds names to the new snapshot, reconstructs call edges and recomputes effects. It fully checks more complex bodies and disables replay for host builds and graphs with generic templates. Unchanged IR can be copied with rebased spans. Lambda-bearing generations conservatively rebuild IR. Unchanged call-free functions can reuse mandatory proofs.
+
+Publication and status replies describe the active generation, including after a rejected candidate.
+
+| Counter | Meaning |
+| --- | --- |
+| `syntax_reused` | Reused parsed declarations |
+| `semantic_reused`, `semantic_checked` | Replayed and fully checked named function bodies, including concrete specializations and excluding nested lambdas |
+| `reused`, `proof_reused` | Copied IR bodies and reused proof results |
+| `native_emitted`, `native_images` | Newly emitted native functions and retained shared objects |
+
+See [interpreter latency](../bench/results.md), [native patch latency](../bench/patch-results.md) and [real compiler edits](../bench/seed-results.md).
 
 ## Editor and agent protocols
 

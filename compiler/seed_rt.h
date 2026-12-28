@@ -53,4 +53,28 @@ static inline int b(int op, int x, int y, int start, int end) {
     if (n < INT_MIN || n > INT_MAX) trap(1, start, end);
     return (int)n;
 }
+
+/* Widen before the operation. Every u32 product fits in uint64_t. */
+static inline uint32_t u(int op, uint32_t x, uint32_t y, int start, int end) {
+    uint64_t n;
+    switch (op) {
+    case '+': n = (uint64_t)x + y; break;
+    case '-':
+        if (x < y) trap(1, start, end);
+        return x - y;
+    case '*': n = (uint64_t)x * y; break;
+    case '/': case '%':
+        if (!y) trap(2, start, end);
+        return op == '/' ? x / y : x % y;
+    case '<': return x < y;
+    case '>': return x > y;
+    case '<'*1000+'=': return x <= y;
+    case '>'*1000+'=': return x >= y;
+    case '='*1000+'=': return x == y;
+    case '!'*1000+'=': return x != y;
+    default: abort();
+    }
+    if (n > UINT32_MAX) trap(1, start, end);
+    return (uint32_t)n;
+}
 #endif
