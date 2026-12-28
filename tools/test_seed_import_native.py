@@ -1,0 +1,363 @@
+"""Differential tests of the standalone System V C import boundary."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+from test_imports import ADAPTER, CODE, SAMPLE, SOURCE
+from test_seed_imports import CALLBACKS, CALLBACK_CODE
+
+ROOT = Path(__file__).resolve().parents[1]
+NO_TOOLS = dict(os.environ, PATH="", C100_CLANG="/missing/clang")
+CC = os.environ.get("CC", "cc")
+LLC = os.environ.get("C100_LLC") or "llc"
+OPT = os.environ.get("C100_OPT")
+WARNINGS = ("-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror")
+
+
+def widths():
+    declarations, bodies, checks = [], [], []
+    for ty, cty, value in (
+        ("i8", "int8_t", -128), ("u8", "uint8_t", 255),
+        ("i16", "int16_t", -32768), ("u16", "uint16_t", 65535),
+        ("i32", "int32_t", -(2**31)), ("u32", "uint32_t", 2**32-1),
+        ("i64", "int64_t", -(2**63)), ("u64", "uint64_t", 2**64-1),
+        ("isize", "ptrdiff_t", -(2**63)), ("usize", "size_t", 2**64-1),
+    ):
+        declarations.append(f"#extern_c {ty} keep_{ty}({ty} value);")
+        checks.append(f"#check(keep_{ty}({value})=={value});")
+        bodies.append(f"{cty} c100_import_keep_{ty}({cty} x){{return x;}}")
+    source = "module widths;\n"+"\n".join(declarations)+"""
+#extern_c bool flip(bool value);
+#extern_c f32 single(f32 value);
+#extern_c f64 wide(f64 value);
+i32 main(){
+    #check(flip(false) && !flip(true));
+    #check(f32_bits(single(f32_from_bits(2143289357)))==2143289357);
+    #check(f64_bits(wide(-0.0))==9223372036854775808);
+"""+"\n".join(checks)+"\nreturn 0;}"
+    adapter = "\n".join(bodies)+"""
+_Bool c100_import_flip(_Bool b){return !b;}
+float c100_import_single(float x){return x;}
+double c100_import_wide(double x){return x;}
+"""
+    return source, adapter
+
+
+# System V AMD64 assigns integer and vector registers independently.
+# A record that cannot fit must leave any remaining registers available
+# for later arguments. A hidden result pointer uses the first GP register.
+def registers():
+    declarations = ["""module registers;
+pub struct Integers {i64 x; i64 y;};
+pub struct Floats {f32 x; f32 y;};
+pub struct Doubles {f64 x; f64 y;};
+pub struct Mixed {f64 x; i64 y;};
+pub struct Big {i64 x; i64 y; i64 z;};
+"""]
+    checks, functions = [], []
+    cases = [
+        (4, 0, "Integers"), (5, 0, "Integers"), (7, 0, "Floats"),
+        (0, 6, "Doubles"), (0, 7, "Doubles"), (0, 9, "Integers"),
+        (5, 7, "Mixed"), (6, 7, "Mixed"), (5, 8, "Mixed"),
+        (4, 0, "Integers", True), (3, 0, "Integers", True),
+    ]
+
+    def exercise(index, gp, sse, kind, hidden=False):
+        name = f"probe{index}"
+        params, values, native, tests = [], [], [], []
+        for count, ty, cty, prefix in [(gp, "i64", "int64_t", "n"), (sse, "f64", "double", "s")]:
+            for i in range(count):
+                arg = f"{prefix}{i}"
+                value = str(i+1) if prefix == "n" else f"{i+1}.5"
+                params.append(f"{ty} {arg}")
+                native.append(f"{cty} {arg}")
+                values.append(value)
+                tests.append(f"{arg}=={value}")
+        x = "-51" if kind == "Integers" else "-1.5"
+        y = "92" if kind in ("Integers", "Mixed") else "2.25"
+        params.extend([f"{kind} pair", "i64 a", "f64 b"])
+        native.extend([f"c100_record_{kind} pair", "int64_t a", "double b"])
+        values.extend([f"{kind}{{x:{x},y:{y}}}", "-19", "17.25"])
+        tests.extend([f"pair.field_x=={x}", f"pair.field_y=={y}", "a==-19", "b==17.25"])
+        result = "Big" if hidden else "bool"
+        declarations.append(f"#extern_c {result} {name}({','.join(params)});")
+        call = f"{name}({','.join(values)})"
+        if hidden:
+            checks.append(f"Big r{index}={call};")
+            checks.append(f"#check(r{index}.x==65 && r{index}.y==-19 && r{index}.z==92);")
+            ret = 'c100_record_Big'
+            body = "return (c100_record_Big){ok?65:0,a,pair.field_y};"
+        else:
+            checks.append(f"#check({call});")
+            ret, body = "_Bool", "return ok;"
+        functions.append(f"{ret} c100_import_{name}({','.join(native)})"
+                         f"{{_Bool ok={' && '.join(tests)}; {body}}}")
+
+    for index, case in enumerate(cases):
+        exercise(index, *case)
+    source = "\n".join(declarations+["i32 main(){", *checks, "return 0;}"])
+    return source, "\n".join(functions)+"\n"
+
+
+LAYOUT = """module layout;
+pub struct Tiny {i8 n; bool flag;};
+pub struct Pair {f32 x; f32 y;};
+pub struct Triple {f32 x; f32 y; f32 z;};
+pub struct Mixed {f64 x; bool ok; i16 y;};
+pub struct Padded {u8 code; f32 value; f64 scale;};
+pub struct Large {u8 first; f64 n; i16 count; bool valid; f32 score; i64 tail;};
+#extern_c Tiny invert(Tiny t);
+#extern_c Pair swap(Pair p);
+#extern_c Triple shuffle(Triple t);
+#extern_c Mixed convert(Padded p);
+#extern_c Large change(Large v, slice_mut<Large> rows, slice<Padded> extra);
+#extern_c void views(slice_mut<Tiny> t, slice_mut<Triple> u, slice_mut<bool> b, slice_mut<u8> bytes);
+i32 main(){
+    Tiny t=Tiny{n:-127,flag:true};
+    Tiny neg=invert(t);
+    #check(neg.n==127 && !neg.flag);
+    Pair pair=swap(Pair{x:f32_from_bits(2143289357),y:-0.0});
+    #check(f32_bits(pair.x)==2147483648 && f32_bits(pair.y)==2143289357);
+    Triple v=Triple{x:1.0,y:2.0,z:3.0};
+    Triple rotated=shuffle(v);
+    #check(rotated.x==3.0 && rotated.y==1.0 && rotated.z==2.0);
+    Padded p=Padded{code:12,value:3.25,scale:4.0};
+    Mixed m=convert(p);
+    #check(m.ok && m.y==12 && m.x==13.0);
+    Large value=Large{first:1,n:2.5,count:-128,valid:true,score:4.25,tail:99};
+    Large[3] rows=[value,value,value];
+    Padded[2] extra=[p,p];
+    Large resultValue=change(value,view_mut(rows,1,3),view(extra,0,2));
+    #check(value.tail==99 && resultValue.first==255 && resultValue.n==2.5);
+    #check(resultValue.count==-128 && resultValue.valid && resultValue.score==4.25 && resultValue.tail==-7);
+    #check(rows[0].first==1 && rows[1].first==12 && !rows[1].valid && rows[2].count==42);
+    Tiny[3] ts=[t,t,t];
+    Triple[3] vs=[v,v,v];
+    bool[3] bs=[true,false,true];
+    u8[10] s=[0,1,2,3,4,5,6,7,8,9];
+    views(view_mut(ts,1,3),view_mut(vs,1,3),view_mut(bs,1,3),view_mut(s,2,9));
+    #check(ts[0].n==-127 && ts[1].n==-127 && ts[2].n==-8 && !ts[2].flag);
+    #check(vs[0].z==3.0 && vs[1].z==1.5 && vs[2].x==-1.5);
+    #check(bs[0] && bs[1] && !bs[2]);
+    #check(s[1]==1 && s[2]==8 && s[7]==7 && s[8]==255 && s[9]==9);
+    return 0;
+}
+"""
+
+LAYOUT_C = """
+#include <string.h>
+c100_record_Tiny c100_import_invert(c100_record_Tiny t) {
+    t.field_n=(int8_t)-t.field_n; t.field_flag=!t.field_flag;
+    return t;
+}
+c100_record_Pair c100_import_swap(c100_record_Pair p) {
+    return (c100_record_Pair){p.field_y,p.field_x};
+}
+c100_record_Triple c100_import_shuffle(c100_record_Triple t) {
+    return (c100_record_Triple){t.field_z,t.field_x,t.field_y};
+}
+c100_record_Mixed c100_import_convert(c100_record_Padded p) {
+    c100_record_Mixed result;
+    memset(&result,0xa5,sizeof result);
+    result.field_y=p.field_code;
+    result.field_x=p.field_scale*p.field_value;
+    result.field_ok=1;
+    return result;
+}
+c100_record_Large c100_import_change(c100_record_Large v, c100_record_Large *rows, size_t n,
+                                    const c100_record_Padded *extra, size_t m) {
+    if(n!=2 || m!=2 || rows[0].field_count!=-128 || extra[1].field_scale!=4.0) return v;
+    rows[0].field_valid=0; rows[0].field_first=extra[1].field_code;
+    rows[1].field_count=42;
+    v.field_first=255; v.field_tail=-7;
+    return v;
+}
+void c100_import_views(c100_record_Tiny *t,size_t nt,c100_record_Triple *u,size_t nu,
+                       _Bool *b,size_t nb,uint8_t *bytes,size_t n) {
+    if(nt!=2 || nu!=2 || nb!=2 || n!=7 || t[1].field_n!=-127 || u[1].field_z!=3.0 ||
+       b[0] || !b[1] || bytes[0]!=2 || bytes[6]!=8) return;
+    t[1].field_n=-8; t[1].field_flag=0;
+    u[0].field_z=1.5f; u[1].field_x=-1.5f;
+    b[0]=1; b[1]=0;
+    bytes[0]=bytes[6]; bytes[6]=255;
+}
+"""
+
+
+def run(*argv, data=b"", status=0, isolated=False):
+    p = subprocess.run(argv, input=data, capture_output=True, cwd=ROOT, timeout=45,
+                       env=NO_TOOLS if isolated else None)
+    assert p.returncode == status, (argv, p.returncode, p.stdout[:400], p.stderr[:800])
+    return p.stdout, p.stderr
+
+
+def clean(*argv, **kwargs):
+    output, errors = run(*argv, **kwargs)
+    assert not errors, (argv, errors[:500])
+    return output
+
+
+def translate(stream, zero, root, modules):
+    bundle = b"\0".join(module.read_bytes() for module in modules)
+    header = clean(stream, "--c-header", data=bundle, isolated=True)
+    assert header and header == clean(zero, "c-header", root, isolated=True), root
+    ir = clean(stream, "--c-imports", data=bundle, isolated=True)
+    assert b"define i32 @main()" in ir and b"@c100_import_" in ir
+    assert b"@c100_start" not in ir and b".globl _start" not in ir
+    return header, ir
+
+
+def exercise(folder, stream, zero, source, adapter, extra=None, status=0):
+    root, c, header = folder/"main.c100", folder/"adapter file.c", folder/"adapter.h"
+    root.write_text(source)
+    c.write_text(adapter)
+    modules = [root]
+    if extra:
+        helper = folder/"helper.c100"
+        helper.write_text(extra)
+        modules.append(helper)
+    text, ir = translate(stream, zero, root, modules)
+    header.write_bytes(text)
+    legacy, app = folder/"reference", folder/"direct"
+    adapter_obj, module_obj = folder/"adapter.o", folder/"module.o"
+    for level in ("0", "2"):
+        # The stage-zero compiler builds the oracle from the same trusted
+        # adapter. Neither C100 stream invocation can find a C frontend.
+        clean(zero, "build", root, "--c-imports", c, "--opt", level, "-o", legacy)
+        expected = run(legacy, status=status, isolated=True)
+        clean(CC, *WARNINGS, "-O"+level, "-include", header, "-c", c, "-o", adapter_obj)
+        module = ir
+        if OPT and level == "2":
+            module = clean(OPT, "-passes=default<O2>", "-S", "-o", "-", "-", data=ir)
+        clean(LLC, "-filetype=obj", "-relocation-model=pic", "-O="+level,
+              "-o", module_obj, "-", data=module)
+        clean(CC, module_obj, adapter_obj, "-o", app)
+        actual = run(app, status=status, isolated=True)
+        assert actual == expected, (source[:100], level, expected, actual)
+    return expected
+
+
+def positives(work, stream, zero):
+    for name, source, adapter in (
+        ("sample", SAMPLE.read_text(), ADAPTER.read_text()),
+        ("scalar and view", SOURCE, CODE),
+        ("callbacks", CALLBACKS, CALLBACK_CODE),
+        ("widths", *widths()), ("records", LAYOUT, LAYOUT_C),
+        ("registers", *registers()),
+    ):
+        folder = work/name
+        folder.mkdir()
+        assert exercise(folder, stream, zero, source, adapter) == (b"", b"")
+
+    source = """module bundled;
+import helper;
+#extern_c i32 start(i32 value);
+i32 main(){return start(helper.value());}
+"""
+    adapter = """
+#include <stdio.h>
+#include <stdlib.h>
+static _Thread_local int count=2;
+static void finish(void) { puts("finished"); }
+int32_t c100_import_start(int32_t x) {
+    if (atexit(finish)) return -1;
+    return x+count;
+}
+"""
+    extra = "module helper; pub i32 value(){return 40;}"
+    assert exercise(work, stream, zero, source, adapter, extra, 42) == (b"finished\n", b"")
+    trap = source.replace("return start(helper.value());", "i32 x=start(helper.value());return x/0;")
+    out, err = exercise(work, stream, zero, trap, adapter, extra, 101)
+    assert out == b"finished\n" and err.startswith(b"T0002 at ["), (out, err)
+
+
+def rejected(stream, data, code, flags=("--c-header", "--c-imports")):
+    for flag in flags:
+        out, err = run(stream, flag, data=data, status=1, isolated=True)
+        assert out == b"" and err.startswith(code.encode()+b" at ["), (flag, code, err, data[:100])
+
+
+def negatives(work, stream, zero):
+    src = work/"negative.c100"
+    for code, declaration, body in (
+        ("E0100", "pub #extern_c i32 external();", "return 0;"),
+        ("E0302", "#extern_c i32 f(); #extern_c i32 f();", "return 0;"),
+        ("E0400", "#extern_c i32 f(i32* p);", "return 0;"),
+        ("E0400", "struct Hidden{i64 n;}; #extern_c Hidden f();", "return 0;"),
+        ("E0400", "pub struct Nest{u8[3] bytes;}; #extern_c void f(Nest n);", "return 0;"),
+        ("E0400", "#extern_c i32 f(Option<u8> n);", "return 0;"),
+        ("E0400", "#extern_c i32 f("+",".join(f"u8 v{i}" for i in range(33))+");", "return 0;"),
+        ("E0400", "".join(f"#extern_c void f{i}();" for i in range(65)), "return 0;"),
+        ("E0500", "#extern_c slice<u8> f();", "return 0;"),
+        ("E0500", "#extern_c void f(own i32* x);", "return 0;"),
+        ("E0500", "#extern_c void f(slice_mut<u8> x,slice<u8> y);",
+         "u8[2] a=[0,1]; f(view_mut(a,0,2),view(a,0,1)); return 0;"),
+        ("E0600", "#extern_c i32 f(); #pure i32 test(){return f();}", "return test();"),
+        ("E0600", "#extern_c i32 f(); type Pure=fn()->i32 #pure;", "Pure g=f;return g();"),
+    ):
+        src.write_text("module negative;"+declaration+"i32 main(){"+body+"}")
+        out = clean(zero, "check", src, "--json", status=1, isolated=True)
+        assert json.loads(out)["diagnostics"][0]["code"] == code, (code, out)
+        rejected(stream, src.read_bytes(), code)
+
+    rejected(stream, b"module plain;i32 main(){return 0;}", "E0600")
+    rejected(stream, b"module mixed;#extern_c i32 f();async i32 job(){return f();}"
+             b"i32 main(){return 0;}", "E0600")
+    rejected(stream, b"module root;import helper;i32 main(){return 0;}\0"
+             b"module helper;#extern_c i32 f();", "E0400")
+    rejected(stream, SOURCE.encode()+b"\0module unused;", "E0303")
+    rejected(stream, SOURCE.encode(), "E0700", ("--print-result",))
+
+    # A library can supply prototypes without an executable entry.
+    src.write_text("module declarations;#extern_c void f("+
+                   ",".join(f"u8 v{i}" for i in range(32))+");")
+    expected = clean(zero, "c-header", src, isolated=True)
+    assert clean(stream, "--c-header", data=src.read_bytes(), isolated=True) == expected
+    rejected(stream, src.read_bytes(), "E0301", ("--c-imports",))
+
+
+def mismatches(work, stream, zero):
+    src, c, header = work/"adapter.c100", work/"bad.c", work/"prototypes.h"
+    src.write_text(SOURCE)
+    text, ir = translate(stream, zero, src, [src])
+    header.write_bytes(text)
+    # Force-include the generated C11 header. Signedness, mutability and
+    # element width must be checked even when symbol names would link.
+    for old, new in (
+        ("int8_t b,", "uint8_t b,"), ("float *floats", "double *floats"),
+        ("const int16_t *data", "int16_t *data"), ("_Bool c100_import_ready", "int c100_import_ready"),
+    ):
+        assert old in CODE
+        c.write_text(CODE.replace(old, new))
+        _, errors = run(CC, *WARNINGS, "-include", header, "-fsyntax-only", c, status=1)
+        assert errors
+    # Header layout assertions must detect same-size field substitutions.
+    c.write_bytes(text.replace(b"int8_t field_k;", b"uint8_t field_k;"))
+    _, errors = run(CC, *WARNINGS, "-fsyntax-only", c, status=1)
+    assert b"C100 field type" in errors, errors
+    c.write_text(CODE.replace("c100_import_negate", "unrelated"))
+    obj = work/"module.o"
+    clean(LLC, "-filetype=obj", "-relocation-model=pic", "-o", obj, "-", data=ir)
+    _, err = run(CC, *WARNINGS, "-include", header, c, obj, "-o", work/"incomplete", status=1)
+    assert b"c100_import_negate" in err, err
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--stream", type=Path, required=True)
+    parser.add_argument("--zero", type=Path, required=True)
+    args = parser.parse_args()
+    stream, zero = args.stream.resolve(strict=True), args.zero.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="native imports ") as folder:
+        work = Path(folder)
+        negatives(work, stream, zero)
+        mismatches(work, stream, zero)
+        positives(work, stream, zero)
+    print("Standalone C imports passed header, register, adapter, view, trap and rejection checks")
+
+
+if __name__ == "__main__":
+    main()
