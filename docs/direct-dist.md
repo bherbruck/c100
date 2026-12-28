@@ -966,10 +966,11 @@ an i32-to-i32 function with a signed state initially zero. Only a
 successful step replaces the state. Use the integer and boolean argument
 syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
 
-The file command checks a single module without templates, imports or
-foreign code. Both engines support
+The file command checks a single module without imports or foreign code.
+Both engines support
 [stack loans and scoped arenas](seed-live-native.md#stack-loans-and-scoped-arenas)
 and [heap ownership](#heap-ownership-in-live-calls).
+The interpreter also supports synchronous [generic functions](#live-generic-functions).
 The compiler compares all declaration tokens outside function bodies, plus the inferred
 effects. This can refuse a change that the hosted driver permits. A
 byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
@@ -979,8 +980,8 @@ with scalar arguments, supported instructions and no contracts.
 Declarations must retain their token positions and all text outside
 the bodies must match. The compiler rebuilds direct call edges and
 checks inferred effects again before publication. Proof requirements,
-termination dependencies, async declarations, explicit lambda captures,
-address expressions, heap operations, scoped arenas and project imports
+termination dependencies, generic and async declarations, explicit lambda
+captures, address expressions, heap operations, scoped arenas and project imports
 disable this optimization.
 See the [compiler edit measurements](../bench/live-mixed.md) in the
 source checkout. Diagnostics report a code and byte range.
@@ -999,6 +1000,33 @@ cursor in sync when a worker takes over the session. The child executes
 no new program. The process boundary
 provides rollback for compiler and VM data. It is unsuitable for running
 untrusted native code. The static compiler starts no LLVM tool or C frontend.
+
+### Live generic functions
+
+Use a concrete root function to call a synchronous template. For example,
+save this file and enter `call tick 41` in an interpreted session.
+
+```c100
+module demo;
+T add<T>(T x){return x+1;}
+i32 tick(i32 n){return add::<i32>(n);}
+```
+
+The call returns 42. Change `x+1` to `x+2` and enter `reload 1`, then
+`call @1 41` to get 43. Only `tick` has a handle. Neither a template nor
+a generated instance is available by name or numeric slot. The same
+rule applies to imported templates in projects.
+
+Every changed snapshot containing a template gets a full check. Each
+distinct concrete instance counts once in `semantic_checked` alongside
+ordinary functions. Unused templates receive a syntax check. Compatible
+edits can add or remove specializations through calls in function bodies.
+The session compares template signatures, all other declaration tokens
+and inferred effects of ordinary functions before publication. Calls
+retain the last checked code and handles if any check fails. Project
+locks, required proofs and the rule against reloading during a pending
+task still apply. Async templates and generic declarations in native
+live sessions remain unsupported.
 
 ### Heap ownership in live calls
 

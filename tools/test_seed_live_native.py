@@ -2591,13 +2591,12 @@ def heap_calls(exe, source, tools):
         source.write_text(text)
         lines = "call main\nquit\n"
         reference = batch([ZERO, "live", source], lines)[1]
-        if text in (objects.ARRAYS, tagged.GENERIC):
-            # Both templates use explicit generic calls beyond live.
-            for args in (vm, compiled):
-                assert batch(args, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
-            continue
         actual = batch(vm, lines)[1]
         assert actual == reference, (text, actual, reference)
+        if text in (objects.ARRAYS, tagged.GENERIC):
+            # Only the interpreter supports live specializations.
+            assert batch(compiled, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
+            continue
         if text in (scalar.TYPED, tagged.OWNERS):
             # Compare enum payloads and their integer equivalents.
             assert batch(compiled, lines)[1] == reference

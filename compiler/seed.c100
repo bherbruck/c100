@@ -10505,8 +10505,14 @@ bool liveReuse(i32 s) {
     return true;
 }
 
+// Synthetic instances execute inside a checked snapshot but cannot
+// occupy command slots. The ordinary body pass precedes all instances.
+const i32 LIVE_INSTANCES=66989;
+i32 liveBodies() { return io_get(VM_FRAME,LIVE_COUNT)+io_get(VM_FRAME,LIVE_INSTANCES); }
+
 void liveRemember(i32 s) {
-    if (reg(TEMPLATES) != 0) { reject(700,s); }
+    if (reg(TEMPLATES)!=0 && liveNative()) { reject(700,s); }
+    if (io_get(VM_FRAME,1025)!=0) { return; }
     i32 n = io_get(VM_FRAME,LIVE_COUNT);
     if (n >= 65536) { exhausted(s,CAP_LIVE_FUNCTIONS,65536,n+1); }
     set(VM_FRAME,LIVE_NAMES+n,s);
@@ -10591,7 +10597,30 @@ void liveProjectOrder() {
     }
 }
 
+// Compare between ordinary bodies. Only the opening braces recorded
+// by collectTemplates can skip tokens. A constructor in a signature,
+// a type or constant, and every module boundary still compare exactly.
+bool liveTemplateDeclarations(i32 i,i32 j,i32 stop,i32 oldStop) {
+    while (i<stop) {
+        if (j>=oldStop || !liveSameToken(i,j)) { return false; }
+        if (kind(i)==123) {
+            i32 last=0-io_get(VM_END,i);
+            i32 prior=0-liveOld(VM_END,j);
+            if (last>0 || prior>0) {
+                if (last<=i || prior<=j || last>=stop || prior>=oldStop ||
+                    kind(last)!=125 || liveOld(KIND,prior)!=125) { return false; }
+                i=last;
+                j=prior;
+            }
+        }
+        i=i+1;
+        j=j+1;
+    }
+    return i==stop && j==oldStop;
+}
+
 bool liveCompatible() {
+    bool templates=reg(TEMPLATES)!=0;
     i32 count = io_get(VM_FRAME,LIVE_COUNT);
     if (count != liveOld(VM_FRAME,LIVE_COUNT)) { return false; }
     if (liveProject() && io_get(VM_FRAME,LIVE_CALLABLE)!=liveOld(VM_FRAME,LIVE_CALLABLE)) {
@@ -10616,15 +10645,23 @@ bool liveCompatible() {
             brace = io_get(VM_FRAME,LIVE_OPEN+n);
             oldBrace = liveOld(VM_FRAME,LIVE_OPEN+n);
         }
-        if (brace <= s || oldBrace <= prior || brace-i != oldBrace-j) { return false; }
-        while (i < brace) {
-            if (!liveSameToken(i,j)) { return false; }
-            i = i+1;
-            j = j+1;
+        if (brace <= s || oldBrace <= prior) { return false; }
+        if (templates) {
+            if (!liveTemplateDeclarations(i,j,brace,oldBrace)) { return false; }
+        } else {
+            if (brace-i != oldBrace-j) { return false; }
+            while (i < brace) {
+                if (!liveSameToken(i,j)) { return false; }
+                i = i+1;
+                j = j+1;
+            }
         }
         i = last+1;
         j = previous+1;
         n = n+1;
+    }
+    if (templates) {
+        return liveTemplateDeclarations(i,j,io_get(VM_FRAME,LIVE_GRAPH_END),liveOld(VM_FRAME,LIVE_GRAPH_END));
     }
     if (liveProject()) {
         // Compare through every EOF, including modules without functions
@@ -10991,7 +11028,7 @@ void liveMetrics() {
     /* ,"reused": */ irText2(2506701378319847724,58); irNum(reused);
     /* ,"proof_reused":0,"syntax_reused": */ irText4(8268498410611151148,3197812017419057893,8268577095745960354,256281986005733); irNum(reused);
     /* ,"diagnostics":[],"semantic_reused": */ irText4(8349598109620834604,3223290707803960564,7193325534099110306,4198924058717944159); irNum(reused);
-    /* ,"semantic_checked": */ irText3(7631836716063314220,7263091369010851811,7458); irNum(io_get(VM_FRAME,LIVE_COUNT)-reused);
+    /* ,"semantic_checked": */ irText3(7631836716063314220,7263091369010851811,7458); irNum(liveBodies()-reused);
 }
 
 // A native generation is lowered from the same checked instructions as
@@ -12273,7 +12310,7 @@ i32 liveReload(i32 rev) {
     }
     if (status == 2 && liveRead(0) == 10004) {
         // Leave the active mapping and all verified code intact.
-        liveSend(6,io_get(VM_FRAME,LIVE_COUNT));
+        liveSend(6,liveBodies());
         if (native) { set(VM_FRAME,LIVE_EMITTED,0); }
     } else {
         if (status != 1) { liveFailed(rev,status); return rev; }
@@ -12560,7 +12597,7 @@ i32 benchSession() {
         i32 sample=iteration-warm-2;
         if (sample>=0) {
             i32 saved=liveRead(6);
-            i32 total=io_get(VM_FRAME,LIVE_COUNT);
+            i32 total=liveBodies();
             if (saved<0 || saved>total) { return 2; }
             checked=checked+(total-saved);
             reused=reused+saved;
@@ -26898,7 +26935,17 @@ void collectTemplates() {
             // tuple or a type annotation. Keep its source modifier.
             if (polling) { set(VM_SIZE,s,1); }
         }
+        i32 opening=at();
         skipBlock();
+        if (liveMode()) {
+            // The original template has no instructions. A negative
+            // VM_END at its outer brace names the lexical closing brace.
+            // Never relocate a graph with private calls or task slots.
+            if (polling) { reject(700,s); }
+            set(VM_END,opening,1-at());
+            set(VM_FRAME,LIVE_SIMPLE,0);
+            set(VM_FRAME,LIVE_MIXED,0);
+        }
         if (mainName(s) || (irTransform() && (irTransformName(s) || irBytesName(s)))) {
             if (exported) { first = first - 1; }
             fail(400, start(first), finish(at() - 1));
@@ -45418,8 +45465,8 @@ void compile() {
         editorGraph(1,editorField(0));
         return;
     }
+    if (liveMode()) { set(VM_FRAME,LIVE_GRAPH_END,reg(LEX_NEXT)); }
     if (liveProject()) {
-        set(VM_FRAME,LIVE_GRAPH_END,reg(LEX_NEXT));
         // Only after resolving the graph and checking the current lock
         // can an interpreted project opt into single-module reuse. No old
         // snapshot without this same flag can satisfy livePlan.
@@ -45485,7 +45532,11 @@ void compile() {
         if (io_mode()==PROVE_ENTRY) { proofFrame(); }
         return;
     }
-    if (liveMode()) { return; }
+    if (liveMode()) {
+        if (reg(TEMPLATES)!=0 && liveNative()) { reject(700,reg(TEMPLATES)); }
+        set(VM_FRAME,LIVE_INSTANCES,reg(INSTANCE_COUNT));
+        return;
+    }
     if (navigating()) { navFinish(); return; }
     if (reportGraph()) { docRender(); return; }
     if (indexQuery()) { irByte(93); irByte(125); irByte(10); return; }
