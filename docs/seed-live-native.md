@@ -44,10 +44,10 @@ This profile accepts a synchronous file or project with integers,
 Booleans, `f32`, `f64`, void results, scalar constants, casts, loops,
 direct and indirect calls, contracts and ordinary proof checks.
 Internal calls can also pass and return records, fixed arrays and
-thin functions by value. A record field may contain a scalar, thin
-function, fixed array or tagged value. Array elements may also be records
-or fixed arrays. Nested `Option` and `Result` values can carry records,
-arrays and named thin callbacks.
+thin functions by value. A record field may contain another record,
+a scalar, a thin function, a fixed array or a tagged value. Array
+elements may also be records or fixed arrays. Nested `Option` and
+`Result` values can carry records, arrays and named thin callbacks.
 Use tagged types inline or define a direct alias such as
 `type Answer = Result<i32,bool>;`. Constructors, copies, pattern bindings,
 `match` and `?` all run in native code.
@@ -70,16 +70,17 @@ answer is 42. The parameter `p` is a copy, so changing its count inside
 
 ```c100
 module counters;
-struct Counter { i32 count; bool active; };
-Counter bump(Counter p){
-    if(p.active){p.count=p.count+1;}
+struct Counter { i32 count; };
+struct Panel { bool active; Counter counter; };
+Panel bump(Panel p){
+    if(p.active){p.counter.count=p.counter.count+1;}
     return p;
 }
 i32 tick(i32 n){
-    Counter c=Counter{count:n,active:true};
-    Counter updated=bump(c);
-    #check(c.count==n);
-    return updated.count;
+    Panel c=Panel{active:true,counter:Counter{count:n}};
+    Panel updated=bump(c);
+    #check(c.counter.count==n);
+    return updated.counter.count;
 }
 ```
 
@@ -132,10 +133,12 @@ an assignment evaluates its destination before the right operand.
 
 Each function may have up to 64 arguments. No main function is required.
 Imports require project mode. Every reachable module must fit this
-profile. A record can have up to 64 fields. Each fixed array occupies
-at most 256 guest cells, counting the full width of records and nested arrays.
-Direct record-valued fields, heap owners, tasks, async
-callbacks, generics, enums and foreign code are outside this profile.
+profile. A record can have up to 64 fields. Nested records count
+toward the layout depth limit of 32 and the 1,023-cell limit per stored
+record. Larger declarations are checked without allocating storage
+and cannot be used as values. Each fixed array occupies at most 256
+guest cells, counting the full width of records and nested arrays.
+Tasks, async callbacks, generics, enums and foreign code are outside this profile.
 There is no automatic interpreter fallback.
 
 The compiler lowers checked instructions into native LLVM blocks
@@ -548,9 +551,10 @@ unequal payloads, both arm orders, propagation through pending operands,
 contract traps, failed proof and layout edits, and reuse of callers across
 replacements. Tagged callback tests also exercise field updates through
 mutable views, failed steps, both arms of a result and locked imports.
-Record cases check value copies, field assignments across calls and
-propagation, empty records, 64-field stack exhaustion, scalar dispatch
-and interface changes in both root and locked imported modules.
+Record cases check nested copies, field assignments across calls and
+propagation, mutable borrows, empty records, 64-field stack exhaustion,
+scalar dispatch and interface changes in both root and locked imported
+modules.
 Array tests cover the compiler's 171-limb arithmetic, reads from
 temporary arrays, projected mutable views, full-width invalid indices,
 stack exhaustion and traps during a step. They run with O0 and O2

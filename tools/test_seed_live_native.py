@@ -568,11 +568,103 @@ quit
         source.write_text("module reject;struct Other{i32 x;};i32 main(){return 42;}"
                           "struct Hidden{"+field+" x;};")
         assert batch([exe, "--live", source], "call main\nquit\n")[1]["value"] == 42
-        if field == "Option<i32>":
+        assert batch(args, "call main\nquit\n")[1]["value"] == 42
+
+
+def nested_records(exe, source, tools):
+    # Each nested layout is declared after its parent. Assignment must
+    # preserve the pending offset across a call and copy the entire item,
+    # including the empty slot and both cells of its tagged tail.
+    program = """module nested;
+struct Outer { i64 first; Box body; u8 last; };
+struct Box { bool active; Inner item; u64 tail; };
+struct Inner { Unit blank; i8 low; i32[3] values; Option<i32> guard; };
+struct Unit {};
+Outer make(i32 n){
+    Inner x=Inner{blank:Unit{},low:-8,values:[-1,n,12],guard:Some(n)};
+    return Outer{first:-13,body:Box{active:true,item:x,tail:18446744073709551615},last:99};
+}
+void bump(mut Inner* v){
+    v.values[1]=v.values[1]+1;
+}
+i32 tick(i32 n){
+    Outer p=make(0);
+    p.body.item=make(n).body.item;
+    Outer before=p;
+    bump(&mut p.body.item);
+    #check(before.body.item.values[1]==n && p.body.item.low==-8);
+    #check(p.first==-13 && p.body.active && p.body.tail==18446744073709551615 && p.last==99);
+    #check(p.body.item.values[0]==-1 && p.body.item.values[2]==12);
+    match(p.body.item.guard){Some(k)=>{#check(k==n);} None=>{return -2;}}
+    return p.body.item.values[1];
+}
+i32 main(){return tick(41);}
+"""
+    source.write_text(program)
+    oracle(source, program, 42)
+    compiled = native(exe, source, tools)
+    vm = [exe, "--live", source]
+    commands = "call main\ncall tick 2147483647\ncall make 0\ncall bump 1\nquit\n"
+    rows = batch(compiled, commands)[1:]
+    assert rows == batch(vm, commands)[1:], rows
+    assert rows[0]["value"] == 42 and rows[1]["trap"] == "T0001"
+    assert program[rows[1]["start"]:rows[1]["end"]] == "v.values[1]+1"
+    assert all(row["error"] == "invalid scalar arguments" for row in rows[2:])
+
+    for args in (vm, compiled):
+        source.write_text(program)
+        with loan_session(args) as ask:
+            handle = ask("handle tick")["handle"]
+            assert ask("step "+handle)["value"] == 1
+            # Even a same-width edit to a leaf invalidates the interface.
+            source.write_text(program.replace("i8 low", "i16 low"))
+            rejected = ask("reload 1")
+            assert rejected["revision"] == 1 and rejected["error"] == "incompatible interface", rejected
+            assert ask("call main")["value"] == 42
+            # Retain the active nested loan on a second use, then reject
+            # the intervening write to the same field.
+            source.write_text(program.replace("bump(&mut p.body.item);",
+                "mut Inner* q=&mut p.body.item;bump(q);p.body.item.low=0;bump(q);"))
+            denied = ask("reload 1")
+            assert denied["revision"] == 1 and denied["diagnostics"][0]["code"] == "E0500", denied
+            for rev, change in ((1, "/0"), (2, "+2")):
+                text = program.replace("v.values[1]+1", "v.values[1]"+change)
+                source.write_text(text)
+                patch = ask(f"reload {rev}")
+                assert patch["ok"] and patch["revision"] == rev+1, patch
+                if args == compiled:
+                    assert patch["native_emitted"] == 1 and patch["native_reused"] == 3, patch
+                row = ask("step "+handle)
+                if rev == 1:
+                    assert row["trap"] == "T0002" and text[row["start"]:row["end"]] == "v.values[1]/0", row
+                else:
+                    assert row["value"] == 3, row
+
+    # Two 511-cell children leave one cell for a stored flag. Wider
+    # declarations consume no frame slots. Build a shared DAG reaching
+    # 2**33 cells to catch narrowing or recursive revalidation.
+    reader = "i32 read(Pair p){return p.a.lo[0];}"
+    for flag in ("u8", "u8[2]"):
+        decl = ("module layouts;struct Pair { Block a; Block b; "+flag+" extra; };"
+                "struct Block {i32[256] lo; i32[255] hi; };")
+        if flag == "u8":
+            decl += reader
+        else:
+            decl += "struct Wide0 {Pair a;Pair b;};"
+            decl += "".join(f"struct Wide{i+1} {{Wide{i} a; Wide{i} b;}};" for i in range(22))
+        text = decl+"i32 main(){return 42;}"
+        source.write_text(text)
+        oracle(source, text, 42)
+        for args in (vm, compiled):
             assert batch(args, "call main\nquit\n")[1]["value"] == 42
+        if flag == "u8":
             continue
-        failed, = batch(args, "", 1)
-        assert failed["diagnostics"][0]["code"] == "E0700", failed
+        # A declaration-only record still cannot be used as a parameter.
+        source.write_text(text+reader)
+        for args in (vm, compiled):
+            diag = batch(args, "", 1)[0]["diagnostics"][0]
+            start = len(text)+reader.index("Pair")
+            assert (diag["code"], diag["start"], diag["end"]) == ("E0200", start, start+4), diag
 
 
 @contextmanager
@@ -928,14 +1020,21 @@ i32 main(){return tick(13);}
     leaf.write_text(template)
     issue()
     assert batch(args, "call main\nquit\n")[1] == cold()
-    # The initial profile gate must check even unused nested records in
-    # imports. The interpreter's wider profile accepts this declaration.
-    template = template.replace("return n+1;", "Hidden h=Hidden{x:n+1};return h.x;")
-    leaf.write_text(template+"struct Nested { Hidden x; };")
+    # Rebuild a nested field in the shared import. Even an unused
+    # imported child must satisfy the native profile on initial load.
+    template = template.replace("return n+1;", "Nested h=Nested{item:Hidden{x:n+1}};return h.item.x;")
+    template += "struct Nested { Hidden item; };"
+    invalid = template+"struct Unused { Child child; };struct Child { Shade tint; };enum Shade { Blue };"
+    leaf.write_text(invalid)
     issue()
     assert cold()["value"] == 42
     failed, = batch(args, "", 1)
-    assert failed["diagnostics"][0]["code"] == "E0700", failed
+    diag = failed["diagnostics"][0]
+    # Publication diagnostics use byte offsets in the combined input
+    # (entry, left, leaf, right, separated by one byte).
+    prefix = len(entry.read_bytes())+len((root / "left.c100").read_bytes())+2
+    start = prefix+invalid.index("tint")
+    assert (diag["code"], diag["start"], diag["end"]) == ("E0700", start, start+4), failed
     leaf.write_text(template)
     issue()
     for index in (-1, -2):
@@ -2466,6 +2565,7 @@ def exercise(exe, folder, tools):
     floating(exe, source, tools)
     tagged(exe, source, tools)
     records(exe, source, tools)
+    nested_records(exe, source, tools)
     sequences(exe, source, tools)
     replace(exe, source, tools)
     failures(exe, source, tools)

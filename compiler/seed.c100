@@ -11056,16 +11056,31 @@ void nativeValue(i32 ty,i32 t) {
 
 void nativeRecord(i32 s) {
     i32 field=io_get(ARITY,s);
+    bool opaque=declarationOnly(STRUCT_BASE+s);
+    u64 declared=0;
     i32 width=0;
     while (field!=0) {
         i32 ty=valueType(field);
-        // internTag checks every alternative. The complete tagged
-        // width contributes to the verified offsets of later fields.
-        if (arrayType(ty) || tagged(ty) || irThin(ty)) { nativeValue(ty,field); }
+        // nativeGeneration checks every record definition once, even
+        // for forward references. internTag checks each alternative.
+        // Count the whole nested value when validating later offsets.
+        if (recordType(ty) || arrayType(ty) || tagged(ty) || irThin(ty)) { nativeValue(ty,field); }
         else { nativeScalar(ty,field); }
-        if (io_get(VM_ADDR,field)!=width) { reject(700,field); }
-        width=width+vmWidth(ty);
+        if (opaque) {
+            // defineRecord emits no VM offsets for declaration-only
+            // layouts. Recheck the full width without requesting storage.
+            u64 part=layoutCells(ty,field);
+            if (part>MAX_LAYOUT-declared) { reject(700,field); }
+            declared=declared+part;
+        } else {
+            if (io_get(VM_ADDR,field)!=width) { reject(700,field); }
+            width=width+vmWidth(ty);
+        }
         field=io_get(LINK,field);
+    }
+    if (opaque) {
+        if (declared<=cast<u64>(RECORD_VALUE_CELLS) || declared!=layoutCells(STRUCT_BASE+s,s)) { reject(700,s); }
+        return;
     }
     if (width==0) { width=1; }
     if (vmWidth(STRUCT_BASE+s)!=width) { reject(700,s); }
