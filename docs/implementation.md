@@ -1,6 +1,6 @@
 # Who builds and runs C100
 
-The Linux x86-64 default in 0.114 is the C99 driver `build/c100`.
+The Linux x86-64 default in 0.115 is the C99 driver `build/c100`.
 Use the installed self-hosted compiler for [issue #6](https://github.com/bherbruck/c100/issues/6).
 
 ```sh
@@ -61,7 +61,11 @@ Project mode pins directory handles for local modules, the standard
 library and optional locks. The checker reads the unsaved entry and
 revalidates the graph before navigation. The [MCP mode](seed-mcp.md) of the same editor
 binary adds a pinned root directory and fixed query arguments for
-checking, declaration spans and certificate issue and replay. The
+checking, declaration spans and certificate issue and replay.
+At startup the installed adapter scans the installed standard library
+and examples using the direct compiler. The planner emits one checked
+catalogue on descriptor 9. The MCP server closes that descriptor and
+answers discovery requests from the snapshot. The
 formatter comes from `tools/format.c100` and consumes a brace map from
 the compiler. Each executable links only its own LLVM object. The shell adapter `tools/direct.sh` is installed as `bin/c100` and
 invokes the planner, compiler, LLVM, GNU ld, generated application and
@@ -84,7 +88,8 @@ the compiled C100 runtime policies. Team size, growth, dispatch, failure
 selection, worker launch gates, wait retries, ordered joins and shutdown
 decisions come from this module. It also controls
 task stack reservations, rollback and release, FIFO dispatch, timer wakeups,
-cancellation, the cumulative scratch budget for foreign views and
+cancellation, single-waiter joins, result consumption,
+the cumulative scratch budget for foreign views and
 the mapping sizes and release checks for owners and foreign buffers. For loopback
 programs the [resource policy](seed-platform.md#ownership-and-waiting)
 checks keys, kinds, publication, cancellation priority and cleanup.
