@@ -25,9 +25,8 @@ output view declared `const`.
 Stages 1–3 also support [`parallel_try_map`](parallel-map.md#cooperative-cancellation)
 with the same effects, loans and limits. The [example](../examples/parallel/try_map.c100)
 uses a worker returning `Option<i32>` to cancel on negative input. Compile
-and run it with the hosted C backend. The [direct LLVM backend](seed-native.md)
-rejects this cancellable form with `E0700` and preserves any existing
-executable. It never retries using the C backend.
+and run it with the hosted C backend or use the
+[direct LLVM workers](#direct-llvm-workers).
 
 ```sh
 build/stage3 build examples/parallel/try_map.c100 --opt 2 -o build/try-batch
@@ -79,19 +78,22 @@ with this profile.
 
 ## Direct LLVM workers
 
-On Linux x86-64 the direct compiler can build synchronous `parallel_map`
-over its supported scalar views. Use the [ordinary example](../examples/parallel/batch.c100)
-with either the installed seed driver or the standalone stream compiler.
+On Linux x86-64 the direct compiler supports synchronous `parallel_map`
+and `parallel_try_map` over scalar views. Both examples work with the
+installed seed driver and the standalone stream compiler.
 
 ```sh
 build/stage3 build examples/parallel/batch.c100 --native --opt 2 -o build/batch
 build/batch
+build/stage3 build examples/parallel/try_map.c100 --native --opt 2 -o build/try-batch
+build/try-batch
 python3 tools/test_seed_parallel_native.py
 ```
 
 The generated static executable includes a typed thunk for each map.
-Each job starts with depth zero, gets one scalar by value and returns
-one scalar into private staging. Worker purity and termination, operand
+Each job starts with depth zero and gets one scalar by value. For a
+cancellable job the thunk checks the `Option` tag first. Only `Some`
+has a payload to stage. Worker purity and termination, operand
 types and both loans are checked before emission. The view expressions
 and worker count are evaluated once in source order. Run-time checks
 include equal lengths, the 65,536-job ceiling, the 1–16 worker bound,
@@ -111,8 +113,9 @@ widths the generated program uses these Linux primitives.
   with `read`. The parent sets the release gate only after every launch
   succeeds, then closes the last writer. A partial launch releases the
   children with the gate closed. No job runs on a partial launch.
-* Atomic fetch-add assigns consecutive indices. A trapped worker sets
-  the counter's stop bit and records the index, trap code and source
+* Atomic fetch-add assigns consecutive indices. A trap or `None` sets
+  the same stop bit in the counter. Each worker records its failing
+  index and either a cancellation marker or the original trap code and
   span. New claims observe the stop bit and perform no more jobs.
   Already claimed jobs finish in isolation. The parent retries interrupted
   `wait4` calls, joins every launched PID and selects the failure with
@@ -122,6 +125,14 @@ widths the generated program uses these Linux primitives.
   and a final failure check. Resource failures, abnormal worker exits
   or failed joins trap with T0007 at the map expression. The direct
   backend keeps the destination unchanged on all of these paths.
+
+For either pool width, a successful `parallel_try_map` returns
+`Ok(count)` after committing every result. A valid empty input returns
+`Ok(0)`. If the earliest unsuccessful job cancelled, the caller gets
+`Err(index)` relative to its view and the destination stays unchanged.
+If it trapped, the original trap and span take precedence over any later
+cancellation. A resource failure takes precedence over job outcomes.
+The ordinary `Result` representation supports both `match` and `?`.
 
 Process workers require a single-threaded standalone executable, ordinary
 child reaping and access to the above system calls plus `pipe`, `close`
@@ -133,6 +144,7 @@ to request ordered local execution.
 The [direct test](../tools/test_seed_parallel_native.py) compares the
 interpreter, three self-hosted stages and the stream compiler. It checks
 race ordering and exact spans at both optimization levels. Separate
-instrumented runs inspect the destination before a failing program exits.
+instrumented runs force the later job to signal its failure before
+the earlier job runs and inspect the destination before a trap exits.
 The test uses host-side `strace` syscall injection to exercise resource
 failures, partial launch, interrupted waits, cleanup and reaping.
