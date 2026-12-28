@@ -21,6 +21,9 @@ comparison compilers.
 
 ## Edit latency protocol
 
+The [0.124 compiler edit](compiler-0.124.md) reports paired first results,
+body reuse, memory, rollback and phase costs for all 1,959 functions.
+
 See [the 0.98 compiler edit](../docs/0.98.md#measure-the-compiler-editing-itself)
 for the installed VM and C99 interpreter on the same lexer change.
 
