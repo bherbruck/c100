@@ -119,6 +119,27 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
                     "bytes[255]=42;#check(bytes.len==256);return cast<i32>(bytes[255]);}")
     compare(path, out, 42)
 
+    # Two full literal tables once exhausted 1024 temporaries. Their
+    # aggregate storage still counts, so four tables must be rejected.
+    tables = [f"u64[256] tab{i}=[{items}];" for i in range(4)]
+    path.write_text("module tables; i32 main(){" + "".join(tables[:2]) +
+                    "u64[2] limits=[00042,18446744073709551615];"
+                    "#check(limits[1]==18446744073709551615);"
+                    "return cast<i32>(tab0[0]+tab1[1]+limits[0]-1);}")
+    compare(path, out, 42)
+    path.write_text("module tables; i32 main(){" + "".join(tables) + "return 0;}")
+    check(path, "E0200", STAGES[1:])
+
+    # Exercise the actual CRC tables and gzip algorithm without asking
+    # the seed for the original module's wider termination proofs. Keep
+    # every call, contract, invariant and bounds check in this fixture.
+    source = (ROOT / "std/compress.c100").read_text().replace("module std.compress;", "module compress;")
+    source = "\n".join(line for line in source.splitlines() if not line.strip().startswith("#decreases"))
+    (work / "compress.c100").write_text(source.replace("#terminates", ""))
+    app = (ROOT / "examples/compress.c100").read_text().replace("import std.compress;", "import compress;")
+    path.write_text(app.replace("#terminates", ""))
+    compare(path, out)
+
     # Evaluate the base before its index, then check the index before
     # producing a store value. Length queries still evaluate the base.
     for body, trap in [
@@ -151,6 +172,9 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
         ("auto a=[1,2];a.len=0;", "E0400"),
         ("i32[1] a=[1,2];", "E0400"),
         ("u8[2] a=[1,256];", "E0401"),
+        ("u64[1] a=[18446744073709551616];", "E0401"),
+        ("i8[1] a=[128];", "E0401"),
+        ("bool[2] a=[1,0];", "E0400"),
         ("auto a=[1];auto b=[2,3];a=b;", "E0400"),
         ("auto a=[1];#check(a==a);", "E0400"),
         ("auto a=[1];auto b=a.wrong;", "E0400"),

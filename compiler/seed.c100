@@ -1890,10 +1890,20 @@ i32 recordValue(i32 t) {
     return dest;
 }
 
+// Literal tables need one array temporary, not one extra scalar per
+// cell. Emit only plain integer digits directly. For every other array,
+// retain the ordered evaluation of calls, reads, conversions and traps.
 i32 arrayValue(i32 t) {
+    i32 elem = arrayElement(valueType(t));
     i32 item = io_get(LEFT, t);
-    while (item != 0) {
-        i32 v = emit(item, arrayElement(valueType(t)));
+    bool table = integerWidth(elem) != 0;
+    while (table && item != 0) {
+        table = kind(item) == INT;
+        item = io_get(NEXT, item);
+    }
+    item = io_get(LEFT, t);
+    while (!table && item != 0) {
+        i32 v = emit(item, elem);
         set(OPERAND, item, v);
         item = io_get(NEXT, item);
     }
@@ -1901,7 +1911,10 @@ i32 arrayValue(i32 t) {
     put(123); put(123);
     item = io_get(LEFT, t);
     while (item != 0) {
-        temp(io_get(OPERAND, item));
+        if (table) {
+            set(VALUE, item, elem);
+            emitLiteral(elem, item, 0);
+        } else { temp(io_get(OPERAND, item)); }
         item = io_get(NEXT, item);
         if (item != 0) { put(44); }
     }
