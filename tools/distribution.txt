@@ -328,6 +328,7 @@
 - docs/0.94.md
 - docs/0.95.md
 - docs/0.96.md
+- docs/0.97.md
 - docs/acceptance.md
 - docs/addendum-001.md
 - docs/affine-certificate.md

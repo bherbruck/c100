@@ -1,6 +1,6 @@
 # Who builds and runs C100
 
-The Linux x86-64 default in 0.96 is the C99 driver `build/c100`.
+The Linux x86-64 default in 0.97 is the C99 driver `build/c100`.
 Use the installed self-hosted compiler for [issue #6](https://github.com/bherbruck/c100/issues/6).
 
 ```sh
@@ -71,7 +71,8 @@ LLVM PIC lowering and GNU ld to create the library. The package includes
 services. The [installed self-rebuild](direct-dist.md#rebuild-an-installed-compiler-and-tools)
 compiles `tools/pack-ir.c100` to check the emitter templates and
 the compiled C100 runtime policies. Team size, growth, dispatch, failure
-selection and shutdown decisions come from this module. It also controls
+selection, worker launch gates, wait retries, ordered joins and shutdown
+decisions come from this module. It also controls
 task stack reservations, rollback and release, FIFO dispatch, timer wakeups,
 cancellation, the cumulative scratch budget for foreign views and
 the mapping sizes and release checks for owners and foreign buffers. The
@@ -87,7 +88,12 @@ file utilities listed in the package guide. The [isolated repack check](../.gith
 audits those executions for an extracted archive and a source checkout.
 The source upgrade takes only the compiler and planner from the trusted
 installation. It rebuilds and compares the new compiler and tools in a
-private directory before publishing the tar file.
+private directory before publishing the tar file. The installed
+`dist` command also compiles `tools/gzip.c100` with each compiler,
+compares the two compressed outputs and decodes the complete tar before
+publishing via GNU `ln -T`. It takes a trusted checkout only when the
+caller supplies `--from`. The C file adapter remains exclusive to
+hosted packaging.
 
 ## How the other paths differ
 
@@ -183,7 +189,7 @@ the installed products from [the package manifest](../tools/distribution.txt).
 | tools | `accept.c100 bench.c100 ci.c100 direct.c100 dist.c100 lock.c100 manifest.c100 pack-ir.c100 package.c100 rebuild.c100` | C100 | Project, measurement, build, validation and archive policies. |
 | tools | `cert.c100 derive.c100 decimal.c100 ieee.c100 rounding.c100` | C100 | Certificate kernel and constructor, decimal reference, arithmetic and rounding evidence. |
 | tools | `discover.c100 doc.c100 editor.c100 format.c100 fuzz.c100 lsp.c100 mcp.c100 schedule.c100` | C100 | Discovery, rendering, campaigns, protocol handling and schedule exploration. |
-| tools | `gzip.c100` | C100 | Compress release tar streams. |
+| tools | `gzip.c100` | C100 | Compress tar streams and verify standalone gzip output. |
 | examples | `gunzip.c100` | C100 | Decode the gzip stream with std.compress for package verification. |
 | tools | `gzip_host.c verify_package.c` | Port | Replace hosted file streaming and tar comparison with C100 file APIs. |
 | std | `async.c100 channels.c100 core.c100 io.c100 mem.c100 net.c100 slice.c100 stream.c100` | C100 | Library types, memory, tasks and stream operations. |
