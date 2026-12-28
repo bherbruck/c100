@@ -64,6 +64,7 @@
 - bootstrap/native.c
 - bootstrap/ownership.c
 - bootstrap/package.c
+- bootstrap/packed.h
 - bootstrap/parse.c
 - bootstrap/patch.c
 - bootstrap/patch.h
@@ -336,6 +337,7 @@
 - tools/test_order_certificate.py
 - tools/test_package.py
 - tools/test_package_gzip.py
+- tools/test_packed.py
 - tools/test_patch.py
 - tools/test_position.py
 - tools/test_proof.py

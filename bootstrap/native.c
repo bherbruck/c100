@@ -271,8 +271,9 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
     BuildCache *cache = NULL;
     FILE *file = fopen(ll, "w");
     if (!file) { perror("c100: IR"); goto done; }
+    bool packed = false;
     if (selected) emit_selected(p,file,selected);
-    else if (o->core && !strcmp(o->opt,"2")) emit_core_optimized(p,file,o->target);
+    else if (o->core && !strcmp(o->opt,"2")) packed = emit_core_optimized(p,file,o->target);
     else emit_llvm(p, file, o->host != NULL, o->shared, o->core, o->target);
     int bad = ferror(file);
     if (fclose(file) || bad) { fputs("c100: failed writing IR\n", stderr); goto done; }
@@ -305,6 +306,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         unsigned at = 12;
         if (!strcmp(p->entry->decl->name,"transform_main"))
             cmd[at++] = "-DC100_CORE_TRANSFORM";
+        if (packed) cmd[at++] = "-DC100_CORE_PACKED";
         if (arm) {
             cmd[at++] = "--target=" C100_AARCH64;
             cmd[at++] = "-fuse-ld=lld";

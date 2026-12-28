@@ -253,3 +253,20 @@ from the last definitions in the same block. It rejects indirect writes,
 escaping frame addresses, loops, captures, effects and other calls.
 [Regression tests](../tools/test_recursion.py) check selection, arithmetic
 traps, exact capacities, depth and output rollback.
+
+## Compact byte staging
+
+An optimized transform can keep the two staged byte buffers contiguous
+in scratch. The runtime reserves the same cell count as before, checks all
+four caller ranges, copies input and initial output, and publishes only on
+success. Slice descriptors remain pairs of cells. Views and indexes use
+one-byte stride for this mode. Indexed loads zero-extend a single byte.
+
+[Selection](../bootstrap/packed.h) checks the entire program, including
+unreachable functions. Only scalar values, byte slices, their views and
+direct calls operating on those representations are eligible. An IR check
+tracks both cells of each descriptor, the type of each address and each
+callee signature. Arrays, other pointer origins, escaped index addresses,
+unsupported constructs and oversized bodies keep ordinary staging.
+[Tests](../tools/test_packed.py) compare both paths at scratch boundaries
+and on traps and verify which layout each compilation used.

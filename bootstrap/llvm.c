@@ -1,10 +1,16 @@
 #include "patch.h"
 #include <inttypes.h>
 #include <string.h>
+#include "packed.h"
 
 /* Value names are local to one function. All accesses use explicit offsets
    without inbounds, aliasing or signed overflow assumptions. */
-typedef struct { FILE *out; unsigned id; bool core, async, patch; } Emitter;
+typedef struct {
+    FILE *out;
+    unsigned id;
+    bool core, async, patch, packed;
+    bool byte_index[PACKED_CELLS];
+} Emitter;
 #define line(...) fprintf(e->out, __VA_ARGS__)
 
 static unsigned ptr(Emitter *e, unsigned offset) {
@@ -197,7 +203,17 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
             d = ++e->id;
             line("  %%v%u = inttoptr i64 %%v%u to ptr\n", d, b);
         } else d = ptr(e, x.dst);
-        move_bytes(e,reg_ptr(d),reg_ptr(a),x.imm*8);
+        if (e->packed && x.op==K_LOAD && e->byte_index[x.a]) {
+            unsigned byte=++e->id;
+            line("  %%v%u = load i8, ptr %%v%u, align 1\n",byte,a);
+            line("  %%v%u = zext i8 %%v%u to i64\n",z,byte);
+            line("  store i64 %%v%u, ptr %%v%u\n",z,d);
+        } else if (e->packed && x.op==K_STORE && e->byte_index[x.dst]) {
+            unsigned value=++e->id;
+            line("  %%v%u = load i64, ptr %%v%u\n",value,a);
+            line("  %%v%u = trunc i64 %%v%u to i8\n",z,value);
+            line("  store i8 %%v%u, ptr %%v%u, align 1\n",z,d);
+        } else move_bytes(e,reg_ptr(d),reg_ptr(a),x.imm*8);
         break;
     case K_INDEX: case K_VIEW: {
         unsigned base = load(e, x.a), len = load(e, x.a+1), lo = load(e, x.b);
@@ -210,7 +226,7 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
             store(e, x.dst+1, size);
         } else fail_if(e, compare(e, "uge", 64, lo, len), BOUNDS, x.span);
         unsigned off = ++e->id;
-        line("  %%v%u = mul i64 %%v%u, %" PRIu64 "\n", off, lo, x.imm*8);
+        line("  %%v%u = mul i64 %%v%u, %" PRIu64 "\n", off, lo, x.imm*(e->packed ? 1 : 8));
         line("  %%v%u = add i64 %%v%u, %%v%u\n", z, base, off);
         store(e, x.dst, z);
         break;
@@ -494,8 +510,9 @@ static void coroutine(Emitter *e, Function *f) {
          "  unreachable\n",EXECUTOR);
 }
 
-static void module(Program *p, FILE *out, bool host, bool shared, bool core, const bool *selected, const char *target, bool optimize) {
-    Emitter state = {out,0,core,false,selected!=NULL}, *e = &state;
+static bool module(Program *p, FILE *out, bool host, bool shared, bool core, const bool *selected, const char *target, bool optimize) {
+    bool packed = optimize && packed_program(p);
+    Emitter state = {.out=out,.core=core,.patch=selected!=NULL,.packed=packed}, *e = &state;
     line("target triple = \"%s\"\n"
          "declare void @%s(ptr,ptr,i64,i1)\n"
          "declare ptr @rt_enter(ptr,i32,i64,i64)\ndeclare void @rt_leave(ptr)\n"
@@ -531,6 +548,11 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
     for (Function *f = p->first; f; f = f->next) {
         if (selected && !selected[f->id]) continue;
         e->id = 0;
+        if (packed) {
+            memset(e->byte_index,0,sizeof e->byte_index);
+            for (unsigned i=0; i<f->count; ++i)
+                if (f->code[i].op==K_INDEX) e->byte_index[f->code[i].dst]=true;
+        }
         /* Clang's -ffreestanding applies to C, not prebuilt IR. Prevent
          * loop/store idioms from introducing external libc calls. */
         line("define %svoid @f%u(ptr %%m, ptr %%out, ptr %%args)%s {\n",
@@ -583,7 +605,7 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
                  f->origin.start,f->origin.end);
         line("}\n");
     }
-    if (selected) return;
+    if (selected) return false;
     if (core) {
         line("define hidden void @c100_core_entry(ptr %%m, ptr %%out, ptr %%args) \"no-builtins\" {\n"
              "  call void @f%u(ptr %%m, ptr %%out, ptr %%args)\n  ret void\n}\n", p->entry->id);
@@ -613,6 +635,7 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
              "  %%env = alloca i64\n  store i64 0, ptr %%env\n"
              "  call void @f%u(ptr %%m, ptr %%out, ptr %%env)\n  ret void\n}\n", p->entry->id);
     }
+    return packed;
 }
 
 static const char *triple(const char *target) {
@@ -623,8 +646,8 @@ void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core, const c
     module(p,out,host,shared,core,NULL,triple(target),false);
 }
 
-void emit_core_optimized(Program *p, FILE *out, const char *target) {
-    module(p,out,false,false,true,NULL,triple(target),true);
+bool emit_core_optimized(Program *p, FILE *out, const char *target) {
+    return module(p,out,false,false,true,NULL,triple(target),true);
 }
 
 void emit_selected(Program *p, FILE *out, const bool *selected) {

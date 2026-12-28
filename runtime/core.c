@@ -155,9 +155,17 @@ int c100_run(uint64_t *scratch, size_t cells, const uint8_t *input, size_t count
     m.failure=&failure;
     if (__builtin_setjmp(m.continuation)) return failure;
 #endif
-    for (size_t i=0; i<count; ++i) scratch[i]=input[i];
+    /* Compact staging changes the element stride only. Keep the same
+     * scratch reservation, rollback boundary and output initialization. */
+#if defined(C100_CORE_PACKED) && defined(C100_CORE_TRANSFORM)
+    typedef uint8_t Element;
+#else
+    typedef uint64_t Element;
+#endif
+    Element *staged = (Element *)scratch;
+    for (size_t i=0; i<count; ++i) staged[i]=input[i];
 #if defined(C100_CORE_TRANSFORM)
-    uint64_t *dest = scratch + count;
+    Element *dest = staged + count;
     for (size_t i=0; i<capacity; ++i) dest[i]=output[i];
     m.used += capacity;
     uint64_t args[] = {0,(uintptr_t)scratch,count,(uintptr_t)dest,capacity};
