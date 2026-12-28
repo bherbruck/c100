@@ -116,6 +116,38 @@ invoke:
   store i32 %index, ptr %record""")
 
 
+def repeated(rounds):
+    # Each round grows, shrinks, cancels and changes the job and input.
+    # The later trap is suppressed by the earlier None even on a race.
+    return """module repeated;
+#pure #terminates Option<u32> pick(u32 x) #requires(x!=99) {
+    if(x==0){return None;}
+    return Some(x);
+}
+#pure #terminates u32 identity(u32 x){return x;}
+i32 main(){
+    u32[4] input=[6,0,99,44];
+    u32[4] output=[1,2,3,4];
+    u32 i=0;
+    while(i<ROUNDS){
+        input[0]=i+100;
+        output[0]=1;
+        auto result0=parallel_try_map(view(input,0,3),view_mut(output,0,3),pick,3);
+        match(result0){
+            Ok(n)=>{return 1;}
+            Err(k)=>{#check(k==1 && output[0]==1);}
+        }
+        parallel_map(view(input,0,4),view_mut(output,0,4),identity,16);
+        #check(output[0]==i+100 && output[1]==0 && output[2]==99 && output[3]==44);
+        parallel_map(view(input,2,4),view_mut(output,0,2),identity,2);
+        #check(output[0]==99 && output[1]==44 && output[2]==99 && output[3]==44);
+        i=i+1;
+    }
+    return 42;
+}
+""".replace("ROUNDS", str(rounds))
+
+
 def cases():
     yield from depth_cases()
     yield "packed", PACKED, 42
@@ -152,13 +184,15 @@ def inject(folder, exe, fault, workers, text):
     # cleanup after a partial launch, and the first wait interrupted.
     log = folder / "trace"
     attempt = subprocess.run(["strace", "-qq", "-o", log, "-e",
-                              "trace=mmap,munmap,pipe,close,fork,wait4", "-e", "inject="+fault,
+                              "trace=mmap,munmap,pipe,close,fork,wait4,socketpair,read,sendto,shutdown", "-e", "inject="+fault,
                               exe], capture_output=True, timeout=15)
     trace = log.read_text()
     assert "INJECTED" in trace, trace
     launched = re.findall(r"^fork\(\)\s+= (\d+)$", trace, re.M)
     reaped = re.findall(r"^wait4\((\d+),.* = \1$", trace, re.M)
     assert len(launched) == workers and launched == reaped, trace
+    if workers < 3:
+        assert "sendto(" not in trace, trace  # no work during partial startup
     if "EINTR" in fault:
         assert (attempt.returncode, attempt.stdout, attempt.stderr) == (0, b"0\n", b"")
     else:
@@ -192,6 +226,92 @@ continue:
     return ir.replace(report, check) + b"\n@watched = internal global ptr null\n"
 
 
+def counts(folder, exe, expected, wanted, isolated=False):
+    log = folder / "startup.log"
+    p = subprocess.run(["strace", "-qq", "-o", log, "-e",
+                        "trace=socketpair,fork,wait4,shutdown,close,mmap,munmap,clone,clone3",
+                        exe], capture_output=True, timeout=45)
+    assert (p.returncode, p.stdout, p.stderr) == (0, expected, b""), p
+    trace = log.read_text()
+    launched = re.findall(r"^fork\(\)\s+= (\d+)$", trace, re.M)
+    reaped = re.findall(r"^wait4\((\d+),.* = \1$", trace, re.M)
+    assert "clone" not in trace and len(launched) == wanted and launched == reaped, trace
+    if isolated:
+        assert "socketpair" not in trace
+    else:
+        assert trace.count("socketpair(") == trace.count("shutdown(") == wanted, trace
+        assert trace.count("close(") == 2 * wanted, trace
+        assert trace.count("mmap(") == trace.count("munmap(") == int(wanted > 0), trace
+
+
+def pool_pressure(folder, stream, tools):
+    short = repeated(3).encode()
+    long = repeated(1024).encode()
+    src = folder / "reuse.c100"
+    src.write_bytes(short)
+    assert run(ZERO, "run", src, "--print-result") == (b"42\n", b"")
+    assert command([stream, "--interpret"], short) == b"42\n"
+    pooled = command([stream, "--print-result"], long)
+    isolated = command([stream, "--isolated-result"], short)
+    assert b"@poolWorker" in pooled and b"@batchChild" not in pooled
+    assert b"@poolWorker" not in isolated and b"@batchChild" in isolated
+    # Hold job one only in the cancellable call. Force the losing trap
+    # every round. Repeated recovery must reuse a clean stack and never
+    # leak that failure into the next smaller or larger batch.
+    reversed_ir = force_reverse_completion(pooled).replace(
+        b"%hold = icmp eq i32 %index, 1",
+        b"%later = icmp eq i32 %index, 1\n  %attempt = icmp eq i64 %n, 3\n"
+        b"  %hold = and i1 %later, %attempt")
+    serial = command([stream, "--print-result"], BATCH.replace("add_five, 3", "add_five, 1").encode())
+    entry = BATCH.replace("i32 main", "async i32 go").encode()
+    asynchronous = command([stream, "--async", "go", "--print-result"], entry)
+    for level in (0, 2):
+        for module, label in [(pooled, "reuse"), (reversed_ir, "recover")]:
+            _, exe = compile_module(folder, label, module, level, tools)
+            counts(folder, exe, b"42\n", 4)
+        _, fresh = compile_module(folder, "fresh", isolated, level, tools)
+        counts(folder, fresh, b"42\n", (3+4+2)*3, isolated=True)
+        _, single = compile_module(folder, "single", serial, level, tools)
+        counts(folder, single, b"0\n", 0)
+        _, task = compile_module(folder, "task", asynchronous, level, tools)
+        assert run(task) == (b"0\n", b"")
+    raw = command([stream, "--isolated"], BATCH.encode())
+    _, quiet = compile_module(folder, "quiet", raw, 0, tools)
+    counts(folder, quiet, b"", 3, isolated=True)
+    nested = BATCH.replace("return x + 5;", "u32[1] a=[x];u32[1] b=[0];"
+                           "parallel_map(view(a,0,1),view_mut(b,0,1),add_five,1);return b[0];")
+    for option in ("--isolated", "--print-result"):
+        assert command([stream, option], nested.encode(), 1).startswith(b"E0600 at [")
+    for option in ("--c-imports", "--compiler", "--linux-loopback"):
+        assert command([stream, option], BATCH.encode(), 1).startswith(b"E0600 at [")
+
+
+def pooled_faults(folder, ir, text, level, tools):
+    _, raw = compile_module(folder, "pool", ir, level, tools)
+    observed_ir = watch_output(ir)
+    _, observed = compile_module(folder, "observed", observed_ir, level, tools)
+    # Abrupt worker death before acknowledgment must cause T0007,
+    # even when every index could have been computed by another worker.
+    marker = b"  call void @batchWork(i32 %caller, ptr %job, ptr %src, ptr %staged"
+    assert observed_ir.count(marker) == 1
+    broken = observed_ir.replace(marker, b"  call void @exit(i32 2)\n" + marker)
+    _, abnormal = compile_module(folder, "abnormal", broken, level, tools)
+    first = text.index("parallel_")
+    last = text.index(";", first)
+    assert command([abnormal], status=101) == f"T0007 at [{first},{last})\n".encode()
+    for fault, workers in (("mmap:error=ENOMEM", 0), ("socketpair:error=EMFILE", 0),
+                           ("fork:error=EAGAIN:when=2", 1), ("close:error=EIO:when=2", 2),
+                           ("read:error=EIO:when=2", 2), ("sendto:error=EIO:when=2", 3),
+                           ("read:error=EIO:when=5", 3), ("read:error=EINTR:when=4", 3),
+                           ("sendto:error=EINTR:when=2", 3)):
+        inject(folder, observed, fault, workers, text)
+    # Shutdown follows the last committed batch. Failures here affect
+    # process status and still require complete child reaping.
+    for fault in ("shutdown:error=EIO:when=2", "close:error=EIO:when=4",
+                  "wait4:error=EINTR:when=1", "wait4:error=ECHILD:when=1", "munmap:error=ENOMEM"):
+        inject(folder, raw, fault, 3, text)
+
+
 def exercise(folder, stream, tools):
     src = folder / "map.c100"
     for name, text, expected in cases():
@@ -203,6 +323,7 @@ def exercise(folder, stream, tools):
         else:
             assert reference == (f"{expected}\n".encode(), b"")
         ir = command([stream, "--print-result"], text.encode())
+        isolated = command([stream, "--isolated-result"], text.encode())
         for cc in SEEDS:
             assert command([cc, "emit-llvm", src, "--print-result"]) == ir
         for level in (0, 2):
@@ -211,16 +332,21 @@ def exercise(folder, stream, tools):
                 assert run(exe, status=status) == reference, (name, level)
             if name in ("cancel", "trap-first", "cancel-twice", "trap-twice",
                         "packed-cancel", "packed-trap", "depth-cancel", "depth-trap"):
-                race = force_reverse_completion(watch_output(ir, name.startswith("packed-")))
-                _, reversed_order = compile_module(folder, "reverse", race, level, tools)
-                assert run(reversed_order, status=status) == reference, (name, level)
+                for variant in (ir, isolated):
+                    race = force_reverse_completion(watch_output(variant, name.startswith("packed-")))
+                    _, reversed_order = compile_module(folder, "reverse", race, level, tools)
+                    assert run(reversed_order, status=status) == reference, (name, level)
             if name in ("ordered", "one", "pool", "cancel"):
                 _, observed = compile_module(folder, "watch", watch_output(ir), level, tools)
                 assert run(observed, status=status) == reference
+            _, fresh = compile_module(folder, "isolated", isolated, level, tools)
+            assert run(fresh, status=status) == reference, ("isolated", name, level)
             if name in ("pool", "cancel"):
+                pooled_faults(folder, ir, text, level, tools)
                 # An abnormal worker exit invalidates all staged output
                 # even when another worker has completed every job.
-                observed_ir = watch_output(ir)
+                observed_ir = watch_output(isolated)
+                _, observed = compile_module(folder, "old-watch", observed_ir, level, tools)
                 marker = b"done:\n  call void @exit(i32 0)\n  unreachable\nerror:"
                 assert observed_ir.count(marker) == 1
                 abnormal = observed_ir.replace(marker, marker.replace(b"i32 0", b"i32 2"))
@@ -257,7 +383,8 @@ def main():
         compiler = command([SEEDS[-1], "emit-llvm", ROOT / "compiler/seed.c100", "--compiler"])
         _, stream = compile_module(folder, "compiler", compiler, 0, tools)
         exercise(folder, stream, tools)
-    print("Direct serial and process workers, ordered cancellation, traps, cleanup and rollback passed")
+        pool_pressure(folder, stream, tools)
+    print("Direct serial, pooled and isolated workers, ordered cancellation, traps, cleanup and rollback passed")
 
 
 if __name__ == "__main__":
