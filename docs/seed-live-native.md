@@ -43,8 +43,9 @@ uses the same line protocol, revision check and interface rules.
 This profile accepts a synchronous file or project with integer and
 Boolean values, void results, scalar constants, casts, loops, direct
 calls, contracts and ordinary proof checks. Internal calls can also pass
-and return nested `Option` and `Result` values over integers and Booleans.
-Use the types inline or define a direct alias such as
+and return flat records whose fields are integers or Booleans. Nested
+`Option` and `Result` values can carry these records or scalars.
+Use tagged types inline or define a direct alias such as
 `type Answer = Result<i32,bool>;`. Constructors, copies, pattern bindings,
 `match` and `?` all run in native code.
 
@@ -59,17 +60,47 @@ Option<i32> next(i32 x){return Some(find(x)?+1);}
 i32 read(i32 x){match(next(x)){Some(n)=>{return n;}None=>{return -1;}}}
 ```
 
+For a record example, save this module and try `call tick 41`. The
+answer is 42. The parameter `p` is a copy, so changing its count inside
+`bump` leaves the original count in `tick` unchanged.
+
+```c100
+module counters;
+struct Counter { i32 count; bool active; };
+Counter bump(Counter p){
+    if(p.active){p.count=p.count+1;}
+    return p;
+}
+i32 tick(i32 n){
+    Counter c=Counter{count:n,active:true};
+    Counter updated=bump(c);
+    #check(c.count==n);
+    return updated.count;
+}
+```
+
+Editing `+1` to `+2` and sending `reload 1` republishes just `bump`.
+The same call then returns 43. Changing a field name, type or position
+changes the interface, even if the total size stays the same. Start
+a fresh session for those changes. The live protocol rejects record
+arguments and results, including records with just one field.
+
 Each function may have up to 64 arguments. No main function is required.
 Imports require project mode. Every reachable module must fit this
-profile. Arrays, pointers, tasks, callbacks, generics, records, enums,
-floating point and foreign code are outside this profile.
+profile. A record can have up to 64 fields. Nested records and tagged
+fields are outside this profile, as are arrays, pointers, tasks,
+callbacks, generics, enums, floating point and foreign code.
 There is no automatic interpreter fallback.
 
 The compiler lowers checked instructions into native LLVM blocks
 with direct branches and calls. It preserves the interpreter's evaluation
 order, short circuiting, checked widths, contract sites, 512-frame
 call limit, 262,144-cell value stack and 10,000,000-instruction call
-budget. Each tagged value occupies the width of its largest alternative
+budget. Each record field occupies one cell. An empty record occupies
+one placeholder cell. A field assignment reserves the same stack slot
+as the interpreter across evaluation of the right operand. The compiler
+knows the field's frame offset, so no address enters that slot.
+Each tagged value occupies the width of its largest alternative
 plus one tag cell. Propagation preserves the error payload even when
 the success type changes size. It discards partial expressions and runs
 the enclosing function's postconditions before returning. Each
@@ -245,8 +276,11 @@ cases against stage zero and checks VM-specific resource limits against
 the direct interpreter. Tagged cases cover nested and unequal payloads,
 both arm orders, propagation through pending operands, contract traps,
 failed proof and layout edits, and reuse of callers across replacements.
-It exercises rollback after failed calls,
-failed publication, descriptor exhaustion and a successful linker exit
+Record cases check value copies, field assignments across calls and
+propagation, empty records, 64-field stack exhaustion, scalar dispatch
+and interface changes in both root and locked imported modules.
+The suite exercises rollback after failed calls, failed publication,
+descriptor exhaustion and a successful linker exit
 with no executable. Syscall traces check the actual LLVM function
 definitions, executable probes and native calls. The suite also injects
 an empty patch, moves trap sites, edits dependencies and checks stable
