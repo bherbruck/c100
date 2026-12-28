@@ -5026,16 +5026,37 @@ bool atMost(i32 t, u64 limit, i32 depth) {
 // LEFT of a projection is an expression, never a length binding.
 bool arrayField(i32 t) { return kind(t) == 46 && arrayType(valueType(t)); }
 
-// On failure ? returns immediately. With no enclosing postcondition,
-// either tag of a named value or a checked direct call is safe.
-bool checkedTry(i32 operand) {
-    if (kind(operand) != ID && (kind(operand) != 40 || !directName(io_get(LEFT, operand)))) {
-        return false;
+// A failed propagation reaches the enclosing postconditions even when
+// it is nested inside another constructor or call. Accept only literal
+// truth or an exact Boolean parameter required on entry. Postconditions
+// read the snapshot taken before any parameter assignment, including
+// when called from the loop checker. Never assume an explicit result.
+bool propagationPost(i32 predicate,i32 clauses) {
+    if (kind(predicate)==TRUE) { return true; }
+    if (kind(predicate)!=ID || valueType(predicate)!=BOOL) { return false; }
+    i32 binding=io_get(LEFT,predicate);
+    if (io_get(SYMBOL,binding)!=ID || io_get(ARITY,binding)<=0) { return false; }
+    while (clauses!=0) {
+        proofStep(0);
+        i32 root=io_get(LEFT,clauses);
+        if (kind(clauses)==REQUIRES && kind(root)==ID && io_get(LEFT,root)==binding) { return true; }
+        clauses=io_get(RIGHT,clauses);
     }
-    i32 clause = io_get(ARITY, reg(CURRENT) - 1);
-    while (clause != 0) {
-        if (kind(clause) == ENSURES) { return false; }
-        clause = io_get(RIGHT, clause);
+    return false;
+}
+
+// This checks the failure edge only. Both safety walks also visit the
+// operand, including every evaluated payload and callee precondition.
+bool checkedTry(i32 operand) {
+    i32 k=kind(operand);
+    if (k!=ID && (k!=40 || !directName(io_get(LEFT,operand))) &&
+        !compatibleTag(k,valueType(operand))) { return false; }
+    i32 first=io_get(ARITY,reg(CURRENT)-1);
+    i32 clause=first;
+    while (clause!=0) {
+        proofStep(0);
+        if (kind(clause)==ENSURES && !propagationPost(io_get(LEFT,clause),first)) { return false; }
+        clause=io_get(RIGHT,clause);
     }
     return true;
 }
@@ -14438,7 +14459,11 @@ void ivClose(i32 s,i32 body) {
             if (kind(i)==63) { return; }
             i=i+1;
         }
-        if (batchScalar(io_get(SYMBOL,s))) { ivPut(f,9,reg(LAST_EXPR)); }
+        i32 root=reg(LAST_EXPR);
+        if (batchScalar(io_get(SYMBOL,s))) { ivPut(f,9,root); }
+        // A negative field is only a known constructor tag. Never
+        // substitute its payload or evaluate it in a different scope.
+        if (compatibleTag(kind(root),io_get(SYMBOL,s))) { ivPut(f,9,-root); }
     }
 }
 
@@ -14854,7 +14879,7 @@ i32 ivCall(i32 t,i32 depth) {
         q=io_get(RIGHT,q);
     }
     i32 value=0;
-    bool inlineCall=fresh && outer && ivFn(child,9)!=0 && pure;
+    bool inlineCall=fresh && outer && ivFn(child,9)>0 && pure;
     if (terminating(ivFn(caller,0)) && !terminating(s) && !handle(valueType(t))) {
         if (inlineCall) { i32 selected=ivSelect(t,IV_CALL_TOTAL,t); }
         else { ivGuard(t,IV_CALL_TOTAL,0); }
@@ -15062,15 +15087,33 @@ i32 ivExpr(i32 t,i32 depth) {
         if (op==63) {
             i32 saved=iv(IV_CHAIN);
             i32 test=0;
-            if (ignored!=0 && ivTerm(ignored,0)==IV_VAR) {
-                test=ivNew(IV_VAR,-3,ignored,BOOL,a);
-                ivLearn(IV_SOURCE,test,t,0,false);
+            i32 incoming=iv(IV_PRUNE);
+            // A payload can itself propagate. Preserve incoming pruning
+            // and rely on a direct helper only if ivClose excluded '?'.
+            i32 tag=kind(a);
+            if (tag==40 && directName(io_get(LEFT,a))) {
+                i32 callee= -valueType(io_get(LEFT,a));
+                i32 child=io_get(VM_OP,callee);
+                if (child!=0 && ivFn(child,9)<0 && inferredBound(callee)==0) {
+                    tag=kind(-ivFn(child,9));
+                } else { ignored=ivNew(IV_VAR,-5,a,valueType(a),a); }
             }
+            bool known=compatibleTag(tag,valueType(a));
+            if (known) { test=ivTruth(positiveTag(tag)); }
+            else {
+                if (ignored!=0 && ivTerm(ignored,0)==IV_VAR) {
+                    test=ivNew(IV_VAR,-3,ignored,BOOL,a);
+                }
+            }
+            if (!ivExpired() && known && positiveTag(tag)) { ivSet(IV_PRUNE,1); }
+            ivLearn(IV_SOURCE,test,t,0,false);
             ivExit(t,t,0,6,depth);
             ivSet(IV_CHAIN,saved);
-            if (test!=0) {
-                ivLearn(IV_SOURCE,test,t,0,true);
-                if (integerWidth(ty)!=0 || ty==BOOL) { return ivNew(IV_VAR,-4,ignored,ty,a); }
+            ivSet(IV_PRUNE,incoming);
+            ivLearn(IV_SOURCE,test,t,0,true);
+            if (!ivExpired() && known && !positiveTag(tag)) { ivSet(IV_PRUNE,1); }
+            if (!known && test!=0 && (integerWidth(ty)!=0 || ty==BOOL)) {
+                return ivNew(IV_VAR,-4,ignored,ty,a);
             }
         }
         if (op==LENGTH && arrayType(valueType(a))) { return ivNumber(arrayLength(valueType(a))); }
@@ -15318,6 +15361,9 @@ void ivAnalyze(i32 f) {
             set(VM_MID,t,value);
         }
     }
+    // The summary covers the function, including implicit returns
+    // which can leave no continuing path through its final statement.
+    ivSet(IV_PRUNE,0);
     if (terminating(s)) { ivRecord(ivStart(s),io_get(VALUE,s+1),IV_TERMINATION,0,0,0); }
 }
 

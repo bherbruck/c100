@@ -721,8 +721,16 @@ consumes the final owner before returning its tag is safe to propagate.
 The verifier checks tagged constructors and their payloads. A marked
 function can match a tagged parameter, local, field or marked direct call.
 The verifier checks both arms independently and assumes no specific tag
-or payload value. In marked functions, `?` can propagate a named value
-or a marked direct call when the enclosing function has no postconditions.
+or payload value. In marked functions, `?` can propagate a named value,
+a typed constructor or a marked direct call. Both the loop and loop-free
+verifiers check payloads, callee requirements and every implicit return.
+An enclosing postcondition on a propagating function must be literal
+`true` or an entry Boolean parameter required by a matching `#requires`.
+The normal return and assignment restrictions also apply. Runtime checks
+still execute through the common postcondition epilogue. The direct proof
+inventory tracks both exits for an unknown tag. With proof time available
+it can select one exit for a constructor or a pure, single-return helper
+whose constructor contains no nested propagation.
 See the [binary record example](../examples/binary.c100) for generic
 helpers that inspect both alternatives of a `Result`.
 

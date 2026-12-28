@@ -155,11 +155,29 @@ i32 main(){
         path.write_text("module invalid;#terminates " + decl)
         check(path, True)
 
-    # Reject unsupported early-return proofs without replacing prior output.
+    # Failed propagation can leave before the backedge. Success must
+    # still establish ordinary progress and return through the epilogue.
+    path.write_text("""module loop;
+        #terminates Option<u8> scan(Option<u8> x,u32 n,bool gate)
+            #requires(gate) #ensures(gate) {
+            u32 i=n;
+            while(i>0) #decreases(i) {u8 k=x?;i=i-1;}
+            return Some(1);
+        }
+        i32 main(){
+            match(scan(None,2,true)){Some(x)=>{return 1;} None=>{}}
+            match(scan(Some(0),2,true)){Some(y)=>{return 0;} None=>{return 2;}}
+        }
+    """)
+    compare(path,out)
+    path.write_text(path.read_text().replace("i=i-1;", "i=i;"))
+    check(path,True)
+    # Both implicit and explicit exits must establish the postcondition.
     path.write_text("module limited;#terminates Option<u8> f(Option<u8> x)"
                     "#ensures(true){return Some(x?);}i32 main(){return 0;}")
-    check(path, stages=STAGES[:1])
-    check(path, True, STAGES[1:])
+    compare(path, out)
+    path.write_text(path.read_text().replace("#ensures(true)", "#ensures(false)"))
+    check(path, True)
     out.write_bytes(b"previous")
     run(STAGES[2], "build", path, "-o", out, status=1)
     assert out.read_bytes() == b"previous"

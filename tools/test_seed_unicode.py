@@ -165,8 +165,9 @@ i32 main(){
     # A success-only proof is insufficient when ? can leave via a second exit.
     path.write_text("module limited;" + option +
                     "#terminates Option<u8> f() #ensures(true){return Some(g()?);}")
-    check(path, stages=STAGES[:1])
-    check(path, "E0700", STAGES[1:])
+    check(path)
+    path.write_text(path.read_text().replace("#ensures(true)", "#ensures(false)"))
+    check(path, "E0700")
     out.write_bytes(b"previous")
     run(STAGES[2], "build", path, "-o", out, status=1)
     assert out.read_bytes() == b"previous"
