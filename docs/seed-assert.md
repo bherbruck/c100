@@ -131,3 +131,36 @@ An assertion after a call through an effect-free scalar `fn_ref` parameter
 can still use an independent local value. The result of the call is unknown.
 This rule only applies on a normal continuation. The call still executes,
 its runtime guards stay in place and the rule provides no termination proof.
+
+## Following a tagged value
+
+In an unmarked synchronous function without contracts, the checker can
+follow a straight-line prefix of local declarations and assignments to a
+`match` on an `Option` or `Result`. A direct `?` on a parameter or a
+tracked local establishes the success alternative when execution continues.
+Writing a literal constructor replaces that fact, including after an earlier
+successful propagation.
+
+```c
+Option<i32> reset(Option<i32> r) {
+    i32 saved = r?;
+    r = None;
+    match (r) {
+        Some(n) => { #prove(false); return Some(n); }
+        None => { return None; }
+    }
+}
+```
+
+The assignment makes the `Some` arm unreachable. The checker still checks
+its types and lists the assertion site without a generated obligation.
+Moving the assertion to the `None` arm produces `E0701`. An input of
+`Some(0)` reaches that assertion.
+
+A direct call with a literal constructor also preserves the tag if the
+already checked callee takes and returns the same tagged type and its
+entire contract-free body is `return Some(x?);` or `return Ok(x?);`.
+Failure of `x?` returns from the callee. The caller continues with
+`None` or `Err`. An intervening branch, guard, borrow, unsupported call
+or write can leave the assertion unresolved. This rule supplies no
+function-wide termination guarantee. All runtime guards remain active.

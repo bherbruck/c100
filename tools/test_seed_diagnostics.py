@@ -123,6 +123,72 @@ def resources(cli):
     print("Verified E0200 capacities, spans, output suppression and live rollback")
 
 
+def tag_theorems(cli, zero):
+    """Revalidate straight-line tag changes and helper exits on every edit."""
+    with tempfile.TemporaryDirectory() as directory:
+        src = Path(directory) / "flow.c100"
+        flow = ("Option<i32> take(Option<i32> r){ i32 saved=r?; %s match(r){"
+                " Some(n)=>{return Some(n);} None=>{#prove(false);return None;}}}")
+        result = (flow.replace("Option<i32>", "Result<i32,bool>").replace("Some(", "Ok(")
+                  .replace("None=>", "Err(e)=>").replace("return None;", "return Err(e);"))
+        wrapper = ("Option<i32> read(Option<i32> r){return Some(r?);} "
+                   "i32 main(){auto x=read(None);#prove(false);return 0;}")
+        branch = wrapper.replace("#prove(false);", "match(x){Some(i)=>{#prove(false);}None=>{}}")
+
+        def write(body):
+            src.write_text("module flow; // λ\n" + body)
+
+        def inspect(cc, command, status):
+            extra = ("--strict",) if command == "prove" else ()
+            return json.loads(run(cc, command, src, "--json", *extra, status=status))
+
+        for body in [flow % "r=None;", flow % "r=Some(4);r=None;", result % "r=Err(false);",
+                     wrapper, wrapper.replace("read(None)", "read(Some(2))"),
+                     wrapper.replace("Option<i32>", "Result<i32,bool>").replace("Some(", "Ok(")
+                            .replace("read(None)", "read(Err(false))"),
+                     branch.replace("read(None)", "read(Some(2))")]:
+            write(body)
+            reference = inspect(zero, "check", 1)
+            d, = reference["diagnostics"]
+            assert d["code"] == "E0701" and src.read_bytes()[d["start"]:d["end"]] == b"#prove(false);", d
+            assert inspect(cli, "check", 1) == reference
+            assert inspect(cli, "prove", 1)["diagnostics"] == inspect(zero, "prove", 1)["diagnostics"]
+
+        for body in [flow % "", flow % "r=None;r=Some(1);", result % "r=Ok(3);"]:
+            write(body)
+            assert inspect(cli, "check", 0) == inspect(zero, "check", 0)
+            for cc in (cli, zero):
+                report = inspect(cc, "prove", 0)
+                assert not any(o["kind"] == "prove" for o in report["obligations"]), report
+
+        # Stage zero can refute even the unreachable Some arm after
+        # read(None). Cross-check the continuation with the actual VM.
+        write(branch)
+        assert not inspect(cli, "prove", 0)["obligations"]
+        for value, status in (("None", 0), ("Some(2)", 101)):
+            write(branch.replace("read(None)", f"read({value})").replace("#prove", "#check"))
+            p = subprocess.run([cli.with_name("c100-ir"), "--interpret"], input=src.read_bytes(),
+                               capture_output=True, timeout=10)
+            assert p.returncode == status, p
+            if status:
+                assert p.stderr.startswith(b"T0003 at [") and not p.stdout, p
+            else:
+                assert p.stdout == b"0\n" and not p.stderr, p
+
+        # Each gap blocks replay. Never turn an unsupported prefix or an
+        # earlier return in the caller into a concrete counterexample.
+        for body in [flow % "r=None;i32 lost=r?;", flow % "if(saved>0){r=None;}",
+                     flow % "r=None;#check(false);", flow % "r=Some(1/0);",
+                     (flow % "r=None;#check(false);").replace("#prove(false)", "#prove(1/0==0)"),
+                     wrapper.replace("Some(r?)", "Some(r?+1)"),
+                     wrapper.replace("){return Some", ")#requires(false){return Some"),
+                     wrapper.replace("read(None)", "read(Some(1/0))")]:
+            write(body)
+            for command in ("check", "prove"):
+                assert inspect(cli, command, 1)["diagnostics"][0]["code"] == "E0700", body
+    print("Verified Option and Result mutation, propagation, dead arms and proof diagnostics")
+
+
 def proof_errors(cli, zero):
     """Exercise both the temporary-lock and supplied-lock rejection paths."""
     with tempfile.TemporaryDirectory() as directory:
@@ -736,6 +802,7 @@ if __name__ == "__main__":
     parser.add_argument("--zero", type=Path, required=True)
     args = parser.parse_args()
     resources(args.cli.resolve())
+    tag_theorems(args.cli.resolve(), args.zero.resolve())
     proof_errors(args.cli.resolve(), args.zero.resolve())
     certificate_refusals(args.cli.resolve(), args.zero.resolve())
     numerical_witnesses(args.cli.resolve(), args.zero.resolve())

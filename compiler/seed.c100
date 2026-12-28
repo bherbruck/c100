@@ -5227,6 +5227,12 @@ void proofFailure(i32 s, i32 code) {
         i32 site = reg(PROOF_EXPR);
         if (site == 0) { site = reg(THEOREM); }
         if (site == 0) { site = reg(VARIANT); }
+        if (code==701 && reg(THEOREM)!=0 && assertionsOnly()) {
+            // A broken prefix cannot witness a failing theorem or a
+            // trap while evaluating it. Do not infer a dead path.
+            i32 following=flowFact(ASSERT_NEXT,0);
+            if (following!=0 && following!=reg(THEOREM)) { code=700; }
+        }
         if (site != 0) { fail(code, start(site), finish(site)); }
     }
     fail(700, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
@@ -7123,6 +7129,7 @@ i32 matchStatement() {
         // Prove each arm independently. Do not export local facts or
         // silently discard a changed binding on a path to the join.
         i32 witnessToken=flowArm(root,binding,positive);
+        if (assertionsOnly()) { witnessToken=assertionTagArm(matchToken,root,positive); }
         if (inventoryMode() && witnessToken!=0) {
             i32 arm=first;
             if (!positive) { arm= -first; }
@@ -7199,6 +7206,93 @@ i32 flowFact(i32 role,i32 binding) {
         edge=reg(edge);
     }
     return 0;
+}
+
+// In an unmarked function a contiguous prefix of tagged operations
+// determines the exact alternative. The next statement token must
+// match, so no intervening call, loan, branch, check or write can hide
+// between observations. A later write shadows the prior tag. The
+// stored token is a constructor or a successful propagation's local.
+const i32 ASSERT_TAG=27;
+const i32 ASSERT_NEXT=28;
+
+bool assertionPrefix(i32 stmt) {
+    if (!assertionsOnly() || reg(POLLING)!=0) { return false; }
+    i32 following=flowFact(ASSERT_NEXT,0);
+    if (following!=0) { return following==stmt; }
+    i32 s=reg(CURRENT);
+    if (io_get(ARITY,s-1)!=0 || asyncDecl(s)) { return false; }
+    i32 n=io_get(ARITY,s);
+    i32 open=firstType(s);
+    if (n==0) { open=open+1; }
+    while (n>0) { open=nextType(open); n=n-1; }
+    return kind(open)==123 && stmt==open+1;
+}
+
+// A checked direct single-argument helper whose whole body returns
+// Some(x?) or Ok(x?) preserves both alternatives. The implicit failure
+// exits the helper, never its caller. Verify the bound AST and the
+// exact body boundary, excluding contracts, shadowing and forward uses.
+bool tagIdentity(i32 callNode) {
+    i32 name=io_get(LEFT,callNode);
+    if (kind(name)!=ID || !directName(name)) { return false; }
+    i32 s= -valueType(name);
+    if (io_get(ARITY,s)!=1 || external(s)!=0 || asyncDecl(s) ||
+        io_get(VALUE,s+1)>=callNode || io_get(ARITY,s-1)!=0) { return false; }
+    i32 open=nextType(firstType(s));
+    i32 param=typeEnd(firstType(s))+1;
+    i32 ty=valueType(callNode);
+    return bindingType(param)==ty && kind(open)==123 && kind(open+1)==RETURN &&
+           positiveTag(kind(open+2)) && kind(open+3)==40 && kind(open+4)==ID &&
+           io_get(LEFT,open+4)==param && kind(open+5)==63 &&
+           io_get(LEFT,open+5)==open+4 && io_get(RIGHT,open+2)==open+5 &&
+           kind(open+6)==41 && kind(open+7)==59 && io_get(VALUE,s+1)==open+8;
+}
+
+bool assertionTagValue(i32 root) {
+    if (!compatibleTag(kind(root),valueType(root))) { return false; }
+    if (kind(root)==NONE) { return true; }
+    i32 k=kind(io_get(RIGHT,root));
+    return k==INT || k==TRUE || k==FALSE;
+}
+
+// Keep rangeExpr responsible for every argument and constructor.
+// Only the precise identity call above needs a separate call rule.
+void assertionTagLocal(i32 stmt,i32 binding,i32 root) {
+    if (!assertionPrefix(stmt)) { return; }
+    i32 value=root;
+    if (kind(root)==63) {
+        i32 source=io_get(LEFT,root);
+        if (kind(source)!=ID) { return; }
+        i32 ref=io_get(LEFT,source);
+        value=flowFact(ASSERT_TAG,ref);
+        if (value==0) {
+            if (io_get(ARITY,ref)==0) { return; }
+            value=binding;
+        } else {
+            // A known failure returns before the next statement.
+            // Do not extend the witness across that implicit exit.
+            if (kind(value)!=ID && !positiveTag(kind(value))) { return; }
+        }
+        binding=ref;
+    } else {
+        if (kind(root)==40 && tagIdentity(root)) { value=io_get(RIGHT,root); }
+        if (!assertionTagValue(value)) { return; }
+    }
+    rangeEdge(ASSERT_TAG,binding,value);
+    rangeEdge(ASSERT_NEXT,0,at()+1);
+}
+
+i32 assertionTagArm(i32 stmt,i32 subject,bool positive) {
+    if (kind(subject)!=ID || !assertionPrefix(stmt)) { return 0; }
+    i32 value=flowFact(ASSERT_TAG,io_get(LEFT,subject));
+    if (value==0) { return 0; }
+    if (positive!=(kind(value)==ID || positiveTag(kind(value)))) {
+        rangeEdge(DEAD_ARM,0,0);
+        return -value;
+    }
+    rangeEdge(ASSERT_NEXT,0,at()+1);
+    return value;
 }
 
 // Record only direct initializers. Reaching a declaration after x?
@@ -7620,6 +7714,9 @@ i32 rangeExpr(i32 t, i32 depth) {
                 return t;
             }
         }
+        if (assertionsOnly() && depth==0 && tagged(valueType(t)) &&
+            flowFact(ASSERT_NEXT,0)==at()+1 && tagIdentity(t) &&
+            assertionTagValue(io_get(RIGHT,t))) { return t; }
         rangeRequire(loopCallee(a, t));
         return t;
     }
@@ -8903,6 +9000,9 @@ i32 valueStatement(i32 t, i32 k) {
             vmEmit(VM_STORE,location,root);
         }
         if (provingLoop()) {
+            if (assertionsOnly() && (tagged(k) || kind(root)==63)) {
+                assertionTagLocal(t,s,root);
+            }
             i32 key = rangeExpr(root, 0);
             if (tracked(k)) { rangeEdge(0, s, key); }
             if (flowProof()) { flowLocal(s,k,root); }
@@ -8994,7 +9094,8 @@ i32 valueStatement(i32 t, i32 k) {
                 } else {
                     rangeRequire(kind(target) == ID &&
                                  (tracked(valueType(target)) ||
-                                  enumType(valueType(target)) || recordType(valueType(target))) &&
+                                  enumType(valueType(target)) || recordType(valueType(target)) ||
+                                  (tagged(valueType(target)) && assertionPrefix(t))) &&
                                  (io_get(ARITY,io_get(LEFT,target))==0 || reg(POST)==0 ||
                                   (valueType(target)==BOOL && entryPosts())));
                     if (inventoryMode() && valueType(target)==BOOL && reg(POST)!=0 &&
@@ -9066,6 +9167,11 @@ i32 valueStatement(i32 t, i32 k) {
                 certCursorStep(t,target,reg(LAST_EXPR));
                 // A store changes no length. The graph records immutable
                 // snapshots of reads and never assumes any current element.
+                if (access==0 && tagged(valueType(target))) {
+                    rangeRequire(assertionTagValue(reg(LAST_EXPR)));
+                    rangeEdge(ASSERT_TAG,s,reg(LAST_EXPR));
+                    rangeEdge(ASSERT_NEXT,0,at()+1);
+                }
                 i32 key = rangeExpr(reg(LAST_EXPR), 0);
                 if (access == 0 && tracked(valueType(target))) {
                     rangeEdge(0, s, key);
@@ -21844,6 +21950,9 @@ void jsonMessage(i32 code) {
         return;
     }
     if (code==600) { /* Effect restriction violated */ irChars(69102102); irChars(101099116); irChars(32114101); irChars(115116114); irChars(105099116); irChars(105111110); irChars(32118105); irChars(111108097); irChars(116101100); return; }
+    if (code==701 && reg(THEOREM)!=0 && reg(PROOF_EXPR)==0) {
+        /* prove refuted */ irText(27361278320); irByte(32); irText(443306370249458); return;
+    }
     if (code==701) { /* Required proof refuted */ irChars(82101113); irChars(117105114); irChars(101100032); irChars(112114111); irChars(111102032); irChars(114101102); irChars(117116101); irChars(100000000); return; }
     if (code==700) { /* Required proof not established */ irChars(82101113); irChars(117105114); irChars(101100032); irChars(112114111); irChars(111102032); irChars(110111116); irChars(32101115); irChars(116097098); irChars(108105115); irChars(104101100); return; }
     /* Source check failed */ irChars(83111117); irChars(114099101); irChars(32099104); irChars(101099107); irChars(32102097); irChars(105108101); irChars(100000000);
