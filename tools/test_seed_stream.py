@@ -245,6 +245,22 @@ def services(folder, compiler):
     assert command(tokens) == b""
     assert command(tokens, b" // comment\n") == b""
     assert command(tokens, b"module ok; /*", 1) == b"E0001 at [11,13)\n"
+    # Do not accept partial matches in the packed keyword scanner.
+    words = (b"if fn i8 u8 i32 pub mut own i16 i64 u16 u32 u64 void else true "
+             b"type enum auto move cast bool free view while false const slice "
+             b"break arena isize usize alloc module return import struct continue "
+             b"view_mut slice_mut").split()
+    prefixes = b"".join(b"i32 " + w + b"x(){return 0;}" for w in words)
+    assert command(standalone, b"module names;" + prefixes) == b""
+    for name in (b"pure", b"check", b"requires", b"terminates", b"invariant"):
+        marker = b"#" + name + b"x"
+        source = b"module k; " + marker + b" i32 f(){return 0;}"
+        assert command(standalone, source, 1) == f"E0400 at [10,{10+len(marker)})\n".encode()
+    # Skipping nested blocks must stop at the exact EOF on a missing
+    # outer brace, even with more braces inside comments and trivia.
+    for levels in (1, 256, 8192):
+        source = b"module k; i32 f()" + b"{" * levels + b"/* } */" + b"}" * (levels-1) + b" // }\n"
+        assert command(standalone, source, 1) == f"E0100 at [{len(source)},{len(source)})\n".encode()
     for name in ("compiler/seed", "examples/async", "examples/borrowed",
                  "examples/ownership", "examples/numerical/accuracy",
                  "examples/numerical/multiply_add", "examples/parallel/batch",

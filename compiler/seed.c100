@@ -452,59 +452,85 @@ i32 floatName(i32 t) {
     return 0;
 }
 
+// Each triple encodes at most three bytes, right padded with zeros.
+// Match the exact length first so an identifier extending a keyword
+// always stays an identifier. Read each triple at most once.
 i32 keyword(i32 t) {
-    if (word(t, /* module */ 109111100, 117108101) == 1) { return MODULE; }
-    if (word(t, /* i32 */ 105051050, 0) == 1) { return I32; }
-    if (word(t, /* void */ 118111105, 100000000) == 1) { return VOID; }
-    if (word(t, /* return */ 114101116, 117114110) == 1) { return RETURN; }
-    if (word(t, /* if */ 105102000, 0) == 1) { return IF; }
-    if (word(t, /* else */ 101108115, 101000000) == 1) { return ELSE; }
-    if (word(t, /* while */ 119104105, 108101000) == 1) { return WHILE; }
-    if (word(t, /* true */ 116114117, 101000000) == 1) { return TRUE; }
-    if (word(t, /* false */ 102097108, 115101000) == 1) { return FALSE; }
-    if (word(t, /* #check */ 35099104, 101099107) == 1) { return CHECK; }
-    if (word(t, /* #prove */ 35112114, 111118101) == 1) { return PROVE; }
-    if (word(t, /* const */ 99111110, 115116000) == 1) { return CONST; }
-    if (word(t, /* import */ 105109112, 111114116) == 1) { return IMPORT; }
-    if (word(t, /* pub */ 112117098, 0) == 1) { return PUB; }
-    if (word(t, /* type */ 116121112, 101000000) == 1) { return TYPE; }
-    if (word(t, /* struct */ 115116114, 117099116) == 1) { return STRUCT; }
-    if (word(t, /* enum */ 101110117, 109000000) == 1) { return ENUM; }
-    if (word(t, /* mut */ 109117116, 0) == 1) { return MUT; }
-    if (word(t, /* own */ 111119110, 0) == 1) { return OWN; }
-    if (word(t, /* slice */ 115108105, 99101000) == 1) { return SLICE; }
-    if (longWord(t, /* slice_mut */ 115108105, 99101095, 109117116) == 1) { return MUT_SLICE; }
-    if (word(t, /* fn */ 102110000, 0) == 1) { return FN; }
-    if (word(t, /* break */ 98114101, 97107000) == 1) { return BREAK; }
-    if (longWord(t, /* continue */ 99111110, 116105110, 117101000) == 1) { return CONTINUE; }
-    if (word(t, /* arena */ 97114101, 110097000) == 1) { return ARENA; }
-    if (word(t, /* auto */ 97117116, 111000000) == 1) { return AUTO; }
-    if (word(t, /* move */ 109111118, 101000000) == 1) { return MOVE; }
-    if (word(t, /* cast */ 99097115, 116000000) == 1) { return CAST; }
-    if (word(t, /* i8 */ 105056000, 0) == 1) { return I8; }
-    if (word(t, /* i16 */ 105049054, 0) == 1) { return I16; }
-    if (word(t, /* i64 */ 105054052, 0) == 1) { return I64; }
-    if (word(t, /* isize */ 105115105, 122101000) == 1) { return ISIZE; }
-    if (word(t, /* u8 */ 117056000, 0) == 1) { return U8; }
-    if (word(t, /* u16 */ 117049054, 0) == 1) { return U16; }
-    if (word(t, /* u32 */ 117051050, 0) == 1) { return U32; }
-    if (word(t, /* u64 */ 117054052, 0) == 1) { return U64; }
-    if (word(t, /* usize */ 117115105, 122101000) == 1) { return USIZE; }
-    if (word(t, /* bool */ 98111111, 108000000) == 1) { return BOOL; }
-    if (word(t, /* alloc */ 97108108, 111099000) == 1) { return ALLOC; }
-    if (word(t, /* free */ 102114101, 101000000) == 1) { return FREE; }
-    if (word(t, /* view */ 118105101, 119000000) == 1) { return VIEW; }
-    if (longWord(t, /* view_mut */ 118105101, 119095109, 117116000) == 1) { return MUT_VIEW; }
-    if (longWord(t, /* #requires */ 35114101, 113117105, 114101115) == 1) { return REQUIRES; }
-    if (longWord(t, /* #ensures */ 35101110, 115117114, 101115000) == 1) { return ENSURES; }
-    if (longWord(t, /* #extern_c */ 35101120,116101114,110095099) == 1) { return C_IMPORT; }
-    if (word(t, /* #pure */ 35112117, 114101000) == 1) { return PURE; }
-    if (longWord(t, /* #noalloc */ 35110111, 97108108, 111099000) == 1) { return NOALLOC; }
-    if (longWord(t, /* #noblock */ 35110111, 98108111, 99107000) == 1) { return NOBLOCK; }
-    if (longWord(t, /* #effects */ 35101102, 102101099, 116115000) == 1) { return EFFECTS; }
-    if (io_read(start(t)) == 35) {
-        i32 i = start(t);
-        i32 end = finish(t);
+    i32 i=start(t);
+    i32 end=finish(t);
+    i32 width=end-i;
+    if (width==1) { return ID; }
+    if (width<=9) {
+        i32 x=triple(i,end);
+        i32 y=0;
+        i32 z=0;
+        if (width>3) { y=triple(i+3,end); }
+        if (width>6) { z=triple(i+6,end); }
+        if (width==2) {
+            if (/* if */ x==105102000) { return IF; }
+            if (/* fn */ x==102110000) { return FN; }
+            if (/* i8 */ x==105056000) { return I8; }
+            if (/* u8 */ x==117056000) { return U8; }
+        }
+        if (width==3) {
+            if (/* i32 */ x==105051050) { return I32; }
+            if (/* pub */ x==112117098) { return PUB; }
+            if (/* mut */ x==109117116) { return MUT; }
+            if (/* own */ x==111119110) { return OWN; }
+            if (/* i16 */ x==105049054) { return I16; }
+            if (/* i64 */ x==105054052) { return I64; }
+            if (/* u16 */ x==117049054) { return U16; }
+            if (/* u32 */ x==117051050) { return U32; }
+            if (/* u64 */ x==117054052) { return U64; }
+        }
+        if (width==4) {
+            if (/* void */ x==118111105 && y==100000000) { return VOID; }
+            if (/* else */ x==101108115 && y==101000000) { return ELSE; }
+            if (/* true */ x==116114117 && y==101000000) { return TRUE; }
+            if (/* type */ x==116121112 && y==101000000) { return TYPE; }
+            if (/* enum */ x==101110117 && y==109000000) { return ENUM; }
+            if (/* auto */ x==97117116 && y==111000000) { return AUTO; }
+            if (/* move */ x==109111118 && y==101000000) { return MOVE; }
+            if (/* cast */ x==99097115 && y==116000000) { return CAST; }
+            if (/* bool */ x==98111111 && y==108000000) { return BOOL; }
+            if (/* free */ x==102114101 && y==101000000) { return FREE; }
+            if (/* view */ x==118105101 && y==119000000) { return VIEW; }
+        }
+        if (width==5) {
+            if (/* while */ x==119104105 && y==108101000) { return WHILE; }
+            if (/* false */ x==102097108 && y==115101000) { return FALSE; }
+            if (/* const */ x==99111110 && y==115116000) { return CONST; }
+            if (/* slice */ x==115108105 && y==99101000) { return SLICE; }
+            if (/* break */ x==98114101 && y==97107000) { return BREAK; }
+            if (/* arena */ x==97114101 && y==110097000) { return ARENA; }
+            if (/* isize */ x==105115105 && y==122101000) { return ISIZE; }
+            if (/* usize */ x==117115105 && y==122101000) { return USIZE; }
+            if (/* alloc */ x==97108108 && y==111099000) { return ALLOC; }
+            if (/* #pure */ x==35112117 && y==114101000) { return PURE; }
+        }
+        if (width==6) {
+            if (/* module */ x==109111100 && y==117108101) { return MODULE; }
+            if (/* return */ x==114101116 && y==117114110) { return RETURN; }
+            if (/* #check */ x==35099104 && y==101099107) { return CHECK; }
+            if (/* #prove */ x==35112114 && y==111118101) { return PROVE; }
+            if (/* import */ x==105109112 && y==111114116) { return IMPORT; }
+            if (/* struct */ x==115116114 && y==117099116) { return STRUCT; }
+        }
+        if (width==8) {
+            if (/* continue */ x==99111110 && y==116105110 && z==117101000) { return CONTINUE; }
+            if (/* view_mut */ x==118105101 && y==119095109 && z==117116000) { return MUT_VIEW; }
+            if (/* #ensures */ x==35101110 && y==115117114 && z==101115000) { return ENSURES; }
+            if (/* #noalloc */ x==35110111 && y==97108108 && z==111099000) { return NOALLOC; }
+            if (/* #noblock */ x==35110111 && y==98108111 && z==99107000) { return NOBLOCK; }
+            if (/* #effects */ x==35101102 && y==102101099 && z==116115000) { return EFFECTS; }
+        }
+        if (width==9) {
+            if (/* slice_mut */ x==115108105 && y==99101095 && z==109117116) { return MUT_SLICE; }
+            if (/* #requires */ x==35114101 && y==113117105 && z==114101115) { return REQUIRES; }
+            if (/* #extern_c */ x==35101120 && y==116101114 && z==110095099) { return C_IMPORT; }
+        }
+    }
+    if (io_read(i)==35) {
         if (end - i == 11 && /* #terminates */ triple(i, end) == 35116101 &&
             triple(i + 3, end) == 114109105 && triple(i + 6, end) == 110097116 &&
             triple(i + 9, end) == 101115000) { return TERMINATES; }
@@ -12372,13 +12398,18 @@ void constants() {
 
 void skipBlock() {
     expect(123);
+    // No parsing actions occur inside a skipped block. Publish the
+    // cursor once, retaining the exact EOF token for unbalanced input.
     i32 depth = 1;
+    i32 pos = at();
     while (depth > 0) {
-        if (peek() == 0) { reject(100, at()); }
-        if (peek() == 123) { depth = depth + 1; }
-        if (peek() == 125) { depth = depth - 1; }
-        advance();
+        i32 k = kind(pos);
+        if (k == 0) { save(CURSOR,pos); reject(100,pos); }
+        if (k == 123) { depth = depth + 1; }
+        if (k == 125) { depth = depth - 1; }
+        pos = pos+1;
     }
+    save(CURSOR,pos);
 }
 
 void parameter(i32 definition, i32 index) {
