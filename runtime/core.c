@@ -81,15 +81,29 @@ void rt_fail(Machine *m, int trap, uint64_t start, uint64_t end) {
 
 enum { MAX_DEPTH = 512 };
 
-uint64_t *rt_enter(Machine *m, unsigned n, uint64_t start, uint64_t end) {
+/* The caller may omit the zero fill only for an independently initialized
+ * frame. Charge the identical depth, logical cells and link in both paths. */
+static inline uint64_t *reserve_frame(Machine *m, unsigned n, uint64_t start, uint64_t end) {
     if (++m->depth > MAX_DEPTH) rt_fail(m,STACK,start,end);
     if (n > FRAME_LIMIT || n >= m->capacity - m->used) rt_fail(m,ALLOCATION,start,end);
     uint64_t *frame = m->data + m->used;
-    for (unsigned i=0; i<n; ++i) frame[i]=0;
     frame[n] = m->used;
     m->used += (size_t)n+1;
     return frame;
 }
+
+uint64_t *rt_enter(Machine *m, unsigned n, uint64_t start, uint64_t end) {
+    uint64_t *frame=reserve_frame(m,n,start,end);
+    for (unsigned i=0; i<n; ++i) frame[i]=0;
+    return frame;
+}
+
+#ifdef C100_CORE_PACKED
+__attribute__((visibility("hidden")))
+uint64_t *c100_reserve(Machine *m, unsigned n, uint64_t start, uint64_t end) {
+    return reserve_frame(m,n,start,end);
+}
+#endif
 
 /* A private self-recursive kernel has already entered its first frame.
  * Each further call needs the same number of cells, including the link.

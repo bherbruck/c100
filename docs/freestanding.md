@@ -226,7 +226,7 @@ from timing on x86-64 with the GNU linker.
 
 Freestanding synchronous leaf functions containing loops can use local
 LLVM storage for up to 128 cells and 512 checked instructions. The driver
-still reserves the entire frame with `rt_enter`, keeping the original
+still reserves the entire logical frame, keeping the original
 scratch requirement, call-depth limit, trap order and spans. The bounded
 local array starts zeroed and may use up to 1 KiB of additional native
 stack in a leaf. The external input and output buffers follow ABI 2.
@@ -287,6 +287,26 @@ failure and offsets cloned labels by the function's instruction count.
 This avoids scanning ahead from every block and clearing a full-sized
 workspace for each small loop. [Boundary tests](../tools/test_compact.py)
 also inject failures at each optional allocation.
+
+## Scratch initialization
+
+In the optimized packed profile, the runtime can reserve a frame without
+clearing its entire payload. The hidden helper `c100_reserve` runs the same
+depth and capacity checks as `rt_enter`, writes the link at the same offset
+and charges the same number of cells. Private storage is still zeroed and
+inputs are copied in full. The compiler omits a scratch clear only for a
+cell with no reads, a separately initialized home, or a temporary first
+written in the same basic block as all its uses. Acyclic dispatchers use
+the same analysis without allocating any extra native storage.
+
+Addressable locals and results of direct calls are treated conservatively.
+If at most 16 scratch cells still need zeroes, the compiler emits explicit
+stores after reservation. More than 16, an incomplete classification or
+a program outside the packed profile keeps the full runtime clear.
+The cutoff bounds generated code size. No caller may rely on the contents
+of scratch after return. [Dirty scratch tests](../tools/test_compact.py)
+exercise both sides of the cutoff and a jump over a definition.
+See the [small-input measurements](../bench/frame.md).
 
 ## Bounded scalar recursion
 

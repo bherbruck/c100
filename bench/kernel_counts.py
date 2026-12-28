@@ -13,18 +13,30 @@ CLANG = os.environ.get("C100_CLANG", "clang")
 # Pass the probe and --wrap to the original partial link. After that link the
 # references have already been resolved and wrapping the finished object fails.
 SHIM = """#!/bin/sh
+if grep -q '@c100_reserve(' "$4"; then
+    set -- "$@" -DSPARSE -Wl,--wrap=c100_reserve
+fi
 exec "$REAL_CLANG" "$@" "$COUNTERS" -Wl,--wrap=rt_enter,--wrap=rt_cast,--wrap=c100_move
 """
 PROBE = """
 #include <stdint.h>
 typedef struct Machine Machine;
-uint64_t counters[4];
+uint64_t counters[5];
 uint64_t *__real_rt_enter(Machine *, unsigned, uint64_t, uint64_t);
 uint64_t *__wrap_rt_enter(Machine *m, unsigned slots, uint64_t s, uint64_t e) {
     counters[0]++;
     counters[1] += slots;
     return __real_rt_enter(m,slots,s,e);
 }
+#ifdef SPARSE
+uint64_t *__real_c100_reserve(Machine *, unsigned, uint64_t, uint64_t);
+uint64_t *__wrap_c100_reserve(Machine *m, unsigned slots, uint64_t s, uint64_t e) {
+    counters[0]++;
+    counters[1] += slots;
+    counters[4]++;
+    return __real_c100_reserve(m,slots,s,e);
+}
+#endif
 uint64_t __real_rt_cast(Machine *, unsigned, unsigned, uint64_t, uint64_t, uint64_t);
 uint64_t __wrap_rt_cast(Machine *m, unsigned from, unsigned to, uint64_t a, uint64_t s, uint64_t e) {
     counters[2]++;
@@ -51,11 +63,11 @@ def run(tmp):
     kernel = ct.CDLL(str(lib))
     fn = kernel.c100_transform
     fn.argtypes = [ct.c_void_p, ct.c_size_t]*3 + [ct.c_void_p]
-    counts = (ct.c_uint64*4).in_dll(kernel, "counters")
+    counts = (ct.c_uint64*5).in_dll(kernel, "counters")
     scratch = (ct.c_uint64*262144)()
     result = ct.c_int32()
     rng = random.Random(3100)
-    print("kernel frames slots_cleared rt_cast c100_move")
+    print("kernel frames slots_reserved rt_cast c100_move sparse_frames")
     for name, data, initial, expected in [
         ("fib28", bytes([0,28]), b"", 317811),
         ("sieve", b"\1", b"\xa5"*100000, 9592),
@@ -64,7 +76,7 @@ def run(tmp):
         ("gcds", b"\4", b"", 1750000),
         ("square", b"\5"+rng.randbytes(96*96), b"", 301932295),
     ]:
-        counts[:] = (0,0,0,0)
+        counts[:] = (0,0,0,0,0)
         out = ct.create_string_buffer(initial)
         trap = fn(scratch, len(scratch), data, len(data), out, len(initial), ct.byref(result))
         assert trap == 0 and result.value == expected and counts[0] and counts[1], (name, trap, result)

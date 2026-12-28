@@ -47,8 +47,12 @@ int main(int argc, char **argv) {
     Type val={.kind=TY_INT,.bits=32,.is_signed=true}, fn={.kind=TY_FN,.elem=&val};
     Node out={.type=&slice}, data={.type=&slice,.next=&out};
     Node entry={.type=&fn,.kind=N_FUNC,.params=&data}, helper={.type=&fn,.kind=N_FUNC};
-    Ins extra[]={{K_CONST,1,0,0,42,{&src,0,0}}, {K_RET,0,1,0,1,{&src,0,0}}};
-    Function h={.decl=&helper,.name="empty",.id=2,.input=1,.result=1,.slots=2,.count=2,
+    /* The empty-input call reaches an acyclic helper. A jump bypasses
+       the only definition of its scalar and the next read needs zero. */
+    Ins extra[]={{K_JUMP,0,0,0,2,{&src,0,0}}, {K_CONST,2,0,0,1,{&src,0,0}},
+                 {K_GUARD,0,2,1,CHECK,{&src,0,0}}, {K_CONST,1,0,0,42,{&src,0,0}},
+                 {K_RET,0,1,0,1,{&src,0,0}}};
+    Function h={.decl=&helper,.name="empty",.id=2,.input=1,.result=1,.slots=3,.count=5,
                 .origin={&src,0,0},.code=extra};
     Function f={.decl=&entry,.name="transform_main",.id=1,.input=5,.result=1,.slots=slots,
                 .count=ops,.origin={&src,0,0},.code=code,.next=&h};
@@ -66,6 +70,14 @@ int main(int argc, char **argv) {
         put(K_COPY,160,1,0,2);
         put(K_JUMP,0,0,0,n+1);
         for (unsigned i=40;i<160;i++) put(K_GUARD,0,i,0,CHECK);
+    }
+    if (slots==257 || slots==258) {
+        /* Force 16 or 17 permanent spills. Skip all definitions at run
+           time, then require the initial zero in every slot. */
+        unsigned end=40+137+(slots-257);
+        put(K_JUMP,0,0,0,1+(end-40));
+        for (unsigned i=40;i<end;i++) put(K_CONST,i,0,0,1);
+        for (unsigned i=40;i<end;i++) put(K_GUARD,0,i,1,CHECK);
     }
     put(K_CONST,35,0,0,1);
     while (n<first-(call ? 6 : 0)) put(K_GUARD,0,35,0,CHECK);
@@ -132,8 +144,10 @@ int main(int argc, char **argv) {
     size_t need=atoi(argv[1])+257+1+1;
     assert(c100_transform(mem,need-1,data,257,&output,1,&answer)==7);
     assert(answer==-1 && output==91);
+    for(unsigned i=0;i<2048;++i) mem[i]=1;
     assert(c100_transform(mem,need,data,257,&output,1,&answer)==0);
     assert(answer==32640 && output==91);
+    for(unsigned i=0;i<2048;++i) mem[i]=1;
     assert(c100_transform(mem,need,NULL,0,&output,1,&answer)==0);
     assert(answer==(atoi(argv[2]) ? 42 : 0) && output==91);
     return 0;
@@ -161,10 +175,13 @@ def boundary(tmp, cc, tree, baseline):
     host.write_text(HOST)
     run(CLANG, "-std=c99", "-DC100_INTERPRETER", "-ffunction-sections",
         "-Wl,--gc-sections", "-I", tree, probe, "-o", exe)
-    for cells, ops, call in [(127, 64, 0), (128, 64, 0), (129, 64, 0),
-                             (64, 511, 0), (64, 512, 0), (64, 513, 0),
-                             (64, 64, 0), (64, 64, 1), (1024, 4096, 1), (256, 384, 0),
-                             (1025, 64, 0), (64, 4097, 0)]:
+    shapes = [(127, 64, 0), (128, 64, 0), (129, 64, 0),
+              (64, 511, 0), (64, 512, 0), (64, 513, 0),
+              (64, 64, 0), (64, 64, 1), (1024, 4096, 1), (256, 384, 0),
+              (1025, 64, 0), (64, 4097, 0)]
+    if not baseline:
+        shapes.extend([(257, 384, 0), (258, 384, 0)])
+    for cells, ops, call in shapes:
         tag = f"{cells}-{ops}-{call}"
         ll, asm, binary = (tmp/(tag+ext) for ext in (".ll", ".s", ".out"))
         text = run(exe, str(cells), str(ops), str(call))
@@ -180,7 +197,13 @@ def boundary(tmp, cc, tree, baseline):
             private = int(re.search(r"private=(\d+)", decision)[1])
             assert 0 < private <= 128
         assert ("load <16 x i8>" in text) == (whole or not baseline)
-        assert f"@rt_enter(ptr %m, i32 {cells}," in text
+        reserve = "rt_enter" if baseline or cells == 258 else "c100_reserve"
+        if cells == 257:
+            assert "; scratch-clear=16" in text, text.split("; scratch-clear=")[-1][:50]
+        assert f"@{reserve}(ptr %m, i32 {cells}," in text
+        if not baseline:
+            assert "@c100_reserve(ptr %m, i32 3," in text
+            assert "; scratch-clear=1\n" in text
         run(CLANG, "-O2", "-S", ll, "-o", asm)
         flags = ["-DC100_CORE_PACKED"] if packed else []
         run(CLANG, "-O2", *flags, "-DC100_CORE_TRANSFORM",

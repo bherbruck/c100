@@ -188,12 +188,12 @@ def report(data):
     lines.extend(["## Build measurements", "",
                   f'{data["compile_rounds"]} timed build{"s" if data["compile_rounds"] != 1 else ""} per object after one warmup. '
                   'All objects had empty nm -u output.',
-                  "The last four columns count static text relocations.", "",
-                  "| Object | Median ms | Object bytes | Text bytes | rt_enter | rt_cast | rt_fail | c100_move |",
-                  "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
+                  "The last five columns count static text relocations.", "",
+                  "| Object | Median ms | Object bytes | Text bytes | rt_enter | c100_reserve | rt_cast | rt_fail | c100_move |",
+                  "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"])
     for label, obj in data["objects"].items():
         refs = obj["helper_sites"]
-        counts = " | ".join(str(refs.get(k, 0)) for k in ("rt_enter", "rt_cast", "rt_fail", "c100_move"))
+        counts = " | ".join(str(refs.get(k, 0)) for k in ("rt_enter", "c100_reserve", "rt_cast", "rt_fail", "c100_move"))
         lines.append(f'| {label} | {median(obj["compile_ms"]):.3f} | {obj["bytes"]} | '
                      f'{obj["text_bytes"]} | {counts} |')
     return "\n".join(lines) + "\n"

@@ -1,5 +1,7 @@
 # Paired dispatch benchmark
 
+See also the [0.30 scratch initialization measurements](frame.md) for matrix dimensions from 0 through 128.
+
 [Issue 4](https://github.com/bherbruck/c100/issues/4) compares two ways to
 organize identical loops inside a freestanding byte transform. The
 [combined source](combined.c100), [C reference](combined.c) and

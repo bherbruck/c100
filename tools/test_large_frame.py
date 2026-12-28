@@ -81,6 +81,7 @@ def exercise(fn, frames):
         needed = len(data) + len(initial) + frames
         assert needed + 2 <= len(scratch)
         for cells, expected in ((needed-1, (7, -123, initial)), (needed, reference(data, initial))):
+            ct.memset(scratch, 0xA5 if cells == needed else 0xFF, ct.sizeof(scratch))
             scratch[0] = scratch[cells+1] = 0xBADF00D
             arg = ct.create_string_buffer(data, len(data))
             out = ct.create_string_buffer(b"<"+initial+b">", len(initial)+2)

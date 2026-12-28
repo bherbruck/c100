@@ -9,6 +9,7 @@ typedef struct {
     unsigned *home, *map, *address, *used, *end, *upper;
     bool *leader, *byte_index, *local;
     struct Range *ranges;
+    bool classified;
 } Promotion;
 
 /* Value names are local to one function. All accesses use explicit offsets
@@ -478,6 +479,7 @@ static void touch(unsigned *home, unsigned at, unsigned n, unsigned block, bool 
 static unsigned compact_frame(Leaf *leaf, const Function *f, Promotion *w) {
     unsigned *home=w->home, *map=w->map, *used=w->used;
     bool loop=false;
+    w->classified=false;
     leaf->address=w->address;
     memset(home,0,f->slots*sizeof *home);
     memset(used,0,(f->count+1)*sizeof *used);
@@ -492,7 +494,6 @@ static unsigned compact_frame(Leaf *leaf, const Function *f, Promotion *w) {
         if ((x.op==K_BRANCH || x.op==K_JUMP || x.op==K_RET) && pc+1<f->count)
             w->leader[pc+1]=true;
     }
-    if (!loop) return 0;
     for (unsigned i=0; i<f->input; ++i)
         home[i]=f->input<=LEAF_CELLS ? PERMANENT : SCRATCH;
     unsigned block=1;
@@ -515,7 +516,12 @@ static unsigned compact_frame(Leaf *leaf, const Function *f, Promotion *w) {
         case K_RET: a=(unsigned)x.imm; break;
         case K_CALL:
             a=1;
-            for (unsigned j=0; j<x.imm; ++j) home[x.b+j]=SCRATCH;
+            /* Calls need contiguous scratch storage. In an acyclic
+             * function all cells stay in scratch, so we can still use
+             * first-write information for each argument. */
+            if (loop) {
+                for (unsigned j=0; j<x.imm; ++j) home[x.b+j]=SCRATCH;
+            } else b=(unsigned)x.imm;
             home[x.dst]=SCRATCH; /* packed_signature guarantees one result cell */
             break;
         case K_LOAD: case K_STORE: {
@@ -533,6 +539,11 @@ static unsigned compact_frame(Leaf *leaf, const Function *f, Promotion *w) {
         if (b) touch(home,x.b,b,block,false);
         touch(home,x.dst,d,block,true);
     }
+    w->classified=true;
+    if (!loop) {
+        memset(map,0,f->slots*sizeof *map);
+        return 0;
+    }
     unsigned fixed=0, peak=0;
     for (unsigned i=0; i<f->slots; ++i)
         map[i]=home[i]==PERMANENT && fixed<LEAF_CELLS ? ++fixed : 0;
@@ -544,6 +555,25 @@ static unsigned compact_frame(Leaf *leaf, const Function *f, Promotion *w) {
         if (n>peak) peak=n;
     }
     return fixed+peak;
+}
+
+/* In the packed profile no program value refers to the frame. Private
+ * cells have a separate zeroed array. A spilled block-local temporary
+ * has a dominating write in that block (touch marks every other first
+ * access permanent). Unused cells and eliminated K_ADDR tokens are never
+ * read. Clear the remaining scratch homes, including all contiguous
+ * call results and any descriptor cells without a dominating write.
+ * Bound the extra IR. On overflow retain the ordinary full zero fill. */
+enum { CLEAR_LIMIT=16 };
+static bool scratch_clears(const Function *f, const Promotion *w, unsigned *offsets, unsigned *count) {
+    if (!w->classified) return false;
+    /* Inputs are copied in full before the first instruction. */
+    for (unsigned i=f->input; i<f->slots; ++i) {
+        if (w->map[i] || w->home[i]<PERMANENT) continue;
+        if (*count==CLEAR_LIMIT) return false;
+        offsets[(*count)++]=i;
+    }
+    return true;
 }
 
 /* Keep the first ordinary runtime frame. Nested calls never expose their
@@ -709,7 +739,8 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
          "declare i64 @rt_alloc(ptr,ptr,i32,i32,i64,i64)\n"
          "declare void @rt_free(ptr,i64,i64,i64)\n"
          "declare i64 @rt_mark(ptr)\ndeclare void @rt_release(ptr,i64)\n",target,move_helper(e));
-    if (packed) line("declare i32 @llvm.vector.reduce.add.v16i32(<16 x i32>)\n");
+    if (packed) line("declare i32 @llvm.vector.reduce.add.v16i32(<16 x i32>)\n"
+                     "declare hidden ptr @c100_reserve(ptr,i32,i64,i64)\n");
     if (core) line("declare void @llvm.memset.inline.p0.i64(ptr, i8, i64, i1)\n"
                    "declare i64 @c100_recursive_budget(ptr, i32)\n");
     if (p->tasks)
@@ -769,8 +800,18 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
         }
         if (e->async) coroutine(e,f);
         else {
-            line("  %s = call ptr @rt_enter(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n",
-                 local ? "%reserved" : "%frame", f->slots, selected ? f->id : f->origin.start, selected ? 0 : f->origin.end);
+            unsigned offsets[CLEAR_LIMIT], clears=0;
+            bool sparse=core && packed && (local || scratch_clears(f,&work,offsets,&clears));
+            line("  %s = call ptr @%s(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n",
+                 local ? "%reserved" : "%frame", sparse ? "c100_reserve" : "rt_enter",
+                 f->slots, selected ? f->id : f->origin.start, selected ? 0 : f->origin.end);
+            if (sparse) {
+                line("  ; scratch-clear=%u\n",clears);
+                for (unsigned j=0; j<clears; ++j) {
+                    unsigned cell=ptr(e,offsets[j]);
+                    line("  store i64 0, ptr %%v%u\n",cell);
+                }
+            }
             if (local && leaf.recursive) {
                 unsigned calls=0;
                 for (unsigned i=0; i<f->count; ++i) calls+=f->code[i].op==K_CALL;
