@@ -94,6 +94,81 @@ def exercise(folder, seeds, stream, tools):
     print("Direct local modules, shared dependencies, lock rejection, spans and stream order passed")
 
 
+def project(folder, cc, stream, tools):
+    install = BUILD.parent
+    entry = folder / "root.c100"
+    helper = folder / "local.c100"
+    pin = folder / "graph.lock"
+    entry.write_bytes(b"module demo; import local; i32 main(){return local.answer();}")
+    library = (b"module local; import std.core; pub i32 answer(){"
+               b"return cast<i32>(core.select_u32(true,42,0));}")
+    # Force the pin reader over a buffer boundary.
+    helper.write_bytes(library + b" " * 4096)
+
+    def invoke(flag, source=entry, status=0, lock=False, sysroot=install):
+        # Redirection is the only setup. Supply descriptors without
+        # assuming particular numbers are free in the Python test process.
+        shell = 'exec "$1" "$2" < "$3" 3< "$4" 4< "$5"'
+        if lock:
+            shell += ' 5< "$6"'
+        return command(["/bin/sh", "-c", shell, "project", stream, flag,
+                        source, folder, sysroot, pin], status=status)
+
+    assert invoke("--check-project") == b""
+    command([cc, "lock", entry, "-o", pin])
+    canonical = pin.read_bytes()
+    assert invoke("--lock-project") == canonical
+    assert invoke("--check-project-locked", lock=True) == b""
+    for suffix, extra in (("", []), ("-print-result", ["--print-result"])):
+        ir = command([cc, "emit-llvm", entry, *extra])
+        assert invoke("--project"+suffix) == ir
+        assert invoke("--project-locked"+suffix, lock=True) == ir
+    _, app = compile_module(folder, "installed", ir, 2, tools)
+    assert command([app]) == b"42\n"
+    for stale in (canonical[:-1], canonical+b"x", b"", canonical.replace(b"ABI=", b"abi=")):
+        pin.write_bytes(stale)
+        assert invoke("--project-locked", status=1, lock=True) == b"E0304 at [0,0)\n"
+    pin.write_bytes(canonical)
+    helper.write_bytes(library)
+    assert invoke("--check-project-locked", status=1, lock=True) == b"E0304 at [0,0)\n"
+    assert invoke("--project-locked", status=1) == b"E0304 at [0,0)\n"
+
+    # Verify each installed standard root by identity, including its imports.
+    for src in sorted((install / "std").glob("*.c100")):
+        assert invoke("--check-project", src) == b"", src
+    core = install / "std/core.c100"
+    copy = folder / "copy.c100"
+    copy.write_bytes(core.read_bytes())
+    assert invoke("--check-project", copy, 1).startswith(b"E0302 ")
+    assert invoke("--check-project", status=1, sysroot=folder).startswith(b"E0200 ")
+    (folder / "std").mkdir()
+    shadow = folder / "std/core.c100"
+    shadow.write_bytes(core.read_bytes())
+    assert invoke("--project", status=1).startswith(b"E0302 ")
+    shadow.unlink()
+    shadow.symlink_to(core)
+    assert invoke("--project", status=1).startswith(b"E0302 ")
+    shadow.unlink()
+    (folder / "std").rmdir()
+    (folder / "std").symlink_to(install / "std")
+    assert invoke("--project", status=1).startswith(b"E0302 ")
+    (folder / "std").unlink()
+    helper.write_bytes(library+b"\0module other;")
+    assert invoke("--lock-project", status=1).startswith(b"E0001 ")
+    helper.unlink()
+    helper.hardlink_to(entry)
+    assert invoke("--check-project", status=1).startswith(b"E0303 ")
+    helper.unlink()
+    helper.symlink_to(copy)
+    assert invoke("--check-project", status=1).startswith(b"E0301 ")
+    helper.unlink()
+    helper.mkdir()
+    assert invoke("--project", status=1).startswith(b"E0301 ")
+    helper.rmdir()
+    assert invoke("--project", status=1).startswith(b"E0301 ")
+    print("Directory imports, installed library, identities and project lock checks passed")
+
+
 def main():
     tools = tool_env()
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
@@ -102,6 +177,7 @@ def main():
         ir = command([SEEDS[-1], "emit-llvm", source, "--compiler"])
         _, stream = compile_module(folder, "stream", ir, 0, tools)
         exercise(folder, SEEDS, stream, tools)
+        project(folder, SEEDS[-1], stream, tools)
 
 
 if __name__ == "__main__":
