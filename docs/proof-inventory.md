@@ -96,22 +96,39 @@ Using it as an index into the same slice additionally needs `m < k`.
 The standalone pass can also compare unsigned terms plus or minus small
 constant offsets. For example, if `i < a.len` and `a.len <= b.len` are
 both known, `b[i]` and the increment `i + 1` fit. The proof follows at
-most two inequalities. A strict integer comparison contributes one to
+most three inequalities. A strict integer comparison contributes one to
 the separation. The offset calculation uses checked `i64` arithmetic and
-limits each side to eight `u32` offsets. A search visits at most 96
-comparison and logical nodes. Comparisons can use an established true
+limits each normalized expression to eight `u32` offsets. A two-edge
+search visits at most 96 comparison and logical nodes. A three-edge
+retry visits at most 192 more. Comparisons can use an established true
 conjunction or false disjunction. An unsupported operand receives a
 fresh, unconstrained Boolean `condition` atom. A proof never depends on
 a particular value for an otherwise unknown condition.
 
-A loop test such as `i < a.len` introduces a fresh unsigned `counter`
-atom for the arbitrary iteration. Its source identifies the use of the
-local in the guard. The initial value cannot justify a read during every
-iteration. A write, nested loop header or exit discards the snapshot.
-Any exclusive pointer loan to the local rules it out. A directly
-preceding initialization or write can supply the value for invariant
-entry or preservation at that edge only. The pass still checks each
-backedge separately and never assumes an unchecked invariant.
+A test such as `i < a.len` can introduce a fresh unsigned `counter`
+for an arbitrary iteration. The initial value cannot justify a read
+on every trip around a loop. An exclusive loan prevents tracking the
+borrowed local. In the single-counter analysis a write, nested loop
+header or exit discards that counter. An immediately preceding write
+may still supply a value on the corresponding invariant edge.
+
+For structured synchronous loops the standalone pass can follow up to
+two mutable `usize` locals. A write replaces the current value. It saves
+the incoming values before an `if`, checks each arm independently, and
+forgets disagreements between arms that reach the join. A new header
+starts with fresh values even for nested loops. The runtime invariant
+guard precedes the condition on every visit, including the final false
+test. A passing check supplies a fact for that visit. Initial entry
+and every backedge, including `continue`, have separate obligations.
+Bodies with `break`, `match`, multiple invariants, a recorded variant
+or over 192 levels of nested control use the single-counter analysis.
+
+For byte windows, `4 <= data.len - i` establishes `i + 3 < data.len`
+once the subtraction succeeds. A guarded `count <= data.len - base`
+bounds `end = base + count` for that same slice. The solver can check
+`data[end - 1]` and the inner accesses guarded by `i < end`. Subtracting
+one still requires a positive end. The bounds cannot be transferred
+to an unrelated slice or a rewritten value.
 
 Every modeled integer element read has a fresh `element` term. A saved
 immutable local can reuse the value from that read. Repeating a subscript
@@ -130,11 +147,14 @@ it. The pass models lengths of slices of records and can give an
 integer-element view a fresh length after its bounds guard. A subsequent
 check on the view constrains that length independently of the parent.
 
-Signed integer returns from indirect calls get fresh terms on the normal
-continuation. Dispatch keeps its own obligation. A guard can establish
+Each signed integer field read on a named record gets a fresh `field`
+term. Signed integer returns from indirect calls get fresh terms on the
+normal continuation. Dispatch keeps its own obligation. A guard can establish
 that a particular value is nonnegative before a cast to `usize` or that
-a divisor is positive. For signed nonnegative operands, subtraction fits
-and a guard such as `x <= MAX - y` also bounds `x + y`. Wide unsigned
+a divisor is positive. For example, `0 <= now` and `now < until` imply
+that both operands of `until - now` are nonnegative. A later narrowing
+can use two guards on the very same difference. For signed nonnegative
+operands, subtraction fits and a guard such as `x <= MAX - y` also bounds `x + y`. Wide unsigned
 literals and positive signed limits can participate in exact comparisons
 without entering the small-range arithmetic procedure.
 
@@ -220,13 +240,40 @@ generated count, obligation kind, module, function and mandatory flag.
 ```sh
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 --examples
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 \
-    --baseline /path/to/dde8b75/bin/c100
+    --baseline /path/to/9ff1bc0/bin/c100
 ```
 
 Each of the 74 `examples/**/*.c100` entries was run individually with
 `prove FILE --json` and default import resolution. All builds issued
 inventories on the same 65 entries. Nine entries without reports were
 excluded. Imported definitions count once per report in which they occur.
+
+On the `9ff1bc0` snapshot the updated standard library and existing
+thin dispatch rules give a new baseline. The three runs below used the
+same 65 inputs and standard modules.
+
+| Compiler | Selected sites | Generated obligations | Proved | Unsupported | Inconclusive |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Standalone `9ff1bc0` | 4,658 | 5,185 | 4,913 | 179 | 93 |
+| Standalone with paired counters and guarded ranges | 4,658 | 5,185 | 4,968 | 131 | 86 |
+| Stage zero `9ff1bc0` | 4,658 | 5,185 | 4,972 | 36 | 177 |
+
+The 55 additional proofs cover 28 overflows, 16 indices, three casts,
+three loop backedges, two invariant entries, two call preconditions
+and one view. No previously proved occurrence was lost. Stage zero
+alone proved 18 occurrences, and the standalone compiler alone proved
+14. Neither run reported refutations or timeouts.
+
+Both compilers now accept strict checking of all 202 DNS and 29
+transport obligations through ordinary imports. The installed CLI
+can check these modules without a network connection or native build.
+
+```sh
+printf '%s\n' 'module services; import std.dns; import std.net;' > services.c100
+bin/c100 prove services.c100 --strict --json
+```
+
+### Earlier inventory snapshots
 
 | Compiler | Selected sites | Generated obligations | Proved | Unsupported | Inconclusive |
 | --- | ---: | ---: | ---: | ---: | ---: |
