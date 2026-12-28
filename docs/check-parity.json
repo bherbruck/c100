@@ -1,18 +1,18 @@
 {
-  "corpusSHA256": "d568f57028fa16adc4e8556596708b6f0c893f255a48d4643d6b259ab667affc",
+  "corpusSHA256": "7deaa04a1d981cffa93ece4f078cf8b72986a23ab82ea103766b316ad8d00d24",
   "counts": {
-    "accepted": 652,
-    "rejected": 121
+    "accepted": 665,
+    "rejected": 123
   },
   "gaps": [],
-  "inputs": 773,
+  "inputs": 788,
   "installedCLI": true,
   "llvm": {
     "explicitAdapter": 11,
-    "verified": 266
+    "verified": 272
   },
   "nativeO2": {
-    "matchedResult": 215,
+    "matchedResult": 221,
     "matchedTrap": 50,
     "unboundedLoopExcluded": 1
   },
@@ -20,7 +20,7 @@
   "vm": {
     "finiteLoopDirectFuelLimit": 1,
     "infiniteLoopDirectOnly": 1,
-    "matchedResult": 214,
+    "matchedResult": 220,
     "matchedTrap": 50
   }
 }
