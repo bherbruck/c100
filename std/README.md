@@ -21,10 +21,11 @@ The verifier checks arithmetic, index safety, the stated result bounds and termi
 ## Protocols and streams
 
 [std.http](../docs/http.md) reads HTTP/1.1 request lines, response status
-lines, individual fields and header sections. [std.ws](../docs/ws.md)
+lines, individual fields and header sections. It validates and decodes
+[chunked bodies](../examples/chunked.c100) with explicit limits. [std.ws](../docs/ws.md)
 reads a WebSocket frame header, including the payload length and optional
 mask location. Both operate on borrowed slices. Transport, handshake and
-message framing remain caller responsibilities.
+choosing the correct message framing remain caller responsibilities.
 
 [std.stream](../docs/stream.md) reads length-prefixed messages asynchronously
 and returns typed errors for EOF, truncation, oversize and cancellation.

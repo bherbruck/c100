@@ -319,12 +319,16 @@ def freestanding(tmp, source, opt):
 def main():
     prove(LIB)
     api = [a for a in json.loads(run(CC, "index", LIB))["api"] if a["public"]]
-    assert {a["id"] for a in api} == {"std.http." + name for name in
-                                      ("read_header", "read_headers", "read_request", "read_status")}
+    line_api = {"std.http." + name for name in
+                ("read_header", "read_headers", "read_request", "read_status")}
+    chunk_api = {"std.http." + name for name in
+                 ("read_chunked_headers", "read_chunk", "read_chunked", "decode_chunked")}
+    assert {a["id"] for a in api} == line_api | chunk_api
     for a in api:
-        assert a["capabilities"] == ["core"] and a["allocation"] == "none" and not a["effects"]
+        assert a["capabilities"] == ["core"] and a["allocation"] == "none"
         assert a["verification"] == "verified" and a["errorType"] == "std.http.HttpError"
-        assert a["modes"] == ["shared", "value", "value"]
+        if a["id"] in line_api:
+            assert a["modes"] == ["shared", "value", "value"] and not a["effects"]
     assert set(ERRORS) <= {oracle(*case) for case in edges()}
     with tempfile.TemporaryDirectory(prefix="c100 http ") as folder:
         tmp = Path(folder)

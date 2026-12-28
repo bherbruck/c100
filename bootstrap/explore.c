@@ -81,6 +81,7 @@ static bool arguments(Explore *e, int argc, char **argv) {
         if (!value || (!arg[n] && !strncmp(value,"--",2))) return false;
 #define ARG(name) (n==sizeof(name)-1 && !memcmp(arg,name,n))
         if (ARG("--root")) e->options.root=value;
+        else if (ARG("--locked") && !e->options.locked && *value) e->options.locked=value;
         else if (ARG("--save")) e->save=value;
         else if (ARG("--replay")) e->replay=value;
         else {
@@ -97,6 +98,7 @@ static bool arguments(Explore *e, int argc, char **argv) {
         }
 #undef ARG
     }
+    if (e->save && e->options.locked && same_file(e->save,e->options.locked)) return false;
     return e->options.file && e->function &&
            (!e->replay || (!e->save && !e->shrink && !configured));
 }
@@ -344,7 +346,7 @@ int explore_tool(Context *ctx, int argc, char **argv) {
         [KEEP]={"io_keep",0}, [SCAN]={"io_scan",1}, [KEY]={"io_key",2},
         [VALUE]={"io_value",4}, [REPORT]={"io_report",3}, {0}
     };
-    const char *usage = "usage: c100 schedule FILE FUNCTION [--root DIR] [--seed N] "
+    const char *usage = "usage: c100 schedule FILE FUNCTION [--root DIR] [--locked PATH] [--seed N] "
                         "[--steps N] [--runs N] [--input-hex HEX] [--shrink] "
                         "[--save PATH | --replay PATH]\n";
     for (int i=2; i<argc && strcmp(argv[i],"--"); ++i)

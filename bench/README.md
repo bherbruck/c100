@@ -6,6 +6,8 @@ Time from accepted edit to diagnostics, then to first successful call of the cha
 
 The [mixed generic benchmark](mixed-results.md) separately measures a leaf change, a parameter comment and a template implementation change in the same module.
 
+The [editor benchmark](editor-results.md) compares full document replacement and ranged updates on the actual compiler. It measures the time to receive diagnostics over a local LSP connection, including rejection and repair.
+
 ## Running the protocol
 
 From the repository root on Linux, run the following commands with the same compiler settings for both steps.

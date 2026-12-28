@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import random
 import select
 import subprocess
 import sys
@@ -60,6 +61,7 @@ class Client:
         assert item.get("method") == "textDocument/publishDiagnostics" and "id" not in item, item
         params = item["params"]
         assert params["uri"] == uri and params.get("version") == version, params
+        self.stats = params.get("c100")
         return params["diagnostics"]
 
     def open(self, uri, text):
@@ -73,17 +75,18 @@ class Client:
                     contentChanges=[{"text": text} for text in replacements])
 
 
+def position(prefix):
+    lines = prefix.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return {"line": len(lines) - 1, "character": len(lines[-1].encode("utf-16-le")) // 2}
+
+
 def span(source, token, occurrence=0):
     # Model positions independently in UTF-16 code units, including CRLF.
     start = -1
     for _ in range(occurrence + 1):
         start = source.index(token, start + 1)
 
-    def position(offset):
-        lines = source[:offset].replace("\r\n", "\n").replace("\r", "\n").split("\n")
-        return {"line": len(lines) - 1, "character": len(lines[-1].encode("utf-16-le")) // 2}
-
-    return {"start": position(start), "end": position(start + len(token))}
+    return {"start": position(source[:start]), "end": position(source[:start + len(token)])}
 
 
 def documents(client, folder):
@@ -130,18 +133,6 @@ def documents(client, folder):
     reply = client.receive()
     assert reply["id"] == "split" and reply["error"]["code"] == -32602, reply
     assert query("hover", position={"line": 1, "character": 1000}) is None
-    # The server advertises full synchronization. A ranged edit must leave
-    # both the previous content and its version available for a full retry.
-    client.notify("textDocument/didChange", textDocument=dict(doc, version=2),
-                  contentChanges=[{"text": "", "range": uses[0]}])
-    warning = client.receive()
-    assert warning.get("method") == "window/logMessage", warning
-    assert query("documentSymbol") == symbols
-
-    client.notify("textDocument/didChange", textDocument=dict(doc, version=2),
-                  contentChanges=[{"text": "", "range": uses[0]}, {"text": "module empty;"}])
-    assert client.receive().get("method") == "window/logMessage"
-    assert query("documentSymbol") == symbols
 
     # A lone CR is a lexer error, but its range must still cross an LSP line.
     lone = "module editing;\ri32 main(){return 42;}"
@@ -150,6 +141,9 @@ def documents(client, folder):
     assert len(errors) == 1 and errors[0]["code"] == "E0001", errors
     assert errors[0]["range"] == span(lone, "\r"), errors
     bad = "module editing;\r\n/*é🧭*/ i32 broken(){return missing;}"
+    client.notify("textDocument/didChange", textDocument=dict(doc, version=3),
+                  contentChanges=[{"range": span(lone, "\r"), "text": "\r\n"}])
+    assert not client.diagnostics(uri, 3)
     client.change(uri, 4, bad)
     errors = client.diagnostics(uri, 4)
     assert len(errors) == 1, errors
@@ -175,6 +169,190 @@ def documents(client, folder):
     assert not path.exists() and other.read_text().endswith("incomplete(")
 
 
+def incremental(client, folder):
+    uri = (folder / "batch.c100").as_uri()
+    doc = {"uri": uri}
+    base = "module batch;\r\n/*🌙α*/ i32 first(){return 3;}\r\ni32 call(){return first();}"
+    client.open(uri, base)
+
+    def submit(version, events):
+        # contentChanges may precede the target document in the JSON object.
+        client.notify("textDocument/didChange", contentChanges=events,
+                      textDocument=dict(doc, version=version))
+
+    def check(source, *names):
+        actual = client.request("textDocument/documentSymbol", textDocument=doc)
+        expected = []
+        for name in names:
+            start = source.index("i32 " + name)
+            expected.append((name, span(source, source[start:source.index("}", start) + 1])))
+        assert [(s["name"], s["range"]) for s in actual] == expected, actual
+
+    def point(line, column):
+        return {"line": line, "character": column}
+
+    def ranged(a, b, text):
+        return {"range": {"end": b, "start": a}, "text": text}
+
+    def insert(at, text):
+        return ranged(at, at, text)
+
+    def change(source, token, text, occurrence=0):
+        return {"rangeLength": len(token.encode("utf-16-le")) // 2,
+                "text": text, "range": span(source, token, occurrence)}
+
+    # A full replacement in the middle resets all coordinates. Every subsequent
+    # edit uses the buffer from the previous one. Intermediate errors stay private.
+    events = [change(base, "first", "broken"), {"text": base}]
+    source = base
+    for old, new in [("🌙α", "🐳ß☃🐳"), ("first", "longer_name"),
+                     ("return 3", "return 55"), ("\r\n", ""), ("first", "longer_name")]:
+        events.append(change(source, old, new))
+        source = source.replace(old, new, 1)
+    # Clamp one position before the CRLF and another at EOF.
+    events += [insert(point(0, 2147483647), " /*é*/"),
+               insert(point(999, 12), "\ni32 after(){return 2;}")]
+    source = source.replace("\r\n", " /*é*/\r\n") + "\ni32 after(){return 2;}"
+    submit(2, events)
+    assert not client.diagnostics(uri, 2)
+    check(source, "longer_name", "call", "after")
+    at = span(source, "longer_name", 1)["start"]
+    assert client.request("textDocument/definition", textDocument=doc, position=at) == [
+        {"uri": uri, "range": span(source, "i32 longer_name(){return 55;}")}]
+
+    # Remove a multiline region containing a CRLF, LF and a non-ASCII scalar.
+    removed = " /*é*/\r\ni32 call(){return longer_name();}\n"
+    submit(3, [change(source, removed, "\r\n")])
+    source = source.replace(removed, "\r\n")
+    assert not client.diagnostics(uri, 3)
+    check(source, "longer_name", "after")
+    valid = change(source, "55", "missing")
+    submit(4, [valid])
+    errors = client.diagnostics(uri, 4)
+    source = source.replace("55", "missing")
+    assert len(errors) == 1 and errors[0]["code"] == "E0301", errors
+    assert errors[0]["range"] == span(source, "missing")
+    submit(5, [change(source, "missing", "42")])
+    source = source.replace("missing", "42")
+    assert not client.diagnostics(uri, 5)
+
+    a = point(1, 2)
+    b = point(1, 4)
+    split = point(1, 3)
+    bad = [
+        {}, {"text": None}, {"text": "", "range": None}, {"text": "", "range": {}},
+        {"text": "", "range": {"start": a}}, {"text": "", "rangeLength": 0},
+        ranged(b, a, ""), ranged(point(1, 1000), point(1, 999), ""),
+        ranged(a, point(0, 3), ""), ranged(split, b, ""), ranged(a, split, ""),
+        insert(point(-1, 0), ""), insert(point(1, 2.5), ""), insert(point(1, True), ""),
+        insert(point(2147483648, 0), ""), insert({"line": 1}, ""), insert(None, ""),
+        dict(ranged(a, b, ""), rangeLength=1), dict(ranged(a, b, ""), rangeLength=-1),
+        dict(ranged(a, b, ""), rangeLength="2"),
+    ]
+
+    def rejected(events):
+        submit(6, events)
+        warning = client.receive()
+        assert warning.get("method") == "window/logMessage", warning
+
+    # Every malformed event is preceded by a valid mutation and followed by
+    # a full replacement. Neither mutation may leak, even after a budget error.
+    rejected([])
+    for invalid in bad:
+        rejected([{"text": base}, invalid, {"text": "module wrong;"}])
+    rejected([{"text": "module wrong;"}] * 1025)
+    # Count the source before every edit, including the first. 512 snapshots
+    # of 128 KiB plus the original source exceed the 64 MiB work allowance.
+    rejected([{"text": "a" * 131072}] + [insert(point(0, 0), "")] * 512)
+    check(source, "longer_name", "after")
+    # Stale edits cannot apply, even if the coordinates would now be invalid.
+    submit(4, [insert(point(0, 0), "broken")])
+    submit(5, [ranged(b, a, "")])
+    submit(6, [change(source, "after", "recovered")])
+    assert not client.diagnostics(uri, 6)
+    check(source.replace("after", "recovered"), "longer_name", "recovered")
+    client.notify("textDocument/didClose", textDocument=doc)
+    assert not client.diagnostics(uri, None)
+
+
+def unicode_batches(client, folder):
+    """Generate valid successive ranges from independent Python text snapshots."""
+    rng = random.Random(1024)
+    alphabet = ["λ", "🦉", "🌊", "e", "\u0301", "中", "\t", " ", "\r\n", "\n"]
+    uri = (folder / "unicode.c100").as_uri()
+    doc = {"uri": uri}
+    prefix = "module unicode;\r\n/*"
+    declaration = "i32 stable(){return 0;}"
+    body = list(alphabet)
+    client.open(uri, prefix + "".join(body) + "*/ " + declaration)
+    for version in range(2, 26):
+        edits = []
+        for _ in range(6):
+            a, b = sorted(rng.choices(range(len(body) + 1), k=2))
+            replacement = rng.choices(alphabet, k=rng.randrange(9))
+            left = prefix + "".join(body[:a])
+            removed = "".join(body[a:b])
+            edits.append({"text": "".join(replacement),
+                          "range": {"start": position(left), "end": position(left + removed)},
+                          "rangeLength": len(removed.encode("utf-16-le")) // 2})
+            body[a:b] = replacement
+        client.notify("textDocument/didChange", textDocument=dict(doc, version=version),
+                      contentChanges=edits)
+        assert not client.diagnostics(uri, version)
+        source = prefix + "".join(body) + "*/ " + declaration
+        symbols = client.request("textDocument/documentSymbol", textDocument=doc)
+        assert len(symbols) == 1 and symbols[0]["range"] == span(source, declaration), (version, symbols)
+    client.notify("textDocument/didClose", textDocument=doc)
+    assert not client.diagnostics(uri, None)
+
+
+def reuse(client, folder):
+    uri = (folder / "work.c100").as_uri()
+    doc = {"uri": uri}
+    source = (ROOT/"compiler/seed.c100").read_text()
+    client.open(uri, source)
+    n = client.stats["semantic_checked"]
+    assert n > 100 and not client.stats["semantic_reused"]
+    # Use the same span for all edits, including a failed name lookup and repair.
+    where = span(source, "48 <= c")
+    for version, edit in enumerate(["49 <= c", "xx <= c", "48 <= c"], 2):
+        client.notify("textDocument/didChange", textDocument=dict(doc, version=version),
+                      contentChanges=[{"range": where, "text": edit}])
+        errors = client.diagnostics(uri, version)
+        if version == 3:
+            assert errors and errors[0]["code"] == "E0301" and client.stats is None
+        else:
+            assert not errors and client.stats["semantic_checked"] == 1, (errors, client.stats)
+            assert client.stats["semantic_reused"] == client.stats["reused"] == n-1
+    client.notify("textDocument/didClose", textDocument=doc)
+    assert not client.diagnostics(uri, None)
+    # Reopen the same URI, then change the dependency on disk between queries.
+    dep = folder / "util.c100"
+    decl = "pub i32 answer(){return 42;}"
+    dep.write_text("module util;" + decl)
+    source = "module work; import util; i32 main(){return util.answer();}"
+    client.open(uri, source)
+    assert client.stats["semantic_reused"] == 0
+    def definition():
+        return client.request("textDocument/definition", textDocument=doc,
+                              position=span(source, "answer")["start"])
+    before = definition()
+    assert before and before[0]["range"]["start"]["line"] == 0, before
+    dep.write_text("module util;\n\n" + decl)
+    after = definition()
+    assert after and after[0]["range"]["start"]["line"] == 2, after
+    dep.write_text("module util;pub bool answer(){return true;}")
+    assert not definition()
+    client.change(uri, 2, source)
+    errors = client.diagnostics(uri, 2)
+    assert errors and errors[0]["code"] == "E0400", errors
+    dep.write_text("module util;" + decl)
+    client.change(uri, 3, source)
+    assert not client.diagnostics(uri, 3) and definition() == before
+    client.notify("textDocument/didClose", textDocument=doc)
+    assert not client.diagnostics(uri, None)
+
+
 def session(folder, shutdown):
     with subprocess.Popen([CC, "lsp"], cwd=folder, env=dict(os.environ, PATH=""),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
@@ -182,7 +360,7 @@ def session(folder, shutdown):
             client = Client(proc)
             caps = client.request("initialize", processId=None, rootUri=folder.as_uri(),
                                   capabilities={})["capabilities"]
-            assert caps["textDocumentSync"] == 1 and caps["positionEncoding"] == "utf-16", caps
+            assert caps["textDocumentSync"] == 2 and caps["positionEncoding"] == "utf-16", caps
             assert all(caps[name + "Provider"] for name in ("documentSymbol", "hover", "references", "definition"))
             client.notify("initialized")
             if shutdown:
@@ -194,6 +372,9 @@ def session(folder, shutdown):
                 reply = client.receive()
                 assert reply["id"] == "unsupported" and reply["error"]["code"] == -32601, reply
                 documents(client, folder)
+                incremental(client, folder)
+                unicode_batches(client, folder)
+                reuse(client, folder)
                 assert client.request("shutdown") is None
             client.notify("exit")
             assert proc.wait(timeout=10) == (0 if shutdown else 1), proc.returncode
@@ -218,4 +399,4 @@ if __name__ == "__main__":
         session(Path(tmp), True)
         session(Path(tmp), False)
         broken_frames(Path(tmp))
-    print("LSP framing, recovery, unsaved documents, UTF-16 and installed std passed")
+    print("LSP framing, recovery, unsaved documents, incremental sync, UTF-16 and installed std passed")

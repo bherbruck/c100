@@ -1,0 +1,47 @@
+module chunked;
+import std.http;
+import std.mem;
+
+// Start at the first field, in a message that permits a body.
+#noalloc #terminates
+Result<bool, http.HttpError> example(slice<u8> message) {
+    http.HeaderBlock fields = http.read_chunked_headers(message, 0, true)?;
+    http.ChunkLimits limits = http.ChunkLimits{max_bytes: 9, max_chunks: 2};
+    u8[9] data = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    // Split the final CRLF. No bytes are published while incomplete.
+    if (message.len < 1) { return Ok(false); }
+    auto partial = view(message, 0, message.len - 1);
+    match (http.decode_chunked(partial, fields.next, false, limits, view_mut(data, 0, data.len))) {
+        Ok(early) => { return Ok(false); }
+        Err(code) => { if (code != http.HttpError.NeedMore || data[0] != 0) { return Ok(false); } }
+    }
+
+    // Inspect a single data span and validate the whole frame without copying.
+    http.Chunk first = http.read_chunk(message, fields.next, true, limits)?;
+    if (first.done || first.start >= first.end) { return Ok(false); }
+    http.ChunkBody frame = http.read_chunked(message, fields.next, true, limits)?;
+    if (frame.next != message.len || frame.size != data.len) { return Ok(false); }
+
+    // Retry at the same offset once all bytes are present.
+    http.ChunkBody body = http.decode_chunked(message, fields.next, true, limits, view_mut(data, 0, data.len))?;
+    if (body.next != message.len || body.size != 9 || body.count != 2) { return Ok(false); }
+    u8[9] expected = [87, 105, 107, 105, 112, 101, 100, 105, 97];
+    return Ok(mem.equal(view(data, 0, data.len), view(expected, 0, expected.len)));
+}
+
+#noalloc #terminates
+i32 main() {
+    // Transfer-Encoding: chunked, empty line, "Wiki" and "pedia", final chunk.
+    u8[61] input = [
+        84, 114, 97, 110, 115, 102, 101, 114, 45, 69, 110, 99, 111, 100, 105, 110,
+        103, 58, 32, 99, 104, 117, 110, 107, 101, 100, 13, 10, 13, 10, 52, 59,
+        112, 97, 114, 116, 61, 49, 13, 10, 87, 105, 107, 105, 13, 10, 53, 13,
+        10, 112, 101, 100, 105, 97, 13, 10, 48, 13, 10, 13, 10
+    ];
+    match (example(view(input, 0, input.len))) {
+        Err(code) => { return 1; }
+        Ok(valid) => { if (!valid) { return 2; } }
+    }
+    return 0;
+}

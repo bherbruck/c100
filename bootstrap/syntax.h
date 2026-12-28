@@ -88,6 +88,7 @@ typedef struct Diagnostic {
 
 typedef struct {
     struct ArenaBlock *arena;
+    size_t arena_bytes; /* allocated block capacity, including headers */
     Module *modules;
     Diagnostic *diagnostics;
     unsigned errors, proof_reused, parsed_reused;

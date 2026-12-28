@@ -4,6 +4,10 @@ import std.position;
 
 // The platform adapter interns fixed protocol names, captures validated
 // fields and provides span metadata from the current checked document.
+i32 io_begin_changes() { return 0; }
+i32 io_offset(i32 line, i32 column) { return 0; }
+i32 io_units(i32 start, i32 end) { return 0; }
+i32 io_splice(i32 start, i32 end) { return 0; }
 i32 io_clear_change() { return 0; }
 i32 io_clear() { return 0; }
 i32 io_byte(i32 value) { return 0; }
@@ -47,6 +51,10 @@ const i32 INCLUDE = 29;
 const i32 QUERY = 30;
 const i32 TARGET = 31;
 const i32 RANGE = 32;
+const i32 START = 33;
+const i32 END = 34;
+const i32 RANGE_LENGTH = 35;
+const i32 CURRENT_SIZE = 5;
 
 const i32 PARSE_ERROR = 40;
 const i32 INVALID = 41;
@@ -94,9 +102,8 @@ bool fields(slice<u8> data, usize pos, slice_mut<u8> scratch, i32 group, i32 met
                     if (key == URI && !store(data, m, scratch, URI)) { return false; }
                     if (key == REVISION && !number(m, REVISION)) { return false; }
                 }
-                if ((group == CHANGES || (group == DOCUMENT && method == OPEN)) &&
-                    key == TEXT && !store(data, m, scratch, TEXT)) { return false; }
-                if (group == CHANGES && key == RANGE) { return false; }
+                if (group == DOCUMENT && method == OPEN && key == TEXT &&
+                    !store(data, m, scratch, TEXT)) { return false; }
                 if (group == POSITION && (key == LINE || key == CHARACTER) && !number(m, key)) {
                     return false;
                 }
@@ -110,18 +117,138 @@ bool fields(slice<u8> data, usize pos, slice_mut<u8> scratch, i32 group, i32 met
     return false;
 }
 
-// Full synchronization accepts complete replacements only. LSP applies
-// changes in order, so the last full replacement determines the document.
+struct Point {
+    i32 line;
+    i32 column;
+};
+
+struct Bytes {
+    i32 start;
+    i32 end;
+};
+
+// LSP uinteger excludes negative, fractional, exponential and out-of-range
+// coordinates. json.validate already checked number syntax.
+i32 coordinate(slice<u8> data, json.Member field) {
+    if (field.kind != json.Kind.Number) { return -1; }
+    usize i = field.start;
+    i32 value = 0;
+    while (i < field.end) {
+        i32 digit = cast<i32>(data[i]) - 48;
+        if (digit < 0 || digit > 9 || value > (2147483647 - digit) / 10) { return -1; }
+        value = value * 10 + digit;
+        i = i + 1;
+    }
+    return value;
+}
+
+Option<Point> endpoint(slice<u8> data, json.Member field, slice_mut<u8> scratch) {
+    if (field.kind != json.Kind.ObjectStart) { return None; }
+    usize pos = field.start;
+    i32 line = -1;
+    i32 column = -1;
+    while (pos < data.len) {
+        match (json.member(data, pos)) {
+            Err(e) => { return None; }
+            Ok(m) => {
+                if (m.done) { break; }
+                pos = m.next;
+                i32 key = name(data, m.key_start, scratch);
+                if (key == LINE) {
+                    if (line >= 0) { return None; }
+                    line = coordinate(data, m);
+                    if (line < 0) { return None; }
+                }
+                if (key == CHARACTER) {
+                    if (column >= 0) { return None; }
+                    column = coordinate(data, m);
+                    if (column < 0) { return None; }
+                }
+            }
+        }
+    }
+    if (line < 0 || column < 0) { return None; }
+    return Some(Point{line: line, column: column});
+}
+
+Option<Bytes> bounds(slice<u8> data, json.Member field, slice_mut<u8> scratch) {
+    if (field.kind != json.Kind.ObjectStart) { return None; }
+    usize pos = field.start;
+    Point a = Point{line: -1, column: -1};
+    Point b = Point{line: -1, column: -1};
+    while (pos < data.len) {
+        match (json.member(data, pos)) {
+            Err(e) => { return None; }
+            Ok(m) => {
+                if (m.done) { break; }
+                pos = m.next;
+                i32 key = name(data, m.key_start, scratch);
+                if (key == START) {
+                    if (a.line >= 0) { return None; }
+                    a = endpoint(data, m, scratch)?;
+                }
+                if (key == END) {
+                    if (b.line >= 0) { return None; }
+                    b = endpoint(data, m, scratch)?;
+                }
+            }
+        }
+    }
+    // Validate the range before clamping. Oversized columns could otherwise
+    // turn a backwards range into an insertion at the end of a line.
+    if (a.line < 0 || b.line < a.line || (b.line == a.line && b.column < a.column)) { return None; }
+    i32 start = io_offset(a.line, a.column);
+    i32 end = io_offset(b.line, b.column);
+    if (start < 0 || end < start) { return None; }
+    return Some(Bytes{start: start, end: end});
+}
+
+bool edit(slice<u8> data, usize pos, slice_mut<u8> scratch) {
+    if (io_clear_change() != 0) { return false; }
+    bool ranged = false;
+    i32 length = -1;
+    Bytes region = Bytes{start: 0, end: io_get(CURRENT_SIZE)};
+    while (pos < data.len) {
+        match (json.member(data, pos)) {
+            Err(e) => { return false; }
+            Ok(m) => {
+                if (m.done) { break; }
+                pos = m.next;
+                i32 key = name(data, m.key_start, scratch);
+                if (key == TEXT && !store(data, m, scratch, TEXT)) { return false; }
+                if (key == RANGE) {
+                    if (ranged) { return false; }
+                    match (bounds(data, m, scratch)) {
+                        None => { return false; }
+                        Some(span) => { region = span; }
+                    }
+                    ranged = true;
+                }
+                if (key == RANGE_LENGTH) {
+                    if (length >= 0) { return false; }
+                    length = coordinate(data, m);
+                    if (length < 0) { return false; }
+                }
+            }
+        }
+    }
+    if (length >= 0 && (!ranged || io_units(region.start, region.end) != length)) { return false; }
+    return io_get(TEXT) == 1 && io_splice(region.start, region.end) == 0;
+}
+
+// The adapter only stages edits here. Each range is resolved on the result
+// of the previous event, even after a complete replacement in this batch.
 bool replacements(slice<u8> data, usize pos, slice_mut<u8> scratch) {
+    i32 state = io_begin_changes();
+    if (state == 2) { return true; } // stale version
+    if (state != 1) { return false; }
     bool changed = false;
     while (pos < data.len) {
         match (json.element(data, pos)) {
             Err(e) => { return false; }
             Ok(v) => {
                 if (v.done) { break; }
-                if (v.kind != json.Kind.ObjectStart) { return false; }
-                if (io_clear_change() != 0 || !fields(data, v.start, scratch, CHANGES, CHANGE) ||
-                    io_get(TEXT) == 0) { return false; }
+                if (v.kind != json.Kind.ObjectStart || !edit(data, v.start, scratch)) { return false; }
                 changed = true;
                 pos = v.next;
             }
@@ -132,7 +259,7 @@ bool replacements(slice<u8> data, usize pos, slice_mut<u8> scratch) {
 
 bool params(slice<u8> data, usize pos, slice_mut<u8> scratch, i32 method) {
     bool document = false;
-    bool changes = false;
+    usize changes = data.len;
     bool location = false;
     bool context = false;
     while (pos < data.len) {
@@ -157,9 +284,8 @@ bool params(slice<u8> data, usize pos, slice_mut<u8> scratch, i32 method) {
                     continue;
                 }
                 if (key == CHANGES && method == CHANGE) {
-                    if (changes || m.kind != json.Kind.ArrayStart ||
-                        !replacements(data, m.start, scratch)) { return false; }
-                    changes = true;
+                    if (changes != data.len || m.kind != json.Kind.ArrayStart) { return false; }
+                    changes = m.start;
                     continue;
                 }
                 if (key == DOCUMENT || key == POSITION || key == CONTEXT) {
@@ -184,7 +310,11 @@ bool params(slice<u8> data, usize pos, slice_mut<u8> scratch, i32 method) {
     }
     if (method >= SEARCH) { return method == CAPABILITIES || io_get(QUERY) == 1; }
     if (!document || io_get(URI) == 0) { return false; }
-    if (method == OPEN || method == CHANGE) { return io_get(TEXT) == 1 && io_get(REVISION) == 1; }
+    if (method == OPEN) { return io_get(TEXT) == 1 && io_get(REVISION) == 1; }
+    if (method == CHANGE) {
+        // JSON object order is arbitrary. Resolve the target before staging.
+        return io_get(REVISION) == 1 && changes < data.len && replacements(data, changes, scratch);
+    }
     if (method >= HOVER) { return location && io_get(LINE) == 1 && io_get(CHARACTER) == 1; }
     return true;
 }

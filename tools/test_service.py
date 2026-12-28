@@ -140,7 +140,7 @@ def discovery(folder):
             if fn["public"]:
                 described = json.loads(run("describe", fn["id"], "--json"))
                 assert all(described[k] == value for k, value in fn.items())
-                assert described["examples"]
+                assert described["examples"], fn["id"]
         for example in library["examples"]:
             if example["id"] in published:
                 continue
@@ -155,7 +155,8 @@ def discovery(folder):
             subprocess.run([binary], check=True, timeout=10)
     assert {"examples/modules.c100", "examples/message.c100", "examples/memory.c100",
             "examples/binary.c100", "examples/unicode.c100", "examples/json_tokens.c100",
-            "examples/csv_fields.c100", "examples/packets.c100", "examples/http.c100", "examples/ws.c100"} <= published
+            "examples/csv_fields.c100", "examples/packets.c100", "examples/http.c100", "examples/chunked.c100",
+            "examples/ws.c100"} <= published
     parser = json.loads(run("describe", "std.text.parse_message", "--json"))
     assert parser["family"] == "Result" and parser["successType"] == "usize"
     assert parser["errorType"] == "std.text.MessageError"

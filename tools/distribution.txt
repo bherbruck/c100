@@ -6,6 +6,8 @@
 - bench/cache.py
 - bench/diagnostics-results.md
 - bench/diagnostics.py
+- bench/editor-results.md
+- bench/editor.py
 - bench/edits.py
 - bench/mixed-results.md
 - bench/mixed.py
@@ -41,6 +43,7 @@
 - bootstrap/live.c
 - bootstrap/llvm.c
 - bootstrap/llvm_object.c
+- bootstrap/lock.c
 - bootstrap/lsp.c
 - bootstrap/main.c
 - bootstrap/mcp.c
@@ -82,6 +85,7 @@
 - docs/0.10.md
 - docs/0.11.md
 - docs/0.12.md
+- docs/0.13.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -105,6 +109,7 @@
 - docs/json.md
 - docs/live.md
 - docs/llvm-live.md
+- docs/lock.md
 - docs/macros.md
 - docs/mcp.md
 - docs/position.md
@@ -124,6 +129,7 @@
 - examples/callables.c100
 - examples/callback.c100
 - examples/cancel.c100
+- examples/chunked.c100
 - examples/count.c100
 - examples/csv_fields.c100
 - examples/faulty_midpoint.c100
@@ -149,6 +155,7 @@
 - examples/regions.c100
 - examples/seed_arrays.c100
 - examples/seed_enums.c100
+- examples/seed_mutable.c100
 - examples/seed_slices.c100
 - examples/seed_structs.c100
 - examples/stream.c100
@@ -221,6 +228,7 @@
 - tools/format.c100
 - tools/gzip.c100
 - tools/gzip_host.c
+- tools/lock.c100
 - tools/lsp.c100
 - tools/mcp.c100
 - tools/package.c100
@@ -239,6 +247,7 @@
 - tools/test_bootstrap.py
 - tools/test_borrowed.py
 - tools/test_build_cache.py
+- tools/test_chunked.py
 - tools/test_core.py
 - tools/test_csv.py
 - tools/test_discovery.py
@@ -262,6 +271,7 @@
 - tools/test_json_pointer.py
 - tools/test_live.py
 - tools/test_llvm.py
+- tools/test_lock.py
 - tools/test_lsp.py
 - tools/test_mcp.py
 - tools/test_mem.py
@@ -279,6 +289,7 @@
 - tools/test_seed_enums.py
 - tools/test_seed_flow.py
 - tools/test_seed_modules.py
+- tools/test_seed_mutable.py
 - tools/test_seed_sanitize.py
 - tools/test_seed_slices.py
 - tools/test_seed_structs.py

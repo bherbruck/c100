@@ -11,11 +11,13 @@
  * selection. This adapter supplies framing, document storage, the checked
  * compiler index and JSON serialization. No client program is evaluated. */
 enum { MAX_FRAME=2000000, MAX_OPEN=64, MAX_TEXT=16*1024*1024, MAX_SYMBOLS=200000 };
-enum { CLEAR=1, BYTE, SYMBOL, SAVE, NUMBER, GET, SYM, SAME, SEND, RESET_TEXT };
+enum { MAX_CHANGES=1024, MAX_EDIT_WORK=64*1024*1024 };
+enum { CLEAR=1, BYTE, SYMBOL, SAVE, NUMBER, GET, SYM, SAME, SEND, RESET_TEXT,
+       BEGIN_CHANGES, OFFSET, UNITS, SPLICE };
 enum { INIT=1, SHUTDOWN, EXIT, OPEN, CHANGE, CLOSE, SYMBOLS, HOVER, DEFINITION,
        REFERENCES, SEARCH, DESCRIBE, EXAMPLES, CAPS, RPC, VERSION, METHOD, ID,
        PARAMS, DOCUMENT, URI, TEXT, REVISION, CHANGES, POSITION, LINE, CHARACTER,
-       CONTEXT, INCLUDE, QUERY, TARGET, RANGE, LIMIT };
+       CONTEXT, INCLUDE, QUERY, TARGET, RANGE, START, END, RANGE_LENGTH, LIMIT };
 enum { PARSE_ERROR=40, INVALID, UNKNOWN, BAD_PARAMS };
 static const char *const words[LIMIT] = {
     NULL,"initialize","shutdown","exit","textDocument/didOpen","textDocument/didChange",
@@ -23,7 +25,7 @@ static const char *const words[LIMIT] = {
     "textDocument/definition","textDocument/references","c100/search","c100/describe",
     "c100/examples","c100/capabilities","jsonrpc","2.0","method","id","params",
     "textDocument","uri","text","version","contentChanges","position","line",
-    "character","context","includeDeclaration","query","target","range"
+    "character","context","includeDeclaration","query","target","range","start","end","rangeLength"
 };
 typedef struct {
     char *uri, *text;
@@ -31,6 +33,7 @@ typedef struct {
     int version;
 } Document;
 typedef struct { Node *node, *decl; } Symbol;
+typedef struct Server Server;
 typedef struct {
     char *raw, *buffer, *strings[LIMIT];
     size_t length, used, text_size, begin, end;
@@ -39,15 +42,25 @@ typedef struct {
     unsigned method, count, capacity, sent;
     Symbol *symbols;
     unsigned *selected;
+    Server *server;
+    const Document *base;
+    char *staged;
+    size_t size, available, work;
+    unsigned edits;
 } Request;
 
-typedef struct {
+struct Server {
     Document docs[MAX_OPEN];
+    /* One bounded, successful baseline shared by consecutive edits and
+     * queries of the same URI. Never cache an unchecked document. */
+    Document *recent;
+    Context previous;
+    Program *program;
     size_t bytes;
     bool shutdown;
     ToolIO io;
     Node *process, *select;
-} Server;
+};
 
 static unsigned declaration(Symbol *s) {
     if (s->decl!=s->node) return 0;
@@ -83,11 +96,96 @@ static uint32_t save_number(Request *r, unsigned key, size_t a, size_t b) {
     return 0;
 }
 
+/* The same walk maps byte spans for replies and locates edit boundaries
+ * on the staged document. Never stop on a UTF-8 continuation or inside a
+ * surrogate pair. CRLF has no addressable position between its two bytes. */
+typedef struct { unsigned line, column; } Point;
+static uint32_t walk(const char *text, size_t size, Point *map, Point target) {
+    Point p = {0};
+    for (size_t i=0; i<size; ++i) {
+        unsigned char c = (unsigned char)text[i];
+        if (map) map[i] = p;
+        else if (p.line==target.line && (c & 192)!=128) {
+            if (p.column==target.column || c==10 || c==13) return (uint32_t)i;
+            if (c>=240 && p.column+1==target.column) return UINT32_MAX;
+        }
+        if (c==13 && i+1<size && text[i+1]==10) continue;
+        if (c==10 || c==13) { p.line++; p.column=0; }
+        else if ((c & 192)!=128) p.column += c>=240 ? 2 : 1;
+    }
+    if (map) map[size] = p;
+    return (uint32_t)size;
+}
+
+static Point *positions(Context *ctx, const char *text, size_t size) {
+    Point *map = arena_alloc(ctx,(size+1)*sizeof *map);
+    walk(text,size,map,(Point){0});
+    return map;
+}
+
+static Document *lookup(Server *s, const char *uri, bool create) {
+    Document *empty=NULL;
+    for (unsigned i=0; i<MAX_OPEN; ++i) {
+        Document *d=&s->docs[i];
+        if (!d->uri) empty=d;
+        else if (!strcmp(d->uri,uri)) return d;
+    }
+    return create ? empty : NULL;
+}
+
+static const char *current(Request *r) {
+    return r->staged ? r->staged : r->base->text;
+}
+
+/* No mutation of the server's document is allowed while interpreting a
+ * request. A failed parse, exhausted budget or compile failure discards
+ * the private buffer. Size limits apply even to intermediate snapshots. */
+static uint32_t splice_text(Request *r, size_t start, size_t end) {
+    if (!r->base || !r->strings[TEXT] || start>end || end>r->size) return 1;
+    size_t size=r->size-(end-start)+r->text_size;
+    if (size>MAX_FRAME || size>r->available) return 1;
+    char *next=malloc(size+1);
+    if (!next) return 1;
+    const char *text=current(r);
+    memcpy(next,text,start);
+    memcpy(next+start,r->strings[TEXT],r->text_size);
+    memcpy(next+start+r->text_size,text+end,r->size-end);
+    next[size]=0;
+    free(r->staged);
+    r->staged=next;
+    r->size=size;
+    return 0;
+}
+
 static uint32_t invoke_service(void *data, unsigned op, const uint64_t *args) {
     Request *r = data;
-    unsigned i = op==CLEAR || op==SYMBOL || op==RESET_TEXT ? 0 : (unsigned)args[0];
+    unsigned i = op==CLEAR || op==SYMBOL || op==RESET_TEXT || op==BEGIN_CHANGES ? 0 : (unsigned)args[0];
     switch (op) {
+    case BEGIN_CHANGES:
+        if (!r->strings[URI] || !r->has[REVISION] || r->base) return 0;
+        r->base=lookup(r->server,r->strings[URI],false);
+        if (!r->base) return 0;
+        if (r->base->version>=r->number[REVISION]) return 2;
+        r->size=r->base->size;
+        r->available=MAX_TEXT-r->server->bytes+r->size;
+        return 1;
+    case OFFSET:
+        if (!r->base) return UINT32_MAX;
+        return walk(current(r),r->size,NULL,(Point){i,(unsigned)args[1]});
+    case UNITS: {
+        if (!r->base || i>args[1] || args[1]>r->size) return UINT32_MAX;
+        const char *text=current(r);
+        unsigned units=0;
+        for (; i<args[1]; ++i) {
+            unsigned char c=(unsigned char)text[i];
+            if ((c & 192)!=128) units += c>=240 ? 2 : 1;
+        }
+        return units;
+    }
+    case SPLICE: return splice_text(r,i,args[1]);
     case RESET_TEXT:
+        if (!r->base || ++r->edits>MAX_CHANGES || r->size>MAX_EDIT_WORK-r->work) return 1;
+        r->work+=r->size;
         free(r->strings[TEXT]);
         r->strings[TEXT]=NULL;
         r->has[TEXT]=false;
@@ -119,6 +217,7 @@ static uint32_t invoke_service(void *data, unsigned op, const uint64_t *args) {
         if (i==2) return r->number[LINE];
         if (i==3) return r->number[CHARACTER];
         if (i==4) return r->number[INCLUDE];
+        if (i==5) return (uint32_t)r->size;
         return i<LIMIT && r->has[i];
     case SYM:
         if (i>=r->count) return 0;
@@ -158,23 +257,6 @@ static int compare(const void *a, const void *b) {
     if (u.end!=v.end) return u.end<v.end ? -1 : 1;
     if (x->decl->kind!=y->decl->kind) return x->decl->kind-y->decl->kind;
     return strcmp(index_name(x->decl),index_name(y->decl));
-}
-
-/* One position per source byte permits constant-time range rendering,
- * including large symbol lists on the same line. */
-typedef struct { unsigned line, column; } Point;
-static Point *positions(Context *ctx, const char *text, size_t size) {
-    Point *map = arena_alloc(ctx,(size+1)*sizeof *map);
-    Point p = {0};
-    for (size_t i=0; i<size; ++i) {
-        unsigned char c = (unsigned char)text[i];
-        map[i] = p;
-        if (c==13 && i+1<size && text[i+1]==10) continue;
-        if (c==10 || c==13) { p.line++; p.column=0; }
-        else if ((c & 192)!=128) p.column += c>=240 ? 2 : 1;
-    }
-    map[size] = p;
-    return map;
 }
 
 static void range(FILE *out, Point *map, Span span) {
@@ -256,10 +338,14 @@ static void hover(FILE *out, Symbol *s) {
     }
 }
 
-static void publish(FILE *out, Request *r, Context *ctx, Point *map, const char *path) {
+static void publish(FILE *out, Request *r, Context *ctx, Point *map, const char *path, Program *p) {
     fputs("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":",out);
     json_string(out,r->strings[URI]);
     if (r->has[REVISION]) fprintf(out,",\"version\":%d",r->number[REVISION]);
+    if (p) fprintf(out,",\"c100\":{\"syntax_reused\":%u,\"semantic_reused\":%u,"
+                      "\"semantic_checked\":%u,\"proof_reused\":%u,\"reused\":%u}",
+                   ctx->parsed_reused,ctx->semantic_reused,ctx->semantic_checked,
+                   ctx->proof_reused,p->reused);
     fputs(",\"diagnostics\":[",out);
     bool first=true;
     for (Diagnostic *d=ctx->diagnostics; d; d=d->next) {
@@ -353,34 +439,55 @@ static void drop(Server *s, Document *doc) {
 static bool document(FILE *out, Server *s, Request *r, Context *ctx, bool *silent) {
     char path[PATH_MAX];
     if (!filepath(r->strings[URI],path)) return false;
-    Document *doc=NULL, *empty=NULL;
-    for (unsigned i=0; i<MAX_OPEN; ++i) {
-        Document *d=&s->docs[i];
-        if (!d->uri) empty=d;
-        else if (!strcmp(d->uri,r->strings[URI])) doc=d;
-    }
+    Document *doc=lookup(s,r->strings[URI],r->method==OPEN);
     if (r->method==CLOSE) {
         if (doc) drop(s,doc);
-        publish(out,r,ctx,NULL,path);
+        if (doc && s->recent==doc) {
+            context_free(&s->previous);
+            s->recent=NULL;
+            s->program=NULL;
+        }
+        publish(out,r,ctx,NULL,path,NULL);
         return true;
     }
     bool update=r->method==OPEN || r->method==CHANGE;
-    if (!doc && r->method!=OPEN) return false;
-    if (update && doc && doc->version>=r->number[REVISION]) {
+    if (!doc) return false;
+    if (update && doc->uri && doc->version>=r->number[REVISION]) {
         *silent=true;
         return true;
     }
-    if (!doc) doc=empty;
-    if (!doc || (update && s->bytes-doc->size+r->text_size>MAX_TEXT)) return false;
+    if (r->method==CHANGE) {
+        if (doc!=r->base || !r->staged) return false;
+        free(r->strings[TEXT]);
+        r->strings[TEXT]=r->staged;
+        r->text_size=r->size;
+        r->staged=NULL;
+    }
+    if (update && s->bytes-doc->size+r->text_size>MAX_TEXT) return false;
     char *text=update ? r->strings[TEXT] : doc->text;
     size_t size=update ? r->text_size : doc->size;
     Point *map=positions(ctx,text,size);
     Source *src=source_text(ctx,path,text,size);
     Options opts={.file=path,.overlay=src,.timeout=-1};
-    if (src) compile(ctx,&opts,NULL);
+    /* Always reread imports. Use the live compiler's validation and
+     * rebinding rules even for symbol queries on unchanged text. */
+    if (s->recent==doc) {
+        opts.previous=&s->previous;
+        opts.cache=s->program;
+        ctx->baseline=s->previous.modules;
+    }
+    Program *program=src ? compile(ctx,&opts,NULL) : NULL;
+    ctx->baseline=NULL;
     if (ctx->failed) return false;
     if (!update) return symbols(out,s,r,ctx,doc,map);
-    publish(out,r,ctx,map,path);
+    publish(out,r,ctx,map,path,program);
+    if (program && ctx->arena_bytes<=64*1024*1024) {
+        context_free(&s->previous);
+        s->previous=*ctx;
+        *ctx=(Context){0};
+        s->program=program;
+        s->recent=doc;
+    }
     drop(s,doc);
     *doc=(Document){r->strings[URI],text,size,r->number[REVISION]};
     r->strings[URI]=r->strings[TEXT]=NULL;
@@ -434,7 +541,7 @@ static int respond(Server *s, Request *r) {
     }
     switch (r->method) {
     case INIT:
-        fputs("\"result\":{\"capabilities\":{\"textDocumentSync\":1,\"positionEncoding\":\"utf-16\","
+        fputs("\"result\":{\"capabilities\":{\"textDocumentSync\":2,\"positionEncoding\":\"utf-16\","
               "\"documentSymbolProvider\":true,\"hoverProvider\":true,\"referencesProvider\":true,"
               "\"definitionProvider\":true,\"experimental\":{\"c100\":{\"schema\":1,\"methods\":["
               "\"c100/search\",\"c100/describe\",\"c100/examples\",\"c100/capabilities\"]}}}}",out);
@@ -498,7 +605,8 @@ int lsp_server(Context *ctx) {
         [CLEAR]={"io_clear",0}, [BYTE]={"io_byte",1}, [SYMBOL]={"io_symbol",0},
         [SAVE]={"io_save",1}, [NUMBER]={"io_number",3}, [GET]={"io_get",1},
         [SYM]={"io_sym",2}, [SAME]={"io_same",2}, [SEND]={"io_send",1},
-        [RESET_TEXT]={"io_clear_change",0}, {0}
+        [RESET_TEXT]={"io_clear_change",0}, [BEGIN_CHANGES]={"io_begin_changes",0},
+        [OFFSET]={"io_offset",2}, [UNITS]={"io_units",2}, [SPLICE]={"io_splice",2}, {0}
     };
     Server s={.io={.invoke=invoke_service}};
     if (!load_tool(ctx,"../tools/lsp.c100",api,&s.io)) return 2;
@@ -507,14 +615,16 @@ int lsp_server(Context *ctx) {
     if (!s.process || !s.select) return 2;
     int rc=-1;
     while (rc<0) {
-        Request r={0};
+        Request r={.server=&s};
         rc=frame(&r);
         if (rc<0) rc=respond(&s,&r);
         for (unsigned i=0; i<LIMIT; ++i) free(r.strings[i]);
+        free(r.staged);
         free(r.raw);
         free(r.buffer);
         free(r.symbols);
     }
+    context_free(&s.previous);
     for (unsigned i=0; i<MAX_OPEN; ++i) drop(&s,&s.docs[i]);
     return rc;
 }

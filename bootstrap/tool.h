@@ -31,6 +31,8 @@ typedef void (*IndexRef)(void *, Node *);
 void index_references(Module *, IndexRef, void *);
 void error_names(FILE *, Type *, bool json);
 void effect_names_list(FILE *, unsigned mask, bool json);
+bool check_lock(Context *, const char *path);
+int write_lock(Context *, const char *path);
 int rebuild_tool(Context *);
 int package_tool(Context *, bool gzip);
 int acceptance(Context *, int stage, bool lint);

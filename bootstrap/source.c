@@ -25,7 +25,10 @@ void *arena_alloc(Context *ctx, size_t size) {
     if (!b || units > b->available) {
         size_t count = units < 4096 ? 4096 : units;
         if (count > (SIZE_MAX - sizeof *b) / sizeof(Unit)) exhausted();
-        b = calloc(1, sizeof *b + count * sizeof(Unit));
+        size_t bytes = sizeof *b + count * sizeof(Unit);
+        if (bytes > SIZE_MAX-ctx->arena_bytes) exhausted();
+        ctx->arena_bytes += bytes;
+        b = calloc(1, bytes);
         if (!b) exhausted();
         b->available = count;
         b->next = ctx->arena;

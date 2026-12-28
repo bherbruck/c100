@@ -125,7 +125,7 @@ See [interpreter latency](../bench/results.md), [generic edits](../bench/mixed-r
 
 ## Editor and agent protocols
 
-Run `build/c100 lsp` as a [stdio language server](editor.md). It accepts full document synchronization, reports UTF-16 positions, discards stale document versions and supports document symbols, hover, local definitions and references. Open documents are checked from their supplied text. Imported sources come from disk beside the opened file. Current-document features do not search other unsaved buffers. Invalid syntax can prevent the symbol index from being produced.
+Run `build/c100 lsp` as a [stdio language server](editor.md). It accepts incremental edits and full replacements, reports UTF-16 positions, discards stale document versions and supports document symbols, hover, local definitions and references. Open documents are checked from their supplied text. Imported sources come from disk beside the opened file. Current-document features do not search other unsaved buffers. Invalid syntax can prevent the symbol index from being produced.
 
 Run `build/c100 mcp DIRECTORY` for a newline-delimited JSON-RPC MCP server. The default directory is the working directory. Use a trusted project root. The tools `c100_check`, `c100_index` and `c100_prove` accept a single string argument named `file` pointing to a C100 source under that directory. They read source and return structured compiler results. The [library discovery tools](discovery.md) query installed public modules. No tool edits files, compiles native code or runs a program. Both servers run the installed C100 handlers with host adapters. They share the CLI discovery commands. The [MCP server](mcp.md) checks project sources in a child process.
 

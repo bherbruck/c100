@@ -192,7 +192,6 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed slices ") as tmp:
     for body, code in [
         ("auto p=view(a,0,3);if(false){a[0]=7;}else{#check(p.len==3);}", "E0500"),
         ("auto p=view(a,0,3);while(p.len==0){a[0]=7;break;}", "E0500"),
-        ("auto p=view_mut(a,0,3);p[0]=7;", "E0200"),
     ]:
         path.write_text("module demo;i32 main(){auto a=[1,2,3];" + body + "return 0;}")
         check(path, stages=STAGES[:1])

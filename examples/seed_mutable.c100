@@ -1,0 +1,20 @@
+module seed_mutable;
+
+#noalloc #noblock void increment(slice_mut<i32> numbers) {
+    usize i = 0;
+    while (i < numbers.len) {
+        numbers[i] = numbers[i] + 1;
+        i = i + 1;
+    }
+}
+
+i32 main() {
+    auto values = [1, 30, 40];
+    slice_mut<i32> tail = view_mut(values, 1, values.len);
+    increment(tail);
+    auto last = view_mut(tail, 1, tail.len);
+    increment(last);
+    #check(tail[0] == 31 && tail[1] == 42);
+    #check(values[0] == 1 && values[2] == 42);
+    return 0;
+}

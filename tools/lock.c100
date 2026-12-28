@@ -1,0 +1,51 @@
+module lock;
+
+// Only the installed tool can read fields of the resolved import graph.
+// Each copy appends one complete field, including arbitrary UTF-8 source.
+i32 io_copy(i32 field) { return -1; }
+i32 io_write(i32 byte) { return -1; }
+i32 io_next() { return -1; }
+i32 io_edge() { return -1; }
+i32 io_size() { return -1; }
+
+const i32 HEADER = 0;
+const i32 NAME = 1;
+const i32 IMPORT = 2;
+const i32 SOURCE = 3;
+
+bool put(i32 c) { return io_write(c) == 0; }
+
+bool decimal(i32 value) {
+    if (value >= 10 && !decimal(value / 10)) { return false; }
+    return put(48 + value % 10);
+}
+
+// The first module is the editable application. Its direct imports are
+// locked. Subsequent modules include the exact source and its byte count.
+bool record(bool root) {
+    if (!append(NAME) || !put(10)) { return false; }
+    auto more = io_edge();
+    while (more == 1) {
+        if (!put(43) || !append(IMPORT) || !put(10)) { return false; }
+        more = io_edge();
+    }
+    if (more != 0) { return false; }
+    if (!root) {
+        auto size = io_size();
+        if (size < 0 || !decimal(size) || !put(10) || !append(SOURCE)) { return false; }
+    }
+    return put(10);
+}
+
+bool append(i32 field) { return io_copy(field) == 0; }
+
+i32 main() {
+    if (!append(HEADER) || io_next() != 1 || !record(true)) { return 2; }
+    auto more = io_next();
+    while (more == 1) {
+        if (!record(false)) { return 2; }
+        more = io_next();
+    }
+    if (more != 0) { return 2; }
+    return 0;
+}

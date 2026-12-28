@@ -6,7 +6,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.12-linux-x86_64"
+NAME = "c100-0.13-linux-x86_64"
 BUILD = ROOT / "build"
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
 
@@ -56,6 +56,8 @@ def main():
             ["build/c100", "search", "empty slice", "--json"],
             ["build/c100", "status"],
             ["build/c100", "run", "examples/modules.c100"],
+            ["build/c100", "lock", "examples/project/main.c100", "-o", "build/project.lock"],
+            ["build/c100", "run", "examples/project/main.c100", "--locked", "build/project.lock"],
             ["build/c100", "run", "examples/callables.c100"],
             ["build/c100", "describe", "std.text.parse_message", "--json"],
             ["build/c100", "run", "examples/generics.c100"],
@@ -93,6 +95,9 @@ def main():
             ["build/seed-arrays"],
             ["build/stage3", "build", "examples/seed_slices.c100", "-o", "build/seed-slices"],
             ["build/seed-slices"],
+            ["build/stage3", "build", "examples/seed_mutable.c100", "-o", "build/seed-mutable"],
+            ["build/seed-mutable"],
+            ["build/c100", "run", "examples/chunked.c100"],
             ["build/c100", "run", "examples/json_pointer.c100"],
             ["build/c100", "run", "examples/positions.c100"],
             ["build/c100", "run", "examples/json_encode.c100"],

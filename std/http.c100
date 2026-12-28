@@ -3,7 +3,10 @@ module std.http;
 pub enum HttpError {
     InvalidOffset, NeedMore, Truncated, InvalidLineEnd,
     InvalidMethod, InvalidTarget, UnsupportedTarget, InvalidVersion, UnsupportedVersion,
-    InvalidStatus, InvalidReason, InvalidHeaderName, InvalidHeaderValue, ObsoleteFold
+    InvalidStatus, InvalidReason, InvalidHeaderName, InvalidHeaderValue, ObsoleteFold,
+    HeaderLimit, InvalidTransferEncoding, ConflictingLength,
+    ChunkLineTooLong, InvalidChunkSize, InvalidChunkExtension,
+    TooManyChunks, BodyTooLarge, UnsupportedTrailer, OutputTooSmall
 };
 
 pub struct RequestLine {
@@ -278,4 +281,329 @@ Result<HeaderBlock, HttpError> read_headers(slice<u8> bytes, usize offset, bool 
     }
     if (final) { return Err(HttpError.Truncated); }
     return Err(HttpError.NeedMore);
+}
+
+// Strict HTTP/1.1 chunked transfer coding, without trailers.
+pub struct ChunkLimits {
+    usize max_bytes;
+    usize max_chunks;
+};
+
+pub struct Chunk {
+    usize start;
+    usize end;
+    usize next;
+    bool done;
+};
+
+pub struct ChunkBody {
+    usize size;
+    usize count;
+    usize next;
+};
+
+const usize MAX_HEADER_BYTES = 16384;
+const usize MAX_CHUNK_LINE = 1024;
+const usize MAX_SIZE = 18446744073709551615;
+
+#pure #terminates
+bool ascii_equal(slice<u8> bytes, usize start, usize end, slice<u8> lowercase) {
+    if (start > end || end > bytes.len || end - start != lowercase.len) { return false; }
+    usize i = 0;
+    while (i < lowercase.len)
+        #invariant(i <= lowercase.len)
+        #decreases(lowercase.len - i)
+    {
+        if (i >= bytes.len - start) { return false; }
+        u8 c = bytes[start + i];
+        if (c >= 65 && c <= 90) { c = c + 32; }
+        if (c != lowercase[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+#pure #terminates
+Result<bool, HttpError> framing_field(slice<u8> bytes, Header field, bool seen) {
+    // transfer-encoding, content-length, chunked
+    u8[17] transfer = [116,114,97,110,115,102,101,114,45,101,110,99,111,100,105,110,103];
+    u8[14] length = [99,111,110,116,101,110,116,45,108,101,110,103,116,104];
+    u8[7] coding = [99,104,117,110,107,101,100];
+    if (ascii_equal(bytes, field.name_start, field.name_end, view(length, 0, length.len))) {
+        return Err(HttpError.ConflictingLength);
+    }
+    if (!ascii_equal(bytes, field.name_start, field.name_end, view(transfer, 0, transfer.len))) {
+        return Ok(seen);
+    }
+    if (seen || !ascii_equal(bytes, field.value_start, field.value_end, view(coding, 0, coding.len))) {
+        return Err(HttpError.InvalidTransferEncoding);
+    }
+    return Ok(true);
+}
+
+#pure #terminates
+Result<HeaderBlock, HttpError> chunked_fields(slice<u8> bytes, usize offset, bool final) {
+    if (offset > bytes.len) { return Err(HttpError.InvalidOffset); }
+    bool seen = false;
+    usize count = 0;
+    usize i = offset;
+    while (i < bytes.len)
+        #invariant(count <= i && i <= bytes.len)
+        #decreases(bytes.len - i)
+    {
+        Header field = read_header(bytes, i, final)?;
+        usize next = field.next;
+        if (next <= i || next > bytes.len) { return Err(HttpError.InvalidOffset); }
+        if (field.done) {
+            if (!seen) { return Err(HttpError.InvalidTransferEncoding); }
+            return Ok(HeaderBlock{count: count, next: next});
+        }
+        seen = framing_field(bytes, field, seen)?;
+        i = next;
+        count = count + 1;
+    }
+    if (final) { return Err(HttpError.Truncated); }
+    return Err(HttpError.NeedMore);
+}
+
+// Check the complete header section before accepting chunked framing.
+// Require just one Transfer-Encoding: chunked and no Content-Length.
+// Call only in a message context that permits a body.
+pub #pure #terminates
+Result<HeaderBlock, HttpError> read_chunked_headers(slice<u8> bytes, usize offset, bool final) {
+    if (offset > bytes.len) { return Err(HttpError.InvalidOffset); }
+    if (MAX_HEADER_BYTES > bytes.len - offset) { return chunked_fields(bytes, offset, final); }
+    auto bounded = view(bytes, 0, offset + MAX_HEADER_BYTES);
+    match (chunked_fields(bounded, offset, false)) {
+        Ok(block) => { return Ok(block); }
+        Err(code) => {
+            if (code == HttpError.NeedMore) { return Err(HttpError.HeaderLimit); }
+            return Err(code);
+        }
+    }
+}
+
+#pure #terminates
+Result<usize, HttpError> chunk_line_end(slice<u8> bytes, usize offset, bool final) {
+    if (offset > bytes.len) { return Err(HttpError.InvalidOffset); }
+    usize i = offset;
+    while (i < bytes.len)
+        #invariant(offset <= i && i <= bytes.len)
+        #decreases(bytes.len - i)
+    {
+        if (bytes[i] == 10) { return Err(HttpError.InvalidLineEnd); }
+        if (bytes[i] == 13) {
+            if (bytes.len - i < 2) { break; }
+            if (bytes[i + 1] != 10) { return Err(HttpError.InvalidLineEnd); }
+            return Ok(i);
+        }
+        if (i - offset >= MAX_CHUNK_LINE) { return Err(HttpError.ChunkLineTooLong); }
+        i = i + 1;
+    }
+    if (final) { return Err(HttpError.Truncated); }
+    return Err(HttpError.NeedMore);
+}
+
+#pure #terminates
+usize skip_space(slice<u8> line, usize i) {
+    if (i > line.len) { return line.len; }
+    while (i < line.len && ows(line[i]))
+        #invariant(i <= line.len)
+        #decreases(line.len - i)
+    {
+        i = i + 1;
+    }
+    return i;
+}
+
+#pure #terminates
+Result<usize, HttpError> extension_token(slice<u8> line, usize i) {
+    if (i >= line.len || !token_byte(line[i])) { return Err(HttpError.InvalidChunkExtension); }
+    while (i < line.len && token_byte(line[i]))
+        #invariant(i <= line.len)
+        #decreases(line.len - i)
+    {
+        i = i + 1;
+    }
+    return Ok(i);
+}
+
+// Start immediately after the opening quote. A quoted-pair consumes one
+// following octet, which may be a quote or a backslash.
+#pure #terminates
+Result<usize, HttpError> quoted_end(slice<u8> line, usize i) {
+    if (i > line.len) { return Err(HttpError.InvalidChunkExtension); }
+    bool escaped = false;
+    while (i < line.len)
+        #invariant(i <= line.len)
+        #decreases(line.len - i)
+    {
+        u8 c = line[i];
+        if ((c < 32 && c != 9) || c == 127) { return Err(HttpError.InvalidChunkExtension); }
+        if (!escaped && c == 34) { return Ok(i + 1); }
+        escaped = !escaped && c == 92;
+        i = i + 1;
+    }
+    return Err(HttpError.InvalidChunkExtension);
+}
+
+// RFC 9112 chunk-ext allows whitespace around separators, never dangling
+// whitespace at the end of the size line. Ignore validated extension values.
+#pure #terminates
+Result<usize, HttpError> extension(slice<u8> line, usize i) {
+    usize semi = skip_space(line, i);
+    if (semi >= line.len || line[semi] != 59) { return Err(HttpError.InvalidChunkExtension); }
+    usize start = skip_space(line, semi + 1);
+    usize end = extension_token(line, start)?;
+    usize equals = skip_space(line, end);
+    if (equals >= line.len || line[equals] != 61) { return Ok(end); }
+    usize value = skip_space(line, equals + 1);
+    if (value >= line.len) { return Err(HttpError.InvalidChunkExtension); }
+    if (line[value] == 34) { return quoted_end(line, value + 1); }
+    return extension_token(line, value);
+}
+
+#pure #terminates
+Result<usize, HttpError> twice(usize value) {
+    if (value > MAX_SIZE - value) { return Err(HttpError.BodyTooLarge); }
+    return Ok(value + value);
+}
+
+#pure #terminates
+usize hex_digit(u8 c) {
+    if (c >= 97) { return cast<usize>(c - 87); }
+    if (c >= 65) { return cast<usize>(c - 55); }
+    if (c >= 48) { return cast<usize>(c - 48); }
+    return 0;
+}
+
+#pure #terminates
+Result<usize, HttpError> chunk_size(slice<u8> line) {
+    if (line.len < 1 || !hex(line[0])) { return Err(HttpError.InvalidChunkSize); }
+    usize i = 0;
+    usize size = 0;
+    while (i < line.len && hex(line[i]))
+        #invariant(i <= line.len)
+        #decreases(line.len - i)
+    {
+        usize four = twice(twice(size)?)?;
+        usize high = twice(twice(four)?)?;
+        usize low = hex_digit(line[i]);
+        if (low > MAX_SIZE - high) { return Err(HttpError.BodyTooLarge); }
+        size = high + low;
+        i = i + 1;
+    }
+    if (i < line.len && line[i] != 59 && !ows(line[i])) { return Err(HttpError.InvalidChunkSize); }
+    while (i < line.len)
+        #invariant(i <= line.len)
+        #decreases(line.len - i)
+    {
+        usize next = extension(line, i)?;
+        if (next <= i || next > line.len) { return Err(HttpError.InvalidChunkExtension); }
+        i = next;
+    }
+    return Ok(size);
+}
+
+// The zero-size line must be followed by an empty trailer section. For all
+// other chunks the payload must be followed immediately by an exact CRLF.
+#pure #terminates
+Result<usize, HttpError> chunk_boundary(slice<u8> bytes, usize end, bool terminal, bool final) {
+    if (end < bytes.len) {
+        if (bytes[end] != 13) {
+            if (terminal && bytes[end] != 10) { return Err(HttpError.UnsupportedTrailer); }
+            return Err(HttpError.InvalidLineEnd);
+        }
+        if (bytes.len - end >= 2) {
+            if (bytes[end + 1] != 10) { return Err(HttpError.InvalidLineEnd); }
+            return Ok(end + 2);
+        }
+    }
+    if (final) { return Err(HttpError.Truncated); }
+    return Err(HttpError.NeedMore);
+}
+
+// Read one chunk. Supply the remaining payload and chunk budgets. A zero
+// size consumes the trailing empty line and uses neither budget.
+pub #pure #terminates
+Result<Chunk, HttpError> read_chunk(slice<u8> bytes, usize offset, bool final, ChunkLimits limits) {
+    usize line = chunk_line_end(bytes, offset, final)?;
+    if (line < offset || line > bytes.len || bytes.len - line < 2) { return Err(HttpError.InvalidOffset); }
+    usize size = chunk_size(view(bytes, offset, line))?;
+    if (size > limits.max_bytes) { return Err(HttpError.BodyTooLarge); }
+    if (size > 0 && limits.max_chunks == 0) { return Err(HttpError.TooManyChunks); }
+    usize start = line + 2;
+    if (size > MAX_SIZE - start) { return Err(HttpError.BodyTooLarge); }
+    usize end = start + size;
+    if (end > MAX_SIZE - 2) { return Err(HttpError.BodyTooLarge); }
+    usize next = chunk_boundary(bytes, end, size == 0, final)?;
+    return Ok(Chunk{start: start, end: end, next: next, done: size == 0});
+}
+
+// Validate the complete chunked body. Preserve the first unconsumed byte
+// offset so a caller can retain any data after this body.
+pub #pure #terminates
+Result<ChunkBody, HttpError> read_chunked(slice<u8> bytes, usize offset, bool final, ChunkLimits limits) {
+    if (offset > bytes.len) { return Err(HttpError.InvalidOffset); }
+    usize max_bytes = limits.max_bytes;
+    usize max_chunks = limits.max_chunks;
+    usize size = 0;
+    usize count = 0;
+    usize i = offset;
+    while (i < bytes.len)
+        #invariant(i <= bytes.len && size <= max_bytes && count <= max_chunks)
+        #decreases(bytes.len - i)
+    {
+        ChunkLimits remaining = ChunkLimits{max_bytes: max_bytes - size, max_chunks: max_chunks - count};
+        Chunk part = read_chunk(bytes, i, final, remaining)?;
+        usize next = part.next;
+        if (next <= i || next > bytes.len) { return Err(HttpError.InvalidOffset); }
+        if (part.done) { return Ok(ChunkBody{size: size, count: count, next: next}); }
+        usize start = part.start;
+        usize end = part.end;
+        if (start >= end || end > next) { return Err(HttpError.InvalidOffset); }
+        usize n = end - start;
+        if (n > max_bytes - size) { return Err(HttpError.BodyTooLarge); }
+        if (count >= max_chunks) { return Err(HttpError.TooManyChunks); }
+        size = size + n;
+        count = count + 1;
+        i = next;
+    }
+    if (final) { return Err(HttpError.Truncated); }
+    return Err(HttpError.NeedMore);
+}
+
+// Decode into caller storage. Validate all frames, budgets and output
+// capacity before any write, including when the input is still arriving.
+pub #effects(external_write) #noalloc #noblock #terminates
+Result<ChunkBody, HttpError> decode_chunked(slice<u8> bytes, usize offset, bool final,
+                                           ChunkLimits limits, slice_mut<u8> out) {
+    ChunkBody body = read_chunked(bytes, offset, final, limits)?;
+    if (body.size > out.len) { return Err(HttpError.OutputTooSmall); }
+    if (offset > bytes.len) { return Err(HttpError.InvalidOffset); }
+    usize i = offset;
+    usize written = 0;
+    while (i < bytes.len)
+        #invariant(i <= bytes.len && written <= out.len)
+        #decreases(bytes.len - i)
+    {
+        Chunk part = read_chunk(bytes, i, final, limits)?;
+        if (part.done) { return Ok(body); }
+        usize next = part.next;
+        usize pos = part.start;
+        usize end = part.end;
+        if (pos >= end || end > bytes.len) { return Err(HttpError.InvalidOffset); }
+        while (pos < end)
+            #invariant(pos <= end && end <= bytes.len && written <= out.len)
+            #decreases(end - pos)
+        {
+            if (written >= out.len) { return Err(HttpError.OutputTooSmall); }
+            out[written] = bytes[pos];
+            written = written + 1;
+            pos = pos + 1;
+        }
+        if (next <= i || next > bytes.len) { return Err(HttpError.InvalidOffset); }
+        i = next;
+    }
+    return Err(HttpError.InvalidOffset);
 }

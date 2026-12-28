@@ -87,6 +87,7 @@ test: all
 	python3 tools/test_semantic_cache.py $(TEST_CC)
 	python3 tools/test_patch.py $(TEST_CC)
 	python3 tools/test_build_cache.py $(TEST_CC)
+	python3 tools/test_lock.py $(TEST_CC)
 	python3 tools/test_abi.py $(TEST_CC)
 	python3 tools/test_service.py $(TEST_CC)
 	python3 tools/test_mcp.py $(TEST_CC)
@@ -124,6 +125,7 @@ test: all
 	python3 tools/test_input_file.py $(TEST_CC)
 	python3 tools/test_stream.py $(TEST_CC)
 	python3 tools/test_http.py $(TEST_CC)
+	python3 tools/test_chunked.py $(TEST_CC)
 	python3 tools/test_ws.py $(TEST_CC)
 	python3 tools/test_url.py $(TEST_CC)
 	python3 tools/test_base64.py $(TEST_CC)
@@ -150,6 +152,7 @@ bootstrap: all
 	python3 tools/test_seed_structs.py
 	python3 tools/test_seed_arrays.py
 	python3 tools/test_seed_slices.py
+	python3 tools/test_seed_mutable.py
 
 .PHONY: dist bench
 dist: bootstrap

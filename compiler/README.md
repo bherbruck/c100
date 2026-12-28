@@ -43,9 +43,9 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - Nominal enums, named scalar aliases, qualified members and equality tests.
 - Nominal structs with up to 64 scalar fields, ordered construction, field access and mutable assignment.
 - Fixed-size arrays of scalars and scalar-field structs with checked indexing, `.len`, assignments and value copies.
-- Shared `slice<T>` parameters and locals, checked `view` ranges, read-only indexing and `.len`.
+- Shared `slice<T>` and exclusive `slice_mut<T>` parameters and locals, checked `view` and `view_mut` ranges, indexed access and `.len`.
 - Named parameters, forward calls, mutual recursion and `void` functions.
-- Named thin function aliases with scalar, struct, array or shared slice parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
+- Named thin function aliases with scalar, struct, array or slice parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
 - Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<T>(x)` between any two supported integer types. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
 - Checked `#pure`, `#noalloc` and `#noblock` promises on functions, including mutually recursive functions.
@@ -263,7 +263,7 @@ inside structs. Use stage zero for those representations.
 
 ## Read-only slices
 
-A `slice<T>` borrows a contiguous range of a named array or shared slice.
+A `slice<T>` borrows a contiguous range of a named array or slice.
 Use `view(source, lo, hi)` to borrow the elements from `lo` up to but
 excluding `hi`. Both bounds are evaluated once, left to right, as `usize`.
 The range must satisfy `lo <= hi && hi <= source.len`. An invalid range
@@ -286,12 +286,12 @@ i32 main() {
 }
 ```
 
-A slice copy refers to the same elements. It can be passed to another
-function or callback, or used as the source of a narrower view. A slice
-cannot be reassigned, returned, stored in an aggregate or used to mutate
+A shared slice copy refers to the same elements. It can be passed to another
+function or callback, or used as the source of a narrower view. A shared
+slice cannot be reassigned, returned, stored in an aggregate or used to mutate
 its elements. Store a temporary array in a local before taking a view.
-The generated C represents a slice with a pointer to const elements and
-a length. No additional allocation is needed.
+The generated C represents a shared slice with a pointer to const elements
+and a length. No additional allocation is needed.
 
 While a shared view is live, the checker rejects writes to the entire
 source array, including writes to disjoint elements. It follows copies
@@ -301,7 +301,7 @@ seed conservatively counts later identifiers with the same spelling,
 including occurrences in other branches, and considers earlier uses in
 the outermost enclosing loop reachable again. A block around a local view
 makes the end of its lifetime explicit. Stage zero performs more precise
-control-flow analysis and also supports `slice_mut` and `view_mut`.
+control-flow analysis.
 
 The [binary search example](../examples/seed_slices.c100) passes views
 of different lengths to a pure function. Contracts can inspect a slice's
@@ -310,6 +310,65 @@ rejected.
 
     build/stage2 build examples/seed_slices.c100 -o build/seed-slices
     build/seed-slices
+
+## Mutable slices
+
+Use `view_mut(source, lo, hi)` to borrow a writable range of a named
+array or another mutable slice. The range and index checks are the same
+as for shared views. A write checks the destination before evaluating the
+value to store. The generated C uses a pointer to writable elements and
+a length. The slice cannot be returned or stored in an aggregate.
+
+```c
+module scores;
+#noalloc void award(slice_mut<i32> scores)
+    #requires(scores.len > 0)
+{
+    scores[0] = scores[0] + 1;
+}
+i32 main() {
+    auto scores = [10, 41];
+    auto all = view_mut(scores, 0, scores.len);
+    award(view_mut(all, 1, all.len));
+    #check(all[1] == 42);
+    return scores[1];
+}
+```
+
+A mutable slice grants exclusive access to its source. While the slice
+is live the checker rejects reads or writes through competing paths,
+including a second borrow of a disjoint subrange of the same array. You
+may pass the slice to a function or callback, or reborrow through it with
+`view_mut` or `view`. A mutable child suspends access through its parent
+until the child's last possible use. A shared child permits reads and
+freezes writes. A mutable slice cannot be copied or rebound. Use a fresh
+`view` when a callee expects a shared slice. A `const` binding cannot be
+used to mutate elements or passed for mutation.
+
+The seed keeps each borrowed argument live through subsequent arguments
+and the call. It reserves the source while evaluating range bounds and
+the destination while evaluating a store. It also keeps a named parent
+live through reborrow bounds and reserves a temporary view during
+index evaluation. These checks can reject code accepted by stage zero.
+Prefer `view_mut(parent, 0, parent.len)` to reading the backing array
+while using the parent. Evaluate an index before taking the view if
+computing that index needs another borrow of the same data.
+
+Indexing a mutable slice, including a read, counts as an external effect
+and violates `#pure`. Reading `.len` and creating a view add no effect
+by themselves. The compiler checks the mutable or shared parameter mode
+when assigning callbacks. It propagates effects through direct calls and
+uses the declared callback bound at indirect calls.
+
+The [mutable slice example](../examples/seed_mutable.c100) reborrows the
+last element and then resumes use of the parent. The
+[ledger example](../examples/ledger.c100) updates a struct field through
+a mutable slice and later sums the values through a shared slice.
+
+    build/stage2 build examples/seed_mutable.c100 -o build/seed-mutable
+    build/seed-mutable
+    build/stage2 build examples/ledger.c100 -o build/seed-ledger
+    build/seed-ledger
 
 ## Offline project imports
 
@@ -424,6 +483,7 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_structs.py
     python3 tools/test_seed_arrays.py
     python3 tools/test_seed_slices.py
+    python3 tools/test_seed_mutable.py
     python3 tools/test_seed_sanitize.py
 
 ## Implementation limits

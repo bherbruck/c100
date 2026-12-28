@@ -27,7 +27,9 @@ jobs:
           python3 tools/test_llvm.py build/c100 "$lib"
           ASAN_OPTIONS=detect_leaks=1 python3 tools/test_llvm.py build/c100-sanitize "$lib"
       - name: Check real compiler diagnostics and recovery
-        run: python3 bench/diagnostics.py --samples 2 --warmup 1
+        run: |
+          python3 bench/diagnostics.py --samples 2 --warmup 1
+          python3 bench/editor.py --samples 2 --warmup 1
 
   source-bootstrap:
     runs-on: ubuntu-24.04
@@ -52,6 +54,15 @@ jobs:
           cmp build/stage2 build/stage3
           build/stage3 check compiler/build.c100 --json
           build/stage3 check tools/format.c100 --json
+          build/stage3 check tools/lock.c100 --json
+          build/c100 lock examples/project/main.c100 -o build/project.lock
+          build/c100 run examples/project/main.c100 --locked build/project.lock
+          build/c100 lock examples/project/main.c100 -o build/repeated.lock
+          cmp build/project.lock build/repeated.lock
+          printf 'damage' >> build/repeated.lock
+          result=0
+          build/c100 check examples/project/main.c100 --locked build/repeated.lock || result=$?
+          [ "$result" -eq 1 ]
           build/stage3 check tools/accept.c100 --json
           build/stage3 check tools/doc.c100 --json
           build/stage3 check tools/discover.c100 --json
@@ -70,6 +81,9 @@ jobs:
           build/seed-arrays
           build/stage3 build examples/seed_slices.c100 -o build/seed-slices
           build/seed-slices
+          build/stage3 build examples/seed_mutable.c100 -o build/seed-mutable
+          build/seed-mutable
+          build/c100 run examples/chunked.c100
           build/c100 run examples/positions.c100
           build/c100 run examples/json_pointer.c100
           init='{"jsonrpc":"2.0","id":1,"method":"initialize"}'

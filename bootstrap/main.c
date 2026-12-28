@@ -33,7 +33,7 @@ static char *module_path(Context *c, const char *base, const char *name) {
     return path;
 }
 
-static bool same_file(const char *a, const char *b) {
+bool same_file(const char *a, const char *b) {
     char first[PATH_MAX], second[PATH_MAX];
     return realpath(a,first) && realpath(b,second) && !strcmp(first,second);
 }
@@ -92,6 +92,7 @@ static void imports(Context *c, Module *m, const char *root, unsigned depth) {
 Program *compile(Context *c, Options *o, FILE *report) {
     c->host = o->host != NULL;
     watch_file(c->watch,o->file);
+    if (o->locked) watch_file(c->watch,o->locked);
     Module *root = parse_module(c, o->overlay ? o->overlay : load_source(c, o->file));
     if (!root) return NULL;
     c->modules = root;
@@ -100,7 +101,8 @@ Program *compile(Context *c, Options *o, FILE *report) {
     char *dir = arena_str(c, o->file), *slash = strrchr(dir, '/');
     if (slash) slash[1] = 0; else dir = ".";
     imports(c, root, o->root ? o->root : dir, 0);
-    if (c->failed || c->errors || !check_program(c, root, o->executable)) return NULL;
+    if (c->failed || c->errors || (o->locked && !check_lock(c,o->locked))) return NULL;
+    if (!check_program(c, root, o->executable)) return NULL;
     bool reuse = o->previous && compatible(o->previous, c);
     verify(c, reuse ? o->previous : NULL, o->strict, o->timeout, report, o->json);
     if (c->errors || c->failed) return NULL;
@@ -163,9 +165,10 @@ int invoke(Context *c, Node *fn, int argc, char **argv, bool run) {
 }
 
 static int usage(FILE *stream) {
-    fputs("usage: c100 check FILE [--json] [--root DIR]\n"
+    fputs("usage: c100 check FILE [--json] [--root DIR] [--locked PATH]\n"
+          "       c100 lock FILE [--root DIR] -o PATH\n"
           "       c100 rebuild|bootstrap|package [--gzip]\n"
-          "       c100 build FILE -o PATH [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
+          "       c100 build FILE -o PATH [--locked PATH] [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX | --stdin | --input-file [PATH]] ...\n"
           "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
@@ -174,7 +177,7 @@ static int usage(FILE *stream) {
           "       c100 watch FILE [--native [--llvm-lib ABS_PATH]] [--root DIR] [--call FUNCTION ARGS... | --step FUNCTION]\n"
           "       c100 live FILE [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 run|ir|llvm|tokens|index FILE\n"
-          "       c100 eval|fuzz FILE FUNCTION ... | replay FILE WITNESS\n"
+          "       c100 eval|fuzz FILE FUNCTION [--locked PATH] ... | replay FILE WITNESS [--locked PATH]\n"
           "       c100 search|describe|examples|capabilities ...\n"
           "       c100 test [FILE | --lint | --stage 0|1|2|3]\n"
           "       c100 mcp [ROOT]\n"
@@ -192,6 +195,10 @@ static int driver(Context *c, int argc, char **argv) {
         if (argc==4 && EQS(argv[2],"--json")) return format_source(c,argv[3]);
         if (argc==4 && (EQS(argv[2],"--") || EQS(argv[3],"--json"))) return format_source(c,argv[2]);
         return usage(stderr);
+    }
+    if (argc>=5 && argv[2][0]!='-' && EQS(argv[3],"--locked")) {
+        if (EQS(cmd,"test")) cmd="run";
+        else if (EQS(cmd,"status")) cmd="index";
     }
     if (EQS(cmd,"test")) {
         if (argc==2 || (argc==3 && EQS(argv[2],"--json"))) return acceptance(c,0,false);
@@ -224,7 +231,8 @@ static int driver(Context *c, int argc, char **argv) {
     const char *session = NULL;
     const char *action = NULL;
     bool eval = EQS(cmd,"eval"), fuzz = EQS(cmd,"fuzz") || EQS(cmd,"replay");
-    if (!EQS(cmd,"doc") && !serving && !watching && !build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
+    bool locking = EQS(cmd,"lock");
+    if (!locking && !EQS(cmd,"doc") && !serving && !watching && !build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
         !EQS(cmd,"index") && !EQS(cmd,"live") && !EQS(cmd,"ir") && !EQS(cmd,"llvm") && !EQS(cmd,"tokens")) return usage(stderr);
     Options o = {.file=argv[2], .opt="0", .timeout=-1};
     if (EQS(cmd,"doc") || EQS(cmd,"index")) o.json = true;
@@ -233,11 +241,27 @@ static int driver(Context *c, int argc, char **argv) {
     unsigned steps = 10000;
     bool trace = false, configured = false, use_stdin = false, file_input = false;
     const char *input_path = NULL;
-    if (eval && argc < 4) return usage(stderr);
+    if ((eval || fuzz) && argc < 4) return usage(stderr);
+    /* Positional calls and witness commands keep their existing grammar.
+     * Consume project options immediately after the function or witness. */
+    if (eval || fuzz) {
+        while (argc>4 && (EQS(argv[4],"--locked") || EQS(argv[4],"--root"))) {
+            const char **field = EQS(argv[4],"--locked") ? &o.locked : &o.root;
+            if (*field || argc<6 || !*argv[5]) return usage(stderr);
+            *field = argv[5];
+            memmove(argv+4,argv+6,(size_t)(argc-5)*sizeof *argv);
+            argc -= 2;
+        }
+        if (fuzz && o.locked)
+            for (int i=4; i+1<argc; ++i)
+                if (EQS(argv[i],"--save") && same_file(argv[i+1],o.locked)) return usage(stderr);
+    }
     for (int i=3; !eval && !fuzz && i<argc; i++) {
         char *arg = argv[i];
         if ((proof || EQS(cmd,"check") || EQS(cmd,"doc")) && EQS(arg,"--json")) o.json = true;
         else if (EQS(arg,"--root") && i+1<argc && !o.root) o.root = argv[++i];
+        else if (!locking && !EQS(cmd,"tokens") && EQS(arg,"--locked") && !o.locked &&
+                 i+1<argc && *argv[i+1]) o.locked = argv[++i];
         else if (proof && EQS(arg,"--exhaustive") && i+1<argc && !finite) finite = argv[++i];
         else if (proof && EQS(arg,"--strict")) o.strict = true;
         else if (proof && EQS(arg,"--timeout") && i+1<argc) {
@@ -266,7 +290,7 @@ static int driver(Context *c, int argc, char **argv) {
             else return usage(stderr);
             configured=true;
         }
-        else if (build && EQS(arg,"-o") && i+1<argc && !o.output) o.output = argv[++i];
+        else if ((build || locking) && EQS(arg,"-o") && i+1<argc && !o.output) o.output = argv[++i];
         else if (build && EQS(arg,"--opt") && i+1<argc) o.opt = argv[++i];
         else if (build && EQS(arg,"--cache") && i+1<argc && !o.cache_dir) o.cache_dir = argv[++i];
         else if (build && EQS(arg,"--host") && i+1<argc) o.host = argv[++i];
@@ -290,6 +314,8 @@ static int driver(Context *c, int argc, char **argv) {
         }
         else return usage(stderr);
     }
+    if (locking && (!o.output || !*o.output)) return usage(stderr);
+    if (o.locked && (o.host || (o.output && same_file(o.output,o.locked)))) return usage(stderr);
     if (build && (!o.output || !*o.output || (o.shared && o.host) || (o.core && (o.host || o.shared)) ||
                   (!EQS(o.opt,"0") && !EQS(o.opt,"2")))) return usage(stderr);
     if (use_stdin && file_input) return usage(stderr);
@@ -310,6 +336,7 @@ static int driver(Context *c, int argc, char **argv) {
         if (finite) o.strict = false;
         Program *p = compile(c, &o, proof && !finite ? stdout : NULL);
         if (p) {
+            if (locking) return write_lock(c,o.output);
             if (async) {
                 Node *entry = find_function(c,async);
                 if (!entry || !(entry->flags & F_ASYNC) || entry->params ||
