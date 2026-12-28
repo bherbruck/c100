@@ -71,6 +71,8 @@ def parity(args, direct):
             props = {k: {"type": "string"} for k in key}
             if tool["name"] == "c100_prove":
                 props["function"] = {"type": "string"}
+            if tool["name"] == "c100_index":
+                props["scope"] = {"type": "string", "enum": ["functions", "bindings"]}
             assert schema["properties"] == props
     check, index, proved, invalid = map(report, items[3:7])
     assert check["ok"] and index["module"] == "demo" and proved["ok"]
@@ -122,13 +124,96 @@ def reports(args):
     assert data[11]["ok"] and data[12]["ok"]
 
 
+def bindings(args, root, zero):
+    """Compare original names and definitions against an independent frontend."""
+    def index(file=FILE, **kw):
+        return call("index", 'query "🌒"', file=file, scope="bindings", **kw)
+
+    for name in ("async.c100", "generics.c100"):
+        shutil.copyfile(ROOT / "examples" / name, root / name)
+    paths = (FILE, "async.c100", "generics.c100")
+    compact, legacy = map(report, query(args, [call("index", 1, file=FILE, scope="functions"),
+                                              call("index", 2, file=FILE)]))
+    assert compact == legacy and compact["scope"] == "functions"
+    tables = list(map(report, query(args, [index(f) for f in paths])))
+    for file, table in zip(paths, tables):
+        assert table["scope"] == "bindings" and table["ok"]
+        text = (root/file).read_bytes()
+        for row in table["symbols"]:
+            assert row["file"] == file
+            for first, last in (("start", "end"), ("definition", "definitionEnd")):
+                assert 0 <= row[first] < row[last] <= len(text)
+                assert row["name"] in text[row[first]:row[last]].decode()
+    assert len(tables[0]["symbols"]) == 12
+    handles = {s["name"]: s["type"] for s in tables[1]["symbols"] if s.get("linear")}
+    assert handles == {"left": "Join<u32>", "right": "Join<u32>"}
+    calls = [r for r in tables[2]["symbols"] if r["kind"] == "function" and not r["declaration"]]
+    assert [r["typeArguments"] for r in calls if r["name"] == "identity"] == [["u8"], ["u8"], ["u64"]]
+    assert all(r["effects"] is None for r in tables[2]["symbols"] if r["kind"] == "template")
+    if zero:
+        reference = query([zero.resolve(), "mcp", root], [
+            call("index", i, file=f) for i, f in enumerate(paths)])
+        for i, reply in enumerate(reference):
+            rows = report(reply)["symbols"]
+            for row in rows:
+                row["file"] = str(Path(row["file"]).relative_to(root))
+            if i < 2:
+                assert tables[i]["symbols"] == rows
+            else:
+                # Stage zero also walks the bodies of synthetic instances.
+                assert all(r in rows for r in calls)
+
+    signature = 'pub T take<T>(T x) /* 🌙 } ,"file":null, \\ */\r\n'
+    library = "module imports;\r\n" + signature + "{return x;}"
+    (root/"imports.c100").write_text(library)
+    text = ("module links; /* 🌙 */ import imports; type Num=i32; struct Box{Num a;}; "
+            "enum State{First,Last}; const i32 answer=42; "
+            "i32 one(i32 n){auto b=Box{a:n}; return b.a;} "
+            "i32 two(i32 n){auto b=imports.take::<Num>(n);return b;} "
+            "i32 main(){return two(answer);}")
+    (root/"links.c100").write_text(text)
+    result = report(query(args, [index("links.c100")])[0])
+    rows = result["symbols"]
+    assert {r["kind"] for r in rows} == {
+        "alias", "struct", "field", "enum", "member", "constant", "function", "parameter", "local"}
+    for row in rows:
+        start, end = row["definition"], row["definitionEnd"]
+        source = library if row["name"] == "take" else text
+        assert row["file"] == ("imports.c100" if row["name"] == "take" else "links.c100")
+        assert row["name"] in source.encode()[start:end].decode()
+    imported, = [r for r in rows if r["name"] == "take"]
+    assert imported["id"] == "imports.take" and imported["signature"] == signature
+    assert imported["typeArguments"] == ["i32"] and not imported["declaration"]
+    assert text.encode()[imported["start"]:imported["end"]] == b"imports.take"
+    locals_ = [(r["type"], r["definition"]) for r in rows if r["name"] == "b"]
+    first = ("links.Box", text.encode().index(b"auto b="))
+    second = ("i32", text.encode().index(b"auto b=imports"))
+    assert locals_ == [first, first, second, second], locals_
+    (root/"imports.c100").write_text("module app; import empty; i32 main(){return 0;}")
+    # The expanded report may be too large even though compact indexing
+    # and the program itself are valid. Never expose a truncated table.
+    (root/"long.c100").write_text("module huge; i32 f() /*"+"x"*400000+"*/ {return 0;}")
+    bad, too_large, restored = query(args, [index("bad.c100"), index("long.c100"), index()])
+    failed = report(bad)
+    assert not failed["ok"] and "symbols" not in failed and failed["diagnostics"][0]["code"] == "E0301"
+    assert too_large["error"]["code"] == -32603 and "result" not in too_large
+    assert report(restored) == tables[0]
+
+
 def denied(args, outside):
     names = ("../outside.c100", str(outside), "out.c100", "link/outside.c100",
              "local.c100\0suffix", "fifo.c100", "missing.c100", "folder.c100",
              "big.c100", "local.txt", "src/../bad.c100", "./bad.c100", " ", 1)
     messages = [call(tool, i, file=name) for i, name in enumerate(names)
                 for tool in ("check", "prove", "certificate_coverage")]
+    messages.extend(call("index", i, file=name, scope="bindings") for i, name in enumerate(names))
     messages.extend([
+        call("index", 118, file=FILE, scope="all"),
+        call("index", 119, file=FILE, scope="bindings", function="midpoint"),
+        call("check", 120, file=FILE, scope="bindings"),
+        call("index", 121, file=FILE, scope=1),
+        b'{"id":122,"jsonrpc":"2.0","method":"tools/call","params":{"name":"c100_index",'
+        b'"arguments":{"file":"bad.c100","scope":"functions","s\\u0063ope":"bindings"}}}',
         call("build", 101, file=FILE), call("check", 102, file=FILE, root="/"),
         call("prove", 103, function="midpoint"), call("prove", 104, file=FILE, function="--check"),
         call("prove", 105, file=FILE, function="bad\0suffix"),
@@ -223,7 +308,10 @@ def projects(exe, stream, folder, trace):
                "trace=execve,execveat,openat2,dup2", *cmd]
     inventory = call("prove", 4, file=entry.name)
     coverage = call("certificate_coverage", 5, file=entry.name)
-    checked, symbols, proof, goals, counts = map(report, query(cmd, [check, index, prove, inventory, coverage]))
+    detail = call("index", 6, file=entry.name, scope="bindings")
+    checked, symbols, proof, goals, counts, linked = map(report, query(
+        cmd, [check, index, prove, inventory, coverage, detail]))
+    assert {s["file"] for s in linked["symbols"]} == {entry.name, "extra.c100", "std/math.c100"}
     assert goals["ok"] and {g["module"] for g in goals["obligations"]} >= {"app", "extra", "std.math"}
     assert counts["summary"]["total"] == counts["summary"]["checked"] == 1
     assert checked["ok"] and symbols["ok"] and proof["ok"]
@@ -232,8 +320,8 @@ def projects(exe, stream, folder, trace):
     assert proof["rule"] == "ordered-calls-v1" and proof["certificate"] == "checked"
     if trace:
         actions = log.read_text()
-        assert actions.count("execveat(") == 6
-        for option in ("--editor-inventory", "--editor-coverage"):
+        assert actions.count("execveat(") == 7
+        for option in ("--editor-inventory", "--editor-coverage", "--editor-bindings"):
             assert f'["c100-ir", "--mcp-file", "{option}"]' in actions
         assert 'openat2(3, "extra.c100"' in actions and 'openat2(4, "std/math.c100"' in actions
         for line in actions.splitlines():
@@ -246,7 +334,7 @@ def projects(exe, stream, folder, trace):
     nested.write_text("module nested; i32 f(){return missing;}")
     start = text.encode().index(b"import extra;")
     expected = {"code": "E0301", "start": start, "end": start + len("import extra;"), "dependency": True}
-    for item in query(project, [check, index, prove, inventory, coverage]):
+    for item in query(project, [check, index, prove, inventory, coverage, detail]):
         assert report(item)["diagnostics"] == [expected], item
 
     entry.write_text("module app; import extra;")
@@ -313,12 +401,14 @@ def entries(exe, stream, folder, level, tools, trace):
         command(args, status=2)
     calls = [call("check", 1, file=src.name), call("prove", 2, file=src.name),
              call("index", 3, file=src.name), call("prove", 4, file=src.name, function="midpoint"),
-             call("certificate_coverage", 5, file=src.name)]
+             call("certificate_coverage", 5, file=src.name),
+             call("index", 6, file=src.name, scope="bindings")]
     ordinary = list(map(report, query(base, calls)))
     assert all(r["ok"] for r in ordinary)
     assert ordinary[1]["refuted"] == 1 and ordinary[1]["inventory"]["enforcement"]["guarded"] >= 1
     assert ordinary[3]["certificate"] == "checked"
     assert ordinary[4]["summary"]["unsupported"] == 1
+    assert {s["file"] for s in ordinary[5]["symbols"]} == {"main.c100", "local.c100"}
     commands = [exe, "--mcp", stream, project, package, "--entry", pins]
     if trace:
         log = folder / "entry.log"
@@ -327,9 +417,9 @@ def entries(exe, stream, folder, level, tools, trace):
     assert list(map(report, query(commands, calls))) == ordinary
     if trace:
         events = log.read_text()
-        assert events.count("execve(") == 1 and events.count("execveat(") == 6
-        assert events.count("alarm(20)") == 6 and events.count('"--mcp-locked"') == 6
-        for op in ("check", "inventory", "symbols", "coverage"):
+        assert events.count("execve(") == 1 and events.count("execveat(") == 7
+        assert events.count("alarm(20)") == 7 and events.count('"--mcp-locked"') == 7
+        for op in ("check", "inventory", "symbols", "coverage", "bindings"):
             assert f'["c100-ir", "--mcp-locked", "--editor-{op}"]' in events
         assert 'openat2(5, "main.c100.lock"' in events
         for line in events.splitlines():
@@ -345,7 +435,8 @@ def entries(exe, stream, folder, level, tools, trace):
             assert report(reply)["diagnostics"][0]["code"] == "E0304", reply
         target.write_bytes(content)
     bad = [call("check", 7, file="main.c100", locked=""), call("prove", 8, file="./main.c100"),
-           call("index", 9, file=dep.name), call("certificate_coverage", 10, file=dep.name)]
+           call("index", 9, file=dep.name), call("certificate_coverage", 10, file=dep.name),
+           call("index", 11, file=dep.name, scope="bindings")]
     assert all(r["error"]["code"] == -32602 for r in query(locked, bad))
     caps, examples, listing = query(locked, [call("capabilities", 11), call("examples", 12, id="c100_prove"),
                                               request("tools/list", 13)])
@@ -381,13 +472,15 @@ def entries(exe, stream, folder, level, tools, trace):
             moved.rename(project)
             mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
             try:
-                with dep.open("r+b") as gate:
-                    fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_WRLCK)
-                    send(calls[-1])
-                    assert signal.sigtimedwait({signal.SIGIO}, 10)
-                    src.write_text(body+" ")
-                    fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_UNLCK)
-                    assert receive()["error"]["code"] == -32603
+                for action in calls[-2:]:
+                    src.write_text(body)
+                    with dep.open("r+b") as gate:
+                        fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+                        send(action)
+                        assert signal.sigtimedwait({signal.SIGIO}, 10)
+                        src.write_text(body+" ")
+                        fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                        assert receive()["error"]["code"] == -32603
             finally:
                 signal.pthread_sigmask(signal.SIG_SETMASK, mask)
                 src.write_text(body)
@@ -452,6 +545,7 @@ def main():
             if reference:
                 assert actual == reference
             reports(launch)
+            bindings(launch, root, args.zero)
             denied(launch, outside)
             for invalid in ([stream, outside], [outside, root], [stream, root / "link"], [stream]):
                 proc = subprocess.run([exe, "--mcp", *invalid], stdin=subprocess.DEVNULL,
