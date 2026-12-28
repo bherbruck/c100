@@ -17,6 +17,63 @@ sys.path.insert(0, str(ROOT / "bench"))
 from direct import kernel_cases, combined_cases, split_program
 
 
+LIMITED = """module limited;
+i32 part(slice<u8> xs, usize first, usize limit, i32 seed) {
+    usize i=first;
+    i32 total=seed;
+    while(i<limit){total=total+cast<i32>(xs[i]);i=i+1;}
+    #check(i>=limit);
+    return total;
+}
+i32 fixed(slice<u8> xs) {
+    usize i=0;
+    i32 total=-5;
+    while(i<4){total=total+cast<i32>(xs[i]);i=i+1;}
+    return total;
+}
+i32 large(slice<u8> xs, usize n, u32 seed) {
+    usize i=0;
+    u32 total=seed;
+    while(i<n){total=total+cast<u32>(xs[i]);i=i+1;}
+    #check(total==4294967295);
+    return 42;
+}
+i32 transform_main(slice<u8> src,slice_mut<u8> dst){
+    dst[0]=93;
+    auto xs=view(src,1,src.len);
+    u8 tag=src[0];
+    usize big=18446744073709551615;
+    if(tag==0){return part(xs,1,3,0);}
+    if(tag==1){return part(xs,0,5,0);}
+    if(tag==2){return part(xs,0,5,2147483647);}
+    if(tag==3){return part(xs,5,5,-13);}
+    if(tag==4){return part(xs,1,big,0);}
+    if(tag==5){return part(xs,big-1,big,0);}
+    if(tag==6){return part(xs,big,0,-9);}
+    if(tag==7){return fixed(xs);}
+    if(tag==8){return fixed(view(xs,0,3));}
+    if(tag==9){return part(xs,0,4,-2147483648);}
+    if(tag==10){return large(xs,1,4294967295);}
+    return large(xs,4,4294966783);
+}
+"""
+
+
+CHECK_LIMITED = """
+int test_runner(void) {
+    const int traps[]={0,6,1,0,6,6,0,0,6,0,1,0};
+    const int values[]={255,0,0,-13,0,0,-9,507,0,512-2147483647-1,0,42};
+    for(uint8_t tag=0;tag<12;++tag){
+        uint8_t src[]={tag,255,254,1,2}, out=75;
+        int32_t result=83;
+        CHECK(checked_run(scratch,CELLS,src,5,&out,1,&result)==traps[tag]);
+        CHECK(out==(traps[tag] ? 75 : 93) && result==(traps[tag] ? 83 : values[tag]));
+    }
+    return 0;
+}
+"""
+
+
 IDENTITY = """module identity;
 i32 down(i32 n){
     if(n<2){return n;}
@@ -240,6 +297,8 @@ def probe(tmp, args, name, source, tests):
         ir = run(args.stream, mode, data=source.encode(), env={"PATH": ""})
         if name in ("products", "kernels", "combined", "split"):
             assert ir.count(b"icmp ult i128") == 2
+        if name == "limited":
+            assert ir.count(b", 16843009\n") == 3
         if name == "identity":
             # The contract on the second recurrence prevents bypassing its guard.
             assert ir.count(b"icmp ult i32 %next, 512") == 1
@@ -318,6 +377,7 @@ def main():
         probe(tmp, args, "guards", GUARDS, CHECK_GUARDS)
         probe(tmp, args, "identity", IDENTITY, check_identity)
         probe(tmp, args, "products", PRODUCTS, CHECK_PRODUCTS)
+        probe(tmp, args, "limited", LIMITED, CHECK_LIMITED)
         probe(tmp, args, "recursive", RECURSION, budget)
         probe(tmp, args, "reductions", reduction.SOURCE, reduction.CHECK_REDUCTION)
         probe(tmp, args, "kernels", (ROOT/"bench/kernels.c100").read_text(), workloads(kernel_cases()))

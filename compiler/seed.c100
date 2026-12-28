@@ -14268,15 +14268,23 @@ bool irSameId(i32 a, i32 b) {
 }
 bool irReduction(i32 t) {
     // while (i < xs.len) { acc = acc + cast<T>(xs[i]); i = i + 1; }
-    // All indices are token offsets, independent of spelling and trivia.
-    if (irApi() || reg(CLAUSE) != 0 || at() != t+31 || io_get(PUBLIC,t) != t+8) { return false; }
+    // A literal or invariant usize upper bound replaces xs.len if
+    // the guard also proves the entire interval lies in the slice.
+    bool bounded = at() == t+29;
+    if (irApi() || reg(CLAUSE) != 0 || (!bounded && at() != t+31)) { return false; }
     i32 i = t+2;
     i32 xs = t+4;
     i32 a = t+9;
+    if (bounded) {
+        if (!irInvariantIndex(t+4,i) || io_get(RIGHT,t+3) != t+4) { return false; }
+        a = t+7;
+        xs = a+9;
+    } else {
+        if (kind(t+5) != LENGTH || io_get(LEFT,t+5) != xs || io_get(RIGHT,t+3) != t+5) { return false; }
+    }
     i32 k = valueType(xs);
-    if (kind(i) != ID || valueType(i) != USIZE || kind(xs) != ID || !sliceType(k) ||
-        kind(t+3) != 60 || kind(t+5) != LENGTH || io_get(LEFT,t+5) != xs ||
-        io_get(LEFT,t+3) != i || io_get(RIGHT,t+3) != t+5) { return false; }
+    if (io_get(PUBLIC,t) != a-1 || kind(i) != ID || valueType(i) != USIZE ||
+        kind(xs) != ID || !sliceType(k) || kind(t+3) != 60 || io_get(LEFT,t+3) != i) { return false; }
     if ((element(k) != U8 && element(k) != U16) ||
         (valueType(a) != I32 && valueType(a) != U32)) { return false; }
     if (!irSameId(a,a+2) || kind(a+1) != 61 || kind(a+3) != 43 ||
@@ -14417,13 +14425,19 @@ void irReduce(i32 t, i32 head, bool dot) {
     i32 i = t+2;
     i32 xs = t+4;
     i32 a = t+9;
+    bool bounded = !dot && at() == t+29;
+    if (dot || bounded) { a = t+7; }
+    if (bounded) { xs = a+9; }
     i32 k = valueType(xs);
     i32 item = 0;
     i32 first = irExpr(i,0);
     i32 seq = irExpr(xs,0);
     i32 n = seq;
-    if (dot) { a = t+7; }
-    else { item = element(k); n = irExtent(k,seq); }
+    if (!dot) {
+        item = element(k);
+        if (bounded) { n = irExpr(t+4,0); }
+        else { n = irExtent(k,seq); }
+    }
     i32 init = irExpr(a,0);
     // A strict unsigned range makes each read valid and excludes
     // wraparound of the last increment. An empty range does no writes.
@@ -14473,6 +14487,14 @@ void irReduce(i32 t, i32 head, bool dot) {
         i32 inBounds = irFresh();
         irDef(inBounds); /* and i1  */ irText(142449370019681); irPair(lhs.fits,rhs.fits); irByte(10);
         i32 ready = irFresh();
+        irDef(ready); /* and i1  */ irText(142449370019681); irPair(both,inBounds); irByte(10);
+        both = ready;
+    }
+    if (bounded) {
+        i32 length = irExtent(k,seq);
+        i32 inBounds = irFresh();
+        i32 ready = irFresh();
+        irDef(inBounds); /* icmp ule i64  */ irText(2363179972448449001); irText(67967849); irPair(n,length); irByte(10);
         irDef(ready); /* and i1  */ irText(142449370019681); irPair(both,inBounds); irByte(10);
         both = ready;
     }
