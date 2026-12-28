@@ -16,6 +16,7 @@ uint64_t rt_spawn(Machine *, uint64_t handle);
 int rt_await(Machine *, uint64_t handle, unsigned resume, uint64_t *out);
 void rt_cancel(Machine *, uint64_t handle);
 uint64_t rt_cancelled(Machine *);
+uint64_t rt_now_ticks(Machine *);
 void rt_script(Machine *, const uint8_t *bytes, uint64_t length);
 void rt_stdin(Machine *);
 int rt_input_file(Machine *, const char *);

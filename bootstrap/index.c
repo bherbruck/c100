@@ -382,6 +382,7 @@ static void task_event(Node *n, Node *caller, bool *first) {
     case N_PAUSE: operation = n->left ? "sleep_ticks" : "yield_now"; break;
     case N_READ_BYTE: operation = "read_byte"; break;
     case N_CANCELLED: operation = "cancelled"; break;
+    case N_NOW_TICKS: operation = "now_ticks"; break;
     case N_CANCEL: operation = "request_cancel"; handle = n->args; break;
     case N_SPAWN: operation = "spawn"; handle = n->left; break;
     case N_AWAIT:

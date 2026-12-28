@@ -83,6 +83,7 @@ static inline uint64_t *c100_slot(uint64_t *cells, size_t words, size_t off, siz
 #define SPAWN(handle) rt_spawn(c100_env, handle)
 #define CANCEL(handle) rt_cancel(c100_env, handle)
 #define CANCELLED() rt_cancelled(c100_env)
+#define NOW_TICKS() rt_now_ticks(c100_env)
 #define READ(resume,off,s,e) rt_read_byte(c100_env, resume, C100_SLOT(off,2), s, e)
 #define WAIT(handle,resume,off,n) rt_await(c100_env, handle, resume, C100_SLOT(off,n))
 

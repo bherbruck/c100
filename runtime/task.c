@@ -145,6 +145,7 @@ void rt_cancel(Machine *m, uint64_t handle) {
 }
 
 uint64_t rt_cancelled(Machine *m) { return m->current->cancelled; }
+uint64_t rt_now_ticks(Machine *m) { return m->now; }
 
 void rt_script(Machine *m, const uint8_t *bytes, uint64_t length) {
     m->script = bytes;

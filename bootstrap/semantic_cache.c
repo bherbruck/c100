@@ -23,7 +23,7 @@ struct SemanticChanges {
 
 static const char *const contextual_names[]={
     "Some","None","Ok","Err","yield_now","sleep_ticks","read_byte",
-    "cancelled","request_cancel"
+    "cancelled","request_cancel","now_ticks"
 };
 enum { CONTEXTUAL_COUNT=sizeof contextual_names/sizeof *contextual_names };
 
@@ -236,7 +236,7 @@ static bool simple(const Node *n, const SemanticChanges *changes, bool arguments
             for (const Node *a=n->args; a; a=a->next)
                 if (!simple(a->body,changes,false)) return false;
             continue;
-        case N_CANCEL: case N_CANCELLED:
+        case N_CANCEL: case N_CANCELLED: case N_NOW_TICKS:
             if (changes && (changes->contextual & contextual_bit(n->left->name)))
                 return false;
             /* The only possible argument is the local join handle.

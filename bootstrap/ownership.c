@@ -222,7 +222,7 @@ static void expression(Flow *f, Node *n) {
         if (n->kind == N_AWAIT) step(f,n,SUSPEND,NULL);
         break;
     case N_CANCEL: expression(f,n->args); break;
-    case N_CANCELLED: break;
+    case N_CANCELLED: case N_NOW_TICKS: break;
     case N_PAUSE: case N_READ_BYTE:
         expression(f,n->left);
         step(f,n,SUSPEND,NULL);

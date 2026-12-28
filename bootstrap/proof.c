@@ -25,6 +25,7 @@ typedef struct {
     Binding *vars;
     Fact *facts;
     Reason *path;
+    Term *clock; /* observed virtual time within one uninterrupted poll */
     bool dead;
 } State;
 
@@ -773,6 +774,7 @@ static bool preserved(Node *decl, bool write) {
 }
 
 static void invalidate(Proof *p, State *s, bool write) {
+    if (!write) s->clock = NULL;
     Binding *last = NULL;
     for (Binding *b=s->vars; b; b=b->next)
         if (!preserved(b->decl,write)) last = b;
@@ -886,7 +888,7 @@ static Term *binary(Proof *p, State *s, Node *n) {
             return number(c,!and_op);
         }
         /* The right side may have mutated a borrowed variable. */
-        if (right.vars != s->vars) forget_writes(p, s, n->right);
+        if (right.vars != s->vars || right.clock != s->clock) forget_writes(p, s, n->right);
         return combine(c, and_op ? S_AND : S_OR, a, b);
     }
     Term *b = expression(p, s, n->right);
@@ -1073,6 +1075,9 @@ static Term *expression(Proof *p, State *s, Node *n) {
         /* Requesting cancellation leaves the join handle live. */
         expression(p,s,n->args);
         break;
+    case N_NOW_TICKS:
+        if (!s->clock) s->clock = atom(p,n->type,"clock",n,NULL);
+        return s->clock;
     case N_CANCELLED:
         /* Each observation sees the current request, even across resumes. */
         break;
@@ -1085,7 +1090,7 @@ static Term *expression(Proof *p, State *s, Node *n) {
              * that a timer deadline still fits in the unsigned clock. */
             static Type clock_type = {.kind=TY_INT,.bits=64,.name="u64"};
             Term *ticks = expression(p,s,n->left);
-            Term *now = atom(p,&clock_type,"clock",n,NULL);
+            Term *now = s->clock ? s->clock : atom(p,&clock_type,"clock",n,NULL);
             Term *limit = combine(c,S_SUB,number(c,UINT64_MAX),ticks);
             obligation(p,s,n,"timer deadline",combine(c,S_LE,now,limit));
         }
@@ -1207,7 +1212,7 @@ static void branch(Proof *p, State *s, Node *n, Loop *loop) {
     else if (n->other) block(p, &no, n->other, loop);
     if (yes.dead) *s = no;
     else if (no.dead) *s = yes;
-    else if (yes.vars != no.vars) {
+    else if (yes.vars != no.vars || s->clock != yes.clock || s->clock != no.clock) {
         forget_writes(p, s, n->body);
         forget_writes(p, s, n->other);
     }
@@ -1232,7 +1237,8 @@ static void match(Proof *p, State *s, Node *n, Loop *loop) {
     }
     if (arms[0].dead) *s = arms[1];
     else if (arms[1].dead) *s = arms[0];
-    else if (arms[0].vars != arms[1].vars) forget_writes(p,s,n->args);
+    else if (arms[0].vars != arms[1].vars || s->clock != arms[0].clock || s->clock != arms[1].clock)
+        forget_writes(p,s,n->args);
 }
 
 static void block(Proof *p, State *s, Node *block_node, Loop *loop) {
@@ -1293,7 +1299,7 @@ static bool scan(Proof *p, Node *nodes, bool *leaf) {
         if (n->kind == N_LAMBDA) { *leaf = false; function(p, n, NULL); continue; }
         if (n->kind == N_CALL || n->kind == N_AWAIT || n->kind == N_PAUSE ||
             n->kind == N_SPAWN || n->kind == N_CANCEL || n->kind == N_CANCELLED ||
-            n->kind == N_READ_BYTE) *leaf = false;
+            n->kind == N_READ_BYTE || n->kind == N_NOW_TICKS) *leaf = false;
         if (n->kind == N_AWAIT || n->kind == N_PAUSE || n->kind == N_READ_BYTE)
             ++p->suspensions;
         if (n->kind == N_PROVE || n->kind == N_DECREASES) mandatory = true;

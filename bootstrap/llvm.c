@@ -281,8 +281,9 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
         a = load(e,x.a);
         line("  call void @rt_cancel(ptr %%m, i64 %%v%u)\n",a);
         break;
-    case K_CANCELLED:
-        line("  %%v%u = call i64 @rt_cancelled(ptr %%m)\n",z);
+    case K_CANCELLED: case K_NOW_TICKS:
+        line("  %%v%u = call i64 @%s(ptr %%m)\n",z,
+             x.op == K_CANCELLED ? "rt_cancelled" : "rt_now_ticks");
         store(e,x.dst,z);
         break;
     case K_READ_BYTE:
@@ -748,7 +749,7 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
                    "declare i64 @c100_recursive_budget(ptr, i32)\n");
     if (p->tasks)
         line("declare i64 @rt_create(ptr,ptr,i32,ptr,i32,i32,i32,i64,i64)\n"
-             "declare void @rt_cancel(ptr,i64)\ndeclare i64 @rt_cancelled(ptr)\n"
+             "declare void @rt_cancel(ptr,i64)\ndeclare i64 @rt_cancelled(ptr)\ndeclare i64 @rt_now_ticks(ptr)\n"
              "declare void @rt_script(ptr,ptr,i64)\ndeclare void @rt_stdin(ptr)\ndeclare void @rt_read_byte(ptr,i32,ptr,i64,i64)\n"
              "declare i32 @rt_pc(ptr)\ndeclare void @rt_cold(ptr,i32)\n"
              "declare void @rt_pause(ptr,i32,i64)\ndeclare i64 @rt_spawn(ptr,i64)\n"
