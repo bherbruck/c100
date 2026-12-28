@@ -2854,16 +2854,35 @@ void graphRevision(i32 f) {
         hash=hash/16; i=i-1;
     }
 }
-void discoveryDigit(i32 n) {
-    if (n<10) { put(48+n); } else { put(87+n); }
+// The index hashes the exact public API JSON before adding prose
+// and example links. Reuse its serializer without publishing its bytes.
+// Three nonnegative limbs carry the running u64 across output calls.
+const i32 DIGEST=7;
+const i32 DECL_ORDER=8;
+const i32 ROW_RANK=9;
+const u64 LIMB=4194304;
+void saveDigest(u64 hash) {
+    remember(DIGEST,1,cast<i32>(hash%LIMB));
+    remember(DIGEST,2,cast<i32>(hash/LIMB%LIMB));
+    remember(DIGEST,3,cast<i32>(hash/LIMB/LIMB));
 }
-void graphId(i32 f) {
-    put(114);
+u64 digest() {
+    return (cast<u64>(io_get(DIGEST,3))*LIMB+cast<u64>(io_get(DIGEST,2)))*LIMB+cast<u64>(io_get(DIGEST,1));
+}
+void renderByte(i32 c) {
+    if (io_mode()==89 && io_get(DIGEST,0)!=0) { saveDigest(mixByte(digest(),c)); }
+    else { put(c); }
+}
+void discoveryDigit(i32 n) {
+    if (n<10) { renderByte(48+n); } else { renderByte(87+n); }
+}
+void graphDigits(i32 f) {
     i32 i=0;
     while (i<16) { discoveryDigit(io_get(5,f*16+i)); i=i+1; }
 }
+void graphId(i32 f) { renderByte(114); graphDigits(f); }
 void indexId(u64 hash) {
-    put(105);
+    renderByte(105);
     u64 scale=1152921504606846976;
     while (scale!=0) {
         discoveryDigit(cast<i32>(hash/scale%16));
@@ -2873,42 +2892,45 @@ void indexId(u64 hash) {
 
 // Packed ASCII literals are written low seven bits first.
 void lit(u64 x) {
-    while (x!=0) { put(cast<i32>(x%128)); x=x/128; }
+    while (x!=0) { renderByte(cast<i32>(x%128)); x=x/128; }
 }
 void escaped(i32 first,i32 end) {
     while (first<end) {
         i32 c=io_read(first);
         if (c<32) {
-            put(92); put(117); put(48); put(48); discoveryDigit(c/16); discoveryDigit(c%16);
+            renderByte(92); renderByte(117); renderByte(48); renderByte(48); discoveryDigit(c/16); discoveryDigit(c%16);
         } else {
-            if (c==34 || c==92) { put(92); }
-            put(c);
+            if (c==34 || c==92) { renderByte(92); }
+            renderByte(c);
         }
         first=first+1;
     }
 }
 void quote(i32 first,i32 end) {
-    put(34); escaped(first,end); put(34);
+    renderByte(34); escaped(first,end); renderByte(34);
 }
 void stringField(i32 f) { quote(discoveryPos(f),discoveryStop(f)); }
-void plain(i32 f) { copyRange(discoveryPos(f),discoveryStop(f)); }
+void plain(i32 f) {
+    i32 pos=discoveryPos(f);
+    while (pos<discoveryStop(f)) { renderByte(io_read(pos)); pos=pos+1; }
+}
 void discoveryStrings(i32 f) {
-    put(91);
+    renderByte(91);
     while (!empty(f)) {
         stringField(f); f=f+1;
-        if (!empty(f)) { put(44); }
+        if (!empty(f)) { renderByte(44); }
     }
-    put(93);
+    renderByte(93);
 }
 void separated(i32 first,i32 end) {
-    put(91);
+    renderByte(91);
     while (first<end) {
         i32 p=first;
         while (p<end && io_read(p)!=44) { p=p+1; }
         quote(first,p); first=p+2;
-        if (first<end) { put(44); }
+        if (first<end) { renderByte(44); }
     }
-    put(93);
+    renderByte(93);
 }
 i32 fold(i32 c) {
     if (65<=c && c<=90) { return c+32; }
@@ -2979,7 +3001,7 @@ void callback(i32 f) {
     /* "effects":"unknown","allocation":"unknown","modes":[ */ lit(2515211044269961890); lit(7993818380318363962); lit(7045810590277211682); lit(7992352024527893748); lit(7873612760607356779); lit(402224466981487);
     while (i<discoveryStop(f) && io_read(i)!=58) {
         discoveryMode(io_read(i)); i=i+1;
-        if (io_read(i)!=58) { put(44); }
+        if (io_read(i)!=58) { renderByte(44); }
     }
     /* ],"result": */ lit(8419998053532472925); lit(7458); quote(i+1,discoveryStop(f));
     /* ,"typeArguments":[],"errors":[],"resultMode":"value","requires":[],"ensures":[], */ lit(7486397854273835308); lit(6590045671072036597); lit(8351291740038665821); lit(8343983817198329122); lit(4198928421247334005); lit(2474881030790085410); lit(2515145590073750258); lit(8495965011751431610); lit(25181958654718706);
@@ -2989,7 +3011,7 @@ void allocation(i32 f) {
     if (discoveryHead(f)==117) { /* "unknown" */ lit(2512409903385787042); }
     else { if (discoveryHead(f)==97) { /* "possible" */ lit(7339050240243922978); lit(34); } else { /* "none" */ lit(1195575605026); } }
 }
-void rowFields(i32 r,i32 samples,i32 target) {
+void apiFields(i32 r,i32 target) {
     i32 effective=r+7;
     if (discoveryHead(effective)==117) { effective=r+8; }
     i32 pre=r+12;
@@ -3018,7 +3040,7 @@ void rowFields(i32 r,i32 samples,i32 target) {
     /* ,"modes":[ */ lit(4198990025376616748); lit(91);
     i32 p=args;
     while (!empty(p)) {
-        if (p!=args) { put(44); }
+        if (p!=args) { renderByte(44); }
         discoveryMode(discoveryHead(p+2)); p=p+3;
     }
     /* ],"result": */ lit(8419998053532472925); lit(7458); stringField(r+5);
@@ -3026,8 +3048,9 @@ void rowFields(i32 r,i32 samples,i32 target) {
     if (!empty(r+9)) {
         /* ,"family": */ lit(2518553767913820460); lit(58);
         if (empty(r+10)) { /* "Option" */ lit(19627925894342562); }
-        else { /* "Result","errorType": */ lit(3190188351981971746); lit(8138940859566305954); lit(954725); stringField(r+10); }
+        else { /* "Result" */ lit(19654214313142562); }
         /* ,"successType": */ lit(8351810190139248940); lit(2002205293780); stringField(r+9);
+        if (!empty(r+10)) { /* ,"errorType": */ lit(8766761896752271660); lit(122204912); stringField(r+10); }
     }
     /* ,"errors": */ lit(2515202664008601900); lit(58);
     if (empty(r+11)) { /* [] */ lit(11995); }
@@ -3037,12 +3060,12 @@ void rowFields(i32 r,i32 samples,i32 target) {
     /* ,"size":8,"alignment":8,"captures":[],"parameters":[ */ lit(4068029400308568364); lit(7339665895336726828); lit(7045469727632177774); lit(6590045667054156400); lit(7339609096549078621); lit(402224467194612);
     p=args;
     while (!empty(p)) {
-        if (p!=args) { put(44); }
+        if (p!=args) { renderByte(44); }
         /* {"name": */ lit(32804130678083963); stringField(p);
         /* ,"type": */ lit(32804131533820204); stringField(p+1);
         /* ,"mode": */ lit(32804128291508524); discoveryMode(discoveryHead(p+2));
         if (discoveryStop(p+2)>discoveryPos(p+2)+1) { callback(p+2); }
-        put(125); p=p+3;
+        renderByte(125); p=p+3;
     }
     /* ],"targets":[ */ lit(8415995795778082397); lit(191795571); stringField(target);
     /* ],"availability":"available","verification": */ lit(7050850376306169437); lit(2482763017058202850); lit(7339049963465767777); lit(7623934008485254690); lit(32804440469483747);
@@ -3054,8 +3077,12 @@ void rowFields(i32 r,i32 samples,i32 target) {
         if (cap>=2) { /* ,"alloc" */ lit(19579548170998060); }
         if (cap>=3) { /* ,"async" */ lit(19579517315600684); }
         if (cap>=4) { /* ,"io" */ lit(9361314092); }
-        put(93);
+        renderByte(93);
     }
+}
+
+void rowFields(i32 r,i32 samples,i32 target) {
+    apiFields(r,target);
     /* ,"documentation": */ lit(7983676723436261676); lit(32804440469483764); quote(discoveryPos(r+4),discoveryStop(r+4)-1);
     /* ,"examples":[ */ lit(7339111945512505644); lit(191795571);
     bool first=true;
@@ -3119,17 +3146,66 @@ void plainRow(i32 r,bool search) {
         if (!empty(r+11)) { copyRange(discoveryPos(r+11)+1,discoveryStop(r+11)); }
     }
 }
+void executor() {
+    /* {"kind":"cooperative","queue":"fifo","clock":"virtual","frameAllocation":"dynamic", */ lit(2482762293893058939); lit(7631780123449751523); lit(8488114911045006070); lit(2512897878088651109); lit(4198954775231385900); lit(2511187454239341346); lit(7819259877256696108); lit(2512374514444728300); lit(7193294304611733818); lit(5666);
+    /* "progress":"unknown","cancellation":"cooperative","input":"scripted-bytes", */ lit(8351810706596476962); lit(8637828626725248290); lit(7334036187877413230); lit(4198968380093920876); lit(8413791931816735138); lit(8132838002123176809); lit(7630663035895986805); lit(7343654735600777840); lit(725363);
+    /* "hostedInput":["stdin","file","tcp"]} */ lit(7967873997138031650); lit(8423572829003135728); lit(7841779682064970980); lit(6720992557977506149); lit(125);
+}
+
+// Match bootstrap/discovery.c. Index strings use terminating NULs.
+// Per-source graph revisions keep their separate 255 delimiter.
+u64 catalogueRevision(i32 host,i32 target,bool core,i32 count,i32 samples) {
+    remember(DIGEST,0,1);
+    saveDigest(BASIS);
+    plain(host); renderByte(0);
+    plain(target); renderByte(0);
+    if (core) { /* freestanding */ lit(7268114525993924966); lit(1701737); } else { executor(); }
+    renderByte(0);
+    // XOR runtime ABI 4 and, for core, ABI 2 in the upper half.
+    u64 hash=digest();
+    if (hash/4%2==0) { hash=hash+4; } else { hash=hash-4; }
+    if (core) {
+        if (hash/8589934592%2==0) { hash=hash+8589934592; } else { hash=hash-8589934592; }
+    }
+    saveDigest(hash);
+    i32 platform=host;
+    if (core) { platform=target; }
+    // The scanner visits files in byte order and exports in declaration
+    // order. Only the sample's referenced IDs are sorted by qualified ID.
+    i32 i=0;
+    while (i<count) {
+        i32 r=io_get(DECL_ORDER,i);
+        apiFields(r,platform); renderByte(0);
+        i32 pos=discoveryPos(r+4);
+        while (pos<discoveryStop(r+4)-1) { renderByte(io_read(pos)); pos=pos+1; }
+        renderByte(0);
+        i=i+1;
+    }
+    i=0;
+    while (i<samples) {
+        i32 sample=io_get(3,i);
+        plain(sample); renderByte(0);
+        graphDigits(sample+1); renderByte(0);
+        plain(sample+1); renderByte(0);
+        i32 j=0;
+        while (j<count) {
+            i32 r=io_get(1,j);
+            if (used(sample,r)) { plain(r); renderByte(0); }
+            j=j+1;
+        }
+        i=i+1;
+    }
+    remember(DIGEST,0,0);
+    return digest();
+}
+
 void header(i32 target,bool core,bool ok,bool supported,bool describe,u64 hash) {
     /* {"schema":1,"ok": */ lit(2505047228301496699); lit(32804337240185018); if (ok) { /* true */ lit(213743988); } else { /* false */ lit(27354935526); }
     /* ,"diagnostics":[],"target": */ lit(8349598109620834604); lit(3223290707803960564); lit(4198994424234539554); stringField(target);
     /* ,"runtimeABI":4,"indexRevision":" */ lit(7339644353142100268); lit(7585382988793405761); lit(8346255521557869166); lit(1183873480681); indexId(hash);
     /* ","executor": */ lit(8424984962312738338); lit(122206575);
     if (!supported || core) { /* null */ lit(228276974); }
-    else {
-        /* {"kind":"cooperative","queue":"fifo","clock":"virtual","frameAllocation":"dynamic", */ lit(2482762293893058939); lit(7631780123449751523); lit(8488114911045006070); lit(2512897878088651109); lit(4198954775231385900); lit(2511187454239341346); lit(7819259877256696108); lit(2512374514444728300); lit(7193294304611733818); lit(5666);
-        /* "progress":"unknown","cancellation":"cooperative","input":"scripted-bytes", */ lit(8351810706596476962); lit(8637828626725248290); lit(7334036187877413230); lit(4198968380093920876); lit(8413791931816735138); lit(8132838002123176809); lit(7630663035895986805); lit(7343654735600777840); lit(725363);
-        /* "hostedInput":["stdin","file","tcp"]} */ lit(7967873997138031650); lit(8423572829003135728); lit(7841779682064970980); lit(6720992557977506149); lit(125);
-    }
+    else { executor(); }
     if (core) { /* ,"profile":"freestanding","coreABI":2 */ lit(7339080922414453036); lit(8423867856890404130); lit(2474881097624270689); lit(4198804095416186851); lit(50); }
     if (!ok || !describe) {
         /* ,"revision":" */ lit(8058012098329612588); lit(72257902); indexId(hash);
@@ -3254,15 +3330,18 @@ void librarySnapshot(i32 target,u64 hash,i32 count,i32 modules,i32 samples,i32 m
         /* ,"modules":[ */ lit(8343960295847973164); lit(1498402);
         moduleList(modules,true,false); put(93);
         reportCaps(max,true); put(125);
-        // Unsupported targets use the hosted export order and graph
-        // revisions. Supply the same sorted digest inputs as present().
+        // Unsupported LSP targets reuse hosted rows and examples.
+        // Preserve the input declaration order as ranks in the sorted table.
         put(44); put(91);
         i=0;
-        while (!core && i<modules+samples) {
-            i32 key=io_get(2,i);
-            if (i>=modules) { key=io_get(3,i-modules); }
+        while (!core && i<count) {
+            remember(ROW_RANK,io_get(1,i),i);
+            i=i+1;
+        }
+        i=0;
+        while (!core && i<count) {
             if (i>0) { put(44); }
-            stringField(key); put(44); put(34); graphId(key+1); put(34);
+            i32 wrote=io_number(io_get(ROW_RANK,io_get(DECL_ORDER,i)));
             i=i+1;
         }
         put(93);
@@ -3273,6 +3352,9 @@ void librarySnapshot(i32 target,u64 hash,i32 count,i32 modules,i32 samples,i32 m
 i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
     // Consume the install path separately from the checked catalog.
     // Relocating the compiler must not affect source graph revisions.
+    i32 host=f-1;
+    if (cmd==LSP) { host=2; }
+    if (keyword(discoveryPos(host),discoveryStop(host))!=X86_TARGET) { return 2; }
     i32 launcher=0;
     if (cmd==INSTALL_STATUS) {
         launcher=f;
@@ -3287,7 +3369,7 @@ i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
     i32 samples=0;
     i32 modules=0;
     i32 max=0;
-    u64 hash=mixField(BASIS,target);
+    u64 hash=0;
     while (f<fields && discoveryHead(f)==77) {
         i32 m=f+1;
         if (m>=fields || empty(m)) { return 2; }
@@ -3308,6 +3390,7 @@ i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
             if (allowed && (!core || cap==1)) {
                 if (cap>max) { max=cap; }
                 if (!insert(1,count,r)) { return 2; }
+                remember(DECL_ORDER,count,r);
                 remember(4,r,m); count=count+1;
                 published=true;
             }
@@ -3354,7 +3437,6 @@ i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
     while (i<count) {
         i32 r=io_get(1,i);
         i32 moduleIndex=io_get(4,r);
-        hash=mixField(hash,r);
         if ((cmd==SEARCH && matches(r,discoveryPos(query))) ||
             (cmd==DESCRIBE && equalField(discoveryPos(query),r)) ||
             (cmd==EXAMPLES && (equalField(discoveryPos(query),r) || equalField(discoveryPos(query),moduleIndex)))) {
@@ -3362,17 +3444,7 @@ i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
         }
         i=i+1;
     }
-    // The catalogue digest covers checked source graphs and the target,
-    // independently of query spelling or presentation.
-    i=0;
-    while (i<modules+samples) {
-        i32 key=io_get(2,i);
-        if (i>=modules) { key=io_get(3,i-modules); }
-        hash=mixField(hash,key);
-        i32 j=0;
-        while (j<16) { hash=mixByte(hash,io_get(5,(key+1)*16+j)); j=j+1; }
-        i=i+1;
-    }
+    if (json) { hash=catalogueRevision(host,target,core,count,samples); }
     if (cmd==MCP || cmd==LSP) {
         librarySnapshot(target,hash,count,modules,samples,max,cmd==LSP,core);
         if (cmd==LSP) { return 0; }

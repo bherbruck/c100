@@ -200,11 +200,12 @@ Metadata never grants access to resources.
 Each function record carries its compiler source `revision`. A discovery
 response also carries an `indexRevision` over the target, ABI, resolved
 records, documentation and published examples. For queries spanning
-multiple modules, `revision` is the index revision. The service rebuilds
-the catalogue per request so a signature, ownership mode, effect, contract
-or availability change cannot leave a stale registry. These fingerprints
-are for comparison only. Version 0.7 derives the presentation revision
-with the compiler's byte mixer. Compare revisions within a toolchain.
+multiple modules, `revision` is the index revision. The bootstrap service
+rebuilds the catalogue per request. The standalone LSP and MCP servers
+keep a startup snapshot. Restart them after changing installed sources.
+Identical catalogues for a given target produce the same revision in
+[standalone discovery](direct-dist.md#discover-the-installed-standard-library)
+and the bootstrap. Use these fingerprints only for comparison.
 The installed catalogue accepts up to 1,024 files per directory, 4,096
 functions and 64 MiB of combined source and serialized metadata. Each unit
 is checked in its own temporary compiler context. An invalid unit fails

@@ -438,6 +438,11 @@ i32 fieldName(i32 t) {
     if (/* end */ same(t,3,1652581,0,0)) { return FINISH; }
     if (/* line */ same(t,4,213628140,0,0)) { return LINE; }
     if (/* character */ same(t,9,8271937266907640931,0,0)) { return CHARACTER; }
+    if (/* documentation */ same(t,13,7055376101232146404,232518900,0)) { return DOCUMENTATION_KEY; }
+    if (/* executor */ same(t,8,64668495198649445,0,0)) { return EXECUTOR_KEY; }
+    if (/* source */ same(t,6,3497149691891,0,0)) { return SOURCE_KEY; }
+    if (/* revision */ same(t,8,62416316903830258,0,0)) { return REVISION_KEY; }
+    if (/* symbols */ same(t,7,509516204178675,0,0)) { return SYMBOLS_KEY; }
     return 0;
 }
 
@@ -1655,6 +1660,11 @@ const i32 LIB_CAPS=23;
 const i32 LIB_KEYS=24;
 const i32 MODULES_KEY=26;
 const i32 TARGET_KEY=27;
+const i32 DOCUMENTATION_KEY=28;
+const i32 EXECUTOR_KEY=29;
+const i32 SOURCE_KEY=30;
+const i32 REVISION_KEY=31;
+const i32 SYMBOLS_KEY=32;
 const i32 LIB_DESC=18;
 const i32 LIB_ERROR=19;
 const i32 LIB_ROWS=20;
@@ -1797,16 +1807,35 @@ void selectLibrary(i32 root) {
     }
 }
 
+bool validLibraryModules(i32 t) {
+    i32 modules=field(t,MODULES_KEY);
+    if (modules<=0 || io_get(TAG,modules)!=ARRAY || !string(field(t,TARGET_KEY))) { return false; }
+    i32 row=modules+1;
+    while (row<io_get(NEXT,modules)) {
+        if (!string(row)) { return false; }
+        row=row+1;
+    }
+    return true;
+}
+
 bool validateLibrary(i32 root,bool lsp) {
     if (io_get(TAG,root)!=ARRAY) { return false; }
     i32 end=io_get(NEXT,root);
     i32 t=root+1;
+    bool hosted=lsp && root==LIB_ROOT+1;
+    i32 count=0;
     i32 i=0;
     while (i<3) {
         if (t>=end || io_get(TAG,t)!=OBJECT || t+1==io_get(NEXT,t)) { return false; }
         i32 ok=field(t,OK_KEY);
         if (ok<=0 || io_get(TAG,ok)!=ATOM || (byte(io_get(BASE,ok))==116)!=(i<2)) { return false; }
+        if (i==2 && !validLibraryModules(t)) { return false; }
         t=io_get(NEXT,t); i=i+1;
+    }
+    if (hosted) {
+        i32 host=field(root+1,TARGET_KEY);
+        i32 profile=field(root+1,EXECUTOR_KEY);
+        if (!string(host) || profile<=0 || io_get(TAG,profile)!=OBJECT) { return false; }
     }
     if (t>=end || io_get(TAG,t)!=ARRAY || t+1==io_get(NEXT,t)) { return false; }
     i32 row=t+1;
@@ -1816,6 +1845,14 @@ bool validateLibrary(i32 root,bool lsp) {
             !string(row+1) || !string(row+2) || !string(row+3) || !string(row+4) ||
             io_get(TAG,row+5)!=OBJECT || io_get(NEXT,row+5)!=io_get(NEXT,row) ||
             !string(field(row+5,ID))) { return false; }
+        if (hosted) {
+            i32 docs=field(row+5,DOCUMENTATION_KEY);
+            if (!string(docs) || byte(io_get(RAW,docs-1)-1)!=44) { return false; }
+            // Scratch ranks and final order occupy disjoint upper DOC
+            // slots. The first key token comes after all the row tokens.
+            save(DOC,LIB_ROOT+count,row);
+            count=count+1;
+        }
         row=io_get(NEXT,row);
     }
     if (t>=end || io_get(TAG,t)!=ARRAY) { return false; }
@@ -1824,6 +1861,17 @@ bool validateLibrary(i32 root,bool lsp) {
     while (row<t) {
         if (io_get(TAG,row)!=ARRAY || row+1>=io_get(NEXT,row) ||
             io_get(TAG,row+1)!=OBJECT || !string(field(row+1,ID))) { return false; }
+        if (hosted) {
+            i32 revision=field(row+1,REVISION_KEY);
+            i32 symbols=field(row+1,SYMBOLS_KEY);
+            if (!string(revision) || io_get(SIZE,revision)!=17 || byte(io_get(BASE,revision))!=114 ||
+                !string(field(row+1,SOURCE_KEY)) || symbols<=0 || io_get(TAG,symbols)!=ARRAY) { return false; }
+            i32 j=symbols+1;
+            while (j<io_get(NEXT,symbols)) {
+                if (!string(j)) { return false; }
+                j=j+1;
+            }
+        }
         i32 k=io_get(NEXT,row+1);
         if (k>=io_get(NEXT,row)) { return false; }
         while (k<io_get(NEXT,row)) {
@@ -1834,30 +1882,20 @@ bool validateLibrary(i32 root,bool lsp) {
     }
     if (lsp) {
         if (t>=end || io_get(TAG,t)!=OBJECT) { return false; }
-        i32 modules=field(t,MODULES_KEY);
+        if (!validLibraryModules(t)) { return false; }
         i32 target=field(t,TARGET_KEY);
-        if (modules<=0 || io_get(TAG,modules)!=ARRAY || !string(target)) { return false; }
         bool arm=root!=LIB_ROOT+1;
         if (arm && !/* aarch64-linux-gnu */ same(target,17,7807783485971411169,66352481052751721,0)) { return false; }
         if (!arm && !/* x86_64-pc-linux-gnu */ same(target,19,7196951918033083512,7984521256275441197,117)) { return false; }
-        row=modules+1;
-        while (row<io_get(NEXT,modules)) {
-            if (!string(row)) { return false; }
-            row=row+1;
-        }
         t=io_get(NEXT,t);
-        if (t>=end || io_get(TAG,t)!=ARRAY || io_get(NEXT,t)!=end || (t+1==end)!=arm) { return false; }
+        if (t>=end || io_get(TAG,t)!=ARRAY || io_get(NEXT,t)!=end || end-t-1!=count) { return false; }
         t=t+1;
         while (t<end) {
-            if (t+1>=end || !string(t) || !string(t+1) || io_get(SIZE,t+1)!=17) { return false; }
-            i32 start=io_get(BASE,t+1);
-            if (byte(start)!=114) { return false; }
-            i32 j=1;
-            while (j<=16) {
-                if (!hex(byte(start+j))) { return false; }
-                j=j+1;
-            }
-            t=t+2;
+            i32 rank=integer(t);
+            if (rank<0 || rank>=count || io_get(DOC,LIB_ROOT+rank)==0) { return false; }
+            save(DOC,t,io_get(DOC,LIB_ROOT+rank));
+            save(DOC,LIB_ROOT+rank,0);
+            t=t+1;
         }
     }
     if (t!=end) { return false; }
@@ -1928,15 +1966,15 @@ void missingLibrary(i32 value) {
     /* ,"reason":" */ lit(2512374852950462764); lit(4410);
     libraryText(value);
     /*  is unavailable for  */ lit(7056445137741477024); lit(8055958070479058537); lit(4210);
-    libraryText(field(get(LIB_CAPS),TARGET_KEY));
+    libraryText(field(get(LIB_ERROR),TARGET_KEY));
     /* . Installed modules:  */ lit(7843449378408910894); lit(7339133630241321573); lit(531827);
-    i32 modules=field(get(LIB_CAPS),MODULES_KEY);
+    i32 modules=field(get(LIB_ERROR),MODULES_KEY);
     i32 i=modules+1;
     while (i<io_get(NEXT,modules)) {
         if (i>modules+1) { emit(44); emit(32); }
         libraryText(i); i=i+1;
     }
-    /* ."}} */ lit(264196398);
+    /* ."} */ lit(2052398);
 }
 
 // The low and high halves implement FNV-1a with checked arithmetic.
@@ -1956,35 +1994,42 @@ u64 mixByte(u64 hash,i32 c) {
     return hi*BASE32+partial%BASE32;
 }
 
+u64 mixBytes(u64 hash,i32 p,i32 end) {
+    while (p<end) { hash=mixByte(hash,byte(p)); p=p+1; }
+    return mixByte(hash,0);
+}
 u64 mixName(u64 hash,i32 t) {
     i32 p=io_get(BASE,t);
-    i32 end=p+io_get(SIZE,t);
-    while (p<end) { hash=mixByte(hash,byte(p)); p=p+1; }
-    return mixByte(hash,255);
+    return mixBytes(hash,p,p+io_get(SIZE,t));
 }
 
-// The planner computes supported revisions during the one-time scan.
-// Unsupported targets still have a distinct revision over the default
-// export IDs and sorted graph digests, as in direct.c100 present().
+// Replay direct.c100 catalogueRevision() for an unrecognized target.
+// Use the raw hosted API fields up to the comma before documentation,
+// then the decoded prose and the selected examples in catalogue order.
 u64 unavailableRevision(i32 target) {
-    u64 hash=mixName(BASIS,target);
-    i32 row=get(LIB_ROWS)+1;
-    while (row<get(LIB_SAMPLES)) {
-        hash=mixName(hash,row+2);
-        row=io_get(NEXT,row);
-    }
+    u64 hash=mixName(BASIS,field(get(LIB_HEAD),TARGET_KEY));
+    hash=mixName(hash,target);
+    hash=mixName(hash,field(get(LIB_HEAD),EXECUTOR_KEY));
+    if (hash/4%2==0) { hash=hash+4; } else { hash=hash-4; }
     i32 key=get(LIB_KEYS)+1;
     while (key<io_get(NEXT,get(LIB_KEYS))) {
-        hash=mixName(hash,key);
-        i32 start=io_get(BASE,key+1);
-        i32 i=1;
-        while (i<=16) {
-            i32 c=lower(byte(start+i));
-            if (digit(c)) { c=c-48; } else { c=c-87; }
-            hash=mixByte(hash,c);
-            i=i+1;
-        }
-        key=key+2;
+        i32 api=io_get(DOC,key)+5;
+        i32 docs=field(api,DOCUMENTATION_KEY);
+        hash=mixBytes(hash,io_get(RAW,api)+1,io_get(RAW,docs-1)-1);
+        hash=mixName(hash,docs);
+        key=key+1;
+    }
+    i32 row=get(LIB_SAMPLES)+1;
+    while (row<io_get(NEXT,get(LIB_SAMPLES))) {
+        i32 sample=row+1;
+        hash=mixName(hash,field(sample,ID));
+        i32 revision=io_get(BASE,field(sample,REVISION_KEY));
+        hash=mixBytes(hash,revision+1,revision+17);
+        hash=mixName(hash,field(sample,SOURCE_KEY));
+        i32 symbols=field(sample,SYMBOLS_KEY);
+        i32 t=symbols+1;
+        while (t<io_get(NEXT,symbols)) { hash=mixName(hash,t); t=t+1; }
+        row=io_get(NEXT,row);
     }
     return hash;
 }
@@ -2070,8 +2115,7 @@ void libraryQuery(i32 id,i32 tool,i32 value) {
     }
     if (!ok) {
         libraryHeader(get(LIB_ERROR));
-        if (io_mode()!=70) { missingLibrary(value); return; }
-        /* ,"reason":"Unknown installed library id"} */ lit(2512374852950462764); lit(7993818380317839674); lit(7339093946099545248); lit(8783575727329710180); lit(33627387040);
+        missingLibrary(value);
     } else {
         if (tool==EXAMPLES_TOOL) {
             libraryHeader(get(LIB_HEAD)); /* ,"examples":[ */ lit(7339111945512505644); lit(191795571);

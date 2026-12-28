@@ -195,11 +195,22 @@ The [installed MCP server](seed-mcp.md#discover-the-installed-library)
 takes a snapshot of the host catalogue at startup. The
 [installed language server](seed-editor.md#discover-the-installed-library)
 takes one scan for both targets and serves all four discovery methods
-from memory. Each source revision covers the checked graph. The standalone `indexRevision` summarizes its target,
-export IDs, module and example paths and graph revisions. Its value can
-differ from the bootstrap's presentation hash. Never use either digest
-to approve a dependency lock or proof. A scan is bounded to 4 MiB of
-framed input and 16,383 fields.
+from memory. A scan is bounded to 4 MiB of framed input and 16,383
+fields.
+
+On the same checked sources and target the standalone and bootstrap
+catalogues share `indexRevision`. The planner hashes the host, requested
+target, executor or freestanding profile and ABI, then the public API
+fields and documentation in file and declaration order. It finishes
+with each published example's path, graph revision, source and sorted
+referenced IDs. API fields include the checked source graph revision.
+The presentation order of search results stays alphabetical. Unsupported
+targets include the requested target spelling in their revision.
+
+The top-level `revision` for a successful description identifies its
+source graph. For catalogue-wide responses and unavailable results it
+equals `indexRevision`. The index fingerprint is for comparisons only.
+A dependency lock or proof still requires independent validation.
 
 ## Generate checked Markdown
 

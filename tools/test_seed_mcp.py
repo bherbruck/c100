@@ -520,6 +520,8 @@ def installed_library(driver, project, locked):
             for key in ("std.math.absent", "../outside.c100", "--document", "c100_prove"):
                 denied = report(ask(call("examples", 21, scope="library", id=key)))
                 assert not denied["ok"] and "examples" not in denied
+                assert denied["indexRevision"] == denied["revision"] == expected[0]["indexRevision"]
+                assert denied["reason"] == f"{key} is unavailable for x86_64-pc-linux-gnu. Installed modules: std.math."
             assert report(ask(calls[2])) == expected[2]
             proc.stdin.close()
             assert proc.wait(timeout=10) == 0 and not proc.stderr.read()

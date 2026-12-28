@@ -141,13 +141,14 @@ route IDs beginning with `std.` to the library. Use `c100_prove` and
 other `c100_` names to discover server tools. Raw `--mcp` launches
 offer only server discovery and omit the optional scope.
 
-Successful library reports match the corresponding [CLI JSON
+Library reports match the corresponding [CLI JSON
 queries](direct-dist.md#discover-the-installed-standard-library) for
 `x86_64-pc-linux-gnu`. Every ASCII search word must occur in the
 qualified ID, signature or documentation, ignoring ASCII case. Search
 returns an empty array when nothing matches. Unknown library IDs set
-`isError` and include the available modules. The server accepts no
-target override, installation path or example filename.
+`isError` and include the requested ID, target and available modules.
+The server accepts no target override, installation path or example
+filename.
 
 At startup the installed launcher uses the CLI scanner to check its own
 `std` modules and top-level examples. The C100 planner emits a compact

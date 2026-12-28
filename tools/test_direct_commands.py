@@ -2246,6 +2246,64 @@ def binding_lambda_layouts(source, run, reference):
         assert not failed.stdout and code in failed.stderr
 
 
+def discovery_services(folder, reports):
+    """Check installed catalogue snapshots against independent hosted CLI reports."""
+    import io
+    import json
+
+    cli = folder / "bin/c100"
+    host = "x86_64-pc-linux-gnu"
+    arm = "aarch64-linux-gnu"
+    bad = 'a"b\n'
+    cases = [
+        (("search", "STD"), {"query": "STD"}),
+        (("describe", "std.math.midpoint"), {"id": "std.math.midpoint"}),
+        (("examples", "std.stream"), {"id": "std.stream"}),
+        (("capabilities",), {"target": host}),
+        (("capabilities", "--target", arm), {"target": arm}),
+        (("examples", "std.text", "--target", arm), {"id": "std.text", "target": arm}),
+        (("capabilities", "--target="+bad), {"target": bad}),
+        (("describe", "std.real.sqrt"), {"id": "std.real.sqrt"}),
+    ]
+
+    def service(name, data):
+        result = subprocess.run([cli, name], input=data, env={"PATH": ""}, cwd=folder,
+                                capture_output=True, timeout=60)
+        assert not result.returncode and not result.stderr, (name, result.stderr[:256])
+        return result.stdout
+
+    def frame(method, seq=None, **params):
+        obj = dict(jsonrpc="2.0", method=method, params=params)
+        if seq is not None:
+            obj["id"] = seq
+        body = json.dumps(obj).encode()
+        return b"Content-Length: %d\r\n\r\n" % len(body) + body
+
+    frames = [frame("initialize", 0)]
+    for seq, (args, params) in enumerate(cases, 1):
+        frames.append(frame("c100/"+args[0], seq, **params))
+    frames.extend([frame("shutdown", 100), frame("exit")])
+    incoming = io.BytesIO(service("lsp", b"".join(frames)))
+    replies = []
+    while header := incoming.readline():
+        size = int(header.split(b":")[1])
+        assert incoming.readline() == b"\r\n"
+        replies.append(json.loads(incoming.read(size)))
+    assert [item["id"] for item in replies] == [*range(len(cases)+1), 100]
+    for (args, _), item in zip(cases, replies[1:-1]):
+        assert item["result"] == reports[args], args
+
+    # The installed MCP library scope uses the default host profile.
+    messages = []
+    for seq, (args, params) in enumerate(cases[:3]):
+        payload = dict(name="c100_"+args[0], arguments=dict(scope="library", **params))
+        messages.append(json.dumps(dict(jsonrpc="2.0", id=seq, method="tools/call", params=payload)).encode())
+    replies = [json.loads(line)["result"] for line in service("mcp", b"\n".join(messages)+b"\n").splitlines()]
+    assert len(replies) == len(messages)
+    for (args, _), result in zip(cases, replies):
+        assert result["structuredContent"] == reports[args] == json.loads(result["content"][0]["text"]), args
+
+
 def discovery_commands(folder):
     """Compare offline checked profiles, including graph revisions and all row metadata."""
     import json
@@ -2268,20 +2326,17 @@ def discovery_commands(folder):
         expected = run(*args, status=status, exe=reference)
         assert actual.stdout == expected.stdout and actual.stderr == expected.stderr, args
 
-    def compare(*args, status=0):
-        def normalized(exe):
-            result = run(*args, "--json", exe=exe, status=status)
-            assert not result.stderr, result.stderr
-            data = json.loads(result.stdout)
-            revision = data.pop("indexRevision")
-            assert re.fullmatch(r"i[0-9a-f]{16}", revision)
-            if data["revision"] == revision:
-                del data["revision"]
-            return data, revision
+    reports = {}
 
-        data, revision = normalized(cli)
-        assert data == normalized(reference)[0], (args, list(data))
-        return revision
+    def compare(*args, status=0):
+        actual = run(*args, "--json", status=status)
+        expected = run(*args, "--json", exe=reference, status=status)
+        assert not actual.stderr and not expected.stderr
+        data = json.loads(actual.stdout)
+        assert re.fullmatch(r"i[0-9a-f]{16}", data["indexRevision"])
+        reports[args] = json.loads(expected.stdout)
+        assert data == reports[args], (args, data["indexRevision"], reports[args]["indexRevision"])
+        return data["indexRevision"]
 
     hosted = compare("capabilities")
     # Status uses the same validated discovery snapshot. Its executable
@@ -2294,7 +2349,7 @@ def discovery_commands(folder):
     assert Path(reference_status.pop("compiler")) == reference.resolve()
     assert status["queries"] == reference_status["queries"]
     for report in (status, reference_status):
-        assert report.pop("indexRevision") == report.pop("revision")
+        assert report["indexRevision"] == report["revision"]
     assert status == reference_status
     source = folder / "examples/midpoint.c100"
     assert run("status", source).stdout == run("index", source).stdout
@@ -2523,6 +2578,7 @@ def discovery_commands(folder):
     assert compare("describe", "std.real.sqrt", "--target", arm, status=1) == core
     assert compare("examples", "std.real", "--target", arm, status=1) == core
     assert compare("describe", "std.stream.read_message", "--target", arm, status=1) == core
+    discovery_services(folder, reports)
     plain("describe", "std.test.first_mismatch")
     plain("examples", "std.math")
     plain("search", "--", "--json")
@@ -3180,7 +3236,7 @@ if __name__ == "__main__":
         folder = Path(tmp)
         (folder / 'bin').mkdir()
         with tarfile.open(BUILD / (NAME + ".tar"), "r:") as archive:
-            for tool in ("c100", "c100-plan", "c100-ir"):
+            for tool in ("c100", "c100-plan", "c100-ir", "c100-lsp"):
                 path = folder / "bin" / tool
                 entry = archive.getmember(NAME + "/bin/" + tool)
                 assert entry.isfile() and entry.mode == 0o755
