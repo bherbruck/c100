@@ -19,3 +19,22 @@ i32 clamp(i32 value, i32 lo, i32 hi)
     if (value > hi) { return hi; }
     return value;
 }
+
+// Return min(cap, initial * 2^retries) without overflowing. The first
+// retry uses retries=0. Saturation takes at most 32 doublings.
+pub #pure #terminates
+u32 backoff(u32 initial, u32 retries, u32 cap) #ensures(result <= cap) {
+    if (initial >= cap) { return cap; }
+    if (initial == 0) { return 0; }
+    u32 ticks = initial;
+    u32 left = retries;
+    while (left > 0)
+        #invariant(ticks <= cap)
+        #decreases(left)
+    {
+        if (ticks >= cap - ticks) { return cap; }
+        ticks = ticks + ticks;
+        left = left - 1;
+    }
+    return ticks;
+}

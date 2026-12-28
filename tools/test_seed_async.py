@@ -441,6 +441,22 @@ def main():
         limits(src)
         rejected_builds(src, exe)
         execute(EXAMPLES/"async.c100", exe, "answer", 42, clock=3)
+        execute(EXAMPLES/"retry.c100", exe, "example", 0, clock=6)
+        src.write_text("""module turn;
+import std.async;
+async i32 example() {
+    scope {
+        auto child = spawn async.yield_turns(1);
+        await yield_now();
+        request_cancel(child);
+        match (await child) {
+            Ok(done) => { return 1; }
+            Err(reason) => { #check(reason == async.WaitError.Cancelled); return 42; }
+        }
+    }
+}
+""")
+        execute(src, exe, "example", 42, clock=0, cancellations=1)
         execute(EXAMPLES/"channels.c100", exe, "example", 0, clock=2)
         execute(EXAMPLES/"cancel.c100", exe, "race", 42, b"*", cancellations=1)
         execute(EXAMPLES/"cancel.c100", exe, "race", -1, b"", cancellations=1)

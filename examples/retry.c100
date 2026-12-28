@@ -1,0 +1,27 @@
+module retry_example;
+import std.async;
+import std.math;
+
+async Option<u32> probe(u32 attempt) {
+    if (attempt < 2) { return None; }
+    return Some(42);
+}
+
+async i32 example() {
+    match (await async.yield_turns(1)) {
+        Ok(turns) => { #check(turns == 1); }
+        Err(reason) => { return 2; }
+    }
+    u32 attempt = 0;
+    while (attempt < 4) {
+        match (await probe(attempt)) {
+            Some(value) => { #check(value == 42); return 0; }
+            None => {}
+        }
+        if (attempt == 3) { break; }
+        u32 delay = math.backoff(2, attempt, 10);
+        await sleep_ticks(delay);
+        attempt = attempt + 1;
+    }
+    return 1;
+}

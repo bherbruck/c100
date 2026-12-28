@@ -1,0 +1,18 @@
+module std.async;
+
+pub enum WaitError { Cancelled };
+
+// Yield a bounded number of ready-queue turns. Check for cancellation
+// before the first turn and on each resume, including the final one.
+pub async Result<u32, WaitError> yield_turns(u32 turns) {
+    u32 done = 0;
+    while (done < turns)
+        #invariant(done <= turns)
+    {
+        if (cancelled()) { return Err(WaitError.Cancelled); }
+        await yield_now();
+        done = done + 1;
+    }
+    if (cancelled()) { return Err(WaitError.Cancelled); }
+    return Ok(done);
+}
