@@ -76,6 +76,9 @@ def check_graph(data):
             if root["kind"] == "termination-summary":
                 assert g["kind"] == "termination" and root["facts"] is None
                 assert root["obligationRange"] == [g["id"]-g["ordinal"]+1, g["id"]]
+            elif root["kind"] == "thin-field-dispatch-v1":
+                assert g["kind"] == "indirect call" and not g["mandatory"]
+                assert g["analysis"] in ("decided","timeout")
             elif root["kind"] == "entry-infeasible":
                 assert g["kind"] == "infeasible precondition"
             else:
