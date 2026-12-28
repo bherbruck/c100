@@ -10,6 +10,8 @@ fail() {
 usage() {
     printf '%s\n' \
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH)' \
+        'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
+        'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
         'c100 prove FILE --certify NAME -o CERT [--json]' \
@@ -55,12 +57,23 @@ case $actions in
         [ -n "$entries" ] || fail 'empty test plan' ;;
     *) source=$2; resolve_source "$@" ;;
 esac
-# The C100 planner validates the task flags and chooses which argument
+# The C100 planner validates the task and provider flags and chooses which argument
 # belongs to compilation and which belongs only to program execution.
 task=
 runtime_arg=
 grant=
+tls_ca=
 case $actions in
+    '45 '*)
+        read -r prefix caarg chainarg keyarg actions <<EOF
+$actions
+EOF
+        pick "$caarg" "$@"; tls_ca=$selected
+        pick "$chainarg" "$@"; tls_chain=$selected
+        pick "$keyarg" "$@"; tls_key=$selected
+        for credential in "$tls_ca" "$tls_chain" "$tls_key"; do
+            [ -f "$credential" ] && [ -r "$credential" ] || fail 'expected a readable TLS file'
+        done ;;
     '37 '*)
         read -r prefix inputarg actions <<EOF
 $actions
@@ -233,7 +246,8 @@ perform() {
                 [ -s "$work/product" ] && [ ! -L "$work/product" ] || fail 'invalid product'
                 mv -T -- "$work/product" "$out" || fail 'publication failed' ;;
             12)
-                if [ -n "$grant" ]; then "$work/product" --input-file "$grant"
+                if [ -n "$tls_ca" ]; then "$work/product" --tls "$tls_ca" "$tls_chain" "$tls_key"
+                elif [ -n "$grant" ]; then "$work/product" --input-file "$grant"
                 elif [ -n "$runtime_arg" ]; then "$work/product" "$runtime_arg"
                 else "$work/product"; fi ;;
             14)
@@ -296,6 +310,14 @@ perform() {
                 { cat < "$source"; printf '\000'; cat < "$pin"; } > "$work/request"
                 "$bin/c100-ir" --replay-proof "$proof_target" < "$work/request" ;;
             41) cat "$work/report" ;;
+            42) scratch; compile --linux-loopback-tls-project > "$work/module.ll" ;;
+            43) scratch; compile --linux-loopback-tls-project-locked > "$work/module.ll" ;;
+            44) scratch; compile --linux-loopback-tls-lock > "$work/product" ;;
+            46)
+                "${C100_LD:-ld}" -e _start --dynamic-linker /lib64/ld-linux-x86-64.so.2 \
+                    --build-id=none --fatal-warnings -o "$work/product" "$work/module.o" \
+                    -l:libssl.so.3 -l:libcrypto.so.3 -lc || fail 'TLS link failed'
+                [ -f "$work/product" ] && [ -x "$work/product" ] || fail 'missing TLS executable' ;;
             *) fail 'unknown command action' ;;
         esac
     done
