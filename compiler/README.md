@@ -360,10 +360,13 @@ example, `p.data[0] = 42` writes through the owner in the example
 above. Use `(*p)[0]` when the payload itself is an array. Shared
 loans allow reads. Writes require a writable owner or mutable loan.
 
-Borrowing just one field or element requires stage zero. So does
-capturing a loan of an entire array in a lambda, since its C wrapper
-can be local to an enclosing block. Structs and arrays still cannot
-contain pointers, borrowed callbacks or slices.
+Use `&p.data[0]` or `&mut p.data[0]` to [borrow a field or
+element](../docs/seed-ownership.md#borrowing-a-field-or-element).
+The address refers to the selected part of the object. The loan
+checker tracks conflicts across the entire source object. Capturing
+a loan of an entire array in a lambda requires stage zero, since its C
+wrapper can be local to an enclosing block. Structs and arrays still
+cannot contain pointers, borrowed callbacks or slices.
 
 ## Read-only slices
 
@@ -405,8 +408,9 @@ source array, including writes to disjoint elements. It follows copies
 and narrower views back to the original binding. Straight-line code may
 write the array after the last possible reference to every alias. The
 seed conservatively counts later identifiers with the same spelling,
-including occurrences in other branches, and considers earlier uses in
-the outermost enclosing loop reachable again. A block around a local view
+including occurrences in other branches. A member name immediately
+after a dot cannot refer to a local. Earlier uses in the outermost
+enclosing loop can be reached again. A block around a local view
 makes the end of its lifetime explicit. Stage zero performs more precise
 control-flow analysis.
 
@@ -843,6 +847,7 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_mutable.py
     python3 tools/test_seed_ownership.py
     python3 tools/test_seed_aggregate_ownership.py
+    python3 tools/test_seed_projected_loans.py
     python3 tools/test_seed_sanitize.py
 
 ## Implementation limits

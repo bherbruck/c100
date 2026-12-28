@@ -329,16 +329,12 @@ P_TRAPS = [
     (P_ARRAY+"auto q=&mut *p;(*q)[0]=(*q)[1]+255;free(p);", b"T0001"),
 ]
 
-# Address-taking stays restricted to complete named places. A projection
-# through a capture also keeps its function in the pointer-only profile.
+# A projection through a capture keeps its function in the pointer-only profile.
 # Capturing a pointer to a local array wrapper would require a new ABI.
 UNSUPPORTED = [
-    HEAP+"auto q=&p.x;free(p);",
-    HEAP+"auto q=&mut (*p).x;free(p);",
     HEAP+"auto x=(&*p).x;free(p);",
     HEAP+"auto r=&*p;auto f=fn[r]()->Option<i32>{Option<i32> v=Some(r.x);return Some(v?);};"
          "auto c=f();free(p);",
-    "own Row* p=alloc([1,2]);auto q=&mut (*p)[0];free(p);",
     "Row a=[1,2];auto p=&a;auto get=fn[p]()->Row{return *p;};auto b=get();",
 ]
 

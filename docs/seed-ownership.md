@@ -120,6 +120,50 @@ loans live throughout index evaluation and rejects moving or freeing
 the root there. For a store, it reserves the entire root during the
 right-hand side, even when the store targets just one element.
 
+## Borrowing a field or element
+
+Use `&` for a shared loan and `&mut` for an exclusive one. The
+operand can select a field, an array element or a nested combination
+from a named local, parameter or pointer. A mutable loan needs a
+writable source. A shared loan can only be reborrowed for reading.
+
+```c100
+module samples;
+type Row = u8[2];
+struct Record { Row bytes; };
+
+void increment(mut u8* byte) { *byte = *byte + 1; }
+#pure u8 read(u8* byte) { return *byte; }
+
+i32 main() {
+    auto owner = alloc(Record{bytes:[0,41]});
+    auto row = &mut owner.bytes;
+    increment(&mut (*row)[1]);
+    u8 answer = read(&owner.bytes[1]);
+    free(owner);
+    return cast<i32>(answer);
+}
+```
+
+The example returns 42. The first borrow addresses the entire array
+field. The call to `increment` reborrows one byte from that array and
+updates the owner in place. Once `row` is no longer used, the program
+can read through the owner again. The last shared loan ends before
+`free`.
+
+The compiler evaluates and bounds-checks each subscript once before
+forming the address. This includes subscripts with side effects. A
+temporary loan used only to compute an index can end before the
+element is borrowed. A loan passed to a call remains live through
+evaluation of the later arguments and the call itself.
+
+The checker follows reborrows and copies back to the whole source
+object. Multiple shared loans may coexist. An exclusive loan blocks
+access through sibling paths, even to a different field or a different
+constant index. Moving or freeing an owner also conflicts with a live
+loan of any part of that owner. A member name after a dot does not
+extend the lifetime of a local with the same spelling.
+
 ## Allocation and effects
 
 The generated C uses typed pointers for loads and stores. The runtime
@@ -142,10 +186,10 @@ Reading through a shared pointer can remain pure.
 ## Limits and checks
 
 - Use a named pointer for field and element access. The seed rejects
-  temporary pointer roots such as `(&*p).field`, borrowing a projection
-  with `&p.field` or `&mut (*p)[i]`, and taking a slice of a projected
-  array. Borrow the whole object instead. Array elements may be scalar,
-  enum or struct values.
+  temporary pointer roots such as `(&*p).field`, borrowing a slice
+  element and taking a slice of a projected array. The borrowed value
+  must be a supported scalar, enum, struct or fixed array. Array
+  elements may be scalar, enum or struct values.
 - Pointer arithmetic, nested pointers, array loan captures in lambdas
   and storing pointers in aggregates are outside this profile.
   Use named function declarations for pointer
@@ -162,6 +206,7 @@ Reading through a shared pointer can remain pure.
 build/c100 bootstrap
 python3 tools/test_seed_ownership.py
 python3 tools/test_seed_aggregate_ownership.py
+python3 tools/test_seed_projected_loans.py
 python3 tools/test_seed_borrowed.py
 python3 tools/test_seed_sanitize.py
 ```

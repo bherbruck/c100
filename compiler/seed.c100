@@ -1607,8 +1607,8 @@ i32 arrayLiteral() {
     return t;
 }
 
-// A slice binding records both its immediate parent and its source
-// array. Parameters start their own roots. Locals have no export flag,
+// A loan records both its immediate parent and its source object.
+// Parameters start their own roots. Locals have no export flag,
 // leaving their PUBLIC slots available to cache the root.
 i32 origin(i32 s) {
     if ((loan(bindingType(s)) || sliceType(bindingType(s))) && io_get(PUBLIC, s) != 0) { return io_get(PUBLIC, s); }
@@ -1633,15 +1633,15 @@ bool via(i32 path, i32 ancestor) {
     return false;
 }
 
-// Each use of a named slice or closure must spell its identifier. Cache
-// the last possible use in the binding's otherwise unused type-name
-// slot. A later same-spelled field can only extend the loan. In a loop,
-// a use earlier in the outermost body may be reached again next trip.
+// A named loan or closure use spells its identifier. A name immediately
+// after a dot selects a member, never a local. Cache the last possible
+// use in the binding's otherwise unused type-name slot. In a loop, a
+// use earlier in the outermost body may be reached again next trip.
 i32 lastUse(i32 s) {
     i32 last = io_get(TYPE_BINDING, s);
     if (last != 0) { return last; }
     last = io_get(VALUE, reg(CURRENT) + 1);
-    while (last > s && (kind(last) != ID || equal(last, s) == 0)) {
+    while (last > s && (kind(last) != ID || kind(last - 1) == 46 || equal(last, s) == 0)) {
         // Nested bodies have independent scopes. A shared pointer can
         // still appear in their explicit list of captured bindings.
         if (kind(last) == 125) {
@@ -2095,18 +2095,28 @@ i32 pointerExpr(i32 t) {
     }
     if (handle(ty) || pointer(ty)) { reject(500, a); }
     if (!addressable(ty)) { reject(200, a); }
-    if (kind(a) == INDEX || kind(a) == 46) { reject(200, a); }
+    // Keep the path for code generation, but lend the entire source
+    // object. Disjoint indices or sibling fields do not split a loan.
     i32 place = a;
+    i32 projected = 0;
+    while (kind(a) == INDEX || kind(a) == 46) {
+        projected = place;
+        a = io_get(LEFT, a);
+    }
+    if (sliceType(valueType(a))) { reject(200, place); }
     if (kind(a) == DEREF) { a = io_get(LEFT, a); }
-    if (kind(a) != ID) { reject(500, a); }
+    if (kind(a) != ID) { reject(500, place); }
     i32 source = io_get(LEFT, a);
     if (source <= io_get(ARITY, reg(CURRENT) + 1) || source >= t) { reject(500, a); }
     if (exclusive && (io_get(SYMBOL, source) != ID || sharedPtr(valueType(a)))) { reject(500, place); }
     set(KIND, t, ADDRESS);
     set(LEFT, t, source);
+    set(RIGHT, t, projected);
     if (exclusive) { set(VALUE, t, addressType(MUT, ty)); }
     else { set(VALUE, t, addressType(SHARED, ty)); }
-    checkAccess(source, place, mode(valueType(t)), t);
+    // Reads and pending roots were checked while parsing the path.
+    // A loan whose last use was in a subscript can now end.
+    checkAccess(source, place, mode(valueType(t)), at());
     return t;
 }
 
@@ -3067,6 +3077,16 @@ i32 pointerValue(i32 t) {
         }
         line();
         return dest;
+    }
+    if (k == ADDRESS && io_get(RIGHT, t) != 0) {
+        // Preserve the typed C lvalue. A copy of any intermediate
+        // aggregate would give the loan the wrong address and lifetime.
+        i32 last = io_get(RIGHT, t);
+        i32 first = firstProjection(last);
+        checkPath(first, last, 0);
+        i32 ref = newTemp(valueType(t));
+        put(38); emitPlace(io_get(LEFT, first), 0, first, last); line();
+        return ref;
     }
     i32 dest = newTemp(valueType(t));
     if (k == ADDRESS) {
