@@ -19,6 +19,11 @@ def exercise(folder, seeds, stream, tools):
     for name, data in zip(("main", "left", "shared", "right"), nodes):
         (folder / (name+".c100")).write_bytes(data)
     bundle = b"\0".join(nodes)
+    assert command([stream, "--check-modules"], bundle) == b""
+    invalid = bundle.replace(b"a + 1", b"true")
+    pos = invalid.index(b"true")
+    diagnostic = f"E0400 at [{pos},{pos+4})\n".encode()
+    assert command([stream, "--check-modules"], invalid, 1) == diagnostic
     ir = command([stream, "--modules-print-result"], bundle)
     plain = command([stream, "--modules"], bundle)
     assert plain != ir
@@ -62,6 +67,10 @@ def exercise(folder, seeds, stream, tools):
     ):
         err = command([stream, "--modules"], malformed, 1)
         assert err.startswith(code + b" at ["), (err, code, malformed)
+        if code == b"E0700":
+            assert command([stream, "--check-modules"], malformed) == b""
+        else:
+            assert command([stream, "--check-modules"], malformed, 1) == err
     shared.write_bytes(SHARED + b" f32 unsupported(){return 1.0;}")
     for cc in seeds:
         err = command([cc, "emit-llvm", root], status=1)

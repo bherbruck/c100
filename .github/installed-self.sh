@@ -133,6 +133,12 @@ for ext in .ll .o ''; do
     cmp "seed1$ext" "seed2$ext"
     cmp "seed2$ext" "seed3$ext"
 done
+mkdir check tokens
+trace check seed3 /src/seed.c100 - --check
+test ! -s check.stdout
+trace tokens seed3 /src/midpoint.c100 - --tokens
+head -3 tokens.stdout > prefix
+printf '0 6\n7 11\n11 12\n' | cmp - prefix
 build mid seed3 midpoint --print-result
 mkdir execute
 trace execute mid - -

@@ -105,8 +105,8 @@ void set(i32 bank, i32 key, i32 value) {
 
 i32 reg(i32 key) { return io_get(0, key); }
 void save(i32 key, i32 value) { set(0, key, value); }
-void put(i32 ch) { if (reg(ALIAS_CHECK) == 0 && io_mode() < 8) { i32 ignored = io_write(ch); } }
-void num(i32 n) { if (reg(ALIAS_CHECK) == 0 && io_mode() < 8) { i32 ignored = io_number(n); } }
+void put(i32 ch) { if (reg(ALIAS_CHECK) == 0 && io_mode() < 8 && io_mode() != 1) { i32 ignored = io_write(ch); } }
+void num(i32 n) { if (reg(ALIAS_CHECK) == 0 && io_mode() < 8 && io_mode() != 1) { i32 ignored = io_number(n); } }
 
 void fail(i32 code, i32 begin, i32 end) {
     i32 ignored = io_error(code, begin, end);
@@ -7746,7 +7746,7 @@ bool cValue(i32 ty) {
 void checkImport(i32 first, i32 s, i32 ty, i32 count) {
     if (reg(MODULE_ID) != 1 || mainName(s)) { fail(400,start(first),finish(at()-1)); }
     if (sliceType(ty) || loan(ty) || callbackRef(ty)) { fail(500,start(first),finish(at()-1)); }
-    if (io_host() != 0 || (io_mode() != 1 && !writingC())) {
+    if (io_host() != 0 || (!checkingOnly() && !writingC())) {
         fail(600,start(first),finish(at()-1));
     }
     i32 channel = 0;
@@ -8444,7 +8444,7 @@ i32 loadPath(ModulePath path, bool verifyRoot) {
     // The stream driver has no filesystem. Every new local dependency
     // follows the preceding module's EOF in first-visit order. Resolve
     // checks the name, visibility, shared edges and cycles as usual.
-    if (io_mode() == IR_MODULES) {
+    if (moduleStream()) {
         if (verifyRoot || (path.first != path.last && word(path.first,115116100,0) == 1)) { return -301; }
         i32 base = finish(reg(LEX_NEXT)-1)+1;
         if (base >= io_read(-2)) { return -301; }
@@ -9863,6 +9863,9 @@ void taskEntry() {
 // mutable slots. Bank 12 keeps SSA results for already evaluated arguments.
 const i32 NATIVE_NAMES = 12;
 const i32 IR_MODULES = 10;
+const i32 CHECK_MODULES = 11;
+bool checkingOnly() { return io_mode() == 1 || io_mode() == CHECK_MODULES; }
+bool moduleStream() { return io_mode() == IR_MODULES || io_mode() == CHECK_MODULES; }
 bool irMode() { return io_mode() == 8 || io_mode() == 9 || io_mode() == IR_MODULES; }
 void irByte(i32 c) { i32 ignored = io_write(c); }
 void irNum(i32 n) { i32 ignored = io_number(n); }
@@ -10564,6 +10567,9 @@ void irStream0() {
     /* @mode = internal global i32 8\n */ irChars(64109111); irChars(100101032); irChars(61032105); irChars(110116101); irChars(114110097); irChars(108032103); irChars(108111098); irChars(97108032); irChars(105051050); irChars(32056010);
     /* @flag3 = private constant [10 x i8] c"--modules\00"\n */ irChars(64102108); irChars(97103051); irChars(32061032); irChars(112114105); irChars(118097116); irChars(101032099); irChars(111110115); irChars(116097110); irChars(116032091); irChars(49048032); irChars(120032105); irChars(56093032); irChars(99034045); irChars(45109111); irChars(100117108); irChars(101115092); irChars(48048034); irChars(10000000);
     /* @flag4 = private constant [23 x i8] c"--modules-print-result\00"\n */ irChars(64102108); irChars(97103052); irChars(32061032); irChars(112114105); irChars(118097116); irChars(101032099); irChars(111110115); irChars(116097110); irChars(116032091); irChars(50051032); irChars(120032105); irChars(56093032); irChars(99034045); irChars(45109111); irChars(100117108); irChars(101115045); irChars(112114105); irChars(110116045); irChars(114101115); irChars(117108116); irChars(92048048); irChars(34010000);
+    /* @flag5 = private constant [8 x i8] c"--check\00"\n */ irChars(64102108); irChars(97103053); irChars(32061032); irChars(112114105); irChars(118097116); irChars(101032099); irChars(111110115); irChars(116097110); irChars(116032091); irChars(56032120); irChars(32105056); irChars(93032099); irChars(34045045); irChars(99104101); irChars(99107092); irChars(48048034); irChars(10000000);
+    /* @flag6 = private constant [9 x i8] c"--tokens\00"\n */ irChars(64102108); irChars(97103054); irChars(32061032); irChars(112114105); irChars(118097116); irChars(101032099); irChars(111110115); irChars(116097110); irChars(116032091); irChars(57032120); irChars(32105056); irChars(93032099); irChars(34045045); irChars(116111107); irChars(101110115); irChars(92048048); irChars(34010000);
+    /* @flag7 = private constant [16 x i8] c"--check-modules\00"\n */ irChars(64102108); irChars(97103055); irChars(32061032); irChars(112114105); irChars(118097116); irChars(101032099); irChars(111110115); irChars(116097110); irChars(116032091); irChars(49054032); irChars(120032105); irChars(56093032); irChars(99034045); irChars(45099104); irChars(101099107); irChars(45109111); irChars(100117108); irChars(101115092); irChars(48048034); irChars(10000000);
     /* @source = internal global [2097153 x i8] zeroinitializer\n */ irChars(64115111); irChars(117114099); irChars(101032061); irChars(32105110); irChars(116101114); irChars(110097108); irChars(32103108); irChars(111098097); irChars(108032091); irChars(50048057); irChars(55049053); irChars(51032120); irChars(32105056); irChars(93032122); irChars(101114111); irChars(105110105); irChars(116105097); irChars(108105122); irChars(101114010);
     /* @limit = internal global i32 0\n */ irChars(64108105); irChars(109105116); irChars(32061032); irChars(105110116); irChars(101114110); irChars(97108032); irChars(103108111); irChars(98097108); irChars(32105051); irChars(50032048); irChars(10000000);
     /* @product = internal global [67108864 x i8] zeroinitializer\n */ irChars(64112114); irChars(111100117); irChars(99116032); irChars(61032105); irChars(110116101); irChars(114110097); irChars(108032103); irChars(108111098); irChars(97108032); irChars(91054055); irChars(49048056); irChars(56054052); irChars(32120032); irChars(105056093); irChars(32122101); irChars(114111105); irChars(110105116); irChars(105097108); irChars(105122101); irChars(114010000);
@@ -10612,14 +10618,23 @@ void irStream2() {
     /*   %modules = call i1 @equals(ptr %arg, ptr @flag3)\n */ irChars(32032037); irChars(109111100); irChars(117108101); irChars(115032061); irChars(32099097); irChars(108108032); irChars(105049032); irChars(64101113); irChars(117097108); irChars(115040112); irChars(116114032); irChars(37097114); irChars(103044032); irChars(112116114); irChars(32064102); irChars(108097103); irChars(51041010);
     /*   %both = call i1 @equals(ptr %arg, ptr @flag4)\n */ irChars(32032037); irChars(98111116); irChars(104032061); irChars(32099097); irChars(108108032); irChars(105049032); irChars(64101113); irChars(117097108); irChars(115040112); irChars(116114032); irChars(37097114); irChars(103044032); irChars(112116114); irChars(32064102); irChars(108097103); irChars(52041010);
     /*   %project = or i1 %modules, %both\n */ irChars(32032037); irChars(112114111); irChars(106101099); irChars(116032061); irChars(32111114); irChars(32105049); irChars(32037109); irChars(111100117); irChars(108101115); irChars(44032037); irChars(98111116); irChars(104010000);
-    /*   %m = select i1 %project, i32 10, i32 8\n */ irChars(32032037); irChars(109032061); irChars(32115101); irChars(108101099); irChars(116032105); irChars(49032037); irChars(112114111); irChars(106101099); irChars(116044032); irChars(105051050); irChars(32049048); irChars(44032105); irChars(51050032); irChars(56010000);
+    /*   %check = call i1 @equals(ptr %arg, ptr @flag5)\n */ irChars(32032037); irChars(99104101); irChars(99107032); irChars(61032099); irChars(97108108); irChars(32105049); irChars(32064101); irChars(113117097); irChars(108115040); irChars(112116114); irChars(32037097); irChars(114103044); irChars(32112116); irChars(114032064); irChars(102108097); irChars(103053041); irChars(10000000);
+    /*   %tokens = call i1 @equals(ptr %arg, ptr @flag6)\n */ irChars(32032037); irChars(116111107); irChars(101110115); irChars(32061032); irChars(99097108); irChars(108032105); irChars(49032064); irChars(101113117); irChars(97108115); irChars(40112116); irChars(114032037); irChars(97114103); irChars(44032112); irChars(116114032); irChars(64102108); irChars(97103054); irChars(41010000);
+    /*   %bundle = call i1 @equals(ptr %arg, ptr @flag7)\n */ irChars(32032037); irChars(98117110); irChars(100108101); irChars(32061032); irChars(99097108); irChars(108032105); irChars(49032064); irChars(101113117); irChars(97108115); irChars(40112116); irChars(114032037); irChars(97114103); irChars(44032112); irChars(116114032); irChars(64102108); irChars(97103055); irChars(41010000);
+    /*   %base = select i1 %project, i32 10, i32 8\n */ irChars(32032037); irChars(98097115); irChars(101032061); irChars(32115101); irChars(108101099); irChars(116032105); irChars(49032037); irChars(112114111); irChars(106101099); irChars(116044032); irChars(105051050); irChars(32049048); irChars(44032105); irChars(51050032); irChars(56010000);
+    /*   %a = select i1 %check, i32 1, i32 %base\n */ irChars(32032037); irChars(97032061); irChars(32115101); irChars(108101099); irChars(116032105); irChars(49032037); irChars(99104101); irChars(99107044); irChars(32105051); irChars(50032049); irChars(44032105); irChars(51050032); irChars(37098097); irChars(115101010);
+    /*   %b = select i1 %tokens, i32 2, i32 %a\n */ irChars(32032037); irChars(98032061); irChars(32115101); irChars(108101099); irChars(116032105); irChars(49032037); irChars(116111107); irChars(101110115); irChars(44032105); irChars(51050032); irChars(50044032); irChars(105051050); irChars(32037097); irChars(10000000);
+    /*   %m = select i1 %bundle, i32 11, i32 %b\n */ irChars(32032037); irChars(109032061); irChars(32115101); irChars(108101099); irChars(116032105); irChars(49032037); irChars(98117110); irChars(100108101); irChars(44032105); irChars(51050032); irChars(49049044); irChars(32105051); irChars(50032037); irChars(98010000);
     /*   store i32 %m, ptr @mode\n */ irChars(32032115); irChars(116111114); irChars(101032105); irChars(51050032); irChars(37109044); irChars(32112116); irChars(114032064); irChars(109111100); irChars(101010000);
     /*   %wants = or i1 %print, %both\n */ irChars(32032037); irChars(119097110); irChars(116115032); irChars(61032111); irChars(114032105); irChars(49032037); irChars(112114105); irChars(110116044); irChars(32037098); irChars(111116104); irChars(10000000);
     /*   %p = zext i1 %wants to i32\n */ irChars(32032037); irChars(112032061); irChars(32122101); irChars(120116032); irChars(105049032); irChars(37119097); irChars(110116115); irChars(32116111); irChars(32105051); irChars(50010000);
     /*   store i32 %s, ptr @compiler\n */ irChars(32032115); irChars(116111114); irChars(101032105); irChars(51050032); irChars(37115044); irChars(32112116); irChars(114032064); irChars(99111109); irChars(112105108); irChars(101114010);
     /*   store i32 %p, ptr @printing\n */ irChars(32032115); irChars(116111114); irChars(101032105); irChars(51050032); irChars(37112044); irChars(32112116); irChars(114032064); irChars(112114105); irChars(110116105); irChars(110103010);
     /*   %single = or i1 %self, %print\n */ irChars(32032037); irChars(115105110); irChars(103108101); irChars(32061032); irChars(111114032); irChars(105049032); irChars(37115101); irChars(108102044); irChars(32037112); irChars(114105110); irChars(116010000);
-    /*   %valid = or i1 %single, %project\n */ irChars(32032037); irChars(118097108); irChars(105100032); irChars(61032111); irChars(114032105); irChars(49032037); irChars(115105110); irChars(103108101); irChars(44032037); irChars(112114111); irChars(106101099); irChars(116010000);
+    /*   %emit = or i1 %single, %project\n */ irChars(32032037); irChars(101109105); irChars(116032061); irChars(32111114); irChars(32105049); irChars(32037115); irChars(105110103); irChars(108101044); irChars(32037112); irChars(114111106); irChars(101099116); irChars(10000000);
+    /*   %service = or i1 %tokens, %check\n */ irChars(32032037); irChars(115101114); irChars(118105099); irChars(101032061); irChars(32111114); irChars(32105049); irChars(32037116); irChars(111107101); irChars(110115044); irChars(32037099); irChars(104101099); irChars(107010000);
+    /*   %analyse = or i1 %service, %bundle\n */ irChars(32032037); irChars(97110097); irChars(108121115); irChars(101032061); irChars(32111114); irChars(32105049); irChars(32037115); irChars(101114118); irChars(105099101); irChars(44032037); irChars(98117110); irChars(100108101); irChars(10000000);
+    /*   %valid = or i1 %emit, %analyse\n */ irChars(32032037); irChars(118097108); irChars(105100032); irChars(61032111); irChars(114032105); irChars(49032037); irChars(101109105); irChars(116044032); irChars(37097110); irChars(97108121); irChars(115101010);
     /*   br i1 %valid, label %input, label %bad\n */ irChars(32032098); irChars(114032105); irChars(49032037); irChars(118097108); irChars(105100044); irChars(32108097); irChars(98101108); irChars(32037105); irChars(110112117); irChars(116044032); irChars(108097098); irChars(101108032); irChars(37098097); irChars(100010000);
     /* input:\n */ irChars(105110112); irChars(117116058); irChars(10000000);
     /*   br label %read\n */ irChars(32032098); irChars(114032108); irChars(97098101); irChars(108032037); irChars(114101097); irChars(100010000);
@@ -10693,7 +10708,7 @@ void irStream9() {
     /* define internal i32 @io_read(i32 %depth, i32 %offset) {\n */ irChars(100101102); irChars(105110101); irChars(32105110); irChars(116101114); irChars(110097108); irChars(32105051); irChars(50032064); irChars(105111095); irChars(114101097); irChars(100040105); irChars(51050032); irChars(37100101); irChars(112116104); irChars(44032105); irChars(51050032); irChars(37111102); irChars(102115101); irChars(116041032); irChars(123010000);
     /*   %n = load i32, ptr @limit\n */ irChars(32032037); irChars(110032061); irChars(32108111); irChars(97100032); irChars(105051050); irChars(44032112); irChars(116114032); irChars(64108105); irChars(109105116); irChars(10000000);
     /*   %mode = load i32, ptr @mode\n */ irChars(32032037); irChars(109111100); irChars(101032061); irChars(32108111); irChars(97100032); irChars(105051050); irChars(44032112); irChars(116114032); irChars(64109111); irChars(100101010);
-    /*   %project = icmp eq i32 %mode, 10\n */ irChars(32032037); irChars(112114111); irChars(106101099); irChars(116032061); irChars(32105099); irChars(109112032); irChars(101113032); irChars(105051050); irChars(32037109); irChars(111100101); irChars(44032049); irChars(48010000);
+    /*   %project = icmp uge i32 %mode, 10\n */ irChars(32032037); irChars(112114111); irChars(106101099); irChars(116032061); irChars(32105099); irChars(109112032); irChars(117103101); irChars(32105051); irChars(50032037); irChars(109111100); irChars(101044032); irChars(49048010);
     /*   %valid = icmp ult i32 %offset, %n\n */ irChars(32032037); irChars(118097108); irChars(105100032); irChars(61032105); irChars(99109112); irChars(32117108); irChars(116032105); irChars(51050032); irChars(37111102); irChars(102115101); irChars(116044032); irChars(37110010);
     /*   br i1 %valid, label %yes, label %no\n */ irChars(32032098); irChars(114032105); irChars(49032037); irChars(118097108); irChars(105100044); irChars(32108097); irChars(98101108); irChars(32037121); irChars(101115044); irChars(32108097); irChars(98101108); irChars(32037110); irChars(111010000);
     /* yes:\n */ irChars(121101115); irChars(58010000);
@@ -10813,7 +10828,8 @@ void irStream16() {
     /* entry:\n */ irChars(101110116); irChars(114121058); irChars(10000000);
     /*   %n = load i32, ptr @size\n */ irChars(32032037); irChars(110032061); irChars(32108111); irChars(97100032); irChars(105051050); irChars(44032112); irChars(116114032); irChars(64115105); irChars(122101010);
     /*   %limit = zext i32 %n to i64\n */ irChars(32032037); irChars(108105109); irChars(105116032); irChars(61032122); irChars(101120116); irChars(32105051); irChars(50032037); irChars(110032116); irChars(111032105); irChars(54052010);
-    /*   br label %write\n */ irChars(32032098); irChars(114032108); irChars(97098101); irChars(108032037); irChars(119114105); irChars(116101010);
+    /*   %empty = icmp eq i32 %n, 0\n */ irChars(32032037); irChars(101109112); irChars(116121032); irChars(61032105); irChars(99109112); irChars(32101113); irChars(32105051); irChars(50032037); irChars(110044032); irChars(48010000);
+    /*   br i1 %empty, label %finish, label %write\n */ irChars(32032098); irChars(114032105); irChars(49032037); irChars(101109112); irChars(116121044); irChars(32108097); irChars(98101108); irChars(32037102); irChars(105110105); irChars(115104044); irChars(32108097); irChars(98101108); irChars(32037119); irChars(114105116); irChars(101010000);
     /* write:\n */ irChars(119114105); irChars(116101058); irChars(10000000);
     /*   %i = phi i64 [0, %entry], [%next, %more]\n */ irChars(32032037); irChars(105032061); irChars(32112104); irChars(105032105); irChars(54052032); irChars(91048044); irChars(32037101); irChars(110116114); irChars(121093044); irChars(32091037); irChars(110101120); irChars(116044032); irChars(37109111); irChars(114101093); irChars(10000000);
     /*   %cursor = getelementptr i8, ptr @product, i64 %i\n */ irChars(32032037); irChars(99117114); irChars(115111114); irChars(32061032); irChars(103101116); irChars(101108101); irChars(109101110); irChars(116112116); irChars(114032105); irChars(56044032); irChars(112116114); irChars(32064112); irChars(114111100); irChars(117099116); irChars(44032105); irChars(54052032); irChars(37105010);
@@ -10982,7 +10998,7 @@ void compile() {
     save(SELECT_TASK, io_async(0, 0));
     save(CONVERSIONS, CONV_BASE);
     resolveModule(1, 0, ModulePath{first: 0, last: 0}, 0);
-    if (io_mode() == IR_MODULES) {
+    if (moduleStream()) {
         i32 last = finish(reg(LEX_NEXT)-1);
         if (last != io_read(-2)) { fail(303,last,last); }
     }
@@ -11002,7 +11018,7 @@ void compile() {
     if (reg(SELECT_TASK) != 0) {
         if (reg(TASK_ENTRY) == 0) { fail(400, 0, 0); }
     } else {
-        if (reg(ENTRY) == 0 && io_mode() != 1 && io_mode() != 4 && io_mode() != C_HEADER && io_mode() != EXPORT_BUILD) { fail(301, 0, 0); }
+        if (reg(ENTRY) == 0 && !checkingOnly() && io_mode() != 4 && io_mode() != C_HEADER && io_mode() != EXPORT_BUILD) { fail(301, 0, 0); }
     }
     if (irMode()) {
         irPrelude();

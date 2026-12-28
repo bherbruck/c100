@@ -37,6 +37,7 @@ def check(folder, first, source, level, tools):
         module = command([exe, "--compiler"], source)
         assert module == first, (generation, "compiler changed its own translation")
 
+    services(folder, exe)
     acceptance(folder, exe, level, tools)
 
     # The last executable has no host driver. Require the same result
@@ -58,6 +59,40 @@ def check(folder, first, source, level, tools):
     print(f"Direct compiler -O{level} passed three generations, application and rejection checks")
 
 
+def services(folder, compiler):
+    # No entry point is needed to check a library, and checking must work
+    # independently of whether LLVM lowering supports a given construct.
+    standalone = [compiler, "--check"]
+    tokens = [compiler, "--tokens"]
+    assert command(standalone, b"module lib; f32 value(){return 1.0;}") == b""
+    assert command(tokens) == b""
+    assert command(tokens, b" // comment\n") == b""
+    assert command(tokens, b"module ok; /*", 1) == b"E0001 at [11,13)\n"
+    for name in ("compiler/seed", "examples/async", "examples/borrowed",
+                 "examples/ownership", "examples/numerical/accuracy",
+                 "examples/numerical/multiply_add", "examples/parallel/batch",
+                 "examples/parallel/try_map"):
+        path = ROOT / (name + ".c100")
+        source = path.read_bytes()
+        assert command(standalone, source) == b"", name
+        assert command(tokens, source) == command([SEEDS[-1], "tokens", path]), name
+
+    path = folder / "invalid.c100"
+    for data, code in (
+        (b"module bad; i32 main(){auto p=alloc(0);free(p);return *p;}", "E0500"),
+        (b"module bad; #pure #terminates i32 f(i32 a){return f(a);}", "E0700"),
+        (b"module bad; i32 f(){return true;}", "E0400"),
+    ):
+        path.write_bytes(data)
+        raw, errors = run(SEEDS[-1], "check", path, "--json", status=1)
+        assert not errors
+        error, = json.loads(raw)["diagnostics"]
+        assert error["code"] == code
+        expected = f"{code} at [{error['start']},{error['end']})\n".encode()
+        assert command(standalone, data, 1) == expected
+    print("Standalone checking, token spans and rejection diagnostics passed")
+
+
 def acceptance(folder, compiler, level, tools):
     cases = json.loads((ROOT / "tests/manifest.json").read_text())
     for case in cases:
@@ -70,7 +105,9 @@ def acceptance(folder, compiler, level, tools):
             assert err["code"] == expected
             actual = command([compiler, "--print-result"], data, 1)
             assert actual == f"{expected} at [{err['start']},{err['end']})\n".encode(), (case, actual)
+            assert command([compiler, "--check"], data, 1) == actual, case
             continue
+        assert command([compiler, "--check"], data) == b"", case
         ir = command([compiler, "--print-result"], data)
         _, exe = compile_module(folder, "case", ir, level, tools)
         if isinstance(expected, int):
