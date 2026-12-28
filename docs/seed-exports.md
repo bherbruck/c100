@@ -101,8 +101,23 @@ package guide includes a self-contained project example. The CLI exports
 all public entry functions by default. Repeat `--export NAME` to select
 a subset. Imported helpers remain private. File builds accept `--root DIR`
 and `--locked PIN`. Directory builds select `main.c100` with `--project DIR`
-and take a lock directory with `--locked PINS`. The standalone compiler
-still requires concrete uses of all templates for C exports.
+and take a lock directory with `--locked PINS`.
+
+If the root declares a public generic function, use `--export` to
+select concrete functions. For example, this module can export `next`
+with `--export next`. The compiler checks the syntax of `identity` and
+emits no code or header entry for it.
+
+```c
+module increment;
+pub T identity<T>(T value) { return value; }
+pub i32 next(i32 n) { return n + 1; }
+```
+
+To expose a particular specialization, write a public function with a
+concrete signature that calls it, then export that function. Selecting
+`identity` directly fails with E0301. Omitting the export list would
+include the public template and fails with E0400.
 
 Both standalone build forms [accept certificate requirements](direct-dist.md#require-certificates-for-a-c-library)
 for up to 16 distinct root functions, including private helpers. The
@@ -164,8 +179,9 @@ The seed API has the 64-function, 64-parameter, 64-record, 64-field and
 and declared effects. Only writes through an explicit mutable view may
 be externally observable. An async declaration, foreign import or
 parallel batch anywhere in the program rules out this build profile.
-Generic templates still require a concrete use, even with a selection
-list, and cannot be exported directly.
+Unused templates in the root and its imports undergo syntax checking.
+Every concrete instance receives type, effect, ownership and required
+proof checks, including instances used only by private helpers.
 
 Both backends use the native thread stack. Give each
 calling thread at least 8 MiB of available stack. The build treats

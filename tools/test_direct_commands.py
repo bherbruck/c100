@@ -611,7 +611,7 @@ def export_tests(folder):
         original = interop.C100
         try:
             interop.C100 = cli
-            interop.compatibility(Path(tmp), instantiate=True)
+            interop.compatibility(Path(tmp))
         finally:
             interop.C100 = original
     source.write_text("module scalar; pub f64 same(f64 x){return x;}"
@@ -939,8 +939,10 @@ def export_selection(folder):
     root = folder / "select $dir"
     root.mkdir()
     entry, helper = root / "main.c100", root / "helper.c100"
-    helper.write_text("module helper; pub i32 increment(i32 n){return n+1;}")
+    helper.write_text("module helper; pub i32 increment(i32 n){return n+1;}"
+                      "pub T unused<T>(T n){return n;}")
     program = """module chosen; import helper;
+        pub T spare<T>(T value){return value;}
         pub i32 first(i32 n){return helper.increment(n);}
         pub i32 first_more(i32 n){return n;}
         pub i32 unsupported(slice<i32> a){return a[0];}
@@ -984,7 +986,7 @@ int main(void) {
         run(*args, "--export", "second", "--c-api", "-o", dest, "--opt", level, "--export", "first")
         header = (dest / "c100.h").read_bytes()
         assert header.index(b"c100_chosen_first(") < header.index(b"c100_chosen_second(")
-        assert all(n not in header for n in (b"first_more",b"unsupported",b"increment",b"private"))
+        assert all(n not in header for n in (b"first_more",b"unsupported",b"increment",b"private",b"spare",b"unused"))
         names = interop.run("nm", "-D", "--defined-only", dest / "libc100.so").stdout.splitlines()
         assert {line.split()[-1] for line in names} == {"c100abi1_chosen_first_ii", "c100abi1_chosen_second_bb"}
         interop.link(client, root / "caller", dest)
@@ -1001,7 +1003,7 @@ int main(void) {
     assert run("build", hidden, "--export", "first", "--export", "private_row", "--c-api",
                "-o", bad, status=1).stderr.startswith(b"E0400 ")
     hidden.unlink()
-    for name in ["missing", "increment", "private", "chosen.first", "fir",
+    for name in ["missing", "increment", "private", "spare", "unused", "chosen.first", "fir",
                  "first second", "first\nsecond", "$(touch injected)", "*"]:
         run(*graph, "--export", "first", "--export", name, "--c-api", "-o", bad, status=1)
     assert not (folder / "injected").exists()
@@ -1012,6 +1014,8 @@ int main(void) {
     assert run(*graph, "--export", "first", "--c-api", "-o", bad, status=1).stderr.startswith(b"E0304 ")
     helper.write_text(helper.read_text().rstrip())
     for suffix in ["pub i32 wrong(){return true;}", "void invalid(){#prove(false);}",
+                   "T broken<T>(T x){return x+;}",
+                   "i32 hidden(){return spare::<i32>(false);}",
                    "void forbidden(){auto p=alloc(0);free(p);}"]:
         entry.write_text(program+suffix)
         run(*file, "--c-api", *flags, "-o", bad, status=1)
@@ -1024,7 +1028,20 @@ int main(void) {
     ir = run("emit-llvm",entry,"--export","x1","--c-api").stdout
     assert ir.count(b"define i32 @c100abi1_")==1 and b"@c100abi1_many_x1_i(" in ir
     run("emit-llvm",entry,"--export","x1",status=2)
+    plain = b"module plain;pub i32 ok(){return 42;}"
+    unused = b"pub T spare<T>(T value){return value;}"
     for mode in ["--c-api", "--c-api-header"]:
+        # Appending a template without a concrete use emits no LLVM
+        # function, declaration, or wrapper in either raw output.
+        outputs = []
+        for text in (plain, plain + unused):
+            result = subprocess.run([engine, mode, "ok"], input=text, capture_output=True, timeout=10)
+            assert result.returncode == 0 and not result.stderr and result.stdout
+            outputs.append(result.stdout)
+        assert outputs[0] == outputs[1]
+        denied = subprocess.run([engine, mode, "spare"], input=plain + unused,
+                                capture_output=True, timeout=10)
+        assert denied.returncode == 1 and denied.stderr.startswith(b"E0301 ") and not denied.stdout
         for words in [["x1","x1"], [""], names]:
             raw = subprocess.run([engine,mode,*words], input=entry.read_bytes(), capture_output=True, timeout=10)
             assert raw.returncode==2 and not raw.stdout, (mode,words,raw.returncode)

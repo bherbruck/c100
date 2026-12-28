@@ -507,8 +507,8 @@ staging space per invocation. See the [view limits and status codes](seed-export
 Provide valid C objects and at least 8 MiB of available thread stack.
 Depth and execution fuel limits still apply. The full graph must fit
 the export profile. C100 allocation, arenas, parallel maps, async tasks,
-C imports, unused templates, returned views and other aggregate
-signatures are excluded. The command rejects `--print-result`. Optional
+C imports, returned views and unsupported aggregate signatures are
+excluded. The command rejects `--print-result`. Optional
 callback support still needs the separate callback headers and runtime.
 
 Repeat `--export NAME` to select up to 64 distinct, public, non-generic
@@ -519,6 +519,11 @@ keeping the checked `first` helper private to the implementation.
 printf '%s\n' 'module mixed; pub i32 add(i32 x,i32 y){return x+y;} pub i32 first(slice<i32> xs){return xs[0];}' > build/mixed.c100
 bin/c100 build build/mixed.c100 --c-api --export add -o build/mixed
 ```
+
+Unused generic functions are parsed without generating code. If a
+public root function is generic, select only concrete exports. A public
+wrapper can call a specialization such as `identity::<i32>(n)`. Each
+concrete use is checked, including calls from private helpers.
 
 The order of declarations in the header follows the source. Names match
 exactly, including case. A missing, private, imported, qualified or

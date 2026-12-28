@@ -342,7 +342,62 @@ typedef struct c100_record_Sample {
         assert "c100abi2_data_6_choose_" in p.stderr, p.stderr
 
 
-def compatibility(tmp, instantiate=False):
+def generic_exports(tmp):
+    """The export list filters ABI entries, never checking of concrete uses."""
+    src = tmp / "templates.c100"
+    identity = "pub T identity<T>(T value){return value;}"
+    spare = "T spare<T>(T value){return value;}"
+    next_fn = "pub i32 next(i32 n){return identity::<i32>(n)+1;}"
+    module = "module templ;"
+    src.write_text(module + identity + spare + next_fn)
+    api = tmp / "template API"
+    build(src, api, "--export", "next")
+    names = run("nm", "-D", "--defined-only", api / "libc100.so").stdout.splitlines()
+    assert [line.split()[-1] for line in names] == ["c100abi1_templ_next_ii"]
+    header = (api / "c100.h").read_bytes()
+    assert b"identity" not in header and b"spare" not in header
+    caller = tmp / "templates.c"
+    caller.write_text("""#include <c100.h>
+#include <assert.h>
+int main(void) {
+    int32_t value = 17;
+    assert(c100_templ_next(INT32_MAX,&value) == 1 && value == 17);
+    assert(c100_templ_next(41,&value) == 0 && value == 42);
+    return 0;
+}
+""")
+    exe = tmp / "generic-caller"
+    link(caller, exe, api)
+    run(exe)
+    # A private unused declaration cannot change the default export set.
+    plain = "pub i32 next(i32 n){return n+1;}"
+    src.write_text(module + spare + plain)
+    default = tmp / "private template"
+    build(src, default)
+    assert (default / "c100.h").read_bytes() == header
+
+    refused = tmp / "rejected template"
+    for expected, text, exports in [
+        ("E0400", identity + plain, []),
+        ("E0400", identity + next_fn, []),
+        ("E0301", identity + plain, ["identity"]),
+        ("E0301", identity + next_fn, ["next", "identity"]),
+        ("E0100", spare.replace("return value;", "return value+;") + plain, ["next"]),
+        ("E0100", identity.replace("){", ") #requires(value > ){") + plain, ["next"]),
+        ("E0400", identity.replace("return value;", "return true;") + plain +
+         "i32 hidden(){return identity::<i32>(42);}", ["next"]),
+        ("E0400", identity + next_fn.replace("<i32>(n)", "<i32>(false)"), ["next"]),
+        ("E0701", spare.replace("return value;", "#prove(false);return value;") + plain +
+         "i32 hidden(){return spare::<i32>(42);}", ["next"]),
+    ]:
+        src.write_text(module + text)
+        args = [word for name in exports for word in ("--export", name)]
+        err = build(src, refused, *args, status=1)
+        assert expected in err.stderr and not refused.exists(), (text, exports, err.stderr)
+
+
+def compatibility(tmp):
+    generic_exports(tmp)
     src = tmp / "select.c100"
     src.write_text("""module select;
 pub u64 id(u64 x){return x;}
@@ -351,10 +406,6 @@ pub i32 unsupported(i32* x){return *x;}
 pub T identity<T>(T value){return value;}
 i32 hidden(){return 0;}
 """)
-    if instantiate:
-        # Self-hosted compilers type-check generics at concrete uses.
-        with src.open("a") as unit:
-            unit.write("i32 concrete(){return identity::<i32>(42);}")
     api, changed = tmp / "selected", tmp / "changed"
     build(src, api, "--export", "next", "--export", "id")
     text = (api / "c100.h").read_text()

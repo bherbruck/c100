@@ -706,7 +706,8 @@ an executable function or making a proof claim. Unresolved names in an
 unused body are allowed. Each specialization still receives all semantic
 checks. This path supports synchronous templates, up to 128 nested parser
 levels and 128 operations in a single unparenthesized expression chain.
-Some inline callback types, async and C API exports with unused templates
+[C API builds](../docs/seed-exports.md) allow unused templates alongside
+selected concrete exports. Some inline callback types and async templates
 remain outside this path. Use [stage zero](../docs/generics.md) for
 parenthesized callees, callable type arguments or additional diagnostics
 showing the instantiation chain.

@@ -58,10 +58,18 @@ def policies(tmp):
             api.build(src, dest, *args, status=2, env=NO_TOOLS)
         api.build(src, dest, "--export", "helper.step", status=1, env=NO_TOOLS)
         assert not dest.exists()
+    # All hosted self-built stages must accept the original template
+    # without a synthetic use, and return the same header as stage zero.
     src.write_text("module demo;pub T id<T>(T x){return x;}pub i32 ok(){return 1;}")
-    # An explicit export list cannot suppress checking the rest of the module.
-    result = api.build(src, dest, "--export", "ok", status=1, env=NO_TOOLS)
-    assert "E0200" in result.stderr and not dest.exists()
+    headers = []
+    for cc in STAGES:
+        api.C100 = cc
+        target = tmp / ("template " + cc.name)
+        api.build(src, target, "--export", "ok")
+        headers.append((target / "c100.h").read_bytes())
+        err = api.build(src, dest, "--export", "id", status=1, env=NO_TOOLS)
+        assert "E0301" in err.stderr and not dest.exists()
+    assert len(set(headers)) == 1 and b"c100_demo_id(" not in headers[0]
     src.write_text("module demo;pub i32 " + "a"*129 + "(){return 1;}")
     for cc in STAGES:
         api.C100 = cc
@@ -124,7 +132,7 @@ def main():
         resource_traps(tmp)
         api.execution(tmp)
         api.extended(tmp)
-        api.compatibility(tmp, instantiate=True)
+        api.compatibility(tmp)
         api.rejection(tmp)
         api.publication(tmp)
     print("Seed exports passed cross-stage headers, link compatibility, rollback and C callers")

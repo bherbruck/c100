@@ -25792,15 +25792,12 @@ void instanceBodies() {
         function(1);
         item = io_get(OPERAND, item);
     }
-    // No symbolic execution or unchecked fallback for unused declarations.
+    // Check the grammar even for declarations outside the export set.
+    // cApi selects only concrete root functions after all instances have
+    // been checked. An unused template has no code or ABI of its own.
     i32 s = reg(TEMPLATES);
     while (s != 0) {
-        if (io_get(OPERAND, s + 1) == 0) {
-            if (exportMode() && io_get(VALUE,s) == 1 && io_get(PUBLIC,s) == 1 &&
-                io_export(0,0) == 0) { reject(400,s); }
-            if (exportMode()) { reject(200,s); }
-            unusedTemplate(s);
-        }
+        if (io_get(OPERAND, s + 1) == 0) { unusedTemplate(s); }
         s = io_get(LINK, s + 1);
     }
 }
