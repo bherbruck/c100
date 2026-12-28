@@ -1654,24 +1654,34 @@ const i32 PROJECT_NATIVE_PIN = 115;
 const i32 PROJECT_SERVE = 172;
 const i32 PROJECT_SERVE_WATCH = 173;
 
+// Reports and C library publication identify each obligation by its
+// base name. Repeating a name would make its status ambiguous.
+bool distinctRequirements(i32 guards,bool report) {
+    i32 i=0;
+    while (i<guards) {
+        i32 start=io_get(4,i);
+        i32 end=io_get(5,i);
+        if (report) {
+            i32 path=limit(start)+1;
+            if (io_read(path)==45 && io_read(path+1)==45) { return false; }
+        }
+        i32 j=0;
+        while (j<i) {
+            i32 old=io_get(4,j);
+            if (io_get(5,j)-old==end-start && sameRange(start,end,old)) { return false; }
+            j=j+1;
+        }
+        i=i+1;
+    }
+    return true;
+}
+
 // The root header, module and final validation all consume the same
 // dependency lock, even if the caller did not provide one.
 i32 apiPlan(i32 opt,i32 pin,i32 guards) {
     // Match the C API limit of 16 distinct root functions. Guard names
     // and export names are independent. Compare the base names only.
-    if (guards>16) { return 2; }
-    i32 i=0;
-    while (i<guards) {
-        i32 start=io_get(4,i);
-        i32 end=io_get(5,i);
-        i32 j=0;
-        while (j<i) {
-            i32 old=io_get(4,j);
-            if (io_get(5,j)-old==end-start && sameRange(start,end,old)) { return 2; }
-            j=j+1;
-        }
-        i=i+1;
-    }
+    if (guards>16 || !distinctRequirements(guards,false)) { return 2; }
     send(API_SNAPSHOT);
     if (pin==0) { send(API_CREATE_PIN); } else { send(API_COPY_PIN); }
     // Proofs and both emission passes consume this same private graph.
@@ -1793,7 +1803,7 @@ i32 projectPlan(i32 command,i32 start) {
         (command==BUILD && output==0) ||
         (command==LOCK && (pin==0)==(output==0))) { return 2; }
     if (command==FORMAT && !checkFormat) { return 2; }
-    if (reportCheck && (!entry || guards!=0)) { return 2; }
+    if (reportCheck && (!entry || !distinctRequirements(guards,true))) { return 2; }
     if (nativeCache!=0 && (api || task!=0)) { return 2; }
     if (api && (!entry || print)) { return 2; }
     if (dataArg!=0 && task==0) { return 2; }
@@ -3628,7 +3638,7 @@ i32 commandPlan() {
     if (core && (adapterLock || print || task!=0 || api || guards!=0 || local ||
                  reportCheck || object!=0 || adapter!=0 || exports!=0)) { return 2; }
     if (!api && exports!=0) { return 2; }
-    if (guards > 0 && (task != 0 || local || reportCheck)) { return 2; }
+    if (guards > 0 && (task != 0 || local || (reportCheck && !distinctRequirements(guards,true)))) { return 2; }
     if ((adapterLock || object!=0 || adapter!=0) && (local || task!=0 || api || print || guards!=0)) { return 2; }
     send(index);
     send(root);

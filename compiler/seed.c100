@@ -13565,6 +13565,7 @@ void importFunction(i32 pass) {
     expect(59);
     if (pass == 0) {
         checkImport(first,s,ty,count);
+        if (guardDiagnostic()) { coverageEntry(s); }
         if (io_mode()==DOC_GRAPH) { docSave(first,s,at()-1); }
         declare(s,ty,first,at()-1);
         set(ARITY,s,count);
@@ -13659,7 +13660,7 @@ const i32 SCAN_GRAPH = 127;
 const i32 PROVE_ENTRY = 128;
 bool certificateCoverage() { return io_mode()==EDITOR_COVERAGE || io_mode()==SCAN_GRAPH || (io_mode()>=CERT_SCAN && io_mode()<=CERT_SCAN_PINNED); }
 bool certificateProject() {
-    return certificateDiagnostic() || io_mode()==SCAN_GRAPH || io_mode()==CERT_LEMMAS || (io_mode()>=ISSUE_PROJECT && io_mode()<=REPLAY_PINNED) ||
+    return certificateDiagnostic() || guardDiagnostic() || io_mode()==SCAN_GRAPH || io_mode()==CERT_LEMMAS || (io_mode()>=ISSUE_PROJECT && io_mode()<=REPLAY_PINNED) ||
            io_mode()==CERT_SCAN_PROJECT || io_mode()==CERT_SCAN_PINNED ||
            io_mode()==EDITOR_ISSUE || io_mode()==EDITOR_REPLAY || io_mode()==EDITOR_COVERAGE;
 }
@@ -17917,7 +17918,7 @@ void certRemember(i32 s, i32 body) {
     set(CERT_STATE,certReturnSlot(s)+4,body);
     if (io_mode()!=SCAN_GRAPH && (reg(MODULE_ID)!=1 || s>=io_get(CERT_STATE,CERT_EOF))) { return; }
     if (certificateCoverage()) { return; }
-    if (certificateDiagnostic()) {
+    if (certificateDiagnostic() || guardDiagnostic()) {
         if (!diagnosticSelector(s)) { return; }
     } else { if (!vmMatches(s,replayEvidence())) { return; } }
     if (!replayEvidence() && incrementClaim(s,body)) {
@@ -19309,6 +19310,9 @@ i32 certAttempt(i32 s) {
         if (rule!=0) { node=1; certSet(2,rule); }
     }
     if (rule==0) { return CERT_UNSUPPORTED; }
+    // Missing evidence is a tool failure only for a reconstructible
+    // goal. Never derive a replacement proof in this diagnostic path.
+    if (guardDiagnostic()) { return CERT_REJECTED; }
     i32 width = cast<i32>(integerWidth(io_get(SYMBOL,s)));
     if (width<0) { width= -width; }
     if (cursorRule(rule) || rule==CERT_EQUAL || rule==CERT_PREFIX) { width=cur(0); }
@@ -19463,12 +19467,17 @@ const i32 CHECK_JSON=131;
 // dependency pin when present. Variants 7 and 9 diagnose uncached and
 // cached issuance on the locked snapshot. Echo graph coordinates for the launcher to check
 // before returning the file-relative report.
-bool proofDiagnostic() { return io_mode()==CHECK_JSON && io_async(-2,0)>=52; }
+bool proofDiagnostic() { return io_mode()==CHECK_JSON && io_async(-2,0)>=52 && io_async(-2,0)<=57; }
+
+// Two private, locked, failure-only lookups. The final argument is
+// the base function name whose actual replay failed. The ordinary
+// source check still runs first. Neither variant can attest success.
+bool guardDiagnostic() { return io_mode()==CHECK_JSON && (io_async(-2,0)==65 || io_async(-2,0)==67); }
 
 bool jsonArgs() {
     i32 size=io_async(-2,-2);
     if (size<8 || io_async(-2,1)!=0 || io_async(-2,0)<48 ||
-        (io_async(-2,0)>53 && !certificateDiagnostic())) { return false; }
+        (io_async(-2,0)>53 && !certificateDiagnostic() && !guardDiagnostic())) { return false; }
     i32 i=2;
     i32 fields=0;
     while (i<size) {
@@ -19493,7 +19502,7 @@ bool jsonArgs() {
         }
         i=i+1;
     }
-    if (certificateDiagnostic()) { return fields==4; }
+    if (certificateDiagnostic() || guardDiagnostic()) { return fields==4; }
     return fields==3;
 }
 
@@ -19657,6 +19666,17 @@ void accuracyFields(AccuracyNotice note) {
 }
 
 void jsonMessage(i32 code) {
+    if (guardDiagnostic() && io_get(VM_FRAME,2)<0) {
+        /* Required certificate  */ irText3(2362586152696574674,7045783995075572451,537332);
+        if (io_get(VM_FRAME,2)== -1) { /* rejected */ irText(56743210558075634); }
+        else { /* tool failure */ irText2(7841760025228605428,1669493); }
+        /*  for  */ irText(8830841632);
+        i32 p=io_async(-2,-2)-2;
+        while (p>0 && vmByte(p)!=0) { p=p-1; }
+        p=p+1;
+        while (vmByte(p)>0) { jsonChar(vmByte(p)); p=p+1; }
+        return;
+    }
     if (code==1) { /* Invalid source bytes or token */ irChars(73110118); irChars(97108105); irChars(100032115); irChars(111117114); irChars(99101032); irChars(98121116); irChars(101115032); irChars(111114032); irChars(116111107); irChars(101110000); return; }
     if (code==100) { /* Invalid syntax or expression depth */ irChars(73110118); irChars(97108105); irChars(100032115); irChars(121110116); irChars(97120032); irChars(111114032); irChars(101120112); irChars(114101115); irChars(115105111); irChars(110032100); irChars(101112116); irChars(104000000); return; }
     if (code==200) { /* Unsupported construct or compiler limit */ irChars(85110115); irChars(117112112); irChars(111114116); irChars(101100032); irChars(99111110); irChars(115116114); irChars(117099116); irChars(32111114); irChars(32099111); irChars(109112105); irChars(108101114); irChars(32108105); irChars(109105116); return; }
@@ -19674,6 +19694,27 @@ void jsonMessage(i32 code) {
     if (code==600) { /* Effect restriction violated */ irChars(69102102); irChars(101099116); irChars(32114101); irChars(115116114); irChars(105099116); irChars(105111110); irChars(32118105); irChars(111108097); irChars(116101100); return; }
     if (code==700 || code==701) { /* Required proof not established */ irChars(82101113); irChars(117105114); irChars(101100032); irChars(112114111); irChars(111102032); irChars(110111116); irChars(32101115); irChars(116097098); irChars(108105115); irChars(104101100); return; }
     /* Source check failed */ irChars(83111117); irChars(114099101); irChars(32099104); irChars(101099107); irChars(32102097); irChars(105108101); irChars(100000000);
+}
+
+// Return a framed rejection only after a successful graph recheck.
+// The frame prevents a new source error being attributed to evidence.
+i32 guardFailure() {
+    i32 s=io_get(VM_FRAME,2);
+    i32 outcome=1;
+    if (io_async(-2,0)==67 && s!=0 && io_get(CERT_STATE,CERT_FUNCTION)==s &&
+        certGoal(2)!=INCREMENT_REFUTED && certAttempt(s)!=CERT_UNSUPPORTED) {
+        outcome=2;
+    }
+    i32 begin=0;
+    i32 end=0;
+    if (s!=0) {
+        begin=start(ivStart(s));
+        end=finish(io_get(VALUE,s+1));
+    }
+    irNum(700); irByte(10);
+    set(VM_FRAME,2,0-outcome);
+    checkJson(700,begin,end,0,0,0,noAccuracy());
+    return outcome;
 }
 
 void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
@@ -19729,6 +19770,10 @@ void coverageFailure(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,A
 // Templates are indexed before their specializations and async entries
 // before the ordinary body pass. Neither has an ordinary typed body.
 void coverageEntry(i32 s) {
+    // A generic template is not itself a callable root declaration.
+    if (guardDiagnostic() && reg(MODULE_ID)==1 && s>0 && kind(s+1)==40 && diagnosticSelector(s)) {
+        set(VM_FRAME,2,s);
+    }
     // An async root has a name but no ordinary theorem body. Retain it
     // only for reporting the unsupported target, never for selection.
     if (certificateDiagnostic() && reg(MODULE_ID)==1 && s>0 && kind(s+1)==40 &&
@@ -40883,7 +40928,7 @@ void compile() {
     if (reg(SELECT_TASK) != 0) {
         if (reg(TASK_ENTRY) == 0) { fail(400, 0, 0); }
     } else {
-        bool checkEntry=editorEntry() || (io_mode()==CHECK_JSON && !proofDiagnostic() && io_async(-2,0)>=50);
+        bool checkEntry=editorEntry() || (io_mode()==CHECK_JSON && io_async(-2,0)>=50 && io_async(-2,0)<=51);
         if (reg(ENTRY) == 0 && !liveMode() && !evaluating() && (checkEntry || !checkingOnly()) && io_mode() != 4 && !makePin() && io_mode() != C_HEADER && !foreignHeader() && !exportMode()) { fail(301, 0, 0); }
     }
     if (irMode()) {
@@ -40924,6 +40969,7 @@ void compile() {
     if (navigating()) { navFinish(); return; }
     if (reportGraph()) { docRender(); return; }
     if (indexQuery()) { irByte(93); irByte(125); irByte(10); return; }
+    if (guardDiagnostic()) { return; }
     if (certificateMode()) { certFinish(); return; }
     if (evaluating() && reg(SELECT_TASK)==0 && campaignRequested()) { campaign(); return; }
     if (interpreting()) { vmExecute(); return; }
@@ -40966,6 +41012,7 @@ i32 main() {
     if (certificateMode()) { set(CERT_STATE,CERT_EOF,reg(LEX_NEXT)-1); }
     if (io_mode() == 2) { dump(); } else { compile(); }
     if (editorChanged()) { return 2; }
+    if (guardDiagnostic()) { return guardFailure(); }
     if (io_mode()==CHECK_JSON) { checkJson(0,0,0,0,0,0,noAccuracy()); }
     if (cTranslation() && io_get(PATH_BYTES,LATE_ARRAYS)>0) { put(261); }
     i32 status=io_finish();

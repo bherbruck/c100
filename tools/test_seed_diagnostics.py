@@ -11,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def run(*argv, status=0):
-    p = subprocess.run(argv, cwd=ROOT, env={"PATH": "" if argv[1] == "check" else "/usr/bin:/bin", "LC_ALL": "C"},
+    plain = argv[1] == "check" and "--require-cert" not in argv
+    p = subprocess.run(argv, cwd=ROOT, env={"PATH": "" if plain else "/usr/bin:/bin", "LC_ALL": "C"},
                        capture_output=True, timeout=30)
     assert p.returncode == status and not p.stderr, (argv, p.returncode, p.stdout[:300], p.stderr[:300])
     return p.stdout
@@ -454,6 +455,83 @@ pub #pure {ty} blend({ty} x,{ty} y,{ty} z)
     print("Standalone numerical witnesses matched both formats, replay and exact arithmetic")
 
 
+def guarded_checks(cli, zero):
+    """Compare every obligation, including unattempted checks and exact pins."""
+    with tempfile.TemporaryDirectory() as d:
+        folder = Path(d)
+        root = folder/'Dép "X"\n\\'
+        root.mkdir()
+        source = root/"main.c100"
+        lib = root/"helper.c100"
+        lib.write_text("module helper; pub i32 answer(){return 42;}")
+        program = ("module demo; import helper;\n"
+                   "pub bool digit(u8 x){return x>=48&&x<=57;}\n"
+                   "bool letter(u8 x){return x>=65&&x<=90;}\n"
+                   "T ident<T>(T x){return x;}\n"
+                   "async i32 task(){return 0;}\n"
+                   "i32 main(){return helper.answer();}\n")
+        source.write_text(program)
+        digit, letter = folder/'proof $ "x"\n', folder/"letter.cert"
+        missing = folder/"missing"
+        pins = folder/"locks"
+        pin = folder/"main.lock"
+        run(cli, "lock", source, "-o", pin)
+        run(cli, "lock", "--project", root, "--entry", "-o", pins)
+        for name, cert in (("digit", digit), ("letter", letter)):
+            run(cli, "prove", source, "--certify", name, "-o", cert)
+        selector = "digit@byte-predicate-v1=" + f"{0x3ff<<48:064x}"
+        exact = ("--require-cert", selector, digit)
+        second = ("--require-cert", "letter", letter)
+        third = ("--require-cert", "main", missing)
+
+        def pair(*args, status=0):
+            data = [json.loads(run(exe, "check", *args, "--json", status=status))
+                    for exe in (cli, zero)]
+            assert data[0] == data[1], (args, data)
+            return data[0]
+
+        entry = ("--project", root, "--entry")
+        for args in ((source,), (source, "--root", root, "--locked", pin),
+                     entry, (*entry, "--locked", pins)):
+            result = pair(*args, *exact)
+            assert result["requiredRule"] == selector.split("@")[1]
+            pair(*args, *exact, *second)
+            pair(*args, "--require-cert", selector[:-1]+"1", digit, status=1)
+            for wrong, status, outcome in ((digit, 1, "rejected"), (missing, 2, "tool failure")):
+                res = pair(*args, *exact, *second[:2], wrong, *third, status=status)
+                assert [item["status"] for item in res["certificates"]] == ["checked", outcome, "skipped"]
+                assert res["certificate"] == outcome and not res["ok"]
+
+        for name in ("absent", "ident", "task", "main", "digit", "answer"):
+            report = pair(source, "--require-cert", name, letter, status=1)
+            assert report["diagnostics"][0]["code"] == "E0700"
+        pair(source, *third, status=1)  # unsupported even before reading the artifact
+        pair(source, *exact[:2], missing, status=2)
+        saved = digit.read_bytes()
+        for bad in (saved[:-1], saved+b"x", saved + b"0"*8192):
+            digit.write_bytes(bad)
+            pair(source, *exact, status=1)
+        digit.write_bytes(saved)
+
+        # Ordinary source errors take priority even over a missing proof.
+        for body, code in (("return missing;", "E0301"), ("return false;", "E0400")):
+            lib.write_text("module helper; pub i32 answer(){" + body + "}")
+            result = json.loads(run(cli, "check", source, *third, "--json", status=1))
+            assert result == json.loads(run(cli, "check", source, "--json", status=1))
+            assert "certificate" not in result and result["diagnostics"][0]["code"] == code
+        lib.write_text("module helper; pub i32 answer(){return 43;}")
+        for args in ((source, "--locked", pin), (*entry, "--locked", pins)):
+            locked = json.loads(run(cli, "check", *args, *third, "--json", status=1))
+            assert "certificate" not in locked and locked["diagnostics"][0]["code"] == "E0304"
+        source.write_text(program[:program.index("i32 main")])
+        no_entry = json.loads(run(cli, "check", *entry, "--json", *third, status=1))
+        assert "certificate" not in no_entry and no_entry["diagnostics"][0]["code"] == "E0301"
+        pair(source, *exact)
+        assert digit.read_bytes() == saved
+
+    print("Guarded check JSON matched file and project replay, ordered sets and rejection spans")
+
+
 def compare(cli, zero):
     def check(*args, status=0):
         standalone, reference = [json.loads(run(exe, "check", *args, "--json", status=status))
@@ -548,8 +626,11 @@ def compare(cli, zero):
         check(*args, status=1)
         src.write_text("module entry; i32 main(){return 42;}")
         check(*args)
+        # The lock is not valid evidence. The guarded request now reaches
+        # replay and reports the same rejection as the hosted checker.
+        check(src, "--require-cert", "main", pin, status=1)
         for invalid in [("--json",), ("--project", root), (src, "--json"),
-                        (src, "--require-cert", "main", pin)]:
+                        (src, "--require-cert", "main", "--locked")]:
             p = subprocess.run([cli, "check", *invalid, "--json"], capture_output=True, timeout=10)
             assert p.returncode == 2 and not p.stdout, (invalid, p)
 
@@ -565,4 +646,5 @@ if __name__ == "__main__":
     proof_errors(args.cli.resolve(), args.zero.resolve())
     certificate_refusals(args.cli.resolve(), args.zero.resolve())
     numerical_witnesses(args.cli.resolve(), args.zero.resolve())
+    guarded_checks(args.cli.resolve(), args.zero.resolve())
     compare(args.cli.resolve(), args.zero.resolve())

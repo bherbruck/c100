@@ -20,9 +20,35 @@ that file. The standalone messages describe the error category. The
 bootstrap can add more detail and secondary diagnostics. Invalid CLI
 options, missing input grants or tool errors can exit 2 without JSON.
 Use UTF-8 paths. File checks also accept `--root DIR`, and project
-entries can use `--locked PINS`. Use a separate checked command to
-require certificate evidence. The planner rejects combining
-`--require-cert` with this output mode.
+entries can use `--locked PINS`. Both accept
+[`--require-cert NAME[@RULE] CERT`](#require-evidence-before-using-a-program)
+with `--json`.
+
+~~~sh
+bin/c100 prove examples/midpoint.c100 --certify midpoint -o build/mid.cert
+bin/c100 check examples/midpoint.c100 --json \
+    --require-cert midpoint@ordered-quotient-v1 build/mid.cert
+~~~
+
+A guarded check validates the source and any lock before replaying
+proofs. An ordinary source error carries no certificate fields.
+Otherwise the report gives `certificate`, `scope: "typed-ast"`,
+`whole_program: false` and `native_code: false`. One requirement adds
+`function` and, for a pin, `requiredRule` including any exact values.
+For multiple requirements, look under `certificates` for those fields
+and a `status` per row, in request order. Use up to 32 distinct root
+names. A failed requirement stops replay. All remaining rows say
+`skipped`.
+
+The overall certificate status is `checked` on success. A rejected proof,
+wrong pin or unsupported goal reports `rejected` and exits 1. Missing or
+unreadable evidence for a supported goal reports `tool failure` and
+exits 2. Both failures give E0700 at the root declaration, or byte zero
+when no such function exists. The private rejection lookup fits the
+source path, import root, installation root and failed function name
+in the same 32,768-byte argument buffer, including a two-byte mode and
+each terminating NUL. Keep all inputs stable. Snapshot or revalidation
+errors can stop the command without a report.
 
 The revision tracks the exact file bytes visited in import order, with
 a separator after each file. An early error can stop graph discovery.
@@ -778,10 +804,12 @@ and the consuming check, translation or VM campaign must match that
 same import graph byte for byte. A proof covers only the named
 proposition. Runtime checks stay enabled.
 
-Guarded native builds and runs use GNU `dd` to snapshot bounded regular
-certificate files. The driver replays them before a native cache lookup
-and compares the inputs again before publication or execution. Reusing
-machine code never skips proof replay. Keep inputs stable throughout.
+Guarded JSON checks, native builds and runs use GNU `dd` to snapshot
+bounded regular certificate files. A guarded JSON check compares the
+root, lock, imports and proofs again before reporting success. For native
+commands the driver replays proofs before a cache lookup and compares
+the inputs again before publication or execution. Reusing machine code
+never skips proof replay. Keep inputs stable throughout.
 
 A single-file live session accepts one requirement. It opens both paths
 at startup and on each accepted reload request. It checks the candidate with fresh
