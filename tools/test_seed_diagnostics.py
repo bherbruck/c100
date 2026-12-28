@@ -614,6 +614,19 @@ def compare(cli, zero):
                      "missing(); return 0;", "1.23e-5;", "#prove(1.0==1.0);return 0;"):
             src.write_text("module entry; i32 main(){" + body + "}")
             check(*args, status=1)
+        # A truncated importer stops at its own EOF, before any
+        # transitive reads, even if that import would itself fail.
+        lib.write_text("module sub.value; import absent; pub")
+        src.write_text("module entry; import sub.value; i32 main(){return")
+        before = check(*args, status=1)
+        lib.write_text("module sub.value; pub i32 f( {")
+        assert check(*args, status=1) == before
+        src.write_text("module entry; import sub.value;")
+        check(*args, status=1)
+        lib.write_text("module sub.value; import absent; pub")
+        check(*args, status=1)
+        lib.write_text("module sub.value; import absent; i32 f(){ /* } */ ")
+        check(*args, status=1)
         # The 212th proof edge used to share storage with diagnostic
         # state. Check truth, refutation and subsequent error recovery.
         prefix = "module edges; i32 main(){" + "".join(
