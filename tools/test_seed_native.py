@@ -1,0 +1,245 @@
+"""Compare installed seed LLVM builds with stage zero and the seed C backend."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "build"
+ZERO = BUILD / "c100"
+SEEDS = tuple(BUILD / f"stage{i}" for i in range(1, 4))
+
+
+def run(*args, status=0, env=None):
+    p = subprocess.run(args, cwd=ROOT, capture_output=True, timeout=30, env=env)
+    assert p.returncode == status, (args, p.returncode, p.stdout[:400], p.stderr[:800])
+    return p.stdout, p.stderr
+
+
+def widths():
+    # Compare around both ends, with the high bit set for unsigned operands.
+    declarations, calls = [], []
+    for name in ("i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize"):
+        signed = name.startswith("i")
+        width = 64 if name.endswith("size") else int(name[1:])
+        high = (1 << (width - signed)) - 1
+        low = -high - 1 if signed else 0
+        extra = """
+    #check(bottom < 0 && bottom / 1 == bottom && bottom % 1 == 0);
+    #check(top * -1 == bottom + 1 && -top == bottom + 1);
+    #check(n / -3 == -2 && n % -3 == 1);
+    n = -n;
+    #check(n / 3 == -2 && n % 3 == -1);
+""" if signed else f"""
+    #check(top > {high // 2} && top / 2 == {high // 2} && top % 2 == 1);
+    #check(bottom == 0 && -bottom == 0);
+"""
+        declarations.append(f"""
+void test_{name}({name} top, {name} bottom, {name} n) {{
+    #check(top > bottom && top >= top && bottom <= top && top != bottom);
+    #check(top - 1 + 1 == top && bottom + 1 - 1 == bottom);
+    #check(n * 3 == 21 && n / 3 == 2 && n % 3 == 1);
+    {extra}
+}}
+""")
+        calls.append(f"test_{name}({high},{low},7);")
+    return "module widths;\n" + "".join(declarations) + "i32 main(){" + "".join(calls) + "return 42;}"
+
+
+CONTROL = """module control;
+bool guarded(i32 n, bool skip) {return !skip && (n == 0 || 7 / n > 0);}
+void validate(bool test) {
+    if(test){return;}
+    #check(false);
+}
+i32 choose(i32 left, i32 right, bool first) {
+    i32 answer=0;
+    if(first){answer=left;}else{answer=right;}
+    return answer;
+}
+i32 main(){
+    validate(guarded(0,false));
+    #check(true || 1/0 == 1);
+    #check(!(false && 1/0 == 1));
+    validate(!guarded(-1,false) && guarded(1,false));
+    validate(!guarded(0,true) && true != false);
+    #check(choose(7,9,true)==7);
+    return choose(0,-2147483648,false);
+}
+"""
+
+CONTRACT = """module contract;
+i32 step(i32 n) #requires(n < 2147483647) #ensures(result == n + 1) {
+    n = n + 1;
+    return n;
+}
+i32 main(){return step(41);}
+"""
+
+RECURSE = "i32 down(i32 n){if(n==0){return 42;}return down(n-1);}"
+
+
+def fixtures():
+    yield "midpoint", (ROOT / "examples/midpoint.c100").read_text(), 0
+    yield "widths", widths(), 42
+    yield "control", CONTROL, -2147483648
+    yield "post", CONTRACT, 42
+    yield "requires", CONTRACT.replace("step(41)", "step(2147483647)"), ("T0004", "#requires(n < 2147483647)")
+    yield "ensures", CONTRACT.replace("n + 1)", "n)"), ("T0005", "#ensures(result == n)")
+    yield "check", CONTROL.replace("guarded(0,false)", "false"), ("T0003", "#check(false);")
+    for depth, expected in [(510, 42), (511, ("T0011", RECURSE))]:
+        yield f"depth{depth}", f"module calls;{RECURSE}i32 main(){{return down({depth});}}", expected
+    # The first argument traps before either the second argument or the precondition.
+    yield "order", """module order; // λ counts as two source bytes
+i32 two(i32 x,i32 y) #requires(false){return x+y;}
+i32 main(){return two(1/0,2147483647+1);}
+""", ("T0002", "1/0")
+    for i, (ty, x, expr, trap) in enumerate((
+        ("i8", 127, "x + 1", 1), ("u8", 255, "x + 1", 1),
+        ("i16", -32768, "x - 1", 1), ("u16", 0, "x - 1", 1),
+        ("i32", -2147483648, "-x", 1), ("u32", 1, "-x", 1),
+        ("i64", -(1 << 63), "x / -1", 1), ("isize", -(1 << 63), "x % -1", 1),
+        ("u64", (1 << 64)-1, "x * 2", 1), ("usize", 1 << 63, "x + x", 1),
+        ("i64", -(1 << 63), "x * -1", 1), ("i8", -128, "x % -1", 1),
+        ("u64", (1 << 64)-1, "x / 0", 2), ("i16", -30, "x % 0", 2),
+    )):
+        yield f"arithmetic{i}", (f"module arithmetic; {ty} bad({ty} x){{return {expr};}}"
+                                  f"i32 main(){{auto value=bad({x});return 0;}}"), (f"T{trap:04}", expr)
+
+
+def oracle(src, text, expected):
+    if isinstance(expected, int):
+        status, streams = 0, (f"{expected}\n".encode(), b"")
+    else:
+        code, span = expected
+        data, needle = text.encode(), span.encode()
+        start = data.index(needle)
+        status, streams = 101, (b"", f"{code} at [{start},{start+len(needle)})\n".encode())
+    actual = run(ZERO, "run", src, "--print-result", status=status)
+    assert actual == streams, (src, actual, streams)
+    return status, streams
+
+
+def tool_env():
+    # Never let the native lane find a C compiler via PATH or C100_CLANG.
+    env = dict(os.environ, PATH="", C100_CLANG="/missing/clang")
+    for key in ("LLC", "LD"):
+        var = f"C100_{key}"
+        found = shutil.which(os.environ.get(var) or key.lower())
+        assert found, f"Set {var} to the installed {key.lower()} executable"
+        env[var] = os.path.abspath(found)
+    return env
+
+
+def differential(folder, env):
+    out = folder / "@output"
+    for index, (name, text, expected) in enumerate(fixtures()):
+        src = folder / f"{name}.c100"
+        src.write_text(text)
+        status, streams = oracle(src, text, expected)
+        emitted = {run(cc, "emit-llvm", src, "--print-result", env=env) for cc in SEEDS}
+        assert len(emitted) == 1, (src, "different LLVM modules")
+        unit, errors = emitted.pop()
+        assert not errors and b"_start" in unit and b"#include" not in unit, (name, unit[:300])
+        # Rotate the builders to cover all three stages without recompiling
+        # each identical module six times in the native lane.
+        for opt in ("0", "2"):
+            seed = SEEDS[(index + int(opt)) % len(SEEDS)]
+            args = (seed, "build", src, "--print-result", "--opt", opt, "-o", out)
+            run(*args)
+            legacy = run(out, status=status)
+            assert legacy == streams, (seed, opt, name, legacy, streams)
+            out.unlink()
+            result, errors = run(*args, "--native", "--json", env=env)
+            report = json.loads(result)
+            assert not errors and report["ok"] and not report["diagnostics"], (seed, name, errors, report)
+            native = run(out, status=status)
+            assert native == streams, (seed, opt, name, native, streams)
+            out.unlink()
+
+
+def refusal(folder, env):
+    src, out = folder / "native.c100", folder / "old"
+    marker = b"existing binary\n"
+    out.write_bytes(marker)
+    src.write_text("module unsupported; i32 main(){i32[2] pair=[41,42];return pair[1];}")
+    # A valid C-backend program outside this profile must fail at the source
+    # level even if no tools are available and an output already exists.
+    none = dict(env, C100_LD="/missing/ld", C100_LLC="/missing/llc")
+    for cc in SEEDS:
+        info = json.loads(run(cc, "check", src, "--json", env=none)[0])
+        assert info["ok"]
+        for args in [("emit-llvm", src), ("build", src, "--native", "-o", out)]:
+            raw, errors = run(cc, *args, "--json", env=none, status=1)
+            data = json.loads(raw)
+            d, = data["diagnostics"]
+            assert not errors and not data["ok"] and data["revision"] == info["revision"], data
+            assert d["code"] == "E0700" and d["file"] == str(src), d
+            assert 0 <= d["start"] <= d["end"] <= src.stat().st_size, d
+            assert out.read_bytes() == marker
+        raw, errors = run(cc, "emit-llvm", src, env=none, status=1)
+        assert raw == b"" and b"E0700" in errors, (raw, errors)
+
+    # Diagnostics shared with the regular checker retain their source
+    # locations, even when the native build cannot launch either tool.
+    for code, declaration in [
+        ("E0301", "i32 main(){return unknown(1);}"),
+        ("E0400", "i32 main(){return false;}"),
+        ("E0401", "i32 main(){u8 x=256;return 1;}"),
+        ("E0700", "#terminates i32 main(){return 1/0;}"),
+    ]:
+        src.write_text("module invalid; " + declaration)
+        ref = json.loads(run(ZERO, "check", src, "--json", status=1)[0])
+        expected = ref["diagnostics"][0]
+        assert expected["code"] == code
+        for cc in SEEDS:
+            data = json.loads(run(cc, "build", src, "--native", "--json", "-o", out,
+                                  status=1, env=none)[0])
+            actual = data["diagnostics"][0]
+            assert all(actual[k] == expected[k] for k in ("code", "file", "start", "end")), data
+            assert not data["ok"] and data["revision"] == ref["revision"], data
+            assert out.read_bytes() == marker
+
+    src.write_text(CONTRACT)
+    cc = SEEDS[-1]
+    raw, errors = run(cc, "emit-llvm", src, env=none)
+    assert b"_start" in raw and not errors
+    cmd = (cc, "build", src, "--native", "-o", out)
+    for bad in (("--native",), ("--opt", "1"), ("--host", "bootstrap/host.c"),
+                ("--c-api",), ("--async", "main"), ("--opt", "0", "--opt", "2")):
+        run(*cmd, *bad, env=env, status=2)
+        assert out.read_bytes() == marker
+    for var in ("C100_LLC", "C100_LD"):
+        for bad in ("/missing/tool", "/bin/false", "/bin/true"):
+            result, errors = run(*cmd, "--json", env=dict(env, **{var: bad}), status=2)
+            data = json.loads(result)
+            assert errors and not data["ok"] and not data["diagnostics"], (errors, data)
+            assert out.read_bytes() == marker and not list(folder.glob(".c100-llvm-*"))
+
+    link = folder / "alias"
+    os.link(src, link)
+    private = folder / "seed-copy"
+    shutil.copy2(cc, private)
+    run(private, "build", src, "--native", "-o", private, env=env, status=2)
+    assert private.read_bytes() == cc.read_bytes()
+    for alias in (src, link):
+        run(cc, "build", src, "--native", "-o", alias, env=env, status=2)
+        assert src.read_text() == CONTRACT
+    # No print flag requests the process status, with no stdout.
+    run(*cmd, env=env)
+    assert run(out, status=42) == (b"", b"")
+
+
+def main():
+    env = tool_env()
+    with tempfile.TemporaryDirectory(dir=BUILD, prefix="native seed '") as tmp:
+        folder = Path(tmp)
+        differential(folder, env)
+        refusal(folder, env)
+    print("Seed LLVM parity, checked widths, traps, depth, contracts and rollback passed")
+
+
+if __name__ == "__main__":
+    main()
