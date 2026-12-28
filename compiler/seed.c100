@@ -21311,10 +21311,91 @@ bool ivCompared(i32 test,bool timer) {
     return false;
 }
 
+// Compare a known integer to a forbidden value (0, -1 or the signed
+// minimum). 2 means unknown. Never negate the minimum or narrow a u64.
+i64 ivSignedMin(i32 ty) {
+    return -1-cast<i64>(literalLimit(ty,0));
+}
+i32 ivCompareForbidden(i32 ref,i64 target) {
+    if (target>0) { return 2; }
+    if (ivExactPositive(ref)) {
+        if (target==0 && ivUnsigned(ref)==0) { return 0; }
+        return 1;
+    }
+    i64 n=ivSmallConstant(ref);
+    if (ivTerm(ref,0)==IV_LOW && integerWidth(ivTerm(ref,4))<0) {
+        n=ivSignedMin(ivTerm(ref,4));
+    } else { if (n==IV_ABSENT) { return 2; } }
+    if (n==target) { return 0; }
+    if (n<target) { return -1; }
+    return 1;
+}
+
+// Test the path fact under the substitution ref=target. Only a
+// contradiction on this exact term discharges the exclusion.
+bool ivExcludeFact(i32 test,bool yes,i32 ref,i64 target,i32 depth) {
+    if (test==0 || depth>12) { return false; }
+    ivTick();
+    i32 op=ivTerm(test,0);
+    i32 a=ivTerm(test,1);
+    i32 b=ivTerm(test,2);
+    if (op==33) { return ivExcludeFact(a,!yes,ref,target,depth+1); }
+    if ((yes && op==AND) || (!yes && op==OR)) {
+        return ivExcludeFact(a,yes,ref,target,depth+1) || ivExcludeFact(b,yes,ref,target,depth+1);
+    }
+    if ((op!=EQ && op!=LE && op!=60) || (a!=ref && b!=ref)) { return false; }
+    i32 other=a;
+    if (a==ref) { other=b; }
+    i32 cmp=ivCompareForbidden(other,target);
+    if (cmp==2) { return false; }
+    bool holds=cmp==0;
+    if (op==LE) { holds=(a==ref && cmp>=0) || (b==ref && cmp<=0); }
+    if (op==60) { holds=(a==ref && cmp>0) || (b==ref && cmp<0); }
+    return holds!=yes;
+}
+
+bool ivExcludes(i32 ref,i64 target) {
+    if (ref==0) { return false; }
+    i32 cmp=ivCompareForbidden(ref,target);
+    if (cmp!=2) { return cmp!=0; }
+    i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
+    while (f!=0) {
+        ivTick();
+        if (ivFact(f,0)==IV_SOURCE &&
+            ivExcludeFact(ivFact(f,1),ivFact(f,7)!=0,ref,target,0)) { return true; }
+        f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
+    }
+    return false;
+}
+
 bool ivDivisor(i32 predicate) {
     if (ivTerm(predicate,0)!=33) { return false; }
     i32 eq=ivTerm(predicate,1);
-    return ivTerm(eq,0)==EQ && ivLiteral(ivTerm(eq,2))==0 && ivLower(ivTerm(eq,1),1);
+    i32 y=ivTerm(eq,1);
+    return ivTerm(eq,0)==EQ && ivLiteral(ivTerm(eq,2))==0 && (ivLower(y,1) || ivExcludes(y,0));
+}
+
+// The nonzero check is a separate obligation for both / and %.
+// Retain the exact overflow predicate even for an unresolved division.
+i32 ivDivisionGuard(i32 ty,i32 x,i32 y) {
+    if (ivLiteral(y)>=0) { return ivNumber(1); }
+    if (x==0 || y==0) { return 0; }
+    if (ivCompareForbidden(x,ivSignedMin(ty))==0 && ivCompareForbidden(y,-1)==0) { return ivNumber(0); }
+    i32 left=ivNew(EQ,x,ivNew(IV_LOW,0,0,ty,0),0,0);
+    i32 right=ivNew(EQ,y,ivOp(45,ivNumber(0),ivNumber(1)),0,0);
+    return ivOp(33,ivOp(AND,left,right),0);
+}
+
+bool ivDivisionSafe(i32 t,i32 predicate) {
+    i32 ty=valueType(t);
+    i32 both=ivTerm(predicate,1);
+    if (integerWidth(ty)>=0 || ivTerm(predicate,0)!=33 || ivTerm(both,0)!=AND) { return false; }
+    i32 left=ivTerm(both,1);
+    i32 right=ivTerm(both,2);
+    i32 low=ivTerm(left,2);
+    if (ivTerm(left,0)!=EQ || ivTerm(right,0)!=EQ || ivTerm(low,0)!=IV_LOW ||
+        ivTerm(low,4)!=ty || ivSmallConstant(ivTerm(right,2))!= -1) { return false; }
+    return ivExcludes(ivTerm(left,1),ivSignedMin(ty)) || ivExcludes(ivTerm(right,1),-1);
 }
 
 // x+y fits if both are nonnegative and the checked continuation
@@ -21564,6 +21645,7 @@ void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
                 ((op==IV_INIT || op==IV_STEP) && ivCan(predicate,0)) ||
                 ((op==IV_INDEX || op==IV_VIEW) && ivMemory(op,predicate)) ||
                 (op==IV_NZ && ivDivisor(predicate)) ||
+                (op==IV_DIV && ivDivisionSafe(t,predicate)) ||
                 (op==IV_TIMER && (ivTerm(ivTerm(predicate,2),0)==IV_HIGH ||
                     ivOrdered(predicate) || ivCompared(predicate,true))) ||
                 (iv(IV_THEOREM)!=0 && (op==IV_ADD || op==IV_NZ || op==IV_POST)))) { verdict=IV_PROVED; }
@@ -22163,9 +22245,7 @@ i32 ivBinary(i32 t,i32 ty,i32 op,i32 x,i32 y) {
     if (op==47 || op==37) {
         ivGuard(t,IV_NZ,ivOp(33,ivOp(EQ,y,ivNumber(0)),0));
         if (integerWidth(ty)<0) {
-            i32 safe=0;
-            if (ivLiteral(y)>=0) { safe=ivNumber(1); }
-            ivGuard(t,IV_DIV,safe);
+            ivGuard(t,IV_DIV,ivDivisionGuard(ty,x,y));
         } else { if (op==47 && termRef!=0) {
             ivLearn(IV_BOUND,ivOp(LE,ivNumber(0),termRef),0,t,true);
             ivLearn(IV_BOUND,ivOp(LE,termRef,x),0,t,true);

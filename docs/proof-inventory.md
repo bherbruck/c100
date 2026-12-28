@@ -87,6 +87,17 @@ type, the decision procedure can establish that adding one fits. The
 dual rule covers subtracting one after excluding the minimum. The
 premise may come from a runtime guard, which remains enforced.
 
+For signed `x / y` and `x % y`, the standalone checker records separate
+obligations for `y != 0` and `!(x == MIN && y == -1)`. It uses the minimum
+of the operation's type. When the operands have symbolic terms, a branch
+or precondition can exclude a forbidden value by comparing that same
+term to a known integer. The checker substitutes the forbidden value
+into the comparison and tests for a contradiction. It can take either
+fact from a true conjunction or a false disjunction. A guard `y < 0`
+therefore proves the nonzero check alone, while `y < -1` proves both.
+The pass can leave disjunctive arguments unresolved if neither operand
+has an independent exclusion. Runtime checks remain in place.
+
 For integer-element slice inputs the direct report represents the length
 as an immutable `usize-length` atom. It also tracks fixed array lengths
 and exact constant subview lengths. A projection checks both endpoint

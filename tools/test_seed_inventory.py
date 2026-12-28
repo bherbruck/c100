@@ -305,6 +305,91 @@ def wide_bounds(path, report, cli):
             assert (goals[2]["status"] == "proved") == total, goals
 
 
+def signed_divisions(path, report, cli, zero):
+    """Discharge / and % independently and preserve the checked continuations."""
+    import itertools
+    import operator
+
+    safe = """module guards;
+        i8 coupled(i8 a,i8 b){if(a== -128 || b==0){return 0;}return a/b;}
+        i16 negative(i16 a,i16 b){if(b>= -1){return 0;}return a%b;}
+        i32 below(i32 a,i32 b) #requires(b!=0 && a> -2147483648){return a%b;}
+        i64 minus(i64 a) #requires(a!= -9223372036854775808){return a / -1;}
+        i64 nonnegative(i64 a,i64 b) #requires(a>=0 && b!=0){return a/b;}
+        i64 positive(i64 a,i64 b) #requires(b>0){return a%b;}
+        i64 literal(i64 a){return a / -2;}
+    """
+    path.write_text(safe)
+    for cc in (cli, zero):
+        proved = report(cc, path, "--strict")
+        assert proved["proved"] == len(proved["obligations"]) == 14
+        timed = report(cc, path, "--timeout", "0")
+        assert timed["inventory"]["symbolic"]["timeout"] == 14
+
+    # Check the published i64 overflow formula, including the exact
+    # minimum. A missing predicate cannot justify a successful proof.
+    direct = report(cli, path)
+    graph = direct["inventory"]["formulas"]
+
+    def expr(n):
+        term = graph["terms"][n-1]
+        if term["op"] == "var":
+            return term["input"]
+        if term["op"] == "number":
+            return term["value"]
+        return (term["op"], *(expr(k) for k in term["args"]))
+
+    root = next(r for g, r in zip(direct["obligations"], graph["roots"])
+                if g["function"] == "positive" and g["kind"] == "division overflow")
+    assert expr(root["predicate"]) == (
+        "not", ("and", ("eq", 0, "-9223372036854775808"), ("eq", 1, ("sub", "0", "1"))))
+
+    path.write_text(safe + """
+        i32 opp(i32 a,i32 b) #requires(b<0){return a%b;}
+        i32 zero(i32 a,i32 b) #requires(b!= -1){return a/b;}
+        i32 trick(i32 a,i32 b) #requires(a==0 || b>0){return a/b;}
+        i8 casted(i32 a) #requires(a!= -2147483648){return cast<i8>(a) / -1;}
+        i32 reassigned(i32 a,i32 b,i32 c){i32 d=b;if(d<=0){return 0;}d=c;return a/d;}
+        i32 bad(){return -2147483648 % -1;}
+    """)
+    direct, other = [report(cc, path, "--strict", status=1) for cc in (cli, zero)]
+    assert sites(direct) == sites(other) and occurrences(direct) == occurrences(other)
+
+    def outcomes(data):
+        return {(g["function"], g["kind"]): g["status"] for g in data["obligations"]}
+
+    outcomes_by_site = outcomes(direct)
+    assert outcomes_by_site == outcomes(other)
+    assert outcomes_by_site["bad", "division overflow"] == "refuted"
+    for call, code in [("opp -2147483648 -1", b"T0001"), ("zero 1 0", b"T0002"),
+                       ("trick 0 0", b"T0002"), ("casted -128", b"T0001"),
+                       ("reassigned 5 1 0", b"T0002")]:
+        kind = "nonzero divisor" if code == b"T0002" else "division overflow"
+        assert outcomes_by_site[call.split()[0], kind] == "unknown"
+        results = [subprocess.run([cc, "eval", path, *call.split()], capture_output=True,
+                                  timeout=10) for cc in (cli, zero)]
+        assert all(r.returncode == 101 and r.stderr.startswith(code) for r in results)
+        assert results[0].stderr == results[1].stderr
+
+    # For any x the sole disallowed y for the first obligation is 0.
+    # For the second take x = -128 and test y = -1. Exercise both
+    # operand orders and polarities around each relevant boundary.
+    ops = {"<": operator.lt, "<=": operator.le, "==": operator.eq, "!=": operator.ne}
+    source = "module bounds;\n"
+    expected = {}
+    plan = itertools.product(ops, (-2, -1, 0, 1), (False, True), (False, True))
+    for i, (op, n, swap, negate) in enumerate(plan):
+        a, b = (n, "y") if swap else ("y", n)
+        cond = f"{'!' if negate else ''}({a} {op} {b})"
+        math = "%" if i % 2 else "/"
+        source += f"i8 f{i}(i8 x,i8 y){{if({cond}){{return x{math}y;}}return 0;}}\n"
+        for kind, target in [("nonzero divisor", 0), ("division overflow", -1)]:
+            holds = ops[op](n, target) if swap else ops[op](target, n)
+            expected[f"f{i}", kind] = "unknown" if holds != negate else "proved"
+    path.write_text(source)
+    assert outcomes(report(cli, path)) == expected
+
+
 def signed_guards(path, report, cli):
     """Check every i8 pair that can reach an addition under 96 guard shapes."""
     import itertools
@@ -708,6 +793,7 @@ def exercise(folder, cli, zero):
     slice_results(path, compare, denied)
     midpoint_bounds(path, report, cli, denied)
     byte_offsets(path, report, cli)
+    signed_divisions(path, report, cli, zero)
     signed_guards(path, report, cli)
     # A verified interval justifies both endpoints, not an arbitrary
     # postcondition, another call or a tighter type. The input may be
