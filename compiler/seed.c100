@@ -10070,9 +10070,10 @@ void certName(i32 token) {
 const i32 CERT_PRODUCT = 26;
 const i32 CERT_FUSED = 27;
 const i32 CERT_SEPARATE = 28;
+const i32 CERT_LINKED = 29;
 
 bool certNumerical(i32 rule) {
-    return rule==CERT_PRODUCT || rule==CERT_FUSED || rule==CERT_SEPARATE;
+    return rule==CERT_PRODUCT || rule==CERT_FUSED || rule==CERT_SEPARATE || rule==CERT_LINKED;
 }
 
 i32 certAccuracy(i32 s) {
@@ -10105,9 +10106,21 @@ i32 certNumericalGoal(i32 s) {
         box=io_get(LEFT,box);
         if (kind(root)==FUSED) { rule=CERT_FUSED; }
         else {
-            // A helper product needs an independently bound child proof.
-            if (kind(root)!=43 || kind(io_get(LEFT,root))!=42) { return 0; }
-            rule=CERT_SEPARATE;
+            if (kind(root)!=43 || !productRef(io_get(RIGHT,root),z)) { return 0; }
+            i32 mul = io_get(LEFT,root);
+            if (kind(mul)==42) { rule=CERT_SEPARATE; }
+            else {
+                // Single-source proofs can bind one ordinary local
+                // product. Never serialize a call as an inline multiply.
+                if (!directProduct(mul,ty,x,y)) { return 0; }
+                i32 helper = io_get(LEFT,io_get(LEFT,mul));
+                i32 child = certAccuracy(helper);
+                if (child==0 || helper>=io_get(CERT_STATE,CERT_EOF) ||
+                    kind(io_get(OPERAND,child))!=42) { return 0; }
+                certSet(7,helper);
+                certSet(8,child);
+                rule=CERT_LINKED;
+            }
         }
     } else {
         if (count!=2 || kind(root)!=42) { return 0; }
@@ -10127,10 +10140,40 @@ void certUnsigned(u64 n) {
     certByte(48+cast<i32>(n%10));
 }
 
-void certNumericHeader(i32 rule, i32 width) {
+void certModule() {
+    i32 t = 2;
+    while (kind(t)!=59) { certName(t); t=t+1; }
+}
+
+// Dependency signatures bind the original modifiers separately from
+// the resolved effect summaries. In particular, #pure implies an
+// empty effect set but does not spell an explicit #noalloc modifier.
+void certSignature(i32 s) {
+    i32 t = io_get(ARITY,s+1);
+    i32 flags = 0;
+    while (t<s) {
+        i32 k = kind(t);
+        if (k==PUB) { flags=flags+1; }
+        if (k==PURE) { flags=flags+2; }
+        if (k==NOALLOC) { flags=flags+4; }
+        if (k==TERMINATES) { flags=flags+8; }
+        if (k==NOBLOCK) { flags=flags+256; }
+        if (k==EFFECTS) { flags=flags+512; }
+        t=t+1;
+    }
+    /* signature  */ certText(7342511875962828019); certText(32); certNumber(flags);
+    certByte(32); certNumber(declaredBound(s));
+    certByte(32); certNumber(inferredBound(s));
+}
+
+void certNumericHeader(i32 rule, i32 width, i32 q) {
     if (rule==CERT_PRODUCT) { /* \nforall x y f */ certText(8665404409214923530); certText(214449312); }
     else { /* \nforall x y z f */ certText(8665404409214923530); certText(3513539640480); }
     certNumber(width); /*  result f */ certText(7368402906274953504); certNumber(width);
+    if (rule==CERT_LINKED) {
+        certByte(10);
+        certSignature(io_get(CERT_STATE,CERT_FUNCTION));
+    }
     if (rule==CERT_PRODUCT) {
         /* \nrequires finite(x)&&finite(y)\n */ certText(8343986276377655562); certText(8669877499533620000); certText(7343584795282740009); certText(21658792);
         /* requires abs(x)<=1000&&abs(y)<=1000\n */ certText(2371030401997894386); certText(3565427378855145825); certText(2947477357894309936); certText(747810306925729017);
@@ -10141,19 +10184,33 @@ void certNumericHeader(i32 rule, i32 width) {
         /* requires abs(x)<= */ certText(2371030401997894386); certText(34605270996676961); certNumber(certGoal(3));
         /* &&abs(y)<= */ certText(4347070159460520742); certText(61); certNumber(certGoal(4));
         /* &&abs(z)<= */ certText(4347074557507031846); certText(61); certNumber(certGoal(5));
+        if (rule==CERT_LINKED) {
+            /* \ncall p  */ certText(18508108449477002); certModule(); certByte(32); certName(certGoal(7));
+            /*  x y\nreturn add-rne(p,z)\n */ certText(8496488819680885792); certText(7990713013976446834); certText(45422057624677);
+        }
         if (rule==CERT_FUSED) { /* \nreturn fma-rne(x,y,z)\n */ certText(7368376724156414218); certText(3238267554041131245); certText(2772342393); }
-        else { /* \nreturn add-rne(mul-rne(x,y),z)\n */ certText(7008088753966774538); certText(8492279469322236516); certText(8744267843855226604); certText(2772342313); }
+        if (rule==CERT_SEPARATE) { /* \nreturn add-rne(mul-rne(x,y),z)\n */ certText(7008088753966774538); certText(8492279469322236516); certText(8744267843855226604); certText(2772342313); }
         /* ensures finite(result)\n */ certText(7368398266909390693); certText(8343984038706050921); certText(2772252277);
         /* ensures abs(real(result)-(real(x)*real(y)+real(z)))<=rational( */ certText(7008110296719751013); certText(8237562067730184674); certText(8237283070669847013); certText(7342179451521413349); certText(7046947433005856353); certText(8249170970116265068); certText(22996349817092705);
     }
-    certUnsigned(certNumerator()); certByte(44); certUnsigned(certDenominator());
-    /* )\ngoals finite-inputs exact-product-range  */ certText(7368398502851364137); certText(8132838395553150825); certText(8414843714649520757); certText(3308333380075829293); certText(1126841430258);
+    certUnsigned(magnitude(io_get(LEFT,q),0)); certByte(44); certUnsigned(magnitude(valueType(q),0));
+    /* )\ngoals  */ certText(18523910982714665);
+    if (rule==CERT_LINKED) { /* product-replayed argument-binding callee-preconditions  */ certText(8240412074855627120); certText(7008044327859075173); certText(7087490943929906162); certText(7045462973358880617); certText(7191064992936457836); certText(8349039631533684591); certText(32); }
+    /* finite-inputs exact-product-range  */ certText(7985646503068415206); certText(7188839199984663280); certText(8414930991241238260); certText(144235703073069);
     if (rule==CERT_FUSED) { /* exact-sum-range single-rounding  */ certText(7920650247569177701); certText(7630930854328957229); certText(7992692601188463598); certText(8807757028); }
-    if (rule==CERT_SEPARATE) { /* rounded-product-range sum-range two-roundings  */ certText(8096226582212737010); certText(7053964841013819378); certText(8240381906325697518); certText(3305606538604443489); certText(8345094579529021426); certText(32); }
+    if (rule==CERT_SEPARATE || rule==CERT_LINKED) { /* rounded-product-range sum-range two-roundings  */ certText(8096226582212737010); certText(7053964841013819378); certText(8240381906325697518); certText(3305606538604443489); certText(8345094579529021426); certText(32); }
     /* finite-result absolute-error\ndependencies nearest-even-gradual-v1  */ certText(7342194706307855590); certText(8063566533141150451); certText(8063074092829194988); certText(7334599278900872562); certText(7046929482686034414); certText(7983715741614273266); certText(3303820984326075309); certText(530678);
     if (rule==CERT_PRODUCT) { /* dyadic-grid-v1\n */ certText(8272750907630320868); certText(356998935145); }
     if (rule==CERT_FUSED) { /* dyadic-fused-grid-v1\n */ certText(8488360739790683364); certText(3299352466687603443); certText(170230); }
     if (rule==CERT_SEPARATE) { /* dyadic-two-grids-v1\n */ certText(8640357227214437604); certText(8528638084128560879); certText(1329); }
+    if (rule==CERT_LINKED) {
+        /* dyadic-product-link-v1\n */ certText(8277817457211112676); certText(7985921655840797295); certText(2789054187);
+        /* C100-DEPENDENCY 1\nprofile strict-ieee-v1 x86_64-pc-linux-gnu\n */ certText(5017315798743259331); certText(748304301751886414); certText(8305085654822025584); certText(7335138315546032500); certText(6876121153555764965); certText(7985921651303471670); certText(48030299159669);
+        /* rule ieee-product-v1\nmodule  */ certText(7335122762399955698); certText(3308333380075829293); certText(7339133630240954614); certText(32); certModule();
+        /* \nfunction  */ certText(7989288596422882058); certText(32); certName(certGoal(7));
+        certNumericHeader(CERT_PRODUCT,width,certGoal(8));
+        certSignature(certGoal(7)); certByte(10);
+    }
 }
 
 void certOrderName(i32 n, bool threeNames) {
@@ -10236,11 +10293,11 @@ void certHeader(i32 s, i32 width, i32 divisor) {
     if (rule==CERT_PRODUCT) { /* ieee-product-v1 */ certText(7268752086508597993); certText(1715398849013); }
     if (rule==CERT_FUSED) { /* ieee-fma-v1 */ certText(3297680781244723945); certText(6390); }
     if (rule==CERT_SEPARATE) { /* ieee-mul-add-v1 */ certText(3303908655622615785); certText(1715398586977); }
+    if (rule==CERT_LINKED) { /* ieee-product-add-v1 */ certText(7268752086508597993); certText(8528572111138927093); certText(49); }
     /* \nmodule  */ certText(18462343677343370);
-    i32 t = 2;
-    while (kind(t)!=59) { certName(t); t=t+1; }
+    certModule();
     /* \nfunction  */ certText(7989288596422882058); certText(32); certName(s);
-    if (certNumerical(rule)) { certNumericHeader(rule,width); return; }
+    if (certNumerical(rule)) { certNumericHeader(rule,width,certGoal(6)); return; }
     if (rule!=CERT_QUOTIENT) {
         certOrderHeader(rule,integerWidth(io_get(SYMBOL,s))<0,width);
         return;
@@ -10338,8 +10395,16 @@ void certRows() {
     if (rule==CERT_CLAMP) { count=8; }
     if (rule==CERT_QUOTIENT) { count=5; }
     if (rule==CERT_SELECT || rule==CERT_PRODUCT) { count=2; }
-    i32 row = 0;
-    while (row < count) {
+    if (rule==CERT_LINKED) { count=6; }
+    i32 positionIndex = 0;
+    while (positionIndex < count) {
+        i32 row = positionIndex;
+        if (rule==CERT_LINKED) {
+            // The child goes first on the wire. Keep caller rows at
+            // indices 0..3 in memory so the sum checker stays shared.
+            row=(positionIndex+4)%6;
+            if (row>=4) { /* prd  */ certText(68761968); } else { /* pad  */ certText(68759792); }
+        }
         if (rule==CERT_PRODUCT) { /* prd  */ certText(68761968); }
         if (rule==CERT_FUSED) { /* fma  */ certText(68712166); }
         if (rule==CERT_SEPARATE) { /* mad  */ certText(68759789); }
@@ -10355,7 +10420,7 @@ void certRows() {
             if (j == 3) { certByte(10); } else { certByte(32); }
             j = j+1;
         }
-        row = row+1;
+        positionIndex = positionIndex+1;
     }
 }
 
@@ -10587,6 +10652,13 @@ void certNumericDerive(i32 rule, i32 width) {
         certOffer(1,precision-1,bias,precision-1-top,precision-top);
         return;
     }
+    if (rule==CERT_LINKED) {
+        certOffer(3,1,0,1,2);
+        certOffer(4,1000,1000,1000000,19);
+        i32 bias = 127;
+        if (width==64) { bias=1023; }
+        certOffer(5,precision-1,bias,precision-20,precision-19);
+    }
     i32 sum = product+c;
     i32 last = binade(cast<u64>(sum));
     i32 p = precision-top;
@@ -10610,13 +10682,13 @@ bool certBinade(i32 radius, i32 exponent) {
     return lower<=r && r<2*lower;
 }
 
-bool certProductCheck(i32 ty, ProductGrid g, u64 n, u64 d) {
-    if (certGoal(3)!=1000 || certGoal(4)!=1000 || certField(0,0)!=1000 ||
-        certField(0,1)!=1000 || certField(0,2)!=1000000 ||
-        !certBinade(1000000,certField(0,3))) { return false; }
-    i32 spacing = g.fraction-certField(0,3);
-    if (certField(1,0)!=g.fraction || certField(1,1)!=g.bias ||
-        certField(1,2)!=spacing || certField(1,3)!=spacing+1) { return false; }
+bool certProductCheck(i32 ty, ProductGrid g, u64 n, u64 d, i32 row) {
+    if (certField(row,0)!=1000 ||
+        certField(row,1)!=1000 || certField(row,2)!=1000000 ||
+        !certBinade(1000000,certField(row,3))) { return false; }
+    i32 spacing = g.fraction-certField(row,3);
+    if (certField(row+1,0)!=g.fraction || certField(row+1,1)!=g.bias ||
+        certField(row+1,2)!=spacing || certField(row+1,3)!=spacing+1) { return false; }
     return compareError(n,d,1,spacing+1)==1 && productReplay(ty,n,d)==1;
 }
 
@@ -10626,7 +10698,20 @@ bool certNumericCheck(i32 rule, i32 width) {
     auto g = productGrid(ty);
     u64 n = certNumerator();
     u64 d = certDenominator();
-    if (rule==CERT_PRODUCT) { return certProductCheck(ty,g,n,d); }
+    if (rule==CERT_PRODUCT) {
+        return certGoal(3)==1000 && certGoal(4)==1000 && certProductCheck(ty,g,n,d,0);
+    }
+    if (rule==CERT_LINKED) {
+        // Check the child's own exact fraction and grid before using
+        // its result. The verified 1,000 bounds cover the caller box.
+        i32 helper = certGoal(7);
+        i32 q = certGoal(8);
+        if (io_get(SYMBOL,helper)!=ty || certAccuracy(helper)!=q ||
+            certField(3,0)!=1 || certField(3,1)!=0 || certField(3,2)!=1 || certField(3,3)!=2 ||
+            !certProductCheck(ty,g,magnitude(io_get(LEFT,q),0),magnitude(valueType(q),0),4)) {
+            return false;
+        }
+    }
     i32 i = 0;
     while (i<3) {
         i32 radius = certField(0,i);
@@ -10651,7 +10736,7 @@ bool certNumericCheck(i32 rule, i32 width) {
     if (fused) {
         if (certField(0,3)!=1) { return false; }
     } else {
-        if (rule!=CERT_SEPARATE || certField(0,3)!=2) { return false; }
+        if ((rule!=CERT_SEPARATE && rule!=CERT_LINKED) || certField(0,3)!=2) { return false; }
         exponent=p;
         units=powerTwo(p-z)+1;
     }
@@ -10670,7 +10755,22 @@ bool certReplay(i32 rule, i32 width, i32 divisor) {
     return false;
 }
 
+void certReportName(i32 s) {
+    i32 i = start(s);
+    while (i<finish(s)) { irByte(io_read(i)); i=i+1; }
+}
+
 void certNumericReport(i32 rule) {
+    if (rule==CERT_LINKED) {
+        i32 q = certGoal(8);
+        /* ,"dependencies":[{"module":" */ irText4(7334599278900875564,8914568798438846958,4198928697784006306,34);
+        i32 t = 2;
+        while (kind(t)!=59) { certReportName(t); t=t+1; }
+        /* ","function":" */ irText2(7631788786376545826,9249011567); certReportName(certGoal(7));
+        /* ","rule":"ieee-product-v1","absoluteError":{"numerator":" */ irText6(4198928697812096546,8063063387622962338,3189894007137827556,7343637504760262818,2519457327325428037,8277566702258715374); irText(564514);
+        irMagnitude(magnitude(io_get(LEFT,q),0));
+        /* ","denominator":" */ irText2(7627900908961568290,19396584181412078); irMagnitude(magnitude(valueType(q),0)); /* "}}] */ irText(197099170);
+    }
     /* ,"absoluteError":{"numerator":" */ irText4(8425024886981284140,8895888644592411365,8064125687671125794,72257906); irMagnitude(certNumerator());
     /* ","denominator":" */ irText2(7627900908961568290,19396584181412078); irMagnitude(certDenominator()); /* "} */ irText(16034);
     if (rule==CERT_PRODUCT) {
@@ -10683,13 +10783,16 @@ void certNumericReport(i32 rule) {
         /* ,"productRadius": */ irText2(8414930991241236780,32804613878526162); irNum(certField(1,0));
         /* ,"sumRadius": */ irText2(7622771826841407788,122206709); irNum(certField(1,1));
         /* ,"errorEnclosure":" */ irText3(7965684113033744684,4198928903973893731,34); irNum(certField(2,2)); irByte(47); irMagnitude(powerTwo(certField(2,3)));
-        /* ","checked":["finite-inputs","exact-product-range", */ irText6(7338491547910444578,7628437177754358116,8352443958439932660,3308332698227480098,8240412074855627120,1521168807777);
+        /* ","checked":[ */ irText2(7338491547910444578,191795556);
+        if (rule==CERT_LINKED) { /* "product-replayed","argument-binding","callee-preconditions", */ irText6(3308333380075829282,2506701579124224754,7983676724516245804,7484321941390137076,7335153669247637026,7622829995160549421); irText(194713380189428); }
+        /* "finite-inputs","exact-product-range", */ irText5(7591828338731807522,7297152009639917678,7268752086540022008,7336287991741886965,5666);
         if (rule==CERT_FUSED) { /* "exact-sum-range","single-rounding", */ irText4(8495679671684182690,3190122207569024749,8240346409658382754,3190131242844273391); }
         else { /* "rounded-product-range","sum-range","two-roundings", */ irText6(3299334395495446818,8240412074855627120,8495628801831204705,3190122207569024749,7992692601209616930,194713365492964); }
         /* "finite-result","absolute-error"], */ irText4(8240346685073158946,7008921633739864549,7303597965797226978,196718869870962);
     }
     /* "trusted":["frontend","goal reconstruction","C100 stream checker", */ irText6(2506701412176280098,7343606822290894266,7837318033013518958,8280377499846277408,2474881338411135477,7342507425977342147); irText2(7338491547910420193,725362);
     /* "nearest-even-gradual-v1", */ irText3(3308403202792716066,7260870477941930853,24921046930632949);
+    if (rule==CERT_LINKED) { /* "dyadic-product-link-v1"], */ irText3(8096222321577980450,7627047893596714994,25179997908727278); }
     if (rule==CERT_PRODUCT) { /* "dyadic-grid-v1"], */ irText2(7447703975236629026,3223039732316976370); }
     if (rule==CERT_FUSED) { /* "dyadic-fused-grid-v1"], */ irText3(7375646381198701090,7265374077548329461,1536865106733); }
     if (rule==CERT_SEPARATE) { /* "dyadic-two-grids-v1"], */ irText3(8384452697729692194,3307774419592247287,12006758646); }
@@ -10707,9 +10810,9 @@ void certReport(i32 s, i32 width, i32 divisor) {
     if (rule==CERT_PRODUCT) { /* "profile":"strict-ieee-v1","rule":"ieee-product-v1", */ irText6(2507294766995912738,3308332971527557434,3189894007106401001,7585443954667911458,8487525628113416933,194695679146595); }
     if (rule==CERT_FUSED) { /* "profile":"strict-ieee-v1","rule":"ieee-fma-v1", */ irText6(2507294766995912738,3308332971527557434,3189894007106401001,7585443954667911458,8528559227578970853,725297); }
     if (rule==CERT_SEPARATE) { /* "profile":"strict-ieee-v1","rule":"ieee-mul-add-v1", */ irText6(2507294766995912738,3308332971527557434,3189894007106401001,7585443954667911458,7015398408051061477,194695679144548); }
+    if (rule==CERT_LINKED) { /* "profile":"strict-ieee-v1","rule":"ieee-product-add-v1", */ irText6(2507294766995912738,3308332971527557434,3189894007106401001,7585443954667911458,8487525628113416933,3597451577476741731); irText(5666); }
     /* "function":" */ irText2(7989288596422882082,564514);
-    i32 i = start(s);
-    while (i < finish(s)) { irByte(io_read(i)); i = i+1; }
+    certReportName(s);
     /* ","start": */ irText2(2515765133463557666,58); irNum(start(io_get(ARITY,s+1)));
     /* ,"end": */ irText(256282004640044); irNum(finish(io_get(VALUE,s+1)));
     /* ,"width": */ irText(4198942162248651052); irNum(width);

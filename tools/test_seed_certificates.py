@@ -234,12 +234,48 @@ def check_ieee(issue, replay, interchange):
                      (b"real(x)", b"real(y)")):
         changed = product_src.replace(old, new, 1)
         assert issue(changed, "product", 1) == replay(changed, good, "product", 1)
-    # A direct call has an extra dependency. Never certify it as an
-    # ordinary two-rounding expression just because its bound is valid.
-    child = product_src.split(b";", 1)[1]
-    linked = multiply_add.replace(b"return x * y + z;", b"return product(x,y) + z;")+child
-    assert issue(linked, "separate", 1).startswith(b"E0700")
-    assert replay(linked, issue(multiply_add, "separate"), "separate", 1).startswith(b"E0700")
+    # A helper call requires its own evidence and ordered argument binding.
+    linked = local_product()
+    good = interchange(linked, "blend")
+    assert good.count(b"C100-DEPENDENCY") == 1
+    reject_rows(linked, "blend", good, b"prd ", 2)
+    reject_rows(linked, "blend", good, b"pad ", 4)
+    dep = good.index(b"C100-DEPENDENCY")
+    prd = good.index(b"prd ")
+    pad = good.index(b"pad ")
+    for bad in (good[:dep]+good[pad:], good[:prd]+good[pad:], good[:pad],
+                good[:prd]+good[pad:]+good[prd:pad], good[:pad]+good[prd:],
+                good.replace(b"call p product_add product x y", b"call p product_add product y x"),
+                good.replace(b"product-replayed", b"assumed"),
+                good.replace(b"signature 3 0 0", b"signature 1 0 0", 1),
+                good[:dep]+good[dep:].replace(b"signature 3 0 0", b"signature 1 0 0"),
+                good.replace(b"1000000000)", b"999999999)")):
+        assert bad != good and replay(linked, bad, "blend", 1).startswith(b"E0700")
+    for attr in (b"", b"#pure", b"pub #noalloc", b"pub #noblock", b"#effects(io)",
+                 b"pub #pure #terminates #noblock #noalloc"):
+        data = linked.replace(b"pub #pure", attr)
+        interchange(data, "blend")
+        assert replay(data, good, "blend", 1).startswith(b"E0700")
+    for data in (linked.replace(b"product(x, y)", b"product(y, x)"),
+                 linked.replace(b"return x * y;", b"return y * x;"),
+                 linked.replace(b"1000000000)", b"17179869185)")):
+        assert issue(data, "blend", 1) == replay(data, good, "blend", 1)
+    for data in (linked.replace(b"1000000000)", b"999999999)"),
+                 linked.replace(b"product(x, y)", b"x*y"),
+                 linked.replace(b"product(", b"other(")):
+        interchange(data, "blend")
+        assert replay(data, good, "blend", 1).startswith(b"E0700")
+    single = linked.replace(b"f64", b"f32").replace(b"1000000000)", b"32)").replace(
+        b"8589934592)", b"16)")
+    interchange(single, "blend")
+    assert replay(single, good, "blend", 1).startswith(b"E0700")
+
+
+def local_product():
+    caller = (ROOT / "examples/numerical/product_add.c100").read_bytes()
+    helper = (ROOT / "examples/numerical/accuracy.c100").read_bytes()
+    local = caller.replace(b"import accuracy;", b"").replace(b"accuracy.product", b"product")
+    return local + helper.split(b";", 1)[1]
 
 
 def guarded_ieee(stream):
@@ -284,6 +320,16 @@ def guarded_ieee(stream):
             finally:
                 if proc.poll() is None:
                     proc.kill()
+
+        # A complete caller proof cannot authorize a changed child.
+        linked = local_product()
+        src.write_bytes(linked)
+        good = run(tmp, stream, "--certify", "blend", data=linked)
+        for cert, expected in ((good, 0), (good.replace(b"prd 52", b"prd 23"), 1)):
+            proof.write_bytes(cert)
+            p = subprocess.run([stream, "--live", src, "--require-cert", "blend", proof],
+                               input=b"quit\n", capture_output=True, env={"PATH": ""}, timeout=10)
+            assert p.returncode == expected and json.loads(p.stdout)["ok"] == (expected == 0)
 
 
 def exercise(folder, stream, zero):
