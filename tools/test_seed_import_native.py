@@ -677,6 +677,53 @@ int main(int argc,char **argv) {
     return source, caller
 
 
+def export_guard_faults(work, stream):
+    # Only this test module has a selector. Force each checked failure
+    # at the original branch, preserving the ordinary condition. Even
+    # failures in the final view must unwind to the C caller with the
+    # exact trap number and without publishing either output.
+    source = b"module guards;pub i32 touch(slice_mut<i32> x){x[0]=12;return 42;}"
+    (work/"c100.h").write_bytes(clean(stream, "--c-api-header", data=source, isolated=True))
+    module = clean(stream, "--c-api", data=source, isolated=True)
+    faults = []
+
+    def inject(match):
+        condition, targets, index, trap = match.groups()
+        assert len(faults) == int(index)
+        faults.append(int(trap))
+        return (b"%selector"+index+b" = load i32, ptr @forced\n"
+                b"%good"+index+b" = icmp ne i32 %selector"+index+b", "+index+b"\n"
+                b"%pass"+index+b" = and i1 "+condition+b", %good"+index+b"\n"
+                b"br i1 %pass"+index+targets)
+
+    pattern = (rb"br i1 (%x\d+)(, label %b\d+, label %b\d+\nb\d+:\n"
+               rb"%failure(\d+) = call i64 @guard\(i1 false, i32 (\d+),)")
+    modified = re.sub(pattern, inject, module) + b"@forced = global i32 0\n"
+    assert faults == [11, 1, 1, 1, 2, 1, 1, 1, 1, 9]
+    host, obj, exe = work/"trap.c", work/"trap.o", work/"trap"
+    host.write_text("""#include "c100.h"
+#include <assert.h>
+extern int32_t forced;
+int main(void) {
+    const int codes[]={11,1,1,1,2,1,1,1,1,9};
+    int32_t value=23, out=7;
+    for(forced=0;forced<10;++forced) {
+        assert(c100_guards_touch(&value,1,&out)==codes[forced]);
+        assert(value==23 && out==7);
+    }
+    assert(!c100_guards_touch(&value,1,&out) && value==12 && out==42);
+    return 0;
+}
+""")
+    for level in ("0", "2"):
+        unit = modified
+        if level=="2" and OPT:
+            unit = clean(OPT, "-passes=default<O2>", "-S", "-o", "-", "-", data=unit)
+        clean(LLC, "-filetype=obj", "-relocation-model=pic", "-O="+level, "-o", obj, "-", data=unit)
+        clean(CC, *WARNINGS, "-O"+level, host, obj, "-o", exe)
+        clean(exe, isolated=True)
+
+
 def installed_views(work, cli, stream, zero):
     work.mkdir()
     source, caller = view_cases()
@@ -696,7 +743,8 @@ def installed_views(work, cli, stream, zero):
         assert not clean("nm", "-u", dest/"libc100.so")
         clean(CC, *WARNINGS, "-O"+level, "-I", oracle, host, dest/"libc100.so", "-pthread", "-o", client)
         clean(client, "mapping-pressure", isolated=True)
-    print("Installed borrowed views passed register, alias, rollback, mapping and resource checks")
+    export_guard_faults(work, stream)
+    print("Installed borrowed views passed register, alias, rollback, guard and resource checks")
 
 
 def installed_exports(work, cli, stream, zero):

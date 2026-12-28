@@ -87,6 +87,32 @@ parallel maps, async tasks and foreign imports throughout the graph.
 Unsupported declarations never trigger a fallback. A private helper can still use a supported local
 array, record, tagged value or closure.
 
+### Checked export ranges
+
+Direct libraries with borrowed views use `claimExport` from
+[tools/pack-ir.c100](../tools/pack-ir.c100). It checks the result and
+each view against an invocation-local table of up to 65 ranges. The
+policy bounds counts, strides and staging charges before arithmetic,
+checks the address and alignment for nonempty ranges, then compares
+half-open byte intervals. The C stride includes padding. An empty view
+records `[0,0)` and contributes no cells. Only a successful check saves
+a range. A failure returns the first applicable ABI error before mapping
+scratch storage or loading caller data.
+
+The policy uses integer addresses only for validation. Private callbacks
+read and write the table. The LLVM adapter retains the original caller
+pointers for staging and publication, handles mapping and cleanup, and
+keeps the success check before output stores. A library with no borrowed
+views uses the existing direct result check.
+
+The [packer](seed-parallel-map.md#regenerate-the-checked-functions)
+retains the policy's guards and source spans. The private guard returns
+the trap number with bit 32 set. Only values from 0 through 1,048,576
+are valid staging offsets. On failure the wrapper returns the low 32
+bits, preserving both negative ABI errors and positive trap numbers.
+Tests force each guard failure in a separate test module, check both
+caller outputs and repeat the call successfully at O0 and O2.
+
 ### Standalone producer
 
 The [standalone command](direct-dist.md#build-a-c-library)

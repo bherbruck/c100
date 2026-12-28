@@ -715,6 +715,45 @@ bool consumeTask(usize child,usize caller,usize destination,usize words,
     return true;
 }
 
+// C exports reserve one row per result or view before reading caller
+// storage. Only the private adapter can touch the table or a real pointer.
+// The table records unsigned half-open byte intervals and an exclusive bit.
+type RangePart = fn(usize table,usize row,usize column)->usize;
+type SaveRange = fn(usize table,usize row,usize lo,usize hi,bool exclusive)->void;
+isize claimExport(usize table,usize slot,usize used,usize base,usize count,
+                  usize size,usize mask,usize width,bool exclusive,
+                  RangePart part,SaveRange commit) {
+    // Zero staging width denotes the result, always reserved first.
+    isize error=-3;
+    if (width==0) {
+        if (slot!=0 || used!=0 || count!=1 || !exclusive) { return -1; }
+        error=-1;
+    }
+    if (table==0 || slot>64 || used>1048576 || count>1048576) { return error; }
+    if (size==0 || size>512 || width>64) { return error; }
+    if (mask!=0 && mask!=1 && mask!=3 && mask!=7) { return error; }
+    usize total=used+count*width;
+    if (total>1048576) { return error; }
+    usize lo=0;
+    usize hi=0;
+    if (count!=0) {
+        if (base==0 || base%(mask+1)!=0) { return error; }
+        usize bytes=count*size;
+        if (base>18446744073709551615-bytes) { return error; }
+        lo=base;
+        hi=base+bytes;
+    }
+    usize row=0;
+    while (row<slot) {
+        if ((exclusive || part(table,row,2)!=0) &&
+            lo<part(table,row,1) && part(table,row,0)<hi) { return -4; }
+        row=row+1;
+    }
+    isize offset=cast<isize>(total);
+    commit(table,slot,lo,hi,exclusive);
+    return offset;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -826,12 +865,13 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the thirty-six leading scalar policy functions
+// checked --compiler output. Only the thirty-seven leading scalar policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
 // @socks15, @cells16, @reaps17, @gates18, @stops19, @works20..21, @doors22
-// @slots23..25, @waits26..27, @buddy28..30, @steps31..32 and @joins33..35.
+// @slots23..25, @waits26..27, @buddy28..30, @steps31..32, @joins33..35,
+// and @range36 for library exports.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -892,6 +932,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+done\n */ 749126337728032559)) { return 20; }
     if (bytesAt(p+4,/* //+join\n */ 751654115060952879)) { return 21; }
     if (bytesAt(p+4,/* //+take\n */ 749122979332042543)) { return 22; }
+    if (bytesAt(p+4,/* //+args\n */ 753059303655157551)) { return 23; }
     return 0;
 }
 
@@ -903,6 +944,98 @@ i32 functionID(i32 p) {
     if (bytesAt(p+16,/* i64 @f */ 112425604232809) && digitAt(p+22)) { return p+21; }
     if (bytesAt(p+16,/* i1 @f */ 439162515817) && digitAt(p+21)) { return p+20; }
     return 0;
+}
+
+// Only claimExport crosses a C library boundary. Its ten checked
+// failures must return to the caller. Require the compiler's exact
+// depth, arithmetic and conversion guard shapes, including the two
+// adjacent labels, before adapting the failure terminator. Other
+// policies use the ordinary process or worker guard.
+i32 policyText(i32 n,u64 text) {
+    while (text!=0) {
+        i32 ignored=io_set(0,n,cast<i32>(text%256));
+        n=n+1;
+        text=text/256;
+    }
+    return n;
+}
+
+i32 policyDigits(i32 p) {
+    i32 next=p;
+    while (digitAt(next)) { next=next+1; }
+    if (next==p || next-p>8 || (next>p+1 && io_read(p)==48)) { return 0; }
+    return next;
+}
+
+i32 policyNumber(i32 p) {
+    i32 end=policyDigits(p);
+    if (end==0) { return -1; }
+    i32 value=0;
+    while (p<end) {
+        value=value*10+(io_read(p)-48);
+        p=p+1;
+    }
+    return value;
+}
+
+// Require the exact internal scalar signature before inserting the
+// library frame warning. The two pointer arguments are private callbacks.
+i32 exportSignature(i32 name) {
+    i32 p=policyDigits(name+1);
+    if (p==0 || !bytesAt(p,/* (i32 %de */ 7306005315713198376) || !bytesAt(p+8,/* pth */ 6845552)) { return 0; }
+    p=p+11;
+    i32 i=0;
+    while (i<11) {
+        if (i<8) {
+            if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
+            p=p+8;
+        } else {
+            if (i==8) {
+                if (!bytesAt(p,/* , i1 %p */ 31566017589747756)) { return 0; }
+                p=p+7;
+            } else {
+                if (!bytesAt(p,/* , ptr %p */ 8080900782338089004)) { return 0; }
+                p=p+8;
+            }
+        }
+        p=policyDigits(p);
+        if (p==0) { return 0; }
+        i=i+1;
+    }
+    if (!bytesAt(p,/* ) "no-bu */ 8458373006767562793) ||
+        !bytesAt(p+8,/* iltins"  */ 2315540076474690665) ||
+        !bytesAt(p+16,/* {\n */ 2683)) { return 0; }
+    return p+15;
+}
+
+i32 exportGuard(i32 branch,i32 label,i32 call,i32 index) {
+    if (index>=10 || !bytesAt(branch,/* br i1 %x */ 8657361255278867042)) { return 0; }
+    i32 cond=policyNumber(branch+8);
+    i32 p=policyDigits(branch+8);
+    if (cond<0 || !(bytesAt(p,/* , label  */ 2336353779914121260) && bytesAt(p+8,/* %b */ 25125))) { return 0; }
+    if (policyNumber(p+10)!=cond+1) { return 0; }
+    p=policyDigits(p+10);
+    if (!(bytesAt(p,/* , label  */ 2336353779914121260) && bytesAt(p+8,/* %b */ 25125)) || policyNumber(p+10)!=cond+2) { return 0; }
+    if (policyDigits(p+10)!=label-1 || io_read(label)!=98 || policyNumber(label+1)!=cond+2 ||
+        policyDigits(label+1)!=call-2 || io_read(call-2)!=58) { return 0; }
+    p=call;
+    if (!bytesAt(p,/* call voi */ 7597420978027389283) ||
+        !bytesAt(p+8,/* d @guard */ 7237954708009132132) ||
+        !bytesAt(p+16,/* (i1 fals */ 8317129703101131048) ||
+        !bytesAt(p+24,/* e, i32  */ 9062395643178085)) { return 0; }
+    p=p+31;
+    const i32[10] codes=[11,1,1,1,2,1,1,1,1,9];
+    if (policyNumber(p)!=codes[cast<usize>(index)]) { return 0; }
+    p=policyDigits(p);
+    if (!bytesAt(p,/* , i32  */ 35399982981164)) { return 0; }
+    i32 start=policyNumber(p+6);
+    p=policyDigits(p+6);
+    if (start<0 || !bytesAt(p,/* , i32  */ 35399982981164)) { return 0; }
+    i32 last=policyNumber(p+6);
+    p=policyDigits(p+6);
+    if (last<start || last>4194304 || !(bytesAt(p,/* )\nunreac */ 7161116424649640489) && bytesAt(p+8,/* hable\nb */ 27595978444005736))) { return 0; }
+    if (policyNumber(p+15)!=cond+1 || !bytesAt(policyDigits(p+15),/* :\n */ 2618)) { return 0; }
+    return p+2;
 }
 
 i32 policyBytes(i32 p,i32 policy) {
@@ -930,6 +1063,7 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==20) { first=32; limit=33; prefix=495806936179; }
     if (policy==21) { first=33; limit=35; prefix=495773642602; }
     if (policy==22) { first=35; limit=36; prefix=495773642602; }
+    if (policy==23) { first=36; limit=37; prefix=435526984050; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -953,11 +1087,56 @@ i32 policyBytes(i32 p,i32 policy) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32))) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36)) { return -1; }
+        i32 guards=0;
+        i32 branch=0;
+        i32 label=0;
+        i32 extension=0;
+        if (index==36) {
+            extension=exportSignature(f);
+            if (extension==0) { return -1; }
+        }
         while (true) {
             bool end=io_read(p)==125 && io_read(p+1)==10;
+            if (index==36 && bytesAt(p,/* call voi */ 7597420978027389283) && bytesAt(p+8,/* d @guard */ 7237954708009132132)) {
+                i32 after=exportGuard(branch,label,p,guards);
+                if (after==0 || n>262016) { return -1; }
+                // Replace the original call and unreachable with an
+                // i64-returning guard followed by ret. Copy the exact
+                // arguments, including the two source offsets.
+                n=policyText(n,/* %failure */ 7310034253660644901);
+                i32 ignored=io_set(0,n,48+guards);
+                n=n+1;
+                n=policyText(n,/*  = call  */ 2336361472229129504);
+                n=policyText(n,/* i64  */ 540292713);
+                p=p+10;
+                while (p<after) {
+                    ignored=io_set(0,n,io_read(p));
+                    n=n+1;
+                    p=p+1;
+                }
+                n=policyText(n,/* ret i64  */ 2320539533146613106);
+                n=policyText(n,/* %failure */ 7310034253660644901);
+                ignored=io_set(0,n,48+guards);
+                ignored=io_set(0,n+1,10);
+                n=n+2;
+                p=p+12; // Skip the verified unreachable and newline.
+                guards=guards+1;
+                branch=0;
+                label=0;
+                continue;
+            }
+            branch=label;
+            label=p;
             while (true) {
                 if (n>=262136) { return -1; }
+                if (p==extension) {
+                    if (n>262100) { return -1; }
+                    n=policyText(n,/*  "warn-s */ 8299411125854216736);
+                    n=policyText(n,/* tack-siz */ 8820707984094224756);
+                    n=policyText(n,/* e"="8192 */ 3618977892731265637);
+                    n=policyText(n,/* " */ 34);
+                }
                 if (p==f) {
                     // Runtime group + ordinal. Reset the output above
                     // when skipping earlier groups in the same module.
@@ -983,7 +1162,7 @@ i32 policyBytes(i32 p,i32 policy) {
                 if (byte!=10 && (byte<32 || byte>126)) { return -1; }
                 // Forbid links to user functions or packer data. Only the
                 // internal guard and LLVM intrinsics are shared.
-                if (byte==64 && p+1!=f && !bytesAt(p,/* @guard( */ 11369441492559680) &&
+                if (byte==64 && p+1!=f && (index==36 || !bytesAt(p,/* @guard( */ 11369441492559680)) &&
                     !bytesAt(p,/* @llvm. */ 51047673130048)) { return -1; }
                 i32 stored=io_set(0,n,byte);
                 n=n+1;
@@ -992,6 +1171,7 @@ i32 policyBytes(i32 p,i32 policy) {
             }
             if (end) { break; }
         }
+        if (index==36 && guards!=10) { return -1; }
         index=index+1;
     }
     while (p<total) {
@@ -1016,7 +1196,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[22] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[23] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -1083,7 +1263,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=22)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=23)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
