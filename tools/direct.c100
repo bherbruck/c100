@@ -38,6 +38,10 @@ const i32 TRANSFORM_ARM = 23;
 const i32 EVAL = 24;
 const i32 LOOPBACK = 25;
 const i32 LIVE = 26;
+const i32 PROVE = 27;
+const i32 REPLAY = 28;
+const i32 CERTIFY = 29;
+const i32 JSON = 30;
 
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
@@ -61,6 +65,14 @@ i32 keyword(i32 start, i32 end) {
     if (size == 16 && a == 45045108 && b == 105110117 && c == 120045108 &&
         triple(start+9,end) == 111111112 && triple(start+12,end) == 98097099 &&
         triple(start+15,end) == 107000000) { return LOOPBACK; }
+    // prove
+    if (size == 5 && a == 112114111 && b == 118101000) { return PROVE; }
+    // replay-proof
+    if (size == 12 && a == 114101112 && b == 108097121 && c == 45112114 && triple(start+9,end) == 111111102) { return REPLAY; }
+    // --certify
+    if (size == 9 && a == 45045099 && b == 101114116 && c == 105102121) { return CERTIFY; }
+    // --json
+    if (size == 6 && a == 45045106 && b == 115111110) { return JSON; }
     // live
     if (size == 4 && a == 108105118 && b == 101000000) { return LIVE; }
     // eval
@@ -163,6 +175,9 @@ const i32 NET_PINNED = 35;
 const i32 NET_LOCK = 36;
 const i32 NET_GRANT = 37;
 const i32 VM_LIVE = 38;
+const i32 ISSUE_CERT = 39;
+const i32 VERIFY_CERT = 40;
+const i32 PRINT_CERT = 41;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -495,12 +510,54 @@ i32 streamPlan(i32 command, i32 cursor) {
     return io_finish();
 }
 
+// Issuance snapshots the source, emits evidence and replays it before
+// publication. Neither the file name nor the target becomes a shell word.
+i32 certificatePlan(i32 command, i32 cursor) {
+    bool issue = command == PROVE;
+    i32 end = limit(cursor+1);
+    if (end < 0) { return 2; }
+    if (issue) {
+        i32 flag = end+1;
+        end = limit(flag);
+        if (end < 0 || keyword(flag,end) != CERTIFY) { return 2; }
+    }
+    i32 name = end+1;
+    end = limit(name);
+    if (end < 0 || !taskName(name,end)) { return 2; }
+    i32 count = 4;
+    if (issue) {
+        i32 dest = end+1;
+        end = limit(dest);
+        if (end < 0 || keyword(dest,end) != OUTPUT) { return 2; }
+        count = 6;
+    }
+    end = limit(end+1);
+    if (end < 0) { return 2; }
+    bool report = io_read(end+1) > 0;
+    if (report) {
+        i32 json = end+1;
+        end = limit(json);
+        if (end < 0 || keyword(json,end) != JSON) { return 2; }
+        count = count+1;
+    }
+    if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
+    send(count); send(0);
+    if (issue) {
+        send(0); send(6); send(ISSUE_CERT); send(PUBLISH);
+        if (report) { send(PRINT_CERT); }
+    } else {
+        send(4); send(0); send(VERIFY_CERT);
+    }
+    return io_finish();
+}
+
 i32 main() {
     if (io_mode() == 2) { return exportPlan(); }
     if (io_mode() == 1) { return testResult(); }
     i32 end = limit(0);
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);
+    if (command == PROVE || command == REPLAY) { return certificatePlan(command,end); }
     if (command == LIVE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
     if (command == TEST) { return testPlan(end); }
     if (command < CHECK || command > RUN) { return 2; }

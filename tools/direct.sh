@@ -12,6 +12,8 @@ usage() {
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH)' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
+        'c100 prove FILE --certify NAME -o CERT [--json]' \
+        'c100 replay-proof FILE NAME CERT [--json]' \
         'c100 live FILE' \
         'c100 interpret FILE [--root DIR] [--locked PIN]' \
         'c100 tokens FILE' \
@@ -75,6 +77,11 @@ EOF
             pick "$inputarg" "$@"
             if [ "$inputmode" = 13 ]; then script=$selected; else runtime_arg=$selected; fi
         fi ;;
+esac
+proof_target=
+case $actions in
+    '39 '*) proof_target=$4 ;;
+    40) proof_target=$3 ;;
 esac
 pin=
 if [ "$pinarg" != 0 ]; then
@@ -278,6 +285,17 @@ perform() {
             35) scratch; compile --linux-loopback-project-locked > "$work/module.ll" ;;
             36) scratch; compile --linux-loopback-lock > "$work/product" ;;
             38) exec "$bin/c100-ir" --live "$source" ;;
+            39)
+                scratch
+                cat < "$source" > "$work/source"
+                "$bin/c100-ir" --certify "$proof_target" < "$work/source" > "$work/product"
+                { cat "$work/source"; printf '\000'; cat "$work/product"; } > "$work/request"
+                "$bin/c100-ir" --replay-proof "$proof_target" < "$work/request" > "$work/report" ;;
+            40)
+                scratch
+                { cat < "$source"; printf '\000'; cat < "$pin"; } > "$work/request"
+                "$bin/c100-ir" --replay-proof "$proof_target" < "$work/request" ;;
+            41) cat "$work/report" ;;
             *) fail 'unknown command action' ;;
         esac
     done
