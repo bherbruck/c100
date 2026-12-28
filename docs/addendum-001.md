@@ -17,7 +17,7 @@ The [function body cache](live.md#publication-and-reuse) can replay eligible typ
 
 ## Extension gates
 
-Stage zero 0.38 supports synchronous and cooperative async execution. The baseline
+Stage zero 0.39 supports synchronous and cooperative async execution. The baseline
 self-hosting corpus is unchanged. These additional tests run under `make test`.
 
 | Slice | Implemented behavior | Tests |
@@ -32,9 +32,9 @@ self-hosting corpus is unchanged. These additional tests run under `make test`.
 | G | [Async messages](stream.md) over scripts, standard input or files, cooperative cancellation, virtual timers, seed exploration, replay and shrinking. | [Hosted input](../tools/test_stdin.py), [schedule checks](../tools/test_schedule.py), [async metadata](../tools/test_async_metadata.py) |
 | H | Native LLVM coroutines and interpreter parity on Linux x86-64. Freestanding and hosted linkage checks. | [Pending-task measurements](../bench/pending-results.md), [layout probes](../tools/test_abi.py) |
 
-Stages 1–3 now implement a [cooperative subset](seed-async.md). The [self-hosting suite](../tools/test_seed_async.py) checks all five async examples and rejected escapes.
+Stages 1–3 now implement a [cooperative subset](seed-async.md). The [self-hosting suite](../tools/test_seed_async.py) checks all six async examples and rejected escapes.
 
-The [task profile](tasks.md) supports scripted streams, Linux standard input and an explicit regular file. A [bounded byte FIFO](channels.md) supports a single coordinator.
+The [task profile](tasks.md) supports scripted streams, Linux standard input and an explicit regular file. A [bounded byte FIFO](channels.md) supports a single coordinator. [Cooperative yields and bounded backoff](tasks.md#yielding-and-planning-retries) use explicit scheduler calls.
 General event adapters, parallel task migration, owner-carrying tagged
 payloads, the wider hosted and protocol libraries and a general C callback
 interface remain outside this release. The [AArch64 profile](freestanding.md)

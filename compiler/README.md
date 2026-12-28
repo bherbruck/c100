@@ -535,7 +535,7 @@ name. It refuses symlinks at every imported path component, duplicate
 physical files and output paths that would overwrite an input. It performs
 no network lookup. Stages 1–3 resolve `std.*` against the installed library
 beside the compiler's binary directory. A project cannot substitute its
-own standard library. The installed `std.base64`, `std.channels`, `std.compress`, `std.core`, `std.csv`,
+own standard library. The installed `std.async`, `std.base64`, `std.channels`, `std.compress`, `std.core`, `std.csv`,
 `std.http`, `std.io`, `std.json`, `std.math`, `std.mem`, `std.position`, `std.search`,
 `std.slice`, `std.stream`, `std.text`, `std.url`, `std.utf8` and `std.ws` sources fit the
 seed profile.
@@ -763,7 +763,12 @@ verifier supports unit increments and decrements, midpoints with
 positive literal divisors, reads from named slices and early returns.
 A `break` bypasses the next invariant and condition. The verifier
 discards both at that loop's exit. Short-circuit conditions and
-checked sums support the guarded strides in
+checked sums support guarded addition across `u8`, `u16`, `u32`,
+`u64` and `usize`. With `x <= cap` and `y <= cap - x`, both `x+y` and
+`y+x` fit the type of `cap`. The verifier records the unsigned type
+with each sum. A proof that 254 + 2 fits a `u32` cannot justify adding
+the same values in `u8`. See [capped backoff](../std/math.c100) and
+the guarded strides in
 [UTF-16 positions](../std/position.c100).
 
 Marked helpers whose contracts have already been checked can supply a

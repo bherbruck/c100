@@ -63,7 +63,7 @@ def libraries(tmp):
             else:
                 assert row['certificate']=='unsupported' and not proof.exists()
                 assert {k:v for k,v in row.items() if k not in ('start','end')}==single
-    assert (total,checked)==(138,25),(total,checked)
+    assert (total,checked)==(140,25),(total,checked)
     print(f'Coverage matched {total} library declarations and {checked} independent replays')
 
 

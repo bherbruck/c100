@@ -1,6 +1,6 @@
 # Cooperative tasks
 
-Stage zero 0.38 runs a single-threaded executor on Linux x86-64. The
+Stage zero 0.39 runs a single-threaded executor on Linux x86-64. The
 interpreter, LLVM backend and [self-hosted C99 backend](seed-async.md) use the same [scheduler](../runtime/task.c).
 Every run owns its queue and virtual clock. The default byte source is a script. Ordinary
 synchronous programs still use `i32 main()` and do not link the task object.
@@ -92,6 +92,40 @@ build/c100 run examples/stream.c100 --async packet --input-hex 0443313030 --trac
 The first trace ends with value 42 and one cancellation request. The
 second parses a four-byte payload using the same [library function](../std/text.c100)
 as the [freestanding program](../examples/packet.c100).
+
+## Yielding and planning retries
+
+[std.async](../std/async.c100) provides `yield_turns(n)`. It checks for
+cancellation, yields to the ready queue up to `n` times and checks the
+request again after each resume. Zero turns only checks the cancellation
+flag. A normal return is `Ok(n)`. A cancellation request observed by
+this task gives `Err(async.WaitError.Cancelled)`. A parent must still
+join the task. Cancellation does not automatically transfer to children.
+
+[std.math.backoff](../std/math.c100) computes the smaller of a cap and
+an initial delay doubled once per retry. All arguments are `u32`. The
+first retry uses zero doublings. An initial delay of zero stays zero.
+For a positive delay the function either finishes or saturates after at
+most 32 doublings, even with a retry count of 4,294,967,295. The caller
+decides how many times to retry and whether to sleep.
+
+```sh
+build/c100 run examples/retry.c100 --async example --trace
+build/c100 prove std/math.c100 --strict
+build/c100 prove std/async.c100 --strict
+```
+
+The [example](../examples/retry.c100) yields once, tries an operation
+that returns `None` twice, and waits two and four virtual ticks before
+successive retries. It checks that the third attempt returns 42. The
+trace ends at clock 6 with value 0. A ready-queue turn and a virtual
+clock tick are different. Neither implies a wall-clock duration.
+
+Strict checking verifies arithmetic and stated invariants. Executor
+progress and a caller's timer deadline remain separate obligations.
+The [execution tests](../tools/test_async_helpers.py) compare 200
+delay calculations with an arbitrary-precision oracle and check
+cancellation before the first turn and on the last resume.
 
 ## Hosted file input
 

@@ -180,6 +180,7 @@
 - docs/0.36.md
 - docs/0.37.md
 - docs/0.38.md
+- docs/0.39.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -225,6 +226,7 @@
 - docs/mcp.md
 - docs/order-certificate.md
 - docs/position.md
+- docs/predicate-certificate.md
 - docs/proof-cache.md
 - docs/proof-inventory.md
 - docs/read-certificate.md
@@ -287,6 +289,7 @@
 - examples/project/tests/range.c100
 - examples/quarter.c100
 - examples/regions.c100
+- examples/retry.c100
 - examples/seed_arrays.c100
 - examples/seed_dispatch.c100
 - examples/seed_enums.c100
@@ -317,6 +320,7 @@
 - spec/grammar.md
 - spec/language.md
 - std/README.md
+- std/async.c100
 - std/base64.c100
 - std/channels.c100
 - std/compress.c100
@@ -394,6 +398,7 @@
 - tools/test_affine_certificate.py
 - tools/test_arena.c
 - tools/test_async.py
+- tools/test_async_helpers.py
 - tools/test_async_metadata.py
 - tools/test_async_project.py
 - tools/test_async_sema.py
@@ -464,6 +469,8 @@
 - tools/test_packed.py
 - tools/test_patch.py
 - tools/test_position.py
+- tools/test_predicate_certificate.py
+- tools/test_project_bench.py
 - tools/test_project_check.py
 - tools/test_project_coverage.py
 - tools/test_project_doc.py
@@ -520,6 +527,7 @@
 - tools/test_seed_slices.py
 - tools/test_seed_std.py
 - tools/test_seed_structs.py
+- tools/test_seed_tagged_ownership.py
 - tools/test_seed_tags.py
 - tools/test_seed_termination.py
 - tools/test_seed_transform.py
