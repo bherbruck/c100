@@ -55,6 +55,17 @@ def compare(cli, zero):
         for body in ["return false;", "return missing();", "return @;"]:
             lib.write_text("module sub.value; pub i32 answer(){" + body + "}\n")
             check(*args, status=1)
+        for body in ("i32[2] v=[0,1]; missing", "return ; +;", "return ;",
+                     "missing(); return 0;", "1.23e-5;", "#prove(1.0==1.0);return 0;"):
+            src.write_text("module entry; i32 main(){" + body + "}")
+            check(*args, status=1)
+        for program in (
+            "T id<T>(T x){return x;} i32 main(){return id::<bool>(1);}",
+            "void grow<T>(){grow::<Option<T>>();} i32 main(){grow::<u8>();return 0;}",
+            "T f(T a){return a;} i32 main(){missing return 1;}",
+        ):
+            src.write_text("module entry;" + program)
+            check(*args, status=1)
         src.write_text("module entry; i32 main(){return false;}")
         check(*args, status=1)
         src.write_text("module entry; i32 main(){return 42;}")

@@ -123,6 +123,12 @@ void editorEdge(i32 offset, i32 low, i32 high) {
 }
 
 void fail(i32 code, i32 begin, i32 end) {
+    // Give syntax errors priority over secondary name and type failures.
+    // Only the failure path parses twice. Disable retry before entering it.
+    if ((code==301 || code==400) && reg(RETRY_SYNTAX)!=0) {
+        save(RETRY_SYNTAX,0);
+        syntaxRetry(reg(MODULE_ID));
+    }
     if (editorProject() && code > 0) {
         i32 n=io_get(CERT_STATE,EDITOR_EDGES);
         while (n>0) {
@@ -974,6 +980,7 @@ i32 internTag(i32 a, i32 b, i32 t) {
     i32 depth = payloadDepth(a);
     if (payloadDepth(b) > depth) { depth = payloadDepth(b); }
     i32 n = reg(TAG_COUNT);
+    if (depth>=32 && reg(EXPANDING_CALL)!=0) { badApplication(reg(EXPANDING_CALL)); }
     if (depth >= 32 || n >= 8192) { reject(200, t); }
     i32 k = TAG_BASE + n;
     i32 index = tagIndex(k);
@@ -3115,7 +3122,15 @@ i32 primary() {
 i32 argument(i32 param) {
     if (param == 0) { return tree(1); }
     i32 expected = namedType(param);
-    if (!callbackRef(expected)) { return tree(1); }
+    if (!callbackRef(expected)) {
+        i32 arg=tree(1);
+        // Boolean and numeric arguments cannot convert to one another.
+        // Diagnose the argument before checking the enclosing result.
+        i32 ty=valueType(arg);
+        if ((expected==BOOL && (ty==INT || floatHint(ty) || numberType(ty))) ||
+            (ty==BOOL && numberType(expected))) { reject(400,arg); }
+        return arg;
+    }
     i32 t = at();
     while (kind(t) == 40) { t = t + 1; }
     if (!erasure(t)) {
@@ -4277,6 +4292,7 @@ i32 emit(i32 root, i32 expected) {
         if (floatType(ty)) {
             i32 ignored = io_async(-3,-3);
             if (kind(t) == 37) { reject(400,t); }
+            if (reg(CLAUSE)==PROVE && reg(PROVE_SITE)!=0) { reject(700,reg(PROVE_SITE)); }
             if (reg(CLAUSE) == PROVE || reg(CLAUSE) == DECREASES ||
                 (terminating(reg(CURRENT)) && reg(SPECIAL_PROOF) == 0)) {
                 reject(700,t);
@@ -7144,7 +7160,9 @@ void theorem(i32 t) {
     set(END, t, finish(at() - 1));
     i32 tempCount = reg(TEMP);
     save(ALIAS_CHECK, 1);
+    save(PROVE_SITE,t);
     i32 checked = emit(root, BOOL);
+    save(PROVE_SITE,0);
     if (inventoryMode()) { ivNote(PROVE,t,root,t); }
     save(ALIAS_CHECK, 0);
     save(TEMP, tempCount);
@@ -7293,15 +7311,18 @@ bool localName(i32 t) {
     return kind(name) == ID && (!taskPrefix(t) || kind(name + 1) == 61);
 }
 
+bool scopeHead(i32 t) {
+    return kind(t)==ID && kind(t+1)==123 && word(t, /* scope */ 115099111,112101000)==1 &&
+        !(kind(t+2)==ID && kind(t+3)==58) && !(kind(t+2)==125 && kind(t+3)==59);
+}
+
 i32 statement() {
     i32 t = at();
     i32 k = peek();
     // A branch or loop needs a join analysis. Stop carrying scalar
     // snapshots across it. A later proof must fail closed.
     if (reg(POLLING)!=0 && (k==IF || k==WHILE || (k==ID && matchHead(t)))) { save(WRITES, -1); }
-    if (k == ID && kind(t + 1) == 123 && word(t, /* scope */ 115099111, 112101000) == 1 &&
-        !(kind(t + 2) == ID && kind(t + 3) == 58) &&
-        !(kind(t + 2) == 125 && kind(t + 3) == 59)) {
+    if (scopeHead(t)) {
         advance();
         if (reg(POLLING) == 0) {
             skipBlock();
@@ -7361,7 +7382,7 @@ i32 statement() {
         if (ty == VOID) {
             if (peek() != 59) { reject(400, at()); }
         } else {
-            if (peek() == 59) { reject(400, at()); }
+            if (peek() == 59) { fail(400,start(t),finish(at())); }
             i32 root = tree(1);
             save(LAST_EXPR, root);
             permitWait(root);
@@ -7684,7 +7705,8 @@ i32 valueStatement(i32 t, i32 k) {
         } else {
             if (peek() == 59 && valueType(target) != VOID &&
                 (kind(target) == WAIT || kind(target) == READ_BYTE ||
-                 kind(target) == BATCH || handle(valueType(target)))) {
+                 kind(target) == BATCH || handle(valueType(target)) ||
+                 valueType(target)==INT || floatHint(valueType(target)) || scalar(valueType(target)))) {
                 fail(400, start(t), finish(at()));
             }
             permitWait(target);
@@ -17244,6 +17266,10 @@ void collectTemplates() {
 // Hashing narrows the search. Equality still compares the whole tuple.
 const i32 ARG_BASE = 64;
 const i32 INSTANCE_BUCKETS = 96;
+// The 1024 generic hash heads end at register 1119.
+const i32 EXPANDING_CALL = 1120;
+const i32 RETRY_SYNTAX = 1121;
+const i32 PROVE_SITE = 1122;
 
 bool sameInstance(i32 item, i32 s) {
     if (io_get(SYMBOL, item) != s) { return false; }
@@ -17537,7 +17563,11 @@ void discoverCalls(i32 depth) {
             i32 t = at();
             if (peek() == 62 || peek() == 44) { reject(100, t); }
             if (count >= io_get(ARITY, s)) { fail(400, start(t), finish(typeEnd(t))); }
+            // Depth growth while specializing another template is an
+            // invalid application. Point at the whole triggering call.
+            if (depth>1) { save(EXPANDING_CALL,site); }
             i32 ty = readType();
+            save(EXPANDING_CALL,0);
             if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { fail(500, start(t), finish(at() - 1)); }
             if (ty == VOID) { reject(400, t); }
             if (!dataType(ty)) { reject(200, t); }
@@ -17802,6 +17832,7 @@ void syntaxArm() {
 }
 
 void syntaxStatement() {
+    if (scopeHead(at())) { advance(); syntaxBlock(); return; }
     if (peek()==123) { syntaxBlock(); return; }
     if (peek()==ID && matchHead(at())) {
         advance(); syntaxPredicate(); expect(123);
@@ -17844,6 +17875,38 @@ void syntaxBlock() {
     while (peek()!=125) { syntaxStatement(); }
     expect(125);
     leave();
+}
+
+// Recover original token kinds and endpoints after expression lowering
+// has overwritten them. Reuse the failed module's own lexer range. No
+// caller will resume compilation, emit code or reuse these partial trees.
+void syntaxRetry(i32 m) {
+    i32 pos=trivia(io_get(VALUE,m));
+    i32 t=m;
+    while (t<reg(LEX_NEXT)) {
+        i32 k=scan(t,pos);
+        set(KIND,t,k);
+        if (k==0) { break; }
+        pos=trivia(finish(t));
+        t=t+1;
+    }
+    save(DEPTH,0);
+    save(CURSOR,io_get(ARITY,m));
+    while (peek()!=0) {
+        if (peek()==PUB) { advance(); }
+        if (peek()==TYPE || peek()==ENUM || peek()==STRUCT) { skipType(); continue; }
+        if (peek()==CONST || peek()==C_IMPORT) {
+            while (peek()!=59 && peek()!=0) { advance(); }
+            expect(59);
+            continue;
+        }
+        // As in collectTemplates, ignore braces inside contracts.
+        while (peek()!=123 && peek()!=0) {
+            if (peek()==40) { skipGroup(); }
+            else { advance(); }
+        }
+        syntaxBlock();
+    }
 }
 
 void unusedTemplate(i32 s) {
@@ -18028,6 +18091,8 @@ void visitModules(Phase phase) {
         save(SOURCE_BASE, io_get(VALUE, m));
         save(SCOPE, io_get(SYMBOL, m));
         save(CURSOR, io_get(ARITY, m));
+        if (phase==Phase.Sequences || phase==Phase.Declarations ||
+            phase==Phase.Calls || phase==Phase.Bodies) { save(RETRY_SYNTAX,1); }
         if (phase == Phase.Types) { collectTypes(); }
         if (phase == Phase.Layouts) { resolveLayouts(false); }
         if (phase == Phase.Definitions) { resolveLayouts(true); }
@@ -18037,6 +18102,7 @@ void visitModules(Phase phase) {
         if (phase == Phase.Declarations) { collectDeclarations(); }
         if (phase == Phase.Calls) { discoverCalls(1); }
         if (phase == Phase.Bodies) { checkBodies(); }
+        save(RETRY_SYNTAX,0);
         set(SYMBOL, m, reg(SCOPE));
         m = io_get(LINK, m);
     }

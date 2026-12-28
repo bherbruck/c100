@@ -233,7 +233,7 @@ def exercise(tmp):
 
     path.write_text("module test;void grow<T>(){grow::<Option<T>>();}"
                     "i32 main(){grow::<u8>();return 0;}")
-    check(path, "E0200", STAGES[1:])
+    check(path, "E0400")
     reject_build(path, out)
     path.write_text("module host;void io_read<T>(){}i32 main(){io_read::<u8>();return 0;}")
     for cc in STAGES[1:]:
