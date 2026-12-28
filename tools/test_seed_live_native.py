@@ -2144,16 +2144,28 @@ async i32 answer(){
         assert expected["code"] == code
         # Live slots require named signatures. Borrowed payloads and
         # recursive aliases fail before the enclosing tag is formed.
-        inline = re.search(r"(Option|Result)<(?:i32,)?fn\(", text)
+        inline = re.search(r"(Option|Result)<(?:i32,)?(?:async )?fn\(", text)
         if inline and code in ("E0400", "E0600") and not text.startswith("type ", expected["start"]):
             start, end = inline.span(1)
             expected = {"code": "E0200", "start": start, "end": end}
         for args in (vm, compiled):
             diag = batch(args, "", 1)[0]["diagnostics"][0]
-            if "async " in body:
-                assert diag["code"] == "E0700", diag
+            if args is compiled and "async " in body:
+                # Native live rejects an async type at its marker and
+                # an async declaration at the name, before type checking.
+                token = "async" if "async fn" in body else "g"
+                at = text.index("async") if token == "async" else text.index("g(")
+                assert diag == {"code": "E0700", "start": at, "end": at+len(token)}, diag
             else:
                 assert all(diag[k] == expected[k] for k in ("code", "start", "end")), diag
+        if "Option<async fn" in body:
+            # Naming the payload admits it to the VM live layout. It
+            # must still reject a synchronous function at the use site.
+            source.write_text(text.replace("Option<async fn()->i32>",
+                                           "type Task=async fn()->i32;Option<Task>"))
+            ref = batch(hosted, "", 1)[0]["diagnostics"][0]
+            diag = batch(vm, "", 1)[0]["diagnostics"][0]
+            assert ref["code"] == code and all(diag[k] == ref[k] for k in ("code", "start", "end")), diag
 
 
 def tagged_reload(exe, source, tools):
