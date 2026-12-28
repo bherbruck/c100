@@ -353,7 +353,7 @@ def export_tests(folder):
 
     absent = folder / "unpublished"
     for options in (["--root", ".", "--root", "."], ["--locked", "missing"], ["--print-result"], ["--c-api"],
-                    ["--export", "add"], ["--opt", "1"]):
+                    ["--export", "add", "--export", "add"], ["--opt", "1"]):
         export(absent, *options, status=2)
     oversized = folder / "oversized.c100"
     with oversized.open("wb") as stream:
@@ -420,6 +420,15 @@ def export_tests(folder):
         export(dest, *args, src=path)
 
     interop.execution(folder, library)
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        # Reuse the stage-zero selector suite, including stale-signature
+        # links, imported C type diagnostics and private/generic refusals.
+        original = interop.C100
+        try:
+            interop.C100 = cli
+            interop.compatibility(Path(tmp), instantiate=True)
+        finally:
+            interop.C100 = original
     source.write_text("module scalar; pub f64 same(f64 x){return x;}"
                       "pub f32 sum(f32 a,f32 b){return a+b;}")
     dest = folder / "floating"
@@ -562,6 +571,95 @@ int main(void) {
         assert target.read_bytes() == before+b"\n"
         target.write_bytes(before)
     print("Standalone ABI 1 passed imported C calls, pin validation, root visibility and graph rollback")
+
+
+def export_selection(folder):
+    import test_interop as interop
+
+    cli = folder / "bin/c100"
+    engine = folder / "bin/c100-ir"
+    root = folder / "select $dir"
+    root.mkdir()
+    entry, helper = root / "main.c100", root / "helper.c100"
+    helper.write_text("module helper; pub i32 increment(i32 n){return n+1;}")
+    program = """module chosen; import helper;
+        pub i32 first(i32 n){return helper.increment(n);}
+        pub i32 first_more(i32 n){return n;}
+        pub i32 unsupported(slice<i32> a){return a[0];}
+        pub bool second(bool b){return !b;}
+        i32 private(){return 4;}
+    """
+    entry.write_text(program)
+    pins = root / "locks"
+    bad = root / "refused"
+    flags = ["--export", "second", "--export", "first"]
+
+    def run(*args, status=0):
+        env = dict(os.environ, C100_CC="/missing")
+        if status:
+            env.update(C100_LLC="/missing", C100_OPT="/missing", C100_LD="/missing")
+        r = subprocess.run([cli, *args], cwd=folder, env=env, capture_output=True, timeout=30)
+        assert r.returncode == status and (not r.stdout or args[0]=="emit-llvm" and not status), (args,r)
+        assert not bad.exists() and not list(root.glob(".c100.*"))
+        return r
+
+    lock = ("lock", "--project", root, "--entry", "--c-api")
+    run(*lock, *flags, "-o", pins)
+    run(*lock, "--export", "first", "--verify", pins)
+    run(*lock, "--export", "missing", "--verify", pins, status=1)
+    graph = ("build", "--project", root, "--locked", pins)
+    file = ("build", entry, "--locked", pins / "main.c100.lock")
+    client = root / "client.c"
+    client.write_text("""#include "c100.h"
+#include <assert.h>
+int main(void) {
+    int32_t n=17;
+    bool flag=true;
+    assert(c100_chosen_first(INT32_MAX,&n)==1 && n==17);
+    assert(!c100_chosen_first(41,&n) && n==42);
+    assert(!c100_chosen_second(true,&flag) && !flag);
+    return 0;
+}
+""")
+    for level, args in [("0", graph), ("2", file)]:
+        dest = root / level
+        run(*args, "--export", "second", "--c-api", "-o", dest, "--opt", level, "--export", "first")
+        header = (dest / "c100.h").read_bytes()
+        assert header.index(b"c100_chosen_first(") < header.index(b"c100_chosen_second(")
+        assert all(n not in header for n in (b"first_more",b"unsupported",b"increment",b"private"))
+        names = interop.run("nm", "-D", "--defined-only", dest / "libc100.so").stdout.splitlines()
+        assert {line.split()[-1] for line in names} == {"c100abi1_chosen_first_ii", "c100abi1_chosen_second_bb"}
+        interop.link(client, root / "caller", dest)
+        interop.run(root / "caller")
+    assert (root / "0/c100.h").read_bytes()==(root / "2/c100.h").read_bytes()
+    for name in ["missing", "increment", "private", "unsupported", "chosen.first", "fir",
+                 "first second", "first\nsecond", "$(touch injected)", "*"]:
+        run(*graph, "--export", "first", "--export", name, "--c-api", "-o", bad, status=1)
+    assert not (folder / "injected").exists()
+    for extra in [[], ["--print-result"], ["--c-api", "--export", "first"],
+                  ["--c-api", "--export"], ["--c-api", "--export", ""]]:
+        run(*graph, "--export", "first", "-o", bad, *extra, status=2)
+    helper.write_text(helper.read_text()+"\n")
+    assert run(*graph, "--export", "first", "--c-api", "-o", bad, status=1).stderr.startswith(b"E0304 ")
+    helper.write_text(helper.read_text().rstrip())
+    for suffix in ["pub i32 wrong(){return true;}", "void invalid(){#prove(false);}",
+                   "void forbidden(){auto p=alloc(0);free(p);}"]:
+        entry.write_text(program+suffix)
+        run(*file, "--c-api", *flags, "-o", bad, status=1)
+    # Check the exact selector bound, including direct raw calls without the planner.
+    names = [f"x{i}" for i in range(65)]
+    entry.write_text("module many;"+"".join(f"pub i32 {n}(){{return 0;}}" for n in names))
+    options = [arg for n in names[:64] for arg in ("--export", n)]
+    run("build",entry,"--c-api",*options,"-o",root/"full")
+    run("build",entry,"--c-api",*options,"--export",names[-1],"-o",bad,status=2)
+    ir = run("emit-llvm",entry,"--export","x1","--c-api").stdout
+    assert ir.count(b"define i32 @c100abi1_")==1 and b"@c100abi1_many_x1_i(" in ir
+    run("emit-llvm",entry,"--export","x1",status=2)
+    for mode in ["--c-api", "--c-api-header"]:
+        for words in [["x1","x1"], [""], names]:
+            raw = subprocess.run([engine,mode,*words], input=entry.read_bytes(), capture_output=True, timeout=10)
+            assert raw.returncode==2 and not raw.stdout, (mode,words,raw.returncode)
+    print("Standalone ABI selection passed C callers, exact symbols, graph checks and selector bounds")
 
 
 def certificate_cache(folder):
@@ -1279,3 +1377,4 @@ if __name__ == "__main__":
         exercise_optimizer(folder)
         export_tests(folder)
         export_projects(folder)
+        export_selection(folder)
