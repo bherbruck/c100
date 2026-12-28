@@ -13,8 +13,8 @@
  * axiom, source offset or verdict in the artifact can establish a premise. */
 enum { GOAL=1, STEP, CAP=8192 };
 /* Numeric tags are shared with the constructor and replay kernel. Each
- * family has a fixed number of four-field evidence rows. */
-typedef enum { UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN } Rule;
+ * family fixes the row count from its rule and typed goal. */
+typedef enum { UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION } Rule;
 typedef struct {
     const char *name, *profile, *row;
     unsigned rows, fields;
@@ -40,7 +40,10 @@ static const RuleInfo rules[]={
     [SCAN]={"slice-scan-v1","checked-slice-v1","ind",8,6,
         "[\"invariant-entry\",\"variant-bounds\",\"index-safe\",\"invariant-step\","
         "\"add-safe\",\"strict-decrease\",\"early-bound\",\"exit-bound\",\"termination\"]",
-        "shared-slice-usize-v1","linear-induction-v1"}
+        "shared-slice-usize-v1","linear-induction-v1"},
+    [PARTITION]={"byte-partition-v1","checked-byte-v1","cut",0,26,
+        "[\"byte-coverage\",\"first-exit\",\"range\"]",
+        "unsigned-byte-v1","finite-partition-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -69,7 +72,7 @@ typedef struct {
     bool hit;
     unsigned steps[8][4];
     /* Per-rule source fields, including comparison and return binders. */
-    unsigned branch[9];
+    unsigned branch[26];
     Rule rule;
     bool signed_type, explicit_else;
 } ProofData;
@@ -315,11 +318,54 @@ static bool slice_scan(Node *fn,ProofData *d) {
     return true;
 }
 
-static bool reconstruct(Node *fn,ProofData *d) {
-    return quotient(fn,d) || select_range(fn,d) || select_pair(fn,d) || slice_scan(fn,d);
+/* Up to seven literal cuts followed by a default return. Store each
+ * operator separately so even equivalent < and <= edits rebind the goal.
+ * Unused fields are zero in a fresh ProofData. No source claim or cut
+ * ordering is assumed merely because the program type-checks. */
+static bool byte_partition(Node *fn,ProofData *d) {
+    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC) ||
+        !(fn->flags&F_PURE) || !(fn->flags&F_TERMINATES) ||
+        !fn->params || fn->params->next || fn->params->type->kind!=TY_INT ||
+        strcmp(fn->params->type->name,"u8")) return false;
+    Type *t=fn->type->elem;
+    if (t->kind!=TY_INT || t->is_signed || (!integer_width(t) && strcmp(t->name,"usize")))
+        return false;
+    Node *post=fn->clauses;
+    if (!post || post->kind!=N_ENSURES || post->next || !op(post->left,"&&")) return false;
+    Node *lo=post->left->left,*hi=post->left->right;
+    unsigned *r=d->branch;
+    if (!op(lo,"<=") || !ref(lo->right,NULL) || !scan_literal(lo->left,t,&r[1]) ||
+        !op(hi,"<=") || !ref(hi->left,NULL) || !scan_literal(hi->right,t,&r[2])) return false;
+    r[3]=!strcmp(t->name,"usize");
+    Node *n=fn->body ? fn->body->body : NULL;
+    unsigned at=4;
+    while (n && n->kind==N_IF) {
+        if (at>=25 || n->other || !n->body ||
+            (!op(n->left,"<") && !op(n->left,"<=")) || !ref(n->left->left,fn->params) ||
+            !scan_literal(n->left->right,fn->params->type,&r[at+1])) return false;
+        Node *ret=n->body->body;
+        if (!ret || ret->next || ret->kind!=N_RETURN ||
+            !scan_literal(ret->left,t,&r[at+2])) return false;
+        r[at]=op(n->left,"<=");
+        at+=3;
+        n=n->next;
+    }
+    if (at==4 || !n || n->next || n->kind!=N_RETURN || !scan_literal(n->left,t,&r[at]))
+        return false;
+    r[0]=(at-4)/3;
+    d->width=t->bits;
+    d->rule=PARTITION;
+    return true;
 }
 
-static unsigned rows(ProofData *d) { return rules[d->rule].rows; }
+static bool reconstruct(Node *fn,ProofData *d) {
+    return quotient(fn,d) || select_range(fn,d) || select_pair(fn,d) || slice_scan(fn,d) ||
+           byte_partition(fn,d);
+}
+
+static unsigned rows(ProofData *d) {
+    return d->rule==PARTITION ? d->branch[0]+1 : rules[d->rule].rows;
+}
 
 static uint32_t read_fact(void *data, unsigned id, const uint64_t *args) {
     ProofData *d=data;
@@ -520,6 +566,24 @@ static int goal(char *header,const char *format,const char *module,const char *n
             "strict-decrease early-bound exit-bound termination\n",
             sign,d->width,sign,d->width,r[5],r[0],comparisons[r[1]],comparisons[r[2]],
             r[3],r[4] ? "a.len" : "i");
+        break;
+    case PARTITION:
+        n=snprintf(body,space,"forall b u8 result %s%u\nrequires true\n",
+                   r[3] ? "usize" : "u",d->width);
+        for (unsigned i=0;i<r[0];i++) {
+            if (n<0 || (size_t)n>=space) return -1;
+            unsigned at=4+3*i;
+            int part=snprintf(body+n,space-n,"if b%s%u return %u\n",
+                              comparisons[r[at]],r[at+1],r[at+2]);
+            if (part<0) return -1;
+            n+=part;
+        }
+        if (n<0 || (size_t)n>=space) return -1;
+        int last=snprintf(body+n,space-n,
+            "return %u\nensures %u<=result<=%u\ngoals byte-coverage first-exit range\n",
+            r[4+3*r[0]],r[1],r[2]);
+        if (last<0) return -1;
+        n+=last;
         break;
     default: return -1;
     }

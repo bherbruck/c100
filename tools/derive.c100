@@ -65,7 +65,23 @@ i32 scan() {
     return io_offer(4,1,7,io_goal(7));
 }
 
+// Convert each literal cut into a proposed half-open interval. The
+// checker independently evaluates all 256 inputs against the typed goal.
+i32 partition() {
+    i32 begin = 0;
+    i32 row = 0;
+    while (row < io_goal(3)) {
+        i32 at = 7 + 3*row;
+        i32 end = io_goal(at+1) + io_goal(at);
+        if (io_offer(begin,end,row,io_goal(at+2)) != 0) { return 2; }
+        begin = end;
+        row = row + 1;
+    }
+    return io_offer(begin,256,row,io_goal(7 + 3*row));
+}
+
 i32 main() {
+    if (io_goal(2) == 7) { return partition(); }
     if (io_goal(2) == 6) { return scan(); }
     if (io_goal(2) == 5) {
         if (offer_choice(0) != 0) { return 2; }
