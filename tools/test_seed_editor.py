@@ -30,6 +30,9 @@ def session(args, folder, direct):
             assert caps["textDocumentSync"] == 2 and caps["positionEncoding"] == "utf-16"
             if direct:
                 assert not caps["diagnosticProvider"]["interFileDependencies"]
+                assert "experimental" not in caps
+                c.send(dict(id=800, method="c100/capabilities", params={}))
+                assert c.receive()["error"]["code"] == -32601
             c.notify("initialized")
             uri = (folder / "test.c100").as_uri()
             other = (folder / "second.c100").as_uri()
@@ -576,6 +579,8 @@ def graph_session(driver, folder, zero, trace):
                 c.request("initialize", rootUri=folder.as_uri())
                 c.notify("initialized")
                 c.open(uri, source)
+                if direct:
+                    assert c.request("c100/describe", id="std.slice.is_empty")["ok"]
 
                 def ask(method, **kw):
                     return c.request("textDocument/"+method, textDocument=doc, **kw)
@@ -750,13 +755,115 @@ def graph_session(driver, folder, zero, trace):
         exercise([zero.resolve(), "lsp"], False)
 
 
+def catalogue_session(driver, folder):
+    """All test_service discovery cases against the same installed CLI."""
+    home = driver.parent.parent
+    example = home / "examples/quarter.c100"
+    saved = example.read_bytes()
+    arm = "aarch64-linux-gnu"
+    cases = [
+        ("search", {"query": "empty slice borrowed"}),
+        ("describe", {"id": "std.slice.is_empty"}),
+        ("examples", {"id": "std.math"}),
+        ("capabilities", {}),
+        ("capabilities", {"target": "wasm32"}),
+        ("describe", {"id": "std.fs.read"}),
+        ("describe", {"id": "std.real.sqrt"}),
+        ("examples", {"id": "std.real"}),
+        ("search", {"query": "read file"}),
+        ("capabilities", {"target": arm}),
+        ("describe", {"id": "std.real.sqrt", "target": arm}),
+        ("describe", {"id": "std.slice.is_empty", "target": arm}),
+        ("examples", {"id": "std.math", "target": arm}),
+        ("examples", {"id": '../outside-"🌙"\\\n.c100'}),
+        ("search", {"query": "--check", "target": '--flag=é"\\\t'}),
+    ]
+    expected = []
+    for method, params in cases:
+        args = [driver, method, "--json"]
+        if "target" in params:
+            args += ["--target="+params["target"]]
+        if method != "capabilities":
+            args += ["--", params.get("id") or params["query"]]
+        result = subprocess.run(args, env={"PATH": ""}, capture_output=True, timeout=30)
+        obj = json.loads(result.stdout)
+        assert result.returncode == int(not obj["ok"]) and not result.stderr
+        expected.append(obj)
+    assert [row["id"] for row in expected[0]["matches"]] == ["std.slice.is_empty"]
+    assert expected[2]["examples"][0]["id"] == "examples/quarter.c100"
+    assert expected[6]["result"] == "f64" and expected[7]["examples"][0]["id"] == "examples/radical.c100"
+    assert not expected[8]["matches"] and not expected[10]["ok"] and expected[11]["ok"]
+
+    args = [driver, "lsp"]
+    with subprocess.Popen(args, cwd=folder, env={"PATH": ""}, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            c = Client(proc)
+            caps = c.request("initialize")["capabilities"]
+            assert caps["experimental"]["c100"] == {"schema": 1, "methods": [
+                "c100/search", "c100/describe", "c100/examples", "c100/capabilities"]}
+            # A request cannot open a file, rerun the scanner, change the
+            # profile of the next request or displace a live document.
+            example.write_text("invalid replacement")
+            doc = dict(uri=(folder / "untitled.c100").as_uri())
+            c.open(doc["uri"], "module demo; i32 main(){return 2;}")
+            c.notify("c100/search", query="ignored")
+            for (method, params), want in zip(cases, expected):
+                assert c.request("c100/"+method, **params) == want, (method, params)
+            for method, params in [
+                ("examples", {}), ("describe", {"id": 0}),
+                ("describe", {"id": "x", "file": "../secret.c100"}),
+                ("search", {"query": "x", "scope": "server"}),
+                ("search", {"query": "x"*4097}), ("search", {"query": "\t "}),
+                ("search", {"query": "x\0y"}), ("search", ["math"]),
+                ("capabilities", {"target": {}}), ("capabilities", {"query": "x"}),
+                ("capabilities", {"target": "\0"}), ("capabilities", {"target": "🌙"*1025}),
+            ]:
+                c.send(dict(id="bad", method="c100/"+method, params=params))
+                reply = c.receive()
+                assert reply["id"] == "bad" and reply["error"]["code"] == -32602, reply
+            c.send(b'{"jsonrpc":"2.0","id":99,"method":"c100/search",'
+                   b'"params":{"query":"x","qu\\u0065ry":"y"}}')
+            assert c.receive()["error"]["code"] == -32602
+            assert not c.request("c100/search", query="x"*4096)["matches"]
+            assert c.request("c100/capabilities") == expected[3]
+            assert c.request("textDocument/documentSymbol", textDocument=doc)[0]["name"] == "main"
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            example.write_bytes(saved)
+    # A fresh launch must validate the complete catalogue before it
+    # answers initialize. A missing startup frame cannot mean raw mode.
+    start = frame(dict(id=1, method="initialize"))
+    try:
+        example.write_text("invalid replacement")
+        command(args, start, status=2)
+        example.unlink()
+        example.symlink_to(ROOT / "examples/quarter.c100")
+        command(args, start, status=2)
+    finally:
+        example.unlink(missing_ok=True)
+        example.write_bytes(saved)
+    for data in (b"", b"[]\n", b"[[],[]]\n", b"[]\n[]\n", b"x"*400001):
+        command(["/bin/sh", "-c", 'exec "$1" --lsp-library "$2" 9<&0 </dev/null',
+                 "bad-snapshot", driver.with_name("c100-lsp"), driver.with_name("c100-ir")],
+                data, status=2)
+
+
 def entry_session(exe, stream, folder, level, tools, zero, trace):
     """Exercise the installed command with launcher-selected grants."""
     package = folder / "entry tools"
     binary = package / "bin"
     binary.mkdir(parents=True)
     (package / "std").mkdir()
-    shutil.copy2(ROOT / "std/math.c100", package / "std")
+    (package / "examples").mkdir()
+    for name in ("math", "slice", "real"):
+        shutil.copy2(ROOT / f"std/{name}.c100", package / "std")
+    for name in ("quarter", "radical"):
+        shutil.copy2(ROOT / f"examples/{name}.c100", package / "examples")
     driver = Path(shutil.copy2(ROOT / "tools/direct.sh", binary / "c100"))
     driver.chmod(0o700)
     shutil.copy2(exe, binary / "c100-lsp")
@@ -764,6 +871,7 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
     plan = command([stream, "--compiler"], (ROOT / "tools/direct.c100").read_bytes())
     compile_module(binary, "c100-plan", plan, level, tools)
 
+    catalogue_session(driver, folder)
     graph_session(driver, folder, zero, trace)
     project = folder / "entry 🌙 $ # %"
     project.mkdir()
@@ -867,6 +975,7 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                     return query("hover", position=point)
                 first = hover()
                 assert first["contents"]["value"] == "pub i32 answer()"
+                assert c.request("c100/describe", id="std.math.midpoint")["ok"]
                 assert query("definition", position=point)[0]["uri"] == dep.as_uri()
                 assert not pull()
                 c.change(doc["uri"], 2, overlay)

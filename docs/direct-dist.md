@@ -192,8 +192,10 @@ type and instruction limits.
 
 This catalogue covers the shipped library signatures and sample set.
 The [installed MCP server](seed-mcp.md#discover-the-installed-library)
-takes a snapshot of the host catalogue at startup. LSP queries are
-separate. Each source revision covers the checked graph. The standalone `indexRevision` summarizes its target,
+takes a snapshot of the host catalogue at startup. The
+[installed language server](seed-editor.md#discover-the-installed-library)
+takes one scan for both targets and serves all four discovery methods
+from memory. Each source revision covers the checked graph. The standalone `indexRevision` summarizes its target,
 export IDs, module and example paths and graph revisions. Its value can
 differ from the bootstrap's presentation hash. Never use either digest
 to approve a dependency lock or proof. A scan is bounded to 4 MiB of

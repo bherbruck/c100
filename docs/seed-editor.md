@@ -18,6 +18,41 @@ installed standard library. To edit a project's `main.c100` with
 entry checks and optional dependency locks, use
 [`bin/c100 lsp --project DIR`](#editing-a-project-entry).
 
+## Discover the installed library
+
+All installed `bin/c100 lsp` modes advertise schema 1 under
+`capabilities.experimental.c100` in the `initialize` response. Each
+request returns the corresponding [CLI JSON object](direct-dist.md)
+in `result`. Use an object for `params`.
+
+| Method | Required parameter | Example |
+| --- | --- | --- |
+| `c100/search` | `query` | `{"query":"empty slice borrowed"}` |
+| `c100/describe` | `id` | `{"id":"std.slice.is_empty"}` |
+| `c100/examples` | `id` | `{"id":"std.math"}` |
+| `c100/capabilities` | None | `{"target":"aarch64-linux-gnu"}` |
+
+All four accept an optional `target` for the current request. The default
+is `x86_64-pc-linux-gnu`. The freestanding `aarch64-linux-gnu` view has its
+own filtered exports, examples and revision. Missing IDs and unsupported
+targets return `ok:false` with an explanation. Empty search results are
+successful. Each argument must be nonblank UTF-8 without NUL and fit in
+4,096 decoded bytes. Invalid types, extra keys and duplicate arguments
+return JSON-RPC error `-32602`.
+
+The installed launcher checks its own library and examples once at
+startup. The planner prepares both views from that scan, using the same
+rows as MCP and the CLI. An incomplete scan or invalid startup frame
+stops launch. The editor reads one private frame of at most 400,000
+bytes on descriptor 9 and closes it before reading requests. Queries
+use only that immutable snapshot. They do not open files, start workers,
+execute examples or grant access to imports. Restart the server after
+changing installed sources. Unsaved buffers and project lock refreshes
+remain independent of discovery.
+
+The low-level `c100-lsp --stdio` commands below skip the scan. They omit
+the experimental capability and return `-32601` for discovery requests.
+
 ## Editing a project entry
 
 For a locked session, generate an entry lock once and start the server

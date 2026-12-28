@@ -187,8 +187,12 @@ case $(cat answer) in *'"trap":"T0002"'*) ;; *) exit 1 ;; esac
 # An in-memory buffer need not have a backing file. The pinned checker
 # accepts no project flags, environment or executable chosen by the client.
 payload='{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///bad.c100","version":1,"text":"module bad; i32 main(){return missing;}"}}}'
-printf 'Content-Length: %s\r\n\r\n%s' "${#payload}" "$payload" | PATH='' "$cli" lsp > answer
-case $(cat answer) in *'"character":30'*'"character":37'*'"code":"E0301"'*) ;; *) exit 1 ;; esac
+query='{"jsonrpc":"2.0","id":1,"method":"c100/describe","params":{"id":"std.math.midpoint"}}'
+printf 'Content-Length: %s\r\n\r\n%s' "${#payload}" "$payload" "${#query}" "$query" | PATH='' "$cli" lsp > answer
+case $(cat answer) in
+    *'"character":30'*'"character":37'*'"code":"E0301"'*'"id":1,"result":'*'"id":"std.math.midpoint"'*) ;;
+    *) exit 1 ;;
+esac
 
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize"}' \
     '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"c100_index","arguments":{"file":"examples/midpoint.c100"}}}' \

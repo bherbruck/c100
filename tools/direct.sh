@@ -110,12 +110,13 @@ esac
 # Keep the scanner off the user's PATH and out of the working tree.
 # A missing final marker invalidates the whole scan, including any
 # successful compilation earlier in the pipeline.
-if [ "$actions" = 57 ] || [ "$actions" = 190 ] || [ "$actions" = 191 ]; then
+if [ "$actions" = 51 ] || [ "$actions" = 57 ] || [ "$actions" = 190 ] || [ "$actions" = 191 ]; then
     home=$bin/..
     catalogue() (
         export LC_ALL=C
         set +f
         printf '%s\000' "$@" '' x86_64-pc-linux-gnu || exit 2
+        if [ "$1" = lsp ]; then printf '%s\000' aarch64-linux-gnu || exit 2; fi
         if [ "$1" = status ]; then
             # Resolve directory components without a PATH lookup. Putting
             # the filename last preserves even trailing newlines in PWD.
@@ -484,26 +485,27 @@ EOF
         exec "$bin/c100-ir" ${growth:+"$growth"} "$option" "$name" "$@" < /dev/null 3< "$root" 4< "$bin/.." ;;
     54) shift; exec "$bin/c100-ir" --client "$@" ;;
     51|57)
-        service=--stdio
-        if [ "$actions" = 57 ]; then
-            # Only fixed installation inputs reach the scanner. Keep RPC
-            # stdin separate and close the startup descriptor in the editor.
-            library=$(catalogue mcp | "$bin/c100-plan" --document 0) || fail 'cannot read installed library and examples'
-            exec 9<<EOF
+        # Only fixed installation inputs reach the scanner. Keep RPC
+        # stdin separate and close the startup descriptor in the editor.
+        service=--lsp-library
+        format=lsp
+        if [ "$actions" = 57 ]; then service=--mcp-library; format=mcp; fi
+        library=$(catalogue "$format" | "$bin/c100-plan" --document 0) || fail 'cannot read installed library and examples'
+        exec 9<<EOF
 $library
 EOF
-            unset library
-            service=--mcp-library
+        unset library
+        if [ "$actions" = 57 ]; then
             if [ "$argc" -le 2 ]; then exec "$bin/c100-lsp" "$service" "$bin/c100-ir" "${2:-.}" "$home"; fi
         fi
-        if [ "$argc" = 1 ]; then exec "$bin/c100-lsp" --stdio "$bin/c100-ir"; fi
+        if [ "$argc" = 1 ]; then exec "$bin/c100-lsp" "$service" "$bin/c100-ir"; fi
         # Canonical absolute paths identify the source URIs independently
         # of the client. The suffix preserves trailing newlines in names.
         install=$(CDPATH= cd -P -- "$bin/.." && printf '%s.' "$PWD") || fail 'invalid installation root'
         if [ "$argc" = 2 ]; then directory "$2"; else directory "$3"; fi
         root=$(CDPATH= cd -P -- "$path" && printf '%s.' "$PWD") || fail 'invalid project root'
         if [ "$argc" = 2 ]; then
-            exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "${root%.}" "${install%.}" --graph
+            exec "$bin/c100-lsp" "$service" "$bin/c100-ir" "${root%.}" "${install%.}" --graph
         fi
         if [ "$argc" = 5 ]; then
             directory "$5"
