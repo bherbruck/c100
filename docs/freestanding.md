@@ -147,7 +147,7 @@ decoded byte with Python gzip at both optimization levels.
 ## Direct stream transforms
 
 From a source checkout, use the standalone Linux x86-64 installation
-to build a single ABI 2 transform for either target.
+to build a byte reader or ABI 2 transform for either target.
 
 ```sh
 mkdir -p build
@@ -162,13 +162,19 @@ uses `llc` directly, with an optional `C100_OPT` pass at level 2.
 The planner checks the ELF target, relocatable type and global symbol
 table before replacing the destination. The object and two-byte inspection
 prefix together must fit in 2 MiB. LLVM and the filesystem remain trusted.
-The standalone command does not yet support the packet profile,
-project imports or locks for these objects.
+Use `--root DIR` to select the project directory and `--locked PIN`
+to require the exact source graph and target. For example, build the
+packet parser with the installed standard library.
 
-The standalone x86-64 stream compiler accepts a single source on standard
-input and emits LLVM IR for `c100_run` or `c100_transform` on either
-target. From a source checkout with the direct compiler installed at
-`bin/c100-ir`, run the following with LLVM 19.
+```sh
+bin/c100 lock examples/packet.c100 --freestanding -o build/packet.lock
+bin/c100 build examples/packet.c100 --freestanding --locked build/packet.lock -o build/packet.o
+```
+
+The standalone x86-64 stream compiler reads standard input and emits
+LLVM IR for `c100_run` or `c100_transform` on either target. From a
+source checkout with the direct compiler installed at `bin/c100-ir`, run
+the following with LLVM 19.
 
 ```sh
 set -eu
@@ -199,10 +205,40 @@ The direct profile covers integer and Boolean calculations, enums,
 byte slices and views, direct function calls, checked casts, contracts,
 loops and bounded call depth. `Option` and `Result` with scalar payloads
 support construction, copies, calls and matching. Nested tags, `?` propagation,
-imports, allocation, pointer operations, other aggregates, floating point, indirect calls,
+allocation, pointer operations, other aggregates, floating point, indirect calls,
 workers and tasks are outside this profile. Unsupported operations in
-unused concrete functions also cause rejection. The direct flags do
-not provide the wider stage-zero language profile or its project driver.
+unused concrete functions also cause rejection. The wider language profile
+remains available through the stage-zero driver.
+
+The raw flags above accept one source or a local module bundle. Separate
+sources with a NUL in first-visit depth-first order, root first, without a
+trailing separator. An imported `std.*` module requires a project stream.
+Use descriptor 3 for the local source directory and 4 for the installation
+root containing `std/`. For example, from a source tree with the binary
+installed at `bin/c100-ir`, generate and check both targets' pins.
+
+```sh
+set -eu
+mkdir -p build
+bin/c100-ir --lock-project < examples/packet.c100 \
+    3< examples 4< . > build/packet.x86.lock
+bin/c100-ir --transform-project-locked < examples/packet.c100 \
+    3< examples 4< . 5< build/packet.x86.lock > build/packet.x86.ll
+bin/c100-ir --transform-aarch64-lock-project < examples/packet.c100 \
+    3< examples 4< . > build/packet.arm.lock
+bin/c100-ir --transform-aarch64-project-locked < examples/packet.c100 \
+    3< examples 4< . 5< build/packet.arm.lock > build/packet.arm.ll
+```
+
+The locked forms require a regular pin on descriptor 5 positioned at byte
+zero. The pin covers the root name and imports, dependency sources, target
+and compiler version. Keep it outside untrusted source directories. The
+root body stays editable. The canonical target names in these pins match
+stage zero (`x86_64-pc-linux-gnu` and `aarch64-linux-gnu`). Swapping them
+fails with E0304. To compile without a pin, use `--transform-project` or
+`--transform-aarch64-project` and omit descriptor 5. All four translation
+modes support either slice entry. Pin generation checks the graph separately
+and does not establish that the direct freestanding profile accepts it.
 
 The caller supplies the same scratch budget at every optimization level.
 The emitter counts the checked IR slots for the supported forms, including
@@ -220,8 +256,9 @@ memory. A local status word propagates the first trap to the caller
 without publishing either result.
 
 The [cross-target test](../tools/test_seed_transform_native.py) needs
-a stage-zero executable for slot counts and reference byte objects, Clang and LLD for
-independent C callers, and `qemu-aarch64` for the second architecture.
+a stage-zero executable for slot counts, lock comparison and reference
+objects, Clang and LLD for independent C callers, and `qemu-aarch64` for
+the second architecture.
 It compares every workload from issues #3 and #4, including split dispatch,
 under llc at O0 and O2 and after LLVM optimization. It also checks ABI
 registers, rejection, range validation, scratch boundaries, recursion,
