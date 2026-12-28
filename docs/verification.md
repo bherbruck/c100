@@ -90,6 +90,9 @@ steps. Ordinary symbolic verification has no default deadline.
   representation, row count, term count or expression budget are discarded.
   Multiplication by small constants and bounds on nonnegative quotients
   and remainders are supported. General nonlinear reasoning is incomplete.
+- A direct integer slice store preserves the slice length and local scalar
+  facts. Each element read gets a fresh value. Writes through pointers and
+  calls with external writes still discard potentially aliased bindings.
 - Forget potential writes at control-flow joins and loop headers. Check
   loop invariants on entry and on each normal backedge, including
   `continue`. A runtime guard checks the invariant before each loop test.

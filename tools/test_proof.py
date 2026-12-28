@@ -51,6 +51,12 @@ def verify(directory):
 
     src = directory / "proof.c100"
     for body in [
+        # Memory loads get fresh values. A pointer or call may change the index.
+        "void f(slice_mut<u8> b) { if (b.len == 0) {return;} auto old=b[0]; "
+        "b[0]=1; auto x=b[0]; #prove(old==x); }",
+        "void f() { usize i=0; auto p=&mut i; *p=1; #prove(i==0); }",
+        "u8 change(mut usize* p){ *p=1; return 0; } void f(slice_mut<u8> b) { "
+        "if(b.len==0){return;} usize i=0; b[0]=change(&mut i); #prove(i==0); }",
         "i32 main() { #prove(false); return 0; }",
         "i32 f(u32 x) { #prove(x / 2 < x); return 0; }",
         "i32 f(u32 x) { #prove(x / 1 < x); return 0; }",
@@ -73,6 +79,10 @@ def verify(directory):
         obj = report("check", src, status=1)
         assert any(d["code"] in ("E0700", "E0701") for d in obj["diagnostics"]), (body, obj)
     for body in [
+        "void f(slice_mut<u8> b,usize i) { if(i>=b.len){return;} auto n=b.len; "
+        "b[i]=0; #prove(i<n && n==b.len); }",
+        "void f(slice_mut<u8> b,usize i) { if(i>=b.len){return;} while(i<b.len) "
+        "#invariant(i<=b.len) #decreases(b.len-i) { b[i]=1; i=i+1; } #prove(i==b.len); }",
         "i32 f(i32 x) { #check(x > 0); #prove(x > 0); return x; }",
         "i32 f(i32 x) { if (x < 0) { return 0; } #prove(x >= 0); return x; }",
         "i32 f(u64 x) { #prove(x <= 18446744073709551615); return 0; }",

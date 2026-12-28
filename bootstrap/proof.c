@@ -226,6 +226,16 @@ static void invalidate(Proof *p, State *s, bool write) {
     s->vars = head;
 }
 
+/* A direct store through an integer slice changes array elements only.
+ * Views cannot be made from scalar addresses. A slice term models its
+ * length and N_INDEX returns a fresh value on every read, so no binding
+ * describes the overwritten memory. Keep evaluating the base, index and
+ * RHS normally, including any calls with external effects. */
+static bool element_store(Node *place) {
+    return place->kind == N_INDEX && place->left->kind == N_ID &&
+           place->left->type->kind == TY_SLICE && place->type->kind == TY_INT;
+}
+
 /* Freshen only bindings that can change. The syntax walk also sees
  * writes hidden in nested loops or a short-circuit RHS. Pointer writes
  * and calls with external effects conservatively invalidate ordinary locals. */
@@ -235,7 +245,7 @@ static void forget_writes(Proof *p, State *s, Node *nodes) {
         if (n->kind == N_ASSIGN) {
             if (n->left->kind == N_ID)
                 bind(p, s, n->left->binding, fresh(&p->store, n->left->type));
-            else invalidate(p,s,true);
+            else if (!element_store(n->left)) invalidate(p,s,true);
         }
         if (n->kind == N_CALL && n->type->kind != TY_TASK && may_write(n->left)) invalidate(p,s,true);
         if (n->kind == N_AWAIT || n->kind == N_PAUSE || n->kind == N_READ_BYTE)
@@ -664,7 +674,7 @@ static void block(Proof *p, State *s, Node *block_node, Loop *loop) {
             expression(p, s, n->left);
             Term *v = expression(p, s, n->right);
             if (n->left->kind == N_ID) bind(p, s, n->left->binding, v);
-            else invalidate(p,s,true);
+            else if (!element_store(n->left)) invalidate(p,s,true);
             break;
         }
         case N_EXPR: expression(p, s, n->left); break;
