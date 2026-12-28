@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -61,6 +62,8 @@ def resources(cli):
         report = json.loads(p.stdout)
         assert not report["ok"]
         capacity(report["diagnostics"][0])
+        proof = json.loads(run(cli, "prove", src, "--json", status=1))
+        assert proof["diagnostics"] == [d] and "inventory" not in proof
 
         # Project diagnostics must retain module-relative locations.
         entry = src.with_name("entry.c100")
@@ -98,6 +101,107 @@ def resources(cli):
                 if child.poll() is None:
                     child.kill()
     print("Verified E0200 capacities, spans, output suppression and live rollback")
+
+
+def proof_errors(cli, zero):
+    """Exercise both the temporary-lock and supplied-lock rejection paths."""
+    with tempfile.TemporaryDirectory() as directory:
+        folder = Path(directory)
+        root = folder/'Dép "X"\n\\'
+        (root/"sub").mkdir(parents=True)
+        src = folder/'source \t"A" 🔎.c100'
+        dep = root/"sub/value.c100"
+        pin = folder/"pin"
+        entry = "module entry; import sub.value; // λ\r\ni32 main(){return value.answer();}\n"
+        helper = "module sub.value; // λ\r\npub i32 answer(){return 42;}\n"
+        args = (src, "--root", root)
+        src.write_text(entry)
+        dep.write_text(helper)
+        run(cli, "lock", *args, "-o", pin)
+        original = pin.read_bytes()
+
+        def rejected(path, code, token, *, pinned):
+            options = ("--locked", pin) if pinned else ()
+            for switches in ((), ("--strict",), ("--timeout", "0")):
+                cmd = ("prove", *args, "--json", *switches, *options)
+                direct, ref = [json.loads(run(cc, *cmd, status=1)) for cc in (cli, zero)]
+                for report in (direct, ref):
+                    assert report["schema"] == 1 and not report["ok"] and "inventory" not in report
+                    first = report["diagnostics"][0]
+                    assert first["severity"] == "error" and first["message"]
+                    assert (first["file"], first["code"]) == (str(path), code), first
+                    assert path.read_bytes()[first["start"]:first["end"]] == token, first
+                assert direct["revision"] == ref["revision"]
+                for key in ("start", "end"):
+                    assert direct["diagnostics"][0][key] == ref["diagnostics"][0][key]
+                if code == "E0600":
+                    assert direct == ref
+
+        # Locks cover the root's module/import names and complete imported
+        # bytes. A valid dependency pin cannot authorize a foreign call.
+        foreign = "#extern_c i32 step(i32 x);"
+        for pinned in (False, True):
+            src.write_text(entry.replace("i32 main", foreign+" i32 main"))
+            run(cli, "check", *args, "--json")
+            rejected(src, "E0600", foreign.encode(), pinned=pinned)
+            src.write_text(entry.replace("value.answer()", "false"))
+            rejected(src, "E0400", b"false", pinned=pinned)
+            src.write_text(entry.replace("return value.answer();", "#prove(false);return 0;"))
+            # The standalone mandatory pass runs before optional inventory
+            # limits, including a zero budget. A refusal has no partial graph.
+            mandatory = json.loads(run(cli, "check", *args, "--json", status=1))
+            assert mandatory["diagnostics"][0]["code"] == "E0701"
+            options = ("--locked", pin) if pinned else ()
+            for switches in ((), ("--strict",), ("--timeout", "0")):
+                failure = run(cli, "prove", *args, "--json", *switches, *options, status=1)
+                assert json.loads(failure) == mandatory
+            src.write_text(entry)
+            dep.write_text(helper.replace("42", "@"))
+            rejected(dep, "E0001", b"@", pinned=pinned)
+            dep.write_text(helper)
+
+        dep.write_text(helper.replace("42", "false"))
+        rejected(dep, "E0400", b"false", pinned=False)
+        rejected(src, "E0304", b"", pinned=True)
+        assert pin.read_bytes() == original
+        # Supply the canonical bytes for the type-invalid dependency to
+        # reach semantic validation even in the pinned inventory pass.
+        before, after = helper.encode(), dep.read_bytes()
+        def record(data):
+            return str(len(data)).encode()+b"\n"+data
+        assert original.count(record(before)) == 1
+        pin.write_bytes(original.replace(record(before), record(after)))
+        rejected(dep, "E0400", b"false", pinned=True)
+
+        dep.write_text(helper)
+        pin.write_bytes(original)
+        src.write_text(entry+"void guarded(bool x){#check(x);}")
+        # A completed strict inventory with an unresolved check is a
+        # status-1 report, not a source error. Keep all obligations.
+        for options in ((), ("--locked", pin)):
+            report = json.loads(run(cli, "prove", *args, "--json", "--strict", *options, status=1))
+            assert report["inventory"]["enforcement"]["blocked"] == 1 and not report["ok"]
+
+        # Force a change between the failed lock attempt and diagnostic
+        # replay. A different error, a new span and a passing recheck
+        # must all preserve rejection without reporting the changed input.
+        proxy = folder/"bin"
+        proxy.mkdir()
+        shutil.copy2(cli, proxy/"c100")
+        (proxy/"c100-plan").symlink_to(cli.with_name("c100-plan"))
+        ir = proxy/"c100-ir"
+        ir.write_text("#!/bin/sh\n"
+                      'if [ "$1" = --check-json ]; then\n'
+                      f"  cp {shlex.quote(str(folder/'edit'))} {shlex.quote(str(dep))}\n"
+                      "fi\n"
+                      f'exec {shlex.quote(str(cli.with_name("c100-ir")))} "$@"\n')
+        ir.chmod(0o700)
+        for replacement in ("@", " false", "42"):
+            dep.write_text(helper.replace("42", "false"))
+            (folder/"edit").write_text(helper.replace("42", replacement))
+            failure = json.loads(run(proxy/"c100", "prove", *args, "--json", status=1))
+            assert failure == {"schema": 1, "revision": None, "ok": False, "diagnostics": []}
+    print("Matched file proof errors, foreign import refusals, imported spans and pin precedence")
 
 
 def compare(cli, zero):
@@ -208,4 +312,5 @@ if __name__ == "__main__":
     parser.add_argument("--zero", type=Path, required=True)
     args = parser.parse_args()
     resources(args.cli.resolve())
+    proof_errors(args.cli.resolve(), args.zero.resolve())
     compare(args.cli.resolve(), args.zero.resolve())

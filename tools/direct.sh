@@ -709,9 +709,37 @@ proof_snapshot() {
         cp -P -- "$pin" "$work/proof.lock" || fail 'cannot snapshot proof lock'
         [ -f "$work/proof.lock" ] && [ ! -L "$work/proof.lock" ] || fail 'invalid proof lock'
     else
-        compile --lock-project > "$work/proof.lock"
+        if [ "${1-}" = inventory ]; then
+            compile --lock-project > "$work/proof.lock" 2> "$work/proof.err" ||
+                proof_failure "$?" 4
+        else
+            compile --lock-project > "$work/proof.lock"
+        fi
     fi
     pin=$work/proof.lock
+}
+# Only recheck a compiler rejection. The root and optional pin remain
+# private copies. Imports may change while diagnosing an unlocked graph:
+# never substitute a passing check or a different failure for the original.
+proof_failure() {
+    if [ "$1" = 1 ] && [ -s "$work/proof.err" ]; then
+        if IFS= read -r initial < "$work/proof.err" &&
+           ! compile --check-json "$2" "$proof_source" "$root" "$bin/.." > "$work/proof.json"; then
+            {
+                if read -r code begin end &&
+                   [ "$initial" = "$(printf 'E%04d at [%s,%s)' "$code" "$begin" "$end")" ]; then
+                    cat
+                    exit 1
+                fi
+            } < "$work/proof.json"
+        fi
+        if [ "$2" = 4 ]; then
+            printf '%s\n' '{"schema":1,"revision":null,"ok":false,"diagnostics":[]}'
+        fi
+    fi
+    if [ "$2" = 5 ]; then cat "$work/inventory"; fi
+    if [ "$1" != 1 ]; then cat "$work/proof.err" >&2; fi
+    exit "$1"
 }
 replay() {
     if [ -n "$pin" ]; then
@@ -1354,12 +1382,15 @@ perform() {
             40) replay "$proof_target" "$certificate" ;;
             41) cat "$work/report" ;;
             100|101|102)
-                proof_snapshot
+                proof_source=$source
+                proof_snapshot inventory
                 case $action in
-                    100) compile --inventory-locked ;;
-                    101) compile --inventory-strict-locked ;;
-                    102) compile --inventory-expired-locked ;;
-                esac ;;
+                    100) mode=--inventory-locked ;;
+                    101) mode=--inventory-strict-locked ;;
+                    102) mode=--inventory-expired-locked ;;
+                esac
+                compile "$mode" > "$work/inventory" 2> "$work/proof.err" || proof_failure "$?" 5
+                cat "$work/inventory" ;;
             60)
                 if [ -n "$pin" ]; then compile --certificate-coverage-project-locked
                 else compile --certificate-coverage-project
