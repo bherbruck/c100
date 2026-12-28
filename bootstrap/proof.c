@@ -1035,12 +1035,15 @@ static bool inline_cost(Proof *p, Node *nodes) {
  * conditions can be hidden behind this contract-free type.
  * Callee bodies have their own obligations. We import no return facts,
  * progress guarantees, purity or trusted native code. */
-static bool field_dispatch(const Node *callee) {
+static bool field_dispatch(const Node *owner, const Node *callee) {
     if (callee->kind!=N_DOT || !callee->binding || callee->binding->kind!=N_FIELD)
         return false;
     const Node *base=callee->left;
     if (base->kind!=N_ID || !base->binding || base->binding->kind!=N_PARAM ||
         base->type->kind!=TY_STRUCT) return false;
+    const Node *param=owner->params;
+    while (param && param!=base->binding) param=param->next;
+    if (!param) return false;
     const Type *fn=callee->type;
     if (fn->kind!=TY_FN || fn->representation!=CALL_THIN || (fn->flags&F_ASYNC) ||
         fn->decl->clauses || fn->elem->kind!=TY_INT) return false;
@@ -1108,7 +1111,7 @@ static Term *call(Proof *p, State *s, Node *n) {
         learn_from(p,&args,n,test,true,"callee-requires",q);
     }
     if (!direct) {
-        if (!p->terminating && !p->required && field_dispatch(callee)) {
+        if (!p->terminating && !p->required && field_dispatch(p->fn,callee)) {
             Verdict v=expired(p) ? UNKNOWN : PROVED;
             record(p,*s,n,"indirect call",v,false,FORM_FIELD_DISPATCH,NULL);
         } else obligation(p,s,n,"indirect call",NULL);

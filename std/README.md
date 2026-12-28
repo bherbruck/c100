@@ -20,8 +20,11 @@ for file in std/*.c100; do build/c100 prove "$file" --strict; done
 
 [std.core](core.c100) selects one of two unsigned values. [std.slice](slice.c100) tests a borrowed byte slice for emptiness. [std.math](math.c100) provides an overflow-safe unsigned midpoint and a signed clamp. [std.search](search.c100) provides lower-bound search on an ascending slice of signed integers. The slice may be empty. With duplicate keys, search returns the first matching index. A key larger than every element returns the slice length.
 
-Strict verification reports unknown obligations in the network modules,
-including calls through driver pointers. The [coverage report](../docs/certificate-coverage.md)
+The release verifier checks the network modules in strict mode. For
+[thin driver fields](../docs/proof-inventory.md#driver-dispatch), it checks
+whether the field may be invoked. The caller supplies checked implementations
+or trusted platform adapters. The standalone inventory still has open
+obligations. The [coverage report](../docs/certificate-coverage.md)
 lists independently replayable claims separately.
 
 The verifier checks arithmetic, index safety, the stated result bounds and termination. In the search loop, the invariant establishes that the interval lies within the slice. A nonempty interval has a midpoint strictly below its upper bound. Each branch reduces its length. The result contract covers bounds only. For a nondecreasing input, the [independent bisection proof](../docs/bisect-certificate.md)

@@ -370,3 +370,29 @@ The last three counts partition `unknown`. An absent decision predicate takes pr
 `inventory.enforcement` independently counts `static`, `guarded` and `blocked` outcomes. Each row's `mandatory` flag describes the verifier's source-level obligation before applying `--strict`. Runtime safety guards remain in the checked IR. Ordinary symbolic reports set `certificate` to `missing` and `inventory.replay` to `status: "not-run"`, with zero checked and one missing per generated obligation.
 
 `inventory.domains` groups obligations by primary kind. Integer and Boolean reasoning, memory bounds, functions and loops, and tasks and resources each have partial coverage. A check in a library uses the same classification as one in user code. Programs with floating operations report partial coverage for checked conversions and the exact product and multiply-add rules. Formula kinds `ieee-product-v1`, `ieee-fma-v1` and `ieee-mul-add-v1` distinguish the three rounding traces. General floating arithmetic and domain-specific library proofs remain omitted. The `omitted` list also names ownership and loan evidence, initialized-memory evidence, scheduler progress, peak resource bounds, native code and foreign behavior. Zero generated goals do not establish coverage of a domain. Front-end checks for excluded domains, such as ownership checking, still run where required.
+
+## Driver dispatch
+
+Both inventories give eligible calls through fields of by-value record
+parameters the formula kind `thin-field-dispatch-v1`. The root has no
+arithmetic predicate. To check this decision, resolve the receiver in the
+current function's formal parameter list and inspect the selected field
+in its checked record declaration. It must be a plain synchronous thin
+function with no contract clauses. Its result must be an integer and each
+argument an integer or a shared or mutable byte slice. Mandatory proof
+and termination contexts remain outside this rule.
+
+Record construction checks every field. Callable assignment checks
+representation, parameter modes, result, effect compatibility and ordered
+contracts. A thin callable has no borrowed environment. Under those
+language invariants, dispatch needs no additional entry premise. A timeout
+still blocks a strict decision. Indirect calls keep their own sites and
+obligations. This rule issues no certificate.
+
+Argument checks, mutable effects and runtime traps remain in force.
+No two results are assumed equal. No callback body, native provider or
+termination claim follows from a valid dispatch. Every checked body in
+the graph still has its own obligations, including a callback that traps.
+The [differential cases](../tools/test_inventory.py) include unsafe bodies,
+invalid arguments, unavailable postconditions, expiration and ineligible
+callable types. Recheck the full graph after changing a driver declaration.

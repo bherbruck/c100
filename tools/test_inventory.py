@@ -252,7 +252,49 @@ def report(path, *args, status=0):
     return data
 
 
+def field_dispatch(path):
+    """Proving dispatch imports no facts from an implementation."""
+    head="""module table;
+        type Op=fn(i32)->i32;
+        struct Driver{Op op;};
+        i32 run(Driver d){return d.op(1);}
+    """
+    program=head+"""
+        i32 read(i32 n){return n;}
+        i32 main(){return run(Driver{op:read});}
+    """
+    path.write_text(program)
+    for options in (("--strict",),("--timeout","0")):
+        data=report(path,*options)
+        assert len(data["obligations"])==1
+        g=data["obligations"][0]
+        root=data["inventory"]["formulas"]["roots"][0]
+        assert g["kind"]=="indirect call" and g["expression"]=="d.op(1)",g
+        assert root["kind"]=="thin-field-dispatch-v1" and root["predicate"] is None
+        assert g["analysis"]==("timeout" if options[0]=="--timeout" else "decided")
+    for src in (program.replace("return n;", "#check(false); return n;"),
+                program.replace("return n;", "return n/0;"),
+                program.replace("return d.op(1);", "return d.op(1)+1;"),
+                program.replace("return d.op(1);", "return d.op(1/0);"),
+                program.replace("return d.op(1);", "#check(d.op(1)==d.op(1));return 0;")):
+        path.write_text(src)
+        data=report(path,"--strict",status=1)
+        assert any(g["kind"]!="indirect call" and g["enforcement"]=="blocked"
+                   for g in data["obligations"]),data["obligations"]
+    # Other paths keep an unresolved obligation, even when the target
+    # happens to be a pure, safe function.
+    for src in (head.replace("d.op(1)", "d.op(true)").replace("fn(i32)", "fn(bool)"),
+                head.replace("return d.op(1);","auto f=d.op;return f(1);"),
+                head.replace("fn(i32)->i32;", "fn(i32 x)->i32 #requires(x>0);"),
+                head.replace("fn(i32)->i32;", "fn(i32)->bool;").replace("i32 run", "bool run")):
+        path.write_text(src)
+        data=report(path,"--strict",status=1)
+        assert any(g["kind"]=="indirect call" and g["enforcement"]=="blocked"
+                   for g in data["obligations"]),data["obligations"]
+
+
 def exercise(folder):
+    field_dispatch(folder / "table.c100")
     good = ROOT / "examples/midpoint.c100"
     safe = report(good, "--strict")
     assert safe == report(good, "--strict")

@@ -203,6 +203,8 @@ def exercise(folder, cli, zero):
                                                          occurrences(ref)-occurrences(native))
         return native, ref
 
+    checks.CC=cli
+    checks.field_dispatch(folder/"table.c100")
     sample = ROOT/"examples/midpoint.c100"
     direct, reference = compare(sample, "--strict")
     assert direct == report(cli, sample, "--strict")

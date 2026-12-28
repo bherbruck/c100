@@ -79,6 +79,13 @@
 - bench/live-service.md
 - bench/live-service.py
 - bench/llvm_edits.py
+- bench/mesh-results.json
+- bench/mesh.c
+- bench/mesh.c100
+- bench/mesh.md
+- bench/mesh.py
+- bench/mesh.rs
+- bench/mesh_run.c100
 - bench/mixed-results.md
 - bench/mixed.py
 - bench/move-before.json
@@ -313,6 +320,7 @@
 - docs/0.91.md
 - docs/0.92.md
 - docs/0.93.md
+- docs/0.94.md
 - docs/acceptance.md
 - docs/addendum-001.md
 - docs/affine-certificate.md
