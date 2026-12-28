@@ -194,11 +194,11 @@ type and instruction limits.
 
 This catalogue covers the shipped library signatures and sample set.
 The [installed MCP server](seed-mcp.md#discover-the-installed-library)
-takes a snapshot of the host catalogue at startup. The
-[installed language server](seed-editor.md#discover-the-installed-library)
-takes one scan for both targets and serves all four discovery methods
-from memory. A scan is bounded to 4 MiB of framed input and 16,383
-fields.
+and [installed language server](seed-editor.md#discover-the-installed-library)
+each scan once at startup for both targets and serve all four discovery
+methods from memory. Set `"scope":"library"` to select a target or
+query library capabilities through MCP. A scan is bounded to 4 MiB of
+framed input and 16,383 fields.
 
 On the same checked sources and target the standalone and bootstrap
 catalogues share `indexRevision`. The planner hashes the host, requested

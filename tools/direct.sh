@@ -116,7 +116,7 @@ if [ "$actions" = 51 ] || [ "$actions" = 57 ] || [ "$actions" = 190 ] || [ "$act
         export LC_ALL=C
         set +f
         printf '%s\000' "$@" '' x86_64-pc-linux-gnu || exit 2
-        if [ "$1" = lsp ]; then printf '%s\000' aarch64-linux-gnu || exit 2; fi
+        if [ "$1" = lsp ] || [ "$1" = mcp ]; then printf '%s\000' aarch64-linux-gnu || exit 2; fi
         if [ "$1" = status ]; then
             # Resolve directory components without a PATH lookup. Putting
             # the filename last preserves even trailing newlines in PWD.

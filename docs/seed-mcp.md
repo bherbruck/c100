@@ -61,7 +61,7 @@ REQUESTS
 The launcher chooses the project, installation and optional lock
 directories. Every compiler query takes exactly `main.c100` as its file
 argument. This restriction appears in the tool schemas. The
-`c100_capabilities` report includes `entry` and `locked`. The server
+default `c100_capabilities` report includes `entry` and `locked`. The server
 requires regular entry and optional lock files at startup. Each worker
 reopens them, checks the entry signature, imports and mandatory proofs,
 and compares `main.c100.lock` against the current graph when locked.
@@ -106,7 +106,7 @@ a source without imports.
 | `c100_search` | `query` | Search server tools or installed library exports |
 | `c100_describe` | `id` | Tool schema or checked library function description |
 | `c100_examples` | `id` | Tool arguments or checked examples for a library function or module |
-| `c100_capabilities` | none | This server's target, limits and tool list |
+| `c100_capabilities` | none | Server target, limits and tools by default. Set `scope` to `library` for installed capabilities |
 
 A file-only `c100_prove` returns the [symbolic inventory](proof-inventory.md)
 in ordinary mode. Inspect each status and enforcement decision. Optional
@@ -130,33 +130,44 @@ bin/c100 mcp . <<'REQUESTS'
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"c100_describe","arguments":{"id":"std.math.midpoint"}}}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"c100_examples","arguments":{"id":"std.math"}}}
 {"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"c100_search","arguments":{"scope":"server","query":"certificate"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"c100_capabilities","arguments":{"scope":"library","target":"aarch64-linux-gnu"}}}
 REQUESTS
 ```
 
-For these three tools the optional `scope` selects `library` or
-`server`. With no scope, search first uses the original ASCII
-case-insensitive substring search over tool names and descriptions.
+For these four tools the optional `scope` selects `library` or
+`server`. With no scope, `c100_capabilities` lists the server's tools
+and limits. Search first uses ASCII case-insensitive substring matching
+over tool names and descriptions.
 If no tool matches, it searches the library. Describe and examples
 route IDs beginning with `std.` to the library. Use `c100_prove` and
 other `c100_` names to discover server tools. Raw `--mcp` launches
-offer only server discovery and omit the optional scope.
+offer only server discovery and reject both `scope` and `target` on
+these four tools.
+
+With explicit `"scope":"library"`, all four tools accept an optional
+`target` string. The default is `x86_64-pc-linux-gnu`. Use
+`aarch64-linux-gnu` for freestanding discovery. Unknown targets
+return an unavailable report with `isError` set. A target without
+explicit library scope, an empty target or a NUL byte gives a JSON-RPC
+argument error. Target selection applies to one request and never
+changes how a project is checked.
 
 Library reports match the corresponding [CLI JSON
-queries](direct-dist.md#discover-the-installed-standard-library) for
-`x86_64-pc-linux-gnu`. Every ASCII search word must occur in the
+queries](direct-dist.md#discover-the-installed-standard-library).
+Every ASCII search word must occur in the
 qualified ID, signature or documentation, ignoring ASCII case. Search
 returns an empty array when nothing matches. Unknown library IDs set
 `isError` and include the requested ID, target and available modules.
-The server accepts no target override, installation path or example
-filename.
+The server accepts no installation path or example filename.
 
 At startup the installed launcher uses the CLI scanner to check its own
 `std` modules and top-level examples. The C100 planner emits a compact
-JSON snapshot with the catalogue revision. The private `--mcp-library`
-mode reads that snapshot from descriptor 9 and closes it before pinning
-the worker and directories. Its size must be below 400,000 bytes before
-the final LF. An incomplete scan, invalid snapshot or oversized catalogue
-aborts startup. Keep the installation trusted and stable during the scan.
+JSON snapshot covering both target profiles and their revisions.
+The private `--mcp-library` mode reads that snapshot from descriptor 9
+and closes it before pinning the worker and directories. The snapshot
+must be below 400,000 bytes before the final LF. An incomplete scan,
+invalid snapshot or oversized catalogue aborts startup. Keep the
+installation trusted and stable during the scan.
 Discovery uses this snapshot for the whole session, independently of
 project files and locks. It never runs examples or starts subprocesses
 for queries. Restart the server to pick up installed library changes.

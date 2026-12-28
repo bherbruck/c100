@@ -2262,6 +2262,8 @@ def discovery_services(folder, reports):
         (("capabilities",), {"target": host}),
         (("capabilities", "--target", arm), {"target": arm}),
         (("examples", "std.text", "--target", arm), {"id": "std.text", "target": arm}),
+        (("search", "std", "--target=" + arm), {"query": "std", "target": arm}),
+        (("describe", "std.real.sqrt", "--target", arm), {"id": "std.real.sqrt", "target": arm}),
         (("capabilities", "--target="+bad), {"target": bad}),
         (("describe", "std.real.sqrt"), {"id": "std.real.sqrt"}),
     ]
@@ -2293,15 +2295,16 @@ def discovery_services(folder, reports):
     for (args, _), item in zip(cases, replies[1:-1]):
         assert item["result"] == reports[args], args
 
-    # The installed MCP library scope uses the default host profile.
+    # MCP must use the same projections and unavailable revisions as LSP.
     messages = []
-    for seq, (args, params) in enumerate(cases[:3]):
+    for seq, (args, params) in enumerate(cases):
         payload = dict(name="c100_"+args[0], arguments=dict(scope="library", **params))
         messages.append(json.dumps(dict(jsonrpc="2.0", id=seq, method="tools/call", params=payload)).encode())
     replies = [json.loads(line)["result"] for line in service("mcp", b"\n".join(messages)+b"\n").splitlines()]
     assert len(replies) == len(messages)
     for (args, _), result in zip(cases, replies):
         assert result["structuredContent"] == reports[args] == json.loads(result["content"][0]["text"]), args
+        assert result["isError"] is (not reports[args]["ok"]), args
 
 
 def discovery_commands(folder):

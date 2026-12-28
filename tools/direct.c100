@@ -3291,7 +3291,7 @@ i32 examplePlan(i32 count,i32 samples) {
 // Private startup snapshot for the installed editor. Keep query keys
 // beside their already serialized CLI objects. All input comes from the
 // same completed, checked scan as search, describe and examples.
-void librarySnapshot(i32 target,u64 hash,i32 count,i32 modules,i32 samples,i32 max,bool lsp,bool core) {
+void librarySnapshot(i32 target,u64 hash,i32 count,i32 modules,i32 samples,i32 max,bool core) {
     put(91);
     header(target,core,true,true,false,hash); put(125); put(44);
     header(target,core,true,true,true,hash); put(125); put(44);
@@ -3325,27 +3325,25 @@ void librarySnapshot(i32 target,u64 hash,i32 count,i32 modules,i32 samples,i32 m
         put(93); i=i+1;
     }
     put(93);
-    if (lsp) {
-        put(44); header(target,core,true,true,false,hash);
-        /* ,"modules":[ */ lit(8343960295847973164); lit(1498402);
-        moduleList(modules,true,false); put(93);
-        reportCaps(max,true); put(125);
-        // Unsupported LSP targets reuse hosted rows and examples.
-        // Preserve the input declaration order as ranks in the sorted table.
-        put(44); put(91);
-        i=0;
-        while (!core && i<count) {
-            remember(ROW_RANK,io_get(1,i),i);
-            i=i+1;
-        }
-        i=0;
-        while (!core && i<count) {
-            if (i>0) { put(44); }
-            i32 wrote=io_number(io_get(ROW_RANK,io_get(DECL_ORDER,i)));
-            i=i+1;
-        }
-        put(93);
+    put(44); header(target,core,true,true,false,hash);
+    /* ,"modules":[ */ lit(8343960295847973164); lit(1498402);
+    moduleList(modules,true,false); put(93);
+    reportCaps(max,true); put(125);
+    // Unsupported service targets reuse hosted rows and examples.
+    // Preserve the input declaration order as ranks in the sorted table.
+    put(44); put(91);
+    i=0;
+    while (!core && i<count) {
+        remember(ROW_RANK,io_get(1,i),i);
+        i=i+1;
     }
+    i=0;
+    while (!core && i<count) {
+        if (i>0) { put(44); }
+        i32 wrote=io_number(io_get(ROW_RANK,io_get(DECL_ORDER,i)));
+        i=i+1;
+    }
+    put(93);
     put(93);
 }
 
@@ -3353,7 +3351,7 @@ i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
     // Consume the install path separately from the checked catalog.
     // Relocating the compiler must not affect source graph revisions.
     i32 host=f-1;
-    if (cmd==LSP) { host=2; }
+    if (cmd==MCP || cmd==LSP) { host=2; }
     if (keyword(discoveryPos(host),discoveryStop(host))!=X86_TARGET) { return 2; }
     i32 launcher=0;
     if (cmd==INSTALL_STATUS) {
@@ -3446,9 +3444,8 @@ i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
     }
     if (json) { hash=catalogueRevision(host,target,core,count,samples); }
     if (cmd==MCP || cmd==LSP) {
-        librarySnapshot(target,hash,count,modules,samples,max,cmd==LSP,core);
-        if (cmd==LSP) { return 0; }
-        put(10); return io_finish();
+        librarySnapshot(target,hash,count,modules,samples,max,core);
+        return 0;
     }
     if (!supported) { modules=0; max=0; ok=false; }
     if (json) {
@@ -3530,20 +3527,16 @@ i32 discover(bool render) {
     remember(0,fields,p);
     if (fields<2) { return 2; }
     i32 cmd=keyword(0,discoveryStop(0));
-    if (render && cmd==LSP) {
+    if (render && (cmd==MCP || cmd==LSP)) {
         // One scan, two target projections. Both must succeed before
         // the launcher can deliver this private startup frame.
         if (fields<6 || !empty(1) || keyword(discoveryPos(2),discoveryStop(2))!=X86_TARGET ||
             keyword(discoveryPos(3),discoveryStop(3))!=ARM_TARGET) { return 2; }
         put(91);
-        if (present(LSP,0,2,true,4,fields)!=0) { return 2; }
+        if (present(cmd,0,2,true,4,fields)!=0) { return 2; }
         put(44);
-        if (present(LSP,0,3,true,4,fields)!=0) { return 2; }
+        if (present(cmd,0,3,true,4,fields)!=0) { return 2; }
         put(93); put(10); return io_finish();
-    }
-    if (render && cmd==MCP) {
-        if (fields<5 || !empty(1) || keyword(discoveryPos(2),discoveryStop(2))!=X86_TARGET) { return 2; }
-        return present(MCP,0,2,true,3,fields);
     }
     if (cmd==TEST) {
         if (fields<3 || keyword(discoveryPos(1),discoveryStop(1))!=TEST_EXAMPLES || !empty(2)) { return 2; }

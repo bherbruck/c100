@@ -320,6 +320,8 @@ def denied(args, outside):
         call("prove", 105, file=FILE, function="bad\0suffix"),
         call("prove", 106, file=FILE, function="a" * 128),
         call("search", 123, query="std", scope="library"),
+        call("capabilities", 124, scope="library"),
+        call("capabilities", 125, scope="library", target="aarch64-linux-gnu"),
         call("search", 107, query="x" * 4097), call("search", 108, query=" "),
         call("describe", 109, query="name"), call("capabilities", 110, target="x"),
         call("certificate_coverage", 114, file=FILE, function="main"),
@@ -480,6 +482,16 @@ def installed_library(driver, project, locked):
     calls = [call(tool, i, **{"query" if tool == "search" else "id": key})
              for i, (tool, key) in enumerate(rows)]
     assert list(map(report, query(locked, calls))) == expected
+    arm = "aarch64-linux-gnu"
+    host_caps = json.loads(command([driver, "capabilities", "--json"]))
+    arm_caps = json.loads(command([driver, "capabilities", "--target", arm, "--json"]))
+    rejected = subprocess.run([driver, "capabilities", "--target", "wasm32", "--json"],
+                              env=ENV, capture_output=True, timeout=60)
+    assert rejected.returncode == 1 and not rejected.stderr
+    unknown = json.loads(rejected.stdout)
+    assert unknown["availability"] == "unavailable" and unknown["target"] == "wasm32"
+    locked_caps = [call("capabilities", 8, scope="library", target=arm), call("capabilities", 9, scope="library")]
+    assert list(map(report, query(locked, locked_caps))) == [arm_caps, host_caps]
     # Changing the installation after the first response cannot change this
     # session's library. Requests never become a new scan or a file lookup.
     example = home / "examples/quarter.c100"
@@ -495,10 +507,18 @@ def installed_library(driver, project, locked):
             return reply
         try:
             listing = ask(request("tools/list", 0))["result"]["tools"]
-            for tool in listing[3:6]:
+            for tool in listing[3:7]:
                 props = tool["inputSchema"]["properties"]
+                assert props["target"]["type"] == "string"
                 assert props["scope"] == {"type": "string", "enum": ["server", "library"]}
             example.write_text("invalid replacement")
+            serving = report(ask(call("capabilities", 1)))
+            assert serving["scope"] == "server" and report(ask(call("capabilities", 2, scope="server"))) == serving
+            assert report(ask(call("capabilities", 3, scope="library"))) == host_caps
+            assert report(ask(call("capabilities", 4, target=arm, scope="library"))) == arm_caps
+            # Automatic dispatch must return to the host after selecting another profile.
+            assert report(ask(calls[1])) == expected[1]
+            assert report(ask(call("capabilities", 5, scope="library", target="wasm32"))) == unknown
             assert report(ask(call("search", 9, query="CERTIFICATE")))["matches"] == [
                 "c100_prove", "c100_certificate_coverage"]
             assert report(ask(call("search", 10, scope="server", query="midpoint")))["matches"] == []
@@ -513,7 +533,15 @@ def installed_library(driver, project, locked):
                         call("search", 16, query="std", scope=0),
                         call("search", 17, query="std", root=str(home)),
                         call("examples", 18, id=name+"\0"),
-                        call("capabilities", 19, scope="library"),
+                        call("capabilities", 19, scope="server", target=arm),
+                        call("capabilities", 22, target=arm),
+                        call("capabilities", 23, scope="library", target=" "),
+                        call("capabilities", 24, scope="library", target="x"*4097),
+                        call("capabilities", 25, scope="library", target=1),
+                        call("capabilities", 26, scope="library", target="wasm\0"),
+                        call("capabilities", 27, scope="library", id=name),
+                        b'{"jsonrpc":"2.0","method":"tools/call","id":28,"params":{"name":"c100_capabilities",'
+                        b'"arguments":{"target":"A","scope":"library","t\\u0061rget":"B"}}}',
                         b'{"jsonrpc":"2.0","method":"tools/call","id":20,"params":{"name":"c100_search",'
                         b'"arguments":{"scope":"library","query":"math","s\\u0063ope":"server"}}}']:
                 assert ask(msg)["error"]["code"] == -32602
