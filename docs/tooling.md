@@ -69,6 +69,11 @@ execution and verification flags for check-only operation. The
 [report](import-parity.json) records the corpus digest, counts by source
 group and the input origin of each check difference.
 
+The [0.124 comparison](0.124.md#comparison-with-the-independent-bootstrap)
+found no checker differences in 900 individual inputs and 812 graphs.
+These are finite regression corpora. The reports enumerate foreign
+adapter requirements and unbounded loops separately from matching runs.
+
 For the first command, the [recorded report](check-parity.json)
 lists the remaining differences and the SHA-256 of each differing input. The corpus digest covers the concatenated
 binary digests of the unique inputs in scan order. Compare digests before

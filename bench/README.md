@@ -1,5 +1,8 @@
 # Application and compiler measurements
 
+The [0.124 measurements](pipeline-0.124.md) cover issues #3 and #4,
+including per-workload combined/split ratios, object size and build cost.
+
 For [standalone release pipelines](pipeline-results.md) compare the six
 integer kernels and their combined and split layouts. For [3D point
 transforms and bounding boxes](geometry.md) see the strict floating-point

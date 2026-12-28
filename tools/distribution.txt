@@ -20,6 +20,7 @@
 - bench/combined_driver.c
 - bench/combined_scale.py
 - bench/compaction.md
+- bench/compiler-0.124.md
 - bench/diagnostics-results.md
 - bench/diagnostics.py
 - bench/direct-frames.json
@@ -58,6 +59,8 @@
 - bench/geometry.py
 - bench/geometry.rs
 - bench/geometry_oracle.py
+- bench/guarded-reuse.json
+- bench/guarded-reuse.md
 - bench/installed-edit-0.98.json
 - bench/installed-edit-0.99.json
 - bench/installed-speed-0.99.json
@@ -73,6 +76,7 @@
 - bench/kernels.c100
 - bench/kernels.py
 - bench/live-0.92.json
+- bench/live-compiler-0.124.json
 - bench/live-compiler.json
 - bench/live-compiler.md
 - bench/live-compiler.py
@@ -108,6 +112,9 @@
 - bench/patch.py
 - bench/pending-results.md
 - bench/pending.py
+- bench/phases-0.124.json
+- bench/pipeline-0.124.json
+- bench/pipeline-0.124.md
 - bench/pipeline-0.94.json
 - bench/pipeline-0.96.json
 - bench/pipeline-results.json
@@ -271,12 +278,12 @@
 - docs/0.117.md
 - docs/0.118.md
 - docs/0.119.md
+- docs/0.12.md
 - docs/0.120.md
 - docs/0.121.md
 - docs/0.122.md
 - docs/0.123.md
 - docs/0.124.md
-- docs/0.12.md
 - docs/0.13.md
 - docs/0.14.md
 - docs/0.15.md
