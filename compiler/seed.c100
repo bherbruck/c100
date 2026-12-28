@@ -720,19 +720,26 @@ bool erasure(i32 t) {
 
 #pure bool joinHandle(i32 k) { return k >= JOIN_BASE && k < ENUM_BASE; }
 #pure bool handle(i32 k) { return (k >= TASK_BASE && k < TASK_BASE + 262144) || joinHandle(k); }
-// A pointer identifies its mode and the exact payload type. Repack only
-// array IDs. Element ranks 0..511 hold primitives, then two disjoint
+// A pointer identifies its mode and the exact payload type. Reserve
+// 8192 slots between the last record token and the first packed array
+// for the structural Option and Result table. No ordinary value has
+// an ID in this interval.
+const i32 POINTER_TAG = 2500000;
+
+// For arrays, element ranks 0..511 hold primitives, then two disjoint
 // bands of 262144 declaration tokens identify nominal enums and records.
 // Length 1..256 needs eight bits. The largest packed item is less than
 // 138 million, below PTR_STRIDE, and all three modes fit a signed i32.
-#pure bool objectTypeID(i32 k) { return recordType(k) || arrayType(k); }
+#pure bool objectTypeID(i32 k) { return recordType(k) || arrayType(k) || tagged(k); }
 
 #pure bool addressable(i32 k) {
+    if (tagged(k)) { return true; }
     if (arrayType(k)) { k = arrayElement(k); }
     return scalar(k) || recordType(k);
 }
 
 #pure i32 addressType(i32 access, i32 item) {
+    if (tagged(item)) { item = POINTER_TAG + (item - TAG_BASE); }
     if (arrayType(item)) {
         i32 rank = arrayElement(item);
         if (enumType(rank)) { rank = 512 + rank - ENUM_BASE; }
@@ -744,6 +751,7 @@ bool erasure(i32 t) {
 
 #pure i32 pointee(i32 ty) {
     i32 item = ty % PTR_STRIDE;
+    if (item >= POINTER_TAG && item < ARRAY_BASE) { return TAG_BASE + (item - POINTER_TAG); }
     if (item < ARRAY_BASE) { return item; }
     i32 packed = item - ARRAY_BASE;
     i32 elem = packed / 256;
@@ -867,10 +875,19 @@ i32 baseEnd(i32 t) {
     return t;
 }
 
+// A tag's complete argument list belongs to the payload before
+// the pointer suffix. Type aliases and qualified names stay atomic.
+i32 payloadEnd(i32 t) {
+    if (tagSpelling(t)) { return endAtDepth(t, 0); }
+    return baseEnd(t);
+}
+
 i32 typeEnd(i32 t) {
-    if (kind(t) == OWN || kind(t) == MUT) { return baseEnd(t + 1) + 1; }
-    if ((kind(t) == ID || scalar(kind(t))) && kind(baseEnd(t) + 1) == 42) {
-        return baseEnd(t) + 1;
+    if (kind(t) == OWN || kind(t) == MUT) { return payloadEnd(t + 1) + 1; }
+    if (kind(t) == ID || scalar(kind(t))) {
+        i32 end = payloadEnd(t);
+        if (kind(end + 1) == 42) { return end + 1; }
+        if (tagSpelling(t)) { return end; }
     }
     if (kind(t) == INLINE_REF) { return io_get(OPERAND, t); }
     return endAtDepth(t, 0);
@@ -879,11 +896,20 @@ i32 typeEnd(i32 t) {
 i32 endAtDepth(i32 t, i32 depth) {
     if (tagSpelling(t)) {
         if (depth >= 32) { reject(200, t); }
-        i32 last = endAtDepth(t + 2, depth + 1);
-        i32 count = 1;
-        while (kind(last + 1) == 44) {
-            last = endAtDepth(last + 2, depth + 1);
+        i32 last = t + 1;
+        i32 count = 0;
+        while (true) {
+            // Consume a whole pointer type even in a forbidden
+            // payload position. resolveTag reports the storage error.
+            i32 item = last + 1;
+            bool qualified = kind(item) == OWN || kind(item) == MUT;
+            if (qualified) { item = item + 1; }
+            last = endAtDepth(item, depth + 1);
+            if (kind(last + 1) == 42) { last = last + 1; }
+            else { if (qualified) { reject(100, last + 1); } }
             count = count + 1;
+            if (kind(last + 1) != 44) { break; }
+            last = last + 1;
         }
         if (kind(last + 1) != 62) { reject(100, last + 1); }
         bool option = word(t, /* Option */ 79112116, 105111110) == 1;
@@ -935,14 +961,33 @@ i32 resolveBase(i32 t, i32 scope, i32 depth) {
     return k;
 }
 
+i32 resolveTag(i32 t, i32 scope, i32 depth) {
+    i32 k = io_get(TYPE_BINDING, t);
+    if (k != 0) { return k; }
+    if (depth >= 128) { reject(200, t); }
+    i32 end = endAtDepth(t, 0);
+    i32 a = resolveType(t + 2, scope, depth + 1);
+    i32 b = 0;
+    i32 middle = typeEnd(t + 2) + 1;
+    if (middle != end) { b = resolveType(middle + 1, scope, depth + 1); }
+    if (pointer(a) || pointer(b) || sliceType(a) || sliceType(b) || callbackRef(a) || callbackRef(b)) { fail(500, start(t), finish(end)); }
+    if (a < 0 || b < 0) { reject(200, t); }
+    if (!dataType(a) || (middle != end && !dataType(b))) { fail(400, start(t), finish(end)); }
+    k = internTag(a, b, t);
+    set(TYPE_BINDING, t, k);
+    return k;
+}
+
 i32 resolveType(i32 t, i32 scope, i32 depth) {
-    if (kind(t) == OWN || kind(t) == MUT || kind(baseEnd(t) + 1) == 42) {
+    if (kind(t) == OWN || kind(t) == MUT || kind(payloadEnd(t) + 1) == 42) {
         i32 base = t;
         i32 access = SHARED;
         if (kind(t) == OWN || kind(t) == MUT) { base = t + 1; access = kind(t); }
-        i32 star = baseEnd(base) + 1;
+        i32 star = payloadEnd(base) + 1;
         if (kind(star) != 42) { reject(200, t); }
-        i32 item = resolveBase(base, scope, depth);
+        i32 item = 0;
+        if (tagSpelling(base)) { item = resolveTag(base, scope, depth); }
+        else { item = resolveBase(base, scope, depth); }
         if (pointer(item) || sliceType(item) || callbackRef(item)) {
             fail(500, start(t), finish(star));
         }
@@ -951,22 +996,7 @@ i32 resolveType(i32 t, i32 scope, i32 depth) {
         return addressType(access, item);
     }
     if (kind(t) == INLINE_REF) { return io_get(TYPE_BINDING, t); }
-    if (tagSpelling(t)) {
-        i32 k = io_get(TYPE_BINDING, t);
-        if (k != 0) { return k; }
-        if (depth >= 128) { reject(200, t); }
-        i32 end = typeEnd(t);
-        i32 a = resolveType(t + 2, scope, depth + 1);
-        i32 b = 0;
-        i32 middle = typeEnd(t + 2) + 1;
-        if (middle != end) { b = resolveType(middle + 1, scope, depth + 1); }
-        if (pointer(a) || pointer(b) || sliceType(a) || sliceType(b) || callbackRef(a) || callbackRef(b)) { fail(500, start(t), finish(end)); }
-        if (a < 0 || b < 0) { reject(200, t); }
-        if (!dataType(a) || (middle != end && !dataType(b))) { fail(400, start(t), finish(end)); }
-        k = internTag(a, b, t);
-        set(TYPE_BINDING, t, k);
-        return k;
-    }
+    if (tagSpelling(t)) { return resolveTag(t, scope, depth); }
     if (sliceKeyword(kind(t))) {
         i32 end = typeEnd(t);
         i32 item = resolveBase(t + 2, scope, depth);
@@ -1384,6 +1414,13 @@ void ensureSequence(i32 k) {
     put(125); typeName(k); line();
 }
 
+// Inline tagged pointer types also require their payload typedef.
+// Emit it before naming the pointer, at the same scope as a value.
+void ensureSlot(i32 k) {
+    if (pointer(k)) { k = pointee(k); }
+    if (sequence(k) || tagged(k)) { ensureSequence(k); }
+}
+
 void temp(i32 x) { put(116); num(x); }
 
 i32 newTemp(i32 k) {
@@ -1473,6 +1510,7 @@ i32 valueType(i32 t) { return io_get(VALUE, t); }
 i32 inferred(i32 root) {
     i32 k = valueType(root);
     if (k == INT) { return I32; }
+    if (pointer(k) && pointee(k) == PENDING_TAG) { reject(400, io_get(LEFT, root)); }
     if (!slotType(k)) { reject(400, root); }
     return k;
 }
@@ -1787,6 +1825,7 @@ void borrowArgument(i32 arg, i32 param) {
         // A borrow parameter compares the independently inferred argument
         // type. In particular, alloc(r, 1) here is a mutable i32 loan.
         if (ownedPtr(expected)) { ty = allocationType(arg, expected); }
+        if (pointee(ty) == PENDING_TAG) { reject(400, io_get(LEFT, arg)); }
         if (ownedPtr(ty) && ty == expected) {
             if (kind(arg) == ID) { reject(500, arg); }
             return;
@@ -1931,9 +1970,9 @@ void bindCaptures(i32 s) {
         i32 ty = bindingType(source);
         if (handle(ty) || ownedPtr(ty) || mutPtr(ty) || mutableSlice(ty) || closure(ty) || callbackRef(ty)) { captureError(500, cap); }
         if (sliceType(ty) || tagged(ty) || (sharedPtr(ty) && kind(cap - 1) == 38)) { captureError(200, cap); }
-        // An inferred array wrapper can be local to the enclosing
-        // block. It cannot cross the out-of-line lambda interface.
-        if (sharedPtr(ty) && arrayType(pointee(ty))) { captureError(200, cap); }
+        // Array and tag wrappers can be local to the enclosing block.
+        // They cannot cross the out-of-line lambda interface.
+        if (sharedPtr(ty) && (arrayType(pointee(ty)) || tagged(pointee(ty)))) { captureError(200, cap); }
         if (recordType(ty) || (reg(POINTERS) == 1 && (sharedPtr(ty) || scalar(ty)))) {
             if (kind(cap - 1) == 38) {
                 set(END, cap - 1, finish(cap));
@@ -2048,7 +2087,9 @@ i32 allocation(i32 t) {
         i32 ty = valueType(a);
         if (handle(ty) || pointer(ty) || sliceType(ty) || callbackRef(ty) || closure(ty)) { reject(500, a); }
         if (ty == INT) { ty = I32; }
-        if (!addressable(ty)) { reject(200, a); }
+        // A bare constructor needs the allocated slot's payload type.
+        // Preserve the allocation mode until the initializer is checked.
+        if (ty != PENDING_TAG && !addressable(ty)) { reject(200, a); }
         includeEffects(reg(CURRENT), 1);
         if (scoped) { set(KIND, t, SCOPED); set(VALUE, t, addressType(MUT, ty)); }
         else { set(VALUE, t, addressType(OWN, ty)); }
@@ -2060,10 +2101,14 @@ i32 allocation(i32 t) {
 // without a destination hint. The mode is fixed by the allocation site.
 // Both argument checking and emission must see the same payload type.
 i32 allocationType(i32 t, i32 hint) {
-    if (pointer(hint) && (kind(t) == ALLOC || kind(t) == SCOPED)) {
+    if (kind(t) == ALLOC || kind(t) == SCOPED) {
         i32 a = io_get(LEFT, t);
+        if (valueType(a) == PENDING_TAG && (!pointer(hint) || !tagged(pointee(hint)))) {
+            reject(400, a);
+        }
+        if (!pointer(hint)) { return valueType(t); }
         i32 item = pointee(hint);
-        if ((valueType(a) == INT && integerWidth(item) != 0) ||
+        if (valueType(a) == PENDING_TAG || (valueType(a) == INT && integerWidth(item) != 0) ||
             (kind(a) == ARRAY && arrayType(item) && arrayLength(item) == arrayLength(valueType(a)))) {
             if (kind(t) == SCOPED) { set(VALUE, t, addressType(MUT, item)); }
             else { set(VALUE, t, addressType(OWN, item)); }
@@ -2403,8 +2448,11 @@ i32 primary() {
     if (tag == IMPORT || tag == ENUM || tag == STRUCT || alias(s)) { reject(400, t); }
     if (tag == ID || tag == CONST) {
         set(VALUE, t, bindingType(s));
-        if (sequence(valueType(t)) || recordType(valueType(t)) ||
-            (reg(POINTERS) == 1 && (scalar(valueType(t)) || loan(valueType(t))))) { checkAccess(s, t, READ, t); }
+        i32 ty = valueType(t);
+        if (sequence(ty) || recordType(ty) ||
+            (reg(POINTERS) == 1 && (scalar(ty) || tagged(ty) || loan(ty)))) {
+            checkAccess(s, t, READ, t);
+        }
     }
     else { set(VALUE, t, -s); }
     return t;
@@ -5484,7 +5532,9 @@ i32 statement() {
         save(JOB_SCOPE, reg(JOB_SCOPE) - 1);
         return leaves;
     }
-    if (k == ID && matchHead(t)) { propagationMode(t); return matchStatement(); }
+    // A match evaluates its complete subject before branching. Both
+    // arms must agree on the live owners at any common continuation.
+    if (k == ID && matchHead(t)) { return matchStatement(); }
     if (k == ARENA) {
         pointerMode(t);
         advance();
@@ -5613,7 +5663,7 @@ i32 statement() {
     if (tag == CONST || scalar(k) || k == OWN || k == MUT || sliceDecl || k == AUTO || (k == ID && localName(t))) {
         k = readType();
         if (k != AUTO && !slotType(k)) { reject(400, t); }
-        if (sequence(k) || tagged(k)) { ensureSequence(k); }
+        ensureSlot(k);
         i32 s = at();
         expect(ID);
         expect(61);
@@ -5729,7 +5779,7 @@ i32 statement() {
                 if (!mutableSlice(valueType(base))) { reject(400, target); }
             }
             if (sequence(valueType(base)) || recordType(valueType(base)) ||
-                (reg(POINTERS) == 1 && scalar(valueType(base)))) {
+                (reg(POINTERS) == 1 && (scalar(valueType(base)) || tagged(valueType(base))))) {
                 checkAccess(s, target, EXCLUSIVE, at());
             }
             bool full = ownedPtr(valueType(base)) && liveOwner(s);
@@ -7066,7 +7116,7 @@ i32 declareLambda(i32 parent) {
             expect(ID);
             if (ty == VOID) { fail(400, start(first), finish(at() - 1)); }
             if (!slotType(ty)) { reject(200, first); }
-            if (sequence(ty) || tagged(ty)) { ensureSequence(ty); }
+            ensureSlot(ty);
             count = count + 1;
             if (count > 64) { reject(200, t); }
             if (peek() != 44) { break; }
@@ -7080,7 +7130,7 @@ i32 declareLambda(i32 parent) {
     skipBlock();
     set(END, t, finish(at() - 1));
     if (loan(resultType) || sliceType(resultType) || callbackRef(resultType)) { reject(500, t); }
-    if (sequence(resultType) || tagged(resultType)) { ensureSequence(resultType); }
+    ensureSlot(resultType);
     i32 s = reg(LEX_NEXT) + 1;
     if (s + 1 >= 262142) { reject(200, t); }
     save(LEX_NEXT, s + 2);
@@ -7278,7 +7328,7 @@ void resolveSequences() {
             if (tagSpelling(at()) || sliceKeyword(peek()) || ((peek() == ID || scalar(peek()) || peek() == VOID) &&
                 kind(baseEnd(at()) + 1) == 91)) {
                 i32 k = readType();
-                ensureSequence(k);
+                ensureSlot(k);
             } else { advance(); }
         }
     }

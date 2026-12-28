@@ -10,6 +10,7 @@ from test_seed_aggregate_ownership import ARRAYS, ORDER, PROJECTIONS, RECORDS
 from test_seed_projected_loans import FIELDS, ORDER as LOAN_ORDER, SLICES, SLICE_ORDER
 from test_seed_projected_views import RECORDS as VIEW_RECORDS, POINTERS, ORDER as VIEW_ORDER
 from test_seed_ownership import ARENAS, FLOW, LOANS, TRANSFERS, TYPED
+from test_seed_tagged_ownership import BRANCHES as TAG_BRANCHES, FIELDS as TAG_FIELDS, OWNERS as TAG_OWNERS
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = dict(os.environ, ASAN_OPTIONS="detect_leaks=1", LSAN_OPTIONS="exitcode=96")
@@ -43,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix="seed checks ", dir=ROOT/"build") as tmp
     examples = [(ROOT/f"examples/{name}.c100").read_text() for name in ("ownership", "regions")]
     for text in [*examples, TRANSFERS, FLOW, LOANS, ARENAS, TYPED,
                  ARRAYS, ORDER, PROJECTIONS, RECORDS, FIELDS, LOAN_ORDER, SLICES, SLICE_ORDER,
-                 VIEW_RECORDS, POINTERS, VIEW_ORDER]:
+                 VIEW_RECORDS, POINTERS, VIEW_ORDER, TAG_OWNERS, TAG_BRANCHES, TAG_FIELDS]:
         owner.write_text(text)
         unit.write_bytes(run(compiler, "emit-c", owner))
         for opt in ("-O0", "-O2"):

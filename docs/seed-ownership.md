@@ -29,9 +29,10 @@ i32 main() {
 ## Owners
 
 `alloc(value)` creates a fresh `own T*`. The seed supports `i8`, `u8`,
-`i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize`, `bool` and
-nominal enums, plus [copyable structs and fixed arrays](../compiler/README.md#whole-object-ownership). Type aliases preserve the identity of the payload. A
-`usize*` cannot be used as a `u64*` even on a 64-bit target, and pointers
+`i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize`, `bool`,
+nominal enums, [copyable structs and fixed arrays](../compiler/README.md#whole-object-ownership),
+and [tagged values](#owned-options-and-results). Type aliases preserve
+the identity of the payload. A `usize*` cannot be used as a `u64*` even on a 64-bit target, and pointers
 to different enum declarations remain distinct.
 
 An explicit owner slot supplies the integer type for `alloc`. For example,
@@ -55,6 +56,52 @@ does not contribute to the join. Loop guards, backedges, `break` and
 short-circuit expression cannot consume an owner from the surrounding
 scope. The seed can consequently reject some programs whose reachable
 paths need a finer analysis.
+
+## Owned options and results
+
+A pointer can refer to a complete `Option<T>` or `Result<T, E>`. This
+includes nested tags, records, and fixed arrays inside a tag. The
+payloads must be copyable and contain no owners, borrows or closures.
+A pointer to `Option<i8>` cannot substitute for one to `Option<u8>`.
+Two `Result` pointers must match in both success and error types.
+
+```c100
+module mailbox;
+type Message = Option<u8>;
+
+void send(mut Message* slot, u8 n) {
+    *slot = Some(n);
+}
+
+u8 receive(own Message* slot) {
+    match (*slot) {
+        Some(n) => { free(slot); return n; }
+        None => { free(slot); return 0; }
+    }
+}
+
+i32 main() {
+    own Option<u8>* slot = alloc(None);
+    send(&mut *slot, 42);
+    return cast<i32>(receive(move slot));
+}
+```
+
+The declared owner supplies the type for `None`. A bare constructor in
+`auto slot = alloc(None);` has no type context and gives `E0400`. With
+an existing typed value, `auto slot = alloc(value);` copies it. A typed
+owner parameter or return slot can supply the constructor's type too.
+
+A `match` evaluates its subject once. Each arm works on a copy of the
+active payload, so `receive` can release the owner before returning
+`n`. A store to `*slot` replaces the complete tag and payload. A tagged
+record field can also be borrowed directly with `&record.field` or
+`&mut record.field`. The ordinary whole-record loan rules apply.
+
+At a join, every arm that continues must agree on which owners are
+live. An arm that returns must discharge its owners first. Propagating
+errors with `?` remains outside the pointer profile because it can exit
+during the evaluation of a larger expression.
 
 ## Loans
 
@@ -303,24 +350,25 @@ Reading through a shared pointer can remain pure.
 - Use a named pointer for field and element access. The seed rejects
   temporary pointer roots such as `(&*p).field` and views of temporary
   aggregate values. Bind a slice before taking a narrower subview.
-  The borrowed value must be a supported scalar, enum, struct or fixed
-  array. Array elements may be scalar, enum or struct values.
-- Pointer arithmetic, nested pointers, array loan captures in lambdas
-  and storing pointers in aggregates are outside this profile.
-  Use named function declarations for pointer
+  The borrowed value must be a supported scalar, enum, struct, fixed
+  array, `Option` or `Result`. Array elements may be scalar, enum or
+  struct values.
+- Pointer arithmetic, nested pointers, capturing loans of whole arrays
+  or tags in lambdas, and storing pointers in aggregates are outside
+  this profile. Use named function declarations for pointer
   parameters and owner results. A callback type alias cannot contain
   pointer slots.
 - At most 30 owner and task handle declarations, including parameters,
   may be in scope at once. Leaving a block recycles its declaration slots.
-- Keep pointer operations separate from `match`, propagation with
-  `?`, and proof requests such as `#terminates` and `#prove` within
-  one function. This avoids any unchecked early exit with an owner
-  pending in another argument. Ordinary runtime `#check` is supported.
+- Keep pointer operations separate from propagation with `?` and
+  proof requests such as `#terminates` and `#prove` within one function.
+  Ordinary runtime `#check` is supported.
 
 ```sh
 build/c100 bootstrap
 python3 tools/test_seed_ownership.py
 python3 tools/test_seed_aggregate_ownership.py
+python3 tools/test_seed_tagged_ownership.py
 python3 tools/test_seed_projected_loans.py
 python3 tools/test_seed_projected_views.py
 python3 tools/test_seed_projected_proofs.py

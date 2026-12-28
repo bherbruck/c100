@@ -49,7 +49,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - Named parameters, forward calls, mutual recursion and `void` functions.
 - Named thin function aliases with scalar, struct, array or slice parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals, [record fields and array elements](../docs/seed-callable-fields.md) can store, copy and reassign them.
 - [Cooperative tasks](../docs/seed-async.md) with direct calls and named async callbacks, scoped spawning, checked suspension, typed results, cancellation, timers and byte input.
-- [Owned and borrowed scalars](../docs/seed-ownership.md) and [structs and arrays](#whole-object-ownership), including moves, mutable access, shared captures and scoped arena storage.
+- [Owned and borrowed scalars](../docs/seed-ownership.md), [structs and arrays](#whole-object-ownership) and [tagged values](../docs/seed-ownership.md#owned-options-and-results), including moves, mutable access and scoped arena storage.
 - [Borrowed synchronous callbacks](../docs/seed-borrowed.md) with first-order data signatures. Forward a `fn_ref` parameter directly or pass a local function slot or closure with `borrow_fn`.
 - Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<T>(x)` between any two supported integer types. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
@@ -322,8 +322,9 @@ whose elements are themselves arrays still require stage zero.
 
 ## Whole-object ownership
 
-An owner can hold a copyable struct or a fixed array of scalars, enums or
-structs. Use an alias for the array in a pointer type, as in
+An owner can hold a copyable struct, an `Option` or `Result`, or a fixed
+array of scalars, enums or structs. Use an alias for the array in a
+pointer type, as in
 `type Row = u64[2]` and `own Row* p = alloc([1,42])`. Matching a pointer
 checks the access mode, the nominal struct or enum identity and the
 exact array length and element type. Type aliases preserve this identity.
@@ -364,9 +365,9 @@ Use `&p.data[0]` or `&mut p.data[0]` to [borrow a field or
 element](../docs/seed-ownership.md#borrowing-a-field-or-element).
 The address refers to the selected part of the object. The loan
 checker tracks conflicts across the entire source object. Capturing
-a loan of an entire array in a lambda requires stage zero, since its C
-wrapper can be local to an enclosing block. Structs and arrays still
-cannot contain pointers, borrowed callbacks or slices.
+a loan of an entire array or tagged value in a lambda requires stage
+zero, since its C wrapper can be local to an enclosing block. Structs
+and arrays still cannot contain pointers, borrowed callbacks or slices.
 
 ## Read-only slices
 
@@ -664,8 +665,13 @@ still check the enclosing function's postconditions.
 The profile allows up to 32 levels of nesting and 8,192 distinct tagged
 types per compilation, subject to temporary limits. It excludes borrowed
 and callable payloads and arrays of tags. A [record field](../docs/seed-ws.md)
-can hold a tagged value. The
-verifier checks tagged constructors and their payloads. A marked
+can hold a tagged value. Use
+[an owner or loan of a tagged value](../docs/seed-ownership.md#owned-options-and-results)
+to store or replace the complete value. A match on `*p` copies the
+payload before the arm runs. Each arm that continues must leave
+the same owners live. Keep `?` in a separate pointer-free function.
+
+The verifier checks tagged constructors and their payloads. A marked
 function can match a tagged parameter, local, field or marked direct call.
 The verifier checks both arms independently and assumes no specific tag
 or payload value. In marked functions, `?` can propagate a named value
@@ -863,6 +869,7 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_mutable.py
     python3 tools/test_seed_ownership.py
     python3 tools/test_seed_aggregate_ownership.py
+    python3 tools/test_seed_tagged_ownership.py
     python3 tools/test_seed_projected_loans.py
     python3 tools/test_seed_projected_views.py
     python3 tools/test_seed_projected_proofs.py
