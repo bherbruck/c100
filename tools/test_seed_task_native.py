@@ -1,9 +1,15 @@
 """Exercise the stand-alone LLVM task executor against the stage-zero scheduler."""
+import argparse
 from pathlib import Path
 import re
+import resource
 import shutil
+import statistics
+import struct
 import tempfile
+import time
 
+from test_seed_stream import command, compile_module
 import test_tcp
 import test_task_fifo
 import test_seed_async as tasks
@@ -95,6 +101,100 @@ def descriptors(folder, env):
         test_tcp.exercise([exe], src)
 
 
+# Test-only instrumentation in the private adapters. Give each allocation
+# a serial number in the final unused metadata word. The 33 metadata pages
+# have 16896 words. The header, arguments and result use at most 16393.
+def observe(module):
+    create = b"  ret ptr %t\n"
+    cancel = b"  store i1 true, ptr %flag\n"
+    step = b"  call void @task_switch(ptr @driver, ptr %t)\n"
+    assert all(module.count(point) == 1 for point in (create, cancel, step))
+    module = module.replace(create, b"""  %counter = load i64, ptr @serial
+  %number = add i64 %counter, 1
+  store i64 %number, ptr @serial
+  %tag = getelementptr i64, ptr %t, i64 16895
+  store i64 %number, ptr %tag
+""" + create)
+    module = module.replace(cancel, cancel + b"""  %counter = load i64, ptr @requests
+  %number = add i64 %counter, 1
+  store i64 %number, ptr @requests
+""")
+    return module.replace(step, step + b"  call void @record_turn(ptr %t)\n") + b"""
+@serial = internal global i64 0
+@requests = internal global i64 0
+define internal void @record_turn(ptr %t) {
+  %tag = getelementptr i64, ptr %t, i64 16895
+  %id = load i64, ptr %tag
+  %field = getelementptr i64, ptr %t, i64 3
+  %state = load i32, ptr %field
+  %s = zext i32 %state to i64
+  %time = load i64, ptr @now
+  %bytes = load i64, ptr @cursor
+  %count = load i64, ptr @requests
+  %record = alloca [5 x i64]
+  %a = insertvalue [5 x i64] poison, i64 %id, 0
+  %b = insertvalue [5 x i64] %a, i64 %s, 1
+  %c = insertvalue [5 x i64] %b, i64 %time, 2
+  %d = insertvalue [5 x i64] %c, i64 %bytes, 3
+  %e = insertvalue [5 x i64] %d, i64 %count, 4
+  store [5 x i64] %e, ptr %record
+  %w = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 1, i64 1, ptr %record, i64 40)
+  ret void
+}
+"""
+
+
+def ordered_turns(folder, env):
+    src = folder / "order.c100"
+    states = {"sleep": 3, "await": 4, "read": 1, "yield": 1, "complete": 5}
+    for n in (0, 277, 1024):
+        data = bytes((113*i+5) % 256 for i in range(n))
+        left, right, turns = test_task_fifo.model(data)
+        expected = [(task, states[event], now, reads, requests)
+                    for task, event, now, reads, requests in turns]
+        src.write_text(test_task_fifo.body.replace("LEFT", str(left)).replace("RIGHT", str(right)))
+        unit, _ = run(SEEDS[-1], "emit-llvm", src, "--async", "probe", "--input-hex", data.hex(), env=env)
+        for level in (0, 2):
+            module = observe(unit)
+            if level and env.get("C100_OPT"):
+                module = command([env["C100_OPT"], "-passes=default<O2>", "-S", "-"], module)
+            _, exe = compile_module(folder, "turns", module, level, env)
+            output, errors = run(exe, status=42, env=env)
+            assert not errors
+            actual = list(struct.iter_unpack("<5Q", output))
+            assert len(actual) == len(expected), (level, n, len(actual), len(expected))
+            for index, (got, want) in enumerate(zip(actual, expected)):
+                assert got == want, (level, n, index, got, want)
+
+
+def scheduler_faults(folder, env):
+    # Test invalid internal states independently of the source checker.
+    # The scheduler must issue its original T0012, never wrapping time or
+    # polling a task after a broken timer unlink.
+    src = folder / "broken.c100"
+    src.write_text("""module broken;
+async i32 child(){await sleep_ticks(2);return 42;}
+async i32 answer(){
+    scope {
+        auto job=spawn child();
+        await yield_now();
+        request_cancel(job);
+        return await job;
+    }
+}
+""")
+    ir, _ = run(SEEDS[-1], "emit-llvm", src, "--async", "answer", env=env)
+    for before, after in (
+        (b"@now = internal global i64 0", b"@now = internal global i64 -1"),
+        (b"%sleep = load i64, ptr @timers", b"%sleep = add i64 0, 0"),
+        (b"  call void @spawn(ptr %root)", b"  ; lost root"),
+    ):
+        assert ir.count(before) == 1
+        for level in (0, 2):
+            _, exe = compile_module(folder, "fault", ir.replace(before, after), level, env)
+            assert run(exe, status=101, env=env) == (b"", b"T0012 at [0,0)\n")
+
+
 def mapping_faults(folder, env):
     # Distinct root and child spans. On an error the process exits at the
     # original guard. A failed child must never release the parent's stack.
@@ -171,8 +271,63 @@ def rejection(folder, env):
         run(out, status=expected, env=env)
 
 
+def benchmark(folder, env, compilers):
+    """Optional paired measurements, using uninstrumented standalone compilers."""
+    def child_ns():
+        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        return round((usage.ru_utime + usage.ru_stime) * 1e9)
+
+    cases = []
+    count = 2000000
+    for name, action in (("yield", "yield_now()"), ("sleep", "sleep_ticks(3)")):
+        program = f"""module pulse;
+async i32 probe(){{
+    i32 i=0;
+    while(i<{count}){{await {action};i=i+1;}}
+    #check(i=={count});
+    return 42;
+}}
+"""
+        cases.append((name, program, b"", count))
+    data = bytes((113*i+5) % 256 for i in range(1024))
+    left, right, _ = test_task_fifo.model(data)
+    cases.append(("fifo", test_task_fifo.body.replace("LEFT", str(left)).replace("RIGHT", str(right)), data, 512))
+    for name, source, data, size in cases:
+        pair = []
+        for index, compiler in enumerate(compilers):
+            flags = ["--async", "probe"]
+            if data:
+                flags.extend(["--input-hex", data.hex()])
+            unit = command([compiler.resolve(strict=True), *flags], source.encode())
+            module = command([env["C100_OPT"], "-passes=default<O2>", "-S", "-"], unit)
+            _, exe = compile_module(folder, f"{name}-{index}", module, 2, env)
+            pair.append(exe)
+        times, cpu = [[], []], [[], []]
+        for trial in range(-2, 31):
+            for index in (trial % 2, 1 - trial % 2):
+                before = child_ns()
+                start = time.perf_counter_ns()
+                result = run(pair[index], status=42, env=env)
+                elapsed = time.perf_counter_ns() - start
+                assert result == (b"", b"")
+                if trial >= 0:
+                    times[index].append(elapsed / size)
+                    cpu[index].append((child_ns() - before) / size)
+        for label, samples in (("wall", times), ("CPU", cpu)):
+            print(name, label, "ns/op", samples, flush=True)
+            print(name, label, "medians", [statistics.median(t) for t in samples],
+                  "median paired ratio", statistics.median(b/a for a, b in zip(*samples)), flush=True)
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--benchmark", nargs=2, type=Path, metavar=("OLD", "NEW"))
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="direct tasks ") as tmp:
+        if args.benchmark:
+            return benchmark(Path(tmp), tool_env(), args.benchmark)
+        ordered_turns(Path(tmp), tool_env())
+        scheduler_faults(Path(tmp), tool_env())
         mapping_faults(Path(tmp), tool_env())
         rejection(Path(tmp), tool_env())
         descriptors(Path(tmp), tool_env())

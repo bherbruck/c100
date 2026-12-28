@@ -400,6 +400,43 @@ isize testProtect(isize handle,usize bytes){#check(handle==8192 && bytes==4096);
 isize denied(isize handle,usize bytes){#check(handle==8192 && bytes==4096);return -1;}
 isize testRelease(isize handle,usize bytes){#check(handle==8192 && bytes==8527872);return 0;}
 isize broken(isize handle,usize bytes){#check(handle==8192 && bytes==8527872);return -1;}
+void none(usize value){#check(false);}
+void checkOne(usize value){#check(value==1);}
+void checkTwo(usize value){#check(value==2);}
+void checkThree(usize value){#check(value==3);}
+void clearLink(usize item,usize value){#check(item==2 && value==0);}
+void skipMiddle(usize item,usize value){#check(item==1 && value==3);}
+void insertAfterTies(usize item,usize value){
+    #check((item==4 && value==3) || (item==2 && value==4));
+}
+void armFourth(usize item,usize wake){#check(item==4 && wake==10);}
+usize sequence(usize item){#check(item>=1 && item<=3);if(item==3){return 0;}return item+1;}
+usize deadline(usize item){#check(item>=1 && item<=3);if(item==3){return 11;}return 10;}
+usize forbidden(usize item){#check(false);return 0;}
+void badLink(usize item,usize value){#check(false);}
+usize noItems(){return 0;}
+usize oneItem(){return 1;}
+void idle(){}
+void clearQueue(usize item){#check(item==0);}
+bool finalPoll(usize item){#check(item==1);return true;}
+usize noLink(usize item){#check(item==1);return 0;}
+void queues(){
+    #check(appendReady(2,0,checkTwo,clearLink,checkTwo,checkTwo));
+    #check(!appendReady(0,1,none,badLink,none,none));
+    usize maximum=18446744073709551615;
+    #check(!delayTask(1,maximum,1,true,0,forbidden,forbidden,badLink,badLink,none,none));
+    #check(delayTask(1,maximum,0,false,0,forbidden,forbidden,badLink,badLink,none,checkOne));
+    #check(delayTask(1,maximum-1,1,true,0,forbidden,forbidden,badLink,badLink,none,checkOne));
+    #check(delayTask(4,8,2,false,1,sequence,deadline,armFourth,insertAfterTies,none,none));
+    #check(cancelTask(2,5,false,0,0,none,forbidden,badLink,none,none,none));
+    #check(cancelTask(2,6,true,0,0,none,forbidden,badLink,none,none,none));
+    #check(cancelTask(2,4,false,0,0,checkTwo,forbidden,badLink,none,none,none));
+    #check(cancelTask(2,3,false,1,0,checkTwo,sequence,skipMiddle,none,none,checkTwo));
+    #check(cancelTask(2,6,false,0,2,checkTwo,sequence,badLink,none,checkThree,checkTwo));
+    #check(!cancelTask(1,3,false,2,1,checkOne,sequence,badLink,none,none,none));
+    #check(!driveTasks(1,noItems,noItems,none,none,forbidden,forbidden,none,idle,none,none,finalPoll,forbidden));
+    #check(driveTasks(1,oneItem,noItems,none,none,noLink,forbidden,none,idle,clearQueue,clearQueue,finalPoll,forbidden));
+}
 void memory(){
     #check(acquireTask(testReserve,testProtect,unexpected)==8192);
     #check(acquireTask(refused,unexpected,unexpected)==0);
@@ -419,6 +456,7 @@ void memory(){
     #check(chargeView(0,1,0,1)==0 && chargeView(0,0,1,0)==0);
 }
 i32 main(){
+    queues();
     memory();
     #check(teamWidth(0,0,0)==17 && teamWidth(0,0,17)==17);
     #check(teamWidth(0,0,1)==0 && teamWidth(1,1,16)==1);
@@ -473,7 +511,7 @@ def checked_policy(folder, stream, tools):
 
     # Regeneration is C100-only. Compare the exact checked module with
     # the functions embedded in the standalone emitter. The sole edit
-    # to these functions is namespacing the eight definition symbols.
+    # to these functions is namespacing the twelve definition symbols.
     seed = (ROOT / "compiler/seed.c100").read_bytes()
     pack_ir = command([stream, "--compiler"], source)
     _, pack = compile_module(folder, "pack", pack_ir, 0, tools)
@@ -482,19 +520,19 @@ def checked_policy(folder, stream, tools):
     assert command([pack, "--modules"], joined) == seed
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 8
+    assert len(definitions) >= 12
     tasks = command([stream, "--async", "test"], b"module job;async i32 test(){return 0;}")
     views = command([stream, "--c-imports"],
                     b"module ffi;#extern_c void use(slice<u8> data);i32 main(){return 0;}")
-    for i, body in enumerate(definitions[:8]):
-        prefix = "queue" if i < 5 else "pages" if i < 7 else "views"
+    for i, body in enumerate(definitions[:12]):
+        prefix = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4)[i]
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), body, count=1)
-        for module, role in ((emitted, "queue"), (tasks, "pages"), (views, "views")):
-            assert module.count(expected) == (role == prefix)
-    markers = [b"    //+" + group + b"\n    //|\n" for group in (b"pool", b"task", b"view")]
+        for module, role in ((emitted, {"queue"}), (tasks, {"pages", "tasks"}), (views, {"views"})):
+            assert module.count(expected) == (prefix in role)
+    markers = [b"    //+" + group + b"\n    //|\n" for group in (b"pool", b"task", b"view", b"fifo")]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
-    for i, literal in ((0, b"65536"), (5, b"4096"), (7, b"1048576")):
+    for i, literal in ((0, b"65536"), (5, b"4096"), (7, b"1048576"), (9, b"18446744073709551615")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
@@ -504,7 +542,7 @@ def checked_policy(folder, stream, tools):
     foreign = pack_ir.replace(definitions[1], definitions[1].replace(b"@guard", b"@f123", 1))
     for malformed in (compact, compact + b"\0", compact + b"\0" + foreign,
                       compact + b"\0" + pack_ir + b"\0other",
-                      compact + b"\0" + pack_ir[:pack_ir.index(definitions[7])],
+                      compact + b"\0" + pack_ir[:pack_ir.index(definitions[11])],
                       compact + compact + b"\0" + pack_ir):
         assert command([pack, "--modules"], malformed, 2) == b""
 
