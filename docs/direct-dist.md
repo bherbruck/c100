@@ -520,7 +520,11 @@ Publish edits by replacing individual files inside those directories.
 Reload reads the files in turn, so finish related edits before sending
 the command. These modes require Linux openat2 and the same synchronous
 interpreter profile as a file session, extended to project imports.
-There is no native, certificate, watch or shared-session option here.
+For a scalar graph, add `--native /absolute/llc /absolute/ld` after the
+directory to use [native project sessions](seed-live-native.md#reload-a-project).
+The lock check still runs on every reload. Only the native object can
+reuse unchanged code. Project sessions reject certificate and
+shared-session options.
 
 ## Evaluate a function
 
@@ -1012,6 +1016,52 @@ It covers the checked VM under these limits. There is no wall clock
 deadline. Resource limits yield `unknown`, never a proof. The command
 exits 0 for a nonvacuous pass or proof, 1 for a failed check, trap,
 limit or empty feasible domain and 2 for invalid arguments or tool errors.
+
+## Watch a project in the interpreter
+
+Run a foreground watch to recheck the application entry and its imports
+automatically. The project directory and any lock directory must exist
+at startup. The entry, dependencies and lock file can be created later.
+For example, from an extracted installation run
+
+```sh
+mkdir watch-demo
+cp examples/modules.c100 watch-demo/main.c100
+bin/c100 lock --project watch-demo --entry -o watch-pins
+PATH='' bin/c100 watch --project watch-demo --locked watch-pins --call main
+```
+
+Stop the process with Ctrl+C. Omit `--call main` to check each revision
+without running application code. The watcher requires a synchronous
+`i32 main()` and never searches for tests, builds executables or invokes
+project hooks. Only root functions can be actions. After any lock option,
+choose at most one of the following.
+
+* `--call NAME [ARG ...]` accepts up to 64 scalar arguments expressed as
+  decimal integers or `true` and `false`. Their types and ranges must
+  match the checked function.
+* `--step NAME` calls an `i32(i32)` function with an accumulator initially
+  set to zero. A successful call replaces the accumulator with the result.
+  A trap leaves the previous value intact.
+
+Each attempt writes one JSON publication to stdout using the
+[project session](#reload-a-project-in-the-interpreter) schema. Every
+successful publication with an action produces a second JSON line for
+the call or trap. A failed candidate keeps the last revision and step
+state. Correct the source or replace the reviewed `main.c100.lock` to
+retry. The watcher never updates that lock. Restart to accept intentional
+interface changes or switch to another directory.
+
+The watcher holds the directory grants for the entire session. Each
+worker records the file names it attempts through Linux openat2, including
+missing imports and local probes for standard library shadows. Every
+100 ms while idle, the parent checks their device, inode, size and
+metadata including change and modification times. Reading a file does
+not trigger another update. Changes during a short burst can coalesce.
+Use a stable tree and publish individual files by atomic replacement.
+The process reserves a 9 MiB shared mapping for up to 2,052 probes.
+Each attempt rechecks the graph. The watch command currently supports
+the interpreter without certificate requirements or shared sessions.
 
 ## Share a running session
 

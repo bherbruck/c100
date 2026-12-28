@@ -40,10 +40,11 @@ uses the same line protocol, revision check and interface rules.
 
 ## Scope and safety
 
-This profile accepts one synchronous checked module with integer and
+This profile accepts a synchronous file or project with integer and
 Boolean functions, void results, scalar constants, casts, loops, direct
 calls, contracts and ordinary proof checks. Each function may have up to
-64 arguments. No main function is required. Imports, arrays, pointers,
+64 arguments. No main function is required. Imports require project
+mode. Every reachable module must fit this profile. Arrays, pointers,
 tasks, callbacks, generics, tagged values, aggregate types, floating
 point and foreign code are outside this profile.
 There is no automatic interpreter fallback.
@@ -90,6 +91,50 @@ and the call returns 6. Missing, stale, malformed or symlinked evidence
 keeps the last good revision. Editing evidence between reload requests
 does not revoke that revision. A certificate covers only the named
 claim. Runtime traps and resource limits remain active.
+
+## Reload a project
+
+Choose the directory containing `main.c100`. For example, start in a
+writable extracted package with the following two modules.
+
+```sh
+mkdir hot
+printf '%s\n' 'module demo; import helper; i32 main(){return helper.add(40);}' > hot/main.c100
+printf '%s\n' 'module helper; pub i32 add(i32 x){return x+2;}' > hot/helper.c100
+bin/c100 live --project hot --native /usr/bin/llc /usr/bin/ld
+```
+
+Use `call main` to see 42. Change `x+2` to `x+3` in the helper, then
+send `reload 1` followed by `call main`. The new answer is 43. The
+session recompiles the helper and relinks the original caller. Only
+root declarations have handles and dispatcher entries. Traps report
+their defining module in `origin` with a local byte range.
+
+To pin dependencies, create an entry lock set and pass its directory
+before or after the native tool options.
+
+```sh
+bin/c100 lock --project hot --entry -o pins
+bin/c100 live --project hot --locked pins --native /usr/bin/llc /usr/bin/ld
+```
+
+The [interpreter's project rules](direct-dist.md#reload-a-project-in-the-interpreter)
+also apply here. Every candidate reloads the full graph through the
+original directory grants and rechecks all bodies. A stale dependency
+lock rejects an edit even when its machine code would be unchanged.
+Only a fresh `main.c100.lock` in the granted directory can authorize
+changed dependencies. The interface comparison checks module names,
+import order, constants, declarations and effects. Reusing a caller
+also requires that each checked call still targets the same function
+ordinal. Session counters include every compiled definition in the
+graph. Project sessions reject `--require-cert`. Keep certificate
+requirements on single-file sessions.
+
+Raw clients use `bin/c100-ir --live-project-native LLC LD 3< hot 4< .`
+or `bin/c100-ir --live-project-native-locked LLC LD 3< hot 4< . 5< pins`.
+Use absolute tool paths. The directory grants remain with the compiler.
+The backend, linker and application receive no project directory access
+through those descriptors.
 
 ## Function-level publication
 
@@ -180,3 +225,6 @@ an empty patch, moves trap sites, edits dependencies and checks stable
 artifact sizes over repeated equal-sized replacements. For guarded native
 sessions, traces verify that rejected evidence launches neither compiler
 backend nor linker and that a valid replacement can reuse machine code.
+A project test compares edits against a fresh interpreter, checks
+rollback on a stale pin and changed import order, and traces patches
+when two callers share one imported dependency.

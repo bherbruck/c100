@@ -64,6 +64,7 @@ const i32 CLIENT = 41;
 const i32 SESSION = 42;
 
 const i32 WATCH = 43;
+const i32 WATCH_COMMAND = 88;
 
 const i32 MCP = 44;
 const i32 INDEX = 45;
@@ -121,6 +122,8 @@ i32 keyword(i32 start, i32 end) {
     if (size == 6 && a == 99108105 && b == 101110116) { return CLIENT; }
     // --session
     if (size == 9 && a == 45045115 && b == 101115115 && c == 105111110) { return SESSION; }
+    // watch
+    if (size == 5 && a == 119097116 && b == 99104000) { return WATCH_COMMAND; }
     // --watch
     if (size == 7 && a == 45045119 && b == 97116099 && c == 104000000) { return WATCH; }
     // mcp
@@ -307,6 +310,9 @@ const i32 PUBLISH_INSTALL = 85;
 const i32 START_SESSION = 52;
 const i32 REQUIRE_SESSION = 53;
 const i32 CLIENT_REQUEST = 54;
+const i32 WATCH_STATUS = 119;
+const i32 WATCH_CALL = 120;
+const i32 WATCH_STEP = 121;
 const i32 WATCH_SESSION = 55;
 const i32 WATCH_REQUIRED = 56;
 const i32 START_MCP = 57;
@@ -1095,6 +1101,8 @@ const i32 APP_VERIFY = 68;
 const i32 SUITE_VERIFY = 69;
 const i32 PROJECT_LIVE = 96;
 const i32 PROJECT_LIVE_PIN = 97;
+const i32 PROJECT_NATIVE = 114;
+const i32 PROJECT_NATIVE_PIN = 115;
 
 // Parse --project DIR as an explicit authority. There is no implicit
 // search of parent directories or execution of project configuration.
@@ -1105,6 +1113,7 @@ i32 projectPlan(i32 command,i32 start) {
     i32 pin=0;
     i32 output=0;
     i32 opt= -1;
+    i32 backend=0;
     bool entry=command==RUN || command==BUILD || command==INTERPRET || command==LIVE;
     bool print=false;
     bool checkFormat=false;
@@ -1131,6 +1140,14 @@ i32 projectPlan(i32 command,i32 start) {
         end=limit(start);
         if (end<0) { return 2; }
         index=index+1;
+        if (key==NATIVE_FLAG && command==LIVE && backend==0) {
+            if (io_read(start)!=47 || io_read(end+1)!=47) { return 2; }
+            backend=index;
+            end=limit(end+1);
+            if (end<0) { return 2; }
+            index=index+1;
+            continue;
+        }
         if (key==PIN && command!=LOCK && pin==0) { pin=index; continue; }
         if (key==VERIFY_SET && command==LOCK && pin==0) { pin=index; continue; }
         if (key==OUTPUT && output==0 && (command==LOCK || command==BUILD)) {
@@ -1171,7 +1188,12 @@ i32 projectPlan(i32 command,i32 start) {
     }
     if (entry) { send(APP); } else { send(SUITE); }
     if (command==LIVE) {
-        if (pin==0) { send(PROJECT_LIVE); } else { send(PROJECT_LIVE_PIN); }
+        if (backend!=0) {
+            if (pin==0) { send(PROJECT_NATIVE); } else { send(PROJECT_NATIVE_PIN); }
+            send(backend); send(backend+1);
+        } else {
+            if (pin==0) { send(PROJECT_LIVE); } else { send(PROJECT_LIVE_PIN); }
+        }
         return io_finish();
     }
     emitRequirements(guards);
@@ -1433,6 +1455,68 @@ i32 fixture() {
     return 0;
 }
 
+// A watch fixes one root and at most one action. Only the interpreter
+// decides the function signature and range of each scalar argument.
+bool watchArgument(i32 start,i32 end) {
+    if (end-start==4 && triple(start,end)==116114117 && io_read(start+3)==101) { return true; }
+    if (end-start==5 && triple(start,end)==102097108 && triple(start+3,end)==115101000) { return true; }
+    if (io_read(start)==45) { start=start+1; }
+    if (start>=end) { return false; }
+    while (start<end) {
+        i32 c=io_read(start);
+        if (c<48 || c>57) { return false; }
+        start=start+1;
+    }
+    return true;
+}
+
+i32 watchPlan(i32 cursor) {
+    i32 end=limit(cursor+1);
+    if (end<0 || keyword(cursor+1,end)!=PROJECT) { return 2; }
+    end=limit(end+1);
+    if (end<0) { return 2; }
+    i32 count=3;
+    i32 pin=0;
+    i32 action=WATCH_STATUS;
+    while (io_read(end+1)>0) {
+        i32 start=end+1;
+        end=limit(start);
+        if (end<0) { return 2; }
+        count=count+1;
+        if (keyword(start,end)==PIN && pin==0) {
+            end=limit(end+1);
+            if (end<0) { return 2; }
+            count=count+1;
+            pin=count;
+            continue;
+        }
+        if (end-start!=6) { return 2; }
+        // --call or --step
+        if (triple(start,end)==45045099 && triple(start+3,end)==97108108) { action=WATCH_CALL; }
+        else {
+            if (triple(start,end)!=45045115 || triple(start+3,end)!=116101112) { return 2; }
+            action=WATCH_STEP;
+        }
+        i32 name=end+1;
+        end=limit(name);
+        if (end<0 || !taskName(name,end)) { return 2; }
+        count=count+1;
+        i32 args=0;
+        while (io_read(end+1)>0) {
+            start=end+1;
+            end=limit(start);
+            if (end<0 || action!=WATCH_CALL || args>=64 || !watchArgument(start,end)) { return 2; }
+            args=args+1;
+            count=count+1;
+        }
+        if (end-name>32762) { return 2; }
+        break;
+    }
+    if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
+    send(count); send(3); send(pin); send(0); send(action);
+    return io_finish();
+}
+
 i32 main() {
     if (io_mode()==87) { return fixture(); }
     if (io_mode()==71) {
@@ -1452,6 +1536,7 @@ i32 main() {
     i32 end = limit(0);
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);
+    if (command == WATCH_COMMAND) { return watchPlan(end); }
     if (command == SERVE || command == CLIENT) { return sessionPlan(command,end); }
     if (command == MCP || command == LSP) {
         i32 count=1;

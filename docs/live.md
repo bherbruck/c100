@@ -19,6 +19,16 @@ action. A session keeps one backend and one library identity.
 
 ## Watching a project entry
 
+The [standalone package](direct-dist.md#watch-a-project-in-the-interpreter)
+also supports `bin/c100 watch --project DIR [--locked LOCKDIR]` with
+optional `--call` or `--step`. It polls metadata on the files attempted
+by the latest check, including missing dependencies. It requires existing
+project and lock directories. The inotify, native and certificate options
+described here apply to the development driver.
+
+To compare both drivers on edits, lock renewal, traps and step rollback,
+run `python3 tools/test_seed_project_watch.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100 --trace`.
+
 Use `watch --project DIR` to follow the [application entry](acceptance.md#checking-building-and-running-a-project-entry)
 and its reachable imports. The installed C100 planner selects
 `DIR/main.c100` again on each attempt. The application must have a valid

@@ -1070,6 +1070,7 @@ if __name__ == "__main__":
         from test_seed_live import live_commands, project_live, reuse, guarded_live, shared_sessions
         live_commands(folder)
         project_live(folder)
+        project_live(folder, native=True)
         guarded_live(folder)
         shared_sessions(folder)
         reuse(folder/"bin/c100-ir")
