@@ -370,15 +370,16 @@ cannot contain pointers, borrowed callbacks or slices.
 
 ## Read-only slices
 
-A `slice<T>` borrows a contiguous range of a named array or slice.
+A `slice<T>` borrows a contiguous range of an array or a named slice.
 Use `view(source, lo, hi)` to borrow the elements from `lo` up to but
 excluding `hi`. Both bounds are evaluated once, left to right, as `usize`.
 The range must satisfy `lo <= hi && hi <= source.len`. An invalid range
 or index traps with `T0006`. Empty ranges at either end are valid.
-Elements can be scalars or structs. The seed requires a named source for
-both `view` and `view_mut`. To view a record's array field, copy that
-array to a local first. Mutations then affect only the copy. To update
-the original bytes directly, index the field on a writable record.
+Elements can be scalars or structs. Both `view` and `view_mut` can borrow an
+[array field or dereferenced array](../docs/seed-ownership.md#views-of-array-fields),
+including a path such as `table.rows[i].bytes`. The checker tracks the
+loan through the source object. Use a local copy when the original
+must remain independently writable.
 
 ```c
 module scores;
@@ -424,8 +425,8 @@ rejected.
 
 ## Mutable slices
 
-Use `view_mut(source, lo, hi)` to borrow a writable range of a named
-array or another mutable slice. The range and index checks are the same
+Use `view_mut(source, lo, hi)` to borrow a writable range of an array
+or another mutable slice. The range and index checks are the same
 as for shared views. A write checks the destination before evaluating the
 value to store. The generated C uses a pointer to writable elements and
 a length. The slice cannot be returned or stored in an aggregate.
@@ -855,6 +856,7 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_ownership.py
     python3 tools/test_seed_aggregate_ownership.py
     python3 tools/test_seed_projected_loans.py
+    python3 tools/test_seed_projected_views.py
     python3 tools/test_seed_sanitize.py
 
 ## Implementation limits

@@ -164,6 +164,49 @@ constant index. Moving or freeing an owner also conflicts with a live
 loan of any part of that owner. A member name after a dot does not
 extend the lifetime of a local with the same spelling.
 
+## Views of array fields
+
+`view` and `view_mut` can select a range of an array field, including
+one reached through a chain of fields and checked subscripts. Examples
+include `view(batch.rows[i].bytes, lo, hi)` and
+`view_mut(entries[j].data, 0, 2)` where `entries` is a mutable slice.
+Use `view(*p, lo, hi)` when a named pointer refers to the array itself.
+
+```c100
+module frames;
+struct Frame { u8[3] bytes; };
+
+i32 main() {
+    auto f = Frame{bytes:[0,41,1]};
+    auto packet = alloc(f);
+    auto payload = view_mut(packet.bytes, 1, 3);
+    payload[0] = payload[0] + 1;
+    auto byte = view((*packet).bytes, 1, 2)[0];
+    free(packet);
+    #check(f.bytes[1] == 41);
+    return cast<i32>(byte);
+}
+```
+
+This returns 42. Allocation copies `f`. Writing through `payload`
+changes the array in the allocated object, and the local `f` keeps
+its original bytes. The shared view reads the updated byte after
+the mutable view's last use.
+
+Source indices run once in left-to-right order, followed by the
+lower and upper bounds. A failing index traps with `T0006` before
+either bound is evaluated. A bad range traps at the view expression
+before a later subscript runs. The generated C borrows the selected
+array's storage directly.
+
+A view keeps the entire source object borrowed. Even a different
+field of the same record conflicts with a live mutable view. The
+checker follows shared copies, subviews and element loans back to
+that source. Moving or freeing an owner while a view is live is
+rejected. The seed guards the source while evaluating bounds and
+immediate subscripts, so an `E0500` diagnostic can point directly to
+a conflicting argument where stage zero marks the containing access.
+
 ## Borrowing through a slice
 
 A `slice<T>` permits a shared loan of an element. A writable
@@ -228,11 +271,13 @@ Reading through a shared pointer can remain pure.
 ## Limits and checks
 
 - Use a named pointer for field and element access. The seed rejects
-  temporary pointer roots such as `(&*p).field` and taking a slice of
-  a projected array. A view requires a named array or slice as its
-  source, even when the view is immediately indexed. The borrowed value
-  must be a supported scalar, enum, struct or fixed array. Array
-  elements may be scalar, enum or struct values.
+  temporary pointer roots such as `(&*p).field` and views of temporary
+  aggregate values. Bind a slice before taking a narrower subview.
+  The borrowed value must be a supported scalar, enum, struct or fixed
+  array. Array elements may be scalar, enum or struct values.
+- The seed's termination checker requires a named source for a view.
+  A projected source in a function marked `#terminates` can fail with
+  `E0700` even when stage zero proves the bounds.
 - Pointer arithmetic, nested pointers, array loan captures in lambdas
   and storing pointers in aggregates are outside this profile.
   Use named function declarations for pointer
@@ -250,6 +295,7 @@ build/c100 bootstrap
 python3 tools/test_seed_ownership.py
 python3 tools/test_seed_aggregate_ownership.py
 python3 tools/test_seed_projected_loans.py
+python3 tools/test_seed_projected_views.py
 python3 tools/test_seed_borrowed.py
 python3 tools/test_seed_sanitize.py
 ```

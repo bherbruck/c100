@@ -232,8 +232,13 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
     unit = run(STAGES[3], "emit-c", path).stdout
     assert unit.count(b"typedef struct{") == 9, unit[:500]
 
-    # Larger aggregate sizes, fields with unsupported storage, projected
-    # borrows and unsupported proof requests fail before publishing C.
+    for op in ("view", "view_mut"):
+        path.write_text("module demo;struct S{u8[2] data;};void f(S s){auto x="
+                        + op + "(s.data,0,2);}i32 main(){return 0;}")
+        check(path)
+
+    # Larger aggregate sizes, fields with unsupported storage and
+    # unsupported proof requests fail before publishing C.
     for decl, code in [
         (chain(33, False), "E0200"),
         (chain(33, True), "E0200"),
@@ -243,8 +248,8 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
         ("struct S{u8[256] data;u8 other;};", "E0200"),
         ("struct S{u8[256] data;};void f(S s){auto a=s;auto b=a;auto c=b;auto d=c;}", "E0200"),
         ("type Item=Option<i32>;struct S{Item[1] values;};", "E0200"),
-        ("struct S{u8[2] data;};void f(S s){auto x=view(s.data,0,2);}", "E0500"),
-        ("struct S{u8[2] data;};void f(S s){auto x=view_mut(s.data,0,2);}", "E0500"),
+        ("struct S{u8[2] data;};#terminates void f(S s){auto x=view(s.data,0,2);}", "E0700"),
+        ("struct S{u8[2] data;};#terminates void f(S s){auto x=view_mut(s.data,0,2);}", "E0700"),
         ("struct S{u8[2] data;};#terminates void f(S s){s.data[0]=1;}", "E0700"),
     ]:
         path.write_text("module demo;" + decl + "i32 main(){return 0;}")

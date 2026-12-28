@@ -1615,9 +1615,30 @@ i32 origin(i32 s) {
     return s;
 }
 
+// Resolve a place to the ID expression naming its immediate parent.
+// Every projection borrows the whole source, including sibling fields.
+// An indexed temporary view inherits its checked source. Keep the
+// view mode check here so stripping it cannot upgrade shared access.
+i32 projectedRoot(i32 place, bool exclusive) {
+    i32 a = place;
+    while (true) {
+        while (kind(a) == INDEX || kind(a) == 46) { a = io_get(LEFT, a); }
+        if (!sliceType(valueType(a))) { break; }
+        if (exclusive && !mutableSlice(valueType(a))) { reject(500, place); }
+        if (a == place || !viewKeyword(kind(a))) { break; }
+        a = io_get(LEFT, a);
+    }
+    if (kind(a) == DEREF) { a = io_get(LEFT, a); }
+    if (kind(a) != ID) { reject(500, place); }
+    if (exclusive && (io_get(SYMBOL, io_get(LEFT, a)) != ID || sharedPtr(valueType(a)))) {
+        reject(500, place);
+    }
+    return a;
+}
+
 i32 borrowPath(i32 t) {
     if (kind(t) == ADDRESS) { return io_get(LEFT, t); }
-    if (viewKeyword(kind(t))) { t = io_get(LEFT, t); }
+    if (viewKeyword(kind(t))) { t = projectedRoot(io_get(LEFT, t), false); }
     if (kind(t) != ID) { reject(500, t); }
     return io_get(LEFT, t);
 }
@@ -1709,7 +1730,9 @@ void hold(i32 token, i32 action) {
 
 void checkAccess(i32 path, i32 node, i32 action, i32 from) {
     i32 root = origin(path);
-    if (reg(POINTERS) == 1) {
+    // A view of a record field can conflict with captured references
+    // or a pending write even in a function with no explicit pointers.
+    if (reg(POINTERS) == 1 || recordType(bindingType(root))) {
         if (action == EXCLUSIVE) { checkShared(root, node); }
         if (reg(DESTINATION) != 0 && origin(reg(DESTINATION)) == root &&
             (action == SHARE || action == EXCLUSIVE)) { reject(500, node); }
@@ -1800,22 +1823,18 @@ i32 makeView() {
             if (n == 1) {
                 set(LEFT, t, arg);
                 if (!sequence(valueType(arg))) { reject(400, arg); }
-                if (kind(arg) != ID) { reject(500, arg); }
-                i32 path = borrowPath(arg);
+                // Keep the original lvalue for emission, and hold the
+                // named source live throughout evaluation of both bounds.
+                i32 parent = projectedRoot(arg, exclusive);
+                i32 path = borrowPath(parent);
                 if (exclusive) {
-                    if (io_get(SYMBOL, path) != ID ||
-                        (sliceType(valueType(arg)) && !mutableSlice(valueType(arg)))) {
-                        reject(500, arg);
-                    }
                     checkAccess(path, arg, EXCLUSIVE, at());
-                    hold(arg, RESERVE);
+                    hold(parent, RESERVE);
                 } else {
                     checkAccess(path, arg, SHARE, at());
-                    hold(arg, SHARE);
+                    hold(parent, SHARE);
                 }
-                // A named parent slice remains live while forming a
-                // temporary reborrow, including evaluation of its bounds.
-                if (sliceType(valueType(arg))) { hold(t, KEEP); }
+                if (sliceType(valueType(parent)) || loan(valueType(parent))) { hold(t, KEEP); }
             }
             if (n == 2) { set(RIGHT, t, arg); }
             if (n == 3) { set(TYPE_BINDING, t, arg); }
@@ -1915,7 +1934,7 @@ void bindCaptures(i32 s) {
         // An inferred array wrapper can be local to the enclosing
         // block. It cannot cross the out-of-line lambda interface.
         if (sharedPtr(ty) && arrayType(pointee(ty))) { captureError(200, cap); }
-        if (reg(POINTERS) == 1 && (sharedPtr(ty) || scalar(ty) || recordType(ty))) {
+        if (recordType(ty) || (reg(POINTERS) == 1 && (sharedPtr(ty) || scalar(ty)))) {
             if (kind(cap - 1) == 38) {
                 set(END, cap - 1, finish(cap));
                 checkAccess(source, cap - 1, SHARE, cap);
@@ -2095,25 +2114,12 @@ i32 pointerExpr(i32 t) {
     }
     if (handle(ty) || pointer(ty)) { reject(500, a); }
     if (!addressable(ty)) { reject(200, a); }
-    // Keep the path for code generation, but lend the entire source
-    // object. Disjoint indices or sibling fields do not split a loan.
     i32 place = a;
     i32 projected = 0;
-    while (kind(a) == INDEX || kind(a) == 46) {
-        projected = place;
-        a = io_get(LEFT, a);
-    }
-    if (sliceType(valueType(a))) {
-        if (exclusive && !mutableSlice(valueType(a))) { reject(500, place); }
-        // A named slice remains in the loan chain. A temporary view
-        // has no binding, so link directly to its checked source.
-        if (viewKeyword(kind(a))) { a = io_get(LEFT, a); }
-    }
-    if (kind(a) == DEREF) { a = io_get(LEFT, a); }
-    if (kind(a) != ID) { reject(500, place); }
+    if (kind(place) == INDEX || kind(place) == 46) { projected = place; }
+    a = projectedRoot(place, exclusive);
     i32 source = io_get(LEFT, a);
     if (source <= io_get(ARITY, reg(CURRENT) + 1) || source >= t) { reject(500, a); }
-    if (exclusive && (io_get(SYMBOL, source) != ID || sharedPtr(valueType(a)))) { reject(500, place); }
     set(KIND, t, ADDRESS);
     set(LEFT, t, source);
     set(RIGHT, t, projected);
@@ -2397,8 +2403,8 @@ i32 primary() {
     if (tag == IMPORT || tag == ENUM || tag == STRUCT || alias(s)) { reject(400, t); }
     if (tag == ID || tag == CONST) {
         set(VALUE, t, bindingType(s));
-        if (sequence(valueType(t)) || (reg(POINTERS) == 1 &&
-            (scalar(valueType(t)) || recordType(valueType(t)) || loan(valueType(t))))) { checkAccess(s, t, READ, t); }
+        if (sequence(valueType(t)) || recordType(valueType(t)) ||
+            (reg(POINTERS) == 1 && (scalar(valueType(t)) || loan(valueType(t))))) { checkAccess(s, t, READ, t); }
     }
     else { set(VALUE, t, -s); }
     return t;
@@ -2516,8 +2522,8 @@ i32 holdIndexedBase(i32 base) {
     if (kind(base) == ID) { hold(base, KEEP); }
     else {
         // Reserve a temporary view and keep its named parent live too.
-        i32 source = io_get(LEFT, base);
-        if (sliceType(valueType(source))) { hold(source, KEEP); }
+        i32 source = projectedRoot(io_get(LEFT, base), false);
+        if (sliceType(valueType(source)) || loan(valueType(source))) { hold(source, KEEP); }
         if (mutableSlice(valueType(base))) { hold(base, RESERVE); }
         else { hold(base, SHARE); }
     }
@@ -2847,15 +2853,21 @@ void sequenceLength(i32 base, i32 v) {
 // Check the entire half-open range before forming a pointer, allowing
 // an empty subview at the one-past position. Evaluate both bounds once.
 i32 viewValue(i32 t) {
-    i32 base = io_get(LEFT, t);
+    i32 data = io_get(LEFT, t);
+    i32 first = firstProjection(data);
+    i32 base = data;
+    if (first != 0) { base = io_get(LEFT, first); }
+    i32 place = checkPath(base, first, data);
     i32 lo = emit(io_get(RIGHT, t), USIZE);
     i32 hi = emit(io_get(TYPE_BINDING, t), USIZE);
     /* if( */ chars(105102040); temp(lo); put(62); temp(hi);
-    /* || */ chars(124124000); temp(hi); put(62); sequenceLength(base, 0);
+    /* || */ chars(124124000); temp(hi); put(62); sequenceLength(data, place);
     /* )trap(6, */ chars(41116114); chars(97112040); chars(54044000);
     position(start(t)); put(44); position(finish(t)); put(41); line();
     i32 dest = newTemp(valueType(t));
-    put(123); variable(io_get(LEFT, base)); /* .d+ */ chars(46100043);
+    // Borrow storage directly. An aggregate temporary would lose
+    // writes and could give the view a shorter lifetime than its root.
+    put(123); emitPlace(base, place, first, data); /* .d+ */ chars(46100043);
     temp(lo); put(44); temp(hi); put(45); temp(lo); put(125); line();
     return dest;
 }
@@ -5642,8 +5654,8 @@ i32 statement() {
                 }
                 if (!mutableSlice(valueType(base))) { reject(400, target); }
             }
-            if (sequence(valueType(base)) || (reg(POINTERS) == 1 &&
-                (scalar(valueType(base)) || recordType(valueType(base))))) {
+            if (sequence(valueType(base)) || recordType(valueType(base)) ||
+                (reg(POINTERS) == 1 && scalar(valueType(base)))) {
                 checkAccess(s, target, EXCLUSIVE, at());
             }
             bool full = ownedPtr(valueType(base)) && liveOwner(s);
