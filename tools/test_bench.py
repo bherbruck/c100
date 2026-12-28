@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CC = Path(sys.argv[1] if len(sys.argv)>1 else ROOT / "build/c100").resolve()
 
 
-def run(*args,status=0):
-    p = subprocess.run([CC,"bench",*args],env=dict(os.environ,PATH=""),timeout=30,capture_output=True)
+def run(*args,status=0,env=None):
+    p = subprocess.run([CC,"bench",*args],env=env if env is not None else dict(os.environ,PATH=""),timeout=30,capture_output=True)
     assert p.returncode==status,(args,p.returncode,p.stderr[:300],p.stdout[:200])
     if status:
         assert not p.stdout
@@ -74,5 +74,37 @@ i32 answer(){return identity(current());}
     assert b"E0301" in run(src,"--replace","x+5","bad","--call","f","1",status=1)
     run(src,"--replace","i32 x","i32 y","--call","f","1",status=1)
     run(src,"--replace","bool flag","bool other","--call","f","1",status=2)
+    opts = ["--native"]
+    if len(sys.argv)>2:
+        opts.extend(["--llvm-lib",str(Path(sys.argv[2]).resolve(strict=True))])
+    ready = dict(os.environ)
+    engine = "llvm" if len(opts)>1 else "clang"
+    if engine == "llvm":
+        ready["C100_CLANG"] = "/no/clang"
+    for x in ("-9", "4"):
+        data=run(*cmd,*opts,"--samples","4","--warmup","1","--call","f",x,env=ready)
+        assert data["engine"] == engine and data["totals"] == {
+            "semantic_checked":4,"semantic_reused":4,"ir_reused":4,"proof_reused":0,
+            "native_emitted":4,"native_compacted":0,"native_full":0,"peak_images":2},data
+    # Comment-only changes cannot trigger an unnecessary native image.
+    data=run(src,*opts,"--replace","x+5","x + 5","--samples","3","--warmup","0",
+             "--call","f","8",env=ready)
+    assert data["totals"]["native_emitted"]==0 and data["totals"]["peak_images"]==1,data
+    data=run(src,*opts,"--replace","true","false","--samples","2","--call","flag",env=ready)
+    assert data["totals"]["native_emitted"]==2
+    assert b"T0002" in run(src,*opts,"--replace","x+5","x/0","--call","f","1",env=ready,status=101)
+    assert b"E0301" in run(src,*opts,"--replace","x+5","bad","--call","f","1",status=1)
+    assert b"native build failed" in run(*cmd,"--native","--call","f","1",status=2,
+                                         env=dict(os.environ,C100_CLANG="/no/clang"))
+    for options in (["--llvm-lib","/no/lib"], ["--native","--llvm-lib","relative"],
+                    ["--native","--native"],["--native","--llvm-lib","/no/lib"]):
+        run(*cmd,*options,"--call","f","1",status=2)
+    assert b"interface" in run(src,*opts,"--replace","i32 f","i32 extra(){return 3;} i32 f",
+                                "--samples","1","--call","f","1",status=2,env=ready)
+    src.write_text("module single; u64 f(u64 x){return x - 1;}")
+    data=run(src,*opts,"--replace","x - 1","x - 2","--samples","2","--warmup","0",
+             "--call","f","18446744073709551615",env=ready)
+    assert data["totals"]["native_full"]==2 and data["totals"]["peak_images"]==1,data
+    src.write_text(text)
     assert src.read_text()==text and list(Path(tmp).iterdir())==[src]
 print("C100 edit benchmark, raw timings, clean evaluations, bounds and failure modes passed")

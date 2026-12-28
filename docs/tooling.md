@@ -20,7 +20,7 @@
 | Build and check a clean release | [C100 release coordinator and archive reader](dist.md), the shell bootstrap, host C compiler, Clang and system linker |
 | Package stages and sources | [C100 manifest generator and checker](manifest.md), [C100 tar writer](../tools/package.c100) and [C100 gzip writer](gzip.md) with bounded C99 adapters. Clang builds the compressor and freestanding [decoder](compress.md). `package --verify` compares the decoded archive with a fresh tar. Python independently verifies and smoke-tests the distribution |
 | Replay an integer certificate | Separate [C100 constructor](../tools/derive.c100) and [kernel](../tools/cert.c100) over a [reconstructed typed goal](certificates.md) |
-| Time incremental edits | [C100 benchmark coordinator](bench.md) and a C99 clock and compiler adapter |
+| Time incremental edits | [C100 benchmark coordinator](bench.md) and a C99 clock and compiler adapter for the interpreter and both live native backends |
 | Additional test harnesses and benchmark reports | Python standard library |
 
 An installed compiler can already check, run, build, format, document and watch individual C100 programs without Make or Python. The same is true for LSP, MCP, bootstrap and packaging. The full independent validation suite still uses Make and Python. The self-hosted seed resolves [multi-file projects](../examples/project/main.c100). The self-hosted stages can check libraries without an entry point and import `std.base64`, `std.compress`, `std.core`, `std.csv`, `std.http`, `std.io`, `std.json`, `std.math`, `std.mem`, `std.position`, `std.search`, `std.slice`, `std.text`, `std.url`, `std.utf8` and `std.ws`. The asynchronous `std.stream` module still requires stage zero.

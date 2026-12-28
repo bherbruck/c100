@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "tool.h"
+#include "patch.h"
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,6 +15,7 @@ enum { LIMIT=256 };
 typedef struct {
     Context ctx;
     Program *program;
+    NativePatch *image;
 } Snapshot;
 typedef struct {
     Options options;
@@ -24,8 +26,15 @@ typedef struct {
     unsigned warmup, samples, used, seen;
     unsigned cold[2], times[LIMIT], p50, p95;
     uint64_t expected[2], checked, reused, ir, proofs;
+    uint64_t emitted, compacted;
+    unsigned full, images;
     bool reported;
 } Bench;
+
+static void discard(Snapshot *snapshot) {
+    patch_discard(snapshot->image);
+    context_free(&snapshot->ctx);
+}
 
 static int fail(Bench *b, const char *msg) {
     fprintf(stderr,"c100 bench: %s\n",msg);
@@ -66,15 +75,36 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
     if (!fn || fn->type_params || (fn->flags & F_ASYNC) ||
         (fn->type->elem->kind!=TY_BOOL && fn->type->elem->kind!=TY_INT))
         return fail(b,"expected synchronous integer or boolean function");
-    uint64_t args[256];
+    uint64_t args[257]={0};
     int n=0;
     for (Node *arg=fn->params; arg; arg=arg->next) {
-        if (n==b->argc || !scalar(arg->type,b->call[n+1],&args[n]))
+        if (n==b->argc || !scalar(arg->type,b->call[n+1],&args[n+1]))
             return fail(b,"expected matching scalar arguments");
         n++;
     }
     if (n!=b->argc) return fail(b,"unexpected arguments");
-    Outcome out=evaluate(c,fn,args,UINT64_C(10000000));
+    if (o.shared && next->program->tasks)
+        return fail(b,"native benchmarks require a synchronous program");
+    if (b->active.program) {
+        Context *prior=&b->active.ctx;
+        /* Native code uses the live ABI. Only editor benchmarks can
+         * alternate helper insertion/removal and constant changes. */
+        if (!same_imports(c->modules,prior->modules) ||
+            !(compatible(prior,c) || (!o.shared &&
+              (structural_edit(prior,c,EDIT_HELPERS) || structural_edit(c,prior,EDIT_HELPERS) ||
+               structural_edit(prior,c,EDIT_CONSTANTS)))))
+            return fail(b,"interface or imports changed");
+    }
+    Outcome out;
+    if (o.shared) {
+        next->image=patch_prepare(c,next->program,o,mode ? b->active.image : NULL);
+        if (!next->image) return fail(b,"native build failed");
+        /* The benchmark owns both generations exclusively. A failed
+         * comparison terminates the run and releases both generations. */
+        patch_activate(next->image);
+        Function *f=fn->codegen;
+        out=patch_call(next->image,f->id,args);
+    } else out=evaluate(c,fn,args+1,UINT64_C(10000000));
     if (out.trap<0) return fail(b,"evaluation failed");
     if (out.trap) {
         fprintf(stderr,"T%04d at [%zu,%zu)\n",out.trap,out.span.start,out.span.end);
@@ -85,14 +115,12 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
     int64_t elapsed=(end.tv_sec-begin.tv_sec)*INT64_C(1000000000)+end.tv_nsec-begin.tv_nsec;
     if (elapsed<0 || elapsed/1000>INT_MAX) return fail(b,"duration out of range");
     unsigned us=(unsigned)(elapsed/1000);
-    if (b->active.program) {
-        Context *prior=&b->active.ctx;
-        /* Match the editor's reversible edits. Each direction must still
-         * evaluate to the independently measured cold answer. */
-        if (!same_imports(c->modules,prior->modules) ||
-            !(compatible(prior,c) || structural_edit(prior,c,EDIT_HELPERS) ||
-              structural_edit(c,prior,EDIT_HELPERS) || structural_edit(prior,c,EDIT_CONSTANTS)))
-            return fail(b,"interface or imports changed");
+    if (!mode && o.shared) {
+        /* Outside the timed interval, compare each independently built
+         * cold program to the interpreter before trusting its answer. */
+        Outcome reference=evaluate(c,fn,args+1,UINT64_C(10000000));
+        if (reference.trap || out.value!=reference.value)
+            return fail(b,"native result differs from clean interpretation");
     }
     if (!mode) {
         b->expected[side]=out.value;
@@ -106,6 +134,13 @@ static int trial(Bench *b, unsigned side, unsigned mode, Snapshot *next) {
         b->reused+=c->semantic_reused;
         b->ir+=next->program->reused;
         b->proofs+=c->proof_reused;
+        if (next->image) {
+            unsigned emitted=patch_emitted(next->image);
+            b->emitted+=emitted;
+            b->compacted+=patch_compacted(next->image);
+            if (emitted && emitted==next->program->count) ++b->full;
+            if (patch_images(next->image)>b->images) b->images=patch_images(next->image);
+        }
     }
     return 0;
 }
@@ -120,10 +155,10 @@ static uint32_t service(void *data, unsigned op, const uint64_t *args) {
         (args[1] ? b->seen==3 : !(b->seen & (1u<<i)))) {
         Snapshot next={0};
         if (trial(b,i,(unsigned)args[1],&next)) {
-            context_free(&next.ctx);
+            discard(&next);
             return 2;
         }
-        context_free(&b->active.ctx);
+        discard(&b->active);
         b->active=next;
         return 0;
     }
@@ -140,14 +175,19 @@ static int report(Bench *b) {
     struct rusage usage;
     if (getrusage(RUSAGE_SELF,&usage)) return fail(b,"memory statistics unavailable");
     printf("{\"schema\":1,\"version\":\"" C100_VERSION "\",\"target\":\"" C100_TARGET
-           "\",\"engine\":\"interpreter\",\"function\":");
+           "\",\"engine\":\"%s\",\"function\":",
+           b->options.shared ? (b->options.llvm_lib ? "llvm" : "clang") : "interpreter");
     json_string(stdout,b->call[0]);
     printf(",\"samples\":%u,\"warmup\":%u,\"cold_us\":[%u,%u],\"p50_us\":%u,\"p95_us\":%u,"
            "\"peak_rss_kib\":%ld,\"totals\":{\"semantic_checked\":%llu,\"semantic_reused\":%llu,"
-           "\"ir_reused\":%llu,\"proof_reused\":%llu},\"times_us\":[",
+           "\"ir_reused\":%llu,\"proof_reused\":%llu",
            b->used,b->warmup,b->cold[0],b->cold[1],b->p50,b->p95,usage.ru_maxrss,
            (unsigned long long)b->checked,(unsigned long long)b->reused,
            (unsigned long long)b->ir,(unsigned long long)b->proofs);
+    if (b->options.shared)
+        printf(",\"native_emitted\":%llu,\"native_compacted\":%llu,\"native_full\":%u,\"peak_images\":%u",
+               (unsigned long long)b->emitted,(unsigned long long)b->compacted,b->full,b->images);
+    fputs("},\"times_us\":[",stdout);
     for (unsigned i=0; i<b->used; i++) printf("%s%u",i?",":"",b->times[i]);
     puts("]}");
     return (fflush(stdout) || ferror(stdout)) ? 2 : 0;
@@ -177,6 +217,10 @@ int bench_tool(Context *ctx,int argc,char **argv) {
     b.options.file=argv[2];
     for (int i=3; i<argc; i++) {
         const char *key=argv[i];
+        if (!strcmp(key,"--native") && !b.options.shared) {
+            b.options.shared=true;
+            continue;
+        }
         if (++i==argc) goto usage;
         if (!strcmp(key,"--call")) {
             b.call=&argv[i];
@@ -191,10 +235,13 @@ int bench_tool(Context *ctx,int argc,char **argv) {
         } else if (!strcmp(key,"--warmup") && !warm) {
             if (!number(argv[i],64,&b.warmup)) goto usage;
             warm=true;
-        } else if (!strcmp(key,"--root") && !b.options.root && *argv[i]) b.options.root=argv[i];
+        } else if (!strcmp(key,"--llvm-lib") && !b.options.llvm_lib && argv[i][0]=='/')
+            b.options.llvm_lib=argv[i];
+        else if (!strcmp(key,"--root") && !b.options.root && *argv[i]) b.options.root=argv[i];
         else if (!strcmp(key,"--locked") && !b.options.locked && *argv[i]) b.options.locked=argv[i];
         else goto usage;
     }
+    if (b.options.llvm_lib && !b.options.shared) goto usage;
     if (!b.call || b.argc>256 || !from || !*from || !strcmp(from,to)) goto usage;
     Source *s=b.source[0]=load_source(ctx,b.options.file);
     if (!s) { print_diagnostics(ctx,false); return ctx->failed ? 2 : 1; }
@@ -212,9 +259,9 @@ int bench_tool(Context *ctx,int argc,char **argv) {
     ToolIO io={.invoke=service,.data=&b};
     int rc=run_tool(&tool,"../tools/bench.c100",api,&io);
     context_free(&tool);
-    context_free(&b.active.ctx);
+    discard(&b.active);
     if (b.status) return b.status;
     return rc || !b.reported ? 2 : report(&b);
 usage:
-    return fail(&b,"expected FILE --replace FROM TO [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]");
+    return fail(&b,"expected FILE --replace FROM TO [--native [--llvm-lib ABS_PATH]] [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]");
 }

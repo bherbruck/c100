@@ -221,7 +221,7 @@ static int usage(FILE *stream) {
           "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
           "       c100 serve FILE --session NAME [--extend] [--root DIR] [--require-cert FUNCTION ARTIFACT] [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 client NAME COMMAND [ARGS...]\n"
-          "       c100 bench FILE --replace FROM TO [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]\n"
+          "       c100 bench FILE --replace FROM TO [--native [--llvm-lib ABS_PATH]] [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]\n"
           "       c100 watch FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--root DIR] [--require-cert FUNCTION ARTIFACT] [--call FUNCTION ARGS... | --step FUNCTION]\n"
           "       c100 live FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--require-cert FUNCTION ARTIFACT]\n"
           "       c100 run FILE [--locked PATH] [--require-cert FUNCTION ARTIFACT]\n"
