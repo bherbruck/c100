@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CC = Path(sys.argv[1] if len(sys.argv)>1 else ROOT/"build/c100").resolve()
+CC = Path(sys.argv[1] if __name__=="__main__" and len(sys.argv)>1 else ROOT/"build/c100").resolve()
 SAMPLE = ROOT/"examples/c-imports/samples.c100"
 ADAPTER = ROOT/"examples/c-imports/adapter.c"
 SOURCE = """module probe;
@@ -123,6 +123,7 @@ def exercise(work):
     assert exe.read_bytes()==saved
 
 
-with tempfile.TemporaryDirectory(prefix="C100 imports ") as tmp:
-    exercise(Path(tmp))
-print("C imports passed ABI, layouts, effects, views, incompatible definition and rollback checks")
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="C100 imports ") as tmp:
+        exercise(Path(tmp))
+    print("C imports passed ABI, layouts, effects, views, incompatible definition and rollback checks")
