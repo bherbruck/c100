@@ -1,13 +1,58 @@
 # Standalone C100 compiler for Linux x86-64
 
-This directory contains a statically linked compiler, the C100 sources
-for the compiler and archive writer, the standard library sources,
-a shell process and file adapter, a midpoint example and a locked
-four-import example. The compiler reads standard input and emits
-LLVM IR on standard output. Install LLVM llc and GNU ld to create
-executables. The compiler itself uses no dynamic libraries.
+The direct package includes a statically linked C100 compiler, a C100
+command planner, their sources, standard library sources, the C100
+archive writer, shell adapters and two examples. Install LLVM llc and
+GNU ld to build executables. The compiler and planner themselves do
+not need dynamic libraries.
 
-## Compile a program from the extracted directory
+## Build or run an application
+
+From the extracted directory, run
+
+```sh
+set -eu
+mkdir -p build
+bin/c100 check examples/modules.c100 --locked examples/modules.lock
+bin/c100 build examples/modules.c100 --opt 2 --print-result -o build/modules
+build/modules
+bin/c100 run examples/modules.c100 --locked examples/modules.lock --print-result
+bin/c100 lock examples/modules.c100 -o build/modules.lock
+cmp build/modules.lock examples/modules.lock
+```
+
+Both programs print `0`. Use `--opt 0` (the default) for unoptimized
+code or `--opt 2` for optimized code. Both retain the runtime checks.
+Without `--print-result`, the program returns its result as a process
+status. `run` forwards that status. Source errors return 1, usage or
+backend failures return 2 and a trap returns 101. The usual process
+status range can overlap these values. Use decimal output to separate
+program results from failures.
+
+Each command takes the root source file first. The project directory
+defaults to its parent. Use `--root DIR` to select a different local
+import root. Standard imports always use the installation beside
+`bin/c100`. Supply a regular pin with `--locked PIN` to check, build or
+run. `lock` and `build` require `-o PATH` with an existing parent.
+Neither overwrites a source ending in `.c100`, a symlink, an input
+alias or an installed executable. Publication renames a complete file
+from a private sibling directory. Keep source and output directories
+stable during the operation. `run` uses a private temporary directory
+under `TMPDIR` or the current directory. Choose a writable filesystem
+that permits execution.
+
+The C100 planner reads NUL-separated arguments. Its result contains
+argument indices and a sequence of fixed operation numbers. The
+installed shell adapter keeps paths in the original argument vector
+and passes them directly to programs or file operations. It never
+evaluates the plan as shell code. It runs `mktemp`, `rm` and GNU `mv`
+for temporary storage and publication. `C100_LLC` and `C100_LD` each
+select one executable. Invoke the adapter through its installed path
+or add the extracted bin directory to PATH. Only the direct package
+installs this command adapter. The full distribution retains its own
+development driver.
+
+## Compile a program with the stream interface
 
 Use a new writable directory for generated artifacts. With LLVM 19 and
 GNU binutils 2.44 on Linux x86-64, the following prints `0`.
@@ -108,7 +153,9 @@ The shell selects the local direct compiler if present. Otherwise it
 starts with the full installation's self-hosted stage 3. The compiler
 translates `compiler/seed.c100`, then its output translates that source
 again. Both generations must match in IR, object and executable bytes.
-The second compiler checks every standard module against the staged
+The second compiler builds the command planner from
+`tools/direct.c100` and tests its selection of a locked optimized run.
+It checks every standard module against the staged
 installation. An additional import of the complete catalog checks that
 every module declares its expected name. Packaging requires the exact
 list of standard sources in the adapter and rejects symlinked inputs.
