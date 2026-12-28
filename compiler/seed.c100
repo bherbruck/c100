@@ -15443,6 +15443,42 @@ bool ivAddBound(i32 predicate) {
     return false;
 }
 
+// Compare an immutable enum input with a member of the same nominal
+// declaration. An equality with A excludes every other member, but
+// excluding A alone says nothing about which other member was chosen.
+bool ivEnumPath(i32 test) {
+    bool isEqual=ivTerm(test,0)==EQ;
+    if (!isEqual) {
+        if (ivTerm(test,0)!=33) { return false; }
+        test=ivTerm(test,1);
+        if (ivTerm(test,0)!=EQ) { return false; }
+    }
+    i32 entry=ivTerm(test,1);
+    i32 member=ivTerm(test,2);
+    if (ivTerm(entry,0)!=IV_VAR) { i32 tmp=entry; entry=member; member=tmp; }
+    i32 ty=ivTerm(entry,4);
+    if (!enumType(ty) || ivTerm(entry,0)!=IV_VAR || ivTerm(entry,1)<0 ||
+        ivTerm(member,0)!=IV_NUM || ivTerm(member,4)!=ty) { return false; }
+    i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
+    while (f!=0) {
+        ivTick();
+        i32 prior=ivFact(f,1);
+        bool yes=ivFact(f,7)!=0;
+        if (ivTerm(prior,0)==33) { yes=!yes; prior=ivTerm(prior,1); }
+        if (ivFact(f,0)==IV_SOURCE && ivTerm(prior,0)==EQ) {
+            i32 other=0;
+            if (ivTerm(prior,1)==entry) { other=ivTerm(prior,2); }
+            if (ivTerm(prior,2)==entry) { other=ivTerm(prior,1); }
+            if (ivTerm(other,0)==IV_NUM && ivTerm(other,4)==ty) {
+                bool sameCase=ivLiteral(member)==ivLiteral(other);
+                if ((yes && sameCase==isEqual) || (!yes && sameCase && !isEqual)) { return true; }
+            }
+        }
+        f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
+    }
+    return false;
+}
+
 // The current chain is newest first. Chase only facts about these
 // exact terms. A verified lo <= r <= hi can strengthen x <= y into
 // hi <= y or x <= lo. Never infer equality or a rounding direction
@@ -15455,6 +15491,7 @@ bool ivCan(i32 test,i32 depth) {
     i32 y=ivTerm(test,2);
     if (op==AND) { return ivCan(x,depth+1) && ivCan(y,depth+1); }
     if ((op==LE || op==60) && ivOrdered(test)) { return true; }
+    if ((op==EQ || op==33) && ivEnumPath(test)) { return true; }
     if (op!=LE && op!=EQ) { return false; }
     if (ivSameValue(x,y)) { return true; }
     i32 fact=iv(IV_CHAIN);
@@ -16579,6 +16616,15 @@ i32 ivExpr(i32 t,i32 depth) {
         return ivUInt(cast<i64>(n));
     }
     if (op==TRUE || op==FALSE) { return ivTruth(op==TRUE); }
+    if (op==MEMBER && enumType(ty)) { return ivNew(IV_NUM,valueType(a),0,ty,t); }
+    if (op==ID && enumType(ty)) {
+        // Mutable or borrowed formals have no stable entry snapshot.
+        i32 ref=io_get(VM_MID,a);
+        if (ref<=0 || iv(IV_OWNER)!=iv(IV_CONTEXT) || io_get(VM_LOW,a)!=0 ||
+            ivTerm(ref,0)!=IV_VAR || ivTerm(ref,1)<0 || ivTerm(ref,4)!=ty ||
+            ivTerm(ref,3)!=iv(IV_CONTEXT) || ivTerm(ref,5)!=a) { return 0; }
+        return ref;
+    }
     if (op==ID) {
         if (integerWidth(ty)==0 && ty!=BOOL && !tagged(ty) && !sliceType(ty)) { return 0; }
         if (io_get(SYMBOL,a)==CONST && io_get(OPERAND,a)<0 && integerWidth(ty)>0 &&
@@ -16727,6 +16773,13 @@ i32 ivExpr(i32 t,i32 depth) {
         if (floatType(valueType(b))) { ivGuard(t,IV_FLOAT_CAST,0); return 0; }
         if (op==45) { x=ivOp(45,ivNumber(0),x); }
         i32 test=ivBound(ty,x);
+        // A checked integer expression can have an opaque origin (for
+        // example a capture or match binding). Use a fresh typed value
+        // for this conversion only. Keep the source expression's own
+        // guards, and never attach a value fact to the original binding.
+        if (op==CAST && x==0 && integerWidth(valueType(b))!=0 && iv(IV_OWNER)==iv(IV_CONTEXT)) {
+            test=ivBound(ty,ivNew(IV_VAR,-12,b,valueType(b),b));
+        }
         if (op==45) { ivGuard(t,IV_ADD,test); }
         else { ivGuard(t,IV_CAST,test); }
         if (ivLiteral(test)==0) { return 0; }
@@ -17010,7 +17063,7 @@ void ivAnalyze(i32 f) {
         i32 binding=typeEnd(p)+1;
         i32 ty=bindingType(binding);
         if (floatType(ty)) { ivSet(IV_FLOAT,1); }
-        if (integerWidth(ty)!=0 || ty==BOOL || tagged(ty) ||
+        if (integerWidth(ty)!=0 || ty==BOOL || enumType(ty) || tagged(ty) ||
             (sliceType(ty) && (integerWidth(element(ty))!=0 || recordType(element(ty))))) {
             if (io_get(VM_LOW,binding)==0 || (ty==BOOL && io_get(VM_LOW,binding)==2)) {
                 set(VM_MID,binding,ivNew(IV_VAR,n,p,ty,binding));
@@ -17303,6 +17356,21 @@ i32 ivIntegerName(i32 ty) {
 }
 
 void ivType(i32 ty,bool atomType) {
+    if (enumType(ty)) {
+        i32 s=ty-ENUM_BASE;
+        if (atomType) {
+            /* {"kind":"enum", */ irText2(2482762293893058939,1521185814373);
+            /* "name":" */ irText(19396580687247138); indexName(s);
+            /* ","bits":32,"signed":false, */ irText3(4198990542086379042,7340198130212346163,3227901595418005860);
+            i32 first=s-1;
+            if (kind(s-2)==PUB) { first=s-2; }
+            /* "declaration": */ irText2(8413791793278710306,15642376169); ivSource(certOwner(s),first,io_get(OPERAND,s));
+        } else {
+            /* {"name":" */ irText(2482762327967633787); indexName(s); irByte(34);
+        }
+        irByte(125);
+        return;
+    }
     if (atomType && sliceType(ty)) {
         /* {"kind":"slice","name":"slice","model":"usize-length", */ irText6(2482762293893058939,7945670352187324019,7627352928174044897,7334603930766717667,7346962669880906092,3190135846533166637);
         /* "exclusive": */ irText2(8562415666223526562,954725); ivBool(mutableSlice(ty));
@@ -17535,6 +17603,7 @@ void ivReportTerm(i32 i) {
         if (a== -3) { /* tag */ irText(1700084); }
         if (a== -4) { /* payload */ irText(443167570555120); }
         if (a== -5) { /* call-result */ irText2(8495925879096684771,14956); }
+        if (a== -12) { /* expression */ irText2(8058012437390834789,110); }
         if (a== -11) { /* bits */ irText(243086562); }
         if (a== -10) { /* field */ irText(27071706342); }
         if (a== -9) { /* view */ irText(251229430); }
