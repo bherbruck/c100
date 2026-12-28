@@ -124,6 +124,30 @@ chains beyond eight levels fall outside this small-range procedure.
 All intermediate operations still have their own obligations. The direct
 reporting pass leaves runtime guards and mandatory checking unchanged.
 
+A mutable unsigned local initialized by one element read can keep that
+snapshot up to a write or loop boundary. An exclusive loan disqualifies
+it. The pass models lengths of slices of records and can give an
+integer-element view a fresh length after its bounds guard. A subsequent
+check on the view constrains that length independently of the parent.
+
+Signed integer returns from indirect calls get fresh terms on the normal
+continuation. Dispatch keeps its own obligation. A guard can establish
+that a particular value is nonnegative before a cast to `usize` or that
+a divisor is positive. For signed nonnegative operands, subtraction fits
+and a guard such as `x <= MAX - y` also bounds `x + y`. Wide unsigned
+literals and positive signed limits can participate in exact comparisons
+without entering the small-range arithmetic procedure.
+
+A direct pure, terminating signed helper with the single postcondition
+`lo <= result && result <= hi` can supply a fresh bounded result. This
+requires established call premises and a checked helper. The endpoints
+must resolve to integer constants of magnitude at most `UINT32_MAX` via
+literals or stable arguments. The solver follows addition and subtraction
+of these bounds up to six levels and checks the destination type at each
+operation. For example, adding 127 to a value clamped to `[-127, 128]`
+yields a value that fits in `u8`. Raising the high endpoint to 129
+leaves the narrowing obligation open.
+
 A pure ordered quotient helper must match the checked shape
 `a + (b - a) / K` on `u8`, `u16` or `u32`, with literal `1 <= K <= 2147483647`,
 the premise `a <= b` and the postcondition `a <= result && result <= b`.
@@ -196,7 +220,7 @@ generated count, obligation kind, module, function and mandatory flag.
 ```sh
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 --examples
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 \
-    --baseline /path/to/5a04199/bin/c100
+    --baseline /path/to/dde8b75/bin/c100
 ```
 
 Each of the 74 `examples/**/*.c100` entries was run individually with
@@ -214,24 +238,34 @@ excluded. Imported definitions count once per report in which they occur.
 | Standalone with slice bounds and typed reads | 4,532 | 5,053 | 4,626 | 301 | 126 |
 | Stage zero 0.77, 0.83 and 0.86 | 4,532 | 5,053 | 4,789 | 43 | 221 |
 
-On the `5a04199` corpus the same 65 entries produced inventories.
-This comparison uses identical files, imports and selected sites for all
-three runs. The earlier table used an older example and library snapshot.
+On the `5a04199` and `dde8b75` corpus the same 65 entries produced inventories.
+These comparisons use identical files, imports and selected sites. The earlier table used an older example and library snapshot.
 
 | Compiler | Selected sites | Generated obligations | Proved | Unsupported | Inconclusive |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Standalone `5a04199` | 4,632 | 5,153 | 4,677 | 342 | 134 |
-| Standalone with guarded unsigned offsets | 4,632 | 5,153 | 4,793 | 226 | 134 |
-| Stage zero `5a04199` | 4,632 | 5,153 | 4,851 | 45 | 257 |
+| Standalone `dde8b75` with guarded unsigned offsets | 4,632 | 5,153 | 4,793 | 226 | 134 |
+| Standalone with guarded signed calls | 4,632 | 5,153 | 4,838 | 184 | 131 |
+| Stage zero `5a04199` and `dde8b75` | 4,632 | 5,153 | 4,851 | 45 | 257 |
 
-The 116 additional proofs cover 53 index bounds, 51 overflow checks,
+The 116 additional proofs at `dde8b75` cover 53 index bounds, 51 overflow checks,
 five invariant entries, three backedges, three views and one cast.
 No previously proved source occurrences were lost. The comparison counts
 repeated occurrences of the same source site with multiplicity.
-Stage zero proved 74 checks that remain open in the standalone pass,
+Stage zero proved 74 checks left open at `dde8b75`,
 including 26 overflows, 14 index bounds and 13 casts. The standalone
 pass proved 16 checks left open by stage zero. The remaining 360
 standalone unknowns include 111 assertions and 97 overflow checks.
+
+The next 45 proofs cover 15 overflow checks, 11 index bounds, 11 casts,
+four call preconditions, three assertions and one nonzero divisor.
+No previously proved occurrences were lost. Of the 315 remaining
+standalone unknowns, stage zero proved 30, including 12 overflow checks
+and three each for bounds, postconditions, loop preservation and timer
+deadlines. The standalone pass proved 17 checks left open by stage zero.
+The differential tests also exercise 96 variants of signed addition
+guards against all pairs of `i8` operands and check concrete failures in
+both execution modes with the native optimizer disabled and enabled.
 
 ### Earlier example results
 
