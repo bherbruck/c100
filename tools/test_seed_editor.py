@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
-from test_lsp import Client, span
+from test_lsp import Client, span, unicode_batches
 from test_seed_stream import ROOT, command, compile_module, tool_env
 
 SOURCE = ROOT / "tools/editor.c100"
@@ -153,6 +153,9 @@ def audit(exe, stream, folder):
             uri = "file:///never-open-me%20%24%28echo%29.c100"
             source = "module disk; i32 f(){return 5;}"
             c.open(uri, source)
+            assert c.request("textDocument/documentSymbol", textDocument={"uri": uri})[0]["name"] == "f"
+            at = span(source, "f()")["start"]
+            assert c.request("textDocument/hover", textDocument={"uri": uri}, position=at)
             c.change(uri, 2, source)
             assert not c.diagnostics(uri, 2) and c.stats["diagnostic_reused"]
             c.change(uri, 3, source.replace("5", "wrong"))
@@ -166,9 +169,97 @@ def audit(exe, stream, folder):
             if p.poll() is None:
                 p.kill()
     calls = trace.read_text()
-    assert calls.count("execve(") == 1 and calls.count("execveat(") == 2, calls
+    assert calls.count("execve(") == 1 and calls.count("execveat(") == 3, calls
     assert calls.count('["c100-ir", "--check"]') == 2
-    assert calls.count("close_range(") == 2 and "never-open-me" not in calls
+    assert calls.count('["c100-ir", "--navigation"]') == 1
+    assert calls.count("close_range(") == 3 and "never-open-me" not in calls
+
+
+def navigation_session(args, folder, direct):
+    uri = (folder / "unsaved navigation.c100").as_uri()
+    doc = {"uri": uri}
+    with subprocess.Popen(args, env={"PATH": ""}, cwd=folder,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        try:
+            c = Client(proc)
+            caps = c.request("initialize")["capabilities"]
+            for name in ("documentSymbolProvider", "definitionProvider", "hoverProvider", "referencesProvider"):
+                assert caps[name], caps
+            c.notify("initialized")
+
+            def ask(method, **params):
+                return c.request("textDocument/" + method, textDocument=doc, **params)
+
+            def refs(at, include):
+                return ask("references", position=at, context={"includeDeclaration": include})
+
+            first = "i32 adjust(i32 input) { i32 count = input + 1; return count + count; }"
+            second = "i32 main(){i32 count = 3; return adjust(count);}"
+            # The astral character crosses a sparse coordinate checkpoint.
+            source = "module editing;\r\n/*" + " " * 236 + "🌙α*/ " + first + "\r\n" + second
+            c.open(uri, source)
+            items = ask("documentSymbol")
+            symbols = [(s["name"], s["kind"], s["range"]) for s in items]
+            assert symbols == [("adjust", 12, span(source, first)), ("main", 12, span(source, second))]
+            at = span(source, "count", 1)["start"]
+            decl = span(source, "i32 count = input + 1;")
+            uses = [span(source, "count", i) for i in (1, 2)]
+            # A local with the same spelling in main has a different binding.
+            assert ask("definition", position=at) == [{"uri": uri, "range": decl}]
+            for include in (False, True):
+                found = refs(at, include)
+                expected = uses + ([decl] if include else [])
+                assert len(found) == len(expected)
+                assert all({"uri": uri, "range": r} in found for r in expected)
+            hover = ask("hover", position=at)
+            assert "i32 count" in hover["contents"]["value"] and hover["range"] == uses[0]
+            assert ask("hover", position={"line": 1, "character": 1}) is None
+            assert ask("definition", position=span(source, "adjust", 1)["start"]) == [
+                {"uri": uri, "range": span(source, first)}]
+            if direct:
+                assert items[0]["selectionRange"] == span(source, "adjust")
+                assert ask("hover", position={"line": 1, "character": 9999}) is None
+                for method, params in (
+                    ("hover", {"position": {"line": 1, "character": 239}}),
+                    ("references", {"position": at, "context": {"includeDeclaration": 1}}),
+                    ("definition", {"position": {"line": -1, "character": 0}}),
+                ):
+                    c.send({"id": 100, "method": "textDocument/" + method,
+                            "params": {"textDocument": doc, **params}})
+                    assert c.receive()["error"]["code"] == -32602
+                typed = ("module typed;\nstruct Pair { i32 left; i32 right; };\n"
+                         "type Entry = Pair;\nenum Color { Red, Blue };\nconst i32 ZERO = 0;\n"
+                         "pub i32 adjust(Entry p) { return p.left + p.right + ZERO; }\n"
+                         "i32 main() { auto block = Pair{left:20,right:22}; "
+                         "auto choice = Color.Red; return adjust(block); }")
+                c.change(uri, 2, typed)
+                assert not c.diagnostics(uri, 2)
+                assert [(s["name"], s["kind"]) for s in ask("documentSymbol")] == [
+                    ("Pair", 23), ("Entry", 26), ("Color", 10), ("ZERO", 14), ("adjust", 12), ("main", 12)]
+                for name, definition in (
+                    ("left", "i32 left;"), ("Entry", "type Entry = Pair;"),
+                    ("Pair", "struct Pair { i32 left; i32 right; };"),
+                    ("ZERO", "const i32 ZERO = 0;"), ("Red", "Red"),
+                ):
+                    assert ask("definition", position=span(typed, name, 1)["start"]) == [
+                        {"uri": uri, "range": span(typed, definition)}]
+                assert refs(span(typed, "left")["start"], False) == [
+                    {"uri": uri, "range": span(typed, "left", i)} for i in (1, 2)]
+                c.change(uri, 3, typed.replace("return adjust", "return missing"))
+                assert c.diagnostics(uri, 3)[0]["code"] == "E0301"
+                assert not ask("documentSymbol") and ask("hover", position=at) is None
+                c.notify("textDocument/didClose", textDocument=doc)
+                assert not c.diagnostics(uri, None)
+                c.open(uri, "module again; i32 different(){return 1;}")
+                assert [x["name"] for x in ask("documentSymbol")] == ["different"]
+                unicode_batches(c, folder)
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0
+            return symbols
+        finally:
+            if proc.poll() is None:
+                proc.kill()
 
 
 def compiler_edit(args, folder):
@@ -182,6 +273,17 @@ def compiler_edit(args, folder):
             c = Client(proc)
             c.request("initialize")
             c.open(uri, source)
+            doc = {"uri": uri}
+            outline = c.request("textDocument/documentSymbol", textDocument=doc)
+            assert len(outline) > 1000
+            selected, = [s for s in outline if s["name"] == "lookupIn"]
+            assert selected["selectionRange"] == span(source, "lookupIn")
+            target = dict(textDocument=doc, position=span(source, "lookupIn", 1)["start"])
+            assert c.request("textDocument/definition", **target) == [
+                {"uri": uri, "range": selected["range"]}]
+            assert "i32 lookupIn" in c.request("textDocument/hover", **target)["contents"]["value"]
+            refs = c.request("textDocument/references", **target, context={"includeDeclaration": False})
+            assert len(refs) >= 5 and {"uri": uri, "range": span(source, "lookupIn", 1)} in refs
             for version, text in ((2, "xx <= c"), (3, "48 <= c")):
                 c.notify("textDocument/didChange", textDocument={"uri": uri, "version": version},
                          contentChanges=[{"text": text, "range": span(source, "48 <= c")}])
@@ -237,19 +339,27 @@ def project_session(exe, stream, folder, trace):
             c.open(uri, source)
             assert not c.stats["diagnostic_reused"]
 
+            def symbols():
+                return c.request("textDocument/documentSymbol", textDocument=doc)
+
+            assert [item["name"] for item in symbols()] == ["main"]
+            assert c.request("textDocument/definition", textDocument=doc,
+                             position=span(source, "value")["start"]) == []
+
             def pull():
                 result = c.request("textDocument/diagnostic", textDocument=doc)
                 assert result["kind"] == "full"
                 return result["items"]
 
             values.write_text(clean.replace("42", "missing"))
+            assert symbols() == []
             first, = pull()
             assert first["code"] == "E0301" and first["message"].startswith("Imported module")
             assert first["range"] == span(source, "import pkg . util;")
             c.change(uri, 2, source)
             assert c.diagnostics(uri, 2) == [first] and not c.stats["diagnostic_reused"]
             values.write_text(clean)
-            assert not pull()
+            assert not pull() and [item["name"] for item in symbols()] == ["main"]
             # Restore the original entry after changing a dependency. A clean
             # undo baseline alone is insufficient evidence of a clean project.
             renamed = source.replace("value()", "unknown()")
@@ -280,6 +390,7 @@ def project_session(exe, stream, folder, trace):
         assert 'openat2(3, "pkg/util.c100"' in actions
         assert 'openat2(4, "std/math.c100"' in actions
         assert actions.count('["c100-ir", "--editor-check"]') == 9
+        assert actions.count('["c100-ir", "--project-navigation"]') == 4
 
 
 def main():
@@ -298,12 +409,14 @@ def main():
         if args.zero:
             command([args.zero, "check", SOURCE, "--json"])
             reference = session([args.zero.resolve(), "lsp"], folder, False)
+            outline = navigation_session([args.zero.resolve(), "lsp"], folder, False)
         for level in (0, 2):
             _, exe = compile_module(folder, "editor", module, level, tools)
             launch = [exe, "--stdio", stream]
             actual = session(launch, folder, True)
+            symbols = navigation_session(launch, folder, True)
             if reference is not None:
-                assert actual == reference
+                assert actual == reference and symbols == outline
             recovery(launch, folder)
             sub = folder / str(level)
             sub.mkdir()
@@ -312,7 +425,7 @@ def main():
                 compiler_edit(launch, folder)
             if args.trace:
                 audit(exe, stream, folder)
-    print("C100 editor passed framing, transactional edits, UTF-16 diagnostics, reuse and recovery at O0 and O2")
+    print("C100 editor passed framing, transactional edits, navigation, UTF-16 diagnostics, reuse and recovery at O0 and O2")
 
 
 if __name__ == "__main__":

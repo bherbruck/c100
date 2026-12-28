@@ -1,4 +1,4 @@
-# Standalone editor diagnostics in C100
+# Standalone editor diagnostics and navigation in C100
 
 [The editor](../tools/editor.c100) implements a stdio Language Server
 Protocol subset for unsaved C100 entry buffers. It owns JSON-RPC
@@ -65,8 +65,7 @@ There is no filesystem watcher or cross-document publication.
 Project checks use the [same pinned roots and import limits](seed-mcp.md#authority-and-limits)
 as MCP. The checker child receives a private entry snapshot on stdin,
 project directory descriptor 3 and optional installation directory
-descriptor 4, with the fixed argument `--editor-check` and a 20-second
-alarm. No client-selected path becomes a command argument.
+descriptor 4, with a fixed checker operation and a 20-second alarm. No client-selected path becomes a command argument.
 
 ## Supported requests
 
@@ -95,11 +94,42 @@ byte span. The server maps that span to UTF-16 and supplies a short
 message. A checker execution failure yields an infrastructure diagnostic
 and cannot populate the success cache.
 
-This profile has no symbol index, hover, definitions,
-references, workspace diagnostics or function-level incremental semantic
-checking. The [stage-zero server](editor.md) supports richer queries and
-project overlays. Do not rely on identical diagnostic wording or all
-diagnostics when a file contains multiple errors.
+## Navigation in unsaved documents
+
+Once the source checks successfully, the editor resolves names using
+the compiler's bindings and original byte spans. Equal spellings in
+different scopes keep their own declaration identities. Results use
+UTF-16 coordinates in the selected document.
+
+| Request | Result |
+| --- | --- |
+| `textDocument/documentSymbol` | Flat outline of root functions, constants, structs, enums and type aliases, with declaration and name ranges |
+| `textDocument/definition` | Full declaration range of a bound name |
+| `textDocument/references` | Bound uses in source order, with the full declaration when `context.includeDeclaration` is true |
+| `textDocument/hover` | Plain-text declaration prefix through the selected name, with a range on the occurrence under the cursor |
+
+Navigation also covers parameters, locals, fields and enum members.
+Hover preserves the written type, including `auto`. It does not expand
+inferred types or include documentation comments. If the document
+fails checking or the position is unbound, hover returns `null` and
+the other requests return empty lists. Synthetic declarations and
+references in uninstantiated generic bodies may have no recorded binding.
+Imported declarations and references from other documents are outside
+this profile. Project mode checks the imports before each query and
+returns only locations in the unsaved entry buffer.
+
+The server keeps one checked navigation result for a single-document
+version until another compiler request, close or version change. Project
+queries always recheck dependencies. The compiler emits a private binary
+table of declaration ranges and uses linked to declaring name offsets.
+The server validates record bounds and indexes line and column positions
+every 256 source bytes. This avoids rescanning the entire source for
+each outline item. A checker failure or response budget failure returns
+a JSON-RPC error without publishing a partial list.
+
+The [stage-zero server](editor.md) supports richer queries and project
+overlays. The standalone service has no workspace diagnostics or
+function-level incremental semantic checking.
 
 ## Limits and process boundary
 
@@ -108,15 +138,19 @@ The server accepts up to 64 documents, 16 MiB of open source in total,
 or request ID. JSON nesting is bounded at 64 and token count at 262,143.
 A batch may contain up to 1,024 changes with at most 64 MiB of cumulative
 pre-edit snapshots. A malformed JSON payload consumes one known-length
-frame. Invalid framing stops the server with status 2.
+frame. Invalid framing stops the server with status 2. Navigation accepts
+a compiler table up to 4 MiB and declaration names up to 4,096 bytes.
+Outlines and reference lists stop with an error if another item is
+needed after the response has passed 900,000 bytes.
 
 In either mode the [compiler host](../compiler/seed.c100) binds the byte store,
-stdio and fixed checker action. It opens the checker before reading any
+stdio and fixed checker operations. It opens the checker before reading any
 requests. Linux `memfd_create` supplies anonymous input and diagnostic
 files. The child redirects standard streams, marks other descriptors
 close-on-exec with `close_range` and executes the pinned file descriptor
-with `execveat` and an empty environment. In single-document mode the
-only checker option is `--check`.
+with `execveat` and an empty environment. Single-document requests use
+`--check` and `--navigation`. The project equivalents are `--editor-check`
+and `--project-navigation`. No client text enters the argument vector.
 The parent waits for that child and closes both temporary files.
 Use a Linux kernel supporting `CLOSE_RANGE_CLOEXEC`. The checker is
 trusted and synchronous. The single-document mode has no child timeout.
@@ -129,7 +163,8 @@ python3 tools/test_seed_editor.py --stream "$C100_IR" --zero build/c100 --trace 
 ```
 
 The suite builds at LLC levels 0 and 2. The optional `--zero` compares
-diagnostic codes and ranges with the stage-zero server. The optional
+diagnostics and shared navigation cases with the stage-zero server. The optional
 `--trace` uses strace to verify the pinned executable, fixed arguments,
-process count, project reads and reuse across an edit and repair. The optional `--large`
-opens the actual compiler, introduces an unresolved name and repairs it.
+process count, project reads and reuse across an edit and repair.
+The optional `--large` runs all four navigation requests on the compiler's
+actual source, introduces an unresolved name and repairs it.
