@@ -9432,6 +9432,315 @@ void captureSequences(i32 s) {
     }
 }
 
+// Single-source ordered-quotient-v1 service. The argv buffer names
+// exactly one root function. In replay mode the first EOF separates
+// source from evidence. No certificate bytes enter the syntax tree.
+const i32 ISSUE_CERT = 60;
+const i32 REPLAY_CERT = 61;
+bool certificateMode() { return io_mode() == ISSUE_CERT || io_mode() == REPLAY_CERT; }
+
+// No IR is emitted in either mode. This bank holds the original EOF
+// token, selected declaration, reconstructed divisor, artifact cursor
+// and the twenty untrusted nonnegative integer fields.
+const i32 CERT_STATE = 12;
+const i32 CERT_EOF = 0;
+const i32 CERT_FUNCTION = 1;
+const i32 CERT_DIVISOR = 2;
+const i32 CERT_CURSOR = 3;
+const i32 CERT_FIELDS = 4;
+
+bool certParameter(i32 t, i32 binding) {
+    return kind(t) == ID && io_get(LEFT,t) == binding;
+}
+
+// The body parser rejects any statement after an unconditional return.
+// A first statement of return therefore accounts for the entire body.
+// Check binder identities, both ordered clauses and every operation
+// in the resolved type, including the literal after contextual typing.
+i32 quotientDivisor(i32 s, i32 body, i32 root) {
+    i32 ty = io_get(SYMBOL,s);
+    if ((ty != U8 && ty != U16 && ty != U32) || io_get(ARITY,s) != 2 ||
+        kind(body+1) != RETURN) { return 0; }
+    i32 p = firstType(s);
+    i32 x = typeEnd(p)+1;
+    i32 y = typeEnd(nextType(p))+1;
+    if (bindingType(x) != ty || bindingType(y) != ty) { return 0; }
+    i32 pre = io_get(ARITY,s-1);
+    if (kind(pre) != REQUIRES) { return 0; }
+    i32 premiseTest = io_get(LEFT,pre);
+    i32 post = io_get(RIGHT,pre);
+    if (kind(premiseTest) != LE || !certParameter(io_get(LEFT,premiseTest),x) ||
+        !certParameter(io_get(RIGHT,premiseTest),y) || kind(post) != ENSURES ||
+        io_get(RIGHT,post) != 0) { return 0; }
+    i32 both = io_get(LEFT,post);
+    if (kind(both) != AND) { return 0; }
+    i32 lower = io_get(LEFT,both);
+    i32 upper = io_get(RIGHT,both);
+    if (kind(lower) != LE || kind(upper) != LE ||
+        !certParameter(io_get(LEFT,lower),x) || kind(io_get(RIGHT,lower)) != RESULT ||
+        kind(io_get(LEFT,upper)) != RESULT || !certParameter(io_get(RIGHT,upper),y)) {
+        return 0;
+    }
+    if (kind(root) != 43 || valueType(root) != ty || !certParameter(io_get(LEFT,root),x)) { return 0; }
+    i32 division = io_get(RIGHT,root);
+    if (kind(division) != 47 || valueType(division) != ty) { return 0; }
+    i32 difference = io_get(LEFT,division);
+    i32 literal = io_get(RIGHT,division);
+    if (kind(difference) != 45 || valueType(difference) != ty ||
+        !certParameter(io_get(LEFT,difference),y) || !certParameter(io_get(RIGHT,difference),x) ||
+        kind(literal) != INT || valueType(literal) != ty) { return 0; }
+    u64 k = magnitude(literal,0);
+    if (k == 0 || k > 2147483647) { return 0; }
+    return cast<i32>(k);
+}
+
+void certRemember(i32 s, i32 body) {
+    // Generic copies follow the root EOF. Lambdas have no identifier
+    // declaration here. Async constructors never enter functionBody.
+    if (reg(MODULE_ID) != 1 || s >= io_get(CERT_STATE,CERT_EOF) ||
+        kind(s) != ID || !vmMatches(s)) { return; }
+    set(CERT_STATE,CERT_FUNCTION,s);
+    set(CERT_STATE,CERT_DIVISOR,quotientDivisor(s,body,reg(LAST_EXPR)));
+}
+
+void certReject() { reject(700,io_get(CERT_STATE,CERT_FUNCTION)); }
+
+void certByte(i32 byte) {
+    i32 pos = io_get(CERT_STATE,CERT_CURSOR);
+    if (io_mode() == REPLAY_CERT) {
+        if (io_read(pos) != byte) { certReject(); }
+    } else {
+        if (pos >= 8192) { certReject(); }
+        irByte(byte);
+    }
+    set(CERT_STATE,CERT_CURSOR,pos+1);
+}
+
+void certText(u64 text) {
+    while (text != 0) {
+        certByte(cast<i32>(text%128));
+        text = text/128;
+    }
+}
+
+void certNumber(i32 n) {
+    if (n >= 10) { certNumber(n/10); }
+    certByte(48+n%10);
+}
+
+void certName(i32 token) {
+    i32 pos = start(token);
+    while (pos < finish(token)) {
+        certByte(io_read(pos));
+        pos = pos+1;
+    }
+}
+
+// Both commands bind the same canonical header to the checked input.
+// Only module tokens and the function name preserve source spelling.
+void certHeader(i32 s, i32 width, i32 divisor) {
+    /* C100-CERT 1\n */ certText(6099305574859282627); certText(170144);
+    /* profile checked-unsigned-v1 x86_64-pc-linux-gnu\n */ certText(7152164150215178608); certText(7992401864127214312); certText(3597451577773389043); certText(8096013859611884576); certText(7447796749231134435); certText(178926);
+    /* rule ordered-quotient-v1\n */ certText(7334617193209608946); certText(7631841802260656882); certText(45695863961445);
+    /* module  */ certText(144237059979245);
+    i32 t = 2;
+    while (kind(t) != 59) { certName(t); t=t+1; }
+    /* \nfunction  */ certText(7989288596422882058); certText(32); certName(s);
+    /* \nforall x y u */ certText(8665404409214923530); certText(245906592); certNumber(width);
+    /* \nrequires x<=y\nreturn x+(y-x)/ */ certText(8343986276377655562); certText(8416040607204457504); certText(3310886107681110389); certText(775416); certNumber(divisor);
+    /* \nensures x<=result<=y\n */ certText(2371030405214876298); certText(8419998053532917368); certText(22961852);
+    /* goals sub-safe divisor-nonzero add-safe range\n */ certText(7128016266225809383); certText(8562346773074966957); certText(8853442942558009833); certText(8312399328997800293); certText(7336287991714378593); certText(10);
+    /* dependencies natural-division-v1 nonnegative-linear-v1\n */ certText(7196073973044228836); certText(8280944400760894185); certText(7631252496354866785); certText(7989307687031240559); certText(3299972285606785774); certText(3597452057717224684); certText(10);
+}
+
+i32 certField(i32 row, i32 field) {
+    return io_get(CERT_STATE,CERT_FIELDS+4*row+field);
+}
+
+void certOffer(i32 row, i32 a, i32 p, i32 b, i32 r) {
+    i32 offset = CERT_FIELDS+4*row;
+    set(CERT_STATE,offset,a);
+    set(CERT_STATE,offset+1,p);
+    set(CERT_STATE,offset+2,b);
+    set(CERT_STATE,offset+3,r);
+}
+
+void certDerive(i32 divisor) {
+    certOffer(0,4,1,1,1);
+    certOffer(1,7,1,6,divisor-1);
+    certOffer(2,8,1,9,1);
+    certOffer(3,1,1,6,1);
+    certOffer(4,4,1,9,1);
+}
+
+i32 certReadNumber() {
+    i32 pos = io_get(CERT_STATE,CERT_CURSOR);
+    i32 byte = io_read(pos);
+    if (digit(byte) == 0) { certReject(); }
+    if (byte == 48 && digit(io_read(pos+1)) == 1) { certReject(); }
+    i32 n = 0;
+    while (digit(byte) == 1) {
+        i32 d = byte-48;
+        if (n > (2147483647-d)/10) { certReject(); }
+        n = n*10+d;
+        pos = pos+1;
+        byte = io_read(pos);
+    }
+    set(CERT_STATE,CERT_CURSOR,pos);
+    return n;
+}
+
+void certRows() {
+    i32 row = 0;
+    while (row < 5) {
+        /* lin  */ certText(68924652);
+        i32 j = 0;
+        while (j < 4) {
+            if (io_mode() == REPLAY_CERT) {
+                set(CERT_STATE,CERT_FIELDS+4*row+j,certReadNumber());
+            } else { certNumber(certField(row,j)); }
+            if (j == 3) { certByte(10); } else { certByte(32); }
+            j = j+1;
+        }
+        row = row+1;
+    }
+}
+
+// Verification uses the same field buffer for issued and supplied
+// candidates. Replay skips construction. These are the quotient
+// rules of tools/cert.c100 specialized to the stream's field buffer.
+// Each proposition means u*U + x*X + y*Y + q*Q >= 0 in mathematical
+// integers. U is the maximum representable input. X and Y are the two
+// unsigned inputs. Q denotes floor((Y-X)/K) for the positive divisor K.
+// Keeping U symbolic lets us compare exact coefficients without evaluating
+// a potentially overflowing machine expression on arbitrary inputs.
+struct CertForm {
+    i64 u;
+    i64 x;
+    i64 y;
+    i64 q;
+};
+
+i64 certMaximum(i32 width) {
+    if (width == 8) { return 255; }
+    if (width == 16) { return 65535; }
+    if (width == 32) { return 4294967295; }
+    return -1;
+}
+
+// IDs 1..4 are type bounds and 5 is the required X <= Y premise.
+// Once 5 and 8 establish 0 <= Y-X <= U, the unsigned division rule
+// gives 6 and 7 by the definition of floor with K > 0. This is the
+// only nonlinear rule. IDs 8..12 are goals, usable only after replay.
+CertForm certFact(i32 id, i64 k) {
+    if (id == 1) { return CertForm{u:0, x:1, y:0, q:0}; }
+    if (id == 2) { return CertForm{u:1, x:-1, y:0, q:0}; }
+    if (id == 3) { return CertForm{u:0, x:0, y:1, q:0}; }
+    if (id == 4) { return CertForm{u:1, x:0, y:-1, q:0}; }
+    if (id == 5) { return CertForm{u:0, x:-1, y:1, q:0}; }
+    if (id == 6) { return CertForm{u:0, x:0, y:0, q:1}; }
+    if (id == 7) { return CertForm{u:0, x:-1, y:1, q:-k}; }
+    if (id == 8) { return CertForm{u:1, x:1, y:-1, q:0}; }
+    if (id == 9) { return CertForm{u:0, x:-1, y:1, q:-1}; }
+    if (id == 10) { return CertForm{u:1, x:0, y:0, q:-1}; }
+    if (id == 11) { return CertForm{u:0, x:1, y:0, q:1}; }
+    // All callers bound the ID to 1..12.
+    return CertForm{u:1, x:-1, y:0, q:-1};
+}
+
+// Each conclusion is a nonnegative linear combination of two available
+// facts. Rule set 1 fixes the edge order and weights, including references
+// with weight zero. This prevents substituting a different derivation.
+// Absolute coefficients and weights are at most 2^31-1, so two products
+// and their sum fit in i64. No artifact integer is widened before validation.
+bool certStep(i32 goal, i64 k, i32 left, i32 m, i32 right, i32 n) {
+    if (goal < 8 || goal > 12) { return false; }
+    i32 row = goal - 8;
+    i32 a = certField(row, 0);
+    i32 p = certField(row, 1);
+    i32 b = certField(row, 2);
+    i32 r = certField(row, 3);
+    i32 last = goal - 1;
+    if (goal == 8) { last = 5; }
+    if (a < 1 || a > last || b < 1 || b > last || p < 0 || r < 0) { return false; }
+    if (a != left || p != m || b != right || r != n) { return false; }
+    CertForm first = certFact(a, k);
+    CertForm second = certFact(b, k);
+    CertForm target = certFact(goal, k);
+    i64 f = cast<i64>(p);
+    i64 g = cast<i64>(r);
+    return f*first.u + g*second.u == target.u &&
+           f*first.x + g*second.x == target.x &&
+           f*first.y + g*second.y == target.y &&
+           f*first.q + g*second.q == target.q;
+}
+
+bool certCheck(i32 width, i32 divisor) {
+    i64 limit = certMaximum(width);
+    if (limit < 0 || divisor < 1) { return false; }
+    i64 k = cast<i64>(divisor);
+    if (k > limit) { return false; }
+
+    // X = Y = 0 witnesses the entry domain. At this point the value
+    // of each input premise is just its U coefficient times U.
+    i32 id = 1;
+    while (id <= 5) {
+        CertForm entryFact = certFact(id, k);
+        if (entryFact.u * limit < 0) { return false; }
+        id = id + 1;
+    }
+
+    // 8 bounds the subtraction. 9 proves X+Q <= Y. 10 bounds Q.
+    // 11 and 12 prove the addition fits. Fact 6 gives X <= X+Q.
+    if (!certStep(8, k, 4, 1, 1, 1)) { return false; }
+    if (!certStep(9, k, 7, 1, 6, divisor - 1)) { return false; }
+    if (!certStep(10, k, 8, 1, 9, 1)) { return false; }
+    if (!certStep(11, k, 1, 1, 6, 1)) { return false; }
+    if (!certStep(12, k, 4, 1, 9, 1)) { return false; }
+    return true;
+}
+
+void certReport(i32 s, i32 width, i32 divisor) {
+    /* {"schema":1,"ok":true,"certificate":"checked","scope":"typed-ast", */ irText6(2505047228301496699,8391485245639825594,8423304816622140146,4198928967291007849,2506701098609947042,4198928833610305836); irText2(8341430835259275810,725364);
+    /* "profile":"checked-unsigned-v1","rule":"ordered-quotient-v1", */ irText6(2507294766995912738,7263091369010843962,7263104701686332077,7848587858063162157,8271867417149215077,7337440761910882917); irText(194695679146606);
+    /* "function":" */ irText2(7989288596422882082,564514);
+    i32 i = start(s);
+    while (i < finish(s)) { irByte(io_read(i)); i = i+1; }
+    /* ","start": */ irText2(2515765133463557666,58); irNum(start(io_get(ARITY,s+1)));
+    /* ,"end": */ irText(256282004640044); irNum(finish(io_get(VALUE,s+1)));
+    /* ,"width": */ irText(4198942162248651052); irNum(width);
+    /* ,"divisor": */ irText2(8277562580172083500,7458); irNum(divisor);
+    /* ,"checked":["sub-safe","divisor-nonzero","add-safe","range"], */ irText6(7263091369010843948,8312391121856027938,8562346826351080289,8853442942558009833,7262482189761902949,8233900728345196973); irText(196718842476385);
+    /* "trusted":["frontend","goal reconstruction","C100 stream checker", */ irText6(2506701412176280098,7343606822290894266,7837318033013518958,8280377499846277408,2474881338411135477,7342507425977342147); irText2(7338491547910420193,725362);
+    /* "natural-division-v1","nonnegative-linear-v1"], */ irText6(3303820885849831202,3305008048610587876,7988751811002013942,7808001189577520101,2478063291490465641,5725);
+    /* "whole_program":false,"native_code":false}\n */ irText5(8278037429084634018,7047263801321501679,7631779967882852844,4198928421293126390,48302787342566);
+}
+
+// Called only after all ordinary mandatory checks. The stream holds
+// bytes until io_finish, so even a failed issue publishes no prefix.
+void certFinish() {
+    i32 s = io_get(CERT_STATE,CERT_FUNCTION);
+    if (s == 0) { fail(700,0,0); }
+    i32 divisor = io_get(CERT_STATE,CERT_DIVISOR);
+    if (divisor == 0) { fail(700,start(io_get(ARITY,s+1)),finish(io_get(VALUE,s+1))); }
+    i32 width = cast<i32>(integerWidth(io_get(SYMBOL,s)));
+    bool replay = io_mode() == REPLAY_CERT;
+    if (replay) {
+        i32 first = finish(io_get(CERT_STATE,CERT_EOF))+1;
+        i32 size = io_read(-2)-first;
+        if (size <= 0 || size > 8192) { certReject(); }
+        set(CERT_STATE,CERT_CURSOR,first);
+    } else {
+        set(CERT_STATE,CERT_CURSOR,0);
+        certDerive(divisor);
+    }
+    certHeader(s,width,divisor);
+    certRows();
+    if (replay && io_get(CERT_STATE,CERT_CURSOR) != io_read(-2)) { certReject(); }
+    if (!certCheck(width,divisor)) { certReject(); }
+    if (replay) { certReport(s,width,divisor); }
+}
+
 // A total unary float function may use only operations that cannot
 // trap in the strict profile. In particular, integer arithmetic and
 // float-to-integer conversions still require separate proof.
@@ -9530,6 +9839,7 @@ void functionBody(i32 s, i32 k, i32 count) {
         fail(400, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
     }
     if (returns == 0) { obligation(at() - 1, 0); }
+    if (certificateMode()) { certRemember(s,body); }
     rememberHelper(s,body,k,product);
     if (product != 0) { rememberAccuracy(product,s); }
     if (unary) { checkFloatLeaf(s,body); }
@@ -11604,14 +11914,14 @@ bool pinnedDirectory() {
 }
 bool directoryMode() {
     return vmProject() || loopbackProject() || (io_mode() >= IR_PROJECT && !irApi() && !interpreting() &&
-                           !irTransform() && !importStream());
+                           !irTransform() && !importStream() && !certificateMode());
 }
 bool makePin() { return io_mode() == LOCK_MODULES || io_mode() == LOCK_PROJECT || io_mode() == LOOPBACK_LOCK; }
 bool checkingOnly() {
-    return io_mode() == 1 || io_mode() == CHECK_MODULES || io_mode() == CHECK_LOCKED || io_mode() == CHECK_PROJECT || io_mode() == CHECK_PROJECT_LOCKED;
+    return certificateMode() || io_mode() == 1 || io_mode() == CHECK_MODULES || io_mode() == CHECK_LOCKED || io_mode() == CHECK_PROJECT || io_mode() == CHECK_PROJECT_LOCKED;
 }
 bool pinnedStream() { return io_mode() == IR_LOCKED || io_mode() == CHECK_LOCKED; }
-bool moduleStream() { return io_mode() >= IR_MODULES && !directoryMode() && !irApi() && !interpreting() && !irTransform(); }
+bool moduleStream() { return io_mode() >= IR_MODULES && !directoryMode() && !irApi() && !interpreting() && !irTransform() && !certificateMode(); }
 bool irMode() { return (loopbackMode() && !makePin()) || io_mode() == IR_IMPORTS || irTransform() || irApi() || io_mode() == 8 || io_mode() == 9 || io_mode() == IR_MODULES || io_mode() == IR_LOCKED || io_mode() == IR_PROJECT || io_mode() == PROJECT_LOCKED; }
 void irByte(i32 c) { if (io_mode() != IR_API_HEADER) { i32 ignored = io_write(c); } }
 void irNum(i32 n) { if (io_mode() != IR_API_HEADER) { i32 ignored = io_number(n); } }
@@ -16153,6 +16463,8 @@ void irLoopJump(i32 k) {
 // checking succeeds and expose just the thirteen bounded seed services.
 // The regular program profile emits none of this storage or code.
 void irStream0() {
+    /* @proof_issue = private constant [10 x i8] c"--certify\00"\n */ irText6(8346154408613820480,7630717365836675827,8349039402818547958,2333083246828171508,3262168561322971256,6697867835749265837); irText(21534768);
+    /* @proof_replay = private constant [15 x i8] c"--replay-proof\00"\n */ irText6(7342414641663621184,8277758957384660592,7989259322474920809,3847038384842766963,2505834190875409440,3311139027712513709); irText2(2477194089997269360,10);
     /* @flag45 = private constant [12 x i8] c"--transform\00"\n */ irText6(4413762545848628032,2363214492696623136,2371632353202911203,6733344369594374363,7981446864860393888,2477194091882607475); irText(10);
     /* @flag46 = private constant [20 x i8] c"--transform-aarch64\00"\n */ irText6(4413766943895139136,2363214492696623136,2371632353202911203,6733344369594341723,7981446864860393888,8269600052005827443); irText(739929019101590627);
     /* @mode = internal global i32 8\n */ irText4(7584331180164249280,7440424936102525550,3632053073112250348,171040);
@@ -16223,6 +16535,24 @@ void irStream1() {
     /* }\n */ irChars(125010000);
 }
 
+void irProofOptions() {
+    /*   %issue = call i1 @equals(ptr %flag, ptr @proof_issue)\n */ irText6(2363219508411846688,3590076330503884861,2947521359723978784,7477016835106060912,8277898720442060844,7344191897486342127); irText(1321);
+    /*   %replay = call i1 @equals(ptr %flag, ptr @proof_replay)\n */ irText6(8774053888736710688,7584540498613247648,8347852570478252081,7050835097533888552,8106624015139346023,7845718696304310258); irText(21658849);
+    /*   %proof = or i1 %issue, %replay\n */ irText4(2363755932393492512,2684364498795221053,8235537145276463593,376283281509);
+    /*   br i1 %proof, label %certificate, label %try_eval\n */ irText6(2684364498795008032,7050527493580388720,8423304817402393314,2331061021839094633,8280031771357655276,47717604225017);
+    /* certificate:\n */ irText2(7045783995075572451,21934836);
+    /*   %one_name = icmp eq i64 %argc, 3\n */ irText4(7051932431068778528,8132251100266377965,2684375960011960992,5854911438387553);
+    /*   br i1 %one_name, label %proof_name, label %bad\n */ irText6(2684364498795008032,3227874832657512303,8091424156183721504,7339608958553552882,2684623863781462060,22622434);
+    /* proof_name:\n */ irText2(7909370972522412400,171365);
+    /*   %proof_reader = select i1 %replay, i32 10, i32 8\n */ irText6(6903384356782952480,2340327638194221810,3590076602974417651,3239081433674584736,2330825605719585952,358697703913);
+    /*   %proof_interface = select i1 %replay, i32 61, i32 60\n */ irText6(6903384356782952480,7333979189239691113,8414860894691401376,7845718680587236512,3909346159483370721,3489306280691504689); irText(10);
+    /*   store i32 %proof_reader, ptr @mode\n */ irText5(7584509922241204256,7412854167014218035,2331117681848711519,7334603938795928176,10);
+    /*   store i32 %proof_interface, ptr @interface\n */ irText5(7584509922241204256,7412854167014218035,7188760500348105951,7602220856873850469,777872652795214446);
+    /*   %copied = call i1 @save_eval(ptr %stack, i64 %argc)\n */ irText6(7263083022267273248,7584540498613247648,7331745526832959537,2684650771095171318,3950362101406005875,744095864932880436);
+    /*   br i1 %copied, label %input, label %bad\n */ irText5(2684364498795008032,7800431531960055779,8132838102136353121,7839512471903353461,370645963424);
+    /* try_eval:\n */ irText2(4240569741443234164,10);
+}
+
 void irStream2Part0() {
     /* define internal void @init(ptr %stack) {\n */ irText5(7985589326853026532,8064965507324621556,2948071558889353833,7188822090003036784,2942833899);
     /* start:\n */ irText(46004709128819);
@@ -16254,6 +16584,7 @@ void irStream2Part0() {
     /*   store i32 56, ptr @interface\n */ irText4(7584509922241204256,8421873567106865459,7414499104735105138,22639073);
     /*   ret void\n */ irText2(7629054919164334112,1380);
     /* ordinary_eval:\n */ irText2(6914093117913774447,359394736997);
+    irProofOptions();
     /*   %plain_eval = call i1 @equals(ptr %flag, ptr @eval_flag)\n */ irText6(6907861085484306464,7045461509318146917,8199648659443824236,2370533336570081525,8421873580353729317,7403833191249743986); irText(2772037868);
     /*   %ev_graph = call i1 @equals(ptr %flag, ptr @ev_project)\n */ irText6(7054219211222634528,7843448771909792880,7055952233066427552,7370848426017831404,2370533334273618156,7337981823332233920); irText(21658211);
     /*   %ev_pinned = call i1 @equals(ptr %flag, ptr @ev_locked)\n */ irText6(7985940966553505824,7837262824137634542,8494798257589473388,2684650771095287393,8280361607670298214,7766386527211970592); irText(21656165);
@@ -17451,6 +17782,7 @@ void compile() {
     adapters();
     proveTermination();
     if (liveMode()) { return; }
+    if (certificateMode()) { certFinish(); return; }
     if (interpreting()) { vmExecute(); return; }
     if (irApi()) {
         if (reg(TAG_COUNT) != 0) { irTagPadding(); }
@@ -17477,6 +17809,7 @@ i32 main() {
     if (directoryMode()) { projectInput(); }
     save(LEX_NEXT, 1);
     i32 first = lex(0);
+    if (certificateMode()) { set(CERT_STATE,CERT_EOF,reg(LEX_NEXT)-1); }
     if (io_mode() == 2) { dump(); } else { compile(); }
     return io_finish();
 }
