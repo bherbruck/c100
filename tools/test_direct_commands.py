@@ -2986,12 +2986,13 @@ if __name__ == "__main__":
         async_project_commands(folder)
         schedule_commands(folder)
         stream_commands(folder)
-        from test_seed_live import live_commands, project_live, reuse, guarded_live, shared_sessions
+        from test_seed_live import live_commands, project_live, reuse, guarded_live, shared_sessions, helper_growth
         live_commands(folder)
         project_live(folder)
         project_live(folder, native=True)
         guarded_live(folder)
         shared_sessions(folder)
+        helper_growth(folder)
         reuse(folder/"bin/c100-ir")
         loopback_commands(folder)
         certificate_cache(folder)

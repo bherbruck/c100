@@ -51,12 +51,12 @@ help_text() {
         'c100 replay-proof FILE NAME[@RULE] CERT [--root DIR] [--locked PIN] [--json]' \
         'c100 watch FILE [--root DIR] [--locked PIN] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 watch --project DIR [--locked DIR] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
-        'c100 serve FILE --session NAME [--watch] [--require-cert FUNCTION[@RULE] CERT]' \
-        'c100 serve --project DIR --session NAME [--watch] [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
+        'c100 serve FILE --session NAME [--extend] [--watch] [--require-cert FUNCTION[@RULE] CERT]' \
+        'c100 serve --project DIR --session NAME [--extend] [--watch] [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
         'c100 client NAME COMMAND [ARG ...]' \
-        'c100 live --project DIR [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
-        'c100 live FILE --native /path/to/llc /path/to/ld [--require-cert NAME[@RULE] CERT]' \
-        'c100 live FILE [--require-cert NAME[@RULE] CERT]' \
+        'c100 live --project DIR [--extend] [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
+        'c100 live FILE [--extend] --native /path/to/llc /path/to/ld [--require-cert NAME[@RULE] CERT]' \
+        'c100 live FILE [--extend] [--require-cert NAME[@RULE] CERT]' \
         'ordinary check, build, run, fuzz and exhaustive accept up to 32 --require-cert NAME[@RULE] CERT pairs' \
         'c100 interpret FILE [--root DIR] [--locked PIN]' \
         'c100 tokens FILE' \
@@ -88,6 +88,22 @@ read -r argc dirarg pinarg outarg actions <<EOF
 $plan
 EOF
 [ "$argc" = "$#" ] && [ -n "$actions" ] || fail 'incomplete command plan'
+# File plans use fixed argument slots. Drop exactly the option selected
+# by the planner. Project plans retain the original positional indices.
+growth=
+case $actions in
+    '206 '*)
+        read -r op at actions <<EOF
+$actions
+EOF
+        case $at in
+            0) ;;
+            3) cmd=$1; file=$2; shift 3; set -- "$cmd" "$file" "$@" ;;
+            5) cmd=$1; file=$2; flag=$3; name=$4; shift 5; set -- "$cmd" "$file" "$flag" "$name" "$@" ;;
+            *) fail 'invalid extension plan' ;;
+        esac
+        growth=--extend ;;
+esac
 case $actions in
     187) help_text; exit 0 ;;
     188) exec "$bin/c100-ir" --version ;;
@@ -436,9 +452,9 @@ EOF
         fi
         if [ -n "$options" ]; then set -- "$@" --require-cert "$selector" "$evidence"; fi
         if [ "$pinarg" != 0 ]; then
-            exec "$bin/c100-ir" "$option" "$name" "$@" < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins"
+            exec "$bin/c100-ir" ${growth:+"$growth"} "$option" "$name" "$@" < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins"
         fi
-        exec "$bin/c100-ir" "$option" "$name" "$@" < /dev/null 3< "$root" 4< "$bin/.." ;;
+        exec "$bin/c100-ir" ${growth:+"$growth"} "$option" "$name" "$@" < /dev/null 3< "$root" 4< "$bin/.." ;;
     54) shift; exec "$bin/c100-ir" --client "$@" ;;
     51|57)
         service=--stdio
@@ -1613,7 +1629,7 @@ perform() {
             34) scratch; compile --linux-loopback-project > "$work/module.ll" ;;
             35) scratch; compile --linux-loopback-project-locked > "$work/module.ll" ;;
             36) scratch; compile --linux-loopback-lock > "$work/product" ;;
-            38) exec "$bin/c100-ir" --live "$source" ;;
+            38) exec "$bin/c100-ir" ${growth:+"$growth"} --live "$source" ;;
             39)
                 proof_source=$source
                 issue_json=
@@ -1756,8 +1772,8 @@ if [ -n "$native_cache" ]; then
     cache_pin=$pin
 fi
 case $actions in
-    55) exec "$bin/c100-ir" --serve-watch "$4" "$source" ;;
-    56) exec "$bin/c100-ir" --serve-watch "$4" "$source" --require-cert "$7" "$8" ;;
+    55) exec "$bin/c100-ir" ${growth:+"$growth"} --serve-watch "$4" "$source" ;;
+    56) exec "$bin/c100-ir" ${growth:+"$growth"} --serve-watch "$4" "$source" --require-cert "$7" "$8" ;;
     96|97|'96 '*|'97 '*|'114 '*|'115 '*)
         read -r op options <<EOF
 $actions
@@ -1782,16 +1798,16 @@ EOF
         fi
         case $op in 114|115) set -- "$backend" "$linker" "$@" ;; esac
         case $op in
-            97|115) exec "$bin/c100-ir" "$mode-locked" "$@" 3< "$root" 4< "$bin/.." 5< "$pins" ;;
+            97|115) exec "$bin/c100-ir" ${growth:+"$growth"} "$mode-locked" "$@" 3< "$root" 4< "$bin/.." 5< "$pins" ;;
         esac
-        exec "$bin/c100-ir" "$mode" "$@" 3< "$root" 4< "$bin/.." ;;
-    59) exec "$bin/c100-ir" --live-native "$source" "$4" "$5" ;;
-    103) exec "$bin/c100-ir" --live-native "$source" "$4" "$5" --require-cert "$7" "$8" ;;
-    104) exec "$bin/c100-ir" --live-native "$source" "$7" "$8" --require-cert "$4" "$5" ;;
+        exec "$bin/c100-ir" ${growth:+"$growth"} "$mode" "$@" 3< "$root" 4< "$bin/.." ;;
+    59) exec "$bin/c100-ir" ${growth:+"$growth"} --live-native "$source" "$4" "$5" ;;
+    103) exec "$bin/c100-ir" ${growth:+"$growth"} --live-native "$source" "$4" "$5" --require-cert "$7" "$8" ;;
+    104) exec "$bin/c100-ir" ${growth:+"$growth"} --live-native "$source" "$7" "$8" --require-cert "$4" "$5" ;;
     58) exec "$bin/c100-ir" --symbols < "$source" ;;
-    52) exec "$bin/c100-ir" --serve "$4" "$source" ;;
-    53) exec "$bin/c100-ir" --serve "$4" "$source" --require-cert "$6" "$7" ;;
-    48) exec "$bin/c100-ir" --live "$source" --require-cert "$4" "$5" ;;
+    52) exec "$bin/c100-ir" ${growth:+"$growth"} --serve "$4" "$source" ;;
+    53) exec "$bin/c100-ir" ${growth:+"$growth"} --serve "$4" "$source" --require-cert "$6" "$7" ;;
+    48) exec "$bin/c100-ir" ${growth:+"$growth"} --live "$source" --require-cert "$4" "$5" ;;
     '47 '*' 164') guarded_check_json "$@" ;;
     '47 '*) proof_snapshot ;;
     '49 '*)

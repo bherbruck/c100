@@ -1058,8 +1058,23 @@ interpreter permits new private async functions only in a program
 already using tasks. Drain pending work first. Native sessions remain
 synchronous. A growth edit rebuilds all bodies and, in native mode,
 the whole image. A failed edit preserves the previous image, revision,
-step state and handle assignments. Automatic saves cannot opt into
-growth.
+step state and handle assignments.
+
+To allow growth on every reload, start the session with `--extend`.
+Place it immediately after a file for `live`, or after the session name
+for `serve`. A watched server applies the same checks on automatic saves.
+
+```sh
+bin/c100 live hot.c100 --extend
+bin/c100 live --project project --extend --native /usr/bin/llc /usr/bin/ld
+bin/c100 serve hot.c100 --session edit --extend --watch
+bin/c100 serve --project project --session example --extend --watch
+```
+
+The raw compiler takes `--extend` immediately before a live or server
+mode, for example `bin/c100-ir --extend --live hot.c100`. A client cannot
+enable growth for subsequent saves. Use the single `extend REV`
+command to request one insertion in a fixed session.
 
 ### Live generic functions
 

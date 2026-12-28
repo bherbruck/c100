@@ -76,6 +76,7 @@ const i32 LSP = 39;
 const i32 SERVE = 40;
 const i32 CLIENT = 41;
 const i32 SESSION = 42;
+const i32 EXTEND = 206;
 
 const i32 WATCH = 43;
 const i32 WATCH_COMMAND = 88;
@@ -121,6 +122,7 @@ i32 keyword(i32 start, i32 end) {
     if (size==10 && a==45045101 && b==120097109 && c==112108101 && triple(start+9,end)==115000000) { return TEST_EXAMPLES; }
     if (size==8 && a==101120097 && b==109112108 && c==101115000) { return EXAMPLES; }
     if (size==12 && a==99097112 && b==97098105 && c==108105116 && triple(start+9,end)==105101115) { return CAPABILITIES; }
+    if (size==8 && a==45045101 && b==120116101 && c==110100000) { return EXTEND; }
     // --help, --version
     if (size==6 && a==45045104 && b==101108112) { return SHOW_HELP; }
     if (size==9 && a==45045118 && b==101114115 && c==105111110) { return SHOW_VERSION; }
@@ -1017,6 +1019,7 @@ i32 streamPlan(i32 command, i32 cursor) {
     i32 root = 0;
     i32 pin = 0;
     i32 prefix = 2;
+    bool grow=false;
     if (command == INDEX || command == DOCUMENT || command == SCHEDULE || command == EVAL || command == INTERPRET || command == C_HEADER) {
         while (io_read(end+1) > 0) {
             i32 next = limit(end+1);
@@ -1101,6 +1104,7 @@ i32 streamPlan(i32 command, i32 cursor) {
             end = limit(flag);
             if (end < 0) { return 2; }
             i32 mode = keyword(flag,end);
+            if (mode==EXTEND && count==2) { grow=true; count=count+1; continue; }
             if (mode != REQUIRE_CERT && mode != NATIVE_FLAG) { return 2; }
             i32 name = end+1;
             end = limit(name);
@@ -1168,7 +1172,9 @@ i32 streamPlan(i32 command, i32 cursor) {
     }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
     if (exports!=0 && action!=LLVM_EXPORTS) { return 2; }
-    send(count); send(root); send(pin); send(0); emitExports(exports); send(action);
+    send(count); send(root); send(pin); send(0); emitExports(exports);
+    if (grow) { send(EXTEND); send(3); }
+    send(action);
     if (action == VM_EVAL) { send(prefix); }
     return io_finish();
 }
@@ -1556,6 +1562,7 @@ void emitRequirements(i32 guards) {
 
 i32 sessionPlan(i32 command,i32 end) {
     bool server=command==SERVE;
+    bool grow=false;
     i32 count=2;
     i32 action=CLIENT_REQUEST;
     if (server) {
@@ -1571,6 +1578,15 @@ i32 sessionPlan(i32 command,i32 end) {
     if (end<0 || end-name>64) { return 2; }
     if (server) {
         action=START_SESSION;
+        if (io_read(end+1)>0) {
+            i32 next=limit(end+1);
+            if (next<0) { return 2; }
+            if (keyword(end+1,next)==EXTEND) {
+                end=next;
+                count=count+1;
+                grow=true;
+            }
+        }
         if (io_read(end+1)>0) {
             i32 option=end+1;
             i32 next=limit(option);
@@ -1603,7 +1619,9 @@ i32 sessionPlan(i32 command,i32 end) {
         if (count==2) { return 2; }
     }
     if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
-    send(count); send(0); send(0); send(0); send(action);
+    send(count); send(0); send(0); send(0);
+    if (grow) { send(EXTEND); send(5); }
+    send(action);
     return io_finish();
 }
 
@@ -1750,6 +1768,7 @@ i32 projectPlan(i32 command,i32 start) {
     i32 nativeCache=0;
     bool entry=command==RUN || command==BUILD || command==INTERPRET || command==LIVE;
     bool watching=false;
+    bool grow=false;
     if (command==SERVE) {
         start=end+1;
         end=limit(start);
@@ -1771,6 +1790,7 @@ i32 projectPlan(i32 command,i32 start) {
         if (end<0) { return 2; }
         index=index+1;
         i32 key=keyword(start,end);
+        if (key==EXTEND && (command==LIVE || command==SERVE) && !grow) { grow=true; continue; }
         if (key==WATCH && command==SERVE && !watching) { watching=true; continue; }
         if (key==JSON && command==CHECK && !reportCheck) { reportCheck=true; continue; }
         if (key==CLEAN && command==FORMAT && !checkFormat) {
@@ -1850,6 +1870,7 @@ i32 projectPlan(i32 command,i32 start) {
     if (!api && exports!=0) { return 2; }
     send(index); send(3); send(pin); send(output);
     emitExports(exports);
+    if (grow) { send(EXTEND); send(0); }
     if (command==SERVE) {
         if (watching) { send(PROJECT_SERVE_WATCH); } else { send(PROJECT_SERVE); }
         send(backend);

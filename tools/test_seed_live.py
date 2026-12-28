@@ -1752,6 +1752,70 @@ i32 bad(i32 n){return n/0;}
     print("Named async sessions passed peer handoff, pinning, rollback and worker cleanup")
 
 
+def helper_growth(folder):
+    """Opt into private additions for reload and automatic publications."""
+    import time
+    import uuid
+    from test_seed_native import tool_env
+    cli = folder/"bin/c100"
+    raw = cli.with_name("c100-ir")
+    tools = tool_env()
+    native = ["--native", tools["C100_LLC"], tools["C100_LD"]]
+    offline = {"PATH": ""}
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        src = root/"main.c100"
+        base = "module expand;i32 main(){return 41;}"
+        more = "module expand;i32 helper(){return 42;}i32 main(){return helper();}"
+        for mode in ([src], ["--project",root]):
+            for backend in ([],native):
+                src.write_text(base)
+                with live_session(cli,*mode,"--extend",*backend) as ask:
+                    assert ask("handle main")["handle"] == "@1"
+                    src.write_text(more)
+                    assert ask("reload 1")["revision"] == 2
+                    assert ask("call @1")["value"] == 42
+                    assert ask("handle helper")["handle"] == "@2"
+                    src.write_text(base)
+                    assert ask("reload 2",False)["revision"] == 2
+                    assert ask("call @2")["value"] == 42
+            for watch in ([],["--watch"]):
+                name = "grow-" + uuid.uuid4().hex
+                def request(*args):
+                    r = subprocess.run([cli,"client",name,*args], capture_output=True,
+                                       timeout=10,env=offline,check=True)
+                    return json.loads(r.stdout)
+                src.write_text(base)
+                args = [cli,"serve",*mode,"--session",name,"--extend",*watch]
+                with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=offline) as proc:
+                    try:
+                        assert json.loads(proc.stdout.readline())["revision"] == 1
+                        other = root/"next"
+                        other.write_text(more)
+                        other.replace(src)
+                        if watch:
+                            deadline = time.monotonic()+10
+                            while request("status")["revision"] == 1:
+                                assert time.monotonic() < deadline, args
+                                time.sleep(0.03)
+                        else:
+                            assert request("reload","1")["revision"] == 2
+                        assert request("call","@1")["value"] == 42
+                        assert request("handle","helper")["handle"] == "@2"
+                        assert request("stop")["ok"]
+                        assert proc.wait(timeout=8) == 0
+                    finally:
+                        if proc.poll() is None:
+                            proc.kill()
+        for args in ([cli,"live",src,"--extend","--extend"],
+                     [cli,"live","--project",root,"--extend","--extend"],
+                     [cli,"check",src,"--extend"], [raw,"--extend","--check"],
+                     [raw,"--extend","--extend","--live",src]):
+            r = subprocess.run(args,env=offline,input=base.encode(),capture_output=True,timeout=5)
+            assert r.returncode==2 and not r.stdout, (args,r)
+    print("Standalone private helpers passed live, named, watched and native reloads")
+
+
 def shared_sessions(folder):
     """Serve one fixed source, even when multiple clients race to publish."""
     from concurrent.futures import ThreadPoolExecutor
