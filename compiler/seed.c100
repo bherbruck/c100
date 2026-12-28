@@ -22504,6 +22504,9 @@ void coverageScan(i32 m,i32 limit) {
         if (status==CERT_UNSUPPORTED) { unsupported=unsupported+1; }
         if (status==CERT_REJECTED) { rejected=rejected+1; }
         if (status==CERT_OVERSIZE) { failed=failed+1; }
+        // A private out-of-band byte records which counter this row
+        // consumed. Raw UTF-8 JSON cannot contain bytes 252 through 255.
+        if (io_mode()==SCAN_GRAPH) { irByte(252+status); }
         certReport(s,certGoal(0),io_get(CERT_STATE,CERT_DIVISOR),status);
     }
     /* ],"summary":{"total": */ irText3(8269655029735528029,7055380994553975161,954732);
@@ -27634,14 +27637,16 @@ void docExpected(i32 m) {
 void docRender() {
     if (catalogueMode()) { catalogueRows(); return; }
     bool project=io_async(-2,-2)>2;
-    if (project && io_mode()==DOC_GRAPH) { irByte(5); docCount(io_get(VM_ARG,0)); }
+    if (project && (io_mode()==DOC_GRAPH || io_mode()==SCAN_GRAPH)) {
+        irByte(5); docCount(io_get(VM_ARG,0));
+    }
     i32 n=1;
     while (n<=io_get(VM_ARG,0)) {
         i32 m=io_get(VM_ARG,n);
         if (project) {
             docFrame(n,m);
             if (kind(m+2)==46 && word(m+1,115116100,0)==1) {
-                if (io_mode()==DOC_GRAPH) { irByte(253); }
+                if (io_mode()==DOC_GRAPH || io_mode()==SCAN_GRAPH) { irByte(253); }
                 irByte(0); n=n+1; continue;
             }
             if (io_mode()==SCAN_GRAPH) { /* {"path":" */ irText(2482762432925929851); }
@@ -27752,20 +27757,46 @@ i32 proofPublish(i32 end,bool invalid) {
     return status;
 }
 
-bool scanMember(i32 body,i32 end) {
+// Validate all framed modules including repeated visits. Only the
+// first visit contributes counters or bytes to the public document.
+bool scanMember(i32 body,i32 end,bool framed,bool publish) {
+    if (!framed && body==end) { return true; }
+    if (framed && end-body==1 && io_read(body)==253) { return true; }
     if (end-body<10 || io_read(body)!=123 || io_read(end-9)!=125) { return false; }
-    i32 count=io_get(VM_FRAME,0);
-    if (count!=0) { irByte(44); }
-    set(VM_FRAME,0,count+1);
+    if (publish) {
+        i32 count=io_get(VM_FRAME,0);
+        if (count!=0) { irByte(44); }
+        set(VM_FRAME,0,count+1);
+    }
     i32 j=1;
     i32 pos=end-8;
+    i32 remaining=0;
     while (j<=4) {
         i32 amount=(io_read(pos)-1)*255+io_read(pos+1)-1;
-        set(VM_FRAME,j,io_get(VM_FRAME,j)+amount);
+        if (publish) { set(VM_FRAME,j,io_get(VM_FRAME,j)+amount); }
+        set(VM_FRAME,4+j,amount);
+        remaining=remaining+amount;
         j=j+1;
         pos=pos+2;
     }
-    return docCopy(body,end-8);
+    if (!framed) { return !publish || docCopy(body,end-8); }
+    i32 first=body;
+    pos=body;
+    while (pos<end-8) {
+        i32 c=io_read(pos);
+        if (c>=252) {
+            i32 statusIndex=5+c-252;
+            i32 rowCount=io_get(VM_FRAME,statusIndex);
+            if (rowCount==0 || pos==body || pos+1>=end-8 || io_read(pos+1)!=123 ||
+                (io_read(pos-1)!=91 && io_read(pos-1)!=44)) { return false; }
+            set(VM_FRAME,statusIndex,rowCount-1);
+            remaining=remaining-1;
+            if (publish && !docCopy(first,pos)) { return false; }
+            first=pos+1;
+        }
+        pos=pos+1;
+    }
+    return remaining==0 && (!publish || docCopy(first,end-8));
 }
 
 i32 scanFinish() {
@@ -27840,8 +27871,9 @@ i32 docJoin() {
     // The installed launcher prefixes each expected root with byte 4.
     // Require a module immediately after each boundary. The raw one-pass
     // producers and older streams without boundary bytes remain readable.
-    bool bounded=!collecting && io_read(0)==4;
-    bool documents=!collecting && !formatting && (bounded || io_read(0)==5);
+    bool bounded=io_read(0)==4;
+    bool framed=!formatting && (bounded || io_read(0)==5);
+    bool documents=!collecting && framed;
     i32 modules=0;
     while (i<end) {
         bool boundary=bounded && io_read(i)==4;
@@ -27849,7 +27881,7 @@ i32 docJoin() {
             if (modules!=0) { return 2; }
             i=i+1;
         }
-        if (documents) {
+        if (framed) {
             if (modules==0) {
                 if (i+4>=end || io_read(i)!=5 || (bounded && !boundary)) { return 2; }
                 modules=docReadCount(i+1);
@@ -27878,20 +27910,16 @@ i32 docJoin() {
         if (i>=end) { return 2; }
         i32 old=io_get(VM_ARG,bucket);
         if (documents && !docCheckedBody(body,i,old==0)) { return 2; }
+        if (collecting && !scanMember(body,i,framed,old==0)) { return 2; }
         if (old==0) {
             set(VM_ARG,bucket,key);
             // Formatter records contain relative path, then brace map.
             // An empty path is an installed module, checked but omitted.
-            if (collecting || formatting) {
-                if (body<i) {
-                    if (collecting) {
-                        if (!scanMember(body,i)) { return 2; }
-                    } else {
-                        irByte(1);
-                        if (!docCopy(body,i+1) || !docCopy(key+16,body)) { return 2; }
-                    }
-                }
-            } else { if (!documents && !docCopy(body,i)) { return 2; } }
+            if (formatting && body<i) {
+                irByte(1);
+                if (!docCopy(body,i+1) || !docCopy(key+16,body)) { return 2; }
+            }
+            if (!collecting && !formatting && !documents && !docCopy(body,i)) { return 2; }
         } else {
             if (!docEqual(key+16,old+16,body-key-16)) { return 2; }
         }

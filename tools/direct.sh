@@ -787,7 +787,7 @@ graph_pass() {
         fi
         # A producer that returns success without a report must leave
         # an empty root record, even when both passes skip the same file.
-        case $1 in --document|--format-project) printf '\004' || exit 2 ;; esac
+        printf '\004' || exit 2
         compile "$1" "$locked" "tests/$name" || {
             if [ "$?" = 1 ] && [ "${2:-}" != repeat ]; then printf '\003'; fi
             exit 2

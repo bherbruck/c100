@@ -16,7 +16,8 @@ FLAGS = ("--certificate-coverage", "--json")
 
 
 def run(*args, status=0):
-    p = subprocess.run([driver, *args], cwd=work, env=offline, capture_output=True, timeout=60)
+    env = publishing if installed and args[0] == "lock" else offline
+    p = subprocess.run([driver, *args], cwd=work, env=env, capture_output=True, timeout=60)
     assert p.returncode == status, (args, p.returncode, p.stderr[:500], p.stdout[:250])
     return p
 
@@ -86,15 +87,68 @@ def change_during_scan(target):
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
+def missing_records():
+    # The shell requests each root independently. Simulate a producer
+    # that skips exactly the same data both times but still returns 0.
+    # Leave the installed C100 consumer and its exit status intact.
+    late.write_text("module late; import leaf; void unused(){}")
+    tool = driver.with_name("c100-ir")
+    engine = tool.rename(tool.with_name("engine"))
+
+    def intercept(body):
+        tool.write_text('#!/bin/sh\n'
+                        'if [ "$1" = --scan-graph ] && [ "$3" = tests/z.c100 ]; then\n'
+                        f'{body}\nfi\nexec "${{0%/*}}/engine" "$@"\n')
+        tool.chmod(0o700)
+
+    def missing(packet):
+        encoded = "".join(f"\\{c:03o}" for c in packet)
+        intercept(f"printf '{encoded}'\nexit 0")
+        assert b"incomplete" in incomplete(*args)
+
+    offline["CAPTURE_SOURCE"] = str(late)
+    intercept('"${0%/*}/engine" "$@" < "$CAPTURE_SOURCE" > capture || exit 2')
+    assert report(*args)["tests/z.c100"]["summary"]["unsupported"] == 1
+    packet = (work / "capture").read_bytes()
+    # The graph header and first file identity precede the root source.
+    body = packet.index(b"\0", 4 + 1 + 16) + 1
+    end = packet.index(b"\0", body)
+    assert packet[end + 1] == 1
+    row = packet.index(b'\xfd{"schema"', body, end)
+    after = packet.index(b'],"summary"', row, end)
+    missing(b"")                                # final graph
+    missing(packet[:end + 1])                  # imported module
+    missing(packet[:row] + packet[after:])     # unsupported function
+    missing(packet[:row] + b"\xfc" + packet[row + 1:])  # wrong status
+    tool.unlink()
+    engine.rename(tool)
+    late.unlink()
+
+
 with tempfile.TemporaryDirectory(prefix="project proof ") as tmp:
     work = Path(tmp)
     install = work / "toolchain"
-    (install / "build").mkdir(parents=True)
-    (install / "tools").mkdir()
-    driver = Path(shutil.copy2(CC, install / "build/c100"))
-    for name in ("accept", "lock", "derive", "cert"):
-        shutil.copy2(ROOT / f"tools/{name}.c100", install / "tools")
-    shutil.copytree(ROOT / "std", install / "std")
+    with CC.open("rb") as executable:
+        installed = executable.read(10) == b"#!/bin/sh\n" and all(
+            CC.with_name(name).is_file() for name in ("c100-plan", "c100-ir"))
+    if installed:
+        (install / "bin").mkdir(parents=True)
+        driver = Path(shutil.copy2(CC, install / "bin/c100"))
+        for name in ("c100-plan", "c100-ir"):
+            shutil.copy2(CC.with_name(name), install / "bin")
+        shutil.copytree(CC.parent.parent / "std", install / "std")
+        utilities = work / "file utilities"
+        utilities.mkdir()
+        for name in ("mktemp", "mkdir", "cp", "cmp", "cat", "mv", "rm"):
+            (utilities / name).symlink_to(shutil.which(name))
+        publishing = dict(os.environ, PATH=str(utilities), TMPDIR=str(work))
+    else:
+        (install / "build").mkdir(parents=True)
+        (install / "tools").mkdir()
+        driver = Path(shutil.copy2(CC, install / "build/c100"))
+        for name in ("accept", "lock", "derive", "cert"):
+            shutil.copy2(ROOT / f"tools/{name}.c100", install / "tools")
+        shutil.copytree(ROOT / "std", install / "std")
     hook = work / "clang"
     hook.write_text("#!/bin/sh\n: > invoked\nexit 2\n")
     hook.chmod(0o755)
@@ -199,7 +253,7 @@ i32 main(){#check(false);return dep.identity::<i32>(shared.one());}
     assert b"E0701" in incomplete(*args, status=1)
     late.write_text("module late;\n")
     run("lock", late, "--root", root, "-o", pins / (late.name + ".lock"))
-    for target in (pin, leaf, tests / "new.c100"):
+    for target in (pin, leaf, first, tests / "new.c100"):
         change_during_scan(target)
     late.unlink()
     assert result == report(*locked)
@@ -213,17 +267,34 @@ i32 bad(i32 x,i32 a,i32 b) #requires(a<=b) #ensures(a<=result&&result<=b){
     rows = report(*args, status=1)
     assert rows["tests/z.c100"]["functions"][0]["certificate"] == "rejected"
     assert rows["dep.c100"] == result["dep.c100"]
-    for missing in ("derive", "cert"):
-        tool = install / f"tools/{missing}.c100"
-        tool.rename(work / "saved")
+    if installed:
+        # The standalone engine derives and replays without helper
+        # scripts. Exercise an individual certificate tool limit.
+        name = "m" * 8192
+        late.write_text("module cap; #pure u32 "+name+"(u32 x,u32 y)#requires(x<=y)"
+                        "#ensures(x<=result&&result<=y){return x+(y-x)/2;}")
         failed = report(*args, status=2)
-        assert failed["leaf.c100"]["functions"][0]["certificate"] == "tool failure"
-        assert not any(row["checked"] for unit in failed.values() for row in unit["functions"])
-        (work / "saved").rename(tool)
-    late.unlink()
-    planner = install / "tools/accept.c100"
-    planner.write_text(planner.read_text().replace("auto status = io_check(id);", "auto status = 0;"))
-    incomplete(*args)
+        assert failed.pop("tests/z.c100")["functions"][0]["certificate"] == "tool failure"
+        assert failed == result
+        late.unlink()
+        missing_records()
+        for name in ("c100-plan", "c100-ir"):
+            tool = driver.with_name(name)
+            saved = tool.rename(work / "saved")
+            incomplete(*args)
+            saved.rename(tool)
+    else:
+        for missing in ("derive", "cert"):
+            tool = install / f"tools/{missing}.c100"
+            tool.rename(work / "saved")
+            failed = report(*args, status=2)
+            assert failed["leaf.c100"]["functions"][0]["certificate"] == "tool failure"
+            assert not any(row["checked"] for unit in failed.values() for row in unit["functions"])
+            (work / "saved").rename(tool)
+        late.unlink()
+        planner = install / "tools/accept.c100"
+        planner.write_text(planner.read_text().replace("auto status = io_check(id);", "auto status = 0;"))
+        incomplete(*args)
     assert not (work / "invoked").exists()
 
 print("Per-module coverage parity, private and generic rows, proof failures and stale reports passed")
