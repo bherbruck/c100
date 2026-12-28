@@ -67,6 +67,7 @@ const i32 MCP = 44;
 const i32 INDEX = 45;
 const i32 NATIVE_FLAG = 47;
 
+const i32 DOCUMENT = 65;
 const i32 FORMAT = 51;
 const i32 CLEAN = 52;
 const i32 PROJECT = 48;
@@ -91,6 +92,8 @@ i32 keyword(i32 start, i32 end) {
     i32 b = triple(start+3,end);
     i32 c = triple(start+6,end);
     i32 size = end-start;
+    // doc
+    if (size == 3 && a == 100111099) { return DOCUMENT; }
     // fmt
     if (size == 3 && a == 102109116) { return FORMAT; }
     // --check
@@ -291,6 +294,8 @@ const i32 CHECKED_INDEX = 58;
 const i32 START_NATIVE = 59;
 const i32 RENDER = 70;
 const i32 VERIFY_FORMAT = 71;
+const i32 DOCUMENT_FILE = 90;
+const i32 DOCUMENT_PROJECT = 91;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -595,7 +600,7 @@ i32 streamPlan(i32 command, i32 cursor) {
     i32 root = 0;
     i32 pin = 0;
     i32 prefix = 2;
-    if (command == EVAL || command == INTERPRET) {
+    if (command == DOCUMENT || command == EVAL || command == INTERPRET) {
         while (io_read(end+1) > 0) {
             i32 next = limit(end+1);
             if (next < 0) { return 2; }
@@ -624,6 +629,7 @@ i32 streamPlan(i32 command, i32 cursor) {
         if (count == prefix) { return 2; }
         action = VM_EVAL;
     }
+    if (command == DOCUMENT) { action = DOCUMENT_FILE; }
     if (command == INTERPRET) { action = VM_RUN; }
     if (command == LIVE) {
         action = VM_LIVE;
@@ -1097,6 +1103,7 @@ i32 projectPlan(i32 command,i32 start) {
         (command==BUILD && output==0) ||
         (command==LOCK && (pin==0)==(output==0))) { return 2; }
     send(index); send(3); send(pin); send(output);
+    if (command==DOCUMENT) { send(DOCUMENT_PROJECT); return io_finish(); }
     if (command==LOCK) {
         if (entry) {
             if (pin==0) { send(APP_LOCK); } else { send(APP_VERIFY); }
@@ -1159,11 +1166,11 @@ i32 main() {
     }
     if (command == FUZZ || command == ENUMERATE) { return samplePlan(command,end); }
     if (command == PROVE || command == REPLAY) { return certificatePlan(command,end); }
-    if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET) {
+    if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET || command==DOCUMENT) {
         i32 next=limit(end+1);
         if (next>0 && keyword(end+1,next)==PROJECT) { return projectPlan(command,next+1); }
     }
-    if (command == FORMAT || command == INDEX || command == LIVE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
+    if (command == DOCUMENT || command == FORMAT || command == INDEX || command == LIVE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
     if (command == SELF_REBUILD) { return rebuildPlan(end); }
     if (command == TEST) { return testPlan(end); }
     if (command < CHECK || command > RUN) { return 2; }

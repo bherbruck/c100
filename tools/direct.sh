@@ -16,6 +16,8 @@ usage() {
         'c100 lock --project DIR [--entry] (-o NEW_DIR | --verify DIR)' \
         'c100 interpret|test --project DIR [--locked DIR] (test also accepts --opt 0|2)' \
         'c100 run|build --project DIR [--locked DIR] [--opt 0|2] [--print-result] (build requires -o FILE)' \
+        'c100 doc FILE [--root DIR] [--locked PIN]' \
+        'c100 doc --project DIR [--locked DIR]' \
         'c100 fmt FILE [--check]' \
         'c100 mcp [ROOT]' \
         'c100 index FILE' \
@@ -84,7 +86,7 @@ directory_names() {
 project=
 entries=
 case $actions in
-    '61 '*|'62 '*|66|67|68|69)
+    '61 '*|'62 '*|66|67|68|69|91)
         project=${actions%% *}
         actions=${actions#* }
         directory "$3"
@@ -238,6 +240,37 @@ compile() {
         "$bin/c100-ir" "$@" < "$source" 3< "$root" 4< "$bin/.."
     fi
 }
+# Keep private report frames on an anonymous pipe. The join checks for
+# two identical complete passes and the final success byte before writing.
+doc_pass() {
+    while IFS= read -r name; do
+        source=$base/$name
+        [ -f "$source" ] && [ ! -L "$source" ] || exit 2
+        locked=0
+        if [ -n "$pins" ]; then
+            pin=$pins/$name.lock
+            [ -f "$pin" ] && [ ! -L "$pin" ] || exit 2
+            locked=1
+        fi
+        compile --document "$locked" "tests/$name" || {
+            if [ "$?" = 1 ]; then printf '\003'; fi
+            exit 2
+        }
+    done <<EOF
+$names
+EOF
+    current=$(directory_names "$base" | "$bin/c100-plan" --interpret) || exit 2
+    [ "$current" = "$names" ] || exit 2
+}
+case $actions in
+    90)
+        if [ -n "$pin" ]; then compile --document 1; else compile --document 0; fi
+        exit 0 ;;
+    91)
+        (doc_pass && doc_pass && printf '\002') | "$bin/c100-ir" --document J ||
+            { [ "$?" = 1 ] && exit 1; fail 'documentation snapshot or capacity failure'; }
+        exit 0 ;;
+esac
 case $project in
     66|67|68|69)
         if [ -z "$pins" ]; then

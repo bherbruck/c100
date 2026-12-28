@@ -285,6 +285,10 @@ rejected evidence and concurrent input changes.
 
 ## Documenting a project offline
 
+The [standalone package](direct-dist.md#generate-checked-markdown)
+also supports both documentation commands with its own compiler,
+planner and bounded private pipe. The following describes stage zero.
+
 Use `c100 doc --project DIR` to write a single Markdown document for the
 public functions reachable from the project's test roots. The installed
 [C100 coordinator](../tools/accept.c100) and [Markdown generator](../tools/doc.c100)
@@ -334,7 +338,9 @@ as [project formatting](#checking-project-formatting).
 Run `python3 tools/test_project_doc.py build/c100` to exercise a minimal
 offline install, repeated module names, shared dependencies and concurrent
 edits. `python3 tools/test_doc.py build/c100` compares single-file output
-with the independent Python renderer.
+with the independent Python renderer. Run
+`python3 tools/test_seed_doc.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100`
+to compare the standalone commands with stage zero.
 
 ## Checking project formatting
 
