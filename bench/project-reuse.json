@@ -1,0 +1,1440 @@
+{
+  "compiler_sha256": {
+    "before": "cc58622bc9b32cf0e93db46daf5e32bb8d236e6c4cb1d80a53fbd26ff3026266",
+    "after": "7beb3b350f6a20d89f9b7988ad34b03173e3390a9f0cca5f54cb4bebf57c063e"
+  },
+  "runs": [
+    {
+      "workload": "example",
+      "build": "before",
+      "pair": 0,
+      "command_cpu_us": 53572,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 19,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "0000000000000000",
+          "0000000000000000"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 1392,
+      "results": [
+        0,
+        0
+      ],
+      "cold_us": [
+        19833,
+        44961
+      ],
+      "p50_us": 21876,
+      "p95_us": 59758,
+      "totals": {
+        "semantic_checked": 57,
+        "semantic_reused": 0,
+        "ir_reused": 0,
+        "proof_reused": 0
+      },
+      "times_us": [
+        19801,
+        16251,
+        59758,
+        20329,
+        42491,
+        25145,
+        23995,
+        50922,
+        21811,
+        23544,
+        27747,
+        49415,
+        14812,
+        1858,
+        21876,
+        50314,
+        17865,
+        16167,
+        15756
+      ],
+      "ready_us": [
+        8785,
+        8880,
+        46340,
+        12888,
+        10272,
+        11494,
+        13301,
+        16080,
+        9816,
+        15875,
+        11757,
+        40036,
+        6281,
+        1239,
+        6993,
+        12030,
+        5729,
+        8333,
+        10679
+      ],
+      "reused": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "phase_totals_us": {
+        "snapshot": 218465,
+        "lex": 1351,
+        "declarations": 6497,
+        "plan": 2,
+        "bodies": 3719,
+        "finish": 40,
+        "publish": 26734,
+        "execute": 263049
+      }
+    },
+    {
+      "workload": "example",
+      "build": "after",
+      "pair": 0,
+      "command_cpu_us": 38972,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 19,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "0000000000000000",
+          "0000000000000000"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 2300,
+      "results": [
+        0,
+        0
+      ],
+      "cold_us": [
+        10713,
+        19867
+      ],
+      "p50_us": 18095,
+      "p95_us": 55515,
+      "totals": {
+        "semantic_checked": 19,
+        "semantic_reused": 38,
+        "ir_reused": 38,
+        "proof_reused": 0
+      },
+      "times_us": [
+        55515,
+        19885,
+        19967,
+        12053,
+        50074,
+        17906,
+        15985,
+        11965,
+        40108,
+        14241,
+        17651,
+        15408,
+        48672,
+        20045,
+        19879,
+        11976,
+        46251,
+        18095,
+        15718
+      ],
+      "ready_us": [
+        53715,
+        9606,
+        13239,
+        4422,
+        48610,
+        9807,
+        8374,
+        4344,
+        4636,
+        11828,
+        10035,
+        8863,
+        8986,
+        8298,
+        11837,
+        4387,
+        9067,
+        10195,
+        8029
+      ],
+      "reused": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "phase_totals_us": {
+        "snapshot": 216150,
+        "lex": 571,
+        "declarations": 4876,
+        "plan": 789,
+        "bodies": 2053,
+        "finish": 33,
+        "publish": 23806,
+        "execute": 223116
+      }
+    },
+    {
+      "workload": "example",
+      "build": "after",
+      "pair": 1,
+      "command_cpu_us": 56585,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 19,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "0000000000000000",
+          "0000000000000000"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 2300,
+      "results": [
+        0,
+        0
+      ],
+      "cold_us": [
+        2807,
+        4899
+      ],
+      "p50_us": 19808,
+      "p95_us": 56132,
+      "totals": {
+        "semantic_checked": 19,
+        "semantic_reused": 38,
+        "ir_reused": 38,
+        "proof_reused": 0
+      },
+      "times_us": [
+        911,
+        7328,
+        8649,
+        4700,
+        54093,
+        24006,
+        19988,
+        44005,
+        24020,
+        16153,
+        19808,
+        44181,
+        13916,
+        14093,
+        23798,
+        56132,
+        18623,
+        17430,
+        55805
+      ],
+      "ready_us": [
+        636,
+        3108,
+        8360,
+        4577,
+        2428,
+        8743,
+        8495,
+        4609,
+        8722,
+        9071,
+        8597,
+        40790,
+        8892,
+        2029,
+        12561,
+        48825,
+        12628,
+        9783,
+        48548
+      ],
+      "reused": [
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "phase_totals_us": {
+        "snapshot": 235644,
+        "lex": 589,
+        "declarations": 4860,
+        "plan": 1263,
+        "bodies": 2918,
+        "finish": 88,
+        "publish": 6040,
+        "execute": 216237
+      }
+    },
+    {
+      "workload": "example",
+      "build": "before",
+      "pair": 1,
+      "command_cpu_us": 46296,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 19,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "0000000000000000",
+          "0000000000000000"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 1392,
+      "results": [
+        0,
+        0
+      ],
+      "cold_us": [
+        32889,
+        36595
+      ],
+      "p50_us": 23776,
+      "p95_us": 54518,
+      "totals": {
+        "semantic_checked": 57,
+        "semantic_reused": 0,
+        "ir_reused": 0,
+        "proof_reused": 0
+      },
+      "times_us": [
+        15889,
+        52017,
+        23796,
+        24141,
+        44077,
+        23776,
+        19993,
+        43090,
+        21076,
+        19819,
+        18448,
+        49699,
+        16007,
+        11064,
+        16757,
+        17641,
+        54518,
+        30221,
+        53611
+      ],
+      "ready_us": [
+        7781,
+        8511,
+        12556,
+        12726,
+        30753,
+        13169,
+        6574,
+        12042,
+        9933,
+        8451,
+        12100,
+        10188,
+        8557,
+        8881,
+        1554,
+        10827,
+        42438,
+        15904,
+        17683
+      ],
+      "reused": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "phase_totals_us": {
+        "snapshot": 192024,
+        "lex": 599,
+        "declarations": 4976,
+        "plan": 6,
+        "bodies": 2601,
+        "finish": 115,
+        "publish": 50307,
+        "execute": 305012
+      }
+    },
+    {
+      "workload": "example",
+      "build": "before",
+      "pair": 0,
+      "command_cpu_us": 326243,
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 5,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "0000000000000000",
+          "0000000000000000"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 35620,
+      "results": [
+        0,
+        0
+      ],
+      "cold_us": [
+        295863,
+        852933
+      ],
+      "p50_us": 275453,
+      "p95_us": 474009,
+      "totals": {
+        "semantic_checked": 15,
+        "semantic_reused": 0,
+        "ir_reused": 0,
+        "native_emitted": 5,
+        "native_reused": 10,
+        "proof_reused": 0
+      },
+      "times_us": [
+        198810,
+        256536,
+        275453,
+        440158,
+        474009
+      ],
+      "ready_us": [
+        178979,
+        256284,
+        227573,
+        420250,
+        420791
+      ],
+      "reused": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "phase_totals_us": {
+        "snapshot": 83624,
+        "lex": 166,
+        "declarations": 1384,
+        "plan": 5,
+        "bodies": 670,
+        "finish": 21,
+        "native": 1416722,
+        "publish": 1285,
+        "execute": 141089
+      }
+    },
+    {
+      "workload": "example",
+      "build": "after",
+      "pair": 0,
+      "command_cpu_us": 349458,
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 5,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "0000000000000000",
+          "0000000000000000"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 35656,
+      "results": [
+        0,
+        0
+      ],
+      "cold_us": [
+        311754,
+        254856
+      ],
+      "p50_us": 383998,
+      "p95_us": 747759,
+      "totals": {
+        "semantic_checked": 5,
+        "semantic_reused": 10,
+        "ir_reused": 10,
+        "native_emitted": 5,
+        "native_reused": 10,
+        "proof_reused": 0
+      },
+      "times_us": [
+        383799,
+        551807,
+        340160,
+        747759,
+        383998
+      ],
+      "ready_us": [
+        328527,
+        531869,
+        296000,
+        718229,
+        361746
+      ],
+      "reused": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "phase_totals_us": {
+        "snapshot": 21094,
+        "lex": 173,
+        "declarations": 2240,
+        "plan": 573,
+        "bodies": 912,
+        "finish": 27,
+        "native": 2198403,
+        "publish": 12949,
+        "execute": 171152
+      }
+    },
+    {
+      "workload": "example",
+      "build": "after",
+      "pair": 1,
+      "command_cpu_us": 354018,
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 5,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "0000000000000000",
+          "0000000000000000"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 35644,
+      "results": [
+        0,
+        0
+      ],
+      "cold_us": [
+        315122,
+        635660
+      ],
+      "p50_us": 257208,
+      "p95_us": 516402,
+      "totals": {
+        "semantic_checked": 5,
+        "semantic_reused": 10,
+        "ir_reused": 10,
+        "native_emitted": 5,
+        "native_reused": 10,
+        "proof_reused": 0
+      },
+      "times_us": [
+        303966,
+        516402,
+        207540,
+        196950,
+        257208
+      ],
+      "ready_us": [
+        280288,
+        512193,
+        200024,
+        196586,
+        256956
+      ],
+      "reused": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "phase_totals_us": {
+        "snapshot": 20133,
+        "lex": 153,
+        "declarations": 1490,
+        "plan": 341,
+        "bodies": 682,
+        "finish": 20,
+        "native": 1420357,
+        "publish": 2871,
+        "execute": 36019
+      }
+    },
+    {
+      "workload": "example",
+      "build": "before",
+      "pair": 1,
+      "command_cpu_us": 403925,
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 5,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "0000000000000000",
+          "0000000000000000"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 35640,
+      "results": [
+        0,
+        0
+      ],
+      "cold_us": [
+        493361,
+        380257
+      ],
+      "p50_us": 471958,
+      "p95_us": 896418,
+      "totals": {
+        "semantic_checked": 15,
+        "semantic_reused": 0,
+        "ir_reused": 0,
+        "native_emitted": 5,
+        "native_reused": 10,
+        "proof_reused": 0
+      },
+      "times_us": [
+        896418,
+        390623,
+        535989,
+        404152,
+        471958
+      ],
+      "ready_us": [
+        895152,
+        334433,
+        488855,
+        396304,
+        437711
+      ],
+      "reused": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "phase_totals_us": {
+        "snapshot": 27263,
+        "lex": 24039,
+        "declarations": 11723,
+        "plan": 4,
+        "bodies": 1085,
+        "finish": 21,
+        "native": 2482993,
+        "publish": 5327,
+        "execute": 146685
+      }
+    },
+    {
+      "workload": "transitive",
+      "build": "before",
+      "pair": 0,
+      "command_cpu_us": 314508,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 19,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 1520,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        72527,
+        100071
+      ],
+      "p50_us": 147178,
+      "p95_us": 203273,
+      "totals": {
+        "semantic_checked": 2489,
+        "semantic_reused": 0,
+        "ir_reused": 0,
+        "proof_reused": 0
+      },
+      "times_us": [
+        103999,
+        109993,
+        169813,
+        103996,
+        112205,
+        167990,
+        136316,
+        119771,
+        147178,
+        148519,
+        148617,
+        127796,
+        179562,
+        140243,
+        152032,
+        155926,
+        160490,
+        203273,
+        140193
+      ],
+      "ready_us": [
+        94441,
+        105048,
+        157905,
+        93186,
+        104075,
+        133240,
+        128561,
+        111288,
+        144009,
+        137483,
+        148343,
+        117365,
+        132904,
+        132216,
+        143752,
+        147805,
+        160213,
+        151408,
+        133353
+      ],
+      "reused": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "phase_totals_us": {
+        "snapshot": 159564,
+        "lex": 704,
+        "declarations": 772168,
+        "plan": 17,
+        "bodies": 1410146,
+        "finish": 88,
+        "publish": 133908,
+        "execute": 251317
+      }
+    },
+    {
+      "workload": "transitive",
+      "build": "after",
+      "pair": 0,
+      "command_cpu_us": 264687,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 19,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 2556,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        124009,
+        187801
+      ],
+      "p50_us": 99865,
+      "p95_us": 344017,
+      "totals": {
+        "semantic_checked": 19,
+        "semantic_reused": 2470,
+        "ir_reused": 2470,
+        "proof_reused": 0
+      },
+      "times_us": [
+        96710,
+        83183,
+        108437,
+        87535,
+        79957,
+        99865,
+        101581,
+        120903,
+        113641,
+        115832,
+        144266,
+        106525,
+        153383,
+        344017,
+        41428,
+        57361,
+        45666,
+        59639,
+        55970
+      ],
+      "ready_us": [
+        85932,
+        75078,
+        91873,
+        71416,
+        70698,
+        90740,
+        101320,
+        110702,
+        106188,
+        103911,
+        140017,
+        103911,
+        145537,
+        307923,
+        41185,
+        57153,
+        45401,
+        59424,
+        43798
+      ],
+      "reused": [
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130
+      ],
+      "phase_totals_us": {
+        "snapshot": 190922,
+        "lex": 108871,
+        "declarations": 787159,
+        "plan": 75891,
+        "bodies": 445196,
+        "finish": 69,
+        "publish": 244099,
+        "execute": 163692
+      }
+    },
+    {
+      "workload": "transitive",
+      "build": "after",
+      "pair": 1,
+      "command_cpu_us": 255184,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 19,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 2564,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        70434,
+        88004
+      ],
+      "p50_us": 87196,
+      "p95_us": 165831,
+      "totals": {
+        "semantic_checked": 19,
+        "semantic_reused": 2470,
+        "ir_reused": 2470,
+        "proof_reused": 0
+      },
+      "times_us": [
+        97090,
+        62738,
+        153982,
+        99143,
+        39029,
+        55415,
+        92733,
+        47773,
+        64604,
+        70508,
+        40680,
+        35773,
+        44484,
+        87813,
+        102430,
+        165831,
+        151879,
+        87196,
+        104651
+      ],
+      "ready_us": [
+        96904,
+        50812,
+        149807,
+        95796,
+        38357,
+        55177,
+        92524,
+        47501,
+        55764,
+        70304,
+        32947,
+        35554,
+        38929,
+        52975,
+        59908,
+        109656,
+        139772,
+        81453,
+        94431
+      ],
+      "reused": [
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130,
+        130
+      ],
+      "phase_totals_us": {
+        "snapshot": 105056,
+        "lex": 1691,
+        "declarations": 749716,
+        "plan": 12747,
+        "bodies": 378910,
+        "finish": 62,
+        "publish": 150389,
+        "execute": 205181
+      }
+    },
+    {
+      "workload": "transitive",
+      "build": "before",
+      "pair": 1,
+      "command_cpu_us": 310535,
+      "schema": 1,
+      "engine": "standalone-vm",
+      "samples": 19,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 1520,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        118696,
+        87192
+      ],
+      "p50_us": 127981,
+      "p95_us": 207031,
+      "totals": {
+        "semantic_checked": 2489,
+        "semantic_reused": 0,
+        "ir_reused": 0,
+        "proof_reused": 0
+      },
+      "times_us": [
+        103717,
+        152673,
+        152426,
+        103871,
+        99296,
+        112100,
+        166600,
+        104874,
+        117462,
+        207031,
+        143223,
+        168734,
+        135788,
+        140207,
+        111795,
+        127981,
+        93859,
+        148939,
+        109183
+      ],
+      "ready_us": [
+        103073,
+        136360,
+        111623,
+        100469,
+        83545,
+        101604,
+        131532,
+        104447,
+        72350,
+        196539,
+        133745,
+        160614,
+        123891,
+        101315,
+        107494,
+        119839,
+        88072,
+        102876,
+        75945
+      ],
+      "reused": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "phase_totals_us": {
+        "snapshot": 120472,
+        "lex": 621,
+        "declarations": 706804,
+        "plan": 149,
+        "bodies": 1178277,
+        "finish": 73,
+        "publish": 148937,
+        "execute": 344426
+      }
+    },
+    {
+      "workload": "transitive",
+      "build": "before",
+      "pair": 0,
+      "command_cpu_us": 828343,
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 5,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 41088,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        1792260,
+        1712858
+      ],
+      "p50_us": 676677,
+      "p95_us": 799959,
+      "totals": {
+        "semantic_checked": 655,
+        "semantic_reused": 0,
+        "ir_reused": 0,
+        "native_emitted": 5,
+        "native_reused": 650,
+        "proof_reused": 0
+      },
+      "times_us": [
+        778506,
+        557240,
+        799959,
+        676677,
+        431277
+      ],
+      "ready_us": [
+        732717,
+        521220,
+        780766,
+        607380,
+        411489
+      ],
+      "reused": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "phase_totals_us": {
+        "snapshot": 29814,
+        "lex": 200,
+        "declarations": 208744,
+        "plan": 58,
+        "bodies": 399614,
+        "finish": 28,
+        "native": 2387520,
+        "publish": 27594,
+        "execute": 190087
+      }
+    },
+    {
+      "workload": "transitive",
+      "build": "after",
+      "pair": 0,
+      "command_cpu_us": 732355,
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 5,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 41092,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        1553627,
+        2263512
+      ],
+      "p50_us": 487991,
+      "p95_us": 581919,
+      "totals": {
+        "semantic_checked": 5,
+        "semantic_reused": 650,
+        "ir_reused": 650,
+        "native_emitted": 5,
+        "native_reused": 650,
+        "proof_reused": 0
+      },
+      "times_us": [
+        581919,
+        488419,
+        420160,
+        487991,
+        387998
+      ],
+      "ready_us": [
+        568929,
+        486398,
+        412319,
+        432902,
+        380152
+      ],
+      "reused": [
+        130,
+        130,
+        130,
+        130,
+        130
+      ],
+      "phase_totals_us": {
+        "snapshot": 15334,
+        "lex": 171,
+        "declarations": 162074,
+        "plan": 1299,
+        "bodies": 104127,
+        "finish": 21,
+        "native": 1975993,
+        "publish": 21681,
+        "execute": 85787
+      }
+    },
+    {
+      "workload": "transitive",
+      "build": "after",
+      "pair": 1,
+      "command_cpu_us": 709623,
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 5,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 41076,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        2323202,
+        1639667
+      ],
+      "p50_us": 499669,
+      "p95_us": 727931,
+      "totals": {
+        "semantic_checked": 5,
+        "semantic_reused": 650,
+        "ir_reused": 650,
+        "native_emitted": 5,
+        "native_reused": 650,
+        "proof_reused": 0
+      },
+      "times_us": [
+        727931,
+        499669,
+        429475,
+        553950,
+        187699
+      ],
+      "ready_us": [
+        706403,
+        489475,
+        414305,
+        548907,
+        169558
+      ],
+      "reused": [
+        130,
+        130,
+        130,
+        130,
+        130
+      ],
+      "phase_totals_us": {
+        "snapshot": 33173,
+        "lex": 238,
+        "declarations": 188850,
+        "plan": 4458,
+        "bodies": 132662,
+        "finish": 25,
+        "native": 1929997,
+        "publish": 39245,
+        "execute": 70076
+      }
+    },
+    {
+      "workload": "transitive",
+      "build": "before",
+      "pair": 1,
+      "command_cpu_us": 703607,
+      "schema": 1,
+      "engine": "standalone-native",
+      "samples": 5,
+      "project": {
+        "entry": "main.c100",
+        "locked": false,
+        "requirements": [],
+        "result_bits": [
+          "000000000000002a",
+          "000000000000002c"
+        ]
+      },
+      "warmup": 1,
+      "peak_rss_kib": 41068,
+      "results": [
+        42,
+        44
+      ],
+      "cold_us": [
+        1493652,
+        732098
+      ],
+      "p50_us": 541671,
+      "p95_us": 636175,
+      "totals": {
+        "semantic_checked": 655,
+        "semantic_reused": 0,
+        "ir_reused": 0,
+        "native_emitted": 5,
+        "native_reused": 650,
+        "proof_reused": 0
+      },
+      "times_us": [
+        541671,
+        582834,
+        535050,
+        636175,
+        534012
+      ],
+      "ready_us": [
+        534949,
+        562328,
+        529568,
+        595127,
+        506735
+      ],
+      "reused": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "phase_totals_us": {
+        "snapshot": 11254,
+        "lex": 32132,
+        "declarations": 153442,
+        "plan": 5,
+        "bodies": 305815,
+        "finish": 22,
+        "native": 2208628,
+        "publish": 17409,
+        "execute": 101035
+      }
+    }
+  ]
+}

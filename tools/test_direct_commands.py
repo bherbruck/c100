@@ -2908,7 +2908,8 @@ def project_bench_commands(folder):
         assert data["project"] == dict(entry="main.c100", locked="--locked" in options,
                                        requirements=[], result_bits=["000000000000002a", "000000000000002c"])
         totals = data["totals"]
-        assert totals["semantic_checked"] + totals["semantic_reused"] == 8
+        assert totals["semantic_checked"] == 2 and totals["semantic_reused"] == 6
+        assert data["reused"] == [3, 3] and totals["ir_reused"] == 6
         if "--native" in options:
             assert totals["native_emitted"] == 2 and totals["native_reused"] == 6
     data = run(*locked, "--replace", "inc(n)+2", "inc(n)-41", *counts, *call)

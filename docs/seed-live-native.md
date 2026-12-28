@@ -459,8 +459,10 @@ bin/c100 live --project hot --locked pins --native /usr/bin/llc /usr/bin/ld
 
 The [interpreter's project rules](direct-dist.md#reload-a-project-in-the-interpreter)
 also apply here. Every candidate reloads the full graph through the
-original directory grants and rechecks all bodies. A stale dependency
-lock rejects an edit even when its machine code would be unchanged.
+original directory grants. The checker can [reuse scalar bodies across
+imports](direct-dist.md#reuse-scalar-bodies-across-imports). Other graphs
+receive full body checks. A stale dependency lock rejects an edit even
+when its machine code would be unchanged.
 Only a fresh `main.c100.lock` in the granted directory can authorize
 changed dependencies. The interface comparison checks module names,
 import order, constants, declarations and effects. Reusing a caller

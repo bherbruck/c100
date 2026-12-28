@@ -1003,10 +1003,10 @@ value with their own cold result.
 
 Project `snapshot` time includes opening the physical entry and the
 private entry overlay. Dependency reads, lexing of imports and lock
-verification are included in `declarations`. Graphs with imports currently
-recheck every body. The native backend can still reuse code for unchanged
-functions. Lock preparation, final validation and report publication
-are outside the timed intervals.
+verification are included in `declarations`. Both engines can reuse
+[unchanged scalar bodies](#reuse-scalar-bodies-across-imports).
+Native code has a separate reuse check. Lock preparation, final
+validation and report publication are outside the timed intervals.
 
 ### Measure native patches
 
@@ -1336,9 +1336,9 @@ Omit `--locked live-pins` when editing the imported modules. A locked
 session rereads `main.c100.lock` from that directory for every reload.
 Entry body edits can keep their pin. A changed dependency requires an
 updated pin. Each candidate reopens the entry and reachable imports
-and checks the current lock. Projects with imports and native sessions
-recheck every reachable function. Single-module interpreter sessions
-can reuse [eligible scalar bodies](#watch-a-file-in-the-interpreter).
+and checks the current lock. Imported scalar graphs can reuse bodies
+in both engines. Single-module interpreter sessions also support
+[mixed-module reuse](#watch-a-file-in-the-interpreter).
 The compiler compares declarations
 outside every function body, import order and inferred effects. Failed
 loads, stale pins, invalid code and interface changes keep the previous
@@ -1357,6 +1357,30 @@ For a supported graph, add `--native /absolute/llc /absolute/ld` after the
 directory to use [native project sessions](seed-live-native.md#reload-a-project).
 The lock check still runs on every reload. Native sessions can reuse
 unchanged machine code.
+
+### Reuse scalar bodies across imports
+
+Live project sessions and project benchmarks resolve the complete graph
+before matching any previous body. An unguarded graph of integer and
+Boolean functions, scalar constants and direct calls can reuse unchanged
+bodies. The checker compares non-body tokens in source order across all
+files, including import lists, module boundaries and declarations after
+the final function. It matches body bytes exactly, including whitespace
+inside each body. A changed body receives a fresh check. Declarations,
+constants, effects and the final interface check still run on each edit.
+
+For each match the checker relocates instruction addresses and source
+spans, remaps calls and constant references to their current declarations
+and restores reverse call edges. Callers can therefore retain checked
+instructions when an imported implementation changes but its interface
+stays the same. Only the entry's functions have public handles.
+A failed edit leaves the last published graph available for reuse.
+
+A graph with contracts, static proofs, termination claims, templates,
+records, borrowing or tasks stays on the full checking path. An inferred
+callback value can also exclude a snapshot from future reuse. Replaying
+a required certificate always forces a full check. See the [paired
+measurements](../bench/project-reuse.md) for counts and timing limits.
 
 ### Require a certificate on each project reload
 
@@ -2171,8 +2195,9 @@ An interpreted watch of a single module can reuse unchanged integer and
 Boolean bodies from the last successful revision. It requires matching
 declaration positions, token counts and exact bytes outside bodies.
 The live checker rechecks changed and complex bodies, reconstructs call
-edges and validates effects before committing. Imports, termination
-and proof dependencies disable this optimization. A failed edit keeps
+edges and validates effects before committing. Termination and proof
+dependencies disable this optimization. Imported graphs use the
+[project rules](#reuse-scalar-bodies-across-imports). A failed edit keeps
 the last accepted snapshot. The response reports semantic_checked and
 semantic_reused counts for the published revision.
 Add [`--native LLC LD`](#native-foreground-watches) for synchronous native
@@ -2232,9 +2257,10 @@ Each attempt resolves the graph and checks the current pin. The watcher
 also probes the supplied certificate path, even if it was missing during
 the last attempt. Replacing only that file triggers another check. A
 rejected proof prevents the action from running. Guarded sessions
-recheck the whole program. An unguarded interpreter session with one module
-can reuse the same [scalar bodies](#watch-a-file-in-the-interpreter) as a
-file watch. To share the session across clients, use
+recheck the whole program. An unguarded single module can reuse the
+same [scalar bodies](#watch-a-file-in-the-interpreter) as a file watch.
+Unguarded imported graphs use the [project rules](#reuse-scalar-bodies-across-imports).
+To share the session across clients, use
 [serve with --watch](#share-a-project-entry).
 
 ### Native foreground watches

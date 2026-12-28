@@ -10240,8 +10240,8 @@ const i32 LIVE_TOTAL = 67002;
 const i32 LIVE_USED = 67003;
 const i32 LIVE_DECLS = 67004;
 const i32 LIVE_SAME = 133000;
-// 65,536 entries in the upper half of VM_FRAME. Only a single-file
-// live check owns this table. VM execution happens in a private child.
+// 65,536 entries in the upper half of VM_FRAME, in body-check order.
+// VM execution happens in a private child.
 const i32 LIVE_OPEN = 327680;
 
 const i32 LIVE_MIXED = 66996;
@@ -10328,6 +10328,20 @@ bool liveScalarBody(i32 s) {
     return true;
 }
 
+// Project reuse is limited to closed scalar graphs. Imports add
+// qualified names and module separators. Integer and Boolean constants
+// are checked afresh and must match, even after the last function.
+// vmEmit clears LIVE_SIMPLE if an inferred value needs nonscalar IR.
+bool liveScalarGraph() {
+    i32 t=1;
+    while (t<io_get(VM_FRAME,LIVE_GRAPH_END)) {
+        i32 k=kind(t);
+        if (k!=0 && k!=IMPORT && k!=46 && k!=CONST && !liveScalarToken(t)) { return false; }
+        t=t+1;
+    }
+    return true;
+}
+
 bool liveSimple() {
     i32 t = 1;
     while (kind(t) != 0) {
@@ -10371,7 +10385,8 @@ void liveExtend(i32 s) {
 void liveDeclaration(i32 s, i32 bodyStart) {
     i32 i = io_get(VM_FRAME,LIVE_TOTAL);
     if (i >= 65536) { exhausted(s,CAP_LIVE_FUNCTIONS,65536,i+1); }
-    if (io_get(VM_FRAME,LIVE_SIMPLE) != 0) {
+    // An imported graph has several independent module scopes.
+    if (io_get(VM_FRAME,LIVE_SIMPLE) != 0 && !liveProject()) {
         if (io_get(LINK,s) != io_get(VM_FRAME,LIVE_ROOT)) {
             set(VM_FRAME,LIVE_SIMPLE,0);
             set(VM_FRAME,LIVE_ROOT,0);
@@ -10400,12 +10415,19 @@ void livePlan() {
     if (n != liveOld(VM_FRAME,LIVE_COUNT) || n != liveOld(VM_FRAME,LIVE_TOTAL)) { return; }
     i32 i = 1;
     i32 j = 1;
-    i32 cacheIndex = 0;
+    bool graph=liveProject() && !mixed;
+    // Compare the complete lexical stream even though declarations and
+    // bodies arrive in reverse module order. LIVE_NAMES is scratch until
+    // vmBegin records the new module's actual execution order.
+    if (graph) { liveOrder(n,LIVE_DECLS,LIVE_NAMES,true); }
+    i32 ordinal = 0;
     i32 boundary=0;
     i32 previousBoundary=0;
-    while (cacheIndex < n) {
+    while (ordinal < n) {
+        i32 cacheIndex=ordinal;
+        if (graph) { cacheIndex=io_get(VM_FRAME,LIVE_NAMES+ordinal); }
         i32 s = io_get(VM_FRAME,LIVE_DECLS+cacheIndex);
-        i32 prior = liveOld(VM_FRAME,LIVE_NAMES+cacheIndex);
+        i32 prior = liveOld(VM_FRAME,LIVE_NAMES+ordinal);
         i32 end = io_get(VALUE,s+1);
         i32 prevEnd = liveOld(VALUE,prior+1);
         i32 brace = io_get(VM_FRAME,LIVE_OPEN+cacheIndex);
@@ -10429,6 +10451,7 @@ void livePlan() {
         } else {
             while (i < brace) {
                 if (!liveSameToken(i,j)) { return; }
+                if (graph && kind(i)==ID) { set(VM_MID,j,i); }
                 i = i+1;
                 j = j+1;
             }
@@ -10445,13 +10468,27 @@ void livePlan() {
                 currentByte = currentByte+1;
                 oldByte = oldByte+1;
             }
-            if (currentByte == limit) { set(VM_FRAME,LIVE_SAME+cacheIndex,prior); }
+            if (currentByte == limit) {
+                set(VM_FRAME,LIVE_SAME+cacheIndex,prior);
+                if (graph) { set(VM_LOW,brace,end+1); }
+            }
         }
         i = end+1;
         j = prevEnd+1;
-        cacheIndex = cacheIndex+1;
+        ordinal = ordinal+1;
     }
-    if (kind(i) == 0 && liveOld(KIND,j) == 0) { set(VM_FRAME,LIVE_PLANNED,1); }
+    if (graph) {
+        i32 stop=io_get(VM_FRAME,LIVE_GRAPH_END);
+        if (stop-i!=liveOld(VM_FRAME,LIVE_GRAPH_END)-j) { return; }
+        while (i<stop) {
+            if (!liveSameToken(i,j)) { return; }
+            if (kind(i)==ID) { set(VM_MID,j,i); }
+            i=i+1; j=j+1;
+        }
+        set(VM_FRAME,LIVE_PLANNED,1);
+    } else {
+        if (kind(i) == 0 && liveOld(KIND,j) == 0) { set(VM_FRAME,LIVE_PLANNED,1); }
+    }
 }
 
 // A reused body has the same tokens but may start at a different byte,
@@ -10485,10 +10522,10 @@ bool liveReuse(i32 s) {
         if (op == VM_CALL) {
             arg = io_get(VM_MID,arg);
             if (arg == 0) { reject(700,s); }
-            if (io_get(VM_FRAME,LIVE_MIXED)!=0) {
+            if (liveProject() || io_get(VM_FRAME,LIVE_MIXED)!=0) {
                 // Rebuild each reverse edge. The direct callee name is
                 // private to this call and needs no value in the VM.
-                i32 edge=liveOld(LEFT,site);
+                i32 edge=liveOld(LEFT,site)+tokens;
                 set(LEFT,t,edge);
                 set(VALUE,edge,s);
                 set(OPERAND,edge,io_get(VALUE,arg));
@@ -10503,8 +10540,16 @@ bool liveReuse(i32 s) {
         }
         // Only the integer path is eligible. Preserve operand type lookups
         // for binary operations and casts. Literal minus has no children.
-        if (op == VM_BINARY || (op==VM_LITERAL && kind(t)==ID)) {
-            set(LEFT,t,liveOld(LEFT,site)+tokens);
+        if (op==VM_BINARY) { set(LEFT,t,liveOld(LEFT,site)+tokens); }
+        if (op==VM_LITERAL && kind(t)==ID) {
+            // A constant may belong to a different module, on the far
+            // side of an edit with a different local token displacement.
+            i32 target=liveOld(LEFT,site);
+            if (liveProject() && io_get(VM_FRAME,LIVE_MIXED)==0) {
+                target=io_get(VM_MID,target);
+                if (target==0 || io_get(SYMBOL,target)!=CONST) { reject(700,s); }
+            }
+            set(LEFT,t,target);
         }
         if (op == VM_UNARY && kind(t) == CAST) { set(RIGHT,t,liveOld(RIGHT,site)+tokens); }
         vmEmit(op,arg,t);
@@ -10574,7 +10619,27 @@ const i32 LIVE_GRAPH_END = 66994;
 const i32 LIVE_CALLABLE = 1027;
 
 // Bodies are checked in reverse module discovery order, in source order
-// within each module. Restore lexical order for the graph comparison.
+// within each module. Restore lexical order for planning and publication.
+void liveOrder(i32 count,i32 src,i32 dest,bool indices) {
+    i32 limit=count;
+    i32 write=0;
+    while (limit>0) {
+        i32 from=limit-1;
+        while (from>0 && io_get(VM_FRAME,src+from-1)<io_get(VM_FRAME,src+from)) {
+            from=from-1;
+        }
+        i32 i=from;
+        while (i<limit) {
+            i32 value=i;
+            if (!indices) { value=io_get(VM_FRAME,src+i); }
+            set(VM_FRAME,dest+write,value);
+            write=write+1;
+            i=i+1;
+        }
+        limit=from;
+    }
+}
+
 // Root functions are the only handles exposed by the command interface.
 void liveProjectOrder() {
     i32 count=io_get(VM_FRAME,LIVE_COUNT);
@@ -10584,21 +10649,7 @@ void liveProjectOrder() {
         set(VM_FRAME,LIVE_CALLABLE,count);
         return;
     }
-    i32 limit=count;
-    i32 write=0;
-    while (limit>0) {
-        i32 from=limit-1;
-        while (from>0 && io_get(VM_FRAME,LIVE_NAMES+from-1)<io_get(VM_FRAME,LIVE_NAMES+from)) {
-            from=from-1;
-        }
-        i32 i=from;
-        while (i<limit) {
-            set(VM_FRAME,LIVE_DECLS+write,io_get(VM_FRAME,LIVE_NAMES+i));
-            write=write+1;
-            i=i+1;
-        }
-        limit=from;
-    }
+    liveOrder(count,LIVE_NAMES,LIVE_DECLS,false);
     i32 n=0;
     while (n<count) {
         i32 s=io_get(VM_FRAME,LIVE_DECLS+n);
@@ -26409,7 +26460,8 @@ void function(i32 pass) {
         // template already occupies the public name in module scope.
         if (pass == 2) { set(SYMBOL, s, k); }
         else { declare(s, k, first, at() - 1); }
-        if (liveMode() && pass == 0 && (!liveProject() || io_get(VM_FRAME,LIVE_MIXED)!=0)) { liveDeclaration(s,bodyStart); }
+        if (liveMode() && pass == 0 && (!liveProject() || io_get(VM_FRAME,LIVE_MIXED)!=0 ||
+            io_get(VM_FRAME,LIVE_SIMPLE)!=0)) { liveDeclaration(s,bodyStart); }
         if (indexQuery() && pass == 0 && reg(MODULE_ID) == 1) { indexFunction(first,s,at()-1); }
         signatureInfo(s);
         signatureType(s);
@@ -27512,8 +27564,10 @@ void discoverCalls(i32 depth) {
     i32 nested = 0;
     i32 planned=0;
     i32 ordinal=0;
+    bool graph=false;
     if (liveMode() && depth==1 && io_get(VM_FRAME,LIVE_PLANNED)!=0) {
-        planned=io_get(VM_FRAME,LIVE_TOTAL);
+        graph=liveProject() && io_get(VM_FRAME,LIVE_SIMPLE)!=0;
+        if (!graph) { planned=io_get(VM_FRAME,LIVE_TOTAL); }
     }
     while (peek() != 0) {
         if (skipTemplate()) { continue; }
@@ -27522,6 +27576,12 @@ void discoverCalls(i32 depth) {
         // inline callback declarations, tagged declarations or lambdas.
         // Only skip between the exact braces found by the signature
         // pass. Visit every contract, changed body and complex function.
+        // Imported modules have distinct cursors. VM_LOW holds the
+        // exact end keyed by each matched opening brace in this graph.
+        if (graph && k==123 && io_get(VM_LOW,at())>at()) {
+            save(CURSOR,io_get(VM_LOW,at()));
+            continue;
+        }
         if (k==123 && ordinal<planned) {
             while (ordinal<planned && io_get(VM_FRAME,LIVE_OPEN+ordinal)<at()) {
                 ordinal=ordinal+1;
@@ -47668,10 +47728,12 @@ void compile() {
     }
     if (liveMode()) { set(VM_FRAME,LIVE_GRAPH_END,reg(LEX_NEXT)); }
     if (liveProject()) {
-        // Only after resolving the graph and checking the current lock
-        // can an interpreted project opt into single-module reuse. No old
-        // snapshot without this same flag can satisfy livePlan.
+        // Always resolve imports and verify the current lock before
+        // considering reuse. Guarded sessions require full proof inputs.
         if (singleLiveModule() && liveMixed()) { set(VM_FRAME,LIVE_MIXED,1); }
+        if (reg(MODULE_HEAD)!=1 && !liveRequired() && liveScalarGraph()) {
+            set(VM_FRAME,LIVE_SIMPLE,1);
+        }
     }
     if (certificateMode() || liveRequired()) { set(CERT_STATE,CERT_GRAPH_END,reg(LEX_NEXT)-1); }
     headerStart();
@@ -47700,7 +47762,8 @@ void compile() {
     }
     constants();
     benchStamp(802);
-    if (liveMode() && (!liveProject() || io_get(VM_FRAME,LIVE_MIXED)!=0)) { livePlan(); }
+    if (liveMode() && (!liveProject() || io_get(VM_FRAME,LIVE_MIXED)!=0 ||
+        io_get(VM_FRAME,LIVE_SIMPLE)!=0)) { livePlan(); }
     benchStamp(803);
     // Alias contracts can mention constants. Resolve them once those
     // bindings are ready, before comparing any callback type arguments.

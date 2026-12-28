@@ -718,6 +718,118 @@ i32 main(){return cast<i32>(midpoint(40,44));}
                 assert ask("call main")["value"] == 41
 
 
+def scalar_project_reuse(folder, backend=()):
+    """Relocate unchanged scalar callers through both root and dependency edits."""
+    cli = folder / "bin/c100"
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        project = Path(tmp)
+        entry = project / "main.c100"
+        helper = project / "helper.c100"
+        leaf = project / "leaf.c100"
+        settings = project / "settings.c100"
+        pins = project / "pins"
+        pins.mkdir()
+        pin = pins / "main.c100.lock"
+        base = """module app; import helper; import settings;
+i32 bump(i32 n){return n+1;}
+i32 go(i32 n){return helper.next(bump(n))+settings.bias;}
+i32 main(){return go(39);}
+"""
+        other = "module leaf; pub i32 plus(i32 n){return n+1;}"
+        config = "module settings; pub const i32 bias=1;"
+        entry.write_text(base)
+        helper.write_text("module helper; import leaf; pub i32 next(i32 n){return leaf.plus(n);}")
+        leaf.write_text(other)
+        settings.write_text(config)
+        env = {"PATH": ""}
+        args = [cli, "live", "--project", project, "--locked", pins, *backend]
+
+        def update():
+            pin.write_bytes(subprocess.check_output(
+                ["/bin/sh", "-c", 'exec "$1" --lock-project < "$2/main.c100" 3< "$2" 4< "$3"',
+                 "lock", cli.with_name("c100-ir"), project, folder], env=env))
+
+        update()
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, env=env) as proc:
+            def ask(line=None, ok=True):
+                if line:
+                    print(line, file=proc.stdin, flush=True)
+                row = json.loads(proc.stdout.readline())
+                assert row["ok"] is ok, (line, row)
+                return row
+
+            def commit(rev, checked, expected):
+                row = ask(f"reload {rev}")
+                assert row["revision"] == rev+1 and row["semantic_checked"] == checked, row
+                assert row["semantic_reused"] == row["reused"] == 5-checked, row
+                if backend:
+                    assert row["native_emitted"] + row["native_reused"] == 5
+                assert ask("call @3")["value"] == expected
+                # A fresh process parses the same graph without any prior declarations.
+                cold = subprocess.check_output(args[:6], input="call main\nquit\n", text=True, env=env, timeout=10)
+                assert json.loads(cold.splitlines()[1])["value"] == expected
+
+            try:
+                assert ask()["semantic_checked"] == 5
+                assert ask("call main")["value"] == 42
+                assert ask("step bump")["value"] == 1
+                # The new root body moves both an unchanged direct caller
+                # and every imported declaration to different token IDs.
+                shifted = base.replace("n+1", "n+1+1")
+                entry.write_text(shifted)
+                commit(1, 1, 43)
+                entry.write_text(shifted.replace("n+1+1", "n+missing"))
+                assert ask("reload 2", False)["revision"] == 2
+                assert ask("step @1")["value"] == 3
+                entry.write_text(shifted)
+                # Change a leaf before the trailing constants-only module.
+                # The caller and constant now have different displacements.
+                newer = other.replace("n+1", "n+1+2")
+                leaf.write_text(newer)
+                assert ask("reload 2", False)["diagnostics"][0]["code"] == "E0304"
+                assert ask("call main")["value"] == 43
+                update()
+                commit(2, 1, 45)
+                commit(3, 0, 45)
+                # Even with a fresh valid pin, immutable input changes
+                # cannot be published under the old graph's interface.
+                for path, text in [(settings, config.replace("=1", "=2")),
+                                   (leaf, newer.replace("i32 n", "i32 x").replace("n+1", "x+1")),
+                                   (entry, shifted.replace("import helper; import settings;",
+                                                           "import settings; import helper;"))]:
+                    saved = path.read_text()
+                    path.write_text(text)
+                    update()
+                    refused = ask("reload 4", False)
+                    assert refused["revision"] == 4 and "incompatible interface" in refused["error"], refused
+                    assert ask("call main")["value"] == 45
+                    path.write_text(saved)
+                trap = other.replace("n+1", "1/(n-41)")
+                leaf.write_text(trap)
+                update()
+                assert ask("reload 4")["semantic_checked"] == 1
+                entry.write_text("/* relocated */\n"+shifted)
+                assert ask("reload 5")["semantic_reused"] == 5
+                failed = ask("call main", False)
+                assert failed["origin"] == "leaf" and failed["trap"] == "T0002"
+                assert trap[failed["start"]:failed["end"]] == "1/(n-41)"
+                # A proof in a previously scalar body disables reuse on
+                # both transitions and restores it only on another hit.
+                leaf.write_text(newer)
+                update()
+                entry.write_text(shifted.replace("return n+1+1;", "#prove(true);return n+1+1;"))
+                commit(6, 5, 45)
+                entry.write_text(shifted)
+                commit(7, 5, 45)
+                commit(8, 0, 45)
+                print("quit", file=proc.stdin, flush=True)
+                assert proc.wait(timeout=10) == 0 and not proc.stdout.read() and not proc.stderr.read()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+
 def project_live(folder, native=False):
     """Exercise the same project edits using the installed VM and native adapters."""
     import shutil
@@ -765,6 +877,7 @@ i32 main(){return math.clamp(tick(40),0,100);}
             backend = ["--native", tools["C100_LLC"], tools["C100_LD"]]
             live_generics(folder, backend)
         guarded_project(folder, backend)
+        scalar_project_reuse(folder, backend)
         args = [*launch, *backend]
         locked = [*args, "--locked", pins]
 
