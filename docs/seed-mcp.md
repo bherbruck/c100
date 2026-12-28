@@ -333,3 +333,12 @@ Optional `--zero` compares the shared subset with stage zero, including
 all symbol rows for the midpoint and async examples after normalizing
 paths, plus concrete generic calls. Optional
 `--trace` checks the process and file syscall boundary with strace.
+
+Run the shared CLI, LSP and MCP suite from the checkout with one
+installed package. The standalone mode selects the library explicitly,
+checks all published exports and builds and runs each published example.
+Omit `--standalone` and supply `build/c100` to check the hosted compiler.
+
+```sh
+python3 tools/test_service.py --standalone build/c100-ir-linux-x86_64/bin/c100
+```

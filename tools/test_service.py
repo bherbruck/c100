@@ -1,17 +1,27 @@
 """Protocol checks over actual CLI subprocesses, including UTF-16 offsets."""
+import argparse
 import io
 import json
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CC = Path(sys.argv[1] if len(sys.argv)>1 else "build/c100").resolve()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("compiler", nargs="?", type=Path)
+parser.add_argument("--standalone", action="store_true", help="test the installed C100 service package")
+options = parser.parse_args()
+STANDALONE = options.standalone
+default = "build/c100-ir-linux-x86_64/bin/c100" if STANDALONE else "build/c100"
+CC = Path(options.compiler or default).resolve()
+LIBRARY = CC.parent.parent if STANDALONE else ROOT
 
 
 def run(*args, data=b"", status=0, cwd=None):
-    p = subprocess.run([CC,*args],input=data,capture_output=True,timeout=15,cwd=cwd)
+    # The installed default index is compact. Request API and call metadata.
+    if STANDALONE and args[0] == "index":
+        args = (*args, "--bindings")
+    p = subprocess.run([CC,*args],input=data,capture_output=True,timeout=60 if STANDALONE else 15,cwd=cwd)
     assert p.returncode == status, (args, p.stderr, p.stdout[:400])
     return p.stdout
 
@@ -23,9 +33,11 @@ def msg(method, ident=None, **params):
     return json.dumps(obj).encode()
 
 
-def lsp_exchange(items):
+def lsp_exchange(items, root=None):
     data = b"".join(b"Content-Length: %d\r\n\r\n"%len(item)+item for item in items)
-    stream = io.BytesIO(run("lsp",data=data))
+    # Grant project access explicitly only for import navigation.
+    roots = [root] if STANDALONE and root is not None else []
+    stream = io.BytesIO(run("lsp", *roots, data=data))
     results = []
     while header := stream.readline():
         length = int(header.split(b":")[1])
@@ -70,10 +82,13 @@ def mcp(src):
     result = [json.loads(line) for line in data.splitlines()]
     assert len(result) == 6
     tools = result[1]["result"]["tools"]
-    assert {t["name"] for t in tools} == {
+    expected = {
         "c100_check", "c100_prove", "c100_index", "c100_search",
         "c100_describe", "c100_examples", "c100_capabilities",
     }
+    if STANDALONE:
+        expected.add("c100_certificate_coverage")
+    assert {t["name"] for t in tools} == expected
     assert all(t["annotations"]["readOnlyHint"] for t in tools)
     assert all(r["result"]["structuredContent"]["ok"] for r in result[2:5])
     assert "error" in result[5]
@@ -103,7 +118,9 @@ def discovery(folder):
                           [msg("shutdown", 9), msg("exit")])
     assert "c100/search" in editor[0]["result"]["capabilities"]["experimental"]["c100"]["methods"]
     assert [item["result"] for item in editor[1:-1]] == cli
-    agent = [msg("tools/call", i, name="c100_" + cmd, arguments=args)
+    # Standalone offers a separate server catalogue for the same tool names.
+    agent = [msg("tools/call", i, name="c100_" + cmd,
+                 arguments=dict(scope="library", **args) if STANDALONE else args)
              for i, (cmd, args) in enumerate(queries)]
     replies = run("mcp", folder, data=b"\n".join(agent) + b"\n").splitlines()
     assert [json.loads(r)["result"]["structuredContent"] for r in replies] == cli
@@ -131,14 +148,14 @@ def discovery(folder):
         msg("textDocument/didOpen", textDocument=dict(doc, text=code, version=1)),
         msg("textDocument/hover", 1, textDocument=doc, position=position),
         msg("textDocument/definition", 2, textDocument=doc, position=position),
-        msg("shutdown", 3), msg("exit")])
+        msg("shutdown", 3), msg("exit")], folder)
     assert not items[1]["params"]["diagnostics"], items
     assert entry["documentation"] in items[2]["result"]["contents"]["value"]
-    assert items[3]["result"][0]["uri"] == (ROOT / "std" / "slice.c100").as_uri()
+    assert items[3]["result"][0]["uri"] == (LIBRARY / "std" / "slice.c100").as_uri()
     # All examples associated with actually exported symbols compile and run.
     published = set()
     for module in caps["modules"]:
-        src = ROOT / (module.replace(".", "/") + ".c100")
+        src = LIBRARY / (module.replace(".", "/") + ".c100")
         index = json.loads(run("index", src))
         library = json.loads(run("examples", module, "--json"))
         for fn in index["api"]:
@@ -150,7 +167,7 @@ def discovery(folder):
             if example["id"] in published:
                 continue
             published.add(example["id"])
-            source = ROOT / example["id"]
+            source = LIBRARY / example["id"]
             assert source.read_text() == example["source"]
             assert json.loads(run("index", source))["revision"] == example["revision"]
             args = ["--async", example["asyncEntry"]] if "asyncEntry" in example else []
@@ -257,7 +274,12 @@ i32 main() { auto x = box::<u8>(1); return id::<i32>(0); }
     box = next(a for a in index["api"] if a["id"] == "types.box")
     assert box["result"] == "Option<u8>" and box["errors"] == ["None"]
     use = box["firstUse"]
-    assert Path(use["file"]) == src and src.read_text()[use["start"]:use["end"]] == "box::<u8>(1)"
+    if STANDALONE:
+        # The standalone entry is an anonymous stream. Its byte range is exact.
+        assert use["file"] is None
+    else:
+        assert Path(use["file"]) == src
+    assert src.read_text()[use["start"]:use["end"]] == "box::<u8>(1)"
     site = next(a for a in index["calls"] if a["caller"] == "types.box")
     assert site["callerTypeArguments"] == site["typeArguments"] == ["u8"]
     assert site["target"] == "types.id"
