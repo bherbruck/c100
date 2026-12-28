@@ -29,6 +29,14 @@ a separator after each file. An early error can stop graph discovery.
 Treat the ID as a display aid. The lock and certificate paths still
 compare their full inputs independently.
 
+For `prove FILE --json`, a source failure before inventory generation
+also returns a schema 1 diagnostic. To recover a file-relative location,
+the adapter repeats the failed check against the private root copy and
+any pinned imports. It requires the same error code and graph span.
+If an unlocked import changes while diagnostics are being produced,
+a matching failure can describe the later revision. A divergent failure
+cannot publish a successful inventory.
+
 ### Identify an exhausted compiler resource
 
 The standalone checker reports `E0200` when a function needs more than
@@ -512,8 +520,10 @@ before lowering. The driver requests no fast math or reassociation.
 selection and any required passes, before each level-2 lowering. The
 schema, level, pipeline, llc version and opt version distinguish the two
 profiles. Preserve these fields with the target and exact tool identities
-in external artifact cache keys. These commands rebuild their objects
-on each request. They share no object cache with the live compiler.
+in external artifact cache keys. Synchronous executable builds can use
+[`--cache DIR`](build-cache.md#standalone-builds) to reuse a checked
+artifact. Cached builds report the selected pipeline before lookup.
+The live compiler manages its own objects independently.
 The proof cache stores source evidence independently of optimization.
 The default debug path, raw IR emission, live sessions and reproducible
 compiler and tool rebuilds keep their previous policies. They need no

@@ -85,3 +85,48 @@ Run the [regression tests](../tools/test_build_cache.py) with
 Clang driver, independent processes, damaged records and concurrent writers.
 
 See [measured cold, warm, edited and restored builds](../bench/cache-results.md) and the [benchmark harness](../bench/cache.py).
+
+## Standalone builds
+
+The installed Linux x86-64 compiler accepts `--cache DIR` on synchronous
+file and project executable builds. For example, after extracting it, run
+
+```sh
+bin/c100 build examples/modules.c100 --print-result --opt 2 --cache cache -o first
+C100_REPORT_CACHE=1 bin/c100 build examples/modules.c100 --print-result --opt 2 --cache cache -o second
+```
+
+A hit still requires a fresh checked translation and validation of the
+root snapshot and dependency lock. The optional report on stderr uses
+`nativeCache` values `hit`, `miss` and `bypass`. A hit skips optimization,
+object generation and linking. Level 2 still probes LLVM versions. Debug
+builds use the code generator directly. Proof certificates remain subject
+to their own checks. Foreign adapters, platform programs, async entries,
+shared libraries, object-only builds and `run` reject the cache option.
+
+Use a private, trusted directory owned by the current user with mode 0700.
+Its parent must exist. Keep output files outside it. The file adapter
+uses Linux directory descriptors, `flock`, `stat`, `id` and `chmod` in
+addition to the regular build utilities. It serializes access and publishes
+by rename. A failed build leaves the old output and cache record in place.
+The output is committed first. If only the final cache rename fails the
+command warns and retains the built executable.
+
+The [C100 planner](../tools/direct.c100) selects one of 65,521 slots.
+It checks the full key, two matching copies of the executable and the
+static ELF header and load segments. A damaged copy, truncated record or
+slot collision causes a miss. These checks cannot authenticate a writer
+who controls the directory. Never share it with untrusted users.
+Each record holds the complete LLVM, tool paths, local file identities
+and build configuration. Keep credentials out of these inputs.
+The adapter bypasses storage for keys or executables larger than 512,000
+bytes each. Remove the directory while idle to reclaim space.
+
+The key includes the actual LLVM translation with runtime code and trap
+spans, compiler and planner identities, ABI, effects version, target,
+pipeline, selected LLVM tools and linker, working directory, PATH,
+LD_LIBRARY_PATH, SOURCE_DATE_EPOCH and C100_CACHE_TOOLCHAIN. The file
+identities use device, inode, size, modification and change timestamps.
+Keep shared libraries, wrappers and implicit tool dependencies stable.
+Change the toolchain label or use a fresh directory when replacing them.
+A source edit can reuse code only if the checked backend input matches.
