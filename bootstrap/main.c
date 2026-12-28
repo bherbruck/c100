@@ -120,7 +120,7 @@ static const char *project_root(Context *c, const Options *o) {
     return dir;
 }
 
-bool sources_current(Context *c, const Options *o) {
+bool sources_match(Context *c, const Options *o, const Source *disk_entry) {
     const char *root=project_root(c,o);
     for (Module *m=c->modules; m; m=m->next) {
         Source *s=m->source;
@@ -129,9 +129,16 @@ bool sources_current(Context *c, const Options *o) {
             char *path=library(c,(Span){s,0,0},m->name,project);
             if (!path || !same_file(path,s->path)) return false;
         } else if (m!=c->modules && !inside(root,s->path)) return false;
-        if (!source_current(s)) return false;
+        /* A project benchmark edits only its private overlay. Compare the
+         * disk root to its original bytes, but check the actual candidate
+         * graph (including import order) against the dependency lock. */
+        if (!source_current(disk_entry && m==c->modules ? disk_entry : s)) return false;
     }
     return !o->locked || check_lock(c,o->locked,o->target);
+}
+
+bool sources_current(Context *c, const Options *o) {
+    return sources_match(c,o,NULL);
 }
 
 static bool elaborate(Context *c, Options *o) {
@@ -227,6 +234,10 @@ Program *compile_update(Context *c, Options *o, bool *same_interface) {
     return compile_candidate(c,o,NULL,false,same_interface);
 }
 
+Program *compile_verified_update(Context *c, Options *o, bool *same_interface) {
+    return compile_candidate(c,o,NULL,true,same_interface);
+}
+
 Node *find_function(Context *c, const char *name) {
     for (Node *n = c->modules->decls; n; n = n->next)
         if (n->kind == N_FUNC && !n->generic_origin && EQS(n->name,name)) return n;
@@ -305,6 +316,7 @@ static int usage(FILE *stream) {
           "       c100 serve --project DIR --session NAME [--watch] [--locked LOCKDIR] [--extend] [--require-cert FUNCTION[@RULE] ARTIFACT | --derive-cert FUNCTION[@RULE]]... [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 serve FILE --session NAME [--watch] [--extend] [--root DIR] [--require-cert FUNCTION[@RULE] ARTIFACT | --derive-cert FUNCTION[@RULE]]... [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 client NAME COMMAND [ARGS...]\n"
+          "       c100 bench --project DIR --replace FROM TO [--locked LOCKDIR] [--require-cert FUNCTION[@RULE] ARTIFACT | --derive-cert FUNCTION[@RULE]]... [--native [--llvm-lib ABS_PATH]] [--samples N] [--warmup N] --call FUNCTION [ARGS...]\n"
           "       c100 bench FILE --replace FROM TO [--native [--llvm-lib ABS_PATH]] [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]\n"
           "       c100 watch --project DIR [--locked LOCKDIR] [--require-cert FUNCTION[@RULE] ARTIFACT]... [--extend] [--native [--llvm-lib ABS_PATH]] [--call FUNCTION ARGS... | --step FUNCTION]\n"
           "       c100 watch FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--root DIR] [--require-cert FUNCTION[@RULE] ARTIFACT]... [--call FUNCTION ARGS... | --step FUNCTION]\n"
@@ -327,6 +339,25 @@ static int usage(FILE *stream) {
 static int stage_number(const char *arg) {
     if (EQS(arg,"all")) return ACCEPT_ALL;
     return strlen(arg)==1 && *arg>='0' && *arg<='3' ? *arg-'0' : -1;
+}
+
+bool add_requirement(Context *c, RequiredProofs *set, const char *function, const char *path) {
+    if (set->count==REQUIRED_LIMIT) return false;
+    char *name=arena_str(c,function);
+    char *rule=strchr(name,'@');
+    if (rule) {
+        *rule++=0;
+        if (!certificate_rule(rule)) return false;
+    }
+    if (!*name || (*name>='0' && *name<='9') ||
+        name[strspn(name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")] ||
+        (path && (!*path || !strncmp(path,"--",2)))) return false;
+    for (unsigned j=0; j<set->count; ++j)
+        if (EQS(set->function[j],name)) return false;
+    set->rule[set->count]=rule;
+    set->function[set->count]=name;
+    set->artifact[set->count++]=path;
+    return true;
 }
 
 static int driver(Context *c, Context *inputs, int argc, char **argv) {
@@ -498,22 +529,10 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
         else if (((interactive || build || run || checking) && EQS(arg,"--require-cert")) ||
                  ((serving || EQS(cmd,"live")) && EQS(arg,"--derive-cert"))) {
             bool derive=EQS(arg,"--derive-cert");
-            if (required.count==REQUIRED_LIMIT || argc-i < (derive ? 2 : 3)) return usage(stderr);
-            char *name=arena_str(c,argv[++i]);
+            if (argc-i < (derive ? 2 : 3)) return usage(stderr);
+            const char *name=argv[++i];
             const char *path=derive ? NULL : argv[++i];
-            char *rule=strchr(name,'@');
-            if (rule) {
-                *rule++=0;
-                if (!certificate_rule(rule)) return usage(stderr);
-                required.rule[required.count]=rule;
-            }
-            if (!*name || (*name>='0' && *name<='9') ||
-                name[strspn(name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")] ||
-                (path && (!*path || !strncmp(path,"--",2)))) return usage(stderr);
-            for (unsigned j=0; j<required.count; ++j)
-                if (EQS(required.function[j],name)) return usage(stderr);
-            required.function[required.count]=name;
-            required.artifact[required.count++]=path;
+            if (!add_requirement(c,&required,name,path)) return usage(stderr);
             o.required=&required;
         }
         /* Project entries share the ordinary option grammar above. Never

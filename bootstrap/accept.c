@@ -794,6 +794,7 @@ int project_locks(Context *ctx, char *root, char *dest, bool verify, bool entry)
 }
 
 struct ProjectEntry {
+    Source *disk_entry;
     Context *inputs;
     ProofInputs *proofs;
     struct stat root, lock, project, locks, parent, prior, planner, writer;
@@ -847,6 +848,7 @@ int project_entry(Context *ctx, Context *inputs, Options *o, char *root, const c
         fputs("c100: cannot load project entry main.c100\n",stderr);
         return 2;
     }
+    e->disk_entry=o->overlay;
     o->entry=e;
     o->file=file.path;
     o->root=root;
@@ -883,6 +885,9 @@ int project_freeze(const Options *o, ProofInputs **snapshot, unsigned *failed) {
  * user's revision. If an input cannot be frozen, diagnose the first
  * failure in request order without crediting an unchecked prefix. */
 int project_replay(Context *ctx, const Options *o, unsigned *checked) {
+    /* Repeated edit trials replay the same frozen input set against
+     * independent typed candidates. No proof verdict is cached. */
+    if (o->entry->proofs) return replay_frozen(ctx,o->required,o->entry->proofs,checked);
     ProofInputs *snapshot=NULL;
     unsigned failed=0;
     int status=project_freeze(o,&snapshot,&failed);
@@ -938,7 +943,8 @@ bool project_entry_current(Context *ctx, const Options *o) {
         (e->writer_path && !project_file_current(e->writer_path,&e->writer)) ||
         !current_directory(ctx,o->root,&e->project) || !project_file_current(o->file,&e->root) ||
         (o->locked && (!current_directory(ctx,e->lock_dir,&e->locks) ||
-                       !project_file_current(o->locked,&e->lock))) || !sources_current(ctx,o)) {
+                       !project_file_current(o->locked,&e->lock))) ||
+        !sources_match(ctx,o,e->disk_entry)) {
         fputs("c100: project entry, imports or lock changed\n",stderr);
         return false;
     }

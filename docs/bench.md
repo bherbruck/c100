@@ -55,6 +55,89 @@ driver process, including cold runs and the coordinator. It excludes
 child processes. The [distinct-edit comparison](llvm-live.md#distinct-edits-with-a-retained-worker)
 samples the memory of both the driver and the LLVM worker.
 
+## Benchmarking a project entry
+
+Use `bench --project DIR` to edit the [application entry](acceptance.md#checking-building-and-running-a-project-entry)
+in memory. The installed C100 planner selects `DIR/main.c100` once.
+Local imports resolve under `DIR`. No test directory is required and
+no test, build hook or setup script runs. A successful benchmark needs
+a valid synchronous `main` on both sides. Only the function named by
+`--call` executes, together with its callees. It may itself be async.
+
+This example exercises a transitive import without changing either
+helper. Choose a new output directory for the optional lock.
+
+```sh
+app=examples/project
+pins=build/bench-pins
+PATH='' build/c100 lock --project "$app" --entry -o "$pins"
+PATH='' build/c100 bench --project "$app" --locked "$pins" \
+    --replace '42) == 42' '41) == 41' --samples 20 --warmup 3 --call main
+build/c100 bench --project "$app" --locked "$pins" --native \
+    --replace '42) == 42' '41) == 41' --samples 20 --warmup 3 --call main
+```
+
+Add `--llvm-lib ABS_PATH` after `--native` to use a trusted shared
+LLVM library. The project profile accepts the same stable-interface
+edits in all three engines. Changing a module's imports, adding a
+helper or changing a constant declaration is outside this profile.
+The ordinary file benchmark still supports reversible editor operations.
+
+### Evidence on both sides of a benchmark
+
+Use the [midpoint project and proof](acceptance.md#entry-certificate-requirements)
+from the entry walkthrough. The first command changes only a caller and
+requires the existing claim. The second changes the claim itself and
+requires fresh construction and replay for each candidate.
+
+```sh
+PATH='' build/c100 bench --project build/quotient --locked build/quotient-pins \
+    --require-cert midpoint@ordered-quotient-v1 build/quotient.cert \
+    --replace '40, 44) == 42' '42, 44) == 43' --call main
+PATH='' build/c100 bench --project build/quotient --locked build/quotient-pins \
+    --derive-cert midpoint@ordered-quotient-v1 \
+    --replace ' / 2;' ' / 4;' --call midpoint 40 48
+```
+
+Repeat `--require-cert` or `--derive-cert` for up to 16 distinct root
+functions. Rule pins require the exact version. Both snapshots must
+satisfy every requirement. Supplied evidence that binds the old
+divisor cannot authorize the edited one. No certificate is written.
+The second command calls `midpoint` directly and its clean answers are
+44 and 42. It makes no claim about other calls, whole-program behavior
+or native-code correctness.
+
+### Reading a project report
+
+Planning, acquiring the original root, creating the private edit and
+freezing any requested proof inputs occur once, outside the timer.
+Each cold, warm-up and measured trial includes normal mandatory checks,
+lock verification when selected, construction when requested and replay
+of all selected claims before lowering. It includes rechecking the
+original entry on disk, the candidate's imports, lock and selected proof
+inputs before execution. Native trials also include revalidation after
+preparing the private patch and before activation. Compare engines with
+the same project, edit, options and call. The file benchmark does less
+filesystem work.
+
+The driver checks the input set again before reporting. An observed
+change, a rejected claim, a trap or a failed reference comparison
+suppresses the entire distribution. Keep the toolchain, sources and
+directories trusted and stable. These checks cannot exclude writes
+between observations. As in file mode, the C100 coordinator chooses
+the trials and computes nearest ranks. The host checks that every
+scheduled sample and both reported ranks match the raw observations.
+
+The `project` object records the entry basename, whether a lock was
+used, and each selected function's evidence source and optional
+`requiredRule`. Its `result_bits` array contains the original then
+edited clean return values as 16-digit hexadecimal strings. These
+are raw interpreter values, independent of the process exit code.
+`totals.certificate_replays` counts selected root requirements across
+measured edits only and is omitted when no certificates were requested.
+`totals.proof_reused` continues to count reuse of ordinary verification
+work.
+
 ## Native edit timing
 
 ```sh
