@@ -207,7 +207,9 @@ build/pack --check < build/refreshed.c100
 Review the refreshed file before replacing the source. Each run supports
 at most 262,144 bytes. Remove the generated calls along with a deleted
 run. The packer rejects orphan calls and malformed blocks. Repackaging
-checks for stale encodings and never rewrites sources.
+checks for stale encodings and never rewrites sources. For changes to
+the checked runtime functions, follow the [two-input regeneration
+procedure](seed-parallel-map.md#regenerate-the-checked-functions).
 
 The fixed dictionary uses codes 128 through 255 for pairs of smaller
 codes. A word stores eight little-endian codes. Only the final word

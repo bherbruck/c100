@@ -227,8 +227,8 @@ generation until its final acknowledgment or worker reap.
 
 The direct compiler embeds checked functions from
 [the C100 packer](../tools/pack-ir.c100) in map programs. The scheduler
-runs at its own call depth on the owner. It neither spends the worker's
-depth allowance nor resets the depth passed to a job.
+uses a separate call depth in the owner and in each worker. The typed
+job adapter passes the original caller depth unchanged.
 
 | C100 function | Generated name | Responsibility |
 | --- | --- | --- |
@@ -240,6 +240,22 @@ depth allowance nor resets the depth passed to a job.
 | `reapChild` | `@reaps17` | Wait for one owned PID and require a matching clean exit. |
 | `isolatedTeam` | `@gates18` | Launch an isolated batch, publish the start decision and join the started children in order. |
 | `stopChild` | `@stops19` | Shut down one pool endpoint, close it and join its worker even on error. |
+| `runClaims` | `@works20` | Claim an index, invoke its job and stop on exhaustion or cancellation. |
+| `validBatchRanges` | `@works21` | Check nonempty addresses, alignment, exclusive end overflow and overlap. |
+| `awaitStart` | `@doors22` | In an isolated child, close the writer, await EOF and check the start decision. |
+
+Before dispatch, C100 computes the input and output sizes independently.
+A byte view uses one byte per element. Other views need eight aligned
+bytes per element. Both exclusive ends must fit before either addition.
+Failure still traps at the map's source span before any output changes.
+
+The serial path and both process modes use the same claim loop. Each
+worker has a private stack-local description of its job and buffers.
+A claim returns a zero-extended 32-bit index. Exhaustion and claims with
+the stop bit set both finish the loop. A worker always executes an index
+it has already claimed, even after a different worker fails. This lets
+the owner observe a lower-index failure. A cancelling job publishes its
+record and stops further claims.
 
 Both process modes share width validation, failure selection and the
 same C100 wait policy. Each wait starts with an invalid status word.
@@ -256,11 +272,17 @@ that decision before closing the pipe writer. If that close fails, the
 single-threaded owner retries once with no intervening descriptor
 allocation. The batch still fails before output publication.
 
+Each isolated child drops its copy of the writer before reading. It
+retries interrupted reads and closes its reader after any other result.
+Only EOF followed by a successful close allows an acquire load of the
+decision. A clean abort exits without work. A failed close, an unexpected
+byte or another read error fails the child.
+
 C100 functions call private typed operations supplied by the runtime.
 An opaque launch handle refers to one stack-local job description for
 the duration of the isolated call. The child uses its fork snapshot.
 Direct LLVM still handles atomic operations, memory layout and transfers,
-stack reset, individual system calls and the worker's per-job loop.
+stack reset, individual system calls and typed job invocation.
 Each claim is one index. CPU quotas and job cost do not yet adjust the
 worker count.
 
@@ -272,15 +294,24 @@ its `build/pack.ll` and `build/pack` together. From the project root run
 
 ```sh
 set -eu
-{ cat compiler/seed.c100; printf '\000'; cat build/pack.ll; } |
-    build/pack --modules >build/refreshed.c100
-{ cat build/refreshed.c100; printf '\000'; cat build/pack.ll; } |
-    build/pack --check-modules
+{ printf 'PKE1'; cat compiler/seed.c100; printf '\000'; cat build/pack.ll; printf '\000END1'; } |
+    build/pack --archive >build/refreshed.c100
+{ printf 'PKC1'; cat build/refreshed.c100; printf '\000'; cat build/pack.ll; printf '\000END1'; } |
+    build/pack --archive
 build/pack --check <build/refreshed.c100
 ```
 
-Review the diff before replacing `compiler/seed.c100`. The two-input
-mode requires exactly one marker per runtime component. It replaces
+Review the diff before replacing `compiler/seed.c100`. The packer's
+`--archive` mode accepts up to 8 MiB for the complete frame. The seed
+retains its 2 MiB limit and ends with a newline. The LLVM module must end
+with the compiler entry terminator. The prefix selects regeneration
+(`PKE1`) or silent verification (`PKC1`). Verification exits 1 for stale
+text. Invalid framing exits 2. Packaging requires a successful silent
+verification. The compiler itself rejects `--archive`. For smaller pairs
+`--modules` and `--check-modules` still accept an unframed seed, NUL and
+module within 2 MiB.
+
+The two-input mode requires exactly one marker per runtime component. It replaces
 `//+pool` with the first five scalar functions from the packer's module,
 `//+task` with the next two [mapping functions](seed-async.md#stack-allocation-and-rollback),
 `//+view` with the eighth function for [scratch accounting](seed-imports.md)
@@ -291,6 +322,8 @@ The `//+heap` block contains [`mapCells`](seed-native.md#owned-values-and-loans)
 for owner and imported-view mappings. Arena-only programs do not need it.
 The `//+reap`, `//+gate` and `//+stop` blocks provide the shared wait
 policy, isolated startup and joins, and pool endpoint teardown.
+The `//+work` block provides the claim loop and range checks. The
+`//+door` block handles startup in the isolated child.
 Only programs using the corresponding runtime receive each block.
 The packer renames their definitions to avoid collisions with application symbols. Their
 bodies, including contracts, overflow checks and stack restoration,
@@ -299,7 +332,7 @@ transformer and assumes compiler-generated input. It cannot verify
 arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input `--check-modules` additionally checks all twenty runtime
+The two-input verification additionally checks all twenty-three runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run
@@ -314,5 +347,5 @@ watch the destination before a trap, repeat 3,072 calls at changing
 widths and check descriptor and PID counts. Host-side `strace` injection
 checks the wait order and retry count for interrupted waits, unexpected
 return values and wait errors. It also covers resource failures, partial
-launches and teardown. See the [pool measurements](../bench/pool.md) for dispatch,
+launches, child read failures and teardown. See the [pool measurements](../bench/pool.md) for dispatch,
 copy and geometry workloads.

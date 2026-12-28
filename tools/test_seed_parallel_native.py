@@ -96,13 +96,20 @@ def force_reverse_completion(ir):
     # The three-element fixtures fail at view positions one and two.
     # In this separate instrumented run, delay the earlier job until
     # the later one actually sets the stop bit. Bound the test wait.
-    entry = b"run:\n  store i32 %index, ptr %record"
+    # The checked policy calls the private invokeJob operation. Keep
+    # the test-only batch length local to each process for pool reuse.
+    local = b"  %context = alloca %BatchWorker"
+    assert ir.count(local) == 1
+    ir = ir.replace(local, b"  store i64 %n, ptr @testCount\n"+local)
+    ir += b"\n@testCount = internal global i64 0\n"
+    entry = b"  store i32 %index, ptr %record"
     assert ir.count(entry) == 1
-    return ir.replace(entry, b"""run:
+    return ir.replace(entry, b"""  %claims = extractvalue %BatchWorker %args, 4
+  %n = load i64, ptr @testCount
   %hold = icmp eq i32 %index, 1
   br i1 %hold, label %delay, label %invoke
 delay:
-  %poll = phi i64 [0, %run], [%nextPoll, %more]
+  %poll = phi i64 [0, %entry], [%nextPoll, %more]
   %current = load atomic i32, ptr %claims acquire, align 4
   %stopped = icmp slt i32 %current, 0
   br i1 %stopped, label %invoke, label %more
@@ -223,6 +230,31 @@ def inject(folder, exe, fault, workers, text):
         expected = f"T0007 at [{start},{end})\n".encode()
         assert (attempt.returncode, attempt.stdout, attempt.stderr) == (101, b"", expected), (
             fault, attempt, trace)
+
+
+def child_faults(folder, exe, text):
+    # The static program reads only in its three fresh children. Inject
+    # a fault into each child's first read, then verify reader closure,
+    # parent joins and the absence of publication on unsuccessful reads.
+    trace = folder / "child.log"
+    for fault in ("error=EINTR", "error=EIO", "retval=1"):
+        p = subprocess.run(["strace", "-f", "-qq", "-o", trace, "-e", "trace=read,close,wait4",
+                            "-e", f"inject=read:{fault}:when=1", exe], capture_output=True, timeout=15)
+        log = trace.read_text()
+        children = re.findall(r"^(\d+)\s+read\(.*INJECTED", log, re.M)
+        # strace can split a blocking call at a context switch.
+        children += re.findall(r"^(\d+)\s+<\.\.\. read resumed>.*INJECTED", log, re.M)
+        assert len(set(children)) == 3, log
+        for pid in children:
+            assert len(re.findall(rf"^{pid}\s+close\(", log, re.M)) == 2, log
+            assert re.search(rf"wait4\({pid},", log), log
+        if fault=="error=EINTR":
+            assert (p.returncode, p.stdout, p.stderr) == (0, b"0\n", b""), log
+        else:
+            start = text.index("parallel_")
+            stop = text.index(";", start)
+            assert (p.returncode, p.stdout, p.stderr) == (
+                101, b"", f"T0007 at [{start},{stop})\n".encode()), log
 
 
 def watch_output(ir, packed=False):
@@ -371,6 +403,7 @@ def exercise(folder, stream, tools):
                 # even when another worker has completed every job.
                 observed_ir = watch_output(isolated)
                 _, observed = compile_module(folder, "old-watch", observed_ir, level, tools)
+                child_faults(folder, observed, text)
                 marker = b"done:\n  call void @exit(i32 0)\n  unreachable\nerror:"
                 assert observed_ir.count(marker) == 1
                 abnormal = observed_ir.replace(marker, marker.replace(b"i32 0", b"i32 2"))
@@ -537,6 +570,44 @@ bool firstJoined(isize pid){#check(pid==17);return true;}
 bool neverJoin(isize pid){#check(false);return false;}
 bool checkLast(isize pid){#check(pid!=19);return false;}
 bool failJoin(isize pid){return false;}
+usize fakeClaim(usize job){return job;}
+bool noInvoke(usize job,usize index){#check(false);return false;}
+bool cancelLast(usize job,usize index){#check(job==index && index==65535);return false;}
+void didCancel(usize job){#check(job==65535);}
+isize gateEOF(i32 fd){#check(fd==3);return 0;}
+isize gateError(i32 fd){#check(fd==3);return -5;}
+isize gateData(i32 fd){#check(fd==3);return 1;}
+isize noRead(i32 fd){#check(false);return 0;}
+bool writerOnly(i32 fd){#check(fd==4);return true;}
+void workers(){
+    #check(runClaims(0,0,fakeClaim,noInvoke,none));
+    #check(runClaims(65536,65536,fakeClaim,noInvoke,none));
+    #check(runClaims(65536,2147483648,fakeClaim,noInvoke,none));
+    #check(!runClaims(65536,65535,fakeClaim,cancelLast,didCancel));
+    #check(awaitStart(1,3,4,closeGood,gateEOF,fakeClaim)==1);
+    #check(awaitStart(0,3,4,closeGood,gateEOF,fakeClaim)==0);
+    #check(awaitStart(2,3,4,closeGood,gateEOF,fakeClaim)==0);
+    #check(awaitStart(1,3,4,failWriter,noRead,forbidden)==2);
+    #check(awaitStart(1,3,4,failReader,gateEOF,forbidden)==2);
+    #check(awaitStart(1,3,4,closeGood,gateError,forbidden)==2);
+    #check(awaitStart(1,3,4,closeGood,gateData,forbidden)==2);
+    usize maximum=18446744073709551615;
+    #check(validBatchRanges(0,0,0,false,false));
+    #check(validBatchRanges(65536,8,524296,false,false));
+    #check(!validBatchRanges(65537,8,600000,false,false));
+    #check(!validBatchRanges(maximum,8,16,false,true));
+    #check(!validBatchRanges(1,0,8,true,false));
+    #check(!validBatchRanges(1,8,0,false,true));
+    #check(validBatchRanges(3,13,16,true,false));
+    #check(!validBatchRanges(3,14,16,true,false));
+    #check(validBatchRanges(3,16,13,false,true));
+    #check(!validBatchRanges(3,16,14,false,true));
+    #check(!validBatchRanges(1,13,24,false,true));
+    #check(!validBatchRanges(1,24,13,true,false));
+    #check(validBatchRanges(1,maximum-1,8,true,false));
+    #check(!validBatchRanges(1,maximum,8,true,false));
+    #check(!validBatchRanges(1,8,maximum-7,true,false));
+}
 void joins(){
     i32[1] status=[0];
     #check(!reapChild(0,view_mut(status,0,1),neverWait));
@@ -611,6 +682,7 @@ i32 main(){
     memory();
     mappings();
     joins();
+    workers();
     #check(teamWidth(0,0,0)==17 && teamWidth(0,0,17)==17);
     #check(teamWidth(0,0,1)==0 && teamWidth(1,1,16)==1);
     #check(teamWidth(9,9,1)==1 && teamWidth(3,3,5)==3);
@@ -641,6 +713,9 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("claim-limit", POLICY_CASE.replace("65536,65536,fakeClaim", "65537,65536,fakeClaim")),
+        ("cancel-publish", POLICY_CASE.replace("cancelLast,didCancel", "cancelLast,none")),
+        ("reader-close", POLICY_CASE.replace("closeGood,gateError", "writerOnly,gateError")),
         ("isolated-cleanup", POLICY_CASE.replace("openGate,failJoin", "openGate,checkLast")),
         ("pool-cleanup", POLICY_CASE.replace("failReader,closeGood,firstJoined", "failReader,closeGood,neverJoin")),
         ("wrong-size", POLICY_CASE.replace("true,8440,badRead,sameSize", "true,8448,badRead,sameSize")),
@@ -656,7 +731,7 @@ def checked_policy(folder, stream, tools):
         status = 0 if name == "ok" else 101
         reference = run(ZERO, "run", src, "--print-result", status=status)
         if status:
-            trap = b"T0004" if name == "bad-records" else b"T0003"
+            trap = b"T0004" if name in ("bad-records", "claim-limit") else b"T0003"
             assert reference[1].startswith(trap + b" at [")
         else:
             assert reference == (b"42\n", b"")
@@ -669,20 +744,25 @@ def checked_policy(folder, stream, tools):
 
     # Regeneration is C100-only. Compare the exact checked module with
     # the functions embedded in the standalone emitter. The sole edit
-    # to these functions is namespacing the twenty definition symbols.
+    # to these functions is namespacing the twenty-three definition symbols.
     seed = (ROOT / "compiler/seed.c100").read_bytes()
     pack_ir = command([stream, "--compiler"], source)
     _, pack = compile_module(folder, "pack", pack_ir, 0, tools)
     joined = seed + b"\0" + pack_ir
-    assert command([pack, "--check-modules"], joined) == b""
-    assert command([pack, "--modules"], joined) == seed
+    framed = joined + b"\0END1"
+    assert command([pack, "--archive"], b"PKC1" + framed) == b""
+    assert command([pack, "--archive"], b"PKE1" + framed) == seed
+    # Only the trusted packer reads framed pairs. Normal compiler input,
+    # including --modules, still stops at 2 MiB.
+    assert command([stream, "--archive"], b"PKC1"+framed, 2) == b""
+    assert command([stream, "--modules"], b"x"*2097153, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 20
+    assert len(definitions) >= 23
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks"}
-    modules = [(emitted, {"queue", "reaps", "stops"}),
-               (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates"}),
+    modules = [(emitted, {"queue", "reaps", "stops", "works"}),
+               (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates", "works", "doors"}),
                (command([stream, "--async", "test"], job), roles)]
     for flag, extra in (("--stdin", set()), ("--input-file", {"files"}), ("--input-tcp", {"socks"})):
         unit = command([stream, "--async", "test", flag], job)
@@ -695,26 +775,41 @@ def checked_policy(folder, stream, tools):
     arena = b"module region;i32 main(){arena a{auto p=alloc(a,42);}return 0;}"
     modules.append((command([stream, "--print-result"], arena), set()))
     prefixes = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4
-                + ["reads"] * 2 + ["files", "socks", "cells", "reaps", "gates", "stops"])
+                + ["reads"] * 2 + ["files", "socks", "cells", "reaps", "gates", "stops"]
+                + ["works", "works", "doors"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         for module, role in modules:
             assert module.count(expected) == (prefix in role)
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
-              b"reap", b"gate", b"stop")
+              b"reap", b"gate", b"stop", b"work", b"door")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
+    pair = compact + b"\0" + pack_ir + b"\0END1"
+    assert command([pack, "--archive"], b"PKE1"+pair) == stale
+    assert command([pack, "--archive"], b"PKC1"+pair, 1) == b""
+    for broken in (pair, b"PKX1"+pair, b"PKC1", b"PKE1"+pair[:-1], b"PKC1"+pair[:-5],
+                   b"PKC1"+compact[:-1]+b"\0"+pack_ir+b"\0END1",
+                   b"PKC1"+compact+b"\0"+pack_ir[:-1]+b"\0END1",
+                   b"PKC1"+pair+b"x", b"PKC1"+compact+b"\0"+pack_ir[:pack_ir.index(definitions[22])]+b"\0END1",
+                   b"PKE1"+pair.replace(b"END1", b"STOP"), b"PKE1"+pair+b"\0END1",
+                   b"PKC1"+b"x"*2097153+pair, b"PKC1"+b"x"*8388605):
+        assert command([pack, "--archive"], broken, 2) == b""
     for i, literal in ((0, b"65536"), (5, b"4096"), (7, b"1048576"), (9, b"18446744073709551615"),
                        (13, b"11"), (14, b"32768"), (15, b"2147483647"), (16, b"1055"),
-                       (17, b"2147483647"), (18, b"16"), (19, b"512")):
+                       (17, b"2147483647"), (18, b"16"), (19, b"512"), (20, b"65536"),
+                       (21, b"65536"), (22, b"512")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
+        if i==22:
+            assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
             assert command([pack, "--modules"], malformed + b"\0" + pack_ir, 2) == b""
     foreign = pack_ir.replace(definitions[1], definitions[1].replace(b"@guard", b"@f123", 1))
+    assert command([pack, "--archive"], b"PKC1"+compact+b"\0"+foreign+b"\0END1", 2) == b""
     for malformed in (compact, compact + b"\0", compact + b"\0" + foreign,
                       compact + b"\0" + pack_ir + b"\0other",
                       compact + b"\0" + pack_ir[:pack_ir.index(definitions[16])],
