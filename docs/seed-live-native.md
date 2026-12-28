@@ -158,6 +158,29 @@ process. A fixed binary packet transports validated arguments and returns
 a scalar or trap. No user command text becomes source, LLVM syntax or a
 shell command.
 
+## Ordered map calls
+
+A native live function can call `parallel_map` and `parallel_try_map`
+with checked scalar views and a named, pure, terminating worker.
+These calls use serial native execution even with a larger valid worker
+count. The [static native backends](seed-parallel-map.md) can run jobs
+in separate processes.
+
+The call validates both lengths, disjoint ranges and a width of 1 to
+16, including on empty inputs. A private stack interval holds one cell
+per result. The worker enters at the caller's next depth. Each item
+consumes the same call and staging instructions as the interpreter,
+in addition to the worker body. A failing item or `None` ends the loop
+without publishing any element. Only a complete batch copies the staged
+range to the destination.
+
+A checked direct call identifies the worker by its declaration ordinal.
+A patch can change the worker while retaining the caller, and a changed
+caller can link to a retained worker. Each invocation keeps one immutable
+image until it returns or traps. Tests change each side independently,
+check the trap range after relocation and verify that a rejected proof
+leaves the prior pairing callable.
+
 ## Stack loans and scoped arenas
 
 Both live engines accept checked shared and mutable borrows of locals and

@@ -145,8 +145,10 @@ both optimization settings. Keep timing separate from CI correctness.
   order, cleanup and synchronous joins without the C worker runtime.
 - [x] Run both maps in the standalone live interpreter. Retain the active
   task's generation, stage outputs and reject a worker with a failed proof.
-- [ ] Support native live maps and preserve worker generation lifetime
-  across pooled dispatch and replacement.
+- [x] Check serial [native live maps](seed-live-native.md#ordered-map-calls)
+  against the live interpreter, including caller and worker replacement.
+- [ ] Preserve worker generation lifetime across pooled live dispatch
+  and replacement.
 - [x] Read from [one inherited TCP connection](tcp.md) and expose [virtual ticks](tasks.md#observing-virtual-time) for deadline checks.
 - [ ] Extend checked transfer and sharing beyond scalar batches to parallel
   task scopes. Test ordered results, mandatory joins, cancellation,

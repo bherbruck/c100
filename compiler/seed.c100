@@ -9385,7 +9385,6 @@ void vmExpr(i32 t, i32 depth) {
         return;
     }
     if (op == BATCH) {
-        if (liveMode() && liveNative()) { reject(700,t); }
         i32 output = io_get(NEXT,b);
         i32 worker = io_get(NEXT,output);
         vmExpr(b,depth+1);
@@ -11724,12 +11723,127 @@ void nativeLocalHeader(i32 s,i32 id) {
     /* (i32 %depth, i32 %outer, i32 %a, i32 %b) nounwind comdat($fn */ irText6(8127749562200552616,2684367060838593652,3734189321175775983,3632053055931371570,7992692460133847712,7267612542294013175); irText(3807027804769); irNum(id); /* ) {\n */ irText(22990889);
 }
 
+// Keep the map, checked direct worker call and result staging together.
+// Each iteration replaces one VM_CALL and one VM_STAGE, including both
+// fuel debits. Use the worker ordinal so earlier callers can be reused.
+void nativeMap(i32 pc) {
+    i32 t=io_get(VM_SITE,pc);
+    i32 worker=io_get(VM_ARG,pc+1);
+    if (io_get(VM_OP,pc+1)!=VM_CALL || io_get(VM_OP,pc+2)!=VM_STAGE ||
+        io_get(VM_SITE,pc+1)!=t || io_get(VM_SITE,pc+2)!=t ||
+        kind(worker)!=ID || !terminating(worker)) { reject(700,t); }
+    if (io_get(VM_HIGH,worker)==1) { set(VM_HIGH,worker,2); }
+    /* call void @livemap(ptr @fn */ irText4(59601991539306723,61809830482940004,36173482891556961,14182); irNum(io_get(VM_MID,worker));
+    /* , i32 %next */ irText2(62088335639334956,1916005); nativeFlag(valueType(t)!=VOID); nativeEndCall(t);
+    nativePC(pc+3);
+}
+
+// A live call executes one worker at a time. The result area lies
+// above the borrowed views and below the worker's argument. A failed
+// precondition exits the call process before any destination writes.
+void nativeMapRuntime() {
+    //|define void @livemap(ptr %worker, i32 %depth, i1 %cancellable, i32 %a, i32 %b) {
+    //|entry:
+    //|  %widthPtr = call ptr @pop()
+    //|  %request = load i64, ptr %widthPtr
+    //|  %dstPtr = call ptr @pop()
+    //|  %out = load i64, ptr %dstPtr
+    //|  %srcPtr = call ptr @pop()
+    //|  %in = load i64, ptr %srcPtr
+    //|  %first = load i32, ptr @sp
+    //|  %requested = sub i64 %request, 1
+    //|  %width = icmp ult i64 %requested, 16
+    //|  %count = trunc i64 %in to i32
+    //|  %capacity = trunc i64 %out to i32
+    //|  %same = icmp eq i32 %count, %capacity
+    //|  %bound = icmp ule i32 %count, 65536
+    //|  %lengths = and i1 %same, %bound
+    //|  %source = lshr i64 %in, 32
+    //|  %target = lshr i64 %out, 32
+    //|  %n = zext i32 %count to i64
+    //|  %srcEnd = add i64 %source, %n
+    //|  %dstEnd = add i64 %target, %n
+    //|  %before = icmp ule i64 %srcEnd, %target
+    //|  %after = icmp ule i64 %dstEnd, %source
+    //|  %separate = or i1 %before, %after
+    //|  %shape = and i1 %lengths, %separate
+    //|  %valid = and i1 %shape, %width
+    //|  call void @guard(i1 %valid, i32 6, i32 %a, i32 %b)
+    //|  %stage = add i32 %first, 2
+    //|  %top = add i32 %stage, %count
+    //|  %fits = icmp ult i32 %top, 262144
+    //|  call void @guard(i1 %fits, i32 10, i32 %a, i32 %b)
+    //|  %src = trunc i64 %source to i32
+    //|  %dst = trunc i64 %target to i32
+    //|  %empty = icmp eq i32 %count, 0
+    //|  br i1 %empty, label %complete, label %loop
+    //|loop:
+    //|  %i = phi i32 [0, %entry], [%next, %save]
+    //|  store i32 %top, ptr @sp
+    //|  call void @words(i32 %src, i32 %i, i32 1, i1 true, i32 %a, i32 %b)
+    //|  call void @tick(i32 %a, i32 %b)
+    //|  call void %worker(i32 %depth, i32 %a, i32 %b)
+    //|  call void @tick(i32 %a, i32 %b)
+    //|  br i1 %cancellable, label %tag, label %save
+    //|tag:
+    //|  %tagPtr = call ptr @pop()
+    //|  %flag = load i64, ptr %tagPtr
+    //|  %some = icmp ne i64 %flag, 0
+    //|  br i1 %some, label %save, label %stop
+    //|save:
+    //|  %payload = call ptr @pop()
+    //|  %cell = call ptr @slot(i32 %stage, i32 %i)
+    //|  call void @copy(ptr %cell, ptr %payload)
+    //|  %next = add i32 %i, 1
+    //|  %done = icmp eq i32 %next, %count
+    //|  br i1 %done, label %commit, label %loop
+    //|commit:
+    //|  call void @words(i32 %dst, i32 0, i32 %count, i1 false, i32 %a, i32 %b)
+    //|  br label %complete
+    //|complete:
+    //|  store i32 %first, ptr @sp
+    //|  br i1 %cancellable, label %result, label %return
+    //|stop:
+    //|  store i32 %first, ptr @sp
+    //|  %index = zext i32 %i to i64
+    //|  br label %result
+    //|result:
+    //|  %value = phi i64 [%n, %complete], [%index, %stop]
+    //|  %ok = phi i64 [1, %complete], [0, %stop]
+    //|  %slot = call ptr @push(i32 %a, i32 %b)
+    //|  store i64 %value, ptr %slot
+    //|  %status = call ptr @push(i32 %a, i32 %b)
+    //|  store i64 %ok, ptr %status
+    //|  br label %return
+    //|return:
+    //|  ret void
+    //|}
+    irBlob(7020483366560856771,14115601108503624816,7185321261493941360,2982197012373411725,9773226281193339680,14537766177548315511,8181500829383159952,12355527200971515253,10764877488578390132,2950544473043535184,11999527246989592488,8247083821901583716);
+    irBlob(17469622150762942563,8333496468241885224,7594906300862980978,752228400049067378,17344089377951812231,10765139614817542773,12999768604198565762,10765139614817547480,8026407438832992946,10858007038282790111,8097863036637731104,12638190743961843910);
+    irBlob(9730747008090928495,8026439183728730483,13314452911953966303,12998760093985475193,9400383991735107445,7820230505855792438,7257420453297547168,8026169236577678238,8247620834576458975,12642281948933875043,16627699422574969494,8462175130765978761);
+    irBlob(8829710070713188980,2338739776018150606,4999965851823802073,8030955407156012142,9730711640191758965,7249257614646023524,9730711642362180783,12663970096589727074,8407767979120620147,13030152190953187009,7236798159172648821,9796564432685331374);
+    irBlob(11432257824758982003,15305027787063453026,9900442919510443786,7526754815957689527,786935248388861555,8331207100133539463,8406944720327041384,13940162569270659688,13991747251894072932,10774765776199083062,7395865627965351777,15674508240141775465);
+    irBlob(7449399787647568240,9730718447882710629,15682506801523439718,3761685680488612464,7260213163829007114,13991685378164142518,9775171724242071601,12638190743960384115,15645616583281569651,16106430917090151054,10293294598792195939,11811105039653897994);
+    irBlob(7334067473502662499,13809566306002367653,11669562254816025500,6611963100218878343,6593935580938153520,8530226362337619493,13722707362744786277,12067394808869187699,7165916953053655908,2347549897989581284,12133511455184352645,13144709241996551315);
+    irBlob(11859007386488504460,10139485587488866536,16456685650669781888,7163385323636107362,12133511453509203563,11222855429949711303,17615374141662650740,7449363384524824948,2950544473043535184,11999527191590635432,8324634003913531764,7399244238940368239);
+    irBlob(7885648774700361615,10780321692156926821,9773204225486162674,8111204758879560048,13865612811384137970,9262979145568325833,10639870549337530773,10188264382730076068,9775293310463682156,7612038410080145006,11811083318916020098,8421572302125452910);
+    irBlob(8026429822008084234,7136783318258314605,18421010698645368175,7241942916059670391,16100197024594537621,7310339890901953652,11034023219922493924,8026270629250821987,7594938079800770469,7189726808214771058,8325638108331467703,751664038154040536);
+    irBlob(8244233447198028437,14093600562808602261,2335577603843983736,8325635226970261209,11634161728153613528,7595444506975403655,11920856339496430214,14093493158861970623,17548005871690559096,12552071499473252489,6593935732235399011,8324633834835783216);
+    irBlob(8319679653799294109,12133511453509203560,11345594840977944561,13867557126131878516,10139406456172089545,17559519177656787328,2357927370917909926,8489296767076389017,755772307735146098,0,0,0);
+}
+
+void nativeMapReference() {
+    //|declare void @livemap(ptr, i32, i1, i32, i32)
+    irBlob(7909566690366564708,3212241423371628641,2827889806,0,0,0,0,0,0,0,0,0);
+}
+
 void nativeInstruction(i32 pc,i32 s) {
     i32 op = io_get(VM_OP,pc);
     i32 arg = io_get(VM_ARG,pc);
     i32 t = io_get(VM_SITE,pc);
     /* pc */ irText(12784); irNum(pc); /* :\n */ irText(1338);
     nativeTick(t);
+    if (op==VM_MAP) { nativeMap(pc); return; }
     if (op == VM_RETURN) {
         if (io_get(VM_FRAME,LIVE_BORROW_OWNER)==s) { /* call void @unlend(i32 %depth)\n */ irText4(7265361395332100323,2939086041532686368,8422178951854332393,169192); }
         /* store i32 %base, ptr @sp\n */ irText3(3632053071269067379,8088661946212586144,47859760642420);
@@ -11846,6 +11960,7 @@ void nativeFunction(i32 s) {
     nativePC(pc);
     while (io_get(VM_OP,pc) != VM_RETURN) {
         nativeInstruction(pc,s);
+        if (io_get(VM_OP,pc)==VM_MAP) { pc=pc+2; }
         pc = pc+1;
     }
     nativeInstruction(pc,s);
@@ -11975,10 +12090,11 @@ void nativeGeneration() {
         local=io_get(LINK,local);
     }
     if (nativePlan(count,patch) == 0 && patch) { return; }
-    if (patch) { nativeReferences(); }
+    if (patch) { nativeReferences(); nativeMapReference(); }
     else {
         irPrelude0(); irPrelude1(); irPrelude2();
         nativeRuntime();
+        nativeMapRuntime();
         nativeThinRuntime();
         // A later edit may introduce the first FP operation. Keep one
         // runtime copy across all generations, including integer starts.

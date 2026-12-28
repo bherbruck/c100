@@ -2158,6 +2158,82 @@ def loan_session(args):
                 proc.kill()
 
 
+def map_reload(exe, source, tools):
+    """Both direct engines must keep the current worker and caller paired."""
+    from test_seed_parallel_native import cases
+
+    for name, text, expected in cases():
+        source.write_text(text)
+        lines = "call main\nquit\n"
+        result = batch(native(exe, source, tools), lines)
+        assert result[0]["native"], (name, result)
+        reference = batch([exe, "--live", source], lines)
+        assert result[1:] == reference[1:], (name, result, reference)
+        assert result[1].get("trap", result[1].get("value")) == expected, name
+
+    # The map loop must charge both the call and staging instruction
+    # for each item, even when the worker itself does no arithmetic.
+    fuel = """module fuel;
+#pure #terminates i32 keep(i32 n){return n;}
+i32 spin(){
+    auto input=[2,4,6];
+    auto output=[1,3,5];
+    while(true){
+        parallel_map(view(input,0,3),view_mut(output,0,3),keep,2);
+    }
+    return 0;
+}
+"""
+    source.write_text(fuel)
+    lines = "call spin\nquit\n"
+    trap = batch(native(exe, source, tools), lines)[1]
+    assert trap == batch([exe, "--live", source], lines)[1]
+    assert trap["trap"] == "T0010" and fuel[trap["start"]:trap["end"]].startswith("parallel_map")
+
+    original = """module live_batch;
+#pure #terminates i32 inc(i32 n) #requires(n<90){return n+1;}
+i32 run(i32 x){
+    auto a=[0,x,2];auto b=[0,0,0];
+    parallel_map(view(a,0,3),view_mut(b,0,3),inc,3);
+    return b[1];
+}
+i32 twice(i32 n){return run(run(n));}
+"""
+    for compiled in (False, True):
+        args = native(exe, source, tools) if compiled else [exe, "--live", source]
+        source.write_text(original)
+        with loan_session(args) as ask:
+            def reload(rev, text, emitted):
+                source.write_text(text)
+                row = ask(f"reload {rev}")
+                assert row["ok"] and row["revision"] == rev+1, row
+                if compiled:
+                    assert row["native_emitted"] == emitted and row["native_reused"] == 3-emitted, row
+
+            assert ask("step twice")["value"] == 2
+            changed = original.replace("n+1", "n+2")
+            reload(1, changed, 1)
+            assert ask("step twice")["value"] == 6
+            # Rebuild just the caller, forwarding the existing worker.
+            shifted = changed.replace("inc,3", "inc,1")
+            reload(2, shifted, 1)
+            assert ask("call twice 38")["value"] == 42
+            source.write_text(shifted.replace("n+2", "n+2147483647"))
+            rejected = ask("reload 3")
+            assert not rejected["ok"] and rejected["diagnostics"][0]["code"] == "E0700", rejected
+            assert ask("call run 40")["value"] == 42
+            trap = ask("call twice 89")
+            assert trap["trap"] == "T0004"
+            assert shifted[trap["start"]:trap["end"]] == "#requires(n<90)"
+            bad_width = shifted.replace("inc,1", "inc,17")
+            reload(3, bad_width, 1)
+            failed = ask("step twice")
+            assert failed["trap"] == "T0006", failed
+            assert bad_width[failed["start"]:failed["end"]].endswith("inc,17)")
+            reload(4, shifted, 1)
+            assert ask("step twice")["value"] == 10
+
+
 def loan_reload(exe, source, tools):
     from test_seed_native import ZERO
 
@@ -2376,6 +2452,7 @@ def exercise(exe, folder, tools):
     count = differential(exe, source, tools)
     heap_calls(exe, source, tools)
     heap_reload(exe, source, tools)
+    map_reload(exe, source, tools)
     stack_loans(exe, source, tools)
     loan_reload(exe, source, tools)
     tagged_callbacks(exe, source, tools)
@@ -2413,6 +2490,7 @@ def main():
         _, optimized = compile_module(folder, "guest-O2", variant, 0, tools)
         borrowed_gate(optimized, folder, tools)
         thin_gate(optimized, folder, tools)
+        map_reload(optimized, folder / "guest.c100", tools)
         loan_reload(optimized, folder / "guest.c100", tools)
         tagged_reload(optimized, folder / "guest.c100", tools)
         borrowed_reload(optimized, folder / "guest.c100", tools)

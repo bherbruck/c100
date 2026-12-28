@@ -217,13 +217,14 @@ inherits process and descriptor limits. It requires Linux support for
 `mmap`, `munmap`, `fork`, `socketpair`, `read`, `sendto`, `shutdown`,
 `close`, `wait4` and `exit`. There is no timeout for a stopped worker.
 
-The live interpreter runs both map operations serially. A map completes
+Both the live interpreter and [native live engine](seed-live-native.md#ordered-map-calls)
+run both map operations serially. A map completes
 before its caller returns or suspends. The active task pins its generation
 until completion, and a failed reload leaves the old worker and caller
 available. Tests cover cancellation before a later trap, an invalid edit
 to a worker proof, heap-backed views and a call while a task is suspended.
-Native live maps remain unsupported. Static native programs use a single
-immutable generation for all workers until shutdown.
+Native edits can reuse an unchanged caller or worker. A static native
+program uses one immutable generation for all workers until shutdown.
 
 ### Checked scheduling policy
 
