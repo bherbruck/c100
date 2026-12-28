@@ -39,10 +39,21 @@ direct=build/c100-ir-linux-x86_64/bin
 python3 tools/test_seed_parity.py --zero build/c100 --stream "$direct/c100-ir" \
     --cli "$direct/c100" --require-parity --compare-vm --compare-native --verify-llvm "$(command -v opt)" \
     --baseline docs/check-parity.json --report build/check-parity.json
+python3 tools/test_seed_parity.py --imports --zero build/c100 --cli "$direct/c100" \
+    --require-parity --report build/import-parity.json
 ```
 
-The [recorded report](check-parity.json) lists the remaining differences
-and the SHA-256 of each input. The corpus digest covers the concatenated
+The second command checks imported graphs. It probes every installed
+standard module, stages examples with local dependencies, then pairs
+static module literals with each possible dependency from the same
+Python test file. Some combinations are intentionally invalid or
+incomplete. Each graph runs in a fresh directory. The test compares
+acceptance, revision and the first error's code, file and byte range.
+It executes no application code. The report records a corpus digest,
+counts by source group and the input origin of every difference.
+
+For the first command, the [recorded report](check-parity.json)
+lists the remaining differences and the SHA-256 of each differing input. The corpus digest covers the concatenated
 binary digests of the unique inputs in scan order. Compare digests before
 comparing totals across versions. The inputs are static, import-free
 module literals from the Python validation sources. Some are deliberately

@@ -580,8 +580,11 @@ if __name__ == "__main__":
         args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     counts = report["counts"]
     if args.imports:
-        if (counts["unexpected acceptance"] or not counts["rejected"] or
-                any(not group["accepted"] for group in report["groups"].values())):
+        groups = report["groups"]
+        if (counts["unexpected acceptance"] or groups["std"]["accepted"] < 25
+                or groups["example"]["accepted"] < 43
+                or groups["literal"]["accepted"] < 265
+                or groups["literal"]["rejected"] < 390):
             raise SystemExit("Unexpected acceptance or insufficient imported graph coverage")
     elif counts["unexpected acceptance"] or counts["accepted"] < 440 or counts["rejected"] < 60:
         raise SystemExit("Unexpected acceptance or insufficient corpus coverage")
