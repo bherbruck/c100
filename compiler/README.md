@@ -684,11 +684,31 @@ i32 main() {
     build/stage3 build examples/generics.c100 -o build/seed-generics
     build/seed-generics
 
-Write the type arguments directly after the function name. The seed
-supports scalars, enums, structs, fixed arrays and tagged values as type
-arguments. A template can use `T` in a signature such as `slice<T>`,
-subject to the same restrictions as the equivalent concrete declaration.
-Borrowed values, callbacks and `void` cannot be type arguments. The seed
+Apply explicit type arguments to a named function. Parentheses may
+surround the name, its module qualifier or both. For example,
+`(library.first)::<Op>(left, right)` and
+`library.first::<Op>(left, right)` share a specialization.
+Scalars, enums, structs, fixed arrays, tagged values and thin function
+signatures can be type arguments. Use a callback alias or spell out
+a supported signature, including its guards and effects.
+
+```c100
+module invoke;
+type Op=fn(i32)->i32;
+i32 inc(i32 n){return n+1;}
+T id<T>(T x){return x;}
+i32 main(){
+    Op f=(id)::<Op>(inc);
+    return id::<fn(i32)->i32>(f)(41);
+}
+```
+
+Both calls to `id` use the same checked instance. A signature with
+different contracts, effects or async behavior selects another
+instance. Ordinary callback and storage restrictions apply to the
+concrete declaration. In particular, a template may use `slice<T>`
+only if `T` is a valid slice element. Borrowed values, capturing
+closures and `void` cannot be type arguments. The seed
 reserves `Option` and `Result` as type parameter names. A generic function
 cannot serve as `main`, replace a host stub or be used as a function value.
 
@@ -708,9 +728,10 @@ checks. This path supports synchronous templates, up to 128 nested parser
 levels and 128 operations in a single unparenthesized expression chain.
 [C API builds](../docs/seed-exports.md) allow unused templates alongside
 selected concrete exports. Some inline callback types and async templates
-remain outside this path. Use [stage zero](../docs/generics.md) for
-parenthesized callees, callable type arguments or additional diagnostics
-showing the instantiation chain.
+remain outside the unused-template parser. Nested callable signatures
+and direct callback payloads in tagged values still require
+[stage zero](../docs/generics.md), which also reports the instantiation
+chain in diagnostics.
 
 The limits are 32 type parameters per function, 48 instances along one
 expansion path and 1,024 instances per compilation. Each new instance

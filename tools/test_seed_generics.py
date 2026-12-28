@@ -113,6 +113,50 @@ i32 main(){
 """
 
 
+CALLABLES = """module ops;
+type Op=fn(i32)->i32;
+type Pure=fn(i32)->i32 #pure;
+#pure i32 inc(i32 n){return n+1;}
+T id<T>(T x){return x;}
+i32 invoke<T>(T f){return f(41);}
+i32 relay<T>(T f){return (invoke)::<T>((id)::<T>(f));}
+i32 main(){
+    Op f=((id))::<Op>(inc);
+    #check(f(41)==42);
+    #check(relay::<fn(i32)->i32>(f)==42);
+    #check(relay::<fn(i32)->i32 #pure>(inc)==42);
+    #check(id::<Pure>(inc)(41)==42);
+    return ((invoke))::<Op>(f);
+}
+"""
+
+# Resolve predicates before comparing aliases. Equal checked signatures
+# share an instance, distinct predicates must survive until conversion.
+GUARDS = """module ops;
+type Pos=fn(i32 n)->i32 #requires(n>0);
+type Big=fn(i32 n)->i32 #requires(n>1);
+T id<T>(T x){return x;}
+i32 one(i32 x) #requires(x>0){return x;}
+i32 two(i32 x) #requires(x>1){return x+1;}
+i32 main(){
+    #check(id::<Pos>(one)(1)==1);
+    #check(id::<Big>(two)(41)==42);
+    return id::<fn(i32 v)->i32 #requires(v>1)>(two)(41);
+}
+"""
+
+QUALIFIED = """module caller;
+import library;
+type F=fn(i32)->i32;
+i32 inc(i32 n){return n+1;}
+i32 main(){
+   #check((library.first)::<F>(inc,inc)(41)==42);
+   #check((library).first::<F>(inc,inc)(41)==42);
+   return ((library).first)::<fn(i32)->i32>(inc,inc)(41);
+}
+"""
+
+
 def params(n):
     names = ",".join(f"T{i}" for i in range(n))
     args = ",".join(["u8"] * n)
@@ -155,6 +199,23 @@ def exercise(tmp):
         path.write_text(text)
         compare(path, out)
 
+    path.write_text(QUALIFIED)
+    compare(path, out)
+    path.write_text(QUALIFIED.replace("library.first", "library.id"))
+    check(path, "E0301")
+
+    path.write_text(CALLABLES)
+    # Two ordinary functions. Each of id, invoke, relay has one pure
+    # and one ordinary instance, shared across named and inline uses.
+    assert compare(path, out).count(b"{p(") == 8
+    path.write_text(GUARDS)
+    assert compare(path, out).count(b"{p(") == 5
+    path.write_text(GUARDS.replace("<Big>(two)", "<Big>(one)"))
+    check(path, "E0400")
+    reject_build(path, out)
+    path.write_text(GUARDS.replace("(two)(41);", "(two)(1);"))
+    compare(path, out, 101, b"T0004")
+
     for clauses, arg, trap in [
         ("#requires(x>0)", 0, b"T0004"),
         ("#ensures(result==x)", 1, b"T0005"),
@@ -166,6 +227,13 @@ def exercise(tmp):
 
     for decl, code in [
         ("T id<T>(T x){return x;} i32 main(){return id(42);}", "E0400"),
+        ("T id<T>(T x){return x;} i32 main(){return (id)::<i32>(true);}", "E0400"),
+        ("void f<T>(){}void g(){(f)::<fn_ref(i32)->i32>();}", "E0500"),
+        ("type B=fn_ref(i32)->i32;void f<T>(){}void g(){(f)::<B>();}", "E0500"),
+        ("void f(){}void g(){((f))::<fn(i32)->i32>();}", "E0400"),
+        ("void f<T>(){}void g(){f::<u8,fn(i32)->i32>();}", "E0400"),
+        ("T id<T>(T x){return x;}void g(){auto n=1;auto f=id::<fn()->i32>(fn[n]()->i32{return n;});}", "E0400"),
+        ("void f<T>(T x){} i32 wrong(u8 x){return 0;} void g(){f::<fn(i32)->i32>(wrong);}", "E0400"),
         ("T id<T>(T x){return x;} void f(){auto g=id;}", "E0400"),
         ("T id<T,T>(T x){return x;}", "E0302"),
         ("T main<T>(){return 0;}", "E0400"),
@@ -223,7 +291,6 @@ def exercise(tmp):
             assert code.encode() in run(cc, "check", path, "--json", status=1).stdout
         reject_build(path, out)
     for decl in [
-        "type Callback=fn(i32)->i32;void f<T>(){}void g(){f::<Callback>();}",
         "void f<T>(){}void g(){f::<u16[257]>();}",
     ]:
         path.write_text("module limit;" + decl + "i32 main(){return 0;}")

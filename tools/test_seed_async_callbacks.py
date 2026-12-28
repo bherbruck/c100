@@ -6,6 +6,16 @@ from pathlib import Path
 from test_seed_async import BUILD, NO_TOOLS, SEEDS, STAGES, check, execute, run
 
 
+GENERIC = """module pipeline;
+T identity<T>(T x){return x;}
+type Op=async fn(i32)->i32 #effects(suspend);
+async i32 step(i32 x){await yield_now();return x+1;}
+async i32 answer(){
+    Op f=(identity)::<async fn(i32)->i32 #effects(suspend)>(step);
+    return await identity::<Op>(f)(41);
+}
+"""
+
 MATRIX = """module matrix;
 async i32 answer(){
     auto a=[[1,2,3],[4,5,42]];
@@ -308,7 +318,7 @@ def main():
         folder = Path(temp)
         src, exe = folder / "callbacks.c100", folder / "program"
         (folder / "workers.c100").write_text(WORKERS)
-        for source in (FORWARD, TABLE, GUARDS, PURE, LAMBDAS, LOANS, REPEAT, INLINE, MATRIX):
+        for source in (FORWARD, TABLE, GUARDS, PURE, LAMBDAS, LOANS, REPEAT, INLINE, MATRIX, GENERIC):
             src.write_text(source)
             execute(src, exe, "answer", 42)
             strict(src, "--async", "answer")

@@ -157,7 +157,7 @@ def library(folder, compiler, level, tools):
 
 
 def tasks(folder, compiler, level, tools):
-    from test_seed_async_callbacks import FORWARD, WORKERS
+    from test_seed_async_callbacks import FORWARD, GENERIC, WORKERS
 
     data = (ROOT / "examples/cancel.c100").read_bytes()
     src = folder / "race.c100"
@@ -181,6 +181,12 @@ def tasks(folder, compiler, level, tools):
     wide = b"module wide;async u32 answer(){await yield_now();return 4294967295;}"
     _, exe = compile_module(folder, "wide", command([compiler, *args], wide), level, tools)
     assert command([exe]) == b"4294967295\n"
+    src.write_text(GENERIC)
+    ir = command([compiler, *args], GENERIC.encode())
+    assert ir == command([SEEDS[-1], "emit-llvm", src, *args])
+    assert command([compiler, "--eval", "answer"], GENERIC.encode()) == b"42\n"
+    _, exe = compile_module(folder, "generic-task", ir, level, tools)
+    assert command([exe]) == b"42\n"
     bundle = FORWARD.encode() + b"\0" + WORKERS.encode()
     pin = command([compiler, "--lock"], bundle)
     ir = command([compiler, "--modules", *args], bundle)
@@ -220,10 +226,14 @@ def tasks(folder, compiler, level, tools):
 
 
 def specializations(folder, compiler, level, tools):
-    from test_seed_generics import AGGREGATES, RECURSION, APP, LIB, chain
+    from test_seed_generics import AGGREGATES, RECURSION, APP, LIB, CALLABLES, GUARDS, QUALIFIED, chain
 
     cases = [
         (AGGREGATES, 42),
+        (CALLABLES, 42),
+        (GUARDS, 42),
+        (GUARDS.replace("(two)(41);", "(two)(1);"), "T0004"),
+        (QUALIFIED, 42),
         (RECURSION, 42),
         ("module blank;void f<T>(){}i32 main(){return 42;}", 42),
         ("module library;pub T f<T>(T x){return unresolved(x);}i32 main(){return 42;}", 42),
@@ -265,11 +275,19 @@ def specializations(folder, compiler, level, tools):
         path.write_text(text)
         payload = text.encode()
         mode = "--print-result"
-        if text == app:
+        if text in (app, QUALIFIED):
             payload += b"\0" + LIB.encode()
             mode = "--modules-print-result"
         ir = command([compiler, mode], payload)
         assert ir == command([SEEDS[-1], "emit-llvm", path, "--print-result"])
+        if text == CALLABLES:
+            # Signatures from the source type argument remain visible
+            # after the declaration scope has been replaced.
+            report = command(["/bin/sh", "-c", 'exec "$1" --bindings 0 < "$4" 3< "$2" 4< "$3"',
+                              "bindings", compiler, folder, ROOT, path])
+            tuples = {tuple(row["typeArguments"]) for row in json.loads(report)["symbols"]
+                      if row.get("typeArguments")}
+            assert tuples == {("fn(i32)->i32",), ("fn(i32)->i32 #effects()",)}
         if text.startswith("module values;"):
             # Main and two concrete id functions.
             assert sum(line.startswith(b"define internal ") and b" @f" in line
@@ -285,6 +303,8 @@ def specializations(folder, compiler, level, tools):
         assert command([exe], status=status) == reference
     for data, code in (
         (chain(49), "E0400"),
+        (GUARDS.replace("<Big>(two)", "<Big>(one)"), "E0400"),
+        ("module err;void f<T>(){}i32 main(){(f)::<fn_ref(i32)->i32>();return 0;}", "E0500"),
         ("module err;T id<T>(T x){return x;}i32 main(){return id::<bool>(1);}", "E0400"),
         ("module err;void f<T>(){}i32 main(){f::<slice<u8>>();return 0;}", "E0500"),
         ("module err;void f<T>(){return +;}i32 main(){return 0;}", "E0100"),

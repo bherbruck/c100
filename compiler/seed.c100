@@ -1527,8 +1527,8 @@ void signatureType(i32 s) {
     while (n > 0) {
         i32 ty = namedType(t);
         // The caller's scope may no longer be visible when printing a
-        // callback array in a type argument. Retain only checked IDs.
-        if (navigating() && alias(s)) { set(VM_SIZE,t,ty); }
+        // callback type argument. Retain only checked IDs.
+        if (navigating() && (alias(s) || callbackToken(s))) { set(VM_SIZE,t,ty); }
         typeName(ty);
         if (callbackRef(ty)) { put(44); contextType(); }
         t = nextType(t);
@@ -3259,6 +3259,42 @@ i32 parallelBatch(i32 t) {
     return t;
 }
 
+// Consume an application only after checking the caller's lexical
+// binding again. Parentheses may surround the qualifier, the entire
+// name or both. They never turn arbitrary expressions into templates.
+i32 applyInstance(i32 t,i32 s,i32 site) {
+    if (s==0 || io_get(SYMBOL,s)!=TEMPLATE || io_get(RIGHT,site)!=s) { reject(400,t); }
+    i32 instance=io_get(LEFT,site);
+    save(CURSOR,io_get(OPERAND,site));
+    set(LEFT,t,instance);
+    set(VALUE,t,-instance);
+    return t;
+}
+
+i32 groupedInstance(i32 first,i32 name) {
+    if (kind(name)!=ID && kind(name)!=SLICE) { return 0; }
+    i32 last=name;
+    while (last-name<name-first && kind(last+1)==41) { last=last+1; }
+    i32 remaining=name-first-(last-name);
+    i32 member=name;
+    if (kind(last+1)==46 && kind(last+2)==ID) {
+        member=last+2;
+        last=member;
+        while (remaining>0 && kind(last+1)==41) { last=last+1; remaining=remaining-1; }
+    }
+    if (remaining!=0 || kind(last+1)!=APPLY) { return 0; }
+    i32 s=lookup(name);
+    if (member!=name) {
+        if (s==0 || io_get(SYMBOL,s)!=IMPORT) { reject(400,name); }
+        set(END,name,finish(member));
+        set(RIGHT,name,s);
+        s=lookupIn(member,io_get(SYMBOL,io_get(VALUE,s)));
+        if (s==0 || io_get(PUBLIC,s)==0) { reject(301,name); }
+    }
+    if (kind(name)==SLICE) { set(KIND,name,ID); }
+    return applyInstance(name,s,last+1);
+}
+
 i32 primary() {
     i32 t = at();
     i32 k = peek();
@@ -3279,6 +3315,8 @@ i32 primary() {
             if (name-t+reg(DEPTH) >= 128) { reject(100,name); }
             name = name+1;
         }
+        i32 selected=groupedInstance(t,name);
+        if (selected!=0) { return selected; }
         if (kind(name) == ID && kind(name+1) == 41 &&
             (floatOp(name) != 0 || (reg(CLAUSE) == 0 && batchName(name)))) {
             i32 last = name;
@@ -3392,14 +3430,7 @@ i32 primary() {
         if (s == 0) { reject(301, t); }
     }
     i32 tag = io_get(SYMBOL, s);
-    if (peek() == APPLY) {
-        if (tag != TEMPLATE || io_get(RIGHT, at()) != s) { reject(400, t); }
-        s = io_get(LEFT, at());
-        save(CURSOR, io_get(OPERAND, at()));
-        set(LEFT, t, s);
-        set(VALUE, t, -s);
-        return t;
-    }
+    if (peek() == APPLY) { return applyInstance(t,s,at()); }
     if (tag == ARENA) { reject(400, t); }
     if (tag == TYPE_ARG) { reject(301, t); }
     if (tag == TEMPLATE) { reject(400, t); }
@@ -24363,7 +24394,8 @@ void function(i32 pass) {
 
 // Named callback types accept data parameters, optionally named, and
 // data or void results. Collect them before parsing any signatures so
-// declarations may use a later alias. Bodies are checked in the final pass.
+// declarations may use a later alias. Check predicates before instance
+// comparison on generic graphs, with the other bodies otherwise.
 void callbackType(bool check) {
     expect(TYPE);
     i32 s = at();
@@ -25160,30 +25192,41 @@ bool sameInstance(i32 item, i32 s) {
     i32 count = io_get(ARITY, s);
     i32 i = 0;
     while (i < count) {
-        if (io_get(TYPE_BINDING, item + 2 + i * 2) != reg(ARG_BASE + i)) { return false; }
+        if (!sameSlot(io_get(TYPE_BINDING, item + 2 + i * 2), reg(ARG_BASE + i))) { return false; }
         i = i + 1;
     }
     return true;
 }
 
+// Scan backwards over a grouped name. Only the expression parser
+// can confirm that each closing parenthesis belongs to that name.
+i32 beforeGroups(i32 site) {
+    i32 name=site-1;
+    while (name>1 && kind(name)==41) { name=name-1; }
+    return name;
+}
+
 // The primary diagnostic for a bad generic target or expansion covers
 // the complete call, including an import qualifier if present.
 void badApplication(i32 site) {
-    i32 name = site - 1;
-    if (kind(name - 1) == 46) { name = name - 2; }
-    i32 i = site + 1;
-    while (kind(i) != 40) {
-        if (kind(i) == 0 || kind(i) == 59 || kind(i) == 125) { reject(100, i); }
-        i = i + 1;
+    i32 name=beforeGroups(site);
+    if (kind(name-1)==46) { name=beforeGroups(name-1); }
+    // Parentheses inside a callback type or contract do not begin
+    // the value argument list. Skip them before finding the call end.
+    save(CURSOR,site+1);
+    i32 depth=0;
+    while (true) {
+        if (peek()==0 || peek()==59 || peek()==125) { reject(100,at()); }
+        if (peek()==40) {
+            skipGroup();
+            if (depth==0) { break; }
+        } else {
+            if (peek()==60) { depth=depth+1; }
+            if (peek()==62 && depth>0) { depth=depth-1; }
+            advance();
+        }
     }
-    i32 depth = 1;
-    while (depth > 0) {
-        i = i + 1;
-        if (kind(i) == 0) { reject(100, i); }
-        if (kind(i) == 40) { depth = depth + 1; }
-        if (kind(i) == 41) { depth = depth - 1; }
-    }
-    fail(400, start(name), finish(i));
+    fail(400,start(name),finish(at()-1));
 }
 
 // A descriptor, one synthetic 'type Name' binding per argument, and a
@@ -25453,14 +25496,15 @@ void discoverCalls(i32 depth) {
         }
         if (k != APPLY) { advance(); continue; }
         i32 site = at();
-        i32 name = site - 1;
+        i32 name = beforeGroups(site);
         if (kind(name) != ID) { reject(400, site); }
         i32 s = lookup(name);
         if (kind(name - 1) == 46) {
-            i32 qualifier = lookup(name - 2);
+            i32 base=beforeGroups(name-1);
+            i32 qualifier = lookup(base);
             if (qualifier == 0 || io_get(SYMBOL, qualifier) != IMPORT) { reject(400, site); }
             s = lookupIn(name, io_get(SYMBOL, io_get(VALUE, qualifier)));
-            if (s == 0 || io_get(PUBLIC, s) == 0) { fail(301, start(name - 2), finish(name)); }
+            if (s == 0 || io_get(PUBLIC, s) == 0) { fail(301, start(base), finish(name)); }
         }
         if (s == 0) { reject(301, name); }
         if (io_get(SYMBOL, s) != TEMPLATE) { badApplication(site); }
@@ -25471,6 +25515,10 @@ void discoverCalls(i32 depth) {
         while (true) {
             i32 t = at();
             if (peek() == 62 || peek() == 44) { reject(100, t); }
+            if (peek()==FN || refWord(t) || inlineAsync(t)) {
+                inlineSignature();
+                save(CURSOR,t);
+            }
             if (count >= io_get(ARITY, s)) { fail(400, start(t), finish(typeEnd(t))); }
             // Depth growth while specializing another template is an
             // invalid application. Point at the whole triggering call.
@@ -25479,14 +25527,19 @@ void discoverCalls(i32 depth) {
             save(DIAGNOSTIC_SITE,0);
             if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { fail(500, start(t), finish(at() - 1)); }
             if (ty == VOID) { reject(400, t); }
-            if (!dataType(ty)) { reject(200, t); }
+            if (ty>=0 && !dataType(ty)) { reject(200, t); }
             // Even an unused type argument must fit the VM profile.
             // Checked concrete bodies use their own declaration tokens
             // as ordinary VM function and frame identities.
             if (interpreting()) { vmType(ty,t); }
             if (sequence(ty) || tagged(ty)) { ensureSequence(ty); }
             save(ARG_BASE + count, ty);
-            hash = (hash * 257 + ty % 1024) % 1024;
+            // Thin callback IDs are negative declaration tokens.
+            // Equal signatures may have different IDs. Hash arity and
+            // compare the complete checked signatures in sameInstance.
+            i32 key=ty;
+            if (ty<0) { key=io_get(ARITY,-ty); }
+            hash = (hash * 257 + key % 1024) % 1024;
             count = count + 1;
             if (peek() != 44) { break; }
             advance();
@@ -25948,11 +26001,12 @@ void resolveSequences() {
     }
 }
 
-void resolveAliases() {
+void resolveAliases(bool predicates) {
     while (peek() != 0) {
         if (peek() == TYPE) {
-            if (callbackToken(at() + 3)) { callbackType(false); }
+            if (callbackToken(at() + 3)) { callbackType(predicates); }
             else {
+                if (predicates) { skipType(); continue; }
                 i32 resolved = namedType(at() + 1);
                 if (interpreting()) { vmType(resolved,at()+1); }
                 skipType();
@@ -26003,7 +26057,7 @@ void checkBodies() {
         if (peek() == C_IMPORT) { importFunction(1); continue; }
         if (skipTemplate()) { continue; }
         if (peek() == TYPE || peek() == ENUM || peek() == STRUCT) {
-            if (peek() == TYPE && callbackToken(at() + 3)) { callbackType(true); }
+            if (reg(TEMPLATES)==0 && peek() == TYPE && callbackToken(at() + 3)) { callbackType(true); }
             else { skipType(); }
         } else {
             if (peek() == CONST) {
@@ -26014,7 +26068,7 @@ void checkBodies() {
     }
 }
 
-enum Phase { Types, Layouts, Definitions, Templates, Sequences, Aliases, Declarations, Calls, Bodies };
+enum Phase { Types, Layouts, Definitions, Templates, Sequences, Aliases, Declarations, Signatures, Calls, Bodies };
 
 void visitModules(Phase phase) {
     i32 m = reg(MODULE_HEAD);
@@ -26024,13 +26078,13 @@ void visitModules(Phase phase) {
         save(SCOPE, io_get(SYMBOL, m));
         save(CURSOR, io_get(ARITY, m));
         if (phase==Phase.Sequences || phase==Phase.Declarations ||
-            phase==Phase.Calls || phase==Phase.Bodies) { save(RETRY_SYNTAX,1); }
+            phase==Phase.Signatures || phase==Phase.Calls || phase==Phase.Bodies) { save(RETRY_SYNTAX,1); }
         if (phase == Phase.Types) { collectTypes(); }
         if (phase == Phase.Layouts) { resolveLayouts(false); }
         if (phase == Phase.Definitions) { resolveLayouts(true); }
         if (phase == Phase.Templates) { collectTemplates(); }
         if (phase == Phase.Sequences) { resolveSequences(); }
-        if (phase == Phase.Aliases) { resolveAliases(); }
+        if (phase == Phase.Aliases || phase == Phase.Signatures) { resolveAliases(phase==Phase.Signatures); }
         if (phase == Phase.Declarations) { collectDeclarations(); }
         if (phase == Phase.Calls) { discoverCalls(1); }
         if (phase == Phase.Bodies) { checkBodies(); }
@@ -41496,6 +41550,10 @@ void compile() {
     benchStamp(802);
     if (liveMode() && (!liveProject() || io_get(VM_FRAME,LIVE_MIXED)!=0)) { livePlan(); }
     benchStamp(803);
+    // Alias contracts can mention constants. Resolve them once those
+    // bindings are ready, before comparing any callback type arguments.
+    // Otherwise two pending predicates would both look like empty lists.
+    if (reg(TEMPLATES)!=0) { visitModules(Phase.Signatures); }
     visitModules(Phase.Calls);
     instantiate();
     save(ACCURACY_HEAD,0);
