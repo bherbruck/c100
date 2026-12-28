@@ -331,7 +331,40 @@ static Z endpoint(Term *x, bool upper, int *budget) {
             Term *v = f == x->a ? x->b : x->a;
             return mul(f->z,endpoint(v,f->z.sign > 0 ? upper : !upper,budget));
         }
-        return invalid;
+        /* A bilinear product takes its extrema at rectangle corners.
+         * Both dimensions can refer to the same value. Treating them as
+         * independent only widens the enclosure. */
+        {
+            Z a[2], b[2], best = invalid;
+            for (int i=0; i<2; ++i) {
+                a[i] = endpoint(x->a,i!=0,budget);
+                b[i] = endpoint(x->b,i!=0,budget);
+            }
+            for (int i=0; i<2; ++i) for (int j=0; j<2; ++j) {
+                Z product = mul(a[i],b[j]);
+                if (!product.sign) return invalid;
+                if (!best.sign || (upper ? smaller(best,product) : smaller(product,best)))
+                    best = product;
+            }
+            return best;
+        }
+    case S_DIV: case S_REM: {
+        /* Zero divisors and MIN/-1 have their own mandatory obligations.
+         * Truncation toward zero is monotone for a positive divisor.
+         * A negative divisor reverses the quotient order, but leaves
+         * the sign of the remainder determined by the dividend. */
+        if (x->b->op != S_NUM || !x->b->z.n) return invalid;
+        Z d = x->b->z;
+        Z a = endpoint(x->a,x->op==S_DIV && d.sign<0 ? !upper : upper,budget);
+        if (!a.sign) return invalid;
+        if (x->op == S_DIV) {
+            uint64_t q = a.n / d.n;
+            return q ? (Z){q,a.sign*d.sign} : zero;
+        }
+        if (upper ? a.sign<0 : a.sign>0) return zero;
+        Z limit = pos(a.n < d.n ? a.n : d.n-1);
+        return upper ? limit : neg(limit);
+    }
     default: return invalid;
     }
 }

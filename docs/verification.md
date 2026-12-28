@@ -90,8 +90,12 @@ steps. Ordinary symbolic verification has no default deadline.
 - Use signed magnitudes, integer type bounds, dominating comparisons and
   bounded linear elimination. Derivations that exceed the mathematical
   representation, row count, term count or expression budget are discarded.
-  Multiplication by small constants and bounds on nonnegative quotients
-  and remainders are supported. General nonlinear reasoning is incomplete.
+  [Endpoint checks](../tools/test_interval.py) bound products by all four
+  endpoint pairs. Division by a nonzero constant uses truncation toward
+  zero and reverses the endpoints for negative divisors. A remainder
+  has the dividend's sign or is zero and its magnitude is smaller than
+  the divisor's. Division by zero and signed minimum divided by −1 have
+  separate obligations. General nonlinear reasoning remains incomplete.
 - A direct integer array or slice store preserves the slice length and local scalar
   facts. Each element read gets a fresh value. Writes through pointers and
   calls with external writes still discard potentially aliased bindings.
