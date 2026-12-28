@@ -16,8 +16,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { BUILD, CHECK_ONLY, TOKENS, EMIT_C, WRITE_LOCK, C_HEADER, IMPORT_BUILD, EXPORT_BUILD };
-enum { MAX_BYTES = 2 * 1024 * 1024, MAX_ITEMS = 262144, BANKS = 12,
+enum { BUILD, CHECK_ONLY, TOKENS, EMIT_C, WRITE_LOCK, C_HEADER, IMPORT_BUILD, EXPORT_BUILD,
+       EMIT_LLVM, LLVM_BUILD };
+enum { MAX_BYTES = 2 * 1024 * 1024, MAX_ITEMS = 262144, BANKS = 13,
        PATH_BANK = 9, MAX_PATH = 4096, MAX_SOURCES = 1024 };
 typedef struct {
     const char *path;
@@ -74,19 +75,23 @@ static void decode(const char *hex) {
 }
 
 void c100_host_init(int argc, char **argv) {
-    if (argc < 3) fail("expected check, build, lock, tokens, c-header or emit-c followed by a file");
+    if (argc < 3) fail("expected check, build, lock, tokens, c-header, emit-c or emit-llvm followed by a file");
     if (!strcmp(argv[1], "check")) mode = CHECK_ONLY;
     else if (!strcmp(argv[1], "lock")) mode = WRITE_LOCK;
     else if (!strcmp(argv[1], "tokens")) mode = TOKENS;
     else if (!strcmp(argv[1], "emit-c")) mode = EMIT_C;
+    else if (!strcmp(argv[1], "emit-llvm")) mode = EMIT_LLVM;
     else if (!strcmp(argv[1], "c-header")) mode = C_HEADER;
     else if (strcmp(argv[1], "build")) fail("unrecognized command");
     input = argv[2];
-    int byte_source = 0;
+    int byte_source = 0, native = 0, opts = 0;
     for (int i = 3; i < argc; ++i) {
         if (!strcmp(argv[i], "--root") && i + 1 < argc && !root && *argv[i+1]) root = argv[++i];
-        else if (!strcmp(argv[i], "--json") && mode == CHECK_ONLY) json = 1;
-        else if (!strcmp(argv[i], "--print-result") && !print_result && mode == BUILD) print_result = 1;
+        else if (!strcmp(argv[i], "--native") && !native && mode == BUILD) native = 1;
+        else if (!strcmp(argv[i], "--json") && (mode == CHECK_ONLY ||
+                 (!json && (mode == BUILD || mode == EMIT_LLVM)))) json = 1;
+        else if (!strcmp(argv[i], "--print-result") && !print_result &&
+                 (mode == BUILD || mode == EMIT_LLVM)) print_result = 1;
         else if (!strcmp(argv[i], "--async") && !async_name && i + 1 < argc) {
             async_name = argv[++i];
             async_length = strlen(async_name);
@@ -122,12 +127,18 @@ void c100_host_init(int argc, char **argv) {
             bridge = argv[++i];
             if (strcmp(bridge, "bootstrap/host.c")) fail("expected --host bootstrap/host.c");
         } else if (!strcmp(argv[i], "--opt") && i + 1 < argc && mode == BUILD) {
+            ++opts;
             ++i;
             if (!strcmp(argv[i], "2")) opt = "-O2";
             else if (!strcmp(argv[i], "0")) opt = "-O0";
             else fail("expected --opt 0 or --opt 2");
         } else fail("invalid option");
     }
+    if (native) mode = LLVM_BUILD;
+    if (json && mode == BUILD) fail("--json needs check, emit-llvm or build --native");
+    if ((mode == EMIT_LLVM || mode == LLVM_BUILD) &&
+        (opts > 1 || bridge || adapter || api || c_object || nrequested || async_name || byte_source))
+        fail("invalid native options");
     if ((byte_source && !async_name) ||
         (print_result && script_length < 0) ||
         (async_name && (bridge || (mode != BUILD && mode != EMIT_C))))
@@ -138,7 +149,7 @@ void c100_host_init(int argc, char **argv) {
         fail("invalid C import options");
     if (bridge && (print_result || lock || mode == WRITE_LOCK || mode == C_HEADER)) fail("invalid host options");
     if (mode == WRITE_LOCK && (!output || !*output)) fail("lock requires -o PATH");
-    if (mode == BUILD && (!output || !*output)) fail("build requires -o PATH");
+    if ((mode == BUILD || mode == LLVM_BUILD) && (!output || !*output)) fail("build requires -o PATH");
     /* Linux /proc resolves the running image, including symlink launches.
      * Bootstrap's explicit host build runs from the trusted checkout while
      * assembling temporary stages outside the final installation layout. */
@@ -148,7 +159,18 @@ void c100_host_init(int argc, char **argv) {
     char *last = strrchr(install, '/');
     if (!last || (size_t)(last-install)+4 > sizeof install) fail("invalid installation path");
     strcpy(last, "/..");
-    if (output) {
+    if (mode == LLVM_BUILD) {
+        struct stat src, dest;
+        if (lstat(output, &dest)) {
+            if (errno != ENOENT) fail("invalid native output path");
+        } else {
+            const char *sources[] = {input, "/proc/self/exe", lock, NULL};
+            if (!S_ISREG(dest.st_mode)) fail("expected regular native output");
+            for (size_t i = 0; sources[i]; ++i)
+                if (!stat(sources[i], &src) && src.st_ino == dest.st_ino && src.st_dev == dest.st_dev)
+                    fail("output would overwrite native input");
+        }
+    } else if (output) {
         if (snprintf(header, sizeof header, "%s/compiler/seed_rt.h", bridge ? "." : install)
             >= (int)sizeof header) fail("installation path too long");
         struct stat src, dest;
@@ -179,7 +201,7 @@ void c100_host_init(int argc, char **argv) {
         prototypes = tmpfile();
         if (!prototypes) fail(strerror(errno));
     }
-    if (mode == BUILD || mode == EMIT_C) {
+    if (mode == BUILD || mode == EMIT_C || mode == EMIT_LLVM || mode == LLVM_BUILD) {
         stream = tmpfile();
         if (!stream) fail(strerror(errno));
     } else if (mode == TOKENS) stream = stdout;
@@ -203,6 +225,8 @@ int io_host(void) { return bridge != NULL; }
 /* Only a validated source span is compared with the requested entry.
  * Arguments never enter the generated C as identifiers or source text. */
 int io_async(int begin, int end) {
+    if (begin == -9 && end == -9 && (mode == EMIT_LLVM || mode == LLVM_BUILD))
+        return print_result;
     /* Seed-selected runtime dependencies. Only static compiler flags
      * and the installed headers can be requested through these tags. */
     if (begin == -4 && end == -4) {
@@ -768,6 +792,68 @@ static int compile_native(void) {
     return ok ? 0 : 2;
 }
 
+/* Both tools are trusted. Before publication check that they produced
+ * the expected Linux ELF file kinds and a static executable entry. */
+static int llvm_file(const char *path, unsigned type) {
+    struct stat st;
+    if (lstat(path, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    Elf64_Ehdr h;
+    int ok = fread(&h, sizeof h, 1, f) == 1 &&
+             !memcmp(h.e_ident, ELFMAG, SELFMAG) &&
+             h.e_ident[EI_CLASS] == ELFCLASS64 && h.e_ident[EI_DATA] == ELFDATA2LSB &&
+             h.e_machine == EM_X86_64 && h.e_type == type;
+    if (ok && type == ET_EXEC) {
+        int entry = 0;
+        ok = !access(path, X_OK) && h.e_phnum <= 128 && h.e_phentsize == sizeof(Elf64_Phdr) &&
+             h.e_phoff < (uint64_t)st.st_size && !fseek(f, (long)h.e_phoff, SEEK_SET);
+        for (unsigned i = 0; ok && i < h.e_phnum; ++i) {
+            Elf64_Phdr p;
+            ok = fread(&p, sizeof p, 1, f) == 1 && p.p_type != PT_INTERP && p.p_type != PT_DYNAMIC;
+            if (ok && p.p_type == PT_LOAD && (p.p_flags & PF_X) &&
+                p.p_offset <= (uint64_t)st.st_size && p.p_filesz <= (uint64_t)st.st_size - p.p_offset &&
+                h.e_entry >= p.p_vaddr && h.e_entry - p.p_vaddr < p.p_filesz) entry = 1;
+        }
+        ok = ok && entry;
+    }
+    return !fclose(f) && ok;
+}
+
+/* The seed supplies the entire IR module, including _start. Feed only
+ * that module to llc, then only its object to ld. No driver or sysroot. */
+static int compile_llvm(void) {
+    char *llc = getenv("C100_LLC"), *ld = getenv("C100_LD");
+    if (!llc || !*llc) llc = "llc";
+    if (!ld || !*ld) ld = "ld";
+    char *base = strdup(output);
+    if (!base) fail("out of memory");
+    char *slash = strrchr(base, '/');
+    if (slash) slash[1] = 0;
+    char parent[MAX_PATH], tmp[MAX_PATH], obj[MAX_PATH], exe[MAX_PATH];
+    if (!realpath(slash ? base : ".", parent)) fail("invalid output directory");
+    free(base);
+    if (snprintf(tmp, sizeof tmp, "%s/.c100-llvm-XXXXXX", parent) >= (int)sizeof tmp ||
+        strlen(tmp) + sizeof "/module.o" > sizeof obj) fail("output path too long");
+    if (!mkdtemp(tmp)) fail(strerror(errno));
+    strcat(strcpy(obj, tmp), "/module.o");
+    strcat(strcpy(exe, tmp), "/program");
+    char *lower[] = {llc, "-filetype=obj", opt[2] == '2' ? "-O=2" : "-O=0",
+                     "-mtriple=x86_64-unknown-linux-gnu", "-o", obj, "-", NULL};
+    char *linker[] = {ld, "-m", "elf_x86_64", "-static", "-e", "_start",
+                      "--fatal-warnings", "--build-id=none", "-o", exe, obj, NULL};
+    int ok = seed_cc(lower) && llvm_file(obj, ET_REL) &&
+             seed_cc(linker) && llvm_file(exe, ET_EXEC) && !rename(exe, output);
+    if (!ok) {
+        unlink(exe);
+        fputs("c100 seed: LLVM build or publication failed\n", stderr);
+    }
+    unlink(obj);
+    rmdir(tmp);
+    if (json) report(ok ? 0 : -1, 0, 0);
+    return ok ? 0 : 2;
+}
+
 int io_finish(void) {
     if ((lock || mode == WRITE_LOCK) && !lock_complete_ok) lock_failure();
     if (async_name && !has_tasks) return io_error(400, 0, 0);
@@ -781,11 +867,13 @@ int io_finish(void) {
     if (mode == WRITE_LOCK) publish_lock();
     if (mode == CHECK_ONLY) report(0, 0, 0);
     if (stream && fflush(stream)) fail("write failed");
-    if (mode == BUILD || mode == EMIT_C || mode == C_HEADER) {
+    if (mode == BUILD || mode == EMIT_C || mode == C_HEADER ||
+        mode == EMIT_LLVM || mode == LLVM_BUILD) {
         if (fseek(stream, 0, SEEK_SET)) fail("seek failed");
         if (mode == BUILD) return compile_native();
+        if (mode == LLVM_BUILD) return compile_llvm();
         int c;
-        while ((c = getc(stream)) != EOF) putchar(c);
+        while ((c = getc(stream)) != EOF) if (putchar(c) == EOF) fail("write failed");
         if (ferror(stream)) fail("read failed");
     }
     return fflush(stdout) ? 2 : 0;
