@@ -2548,6 +2548,7 @@ i32 construct(i32 t, i32 s) {
             }
             set(LINK, last, name);
             if (navigating()) { navUse(name,field); }
+            if (bindingIndex()) { bindingUseSpan(name,start(name),finish(value)); }
             set(RIGHT, name, value);
             set(VALUE, name, valueType(field));
             last = name;
@@ -2559,6 +2560,11 @@ i32 construct(i32 t, i32 s) {
     expect(125);
     set(END, t, finish(at() - 1));
     if (field != 0) { reject(400, t); }
+    if (bindingIndex()) {
+        i32 name=t;
+        if (kind(t+1)==46) { name=t+2; }
+        bindingUseSpan(name,start(t),finish(t));
+    }
     return t;
 }
 
@@ -3677,6 +3683,7 @@ i32 primary() {
         i32 ty = io_get(TYPE_BINDING, s);
         i32 member = lookupIn(name, io_get(ARITY, ty - ENUM_BASE));
         if (member == 0) { reject(301, t); }
+        if (bindingIndex()) { bindingUseSpan(name,start(t),finish(t)); }
         set(KIND, t, MEMBER);
         set(TYPE_BINDING, t, s);
         set(LEFT, t, member);
@@ -3908,6 +3915,7 @@ i32 tree(i32 min) {
             if (!recordType(ty) || reg(CLAUSE) != 0) { reject(400, dot); }
             i32 field = lookupIn(name, io_get(ARITY, ty - STRUCT_BASE));
             if (field == 0) { reject(301, dot); }
+            if (bindingIndex()) { bindingUseSpan(name,start(dot),finish(dot)); }
             set(LEFT, dot, a);
             set(RIGHT, dot, field);
             set(VALUE, dot, valueType(field));
@@ -24372,6 +24380,13 @@ void bindingFunction(i32 t,i32 s) {
     else { irNum(inferredBound(target)); }
 }
 
+// The binding report follows expression spans. Source selection in
+// the navigation stream still uses the identifier's own token range.
+void bindingUseSpan(i32 t,i32 first,i32 last) {
+    set(VM_LOW,t,first);
+    set(VM_HIGH,t,last);
+}
+
 void bindingRecord(i32 t,i32 s,i32 tag) {
     bool declaration=t==s || io_get(VM_OP,t)<0;
     i32 m=certOwner(s);
@@ -24386,17 +24401,20 @@ void bindingRecord(i32 t,i32 s,i32 tag) {
     while (i<io_get(VM_END,s)) { irByte(io_read(i)); i=i+1; }
     /* ","kind":" */ irText2(4198924365249156642,34); bindingKind(t,s,tag);
     /* ","start": */ irText2(2515765133463557666,58);
-    // The hosted index spans the module qualifier of an imported
-    // function, constant or type. Keep fields at their own name.
+    i32 end=last;
     if (declaration) { irNum(first); }
     else {
-        i32 begin=t;
-        if (m!=1 && (tag==12 || tag==14 || tag==23 || tag==10 || tag==26) &&
-            t>2 && kind(t-1)==46) { begin=t-2; }
-        irNum(io_get(VM_SITE,begin));
+        end=io_get(VM_HIGH,t);
+        if (end>0) { irNum(io_get(VM_LOW,t)); }
+        else {
+            i32 begin=t;
+            if (m!=1 && (tag==12 || tag==14 || tag==23 || tag==10 || tag==26) &&
+                t>2 && kind(t-1)==46) { begin=t-2; }
+            irNum(io_get(VM_SITE,begin));
+            end=io_get(VM_END,t);
+        }
     }
-    /* ,"end": */ irText(256282004640044);
-    if (declaration) { irNum(last); } else { irNum(io_get(VM_END,t)); }
+    /* ,"end": */ irText(256282004640044); irNum(end);
     /* ,"declaration": */ irText2(7054193264520925484,2002224149748); ivBool(declaration);
     /* ,"definition": */ irText2(8418278073991500076,15642376169); irNum(first-base);
     /* ,"definitionEnd": */ irText2(8418278073991500076,32804096528070633); irNum(last-base);
