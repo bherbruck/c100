@@ -201,3 +201,11 @@ and helper relocations at both optimization levels on both targets.
 [Direct IR and source tests](../tools/test_small_moves.py) cover overlap,
 unaligned offsets, self-copy, fallback and failed guards. See the
 [paired benchmark](../bench/move-results.md) for commands and limits.
+
+Before publishing an object the driver also checks the ELF64 target and
+ordinary static symbol table. It rejects undefined entries, including weak
+references, after the reserved null entry. This catches unexpected compiler
+library calls even on a different supported Clang version. A malformed,
+stripped, extended-index or dynamic symbol table fails the build and leaves
+the previous object in place. This is a check on a trusted backend's output,
+not a general ELF verifier.

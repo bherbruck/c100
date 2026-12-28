@@ -142,15 +142,80 @@ bool core_profile(Context *c, Program *p) {
     return true;
 }
 
-/* Reject an executable, a non-ELF output or a backend that ignored the
- * requested target before replacing an existing relocatable object. */
+/* The two supported Linux linkers emit ordinary ELF64 section numbers,
+ * one static symbol table and an uncompressed string table. Do not treat
+ * stripped, extended-index or dynamic objects as proof of self-containment. */
+static bool core_symbols(FILE *f, const Elf64_Shdr *sh, unsigned count, uint64_t size) {
+    const Elf64_Shdr *table = NULL;
+    if (sh[0].sh_type!=SHT_NULL || sh[0].sh_size || sh[0].sh_link || sh[0].sh_info) return false;
+    for (unsigned i=1; i<count; ++i) {
+        const Elf64_Shdr *section = &sh[i];
+        if (section->sh_type!=SHT_NOBITS &&
+            (section->sh_offset>size || section->sh_size>size-section->sh_offset)) return false;
+        switch (section->sh_type) {
+        case SHT_NULL: case SHT_DYNSYM: case SHT_DYNAMIC: case SHT_SYMTAB_SHNDX:
+            return false;
+        case SHT_SYMTAB:
+            if (table) return false;
+            table = section;
+            break;
+        }
+    }
+    if (!table || table->sh_entsize!=sizeof(Elf64_Sym) ||
+        table->sh_size%sizeof(Elf64_Sym) || table->sh_link>=count) return false;
+    uint64_t n = table->sh_size/sizeof(Elf64_Sym);
+    const Elf64_Shdr *names = &sh[table->sh_link];
+    if (!table->sh_info || table->sh_info>=n || n>1048576 ||
+        names->sh_type!=SHT_STRTAB || !names->sh_size ||
+        ((table->sh_flags|names->sh_flags)&SHF_COMPRESSED) ||
+        fseeko(f,names->sh_offset,SEEK_SET) || fgetc(f)!=0 ||
+        fseeko(f,names->sh_offset+names->sh_size-1,SEEK_SET) || fgetc(f)!=0 ||
+        fseeko(f,table->sh_offset,SEEK_SET)) return false;
+
+    /* Entry zero is the sole permitted undefined symbol, even for weak
+     * references. Never print unchecked bytes from a backend in a terminal. */
+    Elf64_Sym symbol, zero = {0};
+    if (fread(&symbol,sizeof symbol,1,f)!=1 || memcmp(&symbol,&zero,sizeof zero)) return false;
+    for (uint64_t i=1; i<n; ++i) {
+        if (fread(&symbol,sizeof symbol,1,f)!=1 || symbol.st_name>=names->sh_size ||
+            (ELF64_ST_BIND(symbol.st_info)==STB_LOCAL)!=(i<table->sh_info)) return false;
+        if (symbol.st_shndx==SHN_UNDEF) {
+            char name[128];
+            size_t used = 0;
+            if (!fseeko(f,names->sh_offset+symbol.st_name,SEEK_SET)) {
+                int ch;
+                while (used<sizeof name-1 && (ch=fgetc(f))>=32 && ch<=126)
+                    name[used++] = (char)ch;
+            }
+            name[used] = 0;
+            fprintf(stderr,"c100: undefined freestanding symbol: %s\n",used ? name : "<unnamed>");
+            return false;
+        }
+        if (symbol.st_shndx>=count && symbol.st_shndx!=SHN_ABS) return false;
+    }
+    return true;
+}
+
 static bool core_object(const char *file, bool arm) {
     FILE *f = fopen(file,"rb");
     if (!f) return false;
     Elf64_Ehdr h;
-    bool ok = fread(&h,1,sizeof h,f)==sizeof h && !memcmp(h.e_ident,ELFMAG,SELFMAG) &&
+    struct stat st;
+    bool ok = !fstat(fileno(f),&st) && S_ISREG(st.st_mode) && st.st_size>0 &&
+        fread(&h,1,sizeof h,f)==sizeof h && !memcmp(h.e_ident,ELFMAG,SELFMAG) &&
         h.e_ident[EI_CLASS]==ELFCLASS64 && h.e_ident[EI_DATA]==ELFDATA2LSB &&
-        h.e_type==ET_REL && h.e_machine==(arm ? EM_AARCH64 : EM_X86_64);
+        h.e_ident[EI_VERSION]==EV_CURRENT && h.e_version==EV_CURRENT &&
+        h.e_type==ET_REL && h.e_machine==(arm ? EM_AARCH64 : EM_X86_64) &&
+        h.e_ehsize==sizeof h && !h.e_phnum && h.e_shentsize==sizeof(Elf64_Shdr) &&
+        h.e_shnum>1 && h.e_shnum<SHN_LORESERVE && h.e_shstrndx<h.e_shnum &&
+        h.e_shoff>=sizeof h && h.e_shoff<=(uint64_t)st.st_size &&
+        h.e_shnum<=((uint64_t)st.st_size-h.e_shoff)/sizeof(Elf64_Shdr);
+    if (ok) {
+        Elf64_Shdr *sh = malloc(h.e_shnum*sizeof *sh);
+        ok = sh && !fseeko(f,h.e_shoff,SEEK_SET) && fread(sh,sizeof *sh,h.e_shnum,f)==h.e_shnum &&
+             sh[h.e_shstrndx].sh_type==SHT_STRTAB && core_symbols(f,sh,h.e_shnum,st.st_size);
+        free(sh);
+    }
     return !fclose(f) && ok;
 }
 

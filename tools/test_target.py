@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,31 @@ def check(path, *args, code=None):
     if code:
         assert result["diagnostics"][0]["code"] == code, result
     return result["revision"]
+
+
+def damaged_tables(data):
+    # Mutate a valid output while preserving ELF class, machine and file type.
+    headers, = struct.unpack_from("<Q", data, 40)
+    stride, count = struct.unpack_from("<HH", data, 58)
+    rows = range(headers, headers + count * stride, stride)
+    table, = [pos for pos in rows if struct.unpack_from("<I", data, pos + 4)[0] == 2]
+    symbols, size, link = struct.unpack_from("<QQI", data, table + 24)
+    strings = rows[link]
+    start, length = struct.unpack_from("<QQ", data, strings + 24)
+    assert stride == 64 and data[start + length - 1] == 0 and size >= 48
+    for pos, fmt, value in (
+        (40, "Q", 2**64 - 1), (58, "H", 0), (60, "H", 0), (60, "H", 65535),
+        (table + 4, "I", 1), (table + 4, "I", 11), (table + 8, "Q", 0x800),
+        (table + 24, "Q", 2**64 - 1), (table + 32, "Q", 0),
+        (table + 32, "Q", size - 1), (table + 32, "Q", 2**64 - 1),
+        (table + 40, "I", count), (table + 44, "I", 0), (table + 56, "Q", 0),
+        (strings + 4, "I", 2), (start + length - 1, "B", 65),
+        (symbols, "I", 1), (symbols + size - 24, "I", length),
+        (symbols + size - 18, "H", 0), (symbols + size - 18, "H", 65535),
+    ):
+        bad = bytearray(data)
+        struct.pack_into("<" + fmt, bad, pos, value)
+        yield bad
 
 
 with tempfile.TemporaryDirectory(prefix="core profile ") as tmp:
@@ -62,16 +88,39 @@ with tempfile.TemporaryDirectory(prefix="core profile ") as tmp:
     run("build", unit, *HOST, "-o", obj, env=os.environ)
     old = obj.read_bytes()
     fake = work/"fake compiler"
-    fake.write_text("#!/bin/sh\ncp \"$FAKE_OUTPUT\" \"$3\"\n")
+    fake.write_text("#!/bin/sh\n/bin/cp \"$FAKE_OUTPUT\" \"$3\"\n")
     fake.chmod(0o700)
     source = work/"other"
-    env = dict(os.environ, C100_CLANG=str(fake), FAKE_OUTPUT=str(source))
-    for data in (old, old[:8], b"not an ELF object", CC.read_bytes()):
+    env = dict(OFFLINE, C100_CLANG=str(fake), FAKE_OUTPUT=str(source))
+    source.write_bytes(old)
+    run("build", unit, *HOST, "-o", obj, env=env)
+    assert obj.read_bytes() == old
+
+    def reject(data, flags=HOST):
         source.write_bytes(data)
-        run("build", unit, *ARM, "--locked", arm, "-o", obj, env=env, status=2)
-        assert obj.read_bytes() == old
+        result = run("build", unit, *flags, "-o", obj, env=env, status=2)
+        assert obj.read_bytes() == old and not list(work.glob(".c100-*"))
+        return result.stderr
+
+    for data in (old, old[:8], b"not an ELF object", CC.read_bytes()):
+        reject(data, ARM + ["--locked", arm])
+    for data in damaged_tables(old):
+        reject(data)
+
+    # Produce real undefined strong and weak references. Changing only the
+    # machine field also exercises the AArch64 scanner without a cross linker.
+    for attr in ("", "__attribute__((weak))"):
+        code = f"extern int dependency(void) {attr}; int use(void){{return dependency();}}"
+        subprocess.run([os.environ.get("C100_CLANG", "clang"), "-ffreestanding", "-fno-pic",
+                        "-x", "c", "-c", "-", "-o", source], input=code.encode(),
+                       check=True, timeout=15)
+        data = bytearray(source.read_bytes())
+        for flags, machine in ((HOST, 62), (ARM, 183)):
+            struct.pack_into("<H", data, 18, machine)
+            assert b"undefined freestanding symbol: dependency" in reject(data, flags)
+
     run("build", unit, *ARM, "--locked", host, "-o", obj, status=1)
     assert obj.read_bytes() == old
     assert not list(work.glob(".c100-*"))
 
-print("Freestanding target checks, lock isolation, malformed and wrong-machine output rejection passed")
+print("Freestanding target checks, lock isolation, ELF symbol validation and rollback passed")
