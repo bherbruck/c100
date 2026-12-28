@@ -1,14 +1,18 @@
 """Project proof reporting uses one offline entry graph and the pinned inputs."""
+import argparse
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CC = Path(sys.argv[1] if len(sys.argv)>1 else ROOT / "build/c100").resolve(strict=True)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("compiler", nargs="?", type=Path, default=ROOT / "build/c100")
+parser.add_argument("--standalone", action="store_true")
+opts = parser.parse_args()
+CC = opts.compiler.resolve(strict=True)
 
 
 def run(*args, status=0):
@@ -32,6 +36,8 @@ with tempfile.TemporaryDirectory(prefix="proof planner ") as temp:
     with CC.open("rb") as executable:
         installed = executable.read(10) == b"#!/bin/sh\n" and all(
             CC.with_name(name).is_file() for name in ("c100-plan", "c100-ir"))
+    if opts.standalone:
+        assert installed, CC
     utilities = Path(temp)/"file utilities"
     if installed:
         utilities.mkdir()
