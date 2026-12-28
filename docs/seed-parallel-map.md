@@ -303,13 +303,13 @@ build/pack --check <build/refreshed.c100
 
 Review the diff before replacing `compiler/seed.c100`. The packer's
 `--archive` mode accepts up to 8 MiB for the complete frame. The seed
-retains its 2 MiB limit and ends with a newline. The LLVM module must end
+retains its 4 MiB limit and ends with a newline. The LLVM module must end
 with the compiler entry terminator. The prefix selects regeneration
 (`PKE1`) or silent verification (`PKC1`). Verification exits 1 for stale
 text. Invalid framing exits 2. Packaging requires a successful silent
 verification. The compiler itself rejects `--archive`. For smaller pairs
 `--modules` and `--check-modules` still accept an unframed seed, NUL and
-module within 2 MiB.
+module within 4 MiB.
 
 The two-input mode requires exactly one marker per runtime component. It replaces
 `//+pool` with the first five scalar functions from the packer's module,

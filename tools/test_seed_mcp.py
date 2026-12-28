@@ -254,7 +254,12 @@ def projects(exe, stream, folder, trace):
     assert report(query(plain, [check])[0])["diagnostics"][0]["code"] == "E0303"
     extra.write_text("module wrong;")
     assert not report(query(plain, [check])[0])["ok"]
-    extra.write_text("module extra;" + " " * 2097152)
+    caps = report(query(plain, [call("capabilities", 1)])[0])
+    assert (caps["source_bytes"], caps["graph_bytes"]) == (2000000, 4194304)
+    full = "module extra;".rjust(caps["graph_bytes"] - entry.stat().st_size - 1)
+    extra.write_text(full)
+    assert report(query(plain, [check])[0])["ok"]
+    extra.write_text(full + " ")
     assert not report(query(plain, [check])[0])["ok"]
     (folder / "outside.c100").write_text("module extra;")
     extra.unlink()

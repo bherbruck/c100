@@ -753,9 +753,9 @@ def checked_policy(folder, stream, tools):
     assert command([pack, "--archive"], b"PKC1" + framed) == b""
     assert command([pack, "--archive"], b"PKE1" + framed) == seed
     # Only the trusted packer reads framed pairs. Normal compiler input,
-    # including --modules, still stops at 2 MiB.
+    # including --modules, still stops at 4 MiB.
     assert command([stream, "--archive"], b"PKC1"+framed, 2) == b""
-    assert command([stream, "--modules"], b"x"*2097153, 2) == b""
+    assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
     assert len(definitions) >= 23
@@ -789,12 +789,16 @@ def checked_policy(folder, stream, tools):
     pair = compact + b"\0" + pack_ir + b"\0END1"
     assert command([pack, "--archive"], b"PKE1"+pair) == stale
     assert command([pack, "--archive"], b"PKC1"+pair, 1) == b""
+    full = stale.ljust(4194303) + b"\n"
+    tail = b"\0" + pack_ir + b"\0END1"
+    assert command([pack, "--archive"], b"PKC1" + full + tail) == b""
+    assert command([pack, "--archive"], b"PKC1" + full + b"\n" + tail, 2) == b""
     for broken in (pair, b"PKX1"+pair, b"PKC1", b"PKE1"+pair[:-1], b"PKC1"+pair[:-5],
                    b"PKC1"+compact[:-1]+b"\0"+pack_ir+b"\0END1",
                    b"PKC1"+compact+b"\0"+pack_ir[:-1]+b"\0END1",
                    b"PKC1"+pair+b"x", b"PKC1"+compact+b"\0"+pack_ir[:pack_ir.index(definitions[22])]+b"\0END1",
                    b"PKE1"+pair.replace(b"END1", b"STOP"), b"PKE1"+pair+b"\0END1",
-                   b"PKC1"+b"x"*2097153+pair, b"PKC1"+b"x"*8388605):
+                   b"PKC1"+b"x"*4194305+pair, b"PKC1"+b"x"*8388605):
         assert command([pack, "--archive"], broken, 2) == b""
     for i, literal in ((0, b"65536"), (5, b"4096"), (7, b"1048576"), (9, b"18446744073709551615"),
                        (13, b"11"), (14, b"32768"), (15, b"2147483647"), (16, b"1055"),

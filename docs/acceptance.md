@@ -670,7 +670,7 @@ exit 2.
 
 The direct planner accepts up to 4,096 entries and 1 MiB of JSON using
 the plain ASCII names above without JSON escapes. Use nonblank UTF-8
-files up to 2 MiB each. It checks coverage and snapshots the sources
+files up to 4 MiB each. It checks coverage and snapshots the sources
 in a private directory before the first compiler invocation. Provide
 trusted local fixtures only. This command does not isolate native
 programs or enforce the host runner's child time or output limits.

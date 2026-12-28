@@ -131,7 +131,7 @@ It is separate from LSP and MCP queries. Each source revision covers
 the checked graph. The standalone `indexRevision` summarizes its target,
 export IDs, module and example paths and graph revisions. Its value can
 differ from the bootstrap's presentation hash. Never use either digest
-to approve a dependency lock or proof. A scan is bounded to 2 MiB of
+to approve a dependency lock or proof. A scan is bounded to 4 MiB of
 framed input and 16,383 fields.
 
 ## Generate checked Markdown
@@ -169,7 +169,7 @@ bytes and rendered sections. The compiler checks their equality and
 requires a final success marker before writing to stdout. Each pass
 allows up to 16,384 module visits and 4 MiB minus one byte of framed
 data, including repeated imports. Each checked graph keeps the ordinary
-2 MiB source limit. A source or lock rejection exits 1. Invalid inventory,
+4 MiB source limit. A source or lock rejection exits 1. Invalid inventory,
 inconsistent passes and report capacity failures exit 2. Keep inputs
 stable during generation. A change after the final read can escape
 detection.
@@ -252,7 +252,7 @@ Without `--entry`, check, lock and test use only direct children of
 The shell enumerates names, including hidden ones. The planner validates
 the list and sorts by byte value. No project scripts run. All selected
 files must be regular, with nonempty stems. The planner accepts up to
-16,384 directory entries and 4,096 selected files within the 2 MiB input
+16,384 directory entries and 4,096 selected files within the 4 MiB input
 limit. Empty suites fail. Tests use fresh interpreters by default or
 one native optimization level with `--opt 0` or `--opt 2`. By default
 each test needs a synchronous `i32 main()` returning exactly zero. The
@@ -499,7 +499,7 @@ position-independent object with a restricted export list. The C100
 planner checks the ELF dynamic function symbols against the header
 without loading the library.
 The object, header, and combined header plus separator plus library
-must each fit the 2 MiB stream limit. Inputs and the output parent must
+must each fit the 4 MiB stream limit. Inputs and the output parent must
 use paths free of symbolic links. Use a trusted, stable directory tree
 and tools. Linux procfs and openat2, GNU `cp`, `cmp`, `wc`, `mkdir` and
 `mv -nT` with Linux no-replace rename support are required. A failed
@@ -731,7 +731,7 @@ to the input file. The installed C100 planner copies the unchanged
 prefix and suffix around exactly one occurrence of the requested bytes.
 It counts overlapping matches. Both strings must be nonempty, distinct
 and at most 65,536 bytes. The source, both strings and three framing
-bytes must fit in 2 MiB. A source containing NUL is rejected.
+bytes must fit in 4 MiB. A source containing NUL is rejected.
 
 Select a synchronous function returning an integer or Boolean in one
 module supported by the live interpreter. Pass up to 64 integer or
@@ -1141,7 +1141,7 @@ arithmetic, views and records containing arrays. Some language features still re
 toolchain. Checking a standard module does not guarantee native lowering
 of all its features. There is no C fallback, installed runtime object
 or editor service. Single-source and bundled modes use only
-standard streams. Project modes accept explicit directory descriptors. The compiler accepts at most 2 MiB of input
+standard streams. Project modes accept explicit directory descriptors. The compiler accepts at most 4 MiB of input
 and buffers up to 64 MiB of output. Use the trusted `--compiler` profile
 only when compiling the included tool sources.
 
@@ -1199,7 +1199,7 @@ It refuses symlinks, project shadows of standard imports and repeated
 file identities under different names. The directory roots may coincide
 when working in the trusted installation itself. A standard module used
 as the entry file must match its installed file identity. The limit is
-1,024 files and 2 MiB combined, counting one separator byte per import
+1,024 files and 4 MiB combined, counting one separator byte per import
 loaded. The pin is compared incrementally outside that bound. Diagnostics
 index the root followed by first visits in depth-first order with these
 separators. A runtime trap indexes the module that contains the trap.
@@ -1224,6 +1224,15 @@ C100 tool, including the archive writer. The adapter compares those
 artifacts byte for byte, runs both writers on the same manifest, checks
 the command planner and standard library, and runs the examples with
 the same lock checks used for packaging.
+
+The first checkout with the 4 MiB source limit keeps `compiler/seed.c100`
+within 2 MiB so the installed 0.100 compiler can build it. The first
+generation inherits the older stream adapter. The second and third
+generations use the new limit. When upgrading from 0.100 to a later
+checkout with a seed larger than 2 MiB, first build this intermediate
+checkout with `sh tools/package-ir.sh --from-installed "$old"`.
+Use the resulting installation for the next upgrade. Both starting
+directories must be trusted. A cold bootstrap remains available.
 
 `--verify` also compares the rebuilt executables against the installed
 ones. It stages work under `TMPDIR` or the current directory and leaves
@@ -1348,8 +1357,8 @@ examples, including the locked import graph, then compiles
 an ordered list of names and length-prefixed bytes, validates the names,
 and emits a deterministic ustar archive with zero timestamps. Its input
 limit with `--archive` is 8 MiB including the manifest and framing. Each
-member is limited to 2 MiB. Compiler source and project inputs keep
-their separate 2 MiB limit.
+member is limited to 4 MiB. Compiler source and project inputs keep
+their separate 4 MiB limit.
 
 The adapter requires a POSIX shell and Linux utilities `mkdir`, `mktemp`,
 `cp`, `cmp`, `cat`, `wc`, `mv` with `-T`, and `rm`. Set `C100_LLC` and

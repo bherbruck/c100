@@ -600,6 +600,12 @@ def graph_session(driver, folder, zero, trace):
                     if direct:
                         assert ask("references", position=key, context={"includeDeclaration":False}) == [
                             dict(uri=uri, range=span(src, "sample", i)) for i in range(5)]
+                    if direct:
+                        # Build more than 10,000 position checkpoints.
+                        # The generic tuple in the same banks must survive.
+                        dep.write_text(" " * (3 * 1024 * 1024) + imported)
+                        info = ask("hover", position=key)
+                        assert "Type arguments client.Item, "+box in info["contents"]["value"], info
                     # A changed imported template cannot retain the old tuple.
                     dep.write_text(imported.replace("<T,U>", "<T>"))
                     assert ask("hover", position=key) is None

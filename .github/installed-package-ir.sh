@@ -189,7 +189,7 @@ reject '- a\n'
 reject '- a\n\0000\n'
 reject '- a\n\0000-1\n'
 reject '- a\n\000012345678\n'
-reject '- a\n\00002097153\n'
+reject '- a\n\00004194305\n'
 reject '- a\n\00001\nAB'
 reject '- a\n- b\n\00001\nA2\nB'
 reject '- a\n- a\n\00000\n0\n'
@@ -198,12 +198,17 @@ reject '- a/../b\n\00000\n'
 
 # An archive stream can hold multiple members without increasing the
 # language input budget or the limit on one member.
-dd if=/dev/zero of="$root/large" bs=1048576 count=2 status=none
-{ printf '%b' '- a\n- b\n\00002097152\n'; cat "$root/large"; printf '1\nB'; } > "$root/input"
+dd if=/dev/zero of="$root/large" bs=1048576 count=4 status=none
+{ printf '%b' '- a\n- b\n\00004194304\n'; cat "$root/large"; printf '1\nB'; } > "$root/input"
 "$root/writer" --archive < "$root/input" > "$root/two.tar"
 tar -xOf "$root/two.tar" a | cmp - "$root/large"
 tar -xOf "$root/two.tar" b > "$root/member"
 printf B | cmp - "$root/member"
+# The member limit still applies in archive mode with all bytes present.
+{ printf '%b' '- a\n\00004194305\n'; cat "$root/large"; printf X; } > "$root/oversize"
+status=0
+"$root/writer" --archive < "$root/oversize" > "$root/unpublished" || status=$?
+[ "$status" = 2 ] && [ ! -s "$root/unpublished" ] || exit 1
 for program in "$root/writer" "$install/bin/c100-fmt" "$install/bin/c100-ir" "$install/bin/c100-plan"; do
     status=0
     "$program" < "$root/input" > "$root/unpublished" || status=$?

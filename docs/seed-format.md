@@ -35,7 +35,7 @@ Its [private project pipe](direct-dist.md#generate-checked-markdown)
 compares two passes over file identities, paths and reversible brace maps.
 Each pass can contain 16,384 module visits and up to 4 MiB minus one byte
 of framed data, including repeated imports. Each graph has the usual
-2 MiB source and compiler token limits. Both checks finish before any
+4 MiB source and compiler token limits. Both checks finish before any
 mismatch is printed. Use a stable checkout because changes after the last
 read can escape detection. The standalone formatter receives the first
 map for each physical project file and compares it in place.
@@ -78,7 +78,7 @@ bytes `fe` and `ff` respectively. Neither byte is valid in UTF-8.
 All other bytes keep their original offsets. Stage zero supplies
 equivalent brace identities through its interpreter adapter.
 
-Single-file input is limited to 2 MiB, one million lexer tokens counting EOF and
+Single-file input is limited to 4 MiB, one million lexer tokens counting EOF and
 512 nested braces. The direct compiler reuses one token slot since the
 formatter needs no syntax tree. Each tool buffers its output privately
 until successful completion. The rendered output limit is 64 MiB.

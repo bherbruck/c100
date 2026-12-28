@@ -565,7 +565,7 @@ i32 findName(i32 count, i32 pos, i32 size) {
 }
 
 // Little-endian field reader. Every size and offset used here fits the
-// 2 MiB input limit. Cap the decoded fields before any offset arithmetic.
+// 4 MiB input limit. Cap the decoded fields before any offset arithmetic.
 i32 field(i32 pos, i32 bytes) {
     i32 value = 0;
     while (bytes > 0) {

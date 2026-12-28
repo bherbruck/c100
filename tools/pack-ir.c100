@@ -575,13 +575,13 @@ bool bytesAt(i32 p,u64 text) {
 }
 
 // --archive accepts a framed pair of trusted inputs up to 8 MiB together.
-// Ordinary checking, module loading and the seed itself retain 2 MiB.
+// Ordinary checking, module loading and the seed itself retain 4 MiB.
 // Check the envelope before rendering. Compare from the first seed byte.
 bool policyArchive() {
     if (!bytesAt(0,/* PKC1 */ 826493776) && !bytesAt(0,/* PKE1 */ 826624848)) { return false; }
     i32 p=4;
-    while (p<=2097156 && io_read(p)>0) { p=p+1; }
-    if (p==4 || p>2097156 || io_read(p-1)!=10 || io_read(p)!=0) { return false; }
+    while (p<=4194308 && io_read(p)>0) { p=p+1; }
+    if (p==4 || p>4194308 || io_read(p-1)!=10 || io_read(p)!=0) { return false; }
     i32 q=p+1;
     while (io_read(q)>0) { q=q+1; }
     if (q==p+1 || io_read(q)!=0 || !bytesAt(q+1,/* END1 */ 826560069) || io_read(q+5)>=0) { return false; }
@@ -729,7 +729,7 @@ i32 main() {
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
-    i32 limit=2097153;
+    i32 limit=4194305;
     if (io_mode()==66) {
         if (!policyArchive()) { return 2; }
         p=4;

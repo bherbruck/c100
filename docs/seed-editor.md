@@ -238,7 +238,9 @@ adjacent documentation. The compiler prints each concrete type using
 a 4,096-node expansion budget, showing `...` for an omitted subtree.
 Each argument list must fit in 65,536 bytes and the whole table still
 counts toward the 8 MiB limit. Excess returns a request error with no
-partial hover. Responses including the dependency snapshot are capped at 12 MiB.
+partial hover. A checked source graph may use up to 4 MiB, including
+one separator per imported file. Responses including the dependency
+snapshot are capped at 12 MiB.
 Outlines and reference lists stop with an error if another item is
 needed after the response has passed 900,000 bytes.
 

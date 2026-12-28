@@ -143,7 +143,7 @@ i32 projectCheck() {
         i32 base = pos + 1;
         pos = base;
         while (io_read(pos) > 0) { pos = pos + 1; }
-        if (base == pos || io_read(pos) != 0 || pos - base > 2097152) { return 2; }
+        if (base == pos || io_read(pos) != 0 || pos - base > 4194304) { return 2; }
         i32 status = render(base, FORMAT_GRAPH);
         if (status == 2) { return 2; }
         if (status == 1) {

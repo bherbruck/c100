@@ -162,7 +162,7 @@ uses the [standalone pipeline](direct-dist.md#llvm-optimization) at
 level 2. Use `C100_OPT=off` for code generation alone.
 The planner checks the ELF target, relocatable type and global symbol
 table before replacing the destination. The object and two-byte inspection
-prefix together must fit in 2 MiB. LLVM and the filesystem remain trusted.
+prefix together must fit in 4 MiB. LLVM and the filesystem remain trusted.
 Use `--root DIR` to select the project directory and `--locked PIN`
 to require the exact source graph and target. For example, build the
 packet parser with the installed standard library.

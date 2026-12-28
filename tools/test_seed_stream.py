@@ -60,8 +60,45 @@ def check(folder, first, source, level, tools):
     assert command([exe], late, 1) == f"E0400 at [{pos},{pos+4})\n".encode()
     command([exe, "--unknown"], source, 2)
     command([exe, "--print-result", "--compiler"], source, 2)
-    command([exe], bytes(2 * 1024 * 1024 + 1), 2)
+    source_limits(folder, exe, level)
     print(f"Direct compiler -O{level} passed three generations, application and rejection checks")
+
+
+def source_limits(folder, compiler, level):
+    limit = 4 * 1024 * 1024
+    root = folder / f"source limits {level}"
+    root.mkdir()
+    entry = root / "main.c100"
+    dep = root / "dep.c100"
+    exact = b"module app; i32 main(){return 42;}".rjust(limit)
+    entry.write_bytes(exact)
+    assert command([compiler, "--check"], exact) == b""
+    assert command([compiler, "--interpret"], exact) == b"42\n"
+    assert command([compiler, "--check"], exact[:-1]+b"@", 1) == (
+        f"E0001 at [{limit-1},{limit})\n".encode())
+    hosted = [SEEDS[-1], "check", entry, "--json"]
+    assert json.loads(command(hosted))["ok"]
+    too_large = exact+b" "
+    entry.write_bytes(too_large)
+    assert b"source exceeds 4 MiB" in command(hosted, status=2)
+    for mode in ([], ["--compiler"], ["--check"], ["--interpret"]):
+        assert command([compiler, *mode], too_large, 2) == b""
+
+    # A single separator byte is part of the same budget on both hosts.
+    main = b"module app; import dep; i32 main(){return dep.value();}"
+    child = b"module dep; pub i32 value(){return 42;}".rjust(limit-len(main)-1)
+    bundled = main+b"\0"+child
+    entry.write_bytes(main)
+    dep.write_bytes(child)
+    directory = ["/bin/sh", "-c", 'exec "$1" --check-project 3< "$2" 4< "$3" < "$4"',
+                 "project", compiler, root, ROOT, entry]
+    assert command([compiler, "--check-modules"], bundled) == b""
+    assert command(directory) == b""
+    assert json.loads(command(hosted))["ok"]
+    dep.write_bytes(child+b" ")
+    assert command([compiler, "--check-modules"], bundled+b" ", 2) == b""
+    assert b"combined sources exceed 4 MiB" in command(hosted, status=2)
+    assert command(directory, status=1).startswith(b"E0301 ")
 
 
 def library(folder, compiler, level, tools):

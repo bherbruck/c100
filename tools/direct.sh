@@ -1038,7 +1038,7 @@ api_snapshot() {
     api_root=$root
     api_file "$source"
     bytes=$(wc -c < "$src") || fail 'cannot inspect API input'
-    [ "$bytes" -le 2097152 ] || fail 'API input exceeds 2 MiB'
+    [ "$bytes" -le 4194304 ] || fail 'API input exceeds 4 MiB'
     cp -P -- "$src" "$work/source" || fail 'cannot snapshot API input'
     [ -f "$work/source" ] && [ ! -L "$work/source" ] || fail 'invalid API input'
     source=$work/source
@@ -1119,7 +1119,7 @@ manifest_suite() {
         local_case=$work/cases/$name
         [ -f "$input" ] && [ ! -L "$input" ] || fail "invalid fixture $name"
         length=$(wc -c < "$input") || fail "cannot inspect fixture $name"
-        [ "$length" -le 2097152 ] || fail "oversized fixture $name"
+        [ "$length" -le 4194304 ] || fail "oversized fixture $name"
         cp -P -- "$input" "$local_case" || fail 'cannot snapshot fixture'
         [ -f "$local_case" ] && [ ! -L "$local_case" ] || fail 'invalid snapshot'
         "$bin/c100-plan" --format-map < "$local_case" || fail "invalid source bytes in $name"

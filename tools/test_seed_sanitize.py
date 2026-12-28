@@ -103,6 +103,6 @@ with tempfile.TemporaryDirectory(prefix="seed checks ", dir=ROOT/"build") as tmp
     module.write_bytes(b"module values;\xff")
     bad = run(compiler, "check", "main.c100", "--json", cwd=work, expected=1)
     assert json.loads(bad)["diagnostics"][0]["code"]=="E0001"
-    module.write_bytes(b" "*(2*1024*1024))
+    module.write_bytes(b" "*(4*1024*1024))
     run(compiler, "check", "main.c100", cwd=work, expected=2)
 print("Sanitized self-host translation, async tasks, imports, rejection and size limits passed")

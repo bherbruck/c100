@@ -18,7 +18,7 @@
 
 enum { BUILD, CHECK_ONLY, TOKENS, EMIT_C, WRITE_LOCK, C_HEADER, IMPORT_BUILD, EXPORT_BUILD,
        EMIT_LLVM, LLVM_BUILD, LLVM_API = 30 };
-enum { MAX_BYTES = 2 * 1024 * 1024, MAX_ITEMS = 524288, BANKS = 13,
+enum { MAX_BYTES = 4 * 1024 * 1024, MAX_ITEMS = 524288, BANKS = 13,
        PATH_BANK = 9, MAX_PATH = 4096, MAX_SOURCES = 1024 };
 typedef struct {
     const char *path;
@@ -33,7 +33,7 @@ static int root_fd = -1, install_fd = -1;
 static char install[MAX_PATH], header[MAX_PATH];
 /* An unaddressable separator after each file gives even an empty source
  * an unambiguous EOF position. All offsets remain signed 32-bit values. */
-static unsigned char data[MAX_BYTES + MAX_SOURCES + 1];
+static unsigned char data[MAX_BYTES + 1];
 static int cells[BANKS][MAX_ITEMS];
 static char *input, *output, *bridge, *adapter, *c_object, *opt = "-O0";
 static int compiler_stream;
@@ -198,7 +198,7 @@ void c100_host_init(int argc, char **argv) {
     length = fread(data, 1, MAX_BYTES + 1, src);
     int bad = ferror(src);
     if (fclose(src) || bad) fail("read failed");
-    if (length > MAX_BYTES) fail("source exceeds 2 MiB");
+    if (length > MAX_BYTES) fail("source exceeds 4 MiB");
     files[count++] = (SeedSource){input, 0, length, meta.st_dev, meta.st_ino};
     if (mode == C_HEADER || adapter || api) {
         prototypes = tmpfile();
@@ -358,12 +358,19 @@ int io_load(int offset, int bytes) {
     }
     FILE *src = fdopen(fd, "rb");
     if (!src) { close(fd); free(display); fail("cannot open import"); }
-    size_t base = length + 1, remaining = MAX_BYTES - (base - count);
+    /* Match the direct graph's one-byte separator between sources.
+     * The final byte is reserved for the oversize read probe. */
+    if (length >= MAX_BYTES) {
+        fclose(src);
+        free(display);
+        fail("combined sources exceed 4 MiB");
+    }
+    size_t base = length + 1, remaining = MAX_BYTES - base;
     size_t size = fread(data + base, 1, remaining + 1, src);
     int bad = ferror(src);
     if (fclose(src) || bad || size > remaining) {
         free(display);
-        fail(size > remaining ? "combined sources exceed 2 MiB" : "import read failed");
+        fail(size > remaining ? "combined sources exceed 4 MiB" : "import read failed");
     }
     files[count++] = (SeedSource){display, base, size, meta.st_dev, meta.st_ino};
     length = base + size;
