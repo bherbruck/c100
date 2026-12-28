@@ -225,9 +225,45 @@ bool valid(u32 x){return x>0;}
 """, "walk(31);return 42;")
     compare(path, out, 42)
 
+    # A private proof can use facts from each direct call in a total
+    # function. Ordinary entries retain both the outer contract check
+    # and the helper's arithmetic trap.
+    guarded = ("i32 f(i32 x){return x+1;}"
+               "#terminates i32 g(i32 x)#requires(x<2147483647){return f(x);}")
+    for call, status, trap in (("g(41)", 42, None), ("g(2147483647)", 101, b"T0004"),
+                                ("f(2147483647)", 101, b"T0001")):
+        source(guarded, f"return {call};")
+        compare(path, out, status, trap)
+
+    step = ("u8 step(u8 n){return 2+n;}"
+            "#terminates u8 next(u8 y)#requires(y<=253){return step(y);}")
+    for decl in (
+        step,
+        step.replace("return step(y);", "auto first=step(1);return step(y);"),
+        step.replace("return step(y);", "auto z=y;y=254;return step(z);"),
+        step.replace("return step(y);", "if(y==1){y=254;}else{return step(y);}return 0;"),
+        guarded.replace("#requires(x<2147483647){", "{if(x>=2147483647){return 0;}"),
+        guarded.replace("x<2147483647", "x>=0 && 2147483647>x"),
+        guarded.replace("i32", "i64").replace("2147483647", "9223372036854775807"),
+        guarded.replace("i32", "u64").replace("2147483647", "18446744073709551615"),
+    ):
+        source(decl)
+        check(path)
+
     # Include calls through unmarked intermediate helpers, repeated
     # edges and explicit promises in cycles. Preserve failure rollback.
     for decl in (
+        guarded.replace("x<2147483647", "x<=2147483647"),
+        guarded.replace("f(x);", "f(x+1);"),
+        guarded.replace("#requires(x<2147483647){", "{if(x<2147483647){return f(x);}"),
+        guarded + "#terminates i32 other(i32 x){return f(x);}",
+        step.replace("y<=253", "y<=254"),
+        step.replace("y<=253", "y<=253 || y==255"),
+        step.replace("return step(y);", "y=254;return step(y);"),
+        step.replace("return step(y);", "if(y==1){y=254;}return step(y);"),
+        step.replace("return step(y);", "auto z=y;z=254;return step(z);"),
+        step.replace("return step(y);", "auto z=step(y);return step(z);"),
+        step.replace("return step(y);", "auto z=step(y);return step(254);"),
         "i32 f(){return f();}#terminates i32 g(){return f();}",
         "i32 f(){return h();}i32 h(){return f();}#terminates i32 g(){return f();}",
         "i32 f(){return h();}i32 h(){return g();}#terminates i32 g(){return f();}",
@@ -278,7 +314,6 @@ bool valid(u32 x){return x>0;}
     # Unsupported proofs must neither emit code nor replace a previous binary.
     for decl in (
         "#terminates void f(){while(false){}}",
-        "i32 f(i32 x){return x+1;}#terminates i32 g(i32 x)#requires(x<2147483647){return f(x);}",
         "#terminates void f(){i32 x=0;x=1;}",
     ):
         source(decl)

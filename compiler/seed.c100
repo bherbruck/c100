@@ -1707,6 +1707,12 @@ void recordCall(i32 edge, i32 target, i32 callNode) {
     // discovery after all bodies are known. Zero marks an indirect call.
     i32 caller = reg(CURRENT);
     if (kind(caller) == ID && !asyncDecl(caller)) {
+        // Only deferred, loop-free proofs retain per-read write history.
+        // Save the caller's fact chain as it stood at this call. In
+        // particular a call in an entry guard cannot assume that guard.
+        i32 facts = 0;
+        if (terminating(caller) && !provingLoop() && reg(CLAUSE) == 0) { facts = reg(FACTS); }
+        set(PUBLIC,edge,facts);
         set(ARITY,edge,callNode);
         set(LINK,edge,io_get(OPERAND,caller+1));
         set(OPERAND,caller+1,edge);
@@ -6020,7 +6026,6 @@ bool literalIncrements(i32 s) {
     if (kind(a) == INT) { i32 swap = a; a = b; b = swap; }
     if (kind(a) != ID || io_get(LEFT,a) != typeEnd(firstType(s))+1 ||
         kind(b) != INT || valueType(a) != ty || valueType(b) != ty) { return false; }
-    u64 room = literalLimit(ty,0)-magnitude(b,0);
     i32 edge = io_get(VALUE,s);
     bool used = false;
     while (edge != 0) {
@@ -6028,7 +6033,15 @@ bool literalIncrements(i32 s) {
             i32 callNode = io_get(ARITY,edge);
             i32 arg = io_get(RIGHT,callNode);
             if (kind(callNode) != 40 || io_get(TYPE_BINDING,edge) != s ||
-                kind(arg) != INT || valueType(arg) != ty || magnitude(arg,0) > room) { return false; }
+                valueType(arg) != ty) { return false; }
+            if (kind(arg) != INT &&
+                (kind(arg) != ID || io_get(SYMBOL,io_get(LEFT,arg)) != ID)) { return false; }
+            // Reuse the caller's checked order facts and intervening-write
+            // log. The caller independently checks each premise and actual.
+            save(FACTS,io_get(PUBLIC,edge));
+            bool fits = safePlus(arg,b,ty);
+            save(FACTS,0);
+            if (!fits) { return false; }
             used = true;
         }
         edge = io_get(OPERAND,edge);
@@ -6037,6 +6050,10 @@ bool literalIncrements(i32 s) {
 }
 
 void proveFunction(i32 s) {
+    save(CURRENT, s);
+    save(PROOF_BUDGET, 50000);
+    save(RETURNED, 0);
+    save(FACTS, 0);
     if (literalIncrements(s)) { return; }
     if (kind(io_get(SYMBOL,s+1)) == TOTAL_FLOAT_RETURN) { return; }
     // Exact replay has checked the single total expression, all guards
@@ -6046,10 +6063,6 @@ void proveFunction(i32 s) {
         if (kind(annotation) == ACCURACY) { return; }
         annotation = io_get(RIGHT,annotation);
     }
-    save(CURRENT, s);
-    save(PROOF_BUDGET, 50000);
-    save(RETURNED, 0);
-    save(FACTS, 0);
     requireProof(feasible(s, 0) || feasible(s, 1) || feasible(s, 2) || feasible(s, 3) || feasible(s, 4));
     i32 clause = io_get(ARITY, s - 1);
     while (clause != 0) {
@@ -6195,6 +6208,15 @@ void proveTermination() {
         s = io_get(LINK, s + 1);
     }
     if (failed != 0) { unproved(failed); }
+    // A reached helper can depend on facts at its incoming calls. Its
+    // private proof is not a declaration promise or a global proof of
+    // the helper's own arithmetic for inventory or unrelated callers.
+    s = reg(TERMS);
+    while (s != 0 && io_get(TYPE_BINDING,s+1)/256%128 != 0) {
+        set(TYPE_BINDING,s+1,0);
+        s = io_get(LINK,s+1);
+    }
+    save(TERMS,s);
 }
 
 i32 expression(i32 expected) {

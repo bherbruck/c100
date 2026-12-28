@@ -829,12 +829,15 @@ The seed checks each reached helper before its callers, using its own
 preconditions. All calls must establish the callee's preconditions. All
 return paths must establish its postconditions. A narrow exception allows
 a bare parameter plus a nonnegative integer literal in an unmarked,
-contract-free helper. Every call in the proof graph must then pass an
-integer literal whose sum fits. Ordinary callers outside that graph retain
-all runtime checks. Stage zero can also specialize using a caller's branch
-facts. For example, if the caller proves `x < 2147483647` before invoking
-`i32 inc(i32 x){return x+1;}`, the seed still needs
-`#requires(x<2147483647)` on `inc` for a nonliteral argument.
+contract-free helper. Every incoming call in the proof graph must prove the
+sum fits. The argument can be a literal or a name with a sufficient upper
+bound from the caller's preconditions or loop-free branch guards. For example,
+`#requires(x<2147483647)` on the caller suffices for a call to
+`i32 inc(i32 x){return x+1;}` with that same value. A possible intervening
+write invalidates the bound. Calls in a forward loop proof still require
+an independent helper proof or a literal argument. The private proof never
+promotes the helper's own overflow check to a global guarantee in
+`prove --strict`. Ordinary calls retain all runtime checks.
 
 The seed allows up to 128 frames, 32 consecutive inferred helpers and
 50,000 expanded call edges per root, counting repeated calls separately.

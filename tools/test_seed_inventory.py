@@ -768,6 +768,20 @@ def byte_offsets(path, report, cli):
     assert not checks_by_start and proved >= 56
 
 
+def guarded_calls(path, compare):
+    # An inferred helper is safe on the checked incoming edge. It has no
+    # declaration-level guarantee and may overflow on an unrelated call.
+    for caller in ("#terminates i32 g(){return f(42);}",
+                   "#terminates i32 g(i32 n)#requires(n<2147483647){return f(n);}"):
+        path.write_text("module app; i32 f(i32 x){return x+1;}" + caller)
+        for data in compare(path, "--strict", status=1):
+            goals = [(g["function"], g["kind"], g["status"], g["mandatory"])
+                     for g in data["obligations"]]
+            assert goals == [("f", "overflow", "unknown", False),
+                             ("g", "overflow", "proved", True),
+                             ("g", "termination", "proved", True)], goals
+
+
 def library_inventory(folder, cli, zero):
     # Include all installed declarations. Every import must resolve
     # from the corresponding installation, never a project shadow.
@@ -805,6 +819,7 @@ def exercise(folder, cli, zero):
                                                          occurrences(ref)-occurrences(native))
         return native, ref
 
+    guarded_calls(folder/"guarded.c100", compare)
     checks.CC=cli
     checks.field_dispatch(folder/"table.c100")
     sample = ROOT/"examples/midpoint.c100"
