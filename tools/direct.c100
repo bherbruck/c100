@@ -46,6 +46,12 @@ const i32 LOOPBACK_TLS = 31;
 const i32 TLS_FILES = 32;
 const i32 REQUIRE_CERT = 33;
 
+const i32 FUZZ = 34;
+const i32 ENUMERATE = 35;
+const i32 SEED_ARG = 36;
+const i32 RUNS_ARG = 37;
+const i32 FUEL_ARG = 38;
+
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
 i32 triple(i32 start, i32 end) {
@@ -64,6 +70,16 @@ i32 keyword(i32 start, i32 end) {
     i32 b = triple(start+3,end);
     i32 c = triple(start+6,end);
     i32 size = end-start;
+    // fuzz
+    if (size == 4 && a == 102117122 && b == 122000000) { return FUZZ; }
+    // exhaustive
+    if (size == 10 && a == 101120104 && b == 97117115 && c == 116105118 && triple(start+9,end) == 101000000) { return ENUMERATE; }
+    // --seed
+    if (size == 6 && a == 45045115 && b == 101101100) { return SEED_ARG; }
+    // --runs
+    if (size == 6 && a == 45045114 && b == 117110115) { return RUNS_ARG; }
+    // --fuel
+    if (size == 6 && a == 45045102 && b == 117101108) { return FUEL_ARG; }
     // --linux-loopback
     if (size == 16 && a == 45045108 && b == 105110117 && c == 120045108 &&
         triple(start+9,end) == 111111112 && triple(start+12,end) == 98097099 &&
@@ -196,6 +212,8 @@ const i32 TLS_GRANT = 45;
 const i32 TLS_LINK = 46;
 const i32 REQUIRE_GUARD = 47;
 const i32 GUARDED_LIVE = 48;
+const i32 SAMPLE_VM = 49;
+const i32 ENUMERATE_VM = 50;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -583,12 +601,73 @@ i32 certificatePlan(i32 command, i32 cursor) {
     return io_finish();
 }
 
+// A single named target precedes the campaign options. Pass numbers as
+// original argv indices so the compiler can check the entire u64 seed.
+i32 samplePlan(i32 command,i32 end) {
+    end=limit(end+1);
+    if (end<0) { return 2; }
+    i32 name=end+1;
+    end=limit(name);
+    if (end<0 || !taskName(name,end)) { return 2; }
+    i32 count=3;
+    i32 runs=0;
+    i32 seed=0;
+    i32 fuel=0;
+    i32 root=0;
+    i32 pin=0;
+    i32 guards=0;
+    bool report=false;
+    while (io_read(end+1)>0) {
+        i32 flag=end+1;
+        end=limit(flag);
+        if (end<0) { return 2; }
+        i32 key=keyword(flag,end);
+        count=count+1;
+        if (key==JSON && !report) { report=true; continue; }
+        i32 start=end+1;
+        end=limit(start);
+        if (end<0) { return 2; }
+        count=count+1;
+        if (key==REQUIRE_CERT && guards<32 && taskName(start,end)) {
+            i32 ignored=io_set(0,guards,count);
+            guards=guards+1;
+            end=limit(end+1);
+            if (end<0) { return 2; }
+            count=count+1;
+            continue;
+        }
+        if (key==ROOT && root==0) { root=count; continue; }
+        if (key==PIN && pin==0) { pin=count; continue; }
+        if (key==RUNS_ARG && command==FUZZ && runs==0) { runs=count; continue; }
+        if (key==SEED_ARG && command==FUZZ && seed==0) { seed=count; continue; }
+        if (key==FUEL_ARG && fuel==0) { fuel=count; continue; }
+        return 2;
+    }
+    if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
+    send(count); send(root); send(pin); send(0);
+    emitRequirements(guards);
+    if (command==FUZZ) { send(SAMPLE_VM); } else { send(ENUMERATE_VM); }
+    send(runs); send(seed); send(fuel);
+    return io_finish();
+}
+
+void emitRequirements(i32 guards) {
+    i32 guard = 0;
+    while (guard < guards) {
+        send(REQUIRE_GUARD);
+        send(io_get(0,guard));
+        send(io_get(0,guard)+1);
+        guard = guard+1;
+    }
+}
+
 i32 main() {
     if (io_mode() == 2) { return exportPlan(); }
     if (io_mode() == 1) { return testResult(); }
     i32 end = limit(0);
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);
+    if (command == FUZZ || command == ENUMERATE) { return samplePlan(command,end); }
     if (command == PROVE || command == REPLAY) { return certificatePlan(command,end); }
     if (command == LIVE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
     if (command == TEST) { return testPlan(end); }
@@ -703,13 +782,7 @@ i32 main() {
     send(root);
     send(pin);
     send(output);
-    i32 guard = 0;
-    while (guard < guards) {
-        send(REQUIRE_GUARD);
-        send(io_get(0,guard));
-        send(io_get(0,guard)+1);
-        guard = guard+1;
-    }
+    emitRequirements(guards);
     if (api) {
         if (print || root != 0 || pin != 0) { return 2; }
         send(API_SNAPSHOT);

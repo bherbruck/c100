@@ -669,3 +669,44 @@ There is no implicit search for an adapter. Lower the IR with llc and
 link the object with the trusted adapter and platform CRT. Async
 declarations and pins are unsupported in these two modes. Generating
 an object alone cannot verify the actual foreign implementation.
+
+## Fuzz and enumerate checked functions
+
+    bin/c100 fuzz examples/midpoint.c100 midpoint --seed 84 --runs 1000
+    bin/c100 fuzz examples/midpoint.c100 midpoint --require-cert midpoint build/mid.cert
+
+For a small domain, create a source file and check every input pair.
+
+    printf '%s\n' 'module demo; #pure bool lt(u8 a,u8 b){return a<b;}' > build/compare.c100
+    bin/c100 exhaustive build/compare.c100 lt
+
+Both commands take a root function marked `#pure` with up to 32
+integer or Boolean parameters and an integer, Boolean or void result.
+Both accept `--root`, `--locked`, `--require-cert`, `--json` and `--fuel N`.
+Default fuel is 100,000 direct VM instructions per input, with a maximum
+of 100,000,000. Runs default to 1,000 and top out at 1,000,000. Seeds
+are unsigned 64-bit integers, defaulting to 1. Supply canonical decimal
+values. JSON is always enabled.
+
+The compiler checks the module graph once. A private worker runs the
+same checked VM instructions as `eval`. An anonymous shared page carries
+the last input, counters and trap across a fork. Shrink probes use
+fresh workers and preserve the trap code and exact graph location.
+The reported span is local to the named origin. Use the witness
+arguments with `eval` on the same sources to reproduce a failure.
+These inline results do not support the hosted driver's persistent
+witness files, revision checks or replay command.
+
+The first 49 trials cover adjacent pairs of boundary slots. Subsequent
+trials mix SplitMix64 samples with single-bit mutations of inputs that
+reached new conditional edges. A 64-bit coverage map can collide.
+Coverage indices and fuel reflect the direct VM. A passing campaign
+does not prove the absence of bugs. A failed precondition filters a
+trial only at the target's own entry. A callee failure is a trap.
+
+Exhaustive mode visits every bit pattern for up to 16 total input bits.
+A proof requires a complete traversal and at least one accepted input.
+It covers the checked VM under these limits. There is no wall clock
+deadline. Resource limits yield `unknown`, never a proof. The command
+exits 0 for a nonvacuous pass or proof, 1 for a failed check, trap,
+limit or empty feasible domain and 2 for invalid arguments or tool errors.

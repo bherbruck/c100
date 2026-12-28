@@ -48,6 +48,9 @@ printf 'reload 1\ncall midpoint 40 44\nquit\n' |
     PATH='' "$cli" live "$1/examples/midpoint.c100" --require-cert midpoint mid.cert > answer
 case $(cat answer) in *'"revision":2,"ok":true'*'"value":42'*) ;; *) exit 1 ;; esac
 
+PATH='' "$cli" fuzz "$1/examples/midpoint.c100" midpoint --seed 84 --runs 1000 > answer
+case $(cat answer) in *'"accepted":492,"rejected":508'*'"status":"passed"'*) ;; *) exit 1 ;; esac
+
 # Propagate ordinary process status and distinguish source and tool failures.
 expect() {
     want=$1

@@ -13,6 +13,8 @@ usage() {
         'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
         'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
+        'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
+        'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
         'c100 prove FILE --certify NAME -o CERT [--json]' \
         'c100 replay-proof FILE NAME CERT [--json]' \
@@ -345,6 +347,22 @@ EOF
     "$bin/c100-ir" --replay-proof "$fn" < "$work/request" > "$work/guard-report"
 done
 case $actions in
+    '49 '*|'50 '*)
+        read -r op runarg seedarg fuelarg <<EOF
+$actions
+EOF
+        runs=1000 seed=1 fuel=100000
+        if [ "$runarg" != 0 ]; then pick "$runarg" "$@"; runs=$selected; fi
+        if [ "$seedarg" != 0 ]; then pick "$seedarg" "$@"; seed=$selected; fi
+        if [ "$fuelarg" != 0 ]; then pick "$fuelarg" "$@"; fuel=$selected; fi
+        if [ "$op" = 49 ]; then set -- "$3" --fuzz "$runs" "$seed" "$fuel"
+        else set -- "$3" --all "$fuel"; fi
+        if [ -n "$pin" ]; then
+            "$bin/c100-ir" --eval-project-locked "$@" < "$source" 3< "$root" 4< "$bin/.." 5< "$pin"
+        else
+            "$bin/c100-ir" --eval-project "$@" < "$source" 3< "$root" 4< "$bin/.."
+        fi
+        exit 0 ;;
     '33 '*)
         shift "${actions#33 }"
         if [ -n "$pin" ]; then

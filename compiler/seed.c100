@@ -9523,7 +9523,7 @@ const u64 WORD_LIMIT = 18446744073709551615;
 
 bool campaignRequested() {
     i32 pos = liveAfter(0);
-    return vmByte(pos) == 45 && vmByte(pos+1) == 45;
+    return vmByte(pos) == 45 && vmByte(pos+1) == 45 && (vmByte(pos+2) == 97 || vmByte(pos+2) == 102);
 }
 
 u64 campaignNumber(i32 pos) {
@@ -9729,6 +9729,31 @@ i32 sampleReduce(i32 s,i32 pc,i32 fuel,i32 code,i32 lo,i32 hi) {
     return reduced;
 }
 
+// Match and shrink using graph offsets. Only then map the final trap
+// to its defining module so equal local offsets cannot change origin.
+i32 sampleOrigin(i32 lo) {
+    i32 sampleModule=1;
+    i32 base=0;
+    if (vmProject()) {
+        i32 m=reg(MODULE_HEAD);
+        while (m!=0) {
+            i32 offset=io_get(VALUE,m);
+            if (offset<=lo && offset>base) { base=offset; sampleModule=m; }
+            m=io_get(LINK,m);
+        }
+    }
+    /* ","origin":" */ irText2(7985901726679471650,564514);
+    i32 part=sampleModule+1;
+    while (true) {
+        i32 atByte=start(part);
+        while (atByte<finish(part)) { irByte(io_read(atByte)); atByte=atByte+1; }
+        if (kind(part+1)!=46) { return base; }
+        irByte(46);
+        part=part+2;
+    }
+    return base;
+}
+
 void sampleReport(i32 s,i32 pc,i32 fuel,u64 seed,i32 runs,bool exhaustive,bool failed) {
     i32 code=liveRead(0);
     i32 lo=liveRead(1);
@@ -9776,6 +9801,9 @@ void sampleReport(i32 s,i32 pc,i32 fuel,u64 seed,i32 runs,bool exhaustive,bool f
         /* {"trap":"T00 */ irText2(2482762702739280251,792660);
         if (code> -10) { irByte(48); }
         irNum(-code);
+        i32 offset=sampleOrigin(lo);
+        lo=lo-offset;
+        hi=hi-offset;
         /* ","start": */ irText2(2515765133463557666,58); irNum(lo);
         /* ,"end": */ irText(256282004640044); irNum(hi);
         /* ,"args":[ */ irText(6590045667590689068);
@@ -9804,7 +9832,7 @@ void sampleReport(i32 s,i32 pc,i32 fuel,u64 seed,i32 runs,bool exhaustive,bool f
 
 void campaign() {
     i32 s=io_get(VM_FRAME,1024);
-    if (s==0 || io_get(LINK,s-1)/4%2==0 || inferredBound(s)!=0) { fail(0,0,0); }
+    if (s==0 || asyncDecl(s) || io_get(LINK,s-1)/4%2==0 || inferredBound(s)!=0) { fail(0,0,0); }
     i32 count=io_get(ARITY,s);
     i32 ty=io_get(SYMBOL,s);
     if (count>32 || (ty!=VOID && ty!=BOOL && integerWidth(ty)==0)) { fail(0,0,0); }

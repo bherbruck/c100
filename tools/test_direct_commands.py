@@ -607,8 +607,10 @@ def stream_commands(folder):
     assert result([*call,"call","1"],0) == (b"42\n",b"")
     for args in (["divide","1"], ["--root",root,"call","1"], [], ["--locked"]):
         result([*call,*args],2)
-    lib.write_bytes(lib.read_bytes()+b"async i32 unsupported(){return 1;}")
-    assert result([*call,"call","1"],1)[1].startswith(b"E0700 ")
+    lib.write_bytes(lib.read_bytes()+b"async i32 ready(){return 1;}")
+    assert result([*call,"call","1"],0) == (b"42\n",b"")
+    lib.write_bytes(lib.read_bytes()+b"async i32 invalid(){return false;}")
+    assert result([*call,"call","1"],1)[1].startswith(b"E04")
     lib.unlink()
     lib.symlink_to(source)
     assert result([*call,"call","1"],1)[1].startswith(b"E03")

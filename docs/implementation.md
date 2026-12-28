@@ -133,7 +133,7 @@ the installed products from [the package manifest](../tools/distribution.txt).
 | bootstrap | `semantic_cache.c semantic_cache.h live.c patch.c patch.h` | Port | Reuse checked bodies, pin dispatch generations and commit or roll back patches in C100. |
 | bootstrap | `session.c session.h watch.c watch.h` | Port | Own session protocol and refresh policy in C100. Keep socket and filesystem notifications as host calls. |
 | bootstrap | `accept.c lock.c lock_stream.h project_lock.c` | Port | Move project traversal, test invocation, snapshot and lock publication rules into the self-hosted tools. |
-| bootstrap | `bench.c fuzz.c explore.c schedule.c` | Port | Run measured edits, input execution, shrinking and deterministic task replay on the C100 engine. |
+| bootstrap | `bench.c fuzz.c explore.c schedule.c` | Port | Port the remaining persistent witnesses, revision validation, benchmark orchestration and schedule exploration. Direct execution and shrinking use the C100 VM. |
 | bootstrap | `discovery.c document.c format.c index.c lsp.c mcp.c` | Port | Serve tokens, checked declarations, editor updates and agent requests from the same self-hosted queries. |
 | bootstrap | `ci.c rebuild.c dist.c manifest.c package.c` | Port | Migrate command recipes and artifact validation to C100. Leave file and process operations at the boundary. |
 | runtime | `trap.c runtime.h cast.h codes.h core.c core.h` | Port | Preserve traps, scratch limits, depth, ownership bookkeeping, alias checks and staged writes in a C100 runtime. |
