@@ -589,7 +589,125 @@ i32 check_equality() {
     return 0;
 }
 
+// Tag 13. Test the actual comparison and Err member on all three
+// order classes. Guard 0 compares offset with length. Only its two
+// non-error classes reach guard 1, comparing remaining bytes with K.
+bool read_guard(i32 guard) {
+    i32 at = 3 + 3*guard;
+    i32 test = io_goal(at);
+    i32 reversed = io_goal(at+1);
+    if (test < 0 || test > 5 || reversed < 0 || reversed > 1) { return false; }
+    i32 rank = 0;
+    while (rank < 3) {
+        i32 row = 3*guard + rank;
+        if (io_step(row,0) != guard || io_step(row,1) != rank) { return false; }
+        i32 actual = rank;
+        if (reversed == 1) { actual = 2-rank; }
+        bool take = (test == 0 && actual < 1) || (test == 1 && actual <= 1) ||
+                    (test == 2 && actual > 1) || (test == 3 && actual >= 1) ||
+                    (test == 4 && actual == 1) || (test == 5 && actual != 1);
+        if (take != ((guard == 0 && rank == 2) || (guard == 1 && rank == 0))) { return false; }
+        if (take) {
+            if (io_step(row,2) != 1 || io_step(row,3) != guard || io_goal(at+2) != guard) {
+                return false;
+            }
+        } else {
+            if (io_step(row,2) != 0 || io_step(row,3) != 2) { return false; }
+        }
+        rank = rank + 1;
+    }
+    return true;
+}
+
+// Nonnegative forms in (U, L, O, 1). The type facts are U-L and O.
+// Falling through both guards supplies L-O-K. Derive U-(L-O) before
+// using the remaining-length comparison, then L-O-d-1 and U-O-d-1
+// for each byte displacement d. The latter strictly bounds O+d.
+Form read_form(i32 id) {
+    if (id == 1) { return Form{u:1, x:-1, y:0, q:0}; }
+    if (id == 2) { return Form{u:0, x:0, y:1, q:0}; }
+    if (id == 3) { return Form{u:0, x:0, y:0, q:1}; }
+    if (id == 4) { return Form{u:0, x:1, y:-1, q:-cast<i64>(io_goal(9))}; }
+    if (id == 5) { return Form{u:1, x:-1, y:1, q:0}; }
+    i64 constant = -1 - cast<i64>(io_goal(12+(id-6)/2));
+    if (id % 2 == 0) { return Form{u:0, x:1, y:-1, q:constant}; }
+    return Form{u:1, x:0, y:-1, q:constant};
+}
+
+bool read_bound(i32 id, i32 first, i32 second) {
+    i32 row = id + 1;
+    if (io_step(row,0) != first || io_step(row,1) != 1 ||
+        io_step(row,2) != second || first >= id || second >= id) { return false; }
+    i64 k = cast<i64>(io_step(row,3));
+    if (k < 0) { return false; }
+    Form a = read_form(first);
+    Form b = read_form(second);
+    Form t = read_form(id);
+    return a.u + k*b.u == t.u && a.x + k*b.x == t.x &&
+           a.y + k*b.y == t.y && a.q + k*b.q == t.q;
+}
+
+// The loads occur in increasing offset order. The expression folds
+// those loaded binders from most to least significant. Compute each
+// digit's required weight from its position and check that successive
+// weights agree with the actual multiplications, ending at weight one.
+bool read_digits(i32 n, i64 limit) {
+    i64 bound = 0;
+    i64 previous = 0;
+    i32 j = 0;
+    while (j < n) {
+        i32 row = 7 + 2*n + j;
+        i32 digit = io_step(row,0);
+        if (digit < 0 || digit >= n || digit != io_goal(16+j)) { return false; }
+        i32 exponent = digit;
+        if (io_goal(11) == 0) { exponent = n-1-digit; }
+        i64 weight = 1;
+        while (exponent > 0) {
+            weight = weight * 256;
+            exponent = exponent - 1;
+        }
+        if (weight != cast<i64>(io_step(row,1))) { return false; }
+        if (j > 0) {
+            i64 factor = cast<i64>(io_goal(19+j));
+            if (factor != 256 || previous != weight*factor) { return false; }
+            i64 product = bound*factor;
+            if (product > limit) { return false; }
+            bound = product;
+        }
+        previous = weight;
+        // Each u8 converts exactly. Check the product and sum separately.
+        bound = bound + 255;
+        i32 hi = io_step(row,2);
+        i32 lo = io_step(row,3);
+        if (hi < 0 || hi > 65535 || lo < 0 || lo > 65535 || bound > limit ||
+            bound != cast<i64>(hi)*65536 + cast<i64>(lo)) { return false; }
+        j = j + 1;
+    }
+    return previous == 1 && bound == limit;
+}
+
+i32 check_reader() {
+    i32 width = io_goal(0);
+    if ((width != 16 && width != 32) || io_goal(10) != 64 ||
+        io_goal(11) < 0 || io_goal(11) > 1) { return 1; }
+    i32 n = width / 8;
+    if (io_goal(9) != n || !read_guard(0) || !read_bound(5,1,2) || !read_guard(1)) {
+        return 1;
+    }
+    i32 j = 0;
+    while (j < n) {
+        i32 id = 6 + 2*j;
+        if (io_goal(12+j) != j || !read_bound(id,4,3) || !read_bound(id+1,1,id)) {
+            return 1;
+        }
+        j = j + 1;
+    }
+    if (!read_digits(n,maximum(width))) { return 1; }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 13) { return check_reader(); }
     if (io_goal(2) == 12) { return check_equality(); }
     if (io_goal(2) == 11) { return check_compare(); }
     if (io_goal(2) == 10) { return check_fill(); }

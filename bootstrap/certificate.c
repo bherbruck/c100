@@ -16,7 +16,7 @@ enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, BISECT_ROWS=13, COMPARE_RO
  * family fixes the row count from its rule and typed goal. */
 typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
-    BISECT, FILL, COMPARE, EQUAL
+    BISECT, FILL, COMPARE, EQUAL, BYTE_READ
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -70,7 +70,12 @@ static const RuleInfo rules[]={
         "[\"comparison-replayed\",\"argument-binding\",\"unequal-length-exit\","
         "\"equal-length-call\",\"termination\",\"true-implies-equal-lengths\","
         "\"slice-equality\"]",
-        "slice-compare-v1","equality-substitution-v1"}
+        "slice-compare-v1","equality-substitution-v1"},
+    [BYTE_READ]={"byte-read-v1","checked-slice-v1","byt",0,20,
+        "[\"invalid-offset\",\"sub-safe\",\"truncated\",\"positions-safe\","
+        "\"indices-safe\",\"byte-casts\",\"multiply-safe\",\"add-safe\","
+        "\"byte-order\",\"decoded-value\",\"termination\"]",
+        "shared-slice-usize-v1","typed-byte-fold-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -574,6 +579,100 @@ static bool compare_loop(Node *fn,ProofData *d) {
     return true;
 }
 
+/* Bind the checked Result constructor, including its nominal error type.
+ * A return of another expression of the same type is outside this rule. */
+static Node *read_payload(Node *stmt,Type *result,bool ok) {
+    if (!stmt || stmt->kind!=N_RETURN || stmt->next) return NULL;
+    Node *tag=stmt->left;
+    if (!tag || tag->kind!=N_VARIANT || !same_type(tag->type,result) ||
+        tag->value!=ok || strcmp(tag->name,ok ? "Ok" : "Err") ||
+        !tag->args || tag->args->next ||
+        !same_type(tag->args->type,ok ? result->elem : result->error)) return NULL;
+    return tag->args;
+}
+
+static bool byte_reader(Node *fn,ProofData *d) {
+    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC) ||
+        !(fn->flags&F_PURE) || !(fn->flags&F_TERMINATES) || fn->clauses) return false;
+    Type *result=fn->type->elem;
+    Node *bytes=fn->params,*offset=bytes ? bytes->next : NULL;
+    if (result->kind!=TY_RESULT || result->error->kind!=TY_ENUM ||
+        !offset || offset->next || bytes->type->kind!=TY_SLICE || bytes->type->flags ||
+        bytes->type->elem->kind!=TY_INT || strcmp(bytes->type->elem->name,"u8")) return false;
+    Type *word=result->elem,*pos=offset->type;
+    if (word->kind!=TY_INT || word->is_signed || (word->bits!=16 && word->bits!=32) ||
+        pos->kind!=TY_INT || strcmp(pos->name,"usize") || pos->bits!=64 || pos->is_signed)
+        return false;
+    Node *error=result->error->decl;
+    if (!error || error->kind!=N_ENUM || !error->module || !error->params) return false;
+    Node *invalid=error->params,*short_read=invalid->next;
+    if (!short_read || short_read->next || invalid->value || short_read->value!=1 ||
+        strcmp(invalid->name,"InvalidOffset") || strcmp(short_read->name,"Truncated")) return false;
+
+    /* Each guard records the operator, operand order and actual Err member.
+     * Require the subtraction to be inside the second guard only. */
+    unsigned *r=d->branch;
+    Node *s=fn->body ? fn->body->body : NULL;
+    for (unsigned j=0;j<2;j++,s=s->next) {
+        if (!s || s->kind!=N_IF || s->other || !s->body) return false;
+        Node *payload=read_payload(s->body->body,result,false);
+        if (!payload || payload->kind!=N_DOT ||
+            (payload->binding!=invalid && payload->binding!=short_read)) return false;
+        Node *test=s->left;
+        unsigned *g=r+3*j;
+        while (g[0]<6 && !op(test,comparisons[g[0]])) g[0]++;
+        if (g[0]==6) return false;
+        g[1]=j ? test->left->kind==N_INT : length_of(test->left,bytes,pos);
+        g[2]=payload->binding==short_read;
+        Node *lhs=g[1] ? test->right : test->left,*rhs=g[1] ? test->left : test->right;
+        if (j==0) {
+            if (!ref(lhs,offset) || !length_of(rhs,bytes,pos)) return false;
+        } else if (!op(lhs,"-") || !same_type(lhs->type,pos) ||
+                   !length_of(lhs->left,bytes,pos) || !ref(lhs->right,offset) ||
+                   !scan_literal(rhs,pos,r+6)) return false;
+    }
+    r[7]=pos->bits;
+    unsigned n=word->bits/8;
+    Node *loads[4];
+    for (unsigned j=0;j<n;j++,s=s->next) {
+        if (!s || s->kind!=N_LOCAL || !same_type(s->type,word) ||
+            !s->left || s->left->kind!=N_CAST || !same_type(s->left->type,word)) return false;
+        Node *load=s->left->left;
+        if (!load || load->kind!=N_INDEX || !ref(load->left,bytes) ||
+            !same_type(load->type,bytes->type->elem)) return false;
+        Node *at=load->right;
+        if (!j) {
+            if (!ref(at,offset)) return false;
+        } else if (!op(at,"+") || !same_type(at->type,pos) || !ref(at->left,offset) ||
+                   !scan_literal(at->right,pos,r+9+j)) return false;
+        loads[j]=s;
+    }
+    /* Unroll the left-associated Horner expression in reverse, binding
+     * every digit to a load and recording the literal of each product. */
+    Node *fold=read_payload(s,result,true);
+    if (!fold) return false;
+    for (unsigned k=n;k>0;k--) {
+        Node *digit=fold;
+        if (k>1) {
+            if (!op(fold,"+") || !same_type(fold->type,word) ||
+                !op(fold->left,"*") || !same_type(fold->left->type,word) ||
+                !scan_literal(fold->left->right,word,r+17+k-2)) return false;
+            digit=fold->right;
+            fold=fold->left->left;
+        }
+        unsigned index=0;
+        while (index<n && !ref(digit,loads[index])) index++;
+        if (index==n) return false;
+        r[13+k-1]=index;
+    }
+    /* Propose significance from the top digit. Replay must account for
+     * every position and exact weight, independent of the function name. */
+    r[8]=r[13]==n-1;
+    d->width=word->bits;
+    d->rule=BYTE_READ;
+    return true;
+}
+
 /* Up to seven literal cuts followed by a default return. Store each
  * operator separately so even equivalent < and <= edits rebind the goal.
  * Unused fields are zero in a fresh ProofData. No source claim or cut
@@ -731,7 +830,7 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
     if (ordered_signature(fn)) return ordered_function(g,fn,0);
     ProofData *d=g->entries;
     if (!(select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) ||
-          fill_loop(fn,d) || compare_loop(fn,d) || byte_partition(fn,d)))
+          fill_loop(fn,d) || compare_loop(fn,d) || byte_reader(fn,d) || byte_partition(fn,d)))
         return NULL;
     d->subject=fn;
     g->count=1;
@@ -739,6 +838,7 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
 }
 
 static unsigned rows(ProofData *d) {
+    if (d->rule==BYTE_READ) return 7+3*(d->width/8);
     if (d->rule==COMPOSE) return d->branch[0];
     return d->rule==PARTITION ? d->branch[0]+1 : rules[d->rule].rows;
 }
@@ -917,6 +1017,50 @@ static int publish(Context *c,const char *path,const char *buffer,size_t size) {
     return 2;
 }
 
+static const char *byte_order(ProofData *d) {
+    return d->branch[8] ? "little" : "big";
+}
+
+static int read_goal(char *body,size_t space,ProofData *d) {
+    Node *fn=d->subject,*error=fn->type->elem->error->decl;
+    const char *members[]={error->params->name,error->params->next->name};
+    unsigned *r=d->branch,count=d->width/8;
+    char limit[16];
+    snprintf(limit,sizeof limit,"%u",r[6]);
+    int at=snprintf(body,space,
+        "forall bytes slice<u8> offset usize%u returns Result<u%u,%s.%s>\n"
+        "signature %u %u %u\nenum %u InvalidOffset=0 Truncated=1\nrequires true\n"
+        "if %s%s%s return Err(%s)\nif %s%s%s return Err(%s)\n"
+        "b0=cast<u%u>(bytes[offset])\n",
+        r[7],d->width,error->module->name,error->name,
+        fn->flags,fn->type->effects.declared,fn->type->effects.inferred,error->flags,
+        r[1] ? "len" : "offset",comparisons[r[0]],r[1] ? "offset" : "len",members[r[2]],
+        r[4] ? limit : "len-offset",comparisons[r[3]],r[4] ? "len-offset" : limit,members[r[5]],
+        d->width);
+    for (unsigned j=1;j<count;j++) {
+        if (at<0 || (size_t)at>=space) return -1;
+        int n=snprintf(body+at,space-at,"b%u=cast<u%u>(bytes[offset+%u])\n",j,d->width,r[9+j]);
+        if (n<0) return -1;
+        at+=n;
+    }
+    if (at<0 || (size_t)at>=space) return -1;
+    int n=snprintf(body+at,space-at,"fold b%u\n",r[13]);
+    if (n<0) return -1;
+    at+=n;
+    for (unsigned j=1;j<count;j++) {
+        if ((size_t)at>=space) return -1;
+        n=snprintf(body+at,space-at,"fold fold*%u+b%u\n",r[16+j],r[13+j]);
+        if (n<0) return -1;
+        at+=n;
+    }
+    if ((size_t)at>=space) return -1;
+    n=snprintf(body+at,space-at,
+        "return Ok(fold)\nensures %s-endian u%u or exact offset error\n"
+        "goals invalid-offset sub-safe truncated positions-safe indices-safe byte-casts "
+        "multiply-safe add-safe byte-order decoded-value termination\n",byte_order(d),d->width);
+    return n<0 ? -1 : at+n;
+}
+
 static int unit_goal(char *header,const char *format,const char *module,const char *name,ProofData *d) {
     const RuleInfo *info=&rules[d->rule];
     int prefix=snprintf(header,CAP,
@@ -1053,6 +1197,9 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             "increment-safe both-invariant-steps both-strict-decreases exit-bound termination\n",
             sign,d->width,sign,d->width,r[5],r[0],comparisons[r[1]],r[6],comparisons[r[2]],
             r[3],r[4] ? "lo" : "hi");
+        break;
+    case BYTE_READ:
+        n=read_goal(body,space,d);
         break;
     case PARTITION:
         n=snprintf(body,space,"forall b u8 result %s%u\nrequires true\n",
@@ -1281,9 +1428,15 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
             if (d.rule!=QUOTIENT) printf(",\"signed\":%s",d.signed_type?"true":"false");
             else printf(",\"divisor\":%u",d.divisor);
         }
+        if (d.rule==BYTE_READ && !status) {
+            Node *error=d.subject->type->elem->error->decl;
+            printf(",\"byteOrder\":\"%s\",\"errorType\":\"%s.%s\"",
+                   byte_order(&d),error->module->name,error->name);
+        }
         printf(",\"checked\":%s,\"trusted\":[\"frontend\",\"goal reconstruction\","
                "\"C100 checker and interpreter\"",status?"[]":info->goals);
         if (supported) printf(",\"%s\",\"%s\"",info->premise,info->inference);
+        if (d.rule==BYTE_READ) printf(",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");
         if (d.rule==EQUAL) printf(",\"shared-slice-usize-v1\",\"lexicographic-induction-v1\"");
         if (d.rule==COMPARE || d.rule==EQUAL) printf(",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");
         if (d.rule==COMPOSE || d.rule==BISECT)
