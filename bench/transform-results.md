@@ -1,12 +1,13 @@
 # End-to-end transform benchmarks
 
-All 18 workload medians met the 2× optimized C target in the new direct
+In the first paired run, all 18 workload medians met the 2× optimized C target in the direct
 build **with LLVM optimization** on this machine. The slowest ratio was
 1.89× C by thread CPU time and 1.95× C by wall time. With llc alone,
 several workloads still exceeded 2× C, particularly insertion sort and
 the contiguous sum. These results are specific to the inputs, machine
 and toolchain. The target concerns medians, with no latency guarantee
-for individual calls.
+for individual calls. The [follow-up](#follow-up-on-cached-bounds)
+met the target for all 18 CPU medians and 17 of 18 wall medians.
 
 Both direct compilers use the public `c100_transform` ABI in
 [runtime/core.h](../runtime/core.h). Timing includes validation,
@@ -148,3 +149,34 @@ python3 bench/transform.py --zero /path/to/0.58/c100 \
   --before /path/to/781adb9/stream --after /path/to/3898174/stream \
   --cpu 2 --rounds 31 --build-rounds 11 --json build/transform-results.json
 ```
+
+## Follow-up on cached bounds
+
+The sieve saves the output length in a local variable. Its final count
+therefore missed the guarded sum for a comparison against `slice.len`.
+A [second paired run](transform-bounds.json) compares `3898174` with
+`6b97d01`, which also accepts an invariant `usize` binding or literal
+and checks the nonempty range against the actual slice length. It uses
+the same 31 timing rounds, 11 build rounds, harnesses and machine.
+
+The kernels sieve dropped from 259.03 to 217.29 µs per call with opt,
+a 16% reduction. The optimized object gained 64 text bytes. The table
+shows kernel medians in thread CPU microseconds.
+
+| Workload | C | Stage 0 | llc before | llc after | opt before | opt after | CPU / C | Wall / C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib28 | 1,266.45 | 1,350.26 | 2,861.20 | 2,514.98 | 2,027.40 | 1,999.89 | 1.58× | 1.58× |
+| sieve | 126.83 | 140.99 | 722.93 | 576.65 | 259.03 | 217.29 | 1.71× | 1.72× |
+| insertion | 771.35 | 575.10 | 2,589.76 | 2,635.38 | 488.65 | 563.14 | 0.73× | 0.73× |
+| sum | 12.70 | 12.59 | 94.36 | 96.57 | 17.41 | 17.26 | 1.36× | 1.37× |
+| gcds | 4,624.96 | 4,666.74 | 5,841.45 | 5,960.55 | 4,630.95 | 4,661.27 | 1.01× | 1.01× |
+| square | 413.28 | 411.19 | 628.97 | 609.19 | 505.54 | 474.72 | 1.15× | 1.16× |
+
+Across the three layouts, all 18 optimized CPU medians were within
+1.94× C on this run. **17 of 18 wall medians met 2× C.** Combined
+Fibonacci measured 2.007× C by wall time and 1.940× C by CPU time.
+The combined and split object hashes each matched their respective
+pre-change hashes in both pipelines. They illustrate the timing
+variation possible even on identical code. Reproduce this comparison
+with the command above using the `3898174` stream for `--before` and
+the `6b97d01` stream for `--after`.

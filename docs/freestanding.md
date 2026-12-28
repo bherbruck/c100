@@ -207,6 +207,13 @@ python3 tools/test_seed_transform_native.py --stream bin/c100-ir --zero build/c1
 
 ### Checked loop and call shortcuts
 
+A sum of `u8` or `u16` elements can compare its index with the slice
+length, an invariant `usize` binding or a literal. Before taking a fast
+path for a nonempty range, the emitter checks the exclusive bound
+against the actual slice length. A failed bound or accumulator guard
+runs the original loop, so an earlier overflow can still trap before
+a later out-of-bounds index.
+
 The direct emitter also recognizes an inner loop accumulating byte
 products into an `i32` or `u32`. Each index is a product plus an
 offset, optionally with a leading bias. One stream advances by one
