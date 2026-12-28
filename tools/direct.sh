@@ -34,6 +34,7 @@ usage() {
         'c100 prove FILE --certificate-coverage --json [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certify NAME -o CERT [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME CERT [--root DIR] [--locked PIN] [--json]' \
+        'c100 watch FILE [--root DIR] [--locked PIN] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 watch --project DIR [--locked DIR] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 serve FILE --session NAME [--watch] [--require-cert FUNCTION CERT]' \
         'c100 client NAME COMMAND [ARG ...]' \
@@ -82,6 +83,19 @@ directory() {
     while [ "${path%/}" != "$path" ] && [ "$path" != / ]; do path=${path%/}; done
     [ -d "$path" ] && [ -r "$path" ] && [ -x "$path" ] && [ ! -L "$path" ] ||
         fail 'expected a readable directory'
+}
+# Pin the parent once. The watcher handles initial absence and every
+# replacement beneath this grant, including changes to a separate pin.
+watch_input() {
+    leaf=${1##*/}
+    case $leaf in ''|.|..) fail 'expected a file name' ;; esac
+    if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then
+        fail 'unsafe watch input'
+    fi
+    case $1 in
+        */*) parent=${1%/*}; directory "${parent:-/}" ;;
+        *) directory . ;;
+    esac
 }
 directory_names() {
     set +f
@@ -132,6 +146,37 @@ EOF
         source=$bin/../tests/manifest.json
         resolve_source "$@" ;;
     111|112|113) source=$3; resolve_source "$@" ;;
+    135|136|137)
+        watch_input "$2"
+        entry=$leaf
+        base=$path
+        root=$base
+        prefix=2
+        if [ "$dirarg" != 0 ]; then
+            pick "$dirarg" "$@"
+            directory "$selected"
+            root=$path
+            prefix=$((prefix+2))
+        fi
+        if [ "$pinarg" != 0 ]; then
+            pick "$pinarg" "$@"
+            watch_input "$selected"
+            pin=$leaf
+            pins=$path
+            prefix=$((prefix+2))
+        fi
+        shift "$prefix"
+        case $actions in
+            135) set -- status ;;
+            136) shift; set -- call "$@" ;;
+            137) shift; set -- step "$@" ;;
+        esac
+        if [ "$pinarg" != 0 ]; then
+            exec "$bin/c100-ir" --watch-file-locked "$entry" "$pin" "$@" \
+                < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins" 6< "$base"
+        fi
+        exec "$bin/c100-ir" --watch-file "$entry" "$@" \
+            < /dev/null 3< "$root" 4< "$bin/.." 6< "$base" ;;
     119|120|121)
         directory "$3"
         root=$path

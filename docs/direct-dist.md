@@ -472,7 +472,9 @@ checks inferred effects again before publication. Proof requirements,
 termination dependencies and project imports disable this optimization.
 See the [compiler edit measurements](../bench/live-mixed.md) in the
 source checkout. Diagnostics report a code and byte range.
-The hosted driver also supports async commands and project watching.
+The hosted driver also supports async commands. For automatic updates,
+see [file watch](#watch-a-file-in-the-interpreter) and
+[project watch](#watch-a-project-in-the-interpreter).
 
 The raw command is `bin/c100-ir --live FILE`. It needs Linux x86-64 with
 fork, wait4, memfd_create, ftruncate and mmap. The caller supplies a regular
@@ -1020,6 +1022,33 @@ deadline. Resource limits yield `unknown`, never a proof. The command
 exits 0 for a nonvacuous pass or proof, 1 for a failed check, trap,
 limit or empty feasible domain and 2 for invalid arguments or tool errors.
 
+## Watch a file in the interpreter
+
+Start a foreground session with `bin/c100 watch FILE [--root DIR] [--locked PIN]`.
+A library without `main` works too. For example, try either command
+from an extracted installation, edit the named source and stop with Ctrl+C.
+
+```sh
+PATH='' bin/c100 watch examples/midpoint.c100 --call midpoint 40 44
+PATH='' bin/c100 watch compiler/seed.c100 --call digit 48
+```
+
+Use `--root DIR` to resolve local imports under a different directory.
+The default is the parent of FILE. Use `--locked PIN` to require the
+specified lock **file** on every publication. The source, the import
+root and the lock can reside in separate directories. The directories
+must exist at startup. Missing files can appear later. The watcher
+keeps the original directory handles even if a directory is renamed.
+It rejects symlinks and nonregular files at the watched names.
+
+Place both options before an optional `--call NAME [ARG ...]` or
+`--step NAME`. Without an action the watcher only checks the graph.
+File and project watches share the action, rollback and polling rules
+[below](#watch-a-project-in-the-interpreter). Each detected edit triggers
+a full graph check, including edits to a single file without imports.
+The foreground command does not accept `--native`, `--extend` or
+`--require-cert`.
+
 ## Watch a project in the interpreter
 
 Run a foreground watch to recheck the application entry and its imports
@@ -1035,7 +1064,7 @@ PATH='' bin/c100 watch --project watch-demo --locked watch-pins --call main
 ```
 
 Stop the process with Ctrl+C. Omit `--call main` to check each revision
-without running application code. The watcher requires a synchronous
+without running application code. The project watcher requires a synchronous
 `i32 main()` and never searches for tests, builds executables or invokes
 project hooks. Only root functions can be actions. After any lock option,
 choose at most one of the following.
