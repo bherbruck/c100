@@ -13,7 +13,7 @@
 enum { MAX_FRAME=2000000, MAX_OPEN=64, MAX_TEXT=16*1024*1024, MAX_SYMBOLS=200000 };
 enum { MAX_CHANGES=1024, MAX_EDIT_WORK=64*1024*1024 };
 enum { CLEAR=1, BYTE, SYMBOL, SAVE, NUMBER, GET, SYM, SAME, SEND, RESET_TEXT,
-       BEGIN_CHANGES, OFFSET, UNITS, SPLICE };
+       BEGIN_CHANGES, OFFSET, UNITS, SPLICE, COPY_RUN, CACHE };
 enum { INIT=1, SHUTDOWN, EXIT, OPEN, CHANGE, CLOSE, SYMBOLS, HOVER, DEFINITION,
        REFERENCES, SEARCH, DESCRIBE, EXAMPLES, CAPS, RPC, VERSION, METHOD, ID,
        PARAMS, DOCUMENT, URI, TEXT, REVISION, CHANGES, POSITION, LINE, CHARACTER,
@@ -35,7 +35,8 @@ typedef struct {
 typedef struct { Node *node, *decl; } Symbol;
 typedef struct Server Server;
 typedef struct {
-    char *raw, *buffer, *strings[LIMIT];
+    char *raw, *buffer, *strings[LIMIT], *cached;
+    size_t cached_at, cached_size;
     size_t length, used, text_size, begin, end;
     int number[LIMIT];
     bool has[LIMIT], failed;
@@ -59,7 +60,7 @@ struct Server {
     size_t bytes;
     bool shutdown;
     ToolIO io;
-    Node *process, *select;
+    Node *prefetch, *process, *select;
 };
 
 static unsigned declaration(Symbol *s) {
@@ -196,12 +197,56 @@ static uint32_t invoke_service(void *data, unsigned op, const uint64_t *args) {
         r->buffer[r->used++] = (char)i;
         r->buffer[r->used] = 0;
         return 0;
+    case COPY_RUN: {
+        /* Append an interval of raw bytes with two caller-selected stops.
+         * Return the first offset not copied. */
+        size_t end=i;
+        if (i>r->length) return UINT32_MAX;
+        while (end<r->length) {
+            unsigned c=(unsigned char)r->raw[end];
+            if (c<args[1] || c>args[2] || c==args[3] || c==args[4]) break;
+            end++;
+        }
+        if (end-i>r->length-r->used) return UINT32_MAX;
+        memcpy(r->buffer+r->used,r->raw+i,end-i);
+        r->used+=end-i;
+        r->buffer[r->used]=0;
+        return (uint32_t)end;
+    }
+    case CACHE: {
+        /* C100 has decoded the string between these two quotes. Retain the
+         * quotes and shift the suffix, including the final NUL. Later raw
+         * spans (numbers and IDs) refer to this same compacted frame. */
+        size_t last=args[1];
+        if (r->cached || last>=r->length || i>=last || r->raw[i]!='"' || r->raw[last]!='"' ||
+            r->used>last-i-1) return 1;
+        size_t n=r->length-(last-i-1);
+        /* didOpen can retain this value. Charge only its decoded bytes,
+         * never a full frame with unrelated fields. */
+        r->cached=malloc(r->used+1);
+        if (!r->cached) return 1;
+        memcpy(r->cached,r->buffer,r->used+1);
+        r->cached_at=i;
+        r->cached_size=r->used;
+        r->used=0;
+        r->buffer[0]=0;
+        memmove(r->raw+i+1,r->raw+last,r->length-last+1);
+        r->length=n;
+        return 0;
+    }
     case SYMBOL:
         if (memchr(r->buffer,0,r->used)) return 0;
         for (i=1; i<LIMIT; ++i) if (!strcmp(words[i],r->buffer)) return i;
         return 0;
     case SAVE:
         if (i>=LIMIT || r->has[i]) return 1;
+        if (i==TEXT && r->cached && args[1]==r->cached_at) {
+            r->strings[TEXT]=r->cached;
+            r->cached=NULL;
+            r->text_size=r->cached_size;
+            r->has[TEXT]=true;
+            return 0;
+        }
         if (i!=TEXT && (r->used>4096 || memchr(r->buffer,0,r->used) ||
             !fixture_text((unsigned char *)r->buffer,r->used))) return 1;
         r->strings[i] = malloc(r->used+1);
@@ -518,6 +563,11 @@ static void failure(FILE *out, int code, const char *message) {
 
 static int respond(Server *s, Request *r) {
     s->io.data=r;
+    if (r->length>=4096) {
+        Outcome pre=evaluate_tool_bytes(s->prefetch,(unsigned char *)r->raw,r->length,
+                                        UINT64_C(4000000000),&s->io);
+        if (pre.trap && r->cached) return 2;
+    }
     Outcome status=evaluate_tool_buffer(s->process,(unsigned char *)r->raw,r->length,
                                        r->length ? r->length : 1,UINT64_C(4000000000),&s->io);
     r->method=status.trap ? INVALID : (unsigned)status.value;
@@ -603,16 +653,18 @@ static int frame(Request *r) {
 int lsp_server(Context *ctx) {
     static const ToolService api[]={
         [CLEAR]={"io_clear",0}, [BYTE]={"io_byte",1}, [SYMBOL]={"io_symbol",0},
-        [SAVE]={"io_save",1}, [NUMBER]={"io_number",3}, [GET]={"io_get",1},
+        [SAVE]={"io_save",2}, [NUMBER]={"io_number",3}, [GET]={"io_get",1},
         [SYM]={"io_sym",2}, [SAME]={"io_same",2}, [SEND]={"io_send",1},
         [RESET_TEXT]={"io_clear_change",0}, [BEGIN_CHANGES]={"io_begin_changes",0},
-        [OFFSET]={"io_offset",2}, [UNITS]={"io_units",2}, [SPLICE]={"io_splice",2}, {0}
+        [OFFSET]={"io_offset",2}, [UNITS]={"io_units",2}, [SPLICE]={"io_splice",2},
+        [COPY_RUN]={"io_copy_run",5}, [CACHE]={"io_cache",2}, {0}
     };
     Server s={.io={.invoke=invoke_service}};
     if (!load_tool(ctx,"../tools/lsp.c100",api,&s.io)) return 2;
+    s.prefetch=find_function(ctx,"prefetch");
     s.process=find_function(ctx,"process");
     s.select=find_function(ctx,"select_symbols");
-    if (!s.process || !s.select) return 2;
+    if (!s.prefetch || !s.process || !s.select) return 2;
     int rc=-1;
     while (rc<0) {
         Request r={.server=&s};
@@ -622,6 +674,7 @@ int lsp_server(Context *ctx) {
         free(r.staged);
         free(r.raw);
         free(r.buffer);
+        free(r.cached);
         free(r.symbols);
     }
     context_free(&s.previous);

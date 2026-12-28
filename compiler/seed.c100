@@ -1269,7 +1269,7 @@ void skipGroup() {
 }
 
 // Record constructors consume the fields in declaration order. Each
-// initializer name links to its scalar type and its expression root.
+// initializer name links to its declared type and its expression root.
 i32 construct(i32 t, i32 s) {
     i32 ty = io_get(TYPE_BINDING, s);
     if (s == 0 || !recordType(ty) || reg(CLAUSE) != 0) {
@@ -1699,6 +1699,21 @@ i32 invocation(i32 target) {
     return t;
 }
 
+// The final load or store still depends on the root slice even when
+// indexing a fixed array nested inside one of its elements.
+void holdIndexedBase(i32 base) {
+    while (kind(base) == 46 || kind(base) == INDEX) { base = io_get(LEFT, base); }
+    if (!sliceType(valueType(base))) { return; }
+    if (kind(base) == ID) { hold(base, KEEP); }
+    else {
+        // Reserve a temporary view and keep its named parent live too.
+        i32 source = io_get(LEFT, base);
+        if (sliceType(valueType(source))) { hold(source, KEEP); }
+        if (mutableSlice(valueType(base))) { hold(base, RESERVE); }
+        else { hold(base, SHARE); }
+    }
+}
+
 i32 tree(i32 min) {
     enter();
     i32 a = primary();
@@ -1729,17 +1744,7 @@ i32 tree(i32 min) {
             i32 t = at();
             advance();
             i32 outer = reg(HELD);
-            if (sliceType(valueType(a))) {
-                if (kind(a) == ID) { hold(a, KEEP); }
-                else {
-                    // Reserve the temporary view through the subscript,
-                    // and keep its original named slice live as well.
-                    i32 source = io_get(LEFT, a);
-                    if (sliceType(valueType(source))) { hold(source, KEEP); }
-                    if (mutableSlice(valueType(a))) { hold(a, RESERVE); }
-                    else { hold(a, SHARE); }
-                }
-            }
+            holdIndexedBase(a);
             i32 index = tree(1);
             save(HELD, outer);
             expect(93);
@@ -1926,22 +1931,56 @@ i32 checkedIndex(i32 t, i32 v) {
 
 void subscript(i32 index) { /* .d[ */ chars(46100091); temp(index); put(93); }
 
-i32 sequenceAccess(i32 t) {
-    i32 base = io_get(LEFT, t);
-    i32 v = 0;
-    // A named array is already evaluated. Evaluate any temporary even
-    // for .len since producing its value might invoke a call or trap.
-    if (kind(base) != ID) { v = emit(base, valueType(base)); }
-    if (kind(t) == LENGTH) {
-        i32 dest = newTemp(USIZE);
-        sequenceLength(base, v); line();
-        return dest;
+// Thread only the inner projections, leaving the outer node's argument
+// or expression link intact. The path is shared by reads and stores.
+i32 firstProjection(i32 t) {
+    if (kind(t) != INDEX && kind(t) != 46) { return 0; }
+    i32 parent = io_get(LEFT, t);
+    while (kind(parent) == INDEX || kind(parent) == 46) {
+        set(NEXT, parent, t);
+        t = parent;
+        parent = io_get(LEFT, t);
     }
-    i32 index = checkedIndex(t, v);
+    return t;
+}
+
+// Check every subscript exactly once in source order, before loading
+// the value or evaluating a store's RHS. Only the root can be a slice.
+void checkPath(i32 first, i32 last, i32 place) {
+    i32 t = first;
+    while (t != 0) {
+        if (kind(t) == INDEX) { set(OPERAND, t, checkedIndex(t, place)); }
+        if (t == last) { return; }
+        t = io_get(NEXT, t);
+    }
+}
+
+void emitPlace(i32 base, i32 place, i32 first, i32 last) {
+    if (place != 0) { temp(place); }
+    else { variable(io_get(LEFT, base)); }
+    i32 t = first;
+    while (t != 0) {
+        if (kind(t) == INDEX) { subscript(io_get(OPERAND, t)); }
+        else { put(46); variable(io_get(RIGHT, t)); }
+        if (t == last) { return; }
+        t = io_get(NEXT, t);
+    }
+}
+
+i32 readPlace(i32 t) {
+    i32 last = t;
+    if (kind(t) == LENGTH) { last = io_get(LEFT, t); }
+    i32 first = firstProjection(last);
+    i32 base = last;
+    if (first != 0) { base = io_get(LEFT, first); }
+    i32 place = 0;
+    // Even .len evaluates its base, including calls and checked indices.
+    if (kind(base) != ID) { place = emit(base, valueType(base)); }
+    checkPath(first, last, place);
     i32 dest = newTemp(valueType(t));
-    if (v == 0) { variable(io_get(LEFT, base)); }
-    else { temp(v); }
-    subscript(index); line();
+    if (kind(t) == LENGTH) { sequenceLength(last, place); }
+    else { emitPlace(base, place, first, last); }
+    line();
     return dest;
 }
 
@@ -2018,15 +2057,8 @@ i32 atom(i32 t) {
     if (k == 40) { return call(t); }
     if (k == ARRAY) { return arrayValue(t); }
     if (viewKeyword(k)) { return viewValue(t); }
-    if (k == INDEX || k == LENGTH) { return sequenceAccess(t); }
+    if (k == INDEX || k == LENGTH || k == 46) { return readPlace(t); }
     if (k == RECORD) { return recordValue(t); }
-    if (k == 46) {
-        i32 base = io_get(LEFT, t);
-        i32 v = emit(base, valueType(base));
-        i32 dest = newTemp(ty);
-        temp(v); put(46); variable(io_get(RIGHT, t)); line();
-        return dest;
-    }
     if (k == MEMBER) {
         i32 v = newTemp(ty);
         num(valueType(io_get(LEFT, t))); line();
@@ -2420,11 +2452,107 @@ void bindArguments(i32 s, i32 arg) {
     }
 }
 
+// A proved guard "n <= len - offset" leaves n available bytes.
+// An index requires a strict inequality, whereas the cursor returned
+// after a write may equal len. Do not form offset+n in the verifier.
+// A zero offset token denotes a literal distance from the beginning.
+bool available(i32 offset, u64 distance, i32 base, bool index) {
+    i32 fact = reg(FACTS);
+    while (fact != 0) {
+        proofStep(0);
+        i32 f = io_get(TYPE_BINDING, fact);
+        bool positive = f > 0;
+        if (!positive) { f = -f; }
+        i32 op = kind(f);
+        if (op == 60 || op == 62 || op == LE || op == GE) {
+            i32 lo = io_get(LEFT, f);
+            i32 hi = io_get(RIGHT, f);
+            if ((op == 62 || op == GE) == positive) {
+                i32 swap = hi;
+                hi = lo;
+                lo = swap;
+            }
+            if (kind(lo) == INT) {
+                u64 n = magnitude(lo, 0);
+                bool strict = (op == 60 || op == 62) == positive;
+                if (n > distance || (n == distance && (!index || strict))) {
+                    if (offset == 0 && lengthFits(hi, base)) { return true; }
+                    if (offset != 0 && kind(hi) == 45 && io_get(LEFT, hi) != 0 &&
+                        identical(offset, io_get(RIGHT, hi), 0)) {
+                        i32 length = io_get(LEFT, hi);
+                        if (kind(length) == LENGTH && (base == 0 || lengthFits(length, base))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        fact = io_get(PUBLIC, fact);
+    }
+    return false;
+}
+
+bool checkedByte(i32 base, i32 index) {
+    if (impliedOrder(index, 0, true, base) || available(index, 0, base, true)) {
+        return true;
+    }
+    if (kind(index) == INT) { return available(0, magnitude(index, 0), base, true); }
+    i32 step = io_get(RIGHT, index);
+    return kind(index) == 43 && kind(step) == INT &&
+           available(io_get(LEFT, index), magnitude(step, 0), base, true);
+}
+
+#pure bool fitsUnsigned(i32 op, u64 x, u64 y, u64 limit) {
+    if (op == 43) { return y <= limit && x <= limit - y; }
+    return op == 42 && (y == 0 || x <= limit / y);
+}
+
+// Each expression has a separate safety obligation. Here we bound the
+// value on normal return. Unknown arithmetic gets the full type range.
+// In particular a previously read byte is not a fact about a later read.
+u64 unsignedMax(i32 t, i32 depth) {
+    proofStep(depth);
+    i32 k = kind(t);
+    i32 ty = valueType(t);
+    if (k == INT) { return magnitude(t, 0); }
+    requireProof(integerWidth(ty) > 0);
+    i32 a = io_get(LEFT, t);
+    i32 b = io_get(RIGHT, t);
+    u64 limit = literalLimit(ty, 0);
+    if (k == ID) {
+        i32 init = io_get(OPERAND, a);
+        if (init < 0) { return unsignedMax(-init, depth + 1); }
+    }
+    if (k == CAST && (integerWidth(valueType(b)) > 0 || kind(b) == INT)) {
+        u64 prior = unsignedMax(b, depth + 1);
+        if (prior < limit) { return prior; }
+    }
+    if (k == 43 || k == 42) {
+        u64 x = unsignedMax(a, depth + 1);
+        u64 y = unsignedMax(b, depth + 1);
+        if (fitsUnsigned(k, x, y, limit)) {
+            if (k == 43) { return x + y; }
+            return x * y;
+        }
+    }
+    if ((k == 47 || k == 37) && kind(b) == INT) {
+        u64 divisor = magnitude(b, 0);
+        if (divisor != 0) {
+            u64 x = unsignedMax(a, depth + 1);
+            if (k == 47) { return x / divisor; }
+            if (x < divisor) { return x; }
+            return divisor - 1;
+        }
+    }
+    return limit;
+}
+
 bool safePlus(i32 a, i32 b, i32 ty) {
     if (kind(b) != INT) { return false; }
     u64 n = magnitude(b, 0);
     if (n == 0) { return true; }
-    if (ty == USIZE && n == 1 && impliedOrder(a, 0, true, 0)) { return true; }
+    if (ty == USIZE && ((n == 1 && impliedOrder(a, 0, true, 0)) ||
+                        available(a, n, 0, false))) { return true; }
     u64 limit = literalLimit(ty, 0) - n;
     if (kind(a) == INT) { return magnitude(a, 0) <= limit; }
     i32 fact = reg(FACTS);
@@ -2444,11 +2572,30 @@ bool safePlus(i32 a, i32 b, i32 ty) {
 
 void safeExpression(i32 t, i32 depth) {
     if (t == 0) { return; }
-    if (tagged(valueType(t)) || kind(t) == 63) { unproved(reg(CURRENT)); }
     proofStep(depth);
     i32 k = kind(t);
     i32 a = io_get(LEFT, t);
     i32 b = io_get(RIGHT, t);
+    if (tagged(valueType(t))) {
+        // A constructor is total exactly when its payload is safe.
+        // Do not infer a tag or propagate an unproved callee contract.
+        requireProof(compatibleTag(k, valueType(t)));
+        if (k != NONE) { safeExpression(b, depth + 1); }
+        return;
+    }
+    if (k == 63) { unproved(reg(CURRENT)); }
+    if (k == INDEX) {
+        requireProof(kind(a) == ID && sliceType(valueType(a)) && valueType(t) == U8);
+        safeExpression(b, depth + 1);
+        requireProof(checkedByte(a, b));
+        return;
+    }
+    if (k == CAST) {
+        safeExpression(b, depth + 1);
+        requireProof(integerWidth(valueType(t)) > 0 &&
+                     unsignedMax(b, depth + 1) <= literalLimit(valueType(t), 0));
+        return;
+    }
     if (k == ID || k == RESULT || k == MEMBER || k == INT || k == TRUE || k == FALSE ||
         (k == 45 && a == 0 && b == 0)) { return; }
     if (k == 40) {
@@ -2499,6 +2646,9 @@ void safeExpression(i32 t, i32 depth) {
     if (k == 45 && unsignedType && ordered(b, a, false)) { return; }
     if ((k == 47 || k == 37) && kind(b) == INT && magnitude(b, 0) != 0) { return; }
     if (k == 42 && (natural(b, 0) || natural(b, 1))) { return; }
+    if (unsignedType && (k == 43 || k == 42) &&
+        fitsUnsigned(k, unsignedMax(a, depth + 1), unsignedMax(b, depth + 1),
+                     literalLimit(valueType(t), 0))) { return; }
     unproved(reg(CURRENT));
 }
 
@@ -3256,7 +3406,14 @@ i32 statement() {
         if (provingLoop()) {
             i32 key = rangeExpr(root, 0);
             if (integerWidth(k) > 0) { rangeEdge(0, s, key); }
-        } else { obligation(at(), root); }
+        } else {
+            obligation(at(), root);
+            // These scalar locals cannot be reassigned. Retain each
+            // initializer for value bounds after all bindings are known.
+            if (terminating(reg(CURRENT)) && integerWidth(k) > 0) {
+                set(OPERAND, s, -root);
+            }
+        }
         declare(s, tag, t, at());
         set(VALUE, s, k);
         if (sliceType(k)) {
@@ -3280,12 +3437,17 @@ i32 statement() {
                                  (io_get(ARITY, io_get(LEFT, target)) == 0 || reg(POST) == 0));
                 }
             } else {
-                if (terminating(reg(CURRENT))) { unproved(reg(CURRENT)); }
+                if (terminating(reg(CURRENT))) {
+                    requireProof(kind(target) == INDEX && valueType(target) == U8 &&
+                                 mutableSlice(valueType(io_get(LEFT, target))));
+                    // The assignment token stores the address obligation,
+                    // the trailing semicolon the independent value check.
+                    obligation(at(), target);
+                }
             }
+            i32 access = firstProjection(target);
             i32 base = target;
-            if (kind(target) == 46) { base = io_get(LEFT, target); }
-            i32 access = 0;
-            if (kind(base) == INDEX) { access = base; base = io_get(LEFT, base); }
+            if (access != 0) { base = io_get(LEFT, access); }
             bool temporary = kind(base) == MUT_VIEW && access != 0;
             if (kind(base) != ID && !temporary) { reject(400, target); }
             i32 s = borrowPath(base);
@@ -3299,13 +3461,10 @@ i32 statement() {
             }
             if (sequence(valueType(base))) { checkAccess(s, target, EXCLUSIVE, at()); }
             advance();
-            i32 index = 0;
             i32 place = 0;
             if (temporary) { place = emit(base, valueType(base)); }
-            if (access != 0) {
-                index = checkedIndex(access, place);
-                if (provingLoop()) { i32 ignored = rangeExpr(access, 0); }
-            }
+            checkPath(access, target, place);
+            if (access != 0 && provingLoop()) { i32 ignored = rangeExpr(access, 0); }
             // Hold the destination address through RHS evaluation.
             i32 outer = reg(HELD);
             if (sequence(valueType(base))) { hold(base, RESERVE); }
@@ -3316,12 +3475,9 @@ i32 statement() {
                 i32 key = rangeExpr(reg(LAST_EXPR), 0);
                 if (access == 0) { rangeEdge(0, s, key); }
                 save(WRITES, reg(WRITES) + 1);
-            }
+            } else { obligation(at(), reg(LAST_EXPR)); }
             save(HELD, outer);
-            if (temporary) { temp(place); }
-            else { variable(s); }
-            if (index != 0) { subscript(index); }
-            if (kind(target) == 46) { put(46); variable(io_get(RIGHT, target)); }
+            emitPlace(base, place, access, target);
             put(61); temp(v);
         } else {
             i32 ignored = emit(target, VOID);
@@ -3520,8 +3676,8 @@ void function(i32 pass) {
         save(TEMP, 0);
         save(FACTS, 0);
         if (terminating(s)) {
-            // Proof terms currently cover scalars and sequences only.
-            if (tagged(k)) { unproved(s); }
+            // Constructed results are checked at each return. Tagged
+            // parameters and tag-dependent control flow are unsupported.
             i32 arg = firstType(s);
             i32 remaining = count;
             while (remaining > 0) {
@@ -3763,7 +3919,7 @@ void enumeration() {
 }
 
 // All nominal declarations are bound before resolving any field type.
-// The second pass resolves record layouts before emitting callable types.
+// Collect field types in module scope before walking layout dependencies.
 void recordName() {
     i32 first = at();
     expect(STRUCT);
@@ -3782,8 +3938,6 @@ void recordLayout() {
     i32 s = at();
     expect(ID);
     expect(123);
-    /* typedef struct{ */ chars(116121112); chars(101100101); chars(102032115);
-    chars(116114117); chars(99116123);
     i32 last = 0;
     i32 count = 0;
     while (peek() != 125) {
@@ -3800,27 +3954,72 @@ void recordLayout() {
         if (ty == STRUCT_BASE + s) { fail(400, start(first), finish(io_get(OPERAND, s))); }
         if (ty == VOID) { fail(400, start(begin), finish(at() - 1)); }
         if (sliceType(ty)) { fail(500, start(begin), finish(at() - 1)); }
-        if (!scalar(ty) || count >= 64) { reject(200, begin); }
+        if ((!scalar(ty) && !recordType(ty) && !arrayType(ty)) || count >= 64) { reject(200, begin); }
         if (last == 0) { set(ARITY, s, name); }
         else { set(LINK, last, name); }
         set(VALUE, name, ty);
         last = name;
         count = count + 1;
-        typeName(ty); variable(name); line();
     }
     expect(125);
     expect(59);
-    set(VALUE, s, count);
-    // A C99 struct must have a member. The empty record has no visible
-    // fields, so store one private zero in its place.
-    if (count == 0) { integer(); put(122); line(); }
-    put(125); typeName(STRUCT_BASE + s); line();
 }
 
-void resolveLayouts() {
+// The struct keyword caches the height of the completed layout. A
+// negative mark detects a by-value cycle, including one through an array.
+// Store the transitive scalar size on the name. Check height even on a
+// cache hit so the limit is independent of declaration order.
+i32 defineRecord(i32 s, i32 depth) {
+    i32 height = io_get(VALUE, s - 1);
+    if (height < 0) { fail(400, start(s - 1), finish(io_get(OPERAND, s))); }
+    if (depth >= 32 || depth + height > 32) { reject(200, s); }
+    if (height > 0) { return height; }
+    set(VALUE, s - 1, -1);
+    height = 1;
+    i32 total = 0;
+    i32 field = io_get(ARITY, s);
+    while (field != 0) {
+        i32 ty = valueType(field);
+        i32 elem = ty;
+        i32 count = 1;
+        if (arrayType(ty)) {
+            elem = arrayElement(ty);
+            count = arrayLength(ty);
+        }
+        if (recordType(elem)) {
+            i32 child = defineRecord(elem - STRUCT_BASE, depth + 1);
+            if (height <= child) { height = child + 1; }
+        }
+        // A forward-declared element may have been incomplete when
+        // readType first saw the array. Charge its final size here.
+        total = total + count * cells(elem);
+        if (total > 256) { reject(200, field); }
+        if (arrayType(ty)) { ensureSequence(ty); }
+        field = io_get(LINK, field);
+    }
+    /* typedef struct{ */ chars(116121112); chars(101100101); chars(102032115);
+    chars(116114117); chars(99116123);
+    field = io_get(ARITY, s);
+    while (field != 0) {
+        typeName(valueType(field)); variable(field); line();
+        field = io_get(LINK, field);
+    }
+    // Keep the C99 placeholder in the layout budget too.
+    if (total == 0) { integer(); put(122); line(); total = 1; }
+    put(125); typeName(STRUCT_BASE + s); line();
+    set(VALUE, s, total);
+    set(VALUE, s - 1, height);
+    return height;
+}
+
+void resolveLayouts(bool define) {
     while (peek() != 0) {
-        if (peek() == STRUCT) { recordLayout(); }
-        else {
+        if (peek() == STRUCT) {
+            if (define) {
+                i32 ignored = defineRecord(at() + 1, 0);
+                skipType();
+            } else { recordLayout(); }
+        } else {
             if (peek() == 123) { skipBlock(); }
             else { advance(); }
         }
@@ -3943,7 +4142,7 @@ void checkBodies() {
     }
 }
 
-enum Phase { Types, Layouts, Sequences, Aliases, Declarations, Bodies };
+enum Phase { Types, Layouts, Definitions, Sequences, Aliases, Declarations, Bodies };
 
 void visitModules(Phase phase) {
     i32 m = reg(MODULE_HEAD);
@@ -3953,7 +4152,8 @@ void visitModules(Phase phase) {
         save(SCOPE, io_get(SYMBOL, m));
         save(CURSOR, io_get(ARITY, m));
         if (phase == Phase.Types) { collectTypes(); }
-        if (phase == Phase.Layouts) { resolveLayouts(); }
+        if (phase == Phase.Layouts) { resolveLayouts(false); }
+        if (phase == Phase.Definitions) { resolveLayouts(true); }
         if (phase == Phase.Sequences) { resolveSequences(); }
         if (phase == Phase.Aliases) { resolveAliases(); }
         if (phase == Phase.Declarations) { collectDeclarations(); }
@@ -3967,8 +4167,8 @@ void compile() {
     save(CONVERSIONS, CONV_BASE);
     resolveModule(1, 0, ModulePath{first: 0, last: 0}, 0);
     // Resolve every signature before any body, including recursive calls.
-    const Phase[5] passes = [
-        Phase.Types, Phase.Layouts, Phase.Sequences, Phase.Aliases, Phase.Declarations
+    const Phase[6] passes = [
+        Phase.Types, Phase.Layouts, Phase.Definitions, Phase.Sequences, Phase.Aliases, Phase.Declarations
     ];
     usize i = 0;
     while (i < passes.len) {

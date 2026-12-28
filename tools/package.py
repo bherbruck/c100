@@ -6,7 +6,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.16-linux-x86_64"
+NAME = "c100-0.17-linux-x86_64"
 BUILD = ROOT / "build"
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
 
@@ -103,6 +103,11 @@ def main():
             ["build/seed-library"],
             ["build/stage3", "build", "examples/seed_tags.c100", "-o", "build/seed-tags"],
             ["build/seed-tags"],
+            ["build/stage3", "check", "std/io.c100", "--json"],
+            ["build/stage3", "build", "examples/message.c100", "--opt", "2", "-o", "build/seed-message"],
+            ["build/seed-message"],
+            ["build/stage3", "build", "examples/seed_nested.c100", "-o", "build/seed-nested"],
+            ["build/seed-nested"],
             ["build/stage3", "build", "examples/memory.c100", "-o", "build/seed-memory"],
             ["build/seed-memory"],
             ["build/c100", "run", "examples/compress.c100"],

@@ -1,0 +1,26 @@
+module seed_nested;
+
+// The queue owns both frames and both payloads.
+struct Queue { Frame[2] frames; };
+struct Frame { Header header; u8[3] bytes; };
+struct Header { usize used; };
+
+#pure Queue append(Queue queue, usize slot, u8 byte) {
+    auto end = queue.frames[slot].header.used;
+    queue.frames[slot].bytes[end] = byte;
+    queue.frames[slot].header.used = end + 1;
+    return queue;
+}
+
+i32 main() {
+    const auto blank = Frame{header: Header{used: 0}, bytes: [0, 0, 0]};
+    const Queue original = Queue{frames: [blank, blank]};
+    auto updated = append(original, 1, 42);
+    #check(original.frames[1].header.used == 0);
+    #check(updated.frames[1].header.used == 1);
+    updated.frames[0] = updated.frames[1];
+    updated.frames[1].bytes[0] = 7;
+    #check(updated.frames[0].bytes[0] == 42);
+    #check(updated.frames[1].bytes[0] == 7);
+    return 0;
+}

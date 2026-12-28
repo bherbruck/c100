@@ -89,6 +89,11 @@ jobs:
           build/stage3 check std/search.c100 --json
           build/stage3 build examples/seed_tags.c100 -o build/seed-tags
           build/seed-tags
+          build/stage3 check std/io.c100 --json
+          build/stage3 build examples/message.c100 --opt 2 -o build/seed-message
+          build/seed-message
+          build/stage3 build examples/seed_nested.c100 -o build/seed-nested
+          build/seed-nested
           build/stage3 build examples/memory.c100 --opt 2 -o build/seed-memory
           build/seed-memory
           build/c100 run examples/compress.c100

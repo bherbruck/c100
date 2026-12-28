@@ -353,6 +353,69 @@ def reuse(client, folder):
     assert not client.diagnostics(uri, None)
 
 
+def large_text(client, folder):
+    uri = (folder / "large.c100").as_uri()
+    doc = {"uri": uri}
+    # Repeated text includes quotes, backslashes and mixed line endings.
+    filler = '/* " \\ /\t */\r\n' * 340
+    source = "module large;\n" + filler + "i32 initial(){return 7;}"
+    client.open(uri, source)
+
+    def symbols(text, name):
+        entries = client.request("textDocument/documentSymbol", textDocument=doc)
+        assert [(s["name"], s["range"]) for s in entries] == [
+            (name, span(text, text[text.index("i32 "):]))], entries
+
+    def event(text, version=2):
+        # Put the numeric version and URI *after* the large string.
+        return json.dumps({"jsonrpc": "2.0", "method": "textDocument/didChange",
+                           "params": {"contentChanges": [{"text": text}],
+                                      "textDocument": dict(doc, version=version)}},
+                          ensure_ascii=False).encode()
+
+    symbols(source, "initial")
+    changed = source.replace("initial", "updated")
+    good = event(changed)
+    # Ill-formed strings or structural errors anywhere are parse errors,
+    # including malformed Unicode escapes late in a long text value.
+    for bad in [good[:-1], good + b" false", good + b"\x00",
+                *(good.replace(b"updated", c) for c in (
+                    b"\\q", b"\\uD800", b"\\uDC00", b"\\uD800\\uDBFF", b"\xff", b"\n"))]:
+        client.send(bad)
+        reply = client.receive()
+        assert reply["id"] is None and reply["error"]["code"] == -32700, reply
+    for bad in [good.replace(b'"}]', b'", "text": ""}]'),
+                good.replace(b'"}]', b'", "te\\u0078t": ""}]'),
+                good.replace(b'"}]', b'", "rangeLength": 1}]'),
+                good.replace(b'"}]', b'"}, {"text": 1}]')]:
+        assert bad != good
+        client.send(bad)
+        assert client.receive()["method"] == "window/logMessage"
+    symbols(source, "initial")
+    client.send(good.replace(b" /", b" \\/"))
+    assert not client.diagnostics(uri, 2)
+    symbols(changed, "updated")
+
+    # An unrelated nested text field must never supply another field's
+    # value. String IDs beyond it should be returned unchanged.
+    client.send({"method": "unknown/request", "extra": {"text": changed}, "id": "🌙"})
+    reply = client.receive()
+    assert reply["id"] == "🌙" and reply["error"]["code"] == -32601, reply
+    short = "module large; i32 brief(){return 8;}"
+    client.notify("textDocument/didChange", extra={"text": changed},
+                  contentChanges=[{"text": short}], textDocument=dict(doc, version=3))
+    assert not client.diagnostics(uri, 3)
+    symbols(short, "brief")
+    # Both raw multibyte text and a surrogate pair should decode identically.
+    wide = source.replace("initial", "wide").replace("i32 wide", "/*🌙*/ i32 wide")
+    for version, scalar in enumerate(("🌙".encode(), b"\\ud83c\\udf19"), 4):
+        client.send(event(wide, version).replace("🌙".encode(), scalar))
+        assert not client.diagnostics(uri, version)
+        symbols(wide, "wide")
+    client.notify("textDocument/didClose", textDocument=doc)
+    assert not client.diagnostics(uri, None)
+
+
 def session(folder, shutdown):
     with subprocess.Popen([CC, "lsp"], cwd=folder, env=dict(os.environ, PATH=""),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
@@ -375,6 +438,7 @@ def session(folder, shutdown):
                 incremental(client, folder)
                 unicode_batches(client, folder)
                 reuse(client, folder)
+                large_text(client, folder)
                 assert client.request("shutdown") is None
             client.notify("exit")
             assert proc.wait(timeout=10) == (0 if shutdown else 1), proc.returncode
@@ -382,6 +446,55 @@ def session(folder, shutdown):
         finally:
             if proc.poll() is None:
                 proc.kill()
+
+
+def text_differential(folder):
+    """Compare a literal text key with an equivalent escaped key.
+
+    The latter takes the normal std.json path. Passing a second compiler
+    on the command line also checks the original wire bytes on that build.
+    """
+    filler = b"a" * 4100
+    cases = []
+    for tail in (
+        b"\\u0000", b"\\uD800", b"\\ud801\\udc01", b"\\u007f", b"\\u00bb", b"\x7f",
+        b"\\\\", b"\x80", b"\\q", b"\\r\\t\\n", b"\\b", b"\\f", b"\\/", b'\\"',
+        b'"', b" ", b"\\x12", b"", b"\x00", b"\x1f", "á茶🌙".encode(),
+        b"\xc0\x80", b"\xe0\x80\x80", b"\xed\xa0\x80", b"\xf4\x90\x80\x80",
+    ):
+        cases.append(b'{"params":{"text":"' + filler + tail +
+                     b'"},"jsonrpc":"2.0","id":42,"method":"unknown"}')
+    for n in range(2039, 2049):
+        cases.append(b"{" + b" " * (n - 1) + b'"text":"' + filler +
+                     b'","jsonrpc":"2.0","id":42,"method":"unknown"}')
+    for n in (62, 63, 64, 65):
+        cases.append(b'{"jsonrpc":"2.0","params":' + b"[" * n + b'{"text":"' +
+                     filler + b'"}' + b"]" * n + b',"id":111,"method":"unknown"}')
+    rng = random.Random(17)
+    base = b'{"text":"' + filler + b'","jsonrpc":"2.0","id":"abc","method":"unknown"}'
+    for _ in range(80):
+        x = rng.choice([b"\\", b":", b"{}", b"\\r", b"\x00", b'"', b"\\udc01", b"\xff", b" "])
+        i = rng.choice([rng.randrange(15), len(base) - rng.randrange(56)])
+        cases.append(base[:i] + x + base[i + rng.randrange(2):])
+
+    def responses(binary, escaped):
+        def frame(body):
+            if escaped:
+                body = body.replace(b'"text":', b'"te\\u0078t":')
+            return b"Content-Length: %d\r\n\r\n" % len(body) + body
+        payload = (frame(b'{"jsonrpc":"2.0","method":"initialize","id":0}') +
+                   b"".join(map(frame, cases)) +
+                   frame(b'{"jsonrpc":"2.0","method":"shutdown","id":1}') +
+                   frame(b'{"jsonrpc":"2.0","method":"exit"}'))
+        run = subprocess.run([binary, "lsp"], cwd=folder, env=dict(os.environ, PATH=""),
+                             input=payload, capture_output=True, timeout=90)
+        assert run.returncode == 0 and not run.stderr, (binary, run.stderr[:500])
+        return run.stdout
+
+    actual = responses(CC, False)
+    assert actual == responses(CC, True), "Different replies for equivalent lexical keys"
+    if len(sys.argv) > 2:
+        assert actual == responses(Path(sys.argv[2]).resolve(), False), "Baseline replies changed"
 
 
 def broken_frames(folder):
@@ -398,5 +511,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="c100 editor é ") as tmp:
         session(Path(tmp), True)
         session(Path(tmp), False)
+        text_differential(Path(tmp))
         broken_frames(Path(tmp))
     print("LSP framing, recovery, unsaved documents, incremental sync, UTF-16 and installed std passed")

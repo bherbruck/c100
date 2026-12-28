@@ -41,8 +41,8 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - Dotted module names, offline project and standard library imports. Executables require a root `i32 main()`. Libraries can be checked separately. A module can export functions, scalar constants, enums, structs and type aliases with `pub`. Only the root entry starts the program.
 - The scalar types `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize` and `bool` for constants, locals, parameters and return values. Top-level constants accept decimal or boolean literals and enum members. Only signed literals may have a leading minus.
 - Nominal enums, named scalar aliases, qualified members and equality tests.
-- Nominal structs with up to 64 scalar fields, ordered construction, field access and mutable assignment.
-- Fixed-size arrays of scalars and scalar-field structs with checked indexing, `.len`, assignments and value copies.
+- Nominal structs with up to 64 fields, including nested structs and inline arrays, ordered construction and mutable field access.
+- Fixed-size arrays of scalars and structs with checked indexing, `.len`, assignments and value copies.
 - Shared `slice<T>` and exclusive `slice_mut<T>` parameters and locals, checked `view` and `view_mut` ranges, indexed access and `.len`.
 - [Tagged values](#tagged-values), exhaustive two-arm matches and early error propagation.
 - Named parameters, forward calls, mutual recursion and `void` functions.
@@ -52,7 +52,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - Checked `#pure`, `#noalloc`, `#noblock` and `#effects(...)` promises on functions, including mutually recursive functions.
 - Executable `#requires` and `#ensures` clauses on functions and `#invariant` predicates on loops. A restricted verifier checks `#terminates` functions and unsigned loop variants. Use stage 0 for general proof reports.
 - Arithmetic and ordering on matching integers, equality on matching scalars, and boolean logic with short-circuit evaluation. A typed arithmetic peer or the enclosing declaration, argument or return type selects literal width. Unconstrained integers default to `i32`.
-- The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including nested records, ownership, live edits and general loop proofs.
+- The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including ownership, live edits and general loop proofs.
 
 For example, both sides of this comparison use `u32`. The leading decimal literal receives its width from the parameter.
 
@@ -174,12 +174,13 @@ uses the `Phase` enum to select each pass over the modules.
     build/stage2 build examples/seed_enums.c100 -o build/seed-enums
     build/seed-enums
 
-## Structs with scalar fields
+## Structs and nested values
 
 Each `struct` declaration creates a distinct type. Write every initializer
 with its field name and in declaration order. The compiler evaluates them
-once, from left to right. Fields can hold integers, booleans and enums,
-including aliases of those types. The compiler accepts an empty record.
+once, from left to right. Fields can hold integers, booleans, enums, other
+structs and fixed arrays of scalars or structs. Aliases, imported types
+and forward references work in fields. An empty struct is also valid.
 
 Structs are copied by value in assignments, function calls and returns.
 A writable local or parameter allows assignment to one field at a time.
@@ -211,9 +212,19 @@ using the module qualifier, for example `scores.Score{value: 1, active: true}`.
 
 Compare individual fields in ordinary expressions or `#check`. Record
 equality, top-level record constants and field selection in `#requires`
-or `#ensures` are rejected. Stages 1–3 also reject nested record fields,
-callback fields and records with more than 64 fields. Use stage zero for
-those storage layouts.
+or `#ensures` are rejected. Stages 1–3 also reject callback, tagged and
+borrowed fields. A struct can declare up to 64 fields. The longest chain
+of contained structs can include up to 32 declarations, counting the
+outermost one. Cycles are invalid, including through aliases and arrays.
+
+The [queue example](../examples/seed_nested.c100) stores an array of
+frames, each with a header and its own byte array. Assigning
+`queue.frames[slot].bytes[end]` checks `slot` before evaluating `end`.
+A trap at either index stops the assignment before its right-hand side.
+An assignment to a whole frame copies the header and all bytes.
+
+    build/stage2 build examples/seed_nested.c100 -o build/seed-nested
+    build/seed-nested
 
 ## Fixed-size arrays
 
@@ -249,18 +260,19 @@ reject indexing and array constructors.
 Arrays copy by value when assigned, passed or returned. A callback with
 an array result uses a named alias for the result type. The seed wraps
 each distinct array type in a C struct to preserve these copy semantics.
-The compiler itself iterates over a `Phase[5]` array of declaration passes.
+The compiler itself iterates over a `Phase[6]` array of declaration passes.
 The [array example](../examples/seed_arrays.c100) checks that an update in
 a callee leaves the caller's original array intact.
 
     build/stage2 build examples/seed_arrays.c100 -o build/seed-arrays
     build/seed-arrays
 
-The seed accepts arrays up to 256 scalar cells. A struct element counts
-once per field, with a minimum of one cell even for an empty struct.
-For example, an array of two-field structs holds at most 128 elements.
-Stages 1–3 reject nested arrays, arrays of callbacks and array fields
-inside structs. Use stage zero for those representations.
+Each array or struct may contain up to 256 scalar cells in total.
+An array counts its length times the size of its element. A struct
+counts the sum of its fields, with a minimum of one cell for an empty
+struct. For example, a record with a `usize` length and `u8[65]` buffer
+costs 66 cells. Three fit in one array. Four exceed the limit. Arrays
+whose elements are themselves arrays or callbacks require stage zero.
 
 ## Read-only slices
 
@@ -269,7 +281,10 @@ Use `view(source, lo, hi)` to borrow the elements from `lo` up to but
 excluding `hi`. Both bounds are evaluated once, left to right, as `usize`.
 The range must satisfy `lo <= hi && hi <= source.len`. An invalid range
 or index traps with `T0006`. Empty ranges at either end are valid.
-Elements can be scalars or scalar-field structs.
+Elements can be scalars or structs. The seed requires a named source for
+both `view` and `view_mut`. To view a record's array field, copy that
+array to a local first. Mutations then affect only the copy. To update
+the original bytes directly, index the field on a writable record.
 
 ```c
 module scores;
@@ -350,7 +365,7 @@ The seed keeps each borrowed argument live through subsequent arguments
 and the call. It reserves the source while evaluating range bounds and
 the destination while evaluating a store. It also keeps a named parent
 live through reborrow bounds and reserves a temporary view during
-index evaluation. These checks can reject code accepted by stage zero.
+index evaluation, including each subsequent index inside a nested field. These checks can reject code accepted by stage zero.
 Prefer `view_mut(parent, 0, parent.len)` to reading the backing array
 while using the parent. Evaluate an index before taking the view if
 computing that index needs another borrow of the same data.
@@ -415,7 +430,7 @@ name. It refuses symlinks at every imported path component, duplicate
 physical files and output paths that would overwrite an input. It performs
 no network lookup. Stages 1–3 resolve `std.*` against the installed library
 beside the compiler's binary directory. A project cannot substitute its
-own standard library. The installed `std.core`, `std.math`, `std.mem`, `std.search` and `std.slice`
+own standard library. The installed `std.core`, `std.io`, `std.math`, `std.mem`, `std.search`, `std.slice` and `std.text`
 sources fit the seed profile. Other modules still require stage 0.
 
     build/stage3 check std/math.c100 --json
@@ -483,7 +498,7 @@ from an absent key. The outer value reports empty or unsorted input.
     build/seed-tags
 
 Use `Option<T>` and `Result<T, E>` in function and callback signatures,
-aliases and locals. Payloads may be scalars, enums, scalar-field structs,
+aliases and locals. Payloads may be scalars, enums, supported structs,
 supported fixed arrays or nested tagged values. The surrounding type
 determines what `Some`, `None`, `Ok` and `Err` construct. A `match` checks
 both alternatives and copies each payload into an arm-local binding.
@@ -493,7 +508,9 @@ still check the enclosing function's postconditions.
 The profile allows up to 32 levels of nesting and 8,192 distinct tagged
 types per compilation, subject to temporary limits. It excludes borrowed
 and callable payloads, tagged record fields and arrays of tags. The
-verifier rejects tagged operations in functions requiring a proof.
+loop-free verifier checks tagged constructors and their payloads.
+Marked functions with tagged parameters, matching, propagation or
+unproved calls returning tagged values remain outside this fragment.
 
 ## Loop guards
 
@@ -523,8 +540,17 @@ calls and postconditions on each normal exit. It tracks branch facts
 and understands comparisons, simple arithmetic and unsigned midpoints
 of ordered bounds. Runtime checks stay in the executable.
 
-In loop-free code this fragment rejects assignments, indirect calls,
-host replacements, casts and unrecognized arithmetic in marked functions.
+In loop-free code the verifier tracks upper bounds through immutable
+unsigned locals, constant division and remainder, widening and bounded
+narrowing casts, addition and multiplication. It checks guards on
+byte-slice reads and writes. For example, after checking `offset <= bytes.len`
+and `bytes.len - offset >= 2`, it allows access to `bytes[offset + 1]`
+and the end cursor `offset + 2`. The cursor can equal the length.
+See the [endian codecs](../std/io.c100) and the
+[negative tests](../tools/test_seed_io.py).
+
+Other assignments, indirect calls, host replacements and unrecognized
+arithmetic remain unsupported in this loop-free fragment.
 A proof search has a 50,000-step budget per function and a depth limit
 of 48. Valid programs can exceed these limits. Use stage zero for a
 broader proof language or an explanation of unresolved obligations.
@@ -591,10 +617,12 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_decreases.py
     python3 tools/test_seed_mem.py
     python3 tools/test_seed_tags.py
+    python3 tools/test_seed_io.py
     python3 tools/test_seed_std.py
     python3 tools/test_seed_enums.py
     python3 tools/test_seed_structs.py
     python3 tools/test_seed_arrays.py
+    python3 tools/test_seed_nested.py
     python3 tools/test_seed_slices.py
     python3 tools/test_seed_mutable.py
     python3 tools/test_seed_sanitize.py
@@ -622,8 +650,8 @@ paths may use at most 4,095 bytes including the `.c100` extension. The
 compiler limits unresolved alias chains to 128, combined block and
 expression recursion to 128 and parameters to 64. The 1,024 temporary
 slots per function charge one slot per expression temporary plus one for
-each copied record field or array cell. A slice temporary costs two slots. The compiler reports the first error using byte
-offsets. Integer overloads, inferred function signatures, rich diagnostics
+each scalar cell in a copied record or array. A slice temporary costs two
+slots. The compiler reports the first error using byte offsets. Integer overloads, inferred function signatures, rich diagnostics
 and library-only builds are outside this profile.
 
 ## Host boundary

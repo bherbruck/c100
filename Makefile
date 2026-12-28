@@ -158,6 +158,8 @@ bootstrap: all
 	python3 tools/test_seed_decreases.py
 	python3 tools/test_seed_mem.py
 	python3 tools/test_seed_tags.py
+	python3 tools/test_seed_io.py
+	python3 tools/test_seed_nested.py
 	python3 tools/test_seed_std.py
 	python3 tools/test_seed_enums.py
 	python3 tools/test_seed_structs.py

@@ -87,8 +87,17 @@ document discards its baseline. Successfully checked updates include
 `semantic_reused`, `semantic_checked`, `proof_reused` and `reused` (IR bodies).
 See the [compiler edit timings](../bench/editor-results.md).
 
-The service
-keeps at most 64 documents and 16 MiB of decoded source text, with
+For frames of at least 4,096 bytes, the C100 handler looks in the first
+2,048 bytes for a literal `"text"` key and an opening quote. It can decode
+one large value in advance. The adapter copies ASCII runs and the handler
+validates UTF-8 scalars and simple escapes. Unicode escapes, malformed
+strings and other layouts use the ordinary decoder. After a successful
+decode, the parser checks the complete envelope with an empty string at
+the original position. Only a text field at that byte offset can take
+the saved value. Each frame has its own buffer and prefetch instruction
+budget of four billion. See the [paired measurements](../bench/editor-comparison.md).
+
+The service keeps at most 64 documents and 16 MiB of decoded source text, with
 2,000,000 bytes per document including intermediate edits. A batch
 allows up to 1,024 changes and a total of 64 MiB of input snapshots,
 counting the document size in UTF-8 bytes before each change. A frame

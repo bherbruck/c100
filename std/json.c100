@@ -91,15 +91,17 @@ Result<Token, JsonError> string_token(slice<u8> bytes, usize start)
         u8 c = bytes[i];
         if (c == 34) { return Ok(Token{kind: Kind.String, start: start, end: i + 1}); }
         if (c < 32) { return Err(JsonError.UnescapedControl); }
-        usize end = i + 1;
+        if (c != 92 && c < 128) {
+            i = i + 1;
+            continue;
+        }
+        usize end = 0;
         if (c == 92) {
             end = escape(bytes, i)?;
         } else {
-            if (c >= 128) {
-                match (utf8.decode(bytes, i)) {
-                    Ok(scalar) => { end = scalar.next; }
-                    Err(code) => { return Err(JsonError.InvalidUtf8); }
-                }
+            match (utf8.decode(bytes, i)) {
+                Ok(scalar) => { end = scalar.next; }
+                Err(code) => { return Err(JsonError.InvalidUtf8); }
             }
         }
         if (end <= i || end > bytes.len) { return Err(JsonError.InvalidOffset); }
@@ -492,6 +494,12 @@ Result<StringInfo, JsonError> string_info(slice<u8> bytes, usize offset) {
         #invariant(length <= i && i <= end)
         #decreases(end - i)
     {
+        // Validation already checked raw UTF-8. Only escapes change width.
+        if (bytes[i] != 92) {
+            length = length + 1;
+            i = i + 1;
+            continue;
+        }
         Chunk part = chunk(bytes, i)?;
         usize after = part.after;
         usize width = part.width;
@@ -518,12 +526,20 @@ Result<usize, JsonError> decode_string(slice<u8> bytes, usize offset, slice_mut<
     if (info.length > out.len) { return Err(JsonError.OutputTooSmall); }
     usize i = info.start;
     usize end = info.end;
-    if (i > end) { return Err(JsonError.InvalidOffset); }
+    if (i > end || end > bytes.len) { return Err(JsonError.InvalidOffset); }
     usize pos = 0;
     while (i < end)
         #invariant(i <= end && pos <= out.len)
         #decreases(end - i)
     {
+        u8 raw = bytes[i];
+        if (raw != 92) {
+            if (pos >= out.len) { return Err(JsonError.InvalidOffset); }
+            out[pos] = raw;
+            pos = pos + 1;
+            i = i + 1;
+            continue;
+        }
         Chunk part = chunk(bytes, i)?;
         usize after = part.after;
         usize width = part.width;

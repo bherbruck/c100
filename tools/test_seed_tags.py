@@ -236,8 +236,13 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         path.write_text("module tags;" + program)
         check(path, code)
     for body_text in ("#terminates Option<i32> f(){return Some(1);}",
-                      "#terminates i32 f(Option<i32> x){return 0;}",
                       "#terminates i32 f(){Option<i32> x=None;return 0;}"):
+        path.write_text("module tags;" + body_text)
+        check(path)
+    for body_text in ("#terminates i32 f(Option<i32> x){return 0;}",
+                      "#terminates Option<i32> f(){return Some(Some(1)?);}",
+                      "#terminates i32 f(){Option<i32> x=None;"
+                      "match(x){Some(n)=>{return n;} None=>{return 0;}}}"):
         path.write_text("module tags;" + body_text)
         check(path, "E0700", STAGES[1:])
     # Depth must include already interned aliases. A repeated child DAG

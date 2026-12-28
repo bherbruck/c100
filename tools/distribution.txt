@@ -6,8 +6,10 @@
 - bench/cache.py
 - bench/diagnostics-results.md
 - bench/diagnostics.py
+- bench/editor-comparison.md
 - bench/editor-results.md
 - bench/editor.py
+- bench/editor_compare.py
 - bench/edits.py
 - bench/mixed-results.md
 - bench/mixed.py
@@ -89,6 +91,7 @@
 - docs/0.14.md
 - docs/0.15.md
 - docs/0.16.md
+- docs/0.17.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -163,6 +166,7 @@
 - examples/seed_enums.c100
 - examples/seed_library.c100
 - examples/seed_mutable.c100
+- examples/seed_nested.c100
 - examples/seed_slices.c100
 - examples/seed_structs.c100
 - examples/seed_tags.c100
@@ -302,10 +306,12 @@
 - tools/test_seed_enums.py
 - tools/test_seed_flow.py
 - tools/test_seed_invariants.py
+- tools/test_seed_io.py
 - tools/test_seed_library.py
 - tools/test_seed_mem.py
 - tools/test_seed_modules.py
 - tools/test_seed_mutable.py
+- tools/test_seed_nested.py
 - tools/test_seed_sanitize.py
 - tools/test_seed_slices.py
 - tools/test_seed_std.py

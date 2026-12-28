@@ -29,7 +29,7 @@ def compare(source, status):
 
 with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
     folder = Path(tmp)
-    for module in ("core", "math", "slice"):
+    for module in ("core", "io", "math", "mem", "search", "slice", "text"):
         src = ROOT / "std" / (module + ".c100")
         for cc in STAGES:
             data, _ = run(cc, "check", src, "--json", env=NO_TOOLS)

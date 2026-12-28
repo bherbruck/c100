@@ -1,6 +1,6 @@
 # Addendum 001 implementation status
 
-[Revision 2](../spec/C100-Addendum-001.md) applies to the stage-zero compiler. The bootstrap acceptance manifest stays unchanged. The [self-hosted profile](../compiler/README.md) now includes project imports, nominal enums, scalar-field structs, fixed arrays, shared slices, mutable reborrows, [installed library imports](../examples/seed_library.c100), explicit effects, [tagged values](../examples/seed_tags.c100), loop guards and bounded unsigned loop proofs. Names from proposed extensions can still be used as ordinary identifiers.
+[Revision 2](../spec/C100-Addendum-001.md) applies to the stage-zero compiler. The bootstrap acceptance manifest stays unchanged. The [self-hosted profile](../compiler/README.md) now includes project imports, nominal enums, [nested structs](../examples/seed_nested.c100), fixed arrays, shared slices, mutable reborrows, [installed library imports](../examples/seed_library.c100), explicit effects, [tagged values](../examples/seed_tags.c100), [guarded byte operations](../std/io.c100), loop guards and bounded unsigned loop proofs. Names from proposed extensions can still be used as ordinary identifiers.
 
 ## Changes in this release
 
@@ -17,7 +17,7 @@ The [function body cache](live.md#publication-and-reuse) can replay eligible typ
 
 ## Extension gates
 
-Stage zero 0.16 supports synchronous and cooperative async execution. The baseline
+Stage zero 0.17 supports synchronous and cooperative async execution. The baseline
 self-hosting corpus is unchanged. These additional tests run under `make test`.
 
 | Slice | Implemented behavior | Tests |

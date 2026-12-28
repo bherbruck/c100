@@ -1,6 +1,7 @@
 module lsp;
 import std.json;
 import std.position;
+import std.utf8;
 
 // The platform adapter interns fixed protocol names, captures validated
 // fields and provides span metadata from the current checked document.
@@ -12,7 +13,9 @@ i32 io_clear_change() { return 0; }
 i32 io_clear() { return 0; }
 i32 io_byte(i32 value) { return 0; }
 i32 io_symbol() { return 0; }
-i32 io_save(i32 field) { return 0; }
+i32 io_save(i32 field, i32 at) { return 0; }
+i32 io_copy_run(i32 at, i32 low, i32 high, i32 stop, i32 other) { return 0; }
+i32 io_cache(i32 first, i32 last) { return 0; }
 i32 io_number(i32 field, i32 begin, i32 end) { return 0; }
 i32 io_get(i32 field) { return 0; }
 i32 io_sym(i32 index, i32 field) { return 0; }
@@ -61,6 +64,88 @@ const i32 INVALID = 41;
 const i32 UNKNOWN = 42;
 const i32 BAD_PARAMS = 43;
 
+i32 simple_escape(u8 c) {
+    if (c == 110) { return 10; }
+    if (c == 114) { return 13; }
+    if (c == 116) { return 9; }
+    if (c == 98) { return 8; }
+    if (c == 102) { return 12; }
+    if (c == 34 || c == 92 || c == 47) { return cast<i32>(c); }
+    return -1;
+}
+
+// A large text value would otherwise be rescanned at every nesting level.
+// The adapter can append runs of ordinary ASCII directly from this frame.
+// Check every non-ASCII scalar with the same decoder as std.json. Invalid
+// input and Unicode escapes leave the frame untouched for the normal path.
+i32 cache_text(slice<u8> data, usize first) {
+    if (io_clear() != 0) { return 0; }
+    usize i = first + 1;
+    while (i < data.len) {
+        i32 stop = io_copy_run(cast<i32>(i), 32, 127, 34, 92);
+        if (stop < 0) { return 0; }
+        i = cast<usize>(stop);
+        if (i >= data.len) { return 0; }
+        if (data[i] == 34) {
+            if (i - first < 2048) { return 0; }
+            return io_cache(cast<i32>(first), stop);
+        }
+        if (data[i] >= 128) {
+            match (utf8.decode(data, i)) {
+                Err(e) => { return 0; }
+                Ok(scalar) => {
+                    while (i < scalar.next) {
+                        if (io_byte(cast<i32>(data[i])) != 0) { return 0; }
+                        i = i + 1;
+                    }
+                }
+            }
+            continue;
+        }
+        if (data[i] != 92 || data.len - i < 2) { return 0; }
+        i32 c = simple_escape(data[i + 1]);
+        if (c < 0 || io_byte(c) != 0) { return 0; }
+        i = i + 2;
+    }
+    return 0;
+}
+
+// Only try a literal "text" followed by a colon in the first 2 KiB.
+// json.next establishes the token boundaries. Neither shape nor method is
+// assumed. The normal process path must still validate the whole envelope,
+// approve the member in context and consume it at this exact byte offset.
+i32 prefetch(slice<u8> data) {
+    if (data.len < 4096) { return 0; }
+    usize i = 0;
+    while (i < 2048) {
+        match (json.next(view(data, 0, 2048), i)) {
+            Err(e) => { return 0; }
+            Ok(token) => {
+                if (token.kind == json.Kind.End) { return 0; }
+                i = token.end;
+                usize a = token.start;
+                if (token.kind != json.Kind.String || i - a != 6 ||
+                    data[a + 1] != 116 || data[a + 2] != 101 ||
+                    data[a + 3] != 120 || data[a + 4] != 116) { continue; }
+                match (json.next(view(data, 0, 2048), i)) {
+                    Err(e) => { return 0; }
+                    Ok(next) => {
+                        if (next.kind != json.Kind.Colon) { continue; }
+                        i = next.end;
+                    }
+                }
+                while (i < 2048) {
+                    u8 c = data[i];
+                    if (c == 34) { return cache_text(data, i); }
+                    if (c != 32 && c != 9 && c != 10 && c != 13) { return 0; }
+                    i = i + 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 bool unpack(slice<u8> data, usize at, slice_mut<u8> scratch) {
     match (json.decode_string(data, at, scratch)) {
         Err(e) => { return false; }
@@ -82,7 +167,7 @@ i32 name(slice<u8> data, usize at, slice_mut<u8> scratch) {
 }
 
 bool store(slice<u8> data, json.Member item, slice_mut<u8> scratch, i32 field) {
-    return item.kind == json.Kind.String && unpack(data, item.start, scratch) && io_save(field) == 0;
+    return item.kind == json.Kind.String && unpack(data, item.start, scratch) && io_save(field, cast<i32>(item.start)) == 0;
 }
 
 bool number(json.Member item, i32 field) {

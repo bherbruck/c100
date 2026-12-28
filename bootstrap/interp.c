@@ -6,6 +6,9 @@
 typedef struct {
     Machine m;
     Outcome out;
+    /* A checked instruction outlives the current dispatch. Keep a pointer
+     * across longjmp and copy the span once when reporting the outcome. */
+    const Ins *last;
     uint64_t fuel;
     Function **table;
     ToolIO *tool;
@@ -16,6 +19,13 @@ static void poll_frame(Machine *, uint64_t *, uint64_t *);
 static uint64_t create(VM *vm, Function *fn, const uint64_t *in) {
     return rt_create(&vm->m,poll_frame,fn->id,in,fn->input,fn->slots,fn->result,
                      fn->origin.start,fn->origin.end);
+}
+
+/* Use a fixed-size move for common single-cell traffic. Both branches
+ * allow overlapping operands and byte-aligned addresses. */
+static inline void move_cells(void *dst, const void *src, size_t count) {
+    if (count == 1) memmove(dst,src,sizeof(uint64_t));
+    else memmove(dst,src,count*sizeof(uint64_t));
 }
 
 static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args,
@@ -29,52 +39,52 @@ static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args
     }
     unsigned pc = persistent ? rt_pc(m) : 0;
     for (;;) {
-        Ins x = fn->code[pc++];
-        uint64_t *d = v+x.dst, *a = v+x.a;
-        size_t s = x.span.start, e = x.span.end;
-        vm->out.span = x.span;
+        const Ins *x = &fn->code[pc++];
+        uint64_t *d = v+x->dst, *a = v+x->a;
+        size_t s = x->span.start, e = x->span.end;
+        vm->last = x;
         if (!vm->fuel--) rt_fail(m, FUEL, s, e);
-        switch (x.op) {
+        switch (x->op) {
         case K_PACK:
-            memcpy((unsigned char *)d+x.b, (void *)(uintptr_t)*a, x.imm);
+            memcpy((unsigned char *)d+x->b, (void *)(uintptr_t)*a, x->imm);
             break;
         case K_UNPACK:
-            memcpy(d, (unsigned char *)(uintptr_t)*a+x.b, x.imm);
+            memcpy(d, (unsigned char *)(uintptr_t)*a+x->b, x->imm);
             break;
-        case K_CONST: *d = x.imm; break;
-        case K_COPY: memmove(d, a, x.imm*8); break;
+        case K_CONST: *d = x->imm; break;
+        case K_COPY: move_cells(d, a, x->imm); break;
         case K_ADDR: *d = (uintptr_t)a; break;
-        case K_LOAD: memmove(d, (void *)(uintptr_t)*a, x.imm*8); break;
-        case K_STORE: memmove((void *)(uintptr_t)*d, a, x.imm*8); break;
-        case K_OFFSET: *d = *a + x.imm*8; break;
+        case K_LOAD: move_cells(d, (void *)(uintptr_t)*a, x->imm); break;
+        case K_STORE: move_cells((void *)(uintptr_t)*d, a, x->imm); break;
+        case K_OFFSET: *d = *a + x->imm*8; break;
         case K_VIEW: case K_INDEX: {
-            uint64_t lo = v[x.b];
-            if (x.op == K_VIEW) {
-                uint64_t hi = v[x.b+1];
+            uint64_t lo = v[x->b];
+            if (x->op == K_VIEW) {
+                uint64_t hi = v[x->b+1];
                 if (lo > hi || hi > a[1]) rt_fail(m, BOUNDS, s, e);
                 d[1] = hi-lo;
             } else if (lo >= a[1]) rt_fail(m, BOUNDS, s, e);
-            *d = *a + lo*x.imm*8;
+            *d = *a + lo*x->imm*8;
             break;
         }
-        case K_OP: *d = rt_number(m, x.imm >> 16, x.imm & 65535, *a, v[x.b], s, e); break;
-        case K_CAST: *d = rt_cast(m, x.b, x.imm, *a, s, e); break;
-        case K_GUARD: if (!*a) rt_fail(m, x.imm, s, e); break;
+        case K_OP: *d = rt_number(m, x->imm >> 16, x->imm & 65535, *a, v[x->b], s, e); break;
+        case K_CAST: *d = rt_cast(m, x->b, x->imm, *a, s, e); break;
+        case K_GUARD: if (!*a) rt_fail(m, x->imm, s, e); break;
         case K_BRANCH:
             /* Replaying in the same revision checks the order of branches
              * as well as the small bitmap used for mutation selection. */
             vm->out.path ^= ((uint64_t)fn->id << 32) ^ ((uint64_t)pc << 1) ^ *a;
             vm->out.path *= UINT64_C(1099511628211);
             vm->out.coverage |= UINT64_C(1) << ((pc*17 + fn->id*7 + *a) % 64);
-            if (*a == x.b) pc = x.imm;
+            if (*a == x->b) pc = x->imm;
             break;
-        case K_JUMP: pc = x.imm; break;
+        case K_JUMP: pc = x->imm; break;
         case K_CALL: {
             Function *callee = vm->table[*a];
             if (vm->tool && vm->tool->services[callee->id])
-                *d = vm->tool->invoke(vm->tool->data,vm->tool->services[callee->id],v+x.b+1);
-            else if (callee->decl->flags & F_ASYNC) *d = create(vm,callee,v+x.b);
-            else execute(vm,callee,d,v+x.b,NULL);
+                *d = vm->tool->invoke(vm->tool->data,vm->tool->services[callee->id],v+x->b+1);
+            else if (callee->decl->flags & F_ASYNC) *d = create(vm,callee,v+x->b);
+            else execute(vm,callee,d,v+x->b,NULL);
             break;
         }
         case K_COLD: rt_cold(m,pc); return;
@@ -87,11 +97,11 @@ static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args
             if (!rt_await(m,*a,pc,d)) return;
             break;
         case K_RET:
-            if (!x.imm) rt_fail(m, STACK, s, e);
-            memcpy(result, a, x.imm*8);
+            if (!x->imm) rt_fail(m, STACK, s, e);
+            move_cells(result, a, x->imm);
             if (!persistent) rt_leave(m);
             return;
-        case K_ALLOC: *d = rt_alloc(m, a, x.imm, x.b, s, e); break;
+        case K_ALLOC: *d = rt_alloc(m, a, x->imm, x->b, s, e); break;
         case K_FREE: rt_free(m, *a, s, e); break;
         case K_MARK: *d = rt_mark(m); break;
         case K_RELEASE: rt_release(m, *a); break;
@@ -135,6 +145,7 @@ static Outcome evaluate_cells(Function *fn, const uint64_t *args, unsigned count
     run_vm(vm, fn, in);
     vm->out.trap = vm->m.trap;
     vm->out.depth = vm->m.depth;
+    if (vm->last) vm->out.span = vm->last->span;
     Outcome out = vm->out;
     rt_clear(&vm->m);
     free(vm); free(in);
@@ -210,6 +221,7 @@ int async_step(AsyncRun *run, Outcome *out, uint64_t *task, uint64_t *clock, uns
     if (setjmp(m->unwind)) {
         status = -1;
         vm->out.trap = m->trap;
+        if (vm->last) vm->out.span.source = vm->last->span.source;
         vm->out.span.start = m->start;
         vm->out.span.end = m->end;
     } else {
@@ -220,7 +232,9 @@ int async_step(AsyncRun *run, Outcome *out, uint64_t *task, uint64_t *clock, uns
             rt_start(m,handle);
         }
         status = rt_step(m,&vm->out.value);
+        if (vm->last) vm->out.span = vm->last->span;
     }
+    vm->last = NULL;
     if (status) run->finished = true;
     *out = vm->out;
     *task = m->last_task;

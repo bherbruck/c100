@@ -108,6 +108,10 @@ def programs(folder):
         ("i32 main(){return f(0);} i32 f(i32 n) #requires(n>0){return 10/n;}", "T0004"),
         ("i32 main(){return f();} i32 f() #ensures(result==0){return 1;}", "T0005"),
         ("i32 main(){auto a=[42];return a[1];}", "T0006"),
+        ("struct Pair{i32 x; i32 y;}; i32 main(){auto a=[Pair{x:40,y:2},Pair{x:0,y:0}];"
+         "a[1]=a[0]; a[0].x=0; auto p=a[1]; return p.x+p.y;}",42),
+        ("struct Pair{i32 x; i32 y;}; i32 read(Pair p,usize i){auto a=[p]; return a[i].x;}"
+         "i32 main(){auto p=Pair{x:1,y:2}; return read(p,1);}", "T0006"),
         ("i32 main(){auto a=[42];auto v=view(a,1,1);return v[0];}", "T0006"),
         ("i32 main(){i32 n=0;while(n<1)#invariant(n==0){n=n+1;}return n;}", "T0008"),
         ("i32 main(){u8 n=cast<u8>(256);return 0;}", "T0009"),
