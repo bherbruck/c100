@@ -311,17 +311,58 @@ bool valid(u32 x){return x>0;}
         source(f"#terminates void witness({ty} x){{{body}}}")
         check(path, "E0700")
 
-    # Unsupported proofs must neither emit code nor replace a previous binary.
-    for decl in (
-        "#terminates void f(){while(false){}}",
-        "#terminates void f(){i32 x=0;x=1;}",
+    # Former disagreements. Keep both standalone declarations intact.
+    for decl in ("#terminates void f(){while(false){}}",
+                 "#terminates void f(){i32 x=0;x=1;}"):
+        source(decl)
+        check(path)
+
+    # No edge enters this body. A guard bounds the read on the RHS of
+    # the assignment, before the write takes effect.
+    source("""
+#terminates void unreachable(){while(false){#check(false);i32 x=1/0;continue;}}
+#terminates i32 bump(i32 n){i32 x=n;if(x<2147483647){x=x+1;}return x;}
+""", "unreachable();return bump(41);")
+    compare(path, out, 42)
+
+    # Continue checking the body for frontend errors and call cycles.
+    for decl, code in (
+        ("#terminates void f(){while(false){i32 x=missing;}}", "E0301"),
+        ("#terminates void f(){while(false){i32 x=true;}}", "E0400"),
+        ("#terminates void f(){while(false){u8 x=256;}}", "E0401"),
+        ("#terminates void f(slice_mut<u8> x){while(false){"
+         "auto y=view(x,0,1);x[0]=1;auto z=y[0];}}", "E0500"),
+        ("#pure #terminates void f(slice_mut<u8> x){while(false){x[0]=0;}}", "E0600"),
+        ("#terminates void f(){while(false){f();}}", "E0700"),
     ):
         source(decl)
-        check(path, stages=STAGES[:1])
-        check(path, "E0700", STAGES[1:])
-        out.write_bytes(b"previous")
-        run(STAGES[2], "build", path, "-o", out, status=1)
-        assert out.read_bytes() == b"previous"
+        check(path, code)
+
+    for decl in (
+        # Discard only unreachable obligations. Never export body facts
+        # or bypass a guard before the condition, including an invariant.
+        "#terminates void f(){#check(false);while(false){}}",
+        "#terminates void f(){while(false){}#check(false);}",
+        "#terminates void f(){while(false)#invariant(false){}}",
+        "#terminates void f(){while(false || true){}}",
+        "#terminates void f(bool b){while(b){}}",
+        "#terminates i32 f(i32 x){while(false){if(x>=2147483647){continue;}}return x+1;}",
+        # A previous bound cannot justify a second increment, an assertion
+        # after a possible write, or a call using the new value.
+        "#terminates i32 f(i32 n){i32 x=n;if(x<2147483647){x=x+1;return x+1;}return 0;}",
+        "#terminates void f(i32 n,bool b){i32 x=n;if(x>0){if(b){x=0;}#check(x>0);}}",
+        "#terminates void g(i32 x)#requires(x>0){}"
+        "#terminates void f(i32 n){i32 x=n;if(x>0){x=0;g(x);}}",
+        "#terminates void f(){i32 x=0;x=1/0;}",
+        "#terminates i8 f(i32 n){if(n>=0 && n<=127){n=128;return cast<i8>(n);}return 0;}",
+    ):
+        source(decl)
+        check(path, "E0700")
+
+    # A failed proof must leave an existing executable intact.
+    out.write_bytes(b"previous")
+    run(STAGES[-1], "build", path, "-o", out, status=1)
+    assert out.read_bytes() == b"previous"
 
     # A long acyclic graph can still exhaust the runtime frame budget.
     source("#terminates i32 f0(){return 42;}\n" + "".join(

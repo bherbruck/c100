@@ -873,14 +873,25 @@ bring the final result into range. For example, if `x` is an `i8`,
 `127 - 255 * cast<i16>(x)` reaches 32767 at -128. Raising 127 to 128
 would overflow. This interval rule does not multiply `i64` endpoints.
 
-Loop-free functions can reassign unsigned locals. Each assignment checks
-its right-hand side before invalidating comparisons across that write.
-Even a conditional write can invalidate an earlier guard. The verifier can exclude a write when the current path
+Loop-free functions can reassign signed and unsigned integer locals.
+Each assignment checks its right-hand side before invalidating comparisons
+across that write. Even a conditional write can invalidate an earlier guard.
+The verifier can exclude a write when the current path
 and the write require opposite outcomes of one condition occurrence.
 An unsigned copy retains the value read at initialization until a
 possible assignment to the copy. Unsigned parameter writes require a
-function without postconditions. Fixed byte arrays also admit reads when
-the verifier proves the index below the declared length.
+function without postconditions. This proof still requires signed parameters
+to remain unchanged. It does not infer a fresh equality from a signed
+assignment. Fixed byte arrays also admit reads when the verifier proves the
+index below the declared length.
+
+The same proof accepts a bare `while(false)` because no path enters its
+body. The compiler still checks names, types, loans, effects and call cycles.
+Body expressions cannot trap on this path, and no branch facts escape the
+body. Writes can still invalidate earlier comparisons conservatively.
+This exception requires a literal false condition and no loop annotations.
+The forward proof for functions with `#prove` or `#decreases` still requires
+a variant on each loop.
 
 For a [view of an array field](../docs/seed-ownership.md#proving-the-bounds),
 both the loop-free and forward verifiers check the path to the field

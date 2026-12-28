@@ -5085,7 +5085,10 @@ void obligation(i32 key, i32 root) {
         return;
     }
     i32 s = reg(CURRENT);
-    if (!terminating(s)) { return; }
+    if (terminating(s)) { deferredObligation(s, key, root); }
+}
+
+void deferredObligation(i32 s, i32 key, i32 root) {
     set(PUBLIC, key, io_get(SYMBOL, s + 1));
     set(TYPE_BINDING, key, root);
     set(OPERAND, key, reg(FACTS));
@@ -5141,7 +5144,7 @@ bool sameRead(i32 a, i32 b) {
     i32 s = io_get(LEFT, a);
     if (s != io_get(LEFT, b)) { return false; }
     if (io_get(SYMBOL, s) != ID ||
-        (integerWidth(valueType(a)) <= 0 && !enumType(valueType(a)))) { return true; }
+        (integerWidth(valueType(a)) == 0 && !enumType(valueType(a)))) { return true; }
     if (a > b) { i32 swap = a; a = b; b = swap; }
     i32 write = io_get(OPERAND, s);
     while (write > a) {
@@ -8312,7 +8315,8 @@ void theorem(i32 t) {
 // A statement returns one if control cannot reach its successor. This
 // includes break and continue, but a loop itself can always fall through.
 i32 loopStatement(i32 t) {
-    if (terminating(reg(CURRENT)) && !provingLoop()) { unproved(reg(CURRENT)); }
+    bool deferred = terminating(reg(CURRENT)) && !provingLoop();
+    i32 priorFacts = reg(FACTS);
     // Keep each enclosing progress snapshot and break target intact.
     i32 priorVariant = reg(VARIANT);
     i32 priorInvariants = reg(INVARIANTS);
@@ -8334,6 +8338,16 @@ i32 loopStatement(i32 t) {
     expect(40);
     i32 test = tree(1);
     expect(41);
+    // The deferred proof assumes every statement runs at most once.
+    // Only a literal false test excludes a backedge without a variant.
+    // Require a bare body: invariants run even before the first test.
+    i32 testEnd = at() - 1;
+    if (deferred) {
+        requireProof(kind(test) == FALSE && peek() == 123);
+        // The loop token holds the block address. Charge the test to
+        // its closing parenthesis before checking the complete body.
+        deferredObligation(reg(CURRENT), testEnd, test);
+    }
     save(INVARIANTS, 0);
     // The checker links invariants newest first. Keep the inventory's
     // original event interval instead so every backedge uses source order.
@@ -8409,6 +8423,13 @@ i32 loopStatement(i32 t) {
     }
     save(LOOPS, reg(LOOPS) + 1);
     i32 ignored = block();
+    if (deferred) {
+        // No jump can enter a loop body past its test. Its deferred
+        // expression obligations are vacuous. Retain the test, all
+        // call edges and conservative write chains, but no body facts.
+        set(SYMBOL, reg(CURRENT) + 1, testEnd);
+        save(FACTS, priorFacts);
+    }
     save(LOOPS, reg(LOOPS) - 1);
     if (inventoryMode()) {
         if (ignored==0) { ivRepeat(t); }
@@ -8783,8 +8804,12 @@ i32 valueStatement(i32 t, i32 k) {
             } else {
                 if (terminating(reg(CURRENT))) {
                     if (kind(target) == ID) {
-                        requireProof((integerWidth(valueType(target)) > 0 || enumType(valueType(target))) &&
-                                     (io_get(ARITY, io_get(LEFT, target)) == 0 || reg(POST) == 0));
+                        // Signed narrowing relies on unchanged formal parameters.
+                        // Local integer reads are versioned by the write chain.
+                        i8 width = integerWidth(valueType(target));
+                        bool local = io_get(ARITY, io_get(LEFT, target)) == 0;
+                        requireProof((width != 0 || enumType(valueType(target))) &&
+                                     (local || (width >= 0 && reg(POST) == 0)));
                     } else {
                         requireProof(kind(target) == INDEX && valueType(target) == U8 &&
                                      mutableSlice(valueType(io_get(LEFT, target))));
