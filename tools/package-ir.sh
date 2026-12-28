@@ -158,7 +158,7 @@ link_module "$work/package"
         cat "$work/$file"
     done
 } > "$work/input"
-"$work/package" < "$work/input" > "$work/output"
+"$work/package" --archive < "$work/input" > "$work/output"
 [ -s "$work/output" ] || fail "empty archive"
 if [ "$check" = 1 ]; then
     cmp "$out" "$work/output" >&2

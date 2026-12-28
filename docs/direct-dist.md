@@ -662,7 +662,9 @@ examples, including the locked import graph, then compiles
 `tools/package.c100` with its stream services. This C100 writer receives
 an ordered list of names and length-prefixed bytes, validates the names,
 and emits a deterministic ustar archive with zero timestamps. Its input
-limit of 2 MiB includes the manifest, compiler, source files and framing.
+limit with `--archive` is 8 MiB including the manifest and framing. Each
+member is limited to 2 MiB. Compiler source and project inputs keep
+their separate 2 MiB limit.
 
 The adapter requires a POSIX shell and Linux utilities `mkdir`, `mktemp`,
 `cp`, `cmp`, `cat`, `wc`, `mv` with `-T`, and `rm`. Set `C100_LLC` and

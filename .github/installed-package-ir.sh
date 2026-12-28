@@ -113,6 +113,23 @@ reject '- a\n- a\n\00000\n0\n'
 reject '- b\n- a\n\00000\n0\n'
 reject '- a/../b\n\00000\n'
 
+# An archive stream can hold multiple members without increasing the
+# language input budget or the limit on one member.
+dd if=/dev/zero of="$root/large" bs=1048576 count=2 status=none
+{ printf '%b' '- a\n- b\n\00002097152\n'; cat "$root/large"; printf '1\nB'; } > "$root/input"
+"$root/writer" --archive < "$root/input" > "$root/two.tar"
+tar -xOf "$root/two.tar" a | cmp - "$root/large"
+tar -xOf "$root/two.tar" b > "$root/member"
+printf B | cmp - "$root/member"
+for program in "$root/writer" "$install/bin/c100-ir" "$install/bin/c100-plan"; do
+    status=0
+    "$program" < "$root/input" > "$root/unpublished" || status=$?
+    [ "$status" = 2 ] && [ ! -s "$root/unpublished" ] || exit 1
+done
+status=0
+"$install/bin/c100-ir" --archive < examples/midpoint.c100 > "$root/unpublished" || status=$?
+[ "$status" = 2 ] && [ ! -s "$root/unpublished" ] || exit 1
+
 # Limit the image to the published inputs, adapter commands, observer
 # and their dynamic dependencies. No source checkout is mounted.
 base=$root/base
