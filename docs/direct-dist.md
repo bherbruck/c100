@@ -17,8 +17,24 @@ Both commands write one schema 1 object to stdout. A successful check
 exits 0 with an empty diagnostics list. An ordinary source rejection
 exits 1 with the first error code, path and half-open byte range within
 that file. The standalone messages describe the error category. The
-bootstrap can add more detail and secondary diagnostics. Invalid CLI
-options, missing input grants or tool errors can exit 2 without JSON.
+bootstrap can add more detail and secondary diagnostics.
+
+For a valid `check --project DIR --entry --json` or
+`prove --project DIR --entry --json` request, a missing or unsafe
+project directory, entry, lock directory or lock file exits 2. The
+launcher explains the failure on stderr and writes this object to stdout.
+
+```json
+{"schema":1,"revision":"r0000000000000000","ok":false,"diagnostics":[]}
+```
+
+The zero revision means the launcher rejected the inputs before loading
+a graph. This includes a regular lock file the caller cannot read.
+In that case the bootstrap may report an actual source revision because
+it reads the entry first. The installed driver always requires the
+requested lock. Invalid CLI options, unavailable inputs for other
+commands and tool errors can still exit 2 without JSON.
+
 Use UTF-8 paths. File checks also accept `--root DIR`, and project
 entries can use `--locked PINS`. Both accept
 [`--require-cert NAME[@RULE] CERT`](#require-evidence-before-using-a-program)

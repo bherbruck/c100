@@ -43,6 +43,63 @@ def report(tool, *args, status=0, **options):
     return data
 
 
+def entry_inputs(cli, zero):
+    # A validated entry request can fail before a source graph exists.
+    # Preserve a machine-readable failure with no proof, certificate or
+    # source diagnostics. Usage errors and ordinary text stay off stdout.
+    root = work / "input $(touch invoked)"
+    source = root / "main.c100"
+    pins = work / "input pins"
+    lock = pins / "main.c100.lock"
+    target = work / "ordinary"
+    target.write_text("module demo; i32 main(){return 0;}")
+    failure = {"schema": 1, "revision": "r0000000000000000", "ok": False, "diagnostics": []}
+
+    def missing(directory, *options):
+        for command in ("check", "prove"):
+            args = (command, "--project", directory, "--entry", *options)
+            for tool in (cli, zero):
+                assert report(tool, *args, "--json", status=2) == failure
+
+    missing(root)
+    missing(target)
+    root.mkdir()
+    missing(root)
+    link = work / "linked"
+    link.symlink_to(root)
+    missing(str(link) + "///")
+    for path in (source, lock):
+        options = () if path == source else ("--locked", pins)
+        if path == lock:
+            missing(root, *options)
+            missing(root, "--locked", target)
+            missing(root, "--locked", link)
+            pins.mkdir()
+            missing(root, *options)
+        path.mkdir()
+        missing(root, *options)
+        path.rmdir()
+        path.symlink_to(target)
+        missing(root, *options)
+        path.unlink()
+        os.mkfifo(path)
+        missing(root, *options)
+        path.unlink()
+        if path == source:
+            shutil.copyfile(target, source)
+
+    selected = ("--project", root, "--entry", "--locked", pins)
+    for command, flags in (("check", ("--require-cert", "main", work / "absent")),
+                           ("prove", ("--strict",)), ("prove", ("--timeout", "0")),
+                           ("prove", ("--strict", "--timeout", "0"))):
+        for tool in (cli, zero):
+            assert report(tool, command, *selected, *flags, "--json", status=2) == failure
+            assert not run(tool, command, *selected, *flags, status=2)
+            assert not run(tool, command, *selected, *flags, "--json", "--json", status=2)
+    # Coverage is a project scan and must not synthesize an entry report.
+    assert not run(cli, "prove", "--project", root, *SCAN, "--locked", pins, status=2)
+
+
 def entry_diagnostics(cli, zero, trace):
     # Two long paths exceed the old documentation selector packet limit.
     root = work / ('entry "é" \\ λ ' + 'r' * 130)
@@ -366,6 +423,7 @@ if __name__ == "__main__":
     opts = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="proof paths ") as folder:
         work = Path(folder)
+        entry_inputs(opts.cli.resolve(), opts.zero.resolve())
         entry_diagnostics(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         foreign_entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)

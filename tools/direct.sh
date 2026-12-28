@@ -342,13 +342,19 @@ resolve_source() {
     if [ "$dirarg" != 0 ]; then pick "$dirarg" "$@"; root=$selected; fi
     [ -d "$root" ] && [ ! -L "$root" ] || fail 'invalid project root'
 }
-# Expand one level of names as data. The planner selects, validates and
-# orders the suite before the first compiler invocation.
+# Only a validated project entry JSON plan has a report when its initial
+# inputs are unavailable. No graph revision or diagnostics exist yet.
+input_failure() {
+    if [ "$1" = entry_json ]; then
+        printf '%s\n' '{"schema":1,"revision":"r0000000000000000","ok":false,"diagnostics":[]}'
+    fi
+    fail "$2"
+}
 directory() {
     path=$1
     while [ "${path%/}" != "$path" ] && [ "$path" != / ]; do path=${path%/}; done
     [ -d "$path" ] && [ -r "$path" ] && [ -x "$path" ] && [ ! -L "$path" ] ||
-        fail 'expected a readable directory'
+        input_failure "${2:-}" 'expected a readable directory'
 }
 # Pin the parent once. The watcher handles initial absence and every
 # replacement beneath this grant, including changes to a separate pin.
@@ -363,6 +369,8 @@ watch_input() {
         *) directory . ;;
     esac
 }
+# Expand one level of names as data. The planner selects, validates and
+# orders the suite before the first compiler invocation.
 directory_names() {
     set +f
     for file in "$1"/* "$1"/.[!.]* "$1"/..?*; do
@@ -378,12 +386,18 @@ case $actions in
     '61 '*|'62 '*|'66 68'|'67 69'|68|69|91|107|'143 144'|144|'157 '*|158)
         project=${actions%% *}
         actions=${actions#* }
-        directory "$3"
+        # Check plans may start with several certificate replay actions.
+        # Proof modes 0 through 3 request JSON, including strict and timeout.
+        input_mode=plain
+        case "$1:$project:${actions##* }" in
+            check:61:164|prove:157:[0-3]) input_mode=entry_json ;;
+        esac
+        directory "$3" "$input_mode"
         root=$path
         pins=
         if [ "$pinarg" != 0 ]; then
             pick "$pinarg" "$@"
-            directory "$selected"
+            directory "$selected" "$input_mode"
             pins=$path
             pinarg=0
         fi
@@ -401,16 +415,16 @@ case $actions in
         fi
         total=0
         while IFS= read -r name; do
-            if { [ "$project" = 157 ] || { [ "$project" = 61 ] && [ "${actions##* }" = 164 ]; }; } &&
-               { [ ! -f "$base/$name" ] || [ -L "$base/$name" ]; }; then
-                if [ "$project" = 61 ] || [ "$proof_options" -lt 4 ]; then
-                    printf '%s\n' '{"schema":1,"revision":null,"ok":false,"diagnostics":[]}'
-                fi
-                fail 'missing or unsafe application entry'
+            if [ "$project" = 157 ] || [ "$input_mode" = entry_json ]; then
+                [ -f "$base/$name" ] && [ ! -L "$base/$name" ] && [ -r "$base/$name" ] ||
+                    input_failure "$input_mode" 'missing or unsafe application entry'
+            else
+                [ -f "$base/$name" ] && [ ! -L "$base/$name" ] || fail 'expected a regular entry'
             fi
-            [ -f "$base/$name" ] && [ ! -L "$base/$name" ] || fail 'expected a regular entry'
             if [ -n "$pins" ]; then
-                [ -f "$pins/$name.lock" ] && [ ! -L "$pins/$name.lock" ] || fail 'invalid project lock'
+                [ -f "$pins/$name.lock" ] && [ ! -L "$pins/$name.lock" ] &&
+                    { [ "$input_mode" != entry_json ] || [ -r "$pins/$name.lock" ]; } ||
+                    input_failure "$input_mode" 'invalid project lock'
             fi
             total=$((total+1))
         done <<EOF
