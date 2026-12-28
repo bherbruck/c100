@@ -1,5 +1,76 @@
 module pack_ir;
 
+// The first five functions form the direct map scheduler. They also run as
+// ordinary checked C100 in the serial reference tests. The generated program
+// passes only private operations for a single synchronous batch.
+type WorkerStep = fn(usize slot)->bool;
+type Inspect = fn(slice<u8> records,usize slot)->usize;
+
+// Zero means empty, one means local execution. Validate the request even
+// for an empty input. A result outside the worker range raises T0006.
+#pure usize teamWidth(usize count,usize capacity,usize request) {
+    if (count!=capacity || count>65536 || request==0 || request>16) { return 17; }
+    if (count<request) { return count; }
+    return request;
+}
+
+// Complete every launch and readiness handshake before releasing a job.
+bool growTeam(usize existing,usize width,WorkerStep startWorker) {
+    if (existing>16 || width<2 || width>16) { return false; }
+    usize i=existing;
+    while (i<width) {
+        if (!startWorker(i)) { return false; }
+        i=i+1;
+    }
+    return true;
+}
+
+// One activation and one completion per selected worker. A broken channel
+// aborts the entire batch through the owner's mandatory teardown path.
+bool dispatchTeam(usize width,WorkerStep activate,WorkerStep receive) {
+    if (width<2 || width>16) { return false; }
+    usize i=0;
+    while (i<width) {
+        if (!activate(i)) { return false; }
+        i=i+1;
+    }
+    i=0;
+    while (i<width) {
+        if (!receive(i)) { return false; }
+        i=i+1;
+    }
+    return true;
+}
+
+// All workers are quiescent. The inspected index is relative to the input
+// view, with 65536 reserved for success. Neither a trap nor cancellation
+// outranks a failure at an earlier index. Return the winning record slot.
+usize firstFailure(slice<u8> records,Inspect inspect)
+    #requires(records.len<=256 && records.len%16==0) {
+    usize width=records.len/16;
+    usize winner=width;
+    usize earliest=65536;
+    usize i=0;
+    while (i<width) {
+        usize index=inspect(records,i);
+        if (index<earliest) { earliest=index; winner=i; }
+        i=i+1;
+    }
+    return winner;
+}
+
+// Never short-circuit cleanup. Include partial teams after a failed launch.
+bool stopTeam(usize existing,WorkerStep stopWorker) {
+    if (existing>16) { return false; }
+    bool clean=true;
+    usize i=0;
+    while (i<existing) {
+        if (!stopWorker(i)) { clean=false; }
+        i=i+1;
+    }
+    return clean;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -34,7 +105,7 @@ type PackedPairs = i32[128];
 }
 
 void put(i32 c) {
-    if (io_mode()==1) {
+    if (comparing()) {
         i32 p=io_get(1,0);
         i32 ignored=io_set(1,0,p+1);
         if (io_read(p)!=c) { ignored=io_set(1,1,1); }
@@ -110,12 +181,120 @@ void emit(i32 size) {
     }
 }
 
+// --modules and --check-modules take seed.c100, NUL, then this tool's
+// checked --compiler output. Only the five leading scalar policy functions
+// are copied. Keep guards, call depth, contracts and loop stack restoration.
+// User programs also use @f<token>, so rebind these five definitions to a
+// private @queue0..4 namespace. They have no inter-function references.
+bool scheduleMode() { return io_mode()==10 || io_mode()==11; }
+bool comparing() { return io_mode()==1 || io_mode()==11; }
+
+bool bytesAt(i32 p,u64 text) {
+    while (text!=0) {
+        if (io_read(p)!=cast<i32>(text%256)) { return false; }
+        p=p+1;
+        text=text/256;
+    }
+    return true;
+}
+
+bool scheduleMarker(i32 p) {
+    return indent(p) && bytesAt(p+4,/* //+pool\n */ 751097762277961519);
+}
+
+bool digitAt(i32 p) { return io_read(p)>=48 && io_read(p)<=57; }
+
+i32 functionID(i32 p) {
+    // Only the scalar return types used by the scheduling ABI.
+    if (!bytesAt(p,/* define i */ 7575166098126300516) || !bytesAt(p+8,/* nternal  */ 2336349433691993198)) { return 0; }
+    if (bytesAt(p+16,/* i64 @f */ 112425604232809) && digitAt(p+22)) { return p+21; }
+    if (bytesAt(p+16,/* i1 @f */ 439162515817) && digitAt(p+21)) { return p+20; }
+    return 0;
+}
+
+i32 policyBytes(i32 p) {
+    i32 total=io_read(-2);
+    while (io_read(p)>=0) { p=p+1; }
+    p=p+1;
+    // Only one embedded compiler module is accepted. The packer never
+    // consumes LLVM during ordinary repacks or when running a user program.
+    if (p>=total) { return -1; }
+    while (functionID(p)==0) {
+        while (io_read(p)!=10) {
+            if (io_read(p)<0) { return -1; }
+            p=p+1;
+        }
+        p=p+1;
+    }
+    i32 index=0;
+    i32 n=0;
+    while (index<5) {
+        i32 f=functionID(p);
+        if (f==0 || (f-p==21)!=(index==0 || index==3)) { return -1; }
+        while (true) {
+            bool end=io_read(p)==125 && io_read(p+1)==10;
+            while (true) {
+                if (n>=262136) { return -1; }
+                if (p==f) {
+                    // queue + ordinal
+                    i32 ignored=io_set(0,n,113);
+                    ignored=io_set(0,n+1,117);
+                    ignored=io_set(0,n+2,101);
+                    ignored=io_set(0,n+3,117);
+                    ignored=io_set(0,n+4,101);
+                    ignored=io_set(0,n+5,48+index);
+                    n=n+6;
+                    p=p+1;
+                    while (digitAt(p)) { p=p+1; }
+                    if (io_read(p)!=40) { return -1; }
+                }
+                i32 byte=io_read(p);
+                if (byte!=10 && (byte<32 || byte>126)) { return -1; }
+                // Forbid links to user functions or packer data. Only the
+                // internal guard and LLVM intrinsics are shared.
+                if (byte==64 && p+1!=f && !bytesAt(p,/* @guard( */ 11369441492559680) &&
+                    !bytesAt(p,/* @llvm. */ 51047673130048)) { return -1; }
+                i32 stored=io_set(0,n,byte);
+                n=n+1;
+                p=p+1;
+                if (byte==10) { break; }
+            }
+            if (end) { break; }
+        }
+        index=index+1;
+    }
+    while (p<total) {
+        if (io_read(p)<0) { return -1; }
+        p=p+1;
+    }
+    return n;
+}
+
+void renderPolicy(i32 n) {
+    i32 i=0;
+    while (i<n) {
+        if (i==0 || io_get(0,i-1)==10) {
+            put(32);put(32);put(32);put(32);
+            put(47);put(47);put(124);
+        }
+        put(io_get(0,i));
+        i=i+1;
+    }
+}
+
 i32 main() {
-    if (io_mode()!=8 && io_mode()!=1) { return 2; }
+    if (io_mode()!=8 && io_mode()!=1 && !scheduleMode()) { return 2; }
+    bool policy=false;
+    bool found=false;
     i32 p=0;
     i32 blocks=0;
     while (io_read(p)>=0) {
-        if (!literal(p)) {
+        if (!literal(p) && !policy) {
+            if (scheduleMode() && scheduleMarker(p)) {
+                if (found) { return 2; }
+                policy=true;
+                found=true;
+            }
             if (generated(p)) { return 2; }
             while (io_read(p)>=0) {
                 i32 c=io_read(p);
@@ -126,6 +305,19 @@ i32 main() {
             continue;
         }
         i32 n=0;
+        if (policy) {
+            n=policyBytes(p);
+            if (n<0) { return 2; }
+            renderPolicy(n);
+            policy=false;
+            while (literal(p)) {
+                while (io_read(p)!=10) {
+                    if (io_read(p)<0) { return 2; }
+                    p=p+1;
+                }
+                p=p+1;
+            }
+        }
         while (literal(p)) {
             i32 start=p+7;
             while (p<start) { put(io_read(p)); p=p+1; }
@@ -148,8 +340,8 @@ i32 main() {
             p=p+3;
         }
     }
-    if (blocks==0) { return 2; }
-    if (io_mode()==1) {
+    if (blocks==0 || policy || (scheduleMode() && !found)) { return 2; }
+    if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;
     }

@@ -112,3 +112,51 @@ and nearest-rank p95 values use all 900 or 180 warm observations.
 Separate process timings cover launch through shutdown, checks and
 timing output. The older process-per-batch numbers in issue #9 used
 different timing boundaries. Compare policies within this run.
+
+## Checked C100 scheduling policy
+
+[Paired runs](pool_policy.py) compare the 0.90 stream compiler at
+`9bc8d25` with the checked scheduling policy in `991b967`. These
+measurements reuse the three workloads above and explicitly select
+the same two O2 pipelines. The candidate compiler came from the
+0.90 compiler's `--compiler` output, `llc -O=0` and the static link
+command above. Both compilers used identical C100 benchmark inputs.
+
+Each round shuffled the workload order, then ran the two revisions
+of each variant back-to-back in randomized order. One initial round
+was discarded. The data files record the before and after median
+warm latency **per invocation** in nanoseconds. Each median covers
+100 tiny or copy batches or 20 geometry batches. The table shows
+the median of these per-process medians in microseconds and the
+median of the paired after/before ratios. Ratios are computed within
+pairs before aggregation. These statistics differ from the pooled
+observations in the earlier tables.
+
+| CPUs | Workload at full O2 | Before (µs) | After (µs) | Paired ratio |
+| --- | --- | ---: | ---: | ---: |
+| 2, 3, 4 | Tiny, pooled | 36.081 | 33.508 | 0.922 |
+| 2, 3, 4 | Copy, pooled | 44.936 | 45.259 | 1.007 |
+| 2, 3, 4 | Geometry, pooled | 227.029 | 227.906 | 1.003 |
+| 2, 3, 4 | Tiny, serial | 0.164 | 0.164 | 0.994 |
+| 4 | Tiny, pooled | 9.873 | 9.768 | 0.985 |
+| 4 | Copy, pooled | 12.085 | 12.145 | 1.006 |
+| 4 | Geometry, pooled | 320.833 | 325.532 | 1.001 |
+
+The [81 three-CPU pairs](pool_policy_three.json) and
+[50 one-CPU pairs](pool_policy_one.json) per variant include the
+fast pipeline and serial controls. For the full O2 pool, the median
+paired ratios for copy and geometry were within 1% of parity. The tiny parallel result
+varied with scheduling. In preliminary runs shuffling all revisions
+and policies together, full O2 tiny dispatch was 1–6% slower with
+the candidate. The paired result above was faster. This variation
+does not establish a reliable improvement or slowdown.
+
+To reproduce, point `BEFORE` and `AFTER` at the respective
+`c100-ir` executables and run
+
+```sh
+taskset -c 4 python3 bench/pool_policy.py --before "$BEFORE" --after "$AFTER" \
+    --rounds 50 --output build/policy-one.json
+taskset -c 2,3,4 python3 bench/pool_policy.py --before "$BEFORE" --after "$AFTER" \
+    --rounds 81 --output build/policy-three.json
+```
