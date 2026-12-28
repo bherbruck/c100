@@ -1739,6 +1739,14 @@ bool samePointer(i32 a, i32 b) {
     return sameTag(pointee(a),pointee(b),false);
 }
 
+// Only distinct callback aliases can require deferred checks for a
+// sequence conversion. The container and access mode stay invariant.
+bool sequenceConversion(i32 ty,i32 want) {
+    return element(ty)<0 && element(want)<0 &&
+        arrayType(ty)==arrayType(want) && mutableSlice(ty)==mutableSlice(want) &&
+        (!arrayType(ty) || arrayLength(ty)==arrayLength(want));
+}
+
 // Conversions are checked after all contract trees and inferred effects
 // are available. Each consumes a source token and a target signature.
 // Negative destinations denote invariant sequences or tagged values.
@@ -1754,9 +1762,7 @@ void conversion(i32 t, i32 want) {
         return;
     }
     if (sequence(want) && sequence(ty)) {
-        if (element(ty) >= 0 || element(want) >= 0 ||
-            arrayType(ty) != arrayType(want) || mutableSlice(ty) != mutableSlice(want) ||
-            (arrayType(ty) && arrayLength(ty) != arrayLength(want))) { reject(400, t); }
+        if (!sequenceConversion(ty,want)) { reject(400,t); }
     } else {
         if (want >= 0 || ty >= 0) { reject(400, t); }
     }
@@ -3723,9 +3729,10 @@ i32 argument(i32 param) {
     if (!callbackRef(expected)) {
         i32 arg=tree(1);
         // Diagnose the argument before checking the enclosing result.
-        // A borrowed slice cannot satisfy a non-slice parameter.
+        // Preserve deferred callback checks when only aliases differ.
         i32 ty=valueType(arg);
-        if (sliceType(ty) && !sliceType(expected)) { reject(400,arg); }
+        if (sliceType(ty) && ty!=expected &&
+            (!sliceType(expected) || !sequenceConversion(ty,expected))) { reject(400,arg); }
         if ((expected==BOOL && (ty==INT || floatHint(ty) || numberType(ty))) ||
             (ty==BOOL && numberType(expected))) { reject(400,arg); }
         return arg;

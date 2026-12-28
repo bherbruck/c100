@@ -657,6 +657,13 @@ def compare(cli, zero):
         src.write_text("module app; import std.math; struct R{i32 n;};"
                        "i32 x(){return 1 2;} i32 z(){")
         check(*args, status=1)
+        # Diagnose a bad slice argument before an unrelated result
+        # mismatch. A compatible borrow leaves the result error intact.
+        for mode in ("slice<u8>", "slice_mut<i32>", "slice<i32>"):
+            for make in ("view", "view_mut"):
+                src.write_text(f"module app; import std.math; bool k({mode} x){{return false;}}"
+                               f"i32 main(){{i32[2] a=[1,2];return k({make}(a,0,2));}}")
+                check(*args, status=1)
         # The 212th proof edge used to share storage with diagnostic
         # state. Check truth, refutation and subsequent error recovery.
         prefix = "module edges; i32 main(){" + "".join(
