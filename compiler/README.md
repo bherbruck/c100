@@ -49,7 +49,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 
 The installed self-hosted compiler supports [direct LLVM compilation](../docs/seed-native.md)
 for an integer and Boolean subset, including checked loops and contracts.
-Use `build/stage3 emit-llvm FILE` to inspect the IR. The ordinary bootstrap
+Use `build/stage3 emit-llvm FILE` to inspect the IR. The [stream compiler](../docs/self-rebuild.md) now reproduces itself from the complete seed source. The ordinary bootstrap
 still uses the broader C backend.
 
 ## Frozen profile

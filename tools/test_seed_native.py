@@ -127,6 +127,7 @@ i32 main() {
 
 
 def fixtures():
+    yield "enum_table", THIN.replace("Test copy = accepts;", "Test copy = accepts; const Phase[2] steps = [Phase.Two,Phase.One]; #check(steps[1]==START);"), 42
     yield "computed", THIN, 42
     yield "computed_trap", THIN.replace("return n != 0;", "return 1 / (n - 3) > 0;"), ("T0002", "1 / (n - 3)")
     yield "loops", LOOPS.replace("1000000","41"), 42
@@ -227,7 +228,7 @@ def refusal(folder, env):
     src, out = folder / "native.c100", folder / "old"
     marker = b"existing binary\n"
     out.write_bytes(marker)
-    src.write_text("module unsupported; i32 main(){i32[2] pair=[41,42];return pair[1];}")
+    src.write_text("module unsupported; i32 main(){f32[2] pair=[41,42];return 0;}")
     # A valid C-backend program outside this profile must fail at the source
     # level even if no tools are available and an output already exists.
     none = dict(env, C100_LD="/missing/ld", C100_LLC="/missing/llc")

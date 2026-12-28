@@ -393,3 +393,8 @@ jobs:
         run: |
           python3 tools/test_seed_native.py
           python3 tools/test_seed_cast_native.py
+          python3 tools/test_seed_array_native.py
+          python3 tools/test_seed_record_native.py
+          python3 tools/test_seed_stream.py
+      - name: Rebuild the direct compiler three times in isolation
+        run: sh .github/installed-self.sh

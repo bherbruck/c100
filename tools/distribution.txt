@@ -217,6 +217,7 @@
 - docs/0.48.md
 - docs/0.49.md
 - docs/0.5.md
+- docs/0.50.md
 - docs/0.6.md
 - docs/0.7.md
 - docs/0.8.md
@@ -302,6 +303,7 @@
 - docs/seed-remainders.md
 - docs/seed-transform.md
 - docs/seed-ws.md
+- docs/self-rebuild.md
 - docs/semantics.md
 - docs/stream.md
 - docs/tasks.md
@@ -636,6 +638,7 @@
 - tools/test_scan_certificate.py
 - tools/test_schedule.py
 - tools/test_seed_aggregate_ownership.py
+- tools/test_seed_array_native.py
 - tools/test_seed_arrays.py
 - tools/test_seed_assert.py
 - tools/test_seed_async.py
@@ -679,11 +682,13 @@
 - tools/test_seed_projected_proofs.py
 - tools/test_seed_projected_views.py
 - tools/test_seed_propagation.py
+- tools/test_seed_record_native.py
 - tools/test_seed_remainders.py
 - tools/test_seed_sanitize.py
 - tools/test_seed_slice_captures.py
 - tools/test_seed_slices.py
 - tools/test_seed_std.py
+- tools/test_seed_stream.py
 - tools/test_seed_structs.py
 - tools/test_seed_tagged_ownership.py
 - tools/test_seed_tags.py
