@@ -18,7 +18,8 @@ The [named session benchmark](tool-sessions.md) measures real edits to the insta
 
 From the repository root on Linux, run the following commands with the same compiler settings for both steps.
 
-    make
+    sh bootstrap/stage0.sh
+    build/c100 rebuild
     python3 bench/edits.py > bench/results.md
 
 For a quick smoke run, use `python3 bench/edits.py --sizes 100 --warmup 1 --samples 3`. The [recorded run](results.md) uses the full protocol. The benchmark copies the compiler and runtime to a private staging directory and removes generated inputs and binaries on exit.

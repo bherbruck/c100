@@ -40,10 +40,13 @@ build/c100 test --lint
 
 The [standalone Linux x86-64 package](docs/direct-dist.md) also includes
 a C100 command planner, editor and formatter. Run these commands from its
-extracted directory with the matching LLVM tools and GNU ld.
+extracted directory with LLVM `llc`, matching `opt` and GNU ld. On
+llc-only installations use `C100_OPT=off` for the
+[code-generation-only path](docs/direct-dist.md#llvm-optimization).
 
 ```sh
 bin/c100 self-rebuild --verify
+bin/c100 toolchain
 bin/c100 check examples/modules.c100 --locked examples/modules.lock
 bin/c100 build examples/midpoint.c100 --opt 2 -o answer
 ./answer
