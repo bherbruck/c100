@@ -404,7 +404,136 @@ def project_session(exe, stream, folder, trace):
         assert actions.count('["c100-ir", "--project-navigation"]') == 4
 
 
-def entry_session(exe, stream, folder, level, tools, zero):
+def graph_session(driver, folder, zero, trace):
+    """Independent roots use saved dependencies without trusting client paths."""
+    workspace = folder / "independent 月 %"
+    workspace.mkdir()
+    dep = workspace / "helper.c100"
+    leaf = workspace / "leaf.c100"
+    uri = (workspace / "only in editor.c100").as_uri()
+    source = ("module client; import helper; import std.math;\r\n"
+              "// Unsaved API\r\ni32 compute(){return helper.step(math.clamp(4,1,5));}")
+    signature = "pub i32 step(i32 x) /* { */ #requires(x<=5)"
+    declaration = signature + " {return leaf.get(x);}"
+    lines = '🍁 Café "quoted" \\ path\nSecond line'
+    library = ('module helper; import leaf;\r\n// Detached\r\n\r\n'
+               '  // 🍁 Café "quoted" \\ path\t\r\n\t// Second line\r\n' + declaration)
+    value = "module leaf; /* 🌙 */ " + "pub i32 get(i32 x){return x;}"
+    dep.write_bytes(library.encode())
+    leaf.write_text(value)
+    point = span(source, "step")["start"]
+    doc = dict(uri=uri)
+    log = folder/"graph.log"
+    editor, stream, install = driver.with_name("c100-lsp"), driver.with_name("c100-ir"), driver.parent.parent
+    command([editor, "--mcp", stream, workspace, install, "--graph"], status=2)
+    command([editor, "--stdio", stream, workspace, install, "--graph", workspace], status=2)
+
+    def exercise(command, direct):
+        if direct and trace:
+            command = [shutil.which("strace"), "-qq", "-f", "-s", "256", "-o", log, "-e",
+                       "trace=execve,execveat,open,openat,openat2", *command]
+        with subprocess.Popen(command, cwd=folder, env={"PATH": ""}, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                c = Client(proc)
+                c.request("initialize", rootUri=folder.as_uri())
+                c.notify("initialized")
+                c.open(uri, source)
+
+                def ask(method, **kw):
+                    return c.request("textDocument/"+method, textDocument=doc, **kw)
+
+                def denied(method, code=-32801, **params):
+                    c.send(dict(id=1000, method="textDocument/"+method, params={"textDocument":doc, **params}))
+                    reply = c.receive()
+                    assert reply["id"] == 1000 and reply["error"]["code"] == code and "result" not in reply, reply
+
+                assert [f["name"] for f in ask("documentSymbol")] == ["compute"]
+                target = dict(uri=dep.as_uri(), range=span(library, declaration))
+                assert ask("definition", position=point) == [target]
+                hover = ask("hover", position=point)
+                assert hover["contents"]["value"] == signature+"\n\n"+lines, hover
+                local = span(source, "compute")["start"]
+                assert ask("hover", position=local)["contents"]["value"] == "i32 compute()\n\nUnsaved API"
+                clamp = span(source, "clamp")["start"]
+                info = ask("hover", position=clamp)["contents"]["value"]
+                assert "#requires(lo <= hi)" in info and "inclusive range" in info, info
+                if direct:
+                    libmath = driver.parent.parent / "std/math.c100"
+                    assert ask("definition", position=clamp)[0]["uri"] == libmath.as_uri()
+                    assert ask("references", position=point, context={"includeDeclaration":True}) == [
+                        dict(uri=uri, range=span(source,"step")), target]
+                    # A second unsaved buffer retains a distinct, independent
+                    # module. Its text cannot override the first one's imports.
+                    c.open(dep.as_uri(), library.replace("step(", "other("))
+                    assert ask("hover", position=point) == hover
+                    c.notify("textDocument/didClose", textDocument={"uri":dep.as_uri()})
+                    assert not c.diagnostics(dep.as_uri(), None)
+                shifted = "\n\n" + library
+                dep.write_bytes(shifted.encode())
+                assert ask("definition", position=point) == [dict(uri=dep.as_uri(), range=span(shifted, declaration))]
+                dep.write_bytes(library.encode())
+                if direct:
+                    broken = value.replace("return x", "return unknown")
+                    leaf.write_text(broken)
+                    error, = ask("diagnostic")["items"]
+                    assert error["code"] == "E0301" and error["relatedInformation"][0]["location"] == dict(
+                        uri=leaf.as_uri(), range=span(broken, "unknown")), error
+                    assert not ask("definition", position=point)
+                    leaf.write_text(value)
+                    assert not ask("diagnostic")["items"]
+                    # Freeze a transitive read and replace an already read input.
+                    mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
+                    try:
+                        with leaf.open("r+b") as gate:
+                            fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+                            c.send(dict(id=88, method="textDocument/definition",
+                                        params=dict(textDocument=doc, position=point)))
+                            assert signal.sigtimedwait({signal.SIGIO}, 10) is not None
+                            dep.write_bytes(shifted.encode())
+                            fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                            reply = c.receive()
+                            assert reply["id"] == 88 and reply["error"]["code"] == -32801, reply
+                    finally:
+                        signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+                        dep.write_bytes(library.encode())
+                    moved = folder / "moved root"
+                    workspace.rename(moved)
+                    workspace.mkdir()
+                    try:
+                        denied("definition", position=point)
+                        denied("diagnostic")
+                    finally:
+                        workspace.rmdir()
+                        moved.rename(workspace)
+                    assert ask("definition", position=point) == [target]
+                    large = source.replace("Unsaved API", "A"*65537)
+                    c.change(uri, 2, large)
+                    assert not c.diagnostics(uri, 2)
+                    denied("hover", -32603, position=span(large,"compute")["start"])
+                    assert [item["name"] for item in ask("documentSymbol")] == ["compute"]
+                    api = "module client;\n// Generic.\n" + "T identity<T>(T x){return x;}"
+                    c.change(uri, 3, api)
+                    assert not c.diagnostics(uri, 3)
+                    generic = ask("hover", position=span(api, "identity")["start"])
+                    assert generic["contents"]["value"] == "T identity<T>(T x)\n\nGeneric."
+                c.request("shutdown")
+                c.notify("exit")
+                assert proc.wait(timeout=10) == 0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    exercise([driver.relative_to(folder), "lsp", workspace.name], True)
+    if trace:
+        calls = log.read_text()
+        assert "only in editor.c100" not in calls and "main.c100" not in calls
+        assert '["c100-ir", "--project-navigation", "--graph"]' in calls
+        assert '["c100-ir", "--editor-check", "--graph"]' in calls
+    if zero:
+        exercise([zero.resolve(), "lsp"], False)
+
+
+def entry_session(exe, stream, folder, level, tools, zero, trace):
     """Exercise the installed command with launcher-selected grants."""
     package = folder / "entry tools"
     binary = package / "bin"
@@ -418,6 +547,7 @@ def entry_session(exe, stream, folder, level, tools, zero):
     plan = command([stream, "--compiler"], (ROOT / "tools/direct.c100").read_bytes())
     compile_module(binary, "c100-plan", plan, level, tools)
 
+    graph_session(driver, folder, zero, trace)
     project = folder / "entry 🌙 $ # %"
     project.mkdir()
     pins = folder / "entry locks"
@@ -513,7 +643,7 @@ def entry_session(exe, stream, folder, level, tools, zero):
                 point = span(overlay, "answer")["start"]
                 definition = dict(uri=dep.as_uri(), range=span(library, declaration))
                 assert query("definition", position=point) == [definition]
-                assert "answer" in query("hover", position=point)["contents"]["value"]
+                assert query("hover", position=point)["contents"]["value"] == "pub i32 answer()"
                 denied("documentSymbol", version=0)
                 denied("diagnostic", version=2)
                 for other in (dep.as_uri(), doc["uri"].replace("main", "%6dain")):
@@ -679,7 +809,7 @@ def main():
             sub = folder / str(level)
             sub.mkdir()
             project_session(exe, stream, sub, args.trace)
-            entry_session(exe, stream, sub, level, tools, args.zero)
+            entry_session(exe, stream, sub, level, tools, args.zero, args.trace)
             if args.large and level == 2:
                 compiler_edit(launch, folder)
             if args.trace:

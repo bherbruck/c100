@@ -400,15 +400,15 @@ EOF
             service=--mcp
             if [ "$argc" -le 2 ]; then exec "$bin/c100-lsp" --mcp "$bin/c100-ir" "${2:-.}" "$bin/.."; fi
         fi
-        case $argc in
-            1) exec "$bin/c100-lsp" --stdio "$bin/c100-ir" ;;
-            2) exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "$2" "$bin/.." ;;
-        esac
-        # Canonical absolute paths identify the entry URI independently
+        if [ "$argc" = 1 ]; then exec "$bin/c100-lsp" --stdio "$bin/c100-ir"; fi
+        # Canonical absolute paths identify the source URIs independently
         # of the client. The suffix preserves trailing newlines in names.
         install=$(CDPATH= cd -P -- "$bin/.." && printf '%s.' "$PWD") || fail 'invalid installation root'
-        directory "$3"
+        if [ "$argc" = 2 ]; then directory "$2"; else directory "$3"; fi
         root=$(CDPATH= cd -P -- "$path" && printf '%s.' "$PWD") || fail 'invalid project root'
+        if [ "$argc" = 2 ]; then
+            exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "${root%.}" "${install%.}" --graph
+        fi
         if [ "$argc" = 5 ]; then
             directory "$5"
             pins=$(CDPATH= cd -P -- "$path" && printf '%s.' "$PWD") || fail 'invalid lock directory'

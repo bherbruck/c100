@@ -71,9 +71,11 @@ cached results. For imports, start `bin/c100 lsp ROOT`. To check the
 unsaved project entry with optional locks, start
 [`bin/c100 lsp --project DIR [--locked PINS]`](seed-editor.md#editing-a-project-entry).
 The launcher grants the specified project and installed standard
-library directories. The editor also resolves definitions, references,
-outlines and hover text in the open buffer. Changed functions still need
-a full document check.
+library directories. Both modes with explicit roots resolve definitions,
+references, function signatures and adjacent documentation across the
+checked imports. Open buffers stay independent, so save a dependency
+before querying its importers. Changed functions still need a full
+document check.
 
 ## Query checked declarations
 
