@@ -33,6 +33,42 @@ static inline void trap(int code, int start, int end) {
     exit(101);
 }
 
+#ifdef C100_IMPORTS
+#include <string.h>
+/* Caller-local view storage for one synchronous adapter call. The
+ * checked C100 wrapper only passes a cell width and a real ABI type. */
+typedef struct {
+    size_t cells, used;
+    void *buffers[32];
+    int start, end;
+} c100_views;
+
+static inline void c100_release_views(c100_views *views) {
+    while (views->used) free(views->buffers[--views->used]);
+}
+
+static inline void *c100_stage_view(c100_views *views, size_t n, size_t width, size_t size) {
+    if (views->used < 32 && width && n <= (1048576 - views->cells) / width) {
+        void *copy = calloc(n ? n : 1, size);
+        if (copy) {
+            views->buffers[views->used++] = copy;
+            views->cells += n * width;
+            return copy;
+        }
+    }
+    c100_release_views(views);
+    trap(7, views->start, views->end);
+    return NULL;
+}
+
+/* Source and target may represent floating words by different C types.
+ * The seed always emits one transfer per field, excluding padding. */
+#define C100_COPY(a,b) do { \
+    _Static_assert(sizeof(a) == sizeof(b), "import value width"); \
+    memcpy(&(a), &(b), sizeof(a)); \
+} while (0)
+#endif
+
 #ifdef C100_ASYNC
 typedef uint64_t task;
 

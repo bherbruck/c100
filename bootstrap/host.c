@@ -14,7 +14,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { BUILD, CHECK_ONLY, TOKENS, EMIT_C, WRITE_LOCK };
+enum { BUILD, CHECK_ONLY, TOKENS, EMIT_C, WRITE_LOCK, C_HEADER, IMPORT_BUILD };
 enum { MAX_BYTES = 2 * 1024 * 1024, MAX_ITEMS = 262144, BANKS = 12,
        PATH_BANK = 9, MAX_PATH = 4096, MAX_SOURCES = 1024 };
 typedef struct {
@@ -32,7 +32,7 @@ static char install[MAX_PATH], header[MAX_PATH];
  * an unambiguous EOF position. All offsets remain signed 32-bit values. */
 static unsigned char data[MAX_BYTES + MAX_SOURCES + 1];
 static int cells[BANKS][MAX_ITEMS];
-static char *input, *output, *bridge, *opt = "-O0";
+static char *input, *output, *bridge, *adapter, *opt = "-O0";
 static int mode, json, print_result, has_tasks, has_float;
 static const char *async_name;
 static size_t async_length;
@@ -40,7 +40,8 @@ static size_t async_length;
  * Negative lengths select a hosted reader configured at program startup. */
 static int script_length;
 static unsigned char script[32768];
-static FILE *stream;
+static FILE *stream, *prototypes;
+static int writing_header;
 static LockStream pin;
 static int lock_started, lock_complete_ok;
 extern char **environ;
@@ -67,11 +68,12 @@ static void decode(const char *hex) {
 }
 
 void c100_host_init(int argc, char **argv) {
-    if (argc < 3) fail("expected check, build, lock, tokens or emit-c followed by a file");
+    if (argc < 3) fail("expected check, build, lock, tokens, c-header or emit-c followed by a file");
     if (!strcmp(argv[1], "check")) mode = CHECK_ONLY;
     else if (!strcmp(argv[1], "lock")) mode = WRITE_LOCK;
     else if (!strcmp(argv[1], "tokens")) mode = TOKENS;
     else if (!strcmp(argv[1], "emit-c")) mode = EMIT_C;
+    else if (!strcmp(argv[1], "c-header")) mode = C_HEADER;
     else if (strcmp(argv[1], "build")) fail("unrecognized command");
     input = argv[2];
     int byte_source = 0;
@@ -98,6 +100,8 @@ void c100_host_init(int argc, char **argv) {
                  i + 1 < argc && *argv[i+1]) lock = argv[++i];
         else if (!strcmp(argv[i], "-o") && (mode == BUILD || mode == WRITE_LOCK) &&
                  !output && i + 1 < argc) output = argv[++i];
+        else if (!strcmp(argv[i], "--c-imports") && mode == BUILD && !adapter &&
+                 i + 1 < argc && *argv[i+1]) adapter = argv[++i];
         else if (!strcmp(argv[i], "--host") && i + 1 < argc && !bridge && mode != TOKENS) {
             bridge = argv[++i];
             if (strcmp(bridge, "bootstrap/host.c")) fail("expected --host bootstrap/host.c");
@@ -112,7 +116,8 @@ void c100_host_init(int argc, char **argv) {
         (print_result && script_length < 0) ||
         (async_name && (bridge || (mode != BUILD && mode != EMIT_C))))
         fail("invalid async options");
-    if (bridge && (print_result || lock || mode == WRITE_LOCK)) fail("invalid host options");
+    if (adapter && (bridge || async_name || lock)) fail("invalid C import options");
+    if (bridge && (print_result || lock || mode == WRITE_LOCK || mode == C_HEADER)) fail("invalid host options");
     if (mode == WRITE_LOCK && (!output || !*output)) fail("lock requires -o PATH");
     if (mode == BUILD && (!output || !*output)) fail("build requires -o PATH");
     /* Linux /proc resolves the running image, including symlink launches.
@@ -128,7 +133,7 @@ void c100_host_init(int argc, char **argv) {
         if (snprintf(header, sizeof header, "%s/compiler/seed_rt.h", bridge ? "." : install)
             >= (int)sizeof header) fail("installation path too long");
         struct stat src, dest;
-        const char *sources[] = {input, header, "runtime/host.h", bridge ? bridge : lock,
+        const char *sources[] = {input, header, "runtime/host.h", bridge ? bridge : adapter ? adapter : lock,
                                  bridge ? "bootstrap/lock_stream.h" : NULL, NULL};
         if (!stat(output, &dest)) {
             for (size_t i = 0; sources[i]; ++i)
@@ -150,13 +155,17 @@ void c100_host_init(int argc, char **argv) {
     if (fclose(src) || bad) fail("read failed");
     if (length > MAX_BYTES) fail("source exceeds 2 MiB");
     files[count++] = (SeedSource){input, 0, length, meta.st_dev, meta.st_ino};
+    if (mode == C_HEADER || adapter) {
+        prototypes = tmpfile();
+        if (!prototypes) fail(strerror(errno));
+    }
     if (mode == BUILD || mode == EMIT_C) {
         stream = tmpfile();
         if (!stream) fail(strerror(errno));
     } else if (mode == TOKENS) stream = stdout;
 }
 
-int io_mode(void) { return mode; }
+int io_mode(void) { return adapter ? IMPORT_BUILD : mode; }
 int io_host(void) { return bridge != NULL; }
 
 /* Only a validated source span is compared with the requested entry.
@@ -307,12 +316,20 @@ int io_set(int bank, int index, int value) {
 }
 
 int io_write(int ch) {
-    if (stream && fputc(ch, stream) == EOF) fail("write failed");
+    /* Two byte streams, both private until semantic checking succeeds. */
+    if (ch == 256 || ch == 257) {
+        if (!prototypes || writing_header != (ch == 257)) fail("invalid output channel");
+        writing_header = ch == 256;
+        return 0;
+    }
+    FILE *dest = writing_header ? prototypes : stream;
+    if (dest && fputc(ch, dest) == EOF) fail("write failed");
     return 0;
 }
 
 int io_number(int value) {
-    if (stream && fprintf(stream, "%d", value) < 0) fail("write failed");
+    FILE *dest = writing_header ? prototypes : stream;
+    if (dest && fprintf(dest, "%d", value) < 0) fail("write failed");
     return 0;
 }
 
@@ -464,12 +481,38 @@ static int installed_input(char *file, int directory, char *name) {
     return pass;
 }
 
+static int seed_cc(char **cmd) {
+    posix_spawn_file_actions_t actions;
+    pid_t pid;
+    int err = posix_spawn_file_actions_init(&actions);
+    if (!err) {
+        err = posix_spawn_file_actions_adddup2(&actions, fileno(stream), STDIN_FILENO);
+        if (!err) err = posix_spawnp(&pid, cmd[0], &actions, NULL, cmd, environ);
+        posix_spawn_file_actions_destroy(&actions);
+    }
+    if (err) fprintf(stderr, "%s: %s\n", cmd[0], strerror(err));
+    int status = 0;
+    pid_t done = -1;
+    if (!err) do done = waitpid(pid, &status, 0); while (done < 0 && errno == EINTR);
+    return done > 0 && WIFEXITED(status) && !WEXITSTATUS(status);
+}
+
 /* stdin is the unpublished translation unit. An absolute temporary output
  * in the destination directory avoids Clang option or response-file parsing. */
 static int compile_native(void) {
     char *cc = getenv("C100_CLANG");
     if (!cc || !*cc) cc = "clang";
-    int fd[4], used = 0;
+    int fd[5], used = 0;
+    char declarations[MAX_PATH], source[MAX_PATH];
+    if (adapter) {
+        struct stat meta;
+        if (!realpath(adapter, source) || stat(source, &meta) || !S_ISREG(meta.st_mode))
+            fail("invalid C import adapter");
+        int pass = fcntl(fileno(prototypes), F_DUPFD, 3);
+        if (pass < 0) fail("cannot pass C import header");
+        fd[used++] = pass;
+        snprintf(declarations, sizeof declarations, "/proc/self/fd/%d", pass);
+    }
     char include_dir[MAX_PATH], tasks[MAX_PATH], runtime[MAX_PATH];
     if (!bridge) {
         char relative[] = "compiler/seed_rt.h";
@@ -505,8 +548,8 @@ static int compile_native(void) {
     snprintf(tmp, capacity, "%s/.c100-seed-XXXXXX", dir);
     free(dir);
     if (!mkdtemp(tmp)) fail(strerror(errno));
-    char *dest = malloc(capacity);
-    if (!dest) {
+    char *dest = malloc(capacity), *obj = adapter ? malloc(capacity) : NULL;
+    if (!dest || (adapter && !obj)) {
         rmdir(tmp);
         fail("out of memory");
     }
@@ -518,6 +561,15 @@ static int compile_native(void) {
     if (bridge) {
         cmd[argc++] = "-DC100_HOST";
         cmd[argc++] = bridge;
+    }
+    if (adapter) {
+        cmd[1] = "-std=c11";
+        cmd[argc++] = "-DC100_IMPORTS";
+        cmd[argc++] = "-include";
+        cmd[argc++] = declarations;
+        cmd[argc++] = "-x";
+        cmd[argc++] = "none";
+        cmd[argc++] = obj;
     }
     if (print_result) cmd[argc++] = "-DC100_TEST_RESULT";
     if (has_tasks || has_float) {
@@ -536,23 +588,23 @@ static int compile_native(void) {
         cmd[argc++] = runtime;
     }
     cmd[argc] = NULL;
-    posix_spawn_file_actions_t actions;
-    pid_t pid;
-    int err = posix_spawn_file_actions_init(&actions);
-    if (!err) {
-        err = posix_spawn_file_actions_adddup2(&actions, fileno(stream), STDIN_FILENO);
-        if (!err) err = posix_spawnp(&pid, cc, &actions, NULL, cmd, environ);
-        posix_spawn_file_actions_destroy(&actions);
+    int ok = 1;
+    if (adapter) {
+        /* Only the matching C declarations are visible to the adapter.
+         * It never receives the private seed runtime or its macros. */
+        snprintf(obj, capacity, "%s/adapter.o", tmp);
+        char *args[] = {cc, "-std=c11", opt, "-include", declarations,
+                        "-x", "c", "-c", source, "-o", obj, NULL};
+        ok = seed_cc(args);
+        if (ok && fseek(prototypes, 0, SEEK_SET)) ok = 0;
     }
+    if (ok) ok = seed_cc(cmd);
+    if (adapter) unlink(obj);
+    free(obj);
     while (used) close(fd[--used]);
-    if (err) fprintf(stderr, "%s: %s\n", cc, strerror(err));
-    int status = 0;
-    pid_t done = -1;
-    if (!err) do done = waitpid(pid, &status, 0); while (done < 0 && errno == EINTR);
     struct stat st;
-    int ok = done > 0 && WIFEXITED(status) && !WEXITSTATUS(status) &&
-             !lstat(dest, &st) && S_ISREG(st.st_mode) && st.st_size > 0 &&
-             !access(dest, X_OK) && !rename(dest, output);
+    ok = ok && !lstat(dest, &st) && S_ISREG(st.st_mode) && st.st_size > 0 &&
+         !access(dest, X_OK) && !rename(dest, output);
     if (!ok) {
         unlink(dest);
         fputs("c100 seed: native build failed\n", stderr);
@@ -566,11 +618,15 @@ static int compile_native(void) {
 int io_finish(void) {
     if ((lock || mode == WRITE_LOCK) && !lock_complete_ok) lock_failure();
     if (async_name && !has_tasks) return io_error(400, 0, 0);
+    if (adapter && has_tasks) return io_error(600, 0, 0);
+    if (writing_header || (prototypes && (fflush(prototypes) || fseek(prototypes, 0, SEEK_SET))))
+        fail("header write failed");
+    if (mode == C_HEADER) stream = prototypes;
     if (bridge && (has_tasks || has_float)) return io_error(600, 0, 0);
     if (mode == WRITE_LOCK) publish_lock();
     if (mode == CHECK_ONLY) report(0, 0, 0);
     if (stream && fflush(stream)) fail("write failed");
-    if (mode == BUILD || mode == EMIT_C) {
+    if (mode == BUILD || mode == EMIT_C || mode == C_HEADER) {
         if (fseek(stream, 0, SEEK_SET)) fail("seek failed");
         if (mode == BUILD) return compile_native();
         int c;
