@@ -82,6 +82,28 @@ type, the decision procedure can establish that adding one fits. The
 dual rule covers subtracting one after excluding the minimum. The
 premise may come from a runtime guard, which remains enforced.
 
+For integer-element slice inputs the direct report represents the length
+as an immutable `usize-length` atom. It also tracks fixed array lengths
+and exact constant subview lengths. A projection checks both endpoint
+order and the upper endpoint against its immediate base. This matters
+when a subview is shorter than the original array. A true conjunction
+or false disjunction can establish that a particular slice has enough
+elements. The decision uses the identity of the length term. A bound on
+a different slice cannot justify the access. For a length `L` known to
+be at least `k`, the offset `(L - k) + m` fits in `usize` when `m <= k`.
+Using it as an index into the same slice additionally needs `m < k`.
+
+Every modeled integer element read has a fresh `element` term. A saved
+immutable local can reuse the value from that read. Repeating a subscript
+does not imply equal contents. The solver checks widening casts by type
+and can propagate nonnegative upper bounds through addition, multiplication,
+division and remainder by positive constants. For example, shifting a
+byte into the high half of a two-byte word by multiplying by 256, then
+adding another byte, gives at most 65535. Bounds above `u32` and arithmetic
+chains beyond eight levels fall outside this small-range procedure.
+All intermediate operations still have their own obligations. The direct
+reporting pass leaves runtime guards and mandatory checking unchanged.
+
 A pure ordered quotient helper must match the checked shape
 `a + (b - a) / K` on `u8`, `u16` or `u32`, with literal `1 <= K <= 2147483647`,
 the premise `a <= b` and the postcondition `a <= result && result <= b`.
@@ -168,7 +190,9 @@ excluded. Imported definitions count once per report in which they occur.
 | Standalone `2c9c807` | 4,531 | 4,891 | 4,356 | 496 | 39 |
 | Standalone with explicit loop edges and arena allocation | 4,532 | 5,053 | 4,517 | 497 | 39 |
 | Standalone with exact integer endpoints | 4,532 | 5,053 | 4,518 | 488 | 47 |
-| Stage zero 0.77 and 0.83 | 4,532 | 5,053 | 4,789 | 43 | 221 |
+| Standalone `0c4092e` | 4,532 | 5,053 | 4,518 | 481 | 54 |
+| Standalone with slice bounds and typed reads | 4,532 | 5,053 | 4,626 | 301 | 126 |
+| Stage zero 0.77, 0.83 and 0.86 | 4,532 | 5,053 | 4,789 | 43 | 221 |
 
 No run reported refutations or timeouts. Nested quotients and identities
 added 19 proofs in `quarter` (14), `modules` (4) and `count` (1). One
@@ -178,11 +202,22 @@ remaining new obligation is a guarded allocation in `regions`.
 
 Keeping exact integer endpoints made nine more predicates available.
 One overflow obligation was proved and eight remained inconclusive.
-The two current inventories agree on the sites and generated occurrences
-in this sample. They still differ on symbolic decisions. Of 535 standalone
-unknowns, the largest groups are overflow (157), index bounds (132),
-assertions (80), view bounds (48) and casts (44). Other programs can have
-different occurrence counts when a solver prunes additional paths.
+
+Starting at `0c4092e`, slice lengths and typed element reads added 108
+proofs across the same selected sites and generated occurrences. Those
+cover 42 view bounds, 29 index bounds, 23 casts and 14 overflow checks.
+Stage zero also proves 99 of these. Six checks in the frame handlers
+follow from excluding empty inputs on the continuing path. Three in
+`seed_mutable` follow from the exact length of the mutable subview even
+after a call can change its contents. Stage zero leaves those nine
+checks unknown.
+
+Of 427 standalone unknowns, the largest groups are overflow (143),
+index bounds (103), assertions (80) and casts (21). Stage zero proves
+174 checks still open in the standalone pass. The standalone pass proves
+11 checks left open by stage zero, including the two concrete `quarter`
+assertions. Other programs can have different occurrence counts when
+a solver prunes additional paths.
 
 ## Version and scope
 
