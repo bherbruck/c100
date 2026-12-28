@@ -1,14 +1,15 @@
 """Check isolated module literals embedded in the independent validation suite.
 
 These are static test inputs, including incomplete source fragments. Never
-import Python test modules. Only --compare-vm executes C100 programs,
-using the two interpreters with no adapters or host input.
+import Python test modules. Execution is opt-in. The interpreters and
+installed native programs receive no foreign adapters or host input.
 """
 import argparse
 import ast
 from collections import Counter
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -104,23 +105,43 @@ def compare_vm(zero, stream, source, data, origin, digest):
     # or a timeout. Stage zero has no instruction budget on ordinary run.
     if digest == "9ac7d6e301900026236d3a7802a99e8356ab3f8b0115c8ef32fcff323866631a":
         assert direct == (101, b"", b"T0010 at [30,34)\n"), (origin, direct)
-        return "infiniteLoopDirectOnly"
+        return "infiniteLoopDirectOnly", None
     reference = execute([zero, "run", source, "--print-result"], b"")
     if digest == "2c7547b03120940ff602949b932b65c722a88d7f38bdf8983d0523f09d6b78af":
         assert reference == (0, b"1000001\n", b""), (origin, reference)
         assert direct == (101, b"", b"T0010 at [392,397)\n"), (origin, direct)
-        return "finiteLoopDirectFuelLimit"
+        return "finiteLoopDirectFuelLimit", reference
     assert reference == direct, (origin, reference, direct)
     status, out, err = direct
     if status == 0:
         assert not err and re.fullmatch(rb"-?[0-9]+\n", out), (origin, direct)
-        return "matchedResult"
+        return "matchedResult", reference
     assert status == 101 and not out and re.fullmatch(
         rb"T[0-9]{4} at \[[0-9]+,[0-9]+\)\n", err), (origin, direct)
-    return "matchedTrap"
+    return "matchedTrap", reference
 
 
-def compare(zero, stream, source, cli=None, opt=None, vm=False):
+def compare_native(cli, opt, source, origin, reference):
+    """Build via the shipped optimizer and linker path. Run without a host."""
+    if reference is None:
+        # Only the digest-pinned infinite loop in compare_vm lacks an oracle.
+        return "unboundedLoopExcluded"
+    exe = source.parent / "probe"
+    assert not exe.exists()
+    compiled = subprocess.run([cli, "build", source, "--print-result", "--opt", "2", "-o", exe],
+                              input=b"", env=dict(os.environ, C100_OPT=str(opt), LC_ALL="C"),
+                              capture_output=True, timeout=30)
+    assert compiled.returncode == 0 and exe.is_file(), (origin, compiled.stderr[:500])
+    native = subprocess.run([exe], input=b"", env={"PATH": "", "LC_ALL": "C"},
+                            capture_output=True, timeout=30)
+    exe.unlink()
+    observed = native.returncode, native.stdout, native.stderr
+    assert observed == reference, (origin, reference, observed)
+    return "matchedTrap" if native.returncode else "matchedResult"
+
+
+def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
+    optimized = Counter()
     execution = Counter()
     emission = Counter()
     counts = Counter()
@@ -140,7 +161,10 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False):
             kind = verify_emission(zero, stream, opt, source, data, origin)
             emission[kind] += 1
             if vm and kind == "verified":
-                execution[compare_vm(zero, stream, source, data, origin, digest.hex())] += 1
+                outcome, reference = compare_vm(zero, stream, source, data, origin, digest.hex())
+                execution[outcome] += 1
+                if native:
+                    optimized[compare_native(cli, opt, source, origin, reference)] += 1
         if got == expected:
             counts["rejected" if got else "accepted"] += 1
             continue
@@ -165,6 +189,10 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False):
         assert sum(execution.values()) == emission["verified"]
         report["vm"] = execution
         print("Interpreter outcomes", json.dumps(execution, sort_keys=True))
+    if native:
+        assert sum(optimized.values()) == emission["verified"]
+        report["nativeO2"] = optimized
+        print("Optimized native outcomes", json.dumps(optimized, sort_keys=True))
     return report
 
 
@@ -180,14 +208,19 @@ if __name__ == "__main__":
     parser.add_argument("--require-parity", action="store_true", help="fail on any difference")
     parser.add_argument("--compare-vm", action="store_true",
                         help="run verified, adapter-free main functions in both interpreters")
+    parser.add_argument("--compare-native", action="store_true",
+                        help="build through the installed CLI at O2 and compare with stage zero")
     args = parser.parse_args()
+    if args.compare_native and not (args.compare_vm and args.cli):
+        parser.error("--compare-native requires --compare-vm and --cli")
     if args.compare_vm and (not args.verify_llvm or not __debug__):
         parser.error("--compare-vm requires --verify-llvm and enabled assertions")
     previous = json.loads(args.baseline.read_bytes()) if args.baseline else None
     with tempfile.TemporaryDirectory() as directory:
         report = compare(args.zero.resolve(strict=True), args.stream.resolve(strict=True),
                          Path(directory) / "input.c100", args.cli and args.cli.resolve(strict=True),
-                         args.verify_llvm and args.verify_llvm.resolve(strict=True), args.compare_vm)
+                         args.verify_llvm and args.verify_llvm.resolve(strict=True), args.compare_vm,
+                         args.compare_native)
     if args.report:
         args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     counts = report["counts"]
@@ -205,6 +238,10 @@ if __name__ == "__main__":
             if not args.compare_vm or any(report["vm"][key] < previous["vm"][key]
                                           for key in ("matchedResult", "matchedTrap")):
                 raise SystemExit("Missing or reduced interpreter comparison coverage")
+        if "nativeO2" in previous:
+            if not args.compare_native or any(report["nativeO2"][key] < previous["nativeO2"][key]
+                                              for key in ("matchedResult", "matchedTrap")):
+                raise SystemExit("Missing or reduced optimized native coverage")
         # Identify cases by exact input bytes, independent of line numbers.
         # A resolved gap is welcome. Replacing it with a new one is not.
         def identity(row):
