@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -16,7 +17,8 @@ enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, TOKENS=31, BISECT_ROWS=13,
  * family fixes the row count from its rule and typed goal. */
 typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
-    BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND, AFFINE, PREDICATE
+    BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND, AFFINE, PREDICATE,
+    BYTE_MAP, RESULT_MAP
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -98,7 +100,13 @@ static const RuleInfo rules[]={
         "shared-slice-usize-v1","sorted-interval-induction-v1"},
     [PREDICATE]={"byte-predicate-v1","checked-byte-v1","set",4,0,
         "[\"byte-coverage\",\"exact-accepted-set\",\"termination\"]",
-        "unsigned-byte-v1","boolean-table-substitution-v1"}
+        "unsigned-byte-v1","boolean-table-substitution-v1"},
+    [BYTE_MAP]={"byte-map-v1","checked-byte-v1","map",22,0,
+        "[\"byte-coverage\",\"first-exit\",\"arithmetic-safe\",\"exact-values\",\"termination\"]",
+        "unsigned-byte-v1","ordered-byte-map-v1"},
+    [RESULT_MAP]={"byte-result-map-v1","checked-byte-v1","tag",22,0,
+        "[\"byte-coverage\",\"first-exit\",\"arithmetic-safe\",\"exact-ok-values\","
+        "\"exact-errors\",\"termination\"]","unsigned-byte-v1","ordered-result-map-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -135,6 +143,7 @@ struct ProofData {
     unsigned steps[MAX_ROWS][4]; /* largest rule */
     /* Per-rule source fields, including comparison and return binders. */
     unsigned branch[26];
+    unsigned map[3+8*7];
     Rule rule;
     bool signed_type, explicit_else;
     Node *subject;
@@ -1067,6 +1076,86 @@ static ProofData *predicate(ProofGraph *g,Node *fn,unsigned depth) {
     return &g->entries[g->count++];
 }
 
+/* Goal fields 3..5 hold the guard count, modulus (256 = no reduction)
+ * and error enum size (0 = plain u8). Each exit carries seven fields:
+ * join, left test and constant, right test and constant, value op and
+ * constant. All references must resolve to the same immutable byte. */
+static bool map_test(Node *test,Node *x,unsigned *r) {
+    unsigned k=0;
+    while (k<6 && !op(test,comparisons[k])) k++;
+    r[0]=k;
+    return k<6 && ref(test->left,x) && scan_literal(test->right,x->type,r+1);
+}
+
+static bool map_exit(Node *stmt,Type *result,Node *x,unsigned *r) {
+    if (!stmt || stmt->kind!=N_RETURN || stmt->next) return false;
+    Node *n=stmt->left;
+    if (result->kind==TY_RESULT) {
+        Node *err=result_payload(stmt,result,false);
+        if (err) {
+            if (err->kind!=N_DOT) return false;
+            for (Node *m=result->error->decl->params;m;m=m->next)
+                if (err->binding==m) { r[0]=6; r[1]=(unsigned)m->value; return true; }
+            return false;
+        }
+        n=result_payload(stmt,result,true);
+    }
+    if (!n || !same_type(n->type,x->type)) return false;
+    if (ref(n,x)) return true;
+    if (scan_literal(n,x->type,r+1)) { r[0]=1; return true; }
+    if (!op(n,"+") && !op(n,"-")) return false;
+    bool reverse=ref(n->right,x);
+    r[0]=(op(n,"+") ? 2 : 4)+reverse;
+    return (reverse || ref(n->left,x)) &&
+           scan_literal(reverse ? n->left : n->right,x->type,r+1);
+}
+
+static bool byte_map(Node *fn,ProofData *d) {
+    if (!fn || !fn->body || fn->type_params || fn->generic_origin ||
+        fn->clauses || (fn->flags&F_ASYNC) || fn->type->effects.inferred ||
+        !fn->params || fn->params->next) return false;
+    Node *x=fn->params,*s=fn->body->body;
+    Type *byte=x->type,*result=fn->type->elem;
+    if (byte->kind!=TY_INT || byte->is_signed || byte->bits!=8) return false;
+    ProofData goal={.subject=fn,.width=8,.rule=BYTE_MAP};
+    unsigned *r=goal.map;
+    if (result->kind==TY_RESULT) {
+        if (!same_type(result->elem,byte) || result->error->kind!=TY_ENUM) return false;
+        Node *error=result->error->decl;
+        if (!error || !error->module || error->kind!=N_ENUM || !error->params) return false;
+        for (Node *m=error->params;m;m=m->next) {
+            if (r[2]>=256 || m->value!=r[2]) return false;
+            r[2]++;
+        }
+        goal.rule=RESULT_MAP;
+    } else if (!same_type(result,byte)) return false;
+    r[1]=256;
+    if (s && s->kind==N_LOCAL) {
+        if (!same_type(s->type,byte) || !op(s->left,"%") ||
+            !same_type(s->left->type,byte) || !ref(s->left->left,x) ||
+            !scan_literal(s->left->right,byte,r+1) || r[1]>=256) return false;
+        x=s;
+        s=s->next;
+    }
+    unsigned *exit=r+3;
+    for (;s && s->kind==N_IF;s=s->next,exit+=7) {
+        if (r[0]>=7 || s->other || !s->body || !map_exit(s->body->body,result,x,exit+5))
+            return false;
+        Node *test=s->left;
+        if (op(test,"&&") || op(test,"||")) {
+            exit[0]=op(test,"&&") ? 1 : 2;
+            if (!map_test(test->right,x,exit+3)) return false;
+            test=test->left;
+        }
+        if (!map_test(test,x,exit+1)) return false;
+        r[0]++;
+    }
+    if (!r[0] || !map_exit(s,result,x,exit+5)) return false;
+    exit[0]=3;
+    *d=goal;
+    return true;
+}
+
 static ProofData *reconstruct(ProofGraph *g,Node *fn) {
     if (fn && fn->type->elem->kind==TY_BOOL) {
         ProofData *equal=slice_equality(g,fn);
@@ -1082,7 +1171,7 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
     ProofData *d=g->entries;
     if (!(select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) ||
           fill_loop(fn,d) || compare_loop(fn,d) || byte_codec(fn,d) || byte_partition(fn,d) ||
-          affine_function(g,fn)))
+          affine_function(g,fn) || byte_map(fn,d)))
         return NULL;
     d->subject=fn;
     g->count=1;
@@ -1117,6 +1206,8 @@ static uint32_t read_fact(void *data, unsigned id, const uint64_t *args) {
         if (args[0]==0) return d->width;
         if (args[0]==1) return d->divisor;
         if (args[0]==2) return d->rule;
+        if (d->rule==BYTE_MAP || d->rule==RESULT_MAP)
+            return args[0]<6+7*(d->map[0]+1) ? d->map[args[0]-3] : UINT32_MAX;
         if (d->rule==PREDICATE) {
             if (args[0]==3) return d->tokens;
             if (args[0]==4) return d->uses;
@@ -1458,6 +1549,49 @@ static int predicate_goal(char *body,size_t space,ProofData *d) {
     return m<0 || (size_t)m>=space-n ? -1 : n+m;
 }
 
+/* Canonical, lossless byte-map syntax. The enum identity and complete
+ * declaration order bind even the error names not returned by this body. */
+static bool map_text(char *body,size_t space,size_t *used,const char *fmt,...) {
+    va_list args;
+    va_start(args,fmt);
+    int m=vsnprintf(body+*used,space-*used,fmt,args);
+    va_end(args);
+    if (m<0 || (size_t)m>=space-*used) return false;
+    *used+=(size_t)m;
+    return true;
+}
+
+static int map_goal(char *body,size_t space,ProofData *d) {
+    size_t n=0;
+    Node *fn=d->subject;
+    unsigned *r=d->map;
+    if (!map_text(body,space,&n,"forall x u8\nsignature %u %u %u\n",
+                  fn->flags,fn->type->effects.declared,fn->type->effects.inferred)) return -1;
+    if (d->rule==RESULT_MAP) {
+        Node *e=fn->type->elem->error->decl;
+        if (!map_text(body,space,&n,"result Result<u8,%s.%s>\nenum %u",
+                      e->module->name,e->name,e->flags))
+            return -1;
+        for (Node *m=e->params;m;m=m->next)
+            if (!map_text(body,space,&n," %s",m->name)) return -1;
+        if (!map_text(body,space,&n,"\n")) return -1;
+    } else if (!map_text(body,space,&n,"result u8\n")) return -1;
+    if (r[1]==256) {
+        if (!map_text(body,space,&n,"v=x\n")) return -1;
+    } else if (!map_text(body,space,&n,"v=x%%%u\n",r[1])) return -1;
+    const char *const form[]={"v","%u","v+%u","%u+v","v-%u","%u-v","%u"};
+    for (unsigned i=0;i<=r[0];i++) {
+        unsigned *a=r+3+7*i;
+        if (i<r[0] && !map_text(body,space,&n,"if v%s%u ",comparisons[a[1]],a[2])) return -1;
+        if ((a[0]==1 || a[0]==2) && !map_text(body,space,&n,"%s v%s%u ",
+            a[0]==1 ? "&&" : "||",comparisons[a[3]],a[4])) return -1;
+        const char *tag=d->rule==BYTE_MAP ? "" : a[5]==6 ? "Err " : "Ok ";
+        if (!map_text(body,space,&n,"return %s",tag) ||
+            !map_text(body,space,&n,form[a[5]],a[6]) || !map_text(body,space,&n,"\n")) return -1;
+    }
+    return map_text(body,space,&n,"goals %s\n",rules[d->rule].goals) ? (int)n : -1;
+}
+
 static int unit_goal(char *header,const char *format,const char *module,const char *name,ProofData *d) {
     const RuleInfo *info=&rules[d->rule];
     int prefix=snprintf(header,CAP,
@@ -1474,6 +1608,10 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
     size_t space=CAP-prefix;
     int n;
     switch (d->rule) {
+    case BYTE_MAP:
+    case RESULT_MAP:
+        n=map_goal(body,space,d);
+        break;
     case PREDICATE:
         n=predicate_goal(body,space,d);
         break;
@@ -1704,7 +1842,8 @@ static const char *slot(Context *c,ProofData *d,const char *path,const char *hea
     size_t n=strlen(d->cache)+40;
     char *file=arena_alloc(c,n);
     unsigned key=d->width*7+d->divisor;
-    if (calls(d) || d->rule==AFFINE || d->rule==PREDICATE) {
+    if (calls(d) || d->rule==AFFINE || d->rule==PREDICATE ||
+        d->rule==BYTE_MAP || d->rule==RESULT_MAP) {
         for (int i=0;i<length;i++) key=key*31+(unsigned char)header[i];
     } else if (d->rule!=QUOTIENT) {
         key+=d->signed_type;
@@ -1859,6 +1998,32 @@ static void predicate_report(FILE *out,ProofData *d) {
     fputc(']',out);
 }
 
+/* Three nine-bit results per field. Hex digits run in increasing input
+ * order. Error ordinals receive a disjoint prefix from every possible Ok. */
+static void map_values(ProofData *d,char out[769]) {
+    unsigned width=d->rule==BYTE_MAP ? 2 : 3;
+    for (unsigned x=0;x<256;x++) {
+        unsigned word=d->steps[x/12][x/3%4];
+        unsigned code=(word>>(9*(x%3)))&511;
+        snprintf(out+width*x,width+1,"%0*x",(int)width,code);
+    }
+}
+
+static void map_report(FILE *out,ProofData *d) {
+    char values[769];
+    map_values(d,values);
+    fprintf(out,",\"outputMap\":\"%s\"",values);
+    if (d->rule==RESULT_MAP) {
+        Node *e=d->subject->type->elem->error->decl;
+        fprintf(out,",\"errorType\":\"%s.%s\",\"errorMembers\":[",e->module->name,e->name);
+        for (Node *m=e->params;m;m=m->next) {
+            if (m!=e->params) fputc(',',out);
+            json_string(out,m->name);
+        }
+        fputc(']',out);
+    }
+}
+
 /* Each root has an independent proof graph. The only shared state is
  * immutable tool code, a tool failure latch and reporting counters. */
 static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,const char *name,
@@ -1919,6 +2084,7 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
         if (!supported && fn && !path)
             fprintf(out,",\"start\":%zu,\"end\":%zu",fn->span.start,fn->span.end);
         if (d.rule==PREDICATE && !status) predicate_report(out,&d);
+        if ((d.rule==BYTE_MAP || d.rule==RESULT_MAP) && !status) map_report(out,&d);
         if (d.rule==AFFINE && !status)
             fprintf(out,",\"operations\":%u,\"preconditions\":%u,\"postconditions\":%u",
                     d.affine->ops,d.affine->pres,d.affine->posts);
@@ -2020,8 +2186,63 @@ static const char *pinned_set(const char *name) {
     return strlen(mask)==64 && strspn(mask,"0123456789abcdef")==64 ? mask : NULL;
 }
 
+/* Exact tagged policies bind module.Enum:First,Second,...: before the
+ * 256 codes. Restrict syntax even for a rule that will never be replayed. */
+static const char *pin_ident(const char *p) {
+    const char *letters="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_";
+    if (!*p || !strchr(letters,*p)) return NULL;
+    do ++p; while (*p && (strchr(letters,*p) || (*p>='0' && *p<='9')));
+    return p;
+}
+
+static bool pinned_map(const char *name,Rule rule,ProofData *d) {
+    const char *base=rules[rule].name;
+    size_t n=strlen(base);
+    if (strncmp(name,base,n) || name[n]!='=') return false;
+    const char *p=name+n+1;
+    unsigned width=2;
+    if (rule==RESULT_MAP) {
+        if (strlen(p)>CAP) return false;
+        const char *type=p;
+        p=pin_ident(p);
+        if (!p || *p!='.') return false;
+        do p=pin_ident(p+1); while (p && *p=='.');
+        if (!p || *p!=':') return false;
+        Node *member=NULL;
+        if (d) {
+            Node *e=d->subject->type->elem->error->decl;
+            size_t m=strlen(e->module->name);
+            if ((size_t)(p-type)!=m+1+strlen(e->name) || strncmp(type,e->module->name,m) ||
+                type[m]!='.' || strncmp(type+m+1,e->name,strlen(e->name))) return false;
+            member=e->params;
+        }
+        unsigned count=0;
+        do {
+            const char *start=p+1;
+            p=pin_ident(start);
+            if (!p || ++count>256) return false;
+            if (d) {
+                if (!member || strlen(member->name)!=(size_t)(p-start) ||
+                    strncmp(start,member->name,p-start)) return false;
+                member=member->next;
+            }
+        } while (*p==',');
+        if (*p!=':' || member) return false;
+        p++;
+        width=3;
+    }
+    if (strlen(p)!=256*width || strspn(p,"0123456789abcdef")!=256*width) return false;
+    if (width==3)
+        for (unsigned i=0;i<256;i++) if (p[3*i]>'1') return false;
+    if (!d) return true;
+    char values[769];
+    map_values(d,values);
+    return !strcmp(p,values);
+}
+
 bool certificate_rule(const char *name) {
-    if (pinned_set(name)) return true;
+    if (pinned_set(name) || pinned_map(name,BYTE_MAP,NULL) ||
+        pinned_map(name,RESULT_MAP,NULL)) return true;
     for (size_t i=1;i<sizeof rules/sizeof *rules;++i)
         if (rules[i].name && !strcmp(name,rules[i].name)) return true;
     return false;
@@ -2038,6 +2259,8 @@ static int check_one(Context *c,const char *name,const char *path,const char *ru
     /* Only replay knows which rule was actually discharged. A legacy
      * artifact can establish less than a newly reconstructed goal. */
     if (!rc && rule && strcmp(rule,rules[root->rule].name)) {
+        if (root->rule==BYTE_MAP || root->rule==RESULT_MAP)
+            return pinned_map(rule,root->rule,root) ? 0 : 1;
         const char *wanted=pinned_set(rule);
         if (root->rule!=PREDICATE || !wanted) return 1;
         char actual[65];

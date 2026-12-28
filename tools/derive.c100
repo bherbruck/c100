@@ -498,7 +498,62 @@ i32 predicate() {
     return 0;
 }
 
+// Walk the guards backwards from the default. Earlier matches replace
+// later ones. Only the chosen expression runs, so a skipped subtraction
+// cannot invalidate a valid path. Each digit stores an output byte or
+// 256 plus the error ordinal. The last eight padding digits are zero.
+bool map_compare(i32 at, i32 value) {
+    i32 test = io_goal(at);
+    i32 rhs = io_goal(at+1);
+    if (value < rhs) { return test == 0 || test == 1 || test == 5; }
+    if (value > rhs) { return test == 2 || test == 3 || test == 5; }
+    return test == 1 || test == 3 || test == 4;
+}
+
+i32 propose_map() {
+    i32 modulus = io_goal(4);
+    if (modulus <= 0) { return 1; }
+    i32 fallback = 6+7*io_goal(3);
+    auto row = [0,0,0,0];
+    i32 input = 0;
+    while (input < 264) {
+        i32 packed = 0;
+        i32 place = 1;
+        while (place <= 262144) {
+            if (input < 256) {
+                i32 v = input%modulus;
+                i32 selected = fallback;
+                i32 at = fallback;
+                while (at > 6) {
+                    at = at-7;
+                    i32 join = io_goal(at);
+                    bool matches = map_compare(at+1,v);
+                    if (join == 1) { matches = matches && map_compare(at+3,v); }
+                    if (join == 2) { matches = matches || map_compare(at+3,v); }
+                    if (matches) { selected = at; }
+                }
+                i32 op = io_goal(selected+5);
+                i32 k = io_goal(selected+6);
+                i32 code = v;
+                if (op == 1) { code = k; }
+                if (op == 2 || op == 3) { code = v+k; }
+                if (op == 4) { code = v-k; }
+                if (op == 5) { code = k-v; }
+                if (code < 0 || code > 255) { return 1; }
+                if (op == 6) { code = 256+k; }
+                packed = packed+place*code;
+            }
+            input = input+1;
+            place = place*512;
+        }
+        row[cast<usize>((input-1)%12/3)] = packed;
+        if (input%12 == 0 && io_offer(row[0],row[1],row[2],row[3]) != 0) { return 2; }
+    }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 19 || io_goal(2) == 20) { return propose_map(); }
     if (io_goal(2) == 18) { return predicate(); }
     if (io_goal(2) == 17) { return affine(); }
     if (io_goal(2) == 13 || io_goal(2) == 14) { return codec(); }

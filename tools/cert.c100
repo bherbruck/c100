@@ -1131,7 +1131,80 @@ i32 check_predicate() {
     return 0;
 }
 
+// A row contains four little-endian triples of nine-bit outputs. For
+// Result, 0..255 are Ok bytes and 256..511 are Err ordinals. Reject any
+// arithmetic failure BEFORE comparing to the tag, including Ok(255+1).
+// The residual after each triple must vanish, even for a partial triple.
+i32 check_map() {
+    i32 count = io_goal(3);
+    i32 modulus = io_goal(4);
+    i32 errors = io_goal(5);
+    if (io_goal(0) != 8 || count < 1 || count > 7 ||
+        modulus < 1 || modulus > 256 || errors < 0 || errors > 256 ||
+        (io_goal(2) == 20) != (errors > 0)) { return 1; }
+    i32 last = 6+7*count;
+    i32 at = 6;
+    while (at <= last) {
+        i32 join = io_goal(at);
+        i32 left = io_goal(at+1);
+        i32 a = io_goal(at+2);
+        i32 right = io_goal(at+3);
+        i32 b = io_goal(at+4);
+        i32 op = io_goal(at+5);
+        i32 k = io_goal(at+6);
+        if (join < 0 || join > 3 || (join == 3) != (at == last) ||
+            left < 0 || left > 5 || right < 0 || right > 5 ||
+            a < 0 || a > 255 || b < 0 || b > 255 ||
+            ((join == 0 || join == 3) && (right != 0 || b != 0)) ||
+            (join == 3 && (left != 0 || a != 0)) ||
+            op < 0 || op > 6 || k < 0 || k > 255 ||
+            (op == 0 && k != 0) || (op == 6 && k >= errors)) { return 1; }
+        at = at+7;
+    }
+    i32 input = 0;
+    while (input < 264) {
+        i32 word = io_step(input/12,input%12/3);
+        if (word < 0) { return 1; }
+        i32 end = input+3;
+        while (input < end && input < 256) {
+            i32 v = input%modulus;
+            at = 6;
+            while (at < last) {
+                i32 join = io_goal(at);
+                bool first = ordered_test(io_goal(at+1),v,io_goal(at+2));
+                if (join == 0 && first) { break; }
+                if (join != 0) {
+                    bool second = ordered_test(io_goal(at+3),v,io_goal(at+4));
+                    if (join == 1 && first && second) { break; }
+                    if (join == 2 && (first || second)) { break; }
+                }
+                at = at+7;
+            }
+            i32 op = io_goal(at+5);
+            i32 k = io_goal(at+6);
+            i32 digit = word%512;
+            if (op == 6) {
+                if (digit != 256+k) { return 1; }
+            } else {
+                // Check in i32 with v and k in 0..255 and hence every
+                // possible intermediate in -255..510. A successful result
+                // must agree with an untagged byte, never an Err code.
+                if (digit >= 256 || (op == 0 && digit != v) ||
+                    (op == 1 && digit != k) || (op == 2 && digit != v+k) ||
+                    (op == 3 && digit != k+v) || (op == 4 && digit != v-k) ||
+                    (op == 5 && digit != k-v)) { return 1; }
+            }
+            input = input+1;
+            word = word/512;
+        }
+        if (word != 0) { return 1; }
+        input = end;
+    }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 19 || io_goal(2) == 20) { return check_map(); }
     if (io_goal(2) == 18) { return check_predicate(); }
     if (io_goal(2) == 17) { return check_affine(); }
     if (io_goal(2) == 13 || io_goal(2) == 14) { return check_codec(); }
