@@ -145,6 +145,7 @@ test: all
 	python3 tools/test_combined.py $(TEST_CC)
 	python3 tools/test_recursion.py $(TEST_CC)
 	python3 tools/test_packed.py $(TEST_CC)
+	python3 tools/test_reach.py $(TEST_CC)
 	python3 tools/test_reduction.py $(TEST_CC)
 	python3 tools/test_move_object.py $(TEST_CC)
 	python3 tools/test_transform.py $(TEST_CC)

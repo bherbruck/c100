@@ -55,6 +55,8 @@
 - bench/proof_dependencies.py
 - bench/proof_jobs.py
 - bench/proof_sets.py
+- bench/reach-results.json
+- bench/reach-results.md
 - bench/results.md
 - bench/seed-llvm.md
 - bench/seed-results.md
@@ -160,6 +162,7 @@
 - docs/0.29.md
 - docs/0.30.md
 - docs/0.31.md
+- docs/0.32.1.md
 - docs/0.32.md
 - docs/0.4.md
 - docs/0.5.md
@@ -441,6 +444,7 @@
 - tools/test_proof.py
 - tools/test_proof_cache.py
 - tools/test_proof_jobs.py
+- tools/test_reach.py
 - tools/test_rebuild.py
 - tools/test_recursion.py
 - tools/test_reduction.py

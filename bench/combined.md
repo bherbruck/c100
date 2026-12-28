@@ -179,3 +179,57 @@ address to a helper, forcing ordinary storage. Both versions check
 scratch boundaries, trap order and rollback. The cost of high register
 pressure, many simultaneously live locals and repeated scratch spills
 is outside the scope of this guard-padding experiment.
+
+## Unused declarations
+
+With 0.32 a single array helper could disable compact staging for every
+loop, even when nothing called that helper. Reproduce by appending this
+declaration to each C100 input.
+
+```c100
+u8 spare(){u8[2] pair=[4,5];return pair[1];}
+```
+
+The [layout checker](../bootstrap/packed.h) now visits the graph of
+validated direct calls from the transform entry. It follows both sides
+of branches and checks the descriptor layout before enabling the
+one-byte stride. Any incompatible reachable function still requires
+ordinary staging for the whole transform. Unreachable declarations
+still undergo diagnostics, ownership checks, mandatory proofs, IR
+validation and freestanding restrictions.
+
+The [paired report](reach-results.md) compares commit `ce7ae82` with
+`999f389` on CPU 2 in a shared Linux VM. The [raw data](reach-results.json)
+include input and object hashes, every timing, and static helper
+relocation counts. The ordinary test suites ran concurrently. Timing
+is evidence for this host. CI checks functional results and layout
+selection without a timing threshold.
+
+| Workload | Combined before, µs | Combined after, µs | After / split | After / C |
+| --- | ---: | ---: | ---: | ---: |
+| Fibonacci | 1,744.781 | 1,772.918 | 1.00× | 1.24× |
+| Sieve | 2,425.539 | 305.309 | 0.96× | 0.98× |
+| Insertion sort | 10,708.927 | 605.638 | 1.02× | 0.72× |
+| Byte sum | 641.177 | 6.263 | 1.05× | 0.75× |
+| GCD | 4,979.495 | 4,747.009 | 0.99× | 0.97× |
+| Matrix square | 10,888.489 | 494.028 | 0.98× | 1.64× |
+
+Across seven timed builds, combined compile time fell from 385.8 to
+278.2 ms at the median and its text shrank from 8,494 to 5,119 bytes.
+The split version went from 306.0 to 291.4 ms while its text grew from
+5,198 to 6,287 bytes. All objects had zero undefined symbols. On this
+toolchain both optimized objects with the helper matched the corresponding
+0.32 objects without it byte for byte. The optimization does not reduce
+the [fixed cost of short calls](frame.md).
+
+Build each checkout with `sh bootstrap/stage0.sh`. Set OLD to the
+absolute path of the 0.32 compiler. From the updated tree run
+
+```sh
+python3 tools/test_reach.py build/c100
+python3 tools/test_packed.py build/c100
+python3 tools/test_compact.py build/c100
+python3 bench/combined.py --compiler before "$OLD" --compiler after build/c100 \
+    --unused-helper --cpu 2 --rounds 21 --compile-rounds 7 \
+    --json build/reach.json --markdown build/reach.md
+```
