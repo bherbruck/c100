@@ -944,8 +944,8 @@ with scalar arguments, supported instructions and no contracts.
 Declarations must retain their token positions and all text outside
 the bodies must match. The compiler rebuilds direct call edges and
 checks inferred effects again before publication. Proof requirements,
-termination dependencies, async declarations and project imports disable
-this optimization.
+termination dependencies, async declarations, explicit lambda captures
+and project imports disable this optimization.
 See the [compiler edit measurements](../bench/live-mixed.md) in the
 source checkout. Diagnostics report a code and byte range.
 For automatic updates,
@@ -1006,7 +1006,39 @@ functions can start a run, but imported tasks can participate.
 The installed live task commands require interactive interpreted file
 or project sessions. Native live, watchers, named servers and edit
 benchmarks still reject async declarations. Live sessions also exclude
-async callback signatures and captures.
+async callback signatures.
+
+### Capture values in a live session
+
+A [synchronous lambda](seed-lambdas.md) in an interpreted live session
+can copy local values or borrow them with `&name` in its capture list.
+The standalone limit is 64 captures totaling at most 256 value cells
+per literal. Only root functions have public handles. A lambda body and its
+environment stay private to the checked generation. An edit to a module
+with captures rechecks all bodies and rebuilds their frame layouts.
+A failed check leaves the previous code and handles available.
+
+Save this module as `rows.c100`, start `bin/c100 live rows.c100` and
+send `start answer`, `poll`, then `drain`. The result is 42 because
+`f` took a copy of the array before the assignment.
+
+```c100
+module rows;
+async i32 answer(){
+    auto a=[[1,2,3],[4,5,42]];
+    auto f=fn[a]()->i32{return a[1][2];};
+    a[1][2]=9;
+    await yield_now();
+    return f();
+}
+```
+
+Changing the capture to `fn[&a]` conflicts with the assignment.
+Even if you remove the assignment, the shared loan would survive
+the suspension. Both edits fail with E0500. The usual
+[task frame and loan checks](seed-async.md) apply. The lambda itself
+cannot suspend. General address expressions and ownership operations
+remain unavailable in live mode. Native live still rejects closures.
 
 ## Reload a project in the interpreter
 

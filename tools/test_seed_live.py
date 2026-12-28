@@ -104,6 +104,140 @@ i32 main(){return read();}
         assert bad.returncode == 1 and json.loads(bad.stdout)["diagnostics"]
     print(f"Standalone live session passed {edits} replacements, rollback, handles, traps and recovery")
     live_async(folder)
+    live_captures(folder)
+
+
+CAPTURE_ROWS = """module rows;
+async i32 answer(){
+    auto a=[[1,2,3],[4,5,42]];
+    auto f=fn[a]()->i32{return a[1][2];};
+    a[1][2]=9;
+    await yield_now();
+    return f();
+}
+"""
+
+
+def live_captures(folder):
+    """Lambdas stay internal to a checked image, even across poll boundaries."""
+    from contextlib import contextmanager
+
+    cli = folder / "bin/c100"
+
+    @contextmanager
+    def session(*args):
+        with subprocess.Popen([cli, "live", *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env={"PATH": ""}, text=True) as proc:
+            def query(cmd=None, ok=True):
+                if cmd is not None:
+                    print(cmd, file=proc.stdin, flush=True)
+                reply = json.loads(proc.stdout.readline())
+                assert reply["ok"] == ok, (cmd, reply)
+                return reply
+
+            try:
+                assert query()["revision"] == 1
+                yield query
+                out, err = proc.communicate("quit\n", timeout=10)
+                assert proc.returncode == 0 and not out and not err
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        src = root / "main.c100"
+        sync = """type Read=fn_ref()->i32;
+i32 invoke(Read f){return f();}
+i32 tick(i32 x){auto f=fn[x]()->i32{return x+1;};return f();}
+i32 shared(i32 x){
+    i32 y=1;auto f=fn[x,&y]()->i32{return x+y;};
+    x=0;auto copy=f;
+    i32 value=invoke(borrow_fn(copy)); y=0; return value;
+}
+i32 tail(){return 3;}
+"""
+        src.write_text(CAPTURE_ROWS + sync)
+        with session(src) as ask:
+            assert ask("handle answer")["handle"] == "@1"
+            assert ask("handle tick")["handle"] == "@3"
+            assert ask("handle tail")["handle"] == "@5"
+            for hidden in ("handle f", "call @6", "call invoke 0"):
+                ask(hidden, False)
+            assert ask("start @1")["generation"] == 1
+            assert ask("poll")["pending"]
+            changed = (CAPTURE_ROWS + sync).replace("5,42", "5,43").replace(
+                "return x+1;", "return fn[&x]()->i32{return x+1;}();")
+            src.write_text(changed)
+            assert ask("reload 1", False)["error"] == "busy"
+            assert ask("step @3")["value"] == 1
+            assert ask("call shared 41")["value"] == 42
+            assert ask("drain")["value"] == 42
+            report = ask("reload 1")
+            assert report["revision"] == 2 and report["semantic_checked"] == 5
+            assert ask("call @5")["value"] == 3
+            for bad, code in (
+                (changed.replace("x=0;auto", "y=0;auto"), "E0500"),
+                (changed.replace("fn[a]", "fn[&a]").replace("a[1][2]=9;", ""), "E0500"),
+                (changed.replace("return a[1][2]", "await yield_now();return a[1][2]"), "E0400"),
+                (changed.replace("return a[1][2]", "#prove(false);return a[1][2]"), "E0701"),
+                (changed.replace("return x+y;", "auto p=&x;return *p+y;"), "E0700"),
+                (changed.replace("fn[x,&y]", "fn[x,&]"), "E0700"),
+                (changed.replace("fn[x,&y]", "fn[x,&x]"), "E0302"),
+            ):
+                src.write_text(bad)
+                failed = ask("reload 2", False)
+                assert failed["revision"] == 2 and failed["diagnostics"][0]["code"] == code, failed
+            assert ask("start @1")["generation"] == 2 and ask("drain")["value"] == 43
+            trap = changed.replace("a[1][2];", "a[1][2]/0;")
+            src.write_text(trap)
+            assert ask("reload 2")["revision"] == 3
+            assert ask("start @1")["pending"] and ask("poll")["pending"]
+            assert ask("step @3")["value"] == 2
+            err = ask("drain", False)
+            assert err["trap"] == "T0002" and not err["pending"]
+            assert trap[err["start"]:err["end"]] == "a[1][2]/0", err
+            assert ask("step tick")["value"] == 3
+
+        # A same-size edit must rebuild the hidden closure and all edges,
+        # including inferred effects. Only top-level functions count.
+        code = "module hot;" + sync
+        src.write_text(code)
+        with session(src) as ask:
+            src.write_text(code.replace("x+1", "x+2"))
+            report = ask("reload 1")
+            assert report["semantic_checked"] == 4 and report["semantic_reused"] == 0
+            src.write_text(code.replace("return x+1;", "auto a=[x];auto v=view_mut(a,0,1);return v[0]+1;"))
+            assert ask("reload 2", False)["error"] == "incompatible interface"
+            assert ask("step @2")["value"] == 2
+
+        # The worker retains its original evidence while pending. A
+        # byte-identical reload must replay it again after completion.
+        midpoint = Path(__file__).resolve().parents[1]/"examples/midpoint.c100"
+        src.write_text(midpoint.read_text() + CAPTURE_ROWS.split(";", 1)[1])
+        proof = root / "required.cert"
+        subprocess.run([cli,"prove",src,"--certify","midpoint","-o",proof], check=True, timeout=10)
+        with session(src,"--require-cert","midpoint@ordered-quotient-v1",proof) as ask:
+            assert ask("start answer")["pending"] and ask("poll")["pending"]
+            proof.write_bytes(proof.read_bytes()[:-1])
+            assert ask("reload 1", False)["error"] == "busy"
+            assert ask("drain")["value"] == 42
+            assert ask("reload 1", False)["diagnostics"][0]["code"] == "E0700"
+            assert ask("start answer")["generation"] == 1 and ask("drain")["value"] == 42
+
+        src.write_text("module app; import dep; i32 main(){return dep.add(41);}")
+        dep = root / "dep.c100"
+        dep.write_text("module dep;pub i32 add(i32 x){return fn[&x]()->i32{return x+1;}();}")
+        pins = root / "pins"
+        subprocess.run([cli,"lock","--project",root,"--entry","-o",pins], check=True, timeout=10)
+        with session("--project",root,"--locked",pins) as ask:
+            assert ask("call @1")["value"] == 42
+            ask("call @2",False)
+            dep.write_text(dep.read_text().replace("+1","+2"))
+            assert ask("reload 1", False)["diagnostics"][0]["code"] == "E0304"
+            assert ask("call @1")["value"] == 42
+
+    print("Live interpreted captures passed stable slots, loans, suspended frames, effects and rollback")
 
 
 def live_async(folder):

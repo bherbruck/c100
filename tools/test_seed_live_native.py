@@ -1113,9 +1113,57 @@ skip:
                 proc.kill()
 
 
+def interpreted_captures(exe, source, tools):
+    """Compare interpreted sessions and keep the native profile closed."""
+    from test_seed_live import CAPTURE_ROWS
+    from test_seed_native import ZERO
+
+    def compare(text, lines, status=0):
+        source.write_text(text)
+        reference = batch([ZERO, "live", source], lines, status)
+        direct = batch([exe, "--live", source], lines, status)
+        assert len(reference) == len(direct)
+        for expected, actual in zip(reference, direct):
+            for key in ("revision", "ok", "value", "trap", "start", "end", "handle",
+                        "generation", "function_id", "pending", "clock", "task", "slot"):
+                assert actual.get(key) == expected.get(key), (key, actual, expected)
+        if status:
+            for key in ("code", "start", "end"):
+                assert reference[0]["diagnostics"][0][key] == direct[0]["diagnostics"][0][key]
+        return direct
+
+    steps = "handle answer\nstart @1\npoll\ndrain\nquit\n"
+    assert compare(CAPTURE_ROWS, steps)[-1]["value"] == 42
+    assert compare(CAPTURE_ROWS.replace("a[1][2];", "a[1][2]/0;"), steps)[-1]["trap"] == "T0002"
+    compare(CAPTURE_ROWS.replace("fn[a]", "fn[&a]").replace("a[1][2]=9;", ""), "", 1)
+    compare(CAPTURE_ROWS.replace("return a[1][2]", "#prove(false);return a[1][2]"), "", 1)
+    compare("module hot;#pure i32 f(i32 n){return fn[n]()->i32{auto a=[n];"
+            "auto v=view_mut(a,0,1);return v[0];}();}", "", 1)
+    large = ("module hot;i32 f(i32 n){auto a=[" + ",".join(["42"]*256) +
+             "];return fn[a]()->i32{return a[255];}();}")
+    assert compare(large, "call f 0\nquit\n")[-1]["value"] == 42
+    source.write_text(large.replace("fn[a]", "fn[a,n]"))
+    too_big, = batch([exe, "--live", source], "", 1)
+    assert too_big["diagnostics"][0]["code"] == "E0200"
+    literal = "fn[&n]()->i32{return down(n-1);}"
+    recurse = ("module depth;type Read=fn_ref()->i32;i32 invoke(Read f){return f();}"
+               "i32 down(i32 n){if(n==0){return 42;}auto step=" + literal +
+               ";return invoke(borrow_fn(step));}i32 a(){return down(170);}"
+               "i32 b(){return a();}i32 main(){return b();}")
+    _, safe, trapped = compare(recurse, "call a\ncall main\nquit\n")
+    assert safe["value"] == 42 and trapped["trap"] == "T0011"
+    assert recurse[trapped["start"]:trapped["end"]] == literal
+    for capture in ("x", "&x"):
+        text = f"module hot;i32 read(i32 x){{return fn[{capture}]()->i32{{return x;}}();}}"
+        assert compare(text, "call read 42\nquit\n")[-1]["value"] == 42
+        denied, = batch(native(exe, source, tools), "", 1)
+        assert denied["revision"] == 0 and denied["diagnostics"][0]["code"] == "E0700"
+
+
 def exercise(exe, folder, tools):
     source = folder / "hot $ file.c100"
     count = differential(exe, source, tools)
+    interpreted_captures(exe, source, tools)
     floating(exe, source, tools)
     tagged(exe, source, tools)
     records(exe, source, tools)
