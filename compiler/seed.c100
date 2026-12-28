@@ -3538,8 +3538,8 @@ i32 borrowValue(i32 t) {
     return dest;
 }
 
-// Poll emission runs after generic discovery and never runs the proof
-// engine. Use their otherwise idle scratch registers for a bounded stack
+// Poll emission runs after generic discovery and before deferred proof
+// checking. Use the idle scratch registers for a bounded stack
 // of (temporary, type) pairs. Only completed operands of enclosing
 // expressions are live. A conditional right operand has no slot unless
 // execution actually takes that path.
@@ -6953,6 +6953,183 @@ i32 claim(i32 t, i32 depth) {
     return answer;
 }
 
+// Async proofs describe an ordinary continuation, never progress.
+// A straight-line prefix has one immutable write history. Declaration and
+// assignment semicolons index its links. Following an initializer always
+// evaluates its RHS with the history *before* the write. This also freezes
+// the actual arguments of a cold call across later assignments or polls.
+void pollWrite(i32 binding,i32 root) {
+    if (reg(WRITES)<0 || peek()!=59) { return; }
+    set(LEFT,at(),binding);
+    set(RIGHT,at(),root);
+    set(NEXT,at(),reg(WRITES));
+    save(WRITES,at());
+}
+
+i32 pollRead(i32 binding,i32 history) {
+    while (history!=0) {
+        proofStep(0);
+        if (io_get(LEFT,history)==binding) { return history; }
+        history=io_get(NEXT,history);
+    }
+    return 0;
+}
+
+// Evaluate only the exact nonnegative scalar fragment. Unknown, negative
+// or overflowing values yield -1. No bytecode, native code or host call
+// runs here. In a completion clause, resolve each formal at creation.
+i64 pollValue(i32 t,i32 history,i32 creation,i32 depth) {
+    proofStep(depth);
+    if (t==0) { return -1; }
+    i32 k=kind(t);
+    i32 ty=valueType(t);
+    if (integerWidth(ty)==0 && ty!=BOOL) { return -1; }
+    if (k==TRUE) { return 1; }
+    if (k==FALSE) { return 0; }
+    if (k==INT) {
+        u64 n=magnitude(t,0);
+        if (n>4294967295) { return -1; }
+        return cast<i64>(n);
+    }
+    i32 a=io_get(LEFT,t);
+    i32 b=io_get(RIGHT,t);
+    if (k==ID) {
+        if (creation!=0) {
+            i32 p=firstType(-valueType(io_get(LEFT,creation)));
+            i32 arg=io_get(RIGHT,creation);
+            while (arg!=0) {
+                proofStep(depth);
+                if (typeEnd(p)+1==a) { return pollValue(arg,history,0,depth+1); }
+                p=nextType(p);
+                arg=io_get(NEXT,arg);
+            }
+            return -1;
+        }
+        i32 w=pollRead(a,history);
+        if (w==0) { return -1; }
+        return pollValue(io_get(RIGHT,w),io_get(NEXT,w),0,depth+1);
+    }
+    if (k==WAIT && creation==0) { return pollCompletion(a,history,depth+1); }
+    if (a==0 || precedence(k)==0) { return -1; }
+    i64 x=pollValue(a,history,creation,depth+1);
+    if (x<0) { return -1; }
+    i64 y=pollValue(b,history,creation,depth+1);
+    if (y<0) { return -1; }
+    if (k==43 || k==45) {
+        i64 n=x+y;
+        if (k==45) { n=x-y; }
+        if (n<0 || n>4294967295 || cast<u64>(n)>literalLimit(ty,0)) { return -1; }
+        return n;
+    }
+    if (k!=EQ && k!=NE && k!=60 && k!=62 && k!=LE && k!=GE) { return -1; }
+    if ((k==EQ && x==y) || (k==NE && x!=y) || (k==60 && x<y) ||
+        (k==62 && x>y) || (k==LE && x<=y) || (k==GE && x>=y)) { return 1; }
+    return 0;
+}
+
+// The handle checker has already enforced linear ownership. Follow a
+// direct creation through spawn and named handles. A callback signature,
+// the worker's return expression and a cold (unawaited) call supply no
+// completion fact. Require every creation guard on the captured inputs.
+i64 pollCompletion(i32 t,i32 history,i32 depth) {
+    proofStep(depth);
+    if (kind(t)==ID) {
+        i32 w=pollRead(io_get(LEFT,t),history);
+        if (w==0) { return -1; }
+        return pollCompletion(io_get(RIGHT,w),io_get(NEXT,w),depth+1);
+    }
+    if (kind(t)==SPAWN) { return pollCompletion(io_get(LEFT,t),history,depth+1); }
+    if (kind(t)!=40 || !directName(io_get(LEFT,t))) { return -1; }
+    i32 s= -valueType(io_get(LEFT,t));
+    if (kind(s)!=ID || !asyncDecl(s)) { return -1; }
+    i32 q=io_get(ARITY,s-1);
+    i32 rhs=0;
+    while (q!=0) {
+        proofStep(depth);
+        i32 test=io_get(LEFT,q);
+        if (kind(q)==REQUIRES) {
+            if (pollValue(test,history,t,depth+1)!=1) { return -1; }
+        } else {
+            if (rhs!=0 || kind(q)!=ENSURES || kind(test)!=EQ) { return -1; }
+            i32 a=io_get(LEFT,test);
+            i32 b=io_get(RIGHT,test);
+            if (kind(a)==RESULT) { rhs=b; }
+            else { if (kind(b)!=RESULT) { return -1; } rhs=a; }
+        }
+        q=io_get(RIGHT,q);
+    }
+    return pollValue(rhs,history,t,depth+1);
+}
+
+bool pollOperand(i32 x,i32 y,i32 history) {
+    if (kind(x)!=kind(y) || valueType(x)!=valueType(y)) { return false; }
+    if (kind(x)==INT && integerWidth(valueType(x))!=0) { return magnitude(x,0)==magnitude(y,0); }
+    return kind(x)==ID && integerWidth(valueType(x))!=0 &&
+           io_get(LEFT,x)==io_get(LEFT,y) && pollRead(io_get(LEFT,x),history)==0;
+}
+
+// Reuse an exact entry comparison only for unchanged private arguments.
+bool pollPremise(i32 s,i32 root,i32 history) {
+    i32 op=kind(root);
+    if (op!=EQ && op!=NE && op!=60 && op!=62 && op!=LE && op!=GE) { return false; }
+    i32 q=io_get(ARITY,s-1);
+    while (q!=0) {
+        proofStep(0);
+        i32 test=io_get(LEFT,q);
+        if (kind(q)==REQUIRES && kind(test)==op &&
+            pollOperand(io_get(LEFT,test),io_get(LEFT,root),history) &&
+            pollOperand(io_get(RIGHT,test),io_get(RIGHT,root),history)) { return true; }
+        q=io_get(RIGHT,q);
+    }
+    return false;
+}
+
+// TASK_RUNTIME is zero without async declarations and one when idle.
+// Above one it links deferred assertion tokens. Check after all bodies
+// so a forward declaration has the same checked clauses as an earlier one.
+void pollObligation(i32 t,i32 root) {
+    if (reg(WRITES)<0 || reg(POINTERS)!=0) { reject(700,t); }
+    set(LEFT,t,root);
+    set(RIGHT,t,reg(CURRENT));
+    set(TYPE_BINDING,t,reg(WRITES));
+    set(OPERAND,t,reg(TASK_RUNTIME));
+    save(TASK_RUNTIME,t);
+}
+
+void provePolls() {
+    i32 cursor=reg(TASK_RUNTIME);
+    if (cursor<=1) { return; }
+    i32 current=reg(CURRENT);
+    i32 first=0;
+    while (cursor>1) {
+        i32 prior=io_get(OPERAND,cursor);
+        set(OPERAND,cursor,first);
+        first=cursor;
+        cursor=prior;
+    }
+    save(TASK_RUNTIME,1);
+    save(PROOF_EXPR,0);
+    i32 owner=0;
+    while (first!=0) {
+        i32 s=io_get(RIGHT,first);
+        save(THEOREM,first);
+        if (owner!=s) {
+            owner=s;
+            save(CURRENT,s);
+            save(PROOF_BUDGET,50000);
+            requireProof(feasible(s,0) || feasible(s,1) || feasible(s,2) || feasible(s,3) || feasible(s,4));
+        }
+        i32 history=io_get(TYPE_BINDING,first);
+        i32 root=io_get(LEFT,first);
+        i64 answer=pollValue(root,history,0,0);
+        if (answer==0) { proofFailure(s,701); }
+        requireProof(answer==1 || pollPremise(s,root,history));
+        first=io_get(OPERAND,first);
+    }
+    save(THEOREM,0);
+    save(CURRENT,current);
+}
+
 // Check and bind an assertion using the ordinary clause rules. Suppress
 // all output, including checked arithmetic temporaries. Its safety and
 // truth must both follow from the facts on every reaching path.
@@ -6971,6 +7148,7 @@ void theorem(i32 t) {
     save(ALIAS_CHECK, 0);
     save(TEMP, tempCount);
     save(CLAUSE, 0);
+    if (reg(POLLING)!=0) { pollObligation(t,root); return; }
     save(THEOREM, t);
     requireProof(provingLoop());
     i32 answer = claim(root, 0);
@@ -7117,6 +7295,9 @@ bool localName(i32 t) {
 i32 statement() {
     i32 t = at();
     i32 k = peek();
+    // A branch or loop needs a join analysis. Stop carrying scalar
+    // snapshots across it. A later proof must fail closed.
+    if (reg(POLLING)!=0 && (k==IF || k==WHILE || (k==ID && matchHead(t)))) { save(WRITES, -1); }
     if (k == ID && kind(t + 1) == 123 && word(t, /* scope */ 115099111, 112101000) == 1 &&
         !(kind(t + 2) == ID && kind(t + 3) == 58) &&
         !(kind(t + 2) == 125 && kind(t + 3) == 59)) {
@@ -7329,6 +7510,7 @@ i32 valueStatement(i32 t, i32 k) {
         i32 v = emit(root, k);
         if (k==U32 && (certificateMode() || liveRequired())) { certKeepPrefix(reg(CURRENT),root); }
         if (inventoryMode()) { ivNote(-4,s,root,0); }
+        if (reg(POLLING)!=0) { pollWrite(s,root); }
         if (irMode()) { irStore(s,k,root,true); }
         if (interpreting()) {
             i32 location = vmLocal(s,k);
@@ -7459,6 +7641,7 @@ i32 valueStatement(i32 t, i32 k) {
             save(DESTINATION, s);
             i32 v = expression(valueType(target));
             if (irMode()) { irAssign(target,s,reg(LAST_EXPR)); }
+            if (reg(POLLING)!=0 && kind(target)==ID) { pollWrite(s,reg(LAST_EXPR)); }
             if (inventoryMode()) { ivNote(0,target,reg(LAST_EXPR),target); }
             if (interpreting()) {
                 // Hold a checked destination across all RHS evaluation.
@@ -15297,7 +15480,10 @@ void pollBody(i32 s, i32 k, i32 outer) {
     /* if(PC()==0){ */ chars(105102040); chars(80067040); chars(41061061); chars(48041123);
     contracts(s, io_get(ARITY, s));
     if (interpreting()) { vmEmit(VM_COLD,s,s); }
-    if (proofSite(s) != 0) { reject(200, proofSite(s)); }
+    i32 site=proofSite(s);
+    if (site!=0 && kind(site)==DECREASES) { reject(200,site); }
+    save(WRITES, -1);
+    if (site!=0) { save(WRITES,0); }
     if (irMode()) { irTaskBody(s,k,io_get(ARITY,s)); }
     /* switch(PC()){case 1:; */ chars(115119105); chars(116099104); chars(40080067); chars(40041041); chars(123099097); chars(115101032); chars(49058059);
     i32 returns = block();
@@ -26922,6 +27108,7 @@ void compile() {
     checkEffects();
     replayAccuracy();
     adapters();
+    provePolls();
     proveTermination();
     if (inventoryMode()) { ivReport(); return; }
     if (liveMode()) { return; }

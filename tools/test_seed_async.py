@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 
 from test_async_sema import CASES
+from test_async_metadata import PROOF_CASES, PROOF_REFUSALS
 from test_seed_borrowed import BUILD, NO_TOOLS, ROOT, STAGES, check, run
 
 ZERO, *SEEDS = STAGES
@@ -435,10 +436,20 @@ def rejected_builds(src, exe):
             assert exe.read_bytes() == b"previous"
 
 
+def proofs(src, exe):
+    for source, expected in PROOF_CASES:
+        src.write_text(source)
+        execute(src, exe, "answer", expected)
+    for source, code in PROOF_REFUSALS:
+        src.write_text(source)
+        check(src, code)
+
+
 def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed async ") as tmp:
         folder = Path(tmp)
         src, exe = folder / "tasks.c100", folder / "test binary"
+        proofs(src, exe)
         diagnostics(src)
         limits(src)
         rejected_builds(src, exe)

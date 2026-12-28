@@ -21,6 +21,46 @@ def occurrences(d):
                     g["module"], g["mandatory"]) for g in d["obligations"])
 
 
+def async_proofs(path, cli, zero):
+    """A checked normal continuation depends on actual guard execution."""
+    from test_async_metadata import PROGRAM, PROOF_CASES, PROOF_REFUSALS
+
+    def invoke(*argv):
+        return subprocess.run(argv, cwd=ROOT, timeout=30, capture_output=True)
+
+    for source, answer in PROOF_CASES:
+        path.write_text(source)
+        oracle = invoke(zero, "run", path, "--async", "answer")
+        trap = isinstance(answer, str)
+        assert oracle.returncode == (101 if trap else answer)
+        actual = invoke(cli, "eval", path, "answer")
+        assert actual.stderr == oracle.stderr
+        if trap:
+            assert actual.returncode == 101 and actual.stderr.startswith(answer.encode())
+        else:
+            assert actual.returncode == 0 and actual.stdout == f"{answer}\n".encode()
+        for level in ("0", "2"):
+            native = invoke(cli, "run", path, "--async", "answer", "--opt", level)
+            assert (native.returncode,native.stdout,native.stderr) == (
+                oracle.returncode,oracle.stdout,oracle.stderr)
+
+    for source, code in [*PROOF_REFUSALS,
+                         (PROGRAM.replace("inc(x)", "inc(40)"), "E0700"),
+                         (PROGRAM.replace("x=0;", "if(true){x=0;}"), "E0700"),
+                         (PROGRAM.replace("x=0;", "while(false){x=0;}"), "E0700")]:
+        path.write_text(source)
+        refusal = invoke(cli, "check", path)
+        assert refusal.returncode == 1 and code.encode() in refusal.stderr, (source,refusal)
+        failure = invoke(cli, "prove", path, "--json")
+        assert failure.returncode == 1 and b'"inventory"' not in failure.stdout
+
+    path.write_text(PROGRAM.replace("y==42", "y==1"))
+    out = path.parent/"kept"
+    out.write_bytes(b"previous executable")
+    refused = invoke(cli, "build", path, "--async", "answer", "-o", out)
+    assert refused.returncode == 1 and out.read_bytes() == b"previous executable"
+
+
 def exercise(folder, cli, zero):
     def report(cc, path, *args, status=0):
         checks.CC = cc
@@ -181,6 +221,7 @@ def exercise(folder, cli, zero):
     assert [(g["kind"],g["status"]) for g in wide["obligations"]] == [
         ("overflow","unknown"), ("cast","refuted")]
 
+    async_proofs(path, cli, zero)
     path.write_text("""module sites;
         type Op=fn(i32)->i32;
         i32 apply(Op f, i32 x){return f(x);}
