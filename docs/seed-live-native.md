@@ -43,8 +43,9 @@ uses the same line protocol, revision check and interface rules.
 This profile accepts a synchronous file or project with integers,
 Booleans, `f32`, `f64`, void results, scalar constants, casts, loops,
 direct calls, contracts and ordinary proof checks. Internal calls can
-also pass and return flat records with these scalar fields. Nested
-`Option` and `Result` values can carry these records or scalars.
+also pass and return records and fixed arrays by value. A record field
+may contain a scalar or fixed array, and array elements may be scalars
+or records. Nested `Option` and `Result` values can carry these values.
 Use tagged types inline or define a direct alias such as
 `type Answer = Result<i32,bool>;`. Constructors, copies, pattern bindings,
 `match` and `?` all run in native code.
@@ -103,21 +104,49 @@ builds. Arithmetic NaNs are canonical. A fused multiply-add rounds once.
 A failed integer conversion traps with `T0009`. An incompatible floating
 environment traps with `T0014`. Neither trap advances step state.
 
+For a borrowed view, save the following module and try `call tick 41`.
+The helper changes a single element of the original array. The separate
+copy still contains 41. Calling `bump` directly through the command
+packet fails argument validation.
+
+```c100
+module counters;
+void bump(slice_mut<i32> values){values[0]=values[0]+1;}
+i32 tick(i32 n){
+    i32[2] values=[0,n];
+    auto before=values;
+    bump(view_mut(values,1,values.len));
+    #check(before[1]==n);
+    return values[1];
+}
+```
+
+Use `view` for a shared borrow or `view_mut` for a mutable one. Both
+take a half-open range. Views can borrow subranges of other views and
+array fields reached through a checked index. The checker enforces the
+same loan rules as for interpreted code. An empty view at the end is
+valid. An invalid range or index traps with `T0006`, including when
+an assignment evaluates its destination before the right operand.
+
 Each function may have up to 64 arguments. No main function is required.
 Imports require project mode. Every reachable module must fit this
-profile. A record can have up to 64 fields. Nested records and tagged
-fields are outside this profile, as are arrays, pointers, tasks,
-callbacks, generics, enums and foreign code.
-There is no automatic interpreter fallback.
+profile. A record can have up to 64 fields. Each fixed array occupies
+at most 256 guest cells, counting the full width of record elements.
+Direct record-valued and tagged fields, pointers, tasks, callbacks,
+generics, enums and foreign code are outside this profile. There is no
+automatic interpreter fallback.
 
 The compiler lowers checked instructions into native LLVM blocks
 with direct branches and calls. It preserves the interpreter's evaluation
 order, short circuiting, checked widths, contract sites, 512-frame
 call limit, 262,144-cell value stack and 10,000,000-instruction call
-budget. Each record field occupies one cell. An empty record occupies
-one placeholder cell. A field assignment reserves the same stack slot
-as the interpreter across evaluation of the right operand. The compiler
-knows the field's frame offset, so no address enters that slot.
+budget. Scalars and empty records occupy one cell each. An array or
+record copy uses the full width of its contents. A view or pending
+assignment uses one descriptor cell containing a guest stack index and
+element count. Descriptors never contain host pointers and remain
+private to a single invocation. Index and view checks compare the full
+unsigned `usize` value before converting it to a guest offset. A trap
+or early return during assignment discards the pending destination.
 Each tagged value occupies the width of its largest alternative
 plus one tag cell. Propagation preserves the error payload even when
 the success type changes size. It discards partial expressions and runs
@@ -238,9 +267,9 @@ This catches even a compiler that reports success and produces an empty
 patch. A successful publication replaces the single previous object
 and executable. There is no chain of prior revisions to replay.
 
-The first image includes the floating-point runtime even for an
-integer-only program. A later body can introduce a floating-point
-operation without rebuilding callers or appending a new runtime copy.
+The first image includes floating-point and array helpers even for an
+integer-only program. A compatible edit can introduce these operations
+without rebuilding callers or appending a new runtime copy.
 A floating-point literal written with integer syntax, such as `42`
 returned by an `f64` function, still needs its rounded payload. The
 checker skips integer-only relocation for such snapshots. Unchanged
@@ -309,6 +338,10 @@ failed proof and layout edits, and reuse of callers across replacements.
 Record cases check value copies, field assignments across calls and
 propagation, empty records, 64-field stack exhaustion, scalar dispatch
 and interface changes in both root and locked imported modules.
+Array tests cover the compiler's 171-limb arithmetic, reads from
+temporary arrays, projected mutable views, full-width invalid indices,
+stack exhaustion and traps during a step. They run with O0 and O2
+guest objects and compare the trap ranges against the interpreter.
 The suite exercises rollback after failed calls, failed publication,
 descriptor exhaustion and a successful linker exit
 with no executable. Syscall traces check the actual LLVM function

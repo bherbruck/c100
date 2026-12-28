@@ -10332,6 +10332,7 @@ void nativeTransfer(i32 dst,i32 src) {
 // internTag checks each payload edge once. Record definitions are
 // validated after layout, including unused and imported declarations.
 void nativeValue(i32 ty,i32 t) {
+    if (sequence(ty)) { ty=element(ty); }
     if (!tagged(ty) && !recordType(ty)) { nativeScalar(ty,t); }
 }
 
@@ -10339,16 +10340,33 @@ void nativeRecord(i32 s) {
     i32 field=io_get(ARITY,s);
     i32 width=0;
     while (field!=0) {
-        nativeScalar(valueType(field),field);
+        i32 ty=valueType(field);
+        if (arrayType(ty)) { nativeValue(ty,field); }
+        else { nativeScalar(ty,field); }
         if (io_get(VM_ADDR,field)!=width) { reject(700,field); }
-        width=width+1;
+        width=width+vmWidth(ty);
         field=io_get(LINK,field);
     }
     if (width==0) { width=1; }
     if (vmWidth(STRUCT_BASE+s)!=width) { reject(700,s); }
 }
 
+void nativeArg(i32 n) { /* , i32  */ irText(1113042079788); irNum(n); }
+void nativeFlag(bool flag) {
+    if (flag) { /* , i1 true */ irText(7344187514107351084); }
+    else { /* , i1 false */ irText2(8347852033230524460,101); }
+}
+void nativeEndCall(i32 t) {
+    /* , i32  */ irText(1113042079788); nativeSpan(t); /* )\n */ irText(1321);
+}
+
 void nativeWords(i32 offset,i32 width,bool load,i32 t) {
+    // Wide array copies still cost one checked instruction.
+    if (width>4) {
+        /* call void @words(i32 %base */ irText3(7265361395332100323,7589074614278283296,57367079923751219); nativeArg(offset); nativeArg(width);
+        nativeFlag(load); nativeEndCall(t);
+        return;
+    }
     i32 i = 0;
     while (i < width) {
         if (load) { nativeTransfer(nativePush(t),nativeSlot(offset+i)); }
@@ -10478,41 +10496,64 @@ void nativeBranch(i32 pc,i32 op,i32 arg,i32 t) {
     nativePC(arg);
 }
 
-// Flat fields are one checked cell each. An assignment's only possible
-// receiver is a named frame slot. Keep the VM's descriptor cell live
-// across RHS calls and early returns for identical bounds and fuel, but
-// never store an address in it. Recompute the fixed slot at VM_WRITE.
-void nativeRecordInstruction(i32 pc,i32 op,i32 arg,i32 t) {
+// Borrowed views and assignment destinations are packed guest cell
+// indices and element counts. Even a field or array element projected
+// through a mutable view stays live during RHS evaluation. Never place a
+// host pointer in the operand stack or keep one across a publication.
+void nativeSequence(i32 op,i32 arg,i32 t) {
+    i32 ty=valueType(t);
+    nativeValue(ty,t);
     if (op==VM_ZERO) {
-        if (kind(t)!=RECORD || !recordType(valueType(t)) || io_get(LINK,t)!=0) { reject(700,t); }
+        if (kind(t)!=RECORD || !recordType(ty) || io_get(LINK,t)!=0) { reject(700,t); }
         irWriteCell(nativePush(t),U64,0);
         return;
     }
     if (op==VM_REF) {
-        if (kind(t)!=ID || !recordType(valueType(t)) || arg!=io_get(VM_ADDR,io_get(LEFT,t)) ||
-            io_get(VM_OP,pc+1)!=VM_FIELD || io_get(LEFT,io_get(VM_SITE,pc+1))!=t) { reject(700,t); }
-        irWriteCell(nativePush(t),U64,0);
+        // The lowered offset includes any entry copy for an ensures.
+        if ((kind(t)!=ID && kind(t)!=RESULT) || (!arrayType(ty) && !recordType(ty)) ||
+            arg<0) { reject(700,t); }
+        /* call void @reference(i32 %base */ irText4(7265361395332100323,7983698164697571360,7082615833379877603,1669601); nativeArg(arg); nativeArg(vmExtent(ty)); nativeEndCall(t);
         return;
     }
-    i32 receiver=io_get(LEFT,t);
-    if (kind(t)!=46 || !recordType(valueType(receiver))) { reject(700,t); }
-    nativeScalar(valueType(t),t);
-    i32 width=vmWidth(valueType(receiver));
-    i32 field=vmField(t);
-    if (field<0 || field>=width || (op!=VM_WRITE && arg!=field)) { reject(700,t); }
-    if (op==VM_EXTRACT) {
-        nativeDrop(width-field-1);
-        i32 src=nativePop();
-        nativeDrop(field);
-        nativeTransfer(nativePush(t),src);
-        return;
-    }
-    if (kind(receiver)!=ID) { reject(700,t); }
     if (op==VM_WRITE) {
-        i32 destination=io_get(VM_ADDR,io_get(LEFT,receiver))+field;
-        nativeTransfer(nativeSlot(destination),nativePop());
-        nativeDrop(1);
+        if (kind(t)!=INDEX && kind(t)!=46) { reject(700,t); }
+        /* call void @assign(i32  */ irText3(7265361395332100323,2944684894069481504,67934697); irNum(vmWidth(ty)); nativeEndCall(t);
+        return;
     }
+    i32 source=valueType(io_get(LEFT,t));
+    if (op==VM_FIELD || op==VM_EXTRACT) {
+        if (kind(t)!=46 || !recordType(source) || arg!=vmField(t) ||
+            arg<0 || arg>vmWidth(source)-vmWidth(ty)) { reject(700,t); }
+        if (op==VM_FIELD) {
+            /* call void @field(i32  */ irText3(7265361395332100323,7589008914956001312,530739); irNum(arg); nativeArg(vmExtent(ty)); /* )\n */ irText(1321);
+        } else {
+            /* call void @extract(i32  */ irText3(7265361395332100323,8414843512701935648,8695641256); irNum(vmWidth(source)); nativeArg(arg);
+            nativeArg(vmWidth(ty)); nativeEndCall(t);
+        }
+        return;
+    }
+    if (!sequence(source)) { reject(700,t); }
+    nativeValue(source,t);
+    i32 stride=vmWidth(element(source));
+    if (op==VM_VIEW) {
+        if (!viewKeyword(kind(t)) || !sliceType(ty)) { reject(700,t); }
+        /* call void @window(i32  */ irText3(7265361395332100323,2949786454860881952,67934697); irNum(stride); nativeEndCall(t);
+        return;
+    }
+    // A temporary array is the operand itself. All other operands are
+    // single descriptors even when a view covers zero elements.
+    i32 length=0;
+    if (arg!=0) {
+        if (!arrayType(source) || arg!=vmWidth(source) || op==VM_TARGET) { reject(700,t); }
+        length=arrayLength(source);
+    }
+    if (op==VM_LEN) {
+        /* call void @length(i32  */ irText3(7265361395332100323,2941364298862764064,67934697); irNum(arg); nativeArg(length); nativeEndCall(t);
+        return;
+    }
+    if ((op!=VM_READ && op!=VM_TARGET) || kind(t)!=INDEX || vmWidth(ty)!=stride) { reject(700,t); }
+    /* call void @index(i32  */ irText3(7265361395332100323,7589096635110154272,530739); irNum(arg); nativeArg(length); nativeArg(stride);
+    nativeFlag(op==VM_TARGET); nativeEndCall(t);
 }
 
 void nativeInstruction(i32 pc) {
@@ -10531,8 +10572,8 @@ void nativeInstruction(i32 pc) {
     }
     if (op == VM_TRY) { nativeTry(pc,arg,t); return; }
     if (op == VM_FLOAT) { nativeFloat(t,arg); nativePC(pc+1); return; }
-    if (op==VM_REF || op==VM_FIELD || op==VM_WRITE || op==VM_EXTRACT || op==VM_ZERO) {
-        nativeRecordInstruction(pc,op,arg,t);
+    if (op>=VM_REF && op<=VM_ZERO) {
+        nativeSequence(op,arg,t);
         nativePC(pc+1);
         return;
     }
@@ -10703,10 +10744,9 @@ void nativeGeneration() {
     i32 i = 1;
     while (i<end) {
         i32 k = kind(i);
-        if (k == TYPE && !tagSpelling(i+3)) { reject(700,i); }
+        if (k == TYPE && !tagSpelling(i+3)) { nativeValue(io_get(TYPE_BINDING,i+1),i+1); }
         if (k == STRUCT) { nativeRecord(i+1); }
-        if (k == FN || k == ENUM || k == 91 || k == 93 ||
-            sliceKeyword(k) || viewKeyword(k)) { reject(700,i); }
+        if (k == FN || k == ENUM) { reject(700,i); }
         i = i+1;
     }
     set(NATIVE_NAMES,0,0);
@@ -31778,6 +31818,14 @@ void nativeReferences0() {
     //|declare void @guard(i1,i32,i32,i32)
     //|declare void @tick(i32,i32)
     //|declare ptr @pop()
+    //|declare void @words(i32, i32, i32, i1, i32, i32)
+    //|declare void @reference(i32, i32, i32, i32, i32)
+    //|declare void @field(i32, i32)
+    //|declare void @extract(i32, i32, i32, i32, i32)
+    //|declare void @assign(i32, i32, i32)
+    //|declare void @window(i32, i32, i32)
+    //|declare void @length(i32, i32, i32, i32)
+    //|declare void @index(i32, i32, i32, i1, i32, i32)
     //|declare ptr @push(i32,i32)
     //|declare ptr @slot(i32,i32)
     //|declare void @copy(ptr,ptr)
@@ -31786,8 +31834,9 @@ void nativeReferences0() {
     //|declare i128 @truncated(i64,i64,i64)
     //|declare i64 @fused(i64,i64,i64,i64,i64)
     irBlob(13794641679139389812,3279569640136123017,7795007989297867743,2483012158988252566,14882620432119185418,760698642736029942,7431210752090862400,10351915214991745693,3582161335681023882,7578586656304556332,8430609377087760524,10117667020732064617);
-    irBlob(8111204525847176360,14522577906110572786,3210141194138251408,14522577906110598249,7578586988226114448,7205630278442985612,12206066192902552050,10139525397156366991,7578586656304556332,10418104187641702540,7253091689001480294,9624254193582378921);
-    irBlob(9469149025210688479,9984385148692687148,3233217791459233926,9469148634440041321,2827184428,0,0,0,0,0,0,0);
+    irBlob(8111204525847176360,18413687984158681330,10244717967608948599,10244719574476688940,7388999109235532968,3210141180984461925,12145694234209299598,10189788879629822308,12206066218667128420,13147351490207124111,3210552573506235532,15420195998766770318);
+    irBlob(3210552567229474785,8646782159201544334,10244717967676761238,18413687984158707244,3210141194154123372,12206066218667224206,10139424392518535823,10244726171445792300,14522577906110598700,3210141194138251408,14522577906110598249,7578586988226114448);
+    irBlob(7205630278442985612,12206066192902552050,10139525397156366991,7578586656304556332,10418104187641702540,7253091689001480294,9624254193582378921,9469149025210688479,9984385148692687148,3233217791459233926,9469148634440041321,2827184428);
 }
 
 void nativeReferences() {
@@ -31978,12 +32027,208 @@ void nativeRuntime4() {
     irBlob(11532167504481,0,0,0,0,0,0,0,0,0,0,0);
 }
 
+// A descriptor stores a checked stack index in the high half and
+// an element count in the low half. Views only narrow a borrowed
+// array. The type checker caps each array at 256 cells, so offsets
+// after the full unsigned comparison fit in the guest index type.
+// Forward copies permit extraction from a temporary into its prefix.
+void nativeStorage0() {
+    //|define internal void @transfer(i32 %dst, i32 %src, i32 %width, i32 %a, i32 %b) {
+    //|entry:
+    //|  %last = sub i32 262144, %width
+    //|  %write = icmp ule i32 %dst, %last
+    //|  %read = icmp ule i32 %src, %last
+    //|  %span = and i1 %read, %write
+    //|  %minus = sub i32 %width, 1
+    //|  %valid = icmp ult i32 %minus, 262144
+    //|  %fits = and i1 %valid, %span
+    //|  call void @guard(i1 %fits, i32 10, i32 %a, i32 %b)
+    //|  br label %copy
+    //|copy:
+    //|  %i = phi i32 [0, %entry], [%next, %copy]
+    //|  %from = call ptr @slot(i32 %src, i32 %i)
+    //|  %to = call ptr @slot(i32 %dst, i32 %i)
+    //|  call void @copy(ptr %to, ptr %from)
+    //|  %next = add i32 %i, 1
+    //|  %done = icmp eq i32 %next, %width
+    //|  br i1 %done, label %end, label %copy
+    //|end:
+    //|  ret void
+    //|}
+    //|define void @words(i32 %base, i32 %offset, i32 %width, i1 %load, i32 %a, i32 %b) {
+    //|  %top = load i32, ptr @sp
+    //|  %frame = add i32 %base, %offset
+    //|  %first = sub i32 %top, %width
+    //|  %next = add i32 %top, %width
+    //|  %src = select i1 %load, i32 %frame, i32 %first
+    //|  %dst = select i1 %load, i32 %top, i32 %frame
+    //|  call void @transfer(i32 %dst, i32 %src, i32 %width, i32 %a, i32 %b)
+    //|  %end = select i1 %load, i32 %next, i32 %first
+    //|  store i32 %end, ptr @sp
+    //|  ret void
+    //|}
+    //|define internal i64 @descriptor(i32 %base, i32 %len) {
+    irBlob(13224257323631246019,10764870351171118707,8406944952221856740,8872136770635031656,10776981560919171082,3544955448331498992,749977617753322548,13796131617396389767,9730754389229266083,8247115385354361482,8102968634098298467,12581520921912117687);
+    irBlob(10839468357794230903,12355523745995060085,13018779007771109492,9399986136197330136,9730647343655695922,18347212671401834598,11858834026778570411,9237364854572279807,16442696949568878694,7176803462957687905,9773226748321364466,3484592494680770921);
+    irBlob(2691888540266373294,6735681227651862126,14537739922580080394,8322806826649088912,13896287282629206898,9262979145568325833,18421010727392548196,8243459623122236003,9904768454612249967,7244030665138857114,12570899434489603507,12926675677976243063);
+    irBlob(8787195342012586853,9010270043101241354,7252897663714771722,16457795032335562355,12355595605050287727,16456686102341511284,8131679081279269218,7387885191819071202,11773705240756183410,8315446391839511906,17335888137649851069,12355535902425178741);
+    irBlob(9904768454601894004,12355535902425179290,17321814432309471348,7021787901979446413,762641508932543853,15104735110245999751,7881706609119910372,7382446000337884148,8350963867937715888,16458533118025163634,17322146571279852641,8416786682650479757);
+    irBlob(11813234934555436772,16779579264746808480,17906705721090276618,8100131176272072838,7337879472126207860,2950127834655972,0,0,0,0,0,0);
+}
+
+void nativeStorage1() {
+    //|  %address = zext i32 %base to i64
+    //|  %hi = shl i64 %address, 32
+    //|  %lo = zext i32 %len to i64
+    //|  %value = or i64 %hi, %lo
+    //|  ret i64 %value
+    //|}
+    //|define internal i32 @origin(i64 %value) {
+    //|  %hi = lshr i64 %value, 32
+    //|  %address = trunc i64 %hi to i32
+    //|  ret i32 %address
+    //|}
+    //|define void @reference(i32 %base, i32 %offset, i32 %length, i32 %a, i32 %b) {
+    //|  %index = add i32 %base, %offset
+    //|  %value = call i64 @descriptor(i32 %index, i32 %length)
+    //|  %p = call ptr @push(i32 %a, i32 %b)
+    //|  store i64 %value, ptr %p
+    //|  ret void
+    //|}
+    //|define void @field(i32 %offset, i32 %length) {
+    //|  %top = load i32, ptr @sp
+    //|  %i = sub i32 %top, 1
+    //|  %p = call ptr @cell(i32 %i)
+    //|  %old = load i64, ptr %p
+    //|  %base = call i32 @origin(i64 %old)
+    //|  %index = add i32 %base, %offset
+    //|  %value = call i64 @descriptor(i32 %index, i32 %length)
+    //|  store i64 %value, ptr %p
+    //|  ret void
+    //|}
+    //|define void @extract(i32 %total, i32 %offset, i32 %width, i32 %a, i32 %b) {
+    //|  %top = load i32, ptr @sp
+    //|  %dst = sub i32 %top, %total
+    irBlob(8829715484516850311,15645617072642421966,7811757889190038150,10124781852362578607,11778265951170823946,18340639581774323820,12567691338793444725,9076008885791034013,10416536222799938314,8502374840016529831,7595469250645469541,8502426052435602569);
+    irBlob(9972265379693363813,7543357712538104691,11142992940460744809,14054183071003150948,7965290382051206650,7337879472126190947,7846604754123124708,7125928144039864224,8701964411750522921,12566684954872027785,18340639816290821743,7166286457580053877);
+    irBlob(9262979363923585394,8387849220550869910,8111204757253105768,16456575855232578421,11990119319677806690,14054183072972999280,13142785096413046266,16482457094888325260,8872136794526163052,8340260663143794442,11773102051322956400,14537743326427377881);
+    irBlob(7602230886134539152,11999527178119120808,10286333516069669488,8034666472790402960,9905882431689876588,8047481551314969754,8502381626719954534,8242559026798706789,10844822618829516905,7526754815962282179,8117286935840420264,18069297662110784778);
+    irBlob(10139420007068532581,7378708066876053888,16458533118025186675,9730725322950894689,752228400049058009,15682486586121217159,11594077154928,0,0,0,0,0);
+}
+
+void nativeStorage2() {
+    //|  %src = add i32 %dst, %offset
+    //|  call void @transfer(i32 %dst, i32 %src, i32 %width, i32 %a, i32 %b)
+    //|  %end = add i32 %dst, %width
+    //|  store i32 %end, ptr @sp
+    //|  ret void
+    //|}
+    //|define void @assign(i32 %width, i32 %a, i32 %b) {
+    //|  %top = load i32, ptr @sp
+    //|  %src = sub i32 %top, %width
+    //|  %target = sub i32 %src, 1
+    //|  %p = call ptr @cell(i32 %target)
+    //|  %place = load i64, ptr %p
+    //|  %dst = call i32 @origin(i64 %place)
+    //|  call void @transfer(i32 %dst, i32 %src, i32 %width, i32 %a, i32 %b)
+    //|  store i32 %target, ptr @sp
+    //|  ret void
+    //|}
+    //|define void @window(i32 %stride, i32 %a, i32 %b) {
+    //|  %last = call ptr @pop()
+    //|  %hi = load i64, ptr %last
+    //|  %first = call ptr @pop()
+    //|  %lo = load i64, ptr %first
+    //|  %slot = call ptr @pop()
+    //|  %old = load i64, ptr %slot
+    //|  %length = and i64 %old, 4294967295
+    //|  %ordered = icmp ule i64 %lo, %hi
+    //|  %fits = icmp ule i64 %hi, %length
+    //|  %ok = and i1 %ordered, %fits
+    //|  call void @guard(i1 %ok, i32 6, i32 %a, i32 %b)
+    //|  %base = call i32 @origin(i64 %old)
+    //|  %i = trunc i64 %lo to i32
+    //|  %offset = mul i32 %i, %stride
+    irBlob(11773705240722961287,13651367485636515172,7382446000337883914,8350963867937715888,16458533118025163634,9900214385373275233,12355536059376034970,13719266990861478004,755772307725250675,7955575576002427587,16458533118018620598,9730725322950894689);
+    irBlob(752228400049058009,11773102051220943751,749977617753338073,11773102053423936647,13866732749787984499,9262979110939103433,7174076459381080436,7243770004595204709,10837747196696117397,10639865597945479390,13164134357990244260,7165917382696009868);
+    irBlob(16456685650673629156,13755894818560649314,755772307725250675,8026705878011214531,7326095949972682359,755232724639572452,17469622150764007303,11999527199528429608,10768785548069475727,9775108012943395264,10768785548597715613,10433081618870798090);
+    irBlob(7236281329710068336,9730718164486358754,7257420406253396076,4121414343632646063,735557001982392628,13796131377437190023,7387885161568705967,7595514008408716216,9730704794051439790,9999019896429054451,11858833735927901796,9237364854572279807);
+    irBlob(7125928143206100211,10416474531758770088,7813605572005554599,7196617554788853860,8036403668710366639,11806306861508159078,269017515535977,0,0,0,0,0);
+}
+
+void nativeStorage3() {
+    //|  %count = sub i64 %hi, %lo
+    //|  %extent = trunc i64 %count to i32
+    //|  call void @reference(i32 %base, i32 %offset, i32 %extent, i32 %a, i32 %b)
+    //|  ret void
+    //|}
+    //|define internal i64 @storage(i32 %temp, i32 %length) {
+    //|  %direct = icmp eq i32 %temp, 0
+    //|  br i1 %direct, label %borrow, label %array
+    //|borrow:
+    //|  %p = call ptr @pop()
+    //|  %value = load i64, ptr %p
+    //|  ret i64 %value
+    //|array:
+    //|  %top = load i32, ptr @sp
+    //|  %first = sub i32 %top, %temp
+    //|  store i32 %first, ptr @sp
+    //|  %item = call i64 @descriptor(i32 %first, i32 %length)
+    //|  ret i64 %item
+    //|}
+    //|define void @length(i32 %temp, i32 %length, i32 %a, i32 %b) {
+    //|  %data = call i64 @storage(i32 %temp, i32 %length)
+    //|  %count = and i64 %data, 4294967295
+    //|  %p = call ptr @push(i32 %a, i32 %b)
+    //|  store i64 %count, ptr %p
+    //|  ret void
+    //|}
+    //|define void @index(i32 %temp, i32 %length, i32 %width, i1 %writing, i32 %a, i32 %b) {
+    //|  %p = call ptr @pop()
+    //|  %wide = load i64, ptr %p
+    //|  %data = call i64 @storage(i32 %temp, i32 %length)
+    //|  %count = and i64 %data, 4294967295
+    //|  %ok = icmp ult i64 %wide, %count
+    irBlob(7094841172747576199,14881875166021380271,12638190743961497244,760784120495173475,7965290382051222675,7337879472126190947,14908248969840062436,12133511455185333916,7348400191823341789,7449419519464241281,7846578542376433253,755232724732897184);
+    irBlob(11811099468628583559,9973613659265607068,8606223476167767139,12061214268493840795,14537743324983816050,8502382302833307792,12672296405436916325,11635438257796576766,8103029675463334279,8498456815475263242,767191584568091490,8340267878563881969);
+    irBlob(9709881315163572848,8390322045806953360,10768785547960563367,15972130927633525988,14054183070905166255,7526754815964046842,11559865743499627702,2982197012367701095,13862567168459832096,13143024756671746182,7467087911467122828,8421572301474523252);
+    irBlob(9394996338785302409,3618420444932682292,10433081601314927929,7025770133762307440,16100196800197583588,9010270040568669812,8701964928681689866,11559865743499627702,7526829408664450151,16458289082187357740,9730725322950894689,12117201362719719536);
+    irBlob(8117323685308364679,10414222714329138954,9262979080236672917,7526754815962293660,13225230283745494952,3617659756952727396,3835151770396996665,8624240285535405834,753472707184453035,0,0,0);
+}
+
+void nativeStorage4() {
+    //|  call void @guard(i1 %ok, i32 6, i32 %a, i32 %b)
+    //|  %base = call i32 @origin(i64 %data)
+    //|  %i = trunc i64 %wide to i32
+    //|  %offset = mul i32 %i, %width
+    //|  br i1 %writing, label %target, label %read
+    //|target:
+    //|  call void @reference(i32 %base, i32 %offset, i32 1, i32 %a, i32 %b)
+    //|  ret void
+    //|read:
+    //|  %src = add i32 %base, %offset
+    //|  %dst = load i32, ptr @sp
+    //|  call void @transfer(i32 %dst, i32 %src, i32 %width, i32 %a, i32 %b)
+    //|  %end = add i32 %dst, %width
+    //|  store i32 %end, ptr @sp
+    //|  ret void
+    //|}
+    irBlob(13142842322574091411,7053823123974750257,13863721647089410788,9286024852582928526,9622338110220254052,15645616892606899167,13651367485633923726,12355535871457914249,10860556360169973876,11135884444017400679,18421010699422626826,13143020413970114186);
+    irBlob(7381369440306364556,7053817626413069158,11135725023894463204,7249257610421176225,7378707834316612259,10295955957117271411,9655617077547922366,7241942917083198391,12355595218487338133,9775171724242086004,10764908661807080608,11813234741319792558);
+    irBlob(16779579264746808480,687370,0,0,0,0,0,0,0,0,0,0);
+}
+
 void nativeRuntime() {
     nativeRuntime0();
     nativeRuntime1();
     nativeRuntime2();
     nativeRuntime3();
     nativeRuntime4();
+    nativeStorage0();
+    nativeStorage1();
+    nativeStorage2();
+    nativeStorage3();
+    nativeStorage4();
 }
 
 void nativeDispatch0() {
