@@ -2447,9 +2447,14 @@ void mcpRequest(i32 id,i32 method,i32 params) {
         }
     }
     if (/* initialize */ same(method,10,8850614568084993897,101,0)) {
+        // The compiler embeds its release in the service at build time.
+        i32 minor=io_lock(48,0,0);
+        if (minor<=0) { failure(id,32603); return; }
         begin(id);
         /* ,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}, */ lit(2515739432082772268); lit(7196703272747974074); lit(7989288566070294127); lit(3484332089166830882); lit(7045469721722640054); lit(7337440553320624368); lit(7845199779204075891); lit(197842827121011);
-        /* "serverInfo":{"name":"c100-direct","version":"1"}}} */ lit(7967935570323798434); lit(7909368882103105510); lit(3269826145978061157); lit(2474881541339919588); lit(4198968380092101366); lit(4328784435362);
+        /* "serverInfo":{"name":"c100-direct","version":"0. */ lit(7967935570323798434); lit(7909368882103105510); lit(3269826145978061157); lit(2474881541339919588); lit(4198968380092101366); lit(759842);
+        number(minor);
+        /* "}}} */ lit(264208034);
         return;
     }
     if (/* ping */ same(method,4,217822448,0,0)) { begin(id); /* ,"result":{}} */ lit(2515739432082772268); lit(264207802); return; }
