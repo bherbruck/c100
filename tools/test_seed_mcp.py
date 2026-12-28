@@ -124,6 +124,71 @@ def reports(args):
     assert data[11]["ok"] and data[12]["ok"]
 
 
+def check_sites(actual, reference):
+    # Function bodies and specializations can be checked in a different
+    # order. Retain multiplicity, including repeated calls in instances.
+    def sorted_rows(rows):
+        return sorted(json.dumps(row, sort_keys=True) for row in rows)
+
+    fields = ("caller", "start", "end", "target", "dispatch", "consumed", "callee",
+              "callerTypeArguments", "typeArguments", "kind", "representation",
+              "callingConvention", "effects")
+    def calls(report):
+        return sorted_rows({k: c[k] for k in fields} for c in report["calls"])
+
+    assert calls(actual) == calls(reference), (calls(actual), calls(reference))
+    assert sorted_rows(actual["taskEvents"]) == sorted_rows(reference["taskEvents"])
+
+
+def dispatch_sites(args, root, zero):
+    source = """module dispatch;
+type Op = fn(i32)->i32;
+type Worker = async fn(i32)->i32;
+i32 inc(i32 x){return x+1;}
+Op select(){return inc;}
+i32 apply(Op f,i32 x){return f(x);}
+i32 step<T>(T x){return inc(1);}
+i32 main(){
+    i32 i=0;
+    auto a=fn[i](i32 x)->i32{return inc(x+i);};
+    return apply(inc,step::<i32>(a(1))) + step::<u8>(1) + select /* 🌕 " */ ()(2);
+}
+async i32 run(i32 x){u64 n=now_ticks();await yield_now();return x;}
+async i32 invoke(Worker f){
+    auto a=(f(1));
+    i32 n=(await a);
+    auto t=run(n);
+    scope {
+        auto x=spawn t;
+        request_cancel(x);
+        return await x;
+    }
+}
+"""
+    (root / "dispatch.c100").write_text(source)
+    files = ("dispatch.c100", "cancel.c100", "borrowed.c100")
+    for path in files[1:]:
+        shutil.copyfile(ROOT / "examples" / path, root / path)
+    tables = list(map(report, query(args, [
+        call("index", i, file=f, scope="bindings") for i, f in enumerate(files)])))
+    table = tables[0]
+    assert all(t["ok"] for t in tables), [t for t in tables if not t["ok"]]
+    assert sorted(c["callerTypeArguments"] for c in table["calls"]
+                  if c["caller"] == "dispatch.step") == [["i32"], ["u8"]]
+    closure, = [c for c in table["calls"] if c["representation"] == "closure"]
+    assert closure["dispatch"] == "direct" and closure["target"] is None
+    events = {e["operation"]: e for e in table["taskEvents"]}
+    assert events["await"]["pollEffects"] == "unknown"
+    assert events["spawn"]["pollEffects"] == ["suspend", "clock"]
+    assert events["spawn"]["creation"] == events["request_cancel"]["creation"] == events["join"]["creation"]
+    assert "pollEffects" not in events["join"]
+    if zero:
+        reference = query([zero.resolve(), "mcp", root], [
+            call("index", i, file=f) for i, f in enumerate(files)])
+        for current, hosted in zip(tables, reference, strict=True):
+            check_sites(current, report(hosted))
+
+
 def bindings(args, root, zero):
     """Compare original names and definitions against an independent frontend."""
     def index(file=FILE, **kw):
@@ -157,6 +222,7 @@ def bindings(args, root, zero):
             hosted = report(reply)
             for field in ("revision", "executor", "target", "runtimeABI", "templates"):
                 assert tables[i][field] == hosted[field], (paths[i], field)
+            check_sites(tables[i], hosted)
             rows = hosted["symbols"]
             for row in rows:
                 row["file"] = str(Path(row["file"]).relative_to(root))
@@ -176,6 +242,9 @@ def bindings(args, root, zero):
             "i32 main(){return two(answer);}")
     (root/"links.c100").write_text(text)
     result = report(query(args, [index("links.c100")])[0])
+    if zero:
+        hosted, = query([zero.resolve(), "mcp", root], [call("index", 1, file="links.c100")])
+        check_sites(result, report(hosted))
     rows = result["symbols"]
     assert {r["kind"] for r in rows} == {
         "alias", "struct", "field", "enum", "member", "constant", "function", "parameter", "local"}
@@ -199,6 +268,7 @@ def bindings(args, root, zero):
     bad, too_large, restored = query(args, [index("bad.c100"), index("long.c100"), index()])
     failed = report(bad)
     assert not failed["ok"] and "symbols" not in failed and failed["diagnostics"][0]["code"] == "E0301"
+    assert {"api", "calls", "taskEvents"}.isdisjoint(failed)
     assert too_large["error"]["code"] == -32603 and "result" not in too_large
     assert report(restored) == tables[0]
 
@@ -549,6 +619,7 @@ def main():
                 assert actual == reference
             reports(launch)
             bindings(launch, root, args.zero)
+            dispatch_sites(launch, root, args.zero)
             denied(launch, outside)
             for invalid in ([stream, outside], [outside, root], [stream, root / "link"], [stream]):
                 proc = subprocess.run([exe, "--mcp", *invalid], stdin=subprocess.DEVNULL,

@@ -2990,6 +2990,11 @@ void bindCaptures(i32 s) {
 i32 lambdaValue(i32 t) {
     i32 s = io_get(LEFT, t);
     if (s == 0 || reg(CLAUSE) != 0) { reject(400, t); }
+    if (bindingIndex()) {
+        i32 parent=reg(CURRENT);
+        if (kind(parent)==FN) { parent=io_get(VM_LOW,parent); }
+        set(VM_LOW,s,parent);
+    }
     bindCaptures(s);
     i32 p = firstType(s);
     i32 count = io_get(ARITY, s);
@@ -3202,6 +3207,7 @@ i32 cancellation(i32 t) {
         set(VALUE, t, BOOL);
     }
     includeEffects(reg(CURRENT), EXTERNAL);
+    if (bindingIndex()) { bindingSite(t,true); }
     return t;
 }
 
@@ -3255,6 +3261,7 @@ i32 pauseExpr(i32 t, i32 name) {
         set(VALUE, t, VOID);
         if (timer) { includeEffects(reg(CURRENT), 64); }
     }
+    if (bindingIndex()) { bindingSite(t,true); }
     return t;
 }
 
@@ -3302,6 +3309,7 @@ i32 taskExpr(i32 t) {
         if (joinHandle(ty)) { s = ty - JOIN_BASE; }
         set(VALUE, t, io_get(SYMBOL, s));
     }
+    if (bindingIndex()) { bindingSite(t,true); }
     return t;
 }
 
@@ -3631,6 +3639,7 @@ i32 primary() {
         set(END, t, finish(at() - 1));
         if (reg(POLLING) == 0 || reg(CLAUSE) != 0 || at() != t + 3) { reject(400, t); }
         set(KIND, t, NOW_TICKS);
+        if (bindingIndex()) { bindingSite(t,true); }
         set(VALUE, t, U64);
         includeEffects(reg(CURRENT), 64);
         return t;
@@ -3786,6 +3795,7 @@ i32 invocation(i32 target) {
     // A valid cold task must execute once in this same function.
     // Charge its poll effects here, before a slot can be reassigned.
     // recordCall uses the declared bound for indirect constructors.
+    if (bindingIndex()) { bindingCall(t,target,s); }
     recordCall(at() - 1, target, t);
     if (asyncDecl(s)) {
         if (reg(POLLING) == 0) { reject(400, t); }
@@ -8580,6 +8590,7 @@ i32 valueStatement(i32 t, i32 k) {
         if (handle(valueType(root))) {
             if (k != AUTO) { reject(400, root); }
             if (kind(root) != 40 && kind(root) != SPAWN) { reject(500, root); }
+            if (bindingIndex()) { set(VM_ADDR,s,bindingOrigin(root)); }
             k = valueType(root);
         }
         if (k == AUTO) { k = inferred(root); }
@@ -24410,6 +24421,179 @@ void bindingTemplate(i32 s,u64 revision) {
     irByte(93); irByte(125);
 }
 
+// A postfix call owns the opening parenthesis. Keep the spelling at
+// the point of dispatch before outer groups change expression spans.
+// VM_FRAME holds only a token per call after the specialization table.
+// Calls need two tokens. A task event needs another keyword and
+// an operand. Negative entries mark task operations.
+const i32 NAV_CALLS=1027;
+void bindingSite(i32 t,bool task) {
+    if (reg(MODULE_ID)!=1) { return; }
+    i32 caller=reg(CURRENT);
+    if (kind(caller)==FN) { caller=io_get(VM_LOW,caller); }
+    if (caller==0) { reject(700,t); }
+    i32 n=io_get(VM_FRAME,NAV_CALLS)+1;
+    if (n>262144) { reject(200,t); }
+    set(VM_FRAME,NAV_CALLS,n);
+    set(VM_LOW,t,caller);
+    if (task) { t= -t; }
+    set(VM_FRAME,NAV_CALLS+n,t);
+}
+
+void bindingCall(i32 t,i32 target,i32 s) {
+    if (reg(MODULE_ID)!=1) { return; }
+    bindingSite(t,false);
+    if (!directName(target) && !closure(-s)) { s= -s; }
+    set(VM_HIGH,t,s);
+    set(VM_MID,t,start(t));
+    set(VM_SIZE,t,finish(t));
+    set(VM_ADDR,t,finish(target));
+}
+
+void bindingCallArgs(i32 s) {
+    irByte(91);
+    i32 item=io_get(VM_OP,s);
+    if (item<0) {
+        item= -item;
+        i32 j=0;
+        while (j<io_get(ARITY,io_get(SYMBOL,item))) {
+            if (j!=0) { irByte(44); }
+            irByte(34);
+            set(VM_SIZE,0,4096);
+            docType(io_get(TYPE_BINDING,item+2+j*2));
+            irByte(34);
+            j=j+1;
+        }
+    }
+    irByte(93);
+}
+
+void bindingCallName(i32 s) {
+    i32 item=io_get(VM_OP,s);
+    if (item<0) { s=io_get(SYMBOL,-item); }
+    irByte(34); docQualified(s); irByte(34);
+}
+
+void bindingCallEffects(i32 mask) {
+    if (mask==UNKNOWN) { /* "unknown" */ irText2(62451706096237218,34); return; }
+    irByte(91);
+    i32 bit=1;
+    while (bit<=256) {
+        if (mask/bit%2!=0) {
+            if (mask%bit!=0) { irByte(44); }
+            irByte(34); docEffectBit(bit); irByte(34);
+        }
+        bit=bit*2;
+    }
+    irByte(93);
+}
+
+void bindingCallRecord(i32 t) {
+    i32 caller=io_get(VM_LOW,t);
+    i32 s=io_get(VM_HIGH,t);
+    bool direct=s>0;
+    if (!direct) { s= -s; }
+    i32 p=io_get(VM_MID,t);
+    /* {"caller": */ irText2(64624237435474299,7458); bindingCallName(caller);
+    /* ,"start": */ irText2(19654415105184044,58); irNum(p);
+    /* ,"end": */ irText(256282004640044); irNum(io_get(VM_SIZE,t));
+    /* ,"target": */ irText2(65749967154516268,7458);
+    if (direct && kind(s)==ID) { bindingCallName(s); } else { /* null */ irText(228276974); }
+    if (direct) { /* ,"dispatch":"direct","consumed":"inferred" */ irText6(65732684491067692,64641534796543075,62924031549845989,32804094196152814,57363266935698594,4452); }
+    else { /* ,"dispatch":"indirect","consumed":"declared" */ irText6(65732684491067692,56782397479892067,19335012041718121,56742974901172195,55084563441425698,72954610); }
+    /* ,"callee":" */ irText2(57305888040997164,564514);
+    while (p<io_get(VM_ADDR,t)) { jsonChar(io_read(p)); p=p+1; }
+    /* ","callerTypeArguments": */ irText3(57336671416915490,58487483236510322,32804613620594421); bindingCallArgs(caller);
+    /* ,"typeArguments": */ irText3(64465668367257900,19650089236265703,58); bindingCallArgs(s);
+    /* ,"kind":" */ irText2(32804096603509036,34);
+    if (asyncDecl(s)) { /* async */ irText(26807794145); } else { /* sync */ irText(209435891); }
+    /* ","representation":" */ irText3(57363198240134690,62953251726406387,72257902);
+    if (closure(-s)) { /* closure */ irText(448151357748835); }
+    else {
+        if (callbackRef(-s)) { /* fn_ref */ irText(3532045940582); } else { /* thin */ irText(232420468); }
+    }
+    /* ","callingConvention":"c100","effects": */ irText5(59588471230600738,62372781784888302,55883581194237172,57866278060955697,256286043730662);
+    if (direct) { bindingCallEffects(inferredBound(s)); }
+    else { bindingCallEffects(declaredBound(s)); }
+    irByte(125);
+}
+
+// Task and join handles are linear. An auto declaration binds one
+// constructor for its lifetime, even across a spawn and cancellation.
+i32 bindingOrigin(i32 a) {
+    if (kind(a)==SPAWN) { a=io_get(LEFT,a); }
+    if (kind(a)==ID) { return io_get(VM_ADDR,io_get(LEFT,a)); }
+    return a;
+}
+
+void bindingTaskRecord(i32 t) {
+    i32 caller=io_get(VM_LOW,t);
+    i32 k=kind(t);
+    i32 a=io_get(LEFT,t);
+    i32 creation=0;
+    i32 effects=8;
+    bool poll=false;
+    /* {"caller": */ irText2(64624237435474299,7458); bindingCallName(caller);
+    /* ,"start": */ irText2(19654415105184044,58); irNum(start(t));
+    /* ,"end": */ irText(256282004640044); irNum(finish(t));
+    /* ,"operation":" */ irText2(65732749467308332,1183873480681);
+    if (k==CANCEL) {
+        /* request_cancel */ irText2(53994397699437298,3738173157603); effects=EXTERNAL;
+        creation=io_get(VM_ADDR,a);
+    }
+    if (k==CANCELLED) { /* cancelled */ irText2(57336672491909347,100); effects=EXTERNAL; }
+    if (k==NOW_TICKS) { /* now_ticks */ irText2(60674690732914670,115); effects=64; }
+    if (k==READ_BYTE) { /* read_byte */ irText2(65837751191761650,101); effects=40; }
+    if (k==PAUSE) {
+        if (a==0) { /* yield_now */ irText2(62974521192838393,119); } else { /* sleep_ticks */ irText2(59623212957922931,1897955); effects=72; }
+    }
+    if (k==SPAWN || k==WAIT) {
+        creation=bindingOrigin(a);
+        poll=!joinHandle(valueType(a));
+        if (k==SPAWN) { /* spawn */ irText(29779064947); effects=16; }
+        else { if (poll) { /* await */ irText(31360318433); } else { /* join */ irText(232421354); } }
+    }
+    /* ","callerTypeArguments": */ irText3(57336671416915490,58487483236510322,32804613620594421); bindingCallArgs(caller);
+    /* ,"operationEffects": */ irText3(65732749467308332,56179780306581481,122206708); bindingCallEffects(effects);
+    if (creation!=0) {
+        /* ,"creation":{"start": */ irText3(59623278751830316,65809171316520815,15642474849); irNum(start(creation));
+        /* ,"end": */ irText(256282004640044); irNum(finish(creation)); irByte(125);
+        if (poll) {
+            /* ,"pollEffects": */ irText2(57728100535636268,256286043730662);
+            i32 s=io_get(VM_HIGH,creation);
+            if (s>0) { bindingCallEffects(inferredBound(s)); }
+            else { bindingCallEffects(declaredBound(-s)); }
+        }
+    }
+    irByte(125);
+}
+
+void bindingCalls() {
+    /* ,"calls":[ */ irText2(19649813812924716,11706);
+    i32 i=0;
+    bool comma=false;
+    while (i<io_get(VM_FRAME,NAV_CALLS)) {
+        i=i+1;
+        i32 t=io_get(VM_FRAME,NAV_CALLS+i);
+        if (t<0) { continue; }
+        if (comma) { irByte(44); }
+        bindingCallRecord(t);
+        comma=true;
+    }
+    /* ],"taskEvents":[ */ irText2(39318115414742621,51484731805250294);
+    i=0;
+    comma=false;
+    while (i<io_get(VM_FRAME,NAV_CALLS)) {
+        i=i+1;
+        i32 t=io_get(VM_FRAME,NAV_CALLS+i);
+        if (t>0) { continue; }
+        if (comma) { irByte(44); }
+        bindingTaskRecord(-t);
+        comma=true;
+    }
+    irByte(93);
+}
+
 void bindingReport() {
     /* {"schema":1,"ok":true,"scope":"bindings","module":" */ irText6(2505047228301496699,8391485245639825594,8133377344272956146,7622829788592247141,7268727415807734766,1183873332853);
     docName(1,46);
@@ -24440,7 +24624,7 @@ void bindingReport() {
         }
         t=t+1;
     }
-    irByte(93); irByte(125); irByte(10);
+    irByte(93); bindingCalls(); irByte(125); irByte(10);
 }
 
 void navFinish() {
@@ -26873,6 +27057,7 @@ void instanceBodies() {
     i32 item = reg(INSTANCE_HEAD);
     while (item != 0) {
         selectInstance(item);
+        if (bindingIndex()) { set(VM_OP,io_get(VALUE,item),-item); }
         function(1);
         item = io_get(OPERAND, item);
     }
