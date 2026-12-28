@@ -66,8 +66,10 @@ LLVM PIC lowering and GNU ld to create the library. The package includes
 `tools/package.c100`, compiled at packaging time with the same stream
 services. The [installed self-rebuild](direct-dist.md#rebuild-an-installed-compiler-and-tools)
 compiles `tools/pack-ir.c100` to check the emitter templates and
-the compiled C100 worker policy. Team size, growth, dispatch, failure
-selection and shutdown decisions come from this module. The templates
+the compiled C100 runtime policies. Team size, growth, dispatch, failure
+selection and shutdown decisions come from this module. It also controls
+task stack reservations and rollback, release and the cumulative scratch
+budget for foreign views. The templates
 still implement atomic claims, worker entry, data transfer and Linux
 system calls. The rebuild compares
 the final two stages and duplicate tool builds. The package also includes
