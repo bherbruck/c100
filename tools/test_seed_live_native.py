@@ -2028,7 +2028,8 @@ i32 main(){
 
 def tagged_callbacks(exe, source, tools):
     from test_seed_native import ZERO
-    from test_seed_record_native import TAG_CALLBACKS, TAG_CALLBACK_ERRORS, TAG_NESTED, TAG_NESTED_TRAP
+    from test_seed_record_native import (TAG_CALLBACKS, TAG_CALLBACK_ERRORS, TAG_INLINE,
+                                         TAG_INLINE_TRAP, TAG_NESTED, TAG_NESTED_TRAP)
 
     hosted = [ZERO, "live", source]
     vm = [exe, "--live", source]
@@ -2041,6 +2042,9 @@ def tagged_callbacks(exe, source, tools):
         assert batch(vm, lines)[1] == batch(compiled, lines)[1] == expected
         return expected
 
+    assert compare(TAG_INLINE)["value"] == 42
+    trap = compare(TAG_INLINE_TRAP)
+    assert trap["trap"] == "T0004" and TAG_INLINE_TRAP[trap["start"]:trap["end"]] == "#requires(n>0)"
     assert compare(TAG_NESTED)["value"] == 42
     assert compare(TAG_NESTED_TRAP)["trap"] == "T0004"
     checks = TAG_CALLBACKS
@@ -2109,7 +2113,9 @@ i32 main(){
                    "i32 main(){Option<Op> choice=Some(inc);match(choice){"
                    "Some(f)=>{return invoke(borrow_fn(f),41);}None=>{return 0;}}}")["value"] == 42
 
-    source.write_text("""module saved;
+    # A VM task may retain an inline constructor across suspension.
+    # The native profile still rejects its type at the async marker.
+    saved = """module saved;
 type Op=fn(i32)->i32;
 i32 inc(i32 n){return n+1;}
 async i32 answer(){
@@ -2117,13 +2123,28 @@ async i32 answer(){
     await yield_now();
     match(chosen){Some(f)=>{return f(41);}None=>{return 0;}}
 }
-""")
-    for args in (hosted, vm):
-        rows = batch(args, "start answer\npoll\nreload 1\ndrain\nquit\n")
-        assert rows[2]["pending"] and rows[3]["error"] == "busy"
-        assert rows[3]["generation"] == rows[4]["generation"] == 1
-        assert not rows[4]["pending"] and rows[4]["value"] == 42
-    assert batch(compiled, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
+"""
+    task = """module stored;
+type Job=Option<async fn()->i32>;
+async i32 step(){return 42;}
+async i32 answer(){
+    Job j=Some(step);
+    await yield_now();
+    match(j){Some(f)=>{return await f();}None=>{return 0;}}
+}
+"""
+    for text in (saved, task):
+        source.write_text(text)
+        for args in (hosted, vm):
+            rows = batch(args, "start answer\npoll\nreload 1\ndrain\nquit\n")
+            assert rows[2]["pending"] and rows[3]["error"] == "busy"
+            assert rows[3]["generation"] == rows[4]["generation"] == 1
+            assert not rows[4]["pending"] and rows[4]["value"] == 42
+        diag = batch(compiled, "", 1)[0]["diagnostics"][0]
+        assert diag["code"] == "E0700"
+        if text == task:
+            marker = task.index("async")
+            assert (diag["start"], diag["end"]) == (marker, marker+5)
 
     wide = ("module test;type F=fn(i32)->i32;struct Box {Result<i32[256],F> data;};"
             "i32 walk(Box b,i32 n){if(n>0){return walk(b,n-1);}match(b.data){"
@@ -2137,17 +2158,13 @@ async i32 answer(){
 
     impure = ("type F=fn(i32)->i32 #pure;i32 write(i32 v){auto a=[v];auto s=view_mut(a,0,1);"
               "s[0]=0;return s[0];}Option<F> pick(){return Some(write);}")
-    for code, body in [*TAG_CALLBACK_ERRORS, ("E0600", impure)]:
+    nominal = ("struct A{i32 field;};struct B{i32 field;};"
+               "i32 use(A a){return a.field;}Result<i32,fn(B)->i32> wrong(){return Err(use);}")
+    for code, body in [*TAG_CALLBACK_ERRORS, ("E0600", impure), ("E0400", nominal)]:
         text = "module callbacks;" + body + "i32 main(){return 0;}"
         source.write_text(text)
         expected = batch(hosted, "", 1)[0]["diagnostics"][0]
         assert expected["code"] == code
-        # Live slots require named signatures. Borrowed payloads and
-        # recursive aliases fail before the enclosing tag is formed.
-        inline = re.search(r"(Option|Result)<(?:i32,)?(?:async )?fn\(", text)
-        if inline and code in ("E0400", "E0600") and not text.startswith("type ", expected["start"]):
-            start, end = inline.span(1)
-            expected = {"code": "E0200", "start": start, "end": end}
         for args in (vm, compiled):
             diag = batch(args, "", 1)[0]["diagnostics"][0]
             if args is compiled and "async " in body:
@@ -2159,13 +2176,85 @@ async i32 answer(){
             else:
                 assert all(diag[k] == expected[k] for k in ("code", "start", "end")), diag
         if "Option<async fn" in body:
-            # Naming the payload admits it to the VM live layout. It
-            # must still reject a synchronous function at the use site.
+            # Both the inline spelling and its named equivalent must
+            # reject a synchronous function at the use site.
             source.write_text(text.replace("Option<async fn()->i32>",
                                            "type Task=async fn()->i32;Option<Task>"))
             ref = batch(hosted, "", 1)[0]["diagnostics"][0]
             diag = batch(vm, "", 1)[0]["diagnostics"][0]
             assert ref["code"] == code and all(diag[k] == ref[k] for k in ("code", "start", "end")), diag
+
+
+def inline_tag_reload(exe, source, tools):
+    """A synthetic signature's token is private to one checked snapshot."""
+    from test_seed_native import ZERO
+
+    base = """module choices;
+struct Left { i32 n; };
+struct Right { i32 n; };
+struct Table { Option<fn(Left)->i32 #pure> op; };
+i32 pad(){return 0;}
+#pure i32 inc(i32 n) #requires(n>0){return n+1;}
+#pure i32 triple(i32 n) #requires(n>0){return n*3;}
+#pure i32 other(i32 n) #requires(n>1){return n+2;}
+Option<fn(i32 arg)->i32 #requires(arg>0)> pick(){return Some(inc);}
+i32 tick(i32 n){
+    Option<fn(i32 v)->i32 #requires(v>0)> cb=pick();
+    match(cb){Some(f)=>{return f(n);}None=>{return -1;}}
+}
+i32 main(){return tick(41);}
+"""
+    moved = base.replace("return 0;", "Option<fn(u64)->u64> hidden=None;return 0;")
+    changed = moved.replace("Some(inc)", "Some(triple)")
+    # The same cell count cannot justify a nominal type change. The
+    # third candidate changes all contracts consistently, so it checks
+    # cold but cannot replace a published signature.
+    incompatible = (base.replace("fn(Left)", "fn(Right)"),
+                    base.replace(" #pure>", ">"),
+                    base.replace("arg>0", "arg>1").replace("v>0", "v>1")
+                        .replace("Some(inc)", "Some(other)"))
+    bad = changed.replace("Some(triple)", "Some(other)")
+    hosted = [ZERO, "live", source]
+    compiled = native(exe, source, tools)
+    source.write_text(bad)
+    error = batch(hosted, "", 1)[0]["diagnostics"][0]
+    assert error["code"] == "E0400" and bad[error["start"]:error["end"]] == "other"
+    for args in (hosted, [exe, "--live", source], compiled):
+        source.write_text(base)
+        with loan_session(args) as ask:
+            handle = ask("handle tick")["handle"]
+            assert handle == "@6" and ask("call @6 41")["value"] == 42
+            reply = ask("call pick")
+            assert not reply["ok"] and "value" not in reply and "handle" not in reply
+            for text in incompatible:
+                source.write_text(text)
+                row = ask("reload 1")
+                assert row["revision"] == 1 and row["error"].startswith("incompatible interface"), row
+                assert ask("call @6 41")["value"] == 42
+            # A scalar-only edit can retain the group. Adding a local
+            # signature in an earlier body moves both the synthetic IDs
+            # and the callback targets. Both dispatch sites must move too.
+            edits = ((base.replace("return 0;", "return 1;"), 42, 1),
+                     (moved, 42, 3), (changed, 123, 2), (base, 42, 3))
+            for rev, (text, result, emitted) in enumerate(edits, 1):
+                source.write_text(text)
+                row = ask(f"reload {rev}")
+                assert row["ok"] and row["revision"] == rev+1, row
+                if args == compiled:
+                    assert row["native_emitted"] == emitted and row["native_reused"] == 7-emitted, row
+                assert ask("call @6 41")["value"] == result
+                trap = ask("call @6 0")
+                guard = "#requires(n>0)"
+                start = text.index(guard, text.index("triple(" if text == changed else "inc("))
+                assert trap["trap"] == "T0004"
+                assert (trap["start"], trap["end"]) == (start, start+len(guard)), trap
+                if text == changed:
+                    source.write_text(bad)
+                    row = ask(f"reload {rev+1}")
+                    assert not row["ok"] and row["revision"] == rev+1, row
+                    diag = row["diagnostics"][0]
+                    assert all(diag[k] == error[k] for k in ("code", "start", "end")), diag
+                    assert ask("call @6 41")["value"] == result and ask("call @6 0") == trap
 
 
 def tagged_reload(exe, source, tools):
@@ -3085,6 +3174,7 @@ def exercise(exe, folder, tools):
     loan_reload(exe, source, tools)
     tagged_callbacks(exe, source, tools)
     tagged_reload(exe, source, tools)
+    inline_tag_reload(exe, source, tools)
     borrowed_values(exe, source, tools)
     borrowed_reload(exe, source, tools)
     thin_values(exe, source, tools)

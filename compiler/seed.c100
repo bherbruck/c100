@@ -1271,9 +1271,9 @@ bool callbackTag(i32 k) {
 i32 internTag(i32 a, i32 b, i32 t) {
     if (a<0 || b<0) {
         if (!tagPayload(a) || (b!=0 && !tagPayload(b))) { reject(500,t); }
-        // A named slot belongs to the checked interface. A live edit
-        // may replace its target, never the slot's signature identity.
-        if (liveMode() && ((a<0 && !alias(-a)) || (b<0 && !alias(-b)))) { reject(200,t); }
+        // Live slots also admit inline signatures. Their synthetic
+        // IDs are private to this generation. liveInterfaces compares
+        // declaration tokens and nativePlan groups dispatch with its sites.
         if (exportMode() || writingC() || importStream() || irTransform()) { reject(200,t); }
     }
     // Check each edge once, including context-inferred constructors.

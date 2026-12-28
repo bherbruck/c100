@@ -1019,8 +1019,9 @@ For [native live execution](seed-live-native.md), launch
 `bin/c100 live FILE --native /absolute/llc /absolute/ld` with regular
 executables. Calls from the command line accept scalars. Internal calls
 can also pass and return records and nested `Option` and `Result` values.
-Both live engines support [named thin callbacks](seed-live-native.md#thin-functions)
-inside tagged values and tagged fields inside records.
+Both live engines support [thin callbacks](seed-live-native.md#thin-functions)
+with named or inline signatures inside tagged values, including tagged
+fields in records.
 Add `--require-cert NAME CERT` to replay evidence at startup
 and on each reload before invoking the backend or linker. This also
 checks changes to the certificate alone. A compatible body edit compiles changed functions, reuses
