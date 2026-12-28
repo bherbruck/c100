@@ -31,7 +31,10 @@ Active entries include `requiredRule` when pinned. The in-memory
 constructor always issues the current rule. A pin to a legacy rule
 therefore requires a file with that legacy proof. A mismatch rejects
 the candidate, including when background work finishes after the file
-has changed. Each job checks its frozen inputs.
+has changed. Each job checks its frozen inputs. For a
+[byte predicate](predicate-certificate.md#requiring-an-expected-set),
+`FUNCTION@byte-predicate-v1=MASK` also checks the exact set of accepted
+bytes before publishing a file-backed or derived candidate.
 
 ## Several required functions
 

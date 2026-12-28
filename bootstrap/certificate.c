@@ -11,12 +11,12 @@
 
 /* Only the elaborated program supplies the goal. No name lookup, type,
  * axiom, source offset or verdict in the artifact can establish a premise. */
-enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, BISECT_ROWS=13, COMPARE_ROWS=20, MAX_ROWS=29 };
+enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, TOKENS=31, BISECT_ROWS=13, COMPARE_ROWS=20, MAX_ROWS=29 };
 /* Numeric tags are shared with the constructor and replay kernel. Each
  * family fixes the row count from its rule and typed goal. */
 typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
-    BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND, AFFINE
+    BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND, AFFINE, PREDICATE
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -95,7 +95,10 @@ static const RuleInfo rules[]={
         "integer-differences-v1","nonnegative-linear-v1"},
     [LOWER_BOUND]={"slice-bisect-v2","checked-slice-v1","bis",29,7,
         bisection_bounds,
-        "shared-slice-usize-v1","sorted-interval-induction-v1"}
+        "shared-slice-usize-v1","sorted-interval-induction-v1"},
+    [PREDICATE]={"byte-predicate-v1","checked-byte-v1","set",4,0,
+        "[\"byte-coverage\",\"exact-accepted-set\",\"termination\"]",
+        "unsigned-byte-v1","boolean-table-substitution-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -136,6 +139,7 @@ struct ProofData {
     bool signed_type, explicit_else;
     Node *subject;
     Affine *affine;
+    unsigned tokens,uses,token[TOKENS][2];
     ProofData *callee[CALLS];
     bool verified;
 };
@@ -998,8 +1002,77 @@ static bool affine_function(ProofGraph *g,Node *fn) {
     return true;
 }
 
+/* Pure total predicates on a single byte. The goal carries the expression
+ * in postfix order. Leaf comparisons retain their literal and operator.
+ * Both operands of && and || must be total, even on a skipped path.
+ * No predicate may invoke a callee with any other argument binding. */
+enum { P_AND=6, P_OR, P_NOT, P_CALL };
+static bool predicate_expr(ProofData *d,Node *n,Node **targets,unsigned depth) {
+    if (depth>=TOKENS || !n || !n->type || n->type->kind!=TY_BOOL) return false;
+    Node *x=d->subject->params;
+    unsigned k=0,value=0;
+    if (op(n,"&&") || op(n,"||")) {
+        k=op(n,"&&") ? P_AND : P_OR;
+        if (!predicate_expr(d,n->left,targets,depth+1) ||
+            !predicate_expr(d,n->right,targets,depth+1)) return false;
+    } else if (n->kind==N_UNARY && !strcmp(n->name,"!")) {
+        k=P_NOT;
+        if (!predicate_expr(d,n->left,targets,depth+1)) return false;
+    } else if (n->kind==N_CALL) {
+        if (d->uses>=CALLS || n->type_args || !n->left ||
+            (n->left->kind!=N_ID && n->left->kind!=N_DOT) ||
+            !n->left->binding || n->left->binding->kind!=N_FUNC ||
+            !ref(n->args,x) || n->args->next) return false;
+        k=P_CALL;
+        value=d->uses++;
+        targets[value]=n->left->binding;
+    } else {
+        while (k<6 && !op(n,comparisons[k])) ++k;
+        if (k==6 || !ref(n->left,x) || n->right->kind!=N_INT ||
+            !same_type(n->right->type,x->type) || n->right->value>255) return false;
+        value=(unsigned)n->right->value;
+    }
+    if (d->tokens>=TOKENS) return false;
+    d->token[d->tokens][0]=k;
+    d->token[d->tokens++][1]=value;
+    return true;
+}
+
+/* Intern completed definitions by resolved identity. Only previous
+ * vertices can be premises. A cycle or an unsupported child excludes
+ * the whole candidate, even if Boolean simplification could hide it. */
+static ProofData *predicate(ProofGraph *g,Node *fn,unsigned depth) {
+    if (!fn || !fn->module || !fn->name || !fn->body || fn->type_params ||
+        fn->generic_origin || fn->clauses || (fn->flags&F_ASYNC) ||
+        fn->type->elem->kind!=TY_BOOL || fn->type->effects.inferred ||
+        !fn->params || fn->params->next) return NULL;
+    Type *t=fn->params->type;
+    if (t->kind!=TY_INT || t->bits!=8 || t->is_signed) return NULL;
+    for (unsigned i=0;i<g->count;i++)
+        if (g->entries[i].subject==fn) return &g->entries[i];
+    if (depth>=FUNCTIONS || g->count>=FUNCTIONS) return NULL;
+    for (unsigned i=0;i<depth;i++) if (g->active[i]==fn) return NULL;
+    g->active[depth]=fn;
+    Node *stmt=fn->body->body,*targets[CALLS];
+    ProofData d={.subject=fn,.rule=PREDICATE,.width=8};
+    if (!stmt || stmt->kind!=N_RETURN || stmt->next ||
+        !predicate_expr(&d,stmt->left,targets,0)) return NULL;
+    for (unsigned i=0;i<d.uses;i++) {
+        d.callee[i]=predicate(g,targets[i],depth+1);
+        if (!d.callee[i]) return NULL;
+    }
+    if (g->count>=FUNCTIONS) return NULL;
+    g->entries[g->count]=d;
+    return &g->entries[g->count++];
+}
+
 static ProofData *reconstruct(ProofGraph *g,Node *fn) {
-    if (fn && fn->type->elem->kind==TY_BOOL) return slice_equality(g,fn);
+    if (fn && fn->type->elem->kind==TY_BOOL) {
+        ProofData *equal=slice_equality(g,fn);
+        if (equal) return equal;
+        memset(g,0,sizeof *g);
+        return predicate(g,fn,0);
+    }
     if (ordered_signature(fn)) {
         ProofData *ordered=ordered_function(g,fn,0);
         if (ordered) return ordered;
@@ -1026,6 +1099,7 @@ static unsigned rows(ProofData *d) {
 /* Unlike ordered calls, the equality proof has multiple rows per call. */
 static unsigned calls(ProofData *d) {
     if (d->rule==EQUAL) return 1;
+    if (d->rule==PREDICATE) return d->uses;
     return d->rule==COMPOSE ? rows(d) : 0;
 }
 
@@ -1042,6 +1116,23 @@ static uint32_t read_fact(void *data, unsigned id, const uint64_t *args) {
         if (args[0]==0) return d->width;
         if (args[0]==1) return d->divisor;
         if (args[0]==2) return d->rule;
+        if (d->rule==PREDICATE) {
+            if (args[0]==3) return d->tokens;
+            if (args[0]==4) return d->uses;
+            if (args[0]<5+2*d->tokens) {
+                unsigned index=(unsigned)args[0]-5;
+                return d->token[index/2][index%2];
+            }
+            /* A dependency supplies its checked 16-bit limbs for the
+             * same input. Never read a candidate or stale theorem. */
+            if (args[0]>=100 && args[0]<100+16*d->uses) {
+                unsigned index=(unsigned)args[0]-100;
+                ProofData *child=d->callee[index/16];
+                if (child->verified && child->rule==PREDICATE && child->width==8)
+                    return child->steps[(index/4)%4][index%4];
+            }
+            return UINT32_MAX;
+        }
         if (d->rule==AFFINE) {
             Affine *a=d->affine;
             const unsigned info[]={d->signed_type,a->arity,a->pres,a->ops,a->posts,a->result,rows(d)};
@@ -1339,6 +1430,33 @@ static int affine_goal(char *body,size_t space,ProofData *d) {
     return end<0 || (size_t)end>=space-n ? -1 : n+end;
 }
 
+static int predicate_goal(char *body,size_t space,ProofData *d) {
+    Node *fn=d->subject;
+    int n=snprintf(body,space,"forall x u8\nsignature %u %u %u\n",
+                   fn->flags,fn->type->effects.declared,fn->type->effects.inferred);
+    for (unsigned i=0;i<d->uses;i++) {
+        if (n<0 || (size_t)n>=space) return -1;
+        Node *f=d->callee[i]->subject;
+        int m=snprintf(body+n,space-n,"bind %u %s %s x\n",i,f->module->name,f->name);
+        if (m<0 || (size_t)m>=space-n) return -1;
+        n+=m;
+    }
+    if (n<0 || (size_t)n>=space) return -1;
+    int m=snprintf(body+n,space-n,"return bool postfix");
+    if (m<0 || (size_t)m>=space-n) return -1;
+    n+=m;
+    for (unsigned i=0;i<d->tokens;i++) {
+        unsigned k=d->token[i][0],v=d->token[i][1];
+        if (k<6) m=snprintf(body+n,space-n," x%s%u",comparisons[k],v);
+        else if (k==P_CALL) m=snprintf(body+n,space-n," call%u",v);
+        else m=snprintf(body+n,space-n," %s",k==P_AND ? "&&" : k==P_OR ? "||" : "!");
+        if (m<0 || (size_t)m>=space-n) return -1;
+        n+=m;
+    }
+    m=snprintf(body+n,space-n,"\ngoals byte-coverage exact-accepted-set termination\n");
+    return m<0 || (size_t)m>=space-n ? -1 : n+m;
+}
+
 static int unit_goal(char *header,const char *format,const char *module,const char *name,ProofData *d) {
     const RuleInfo *info=&rules[d->rule];
     int prefix=snprintf(header,CAP,
@@ -1355,6 +1473,9 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
     size_t space=CAP-prefix;
     int n;
     switch (d->rule) {
+    case PREDICATE:
+        n=predicate_goal(body,space,d);
+        break;
     case AFFINE:
         n=affine_goal(body,space,d);
         break;
@@ -1560,7 +1681,7 @@ static int goal(char *header,const char *format,const char *module,const char *n
         if (len<0 || len>=CAP-n) return -1;
         memcpy(header+n,part,len);
         n+=len;
-        if (child->rule==COMPOSE || child->rule==COMPARE) continue; /* signature already recorded */
+        if (child->rule==COMPOSE || child->rule==COMPARE || child->rule==PREDICATE) continue; /* signature already recorded */
         int extra=snprintf(header+n,CAP-n,"signature %u %u %u\n",
             fn->flags,fn->type->effects.declared,fn->type->effects.inferred);
         if (extra<0 || extra>=CAP-n) return -1;
@@ -1582,7 +1703,7 @@ static const char *slot(Context *c,ProofData *d,const char *path,const char *hea
     size_t n=strlen(d->cache)+40;
     char *file=arena_alloc(c,n);
     unsigned key=d->width*7+d->divisor;
-    if (calls(d) || d->rule==AFFINE) {
+    if (calls(d) || d->rule==AFFINE || d->rule==PREDICATE) {
         for (int i=0;i<length;i++) key=key*31+(unsigned char)header[i];
     } else if (d->rule!=QUOTIENT) {
         key+=d->signed_type;
@@ -1710,6 +1831,25 @@ typedef struct {
     unsigned checked, unsupported, rejected, failed;
 } CertificateBatch;
 
+/* A fixed-size exact set is also a publication policy. Bit x, counting
+ * from the least significant end, is one iff the function accepts x.
+ * Only expose this value after successful replay of the entire graph. */
+static void predicate_mask(ProofData *d,char out[65]) {
+    for (unsigned i=0;i<16;i++)
+        snprintf(out+4*i,5,"%04x",d->steps[3-i/4][3-i%4]);
+}
+
+static void predicate_report(FILE *out,ProofData *d) {
+    char mask[65];
+    predicate_mask(d,mask);
+    fprintf(out,",\"acceptedMask\":\"%s\",\"acceptedBytes\":[",mask);
+    unsigned count=0;
+    for (unsigned x=0;x<256;x++)
+        if (d->steps[x/64][(x/16)%4]&(1u<<(x%16)))
+            fprintf(out,"%s%u",count++ ? "," : "",x);
+    fputc(']',out);
+}
+
 /* Each root has an independent proof graph. The only shared state is
  * immutable tool code, a tool failure latch and reporting counters. */
 static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,const char *name,
@@ -1765,6 +1905,7 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
         }
         if (!supported && fn && !path)
             fprintf(out,",\"start\":%zu,\"end\":%zu",fn->span.start,fn->span.end);
+        if (d.rule==PREDICATE && !status) predicate_report(out,&d);
         if (d.rule==AFFINE && !status)
             fprintf(out,",\"operations\":%u,\"preconditions\":%u,\"postconditions\":%u",
                     d.affine->ops,d.affine->pres,d.affine->posts);
@@ -1856,7 +1997,16 @@ int certificate_coverage(Context *c) {
     return fflush(stdout) || ferror(stdout) ? 2 : rc;
 }
 
+static const char *pinned_set(const char *name) {
+    const char *base=rules[PREDICATE].name;
+    size_t n=strlen(base);
+    if (strncmp(name,base,n) || name[n]!='=') return NULL;
+    const char *mask=name+n+1;
+    return strlen(mask)==64 && strspn(mask,"0123456789abcdef")==64 ? mask : NULL;
+}
+
 bool certificate_rule(const char *name) {
+    if (pinned_set(name)) return true;
     for (size_t i=1;i<sizeof rules/sizeof *rules;++i)
         if (rules[i].name && !strcmp(name,rules[i].name)) return true;
     return false;
@@ -1872,7 +2022,13 @@ static int check_one(Context *c,const char *name,const char *path,const char *ru
     int rc=execute(c,&graph,path,path!=NULL,NULL,kernel,constructor);
     /* Only replay knows which rule was actually discharged. A legacy
      * artifact can establish less than a newly reconstructed goal. */
-    if (!rc && rule && strcmp(rule,rules[root->rule].name)) return 1;
+    if (!rc && rule && strcmp(rule,rules[root->rule].name)) {
+        const char *wanted=pinned_set(rule);
+        if (root->rule!=PREDICATE || !wanted) return 1;
+        char actual[65];
+        predicate_mask(root,actual);
+        if (strcmp(actual,wanted)) return 1;
+    }
     return rc;
 }
 

@@ -35,9 +35,10 @@ version, fails the check. Without a pin the artifact selects any
 compatible rule. Unknown rule names and repeated functions, including
 a mix of pinned and unpinned requests for one name, are usage errors.
 
-This option checks the rule used in replay. To require a particular
-predicate, divisor or byte order, inspect the reconstructed claim and
-retain that artifact separately. A rule alone guarantees neither caller
+A [byte predicate](predicate-certificate.md#requiring-an-expected-set) can
+also require the exact accepted set with `FUNCTION@byte-predicate-v1=MASK`.
+For other claims such as a particular divisor or byte order, inspect
+the reconstructed claim and retain that artifact separately. A rule alone guarantees neither caller
 safety nor the correctness of the executable.
 
 ## Requiring several functions together
