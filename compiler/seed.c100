@@ -10095,7 +10095,7 @@ void irWidth(i32 n) { irByte(105); irNum(n); }
 void irType(i32 k) {
     if (floatType(k)) { irWidth(floatWidth(k)); return; }
     if (enumType(k)) { /* i32 */ irChars(105051050); return; }
-    if (k < 0 && !closure(k) && !callbackRef(k) && !asyncDecl(-k)) { /* ptr */ irChars(112116114); return; }
+    if (irThin(k)) { /* ptr */ irChars(112116114); return; }
     if (irAggregate(k)) { i32 size = irCells(k); /* ptr */ irChars(112116114); return; }
     if (sliceType(k)) { i32 ty = irSliceItem(k); /* { ptr, i64 } */ irChars(123032112); irChars(116114044); irChars(32105054); irChars(52032125); return; }
     if (k == VOID) { /* void */ irChars(118111105); irChars(100000000); return; }
@@ -10603,8 +10603,15 @@ i32 irBinary(i32 t, i32 ty, i32 a, i32 b) {
 // Boolean. Smaller scalar encodings occupy the low bits, with zeroes
 // above. Addresses never escape. A caller gives each by-value parameter
 // private storage and supplies a separate output buffer for aggregate results.
-#pure bool irFieldType(i32 k) {
+// Every code pointer in an aggregate is a checked thin function.
+// Borrowed callbacks and closures also require an environment.
+bool irThin(i32 k) {
+    return k < 0 && !closure(k) && !callbackRef(k) && !asyncDecl(-k);
+}
+
+bool irFieldType(i32 k) {
     if (arrayType(k)) { k = arrayElement(k); }
+    if (k < 0) { return irThin(k); }
     return floatType(k) || tagged(k) || recordType(k) || enumType(k) || k == BOOL || integerWidth(k) != 0;
 }
 
@@ -10670,6 +10677,10 @@ i32 irOwned(i32 t, i32 depth) {
 
 void irWriteCell(i32 dst, i32 ty, i32 value) {
     if (irAggregate(ty)) { irCopy(dst,value,ty); return; }
+    if (irThin(ty)) {
+        /* store ptr  */ irChars(115116111); irChars(114101032); irChars(112116114); irChars(32000000); irRef(value); /* , ptr  */ irChars(44032112); irChars(116114032); irRef(dst); irByte(10);
+        return;
+    }
     i32 wide = value;
     if (integerWidth(storageKind(ty)) != 64 && integerWidth(storageKind(ty)) != -64) {
         wide = irFresh();
@@ -10680,6 +10691,11 @@ void irWriteCell(i32 dst, i32 ty, i32 value) {
 
 i32 irReadCell(i32 ptr, i32 ty) {
     if (irAggregate(ty)) { return ptr; }
+    if (irThin(ty)) {
+        i32 fnptr = irFresh();
+        irDef(fnptr); /* load ptr, ptr  */ irChars(108111097); irChars(100032112); irChars(116114044); irChars(32112116); irChars(114032000); irRef(ptr); irByte(10);
+        return fnptr;
+    }
     i32 wide = irFresh();
     irDef(wide); /* load i64, ptr  */ irChars(108111097); irChars(100032105); irChars(54052044); irChars(32112116); irChars(114032000); irRef(ptr); irByte(10);
     if (integerWidth(storageKind(ty)) == 64 || integerWidth(storageKind(ty)) == -64) { return wide; }
@@ -10797,7 +10813,7 @@ i32 irFieldAddress(i32 t, i32 depth) {
 }
 
 // Tags use a full discriminant cell followed by the larger payload.
-#pure bool irPayload(i32 ty) { return irFieldType(ty); }
+bool irPayload(i32 ty) { return irFieldType(ty); }
 
 // All aggregate transfers copy the complete layout. Zero the inactive
 // tail so moving a smaller variant never reads uninitialized memory.

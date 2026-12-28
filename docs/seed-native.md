@@ -69,9 +69,12 @@ trap intervals with the interpreter at both optimization levels.
 The direct path accepts `Option<T>`, `Result<T,E>`, their constructors,
 two-arm `match` statements and postfix `?`. Payloads can be scalars
 (including binary32 and binary64), supported arrays and records, or
-other tagged values. A record can also hold a tagged field. Unsupported
-payloads such as an array of callbacks produce E0700, even in an unused
-alias. The existing type, ownership and proof checks apply.
+other tagged values. A record can also hold a tagged field. Thin
+function pointers can be stored in arrays, records and typed payloads.
+The [dispatch example](../examples/seed_dispatch.c100) copies a table
+of function pointers. Indirect calls evaluate and bounds-check the
+target before evaluating arguments. The existing type, ownership and
+proof checks apply.
 
 Each value uses a discriminant cell followed by space for its largest
 payload. Constructors initialize unused cells to zero. A match evaluates

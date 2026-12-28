@@ -284,7 +284,38 @@ def deep(n):
     return f"module deep;{decl}i32 main(){{auto value={init};return {field};}}"
 
 
+DISPATCH = """module dispatch;
+type Op=fn(i32)->i32;
+type T=Option<Result<i32,Op[2]>>;
+struct Table { Op x; Op[2] ops; };
+i32 dec(i32 a){return a-1;}
+i32 inc(i32 a){return a+1;}
+T pack(Table t){return Some(Err(t.ops));}
+i32 apply(slice<Op> ops, i32 x){return ops[1](x);}
+i32 main(){
+ Table table=Table{x:inc,ops:[inc,dec]};
+ T result0=pack(table);
+ Table other=table;
+ other.x=dec;
+ other.ops[1]=inc;
+ #check(other.x(8)==7 && table.x(8)==9 && table.ops[1](8)==7);
+ #check(apply(view(other.ops,0,2),8)==9);
+ match(result0){
+   Some(payload)=>{
+     match(payload){
+       Ok(code)=>{return code;}
+       Err(funcs)=>{return funcs[1](43);}
+     }
+   }
+   None=>{return 1;}
+ }
+}
+"""
+
+
 def fixtures():
+    yield "nested_dispatch", DISPATCH, 42
+    yield "invalid_index", DISPATCH.replace("ops[1](x)", "ops[2](1/0)"), ("T0006", "ops[2]")
     yield "tags", TAGS, 42
     yield "tag_flow", TAG_FLOW, 42
     yield "tag_bits", TAG_BITS, 42
@@ -348,14 +379,14 @@ def reject(folder, env):
         ("E0400", TAG_FLOW.replace("Err(e)=>{break;}", "Ok(e)=>{break;}")),
         ("E0400", TAGS.replace("Result<i32[5], i32[3]>", "Result<i32[5], i32[2]>")),
         ("E0500", "module bad;type T=Option<slice<u8>>;i32 main(){return 0;}"),
-        ("E0700", "module bad;type Op=fn(i32)->i32;type T=Option<Result<i32,Op[2]>>;i32 main(){return 0;}"),
+        ("E0400", DISPATCH.replace("Some(Err(t.ops))", "Some(Err([1,2]))")),
         ("E0400", "module wrong;struct R{f32 x;};i32 main(){R r=R{x:true};return 0;}"),
-        ("E0700", "module unused;type Op=fn(i32)->i32;struct Unused{Op[2] ops;};i32 main(){return 0;}"),
+        ("E0400", DISPATCH.replace("ops:[inc,dec]", "ops:[1,2]")),
         ("E0200", "module big;struct TooBig{u8[256] data;bool b;};i32 main(){return 0;}"),
         ("E0400", FIELDS.replace("x:[20,40,41]", "x:[20,40]")),
         ("E0400", FIELDS.replace("Sheet a=make(r)", "const Sheet a=make(r)")),
         ("E0500", FIELDS.replace("v[1]=v[0]+1;", "a.tail=0;v[1]=v[0]+1;")),
-        ("E0700", "module unused;type Op=fn(i32)->i32;struct Unused{Op x;};i32 main(){return 0;}"),
+        ("E0400", DISPATCH.replace("x:inc,ops:", "x:true,ops:")),
         ("E0200", wide("auto another=block;")),
         ("E0200", wide().replace("Row d;", "Row d;bool tail;")),
         ("E0200", deep(33)),
@@ -379,7 +410,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="record values ") as tmp:
         compare(Path(tmp), env)
         reject(Path(tmp), env)
-    print("Seed LLVM record copies, nested array fields, bounded layouts, traps and unsupported fields passed")
+    print("Seed LLVM record copies, nested array fields, bounded layouts, traps and typed dispatch passed")
 
 
 if __name__ == "__main__":

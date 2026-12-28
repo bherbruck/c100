@@ -185,6 +185,7 @@ i32 main(){{
 
 
 def cases():
+    yield "dispatch", "module example;i32 f(){return 42;} i32 main(){auto a=[f];return a[0]();}", 42
     yield "copy", COPY, 42
     yield "widths", widths(), 42
     yield "tables", tables(), 42
@@ -252,7 +253,7 @@ def rejection(folder, env):
         ("E0400", "i32 main(){const auto a=[1];a[0]=2;return 0;}"),
         ("E0400", "i32 main(){i32[1] a=[1];bool b=false;return a[b];}"),
         ("E0401", "i32 main(){u8[1] bytes=[256];return 0;}"),
-        ("E0700", "i32 f(){return 0;} i32 main(){auto a=[f];return a[0]();}"),
+        ("E0400", "i32 f(){return 0;} i32 main(){auto a=[f];a[0]=42;return 0;}"),
         ("E0600", "#pure void bad(slice_mut<u8> x){x[0]=1;}i32 main(){return 42;}"),
         ("E0500", "slice<u8> bad(slice<u8> x){return x;}i32 main(){return 42;}"),
         ("E0500", "i32 main(){f64[1] a=[1];auto v=view(a,0,1);a[0]=2;return cast<i32>(v[0]);}"),

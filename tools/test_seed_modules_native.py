@@ -169,6 +169,30 @@ def project(folder, cc, stream, tools):
     print("Directory imports, installed library, identities and project lock checks passed")
 
 
+def applications(folder, stream, tools):
+    root = BUILD.parent
+    # Explicit list so a regression in the backend cannot silently
+    # remove an example from the differential suite.
+    cases = """
+        base64 binary callback chunked compress count csv_fields finite fuzz
+        generics http json_encode json_members json_pointer json_tokens ledger
+        memory message midpoint modules positions quarter ratios seed_arrays
+        seed_dispatch seed_enums seed_library seed_mutable seed_nested seed_slices seed_structs
+        seed_tags unicode url ws network/scripted
+    """.split()
+    for name in cases:
+        src = root / "examples" / (name+".c100")
+        reference = command([ZERO, "run", src, "--print-result"])
+        assert reference == (b"42\n" if name == "callback" else b"0\n"), name
+        ir = command(["/bin/sh", "-c",
+                      'exec "$1" --project-print-result < "$2" 3< "$3" 4< "$4"',
+                      "example", stream, src, src.parent, root])
+        for level in (0, 2):
+            _, program = compile_module(folder, "program", ir, level, tools)
+            assert command([program]) == reference, (name, level)
+    print(f"Standalone LLVM matched the interpreter on {len(cases)} applications at O0/O2")
+
+
 def main():
     tools = tool_env()
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
@@ -178,6 +202,7 @@ def main():
         _, stream = compile_module(folder, "stream", ir, 0, tools)
         exercise(folder, SEEDS, stream, tools)
         project(folder, SEEDS[-1], stream, tools)
+        applications(folder, stream, tools)
 
 
 if __name__ == "__main__":
