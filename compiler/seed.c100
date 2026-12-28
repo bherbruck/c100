@@ -65,6 +65,7 @@ const i32 THEOREM = 53;
 const i32 PROOF_EXPR = 54;
 const i32 LAMBDA_HEAD = 55;
 const i32 LAMBDA_TAIL = 56;
+const i32 DESTINATION = 57;
 const i32 CONV_BASE = 8192;
 
 // Additional indexed banks hold relative path bytes, visibility and
@@ -875,8 +876,26 @@ i32 readType() {
     return k;
 }
 
+// Each explicit list belongs to a single literal. Keep that identity
+// even when the environment is copied to another auto binding.
+i32 firstCapture(i32 s) {
+    if (kind(s) != FN) { return 0; }
+    i32 cap = io_get(ARITY, s + 1) + 2;
+    if (kind(cap - 1) != 91) { return 0; }
+    if (kind(cap) == 38) { return cap + 1; }
+    return cap;
+}
+
+i32 nextCapture(i32 cap) {
+    if (kind(cap + 1) != 44) { return 0; }
+    if (kind(cap + 2) == 38) { return cap + 3; }
+    return cap + 2;
+}
+
+bool closure(i32 k) { return k < 0 && firstCapture(-k) != 0; }
+
 i32 firstType(i32 s) {
-    if (kind(s) == FN) { return io_get(ARITY, s + 1) + 2; }
+    if (kind(s) == FN) { return io_get(LINK, s + 1); }
     if (alias(s)) { return s + 4; }
     return s + 2;
 }
@@ -931,7 +950,8 @@ void recordCall(i32 edge, i32 target) {
         i32 key = reg(CURRENT) + 1;
         set(OPERAND, key, io_get(OPERAND, key) + 1);
     }
-    if (!directName(target)) {
+    // A concrete closure can be copied but never rebound.
+    if (!directName(target) && !closure(-s)) {
         includeEffects(reg(CURRENT), declaredBound(s));
         return;
     }
@@ -946,6 +966,7 @@ void recordCall(i32 edge, i32 target) {
 // elements must have exactly the same signature, contracts and flags.
 void conversion(i32 t, i32 want) {
     i32 ty = valueType(t);
+    if (closure(ty) || closure(want)) { reject(400, t); }
     if (sequence(want) && sequence(ty)) {
         if (element(ty) >= 0 || element(want) >= 0 ||
             arrayType(ty) != arrayType(want) || mutableSlice(ty) != mutableSlice(want) ||
@@ -1176,6 +1197,7 @@ i32 newTemp(i32 k) {
     if (arrayType(k)) { x = x + arrayLength(k) * cells(arrayElement(k)); }
     if (sliceType(k)) { x = x + 1; }
     if (tagged(k)) { x = x + tagCells(k); }
+    if (closure(k)) { x = x + io_get(SYMBOL, -k + 1); }
     if (x > 1024) { reject(200, at()); }
     save(TEMP, x);
     typeName(k);
@@ -1356,7 +1378,7 @@ i32 arrayLiteral() {
     i32 n = 0;
     while (true) {
         i32 item = tree(1);
-        if (sliceType(valueType(item))) { reject(500, item); }
+        if (sliceType(valueType(item)) || closure(valueType(item))) { reject(500, item); }
         n = n + 1;
         if (head == 0) { head = item; }
         else { set(NEXT, last, item); }
@@ -1401,7 +1423,7 @@ bool via(i32 path, i32 ancestor) {
     return false;
 }
 
-// Each use of a named slice must spell its identifier. Cache
+// Each use of a named slice or closure must spell its identifier. Cache
 // the last possible use in the binding's otherwise unused type-name
 // slot. A later same-spelled field can only extend the loan. In a loop,
 // a use earlier in the outermost body may be reached again next trip.
@@ -1410,7 +1432,7 @@ i32 lastUse(i32 s) {
     if (last != 0) { return last; }
     last = io_get(VALUE, reg(CURRENT) + 1);
     while (last > s && (kind(last) != ID || equal(last, s) == 0)) {
-        // No use in a captureless function can refer to an outer loan.
+        // Neither slices nor closures can be captured by another literal.
         // Skip nested bodies only. The current lambda starts before s.
         if (kind(last) == 125) {
             i32 first = io_get(TYPE_BINDING, last);
@@ -1420,6 +1442,27 @@ i32 lastUse(i32 s) {
     }
     set(TYPE_BINDING, s, last);
     return last;
+}
+
+// Only auto locals can store a closure. A copy keeps every shared
+// capture of its literal live until that copy's own last use.
+void checkShared(i32 source, i32 node) {
+    if (reg(LAMBDA_HEAD) == 0) { return; }
+    i32 from = at();
+    if (reg(LOOPS) != 0) { from = reg(OUTER_LOOP); }
+    i32 local = reg(SCOPE);
+    while (local != source && local != 0) {
+        i32 tag = io_get(SYMBOL, local);
+        if ((tag == ID || tag == CONST) && closure(bindingType(local))) {
+            i32 cap = firstCapture(-bindingType(local));
+            while (cap != 0) {
+                if (kind(cap - 1) == 38 && io_get(LEFT, cap) == source &&
+                    lastUse(local) >= from) { reject(500, node); }
+                cap = nextCapture(cap);
+            }
+        }
+        local = io_get(LINK, local);
+    }
 }
 
 const i32 READ = 0;
@@ -1592,12 +1635,52 @@ i32 variant(i32 t) {
     return t;
 }
 
-// A lambda parameter cannot shadow a visible local. No enclosing local
-// enters the body scope. Queue the definition exactly once, even for
+void captureError(i32 code, i32 cap) {
+    if (kind(cap - 1) == 38) { fail(code, start(cap - 1), finish(cap)); }
+    reject(code, cap);
+}
+
+// Bind each source in the enclosing scope, before switching to the
+// literal's own module scope. Only declarations inside the enclosing
+// function (including parameters and its own captures) are local.
+void bindCaptures(i32 s) {
+    i32 cap = firstCapture(s);
+    i32 size = 0;
+    while (cap != 0) {
+        i32 source = lookup(cap);
+        if (source == 0) { captureError(301, cap); }
+        i32 tag = io_get(SYMBOL, source);
+        if ((tag != ID && tag != CONST) || source <= io_get(ARITY, reg(CURRENT) + 1) ||
+            source >= cap) { captureError(400, cap); }
+        i32 ty = bindingType(source);
+        if (mutableSlice(ty) || closure(ty)) { captureError(500, cap); }
+        if (sliceType(ty) || tagged(ty)) { captureError(200, cap); }
+        if (kind(cap - 1) == 38 && source == reg(DESTINATION)) { captureError(500, cap); }
+        if (arrayType(ty)) {
+            if (kind(cap - 1) == 38) { captureError(200, cap); }
+            checkAccess(source, cap, READ, cap);
+        }
+        i32 prior = firstCapture(s);
+        while (prior != cap) {
+            if (io_get(LEFT, prior) == source) { captureError(302, cap); }
+            prior = nextCapture(prior);
+        }
+        set(LEFT, cap, source);
+        set(VALUE, cap, ty);
+        size = size + tagCells(ty);
+        if (size > 256) { captureError(200, cap); }
+        cap = nextCapture(cap);
+    }
+    set(SYMBOL, s + 1, size);
+}
+
+// A lambda parameter cannot shadow a visible local. Only explicit captures
+// enter the body scope. Queue the definition exactly once, even for
 // literals in a short-circuited operand or a nested lambda.
 i32 lambdaValue(i32 t) {
     i32 s = io_get(LEFT, t);
     if (s == 0 || reg(CLAUSE) != 0) { reject(400, t); }
+    bindCaptures(s);
     i32 p = firstType(s);
     i32 count = io_get(ARITY, s);
     while (count > 0) {
@@ -1889,7 +1972,8 @@ i32 call(i32 t) {
     i32 target = io_get(LEFT, t);
     i32 s = -valueType(target);
     i32 callee = 0;
-    if (!directName(target)) { callee = emit(target, -s); }
+    i32 cap = firstCapture(s);
+    if (cap != 0 || !directName(target)) { callee = emit(target, -s); }
     i32 param = firstType(s);
     i32 arg = io_get(RIGHT, t);
     while (arg != 0) {
@@ -1900,9 +1984,16 @@ i32 call(i32 t) {
     }
     i32 dest = 0;
     if (valueType(t) != VOID) { dest = newTemp(valueType(t)); }
-    if (callee == 0) { functionName(s); } else { temp(callee); }
+    if (callee == 0 || cap != 0) { functionName(s); } else { temp(callee); }
     put(40);
     arg = io_get(RIGHT, t);
+    while (cap != 0) {
+        if (kind(cap - 1) == 38) { put(42); }
+        temp(callee); put(46); variable(cap);
+        if (arrayType(valueType(cap))) { put(46); put(100); }
+        cap = nextCapture(cap);
+        if (cap != 0 || arg != 0) { put(44); }
+    }
     while (arg != 0) {
         temp(io_get(OPERAND, arg));
         arg = io_get(NEXT, arg);
@@ -2138,6 +2229,39 @@ i32 tryValue(i32 t) {
     return dest;
 }
 
+// Each anonymous environment type is local to the block that creates
+// it. Shared fields point at the original binding. The implementation
+// receives typed, read-only values so no pointer can leave this scope.
+i32 environment(i32 s) {
+    i32 cursor = at();
+    lambdaHeader(s, 0);
+    line();
+    save(CURSOR, cursor);
+    /* typedef struct{ */ chars(116121112); chars(101100101); chars(102032115);
+    chars(116114117); chars(99116123);
+    i32 cap = firstCapture(s);
+    while (cap != 0) {
+        bool shared = kind(cap - 1) == 38;
+        if (shared) { /* const  */ chars(99111110); chars(115116032); }
+        typeName(valueType(cap));
+        if (shared) { put(42); }
+        variable(cap); line();
+        cap = nextCapture(cap);
+    }
+    put(125); signatureName(s); line();
+    i32 v = newTemp(-s);
+    put(123);
+    cap = firstCapture(s);
+    while (cap != 0) {
+        if (kind(cap - 1) == 38) { put(38); }
+        variable(io_get(LEFT, cap));
+        cap = nextCapture(cap);
+        if (cap != 0) { put(44); }
+    }
+    put(125); line();
+    return v;
+}
+
 i32 atom(i32 t) {
     i32 k = kind(t);
     i32 ty = valueType(t);
@@ -2158,6 +2282,7 @@ i32 atom(i32 t) {
         put(114); line();
         return v;
     }
+    if (k == FN && closure(ty)) { return environment(-ty); }
     if (k == ID || k == FN) {
         i32 s = io_get(LEFT, t);
         i32 tag = io_get(SYMBOL, s);
@@ -4411,7 +4536,8 @@ i32 statement() {
             if (kind(base) != ID && !temporary) { reject(400, target); }
             i32 s = borrowPath(base);
             if (io_get(SYMBOL, s) != ID) { reject(400, target); }
-            if (sliceType(valueType(base))) {
+            checkShared(s, target);
+            if (sliceType(valueType(base)) || closure(valueType(base))) {
                 if (access == 0) {
                     while (peek() != 59 && peek() != 0) { advance(); }
                     fail(500, start(target), finish(at()));
@@ -4427,7 +4553,11 @@ i32 statement() {
             // Hold the destination address through RHS evaluation.
             i32 outer = reg(HELD);
             if (sequence(valueType(base))) { hold(base, RESERVE); }
+            // Scalar and record destinations can also be borrowed by
+            // a literal on the RHS. Assignment is a statement only.
+            save(DESTINATION, s);
             i32 v = expression(valueType(target));
+            save(DESTINATION, 0);
             if (provingLoop()) {
                 // A store changes no length. The graph records immutable
                 // snapshots of reads and never assumes any current element.
@@ -4555,6 +4685,26 @@ void hostParameter() {
     declare(t, ID, first, t);
 }
 
+// Inferred arrays may have a block-local wrapper typedef. Only their
+// typed element buffers cross the C function boundary. Recreate the
+// immutable array value in the callee's own type scope.
+void captureArrays(i32 s) {
+    i32 cap = firstCapture(s);
+    while (cap != 0) {
+        i32 ty = valueType(cap);
+        if (arrayType(ty)) {
+            ensureSequence(ty);
+            typeName(ty); variable(cap); line();
+            /* for(int i=0;i< */ chars(102111114); chars(40105110); chars(116032105);
+            chars(61048059); chars(105060000); num(arrayLength(ty));
+            /* ;++i) */ chars(59043043); chars(105041000);
+            variable(cap); /* .d[i]=d */ chars(46100091); chars(105093061); put(100);
+            num(cap); /* [i] */ chars(91105093); line();
+        }
+        cap = nextCapture(cap);
+    }
+}
+
 void functionBody(i32 s, i32 k, i32 count) {
     save(CURRENT, s);
     save(TEMP, 0);
@@ -4567,6 +4717,10 @@ void functionBody(i32 s, i32 k, i32 count) {
     /* {p( */ chars(123112040);
     position(start(io_get(ARITY, s + 1))); put(44);
     position(finish(io_get(VALUE, s + 1))); put(41); line();
+    if (firstCapture(s) != 0) {
+        save(TEMP, io_get(SYMBOL, s + 1));
+        captureArrays(s);
+    }
     contracts(s, count);
     loopStart(s);
     i32 returns = block();
@@ -5255,20 +5409,31 @@ i32 enqueueInstance(i32 s, i32 depth, i32 bucket, i32 site) {
     return item;
 }
 
-// Both prototypes and definitions have ordinary C99 file scope. Reuse
-// the named function parameter checks when binding the definition.
+// Hidden capture parameters precede the ordinary source parameters.
+// The prototype and definition share this exact typed interface.
 void lambdaHeader(i32 s, i32 pass) {
     typeName(io_get(SYMBOL, s));
     functionName(s);
     put(40);
     save(CURSOR, firstType(s));
+    i32 cap = firstCapture(s);
+    while (cap != 0) {
+        if (pass == 1) { declare(cap, CONST, cap, cap); }
+        i32 ty = valueType(cap);
+        if (arrayType(ty)) {
+            /* const  */ chars(99111110); chars(115116032);
+            typeName(arrayElement(ty)); put(42); put(100); num(cap);
+        } else { typeName(ty); variable(cap); }
+        cap = nextCapture(cap);
+        if (cap != 0 || io_get(ARITY, s) != 0) { put(44); }
+    }
     i32 i = 0;
     while (i < io_get(ARITY, s)) {
         if (i != 0) { expect(44); put(44); }
         parameter(pass, i + 1);
         i = i + 1;
     }
-    if (i == 0) { typeName(VOID); }
+    if (i == 0 && firstCapture(s) == 0) { typeName(VOID); }
     put(41);
     save(CURSOR, io_get(PUBLIC, s + 1));
 }
@@ -5281,10 +5446,20 @@ i32 declareLambda(i32 parent) {
     i32 t = at();
     advance();
     if (peek() == 91) {
-        if (kind(at() + 1) == 93) { reject(100, at() + 1); }
-        reject(200, t);
+        advance();
+        i32 fields = 0;
+        while (true) {
+            if (peek() == 38) { advance(); }
+            expect(ID);
+            fields = fields + 1;
+            if (fields > 64) { reject(200, t); }
+            if (peek() != 44) { break; }
+            advance();
+        }
+        expect(93);
     }
     expect(40);
+    i32 paramsStart = at();
     i32 count = 0;
     if (peek() != 41) {
         while (true) {
@@ -5327,9 +5502,15 @@ i32 declareLambda(i32 parent) {
     set(TYPE_BINDING, s, reg(SCOPE));
     set(LEFT, t, s);
     set(VALUE, t, -s);
-    signatureType(s);
-    lambdaHeader(s, 0);
-    line();
+    set(LINK, s + 1, paramsStart);
+    if (firstCapture(s) == 0) {
+        signatureType(s);
+        lambdaHeader(s, 0);
+        line();
+    } else {
+        // Field types are only known when the enclosing body is checked.
+        save(CURSOR, body);
+    }
     return s;
 }
 
@@ -5341,7 +5522,9 @@ void lambdaBodies() {
         save(SOURCE_BASE, io_get(VALUE, m));
         save(SCOPE, io_get(TYPE_BINDING, s));
         lambdaHeader(s, 1);
+        i32 visible = reg(TYPE_COUNT);
         functionBody(s, io_get(SYMBOL, s), io_get(ARITY, s));
+        save(TYPE_COUNT, visible);
         s = io_get(LINK, s);
     }
 }

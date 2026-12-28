@@ -1,4 +1,6 @@
-# Captureless lambdas in the self-hosted compiler
+# Lambdas in the self-hosted compiler
+
+## Thin functions
 
 Stages 1–3 accept a lambda with no capture list as a thin function
 value. A literal can be called immediately, passed to a function,
@@ -19,7 +21,7 @@ i32 main() {
 }
 ```
 
-A lambda sees the defining module's names, imported public declarations
+A captureless lambda sees the defining module's names, imported public declarations
 and any concrete generic type arguments. A parameter cannot shadow a
 visible binding. Outer local values are unavailable inside the body.
 Passing a slice explicitly observes the usual loan checks. A `break`
@@ -33,11 +35,60 @@ has an unrestricted bound. Use a typed `#pure` slot to preserve that
 guarantee. A lambda has no declared preconditions or postconditions, so
 it cannot supply a slot requiring them.
 
+## Explicit captures
+
+Stages 1–3 also run the complete [callables example](../examples/callables.c100).
+An explicit list creates a local closure. Capture `x` to keep its value
+at construction or `&x` to share the original binding read-only. Both
+forms are immutable inside the body. Each nested literal must name
+its own captures.
+
+```c100
+module capture_example;
+#pure i32 main() {
+    i32 scale = 6;
+    i32 bias = 2;
+    auto add = fn[scale, &bias](i32 n) -> i32 { return n * scale + bias; };
+    auto copy = add;
+    scale = 7;
+    #check(copy(6) == 38);
+    bias = 0;
+    return scale * 6;
+}
+```
+
+Here both closures keep the value 6. The assignment to `bias` must
+follow the final use of either closure. As with slices, the seed uses
+a conservative lexical last-use scan. A later occurrence in another
+branch can extend a loan. A use earlier in a loop can recur on the
+next iteration. A shared capture also conflicts with a write in
+progress, including a literal on the right of that same assignment.
+
+Call a closure immediately or bind it to an `auto` or `const auto`
+local. A copy retains the identity of its literal and every shared
+loan. The seed follows the known body for effect inference, including
+calls through copies in `#pure` functions. Creating the closure does
+not call its body. Rebinding a closure, capturing it again, returning
+it, storing it in an aggregate or converting it to a thin callback
+is rejected.
+
+The generated C99 environment is a block-local struct with one typed
+field per capture. Copy fields are initialized at the literal. Shared
+fields hold pointers to the enclosing bindings. Calls pass the field
+values to a file-scope function using hidden typed parameters. For an
+array snapshot the callee receives a read-only element buffer and
+copies it into its own array wrapper. No heap or host bridge is needed.
+
 ## Boundaries
 
-- The seed rejects explicit copy and shared captures with `E0200`.
-  The [callables example](../examples/callables.c100) runs through
-  `double_it` in the seed test. Its first `fn[factor]` needs stage zero.
+- Capture scalar values, enums, records and thin callbacks by copy
+  or shared reference. Fixed arrays support copying. The seed rejects
+  directly captured shared arrays, read-only slices and tagged values
+  with `E0200`. Mutable slices and closures cannot be captured.
+- A literal can have at most 64 captures totaling at most 256 value
+  cells. Shared fields count at the size of their contents. Environment
+  temporaries and hidden parameters count toward the existing 1,024
+  temporary budget per function.
 - The seed permits up to 64 parameters and 32 nested literals. Each
   literal uses three additional cells in the shared token arena, including
   each concrete generic instance. Exceeding these limits gives `E0200`.

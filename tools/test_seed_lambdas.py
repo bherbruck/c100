@@ -1,4 +1,4 @@
-"""Differential tests for captureless lambdas in the self-hosted profile."""
+"""Differential tests for thin and capturing lambdas in the self-hosted profile."""
 import json
 import os
 from pathlib import Path
@@ -174,12 +174,139 @@ INVALID = {
 }
 
 
+def check_captures(src, out):
+    compare(src, out, BASE + """
+enum Mode { Minus, Plus };
+struct Entry { i32 value; Pure step; };
+T snapshot<T>(T value){return fn[value]()->T{return value;}();}
+#pure i32 calculate(i32 x, Pure apply){
+    const i32 add=1;
+    auto f=fn[x,add,apply](i32 y)->i32{return apply(x+y)+add;};
+    auto copy=f;
+    x=99;
+    return copy(10);
+}
+i32 main(){
+    #check(calculate(30,inc)==42);
+    auto e=Entry{value:41,step:inc};
+    auto op=Mode.Plus;
+    auto f=fn[e,&op]()->i32{
+        if(op==Mode.Plus){return e.step(e.value);}
+        return 0;
+    };
+    auto copy=f;
+    e.value=17;
+    #check(copy()==42);
+    op=Mode.Minus;
+    #check(snapshot::<u8>(42)==42 && snapshot::<i32>(42)==42);
+    i32 sum=0;
+    while(sum<42){
+        auto next=fn[sum]()->i32{return fn[&sum]()->i32{return sum+1;}();};
+        sum=next();
+    }
+    const auto saved=fn[&sum]()->i32{return sum;};
+    {auto last=saved; #check(last()==42);}
+    sum=7;
+    fn[sum]()->void{#check(sum==7);}();
+    return 42;
+}
+""")
+    compare(src, out, BASE + """
+i32 main(){
+    auto words=[40,41];
+    auto steps=[inc,inc];
+    auto copy=fn[words,steps](usize i)->i32{return steps[i](words[i]);};
+    words[1]=2;
+    steps[1]=fn(i32 x)->i32{return x;};
+    #check(copy(1)==42 && steps[1](words[1])==2);
+    auto current=fn[words](usize i)->i32{return words[i];};
+    return current(0)+current(1);
+}
+""")
+    for snippet, trap in [
+        ("auto f=fn[x](i32 y)->i32{return x+y;};return f(2147483647);", b"T0001"),
+        ("auto f=fn[x](i32 n)->i32{return x/0;};return f(1/0);", b"T0002"),
+        ("auto a=[x];return fn[a]()->i32{return a[1];}();", b"T0006"),
+        ("auto f=fn[&x]()->i32{return main()+x;};return f();", b"T0011"),
+    ]:
+        compare(src, out, BASE+"i32 main(){i32 x=42;"+snippet+"}", 101, trap)
+
+    for code, snippets in {
+        "E0100": ["auto f=fn[x,]()->i32{return x;};",
+                   "auto f=fn[&]()->i32{return 0;};"],
+        "E0301": ["auto f=fn[&missing]()->i32{return 0;};",
+                   "auto f=fn[x]()->i32{return fn()->i32{return x;}();};"],
+        "E0302": ["auto f=fn[x,&x]()->i32{return x;};",
+                   "auto f=fn[x](i32 x)->i32{return x;};"],
+        "E0400": ["auto f=fn[inc]()->i32{return 0;};",
+                   "auto f=fn[K]()->i32{return K;};",
+                   "auto f=fn[x]()->void{x=5;};",
+                   "auto f=fn[&x]()->void{x=5;};",
+                   "auto a=[x];auto f=fn[a]()->void{a[0]=1;};",
+                   "auto f=fn[x](i32 y)->i32{return x+y;};Op g=f;",
+                   "use(fn[x](i32 y)->i32{return y;});",
+                   "auto s=S{op:fn[x](i32 y)->i32{return x+y;}};"],
+        "E0500": ["auto f=fn[x]()->i32{return x;};auto g=[f];",
+                   "auto f=fn[x]()->i32{return x;};f=f;",
+                   "auto f=fn[x]()->i32{return x;};auto g=fn[f]()->i32{return f();};",
+                   "auto f=fn[&x]()->i32{return x;};x=f();",
+                   "x=fn[&x]()->i32{return x;}();",
+                   "auto obj=S{op:inc};obj.op=fn[&obj]()->Op{return obj.op;}();",
+                   "auto f=fn[&x]()->i32{return x;};auto g=f;x=1;#check(g()==1);",
+                   "auto f=fn[&x]()->i32{return x;};while(x>0){#check(f()>0);x=x-1;}",
+                   "auto obj=S{op:inc};auto f=fn[&obj]()->i32{return obj.op(1);};"
+                   "obj.op=inc;#check(f()==2);",
+                   "auto a=[x];auto v=view_mut(a,0,1);auto f=fn[v]()->i32{return v[0];};",
+                   "auto a=[x];auto v=view_mut(a,0,1);auto f=fn[a]()->i32{return a[0];};v[0]=2;"],
+        "E0700": ["auto f=fn[x]()->void{#prove(x==0);};"],
+    }.items():
+        for snippet in snippets:
+            src.write_text(BASE + "const i32 K=1;struct S{Op op;};void use(Op f){}"
+                           "i32 main(){i32 x=42;"+snippet+"return 0;}")
+            check(src, code)
+    for code, text in [
+        ("E0400", "Op escape(i32 x){return fn[&x](i32 y)->i32{return x+y;};}"),
+        ("E0600", "#pure i32 main(){Op op=inc;auto f=fn[op]()->i32{return op(41);};"
+         "auto copy=f;return copy();}"),
+        ("E0600", "#pure i32 main(){i32 x=41;auto g=fn[x]()->i32{return indirect(x);};"
+         "return g();}i32 indirect(i32 x){Op op=inc;return op(x);}"),
+        ("E0700", "#terminates i32 main(){i32 x=1;return fn[x]()->i32{return x;}();}"),
+    ]:
+        src.write_text(BASE+text)
+        check(src, code)
+    for n in (64, 65):
+        values = [f"x{i}" for i in range(n)]
+        decls = "".join(f"i32 {name}={i};" for i, name in enumerate(values))
+        src.write_text(BASE+"i32 main(){"+decls+"auto f=fn["+','.join(values)+
+                       "]()->i32{return x42;};return f();}")
+        check(src, stages=STAGES[:1])
+        check(src, "E0200" if n > 64 else None, STAGES[1:])
+    # Constructing the value alone calls nothing, even with a broad callback.
+    src.write_text(BASE + "#pure i32 main(){Op op=inc;auto f=fn[op]()->i32{return op(41);};"
+                   "return 42;}")
+    check(src)
+    src.write_text(BASE + "i32 read(i32[256] a){return fn[a]()->i32{return a[255];}();}"
+                   "i32 main(){return 42;}")
+    check(src)
+    for case in [
+        "auto a=[x];auto f=fn[&a]()->i32{return a[0];};",
+        "auto a=[x];auto v=view(a,0,1);auto f=fn[v]()->i32{return v[0];};",
+        "Option<i32> a=Some(x);auto f=fn[a]()->Option<i32>{return a;};",
+        "auto a=["+",".join(["x"]*256)+"];auto f=fn[a,x]()->i32{return x;};",
+    ]:
+        src.write_text(BASE+"i32 main(){i32 x=42;"+case+"return 42;}")
+        check(src, stages=STAGES[:1])
+        check(src, "E0200", STAGES[1:])
+        out.write_bytes(b"old")
+        run(STAGES[3], "build", src, "-o", out, env=NO_TOOLS, status=1)
+        assert out.read_bytes() == b"old"
+
+
 with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed lambda ") as tmp:
     work = Path(tmp)
     src, out = work / "client.c100", work / "app"
-    prefix, sep, _ = (ROOT / "examples/callables.c100").read_text().partition("    i32 factor")
-    assert sep and "Op double_it = fn(" in prefix
-    compare(src, out, prefix + "return 0;}", 0)
+    compare(src, out, (ROOT / "examples/callables.c100").read_text(), 0)
+    check_captures(src, out)
     (work / "helper.c100").write_text(LIB)
     for source in (SLOTS, CLIENT, LOANS, PROOFS):
         compare(src, out, source)
@@ -214,13 +341,6 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed lambda ") as tmp:
         _, errors = run(cc, "build", src, "--host", "bootstrap/host.c", "-o", out,
                         status=1, env=NO_TOOLS)
         assert b"E0600" in errors and out.read_bytes() == b"old", (cc, errors)
-    for capture in ("n", "&n"):
-        src.write_text(BASE+"i32 main(){i32 n=42;auto f=fn["+capture+"]()->i32{return n;};return f();}")
-        check(src, stages=STAGES[:1])
-        check(src, "E0200", STAGES[1:])
-        out.write_bytes(b"old")
-        run(STAGES[3], "build", src, "-o", out, env=NO_TOOLS, status=1)
-        assert out.read_bytes() == b"old"
     for n in (32, 33):
         expr = "fn()->i32{return "*n + "42" + ";}()"*n
         src.write_text(BASE+"i32 main(){return "+expr+";}")
@@ -237,4 +357,4 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed lambda ") as tmp:
                    "{}auto f=fn()->void{};return 0;}")
     check(src, "E0200", STAGES[1:])
 
-print("Seed captureless lambdas, scopes, effects, loans, bounds and traps passed")
+print("Seed lambdas, copy and shared captures, scopes, effects, loans, bounds and traps passed")

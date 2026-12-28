@@ -50,9 +50,10 @@ Named callback aliases take data parameters and return data or `void`.
 When a signature itself contains a callback sequence, use the same
 element declaration on both sides of the signature. The seed treats
 such nested sequence types by identity. Direct callback payloads of
-`Option` and `Result`, borrowed `fn_ref` callbacks and capturing lambdas
-remain outside this profile. [Captureless lambdas](seed-lambdas.md)
-can supply thin callback slots.
+`Option` and `Result` and borrowed `fn_ref` callbacks remain outside this
+profile. [Captureless lambdas](seed-lambdas.md) can supply thin callback
+slots. [Capturing lambdas](seed-lambdas.md#explicit-captures) can use
+thin callbacks but cannot themselves occupy such a slot.
 
 See [the case conversion table](../examples/seed_dispatch.c100) for a
 complete program. After building stage zero, run the following from the repository root.
