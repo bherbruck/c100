@@ -42,12 +42,30 @@ Shared and exclusive views keep the seed's loan rules and pass a data
 address and length. Views of scalars, enums and records can start at a named array, another
 view or a projected array field such as `view_mut(a.rows[i].x, 1, 3)`.
 The view borrows the original storage. See the [record tests](../tools/test_seed_record_native.py)
-for copies, nested bounds checks and loan conflicts. Closures, tasks, parallel maps and C bindings remain outside this path.
+for copies, nested bounds checks and loan conflicts. Tasks, parallel maps and C bindings remain outside this path.
 Unsupported constructs such as owned allocation produce a diagnostic
 before any backend process starts. A direct LLVM build never retries
 with C. Use `check` for the full seed language. A successful check alone
 does not establish support in this backend. Direct expression lowering
 limits nesting to 128, including left operands.
+
+## Closures and borrowed callbacks
+
+The direct compiler accepts [captureless lambdas](../examples/seed_lambdas.c100),
+explicit value and shared captures, and [borrowed callbacks](../examples/borrowed.c100).
+The internal LLVM calling convention passes a code pointer and a context
+pointer for a closure or `fn_ref`. Captured values occupy the checked
+environment on the stack. Copying a record or array takes a snapshot.
+A shared capture such as `&x` retains the original binding, and a slice
+retains its borrowed data and length. The checker enforces the lifetime
+of every copy. Capturing an explicit pointer value remains unsupported.
+
+Forwarding a borrowed callback preserves both pointers. Borrowing a thin
+function slot uses a typed adapter that reads the slot and calls its
+current entry. That adapter consumes one checked frame at `borrow_fn`.
+A closure already has the required calling convention. See the
+[depth rules](seed-borrowed.md#generated-code-and-limits) and
+[differential tests](../tools/test_seed_native.py).
 
 ## Explicit generic functions
 

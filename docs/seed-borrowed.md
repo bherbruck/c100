@@ -47,7 +47,7 @@ call-graph propagation. The same rule applies to a copy of the closure.
 
 ## Generated code and limits
 
-Each borrowed parameter becomes a typed C99 function pointer and a
+In generated C, each borrowed parameter becomes a typed C99 function pointer and a
 context pointer. The caller builds a bounded array of pointers to
 objects in its own frame. For a plain slot this is the address of the
 function-pointer object. For a closure the array identifies the typed
@@ -57,10 +57,19 @@ original types and calls the existing implementation. A forwarding
 call passes both pointers on unchanged.
 
 There is no heap allocation, executable trampoline or function-pointer
-cast through a data pointer. The adapter adds no C100 stack frame or
-contract check. The source function retains its own guards, depth
-limit and trap locations. The context consumes one temporary slot
+cast through a data pointer. The context consumes one temporary slot
 per pointer against the existing 1,024-slot function budget.
+
+The [direct LLVM backend](seed-native.md#closures-and-borrowed-callbacks)
+passes a closure's code and context directly. Both generated C and
+LLVM count the adapter for a borrowed **thin** function slot as one
+checked frame, matching the interpreter. A borrowed closure needs only
+its own checked function frame. In either case the target retains its
+own guards and contracts. Crossing 512 active frames traps with T0011
+at the failed entry. For a thin adapter this is the original
+`borrow_fn(binding)` span in the module that created the borrow.
+Earlier generated C omitted the thin adapter frame, so deeply recursive
+programs using borrowed thin slots can now trap sooner.
 
 - Use a named `fn_ref` alias for lambda and generic parameters. Ordinary
   function parameters also accept an inline signature. Each inline
