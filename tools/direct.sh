@@ -56,8 +56,7 @@ help_text() {
         'c100 watch --project DIR [--extend] [--locked DIR] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 client NAME COMMAND [ARG ...]' \
         'c100 live --project DIR [--extend] [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
-        'c100 live FILE [--extend] --native /path/to/llc /path/to/ld [--require-cert NAME[@RULE] CERT]' \
-        'c100 live FILE [--extend] [--require-cert NAME[@RULE] CERT]' \
+        'c100 live FILE [--extend] [--root DIR] [--locked PIN] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
         'ordinary check, build, run, fuzz and exhaustive accept up to 32 --require-cert NAME[@RULE] CERT pairs' \
         'c100 interpret FILE [--root DIR] [--locked PIN]' \
         'c100 tokens FILE' \
@@ -368,12 +367,12 @@ EOF
         source=$bin/../tests/manifest.json
         resolve_source "$@" ;;
     111|112|113) source=$3; resolve_source "$@" ;;
-    135|136|137|'135 '*|'136 '*|'137 '*|119|120|121|'119 '*|'120 '*|'121 '*)
+    210|'210 '*|135|136|137|'135 '*|'136 '*|'137 '*|119|120|121|'119 '*|'120 '*|'121 '*)
         read -r op options <<EOF
 $actions
 EOF
         case $op in
-            135|136|137)
+            210|135|136|137)
                 watch_input "$2"
                 entry=$leaf
                 base=$path
@@ -393,7 +392,7 @@ EOF
         if [ "$pinarg" != 0 ]; then
             pick "$pinarg" "$@"
             case $op in
-                135|136|137) watch_input "$selected"; pin=$leaf ;;
+                210|135|136|137) watch_input "$selected"; pin=$leaf ;;
                 *) directory "$selected" ;;
             esac
             pins=$path
@@ -424,6 +423,13 @@ EOF
         if [ -n "$options" ]; then set -- --require-cert "$selector" "$evidence" "$@"; fi
         if [ -n "$backend" ]; then set -- --native "$backend" "$linker" "$@"; fi
         case $op in
+            210)
+                if [ "$pinarg" != 0 ]; then
+                    exec "$bin/c100-ir" ${growth:+"$growth"} --live-file-locked "$entry" "$pin" "$@" \
+                        3< "$root" 4< "$bin/.." 5< "$pins" 6< "$base"
+                fi
+                exec "$bin/c100-ir" ${growth:+"$growth"} --live-file "$entry" "$@" \
+                    3< "$root" 4< "$bin/.." 6< "$base" ;;
             135|136|137)
                 if [ "$pinarg" != 0 ]; then
                     exec "$bin/c100-ir" ${growth:+"$growth"} --watch-file-locked "$entry" "$pin" "$@" \

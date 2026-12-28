@@ -1865,6 +1865,79 @@ i32 bad(i32 n){return n/0;}
     print("Named async sessions passed peer handoff, pinning, rollback and worker cleanup")
 
 
+def live_file_graph(folder):
+    """Select an entry by basename, resolve imports and refresh a separate lock."""
+    from test_seed_native import tool_env
+    cli = folder/"bin/c100"
+    tools = tool_env()
+    native = ["--native",tools["C100_LLC"],tools["C100_LD"]]
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        lib = root/"imports"
+        lib.mkdir()
+        src = root/'handler $ file.c100'
+        dep = lib/"add.c100"
+        decoy = root/"add.c100"
+        pin = root/"pins"/"custom name.pin"
+        pin.parent.mkdir()
+        prefix = "module handlers; import add;"
+        src.write_text(prefix+"i32 tick(i32 n){return add.delta(n);}")
+        decoy.write_text("module add; pub i32 delta(i32 n){return n+90;}")
+        (root/"main.c100").write_text("name must never be selected")
+        (lib/"main.c100").write_text("nor this one")
+        def lock():
+            subprocess.run([cli,"lock",src,"--root",lib,"-o",pin],check=True,timeout=15)
+        for backend in ([],native):
+            dep.write_text("module add; pub i32 delta(i32 n){return n+2;}")
+            lock()
+            with live_session(cli,src,"--extend","--locked",pin,*backend,"--root",lib) as ask:
+                assert ask("step tick")["value"]==2
+                dep.write_text("module add; pub i32 delta(i32 n){return n+3;}")
+                assert ask("reload 1",False)["diagnostics"][0]["code"]=="E0304"
+                assert ask("step @1")["value"]==4
+                lock()
+                assert ask("reload 1")["revision"]==2
+                assert ask("step @1")["value"]==7
+                src.write_text(prefix+"i32 help(){return 1;} i32 tick(i32 n){return add.delta(n)+help();}")
+                assert ask("reload 2")["revision"]==3
+                assert ask("step @1")["value"]==11
+                assert ask("call @2")["value"]==1
+                pin.rename(pin.with_suffix(".saved"))
+                pin.symlink_to(pin.with_suffix(".saved"))
+                assert ask("reload 3",False)["revision"]==3
+                assert ask("call tick 38")["value"]==42
+                pin.unlink()
+            src.write_text(prefix+"i32 tick(i32 n){return add.delta(n);}")
+        with live_session(cli,src,"--root",lib) as ask:
+            assert ask("call tick 39")["value"]==42
+        saved = (Path(__file__).resolve().parents[1]/"examples/midpoint.c100").read_bytes()
+        src.write_bytes(saved)
+        proof = root/"proof"
+        subprocess.run([cli,"prove",src,"--certify","midpoint","-o",proof],check=True)
+        lock()
+        for backend in ([],native):
+            guard = ["--require-cert","midpoint",proof]
+            with live_session(cli,src,*guard,*backend,"--locked",pin) as ask:
+                good = proof.read_bytes()
+                proof.write_bytes(good[:-1])
+                assert ask("reload 1",False)["diagnostics"][0]["code"]=="E0700"
+                assert ask("call midpoint 40 44")["value"]==42
+                proof.write_bytes(good)
+                assert ask("reload 1")["revision"]==2
+        for extra in (["--call","tick"],["--step","tick"],["--root",lib],["--locked"],
+                      ["--native","/bin/false"],["--native","llc","ld"],["--extend","--extend"]):
+            p = subprocess.run([cli,"live",src,"--root",lib,*extra],input=b"quit\n",
+                               capture_output=True,timeout=5)
+            assert p.returncode==2 and not p.stdout, (extra,p)
+        raw = cli.with_name("c100-ir")
+        for args in (["--live-file-locked","entry"], ["--live-file","../file"],
+                     ["--live-file","entry","--native","/bin/false"],
+                     ["--live-file","entry","--require-cert","f"], ["--live-file","entry","status"]):
+            p = subprocess.run([raw,*args],capture_output=True,input=b"",timeout=5)
+            assert p.returncode==2 and not p.stdout,(args,p)
+    print("Standalone file sessions passed independent roots, locks, native edits and proof rollback")
+
+
 def helper_growth(folder):
     """Opt into private additions for reload and automatic publications."""
     import time

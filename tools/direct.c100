@@ -383,6 +383,7 @@ const i32 WRITE_DIST = 86;
 const i32 COMPARE_DIST = 87;
 const i32 START_SESSION = 52;
 const i32 CLIENT_REQUEST = 54;
+const i32 LIVE_FILE_GRAPH = 210;
 const i32 WATCH_FILE_STATUS = 135;
 const i32 WATCH_FILE_CALL = 136;
 const i32 WATCH_FILE_STEP = 137;
@@ -1102,6 +1103,7 @@ i32 streamPlan(i32 command, i32 cursor) {
             end = limit(flag);
             if (end < 0) { return 2; }
             i32 mode = keyword(flag,end);
+            if (mode==ROOT || mode==PIN) { return watchPlan(cursor,true); }
             if (mode==EXTEND && count==2) { grow=true; count=count+1; continue; }
             if (mode != REQUIRE_CERT && mode != NATIVE_FLAG) { return 2; }
             i32 name = end+1;
@@ -2176,7 +2178,7 @@ bool watchArgument(i32 start,i32 end) {
     return true;
 }
 
-i32 watchPlan(i32 cursor) {
+i32 watchPlan(i32 cursor,bool manual) {
     i32 end=limit(cursor+1);
     if (end<0) { return 2; }
     bool project=keyword(cursor+1,end)==PROJECT;
@@ -2229,7 +2231,7 @@ i32 watchPlan(i32 cursor) {
             if (flag==PIN) { pin=count; } else { root=count; }
             continue;
         }
-        if (end-start!=6) { return 2; }
+        if (manual || end-start!=6) { return 2; }
         // --call or --step
         if (triple(start,end)==45045099 && triple(start+3,end)==97108108) { action=WATCH_CALL; }
         else {
@@ -2252,6 +2254,10 @@ i32 watchPlan(i32 cursor) {
         break;
     }
     if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
+    if (manual) {
+        if (project || (root==0 && pin==0)) { return 2; }
+        action=LIVE_FILE_GRAPH;
+    }
     if (!project) {
         if (action==WATCH_STATUS) { action=WATCH_FILE_STATUS; }
         if (action==WATCH_CALL) { action=WATCH_FILE_CALL; }
@@ -3643,7 +3649,7 @@ i32 commandPlan() {
         send(1); send(0); send(0); send(0); send(command);
         return io_finish();
     }
-    if (command == WATCH_COMMAND) { return watchPlan(end); }
+    if (command == WATCH_COMMAND) { return watchPlan(end,false); }
     if (command == SERVE) {
         i32 next=limit(end+1);
         if (next>0 && keyword(end+1,next)==PROJECT) { return projectPlan(command,next+1); }

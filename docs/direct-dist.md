@@ -1065,7 +1065,9 @@ an i32-to-i32 function with a signed state initially zero. Only a
 successful step replaces the state. Use the integer and boolean argument
 syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
 
-The file command checks a single module without imports or foreign code.
+Without `--root` or `--locked`, the file command checks a single
+module without imports or foreign code. For imports, use
+[a file session with directory grants](#reload-a-file-with-imports).
 Both engines support
 [stack loans and scoped arenas](seed-live-native.md#stack-loans-and-scoped-arenas),
 [heap ownership](#heap-ownership-in-live-calls) and synchronous
@@ -1314,6 +1316,34 @@ also accepts local closures, [thin function values](seed-live-native.md#thin-fun
 and [borrowed callbacks](seed-live-native.md#borrowed-callbacks)
 inside synchronous programs. Tasks and async callbacks remain outside
 the native live profile.
+
+## Reload a file with imports
+
+```sh
+mkdir -p build
+bin/c100 lock examples/modules.c100 --root examples -o build/module.pin
+bin/c100 live examples/modules.c100 --root examples --locked build/module.pin
+```
+
+Enter `call main`, `reload 1` and `quit` on separate lines. The file
+may have any allowed basename and can omit the `main` function.
+Specify `--root DIR` for local imports, `--locked PIN` for a file
+lock, or both. With only a lock, local imports resolve relative to
+the source directory. The installed library has its own root.
+Add `--extend` immediately after the filename to allow new private
+helpers. One `--require-cert NAME[@RULE] CERT` and the two absolute
+`--native LLC LD` tool paths are optional. The
+[project rules](#reload-a-project-in-the-interpreter) apply to
+both execution modes.
+
+The raw forms are `--live-file ENTRY` and
+`--live-file-locked ENTRY PIN`. Supply basenames only, then the
+optional native triple, then the optional certificate triple.
+Descriptor 3 grants the import root, 4 the installation root,
+5 the lock's parent when locked, and 6 the entry's parent.
+The compiler opens the entry and lock beneath these directories
+without following symlinks on each reload. Standard input remains
+the command stream. A rejected candidate preserves the running image.
 
 ## Reload a project in the interpreter
 
