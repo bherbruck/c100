@@ -248,7 +248,7 @@ BAD = [
 LIMITS = [
     ID+"async i32 test(){return await id(20)+await id(22);}",
     ID+"async i32 test(){return await id(await id(42));}",
-    ID+"type Step=async fn(i32)->i32;async i32 test(){Step f=id;return await f(42);}",
+    ID+"async i32 test(){async fn(i32)->i32 f=id;return await f(42);}",
 ]
 
 

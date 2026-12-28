@@ -65,9 +65,9 @@ async i32 answer() {
 }
 ```
 
-A direct call to a named async function creates a cold task. The call
-evaluates arguments by value and checks preconditions before returning
-a handle. Body statements wait for a poll. Postconditions run before
+Calling an async function directly or through a callback creates a cold
+task. The call evaluates arguments by value and checks preconditions
+before returning a handle. Body statements wait for a poll. Postconditions run before
 result delivery and refer to the entry values of parameters. Use data
 parameters and results, including arrays, records, enums, `Option` and
 `Result`. An async function can also return `void`.
@@ -79,7 +79,8 @@ parameters and results, including arrays, records, enums, `Option` and
   returned. Both sides of a reachable branch join must agree on which
   handles remain live. Loop backedges preserve the incoming set.
 - A suspension can be the initializer of a new local, the expression of a
-  `return`, the scrutinee of a `match`, or a statement for a void operation.
+  `return`, the scrutinee of a `match`, the complete condition of an
+  `if`, `while` or `#check`, or a statement for a void operation.
   Split arithmetic and calls into steps as in the example. Write
   `(await read_byte())?` to propagate a missing result. The seed rejects
   `return await left + await right;` and `return await f(await g());`.
@@ -87,8 +88,7 @@ parameters and results, including arrays, records, enums, `Option` and
   a reserved destination across suspension and fails the lifetime check.
 - Other cold or spawned handles may survive suspension. A live owner,
   borrowed slice, shared or mutable pointer, borrowed callback or active
-  arena cannot. Async function types, indirect async calls and lambdas
-  inside async bodies are outside this profile. Prefer named direct calls, including imported functions.
+  arena cannot. Lambdas inside async bodies remain outside this profile.
 - Use `await yield_now()` to requeue the current task, `await sleep_ticks(n)`
   for a virtual `u32` delay and `await read_byte()` for an `Option<u8>`.
   `request_cancel(join)` is idempotent. A sleeping child wakes and can
@@ -100,12 +100,57 @@ wake in registration order for equal deadlines. Awaiting a completed child
 continues immediately. A task that never yields can starve other tasks.
 No progress or termination proof is inferred for an async function.
 
+## Named async callbacks
+
+Use an `async fn` type alias to choose a worker at runtime. The callback
+is a copyable thin pointer. Calling it creates a separate single-use task.
+Reassigning the callback leaves previously created tasks unchanged.
+
+```c100
+module pipeline;
+type Step = async fn(i32) -> i32 #effects(suspend);
+async i32 increment(i32 x) {
+    await yield_now();
+    return x + 1;
+}
+async i32 twice(i32 x) { return x * 2; }
+#effects(alloc,suspend)
+async i32 answer() {
+    Step op = increment;
+    auto pending = op(20);
+    op = twice;
+    i32 value = await pending;
+    return await op(value);
+}
+```
+
+The example returns 42. The seed also supports imported aliases, inferred
+`auto` slots, record fields and fixed arrays of callbacks. Named functions
+can take and return thin pointers, including across suspension. Use a
+declared alias for the callback type. Inline `async fn` declarations and
+callback aliases taking or returning another function directly remain
+outside this profile. Async signatures exclude borrowed parameters and
+results, owners, `fn_ref` and `#terminates`.
+
+Assignments require the same async calling convention, parameter and
+result types, and matching contracts after renaming parameters by position.
+The target checks its own preconditions at task creation and its
+postconditions before delivering the result. A named implementation can
+fill a slot if its inferred effects fit. A copied slot must satisfy the
+destination using its declared bound. Indirect calls charge that declared
+bound even when the last assigned function happens to do less. An
+unannotated slot allows unknown effects. Task creation additionally costs
+`alloc`, awaiting costs `suspend`, and spawning costs `spawn`.
+
 ## Native boundary
 
 The seed emits a cold constructor and a poll function for each async
-function. The constructor initializes frame storage. Each suspension
-saves state for the next poll. A pending await stores the child's result
-in the waiting parent's frame. Up to 30 task handle declarations can share a lexical scope, including
+function. Async callbacks point to the constructor with its exact C
+parameter types and a `uint64_t` task handle result. The checker retains
+the logical result type for delivery through `await`. The constructor
+initializes frame storage. Each suspension saves state for the next poll.
+A pending await stores the child's result in the waiting parent's frame.
+Up to 30 task handle declarations can share a lexical scope, including
 enclosing bindings. Consumption does not free a declaration slot until
 block exit. The frame limit is 8,192 words including the original
 arguments, saved locals and a pending result. The seed can reject a
@@ -139,6 +184,11 @@ generated C across seed stages and compares execution at both optimization
 levels against stage zero. These comparisons exercise the independently
 generated task code. A scheduler bug shared by all four compilers could
 still produce matching executions.
+
+Run `python3 tools/test_seed_async_callbacks.py` for cross-stage callback
+execution, typed C99 emission, signature and effect rejection, and guard
+trap locations. It also checks that an alias-only synchronous program can
+build without the task runtime.
 
 Run `python3 tools/test_task_fifo.py` to compare against a separate
 Python queue model. It varies parent and child delays, cancellation and

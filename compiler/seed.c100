@@ -187,6 +187,7 @@ const i32 PAUSE = 339;
 const i32 READ_BYTE = 340;
 const i32 CANCEL = 341;
 const i32 CANCELLED = 342;
+const i32 ASYNC_SIG = 343;
 
 // Carry the originating declaration in the type of each local handle.
 // Reserve one 262144-token range on each side of the packed callback
@@ -700,7 +701,7 @@ bool refWord(i32 t) {
            word(t, /* fn_ref */ 102110095, 114101102) == 1;
 }
 
-bool callbackToken(i32 t) { return kind(t) == FN || kind(t) == REF_SIG; }
+bool callbackToken(i32 t) { return kind(t) == FN || kind(t) == REF_SIG || kind(t) == ASYNC_SIG; }
 
 bool callbackRef(i32 k) {
     return k < 0 && (kind(-k) == REF_SIG || (alias(-k) && kind(-k + 2) == REF_SIG));
@@ -971,8 +972,9 @@ i32 nextCapture(i32 cap) {
 
 bool closure(i32 k) { return k < 0 && firstCapture(-k) != 0; }
 
-// The opening parenthesis of a named function has no visibility.
-// Use an out-of-arena sentinel here, distinct from a lambda body index.
+// The opening parenthesis of a function and the '=' of a named
+// signature have no visibility. An out-of-arena sentinel distinguishes
+// their async marker from the body index stored here for a lambda.
 bool asyncDecl(i32 s) { return io_get(PUBLIC, s + 1) == 262144; }
 
 bool asyncModifier() {
@@ -988,7 +990,10 @@ bool asyncModifier() {
 
 i32 firstType(i32 s) {
     if (callbackToken(s)) { return io_get(LINK, s + 1); }
-    if (alias(s)) { return s + 4; }
+    if (alias(s)) {
+        if (asyncDecl(s)) { return s + 5; }
+        return s + 4;
+    }
     return s + 2;
 }
 
@@ -1010,7 +1015,11 @@ void contextName(i32 t) { put(122); num(t); }
 // own typedef so even auto locals can retain an exact callable shape.
 void signatureType(i32 s) {
     /* typedef  */ chars(116121112); chars(101100101); chars(102032000);
-    typeName(io_get(SYMBOL, s));
+    // An async slot points to a cold constructor. Its C result is the
+    // uint64_t handle even for an async void function. An alias alone
+    // need not enable the scheduler in a synchronous module.
+    if (asyncDecl(s)) { typeName(U64); }
+    else { typeName(io_get(SYMBOL, s)); }
     put(40); put(42); signatureName(s); put(41); put(40);
     i32 n = io_get(ARITY, s);
     i32 t = firstType(s);
@@ -1185,6 +1194,9 @@ bool sameSlot(i32 a, i32 b) {
 
 bool sameSignature(i32 a, i32 b) {
     if (a == b) { return true; }
+    // The logical result is delivered by await. Keep the constructor
+    // convention distinct even if both C signatures return uint64_t.
+    if (asyncDecl(a) != asyncDecl(b)) { return false; }
     i32 count = io_get(ARITY, a);
     if (count != io_get(ARITY, b) || !sameSlot(io_get(SYMBOL, a), io_get(SYMBOL, b))) {
         return false;
@@ -2349,11 +2361,11 @@ i32 invocation(i32 target) {
     if (count != io_get(ARITY, s)) { reject(400, t); }
     save(HELD, outer);
     // A valid cold task must execute once in this same function.
-    // Its consuming await or spawn cannot escape to a different caller.
+    // Charge its poll effects here, before a slot can be reassigned.
+    // recordCall uses the declared bound for indirect constructors.
     recordCall(at() - 1, target);
     if (asyncDecl(s)) {
         if (reg(POLLING) == 0) { reject(400, t); }
-        if (!directName(target)) { reject(200, target); }
         includeEffects(reg(CURRENT), 1);
         set(VALUE, t, TASK_BASE + s);
     } else { set(VALUE, t, io_get(SYMBOL, s)); }
@@ -2935,7 +2947,9 @@ i32 transferLocals(i32 t, bool restore) {
             if (ty == OWN) {
                 if (liveOwner(local)) { reject(500, t); }
             } else {
-                if (ty < 0 || local == 0) { reject(200, t); }
+                // Thin code pointers are copied as objects by SAVE and
+                // LOAD. Never carry a local environment across polls.
+                if (closure(ty) || local == 0) { reject(200, t); }
                 if (!handle(ty) || liveOwner(local)) {
                     i32 n = taskWords(ty);
                     if (atWord + n > 8192) { reject(200, t); }
@@ -3133,7 +3147,6 @@ i32 emit(i32 root, i32 expected) {
             ty = want;
             set(VALUE, t, ty);
         }
-        if (ty < 0 && asyncDecl(-ty)) { reject(200, t); }
         if (handle(ty)) {
             if (ty != want) { reject(400, t); }
             if (kind(t) == ID) { reject(500, t); }
@@ -5657,7 +5670,7 @@ void functionBody(i32 s, i32 k, i32 count) {
     put(125); put(10);
 }
 
-// Constructors capture only data. A poll has no borrowed parameters,
+// Constructors copy data and thin pointers. A poll has no borrowed parameters,
 // heap owners, borrowed result or dynamically typed entry point.
 void taskSignature(i32 s, i32 first, i32 k, i32 count) {
     i32 last = at() - 1;
@@ -5666,7 +5679,6 @@ void taskSignature(i32 s, i32 first, i32 k, i32 count) {
         fail(400, start(first), finish(last));
     }
     if (pointer(k) || sliceType(k) || callbackRef(k)) { fail(500, start(first), finish(last)); }
-    if (k < 0) { reject(200, s); }
     i32 arg = firstType(s);
     i32 i = 0;
     while (i < count) {
@@ -5674,7 +5686,6 @@ void taskSignature(i32 s, i32 first, i32 k, i32 count) {
         if (pointer(ty) || sliceType(ty) || callbackRef(ty)) {
             fail(500, start(arg), finish(typeEnd(arg) + 1));
         }
-        if (ty < 0) { reject(200, arg); }
         arg = nextType(arg);
         i = i + 1;
     }
@@ -5843,7 +5854,7 @@ void function(i32 pass) {
         if (pass == 2) { set(SYMBOL, s, k); }
         else { declare(s, k, first, at() - 1); }
         signatureInfo(s);
-        if (!polling) { signatureType(s); }
+        signatureType(s);
         if (external(s) == 1) {
             // The host ABI requires i32 even when another scalar would
             // occupy the same number of bytes.
@@ -5886,12 +5897,17 @@ void callbackSignature(i32 s, bool check) {
     if (!callbackToken(at())) { reject(100, at()); }
     i32 begin = at();
     advance();
+    if (asyncDecl(s)) { expect(FN); }
     expect(40);
     i32 count = 0;
     if (peek() != 41) {
         while (true) {
             i32 first = at();
             i32 input = readType();
+            if (asyncDecl(s) && (pointer(input) || sliceType(input) || callbackRef(input))) {
+                if (peek() == ID) { advance(); }
+                fail(500, start(first), finish(at() - 1));
+            }
             // A thin callback may itself forward borrowed parameters.
             // Borrowed signatures stay first-order in this profile.
             if (!dataType(input) && !(kind(begin) == FN && callbackRef(input))) { reject(400, first); }
@@ -5910,7 +5926,10 @@ void callbackSignature(i32 s, bool check) {
     i32 ty = readResult(slotType);
     if (ty < 0 && !callbackRef(ty)) { reject(400, resultStart); }
     i32 flags = promises();
-    if (reg(TERMINATING) != 0) { reject(200, flags); }
+    if (reg(TERMINATING) != 0) {
+        if (asyncDecl(s)) { fail(400, start(begin), finish(at() - 1)); }
+        reject(200, flags);
+    }
     if (check) {
         // Without a predicate, optional labels only need to be distinct
         // within this signature. A predicate introduces a real scope.
@@ -6295,7 +6314,11 @@ void aliasName() {
     i32 s = at();
     expect(ID);
     expect(61);
-    if (asyncModifier()) { reject(200, at()); }
+    if (asyncModifier()) {
+        if (kind(at() + 1) != FN) { reject(200, at()); }
+        set(KIND, at(), ASYNC_SIG);
+        set(PUBLIC, s + 1, 262144);
+    }
     if (refWord(at())) { set(KIND, at(), REF_SIG); }
     if (callbackToken(at())) {
         // The next pass checks the signature, then emits its typedef.
