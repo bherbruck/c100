@@ -83,6 +83,8 @@ const i32 JOB_SCOPE = 34;
 const i32 TASK_ENTRY = 35;
 const i32 FILE_SCOPE = 36;
 const i32 SELECT_TASK = 37;
+const i32 CONST_HEAD = 38;
+const i32 CONST_TAIL = 39;
 const i32 CONV_BASE = 8192;
 
 // Additional indexed banks hold relative path bytes, visibility and
@@ -188,6 +190,7 @@ const i32 READ_BYTE = 340;
 const i32 CANCEL = 341;
 const i32 CANCELLED = 342;
 const i32 ASYNC_SIG = 343;
+const i32 FOLDED = 344;
 
 // Carry the originating declaration in the type of each local handle.
 // Reserve one 262144-token range on each side of the packed callback
@@ -1393,16 +1396,21 @@ u64 checkedMagnitude(i32 k, i32 t, i32 negative) {
 // padding to avoid C octal syntax. INT64_MIN has no positive signed
 // counterpart, so use the C99 macro for that one negative literal.
 void emitLiteral(i32 k, i32 t, i32 negative) {
-    u64 n = checkedMagnitude(k, t, negative);
-    if (negative != 0 && n == 9223372036854775808) {
+    emitNumber(k, checkedMagnitude(k, t, negative), negative != 0);
+}
+
+void emitNumber(i32 k, u64 n, bool negative) {
+    if (negative && n == 9223372036854775808) {
         /* INT64_MIN */ chars(73078084); chars(54052095); chars(77073078);
         return;
     }
-    if (negative != 0) { put(45); }
-    i32 i = start(t);
-    i32 end = finish(t);
-    while (i + 1 < end && io_read(i) == 48) { i = i + 1; }
-    while (i < end) { put(io_read(i)); i = i + 1; }
+    if (negative) { put(45); }
+    u64 scale = 1;
+    while (n / scale >= 10) { scale = scale * 10; }
+    while (scale > 0) {
+        put(48 + cast<i32>(n / scale % 10));
+        scale = scale / 10;
+    }
     i8 bits = integerWidth(k);
     if (bits > 0) { put(85); }
     if (bits == 64 || bits == -64) { put(76); put(76); }
@@ -2233,15 +2241,15 @@ i32 primary() {
         expect(60);
         i32 dest = readType();
         expect(62);
-        if (reg(CLAUSE) != 0) {
+        if (reg(CLAUSE) != 0 && reg(CLAUSE) != CONST) {
             skipGroup();
             rejectClause(t);
         }
         expect(40);
         i32 child = tree(1);
         expect(41);
-        if (integerWidth(dest) == 0 ||
-            (valueType(child) != INT && integerWidth(valueType(child)) == 0)) {
+        if (reg(CLAUSE) != CONST && (integerWidth(dest) == 0 ||
+            (valueType(child) != INT && integerWidth(valueType(child)) == 0))) {
             fail(400, start(t), finish(at() - 1));
         }
         set(RIGHT, t, child);
@@ -2259,7 +2267,7 @@ i32 primary() {
             set(RIGHT, t, child);
             if (k == 33) { set(VALUE, t, BOOL); }
             else {
-                if (valueType(child) != INT && valueType(child) != PENDING_TRY &&
+                if (reg(CLAUSE) != CONST && valueType(child) != INT && valueType(child) != PENDING_TRY &&
                     integerWidth(valueType(child)) == 0) {
                     fail(400, start(t), finish(at() - 1));
                 }
@@ -2532,9 +2540,17 @@ i32 tree(i32 min) {
         set(RIGHT, t, z);
         set(START, t, start(a));
         set(END, t, finish(at() - 1));
-        i32 k = commonType(t, a, z);
-        if ((level <= 2 && k != BOOL) || (level >= 4 && (k == BOOL || enumType(k)))) {
-            reject(400, t);
+        // For constants defer operand checking to the declaration-aware
+        // pass. Preserve the INT marker only on all-literal arithmetic.
+        i32 k = INT;
+        if (reg(CLAUSE) == CONST) {
+            k = valueType(a);
+            if (k == INT) { k = valueType(z); }
+        } else {
+            k = commonType(t, a, z);
+            if ((level <= 2 && k != BOOL) || (level >= 4 && (k == BOOL || enumType(k)))) {
+                reject(400, t);
+            }
         }
         if (level <= 4) {
             if (k == INT) { k = I32; }
@@ -4307,10 +4323,16 @@ void rangeEdge(i32 tag, i32 a, i32 b) {
     save(RANGE_FREE, p + 5);
 }
 
-bool literalKey(i32 x) { return x == 0 || (x > 0 && kind(x) == INT); }
+bool literalKey(i32 x) {
+    return x == 0 || (x > 0 && (kind(x) == INT || kind(x) == FOLDED));
+}
 
 u64 keyNumber(i32 x) {
     if (x == 0) { return 0; }
+    if (kind(x) == FOLDED) {
+        Number folded = constantValue(x - 1, 0);
+        return folded.size;
+    }
     return magnitude(x, 0);
 }
 
@@ -4373,6 +4395,11 @@ i32 rangeAtom(i32 t) {
         return -io_get(LEFT, s);
     }
     rangeRequire(k == ID);
+    if (io_get(SYMBOL, s) == CONST && kind(s + 1) == FOLDED) {
+        if (valueType(s) != BOOL) { return s + 1; }
+        if (keyNumber(s + 1) == 0) { return -TRUTH; }
+        return TRUTH;
+    }
     if (io_get(SYMBOL, s) == CONST && io_get(OPERAND, s) < 0) {
         i32 init = -io_get(OPERAND, s);
         if (kind(init) == INT) { return init; }
@@ -5589,46 +5616,237 @@ i32 block() {
     return leaves;
 }
 
+// Keep constants in declaration order. Resolve every initializer after all
+// modules have their complete namespaces, then evaluate only after all the
+// expressions (including unselected operands) have passed type checking.
 void constant() {
     i32 first = at();
     expect(CONST);
     i32 k = readType();
-    if (recordType(k) || sequence(k)) {
-        while (peek() != 59 && peek() != 0) { advance(); }
-        fail(400, start(first), finish(at()));
-    }
-    if (!scalar(k)) { reject(200, first + 1); }
     i32 t = at();
     expect(ID);
     expect(61);
-    /* const  */ chars(99111110); chars(115116032);
-    typeName(k); variable(t); put(61);
-    if (enumType(k) || (peek() == ID && kind(at() + 1) == 46)) {
-        i32 token = primary();
-        if (kind(token) != MEMBER || valueType(token) != k) { reject(400, token); }
-        num(valueType(io_get(LEFT, token)));
-    } else {
-        if (k == BOOL) {
-            set(OPERAND, t, -at());
-            if (peek() == TRUE) { put(49); }
-            else {
-                if (peek() != FALSE) { reject(400, at()); }
-                put(48);
-            }
-            advance();
-        } else {
-            i32 negative = 0;
-            if (peek() == 45) { advance(); negative = 1; }
-            i32 token = at();
-            expect(INT);
-            emitLiteral(k, token, negative);
-            if (integerWidth(k) > 0 && negative == 0) { set(OPERAND, t, -token); }
-        }
-    }
+    while (peek() != 59 && peek() != 0) { advance(); }
     expect(59);
     declare(t, CONST, first, at() - 1);
+    if (!scalar(k)) {
+        if (kind(first - 1) == PUB) { first = first - 1; }
+        fail(400, start(first), finish(at() - 1));
+    }
     set(VALUE, t, k);
-    line();
+    set(SYMBOL, first, t);
+    set(ARITY, first, reg(MODULE_ID));
+    set(VALUE, first, at() - 1);
+    set(OPERAND, t + 1, first);
+    if (reg(CONST_HEAD) == 0) { save(CONST_HEAD, first); }
+    else { set(LINK, reg(CONST_TAIL), first); }
+    save(CONST_TAIL, first);
+}
+
+// Propagate the declared width top down. Check a typed comparison peer
+// first, even on the right, but leave the evaluation order unchanged.
+// Cast inputs receive no width hint. Both logical arms are checked.
+i32 checkConstant(i32 t, i32 want, i32 depth) {
+    if (depth > 128) { reject(200, t); }
+    i32 hint = 0;
+    if (integerWidth(want) != 0) { hint = want; }
+    i32 ty = constantType(t, hint, depth + 1);
+    if (want != 0 && ty != want) { reject(400, t); }
+    set(VALUE, t, ty);
+    return ty;
+}
+
+i32 constantType(i32 t, i32 hint, i32 depth) {
+    i32 op = kind(t);
+    i32 a = io_get(LEFT, t);
+    i32 b = io_get(RIGHT, t);
+    if (op == INT || (op == 45 && a == 0 && b == 0)) {
+        if (hint == 0) { hint = I32; }
+        i32 neg = 0;
+        if (op == 45) { neg = 1; }
+        u64 n = checkedMagnitude(hint, t + neg, neg);
+        return hint;
+    }
+    if (op == ID && io_get(SYMBOL, a) != CONST) { reject(400, t); }
+    if (op == ID || op == MEMBER || op == TRUE || op == FALSE) { return valueType(t); }
+    if (op == CAST) {
+        if (integerWidth(valueType(t)) == 0 || integerWidth(checkConstant(b, 0, depth)) == 0) {
+            reject(400, t);
+        }
+        return valueType(t);
+    }
+    if (op == 33) { return checkConstant(b, BOOL, depth); }
+    if (op == 45 && a == 0) {
+        i32 item = checkConstant(b, hint, depth);
+        if (integerWidth(item) == 0) { reject(400, t); }
+        return item;
+    }
+    if (precedence(op) == 0) { reject(400, t); }
+    if (op == AND || op == OR) {
+        i32 left = checkConstant(a, BOOL, depth);
+        return checkConstant(b, BOOL, depth);
+    }
+    bool arithmetic = precedence(op) >= 5;
+    if (!arithmetic) { hint = 0; }
+    if (hint == 0 && valueType(a) == INT && valueType(b) != INT) {
+        i32 swap = a;
+        a = b;
+        b = swap;
+    }
+    i32 ty = checkConstant(a, hint, depth);
+    i32 right = checkConstant(b, ty, depth);
+    if (integerWidth(ty) == 0 && !((op == EQ || op == NE) && (ty == BOOL || enumType(ty)))) {
+        reject(400, t);
+    }
+    if (arithmetic) { return ty; }
+    return BOOL;
+}
+
+// A sign and a magnitude include both INT64_MIN and UINT64_MAX. Always
+// normalize zero, even after multiplying or dividing by a negative value.
+struct Number { bool negative; u64 size; };
+
+Number checkedNumber(i32 t, bool neg, u64 n) {
+    i32 ty = valueType(t);
+    i32 extra = 0;
+    if (neg && n != 0) {
+        if (integerWidth(ty) > 0) { reject(401, t); }
+        extra = 1;
+    }
+    if (n > literalLimit(ty, extra)) { reject(401, t); }
+    return Number{negative: extra == 1, size: n};
+}
+
+Number booleanNumber(bool yes) {
+    if (yes) { return Number{negative: false, size: 1}; }
+    return Number{negative: false, size: 0};
+}
+
+Number combineNumbers(i32 t, Number x, Number y) {
+    i32 op = kind(t);
+    u64 u = x.size;
+    u64 v = y.size;
+    bool a = x.negative;
+    bool b = y.negative;
+    if (op == AND || op == OR) { return y; }
+    if (op == EQ || op == NE) { return booleanNumber((a == b && u == v) == (op == EQ)); }
+    if (precedence(op) == 4) {
+        bool smaller = a;
+        if (a == b) { smaller = (a && u > v) || (!a && u < v); }
+        if (op == 60) { return booleanNumber(smaller); }
+        if (op == GE) { return booleanNumber(!smaller); }
+        bool equalValues = a == b && u == v;
+        if (op == LE) { return booleanNumber(smaller || equalValues); }
+        return booleanNumber(!smaller && !equalValues);
+    }
+    if (op == 43 || op == 45) {
+        if (op == 45) { b = !b; }
+        if (a != b) {
+            if (u >= v) { return checkedNumber(t, a, u - v); }
+            return checkedNumber(t, b, v - u);
+        }
+        if (u > MAX_DECIMAL - v) { reject(401, t); }
+        return checkedNumber(t, a, u + v);
+    }
+    if (op == 42) {
+        if (v != 0 && u > MAX_DECIMAL / v) { reject(401, t); }
+        return checkedNumber(t, a != b, u * v);
+    }
+    if (v == 0 || (a && b && v == 1 && u == literalLimit(valueType(t), 1))) {
+        reject(401, t);
+    }
+    if (op == 47) { return checkedNumber(t, a != b, u / v); }
+    return checkedNumber(t, a, u % v);
+}
+
+Number evaluate(i32 t, i32 depth) {
+    if (depth > 128) { reject(200, t); }
+    i32 op = kind(t);
+    i32 a = io_get(LEFT, t);
+    i32 b = io_get(RIGHT, t);
+    if (op == TRUE || op == FALSE) { return booleanNumber(op == TRUE); }
+    if (op == MEMBER) { return Number{negative: false, size: cast<u64>(valueType(a))}; }
+    if (op == ID) { return constantValue(a, depth + 1); }
+    if (op == INT) { return Number{negative: false, size: magnitude(t, 0)}; }
+    if (a == 0) {
+        if (b == 0) { return checkedNumber(t, true, magnitude(t + 1, 1)); }
+        Number child = evaluate(b, depth + 1);
+        if (op == 33) { return booleanNumber(child.size == 0); }
+        return checkedNumber(t, child.negative != (op == 45), child.size);
+    }
+    Number x = evaluate(a, depth + 1);
+    if ((op == AND && x.size == 0) || (op == OR && x.size != 0)) { return x; }
+    return combineNumbers(t, x, evaluate(b, depth + 1));
+}
+
+// Memoize a completed initializer on its '=' token as three base-10^9
+// limbs in existing i32 banks. Only a dependency actually taken at
+// evaluation time can encounter a declaration still in progress.
+const u64 RADIX = 1000000000;
+
+Number constantValue(i32 s, i32 depth) {
+    i32 key = s + 1;
+    i32 state = io_get(TYPE_BINDING, key);
+    if (state == 2) {
+        i32 upper = valueType(key);
+        bool neg = upper < 0;
+        if (neg) { upper = -1 - upper; }
+        u64 high = cast<u64>(upper) * RADIX + cast<u64>(io_get(SYMBOL, key));
+        return Number{negative: neg, size: high * RADIX + cast<u64>(io_get(LINK, key))};
+    }
+    if (state == 1) {
+        i32 first = io_get(OPERAND, key);
+        i32 last = valueType(first);
+        if (kind(first - 1) == PUB) { first = first - 1; }
+        fail(400, start(first), finish(last));
+    }
+    set(TYPE_BINDING, key, 1);
+    Number n = evaluate(io_get(ARITY, key), depth);
+    u64 high = n.size / RADIX;
+    i32 upper = cast<i32>(high / RADIX);
+    if (n.negative) { upper = -1 - upper; }
+    set(VALUE, key, upper);
+    set(SYMBOL, key, cast<i32>(high % RADIX));
+    set(LINK, key, cast<i32>(n.size % RADIX));
+    set(TYPE_BINDING, key, 2);
+    return n;
+}
+
+void constants() {
+    i32 p = reg(CONST_HEAD);
+    save(CLAUSE, CONST);
+    while (p != 0) {
+        i32 s = io_get(SYMBOL, p);
+        i32 m = io_get(ARITY, p);
+        save(MODULE_ID, m);
+        save(SCOPE, io_get(SYMBOL, m));
+        save(CURSOR, s + 2);
+        i32 root = tree(1);
+        expect(59);
+        i32 checked = checkConstant(root, valueType(s), 0);
+        set(ARITY, s + 1, root);
+        // Do not turn a prefix literal of a compound expression into
+        // a proof fact about the entire binding.
+        if ((integerWidth(valueType(s)) > 0 && kind(root) == INT) ||
+            kind(root) == TRUE || kind(root) == FALSE) { set(OPERAND, s, -root); }
+        p = io_get(LINK, p);
+    }
+    save(CLAUSE, 0);
+    p = reg(CONST_HEAD);
+    while (p != 0) {
+        i32 s = io_get(SYMBOL, p);
+        Number value = constantValue(s, 0);
+        // Only immutable, nonnegative results can enter the unsigned
+        // and Boolean proof graphs. Give the saved value its own key.
+        if (io_get(OPERAND, s) == 0 && (integerWidth(valueType(s)) > 0 || valueType(s) == BOOL)) {
+            set(KIND, s + 1, FOLDED);
+        }
+        /* const  */ chars(99111110); chars(115116032);
+        typeName(valueType(s)); variable(s); put(61);
+        emitNumber(valueType(s), value.size, value.negative);
+        line();
+        p = io_get(LINK, p);
+    }
 }
 
 void skipBlock() {
@@ -6963,9 +7181,9 @@ void compile() {
     resolveModule(1, 0, ModulePath{first: 0, last: 0}, 0);
     projectLock();
     // Resolve every signature before any body, including recursive calls.
-    const Phase[8] passes = [
+    const Phase[7] passes = [
         Phase.Types, Phase.Layouts, Phase.Aliases, Phase.Definitions,
-        Phase.Templates, Phase.Sequences, Phase.Declarations, Phase.Calls
+        Phase.Templates, Phase.Sequences, Phase.Declarations
     ];
     usize i = 0;
     while (i < passes.len) {
@@ -6977,6 +7195,8 @@ void compile() {
     } else {
         if (reg(ENTRY) == 0 && io_mode() != 1 && io_mode() != 4) { fail(301, 0, 0); }
     }
+    constants();
+    visitModules(Phase.Calls);
     instantiate();
     visitModules(Phase.Bodies);
     instanceBodies();

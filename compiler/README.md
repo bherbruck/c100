@@ -39,7 +39,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 [seed.c100](seed.c100) is the complete self-hosted compiler source. The profile covers every feature used by that source.
 
 - Dotted module names, offline project and standard library imports. Executables use a root `i32 main()` or an explicitly selected [async entry](../docs/seed-async.md). Libraries can be checked separately. A module can export functions, scalar constants, enums, structs and type aliases with `pub`. Only the root entry starts the program.
-- The scalar types `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize` and `bool` for constants, locals, parameters and return values. Top-level constants accept decimal or boolean literals and enum members. Only signed literals may have a leading minus.
+- The scalar types `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize` and `bool` for constants, locals, parameters and return values. Top-level constants accept [checked scalar expressions](#top-level-constants). Only signed literals may have a leading minus.
 - Nominal enums, named scalar aliases, qualified members and equality tests.
 - Nominal structs with up to 64 fields, including nested structs and inline arrays, ordered construction and mutable field access.
 - Fixed-size arrays of scalars, thin functions and structs with checked indexing, `.len`, assignments and value copies.
@@ -146,6 +146,48 @@ comparisons, checked arithmetic and boolean logic. Calls and casts in a predicat
 A false precondition traps with `T0004`, a false postcondition with `T0005`
 and a failed body `#check` with `T0003`. Arithmetic traps retain their own
 code and expression span. Replaced host stubs cannot carry contracts.
+
+## Top-level constants
+
+Stages 1–3 resolve scalar declarations before checking initializers. A
+constant may use another constant from the same module in either source
+order, or refer to an imported public constant by its qualified name.
+Named aliases retain the underlying scalar type. Enum members and enum
+constants compare by equality within their nominal type.
+
+```c
+module limits;
+const u16 CAPACITY = cast<u16>(PACKETS) * 256;
+const u8 PACKETS = 6 * 7;
+const bool READY = PACKETS != 0 && CAPACITY / cast<u16>(PACKETS) == 256;
+i32 main() {
+    #check(READY && CAPACITY == 10752);
+    return cast<i32>(PACKETS);
+}
+```
+
+Each integer operation checks its own width. Overflow, unsigned underflow,
+an out-of-range conversion, zero divisors and signed minimum divided by
+or reduced modulo −1 give `E0401` before code generation. Ordinary local
+initializers still run with executable guards. An integer cast checks
+its operand independently, so `cast<u64>(4294967296)` has an invalid
+default `i32` literal. Give the operand a wider declaration first.
+
+The checker validates the types, names and literal ranges on both sides
+of `&&` and `||`. Evaluation visits the right side only when needed.
+For example, `true || 1 / 0 == 0` is valid and `true || missing` is an
+error. Every top-level declaration must itself evaluate successfully.
+An evaluated cycle receives `E0400`. Calls, addresses and aggregate
+initializers are outside the constant language.
+
+The seed caches completed values as unsigned magnitudes with a separate
+sign and emits only normalized C literals. Folded unsigned and Boolean
+values supply exact bounds and truth values for local range checks.
+Contract matching still distinguishes separately declared bindings.
+The seed limits expression checking to 128 nested edges and limits a
+single evaluation path to 128 edges including references to unevaluated
+declarations. Longer paths can be rejected even when stage zero accepts
+them. Evaluation reuses completed dependencies across branches.
 
 ## Nominal enums
 
@@ -734,6 +776,7 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_callbacks.py
     python3 tools/test_seed_widths.py
     python3 tools/test_seed_wide.py
+    python3 tools/test_seed_constants.py
     python3 tools/test_seed_modules.py
     python3 tools/test_seed_library.py
     python3 tools/test_seed_termination.py
