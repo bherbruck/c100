@@ -395,6 +395,32 @@ pub #pure i32 multiply_add_bound(u32 width, u64 rounds, u64 a, u64 b, u64 c,
     return 1;
 }
 
+// Keep each 72-cell sum and its error calculation in separate frames.
+// The seed accounts for at most 1024 temporary cells per function.
+#pure Words signed_sum(Words base, Words term, bool subtract) {
+    if (subtract) { return minus(base, term); }
+    return plus(base, term);
+}
+
+#pure bool negative_sum(Profile fmt, Words product, u64 z) {
+    return z >= fmt.sign && compare(product, value_at(fmt, z, fmt.scale)) < 0;
+}
+
+#pure bool sum_matches(Profile fmt, Words before, u64 z, u64 rounded) {
+    auto subtract = z >= fmt.sign;
+    auto addend = value_at(fmt, z, fmt.scale);
+    return nearest(fmt, signed_sum(before, addend, subtract), rounded, fmt.scale);
+}
+
+#pure i32 sum_error(Profile fmt, Words exact, u64 z, u64 rounded, u64 n, u64 d) {
+    auto subtract = z >= fmt.sign;
+    auto addend = value_at(fmt, z, fmt.scale);
+    auto real_sum = signed_sum(exact, addend, subtract);
+    auto error = distance(real_sum, value_at(fmt, rounded, fmt.scale));
+    if (compare(times(error, d), shifted(n, fmt.scale * 2)) > 0) { return 1; }
+    return 0;
+}
+
 // A sufficient witness subset uses nonnegative x, y, product and sum.
 // Check signed z and every proposed rounded word before accepting.
 // For a fused trace, intermediate must be zero and is never added.
@@ -413,7 +439,6 @@ pub #pure i32 replay_multiply_add(u32 width, u64 rounds, u64 a, u64 b, u64 c,
     auto right = split(fmt, y);
     auto exact = times(shifted(left.coefficient, left.shift + right.shift), right.coefficient);
     auto before = exact;
-    auto addend = value_at(fmt, z, fmt.scale);
     if (rounds == 2) {
         if (!nearest(fmt, exact, intermediate, fmt.scale)) { return BAD_EVIDENCE; }
         if (multiply_bits(width, x, y) != intermediate) { return DISAGREEMENT; }
@@ -421,21 +446,12 @@ pub #pure i32 replay_multiply_add(u32 width, u64 rounds, u64 a, u64 b, u64 c,
     } else {
         if (intermediate != 0) { return BAD_EVIDENCE; }
     }
-    if (z >= fmt.sign) {
-        if (compare(exact, addend) < 0 || compare(before, addend) < 0) { return INVALID; }
-        exact = minus(exact, addend);
-        before = minus(before, addend);
-    } else {
-        exact = plus(exact, addend);
-        before = plus(before, addend);
-    }
-    if (!nearest(fmt, before, rounded, fmt.scale)) { return BAD_EVIDENCE; }
+    if (negative_sum(fmt, exact, z) || negative_sum(fmt, before, z)) { return INVALID; }
+    if (!sum_matches(fmt, before, z, rounded)) { return BAD_EVIDENCE; }
     if (rounds == 2) {
         if (sum_bits(width, intermediate, z) != rounded) { return DISAGREEMENT; }
     } else {
         if (fused_bits(width, x, y, z) != rounded) { return DISAGREEMENT; }
     }
-    auto error = distance(exact, value_at(fmt, rounded, fmt.scale));
-    if (compare(times(error, d), shifted(n, fmt.scale * 2)) > 0) { return 1; }
-    return 0;
+    return sum_error(fmt, exact, z, rounded, n, d);
 }
