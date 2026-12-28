@@ -42,9 +42,12 @@ The driver sends only its own temporary file names over a private
 sequenced socket. The worker drops inherited descriptors with Linux
 `close_range` and exits on channel closure or parent death. If that
 system call is unavailable, each child handles just one request.
-On glibc the worker also asks the allocator to release unused heap pages
-after IR inputs of at least 256 KiB. Forked workers share some memory with
-the driver. Driver-only RSS omits the cost of keeping a worker alive.
+Before receiving a request, the worker releases its private copies of
+the active and candidate compiler arenas and the spare slab pool. It
+needs only the IR file path sent over the socket. The live driver and
+any proof worker retain their own copies. On glibc the worker also asks
+the allocator to release unused heap pages at startup and after IR inputs
+of at least 256 KiB. Driver-only RSS omits the cost of a live worker.
 
 ## Distinct edits with a retained worker
 
@@ -82,6 +85,34 @@ worker retirement. It omits transient peaks during compilation and
 linking. The faster patch path uses more memory between edits. Each
 changed body still requires IR parsing, code generation, linking and
 loading. No object cache or JIT is involved.
+
+## Memory and worker restart costs
+
+To check the memory effect separately, I used the same 0.28 sources with
+the 0.28 release and a development build that releases the inherited
+arenas. Two rounds in opposite driver orders used LLVM 19 on CPU 2 and
+384 distinct changes per session. No warmups were discarded.
+
+```sh
+python3 bench/llvm_edits.py --before ../baseline/build/c100 --cpu 2 \
+    --llvm-lib /lib/x86_64-linux-gnu/libLLVM-19.so --rounds 2 --samples 384 \
+    --warmup 0 --json build/restarts.json
+```
+
+| Source | Driver | Highest sampled PSS KiB | Regular ms | Retire ms | Restart ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Compiler | 0.28 | 83,377 | 11.163 | 13.675 | 22.980 |
+| Compiler | Development | 58,757 | 11.374 | 12.436 | 20.906 |
+| Language server | 0.28 | 31,271 | 7.911 | 8.696 | 12.878 |
+| Language server | Development | 26,111 | 8.124 | 8.877 | 12.360 |
+
+Each timing column reports the median through the first correct call.
+There were six worker retirements and six restarts per row. The remaining
+756 edits count as regular. The driver and worker used less proportional
+memory between edits. Regular edits were slightly slower in this run.
+A fresh worker still has to initialize code generation and restart
+samples can take about twice as long as regular edits. Concurrent work
+on the host can affect these observations.
 
 ## Earlier measurements
 

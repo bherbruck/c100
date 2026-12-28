@@ -163,7 +163,7 @@ static void retire(void) {
     worker.pid=0;
 }
 
-static bool launch(void) {
+static bool launch(Context *next, Context *active) {
     int pair[2];
     if (!worker.parent) {
         if (atexit(retire)) return false;
@@ -173,6 +173,19 @@ static bool launch(void) {
     pid_t child=fork();
     if (!child) {
         close(pair[0]);
+        /* Nothing in the worker reads C100 snapshots. Free only the fork's
+         * private copies, without clearing slabs for live-session reuse.
+         * The worker receives the temporary paths through the socket. */
+        if (next->pool) arena_pool_trim(next->pool,0);
+        next->pool=NULL;
+        context_free(next);
+        if (active) {
+            active->pool=NULL;
+            context_free(active);
+        }
+#ifdef __GLIBC__
+        malloc_trim(0);
+#endif
         serve_objects(pair[1],worker.parent);
         _exit(2);
     }
@@ -184,13 +197,13 @@ static bool launch(void) {
     return true;
 }
 
-int live_object(const char *path, const char *ir, char *obj, char *out, char *rt, char *tasks) {
+int live_object(Context *ctx, Options *o, const char *ir, char *obj, char *out, char *rt, char *tasks) {
     Request r={0};
-    if (strlen(ir)>=sizeof r.ir || strlen(obj)>=sizeof r.obj || !start(path)) return 2;
+    if (strlen(ir)>=sizeof r.ir || strlen(obj)>=sizeof r.obj || !start(o->llvm_lib)) return 2;
     memcpy(r.ir,ir,strlen(ir)+1);
     memcpy(r.obj,obj,strlen(obj)+1);
     unsigned char done=0;
-    if ((!worker.pid && !launch()) || !transfer(worker.fd,&r,sizeof r,true) ||
+    if ((!worker.pid && !launch(ctx,o->previous)) || !transfer(worker.fd,&r,sizeof r,true) ||
         !transfer(worker.fd,&done,sizeof done,false) || (done!=READY && done!=LAST)) {
         retire();
         fputs("c100: LLVM worker failed\n",stderr);

@@ -116,6 +116,7 @@ def main():
     results = {}
     print("| Source | Driver | Edits | Cold ms | Answer p50 / p95 ms | Max sampled sum PSS KiB |")
     print("| --- | --- | ---: | ---: | ---: | ---: |")
+    turnover = []
     for case in CASES:
         groups = results[case[0]] = {key: [] for key, _ in drivers}
         for i in range(args.rounds):
@@ -127,6 +128,22 @@ def main():
             cold = median(r["cold_ns"] for r in runs) / 1e6
             print(f"| {case[0]} | {key} | {len(times)} | {cold:.2f} | "
                   f"{median(times):.3f} / {times[math.ceil(.95*len(times))-1]:.3f} | {peak:,} |", flush=True)
+            # The 0.28 and 0.29 workers retire after every 128 emissions,
+            # including the initial image. Compare the same edit positions
+            # even if the other driver has a different recycling strategy.
+            by_phase = [[], [], []]
+            for run in runs:
+                for edit in run["edits"]:
+                    phase = {0: 1, 1: 2}.get(edit["revision"] % 128, 0)
+                    by_phase[phase].append(edit["answer_ns"]/1e6)
+            if all(by_phase):
+                normal, retiring, starting = by_phase
+                turnover.append(f"| {case[0]} | {key} | {len(starting)} | {median(normal):.3f} | "
+                                f"{median(retiring):.3f} | {median(starting):.3f} | {max(times):.3f} |")
+    if turnover:
+        print("\n| Source | Driver | Restarts | Regular ms | Retire ms | Restart ms | Worst ms |")
+        print("| --- | --- | ---: | ---: | ---: | ---: | ---: |")
+        print(*turnover, sep="\n")
     if args.json:
         args.json.write_text(json.dumps(dict(versions=versions, library=str(lib), cpu=args.cpu,
                                              platform=platform.platform(), warmup=args.warmup,

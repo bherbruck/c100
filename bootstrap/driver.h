@@ -36,7 +36,7 @@ Node *find_function(Context *, const char *);
 int invoke(Context *, Node *, int argc, char **argv, bool run);
 char *sibling(Context *, const char *);
 int bootstrap_tool(void);
-int live_object(const char *, const char *, char *, char *, char *, char *);
+int live_object(Context *, Options *, const char *, char *, char *, char *, char *);
 int spawn_tool(char **argv);
 int format_source(Context *, const char *);
 

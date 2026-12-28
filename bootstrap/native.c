@@ -344,7 +344,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         if (!o->shared || o->core || o->host || o->cache_dir || strcmp(o->opt,"0")) goto done;
         char *obj = arena_alloc(c,strlen(tmp)+16);
         sprintf(obj,"%s/unit.o",tmp);
-        failure = live_object(o->llvm_lib,ll,obj,out,rt,p->tasks ? cmd[8] : NULL);
+        failure = live_object(c,o,ll,obj,out,rt,p->tasks ? cmd[8] : NULL);
         unlink(obj);
     } else if (!hit) failure = spawn_tool(cmd);
     if (failure || lstat(out, &dst) || !S_ISREG(dst.st_mode) || !dst.st_size ||

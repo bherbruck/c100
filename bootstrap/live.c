@@ -461,6 +461,7 @@ static int install(Snapshot *current,Snapshot next,Options o,const ProofInputs *
     if (inputs && (!proofs_current(inputs,o.required) || !sources_current(&next.ctx,&o)))
         err="stale inputs";
     if (!err && o.shared) {
+        o.previous=current->p ? &current->ctx : NULL;
         next.image=patch_prepare(&next.ctx,next.p,o,current->image);
         if (!next.image) err="native build failed";
         else if (inputs && (!proofs_current(inputs,o.required) || !sources_current(&next.ctx,&o)))
