@@ -1409,6 +1409,7 @@ i32 cachePlan() {
 // Entry inventory checks main.c100 only. Certificate coverage starts
 // at the test suite and never accepts entry-specific verifier flags.
 const i32 ENTRY_PROOF=157;
+const i32 TEXT_INVENTORY=231;
 const i32 PROJECT_COVERAGE=158;
 i32 projectProofPlan(i32 cursor) {
     i32 end=limit(cursor+1);
@@ -1441,12 +1442,13 @@ i32 projectProofPlan(i32 cursor) {
         }
         return 2;
     }
-    if (!report || (!scan && !entry) || io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
+    if ((!entry && (!scan || !report)) || io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
     send(count); send(3); send(pin); send(0);
     if (entry) {
         i32 options=0;
         if (strict) { options=1; }
         if (expired) { options=options+2; }
+        if (!report) { options=options+4; }
         send(ENTRY_PROOF); send(options);
     } else { send(PROJECT_COVERAGE); }
     return io_finish();
@@ -1504,7 +1506,8 @@ i32 certificatePlan(i32 command, i32 cursor) {
         return 2;
     }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
-    if (issue && !scan && report && name==0 && output==0 && cache==0) {
+    if (issue && !scan && name==0 && output==0 && cache==0) {
+        if (!report) { inventory=TEXT_INVENTORY+(inventory-INVENTORY); }
         send(count); send(root); send(pin); send(0); send(inventory);
         return io_finish();
     }

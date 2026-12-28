@@ -877,17 +877,26 @@ PATH='' bin/c100 prove --project examples/project --certificate-coverage --json
 Place `--entry` immediately after the directory. The application needs
 a synchronous `i32 main()`. Add `--strict` to block every undecided or
 refuted obligation. Add `--timeout 0` to exercise an exhausted analysis
-budget. These options can be combined. Positive time budgets and text
-output are unavailable. The ordinary inventory keeps runtime guards
-on optional unknowns. It does not issue a certificate.
+budget. These options can be combined. Positive time budgets are
+unavailable. The ordinary inventory keeps runtime guards on optional
+unknowns. It does not issue a certificate.
 
-Entry proofs include the graph revision, source filenames and file-relative
+Omit `--json` on an entry or file proof for a line per obligation, with
+its source location, verdict and enforcement, followed by totals. A
+completed strict report with blocked obligations goes to standard output
+and exits 1. An earlier source failure goes to standard error without a
+summary. Both forms of text proof use the two-pass input check described
+below and can run with an empty `PATH`. Certificate coverage requires JSON.
+
+JSON entry proofs include the graph revision, source filenames and file-relative
 byte spans, including failures inside imported modules. A strict report
 lists up to 100 blocked diagnostics and specialization notes. This limit
 does not cap the obligation count. If source checking or a mandatory
 proof fails before inventory generation, the JSON contains diagnostics
-without an inventory. The bootstrap can also supply partial obligation
-counts in this case. A lock authenticates dependencies only. Both entry
+without an inventory. If the local theorem checker refutes a `#prove`
+statement, `"partial":true,"refuted":1` counts that one decision. The
+checker stops there. An unresolved assertion does not count as a
+refutation. A lock authenticates dependencies only. Both entry
 proofs and coverage scans reject C imports with `E0600`, even with a
 valid lock.
 

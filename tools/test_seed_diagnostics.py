@@ -241,7 +241,7 @@ def proof_errors(cli, zero):
             options = ("--locked", pin) if pinned else ()
             for switches in ((), ("--strict",), ("--timeout", "0")):
                 failure = run(cli, "prove", *args, "--json", *switches, *options, status=1)
-                assert json.loads(failure) == mandatory
+                assert json.loads(failure) == dict(mandatory, partial=True, refuted=1)
             src.write_text(entry)
             dep.write_text(helper.replace("42", "@"))
             rejected(dep, "E0001", b"@", pinned=pinned)

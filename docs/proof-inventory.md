@@ -24,15 +24,20 @@ mandatory checks remain unknown. Ordinary mode keeps runtime guards for
 optional unknown or refuted checks. Strict mode blocks any obligation
 without a positive decision. Read the `blocked` count and each obligation's
 `enforcement` field. An exit status of zero can still include guarded
-checks in ordinary mode. The standalone planner requires JSON and accepts
-either `--strict` or `--timeout 0`. Positive budgets are unavailable.
+checks in ordinary mode. Standalone file proofs accept either `--strict`
+or `--timeout 0`. Positive budgets are unavailable. Omit `--json` for a text
+report with one line per obligation and a summary. Text reports use the
+same [two-pass comparison](direct-dist.md#prove-a-project-entry-or-scan-a-test-suite)
+as project entries. They escape control bytes in filenames.
 
 Use `--root DIR` to select an import root and `--locked PIN` to require
-an exact graph. The adapter snapshots the entry and supplied pin, or
+an exact graph. For ordinary JSON file proofs the adapter snapshots the
+entry and supplied pin, or
 creates a private pin when none is supplied. Normal loading, checking,
 mandatory proofs and resource limits precede the report. A failure in an
-earlier pass can produce only diagnostics. Never treat a missing report
-as zero obligations. The raw modes `--inventory-locked`,
+earlier pass can produce only diagnostics. A refuted local theorem
+can include `"partial":true` and a count of that single refutation, without
+a complete inventory. Never treat a missing report as zero obligations. The raw modes `--inventory-locked`,
 `--inventory-strict-locked` and `--inventory-expired-locked` take the
 entry on standard input, project and installation directories on
 descriptors 3 and 4 and the required lock on descriptor 5.

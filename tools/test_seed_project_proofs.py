@@ -149,10 +149,22 @@ def entry(cli, zero, trace):
     def frame():
         script = 'exec "$1" --prove-entry 0 0 < "$2" 3< "$3" 4< "$4"'
         return run("/bin/sh", "-c", script, "frame", stream, entry, project, cli.parent.parent)
+    def text_frame():
+        script = 'exec "$1" --prove-entry 0 D "$2" "$3" "$4" < "$2" 3< "$3" 4< "$4"'
+        return run("/bin/sh", "-c", script, "frame", stream, entry, project, cli.parent.parent)
     before = frame()
+    text_before = text_frame()
     source = entry.read_bytes()
     entry.write_bytes(source + b"// trailing edit")
     after = frame()
+    text_after = text_frame()
+    assert text_before.partition(b"\0")[0] == text_after.partition(b"\0")[0]
+    assert text_before != text_after
+    for payload in (text_before + text_after + b"\2", text_before + text_before,
+                    before + before + b"\2", text_before + b"failure\n\3"):
+        proc = subprocess.run([stream, "--prove-entry", "T"], input=payload,
+                              capture_output=True, env=OFFLINE, timeout=10)
+        assert proc.returncode == 2 and not proc.stdout
     old, new = (json.loads(frame.partition(b"\0")[0]) for frame in (before, after))
     assert old.pop("revision") != new.pop("revision") and old == new
     collision = before.partition(b"\0")[0] + b"\0" + after.partition(b"\0")[2]
@@ -170,7 +182,26 @@ def entry(cli, zero, trace):
                 ("--timeout", "0", "--timeout", "0"), ("--json",), ("--locked", pins, "--locked", pins),
                 ("--certify", "main", "-o", "proof"), ("--certificate-coverage",)):
         assert not run(cli, *command, *bad, "--json", status=2)
-    assert not run(cli, *command, status=2)
+    assert run(cli, *command, trace=trace) == run(zero, *command)
+    assert run(cli, *command, "--timeout", "0") == run(zero, *command, "--timeout", "0")
+    blocked = run(cli, *command, "--strict", status=1)
+    assert blocked == run(zero, *command, "--strict", status=1)
+    assert b"check unknown (blocked)" in blocked
+    assert not run(cli, *command, "--locked", pins, status=1)
+    assert run(cli, *command, "--strict", "--timeout", "0", status=1) == run(
+        zero, *command, "--strict", "--timeout", "0", status=1)
+    assert run(cli, "prove", ROOT/"examples/async.c100") == run(zero, "prove", ROOT/"examples/async.c100")
+    # Text proofs of ordinary files do not require a main function.
+    # A line break in the path must never add a row to the report.
+    path = work / "no-main\nreport.c100"
+    path.write_text("module helper;void f(){#check(false);}")
+    rows = run(cli, "prove", path, "--strict", status=1).splitlines()
+    assert len(rows) == 2 and b"no-main\\u000areport" in rows[0] and b"refuted (blocked)" in rows[0]
+    path.write_text("module helper;void f(){#prove(false);}")
+    assert not run(cli, "prove", path, status=1)
+    std = cli.parent.parent / "std" / "math.c100"
+    summary = run(cli, "prove", std, "--strict").splitlines()
+    assert len(summary)>1 and summary[-1].endswith(b" proved, 0 unknown, 0 refuted")
     entry.write_text("module demo;i32 main(){#check(3+4==7);return 0;}")
     proved = report(cli, *command, "--strict", "--json")
     assert proved["proved"] and proved == report(cli, *single, "--strict", "--json", offline=False)
