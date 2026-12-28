@@ -59,6 +59,7 @@
 - bench/geometry.rs
 - bench/geometry_oracle.py
 - bench/installed-edit-0.98.json
+- bench/installed-edit-0.99.json
 - bench/installed-speed-0.99.json
 - bench/instance-replay.md
 - bench/instance-results.json
