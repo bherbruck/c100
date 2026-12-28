@@ -416,9 +416,9 @@ def cli_rejections(tmp, args, src, output):
     # output even if a backend returns success with an unusable object.
     original = output.read_bytes()
     cmd = (args.cli, "build", src, "--freestanding", "-o", output)
-    for flags in (("--freestanding",), ("--target", "unknown"), ("--root", tmp),
+    for flags in (("--freestanding",), ("--target", "unknown"),
                   ("--target", "aarch64-linux-gnu", "--target", "aarch64-linux-gnu"),
-                  ("--print-result",), ("--c-api",), ("--locked", src)):
+                  ("--print-result",), ("--c-api",), ("--locked", src, "--locked", src)):
         run(*cmd, *flags, status=2)
     run(args.cli, "check", src, "--target", "aarch64-linux-gnu", status=2)
     unsupported = tmp/"hosted.c100"
@@ -559,7 +559,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             obj, exe = tmp / "program.o", tmp / "runner"
             run(args.llc, "-relocation-model=pic", "-filetype=obj",
                 "-O=0" if level == "0" else "-O=2", "-o", obj, "-", data=module)
-            if args.cli and name in ("transform", "kernels", "combined", "split"):
+            if args.cli and name in ("transform", "bytes", "recovery", "kernels", "combined", "split"):
                 flags = ("--freestanding", "--target",
                          "aarch64-linux-gnu" if arm else "x86_64-pc-linux-gnu")
                 env = dict(os.environ, C100_LD="/missing", C100_LLC="/missing", C100_OPT="/missing")

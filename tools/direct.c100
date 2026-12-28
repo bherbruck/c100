@@ -305,6 +305,7 @@ const i32 CORE_LOWER = 167;
 const i32 CORE_LOWER_ARM = 168;
 const i32 CORE_DEBUG = 169;
 const i32 CORE_OPT = 170;
+const i32 CORE_LOCK_ARM = 171;
 const i32 LLVM_TRANSFORM = 29;
 const i32 LLVM_TRANSFORM_ARM = 30;
 const i32 LLVM_EXPORTS = 31;
@@ -527,7 +528,7 @@ bool validExports(i32 base, i32 count) {
     return elfHeader(base,3) && validSymbols(base,count,false);
 }
 
-// An ABI 2 transform is an ordinary relocatable object. Verify exactly
+// A freestanding program is an ordinary relocatable object. Verify exactly
 // one global function and no undefined imports in its static symbols.
 bool transformObject(i32 machine) {
     return elfTarget(2,1,machine) && field(22,4)==1 && validSymbols(2,1,true);
@@ -582,6 +583,13 @@ bool validSymbols(i32 base, i32 count, bool core) {
         }
         if (name+length >= bytes) { return false; }
         if (core) {
+            // Lowercase machine codes indicate a c100_run byte entry.
+            if (io_read(1)>=97) {
+                if (length!=8 || triple(start,start+length)!=99049048 ||
+                    triple(start+3,start+length)!=48095114 || triple(start+6,start+length)!=117110000) { return false; }
+                found=found+1;
+                continue;
+            }
             // c100_transform
             if (length!=14 || triple(start,start+length)!=99049048 ||
                 triple(start+3,start+length)!=48095116 || triple(start+6,start+length)!=114097110 ||
@@ -1726,11 +1734,11 @@ i32 watchPlan(i32 cursor) {
 i32 main() {
     if (io_mode()==87) { return fixture(); }
     if (io_mode()==71) {
-        if (io_read(0)==33 && io_read(1)==88) {
+        if (io_read(0)==33 && (io_read(1)==88 || io_read(1)==120)) {
             if (transformObject(62)) { return 0; }
             return 2;
         }
-        if (io_read(0)==33 && io_read(1)==65) {
+        if (io_read(0)==33 && (io_read(1)==65 || io_read(1)==97)) {
             if (transformObject(183)) { return 0; }
             return 2;
         }
@@ -1811,7 +1819,7 @@ i32 main() {
             secure = key == LOOPBACK_TLS;
             continue;
         }
-        if (key==CORE_FLAG && !core && (command==CHECK || command==BUILD)) {
+        if (key==CORE_FLAG && !core && (command==CHECK || command==BUILD || command==LOCK)) {
             core=true;
             continue;
         }
@@ -1919,7 +1927,7 @@ i32 main() {
     if ((input != 0 && task == 0 && !local) || (print && input >= STDIN) || (api && task != 0)) { return 2; }
 
     if (target!=0 && !core) { return 2; }
-    if (core && (root!=0 || pin!=0 || print || task!=0 || api || guards!=0 || local ||
+    if (core && (adapterLock || print || task!=0 || api || guards!=0 || local ||
                  reportCheck || object!=0 || adapter!=0 || exports!=0)) { return 2; }
     if (!api && exports!=0) { return 2; }
     if (guards > 0 && (api || task != 0 || local || reportCheck)) { return 2; }
@@ -1931,6 +1939,11 @@ i32 main() {
     emitExports(exports);
     emitRequirements(guards);
     if (core) {
+        if (command==LOCK) {
+            if (target==ARM_TARGET) { send(CORE_LOCK_ARM); } else { send(WRITE_PIN); }
+            send(PUBLISH);
+            return io_finish();
+        }
         if (command==CHECK) {
             if (target==ARM_TARGET) { send(CORE_VERIFY_ARM); } else { send(CORE_VERIFY); }
         } else {

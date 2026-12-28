@@ -51,7 +51,7 @@ usage() {
         'c100 build|run FILE --c-imports ADAPTER.c [--c-object EXTRA.o] [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
         'c100 build|run FILE --c-object ADAPTER.o [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
         'c100 emit-llvm FILE [--print-result | --c-api | --c-imports | --transform | --transform-aarch64]' \
-        'c100 check|build FILE --freestanding [--target x86_64-pc-linux-gnu|aarch64-linux-gnu] (build requires -o FILE, accepts --opt 0|2)' \
+        'c100 check|build|lock FILE --freestanding [--target x86_64-pc-linux-gnu|aarch64-linux-gnu] [--root DIR] [--locked PIN] (lock and build require -o FILE, build accepts --opt 0|2)' \
         'c100 check FILE [--json] [--root DIR] [--locked PIN]' \
         'c100 lock FILE [--root DIR] -o PIN' \
         'c100 build --project DIR --c-api [--locked PINS] [--opt 0|2] -o NEW_DIR' \
@@ -983,13 +983,25 @@ perform() {
                 [ -f "$work/product" ] && [ -x "$work/product" ] || fail 'missing executable' ;;
             27) "$bin/c100-ir" < "$source" ;;
             28) "$bin/c100-ir" --c-imports < "$source" ;;
-            165) "$bin/c100-ir" --transform < "$source" > /dev/null ;;
-            166) "$bin/c100-ir" --transform-aarch64 < "$source" > /dev/null ;;
-            167|168)
-                scratch
-                if [ "$action" = 167 ]; then mode=--transform; machine=X
-                else mode=--transform-aarch64; machine=A; fi
-                "$bin/c100-ir" "$mode" < "$source" > "$work/module.ll" ;;
+            171) scratch; compile --transform-aarch64-lock-project > "$work/product" ;;
+            165|166|167|168)
+                case $action in
+                    165|167) mode=--transform-project; machine=X ;;
+                    166|168) mode=--transform-aarch64-project; machine=A ;;
+                esac
+                if [ -n "$pin" ]; then mode=$mode-locked; fi
+                case $action in
+                    165|166) compile "$mode" > /dev/null ;;
+                    167|168)
+                        scratch
+                        compile "$mode" > "$work/module.ll"
+                        IFS= read -r entry < "$work/module.ll" || fail 'missing freestanding IR'
+                        case $entry in
+                            '; c100_run') if [ "$machine" = X ]; then machine=x; else machine=a; fi ;;
+                            '; c100_transform') ;;
+                            *) fail 'unrecognized freestanding entry' ;;
+                        esac ;;
+                esac ;;
             169|170)
                 if [ "$action" = 169 ]; then level=-O=0; else level=-O=2; fi
                 optimize "$level"

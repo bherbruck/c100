@@ -28034,6 +28034,10 @@ void irPrelude5() {
 }
 
 void irPrelude() {
+    if (irTransform()) {
+        if (irBytesName(reg(ENTRY))) { /* ; c100_run\n */ irChars(59032099); irChars(49048048); irChars(95114117); irChars(110010000); }
+        else { /* ; c100_transform\n */ irChars(59032099); irChars(49048048); irChars(95116114); irChars(97110115); irChars(102111114); irChars(109010000); }
+    }
     /* ; c100 direct u8 stride 1\n */ irText3(7622484769069649979,8304888032400044786,5846130648316276);
     if (io_mode() == IR_TRANSFORM_ARM) { /* target triple = "aarch64-unknown-linux-gnu"\n */ irText5(8280012665468530932,7008869762331261033,7992400202237016417,7985921654272030571,5783082949639285); }
     else {
