@@ -1,6 +1,8 @@
 # C100 library
 
-The compiler ships these ordinary C100 sources with the toolchain. The sixteen portable modules use no foreign calls, heap allocation or executor. The async `std.stream` module uses the hosted task runtime. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
+The compiler ships these ordinary C100 sources with the toolchain. The seventeen portable modules use no foreign calls, heap allocation or executor. The async `std.stream` module uses the hosted task runtime. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
+
+[std.channels](../docs/channels.md) provides a bounded byte queue for a single coordinator. Its operations run in the portable core. The [task example](../examples/channels.c100) joins producers and drains the buffer after close.
 
 Run from the repository root.
 
@@ -21,7 +23,7 @@ also checks that the result is the first position with a value at least
 as large as the key, or the slice length. The caller must establish the
 ordering premise.
 
-[Stages 1–3](../compiler/README.md) can check and import `std.base64`, `std.compress`, `std.core`, `std.csv`,
+[Stages 1–3](../compiler/README.md) can check and import `std.base64`, `std.channels`, `std.compress`, `std.core`, `std.csv`,
 `std.http`, `std.io`, `std.json`, `std.math`, `std.mem`, `std.position`, `std.search`, `std.slice`, `std.text`, `std.url`, `std.utf8` and `std.ws` from the installed library. The self-hosted [task profile](../docs/seed-async.md)
 also supports the asynchronous `std.stream` module. See the [scanline
 example](../examples/seed_library.c100) for synchronous library calls.

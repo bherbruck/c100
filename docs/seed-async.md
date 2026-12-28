@@ -177,7 +177,7 @@ use the task runtime.
 ## Regression coverage
 
 After bootstrapping, run `python3 tools/test_seed_async.py`. The suite
-checks the four async examples, imported stream decoding, guarded cold
+checks the five async examples, imported stream decoding, guarded cold
 calls, cancellation, timer order, loop and branch exits, rejected escapes,
 entry selection and preservation of prior outputs on failure. It compares
 generated C across seed stages and compares execution at both optimization

@@ -1,0 +1,38 @@
+module channel_example;
+import std.channels;
+
+async u8 produce(u8 value, u32 ticks) {
+    await sleep_ticks(ticks);
+    return value;
+}
+
+// Two producers finish in reverse order. The coordinator publishes their
+// results in join order and drains the queue after closing it.
+async Result<u8, channels.ChannelError> collect() {
+    u8[5] queue = [0, 0, 0, 0, 0];
+    auto capacity = channels.init(view_mut(queue, 0, queue.len))?;
+    #check(capacity == 2);
+    scope {
+        auto first = spawn produce(4, 2);
+        auto second = spawn produce(2, 1);
+        u8 a = await first;
+        u8 b = await second;
+        auto sent = channels.try_send(view_mut(queue, 0, queue.len), a)?;
+        #check(sent == 1);
+        await yield_now();
+        auto filled = channels.try_send(view_mut(queue, 0, queue.len), b)?;
+        #check(filled == 2);
+    }
+    auto pending = channels.close(view_mut(queue, 0, queue.len))?;
+    #check(pending == 2);
+    u8 tens = channels.try_receive(view_mut(queue, 0, queue.len))?;
+    u8 ones = channels.try_receive(view_mut(queue, 0, queue.len))?;
+    return Ok(tens * 10 + ones);
+}
+
+async i32 example() {
+    match (await collect()) {
+        Ok(answer) => { return cast<i32>(answer); }
+        Err(error) => { return -1; }
+    }
+}

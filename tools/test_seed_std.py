@@ -29,7 +29,7 @@ def compare(source, status):
 
 with tempfile.TemporaryDirectory(dir=ROOT / "build") as tmp:
     folder = Path(tmp)
-    for module in ("base64", "compress", "core", "csv", "http", "io", "json", "math", "mem", "position",
+    for module in ("base64", "channels", "compress", "core", "csv", "http", "io", "json", "math", "mem", "position",
                    "search", "slice", "stream", "text", "url", "utf8", "ws"):
         src = ROOT / "std" / (module + ".c100")
         for cc in STAGES:

@@ -534,7 +534,7 @@ name. It refuses symlinks at every imported path component, duplicate
 physical files and output paths that would overwrite an input. It performs
 no network lookup. Stages 1–3 resolve `std.*` against the installed library
 beside the compiler's binary directory. A project cannot substitute its
-own standard library. The installed `std.base64`, `std.compress`, `std.core`, `std.csv`,
+own standard library. The installed `std.base64`, `std.channels`, `std.compress`, `std.core`, `std.csv`,
 `std.http`, `std.io`, `std.json`, `std.math`, `std.mem`, `std.position`, `std.search`,
 `std.slice`, `std.stream`, `std.text`, `std.url`, `std.utf8` and `std.ws` sources fit the
 seed profile.

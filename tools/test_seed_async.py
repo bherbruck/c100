@@ -441,6 +441,7 @@ def main():
         limits(src)
         rejected_builds(src, exe)
         execute(EXAMPLES/"async.c100", exe, "answer", 42, clock=3)
+        execute(EXAMPLES/"channels.c100", exe, "example", 42, clock=2)
         execute(EXAMPLES/"cancel.c100", exe, "race", 42, b"*", cancellations=1)
         execute(EXAMPLES/"cancel.c100", exe, "race", -1, b"", cancellations=1)
         execute(EXAMPLES/"stream.c100", exe, "packet", 4, b"\x04C100")

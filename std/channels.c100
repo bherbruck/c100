@@ -1,0 +1,76 @@
+module std.channels;
+
+// A single coordinator owns the byte FIFO. The first three bytes hold the
+// head, queued count and closed flag. The remaining 1..255 bytes are slots.
+pub enum ChannelError { Invalid, Closed, Full, Empty };
+
+// Initialize or reset the FIFO, discarding queued bytes. Return its capacity.
+pub #effects(external) #terminates
+Result<usize, ChannelError> init(slice_mut<u8> queue) {
+    if (queue.len < 4 || queue.len > 258) { return Err(ChannelError.Invalid); }
+    queue[0] = 0;
+    queue[1] = 0;
+    queue[2] = 0;
+    return Ok(queue.len - 3);
+}
+
+// Stop accepting sends. Repeated close is harmless. Return the count to drain.
+pub #effects(external) #terminates
+Result<u8, ChannelError> close(slice_mut<u8> queue) {
+    if (queue.len < 4 || queue.len > 258) { return Err(ChannelError.Invalid); }
+    usize capacity = queue.len - 3;
+    if (cast<usize>(queue[0]) >= capacity || cast<usize>(queue[1]) > capacity || queue[2] > 1) {
+        return Err(ChannelError.Invalid);
+    }
+    queue[2] = 1;
+    return Ok(queue[1]);
+}
+
+// Enqueue one byte without waiting. Return the count after sending.
+pub #effects(external) #terminates
+Result<u8, ChannelError> try_send(slice_mut<u8> queue, u8 value) {
+    if (queue.len < 4 || queue.len > 258) { return Err(ChannelError.Invalid); }
+    usize capacity = queue.len - 3;
+    usize head = cast<usize>(queue[0]);
+    u8 count = queue[1];
+    if (head >= capacity || cast<usize>(count) > capacity || queue[2] > 1) {
+        return Err(ChannelError.Invalid);
+    }
+    if (queue[2] == 1) { return Err(ChannelError.Closed); }
+    if (count >= 255 || cast<usize>(count) == capacity) { return Err(ChannelError.Full); }
+    u8 added = count + 1;
+    usize tail = head + cast<usize>(count);
+    if (tail >= capacity) { tail = tail - capacity; }
+    if (tail > 254) { return Err(ChannelError.Invalid); }
+    usize slot = tail + 3;
+    if (slot >= queue.len) { return Err(ChannelError.Invalid); }
+    queue[slot] = value;
+    queue[1] = added;
+    return Ok(queue[1]);
+}
+
+// Dequeue the oldest byte without waiting. Closed means the FIFO has drained.
+pub #effects(external) #terminates
+Result<u8, ChannelError> try_receive(slice_mut<u8> queue) {
+    if (queue.len < 4 || queue.len > 258) { return Err(ChannelError.Invalid); }
+    usize capacity = queue.len - 3;
+    usize head = cast<usize>(queue[0]);
+    u8 count = queue[1];
+    if (head >= capacity || cast<usize>(count) > capacity || queue[2] > 1) {
+        return Err(ChannelError.Invalid);
+    }
+    if (count < 1) {
+        if (queue[2] == 1) { return Err(ChannelError.Closed); }
+        return Err(ChannelError.Empty);
+    }
+    u8 left = count - 1;
+    usize slot = head + 3;
+    if (slot >= queue.len) { return Err(ChannelError.Invalid); }
+    u8 value = queue[slot];
+    usize next = head + 1;
+    if (next == capacity) { next = 0; }
+    if (next > 255) { return Err(ChannelError.Invalid); }
+    queue[0] = cast<u8>(next);
+    queue[1] = left;
+    return Ok(value);
+}
