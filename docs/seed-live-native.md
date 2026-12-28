@@ -40,17 +40,18 @@ uses the same line protocol, revision check and interface rules.
 
 ## Scope and safety
 
-This profile accepts a synchronous file or project with integer and
-Boolean values, void results, scalar constants, casts, loops, direct
-calls, contracts and ordinary proof checks. Internal calls can also pass
-and return flat records whose fields are integers or Booleans. Nested
+This profile accepts a synchronous file or project with integers,
+Booleans, `f32`, `f64`, void results, scalar constants, casts, loops,
+direct calls, contracts and ordinary proof checks. Internal calls can
+also pass and return flat records with these scalar fields. Nested
 `Option` and `Result` values can carry these records or scalars.
 Use tagged types inline or define a direct alias such as
 `type Answer = Result<i32,bool>;`. Constructors, copies, pattern bindings,
 `match` and `?` all run in native code.
 
-The live command packet carries only scalars. For example, given this
-file, `call read 41` returns 42 and `call read 0` returns -1. A direct
+The command packet accepts only integer and Boolean arguments. Results
+can also be void. For example, given this file, `call read 41` returns
+42 and `call read 0` returns -1. A direct
 `call find 41` fails argument validation because the result is tagged.
 
 ```c100
@@ -85,11 +86,28 @@ changes the interface, even if the total size stays the same. Start
 a fresh session for those changes. The live protocol rejects record
 arguments and results, including records with just one field.
 
+For a floating-point example, save the following file. The command
+`call scale 20` returns 42. The command `call adjust 20` reports invalid
+scalar arguments because the helper takes and returns `f64`.
+
+```c100
+module scaling;
+f64 adjust(f64 x){return fma(x,2.0,2.0);}
+i32 scale(i32 n){return cast<i32>(adjust(cast<f64>(n)));}
+```
+
+Each floating-point value uses one cell holding its exact IEEE bits.
+Copies preserve signed zeros and NaN payloads. The compiler uses the
+same conversion, arithmetic and environment checks as direct native
+builds. Arithmetic NaNs are canonical. A fused multiply-add rounds once.
+A failed integer conversion traps with `T0009`. An incompatible floating
+environment traps with `T0014`. Neither trap advances step state.
+
 Each function may have up to 64 arguments. No main function is required.
 Imports require project mode. Every reachable module must fit this
 profile. A record can have up to 64 fields. Nested records and tagged
 fields are outside this profile, as are arrays, pointers, tasks,
-callbacks, generics, enums, floating point and foreign code.
+callbacks, generics, enums and foreign code.
 There is no automatic interpreter fallback.
 
 The compiler lowers checked instructions into native LLVM blocks
@@ -220,6 +238,14 @@ This catches even a compiler that reports success and produces an empty
 patch. A successful publication replaces the single previous object
 and executable. There is no chain of prior revisions to replay.
 
+The first image includes the floating-point runtime even for an
+integer-only program. A later body can introduce a floating-point
+operation without rebuilding callers or appending a new runtime copy.
+A floating-point literal written with integer syntax, such as `42`
+returned by an `f64` function, still needs its rounded payload. The
+checker skips integer-only relocation for such snapshots. Unchanged
+machine code remains reusable after checking.
+
 Moving an intact declaration needs no machine-code changes. The worker
 reports traps by function ordinal and declaration-relative byte range.
 The session resolves these against the current checked source, even
@@ -273,8 +299,12 @@ C100_LLC=/usr/bin/llc C100_LD=/usr/bin/ld python3 tools/test_seed_live_native.py
 
 This tests both O0 and O2 builds of the compiler. It compares scalar
 cases against stage zero and checks VM-specific resource limits against
-the direct interpreter. Tagged cases cover nested and unequal payloads,
-both arm orders, propagation through pending operands, contract traps,
+the direct interpreter. Floating-point cases also run with a test
+compiler that emits O2 objects for the initial image and patches. They
+cover ties, subnormals, NaNs, bit casts, FMA cancellation, trapped
+conversions and imported helper edits. Tagged cases cover nested and
+unequal payloads, both arm orders, propagation through pending operands,
+contract traps,
 failed proof and layout edits, and reuse of callers across replacements.
 Record cases check value copies, field assignments across calls and
 propagation, empty records, 64-field stack exhaustion, scalar dispatch

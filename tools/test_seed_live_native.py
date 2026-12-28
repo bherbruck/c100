@@ -87,6 +87,123 @@ quit
     return count
 
 
+def floating(exe, source, tools):
+    """Cross-check rounded cells, ordinary traps and the scalar packet."""
+    from test_seed_float_native import fixtures
+
+    args = native(exe, source, tools)
+    vm = [exe, "--live", source]
+    for name, text, trap in fixtures():
+        if name not in ("vectors", "casts", "fused", "shadow", "proof") and not name.startswith("trap"):
+            continue
+        source.write_text(text)
+        commands = "call main\nquit\n"
+        opened, actual = batch(args, commands)
+        assert opened["native"] and actual == batch(vm, commands)[1], (name, actual)
+        assert actual.get("trap") == trap and (trap or actual["value"] == 42), (name, actual)
+
+    # Copies preserve a signaling NaN payload. Negation toggles only
+    # its sign bit. The second operand is the least negative subnormal.
+    source.write_text("""module hot;
+struct Pair{f32 small;f64 large;};
+Pair replace(Pair x){x.small=-x.small;x.large=abs(x.large);return x;}
+Option<f64> guarded(f64 x){if(finite(x)){return Some(x);}return None;}
+Result<f64,f32> alter(Pair p){
+    auto q=replace(p);
+    #check(f32_bits(p.small)==2143289345);
+    #check(f32_bits(q.small)==4290772993);
+    match(guarded(q.large)){Some(n)=>{return Ok(n);}None=>{return Err(q.small);}}
+}
+u64 roundtrip(u64 word){
+    auto p=Pair{small:f32_from_bits(2143289345),large:f64_from_bits(word)};
+    match(alter(p)){Ok(n)=>{return f64_bits(n);}Err(e)=>{return cast<u64>(f32_bits(e));}}
+}
+f64 make(){return -0.0;}
+i32 take(f64 x){return cast<i32>(x);}
+""")
+    commands = """call roundtrip 9223372036854775809
+call roundtrip 18446744073709551615
+call make
+call take 0
+step take
+quit
+"""
+    replies = batch(args, commands)[1:]
+    assert replies == batch(vm, commands)[1:]
+    assert [a["value"] for a in replies[:2]] == [1, 4290772993]
+    assert [a["error"] for a in replies[2:]] == ["invalid scalar arguments"]*2 + ["step expects i32(i32)"]
+
+    # No decimal token or FP builtin is needed to create a float.
+    # Integer-only relocation would lose the checked bits of 42.
+    simple = ("module hot;i32 edit(i32 n){return n+1;}"
+              "f64 value(){return 42;}i32 read(){return cast<i32>(value());}")
+    for command_line in (args, vm):
+        source.write_text(simple)
+        with subprocess.Popen(command_line, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env=ENV, text=True) as proc:
+            assert json.loads(proc.stdout.readline())["revision"] == 1
+            source.write_text(simple.replace("n+1", "n+2+4"))
+            out, err = proc.communicate("reload 1\ncall read\nquit\n", timeout=15)
+            edit, result = map(json.loads, out.splitlines())
+            assert not err and proc.returncode == 0 and edit["semantic_checked"] == 3
+            if command_line == args:
+                assert edit["native_reused"] == 2
+            assert result["value"] == 42
+
+    # An integer-only initial image must support a later patch using
+    # all three FP helpers. The unchanged caller keeps its original code.
+    initial = "module hot;i32 delta(i32 n){return n+1;}i32 tick(i32 n){return delta(n);}"
+    source.write_text(initial)
+    patch = initial.replace("n+1", "cast<i32>(fma(cast<f64>(n),1.0,2.0))")
+    failure = patch.replace("1.0,2.0", "1.0,1e400")
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, env=ENV, text=True) as proc:
+        def query(line=None):
+            if line:
+                print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        def publish(rev, text, emitted=1):
+            source.write_text(text)
+            row = query(f"reload {rev}")
+            assert row["revision"] == rev+1 and row["native_emitted"] == emitted, row
+            assert row["native_reused"] == 2-emitted and not row["semantic_reused"], row
+
+        try:
+            assert query()["native_emitted"] == 2
+            handle = query("handle tick")["handle"]
+            assert query("step "+handle)["value"] == 1
+            publish(1, patch)
+            assert query("step "+handle)["value"] == 3
+            for bad in (patch.replace("fma(", "missing("),
+                        patch.replace("delta(i32 n)", "delta(i32 n) #requires(n>=0)"),
+                        patch.replace("return cast", "auto p=alloc(1.0);free(p);return cast")):
+                source.write_text(bad)
+                row = query("reload 2")
+                assert not row["ok"] and row["revision"] == 2, row
+                assert query("call tick 40")["value"] == 42
+            publish(2, failure)
+            shifted = "// move a retained trap\n"+failure
+            publish(3, shifted, 0)
+            trap = query("step "+handle)
+            assert trap["trap"] == "T0009" and trap["start"] == shifted.index("cast<i32>"), trap
+            assert trap["end"] == shifted.index(";}i32 tick"), trap
+            sizes = set()
+            descriptors = Path(f"/proc/{proc.pid}/fd")
+            for i in range(6):
+                publish(4+i, patch.replace("2.0", f"{i+2}.0"))
+                assert query("call tick 0")["value"] == i+2
+                sizes.add(tuple(sorted(f.stat().st_size for f in descriptors.iterdir()
+                                       if "memfd:" in str(f.readlink()))))
+            assert len(sizes) == 1 and len(next(iter(sizes))) == 2, sizes
+            assert query("step "+handle)["value"] == 10
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def tagged(exe, source, tools):
     # A nested error is wider than the original success and narrower than
     # the next one. Both match orders, mutable copies, early return during
@@ -335,7 +452,7 @@ quit
     assert replies[1:] == batch([exe, "--live", source], commands)[1:], replies
     assert replies[1]["value"] == 63 and replies[2]["trap"] == "T0010"
 
-    for field in ("f32", "Option<i32>", "i32[1]", "Other"):
+    for field in ("Option<i32>", "i32[1]", "Other"):
         source.write_text("module reject;struct Other{i32 x;};i32 main(){return 42;}"
                           "struct Hidden{"+field+" x;};")
         assert batch([exe, "--live", source], "call main\nquit\n")[1]["value"] == 42
@@ -809,6 +926,39 @@ pub Point bump(Point p){if(p.ok){p.x=p.x+1;}return p;}
     opened, result = batch(args, "call main\nquit\n")
     assert opened["native_emitted"] == 2 and result == cold() and result["value"] == 42
 
+    # A floating-point helper can be replaced behind the same integer
+    # caller only after its imported bytes have been pinned again.
+    entry.write_text("module root;import leaf;i32 main(){return cast<i32>(leaf.shift(40));}")
+    helper = "module leaf;pub f64 shift(f64 x){return x+2.0;}"
+    leaf.write_text(helper)
+    issue()
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, env=ENV, text=True) as proc:
+        def ask(line):
+            print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        try:
+            assert json.loads(proc.stdout.readline())["native_emitted"] == 2
+            assert ask("call main") == cold()
+            leaf.write_text(helper.replace("x+2.0", "fma(x,1.0,3.0)"))
+            blocked = ask("reload 1")
+            assert not blocked["ok"] and blocked["revision"] == 1
+            assert ask("call main")["value"] == 42
+            issue()
+            changed = ask("reload 1")
+            assert changed["native_reused"] == changed["native_emitted"] == 1, changed
+            assert ask("call main") == {**cold(), "revision": 2, "value": 43}
+            leaf.write_text(helper.replace("f64", "f32"))
+            issue()
+            assert ask("reload 2")["error"] == "incompatible interface"
+            assert ask("call main")["value"] == 43
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
 
 def missing_patch(module, folder, tools):
     # Simulate a successful compiler process that wrote no patch. GNU ld
@@ -842,6 +992,7 @@ skip:
 def exercise(exe, folder, tools):
     source = folder / "hot $ file.c100"
     count = differential(exe, source, tools)
+    floating(exe, source, tools)
     tagged(exe, source, tools)
     records(exe, source, tools)
     replace(exe, source, tools)
@@ -859,6 +1010,13 @@ def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="native live ") as tmp:
         folder = Path(tmp)
         missing_patch(module, folder, tools)
+        # The shipping launcher uses O0 for every guest object. Also
+        # stress optimized initial images and patches in a test compiler.
+        flag = b'@native_level = private constant [5 x i8] c"-O=0'
+        assert module.count(flag) == 1
+        variant = module.replace(flag, flag[:-1]+b"2")
+        _, optimized = compile_module(folder, "guest-O2", variant, 0, tools)
+        floating(optimized, folder / "guest.c100", tools)
         for level in (0, 2):
             _, exe = compile_module(folder, f"live-O{level}", module, level, tools)
             exercise(exe, folder, tools)
