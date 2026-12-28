@@ -49,6 +49,13 @@ rejects symlink traversal and requires a regular file. The project root
 defaults to the directory of the root source and can be set with
 `--root DIR`. An explicit root source still comes from the command line.
 
+For `std/` paths the adapter resolves the installation from
+`/proc/self/exe` and uses its parent above the binary directory.
+The special offset −1 verifies that an explicitly named `std.*` root
+matches the installed file at the path stored from cell zero. This
+returns zero on success without loading a second copy. A conflicting
+project file or a mismatched standard root gives −302.
+
 Offset zero remains the start of the root source. Each successful load
 appends bytes after an EOF separator, so all earlier offsets remain valid.
 The diagnostic adapter translates absolute offsets to a filename and local

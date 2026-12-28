@@ -83,6 +83,10 @@ jobs:
           build/seed-slices
           build/stage3 build examples/seed_mutable.c100 -o build/seed-mutable
           build/seed-mutable
+          build/stage3 check std/math.c100 --json
+          build/stage3 build examples/seed_library.c100 -o build/seed-library
+          build/seed-library
+          build/c100 run examples/compress.c100
           build/c100 run examples/chunked.c100
           build/c100 lock examples/packet.c100 --freestanding --target aarch64-linux-gnu -o build/arm.lock
           build/c100 check examples/packet.c100 --freestanding --target aarch64-linux-gnu --locked build/arm.lock

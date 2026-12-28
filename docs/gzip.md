@@ -6,6 +6,10 @@ archive. The writer treats the input as bytes, so it also works on other
 files. Identical input bytes give identical output regardless of filename,
 timestamps, time zone or optimization level.
 
+[std.compress](compress.md) decodes this format into caller-owned storage
+and checks the trailer. Its accepted gzip subset is narrower than that
+of a general-purpose decompressor.
+
 ## Standalone use
 
 From the trusted checkout root, use the stage-zero compiler and Clang.

@@ -25,7 +25,8 @@ typedef struct {
 static Source files[MAX_SOURCES];
 static size_t count, length;
 static const char *root;
-static int root_fd = -1;
+static int root_fd = -1, install_fd = -1;
+static char install[MAX_PATH], header[MAX_PATH];
 /* An unaddressable separator after each file gives even an empty source
  * an unambiguous EOF position. All offsets remain signed 32-bit values. */
 static unsigned char data[MAX_BYTES + MAX_SOURCES + 1];
@@ -62,9 +63,20 @@ void c100_host_init(int argc, char **argv) {
         } else fail("invalid option");
     }
     if (mode == BUILD && (!output || !*output)) fail("build requires -o PATH");
+    /* Linux /proc resolves the running image, including symlink launches.
+     * Bootstrap's explicit host build runs from the trusted checkout while
+     * assembling temporary stages outside the final installation layout. */
+    ssize_t n = readlink("/proc/self/exe", install, sizeof install);
+    if (n < 0 || n >= (ssize_t)sizeof install) fail("cannot locate executable");
+    install[n] = 0;
+    char *last = strrchr(install, '/');
+    if (!last || (size_t)(last-install)+4 > sizeof install) fail("invalid installation path");
+    strcpy(last, "/..");
     if (output) {
+        if (snprintf(header, sizeof header, "%s/compiler/seed_rt.h", bridge ? "." : install)
+            >= (int)sizeof header) fail("installation path too long");
         struct stat src, dest;
-        const char *sources[] = {input, "compiler/seed_rt.h", "runtime/host.h", bridge, NULL};
+        const char *sources[] = {input, header, "runtime/host.h", bridge, NULL};
         if (!stat(output, &dest)) {
             for (size_t i = 0; sources[i]; ++i)
                 if (!stat(sources[i], &src) && src.st_ino == dest.st_ino && src.st_dev == dest.st_dev)
@@ -105,23 +117,40 @@ int io_read(int i) {
 /* The seed supplies a relative path, never a host pointer. Enforce the
  * filesystem boundary again here. Directory descriptors pin each parent,
  * and no imported component may follow a symlink. */
-static int open_input(char *path) {
-    if (root_fd < 0) root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (root_fd < 0) return -1;
-    int dir = root_fd;
+static int open_input(char *path, int installed, int probe) {
+    int *base = installed ? &install_fd : &root_fd;
+    if (*base < 0) *base = open(installed ? install : root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (*base < 0) return -1;
+    int dir = *base;
     for (;;) {
         char *slash = strchr(path, '/');
         if (slash) *slash = 0;
         int flags = O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
-        int next = openat(dir, path, flags | (slash ? O_DIRECTORY : 0));
-        if (dir != root_fd) close(dir);
+        int next;
+        if (probe && !slash) {
+            struct stat meta;
+            next = fstatat(dir, path, &meta, AT_SYMLINK_NOFOLLOW);
+        } else next = openat(dir, path, flags | (slash ? O_DIRECTORY : 0));
+        int error = errno;
+        if (slash) *slash = '/';
+        if (dir != *base) close(dir);
+        errno = error;
         if (!slash || next < 0) return next;
         path = slash + 1;
         dir = next;
     }
 }
 
+static int same_path(const char *a, const char *b) {
+    char left[MAX_PATH], right[MAX_PATH];
+    return realpath(a, left) && realpath(b, right) && !strcmp(left, right);
+}
+
 int io_load(int offset, int bytes) {
+    /* A negative-one offset checks that an explicit std.* root names its
+     * actual installed file. Never append a second copy to the revision. */
+    int verify_root = offset == -1;
+    if (verify_root) offset = 0;
     if (bytes <= 5 || bytes >= MAX_PATH || offset < 0 || offset > MAX_ITEMS - bytes)
         return -301;
     char path[MAX_PATH];
@@ -136,19 +165,30 @@ int io_load(int offset, int bytes) {
         path[i] = (char)c;
     }
     path[bytes] = 0;
-    if (!strncmp(path, "std/", 4)) return -200;
+    int installed = !strncmp(path, "std/", 4);
+    if (verify_root && !installed) return -301;
     if (count >= MAX_SOURCES) return -303;
-    size_t n = strlen(root);
+    /* Reject project shadows, including a symlink in any component. The
+     * installation itself can also be the project root for its examples. */
+    if (installed && !verify_root && !same_path(root, install) &&
+        (open_input(path, 0, 1) == 0 || errno != ENOENT)) return -302;
+    const char *base_dir = installed ? install : root;
+    size_t n = strlen(base_dir);
     char *display = malloc(n + (size_t)bytes + 2);
     if (!display) fail("out of memory");
-    sprintf(display, "%s%s%s", root, n && root[n-1] == '/' ? "" : "/", path);
-    int fd = open_input(path);
-    if (fd < 0) { free(display); return -301; }
+    sprintf(display, "%s%s%s", base_dir, n && base_dir[n-1] == '/' ? "" : "/", path);
+    if (verify_root && !same_path(input, display)) { free(display); return -302; }
+    int fd = open_input(path, installed, 0);
     struct stat meta, out;
-    if (fstat(fd, &meta) || !S_ISREG(meta.st_mode)) {
+    if (fd < 0 || fstat(fd, &meta) || !S_ISREG(meta.st_mode)) {
+        if (fd >= 0) close(fd);
+        free(display);
+        return installed ? -200 : -301;
+    }
+    if (verify_root) {
         close(fd);
         free(display);
-        return -301;
+        return files[0].device == meta.st_dev && files[0].inode == meta.st_ino ? 0 : -302;
     }
     if (output && !stat(output, &out) && meta.st_dev == out.st_dev && meta.st_ino == out.st_ino) {
         close(fd);
@@ -244,6 +284,22 @@ int io_error(int code, int start, int end) {
 static int compile(void) {
     char *cc = getenv("C100_CLANG");
     if (!cc || !*cc) cc = "clang";
+    /* Clang turns -include into a quoted directive. Pass a pinned descriptor
+     * so quotes or line breaks in the installation path never enter C text.
+     * The bootstrap bridge instead uses a fixed checkout-relative name
+     * because its header includes ../runtime/host.h. */
+    int include_fd = -1;
+    if (!bridge) {
+        char relative[] = "compiler/seed_rt.h";
+        struct stat meta;
+        int fd = open_input(relative, 1, 0);
+        if (fd < 0 || fstat(fd, &meta) || !S_ISREG(meta.st_mode))
+            fail("missing installed compiler/seed_rt.h");
+        include_fd = fcntl(fd, F_DUPFD, 3);
+        close(fd);
+        if (include_fd < 0) fail("cannot pass installed compiler header");
+        snprintf(header, sizeof header, "/proc/self/fd/%d", include_fd);
+    }
     char *parent = strdup(output);
     if (!parent) fail("out of memory");
     char *slash = strrchr(parent, '/');
@@ -264,7 +320,7 @@ static int compile(void) {
     }
     snprintf(dest, capacity, "%s/program", tmp);
     char *cmd[] = {cc, "-std=c99", "-D_XOPEN_SOURCE=700", opt, "-Wl,--build-id=none",
-                   "-include", "compiler/seed_rt.h", "-x", "c", "-", "-o", dest,
+                   "-include", header, "-x", "c", "-", "-o", dest,
                    bridge ? "-DC100_HOST" : NULL, bridge, NULL};
     posix_spawn_file_actions_t actions;
     pid_t pid;
@@ -274,6 +330,7 @@ static int compile(void) {
         if (!err) err = posix_spawnp(&pid, cc, &actions, NULL, cmd, environ);
         posix_spawn_file_actions_destroy(&actions);
     }
+    if (include_fd >= 0) close(include_fd);
     if (err) fprintf(stderr, "%s: %s\n", cc, strerror(err));
     int status = 0;
     pid_t done = -1;

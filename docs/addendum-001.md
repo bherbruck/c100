@@ -1,6 +1,6 @@
 # Addendum 001 implementation status
 
-[Revision 2](../spec/C100-Addendum-001.md) applies to the stage-zero compiler. The bootstrap acceptance manifest stays unchanged. The [self-hosted profile](../compiler/README.md) now includes project imports, nominal enums, scalar-field structs, fixed arrays, shared slices and mutable reborrows. Names from proposed extensions can still be used as ordinary identifiers.
+[Revision 2](../spec/C100-Addendum-001.md) applies to the stage-zero compiler. The bootstrap acceptance manifest stays unchanged. The [self-hosted profile](../compiler/README.md) now includes project imports, nominal enums, scalar-field structs, fixed arrays, shared slices, mutable reborrows, [installed library imports](../examples/seed_library.c100), explicit effects, loop guards and limited termination proofs. Names from proposed extensions can still be used as ordinary identifiers.
 
 ## Changes in this release
 
@@ -17,7 +17,7 @@ The [function body cache](live.md#publication-and-reuse) can replay eligible typ
 
 ## Extension gates
 
-Stage zero 0.14 supports synchronous and cooperative async execution. The baseline
+Stage zero 0.15 supports synchronous and cooperative async execution. The baseline
 self-hosting corpus is unchanged. These additional tests run under `make test`.
 
 | Slice | Implemented behavior | Tests |
@@ -26,7 +26,7 @@ self-hosting corpus is unchanged. These additional tests run under `make test`.
 | §4.1 | Two-word `fn_ref` parameters can borrow local closures and thin bindings, with forwarding and contract checks. | [Callbacks and rejected escapes](../tools/test_borrowed.py) |
 | B | Copyable [Option and Result values](semantics.md), exhaustive match and propagation through postconditions and cleanup. | [Flow checks](../tools/test_extension_flow.py) |
 | C | [Explicit specialization](generics.md), recursion through identical instances, concrete type reuse and bounded expansion. | [Generics](../tools/test_generics.py) |
-| D | Fifteen [portable modules](../std/README.md), [UTF-16 positions](position.md), [Base64](base64.md), [URL components](url.md), [HTTP](http.md), [WebSocket](ws.md), [JSON](json.md), [CSV](csv.md), byte operations, UTF-8 validation, endian conversion, typed length-prefixed parsing, compiler-derived discovery and [freestanding objects](freestanding.md). | [Embedding](../tools/test_core.py), [memory](../tools/test_mem.py), [binary I/O](../tools/test_io.py), [discovery](../tools/test_service.py) |
+| D | Sixteen [portable modules](../std/README.md), [bounded gzip decoding](compress.md), [UTF-16 positions](position.md), [Base64](base64.md), [URL components](url.md), [HTTP](http.md), [WebSocket](ws.md), [JSON](json.md), [CSV](csv.md), byte operations, UTF-8 validation, endian conversion, typed length-prefixed parsing, compiler-derived discovery and [freestanding objects](freestanding.md). | [Gzip](../tools/test_compress.py), [embedding](../tools/test_core.py), [memory](../tools/test_mem.py), [binary I/O](../tools/test_io.py), [discovery](../tools/test_service.py) |
 | E | Cold constructors, explicit suspension, checked frames, live state and join consumption. | [Async semantics](../tools/test_async_sema.py) |
 | F | FIFO execution, scoped children, explicit joins and pinned live generations. | [Differential and live tests](../tools/test_async.py) |
 | G | [Async messages](stream.md) over scripts, standard input or files, cooperative cancellation, virtual timers, seed exploration, replay and shrinking. | [Hosted input](../tools/test_stdin.py), [schedule checks](../tools/test_schedule.py), [async metadata](../tools/test_async_metadata.py) |

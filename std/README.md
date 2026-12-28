@@ -1,6 +1,6 @@
 # C100 library
 
-The compiler ships these ordinary C100 sources with the toolchain. The fifteen portable modules use no foreign calls, heap allocation or executor. The async `std.stream` module uses the hosted task runtime. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
+The compiler ships these ordinary C100 sources with the toolchain. The sixteen portable modules use no foreign calls, heap allocation or executor. The async `std.stream` module uses the hosted task runtime. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
 
 Run from the repository root.
 
@@ -18,7 +18,16 @@ for file in std/*.c100; do build/c100 prove "$file" --strict; done
 
 The verifier checks arithmetic, index safety, the stated result bounds and termination. In the search loop, the invariant establishes that the interval lies within the slice. A nonempty interval has a midpoint strictly below its upper bound. Each branch reduces its length. The result contract covers bounds only. Ordering of the input and the first-match property are outside the current contract language.
 
+[Stages 1–3](../compiler/README.md) can check and import `std.core`,
+`std.math` and `std.slice` from the installed library. The other modules
+use features outside the self-hosted profile. See the [scanline
+example](../examples/seed_library.c100).
+
 ## Protocols and streams
+
+[std.compress](../docs/compress.md) checks CRC-32 and decodes a bounded
+gzip subset into caller-owned storage. It supports the fixed Huffman
+streams produced by the [C100 compressor](../tools/gzip.c100).
 
 [std.http](../docs/http.md) reads HTTP/1.1 request lines, response status
 lines, individual fields and header sections. It validates and decodes

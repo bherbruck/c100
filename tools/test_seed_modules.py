@@ -182,9 +182,8 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix='seed "module" ') as folder:
     for cc in STAGES:
         bad = run(cc, "build", src, "--host", "bootstrap/host.c", "-o", out, status=1)
         assert b"E0700" in bad.stderr and out.read_bytes() == previous
-    write(src, "module app; import std.math; i32 main(){return 0;}")
-    for cc in STAGES[1:]:
-        query(cc, src, (), "E0200")
+    write(src, "module app; import std.unavailable; i32 main(){return 0;}")
+    verify(src, code="E0200")
 
     # Empty files and excessive dependency depth still have local spans.
     write(src, SIMPLE)

@@ -166,11 +166,10 @@ with tempfile.TemporaryDirectory(dir=BUILD) as directory:
         compare(path, out, expected)
     for code, source in INVALID:
         reject(path, source, code)
-    # Unimplemented effect sets must never silently default to a pure slot.
-    for suffix in ("#effects()", "#effects(io)", "#terminates"):
-        path.write_text("module callbacks; type F=fn()->void " + suffix + ";i32 main(){return 0;}")
-        for cc in STAGES[1:]:
-            run(cc, "check", path, status=1)
+    # A function-level proof cannot be supplied by an arbitrary callback.
+    path.write_text("module callbacks; type F=fn()->void #terminates;i32 main(){return 0;}")
+    for cc in STAGES[1:]:
+        run(cc, "check", path, status=1)
     # The same source is valid for ordinary builds. Host replacement makes
     # the named function effectful even when it is only taken as a value.
     path.write_text("module callbacks; " + PURE +

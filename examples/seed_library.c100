@@ -1,0 +1,28 @@
+module seed_library;
+import std.core;
+import std.math;
+import std.slice;
+
+// Map an eight-bit grayscale scanline to black or white.
+#effects(external_write)
+void threshold(slice_mut<u8> pixels, i32 bias) {
+    if (slice.is_empty(view(pixels, 0, pixels.len))) { return; }
+    i32 middle = cast<i32>(math.midpoint(0, 255));
+    u8 cut = cast<u8>(middle + math.clamp(bias, -127, 128));
+    usize i = 0;
+    while (i < pixels.len) #invariant(i <= pixels.len) {
+        pixels[i] = cast<u8>(core.select_u32(pixels[i] > cut, 255, 0));
+        i = i + 1;
+    }
+}
+
+i32 main() {
+    u8[4] row = [0, 127, 128, 255];
+    threshold(view_mut(row, 0, 0), -1000);
+    threshold(view_mut(row, 0, row.len), 0);
+    #check(row[0] == 0 && row[1] == 0);
+    #check(row[2] == 255 && row[3] == 255);
+    threshold(view_mut(row, 0, row.len), 1000);
+    #check(row[2] == 0 && row[3] == 0);
+    return 0;
+}

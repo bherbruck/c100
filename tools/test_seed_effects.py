@@ -81,6 +81,8 @@ with tempfile.TemporaryDirectory(dir=BUILD) as directory:
     path.write_text("module effect; " + MODE + TRANSITIVE + EVEN_ODD)
     for cc in STAGES:
         run(cc, "build", path, *HOST, "-o", out)
+    for bound in ("", "alloc,external,block,suspend,spawn,io,clock,random,foreign"):
+        reject(path, out, "#effects(" + bound + ") " + MODE + "i32 main(){return 0;}")
     for flag in FLAGS:
         reject(path, out, flag + " " + MODE + "i32 main(){return 0;}")
         reject(path, out, MODE + flag + " i32 main(){return io_mode();}")

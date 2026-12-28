@@ -38,7 +38,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 
 [seed.c100](seed.c100) is the complete self-hosted compiler source. The profile covers every feature used by that source.
 
-- Dotted module names, offline project imports and a required root `i32 main()`. A module can export functions, scalar constants, enums, structs and type aliases with `pub`. Only the root entry starts the program.
+- Dotted module names, offline project and standard library imports. Executables require a root `i32 main()`. Libraries can be checked separately. A module can export functions, scalar constants, enums, structs and type aliases with `pub`. Only the root entry starts the program.
 - The scalar types `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize` and `bool` for constants, locals, parameters and return values. Top-level constants accept decimal or boolean literals and enum members. Only signed literals may have a leading minus.
 - Nominal enums, named scalar aliases, qualified members and equality tests.
 - Nominal structs with up to 64 scalar fields, ordered construction, field access and mutable assignment.
@@ -48,10 +48,10 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - Named thin function aliases with scalar, struct, array or slice parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
 - Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<T>(x)` between any two supported integer types. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
-- Checked `#pure`, `#noalloc` and `#noblock` promises on functions, including mutually recursive functions.
-- Executable `#requires` and `#ensures` clauses on functions. The seed checks predicates at runtime. Use stage 0 for static verification.
+- Checked `#pure`, `#noalloc`, `#noblock` and `#effects(...)` promises on functions, including mutually recursive functions.
+- Executable `#requires` and `#ensures` clauses on functions and `#invariant` predicates on loops. A restricted verifier checks loop-free `#terminates` functions. Use stage 0 for general proof reports.
 - Arithmetic and ordering on matching integers, equality on matching scalars, and boolean logic with short-circuit evaluation. A typed arithmetic peer or the enclosing declaration, argument or return type selects literal width. Unconstrained integers default to `i32`.
-- The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including standard-library imports, nested records, ownership, live edits and proofs.
+- The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including nested records, ownership, live edits and loop variant proofs.
 
 For example, both sides of this comparison use `u32`. The leading decimal literal receives its width from the parameter.
 
@@ -412,8 +412,14 @@ dependencies once, collects all declarations before checking any body,
 and rejects cycles, qualifier collisions and attempts to shadow a visible
 name. It refuses symlinks at every imported path component, duplicate
 physical files and output paths that would overwrite an input. It performs
-no network lookup. Stages 1–3 reject `std.*` with `E0200`. Use stage 0 for
-the toolchain standard library.
+no network lookup. Stages 1–3 resolve `std.*` against the installed library
+beside the compiler's binary directory. A project cannot substitute its
+own standard library. The installed `std.core`, `std.math` and `std.slice`
+sources fit the seed profile. Other modules still require stage 0.
+
+    build/stage3 check std/math.c100 --json
+    build/stage3 build examples/seed_library.c100 -o build/scanline
+    build/scanline
 
 A diagnostic includes the originating filename and its local byte range.
 JSON revisions cover the loaded sources in depth-first order. The
@@ -452,13 +458,55 @@ The checker rejects an incompatible signature or a stronger demand on
 an existing slot with `E0400`. An implementation whose inferred effects
 exceed a required bound gives `E0600`.
 
-The seed tracks allocation, blocking and other effects. Host stubs
-replaced under `--host` and unbounded callbacks may have all three.
+An explicit `#effects(...)` list on a function or callback can contain
+`alloc`, `external` (also spelled `external_write`), `block`, `suspend`,
+`spawn`, `io`, `clock`, `random` and `foreign`. An empty list permits no
+effects. Repeated names, including aliases for the same bit, are errors.
+The bound intersects with `#noalloc`, `#noblock` and `#pure` in any order.
+Access through an exclusive slice counts as `external`. Host stubs
+replaced under `--host` and unbounded callbacks carry an unknown effect
+that exceeds even an explicit list containing all nine names.
 The checker propagates new effects through reverse direct-call edges
 until the summaries stabilize, including calls inside an unreachable
 branch. A pure function may still trap or diverge. The seed rejects
-`#terminates`, explicit `#effects` lists, inline function types, callback
-types nested inside aliases, anonymous functions and closures.
+`#terminates` on callbacks, inline function types, callback types nested
+inside aliases, anonymous functions and closures.
+
+## Loop guards
+
+A `while` loop may declare multiple `#invariant(predicate)` clauses between
+its condition and its body. The compiler checks them in source order
+before evaluating the condition on every visit, including the first
+visit, fallthrough and `continue`. A false predicate traps with `T0008`.
+A `break` or `return` exits without another check. Predicates observe
+current values, follow the same expression restrictions as preconditions
+and cannot refer to `result`. The seed rejects `#decreases` because it
+cannot prove a loop variant.
+
+## Restricted termination proofs
+
+`#terminates` on a named function requires a proof at compile time even
+when the function is private or unused. A failed or unsupported proof
+gives `E0700`. The verifier collects proof obligations during checking,
+then processes the marked direct-call graph from leaves to callers.
+Every callee must be marked. Recursion and marked call paths longer
+than 128 frames are rejected. The dynamic 512-frame limit still applies
+to the whole program, including callers outside the marked graph.
+
+The verifier looks for a witness satisfying all preconditions using
+four assignments of zero and one to integer, boolean and slice-length
+parameters. It checks expression safety, assertions, preconditions at
+calls and postconditions on each normal exit. It tracks branch facts
+and understands comparisons, simple arithmetic and unsigned midpoints
+of ordered bounds. Runtime checks stay in the executable.
+
+This fragment rejects loops, assignments, indirect calls, host
+replacements, casts and unrecognized arithmetic in marked functions.
+A proof search has a 50,000-step budget per function and a depth limit
+of 48. Valid programs can exceed these limits. Use stage zero for a
+broader proof language or an explanation of unresolved obligations.
+
+## Reproducing the profile checks
 
 After bootstrap, build the midpoint and callback examples.
 
@@ -474,11 +522,16 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_types.py
     python3 tools/test_seed_flow.py
     python3 tools/test_seed_contracts.py
+    python3 tools/test_seed_invariants.py
     python3 tools/test_seed_effects.py
+    python3 tools/test_seed_effect_sets.py
     python3 tools/test_seed_callbacks.py
     python3 tools/test_seed_widths.py
     python3 tools/test_seed_wide.py
     python3 tools/test_seed_modules.py
+    python3 tools/test_seed_library.py
+    python3 tools/test_seed_termination.py
+    python3 tools/test_seed_std.py
     python3 tools/test_seed_enums.py
     python3 tools/test_seed_structs.py
     python3 tools/test_seed_arrays.py
@@ -517,4 +570,4 @@ and library-only builds are outside this profile.
 
 The [host bridge](../bootstrap/host.c) supplies checked buffer indices, source bytes, output, process arguments and Clang invocation through the [host ABI](../docs/ffi.md). Its ten i32 functions replace matching stubs only for an explicit host build. Stages 1–3 require the exact path bootstrap/host.c and literal-return stubs. Ordinary builds never substitute host implementations. Avoid enabling host mode for untrusted inputs.
 
-The generated C references the runtime header in this directory. Rebuild all stages with `build/c100 bootstrap` after changing the header or seed source. Build from the repository root. Finished ordinary executables use the system C runtime and can run independently of the source tree.
+The generated C references the runtime header in this directory. Rebuild all stages with `build/c100 bootstrap` after changing the header or seed source. Run bootstrap from the repository root. For ordinary builds the compiler passes the installed header to Clang through an open file descriptor under `/proc/self/fd`. Finished ordinary executables use the system C runtime and can run independently of the source tree.

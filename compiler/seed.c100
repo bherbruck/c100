@@ -42,6 +42,12 @@ const i32 LEX_NEXT = 18;
 const i32 TYPE_COUNT = 19;
 const i32 HELD = 20;
 const i32 OUTER_LOOP = 21;
+const i32 TERMINATING = 22;
+const i32 TERMS = 23;
+const i32 FACTS = 24;
+const i32 LAST_EXPR = 25;
+const i32 RETURNED = 26;
+const i32 PROOF_BUDGET = 27;
 const i32 CONV_BASE = 32;
 
 // Additional indexed banks hold relative path bytes, visibility and
@@ -114,6 +120,9 @@ const i32 SLICE = 301;
 const i32 VIEW = 302;
 const i32 MUT_SLICE = 303;
 const i32 MUT_VIEW = 304;
+const i32 TERMINATES = 305;
+const i32 INVARIANT = 306;
+const i32 EFFECTS = 307;
 // Nominal IDs sit above every lexer code. The declaring token uniquely
 // identifies an enum even when another module uses the same spelling.
 const i32 ENUM_BASE = 1000000;
@@ -212,7 +221,18 @@ i32 keyword(i32 t) {
     if (word(t, /* #pure */ 35112117, 114101000) == 1) { return PURE; }
     if (longWord(t, /* #noalloc */ 35110111, 97108108, 111099000) == 1) { return NOALLOC; }
     if (longWord(t, /* #noblock */ 35110111, 98108111, 99107000) == 1) { return NOBLOCK; }
-    if (io_read(start(t)) == 35) { return UNSUPPORTED; }
+    if (longWord(t, /* #effects */ 35101102, 102101099, 116115000) == 1) { return EFFECTS; }
+    if (io_read(start(t)) == 35) {
+        i32 i = start(t);
+        i32 end = finish(t);
+        if (end - i == 11 && /* #terminates */ triple(i, end) == 35116101 &&
+            triple(i + 3, end) == 114109105 && triple(i + 6, end) == 110097116 &&
+            triple(i + 9, end) == 101115000) { return TERMINATES; }
+        if (end - i == 10 && /* #invariant */ triple(i, end) == 35105110 &&
+            triple(i + 3, end) == 118097114 && triple(i + 6, end) == 105097110 &&
+            triple(i + 9, end) == 116000000) { return INVARIANT; }
+        return UNSUPPORTED;
+    }
     return ID;
 }
 
@@ -382,10 +402,18 @@ i32 lookup(i32 t) { return lookupIn(t, reg(SCOPE)); }
 
 bool resultName(i32 t) { return word(t, /* result */ 114101115, 117108116) == 1; }
 
+bool mainName(i32 t) { return word(t, /* main */ 109097105, 110000000) == 1; }
+
 void declare(i32 t, i32 k, i32 first, i32 last) {
     if (resultName(t) || lookup(t) != 0) {
         if (kind(first - 1) == PUB) { first = first - 1; }
         fail(302, start(first), finish(last));
+    }
+    // A library may omit main, but cannot bind that name to a non-function.
+    if (reg(MODULE_ID) == 1 && reg(DEPTH) == 0 &&
+        (k == CONST || k == STRUCT || k == TYPE || k == ENUM) && mainName(t)) {
+        if (kind(first - 1) == PUB) { first = first - 1; }
+        fail(400, start(first), finish(last));
     }
     set(LINK, t, reg(SCOPE));
     set(SYMBOL, t, k);
@@ -461,21 +489,73 @@ const i32 RIGHT = 5;
 const i32 NEXT = 6;
 const i32 OPERAND = 8;
 
-// Summarize the supported effect bounds with three bits. Allocation costs
-// one, blocking two, and any other effect four. An unbounded callback or
-// replaced host stub has all three. Pure code has none.
-const i32 UNKNOWN = 7;
-const i32 EXTERNAL = 4;
+// Match stage zero's nine named effects. Bit 512 also distinguishes
+// unbounded host and callback calls from an explicit list of all effects.
+const i32 UNKNOWN = 1023;
+const i32 EXTERNAL = 2;
 
 #pure bool fitsBound(i32 source, i32 target) {
-    return source % 2 <= target % 2 && source / 2 % 2 <= target / 2 % 2 &&
-           source / 4 <= target / 4;
+    while (source > 0) {
+        if (source % 2 > target % 2) { return false; }
+        source = source / 2;
+        target = target / 2;
+    }
+    return true;
 }
 
-#pure i32 unionBound(i32 a, i32 b) {
-    if (fitsBound(a, b)) { return b; }
-    if (fitsBound(b, a)) { return a; }
-    return UNKNOWN;
+#effects() i32 unionBound(i32 a, i32 b) {
+    if (a == UNKNOWN || b == UNKNOWN) { return UNKNOWN; }
+    i32 mask = 0;
+    i32 bit = 1;
+    while (a > 0 || b > 0) #invariant(mask >= 0 && mask < bit) {
+        if (a % 2 == 1 || b % 2 == 1) { mask = mask + bit; }
+        a = a / 2;
+        b = b / 2;
+        bit = bit * 2;
+    }
+    return mask;
+}
+
+i32 effectName(i32 t) {
+    if (word(t, /* alloc */ 97108108, 111099000) == 1) { return 1; }
+    if (longWord(t, /* external */ 101120116, 101114110, 97108000) == 1) { return EXTERNAL; }
+    if (word(t, /* block */ 98108111, 99107000) == 1) { return 4; }
+    if (longWord(t, /* suspend */ 115117115, 112101110, 100000000) == 1) { return 8; }
+    if (word(t, /* spawn */ 115112097, 119110000) == 1) { return 16; }
+    if (word(t, /* io */ 105111000, 0) == 1) { return 32; }
+    if (word(t, /* clock */ 99108111, 99107000) == 1) { return 64; }
+    if (word(t, /* random */ 114097110, 100111109) == 1) { return 128; }
+    if (longWord(t, /* foreign */ 102111114, 101105103, 110000000) == 1) { return 256; }
+    if (finish(t) - start(t) == 14 && /* external_write */
+        triple(start(t) + 0, finish(t)) == 101120116 &&
+        triple(start(t) + 3, finish(t)) == 101114110 &&
+        triple(start(t) + 6, finish(t)) == 97108095 &&
+        triple(start(t) + 9, finish(t)) == 119114105 &&
+        triple(start(t) + 12, finish(t)) == 116101000) { return EXTERNAL; }
+    // Builtins such as free and view are identifiers in this context.
+    if (kind(t) == ID || viewKeyword(kind(t)) || word(t, /* free */ 102114101, 101000000) == 1) {
+        reject(600, t);
+    }
+    if (io_read(start(t)) == 35) { reject(200, t); }
+    reject(100, t);
+    return 0;
+}
+
+i32 effectList() {
+    expect(40);
+    i32 mask = 0;
+    if (peek() != 41) {
+        while (true) {
+            i32 bit = effectName(at());
+            if (fitsBound(bit, mask)) { reject(600, at()); }
+            mask = mask + bit;
+            advance();
+            if (peek() != 44) { break; }
+            advance();
+        }
+    }
+    expect(41);
+    return mask;
 }
 
 i32 promises() {
@@ -483,10 +563,23 @@ i32 promises() {
     bool pure = false;
     bool noalloc = false;
     bool noblock = false;
-    while (peek() == PURE || peek() == NOALLOC || peek() == NOBLOCK) {
+    save(TERMINATING, 0);
+    i32 bound = UNKNOWN;
+    while (peek() == PURE || peek() == NOALLOC || peek() == NOBLOCK ||
+           peek() == EFFECTS || peek() == TERMINATES) {
         i32 k = peek();
+        if (k == TERMINATES) {
+            if (reg(TERMINATING) != 0) { reject(100, at()); }
+            save(TERMINATING, 1);
+        }
         if ((k == PURE && pure) || (k == NOALLOC && noalloc) || (k == NOBLOCK && noblock)) {
             reject(100, at());
+        }
+        if (k == EFFECTS) {
+            if (bound != UNKNOWN) { reject(100, at()); }
+            advance();
+            bound = effectList();
+            continue;
         }
         if (k == PURE) { pure = true; }
         if (k == NOALLOC) { noalloc = true; }
@@ -497,9 +590,13 @@ i32 promises() {
     if (pure) { flags = 4; }
     if (noalloc || pure) { flags = flags + 1; }
     if (noblock) { flags = flags + 2; }
+    if (bound != UNKNOWN) { flags = flags + 8; }
     save(FLAGS, flags);
-    if (pure) { save(BOUND, 0); }
-    else { save(BOUND, UNKNOWN - flags); }
+    if (noalloc || noblock) { bound = bound % 512; }
+    if (noalloc && fitsBound(1, bound)) { bound = bound - 1; }
+    if (noblock && fitsBound(4, bound)) { bound = bound - 4; }
+    if (pure) { bound = 0; }
+    save(BOUND, bound);
     if (at() == first) { return 0; }
     return first;
 }
@@ -508,6 +605,7 @@ i32 promises() {
 // a callback alias) carries signature metadata. Negative type IDs name
 // the signature's declaring token.
 void signatureInfo(i32 s) {
+    set(TYPE_BINDING, s + 1, reg(TERMINATING));
     set(LINK, s - 1, reg(FLAGS));
     set(SYMBOL, s - 1, reg(BOUND));
 }
@@ -688,6 +786,11 @@ bool directName(i32 t) {
 
 void recordCall(i32 edge, i32 target) {
     i32 s = -valueType(target);
+    if (terminating(reg(CURRENT))) {
+        requireProof(directName(target) && terminating(s));
+        i32 key = reg(CURRENT) + 1;
+        set(OPERAND, key, io_get(OPERAND, key) + 1);
+    }
     if (!directName(target)) {
         includeEffects(reg(CURRENT), declaredBound(s));
         return;
@@ -716,7 +819,7 @@ void checkEffects() {
         i32 t = reg(next - 1);
         i32 s = -valueType(t);
         i32 dest = reg(next);
-        if (!sameSignature(s, dest)) { reject(400, t); }
+        if (!sameSignature(s, dest) || (terminating(dest) && !terminating(s))) { reject(400, t); }
         if (!directName(t) && !fitsBound(declaredBound(s), declaredBound(dest))) {
             reject(400, t);
         }
@@ -794,7 +897,8 @@ bool samePredicate(i32 a, i32 b) {
 bool sameSlot(i32 a, i32 b) {
     if (a == b) { return true; }
     if (a >= 0 || b >= 0) { return false; }
-    return io_get(LINK, -a - 1) == io_get(LINK, -b - 1) && sameSignature(-a, -b);
+    return io_get(LINK, -a - 1) == io_get(LINK, -b - 1) &&
+           declaredBound(-a) == declaredBound(-b) && sameSignature(-a, -b);
 }
 
 bool sameSignature(i32 a, i32 b) {
@@ -1308,6 +1412,8 @@ i32 primary() {
         set(END, t, finish(at() - 1));
         return t;
     }
+    // A qualified call through std.slice is distinct from slice<T>.
+    if (k == SLICE && kind(t + 1) == 46) { set(KIND, t, ID); }
     expect(ID);
     if (resultName(t)) {
         i32 ty = io_get(SYMBOL, reg(CURRENT));
@@ -1735,8 +1841,387 @@ i32 finishTree(i32 root, i32 t, i32 a) {
     return a;
 }
 
+// A marked function must finish normally on every permitted input.
+// Save typed expression roots and their immutable branch facts until all
+// declarations (including contracts on forward calls) have been checked.
+bool terminating(i32 s) { return io_get(TYPE_BINDING, s + 1) != 0; }
+
+void unproved(i32 s) {
+    fail(700, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
+}
+
+void requireProof(bool ok) {
+    if (!ok) { unproved(reg(CURRENT)); }
+}
+
+void obligation(i32 key, i32 root) {
+    i32 s = reg(CURRENT);
+    if (!terminating(s)) { return; }
+    set(PUBLIC, key, io_get(SYMBOL, s + 1));
+    set(TYPE_BINDING, key, root);
+    set(OPERAND, key, reg(FACTS));
+    set(SYMBOL, s + 1, key);
+}
+
+void premise(i32 anchor, i32 signedRoot) {
+    set(PUBLIC, anchor, reg(FACTS));
+    set(TYPE_BINDING, anchor, signedRoot);
+    save(FACTS, anchor);
+}
+
+void proofStep(i32 depth) {
+    if (depth > 48 || reg(PROOF_BUDGET) == 0) { unproved(reg(CURRENT)); }
+    save(PROOF_BUDGET, reg(PROOF_BUDGET) - 1);
+}
+
+// Only the callee's parameter declarations carry temporary argument
+// substitutions. The caller's own bindings retain their identity.
+// Assigned variables are excluded by the marked-function profile.
+i32 term(i32 t) {
+    if (kind(t) == RESULT) { return reg(RETURNED); }
+    if (kind(t) == ID) {
+        i32 s = io_get(LEFT, t);
+        if (io_get(SYMBOL, s) == ID && io_get(ARITY, s) > 0 &&
+            io_get(PUBLIC, s) != 0) { return io_get(PUBLIC, s); }
+    }
+    return t;
+}
+
+bool identical(i32 x, i32 y, i32 depth) {
+    proofStep(depth);
+    i32 a = term(x);
+    i32 b = term(y);
+    if (a == b) { return true; }
+    i32 k = kind(a);
+    if (k != kind(b) || valueType(a) != valueType(b)) { return false; }
+    if (k == TRUE || k == FALSE) { return true; }
+    if (k == INT) { return magnitude(a, 0) == magnitude(b, 0); }
+    if (k == ID || k == MEMBER) { return io_get(LEFT, a) == io_get(LEFT, b); }
+    if (k == LENGTH) { return identical(io_get(LEFT, a), io_get(LEFT, b), depth + 1); }
+    if (k == 33) { return identical(io_get(RIGHT, a), io_get(RIGHT, b), depth + 1); }
+    if (precedence(k) == 0 || io_get(LEFT, a) == 0 || io_get(LEFT, b) == 0) {
+        // Different calls, projections and unchecked reads are opaque.
+        return false;
+    }
+    return identical(io_get(LEFT, a), io_get(LEFT, b), depth + 1) &&
+           identical(io_get(RIGHT, a), io_get(RIGHT, b), depth + 1);
+}
+
+bool natural(i32 t, u64 n) {
+    t = term(t);
+    return kind(t) == INT && magnitude(t, 0) == n;
+}
+
+// Normalize branch facts to a < b or a <= b. A false comparison
+// reverses the operands and toggles strictness.
+bool ordered(i32 x, i32 y, bool strict) {
+    i32 a = term(x);
+    i32 b = term(y);
+    if (!strict && identical(a, b, 0)) { return true; }
+    if (!strict && integerWidth(valueType(b)) > 0 && natural(a, 0)) { return true; }
+    if (kind(a) == INT && kind(b) == INT) {
+        u64 left = magnitude(a, 0);
+        u64 right = magnitude(b, 0);
+        return left < right || (!strict && left == right);
+    }
+    i32 fact = reg(FACTS);
+    while (fact != 0) {
+        proofStep(0);
+        i32 f = io_get(TYPE_BINDING, fact);
+        bool positive = f > 0;
+        if (!positive) { f = -f; }
+        i32 op = kind(f);
+        if (op == 60 || op == 62 || op == LE || op == GE) {
+            i32 lo = io_get(LEFT, f);
+            i32 hi = io_get(RIGHT, f);
+            if ((op == 62 || op == GE) == positive) {
+                i32 swap = hi;
+                hi = lo;
+                lo = swap;
+            }
+            bool stronger = (op == 60 || op == 62) == positive;
+            if ((!strict || stronger) && identical(b, hi, 0) && identical(a, lo, 0)) {
+                return true;
+            }
+            if (!strict && stronger && natural(a, 1) && natural(lo, 0) && identical(b, hi, 0)) {
+                return true;
+            }
+        }
+        fact = io_get(PUBLIC, fact);
+    }
+    return false;
+}
+
+// For unsigned lo <= hi and literal d > 0, floor((hi-lo)/d) is
+// between zero and hi-lo. The sum therefore fits and lies in [lo,hi].
+i32 boundedSum(i32 t) {
+    if (kind(t) != 43 || integerWidth(valueType(t)) <= 0) { return 0; }
+    i32 lo = io_get(LEFT, t);
+    i32 quotient = io_get(RIGHT, t);
+    if (kind(quotient) != 47) { return 0; }
+    i32 d = io_get(RIGHT, quotient);
+    i32 delta = io_get(LEFT, quotient);
+    if (kind(d) != INT || magnitude(d, 0) == 0 || kind(delta) != 45 ||
+        io_get(LEFT, delta) == 0 || !identical(lo, io_get(RIGHT, delta), 0)) { return 0; }
+    i32 hi = io_get(LEFT, delta);
+    if (!ordered(lo, hi, false)) { return 0; }
+    return hi;
+}
+
+bool establish(i32 t, bool yes, i32 depth) {
+    proofStep(depth);
+    t = term(t);
+    i32 k = kind(t);
+    if (k == TRUE || k == FALSE) { return (k == TRUE) == yes; }
+    i32 fact = reg(FACTS);
+    while (fact != 0) {
+        i32 f = io_get(TYPE_BINDING, fact);
+        if (yes && f > 0 && identical(f, t, 0)) { return true; }
+        if (!yes && f < 0 && identical(-f, t, 0)) { return true; }
+        fact = io_get(PUBLIC, fact);
+    }
+    i32 a = term(io_get(LEFT, t));
+    i32 b = term(io_get(RIGHT, t));
+    if (k == 33) { return establish(b, !yes, depth + 1); }
+    if (k == AND || k == OR) {
+        if ((k == AND) == yes) {
+            return establish(a, yes, depth + 1) && establish(b, yes, depth + 1);
+        }
+        return establish(a, yes, depth + 1) || establish(b, yes, depth + 1);
+    }
+    if (k == EQ || k == NE) {
+        if ((k == EQ) == yes) { return identical(a, b, 0); }
+        return ordered(a, b, true) || ordered(b, a, true);
+    }
+    if (k != 60 && k != 62 && k != LE && k != GE) { return false; }
+    if ((k == 62 || k == GE) == yes) {
+        i32 swap = a;
+        a = b;
+        b = swap;
+    }
+    bool strict = (k == 60 || k == 62) == yes;
+    if (ordered(a, b, strict)) { return true; }
+    if (!strict && boundedSum(b) != 0 && identical(a, io_get(LEFT, b), 0)) {
+        return true;
+    }
+    i32 upper = boundedSum(a);
+    return !strict && upper != 0 && identical(b, upper, 0);
+}
+
+// Establish that all preconditions can hold at once by trying concrete
+// witnesses. Use only 0 and 1, valid even for the narrowest integers.
+// Unknown conditions cannot contribute facts without a witness.
+bool witnessAtom(i32 t) {
+    if (kind(t) == INT || kind(t) == TRUE || kind(t) == FALSE) { return true; }
+    if (kind(t) == LENGTH) {
+        t = io_get(LEFT, t);
+        if (!sliceType(valueType(t))) { return false; }
+    } else {
+        if (integerWidth(valueType(t)) == 0 && valueType(t) != BOOL) { return false; }
+    }
+    return kind(t) == ID && io_get(ARITY, io_get(LEFT, t)) > 0;
+}
+
+u64 witnessValue(i32 t, i32 pattern) {
+    if (kind(t) == INT) { return magnitude(t, 0); }
+    if (kind(t) == TRUE) { return 1; }
+    if (kind(t) == FALSE) { return 0; }
+    if (kind(t) == LENGTH) { t = io_get(LEFT, t); }
+    if (pattern < 2) { return cast<u64>(pattern); }
+    return cast<u64>((io_get(ARITY, io_get(LEFT, t)) + pattern) % 2);
+}
+
+bool witness(i32 t, i32 pattern, i32 depth) {
+    proofStep(depth);
+    i32 k = kind(t);
+    if (witnessAtom(t)) { return witnessValue(t, pattern) == 1; }
+    i32 a = io_get(LEFT, t);
+    i32 b = io_get(RIGHT, t);
+    if (k == AND) { return witness(a, pattern, depth + 1) && witness(b, pattern, depth + 1); }
+    if (k == OR) { return witness(a, pattern, depth + 1) || witness(b, pattern, depth + 1); }
+    if (k == 33 && witnessAtom(b)) { return witnessValue(b, pattern) == 0; }
+    if (!witnessAtom(a) || !witnessAtom(b)) { return false; }
+    u64 x = witnessValue(a, pattern);
+    u64 y = witnessValue(b, pattern);
+    if (k == EQ) { return x == y; }
+    if (k == NE) { return x != y; }
+    if (k == 60) { return x < y; }
+    if (k == 62) { return x > y; }
+    if (k == LE) { return x <= y; }
+    if (k == GE) { return x >= y; }
+    return false;
+}
+
+bool feasible(i32 s, i32 pattern) {
+    i32 clause = io_get(ARITY, s - 1);
+    while (clause != 0) {
+        if (kind(clause) == REQUIRES && !witness(io_get(LEFT, clause), pattern, 0)) {
+            return false;
+        }
+        clause = io_get(RIGHT, clause);
+    }
+    return true;
+}
+
+void bindArguments(i32 s, i32 arg) {
+    i32 p = firstType(s);
+    i32 n = io_get(ARITY, s);
+    while (n > 0) {
+        set(PUBLIC, typeEnd(p) + 1, arg);
+        p = nextType(p);
+        if (arg != 0) { arg = io_get(NEXT, arg); }
+        n = n - 1;
+    }
+}
+
+bool safePlus(i32 a, i32 b, i32 ty) {
+    if (kind(b) != INT) { return false; }
+    u64 n = magnitude(b, 0);
+    if (n == 0) { return true; }
+    u64 limit = literalLimit(ty, 0) - n;
+    if (kind(a) == INT) { return magnitude(a, 0) <= limit; }
+    i32 fact = reg(FACTS);
+    while (fact != 0) {
+        proofStep(0);
+        i32 f = io_get(TYPE_BINDING, fact);
+        if (f > 0 && (kind(f) == LE || kind(f) == 60) &&
+            identical(a, io_get(LEFT, f), 0)) {
+            i32 hi = io_get(RIGHT, f);
+            if (kind(hi) == INT && magnitude(hi, 0) <= limit) { return true; }
+            if (kind(f) == 60 && natural(hi, limit + 1)) { return true; }
+        }
+        fact = io_get(PUBLIC, fact);
+    }
+    return false;
+}
+
+void safeExpression(i32 t, i32 depth) {
+    if (t == 0) { return; }
+    proofStep(depth);
+    i32 k = kind(t);
+    i32 a = io_get(LEFT, t);
+    i32 b = io_get(RIGHT, t);
+    if (k == ID || k == RESULT || k == MEMBER || k == INT || k == TRUE || k == FALSE ||
+        (k == 45 && a == 0 && b == 0)) { return; }
+    if (k == 40) {
+        i32 s = -valueType(a);
+        requireProof(directName(a) && terminating(s));
+        i32 arg = b;
+        while (arg != 0) {
+            safeExpression(arg, depth + 1);
+            arg = io_get(NEXT, arg);
+        }
+        // The callee is already proved. Establish its preconditions
+        // under the caller's facts using actual arguments by position.
+        bindArguments(s, b);
+        i32 clause = io_get(ARITY, s - 1);
+        while (clause != 0) {
+            if (kind(clause) == REQUIRES) {
+                requireProof(establish(io_get(LEFT, clause), true, 0));
+            }
+            clause = io_get(RIGHT, clause);
+        }
+        bindArguments(s, 0);
+        return;
+    }
+    if (k == LENGTH || k == 46) { safeExpression(a, depth + 1); return; }
+    if (k == 33) { safeExpression(b, depth + 1); return; }
+    requireProof(precedence(k) != 0 && a != 0);
+    safeExpression(a, depth + 1);
+    safeExpression(b, depth + 1);
+    if (valueType(t) == BOOL) { return; }
+    bool unsignedType = integerWidth(valueType(t)) > 0;
+    if (k == 43 && (boundedSum(t) != 0 || safePlus(a, b, valueType(t)))) { return; }
+    if (k == 45 && unsignedType && ordered(b, a, false)) { return; }
+    if ((k == 47 || k == 37) && kind(b) == INT && magnitude(b, 0) != 0) { return; }
+    if (k == 42 && (natural(b, 0) || natural(b, 1))) { return; }
+    unproved(reg(CURRENT));
+}
+
+void proveFunction(i32 s) {
+    save(CURRENT, s);
+    save(PROOF_BUDGET, 50000);
+    save(RETURNED, 0);
+    save(FACTS, 0);
+    requireProof(feasible(s, 0) || feasible(s, 1) || feasible(s, 2) || feasible(s, 3));
+    i32 clause = io_get(ARITY, s - 1);
+    while (clause != 0) {
+        if (kind(clause) == REQUIRES) { safeExpression(io_get(LEFT, clause), 0); }
+        clause = io_get(RIGHT, clause);
+    }
+    i32 event = io_get(SYMBOL, s + 1);
+    while (event != 0) {
+        i32 root = io_get(TYPE_BINDING, event);
+        save(FACTS, io_get(OPERAND, event));
+        save(RETURNED, 0);
+        safeExpression(root, 0);
+        if (kind(event) == CHECK) { requireProof(establish(root, true, 0)); }
+        if (kind(event) == RETURN || kind(event) == 125) {
+            save(RETURNED, root);
+            clause = io_get(ARITY, s - 1);
+            while (clause != 0) {
+                if (kind(clause) == ENSURES) {
+                    i32 test = io_get(LEFT, clause);
+                    safeExpression(test, 0);
+                    requireProof(establish(test, true, 0));
+                }
+                clause = io_get(RIGHT, clause);
+            }
+        }
+        event = io_get(PUBLIC, event);
+    }
+}
+
+// Use the existing reverse direct-call graph to discharge leaves first.
+// Every marked edge contributes one pending dependency. A nonempty
+// remainder means a recursive dependency, including self-recursion.
+void proveTermination() {
+    i32 s = reg(TERMS);
+    i32 ready = 0;
+    while (s != 0) {
+        if (io_get(OPERAND, s + 1) == 0) {
+            set(PUBLIC, s + 1, ready);
+            ready = s;
+        }
+        s = io_get(LINK, s + 1);
+    }
+    while (ready != 0) {
+        s = ready;
+        ready = io_get(PUBLIC, s + 1);
+        proveFunction(s);
+        i32 edge = io_get(VALUE, s);
+        while (edge != 0) {
+            i32 caller = io_get(VALUE, edge);
+            if (terminating(caller)) {
+                // Each mark starts at one and grows to the longest
+                // path in frames, keeping headroom below T0011.
+                i32 frames = io_get(TYPE_BINDING, s + 1) + 1;
+                if (frames > 128) { unproved(caller); }
+                if (frames > io_get(TYPE_BINDING, caller + 1)) {
+                    set(TYPE_BINDING, caller + 1, frames);
+                }
+                i32 remaining = io_get(OPERAND, caller + 1) - 1;
+                set(OPERAND, caller + 1, remaining);
+                if (remaining == 0) {
+                    set(PUBLIC, caller + 1, ready);
+                    ready = caller;
+                }
+            }
+            edge = io_get(OPERAND, edge);
+        }
+    }
+    s = reg(TERMS);
+    i32 failed = 0;
+    while (s != 0) {
+        if (io_get(OPERAND, s + 1) != 0) { failed = s; }
+        s = io_get(LINK, s + 1);
+    }
+    if (failed != 0) { unproved(failed); }
+}
+
 i32 expression(i32 expected) {
     const auto root = tree(1);
+    save(LAST_EXPR, root);
     return emit(root, expected);
 }
 
@@ -1780,7 +2265,10 @@ void contracts(i32 s, i32 count) {
             i32 ignored = emit(root, BOOL);
             continue;
         }
-        if (kind(t) == REQUIRES) { guard(t, 4); }
+        if (kind(t) == REQUIRES) {
+            guard(t, 4);
+            if (terminating(s)) { premise(t, root); }
+        }
         else {
             if (previous == 0) { save(POST, t); }
             else { set(NEXT, previous, t); }
@@ -1842,6 +2330,8 @@ i32 statement() {
             if (peek() == 59) { reject(400, at()); }
             v = expression(ty);
         }
+        if (ty == VOID) { obligation(t, 0); }
+        else { obligation(t, reg(LAST_EXPR)); }
         expect(59);
         if (reg(POST) != 0) {
             if (v != 0) { /* r= */ chars(114061000); temp(v); line(); }
@@ -1857,6 +2347,7 @@ i32 statement() {
     if (k == CHECK) {
         advance();
         i32 v = condition();
+        obligation(t, reg(LAST_EXPR));
         expect(59);
         /* if(! */ chars(105102040); put(33); temp(v); /* )trap(3 */ chars(41116114); chars(97112040); put(51); span(t); line();
         return 0;
@@ -1865,21 +2356,54 @@ i32 statement() {
         advance();
         i32 v = condition();
         /* if( */ chars(105102040); temp(v); put(41);
+        i32 root = reg(LAST_EXPR);
+        i32 prior = reg(FACTS);
+        i32 opposite = at() - 1;
+        bool proving = terminating(reg(CURRENT));
+        obligation(t, root);
+        if (proving) { premise(t + 1, root); }
         i32 a = block();
+        save(FACTS, prior);
+        if (proving) { premise(opposite, -root); }
+        i32 z = 0;
         if (peek() == ELSE) {
             advance();
             /* else */ chars(101108115); put(101);
-            i32 z = block();
-            return a * z;
+            z = block();
         }
-        return 0;
+        save(FACTS, prior);
+        // Only one arm reaches the join if the other returns.
+        if (proving && a != z) {
+            if (a == 1) { save(FACTS, opposite); }
+            else { save(FACTS, t + 1); }
+        }
+        return a * z;
     }
     if (k == WHILE) {
+        if (terminating(reg(CURRENT))) { unproved(reg(CURRENT)); }
         if (reg(LOOPS) == 0) { save(OUTER_LOOP, t); }
         advance();
         i32 arrays = reg(TYPE_COUNT);
         /* for(;;){ */ chars(102111114); chars(40059059); chars(41123000);
-        i32 v = condition();
+        // Parse in source order, but guard each visit to the loop head
+        // before evaluating even a false (or trapping) condition.
+        expect(40);
+        i32 test = tree(1);
+        expect(41);
+        while (peek() == INVARIANT) {
+            i32 clause = at();
+            save(CLAUSE, INVARIANT);
+            advance();
+            expect(40);
+            i32 predicate = tree(1);
+            expect(41);
+            set(END, clause, finish(at() - 1));
+            set(LEFT, clause, predicate);
+            if (valueType(predicate) != BOOL) { reject(400, predicate); }
+            guard(clause, 8);
+            save(CLAUSE, 0);
+        }
+        i32 v = emit(test, BOOL);
         /* if(! */ chars(105102040); put(33); temp(v); /* )break; */ chars(41098114); chars(101097107); put(59);
         // The condition is inside the generated for loop, so continue
         // reevaluates it and both jumps target the innermost loop.
@@ -1899,7 +2423,8 @@ i32 statement() {
         k = peek();
         if (!scalar(k) && k != AUTO && k != ID && !sliceKeyword(k)) { reject(400, at()); }
     }
-    if (tag == CONST || scalar(k) || sliceKeyword(k) || k == AUTO || (k == ID && kind(typeEnd(t) + 1) == ID)) {
+    bool sliceDecl = sliceKeyword(k) && !(k == SLICE && kind(t + 1) == 46);
+    if (tag == CONST || scalar(k) || sliceDecl || k == AUTO || (k == ID && kind(typeEnd(t) + 1) == ID)) {
         k = readType();
         if (k != AUTO && !slotType(k)) { reject(400, t); }
         if (sequence(k)) { ensureSequence(k); }
@@ -1909,6 +2434,7 @@ i32 statement() {
         i32 root = tree(1);
         if (k == AUTO) { k = inferred(root); }
         i32 v = emit(root, k);
+        obligation(at(), root);
         declare(s, tag, t, at());
         set(VALUE, s, k);
         if (sliceType(k)) {
@@ -1922,6 +2448,7 @@ i32 statement() {
     } else {
         i32 target = tree(1);
         if (peek() == 61) {
+            if (terminating(reg(CURRENT))) { unproved(reg(CURRENT)); }
             i32 base = target;
             if (kind(target) == 46) { base = io_get(LEFT, target); }
             i32 access = 0;
@@ -1955,6 +2482,7 @@ i32 statement() {
             put(61); temp(v);
         } else {
             i32 ignored = emit(target, VOID);
+            obligation(at(), target);
         }
     }
     expect(59);
@@ -2105,10 +2633,6 @@ void function(i32 pass) {
         if (external(s) == 1 && reg(MODULE_ID) != 1) { reject(700, s); }
         if (count > 64) { reject(200, s); }
         set(ARITY, s, count);
-        if (reg(MODULE_ID) == 1 && word(s, /* main */ 109097105, 110000000) == 1) {
-            if (k != I32 || count != 0) { reject(400, s); }
-            save(ENTRY, s);
-        }
         line();
         bool annotated = peek() == REQUIRES || peek() == ENSURES;
         while (peek() == REQUIRES || peek() == ENSURES) {
@@ -2116,6 +2640,13 @@ void function(i32 pass) {
             skipGroup();
         }
         skipBlock();
+        if (reg(MODULE_ID) == 1 && mainName(s)) {
+            if (k != I32 || count != 0) {
+                if (kind(first - 1) == PUB) { first = first - 1; }
+                fail(400, start(first), finish(at() - 1));
+            }
+            save(ENTRY, s);
+        }
         if (sliceType(k)) {
             if (kind(first - 1) == PUB) { first = first - 1; }
             fail(500, start(first), finish(at() - 1));
@@ -2137,18 +2668,25 @@ void function(i32 pass) {
             }
             if (!valid) { fail(700, start(first), finish(at() - 1)); }
             includeEffects(s, UNKNOWN);
+            if (terminating(s)) { unproved(s); }
             if (annotated && flags == 0) { fail(700, start(first), finish(at() - 1)); }
             if (flags != 0) { fail(600, start(first), finish(at() - 1)); }
         }
     } else {
         save(CURRENT, s);
         save(TEMP, 0);
+        save(FACTS, 0);
+        if (terminating(s)) {
+            set(LINK, s + 1, reg(TERMS));
+            save(TERMS, s);
+        }
         // Generated code balances p (push) and q (pop) on every exit.
         /* {p( */ chars(123112040);
         position(start(s)); put(44); position(finish(s)); put(41); line();
         contracts(s, count);
         i32 returns = block();
         if (k != VOID && returns == 0) { reject(400, s); }
+        if (returns == 0) { obligation(at() - 1, 0); }
         if (reg(POST) != 0) { leaveFunction(k); }
         else {
             if (returns == 0) { /* q(); */ chars(113040041); line(); }
@@ -2187,6 +2725,7 @@ void callbackType(bool check) {
     if (kind(baseEnd(at()) + 1) == 91) { reject(100, baseEnd(at()) + 1); }
     i32 ty = readResult(dataType);
     i32 flags = promises();
+    if (reg(TERMINATING) != 0) { reject(200, flags); }
     if (check) {
         // Without a predicate, optional labels only need to be distinct
         // within this signature. A predicate introduces a real scope.
@@ -2237,10 +2776,13 @@ struct ModulePath { i32 first; i32 last; };
 ModulePath moduleName() {
     i32 first = at();
     expect(ID);
-    if (peek() == 46 && word(first, /* std */ 115116100, 0) == 1) {
-        reject(200, first);
+    while (peek() == 46) {
+        advance();
+        // Only the second component of std.slice is a contextual keyword.
+        if (at() == first + 2 && word(first, /* std */ 115116100, 0) == 1 &&
+            peek() == SLICE) { advance(); }
+        else { expect(ID); }
     }
-    while (peek() == 46) { advance(); expect(ID); }
     return ModulePath{first: first, last: at() - 1};
 }
 
@@ -2254,7 +2796,7 @@ bool sameModule(i32 a, i32 b) {
     return false;
 }
 
-i32 loadPath(ModulePath path) {
+i32 loadPath(ModulePath path, bool verifyRoot) {
     i32 t = path.first;
     i32 n = 0;
     while (t <= path.last) {
@@ -2278,6 +2820,8 @@ i32 loadPath(ModulePath path) {
     set(PATH_BYTES, n + 2, 49);
     set(PATH_BYTES, n + 3, 48);
     set(PATH_BYTES, n + 4, 48);
+    // Root validation uses the same path without loading the source twice.
+    if (verifyRoot) { return io_load(-1, n + 5); }
     return io_load(0, n + 5);
 }
 
@@ -2291,6 +2835,10 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
     expect(MODULE);
     ModulePath self = moduleName();
     expect(59);
+    if (depth == 0 && self.first != self.last && word(self.first, /* std */ 115116100, 0) == 1) {
+        i32 status = loadPath(self, true);
+        if (status < 0) { fail(-status, 0, 0); }
+    }
     if (request.first != 0 && !sameModule(self.first, request.first)) {
         fail(303, start(request.first - 1), finish(request.last + 1));
     }
@@ -2311,7 +2859,7 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
         if (child != 0) {
             if (io_get(OPERAND, child) == 0) { fail(303, start(clause), finish(resume - 1)); }
         } else {
-            i32 offset = loadPath(path);
+            i32 offset = loadPath(path, false);
             if (offset < 0) { fail(-offset, start(clause), finish(resume - 1)); }
             i32 scope = reg(SCOPE);
             child = lex(offset);
@@ -2320,6 +2868,7 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
             save(CURSOR, resume);
         }
         if (lookup(qualifier) != 0) { fail(302, start(clause), finish(resume - 1)); }
+        if (m == 1 && mainName(qualifier)) { fail(400, start(clause), finish(resume - 1)); }
         declare(qualifier, IMPORT, clause, resume - 1);
         set(VALUE, qualifier, child);
     }
@@ -2571,10 +3120,13 @@ void compile() {
         visitModules(passes[i]);
         i = i + 1;
     }
-    if (reg(ENTRY) == 0) { reject(400, at()); }
+    if (reg(ENTRY) == 0 && io_mode() != 1) { fail(301, 0, 0); }
     visitModules(Phase.Bodies);
     checkEffects();
-    /* ENTRY( */ chars(69078084); chars(82089040); functionName(reg(ENTRY)); put(41); put(10);
+    proveTermination();
+    if (reg(ENTRY) != 0) {
+        /* ENTRY( */ chars(69078084); chars(82089040); functionName(reg(ENTRY)); put(41); put(10);
+    }
 }
 
 i32 main() {

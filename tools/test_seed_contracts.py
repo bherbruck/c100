@@ -146,8 +146,4 @@ with tempfile.TemporaryDirectory(dir=BUILD) as directory:
         for cc in STAGES:
             p = run(cc, "build", path, *HOST, "-o", out, status=1)
             assert "E0700" in p.stderr and out.read_bytes() == before
-    for flag in ("#effects()", "#terminates"):
-        path.write_text("module contracts; " + flag + " i32 main(){return 0;}")
-        for cc in STAGES[1:]:
-            run(cc, "check", path, status=1)
 print("Seed scalar contracts, snapshots, recursion, guard order, traps and diagnostics passed")
