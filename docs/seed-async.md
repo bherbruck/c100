@@ -212,7 +212,7 @@ PYTHON
 
 ### Checked FIFO scheduler
 
-Ten scheduler functions in [tools/pack-ir.c100](../tools/pack-ir.c100) drive
+Eleven scheduler functions in [tools/pack-ir.c100](../tools/pack-ir.c100) drive
 the direct task executor. They use opaque task handles and private typed
 callbacks. A zero link ends a queue. There is no per-turn allocation.
 
@@ -234,6 +234,14 @@ callbacks. A zero link ends a queue. There is no per-turn allocation.
   the selected handle before switching stacks. On return the same task
   must have yielded, slept, waited for a join, blocked on a descriptor
   or completed. The scheduler checks this before consulting any waiter.
+* `parkTask` returns control from the running task to the driver. It
+  requires a matching active handle and checks the state before and
+  after switching stacks. A pause accepts a 32-bit tick count. The
+  existing delay policy must leave the task ready for a yield or a
+  cancelled sleep, and sleeping for a positive uncancelled delay.
+  Joins and descriptor reads accept no delay. They enter the waiting
+  or reading state after registering the waiter. Only a later poll
+  of the same task in the running state can resume user code.
 * `completeTask` checks the current handle and running state when the
   user entry returns. It marks the task complete before switching back
   to the driver. The transition uses the existing state word.
@@ -284,9 +292,12 @@ duplicate spawns, lost activation, invalid dispatch returns, bad script
 positions and bytes, self-joins, duplicate claims, invalid wakeups, a
 mismatched resumption, lost claims, invalid completion states and
 mismatched destinations.
-These fail with the same trap before any frame is unmapped. A separate
-differential test combines void, packed record and scalar results in
-one expression sequence.
+These fail with the same trap before any frame is unmapped. Tests for
+`parkTask` also insert a second trap immediately before the stack switch
+or immediately after a successful return. Corrupt state or a different
+active task must trigger `T0012` before reaching that second trap.
+A separate differential test combines void, packed record and scalar
+results in one expression sequence.
 
 #### Dispatch measurements
 

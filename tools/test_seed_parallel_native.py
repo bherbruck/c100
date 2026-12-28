@@ -573,7 +573,25 @@ void noneByte(usize destination,usize tag,usize value){
 void lastByte(usize destination,usize tag,usize value){
     #check(destination==8 && tag==1 && value==255);
 }
+bool badInput(){#check(false);return false;}
+void noDelay(usize item,usize ticks,bool stopped){#check(false);}
+void checkSleep(usize item,usize ticks,bool stopped){#check(item==1 && ticks==3 && !stopped);}
+void checkCancelled(usize item,usize ticks,bool stopped){#check(item==1 && ticks==3 && stopped);}
+void checkJoin(usize item,usize state){#check(item==1 && state==4);}
+void checkReader(usize item,usize state){#check(item==1 && state==6);}
 void turns(){
+    #check(!parkTask(0,4,0,oneItem,forbidden,badLink,badInput,noDelay,none));
+    #check(!parkTask(1,4,0,noItems,forbidden,badLink,badInput,noDelay,none));
+    #check(!parkTask(1,4,0,oneItem,noParent,badLink,badInput,noDelay,none));
+    #check(!parkTask(1,4,1,oneItem,taskState,badLink,badInput,noDelay,none));
+    #check(!parkTask(1,5,0,oneItem,taskState,badLink,badInput,noDelay,none));
+    #check(!parkTask(1,1,4294967296,oneItem,taskState,badLink,badInput,noDelay,none));
+    // These inert adapters verify the intended operation but leave
+    // state at running. The policy must reject before a stack switch.
+    #check(!parkTask(1,4,0,oneItem,taskState,checkJoin,badInput,noDelay,none));
+    #check(!parkTask(1,6,0,oneItem,taskState,checkReader,badInput,noDelay,none));
+    #check(!parkTask(1,1,3,oneItem,taskState,badLink,noInput,checkSleep,none));
+    #check(!parkTask(1,1,3,oneItem,taskState,badLink,yesInput,checkCancelled,none));
     #check(spawnTask(4,taskState,noParent,cold));
     #check(!spawnTask(0,forbidden,forbidden,none));
     #check(!spawnTask(3,taskState,forbidden,none));
@@ -914,6 +932,10 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("park-join", POLICY_CASE.replace("taskState,checkJoin,badInput", "taskState,badLink,badInput")),
+        ("park-read", POLICY_CASE.replace("taskState,checkReader,badInput", "taskState,badLink,badInput")),
+        ("park-timer", POLICY_CASE.replace("noInput,checkSleep,none", "noInput,noDelay,none")),
+        ("park-stopped", POLICY_CASE.replace("yesInput,checkCancelled,none", "yesInput,noDelay,none")),
         ("turn-spawn", POLICY_CASE.replace("taskState,noParent,cold", "taskState,noParent,none")),
         ("turn-complete", POLICY_CASE.replace("oneItem,taskState,finishing", "oneItem,taskState,badLink")),
         ("turn-script", POLICY_CASE.replace("fetchMax,checkOne,lastByte", "fetchMax,checkOne,noByte")),
@@ -975,9 +997,9 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 42
+    assert len(definitions) >= 43
     job = b"module job;async i32 test(){return 0;}"
-    roles = {"pages", "tasks", "joins", "turns"}
+    roles = {"pages", "tasks", "joins", "turns", "parks"}
     modules = [(emitted, {"queue", "reaps", "stops", "works"}),
                (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates", "works", "doors"}),
                (command([stream, "--async", "test"], job), roles | {"bytes"})]
@@ -999,7 +1021,7 @@ def checked_policy(folder, stream, tools):
     prefixes = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4
                 + ["reads"] * 2 + ["files", "socks", "cells", "reaps", "gates", "stops"]
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
-                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3 + ["bytes"])
+                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3 + ["bytes", "parks"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage"):
@@ -1016,7 +1038,7 @@ def checked_policy(folder, stream, tools):
             assert module.count(expected) == (prefix in role), (prefix, i, role)
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
-              b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte")
+              b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -1030,7 +1052,7 @@ def checked_policy(folder, stream, tools):
     for broken in (pair, b"PKX1"+pair, b"PKC1", b"PKE1"+pair[:-1], b"PKC1"+pair[:-5],
                    b"PKC1"+compact[:-1]+b"\0"+pack_ir+b"\0END1",
                    b"PKC1"+compact+b"\0"+pack_ir[:-1]+b"\0END1",
-                   b"PKC1"+pair+b"x", b"PKC1"+compact+b"\0"+pack_ir[:pack_ir.index(definitions[41])]+b"\0END1",
+                   b"PKC1"+pair+b"x", b"PKC1"+compact+b"\0"+pack_ir[:pack_ir.index(definitions[42])]+b"\0END1",
                    b"PKE1"+pair.replace(b"END1", b"STOP"), b"PKE1"+pair+b"\0END1",
                    b"PKC1"+b"x"*4194305+pair, b"PKC1"+b"x"*8388605):
         assert command([pack, "--archive"], broken, 2) == b""
@@ -1041,11 +1063,11 @@ def checked_policy(folder, stream, tools):
                        (25, b"9223372036854775807"), (26, b"60000"), (27, b"16"),
                        (28, b"65536"), (29, b"32768"), (30, b"294912"), (31, b"16384"),
                        (32, b"16384"), (33, b" 4\n"), (34, b" 6\n"), (35, b"8192"), (36, b"1048576"), (37, b"1048576"),
-                       (38, b" 0\n"), (39, b" 5\n"), (40, b" 6\n"), (41, b"32768")):
+                       (38, b" 0\n"), (39, b" 5\n"), (40, b" 6\n"), (41, b"32768"), (42, b"4294967295")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i==41:
+        if i in (41, 42):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -1053,7 +1075,7 @@ def checked_policy(folder, stream, tools):
     # Reject mismatched signatures, swapped targets, malformed spans
     # or a guard that could return into the old unreachable instruction.
     # Visit this policy first so each rejected variant stops early.
-    reordered = b"".join(markers[-4:]+markers[:-4])
+    reordered = b"".join(markers[-5:]+markers[:-5])
     assert command([pack, "--modules"], reordered + b"\0" + pack_ir).startswith(b"    //+args")
     original = definitions[36]
     for pattern, replacement in (
@@ -1093,9 +1115,9 @@ def checked_policy(folder, stream, tools):
         assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
     # All task policies must keep their scalar and callback slots.
     # A nonlocal function reference or missing policy is also invalid.
-    task_first = b"".join(markers[-2:]+markers[:-2])
+    task_first = b"".join(markers[-3:]+markers[:-3])
     assert command([pack, "--modules"], task_first + b"\0" + pack_ir).startswith(b"    //+turn")
-    for original in definitions[38:42]:
+    for original in definitions[38:43]:
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"@guard", b"@f1", 1), b""):
             assert modified != original

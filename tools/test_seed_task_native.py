@@ -213,13 +213,15 @@ async i32 answer(){
                    "async i32 answer(){return await child();}")
     unit, _ = run(SEEDS[-1], "emit-llvm", src, *args, env=env)
     caller = b"  %caller = load i64, ptr @current"
+    handoff = b"define internal void @task_handoff(i32 %depth, i64 %item) {\n"
     take = b"  call void @consume(i64 %item, i64 %caller, ptr %dst, i64 %words)"
     observer = shutil.which("strace")
     assert observer
     for name, before, after in (
         ("self", caller, b"  %caller = ptrtoint ptr %child to i64"),
         ("claimed", caller, caller+b"\n  call void @task_claim(i32 0, i64 %item, i64 %caller)"),
-        ("not-waiting", b"store i32 4, ptr %self", b"store i32 2, ptr %self"),
+        # A descriptor wait is a valid suspension but cannot claim a child.
+        ("not-waiting", handoff, handoff+b"  call void @task_mark(i32 0, i64 %item, i64 6)\n"),
         ("wrong-caller", b"ptr @task_suspend, ptr @task_current", b"ptr @task_suspend, ptr @task_timers"),
         ("lost-claim", take, b"  call void @task_claim(i32 0, i64 %item, i64 0)\n"+take),
         ("unfinished", take, b"  call void @task_mark(i32 0, i64 %item, i64 1)\n"+take),
@@ -326,6 +328,43 @@ def lifecycle_faults(folder, env):
             log = folder/"retire"
             result = run(observer, "-qq", "-e", "trace=munmap", "-o", log, exe, env=env, status=101)
             assert result == (b"", b"T0012 at [0,0)\n") and not log.read_bytes(), (name, level, result)
+
+
+def handoff_faults(folder, env):
+    # A sentinel T0003 makes a late rejection distinguishable from
+    # trapping before the switch or returning to the user with bad state.
+    src = folder/"park.c100"
+    src.write_text(READER.replace("BODY", "await sleep_ticks(2);return 42;"))
+    sleeper, _ = run(SEEDS[-1], "emit-llvm", src, "--async", "probe", env=env)
+    reader, _ = run(SEEDS[-1], "emit-llvm", src, "--async", "one", "--stdin", env=env)
+    handoff = (b"define internal void @task_handoff(i32 %depth, i64 %item) {\n"
+               b"  %t = inttoptr i64 %item to ptr\n"
+               b"  call void @task_switch(ptr %t, ptr @driver)\n")
+    leave = b"  call void @require(i1 %ok)\n  ret void\n}\ndefine internal void @task_suspend"
+    stop = b"  call void @guard(i1 false, i32 3, i32 0, i32 0)\n"
+    enter = b"  %ok = call i1 @parks42("
+    for name, unit, before, after, resumed in (
+        ("wrong-active", sleeper, enter, b"  store i64 0, ptr @current\n"+enter, False),
+        ("not-running", sleeper, enter, b"  call void @task_mark(i32 0, i64 %item, i64 1)\n"+enter, False),
+        ("not-sleeping", sleeper, b"store i32 3, ptr %state", b"store i32 1, ptr %state", False),
+        ("bad-reader", reader, b"@task_park(i64 %item, i64 6, i64 0)",
+         b"@task_park(i64 %item, i64 6, i64 1)", False),
+        ("lost-active", sleeper, handoff, handoff+b"  store i64 0, ptr @current\n", True),
+        ("stale-state", sleeper, handoff, handoff+b"  call void @task_mark(i32 0, i64 %item, i64 3)\n", True),
+    ):
+        assert unit.count(before) == unit.count(leave) == unit.count(handoff) == 1, name
+        broken = unit.replace(before, after)
+        if resumed:
+            broken = broken.replace(leave, leave.replace(b"  ret void", stop+b"  ret void"))
+        else:
+            broken = broken.replace(handoff, handoff.replace(b"  call void", stop+b"  call void"))
+        for level in (0, 2):
+            module = broken
+            if level and env.get("C100_OPT"):
+                module = command([env["C100_OPT"], "-passes=default<O2>", "-S", "-"], module)
+            _, exe = compile_module(folder, "bad-park", module, level, env)
+            result = run(exe, env=env, status=101)
+            assert result == (b"", b"T0012 at [0,0)\n"), (name, level, result)
 
 
 def descriptor_faults(folder, env):
@@ -662,6 +701,7 @@ def main():
         ordered_turns(Path(tmp), tool_env())
         join_checks(Path(tmp), tool_env())
         lifecycle_faults(Path(tmp), tool_env())
+        handoff_faults(Path(tmp), tool_env())
         scheduler_faults(Path(tmp), tool_env())
         descriptor_faults(Path(tmp), tool_env())
         mapping_faults(Path(tmp), tool_env())
