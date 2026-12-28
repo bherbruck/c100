@@ -1229,7 +1229,10 @@ bool tagPayload(i32 k) { return dataType(k) || irThin(k); }
 i32 internTag(i32 a, i32 b, i32 t) {
     if (a<0 || b<0) {
         if (!tagPayload(a) || (b!=0 && !tagPayload(b))) { reject(500,t); }
-        if (liveMode() || exportMode() || writingC() || importStream() || irTransform()) { reject(200,t); }
+        // A named slot belongs to the checked interface. A live edit
+        // may replace its target, never the slot's signature identity.
+        if (liveMode() && ((a<0 && !alias(-a)) || (b<0 && !alias(-b)))) { reject(200,t); }
+        if (exportMode() || writingC() || importStream() || irTransform()) { reject(200,t); }
     }
     // Check each edge once, including context-inferred constructors.
     // Walking both alternatives recursively would expand shared DAGs.
@@ -10938,7 +10941,9 @@ void nativeRecord(i32 s) {
     i32 width=0;
     while (field!=0) {
         i32 ty=valueType(field);
-        if (arrayType(ty) || irThin(ty)) { nativeValue(ty,field); }
+        // internTag checks every alternative. The complete tagged
+        // width contributes to the verified offsets of later fields.
+        if (arrayType(ty) || tagged(ty) || irThin(ty)) { nativeValue(ty,field); }
         else { nativeScalar(ty,field); }
         if (io_get(VM_ADDR,field)!=width) { reject(700,field); }
         width=width+vmWidth(ty);

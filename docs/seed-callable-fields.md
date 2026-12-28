@@ -70,8 +70,8 @@ layout for equivalent signatures.
 
 This conversion applies to values. Use the same declared tag for
 pointer targets, nested tag slots and tags inside callback signatures.
-Live sessions, C interfaces and freestanding transforms exclude direct
-callback payloads.
+Live sessions accept named thin payloads. C interfaces and freestanding
+transforms exclude direct callback payloads.
 
 ## Seed limits
 

@@ -45,9 +45,9 @@ Booleans, `f32`, `f64`, void results, scalar constants, casts, loops,
 direct and indirect calls, contracts and ordinary proof checks.
 Internal calls can also pass and return records, fixed arrays and
 thin functions by value. A record field may contain a scalar, thin
-function or fixed array. Array elements may also be records or fixed
-arrays. Nested `Option` and `Result` values can carry data including
-records and arrays. A thin function cannot be a direct tag payload.
+function, fixed array or tagged value. Array elements may also be records
+or fixed arrays. Nested `Option` and `Result` values can carry records,
+arrays and named thin callbacks.
 Use tagged types inline or define a direct alias such as
 `type Answer = Result<i32,bool>;`. Constructors, copies, pattern bindings,
 `match` and `?` all run in native code.
@@ -134,7 +134,7 @@ Each function may have up to 64 arguments. No main function is required.
 Imports require project mode. Every reachable module must fit this
 profile. A record can have up to 64 fields. Each fixed array occupies
 at most 256 guest cells, counting the full width of records and nested arrays.
-Direct record-valued and tagged fields, pointers, tasks, async
+Direct record-valued fields, pointers, tasks, async
 callbacks, generics, enums and foreign code are outside this profile.
 There is no automatic interpreter fallback.
 
@@ -182,6 +182,30 @@ The call selects its target before evaluating the arguments. Updating a
 slot through a mutable view during argument evaluation affects the next
 lookup only. Each value occupies one guest cell and holds an integer
 identifier private to the checked revision.
+
+Use a named thin signature for a callback inside `Option` or either arm
+of `Result`. In this example `call read 41` returns 42 and `call read 0`
+returns -1. The command interface cannot accept or return a callback.
+
+```c100
+module choices;
+type Op=fn(i32)->i32;
+i32 inc(i32 n){return n+1;}
+Option<Op> choose(bool use){if(use){return Some(inc);}return None;}
+i32 read(i32 n){
+    match(choose(n>0)){
+        Some(f)=>{return f(n);}
+        None=>{return -1;}
+    }
+}
+```
+
+Matching a callback or propagating it through `?` preserves its checked
+signature and contracts. A compatible reload can change the target.
+The compiler republishes the functions that create selectors and
+the sites that dispatch them. A change to the declared slot type
+requires a restart. Neither a capturing lambda nor a borrowed
+`fn_ref` can occupy the payload.
 
 An inferred local storing a captureless lambda has an unrestricted
 effect bound. Use an explicit slot such as `fn(i32)->i32 #pure f`
@@ -459,8 +483,9 @@ compiler that emits O2 objects for the initial image and patches. They
 cover ties, subnormals, NaNs, bit casts, FMA cancellation, trapped
 conversions and imported helper edits. Tagged cases cover nested and
 unequal payloads, both arm orders, propagation through pending operands,
-contract traps,
-failed proof and layout edits, and reuse of callers across replacements.
+contract traps, failed proof and layout edits, and reuse of callers across
+replacements. Tagged callback tests also exercise field updates through
+mutable views, failed steps, both arms of a result and locked imports.
 Record cases check value copies, field assignments across calls and
 propagation, empty records, 64-field stack exhaustion, scalar dispatch
 and interface changes in both root and locked imported modules.

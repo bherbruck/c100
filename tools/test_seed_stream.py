@@ -291,16 +291,21 @@ def tagged_callbacks(folder, compiler, level, tools):
         for mode in ([], ["--interpret"]):
             assert command([compiler, *mode], text.encode(), 1) == expected, (mode, text)
 
-    # Keep live sessions and foreign interfaces closed to this payload.
+    # Guest code can use tagged callbacks. Neither a scalar command
+    # nor a foreign interface can receive a tagged callback result.
     data = b"module test;type F=fn()->i32;Option<F> g(){return None;}pub i32 ok(){return 42;}"
-    path.write_bytes(data)
     for mode in ("--c-api", "--c-api-header"):
         assert command([compiler, mode], data, 1).startswith(b"E0200 at [")
     for args in (["--live", path], ["--live-native", path, tools["C100_LLC"], tools["C100_LD"]]):
+        path.write_bytes(data)
+        initial, reply, hidden = map(json.loads, command([compiler, *args], b"call ok\ncall g\nquit\n").splitlines())
+        assert initial["revision"] == 1 and reply["value"] == 42
+        assert hidden["error"] == "invalid scalar arguments"
+        path.write_bytes(data.replace(b"=fn(", b"=fn_ref("))
         reply, errors = run(compiler, *args, status=1)
         report = json.loads(reply)
         assert not errors and not report["ok"] and report["revision"] == 0, report
-        assert report["diagnostics"][0]["code"] == "E0200", report
+        assert report["diagnostics"][0]["code"] == "E0500", report
 
 
 def specializations(folder, compiler, level, tools):

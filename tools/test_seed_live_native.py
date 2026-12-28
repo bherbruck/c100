@@ -568,6 +568,9 @@ quit
         source.write_text("module reject;struct Other{i32 x;};i32 main(){return 42;}"
                           "struct Hidden{"+field+" x;};")
         assert batch([exe, "--live", source], "call main\nquit\n")[1]["value"] == 42
+        if field == "Option<i32>":
+            assert batch(args, "call main\nquit\n")[1]["value"] == 42
+            continue
         failed, = batch(args, "", 1)
         assert failed["diagnostics"][0]["code"] == "E0700", failed
 
@@ -1149,6 +1152,47 @@ pub Op pick(){return inc;}
                 proc.kill()
 
     borrowed_project(args, entry, leaf, issue, cold)
+    tagged_callbacks_project(args, entry, leaf, issue, cold)
+
+
+def tagged_callbacks_project(args, entry, leaf, issue, cold):
+    """Private callback identities and spans belong to the published module."""
+    entry.write_text("module root;import leaf;i32 main(){match(leaf.pick()){"
+                     "Some(f)=>{return f(41);}None=>{return 0;}}}")
+    body = ("module leaf;pub type Op=fn(i32)->i32;i32 inc(i32 x){return x+1;}"
+            "pub Option<Op> pick(){return Some(inc);}")
+    leaf.write_text(body)
+    issue()
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, env=ENV) as proc:
+        def ask(line):
+            print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        try:
+            assert json.loads(proc.stdout.readline())["native_emitted"] == 3
+            assert ask("call @1") == cold() and ask("call main")["value"] == 42
+            assert not ask("call @2")["ok"]
+            failed = body.replace("Some(inc)", "Some(fn(i32 x)->i32{return x/0;})")
+            leaf.write_text(failed)
+            blocked = ask("reload 1")
+            assert blocked["revision"] == 1 and blocked["diagnostics"][0]["code"] == "E0304"
+            assert ask("call main")["value"] == 42
+            issue()
+            row = ask("reload 1")
+            assert row["native_emitted"] == 2 and row["native_reused"] == 1, row
+            trap = ask("call main")
+            assert trap == {**cold(), "revision": 2} and trap["trap"] == "T0002", trap
+            assert trap["origin"] == "leaf" and failed[trap["start"]:trap["end"]] == "x/0"
+            leaf.write_text(body.replace("Some(inc)", "None"))
+            issue()
+            assert ask("reload 2")["revision"] == 3
+            assert ask("call @1") == {**cold(), "revision": 3} and ask("call main")["value"] == 0
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
 
 
 def borrowed_project(args, entry, leaf, issue, cold):
@@ -1770,9 +1814,194 @@ i32 main(){
             assert run.returncode == 2 and not run.stdout and not run.stderr, run
 
 
+def tagged_callbacks(exe, source, tools):
+    from test_seed_native import ZERO
+    from test_seed_record_native import TAG_CALLBACKS, TAG_CALLBACK_ERRORS
+
+    hosted = [ZERO, "live", source]
+    vm = [exe, "--live", source]
+    compiled = native(exe, source, tools)
+
+    def compare(text):
+        source.write_text(text)
+        lines = "call main\nquit\n"
+        expected = batch(hosted, lines)[1]
+        assert batch(vm, lines)[1] == batch(compiled, lines)[1] == expected
+        return expected
+
+    # Omit the generic helper and owned storage outside the live profile.
+    checks = TAG_CALLBACKS.replace("Option<T> wrap<T>(T x){return Some(x);}", "")
+    checks = checks.replace("return wrap::<Op>(f);", "return Some(f);")
+    checks = checks.replace("own Option<Op>* saved=alloc(select(true));", "Option<Op> saved=select(true);")
+    checks = checks.replace("*saved", "saved").replace("free(saved);", "")
+    assert compare(checks)["value"] == 42
+    failed = checks.replace("apply(t,41)", "apply(t,0)")
+    trap = compare(failed)
+    assert trap["trap"] == "T0004" and failed[trap["start"]:trap["end"]] == "#requires(n>0)"
+
+    # Switch from the shorter to the longer alternative through a view.
+    # Neighboring fields and the other array element retain their values.
+    assert compare("""module tables;
+type Op=fn(i32)->i32;
+struct Table {u8 before; Result<i32[3],Option<Op>> slot; i64 after;};
+i32 inc(i32 x){return x+1;}
+i32 no(i32 x){return x-3;}
+i32 read(Table row,i32 n){
+    #check(row.before==7 && row.after==11);
+    match(row.slot){
+        Ok(a)=>{return a[1];}
+        Err(cb)=>{match(cb){Some(f)=>{return f(n);}None=>{return 0;}}}
+    }
+}
+i32 main(){
+    Table row=Table{before:7,slot:Err(Some(inc)),after:11};
+    auto table=[row,row];
+    auto v=view_mut(table,0,2);
+    v[0].slot=Err(Some(no));
+    #check(read(v[0],45)==42);
+    v[0].slot=Ok([21,42,23]);
+    #check(read(v[0],0)==42);
+    v[0].slot=Err(None);
+    #check(read(v[0],0)==0);
+    return read(v[1],41);
+}
+""")["value"] == 42
+    assert compare("module saved;type Op=fn(i32)->i32;i32 inc(i32 n){return n+1;}"
+                   "i32 main(){Option<Op> f=Some(inc);auto save=fn[f]()->i32{"
+                   "match(f){Some(call)=>{return call(41);}None=>{return 0;}}};"
+                   "f=None;return save();}")["value"] == 42
+    assert compare("module borrowed;type Op=fn(i32)->i32;type Action=fn_ref(i32)->i32;"
+                   "i32 invoke(Action f,i32 x){return f(x);}i32 inc(i32 n){return n+1;}"
+                   "i32 main(){Option<Op> choice=Some(inc);match(choice){"
+                   "Some(f)=>{return invoke(borrow_fn(f),41);}None=>{return 0;}}}")["value"] == 42
+
+    source.write_text("""module saved;
+type Op=fn(i32)->i32;
+i32 inc(i32 n){return n+1;}
+async i32 answer(){
+    Option<Op> chosen=Some(inc);
+    await yield_now();
+    match(chosen){Some(f)=>{return f(41);}None=>{return 0;}}
+}
+""")
+    for args in (hosted, vm):
+        rows = batch(args, "start answer\npoll\nreload 1\ndrain\nquit\n")
+        assert rows[2]["pending"] and rows[3]["error"] == "busy"
+        assert rows[3]["generation"] == rows[4]["generation"] == 1
+        assert not rows[4]["pending"] and rows[4]["value"] == 42
+    assert batch(compiled, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
+
+    wide = ("module test;type F=fn(i32)->i32;struct Box {Result<i32[256],F> data;};"
+            "i32 walk(Box b,i32 n){if(n>0){return walk(b,n-1);}match(b.data){"
+            "Ok(a)=>{return a[0];}Err(f)=>{return f(41);}}}i32 inc(i32 n){return n+1;}"
+            "i32 use(i32 n){return walk(Box{data:Err(inc)},n);}")
+    source.write_text(wide)
+    calls = "call use 1\ncall use 511\ncall use 0\nquit\n"
+    rows = batch(vm, calls)[1:]
+    assert batch(compiled, calls)[1:] == rows and rows[0]["value"] == rows[2]["value"] == 42
+    assert rows[1]["trap"] == "T0010" and wide[rows[1]["start"]:rows[1]["end"]] == "walk(b,n-1)"
+
+    impure = ("type F=fn(i32)->i32 #pure;i32 write(i32 v){auto a=[v];auto s=view_mut(a,0,1);"
+              "s[0]=0;return s[0];}Option<F> pick(){return Some(write);}")
+    for code, body in [*TAG_CALLBACK_ERRORS, ("E0600", impure)]:
+        source.write_text("module callbacks;" + body + "i32 main(){return 0;}")
+        expected = batch(hosted, "", 1)[0]["diagnostics"][0]
+        assert expected["code"] == code
+        for args in (vm, compiled):
+            diag = batch(args, "", 1)[0]["diagnostics"][0]
+            if "alloc(" in body or "async " in body:
+                assert diag["code"] == "E0700", diag
+            else:
+                assert all(diag[k] == expected[k] for k in ("code", "start", "end")), diag
+
+
+def tagged_reload(exe, source, tools):
+    from test_seed_native import ZERO
+
+    original = """module hot;
+type Op=fn(i32)->i32 #pure;
+struct Table { i32 first; Option<Op> slot; bool last; };
+#pure i32 inc(i32 x){return x+1;}
+#pure i32 triple(i32 x){return x*3;}
+#pure i32 wrong(bool v){if(v){return 1;}return 0;}
+#pure Result<Op,Op> choose(bool good){
+    if(good){return Ok(inc);}
+    return Err(triple);
+}
+#pure Result<i32[3],Op> wrapped(i32 n){
+    auto callback=choose(n>=0)?;
+    return Ok([17,callback(n),19]);
+}
+i32 tick(i32 n){
+    match(wrapped(n)){
+        Ok(a)=>{return a[1];}
+        Err(g)=>{return g(14);}
+    }
+}
+i32 main(){return tick(41);}
+"""
+    hosted = [ZERO, "live", source]
+    compiled = native(exe, source, tools)
+    for args in (hosted, [exe, "--live", source], compiled):
+        source.write_text(original)
+        with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, env=ENV) as proc:
+            def ask(line):
+                print(line, file=proc.stdin, flush=True)
+                return json.loads(proc.stdout.readline())
+
+            def edit(rev, text, emitted):
+                source.write_text(text)
+                row = ask(f"reload {rev}")
+                assert row["ok"] and row["revision"] == rev+1, row
+                if args == compiled:
+                    assert row["native_emitted"] == emitted and row["native_reused"] == 7-emitted, row
+
+            try:
+                assert json.loads(proc.stdout.readline())["revision"] == 1
+                assert ask("step @6")["value"] == 1
+                assert ask("call tick -1")["value"] == 42
+                source.write_text(original.replace("Ok(inc)", "Ok(wrong)"))
+                rejected = ask("reload 1")
+                assert rejected["revision"] == 1 and rejected["diagnostics"][0]["code"] == "E0400"
+                source.write_text(original.replace("Option<Op>", "Option<i32>"))
+                changed = ask("reload 1")
+                assert changed["revision"] == 1 and changed["error"].startswith("incompatible interface")
+                assert ask("call main")["value"] == 42
+                # Republish the selector and both dispatch sites. Exercise
+                # both branches and the widening error path through '?'.
+                edit(1, original.replace("Ok(inc)", "Ok(triple)"), 3)
+                assert ask("call main")["value"] == 123 and ask("step @6")["value"] == 3
+                edit(2, original.replace("Err(triple)", "Err(inc)"), 3)
+                assert ask("call tick -1")["value"] == 15
+                failed = original.replace("x+1", "x/0")
+                edit(3, failed, 4)
+                trap = ask("step @6")
+                assert trap["trap"] == "T0002" and failed[trap["start"]:trap["end"]] == "x/0", trap
+                edit(4, original.replace("x+1", "x+2+3"), 4)
+                assert ask("step @6")["value"] == 8
+                if args != hosted:
+                    # Standalone helpers have no public handles and may
+                    # appear or disappear without changing the interface.
+                    hidden = original.replace("Ok(inc)", "Ok(fn(i32 x)->i32{return x/0;})")
+                    edit(5, hidden, 4)
+                    assert not ask("call @8")["ok"]
+                    trap = ask("step @6")
+                    assert trap["trap"] == "T0002" and hidden[trap["start"]:trap["end"]] == "x/0"
+                    edit(6, original, 3)
+                    assert ask("step @6")["value"] == 9
+                print("quit", file=proc.stdin, flush=True)
+                assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+
 def exercise(exe, folder, tools):
     source = folder / "hot $ file.c100"
     count = differential(exe, source, tools)
+    tagged_callbacks(exe, source, tools)
+    tagged_reload(exe, source, tools)
     borrowed_values(exe, source, tools)
     borrowed_reload(exe, source, tools)
     thin_values(exe, source, tools)
@@ -1806,6 +2035,7 @@ def main():
         _, optimized = compile_module(folder, "guest-O2", variant, 0, tools)
         borrowed_gate(optimized, folder, tools)
         thin_gate(optimized, folder, tools)
+        tagged_reload(optimized, folder / "guest.c100", tools)
         borrowed_reload(optimized, folder / "guest.c100", tools)
         thin_reload(optimized, folder / "guest.c100", tools)
         capture_reload(optimized, folder / "guest.c100", tools)
