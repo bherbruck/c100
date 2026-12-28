@@ -10,7 +10,8 @@ from test_seed_float_native import BAD, fixtures as float_fixtures, proof_exampl
 from test_seed_generics import AGGREGATES, RECURSION, chain, count, params
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, fixtures as native_fixtures, oracle, run, tool_env
 from test_seed_record_native import (DISPATCH, FIELDS, TAG_BITS, TAGS, TAG_FLOW, TAG_POST, deep,
-                                     initialized_layout, large_record, record_fixtures, record_limits, wide)
+                                     initialized_layout, large_record, layout_errors, record_fixtures,
+                                     record_limits, wide)
 from test_seed_ownership_native import fixtures as ownership_fixtures, objects, scalar, tagged
 from test_seed_parallel_map import BATCH, SCALARS, TRY, TRY_WORDS, TRY_WORKER
 from test_seed_parallel_native import cases as batch_cases
@@ -811,6 +812,7 @@ def layouts(exe):
         ("E0400", TAG_FLOW.replace("Err(e)=>{break;}", "Ok(e)=>{break;}")),
         ("E0400", TAGS.replace("Result<i32[5], i32[3]>", "Result<i32[5], i32[2]>")),
         ("E0500", "module bad;type T=Option<slice<u8>>;i32 main(){return 0;}"),
+        *layout_errors(),
         *(("E0200", bad) for bad in record_limits()),
         ("E0400", wide().replace("Row d;", "Row d;bool tail;")),
         ("E0200", wide().replace("u8 x63;", "u8 x63;u8 extra;")),

@@ -338,8 +338,9 @@ a callee leaves the caller's original array intact.
     build/stage2 build examples/seed_arrays.c100 -o build/seed-arrays
     build/seed-arrays
 
-Each fixed array can hold up to 256 logical cells. Each struct can hold
-up to 1,023. An array counts its length times the size of its element.
+Each fixed array can hold up to 256 logical cells. The seed can store
+a record value of up to 1,023 cells. An array counts its length times
+the size of its element.
 A struct counts the sum of its fields, with a minimum of one cell for
 an empty struct. For example, a record with a `usize` length and a
 `u8[256]` buffer costs 257 cells. It fits as a record and exceeds the
@@ -347,7 +348,20 @@ array limit even for a single element. The checker resolves forward
 references before enforcing both bounds, including arrays inside
 `Option` and `Result`. Arrays of arrays still require stage zero.
 
-The largest record plus its temporary identifier fits exactly in the
+An unused record declaration needs no temporary or runtime storage.
+The checker can validate layouts through `2^60 - 1` logical cells, the
+number of eight-byte slots that fit in the target's signed 64-bit byte
+offset range. It checks each addition before summing fields and counts
+a tag as one cell plus its largest alternative. Size overflow gives
+`E0400`. Shared child layouts are cached, including the larger branch
+of a tag whose payload exceeds the storage limit. The C bridge emits
+an opaque declaration for such records and tagged types.
+
+The 64-field, 32-level and fixed-array limits apply even to unused
+declarations. An attempt to use a larger record as a value, parameter,
+return type, slice element in a binding or pointer target in a binding
+fails with `E0200`. This includes inactive alternatives of a tagged value.
+The largest stored record plus its temporary identifier fits exactly in the
 [1,024-slot function budget](#implementation-limits). A function can
 forward such a parameter to a `void` callee. A second temporary in
 that function exceeds the budget. Captures, arrays, async frames and

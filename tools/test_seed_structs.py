@@ -160,9 +160,13 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed structs ") as tmp:
         path.write_text("module demo; " + decl + " i32 main(){return 0;}")
         check(path, code)
 
+    callbacks = "type Fn=fn(i32)->i32; struct S{Fn[256] a;Fn[256] b;Fn[256] c;Fn[256] d;};"
+    path.write_text("module demo; " + callbacks + " i32 main(){return 0;}")
+    compare(path, out)
+
     # Deliberate seed limits. Stage zero accepts both declarations.
     for decl in [
-        "type Fn=fn(i32)->i32; struct S{Fn[256] a;Fn[256] b;Fn[256] c;Fn[256] d;};",
+        callbacks + "void take(S x){}",
         "struct S{" + "".join(f"u8 f{i};" for i in range(65)) + "};",
     ]:
         path.write_text("module demo; " + decl + " i32 main(){return 0;}")
