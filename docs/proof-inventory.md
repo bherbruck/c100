@@ -48,10 +48,39 @@ return expressions can add specialized checks in another function's
 context. A separate pass joins those checks to their lexical owner.
 Active terms and facts refer to earlier IDs in the same analysis context.
 
-The decision procedure handles small nonnegative constants, guarded
-unsigned additions, directly opposed integer premises and the checked
-unsigned quotient shape in `midpoint`. It also records existing mandatory
-decisions, including forward loop checks and numerical accuracy checks.
+The inventory evaluates invariant expressions at entry and again at the
+loop header. Each reachable `continue` and normal end of the body generates
+its own preservation checks in source order, then the variant checks when
+a `#decreases` clause is present. Nested loops have distinct sets of clauses.
+A `break` or `return` skips those checks. The sites remain visible even
+when no path reaches them. A scoped arena allocation has an allocation
+obligation just like an ordinary allocation. Releasing the arena on all
+exits does not guarantee that an allocation will succeed.
+
+The decision procedure folds nonnegative constants through `4294967295`.
+It checks arithmetic and cast bounds in the source type. A product above
+this folding limit stays symbolic. The pass also handles guarded unsigned
+additions and directly opposed integer premises.
+
+A pure ordered quotient helper must match the checked shape
+`a + (b - a) / K` on `u8`, `u16` or `u32`, with literal `1 <= K <= 2147483647`,
+the premise `a <= b` and the postcondition `a <= result && result <= b`.
+After establishing the premise, the solver can use the exact endpoint
+terms in these bounds to prove the next call's ordering or the enclosing
+range. For nested calls on concrete inputs, it divides separately at
+each call. For example, with `K = 3`, `q(q(0,2),2)` is zero. Combining the
+divisions and rounding only once would incorrectly yield one. The
+interval alone establishes no particular rounded value.
+
+For a pure, total integer helper with a single immutable input `n` of
+the result type and a single identity clause `#ensures(result == n)`
+(or the reverse equality), an opaque return can have a fresh
+`call-result` term. Its `callee-ensures` fact refers to the actual argument.
+This uses a successful mandatory proof of the helper. A weaker clause
+or a partial helper supplies no such identity.
+
+The pass also records existing mandatory decisions, including forward
+loop checks and numerical accuracy checks.
 When the mandatory pass discarded its internal state, the report marks
 the corresponding formula as omitted with `reason: "snapshot-limit"` and
 `verifier: "mandatory"`. The result then has no inspectable formula for
@@ -64,9 +93,9 @@ For example, these are the ordinary reports on the checked-in fixtures.
 | Entry | Selected sites | Generated obligations | Standalone proved | Stage-zero proved |
 | --- | ---: | ---: | ---: | ---: |
 | `midpoint` | 6 | 9 | 9 | 9 |
-| `count` | 9 | 10 | 9 | 10 |
+| `count` | 9 | 10 | 10 | 10 |
 | `async` | 7 | 5 | 0 | 0 |
-| `quarter` | 22 | 37 | 23 | 35 |
+| `quarter` | 22 | 37 | 37 | 35 |
 
 The standalone pass lacks stage zero's general symbolic arithmetic,
 path merging, aggregate and memory reasoning, and full call summaries.
@@ -93,6 +122,43 @@ unsupported cases, stale locks and strict refusals.
 ```sh
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100
 ```
+
+### Example coverage
+
+Use `--examples` to compare the current standalone installation with stage
+zero. Use `--baseline` to include an earlier standalone installation in
+the totals. The test compares the two current compilers by source site,
+generated count, obligation kind, module, function and mandatory flag.
+
+```sh
+python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 --examples
+python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 \
+    --baseline /path/to/2c9c807/bin/c100
+```
+
+Each of the 74 `examples/**/*.c100` entries was run individually with
+`prove FILE --json` and default import resolution. All builds issued
+inventories on the same 65 entries. Nine entries without reports were
+excluded. Imported definitions count once per report in which they occur.
+
+| Compiler | Selected sites | Generated obligations | Proved | Unsupported | Inconclusive |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Standalone `2d71233` | 4,531 | 4,891 | 4,337 | 513 | 41 |
+| Standalone `2c9c807` | 4,531 | 4,891 | 4,356 | 496 | 39 |
+| Standalone with explicit loop edges and arena allocation | 4,532 | 5,053 | 4,517 | 497 | 39 |
+| Stage zero 0.77 | 4,532 | 5,053 | 4,789 | 43 | 221 |
+
+No run reported refutations or timeouts. Nested quotients and identities
+added 19 proofs in `quarter` (14), `modules` (4) and `count` (1). One
+`clock` query changed from unsupported to inconclusive. Explicit loop
+edges account for 161 previously unreported mandatory checks. The
+remaining new obligation is a guarded allocation in `regions`.
+
+The two current inventories agree on the sites and generated occurrences
+in this sample. They still differ on symbolic decisions. Of 536 standalone
+unknowns, the largest groups are overflow (158), index bounds (132),
+assertions (80), view bounds (48) and casts (44). Other programs can have
+different occurrence counts when a solver prunes additional paths.
 
 ## Version and scope
 
