@@ -243,6 +243,26 @@ file. Both commands can report the four checked obligations and the
 trust boundary in JSON. The [proof guide](seed-certificates.md)
 describes the exact proposition and the raw stream format.
 
+### Require evidence before using a program
+
+    bin/c100 check examples/midpoint.c100 --require-cert midpoint build/mid.cert
+    bin/c100 build examples/midpoint.c100 --require-cert midpoint build/mid.cert -o build/app
+    bin/c100 run examples/midpoint.c100 --require-cert midpoint build/mid.cert
+    bin/c100 live examples/midpoint.c100 --require-cert midpoint build/mid.cert
+
+Ordinary check, build and run commands accept up to 32 requirements.
+All must replay against one source snapshot before checking the project
+or producing native code. You can also supply a project lock. The
+certificate profile still excludes imports. A proof covers the named
+proposition, not the executable. Runtime checks stay enabled.
+
+Live accepts one requirement. It opens both paths at startup and on
+each accepted reload request, then checks the candidate with fresh
+evidence even when the program bytes have not changed. Missing, stale,
+redirected or malformed evidence prevents publication. The previous
+revision and handles stay available. Changes to files between reloads
+do not revoke an already published revision.
+
 ## Keep a checked program running
 
 ```sh
@@ -272,10 +292,10 @@ successful step replaces the state. Use the integer and boolean argument
 syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
 
 This direct profile checks a single synchronous module without templates,
-closure literals, imports, native code, external effects or certificate requirements. It
+closure literals, imports, native code, external effects. It
 compares all declaration tokens outside function bodies, plus the inferred
 effects. This can refuse a change that the hosted driver permits. A
-byte-identical reload keeps the complete checked snapshot. Compatible scalar edits
+byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
 can reuse unchanged bodies when all signatures match. More complex changes
 receive a full check. Diagnostics report a code and byte range.
 The hosted driver provides the richer diagnostic messages, native reload,

@@ -488,6 +488,35 @@ def certificates(folder):
                     (*replay,"--extra"),(*issue[:-1],source)):
         execute(*invalid,status=2)
     assert proof.read_bytes() == good and source.read_bytes() == data
+    gate = ("--require-cert","midpoint",proof)
+    second = folder / "second proof"
+    second.write_bytes(good)
+    other = (*gate[:2],second)
+    assert not execute("check",source,*gate,*other)
+    out = folder / "guarded app"
+    out.write_bytes(b"previous")
+    build = ("build",source,*gate,"-o",out,*other)
+    second.write_bytes(good[:-1])
+    for rejected in (build,("check",source,*other),("run",source,*other)):
+        execute(*rejected,status=1)  # no llc or linker available
+    assert out.read_bytes() == b"previous"
+    second.unlink()
+    second.symlink_to(proof)
+    for bad in (build,("build",source,*gate,"-o",proof),
+                ("live",source,*gate,*gate),("check",source,*gate[:-1]),
+                ("check",source,*gate*33),("run",source,*gate,"--async","go"),
+                ("build",source,*gate,"--c-api","-o",out)):
+        execute(*bad,status=2)
+    assert proof.read_bytes() == good and out.read_bytes() == b"previous"
+    second.unlink()
+    second.write_bytes(good)
+    env = dict(os.environ, TMPDIR=str(folder))
+    execute(*build,"--print-result")
+    assert subprocess.check_output([out]) == b"0\n"
+    assert execute("run",source,*gate,"--print-result") == b"0\n"
+    source.write_bytes(data.replace(b"/ 2",b"/ 3"))
+    execute("check",source,*gate,status=1)
+    source.write_bytes(data)
     print("Direct certificate publication, replay, mutation and refusal passed")
 
 
@@ -599,8 +628,9 @@ if __name__ == "__main__":
                 path.write_bytes(archive.extractfile(entry).read())
                 path.chmod(0o700)
         stream_commands(folder)
-        from test_seed_live import live_commands, reuse
+        from test_seed_live import live_commands, reuse, guarded_live
         live_commands(folder)
+        guarded_live(folder)
         reuse(folder/"bin/c100-ir")
         loopback_commands(folder)
         certificates(folder)

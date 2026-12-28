@@ -44,6 +44,7 @@ const i32 CERTIFY = 29;
 const i32 JSON = 30;
 const i32 LOOPBACK_TLS = 31;
 const i32 TLS_FILES = 32;
+const i32 REQUIRE_CERT = 33;
 
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
@@ -109,6 +110,8 @@ i32 keyword(i32 start, i32 end) {
     if (size == 3 && a == 114117110) { return RUN; }
     // test
     if (size == 4 && a == 116101115 && b == 116000000) { return TEST; }
+    // --require-cert
+    if (size == 14 && a == 45045114 && b == 101113117 && c == 105114101 && triple(start+9,end) == 45099101 && triple(start+12,end) == 114116000) { return REQUIRE_CERT; }
     // --root
     if (size == 6 && a == 45045114 && b == 111111116) { return ROOT; }
     // --locked
@@ -191,6 +194,8 @@ const i32 TLS_PINNED = 43;
 const i32 TLS_LOCK = 44;
 const i32 TLS_GRANT = 45;
 const i32 TLS_LINK = 46;
+const i32 REQUIRE_GUARD = 47;
+const i32 GUARDED_LIVE = 48;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -501,7 +506,21 @@ i32 streamPlan(i32 command, i32 cursor) {
         action = VM_EVAL;
     }
     if (command == INTERPRET) { action = VM_RUN; }
-    if (command == LIVE) { action = VM_LIVE; }
+    if (command == LIVE) {
+        action = VM_LIVE;
+        if (io_read(end+1) > 0) {
+            i32 flag = end+1;
+            end = limit(flag);
+            if (end < 0 || keyword(flag,end) != REQUIRE_CERT) { return 2; }
+            i32 name = end+1;
+            end = limit(name);
+            if (end < 0 || !taskName(name,end)) { return 2; }
+            end = limit(end+1);
+            if (end < 0) { return 2; }
+            count = 5;
+            action = GUARDED_LIVE;
+        }
+    }
     if (command == TOKENS) { action = TOKEN_SPANS; }
     if (command == C_HEADER) { action = ADAPTER_HEADER; }
     if (command == EMIT_LLVM && io_read(end+1) != 0) {
@@ -590,6 +609,7 @@ i32 main() {
     i32 input = 0;
     i32 argument = 0;
     i32 opt = -1;
+    i32 guards = 0;
     i32 index = 2;
     while (io_read(end+1) != 0) {
         i32 start = end+1;
@@ -635,6 +655,15 @@ i32 main() {
         else { end = limit(start); }
         if (end < 0) { return 2; }
         index = index+1;
+        if (key == REQUIRE_CERT) {
+            if (command == LOCK || guards == 32 || !taskName(start,end)) { return 2; }
+            i32 ignored = io_set(0,guards,index);
+            guards = guards+1;
+            end = limit(end+1);
+            if (end < 0) { return 2; }
+            index = index+1;
+            continue;
+        }
         if (key == TASK && native && task == 0 && taskName(start,end)) {
             task = index;
             continue;
@@ -669,10 +698,18 @@ i32 main() {
         (input != 0 && (command != RUN || input != FILE_INPUT)))) { return 2; }
     if ((input != 0 && task == 0 && !local) || (print && input >= STDIN) || (api && task != 0)) { return 2; }
 
+    if (guards > 0 && (api || task != 0 || local)) { return 2; }
     send(index);
     send(root);
     send(pin);
     send(output);
+    i32 guard = 0;
+    while (guard < guards) {
+        send(REQUIRE_GUARD);
+        send(io_get(0,guard));
+        send(io_get(0,guard)+1);
+        guard = guard+1;
+    }
     if (api) {
         if (print || root != 0 || pin != 0) { return 2; }
         send(API_SNAPSHOT);

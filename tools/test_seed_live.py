@@ -180,3 +180,58 @@ i32 main(){return A()+B();}
                 if proc.poll() is None:
                     proc.kill()
     print(f"Checked {edits} live edits against fresh calls with shifted loops, guards and recursion")
+
+
+def guarded_live(folder):
+    """Re-read evidence even if the source is unchanged. Publish only on success."""
+    cli = folder / "bin/c100"
+    data = (Path(__file__).resolve().parents[1]/"examples/midpoint.c100").read_bytes()
+    with tempfile.TemporaryDirectory(dir=folder) as work:
+        src = Path(work)/"proof input.c100"
+        proof = Path(work)/"live proof"
+        src.write_bytes(data)
+        issue = [cli,"prove",src,"--certify","midpoint","-o",proof]
+        live = [cli,"live",src,"--require-cert","midpoint",proof]
+        subprocess.run(issue,check=True)
+        good = proof.read_bytes()
+        with subprocess.Popen(live,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE,env={"PATH":""}) as proc:
+            def request(line=None):
+                if line:
+                    proc.stdin.write(line.encode()+b"\n")
+                    proc.stdin.flush()
+                return json.loads(proc.stdout.readline())
+
+            def reject(revision):
+                result = request(f"reload {revision}")
+                assert not result["ok"] and result["revision"] == revision, result
+                assert request("call midpoint 4 10")["value"] == 7
+            try:
+                assert request()["revision"] == 1
+                proof.write_bytes(good[:-1])
+                reject(1)
+                proof.unlink()
+                reject(1)
+                real = Path(work)/"real"
+                real.write_bytes(good)
+                proof.symlink_to(real)
+                reject(1)
+                proof.unlink()
+                proof.write_bytes(good)
+                same = request("reload 1")
+                assert same["revision"] == 2 and same["semantic_checked"] == 2, same
+                src.write_bytes(data.replace(b"/ 2",b"/ 3"))
+                reject(2)
+                subprocess.run(issue,check=True)
+                assert request("reload 2")["revision"] == 3
+                assert request("call midpoint 4 10")["value"] == 6
+                proc.stdin.write(b"quit\n")
+                proc.stdin.flush()
+                assert proc.wait(timeout=5) == 0 and not proc.stdout.read() and not proc.stderr.read()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        proof.write_bytes(good)
+        bad = subprocess.run(live,capture_output=True,timeout=10)
+        assert bad.returncode == 1 and not json.loads(bad.stdout)["ok"]
+    print("Guarded live reload passed stale, truncated, missing and redirected evidence checks")

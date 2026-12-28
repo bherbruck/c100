@@ -67,7 +67,7 @@ permitted earlier facts, nonnegative weights, fixed edge order and exact
 integer coefficients. The embedded quotient rules mirror the
 [C100 replay kernel](../tools/cert.c100). Natural division and
 nonnegative linear combination are the mathematical rules of trust.
-Other certificate families, proof cache operations and build gates
+See [required evidence](direct-dist.md#require-evidence-before-using-a-program)\nfor checked publication. Other certificate families and proof cache operations
 remain in the [stage-zero driver](certificates.md).
 
 From the repository, the [interchange test](../tools/test_seed_certificates.py)

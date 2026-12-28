@@ -43,6 +43,11 @@ case $(cat answer) in *'"value":42'*'"revision":2,"ok":true'*) ;; *) exit 1 ;; e
 cmp issued replayed
 case $(cat replayed) in *'"certificate":"checked"'*) ;; *) exit 1 ;; esac
 
+"$cli" check "$1/examples/midpoint.c100" --require-cert midpoint mid.cert
+printf 'reload 1\ncall midpoint 40 44\nquit\n' |
+    PATH='' "$cli" live "$1/examples/midpoint.c100" --require-cert midpoint mid.cert > answer
+case $(cat answer) in *'"revision":2,"ok":true'*'"value":42'*) ;; *) exit 1 ;; esac
+
 # Propagate ordinary process status and distinguish source and tool failures.
 expect() {
     want=$1

@@ -16,7 +16,8 @@ usage() {
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
         'c100 prove FILE --certify NAME -o CERT [--json]' \
         'c100 replay-proof FILE NAME CERT [--json]' \
-        'c100 live FILE' \
+        'c100 live FILE [--require-cert NAME CERT]' \
+        'ordinary check, build and run accept up to 32 --require-cert NAME CERT pairs' \
         'c100 interpret FILE [--root DIR] [--locked PIN]' \
         'c100 tokens FILE' \
         'c100 c-header FILE' \
@@ -121,6 +122,7 @@ fi
 case $parent in /*) ;; *) parent=./$parent ;; esac
 work=
 scratch() {
+    [ -z "$work" ] || return 0
     work=$(mktemp -d "$parent/.c100.XXXXXXXX") || fail 'cannot create temporary directory'
     trap 'rm -rf "$work"' EXIT
     trap 'exit 2' HUP INT TERM
@@ -322,6 +324,26 @@ perform() {
         esac
     done
 }
+# Replay each requirement against the exact bytes used by the compiler.
+# The root still refers to the original project, never the scratch directory.
+case $actions in
+    48) exec "$bin/c100-ir" --live "$source" --require-cert "$4" "$5" ;;
+    '47 '*)
+        scratch
+        cat < "$source" > "$work/checked.c100"
+        source=$work/checked.c100 ;;
+esac
+while [ "$actions" != "${actions#47 }" ]; do
+    read -r prefix namearg certarg actions <<EOF
+$actions
+EOF
+    pick "$namearg" "$@"; fn=$selected
+    pick "$certarg" "$@"; certificate=$selected
+    [ -f "$certificate" ] && [ ! -L "$certificate" ] || fail 'invalid certificate file'
+    if [ -n "$out" ] && [ "$out" -ef "$certificate" ]; then fail 'output aliases evidence'; fi
+    { cat "$source"; printf '\000'; cat < "$certificate"; } > "$work/request"
+    "$bin/c100-ir" --replay-proof "$fn" < "$work/request" > "$work/guard-report"
+done
 case $actions in
     '33 '*)
         shift "${actions#33 }"
