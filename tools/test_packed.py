@@ -72,7 +72,7 @@ FALLBACK = [
     "u8 id(u8 x){ return x; } u8 unused(){ auto f=id; return f(7); }",
     "u8 unused(u8 x){ auto f=fn[x]()->u8{return x;}; return f(); }",
     "struct R {u8 x;}; u8 unused(){auto r=R{x:1}; return r.x;}",
-    "u8 unused(u8 x){" + "x=x+1;"*250 + "return x;}",
+    "u8 unused(u8 x){" + "x=x+1;"*250 + "auto p=&x; return *p;}",
 ]
 
 
@@ -150,6 +150,10 @@ def main(tmp):
     for i, body in enumerate(FALLBACK):
         fn = build(tmp, f"fallback{i}", "module fallback;\n"+body+ENTRY, "2", False)
         execute(fn, b"\x11\xfe", b"\xaa\xbc", 0, 188, b"\xfe\xbc")
+    # Size alone no longer forces fallback. Keep the original large body.
+    wide = "u8 unused(u8 x){" + "x=x+1;"*250 + "return x;}"
+    fn = build(tmp, "wide", "module wide;\n"+wide+ENTRY, "2", True)
+    execute(fn, b"\x11\xfe", b"\xaa\xbc", 0, 188, b"\xfe\xbc")
     build(tmp, "read", "module read; i32 bytes_main(slice<u8> x){return cast<i32>(x[0]);}", "2", False)
     build(tmp, "kernels", (ROOT/"bench/kernels.c100").read_text(), "2", True)
     print("Compact byte staging, nested views, scratch limits, rollback and fallback passed")

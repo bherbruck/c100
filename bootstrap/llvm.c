@@ -3,6 +3,14 @@
 #include <string.h>
 #include "packed.h"
 
+/* Reuse the largest function's analysis storage across the module.
+ * The slot and instruction counts are bounded by FRAME_LIMIT. */
+typedef struct {
+    unsigned *home, *map, *address, *used, *end, *upper;
+    bool *leader, *byte_index, *local;
+    struct Range *ranges;
+} Promotion;
+
 /* Value names are local to one function. All accesses use explicit offsets
    without inbounds, aliasing or signed overflow assumptions. */
 typedef struct {
@@ -10,7 +18,7 @@ typedef struct {
     unsigned id;
     bool core, async, patch, packed;
     const unsigned *map; /* one-based private offsets, zero stays in scratch */
-    bool byte_index[PACKED_CELLS];
+    Promotion *work;
 } Emitter;
 #define line(...) fprintf(e->out, __VA_ARGS__)
 
@@ -214,12 +222,12 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
             d = ++e->id;
             line("  %%v%u = inttoptr i64 %%v%u to ptr\n", d, b);
         } else d = ptr(e, x.dst);
-        if (e->packed && x.op==K_LOAD && e->byte_index[x.a]) {
+        if (e->packed && x.op==K_LOAD && e->work->byte_index[x.a]) {
             unsigned byte=++e->id;
             line("  %%v%u = load i8, ptr %%v%u, align 1\n",byte,a);
             line("  %%v%u = zext i8 %%v%u to i64\n",z,byte);
             line("  store i64 %%v%u, ptr %%v%u\n",z,d);
-        } else if (e->packed && x.op==K_STORE && e->byte_index[x.dst]) {
+        } else if (e->packed && x.op==K_STORE && e->work->byte_index[x.dst]) {
             unsigned value=++e->id;
             line("  %%v%u = load i64, ptr %%v%u\n",value,a);
             line("  %%v%u = trunc i64 %%v%u to i8\n",z,value);
@@ -347,9 +355,9 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
  * a callee. Scratch reservation, zero initialization and traps stay intact. */
 enum { LEAF_CELLS=128, LEAF_OPS=512 };
 typedef struct {
-    unsigned address[PACKED_CELLS]; /* local cell + 1, zero for ordinary data */
-    unsigned defined[LEAF_CELLS];
-    bool leader[PACKED_OPS];
+    unsigned *address; /* local cell + 1, zero for ordinary data */
+    unsigned small[LEAF_CELLS], defined[LEAF_CELLS];
+    bool leader[LEAF_OPS];
     bool recursive;
 } Leaf;
 
@@ -370,6 +378,7 @@ static bool private_frame(Leaf *leaf, const Function *f, bool optimize) {
     if (f->slots>LEAF_CELLS || f->count>LEAF_OPS || !f->slots) return false;
     bool loop = false;
     memset(leaf,0,sizeof *leaf);
+    leaf->address=leaf->small;
     for (unsigned pc=0; pc<f->count; ++pc) {
         Ins x = f->code[pc];
         if (x.op==K_ADDR) {
@@ -458,7 +467,7 @@ static bool private_leaf(Leaf *leaf, const Function *f) {
  * distinct home, including locals accessed through address tokens. A call
  * uses the original contiguous scratch ABI. Spill excess cells individually
  * to their original offsets, never enlarge the native frame for a big loop. */
-enum { PERMANENT=PACKED_OPS+1, SCRATCH };
+enum { PERMANENT=FRAME_LIMIT+1, SCRATCH };
 static void touch(unsigned *home, unsigned at, unsigned n, unsigned block, bool write) {
     for (unsigned i=at; i<at+n; ++i) {
         if (!home[i] && write) home[i]=block;
@@ -466,26 +475,29 @@ static void touch(unsigned *home, unsigned at, unsigned n, unsigned block, bool 
     }
 }
 
-static unsigned compact_frame(Leaf *leaf, const Function *f, unsigned *map) {
-    unsigned home[PACKED_CELLS]={0};
-    unsigned used[PACKED_OPS+1]={0};
+static unsigned compact_frame(Leaf *leaf, const Function *f, Promotion *w) {
+    unsigned *home=w->home, *map=w->map, *used=w->used;
     bool loop=false;
-    memset(leaf,0,sizeof *leaf);
+    leaf->address=w->address;
+    memset(home,0,f->slots*sizeof *home);
+    memset(used,0,(f->count+1)*sizeof *used);
+    memset(w->address,0,f->slots*sizeof *w->address);
+    memset(w->leader,0,f->count*sizeof *w->leader);
     for (unsigned pc=0; pc<f->count; ++pc) {
         Ins x=f->code[pc];
         if (x.op==K_BRANCH || x.op==K_JUMP) {
             if (x.imm<=pc) loop=true;
-            leaf->leader[x.imm]=true;
+            w->leader[x.imm]=true;
         }
         if ((x.op==K_BRANCH || x.op==K_JUMP || x.op==K_RET) && pc+1<f->count)
-            leaf->leader[pc+1]=true;
+            w->leader[pc+1]=true;
     }
     if (!loop) return 0;
     for (unsigned i=0; i<f->input; ++i)
         home[i]=f->input<=LEAF_CELLS ? PERMANENT : SCRATCH;
     unsigned block=1;
     for (unsigned pc=0; pc<f->count; ++pc) {
-        if (leaf->leader[pc]) block=pc+1;
+        if (w->leader[pc]) block=pc+1;
         Ins x=f->code[pc];
         unsigned a=0,b=0,d=0;
         switch (x.op) {
@@ -636,9 +648,59 @@ static void coroutine(Emitter *e, Function *f) {
          "  unreachable\n",EXECUTOR);
 }
 
+static void release_promotion(Promotion *w) {
+    free(w->home);
+    free(w->map);
+    free(w->address);
+    free(w->used);
+    free(w->end);
+    free(w->upper);
+    free(w->leader);
+    free(w->byte_index);
+    free(w->local);
+    free(w->ranges);
+}
+
+static bool prepare_promotion(Promotion *w, const Program *p) {
+    unsigned slots=0, ops=0;
+    for (const Function *f=p->first; f; f=f->next) {
+        if (f->slots>slots) slots=f->slots;
+        if (f->count>ops) ops=f->count;
+    }
+    w->home=calloc(slots,sizeof *w->home);
+    w->map=calloc(slots,sizeof *w->map);
+    w->address=calloc(slots,sizeof *w->address);
+    w->used=calloc(ops+1,sizeof *w->used);
+    w->end=calloc(ops,sizeof *w->end);
+    w->upper=calloc(ops,sizeof *w->upper);
+    w->leader=calloc(ops,sizeof *w->leader);
+    w->byte_index=calloc(slots,sizeof *w->byte_index);
+    w->local=calloc(slots,sizeof *w->local);
+    w->ranges=calloc(slots,sizeof *w->ranges);
+    return w->home && w->map && w->address && w->used && w->end &&
+           w->upper && w->leader && w->byte_index && w->local && w->ranges;
+}
+
+/* A candidate must end at the first unconditional jump from its header.
+ * The intervals are disjoint, so the total scan and reset cost is linear. */
+static void promotion_blocks(Promotion *w, const Function *f) {
+    memset(w->byte_index,0,f->slots*sizeof *w->byte_index);
+    memset(w->end,0,f->count*sizeof *w->end);
+    unsigned first=0;
+    for (unsigned pc=0; pc<f->count; ++pc) {
+        Ins x=f->code[pc];
+        if (x.op==K_INDEX) w->byte_index[x.dst]=true;
+        if (x.op==K_JUMP) {
+            if (x.imm>=first && x.imm<pc) w->end[x.imm]=pc;
+            first=pc+1;
+        }
+    }
+}
+
 static bool module(Program *p, FILE *out, bool host, bool shared, bool core, const bool *selected, const char *target, bool optimize) {
-    bool packed = optimize && packed_program(p);
-    Emitter state = {.out=out,.core=core,.patch=selected!=NULL,.packed=packed}, *e = &state;
+    Promotion work={0};
+    bool packed = optimize && packed_program(p) && prepare_promotion(&work,p);
+    Emitter state = {.out=out,.core=core,.patch=selected!=NULL,.packed=packed,.work=&work}, *e = &state;
     line("target triple = \"%s\"\n"
          "declare void @%s(ptr,ptr,i64,i1)\n"
          "declare ptr @rt_enter(ptr,i32,i64,i64)\ndeclare void @rt_leave(ptr)\n"
@@ -675,11 +737,7 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
     for (Function *f = p->first; f; f = f->next) {
         if (selected && !selected[f->id]) continue;
         e->id = 0;
-        if (packed) {
-            memset(e->byte_index,0,sizeof e->byte_index);
-            for (unsigned i=0; i<f->count; ++i)
-                if (f->code[i].op==K_INDEX) e->byte_index[f->code[i].dst]=true;
-        }
+        if (packed) promotion_blocks(&work,f);
         /* Clang's -ffreestanding applies to C, not prebuilt IR. Prevent
          * loop/store idioms from introducing external libc calls. */
         line("define %svoid @f%u(ptr %%m, ptr %%out, ptr %%args)%s {\n",
@@ -692,9 +750,8 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
         Leaf leaf;
         bool local = core && !e->async &&
             (optimize ? private_frame(&leaf,f,true) : private_leaf(&leaf,f));
-        unsigned map[PACKED_CELLS];
-        unsigned hot=packed && core && !local ? compact_frame(&leaf,f,map) : 0;
-        e->map=hot ? map : NULL;
+        unsigned hot=packed && core && !local ? compact_frame(&leaf,f,&work) : 0;
+        e->map=hot ? work.map : NULL;
         if (core) {
             bool loop=false,call=false;
             for (unsigned i=0; i<f->count; ++i) {
@@ -728,11 +785,11 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
                 line("  %%hot = alloca [%u x i64], align 8\n",hot);
                 line("  call void @llvm.memset.inline.p0.i64(ptr %%hot, i8 0, i64 %u, i1 false)\n",hot*8);
             }
-            Pointer dest=hot && map[0] ? (Pointer){"%hot"} : (Pointer){"%frame"};
+            Pointer dest=hot && work.map[0] ? (Pointer){"%hot"} : (Pointer){"%frame"};
             move_bytes(e,dest,(Pointer){"%args"},(uint64_t)f->input*8);
             line("  br label %%i0\n");
         }
-        unsigned backedge=PACKED_OPS;
+        unsigned backedge=0;
         for (unsigned i = 0; i < f->count; ++i) {
             line("i%u:\n", i);
             /* A live trap carries (slot, one-based instruction), with zero
@@ -744,18 +801,19 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
                 line("  call void @rt_tick(ptr %%m, i64 %zu, i64 %zu)\n",
                      x.span.start, x.span.end);
             if ((local || hot) && packed) {
-                if (i==backedge) {
+                if (backedge && i==backedge) {
                     line("  br label %%slow%" PRIu64 "\n",x.imm);
-                    backedge=PACKED_OPS;
+                    backedge=0;
                     continue;
                 }
-                if (backedge==PACKED_OPS) backedge=version_reduction(e,&leaf,f,i);
+                if (!backedge && work.end[i]) backedge=version_reduction(e,&leaf,f,i);
             }
             if (local || hot) local_instruction(e,&leaf,x,i);
             else instruction(e, x, i);
         }
         line("}\n");
     }
+    release_promotion(&work);
     if (selected) return false;
     if (core) {
         line("define hidden void @c100_core_entry(ptr %%m, ptr %%out, ptr %%args) \"no-builtins\" {\n"

@@ -22,12 +22,20 @@ i32 transform_main(slice<u8> data, slice_mut<u8> buf) {
 """
 PROBE = r"""
 #include "bootstrap/ir.c"
-#include "bootstrap/llvm.c"
 #include <assert.h>
 #include <stdlib.h>
+#ifndef BASELINE
+static size_t attempts, deny;
+static void *test_alloc(size_t count, size_t size) {
+    return ++attempts==deny ? NULL : calloc(count,size);
+}
+#define calloc test_alloc
+#endif
+#include "bootstrap/llvm.c"
+#undef calloc
 static Source src;
 static Ins body[] = { INPUT };
-static Ins code[PACKED_OPS+1];
+static Ins code[4097];
 static unsigned n;
 static void put(Op op, unsigned d, unsigned a, unsigned b, uint64_t imm) {
     code[n++]=(Ins){op,d,a,b,imm,{&src,0,0}};
@@ -48,7 +56,7 @@ int main(int argc, char **argv) {
     f.table=h.table=table;
     Program p={.entry=&f,.first=&f,.last=&h,.count=2};
     unsigned count=sizeof body/sizeof *body;
-    assert(slots>=40 && ops>=count+8 && ops<=PACKED_OPS+1);
+    assert(slots>=40 && ops>=count+8 && ops<=4097);
     unsigned first=ops-count;
     if (slots==256) {
         /* Make 120 values live across a jump. These and the five inputs,
@@ -77,13 +85,35 @@ int main(int argc, char **argv) {
         code[n++]=x;
     }
     for (unsigned i=0;i<ops;++i) assert(valid(&f,code[i]));
-    assert(packed_program(&p)==(slots<=PACKED_CELLS && ops<=PACKED_OPS));
+#ifdef BASELINE
+    assert(packed_program(&p)==(slots<=1024 && ops<=4096));
+#else
+    assert(packed_program(&p));
+#endif
 #ifndef BASELINE
+    if (slots==129) {
+        /* Every optional allocation must fail back to a consistent
+           ordinary module before the driver chooses the runtime ABI. */
+        FILE *sink=tmpfile();
+        assert(sink);
+        attempts=0;
+        assert(module(&p,sink,false,false,true,NULL,"x86_64-pc-linux-gnu",true));
+        size_t total=attempts;
+        assert(total>0);
+        for (deny=1;deny<=total;deny++) {
+            attempts=0;
+            assert(!module(&p,sink,false,false,true,NULL,"x86_64-pc-linux-gnu",true));
+        }
+        deny=0;
+        assert(!fclose(sink));
+    }
     if (slots==256) {
         Leaf leaf;
-        unsigned map[PACKED_CELLS];
-        assert(compact_frame(&leaf,&f,map)==128);
-        assert(map[160]==128 && !map[161]);
+        Promotion w={0};
+        assert(prepare_promotion(&w,&p));
+        assert(compact_frame(&leaf,&f,&w)==128);
+        assert(w.map[160]==128 && !w.map[161]);
+        release_promotion(&w);
     }
 #endif
     module(&p,stdout,false,false,true,NULL,"x86_64-pc-linux-gnu",true);
@@ -140,16 +170,16 @@ def boundary(tmp, cc, tree, baseline):
         text = run(exe, str(cells), str(ops), str(call))
         ll.write_text(text)
         whole = cells <= 128 and ops <= 512 and not call
-        packed = cells <= 1024 and ops <= 4096
+        packed = not baseline or (cells <= 1024 and ops <= 4096)
         if not baseline:
             decision = next(x for x in text.splitlines() if "; frame=" in x)
-            mode = "leaf" if whole else "compact" if packed else "scratch"
+            mode = "leaf" if whole else "compact"
             assert f"frame={mode} " in decision, decision
             reason = "accepted" if whole else "cells" if cells > 128 else "ops" if ops > 512 else "loop-call"
             assert f"whole={reason} " in decision, decision
             private = int(re.search(r"private=(\d+)", decision)[1])
-            assert (0 < private <= 128) if packed else private == 0
-        assert ("load <16 x i8>" in text) == (whole or (not baseline and packed))
+            assert 0 < private <= 128
+        assert ("load <16 x i8>" in text) == (whole or not baseline)
         assert f"@rt_enter(ptr %m, i32 {cells}," in text
         run(CLANG, "-O2", "-S", ll, "-o", asm)
         flags = ["-DC100_CORE_PACKED"] if packed else []

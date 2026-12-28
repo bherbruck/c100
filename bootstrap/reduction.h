@@ -8,7 +8,7 @@ typedef enum {
     R_TERM, R_SUM
 } RangeKind;
 
-typedef struct {
+typedef struct Range {
     RangeKind kind;
     unsigned slot;
     uint64_t value;
@@ -17,8 +17,8 @@ typedef struct {
 typedef struct {
     unsigned first, branch, end, counter, total, term;
     uint64_t maximum;
-    Range limit, data[PACKED_CELLS];
-    bool local[PACKED_CELLS];
+    Range limit, *data;
+    bool *local;
 } Reduction;
 
 static bool offset_range(Range r) {
@@ -26,7 +26,6 @@ static bool offset_range(Range r) {
 }
 
 static bool reduction_plan(Reduction *r, const Leaf *leaf, const Function *f, unsigned first, unsigned end) {
-    *r=(Reduction){.first=first,.end=end};
     Range *v=r->data;
     unsigned writes=0;
     bool added=false;
@@ -146,7 +145,7 @@ static unsigned upper_value(Emitter *e, const Reduction *r, const unsigned *uppe
 }
 
 static void reduction_guards(Emitter *e, const Function *f, const Reduction *r) {
-    unsigned upper[PACKED_OPS]={0};
+    unsigned *upper=e->work->upper;
     const Range *v=r->data;
     unsigned start=load(e,r->counter), stop=upper_value(e,r,upper,r->limit);
     unsigned total=load(e,r->total);
@@ -183,15 +182,15 @@ static void reduction_guards(Emitter *e, const Function *f, const Reduction *r) 
     /* A single contiguous byte term can consume whole vectors. Leave
      * at least one scalar iteration to reconstruct all temporary cells.
      * The preceding range proof covers the entire reduction. */
-    unsigned base=PACKED_CELLS;
+    unsigned base=f->slots;
     if (r->term!=255) return;
     for (unsigned i=r->branch+1; i<r->end; ++i) {
         Ins x=f->code[i];
         if (x.op!=K_INDEX) continue;
-        if (base!=PACKED_CELLS || v[x.b].kind!=R_LOCAL || v[x.b].slot!=r->counter) return;
+        if (base!=f->slots || v[x.b].kind!=R_LOCAL || v[x.b].slot!=r->counter) return;
         base=v[x.a].slot;
     }
-    if (base==PACKED_CELLS) return;
+    if (base==f->slots) return;
     unsigned data=load(e,base);
     line("  br label %%chunk%u\nchunk%u:\n",r->first,r->first);
     unsigned at=load(e,r->counter), left=++e->id, tail=++e->id;
@@ -214,20 +213,32 @@ static void reduction_guards(Emitter *e, const Function *f, const Reduction *r) 
 }
 
 static unsigned version_reduction(Emitter *e, const Leaf *leaf, const Function *f, unsigned first) {
-    if (!leaf->leader[first]) return PACKED_OPS;
-    unsigned end=first;
-    while (end<f->count && f->code[end].op!=K_JUMP) ++end;
-    if (end>=f->count || f->code[end].imm!=first) return PACKED_OPS;
-    Reduction r;
-    if (!reduction_plan(&r,leaf,f,first,end)) return PACKED_OPS;
-    reduction_guards(e,f,&r);
+    unsigned end=e->work->end[first];
+    Reduction r={.first=first,.end=end,.data=e->work->ranges,.local=e->work->local};
+    bool accepted=reduction_plan(&r,leaf,f,first,end);
+    if (accepted) reduction_guards(e,f,&r);
+    /* Clear every possible write, including partial plans rejected midway.
+     * Only direct loads touch local flags or define a second cell. */
+    for (unsigned pc=first; pc<end; ++pc) {
+        Ins x=f->code[pc];
+        r.data[x.dst]=(Range){0};
+        if (x.op==K_LOAD && leaf->address[x.a]) {
+            unsigned at=leaf->address[x.a]-1;
+            r.local[at]=false;
+            if (x.imm==2) {
+                r.local[at+1]=false;
+                r.data[x.dst+1]=(Range){0};
+            }
+        }
+    }
+    if (!accepted) return 0;
     /* Only the clone can use the proven ranges. All incoming edges to
      * the original body keep the ordinary checks, even interior jumps. */
-    line("  br label %%i%u\n",first+PACKED_OPS);
+    line("  br label %%i%u\n",first+f->count);
     for (unsigned pc=first; pc<=end; ++pc) {
         Ins x=f->code[pc];
-        line("i%u:\n",pc+PACKED_OPS);
-        if (pc==end) x.imm+=PACKED_OPS;
+        line("i%u:\n",pc+f->count);
+        if (pc==end) x.imm+=f->count;
         if (x.op==K_OP && (x.imm>>16)<=MUL) {
             /* All terms, products and partial sums fit their declared
              * widths. Keep the zero-extended cell representation. */
@@ -242,10 +253,10 @@ static unsigned version_reduction(Emitter *e, const Leaf *leaf, const Function *
             line("  %%v%u = ptrtoint ptr %%v%u to i64\n",z,addr);
             store(e,x.dst,z);
         } else {
-            local_instruction(e,leaf,x,pc+PACKED_OPS);
+            local_instruction(e,leaf,x,pc+f->count);
             continue;
         }
-        line("  br label %%i%u\n",pc+PACKED_OPS+1);
+        line("  br label %%i%u\n",pc+f->count+1);
     }
     line("slow%u:\n",first);
     return end;

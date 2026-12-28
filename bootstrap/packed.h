@@ -1,9 +1,7 @@
 #ifndef C100_PACKED_H
 #define C100_PACKED_H
 
-/* The entire program must agree on slice layout. These caps only bound the
- * optimization's workspace. Larger functions retain the ordinary cell ABI. */
-enum { PACKED_CELLS=1024, PACKED_OPS=4096 };
+#include <stdlib.h>
 
 static bool byte_slice_type(const Type *t) {
     return t && t->kind==TY_SLICE && t->elem && t->elem->kind==TY_INT &&
@@ -87,13 +85,8 @@ static bool packed_signature(const Function *f, PackedKind *cells, unsigned coun
  * and addresses. Index addresses are unique temporaries consumed only by
  * single-cell loads/stores in the same block. K_ADDR continues to address
  * ordinary frame cells, never the contents of a packed slice. */
-static bool packed_ir(const Program *p, const Function *f) {
-    if (!f->slots || f->slots>PACKED_CELLS || !f->count || !f->code ||
-        f->count>PACKED_OPS || f->input>f->slots)
-        return false;
-    PackedKind cells[PACKED_CELLS]={0};
-    unsigned definition[PACKED_CELLS]={0};
-    bool leader[PACKED_OPS]={0};
+static bool packed_body(const Program *p, const Function *f, PackedKind *cells,
+                        unsigned *definition, bool *leader) {
     if (!packed_signature(f,cells,f->input,true)) return false;
     for (unsigned pc=0; pc<f->count; ++pc) {
         Ins x=f->code[pc];
@@ -176,6 +169,21 @@ static bool packed_ir(const Program *p, const Function *f) {
         definition[x.dst]=pc;
     }
     return true;
+}
+
+/* Use the checked IR bounds, independent of the native stack budget.
+ * Complete the layout decision before emitting any part of the module. */
+static bool packed_ir(const Program *p, const Function *f) {
+    if (!f->slots || f->slots>FRAME_LIMIT || !f->count || !f->code ||
+        f->count>FRAME_LIMIT || f->input>f->slots) return false;
+    PackedKind *cells=calloc(f->slots,sizeof *cells);
+    unsigned *definition=calloc(f->slots,sizeof *definition);
+    bool *leader=calloc(f->count,sizeof *leader);
+    bool ok=cells && definition && leader && packed_body(p,f,cells,definition,leader);
+    free(leader);
+    free(definition);
+    free(cells);
+    return ok;
 }
 
 static bool packed_program(const Program *p) {
