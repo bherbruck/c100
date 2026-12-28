@@ -60,6 +60,7 @@ typedef struct {
     Context *ctx;
     jmp_buf stop;
     Symbol *locals, *functions, *contracts;
+    Symbols *added; /* new global names in the current module only */
     Edge *edges;
     Conversion *conversions;
     Node *fn, *region;
@@ -127,16 +128,24 @@ static const char *short_name(Node *n) {
     return p ? p+1 : n->name;
 }
 
-static Symbol **bucket(Module *m, const char *name) {
+static Symbol **slot(Symbols *table, const char *name) {
     unsigned h = 0;
     while (*name) h = h * 31 + (unsigned char)*name++;
-    return &((Symbols *)m->symbols)->buckets[h % 1021];
+    return &table->buckets[h % 1021];
+}
+
+static Symbol **bucket(const Module *m, const char *name) {
+    return slot(m->symbols,name);
 }
 
 static Node *find(Symbol *s, const char *name) {
     for (; s; s = s->next)
         if (IS(short_name(s->decl), name)) return s->decl;
     return NULL;
+}
+
+const Node *semantic_global(const Module *m, const char *name) {
+    return find(*bucket(m,name),name);
 }
 
 static void push(Checker *c, Symbol **head, Node *n) {
@@ -1231,6 +1240,24 @@ static void effects(Checker *c) {
         if (p->source->inferred & ~p->required) FAIL(p->at,"E0600","Incompatible function effects");
 }
 
+/* Only genuinely new names in the module can invalidate previously
+ * successful shadow checks. With no additions, replay needs no lookup. */
+static Symbols *additions(Checker *c, Module *m, const Module *prior) {
+    Symbols *added = NULL;
+    EACH(d,m->decls) {
+        if (semantic_global(prior,d->name)) continue;
+        if (!added) added = arena_alloc(c->ctx,sizeof *added);
+        push(c,slot(added,d->name),d);
+    }
+    return added;
+}
+
+static void replay_bind(Checker *c, Node *n) {
+    if (!n->name) return;
+    if (c->added && find(*slot(c->added,n->name),n->name)) bind(c,n,false);
+    else push(c,&c->locals,n);
+}
+
 /* Never copy arena-owned types from the accepted body. Rebind every
  * reference in the new scope, keep the parser's new spans and reconstruct
  * both effect edges and callback conversions. */
@@ -1314,7 +1341,7 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
         if (n->clauses) replay_body(c,n->clauses,prior->clauses);
         if (n->kind == N_LOCAL) {
             if (rebind) n->type = n->left->type;
-            push(c,&c->locals,n);
+            replay_bind(c,n);
         }
     }
     c->locals = saved;
@@ -1324,12 +1351,13 @@ static void bodies(Checker *c) {
     SemanticChanges *changes;
     const Module *baseline = semantic_baseline(c->ctx,&changes);
     for (Module *m=c->ctx->modules; m; m=m->next) {
-        const Node *old = baseline ? baseline->decls : NULL;
+        c->added = baseline ? additions(c,m,baseline) : NULL;
         EACH(d,m->decls) {
             if (d->kind == N_FUNC) {
+                const Node *old = baseline ? semantic_global(baseline,d->name) : NULL;
                 if (reusable_body(d,old,changes)) {
                     c->fn = d;
-                    EACH(p,d->params) if (p->name) push(c,&c->locals,p);
+                    EACH(p,d->params) replay_bind(c,p);
                     replay_body(c,d->body,old->body);
                     d->body->state = BODY_REUSED;
                     c->ctx->semantic_reused++;
@@ -1337,7 +1365,6 @@ static void bodies(Checker *c) {
                     c->locals = NULL;
                 } else function(c,d);
             }
-            if (old) old = old->next;
         }
         if (baseline) baseline = baseline->next;
     }

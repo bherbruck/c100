@@ -201,6 +201,7 @@ static int usage(FILE *stream) {
           "       c100 lock FILE [--root DIR] -o PATH\n"
           "       c100 check|lock|build FILE --freestanding [--target TRIPLE] ...\n"
           "       c100 rebuild|bootstrap\n"
+          "       c100 dist [--check]\n"
           "       c100 package [--manifest|--check-manifest|--gzip|--verify]\n"
           "       c100 build FILE -o PATH [--locked PATH] [--require-cert FUNCTION ARTIFACT] [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE --certify FUNCTION -o ARTIFACT [--proof-cache DIR] [--strict] [--json]\n"
@@ -258,6 +259,10 @@ static int driver(Context *c, int argc, char **argv) {
     if (EQS(cmd,"mcp")) return argc<=3 ? mcp_server(c,argc==3 ? argv[2] : ".") : usage(stderr);
     if (EQS(cmd,"lsp")) return argc==2 ? lsp_server(c) : usage(stderr);
     if (EQS(cmd,"rebuild")) return argc==2 ? rebuild_tool(c) : usage(stderr);
+    if (EQS(cmd,"dist")) {
+        if (argc==2 || (argc==3 && EQS(argv[2],"--check"))) return dist_tool(c,argc==3);
+        return usage(stderr);
+    }
     if (EQS(cmd,"package")) {
         if (argc==2) return package_tool(c,PACKAGE_TAR);
         if (argc==3 && EQS(argv[2],"--manifest")) return manifest_tool(c,false);

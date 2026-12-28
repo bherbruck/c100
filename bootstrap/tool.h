@@ -38,6 +38,9 @@ int certificate(Context *, const char *, const char *, bool, bool, const char *)
 int bench_tool(Context *, int argc, char **argv);
 int rebuild_tool(Context *);
 typedef enum { PACKAGE_TAR, PACKAGE_GZIP, PACKAGE_VERIFY } PackageMode;
+struct stat;
+FILE *package_input(const char *, struct stat *);
+int dist_tool(Context *, bool);
 int package_tool(Context *, PackageMode);
 int manifest_tool(Context *, bool check);
 int acceptance(Context *, int stage, bool lint);

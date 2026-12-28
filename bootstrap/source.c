@@ -10,9 +10,12 @@
 typedef union { long double d; long long n; void *p; } Unit;
 typedef struct ArenaBlock {
     struct ArenaBlock *next;
-    size_t available;
+    size_t available, capacity;
     Unit units[];
 } ArenaBlock;
+
+enum { SLAB_UNITS=4096, SLAB_BYTES=sizeof(ArenaBlock)+SLAB_UNITS*sizeof(Unit),
+       MAX_SPARE_BYTES=24*1024*1024 };
 
 static void exhausted(void) {
     fputs("c100: out of memory\n", stderr);
@@ -23,13 +26,20 @@ void *arena_alloc(Context *ctx, size_t size) {
     size_t units = size ? (size - 1) / sizeof(Unit) + 1 : 1;
     ArenaBlock *b = ctx->arena;
     if (!b || units > b->available) {
-        size_t count = units < 4096 ? 4096 : units;
+        size_t count = units < SLAB_UNITS ? SLAB_UNITS : units;
         if (count > (SIZE_MAX - sizeof *b) / sizeof(Unit)) exhausted();
         size_t bytes = sizeof *b + count * sizeof(Unit);
         if (bytes > SIZE_MAX-ctx->arena_bytes) exhausted();
         ctx->arena_bytes += bytes;
-        b = calloc(1, bytes);
-        if (!b) exhausted();
+        if (count==SLAB_UNITS && ctx->pool && ctx->pool->spare) {
+            b = ctx->pool->spare;
+            ctx->pool->spare = b->next;
+            ctx->pool->bytes -= bytes;
+        } else {
+            b = calloc(1, bytes);
+            if (!b) exhausted();
+            b->capacity = count;
+        }
         b->available = count;
         b->next = ctx->arena;
         ctx->arena = b;
@@ -40,11 +50,27 @@ void *arena_alloc(Context *ctx, size_t size) {
 
 void context_free(Context *ctx) {
     while (ctx->arena) {
-        ArenaBlock *next = ctx->arena->next;
-        free(ctx->arena);
-        ctx->arena = next;
+        ArenaBlock *b = ctx->arena;
+        ctx->arena = b->next;
+        /* A zeroing allocator is essential for syntax trees. Erase all
+         * retired data before returning even one slab to the idle pool. */
+        if (ctx->pool && b->capacity==SLAB_UNITS && ctx->pool->bytes<=MAX_SPARE_BYTES-SLAB_BYTES) {
+            memset(b->units,0,SLAB_UNITS*sizeof(Unit));
+            b->next = ctx->pool->spare;
+            ctx->pool->spare = b;
+            ctx->pool->bytes += SLAB_BYTES;
+        } else free(b);
     }
     *ctx = (Context){0};
+}
+
+void arena_pool_trim(ArenaPool *pool, size_t limit) {
+    while (pool->bytes>limit) {
+        ArenaBlock *b = pool->spare;
+        pool->spare = b->next;
+        pool->bytes -= SLAB_BYTES;
+        free(b);
+    }
 }
 
 char *arena_str(Context *ctx, const char *s) {

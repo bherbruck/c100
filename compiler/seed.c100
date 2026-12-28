@@ -2303,8 +2303,13 @@ bool lengthFits(i32 length, i32 base) {
 // A requested upper bound is either an expression or the implicit length
 // of a view's base. Without either, any length bounds a usize successor.
 bool upperBound(i32 hi, i32 expressionNode, i32 base) {
-    if (base != 0) { return lengthFits(hi, base); }
-    if (expressionNode == 0) { return kind(hi) == LENGTH; }
+    // Permit one named intermediate endpoint, e.g. i < end <= b.len.
+    // A negative base requests only the final direct comparison.
+    if (base < 0) { return lengthFits(hi, -base); }
+    if (base > 0) {
+        return lengthFits(hi, base) || (kind(hi) == ID && impliedOrder(hi, 0, false, -base));
+    }
+    if (expressionNode == 0) { return valueType(hi) == USIZE; }
     if (identical(expressionNode, hi, 0)) { return true; }
     return kind(expressionNode) == LENGTH && lengthFits(hi, term(io_get(LEFT, expressionNode)));
 }
@@ -2516,6 +2521,15 @@ void bindArguments(i32 s, i32 arg) {
     }
 }
 
+i32 boundLiteral(i32 t) {
+    if (kind(t) == INT) { return t; }
+    if (kind(t) == ID && integerWidth(valueType(t)) > 0) {
+        i32 init = io_get(OPERAND, io_get(LEFT, t));
+        if (init < 0 && kind(-init) == INT) { return -init; }
+    }
+    return 0;
+}
+
 // A proved guard "n <= len - offset" leaves n available bytes.
 // An index requires a strict inequality, whereas the cursor returned
 // after a write may equal len. Do not form offset+n in the verifier.
@@ -2531,14 +2545,16 @@ bool roomFact(i32 f, i32 offset, u64 distance, i32 base, bool index, i32 depth) 
         return roomFact(sign * io_get(LEFT, f), offset, distance, base, index, depth + 1) ||
                roomFact(sign * io_get(RIGHT, f), offset, distance, base, index, depth + 1);
     }
-    if (op == 60 || op == 62 || op == LE || op == GE) {
+    bool equalSize = (op == EQ && positive) || (op == NE && !positive);
+    if (op == 60 || op == 62 || op == LE || op == GE || equalSize) {
         i32 lo = io_get(LEFT, f);
         i32 hi = io_get(RIGHT, f);
-        if ((op == 62 || op == GE) == positive) {
+        if ((equalSize && boundLiteral(hi) != 0) || (!equalSize && (op == 62 || op == GE) == positive)) {
             i32 swap = hi;
             hi = lo;
             lo = swap;
         }
+        lo = boundLiteral(lo);
         // An immutable local can hold the checked remaining length.
         if (kind(hi) == ID) {
             i32 init = io_get(OPERAND, io_get(LEFT, hi));
@@ -2546,15 +2562,13 @@ bool roomFact(i32 f, i32 offset, u64 distance, i32 base, bool index, i32 depth) 
         }
         if (kind(lo) == INT) {
             u64 n = magnitude(lo, 0);
-            bool strict = (op == 60 || op == 62) == positive;
+            bool strict = !equalSize && (op == 60 || op == 62) == positive;
             if (n > distance || (n == distance && (!index || strict))) {
                 if (offset == 0 && lengthFits(hi, base)) { return true; }
                 if (offset != 0 && kind(hi) == 45 && io_get(LEFT, hi) != 0 &&
                     identical(offset, io_get(RIGHT, hi), 0)) {
                     i32 length = io_get(LEFT, hi);
-                    if (kind(length) == LENGTH && (base == 0 || lengthFits(length, base))) {
-                        return true;
-                    }
+                    if (valueType(length) == USIZE && upperBound(length, 0, base)) { return true; }
                 }
             }
         }
@@ -2780,8 +2794,12 @@ void safeExpression(i32 t, i32 depth) {
         safeExpression(b, depth + 1);
         safeExpression(hi, depth + 1);
         requireProof(ordered(b, hi, false));
+        i32 distance = 0;
+        if (kind(hi) == 43) { distance = boundLiteral(io_get(RIGHT, hi)); }
         requireProof(natural(hi, 0) || lengthFits(hi, a) || fixedExtent(hi, a) ||
-                     impliedOrder(hi, 0, false, a));
+                     impliedOrder(hi, 0, false, a) ||
+                     (kind(hi) == 45 && lengthFits(io_get(LEFT, hi), a)) ||
+                     (distance != 0 && available(io_get(LEFT, hi), magnitude(distance, 0), a, false)));
         return;
     }
     if (k == LENGTH || k == 46) { safeExpression(a, depth + 1); return; }
@@ -2802,7 +2820,7 @@ void safeExpression(i32 t, i32 depth) {
     if (valueType(t) == BOOL) { return; }
     bool unsignedType = integerWidth(valueType(t)) > 0;
     if (k == 43 && (boundedSum(t) != 0 || safePlus(a, b, valueType(t)) ||
-                    (kind(a) == INT && safePlus(b, a, valueType(t))))) { return; }
+                    ((unsignedType || kind(a) == INT) && safePlus(b, a, valueType(t))))) { return; }
     if (k == 45 && unsignedType && ordered(b, a, false)) { return; }
     if ((k == 47 || k == 37) && kind(b) == INT && magnitude(b, 0) != 0) { return; }
     if (k == 42 && (natural(b, 0) || natural(b, 1))) { return; }
@@ -3108,27 +3126,34 @@ bool directOrder(i32 a, i32 b, bool strict) {
 
 // Each step composes bounds by transitivity. A path establishes a
 // strict inequality only when at least one of its edges is strict.
-bool orderedPath(i32 a, i32 b, bool strict, i32 depth) {
+bool orderedPath(i32 a, i32 b, bool strict, i32 stamp, i32 depth) {
     proofStep(depth);
     if (directOrder(a, b, strict)) { return true; }
+    if (a == b || (strict && b == 0) || (literalKey(a) && literalKey(b))) { return false; }
     i32 p = reg(RANGE_HEAD);
     while (p != 0) {
         proofStep(depth);
         i32 tag = reg(p + 1);
         i32 x = reg(p + 2);
-        if ((tag == 1 || tag == 2) && reg(p + 4) == 0 && directOrder(a, x, false)) {
-            save(p + 4, 1);
+        if ((tag == 1 || tag == 2) && reg(p + 4) != stamp && directOrder(a, x, false)) {
+            // A weaker search can revisit an edge previously explored
+            // with a strict suffix requirement. Each edge runs at most
+            // twice per query, even on graphs containing equalities.
             bool need = strict && tag == 1 && !directOrder(a, x, true);
-            bool ok = orderedPath(reg(p + 3), b, need, depth + 1);
-            save(p + 4, 0);
-            if (ok) { return true; }
+            if (!need || reg(p + 4) != -stamp) {
+                if (need) { save(p + 4, -stamp); }
+                else { save(p + 4, stamp); }
+                if (orderedPath(reg(p + 3), b, need, stamp, depth + 1)) { return true; }
+            }
         }
         p = reg(p);
     }
     return false;
 }
 
-bool ranged(i32 a, i32 b, bool strict) { return orderedPath(a, b, strict, 0); }
+bool ranged(i32 a, i32 b, bool strict) {
+    return orderedPath(a, b, strict, reg(PROOF_BUDGET), 0);
+}
 
 bool simpleRange(i32 t) {
     i32 k = kind(t);
@@ -3148,6 +3173,10 @@ i32 rangeAtom(i32 t) {
         return -io_get(LEFT, s);
     }
     rangeRequire(k == ID);
+    if (io_get(SYMBOL, s) == CONST && io_get(OPERAND, s) < 0) {
+        i32 init = -io_get(OPERAND, s);
+        if (kind(init) == INT) { return init; }
+    }
     i32 p = reg(RANGE_HEAD);
     while (p != 0) {
         proofStep(0);
@@ -3294,6 +3323,25 @@ void boundedStep(i32 t, i32 x, i32 y, bool unit) {
     i32 recorded = saveSum(x, y, t);
 }
 
+// A literal bound on any current path can justify an index or a cast.
+// Compare the limit with the upper endpoint without adding one to it.
+bool belowLimit(i32 x, u64 limit) {
+    if (literalKey(x)) { return keyNumber(x) <= limit; }
+    i32 p = reg(RANGE_HEAD);
+    while (p != 0) {
+        proofStep(0);
+        i32 tag = reg(p + 1);
+        i32 y = reg(p + 3);
+        if ((tag == 1 || tag == 2) && literalKey(y)) {
+            u64 bound = keyNumber(y);
+            if (bound <= limit && ranged(x, y, false)) { return true; }
+            if (bound > 0 && bound - 1 <= limit && ranged(x, y, true)) { return true; }
+        }
+        p = reg(p);
+    }
+    return false;
+}
+
 // Every read or helper evaluation is a fresh opaque value. Only a
 // separately checked guard can constrain the data it returns.
 i32 rangeExpr(i32 t, i32 depth) {
@@ -3328,11 +3376,31 @@ i32 rangeExpr(i32 t, i32 depth) {
         }
         return t;
     }
+    if (k == ARRAY) {
+        while (a != 0) {
+            i32 ignored = rangeExpr(a, depth + 1);
+            a = io_get(NEXT, a);
+        }
+        return t;
+    }
+    if (k == CAST) {
+        i32 key = rangeExpr(b, depth + 1);
+        rangeRequire(integerWidth(valueType(t)) > 0 &&
+                     (integerWidth(valueType(b)) > 0 || kind(b) == INT));
+        u64 limit = literalLimit(valueType(t), 0);
+        rangeRequire(unsignedMax(b, depth + 1) <= limit || belowLimit(key, limit));
+        return t;
+    }
     if (simpleRange(t)) { return rangeAtom(t); }
     if (k == TRUE || k == FALSE || k == MEMBER || (k == 45 && b == 0)) { return t; }
     if (k == INDEX) {
         rangeRequire(kind(a) == ID);
         i32 index = rangeExpr(b, depth + 1);
+        if (arrayType(valueType(a))) {
+            u64 length = cast<u64>(arrayLength(valueType(a)));
+            if (length > 0 && (unsignedMax(b, depth + 1) < length ||
+                               belowLimit(index, length - 1))) { return t; }
+        }
         rangeRequire(ranged(index, -io_get(LEFT, a), true));
         return t;
     }
@@ -3357,7 +3425,10 @@ i32 rangeExpr(i32 t, i32 depth) {
     rangeRequire(integerWidth(valueType(t)) > 0);
     if (k == 45) {
         if (kind(b) == INT && magnitude(b, 0) == 1) { unitStep(t, x, false); }
-        else { rangeRequire(ranged(y, x, false)); }
+        else {
+            rangeRequire((literalKey(x) && unsignedMax(b, depth + 1) <= keyNumber(x)) ||
+                         ranged(y, x, false));
+        }
         return t;
     }
     if ((k == 47 || k == 37) && kind(b) == INT && magnitude(b, 0) != 0) { return t; }
@@ -3369,6 +3440,13 @@ i32 rangeExpr(i32 t, i32 depth) {
     if (k == 43 && valueType(t) == USIZE && simpleRange(a) && simpleRange(b)) {
         boundedStep(t, x, y, false);
         return t;
+    }
+    if (k == 42 || k == 43) {
+        u64 limit = literalLimit(valueType(t), 0);
+        if (fitsUnsigned(k, unsignedMax(a, depth + 1), unsignedMax(b, depth + 1), limit)) {
+            return t;
+        }
+        if (k == 43 && kind(b) == INT && belowLimit(x, limit - magnitude(b, 0))) { return t; }
     }
     // lo + floor((hi - lo) / d) lies in [lo,hi] for d >= 1,
     // and strictly below hi when lo < hi and d >= 2.
@@ -3449,7 +3527,8 @@ bool knownRange(i32 t, bool yes, bool learn, i32 depth) {
             i32 x = rangeAtom(io_get(RIGHT, hi));
             i32 y = rangeAtom(lo);
             i32 sum = saveSum(x, y, 0);
-            rangeEdge(1, sum, rangeAtom(io_get(LEFT, hi)));
+            if ((k == 60 || k == 62) == yes) { rangeEdge(2, sum, rangeAtom(io_get(LEFT, hi))); }
+            else { rangeEdge(1, sum, rangeAtom(io_get(LEFT, hi))); }
             if (ranged(0, y, true)) { rangeEdge(2, x, sum); }
         }
         if (kind(lo) == 43 && simpleRange(hi) && simpleRange(io_get(LEFT, lo)) &&
@@ -3565,11 +3644,75 @@ void backedge() {
     variantBounds(false);
 }
 
+// Every fresh key is an arbitrary unsigned value. Its register slot
+// cannot coincide with a token, a length or another derived key.
+void freshBinding(i32 s) { rangeEdge(0, s, -262144 - reg(RANGE_FREE)); }
+
+// A branch with two continuations can forget each written binding.
+// The old snapshots still describe the values seen before the branch.
+void forgetWrites(i32 prior) {
+    i32 t = reg(WRITES);
+    while (t != prior) {
+        proofStep(0);
+        freshBinding(io_get(LEFT, t));
+        t = io_get(RIGHT, t);
+    }
+}
+
+// Predict which bindings the body can change, including nested writes.
+// Confirm this set against every resolved assignment after checking the
+// body. A missed name therefore causes rejection, never a stale proof.
+void frameBindings() {
+    i32 t = at();
+    if (kind(t) != 123) { reject(100, t); }
+    i32 blocks = 1;
+    while (blocks != 0) {
+        proofStep(0);
+        t = t + 1;
+        if (kind(t) == 0) { reject(100, t); }
+        if (kind(t) == 123) { blocks = blocks + 1; }
+        if (kind(t) == 125) { blocks = blocks - 1; }
+        if (kind(t) == ID) {
+            i32 end = t + 1;
+            while (kind(end) == 41) { end = end + 1; }
+            if (kind(end) == 61) {
+                i32 s = lookup(t);
+                if (s != 0 && io_get(SYMBOL, s) == ID && integerWidth(bindingType(s)) > 0) {
+                    freshBinding(s);
+                }
+            }
+        }
+    }
+}
+
+void confirmBindings(i32 token, i32 prior, i32 entry, i32 framed) {
+    i32 write = reg(WRITES);
+    while (write != prior) {
+        proofStep(0);
+        i32 s = io_get(LEFT, write);
+        if (s < token) {
+            i32 p = framed;
+            while (p != entry && (reg(p + 1) != 0 || reg(p + 2) != s)) {
+                proofStep(0);
+                p = reg(p);
+            }
+            rangeRequire(p != entry);
+            // A nested loop cannot change the enclosing progress measure.
+            if (io_get(ARITY, write) > reg(LOOPS) + 1) {
+                i32 x = io_get(LEFT, reg(VARIANT));
+                if (kind(x) == 45) {
+                    i32 y = io_get(RIGHT, x);
+                    rangeRequire(kind(y) != ID || io_get(LEFT, y) != s);
+                    x = io_get(LEFT, x);
+                }
+                rangeRequire(kind(x) != ID || io_get(LEFT, x) != s);
+            }
+        }
+        write = io_get(RIGHT, write);
+    }
+}
+
 void loopHeader(i32 test) {
-    invariants(false);
-    // Forget all incoming values. Only the proved invariants hold on
-    // every visit, before the test and every evaluation of the variant.
-    save(RANGE_HEAD, 0);
     invariants(true);
     variantBounds(true);
     i32 ignored = rangeExpr(test, 0);
@@ -3577,10 +3720,10 @@ void loopHeader(i32 test) {
     rangePredicate(test, true, true, 0);
 }
 
-void loopExit(i32 test, i32 leaves) {
+void loopExit(i32 test, i32 leaves, i32 framed) {
     if (leaves == 0) { backedge(); }
     // A break can bypass the next invariant check and false loop test.
-    if (reg(LOOP_HEADER) < 0) { save(RANGE_HEAD, 0); return; }
+    if (reg(LOOP_HEADER) < 0) { save(RANGE_HEAD, framed); return; }
     save(RANGE_HEAD, reg(LOOP_HEADER));
     rangePredicate(test, false, true, 0);
 }
@@ -3667,15 +3810,20 @@ i32 statement() {
             else {
                 // Only the incoming facts survive a join. Never carry a
                 // mutated binding from just one of two reachable arms.
-                rangeRequire(writes == reg(WRITES));
                 save(RANGE_HEAD, before);
+                forgetWrites(writes);
             }
         }
         return a * z;
     }
     if (k == WHILE) {
         if (terminating(reg(CURRENT)) && !provingLoop()) { unproved(reg(CURRENT)); }
-        if (provingLoop()) { rangeRequire(reg(LOOPS) == 0); }
+        // Keep each enclosing progress snapshot and break target intact.
+        i32 priorVariant = reg(VARIANT);
+        i32 priorInvariants = reg(INVARIANTS);
+        i32 priorHeader = reg(LOOP_HEADER);
+        i32 priorLo = reg(OLD_LO);
+        i32 priorHi = reg(OLD_HI);
         if (reg(LOOPS) == 0) { save(OUTER_LOOP, t); }
         advance();
         i32 arrays = reg(TYPE_COUNT);
@@ -3721,14 +3869,30 @@ i32 statement() {
             save(CLAUSE, 0);
         }
         i32 v = emit(test, BOOL);
-        if (provingLoop()) { loopHeader(test); }
+        i32 incoming = reg(RANGE_HEAD);
+        i32 framed = incoming;
+        i32 writes = reg(WRITES);
+        if (provingLoop()) {
+            invariants(false);
+            frameBindings();
+            framed = reg(RANGE_HEAD);
+            loopHeader(test);
+        }
         /* if(! */ chars(105102040); put(33); temp(v); /* )break; */ chars(41098114); chars(101097107); put(59);
         // The condition is inside the generated for loop, so continue
         // reevaluates it and both jumps target the innermost loop.
         save(LOOPS, reg(LOOPS) + 1);
         i32 ignored = block();
         save(LOOPS, reg(LOOPS) - 1);
-        if (provingLoop()) { loopExit(test, ignored); }
+        if (provingLoop()) {
+            confirmBindings(t, writes, incoming, framed);
+            loopExit(test, ignored, framed);
+            save(VARIANT, priorVariant);
+            save(INVARIANTS, priorInvariants);
+            save(LOOP_HEADER, priorHeader);
+            save(OLD_LO, priorLo);
+            save(OLD_HI, priorHi);
+        }
         // A literal in the condition may have declared a wrapper inside
         // this loop. Its C typedef expires with the loop itself.
         save(TYPE_COUNT, arrays);
@@ -3782,10 +3946,12 @@ i32 statement() {
             if (provingLoop()) {
                 if (kind(target) == INDEX) {
                     i32 owner = io_get(LEFT, target);
-                    rangeRequire(kind(owner) == ID && mutableSlice(valueType(owner)) &&
+                    rangeRequire(kind(owner) == ID &&
+                                 (mutableSlice(valueType(owner)) || arrayType(valueType(owner))) &&
                                  scalar(valueType(target)));
                 } else {
-                    rangeRequire(kind(target) == ID && integerWidth(valueType(target)) > 0 &&
+                    rangeRequire(kind(target) == ID &&
+                                 (integerWidth(valueType(target)) > 0 || valueType(target) == BOOL) &&
                                  (io_get(ARITY, io_get(LEFT, target)) == 0 || reg(POST) == 0));
                 }
             } else {
@@ -3829,9 +3995,13 @@ i32 statement() {
                 // A store changes no length. The graph records immutable
                 // snapshots of reads and never assumes any current element.
                 i32 key = rangeExpr(reg(LAST_EXPR), 0);
-                if (access == 0) {
+                if (access == 0 && integerWidth(valueType(target)) > 0) {
                     rangeEdge(0, s, key);
-                    save(WRITES, reg(WRITES) + 1);
+                    // Semicolons identify the ordered log of typed writes.
+                    set(LEFT, at(), s);
+                    set(RIGHT, at(), reg(WRITES));
+                    set(ARITY, at(), reg(LOOPS));
+                    save(WRITES, at());
                 }
             } else {
                 obligation(at(), reg(LAST_EXPR));

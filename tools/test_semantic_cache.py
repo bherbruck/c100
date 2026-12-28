@@ -87,6 +87,15 @@ def scalar_edits(src, native):
             assert error in [d["code"] for d in result["diagnostics"]], result
             assert query("call answer")["value"] == 51
 
+        # A global edit can reuse checks without making the interface safe
+        # to publish. New names must still respect lexical shadowing.
+        for text in [shifted+"i32 helper(){return 2;}", shifted.replace("bias=1", "bias=2")]:
+            result = reload(3, text)
+            assert "restart" in result["error"] and query("call answer")["value"] == 51
+        for text in [shifted+"i32 n(){return 0;}", shifted+"const i32 x=1;"]:
+            assert reload(3, text)["diagnostics"][0]["code"] == "E0302"
+            assert query("call answer")["value"] == 51
+
         # Only the changed header and its direct caller need a fresh body check.
         # A semantic contract edit also requires a restart.
         header = shifted.replace("leaf(Num x)", "leaf(/* count */ Num x)")

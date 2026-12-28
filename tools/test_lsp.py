@@ -324,6 +324,19 @@ def reuse(client, folder):
         else:
             assert not errors and client.stats["semantic_checked"] == 1, (errors, client.stats)
             assert client.stats["semantic_reused"] == client.stats["reused"] == n-1
+    # Insert and remove an ordinary helper in the actual compiler. All
+    # unchanged bodies survive both edits, even with shifted source spans.
+    header = "i32 digit(i32 c) {"
+    added = "i32 new_digit_helper(i32 c) {return digit(c);}\n" + header
+    extended = source.replace(header, added)
+    for version, before, old, new, checked in [
+        (5, source, header, added, 1), (6, extended, added, header, 0)
+    ]:
+        client.notify("textDocument/didChange", textDocument=dict(doc, version=version),
+                      contentChanges=[{"range": span(before, old), "text": new}])
+        assert not client.diagnostics(uri, version)
+        assert client.stats["semantic_reused"] == n and client.stats["semantic_checked"] == checked
+        assert not client.stats["reused"]
     client.notify("textDocument/didClose", textDocument=doc)
     assert not client.diagnostics(uri, None)
     # Reopen the same URI, then change the dependency on disk between queries.
@@ -350,6 +363,97 @@ def reuse(client, folder):
     client.change(uri, 3, source)
     assert not client.diagnostics(uri, 3) and definition() == before
     client.notify("textDocument/didClose", textDocument=doc)
+    assert not client.diagnostics(uri, None)
+
+
+def declarations(client, folder):
+    path = folder / "declarations.c100"
+    uri = path.as_uri()
+    dependency = folder / "helper.c100"
+    library = """module helper;
+pub const i32 delta=1;
+pub #effects(alloc,external) i32 inc(i32 arg){return arg+delta;}
+"""
+    dependency.write_text(library)
+    start = """module declarations;
+import helper;
+const i32 offset=40;
+const i32 bias=offset+1;
+type Transform=fn(i32 arg)->i32 #pure;
+#pure i32 apply(Transform cb, i32 input){return cb(input);}
+i32 value(){auto local=bias;return local;}
+"""
+    direct = "i32 direct(){return value()+helper.delta;}\n"
+    callback = "i32 callback(){return apply(helper.inc,value());}\n"
+    entry = "i32 main(){return direct()+callback();}\n"
+    original = start + direct + callback + entry
+    client.open(uri, original)
+    assert client.stats["semantic_checked"] == 6
+    version = 1
+
+    def update(text, reused=None, checked=None, code=None):
+        nonlocal version
+        version += 1
+        # Compare every updated snapshot with independently checked source,
+        # including the UTF-16 coordinates of diagnostics after a moved site.
+        path.write_text(text)
+        clean = subprocess.run([CC, "check", path, "--json"], capture_output=True, timeout=10)
+        data = json.loads(clean.stdout)
+        client.change(uri, version, text)
+        got = client.diagnostics(uri, version)
+        if code:
+            assert clean.returncode == 1 and data["diagnostics"][0]["code"] == code, data
+            assert client.stats is None
+            for error in data["diagnostics"]:
+                assert error["file"] == str(path)
+            source = text.encode()
+            expected = [{"range": {key: position(source[:d[key]].decode()) for key in ("start", "end")},
+                         "severity": 1, "source": "c100", "code": d["code"], "message": d["message"]}
+                        for d in data["diagnostics"]]
+            assert got == expected, (got, expected)
+        else:
+            assert clean.returncode == 0 and data["ok"] and not got, (data, got)
+            stats = client.stats
+            assert (stats["semantic_reused"], stats["semantic_checked"]) == (reused, checked), stats
+
+    # Reordering by itself reuses every body. The live interface comparison
+    # remains independent and still prevents reuse of incompatible IR.
+    reordered = "/* 🧪 */ " + start + entry + callback + direct
+    update(reordered, 6, 0)
+    assert not client.stats["reused"]
+    edited = reordered + "i32 extra(){return direct();}"
+    update(edited, 6, 1)
+    update(edited, 7, 0)
+    # No prior use-site points at a new name. Check the previous absence
+    # of a visible declaration for both parameters and locals.
+    for name in ("input", "local"):
+        update(edited + f"const i32 {name}=1;", code="E0302")
+        update(edited + f"i32 {name}(){{return 1;}}", code="E0302")
+    update(edited.replace(direct, ""), code="E0301")
+    update(edited.replace(direct, "const i32 direct=0;"), code="E0400")
+    update(edited.replace("const i32 bias=offset+1;", "i32 bias(){return 41;}"), code="E0400")
+    update(edited.replace("direct(){", "renamed(){"), code="E0301")
+    update(reordered, 6, 0)
+    # The dependent constant has identical syntax and a new evaluated value.
+    changed = reordered.replace("offset=40", "offset=41")
+    update(changed, 5, 1)
+    update(changed.replace("const i32 bias=offset+1;", "const bool bias=true;"), code="E0400")
+    proof = changed.replace("return local;", "#prove(bias==42);return local;")
+    update(proof, 5, 1)
+    update(proof.replace("offset=41", "offset=42"), code="E0701")
+    dependency.write_text(library.replace("delta=1", "delta=2"))
+    update(proof, 4, 2)
+    # Qualified direct references, passed functions and their effects.
+    for replacement, code in [
+        (library.replace("pub const", "const"), "E0301"),
+        (library.replace("pub #", "#"), "E0301"),
+        (library.replace("return arg", "free(alloc(2));return arg"), "E0600"),
+    ]:
+        dependency.write_text(replacement)
+        update(proof, code=code)
+    dependency.write_text(library)
+    update(original, 3, 3)
+    client.notify("textDocument/didClose", textDocument={"uri": uri})
     assert not client.diagnostics(uri, None)
 
 
@@ -438,6 +542,7 @@ def session(folder, shutdown):
                 incremental(client, folder)
                 unicode_batches(client, folder)
                 reuse(client, folder)
+                declarations(client, folder)
                 large_text(client, folder)
                 assert client.request("shutdown") is None
             client.notify("exit")

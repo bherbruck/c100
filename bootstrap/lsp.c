@@ -11,7 +11,7 @@
  * selection. This adapter supplies framing, document storage, the checked
  * compiler index and JSON serialization. No client program is evaluated. */
 enum { MAX_FRAME=2000000, MAX_OPEN=64, MAX_TEXT=16*1024*1024, MAX_SYMBOLS=200000 };
-enum { MAX_CHANGES=1024, MAX_EDIT_WORK=64*1024*1024 };
+enum { MAX_CHANGES=1024, MAX_EDIT_WORK=64*1024*1024, MAX_RETAINED=64*1024*1024 };
 enum { CLEAR=1, BYTE, SYMBOL, SAVE, NUMBER, GET, SYM, SAME, SEND, RESET_TEXT,
        BEGIN_CHANGES, OFFSET, UNITS, SPLICE, COPY_RUN, CACHE };
 enum { INIT=1, SHUTDOWN, EXIT, OPEN, CHANGE, CLOSE, SYMBOLS, HOVER, DEFINITION,
@@ -56,6 +56,7 @@ struct Server {
      * queries of the same URI. Never cache an unchecked document. */
     Document *recent;
     Context previous;
+    ArenaPool pool;
     Program *program;
     size_t bytes;
     bool shutdown;
@@ -488,10 +489,12 @@ static bool document(FILE *out, Server *s, Request *r, Context *ctx, bool *silen
     if (r->method==CLOSE) {
         if (doc) drop(s,doc);
         if (doc && s->recent==doc) {
+            s->previous.pool=NULL;
             context_free(&s->previous);
             s->recent=NULL;
             s->program=NULL;
         }
+        arena_pool_trim(&s->pool,0);
         publish(out,r,ctx,NULL,path,NULL);
         return true;
     }
@@ -526,7 +529,7 @@ static bool document(FILE *out, Server *s, Request *r, Context *ctx, bool *silen
     if (ctx->failed) return false;
     if (!update) return symbols(out,s,r,ctx,doc,map);
     publish(out,r,ctx,map,path,program);
-    if (program && ctx->arena_bytes<=64*1024*1024) {
+    if (program && ctx->arena_bytes<=MAX_RETAINED) {
         context_free(&s->previous);
         s->previous=*ctx;
         *ctx=(Context){0};
@@ -604,12 +607,14 @@ static int respond(Server *s, Request *r) {
         if (!discover(out,r)) failure(out,-32603,"Library query failed");
         break;
     default: {
-        Context ctx={0};
+        Context ctx={.pool=&s->pool};
         if (r->method==BAD_PARAMS || !document(out,s,r,&ctx,&silent)) {
             if (r->has[ID]) failure(out,-32602,"Invalid document, position or parameters");
             else fputs("\"method\":\"window/logMessage\",\"params\":{\"type\":1,\"message\":\"Invalid document update\"}",out);
         }
         context_free(&ctx);
+        /* Spare slabs count against the same cap as the active snapshot. */
+        arena_pool_trim(&s->pool,MAX_RETAINED-s->previous.arena_bytes);
         break;
     }
     }
@@ -677,7 +682,9 @@ int lsp_server(Context *ctx) {
         free(r.cached);
         free(r.symbols);
     }
+    s.previous.pool=NULL;
     context_free(&s.previous);
+    arena_pool_trim(&s.pool,0);
     for (unsigned i=0; i<MAX_OPEN; ++i) drop(&s,&s.docs[i]);
     return rc;
 }

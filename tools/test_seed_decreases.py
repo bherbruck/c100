@@ -149,7 +149,7 @@ i32 main(){
                     "#check(n==0);}")
     check(path, "E0700")
 
-    # Nested loops remain outside this proof fragment.
+    # A nested loop cannot write an enclosing variant.
     path.write_text("module loops;#terminates void f(u32 n){while(n>0)#decreases(n){"
                     "while(n>0)#decreases(n){n=n-1;}}}i32 main(){return 0;}")
     check(path, "E0700", STAGES[1:])

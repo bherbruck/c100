@@ -23,7 +23,7 @@ typedef struct {
 } Archive;
 
 /* Walk each component by descriptor. Do not follow links or wait on pipes. */
-static FILE *regular(const char *name, struct stat *info) {
+FILE *package_input(const char *name, struct stat *info) {
     char path[101];
     if (strlen(name)>=sizeof path) return NULL;
     strcpy(path,name);
@@ -60,7 +60,7 @@ static int select_file(Archive *a, uint64_t start, uint64_t end) {
     int n = snprintf(a->name,sizeof a->name,NAME "/%.*s",(int)(end-start),a->list+start);
     if (n<0 || n>100) return -1;
     const char *path = a->name+sizeof NAME;
-    a->source = regular(path,&a->info);
+    a->source = package_input(path,&a->info);
     if (!a->source) {
         fprintf(stderr,"c100 package: cannot read %s\n",path);
         return -1;
@@ -188,7 +188,7 @@ int package_tool(Context *ctx, PackageMode mode) {
     };
     Archive a = {0};
     struct stat info;
-    FILE *list = regular("tools/distribution.txt",&info);
+    FILE *list = package_input("tools/distribution.txt",&info);
     if (!list) {
         fputs("c100 package: run from the source root with a distribution manifest\n",stderr);
         return 2;

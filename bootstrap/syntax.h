@@ -86,8 +86,16 @@ typedef struct Diagnostic {
     struct Diagnostic *next;
 } Diagnostic;
 
+/* A long-running client may retain a bounded number of retired, cleared
+ * slabs. A pool never shares storage with a live snapshot. */
+typedef struct {
+    struct ArenaBlock *spare;
+    size_t bytes;
+} ArenaPool;
+
 typedef struct {
     struct ArenaBlock *arena;
+    ArenaPool *pool; /* optional, borrowed for this context's lifetime */
     size_t arena_bytes; /* allocated block capacity, including headers */
     Module *modules;
     Diagnostic *diagnostics;
@@ -105,6 +113,7 @@ typedef struct {
 void *arena_alloc(Context *ctx, size_t size); /* zero-filled */
 char *arena_str(Context *ctx, const char *s);
 void context_free(Context *ctx);
+void arena_pool_trim(ArenaPool *pool, size_t limit);
 void diagnose(Context *ctx, Span span, const char *code, const char *format, ...);
 bool fixture_text(const unsigned char *, size_t);
 void json_string(FILE *out, const char *str);

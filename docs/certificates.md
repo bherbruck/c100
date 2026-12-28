@@ -12,7 +12,7 @@ certification and floating-point language support remain open.
 | P0 · Versioned coverage | [Symbolic inventory](proof-inventory.md) and [consistency tests](../tools/test_inventory.py) account for generated obligations and potential sites, unsupported checks, timeouts and omitted domains. | Extend coverage with each new domain. Report-local IDs cannot identify reusable proofs. |
 | P1 · Integer replay | [C100 kernel](../tools/cert.c100), [goal reconstruction](../bootstrap/certificate.c) and [adversarial tests](../tools/test_certificate.py) cover midpoint range, subtraction, division and addition. | Generalize arithmetic beyond ordered unsigned quotients. |
 | P2 · Strict floating point | [Proposed profile](../spec/C100-Addendum-003.md#2-numerical-profile) under review. The [C100 reference evaluator and decimal converter](ieee.md) run against an exact rational oracle. | Confirm the language profile. Compare binary32 and binary64 results across an independent reference evaluator, interpreter and both native optimization levels. |
-| P3 · Rounding and error bounds | Proposed product bound and cancellation counterexample. | Check rounding steps, exact rational enclosures and finite conversion. Replay counterexamples against actual operations. |
+| P3 · Rounding and error bounds | [Experimental grid enclosure and independent dyadic replay](rounding.md) for the proposed product and increment examples. | Bind proofs and counterexamples to actual typed floating operations after profile acceptance. Generalize beyond these fixed claims. |
 | P4 · Reuse and publication | [Cached lemmas](proof-cache.md) require exact matching and fresh replay. [Ordinary builds](build-certificates.md) can require evidence even on cache hits. [Live publication](live-certificates.md) rejects stale and invalid candidates. [Measurements](../bench/certificate-results.md) separate construction and replay. | Generalize to other domains, imported proof dependencies and asynchronous work. |
 | P5 · Domain coverage | The [integer order rule](order-certificate.md) covers all three return paths in clamp. See the [coverage matrix](#replay-coverage). | Add replay rules and both positive and adversarial tests for each admitted family. |
 
@@ -30,7 +30,7 @@ ordinary symbolic obligations separately.
 | Boolean expressions | Comparisons within the two rules above | No general Boolean derivations. |
 | Memory and ownership | None | Bounds, initialization, moves and loans require new rules. |
 | Calls and loops | Entry and exit bounds within the two rules above | No call substitution, induction or termination replay. |
-| Floating point | None | Arithmetic and decimal tests compare results. They supply no replayable rounding proof. |
+| Floating point | None | [Mathematical witnesses](rounding.md) run separately. No floating-point source certificates. |
 | Tasks and resources | None | No scheduling, cancellation or storage proofs. |
 | Domain libraries | None beyond individual integer functions | No geometry or approximation rules. |
 

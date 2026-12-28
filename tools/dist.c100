@@ -1,0 +1,116 @@
+module dist;
+
+// Release policy. All paths come from the checked distribution manifest.
+// The host offers fixed commands, regular-file copies and a single tar cursor.
+i32 io_count() { return -1; }
+i32 io_copy(i32 row) { return 2; }
+i32 io_job(i32 job, i32 stage) { return 2; }
+i32 io_next(i32 row) { return 2; }
+i32 io_header(i32 index) { return -1; }
+i32 io_name(i32 index) { return -1; }
+i32 io_mode() { return -1; }
+i32 io_extract(i32 size) { return 2; }
+i32 io_end() { return 2; }
+i32 io_compare() { return 2; }
+i32 io_path(i32 row, i32 pos) { return -1; }
+i32 io_prove(i32 row) { return 2; }
+
+const i32 SEED = 1;
+const i32 BOOTSTRAP = 2;
+const i32 TAR = 3;
+const i32 GZIP = 4;
+const i32 VERIFY = 5;
+const i32 INVENTORY = 6;
+const i32 SELF = 7;
+const i32 TEST = 8;
+const i32 ISSUE = 9;
+const i32 REQUIRE = 10;
+const i32 REPACK = 11;
+const i32 REPACK_TAR = 12;
+
+// Read a bounded octal field without overflow, even for an invalid header.
+i32 octal(i32 pos, i32 end, i32 limit) {
+    i32 n = 0;
+    while (pos < end) {
+        auto digit = io_header(pos) - 48;
+        if (digit < 0 || digit > 7 || n > (limit - digit) / 8) { return -1; }
+        n = n * 8 + digit;
+        pos = pos + 1;
+    }
+    if (io_header(end) != 0) { return -1; }
+    return n;
+}
+
+// Accept the single regular member expected at this manifest position.
+// No tar-supplied path ever reaches a filesystem service.
+bool member(i32 row) {
+    if (io_next(row) != 0) { return false; }
+    if (io_header(156) != 48 || io_header(155) != 32 ||
+        octal(100, 107, 511) != io_mode()) { return false; }
+    if (io_header(257) != 117 || io_header(258) != 115 || io_header(259) != 116 ||
+        io_header(260) != 97 || io_header(261) != 114 || io_header(262) != 0 ||
+        io_header(263) != 48 || io_header(264) != 48) { return false; }
+    if (octal(108, 115, 8) != 0 || octal(116, 123, 8) != 0 ||
+        octal(136, 147, 8) != 0) { return false; }
+    auto size = octal(124, 135, 67108864);
+    if (size < 0) { return false; }
+    i32 sum = 0;
+    i32 pos = 0;
+    while (pos < 512) {
+        auto byte = io_header(pos);
+        if (byte < 0 || byte > 255) { return false; }
+        if (pos < 100 && io_name(pos) != byte) { return false; }
+        if (((157 <= pos && pos < 257) || (265 <= pos && pos < 329) || 345 <= pos) && byte != 0) { return false; }
+        if (148 <= pos && pos < 156) { byte = 32; }
+        sum = sum + byte;
+        pos = pos + 1;
+    }
+    if (sum != octal(148, 154, 131072)) { return false; }
+    return io_extract(size) == 0;
+}
+
+// Select every installed standard module, including future additions.
+bool standard(i32 row) {
+    if (io_path(row, 0) != 115 || io_path(row, 1) != 116 ||
+        io_path(row, 2) != 100 || io_path(row, 3) != 47) { return false; }
+    i32 n = 4;
+    while (io_path(row, n) >= 0) { n = n + 1; }
+    return n >= 10 && io_path(row, n - 5) == 46 && io_path(row, n - 4) == 99 &&
+        io_path(row, n - 3) == 49 && io_path(row, n - 2) == 48 && io_path(row, n - 1) == 48;
+}
+
+i32 main() {
+    auto count = io_count();
+    if (count <= 0) { return 2; }
+    i32 row = 0;
+    while (row < count) {
+        if (io_copy(row) != 0) { return 2; }
+        row = row + 1;
+    }
+    if (io_job(SEED, 0) != 0 || io_job(BOOTSTRAP, 0) != 0) { return 2; }
+    if (io_job(TAR, 0) != 0 || io_job(GZIP, 0) != 0 || io_job(VERIFY, 0) != 0) { return 2; }
+    row = 0;
+    while (row < count) {
+        if (!member(row)) { return 2; }
+        row = row + 1;
+    }
+    if (io_end() != 0 || io_job(INVENTORY, 0) != 0 || io_job(SELF, 0) != 0) { return 2; }
+    i32 stage = 0;
+    while (stage < 4) {
+        if (io_job(TEST, stage) != 0) { return 2; }
+        stage = stage + 1;
+    }
+    row = 0;
+    i32 modules = 0;
+    while (row < count) {
+        if (standard(row)) {
+            if (io_prove(row) != 0) { return 2; }
+            modules = modules + 1;
+        }
+        row = row + 1;
+    }
+    if (modules == 0) { return 2; }
+    if (io_job(ISSUE, 0) != 0 || io_job(REQUIRE, 0) != 0) { return 2; }
+    if (io_job(REPACK_TAR, 0) != 0 || io_job(REPACK, 0) != 0) { return 2; }
+    return io_compare();
+}

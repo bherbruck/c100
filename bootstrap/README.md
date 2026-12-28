@@ -10,6 +10,7 @@ The `live`, `watch` and `serve` commands accept [`--require-cert FUNCTION ARTIFA
 | Command after `build/c100` | Purpose |
 | --- | --- |
 | `rebuild` | [Incrementally rebuild stage zero](../docs/rebuild.md) from the source root |
+| `dist [--check]` | [Build a clean distribution](../docs/dist.md), verify, extract, test and reproduce it before publication or byte comparison |
 | `package --manifest` or `package --check-manifest` | [Generate or check the release file list](../docs/manifest.md) without building the stages |
 | `package [--gzip]` | Write a deterministic tar with all four stages and sources. [Compression](../docs/gzip.md) requires a trusted installation and Clang |
 | `bootstrap` | Build stages 1–3 from a trusted checkout and compare the last two executables |

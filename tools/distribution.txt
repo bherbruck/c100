@@ -43,6 +43,7 @@
 - bootstrap/certificate.c
 - bootstrap/check.c
 - bootstrap/discovery.c
+- bootstrap/dist.c
 - bootstrap/document.c
 - bootstrap/driver.h
 - bootstrap/engine.h
@@ -113,6 +114,7 @@
 - docs/0.18.md
 - docs/0.19.md
 - docs/0.20.md
+- docs/0.21.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -130,6 +132,7 @@
 - docs/compress.md
 - docs/csv.md
 - docs/discovery.md
+- docs/dist.md
 - docs/editor.md
 - docs/explore.md
 - docs/ffi.md
@@ -152,6 +155,7 @@
 - docs/proof-inventory.md
 - docs/rebuild.md
 - docs/roadmap.md
+- docs/rounding.md
 - docs/semantics.md
 - docs/stream.md
 - docs/tasks.md
@@ -271,6 +275,7 @@
 - tools/decimal.c100
 - tools/derive.c100
 - tools/discover.c100
+- tools/dist.c100
 - tools/distribution.txt
 - tools/doc.c100
 - tools/format.c100
@@ -284,6 +289,7 @@
 - tools/package.c100
 - tools/package.py
 - tools/rebuild.c100
+- tools/rounding.c100
 - tools/schedule.c100
 - tools/schedule.py
 - tools/service.py
@@ -291,6 +297,7 @@
 - tools/test_aarch64.py
 - tools/test_abi.py
 - tools/test_accept.py
+- tools/test_arena.c
 - tools/test_async.py
 - tools/test_async_metadata.py
 - tools/test_async_sema.py
@@ -308,6 +315,7 @@
 - tools/test_csv.py
 - tools/test_decimal.py
 - tools/test_discovery.py
+- tools/test_dist.py
 - tools/test_doc.py
 - tools/test_driver.py
 - tools/test_explore.py
@@ -350,6 +358,7 @@
 - tools/test_rebuild.py
 - tools/test_recursion.py
 - tools/test_reduction.py
+- tools/test_rounding.py
 - tools/test_schedule.py
 - tools/test_seed_arrays.py
 - tools/test_seed_base64.py
@@ -377,6 +386,7 @@
 - tools/test_seed_termination.py
 - tools/test_seed_types.py
 - tools/test_seed_unicode.py
+- tools/test_seed_url.py
 - tools/test_seed_wide.py
 - tools/test_seed_widths.py
 - tools/test_sema.py

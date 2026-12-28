@@ -67,6 +67,62 @@ def trial(cc, seed, source, mode, samples, warmup):
                 p.kill()
 
 
+def declarations(cc, seed, source, samples, warmup):
+    """Time edits outside a body. Always restore the original in the next request."""
+    header = "i32 digit(i32 c) {"
+    helper = "i32 new_digit_helper(i32 c) {return digit(c);}\n"
+    const = "const i32 INSTANCE_BUCKETS = 96;"
+    assert source.count(header) == source.count(const) == 1
+    edits = [(header, helper + header, "Insert helper", "Remove helper"),
+             (const, const.replace("96", "97"), "Change constant", "Restore constant")]
+    with subprocess.Popen([cc, "lsp"], cwd=ROOT, env=dict(os.environ, PATH=""),
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as p:
+        try:
+            client = Client(p)
+            client.request("initialize")
+            uri = seed.as_uri()
+            client.open(uri, source)
+            count = client.stats["semantic_checked"]
+            cases = []
+            for old, new, forward, backward in edits:
+                cases.append([(forward, {"range": span(source, old), "text": new}),
+                              (backward, {"range": span(source.replace(old, new), new), "text": old})])
+            data = {}
+            version = 1
+            for cycle in range(samples + warmup):
+                # Rotate the order to share allocation and scheduling effects.
+                for pair in cases[::1 if cycle % 2 == 0 else -1]:
+                    for label, change in pair:
+                        version += 1
+                        msg = json.dumps(dict(jsonrpc="2.0", method="textDocument/didChange",
+                            params=dict(textDocument=dict(uri=uri, version=version),
+                                        contentChanges=[change]))).encode()
+                        start = time.perf_counter_ns()
+                        client.send(msg)
+                        errors = client.diagnostics(uri, version)
+                        elapsed = (time.perf_counter_ns() - start) / 1e6
+                        assert not errors, errors
+                        stats = client.stats
+                        checked = stats["semantic_checked"]
+                        reused = stats["semantic_reused"]
+                        assert checked + reused == count + (label == "Insert helper"), stats
+                        assert checked == (0 if label == "Remove helper" else 1), stats
+                        result = (checked, reused, stats["reused"])
+                        prior, values = data.setdefault(label, (result, []))
+                        assert prior == result
+                        if cycle >= warmup:
+                            values.append(elapsed)
+            peak = next(int(line.split()[1]) for line in Path(f"/proc/{p.pid}/status").read_text().splitlines()
+                        if line.startswith("VmHWM:"))
+            assert client.request("shutdown") is None
+            client.notify("exit")
+            assert p.wait(timeout=10) == 0
+            return data, peak
+        finally:
+            if p.poll() is None:
+                p.kill()
+
+
 def summary(values):
     p95 = sorted(values)[math.ceil(len(values)*0.95)-1]
     return f"{statistics.median(values):.3f} / {p95:.3f}"
@@ -105,6 +161,17 @@ def main():
           "semantic results and IR bodies. Every rejected edit reported E0301 at the "
           "edited position. This measures the local protocol and checking, excluding "
           "editor rendering, disk writes and program execution.\n")
+    rows, peak = declarations(cc, seed, source, args.samples, args.warmup)
+    print("## Declaration edits\n")
+    print(f"A separate server alternates range edits and their inverses. "
+          f"One adds a caller of `digit` and the other changes `INSTANCE_BUCKETS` from 96 to 97. "
+          f"Times use the same sample counts as above. Peak resident memory for this server "
+          f"was {peak:,} KiB. IR reuse has a separate compatibility check.\n")
+    print("| Edit | Diagnostics (ms) | Bodies checked | Semantics reused | IR bodies reused |")
+    print("| --- | ---: | ---: | ---: | ---: |")
+    for label, ((checked, reused, ir), values) in rows.items():
+        print(f"| {label} | {summary(values)} | {checked} | {reused} | {ir} |")
+    print()
     print(f"Measured with `{version}` on {platform.system()} "
           f"{platform.release()} {platform.machine()} using Python {platform.python_version()}.\n")
     print(f"\x60\x60\x60sh\nbuild/c100 rebuild\npython3 bench/editor.py --samples {args.samples} "

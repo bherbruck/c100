@@ -75,6 +75,7 @@ TEST_CC ?= build/c100
 test: all
 	$(TEST_CC) package --check-manifest
 	python3 tools/test_manifest.py $(TEST_CC)
+	python3 tools/test_dist.py $(TEST_CC)
 	$(TEST_CC) test --lint
 	$(TEST_CC) test
 	python3 tools/test_accept.py $(TEST_CC)
@@ -95,6 +96,8 @@ test: all
 	python3 tools/test_service.py $(TEST_CC)
 	python3 tools/test_mcp.py $(TEST_CC)
 	python3 tools/test_lsp.py $(TEST_CC)
+	$(CC) $(CFLAGS) $(WARN) -Ibootstrap -ffunction-sections -Wl,--gc-sections tools/test_arena.c bootstrap/source.c -o build/test-arena
+	build/test-arena
 	python3 tools/test_discovery.py $(TEST_CC)
 	python3 tools/test_format.py $(TEST_CC)
 	python3 tools/test_doc.py $(TEST_CC)
@@ -111,6 +114,7 @@ test: all
 	python3 tools/test_numerical_profile.py
 	python3 tools/test_ieee.py $(TEST_CC)
 	python3 tools/test_decimal.py $(TEST_CC)
+	python3 tools/test_rounding.py $(TEST_CC)
 	python3 tools/test_intervals.py $(TEST_CC)
 	python3 tools/test_extension_syntax.py $(TEST_CC)
 	python3 tools/test_extension_sema.py $(TEST_CC)
@@ -181,6 +185,7 @@ bootstrap: all
 	python3 tools/test_seed_unicode.py
 	python3 tools/test_seed_binary.py
 	python3 tools/test_seed_base64.py
+	python3 tools/test_seed_url.py
 	python3 tools/test_seed_generics.py
 	python3 tools/test_seed_nested.py
 	python3 tools/test_seed_std.py

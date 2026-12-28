@@ -70,3 +70,4 @@ runs selected examples in the VM and hosted native builds, plus a larger
 corpus through the freestanding ABI at both optimization levels. This
 checks C100 integer implementations against the proposed semantics.
 Conformance of a future floating-point backend remains open.
+See [the experimental rounding checks](rounding.md) for a product enclosure and exact replay of two counterexamples.

@@ -28,30 +28,53 @@ static bool changed(const SemanticChanges *map, const Node *fn) {
     return false;
 }
 
-/* Preserve the namespace, declaration order and all type and constant
- * inputs. A changed function header affects that function and direct
- * consumers. The normal effect fixed point still covers transitive uses.
- * Concrete generic instances only exist on the accepted side at this
- * point. The checker recreates them from the freshly checked call sites. */
-static bool pair_headers(Context *ctx, SemanticChanges **changes,
-                         const Node *a, const Node *b, const Node *end) {
-    for (; a && b && b!=end; a=a->next,b=b->next) {
-        if (a->kind != b->kind) return false;
-        Span left = a->span, right = b->span;
-        if (a->kind == N_FUNC) {
-            if (strcmp(a->name,b->name)) return false;
-            left.end = a->body->span.start;
-            right.end = b->body->span.start;
-        }
-        if (equal_bytes(left,right)) continue;
-        if (a->kind!=N_FUNC || a->type_params) return false;
+/* Changes to the module graph, type declarations or generic headers still
+ * require a full check. Generated instances are never source declarations. */
+static const Node *next_fixed(const Node *n, const Node *end) {
+    while (n && n!=end && (n->kind==N_CONST || (n->kind==N_FUNC && !n->type_params)))
+        n=n->next;
+    return n==end ? NULL : n;
+}
+
+static bool same_input(const Node *now, const Node *prior) {
+    if (!now || now->kind!=prior->kind) return false;
+    Span left=now->span, right=prior->span;
+    if (prior->kind==N_FUNC) {
+        if (!!now->type_params!=!!prior->type_params) return false;
+        left.end=now->body->span.start;
+        right.end=prior->body->span.start;
+    } else if (prior->kind==N_CONST && now->value!=prior->value) {
+        /* Even identical initializers can depend on edited constants. */
+        return false;
+    }
+    return equal_bytes(left,right);
+}
+
+static bool fixed_headers(const Node *a, const Node *b, const Node *end) {
+    a=next_fixed(a,NULL);
+    b=next_fixed(b,end);
+    while (a && b) {
+        if (!same_input(a,b)) return false;
+        a=next_fixed(a->next,NULL);
+        b=next_fixed(b->next,end);
+    }
+    return !a && !b;
+}
+
+/* Mark prior bindings affected by a removal, replacement or changed input.
+ * New declarations have no prior consumers. Replay repeats the negative
+ * lookup for every parameter and local they could now shadow. */
+static void value_changes(Context *ctx, SemanticChanges **changes,
+                          const Module *current, const Module *prior) {
+    for (const Node *b=prior->decls; b && b!=prior->instances; b=b->next) {
+        if (b->kind!=N_FUNC && b->kind!=N_CONST) continue;
+        if (same_input(semantic_global(current,b->name),b)) continue;
         if (!*changes) *changes = arena_alloc(ctx,sizeof **changes);
         Changed **head = &(*changes)->bucket[bucket(b)];
         Changed *entry = arena_alloc(ctx,sizeof *entry);
         *entry = (Changed){b,*head};
         *head = entry;
     }
-    return !a && b==end;
 }
 
 const Module *semantic_baseline(Context *ctx, SemanticChanges **changes) {
@@ -60,10 +83,11 @@ const Module *semantic_baseline(Context *ctx, SemanticChanges **changes) {
     const Module *a = ctx->modules, *b = ctx->baseline;
     for (; a && b; a=a->next,b=b->next) {
         if (strcmp(a->name,b->name) || strcmp(a->source->path,b->source->path) ||
-            !pair_headers(ctx,changes,a->imports,b->imports,NULL) ||
-            !pair_headers(ctx,changes,a->templates,b->templates,NULL) ||
-            !pair_headers(ctx,changes,a->decls,b->decls,b->instances))
+            !fixed_headers(a->imports,b->imports,NULL) ||
+            !fixed_headers(a->templates,b->templates,NULL) ||
+            !fixed_headers(a->decls,b->decls,b->instances))
             return NULL;
+        value_changes(ctx,changes,a,b);
     }
     return a || b ? NULL : ctx->baseline;
 }
@@ -115,6 +139,8 @@ static bool simple_signature(const Node *fn) {
  * syntax defaults to a full check. Visit all edges used by replay_body. */
 static bool simple(const Node *n, const SemanticChanges *changes, bool arguments) {
     for (; n; n=n->next) {
+        if (n->binding && n->binding->kind==N_CONST && changed(changes,n->binding))
+            return false;
         if (n->type && n->type->kind==TY_FN) {
             if (!arguments || (n->kind!=N_ID && n->kind!=N_DOT) || !n->binding ||
                 n->binding->kind!=N_FUNC || n->type_args || changed(changes,n->binding) ||
@@ -166,7 +192,8 @@ static bool simple(const Node *n, const SemanticChanges *changes, bool arguments
 }
 
 bool reusable_body(const Node *current, const Node *prior, const SemanticChanges *changes) {
-    if (!prior || changed(changes,prior) || !equal_bytes(current->body->span,prior->body->span))
+    if (!prior || prior->kind!=N_FUNC || prior->type_params || changed(changes,prior) ||
+        !equal_bytes(current->body->span,prior->body->span))
         return false;
     if (!changes && prior->body->state == BODY_REUSED) return true;
     return simple_signature(prior) && simple(prior->body,changes,false);

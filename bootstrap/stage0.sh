@@ -7,7 +7,13 @@ fail() {
     exit 1
 }
 
-[ "$#" -eq 0 ] || fail 'usage: sh bootstrap/stage0.sh'
+debug=-g
+if [ "$#" -eq 1 ] && [ "$1" = --release ]; then
+    # Release files must be independent of the absolute staging path.
+    debug=-g0
+elif [ "$#" -ne 0 ]; then
+    fail 'usage: sh bootstrap/stage0.sh [--release]'
+fi
 [ -f bootstrap/main.c ] && [ -f runtime/trap.c ] || fail 'run from the checkout root'
 [ ! -L build ] || fail 'build must be a real directory'
 mkdir -p build
@@ -30,7 +36,7 @@ trap cleanup 0
 trap 'exit 1' HUP INT TERM
 
 compile() {
-    "${CC:-cc}" -std=c99 -O2 -g -Wall -Wextra -Wpedantic "$@"
+    "${CC:-cc}" -std=c99 -O2 "$debug" -Wall -Wextra -Wpedantic "$@"
 }
 compile -fPIC -c runtime/trap.c -o "$stage/runtime.o"
 compile -fPIC -DC100_HOST -c runtime/trap.c -o "$stage/host.o"

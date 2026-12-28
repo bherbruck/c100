@@ -431,9 +431,10 @@ name. It refuses symlinks at every imported path component, duplicate
 physical files and output paths that would overwrite an input. It performs
 no network lookup. Stages 1–3 resolve `std.*` against the installed library
 beside the compiler's binary directory. A project cannot substitute its
-own standard library. The installed `std.base64`, `std.core`, `std.csv`, `std.io`, `std.math`,
-`std.mem`, `std.position`, `std.search`, `std.slice`, `std.text` and `std.utf8`
-sources fit the seed profile. Other modules still require stage 0.
+own standard library. The installed `std.base64`, `std.core`, `std.csv`,
+`std.http`, `std.io`, `std.math`, `std.mem`, `std.position`, `std.search`,
+`std.slice`, `std.text`, `std.url` and `std.utf8` sources fit the seed
+profile. Other modules still require stage 0.
 
     build/stage3 check std/math.c100 --json
     build/stage3 build examples/seed_library.c100 -o build/scanline
@@ -627,8 +628,8 @@ broader proof language or an explanation of unresolved obligations.
 
 The [lower-bound search](../std/search.c100) works on the interval
 `[lo, hi)`. Its invariant states that `lo <= hi` and `hi <= values.len`.
-The verifier checks these facts before the loop, discards initial
-bindings at the loop head and uses the invariant and condition to bound
+The verifier checks these facts before the loop, forgets the initial
+values of `lo` and `hi` and uses the invariant and condition to bound
 the midpoint. The update on either path must keep the invariant true
 and strictly reduce `hi - lo`. Every `continue` counts as a backedge.
 
@@ -636,7 +637,8 @@ A function with `#decreases` uses a bounded forward proof. Each loop
 must declare an unsigned variant of the form `hi - lo` or `hi`. The
 verifier supports unit increments and decrements, midpoints with
 positive literal divisors, reads from named slices and early returns.
-A `break` discards loop facts at exit. Short-circuit conditions and
+A `break` bypasses the next invariant and condition. The verifier
+discards both at that loop's exit. Short-circuit conditions and
 checked sums support the guarded strides in
 [UTF-16 positions](../std/position.c100).
 
@@ -647,9 +649,29 @@ sequences. It substitutes the caller's current values for the helper's
 parameters. For example, the [CSV reader](../std/csv.c100) checks that a
 quoted field ends before or at its closing cursor and that the cursor
 fits the input, including the call after a loop. The verifier rejects
-unsupported or unresolved preconditions, nested loops, parameter writes
-in functions with postconditions and joins that would need to merge
-mutations. Use stage zero for more complex proofs.
+unsupported or unresolved preconditions and parameter writes in
+functions with postconditions. Use stage zero for more complex proofs.
+
+### Nested loops and assignments
+
+Every nested loop must establish its own invariants and strict progress.
+It cannot assign either endpoint of an enclosing variant. The verifier
+scans for possible writes to unsigned variables, gives each such binding
+an unknown value at the loop head and retains facts about unchanged
+bindings. It checks every resolved assignment against the scan before
+accepting the proof. An `if` with two continuing branches forgets the
+values of variables assigned on either path. A continuing `match` arm
+with scalar writes remains outside this proof fragment.
+
+The [URL example](../examples/url.c100) parses an HTTP request and
+escapes one component. The [decoder](../std/url.c100) first checks
+the input, then writes the result. Inside each pass a loop over two
+hexadecimal digits leaves the outer input cursor unchanged. The proof
+uses that fact to advance the cursor by three bytes after checking the
+escape. The [chunked HTTP example](../examples/chunked.c100) exercises
+nested loops over frames and payload bytes. The
+[regression tests](../tools/test_seed_url.py) compare the runtime
+results with stage zero and check rejection of unsafe changes.
 
 ### Byte slices and memory operations
 
@@ -661,8 +683,9 @@ direction is unsafe because a child may be shorter. For a unit increment
 of a `usize` index the verifier requires a strict bound before adding one.
 
 In the unsigned loop fragment the verifier also checks indexed stores
-through named mutable slices. It proves the index lies below that slice's
-length and checks the right-hand side separately. Conditional stores
+through named mutable slices and fixed arrays. It proves the index lies
+below the length and checks the right-hand side separately. A narrowing
+unsigned cast needs a bound within the destination type's range. Conditional stores
 preserve lengths. The verifier tracks no contents across stores.
 
 The [Base64 decoder](../std/base64.c100) checks
@@ -709,6 +732,7 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_unicode.py
     python3 tools/test_seed_binary.py
     python3 tools/test_seed_base64.py
+    python3 tools/test_seed_url.py
     python3 tools/test_seed_std.py
     python3 tools/test_seed_enums.py
     python3 tools/test_seed_structs.py

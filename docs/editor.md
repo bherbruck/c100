@@ -76,8 +76,12 @@ and output position tables. The editor uses the
 runs the project. Use trusted trees and clients, as they control local
 file paths and imports.
 
-The server retains one successful document snapshot with up to 64 MiB of
-compiler arena storage. Subsequent edits and symbol queries for that URI
+Between requests the server retains one successful document snapshot and
+a pool of cleared compiler allocation blocks. Together they use at most
+64 MiB of arena storage. The pool holds at most 24 MiB, accepts only
+standard blocks, and is emptied on document close and server exit. One
+server owns the pool. Recycled blocks contain no saved syntax or bindings.
+Subsequent edits and symbol queries for the retained URI
 use the [live compiler](live.md) to validate cached syntax, semantic results,
 proofs and IR. The server rereads imports from disk on every request.
 A source error preserves the last successful baseline for the repair,

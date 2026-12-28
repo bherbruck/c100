@@ -1,17 +1,18 @@
 """Package the checked local stages with their runtime and matching sources."""
 from pathlib import Path
 import gzip
+import sys
 import subprocess
 import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.20-linux-x86_64"
+NAME = "c100-0.21-linux-x86_64"
 BUILD = ROOT / "build"
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
 
 
-def main():
+def main(clean=False):
     files = [ROOT / "README.md", ROOT / "Makefile", ROOT / "tools/distribution.txt"]
     for directory in ("bootstrap", "compiler", "runtime", "tools", "spec", "std",
                       "docs", "bench", "examples", "tests"):
@@ -22,9 +23,18 @@ def main():
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
         tmp = Path(folder)
         archive = BUILD / (NAME + ".tar.gz")
-        subprocess.run([BUILD / "c100", "package"], cwd=ROOT, check=True, timeout=30)
-        plain = BUILD / (NAME + ".tar")
-        # Independently check contents and metadata before compression.
+        if clean:
+            # Inspect a trusted dist build. Its stage zero has no development
+            # debug information and no dependency on the checkout's binaries.
+            plain = tmp / (NAME + ".tar")
+            with gzip.open(archive, "rb") as packed, plain.open("wb") as unpacked:
+                while chunk := packed.read(65536):
+                    assert unpacked.tell() + len(chunk) <= 256 * 1024 * 1024
+                    unpacked.write(chunk)
+        else:
+            subprocess.run([BUILD / "c100", "package"], cwd=ROOT, check=True, timeout=30)
+            plain = BUILD / (NAME + ".tar")
+        # Independently check the release set, contents and metadata.
         with tarfile.open(plain, "r:") as package:
             members = package.getmembers()
             expected = sorted(files, key=str)
@@ -36,10 +46,14 @@ def main():
                 executable = file == ROOT / "bootstrap/stage0.sh" or (
                     file.parent == BUILD and file.suffix != ".o")
                 assert member.mode == (0o755 if executable else 0o644)
-                assert package.extractfile(member).read() == file.read_bytes(), member.name
+                if clean and file.parent == BUILD:
+                    assert package.extractfile(member).read(4) == b"\x7fELF", member.name
+                else:
+                    assert package.extractfile(member).read() == file.read_bytes(), member.name
         # Only C100 writes the compressed archive. Independently verify its
         # decompressed bytes and require repeatable output from an extraction.
-        subprocess.run([BUILD / "c100", "package", "--gzip"], cwd=ROOT, check=True, timeout=90)
+        if not clean:
+            subprocess.run([BUILD / "c100", "package", "--gzip"], cwd=ROOT, check=True, timeout=90)
         with gzip.open(archive, "rb") as packed, plain.open("rb") as source:
             while block := source.read(65536):
                 assert packed.read(len(block)) == block
@@ -47,9 +61,12 @@ def main():
         with tarfile.open(archive, "r:gz") as package:
             package.extractall(tmp, filter="data")
         install = tmp / NAME
+        assert (install / "build/stage2").read_bytes() == (install / "build/stage3").read_bytes()
         for command in [
             ["build/c100", "package", "--check-manifest"],
             ["build/stage3", "check", "tools/manifest.c100", "--json"],
+            ["build/stage3", "check", "tools/dist.c100", "--json"],
+            ["build/stage3", "check", "tools/rounding.c100", "--root", ".", "--json"],
             ["build/c100", "check", "examples/callback.c100", "--json"],
             ["build/c100", "build", "examples/midpoint.c100", "-o", "build/smoke", "--opt", "2"],
             ["build/smoke"],
@@ -121,6 +138,12 @@ def main():
             ["build/seed-csv"],
             ["build/stage3", "build", "examples/base64.c100", "-o", "build/seed-base64"],
             ["build/seed-base64"],
+            ["build/stage3", "build", "examples/url.c100", "--opt", "2", "-o", "build/seed-url"],
+            ["build/seed-url"],
+            ["build/stage3", "build", "examples/http.c100", "--opt", "2", "-o", "build/seed-http"],
+            ["build/seed-http"],
+            ["build/stage3", "build", "examples/chunked.c100", "--opt", "2", "-o", "build/seed-chunked"],
+            ["build/seed-chunked"],
             ["build/stage3", "check", "tools/derive.c100", "--json"],
             ["build/stage3", "check", "tools/ieee.c100", "--json"],
             ["build/c100", "prove", "std/math.c100", "--certify", "midpoint", "-o", "build/math.cert",
@@ -177,4 +200,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] not in ([], ["--check-dist"]):
+        raise SystemExit("usage: python3 tools/package.py [--check-dist]")
+    main(bool(sys.argv[1:]))

@@ -2,8 +2,9 @@
 #define C100_SEMANTIC_CACHE_H
 #include "sema.h"
 
-/* A non-NULL result pairs prior and current source declarations in order.
- * Only borrow these pointers during candidate checking. */
+/* Pair modules in order and value declarations by name. Only borrow these
+ * pointers during candidate checking, after both symbol tables are complete. */
+const Node *semantic_global(const Module *, const char *name);
 typedef struct SemanticChanges SemanticChanges;
 const Module *semantic_baseline(Context *, SemanticChanges **);
 bool reusable_body(const Node *current, const Node *prior, const SemanticChanges *changes);
