@@ -1,5 +1,6 @@
 """Exercise the installed single-module compiler without a C runtime."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -37,6 +38,7 @@ def check(folder, first, source, level, tools):
         module = command([exe, "--compiler"], source)
         assert module == first, (generation, "compiler changed its own translation")
 
+    library(folder, exe, level, tools)
     services(folder, exe)
     specializations(folder, exe, level, tools)
     acceptance(folder, exe, level, tools)
@@ -58,6 +60,41 @@ def check(folder, first, source, level, tools):
     command([exe, "--print-result", "--compiler"], source, 2)
     command([exe], bytes(2 * 1024 * 1024 + 1), 2)
     print(f"Direct compiler -O{level} passed three generations, application and rejection checks")
+
+
+def library(folder, compiler, level, tools):
+    source = ROOT / "examples/c-api/numbers.c100"
+    module = command([compiler, "--c-api"], source.read_bytes())
+    header = command([compiler, "--c-api-header"], source.read_bytes())
+    assert module == command([SEEDS[-1], "emit-llvm", source, "--c-api"])
+    dest = folder / f"interface-{level}"
+    run(SEEDS[-1], "build", source, "--c-api", "--native", "-o", dest, env=tools)
+    assert header == (dest / "c100.h").read_bytes()
+
+    # The producer has no C compiler on PATH. Only the separate caller
+    # below needs one. Its linked library comes from the bare stream IR.
+    obj, lib = folder / "numbers.o", folder / "numbers.so"
+    command([tools["C100_LLC"], "-filetype=obj", f"-O={level}",
+             "-relocation-model=pic", "-o", obj, "-"], module)
+    command([tools["C100_LD"], "-shared", "-z", "defs", "--fatal-warnings",
+             "--build-id=none", "-o", lib, obj])
+    (folder / "c100.h").write_bytes(header)
+    caller = folder / "caller"
+    run(os.environ.get("CC", "cc"), "-std=c99", "-I", folder,
+        source.with_name("caller.c"), lib, "-o", caller)
+    assert command([caller]) == b"sum = 42\ncaught T0004\nquotient = 42\n"
+
+    for data, code in [
+        (b"pub i32 first(slice<i32> a){return a[0];}", b"E0700"),
+        (b"pub struct R{i32 a;};pub R id(R a){return a;}", b"E0700"),
+        (b"pub i32 bad(){return true;}", b"E0400"),
+        (b"pub #effects(io) i32 bad(){return 0;}", b"E0600"),
+        (b"pub i32 bad(){auto p=alloc(0);free(p);return 0;}", b"E0700"),
+    ]:
+        data = b"module test;pub i32 ok(){return 42;}" + data
+        for mode in ("--c-api", "--c-api-header"):
+            err = command([compiler, mode], data, 1)
+            assert err.startswith(code + b" at ["), (data, mode, err)
 
 
 def specializations(folder, compiler, level, tools):

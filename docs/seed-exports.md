@@ -17,6 +17,64 @@ checking of other code in the module graph. A dependency lock may be
 supplied with `--locked FILE`. Proof certificate gating is available
 in stage zero only.
 
+## Direct LLVM exports
+
+Use `--native --c-api` for Linux x86-64 **ABI 1**. Each public entry
+takes scalar arguments and returns a scalar through the last pointer,
+or has a `void` result and omits that pointer. This covers all integer
+widths, `bool`, `f32` and `f64`. The header, symbols, statuses,
+`--export` selection, dependency locks and atomic publication follow
+the same rules as the C11 build. The library producer runs only LLVM
+`llc` and GNU `ld`. A C compiler is needed separately for the example
+caller.
+
+```sh
+build/stage3 build examples/c-api/numbers.c100 --native --c-api --opt 2 -o build/abi
+cc -std=c99 -Ibuild/abi examples/c-api/caller.c build/abi/libc100.so -o build/caller
+build/caller
+```
+
+`emit-llvm FILE --c-api` writes the implementation module for inspection.
+The hosted build lowers position-independent code and links the single
+object with `-shared -z defs` and the export list. It treats diagnostics
+from `llc` as fatal, including stack-size warnings, and checks the exported
+ELF symbols before publishing the directory. The implementation needs
+no C header, C runtime object or process entry point.
+
+Each wrapper checks the output address for null, alignment and address
+wrap before executing any program code. It supplies a private trap status
+and fuel counter to the entire checked call graph, including indirect
+calls. Failure returns immediately through each enclosing function,
+skipping any remaining operations. Only a successful return stores the
+result. Floating inputs and outputs cross as unmodified object bits.
+The normal 512-frame and 10,000,000-unit limits apply.
+
+Selected record or view signatures require ABI 2 and are rejected by
+the direct backend. Use the C11 path for those signatures. The direct
+library profile excludes allocation, arenas, parallel maps, async tasks
+and foreign imports throughout the graph. Unsupported declarations never
+trigger a fallback. A private helper can still use a supported local
+array, record, tagged value or closure.
+
+### Standalone producer
+
+For a single source module, the [standalone compiler](direct-dist.md)
+emits the same header and IR in two separate invocations. Each validates
+all public functions. Use the same source bytes for both commands.
+This low-level interface puts the caller in charge of the link and
+publication. Use the hosted command above for automatic ELF verification
+and transactional publication.
+
+```sh
+set -eu
+mkdir build/raw
+bin/c100-ir --c-api < examples/c-api/numbers.c100 > build/raw/numbers.ll
+bin/c100-ir --c-api-header < examples/c-api/numbers.c100 > build/raw/c100.h
+llc -filetype=obj -relocation-model=pic -O=2 -o build/raw/numbers.o build/raw/numbers.ll 2>build/raw/diagnostics
+test ! -s build/raw/diagnostics
+ld -shared -z defs --fatal-warnings --build-id=none -o build/raw/libc100.so build/raw/numbers.o
+```
+
 ## Interface and failure behavior
 
 The ABI versions, symbol encoding, status codes and callback registration
@@ -54,9 +112,9 @@ parallel batch anywhere in the program rules out this build profile.
 Generic templates still require a concrete use, even with a selection
 list, and cannot be exported directly.
 
-The seed backend emits C11 and uses the native thread stack. Give each
+Both backends use the native thread stack. Give each
 calling thread at least 8 MiB of available stack. The build treats
-Clang frame warnings above 8,192 bytes as errors. Calls can reach 512
+Clang or LLVM frame warnings above 8,192 bytes as errors. Calls can reach 512
 C100 frames. Each export also has 10,000,000 units of fuel, charged on
 function entry and each executed loop iteration. Stage zero counts
 checked instructions, so long finite computations can exhaust fuel at
@@ -66,6 +124,8 @@ T0011. Neither failure publishes changes.
 ## Verification
 
 ```sh
+python3 tools/test_seed_native.py
+python3 tools/test_seed_stream.py
 python3 tools/test_seed_exports.py
 python3 tools/test_callbacks.py build/stage3
 ```
