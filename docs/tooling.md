@@ -65,4 +65,5 @@ utilities needed by the bootstrap. It checks that Make and Python are
 unavailable, builds regular and instrumented compilers, compares the
 self-hosted stages, runs acceptance, examples, fuzzing and proof replay,
 and compares two distribution builds. The outer CI harness uses Git, tar
-and bubblewrap to prepare the environment.
+and Docker to prepare the environment. It imports an empty local image
+with filesystem symlinks. No registry download is needed.
