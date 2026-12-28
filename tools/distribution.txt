@@ -306,6 +306,7 @@
 - docs/0.89.md
 - docs/0.9.md
 - docs/0.90.md
+- docs/0.91.md
 - docs/acceptance.md
 - docs/addendum-001.md
 - docs/affine-certificate.md
