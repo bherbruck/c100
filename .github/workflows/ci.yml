@@ -425,4 +425,5 @@ jobs:
           python3 tools/test_seed_platform.py --stream "$direct" --zero build/c100 --trace
           python3 tools/test_seed_certificates.py --stream "$direct" --zero build/c100 --guarded-live
           python3 tools/test_seed_campaign.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100
+          python3 tools/test_seed_editor.py --stream "$direct" --zero build/c100 --trace --large
           python3 tools/test_seed_tls.py --stream "$direct" --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100 --trace

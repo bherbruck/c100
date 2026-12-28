@@ -8,7 +8,13 @@ checks changed document text. The two static Linux x86-64 executables
 need no stage-zero compiler, C runtime, script interpreter or build tools
 while serving requests.
 
-## Build and launch
+## Launch the installed server
+
+In the extracted direct package, configure your editor to run
+`bin/c100 lsp` over stdio. The launcher always supplies the
+adjacent compiler as the checker. Extra arguments are rejected.
+
+## Build and launch from source
 
 From the checkout root, set `C100_IR` to the absolute path of a trusted
 `bin/c100-ir` with the editor host bindings. Build the standalone editor

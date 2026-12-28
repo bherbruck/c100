@@ -51,6 +51,7 @@ const i32 ENUMERATE = 35;
 const i32 SEED_ARG = 36;
 const i32 RUNS_ARG = 37;
 const i32 FUEL_ARG = 38;
+const i32 LSP = 39;
 
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
@@ -70,6 +71,8 @@ i32 keyword(i32 start, i32 end) {
     i32 b = triple(start+3,end);
     i32 c = triple(start+6,end);
     i32 size = end-start;
+    // lsp
+    if (size == 3 && a == 108115112) { return LSP; }
     // fuzz
     if (size == 4 && a == 102117122 && b == 122000000) { return FUZZ; }
     // exhaustive
@@ -214,6 +217,7 @@ const i32 REQUIRE_GUARD = 47;
 const i32 GUARDED_LIVE = 48;
 const i32 SAMPLE_VM = 49;
 const i32 ENUMERATE_VM = 50;
+const i32 START_EDITOR = 51;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -667,6 +671,11 @@ i32 main() {
     i32 end = limit(0);
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);
+    if (command == LSP) {
+        if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
+        send(1); send(0); send(0); send(0); send(START_EDITOR);
+        return io_finish();
+    }
     if (command == FUZZ || command == ENUMERATE) { return samplePlan(command,end); }
     if (command == PROVE || command == REPLAY) { return certificatePlan(command,end); }
     if (command == LIVE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }

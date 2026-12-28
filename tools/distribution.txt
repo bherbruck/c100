@@ -335,6 +335,7 @@
 - docs/seed-callable-fields.md
 - docs/seed-certificates.md
 - docs/seed-compress.md
+- docs/seed-editor.md
 - docs/seed-exports.md
 - docs/seed-float.md
 - docs/seed-imports.md
@@ -535,6 +536,7 @@
 - tools/dist.c100
 - tools/distribution.txt
 - tools/doc.c100
+- tools/editor.c100
 - tools/format.c100
 - tools/fuzz.c100
 - tools/gzip.c100
@@ -713,6 +715,7 @@
 - tools/test_seed_constants.py
 - tools/test_seed_contracts.py
 - tools/test_seed_decreases.py
+- tools/test_seed_editor.py
 - tools/test_seed_effect_sets.py
 - tools/test_seed_effects.py
 - tools/test_seed_enums.py

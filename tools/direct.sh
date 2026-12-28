@@ -12,6 +12,7 @@ usage() {
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH)' \
         'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
         'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
+        'c100 lsp' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
@@ -53,6 +54,7 @@ resolve_source() {
 }
 entries=
 case $actions in
+    51) exec "$bin/c100-lsp" --stdio "$bin/c100-ir" ;;
     '13 '*)
         actions=${actions#13 }
         entries=${actions#* 0 }

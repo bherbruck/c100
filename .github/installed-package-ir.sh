@@ -24,10 +24,12 @@ printf '%s\n' std/*.c100 | cmp - "$root/standard"
 cat > "$root/expected" <<EOF
 $name/bin/c100
 $name/bin/c100-ir
+$name/bin/c100-lsp
 $name/bin/c100-plan
 $name/compiler/seed.c100
 $name/docs/direct-dist.md
 $name/docs/seed-certificates.md
+$name/docs/seed-editor.md
 $name/docs/seed-platform.md
 $name/docs/seed-tls.md
 $name/examples/midpoint.c100
@@ -44,17 +46,21 @@ EOF
 while read -r path; do printf '%s/%s\n' "$name" "$path"; done < "$root/standard" >> "$root/expected"
 cat >> "$root/expected" <<EOF
 $name/tools/direct.c100
+$name/tools/editor.c100
 $name/tools/package-ir.sh
 $name/tools/package.c100
 EOF
 cmp "$root/names" "$root/expected"
 tar -C "$root" -xf "$archive"
 install=$root/$name
-for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100 examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100 std/*.c100 tools/direct.c100 tools/package-ir.sh tools/package.c100; do
+for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100 examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100 std/*.c100 tools/direct.c100 tools/editor.c100 tools/package-ir.sh tools/package.c100; do
     cmp "$path" "$install/$path"
 done
 cmp tools/direct.sh "$install/bin/c100"
 [ -x "$install/bin/c100" ] && [ -x "$install/bin/c100-plan" ] || exit 1
+[ -x "$install/bin/c100-lsp" ] || exit 1
+readelf -lW "$install/bin/c100-lsp" > "$root/editor.elf"
+if grep -E 'INTERP|DYNAMIC' "$root/editor.elf"; then exit 1; fi
 readelf -lW "$install/bin/c100-plan" > "$root/plan.elf"
 if grep -E 'INTERP|DYNAMIC' "$root/plan.elf"; then exit 1; fi
 # Rebuild the pin from the original checkout and compare the exact bytes.
@@ -164,7 +170,7 @@ awk -F'"' -v catalog="$root/standard" '
             links++
             if (NF!=21 || $4!=$2 || $6!="-static" || $8!="-e" || $10!="_start" ||
                 $12!="--build-id=none" || $14!="--fatal-warnings" || $16!="-o" ||
-                $18 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|bin\/c100-plan|mid|modules|package)$/ ||
+                $18 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|bin\/c100-lsp|bin\/c100-plan|mid|modules|package)$/ ||
                 $20!=$18 ".o") reject()
             input=$20
             output=$18
@@ -173,7 +179,7 @@ awk -F'"' -v catalog="$root/standard" '
         if ($2=="/bin/llc") {
             backends++
             if (NF!=15 || $4!=$2 || $6!="-filetype=obj" || $8!="-O=2" || $10!="-o" ||
-                $12 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|bin\/c100-plan|mid|modules|package)[.]o$/ ||
+                $12 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|bin\/c100-lsp|bin\/c100-plan|mid|modules|package)[.]o$/ ||
                 $14!="-") reject()
             next
         }
@@ -212,8 +218,8 @@ awk -F'"' -v catalog="$root/standard" '
             if (written[path] != readlock[path]) bad=1
             if (path ~ /^std\/(math|core|search|slice)[.]c100$/ && readlock[path]!=1) bad=1
         }
-        if (bad || seed!=1 || links!=6 || reads!=6 || backends!=6 ||
-            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+11) exit 1
+        if (bad || seed!=1 || links!=7 || reads!=7 || backends!=7 ||
+            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+12) exit 1
     }
 ' "$root"/work/trace.*
 echo 'The extracted direct compiler reproduced the archive offline.'
@@ -235,7 +241,16 @@ exercise_cli() {
         /bin/sh /commands.sh /install
     awk -F'"' -v requested="$requested" '
     function reject() { print "Unexpected CLI operation:", $0; bad=1 }
-    FNR==1 { linker=0; map="" }
+    FNR==1 { linker=0; map=""; editor=0 }
+    editor && /^(open|creat)/ && / = [0-9]+$/ {
+        if ($2!="/install/bin/c100-ir" || $0 !~ /O_PATH/ || $0 !~ /O_NOFOLLOW/) reject()
+        pins++
+    }
+    /^execveat/ {
+        if ($0 !~ /^execveat\([0-9]+, "", \["c100-ir", "--check"\], NULL, AT_EMPTY_PATH\) = 0$/) reject()
+        editorChecks++
+        next
+    }
     /^renameat2/ && $2=="/proc/self/fd/9/api" {
         if ($4 !~ /^\/proc\/self\/fd\/7\/ABI (debug|optimized)$/ ||
             $0 !~ /RENAME_NOREPLACE[)] = 0$/) reject()
@@ -244,6 +259,12 @@ exercise_cli() {
     /^execve/ {
         if ($1!="execve(" || $0 !~ / = 0$/) reject()
         if ($2=="/install/bin/c100") { commands++; next }
+        if ($2=="/install/bin/c100-lsp") {
+            if (NF!=9 || $4!=$2 || $6!="--stdio" || $8!="/install/bin/c100-ir") reject()
+            editor=1
+            editors++
+            next
+        }
         if ($2=="/bin/wc" && NF==7 && $4=="wc" && $6=="-c") next
         if ($2=="/install/bin/c100-plan") {
             if ($6=="--tokens") inspections++
@@ -304,7 +325,7 @@ exercise_cli() {
     }
     END {
         print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links,", passes+0, "optimizer calls"
-        if (bad || commands<20 || plans!=commands || !compiles || debug!=5 ||
+        if (bad || editors!=1 || editorChecks!=1 || pins!=1 || commands<20 || plans!=commands || !compiles || debug!=5 ||
             opt!=3 || passes!=requested*opt || links!=7 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }

@@ -1,10 +1,18 @@
 # Standalone C100 compiler for Linux x86-64
 
 The direct package includes a statically linked C100 compiler, a C100
-command planner, their sources, standard library sources, the C100
+command planner, [language server](seed-editor.md), their sources, standard library sources, the C100
 archive writer, shell adapters, and examples. Install LLVM llc and
 GNU ld to build executables. The compiler and planner themselves do
 not need dynamic libraries.
+
+## Check unsaved changes
+
+Configure an LSP client to launch `bin/c100 lsp` from the extracted
+package. The server tracks UTF-16 edits and reports the first diagnostic
+for each standalone module. Identical text and exact repairs can reuse
+cached results. Imports, symbol navigation and incremental analysis of
+changed functions are still outside this server.
 
 ## Build or run an application
 

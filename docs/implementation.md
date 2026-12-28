@@ -40,7 +40,10 @@ bootstrap compiler and `C100_CLANG` the legacy application driver.
 The optional [direct package](direct-dist.md) carries two static
 executables. The compiler comes from `compiler/seed.c100`. The command
 planner comes from `tools/direct.c100`, compiled by that compiler.
-The shell adapter `tools/direct.sh` is installed as `bin/c100` and
+The [editor service](seed-editor.md) comes from `tools/editor.c100`.
+It starts a pinned copy of the same installed executable with a single
+fixed `--check` argument for changed documents. Both tools link only
+their own LLVM object. The shell adapter `tools/direct.sh` is installed as `bin/c100` and
 invokes the planner, compiler, LLVM, GNU ld, generated application and
 the file utilities listed in the package guide. With an explicit
 `C100_OPT` and `--opt 2`, the command adapter runs LLVM `opt` on the
@@ -146,7 +149,7 @@ the installed products from [the package manifest](../tools/distribution.txt).
 | runtime | `network.c network.h network_adapter.c network_filter.c network_tls.h network_resolver.c tcp.h` | Port | Move grants, deadlines, buffer policy and connection lifecycle into the library. Keep socket calls, system DNS and OpenSSL bindings. |
 | tools | `accept.c100 bench.c100 ci.c100 direct.c100 dist.c100 lock.c100 manifest.c100 package.c100 rebuild.c100` | C100 | Project, measurement, build, validation and archive policies. |
 | tools | `cert.c100 derive.c100 decimal.c100 ieee.c100 rounding.c100` | C100 | Certificate kernel and constructor, decimal reference, arithmetic and rounding evidence. |
-| tools | `discover.c100 doc.c100 format.c100 fuzz.c100 lsp.c100 mcp.c100 schedule.c100` | C100 | Discovery, rendering, campaigns, protocol handling and schedule exploration. |
+| tools | `discover.c100 doc.c100 editor.c100 format.c100 fuzz.c100 lsp.c100 mcp.c100 schedule.c100` | C100 | Discovery, rendering, campaigns, protocol handling and schedule exploration. |
 | tools | `gzip.c100` | C100 | Compress release tar streams. |
 | examples | `gunzip.c100` | C100 | Decode the gzip stream with std.compress for package verification. |
 | tools | `gzip_host.c verify_package.c` | Port | Replace hosted file streaming and tar comparison with C100 file APIs. |

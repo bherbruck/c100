@@ -59,8 +59,8 @@ for file in $stdlib; do
     shift
 done
 [ "$#" -eq 0 ] || fail "unexpected standard source"
-sources='compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100'
-tools='tools/direct.c100 tools/package-ir.sh tools/package.c100'
+sources='compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100'
+tools='tools/direct.c100 tools/editor.c100 tools/package-ir.sh tools/package.c100'
 pin=examples/modules.lock
 network='examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100'
 [ -d examples ] && [ ! -L examples ] || fail "invalid examples directory"
@@ -109,6 +109,10 @@ printf '%s\000' run main.c100 --locked pin --print-result --opt 2 '' |
     "$work/bin/c100-plan" > "$work/plan"
 printf '7 0 4 0 7 9 10 12 ' | cmp - "$work/plan" || fail "invalid command plan"
 
+# Compile the static stdio language server with the same checked frontend.
+"$compiler" --compiler < "$work/tools/editor.c100" > "$work/bin/c100-lsp.ll"
+link_module "$work/bin/c100-lsp"
+
 # Check every installed root in isolation from the checkout. Also resolve
 # the entire catalog as imports so replacing a standard root with an
 # unrelated, valid local module cannot bypass its declared name check.
@@ -148,7 +152,7 @@ link_module "$work/package"
 # Use a regular temporary file so a failed read cannot end a pipeline
 # with an apparently successful consumer.
 {
-    programs='bin/c100 bin/c100-ir bin/c100-plan'
+    programs='bin/c100 bin/c100-ir bin/c100-lsp bin/c100-plan'
     for file in $programs; do printf '+ %s/%s\n' "$name" "$file"; done
     for file in $files; do printf '%s\n' "- $name/$file"; done
     printf '\000'
