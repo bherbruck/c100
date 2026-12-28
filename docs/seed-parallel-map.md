@@ -128,50 +128,114 @@ backing array. Workers stage one private word per result at either
 width. The successful commit to a `u8` view stores only the low byte
 of each staged word and leaves neighboring bytes untouched.
 
-The pool width is the smaller of the requested count and input length.
-At width one the caller executes jobs in order on the calling thread.
-The generated loop stages the complete result on the stack. At larger
-widths the generated program uses these Linux primitives.
+### Shared queue and worker lifetime
 
-* `mmap` creates shared anonymous storage for a claim counter, a release
-  gate, 16 private failure records and one 64-bit cell per result.
-* `fork` gives each worker a private address space and stack. All children
-  close their copy of the write end of a common pipe and wait for EOF
-  with `read`. The parent sets the release gate only after every launch
-  succeeds, then closes the last writer. A partial launch releases the
-  children with the gate closed. No job runs on a partial launch.
-* Atomic fetch-add assigns consecutive indices. A trap or `None` sets
-  the same stop bit in the counter. Each worker records its failing
-  index and either a cancellation marker or the original trap code and
-  span. New claims observe the stop bit and perform no more jobs.
-  Already claimed jobs finish in isolation. The parent retries interrupted
-  `wait4` calls, joins every launched PID and selects the failure with
-  the lowest index. Only the parent reports a trap.
-* A successful join copies staged words into private scratch before
-  `munmap`. The only write to the destination follows successful cleanup
-  and a final failure check. Resource failures, abnormal worker exits
-  or failed joins trap with T0007 at the map expression. The direct
-  backend keeps the destination unchanged on all of these paths.
+The active width is the smaller of the requested count and input length.
+Width one runs in order on the caller's stack. It creates no pool, even
+for a nonempty map. If earlier calls already created workers they stay
+idle. Empty batches and cooperative tasks alone never start workers.
 
-For either pool width, a successful `parallel_try_map` returns
-`Ok(count)` after committing every result. A valid empty input returns
-`Ok(0)`. If the earliest unsuccessful job cancelled, the caller gets
-`Err(index)` relative to its view and the destination stays unchanged.
-If it trapped, the original trap and span take precedence over any later
-cancellation. A resource failure takes precedence over job outcomes.
-The ordinary `Result` representation supports both `match` and `?`.
+The first wider map creates a pool of Linux processes. The owner grows
+it on demand to the largest width requested so far, up to 16. This is a
+single synchronous queue for the whole program. A task running a map
+cannot yield until all its jobs have finished. The worker must be a
+checked pure, terminating function. A nested map violates that effect
+contract. Each batch takes the following steps.
 
-Process workers require a single-threaded standalone executable, ordinary
-child reaping and access to the above system calls plus `pipe`, `close`
-and `exit`. The compiler, linker and executable need no C worker object
-or pthread library. Available process and descriptor limits can restrict
-pool creation. Process startup can dominate short batches. Use width one
-to request ordered local execution.
+1. The owner reserves one anonymous shared mapping of 1,048,928 bytes.
+   It holds the queue, per-worker outcomes, current job metadata, transfer
+   flags and two arrays of up to 65,536 words. Pages are touched on
+   demand. The owner creates each missing worker with a private Unix
+   socket pair and `fork`. The child closes all inherited owner endpoints
+   before announcing readiness. No job starts if any launch fails.
+2. The owner copies the current input bytes or words into the mapping.
+   A worker's private copy of the caller's stack and heap can be stale.
+   Workers receive a typed code address in the same static executable,
+   the current logical depth and a length. They read the shared snapshot
+   and write staged cells. They never dereference the caller's live views.
+3. A release store transfers ownership of a worker's job metadata and
+   failure record. A one-byte notification wakes it. The worker checks
+   the corresponding acquire load. A Linux `sendto` with `MSG_NOSIGNAL`
+   avoids a fatal broken-pipe signal. Interrupted sends and reads retry.
+4. An atomic fetch-add claims consecutive indices. A trap or `None` sets
+   the stop bit in that counter. All lower indices have already been
+   claimed. Each active worker finishes its claim and publishes a release
+   acknowledgment. The owner waits for every selected worker and checks
+   the completion flags with acquire loads before reading results.
+5. The owner selects the lowest failed index. A trap retains its original
+   code and span. Cancellation returns `Err(index)` relative to the input
+   view. Either leaves the destination untouched. A successful batch
+   copies every word into private scratch and commits the whole output.
+   A successful `parallel_try_map` returns `Ok(count)`, including `Ok(0)`.
+   Both `match` and `?` work with this ordinary `Result`.
 
-The [direct test](../tools/test_seed_parallel_native.py) compares the
-interpreter, three self-hosted stages and the stream compiler. It checks
-race ordering and exact spans at both optimization levels. Separate
-instrumented runs force the later job to signal its failure before
-the earlier job runs and inspect the destination before a trap exits.
-The test uses host-side `strace` syscall injection to exercise resource
-failures, partial launch, interrupted waits, cleanup and reaping.
+Each process has private stack, scratch, trap and floating-point state.
+A child starts on its own copy of the entry stack, even if the first
+batch ran deep in a call or on a cooperative fiber. After a job trap,
+the worker records the failure and transfers control back to the same
+clean stack to acknowledge it. Checked workers cannot own resources
+requiring cleanup during this transfer. A later trap can lose to an
+earlier cancellation, so the next batch must still be able to use
+that worker. Each call supplies a fresh depth and resets every selected
+outcome. The existing strict floating-point controls apply to each job.
+
+An allocation, handshake, send, receive or worker failure during a batch
+takes precedence over job outcomes and traps with `T0007` at the map
+expression before publication. Unexpected worker death closes the peer
+connection. Shutdown disables both directions, closes every owner
+endpoint, waits for all recorded PIDs with `wait4`, retrying interruptions,
+and unmaps shared storage. The owner performs this cleanup after a partial
+launch, on checked traps and before returning the program result.
+A final shutdown failure reports `T0007` at the last pooled map.
+A batch that was already acknowledged and committed stays committed.
+
+### Fresh processes and runtime limits
+
+The stream compiler also supports the original per-batch isolation
+policy for a single module. Use `--isolated-result` for a printed
+return value, or `--isolated` for an ordinary process exit status.
+
+```sh
+bin/c100-ir --isolated-result <examples/parallel/batch.c100 >build/isolated.ll
+llc -O=2 -filetype=obj build/isolated.ll -o build/isolated.o
+ld -static --build-id=none -e _start build/isolated.o -o build/isolated
+build/isolated
+```
+
+The isolated backend uses the same ordered claims and failure selection.
+At widths above one it creates a fresh mapping and children every time.
+A pipe gate opens only on complete startup. Every child is reaped and
+the mapping released before the destination can change. An isolation
+request never falls back to the persistent pool.
+
+Both backends need a single-threaded standalone program and ordinary
+child reaping. They link without a C frontend, pthreads or a C worker
+object. They reject maps in compiler hosts, external adapters, network
+profiles and exported libraries. This avoids forking a process with
+unknown threads or outstanding platform resources. The worker pool
+inherits process and descriptor limits. It requires Linux support for
+`mmap`, `munmap`, `fork`, `socketpair`, `read`, `sendto`, `shutdown`,
+`close`, `wait4` and `exit`. There is no timeout for a stopped worker.
+
+The standalone live VM rejects batch instructions with `E0700`.
+A static program has one immutable code generation for all workers
+until shutdown. No live replacement or unloading can race outstanding
+jobs. Supporting live maps will require retaining each submitted
+generation until its final acknowledgment or worker reap.
+
+The C100 compiler selects the runtime in `irBatchRuntime`. The queue,
+handshake and worker loops still use direct LLVM templates emitted by
+C100. Separating the ordinary C100 scheduling code from the OS bindings
+remains open. The ownership transitions in `poolRun` and `poolWorker`
+are distinct from the socket, stack transfer and process primitives.
+The implementation uses an index per claim. It does not yet select a
+width based on CPU quotas or job cost.
+
+The [direct tests](../tools/test_seed_parallel_native.py) compare the
+serial oracle, three self-hosted stages and the stream compiler. They
+exercise both policies at O0 and O2, force the later failure first,
+watch the destination before a trap, repeat 3,072 calls at changing
+widths and check descriptor and PID counts. Host-side `strace` injection
+covers resource failures, interrupted operations, partial launches and
+teardown. See the [pool measurements](../bench/pool.md) for dispatch,
+copy and geometry workloads.

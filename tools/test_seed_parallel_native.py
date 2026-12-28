@@ -208,10 +208,12 @@ def watch_output(ir, packed=False):
     # examine its first destination cell just before the parent reports
     # the trap. For each observed case, job zero writes a nonzero word.
     enter = b"i64 %request, i32 %a, i32 %b) {\nentry:\n"
-    report = b"report:\n  call void @report"
+    # Both the ordinary report and the resource-error override converge
+    # here. Inspect the caller's output even after an abnormal child exit.
+    report = b"trap:\n  %buf = alloca [36 x i8]"
     assert ir.count(enter) == ir.count(report) == 1
     ir = ir.replace(enter, enter+b"  store ptr %dst, ptr @watched\n")
-    check = b"""report:
+    check = b"""trap:
   %watched = load ptr, ptr @watched
   %first = load i64, ptr %watched
   %unchanged = icmp eq i64 %first, 0
@@ -220,7 +222,7 @@ lost:
   call void @exit(i32 99)
   unreachable
 continue:
-  call void @report"""
+  %buf = alloca [36 x i8]"""
     if packed:
         check = check.replace(b"i64", b"i8")
     return ir.replace(report, check) + b"\n@watched = internal global ptr null\n"
