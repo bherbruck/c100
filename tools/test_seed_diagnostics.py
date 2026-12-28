@@ -2,6 +2,7 @@
 import argparse
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -30,7 +31,32 @@ def compare(cli, zero):
 
     for row in json.loads((ROOT/"tests/manifest.json").read_bytes()):
         check(ROOT/"tests"/row["file"], status=int(str(row["expect"]).startswith("E")))
-    check("examples/modules.c100")
+    # Check the actual compiler, tools and library graphs, not only
+    # synthesized test strings. Preserve the project root for submodules.
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        (root/"tools").mkdir()
+        shutil.copyfile(ROOT/"tools/ieee.c100", root/"tools/ieee.c100")
+        modules = 0
+        for group in ("examples", "tools", "compiler", "tests/replay"):
+            for file in sorted((ROOT/group).rglob("*.c100")):
+                args = []
+                if file == ROOT/"tools/rounding.c100":
+                    # The checkout also contains std/, which may never
+                    # shadow the installed compiler's standard library.
+                    args = ["--root", root]
+                elif file.is_relative_to(ROOT/"examples/project"):
+                    args = ["--root", ROOT/"examples/project"]
+                check(file, *args)
+                modules += 1
+        standard = sorted((ROOT/"std").glob("*.c100"))
+        entry = root/"main.c100"
+        for lib in standard:
+            check(lib, status=1)  # The std namespace is reserved.
+            entry.write_text(f"module probe; import std.{lib.stem}; i32 main(){{return 0;}}\n")
+            check(entry)
+        assert modules >= 103 and len(standard) >= 22
+        print(f"Matched {modules} shipped inputs and {len(standard)} standard imports and shadow checks")
     check("--project", "examples/project", "--entry")
 
     with tempfile.TemporaryDirectory() as d:
