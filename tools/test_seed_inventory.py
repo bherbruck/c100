@@ -23,6 +23,93 @@ def occurrences(d):
                     g["module"], g["mandatory"]) for g in d["obligations"])
 
 
+def enum_and_cast_cases(path, compare, denied):
+    for example, kind, count in [("seed_enums", "ensures", 3),
+                                  ("callables", "cast", 1), ("cancel", "cast", 1)]:
+        here = ROOT/"examples"/(example + ".c100")
+        for data in compare(here):
+            assert [g["status"] for g in data["obligations"] if g["kind"] == kind] == ["proved"]*count
+
+    # The enum declaration, not the imported alias or its member name,
+    # determines identity. Test both equality and inequality orientations.
+    path.with_name("color.c100").write_text("module color;pub enum Hue{Red,White,Blue};")
+    path.write_text("module palette;import color;type Signal=color.Hue;"
+                    "Signal f(Signal x)#ensures(result!=x){"
+                    "if(Signal.Red!=x){return Signal.Red;}return Signal.White;}"
+                    "Signal g(Signal x)#ensures(x==result){"
+                    "if(x==Signal.Blue){return Signal.Blue;}return x;}")
+    direct, reference = compare(path, "--strict")
+    assert direct["proved"] == reference["proved"] == 4
+    def inputs(data):
+        return [v["type"] for v in data["inventory"]["formulas"]["terms"] if v.get("role") == "input"]
+    assert inputs(direct) == inputs(reference) and inputs(direct)[0]["declaration"]["module"] == "color"
+    for data in compare(path, "--timeout", "0"):
+        assert data["timeout"] and not data["proved"]
+
+    # Exhaust both exit paths, condition directions, operand orders and
+    # equality polarities against all inhabitants of a three-member type.
+    import itertools
+    grid = "module grid;enum Hue{A,B,C};\n"
+    exits = {}
+    for op, swap, eq, member in itertools.product(("==","!="), (True,False), ("==","!="), "ABC"):
+        name = f"f{len(exits)}"
+        cond = f"Hue.A{op}x" if swap else f"x{op}Hue.A"
+        grid += (f"Hue {name}(Hue x)#ensures(result{eq}x){{if({cond}){{return Hue.{member};}}"
+                 f"return Hue.{member};}}\n")
+        for branch in (True,False):
+            reachable = [x for x in "ABC" if ((x=="A") == (op=="==")) == branch]
+            exits[name,branch] = all((x==member) == (eq=="==") for x in reachable)
+    path.write_text(grid)
+    for data in compare(path, "--strict", status=1):
+        actual = {(g["function"], g["path"][-1][2]): g["status"] == "proved" for g in data["obligations"]}
+        assert actual == exits
+
+    # Excluding Red permits Green. No other input can constrain x.
+    # Check the exact failing return, since both exits share a clause.
+    head = "module stop;enum Light{Red,Green,Amber};type Signal=Light;"
+    for condition, value in [("Signal.Red!=x", "Green"), ("Signal.Red==y", "Green"),
+                              ("Signal.Red==x", "Red")]:
+        source = (head + "Light next(Light x,Signal y)#ensures(result!=x){if(" + condition +
+                  "){return Light." + value + ";}return Light.Amber;}"
+                  "i32 main(){auto z=next(Light." + value + ",Signal.Red);return 0;}")
+        denied(source, "ensures", b"T0005")
+        for data in compare(path, "--strict", status=1):
+            first = next(g for g in data["obligations"] if g["exit"]["site"]["start"] == source.index("return"))
+            assert first["enforcement"] == "blocked"
+    for write in ("x=Signal.Green;", "auto p=&mut x;*p=Signal.Green;"):
+        denied(head + "void f(Light x){if(x==Light.Red){" + write + "#check(x!=Light.Green);}}"
+               "i32 main(){f(Signal.Red);return 0;}", "check", b"T0003")
+
+    # Unknown match payloads cover their full source interval. Check all
+    # 64 pairs of integer widths and signs against mathematical endpoints.
+    ranges = {}
+    for bits in (8, 16, 32, 64):
+        ranges[f"u{bits}"] = (0, (1 << bits)-1)
+        ranges[f"i{bits}"] = (-(1 << (bits-1)), (1 << (bits-1))-1)
+    cases = "module pairs;\n"
+    expected = {}
+    for src, (lo, hi) in ranges.items():
+        for dst, (low, high) in ranges.items():
+            name = f"f{len(expected)}"
+            expected[name] = low <= lo and hi <= high
+            cases += (f"{dst} {name}(Option<{src}> x){{match(x){{Some(v)=>{{return cast<{dst}>(v);}}"
+                      "None=>{return 0;}}}\n")
+    path.write_text(cases)
+    for data in compare(path, "--strict", status=1):
+        goals = data["obligations"]
+        assert len(goals) == len(expected)
+        assert all(g["kind"] == "cast" for g in goals)
+        assert {g["function"]: g["status"] == "proved" for g in goals} == expected
+
+    denied("module conv;i32 main(){u16 x=256;auto f=fn[x]()->u8{return cast<u8>(x);};"
+           "auto z=f();return 0;}", "cast", b"T0009")
+    denied("module conv;u8 f(Option<i16> n){match(n){Some(x)=>{return cast<u8>(x);}None=>{return 0;}}}"
+           "i32 main(){auto z=f(Some(-1));return 0;}", "cast", b"T0009")
+    # A safe outer conversion cannot consume an overflow in its operand.
+    denied("module conv;u32 f(Option<u8> n){match(n){Some(x)=>{return cast<u32>(x+1);}None=>{return 0;}}}"
+           "i32 main(){auto z=f(Some(255));return 0;}", "overflow", b"T0001")
+
+
 def tagged_records(path, cli, zero, compare):
     from test_semantic_cache import TAGGED
 
@@ -373,6 +460,7 @@ def exercise(folder, cli, zero):
                        and (g["start"], g["end"]) == site
                        for g in result["obligations"]), (kind, site, source)
 
+    enum_and_cast_cases(path, compare, denied)
     denied(nested.replace("view(b,1,2)", "view(b,1,3)"), "view bounds", b"T0006")
     denied(nested.replace("c[0]", "c[1]"), "index bounds", b"T0006")
     for stmt, kind, trap in [
