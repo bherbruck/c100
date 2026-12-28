@@ -881,6 +881,16 @@ budget. These options can be combined. Positive time budgets and text
 output are unavailable. The ordinary inventory keeps runtime guards
 on optional unknowns. It does not issue a certificate.
 
+Entry proofs include the graph revision, source filenames and file-relative
+byte spans, including failures inside imported modules. A strict report
+lists up to 100 blocked diagnostics and specialization notes. This limit
+does not cap the obligation count. If source checking or a mandatory
+proof fails before inventory generation, the JSON contains diagnostics
+without an inventory. The bootstrap can also supply partial obligation
+counts in this case. A lock authenticates dependencies only. Both entry
+proofs and coverage scans reject C imports with `E0600`, even with a
+valid lock.
+
 For a locked entry use `--locked PINS` with the directory from
 `lock --project DIR --entry -o PINS`. The coverage command instead
 uses the suite pins from `lock --project DIR -o PINS`. Every test root

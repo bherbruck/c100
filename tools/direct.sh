@@ -769,7 +769,7 @@ entry_proof_pass() {
         [ -f "$pin" ] && [ ! -L "$pin" ] || exit 2
         locked=1
     fi
-    compile --prove-entry "$locked" "$proof_options" || {
+    compile --prove-entry "$locked" "$proof_options" "$source" "$root" "$bin/.." || {
         if [ "$?" = 1 ]; then printf '\003'; fi
         exit 2
     }

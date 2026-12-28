@@ -272,11 +272,14 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
         end = end-base;
     }
     if (code<0 && evaluating() && jobGet(TRACE_LIMIT)>0) { traceFinish(false,-code,begin,end); }
-    if (io_mode()==CHECK_JSON && code>0) { checkJson(code,begin,end,id,limit,requested,note); }
-    if (!editorProject() && (inventoryMode() || certificateCoverage())) {
-        coverageFailure(code,begin,end,id,limit,requested,note);
+    if ((io_mode()==CHECK_JSON || namedEntry()) && code>0) {
+        checkJson(code,begin,end,id,limit,requested,note);
+    } else {
+        if (!editorProject() && (inventoryMode() || certificateCoverage())) {
+            coverageFailure(code,begin,end,id,limit,requested,note);
+        }
     }
-    if (code==200) {
+    if (code==200 && !namedEntry()) {
         save(SPILLS,0);
         if (id!=0 && !editorProject()) {
             capacityMessage(id,limit,requested,true);
@@ -15644,9 +15647,9 @@ void checkImport(i32 first, i32 s, i32 ty, i32 count) {
     // A supplied pin authenticates the graph, not an implementation
     // of a foreign function. Keep the file proof policy independent
     // of whether the launcher needed to generate a private lock.
-    if (proofDiagnostic()) { set(VM_FRAME,1,1); }
+    if (proofDiagnostic() || namedEntry()) { set(VM_FRAME,jsonTable()+1,1); }
     if (proofDiagnostic() || io_mode()==ISSUE_PROJECT || io_mode()==ISSUE_PINNED ||
-        io_mode()==CERT_LEMMAS || (io_mode()>=INV_NORMAL && io_mode()<=INV_EXPIRED) ||
+        io_mode()==CERT_LEMMAS || inventoryMode() || certificateCoverage() ||
         io_host() != 0 || (!checkingOnly() && !writingC() && !importStream())) {
         fail(600,start(first),finish(at()-1));
     }
@@ -21739,11 +21742,18 @@ bool proofDiagnostic() { return io_mode()==CHECK_JSON && io_async(-2,0)>=52 && i
 // source check still runs first. Neither variant can attest success.
 bool guardDiagnostic() { return io_mode()==CHECK_JSON && (io_async(-2,0)==65 || io_async(-2,0)==67); }
 
+// Raw entry reports have only the lock and option bytes. Named
+// reports add the same three validated display fields as file proofs.
+// Keep dependency metadata above the inventory's last sorting buffer.
+bool namedEntry() { return io_mode()==PROVE_ENTRY && io_async(-2,-2)>4; }
+i32 jsonTable() { if (namedEntry()) { return 326000; } return 0; }
+i32 jsonNames() { if (namedEntry()) { return 4; } return 2; }
+
 bool jsonArgs() {
     i32 size=io_async(-2,-2);
     if (size<8 || io_async(-2,1)!=0 || io_async(-2,0)<48 ||
         (io_async(-2,0)>53 && !certificateDiagnostic() && !guardDiagnostic())) { return false; }
-    i32 i=2;
+    i32 i=jsonNames();
     i32 fields=0;
     while (i<size) {
         i32 c=io_async(-2,i);
@@ -21784,14 +21794,15 @@ void jsonChar(i32 c) {
 // Save the requesting module path before lexing the dependency, so
 // lexical failures have the same file attribution as semantic ones.
 void jsonDependency(i32 base,ModulePath path) {
-    i32 i=io_get(VM_FRAME,0)+1;
-    set(VM_FRAME,0,i);
-    set(VM_FRAME,3*i,base);
-    set(VM_FRAME,3*i+1,path.first);
-    set(VM_FRAME,3*i+2,path.last);
+    i32 table=jsonTable();
+    i32 i=io_get(VM_FRAME,table)+1;
+    set(VM_FRAME,table,i);
+    set(VM_FRAME,table+3*i,base);
+    set(VM_FRAME,table+3*i+1,path.first);
+    set(VM_FRAME,table+3*i+2,path.last);
     // The first token of the next lexed module. Up to 1,023
     // dependencies, disjoint from the diagnostic path triples.
-    set(VM_FRAME,4096+i,reg(LEX_NEXT));
+    set(VM_FRAME,table+4096+i,reg(LEX_NEXT));
 }
 
 // Plain check --json only. A concrete body's copied declaration points
@@ -21827,7 +21838,7 @@ void jsonCopyPath(i32 t,i32 last,i32 dst) {
         part=1;
         if (t!=last && word(t,115116100,0)==1) { part=2; }
     }
-    i32 p=2;
+    i32 p=jsonNames();
     while (part>0) {
         if (io_async(-2,p)==0) { part=part-1; }
         p=p+1;
@@ -21851,11 +21862,12 @@ void jsonCopyPath(i32 t,i32 last,i32 dst) {
 }
 
 i32 jsonPathBytes(i32 begin,i32 dst) {
-    i32 item=io_get(VM_FRAME,0);
-    while (item>0 && io_get(VM_FRAME,3*item)>begin) { item=item-1; }
+    i32 table=jsonTable();
+    i32 item=io_get(VM_FRAME,table);
+    while (item>0 && io_get(VM_FRAME,table+3*item)>begin) { item=item-1; }
     if (item==0) { jsonCopyPath(0,0,dst); return 0; }
-    jsonCopyPath(io_get(VM_FRAME,3*item+1),io_get(VM_FRAME,3*item+2),dst);
-    return io_get(VM_FRAME,3*item);
+    jsonCopyPath(io_get(VM_FRAME,table+3*item+1),io_get(VM_FRAME,table+3*item+2),dst);
+    return io_get(VM_FRAME,table+3*item);
 }
 
 i32 jsonPath(i32 begin) {
@@ -22025,7 +22037,7 @@ void jsonMessage(i32 code) {
     if (code==400) { /* Type or signature mismatch */ irChars(84121112); irChars(101032111); irChars(114032115); irChars(105103110); irChars(97116117); irChars(114101032); irChars(109105115); irChars(109097116); irChars(99104000); return; }
     if (code==401) { /* Value outside the target type */ irChars(86097108); irChars(117101032); irChars(111117116); irChars(115105100); irChars(101032116); irChars(104101032); irChars(116097114); irChars(103101116); irChars(32116121); irChars(112101000); return; }
     if (code==500) { /* Ownership or borrowing violation */ irChars(79119110); irChars(101114115); irChars(104105112); irChars(32111114); irChars(32098111); irChars(114114111); irChars(119105110); irChars(103032118); irChars(105111108); irChars(97116105); irChars(111110000); return; }
-    if (code==600 && proofDiagnostic() && io_get(VM_FRAME,1)!=0) {
+    if (code==600 && (proofDiagnostic() || namedEntry()) && io_get(VM_FRAME,jsonTable()+1)!=0) {
         /* C imports require build --c-imports ADAPTER.c */ irText5(8352430730486894659,2363205971229636896,7159233596335225570,2371096374295622829,7159960540965528129);
         return;
     }
@@ -22153,8 +22165,9 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Accurac
     if (code==100) {
         i32 n=1;
         i32 parseEnd=io_read(-2);
-        while (n<=io_get(VM_FRAME,0)) {
-            i32 base=io_get(VM_FRAME,3*n);
+        i32 table=jsonTable();
+        while (n<=io_get(VM_FRAME,table)) {
+            i32 base=io_get(VM_FRAME,table+3*n);
             if (base>begin) { parseEnd=base-1; break; }
             n=n+1;
         }
@@ -22171,7 +22184,7 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Accurac
         jsonTypeError(begin,end,context);
     } else {
         if ((code==100 || (code==200 && id==0 && io_read(begin)==35)) &&
-            reg(RETRY_SYNTAX)>0 && reg(DEPTH)<=8 && io_async(-2,0)<=51) {
+            reg(RETRY_SYNTAX)>0 && reg(DEPTH)<=8 && jsonDiscovery()) {
             jsonSyntaxErrors(code,begin,end);
         } else { jsonDiagnostic(code,begin,end,id,limit,requested,note,0); }
     }
@@ -25437,7 +25450,7 @@ void ivPrintIssue(IvIssue issue) {
 }
 
 void ivDiagnostics() {
-    if (!ivNamedReport() || iv(IV_BLOCK)==0) { return; }
+    if ((!ivNamedReport() && !namedEntry()) || iv(IV_BLOCK)==0) { return; }
     i32 n=0;
     i32 noted=0;
     i32 i=1;
@@ -27340,11 +27353,13 @@ void docRender() {
 
 bool docRequest() {
     i32 n=io_async(-2,-2);
-    if (io_read(-2)>4194304 || n<2 || n>264 || io_async(-2,1)!=0 ||
+    if (io_read(-2)>4194304 || n<2 || io_async(-2,1)!=0 ||
         (io_async(-2,0)!=48 && io_async(-2,0)!=49)) { return false; }
     if (io_mode()==PROVE_ENTRY) {
-        return n==4 && io_async(-2,2)>=48 && io_async(-2,2)<=54;
+        return n>=4 && io_async(-2,2)>=48 && io_async(-2,2)<=54 &&
+               io_async(-2,3)==0 && (n==4 || jsonArgs());
     }
+    if (n>264) { return false; }
     if (catalogueMode()) { return true; }
     if (n==2) { return io_mode()==DOC_GRAPH; }
     if (n<10) { return false; }
@@ -28113,7 +28128,7 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
             if (offset < 0) { fail(-offset, start(clause), finish(resume - 1)); }
             i32 scope = reg(SCOPE);
             if (m==1 && editorProject()) { editorEdge(offset,start(clause),finish(resume-1)); }
-            if (io_mode()==CHECK_JSON) { jsonDependency(offset,path); }
+            if (io_mode()==CHECK_JSON || namedEntry()) { jsonDependency(offset,path); }
             if (editorOverlay()) { editorDependency(offset,path); }
             child = lex(offset);
             if (bindingIndex() || (io_mode()==NAV_PROJECT && editorOverlay())) { navStart(child); }
@@ -50353,7 +50368,12 @@ void irStream15() {
     //|  unreachable
     //|source:
     //|  %channel = load i32, ptr @interface
-    //|  %delivered = icmp eq i32 %channel, 131
+    //|  %json = icmp eq i32 %channel, 131
+    //|  %entry = icmp eq i32 %channel, 128
+    //|  %args = load i32, ptr @task_source
+    //|  %names = icmp ugt i32 %args, 4
+    //|  %named = and i1 %entry, %names
+    //|  %delivered = or i1 %json, %named
     //|  br i1 %delivered, label %reported, label %plain
     //|reported:
     //|  call void @exit(i32 1)
@@ -50365,8 +50385,9 @@ void irStream15() {
     irBlob(7606736968602745539,9262979363894222703,16456686041427076196,8319596613582465378,14082584115457386337,7306916068957083522,7019252114001925787,12393509201223052903,13866192618728687521,7326075801967075462,8751376025174566501,7042571135722103923);
     irBlob(16674970040635877240,7186758444725364705,9131665284132682360,16006493987088067963,6917077945255145760,11859007565724086960,12119785335940501247,13790692111597363091,8317988427071579146,8337412374324027749,15529189348307334252,8421575840137053639);
     irBlob(8247620834917969257,7308613720978158691,17349194470468388769,14082584159604335221,8405810971807093514,16457687455846379958,16456686046947798896,9454243297519348834,3544387616775878196,7089062490400592808,7305808869231626943,10295947204792584097);
-    irBlob(7244027658614642366,13246955576766416013,7262044723404246382,12065295801736938637,9946928269814883484,18421010697239177072,10639808135532296398,774445831440206559,8469422103057567600,3567628738011295114,8109575161354072293,8325860624583521447);
-    irBlob(3198369794481906789,3833833443103357122,10006879247639129139,11817105582278,0,0,0,0,0,0,0,0);
+    irBlob(7676373222842209982,10191285139286897523,8756581556320153986,3567569361501070313,16317499955785381938,8030867477279063694,7881702353074877045,13953124058229142373,7020697347017569127,9628870158731293293,753057083161489017,12072290823309190279);
+    irBlob(7881702519489129118,7244819062139062962,8114189777624926875,7249853601953781391,10139494810262999969,7549874518192828704,11643651597992419937,7179702672403558023,10653037204504494959,3582178816116326308,16460344812467086880,4048798471625565281);
+    irBlob(3585476851787924276,7089062490400592808,2751,0,0,0,0,0,0,0,0,0);
     /* }\n */ irChars(125010000);
 }
 
