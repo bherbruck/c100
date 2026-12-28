@@ -87,6 +87,126 @@ quit
     return count
 
 
+def tagged(exe, source, tools):
+    # A nested error is wider than the original success and narrower than
+    # the next one. Both match orders, mutable copies, early return during
+    # an addition and a failing postcondition exercise the guest stack.
+    program = """module tagged;
+type Small = Result<i32,Option<i32>>;
+#terminates i32 base(){
+    Result<i32,bool> r=Ok(40);
+    match(r){
+        Ok(x)=>{#prove(x==40);return x;}
+        Err(e)=>{#prove(false);return 0;}
+    }
+}
+Small fetch(i32 n){
+    if(n<0){return Err(Some(n));}
+    if(n==0){return Err(None);}
+    return Ok(n+base());
+}
+Result<Option<Option<i32>>,Option<i32>> widen(i32 n){
+    return Ok(Some(Some(1+fetch(n)?)));
+}
+Small narrow(i32 n){
+    auto saved=widen(n)?;
+    auto copy=saved;
+    saved=None;
+    match(copy){
+        None=>{return Err(None);}
+        Some(o)=>{match(o){Some(x)=>{return Ok(x);}None=>{return Err(None);}}}
+    }
+}
+i32 tick(i32 n){
+    match(narrow(n)){
+        Err(e)=>{match(e){None=>{return 1;}Some(x)=>{return x;}}}
+        Ok(x)=>{return x;}
+    }
+}
+Option<i32> early(Option<i32> r,bool good) #ensures(good){
+    good=false;
+    return Some(2+r?+1/0);
+}
+i32 guard(bool good){
+    match(early(None,good)){Some(x)=>{return x;}None=>{return 42;}}
+}
+i32 read(Option<i32> o){match(o){Some(x)=>{return x;}None=>{return 0;}}}
+i32 main(){return tick(1);}
+"""
+    source.write_text(program)
+    commands = """call main
+call tick -8
+call tick 0
+call tick 1
+call tick 2147483647
+call guard true
+call guard false
+call read 1
+call fetch 9
+quit
+"""
+    log = source.with_suffix(".tag-trace")
+    results = batch([shutil.which("strace"), "-f", "-qq", "-e", "trace=execveat",
+                     "-o", log, *native(exe, source, tools)], commands)
+    assert results[0]["native"]
+    # One startup probe and seven native calls, including both traps.
+    # Commands with tagged parameters or results never execute an image.
+    assert log.read_text().count('["live"], NULL, AT_EMPTY_PATH') == 8
+    assert results[1:] == batch([exe, "--live", source], commands)[1:], results
+    assert [r.get("value") for r in results[1:7]] == [42, -8, 1, 42, None, 42]
+    assert results[5]["trap"] == "T0001" and results[7]["trap"] == "T0005"
+    assert all(r["error"] == "invalid scalar arguments" for r in results[8:])
+
+    # Pin the scalar entry by handle. A failed proof or changed ABI leaves
+    # the prior checked revision, native code and step state intact.
+    with subprocess.Popen(native(exe, source, tools), stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, env=ENV) as proc:
+        def query(line=None):
+            if line:
+                print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        try:
+            initial = query()
+            handle = query("handle tick")["handle"]
+            assert query("step "+handle)["value"] == 1
+            source.write_text(program.replace("Ok(40)", "Ok(41)"))
+            rejected = query("reload 1")
+            assert rejected["diagnostics"][0]["code"] == "E0700", rejected
+            assert query("status") == initial and query("call main")["value"] == 42
+            changed = program.replace("read(Option<i32>", "read(Option<Option<i32>>")
+            source.write_text(changed.replace("return x;}None=>{return 0;", "return -1;}None=>{return 0;"))
+            assert query("reload 1")["error"] == "incompatible interface"
+            assert query("status") == initial
+            # Insert another tag in the body, recompile only this producer
+            # and keep consumers and declaration-relative trap sites.
+            changed = program.replace("return Ok(n+base());",
+                                      "Option<bool> temp=Some(true);return Ok(n+base()+1);")
+            source.write_text(changed)
+            info = query("reload 1")
+            assert info["revision"] == 2 and info["native_emitted"] == 1, info
+            assert info["native_reused"] == 8 and info["proof_reused"] == 0
+            assert query("step "+handle)["value"] == 43
+            assert query("call tick -9")["value"] == -9
+            trap = query("call guard false")
+            assert trap["trap"] == "T0005" and trap["start"] == changed.index("#ensures")
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    # Three cells per local exhaust the guest stack before 512 frames.
+    slots = "".join(f"Option<Option<i32>> a{i}=None;" for i in range(173))
+    source.write_text("module limited;i32 dive(i32 n){" + slots +
+                      "if(n==0){return 0;}return dive(n-1);}")
+    commands = "call dive 511\nquit\n"
+    result = batch(native(exe, source, tools), commands)
+    assert result[1:] == batch([exe, "--live", source], commands)[1:], result
+    assert result[1]["trap"] == "T0010"
+
+
 @contextmanager
 def limit_fds(pid, limit):
     previous = resource.prlimit(pid, resource.RLIMIT_NOFILE)
@@ -435,7 +555,7 @@ i32 main(){return tick(13);}
                          "vm", *grants], "call main\nquit\n")
         return replies[1]
 
-    # The initial scalar gate must traverse past the first module's EOF.
+    # The initial native gate must traverse past the first module's EOF.
     leaf.write_text(template+"struct Hidden { i32 x; };")
     issue()
     assert cold()["value"] == 42
@@ -507,6 +627,20 @@ i32 main(){return tick(13);}
     assert record.count("-filetype=obj") == record.count("-static") == 4
     assert record.count('"/proc/self/fd/3"') == 3
 
+    # A root client can consume a tagged value across an import, while
+    # the live packet still sees just the scalar entry point.
+    entry.write_text("""module root; import leaf;
+Option<i32> run(i32 n){return Some(1+leaf.find(n)?);}
+i32 main(){match(run(40)){Some(x)=>{return x;}None=>{return -1;}}}
+""")
+    leaf.write_text("""module leaf;
+pub type Found=Option<i32>;
+pub Found find(i32 n){if(n<0){return None;}return Some(n+1);}
+""")
+    issue()
+    opened, result = batch(args, "call main\nquit\n")
+    assert opened["native_emitted"] == 3 and result == cold() and result["value"] == 42
+
 
 def missing_patch(module, folder, tools):
     # Simulate a successful compiler process that wrote no patch. GNU ld
@@ -540,6 +674,7 @@ skip:
 def exercise(exe, folder, tools):
     source = folder / "hot $ file.c100"
     count = differential(exe, source, tools)
+    tagged(exe, source, tools)
     replace(exe, source, tools)
     failures(exe, source, tools)
     trace(exe, source, tools)

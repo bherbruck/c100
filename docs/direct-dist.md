@@ -534,9 +534,11 @@ redirected or malformed evidence prevents publication. The previous
 revision and handles stay available. Changes to files between reloads
 do not revoke an already published revision.
 
-For [native scalar live execution](seed-live-native.md), launch
+For [native live execution](seed-live-native.md), launch
 `bin/c100 live FILE --native /absolute/llc /absolute/ld` with regular
-executables. Add `--require-cert NAME CERT` to replay evidence at startup
+executables. Calls from the command line accept scalars. Internal calls
+can also pass and return nested `Option` and `Result` values.
+Add `--require-cert NAME CERT` to replay evidence at startup
 and on each reload before invoking the backend or linker. This also
 checks changes to the certificate alone. A compatible body edit compiles changed functions, reuses
 unchanged machine code and links a new static image. Edits outside all

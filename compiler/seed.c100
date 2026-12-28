@@ -972,6 +972,10 @@ i32 internTag(i32 a, i32 b, i32 t) {
     if (interpreting()) {
         vmType(a,t);
         if (b != 0) { vmType(b,t); }
+        if (liveMode() && liveNative()) {
+            nativeValue(a,t);
+            if (b != 0) { nativeValue(b,t); }
+        }
     }
     if (irMode() && (!irPayload(a) || (b != 0 && !irPayload(b)))) { reject(700,t); }
     i32 bucket = BUCKETS + (a % 16384 * 257 + b % 16384) % 16384;
@@ -10044,6 +10048,71 @@ void nativeTransfer(i32 dst,i32 src) {
     /* call void @copy(ptr  */ irText3(7265361395332100323,8421911412870799392,4210); irRef(dst); /* , ptr  */ irText(1130358378540); irRef(src); /* )\n */ irText(1321);
 }
 
+// internTag checks each payload edge once. Never expand a shared
+// type graph while lowering copies of its checked, fixed-width layout.
+void nativeValue(i32 ty,i32 t) {
+    if (!tagged(ty)) { nativeScalar(ty,t); }
+}
+
+void nativeWords(i32 offset,i32 width,bool load,i32 t) {
+    i32 i = 0;
+    while (i < width) {
+        if (load) { nativeTransfer(nativePush(t),nativeSlot(offset+i)); }
+        else { nativeTransfer(nativeSlot(offset+width-1-i),nativePop()); }
+        i = i+1;
+    }
+}
+
+void nativeDrop(i32 count) {
+    while (count > 0) {
+        i32 ignored = nativePop();
+        count = count-1;
+    }
+}
+
+// A constructor extends the top operand in place. A propagated error
+// instead fills the reserved result slot. Zero unused payload cells.
+void nativeTag(i32 offset,i32 used,i32 width,bool positive,i32 t) {
+    while (used < width) {
+        i32 dst = 0;
+        if (offset < 0) { dst = nativePush(t); }
+        else { dst = nativeSlot(offset+used); }
+        /* store i64  */ irText2(3777857109205187187,32);
+        if (positive && used == width-1) { irByte(49); } else { irByte(48); }
+        /* , ptr  */ irText(1130358378540); irRef(dst); irByte(10);
+        used = used+1;
+    }
+}
+
+void nativePC(i32 pc) {
+    /* br label %pc */ irText2(2367089200400447842,1636389); irNum(pc); irByte(10);
+}
+
+void nativeTry(i32 pc,i32 s,i32 t) {
+    i32 payload = vmWidth(valueType(io_get(LEFT,t)))-1;
+    i32 flag = irReadCell(nativePop(),BOOL);
+    i32 pass = irFresh();
+    i32 early = irFresh();
+    irBranch(flag,pass,early);
+    irLabel(pass);
+    nativeDrop(payload-vmWidth(valueType(t)));
+    nativePC(pc+1);
+    irLabel(early);
+    // Preserve the error payload across a change in success width.
+    // Discard all partially evaluated operands and run the postconditions.
+    i32 ty = io_get(SYMBOL,s);
+    i32 offset = io_get(VM_SIZE,s+1)*2;
+    i32 used = 0;
+    if (errorType(ty) != 0) { used = vmWidth(errorType(ty)); }
+    nativeDrop(payload-used);
+    nativeWords(offset,used,false,t);
+    nativeTag(offset,used,vmWidth(ty),false,t);
+    i32 top = irFresh();
+    irDef(top); /* add i32 %base,  */ irText2(2684367060839510625,1111536496866); irNum(io_get(VM_SIZE,s)); irByte(10);
+    /* store i32  */ irText2(3632053071269067379,32); irRef(top); /* , ptr @sp\n */ irText2(8135472382226468908,10);
+    nativePC(io_get(VM_END,s));
+}
+
 void nativeMath(i32 op,i32 t) {
     i32 ty = valueType(t);
     nativeScalar(ty,t);
@@ -10072,11 +10141,15 @@ void nativeBranch(i32 pc,i32 op,i32 arg,i32 t) {
     i32 flag = irReadCell(nativePop(),BOOL);
     if (op >= VM_GUARD) {
         irGuard(flag,op-VM_GUARD,start(t),finish(arg));
-        /* br label %pc */ irText2(2367089200400447842,1636389); irNum(pc+1); irByte(10);
+        nativePC(pc+1);
         return;
     }
     /* br i1  */ irText(1112885705058); irRef(flag); /* , label % */ irText(2684623863781462060);
-    if (op == VM_FALSE) {
+    if (op == VM_NEGATIVE) {
+        /* pc */ irText(12784); irNum(arg); /* , label %pc */ irText2(2684623863781462060,12784); irNum(pc+1); irByte(10);
+        return;
+    }
+    if (op == VM_FALSE || op == VM_POSITIVE) {
         /* pc */ irText(12784); irNum(pc+1); /* , label %pc */ irText2(2684623863781462060,12784); irNum(arg); irByte(10);
         return;
     }
@@ -10088,7 +10161,7 @@ void nativeBranch(i32 pc,i32 op,i32 arg,i32 t) {
     /* \nkeep */ irText(30278251914); irNum(pc); /* :\n */ irText(1338);
     // Restore the decisive left operand for the short-circuit edge.
     irWriteCell(nativePush(t),BOOL,flag);
-    /* br label %pc */ irText2(2367089200400447842,1636389); irNum(arg); irByte(10);
+    nativePC(arg);
 }
 
 void nativeInstruction(i32 pc) {
@@ -10100,12 +10173,13 @@ void nativeInstruction(i32 pc) {
     if (op == VM_RETURN) {
         /* store i32 %base, ptr @sp\n */ irText3(3632053071269067379,8088661946212586144,47859760642420);
         if (io_get(SYMBOL,arg) != VOID) {
-            nativeTransfer(nativePush(t),nativeSlot(io_get(VM_SIZE,arg+1)*2));
+            nativeWords(io_get(VM_SIZE,arg+1)*2,vmWidth(io_get(SYMBOL,arg)),true,t);
         }
         /* store i32 %prior, ptr @owner\n */ irText4(3632053071269067379,2331118026824094368,7340268691421706864,1394);
         /* ret void\n */ irText(777336576280441586); return;
     }
-    if (op == VM_FALSE || op == VM_LOGIC || op >= VM_GUARD) {
+    if (op == VM_TRY) { nativeTry(pc,arg,t); return; }
+    if (op == VM_FALSE || op == VM_LOGIC || op == VM_POSITIVE || op == VM_NEGATIVE || op >= VM_GUARD) {
         nativeBranch(pc,op,arg,t);
         return;
     }
@@ -10118,11 +10192,16 @@ void nativeInstruction(i32 pc) {
         irMagnitude(n.size); /* , ptr  */ irText(1130358378540); irRef(addr); irByte(10);
     }
     if (op == VM_LOAD || op == VM_STORE) {
-        nativeScalar(valueType(t),t);
-        i32 cellPtr = nativeSlot(arg);
-        if (op == VM_LOAD) { nativeTransfer(nativePush(t),cellPtr); }
-        else { nativeTransfer(cellPtr,nativePop()); }
+        nativeValue(valueType(t),t);
+        nativeWords(arg,vmWidth(valueType(t)),op == VM_LOAD,t);
     }
+    if (op == VM_TAG) { nativeTag(-1,arg,vmWidth(valueType(t)),positiveTag(kind(t)),t); }
+    if (op == VM_BIND) {
+        i32 width = vmWidth(valueType(t));
+        nativeDrop(arg-width);
+        nativeWords(io_get(VM_ADDR,t),width,false,t);
+    }
+    if (op == VM_DROP) { nativeDrop(arg); }
     if (op == VM_UNARY || op == VM_BINARY) { nativeMath(op,t); }
     if (op == VM_CALL) {
         // One declaration per unchanged dependency, including calls to
@@ -10132,19 +10211,19 @@ void nativeInstruction(i32 pc) {
     }
     if (op == VM_JUMP) { next = arg; }
     if (op == VM_POST) { next = io_get(VM_END,arg); }
-    if (op < VM_LITERAL || op > VM_RETURN) { reject(700,t); }
-    /* br label %pc */ irText2(2367089200400447842,1636389); irNum(next); irByte(10);
+    if (op < VM_LITERAL || (op > VM_RETURN && (op < VM_TAG || op > VM_DROP))) { reject(700,t); }
+    nativePC(next);
 }
 
 void nativeFunction(i32 s) {
     i32 count = io_get(ARITY,s);
-    if (count > 64 || count != io_get(VM_SIZE,s+1)) { reject(700,s); }
+    if (count > 64) { reject(700,s); }
     i32 ty = io_get(SYMBOL,s);
-    if (ty != VOID) { nativeScalar(ty,s); }
+    if (ty != VOID) { nativeValue(ty,s); }
     i32 p = firstType(s);
     i32 i = 0;
     while (i < count) {
-        nativeScalar(bindingType(typeEnd(p)+1),p);
+        nativeValue(bindingType(typeEnd(p)+1),p);
         p = nextType(p);
         i = i+1;
     }
@@ -10161,11 +10240,11 @@ void nativeFunction(i32 s) {
     /* , i32  */ irText(1113042079788); irNum(finish(io_get(VALUE,s+1))-reg(SOURCE_BASE)); /* )\n */ irText(1321);
     /* %next = add i32 %depth, 1\n */ irText3(7007870431929136933,7226731021455602276,5846115356063845);
     /* store i32 %prior, ptr @owner\n */ irText4(3632053071269067379,2331118026824094368,7340268691421706864,1394);
-    /* %base = call i32 @enter(i32  */ irText4(7151985615967908133,4629922099863696993,3632053349609453413,32); irNum(count); /* , i32  */ irText(1113042079788); irNum(io_get(VM_SIZE,s));
+    /* %base = call i32 @enter(i32  */ irText4(7151985615967908133,4629922099863696993,3632053349609453413,32); irNum(io_get(VM_SIZE,s+1)); /* , i32  */ irText(1113042079788); irNum(io_get(VM_SIZE,s));
     /* , i32 %a, i32 %b)\n */ irText2(3225304123913687084,744089177033602208);
     /* store i32  */ irText2(3632053071269067379,32); irNum(id); /* , ptr @owner\n */ irText2(8637623740678279212,22852334);
     i32 pc = io_get(VM_ADDR,s);
-    /* br label %pc */ irText2(2367089200400447842,1636389); irNum(pc); irByte(10);
+    nativePC(pc);
     while (io_get(VM_OP,pc) != VM_RETURN) {
         nativeInstruction(pc);
         pc = pc+1;
@@ -10175,7 +10254,15 @@ void nativeFunction(i32 s) {
     /* }\n */ irText(1405);
 }
 
+// Only scalar signatures fit the live protocol packet. Every tag
+// takes at least two cells, so argument count equals width iff all
+// arguments are scalar. liveTarget also checks this before exec.
+bool nativeCallable(i32 s) {
+    return !tagged(io_get(SYMBOL,s)) && io_get(ARITY,s) == io_get(VM_SIZE,s+1);
+}
+
 void nativeEntry(i32 s,i32 id) {
+    if (!nativeCallable(s)) { return; }
     i32 ty = io_get(SYMBOL,s);
     /* run */ irText(1817330); irNum(id); /* :\ncall void @arguments(i32  */ irText3(8064965510249891130,7920599836658250345,2334218426009859941); irNum(io_get(ARITY,s)); /* )\n */ irText(1321);
     // The VM wraps every call in two synthetic instructions.
@@ -10260,13 +10347,14 @@ i32 nativePlan(i32 count,bool patch) {
 
 void nativeGeneration() {
     // Check through every module EOF, including unused declarations in
-    // imports. A cached object must never bypass the scalar profile.
+    // imports. A cached object must never bypass the native profile.
     i32 end=reg(LEX_NEXT);
     if (liveProject()) { end=io_get(VM_FRAME,LIVE_GRAPH_END); }
     i32 i = 1;
     while (i<end) {
         i32 k = kind(i);
-        if (k == FN || k == ENUM || k == STRUCT || k == TYPE || k == 91 || k == 93 ||
+        if (k == TYPE && !tagSpelling(i+3)) { reject(700,i); }
+        if (k == FN || k == ENUM || k == STRUCT || k == 91 || k == 93 ||
             k == DECIMAL || floatType(k) || sliceKeyword(k) || viewKeyword(k)) { reject(700,i); }
         i = i+1;
     }
@@ -10307,7 +10395,9 @@ void nativeGeneration() {
     nativeDispatch();
     i = 0;
     while (i < count) {
-        /* i32  */ irText(67934697); irNum(i+1); /* , label %run */ irText2(2684623863781462060,1817330); irNum(i+1); irByte(10);
+        if (nativeCallable(io_get(VM_FRAME,LIVE_NAMES+i))) {
+            /* i32  */ irText(67934697); irNum(i+1); /* , label %run */ irText2(2684623863781462060,1817330); irNum(i+1); irByte(10);
+        }
         i = i+1;
     }
     /* ]\n */ irText(1373);

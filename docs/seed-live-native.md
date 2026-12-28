@@ -41,19 +41,39 @@ uses the same line protocol, revision check and interface rules.
 ## Scope and safety
 
 This profile accepts a synchronous file or project with integer and
-Boolean functions, void results, scalar constants, casts, loops, direct
-calls, contracts and ordinary proof checks. Each function may have up to
-64 arguments. No main function is required. Imports require project
-mode. Every reachable module must fit this profile. Arrays, pointers,
-tasks, callbacks, generics, tagged values, aggregate types, floating
-point and foreign code are outside this profile.
+Boolean values, void results, scalar constants, casts, loops, direct
+calls, contracts and ordinary proof checks. Internal calls can also pass
+and return nested `Option` and `Result` values over integers and Booleans.
+Use the types inline or define a direct alias such as
+`type Answer = Result<i32,bool>;`. Constructors, copies, pattern bindings,
+`match` and `?` all run in native code.
+
+The live command packet carries only scalars. For example, given this
+file, `call read 41` returns 42 and `call read 0` returns -1. A direct
+`call find 41` fails argument validation because the result is tagged.
+
+```c100
+module hot;
+Option<i32> find(i32 x){if(x==0){return None;}return Some(x);}
+Option<i32> next(i32 x){return Some(find(x)?+1);}
+i32 read(i32 x){match(next(x)){Some(n)=>{return n;}None=>{return -1;}}}
+```
+
+Each function may have up to 64 arguments. No main function is required.
+Imports require project mode. Every reachable module must fit this
+profile. Arrays, pointers, tasks, callbacks, generics, records, enums,
+floating point and foreign code are outside this profile.
 There is no automatic interpreter fallback.
 
-The compiler lowers checked scalar instructions into native LLVM blocks
+The compiler lowers checked instructions into native LLVM blocks
 with direct branches and calls. It preserves the interpreter's evaluation
 order, short circuiting, checked widths, contract sites, 512-frame
 call limit, 262,144-cell value stack and 10,000,000-instruction call
-budget. Each invocation executes the published static image in its own
+budget. Each tagged value occupies the width of its largest alternative
+plus one tag cell. Propagation preserves the error payload even when
+the success type changes size. It discards partial expressions and runs
+the enclosing function's postconditions before returning. Each
+invocation executes the published static image in its own
 process. A fixed binary packet transports validated arguments and returns
 a scalar or trap. No user command text becomes source, LLVM syntax or a
 shell command.
@@ -217,7 +237,10 @@ C100_LLC=/usr/bin/llc C100_LD=/usr/bin/ld python3 tools/test_seed_live_native.py
 
 This tests both O0 and O2 builds of the compiler. It compares scalar
 cases against stage zero and checks VM-specific resource limits against
-the direct interpreter. It exercises rollback after failed calls,
+the direct interpreter. Tagged cases cover nested and unequal payloads,
+both arm orders, propagation through pending operands, contract traps,
+failed proof and layout edits, and reuse of callers across replacements.
+It exercises rollback after failed calls,
 failed publication, descriptor exhaustion and a successful linker exit
 with no executable. Syscall traces check the actual LLVM function
 definitions, executable probes and native calls. The suite also injects
