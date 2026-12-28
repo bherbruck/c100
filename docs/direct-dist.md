@@ -1111,6 +1111,15 @@ and warmups contribute nothing to the totals.
 | `publish` | Check compatibility, reap worker and publish checked snapshot |
 | `execute` | Look up the target, run the first call and collect its result |
 
+The `body_totals_us` breakdown sums to the `bodies` phase above.
+`resolve` includes deferred signatures, call resolution and instantiation.
+`relocate` measures successful reuse from the first copying step through
+instruction and source span relocation. `check` covers the rest of the
+body pass, including fresh checks, setup and reuse eligibility checks.
+The benchmark reads the clock twice per relocated function. Clock
+overhead and any descheduling are included. Microsecond resolution
+can round short intervals to zero. Interactive sessions skip this timing.
+
 The raw two-file protocol may receive identical sources. In that case
 an exact hit skips compilation and charges the full reload to `publish`.
 The public command requires a distinct edit.

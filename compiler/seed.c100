@@ -11227,6 +11227,9 @@ bool liveReuse(i32 s) {
     i32 exitPC = liveOld(VM_END,prior);
     // These functions have no postconditions. The return follows the body.
     if (liveOld(VM_OP,exitPC) != VM_RETURN) { return false; }
+    bool timed=io_lock(23,0,0)==4;
+    i32 begin=0;
+    if (timed) { begin=io_lock(40,1,0); }
     i32 last = io_get(VALUE,s+1);
     i32 open = io_get(VM_FRAME,LIVE_OPEN+cacheIndex);
     i32 bytes = start(open)-liveOld(START,open-tokens);
@@ -11281,6 +11284,12 @@ bool liveReuse(i32 s) {
     set(VM_END,s,exitPC+offset);
     set(VM_FRAME,LIVE_USED,io_get(VM_FRAME,LIVE_USED)+1);
     save(CURSOR,io_get(VALUE,s+1)+1);
+    if (timed) {
+        i32 stop=io_lock(40,1,0);
+        i32 priorTime=liveRead(BENCH_RELOCATED);
+        if (begin<0 || stop<begin || priorTime<0 || priorTime>begin) { liveEnd(99); }
+        liveSend(BENCH_RELOCATED,priorTime+(stop-begin));
+    }
     return true;
 }
 
@@ -13654,6 +13663,10 @@ i32 projectWatch() {
 // Cells 800..807 carry elapsed times from the checking child. Its
 // monotonic origin is inherited from the caller before fork.
 // Native requests use 808..1000 for the index and 64 three-word arguments.
+// Subdivide bodies without changing the phase partition. A checked
+// worker completes before any native call or asynchronous user code.
+const i32 BENCH_RESOLVED=1001;
+const i32 BENCH_RELOCATED=1002;
 const i32 BENCH_RESULTS=1008;
 void benchStamp(i32 benchCell) {
     if (liveMode() && io_lock(23,0,0)==4) { liveSend(benchCell,io_lock(40,1,0)); }
@@ -13758,6 +13771,8 @@ i32 benchSession() {
     i32 emitted=0;
     i32 cached=0;
     u64 nativeTime=0;
+    u64 resolving=0;
+    u64 relocating=0;
     u64[8] phases=[0,0,0,0,0,0,0,0];
     while (iteration<samples+warm+2) {
         // Cold edited then cold original. Both use revision zero, which
@@ -13765,6 +13780,8 @@ i32 benchSession() {
         if (iteration<2) { rev=0; }
         // A byte-identical reload may finish before scanning. In that
         // case the entire reload belongs to the publication interval.
+        liveSend(BENCH_RESOLVED,0);
+        liveSend(BENCH_RELOCATED,0);
         i32 benchCell=800;
         while (benchCell<808) { liveSend(benchCell,0); benchCell=benchCell+1; }
         if (io_lock(40,0,0)!=0 || liveReload(rev,false)!=rev+1) { return 1; }
@@ -13811,6 +13828,12 @@ i32 benchSession() {
                 if (begin<liveRead(805) || done<begin || done>ready) { return 2; }
                 nativeTime=nativeTime+cast<u64>(done-begin);
             }
+            i32 resolved=liveRead(BENCH_RESOLVED);
+            i32 relocated=liveRead(BENCH_RELOCATED);
+            if (resolved<liveRead(803) || resolved>liveRead(804) ||
+                relocated<0 || relocated>liveRead(804)-resolved) { return 2; }
+            resolving=resolving+cast<u64>(resolved-liveRead(803));
+            relocating=relocating+cast<u64>(relocated);
             liveSend(32+sample,elapsed);
             liveSend(288+sample,ready);
             liveSend(544+sample,saved);
@@ -13869,6 +13892,10 @@ i32 benchSession() {
     /* ,"proof_reused":0},"times_us": */ irText4(8268498410611151148,9034477134491220709,8484728023176515884,954739); benchSeries(32,samples);
     /* ,"ready_us": */ irText2(8484754373866197292,954739); benchSeries(288,samples);
     /* ,"reused": */ irText2(2506701378319847724,58); benchSeries(544,samples);
+    /* ,"body_totals_us":{"resolve": */ irText4(8064117131831709996,4198990573798633716,7344723926372356475,7458); irMagnitude(resolving);
+    /* ,"relocate": */ irText2(8413726303621779756,954725); irMagnitude(relocating);
+    /* ,"check": */ irText(4198954772538642732); irMagnitude(phases[4]-resolving-relocating);
+    irByte(125);
     /* ,"phase_totals_us":{ */ irText3(8412609334300381484,2515215308648118895,15802);
     /* "snapshot": */ irText2(8421629731706485154,7458); irMagnitude(phases[0]);
     /* ,"lex": */ irText(256287354589484); irMagnitude(phases[1]);
@@ -51131,6 +51158,7 @@ void compile() {
     if (reg(TEMPLATES)!=0) { visitModules(Phase.Signatures); }
     visitModules(Phase.Calls);
     instantiate();
+    benchStamp(BENCH_RESOLVED);
     save(ACCURACY_HEAD,0);
     set(PATH_BYTES, FILE_TYPES, reg(TYPE_COUNT));
     // Channel 260 defers the generated C suffix until all the

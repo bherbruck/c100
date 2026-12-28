@@ -3018,6 +3018,15 @@ def manifest_commands(folder):
     print("Direct manifest interpreter, native parity and invalid inventory tests passed")
 
 
+def body_times(row):
+    times = row["body_totals_us"]
+    assert set(times) == {"resolve", "check", "relocate"}
+    assert all(type(v) is int and v >= 0 for v in times.values())
+    assert sum(times.values()) == row["phase_totals_us"]["bodies"], row
+    if not row["totals"]["semantic_reused"]:
+        assert times["relocate"] == 0, row
+
+
 def project_bench_commands(folder):
     import json
     import shutil
@@ -3071,6 +3080,7 @@ def project_bench_commands(folder):
         assert data["engine"] == ("standalone-native" if "--native" in args else "standalone-vm")
         assert data["samples"] == 2 and data["warmup"] == 1
         assert len(data["times_us"]) == len(data["ready_us"]) == len(data["reused"]) == 2
+        body_times(data)
         assert sum(data["times_us"]) == sum(data["phase_totals_us"].values())
         assert sum(data["ready_us"]) + data["phase_totals_us"]["execute"] == sum(data["times_us"])
         assert (data["p50_us"], data["p95_us"]) == (min(data["times_us"]), max(data["times_us"]))
@@ -3270,6 +3280,7 @@ i32 main() { return go(40); }
         assert r["p50_us"] == sorted(times)[(n-1)//2]
         assert r["p95_us"] == sorted(times)[(n*95-1)//100]
         assert r["peak_rss_kib"] > 0
+        body_times(r)
         phases = r["phase_totals_us"]
         expected = {"snapshot", "lex", "declarations", "plan",
                     "bodies", "finish", "publish", "execute"}
@@ -3346,6 +3357,7 @@ i32 main() { return go(40); }
             "--call", "digit", "48")
     assert r["results"] == [1, 0] and min(r["reused"]) > 1000
     assert r["totals"]["semantic_checked"] >= 2
+    assert min(r["body_totals_us"].values()) > 0, r
     print("Standalone bench passed clean results, compiler edits, counts, quantiles and rollback")
 
 
