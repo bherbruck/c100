@@ -350,3 +350,19 @@ jobs:
           python3 tools/test_aarch64.py build/c100
           python3 tools/test_combined.py build/c100 --qemu
           python3 tools/test_move_object.py build/c100 aarch64-linux-gnu
+
+  isolated-toolchain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare the isolation tool
+        run: |
+          if ! command -v bwrap >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends bubblewrap
+          fi
+      - name: Build from committed sources without networking, Python or Make
+        run: sh .github/source-only.sh

@@ -32,3 +32,28 @@
 An installed compiler can already check, run, build, format, document and watch individual C100 programs without Make or Python. The same is true for LSP, MCP, bootstrap and packaging. The full independent validation suite still uses Make and Python. The self-hosted seed resolves [multi-file projects](../examples/project/main.c100). The self-hosted stages can check libraries without an entry point and import `std.async`, `std.base64`, `std.channels`, `std.compress`, `std.core`, `std.csv`, `std.fuzz`, `std.http`, `std.io`, `std.json`, `std.math`, `std.mem`, `std.position`, `std.search`, `std.slice`, `std.stream`, `std.text`, `std.url`, `std.utf8` and `std.ws`. The [self-hosted task compiler](seed-async.md) emits C99 polling functions and links the shared C scheduler. Stage zero still owns interpretation and live sessions.
 
 The [source bootstrap CI job](../.github/workflows/ci.yml) starts from a clean checkout. Its restricted PATH contains a shell, the C toolchain and basic filesystem utilities. It supplies Clang separately by absolute path. It exercises cold and warm incremental builds, a [sanitized driver](rebuild.md), offline scalar fuzzing, builds all stages, checks the coordinator and every C100 source in `tools/` with stage 3, builds a [scanline filter](../examples/seed_library.c100) against the installed library, compares the formatter's output on its own source, runs all 26 cases and the locked project example against all four stages and checks discovery, saves and replays a schedule, and runs interpreted and cached native programs before testing LSP and MCP and writing both plain and compressed archives and checking the compressed copy. The same job runs `dist` twice to compare clean builds and test the extracted toolchain. The Linux job runs `make ci-compiler`, including the independent Python suite, self-hosted build and distribution checks. The sanitizer job runs `make sanitize` and the instrumented LLVM tests on a separate checkout. This lets the two suites run concurrently. Locally `make ci` runs both Make targets in sequence. The optional LLVM tests require the library path supplied separately in CI.
+
+## Isolated source build
+
+Run `sh .github/source-only.sh` from a trusted Linux x86-64 checkout
+with Bubblewrap and unprivileged user namespaces available. This
+[CI check](../.github/source-only.sh) uses the current **commit**.
+Local edits and previous build outputs are excluded. The host needs
+Git, tar, ldd and basic shell utilities to prepare the temporary tree.
+The layout assumes the Debian or Ubuntu multiarch directories for GCC,
+Clang, Linux headers and the C library. Set `C100_CLANG` to select Clang.
+
+The build runs in private mount, process and network namespaces.
+It gets source, header and library directories, GCC support programs,
+Clang, the assembler and linker, a shell and five filesystem utilities.
+The host executable directories stay outside the namespace. Neither
+Make nor the Python interpreter is installed in the build environment.
+The test fails if either is on the isolated command path.
+
+This path builds stage zero, tests incremental reuse, builds and runs
+the instrumented driver, checks bootstrap reproducibility, executes the
+four-stage corpus and published examples, fuzzes and replays a midpoint
+proof, and verifies a clean distribution twice. The separate host-side
+test oracles continue to use Make and Python. The check exercises a
+trusted source build. It provides no guarantee for untrusted builds
+or for a different host compiler and library layout.
