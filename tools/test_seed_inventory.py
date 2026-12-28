@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 import json
+import re
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -256,6 +257,7 @@ def exercise(folder, cli, zero):
         for args in (("interpret",path), ("run",path,"--opt","0"), ("run",path,"--opt","2")):
             result = subprocess.run([cli,*args], capture_output=True, timeout=30)
             assert (result.returncode,result.stderr) == (101,oracle.stderr), result
+        return oracle.stderr
 
     # An exact array extent, the lengths of its projected views and
     # fresh payloads from each read are distinct pieces of evidence.
@@ -307,10 +309,16 @@ def exercise(folder, cli, zero):
     assert direct["obligations"][-1]["enforcement"] == "blocked"
 
     def denied(source, kind, trap):
-        traps(source, trap)
+        # Require a block at the actual trapping expression. Another
+        # unknown index or overflow in this function is insufficient.
+        failure = traps(source, trap)
+        span = re.search(rb"\[(\d+),(\d+)\)", failure)
+        assert span, failure
+        site = tuple(map(int, span.groups()))
         for result in compare(path, "--strict", status=1):
             assert any(g["kind"] == kind and g["enforcement"] == "blocked"
-                       for g in result["obligations"]), (kind, source)
+                       and (g["start"], g["end"]) == site
+                       for g in result["obligations"]), (kind, site, source)
 
     denied(nested.replace("view(b,1,2)", "view(b,1,3)"), "view bounds", b"T0006")
     denied(nested.replace("c[0]", "c[1]"), "index bounds", b"T0006")
