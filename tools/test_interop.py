@@ -324,7 +324,7 @@ typedef struct c100_record_Sample {
         assert "c100abi2_data_6_choose_" in p.stderr, p.stderr
 
 
-def compatibility(tmp):
+def compatibility(tmp, instantiate=False):
     src = tmp / "select.c100"
     src.write_text("""module select;
 pub u64 id(u64 x){return x;}
@@ -333,6 +333,10 @@ pub i32 unsupported(i32* x){return *x;}
 pub T identity<T>(T value){return value;}
 i32 hidden(){return 0;}
 """)
+    if instantiate:
+        # Self-hosted compilers type-check generics at concrete uses.
+        with src.open("a") as unit:
+            unit.write("i32 concrete(){return identity::<i32>(42);}")
     api, changed = tmp / "selected", tmp / "changed"
     build(src, api, "--export", "next", "--export", "id")
     text = (api / "c100.h").read_text()
