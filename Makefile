@@ -154,6 +154,12 @@ test: all
 	python3 tools/test_certificate_set.py $(TEST_CC)
 	python3 tools/test_inventory.py $(TEST_CC)
 	python3 tools/test_numerical_profile.py
+	python3 tools/test_literals.py $(TEST_CC)
+	python3 tools/test_float.py $(TEST_CC)
+	python3 tools/test_float_live.py $(TEST_CC)
+	python3 tools/test_float_runtime.py
+	$(CC) $(CFLAGS) $(WARN) -DC100_INTERPRETER tools/test_strict.c runtime/trap.c -lm -o build/test-strict
+	build/test-strict
 	python3 tools/test_ieee.py $(TEST_CC)
 	python3 tools/test_decimal.py $(TEST_CC)
 	python3 tools/test_rounding.py $(TEST_CC)

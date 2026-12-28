@@ -96,6 +96,10 @@ uint64_t rt_float_cast(Machine *m, unsigned from, unsigned to, uint64_t a,
 }
 
 #ifdef C100_INTERPRETER
+int rt_float_supported(void) {
+    return strict_env()==0;
+}
+
 uint64_t rt_float(Machine *m, unsigned op, unsigned width, uint64_t a, uint64_t b,
                   uint64_t c, uint64_t s, uint64_t e) {
     uint64_t bits;
