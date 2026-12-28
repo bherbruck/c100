@@ -378,6 +378,7 @@
 - examples/message.c100
 - examples/midpoint.c100
 - examples/modules.c100
+- examples/network/datagrams.c100
 - examples/network/deadline_host.c
 - examples/network/deadline_script.c
 - examples/network/deadlines.c100

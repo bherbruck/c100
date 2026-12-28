@@ -2,7 +2,7 @@
 
 The direct package includes a statically linked C100 compiler, a C100
 command planner, their sources, standard library sources, the C100
-archive writer, shell adapters, and three examples. Install LLVM llc and
+archive writer, shell adapters, and four examples. Install LLVM llc and
 GNU ld to build executables. The compiler and planner themselves do
 not need dynamic libraries.
 
