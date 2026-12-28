@@ -34,20 +34,22 @@ The [standalone CLI](direct-dist.md) can also execute checked
 programs inside the static compiler. Only that interpreter uses the
 instruction and frame banks. [Named sessions](direct-dist.md#share-a-running-session) use Linux Unix sockets,
 peer credentials, poll and file metadata. [Native scalar live sessions](seed-live-native.md) pin LLVM and GNU ld
-and build an isolated executable. Project live sessions use the hosted engine.
+and build an isolated executable. The direct interpreter also supports explicit project live sessions
+and a lock directory. It rechecks all reachable dependencies before publication.
 
 `C100_LLC` and `C100_LD` select the direct tools. `CC` selects the cold
 bootstrap compiler and `C100_CLANG` the legacy application driver.
 
-The optional [direct package](direct-dist.md) carries two static
+The optional [direct package](direct-dist.md) carries four static
 executables. The compiler comes from `compiler/seed.c100`. The command
 planner comes from `tools/direct.c100`, compiled by that compiler.
 The [editor service](seed-editor.md) comes from `tools/editor.c100`.
 It pins the installed compiler and requests a check on changed documents.
 With a project grant, the checker receives the project and standard library directories. The [MCP mode](seed-mcp.md) of the same editor
 binary adds a pinned root directory and fixed query arguments for
-checking, declaration spans and certificate issue and replay. Both tools link only
-their own LLVM object. The shell adapter `tools/direct.sh` is installed as `bin/c100` and
+checking, declaration spans and certificate issue and replay. The
+formatter comes from `tools/format.c100` and consumes a brace map from
+the compiler. Each executable links only its own LLVM object. The shell adapter `tools/direct.sh` is installed as `bin/c100` and
 invokes the planner, compiler, LLVM, GNU ld, generated application and
 the file utilities listed in the package guide. With an explicit
 `C100_OPT` and `--opt 2`, the command adapter runs LLVM `opt` on the
@@ -56,8 +58,10 @@ a GNU ld export list and checks the resulting ELF function symbols.
 The adapter runs both compiler modes on one private copy, then uses
 LLVM PIC lowering and GNU ld to create the library. The package includes
 `tools/package.c100`, compiled at packaging time with the same stream
-services. The package also includes the standard library sources and both
-examples. The adapter generates a temporary C100 module importing each
+services. The [installed self-rebuild](direct-dist.md#rebuild-an-installed-compiler-and-tools)
+compiles `tools/pack-ir.c100` to verify the emitter templates. It compares
+the final two stages and duplicate tool builds. The package also includes
+the standard library sources and examples. The adapter generates a temporary C100 module importing each
 standard module in inventory order to verify declarations. Only the pin
 for `examples/modules.c100` is shipped alongside that example. The
 `tools/package-ir.sh` adapter invokes the installed
@@ -151,7 +155,7 @@ the installed products from [the package manifest](../tools/distribution.txt).
 | runtime | `parallel.c parallel.h` | Port | Port the C host adapter for independent freestanding jobs, retaining isolated scratch and trap state. |
 | runtime | `callback.c callback.h` | Host | Optional C embedding ABI for loading, replacing and draining typed callback registrations. |
 | runtime | `network.c network.h network_adapter.c network_filter.c network_tls.h network_resolver.c tcp.h` | Port | Move grants, deadlines, buffer policy and connection lifecycle into the library. Keep socket calls, system DNS and OpenSSL bindings. |
-| tools | `accept.c100 bench.c100 ci.c100 direct.c100 dist.c100 lock.c100 manifest.c100 package.c100 rebuild.c100` | C100 | Project, measurement, build, validation and archive policies. |
+| tools | `accept.c100 bench.c100 ci.c100 direct.c100 dist.c100 lock.c100 manifest.c100 pack-ir.c100 package.c100 rebuild.c100` | C100 | Project, measurement, build, validation and archive policies. |
 | tools | `cert.c100 derive.c100 decimal.c100 ieee.c100 rounding.c100` | C100 | Certificate kernel and constructor, decimal reference, arithmetic and rounding evidence. |
 | tools | `discover.c100 doc.c100 editor.c100 format.c100 fuzz.c100 lsp.c100 mcp.c100 schedule.c100` | C100 | Discovery, rendering, campaigns, protocol handling and schedule exploration. |
 | tools | `gzip.c100` | C100 | Compress release tar streams. |

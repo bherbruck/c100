@@ -38,7 +38,18 @@ build/c100 prove examples/midpoint.c100 --strict
 build/c100 test --lint
 ```
 
-With an installed toolchain on Linux x86-64, [rebuild the compiler](docs/self-rebuild.md) or build a [program directly with LLVM](docs/seed-native.md). This path uses `llc` and GNU `ld` and works without a C compiler.
+The [standalone Linux x86-64 package](docs/direct-dist.md) also includes
+a C100 command planner, editor and formatter. Run these commands from its
+extracted directory with the matching LLVM tools and GNU ld.
+
+```sh
+bin/c100 self-rebuild --verify
+bin/c100 check examples/modules.c100 --locked examples/modules.lock
+bin/c100 build examples/midpoint.c100 --opt 2 -o answer
+./answer
+```
+
+With the source-bootstrap toolchain on Linux x86-64, [rebuild the compiler](docs/self-rebuild.md) or build a [program directly with LLVM](docs/seed-native.md). This path uses `llc` and GNU `ld` and works without a C compiler.
 
 ```sh
 build/stage3 build examples/midpoint.c100 --native --opt 2 --print-result -o build/answer

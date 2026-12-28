@@ -455,8 +455,15 @@ imports, native code, pointers or external effects. It
 compares all declaration tokens outside function bodies, plus the inferred
 effects. This can refuse a change that the hosted driver permits. A
 byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
-can reuse unchanged bodies when all signatures match. More complex changes
-receive a full check. Diagnostics report a code and byte range.
+can reuse unchanged bodies when all signatures match. In a mixed module
+the interpreter reuses only byte-identical integer or Boolean bodies
+with scalar arguments, supported instructions and no contracts.
+Declarations must retain their token positions and all text outside
+the bodies must match. The compiler rebuilds direct call edges and
+checks inferred effects again before publication. Proof requirements,
+termination dependencies and project imports disable this optimization.
+See the [compiler edit measurements](../bench/live-mixed.md) in the
+source checkout. Diagnostics report a code and byte range.
 The hosted driver also supports async commands and project watching.
 
 The raw command is `bin/c100-ir --live FILE`. It needs Linux x86-64 with

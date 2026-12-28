@@ -41,3 +41,5 @@ python3 bench/live-compiler.py build/before build/after build/before.c100
 The remaining work includes signature lookup, parsing and semantic
 rechecking of complex modules. The [simple function reuse results](live-service.md)
 measure a different workload.
+
+See [semantic reuse on the compiler](live-mixed.md) for the subsequent mixed-module comparison.
