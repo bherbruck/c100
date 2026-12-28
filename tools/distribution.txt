@@ -24,6 +24,8 @@
 - bench/diagnostics.py
 - bench/direct-frames.json
 - bench/direct-frames.md
+- bench/direct-reductions.json
+- bench/direct-reductions.md
 - bench/direct-results.json
 - bench/direct-results.md
 - bench/direct.py
