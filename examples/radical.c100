@@ -1,0 +1,10 @@
+module radical;
+import std.real;
+
+i32 main() {
+    #check(real.sqrt(4.0)==2.0);
+    #check(f64_bits(real.sqrt(2.0))==4609047870845172685);
+    #check(f64_bits(real.sqrt(-0.0))==9223372036854775808);
+    #check(f64_bits(real.sqrt(-1.0))==9221120237041090560);
+    return 0;
+}
