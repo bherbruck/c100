@@ -7199,7 +7199,7 @@ i32 statement() {
             // a literal on the RHS. Assignment is a statement only.
             save(DESTINATION, s);
             i32 v = expression(valueType(target));
-            if (irMode()) { irStore(s,valueType(target),reg(LAST_EXPR),false); }
+            if (irMode()) { irAssign(target,s,reg(LAST_EXPR)); }
             save(DESTINATION, 0);
             if (ownedPtr(valueType(base))) {
                 if (full) { fail(500, start(target), finish(at())); }
@@ -9830,8 +9830,11 @@ void irProfile() {
     i32 i = 1;
     while (kind(i) != 0) {
         i32 k = kind(i);
-        if (!(k == ID || k == INT || k == MODULE || k == BOOL || integerWidth(k) != 0 ||
-            k == ENUM || k == TYPE || k == 45062 ||
+        bool fixedAlias = k == TYPE && kind(i+1) == ID && kind(i+2) == 61 &&
+                          (kind(i+3) == BOOL || integerWidth(kind(i+3)) != 0) &&
+                          (kind(i+4) == 59 || (kind(i+4) == 91 && kind(i+5) == INT && kind(i+6) == 93));
+        if (!(k == 91 || k == 93 || fixedAlias || k == ID || k == INT || k == MODULE || k == BOOL || integerWidth(k) != 0 ||
+            k == ENUM || (k == TYPE && kind(i+3) == FN) || k == 45062 ||
             (k == FN && i > 3 && kind(i-3) == TYPE && kind(i-1) == 61) ||
             k == RETURN || k == IF || k == ELSE || k == TRUE || k == FALSE || k == CHECK ||
             k == AUTO || k == CONST || k == VOID || k == PUB || k == REQUIRES || k == ENSURES ||
@@ -9860,6 +9863,7 @@ void irWidth(i32 n) { irByte(105); irNum(n); }
 void irType(i32 k) {
     if (enumType(k)) { /* i32 */ irChars(105051050); return; }
     if (k < 0 && !closure(k) && !callbackRef(k) && !asyncDecl(-k)) { /* ptr */ irChars(112116114); return; }
+    if (arrayType(k)) { i32 elem = irItem(k); /* ptr */ irChars(112116114); return; }
     if (k == VOID) { /* void */ irChars(118111105); irChars(100000000); return; }
     if (k == BOOL) { /* i1 */ irChars(105049000); return; }
     i32 width = cast<i32>(integerWidth(k));
@@ -9874,6 +9878,11 @@ void irLocal(i32 name, i32 ty) {
     /* %v */ irChars(37118000); irNum(name); /*  = alloca  */ irChars(32061032); irChars(97108108); irChars(111099097); irChars(32000000); irType(ty); irByte(10);
 }
 void irStore(i32 name, i32 ty, i32 root, bool fresh) {
+    if (arrayType(ty)) {
+        if (fresh) { irBindBuffer(name,irOwned(root,0),false); }
+        else { irCopy(irBufferAddress(name),irExpr(root,0),ty); }
+        return;
+    }
     if (fresh) { irLocal(name,ty); }
     i32 v = irExpr(root,0);
     /* store  */ irChars(115116111); irChars(114101032); irValue(ty,v); irSlot(name);
@@ -9974,6 +9983,144 @@ i32 irBinary(i32 t, i32 ty, i32 a, i32 b) {
     return v;
 }
 
+// Internal fixed arrays use one contiguous i64 cell per integer or
+// Boolean. Smaller scalar encodings occupy the low bits, with zeroes
+// above. Addresses never escape. A caller gives each by-value parameter
+// private storage and supplies a separate output buffer for array results.
+i32 irItem(i32 k) {
+    if (!arrayType(k)) { reject(700,reg(CURRENT)); }
+    i32 ty = arrayElement(k);
+    if (ty != BOOL && !enumType(ty) && integerWidth(ty) == 0) { reject(700,reg(CURRENT)); }
+    return ty;
+}
+
+// One allocation per charged array-valued temporary (newTemp). Fresh
+// literals and call results can become locals or arguments directly.
+// Loop-local slots expire at the existing stack restores on all back edges.
+i32 irBuffer(i32 k) {
+    i32 item = irItem(k);
+    i32 p = irFresh();
+    irDef(p); /* alloca i64, i64  */ irChars(97108108); irChars(111099097); irChars(32105054); irChars(52044032); irChars(105054052); irChars(32000000); irNum(arrayLength(k)); irByte(10);
+    return p;
+}
+
+void irBindBuffer(i32 name, i32 ptr, bool parameterSlot) {
+    /* %v */ irChars(37118000); irNum(name); /*  = getelementptr i64, ptr  */ irChars(32061032); irChars(103101116); irChars(101108101); irChars(109101110); irChars(116112116); irChars(114032105); irChars(54052044); irChars(32112116); irChars(114032000);
+    if (parameterSlot) { /* %p */ irChars(37112000); irNum(ptr); }
+    else { irRef(ptr); }
+    /* , i64 0\n */ irChars(44032105); irChars(54052032); irChars(48010000);
+}
+
+i32 irBufferAddress(i32 name) {
+    i32 v = irFresh();
+    irDef(v); /* getelementptr i64, ptr %v */ irChars(103101116); irChars(101108101); irChars(109101110); irChars(116112116); irChars(114032105); irChars(54052044); irChars(32112116); irChars(114032037); irChars(118000000); irNum(name); /* , i64 0\n */ irChars(44032105); irChars(54052032); irChars(48010000);
+    return v;
+}
+
+// Use explicit scalar transfers so LLVM needs no external memcpy symbol.
+// Zero denotes the current caller-provided return address.
+void irCopy(i32 dst, i32 src, i32 k) {
+    /* call void @copy_cells(ptr  */ irChars(99097108); irChars(108032118); irChars(111105100); irChars(32064099); irChars(111112121); irChars(95099101); irChars(108108115); irChars(40112116); irChars(114032000);
+    if (dst == 0) { /* %out */ irChars(37111117); irChars(116000000); } else { irRef(dst); }
+    /* , ptr  */ irChars(44032112); irChars(116114032); irRef(src); /* , i64  */ irChars(44032105); irChars(54052032); irNum(arrayLength(k)); /* )\n */ irChars(41010000);
+}
+
+i32 irOwned(i32 t, i32 depth) {
+    i32 v = irExpr(t,depth);
+    if (!arrayType(valueType(t)) || kind(t) != ID) { return v; }
+    i32 dst = irBuffer(valueType(t));
+    irCopy(dst,v,valueType(t));
+    return dst;
+}
+
+void irWriteCell(i32 dst, i32 ty, i32 value) {
+    i32 wide = value;
+    if (integerWidth(ty) != 64 && integerWidth(ty) != -64) {
+        wide = irFresh();
+        irDef(wide); /* zext  */ irChars(122101120); irChars(116032000); irValue(ty,value); /*  to i64\n */ irChars(32116111); irChars(32105054); irChars(52010000);
+    }
+    /* store i64  */ irChars(115116111); irChars(114101032); irChars(105054052); irChars(32000000); irRef(wide); /* , ptr  */ irChars(44032112); irChars(116114032); irRef(dst); irByte(10);
+}
+
+i32 irReadCell(i32 ptr, i32 ty) {
+    i32 wide = irFresh();
+    irDef(wide); /* load i64, ptr  */ irChars(108111097); irChars(100032105); irChars(54052044); irChars(32112116); irChars(114032000); irRef(ptr); irByte(10);
+    if (integerWidth(ty) == 64 || integerWidth(ty) == -64) { return wide; }
+    i32 v = irFresh();
+    irDef(v); /* trunc i64  */ irChars(116114117); irChars(110099032); irChars(105054052); irChars(32000000); irRef(wide); /*  to  */ irChars(32116111); irChars(32000000); irType(ty); irByte(10);
+    return v;
+}
+
+// Check the complete usize before forming the address, and compute an
+// assignment's address before emitting a single instruction of its RHS.
+i32 irIndex(i32 t, i32 depth) {
+    i32 base = io_get(LEFT,t);
+    i32 k = valueType(base);
+    if (irItem(k) != valueType(t)) { reject(700,t); }
+    i32 storage = irExpr(base,depth+1);
+    i32 index = irExpr(io_get(RIGHT,t),depth+1);
+    i32 ok = irFresh();
+    irDef(ok); /* icmp ult i64  */ irChars(105099109); irChars(112032117); irChars(108116032); irChars(105054052); irChars(32000000); irRef(index); /* ,  */ irChars(44032000); irNum(arrayLength(k)); irByte(10);
+    irGuard(ok,6,start(t),finish(t));
+    i32 address = irFresh();
+    irDef(address); /* getelementptr i64, ptr  */ irChars(103101116); irChars(101108101); irChars(109101110); irChars(116112116); irChars(114032105); irChars(54052044); irChars(32112116); irChars(114032000); irRef(storage); /* , i64  */ irChars(44032105); irChars(54052032); irRef(index); irByte(10);
+    return address;
+}
+
+i32 irArrayLiteral(i32 t, i32 depth) {
+    i32 k = valueType(t);
+    i32 ty = irItem(k);
+    i32 dst = irBuffer(k);
+    i32 p = io_get(LEFT,t);
+    i32 i = 0;
+    while (p != 0) {
+        i32 v = irExpr(p,depth+1);
+        i32 cell = irFresh();
+        irDef(cell); /* getelementptr i64, ptr  */ irChars(103101116); irChars(101108101); irChars(109101110); irChars(116112116); irChars(114032105); irChars(54052044); irChars(32112116); irChars(114032000); irRef(dst); /* , i64  */ irChars(44032105); irChars(54052032); irNum(i); irByte(10);
+        irWriteCell(cell,ty,v);
+        i = i+1;
+        p = io_get(NEXT,p);
+    }
+    return dst;
+}
+
+i32 irLength(i32 t, i32 depth) {
+    i32 base = io_get(LEFT,t);
+    i32 k = valueType(base);
+    i32 elem = irItem(k);
+    // A temporary base can trap even though its size is static.
+    if (kind(base) != ID && kind(base) != RESULT) { i32 ignored = irExpr(base,depth+1); }
+    i32 v = irFresh();
+    irDef(v); /* add i64 0,  */ irChars(97100100); irChars(32105054); irChars(52032048); irChars(44032000); irNum(arrayLength(k)); irByte(10);
+    return v;
+}
+
+void irAssign(i32 target, i32 name, i32 root) {
+    i32 k = valueType(target);
+    if (kind(target) == INDEX) {
+        i32 address = irIndex(target,0);
+        i32 value = irExpr(root,0);
+        irWriteCell(address,k,value);
+        return;
+    }
+    if (kind(target) != ID) { reject(700,target); }
+    irStore(name,k,root,false);
+}
+
+void irCopyRoutine() {
+    /* define internal void @copy_cells(ptr %to, ptr %from, i64 %n) {\n */ irChars(100101102); irChars(105110101); irChars(32105110); irChars(116101114); irChars(110097108); irChars(32118111); irChars(105100032); irChars(64099111); irChars(112121095); irChars(99101108); irChars(108115040); irChars(112116114); irChars(32037116); irChars(111044032); irChars(112116114); irChars(32037102); irChars(114111109); irChars(44032105); irChars(54052032); irChars(37110041); irChars(32123010);
+    /* entry:\n  br label %loop\n */ irChars(101110116); irChars(114121058); irChars(10032032); irChars(98114032); irChars(108097098); irChars(101108032); irChars(37108111); irChars(111112010);
+    /* loop:\n  %i = phi i64 [ 0, %entry ], [ %next, %loop ]\n */ irChars(108111111); irChars(112058010); irChars(32032037); irChars(105032061); irChars(32112104); irChars(105032105); irChars(54052032); irChars(91032048); irChars(44032037); irChars(101110116); irChars(114121032); irChars(93044032); irChars(91032037); irChars(110101120); irChars(116044032); irChars(37108111); irChars(111112032); irChars(93010000);
+    /*   %a = getelementptr i64, ptr %from, i64 %i\n */ irChars(32032037); irChars(97032061); irChars(32103101); irChars(116101108); irChars(101109101); irChars(110116112); irChars(116114032); irChars(105054052); irChars(44032112); irChars(116114032); irChars(37102114); irChars(111109044); irChars(32105054); irChars(52032037); irChars(105010000);
+    /*   %b = getelementptr i64, ptr %to, i64 %i\n */ irChars(32032037); irChars(98032061); irChars(32103101); irChars(116101108); irChars(101109101); irChars(110116112); irChars(116114032); irChars(105054052); irChars(44032112); irChars(116114032); irChars(37116111); irChars(44032105); irChars(54052032); irChars(37105010);
+    /*   %v = load volatile i64, ptr %a\n */ irChars(32032037); irChars(118032061); irChars(32108111); irChars(97100032); irChars(118111108); irChars(97116105); irChars(108101032); irChars(105054052); irChars(44032112); irChars(116114032); irChars(37097010);
+    /*   store volatile i64 %v, ptr %b\n */ irChars(32032115); irChars(116111114); irChars(101032118); irChars(111108097); irChars(116105108); irChars(101032105); irChars(54052032); irChars(37118044); irChars(32112116); irChars(114032037); irChars(98010000);
+    /*   %next = add i64 %i, 1\n */ irChars(32032037); irChars(110101120); irChars(116032061); irChars(32097100); irChars(100032105); irChars(54052032); irChars(37105044); irChars(32049010);
+    /*   %more = icmp ult i64 %next, %n\n */ irChars(32032037); irChars(109111114); irChars(101032061); irChars(32105099); irChars(109112032); irChars(117108116); irChars(32105054); irChars(52032037); irChars(110101120); irChars(116044032); irChars(37110010);
+    /*   br i1 %more, label %loop, label %done\n */ irChars(32032098); irChars(114032105); irChars(49032037); irChars(109111114); irChars(101044032); irChars(108097098); irChars(101108032); irChars(37108111); irChars(111112044); irChars(32108097); irChars(98101108); irChars(32037100); irChars(111110101); irChars(10000000);
+    /* done:\n  ret void\n}\n */ irChars(100111110); irChars(101058010); irChars(32032114); irChars(101116032); irChars(118111105); irChars(100010125); irChars(10000000);
+}
+
 i32 irCall(i32 t, i32 depth) {
     i32 callee = io_get(LEFT,t);
     // A checked thin function has one code pointer and no environment.
@@ -9983,15 +10130,18 @@ i32 irCall(i32 t, i32 depth) {
     i32 s = -valueType(callee);
     i32 p = io_get(RIGHT,t);
     while (p != 0) {
-        set(NATIVE_NAMES,p,irExpr(p,depth+1));
+        set(NATIVE_NAMES,p,irOwned(p,depth+1));
         p = io_get(NEXT,p);
     }
+    i32 ty = valueType(t);
     i32 v = irFresh();
-    if (valueType(t) != VOID) { irDef(v); }
-    /* call  */ irChars(99097108); irChars(108032000); irType(valueType(t));
+    if (arrayType(ty)) { v = irBuffer(ty); ty = VOID; }
+    if (ty != VOID) { irDef(v); }
+    /* call  */ irChars(99097108); irChars(108032000); irType(ty);
     if (code == 0) { /*  @f */ irChars(32064102); irNum(s); }
     else { irByte(32); irRef(code); }
     /* (i32 %next */ irChars(40105051); irChars(50032037); irChars(110101120); irChars(116000000);
+    if (arrayType(valueType(t))) { /* , ptr  */ irChars(44032112); irChars(116114032); irRef(v); }
     p = io_get(RIGHT,t);
     while (p != 0) {
         /* ,  */ irChars(44032000); irValue(valueType(p),io_get(NATIVE_NAMES,p));
@@ -10026,6 +10176,10 @@ i32 irExpr(i32 t, i32 depth) {
     i32 a = io_get(LEFT,t);
     i32 b = io_get(RIGHT,t);
     if (op == 40) { return irCall(t,depth); }
+    if (op == ARRAY) { return irArrayLiteral(t,depth); }
+    if (op == ID && arrayType(k)) { return irBufferAddress(a); }
+    if (op == INDEX) { return irReadCell(irIndex(t,depth),k); }
+    if (op == LENGTH) { return irLength(t,depth); }
     if (op == CAST) { return irCast(t,b,depth); }
     if (precedence(op) > 0 && a != 0) {
         i32 x = irExpr(a,depth+1);
@@ -10078,7 +10232,10 @@ i32 irExpr(i32 t, i32 depth) {
 }
 
 void irBegin(i32 s, i32 ty, i32 count) {
+    bool arrayReturn = arrayType(ty);
+    if (arrayReturn) { i32 elem = irItem(ty); ty = VOID; }
     /* define internal  */ irChars(100101102); irChars(105110101); irChars(32105110); irChars(116101114); irChars(110097108); irChars(32000000); irType(ty); /*  @f */ irChars(32064102); irNum(s); /* (i32 %depth */ irChars(40105051); irChars(50032037); irChars(100101112); irChars(116104000);
+    if (arrayReturn) { /* , ptr %out */ irChars(44032112); irChars(116114032); irChars(37111117); irChars(116000000); }
     i32 p = firstType(s);
     i32 i = 0;
     while (i < count) {
@@ -10097,15 +10254,19 @@ void irBegin(i32 s, i32 ty, i32 count) {
     while (i < count) {
         i32 name = typeEnd(p)+1;
         i32 k = bindingType(name);
-        irLocal(name,k);
-        /* store  */ irChars(115116111); irChars(114101032); irType(k); /*  %p */ irChars(32037112); irNum(name); irSlot(name);
+        if (arrayType(k)) { irBindBuffer(name,name,true); }
+        else {
+            irLocal(name,k);
+            /* store  */ irChars(115116111); irChars(114101032); irType(k); /*  %p */ irChars(32037112); irNum(name); irSlot(name);
+        }
         p = nextType(p);
         i = i + 1;
     }
 }
 
 void irReturn(i32 ty) {
-    if (ty != VOID) {
+    if (arrayType(ty)) { irCopy(0,irExpr(reg(LAST_EXPR),0),ty); }
+    if (ty != VOID && !arrayType(ty)) {
         i32 v = irExpr(reg(LAST_EXPR),0);
         /* store  */ irChars(115116111); irChars(114101032); irValue(ty,v); /* , ptr %out\n */ irChars(44032112); irChars(116114032); irChars(37111117); irChars(116010000);
     }
@@ -10113,7 +10274,7 @@ void irReturn(i32 ty) {
 }
 
 void irEnd(i32 ty) {
-    if (ty == VOID) { /* ret void\n */ irChars(114101116); irChars(32118111); irChars(105100010); }
+    if (ty == VOID || arrayType(ty)) { /* ret void\n */ irChars(114101116); irChars(32118111); irChars(105100010); }
     else {
         /* %answer = load  */ irChars(37097110); irChars(115119101); irChars(114032061); irChars(32108111); irChars(97100032); irType(ty); /* , ptr %out\nret  */ irChars(44032112); irChars(116114032); irChars(37111117); irChars(116010114); irChars(101116032); irType(ty); /*  %answer\n */ irChars(32037097); irChars(110115119); irChars(101114010);
     }
@@ -10319,6 +10480,7 @@ void irPrelude() {
     irPrelude4();
     irPrelude5();
     irIntrinsics();
+    irCopyRoutine();
     /* declare ptr @llvm.stacksave()\n */ irChars(100101099); irChars(108097114); irChars(101032112); irChars(116114032); irChars(64108108); irChars(118109046); irChars(115116097); irChars(99107115); irChars(97118101); irChars(40041010);
     /* declare void @llvm.stackrestore(ptr)\n */ irChars(100101099); irChars(108097114); irChars(101032118); irChars(111105100); irChars(32064108); irChars(108118109); irChars(46115116); irChars(97099107); irChars(114101115); irChars(116111114); irChars(101040112); irChars(116114041); irChars(10000000);
 }
