@@ -2260,22 +2260,57 @@ i32 term(i32 t) {
     return t;
 }
 
+// In a loop-free body, a branch executes at most once. Opposite outcomes
+// of the same condition token exclude the write on this obligation's path.
+// Comparing spelling or expression structure would not establish this.
+bool excludedWrite(i32 write) {
+    i32 entry = io_get(OPERAND, write);
+    while (entry != 0) {
+        proofStep(0);
+        i32 fact = reg(FACTS);
+        while (fact != 0) {
+            proofStep(0);
+            if (io_get(TYPE_BINDING, fact) == -io_get(TYPE_BINDING, entry)) { return true; }
+            fact = io_get(PUBLIC, fact);
+        }
+        entry = io_get(PUBLIC, entry);
+    }
+    return false;
+}
+
 // Without loops, every path visits statement tokens in increasing order.
 // A write takes effect after its RHS. Chain the trailing semicolons in
-// reverse order and invalidate equality across any possible intervening
-// write, even in a branch that may not have executed.
+// reverse order and invalidate equality across any possible intervening write.
 bool sameRead(i32 a, i32 b) {
     i32 s = io_get(LEFT, a);
     if (s != io_get(LEFT, b)) { return false; }
-    if (io_get(SYMBOL, s) != ID || integerWidth(valueType(a)) <= 0) { return true; }
+    if (io_get(SYMBOL, s) != ID ||
+        (integerWidth(valueType(a)) <= 0 && !enumType(valueType(a)))) { return true; }
     if (a > b) { i32 swap = a; a = b; b = swap; }
     i32 write = io_get(OPERAND, s);
     while (write > a) {
         proofStep(0);
-        if (write < b) { return false; }
+        if (write < b && !excludedWrite(write)) { return false; }
         write = io_get(ARITY, write);
     }
     return true;
+}
+
+// An unsigned local initialized from a name has the value observed at
+// that initializer until its first possible assignment. Follow the read
+// token, not the binding's current value, if the source is later changed.
+i32 copiedRead(i32 t) {
+    i32 s = io_get(LEFT, t);
+    if (integerWidth(valueType(t)) <= 0 || io_get(SYMBOL, s) != ID ||
+        io_get(ARITY, s) != 0) { return t; }
+    i32 link = io_get(OPERAND, s);
+    while (link > 0) {
+        proofStep(0);
+        if (link < t && !excludedWrite(link)) { return t; }
+        link = io_get(ARITY, link);
+    }
+    if (link < 0 && kind(-link) == ID) { return -link; }
+    return t;
 }
 
 bool identical(i32 x, i32 y, i32 depth) {
@@ -2287,7 +2322,12 @@ bool identical(i32 x, i32 y, i32 depth) {
     if (k != kind(b) || valueType(a) != valueType(b)) { return false; }
     if (k == TRUE || k == FALSE) { return true; }
     if (k == INT) { return magnitude(a, 0) == magnitude(b, 0); }
-    if (k == ID) { return sameRead(a, b); }
+    if (k == ID) {
+        if (sameRead(a, b)) { return true; }
+        i32 left = copiedRead(a);
+        i32 right = copiedRead(b);
+        return (left != a || right != b) && identical(left, right, depth + 1);
+    }
     if (k == MEMBER) { return io_get(LEFT, a) == io_get(LEFT, b); }
     if (k == LENGTH) { return identical(io_get(LEFT, a), io_get(LEFT, b), depth + 1); }
     if (k == 33) { return identical(io_get(RIGHT, a), io_get(RIGHT, b), depth + 1); }
@@ -2469,6 +2509,21 @@ bool establish(i32 t, bool yes, i32 depth) {
     }
     bool strict = (k == 60 || k == 62) == yes;
     if (ordered(a, b, strict)) { return true; }
+    // For a helper requiring n <= bytes.len - offset, count both
+    // the literal step in its actual offset and the requested suffix.
+    if (kind(a) == INT && kind(b) == 45 && valueType(b) == USIZE &&
+        kind(io_get(LEFT, b)) == LENGTH) {
+        i32 base = term(io_get(LEFT, io_get(LEFT, b)));
+        i32 offset = term(io_get(RIGHT, b));
+        u64 need = magnitude(a, 0);
+        if (kind(offset) == 43 && kind(io_get(RIGHT, offset)) == INT) {
+            u64 step = magnitude(io_get(RIGHT, offset), 0);
+            if (step > literalLimit(USIZE, 0) - need) { return false; }
+            need = need + step;
+            offset = io_get(LEFT, offset);
+        }
+        if (kind(base) == ID && available(offset, need, base, strict)) { return true; }
+    }
     if (!strict && boundedSum(b) != 0 && identical(a, io_get(LEFT, b), 0)) {
         return true;
     }
@@ -2477,7 +2532,8 @@ bool establish(i32 t, bool yes, i32 depth) {
 }
 
 // Establish that all preconditions can hold at once by trying concrete
-// witnesses. Use only 0 and 1, valid even for the narrowest integers.
+// witnesses. Keep parameter integers at 0 or 1, and try an additional
+// nonempty buffer extent for guards on a checked remaining byte count.
 // Unknown conditions cannot contribute facts without a witness.
 bool witnessAtom(i32 t) {
     if (kind(t) == INT || kind(t) == TRUE || kind(t) == FALSE) { return true; }
@@ -2494,9 +2550,24 @@ u64 witnessValue(i32 t, i32 pattern) {
     if (kind(t) == INT) { return magnitude(t, 0); }
     if (kind(t) == TRUE) { return 1; }
     if (kind(t) == FALSE) { return 0; }
+    if (kind(t) == 45) {
+        return witnessValue(io_get(LEFT, t), pattern) - witnessValue(io_get(RIGHT, t), pattern);
+    }
+    if (pattern == 4) {
+        if (kind(t) == LENGTH) { return 256; }
+        return 0;
+    }
     if (kind(t) == LENGTH) { t = io_get(LEFT, t); }
     if (pattern < 2) { return cast<u64>(pattern); }
     return cast<u64>((io_get(ARITY, io_get(LEFT, t)) + pattern) % 2);
+}
+
+bool witnessOperand(i32 t, i32 pattern) {
+    if (witnessAtom(t)) { return true; }
+    if (kind(t) != 45 || integerWidth(valueType(t)) <= 0) { return false; }
+    i32 a = io_get(LEFT, t);
+    i32 b = io_get(RIGHT, t);
+    return witnessAtom(a) && witnessAtom(b) && witnessValue(a, pattern) >= witnessValue(b, pattern);
 }
 
 bool witness(i32 t, i32 pattern, i32 depth) {
@@ -2508,7 +2579,7 @@ bool witness(i32 t, i32 pattern, i32 depth) {
     if (k == AND) { return witness(a, pattern, depth + 1) && witness(b, pattern, depth + 1); }
     if (k == OR) { return witness(a, pattern, depth + 1) || witness(b, pattern, depth + 1); }
     if (k == 33 && witnessAtom(b)) { return witnessValue(b, pattern) == 0; }
-    if (!witnessAtom(a) || !witnessAtom(b)) { return false; }
+    if (!witnessOperand(a, pattern) || !witnessOperand(b, pattern)) { return false; }
     u64 x = witnessValue(a, pattern);
     u64 y = witnessValue(b, pattern);
     if (k == EQ) { return x == y; }
@@ -2680,18 +2751,19 @@ bool sumFact(i32 f, i32 a, i32 b, i32 ty, i32 depth) {
     i32 hi = io_get(RIGHT, f);
     if ((op == 62 || op == GE) == positive) { i32 swap = hi; hi = lo; lo = swap; }
     if (!identical(a, lo, 0)) { return false; }
-    if (integerWidth(ty) > 0 && kind(hi) == 45 && io_get(LEFT, hi) != 0 &&
+    if (b != 0 && integerWidth(ty) > 0 && kind(hi) == 45 && io_get(LEFT, hi) != 0 &&
         valueType(hi) == ty && identical(b, io_get(RIGHT, hi), 0)) { return true; }
-    if (kind(hi) != INT || kind(b) != INT) { return false; }
-    u64 n = magnitude(b, 0);
-    if (n == 0) { return true; }
+    if (kind(hi) != INT || (b != 0 && kind(b) != INT)) { return false; }
+    // b == 0 requests a literal upper bound for a narrowing cast.
+    u64 n = 0;
+    if (b != 0) { n = magnitude(b, 0); }
     u64 limit = literalLimit(ty, 0) - n;
     return magnitude(hi, 0) <= limit ||
            ((op == 60 || op == 62) == positive && natural(hi, limit + 1));
 }
 
 bool safePlus(i32 a, i32 b, i32 ty) {
-    if (kind(b) == INT) {
+    if (b != 0 && kind(b) == INT) {
         u64 n = magnitude(b, 0);
         if (n == 0) { return true; }
         if (ty == USIZE && ((n == 1 && impliedOrder(a, 0, true, 0)) ||
@@ -2777,7 +2849,8 @@ void safeExpression(i32 t, i32 depth) {
     if (k == CAST) {
         safeExpression(b, depth + 1);
         requireProof(integerWidth(valueType(t)) > 0 &&
-                     unsignedMax(b, depth + 1) <= literalLimit(valueType(t), 0));
+                     (unsignedMax(b, depth + 1) <= literalLimit(valueType(t), 0) ||
+                      safePlus(b, 0, valueType(t))));
         return;
     }
     if (k == ID || k == RESULT || k == MEMBER || k == INT || k == TRUE || k == FALSE ||
@@ -2856,7 +2929,7 @@ void proveFunction(i32 s) {
     save(PROOF_BUDGET, 50000);
     save(RETURNED, 0);
     save(FACTS, 0);
-    requireProof(feasible(s, 0) || feasible(s, 1) || feasible(s, 2) || feasible(s, 3));
+    requireProof(feasible(s, 0) || feasible(s, 1) || feasible(s, 2) || feasible(s, 3) || feasible(s, 4));
     i32 clause = io_get(ARITY, s - 1);
     while (clause != 0) {
         if (kind(clause) == REQUIRES) { safeExpression(io_get(LEFT, clause), 0); }
@@ -3085,11 +3158,7 @@ i32 matchStatement() {
         // silently discard a changed binding on a path to the join.
         i32 exits = block();
         leaves = leaves * exits;
-        if (provingLoop()) {
-            if (exits == 0) { rangeRequire(writes == reg(WRITES)); }
-            save(RANGE_HEAD, before);
-            writes = reg(WRITES);
-        }
+        if (provingLoop()) { save(RANGE_HEAD, before); }
         save(FACTS, facts);
         save(SCOPE, outer);
         put(125); put(10);
@@ -3097,6 +3166,9 @@ i32 matchStatement() {
         count = count + 1;
     }
     expect(125);
+    // Each arm started from the incoming snapshot. At the join even a
+    // single continuing arm may have overwritten an incoming binding.
+    if (provingLoop() && leaves == 0) { forgetWrites(writes); }
     return leaves;
 }
 
@@ -3412,6 +3484,15 @@ i32 rangeExpr(i32 t, i32 depth) {
         rangeRequire(unsignedMax(b, depth + 1) <= limit || belowLimit(key, limit));
         return t;
     }
+    if (viewKeyword(k)) {
+        // The new slice gets its own extent. Prove the endpoints against
+        // the immediate base without reusing an ancestor's length.
+        rangeRequire(kind(a) == ID);
+        i32 lo = rangeExpr(b, depth + 1);
+        i32 hi = rangeExpr(io_get(TYPE_BINDING, t), depth + 1);
+        rangeRequire(ranged(lo, hi, false) && ranged(hi, -io_get(LEFT, a), false));
+        return t;
+    }
     if (simpleRange(t)) { return rangeAtom(t); }
     if (k == TRUE || k == FALSE || k == MEMBER || (k == 45 && b == 0)) { return t; }
     if (k == INDEX) {
@@ -3598,7 +3679,7 @@ void loopStart(i32 s) {
             save(WRITES, 0);
             save(PROOF_BUDGET, 50000);
             save(RETURNED, 0);
-            requireProof(feasible(s, 0) || feasible(s, 1) || feasible(s, 2) || feasible(s, 3));
+            requireProof(feasible(s, 0) || feasible(s, 1) || feasible(s, 2) || feasible(s, 3) || feasible(s, 4));
             i32 clause = io_get(ARITY, s - 1);
             while (clause != 0) {
                 if (kind(clause) == REQUIRES) {
@@ -3972,13 +4053,14 @@ i32 statement() {
                                  scalar(valueType(target)));
                 } else {
                     rangeRequire(kind(target) == ID &&
-                                 (integerWidth(valueType(target)) > 0 || valueType(target) == BOOL) &&
+                                 (integerWidth(valueType(target)) > 0 || valueType(target) == BOOL ||
+                                  enumType(valueType(target)) || recordType(valueType(target))) &&
                                  (io_get(ARITY, io_get(LEFT, target)) == 0 || reg(POST) == 0));
                 }
             } else {
                 if (terminating(reg(CURRENT))) {
                     if (kind(target) == ID) {
-                        requireProof(integerWidth(valueType(target)) > 0 &&
+                        requireProof((integerWidth(valueType(target)) > 0 || enumType(valueType(target))) &&
                                      (io_get(ARITY, io_get(LEFT, target)) == 0 || reg(POST) == 0));
                     } else {
                         requireProof(kind(target) == INDEX && valueType(target) == U8 &&
