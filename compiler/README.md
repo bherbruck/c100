@@ -392,8 +392,9 @@ Copying an existing array into a field still charges for the copy.
 
 ## Whole-object ownership
 
-An owner can hold a copyable struct, an `Option` or `Result`, or a fixed
-array of scalars, enums or structs. Use an alias for the array in a
+An owner can hold a [thin function slot](../docs/seed-ownership.md#thin-function-slots),
+a copyable struct, an `Option` or `Result`, or a fixed array of scalars,
+enums or structs. Use an alias for the array in a
 pointer type, as in
 `type Row = u64[2]` and `own Row* p = alloc([1,42])`. Matching a pointer
 checks the access mode, the nominal struct or enum identity and the

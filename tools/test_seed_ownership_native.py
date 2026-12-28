@@ -48,6 +48,9 @@ i32 main(){
 
 def fixtures():
     yield PACKED, 42
+    yield scalar.THIN_HEAP, 42
+    yield scalar.THIN_LOANS, 42
+    yield scalar.THIN_TRAP, b"T0004"
     for program in (views.POINTERS, views.ORDER, views.RECORDS):
         yield program, 42
     for body, trap in views.TRAPS:
@@ -77,10 +80,11 @@ def failures(folder, compiler, tools):
     trace = folder / "trace"
     args = ["strace", "-qq", "-e", "trace=mmap,munmap", "-o", trace]
     source = b"module heap; i32 main(){auto p=alloc(42);i32 n=*p;free(p);return n;}"
-    # One word for a scalar. A packed record uses one word for start,
+    # One word for a scalar or thin slot. A packed record uses one for start,
     # two for nine bytes and one for tail. The arena needs no syscall.
     for program, size, reserve, release in (
             (source, 8, b"alloc(42)", b"free(p)"),
+            (scalar.THIN_HEAP.encode(), 8, b"alloc(inc)", b"free(p)"),
             (PACKED.encode(), 32, b"alloc(q)", b"free(heap)")):
         ir = command([compiler, "--print-result"], program)
         assert ir.count(b"define internal i64 @cells16(") == 1
@@ -128,6 +132,8 @@ def check(folder, compiler, tools):
                       'exec "$1" --project-print-result < "$2" 3< "$3" 4< "$4"',
                       "check", compiler, path, folder, ROOT])
         assert ir == command([SEEDS[i % len(SEEDS)], "emit-llvm", path, "--print-result"])
+        if source in (scalar.THIN_HEAP, scalar.THIN_LOANS, scalar.THIN_TRAP):
+            assert command([compiler, "--interpret"], source.encode(), status) == reference[1 if status else 0]
         if source == PACKED:
             assert b"getelementptr i8, ptr %x" in ir
             assert b"load i8, ptr %x" in ir and b"store i8 " in ir
@@ -135,7 +141,7 @@ def check(folder, compiler, tools):
             _, exe = compile_module(folder, "owner", ir, level, tools)
             assert run(exe, status=status) == reference, (i, level)
     for prefix, suite in ((objects.P_PREFIX, objects.P_BAD), (objects.PREFIX, objects.BAD),
-                          (views.PREFIX, views.CASES)):
+                          (views.PREFIX, views.CASES), (scalar.THIN_PREFIX, scalar.THIN_BAD)):
         for code, cases in suite.items():
             for text in cases:
                 data = (prefix+"i32 main(){"+text+"return 0;}").encode()

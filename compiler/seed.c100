@@ -410,6 +410,9 @@ const i32 LARGE_ARRAY_BASE = 1200000000;
 // Three disjoint pointer modes above all value types.
 const i32 PTR_BASE = 1300000000;
 const i32 PTR_STRIDE = 280000000;
+// A pointer to a thin function value uses the last token band of each
+// access mode. Array ranks, including nested rows, end below 274000000.
+const i32 PTR_CALLBACK = PTR_STRIDE - TOKEN_CELLS;
 const i32 ARM_ARROW = 61062;
 const i32 OR = 124124;
 const i32 AND = 38038;
@@ -1075,12 +1078,14 @@ bool erasure(i32 t) {
 #pure bool objectTypeID(i32 k) { return recordType(k) || arrayType(k) || tagged(k); }
 
 bool addressable(i32 k) {
+    if (k < 0) { return irThin(k); }
     if (tagged(k)) { return true; }
     while (arrayType(k)) { k = arrayElement(k); }
     return scalar(k) || recordType(k);
 }
 
 i32 addressType(i32 access, i32 item) {
+    if (item < 0) { return PTR_BASE + (access - OWN) * PTR_STRIDE + PTR_CALLBACK - item; }
     if (tagged(item)) { item = POINTER_TAG + (item - TAG_BASE); }
     if (arrayType(item)) {
         i32 rank = arrayElement(item);
@@ -1094,6 +1099,7 @@ i32 addressType(i32 access, i32 item) {
 
 #pure i32 pointee(i32 ty) {
     i32 item = (ty - PTR_BASE) % PTR_STRIDE;
+    if (item > PTR_CALLBACK) { return PTR_CALLBACK - item; }
     if (item >= POINTER_TAG && item < ARRAY_BASE) { return TAG_BASE + (item - POINTER_TAG); }
     if (item < ARRAY_BASE) { return item; }
     i32 packed = item - ARRAY_BASE;
@@ -1106,7 +1112,9 @@ i32 addressType(i32 access, i32 item) {
     return ARRAY_BASE + elem * 256 + packed % 256;
 }
 
-#pure bool objectPointer(i32 k) { return pointer(k) && objectTypeID(pointee(k)); }
+// A thin slot holds a typed C function pointer object. Its address is
+// an object pointer, never a code pointer converted to void *.
+#pure bool objectPointer(i32 k) { return pointer(k) && (objectTypeID(pointee(k)) || pointee(k) < 0); }
 #pure bool ownedPtr(i32 k) { return k >= PTR_BASE && k < PTR_BASE + PTR_STRIDE; }
 #pure bool mutPtr(i32 k) { return k >= PTR_BASE + PTR_STRIDE && k < PTR_BASE + 2 * PTR_STRIDE; }
 #pure bool sharedPtr(i32 k) { return k >= PTR_BASE + 2 * PTR_STRIDE && k < PTR_BASE + 3 * PTR_STRIDE; }
@@ -1811,14 +1819,14 @@ bool tagSlotShape(i32 a, i32 b) {
     return a == b || (a < 0 && b < 0) || sameTag(a,b,true);
 }
 
-// A pointer to a tag retains its original address and access mode.
+// Pointers to tags and callbacks retain their original address and access mode.
 // Different spellings require full signature equality, including every
 // positional predicate. All alias contracts are bound before bodies.
 bool samePointer(i32 a, i32 b) {
     if (a == b) { return true; }
     if (!pointer(a) || !pointer(b) ||
         (a-PTR_BASE)/PTR_STRIDE != (b-PTR_BASE)/PTR_STRIDE) { return false; }
-    return sameTag(pointee(a),pointee(b),false);
+    return sameSlot(pointee(a),pointee(b));
 }
 
 // Only distinct callback aliases can require deferred checks for a
@@ -2900,7 +2908,16 @@ void checkAccess(i32 path, i32 node, i32 action, i32 from) {
 }
 
 void borrowArgument(i32 arg, i32 param) {
-    if (kind(arg) == ERASE && closure(valueType(io_get(LEFT, arg)))) { hold(arg, CALL_LOANS); }
+    if (kind(arg) == ERASE) {
+        i32 source = io_get(LEFT, arg);
+        if (closure(valueType(source))) { hold(arg, CALL_LOANS); }
+        else {
+            // A thin adapter reads the binding through its address.
+            // Keep that shared loan through every later argument.
+            checkAccess(io_get(LEFT, source), source, SHARE, at());
+            hold(source, SHARE);
+        }
+    }
     i32 ty = valueType(arg);
     if (pointer(ty)) {
         pointerMode(arg);
@@ -3083,7 +3100,7 @@ void bindCaptures(i32 s) {
         i32 item = ty;
         if (sharedPtr(ty)) { item = pointee(ty); }
         if (tagged(item) && !fileWrapper(item)) { captureError(200, cap); }
-        if (objectTypeID(ty) || sliceType(ty) || (reg(POINTERS) == 1 && (sharedPtr(ty) || scalar(ty)))) {
+        if (objectTypeID(ty) || sliceType(ty) || (reg(POINTERS) == 1 && (sharedPtr(ty) || scalar(ty) || irThin(ty)))) {
             if (kind(cap - 1) == 38) {
                 set(END, cap - 1, finish(cap));
                 checkAccess(source, cap - 1, SHARE, cap);
@@ -3224,7 +3241,10 @@ i32 allocationType(i32 t, i32 hint) {
         }
         i32 item = pointee(hint);
         if (valueType(a) == PENDING_TAG && !tagged(item)) { reject(400, a); }
+        // A fresh slot can receive an ordinary checked function conversion.
+        // Existing pointers instead require invariant signatures in samePointer.
         if (valueType(a) == PENDING_TAG || valueType(a) == PENDING_TRY ||
+            (irThin(item) && irThin(valueType(a))) ||
             (tagged(item) && tagged(valueType(a))) ||
             (valueType(a) == INT && numberType(item)) ||
             (floatHint(valueType(a)) && floatType(item)) ||
@@ -3276,7 +3296,7 @@ i32 pointerExpr(i32 t) {
         set(VALUE, t, dereference(a));
         return t;
     }
-    if (handle(ty) || pointer(ty)) { reject(500, a); }
+    if (handle(ty) || pointer(ty) || callbackRef(ty) || closure(ty)) { reject(500, a); }
     if (!addressable(ty)) { reject(200, a); }
     i32 place = a;
     i32 projected = 0;
@@ -3822,7 +3842,7 @@ i32 primary() {
         set(VALUE, t, bindingType(s));
         i32 ty = valueType(t);
         if (sequence(ty) || recordType(ty) ||
-            (reg(POINTERS) == 1 && (scalar(ty) || tagged(ty) || loan(ty)))) {
+            (reg(POINTERS) == 1 && (scalar(ty) || tagged(ty) || loan(ty) || irThin(ty)))) {
             checkAccess(s, t, READ, t);
         }
     }
@@ -8949,7 +8969,7 @@ i32 valueStatement(i32 t, i32 k) {
                 if (!mutableSlice(valueType(base))) { reject(400, target); }
             }
             if (sequence(valueType(base)) || recordType(valueType(base)) ||
-                (reg(POINTERS) == 1 && (scalar(valueType(base)) || tagged(valueType(base))))) {
+                (reg(POINTERS) == 1 && (scalar(valueType(base)) || tagged(valueType(base)) || irThin(valueType(base))))) {
                 checkAccess(s, target, EXCLUSIVE, at());
             }
             bool full = ownedPtr(valueType(base)) && liveOwner(s);

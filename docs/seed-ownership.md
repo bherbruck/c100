@@ -30,7 +30,8 @@ i32 main() {
 
 `alloc(value)` creates a fresh `own T*`. The seed supports `i8`, `u8`,
 `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize`, `bool`,
-nominal enums, [copyable structs and fixed arrays](../compiler/README.md#whole-object-ownership),
+nominal enums, [thin function slots](#thin-function-slots),
+[copyable structs and fixed arrays](../compiler/README.md#whole-object-ownership),
 and [tagged values](#owned-options-and-results). Type aliases preserve
 the identity of the payload. A `usize*` cannot be used as a `u64*` even on a 64-bit target, and pointers
 to different enum declarations remain distinct.
@@ -56,6 +57,45 @@ does not contribute to the join. Loop guards, backedges, `break` and
 short-circuit expression cannot consume an owner from the surrounding
 scope. The seed can consequently reject some programs whose reachable
 paths need a finer analysis.
+
+## Thin function slots
+
+A pointer can refer to storage holding a thin function value. Reading the
+slot copies the function value. Freeing the slot leaves the copy callable.
+
+```c100
+module callbacks;
+type Op = fn(i32) -> i32 #noalloc;
+i32 inc(i32 n) { return n + 1; }
+
+i32 main() {
+    own Op* p = alloc(inc);
+    #check((*p)(41) == 42);
+    auto saved = *p;
+    free(p);
+    return saved(41);
+}
+```
+
+Initialization and replacement through a writable pointer check the same
+signature, contracts and effects as assignment to an ordinary callback.
+Moving or borrowing an existing slot retains the exact callback type,
+including its declared effect bound, termination requirement and async
+calling convention. Equivalent aliases are allowed. A call through
+`(*p)` reads its target once before evaluating the arguments, even when
+an argument replaces the value in the slot.
+
+Use `&f` or `&mut f` on a local thin binding, or borrow a callback field
+or array element. A function declaration itself has no addressable slot.
+`borrow_fn(f)` borrows the binding through the entire call, so another
+argument cannot write to it. Capturing lambdas and `fn_ref` values cannot
+be allocated or addressed. A noncapturing lambda is a thin function.
+
+The compiler reserves a separate range above the array payloads in each
+pointer access mode for the signature token. The interpreter and direct
+LLVM backend use one cell for the function value. Generated C stores the
+typed function pointer in an object and takes the address of that object.
+No conversion between a code address and an object address is required.
 
 ## Owned options and results
 
@@ -397,9 +437,10 @@ Reading through a shared pointer can remain pure.
 - Use a named pointer for field and element access. The seed rejects
   temporary pointer roots such as `(&*p).field` and views of temporary
   aggregate values. Bind a slice before taking a narrower subview.
-  The borrowed value must be a supported scalar, enum, struct, fixed
-  array, `Option` or `Result`. Array elements may be scalar, enum or
-  struct values.
+  The borrowed value must be a supported scalar, enum, thin function,
+  struct, fixed array, `Option` or `Result`. Pointers to entire arrays
+  support scalar, enum or struct elements. Individual thin callback
+  elements can be borrowed separately.
 - Pointer arithmetic, nested pointers and storing pointers in aggregates
   are outside this profile. Use named function declarations for pointer
   parameters and owner results. A callback type alias cannot contain

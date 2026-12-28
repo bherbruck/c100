@@ -6,6 +6,122 @@ from test_seed_borrowed import BUILD, NO_TOOLS, ROOT, STAGES, check, compare, ru
 from test_sema import OWNER, PAIR, body
 
 
+THIN_PREFIX = """module callbacks;
+type Op=fn(i32)->i32 #noalloc;
+type Also=fn(i32)->i32 #noalloc;
+type Wide=fn(i32)->i32;
+type Unary=fn_ref(i32)->i32;
+type Guard=fn(i32 n)->i32 #requires(n>0);
+type Different=fn(i32 n)->i32 #requires(n>1);
+type Total=fn(i32)->i32 #noalloc #terminates;
+i32 inc(i32 n){return n+1;}
+i32 dec(i32 n){return n-1;}
+i32 positive(i32 m)#requires(m>0){return m+1;}
+i32 dirty(i32 n){auto p=alloc(n);free(p);return 0;}
+i32 use(Unary f,i32 n){return f(n);}
+i32 switchToDec(mut Op* slot){*slot=dec;return 41;}
+void swapA(Unary f, mut Op* slot){*slot=dec;auto t=f(1);}
+void swapB(mut Op* slot, Unary f){swapA(f,&mut *slot);}
+"""
+
+THIN_HEAP = """module heap;
+type Op=fn(i32)->i32 #noalloc;
+i32 inc(i32 n){return n+1;}
+i32 main(){
+    own Op* p=alloc(inc);
+    #check((*p)(41)==42);
+    auto saved=*p;
+    free(p);
+    return saved(41);
+}
+"""
+
+THIN_LOANS = THIN_PREFIX + """
+struct Table{Op entry;};
+own Op* create(){return alloc(inc);}
+own Also* relay(own Op* p){return move p;}
+Op snapshot(Also* p){return *p;}
+i32 main(){
+    auto first=create();
+    auto q=relay(move first);
+    auto previous=snapshot(q);
+    auto x=(*q)(switchToDec(&mut *q));
+    #check(x==42 && (*q)(43)==42);
+    free(q);
+    #check(previous(41)==42);
+    Op f=inc;
+    auto p=&mut f;
+    *p=dec;
+    #check(use(borrow_fn(f),43)==42);
+    auto shared=&f;
+    auto call=fn[shared]()->i32{return (*shared)(43);};
+    #check(call()==42);
+    Op[2] row=[inc,dec];
+    auto element=&mut row[0];
+    *element=dec;
+    #check(row[0](43)==42);
+    auto table=Table{entry:inc};
+    auto field=&mut table.entry;
+    *field=dec;
+    #check(table.entry(43)==42);
+    auto c=alloc(fn(i32 y)->i32{return y+1;});
+    auto copied=*c;
+    free(c);
+    arena r{
+        mut Op* local=alloc(r,inc);
+        const Also* a=&*local;
+        #check((*a)(41)==42);
+        *local=dec;
+        #check((*local)(43)==42);
+    }
+    return copied(41);
+}
+"""
+
+THIN_TRAP = THIN_PREFIX + """i32 main(){
+    own Guard* p=alloc(positive);
+    auto n=(*p)(0);
+    free(p);
+    return n;
+}
+"""
+
+THIN_BAD = {
+    "E0400": (
+        "own Guard* p=alloc(positive);own Different* q=move p;free(q);",
+        "own Op* p=alloc(inc);own Total* q=move p;free(q);",
+        "own Op* p=alloc(inc);i32 x=2;*p=fn[x](i32 n)->i32{return n+x;};free(p);",
+        "own Op* p=alloc(inc);own Wide* q=move p;free(q);",
+        "own Wide* p=alloc(inc);own Op* q=move p;free(q);",
+        "own Guard* p=alloc(inc);free(p);",
+        "own Guard* p=alloc(positive);*p=inc;free(p);",
+        "own Op* p=alloc(fn(i64 n)->i32{return 1;});free(p);",
+        "Op f=inc;auto p=&f;*p=dec;",
+    ),
+    "E0500": (
+        "auto p=&inc;",
+        "auto p=alloc(inc);auto q=p;free(q);",
+        "Op f=inc;Op* p=&f;mut Op* q=&mut *p;*q=dec;",
+        "i32 n=1;auto p=alloc(fn[n](i32 x)->i32{return x+n;});free(p);",
+        "own Op* p=alloc(inc); auto r=&*p;free(p);auto n=(*r)(1);",
+        "auto p=alloc(inc);auto q=move p;auto n=(*p)(1);free(q);",
+        "auto p=alloc(inc);free(p);free(p);",
+        "Op f=inc;auto p=&mut f;auto n=f(1);*p=dec;",
+        "Op f=inc;auto p=&mut f;auto c=fn[f]()->i32{return f(0);};*p=dec;",
+        "Op f=inc;auto p=&f;f=dec;auto n=(*p)(0);",
+        "Op f=inc;auto p=&f;auto c=fn[p]()->i32{return (*p)(0);};f=dec;auto n=c();",
+        "Op f=inc;auto p=&mut f;auto n=use(borrow_fn(f),41);*p=dec;",
+        "Op f=inc;swapA(borrow_fn(f),&mut f);",
+        "Op f=inc;swapB(&mut f,borrow_fn(f));",
+        "Op f=inc;auto n=use(borrow_fn(f),switchToDec(&mut f));",
+    ),
+    "E0600": (
+        "own Op* p=alloc(dirty);free(p);",
+        "own Op* p=alloc(inc);*p=dirty;free(p);",
+    ),
+}
+
+
 TRANSFERS = """module transfers;
 #pure i32 read(i32* p){ return *p; }
 own i32* take(own i32* item){ return move item; }
@@ -300,6 +416,38 @@ TYPED_PREFIX = ("module demo;enum Left{X};enum Right{X};"
                 "usize other(usize* n){return *n;}i8 otherMut(mut i8* p){return *p;}")
 
 
+def thin_checks(src, out):
+    compare(src, out, THIN_HEAP)
+    compare(src, out, THIN_LOANS)
+    compare(src, out, THIN_TRAP, b"T0004")
+    for code, cases in THIN_BAD.items():
+        for text in cases:
+            src.write_text(THIN_PREFIX + body(text))
+            check(src, code)
+    for decl in (
+        "void bad(Unary f){auto p=alloc(f);free(p);}",
+        "void bad(Unary f){auto p=&f;}",
+        "void bad(Unary f){own Unary* p=alloc(f);free(p);}",
+        "Op* bad(){Op f=inc;return &f;}",
+    ):
+        src.write_text(THIN_PREFIX + body("", decl))
+        check(src, "E0500")
+    async_prefix = THIN_PREFIX + ("type Later=async fn(i32)->i32;"
+                                  "async i32 asyncInc(i32 n){return n+1;}")
+    for text in (
+        "own Wide* p=alloc(inc);own Later* q=move p;free(q);",
+        "own Later* p=alloc(inc);free(p);",
+        "own Wide* p=alloc(asyncInc);free(p);",
+    ):
+        src.write_text(async_prefix + body(text))
+        check(src, "E0400")
+    src.write_text(THIN_PREFIX + body("own Op* p=alloc(inc);*p=dirty;free(p);"))
+    out.write_bytes(b"old")
+    for cc in STAGES:
+        _, error = run(cc, "build", src, "-o", out, env=NO_TOOLS, status=1)
+        assert b"E0600" in error and out.read_bytes() == b"old"
+
+
 def typed_checks(src, out):
     compare(src, out, TYPED)
     src.with_name("prim.c100").write_text("module prim;pub type Word=u64;pub enum State{One,Two};"
@@ -331,6 +479,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed owners ") as tmp:
         src, out = Path(tmp) / "owner.c100", Path(tmp) / "app"
         typed_checks(src, out)
+        thin_checks(src, out)
         for example in ("ownership", "regions"):
             compare(src, out, (ROOT / f"examples/{example}.c100").read_text(), status=0)
         for text in (TRANSFERS, FLOW, LOANS, ARENAS):
