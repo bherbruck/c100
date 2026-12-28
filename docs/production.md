@@ -77,11 +77,11 @@ both optimization settings. Keep timing separate from CI correctness.
   text, allocation, service and parallel workloads against C, C++ and Rust.
   Validate complete outputs and record unsupported runs. The
   [3D transforms and bounding boxes](../bench/geometry.md) have results.
-  Use shared vertices for the indexed mesh fixture, validate normals,
-  areas and bounds against a high-precision oracle and reject invalid
-  indices. Measure the first validated edit alongside serial and parallel
-  runs. Include public buffer access, strict square root and named
-  resource limits in the [consumer follow-up](https://github.com/bherbruck/c100/issues/8).
+  The [serial mesh fixture](../bench/mesh.md) validates indexed inputs,
+  normals, areas, bounds and invalid indices. It includes a public file
+  adapter and [edit timings](../bench/mesh.md#an-edit-through-the-first-validated-result).
+  Larger buffers, parallel runs, compute timings and strict square root
+  remain open in the [consumer follow-up](https://github.com/bherbruck/c100/issues/8).
   Allocation, text and service workloads remain open.
 - [ ] [#9](https://github.com/bherbruck/c100/issues/9) Reuse bounded
   workers. Preserve deterministic serial execution, isolation, ordered

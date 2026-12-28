@@ -79,12 +79,14 @@
 - bench/live-service.md
 - bench/live-service.py
 - bench/llvm_edits.py
+- bench/mesh-edit.json
 - bench/mesh-results.json
 - bench/mesh.c
 - bench/mesh.c100
 - bench/mesh.md
 - bench/mesh.py
 - bench/mesh.rs
+- bench/mesh_edit.py
 - bench/mesh_run.c100
 - bench/mixed-results.md
 - bench/mixed.py
