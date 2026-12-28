@@ -655,7 +655,9 @@ entry_publication() {
     fi
     LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$@" || fail 'cannot identify project publication inputs'
 }
-if [ "$project" = 61 ] && [ "${actions##* }" = 11 ]; then
+# A benchmark can end with argv index 11, the same number as the
+# publish action. Only a build may inspect an executable destination.
+if [ "$project" = 61 ] && [ "$1" = build ] && [ "${actions##* }" = 11 ]; then
     entry_new=0
     if [ ! -e "$out" ]; then entry_new=1; fi
     entry_before=$(entry_publication) || exit 2
