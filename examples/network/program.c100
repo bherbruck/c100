@@ -1,0 +1,131 @@
+module program;
+import frames;
+
+// #extern_c declarations live in the executable's root. The host supplies
+// permissions and resolver/TLS paths. All failures are positive Linux errno.
+pub struct Network { u64 id; i32 error; };
+pub struct NetSocket { u64 owner; u64 key; i32 error; };
+pub struct Endpoint { u32 family; u16 port; u64 high; u64 low; i32 error; };
+pub struct Transfer { usize count; i32 error; };
+
+#extern_c Network net_open(u32 grants);
+#extern_c i32 net_destroy(Network n);
+#extern_c i32 net_cancel(Network n);
+#extern_c i32 net_reset(Network n);
+#extern_c Endpoint net_address(slice<u8> ip, u16 port);
+#extern_c Transfer net_resolve(Network n, slice<u8> name, u32 family, u16 port,
+                               u32 ms, slice_mut<Endpoint> answers);
+#extern_c Endpoint net_local(NetSocket s);
+#extern_c NetSocket net_listen(Network n, Endpoint local);
+#extern_c NetSocket net_connect(Network n, Endpoint peer);
+#extern_c i32 net_connected(NetSocket s, u32 ms);
+#extern_c NetSocket net_accept(NetSocket s, u32 ms, slice_mut<Endpoint> peer);
+#extern_c i32 net_shutdown(NetSocket s);
+#extern_c i32 net_close(NetSocket s);
+#extern_c Transfer net_read(NetSocket s, slice_mut<u8> bytes, u32 ms);
+#extern_c Transfer net_write(NetSocket s, slice<u8> bytes, u32 ms);
+#extern_c NetSocket net_udp(Network n, Endpoint local);
+#extern_c i32 net_send(NetSocket s, Endpoint peer, slice<u8> bytes, u32 ms);
+#extern_c Transfer net_receive(NetSocket s, slice_mut<u8> bytes, u32 ms, slice_mut<Endpoint> peer);
+#extern_c i32 net_tls_client(NetSocket s, slice<u8> identity);
+#extern_c i32 net_tls_server(NetSocket s);
+#extern_c i32 net_handshake(NetSocket s, u32 ms);
+#extern_c i32 net_tls_shutdown(NetSocket s, u32 ms);
+
+Endpoint loopback(u32 family) {
+    u64 address = 1;
+    if (family == 4) { address = 2130706433; }
+    return Endpoint{family: family, port: 0, high: 0, low: address, error: 0};
+}
+
+// Stop on EOF or an error. Only advance by the actual transfer count.
+bool send_frame(NetSocket s, slice<u8> bytes) {
+    usize i = 0;
+    while (i < bytes.len) {
+        Transfer sent = net_write(s, view(bytes, i, bytes.len), 2000);
+        if (sent.error != 0 || sent.count == 0) { return false; }
+        i = i + sent.count;
+    }
+    return true;
+}
+
+bool read_frame(NetSocket s, slice_mut<u8> bytes) {
+    usize i = 0;
+    while (i < bytes.len) {
+        Transfer part = net_read(s, view_mut(bytes, i, bytes.len), 2000);
+        if (part.error != 0 || part.count == 0) { return false; }
+        i = i + part.count;
+    }
+    return true;
+}
+
+void exchange(NetSocket client, NetSocket server) {
+    u8[5] request = [4, 112, 105, 110, 103];
+    u8[5] input = [0, 0, 0, 0, 0];
+    u8[5] reply = [0, 0, 0, 0, 0];
+    #check(send_frame(client, view(request, 0, 5)));
+    #check(read_frame(server, view_mut(input, 0, 5)));
+    usize n = frames.respond(view(input, 0, 5), view_mut(reply, 0, 5));
+    #check(n == 5 && send_frame(server, view(reply, 0, n)));
+    #check(read_frame(client, view_mut(input, 0, 5)));
+    #check(frames.expected(view(input, 0, 5)));
+}
+
+void tcp(Network n, Endpoint local) {
+    NetSocket listener = net_listen(n, local);
+    #check(listener.error == 0);
+    Endpoint bound = net_local(listener);
+    #check(bound.error == 0 && bound.port != 0);
+    NetSocket client = net_connect(n, bound);
+    #check(client.error == 0 && net_connected(client, 2000) == 0);
+    Endpoint[1] peer = [local];
+    NetSocket server = net_accept(listener, 2000, view_mut(peer, 0, 1));
+    #check(server.error == 0 && peer[0].family == local.family);
+    u8[1] probe = [7];
+    Transfer empty = net_read(server, view_mut(probe, 0, 1), 0);
+    #check(empty.error == 11 && empty.count == 0);
+    Transfer timeout = net_read(server, view_mut(probe, 0, 1), 1);
+    #check(timeout.error == 110 && timeout.count == 0);
+    #check(send_frame(client, view(probe, 0, 1)));
+    probe[0] = 9;
+    #check(net_cancel(n) == 0);
+    Transfer stopped = net_read(server, view_mut(probe, 0, 1), 0);
+    #check(stopped.error == 125 && stopped.count == 0 && probe[0] == 9);
+    #check(net_reset(n) == 0);
+    #check(read_frame(server, view_mut(probe, 0, 1)) && probe[0] == 7);
+    exchange(client, server);
+    #check(net_shutdown(client) == 0);
+    u8[1] last = [42];
+    Transfer eof = net_read(server, view_mut(last, 0, 1), 2000);
+    #check(eof.error == 0 && eof.count == 0 && last[0] == 42);
+    #check(net_close(server) == 0 && net_close(client) == 0 && net_close(listener) == 0);
+}
+
+void udp(Network n, Endpoint local) {
+    NetSocket server = net_udp(n, local);
+    NetSocket client = net_udp(n, local);
+    #check(server.error == 0 && client.error == 0);
+    Endpoint bound = net_local(server);
+    Endpoint[1] from = [local];
+    u8[5] input = [4, 112, 105, 110, 103];
+    u8[5] reply = [0, 0, 0, 0, 0];
+    #check(net_send(client, bound, view(input, 0, 5), 2000) == 0);
+    Transfer got = net_receive(server, view_mut(input, 0, 5), 2000, view_mut(from, 0, 1));
+    #check(got.error == 0 && got.count == 5 && from[0].family == local.family);
+    usize length = frames.respond(view(input, 0, got.count), view_mut(reply, 0, 5));
+    #check(net_send(server, from[0], view(reply, 0, length), 2000) == 0);
+    Transfer response = net_receive(client, view_mut(input, 0, 5), 2000, view_mut(from, 0, 1));
+    #check(response.error == 0 && frames.expected(view(input, 0, response.count)));
+    #check(from[0].port == bound.port);
+    #check(net_close(client) == 0 && net_close(server) == 0);
+}
+
+i32 main() {
+    Network n = net_open(31); // IPv4 + IPv6 + TCP client + TCP server + UDP
+    if (n.error != 0) { return n.error; }
+    tcp(n, loopback(4));
+    tcp(n, loopback(6));
+    udp(n, loopback(4));
+    udp(n, loopback(6));
+    return net_destroy(n);
+}

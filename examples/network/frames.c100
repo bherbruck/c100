@@ -1,0 +1,22 @@
+module frames;
+
+// A complete message is one byte of length followed by ASCII payload.
+// Scripted and native callers supply the same checked handler.
+pub usize respond(slice<u8> request, slice_mut<u8> response) {
+    if (request.len == 0 || request.len > response.len) { return 0; }
+    if (cast<usize>(request[0]) != request.len - 1) { return 0; }
+    response[0] = request[0];
+    usize i = 1;
+    while (i < request.len) {
+        u8 byte = request[i];
+        if (byte >= 97 && byte <= 122) { byte = byte - 32; }
+        response[i] = byte;
+        i = i + 1;
+    }
+    return i;
+}
+
+pub #pure bool expected(slice<u8> response) {
+    return response.len == 5 && response[0] == 4 && response[1] == 80 &&
+           response[2] == 73 && response[3] == 78 && response[4] == 71;
+}

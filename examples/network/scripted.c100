@@ -1,0 +1,16 @@
+module scripted;
+import frames;
+
+i32 main() {
+    u8[5] request = [4, 112, 105, 110, 103];
+    u8[5] response = [0, 0, 0, 0, 0];
+    usize i = 0;
+    while (i < 5) {
+        usize n = frames.respond(view(request, 0, i), view_mut(response, 0, 5));
+        #check(n == 0 && response[0] == 0);
+        i = i + 1;
+    }
+    usize size = frames.respond(view(request, 0, 5), view_mut(response, 0, 5));
+    #check(frames.expected(view(response, 0, size)));
+    return 0;
+}
