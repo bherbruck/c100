@@ -522,7 +522,7 @@ relocatable object from scratch. Recompiling every caller and dispatcher
 allows internal ordinals to move without retaining stale relocations.
 For an ordinary reload every token outside function bodies must match,
 including signatures, contracts and global constants. Changes to those
-tokens or inferred effects reject the revision. Within that compatible
+tokens or published effects reject the revision. Within that compatible
 interface, the compiler compares each complete function declaration
 byte for byte, including comments and whitespace. It emits LLVM definitions
 for changed declarations. Other identical callers can retain their
@@ -537,8 +537,11 @@ an empty replacement group to retire old dispatch tables.
 
 A [mixed file edit](direct-dist.md#keep-a-checked-program-running)
 can keep all those sites and dispatchers together if the declaration
-positions are fixed, neither image has a lambda, and **every** changed
-body qualified as a checked scalar body in both images. This preserves
+positions are fixed, neither image has a lambda, inferred effects
+are unchanged and **every** changed body qualified as a checked scalar
+body in both images. An edit that changes inferred permissions within
+[a declared bound](direct-dist.md#keep-a-checked-program-running)
+rebuilds the dispatch group. This keeps the dispatcher consistent with
 the declaration tokens, signature groups, effect bounds and borrow sites.
 A changed scalar target still receives calls from the earlier dispatcher
 through its ordinal.

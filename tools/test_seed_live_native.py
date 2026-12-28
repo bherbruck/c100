@@ -1763,6 +1763,56 @@ i32 wide(i32 n){auto f=wide;auto table=[""" + ",".join(["f"]*256) +
     assert [r.get("value", r.get("trap")) for r in replies] == [42, "T0011", "T0010", "T0010", 42]
 
 
+def published_effects(exe, source, tools):
+    from test_seed_native import ZERO
+    # Changing the inferred effects is allowed under the same explicit
+    # promise. Retained native callers must see the new target permissions.
+    base = """module ceiling;
+type Op=fn(i32)->i32;
+i32 clean(i32 n){return n+1;}
+i32 dirty(i32 n){i32[1] a=[n];auto v=view_mut(a,0,1);return v[0];}
+#noalloc i32 choose(i32 n){return clean(n);}
+Op pick(){return choose;}
+i32 main(){return pick()(41);}
+"""
+    for args in ([ZERO, "live", source], [exe, "--live", source], native(exe, source, tools)):
+        source.write_text(base)
+        with loan_session(args) as ask:
+            handle = ask("call pick")["handle"]
+            assert ask("call main")["value"] == 42
+            wide = base.replace("return clean", "return dirty")
+            for revision, text, want in ((1, wide, 41), (2, base, 42)):
+                source.write_text(text)
+                row = ask(f"reload {revision}")
+                assert row["ok"], row
+                if args[1] == "--live-native":
+                    # choose, the producer and its indirect caller
+                    assert row["native_emitted"] == 3, row
+                assert ask("call pick")["handle"] == handle
+                assert ask("call " + handle + " 41")["value"] == want
+                assert ask("call main")["value"] == want
+            for invalid in (base.replace("#noalloc", "#noblock"),
+                            base.replace("return clean(n);", "auto p=alloc(n);free(p);return n;")):
+                source.write_text(invalid)
+                assert not ask("reload 3")["ok"]
+                assert ask("call main")["value"] == 42
+        # Without a promise the inferred public bound must stay fixed.
+        source.write_text(base.replace("#noalloc ", ""))
+        with loan_session(args) as ask:
+            source.write_text(wide.replace("#noalloc ", ""))
+            row = ask("reload 1")
+            assert not row["ok"] and row["error"].startswith("incompatible interface"), row
+            assert ask("call main")["value"] == 42
+        # A dependent pure caller still has to check after the edit.
+        direct = base.replace("i32 main(){return pick()(41);}", "#pure i32 main(){return choose(41);}")
+        source.write_text(direct)
+        with loan_session(args) as ask:
+            source.write_text(direct.replace("return clean", "return dirty"))
+            row = ask("reload 1")
+            assert not row["ok"] and row["diagnostics"][0]["code"] == "E0600", row
+            assert ask("call main")["value"] == 42
+
+
 def named_results(exe, source, tools):
     from test_seed_native import ZERO
     base = """module factory;
@@ -3325,6 +3375,7 @@ def exercise(exe, folder, tools):
     thin_values(exe, source, tools)
     thin_reload(exe, source, tools)
     named_results(exe, source, tools)
+    published_effects(exe, source, tools)
     captures(exe, source, tools)
     capture_reload(exe, source, tools)
     floating(exe, source, tools)

@@ -11472,6 +11472,16 @@ bool liveTemplateDeclarations(i32 i,i32 j,i32 stop,i32 oldStop) {
     return liveMatchPrefix(i,j,stop,oldStop)==oldStop;
 }
 
+// A declaration with an explicit effect bound publishes that bound.
+// Without a promise, the inferred effects are the public interface.
+// Both snapshots have already passed the checker, including every
+// direct caller and conversion that depends on the narrower effects.
+bool liveEffectsMatch(i32 s,i32 prior) {
+    i32 bound=declaredBound(s);
+    if (bound!=liveOld(SYMBOL,prior-1)) { return false; }
+    return bound!=UNKNOWN || inferredBound(s)==liveOld(VALUE,prior-1);
+}
+
 // Handle IDs belong to the running session. The published snapshot
 // stores IDs in lexical order between the name buckets and LIVE_OPEN.
 // Async trace slots in this range belong only to non-live eval.
@@ -11542,7 +11552,7 @@ bool liveInsertHelpers() {
             set(VM_FRAME,LIVE_IDS+n,oldRoots+added);
         } else {
             if (m>=oldCount || (n>=roots && m<oldRoots) ||
-                inferredBound(s)!=liveOld(VALUE,prior-1)) { return false; }
+                !liveEffectsMatch(s,prior)) { return false; }
             i32 previous=liveOld(VALUE,prior+1);
             i32 brace=liveOpen(last,false);
             i32 oldBrace=liveOpen(previous,true);
@@ -11594,7 +11604,7 @@ bool liveCompatible() {
     while (n < count) {
         i32 s = io_get(VM_FRAME,LIVE_NAMES+n);
         i32 prior = liveOld(VM_FRAME,LIVE_NAMES+n);
-        if (inferredBound(s) != liveOld(VALUE,prior-1)) { return false; }
+        if (!liveEffectsMatch(s,prior)) { return false; }
         i32 last = io_get(VALUE,s+1);
         i32 previous = liveOld(VALUE,prior+1);
         i32 brace = 0;
@@ -13242,7 +13252,9 @@ bool nativePlan(i32 count,bool patch) {
         bool site=nativeThinSites(s);
         i32 prior=0;
         if (patch && i<ordinary) { prior=liveOld(VM_FRAME,LIVE_NAMES+i); }
-        if (keep && s!=prior) { keep=false; }
+        // The dispatcher encodes inferred permissions even when the
+        // declared bound permits a change. Refresh it in either direction.
+        if (keep && (s!=prior || inferredBound(s)!=liveOld(VALUE,prior-1))) { keep=false; }
         if (patch && i<ordinary && (!site || keep) && nativeSame(s,prior)) {
             if (site) {
                 set(VM_HIGH,s,3);

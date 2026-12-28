@@ -1339,9 +1339,12 @@ Both engines support
 [stack loans and scoped arenas](seed-live-native.md#stack-loans-and-scoped-arenas),
 [heap ownership](#heap-ownership-in-live-calls) and synchronous
 [generic functions](#live-generic-functions).
-The compiler compares all declaration tokens outside function bodies, plus the inferred
-effects. This can refuse a change that the hosted driver permits. A
-byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
+The compiler compares all declaration tokens outside function bodies
+and the published effects. An explicit promise such as `#noalloc` sets
+the public bound. A body can change its inferred effects within that
+bound if the new graph still satisfies all callers and conversions.
+Without an explicit bound, the inferred effects must match exactly.
+A byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
 can reuse unchanged bodies when all signatures match. In a mixed module
 the file engines can reuse byte-identical bodies over integers,
 Booleans and flat records of those types. Eligible bodies have no
@@ -1392,7 +1395,7 @@ publication `call @1` returns 42 and `handle add` returns `@2`.
 Further insertions get fresh handles. Ordinary `reload` retains its
 fixed interface and preserves handles assigned by earlier extensions.
 
-Old declarations keep their order, signatures, contracts and inferred
+Old declarations keep their order, signatures, contracts and published
 effects. Inserting a type, template, constant, public function, new
 `main` or imported declaration fails. A project may grow only in its
 entry module. All proof requirements and locks still apply. The
@@ -1459,7 +1462,7 @@ Each distinct concrete instance counts once in `semantic_checked` alongside
 ordinary functions. Unused templates receive a syntax check. Compatible
 edits can add or remove specializations through calls in function bodies.
 The session compares template signatures, all other declaration tokens
-and inferred effects of ordinary functions before publication. Calls
+and published effects of ordinary functions before publication. Calls
 retain the last checked code and handles if any check fails. Project
 locks, required proofs and the rule against reloading during a pending
 task still apply. [Native patches](seed-live-native.md#function-level-publication)
@@ -1707,7 +1710,7 @@ and checks the current lock. Imported scalar graphs can reuse bodies
 in both engines. Single-module interpreter sessions also support
 [mixed-module reuse](#watch-a-file-in-the-interpreter).
 The compiler compares declarations
-outside every function body, import order and inferred effects. Failed
+outside every function body, import order and published effects. Failed
 loads, stale pins, invalid code and interface changes keep the previous
 snapshot, revision, handles and step state. Calls use that snapshot
 without reopening sources.
