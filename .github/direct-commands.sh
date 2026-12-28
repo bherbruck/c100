@@ -60,6 +60,24 @@ printf '0\n' | cmp - answer
 PATH='' "$cli" test --project demo --locked suite-pins > answer
 printf '1 passed, 0 failed, 0 errors\n' | cmp - answer
 
+# Use the same lock and independent byte scripts in every execution mode.
+mkdir events events/tests
+cat > events/tests/reader.c100 <<'C100'
+module reader;
+async u32 verify(){
+    match(await read_byte()){Some(n)=>{#check(n==0);} None=>{return 256;}}
+    match(await read_byte()){Some(n)=>{#check(n==255);} None=>{return 256;}}
+    match(await read_byte()){Some(n)=>{return 256;} None=>{return 0;}}
+}
+C100
+"$cli" lock --project events -o event-pins
+PATH='' "$cli" test --project events --locked event-pins --async verify --input-hex 00ff > answer
+printf '1 passed, 0 failed, 0 errors\n' | cmp - answer
+for level in 0 2; do
+    "$cli" test --project events --locked event-pins --async verify --input-hex 00ff --opt "$level" > answer
+    printf '1 passed, 0 failed, 0 errors\n' | cmp - answer
+done
+
 # Execution by the checked interpreter needs no compiler or linker.
 C100_LLC=/missing C100_LD=/missing C100_OPT=/missing "$cli" eval "$1/examples/midpoint.c100" midpoint 40 44 > answer
 printf '42\n' | cmp - answer

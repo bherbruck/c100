@@ -492,6 +492,7 @@ exercise_cli() {
         }
         if ($2=="/install/bin/c100-plan") {
             if ($6=="--tokens") inspections++
+            else if ($6=="--check" && NF==7 && $4==$2) taskResults++
             else if ($6=="--interpret" && NF==7 && $4==$2) projectPlans++
             else if ($6=="--document" && NF==9 && $4==$2 && $8=="0") { queries++; scan=2 }
             else if ($6=="--editor-check" && NF==7 && $4==$2) banners++
@@ -508,6 +509,12 @@ exercise_cli() {
                 if (NF!=11 || $4!=$2 || $8!="0") reject()
                 if ($10=="C") moduleScans++
                 else if ($10=="E") sampleScans++
+                else reject()
+            }
+            if ($8=="--async") {
+                if ($4!=$2 || $10!="verify" || $12!="--input-hex" || $14!="00ff") reject()
+                if (NF==15 && $6=="--eval-project-locked") interpretedTasks++
+                else if (NF==17 && $6=="--project-locked" && $16=="--print-result") nativeTasks++
                 else reject()
             }
             if ($6=="--eval-project" && $10=="--example") {
@@ -578,9 +585,10 @@ exercise_cli() {
         if (bad || editors!=1 || editorChecks!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=3 ||
             queries!=3 || synchronous!=24 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
-            projectPlans!=2 || !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=24 ||
+            interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=6 ||
+            !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=25 ||
             llcVersions!=opt || optVersions!=passes || banners!=llcVersions+optVersions ||
-            fixtures!=78 || verdicts!=133 || opt!=22 || passes!=requested*opt || links!=45 || reads!=links ||
+            fixtures!=78 || verdicts!=133 || opt!=23 || passes!=requested*opt || links!=47 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }
 ' "$project"/trace.*
