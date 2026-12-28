@@ -1,4 +1,4 @@
-"""Differential tests for the seed's i32 ownership and loan profile."""
+"""Differential tests for the seed's scalar ownership and loan profile."""
 from pathlib import Path
 import tempfile
 
@@ -156,9 +156,181 @@ REJECTIONS = [
 ]
 
 
+# The two address-width types deliberately have the same C representation
+# as a 64-bit integer. They still have distinct C100 identities.
+SCALARS = [
+    ("i8", "-128", "127"), ("u8", "0", "255"),
+    ("i16", "-32768", "32767"), ("u16", "0", "65535"),
+    ("i32", "-2147483648", "2147483647"), ("u32", "0", "4294967295"),
+    ("i64", "-9223372036854775808", "9223372036854775807"),
+    ("u64", "0", "18446744073709551615"),
+    ("isize", "-9223372036854775808", "9223372036854775807"),
+    ("usize", "0", "18446744073709551615"),
+    ("bool", "false", "true"),
+    ("State", "State.Low", "State.High"),
+]
+
+
+def scalar_program():
+    parts = ["module scalars;enum State{Low,High};"]
+    calls = []
+    for i, (ty, low, high) in enumerate(SCALARS):
+        # An expected pointer slot supplies literal width on allocation.
+        # auto takes the actual initializer type, including enum identity.
+        parts.append(f"""
+type Item{i}={ty};
+type Holder{i}=own Item{i}*;
+type Loan{i}=Item{i}*;
+type Write{i}=mut Item{i}*;
+type Getter{i}=fn_ref()->{ty};
+#pure {ty} read{i}(Loan{i} p){{return *p;}}
+#effects(external) void set{i}(Write{i} p,{ty} n){{*p=n;}}
+{ty} invoke{i}(Getter{i} cb){{return cb();}}
+Holder{i} create{i}(){{return alloc({low});}}
+own {ty}* pass{i}(Holder{i} src){{return move src;}}
+void test{i}(){{
+    own {ty}* p=alloc({high});
+    #check(read{i}(p)=={high});
+    auto q=pass{i}(move p);
+    set{i}(&mut *q,{low});
+    {ty}* shared=&*q;
+    auto getter=fn[shared]()->{ty}{{return *shared;}};
+    #check(invoke{i}(borrow_fn(getter))=={low});
+    *q={high};
+    #check(*q=={high});
+    free(move q);
+    p=create{i}();
+    #check(*p=={low});
+    free(p);
+    free(pass{i}(alloc({high})));
+    {ty} local={low};
+    mut {ty}* alias=&mut local;
+    auto again=&mut *alias;
+    *again={high};
+    #check(*alias=={high});
+    auto inferred=alloc(local);
+    #check(*inferred=={high});
+    free(inferred);
+    arena r {{
+        Write{i} a=alloc(r,{low});
+        #check(*a=={low});
+        *a={high};
+        #check(read{i}(&*a)=={high});
+        set{i}(alloc(r,local),{low});
+    }}
+}}
+""")
+        calls.append(f"test{i}();")
+    parts.append("i32 main(){" + "".join(calls) + "return 42;}")
+    return "\n".join(parts)
+
+
+TYPED = scalar_program()
+QUALIFIED = """module qualified;
+import prim;
+type Ptr=own prim.Word*;
+#pure prim.Word read(prim.Word* arg){return *arg;}
+void modify(mut prim.Word* arg){*arg=18446744073709551615;}
+own T* relay<T>(own T* x){return move x;}
+i32 main(){
+    Ptr p=prim.make();
+    #check(read(p)==0);
+    modify(&mut *p);
+    auto q=relay::<u64>(move p);
+    #check(read(q)==18446744073709551615);
+    free(q);
+    prim.State local=prim.State.One;
+    mut prim.State* m=&mut local;
+    *m=prim.State.Two;
+    #check(local==prim.State.Two);
+    return 42;
+}
+"""
+
+TYPED_BAD = {
+    "E0400": [
+        "own u8* p=alloc(cast<i8>(42));free(p);",
+        "own bool* p=alloc(1);free(p);",
+        "own u32* p=alloc(false);free(p);",
+        "own i64* p=alloc(0);own isize* q=move p;free(q);",
+        "own usize* p=alloc(0);own u64* q=move p;free(q);",
+        "own bool* p=alloc(true);*p=0;free(p);",
+        "u8 n=42;u16* p=&n;",
+        "arena r{auto n=otherMut(alloc(r,42));}",
+        "u8 n=42;auto p=&n;*p=3;",
+        "own u16* p=alloc(3);u32 a=*p;free(p);",
+        "own bool* p=alloc(false);bool b=p;free(p);",
+        "u8 n=42;auto p=&n;auto z=*n;",
+        "u32 n=1;auto p=&n;bool b=p==p;",
+        "u32 n=1;auto p=&n;u32 z=cast<u32>(p);",
+        "own u64* p=alloc(42);auto n=other(p);free(p);",
+        "own Left* p=alloc(Right.X);free(p);",
+        "own Left* p=alloc(Left.X);*p=Right.X;free(p);",
+        "own Left* p=alloc(0);free(p);",
+    ],
+    "E0401": [
+        "own u8* p=alloc(256);free(p);",
+        "own i8* p=alloc(-129);free(p);",
+        "own u64* p=alloc(18446744073709551616);free(p);",
+        "own i64* p=alloc(0);*p=-9223372036854775809;free(p);",
+    ],
+    "E0500": [
+        "own u64* p=alloc(42);auto q=p;free(q);",
+        "own i8* p=alloc(-1);free(p);free(p);",
+        "own u16* p=alloc(1);auto q=move p;auto n=*p;free(q);",
+        "own bool* p=alloc(true);auto r=&*p;free(p);auto b=*r;",
+        "own i64* p=alloc(1);auto r=&*p;auto q=move p;auto x=*r;free(q);",
+        "own usize* p=alloc(0);auto r=&mut *p;auto n=*p;*r=n;free(p);",
+        "own i16* p=alloc(9);auto r=&*p;auto f=fn[r]()->i16{return *r;};"
+        "free(p);auto n=f();",
+        "bool flag=false;auto p=&mut flag;bool n=flag;*p=n;",
+        "u16 n=1;auto p=&mut n;while(*p==n){}",
+        "Left a=Left.X;auto p=&a;a=Left.X;auto n=*p;",
+        "u8 n=1;auto p=&mut n;auto f=fn[n]()->u8{return n;};*p=f();",
+        "own u8* p=alloc(1);auto q=alloc(move p);",
+        "own u16* p=alloc(1);auto q=&p;free(p);",
+        "own bool* p=alloc(true);auto q=[move p];",
+        "own u32* p=alloc(1);if(true){free(p);}",
+        "arena r{mut i64* p=alloc(r,0);free(p);}",
+        "arena r{mut u16* p=alloc(r,0);auto q=move p;}",
+        "arena r{arena b{mut i8* p=alloc(r,-1);}}",
+    ],
+}
+TYPED_PREFIX = ("module demo;enum Left{X};enum Right{X};"
+                "usize other(usize* n){return *n;}i8 otherMut(mut i8* p){return *p;}")
+
+
+def typed_checks(src, out):
+    compare(src, out, TYPED)
+    src.with_name("prim.c100").write_text("module prim;pub type Word=u64;pub enum State{One,Two};"
+                                          "pub own Word* make(){return alloc(0);}")
+    compare(src, out, QUALIFIED)
+    for code, cases in TYPED_BAD.items():
+        for text in cases:
+            src.write_text(TYPED_PREFIX + "i32 main(){" + text + "return 0;}")
+            check(src, code)
+    for ty, expression in [
+        ("i8", "127+1"), ("u8", "0-1"),
+        ("i64", "-9223372036854775808/-1"), ("u64", "18446744073709551615+1"),
+    ]:
+        compare(src, out, f"module trap;i32 main(){{own {ty}* p=alloc(0);"
+                f"*p={expression};free(p);return 0;}}", b"T0001")
+    for code, text in [
+        ("E0500", "type N=u16;N* escape(){N n=1;return &n;}"),
+        ("E0500", "type P=own u32*;struct Bad{P item;};"),
+        ("E0500", "type P=own bool*;async void bad(P p){free(p);}"),
+        ("E0500", "async void bad(){own i64* p=alloc(1);await yield_now();free(p);}"),
+        ("E0600", "#pure u64 impure(mut u64* n){return *n;}"),
+        ("E0600", "#noalloc void bad(){auto p=alloc(false);free(p);}"),
+    ]:
+        src.write_text("module demo;" + text)
+        check(src, code)
+
+
 def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed owners ") as tmp:
         src, out = Path(tmp) / "owner.c100", Path(tmp) / "app"
+        typed_checks(src, out)
         for example in ("ownership", "regions"):
             compare(src, out, (ROOT / f"examples/{example}.c100").read_text(), status=0)
         for text in (TRANSFERS, FLOW, LOANS, ARENAS):
@@ -179,8 +351,8 @@ def main():
             src.write_text("module demo;"+snippet)
             check(src, code)
         for snippet in [
-            body("own u8* small=alloc(cast<u8>(42));free(small);"),
-            body("u8 x=42;auto p=alloc(x);free(p);"),
+            body("auto p=alloc([42]);free(p);"),
+            body("auto p=alloc(Box{x:1});free(p);", "struct Box{i32 x;};"),
             body(OWNER+"Option<i32> o=Some(42);match(o){Some(n)=>{free(p);}None=>{free(p);}}"),
             body("", "Option<i32> get(Option<i32> o){auto x=alloc(1);free(x);return Some(o?);}"),
         ]:

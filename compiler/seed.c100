@@ -204,6 +204,10 @@ const i32 ARRAY_BASE = 3000000;
 const i32 SLICE_BASE = 1300000000;
 const i32 MUT_BASE = 1400000000;
 const i32 TAG_BASE = 1500000000;
+// A scalar pointer retains both its access mode and the entire payload
+// type ID. This distinguishes enum declarations and same-width integers.
+const i32 PTR_BASE = 1600000000;
+const i32 PTR_STRIDE = 2000000;
 const i32 ARM_ARROW = 61062;
 const i32 OR = 124124;
 const i32 AND = 38038;
@@ -714,14 +718,23 @@ bool erasure(i32 t) {
 
 #pure bool joinHandle(i32 k) { return k >= JOIN_BASE && k < ENUM_BASE; }
 #pure bool handle(i32 k) { return (k >= TASK_BASE && k < TASK_BASE + 262144) || joinHandle(k); }
-#pure bool loan(i32 k) { return k == SHARED || k == MUT; }
-#pure bool pointer(i32 k) { return k == OWN || loan(k); }
+// OWN, MUT and SHARED are consecutive mode tokens. Scalar IDs, including
+// the largest enum token, are below PTR_STRIDE. PTR_BASE is a multiple.
+#pure i32 addressType(i32 access, i32 item) {
+    return PTR_BASE + (access - OWN) * PTR_STRIDE + item;
+}
+#pure i32 pointee(i32 ty) { return ty % PTR_STRIDE; }
+#pure bool ownedPtr(i32 k) { return k >= PTR_BASE && k < PTR_BASE + PTR_STRIDE; }
+#pure bool mutPtr(i32 k) { return k >= PTR_BASE + PTR_STRIDE && k < PTR_BASE + 2 * PTR_STRIDE; }
+#pure bool sharedPtr(i32 k) { return k >= PTR_BASE + 2 * PTR_STRIDE && k < PTR_BASE + 3 * PTR_STRIDE; }
+#pure bool loan(i32 k) { return mutPtr(k) || sharedPtr(k); }
+#pure bool pointer(i32 k) { return k >= PTR_BASE && k < PTR_BASE + 3 * PTR_STRIDE; }
 #pure bool enumType(i32 k) { return k >= ENUM_BASE && k < STRUCT_BASE; }
 #pure bool recordType(i32 k) { return k >= STRUCT_BASE && k < ARRAY_BASE; }
 #pure bool arrayType(i32 k) { return k >= ARRAY_BASE && k < SLICE_BASE; }
 #pure bool sliceType(i32 k) { return k >= SLICE_BASE && k < TAG_BASE; }
 #pure bool mutableSlice(i32 k) { return k >= MUT_BASE && k < TAG_BASE; }
-#pure bool tagged(i32 k) { return k >= TAG_BASE; }
+#pure bool tagged(i32 k) { return k >= TAG_BASE && k < PTR_BASE; }
 #pure bool sliceKeyword(i32 k) { return k == SLICE || k == MUT_SLICE; }
 #pure bool viewKeyword(i32 k) { return k == VIEW || k == MUT_VIEW; }
 #pure bool sequence(i32 k) { return arrayType(k) || sliceType(k); }
@@ -826,8 +839,10 @@ i32 baseEnd(i32 t) {
 }
 
 i32 typeEnd(i32 t) {
-    if (kind(t) == OWN || kind(t) == MUT) { return t + 2; }
-    if (kind(t) == I32 && kind(t + 1) == 42) { return t + 1; }
+    if (kind(t) == OWN || kind(t) == MUT) { return baseEnd(t + 1) + 1; }
+    if ((kind(t) == ID || scalar(kind(t))) && kind(baseEnd(t) + 1) == 42) {
+        return baseEnd(t) + 1;
+    }
     if (kind(t) == INLINE_REF) { return io_get(OPERAND, t); }
     return endAtDepth(t, 0);
 }
@@ -892,11 +907,20 @@ i32 resolveBase(i32 t, i32 scope, i32 depth) {
 }
 
 i32 resolveType(i32 t, i32 scope, i32 depth) {
-    if (kind(t) == OWN || kind(t) == MUT) {
-        if (kind(t + 1) != I32 || kind(t + 2) != 42) { reject(200, t); }
-        return kind(t);
+    if (kind(t) == OWN || kind(t) == MUT || kind(baseEnd(t) + 1) == 42) {
+        i32 base = t;
+        i32 access = SHARED;
+        if (kind(t) == OWN || kind(t) == MUT) { base = t + 1; access = kind(t); }
+        i32 star = baseEnd(base) + 1;
+        if (kind(star) != 42) { reject(200, t); }
+        i32 item = resolveBase(base, scope, depth);
+        if (pointer(item) || sliceType(item) || callbackRef(item)) {
+            fail(500, start(t), finish(star));
+        }
+        if (item == VOID) { fail(400, start(t), finish(star)); }
+        if (!scalar(item)) { reject(200, t); }
+        return addressType(access, item);
     }
-    if (kind(t) == I32 && kind(t + 1) == 42) { return SHARED; }
     if (kind(t) == INLINE_REF) { return io_get(TYPE_BINDING, t); }
     if (tagSpelling(t)) {
         i32 k = io_get(TYPE_BINDING, t);
@@ -1250,10 +1274,24 @@ i32 readResult(TypeTest accepts) {
     return k;
 }
 
+// Match the seed runtime's exact storage types. Only representation
+// selection merges address-width integers or enum ordinals.
+void pointerSuffix(i32 ty) {
+    i32 item = pointee(ty);
+    if (item == BOOL) { put(98); return; }
+    if (enumType(item)) { item = U32; }
+    i32 width = cast<i32>(integerWidth(item));
+    if (width < 0) { put(105); num(-width); }
+    else { put(117); num(width); }
+}
+
 void typeName(i32 k) {
     if (handle(k)) { /* task  */ chars(116097115); chars(107032000); return; }
-    if (k == SHARED) { /* sp  */ chars(115112032); return; }
-    if (k == OWN || k == MUT) { /* op  */ chars(111112032); return; }
+    if (pointer(k)) {
+        if (sharedPtr(k)) { put(115); } else { put(111); }
+        put(112); pointerSuffix(k); put(32);
+        return;
+    }
     if (k < 0) { signatureName(-k); put(32); return; }
     if (sequence(k) || tagged(k)) { put(121); num(k); put(32); return; }
     if (recordType(k)) { put(115); num(k - STRUCT_BASE); put(32); return; }
@@ -1584,7 +1622,7 @@ bool capturesRoot(i32 ty, i32 source) {
     while (cap != 0) {
         i32 binding = io_get(LEFT, cap);
         if (kind(cap - 1) == 38 && binding == source) { return true; }
-        if (valueType(cap) == SHARED && origin(binding) == source) { return true; }
+        if (sharedPtr(valueType(cap)) && origin(binding) == source) { return true; }
         cap = nextCapture(cap);
     }
     return false;
@@ -1613,7 +1651,7 @@ const i32 KEEP = 4;
 const i32 CALL_LOANS = 5;
 
 #pure i32 mode(i32 ty) {
-    if (ty == MUT || mutableSlice(ty)) { return EXCLUSIVE; }
+    if (mutPtr(ty) || mutableSlice(ty)) { return EXCLUSIVE; }
     return SHARE;
 }
 
@@ -1684,15 +1722,20 @@ void borrowArgument(i32 arg, i32 param) {
     if (pointer(ty)) {
         pointerMode(arg);
         i32 expected = namedType(param);
-        if (expected == OWN && ty == OWN) {
+        // A borrow parameter compares the independently inferred argument
+        // type. In particular, alloc(r, 1) here is a mutable i32 loan.
+        if (ownedPtr(expected)) { ty = allocationType(arg, expected); }
+        if (ownedPtr(ty) && ty == expected) {
             if (kind(arg) == ID) { reject(500, arg); }
             return;
         }
-        if (ty == OWN && expected == SHARED && kind(arg) == ID) { needOwner(arg); }
+        if (ownedPtr(ty) && expected == addressType(SHARED, pointee(ty)) && kind(arg) == ID) {
+            needOwner(arg);
+        }
         else { if (ty != expected || !loan(ty)) { reject(400, arg); } }
         if (kind(arg) == SCOPED) { return; }
         i32 source = borrowPath(arg);
-        if (ty == MUT && io_get(SYMBOL, source) != ID) { reject(500, arg); }
+        if (mutPtr(ty) && io_get(SYMBOL, source) != ID) { reject(500, arg); }
         checkAccess(source, arg, mode(ty), at());
         hold(arg, mode(ty));
         return;
@@ -1828,9 +1871,9 @@ void bindCaptures(i32 s) {
         if ((tag != ID && tag != CONST) || source <= io_get(ARITY, reg(CURRENT) + 1) ||
             source >= cap) { captureError(400, cap); }
         i32 ty = bindingType(source);
-        if (handle(ty) || ty == OWN || ty == MUT || mutableSlice(ty) || closure(ty) || callbackRef(ty)) { captureError(500, cap); }
-        if (sliceType(ty) || tagged(ty) || (ty == SHARED && kind(cap - 1) == 38)) { captureError(200, cap); }
-        if (reg(POINTERS) == 1 && (ty == SHARED || ty == I32)) {
+        if (handle(ty) || ownedPtr(ty) || mutPtr(ty) || mutableSlice(ty) || closure(ty) || callbackRef(ty)) { captureError(500, cap); }
+        if (sliceType(ty) || tagged(ty) || (sharedPtr(ty) && kind(cap - 1) == 38)) { captureError(200, cap); }
+        if (reg(POINTERS) == 1 && (sharedPtr(ty) || scalar(ty))) {
             if (kind(cap - 1) == 38) {
                 set(END, cap - 1, finish(cap));
                 checkAccess(source, cap - 1, SHARE, cap);
@@ -1936,19 +1979,37 @@ i32 allocation(i32 t) {
     set(END, t, finish(at() - 1));
     set(LEFT, t, a);
     if (release) {
-        if (valueType(a) != OWN) { reject(500, t); }
+        if (!ownedPtr(valueType(a))) { reject(500, t); }
         if (kind(a) == ID) { consume(a, a); }
         includeEffects(reg(CURRENT), EXTERNAL);
         set(VALUE, t, VOID);
     } else {
         i32 ty = valueType(a);
         if (handle(ty) || pointer(ty) || sliceType(ty) || callbackRef(ty) || closure(ty)) { reject(500, a); }
-        if (ty != I32 && ty != INT) { reject(200, a); }
+        if (ty == INT) { ty = I32; }
+        if (!scalar(ty)) { reject(200, a); }
         includeEffects(reg(CURRENT), 1);
-        if (scoped) { set(KIND, t, SCOPED); set(VALUE, t, MUT); }
-        else { set(VALUE, t, OWN); }
+        if (scoped) { set(KIND, t, SCOPED); set(VALUE, t, addressType(MUT, ty)); }
+        else { set(VALUE, t, addressType(OWN, ty)); }
     }
     return t;
+}
+
+// Like an untyped integer initializer, alloc(1) defaults to i32 only
+// without a destination hint. The mode is fixed by the allocation site.
+// Both argument checking and emission must see the same payload type.
+i32 allocationType(i32 t, i32 hint) {
+    if (pointer(hint) && (kind(t) == ALLOC || kind(t) == SCOPED)) {
+        i32 a = io_get(LEFT, t);
+        i32 item = pointee(hint);
+        if (valueType(a) == INT && integerWidth(item) != 0) {
+            if (kind(t) == SCOPED) { set(VALUE, t, addressType(MUT, item)); }
+            else { set(VALUE, t, addressType(OWN, item)); }
+        } else {
+            if (item != valueType(a)) { reject(400, a); }
+        }
+    }
+    return valueType(t);
 }
 
 i32 pointerExpr(i32 t) {
@@ -1964,36 +2025,36 @@ i32 pointerExpr(i32 t) {
     set(END, t, finish(at() - 1));
     set(LEFT, t, a);
     if (k == MOVE) {
-        if (ty != OWN) { reject(500, a); }
+        if (!ownedPtr(ty)) { reject(500, a); }
         consume(a, t);
         includeEffects(reg(CURRENT), EXTERNAL);
-        set(VALUE, t, OWN);
+        set(VALUE, t, ty);
         return t;
     }
     if (k == 42) {
         if (!pointer(ty)) { reject(400, a); }
-        if (ty == OWN) {
+        if (ownedPtr(ty)) {
             needOwner(a);
             checkAccess(io_get(LEFT, a), a, READ, a);
         }
         if (kind(a) != ID) { reject(200, a); }
-        if (ty != SHARED) { includeEffects(reg(CURRENT), EXTERNAL); }
+        if (!sharedPtr(ty)) { includeEffects(reg(CURRENT), EXTERNAL); }
         set(KIND, t, DEREF);
-        set(VALUE, t, I32);
+        set(VALUE, t, pointee(ty));
         return t;
     }
     if (handle(ty) || pointer(ty)) { reject(500, a); }
-    if (ty != I32) { reject(200, a); }
+    if (!scalar(ty)) { reject(200, a); }
     i32 place = a;
     if (kind(a) == DEREF) { a = io_get(LEFT, a); }
     if (kind(a) != ID) { reject(500, a); }
     i32 source = io_get(LEFT, a);
     if (source <= io_get(ARITY, reg(CURRENT) + 1) || source >= t) { reject(500, a); }
-    if (exclusive && (io_get(SYMBOL, source) != ID || valueType(a) == SHARED)) { reject(500, place); }
+    if (exclusive && (io_get(SYMBOL, source) != ID || sharedPtr(valueType(a)))) { reject(500, place); }
     set(KIND, t, ADDRESS);
     set(LEFT, t, source);
-    if (exclusive) { set(VALUE, t, MUT); }
-    else { set(VALUE, t, SHARED); }
+    if (exclusive) { set(VALUE, t, addressType(MUT, ty)); }
+    else { set(VALUE, t, addressType(SHARED, ty)); }
     checkAccess(source, place, mode(valueType(t)), t);
     return t;
 }
@@ -2271,7 +2332,7 @@ i32 primary() {
     if (tag == ID || tag == CONST) {
         set(VALUE, t, bindingType(s));
         if (sequence(valueType(t)) || (reg(POINTERS) == 1 &&
-            (valueType(t) == I32 || loan(valueType(t))))) { checkAccess(s, t, READ, t); }
+            (scalar(valueType(t)) || loan(valueType(t))))) { checkAccess(s, t, READ, t); }
     }
     else { set(VALUE, t, -s); }
     return t;
@@ -2891,20 +2952,20 @@ i32 pointerValue(i32 t) {
     if (k == FREE) {
         i32 v = 0;
         if (kind(a) == ID) { v = atom(a); }
-        else { v = emit(a, OWN); }
+        else { v = emit(a, valueType(a)); }
         /* free( */ chars(102114101); chars(101040000); temp(v); put(41); line();
         return 0;
     }
     if (k == MOVE) { return atom(a); }
     if (k == ALLOC || k == SCOPED) {
-        i32 v = emit(a, I32);
+        i32 v = emit(a, pointee(valueType(t)));
         i32 dest = newTemp(valueType(t));
         if (k == SCOPED) {
             // A region slot is a fresh C local at this declaration.
             // Its address cannot be returned, stored or transferred.
             put(38); temp(v);
         } else {
-            /* box( */ chars(98111120); put(40); temp(v); put(44);
+            /* box */ chars(98111120); pointerSuffix(valueType(t)); put(40); temp(v); put(44);
             position(start(t)); put(44); position(finish(t)); put(41);
         }
         line();
@@ -2944,7 +3005,7 @@ i32 transferLocals(i32 t, bool restore) {
             if (reg(LOOP_TOKEN) != 0) { from = reg(OUTER_LOOP); }
             if (lastUse(local) >= from) { reject(500, t); }
         } else {
-            if (ty == OWN) {
+            if (ownedPtr(ty)) {
                 if (liveOwner(local)) { reject(500, t); }
             } else {
                 // Thin code pointers are copied as objects by SAVE and
@@ -3127,7 +3188,7 @@ i32 emit(i32 root, i32 expected) {
     i32 t = root;
     i32 want = expected;
     while (true) {
-        i32 ty = valueType(t);
+        i32 ty = allocationType(t, want);
         if (ty == PENDING_TAG || ty == PENDING_TRY) {
             if (ty == PENDING_TAG && !compatibleTag(kind(t), want)) {
                 if (tagged(want)) { fail(400, start(t), io_get(OPERAND, t)); }
@@ -3151,10 +3212,10 @@ i32 emit(i32 root, i32 expected) {
             if (ty != want) { reject(400, t); }
             if (kind(t) == ID) { reject(500, t); }
         }
-        if (ty == OWN && kind(t) == ID) {
-            if (want == OWN) { reject(500, t); }
+        if (ownedPtr(ty) && kind(t) == ID) {
+            if (want == ty) { reject(500, t); }
             // The sole implicit conversion is an immediate argument.
-            if (want == SHARED && io_get(PUBLIC, t) != 0) { return atom(t); }
+            if (want == addressType(SHARED, pointee(ty)) && io_get(PUBLIC, t) != 0) { return atom(t); }
         }
         if (ty != want) {
             conversion(t, want);
@@ -5364,13 +5425,13 @@ i32 statement() {
         }
         declare(s, tag, t, at());
         set(VALUE, s, k);
-        if (k == OWN || handle(k)) {
+        if (ownedPtr(k) || handle(k)) {
             addOwner(s);
             set(PUBLIC, s, t);
             set(TYPE_BINDING, s, at());
         }
         if (loan(k) && kind(root) != SCOPED) {
-            if (k == MUT && kind(root) == ID) { reject(500, root); }
+            if (mutPtr(k) && kind(root) == ID) { reject(500, root); }
             i32 path = borrowPath(root);
             set(OPERAND, s, path);
             set(PUBLIC, s, origin(path));
@@ -5388,11 +5449,11 @@ i32 statement() {
         if (peek() == 61 && kind(target) == DEREF) {
             i32 a = io_get(LEFT, target);
             i32 path = io_get(LEFT, a);
-            if (valueType(a) == SHARED || io_get(SYMBOL, path) != ID) { reject(400, target); }
+            if (sharedPtr(valueType(a)) || io_get(SYMBOL, path) != ID) { reject(400, target); }
             checkAccess(path, target, EXCLUSIVE, at());
             advance();
             save(DESTINATION, path);
-            i32 v = expression(I32);
+            i32 v = expression(valueType(target));
             save(DESTINATION, 0);
             expect(59);
             put(42); variable(path); put(61); temp(v); line();
@@ -5439,10 +5500,10 @@ i32 statement() {
                 }
                 if (!mutableSlice(valueType(base))) { reject(400, target); }
             }
-            if (sequence(valueType(base)) || (reg(POINTERS) == 1 && valueType(base) == I32)) {
+            if (sequence(valueType(base)) || (reg(POINTERS) == 1 && scalar(valueType(base)))) {
                 checkAccess(s, target, EXCLUSIVE, at());
             }
-            bool full = valueType(base) == OWN && liveOwner(s);
+            bool full = ownedPtr(valueType(base)) && liveOwner(s);
             advance();
             i32 place = 0;
             if (temporary) { place = emit(base, valueType(base)); }
@@ -5456,7 +5517,7 @@ i32 statement() {
             save(DESTINATION, s);
             i32 v = expression(valueType(target));
             save(DESTINATION, 0);
-            if (valueType(base) == OWN) {
+            if (ownedPtr(valueType(base))) {
                 if (full) { fail(500, start(target), finish(at())); }
                 save(OWNED, reg(OWNED) + io_get(OPERAND, s));
             }
@@ -5513,7 +5574,7 @@ i32 block() {
     if (leaves == 0 && reg(OWNED) >= ownerBase) {
         i32 local = reg(SCOPE);
         while (local != outer) {
-            if ((bindingType(local) == OWN || handle(bindingType(local))) && liveOwner(local)) {
+            if ((ownedPtr(bindingType(local)) || handle(bindingType(local))) && liveOwner(local)) {
                 fail(500, start(io_get(PUBLIC, local)), finish(io_get(TYPE_BINDING, local)));
             }
             local = io_get(LINK, local);
@@ -5651,7 +5712,7 @@ void functionBody(i32 s, i32 k, i32 count) {
     while (remaining > 0) {
         i32 name = typeEnd(p) + 1;
         if (pointer(bindingType(name))) { pointerMode(name); }
-        if (bindingType(name) == OWN) { addOwner(name); }
+        if (ownedPtr(bindingType(name))) { addOwner(name); }
         p = nextType(p);
         remaining = remaining - 1;
     }
@@ -6328,7 +6389,8 @@ void aliasName() {
             advance();
         }
     } else {
-        if (peek() != ID && !scalar(peek()) && peek() != VOID && !sliceKeyword(peek())) { reject(200, at()); }
+        if (peek() != ID && !scalar(peek()) && peek() != VOID && peek() != OWN &&
+            peek() != MUT && !sliceKeyword(peek())) { reject(200, at()); }
         save(CURSOR, typeEnd(at()) + 1);
     }
     expect(59);

@@ -112,17 +112,29 @@ static inline void c100_task_result(uint64_t *value, int is_signed) {
     }
 #endif
 
-/* The seed owns only individual i32 objects. A region slot instead
- * lives in the declaring C block. The compiler checks both lifetimes. */
-typedef int *op;
-typedef const int *sp;
+/* Use the C type of the payload at allocation, load and store. A shared
+ * loan points to const storage. Qualifying the pointer typedef itself
+ * makes the binding immutable without changing its referent. */
+#define C100_SCALAR(key, type)                                        \
+    typedef type *op##key;                                            \
+    typedef const type *sp##key;                                      \
+    static inline op##key box##key(type value, int start, int end) {   \
+        op##key ptr = malloc(sizeof *ptr);                            \
+        if (!ptr) trap(7, start, end);                                \
+        *ptr = value;                                                 \
+        return ptr;                                                   \
+    }
 
-static inline op box(int value, int start, int end) {
-    op ptr = malloc(sizeof *ptr);
-    if (!ptr) trap(7, start, end);
-    *ptr = value;
-    return ptr;
-}
+C100_SCALAR(i8, int8_t)
+C100_SCALAR(u8, uint8_t)
+C100_SCALAR(i16, int16_t)
+C100_SCALAR(u16, uint16_t)
+C100_SCALAR(i32, int)
+C100_SCALAR(u32, uint32_t)
+C100_SCALAR(i64, int64_t)
+C100_SCALAR(u64, uint64_t)
+C100_SCALAR(b, _Bool)
+#undef C100_SCALAR
 
 /* Generated functions push once and pop before every normal return. */
 static unsigned depth;
