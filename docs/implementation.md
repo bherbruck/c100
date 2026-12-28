@@ -1,6 +1,6 @@
 # Who builds and runs C100
 
-The Linux x86-64 default in 0.55 is the C99 driver `build/c100`.
+The Linux x86-64 default in 0.56 is the C99 driver `build/c100`.
 Use the installed self-hosted compiler for [issue #6](https://github.com/bherbruck/c100/issues/6).
 
 ```sh
@@ -69,6 +69,7 @@ uses an extracted archive and audits those executions independently.
   and pthreads. The interpreter and live generations execute serially.
   [Direct parallel maps](seed-parallel-map.md#direct-llvm-workers)
   use Linux process workers with ordered traps and typed cancellation.
+  [Direct owners](seed-native.md#owned-values-and-loans) use Linux mmap and munmap.
   Hosted strict floats use libm. The [direct scalar float backend](seed-float.md#direct-llvm)
   emits its own integer helper for fused multiply-add.
   Hosted links rely on the platform driver for startup files and libc.

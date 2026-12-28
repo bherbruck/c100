@@ -46,11 +46,31 @@ for copies, nested bounds checks and loan conflicts. Tasks and C bindings
 remain outside this path. The [direct parallel maps](seed-parallel-map.md#direct-llvm-workers)
 `parallel_map` and `parallel_try_map` work over supported scalar views,
 subject to the same loan and worker rules as the hosted backend.
-Unsupported constructs such as owned allocation produce a diagnostic
+Unsupported constructs such as external C imports produce a diagnostic
 before any backend process starts. A direct LLVM build never retries
 with C. Use `check` for the full seed language. A successful check alone
 does not establish support in this backend. Direct expression lowering
 limits nesting to 128, including left operands.
+
+## Owned values and loans
+
+The [ownership checks](seed-ownership.md) apply to allocation, moves,
+explicit release, reborrowing and projections. Heap allocation evaluates
+the initializer once and uses an anonymous private Linux mapping sized
+for the checked layout (eight bytes per cell, rounded to pages by the
+kernel). An owner transfer passes the address. Explicit release calls
+munmap with the size of the same layout. A failed mapping or release
+traps with T0007 at its expression. This policy favors independent
+lifetimes and simple cleanup. Small allocations each incur a system
+call and consume a mapping, which can limit throughput and scale.
+
+Arena slots use stack storage and the existing loop stack restores.
+A borrowed field or element addresses its source storage. Loading an
+aggregate by value makes a separate copy. Narrow scalar projections
+access the low bytes of a cell on little-endian Linux x86-64. The
+[direct tests](../tools/test_seed_ownership_native.py) cover checked
+loans, trap order, typed results, full-size arrays, mapping failures
+and cleanup.
 
 ## Closures and borrowed callbacks
 
@@ -61,7 +81,7 @@ pointer for a closure or `fn_ref`. Captured values occupy the checked
 environment on the stack. Copying a record or array takes a snapshot.
 A shared capture such as `&x` retains the original binding, and a slice
 retains its borrowed data and length. The checker enforces the lifetime
-of every copy. Capturing an explicit pointer value remains unsupported.
+of every copy. A closure can capture a shared loan for its checked lifetime.
 
 Forwarding a borrowed callback preserves both pointers. Borrowing a thin
 function slot uses a typed adapter that reads the slot and calls its
@@ -159,6 +179,7 @@ python3 tools/test_seed_record_native.py
 python3 tools/test_seed_float_native.py
 python3 tools/test_seed_modules_native.py
 python3 tools/test_seed_parallel_native.py
+python3 tools/test_seed_ownership_native.py
 python3 tools/test_implementation.py
 ```
 
@@ -167,7 +188,7 @@ compiler, LLVM code generator, linker, resolved libraries and a tracing
 observer. The outer host needs Docker, strace, binutils and shell tools.
 The script checks process arguments, file access, static linking, the
 midpoint result, separate and fused rounding, overflow, a failed precondition and rejection of an
-unsupported allocation. Python runs separate differential checks, including
+unsupported C import. Python runs separate differential checks, including
 the legacy C and interpreter oracles, without entering that container.
 
 The [component inventory](implementation.md) identifies the remaining
