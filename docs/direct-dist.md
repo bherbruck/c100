@@ -25,6 +25,46 @@ use `bin/c100 mcp ROOT`. The [MCP guide](seed-mcp.md) lists supported
 queries and how the server confines file reads to its root. This
 profile also resolves project imports and discovers the server's own tools.
 
+## Generate checked Markdown
+
+Run `bin/c100 doc FILE` to print all functions in one module. Use
+`--root DIR` for its import root and `--locked PIN` for an optional
+dependency lock. Run `bin/c100 doc --project DIR` to document only
+public functions reachable from the project's test files. Add
+`--locked DIR` to check each test's lock. Neither command executes
+project code, writes temporary files or needs a backend.
+
+```sh
+PATH='' bin/c100 doc examples/midpoint.c100
+mkdir -p api-demo/tests
+cp examples/midpoint.c100 api-demo/tests/midpoint.c100
+PATH='' bin/c100 doc --project api-demo
+```
+
+The compiler checks every root and its imports before emitting Markdown.
+It prints original signatures, adjacent line comments, generic parameters,
+error alternatives and inferred effects. Async functions list creation
+and poll effects separately. Generic declarations appear once even with
+several specializations. The direct checker still requires a concrete use
+of each template in each checked graph.
+
+The planner orders the direct `tests/*.c100` entries by byte, including
+hidden entries, under the same filename rules as `check --project`.
+Each root contributes its modules in depth-first order. The first path
+to a physical file wins, even for hard links. Installed `std.*` modules
+participate in checks without a section of their own. Only relative
+project paths appear in module headings and their indented path blocks.
+
+A private pipe carries two complete passes of file identities, source
+bytes and rendered sections. The compiler checks their equality and
+requires a final success marker before writing to stdout. Each pass
+allows up to 16,384 module visits and 4 MiB minus one byte of framed
+data, including repeated imports. Each checked graph keeps the ordinary
+2 MiB source limit. A source or lock rejection exits 1. Invalid inventory,
+inconsistent passes and report capacity failures exit 2. Keep inputs
+stable during generation. A change after the final read can escape
+detection.
+
 ## Format a file
 
 Use [`bin/c100 fmt FILE`](seed-format.md) to print the formatted source.
