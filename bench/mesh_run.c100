@@ -1,0 +1,165 @@
+module mesh_run;
+import mesh;
+
+// Only the read-only file grant is requested. No sockets or C adapter.
+#extern_c i64 linux_file();
+#extern_c i64 linux_read(i64 key, slice_mut<u8> buffer);
+#extern_c i64 linux_close(i64 key);
+
+bool read_exact(i64 file, slice_mut<u8> buffer) {
+    usize i = 0;
+    while (i < buffer.len) {
+        i64 n = linux_read(file,view_mut(buffer,i,buffer.len));
+        if (n <= 0) { return false; }
+        i = i + cast<usize>(n);
+    }
+    return true;
+}
+
+u64 little(slice<u8> bytes, usize start, usize width) {
+    u64 word = 0;
+    usize i = width;
+    while (i > 0) {
+        i = i - 1;
+        word = word * 256 + cast<u64>(bytes[start + i]);
+    }
+    return word;
+}
+
+// Read a block of positions or verify a computed block, word for word.
+// Check the output only after the complete mesh has been processed.
+bool doubles(i64 file, slice_mut<f64> values, bool verify) {
+    u8[128] block = [
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    ];
+    usize done = 0;
+    while (done < values.len) {
+        usize n = values.len - done;
+        if (n > 16) { n = 16; }
+        if (!read_exact(file,view_mut(block,0,8 * n))) { return false; }
+        usize i = 0;
+        while (i < n) {
+            u64 word = little(view(block,0,8 * n),8 * i,8);
+            if (verify) {
+                if (f64_bits(values[done + i]) != word) { return false; }
+            } else {
+                values[done + i] = f64_from_bits(word);
+            }
+            i = i + 1;
+        }
+        done = done + n;
+    }
+    return true;
+}
+
+bool triangles(i64 file, slice_mut<u32> indices) {
+    u8[128] block = [
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    ];
+    usize done = 0;
+    while (done < indices.len) {
+        usize n = indices.len - done;
+        if (n > 32) { n = 32; }
+        if (!read_exact(file,view_mut(block,0,4 * n))) { return false; }
+        usize i = 0;
+        while (i < n) {
+            indices[done + i] = cast<u32>(little(view(block,0,4 * n),4 * i,4));
+            i = i + 1;
+        }
+        done = done + n;
+    }
+    return true;
+}
+
+const u64 SENTINEL = 9221120237041090561;
+
+void poison(slice_mut<f64> data) {
+    usize i = 0;
+    while (i < data.len) {
+        data[i] = f64_from_bits(SENTINEL);
+        i = i + 1;
+    }
+}
+
+bool untouched(slice<f64> data) {
+    usize i = 0;
+    while (i < data.len) {
+        if (f64_bits(data[i]) != SENTINEL) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+i32 compute(i64 file, slice<f64> xyz, slice<u32> indices) {
+    f64[256] faces = [
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    ];
+    f64[7] summary = [0,0,0,0,0,0,0];
+    usize words = (indices.len / 3) * 4;
+    poison(view_mut(faces,0,faces.len));
+    poison(view_mut(summary,0,7));
+    i32 rc = mesh.solve(xyz,indices,view_mut(faces,0,words),view_mut(summary,0,7));
+    if (rc != 0) {
+        #check(untouched(view(faces,0,faces.len)));
+        #check(untouched(view(summary,0,7)));
+        return rc;
+    }
+    #check(untouched(view(faces,words,faces.len)));
+    if (!doubles(file,view_mut(faces,0,words),true)) { return 7; }
+    if (!doubles(file,view_mut(summary,0,7),true)) { return 8; }
+    return 0;
+}
+
+i32 run(i64 file) {
+    u8[8] header = [0,0,0,0,0,0,0,0];
+    if (!read_exact(file,view_mut(header,0,8))) { return 1; }
+    usize vertices = cast<usize>(little(view(header,0,8),0,4));
+    usize count = cast<usize>(little(view(header,0,8),4,4));
+    if (vertices > 85 || count > 64) { return 3; }
+    f64[255] xyz = [
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    ];
+    u32[192] indices = [
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0
+    ];
+    if (!doubles(file,view_mut(xyz,0,3 * vertices),false)) { return 1; }
+    if (!triangles(file,view_mut(indices,0,3 * count))) { return 1; }
+    i32 rc = compute(file,view(xyz,0,3 * vertices),view(indices,0,3 * count));
+    if (rc == 0) {
+        if (linux_read(file,view_mut(header,0,1)) != 0) { return 1; }
+    }
+    return rc;
+}
+
+i32 main() {
+    i64 file = linux_file();
+    if (file < 0) { return 1; }
+    i32 rc = run(file);
+    if (linux_close(file) != 0) { return 1; }
+    return rc;
+}

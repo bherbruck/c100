@@ -1,0 +1,90 @@
+module mesh;
+
+// For a nonzero cross product the largest scaled component has
+// magnitude one, so the argument lies in [1, 3].
+f64 length_scaled(f64 squared) {
+    f64 r = 1.0;
+    usize i = 0;
+    while (i < 7) {
+        r = 0.5 * (r + squared / r);
+        i = i + 1;
+    }
+    return r;
+}
+
+// One private four-word destination per face. Inputs a, b, c are
+// component offsets into the shared position buffer.
+void face(slice<f64> xyz, usize a, usize b, usize c, slice_mut<f64> dst) {
+    f64 ux = xyz[b] - xyz[a];
+    f64 uy = xyz[b + 1] - xyz[a + 1];
+    f64 uz = xyz[b + 2] - xyz[a + 2];
+    f64 vx = xyz[c] - xyz[a];
+    f64 vy = xyz[c + 1] - xyz[a + 1];
+    f64 vz = xyz[c + 2] - xyz[a + 2];
+    f64 x = uy * vz - uz * vy;
+    f64 y = uz * vx - ux * vz;
+    f64 z = ux * vy - uy * vx;
+    f64 scale = abs(x);
+    if (abs(y) > scale) { scale = abs(y); }
+    if (abs(z) > scale) { scale = abs(z); }
+    if (scale == 0.0) {
+        dst[0] = 0.0;
+        dst[1] = 0.0;
+        dst[2] = 0.0;
+        dst[3] = 0.0;
+        return;
+    }
+    x = x / scale;
+    y = y / scale;
+    z = z / scale;
+    f64 norm = length_scaled((x * x + y * y) + z * z);
+    dst[0] = x / norm;
+    dst[1] = y / norm;
+    dst[2] = z / norm;
+    dst[3] = (0.5 * scale) * norm;
+}
+
+// Preflight all buffers before the first store, including late indices.
+// The summary contains total area, minima xyz, maxima xyz, in that order.
+pub i32 solve(slice<f64> xyz, slice<u32> indices,
+              slice_mut<f64> faces, slice_mut<f64> summary) {
+    if (xyz.len == 0 || xyz.len % 3 != 0 || indices.len % 3 != 0 ||
+        faces.len % 4 != 0 || faces.len / 4 != indices.len / 3 ||
+        summary.len != 7) { return 5; }
+    usize i = 0;
+    while (i < indices.len) {
+        if (cast<usize>(indices[i]) >= xyz.len / 3) { return 4; }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < xyz.len) {
+        if (!finite(xyz[i]) || abs(xyz[i]) > 1e100) { return 6; }
+        i = i + 1;
+    }
+
+    i = 0;
+    while (i < indices.len / 3) {
+        usize a = 3 * cast<usize>(indices[3 * i]);
+        usize b = 3 * cast<usize>(indices[3 * i + 1]);
+        usize c = 3 * cast<usize>(indices[3 * i + 2]);
+        face(xyz,a,b,c,view_mut(faces,4 * i,4 * i + 4));
+        i = i + 1;
+    }
+
+    // Serial reductions in input order. First vertex wins extrema ties.
+    f64 total = 0.0;
+    i = 0;
+    while (i < faces.len) {
+        total = total + faces[i + 3];
+        i = i + 4;
+    }
+    summary[0] = total;
+    i = 0;
+    while (i < xyz.len) {
+        usize axis = i % 3;
+        if (i < 3 || xyz[i] < summary[1 + axis]) { summary[1 + axis] = xyz[i]; }
+        if (i < 3 || xyz[i] > summary[4 + axis]) { summary[4 + axis] = xyz[i]; }
+        i = i + 1;
+    }
+    return 0;
+}

@@ -1,0 +1,82 @@
+# Serial indexed triangle meshes
+
+This is a correctness fixture for [issue 8](https://github.com/bherbruck/c100/issues/8).
+Run from a checkout with Python 3.10+, an installed Linux x86-64 C100 CLI,
+GNU ld and matching LLVM llc and opt. Substitute your installation for
+`bin/c100`. These commands require no C frontend or compiler sources.
+
+```sh
+python3 bench/mesh.py --standalone bin/c100 --standalone-only --fixtures packets
+bin/c100 build bench/mesh_run.c100 --linux-loopback --opt 2 -o mesh
+./mesh --input-file packets/grid64.mesh
+```
+
+The runner checks O0, code generation at O2 and full LLVM O2. Omit
+`--standalone-only` to also build the separate [C17 and C++20](mesh.c)
+and [Rust](mesh.rs) controls. Override the latter tools with `CC`, `CXX`
+and `RUSTC`. They run the same serial algorithm on the identical files.
+Missing controls are reported. A failed build or check fails the command.
+Use `--output FILE` for JSON and optionally identify the installation
+with `--compiler-revision REV`. The [recorded run](mesh-results.json)
+includes input and source hashes, flags, statuses and worst errors.
+Timing, an edit trial and parallel execution remain open.
+
+## Public buffer path
+
+The [driver](mesh_run.c100) uses only the [read-only file grant](../docs/seed-platform.md).
+It opens no sockets. It reads ordinary little-endian bytes in blocks of
+up to 128, handles short reads and decodes into local arrays.
+The [C100 kernel](mesh.c100) accepts typed views directly.
+This works without embedding data in the source, appending LLVM IR,
+using a foreign adapter or generating one assertion per output.
+
+A packet begins with two u32 counts V and F. Next come V xyz triples
+of binary64 coordinates and F triples of zero-based u32 vertex indices.
+The success trailer contains F binary64 quadruples (unit normal xyz,
+area), then total area, xyz minima and xyz maxima. Expected words are
+read only after the kernel finishes. Inputs are shared. Each face gets
+an exclusive four-word output view. Area is summed in triangle order.
+Bounds visit every vertex, even unused ones, in file order. The first
+value wins ties. An output starts as a NaN sentinel. Rejections from
+the kernel must leave all outputs unchanged. Unused slots must also
+remain unchanged on success.
+
+The driver exits 0 only after verifying every output bit and EOF.
+Exit 1 indicates input failure or trailing data, 3 insufficient capacity,
+4 invalid index, 5 empty vertex table or malformed shape, 6 nonfinite
+or out-of-domain coordinates, 7 a missing or wrong face word and 8
+a missing or wrong summary word. Both an out-of-range final index
+and a first index of UINT32_MAX are rejected before writes.
+The runner also corrupts individual words of the final normal, area,
+total and bounds, truncates packets and appends an extra byte.
+
+## Expected results and limits
+
+The [oracle](mesh.py) generates the expectation before each build.
+The strict binary64 calculation divides the oriented cross product
+by its largest absolute component. It uses seven Newton steps from 1
+for the square root on [1, 3]. A zero cross product produces four
+positive zeros. This scaling protects the norm calculation, while
+the cross product itself can still lose precision or underflow.
+Coordinates above 1e100 in magnitude are outside the fixture domain.
+
+Independently, the oracle converts each stored input exactly to Decimal,
+computes the unscaled cross product and square root at 80 digits, and
+rounds each answer to binary64 for comparison. The allowed relative
+error is 1e-13, with exact zero required for zero references. Every
+implementation must then match the strict output bits, including signed
+zero. This is a fixture tolerance, with no claim for arbitrary meshes.
+
+The five supported cases have 2, 4, 8, 32 and 64 faces. They exercise
+reversed winding, repeated and collinear vertices, cancellation, scales
+from 1e-80 to 1e80, and two nonplanar grids. The 475 output checks per
+build cover 110 faces and five summaries. The largest relative error
+was 2.095e-16 in normal y on face 20 of grid32, tied on face 36 of
+grid64. Face IDs start at zero.
+
+The direct compiler allows 256 cells per fixed array. The contiguous
+driver fits 85 xyz vertices, 64 output quadruples and a separate summary.
+The complete flat grid8192 packet contains 4,225 vertices and 8,192
+triangles. C100 rejects it with status 3. The three controls use dynamic
+buffers and check its additional 32,775 words. No smaller replacement
+is counted as a large C100 run.
