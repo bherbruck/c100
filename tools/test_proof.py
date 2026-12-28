@@ -50,6 +50,25 @@ def verify(directory):
     run("run", COUNT)
 
     src = directory / "proof.c100"
+    # Both paths can leave identical empty binding lists after a break.
+    # An incoming constant then says nothing about the value at the join.
+    step = "while(true){k=1;break;}"
+    for param, choice, argument in [
+        ("i32 x", "if(x==0){"+step+"}else{"+step+"}", "1"),
+        ("Option<i32> x","match(x){Some(v)=>{"+step+"}None=>{"+step+"}}","Some(1)"),
+    ]:
+        body = "i32 worker("+param+"){i32 k=0;"+choice
+        invoke = "return k;}i32 main(){return worker("+argument+");}"
+        src.write_text("module exits;#terminates "+body+"while(k!=0){}"+invoke)
+        data = report("prove", src, status=1)
+        assert data["termination"]["proved"] == 0 and any(
+            o["kind"]=="loop termination" and o["mandatory"] for o in data["obligations"]), data
+        src.write_text("module exits;"+body+"#prove(k==0);"+invoke)
+        run("check", src, status=1)
+        src.write_text("module exits;"+body+"#check(k==0);"+invoke)
+        data=report("prove",src)
+        assert any(o["kind"]=="check" and o["status"]!="proved" for o in data["obligations"])
+        assert "T0003" in run("run",src,status=101).stderr
     # A total caller must establish the runtime guard of a specialized
     # helper before relying on it, even if its return is a plain argument.
     leaf = "module helpers; i32 f(i32 x) #ensures(PRED){return x;}"
