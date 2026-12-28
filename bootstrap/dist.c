@@ -14,7 +14,7 @@
 #define NAME "c100-" C100_VERSION "-linux-x86_64"
 #define TAR "build/" NAME ".tar"
 #define PACKED TAR ".gz"
-enum { COUNT=1, COPY, JOB, NEXT, HEADER, NAME_BYTE, MODE, EXTRACT, END, COMPARE, PATH_BYTE, PROVE };
+enum { COUNT=1, COPY, JOB, NEXT, HEADER, NAME_BYTE, MODE, EXTRACT, END, COMPARE, PATH_BYTE, PROVE, CHECK_SOURCE };
 enum { LIMIT=65536, MAX_FILES=16384, MAX_BYTES=256*1024*1024, MAX_ZIP=301989908 };
 
 typedef struct {
@@ -209,6 +209,17 @@ static uint32_t service(void *data, unsigned id, const uint64_t *args) {
         const char *path = r->rows[args[0]]+2;
         return args[1]<strlen(path) ? (unsigned char)path[args[1]] : UINT32_MAX;
     }
+    if (id==CHECK_SOURCE && r->sealed && args[0]<r->count && args[1]<=3) {
+        char *drivers[] = {"build/c100","build/stage1","build/stage2","build/stage3"};
+        char *path = r->rows[args[0]]+2;
+        char *check[] = {drivers[args[1]],"check",path,NULL,NULL,NULL};
+        if (!strncmp(path,"tools/",6)) {
+            check[3]="--root";
+            check[4]=".";
+        }
+        if (launch(r->out,check,true)) return 0;
+        fprintf(stderr,"c100 dist: %s rejected %s or failed to run\n",check[0],path);
+    }
     if (id==PROVE && r->sealed && args[0]<r->count) {
         char *path = r->rows[args[0]]+2;
         char *proof[] = {"build/c100","prove",path,"--strict",NULL};
@@ -240,7 +251,8 @@ int dist_tool(Context *ctx, bool check) {
         [COUNT]={"io_count",0}, [COPY]={"io_copy",1}, [JOB]={"io_job",2},
         [NEXT]={"io_next",1}, [HEADER]={"io_header",1}, [NAME_BYTE]={"io_name",1},
         [MODE]={"io_mode",0}, [EXTRACT]={"io_extract",1}, [END]={"io_end",0},
-        [COMPARE]={"io_compare",0}, [PATH_BYTE]={"io_path",2}, [PROVE]={"io_prove",1}, {0}
+        [COMPARE]={"io_compare",0}, [PATH_BYTE]={"io_path",2}, [PROVE]={"io_prove",1},
+        [CHECK_SOURCE]={"io_check",2}, {0}
     };
     char exe[PATH_MAX], local[PATH_MAX];
     struct stat st;

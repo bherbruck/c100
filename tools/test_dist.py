@@ -22,8 +22,21 @@ case "$1" in
   package)
     case "${2-}" in
       '') cp "$FIXTURE" "build/$NAME.tar" ;;
-      --check-manifest) echo installed >> "$MARKER"; exit 1 ;;
+      --check-manifest)
+        echo installed >> "$MARKER"
+        test -n "${SWEEP-}" || exit 1 ;;
     esac ;;
+  test) ;;
+  check)
+    printf '%s|%s|%s|%s|%s\\n' "$0" "$#" "$2" "${3-}" "${4-}" >> "$MARKER"
+    test "$0:$2" != "${FAIL_AT-}" || exit 1 ;;
+  prove)
+    if test "${3-}" = --strict; then
+        echo "prove|$2" >> "$MARKER"
+    else
+        echo reached-issue >> "$MARKER"
+        exit 1
+    fi ;;
   *) exit 2 ;;
 esac
 '''
@@ -44,7 +57,7 @@ def tar():
     for line in manifest.read_text().splitlines():
         item = tarfile.TarInfo(NAME + "/" + line[2:])
         item.mode = 0o755 if line.startswith("+") else 0o644
-        body = FAKE if line[2:] == "build/c100" else b"x"
+        body = FAKE if line[2:] in ("build/c100", "build/stage2", "build/stage3") else b"x"
         item.size = len(body)
         out += item.tobuf(format=tarfile.USTAR_FORMAT)
         out += body + bytes(-len(body) % 512)
@@ -107,4 +120,37 @@ with tempfile.TemporaryDirectory(prefix="c100 dist ") as d:
     assert marker.read_bytes() == b"installed\n"*3
     assert not list((root / "build").glob(".dist-*"))
 
+    # Only regular top-level programs and installed library sources are
+    # checked. Record every actual executable and argument in the extraction.
+    selected = ["compiler/seed.c100", "examples/app $name.c100", "std/a.c100",
+                "std/sub/module.c100", "tools/dist.c100", "tools/manifest.c100"]
+    skipped = ["examples/sub/test.c100", "tools/sub/t.c100", "bench/data.c100",
+               "compiler/sub/other.c100", "tests/rejected.c100", "std/not_c100.md"]
+    for name in selected + skipped:
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    manifest.write_bytes(invoke("package", "--manifest", status=0).stdout)
+    fixture.write_bytes(tar())
+    marker.unlink()
+    invoke("dist", SWEEP="1")
+    expected = ["installed", "build/stage3|2|tools/dist.c100||"]
+    for name in selected:
+        for driver in ("build/c100", "build/stage2", "build/stage3"):
+            if name.startswith("tools/"):
+                expected.append(f"{driver}|4|{name}|--root|.")
+            else:
+                expected.append(f"{driver}|2|{name}||")
+        if name.startswith("std/"):
+            expected.append(f"prove|{name}")
+    assert marker.read_text().splitlines() == expected + ["reached-issue"], marker.read_text()
+    for driver in ("build/c100", "build/stage2", "build/stage3"):
+        marker.unlink()
+        name = "examples/app $name.c100"
+        failure = invoke("dist", SWEEP="1", FAIL_AT=f"{driver}:{name}")
+        assert f"{driver} rejected {name} or failed to run" in failure.stderr.decode()
+        assert marker.read_text().splitlines() == expected[:1+expected.index(f"{driver}|2|{name}||")]
+    assert not list((root / "build").glob(".dist-*"))
+
+print("Extracted compiler, standard library, tooling and example checks passed with rollback")
 print("Release preflight, tar bounds, private extraction, late failure and concurrent rollback passed")

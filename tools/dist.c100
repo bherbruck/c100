@@ -13,6 +13,7 @@ i32 io_extract(i32 size) { return 2; }
 i32 io_end() { return 2; }
 i32 io_compare() { return 2; }
 i32 io_path(i32 row, i32 pos) { return -1; }
+i32 io_check(i32 row, i32 stage) { return 2; }
 i32 io_prove(i32 row) { return 2; }
 
 const i32 SEED = 1;
@@ -69,14 +70,44 @@ bool member(i32 row) {
     return io_extract(size) == 0;
 }
 
-// Select every installed standard module, including future additions.
-bool standard(i32 row) {
-    if (io_path(row, 0) != 115 || io_path(row, 1) != 116 ||
-        io_path(row, 2) != 100 || io_path(row, 3) != 47) { return false; }
-    i32 n = 4;
-    while (io_path(row, n) >= 0) { n = n + 1; }
-    return n >= 10 && io_path(row, n - 5) == 46 && io_path(row, n - 4) == 99 &&
-        io_path(row, n - 3) == 49 && io_path(row, n - 2) == 48 && io_path(row, n - 1) == 48;
+// Read directly from manifest rows. Nested examples are separate projects
+// with their own roots. The standard library can have nested modules.
+bool prefix(i32 row, slice<u8> bytes) {
+    usize i = 0;
+    while (i < bytes.len) {
+        if (io_path(row, cast<i32>(i)) != cast<i32>(bytes[i])) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+enum Source { Skip, Standard, Compiler, Tool, Example };
+
+Source source(i32 row) {
+    i32 n = 0;
+    i32 slash = -1;
+    while (io_path(row, n) >= 0) {
+        if (io_path(row, n) == 47) { slash = n; }
+        n = n + 1;
+    }
+    if (slash < 0 || n < slash + 7 || io_path(row, n - 5) != 46 ||
+        io_path(row, n - 4) != 99 || io_path(row, n - 3) != 49 ||
+        io_path(row, n - 2) != 48 || io_path(row, n - 1) != 48) {
+        return Source.Skip;
+    }
+    u8[4] standard = [115, 116, 100, 47];                       // std/
+    u8[9] compiler = [99, 111, 109, 112, 105, 108, 101, 114, 47]; // compiler/
+    u8[6] tools = [116, 111, 111, 108, 115, 47];                // tools/
+    u8[9] examples = [101, 120, 97, 109, 112, 108, 101, 115, 47]; // examples/
+    if (prefix(row, view(standard, 0, 4))) { return Source.Standard; }
+    if (slash == 8 && prefix(row, view(compiler, 0, 9))) { return Source.Compiler; }
+    if (slash == 5 && prefix(row, view(tools, 0, 6))) { return Source.Tool; }
+    if (slash == 8 && prefix(row, view(examples, 0, 9))) { return Source.Example; }
+    return Source.Skip;
+}
+
+bool accepted(i32 row) {
+    return io_check(row, 0) == 0 && io_check(row, 2) == 0 && io_check(row, 3) == 0;
 }
 
 i32 main() {
@@ -101,15 +132,23 @@ i32 main() {
         stage = stage + 1;
     }
     row = 0;
-    i32 modules = 0;
+    bool modules = false;
+    bool compiler = false;
+    bool tools = false;
+    bool examples = false;
     while (row < count) {
-        if (standard(row)) {
+        Source kind = source(row);
+        if (kind != Source.Skip && !accepted(row)) { return 2; }
+        if (kind == Source.Standard) {
             if (io_prove(row) != 0) { return 2; }
-            modules = modules + 1;
+            modules = true;
         }
+        if (kind == Source.Compiler) { compiler = true; }
+        if (kind == Source.Tool) { tools = true; }
+        if (kind == Source.Example) { examples = true; }
         row = row + 1;
     }
-    if (modules == 0) { return 2; }
+    if (!modules || !compiler || !tools || !examples) { return 2; }
     if (io_job(ISSUE, 0) != 0 || io_job(REQUIRE, 0) != 0) { return 2; }
     if (io_job(REPACK_TAR, 0) != 0 || io_job(REPACK, 0) != 0) { return 2; }
     return io_compare();
