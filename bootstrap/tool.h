@@ -52,5 +52,5 @@ int package_tool(Context *, PackageMode);
 int manifest_tool(Context *, bool check);
 enum { ACCEPT_ALL = 4 };
 int acceptance(Context *, int stage, bool lint);
-int project_tests(Context *, char *root, const char *locks);
+int project_tests(Context *, char *root, const char *locks, int stage);
 #endif

@@ -840,9 +840,25 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
              "  %%handle = load i64, ptr %%cold\n  call void @rt_drive(ptr %%m, i64 %%handle, ptr %%out)\n"
              "  ret void\n}\n",p->entry->id);
     } else if (p->entry) {
+        /* Opt-in project tests communicate all 32 bits separately from
+         * the runtime's trap and tool statuses. Ordinary entry IR is unchanged. */
+        if (p->print_result)
+            line("@result_fmt = private constant [4 x i8] c\"%%d\\0A\\00\"\n"
+                 "declare i32 @printf(ptr, ...)\ndeclare i32 @fflush(ptr)\n");
         line("define void @c100_entry(ptr %%m, ptr %%out, ptr %%unused) {\n"
              "  %%env = alloca i64\n  store i64 0, ptr %%env\n"
-             "  call void @f%u(ptr %%m, ptr %%out, ptr %%env)\n  ret void\n}\n", p->entry->id);
+             "  call void @f%u(ptr %%m, ptr %%out, ptr %%env)\n", p->entry->id);
+        if (p->print_result)
+            line("  %%full = load i64, ptr %%out\n"
+                 "  %%result = trunc i64 %%full to i32\n"
+                 "  %%printed = call i32 (ptr, ...) @printf(ptr @result_fmt, i32 %%result)\n"
+                 "  %%flushed = call i32 @fflush(ptr null)\n"
+                 "  %%bad = icmp slt i32 %%printed, 0\n"
+                 "  %%err = icmp ne i32 %%flushed, 0\n"
+                 "  %%failed = or i1 %%bad, %%err\n"
+                 "  %%status = select i1 %%failed, i64 2, i64 0\n"
+                 "  store i64 %%status, ptr %%out\n");
+        line("  ret void\n}\n");
     }
     return packed;
 }

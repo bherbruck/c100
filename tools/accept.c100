@@ -13,9 +13,11 @@ i32 io_exec(i32 id, i32 mode) { return -1; }
 i32 io_exists() { return 0; }
 i32 io_report(i32 id, i32 reason) { return 0; }
 
-// io_mode returns -1 for lint, a stage index, ALL_STAGES or PROJECT.
+// io_mode returns -1 for lint, a stage index or ALL_STAGES for the
+// frozen suite, PROJECT for the interpreter, NATIVE + selection for builds.
 const i32 ALL_STAGES = 4;
 const i32 PROJECT = 5;
+const i32 NATIVE = 6;
 
 const i32 MANIFEST = 0;
 const i32 OUTPUT = 1;
@@ -472,61 +474,99 @@ bool discoverProject() {
 
 // The child's process status reports compilation and traps. Read the full
 // decimal result separately so 2, 101 and multiples of 256 are unambiguous.
-i32 projectVerdict(i32 id) {
-    auto status = io_exec(id, PROJECT);
-    if (status == 1) { return REJECTED; }
-    if (status == 101) { return TRAPPED; }
-    if (status != 0) { return TOOL_FAILURE; }
+i32 projectResult(i32 status) {
+    if (status == 101) {
+        auto code = codeAt(STDERR, 0);
+        if (code >= TRAP && code < ERROR && trapMatches(code)) { return TRAPPED; }
+        return TOOL_FAILURE;
+    }
+    if (status != 0 || !trapMatches(0)) { return TOOL_FAILURE; }
     i32 begin = 0;
     if (io_get(OUTPUT, 0) == 45) { begin = 1; }
     auto end = numberEnd(OUTPUT, begin);
     if (end < 0 || end - begin > 10 || io_get(OUTPUT, end) != 10 ||
     io_get(OUTPUT, end + 1) != -1) { return TOOL_FAILURE; }
+    if (begin == 1 && io_get(OUTPUT, 1) == 48) { return TOOL_FAILURE; }
+    // The magnitude of i32 minimum is the only one decimal() cannot hold.
+    if (decimal(OUTPUT, begin, end) < 0 &&
+    (begin != 1 || end != 11 || decimal(OUTPUT, 1, 10) != 214748364 ||
+    io_get(OUTPUT, 10) != 56)) { return TOOL_FAILURE; }
     if (io_get(OUTPUT, 0) != 48) { return NONZERO; }
     return 0;
 }
 
-i32 runStage(i32 stage, i32 count) {
+i32 projectVerdict(i32 id) {
+    auto status = io_exec(id, PROJECT);
+    if (status == 1) { return REJECTED; }
+    return projectResult(status);
+}
+
+// Each native optimization is a separate result. Keep exercising O2
+// after a rejected source, a nonzero return or a trap at O0.
+i32 nativeVerdict(i32 id, i32 build) {
+    auto status = io_exec(id, build);
+    if (status == 1 && io_exists() == 0) {
+        i32 pos = 0;
+        while (io_get(STDERR, pos) >= 0) {
+            if (io_get(STDERR, pos) == 69 && codeAt(STDERR, pos) >= ERROR &&
+            !wordByte(io_get(STDERR, pos + 5))) { return REJECTED; }
+            pos = pos + 1;
+        }
+    }
+    if (status != 0 || io_exists() != 1) { return TOOL_FAILURE; }
+    return projectResult(io_exec(id, build + 1));
+}
+
+i32 runStage(i32 stage, i32 count, bool native) {
     i32 compiler = stage;
     if (stage == PROJECT) { compiler = 0; }
     if (io_select(compiler) != 0) { return 2; }
-    i32 id = 0;
+    if (native) { count = count * 2; }
+    i32 row = 0;
     i32 status = 0;
-    while (id < count) {
+    while (row < count) {
+        i32 id = row;
         i32 reason = 0;
-        if (stage == PROJECT) {
-            reason = projectVerdict(id);
+        if (native) {
+            id = row / 2;
+            reason = nativeVerdict(id, 1 + 2 * (row % 2));
         } else {
-            i32 want = io_info(id, 0);
-            i32 size = io_info(id, 1);
-            if (want < 0 || size <= 0) { return 2; }
-            reason = exercise(id, want, size);
+            if (stage == PROJECT) {
+                reason = projectVerdict(id);
+            } else {
+                i32 want = io_info(id, 0);
+                i32 size = io_info(id, 1);
+                if (want < 0 || size <= 0) { return 2; }
+                reason = exercise(id, want, size);
+            }
         }
         if (io_report(id, reason) != 0 || reason == TOOL_FAILURE) { return 2; }
         if (reason != 0) { status = 1; }
-        id = id + 1;
+        row = row + 1;
     }
     return status;
 }
 
 i32 main() {
     auto mode = io_mode();
-    if (mode == PROJECT) {
+    bool native = mode >= NATIVE;
+    i32 count = io_count();
+    if (mode == PROJECT || native) {
         if (!discoverProject()) { return 2; }
-        return runStage(mode, io_count());
+        if (native) { mode = mode - NATIVE; }
+    } else {
+        // Validate the entire manifest once before exercising any compiler.
+        if (count <= 0 || manifest() != count) { return 2; }
+        if (mode == -1) { return 0; }
     }
-    // Validate the entire manifest once before exercising any compiler.
-    i32 count = manifest();
-    if (count <= 0 || io_count() != count) { return 2; }
-    if (mode == -1) { return 0; }
-    if (mode != ALL_STAGES) { return runStage(mode, count); }
+    if (mode != ALL_STAGES) { return runStage(mode, count, native); }
 
     // Finish the matrix after a conformance mismatch. A failed tool
     // invalidates the run and must never count as a failed source case.
     i32 stage = 0;
     i32 status = 0;
     while (stage < ALL_STAGES) {
-        auto outcome = runStage(stage, count);
+        auto outcome = runStage(stage, count, native);
         if (outcome == 2) { return 2; }
         if (outcome == 1) { status = 1; }
         stage = stage + 1;

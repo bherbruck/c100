@@ -64,7 +64,7 @@ esac
 def invoke(root, env, *args, status=0, summary=None):
     # Run outside the installed tree. The working directory has no tests.
     run = subprocess.run([root / "build/c100", "test", *args], env=env,
-                         cwd=root.parent, text=True, capture_output=True, timeout=5 if "--lint" in args else 30)
+                         cwd=root.parent, text=True, capture_output=True, timeout=5 if "--lint" in args else 120 if "--project" in args else 30)
     assert run.returncode == status, (args, status, run.returncode, run.stdout, run.stderr)
     if summary:
         assert summary in run.stdout.splitlines(), (args, run.stdout, run.stderr)
@@ -337,6 +337,131 @@ def project_tests(root, env):
         saved.rename(item)
 
 
+def native_project(root, env):
+    # Before bootstrap, the stand-ins use the real stage-zero compiler.
+    # --stages requires all installed seed binaries and runs the same matrix
+    # on their actual generated C and the installed runtime header.
+    project = root.parent / "native tests 'quoted' $(false)"
+    tests = project / "tests"
+    locks = project / "locks"
+    tests.mkdir(parents=True)
+    locks.mkdir()
+    a = tests / "A test.c100"
+    b = tests / "b.c100"
+    dep = project / "lib.c100"
+    dep.write_text("module lib; pub i32 read() { return 0; }")
+    a.write_text("module suite; import lib; i32 main() { return lib.read(); }")
+    b.write_text("module suite; i32 main() { return 0; }")
+    args = ("--project", project)
+    all_stages = (*args, "--locked", locks, "--stage", "all")
+    for f in (a, b):
+        subprocess.run([root / "build/c100", "lock", f, "--root", project,
+                        "-o", locks / (f.name + ".lock")], env=env, check=True, timeout=10)
+    for extra in (("--stage",), ("--stage", "4"), ("--stage", "0", "--stage", "1"),
+                  ("--stage", "ALL"), ("--locked", locks, "--locked", locks)):
+        invoke(root, env, *args, *extra, status=2)
+
+    stages = [root / f"build/stage{i}" for i in range(1, 4)]
+    for stage in stages:
+        stage.unlink()
+    missing = invoke(root, env, *all_stages, status=2)
+    assert "stage 1" in missing.stderr and not missing.stdout, missing
+    if "--stages" in sys.argv:
+        (root / "compiler").mkdir()
+        shutil.copy2(ROOT / "compiler/seed_rt.h", root / "compiler")
+        for stage in stages:
+            shutil.copy2(CC.parent / stage.name, stage)
+    else:
+        for stage in stages:
+            stage.write_text('#!/bin/sh\nexec "$DRIVER" "$@"\n')
+            stage.chmod(0o755)
+        env = dict(env, DRIVER=str(root / "build/c100"))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        full = pool.submit(invoke, root, env, *all_stages)
+        one = invoke(root, env, *args, "--stage", "3", "--locked", locks)
+        report = full.result()
+    assert report.stdout.splitlines() == [
+        *(f"Stage {stage} O{opt}: PASS tests/{file.name}" for stage in range(4)
+          for file in (a, b) for opt in (0, 2)),
+        "Ran 2 project tests on 4 stages (16 results), 0 failures",
+    ], report
+    assert one.stdout.splitlines() == [
+        *report.stdout.splitlines()[-5:-1], "Ran 2 project tests on 1 stage (4 results), 0 failures"
+    ], one
+    # Every stage must reject a stale dependency. A mismatching seed
+    # snapshot cannot become a successful build under a matching lock.
+    dep.write_text(dep.read_text() + "\n")
+    stale = invoke(root, env, *all_stages, status=1,
+                   summary="Ran 2 project tests on 4 stages (16 results), 8 failures")
+    assert stale.stderr.count("E0304") == 8 and stale.stderr.count("source rejected") == 8, stale
+    dep.write_text(dep.read_text().rstrip())
+    inputs = a.read_bytes() + b"\0" + dep.read_bytes() + b"\0"
+    compare = [root / "build/c100", "check", a, "--root", project, "--locked",
+               locks / (a.name + ".lock"), "--test-inputs"]
+    for stream in (inputs, inputs + b"x", inputs[:-1], inputs.replace(b"0", b"1")):
+        result = subprocess.run(compare, input=stream, env=env, capture_output=True, timeout=10)
+        assert result.returncode == (0 if stream == inputs else 1), result
+        if stream != inputs:
+            assert b"E0304" in result.stderr, result
+
+    # Every failure must have the same cause on all native backends and
+    # the interpreter. Failures at O0 must not prevent the O2 attempt.
+    for n in (-2147483648, 2, 101, 256, 2147483647):
+        (tests / f"{n}.c100").write_text(f"module suite; i32 main() {{ return {n}; }}")
+    (tests / "div.c100").write_text("module suite; i32 main() { return 1 / 0; }")
+    (tests / "bad.c100").write_text("module suite; i32 main() { return invalid; }")
+    offline = invoke(root, env, *args, status=1, summary="Ran 9 project tests, 7 failures")
+    if "--stages" in sys.argv:
+        diff = invoke(root, env, *args, "--stage", "all", status=1,
+                      summary="Ran 9 project tests on 4 stages (72 results), 56 failures")
+        results = 8
+    else:
+        diff = invoke(root, env, *args, "--stage", "0", status=1,
+                      summary="Ran 9 project tests on 1 stage (18 results), 14 failures")
+        results = 2
+    for result, count in ((offline, 1), (diff, results)):
+        assert result.stderr.count("program trapped") == result.stderr.count("T0002") == count, result
+        assert result.stderr.count("source rejected") == result.stderr.count("E0301") == count, result
+        for n in (-2147483648, 2, 101, 256, 2147483647):
+            assert result.stderr.count(f"main returned {n}\n") == count, result
+    assert not list(tests.glob("*.out"))
+    # No output, malformed traps, bad compiler exits and incomplete runs
+    # invalidate the suite, even if the other optimization succeeds.
+    stub = stages[1]
+    stub.unlink()
+    stub.write_text(r'''#!/bin/sh
+if [ "$6" = 0 ]; then exec "$DRIVER" "$@"; fi
+case "$BROKEN" in
+    missing) exit 0 ;;
+    failed) exit 2 ;;
+    optimized) body='echo 256' ;;
+    trap) body='exit 101' ;;
+    silent) body='exit 0' ;;
+    invalid) body='echo 2147483648' ;;
+    rejected) exit 1 ;;
+esac
+printf '%s\n' '#!/bin/sh' "$body" > "$4"
+"$CHMOD" +x "$4"
+''')
+    stub.chmod(0o755)
+    for f in tests.glob("*.c100"):
+        if f != b:
+            f.unlink()
+    single = (*args, "--stage", "2")
+    env = dict(env, DRIVER=str(root / "build/c100"), CHMOD=shutil.which("chmod"))
+    for broken in ("missing", "failed", "trap", "silent", "invalid", "rejected"):
+        failed = invoke(root, dict(env, BROKEN=broken), *single, status=2)
+        assert "Stage 2 O2: FAIL" in failed.stderr and "Ran " not in failed.stdout, failed
+    optimized = invoke(root, dict(env, BROKEN="optimized"), *single, status=1)
+    assert "Stage 2 O2: FAIL tests/b.c100: main returned 256" in optimized.stderr, optimized
+    tool = root / "tools/accept.c100"
+    source = tool.read_text()
+    tool.write_text(source.replace("count = count * 2;", "count = count * 1;"))
+    incomplete = invoke(root, env, *single, status=2)
+    assert "incomplete stage 2" in incomplete.stderr and "Ran " not in incomplete.stdout, incomplete
+    tool.write_text(source)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="c100 accept ") as temp:
         root = Path(temp) / '''installation "quoted" 'single' $1 $(false)'''
@@ -372,6 +497,7 @@ def main():
         invoke(root, native, status=1, summary="Ran 3 cases, 1 failures")
 
         all_stages(root, native)
+        native_project(root, native)
         mock_stage(root, restricted)
         tool.unlink()
         invoke(root, restricted, "--lint", status=2)

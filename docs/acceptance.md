@@ -77,6 +77,56 @@ traps retain statuses 1, 2 and 101. The runner uses this option to catch
 results such as 256 and distinguish a returned 101 from a trap. Plain
 `run FILE` and `test FILE` keep the original process exit behavior.
 
+## Testing a project across compiler stages
+
+Add `--stage 0`, `--stage 1`, `--stage 2`, `--stage 3` or `--stage all`
+to select native project tests. Each selected compiler builds and runs
+each test at O0 and O2, in that order. Clang and the system linker are
+required. Use a trusted checkout and installed compiler, including the
+[seed compiler runtime header](../compiler/seed_rt.h) for stages 1–3.
+The default without `--stage` remains the offline interpreter.
+
+```sh
+build/c100 bootstrap
+build/c100 test --project examples/project --stage 0
+build/c100 test --project examples/project --stage 3
+build/c100 lock examples/project/tests/range.c100 --root examples/project -o build/range.c100.lock
+build/c100 test --project examples/project --stage all --locked build
+```
+
+The last command prints one line for each stage and optimization, then
+`Ran 1 project test on 4 stages (8 results), 0 failures`. Failed builds
+and failed programs count separately for each attempted optimization. A
+source rejection, trap or nonzero result still lets the other optimization
+and later stages run. Unsupported language features in the
+[seed profile](../compiler/README.md) can therefore fail only some stages.
+A missing compiler, broken tool, absent executable, malformed result or
+incomplete matrix stops the run with exit 2 and no completed summary.
+
+Each invocation uses a private temporary directory. The runner removes
+the previous executable before each build and checks the new file before
+running it with no arguments. The opt-in `build --print-result` entry
+point writes the signed decimal result of a synchronous `i32 main()` and
+exits 0 after a normal return. The test passes only for a printed zero.
+Traps retain exit 101 and their diagnostic on stderr. Ordinary builds
+keep the usual eight-bit exit status. The test entry point cannot be used
+with host, cached, shared, asynchronous-entry or freestanding builds.
+
+For a locked project test, stage zero checks the lock on its own source
+buffers as usual. A seed test build also requires the installed
+`build/c100` driver. Before calling Clang, the seed passes its in-memory
+sources, including the entry and installed modules, to the driver's lock
+checker through a private temporary file. The checker compares every byte
+and file boundary in first-discovery order against its own resolved inputs.
+A mismatch reports E0304 and prevents the build. This check applies to
+each individual build. Keep the checkout stable across the matrix.
+Ordinary seed builds still lack standalone lock checking.
+
+After bootstrap, run `python3 tools/test_accept.py build/c100 --stages`
+to compare native results and diagnostics with the interpreter in a
+relocated installation. Without `--stages`, the regression harness uses
+stage-zero stand-ins so it can run before bootstrap.
+
 ## Checking every compiler generation
 
 Use `build/c100 test --stage all` after bootstrap or from an extracted

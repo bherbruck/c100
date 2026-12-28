@@ -33,7 +33,7 @@ typedef struct Function {
 typedef struct {
     Function *first, *last, *entry;
     unsigned count, reused;
-    bool tasks, use_stdin, file_input;
+    bool tasks, use_stdin, file_input, print_result;
     bool pinned; /* named slots preserved across a declaration edit */
     const char *input_path; /* Interpreter only. Native programs get a launch argument. */
     const uint8_t *script;

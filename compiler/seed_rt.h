@@ -11,6 +11,8 @@
 #ifdef C100_HOST
 #include "../runtime/host.h"
 #define ENTRY(fn) int main(int argc, char **argv) { c100_host_init(argc, argv); return fn(); }
+#elif defined(C100_TEST_RESULT)
+#define ENTRY(fn) int main(void) { return printf("%d\n", (int)fn()) < 0 || fflush(stdout) ? 2 : 0; }
 #else
 #define ENTRY(fn) int main(void) { return fn(); }
 #endif

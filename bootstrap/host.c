@@ -24,7 +24,7 @@ typedef struct {
 } Source;
 static Source files[MAX_SOURCES];
 static size_t count, length;
-static const char *root;
+static char *root, *lock;
 static int root_fd = -1, install_fd = -1;
 static char install[MAX_PATH], header[MAX_PATH];
 /* An unaddressable separator after each file gives even an empty source
@@ -32,7 +32,7 @@ static char install[MAX_PATH], header[MAX_PATH];
 static unsigned char data[MAX_BYTES + MAX_SOURCES + 1];
 static int cells[BANKS][MAX_ITEMS];
 static char *input, *output, *bridge, *opt = "-O0";
-static int mode, json;
+static int mode, json, print_result;
 static FILE *stream;
 extern char **environ;
 
@@ -51,6 +51,9 @@ void c100_host_init(int argc, char **argv) {
     for (int i = 3; i < argc; ++i) {
         if (!strcmp(argv[i], "--root") && i + 1 < argc && !root && *argv[i+1]) root = argv[++i];
         else if (!strcmp(argv[i], "--json") && mode == CHECK) json = 1;
+        else if (!strcmp(argv[i], "--print-result") && !print_result && mode == BUILD) print_result = 1;
+        else if (!strcmp(argv[i], "--locked") && !lock && mode == BUILD && i+1<argc && *argv[i+1])
+            lock = argv[++i];
         else if (!strcmp(argv[i], "-o") && mode == BUILD && !output && i + 1 < argc) output = argv[++i];
         else if (!strcmp(argv[i], "--host") && i + 1 < argc && !bridge && mode != TOKENS) {
             bridge = argv[++i];
@@ -62,6 +65,7 @@ void c100_host_init(int argc, char **argv) {
             else fail("expected --opt 0 or --opt 2");
         } else fail("invalid option");
     }
+    if ((bridge && print_result) || (lock && !print_result)) fail("invalid test build options");
     if (mode == BUILD && (!output || !*output)) fail("build requires -o PATH");
     /* Linux /proc resolves the running image, including symlink launches.
      * Bootstrap's explicit host build runs from the trusted checkout while
@@ -76,7 +80,7 @@ void c100_host_init(int argc, char **argv) {
         if (snprintf(header, sizeof header, "%s/compiler/seed_rt.h", bridge ? "." : install)
             >= (int)sizeof header) fail("installation path too long");
         struct stat src, dest;
-        const char *sources[] = {input, header, "runtime/host.h", bridge, NULL};
+        const char *sources[] = {input, header, "runtime/host.h", bridge ? bridge : lock, NULL};
         if (!stat(output, &dest)) {
             for (size_t i = 0; sources[i]; ++i)
                 if (!stat(sources[i], &src) && src.st_ino == dest.st_ino && src.st_dev == dest.st_dev)
@@ -279,9 +283,38 @@ int io_error(int code, int start, int end) {
     exit(1);
 }
 
+/* The seed and the installed stage-zero lock checker both discover
+ * modules in depth-first order. Give the checker exactly the buffers used
+ * for code generation, including the root and all NUL separators. It
+ * verifies the import lock and compares every byte before Clang runs. */
+static int verify_inputs(void) {
+    char driver[MAX_PATH];
+    if (snprintf(driver,sizeof driver,"%s/build/c100",install)>=(int)sizeof driver)
+        fail("installation path too long");
+    char *args[]={driver,"check",input,"--root",root,"--locked",lock,"--test-inputs",NULL};
+    FILE *snapshot=tmpfile();
+    if (!snapshot || fwrite(data,1,length+1,snapshot)!=length+1 || fseek(snapshot,0,SEEK_SET))
+        fail("cannot prepare test inputs");
+    posix_spawn_file_actions_t actions;
+    pid_t pid;
+    int err=posix_spawn_file_actions_init(&actions);
+    if (!err) {
+        err=posix_spawn_file_actions_adddup2(&actions,fileno(snapshot),STDIN_FILENO);
+        if (!err) err=posix_spawn(&pid,driver,&actions,NULL,args,environ);
+        posix_spawn_file_actions_destroy(&actions);
+    }
+    int status;
+    pid_t done=-1;
+    if (!err) do done=waitpid(pid,&status,0); while (done<0 && errno==EINTR);
+    if (fclose(snapshot) || done<0 || !WIFEXITED(status) || WEXITSTATUS(status)>1)
+        fail("cannot verify locked test inputs");
+    return WEXITSTATUS(status);
+}
+
 /* stdin is the unpublished translation unit. An absolute temporary output
  * in the destination directory avoids Clang option or response-file parsing. */
 static int compile(void) {
+    if (lock && verify_inputs()) return 1;
     char *cc = getenv("C100_CLANG");
     if (!cc || !*cc) cc = "clang";
     /* Clang turns -include into a quoted directive. Pass a pinned descriptor
@@ -321,7 +354,7 @@ static int compile(void) {
     snprintf(dest, capacity, "%s/program", tmp);
     char *cmd[] = {cc, "-std=c99", "-D_XOPEN_SOURCE=700", opt, "-Wl,--build-id=none",
                    "-include", header, "-x", "c", "-", "-o", dest,
-                   bridge ? "-DC100_HOST" : NULL, bridge, NULL};
+                   bridge ? "-DC100_HOST" : print_result ? "-DC100_TEST_RESULT" : NULL, bridge, NULL};
     posix_spawn_file_actions_t actions;
     pid_t pid;
     int err = posix_spawn_file_actions_init(&actions);
