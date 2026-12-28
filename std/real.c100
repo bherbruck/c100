@@ -1,0 +1,62 @@
+module std.real;
+
+const u64 UNIT = 4503599627370496;
+const u64 INF = 9218868437227405312;
+const u64 SIGN = 9223372036854775808;
+const u64 NAN_BITS = 9221120237041090560;
+
+// Binary64 square root rounded to nearest, ties to even. Both signed
+// zeroes and positive infinity are fixed points. Negative nonzero inputs
+// and all NaNs produce the canonical quiet NaN.
+pub #pure
+f64 sqrt(f64 x) {
+    u64 bits = f64_bits(x);
+    if (bits == 0 || bits == SIGN || bits == INF) { return x; }
+    if (bits > INF) { return f64_from_bits(NAN_BITS); }
+
+    // Normalize x = m * 2^(k - 1074 - 52) with the leading bit at 52.
+    u64 m = bits % UNIT;
+    u64 k = bits / UNIT;
+    if (k == 0) {
+        k = 52;
+        while (m < UNIT) {
+            if (k == 0) { return f64_from_bits(NAN_BITS); }
+            k = k - 1;
+            m = (m % 9007199254740992) * 2;
+        }
+    } else {
+        if (k > 2046) { return f64_from_bits(NAN_BITS); }
+        k = k + 51;
+        m = m + UNIT;
+    }
+    if (k % 2 == 1) {
+        if (m >= 9007199254740992) { return f64_from_bits(NAN_BITS); }
+        m = (m % 9007199254740992) * 2;
+    }
+
+    // Consume 53 base-four digits of m * 2^52 without forming a
+    // 106-bit integer. The prefix is root^2 + rem after every step.
+    u64 root = 0;
+    u64 rem = 0;
+    u32 left = 53;
+    while (left > 0) {
+        if (root >= UNIT || rem >= 9007199254740992 || m >= 18014398509481984) {
+            return f64_from_bits(NAN_BITS);
+        }
+        rem = (rem % 9007199254740992) * 4 + (m / UNIT) % 4;
+        m = (m % UNIT) * 4;
+        u64 trial = (root % UNIT) * 4 + 1;
+        root = (root % UNIT) * 2;
+        if (rem >= trial) {
+            rem = rem - trial;
+            root = root + 1;
+        }
+        left = left - 1;
+    }
+
+    // The exact rounding threshold is root + 1/4 in remainder units.
+    // No integer remainder can tie. Addition folds in the implicit bit.
+    if (k > 2097 || root >= 9007199254740992) { return f64_from_bits(NAN_BITS); }
+    if (rem > root) { root = root + 1; }
+    return f64_from_bits(((k / 2 + 485) % 2048) * UNIT + (root % 18014398509481984));
+}
