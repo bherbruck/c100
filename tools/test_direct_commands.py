@@ -2099,6 +2099,31 @@ def project_commands(folder):
 
 
 
+def identity_commands(folder):
+    """Compiler identity belongs to the binary, even with stdin held open."""
+    cli = folder / "bin/c100"
+    env = {"PATH": "", "C100_LLC": "/missing", "C100_LD": "/missing"}
+    reference = subprocess.check_output([BUILD / "c100", "--version"], env=env, timeout=10)
+    assert b"(stage 0, " in reference
+    expected = reference.replace(b"(stage 0, ", b"(self-hosted, ")
+    for exe in (cli, folder / "bin/c100-ir"):
+        with subprocess.Popen([exe, "--version"], cwd="/", env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                assert proc.wait(timeout=5) == 0
+                assert proc.communicate() == (expected, b"")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    helptext = subprocess.run([cli, "--help"], env=env, capture_output=True, check=True, timeout=5)
+    assert not helptext.stderr
+    assert all(flag in helptext.stdout for flag in
+               (b"--version", b"self-rebuild", b"status", b"--bindings", b"build", b"run"))
+    for args in ([], ["--help", "--version"], ["--version", "src"], ["--Version"]):
+        bad = subprocess.run([cli, *args], env=env, capture_output=True, timeout=5)
+        assert bad.returncode == 2 and not bad.stdout and bad.stderr == helptext.stdout
+
+
 def discovery_commands(folder):
     """Compare offline checked profiles, including graph revisions and all row metadata."""
     import json
@@ -2665,6 +2690,7 @@ if __name__ == "__main__":
                 path.write_bytes(archive.extractfile(entry).read())
                 assert path.read_bytes() == (BUILD.parent / rel).read_bytes()
         bench_commands(folder)
+        identity_commands(folder)
         discovery_commands(folder)
         source_limits(folder)
         installed_commands(folder)

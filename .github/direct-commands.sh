@@ -3,6 +3,11 @@
 set -eu
 export TMPDIR=.
 cli=$1/bin/c100
+PATH='' "$cli" --help > answer
+case $(cat answer) in *'c100 --help | --version'*'self-rebuild --verify'*) ;; *) exit 1 ;; esac
+PATH='' "$cli" --version > answer
+read -r magic schema release target rest < "$1/examples/modules.lock"
+printf 'c100 %s (self-hosted, %s)\n' "$release" "$target" | cmp - answer
 # All three invocations must find the installed corpus without a checkout.
 "$cli" test > answer
 printf '26 cases, 0 failures\n' | cmp - answer

@@ -7,8 +7,9 @@ fail() {
     printf 'c100: %s\n' "$*" >&2
     exit 2
 }
-usage() {
+help_text() {
     printf '%s\n' \
+        'c100 --help | --version' \
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH)' \
         'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
         'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
@@ -75,7 +76,10 @@ usage() {
         'synchronous file and project builds also accept --cache DIR' \
         'c100 run FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result]' \
         'build and run also accept --async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]' \
-        'run requires PATH after --input-file or FD after --input-tcp. Only scripts allow --print-result.' >&2
+        'run requires PATH after --input-file or FD after --input-tcp. Only scripts allow --print-result.'
+}
+usage() {
+    help_text >&2
     exit 2
 }
 case $0 in */*) bin=${0%/*} ;; *) fail 'cannot locate installation' ;; esac
@@ -84,6 +88,10 @@ read -r argc dirarg pinarg outarg actions <<EOF
 $plan
 EOF
 [ "$argc" = "$#" ] && [ -n "$actions" ] || fail 'incomplete command plan'
+case $actions in
+    187) help_text; exit 0 ;;
+    188) exec "$bin/c100-ir" --version ;;
+esac
 # Keep the scanner off the user's PATH and out of the working tree.
 # A missing final marker invalidates the whole scan, including any
 # successful compilation earlier in the pipeline.

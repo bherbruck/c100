@@ -121,6 +121,9 @@ i32 keyword(i32 start, i32 end) {
     if (size==10 && a==45045101 && b==120097109 && c==112108101 && triple(start+9,end)==115000000) { return TEST_EXAMPLES; }
     if (size==8 && a==101120097 && b==109112108 && c==101115000) { return EXAMPLES; }
     if (size==12 && a==99097112 && b==97098105 && c==108105116 && triple(start+9,end)==105101115) { return CAPABILITIES; }
+    // --help, --version
+    if (size==6 && a==45045104 && b==101108112) { return SHOW_HELP; }
+    if (size==9 && a==45045118 && b==101114115 && c==105111110) { return SHOW_VERSION; }
     // status
     if (size==6 && a==115116097 && b==116117115) { return INSTALL_STATUS; }
     // toolchain
@@ -2712,6 +2715,8 @@ const i32 CAPABILITIES=158;
 const i32 TEST_EXAMPLES=159;
 const i32 DISCOVER=190;
 const i32 INSTALL_STATUS=185;
+const i32 SHOW_HELP=187;
+const i32 SHOW_VERSION=188;
 const i32 RUN_EXAMPLES=191;
 
 void remember(i32 bank,i32 i,i32 x) { i32 saved=io_set(bank,i,x); }
@@ -3491,9 +3496,10 @@ i32 commandPlan() {
         return discover(false);
     }
     if (command>=SEARCH && command<=CAPABILITIES) { return discover(false); }
-    if (command==TOOLCHAIN) {
+    if (command==TOOLCHAIN || command==SHOW_HELP || command==SHOW_VERSION) {
         if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
-        send(1); send(0); send(0); send(0); send(REPORT_BACKEND);
+        if (command==TOOLCHAIN) { command=REPORT_BACKEND; }
+        send(1); send(0); send(0); send(0); send(command);
         return io_finish();
     }
     if (command == WATCH_COMMAND) { return watchPlan(end); }

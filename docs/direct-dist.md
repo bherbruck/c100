@@ -120,6 +120,14 @@ use `bin/c100 mcp ROOT`. The [MCP guide](seed-mcp.md) lists supported
 queries and how the server confines file reads to its root. This
 profile also resolves project imports and discovers the server's own tools.
 
+## Identify the installation
+
+Run `bin/c100 --version` to read the compiler version and target from
+the installed binary. The version uses the same release number as the
+lock writer. `bin/c100 --help` lists the commands for this package.
+Neither command needs LLVM, source files or a standard input stream.
+Use `bin/c100 toolchain` to inspect the selected LLVM pipeline.
+
 ## Discover the installed standard library
 
 ```sh
