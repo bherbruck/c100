@@ -25,6 +25,7 @@ const i32 SCOPE = 2;
 const i32 TEMP = 3;
 const i32 DEPTH = 4;
 const i32 ENTRY = 5;
+const i32 LOOPS = 6;
 const i32 CURRENT = 7;
 
 void set(i32 bank, i32 key, i32 value) {
@@ -58,6 +59,10 @@ const i32 CONST = 268;
 const i32 UNSUPPORTED = 269;
 const i32 U32 = 270;
 const i32 BOOL = 271;
+const i32 BREAK = 272;
+const i32 CONTINUE = 273;
+const i32 AUTO = 274;
+const i32 CAST = 275;
 const i32 OR = 124124;
 const i32 AND = 38038;
 const i32 EQ = 61061;
@@ -120,12 +125,12 @@ i32 keyword(i32 t) {
     if (word(t, /* slice */ 115108105, 99101000) == 1) { return UNSUPPORTED; }
     if (longWord(t, /* slice_mut */ 115108105, 99101095, 109117116) == 1) { return UNSUPPORTED; }
     if (word(t, /* fn */ 102110000, 0) == 1) { return UNSUPPORTED; }
-    if (word(t, /* break */ 98114101, 97107000) == 1) { return UNSUPPORTED; }
-    if (longWord(t, /* continue */ 99111110, 116105110, 117101000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* break */ 98114101, 97107000) == 1) { return BREAK; }
+    if (longWord(t, /* continue */ 99111110, 116105110, 117101000) == 1) { return CONTINUE; }
     if (word(t, /* arena */ 97114101, 110097000) == 1) { return UNSUPPORTED; }
-    if (word(t, /* auto */ 97117116, 111000000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* auto */ 97117116, 111000000) == 1) { return AUTO; }
     if (word(t, /* move */ 109111118, 101000000) == 1) { return UNSUPPORTED; }
-    if (word(t, /* cast */ 99097115, 116000000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* cast */ 99097115, 116000000) == 1) { return CAST; }
     if (word(t, /* i8 */ 105056000, 0) == 1) { return UNSUPPORTED; }
     if (word(t, /* i16 */ 105049054, 0) == 1) { return UNSUPPORTED; }
     if (word(t, /* i64 */ 105054052, 0) == 1) { return UNSUPPORTED; }
@@ -433,6 +438,19 @@ void span(i32 t) {
 // A typed arithmetic peer fixes their width in either operand order.
 i32 valueType(i32 t) { return io_get(VALUE, t); }
 
+// Auto initializers and cast operands have no external type hint.
+i32 inferred(i32 root) {
+    i32 k = valueType(root);
+    if (k == INT) { return I32; }
+    if (!scalar(k)) { reject(400, root); }
+    return k;
+}
+
+i32 bindingType(i32 s) {
+    if (kind(s - 1) == AUTO) { return valueType(s); }
+    return kind(s - 1);
+}
+
 i32 commonType(i32 t, i32 a, i32 z) {
     i32 x = valueType(a);
     i32 y = valueType(z);
@@ -457,6 +475,22 @@ i32 primary() {
         i32 v = tree(1);
         expect(41);
         return v;
+    }
+    if (k == CAST) {
+        advance();
+        expect(60);
+        i32 dest = peek();
+        if (dest != I32 && dest != U32) { reject(400, at()); }
+        advance();
+        expect(62);
+        expect(40);
+        i32 child = tree(1);
+        expect(41);
+        if (inferred(child) == BOOL) { reject(400, child); }
+        set(RIGHT, t, child);
+        set(VALUE, t, dest);
+        set(END, t, finish(at() - 1));
+        return t;
     }
     if (k == 45 || k == 33) {
         advance();
@@ -501,7 +535,7 @@ i32 primary() {
         set(VALUE, t, tag);
     } else {
         if (tag != ID && tag != CONST) { reject(400, t); }
-        set(VALUE, t, kind(s - 1));
+        set(VALUE, t, bindingType(s));
     }
     return t;
 }
@@ -580,6 +614,17 @@ i32 atom(i32 t) {
         line();
         return v;
     }
+    if (k == CAST) {
+        i32 child = io_get(RIGHT, t);
+        i32 from = inferred(child);
+        i32 input = emit(child, from);
+        if (ty == from) { return input; }
+        i32 dest = newTemp(ty);
+        /* cast_ */ chars(99097115); chars(116095000);
+        if (ty == I32) { chars(105051050); } else { chars(117051050); }
+        put(40); temp(input); put(44); num(start(t)); put(44); num(finish(t)); put(41); line();
+        return dest;
+    }
     if (k == 33) {
         i32 v = emit(io_get(RIGHT, t), BOOL);
         temp(v); /* =! */ chars(61033000); temp(v); line();
@@ -651,7 +696,7 @@ i32 finishTree(i32 root, i32 t, i32 a) {
 }
 
 i32 expression(i32 expected) {
-    i32 root = tree(1);
+    const auto root = tree(1);
     return emit(root, expected);
 }
 
@@ -662,10 +707,21 @@ i32 condition() {
     return v;
 }
 
+// A statement returns one if control cannot reach its successor. This
+// includes break and continue, but a loop itself can always fall through.
 i32 statement() {
     i32 t = at();
     i32 k = peek();
     if (k == 123) { return block(); }
+    if (k == BREAK || k == CONTINUE) {
+        if (reg(LOOPS) == 0) { reject(400, t); }
+        advance();
+        expect(59);
+        if (k == BREAK) { /* break */ chars(98114101); chars(97107000); }
+        else { /* continue */ chars(99111110); chars(116105110); chars(117101000); }
+        line();
+        return 1;
+    }
     if (k == RETURN) {
         advance();
         if (io_get(SYMBOL, reg(CURRENT)) == VOID) {
@@ -707,17 +763,32 @@ i32 statement() {
         /* for(;;){ */ chars(102111114); chars(40059059); chars(41123000);
         i32 v = condition();
         /* if(! */ chars(105102040); put(33); temp(v); /* )break; */ chars(41098114); chars(101097107); put(59);
+        // The condition is inside the generated for loop, so continue
+        // reevaluates it and both jumps target the innermost loop.
+        save(LOOPS, reg(LOOPS) + 1);
         i32 ignored = block();
+        save(LOOPS, reg(LOOPS) - 1);
         put(125);
         return 0;
     }
-    if (scalar(k)) {
+    i32 tag = ID;
+    if (k == CONST) {
+        tag = CONST;
+        advance();
+        k = peek();
+        if (!scalar(k) && k != AUTO) { reject(400, at()); }
+    }
+    if (scalar(k) || k == AUTO) {
         advance();
         i32 s = at();
         expect(ID);
         expect(61);
-        i32 v = expression(k);
-        declare(s, ID);
+        i32 root = tree(1);
+        if (k == AUTO) { k = inferred(root); }
+        i32 v = emit(root, k);
+        declare(s, tag);
+        set(VALUE, s, k);
+        if (tag == CONST) { /* const  */ chars(99111110); chars(115116032); }
         typeName(k); variable(s); put(61); temp(v);
     } else {
         if (k == ID && kind(t + 1) == 61) {
@@ -726,7 +797,7 @@ i32 statement() {
             if (io_get(SYMBOL, s) != ID) { reject(400, t); }
             advance();
             advance();
-            i32 v = expression(kind(s - 1));
+            i32 v = expression(bindingType(s));
             variable(s); put(61); temp(v);
         } else {
             i32 ignored = expression(VOID);
@@ -742,16 +813,16 @@ i32 block() {
     i32 outer = reg(SCOPE);
     expect(123);
     put(123); put(10);
-    i32 returns = 0;
+    i32 leaves = 0;
     while (peek() != 125) {
-        if (returns == 1) { reject(400, at()); }
-        returns = statement();
+        if (leaves == 1) { reject(400, at()); }
+        leaves = statement();
     }
     expect(125);
     put(125); put(10);
     save(SCOPE, outer);
     leave();
-    return returns;
+    return leaves;
 }
 
 void constant() {

@@ -41,7 +41,8 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - One unqualified module and a required zero-argument i32 main.
 - Three scalar types, `i32`, `u32` and `bool`, for constants, locals, parameters and return values. Top-level constants accept decimal or boolean literals. Only signed literals may have a leading minus.
 - Named parameters, forward calls, mutual recursion and `void` functions.
-- Initialized locals, assignment, lexical blocks, `if`/`else`, `while`, `return`, void calls and `#check`.
+- Initialized locals with explicit scalar types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
+- Checked `cast<i32>(x)` and `cast<u32>(x)` on integers. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
 - Arithmetic and ordering on matching integers, equality on matching scalars, and boolean logic with short-circuit evaluation. A typed arithmetic peer or the enclosing declaration, argument or return type selects literal width. Unconstrained integers default to `i32`.
 - The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including modules, records, storage, contracts, live edits and proofs.
 
@@ -57,11 +58,26 @@ i32 main() {
 }
 ```
 
-After bootstrap, run `python3 tools/test_seed_types.py` to compare the seed stages with the stage-zero interpreter, including wide literals, checked arithmetic traps and mismatched declarations.
+A loop jump targets the innermost enclosing loop. A `continue` reevaluates its condition. The checker treats a loop as potentially falling through, even with a literal `true` condition. For example, this function infers `n` as `u32` and checks the conversion to `i32` on return.
+
+```c
+module jumps;
+i32 main() {
+    auto n = cast<u32>(0);
+    while (true) {
+        n = n + 1;
+        if (n < 42) { continue; }
+        break;
+    }
+    return cast<i32>(n);
+}
+```
+
+After bootstrap, run `python3 tools/test_seed_types.py` and `python3 tools/test_seed_flow.py` to compare the seed stages with the stage-zero interpreter. These suites check wide literals, nested loops, block scope, inferred locals, invalid declarations and trap spans at both optimization levels.
 
 The scanner validates UTF-8 and records byte spans in indexed buffers. The first parser pass collects top-level signatures. The second resolves names, tracks fallthrough and builds each expression in token-indexed buffers. It propagates operand types before emitting typed temporaries and branches in C. Unsigned decimal literals are range-checked and emitted directly from their digits, avoiding any narrowing through the signed host interface. Calls consume already-evaluated argument values. Only the selected arm of a short-circuit expression evaluates its right operand. [seed_rt.h](seed_rt.h) checks each arithmetic domain and limits generated call depth to 512. No generated source reaches Clang until the compiler accepts the whole file.
 
-The profile limits input to 2 MiB, tokens to 262,141, combined block and expression recursion to 128, parameters to 64 and expression temporaries to 1,024 per function. It reports the first error using byte offsets. Integer overloads, inferred declarations, rich diagnostics and library-only builds are outside this profile.
+The profile limits input to 2 MiB, tokens to 262,141, combined block and expression recursion to 128, parameters to 64 and expression temporaries to 1,024 per function. It reports the first error using byte offsets. Integer overloads, inferred function signatures, rich diagnostics and library-only builds are outside this profile.
 
 ## Host boundary
 

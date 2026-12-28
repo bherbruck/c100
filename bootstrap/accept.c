@@ -1,0 +1,298 @@
+#define _GNU_SOURCE
+#include "tool.h"
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+extern char **environ;
+enum { GET=1, REGISTER, COUNT, MODE, INFO, EXEC, EXISTS, REPORT };
+static const ToolService api[] = {
+    [GET]={"io_get",2}, [REGISTER]={"io_case",3}, [COUNT]={"io_count",0},
+    [MODE]={"io_mode",0}, [INFO]={"io_info",2}, [EXEC]={"io_exec",2},
+    [EXISTS]={"io_exists",0}, [REPORT]={"io_report",2}, {0}
+};
+enum { MAX_CASES=4096, LIMIT=1024*1024, TIMEOUT=15000 };
+typedef struct {
+    char *path;
+    unsigned size, expected;
+} Case;
+typedef struct {
+    unsigned char *data;
+    size_t used;
+} Buffer;
+typedef struct {
+    Context *ctx;
+    const char *root;
+    char *compiler;
+    char executable[128];
+    Buffer bank[4];
+    Case *cases;
+    unsigned registered, count, failures;
+    bool lint, failed;
+    int last_exit;
+} Suite;
+
+static int64_t millis(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC,&ts)) return -1;
+    return (int64_t)ts.tv_sec*1000+ts.tv_nsec/1000000;
+}
+
+/* Drain both pipes while the process runs. A process group includes the
+ * compiler's assembler/linker, so deadlines apply to them as well. */
+static int collect(pid_t pid, struct pollfd *pipes, Buffer *streams) {
+    int64_t start = millis(), now;
+    int status = 0;
+    bool finished = false;
+    if (start<0) goto fail;
+    for (;;) {
+        now = millis();
+        if (now<0 || now-start>=TIMEOUT) {
+            fputs("c100 test: subprocess deadline exceeded\n",stderr);
+            goto fail;
+        }
+        if (!finished) {
+            pid_t result = waitpid(pid,&status,WNOHANG);
+            if (result<0 && errno!=EINTR) goto fail;
+            finished = result==pid;
+        }
+        int delay = (int)(TIMEOUT-(now-start));
+        if (pipes[0].fd<0 && pipes[1].fd<0) {
+            if (finished) return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+            delay = 1;
+        }
+        int ready = poll(pipes,2,delay);
+        if (ready<0 && errno==EINTR) continue;
+        if (ready<0) goto fail;
+        for (unsigned i=0; i<2; ++i) if (pipes[i].revents) {
+            Buffer *b = &streams[i];
+            ssize_t n = read(pipes[i].fd,b->data+b->used,LIMIT+1-b->used);
+            if (n<0 && errno==EINTR) continue;
+            if (n<0) goto fail;
+            if (!n) {
+                close(pipes[i].fd);
+                pipes[i].fd = -1;
+            } else if ((b->used+=(size_t)n)>LIMIT) {
+                fputs("c100 test: subprocess output exceeded 1 MiB\n",stderr);
+                goto fail;
+            }
+        }
+    }
+fail:
+    kill(-pid,SIGKILL);
+    if (!finished) while (waitpid(pid,&status,0)<0 && errno==EINTR) {}
+    return -1;
+}
+
+static int invoke_case(char **args, Buffer *streams) {
+    int fds[2][2]={{-1,-1},{-1,-1}};
+    int code = -1;
+    streams[0].used = streams[1].used = 0;
+    if (pipe2(fds[0],O_CLOEXEC) || pipe2(fds[1],O_CLOEXEC)) goto done;
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attr;
+    if (posix_spawnattr_init(&attr)) goto done;
+    if (posix_spawn_file_actions_init(&actions)) {
+        posix_spawnattr_destroy(&attr);
+        goto done;
+    }
+    pid_t pid;
+    int err = posix_spawnattr_setflags(&attr,POSIX_SPAWN_SETPGROUP);
+    if (!err) err = posix_spawnattr_setpgroup(&attr,0);
+    if (!err) err = posix_spawn_file_actions_addopen(&actions,0,"/dev/null",O_RDONLY,0);
+    for (unsigned i=0; i<2 && !err; ++i)
+        err = posix_spawn_file_actions_adddup2(&actions,fds[i][1],1+i);
+    if (!err) err = posix_spawn(&pid,args[0],&actions,&attr,args,environ);
+    posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attr);
+    if (err) {
+        fprintf(stderr,"c100 test: %s: %s\n",args[0],strerror(err));
+        goto done;
+    }
+    struct pollfd pipes[2];
+    for (unsigned i=0; i<2; ++i) {
+        pipes[i] = (struct pollfd){.fd=fds[i][0],.events=POLLIN};
+        close(fds[i][1]);
+        fds[i][0] = fds[i][1] = -1;
+    }
+    code = collect(pid,pipes,streams);
+    for (unsigned i=0; i<2; ++i) if (pipes[i].fd>=0) close(pipes[i].fd);
+done:
+    for (unsigned i=0; i<2; ++i)
+        for (unsigned j=0; j<2; ++j) if (fds[i][j]>=0) close(fds[i][j]);
+    return code;
+}
+
+static bool suffix(const char *name) {
+    size_t n = strlen(name);
+    return n>=5 && !strcmp(name+n-5,".c100");
+}
+
+static int inventory(const char *path) {
+    DIR *dir = opendir(path);
+    if (!dir) return -1;
+    int count = 0;
+    errno = 0;
+    struct dirent *file;
+    while ((file=readdir(dir))) {
+        if (suffix(file->d_name) && ++count>MAX_CASES) break;
+    }
+    int bad = errno;
+    if (closedir(dir) || bad || count>MAX_CASES) return -1;
+    return count;
+}
+
+static bool add_case(Suite *s, size_t first, size_t end, unsigned expected) {
+    Buffer input = s->bank[0];
+    if (first>=end || end>input.used || end-first>NAME_MAX+6 || s->registered>=s->count) return false;
+    const unsigned char *file = input.data+first;
+    size_t length = end-first, prefix = strlen(s->root);
+    if (length<11 || memcmp(file,"cases/",6) || memchr(file+6,'/',length-6) ||
+        memchr(file,0,length) || memchr(file,'\\',length)) return false;
+    char *path = arena_alloc(s->ctx,prefix+length+1);
+    memcpy(path,s->root,prefix);
+    memcpy(path+prefix,file,length);
+    if (!suffix(path)) return false;
+    for (unsigned i=0; i<s->registered; ++i)
+        if (!strcmp(s->cases[i].path,path)) return false;
+
+    int fd = open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if (fd<0) return false;
+    struct stat st;
+    bool valid = !fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_size>0 && st.st_size<=16*1024*1024;
+    if (valid) {
+        size_t size = (size_t)st.st_size;
+        unsigned char *bytes = malloc(size);
+        size_t used = 0;
+        while (bytes && used<size) {
+            ssize_t n = read(fd,bytes+used,size-used);
+            if (n<0 && errno==EINTR) continue;
+            if (n<=0) break;
+            used += n;
+        }
+        valid = used==size && fixture_text(bytes,size);
+        free(bytes);
+    }
+    close(fd);
+    if (!valid) return false;
+    s->cases[s->registered++] = (Case){path,(unsigned)st.st_size,expected};
+    return true;
+}
+
+static bool emitted(Suite *s) {
+    struct stat st;
+    return !lstat(s->executable,&st);
+}
+
+static int execute(Suite *s, Case *c, unsigned mode) {
+    if (s->lint || s->registered!=s->count || mode>4) return -1;
+    char *check[] = {s->compiler,"check",c->path,"--json",NULL};
+    char *build[] = {s->compiler,"build",c->path,"-o",s->executable,"--opt",mode==1?"0":"2",NULL};
+    char *run[] = {s->executable,NULL};
+    bool running = mode==2 || mode==4;
+    if (running) {
+        struct stat st;
+        if (lstat(s->executable,&st) || !S_ISREG(st.st_mode) || !st.st_size) return -1;
+    } else if (unlink(s->executable) && errno!=ENOENT) return -1;
+    s->last_exit = invoke_case(!mode ? check : running ? run : build,s->bank+1);
+    if (!mode && !fixture_text(s->bank[1].data,s->bank[1].used)) s->bank[1].used = 0;
+    if (!running && s->last_exit==2) return -1;
+    return s->last_exit;
+}
+
+static uint32_t service(void *data, unsigned id, const uint64_t *args) {
+    Suite *s = data;
+    if (id==COUNT) return s->count;
+    if (id==MODE) return s->lint;
+    if (id==EXISTS) return emitted(s);
+    unsigned i = (unsigned)args[0];
+    if (id==GET) {
+        if (i>=4 || args[1]>=s->bank[i].used) return UINT32_MAX;
+        return s->bank[i].data[args[1]];
+    }
+    if (id==REGISTER) {
+        if (add_case(s,i,args[1],(unsigned)args[2])) return 0;
+        fprintf(stderr,"c100 test: invalid, missing or duplicate fixture at byte %u\n",i);
+        s->failed = true;
+        return UINT32_MAX;
+    }
+    if (i>=s->registered) { s->failed=true; return UINT32_MAX; }
+    Case *c = &s->cases[i];
+    const char *relative = c->path+strlen(s->root);
+    s->bank[3] = (Buffer){(unsigned char *)relative,strlen(relative)};
+    if (id==INFO) return args[1] ? c->size : c->expected;
+    if (id==EXEC) {
+        int result = execute(s,c,(unsigned)args[1]);
+        if (result<0) s->failed = true;
+        return (uint32_t)result;
+    }
+    if (id==REPORT) {
+        static const char *why[] = {"unknown","check status","diagnostic envelope","missing error",
+            "build status","binary existence","program exit","trap code","tool failure"};
+        unsigned reason = (unsigned)args[1];
+        fprintf(stderr,"FAIL %s: %s (last exit %d)\n",relative,
+                reason<sizeof why/sizeof *why ? why[reason] : why[0],s->last_exit);
+        Buffer *errors = &s->bank[2];
+        if (errors->used) fprintf(stderr,"%.*s\n",errors->used>500 ? 500 : (int)errors->used,
+                                  (char *)errors->data);
+        ++s->failures;
+        return 0;
+    }
+    return UINT32_MAX;
+}
+
+int acceptance(Context *ctx, int stage, bool lint) {
+    char tmp[] = "/tmp/c100-test-XXXXXX", exe[PATH_MAX];
+    Suite s = {.ctx=ctx,.lint=lint};
+    s.root = sibling(ctx,"../tests/");
+    char *directory = sibling(ctx,"../tests/cases");
+    char *manifest = sibling(ctx,"../tests/manifest.json");
+    if (!s.root || !directory || !manifest) return 2;
+    int count = inventory(directory);
+    Source *src = load_source(ctx,manifest);
+    if (count<=0 || !src || src->length>LIMIT) {
+        fputs("c100 test: invalid test directory or manifest\n",stderr);
+        return 2;
+    }
+    s.count = (unsigned)count;
+    s.cases = arena_alloc(ctx,sizeof(Case)*s.count);
+    s.bank[0] = (Buffer){(unsigned char *)src->data,src->length};
+    if (!lint) {
+        ssize_t n = readlink("/proc/self/exe",exe,sizeof exe);
+        if (n<0 || n>=(ssize_t)sizeof exe) return 2;
+        exe[n] = 0;
+        const char *stages[] = {NULL,"stage1","stage2","stage3"};
+        s.compiler = stage ? sibling(ctx,stages[stage]) : exe;
+        if (!s.compiler || access(s.compiler,X_OK)) {
+            fputs("c100 test: requested compiler unavailable\n",stderr);
+            return 2;
+        }
+        s.bank[1].data = arena_alloc(ctx,LIMIT+1);
+        s.bank[2].data = arena_alloc(ctx,LIMIT+1);
+        if (!mkdtemp(tmp)) { perror("c100 test"); return 2; }
+        snprintf(s.executable,sizeof s.executable,"%s/program",tmp);
+    }
+    ToolIO io = {.data=&s,.invoke=service};
+    int result = run_tool(ctx,"../tools/accept.c100",api,&io);
+    if (!lint) {
+        unlink(s.executable);
+        if (rmdir(tmp)) { perror("c100 test: cleanup"); return 2; }
+    }
+    if (result==2 || s.failed || s.registered!=s.count) {
+        fputs("c100 test: invalid manifest or tool failure\n",stderr);
+        return 2;
+    }
+    printf("%s %u cases, %u failures\n",lint?"Linted":"Ran",s.count,s.failures);
+    if (fflush(stdout)) return 2;
+    return result || s.failures ? 1 : 0;
+}

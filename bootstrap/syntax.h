@@ -105,6 +105,7 @@ void *arena_alloc(Context *ctx, size_t size); /* zero-filled */
 char *arena_str(Context *ctx, const char *s);
 void context_free(Context *ctx);
 void diagnose(Context *ctx, Span span, const char *code, const char *format, ...);
+bool fixture_text(const unsigned char *, size_t);
 void json_string(FILE *out, const char *str);
 void write_diagnostics(Context *ctx, FILE *out);
 void print_diagnostics(Context *ctx, bool json);

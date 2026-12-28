@@ -98,6 +98,19 @@ static size_t utf8_width(const unsigned char *s, size_t n) {
     return width;
 }
 
+/* Fixtures may deliberately exercise a lexical error, so validate
+ * encoding and nonblank text independently of the C100 scanner. */
+bool fixture_text(const unsigned char *s, size_t n) {
+    bool content = false;
+    for (size_t i=0; i<n;) {
+        size_t width = utf8_width(s+i,n-i);
+        if (!width) return false;
+        if (!strchr(" \t\r\n\v\f",s[i]) || !s[i]) content = true;
+        i += width;
+    }
+    return content;
+}
+
 void json_string(FILE *out, const char *str) {
     const unsigned char *s = (const unsigned char *)str;
     size_t n = strlen(str);

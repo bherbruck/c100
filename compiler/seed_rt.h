@@ -77,4 +77,14 @@ static inline uint32_t u(int op, uint32_t x, uint32_t y, int start, int end) {
     if (n > UINT32_MAX) trap(1, start, end);
     return (uint32_t)n;
 }
+
+static inline int cast_i32(uint32_t x, int start, int end) {
+    if (x > INT32_MAX) trap(9, start, end);
+    return (int)x;
+}
+
+static inline uint32_t cast_u32(int x, int start, int end) {
+    if (x < 0) trap(9, start, end);
+    return (uint32_t)x;
+}
 #endif

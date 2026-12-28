@@ -73,6 +73,9 @@ build/c100-sanitize: $(SANOBJECTS) build/.link | $(RUNTIME)
 TEST_CC ?= build/c100
 
 test: all
+	$(TEST_CC) test --lint
+	$(TEST_CC) test
+	python3 tools/test_accept.py $(TEST_CC)
 	python3 tools/test.py --lint
 	python3 tools/test.py --compiler $(TEST_CC)
 	python3 tools/test_driver.py $(TEST_CC)
@@ -109,6 +112,7 @@ clean:
 bootstrap: all
 	python3 tools/bootstrap.py
 	python3 tools/test_seed_types.py
+	python3 tools/test_seed_flow.py
 
 .PHONY: dist bench
 dist: bootstrap

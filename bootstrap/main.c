@@ -1,5 +1,5 @@
 #define _XOPEN_SOURCE 700
-#include "driver.h"
+#include "tool.h"
 #include "watch.h"
 #include "session.h"
 #include "proof.h"
@@ -175,7 +175,8 @@ static int usage(FILE *stream) {
           "       c100 run|ir|llvm|tokens|index|live FILE\n"
           "       c100 eval|fuzz FILE FUNCTION ... | replay FILE WITNESS\n"
           "       c100 search|describe|examples|capabilities ...\n"
-          "       c100 test|fmt|doc|status|lsp|mcp ...\n", stream);
+          "       c100 test [FILE | --lint | --stage 0|1|2|3]\n"
+          "       c100 fmt|doc|status|lsp|mcp ...\n", stream);
     return 2;
 }
 
@@ -190,13 +191,22 @@ static int driver(Context *c, int argc, char **argv) {
         if (argc==4 && (EQS(argv[2],"--") || EQS(argv[3],"--json"))) return format_source(c,argv[2]);
         return usage(stderr);
     }
-    if (argc==3 && argv[2][0]!='-') {
-        if (EQS(cmd,"test")) cmd="run";
-        if (EQS(cmd,"status")) cmd="index";
+    if (EQS(cmd,"test")) {
+        if (argc==2 || (argc==3 && EQS(argv[2],"--json"))) return acceptance(c,0,false);
+        if (argc==3 && EQS(argv[2],"--lint")) return acceptance(c,0,true);
+        if (argc==4 && EQS(argv[2],"--stage") && strlen(argv[3])==1 &&
+            argv[3][0]>='0' && argv[3][0]<='3') return acceptance(c,argv[3][0]-'0',false);
+        if (argc==4 && (EQS(argv[2],"--") || EQS(argv[2],"--json"))) {
+            argv[2] = argv[3];
+            argc = 3;
+        } else if (argc==4 && EQS(argv[3],"--json")) argc = 3;
+        else if (argc!=3 || argv[2][0]=='-') return usage(stderr);
+        cmd="run";
     }
+    if (argc==3 && argv[2][0]!='-' && EQS(cmd,"status")) cmd="index";
     if (EQS(cmd,"schedule") || EQS(cmd,"search") || EQS(cmd,"describe") || EQS(cmd,"examples") || EQS(cmd,"capabilities") ||
         EQS(cmd,"lsp") || EQS(cmd,"mcp") || EQS(cmd,"doc") ||
-        EQS(cmd,"status") || EQS(cmd,"test")) return adapter(cmd, argc-2, argv+2);
+        EQS(cmd,"status")) return adapter(cmd, argc-2, argv+2);
     if (EQS(cmd,"bootstrap")) return argc==2 ? bootstrap_tool() : usage(stderr);
     if (argc < 3) return usage(stderr);
     bool build = EQS(cmd,"build"), proof = EQS(cmd,"prove"), run = EQS(cmd,"run");

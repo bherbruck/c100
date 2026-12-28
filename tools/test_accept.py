@@ -1,0 +1,207 @@
+"""Exercise the installed C100 acceptance runner independently of tools/test.py."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve(strict=True)
+CASES = [
+    {"file": "cases/precedence.c100", "expect": 42},
+    {"file": "cases/unknown.c100", "expect": "E0301"},
+    {"file": "cases/zero_div.c100", "expect": "T0002"},
+]
+
+# POSIX shell builtins and one explicit chmod suffice to stand in for stage 1.
+# The log distinguishes an actual check and two builds from a runner which
+# reports success without exercising both optimization levels.
+STUB = r'''#!/bin/sh
+case "$1" in
+    check)
+        printf '%s\n' check >> "$LOG"
+        if [ "$MODE" = bad-utf8 ]; then
+            printf '{"schema":1,"revision":"\377","ok":true,"diagnostics":[]}\n'
+            exit 0
+        fi
+        if [ "$MODE" = oversized ]; then
+            printf '%1048577s' x
+            exit 1
+        fi
+        printf '%s\n' "$REPORT"
+        exit "$CHECK_STATUS" ;;
+    build)
+        shift 2
+        while [ "$#" -ge 2 ]; do
+            case "$1" in
+                --opt) opt=$2 ;;
+                -o) out=$2 ;;
+                *) exit 2 ;;
+            esac
+            shift 2
+        done
+        printf '%s\n' "build $opt" >> "$LOG"
+        if [ "$CHECK_STATUS" = 1 ]; then
+            case "$MODE" in
+                wrong-build-status) exit 0 ;;
+                unexpected-artifact) printf unexpected > "$out" ;;
+            esac
+            exit 1
+        fi
+        if [ "$MODE" = wrong-optimized-exit ] && [ "$opt" = 2 ]; then
+            PROGRAM='exit 0'
+        fi
+        printf '%s\n' '#!/bin/sh' "$PROGRAM" > "$out" || exit 2
+        "$CHMOD" +x "$out" ;;
+    *) exit 2 ;;
+esac
+'''
+
+
+def invoke(root, env, *args, status=0, summary=None):
+    # Run outside the installed tree. The working directory has no tests.
+    run = subprocess.run([root / "build/c100", "test", *args], env=env,
+                         cwd=root.parent, text=True, capture_output=True, timeout=30)
+    assert run.returncode == status, (args, status, run.returncode, run.stdout, run.stderr)
+    if summary:
+        assert summary in run.stdout.splitlines(), (args, run.stdout, run.stderr)
+    return run
+
+
+def manifest(root, entries):
+    data = entries if isinstance(entries, bytes) else json.dumps(entries, indent=2).encode()
+    (root / "tests/manifest.json").write_bytes(data)
+
+
+def invalid(root, env):
+    path = root / "tests/manifest.json"
+    path.unlink()
+    invoke(root, env, "--lint", status=2)
+    full = json.dumps(CASES).encode()
+    for data in (b"[", b"[]", b"{}", b"\xff", full + b" trailing", full[:-1] + b",]",
+                 full.replace(b'"expect": 42', b'"expect": 42, "expect": 42'),
+                 CASES[:-1], [CASES[0], CASES[0], CASES[2]], CASES + [CASES[0]]):
+        manifest(root, data)
+        invoke(root, env, "--lint", status=2)
+    for entry in [
+        {"file": CASES[0]["file"]}, {"expect": 42},
+        *(dict(CASES[0], expect=x) for x in (-1, 256, True, 42.5, "42", "T002", "E123x")),
+        *(dict(CASES[0], file=name) for name in (
+            "cases/../cases/precedence.c100", "../tests/cases/precedence.c100",
+            str(root / "tests" / CASES[0]["file"]), "cases/missing.c100")),
+    ]:
+        manifest(root, [entry, *CASES[1:]])
+        invoke(root, env, "--lint", status=2)
+    manifest(root, CASES)
+    first = root / "tests" / CASES[0]["file"]
+    first.rename(root / "outside")
+    invoke(root, env, "--lint", status=2)
+    first.symlink_to(root / "outside")
+    invoke(root, env, "--lint", status=2)
+    first.unlink()
+    first.write_text(" \r\n\t")
+    invoke(root, env, "--lint", status=2)
+    (root / "outside").replace(first)
+    invoke(root, env, "--lint", summary="Linted 3 cases, 0 failures")
+
+
+def mock_stage(root, env):
+    stage = root / "build/stage1"
+    stage.write_text(STUB)
+    stage.chmod(0o755)
+    log = root / "calls"
+    # The entire inventory must be valid before any compiler process runs.
+    manifest(root, [*CASES[:2], dict(CASES[2], expect=False)])
+    invoke(root, dict(env, LOG=str(log)), "--stage", "1", status=2)
+    assert not log.exists(), "stage launched before validating the final case"
+
+    source = root / "tests" / CASES[1]["file"]
+    (root / "tests" / CASES[0]["file"]).unlink()
+    (root / "tests" / CASES[2]["file"]).unlink()
+    manifest(root, [CASES[1]])
+
+    def trial(payload, status, program=None, mode=""):
+        log.write_text("")
+        report = payload if isinstance(payload, str) else json.dumps(payload, separators=(",", ":"))
+        config = dict(env, MODE=mode, REPORT=report, LOG=str(log), CHECK_STATUS=str(int(program is None)),
+                      PROGRAM=program or "", CHMOD=shutil.which("chmod"))
+        result = invoke(root, config, "--stage", "1", status=status)
+        if mode == "oversized":
+            assert "output exceeded" in result.stderr, result
+        if status == 0:
+            assert sorted(log.read_text().splitlines()) == ["build 0", "build 2", "check"]
+
+    diagnostic = dict(code="E0301", severity="error", file=str(source),
+                      start=33, end=34, message="Expected diagnostic E0301")
+    reject = dict(schema=1, revision="r0000000000000001", ok=False, diagnostics=[diagnostic])
+    trial(reject, 0)
+    trial(dict(reject, diagnostics=[diagnostic, dict(diagnostic, start=35)]), 1)
+    trial(reject, 1, mode="wrong-build-status")
+    trial(reject, 1, mode="unexpected-artifact")
+    trial(reject, 2, mode="oversized")
+    for change in (dict(code="E0400"), dict(severity="warning"), dict(file="other.c100"),
+                   dict(start=35), dict(end=source.stat().st_size + 1), dict(message="")):
+        trial(dict(reject, diagnostics=[dict(diagnostic, **change)]), 1)
+    for bad in (dict(reject, schema=2), dict(reject, ok=True), dict(reject, revision=""),
+                '{"schema":1,"revision":"v","ok":false,"diagnostics":["E0301"',
+                json.dumps(reject, separators=(",", ":")) + " trailing"):
+        trial(bad, 1)
+
+    source.unlink()
+    source = root / "tests" / CASES[2]["file"]
+    shutil.copy2(ROOT / "tests" / CASES[2]["file"], source)
+    manifest(root, [CASES[2]])
+    valid = dict(schema=1, revision="r0000000000000001", ok=True, diagnostics=[])
+    trial(valid, 0, "echo T0002 >&2; exit 101")
+    trial(valid, 1, "echo T0002 >&2; exit 101", "bad-utf8")
+    trial(valid, 1, "echo T0002 >&2; exit 101", "wrong-optimized-exit")
+    for program in ("echo T0003 >&2; exit 101", "echo T0002 >&2; exit 0",
+                    "echo T0002; exit 101", "echo T0002 T0002 >&2; exit 101", "exit 101"):
+        trial(valid, 1, program)
+    # Exit 101 without a trap is a valid integer result. Tool statuses
+    # also have their ordinary meanings when returned by a user program.
+    for code in (2, 101, 255):
+        manifest(root, [dict(CASES[2], expect=code)])
+        trial(valid, 0, f"exit {code}")
+
+
+def main():
+    with tempfile.TemporaryDirectory(prefix="c100 accept ") as temp:
+        root = Path(temp) / '''installation "quoted" 'single' $1 $(false)'''
+        for folder in ("build", "tools", "tests/cases", "commands"):
+            (root / folder).mkdir(parents=True)
+        shutil.copy2(CC, root / "build/c100")
+        shutil.copy2(CC.parent / "runtime.o", root / "build")
+        tool = root / "tools/accept.c100"
+        shutil.copy2(ROOT / "tools/accept.c100", tool)
+        for entry in CASES:
+            shutil.copy2(ROOT / "tests" / entry["file"], root / "tests/cases")
+        manifest(root, CASES)
+
+        restricted = dict(os.environ, PATH=str(root / "commands"), C100_CLANG="/missing/clang")
+        invoke(root, restricted, "--lint", summary="Linted 3 cases, 0 failures")
+        invoke(root, restricted, root / "tests" / CASES[0]["file"], status=42)
+        for args in (("--stage",), ("--stage", "4"), ("--stage", "-1"),
+                     ("--lint", "--stage", "0"), ("--stage", "1"), ("--stage", "3"), ()):
+            invoke(root, restricted, *args, status=2)
+        invalid(root, restricted)
+
+        for name in ("as", "ld"):
+            (root / "commands" / name).symlink_to(shutil.which(name))
+        clang = shutil.which(os.environ.get("C100_CLANG") or "clang")
+        assert clang, "Clang required for stage-zero native test"
+        native = dict(restricted, C100_CLANG=str(Path(clang).resolve()))
+        invoke(root, native, "--stage", "0", summary="Ran 3 cases, 0 failures")
+        manifest(root, [dict(CASES[0], expect=43), *CASES[1:]])
+        invoke(root, native, status=1, summary="Ran 3 cases, 1 failures")
+
+        mock_stage(root, restricted)
+        tool.unlink()
+        invoke(root, restricted, "--lint", status=2)
+    print("Installed acceptance runner passed stage selection, manifest, diagnostics and trap checks")
+
+
+if __name__ == "__main__":
+    main()

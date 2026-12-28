@@ -1,0 +1,460 @@
+module accept;
+
+// The runner owns manifest validation, verdicts and both optimization passes.
+// The host provides bounded byte streams, case registration and child processes.
+i32 io_get(i32 bank, i32 offset) { return -1; }
+i32 io_case(i32 start, i32 end, i32 expect) { return -1; }
+i32 io_count() { return 0; }
+i32 io_mode() { return 1; }
+i32 io_info(i32 id, i32 field) { return -1; }
+i32 io_exec(i32 id, i32 mode) { return -1; }
+i32 io_exists() { return 0; }
+i32 io_report(i32 id, i32 reason) { return 0; }
+
+const i32 MANIFEST = 0;
+const i32 OUTPUT = 1;
+const i32 STDERR = 2;
+const i32 PATH = 3;
+const i32 TRAP = 10000;
+const i32 ERROR = 20000;
+
+// Failure reasons sent to io_report.
+const i32 CHECK_STATUS = 1;
+const i32 BAD_DIAGNOSTIC = 2;
+const i32 MISSING_CODE = 3;
+const i32 BUILD_STATUS = 4;
+const i32 WRONG_ARTIFACT = 5;
+const i32 RUN_STATUS = 6;
+const i32 WRONG_TRAP = 7;
+const i32 TOOL_FAILURE = 8;
+
+bool digit(i32 c) { return 48 <= c && c <= 57; }
+
+bool wordByte(i32 c) {
+    return digit(c) || (65 <= c && c <= 90) || (97 <= c && c <= 122) || c == 95;
+}
+
+i32 space(i32 bank, i32 pos) {
+    i32 c = io_get(bank, pos);
+    while (c == 32 || c == 9 || c == 10 || c == 13) {
+        pos = pos + 1;
+        c = io_get(bank, pos);
+    }
+    return pos;
+}
+
+// Consume punctuation and surrounding JSON whitespace.
+i32 after(i32 bank, i32 pos, i32 c) {
+    pos = space(bank, pos);
+    if (io_get(bank, pos) != c) { return -1; }
+    return space(bank, pos + 1);
+}
+
+i32 hex(i32 c) {
+    if (digit(c)) { return c - 48; }
+    if (65 <= c && c <= 70) { return c - 55; }
+    if (97 <= c && c <= 102) { return c - 87; }
+    return -1;
+}
+
+// Return the closing quote's byte position, or -1 on malformed input.
+i32 quote(i32 bank, i32 pos) {
+    if (io_get(bank, pos) != 34) { return -1; }
+    pos = pos + 1;
+    i32 c = io_get(bank, pos);
+    while (c != 34) {
+        if (c < 32) { return -1; }
+        if (c == 92) {
+            pos = pos + 1;
+            c = io_get(bank, pos);
+            if (c == 117) {
+                i32 left = 4;
+                while (left > 0) {
+                    pos = pos + 1;
+                    if (hex(io_get(bank, pos)) < 0) { return -1; }
+                    left = left - 1;
+                }
+            } else {
+                if (c != 34 && c != 92 && c != 47 && c != 98 && c != 102 &&
+                c != 110 && c != 114 && c != 116) { return -1; }
+            }
+        }
+        pos = pos + 1;
+        c = io_get(bank, pos);
+    }
+    return pos;
+}
+
+i32 numberEnd(i32 bank, i32 pos) {
+    i32 c = io_get(bank, pos);
+    if (!digit(c)) { return -1; }
+    if (c == 48 && digit(io_get(bank, pos + 1))) { return -1; }
+    while (digit(io_get(bank, pos))) { pos = pos + 1; }
+    return pos;
+}
+
+// The same decoder accepts the zero-padded digits of T#### and E####.
+i32 decimal(i32 bank, i32 pos, i32 end) {
+    i32 value = 0;
+    while (pos < end) {
+        i32 c = io_get(bank, pos);
+        if (!digit(c) || value > 214748364 || (value == 214748364 && c > 55)) {
+            return -1;
+        }
+        value = value * 10 + (c - 48);
+        pos = pos + 1;
+    }
+    return value;
+}
+
+i32 codeAt(i32 bank, i32 pos) {
+    i32 prefix = io_get(bank, pos);
+    i32 n = decimal(bank, pos + 1, pos + 5);
+    if (n < 0) { return -1; }
+    if (prefix == 84) { return TRAP + n; }
+    if (prefix == 69) { return ERROR + n; }
+    return -1;
+}
+
+// The scalar seed has no string literals. Compare fixed ASCII spellings
+// in chunks of up to three bytes, each byte occupying three decimal digits.
+i32 chunk(i32 bank, i32 pos, i32 end) {
+    i32 value = 0;
+    i32 left = 3;
+    while (pos < end && left > 0) {
+        value = value * 1000 + io_get(bank, pos);
+        pos = pos + 1;
+        left = left - 1;
+    }
+    return value;
+}
+
+// Powers of two give each object a small, order-independent set of fields.
+const i32 FILE = 1;
+const i32 EXPECT = 2;
+const i32 CODE = 4;
+const i32 SEVERITY = 8;
+const i32 START = 16;
+const i32 END = 32;
+const i32 MESSAGE = 64;
+const i32 SCHEMA = 128;
+const i32 REVISION = 256;
+const i32 OK = 512;
+const i32 DIAGNOSTICS = 1024;
+
+i32 key(i32 bank, i32 begin, i32 end) {
+    i32 a = chunk(bank, begin, end);
+    i32 b = chunk(bank, begin + 3, end);
+    i32 c = chunk(bank, begin + 6, end);
+    i32 n = end - begin;
+    if (n == 4 && a == 102105108 && b == 101) { return FILE; }
+    if (n == 6 && a == 101120112 && b == 101099116) { return EXPECT; }
+    if (n == 4 && a == 99111100 && b == 101) { return CODE; }
+    if (n == 8 && a == 115101118 && b == 101114105 && c == 116121) { return SEVERITY; }
+    if (n == 5 && a == 115116097 && b == 114116) { return START; }
+    if (n == 3 && a == 101110100) { return END; }
+    if (n == 7 && a == 109101115 && b == 115097103 && c == 101) { return MESSAGE; }
+    if (n == 6 && a == 115099104 && b == 101109097) { return SCHEMA; }
+    if (n == 8 && a == 114101118 && b == 105115105 && c == 111110) { return REVISION; }
+    if (n == 2 && a == 111107) { return OK; }
+    if (n == 11 && a == 100105097 && b == 103110111 && c == 115116105 &&
+    chunk(bank, begin + 9, end) == 99115) { return DIAGNOSTICS; }
+    return 0;
+}
+
+bool pathValid(i32 begin, i32 end) {
+    // Require cases/ followed by one plain filename with a .c100 suffix.
+    if (end - begin < 12 || chunk(MANIFEST, begin, end) != 99097115 ||
+    chunk(MANIFEST, begin + 3, end) != 101115047 ||
+    chunk(MANIFEST, end - 5, end) != 46099049 ||
+    chunk(MANIFEST, end - 2, end) != 48048) { return false; }
+    i32 pos = begin + 6;
+    while (pos < end - 5) {
+        i32 c = io_get(MANIFEST, pos);
+        if (!wordByte(c) && c != 45 && c != 46 && c != 32) { return false; }
+        pos = pos + 1;
+    }
+    return true;
+}
+
+i32 manifestCase(i32 pos) {
+    pos = after(MANIFEST, pos, 123);
+    if (pos < 0) { return -1; }
+    i32 begin = -1;
+    i32 end = -1;
+    i32 want = -1;
+    i32 seen = 0;
+    while (seen != FILE + EXPECT) {
+        if (seen != 0) {
+            pos = after(MANIFEST, pos, 44);
+            if (pos < 0) { return -1; }
+        }
+        i32 last = quote(MANIFEST, pos);
+        if (last < 0) { return -1; }
+        i32 field = key(MANIFEST, pos + 1, last);
+        if ((field != FILE && field != EXPECT) || field == seen) { return -1; }
+        seen = seen + field;
+        pos = after(MANIFEST, last + 1, 58);
+        if (pos < 0) { return -1; }
+        if (field == FILE) {
+            begin = pos + 1;
+            end = quote(MANIFEST, pos);
+            if (!pathValid(begin, end)) { return -1; }
+            pos = end + 1;
+        } else {
+            if (io_get(MANIFEST, pos) == 34) {
+                last = quote(MANIFEST, pos);
+                if (last != pos + 6) { return -1; }
+                want = codeAt(MANIFEST, pos + 1);
+                if (want < TRAP) { return -1; }
+                pos = last + 1;
+            } else {
+                last = numberEnd(MANIFEST, pos);
+                if (last < 0) { return -1; }
+                want = decimal(MANIFEST, pos, last);
+                if (want < 0 || want > 255) { return -1; }
+                pos = last;
+            }
+        }
+    }
+    pos = after(MANIFEST, pos, 125);
+    if (pos < 0 || io_case(begin, end, want) != 0) { return -1; }
+    return pos;
+}
+
+i32 manifest() {
+    i32 pos = after(MANIFEST, 0, 91);
+    if (pos < 0) { return -1; }
+    i32 count = 0;
+    while (io_get(MANIFEST, pos) != 93) {
+        if (count > 0) {
+            pos = after(MANIFEST, pos, 44);
+            if (pos < 0) { return -1; }
+        }
+        pos = manifestCase(pos);
+        if (pos < 0) { return -1; }
+        count = count + 1;
+    }
+    if (io_get(MANIFEST, space(MANIFEST, pos + 1)) != -1) { return -1; }
+    return count;
+}
+
+// Compiler diagnostics can use absolute paths, including escaped characters
+// in a parent directory. The validated case basename is plain ASCII.
+bool sameFile(i32 begin, i32 end) {
+    i32 pos = begin;
+    while (pos < end) {
+        if (io_get(OUTPUT, pos) == 47) { begin = pos + 1; }
+        pos = pos + 1;
+    }
+    i32 offset = 6;
+    while (begin < end) {
+        if (io_get(PATH, offset) != io_get(OUTPUT, begin)) { return false; }
+        offset = offset + 1;
+        begin = begin + 1;
+    }
+    return io_get(PATH, offset) == -1;
+}
+
+bool errorSeverity(i32 begin, i32 end) {
+    return end - begin == 5 && chunk(OUTPUT, begin, end) == 101114114 &&
+    chunk(OUTPUT, begin + 3, end) == 111114;
+}
+
+// Object and array parsers return zero on invalid data. A negative cursor
+// carries the extra fact that an error matched the expected diagnostic.
+i32 diagnostic(i32 pos, i32 want, i32 size) {
+    pos = after(OUTPUT, pos, 123);
+    if (pos < 0) { return 0; }
+    i32 seen = 0;
+    i32 first = -1;
+    i32 last = -1;
+    i32 code = -1;
+    bool failure = false;
+    while (seen != FILE + CODE + SEVERITY + START + END + MESSAGE) {
+        if (seen != 0) {
+            pos = after(OUTPUT, pos, 44);
+            if (pos < 0) { return 0; }
+        }
+        i32 stop = quote(OUTPUT, pos);
+        if (stop < 0) { return 0; }
+        i32 field = key(OUTPUT, pos + 1, stop);
+        if (field == 0 || field == EXPECT || field > MESSAGE || seen / field % 2 == 1) {
+            return 0;
+        }
+        seen = seen + field;
+        pos = after(OUTPUT, stop + 1, 58);
+        if (pos < 0) { return 0; }
+        if (field == START || field == END) {
+            stop = numberEnd(OUTPUT, pos);
+            if (stop < 0) { return 0; }
+            i32 n = decimal(OUTPUT, pos, stop);
+            if (n < 0 || n > size) { return 0; }
+            if (field == START) { first = n; } else { last = n; }
+            pos = stop;
+        } else {
+            stop = quote(OUTPUT, pos);
+            if (stop <= pos + 1) { return 0; }
+            if (field == FILE && !sameFile(pos + 1, stop)) { return 0; }
+            if (field == SEVERITY) { failure = errorSeverity(pos + 1, stop); }
+            if (field == CODE && stop == pos + 6) { code = codeAt(OUTPUT, pos + 1); }
+            pos = stop + 1;
+        }
+    }
+    pos = after(OUTPUT, pos, 125);
+    if (pos < 0 || last < first) { return 0; }
+    if (failure) {
+        if (want < ERROR || code < ERROR) { return 0; }
+        if (code == want) { return -pos; }
+    }
+    return pos;
+}
+
+i32 diagnostics(i32 pos, i32 want, i32 size) {
+    pos = after(OUTPUT, pos, 91);
+    if (pos < 0) { return 0; }
+    bool found = false;
+    bool first = true;
+    while (io_get(OUTPUT, pos) != 93) {
+        if (!first) {
+            pos = after(OUTPUT, pos, 44);
+            if (pos < 0) { return 0; }
+        }
+        first = false;
+        pos = diagnostic(pos, want, size);
+        if (pos == 0) { return 0; }
+        if (pos < 0) {
+            found = true;
+            pos = -pos;
+        }
+    }
+    if (found) { return -(pos + 1); }
+    return pos + 1;
+}
+
+// Strict schema 1 envelope. Parse every field and diagnostic even after a
+// match to reject trailing junk, duplicate keys and invalid later spans.
+i32 checkOutput(i32 want, i32 size) {
+    i32 pos = after(OUTPUT, 0, 123);
+    if (pos < 0) { return BAD_DIAGNOSTIC; }
+    i32 seen = 0;
+    bool found = false;
+    while (seen != SCHEMA + REVISION + OK + DIAGNOSTICS) {
+        if (seen != 0) {
+            pos = after(OUTPUT, pos, 44);
+            if (pos < 0) { return BAD_DIAGNOSTIC; }
+        }
+        i32 stop = quote(OUTPUT, pos);
+        if (stop < 0) { return BAD_DIAGNOSTIC; }
+        i32 field = key(OUTPUT, pos + 1, stop);
+        if (field < SCHEMA || seen / field % 2 == 1) { return BAD_DIAGNOSTIC; }
+        seen = seen + field;
+        pos = after(OUTPUT, stop + 1, 58);
+        if (pos < 0) { return BAD_DIAGNOSTIC; }
+        if (field == SCHEMA) {
+            if (io_get(OUTPUT, pos) != 49) { return BAD_DIAGNOSTIC; }
+            pos = pos + 1;
+        }
+        if (field == REVISION) {
+            stop = quote(OUTPUT, pos);
+            if (stop <= pos + 1) { return BAD_DIAGNOSTIC; }
+            pos = stop + 1;
+        }
+        if (field == OK) {
+            if (want >= ERROR) {
+                // false
+                if (chunk(OUTPUT, pos, pos + 3) != 102097108 ||
+                chunk(OUTPUT, pos + 3, pos + 5) != 115101) { return BAD_DIAGNOSTIC; }
+                pos = pos + 5;
+            } else {
+                // true
+                if (chunk(OUTPUT, pos, pos + 3) != 116114117 ||
+                io_get(OUTPUT, pos + 3) != 101) { return BAD_DIAGNOSTIC; }
+                pos = pos + 4;
+            }
+        }
+        if (field == DIAGNOSTICS) {
+            pos = diagnostics(pos, want, size);
+            if (pos == 0) { return BAD_DIAGNOSTIC; }
+            if (pos < 0) {
+                found = true;
+                pos = -pos;
+            }
+        }
+    }
+    pos = after(OUTPUT, pos, 125);
+    if (pos < 0 || io_get(OUTPUT, pos) != -1) { return BAD_DIAGNOSTIC; }
+    if (want >= ERROR && !found) { return MISSING_CODE; }
+    return 0;
+}
+
+// Match exactly one standalone T#### for a trap, none for an ordinary exit.
+// In particular a program returning 101 need not have trapped.
+bool trapMatches(i32 want) {
+    i32 pos = 0;
+    i32 previous = -1;
+    i32 c = io_get(STDERR, pos);
+    bool found = false;
+    while (c >= 0) {
+        if (c == 84 && !wordByte(previous) && !wordByte(io_get(STDERR, pos + 5))) {
+            i32 code = codeAt(STDERR, pos);
+            if (code >= TRAP) {
+                if (found || code != want) { return false; }
+                found = true;
+            }
+        }
+        pos = pos + 1;
+        previous = c;
+        c = io_get(STDERR, pos);
+    }
+    return found == (want >= TRAP);
+}
+
+i32 exercise(i32 id, i32 want, i32 size) {
+    i32 rejected = 0;
+    if (want >= ERROR) { rejected = 1; }
+    i32 status = io_exec(id, 0);
+    if (status < 0) { return TOOL_FAILURE; }
+    if (status != rejected) { return CHECK_STATUS; }
+    i32 reason = checkOutput(want, size);
+    if (reason != 0) { return reason; }
+    i32 mode = 1;
+    while (mode <= 3) {
+        status = io_exec(id, mode);
+        if (status < 0) { return TOOL_FAILURE; }
+        if (status != rejected) { return BUILD_STATUS; }
+        if (io_exists() != 1 - rejected) { return WRONG_ARTIFACT; }
+        if (rejected == 0) {
+            status = io_exec(id, mode + 1);
+            if (status < 0) { return TOOL_FAILURE; }
+            i32 expected = want;
+            if (want >= TRAP) { expected = 101; }
+            if (status != expected) { return RUN_STATUS; }
+            if (!trapMatches(want)) { return WRONG_TRAP; }
+        }
+        mode = mode + 2;
+    }
+    return 0;
+}
+
+i32 main() {
+    // io_case verifies unique, nonblank UTF-8 files in the case directory.
+    // No child process can run until the complete array and count agree.
+    i32 count = manifest();
+    if (count <= 0 || io_count() != count) { return 2; }
+    if (io_mode() == 1) { return 0; }
+    i32 id = 0;
+    i32 status = 0;
+    while (id < count) {
+        i32 want = io_info(id, 0);
+        i32 size = io_info(id, 1);
+        if (want < 0 || size <= 0) { return 2; }
+        i32 reason = exercise(id, want, size);
+        if (reason != 0) {
+            if (io_report(id, reason) != 0 || reason == TOOL_FAILURE) { return 2; }
+            status = 1;
+        }
+        id = id + 1;
+    }
+    return status;
+}

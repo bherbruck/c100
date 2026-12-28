@@ -24,7 +24,7 @@ Run `sh bootstrap/stage0.sh` or `make` at the repository root. The build compile
 | `serve FILE --session NAME [--native]` | Start a [shared live process](../docs/live.md#sharing-a-warm-compiler) |
 | `client NAME COMMAND [ARGS...]` | Send one request to a named session |
 | `live FILE [--native]` | Start a versioned line-oriented session |
-| `test [FILE]` | Run the acceptance manifest or execute one file's main |
+| `test [FILE \| --lint \| --stage 0..3]` | Run the [C100 acceptance suite](../docs/acceptance.md), lint its manifest or execute one file |
 | `fmt FILE` | Run the [C100 formatter](../tools/format.c100) with tokenized braces. Writes to stdout |
 | `doc FILE` | Generate Markdown function signatures and effects on stdout |
 | `status [FILE]` | Report target and ABI information or the current source index |

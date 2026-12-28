@@ -42,6 +42,11 @@ jobs:
           cmp build/stage2 build/stage3
           build/stage3 check compiler/build.c100 --json
           build/stage3 check tools/format.c100 --json
+          build/stage3 check tools/accept.c100 --json
+          build/c100 test --lint
+          for stage in 0 1 2 3; do
+            build/c100 test --stage "$stage"
+          done
           build/c100 fmt tools/format.c100 > build/formatted.c100
           cmp tools/format.c100 build/formatted.c100
           build/c100 test examples/midpoint.c100

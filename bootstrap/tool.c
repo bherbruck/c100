@@ -1,0 +1,39 @@
+#include "tool.h"
+#include <string.h>
+
+/* Installed tools get only their own named, signed-i32 host calls. Ordinary
+ * user programs, including the files being checked, never see this table. */
+static bool bind_tool(Context *ctx, Program *p, const ToolService *api, ToolIO *io) {
+    io->services = arena_alloc(ctx,((size_t)p->count+1)*sizeof(unsigned));
+    for (unsigned i=1; api[i].name; ++i) {
+        Node *n = find_function(ctx,api[i].name);
+        if (!n || n->flags || n->clauses || strcmp(n->type->elem->name,"i32")) return false;
+        unsigned count = 0;
+        for (Node *a=n->params; a; a=a->next) {
+            if (strcmp(a->type->name,"i32")) return false;
+            count++;
+        }
+        Function *fn = n->codegen;
+        if (!fn || count!=api[i].arity || fn->input!=count+1 || fn->result!=1)
+            return false;
+        io->services[fn->id] = i;
+    }
+    return true;
+}
+
+int run_tool(Context *ctx, const char *relative, const ToolService *api, ToolIO *io) {
+    Options opts = {.file=sibling(ctx,relative),.executable=true,.host=relative,.timeout=-1};
+    if (!opts.file) return 2;
+    Program *program = compile(ctx,&opts,NULL);
+    if (!program || !program->entry || program->tasks || !bind_tool(ctx,program,api,io)) {
+        print_diagnostics(ctx,false);
+        fprintf(stderr,"c100: invalid installed tool %s\n",relative);
+        return 2;
+    }
+    Outcome out = evaluate_tool(ctx,program->entry->decl,NULL,UINT64_C(4000000000),io);
+    if (out.trap || out.value>2) {
+        fprintf(stderr,"c100: %s failed or exceeded its resource limit\n",relative);
+        return 2;
+    }
+    return (int)out.value;
+}

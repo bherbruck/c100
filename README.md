@@ -21,7 +21,7 @@ i32 main() {
 
 ## Try it
 
-Use Linux x86-64 and a C99 compiler. Run `sh bootstrap/stage0.sh` in place of `make` for a clean source bootstrap without GNU Make or Python. GNU Make 4.2+ supports incremental C builds. The native backend needs Clang with opaque-pointer LLVM IR support. Set `C100_CLANG` to an executable path if `clang` is absent from PATH. The build does no downloading. The full regression suite, editor services and packaging use Python 3.12 with its standard library. The formatter and self-hosting build coordinator are written in C100.
+Use Linux x86-64 and a C99 compiler. Run `sh bootstrap/stage0.sh` in place of `make` for a clean source bootstrap without GNU Make or Python. GNU Make 4.2+ supports incremental C builds. The native backend needs Clang with opaque-pointer LLVM IR support. Set `C100_CLANG` to an executable path if `clang` is absent from PATH. The build does no downloading. The full regression suite, editor services and packaging use Python 3.12 with its standard library. The formatter, [acceptance runner](docs/acceptance.md) and self-hosting build coordinator are written in C100.
 
 ```sh
 make
@@ -40,6 +40,7 @@ To build the self-hosted compiler directly, use a trusted checkout with the syst
 sh bootstrap/stage0.sh
 build/c100 bootstrap
 build/stage3 check tests/cases/min.c100 --json
+build/c100 test --stage 3
 ```
 
 The [C100 build coordinator](compiler/build.c100) compiles three generations and compares the last two before publication. The [full validation suite](compiler/README.md) adds independent checks with Python.
