@@ -132,6 +132,60 @@ def schedule_parser(planner):
         for value in values:
             check(frame+encode(**{"value":42,key:value}))
     check(b'["direct-vm-1","failure",100,0,1,0,1]\n',b"failure 100 0 1 0 1")
+    # Normalization is separate from argv extraction. Reordering keys
+    # and decoding equivalent ASCII escapes must preserve event order.
+    def normalize(data,expected=None):
+        result = subprocess.run([planner,"--navigation"],input=data,capture_output=True,
+                                env={"PATH":""},timeout=15)
+        assert result.returncode==(2 if expected is None else 0), (data[:512],result.returncode)
+        assert not result.stderr and result.stdout==(expected or b""), (data[:512],result.stdout[:100])
+
+    normalize(frame+trace,trace)
+    reordered = json.dumps(json.loads(trace),sort_keys=True,indent=1).encode()
+    escaped = (reordered.replace(b'"input"',b'"\\u0069nput"')
+               .replace(b'"race"',b'"r\\u0061ce"').replace(b'"2a"',b'"2\\u0061"')
+               .replace(b'"slot"',b'"s\\u006cot"'))
+    check(frame+escaped)
+    normalize(frame+b"\xef\xbb\xbf \r\n"+escaped+b"\t ",trace)
+    normalize(frame+reordered.ljust(2000000),trace)
+    normalize(frame+reordered.ljust(2000001))
+    long_trace = encode(schedule=[event]*10000,steps=10000,status="limit",input=large.decode())
+    normalize(frame+long_trace,long_trace)
+    for status in ("limit","trap","property"):
+        updated = encode(status=status,trap="T0003",start=1,end=2)
+        reshuffled = json.dumps(json.loads(updated),sort_keys=True).encode()
+        normalize(frame+reshuffled,updated)
+    # These values must remain in the JSON for comparison, never
+    # replace a replay parameter or make the parser assume equality.
+    changed = encode(schema=2,executor=2,abi=3,target="another-triple.0",value=42,
+                     schedule=[dict(event,event="read"),event])
+    normalize(frame+json.dumps(json.loads(changed),sort_keys=True).encode(),changed)
+    check(frame+changed,words)
+    for request in (b"",trace,frame,frame[:-1]+trace,frame+trace+trace,frame+trace+b"\0",
+                    frame+trace.replace(b'"seed":',b'"s\\u0065ed":1,"seed":'),
+                    frame+trace.replace(b'"task":',b'"task":1,"task":'),
+                    frame+trace.replace(b'"task":',b'"t\\u0061sk":1,"task":'),
+                    frame+trace.replace(b'"task":',b'"extra":1,"task":'),
+                    frame+trace.replace(b'"abi":',b'"unused":4,"abi":'),
+                    frame+trace.replace(b'"input"',b'"\\u0000nput"'),
+                    frame+trace.replace(b'"input"',b'"\\uD800nput"'),
+                    frame+trace.replace(b'"input"',b'"\\u00;;nput"'),
+                    frame+trace.replace(b'"input"',b'"i\xffput"'),
+                    frame+trace.replace(b'"slot":2,',b""),
+                    frame+trace.replace(b'"slot":2,',b'"slot":2,,'),
+                    frame+trace.replace(b'"slot":2,',b'"slot":{"a":3},'),
+                    frame+trace.replace(b'"event":"yield"',b'"event":"yield",'),
+                    frame+trace.replace(b'}]',b'},]'),
+                    frame+trace.replace(b"}\n",b",}"),
+                    frame+b'["direct-vm-1","failure",100,0,1,0,1]\n'):
+        normalize(request)
+    for key, values in mutations.items():
+        for value in values:
+            normalize(frame+encode(**{"value":42,key:value}))
+    for n in range(0,len(trace)-1,11):
+        normalize(frame+trace[:n])
+    for n in range(0,len(trace),11):
+        normalize(frame+trace[:n]+b"\0"+trace[n:])
     print("Schedule witness parser passed canonical, boundary, isolation and injection checks")
 
 
