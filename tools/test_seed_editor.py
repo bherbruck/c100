@@ -165,14 +165,21 @@ def specialized_types(exe, stream, folder, level, tools):
     name = b"\x0c" + b"".join(map(offset, (0, 1, 0, 1, 1)))
     use = b"\0" + b"".join(map(offset, (2, 3, 0, 1)))
     valid = header + b"i32\0" + name + use
-    samples = [header + b'i32"\0' + name + use, header + b"i32",
+    typed = b"NAV\4"+offset(0)
+    local = b"\x1b"+b"".join(map(offset, (2, 3, 0, 3)))
+    samples = [typed+local+b"u32", typed+local+b"\0", typed+local+b"i32\"\0",
+               b"NAV\2"+local+b"i32\0", typed+name, header + b'i32"\0' + name + use, header + b"i32",
                header + b"\0" + name + use, b"NAV\3"+offset(1025),
                valid[:-3]+offset(2), valid[:-6]+offset(1)+offset(1), valid]
     source = ("module fake; i32 io_mode(){return 0;}i32 io_read(i32 i){return -1;}"
               "i32 io_write(i32 c){return 0;}i32 io_finish(){return 0;}void put(i32 c){i32 n=io_write(c);}"
               "i32 main(){if(io_mode()==85){")
+    samples.insert(0, typed+local)
     for n, data in enumerate(samples):
-        source += f"if(io_read(1)=={48+n}){{" + "".join(f"put({b});" for b in data) + "}"
+        source += f"if(io_read(1)=={48+n}){{" + "".join(f"put({b});" for b in data)
+        if n == 0:
+            source += "i32 i=0; while(i<65537){put(65);i=i+1;}put(0);"
+        source += "}"
     module = command([stream, "--compiler"], (source + "}return io_finish();}").encode())
     _, fake = compile_module(folder, "fake", module, level, tools)
     with subprocess.Popen([exe, "--stdio", fake], env={"PATH": ""}, stdin=subprocess.PIPE,
@@ -184,7 +191,7 @@ def specialized_types(exe, stream, folder, level, tools):
             c.open(uri, "f0f")
             for n in range(len(samples)):
                 if n:
-                    c.change(uri, n+1, f"f{n}f")
+                    c.change(uri, n+1, f"f{chr(48+n)}f")
                     assert not c.diagnostics(uri, n+1)
                 c.send(dict(id=99, method="textDocument/hover", params=dict(
                     textDocument=dict(uri=uri), position=dict(line=0, character=2))))
@@ -321,6 +328,81 @@ def navigation_session(args, folder, direct):
             c.notify("exit")
             assert proc.wait(timeout=10) == 0
             return symbols
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def inferred_locals(args, folder, direct):
+    # Same spelling in two functions, an astral prefix and alias
+    # expansion. Compare scalar results and spans with the hosted server.
+    source = ("module demo; type Count=i32; struct Pair{i32 left;i32 right;}; enum Mark{Up,Down};\r\n"
+              "Count number(){return 9;} T id<T>(T x){return x;}\n"
+              "i32 change(){auto found=false; #check(!found); return 0;}\n"
+              "i32 main(){/*🌙*/ const auto found=number(); auto other=id::<u16>(43); "
+              "auto floating=1.25; auto pair=Pair{left:3,right:4}; auto mark=Mark.Up; "
+              "auto list=[found,2]; auto part=view(list,0,2); auto callback=number;"
+              "return part[0]+callback()+pair.left;}")
+    uri = (folder / "local types.c100").as_uri()
+    doc = {"uri": uri}
+    with subprocess.Popen(args, env={"PATH": ""}, cwd=folder,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        try:
+            client = Client(proc)
+            client.request("initialize")
+            client.open(uri, source)
+
+            def ask(method, pos, **kw):
+                return client.request("textDocument/"+method, textDocument=doc, position=pos, **kw)
+
+            def check(text, name, value, occurrence=0):
+                where = span(text, name, occurrence)
+                info = ask("hover", where["start"])
+                assert info["contents"]["value"] == value+" "+name, info
+                if direct:
+                    assert info["range"] == where
+                return info
+
+            for n in (0, 1):
+                check(source, "found", "bool", n)
+            for n in (2, 3):
+                check(source, "found", "i32", n)
+            check(source, "other", "u16")
+            check(source, "floating", "f64")
+            use = span(source, "found", 3)
+            decl = span(source, "const auto found=number();")
+            assert ask("definition", use["start"]) == [dict(uri=uri, range=decl)]
+            refs = ask("references", use["start"], context={"includeDeclaration": True})
+            assert len(refs)==2 and all(dict(uri=uri, range=r) in refs for r in (decl, use)), refs
+            if direct:
+                check(source, "list", "i32[2]")
+                check(source, "part", "slice<i32>", 1)
+                check(source, "pair", "demo.Pair", 1)
+                check(source, "mark", "demo.Mark")
+                check(source, "callback", "fn()->i32", 1)
+                assert "Type arguments u16" in ask("hover", span(source,"id",1)["start"])["contents"]["value"]
+            updated = source.replace("u16", "u32")
+            client.change(uri, 2, updated)
+            assert not client.diagnostics(uri, 2)
+            check(updated, "other", "u32")
+            if direct:
+                client.change(uri, 3, updated.replace("number();", "absent();"))
+                assert client.diagnostics(uri, 3)[0]["code"] == "E0301"
+                assert ask("hover", use["start"]) is None
+                for version, (file, expectations) in enumerate([
+                    ("ownership", [("answer", "own i32*"), ("shared", "i32*"),
+                                   ("scale", "closure fn(i32)->i32")]),
+                    ("async", [("left", "Join<u32>")]),
+                    ("cancel", [("child", "Join<Result<u8,cancellation.Failure>>")]),
+                ], 4):
+                    text = (ROOT / "examples" / (file+".c100")).read_text()
+                    client.change(uri, version, text)
+                    assert not client.diagnostics(uri, version)
+                    for name, value in expectations:
+                        check(text, name, value)
+            client.request("shutdown")
+            client.notify("exit")
+            assert proc.wait(timeout=10) == 0
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -615,6 +697,19 @@ def graph_session(driver, folder, zero, trace):
                     assert not c.diagnostics(uri, 5)
                     info = ask("hover", position=span(src, "sample", 1)["start"])
                     assert "Type arguments u32, u16[2]" in info["contents"]["value"], info
+                    # A saved dependency can change an inferred type
+                    # without any edit to the open caller.
+                    caller = "module client; import helper; i32 main(){auto resultValue=helper.give();return 0;}"
+                    saved = "module helper; pub i32 give(){return 7;}"
+                    dep.write_text(saved)
+                    c.change(uri, 6, caller)
+                    assert not c.diagnostics(uri, 6)
+                    at = span(caller,"resultValue")["start"]
+                    assert ask("hover", position=at)["contents"]["value"] == "i32 resultValue"
+                    dep.write_text(saved.replace("i32", "u64"))
+                    assert ask("hover", position=at)["contents"]["value"] == "u64 resultValue"
+                    dep.write_text(saved.replace("7", "true"))
+                    assert ask("hover", position=at) is None
                 finally:
                     dep.write_bytes(old)
                 c.request("shutdown")
@@ -907,11 +1002,13 @@ def main():
             command([args.zero, "check", SOURCE, "--json"])
             reference = session([args.zero.resolve(), "lsp"], folder, False)
             outline = navigation_session([args.zero.resolve(), "lsp"], folder, False)
+            inferred_locals([args.zero.resolve(), "lsp"], folder, False)
         for level in (0, 2):
             _, exe = compile_module(folder, "editor", module, level, tools)
             launch = [exe, "--stdio", stream]
             actual = session(launch, folder, True)
             symbols = navigation_session(launch, folder, True)
+            inferred_locals(launch, folder, True)
             if reference is not None:
                 assert actual == reference and symbols == outline
             recovery(launch, folder)

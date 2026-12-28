@@ -8222,6 +8222,7 @@ i32 valueStatement(i32 t, i32 k) {
         }
         declare(s, tag, t, at());
         set(VALUE, s, k);
+        if (navigating() && kind(s-1)==AUTO) { navInferred(s,k); }
         if (ownedPtr(k) || handle(k)) {
             addOwner(s);
             set(PUBLIC, s, t);
@@ -12480,6 +12481,9 @@ void parameter(i32 definition, i32 index) {
     i32 k = readType();
     requireStorage(k,first);
     if (!slotType(k)) { reject(200, first); }
+    // A local callback can outlive the scope used to resolve its
+    // parameter types. Keep those checked IDs for the hover printer.
+    if (navigating()) { set(VM_SIZE,first,k); }
     i32 t = at();
     expect(ID);
     if (definition == 1) {
@@ -21273,6 +21277,17 @@ void navBinding(i32 t,i32 k,i32 first,i32 last) {
     navDeclaration(t,tag,first,last);
 }
 
+// NAV4 attaches a checked type to an original auto binding. A generic
+// instance's synthetic locals have no unique spelling in the document.
+// VM_MID stores a signature end only for function declarations.
+const i32 NAV_INFERRED=27;
+void navInferred(i32 s,i32 k) {
+    if (s>=io_get(VM_FRAME,0)) { return; }
+    set(VM_ARG,s,NAV_INFERRED);
+    set(VM_MID,s,k);
+    set(VM_MID,0,1);
+}
+
 void navUse(i32 t,i32 s) {
     i32 limit=io_get(VM_FRAME,0);
     if (t>0 && s>0 && t<limit && s<limit && t!=s && io_get(VM_ARG,t)==0) {
@@ -21381,8 +21396,11 @@ void navFinish() {
     if (editorOverlay()) { editorGraph(1,editorField(0)); }
     irByte(78); irByte(65); irByte(86);
     i32 count=io_get(VM_FRAME,1);
-    if (count==0) { irByte(2); }
-    else { irByte(3); navArguments(count); }
+    if (io_get(VM_MID,0)!=0) { irByte(4); navArguments(count); }
+    else {
+        if (count==0) { irByte(2); }
+        else { irByte(3); navArguments(count); }
+    }
     i32 t=1;
     while (t<io_get(VM_FRAME,0)) {
         i32 s=io_get(VM_OP,t);
@@ -21395,6 +21413,11 @@ void navFinish() {
                     i32 sigEnd=io_get(VM_MID,t);
                     if (sigEnd==0) { sigEnd=io_get(VM_END,t); }
                     navOffset(sigEnd);
+                }
+                if (io_get(VM_ARG,t)==NAV_INFERRED) {
+                    set(VM_SIZE,0,4096);
+                    docType(io_get(VM_MID,t));
+                    irByte(0);
                 }
             } else {
                 navOffset(io_get(VM_SITE,s)); navOffset(io_get(VM_ADDR,t));
@@ -21543,10 +21566,12 @@ void docEffectBit(i32 bit) {
     if (bit==256) { /* foreign */ irText(487352568690662); }
 }
 
-// Only arrays may introduce callbacks in a generic type argument.
-// Print the same checked signature as the index, including effects.
+// A callback may occur in a generic array argument or an inferred local.
+// Distinguish a captured closure from a thin callback. Print the checked
+// signature including any declared effects.
 // Each recursively printed parameter or result shares the node budget.
 void navCallback(i32 s) {
+    if (closure(-s)) { /* closure  */ irText(18462549867230819); }
     if (asyncDecl(s)) { /* async  */ irText(1126319421921); }
     if (callbackRef(-s)) { /* fn_ref( */ irText(179453906384742); }
     else { /* fn( */ irText(669542); }
@@ -21584,6 +21609,12 @@ void docType(i32 k) {
     set(VM_SIZE,0,budget-1);
     if (navigating()) {
         if (k<0) { navCallback(-k); return; }
+        if (handle(k)) {
+            i32 s=k-TASK_BASE;
+            if (joinHandle(k)) { /* Join< */ irText(16338548682); s=k-JOIN_BASE; }
+            else { /* Task< */ irText(16332419284); }
+            docType(io_get(SYMBOL,s)); irByte(62); return;
+        }
         if (k==VOID) { /* void */ irText(211449846); return; }
         if (pointer(k)) {
             if (ownedPtr(k)) { /* own  */ irText(68926447); }

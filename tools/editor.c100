@@ -1124,8 +1124,12 @@ void positionIndex(i32 base,i32 size) {
     }
 }
 
+// NAV4 appends the checked type to each inferred local declaration.
+// References still link to the declaration by its original name offset.
+const i32 NAV_INFERRED=27;
 i32 navNext(i32 record) {
     if (io_read(record)==12) { return record+16; }
+    if (io_read(record)==NAV_INFERRED) { return typeEnd(record+13); }
     return record+13;
 }
 
@@ -1137,6 +1141,16 @@ bool typeByte(i32 c) {
            c==95 || c==32 || c==44 || c==46 || c==60 || c==62 || c==91 || c==93 ||
            c==35 || c==40 || c==41 || c==42 || c==45;
 }
+i32 typeEnd(i32 first) {
+    i32 pos=first;
+    while (io_read(pos)!=0) {
+        if (pos-first>=65536 || !typeByte(io_read(pos))) { return -1; }
+        pos=pos+1;
+    }
+    if (pos==first) { return -1; }
+    return pos+1;
+}
+
 i32 typeTable(i32 pos,i32 count,i32 limit,i32 stop) {
     if (count<1 || count>1024) { return -1; }
     i32 i=1;
@@ -1146,13 +1160,8 @@ i32 typeTable(i32 pos,i32 count,i32 limit,i32 stop) {
         if (name<0 || name>=limit) { return -1; }
         save(NAV_COLUMNS,NAV_TYPES+i,name);
         save(NAV_LINES,NAV_TYPES+i,pos);
-        i32 first=pos;
-        while (pos<stop && io_read(pos)!=0) {
-            if (pos-first>=65536 || !typeByte(io_read(pos))) { return -1; }
-            pos=pos+1;
-        }
-        if (pos==first || pos>=stop) { return -1; }
-        pos=pos+1;
+        pos=typeEnd(pos);
+        if (pos<0 || pos>stop) { return -1; }
         i=i+1;
     }
     return pos;
@@ -1184,16 +1193,20 @@ i32 navigation(i32 slot,i32 base,i32 size) {
     i32 limit=size;
     if (get(GRAPH_COUNT)>0) { limit=graphLast(get(GRAPH_COUNT)); }
     i32 types=0;
-    if (io_read(header+3)==3) {
+    i32 version=io_read(header+3);
+    bool inferred=false;
+    if (version==3 || version==4) {
+        if (io_read(end+2)<0) { return -1; }
         types=coord(end);
-        end=typeTable(end+3,types,limit,header+8388608);
+        if (types==0 && version==4) { end=end+3; }
+        else { end=typeTable(end+3,types,limit,header+8388608); }
         if (end<0) { return -1; }
-    } else { if (io_read(header+3)!=2) { return -1; } }
+    } else { if (version!=2) { return -1; } }
     set(NAV_START,end);
     while (io_read(end)>=0) {
         count=count+1;
         i32 next=navNext(end);
-        if (count>524286 || next-header>8388608 || io_read(next-1)<0) { return -1; }
+        if (count>524286 || next<0 || next-header>8388608 || io_read(next-1)<0) { return -1; }
         i32 start=coord(end+1);
         i32 last=coord(end+4);
         i32 low=coord(end+7);
@@ -1210,6 +1223,10 @@ i32 navigation(i32 slot,i32 base,i32 size) {
         } else {
             if (low<first || low>start || last>high || high>size) { return -1; }
         }
+        if (io_read(end)==NAV_INFERRED) {
+            if (version!=4 || low==start) { return -1; }
+            inferred=true;
+        }
         if (io_read(end)==12) {
             i32 signature=coord(end+13);
             if (signature<last || signature>high) { return -1; }
@@ -1217,6 +1234,7 @@ i32 navigation(i32 slot,i32 base,i32 size) {
         previous=last;
         end=next;
     }
+    if (version==4 && !inferred) { return -1; }
     positionIndex(base,limit);
     set(NAV_SLOT,slot+1);
     set(NAV_REV,meta(slot,REV));
@@ -1377,7 +1395,16 @@ bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool inc
         /* {"contents":{"kind":"plaintext","value": */ lit(8421053621465567611); lit(7268149379430519155); lit(8421070560280747298); lit(7837346451181878373); lit(122204917);
         if (io_read(decl)==12) {
             if (!functionHover(base,base+first,base+coord(decl+13),args)) { return false; }
-        } else { sourceText(base+first,base+nameEnd); }
+        } else {
+            if (io_read(decl)==NAV_INFERRED) {
+                emit(34);
+                i32 posType=decl+13;
+                while (io_read(posType)!=0) { emit(io_read(posType)); posType=posType+1; }
+                emit(32);
+                hoverBytes(base+coord(decl+1),base+nameEnd);
+                emit(34);
+            } else { sourceText(base+first,base+nameEnd); }
+        }
         /* },"range": */ lit(2507272947224843901); lit(58); sourceRange(base,size,coord(item+1),coord(item+4)); emit(125);
         return true;
     }

@@ -168,14 +168,28 @@ UTF-16 coordinates relative to each file.
 | `textDocument/documentSymbol` | Flat outline of root functions, constants, structs, enums and type aliases, with declaration and name ranges |
 | `textDocument/definition` | Full declaration range of a bound name |
 | `textDocument/references` | Bound uses in source order, with the full declaration when `context.includeDeclaration` is true |
-| `textDocument/hover` | Plain-text function signature and documentation or a declaration prefix for other names, with a range on the selected occurrence |
+| `textDocument/hover` | Plain-text function signature and documentation, inferred local type and name, or written declaration prefix, with a range on the selected occurrence |
 
 Navigation also covers parameters, locals, fields and enum members.
 Function hovers include the written signature, contracts and immediately
 preceding `//` comment lines. A blank line separates unrelated comments.
 The parser supplies the body delimiter so braces in comments and contract
-expressions do not shorten the signature. Hover preserves written type
-names, including `auto`. It does not expand inferred local types.
+expressions do not shorten the signature. Explicit declarations retain
+their written type names.
+
+Hovering over an `auto` or `const auto` local shows its checked type
+and name at the declaration and each bound use. For example, if
+`number()` returns an alias of `i32`, hovering over `value` in
+`const auto value = number();` shows `i32 value`. The range covers
+only the selected name. Go to definition still opens the full
+declaration. Arrays show their length, slices show their element type
+and record and enum names include the defining module. Callback hovers
+include the signature. A captured environment adds the `closure`
+prefix. Async handles display `Task<T>` or `Join<T>`.
+
+Editing a dependency can change a local's inferred type without a
+change to the open caller. A project query rechecks that graph. If the
+new initializer fails checking, the previous type is unavailable.
 
 On an explicit generic call, hover over the function name to see the
 checked type arguments between the signature and its comments. For
@@ -208,8 +222,14 @@ table of declaration ranges and uses linked to declaring name offsets.
 For a generic application, the NAV3 format adds a table of checked type
 argument lists. Calls with the same template and arguments share a row.
 The editor validates row lengths, display characters and declaration
-offsets before caching the table. The NAV2 format remains valid for
-ordinary bindings. For graph queries the checker includes the original dependency bytes
+offsets before caching the table. NAV4 permits an empty argument table
+and appends a NUL-terminated type to each inferred local declaration.
+A use selects its type via the existing declaration offset. The editor
+checks the entire table before caching it. A missing terminator, empty
+or invalid type, or oversized row invalidates the response. NAV2 and
+NAV3 remain valid for documents without inferred locals.
+
+For graph queries the checker includes the original dependency bytes
 and relative module paths from the same snapshot. Diagnostics include
 only the affected dependency. The editor validates file boundaries,
 identifier paths and record bounds before using them. It never opens a
@@ -238,7 +258,7 @@ a compiler table up to 8 MiB and declaration names up to 4,096 bytes.
 Function hovers accept up to 65,536 source bytes for the signature and
 adjacent documentation. The compiler prints each concrete type using
 a 4,096-node expansion budget, showing `...` for an omitted subtree.
-Each argument list must fit in 65,536 bytes and the whole table still
+Each argument list or inferred type must fit in 65,536 bytes and the whole table still
 counts toward the 8 MiB limit. Excess returns a request error with no
 partial hover. A checked source graph may use up to 4 MiB, including
 one separator per imported file. Responses including the dependency
