@@ -14913,6 +14913,7 @@ const i32 IV_FACTS=6;
 const i32 IV_CONTEXT=7;
 const i32 IV_OWNER=8;
 const i32 IV_CHAIN=9;
+const i32 IV_PATH_BASE=250000;
 const i32 IV_PRUNE=10;
 const i32 IV_OUT=11;
 const i32 IV_TOTAL=12;
@@ -15139,9 +15140,9 @@ void ivLearn(i32 role,i32 predicate,i32 t,i32 basis,bool positive) {
     set(VM_HIGH,n*8+6,iv(IV_OWNER));
     // Skip derived guards in the bounded path view in O(1). These
     // indices sit above the last possible certReturnSlot entry.
-    i32 path=io_get(CERT_STATE,250000+iv(IV_CHAIN));
+    i32 path=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
     if (role==IV_SOURCE || role==IV_REQUIRES) { path=n; }
-    set(CERT_STATE,250000+n,path);
+    set(CERT_STATE,IV_PATH_BASE+n,path);
     if (positive) { set(VM_HIGH,n*8+7,1); }
     ivSet(IV_CHAIN,n);
 }
@@ -15384,12 +15385,12 @@ bool ivExtentFits(i32 extent,i64 need) {
     if (need==0) { return true; }
     // The cached source chain skips unrelated derived guards. A row
     // of independent reads need not scan all earlier bounds checks.
-    i32 f=io_get(CERT_STATE,250000+iv(IV_CHAIN));
+    i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
     while (f!=0) {
         ivTick();
         if (ivFact(f,0)==IV_SOURCE &&
             ivAtLeast(ivFact(f,1),ivFact(f,7)!=0,extent,need,0)) { return true; }
-        f=io_get(CERT_STATE,250000+ivFact(f,4));
+        f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
     }
     return false;
 }
@@ -15518,12 +15519,12 @@ bool ivPathEdge(i32 x,i64 need,i32 y,i32 depth,i32 test,bool yes) {
 bool ivOrder(i32 x,i64 need,i32 y,i32 depth) {
     if (x== -1 || y== -1) { return false; }
     if (ivDominates(x,need,y)) { return true; }
-    i32 f=io_get(CERT_STATE,224000+iv(IV_CHAIN));
+    i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
     while (f!=0 && iv(IV_RELATIONS)>0) {
         if (ivFact(f,0)==IV_SOURCE &&
             ivPathEdge(x,need,y,depth,ivFact(f,1),ivFact(f,7)!=0)) { return true; }
         ivTick();
-        f=io_get(CERT_STATE,224000+ivFact(f,4));
+        f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
     }
     return false;
 }
@@ -16589,7 +16590,7 @@ void ivReportGoal(i32 i) {
     i32 pass=0;
     /* ,"path":[ */ irText(6590045293087822124);
     while (pass<2) {
-        i32 fact=io_get(CERT_STATE,250000+ivGoal(i,3));
+        i32 fact=io_get(CERT_STATE,IV_PATH_BASE+ivGoal(i,3));
         i32 printed=0;
         while (fact!=0 && printed<64) {
             i32 source=ivFact(fact,2);
@@ -16604,7 +16605,7 @@ void ivReportGoal(i32 i) {
                     ivBool(ivFact(fact,7)!=0); irByte(93);
                 } else { irByte(34); ivModule(owner); irByte(34); }
             }
-            fact=io_get(CERT_STATE,250000+ivFact(fact,4));
+            fact=io_get(CERT_STATE,IV_PATH_BASE+ivFact(fact,4));
         }
         if (pass==0) {
             /* ],"pathTruncated": */ irText2(8262314925251663453,4198924058944403317); ivBool(fact!=0);
