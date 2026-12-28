@@ -39,7 +39,9 @@ to standard error.
    standard module and each top-level C100 source in `compiler/`,
    `tools/` and `examples/`. Require at least one source in each group.
    Use the repository root for tool imports. Run strict symbolic verification
-   on every standard module and issue and require the clamp certificate.
+   on every standard module. Require [example coverage and successful
+   execution](acceptance.md#testing-published-library-examples) from the
+   extracted toolchain. Issue and require the clamp certificate.
 6. Regenerate the tar and gzip archives from the extraction. Both must
    equal the originals byte for byte. Only then rename the compressed file
    into place, or compare it with the previous release for `--check`.
@@ -57,7 +59,8 @@ The [C100 release program](../tools/dist.c100) reads the extracted
 manifest in order. For each selected source it runs the three checkers
 in stage order and stops on the first failure. A missing stage, invalid
 source or rejected import prevents publication. The check compares
-acceptance only. It does not run examples or compare diagnostics.
+acceptance only. A separate pass runs the published host examples.
+Neither pass compares diagnostic text.
 Nested example projects have separate roots and test commands.
 The compiler still has to build the full self-hosted stages before
 the extraction check starts.

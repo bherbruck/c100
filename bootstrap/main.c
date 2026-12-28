@@ -325,7 +325,7 @@ static int usage(FILE *stream) {
           "       c100 ir|llvm|tokens|index FILE\n"
           "       c100 eval|fuzz FILE FUNCTION [--locked PATH] ... | replay FILE WITNESS [--locked PATH]\n"
           "       c100 search|describe|examples|capabilities ...\n"
-          "       c100 test [FILE | --lint | --stage 0|1|2|3|all]\n"
+          "       c100 test [FILE | --lint | --examples | --stage 0|1|2|3|all]\n"
           "       c100 test --project DIR [--async NAME [--input-hex HEX]] [--locked LOCKDIR] [--stage 0|1|2|3|all]\n"
           "       c100 mcp [ROOT]\n"
           "       c100 fmt FILE [--check]\n"
@@ -434,6 +434,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
             return project_tests(c,argv[3],locks,stage,task,script);
         }
         if (argc==2 || (argc==3 && EQS(argv[2],"--json"))) return acceptance(c,0,false);
+        if (argc==3 && EQS(argv[2],"--examples")) return discovery_tool(c,argc,argv);
         if (argc==3 && EQS(argv[2],"--lint")) return acceptance(c,0,true);
         if (argc==4 && EQS(argv[2],"--stage") && stage_number(argv[3])>=0)
             return acceptance(c,stage_number(argv[3]),false);

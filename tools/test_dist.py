@@ -26,7 +26,11 @@ case "$1" in
         echo installed >> "$MARKER"
         test -n "${SWEEP-}" || exit 1 ;;
     esac ;;
-  test) ;;
+  test)
+    if test "$2" = --examples; then
+        echo ran-examples >> "$MARKER"
+        test "${FAIL_AT-}" != examples || exit 1
+    fi ;;
   check)
     printf '%s|%s|%s|%s|%s\\n' "$0" "$#" "$2" "${3-}" "${4-}" >> "$MARKER"
     test "$0:$2" != "${FAIL_AT-}" || exit 1 ;;
@@ -143,7 +147,10 @@ with tempfile.TemporaryDirectory(prefix="c100 dist ") as d:
                 expected.append(f"{driver}|2|{name}||")
         if name.startswith("std/"):
             expected.append(f"prove|{name}")
-    assert marker.read_text().splitlines() == expected + ["reached-issue"], marker.read_text()
+    assert marker.read_text().splitlines() == expected + ["ran-examples", "reached-issue"], marker.read_text()
+    marker.unlink()
+    invoke("dist", SWEEP="1", FAIL_AT="examples")
+    assert marker.read_text().splitlines() == expected + ["ran-examples"]
     for driver in ("build/c100", "build/stage2", "build/stage3"):
         marker.unlink()
         name = "examples/app $name.c100"

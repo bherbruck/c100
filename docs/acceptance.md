@@ -13,6 +13,35 @@ build/c100 test --stage 3
 
 Use `test FILE` to run the entry function of one file directly in the interpreter. Its exit code is the program result. With no file, the command instead runs the installed corpus using stage zero, including when launched from another directory. `--stage N` chooses which binary checks and compiles each case. The runner itself stays on stage zero. `--lint` validates the corpus without launching a compiler. The [Python acceptance harness](../tools/test.py) remains an independent check in the full suite.
 
+## Testing published library examples
+
+```sh
+PATH='' build/c100 test --examples
+```
+
+The [C100 discovery tool](../tools/discover.c100) checks the host
+catalogue of the installed library. Every published function must have
+at least one reference in a runnable [example](discovery.md#library-records).
+It reports missing functions before starting any example. It runs each
+selected source once in bytewise path order, even if multiple functions
+refer to that example. It ignores local project files. Ordinary
+discovery, editor and MCP queries never execute samples.
+
+The [host adapter](../bootstrap/discovery.c) rechecks each selected
+source and compares the source text and revision with its catalogue
+record. Use a trusted installation and keep it stable throughout the
+command. Each example gets a fresh interpreter. Synchronous examples
+enter `i32 main()`. Async examples enter `async i32 example()` with
+the FIFO scheduler, virtual time and an empty input script. Each run
+has a ten-million-instruction budget and at most 10,000 async polls.
+
+The full signed result must be zero. The command continues after a
+nonzero return or program trap and exits 1 for any such failure or
+missing coverage. Invalid installations, changes detected during the
+run and exhausted budgets cause exit 2. A passing example demonstrates
+execution of that source. A reference can be on an untaken branch.
+The command does not establish path coverage or native-code equivalence.
+
 ## Checking, building and running a project entry
 
 Use `check --project DIR --entry` to check `DIR/main.c100` without

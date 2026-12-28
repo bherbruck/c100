@@ -165,7 +165,9 @@ Public discovery takes only exported functions from compiler-checked
 toolchain modules. Contiguous `//` comments immediately above a declaration
 supply documentation. References resolved in executable examples determine
 which example paths to attach. The integration suite compiles and runs
-published examples. Queries themselves never execute an example.
+published examples. Use [`c100 test --examples`](acceptance.md#testing-published-library-examples)
+to check the installed host examples with the interpreter. Queries
+themselves never execute an example.
 A hosted example has a synchronous `i32 main()` or, when there is no
 main, an `async i32 example()` entry. In the latter case `examples` adds
 `"asyncEntry":"example"` to the sample. Pass `--async example` to run

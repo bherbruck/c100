@@ -5,12 +5,15 @@ module discover;
 i32 io_info(i32 field) { return -1; }
 i32 io_get(i32 field, i32 row, i32 pos) { return -1; }
 i32 io_used(i32 sample, i32 row) { return -1; }
+i32 io_missing(i32 row) { return 2; }
+i32 io_example(i32 sample) { return 2; }
 i32 io_select(i32 row) { return -1; }
 
 const i32 SEARCH = 0;
 const i32 DESCRIBE = 1;
 const i32 EXAMPLES = 2;
 const i32 CAPABILITIES = 3;
+const i32 TEST_EXAMPLES = 4;
 const i32 QUERY = 0;
 const i32 ID = 1;
 const i32 MODULE = 2;
@@ -69,12 +72,44 @@ bool matches(i32 row) {
     return found;
 }
 
+// The installed catalogue has one row per public function and one
+// sample per executable source, even for multi-module examples. Require
+// complete coverage before running any sample. No user project is loaded.
+i32 testExamples(i32 count, i32 samples) {
+    if (count <= 0) { return 2; }
+    bool missing = false;
+    i32 row = 0;
+    while (row < count) {
+        i32 sample = 0;
+        while (sample < samples && io_used(sample, row) == 0) {
+            sample = sample + 1;
+        }
+        if (sample == samples) {
+            if (io_missing(row) != 0) { return 2; }
+            missing = true;
+        }
+        row = row + 1;
+    }
+    if (missing) { return 1; }
+
+    i32 status = 0;
+    i32 id = 0;
+    while (id < samples) {
+        auto verdict = io_example(id);
+        if (verdict == 1) { status = 1; }
+        if (verdict != 0 && verdict != 1) { return 2; }
+        id = id + 1;
+    }
+    return status;
+}
+
 i32 main() {
     if (!same(HOST, TARGET, 0) && !same(FREESTANDING, TARGET, 0)) { return 1; }
     i32 mode = io_info(0);
     if (mode == CAPABILITIES) { return 0; }
     i32 count = io_info(1);
     i32 samples = io_info(2);
+    if (mode == TEST_EXAMPLES) { return testExamples(count, samples); }
     i32 row = 0;
     bool known = mode == SEARCH;
     while (row < count) {

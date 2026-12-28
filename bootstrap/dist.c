@@ -126,7 +126,8 @@ static bool job(Release *r, uint64_t id, uint64_t stage) {
         {"build/c100","prove","std/math.c100","--certify","clamp","-o","build/clamp.cert"},
         {"build/c100","check","std/math.c100","--require-cert","clamp","build/clamp.cert"},
         {"build/c100","package","--gzip"},
-        {"build/c100","package"}
+        {"build/c100","package"},
+        {"build/c100","test","--examples"}
     };
     if (!id || id>=sizeof jobs/sizeof *jobs) return false;
     if (launch(id<6 ? r->src : r->out,jobs[id],false)) return true;

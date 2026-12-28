@@ -1,0 +1,90 @@
+"""Exercise the installed example suite away from the compiler and project."""
+from pathlib import Path
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve()
+ENV = dict(os.environ, PATH="", C100_CLANG="/missing-clang")
+SYNC = """module demo; import std.sample;
+i32 main(){ #check(sample.one() == 1); return sample.two() - 2; }
+"""
+ASYNC = """module other; import std.sample;
+async i32 example(){ await yield_now(); return sample.one() - 1; }
+"""
+API = """module std.sample;
+pub i32 one(){return 1;}
+pub i32 two(){return 2;}
+"""
+
+
+def run(compiler, status=0, *extra):
+    p = subprocess.run([compiler, "test", "--examples", *extra], cwd=project, env=ENV,
+                       text=True, capture_output=True, timeout=30)
+    assert p.returncode == status, (compiler, p.returncode, p.stdout[-500:], p.stderr[:500])
+    return p.stdout, p.stderr
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp) / "installed with spaces"
+    project = Path(tmp) / "project"
+    for path in [project / "examples", root / "std", root / "examples", root / "tools", root / "build"]:
+        path.mkdir(parents=True)
+    (project / "examples/invalid.c100").write_text("unrelated invalid source")
+    out, err = run(CC)
+    assert "PASS examples/channels.c100" in out and "PASS examples/retry.c100" in out
+    assert out.endswith("0 failures\n") and not err
+    for options in (("--stage", "all"), ("--json",), ("--project", str(project))):
+        run(CC, 2, *options)
+
+    driver = root / "build/c100"
+    shutil.copy2(CC, driver)
+    tool = root / "tools/discover.c100"
+    shutil.copyfile(ROOT / "tools/discover.c100", tool)
+    lib = root / "std/sample.c100"
+    lib.write_text(API)
+    main = root / "examples/demo.c100"
+    async_entry = root / "examples/other.c100"
+    main.write_text(SYNC)
+    async_entry.write_text(ASYNC)
+    # This unreferenced source must never execute.
+    (root / "examples/ignored.c100").write_text("module ignored;i32 main(){#check(false);return 0;}")
+    expected = ("PASS examples/demo.c100\nPASS examples/other.c100\n"
+                "Ran 2 examples covering 2 library functions, 0 failures\n")
+    assert run(driver) == (expected, "")
+
+    # A coverage failure must stop before the first program, even a failing one.
+    main.write_text(SYNC.replace("1);", "0);"))
+    lib.write_text(API + "pub i32 missing(){return 3;}")
+    out, err = run(driver, 1)
+    assert not out and "no published example for std.sample.missing" in err and "T0003" not in err
+    lib.write_text(API)
+    out, err = run(driver, 1)
+    assert "T0003 at [" in err and "PASS examples/other.c100" in out and "1 failure" in out
+    async_entry.write_text(ASYNC.replace("await yield_now();", "await yield_now(); #check(false);"))
+    out, err = run(driver, 1)
+    assert err.count("T0003 at [") == 2 and "2 failures" in out
+    main.write_text(SYNC.replace(" - 2;", " + 254;"))
+    async_entry.write_text(ASYNC.replace(" - 1;", " - 257;"))
+    out, err = run(driver, 1)
+    assert "2 failures" in out and "returned 256" in err and "returned -256" in err
+
+    main.write_text(SYNC)
+    async_entry.write_text(ASYNC.replace("await yield_now();", "while(true){await yield_now();}"))
+    out, err = run(driver, 2)
+    assert "execution limits" in err and "0 failures" not in out
+    async_entry.write_text(ASYNC)
+    main.write_text(SYNC.replace("== 1);", "== 1); while(true){}"))
+    out, err = run(driver, 2)
+    assert "execution limits" in err and "0 failures" not in out
+    main.write_text("module demo; import std.sample; i32 main(){return missing;}")
+    out, err = run(driver, 2)
+    assert "E0301" in err and not out
+    main.write_text(SYNC)
+    tool.write_text(tool.read_text().replace("return testExamples(count, samples);", "return 0;"))
+    assert not run(driver, 2)[0]
+
+print("Installed library example coverage, full results, async tasks, traps and execution limits passed")

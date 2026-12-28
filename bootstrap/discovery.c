@@ -11,7 +11,7 @@
 
 /* Read the installation, never the caller's project. Keep one compiler
  * context live at a time, copying only checked metadata and sample text. */
-enum { SEARCH, DESCRIBE, EXAMPLES, CAPABILITIES };
+enum { SEARCH, DESCRIBE, EXAMPLES, CAPABILITIES, TEST_EXAMPLES };
 enum { MAX_FILES=1024, MAX_ROWS=4096, MAX_BYTES=64*1024*1024 };
 typedef struct {
     const char *id, *module, *signature, *prose, *fields, *errors;
@@ -26,7 +26,7 @@ typedef struct {
 typedef struct {
     Context *ctx;
     const char *root, *query, *target, *compiler;
-    unsigned mode, count, samples, caps, modules;
+    unsigned mode, count, samples, caps, modules, tested, failures, missing;
     bool json, status, core;
     uint64_t revision;
     size_t bytes, query_len, target_len;
@@ -249,6 +249,54 @@ static bool catalogue(Catalogue *c) {
     return scan(c,"examples",false);
 }
 
+/* No subprocess, stdin, file input or native code. Discard all state,
+ * including an unfinished task tree, at the end of each bounded run. */
+static Outcome exercise(Context *unit, Node *fn) {
+    const uint64_t fuel=UINT64_C(10000000);
+    if (!(fn->flags&F_ASYNC)) return evaluate(unit,fn,NULL,fuel);
+    AsyncRun *run=async_open(fn,fuel,NULL);
+    if (!run) return (Outcome){.trap=-1};
+    Outcome result={0};
+    uint64_t task,clock;
+    unsigned slot;
+    int ready=0;
+    for (unsigned i=0;i<10000 && !ready;i++)
+        ready=async_step(run,&result,&task,&clock,&slot);
+    async_close(run);
+    if (!ready || (ready<0 && !result.trap)) result.trap=-1;
+    return result;
+}
+
+static int test_sample(Catalogue *c, Sample *s) {
+    Context unit={0};
+    Options o={.file=join(c->ctx,c->root,'/',s->path),.root=c->root,.timeout=-1};
+    Program *p=compile(&unit,&o,NULL);
+    int status=2;
+    Sample verified={0};
+    if (!p || !entry_point(&unit,p,&verified,false) || verified.async!=s->async ||
+        unit.revision!=s->revision || strcmp(unit.modules->source->data,s->source)) {
+        print_diagnostics(&unit,false);
+        fprintf(stderr,"c100 test: invalid or changed example %s\n",s->path);
+    } else {
+        Node *fn=find_function(&unit,s->async ? "example" : "main");
+        Outcome out=exercise(&unit,fn);
+        if (out.trap<0 || out.trap==FUEL)
+            fprintf(stderr,"c100 test: could not complete %s within the execution limits\n",s->path);
+        else if (out.trap) {
+            fprintf(stderr,"FAIL %s T%04d at [%zu,%zu)\n",s->path,out.trap,out.span.start,out.span.end);
+            status=1;
+        } else if ((uint32_t)out.value) {
+            fprintf(stderr,"FAIL %s returned %" PRId32 "\n",s->path,(int32_t)out.value);
+            status=1;
+        } else {
+            printf("PASS %s\n",s->path);
+            status=0;
+        }
+    }
+    context_free(&unit);
+    return status;
+}
+
 static uint32_t query_io(void *data, unsigned service, const uint64_t *args) {
     Catalogue *c = data;
     uint64_t a = args[0];
@@ -267,6 +315,17 @@ static uint32_t query_io(void *data, unsigned service, const uint64_t *args) {
         return (unsigned char)s[pos];
     }
     if (service==3 && a<c->samples && args[1]<c->count) return c->examples[a].used[args[1]];
+    if (service==5 && c->mode==TEST_EXAMPLES && a<c->count && !c->tested) {
+        fprintf(stderr,"c100 test: no published example for %s\n",c->rows[a].id);
+        ++c->missing;
+        return 0;
+    }
+    if (service==6 && c->mode==TEST_EXAMPLES && !c->missing && a==c->tested && a<c->samples) {
+        int status=test_sample(c,c->examples+a);
+        if (status==1) ++c->failures;
+        if (status!=2) ++c->tested;
+        return status;
+    }
     if (service==4) {
         if (c->mode==EXAMPLES && a<c->samples) c->examples[a].selected = true;
         else if (c->mode!=EXAMPLES && a<c->count) c->rows[a].selected = true;
@@ -414,15 +473,18 @@ static bool valid(const char *s) {
 }
 
 int discovery_tool(Context *ctx, int argc, char **argv) {
-    static const ToolService api[] = {{0},{"io_info",1},{"io_get",3},{"io_used",2},{"io_select",1},{0}};
+    static const ToolService api[] = {{0},{"io_info",1},{"io_get",3},{"io_used",2},{"io_select",1},
+        {"io_missing",1},{"io_example",1},{0}};
     Catalogue *c = arena_alloc(ctx,sizeof *c);
     c->ctx = ctx;
     c->root = sibling(ctx,"..");
     c->status = !strcmp(argv[1],"status");
     c->mode = !strcmp(argv[1],"search") ? SEARCH : !strcmp(argv[1],"describe") ? DESCRIBE :
               !strcmp(argv[1],"examples") ? EXAMPLES : CAPABILITIES;
+    bool test = argc==3 && !strcmp(argv[1],"test") && !strcmp(argv[2],"--examples");
+    if (test) c->mode=TEST_EXAMPLES;
     bool positional = false;
-    for (int i=2; i<argc; ++i) {
+    for (int i=test ? 3 : 2; i<argc; ++i) {
         const char *arg = argv[i];
         if (!positional && !strcmp(arg,"--")) positional = true;
         else if (!positional && !strcmp(arg,"--json") && !c->json) c->json = true;
@@ -432,7 +494,7 @@ int discovery_tool(Context *ctx, int argc, char **argv) {
         else if (!c->query && (positional || arg[0]!='-')) c->query = arg;
         else goto invalid;
     }
-    if ((c->mode==CAPABILITIES) != (c->query==NULL) || (c->query && !valid(c->query)) ||
+    if ((c->mode==CAPABILITIES || test) != (c->query==NULL) || (c->query && !valid(c->query)) ||
         (c->target && (!valid(c->target) || c->status))) goto invalid;
     if (!c->target) c->target = C100_TARGET;
     c->core = !strcmp(c->target,C100_AARCH64);
@@ -452,7 +514,13 @@ int discovery_tool(Context *ctx, int argc, char **argv) {
     ToolIO io = {.data=c,.invoke=query_io};
     int status = run_tool(ctx,"../tools/discover.c100",api,&io);
     if (status==2) return 2;
-    output(c,status);
+    if (test) {
+        if (c->missing) return status==1 && !c->tested && !ferror(stderr) ? 1 : 2;
+        if (!c->samples || c->tested!=c->samples || status!=(c->failures ? 1 : 0)) return 2;
+        printf("Ran %u example%s covering %u library function%s, %u failure%s\n",
+               c->tested,c->tested==1?"":"s",c->count,c->count==1?"":"s",
+               c->failures,c->failures==1?"":"s");
+    } else output(c,status);
     return (fflush(stdout) || ferror(stdout)) ? 2 : status;
 invalid:
     fputs("usage: c100 search TEXT | describe ID | examples ID | capabilities [--target TRIPLE] [--json]\n",stderr);

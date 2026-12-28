@@ -28,6 +28,7 @@ const i32 ISSUE = 9;
 const i32 REQUIRE = 10;
 const i32 REPACK = 11;
 const i32 REPACK_TAR = 12;
+const i32 EXAMPLES = 13;
 
 // Read a bounded octal field without overflow, even for an invalid header.
 i32 octal(i32 pos, i32 end, i32 limit) {
@@ -149,6 +150,7 @@ i32 main() {
         row = row + 1;
     }
     if (!modules || !compiler || !tools || !examples) { return 2; }
+    if (io_job(EXAMPLES, 0) != 0) { return 2; }
     if (io_job(ISSUE, 0) != 0 || io_job(REQUIRE, 0) != 0) { return 2; }
     if (io_job(REPACK_TAR, 0) != 0 || io_job(REPACK, 0) != 0) { return 2; }
     return io_compare();
