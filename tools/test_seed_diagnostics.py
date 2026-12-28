@@ -59,6 +59,14 @@ def compare(cli, zero):
                      "missing(); return 0;", "1.23e-5;", "#prove(1.0==1.0);return 0;"):
             src.write_text("module entry; i32 main(){" + body + "}")
             check(*args, status=1)
+        # The 212th proof edge used to share storage with diagnostic
+        # state. Check truth, refutation and subsequent error recovery.
+        prefix = "module edges; i32 main(){" + "".join(
+            f"u32 v{i}={i};" for i in range(212))
+        for statement, status in (("#prove(v211==211);", 0), ("#prove(v211==212);", 1),
+                                  ("#prove(true);missing ", 1)):
+            src.write_text(prefix + statement + "return 0;}")
+            check(*args, status=status)
         for program in (
             "T id<T>(T x){return x;} i32 main(){return id::<bool>(1);}",
             "void grow<T>(){grow::<Option<T>>();} i32 main(){grow::<u8>();return 0;}",

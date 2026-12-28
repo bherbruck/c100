@@ -984,7 +984,7 @@ i32 internTag(i32 a, i32 b, i32 t) {
     i32 depth = payloadDepth(a);
     if (payloadDepth(b) > depth) { depth = payloadDepth(b); }
     i32 n = reg(TAG_COUNT);
-    if (depth>=32 && reg(EXPANDING_CALL)!=0) { badApplication(reg(EXPANDING_CALL)); }
+    if (depth>=32 && reg(DIAGNOSTIC_SITE)<0) { badApplication(-reg(DIAGNOSTIC_SITE)); }
     if (depth >= 32 || n >= 8192) { reject(200, t); }
     i32 k = TAG_BASE + n;
     i32 index = tagIndex(k);
@@ -4296,7 +4296,7 @@ i32 emit(i32 root, i32 expected) {
         if (floatType(ty)) {
             i32 ignored = io_async(-3,-3);
             if (kind(t) == 37) { reject(400,t); }
-            if (reg(CLAUSE)==PROVE && reg(PROVE_SITE)!=0) { reject(700,reg(PROVE_SITE)); }
+            if (reg(CLAUSE)==PROVE && reg(DIAGNOSTIC_SITE)>0) { reject(700,reg(DIAGNOSTIC_SITE)); }
             if (reg(CLAUSE) == PROVE || reg(CLAUSE) == DECREASES ||
                 (terminating(reg(CURRENT)) && reg(SPECIAL_PROOF) == 0)) {
                 reject(700,t);
@@ -6110,7 +6110,7 @@ void rangeRequire(bool ok) { requireProof(ok); }
 
 void rangeEdge(i32 tag, i32 a, i32 b) {
     i32 p = reg(RANGE_FREE);
-    rangeRequire(p + 5 <= CONV_BASE);
+    rangeRequire(p + 5 <= RETRY_SYNTAX);
     save(p, reg(RANGE_HEAD));
     save(p + 1, tag);
     save(p + 2, a);
@@ -7164,9 +7164,9 @@ void theorem(i32 t) {
     set(END, t, finish(at() - 1));
     i32 tempCount = reg(TEMP);
     save(ALIAS_CHECK, 1);
-    save(PROVE_SITE,t);
+    save(DIAGNOSTIC_SITE,t);
     i32 checked = emit(root, BOOL);
-    save(PROVE_SITE,0);
+    save(DIAGNOSTIC_SITE,0);
     if (inventoryMode()) { ivNote(PROVE,t,root,t); }
     save(ALIAS_CHECK, 0);
     save(TEMP, tempCount);
@@ -17276,10 +17276,11 @@ void collectTemplates() {
 // Hashing narrows the search. Equality still compares the whole tuple.
 const i32 ARG_BASE = 64;
 const i32 INSTANCE_BUCKETS = 96;
-// The 1024 generic hash heads end at register 1119.
-const i32 EXPANDING_CALL = 1120;
-const i32 RETRY_SYNTAX = 1121;
-const i32 PROVE_SITE = 1122;
+// Five-word proof edges start at 65. The final complete edge ends
+// at 8189, leaving two registers before the conversion queue. Negative
+// sites identify a generic expansion, positive sites a proof assertion.
+const i32 RETRY_SYNTAX = 8190;
+const i32 DIAGNOSTIC_SITE = 8191;
 
 bool sameInstance(i32 item, i32 s) {
     if (io_get(SYMBOL, item) != s) { return false; }
@@ -17575,9 +17576,9 @@ void discoverCalls(i32 depth) {
             if (count >= io_get(ARITY, s)) { fail(400, start(t), finish(typeEnd(t))); }
             // Depth growth while specializing another template is an
             // invalid application. Point at the whole triggering call.
-            if (depth>1) { save(EXPANDING_CALL,site); }
+            if (depth>1) { save(DIAGNOSTIC_SITE,-site); }
             i32 ty = readType();
-            save(EXPANDING_CALL,0);
+            save(DIAGNOSTIC_SITE,0);
             if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { fail(500, start(t), finish(at() - 1)); }
             if (ty == VOID) { reject(400, t); }
             if (!dataType(ty)) { reject(200, t); }
