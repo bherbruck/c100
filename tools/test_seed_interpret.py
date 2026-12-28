@@ -11,6 +11,7 @@ from test_seed_native import BUILD, ROOT, SEEDS, ZERO, fixtures as native_fixtur
 from test_seed_record_native import DISPATCH, FIELDS, TAG_BITS, TAGS, TAG_FLOW, TAG_POST, deep, record_fixtures, wide
 from test_seed_ownership_native import fixtures as ownership_fixtures, objects, scalar, tagged
 from test_seed_stream import command, compile_module
+from test_seed_task_native import callbacks, expressions, fixtures as task_fixtures, tasks
 
 
 def cases():
@@ -332,12 +333,9 @@ def rejection(exe):
         expected = command([exe, "--check"], prefix + suffix, 1)
         assert expected.startswith(code + b" at [")
         assert command([exe, "--interpret"], prefix + suffix, 1) == expected
-    for suffix in [
-        b"type Later=async fn()->i32;",
-        b"async i32 f(){return 0;}",
-    ]:
-        error = command([exe, "--interpret"], prefix + suffix, 1)
-        assert error.startswith(b"E0700 at ["), (suffix, error)
+    # Even a synchronous entry must not run before the async bodies
+    # pass checking. A valid unused task is never implicitly scheduled.
+    assert command([exe, "--interpret"], prefix + b"async i32 f(){return 0;}", 101).startswith(b"T0002")
     assert command([exe, "--interpret"], b"module library; i32 f(){return 1;}", 1) == b"E0301 at [0,0)\n"
     loop = b"module busy; i32 main(){while(true){}return 1;}"
     start = loop.index(b"true")
@@ -494,6 +492,85 @@ def wrong_environment(folder, module, tools):
     assert command([exe, "--interpret"], source.replace(b"f64", b"i32")) == b"2\n"
 
 
+def asynchronous(folder, exe):
+    # Includes three independent FIFO-model replays of 512 different
+    # delay, cancellation, input and join order combinations.
+    path = folder / "vm_task.c100"
+    count = 0
+    for src, name, script, result in task_fixtures(path):
+        status = 101 if isinstance(result, str) else 0
+        out, err = run(ZERO, "run", src, "--async", name, "--input-hex", script.hex(),
+                       "--print-result", status=status)
+        if status:
+            assert err.startswith(result.encode() + b" at ["), (src, err)
+        else:
+            assert out == f"{result}\n".encode(), (src, out, err)
+        data = src.read_bytes()
+        args = [name, "--input-hex", script.hex()]
+        if b"import " in data:
+            actual = command(["/bin/sh", "-c",
+                              'exec "$1" --eval-project "$2" "$3" "$4" < "$5" 3< "$6" 4< "$7"',
+                              "test", exe, *args, src, src.parent, ROOT], status=status)
+        else:
+            actual = command([exe, "--eval", *args], data, status)
+            assert command([exe, "--eval", *args], data, status) == actual
+        assert actual == (err if status else out), (src, name, actual, out, err)
+        count += 1
+
+    for code, body in expressions.TRAPS:
+        text = (expressions.PREFIX + "async i32 fail(){await yield_now();#check(false);return 0;}"
+                "async i32 positive(i32 n) #requires(n>0){return n;}"
+                "async i32 answer(){" + body + "}")
+        path.write_text(text)
+        _, err = run(ZERO, "run", path, "--async", "answer", status=101)
+        assert err.startswith(code.encode())
+        assert command([exe, "--eval", "answer"], text.encode(), 101) == err
+        count += 1
+
+    invalid = list(tasks.BAD)
+    invalid.extend(("E0200", text) for text in tasks.LIMITS)
+    invalid.extend((code, callbacks.BASE + body)
+                   for code, cases in callbacks.INVALID.items() for body in cases)
+    invalid.extend(("E0500", expressions.PREFIX.partition(";")[2] + "async i32 test(){" + body + "}")
+                   for body in expressions.LIFETIMES)
+    arguments = ",".join(f"u8[256] x{i}" for i in range(17))
+    invalid.append(("E0200", f"async void f({arguments}){{await yield_now();}}"))
+    invalid.append(("E0200", tasks.ID + "async void test(){" +
+                    "".join(f"auto task{i}=id(0);" for i in range(31)) + "}"))
+    for code, text in invalid:
+        data = ("module invalid;i32 main(){return 1/0;}" + text).encode()
+        expected = command([exe, "--check"], data, 1)
+        assert expected.startswith(code.encode() + b" at ["), (text, expected)
+        assert command([exe, "--interpret"], data, 1) == expected
+        assert command([exe, "--eval", "main"], data, 1) == expected
+
+    # A cancelled reader must not consume the replay byte. Exercise the
+    # literal value 0xff as well as EOF and invalid invocation forms.
+    data = (ROOT / "examples/cancel.c100").read_bytes()
+    assert command([exe, "--eval", "race", "--input-hex", "Ff"], data) == b"255\n"
+    assert command([exe, "--eval", "race"], data) == b"-1\n"
+    for bad in (["--input-hex"], ["--input-hex", "x0"], ["--input-hex", "a"],
+                ["--input-hex", "00", "more"], ["--input-file"], ["--stdin"], ["1"]):
+        command([exe, "--eval", "race", *bad], data, 2)
+    for definition in ("async i32 bad(i32 n){return n;}", "async bool bad(){return true;}",
+                       "async void bad(){}"):
+        command([exe, "--eval", "bad"], ("module bad;" + definition).encode(), 2)
+
+    # Two maximum sleeps exercise virtual time beyond u32.
+    clock = (b"module time;async u32 run(){await sleep_ticks(4294967295);"
+             b"await sleep_ticks(4294967295);#check(now_ticks()==8589934590);return 4294967295;}")
+    assert command([exe, "--eval", "run"], clock) == b"4294967295\n"
+
+    # A waiting chain consumes task slots, not synchronous call depth.
+    chain = ("module chain;async i32 recur(i32 n){if(n==0){return 42;}return await recur(n-1);}"
+             "async i32 run(){return await recur(4094);}")
+    assert command([exe, "--eval", "run"], chain.encode()) == b"42\n"
+    start = chain.index("recur")
+    expected = f"T0007 at [{start},{start+5})\n".encode()
+    assert command([exe, "--eval", "run"], chain.replace("4094", "4095").encode(), 101) == expected
+    return count
+
+
 def ownership(folder, exe):
     # Exercise the same scalar, aggregate, tagged and imported owner
     # cases as native lowering, including the complete trap byte range.
@@ -639,7 +716,7 @@ def check(folder, exe):
         actual = command([exe, "--interpret"], text.encode(), status)
         assert actual == (err if status else out), (name, actual, out, err)
         count += 1
-    count += ownership(folder, exe)
+    count += ownership(folder, exe) + asynchronous(folder, exe)
     rejection(exe)
     loans(folder, exe)
     layouts(exe)

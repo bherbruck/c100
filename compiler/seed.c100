@@ -7702,13 +7702,17 @@ void vmScalar(i32 k, i32 t) {
 }
 
 void vmType(i32 k, i32 t) {
+    if (handle(k)) {
+        if (liveMode()) { reject(700,t); }
+        return;
+    }
     if (pointer(k)) {
         if (liveMode()) { reject(700,t); }
         k = pointee(k);
     }
     if (sequence(k)) { k = element(k); }
     if (k < 0) {
-        if (asyncDecl(-k)) { reject(700,t); }
+        if (liveMode() && asyncDecl(-k)) { reject(700,t); }
         return;
     }
     if (!recordType(k) && !tagged(k)) { vmScalar(k,t); }
@@ -7768,6 +7772,16 @@ const i32 VM_DEREF = 32;
 const i32 VM_ALLOC = 33;
 const i32 VM_SCOPED = 34;
 const i32 VM_FREE = 35;
+const i32 VM_COLD = 36;
+const i32 VM_START = 37;
+const i32 VM_SPAWN = 38;
+const i32 VM_WAIT = 39;
+const i32 VM_PAUSE = 40;
+const i32 VM_INPUT = 41;
+const i32 VM_TIME = 42;
+const i32 VM_CANCEL = 43;
+const i32 VM_CANCELLED = 44;
+const i32 VM_FINISH = 45;
 // Guards encode the trap number above this base.
 const i32 VM_GUARD = 100;
 
@@ -7921,6 +7935,21 @@ void vmExpr(i32 t, i32 depth) {
         else { vmEmit(VM_CALL,-valueType(a),t); }
         return;
     }
+    if (op == WAIT || op == SPAWN) {
+        vmExpr(a,depth+1);
+        if (op == WAIT) { vmEmit(VM_WAIT,0,t); }
+        else { vmEmit(VM_SPAWN,0,t); }
+        return;
+    }
+    if (op == PAUSE) {
+        if (a != 0) { vmExpr(a,depth+1); }
+        vmEmit(VM_PAUSE,a,t);
+        return;
+    }
+    if (op == CANCEL) { vmEmit(VM_CANCEL,io_get(VM_ADDR,a),t); return; }
+    if (op == CANCELLED) { vmEmit(VM_CANCELLED,0,t); return; }
+    if (op == READ_BYTE) { vmEmit(VM_INPUT,0,t); return; }
+    if (op == NOW_TICKS) { vmEmit(VM_TIME,0,t); return; }
     if (op == FREE) {
         vmExpr(a,depth+1);
         vmEmit(VM_FREE,vmWidth(pointee(valueType(a))),t);
@@ -8634,6 +8663,11 @@ i32 vmSelect() {
     i32 ty = io_get(SYMBOL,s);
     if (ty != VOID && ty != BOOL && integerWidth(ty) == 0) { fail(0,0,0); }
     i32 pos = finish(s)-start(s)+1;
+    if (asyncDecl(s)) {
+        if (io_get(ARITY,s) != 0 || (ty != I32 && ty != U32)) { fail(0,0,0); }
+        vmScript(pos);
+        return s;
+    }
     i32 p = firstType(s);
     i32 i = 0;
     while (i < io_get(ARITY,s)) {
@@ -9195,12 +9229,289 @@ void vmCaptures(i32 s, i32 base, i32 env) {
     }
 }
 
+// A task runs alone on the operand stack until the next suspension.
+// Cold and suspended frames and completed results occupy checked heap
+// blocks. The lexical loan checker has already excluded borrowed state
+// from continuations. No synchronous call can cross a suspension.
+const i32 JOB_HEAD = 1410;
+const i32 JOB_TAIL = 1411;
+const i32 JOB_TIMERS = 1412;
+const i32 JOB_NOW = 1413;
+const i32 JOB_ACTIVE = 1415;
+const i32 JOB_ROOT = 1416;
+const i32 JOB_EXIT = 1417;
+const i32 JOB_FREE = 1418;
+const i32 JOB_FRESH = 1419;
+const i32 JOB_COUNT = 1420;
+const i32 JOB_SCRIPT = 1421;
+
+// Job metadata uses the tail of VM_FRAME above the last heap word.
+// The first word links into exactly one of the three lists.
+const i32 JOB_TABLE = 206000;
+const i32 JOB_STRIDE = 12;
+const i32 JOB_STATE = 1;
+const i32 JOB_CANCEL = 2;
+const i32 JOB_PARENT = 3;
+const i32 JOB_PC = 4;
+const i32 JOB_STORAGE = 5;
+const i32 JOB_WORDS = 6;
+const i32 JOB_READ = 7;
+const i32 JOB_WAKE = 8;
+
+const i32 JOB_COLD = 1;
+const i32 JOB_READY = 2;
+const i32 JOB_SLEEPING = 3;
+const i32 JOB_WAITING = 4;
+const i32 JOB_DONE = 5;
+const i32 JOB_RUNNING = 6;
+
+i32 jobGet(i32 index) { return io_get(VM_FRAME,index); }
+void jobSet(i32 index,i32 value) { set(VM_FRAME,index,value); }
+
+i32 vmHex(i32 byte) {
+    if (byte >= 48 && byte <= 57) { return byte-48; }
+    if (byte >= 65 && byte <= 70) { return byte-55; }
+    if (byte >= 97 && byte <= 102) { return byte-87; }
+    fail(0,0,0);
+    return 0;
+}
+
+// --eval ENTRY [--input-hex HEX]. Validate all bytes before dispatch,
+// even those that the guest never reads. There is no descriptor input.
+void vmScript(i32 pos) {
+    if (pos == io_async(-2,-2)) { return; }
+    i32[12] flag = [45,45,105,110,112,117,116,45,104,101,120,0];
+    usize i = 0;
+    while (i < flag.len) {
+        if (vmByte(pos) != flag[i]) { fail(0,0,0); }
+        pos = pos+1;
+        i = i+1;
+    }
+    jobSet(JOB_SCRIPT,pos);
+    while (vmByte(pos) != 0) {
+        i32 high = vmHex(vmByte(pos));
+        i32 low = vmHex(vmByte(pos+1));
+        pos = pos+2;
+    }
+    if (pos+1 != io_async(-2,-2)) { fail(0,0,0); }
+}
+
+// A delay is u32 and a run executes at most ten million instructions,
+// so two base-billion limbs suffice for every reachable deadline.
+u64 jobTime(i32 index) {
+    return cast<u64>(jobGet(index))*RADIX+cast<u64>(jobGet(index+1));
+}
+void jobSetTime(i32 index,u64 time) {
+    jobSet(index,cast<i32>(time/RADIX));
+    jobSet(index+1,cast<i32>(time%RADIX));
+}
+
+void jobSave(i32 job, i32 first, i32 words, i32 pc, i32 t) {
+    i32 address = 0;
+    if (words > 0) {
+        address = vmHeap(0,words,t);
+        vmTransfer(address,first,words,t);
+    }
+    jobSet(job+JOB_PC,pc);
+    jobSet(job+JOB_STORAGE,address);
+    jobSet(job+JOB_WORDS,words);
+}
+
+i32 jobLoad(i32 job, i32 first, i32 t) {
+    i32 address = jobGet(job+JOB_STORAGE);
+    i32 words = jobGet(job+JOB_WORDS);
+    if (first+words > VM_HEAP) { reject(-10,t); }
+    if (words > 0) {
+        vmTransfer(first,address,words,t);
+        i32 ignored = vmHeap(address,words,t);
+    }
+    jobSet(job+JOB_STORAGE,0);
+    jobSet(job+JOB_WORDS,0);
+    return first+words;
+}
+
+i32 vmCreate(i32 base, i32 sp, i32 pc, i32 t) {
+    i32 job = jobGet(JOB_FREE);
+    if (job != 0) { jobSet(JOB_FREE,jobGet(job)); }
+    else {
+        i32 fresh = jobGet(JOB_FRESH);
+        if (fresh >= 4096) { reject(-7,t); }
+        job = JOB_TABLE+fresh*JOB_STRIDE;
+        jobSet(JOB_FRESH,fresh+1);
+    }
+    jobSet(JOB_COUNT,jobGet(JOB_COUNT)+1);
+    jobSet(job,0);
+    jobSet(job+JOB_STATE,JOB_COLD);
+    jobSet(job+JOB_CANCEL,0);
+    jobSet(job+JOB_PARENT,0);
+    jobSet(job+JOB_READ,0);
+    jobSave(job,base,sp-base,pc,t);
+    return job;
+}
+
+void jobRelease(i32 job) {
+    jobSet(job+JOB_STATE,0);
+    jobSet(job,jobGet(JOB_FREE));
+    jobSet(JOB_FREE,job);
+    jobSet(JOB_COUNT,jobGet(JOB_COUNT)-1);
+}
+
+void jobEnqueue(i32 job) {
+    i32 tail = jobGet(JOB_TAIL);
+    jobSet(job+JOB_STATE,JOB_READY);
+    jobSet(job,0);
+    if (tail == 0) { jobSet(JOB_HEAD,job); }
+    else { jobSet(tail,job); }
+    jobSet(JOB_TAIL,job);
+}
+
+void jobSleep(i32 job, u64 ticks) {
+    if (ticks == 0 || jobGet(job+JOB_CANCEL) != 0) { jobEnqueue(job); return; }
+    u64 wake = jobTime(JOB_NOW)+ticks;
+    jobSetTime(job+JOB_WAKE,wake);
+    jobSet(job+JOB_STATE,JOB_SLEEPING);
+    // Insert after all existing timers with the same deadline.
+    i32 link = JOB_TIMERS;
+    while (jobGet(link) != 0 && jobTime(jobGet(link)+JOB_WAKE) <= wake) {
+        link = jobGet(link);
+    }
+    jobSet(job,jobGet(link));
+    jobSet(link,job);
+}
+
+void jobCancel(i32 job, i32 t) {
+    if (jobGet(job+JOB_STATE) == JOB_DONE || jobGet(job+JOB_CANCEL) != 0) { return; }
+    jobSet(job+JOB_CANCEL,1);
+    if (jobGet(job+JOB_STATE) == JOB_SLEEPING) {
+        i32 link = JOB_TIMERS;
+        while (jobGet(link) != job) {
+            link = jobGet(link);
+            if (link == 0) { reject(700,t); }
+        }
+        jobSet(link,jobGet(job));
+        jobEnqueue(job);
+    }
+}
+
+i32 jobNext(i32 t) {
+    if (jobGet(JOB_HEAD) == 0) {
+        i32 timer = jobGet(JOB_TIMERS);
+        if (timer == 0) { reject(700,t); }
+        u64 wake = jobTime(timer+JOB_WAKE);
+        jobSetTime(JOB_NOW,wake);
+        while (timer != 0 && jobTime(timer+JOB_WAKE) == wake) {
+            i32 following = jobGet(timer);
+            jobEnqueue(timer);
+            timer = following;
+        }
+        jobSet(JOB_TIMERS,timer);
+    }
+    i32 job = jobGet(JOB_HEAD);
+    jobSet(JOB_HEAD,jobGet(job));
+    if (jobGet(JOB_HEAD) == 0) { jobSet(JOB_TAIL,0); }
+    jobSet(job,0);
+    jobSet(job+JOB_STATE,JOB_RUNNING);
+    jobSet(JOB_ACTIVE,job);
+    return job;
+}
+
+// Reads yield once. Only dispatch consumes a byte, so cancellation
+// before resumption leaves the script untouched for the next reader.
+i32 jobInput(i32 job, i32 sp, i32 t) {
+    i32 pos = jobGet(JOB_SCRIPT);
+    bool present = pos != 0 && vmByte(pos) != 0 && jobGet(job+JOB_CANCEL) == 0;
+    if (sp+2 > VM_HEAP) { reject(-10,t); }
+    i32 value = 0;
+    if (present) {
+        value = vmHex(vmByte(pos))*16+vmHex(vmByte(pos+1));
+        jobSet(JOB_SCRIPT,pos+2);
+    }
+    vmPut(sp,Number{negative:false,size:cast<u64>(value)});
+    vmPut(sp+1,booleanNumber(present));
+    jobSet(job+JOB_READ,0);
+    return sp+2;
+}
+
+struct Resume { i32 pc; i32 sp; };
+
+Resume vmSchedule(i32 op, i32 arg, i32 t, i32 pc, i32 sp) {
+    i32 job = jobGet(JOB_ACTIVE);
+    if (op == VM_START) {
+        i32 root = io_get(VM_LOW,sp-1);
+        jobSet(JOB_ROOT,root);
+        jobSet(JOB_EXIT,pc);
+        jobEnqueue(root);
+    } else {
+        if (op == VM_FINISH) {
+            i32 width = taskWords(io_get(SYMBOL,arg));
+            i32 resultAt = io_get(VM_SIZE,arg+1)*2;
+            if (job == jobGet(JOB_ROOT)) {
+                vmCopy(0,resultAt,width);
+                jobRelease(job);
+                if (jobGet(JOB_COUNT) != 0) { reject(700,t); }
+                return Resume{pc:jobGet(JOB_EXIT),sp:width};
+            }
+            jobSave(job,resultAt,width,0,t);
+            jobSet(job+JOB_STATE,JOB_DONE);
+            i32 parent = jobGet(job+JOB_PARENT);
+            if (parent != 0) { jobEnqueue(parent); }
+        } else {
+            if (op == VM_SPAWN) {
+                jobEnqueue(io_get(VM_LOW,sp-1));
+                return Resume{pc:pc,sp:sp};
+            }
+            if (op == VM_CANCEL) {
+                jobCancel(io_get(VM_LOW,arg),t);
+                return Resume{pc:pc,sp:sp};
+            }
+            if (op == VM_TIME || op == VM_CANCELLED) {
+                if (sp >= VM_HEAP) { reject(-10,t); }
+                if (op == VM_TIME) { vmPut(sp,Number{negative:false,size:jobTime(JOB_NOW)}); }
+                else { vmPut(sp,booleanNumber(jobGet(job+JOB_CANCEL) != 0)); }
+                return Resume{pc:pc,sp:sp+1};
+            }
+            if (op == VM_WAIT) {
+                i32 child = io_get(VM_LOW,sp-1);
+                i32 state = jobGet(child+JOB_STATE);
+                if (state == JOB_DONE) {
+                    sp = jobLoad(child,sp-1,t);
+                    jobRelease(child);
+                    return Resume{pc:pc,sp:sp};
+                }
+                if (state == JOB_COLD) { jobEnqueue(child); }
+                jobSet(child+JOB_PARENT,job);
+                jobSet(job+JOB_STATE,JOB_WAITING);
+                // On resumption consume the completed result without
+                // evaluating the original constructor expression again.
+                pc = pc-1;
+            } else {
+                u64 delay = 0;
+                if (op == VM_INPUT) { jobSet(job+JOB_READ,t); }
+                else {
+                    if (arg != 0) {
+                        sp = sp-1;
+                        delay = vmGet(sp).size;
+                    }
+                }
+                jobSleep(job,delay);
+            }
+            jobSave(job,0,sp,pc,t);
+        }
+    }
+    i32 next = jobNext(t);
+    sp = jobLoad(next,0,t);
+    i32 pending = jobGet(next+JOB_READ);
+    if (pending != 0) { sp = jobInput(next,sp,pending); }
+    return Resume{pc:jobGet(next+JOB_PC),sp:sp};
+}
+
 // The dispatch loop never recurses on the compiler's own stack. Each
 // call consumes its arguments and leaves only its result, if any.
 void vmExecute() {
     i32 pc = vmHere();
     i32 entry = vmSelect();
     vmEmit(VM_CALL,entry,entry);
+    if (asyncDecl(entry)) { vmEmit(VM_START,entry,entry); }
     vmEmit(VM_DONE,0,entry);
     set(VM_OP,0,-1);
     i32 base = 0;
@@ -9344,6 +9655,24 @@ void vmExecute() {
             vmCopy(base+count,base,count);
             if (firstCapture(arg) != 0) { vmCaptures(arg,base,env); }
             pc = io_get(VM_ADDR,arg);
+            continue;
+        }
+        if (op == VM_COLD) {
+            // The constructor has already checked requires and copied
+            // arguments. Return its cold handle without entering the body.
+            i32 job = vmCreate(base,sp,pc,t);
+            vmDescriptor(base,0,job);
+            sp = base+1;
+            depth = depth-1;
+            pc = io_get(VM_FRAME,depth*2);
+            base = io_get(VM_FRAME,depth*2+1);
+            continue;
+        }
+        if (op >= VM_START && op <= VM_FINISH) {
+            if (depth != 0 || base != 0 || liveMode()) { reject(700,t); }
+            auto next = vmSchedule(op,arg,t,pc,sp);
+            pc = next.pc;
+            sp = next.sp;
             continue;
         }
         if (op == VM_POST) { pc = io_get(VM_END,arg); continue; }
@@ -10160,8 +10489,10 @@ void pollBody(i32 s, i32 k, i32 outer) {
     save(FRAME_WORDS, offset);
     if (irApi()) { reject(700,s); }
     if (irMode()) { irBegin(s,TASK_BASE+s,io_get(ARITY,s)); }
+    if (interpreting()) { vmBegin(s,k,io_get(ARITY,s)); }
     /* if(PC()==0){ */ chars(105102040); chars(80067040); chars(41061061); chars(48041123);
     contracts(s, io_get(ARITY, s));
+    if (interpreting()) { vmEmit(VM_COLD,s,s); }
     if (proofSite(s) != 0) { reject(200, proofSite(s)); }
     if (irMode()) { irTaskBody(s,k,io_get(ARITY,s)); }
     /* switch(PC()){case 1:; */ chars(115119105); chars(116099104); chars(40080067); chars(40041041); chars(123099097); chars(115101032); chars(49058059);
@@ -10173,7 +10504,9 @@ void pollBody(i32 s, i32 k, i32 outer) {
         if (returns == 0) { irReturn(k); }
         /* post:\n */ irText(359411808240);
     }
+    if (interpreting()) { set(VM_END,s,vmHere()); }
     if (reg(POST) != 0) { leaveFunction(k); }
+    if (interpreting()) { vmEmit(VM_FINISH,s,s); }
     if (irMode()) { irEnd(VOID); }
     put(125); put(10);
     constructor(s);
@@ -10191,7 +10524,7 @@ void function(i32 pass) {
     expect(ID);
     // Host declarations are checked, including their inert stub bodies.
     // Only their prototypes are forwarded to the native compiler.
-    if (interpreting() && polling) { reject(700,s); }
+    if (liveMode() && polling) { reject(700,s); }
     if (pass == 1 && external(s) == 1) {
         i32 saved = reg(SCOPE);
         expect(40);
@@ -10893,7 +11226,7 @@ void aliasName() {
         set(PUBLIC, s + 1, 262144);
     }
     if (refWord(at())) { set(KIND, at(), REF_SIG); }
-    if (interpreting() && peek() == ASYNC_SIG) { reject(700,at()); }
+    if (liveMode() && peek() == ASYNC_SIG) { reject(700,at()); }
     if (callbackToken(at())) {
         // The next pass checks the signature, then emits its typedef.
         set(TYPE_BINDING, s, -s);

@@ -4,7 +4,9 @@ Stages 1–3 check and compile a subset of [cooperative tasks](tasks.md).
 The C99 backend uses the
 same [scheduler](../runtime/task.c) as the stage-zero interpreter and LLVM
 backend. The [direct LLVM backend](#direct-llvm-tasks) emits its own executor.
-Execution is single-threaded on Linux x86-64.
+Execution is single-threaded on Linux x86-64. The [standalone
+interpreter](direct-dist.md#run-a-cooperative-task) can execute an
+async entry directly with deterministic scripted input.
 
 ## Build and run
 
