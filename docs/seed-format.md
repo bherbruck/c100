@@ -7,6 +7,39 @@ returns zero. A formatting difference, invalid source encoding, lexer
 error or excessive indentation returns one. A failure to read the
 input or a tool resource failure returns two.
 
+## Check a project
+
+Run `bin/c100 fmt --project DIR --check` to check distinct project files
+reachable from direct test entries. Add `--locked PINS` to require the
+reviewed test locks. For example, from the extracted installation run
+
+```sh
+mkdir -p demo/tests
+cp examples/midpoint.c100 demo/tests/average.c100
+bin/c100 lock --project demo -o test-pins
+PATH='' bin/c100 fmt --project demo --check --locked test-pins
+```
+
+The planner sorts the test entries by byte. The compiler checks every
+root and walks its imports in depth-first order before formatting. A hard
+link or shared dependency appears once, under its first path. Installed
+`std.*` dependencies participate in checking and locking and are excluded
+from formatting. No source gets overwritten and no project code runs.
+A differing file produces one diagnostic on stderr. The summary goes to
+stdout. Mismatches exit 1. An invalid source or stale lock also exits 1
+and suppresses both mismatch diagnostics and the summary. Invalid
+inventory, missing lock files, incomplete passes and tool failures exit 2.
+
+The compiler preserves original lexer brace offsets before type checking.
+Its [private project pipe](direct-dist.md#generate-checked-markdown)
+compares two passes over file identities, paths and reversible brace maps.
+Each pass can contain 16,384 module visits and up to 4 MiB minus one byte
+of framed data, including repeated imports. Each graph has the usual
+2 MiB source and compiler token limits. Both checks finish before any
+mismatch is printed. Use a stable checkout because changes after the last
+read can escape detection. The standalone formatter receives the first
+map for each physical project file and compares it in place.
+
 ## What changes
 
 [The C100 formatter](../tools/format.c100) indents nonblank lines with
@@ -14,8 +47,8 @@ four spaces per open brace, normalizes CRLF line breaks to LF and removes
 trailing spaces and tabs. It adds a final newline to a nonempty last line.
 Blank lines keep their place. A line starting with a closing brace uses
 the outer indentation level. A brace inside a comment never changes the
-level. The formatter uses tokens, so unfinished but lexically valid edits
-are supported. It does not resolve imports or evaluate the source.
+level. The single-file formatter supports unfinished but lexically valid edits.
+It does not resolve imports or evaluate the source.
 
 ## Developer interface
 
@@ -45,7 +78,7 @@ bytes `fe` and `ff` respectively. Neither byte is valid in UTF-8.
 All other bytes keep their original offsets. Stage zero supplies
 equivalent brace identities through its interpreter adapter.
 
-Input is limited to 2 MiB, one million lexer tokens counting EOF and
+Single-file input is limited to 2 MiB, one million lexer tokens counting EOF and
 512 nested braces. The direct compiler reuses one token slot since the
 formatter needs no syntax tree. Each tool buffers its output privately
 until successful completion. The rendered output limit is 64 MiB.
@@ -55,11 +88,12 @@ compares the complete rendering with the input and emits no text.
 ## Verification
 
 ```sh
-python3 tools/test_seed_format.py --stream bin/c100-ir --zero build/c100 --trace --large
+python3 tools/test_seed_format.py --stream bin/c100-ir --zero build/c100 --cli bin/c100 --trace --large
 ```
 
 Run this test from a checkout with the stream and stage-zero paths
 set to the built executables. It exercises the compiler's own source,
 the formatter, standard modules, examples, partial edits and rejected
 input. The optional `--large` tests input, output and token limits.
-The optional `--trace` checks file and process syscalls.
+The optional `--trace` checks file and process syscalls. Supply `--cli`
+for project diagnostic, ordering, rejection and lock checks.

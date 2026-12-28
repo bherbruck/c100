@@ -35,17 +35,21 @@ i32 brace(i32 pos, i32 byte, bool direct) {
     return 0;
 }
 
-i32 main() {
-    i32 mode = io_mode();
+const i32 FORMAT_GRAPH = 100;
+
+// Project records are delimited by NUL. Compare in place and reserve the
+// output buffer for mismatch paths. The ordinary single-file path keeps
+// its original rendering and size checks, including during --check.
+i32 render(i32 base, i32 mode) {
     bool direct = mode != 0;
-    bool check = mode == 1;
-    if (direct && !check && mode != 8) { return 2; }
-    i32 written = 0;
+    bool project = mode == FORMAT_GRAPH;
+    bool check = mode == 1 || project;
+    i32 written = base;
     bool changed = false;
-    i32 pos = 0;
+    i32 pos = base;
     i32 byte = io_read(pos);
     i32 depth = 0;
-    while (byte >= 0) {
+    while (byte >= 0 && (!project || byte != 0)) {
         while (byte == SPACE || byte == TAB) {
             pos = pos + 1;
             byte = io_read(pos);
@@ -61,7 +65,7 @@ i32 main() {
         // braces so comments, including multiline comments, stay opaque.
         i32 first = pos;
         i32 end = first;
-        while (byte >= 0 && byte != CR && byte != LF) {
+        while (byte >= 0 && (!project || byte != 0) && byte != CR && byte != LF) {
             if (byte == OPEN || byte == CLOSE || byte == MARK_OPEN || byte == MARK_CLOSE) {
                 i32 token = brace(pos, byte, direct);
                 if (token == OPEN) {
@@ -80,7 +84,8 @@ i32 main() {
             while (spaces > 0) {
                 if (check && io_read(written) != SPACE) { changed = true; }
                 written = written + 1;
-                if (io_write(SPACE) != 0) { return 2; }
+                if (project && changed) { return 1; }
+                if (!project && io_write(SPACE) != 0) { return 2; }
                 spaces = spaces - 1;
             }
             while (first < end) {
@@ -88,13 +93,15 @@ i32 main() {
                 if (check && ch != io_read(written)) { changed = true; }
                 written = written + 1;
                 if (direct) { ch = decoded(ch); }
-                if (io_write(ch) != 0) { return 2; }
+                if (project && changed) { return 1; }
+                if (!project && io_write(ch) != 0) { return 2; }
                 first = first + 1;
             }
         }
         if (check && io_read(written) != LF) { changed = true; }
         written = written + 1;
-        if (io_write(LF) != 0) { return 2; }
+        if (project && changed) { return 1; }
+        if (!project && io_write(LF) != 0) { return 2; }
         if (byte == CR) {
             pos = pos + 1;
             byte = io_read(pos);
@@ -109,4 +116,56 @@ i32 main() {
         return 0;
     }
     return io_finish();
+}
+
+bool decimal(i32 value) {
+    if (value >= 10 && !decimal(value / 10)) { return false; }
+    return io_write(48 + value % 10) == 0;
+}
+
+// The checked join supplies each distinct relative path and brace map
+// in first-discovery order. Never open a supplied path. Emit a final count
+// only after seeing the success marker at the exact end of the stream.
+i32 projectCheck() {
+    i32 pos = 0;
+    i32 count = 0;
+    i32 failures = 0;
+    if (io_read(0) == 3 && io_read(1) < 0) { return 1; }
+    while (io_read(pos) == 1) {
+        pos = pos + 1;
+        i32 name = pos;
+        while (io_read(pos) != 0) {
+            i32 byte = io_read(pos);
+            if (byte < SPACE || byte > 126) { return 2; }
+            pos = pos + 1;
+        }
+        if (name == pos || io_read(name) == 61 || count >= 16384) { return 2; }
+        i32 base = pos + 1;
+        pos = base;
+        while (io_read(pos) > 0) { pos = pos + 1; }
+        if (base == pos || io_read(pos) != 0 || pos - base > 2097152) { return 2; }
+        i32 status = render(base, FORMAT_GRAPH);
+        if (status == 2) { return 2; }
+        if (status == 1) {
+            failures = failures + 1;
+            while (name < base - 1) {
+                if (io_write(io_read(name)) != 0) { return 2; }
+                name = name + 1;
+            }
+            if (io_write(LF) != 0) { return 2; }
+        }
+        count = count + 1;
+        pos = pos + 1;
+    }
+    if (count == 0 || io_read(pos) != 2 || io_read(pos + 1) >= 0) { return 2; }
+    if (io_write(61) != 0 || !decimal(count) || io_write(SPACE) != 0 ||
+    !decimal(failures) || io_write(LF) != 0) { return 2; }
+    return io_finish();
+}
+
+i32 main() {
+    i32 mode = io_mode();
+    if (mode == FORMAT_GRAPH) { return projectCheck(); }
+    if (mode != 0 && mode != 1 && mode != 8) { return 2; }
+    return render(0, mode);
 }

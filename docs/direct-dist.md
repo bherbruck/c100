@@ -71,6 +71,12 @@ Use [`bin/c100 fmt FILE`](seed-format.md) to print the formatted source.
 Add `--check` for a read-only formatting check with no source output.
 Both commands run the installed lexer and C100 formatter.
 
+Use [`bin/c100 fmt --project DIR --check`](seed-format.md#check-a-project)
+to check formatting across the test roots and reachable project modules.
+Add `--locked DIR` for a reviewed test lock set. The command can run
+with an empty PATH. Check the summary on stdout and the list of files
+that need formatting on stderr.
+
 ## Edit LLVM templates
 
 The compiler keeps runs of literal LLVM lines in comments beginning with

@@ -18,6 +18,7 @@ usage() {
         'c100 run|build --project DIR [--locked DIR] [--opt 0|2] [--print-result] (build requires -o FILE)' \
         'c100 doc FILE [--root DIR] [--locked PIN]' \
         'c100 doc --project DIR [--locked DIR]' \
+        'c100 fmt --project DIR --check [--locked DIR]' \
         'c100 fmt FILE [--check]' \
         'c100 mcp [ROOT]' \
         'c100 index FILE' \
@@ -87,7 +88,7 @@ directory_names() {
 project=
 entries=
 case $actions in
-    '61 '*|'62 '*|66|67|68|69|91)
+    '61 '*|'62 '*|66|67|68|69|91|107)
         project=${actions%% *}
         actions=${actions#* }
         directory "$3"
@@ -243,7 +244,7 @@ compile() {
 }
 # Keep private report frames on an anonymous pipe. The join checks for
 # two identical complete passes and the final success byte before writing.
-doc_pass() {
+graph_pass() {
     while IFS= read -r name; do
         source=$base/$name
         [ -f "$source" ] && [ ! -L "$source" ] || exit 2
@@ -253,7 +254,7 @@ doc_pass() {
             [ -f "$pin" ] && [ ! -L "$pin" ] || exit 2
             locked=1
         fi
-        compile --document "$locked" "tests/$name" || {
+        compile "$1" "$locked" "tests/$name" || {
             if [ "$?" = 1 ]; then printf '\003'; fi
             exit 2
         }
@@ -268,8 +269,43 @@ case $actions in
         if [ -n "$pin" ]; then compile --document 1; else compile --document 0; fi
         exit 0 ;;
     91)
-        (doc_pass && doc_pass && printf '\002') | "$bin/c100-ir" --document J ||
+        (graph_pass --document && graph_pass --document && printf '\002') | "$bin/c100-ir" --document J ||
             { [ "$?" = 1 ] && exit 1; fail 'documentation snapshot or capacity failure'; }
+        exit 0 ;;
+    107)
+        report=$(
+            (graph_pass --format-project && graph_pass --format-project && printf '\002') |
+                "$bin/c100-ir" --format-project J |
+                "$bin/c100-fmt" --format-project C
+        ) || { [ "$?" = 1 ] && exit 1; fail 'invalid or incomplete project format check'; }
+        # The formatter only returns printable relative paths and a
+        # checked count. These names are display data, never file inputs.
+        seen=0
+        files=
+        while IFS= read -r line; do
+            [ -z "$files" ] || fail 'surplus formatter output'
+            case $line in
+                =*)
+                    counts=${line#=}
+                    files=${counts%% *}
+                    failures=${counts#* }
+                    case $files in ''|*[!0-9]*) fail 'invalid formatter count' ;; esac
+                    [ "$failures" = "$seen" ] && [ "$files" -ge "$seen" ] &&
+                        [ "$files" -gt 0 ] || fail 'inconsistent formatter counts' ;;
+                *)
+                    printf 'c100 fmt: would reformat %s/%s\n' "${root%/}" "$line" >&2
+                    seen=$((seen+1)) ;;
+            esac
+        done <<EOF
+$report
+EOF
+        [ -n "$files" ] || fail 'missing formatter counts'
+        file_word=files
+        failure_word=failures
+        if [ "$files" = 1 ]; then file_word=file; fi
+        if [ "$failures" = 1 ]; then failure_word=failure; fi
+        printf 'Checked %s project %s, %s formatting %s\n' "$files" "$file_word" "$failures" "$failure_word"
+        if [ "$failures" != 0 ]; then exit 1; fi
         exit 0 ;;
 esac
 case $project in
