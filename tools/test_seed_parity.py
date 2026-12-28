@@ -88,4 +88,3 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         compare(args.zero.resolve(strict=True), args.stream.resolve(strict=True),
                 Path(directory) / "input.c100")
-
