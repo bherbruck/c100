@@ -33,6 +33,9 @@
 - bench/frame.md
 - bench/frame_cost.py
 - bench/frame_driver.c
+- bench/instance-replay.md
+- bench/instance-results.json
+- bench/instance_replay.py
 - bench/kernel-pre-inline.json
 - bench/kernel-results.json
 - bench/kernel-results.md
@@ -165,6 +168,7 @@
 - docs/0.32.1.md
 - docs/0.32.md
 - docs/0.33.md
+- docs/0.34.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -231,6 +235,7 @@
 - docs/tooling.md
 - docs/url.md
 - docs/verification.md
+- docs/write-certificate.md
 - docs/ws.md
 - examples/async.c100
 - examples/async_project/tests/message.c100
@@ -443,6 +448,7 @@
 - tools/test_patch.py
 - tools/test_position.py
 - tools/test_project_check.py
+- tools/test_project_doc.py
 - tools/test_project_format.py
 - tools/test_project_lock.py
 - tools/test_proof.py
@@ -515,5 +521,6 @@
 - tools/test_url.py
 - tools/test_utf8.py
 - tools/test_watch.py
+- tools/test_write_certificate.py
 - tools/test_ws.py
 - tools/verify_package.c

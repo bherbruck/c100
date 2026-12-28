@@ -170,9 +170,11 @@ jobs:
           [ "$result" -eq 42 ]
           build/c100 bench compiler/seed.c100 --native --replace '48 <= c' '49 <= c' --samples 3 --warmup 1 --call digit 48
           reply=$(PATH="" build/c100 prove std/io.c100 --certificate-coverage --json)
-          case "$reply" in *'"summary":{"total":8,"checked":4,"unsupported":4,"rejected":0,"failed":0}'*) ;; *) exit 1 ;; esac
+          case "$reply" in *'"summary":{"total":8,"checked":8,"unsupported":0,"rejected":0,"failed":0}'*) ;; *) exit 1 ;; esac
           PATH="" build/c100 prove std/io.c100 --strict --certify read_u32_le -o build/read.cert --json
           PATH="" build/c100 replay-proof std/io.c100 read_u32_le build/read.cert --json
+          PATH="" build/c100 prove std/io.c100 --strict --certify write_u32_be -o build/write.cert --json
+          PATH="" build/c100 replay-proof std/io.c100 write_u32_be build/write.cert --json
           build/c100 prove std/core.c100 --certify select_u32 -o build/pick.cert --strict --json
           build/c100 replay-proof std/core.c100 select_u32 build/pick.cert --json
           build/c100 prove examples/quarter.c100 --certify lower_quarter -o build/quarter.cert --proof-cache build/lemmas --json
@@ -253,6 +255,9 @@ jobs:
           PATH="" build/c100 check --project examples/async_project --locked build/message-pins
           PATH="" build/c100 test --project examples/async_project --locked build/message-pins --async verify --input-hex 0200ff
           build/c100 bench examples/async.c100 --native --replace "return x;" "return x+2;" --samples 4 --warmup 1 --call answer
+          PATH="" build/c100 doc --project examples/project --locked build > build/project-api.md
+          PATH="" build/c100 doc --project examples/project > build/project-unlocked.md
+          cmp build/project-api.md build/project-unlocked.md
           PATH="" build/c100 fmt tools/format.c100 --check
           PATH="" build/c100 fmt --project examples/project --check --locked build
           PATH="" build/c100 fmt --project examples/async_project --check --locked build/message-pins

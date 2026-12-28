@@ -14,7 +14,7 @@
 | Check project formatting | The [C100 project coordinator](acceptance.md#checking-project-formatting) schedules distinct local files for read-only checking with the C100 formatter |
 | Format a source | [C100 formatter](../tools/format.c100) in the checked interpreter with a bounded byte and token adapter |
 | Run or inspect one file | `c100 test FILE` and `c100 status FILE` use the interpreter and index directly |
-| Document a module | [C100 Markdown generator](../tools/doc.c100) using the compiler's checked declarations, errors and effects |
+| Document a module or [project](acceptance.md#documenting-a-project-offline) | [C100 Markdown generator](../tools/doc.c100) using the compiler's checked declarations, errors and effects |
 | Library discovery | [C100 query engine](../tools/discover.c100) over checked compiler metadata and resolved example references |
 | Schedule exploration | [C100 coordinator](../tools/schedule.c100) using standard JSON support and the interpreter |
 | Editor and agent protocols | [C100 MCP](mcp.md) and [LSP](editor.md) handlers with C99 host adapters. Both use the C100 discovery queries |
