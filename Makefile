@@ -89,10 +89,13 @@ test: all
 	python3 tools/test_build_cache.py $(TEST_CC)
 	python3 tools/test_abi.py $(TEST_CC)
 	python3 tools/test_service.py $(TEST_CC)
+	python3 tools/test_mcp.py $(TEST_CC)
 	python3 tools/test_discovery.py $(TEST_CC)
 	python3 tools/test_format.py $(TEST_CC)
 	python3 tools/test_doc.py $(TEST_CC)
 	python3 tools/test_package.py $(TEST_CC)
+	python3 tools/test_gzip.py $(TEST_CC)
+	python3 tools/test_package_gzip.py $(TEST_CC)
 	python3 tools/test_proof.py $(TEST_CC)
 	python3 tools/test_intervals.py $(TEST_CC)
 	python3 tools/test_extension_syntax.py $(TEST_CC)
@@ -107,6 +110,7 @@ test: all
 	python3 tools/test_csv.py $(TEST_CC)
 	python3 tools/test_json.py $(TEST_CC)
 	python3 tools/test_json_document.py $(TEST_CC)
+	python3 tools/test_json_members.py $(TEST_CC)
 	python3 tools/test_async.py $(TEST_CC)
 	python3 tools/test_async_sema.py $(TEST_CC)
 	python3 tools/test_async_metadata.py $(TEST_CC)
@@ -136,6 +140,7 @@ bootstrap: all
 	python3 tools/test_seed_widths.py
 	python3 tools/test_seed_wide.py
 	python3 tools/test_seed_modules.py
+	python3 tools/test_seed_enums.py
 
 .PHONY: dist bench
 dist: bootstrap

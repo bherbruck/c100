@@ -15,7 +15,7 @@ pub struct Token {
 pub enum JsonError {
     InvalidOffset, UnexpectedByte, InvalidLiteral, InvalidNumber,
     UnterminatedString, UnescapedControl, InvalidEscape, InvalidSurrogate, InvalidUtf8,
-    UnexpectedToken, UnexpectedEnd, DepthLimit
+    UnexpectedToken, UnexpectedEnd, DepthLimit, OutputTooSmall
 };
 
 #pure #terminates
@@ -207,10 +207,12 @@ Result<Token, JsonError> next(slice<u8> bytes, usize offset) {
 
 enum Phase { Value, FirstKey, FirstItem, Key, Colon, ArrayTail, ObjectTail, Done };
 
-// Validate exactly one complete JSON value and return its first token kind.
-// Arrays and objects can nest up to 64 levels. Duplicate names are accepted.
-pub #pure #terminates
-Result<Kind, JsonError> validate(slice<u8> bytes) {
+// Scan one complete value. For a member or element, reserve one level
+// for its enclosing container and leave the delimiter for the caller.
+#pure #terminates
+Result<Token, JsonError> scan(slice<u8> bytes, usize offset, bool whole) {
+    if (offset > bytes.len) { return Err(JsonError.InvalidOffset); }
+    usize start = offset;
     // Each frame records which closing delimiter to expect.
     u8[64] stack = [
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -221,18 +223,18 @@ Result<Kind, JsonError> validate(slice<u8> bytes) {
     Kind root = Kind.End;
     Phase state = Phase.Value;
     usize depth = 0;
-    usize offset = 0;
     while (offset < bytes.len)
         #invariant(offset <= bytes.len && depth <= stack.len)
         #decreases(bytes.len - offset)
     {
+        if (!whole && state == Phase.Done) { break; }
         Token token = next(bytes, offset)?;
         Kind k = token.kind;
         if (k == Kind.End) { break; }
         usize end = token.end;
         if (end <= offset || end > bytes.len) { return Err(JsonError.InvalidOffset); }
         offset = end;
-        if (root == Kind.End) { root = k; }
+        if (root == Kind.End) { root = k; start = token.start; }
         if (state == Phase.Done) { return Err(JsonError.UnexpectedToken); }
         if (state == Phase.Colon) {
             if (k != Kind.Colon) { return Err(JsonError.UnexpectedToken); }
@@ -266,7 +268,7 @@ Result<Kind, JsonError> validate(slice<u8> bytes) {
                 return Err(JsonError.UnexpectedToken);
             }
             if (k == Kind.ObjectStart || k == Kind.ArrayStart) {
-                if (depth >= stack.len) { return Err(JsonError.DepthLimit); }
+                if (depth >= stack.len || (!whole && depth >= 63)) { return Err(JsonError.DepthLimit); }
                 if (k == Kind.ArrayStart) {
                     stack[depth] = 93;
                     state = Phase.FirstItem;
@@ -288,5 +290,251 @@ Result<Kind, JsonError> validate(slice<u8> bytes) {
         }
     }
     if (state != Phase.Done) { return Err(JsonError.UnexpectedEnd); }
-    return Ok(root);
+    return Ok(Token{kind: root, start: start, end: offset});
+}
+
+// Validate exactly one complete JSON value and return its first token kind.
+// Arrays and objects can nest up to 64 levels. Duplicate names are accepted.
+pub #pure #terminates
+Result<Kind, JsonError> validate(slice<u8> bytes) {
+    Token root = scan(bytes, 0, true)?;
+    return Ok(root.kind);
+}
+
+pub struct Member {
+    usize key_start;
+    usize key_end;
+    Kind kind;
+    usize start;
+    usize end;
+    usize next;
+    bool done;
+};
+
+pub struct Element {
+    Kind kind;
+    usize start;
+    usize end;
+    usize next;
+    bool done;
+};
+
+// The cursor points at the opening delimiter or a separator. Requiring the
+// comma itself lets us distinguish a trailing comma from an empty container.
+#pure #terminates
+Result<Token, JsonError> first_token(slice<u8> bytes, usize offset, Kind open, Kind close) {
+    Token marker = next(bytes, offset)?;
+    if (marker.kind == close) { return Ok(marker); }
+    if (marker.kind == Kind.End) { return Err(JsonError.UnexpectedEnd); }
+    if (marker.kind != open && marker.kind != Kind.Comma) { return Err(JsonError.UnexpectedToken); }
+    Token first = next(bytes, marker.end)?;
+    if (first.kind == Kind.End) { return Err(JsonError.UnexpectedEnd); }
+    if (first.kind == close && marker.kind == Kind.Comma) { return Err(JsonError.UnexpectedToken); }
+    return Ok(first);
+}
+
+#pure #terminates
+Result<usize, JsonError> separator(slice<u8> bytes, usize offset, Kind close) {
+    Token marker = next(bytes, offset)?;
+    if (marker.kind == Kind.End) { return Err(JsonError.UnexpectedEnd); }
+    if (marker.kind != close && marker.kind != Kind.Comma) { return Err(JsonError.UnexpectedToken); }
+    return Ok(marker.start);
+}
+
+// Read a member at the object's opening brace or a previous member's next
+// offset. The key range includes quotes. The value range includes nested
+// content. A closing brace yields done with next just past that brace.
+pub #pure #terminates
+Result<Member, JsonError> member(slice<u8> bytes, usize offset) {
+    Token key = first_token(bytes, offset, Kind.ObjectStart, Kind.ObjectEnd)?;
+    if (key.kind == Kind.ObjectEnd) {
+        usize at = key.start;
+        return Ok(Member{key_start: at, key_end: at, kind: Kind.End,
+            start: at, end: at, next: key.end, done: true});
+    }
+    if (key.kind != Kind.String) { return Err(JsonError.UnexpectedToken); }
+    Token colon = next(bytes, key.end)?;
+    if (colon.kind == Kind.End) { return Err(JsonError.UnexpectedEnd); }
+    if (colon.kind != Kind.Colon) { return Err(JsonError.UnexpectedToken); }
+    Token value = scan(bytes, colon.end, false)?;
+    usize boundary = separator(bytes, value.end, Kind.ObjectEnd)?;
+    return Ok(Member{key_start: key.start, key_end: key.end, kind: value.kind,
+        start: value.start, end: value.end, next: boundary, done: false});
+}
+
+// Start at the opening bracket, then advance by next until done is true.
+pub #pure #terminates
+Result<Element, JsonError> element(slice<u8> bytes, usize offset) {
+    Token first = first_token(bytes, offset, Kind.ArrayStart, Kind.ArrayEnd)?;
+    if (first.kind == Kind.ArrayEnd) {
+        return Ok(Element{kind: Kind.End, start: first.start, end: first.start,
+            next: first.end, done: true});
+    }
+    Token value = scan(bytes, first.start, false)?;
+    usize boundary = separator(bytes, value.end, Kind.ArrayEnd)?;
+    return Ok(Element{kind: value.kind, start: value.start, end: value.end, next: boundary, done: false});
+}
+
+// Conversion follows validation. Raw UTF-8 bytes can be copied verbatim.
+// A backslash escape produces at most four UTF-8 bytes.
+struct Chunk {
+    usize after;
+    usize width;
+    u8 a;
+    u8 b;
+    u8 c;
+    u8 d;
+};
+
+#pure #terminates
+u8 nibble(u8 c) {
+    if (c >= 97) { return c - 87; }
+    if (c >= 65) { return c - 55; }
+    if (c >= 48) { return c - 48; }
+    return 0;
+}
+
+#pure #terminates
+u32 combine_hex(u8 a, u8 b, u8 c, u8 d) {
+    u32 upper = cast<u32>(a) * 16 + cast<u32>(b);
+    return (upper * 16 + cast<u32>(c)) * 16 + cast<u32>(d);
+}
+
+#pure #terminates
+u32 unit_value(slice<u8> bytes, usize i)
+    #requires(i <= bytes.len && bytes.len - i >= 4)
+{
+    u8 a = nibble(bytes[i]);
+    return combine_hex(a, nibble(bytes[i + 1]), nibble(bytes[i + 2]), nibble(bytes[i + 3]));
+}
+
+#pure #terminates
+u8 simple_escape(u8 c) {
+    if (c == 98) { return 8; }
+    if (c == 102) { return 12; }
+    if (c == 110) { return 10; }
+    if (c == 114) { return 13; }
+    if (c == 116) { return 9; }
+    return c;
+}
+
+#pure #terminates
+u8 continuation_byte(u32 value) {
+    return cast<u8>(128 + value % 64);
+}
+
+#pure #terminates
+Chunk encode(u32 value, usize after) {
+    if (value < 128) {
+        return Chunk{after: after, width: 1, a: cast<u8>(value), b: 0, c: 0, d: 0};
+    }
+    u8 low = continuation_byte(value);
+    if (value < 2048) {
+        return Chunk{after: after, width: 2, a: cast<u8>(192 + (value / 64) % 32),
+            b: low, c: 0, d: 0};
+    }
+    u8 middle = continuation_byte(value / 64);
+    if (value < 65536) {
+        return Chunk{after: after, width: 3, a: cast<u8>(224 + (value / 4096) % 16),
+            b: middle, c: low, d: 0};
+    }
+    return Chunk{after: after, width: 4, a: cast<u8>(240 + (value / 262144) % 8),
+        b: continuation_byte(value / 4096), c: middle, d: low};
+}
+
+// Each validated surrogate contributes its low ten bits.
+#pure #terminates
+u32 pair_value(u16 first, u16 second) {
+    u32 high = cast<u32>(first) * 1024;
+    return 65536 + high + cast<u32>(second);
+}
+
+#pure #terminates
+Result<Chunk, JsonError> chunk(slice<u8> bytes, usize i) {
+    if (i >= bytes.len) { return Err(JsonError.InvalidOffset); }
+    if (bytes[i] != 92) {
+        return Ok(Chunk{after: i + 1, width: 1, a: bytes[i], b: 0, c: 0, d: 0});
+    }
+    usize after = escape(bytes, i)?;
+    if (after <= i || after > bytes.len) { return Err(JsonError.InvalidOffset); }
+    usize size = after - i;
+    if (size == 2) {
+        return Ok(Chunk{after: after, width: 1, a: simple_escape(bytes[i + 1]), b: 0, c: 0, d: 0});
+    }
+    if (size < 6) { return Err(JsonError.InvalidEscape); }
+    u32 first = unit_value(bytes, i + 2);
+    if (size == 6) { return Ok(encode(first, after)); }
+    if (size != 12) { return Err(JsonError.InvalidSurrogate); }
+    u32 second = unit_value(bytes, i + 8);
+    return Ok(encode(pair_value(cast<u16>(first % 1024), cast<u16>(second % 1024)), after));
+}
+
+struct StringInfo {
+    usize start;
+    usize end;
+    usize length;
+};
+
+#pure #terminates
+Result<StringInfo, JsonError> string_info(slice<u8> bytes, usize offset) {
+    Token token = next(bytes, offset)?;
+    if (token.kind == Kind.End) { return Err(JsonError.UnexpectedEnd); }
+    if (token.kind != Kind.String) { return Err(JsonError.UnexpectedToken); }
+    usize a = token.start;
+    usize b = token.end;
+    if (a >= b || b > bytes.len || b - a < 2) { return Err(JsonError.InvalidOffset); }
+    usize start = a + 1;
+    usize end = b - 1;
+    usize i = start;
+    usize length = 0;
+    while (i < end)
+        #invariant(length <= i && i <= end)
+        #decreases(end - i)
+    {
+        Chunk part = chunk(bytes, i)?;
+        usize after = part.after;
+        usize width = part.width;
+        if (after <= i || after > end || width > after - i) { return Err(JsonError.InvalidOffset); }
+        length = length + width;
+        i = after;
+    }
+    return Ok(StringInfo{start: start, end: end, length: length});
+}
+
+// Return the exact number of UTF-8 bytes needed for one string token.
+// The offset follows next's whitespace rules. No terminator is counted.
+pub #pure #terminates
+Result<usize, JsonError> decoded_length(slice<u8> bytes, usize offset) {
+    StringInfo info = string_info(bytes, offset)?;
+    return Ok(info.length);
+}
+
+// Decode a string token into the caller's output buffer. Validate every
+// escape and check total capacity before modifying the first byte.
+pub #effects(external_write) #noalloc #noblock #terminates
+Result<usize, JsonError> decode_string(slice<u8> bytes, usize offset, slice_mut<u8> out) {
+    StringInfo info = string_info(bytes, offset)?;
+    if (info.length > out.len) { return Err(JsonError.OutputTooSmall); }
+    usize i = info.start;
+    usize end = info.end;
+    if (i > end) { return Err(JsonError.InvalidOffset); }
+    usize pos = 0;
+    while (i < end)
+        #invariant(i <= end && pos <= out.len)
+        #decreases(end - i)
+    {
+        Chunk part = chunk(bytes, i)?;
+        usize after = part.after;
+        usize width = part.width;
+        if (after <= i || after > end || width < 1 || width > 4 || width > out.len - pos) {
+            return Err(JsonError.InvalidOffset);
+        }
+        out[pos] = part.a;
+        if (width >= 2) { out[pos + 1] = part.b; }
+        if (width >= 3) { out[pos + 2] = part.c; }
+        if (width >= 4) { out[pos + 3] = part.d; }
+        pos = pos + width;
+        i = after;
+    }
+    return Ok(pos);
 }

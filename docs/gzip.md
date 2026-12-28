@@ -1,0 +1,82 @@
+# Deterministic gzip writer
+
+[tools/gzip.c100](../tools/gzip.c100) writes one gzip member for a regular
+input file. The distribution builder uses it to compress a completed tar
+archive. The writer treats the input as bytes, so it also works on other
+files. Identical input bytes give identical output regardless of filename,
+timestamps, time zone or optimization level.
+
+## Standalone use
+
+From the trusted checkout root, use the stage-zero compiler and Clang.
+
+```sh
+build/c100 build tools/gzip.c100 --host tools/gzip_host.c --opt 2 -o build/gzip
+build/gzip README.md build/readme.gz
+```
+
+The command takes exactly two paths. The input must be a regular file of
+at most 256 MiB. The output must be a **new** path in an existing directory.
+A successful run is silent and exits with status 0. Usage, size, index
+or I/O errors return 2. Running the C100 program without its explicit
+host also returns 2.
+
+The adapter stages output privately in the destination directory. After
+flushing, syncing and closing the completed stream, it creates the requested
+name with a hard link. This requires a local filesystem supporting hard
+links. If another process creates that name first, its file survives and
+the writer reports failure. Normal failure, SIGINT, SIGTERM and SIGHUP
+remove the private temporary name. A forced kill can leave a
+`.c100-gzip-*` file. The distribution builder controls the separate step
+of replacing a published archive.
+
+## Compression format
+
+The C100 code writes the [RFC 1952 gzip](https://www.rfc-editor.org/rfc/rfc1952)
+header with method 8, zero flags and timestamp, zero extra flags and OS
+255. It emits one final [RFC 1951 DEFLATE](https://www.rfc-editor.org/rfc/rfc1951)
+block with fixed Huffman codes.
+
+- A three-byte hash selects a chain of previous positions. The greedy
+  matcher compares up to eight candidates from the last 32,768 bytes.
+  It accepts exact matches of 3 through 258 bytes and allows overlap.
+  Ties keep the nearest match. Every consumed position with three bytes
+  of lookahead enters the history.
+- Fixed codes are reversed once for the low-bit-first accumulator. The
+  length and distance ranges determine how many extra bits follow each
+  symbol. An end-of-block symbol and zero padding finish the block.
+- The writer computes CRC-32 with reflected polynomial `0xedb88320`.
+  A byte XOR table and four byte lanes keep the arithmetic within the
+  checked scalar seed language. The trailer stores the complemented CRC
+  and original size in little-endian order.
+
+Fixed codes avoid building a per-input tree. Some inputs can expand,
+especially random data. A literal costs at most nine bits. A three-byte
+match takes at most 25 bits and longer matches take at most 31 bits. The
+adapter bounds output to `n + floor(n / 8) + 32` bytes including framing.
+
+## Trust boundary and tests
+
+The [native adapter](../tools/gzip_host.c) holds an input snapshot and
+166,000 zero-initialized signed 32-bit scratch words. Its six
+[host services](../runtime/host.h) expose the input size, indexed byte
+reads, scratch reads and writes, byte output and completion. The compiler
+selects this service list for the exact argument `--host tools/gzip_host.c`.
+The writer uses no compression library, subprocess, Python or external
+gzip command. Its entire input must fit in memory. It does not implement
+a streaming input interface, dynamic Huffman blocks or decompression.
+
+```sh
+python3 tools/test_gzip.py build/c100
+python3 tools/test_gzip.py build/c100 --full-limit
+build/stage3 check tools/gzip.c100
+```
+
+The stage-three check requires a completed bootstrap. The [test suite](../tools/test_gzip.py)
+compares output bytes at both optimization levels and independently
+decodes the gzip member and raw DEFLATE block with Python's standard
+library. It covers random inputs, code boundaries, overlapping matches,
+tar contents, host bounds, write failures, interrupts and competing
+publishers. The default run rejects a sparse file one byte above the
+limit. The slower `--full-limit` run also compresses a 256 MiB zero-filled
+file and checks every decompressed byte.

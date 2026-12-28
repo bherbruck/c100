@@ -111,6 +111,11 @@ static void run_vm(VM *vm, Function *fn, const uint64_t *in) {
     }
 }
 
+Outcome evaluate_tool_bytes(Node *function, const unsigned char *data, size_t size,
+                            uint64_t fuel, ToolIO *tool) {
+    return evaluate_tool_buffer(function,data,size,0,fuel,tool);
+}
+
 Outcome evaluate(Context *c, Node *function, const uint64_t *args, uint64_t fuel) {
     return evaluate_tool(c,function,args,fuel,NULL);
 }
@@ -151,21 +156,25 @@ Outcome evaluate_tool(Context *c, Node *function, const uint64_t *args, uint64_t
 
 /* Private entry for an installed tool reading one bounded, borrowed input.
  * The ordinary scalar evaluate APIs never accept pointers from callers. */
-Outcome evaluate_tool_bytes(Node *function, const unsigned char *data, size_t size,
-                            uint64_t fuel, ToolIO *tool) {
+Outcome evaluate_tool_buffer(Node *function, const unsigned char *data, size_t size,
+                             size_t scratch, uint64_t fuel, ToolIO *tool) {
     Outcome failed = {.trap=-1};
     if (!function || !data || !tool || size>2000000 || function->flags || function->clauses ||
-        !function->params || function->params->next || !function->codegen ||
+        !function->params || scratch>65536 || !function->codegen ||
         strcmp(function->type->elem->name,"i32")) return failed;
     Type *t = function->params->type;
     Function *fn = function->codegen;
+    Node *second = function->params->next;
     if (t->kind!=TY_SLICE || (t->flags & F_MUT) || strcmp(t->elem->name,"u8") ||
-        fn->input!=3 || fn->result!=1) return failed;
-    uint64_t *cells = calloc(size ? size : 1,sizeof *cells);
+        fn->input!=(scratch ? 5u : 3u) || fn->result!=1 || !!second!=!!scratch) return failed;
+    if (second && (second->next || second->type->kind!=TY_SLICE || !(second->type->flags & F_MUT) ||
+                   strcmp(second->type->elem->name,"u8"))) return failed;
+    /* Only the installed protocol tool gets this fresh, disjoint work area. */
+    uint64_t *cells = calloc(size+scratch+1,sizeof *cells);
     if (!cells) return failed;
     for (size_t i=0; i<size; ++i) cells[i] = data[i];
-    uint64_t args[] = {(uintptr_t)cells,size};
-    Outcome out = evaluate_cells(fn,args,2,fuel,tool);
+    uint64_t args[] = {(uintptr_t)cells,size,(uintptr_t)(cells+size+1),scratch};
+    Outcome out = evaluate_cells(fn,args,scratch ? 4 : 2,fuel,tool);
     free(cells);
     return out;
 }

@@ -24,9 +24,19 @@ void c100_host_init(int argc, char **argv);
     X(io_compare_stages, 2, (int, int))         \
     X(io_publish_stage,  1, (int))
 
+/* Only bounded byte and scratch storage for tools/gzip.c100. */
+#define C100_GZIP_SERVICES(X)                  \
+    X(io_gz_size,   0, (void))                 \
+    X(io_gz_byte,   1, (int))                  \
+    X(io_gz_get,    1, (int))                  \
+    X(io_gz_set,    2, (int, int))             \
+    X(io_gz_write,  1, (int))                  \
+    X(io_gz_finish, 0, (void))
+
 #define C100_HOST_DECL(name, arity, args) int name args;
 C100_HOST_SERVICES(C100_HOST_DECL)
 C100_BUILD_SERVICES(C100_HOST_DECL)
+C100_GZIP_SERVICES(C100_HOST_DECL)
 #undef C100_HOST_DECL
 
 #endif

@@ -1,0 +1,192 @@
+module mcp;
+import std.json;
+
+// The installed interpreter lends each request an immutable line and a
+// private 4096-byte decoding buffer. Only the final verdict can start a
+// compiler query. The input program never receives these host services.
+i32 io_clear() { return 0; }
+i32 io_byte(i32 byte) { return 0; }
+i32 io_symbol() { return 0; }
+i32 io_store(i32 slot) { return 0; }
+i32 io_id(i32 begin, i32 end) { return 0; }
+
+// Interned wire spellings, shared with bootstrap/mcp.c.
+const i32 RPC = 1;
+const i32 VERSION = 2;
+const i32 METHOD = 3;
+const i32 ID = 4;
+const i32 PARAMS = 5;
+const i32 NAME = 6;
+const i32 ARGUMENTS = 7;
+const i32 FILE = 8;
+const i32 QUERY = 9;
+const i32 TARGET = 10;
+const i32 INIT = 11;
+const i32 PING = 12;
+const i32 LIST = 13;
+const i32 CALL = 14;
+const i32 CHECK = 15;
+const i32 PROVE = 16;
+const i32 INDEX = 17;
+const i32 SEARCH = 18;
+const i32 DESCRIBE = 19;
+const i32 EXAMPLES = 20;
+const i32 CAPABILITIES = 21;
+
+// Request verdicts. Success returns the selected operation, a notification
+// returns zero. Unknown names cannot become arbitrary driver commands.
+const i32 PARSE_ERROR = 1;
+const i32 INVALID = 2;
+const i32 NO_METHOD = 3;
+const i32 BAD_PARAMS = 4;
+
+bool unpack(slice<u8> data, usize start, slice_mut<u8> scratch) {
+    match (json.decode_string(data, start, scratch)) {
+        Err(e) => { return false; }
+        Ok(n) => {
+            if (io_clear() != 0) { return false; }
+            usize i = 0;
+            while (i < n) {
+                if (io_byte(cast<i32>(scratch[i])) != 0) { return false; }
+                i = i + 1;
+            }
+            return true;
+        }
+    }
+}
+
+i32 symbol(slice<u8> data, usize first, slice_mut<u8> scratch) {
+    if (!unpack(data, first, scratch)) { return -1; }
+    return io_symbol();
+}
+
+// Only a string or integer can be an MCP request ID. The adapter echoes
+// the original validated JSON spelling so large integer IDs remain exact.
+bool request_id(slice<u8> data, json.Member item) {
+    if (item.kind == json.Kind.Number) {
+        usize i = item.start;
+        if (data[i] == 45) { i = i + 1; }
+        while (i < item.end) {
+            if (data[i] < 48 || data[i] > 57) { return false; }
+            i = i + 1;
+        }
+    } else {
+        if (item.kind != json.Kind.String) { return false; }
+    }
+    return io_id(cast<i32>(item.start), cast<i32>(item.end)) == 0;
+}
+
+i32 primary(i32 which) {
+    if (which == CHECK || which == PROVE || which == INDEX) { return FILE; }
+    if (which == SEARCH) { return QUERY; }
+    if (which == DESCRIBE || which == EXAMPLES) { return ID; }
+    return 0;
+}
+
+i32 arguments(slice<u8> data, usize pos, i32 which, slice_mut<u8> scratch) {
+    i32 field = primary(which);
+    bool supplied = false;
+    bool target = false;
+    while (pos < data.len) {
+        match (json.member(data, pos)) {
+            Err(e) => { return BAD_PARAMS; }
+            Ok(m) => {
+                if (m.done) {
+                    if (field != 0 && !supplied) { return BAD_PARAMS; }
+                    return which;
+                }
+                pos = m.next;
+                i32 key = symbol(data, m.key_start, scratch);
+                if (m.kind != json.Kind.String || !unpack(data, m.start, scratch)) {
+                    return BAD_PARAMS;
+                }
+                if (key == TARGET && which >= SEARCH && !target) {
+                    target = true;
+                    if (io_store(2) != 0) { return BAD_PARAMS; }
+                    continue;
+                }
+                if (key != field || field == 0 || supplied || io_store(1) != 0) {
+                    return BAD_PARAMS;
+                }
+                supplied = true;
+            }
+        }
+    }
+    return BAD_PARAMS;
+}
+
+i32 tool_call(slice<u8> data, usize pos, slice_mut<u8> scratch) {
+    i32 which = 0;
+    usize args = data.len;
+    while (pos < data.len) {
+        match (json.member(data, pos)) {
+            Err(e) => { return BAD_PARAMS; }
+            Ok(m) => {
+                if (m.done) { break; }
+                pos = m.next;
+                i32 key = symbol(data, m.key_start, scratch);
+                if (key == NAME) {
+                    if (which != 0 || m.kind != json.Kind.String) { return BAD_PARAMS; }
+                    which = symbol(data, m.start, scratch);
+                    if (which < CHECK || which > CAPABILITIES) { return BAD_PARAMS; }
+                }
+                if (key == ARGUMENTS) {
+                    if (args != data.len || m.kind != json.Kind.ObjectStart) { return BAD_PARAMS; }
+                    args = m.start;
+                }
+            }
+        }
+    }
+    if (which == 0) { return BAD_PARAMS; }
+    if (args < data.len) { return arguments(data, args, which, scratch); }
+    if (which == CAPABILITIES) { return which; }
+    return BAD_PARAMS;
+}
+
+i32 process(slice<u8> data, slice_mut<u8> scratch) {
+    match (json.validate(data)) {
+        Err(e) => { return PARSE_ERROR; }
+        Ok(kind) => { if (kind != json.Kind.ObjectStart) { return INVALID; } }
+    }
+    usize pos = 0;
+    usize params = data.len;
+    i32 method = -1;
+    bool version = false;
+    bool id = false;
+    bool has_params = false;
+    while (pos < data.len) {
+        match (json.member(data, pos)) {
+            Err(e) => { return INVALID; }
+            Ok(m) => {
+                if (m.done) { break; }
+                pos = m.next;
+                i32 key = symbol(data, m.key_start, scratch);
+                if (key == RPC) {
+                    if (version || m.kind != json.Kind.String ||
+                    symbol(data, m.start, scratch) != VERSION) { return INVALID; }
+                    version = true;
+                }
+                if (key == ID) {
+                    if (id || !request_id(data, m)) { return INVALID; }
+                    id = true;
+                }
+                if (key == METHOD) {
+                    if (method != -1 || m.kind != json.Kind.String) { return INVALID; }
+                    method = symbol(data, m.start, scratch);
+                }
+                if (key == PARAMS) {
+                    if (has_params) { return INVALID; }
+                    has_params = true;
+                    if (m.kind == json.Kind.ObjectStart) { params = m.start; }
+                }
+            }
+        }
+    }
+    if (!version || method < 0) { return INVALID; }
+    if (!id) { return 0; }
+    if (method == INIT || method == PING || method == LIST) { return method; }
+    if (method == CALL) { return tool_call(data, params, scratch); }
+    return NO_METHOD;
+}
+
+i32 main() { return 0; }

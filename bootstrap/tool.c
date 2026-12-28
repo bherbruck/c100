@@ -22,15 +22,21 @@ static bool bind_tool(Context *ctx, Program *p, const ToolService *api, ToolIO *
     return true;
 }
 
-int run_tool(Context *ctx, const char *relative, const ToolService *api, ToolIO *io) {
+Program *load_tool(Context *ctx, const char *relative, const ToolService *api, ToolIO *io) {
     Options opts = {.file=sibling(ctx,relative),.executable=true,.host=relative,.timeout=-1};
-    if (!opts.file) return 2;
+    if (!opts.file) return NULL;
     Program *program = compile(ctx,&opts,NULL);
     if (!program || !program->entry || program->tasks || !bind_tool(ctx,program,api,io)) {
         print_diagnostics(ctx,false);
         fprintf(stderr,"c100: invalid installed tool %s\n",relative);
-        return 2;
+        return NULL;
     }
+    return program;
+}
+
+int run_tool(Context *ctx, const char *relative, const ToolService *api, ToolIO *io) {
+    Program *program = load_tool(ctx,relative,api,io);
+    if (!program) return 2;
     Outcome out = evaluate_tool(ctx,program->entry->decl,NULL,UINT64_C(4000000000),io);
     if (out.trap || out.value>2) {
         fprintf(stderr,"c100: %s failed or exceeded its resource limit\n",relative);

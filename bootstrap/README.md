@@ -7,7 +7,7 @@ Run `sh bootstrap/stage0.sh` or `make` at the repository root. The build compile
 | Command after `build/c100` | Purpose |
 | --- | --- |
 | `rebuild` | [Incrementally rebuild stage zero](../docs/rebuild.md) from the source root |
-| `package` | Write a deterministic tar archive with all four compiler stages and sources |
+| `package [--gzip]` | Write a deterministic tar with all four stages and sources. [Compression](../docs/gzip.md) requires a trusted installation and Clang |
 | `bootstrap` | Build stages 1–3 from a trusted checkout and compare the last two executables |
 | `check FILE [--json]` | Check a library or executable including mandatory proofs |
 | `build FILE -o PATH [--opt 0\|2]` | Emit textual LLVM IR, compile and link. Default optimization is 0 |
@@ -34,7 +34,7 @@ Run `sh bootstrap/stage0.sh` or `make` at the repository root. The build compile
 | `doc FILE` | Run the [C100 Markdown generator](../tools/doc.c100) on checked declarations |
 | `status [FILE]` | Report target and ABI information or the current source index |
 | `search TEXT`, `describe ID`, `examples ID`, `capabilities` | [Discover installed public APIs](../docs/discovery.md) with optional `--target TRIPLE` and `--json` |
-| `lsp` and `mcp [ROOT]` | Start a stdio language server or read-only agent service |
+| `lsp` and `mcp [ROOT]` | Start the Python language server or [C100 agent service](../docs/mcp.md) over stdio |
 
 Imports map `a.b` to `a/b.c100` under the root file's directory. Use `--root DIR` with check, build, run, prove, index, watch or live to set a different import root. Each module has one source. Imports that resolve outside that directory, name mismatches, cycles and duplicate qualifiers are rejected. Access public imports using the final module component.
 

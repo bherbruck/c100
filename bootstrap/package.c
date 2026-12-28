@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "tool.h"
 #include <fcntl.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -133,7 +134,33 @@ static bool fixed_point(Archive *a) {
     return true;
 }
 
-int package_tool(Context *ctx) {
+/* Compression builds and runs code from the trusted installation, just
+ * like bootstrap. The user-visible file changes only after the helper
+ * exits successfully with a complete, private output. */
+static bool compress_archive(char *tar) {
+    char exe[PATH_MAX], local[PATH_MAX];
+    if (!realpath("/proc/self/exe",exe) || !realpath("build/c100",local) || strcmp(exe,local)) {
+        fputs("c100: run build/c100 package --gzip from its trusted source root\n",stderr);
+        return false;
+    }
+    char tmp[] = "build/.package-gzip-XXXXXX";
+    if (!mkdtemp(tmp)) return false;
+    char tool[128], output[128];
+    snprintf(tool,sizeof tool,"%s/writer",tmp);
+    snprintf(output,sizeof output,"%s/packed",tmp);
+    char *build[] = {exe,"build","tools/gzip.c100","--host","tools/gzip_host.c",
+                     "--opt","2","-o",tool,NULL};
+    char *run[] = {tool,tar,output,NULL};
+    struct stat st;
+    bool ok = !spawn_tool(build) && !spawn_tool(run) && !lstat(output,&st) &&
+        S_ISREG(st.st_mode) && st.st_size>=20 && !rename(output,OUTPUT ".gz");
+    unlink(output);
+    unlink(tool);
+    rmdir(tmp);
+    return ok;
+}
+
+int package_tool(Context *ctx, bool gzip) {
     static const ToolService api[] = {
         [MANIFEST]={"io_manifest",1}, [OPEN]={"io_open",2}, [NAME_BYTE]={"io_name",1},
         [WRITE]={"io_write",1}, [COPY]={"io_copy",0}, {0}
@@ -157,11 +184,13 @@ int package_tool(Context *ctx) {
     int status = run_tool(ctx,"../tools/package.c100",api,&io);
     if (a.source) { fclose(a.source); a.failed = true; }
     if (!status && !a.failed && !fixed_point(&a)) a.failed = true;
-    if (fclose(a.output) || status || a.failed || a.required!=255 || rename(tmp,OUTPUT)) {
+    ok = !fclose(a.output) && !status && !a.failed && a.required==255;
+    if (ok) ok = gzip ? compress_archive(tmp) : !rename(tmp,OUTPUT);
+    if (gzip || !ok) unlink(tmp);
+    if (!ok) {
         fputs("c100 package: invalid manifest, incomplete stages or archive failure\n",stderr);
-        unlink(tmp);
         return 2;
     }
-    puts(OUTPUT);
+    puts(gzip ? OUTPUT ".gz" : OUTPUT);
     return 0;
 }

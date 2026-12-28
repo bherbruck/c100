@@ -38,8 +38,9 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 
 [seed.c100](seed.c100) is the complete self-hosted compiler source. The profile covers every feature used by that source.
 
-- Dotted module names, offline project imports and a required root `i32 main()`. A module can export functions and scalar constants with `pub`. Only the root entry starts the program.
-- The scalar types `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize` and `bool` for constants, locals, parameters and return values. Top-level constants accept decimal or boolean literals. Only signed literals may have a leading minus.
+- Dotted module names, offline project imports and a required root `i32 main()`. A module can export functions, scalar constants, enums and type aliases with `pub`. Only the root entry starts the program.
+- The scalar types `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize` and `bool` for constants, locals, parameters and return values. Top-level constants accept decimal or boolean literals and enum members. Only signed literals may have a leading minus.
+- Nominal enums, named scalar aliases, qualified members and equality tests.
 - Named parameters, forward calls, mutual recursion and `void` functions.
 - Named thin function aliases with scalar parameters and a scalar or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
 - Initialized locals with explicit scalar types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
@@ -138,6 +139,37 @@ A false precondition traps with `T0004`, a false postcondition with `T0005`
 and a failed body `#check` with `T0003`. Arithmetic traps retain their own
 code and expression span. Replaced host stubs cannot carry contracts.
 
+## Nominal enums
+
+Each enum declaration creates a distinct scalar type. Its members are
+stored as unsigned 32-bit ordinals starting at zero in declaration order.
+Only values of the same enum can be compared with `==` or `!=`.
+Arithmetic, ordering, integer conversions and explicit ordinal assignments
+are rejected. Each enum needs at least one member and each name must be
+unique within that enum.
+
+A type alias shares the identity of its target. The compiler resolves
+forward references to enums and aliases before checking ordinary function
+signatures. For example, both member selections below denote the same value.
+
+```c
+module lights;
+type Signal = Light;
+enum Light { Red, Green, Amber };
+const Signal START = Light.Red;
+i32 main() {
+    #check(START == Signal.Red);
+    return 0;
+}
+```
+
+The [traffic light example](../examples/seed_enums.c100) uses a callback
+with a postcondition that compares two enum values. The compiler itself
+uses the `Phase` enum to select each pass over the modules.
+
+    build/stage2 build examples/seed_enums.c100 -o build/seed-enums
+    build/seed-enums
+
 ## Offline project imports
 
 The compiler looks for `import numbers.step;` at `numbers/step.c100`
@@ -170,7 +202,9 @@ i32 main() { return step.next(40) + step.UNIT; }
 
 The example exits with status 42. The final module component, `step`,
 is the only qualifier the import introduces. `step.add` is private.
-Aliases stay local to their declaring module. Imported function signatures
+An exported `pub enum Color { Red, Green };` in that module would make
+`step.Color` and `step.Color.Red` visible to importers. A `pub type` alias
+can also expose a type under a second name. Imported function signatures
 retain their defining types, predicates and checked effect bounds.
 
 Each file must declare the requested module name. The seed visits shared
@@ -203,7 +237,9 @@ i32 main() { return apply(next); }
 
 Callback parameter names are optional. Contracts compare each predicate
 in source order, matching parameters by position and constants by their
-declarations. The selected function checks its own guards at runtime.
+declarations. Enum selectors in a guard must use the same type and import
+bindings, even when a different alias would produce the same value. The
+selected function checks its own guards at runtime.
 The compiler emits typed C function pointers and evaluates the callee
 before its arguments, each once from left to right. A callback cannot be
 cast, compared or used in arithmetic.
@@ -243,13 +279,14 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_widths.py
     python3 tools/test_seed_wide.py
     python3 tools/test_seed_modules.py
+    python3 tools/test_seed_enums.py
     python3 tools/test_seed_sanitize.py
 
 ## Implementation limits
 
 The scanner validates UTF-8 and records byte spans in indexed buffers. The
-parser collects callback aliases before function signatures, then checks
-bodies and contracts. It resolves names, tracks fallthrough and builds each
+parser collects enum and alias names, resolves aliases, collects ordinary
+declarations and finally checks bodies and contracts. It resolves names, tracks fallthrough and builds each
 expression in token-indexed buffers. It propagates operand types before
 emitting typed temporaries and branches in C. The seed accumulates decimal
 magnitudes in `u64`, checking each digit before multiplication. It emits
@@ -264,7 +301,8 @@ The profile accepts up to 1,024 source files, 128 import edges along one
 path and 2 MiB of source bytes across the project. The token budget is
 262,141 slots, including one separator between files. Relative import
 paths may use at most 4,095 bytes including the `.c100` extension. The
-compiler limits combined block and expression recursion to 128, parameters
+compiler limits unresolved alias chains to 128, combined block and
+expression recursion to 128, parameters
 to 64 and expression temporaries to 1,024 per function. It reports the first error using byte offsets. Integer overloads, inferred function signatures, rich diagnostics and library-only builds are outside this profile.
 
 ## Host boundary

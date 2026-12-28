@@ -1,4 +1,4 @@
-# Validating and tokenizing JSON from borrowed bytes
+# Reading JSON from borrowed bytes
 
 Import [std.json](../std/json.c100) to scan a UTF-8 byte slice without allocation or I/O. The [example](../examples/json_tokens.c100) counts tokens, checks the exact span of a decimal number and handles a truncated exponent.
 
@@ -30,6 +30,89 @@ An empty or unfinished document gives `UnexpectedEnd`. Lexical errors
 propagate from the tokenizer. The [document tests](../tools/test_json_document.py)
 exercise all sequences of up to four representative tokens, valid and
 mutated documents, Unicode and nesting limits.
+
+## Iterating objects and arrays
+
+A cursor is a byte offset into the original slice. To read an object, pass
+the offset of its opening brace to `json.member(bytes, offset)`. For an
+array, pass the opening bracket to `json.element(bytes, offset)`. Both skip
+leading JSON whitespace. Use the previous result's `next` for each new
+call. Stop when `done` is true.
+
+| Returned field | Meaning |
+| --- | --- |
+| `kind` | The first token kind of the value, such as `Kind.ArrayStart` or `Kind.Number` |
+| `start`, `end` | The complete value in `[start, end)`, including any nested contents and closing delimiter |
+| `key_start`, `key_end` | The raw key in `[key_start, key_end)`, including its quotes and escapes, for `Member` only |
+| `next` | The comma or closing delimiter after the current value |
+| `done` | True only when the reader consumes the closing delimiter |
+
+On the final call, `kind` is `Kind.End`, the ranges are empty at the closing
+delimiter, and `next` is just past that delimiter. An empty container gives
+this result on the first call. Pass `start` to a nested iterator to descend
+into a value. Keep the parent's `next` to resume after it. Keys are returned
+in source order, including duplicate keys.
+
+Each call checks the current entry, including the syntax of its entire
+value and the following separator. The comma stays at the cursor until the
+next call so a trailing comma can be rejected. Earlier bytes and later
+entries are outside that individual check. Use `validate` first to check
+the whole document, including the root kind and global nesting limit.
+An iterator reserves one of the 64 allowed container levels for the
+object or array it is reading.
+
+```c
+module count;
+import std.json;
+
+#pure #terminates
+Result<usize, json.JsonError> member_count(slice<u8> bytes) {
+    json.Kind root = json.validate(bytes)?;
+    if (root != json.Kind.ObjectStart) { return Err(json.JsonError.UnexpectedToken); }
+    usize cursor = 0;
+    usize count = 0;
+    while (cursor < bytes.len)
+        #invariant(count <= cursor && cursor <= bytes.len)
+        #decreases(bytes.len - cursor)
+    {
+        json.Member entry = json.member(bytes, cursor)?;
+        if (entry.done) { return Ok(count); }
+        usize after = entry.next;
+        if (after <= cursor || after > bytes.len) { return Err(json.JsonError.InvalidOffset); }
+        cursor = after;
+        count = count + 1;
+    }
+    return Err(json.JsonError.UnexpectedEnd);
+}
+```
+
+## Decoding a string into UTF-8
+
+`json.decoded_length(bytes, offset)` returns the exact number of decoded
+UTF-8 bytes. `json.decode_string(bytes, offset, out)` takes a caller-owned
+`slice_mut<u8>` and returns the number of bytes written. Both return
+`Result<usize, json.JsonError>` and consume one string at the requested
+offset after optional whitespace. Pass `key_start` for an object name or
+`start` for a string value.
+
+The decoder copies valid raw UTF-8, interprets the short escapes and
+combines each high-low surrogate pair into one scalar. For example,
+`"\uD83D\uDE03"` requires four bytes, `F0 9F 98 83` in hexadecimal.
+`"\u0000"` produces one zero byte. The decoder adds no terminator and
+performs no normalization. The caller should use the returned length.
+
+Malformed input gives the same lexical errors as `next`, including
+`InvalidEscape`, `InvalidUtf8` and `InvalidSurrogate`. A non-string token
+gives `UnexpectedToken` and missing input gives `UnexpectedEnd`. The full
+token is checked before capacity, so a malformed escape takes priority
+over `OutputTooSmall`. Errors leave the entire output unchanged. On success,
+only the written prefix changes.
+
+See the [nested member example](../examples/json_members.c100) for a key
+spelled with a Unicode escape and a string inside its array value. Run
+`python3 tools/test_json_members.py build/c100` to check spans, nesting,
+Unicode decoding and guard bytes in the interpreter, hosted executables
+and freestanding objects.
 
 ## Advancing the cursor
 

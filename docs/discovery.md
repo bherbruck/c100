@@ -4,7 +4,7 @@ The stage-zero compiler resolves the installed standard library and its
 examples locally. The CLI, language server and MCP server use the same
 [C100 query implementation](../tools/discover.c100). Run these commands
 after `sh bootstrap/stage0.sh` from the repository root. Command-line
-discovery runs without Python or Clang. The protocol servers use Python.
+discovery and [MCP](mcp.md) run without Python or Clang. LSP uses Python.
 
 ```sh
 build/c100 capabilities --json
@@ -138,9 +138,11 @@ for its stated contracts in the current compiler. Other functions report
 `unknown`. This distinction is separate from target availability. See
 [verification](verification.md) for the scope and limits of those claims.
 Capability metadata for the portable library describes its requirements.
-A leaf operation on a mutable slice can report `core` while retaining
+An operation on a mutable slice can report `core` while retaining
 its `external` effect. This rule requires an inferred and published
-external effect alone, with no calls, pointers, closures or arenas.
+external effect alone and excludes pointers, closures and arenas.
+Calls must resolve directly to synchronous functions with no inferred
+effects. This allows the JSON decoder to use pure helpers.
 A project function whose external effects do not identify a capability
 reports null. The compiler can also recognize cancellation as the only
 source of an external effect in an async body. This requires matching

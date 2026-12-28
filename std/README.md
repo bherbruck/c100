@@ -64,7 +64,8 @@ incrementally received prefix. It returns offsets and a separator. The
 [std.json](../docs/json.md) checks whole JSON documents and scans individual
 tokens. It validates UTF-8, escapes, number spelling and document structure.
 The [example](../examples/json_tokens.c100) validates an object and extracts
-the byte span of a number.
+the byte span of a number. The [member example](../examples/json_members.c100)
+iterates a document and decodes strings into caller-owned storage.
 
 ## Decoding UTF-8
 

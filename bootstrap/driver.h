@@ -1,6 +1,6 @@
 #ifndef C100_DRIVER_H
 #define C100_DRIVER_H
-#define C100_VERSION "0.8"
+#define C100_VERSION "0.9"
 #include "ir.h"
 typedef struct {
     const char *file, *root, *output, *opt, *host, *cache_dir;
@@ -23,6 +23,7 @@ Node *find_function(Context *, const char *);
 int invoke(Context *, Node *, int argc, char **argv, bool run);
 char *sibling(Context *, const char *);
 int bootstrap_tool(void);
+int spawn_tool(char **argv);
 int format_source(Context *, const char *);
 int adapter(const char *name, int argc, char **argv);
 #endif

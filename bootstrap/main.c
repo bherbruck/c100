@@ -164,7 +164,7 @@ int invoke(Context *c, Node *fn, int argc, char **argv, bool run) {
 
 static int usage(FILE *stream) {
     fputs("usage: c100 check FILE [--json] [--root DIR]\n"
-          "       c100 rebuild|bootstrap|package\n"
+          "       c100 rebuild|bootstrap|package [--gzip]\n"
           "       c100 build FILE -o PATH [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX | --stdin | --input-file [PATH]] ...\n"
@@ -176,7 +176,8 @@ static int usage(FILE *stream) {
           "       c100 eval|fuzz FILE FUNCTION ... | replay FILE WITNESS\n"
           "       c100 search|describe|examples|capabilities ...\n"
           "       c100 test [FILE | --lint | --stage 0|1|2|3]\n"
-          "       c100 fmt|doc|status|lsp|mcp ...\n", stream);
+          "       c100 mcp [ROOT]\n"
+          "       c100 fmt|doc|status|lsp ...\n", stream);
     return 2;
 }
 
@@ -207,9 +208,13 @@ static int driver(Context *c, int argc, char **argv) {
     if (EQS(cmd,"search") || EQS(cmd,"describe") || EQS(cmd,"examples") ||
         EQS(cmd,"capabilities") || EQS(cmd,"status")) return discovery_tool(c,argc,argv);
     if (EQS(cmd,"schedule")) return explore_tool(c,argc,argv);
-    if (EQS(cmd,"lsp") || EQS(cmd,"mcp")) return adapter(cmd, argc-2, argv+2);
+    if (EQS(cmd,"mcp")) return argc<=3 ? mcp_server(c,argc==3 ? argv[2] : ".") : usage(stderr);
+    if (EQS(cmd,"lsp")) return adapter(cmd, argc-2, argv+2);
     if (EQS(cmd,"rebuild")) return argc==2 ? rebuild_tool(c) : usage(stderr);
-    if (EQS(cmd,"package")) return argc==2 ? package_tool(c) : usage(stderr);
+    if (EQS(cmd,"package")) {
+        if (argc==2 || (argc==3 && EQS(argv[2],"--gzip"))) return package_tool(c,argc==3);
+        return usage(stderr);
+    }
     if (EQS(cmd,"bootstrap")) return argc==2 ? bootstrap_tool() : usage(stderr);
     if (argc < 3) return usage(stderr);
     bool build = EQS(cmd,"build"), proof = EQS(cmd,"prove"), run = EQS(cmd,"run");

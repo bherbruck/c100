@@ -1,0 +1,41 @@
+module json_members;
+import std.json;
+import std.mem;
+
+// Find the array under the first member and decode its second string.
+// The caller retains the original bytes throughout iteration.
+#noalloc #terminates
+Result<bool, json.JsonError> sample(slice<u8> bytes) {
+    json.Kind root = json.validate(bytes)?;
+    if (root != json.Kind.ObjectStart) { return Ok(false); }
+    json.Member first = json.member(bytes, 0)?;
+    if (first.done || first.kind != json.Kind.ArrayStart) { return Ok(false); }
+    u8[1] key = [0];
+    usize n = json.decode_string(bytes, first.key_start, view_mut(key, 0, key.len))?;
+    if (n != 1 || key[0] != 107) { return Ok(false); }
+
+    json.Element flag = json.element(bytes, first.start)?;
+    json.Element text = json.element(bytes, flag.next)?;
+    if (flag.kind != json.Kind.True || text.kind != json.Kind.String) { return Ok(false); }
+    usize size = json.decoded_length(bytes, text.start)?;
+    u8[4] face = [0, 0, 0, 0];
+    if (size != face.len) { return Ok(false); }
+    usize written = json.decode_string(bytes, text.start, view_mut(face, 0, face.len))?;
+    u8[4] expected = [240, 159, 152, 131];
+    return Ok(written == size && mem.equal(view(face, 0, face.len), view(expected, 0, 4)));
+}
+
+#terminates
+i32 main() {
+    // {"\u006b":[true,"\ud83d\ude03"],"x":-2}
+    u8[39] data = [
+        123, 34, 92, 117, 48, 48, 54, 98, 34, 58, 91, 116, 114, 117, 101, 44,
+        34, 92, 117, 100, 56, 51, 100, 92, 117, 100, 101, 48, 51, 34, 93, 44,
+        34, 120, 34, 58, 45, 50, 125
+    ];
+    match (sample(view(data, 0, data.len))) {
+        Ok(valid) => { if (!valid) { return 1; } }
+        Err(code) => { return 2; }
+    }
+    return 0;
+}

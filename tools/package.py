@@ -1,13 +1,12 @@
 """Package the checked local stages with their runtime and matching sources."""
 from pathlib import Path
 import gzip
-import shutil
 import subprocess
 import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.8-linux-x86_64"
+NAME = "c100-0.9-linux-x86_64"
 BUILD = ROOT / "build"
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
 
@@ -21,7 +20,7 @@ def main():
     files.extend(BUILD / name for name in BINS)
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
         tmp = Path(folder)
-        archive = tmp / (NAME + ".tar.gz")
+        archive = BUILD / (NAME + ".tar.gz")
         subprocess.run([BUILD / "c100", "package"], cwd=ROOT, check=True, timeout=30)
         plain = BUILD / (NAME + ".tar")
         # Independently check contents and metadata before compression.
@@ -37,9 +36,13 @@ def main():
                     file.parent == BUILD and file.suffix != ".o")
                 assert member.mode == (0o755 if executable else 0o644)
                 assert package.extractfile(member).read() == file.read_bytes(), member.name
-        with plain.open("rb") as source, archive.open("wb") as raw, gzip.GzipFile(
-                filename="", mode="wb", fileobj=raw, mtime=0) as stream:
-            shutil.copyfileobj(source, stream)
+        # Only C100 writes the compressed archive. Independently verify its
+        # decompressed bytes and require repeatable output from an extraction.
+        subprocess.run([BUILD / "c100", "package", "--gzip"], cwd=ROOT, check=True, timeout=90)
+        with gzip.open(archive, "rb") as packed, plain.open("rb") as source:
+            while block := source.read(65536):
+                assert packed.read(len(block)) == block
+            assert packed.read(1) == b""
         with tarfile.open(archive, "r:gz") as package:
             package.extractall(tmp, filter="data")
         install = tmp / NAME
@@ -70,6 +73,10 @@ def main():
             ["build/c100", "test", "examples/midpoint.c100"],
             ["build/c100", "test", "--lint"],
             ["build/c100", "package"],
+            ["build/c100", "package", "--gzip"],
+            ["build/c100", "run", "examples/json_members.c100"],
+            ["build/c100", "run", "examples/seed_enums.c100"],
+            ["build/stage3", "check", "examples/seed_enums.c100", "--json"],
             ["build/c100", "test", "--stage", "3"],
             ["build/c100", "schedule", "examples/async.c100", "answer"],
             ["build/c100", "build", "examples/stream.c100", "--async", "packet",
@@ -90,16 +97,18 @@ def main():
                        input=b"\x00", cwd=install, check=True, timeout=10)
         (install / "build/input").write_bytes(b"\0\0")
         subprocess.run(["build/packets", "build/input"], cwd=install, check=True, timeout=10)
+        reply = subprocess.check_output(["build/c100", "mcp"], cwd=install,
+                                        input=b'{"jsonrpc":"2.0","method":"ping","id":1}\n', timeout=15)
+        assert reply.strip()==b'{"jsonrpc":"2.0","id":1,"result":{}}'
         assert (install / "build/cold").read_bytes() == (install / "build/warm").read_bytes()
+        assert (install / "build" / archive.name).read_bytes() == archive.read_bytes()
         assert (install / "build" / plain.name).read_bytes() == plain.read_bytes()
         # Exercise both paths in the extracted toolchain after comparing
         # the exact archive. Rebuilding can change debug source paths.
         for _ in range(2):
             subprocess.run(["build/c100", "rebuild"], cwd=install, check=True, timeout=120)
         subprocess.run(["build/c100", "run", "examples/unicode.c100"], cwd=install, check=True, timeout=20)
-        destination = BUILD / archive.name
-        archive.replace(destination)
-        print(f"Verified {destination}")
+        print(f"Verified {archive}")
 
 
 if __name__ == "__main__":

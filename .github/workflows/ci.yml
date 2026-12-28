@@ -49,6 +49,13 @@ jobs:
           build/stage3 check tools/discover.c100 --json
           build/c100 check tools/schedule.c100 --json
           build/stage3 check tools/package.c100 --json
+          build/stage3 check tools/gzip.c100 --json
+          build/c100 check tools/mcp.c100 --json
+          reply=$(printf '%s\n' '{"jsonrpc":"2.0","method":"ping","id":1}' | build/c100 mcp)
+          [ "$reply" = '{"jsonrpc":"2.0","id":1,"result":{}}' ]
+          build/c100 run examples/json_members.c100
+          build/stage3 build examples/seed_enums.c100 -o build/seed-enums
+          build/seed-enums
           build/stage3 check tools/rebuild.c100 --json
           build/stage3 build examples/callback.c100 -o build/seed-callback
           result=0
@@ -89,3 +96,4 @@ jobs:
           build/c100 build examples/packets.c100 --async example --input-file -o build/packets
           build/packets build/incoming
           build/c100 package
+          build/c100 package --gzip

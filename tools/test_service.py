@@ -192,16 +192,21 @@ pub i32 predicate(bool a, bool b)
     assert direct["consumed"] == "inferred" and direct["effects"] == []
     assert direct["caller"] == "effects.direct" and direct["target"] == "effects.identity"
     assert direct["size"] == 8 and direct["callingConvention"] == "c100"
-    # Only a direct memory operation qualifies for the slice writer rule.
+    # A direct, checked pure helper is safe. An opaque callback stays unknown.
     src.write_text("""module caps;
 #effects(external) void change(slice_mut<u8> b) { if(b.len>0){ b[0]=0; } }
 #effects(external) void release(slice_mut<u8> b, own i32* p){free(p);}
 #effects(external) void forward(slice_mut<u8> b){change(b);}
 #effects(external) void noop(slice_mut<u8> b){}
+type Convert = fn(u8) -> u8 #pure;
+#pure u8 identity(u8 x){return x;}
+#effects(external) void direct(slice_mut<u8> b){if(b.len>0){b[0]=identity(b[0]);}}
+#effects(external) void indirect(slice_mut<u8> b, Convert f){if(b.len>0){b[0]=f(b[0]);}}
 """)
     api = json.loads(run("index", src))["api"]
     assert {e["id"]: e["capabilities"] for e in api} == {
-        "caps.change": ["core"], "caps.release": None, "caps.forward": None, "caps.noop": None
+        "caps.change": ["core"], "caps.release": None, "caps.forward": None, "caps.noop": None,
+        "caps.identity": ["core"], "caps.direct": ["core"], "caps.indirect": None
     }
     revisions = set()
     for mode, ty in [("shared", "i32*"), ("exclusive", "mut i32*")]:

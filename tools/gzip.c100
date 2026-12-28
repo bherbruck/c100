@@ -1,0 +1,252 @@
+module gzip;
+
+// Native builds replace only these six private scalar stubs. Ordinary
+// execution fails closed because no input is available.
+i32 io_gz_size() { return -1; }
+i32 io_gz_byte(i32 index) { return -1; }
+i32 io_gz_get(i32 index) { return -1; }
+i32 io_gz_set(i32 index, i32 value) { return -1; }
+i32 io_gz_write(i32 value) { return -1; }
+i32 io_gz_finish() { return 2; }
+
+// Offsets in a zero-initialized bank of 166000 i32 words.
+const i32 HEAD = 0;
+const i32 PREVIOUS = 65536;
+const i32 CODE = 98304;
+const i32 SCALE = 98624;
+const i32 XOR = 99328;
+const i32 CRC = 164864;
+const i32 WINDOW = 32768;
+const i32 PROBES = 8;
+
+void byte(i32 value) {
+    i32 ignored = io_gz_write(value);
+}
+
+// DEFLATE transmits Huffman codes most significant bit first inside a
+// little-endian bit stream. Store reversed codes and 2^width once.
+void assign(i32 symbol, i32 code, i32 scale) {
+    i32 reversed = 0;
+    i32 remaining = scale;
+    while (remaining > 1) {
+        reversed = reversed * 2 + code % 2;
+        code = code / 2;
+        remaining = remaining / 2;
+    }
+    i32 ignored = io_gz_set(CODE + symbol, reversed);
+    ignored = io_gz_set(SCALE + symbol, scale);
+}
+
+void fixed_codes() {
+    i32 i = 0;
+    while (i < 144) { assign(i, i + 48, 256); i = i + 1; }
+    while (i < 256) { assign(i, i + 256, 512); i = i + 1; }
+    while (i < 280) { assign(i, i - 256, 128); i = i + 1; }
+    while (i < 288) { assign(i, i - 88, 256); i = i + 1; }
+    // Reserve table slots 288..317 for the 30 valid distance codes.
+    while (i < 318) { assign(i, i - 288, 32); i = i + 1; }
+}
+
+// Return length * 32768 + distance - 1, or zero for a literal. Check
+// every byte of each candidate. Overlap is legal, including distance 1.
+i32 match_at(i32 pos, i32 limit, i32 head) {
+    i32 best = 2;
+    i32 distance = 0;
+    i32 candidate = io_gz_get(HEAD + head) - 1;
+    i32 tries = 0;
+    while (candidate >= 0 && pos - candidate <= WINDOW && tries < PROBES) {
+        if (io_gz_byte(candidate + best) == io_gz_byte(pos + best)) {
+            i32 n = 0;
+            while (n < limit && io_gz_byte(candidate + n) == io_gz_byte(pos + n)) {
+                n = n + 1;
+            }
+            if (n > best) {
+                best = n;
+                distance = pos - candidate;
+                if (best == limit) { break; }
+            }
+        }
+        candidate = io_gz_get(PREVIOUS + candidate % WINDOW) - 1;
+        tries = tries + 1;
+    }
+    if (distance == 0) { return 0; }
+    return best * WINDOW + distance - 1;
+}
+
+// One final fixed-Huffman block. Each turn encodes a literal, a length,
+// a pending distance or the end marker. Only the first two consume input.
+void deflate(i32 size) {
+    fixed_codes();
+    i32 pos = 0;
+    i32 distance = 0;
+    i32 bits = 3;
+    i32 scale = 8;
+    i32 ignored = 0;
+    while (true) {
+        i32 symbol = 256;
+        i32 extra = 0;
+        i32 units = 1;
+        if (distance > 0) {
+            // Two distance codes per extra-bit width above distance 4.
+            symbol = 288 + distance - 1;
+            if (distance > 4) {
+                i32 base = 5;
+                units = 2;
+                symbol = 292;
+                while (distance >= base + 2 * units) {
+                    base = base + 2 * units;
+                    units = units * 2;
+                    symbol = symbol + 2;
+                }
+                symbol = symbol + (distance - base) / units;
+                extra = (distance - base) % units;
+            }
+            distance = 0;
+        } else {
+            if (pos < size) {
+                i32 limit = size - pos;
+                if (limit > 258) { limit = 258; }
+                i32 pair = 0;
+                if (limit >= 3) {
+                    i32 a = io_gz_byte(pos) * 251 + io_gz_byte(pos + 1);
+                    pair = match_at(pos, limit, (a * 251 + io_gz_byte(pos + 2)) % 65536);
+                }
+                i32 length = 1;
+                if (pair == 0) {
+                    symbol = io_gz_byte(pos);
+                } else {
+                    length = pair / WINDOW;
+                    distance = pair % WINDOW + 1;
+                    // Four length codes per extra-bit width for 11..257.
+                    symbol = 285;
+                    if (length < 258) {
+                        symbol = 254 + length;
+                        if (length > 10) {
+                            i32 base = 11;
+                            units = 2;
+                            symbol = 265;
+                            while (length >= base + 4 * units) {
+                                base = base + 4 * units;
+                                units = units * 2;
+                                symbol = symbol + 4;
+                            }
+                            symbol = symbol + (length - base) / units;
+                            extra = (length - base) % units;
+                        }
+                    }
+                }
+                // Heads and ring links store position + 1, reserving zero
+                // for an absent candidate. Remember the entire match.
+                i32 end = pos + length;
+                while (pos < end) {
+                    if (size - pos >= 3) {
+                        i32 a = io_gz_byte(pos) * 251 + io_gz_byte(pos + 1);
+                        i32 key = (a * 251 + io_gz_byte(pos + 2)) % 65536;
+                        ignored = io_gz_set(PREVIOUS + pos % WINDOW, io_gz_get(HEAD + key));
+                        ignored = io_gz_set(HEAD + key, pos + 1);
+                    }
+                    pos = pos + 1;
+                }
+            }
+        }
+        // Fewer than 8 pending bits plus at most 5 + 13 distance bits.
+        i32 width = io_gz_get(SCALE + symbol);
+        bits = bits + scale * (io_gz_get(CODE + symbol) + width * extra);
+        scale = scale * width * units;
+        while (scale >= 256) {
+            ignored = io_gz_write(bits % 256);
+            bits = bits / 256;
+            scale = scale / 256;
+        }
+        if (symbol == 256) { break; }
+    }
+    if (scale > 1) { byte(bits); }
+}
+
+// The seed has no bitwise operators. Form a byte XOR table from the
+// previously computed high seven bits and the parity of the low bits.
+void checksums() {
+    i32 i = 0;
+    i32 ignored = 0;
+    while (i < 65536) {
+        i32 a = i / 256;
+        i32 b = i % 256;
+        i32 high = io_gz_get(XOR + (a / 2) * 256 + b / 2);
+        ignored = io_gz_set(XOR + i, 2 * high + (a + b) % 2);
+        i = i + 1;
+    }
+    // Reflected CRC-32 polynomial 0xedb88320, least significant byte first.
+    i = 0;
+    while (i < 256) {
+        i32 a = i;
+        i32 b = 0;
+        i32 c = 0;
+        i32 d = 0;
+        i32 bit = 0;
+        while (bit < 8) {
+            bool odd = a % 2 == 1;
+            a = a / 2 + (b % 2) * 128;
+            b = b / 2 + (c % 2) * 128;
+            c = c / 2 + (d % 2) * 128;
+            d = d / 2;
+            if (odd) {
+                a = io_gz_get(XOR + a * 256 + 32);
+                b = io_gz_get(XOR + b * 256 + 131);
+                c = io_gz_get(XOR + c * 256 + 184);
+                d = io_gz_get(XOR + d * 256 + 237);
+            }
+            bit = bit + 1;
+        }
+        ignored = io_gz_set(CRC + 4 * i, a);
+        ignored = io_gz_set(CRC + 4 * i + 1, b);
+        ignored = io_gz_set(CRC + 4 * i + 2, c);
+        ignored = io_gz_set(CRC + 4 * i + 3, d);
+        i = i + 1;
+    }
+}
+
+void trailer(i32 size) {
+    checksums();
+    i32 a = 255;
+    i32 b = 255;
+    i32 c = 255;
+    i32 d = 255;
+    i32 i = 0;
+    while (i < size) {
+        i32 row = CRC + 4 * io_gz_get(XOR + a * 256 + io_gz_byte(i));
+        a = io_gz_get(XOR + b * 256 + io_gz_get(row));
+        b = io_gz_get(XOR + c * 256 + io_gz_get(row + 1));
+        c = io_gz_get(XOR + d * 256 + io_gz_get(row + 2));
+        d = io_gz_get(row + 3);
+        i = i + 1;
+    }
+    byte(255 - a);
+    byte(255 - b);
+    byte(255 - c);
+    byte(255 - d);
+    i = 0;
+    while (i < 4) {
+        byte(size % 256);
+        size = size / 256;
+        i = i + 1;
+    }
+}
+
+i32 main() {
+    i32 size = io_gz_size();
+    if (size < 0 || size > 268435456) { return 2; }
+    // Gzip, DEFLATE, no optional fields, zero timestamp, unknown OS.
+    byte(31);
+    byte(139);
+    byte(8);
+    byte(0);
+    byte(0);
+    byte(0);
+    byte(0);
+    byte(0);
+    byte(0);
+    byte(255);
+    deflate(size);
+    trailer(size);
+    return io_gz_finish();
+}

@@ -13,7 +13,7 @@
 
 extern char **environ;
 
-static int spawn(char **argv) {
+int spawn_tool(char **argv) {
     pid_t pid;
     int err = posix_spawnp(&pid, argv[0], NULL, NULL, argv, environ);
     if (err) {
@@ -56,7 +56,7 @@ int adapter(const char *name, int argc, char **argv) {
     cmd[3] = exe;
     cmd[4] = (char *)name;
     for (int i=0; i<argc; i++) cmd[5+i] = argv[i];
-    int r = cmd[1] ? spawn(cmd) : 2;
+    int r = cmd[1] ? spawn_tool(cmd) : 2;
     context_free(&c);
     return r;
 }
@@ -74,11 +74,14 @@ static bool host_signatures(Context *c, Program *p, const char *host) {
         C100_HOST_SERVICES(SERVICE)
     }, build[] = {
         C100_BUILD_SERVICES(SERVICE)
+    }, gzip[] = {
+        C100_GZIP_SERVICES(SERVICE)
 #undef SERVICE
     };
     bool coordinator = !strcmp(host,"compiler/build_host.c");
-    const Service *services = coordinator ? build : seed;
-    size_t length = (coordinator ? sizeof build : sizeof seed)/sizeof *services;
+    bool writer = !strcmp(host,"tools/gzip_host.c");
+    const Service *services = writer ? gzip : coordinator ? build : seed;
+    size_t length = (writer ? sizeof gzip : coordinator ? sizeof build : sizeof seed)/sizeof *services;
     for (Function *f=p->first; f; f=f->next) {
         Node *n = f->decl;
         if (!n->name || strncmp(n->name, "io_", 3)) continue;
@@ -212,7 +215,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
     }
     int hit = o->cache_dir ? build_cache_lookup(c,&cache,o,parent,cmd) : 0;
     if (hit < 0) goto done;
-    if ((!hit && spawn(cmd)) || lstat(out, &dst) || !S_ISREG(dst.st_mode) || !dst.st_size ||
+    if ((!hit && spawn_tool(cmd)) || lstat(out, &dst) || !S_ISREG(dst.st_mode) || !dst.st_size ||
         (!o->core && access(out, X_OK))) {
         fputs("c100: Clang failed to produce the requested output\n", stderr);
         goto done;
@@ -245,10 +248,10 @@ int bootstrap_tool(void) {
     snprintf(tool,sizeof tool,"%s/driver",tmp);
     char *build[] = {exe,"build","compiler/build.c100","--host","compiler/build_host.c",
                      "--opt","2","-o",tool,NULL};
-    int status = spawn(build);
+    int status = spawn_tool(build);
     if (!status) {
         char *run[] = {tool,exe,tmp,NULL};
-        status = spawn(run);
+        status = spawn_tool(run);
     }
     unlink(tool);
     for (unsigned i=1; i<=3; ++i) {

@@ -243,11 +243,15 @@ static void callable(FILE *out, Type *type, Use use) {
 }
 
 /* The external effect also covers freeing an owner and invoking an
- * opaque writer. Only classify leaf operations on caller-owned slices
- * when there are no calls (including intrinsics) or pointer operations. */
+ * opaque writer. Permit caller-owned slice operations and direct calls
+ * to checked, effect-free synchronous functions. Opaque calls, untyped
+ * intrinsics and pointer operations cannot supply that guarantee. */
 static bool memory_only(Node *nodes) {
     for (Node *n=nodes; n; n=n->next) {
-        if (n->kind == N_CALL || n->kind == N_ARENA || n->kind == N_LAMBDA ||
+        if (n->kind == N_CALL && (!is_direct_callee(n->left) ||
+            n->left->type->decl->kind!=N_FUNC || n->left->type->effects.inferred ||
+            (n->left->type->flags & F_ASYNC))) return false;
+        if (n->kind == N_ARENA || n->kind == N_LAMBDA ||
             (n->type && n->type->kind == TY_PTR)) return false;
         if (!memory_only(n->left) || !memory_only(n->right) || !memory_only(n->args) ||
             !memory_only(n->body) || !memory_only(n->other)) return false;

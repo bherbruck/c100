@@ -1,6 +1,6 @@
 # Addendum 001 implementation status
 
-[Revision 2](../spec/C100-Addendum-001.md) applies to the stage-zero compiler. The bootstrap acceptance manifest stays unchanged. The [self-hosted profile](../compiler/README.md) now includes project imports. Names from proposed extensions can still be used as ordinary identifiers.
+[Revision 2](../spec/C100-Addendum-001.md) applies to the stage-zero compiler. The bootstrap acceptance manifest stays unchanged. The [self-hosted profile](../compiler/README.md) now includes project imports and nominal enums. Names from proposed extensions can still be used as ordinary identifiers.
 
 ## Changes in this release
 
@@ -11,13 +11,13 @@
 | Live updates | [Live sessions](../bootstrap/live.c) check the target, runtime ABI, optimization, engine, effect schema, callable interface and closure identity and layout. A returned thin function uses a stable handle. A rejected edit keeps the prior generation. | [Reload and rollback](../tools/test_live.py) |
 | Ownership | [Loan analysis](../bootstrap/ownership.c) already preserves roots and liveness at joins. [Lowering](../bootstrap/ir.c) routes normal exits through a shared arena unwind operation. Traps terminate the invocation. | [Driver tests](../tools/test_driver.py), [region example](../examples/regions.c100) |
 | Library | [Resolution](../bootstrap/main.c) previously searched the project for every import. Installed modules now own the `std.*` namespace. [Parsing](../bootstrap/parse.c) accepts `slice` as a module qualifier while preserving slice types. | [Import tests](../tools/test_driver.py), [strict proofs](../tools/test_proof.py) |
-| Discovery | The [index](../bootstrap/index.c) emits checked signatures, effects, contracts and call dependencies. [CLI, LSP and MCP](discovery.md) share this data and verified examples. | [Protocol tests](../tools/test_service.py) |
+| Discovery | The [index](../bootstrap/index.c) emits checked signatures, effects, contracts and call dependencies. [CLI, LSP and MCP](discovery.md) share this data and verified examples. | [Protocol tests](../tools/test_service.py), [C100 MCP tests](../tools/test_mcp.py) |
 
 The [scalar body cache](live.md#publication-and-reuse) can replay eligible type checks on a live update. The checker still recomputes effects. Changes can invalidate a direct caller even if the callee keeps its published effect bound. Capture layout checks are conservative because the host retains only thin handles and scalar state. A change with ambiguous expression identity can require a restart.
 
 ## Extension gates
 
-Stage zero 0.8 supports synchronous and cooperative async execution. The baseline
+Stage zero 0.9 supports synchronous and cooperative async execution. The baseline
 self-hosting corpus is unchanged. These additional tests run under `make test`.
 
 | Slice | Implemented behavior | Tests |

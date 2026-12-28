@@ -86,19 +86,6 @@ def discovery_cli(parser, args):
     return int(not result["ok"])
 
 
-def tool(cmd):
-    props = {}
-    field = "file" if cmd in QUERIES else DISCOVERY[cmd]
-    if field:
-        props[field] = {"type": "string"}
-    if cmd in DISCOVERY:
-        props["target"] = {"type": "string"}
-    return dict(name="c100_" + cmd, description=f"C100 {cmd} query",
-                inputSchema={"type": "object", "properties": props,
-                             "required": [field] if field else [], "additionalProperties": False},
-                annotations={"readOnlyHint": True})
-
-
 def format_text(src):
     """Only change indentation and trailing whitespace, never token boundaries."""
     source = src.read_bytes()
@@ -203,12 +190,9 @@ class Document:
                  not s["declaration"] or params.get("context", {}).get("includeDeclaration"))]
 
 
-def send(message, lsp=True):
+def send(message):
     data = json.dumps({"jsonrpc": "2.0", **message}, separators=(",", ":")).encode()
-    if lsp:
-        sys.stdout.buffer.write(f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
-    else:
-        sys.stdout.buffer.write(data + b"\n")
+    sys.stdout.buffer.write(f"Content-Length: {len(data)}\r\n\r\n".encode() + data)
     sys.stdout.buffer.flush()
 
 
@@ -282,47 +266,6 @@ def language_server():
                 send({"method": "window/logMessage", "params": {"type": 1, "message": str(exc)}})
 
 
-def mcp(root):
-    """Read-only project queries. No execution of user code or build actions."""
-    for line in sys.stdin.buffer:
-        request = {}
-        try:
-            request = json.loads(line)
-            method = request["method"]
-            if "id" not in request:
-                continue
-            if method == "initialize":
-                result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
-                          "serverInfo": {"name": "c100", "version": "0.1"}}
-            elif method == "ping":
-                result = {}
-            elif method == "tools/list":
-                result = {"tools": [tool(name) for name in (*QUERIES, *DISCOVERY)]}
-            elif method == "tools/call":
-                params = request["params"]
-                name = params["name"]
-                if not isinstance(name, str) or not name.startswith("c100_"):
-                    raise ValueError("unknown C100 query")
-                cmd = name.removeprefix("c100_")
-                args = params.get("arguments", {})
-                if cmd in DISCOVERY:
-                    report = discovery(cmd, args)
-                else:
-                    src = (root / args["file"]).resolve()
-                    if cmd not in QUERIES or src.suffix != ".c100" or root not in src.parents:
-                        raise ValueError("expected a C100 file inside the project")
-                    report = query(cmd, src, root)
-                result = {"content": [{"type": "text", "text": json.dumps(report)}],
-                          "structuredContent": report, "isError": not report["ok"]}
-            else:
-                send({"id": request["id"], "error": {"code": -32601, "message": "Unknown method"}}, False)
-                continue
-            send({"id": request["id"], "result": result}, False)
-        except (KeyError, ValueError, OSError, TypeError, subprocess.SubprocessError) as exc:
-            send({"id": request.get("id"), "error": {"code": -32602, "message": str(exc)}}, False)
-    return 0
-
-
 def main():
     global CC
     parser = argparse.ArgumentParser(prog="c100")
@@ -344,7 +287,7 @@ def main():
     if args.command == "lsp":
         return language_server()
     if args.command == "mcp":
-        return mcp((args.file or Path.cwd()).resolve())
+        return subprocess.call([CC, "mcp", args.file or Path.cwd()])
     if args.command == "test" and not args.file:
         return subprocess.call([sys.executable, ROOT / "tools/test.py", "--compiler", CC])
     if args.command == "status" and not args.file:

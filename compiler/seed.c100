@@ -100,6 +100,11 @@ const i32 ISIZE = 290;
 const i32 USIZE = 291;
 const i32 IMPORT = 292;
 const i32 PUB = 293;
+const i32 ENUM = 294;
+const i32 MEMBER = 295;
+// Nominal IDs sit above every lexer code. The declaring token uniquely
+// identifies an enum even when another module uses the same spelling.
+const i32 ENUM_BASE = 1000000;
 const i32 OR = 124124;
 const i32 AND = 38038;
 const i32 EQ = 61061;
@@ -159,7 +164,7 @@ i32 keyword(i32 t) {
     if (word(t, /* pub */ 112117098, 0) == 1) { return PUB; }
     if (word(t, /* type */ 116121112, 101000000) == 1) { return TYPE; }
     if (word(t, /* struct */ 115116114, 117099116) == 1) { return UNSUPPORTED; }
-    if (word(t, /* enum */ 101110117, 109000000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* enum */ 101110117, 109000000) == 1) { return ENUM; }
     if (word(t, /* mut */ 109117116, 0) == 1) { return UNSUPPORTED; }
     if (word(t, /* own */ 111119110, 0) == 1) { return UNSUPPORTED; }
     if (word(t, /* slice */ 115108105, 99101000) == 1) { return UNSUPPORTED; }
@@ -481,9 +486,9 @@ i32 promises() {
     return first;
 }
 
-// The type token before each function name (the type keyword for a
-// callback alias) carries signature metadata. All type references are
-// single tokens. Negative type IDs name the signature's declaring token.
+// The final type token before each function name (the type keyword for
+// a callback alias) carries signature metadata. Negative type IDs name
+// the signature's declaring token.
 void signatureInfo(i32 s) {
     set(LINK, s - 1, reg(FLAGS));
     set(SYMBOL, s - 1, reg(BOUND));
@@ -493,18 +498,49 @@ i32 declaredBound(i32 s) { return io_get(SYMBOL, s - 1); }
 i32 inferredBound(i32 s) { return io_get(VALUE, s - 1); }
 bool alias(i32 s) { return kind(s - 1) == TYPE; }
 
-i32 namedType(i32 t) {
+#pure bool enumType(i32 k) { return k >= ENUM_BASE; }
+
+i32 typeEnd(i32 t) {
+    if (kind(t) == ID && kind(t + 1) == 46 && kind(t + 2) == ID) { return t + 2; }
+    return t;
+}
+
+// Resolve a spelling once in its declaring module. Walking an alias can
+// enter another module, whose imports and private types are independent.
+i32 resolveType(i32 t, i32 scope, i32 depth) {
     if (kind(t) != ID) { return kind(t); }
-    // A public signature can mention its own module's callback alias.
-    // Subsequent callers must not rebind that type in the caller's scope.
-    i32 s = io_get(TYPE_BINDING, t);
-    if (s == 0) {
-        s = lookup(t);
-        if (s == 0) { reject(301, t); }
-        if (!alias(s)) { reject(400, t); }
-        set(TYPE_BINDING, t, s);
+    i32 k = io_get(TYPE_BINDING, t);
+    if (k != 0) { return k; }
+    i32 s = lookupIn(t, scope);
+    i32 last = typeEnd(t);
+    if (last != t) {
+        if (s == 0 || io_get(SYMBOL, s) != IMPORT) { fail(301, start(t), finish(last)); }
+        s = lookupIn(last, io_get(SYMBOL, io_get(VALUE, s)));
+        if (s == 0 || io_get(PUBLIC, s) == 0) { fail(301, start(t), finish(last)); }
     }
-    return -s;
+    if (s == 0) { reject(301, t); }
+    if (!alias(s) && kind(s - 1) != ENUM) { fail(400, start(t), finish(last)); }
+    k = io_get(TYPE_BINDING, s);
+    if (k == 0) {
+        // Only simple aliases need expansion. The declaration's arity
+        // slot marks a pending visit until its canonical type is known.
+        if (io_get(ARITY, s) != 0 || depth >= 128) {
+            fail(400, start(s - 1), finish(io_get(OPERAND, s)));
+        }
+        set(ARITY, s, 1);
+        k = resolveType(s + 2, io_get(SYMBOL, io_get(VALUE, s)), depth + 1);
+        set(TYPE_BINDING, s, k);
+    }
+    set(TYPE_BINDING, t, k);
+    return k;
+}
+
+i32 namedType(i32 t) { return resolveType(t, reg(SCOPE), 0); }
+
+i32 readType() {
+    i32 k = namedType(at());
+    save(CURSOR, typeEnd(at()) + 1);
+    return k;
 }
 
 i32 firstType(i32 s) {
@@ -513,6 +549,7 @@ i32 firstType(i32 s) {
 }
 
 i32 nextType(i32 t) {
+    t = typeEnd(t);
     if (kind(t + 1) == ID) { return t + 3; }
     return t + 2;
 }
@@ -629,6 +666,12 @@ bool samePredicate(i32 a, i32 b) {
             }
             return false;
         }
+        if (k == MEMBER) {
+            // Retain both member identity and the type/qualifier bindings
+            // that occur in the predicate, even through aliases.
+            return x == y && io_get(TYPE_BINDING, a) == io_get(TYPE_BINDING, b) &&
+                   io_get(RIGHT, a) == io_get(RIGHT, b);
+        }
         if (k == ID) {
             // A qualified constant carries its import binding too.
             if (io_get(RIGHT, a) != io_get(RIGHT, b)) { return false; }
@@ -700,21 +743,22 @@ type TypeTest = fn(i32) -> bool #pure;
     return 0;
 }
 
-#pure bool scalar(i32 k) { return integerWidth(k) != 0 || k == BOOL; }
+#pure bool scalar(i32 k) { return integerWidth(k) != 0 || k == BOOL || enumType(k); }
 #pure bool slotType(i32 k) { return k < 0 || scalar(k); }
 
 // Regular functions can return a named callback. A callback alias
 // restricts its result to a scalar or void.
 i32 readResult(TypeTest accepts) {
-    i32 k = namedType(at());
-    if (k != VOID && !accepts(k)) { reject(400, at()); }
-    advance();
+    i32 t = at();
+    i32 k = readType();
+    if (k != VOID && !accepts(k)) { reject(400, t); }
     return k;
 }
 
 void typeName(i32 k) {
     if (k < 0) { signatureName(-k); put(32); return; }
     if (k == I32) { integer(); return; }
+    if (enumType(k)) { k = U32; }
     i32 bits = cast<i32>(integerWidth(k));
     if (bits != 0) {
         if (bits > 0) { put(117); }
@@ -808,10 +852,9 @@ i32 inferred(i32 root) {
     return k;
 }
 
-i32 bindingType(i32 s) {
-    if (kind(s - 1) == AUTO) { return valueType(s); }
-    return namedType(s - 1);
-}
+// A declaration stores its resolved type even if the original spelling
+// was a qualified name spread across three tokens.
+i32 bindingType(i32 s) { return valueType(s); }
 
 i32 commonType(i32 t, i32 a, i32 z) {
     i32 x = valueType(a);
@@ -822,8 +865,8 @@ i32 commonType(i32 t, i32 a, i32 z) {
     }
     if (x < 0 || y < 0 || x == VOID || y == VOID) { reject(400, t); }
     if (x == y) { return x; }
-    if (x == INT && y != BOOL) { return y; }
-    if (y == INT && x != BOOL) { return x; }
+    if (x == INT && integerWidth(y) != 0) { return y; }
+    if (y == INT && integerWidth(x) != 0) { return x; }
     if (x == INT) { reject(400, a); }
     reject(400, z);
     return 0;
@@ -865,8 +908,7 @@ i32 primary() {
     if (k == CAST) {
         advance();
         expect(60);
-        i32 dest = namedType(at());
-        advance();
+        i32 dest = readType();
         expect(62);
         if (reg(CLAUSE) != 0) {
             skipGroup();
@@ -875,8 +917,8 @@ i32 primary() {
         expect(40);
         i32 child = tree(1);
         expect(41);
-        if (integerWidth(dest) == 0 || valueType(child) == BOOL ||
-            valueType(child) == VOID || valueType(child) < 0) {
+        if (integerWidth(dest) == 0 ||
+            (valueType(child) != INT && integerWidth(valueType(child)) == 0)) {
             fail(400, start(t), finish(at() - 1));
         }
         set(RIGHT, t, child);
@@ -894,7 +936,9 @@ i32 primary() {
             set(RIGHT, t, child);
             if (k == 33) { set(VALUE, t, BOOL); }
             else {
-                if (valueType(child) < 0 || valueType(child) == BOOL || valueType(child) == VOID) { reject(400, t); }
+                if (valueType(child) != INT && integerWidth(valueType(child)) == 0) {
+                    fail(400, start(t), finish(at() - 1));
+                }
                 set(VALUE, t, valueType(child));
             }
         }
@@ -911,20 +955,34 @@ i32 primary() {
     }
     i32 s = lookup(t);
     if (s == 0) { reject(301, t); }
-    if (peek() == 46) {
+    if (peek() == 46 && io_get(SYMBOL, s) == IMPORT) {
         advance();
         i32 member = at();
         expect(ID);
         set(END, t, finish(member));
-        if (io_get(SYMBOL, s) != IMPORT) { reject(400, t); }
         set(RIGHT, t, s);
         i32 target = io_get(VALUE, s);
         s = lookupIn(member, io_get(SYMBOL, target));
         if (s == 0 || io_get(PUBLIC, s) == 0) { reject(301, t); }
     }
     i32 tag = io_get(SYMBOL, s);
+    if (peek() == 46) {
+        advance();
+        i32 name = at();
+        expect(ID);
+        set(END, t, finish(name));
+        i32 ty = io_get(TYPE_BINDING, s);
+        if ((tag != ENUM && !alias(s)) || !enumType(ty)) { reject(400, t); }
+        i32 member = lookupIn(name, io_get(ARITY, ty - ENUM_BASE));
+        if (member == 0) { reject(301, t); }
+        set(KIND, t, MEMBER);
+        set(TYPE_BINDING, t, s);
+        set(LEFT, t, member);
+        set(VALUE, t, ty);
+        return t;
+    }
     set(LEFT, t, s);
-    if (tag == IMPORT || alias(s)) { reject(400, t); }
+    if (tag == IMPORT || tag == ENUM || alias(s)) { reject(400, t); }
     if (tag == ID || tag == CONST) { set(VALUE, t, bindingType(s)); }
     else { set(VALUE, t, -s); }
     return t;
@@ -933,7 +991,10 @@ i32 primary() {
 // Postfix call nodes own the opening parenthesis token. This also handles
 // parenthesized callees and immediately invoked function return values.
 i32 invocation(i32 target) {
-    if (valueType(target) >= 0 || reg(CLAUSE) != 0) { reject(400, target); }
+    if (valueType(target) >= 0 || reg(CLAUSE) != 0) {
+        skipGroup();
+        fail(400, start(target), finish(at() - 1));
+    }
     i32 s = -valueType(target);
     i32 t = at();
     expect(40);
@@ -966,6 +1027,12 @@ i32 tree(i32 min) {
     enter();
     i32 a = primary();
     while (peek() == 40) { a = invocation(a); }
+    if (peek() == 46 && enumType(valueType(a))) {
+        // Only a type name has members. An enum value has no fields.
+        advance();
+        expect(ID);
+        fail(400, start(a), finish(at() - 1));
+    }
     while (precedence(peek()) >= min) {
         i32 t = at();
         i32 level = precedence(peek());
@@ -976,7 +1043,9 @@ i32 tree(i32 min) {
         set(START, t, start(a));
         set(END, t, finish(at() - 1));
         i32 k = commonType(t, a, z);
-        if ((level <= 2 && k != BOOL) || (level >= 4 && k == BOOL)) { reject(400, t); }
+        if ((level <= 2 && k != BOOL) || (level >= 4 && (k == BOOL || enumType(k)))) {
+            reject(400, t);
+        }
         if (level <= 4) {
             if (k == INT) { k = I32; }
             set(OPERAND, t, k);
@@ -1021,6 +1090,7 @@ i32 operation(i32 t, i32 a, i32 z, i32 k) {
     i32 v = newTemp(valueType(t));
     i32 bits = cast<i32>(integerWidth(k));
     if (k == BOOL) { bits = 1; }
+    if (enumType(k)) { bits = 32; }
     if (bits < 0) { /* b( */ chars(98040000); }
     else { /* u( */ chars(117040000); }
     num(bits); put(44); num(kind(t)); put(44);
@@ -1034,6 +1104,11 @@ i32 atom(i32 t) {
     i32 k = kind(t);
     i32 ty = valueType(t);
     if (k == 40) { return call(t); }
+    if (k == MEMBER) {
+        i32 v = newTemp(ty);
+        num(valueType(io_get(LEFT, t))); line();
+        return v;
+    }
     if (k == RESULT) {
         i32 v = newTemp(ty);
         put(114); line();
@@ -1181,8 +1256,10 @@ void contracts(i32 s, i32 count) {
     save(CLAUSE, 0);
     if (reg(POST) == 0) { return; }
     i32 i = 0;
+    i32 argType = firstType(s);
     while (i < count) {
-        i32 param = s + 3 + 3 * i;
+        i32 param = typeEnd(argType) + 1;
+        argType = nextType(argType);
         typeName(bindingType(param));
         entryVariable(param); put(61); variable(param); line();
         i = i + 1;
@@ -1283,9 +1360,9 @@ i32 statement() {
         k = peek();
         if (!scalar(k) && k != AUTO && k != ID) { reject(400, at()); }
     }
-    if (tag == CONST || scalar(k) || k == AUTO || (k == ID && kind(t + 1) == ID)) {
-        k = namedType(at());
-        advance();
+    if (tag == CONST || scalar(k) || k == AUTO || (k == ID && kind(typeEnd(t) + 1) == ID)) {
+        k = readType();
+        if (k != AUTO && !slotType(k)) { reject(400, t); }
         i32 s = at();
         expect(ID);
         expect(61);
@@ -1333,31 +1410,38 @@ i32 block() {
 }
 
 void constant() {
+    i32 first = at();
     expect(CONST);
-    i32 k = peek();
-    if (!scalar(k)) { reject(200, at()); }
-    advance();
+    i32 k = readType();
+    if (!scalar(k)) { reject(200, first + 1); }
     i32 t = at();
     expect(ID);
     expect(61);
     /* const  */ chars(99111110); chars(115116032);
     typeName(k); variable(t); put(61);
-    if (k == BOOL) {
-        if (peek() == TRUE) { put(49); }
-        else {
-            if (peek() != FALSE) { reject(400, at()); }
-            put(48);
-        }
-        advance();
+    if (enumType(k) || (peek() == ID && kind(at() + 1) == 46)) {
+        i32 token = primary();
+        if (kind(token) != MEMBER || valueType(token) != k) { reject(400, token); }
+        num(valueType(io_get(LEFT, token)));
     } else {
-        i32 negative = 0;
-        if (peek() == 45) { advance(); negative = 1; }
-        i32 token = at();
-        expect(INT);
-        emitLiteral(k, token, negative);
+        if (k == BOOL) {
+            if (peek() == TRUE) { put(49); }
+            else {
+                if (peek() != FALSE) { reject(400, at()); }
+                put(48);
+            }
+            advance();
+        } else {
+            i32 negative = 0;
+            if (peek() == 45) { advance(); negative = 1; }
+            i32 token = at();
+            expect(INT);
+            emitLiteral(k, token, negative);
+        }
     }
     expect(59);
-    declare(t, CONST, t - 2, at() - 1);
+    declare(t, CONST, first, at() - 1);
+    set(VALUE, t, k);
     line();
 }
 
@@ -1373,24 +1457,30 @@ void skipBlock() {
 }
 
 void parameter(i32 definition, i32 index) {
-    i32 k = namedType(at());
-    if (!slotType(k)) { reject(200, at()); }
-    advance();
+    i32 first = at();
+    i32 k = readType();
+    if (!slotType(k)) { reject(200, first); }
     i32 t = at();
     expect(ID);
-    if (definition == 1) { declare(t, ID, t - 1, t); set(ARITY, t, index); }
+    if (definition == 1) {
+        declare(t, ID, first, t);
+        set(ARITY, t, index);
+        set(VALUE, t, k);
+    }
     typeName(k);
     variable(t);
 }
 
 void hostParameter() {
-    expect(I32);
+    i32 first = at();
+    if (readType() != I32) { reject(400, first); }
     i32 t = at();
     expect(ID);
-    declare(t, ID, t - 1, t);
+    declare(t, ID, first, t);
 }
 
 void function(i32 pass) {
+    i32 first = at();
     i32 flags = promises();
     i32 k = readResult(slotType);
     i32 s = at();
@@ -1437,7 +1527,6 @@ void function(i32 pass) {
     put(41);
     if (pass == 0) {
         if (external(s) == 1 && reg(MODULE_ID) != 1) { reject(700, s); }
-        if (external(s) == 1 && (k != I32 || count != hostArity(s))) { reject(400, s); }
         if (count > 64) { reject(200, s); }
         set(ARITY, s, count);
         if (reg(MODULE_ID) == 1 && word(s, /* main */ 109097105, 110000000) == 1) {
@@ -1451,14 +1540,22 @@ void function(i32 pass) {
             skipGroup();
         }
         skipBlock();
-        i32 first = s - 1;
-        if (flags != 0) { first = flags; }
         set(ARITY, s + 1, first);
         set(VALUE, s + 1, at() - 1);
         declare(s, k, first, at() - 1);
         signatureInfo(s);
         signatureType(s);
         if (external(s) == 1) {
+            // The host ABI requires i32 even when another scalar would
+            // occupy the same number of bytes.
+            bool valid = k == I32 && count == hostArity(s);
+            i32 arg = firstType(s);
+            while (valid && count > 0) {
+                valid = namedType(arg) == I32;
+                arg = nextType(arg);
+                count = count - 1;
+            }
+            if (!valid) { fail(700, start(first), finish(at() - 1)); }
             includeEffects(s, UNKNOWN);
             if (annotated && flags == 0) { fail(700, start(first), finish(at() - 1)); }
             if (flags != 0) { fail(600, start(first), finish(at() - 1)); }
@@ -1483,7 +1580,7 @@ void function(i32 pass) {
 
 // Named callback types accept scalar parameters, optionally named, and
 // scalar or void results. Collect them before parsing any signatures so
-// declarations may use a later alias. Bodies are checked only in pass two.
+// declarations may use a later alias. Bodies are checked in the final pass.
 void callbackType(bool check) {
     i32 outer = reg(SCOPE);
     expect(TYPE);
@@ -1495,8 +1592,8 @@ void callbackType(bool check) {
     i32 count = 0;
     if (peek() != 41) {
         while (true) {
-            if (!scalar(peek())) { reject(400, at()); }
-            advance();
+            i32 first = at();
+            if (!scalar(readType())) { reject(400, first); }
             count = count + 1;
             if (count > 64) { reject(200, s); }
             if (peek() == ID) { advance(); }
@@ -1516,7 +1613,7 @@ void callbackType(bool check) {
         i32 index = 1;
         i32 t = firstType(s);
         while (index <= count) {
-            i32 param = t + 1;
+            i32 param = typeEnd(t) + 1;
             if (kind(param) == ID) {
                 if (lookup(param) != 0 || (guarded && resultName(param))) {
                     fail(302, start(t), finish(param));
@@ -1524,6 +1621,7 @@ void callbackType(bool check) {
                 set(LINK, param, reg(SCOPE));
                 set(SYMBOL, param, ID);
                 set(ARITY, param, index);
+                set(VALUE, param, namedType(t));
                 save(SCOPE, param);
             }
             t = nextType(t);
@@ -1540,7 +1638,7 @@ void callbackType(bool check) {
             advance();
             skipGroup();
         }
-        declare(s, ty, s - 1, at());
+        set(SYMBOL, s, ty);
         signatureInfo(s);
         set(ARITY, s, count);
         set(OPERAND, s, at());
@@ -1645,10 +1743,88 @@ void resolveModule(i32 m, i32 base, i32 request, i32 last, i32 depth) {
     set(OPERAND, m, 1);
 }
 
-void collectAliases() {
+// Bind every type name before expanding aliases or resolving signatures.
+// An enum owns its member namespace. Only the declaration token gives it
+// identity. Equal ordinals in two different enums remain incompatible.
+void enumeration() {
+    i32 first = at();
+    expect(ENUM);
+    i32 s = at();
+    expect(ID);
+    expect(123);
+    i32 members = 0;
+    i32 ordinal = 0;
+    while (true) {
+        i32 name = at();
+        expect(ID);
+        if (lookupIn(name, members) != 0) { reject(302, name); }
+        set(LINK, name, members);
+        set(VALUE, name, ordinal);
+        members = name;
+        ordinal = ordinal + 1;
+        if (peek() != 44) { break; }
+        advance();
+    }
+    expect(125);
+    expect(59);
+    declare(s, ENUM, first, at() - 1);
+    set(TYPE_BINDING, s, ENUM_BASE + s);
+    set(ARITY, s, members);
+    set(OPERAND, s, at() - 1);
+}
+
+void aliasName() {
+    i32 first = at();
+    expect(TYPE);
+    i32 s = at();
+    expect(ID);
+    expect(61);
+    if (peek() == FN) {
+        // The next pass checks the signature, then emits its typedef.
+        set(TYPE_BINDING, s, -s);
+        while (peek() != 59) {
+            if (peek() == 0 || peek() == 123 || peek() == 125) { reject(100, at()); }
+            advance();
+        }
+    } else {
+        if (peek() != ID && !scalar(peek()) && peek() != VOID) { reject(200, at()); }
+        save(CURSOR, typeEnd(at()) + 1);
+    }
+    expect(59);
+    declare(s, TYPE, first, at() - 1);
+    set(VALUE, s, reg(MODULE_ID));
+    set(OPERAND, s, at() - 1);
+}
+
+void collectTypes() {
     while (peek() != 0) {
-        if (peek() == TYPE) { callbackType(false); }
-        else {
+        if (peek() == TYPE || peek() == ENUM) {
+            bool exported = kind(at() - 1) == PUB;
+            if (peek() == TYPE) { aliasName(); }
+            else { enumeration(); }
+            if (exported) { set(PUBLIC, reg(SCOPE), 1); }
+        } else {
+            if (peek() == 123) { skipBlock(); }
+            else { advance(); }
+        }
+    }
+}
+
+void skipType() {
+    i32 last = io_get(OPERAND, at() + 1);
+    if (last <= at()) { reject(100, at()); }
+    save(CURSOR, last + 1);
+}
+
+void resolveAliases() {
+    while (peek() != 0) {
+        if (peek() == TYPE) {
+            if (kind(at() + 3) == FN) { callbackType(false); }
+            else {
+                i32 resolved = namedType(at() + 1);
+                skipType();
+            }
+        } else {
             if (peek() == 123) { skipBlock(); }
             else { advance(); }
         }
@@ -1660,12 +1836,8 @@ void collectDeclarations() {
         i32 first = at();
         bool exported = peek() == PUB;
         if (exported) { advance(); }
-        if (peek() == TYPE) {
-            if (exported) { reject(200, first); }
-            i32 last = io_get(OPERAND, at() + 1);
-            if (last <= at()) { reject(100, at()); }
-            save(CURSOR, last + 1);
-        } else {
+        if (peek() == ENUM || peek() == TYPE) { skipType(); }
+        else {
             if (peek() == CONST) { constant(); }
             else {
                 function(0);
@@ -1682,8 +1854,10 @@ void collectDeclarations() {
 void checkBodies() {
     while (peek() != 0) {
         if (peek() == PUB) { advance(); }
-        if (peek() == TYPE) { callbackType(true); }
-        else {
+        if (peek() == TYPE || peek() == ENUM) {
+            if (peek() == TYPE && kind(at() + 3) == FN) { callbackType(true); }
+            else { skipType(); }
+        } else {
             if (peek() == CONST) {
                 while (peek() != 59) { advance(); }
                 advance();
@@ -1692,27 +1866,33 @@ void checkBodies() {
     }
 }
 
+enum Phase { Types, Aliases, Declarations, Bodies };
+
+void visitModules(Phase phase) {
+    i32 m = reg(MODULE_HEAD);
+    while (m != 0) {
+        save(MODULE_ID, m);
+        save(SOURCE_BASE, io_get(VALUE, m));
+        save(SCOPE, io_get(SYMBOL, m));
+        save(CURSOR, io_get(ARITY, m));
+        if (phase == Phase.Types) { collectTypes(); }
+        if (phase == Phase.Aliases) { resolveAliases(); }
+        if (phase == Phase.Declarations) { collectDeclarations(); }
+        if (phase == Phase.Bodies) { checkBodies(); }
+        set(SYMBOL, m, reg(SCOPE));
+        m = io_get(LINK, m);
+    }
+}
+
 void compile() {
     save(CONVERSIONS, CONV_BASE);
     resolveModule(1, 0, 0, 0, 0);
     // Resolve every signature before any body, including recursive calls.
-    i32 pass = 0;
-    while (pass < 3) {
-        i32 m = reg(MODULE_HEAD);
-        while (m != 0) {
-            save(MODULE_ID, m);
-            save(SOURCE_BASE, io_get(VALUE, m));
-            save(SCOPE, io_get(SYMBOL, m));
-            save(CURSOR, io_get(ARITY, m));
-            if (pass == 0) { collectAliases(); }
-            if (pass == 1) { collectDeclarations(); }
-            if (pass == 2) { checkBodies(); }
-            set(SYMBOL, m, reg(SCOPE));
-            m = io_get(LINK, m);
-        }
-        if (pass == 1 && reg(ENTRY) == 0) { reject(400, at()); }
-        pass = pass + 1;
-    }
+    visitModules(Phase.Types);
+    visitModules(Phase.Aliases);
+    visitModules(Phase.Declarations);
+    if (reg(ENTRY) == 0) { reject(400, at()); }
+    visitModules(Phase.Bodies);
     checkEffects();
     /* ENTRY( */ chars(69078084); chars(82089040); functionName(reg(ENTRY)); put(41); put(10);
 }

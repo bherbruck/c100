@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory(prefix="c100 bootstrap ") as tmp:
     for folder in ("bootstrap", "runtime", "std", "examples"):
         shutil.copytree(ROOT / folder, root / folder)
     (root / "tools").mkdir()
-    for name in ("format", "doc", "accept", "discover", "schedule"):
+    for name in ("format", "doc", "accept", "discover", "schedule", "mcp"):
         shutil.copyfile(ROOT / f"tools/{name}.c100", root / f"tools/{name}.c100")
     shutil.copytree(ROOT / "tests", root / "tests")
     for name in ("midpoint", "async"):

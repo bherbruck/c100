@@ -4,6 +4,8 @@
 
 typedef struct { const char *name; unsigned arity; } ToolService;
 /* Index zero is reserved for ordinary C100 calls. The last entry is null. */
+Program *load_tool(Context *, const char *relative, const ToolService *, ToolIO *);
+int mcp_server(Context *, const char *root);
 int run_tool(Context *, const char *relative, const ToolService *, ToolIO *);
 typedef struct {
     unsigned char *data;
@@ -25,6 +27,6 @@ void index_references(Module *, IndexRef, void *);
 void error_names(FILE *, Type *, bool json);
 void effect_names_list(FILE *, unsigned mask, bool json);
 int rebuild_tool(Context *);
-int package_tool(Context *);
+int package_tool(Context *, bool gzip);
 int acceptance(Context *, int stage, bool lint);
 #endif

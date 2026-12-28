@@ -1,0 +1,26 @@
+module seed_enums;
+
+enum Light { Red, Green, Amber };
+type Signal = Light;
+const Signal START = Light.Red;
+
+type Change = fn(Signal before) -> Signal #pure
+    #ensures(result != before);
+
+#pure Light next(Light current)
+    #ensures(result != current)
+{
+    if (current == Light.Red) { return Light.Green; }
+    if (current == Light.Green) { return Light.Amber; }
+    return Light.Red;
+}
+
+i32 main() {
+    Change advance = next;
+    auto light = advance(START);
+    #check(light == Signal.Green);
+    light = advance(light);
+    #check(light == Signal.Amber);
+    #check(advance(light) == START);
+    return 0;
+}
