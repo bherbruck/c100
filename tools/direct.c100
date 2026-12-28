@@ -36,6 +36,7 @@ const i32 FILE_INPUT = 15;
 const i32 TCP_INPUT = 16;
 
 const i32 INTERPRET = 17;
+const i32 CHECKED_IR = 195;
 const i32 TOKENS = 18;
 const i32 C_HEADER = 19;
 const i32 EMIT_LLVM = 20;
@@ -224,6 +225,8 @@ i32 keyword(i32 start, i32 end) {
     if (size == 8 && a == 45045114 && b == 101112108 && c == 97121000) { return SCHEDULE_REPLAY; }
     // eval
     if (size == 4 && a == 101118097 && b == 108000000) { return EVAL; }
+    // ir
+    if (size==2 && a==105114000) { return CHECKED_IR; }
     // interpret
     if (size == 9 && a == 105110116 && b == 101114112 && c == 114101116) { return INTERPRET; }
     return actionKeyword(start,end,a,b,c,size);
@@ -1034,7 +1037,7 @@ i32 streamPlan(i32 command, i32 cursor) {
     i32 pin = 0;
     i32 prefix = 2;
     bool grow=false;
-    if (command == INDEX || command == DOCUMENT || command == SCHEDULE || command == EVAL || command == INTERPRET || command == C_HEADER) {
+    if (command == INDEX || command == DOCUMENT || command == SCHEDULE || command == EVAL || command == CHECKED_IR || command == INTERPRET || command == C_HEADER) {
         while (io_read(end+1) > 0) {
             i32 next = limit(end+1);
             if (next < 0) { return 2; }
@@ -1093,6 +1096,7 @@ i32 streamPlan(i32 command, i32 cursor) {
         // File, name and up to 64 scalar inputs. Only the compiler
         // knows the signature and can validate the argument types.
         i32 first = end+1;
+        if (io_read(first)==45) { return 2; }
         while (io_read(end+1) > 0) {
             i32 arg = end+1;
             end = limit(arg);
@@ -1110,6 +1114,7 @@ i32 streamPlan(i32 command, i32 cursor) {
         action = VM_EVAL;
     }
     if (command == DOCUMENT) { action = DOCUMENT_FILE; }
+    if (command == CHECKED_IR) { action = CHECKED_IR; }
     if (command == INTERPRET) { action = VM_RUN; }
     if (command == LIVE) {
         action = VM_LIVE;
@@ -1774,7 +1779,7 @@ i32 projectPlan(i32 command,i32 start) {
     i32 opt= -1;
     i32 backend=0;
     i32 nativeCache=0;
-    bool entry=command==RUN || command==BUILD || command==INTERPRET || command==LIVE;
+    bool entry=command==RUN || command==BUILD || command==INTERPRET || command==CHECKED_IR || command==LIVE;
     bool watching=false;
     bool grow=false;
     if (command==SERVE) {
@@ -1900,6 +1905,7 @@ i32 projectPlan(i32 command,i32 start) {
         return io_finish();
     }
     if (entry) { send(APP); } else { send(SUITE); }
+    if (command==CHECKED_IR) { send(CHECKED_IR); return io_finish(); }
     if (nativeCache!=0) { send(BUILD_CACHE); send(nativeCache); }
     if (api) { return apiPlan(opt,pin,guards); }
     if (command==LIVE) {
@@ -3799,13 +3805,13 @@ i32 commandPlan() {
     }
     if (command == FUZZ || command == ENUMERATE || command == REPLAY_CASE) { return samplePlan(command,end); }
     if (command == PROVE || command == REPLAY) { return certificatePlan(command,end); }
-    if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET || command==DOCUMENT || command==FORMAT || command==LIVE) {
+    if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET || command==CHECKED_IR || command==DOCUMENT || command==FORMAT || command==LIVE) {
         i32 next=limit(end+1);
         if (command==TEST && next>0 && keyword(end+1,next)==TEST_EXAMPLES) { return discover(false); }
         if (command==TEST && next>0 && keyword(end+1,next)==MANIFEST) { return manifestPlan(next+1); }
         if (next>0 && keyword(end+1,next)==PROJECT) { return projectPlan(command,next+1); }
     }
-    if (command == DOCUMENT || command == FORMAT || command == INDEX || command == LIVE || command == SCHEDULE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
+    if (command == DOCUMENT || command == FORMAT || command == INDEX || command == LIVE || command == SCHEDULE || command == EVAL || command == CHECKED_IR || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
     if (command == DIST) { return distributionPlan(end); }
     if (command == SELF_REBUILD) { return rebuildPlan(end); }
     if (command == TEST) { return testPlan(end); }

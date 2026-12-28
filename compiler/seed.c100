@@ -9515,7 +9515,133 @@ void vmEmit(i32 op, i32 arg, i32 t) {
     set(VM_SITE,pc,t);
 }
 
+// The private evaluator selector is a single NUL-terminated word.
+// It cannot name a C100 function. Never execute the entry or start a job.
+bool vmListing() {
+    return evaluating() && reg(SELECT_TASK)==0 && io_async(-2,-2)==5 &&
+        vmByte(0)==45 && vmByte(1)==45 && vmByte(2)==105 && vmByte(3)==114 && vmByte(4)==0;
+}
+
+void vmMnemonic(i32 op) {
+    if (op>=VM_GUARD) { /* guard */ irText(27084225255); return; }
+    if (op==VM_LITERAL) { /* const */ irText(31381501923); return; }
+    if (op==VM_LOAD) { /* load */ irText(211318764); return; }
+    if (op==VM_STORE) { /* store */ irText(27352889971); return; }
+    if (op==VM_UNARY) { /* unary */ irText(32721368949); return; }
+    if (op==VM_BINARY) { /* binary */ irText(4188335224034); return; }
+    if (op==VM_LOGIC) { /* logic */ irText(26797012972); return; }
+    if (op==VM_JUMP) { /* jump */ irText(236681962); return; }
+    if (op==VM_FALSE) { /* branch */ irText(3600220191074); return; }
+    if (op==VM_CALL) { /* call */ irText(228274403); return; }
+    if (op==VM_POST) { /* post */ irText(245168112); return; }
+    if (op==VM_RETURN) { /* ret */ irText(1913586); return; }
+    if (op==VM_DONE) { /* done */ irText(213628900); return; }
+    if (op==VM_REF) { /* addr */ irText(240726625); return; }
+    if (op==VM_VIEW) { /* view */ irText(251229430); return; }
+    if (op==VM_LEN) { /* len */ irText(1815276); return; }
+    if (op==VM_READ) { /* read */ irText(211317490); return; }
+    if (op==VM_TARGET) { /* target */ irText(4013059518708); return; }
+    if (op==VM_WRITE) { /* write */ irText(27356985719); return; }
+    if (op==VM_FIELD) { /* field */ irText(27071706342); return; }
+    if (op==VM_EXTRACT) { /* extract */ irText(513601288617061); return; }
+    if (op==VM_ZERO) { /* zero */ irText(234664698); return; }
+    if (op==VM_TAG) { /* tag */ irText(1700084); return; }
+    if (op==VM_TRY) { /* try */ irText(1997172); return; }
+    if (op==VM_POSITIVE) { /* some */ irText(213612531); return; }
+    if (op==VM_NEGATIVE) { /* none */ irText(213628910); return; }
+    if (op==VM_BIND) { /* bind */ irText(211530978); return; }
+    if (op==VM_DROP) { /* drop */ irText(236714340); return; }
+    if (op==VM_FLOAT) { /* float */ irText(31343769190); return; }
+    if (op==VM_FUNCTION) { /* function */ irText(62416317159553766); return; }
+    if (op==VM_INVOKE) { /* invoke */ irText(3499290900329); return; }
+    if (op==VM_BORROW) { /* borrow */ irText(4118846158818); return; }
+    if (op==VM_DEREF) { /* deref */ irText(27594109668); return; }
+    if (op==VM_ALLOC) { /* alloc */ irText(26809677409); return; }
+    if (op==VM_SCOPED) { /* scoped */ irText(3463322530291); return; }
+    if (op==VM_FREE) { /* free */ irText(213481830); return; }
+    if (op==VM_COLD) { /* cold */ irText(211498979); return; }
+    if (op==VM_START) { /* start */ irText(31379192435); return; }
+    if (op==VM_SPAWN) { /* spawn */ irText(29779064947); return; }
+    if (op==VM_WAIT) { /* await */ irText(31360318433); return; }
+    if (op==VM_PAUSE) { /* pause */ irText(27355082992); return; }
+    if (op==VM_INPUT) { /* input */ irText(31385728873); return; }
+    if (op==VM_TIME) { /* time */ irText(213611764); return; }
+    if (op==VM_CANCEL) { /* cancel */ irText(3738173157603); return; }
+    if (op==VM_CANCELLED) { /* cancelled */ irText(7263096076284702947); return; }
+    if (op==VM_FINISH) { /* finish */ irText(3604504884454); return; }
+    if (op==VM_MAP) { /* map */ irText(1847533); return; }
+    if (op==VM_STAGE) { /* stage */ irText(27329591923); return; }
+}
+
+void vmOperand(i32 op,i32 t,i32 arg) {
+    if (op==VM_LITERAL) {
+        Number n=vmLiteral(t);
+        if (n.negative) { irByte(45); }
+        irMagnitude(n.size);
+        irByte(32);
+        set(VM_SIZE,0,4096);
+        docType(valueType(t));
+        return;
+    }
+    if (op==VM_BINARY || op==VM_UNARY) {
+        i32 k=kind(t);
+        i32 ty=valueType(t);
+        if (k==CAST) { /* cast */ irChars(99097115); irByte(116); }
+        else {
+            if (op==VM_BINARY) { ty=valueType(io_get(LEFT,t)); }
+            if (k>1000) { irByte(k/1000); }
+            irByte(k%1000);
+        }
+        irByte(32);
+        set(VM_SIZE,0,4096);
+        docType(ty);
+        return;
+    }
+    if (arg<0) { irByte(45); irNum(-arg); } else { irNum(arg); }
+}
+
+// Only called after all bodies, effects and mandatory proofs succeed.
+// PCs are one-based in this program. Locations are module-relative.
+void vmList() {
+    i32 pc=1;
+    i32 base=0;
+    while (pc<vmHere()) {
+        i32 s=io_get(VM_OP,VM_CODE_CELLS+pc);
+        if (s!=0) {
+            i32 m=io_get(VM_ARG,VM_CODE_CELLS+pc);
+            base=io_get(VALUE,m);
+            /* fn  */ irText(538470);
+            irNum(s); irByte(32); ivModule(m); irByte(46); ivName(s);
+            /*  slots= */ irText(272263580170656); irNum(io_get(VM_SIZE,s));
+            /*  input= */ irText(272298210473120); irNum(io_get(VM_SIZE,s+1));
+            /*  result= */ irText(34853863055522080); irNum(vmWidth(io_get(SYMBOL,s)));
+            irByte(10);
+        }
+        i32 op=io_get(VM_OP,pc);
+        i32 arg=io_get(VM_ARG,pc);
+        i32 t=io_get(VM_SITE,pc);
+        i32 end=finish(t);
+        irByte(32); irByte(32); irNum(pc); irByte(32);
+        vmMnemonic(op); irByte(32);
+        if (op>=VM_GUARD) { end=finish(arg); arg=op-VM_GUARD; }
+        if (op==VM_POST) { arg=io_get(VM_END,arg); }
+        vmOperand(op,t,arg);
+        irByte(32); irByte(91); irNum(start(t)-base); irByte(44); irNum(end-base);
+        irByte(41); irByte(10);
+        pc=pc+1;
+    }
+}
+
+
 void vmBegin(i32 s, i32 k, i32 count) {
+    // The two high half-banks are unused during standalone evaluation.
+    // Record one header per body without inserting a VM instruction.
+    if (vmListing()) {
+        i32 pc=vmHere();
+        if (pc>=VM_CODE_CELLS) { exhausted(s,CAP_INTERPRETER_INSTRUCTIONS,VM_CODE_CELLS-1,pc); }
+        set(VM_OP,VM_CODE_CELLS+pc,s);
+        set(VM_ARG,VM_CODE_CELLS+pc,reg(MODULE_ID));
+    }
     if (liveMode() && kind(s) != FN) { liveRemember(s); }
     if (k != VOID) { vmType(k,s); }
     // Keep the selected declaration outside the 512 two-word frames.
@@ -49521,6 +49647,7 @@ void compile() {
     if (indexQuery()) { irByte(93); irByte(125); irByte(10); return; }
     if (guardDiagnostic()) { return; }
     if (certificateMode()) { certFinish(); return; }
+    if (vmListing()) { vmList(); return; }
     if (evaluating() && reg(SELECT_TASK)==0 && campaignRequested()) { campaign(); return; }
     if (interpreting()) { vmExecute(); return; }
     if (irApi()) {

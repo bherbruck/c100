@@ -1817,6 +1817,9 @@ def stream_commands(folder):
         ("eval", ["main","--fuel","100"], ["--eval","main","--fuel","100"], main, 0),
         ("eval", ["main","--fuel","1"], ["--eval","main","--fuel","1"], main, 101),
         ("eval", ["missing"], ["--eval","missing"], main, 2),
+        ("ir", [], ["--eval", "--ir"], main, 0),
+        ("ir", [], ["--eval", "--ir"], main.replace(b"-123", b"1/0"), 0),
+        ("ir", [], ["--eval", "--ir"], main.replace(b"-123", b"true"), 1),
         ("interpret", [], ["--interpret"], main, 0),
         ("interpret", [], ["--interpret"], main.replace(b"-123", b"1/0"), 101),
         ("interpret", [], ["--interpret"], main.replace(b"-123", b"true"), 1),
@@ -1841,7 +1844,15 @@ def stream_commands(folder):
         assert actual == result([raw, *expected], status, data)
         if command == "interpret" and status == 0:
             assert actual == (b"-123\n", b"")
-    for command in ("interpret", "tokens", "emit-llvm", "c-header"):
+    listing = result([cli, "ir", folder / "examples/midpoint.c100"], 0)[0]
+    assert b"demo.midpoint slots=5 input=2 result=1" in listing
+    for instruction in (b"binary <= u32 [61,67)", b"const 2 u32 [137,138)",
+                        b"guard 4 [51,68)", b"guard 5 [73,109)", b"guard 3 [160,191)"):
+        assert instruction in listing, listing
+    source.write_bytes(main + b"#terminates i32 bad(){return 1/0;}")
+    assert b"E070" in result([cli, "ir", source], 1)[1]
+    result([cli, "eval", source, "--ir"], 2)
+    for command in ("ir", "interpret", "tokens", "emit-llvm", "c-header"):
         result([cli, command], 2)
         for flags in (["--locked", "path"], ["--opt", "2"], ["--stdin"],
                       ["--print-result", "--transform"], ["--c-imports", "--c-api"]):
@@ -1859,6 +1870,9 @@ def stream_commands(folder):
     source.write_bytes(b"module demo;import helper;i32 main(){return helper.divide(0);}"
                        b"i32 call(i32 n){return helper.divide(n);}")
     start = lib.read_bytes().index(b"42/d")
+    listing = result([cli, "ir", source, "--root", root], 0)[0]
+    assert b"helper.divide" in listing and b"demo.main" in listing
+    assert f"binary / i32 [{start},{start+4})".encode() in listing
     for args in (["interpret",source,"--root",root], ["eval",source,"--root",root,"call","0"]):
         assert result([cli,*args],101) == (b"", f"T0002 at [{start},{start+4})\n".encode())
     call = [cli,"eval",source,"--root",root]
@@ -2066,6 +2080,12 @@ def project_commands(folder):
     invoke("lock","--entry","--verify",pins)
     invoke("lock","--entry","-o",pins,offline=False,status=2)
     invoke("check","--locked",pins,"--entry")
+    listing = invoke("ir","--locked",pins).stdout
+    assert b"helper.delta" in listing and listing == invoke("ir").stdout
+    prior = helper.read_bytes()
+    helper.write_bytes(prior + b" // stale")
+    assert b"E0304" in invoke("ir","--locked",pins,status=1).stderr
+    helper.write_bytes(prior)
     assert invoke("interpret","--locked",pins).stdout==b"0\n"
     assert invoke("run","--print-result","--locked",pins,offline=False).stdout==b"0\n"
     invoke("build","-o",out,"--locked",pins,"--opt","2",offline=False)

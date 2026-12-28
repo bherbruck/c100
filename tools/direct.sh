@@ -59,6 +59,8 @@ help_text() {
         'c100 live FILE [--extend] [--root DIR] [--locked PIN] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
         'ordinary check, build, run, fuzz and exhaustive accept up to 32 --require-cert NAME[@RULE] CERT pairs' \
         'c100 interpret FILE [--root DIR] [--locked PIN]' \
+        'c100 ir --project DIR [--locked PINS]' \
+        'c100 ir FILE [--root DIR] [--locked PIN]' \
         'c100 tokens FILE' \
         'c100 c-header FILE [--root DIR] [--locked PIN]' \
         'c100 lock FILE --c-imports [--root DIR] -o PIN' \
@@ -1567,6 +1569,10 @@ perform() {
             24)
                 if [ -n "$pin" ]; then compile --interpret-project-locked
                 else compile --interpret-project
+                fi ;;
+            195)
+                if [ -n "$pin" ]; then compile --eval-project-locked --ir
+                else compile --eval-project --ir
                 fi ;;
             25) "$bin/c100-ir" --tokens < "$source" ;;
             26) "$bin/c100-ir" --c-header < "$source" ;;

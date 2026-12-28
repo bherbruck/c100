@@ -1655,6 +1655,49 @@ or their `-locked` variants with the descriptors described under
 [project input](#project-input). The eval modes take a function
 name and arguments after the flag.
 
+## Inspect checked instructions
+
+```sh
+bin/c100 ir examples/midpoint.c100
+bin/c100 ir examples/modules.c100 --root examples --locked examples/modules.lock
+bin/c100 ir --project demo --locked pins
+```
+
+This command checks the source, imports, any supplied lock and mandatory
+proofs before printing the standalone interpreter's instruction stream.
+It does not run the entry, load foreign code or start LLVM. A library
+can be inspected without a main function. The interpreter's feature and
+capacity limits apply.
+
+The midpoint example begins with the following instructions.
+
+```text
+fn 6 demo.midpoint slots=5 input=2 result=1
+  1 load 0 [61,62)
+  2 load 1 [66,67)
+  3 binary <= u32 [61,67)
+  4 guard 4 [51,68)
+```
+
+Function IDs identify declarations in this compilation. The header
+counts frame slots, input cells and reserved result cells. Instruction
+numbers start at one across the entire graph. Each half-open byte
+interval belongs to the module in the current header. Here the
+precondition guard can raise `T0004` at bytes 51 through 67.
+
+- Constants show the value and type. Floating constants show their
+  exact IEEE bit pattern as an unsigned decimal integer.
+- Binary operations show the operator and operand type. A cast
+  shows the destination type.
+- Branches, jumps and transfers to postconditions use instruction
+  numbers. A direct call names a function ID. Loads and stores use
+  frame offsets. Other instructions show the VM's integer operand.
+
+The cold bootstrap's `ir` command prints its own register instructions.
+The standalone listing describes the checked stack VM. Numbers and
+operands are implementation details and can change between revisions.
+Use `emit-llvm` to inspect the native backend.
+
 ## Interpret a single module
 
 The installed compiler can check and execute one module from standard
