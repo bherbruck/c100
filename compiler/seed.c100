@@ -17381,7 +17381,10 @@ void catalogueRows() {
         while (i<io_get(VM_OP,m)) {
             if (n==1 && io_get(VM_SITE,i)!=0 &&
                 (mainName(i) || irBytesName(i) || irTransformName(i))) { entries=entries+1; }
-            if ((io_get(VM_SITE,i)!=0 && asyncDecl(i)) || kind(i)==ALLOC ||
+            // Only a checked allocation expression has an operand. The
+            // same token in #effects(alloc) widens just the named export.
+            if ((io_get(VM_SITE,i)!=0 && asyncDecl(i)) ||
+                (kind(i)==ALLOC && io_get(LEFT,i)!=0) || kind(i)==SCOPED ||
                 kind(i)==FREE || kind(i)==ARENA) { core=false; }
             i=i+1;
         }
