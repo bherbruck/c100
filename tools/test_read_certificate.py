@@ -90,7 +90,7 @@ def standard():
     run("check",IO,*args)
     name = READERS[0][0]
     assert report("replay-proof",IO,READERS[1][0],folder/name,status=1)["certificate"] == "rejected"
-    assert report("replay-proof",IO,"write_u16_le",folder/name,status=1)["certificate"] == "unsupported"
+    assert report("replay-proof",IO,"write_u16_le",folder/name,status=1)["certificate"] == "rejected"
     for width,order,left,right in product((16,32),("little","big"),(0,1),(0,1)):
         text = HEADER + reader(width,order)
         if left:

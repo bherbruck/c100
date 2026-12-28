@@ -11,12 +11,12 @@
 
 /* Only the elaborated program supplies the goal. No name lookup, type,
  * axiom, source offset or verdict in the artifact can establish a premise. */
-enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, BISECT_ROWS=13, COMPARE_ROWS=20 };
+enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, BISECT_ROWS=13, COMPARE_ROWS=20, WRITE_ROWS=29 };
 /* Numeric tags are shared with the constructor and replay kernel. Each
  * family fixes the row count from its rule and typed goal. */
 typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
-    BISECT, FILL, COMPARE, EQUAL, BYTE_READ
+    BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -75,7 +75,13 @@ static const RuleInfo rules[]={
         "[\"invalid-offset\",\"sub-safe\",\"truncated\",\"positions-safe\","
         "\"indices-safe\",\"byte-casts\",\"multiply-safe\",\"add-safe\","
         "\"byte-order\",\"decoded-value\",\"termination\"]",
-        "shared-slice-usize-v1","typed-byte-fold-v1"}
+        "shared-slice-usize-v1","typed-byte-fold-v1"},
+    [BYTE_WRITE]={"byte-write-v1","checked-slice-v1","wrt",0,23,
+        "[\"invalid-offset\",\"sub-safe\",\"truncated\",\"no-writes-on-error\","
+        "\"positions-safe\",\"indices-safe\",\"division-safe\",\"remainder-safe\","
+        "\"byte-casts\",\"byte-order\",\"encoded-value\",\"exact-coverage\","
+        "\"outside-unchanged\",\"next-offset\",\"termination\"]",
+        "exclusive-slice-usize-v1","typed-byte-store-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -103,7 +109,7 @@ struct ProofData {
     const char *cache;
     long long derive_ns, replay_ns;
     bool hit;
-    unsigned steps[COMPARE_ROWS][4]; /* largest rule */
+    unsigned steps[WRITE_ROWS][4]; /* largest rule */
     /* Per-rule source fields, including comparison and return binders. */
     unsigned branch[26];
     Rule rule;
@@ -581,7 +587,7 @@ static bool compare_loop(Node *fn,ProofData *d) {
 
 /* Bind the checked Result constructor, including its nominal error type.
  * A return of another expression of the same type is outside this rule. */
-static Node *read_payload(Node *stmt,Type *result,bool ok) {
+static Node *result_payload(Node *stmt,Type *result,bool ok) {
     if (!stmt || stmt->kind!=N_RETURN || stmt->next) return NULL;
     Node *tag=stmt->left;
     if (!tag || tag->kind!=N_VARIANT || !same_type(tag->type,result) ||
@@ -591,15 +597,63 @@ static Node *read_payload(Node *stmt,Type *result,bool ok) {
     return tag->args;
 }
 
-static bool byte_reader(Node *fn,ProofData *d) {
+static bool byte_index(Node *index,Node *bytes,Node *offset,unsigned j,unsigned *r) {
+    if (!index || index->kind!=N_INDEX || !ref(index->left,bytes) ||
+        !same_type(index->type,bytes->type->elem)) return false;
+    Node *at=index->right;
+    if (!j) return ref(at,offset);
+    return op(at,"+") && same_type(at->type,offset->type) && ref(at->left,offset) &&
+        scan_literal(at->right,offset->type,r+9+j);
+}
+
+/* Bind every store, in order, before accepting a final Ok. Fields
+ * 13..16 are divisors, 17..20 moduli, 21 the returned displacement.
+ * Field 22 distinguishes a missing division from an explicit /1.
+ * Neither a claimed endian order nor a safe interval is assumed here. */
+static bool byte_stores(Node *s,Node *fn,ProofData *d) {
+    Node *bytes=fn->params,*offset=bytes->next,*value=offset->next;
+    Type *word=value->type,*pos=offset->type;
+    unsigned *r=d->branch,n=word->bits/8;
+    for (unsigned j=0;j<n;j++,s=s->next) {
+        if (!s || s->kind!=N_ASSIGN || !byte_index(s->left,bytes,offset,j,r) ||
+            !s->right || s->right->kind!=N_CAST ||
+            !same_type(s->right->type,bytes->type->elem)) return false;
+        Node *digit=s->right->left;
+        if (!op(digit,"%") || !same_type(digit->type,word) ||
+            !scan_literal(digit->right,word,r+17+j)) return false;
+        Node *term=digit->left;
+        if (ref(term,value)) r[13+j]=1;
+        else {
+            if (!op(term,"/") || !same_type(term->type,word) || !ref(term->left,value) ||
+                !scan_literal(term->right,word,r+13+j)) return false;
+            r[22]|=1u<<j;
+        }
+    }
+    Node *next=result_payload(s,fn->type->elem,true);
+    if (!op(next,"+") || !same_type(next->type,pos) || !ref(next->left,offset) ||
+        !scan_literal(next->right,pos,r+21)) return false;
+    r[8]=r[13]==1;
+    d->width=word->bits;
+    d->rule=BYTE_WRITE;
+    return true;
+}
+
+static bool byte_codec(Node *fn,ProofData *d) {
     if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC) ||
-        !(fn->flags&F_PURE) || !(fn->flags&F_TERMINATES) || fn->clauses) return false;
+        !(fn->flags&F_TERMINATES) || fn->clauses) return false;
     Type *result=fn->type->elem;
     Node *bytes=fn->params,*offset=bytes ? bytes->next : NULL;
     if (result->kind!=TY_RESULT || result->error->kind!=TY_ENUM ||
-        !offset || offset->next || bytes->type->kind!=TY_SLICE || bytes->type->flags ||
+        !offset || bytes->type->kind!=TY_SLICE ||
         bytes->type->elem->kind!=TY_INT || strcmp(bytes->type->elem->name,"u8")) return false;
+    bool writing=bytes->type->flags==F_MUT;
+    Node *value=offset->next;
     Type *word=result->elem,*pos=offset->type;
+    if (writing) {
+        if (!value || value->next || !same_type(result->elem,pos) ||
+            fn->type->effects.inferred!=EFFECT_EXTERNAL) return false;
+        word=value->type;
+    } else if (value || bytes->type->flags || !(fn->flags&F_PURE)) return false;
     if (word->kind!=TY_INT || word->is_signed || (word->bits!=16 && word->bits!=32) ||
         pos->kind!=TY_INT || strcmp(pos->name,"usize") || pos->bits!=64 || pos->is_signed)
         return false;
@@ -615,7 +669,7 @@ static bool byte_reader(Node *fn,ProofData *d) {
     Node *s=fn->body ? fn->body->body : NULL;
     for (unsigned j=0;j<2;j++,s=s->next) {
         if (!s || s->kind!=N_IF || s->other || !s->body) return false;
-        Node *payload=read_payload(s->body->body,result,false);
+        Node *payload=result_payload(s->body->body,result,false);
         if (!payload || payload->kind!=N_DOT ||
             (payload->binding!=invalid && payload->binding!=short_read)) return false;
         Node *test=s->left;
@@ -633,23 +687,17 @@ static bool byte_reader(Node *fn,ProofData *d) {
     }
     r[7]=pos->bits;
     unsigned n=word->bits/8;
+    if (writing) return byte_stores(s,fn,d);
     Node *loads[4];
     for (unsigned j=0;j<n;j++,s=s->next) {
         if (!s || s->kind!=N_LOCAL || !same_type(s->type,word) ||
             !s->left || s->left->kind!=N_CAST || !same_type(s->left->type,word)) return false;
-        Node *load=s->left->left;
-        if (!load || load->kind!=N_INDEX || !ref(load->left,bytes) ||
-            !same_type(load->type,bytes->type->elem)) return false;
-        Node *at=load->right;
-        if (!j) {
-            if (!ref(at,offset)) return false;
-        } else if (!op(at,"+") || !same_type(at->type,pos) || !ref(at->left,offset) ||
-                   !scan_literal(at->right,pos,r+9+j)) return false;
+        if (!byte_index(s->left->left,bytes,offset,j,r)) return false;
         loads[j]=s;
     }
     /* Unroll the left-associated Horner expression in reverse, binding
      * every digit to a load and recording the literal of each product. */
-    Node *fold=read_payload(s,result,true);
+    Node *fold=result_payload(s,result,true);
     if (!fold) return false;
     for (unsigned k=n;k>0;k--) {
         Node *digit=fold;
@@ -830,7 +878,7 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
     if (ordered_signature(fn)) return ordered_function(g,fn,0);
     ProofData *d=g->entries;
     if (!(select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) ||
-          fill_loop(fn,d) || compare_loop(fn,d) || byte_reader(fn,d) || byte_partition(fn,d)))
+          fill_loop(fn,d) || compare_loop(fn,d) || byte_codec(fn,d) || byte_partition(fn,d)))
         return NULL;
     d->subject=fn;
     g->count=1;
@@ -838,6 +886,7 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
 }
 
 static unsigned rows(ProofData *d) {
+    if (d->rule==BYTE_WRITE) return 13+4*(d->width/8);
     if (d->rule==BYTE_READ) return 7+3*(d->width/8);
     if (d->rule==COMPOSE) return d->branch[0];
     return d->rule==PARTITION ? d->branch[0]+1 : rules[d->rule].rows;
@@ -1021,22 +1070,55 @@ static const char *byte_order(ProofData *d) {
     return d->branch[8] ? "little" : "big";
 }
 
-static int read_goal(char *body,size_t space,ProofData *d) {
+static int write_body(char *body,size_t space,ProofData *d,int at) {
+    unsigned *r=d->branch,count=d->width/8;
+    for (unsigned j=0;j<count;j++) {
+        if (at<0 || (size_t)at>=space) return -1;
+        char displacement[16]="",division[24]="value";
+        if (j) snprintf(displacement,sizeof displacement,"+%u",r[9+j]);
+        if (r[22]&(1u<<j)) snprintf(division,sizeof division,"(value/%u)",r[13+j]);
+        int n=snprintf(body+at,space-at,"bytes[offset%s]=cast<u8>(%s%%%u)\n",
+                       displacement,division,r[17+j]);
+        if (n<0) return -1;
+        at+=n;
+    }
+    if (at<0 || (size_t)at>=space) return -1;
+    int n=snprintf(body+at,space-at,
+        "return Ok(offset+%u)\nensures %s-endian u%u in [offset,offset+%u) only, "
+        "Ok(offset+%u) or exact offset error with no writes\n"
+        "goals invalid-offset sub-safe truncated no-writes-on-error positions-safe indices-safe "
+        "division-safe remainder-safe byte-casts byte-order encoded-value exact-coverage "
+        "outside-unchanged next-offset termination\n",r[21],byte_order(d),d->width,count,count);
+    return n<0 ? -1 : at+n;
+}
+
+static int codec_goal(char *body,size_t space,ProofData *d) {
     Node *fn=d->subject,*error=fn->type->elem->error->decl;
     const char *members[]={error->params->name,error->params->next->name};
     unsigned *r=d->branch,count=d->width/8;
     char limit[16];
     snprintf(limit,sizeof limit,"%u",r[6]);
-    int at=snprintf(body,space,
-        "forall bytes slice<u8> offset usize%u returns Result<u%u,%s.%s>\n"
+    int at;
+    if (d->rule==BYTE_WRITE)
+        at=snprintf(body,space,
+            "forall bytes slice_mut<u8> offset usize%u value u%u returns Result<usize,%s.%s>\n",
+            r[7],d->width,error->module->name,error->name);
+    else
+        at=snprintf(body,space,"forall bytes slice<u8> offset usize%u returns Result<u%u,%s.%s>\n",
+                    r[7],d->width,error->module->name,error->name);
+    if (at<0 || (size_t)at>=space) return -1;
+    int guards=snprintf(body+at,space-at,
         "signature %u %u %u\nenum %u InvalidOffset=0 Truncated=1\nrequires true\n"
-        "if %s%s%s return Err(%s)\nif %s%s%s return Err(%s)\n"
-        "b0=cast<u%u>(bytes[offset])\n",
-        r[7],d->width,error->module->name,error->name,
+        "if %s%s%s return Err(%s)\nif %s%s%s return Err(%s)\n",
         fn->flags,fn->type->effects.declared,fn->type->effects.inferred,error->flags,
         r[1] ? "len" : "offset",comparisons[r[0]],r[1] ? "offset" : "len",members[r[2]],
-        r[4] ? limit : "len-offset",comparisons[r[3]],r[4] ? "len-offset" : limit,members[r[5]],
-        d->width);
+        r[4] ? limit : "len-offset",comparisons[r[3]],r[4] ? "len-offset" : limit,members[r[5]]);
+    if (guards<0 || (size_t)guards>=space-at) return -1;
+    at+=guards;
+    if (d->rule==BYTE_WRITE) return write_body(body,space,d,at);
+    int first=snprintf(body+at,space-at,"b0=cast<u%u>(bytes[offset])\n",d->width);
+    if (first<0) return -1;
+    at+=first;
     for (unsigned j=1;j<count;j++) {
         if (at<0 || (size_t)at>=space) return -1;
         int n=snprintf(body+at,space-at,"b%u=cast<u%u>(bytes[offset+%u])\n",j,d->width,r[9+j]);
@@ -1198,8 +1280,9 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             sign,d->width,sign,d->width,r[5],r[0],comparisons[r[1]],r[6],comparisons[r[2]],
             r[3],r[4] ? "lo" : "hi");
         break;
+    case BYTE_WRITE:
     case BYTE_READ:
-        n=read_goal(body,space,d);
+        n=codec_goal(body,space,d);
         break;
     case PARTITION:
         n=snprintf(body,space,"forall b u8 result %s%u\nrequires true\n",
@@ -1439,7 +1522,7 @@ static int report_one(Context *c,CertificateBatch *batch,Node *fn,const char *na
         }
         if (!supported && fn && !path)
             printf(",\"start\":%zu,\"end\":%zu",fn->span.start,fn->span.end);
-        if (d.rule==BYTE_READ && !status) {
+        if ((d.rule==BYTE_READ || d.rule==BYTE_WRITE) && !status) {
             Node *error=d.subject->type->elem->error->decl;
             printf(",\"byteOrder\":\"%s\",\"errorType\":\"%s.%s\"",
                    byte_order(&d),error->module->name,error->name);
@@ -1447,7 +1530,9 @@ static int report_one(Context *c,CertificateBatch *batch,Node *fn,const char *na
         printf(",\"checked\":%s,\"trusted\":[\"frontend\",\"goal reconstruction\","
                "\"C100 checker and interpreter\"",status?"[]":info->goals);
         if (supported) printf(",\"%s\",\"%s\"",info->premise,info->inference);
-        if (d.rule==BYTE_READ) printf(",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");
+        if (d.rule==BYTE_WRITE) printf(",\"natural-division-v1\",\"euclidean-remainder-v1\"");
+        if (d.rule==BYTE_READ || d.rule==BYTE_WRITE)
+            printf(",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");
         if (d.rule==EQUAL) printf(",\"shared-slice-usize-v1\",\"lexicographic-induction-v1\"");
         if (d.rule==COMPARE || d.rule==EQUAL) printf(",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");
         if (d.rule==COMPOSE || d.rule==BISECT)

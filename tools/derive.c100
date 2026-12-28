@@ -177,10 +177,38 @@ i32 equality() {
     return 0;
 }
 
-// A typed reader needs both ordered guard partitions, the upper bound
-// on len-offset, and a strict position and addition bound for each byte.
-// The final rows propose the significance and maximum of each prefix.
-i32 reader() {
+// A writer additionally bounds its returned offset, projects one digit
+// per position and partitions the destination separately at each exit.
+i32 writer(i32 n, i32 high) {
+    if (io_offer(4,1,3,0) != 0 || io_offer(1,1,6+2*n,1) != 0) { return 2; }
+    i32 low = 1;
+    i32 j = 0;
+    while (j < n) {
+        if (io_goal(11) == 1) {
+            if (io_offer(j,j,low,255) != 0) { return 2; }
+        } else {
+            if (io_offer(j,n-1-j,high,255) != 0) { return 2; }
+        }
+        if (j+1 < n) {
+            low = low * 256;
+            high = high / 256;
+        }
+        j = j + 1;
+    }
+    // Two unchanged error frames, then prefix, stores, suffix.
+    if (io_offer(0,n+2,0,2) != 0 || io_offer(0,n+2,0,3) != 0 ||
+        io_offer(0,1,0,2) != 0) { return 2; }
+    j = 0;
+    while (j < n) {
+        if (io_offer(j+1,j+2,j+1,6+2*j) != 0) { return 2; }
+        j = j + 1;
+    }
+    return io_offer(n+1,n+2,0,6+2*n);
+}
+
+// Both codecs need ordered guard partitions, the upper bound on
+// len-offset, and a strict position and addition bound for each byte.
+i32 codec() {
     i32 n = io_goal(0) / 8;
     if (io_offer(0,0,0,2) != 0 || io_offer(0,1,0,2) != 0 ||
         io_offer(0,2,1,0) != 0 || io_offer(1,0,1,1) != 0 ||
@@ -193,6 +221,8 @@ i32 reader() {
         if (j > 0) { weight = weight * 256; }
         j = j + 1;
     }
+    if (io_goal(2) == 14) { return writer(n,weight); }
+    // A reader ends with the significance and maximum of each prefix.
     i64 limit = 1;
     j = 0;
     while (j < n) {
@@ -207,7 +237,7 @@ i32 reader() {
 }
 
 i32 main() {
-    if (io_goal(2) == 13) { return reader(); }
+    if (io_goal(2) == 13 || io_goal(2) == 14) { return codec(); }
     if (io_goal(2) == 12) { return equality(); }
     if (io_goal(2) == 11) { return lexicographic(); }
     if (io_goal(2) == 10) { return fill(); }

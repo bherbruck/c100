@@ -144,7 +144,7 @@ by preserving only the upper bound.
 The [common trust boundary](certificates.md#artifact-and-trust-boundary)
 applies. The rule assumes a valid, initialized, stable shared byte slice.
 It does not validate caller loans, backing storage, machine code, other
-functions, the corresponding writers or general typed error propagation.
+functions, the corresponding [writers](write-certificate.md) or general typed error propagation.
 It does not remove execution guards.
 
 The [suite](../tools/test_read_certificate.py) checks the standard

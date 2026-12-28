@@ -40,8 +40,8 @@ specific proofs use [the publication gate](build-certificates.md).
 The [independent regression](../tools/test_certificate_coverage.py)
 compares the scan with the source index and individual issuance and
 replay operations. Of 134 named functions across 17 standard modules,
-13 have replayable claims and 121 remain unsupported. Four of the
-checked functions are in [std.io](read-certificate.md).
+17 have replayable claims and 117 remain unsupported. All eight
+functions in [std.io](../std/io.c100) have replayable claims.
 
 ## Coverage matrix
 
@@ -58,11 +58,12 @@ checked functions are in [std.io](read-certificate.md).
 | `slice-compare-v1` | [Two shared slices](compare-certificate.md) with fixed-width integers. Check both indices, arithmetic, termination, agreement up to the first difference, exhaustion, lexicographic order and both postconditions. | [compare and generated orderings](../tools/test_compare_certificate.py). Reject unsafe reads, exchanged slice facts, skipped elements, wrong signs and incorrect exhaustion. |
 | `slice-equal-v1` | [Slice equality](equal-certificate.md) replays the direct comparison dependency and checks termination, the length guard, argument binding and exact equality of lengths and contents. | [equal and generated wrappers](../tools/test_equal_certificate.py). Reject a repeated argument, wrong comparison, changed contract, forged dependency or stale live proof. |
 | `byte-read-v1` | [Typed byte reads](read-certificate.md) return the exact offset error or decoded unsigned 16-bit or 32-bit value. Check both guards, index arithmetic, byte weighting and all intermediate bounds. | [Four std.io readers and variants](../tools/test_read_certificate.py). Reject changed error tags, unsafe displacements, stale order, forged positions or repeated digits. |
+| `byte-write-v1` | [Typed byte writes](write-certificate.md) preserve all bytes on both errors. Check each successful store, byte order, unchanged prefix and suffix and the returned offset. | [Four std.io writers and variants](../tools/test_write_certificate.py). Reject premature writes, wrong divisors, repeated indices, incorrect returns and forged frames. |
 | `byte-partition-v1` | [Byte classifier](byte-certificate.md) with ordered literal cuts. Check complete coverage, first exit and the result bound on all 256 inputs. | [width and generated classifiers](../tools/test_byte_certificate.py). Reject a gap, wrong boundary, unreachable arm, changed operator or forged out-of-range value. |
 | General integer and Boolean expressions | Unsupported beyond the exact rules above. | No arbitrary arithmetic, conversions or propositional formulas. |
-| Other memory, ownership and resources | Unsupported beyond scan, bisection, comparison and integer decoding reads and the exclusive fill writes. | No initialization, loan, move, allocation, task or scheduling evidence. |
+| Other memory, ownership and resources | Read proofs cover scan, bisection, comparison, equality and byte decoding. Write proofs cover fill and byte encoding. | No initialization, loan, move, allocation, task or scheduling evidence. |
 | `ordered-calls-v1` | [Direct calls](call-certificate.md) over ordered unsigned inputs. Replay each reachable range theorem and prove the preconditions at each use. | [Quarter, shared dependencies and substitution tests](../tools/test_call_certificate.py). Reject stale imports, cycles and reversed operands. |
-| Other typed errors | Unsupported outside the two offset errors of a byte reader. | No general `Result`, `Option`, `match` or propagation proofs. |
+| Other typed errors | Unsupported outside the two offset errors of a byte reader or writer. | No general `Result`, `Option`, `match` or propagation proofs. |
 | Other calls and loops | Unsupported beyond ordered calls, scan, bisection, fill, comparison and equality. | No arbitrary contracts or general induction. |
 | Floating point and mathematical libraries | Unsupported for typed source replay. | The separate [rounding experiments](rounding.md) do not establish language support, geometry or approximation results. |
 
