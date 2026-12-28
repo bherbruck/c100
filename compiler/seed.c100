@@ -27027,6 +27027,19 @@ void streamLockHeader() {
     /* effects=2\n */ lockByte(101); lockByte(102); lockByte(102); lockByte(101); lockByte(99); lockByte(116); lockByte(115); lockByte(61); lockByte(50); lockByte(10);
 }
 
+// A structural problem guarantees rejection but it may not be the
+// first error. Check the import clauses and the preceding bodies in
+// source order. Only a known-bad input pays for this second walk.
+void invalidModuleEnd(i32 token) {
+    while (peek()==IMPORT) {
+        advance();
+        ModulePath ignored=moduleName();
+        expect(59);
+    }
+    syntaxDeclarations(false);
+    reject(100,token);
+}
+
 // At this point the input ends with this module's own EOF. An
 // unfinished declaration must not request dependencies, change the
 // graph revision or turn a local syntax failure into an import error.
@@ -27038,11 +27051,11 @@ void checkModuleEnd() {
     while (t<eof) {
         i32 k=kind(t);
         if (k==123) {
-            if (opened==0 && kind(t-1)==40) { reject(100,t); }
+            if (opened==0 && kind(t-1)==40) { invalidModuleEnd(t); }
             opened=opened+1;
         }
         if (k==125) {
-            if (opened==0) { reject(100,t); }
+            if (opened==0) { invalidModuleEnd(t); }
             opened=opened-1;
         }
         // Even without a symbol table, an infix-only operator cannot
@@ -27050,11 +27063,11 @@ void checkModuleEnd() {
         // dereference also have prefix forms.
         if (k==RETURN || k==61 || k==91) {
             i32 next=kind(t+1);
-            if (next!=45 && next!=42 && precedence(next)>0) { reject(100,t+1); }
+            if (next!=45 && next!=42 && precedence(next)>0) { invalidModuleEnd(t+1); }
         }
         t=t+1;
     }
-    if (opened!=0 || kind(eof-1)==PUB) { reject(100,eof); }
+    if (opened!=0 || kind(eof-1)==PUB) { invalidModuleEnd(eof); }
 }
 
 // The module keyword anchors the module list, its own namespace, source
@@ -28206,10 +28219,21 @@ void syntaxRetry(i32 m) {
     }
     save(DEPTH,0);
     save(CURSOR,io_get(ARITY,m));
+    syntaxDeclarations(true);
+}
+
+void syntaxDeclarations(bool bound) {
     while (peek()!=0) {
         if (peek()==PUB) { advance(); }
-        if (peek()==TYPE || peek()==ENUM || peek()==STRUCT) { skipType(); continue; }
-        if (peek()==CONST || peek()==C_IMPORT) {
+        if (peek()==TYPE || peek()==ENUM || peek()==STRUCT) {
+            if (bound) { skipType(); continue; }
+            // Before resolution no declaration has an end pointer.
+            if (peek()!=TYPE) {
+                advance(); expect(ID); skipBlock(); expect(59);
+                continue;
+            }
+        }
+        if (peek()==CONST || peek()==C_IMPORT || peek()==TYPE) {
             while (peek()!=59 && peek()!=0) { advance(); }
             expect(59);
             continue;

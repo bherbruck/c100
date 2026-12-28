@@ -648,6 +648,15 @@ def compare(cli, zero):
         complete = check(*args)
         lib.write_text(lib.read_text() + " again")
         assert check(*args) != complete
+        # A later structural error must not hide an earlier malformed
+        # statement or import clause.
+        src.write_text("module app; import std.math; i32 x(){return 0 }i32 z(){return +;}")
+        check(*args, status=1)
+        src.write_text("module app; import std.math i32 x(){return 0;} i32 z(){")
+        check(*args, status=1)
+        src.write_text("module app; import std.math; struct R{i32 n;};"
+                       "i32 x(){return 1 2;} i32 z(){")
+        check(*args, status=1)
         # The 212th proof edge used to share storage with diagnostic
         # state. Check truth, refutation and subsequent error recovery.
         prefix = "module edges; i32 main(){" + "".join(
