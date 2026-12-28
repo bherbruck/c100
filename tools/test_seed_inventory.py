@@ -873,6 +873,7 @@ def mutation_calls(path, compare, cli, zero):
             blocked = bool(flags) and any(v!="proved" for v in verdicts)
             direct, hosted = compare(path, *flags, status=int(blocked))
             assert direct["obligations"] == hosted["obligations"], program
+            assert direct["diagnostics"] == hosted["diagnostics"], program
             rows = [g for g in direct["obligations"] if g["function"] == "g"]
             assert [g["status"] for g in rows] == verdicts
         if "refuted" in verdicts:
@@ -905,6 +906,62 @@ def mutation_calls(path, compare, cli, zero):
     path.write_text(source("x=0;return x;", post="#ensures(result==x)"))
     for d in compare(path, "--strict", status=1):
         assert d["obligations"][-1]["enforcement"] == "blocked"
+
+
+def inventory_diagnostics(folder, compare, cli):
+    # Include escaped bytes in both source paths. Import resolution
+    # must still use the granted directories and the original pin.
+    project = folder / 'work "quoted" ö'
+    sub = project / "sub"
+    sub.mkdir(parents=True)
+    path = project / "entry.c100"
+    child = sub / "bad.c100"
+    child.write_text("""module sub.bad;
+        pub i32 h(i32 x)#requires(x>0){return x;}
+        pub i32 inc(i32 n){return n+1;}
+    """)
+    path.write_text("""module app; import sub.bad;
+        i32 g(i32 x)#requires(x>0){x=0;return bad.h(x);}
+    """)
+    direct, hosted = compare(path, "--strict", status=1)
+    assert direct["diagnostics"] == hosted["diagnostics"]
+    assert [(d["file"], d["code"]) for d in direct["diagnostics"]] == [
+        (str(path), "E0701"), (str(child), "E0700")]
+    pin = project / "project.pin"
+    subprocess.run([cli,"lock",path,"-o",pin],check=True)
+    checked = subprocess.run([cli,"prove",path,"--locked",pin,"--strict","--json"],
+                             capture_output=True,timeout=30)
+    assert checked.returncode == 1 and json.loads(checked.stdout) == direct
+
+    # Direct metadata is optional. Changing it may only relabel paths.
+    stream = cli.with_name("c100-ir")
+    def raw(*args):
+        with path.open("rb") as source:
+            return subprocess.run(["sh", "-c",
+                                   'exec 3<"$1" 4<"$2" 5<"$3"; shift 3; exec "$0" --inventory-strict-locked "$@"',
+                                   stream, project, cli.parent.parent, pin, *args],
+                                  stdin=source, capture_output=True, timeout=30)
+    old = raw()
+    assert old.returncode == 1 and json.loads(old.stdout) == dict(direct, diagnostics=[])
+    named = raw("0","private.c100","other","missing")
+    labelled = json.loads(named.stdout)
+    assert named.returncode == 1
+    assert [d["file"] for d in labelled["diagnostics"]] == ["other/sub/bad.c100","private.c100"]
+    assert dict(labelled, diagnostics=[]) == json.loads(old.stdout)
+    for args in [("1","entry","root","lib"), ("0","entry","root"), ("0","entry","","lib"),
+                 ("0",bytes([255]),"root","lib")]:
+        invalid = raw(*args)
+        assert invalid.returncode == 2 and not invalid.stdout
+
+    for source, options, count in (
+        ("T inc<T>(T x){return x+1;}i32 main(){return inc::<i32>(42);}", ["--strict"], 2),
+        ("#terminates void f(){#check(true);}", ["--timeout", "0"], 2),
+        ("void f(){" + "#check(false);"*102 + "}", ["--strict"], 100),
+    ):
+        path.write_text("module app; " + source)
+        direct, hosted = compare(path, *options, status=1)
+        assert len(direct["diagnostics"]) == count
+        assert direct["diagnostics"] == hosted["diagnostics"]
 
 
 def library_inventory(folder, cli, zero):
@@ -947,6 +1004,7 @@ def exercise(folder, cli, zero):
     guarded_calls(folder/"guarded.c100", compare)
     nested_calls(folder/"nested.c100", compare)
     mutation_calls(folder/"mutate.c100", compare, cli, zero)
+    inventory_diagnostics(folder, compare, cli)
     checks.CC=cli
     checks.field_dispatch(folder/"table.c100")
     sample = ROOT/"examples/midpoint.c100"

@@ -599,8 +599,12 @@ exercise_cli() {
                 else reject()
                 scan=1
             }
-            if ($6=="--inventory-strict-locked" && NF==7 && $4==$2) strictChecks++
-            if ($6=="--inventory-expired-locked" && NF==7 && $4==$2) expiredChecks++
+            if ($6=="--inventory-strict-locked" || $6=="--inventory-expired-locked") {
+                if (NF!=15 || $4!=$2 || $8!="0" || $10!="services.c100" ||
+                    $12!="." || $14!="/install/bin/..") reject()
+                if ($6=="--inventory-strict-locked") strictChecks++
+                else expiredChecks++
+            }
             if ($6=="--format-map") maps++
             next
         }

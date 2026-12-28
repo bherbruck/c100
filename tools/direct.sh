@@ -1710,7 +1710,8 @@ perform() {
                     101) mode=--inventory-strict-locked ;;
                     102) mode=--inventory-expired-locked ;;
                 esac
-                compile "$mode" > "$work/inventory" 2> "$work/proof.err" || proof_failure "$?" 5
+                compile "$mode" 0 "$proof_source" "$root" "$bin/.." > "$work/inventory" 2> "$work/proof.err" ||
+                    proof_failure "$?" 5
                 cat "$work/inventory" ;;
             60)
                 if [ -n "$pin" ]; then compile --certificate-coverage-project-locked
