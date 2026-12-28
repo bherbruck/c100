@@ -1,10 +1,10 @@
 # Reading messages from a byte stream
 
 The [standard stream reader](../std/stream.c100) takes its bytes from the
-executor. The same program works with a script, a pipe or an explicitly
-selected regular file. The [example](../examples/packets.c100) adds the
-payload lengths until EOF. The following commands each return 4 for
-a three-byte message followed by a one-byte message.
+executor. The same program works with a script, a pipe, a regular file
+or an inherited [TCP stream](tcp.md). The [example](../examples/packets.c100)
+adds the payload lengths until EOF. The following commands each return
+4 for a three-byte message followed by a one-byte message.
 
 ```sh
 build/c100 run examples/packets.c100 --async example --input-hex 034331300100

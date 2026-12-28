@@ -484,7 +484,7 @@ void index_references(Module *module, IndexRef add, void *data) {
 const char executor_json[] =
     "{\"kind\":\"cooperative\",\"queue\":\"fifo\",\"clock\":\"virtual\","
     "\"frameAllocation\":\"dynamic\",\"progress\":\"unknown\","
-    "\"cancellation\":\"cooperative\",\"input\":\"scripted-bytes\",\"hostedInput\":[\"stdin\",\"file\"]}";
+    "\"cancellation\":\"cooperative\",\"input\":\"scripted-bytes\",\"hostedInput\":[\"stdin\",\"file\",\"tcp\"]}";
 
 void index_module(Context *ctx) {
     bool first = true;

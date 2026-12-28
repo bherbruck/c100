@@ -29,8 +29,9 @@ Each outstanding task owns a managed block. Synchronous calls within a poll
 use ordinary call frames. A suspended task keeps its locals, resume point
 and any unconsumed child handles until it resumes. See [execution and
 cancellation](../docs/tasks.md). The input selector is zero for scripts,
-one for borrowed standard input, and `-1-fd` for a runtime-owned file.
-The file entry receives its launch argument through the third entry
+one for borrowed standard input, `-1-fd` for a runtime-owned file and
+a descriptor of at least 3 for an owned [TCP stream duplicate](../docs/tcp.md).
+File and TCP readers receive their launch argument through the third entry
 parameter. `rt_clear` closes any owned descriptor even on a trap.
 See [file access](../docs/stream.md#file-access).
 

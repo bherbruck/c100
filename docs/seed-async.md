@@ -41,6 +41,8 @@ Pick at most one input mode.
 - `--stdin` reads raw bytes from standard input at execution time.
 - `--input-file` takes no path during compilation. Supply one regular
   file path to the executable. See the [input rules](stream.md#file-access).
+- `--input-tcp` takes no descriptor during compilation. Supply a connected
+  [TCP stream descriptor](tcp.md) to the executable at launch.
 
 Use stage zero for interpretation, schedule exploration and trace replay.
 The seed has no `run` or `schedule` command.

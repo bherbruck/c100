@@ -107,6 +107,8 @@ with tempfile.TemporaryDirectory(prefix="core profile ") as tmp:
         else:
             message = run("check",src,status=1).stderr.decode()
             assert HOST[-1] in message and "hosted" in message, message
+            if name=="net":
+                assert "--input-tcp" in message
             if name=="fs":
                 assert "--input-file" in message
     for code, body in (

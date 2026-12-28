@@ -47,8 +47,8 @@ static void release(Machine *m, Block **list, Block *p) {
 }
 
 void rt_clear(Machine *m) {
-    if (m->input<0) {
-        close(-1-m->input);
+    if (m->input<0 || m->input>=3) {
+        close(m->input<0 ? -1-m->input : m->input);
         m->input = 0;
     }
     while (m->heap) release(m, &m->heap, m->heap);
@@ -135,7 +135,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "T%04d at [%" PRIu64 ",%" PRIu64 ")\n", m->trap, m->start, m->end);
         value = 101;
     } else {
-        /* Only an entry compiled for explicit file input reads this argument. */
+        /* Only an explicit file or TCP reader consumes this launch argument. */
         uint64_t argument = argc==2 ? (uintptr_t)argv[1] : 0;
         c100_entry(m, &value, &argument);
     }
