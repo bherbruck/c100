@@ -186,6 +186,10 @@ i32 main(){{
 
 def cases():
     yield "dispatch", "module example;i32 f(){return 42;} i32 main(){auto a=[f];return a[0]();}", 42
+    yield from array_fixtures()
+
+
+def array_fixtures():
     yield "copy", COPY, 42
     yield "widths", widths(), 42
     yield "tables", tables(), 42

@@ -3,14 +3,60 @@ import json
 from pathlib import Path
 import tempfile
 
+from test_seed_array_native import array_fixtures
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, oracle, run, scalar_fixtures, tool_env
 from test_seed_stream import command, compile_module
 
 
 def cases():
     yield from scalar_fixtures()
-    for name in ("count", "finite"):
+    yield from array_fixtures()
+    for name in ("count", "finite", "seed_arrays", "seed_slices", "seed_mutable"):
         yield name, (ROOT / f"examples/{name}.c100").read_text(), 0
+    yield "recursive_loan", """module recursive_loan;
+void fill(slice_mut<i32> p) #requires(p.len>0) #ensures(p.len>0) {
+    p[0]=42;
+    if(p.len>1){fill(view_mut(p,1,p.len));}
+}
+i32 main(){
+    auto a=[1,2,3,4];
+    auto b=a;
+    auto p=view_mut(a,1,4);
+    auto shared=view(p,0,1);
+    #check(shared[0]==2);
+    fill(p);
+    #check(a[0]==1 && a[1]==42 && a[2]==42 && b[3]==4);
+    return a[3];
+}
+""", 42
+    yield "mixed_slots", """module mixed_slots;
+type Bytes=u8[3];
+i32 transfer(Bytes a, i32 n, slice_mut<i32> dst, bool add)
+    #ensures(result==n && a.len==3 && dst.len==1) {
+    if(add){dst[0]=dst[0]+cast<i32>(a[1]);}
+    a[1]=0;
+    i32 keep=n;
+    n=0;
+    return keep;
+}
+i32 main(){
+    Bytes b=[0,12,0];
+    auto x=[20];
+    auto n=transfer(b,10,view_mut(x,0,1),true);
+    #check(b[1]==12);
+    return n+x[0];
+}
+""", 42
+    yield "wide_return", """module wide_return;
+i32[5] make(i32 n){return [n,n+1,n+2,n+3,n+4];}
+i32 bump(i32 n){return n+1;}
+i32 main(){
+    auto a=make(37);
+    a[4]=bump(a[4]);
+    #check(make(4)[4]==8 && a[2]==39);
+    return a[4];
+}
+""", 42
     yield "mutual", """module calls;
 bool odd(u8 n){if(n==0){return false;}return even(n-1);}
 bool even(u8 n){if(n==0){return true;}return odd(n-1);}
@@ -75,7 +121,10 @@ def rejection(exe):
         assert expected.startswith(code + b" at [")
         assert command([exe, "--interpret"], prefix + suffix, 1) == expected
     for suffix in [
-        b"void f(){auto a=[1,2];}",
+        b"void f(){auto a=[main];}",
+        b"type Bad=f32[2];",
+        b"type Bad=slice<f64>;",
+        b"type Bad=i32*;",
         b"async i32 f(){return 0;}",
         b"i32 f(i32* p){return 0;}",
         b"i32 f(f32 n){return 0;}",
@@ -99,6 +148,42 @@ def rejection(exe):
     expected = f"T0010 at [{start},{start+1})\n".encode()
     assert command([exe, "--interpret"], stress, 101) == expected
 
+    # An array load must reserve all 256 slots before copying the first
+    # one. The last frame leaves eight free slots, too few for xs.
+    values = ",".join(["0"]*256)
+    stress = ("module stack; type Big=u8[256]; i32 f(Big xs,bool yes){return f(xs,yes);}"
+              f"i32 main(){{return f([{values}],true);}}").encode()
+    start = stress.index(b"xs,yes")
+    expected = f"T0010 at [{start},{start+2})\n".encode()
+    assert command([exe, "--interpret"], stress, 101) == expected
+
+
+def loans(folder, exe):
+    # A conflicting loan in a dead helper must still prevent entry.
+    prefix = "module loans; i32 main(){return 1/0;} "
+    prologue = "void f(){auto a=[1,2];auto p=view_mut(a,0,2);"
+    conflicts = [
+        "auto copy=p;",
+        "auto x=a[0];p[0]=x;",
+        "auto q=view_mut(p,1,2);p[0]=7;q[0]=1;",
+        "auto q=view(p,0,1);auto r=view_mut(q,0,1);",
+        "view_mut(a,0,2)[0]=view(a,0,2)[1];",
+        "p[0]=view_mut(p,0,p.len)[1];",
+        "while(false){p[0]=1;a[0]=1;}",
+    ]
+    helpers = [prologue + body + "}" for body in conflicts]
+    helpers.append("slice<i32> f(slice<i32> p){return p;}")
+    path = folder / "loans.c100"
+    for suffix in helpers:
+        path.write_text(prefix + suffix)
+        raw, errors = run(ZERO, "check", path, "--json", status=1)
+        error, = json.loads(raw)["diagnostics"]
+        assert not errors and error["code"] == "E0500", suffix
+        expected = f"E0500 at [{error['start']},{error['end']})\n".encode()
+        for mode in ("--check", "--interpret"):
+            actual = command([exe, mode], path.read_bytes(), 1)
+            assert actual == expected, (suffix, mode, expected, actual)
+
 
 def check(folder, exe):
     count = manifest(exe)
@@ -110,7 +195,8 @@ def check(folder, exe):
         assert actual == (err if status else out), (name, actual, out, err)
         count += 1
     rejection(exe)
-    print(f"{exe.name} interpreted {count} scalar cases and passed rejection and fuel checks")
+    loans(folder, exe)
+    print(f"{exe.name} interpreted {count} cases and passed rejection, loan and fuel checks")
 
 
 def main():
