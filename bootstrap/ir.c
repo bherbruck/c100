@@ -23,6 +23,7 @@ typedef struct {
     SlotUse *uses;
     Context *ctx;
     Program *program;
+    Context *temporary;
     Ins *scratch;
     unsigned capacity;
     Function *fn;
@@ -43,7 +44,7 @@ static void limit(Builder *b) {
     longjmp(b->stop, 1);
 }
 
-unsigned capture_offset(Node *p) { return p->detail.capture_byte_offset; }
+unsigned capture_offset(Node *p) { return p->extra->detail.capture_byte_offset; }
 
 unsigned capture_alignment(Node *p) {
     if (p->flags & F_REF) return 8;
@@ -66,24 +67,24 @@ unsigned closure_size(Type *t) {
     if (t->representation == CALL_THIN) return 8;
     if (t->representation == CALL_BORROWED) return 16;
     Node *decl = t->decl;
-    if (decl->detail.closure.bytes) return decl->detail.closure.bytes;
+    if (decl->extra->detail.closure.bytes) return decl->extra->detail.closure.bytes;
     unsigned n = 0, max_align = 1;
     for (Node *p = node_extra(decl)->captures; p; p = p->next) {
         unsigned align = capture_alignment(p);
         if (max_align < align) max_align = align;
         n = aligned(n,align);
-        p->detail.capture_byte_offset = n;
+        p->extra->detail.capture_byte_offset = n;
         unsigned size = capture_size(p);
         if (!size || size > 8*FRAME_LIMIT-n) return 0;
         n += size;
     }
-    decl->detail.closure.align = max_align;
-    return decl->detail.closure.bytes = aligned(n,max_align);
+    decl->extra->detail.closure.align = max_align;
+    return decl->extra->detail.closure.bytes = aligned(n,max_align);
 }
 
 unsigned closure_alignment(Type *t) {
     if (t->representation != CALL_CLOSURE) return 8;
-    return closure_size(t) ? t->decl->detail.closure.align : 0;
+    return closure_size(t) ? t->decl->extra->detail.closure.align : 0;
 }
 
 unsigned storage_cells(Type *t) {
@@ -124,7 +125,7 @@ static unsigned emit(Builder *b, Node *n, Op op, unsigned dst, unsigned a, unsig
     if (f->count == f->capacity) {
         if (f->capacity >= FRAME_LIMIT) limit(b);
         f->capacity = f->capacity ? 2*f->capacity : 16;
-        Ins *code = arena_alloc(b->ctx, sizeof(Ins) * f->capacity);
+        Ins *code = arena_alloc(b->temporary, sizeof(Ins) * f->capacity);
         if (f->count) memcpy(code, f->code, sizeof(Ins) * f->count);
         f->code = b->scratch = code;
         b->capacity = f->capacity;
@@ -736,8 +737,12 @@ static bool pin_slots(Context *ctx, Program *p, Program *previous, const Module 
 
 Program *lower(Context *ctx, Program *previous, const Module *prior, EditKind edit) {
     Program *p = arena_alloc(ctx, sizeof(*p));
-    Builder b = {.ctx=ctx, .program=p};
-    if (setjmp(b.stop)) return NULL;
+    /* The growable emission buffer is never part of a completed function.
+     * Keep its descriptor outside the setjmp frame so limit() can discard
+     * every allocation even after growing the buffer several times. */
+    Context *temporary=arena_alloc(ctx,sizeof *temporary);
+    Builder b = {.ctx=ctx, .program=p, .temporary=temporary};
+    if (setjmp(b.stop)) { context_free(temporary); return NULL; }
     for (Module *m = ctx->modules; m; m = m->next)
         for (Node *d = m->decls; d; d = d->next)
             if (d->kind == N_FUNC) {
@@ -770,6 +775,7 @@ Program *lower(Context *ctx, Program *previous, const Module *prior, EditKind ed
         }
         if (old) old = old->next;
     }
+    context_free(temporary);
     if (b.relocating && pin_slots(ctx,p,previous,prior))
         for (SlotUse *u=b.uses; u; u=u->next)
             u->caller->code[u->pc].imm=u->target->id;

@@ -49,11 +49,21 @@ typedef struct {
     Node *other; /* else N_BLOCK or NULL */
     Node *captures; /* lambda captures (F_REF if by reference) */
     size_t clause_offset; /* byte after the opening parenthesis, relative to the clause */
+    /* These fields belong to disjoint node kinds. Keep clause_offset
+     * separate: N_ACCURACY also retains its original call for cloning. */
+    union {
+        Node *variant_callee; /* N_VARIANT or N_ACCURACY */
+        Node *pause_call; /* N_PAUSE or N_READ_BYTE */
+        Module *imported; /* N_IMPORT */
+        unsigned capture_byte_offset; /* N_CAPTURE */
+        struct { unsigned bytes, align; } closure; /* N_LAMBDA */
+    } detail;
 } NodeExtra;
 
 struct Node {
     NodeKind kind;
-    unsigned flags;
+    /* Parser height is capped at 512. Flags occupy bits 0 through 12. */
+    uint16_t flags, height;
     Span span;
     char *name; /* identifier, dotted path, operator, literal spelling or array length */
     Node *next; /* sibling list, NULL-terminated, always in source order */
@@ -68,17 +78,8 @@ struct Node {
     Type *type;
     Node *binding;
     uint64_t value;
-    unsigned index, effects, state;
-    unsigned height; /* bounded during construction */
-    /* These fields belong to disjoint node kinds. Keep clause_offset
-     * separate: N_ACCURACY also retains its original call for cloning. */
-    union {
-        Node *variant_callee; /* N_VARIANT or N_ACCURACY */
-        Node *pause_call; /* N_PAUSE or N_READ_BYTE */
-        Module *imported; /* N_IMPORT */
-        unsigned capture_byte_offset; /* N_CAPTURE */
-        struct { unsigned bytes, align; } closure; /* N_LAMBDA */
-    } detail;
+    unsigned index;
+    uint16_t effects, state; /* EFFECT_UNKNOWN and BODY_* fit independently */
     NodeExtra *extra;
     void *codegen;
 };
