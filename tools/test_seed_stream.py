@@ -132,8 +132,18 @@ def library(folder, compiler, level, tools):
     run(SEEDS[-1], "build", records, "--c-api", "--native", "-o", dest, env=tools)
     assert command([compiler, "--c-api-header"], records.read_bytes()) == (dest / "c100.h").read_bytes()
 
+    from test_interop import first_view
+    views = folder / "views.c100"
+    views.write_bytes(b"module test;pub i32 ok(){return 42;}pub i32 first(slice<i32> a){return a[0];}")
+    module = command([compiler, "--c-api"], views.read_bytes())
+    assert module == command([SEEDS[-1], "emit-llvm", views, "--c-api"])
+    dest = folder / f"view-{level}"
+    run(SEEDS[-1], "build", views, "--c-api", "--native", "--opt", str(level), "-o", dest, env=tools)
+    assert command([compiler, "--c-api-header"], views.read_bytes()) == (dest / "c100.h").read_bytes()
+    first_view(folder, dest, "c100_test_first")
+
     for data, code in [
-        (b"pub i32 first(slice<i32> a){return a[0];}", b"E0700"),
+        (b"struct R{i32 a;};pub i32 first(slice<R> v){return v[0].a;}", b"E0400"),
         (b"struct R{i32 a;};pub R id(R a){return a;}", b"E0400"),
         (b"pub struct R{i32[2] a;};pub R id(R a){return a;}", b"E0400"),
         (b"pub i32 bad(){return true;}", b"E0400"),

@@ -31,6 +31,24 @@ def link(src, out, *apis, status=0, standard="c99"):
                "-pthread", "-o", out, status=status)
 
 
+def first_view(tmp, api, symbol):
+    # Exercise the formerly unsupported first(slice<i32>) fixtures with
+    # a real caller, including a valid empty view that fails in the body.
+    caller, exe = tmp / "first.c", tmp / "first-caller"
+    caller.write_text(f"""#include <c100.h>
+#include <assert.h>
+int main(void) {{
+    int32_t value = 42, answer = 17;
+    assert({symbol}(NULL, 0, &answer) == 6 && answer == 17);
+    assert({symbol}(&value, 1, &value) == C100_CALL_ALIAS && value == 42);
+    assert({symbol}(&value, 1, &answer) == 0 && answer == 42);
+    return 0;
+}}
+""")
+    link(caller, exe, api)
+    run(exe)
+
+
 PROGRAM = """module service.one;
 import helper;
 i32 offset(i32 n){return helper.value(n);}

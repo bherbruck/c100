@@ -481,11 +481,29 @@ int main(void){
         run(exe, env=env)
 
     src.write_text("module mixed;pub i32 ok(){return 42;}pub i32 first(slice<i32> a){return a[0];}")
+    all_public = folder / "mixed"
+    build_native(src, all_public)
+    api.first_view(folder, all_public, "c100_mixed_first")
+    # Check the same C11 caller against both hosted producers, including
+    # record views, rollback and floating environment checks.
+    data, client = folder / "views.c100", folder / "views.c"
+    data.write_text(api.DATA)
+    client.write_text(api.DATA_CALLER)
+    oracle, direct = folder / "views-c", folder / "views-ir"
+    run(SEEDS[-1], "build", data, "--c-api", "-o", oracle)
+    build_native(data, direct)
+    assert (direct / "c100.h").read_bytes() == (oracle / "c100.h").read_bytes()
+    for library in (oracle, direct):
+        api.link(client, exe, library, standard="c11")
+        run(exe, env=env)
+
+    src.write_text("module mixed;struct Hidden{i32 value;};pub i32 ok(){return 42;}"
+                   "pub i32 first(slice<Hidden> v){return v[0].value;}")
     dest = folder / "selected"
     blocked = dict(env, C100_LLC="/missing/llc", C100_LD="/missing/ld")
     args = (SEEDS[-1], "build", src, "--native", "--c-api", "-o", dest)
     raw, err = run(*args, "--json", status=1, env=blocked)
-    assert not err and json.loads(raw)["diagnostics"][0]["code"] == "E0700"
+    assert not err and json.loads(raw)["diagnostics"][0]["code"] == "E0400"
     assert not dest.exists()
     run(*args, "--export", "ok", status=2, env=blocked)
     assert not dest.exists() and not list(folder.glob(".c100-api-*"))

@@ -68,8 +68,8 @@ the private directory and handles file publication. With `--opt 2`, the
 adapter runs a matching LLVM `opt` on checked IR before llc unless
 `C100_OPT=off` selects code generation alone. The planner validates
 the version words from both tools. Saving a VM failure also requires
-GNU `ln -T` for exclusive hard-link publication. For standalone ABI 1 builds, the planner emits
-a GNU ld export list and checks the resulting ELF function symbols.
+GNU `ln -T` for exclusive hard-link publication. For standalone C libraries using ABI 1
+or ABI 2, the planner emits a GNU ld export list and checks the resulting ELF function symbols.
 The adapter runs both compiler modes on one private copy, then uses
 LLVM PIC lowering and GNU ld to create the library. The package includes
 `tools/package.c100`, compiled at packaging time with the same stream

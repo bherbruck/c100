@@ -416,8 +416,9 @@ By default the standalone command exports all public functions of the
 can be called by C100 code but remain private to the library. Scalar
 signatures use ABI 1 for the integer types, `bool`, `f32` and `f64`. ABI 2
 adds [by-value records](seed-exports.md#direct-llvm-exports) declared
-publicly in the entry module with up to 64 scalar fields. A `void`
-result omits the output pointer.
+publicly in the entry module with up to 64 scalar fields. It also accepts
+`slice<T>` and `slice_mut<T>` parameters over these records or scalars.
+A `void` result omits the output pointer.
 
 For example, build a library that takes and returns a record.
 
@@ -436,11 +437,17 @@ c100_record_Pair p = {1, 3};
 int status = c100_ranges_shift(p, 2, &p);
 ```
 
-Provide valid C objects and at least
-8 MiB of available thread stack. Depth and execution fuel limits still
-apply. The full graph must fit the export profile. Allocation, arenas,
-parallel maps, async tasks, C imports, unused templates and view or
-other aggregate signatures are excluded. The command rejects `--require-cert` and
+Pass a borrowed view as a pointer and a `size_t` element count. Only
+shared views may overlap. The wrapper checks all ranges before reading
+any input and publishes mutable views and results only on success.
+View calls require Linux `mmap` and `munmap` for up to 8 MiB of private
+staging space per invocation. See the [view limits and status codes](seed-exports.md#direct-llvm-exports).
+
+Provide valid C objects and at least 8 MiB of available thread stack.
+Depth and execution fuel limits still apply. The full graph must fit
+the export profile. C100 allocation, arenas, parallel maps, async tasks,
+C imports, unused templates, returned views and other aggregate
+signatures are excluded. The command rejects `--require-cert` and
 `--print-result`. Optional callback support still needs the separate
 callback headers and runtime.
 
@@ -457,7 +464,7 @@ The order of declarations in the header follows the source. Names match
 exactly, including case. A missing, private, imported, qualified or
 unsupported selection fails the entire build. Omitting a function from
 the interface permits it to use supported internal types, including
-slices. It cannot bypass type checking, mandatory proofs, graph locks
+tagged values. It cannot bypass type checking, mandatory proofs, graph locks
 or backend restrictions. The same selectors are available to
 `emit-llvm FILE --c-api` for a single module and to the project commands
 below. A dependency pin identifies imports, so it can be reused for
