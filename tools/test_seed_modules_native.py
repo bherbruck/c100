@@ -29,6 +29,22 @@ def exercise(folder, seeds, stream, tools):
     assert plain != ir
     assert command([ZERO, "run", root, "--print-result"]) == b"42\n"
     command([seeds[0], "lock", root, "-o", pin])
+    expected = pin.read_bytes()
+    assert command([stream, "--lock"], bundle) == expected
+    pinned = bundle + b"\0\0" + expected
+    assert command([stream, "--check-locked"], pinned) == b""
+    assert command([stream, "--locked"], pinned) == plain
+    assert command([stream, "--locked-print-result"], pinned) == ir
+    # Only the dependencies and the root import list are pinned.
+    edit = pinned.replace(b"a()+right.b()", b"a()+right.b()+1")
+    assert command([stream, "--locked"], edit) != plain
+    for stale in (bundle, bundle+b"\0", bundle+b"\0"+expected, pinned[:-1],
+                  pinned+b"\0", pinned+b"x", pinned.replace(b"ABI=", b"abi="),
+                  pinned.replace(SHARED, SHARED+b" ", 1),
+                  pinned.replace(b"a < 100", b"a < 101", 1)):
+        for mode in ("--check-locked", "--locked", "--locked-print-result"):
+            assert command([stream, mode], stale, 1) == b"E0304 at [0,0)\n", mode
+    assert command([stream, "--lock"], invalid, 1) == diagnostic
     for cc in seeds:
         assert command([cc, "emit-llvm", root]) == plain
         for extra in ([], ["--locked", pin]):

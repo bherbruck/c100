@@ -65,6 +65,46 @@ filenames to the backend may embed different source names in the objects.
   A fixed point demonstrates reproducibility for this compiler, target
   and input. It does not establish full language or runtime parity.
 
+## Compiler services
+
+The same static executable can check source without requesting a native
+translation. It accepts libraries without a main function. The ordinary
+seed checks for ownership, termination, numerical expressions and task
+and parallel operations apply even when the direct backend cannot build
+an executable for that program. Successful checks produce no output.
+
+```sh
+./c100-ir --check < examples/ownership.c100
+./c100-ir --tokens < examples/midpoint.c100
+./c100-ir --check-modules < graph
+```
+
+Token output contains one pair of decimal byte offsets per token,
+start inclusive and end exclusive. A lexical error discards the list.
+The graph commands use the [local module format](seed-native.md#local-imports).
+Diagnostics use byte positions in that stream.
+
+Create a dependency lock from a checked graph, then supply that graph,
+two NUL bytes and the entire lock in one input stream.
+
+```sh
+set -e
+./c100-ir --lock < graph > pin.new
+mv pin.new pin
+{ cat graph && printf '\0\0' && cat pin; } > pinned
+./c100-ir --check-locked < pinned
+./c100-ir --locked-print-result < pinned > program.ll
+```
+
+Use `--locked` for process exit status instead of decimal output.
+The 2 MiB bound includes the lock. The compiler compares the canonical
+Linux x86-64 file-driver lock byte for byte. It never loads paths from
+the lock. A missing, stale, truncated or extended lock gives E0304.
+Dependency source bytes, names, import order and configuration must match.
+The root body stays editable. Keep the pin separate from untrusted source
+and check status before publishing redirected output. Neither mode grants
+access to installed standard library files.
+
 ## Evidence
 
 The [isolated job](../.github/installed-self.sh) starts with one installed

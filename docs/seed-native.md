@@ -144,7 +144,7 @@ cycle, then rejects leftover input. The 2 MiB input bound applies to
 the whole stream. Compile diagnostics refer to positions in the stream.
 The stream receives all bytes from the caller. It has no file lookup,
 lock directory or installed standard library and rejects `std.*` imports.
-A caller requiring lock validation should use the file driver. See
+See [standalone checking and locks](self-rebuild.md#compiler-services) and
 [the graph tests](../tools/test_seed_modules_native.py) for the exact
 ordered input, equivalent locked translation, shared imports, trap
 locations and rejection cases.
