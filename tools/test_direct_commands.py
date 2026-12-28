@@ -235,7 +235,13 @@ def task_plans(planner):
                 total += 1
     for args in (
         ["run", "x", "--input-hex", "23"], ["build", "x", "--stdin", "-o", "out"],
-        ["test", "x", "--async", "go"], ["check", "x", "--async", "go"],
+        ["check", "x", "--async", "go"],
+        ["test", "--async", "go"], ["test", "x", "--input-hex", ""],
+        *(["test", "x", "--async", "go", *flags] for flags in (
+            ["--async", "again"], ["--stdin"], ["--input-file", "path"],
+            ["--input-tcp", "3"], ["--input-hex", "aa", "--input-hex", ""],
+            ["--input-hex", "f"], ["--input-hex", "00"*32769],
+        )),
         ["build", "x", "-o", "out", "--input-file", "path", "--async", "go"],
         ["build", "x", "--async", "go", "--c-api", "-o", "out"],
         ["build", "x", "--c-api", "-o", "out", "--async", "go"],
@@ -303,6 +309,11 @@ async i32 trap(){await yield_now();return 1/0;}
     run("lock", src, "--root", root, "-o", pin)
     run("run", *graph, "--async", "high", "--print-result", expected=b"4294967295\n")
     for opt in ("0", "2"):
+        # Each test must start a fresh scheduler with its own script.
+        log = run("test", src, "--input-hex", "00", "--root", root,
+                  "--async", "answer", "--opt", opt, "--", src,
+                  expected=b"2 passed, 0 failed, 0 errors\n")
+        assert log.count(b" --async answer\n") == log.count(b"PASS ") == 2
         run("run", *task, "--opt", opt, "--input-hex", "2A", "--print-result", expected=b"42\n")
         run("run", *task, "--opt", opt, "--stdin", stdin=b"*", status=42)
         run("run", *task, "--opt", opt, "--input-file", data, status=42)
@@ -315,6 +326,12 @@ async i32 trap(){await yield_now();return 1/0;}
                 pass_fds=(fd,), status=42)
         run("build", *task, "--opt", opt, "--input-tcp", "-o", app)
         test_tcp.transfer([app], b"*", 42, close=False)
+    for selector, diagnostic in (("answer", b"Returned -1"), ("high", b"Returned 4294967295"),
+                                 ("trap", b"T0002"), ("absent", b"E0400")):
+        assert diagnostic in run("test", "--async", selector, src, "--root", root,
+                                 status=1, expected=b"0 passed, 1 failed, 0 errors\n")
+    assert b"Returned -1" in run("test", src, "--root", root, "--async", "answer",
+                                 "--input-hex", "", status=1, expected=b"0 passed, 1 failed, 0 errors\n")
     assert b"TCP" in run("run", *task, "--input-tcp", "2147483647", status=2)
     assert b"regular input file" in run("run", *task, "--input-file", root, status=2)
     run("run", *task, "--input-hex", "", "--print-result", expected=b"-1\n")
@@ -385,7 +402,8 @@ def exercise_programs(folder):
         assert b'ERROR (tool or input)' in err
     for args in (['--'], ['--root', '.'], [good, '--opt', '1'], [good, '--opt', '2', '--opt', '0'],
                  [good, '--locked', 'pin'], [good, '-o', 'out'], [good, '--root', ''],
-                 [good, '--unknown'], [good] * 257):
+                 [good, '--unknown'], [good, '--async', '1bad'], [good, '--async', 'go', '--stdin'],
+                 [good, '--input-hex', 'ff'], [good] * 257):
         out, err = batch(*args, status=2)
         assert not out and b'TEST ' not in err and b'c100 test' in err
     print("Standalone tests passed case ordering, imports, full results, traps and cleanup")

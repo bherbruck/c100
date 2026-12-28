@@ -33,7 +33,7 @@ help_text() {
         'c100 test --examples' \
         'c100 test [--opt 0|2]' \
         'c100 test --manifest FILE [--opt 0|2]' \
-        'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
+        'c100 test [--root DIR] [--opt 0|2] [--async NAME [--input-hex HEX]] [--] FILE ...' \
         'c100 fuzz --project DIR NAME [--runs N] [--seed N] [--fuel N] [--locked DIR]' \
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 fuzz also accepts --save NEW_CASE and --from CASE' \
@@ -515,8 +515,10 @@ EOF
         exec "$bin/c100-lsp" "$service" "$bin/c100-ir" "${root%.}" "${install%.}" --entry ;;
     '13 '*)
         actions=${actions#13 }
-        entries=${actions#* 0 }
-        actions=${actions%% 0 *}
+        # Optional task arguments can be zero. Only the last zero
+        # separates actions from the nonzero file argument indices.
+        entries=${actions##* 0 }
+        actions=${actions% 0 *}
         [ -n "$entries" ] || fail 'empty test plan' ;;
     '80 '*|'86 '*|'87 '*) source= ;;
     *) source=$2; resolve_source "$@" ;;

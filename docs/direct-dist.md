@@ -447,9 +447,9 @@ They are never embedded in the executable.
 The single-threaded executor uses a FIFO ready queue, virtual timers
 and cooperative cancellation. Each live task reserves an 8 MiB stack
 with a guard page, plus 33 pages for metadata and value storage.
-[Project tests](#use-a-project-directory) support scripted async entries.
-Explicit lists of test files still use synchronous `main`. The `--async`
-selector is unavailable for `--c-api`, checking or pin generation.
+[Project tests](#use-a-project-directory) and [explicit file lists](#test-selected-programs)
+support scripted async entries. The `--async` selector is unavailable
+for `--c-api`, checking or pin generation.
 
 For raw IR, put `--async NAME` first for a single module or immediately
 after `--modules`, `--locked`, `--project` or `--project-locked`. Follow
@@ -695,12 +695,19 @@ from the extracted installation, run
 
 ```sh
 bin/c100 test examples/midpoint.c100 examples/modules.c100
+bin/c100 test --async example examples/channels.c100 examples/clock.c100
 bin/c100 test --opt 2 --root examples -- examples/modules.c100 examples/midpoint.c100
 ```
 
-Each program needs a synchronous `i32 main()`. Success requires a clean
-build, normal execution and a result of exactly zero. The planner checks
-the entire signed decimal result, including values like 256 that would
+The default entry is a synchronous `i32 main()`. Use `--async NAME` for
+a zero-argument task returning `i32` or `u32` in every selected file.
+Each test starts with its own scheduler and a fresh copy of the same
+`--input-hex HEX` script, empty by default. A batch accepts no stdin,
+file or TCP input flags. The installed manifest requires a separate
+invocation without these task options.
+
+Success requires a clean build, normal execution and a result of exactly
+zero. The planner checks the entire decimal result, including 256 which would
 wrap to a successful process status. The runner prints each path and
 verdict to standard error along with compiler diagnostics or trap codes
 and byte intervals. A failure in one program leaves the others eligible
