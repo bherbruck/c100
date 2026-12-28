@@ -24,6 +24,9 @@ comparison compilers.
 
 ## Edit latency protocol
 
+The [flat record study](live-records.md) measures 31 paired compiler edits
+and separates fresh checks from instruction relocation.
+
 The [0.124 compiler edit](compiler-0.124.md) reports paired first results,
 body reuse, memory, rollback and phase costs for all 1,959 functions.
 
