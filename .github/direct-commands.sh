@@ -24,6 +24,11 @@ printf '42\n' | cmp - answer
 "$cli" run "$1/examples/modules.c100" --locked "$1/examples/modules.lock" --print-result > answer
 printf '0\n' | cmp - answer
 
+printf 'module sample;\ni32 main() {\nreturn 0; // }\n}' > messy.c100
+"$cli" fmt messy.c100 > clean.c100
+printf 'module sample;\ni32 main() {\n    return 0; // }\n}\n' | cmp - clean.c100
+"$cli" fmt clean.c100 --check
+
 # Exercise project planning, test discovery and a pinned offline run.
 mkdir demo demo/tests
 cp "$1/examples/midpoint.c100" demo/main.c100

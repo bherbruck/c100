@@ -64,6 +64,8 @@ const i32 MCP = 44;
 const i32 INDEX = 45;
 const i32 NATIVE_FLAG = 47;
 
+const i32 FORMAT = 51;
+const i32 CLEAN = 52;
 const i32 PROJECT = 48;
 const i32 ENTRY_FLAG = 49;
 const i32 VERIFY_SET = 50;
@@ -86,6 +88,10 @@ i32 keyword(i32 start, i32 end) {
     i32 b = triple(start+3,end);
     i32 c = triple(start+6,end);
     i32 size = end-start;
+    // fmt
+    if (size == 3 && a == 102109116) { return FORMAT; }
+    // --check
+    if (size == 7 && a == 45045099 && b == 104101099 && c == 107000000) { return CLEAN; }
     // --project
     if (size == 9 && a == 45045112 && b == 114111106 && c == 101099116) { return PROJECT; }
     // --entry
@@ -267,6 +273,8 @@ const i32 WATCH_REQUIRED = 56;
 const i32 START_MCP = 57;
 const i32 CHECKED_INDEX = 58;
 const i32 START_NATIVE = 59;
+const i32 RENDER = 70;
+const i32 VERIFY_FORMAT = 71;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -595,6 +603,16 @@ i32 streamPlan(i32 command, i32 cursor) {
             count = 5;
             if (mode == NATIVE_FLAG) { action = START_NATIVE; }
             else { action = GUARDED_LIVE; }
+        }
+    }
+    if (command == FORMAT) {
+        action=RENDER;
+        if (io_read(end+1)>0) {
+            i32 start=end+1;
+            end=limit(start);
+            if (end<0 || keyword(start,end)!=CLEAN) { return 2; }
+            action=VERIFY_FORMAT;
+            count=3;
         }
     }
     if (command == TOKENS) { action = TOKEN_SPANS; }
@@ -991,7 +1009,7 @@ i32 main() {
         i32 next=limit(end+1);
         if (next>0 && keyword(end+1,next)==PROJECT) { return projectPlan(command,next+1); }
     }
-    if (command == INDEX || command == LIVE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
+    if (command == FORMAT || command == INDEX || command == LIVE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
     if (command == TEST) { return testPlan(end); }
     if (command < CHECK || command > RUN) { return 2; }
     end = limit(end+1);

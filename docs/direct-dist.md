@@ -25,6 +25,12 @@ use `bin/c100 mcp ROOT`. The [MCP guide](seed-mcp.md) lists supported
 queries and how the server confines file reads to its root. This
 profile also resolves project imports and discovers the server's own tools.
 
+## Format a file
+
+Use [`bin/c100 fmt FILE`](seed-format.md) to print the formatted source.
+Add `--check` for a read-only formatting check with no source output.
+Both commands run the installed lexer and C100 formatter.
+
 ## Use a project directory
 
 Choose an application root explicitly. The C100 planner selects

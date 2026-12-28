@@ -16,6 +16,7 @@ usage() {
         'c100 lock --project DIR [--entry] (-o NEW_DIR | --verify DIR)' \
         'c100 interpret|test --project DIR [--locked DIR] (test also accepts --opt 0|2)' \
         'c100 run|build --project DIR [--locked DIR] [--opt 0|2] [--print-result] (build requires -o FILE)' \
+        'c100 fmt FILE [--check]' \
         'c100 mcp [ROOT]' \
         'c100 index FILE' \
         'c100 lsp [ROOT]' \
@@ -190,7 +191,7 @@ if [ "$outarg" != 0 ]; then
     if [ -e "$out" ]; then
         case $actions in '15 '*) fail 'C API requires a new directory' ;; esac
         [ -f "$out" ] || fail 'expected a regular output'
-        for input in "$source" "$pin" "$bin/c100" "$bin/c100-plan" "$bin/c100-ir"; do
+        for input in "$source" "$pin" "$bin/c100" "$bin/c100-plan" "$bin/c100-ir" "$bin/c100-fmt" "$bin/c100-lsp"; do
             if [ -n "$input" ] && [ "$out" -ef "$input" ]; then fail 'output aliases an input'; fi
         done
     fi
@@ -369,6 +370,16 @@ api_inspect() {
 perform() {
     for action in $actions; do
         case $action in
+            70|71)
+                scratch
+                "$bin/c100-ir" --format-map < "$source" > "$work/format-map"
+                if [ "$action" = 71 ]; then set -- --check; else set --; fi
+                "$bin/c100-fmt" "$@" < "$work/format-map" || {
+                    status=$?
+                    if [ "$status" != 1 ]; then fail 'formatter failed'; fi
+                    printf 'c100 fmt: formatting differs or nesting limit exceeded in %s\n' "$source" >&2
+                    exit 1
+                } ;;
             63) compile --project > /dev/null ;;
             64) compile --project-locked > /dev/null ;;
             65)
