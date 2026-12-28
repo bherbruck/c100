@@ -292,6 +292,7 @@ static int usage(FILE *stream) {
           "       c100 package [--manifest|--check-manifest|--gzip|--verify]\n"
           "       c100 build FILE -o PATH [--locked PATH] [--require-cert FUNCTION[@RULE] ARTIFACT]... [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE --certificate-coverage --json [--strict]\n"
+          "       c100 prove --project DIR --certificate-coverage --json [--locked LOCKDIR]\n"
           "       c100 prove FILE --certify FUNCTION -o ARTIFACT [--proof-cache DIR] [--strict] [--json]\n"
           "       c100 replay-proof FILE FUNCTION ARTIFACT [--json]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
@@ -328,6 +329,19 @@ static int driver(Context *c, int argc, char **argv) {
     if (EQS(cmd,"--help")) { usage(stdout); return 0; }
     if (EQS(cmd,"bench")) return bench_tool(c,argc,argv);
     if (EQS(cmd,"--version")) { puts("c100 " C100_VERSION " (stage 0, " C100_TARGET ")"); return 0; }
+    if (EQS(cmd,"prove") && argc>=3 && EQS(argv[2],"--project")) {
+        if (argc<6 || !*argv[3]) return usage(stderr);
+        bool scan=false, json=false;
+        char *locks=NULL;
+        for (int i=4; i<argc; ++i) {
+            if (EQS(argv[i],"--certificate-coverage") && !scan) scan=true;
+            else if (EQS(argv[i],"--json") && !json) json=true;
+            else if (EQS(argv[i],"--locked") && !locks && i+1<argc && *argv[i+1])
+                locks=argv[++i];
+            else return usage(stderr);
+        }
+        return scan && json ? project_coverage(c,argv[3],locks) : usage(stderr);
+    }
     if ((EQS(cmd,"check") || EQS(cmd,"doc")) && argc>=3 && EQS(argv[2],"--project")) {
         if ((argc!=4 && argc!=6) || !*argv[3] ||
             (argc==6 && (!EQS(argv[4],"--locked") || !*argv[5]))) return usage(stderr);

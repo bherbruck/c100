@@ -1,4 +1,3 @@
-#define _GNU_SOURCE
 #include "tool.h"
 #include <stdlib.h>
 #include <string.h>
@@ -22,13 +21,6 @@ static int source_order(const void *a, const void *b) {
     return (x->span.start>y->span.start)-(x->span.start<y->span.start);
 }
 
-static ssize_t field_bytes(void *data, const char *bytes, size_t n) {
-    ToolOutput *out = data;
-    for (size_t i=0; i<n; ++i)
-        if (tool_write(out,(unsigned char)bytes[i])) return -1;
-    return (ssize_t)n;
-}
-
 static bool select_function(Document *doc, Node *fn) {
     if (doc->selected==fn) return true;
     doc->fields[NAME] = borrowed(fn->name);
@@ -38,7 +30,7 @@ static bool select_function(Document *doc, Node *fn) {
         if (fn->type_params && i!=PARAMS) continue;
         if (i==PARAMS && !fn->type_params) continue;
         if (i==CREATION && !(fn->flags & F_ASYNC)) continue;
-        FILE *out = fopencookie(field,"w",(cookie_io_functions_t){.write=field_bytes});
+        FILE *out = tool_stream(field);
         if (!out) return false;
         if (i==PARAMS) {
             for (Node *p=fn->type_params; p; p=p->next) {

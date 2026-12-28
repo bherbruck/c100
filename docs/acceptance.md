@@ -64,6 +64,66 @@ and no completed summary. For a single root's JSON diagnostics use
 Run `python3 tools/test_project_check.py build/c100` to exercise the
 offline install, exact diagnostics, lock handling and discovery guards.
 
+## Project certificate coverage
+
+Use the stage-zero driver to inventory replayable claims for all named
+functions reachable through the project's test roots. The command works
+with an empty PATH, runs no project code and writes no proof files or
+cache entries.
+
+```sh
+PATH='' build/c100 prove --project examples/project --certificate-coverage --json
+PATH='' build/c100 lock --project examples/project -o build/coverage-pins
+PATH='' build/c100 prove --project examples/project --certificate-coverage --json --locked build/coverage-pins
+```
+
+The [C100 coordinator](../tools/accept.c100) applies the same
+[root inventory and optional locks](#checking-a-project-without-executing-tests)
+as project checks. Each root and its project-local imports contribute
+one section per physical source, in byte-sorted test order and depth-first
+import order. The first relative path identifies a file, even for two
+roots with the same module name. Installed `std.*` imports participate
+in type checking, locking and any required proof dependencies. They have
+no separate inventory entries here.
+
+Schema 1 uses scope `project-source-functions`. Each entry in `modules`
+has a relative `path` and a `coverage` object in the existing
+[module report format](certificate-coverage.md). The scanner visits the
+actual checked declarations, including private functions. A generic
+template contributes one unsupported row regardless of how many times
+it is specialized. In the example, `support/range.c100` includes both
+`distance` and `remaining`, while `support/limits.c100` has an empty
+`functions` array.
+
+The aggregate `summary` counts `modules` and sums the per-module
+`total`, `checked`, `unsupported`, `rejected` and `failed` counters.
+Read each function's `checked` array for its precise claims. Only a
+successful construction and replay contributes claims. A dependency
+listed in a caller's evidence does not add another source row.
+
+| Exit | Meaning for a complete JSON report |
+| --- | --- |
+| 0 | Every row was checked or unsupported. A module can have zero checked functions. |
+| 1 | At least one derivation was rejected and no proof tool failed. |
+| 2 | A proof tool failed. Affected rows have an empty `checked` array. |
+
+Top-level `ok` reflects the scan status. Both `whole_program` and
+`native_code` are false. Use the [publication gate](build-certificates.md)
+to require particular proofs for a build.
+
+A source error, failed mandatory obligation or stale lock exits 1
+**without** a coverage report. Invalid arguments, missing locks,
+incomplete inventories or observed concurrent changes exit 2 without
+a report. Diagnostics go to stderr. The driver buffers up to 64 MiB
+of JSON and verifies local source bytes, test entries and required lock
+metadata before publication. Use a trusted, stable checkout. The same
+[local source limits](#checking-project-formatting) apply. The command
+has no cache, evidence output, timeout or strict-mode options.
+
+Run `python3 tools/test_project_coverage.py build/c100` to compare the
+nested reports against individual scans and exercise missing tools,
+rejected evidence and concurrent input changes.
+
 ## Documenting a project offline
 
 Use `c100 doc --project DIR` to write a single Markdown document for the

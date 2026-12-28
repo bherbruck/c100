@@ -1504,7 +1504,7 @@ typedef struct {
 
 /* Each root has an independent proof graph. The only shared state is
  * immutable tool code, a tool failure latch and reporting counters. */
-static int report_one(Context *c,CertificateBatch *batch,Node *fn,const char *name,
+static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,const char *name,
                       const char *path,bool replay,bool json,const char *cache) {
     ProofGraph graph={0};
     ProofData *root=fn && fn->type_params ? NULL : reconstruct(&graph,fn);
@@ -1520,10 +1520,10 @@ static int report_one(Context *c,CertificateBatch *batch,Node *fn,const char *na
                        status ? "rejected" : "checked";
     if (json) {
         const RuleInfo *info=&rules[d.rule];
-        printf("{\"schema\":1,\"ok\":%s,\"certificate\":\"%s\","
+        fprintf(out,"{\"schema\":1,\"ok\":%s,\"certificate\":\"%s\","
                "\"scope\":\"typed-ast\",\"profile\":\"%s\",\"rule\":\"%s\",\"function\":",
                status?"false":"true",result,info->profile,info->name);
-        if (fn) json_string(stdout,fn->name); else fputs("null",stdout);
+        if (fn) json_string(out,fn->name); else fputs("null",out);
         if (cache) {
             long long derive=0,replay_time=0;
             unsigned hits=0;
@@ -1532,53 +1532,53 @@ static int report_one(Context *c,CertificateBatch *batch,Node *fn,const char *na
                 replay_time+=graph.entries[i].replay_ns;
                 hits+=graph.entries[i].hit;
             }
-            printf(",\"cacheHit\":%s,\"derive_ns\":%lld,\"replay_ns\":%lld",
+            fprintf(out,",\"cacheHit\":%s,\"derive_ns\":%lld,\"replay_ns\":%lld",
                 !status && hits==graph.count?"true":"false",derive,replay_time);
-            if (calls(&d)) printf(",\"lemmaHits\":%u,\"lemmas\":%u",hits,graph.count);
+            if (calls(&d)) fprintf(out,",\"lemmaHits\":%u,\"lemmas\":%u",hits,graph.count);
         }
         if (calls(&d)) {
-            printf(",\"dependencies\":[");
+            fprintf(out,",\"dependencies\":[");
             for (unsigned i=0;i+1<graph.count;i++) {
                 ProofData *child=&graph.entries[i];
-                printf("%s{\"module\":",i?",":"");
-                json_string(stdout,child->subject->module->name);
-                printf(",\"function\":");
-                json_string(stdout,child->subject->name);
-                printf(",\"rule\":\"%s\"",rules[child->rule].name);
-                if (cache) printf(",\"cacheHit\":%s",child->hit?"true":"false");
-                printf("}");
+                fprintf(out,"%s{\"module\":",i?",":"");
+                json_string(out,child->subject->module->name);
+                fprintf(out,",\"function\":");
+                json_string(out,child->subject->name);
+                fprintf(out,",\"rule\":\"%s\"",rules[child->rule].name);
+                if (cache) fprintf(out,",\"cacheHit\":%s",child->hit?"true":"false");
+                fprintf(out,"}");
             }
-            printf("]");
+            fprintf(out,"]");
         }
         if (supported) {
-            printf(",\"start\":%zu,\"end\":%zu,\"width\":%u",fn->span.start,fn->span.end,d.width);
-            if (d.rule!=QUOTIENT) printf(",\"signed\":%s",d.signed_type?"true":"false");
-            else printf(",\"divisor\":%u",d.divisor);
+            fprintf(out,",\"start\":%zu,\"end\":%zu,\"width\":%u",fn->span.start,fn->span.end,d.width);
+            if (d.rule!=QUOTIENT) fprintf(out,",\"signed\":%s",d.signed_type?"true":"false");
+            else fprintf(out,",\"divisor\":%u",d.divisor);
         }
         if (!supported && fn && !path)
-            printf(",\"start\":%zu,\"end\":%zu",fn->span.start,fn->span.end);
+            fprintf(out,",\"start\":%zu,\"end\":%zu",fn->span.start,fn->span.end);
         if (d.rule==FIRST && !status)
-            printf(",\"predicate\":\"a[i]%sv\"",comparisons[d.branch[2]]);
+            fprintf(out,",\"predicate\":\"a[i]%sv\"",comparisons[d.branch[2]]);
         if ((d.rule==BYTE_READ || d.rule==BYTE_WRITE) && !status) {
             Node *error=d.subject->type->elem->error->decl;
-            printf(",\"byteOrder\":\"%s\",\"errorType\":\"%s.%s\"",
+            fprintf(out,",\"byteOrder\":\"%s\",\"errorType\":\"%s.%s\"",
                    byte_order(&d),error->module->name,error->name);
         }
-        printf(",\"checked\":%s,\"trusted\":[\"frontend\",\"goal reconstruction\","
+        fprintf(out,",\"checked\":%s,\"trusted\":[\"frontend\",\"goal reconstruction\","
                "\"C100 checker and interpreter\"",status?"[]":info->goals);
-        if (supported) printf(",\"%s\",\"%s\"",info->premise,info->inference);
-        if (d.rule==FIRST) printf(",\"linear-induction-v1\",\"integer-total-order-v1\"");
-        if (d.rule==BYTE_WRITE) printf(",\"natural-division-v1\",\"euclidean-remainder-v1\"");
+        if (supported) fprintf(out,",\"%s\",\"%s\"",info->premise,info->inference);
+        if (d.rule==FIRST) fprintf(out,",\"linear-induction-v1\",\"integer-total-order-v1\"");
+        if (d.rule==BYTE_WRITE) fprintf(out,",\"natural-division-v1\",\"euclidean-remainder-v1\"");
         if (d.rule==BYTE_READ || d.rule==BYTE_WRITE)
-            printf(",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");
-        if (d.rule==EQUAL) printf(",\"shared-slice-usize-v1\",\"lexicographic-induction-v1\"");
-        if (d.rule==COMPARE || d.rule==EQUAL) printf(",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");
+            fprintf(out,",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");
+        if (d.rule==EQUAL) fprintf(out,",\"shared-slice-usize-v1\",\"lexicographic-induction-v1\"");
+        if (d.rule==COMPARE || d.rule==EQUAL) fprintf(out,",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");
         if (d.rule==COMPOSE || d.rule==BISECT)
-            printf(",\"natural-division-v1\",\"nonnegative-linear-v1\"");
-        printf("],\"whole_program\":false,\"native_code\":false}");
-        if (path) putchar('\n');
-    } else fprintf(status?stderr:stdout,"C100 certificate %s for %s (typed function only)\n",result,name);
-    return ferror(stdout)?2:status;
+            fprintf(out,",\"natural-division-v1\",\"nonnegative-linear-v1\"");
+        fprintf(out,"],\"whole_program\":false,\"native_code\":false}");
+        if (path) fputc('\n',out);
+    } else fprintf(status?stderr:out,"C100 certificate %s for %s (typed function only)\n",result,name);
+    return ferror(out)?2:status;
 }
 
 static void release_batch(CertificateBatch *batch) {
@@ -1588,7 +1588,7 @@ static void release_batch(CertificateBatch *batch) {
 
 int certificate(Context *c,const char *name,const char *path,bool replay,bool json,const char *cache) {
     CertificateBatch batch={0};
-    int rc=report_one(c,&batch,find_function(c,name),name,path,replay,json,cache);
+    int rc=report_one(stdout,c,&batch,find_function(c,name),name,path,replay,json,cache);
     release_batch(&batch);
     return rc;
 }
@@ -1596,14 +1596,16 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
 /* Merge the two source-ordered lists. A generic template has no single
  * concrete theorem. Report it once and never count its specializations
  * or declarations from imports as additional source functions. */
-int certificate_coverage(Context *c) {
+int write_coverage(FILE *out,Module *m,CoverageTotals *sum) {
+    /* The selected module owns the certificate identity even when the
+     * caller reached it through another module's checked import graph. */
+    Context module={.modules=m};
     CertificateBatch batch={0};
-    Module *m=c->modules;
     Node *ordinary=m->decls,*generic=m->templates;
     unsigned total=0;
-    printf("{\"schema\":1,\"scope\":\"root-source-functions\",\"module\":");
-    json_string(stdout,m->name);
-    printf(",\"whole_program\":false,\"native_code\":false,\"functions\":[");
+    fprintf(out,"{\"schema\":1,\"scope\":\"root-source-functions\",\"module\":");
+    json_string(out,m->name);
+    fprintf(out,",\"whole_program\":false,\"native_code\":false,\"functions\":[");
     for (;;) {
         while (ordinary && (ordinary->kind!=N_FUNC || ordinary->generic_origin))
             ordinary=ordinary->next;
@@ -1612,15 +1614,29 @@ int certificate_coverage(Context *c) {
                   &generic : &ordinary;
         Node *fn=*at;
         *at=fn->next;
-        if (total++) putchar(',');
-        report_one(c,&batch,fn,fn->name,NULL,false,true,NULL);
-        if (ferror(stdout)) break;
+        if (total++) fputc(',',out);
+        report_one(out,&module,&batch,fn,fn->name,NULL,false,true,NULL);
+        if (ferror(out)) break;
     }
     release_batch(&batch);
+    context_free(&module);
+    if (sum) {
+        sum->total+=total;
+        sum->checked+=batch.checked;
+        sum->unsupported+=batch.unsupported;
+        sum->rejected+=batch.rejected;
+        sum->failed+=batch.failed;
+    }
     int rc=batch.failed ? 2 : batch.rejected ? 1 : 0;
-    printf("],\"summary\":{\"total\":%u,\"checked\":%u,\"unsupported\":%u,"
-           "\"rejected\":%u,\"failed\":%u},\"ok\":%s}\n",
+    fprintf(out,"],\"summary\":{\"total\":%u,\"checked\":%u,\"unsupported\":%u,"
+           "\"rejected\":%u,\"failed\":%u},\"ok\":%s}",
            total,batch.checked,batch.unsupported,batch.rejected,batch.failed,rc?"false":"true");
+    return ferror(out) ? 2 : rc;
+}
+
+int certificate_coverage(Context *c) {
+    int rc=write_coverage(stdout,c->modules,NULL);
+    fputc('\n',stdout);
     return fflush(stdout) || ferror(stdout) ? 2 : rc;
 }
 

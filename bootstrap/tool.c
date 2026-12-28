@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include "tool.h"
 #include <string.h>
 #include <stdlib.h>
@@ -65,6 +66,19 @@ uint32_t tool_write(ToolOutput *out, uint64_t byte) {
     }
     out->data[out->size++] = (unsigned char)byte;
     return 0;
+}
+
+static ssize_t field_bytes(void *data, const char *bytes, size_t n) {
+    ToolOutput *out = data;
+    for (size_t i=0; i<n; ++i)
+        if (tool_write(out,(unsigned char)bytes[i])) return -1;
+    return (ssize_t)n;
+}
+
+/* Adapt the existing FILE-based renderers to a bounded, private
+ * output buffer. Closing this stream never publishes its contents. */
+FILE *tool_stream(ToolOutput *out) {
+    return fopencookie(out,"w",(cookie_io_functions_t){.write=field_bytes});
 }
 
 int tool_finish(ToolOutput *out, int status) {

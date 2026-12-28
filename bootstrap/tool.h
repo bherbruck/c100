@@ -19,6 +19,7 @@ typedef struct {
     bool failed;
 } ToolOutput;
 uint32_t tool_write(ToolOutput *, uint64_t byte);
+FILE *tool_stream(ToolOutput *);
 int tool_finish(ToolOutput *, int status);
 int document_module(Module *);
 int document_section(Module *, char *relative, ToolOutput *);
@@ -66,6 +67,11 @@ bool source_current(const Source *);
 int replay_frozen(Context *, const RequiredProofs *, const ProofInputs *, unsigned *);
 int replay_required(Context *, const RequiredProofs *, unsigned *checked);
 bool certificate_rule(const char *);
+typedef struct {
+    uint64_t total, checked, unsupported, rejected, failed;
+} CoverageTotals;
+int write_coverage(FILE *, Module *, CoverageTotals *);
+int project_coverage(Context *, char *root, char *locks);
 int certificate_coverage(Context *);
 int certificate(Context *, const char *, const char *, bool, bool, const char *);
 int bench_tool(Context *, int argc, char **argv);

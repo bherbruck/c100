@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
@@ -25,7 +26,7 @@ static const ToolService api[] = {
 };
 enum { MAX_CASES=4096, MAX_ENTRIES=16384, LIMIT=1024*1024, TIMEOUT=15000 };
 /* Service constants shared with tools/accept.c100. */
-enum { PROJECT=5, NATIVE=6, LOCK_SET=11, VERIFY_SET=12, CHECK_PROJECT=13, FORMAT_PROJECT=14, DOC_PROJECT=15 };
+enum { PROJECT=5, NATIVE=6, LOCK_SET=11, VERIFY_SET=12, CHECK_PROJECT=13, FORMAT_PROJECT=14, DOC_PROJECT=15, COVER_PROJECT=16 };
 enum { TOOL_FAILURE=8, NONZERO=11 };
 typedef struct {
     char *path, *lock;
@@ -47,6 +48,9 @@ typedef struct {
     struct stat *roots, *lock_files;
     SourcePlan *sources;
     ToolOutput document;
+    FILE *coverage;
+    CoverageTotals totals;
+    int proof_status;
     unsigned batch_mode, checked, rendered, changes;
     char *root, **entries, *task, *script;
     unsigned rows;
@@ -194,6 +198,7 @@ static int by_name(const void *a, const void *b) {
 static const char *command_name(Suite *s) {
     if (s->batch_mode==FORMAT_PROJECT) return "fmt";
     if (s->batch_mode==DOC_PROJECT) return "doc";
+    if (s->batch_mode==COVER_PROJECT) return "prove";
     return s->batch_mode==CHECK_PROJECT ? "check" : s->batch_mode ? "lock" : "test";
 }
 
@@ -383,8 +388,46 @@ static int execute(Suite *s, Case *c, unsigned mode) {
     return s->last_exit;
 }
 
-/* Only the checked graph decides reachability. Documentation needs the
- * live declaration metadata, so stage its bytes before freeing this root.
+/* Coverage rows can reject a proof or report unavailable tools while
+ * still forming a complete inventory. Keep those statuses separate
+ * from an invalid input graph or an incomplete output stream. */
+static bool coverage_section(Suite *s, Module *module, const char *relative) {
+    if (!s->coverage) {
+        s->coverage=tool_stream(&s->document);
+        if (!s->coverage) return false;
+        fputs("{\"schema\":1,\"scope\":\"project-source-functions\","
+              "\"whole_program\":false,\"native_code\":false,\"modules\":[",s->coverage);
+    }
+    FILE *out=s->coverage;
+    if (s->rendered) fputc(',',out);
+    fputs("{\"path\":",out);
+    json_string(out,relative);
+    fputs(",\"coverage\":",out);
+    int status=write_coverage(out,module,&s->totals);
+    if (status>s->proof_status) s->proof_status=status;
+    fputc('}',out);
+    return !ferror(out) && !s->document.failed;
+}
+
+static int finish_coverage(Suite *s, int status) {
+    FILE *out=s->coverage;
+    CoverageTotals t=s->totals;
+    int result=t.failed ? 2 : t.rejected ? 1 : 0;
+    if (!status && (!out || result!=s->proof_status ||
+        t.total!=t.checked+t.unsupported+t.rejected+t.failed)) status=2;
+    if (!status) {
+        fprintf(out,"],\"summary\":{\"modules\":%u,\"total\":%" PRIu64 ",\"checked\":%" PRIu64
+                ",\"unsupported\":%" PRIu64 ",\"rejected\":%" PRIu64 ",\"failed\":%" PRIu64
+                "},\"ok\":%s}\n",s->rendered,t.total,t.checked,t.unsupported,t.rejected,t.failed,
+                result ? "false" : "true");
+    }
+    if (out && fclose(out)) status=2;
+    status=tool_finish(&s->document,status);
+    return status ? status : result;
+}
+
+/* Only the checked graph decides reachability. Stage documentation or
+ * coverage while typed declarations still belong to this isolated root.
  * Formatting can wait until every root has passed its checks. */
 static bool collect_sources(Suite *s, Module *root) {
     for (Module *m=root; m; m=m->next) {
@@ -395,12 +438,14 @@ static bool collect_sources(Suite *s, Module *root) {
             fprintf(stderr,"c100 %s: cannot retain stable source %s\n",command_name(s),path);
             return false;
         }
-        if (s->batch_mode!=DOC_PROJECT || before==source_count(s->sources)) continue;
+        if (s->batch_mode==FORMAT_PROJECT || before==source_count(s->sources)) continue;
         size_t n=strlen(s->root);
         if (strncmp(path,s->root,n) || (s->root[n-1]!='/' && path[n]!='/')) return false;
         while (path[n]=='/') ++n;
-        if (!path[n] || document_section(m,path+n,&s->document)) {
-            fprintf(stderr,"c100 doc: cannot document %s\n",path);
+        bool docs=s->batch_mode==DOC_PROJECT;
+        if (!path[n] || (docs ? document_section(m,path+n,&s->document)!=0 :
+                                !coverage_section(s,m,path+n))) {
+            fprintf(stderr,"c100 %s: cannot %s %s\n",command_name(s),docs ? "document" : "scan",path);
             return false;
         }
         ++s->rendered;
@@ -665,14 +710,15 @@ static bool report_complete(Suite *s) {
 /* Read-only checks and lock planning share the installed C100 inventory.
  * Neither mode exposes a compiler or executable subprocess. */
 static int project_batch(Context *ctx, char *root, char *dest, unsigned mode) {
-    bool formatting=mode==FORMAT_PROJECT, docs=mode==DOC_PROJECT;
-    bool checking=mode==CHECK_PROJECT || formatting || docs, verify=mode==VERIFY_SET;
+    bool formatting=mode==FORMAT_PROJECT, docs=mode==DOC_PROJECT, scan=mode==COVER_PROJECT;
+    bool report=formatting || docs || scan;
+    bool checking=mode==CHECK_PROJECT || report, verify=mode==VERIFY_SET;
     Suite s = {.ctx=ctx,.project=true,.root=root,.active=ACCEPT_ALL,
                .batch_mode=mode,.locks=checking ? dest : NULL};
     int status=2;
     if (inventory(&s)) {
         s.cases=arena_alloc(ctx,sizeof(Case)*s.count);
-        if (formatting || docs) {
+        if (report) {
             s.sources=source_plan(ctx,command_name(&s));
             if (s.locks) s.lock_files=arena_alloc(ctx,sizeof *s.lock_files*s.count);
         }
@@ -695,6 +741,7 @@ static int project_batch(Context *ctx, char *root, char *dest, unsigned mode) {
     if (checking) {
         if (status==2) fprintf(stderr,"c100 %s: incomplete project check (invalid inventory or tool failure)\n",
                                command_name(&s));
+        if (scan) return finish_coverage(&s,status);
         if (docs) return tool_finish(&s.document,status);
         if (status==2) return 2;
         if (formatting) {
@@ -711,6 +758,10 @@ static int project_batch(Context *ctx, char *root, char *dest, unsigned mode) {
     if (!status) printf("%s %u project lock%s in %s\n",verify ? "Verified" : "Published",
                         s.count,s.count==1 ? "" : "s",dest);
     return status;
+}
+
+int project_coverage(Context *ctx, char *root, char *locks) {
+    return project_batch(ctx,root,locks,COVER_PROJECT);
 }
 
 int project_docs(Context *ctx, char *root, char *locks) {
