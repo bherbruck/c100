@@ -158,6 +158,7 @@ static inline uint64_t fp(int width, int op, uint64_t a, uint64_t z, uint64_t ex
     case 0: code = FP_NEG; break;
     case 1: code = FP_FINITE; break;
     case 2: code = FP_FUSED; break;
+    case 3: code = FP_ABS; break;
     case '+': code = ADD; break;
     case '-': code = SUB; break;
     case '*': code = MUL; break;

@@ -196,6 +196,14 @@ const i32 NOW_TICKS = 345;
 const i32 DECIMAL = 346;
 const i32 F32 = 347;
 const i32 F64 = 348;
+const i32 FUSED = 349;
+const i32 FINITE = 350;
+const i32 BITS32 = 351;
+const i32 BITS64 = 352;
+const i32 FROM32 = 353;
+const i32 FROM64 = 354;
+const i32 ABS = 355;
+const i32 PENDING_FMA = 356;
 
 // Carry the originating declaration in the type of each local handle.
 // Reserve one 262144-token range on each side of the packed callback
@@ -259,9 +267,15 @@ i32 longWord(i32 t, i32 x, i32 y, i32 z) {
     return 0;
 }
 
-i32 keyword(i32 t) {
+// Old programs use f32 and f64 as value names. Resolve the spelling
+// only in a type position, and reject competing type declarations.
+i32 floatName(i32 t) {
     if (word(t, /* f32 */ 102051050, 0) == 1) { return F32; }
     if (word(t, /* f64 */ 102054052, 0) == 1) { return F64; }
+    return 0;
+}
+
+i32 keyword(i32 t) {
     if (word(t, /* module */ 109111100, 117108101) == 1) { return MODULE; }
     if (word(t, /* i32 */ 105051050, 0) == 1) { return I32; }
     if (word(t, /* void */ 118111105, 100000000) == 1) { return VOID; }
@@ -513,7 +527,8 @@ bool resultName(i32 t) { return word(t, /* result */ 114101115, 117108116) == 1;
 bool mainName(i32 t) { return word(t, /* main */ 109097105, 110000000) == 1; }
 
 void declare(i32 t, i32 k, i32 first, i32 last) {
-    if (resultName(t) || lookup(t) != 0) {
+    if (resultName(t) || lookup(t) != 0 ||
+        ((k == STRUCT || k == ENUM || k == TYPE) && floatName(t) != 0)) {
         if (kind(first - 1) == PUB) { first = first - 1; }
         fail(302, start(first), finish(last));
     }
@@ -962,6 +977,7 @@ i32 endAtDepth(i32 t, i32 depth) {
 // enter another module, whose imports and private types are independent.
 i32 resolveBase(i32 t, i32 scope, i32 depth) {
     if (kind(t) != ID) { return kind(t); }
+    if (kind(t+1) != 46 && floatName(t) != 0) { return floatName(t); }
     i32 k = io_get(TYPE_BINDING, t);
     if (k != 0) { return k; }
     i32 s = lookupIn(t, scope);
@@ -1248,6 +1264,17 @@ void checkEffects() {
     }
 }
 
+bool floatLeaf(i32 t) {
+    return kind(t) == INT || kind(t) == DECIMAL ||
+           (kind(t) == 45 && io_get(LEFT,t) == 0 && io_get(RIGHT,t) == 0);
+}
+
+u64 floatLiteral(i32 t) {
+    i32 ty = valueType(t);
+    if (kind(t) == 45) { return flipSign(ty,decimalBits(t+1,ty)); }
+    return decimalBits(t,ty);
+}
+
 // Parameter names in contracts are positional. Globals must bind to the
 // identical declaration. Traverse the left spine iteratively as in emit.
 bool samePredicate(i32 a, i32 b) {
@@ -1256,6 +1283,10 @@ bool samePredicate(i32 a, i32 b) {
         if (valueType(a) != valueType(b)) { return false; }
         i32 x = io_get(LEFT, a);
         i32 y = io_get(LEFT, b);
+        if (floatType(valueType(a)) && (floatLeaf(a) || floatLeaf(b))) {
+            if (!floatLeaf(a) || !floatLeaf(b) || (k == DECIMAL) != (kind(b) == DECIMAL)) { return false; }
+            return floatLiteral(a) == floatLiteral(b);
+        }
         if (k != kind(b)) {
             // The signed literals 0 and -0 are the same integer node.
             if (k == 45 && x == 0 && io_get(RIGHT, a) == 0 && kind(b) == INT) {
@@ -1276,6 +1307,16 @@ bool samePredicate(i32 a, i32 b) {
             // A qualified constant carries its import binding too.
             if (io_get(RIGHT, a) != io_get(RIGHT, b)) { return false; }
             return x == y || (io_get(ARITY, x) > 0 && io_get(ARITY, x) == io_get(ARITY, y));
+        }
+        if (floatBuiltin(k)) {
+            i32 left = io_get(RIGHT,a);
+            i32 right = io_get(RIGHT,b);
+            while (left != 0 && right != 0) {
+                if (!samePredicate(left,right)) { return false; }
+                left = io_get(NEXT,left);
+                right = io_get(NEXT,right);
+            }
+            return left == right;
         }
         if (k == TRUE || k == FALSE || k == RESULT) { return true; }
         if (k == INT || (k == 45 && x == 0 && io_get(RIGHT, a) == 0)) {
@@ -1347,7 +1388,32 @@ type TypeTest = fn(i32) -> bool #pure;
     return 0;
 }
 
-#pure bool scalar(i32 k) { return integerWidth(k) != 0 || k == BOOL || enumType(k); }
+#pure bool untypedNumber(i32 k) { return k == INT || k == DECIMAL; }
+#pure bool floatType(i32 k) { return k == F32 || k == F64; }
+#pure bool floatHint(i32 k) { return k == DECIMAL || k == PENDING_FMA; }
+#pure bool numberType(i32 k) { return floatType(k) || integerWidth(k) != 0; }
+#pure i32 storageKind(i32 k) {
+    if (k == F32) { return U32; }
+    if (k == F64) { return U64; }
+    return k;
+}
+#pure i32 floatWidth(i32 ty) {
+    if (ty == F32) { return 32; }
+    return 64;
+}
+#pure i32 castCode(i32 k) {
+    if (floatType(k)) { return 100 + floatWidth(k); }
+    return cast<i32>(integerWidth(k));
+}
+#pure u64 flipSign(i32 ty, u64 value) {
+    u64 sign = 9223372036854775808;
+    if (ty == F32) { sign = 2147483648; }
+    if (value >= sign) { return value - sign; }
+    return value + sign;
+}
+#pure bool floatBuiltin(i32 k) { return k >= FUSED && k <= ABS; }
+
+#pure bool scalar(i32 k) { return numberType(k) || k == BOOL || enumType(k); }
 #pure bool dataType(i32 k) { return scalar(k) || recordType(k) || sequence(k) || tagged(k); }
 #pure bool slotType(i32 k) { return k < 0 || pointer(k) || dataType(k); }
 
@@ -1363,7 +1429,7 @@ i32 readResult(TypeTest accepts) {
 // Match the seed runtime's exact storage types. Only representation
 // selection merges address-width integers or enum ordinals.
 void pointerSuffix(i32 ty) {
-    i32 item = pointee(ty);
+    i32 item = storageKind(pointee(ty));
     if (item == BOOL) { put(98); return; }
     if (enumType(item)) { item = U32; }
     i32 width = cast<i32>(integerWidth(item));
@@ -1372,6 +1438,7 @@ void pointerSuffix(i32 ty) {
 }
 
 void typeName(i32 k) {
+    k = storageKind(k);
     if (handle(k)) { /* task  */ chars(116097115); chars(107032000); return; }
     if (objectPointer(k)) {
         if (sharedPtr(k)) { /* const  */ chars(99111110); chars(115116032); }
@@ -1729,6 +1796,7 @@ void requireContext(i32 t) {
 i32 inferred(i32 root) {
     i32 k = valueType(root);
     if (k == INT) { return I32; }
+    if (floatHint(k)) { return F64; }
     if (kind(root) == ALLOC || kind(root) == SCOPED) { requireContext(io_get(LEFT, root)); }
     requireContext(root);
     if (!slotType(k)) { reject(400, root); }
@@ -1760,6 +1828,12 @@ i32 commonType(i32 t, i32 a, i32 z) {
     if (recordType(x) || recordType(y) || sequence(x) || sequence(y)) { reject(400, t); }
     if (x < 0 || y < 0 || x == VOID || y == VOID) { reject(400, t); }
     if (x == y) { return x; }
+    if (untypedNumber(x) && untypedNumber(y)) { return DECIMAL; }
+    if ((floatHint(x) || x == INT) && (floatType(y) || y == PENDING_FMA)) {
+        if (x == PENDING_FMA) { return x; }
+        return y;
+    }
+    if ((floatHint(y) || y == INT) && (floatType(x) || x == PENDING_FMA)) { return x; }
     if (x == INT && integerWidth(y) != 0) { return y; }
     if (y == INT && integerWidth(x) != 0) { return x; }
     if (x == INT) { reject(400, a); }
@@ -1842,6 +1916,7 @@ i32 arrayLiteral() {
     i32 head = 0;
     i32 last = 0;
     i32 elem = INT;
+    i32 firstTypeHint = INT;
     i32 n = 0;
     while (true) {
         i32 item = tree(1);
@@ -1849,7 +1924,8 @@ i32 arrayLiteral() {
         n = n + 1;
         if (head == 0) { head = item; }
         else { set(NEXT, last, item); }
-        if (elem == INT) { elem = valueType(item); }
+        if (n == 1) { firstTypeHint = valueType(item); }
+        if (elem == INT && !untypedNumber(valueType(item))) { elem = valueType(item); }
         last = item;
         if (peek() != 44) { break; }
         advance();
@@ -1857,6 +1933,7 @@ i32 arrayLiteral() {
     expect(93);
     set(END, t, finish(at() - 1));
     if (reg(CLAUSE) != 0) { reject(400, t); }
+    if (elem == PENDING_FMA || (elem == INT && firstTypeHint == DECIMAL)) { elem = F64; }
     if (elem == INT) { elem = I32; }
     i32 ty = arrayID(elem, n, t);
     ensureSequence(ty);
@@ -2333,6 +2410,7 @@ i32 allocation(i32 t) {
         i32 ty = valueType(a);
         if (handle(ty) || pointer(ty) || sliceType(ty) || callbackRef(ty) || closure(ty)) { reject(500, a); }
         if (ty == INT) { ty = I32; }
+        if (floatHint(ty)) { ty = F64; }
         // A bare constructor needs the allocated slot's payload type.
         // Preserve the allocation mode until the initializer is checked.
         if (ty != PENDING_TAG && ty != PENDING_TRY && !addressable(ty)) { reject(200, a); }
@@ -2356,7 +2434,8 @@ i32 allocationType(i32 t, i32 hint) {
         i32 item = pointee(hint);
         if (valueType(a) == PENDING_TAG && !tagged(item)) { reject(400, a); }
         if (valueType(a) == PENDING_TAG || valueType(a) == PENDING_TRY ||
-            (valueType(a) == INT && integerWidth(item) != 0) ||
+            (valueType(a) == INT && numberType(item)) ||
+            (floatHint(valueType(a)) && floatType(item)) ||
             (kind(a) == ARRAY && arrayType(item) && arrayLength(item) == arrayLength(valueType(a)))) {
             if (kind(t) == SCOPED) { set(VALUE, t, addressType(MUT, item)); }
             else { set(VALUE, t, addressType(OWN, item)); }
@@ -2597,7 +2676,7 @@ void suspensionSites(i32 t, i32 depth) {
             t = io_get(RIGHT, t);
             continue;
         }
-        if (k == 40 || k == ARRAY) {
+        if (k == 40 || k == ARRAY || floatBuiltin(k)) {
             i32 item = io_get(RIGHT, t);
             if (k == ARRAY) { item = io_get(LEFT, t); }
             while (item != 0) {
@@ -2623,12 +2702,75 @@ void permitWait(i32 root) {
     if (reg(POLLING) != 0) { suspensionSites(root, 0); }
 }
 
+// These names are contextual. Only direct calls without a user
+// binding reach this path. Each argument is checked in source order.
+i32 floatOp(i32 t) {
+    if (word(t, /* abs */ 97098115, 0) == 1) { return ABS; }
+    if (word(t, /* fma */ 102109097, 0) == 1) { return FUSED; }
+    if (word(t, /* finite */ 102105110, 105116101) == 1) { return FINITE; }
+    i32 i = start(t);
+    i32 last = finish(t);
+    i32 prefix = triple(i, last);
+    bool narrow = prefix == 102051050;
+    if (!narrow && prefix != 102054052) { return 0; }
+    if (last - i == 8 && triple(i+3,last) == 95098105 && triple(i+6,last) == 116115000) {
+        if (narrow) { return BITS32; }
+        return BITS64;
+    }
+    if (last - i == 13 && triple(i+3,last) == 95102114 && triple(i+6,last) == 111109095 &&
+        triple(i+9,last) == 98105116 && triple(i+12,last) == 115000000) {
+        if (narrow) { return FROM32; }
+        return FROM64;
+    }
+    return 0;
+}
+
+i32 floatCall(i32 t, i32 k) {
+    advance();
+    expect(40);
+    i32 count = 0;
+    i32 last = 0;
+    i32 chosen = PENDING_FMA;
+    while (peek() != 41) {
+        i32 a = tree(1);
+        if (last == 0) { set(RIGHT,t,a); }
+        else { set(NEXT,last,a); }
+        last = a;
+        i32 ty = valueType(a);
+        if (chosen == PENDING_FMA && !untypedNumber(ty)) {
+            chosen = ty;
+            if (chosen == PENDING_FMA) { chosen = F64; }
+        }
+        count = count + 1;
+        if (peek() != 44) { break; }
+        advance();
+        if (peek() == 41) { reject(100, at()); }
+    }
+    expect(41);
+    set(END,t,finish(at()-1));
+    if ((k == FUSED && count != 3) || (k != FUSED && count != 1) || reg(CLAUSE) == CONST) {
+        reject(400,t);
+    }
+    set(KIND,t,k);
+    if (k == FINITE || k == FUSED || k == ABS) {
+        if (!floatType(chosen) && chosen != PENDING_FMA) { reject(400,t); }
+        if (k == FINITE) { chosen = BOOL; }
+    }
+    if (k == BITS32) { chosen = U32; }
+    if (k == BITS64) { chosen = U64; }
+    if (k == FROM32) { chosen = F32; }
+    if (k == FROM64) { chosen = F64; }
+    set(VALUE,t,chosen);
+    return t;
+}
+
 i32 primary() {
     i32 t = at();
     i32 k = peek();
     if (k == FN) { return lambdaValue(t); }
     if (taskPrefix(t)) { return taskExpr(t); }
     if (k == 91) { return arrayLiteral(); }
+    if (k == DECIMAL) { advance(); set(VALUE,t,DECIMAL); return t; }
     if (k == INT || k == TRUE || k == FALSE) {
         advance();
         if (k == INT) { set(VALUE, t, INT); } else { set(VALUE, t, BOOL); }
@@ -2639,6 +2781,10 @@ i32 primary() {
         i32 v = tree(1);
         expect(41);
         return v;
+    }
+    if (k == ID && kind(t + 1) == 40 && (io_read(start(t)) == 102 || io_read(start(t)) == 97)) {
+        i32 candidate = floatOp(t);
+        if (candidate != 0 && lookup(t) == 0) { return floatCall(t,candidate); }
     }
     if (reg(CLAUSE) != 0 && (k == ID || k == UNSUPPORTED || viewKeyword(k)) && kind(t + 1) == 40) {
         advance();
@@ -2659,8 +2805,8 @@ i32 primary() {
         expect(40);
         i32 child = tree(1);
         expect(41);
-        if (reg(CLAUSE) != CONST && (integerWidth(dest) == 0 ||
-            (valueType(child) != INT && integerWidth(valueType(child)) == 0))) {
+        if (reg(CLAUSE) != CONST && (!numberType(dest) ||
+            (valueType(child) != INT && !floatHint(valueType(child)) && !numberType(valueType(child))))) {
             fail(400, start(t), finish(at() - 1));
         }
         set(RIGHT, t, child);
@@ -2679,7 +2825,7 @@ i32 primary() {
             if (k == 33) { set(VALUE, t, BOOL); }
             else {
                 if (reg(CLAUSE) != CONST && valueType(child) != INT && valueType(child) != PENDING_TRY &&
-                    integerWidth(valueType(child)) == 0) {
+                    !numberType(valueType(child)) && !floatHint(valueType(child))) {
                     fail(400, start(t), finish(at() - 1));
                 }
                 set(VALUE, t, valueType(child));
@@ -2999,6 +3145,7 @@ i32 tree(i32 min) {
         }
         if (level <= 4) {
             if (k == INT) { k = I32; }
+            if (floatHint(k)) { k = F64; }
             set(OPERAND, t, k);
             set(VALUE, t, BOOL);
         } else { set(VALUE, t, k); }
@@ -3191,8 +3338,57 @@ i32 call(i32 t) {
     return dest;
 }
 
+void fpArguments(i32 t, i32 ty, i32 op, i32 first, i32 second, i32 third) {
+    /* fp( */ chars(102112040); num(floatWidth(ty)); put(44); num(op); put(44);
+    temp(first); put(44);
+    if (second == 0) { put(48); } else { temp(second); }
+    put(44);
+    if (third == 0) { put(48); } else { temp(third); }
+    put(44); position(start(t)); put(44); position(finish(t)); put(41); line();
+}
+
+i32 emitFloatCall(i32 t) {
+    i32 k = kind(t);
+    i32 a = io_get(RIGHT,t);
+    if (k == BITS32) { return emit(a,F32); }
+    if (k == BITS64) { return emit(a,F64); }
+    if (k == FROM32) { return emit(a,U32); }
+    if (k == FROM64) { return emit(a,U64); }
+    if (k == ABS) {
+        i32 input = emit(a,valueType(t));
+        i32 v = newTemp(valueType(t));
+        fpArguments(t,valueType(t),3,input,0,0);
+        return v;
+    }
+    if (k == FINITE) {
+        i32 ty = valueType(a);
+        if (!floatType(ty)) { ty = F64; }
+        i32 input = emit(a,ty);
+        i32 v = newTemp(BOOL);
+        fpArguments(t,ty,1,input,0,0);
+        return v;
+    }
+    i32 ty = valueType(t);
+    i32 mark = reg(SPILLS);
+    i32 x = emit(a,ty);
+    retain(x,ty);
+    a = io_get(NEXT,a);
+    i32 y = emit(a,ty);
+    retain(y,ty);
+    i32 z = emit(io_get(NEXT,a),ty);
+    if (reg(POLLING) != 0) { save(SPILLS,mark); }
+    i32 v = newTemp(ty);
+    fpArguments(t,ty,2,x,y,z);
+    return v;
+}
+
 i32 operation(i32 t, i32 a, i32 z, i32 k) {
     i32 v = newTemp(valueType(t));
+    if (floatType(k)) {
+        if (a == 0) { fpArguments(t,k,0,z,0,0); }
+        else { fpArguments(t,k,kind(t),a,z,0); }
+        return v;
+    }
     i32 bits = cast<i32>(integerWidth(k));
     if (k == BOOL) { bits = 1; }
     if (enumType(k)) { bits = 32; }
@@ -3679,6 +3875,7 @@ i32 taskValue(i32 t) {
 i32 atom(i32 t) {
     i32 k = kind(t);
     i32 ty = valueType(t);
+    if (floatBuiltin(k)) { return emitFloatCall(t); }
     if (k >= SOME && k <= ERR) { return variantValue(t); }
     if (k == 63) { return tryValue(t); }
     if (k == 40) { return call(t); }
@@ -3715,9 +3912,19 @@ i32 atom(i32 t) {
     if (k == CAST) {
         i32 child = io_get(RIGHT, t);
         i32 from = inferred(child);
+        if (floatType(ty) && (kind(child) == DECIMAL || kind(child) == INT ||
+            (kind(child) == 45 && io_get(LEFT,child) == 0 &&
+             (io_get(RIGHT,child) == 0 || kind(io_get(RIGHT,child)) == DECIMAL)))) { from = ty; }
         i32 input = emit(child, from);
         if (ty == from) { return input; }
         i32 dest = newTemp(ty);
+        if (floatType(ty) || floatType(from)) {
+            if (integerWidth(ty) < 0) { /* fs( */ chars(102115040); }
+            else { /* fc( */ chars(102099040); }
+            num(castCode(from)); put(44); num(castCode(ty)); put(44); temp(input);
+            put(44); position(start(t)); put(44); position(finish(t)); put(41); line();
+            return dest;
+        }
         if (integerWidth(from) < 0) { /* c( */ chars(99040000); }
         else { /* d( */ chars(100040000); }
         num(cast<i32>(integerWidth(ty))); put(44); temp(input);
@@ -3734,6 +3941,11 @@ i32 atom(i32 t) {
         return operation(t, 0, v, ty);
     }
     i32 v = newTemp(ty);
+    if (floatType(ty)) {
+        if (!floatLeaf(t)) { reject(400,t); }
+        emitNumber(storageKind(ty),floatLiteral(t),false); line();
+        return v;
+    }
     if (k == TRUE) { put(49); }
     else {
         if (k == FALSE) { put(48); }
@@ -3783,15 +3995,22 @@ i32 emit(i32 root, i32 expected) {
                 if (tagged(want)) { fail(400, start(t), io_get(OPERAND, t)); }
                 reject(400, t);
             }
-            if (ty == PENDING_TRY && kind(t) != 63 && integerWidth(want) == 0) { reject(400, t); }
+            if (ty == PENDING_TRY && kind(t) != 63 && !numberType(want)) { reject(400, t); }
             if (sliceType(want) || pointer(want)) { reject(500, t); }
             if (!dataType(want)) { reject(400, t); }
             ty = want;
             set(VALUE, t, ty);
         }
-        if (ty == INT && integerWidth(want) != 0) {
+        if ((ty == INT && numberType(want)) || (floatHint(ty) && floatType(want))) {
             ty = want;
             set(VALUE, t, ty);
+        }
+        if (floatType(ty)) {
+            i32 ignored = io_async(-3,-3);
+            if (kind(t) == 37) { reject(400,t); }
+            if (reg(CLAUSE) == PROVE || reg(CLAUSE) == DECREASES || terminating(reg(CURRENT))) {
+                reject(700,t);
+            }
         }
         if (kind(t) == ARRAY && arrayType(want) && arrayLength(ty) == arrayLength(want)) {
             ty = want;
@@ -6323,7 +6542,7 @@ void constant() {
 i32 checkConstant(i32 t, i32 want, i32 depth) {
     if (depth > 128) { reject(200, t); }
     i32 hint = 0;
-    if (integerWidth(want) != 0) { hint = want; }
+    if (numberType(want)) { hint = want; }
     i32 ty = constantType(t, hint, depth + 1);
     if (want != 0 && ty != want) { reject(400, t); }
     set(VALUE, t, ty);
@@ -6334,7 +6553,15 @@ i32 constantType(i32 t, i32 hint, i32 depth) {
     i32 op = kind(t);
     i32 a = io_get(LEFT, t);
     i32 b = io_get(RIGHT, t);
-    if (op == INT || (op == 45 && a == 0 && b == 0)) {
+    if (op == INT || op == DECIMAL || (op == 45 && a == 0 && b == 0)) {
+        if (floatType(hint) || op == DECIMAL) {
+            if (!floatType(hint)) { hint = F64; }
+            // Range checks still apply to unevaluated initializers.
+            i32 literal = t;
+            if (op == 45) { literal = t + 1; }
+            DecimalInput validated = decimalInput(literal);
+            return hint;
+        }
         if (hint == 0) { hint = I32; }
         i32 neg = 0;
         if (op == 45) { neg = 1; }
@@ -6352,7 +6579,7 @@ i32 constantType(i32 t, i32 hint, i32 depth) {
     if (op == 33) { return checkConstant(b, BOOL, depth); }
     if (op == 45 && a == 0) {
         i32 item = checkConstant(b, hint, depth);
-        if (integerWidth(item) == 0) { reject(400, t); }
+        if (!numberType(item)) { reject(400, t); }
         return item;
     }
     if (precedence(op) == 0) { reject(400, t); }
@@ -6441,6 +6668,21 @@ Number evaluate(i32 t, i32 depth) {
     if (op == TRUE || op == FALSE) { return booleanNumber(op == TRUE); }
     if (op == MEMBER) { return Number{negative: false, size: cast<u64>(valueType(a))}; }
     if (op == ID) { return constantValue(a, depth + 1); }
+    if (floatType(valueType(t))) {
+        u64 raw = 0;
+        if (op == 45) {
+            if (b == 0) { raw = decimalBits(t+1,valueType(t)); }
+            else {
+                Number child = evaluate(b,depth+1);
+                raw = child.size;
+            }
+            raw = flipSign(valueType(t),raw);
+        } else {
+            if (op != INT && op != DECIMAL) { reject(400,t); }
+            raw = decimalBits(t,valueType(t));
+        }
+        return Number{negative:false,size:raw};
+    }
     if (op == INT) { return Number{negative: false, size: magnitude(t, 0)}; }
     if (a == 0) {
         if (b == 0) { return checkedNumber(t, true, magnitude(t + 1, 1)); }
@@ -6517,7 +6759,7 @@ void constants() {
         }
         /* const  */ chars(99111110); chars(115116032);
         typeName(valueType(s)); variable(s); put(61);
-        emitNumber(valueType(s), value.size, value.negative);
+        emitNumber(storageKind(valueType(s)), value.size, value.negative);
         line();
         p = io_get(LINK, p);
     }
@@ -7374,7 +7616,7 @@ void collectTemplates() {
         while (true) {
             i32 name = at();
             expect(ID);
-            if (resultName(name)) { reject(302, name); }
+            if (resultName(name) || floatName(name) != 0) { reject(302, name); }
             if (word(name, /* Option */ 79112116, 105111110) == 1 ||
                 word(name, /* Result */ 82101115, 117108116) == 1) { reject(200, name); }
             i32 p = s + 2;
@@ -7631,7 +7873,7 @@ bool knownTagNames(i32 t) {
     i32 i = t + 2;
     while (i < last) {
         if (kind(i) == ID && kind(i - 1) != 46 && !tagSpelling(i) &&
-            io_get(TYPE_BINDING, i) == 0 && lookup(i) == 0) { return false; }
+            floatName(i) == 0 && io_get(TYPE_BINDING, i) == 0 && lookup(i) == 0) { return false; }
         i = i + 1;
     }
     return true;
