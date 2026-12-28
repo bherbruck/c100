@@ -19,10 +19,11 @@ in stage zero only.
 
 ## Direct LLVM exports
 
-Use `--native --c-api` for Linux x86-64 **ABI 1**. Each public entry
-takes scalar arguments and returns a scalar through the last pointer,
-or has a `void` result and omits that pointer. This covers all integer
-widths, `bool`, `f32` and `f64`. The header, symbols, statuses,
+Use `--native --c-api` for Linux x86-64. **ABI 1** covers all integer
+widths, `bool`, `f32` and `f64`. **ABI 2** adds public flat records
+declared in the root module with up to 64 scalar fields. Both return
+a status. A final pointer receives any non-`void` result, including
+large records. The header, symbols, statuses,
 `--export` selection, dependency locks and atomic publication follow
 the same rules as the C11 build. The library producer runs only LLVM
 `llc` and GNU `ld`. A C compiler is needed separately for the example
@@ -49,17 +50,26 @@ skipping any remaining operations. Only a successful return stores the
 result. Floating inputs and outputs cross as unmodified object bits.
 The normal 512-frame and 10,000,000-unit limits apply.
 
-Selected record or view signatures require ABI 2 and are rejected by
-the direct backend. Use the C11 path for those signatures. The direct
-library profile excludes allocation, arenas, parallel maps, async tasks
+Record parameters pass by value under the System V AMD64 ABI. For
+records of up to 16 bytes, the import and export paths share a classifier
+for integer and SSE register lanes. If either class lacks space, the
+entire record goes on the stack and later arguments can use the remaining
+registers. Larger records always go on the stack. Only declared fields
+enter the private C100 storage. Successful calls store the result fields
+individually, leaving padding alone. A failure preserves every byte of
+the caller's result object.
+
+Use the C11 producer for borrowed views in the public signature. Direct
+exports also exclude array, nested and tagged fields. The direct library
+profile excludes allocation, arenas, parallel maps, async tasks
 and foreign imports throughout the graph. Unsupported declarations never
 trigger a fallback. A private helper can still use a supported local
 array, record, tagged value or closure.
 
 ### Standalone producer
 
-The [standalone command](direct-dist.md#build-a-scalar-c-library)
-builds and checks the complete ABI 1 directory in one step.
+The [standalone command](direct-dist.md#build-a-c-library)
+builds and checks a directory containing scalar or record exports in one step.
 
 ```sh
 bin/c100 build examples/c-api/numbers.c100 --c-api --opt 2 -o build/numbers
@@ -97,8 +107,9 @@ ld -shared -z defs --fatal-warnings --build-id=none -o build/raw/libc100.so buil
 
 The ABI versions, symbol encoding, status codes and callback registration
 interface match the [hosted C API](c-api.md). Scalar calls use ABI 1.
-ABI 2 adds public flat scalar records and borrowed scalar or record
-views. A view passes as a pointer and element count. The generated
+ABI 2 adds public flat scalar records. The C11 producer also supports
+ABI 2 borrowed scalar and record views. A view passes as a pointer and
+element count. The generated
 header checks C11 sizes, alignments, field types and offsets. Including
 the header with `C100_CALLBACKS` enables typed borrowed and retained
 callbacks using `runtime/callback.h` and `runtime/callback.c`.
@@ -114,7 +125,7 @@ callbacks using `runtime/callback.h` and `runtime/callback.c`.
 * Each calling thread has its own depth, fuel and trap state. A trap
   returns to the local wrapper for cleanup. C callers must not reenter
   the same image from a signal handler. Exports cannot call foreign code.
-* Clang builds the shared object with hidden internal helpers. Before
+* The C11 path uses Clang to hide internal helpers. Before
   publishing, the host verifies the complete set of public functions
   using the same ELF checker as stage zero. A failed build leaves no
   published partial library. A concurrent creator of the destination
@@ -145,6 +156,7 @@ T0011. Neither failure publishes changes.
 python3 tools/test_seed_native.py
 python3 tools/test_seed_stream.py
 python3 tools/test_seed_exports.py
+python3 tools/test_seed_import_native.py --zero build/c100 --stream bin/c100-ir --cli bin/c100
 python3 tools/test_callbacks.py build/stage3
 ```
 

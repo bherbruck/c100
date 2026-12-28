@@ -86,9 +86,19 @@ def library(folder, compiler, level, tools):
         source.with_name("caller.c"), lib, "-o", caller)
     assert command([caller]) == b"sum = 42\ncaught T0004\nquotient = 42\n"
 
+    records = folder / "record.c100"
+    records.write_bytes(b"module test;pub i32 ok(){return 42;}pub struct R{i32 a;};pub R id(R a){return a;}")
+    module = command([compiler, "--c-api"], records.read_bytes())
+    assert module == command([SEEDS[-1], "emit-llvm", records, "--c-api"])
+    assert b"define i32 @c100abi2_test_2_id_" in module
+    dest = folder / f"record-{level}"
+    run(SEEDS[-1], "build", records, "--c-api", "--native", "-o", dest, env=tools)
+    assert command([compiler, "--c-api-header"], records.read_bytes()) == (dest / "c100.h").read_bytes()
+
     for data, code in [
         (b"pub i32 first(slice<i32> a){return a[0];}", b"E0700"),
-        (b"pub struct R{i32 a;};pub R id(R a){return a;}", b"E0700"),
+        (b"struct R{i32 a;};pub R id(R a){return a;}", b"E0400"),
+        (b"pub struct R{i32[2] a;};pub R id(R a){return a;}", b"E0400"),
         (b"pub i32 bad(){return true;}", b"E0400"),
         (b"pub #effects(io) i32 bad(){return 0;}", b"E0600"),
         (b"pub i32 bad(){auto p=alloc(0);free(p);return 0;}", b"E0700"),
