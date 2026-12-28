@@ -69,3 +69,6 @@ stores to the shared scratch frame in the inner loop. Byte elements occupy
 64-bit cells there. Scratch staging and copy-back also cost time even
 for an empty transform. These counts identify work, not the fraction of
 elapsed time attributable to it.
+
+The [follow-up measurements](kernel-results.md) cover checked casts, private
+frames, compact staging, guarded reductions and recursive calls.
