@@ -1,4 +1,23 @@
-# Edit latency protocol
+# Application and compiler measurements
+
+For [standalone release pipelines](pipeline-results.md) compare the six
+integer kernels and their combined and split layouts. For [3D point
+transforms and bounding boxes](geometry.md) see the strict floating-point
+oracle and per-tool measurements. These offline checks verify results
+without imposing a speed threshold.
+
+```sh
+cli=build/c100-ir-linux-x86_64/bin/c100
+python3 bench/pipeline.py --cli "$cli" --zero build/c100 --check
+python3 bench/geometry.py --standalone "$cli" --stage0 build/c100 --check --points 128
+```
+
+Both use the extracted standalone installation and the source bootstrap.
+Install the matching LLVM tools and the C, C++ and Rust compilers used
+for the comparisons. The standalone compiler does not depend on those
+comparison compilers.
+
+## Edit latency protocol
 
 The [compiler edit phase measurements](scan-reuse.md) separate verification, semantic checking and other work using a real seed change.
 

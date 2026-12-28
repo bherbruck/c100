@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
-NATIVE = re.compile(r"\.(?:c|h|cc|cpp|cxx|hpp|hh|hxx|inc|s|asm|ll|bc|o|a|so(?:\.\d+)*)$", re.I)
+NATIVE = re.compile(r"\.(?:c|h|cc|cpp|cxx|rs|hpp|hh|hxx|inc|s|asm|ll|bc|o|a|so(?:\.\d+)*)$", re.I)
 LAUNCH = re.compile(r"\b(?:posix_spawnp?|spawn_tool|v?fork|exec[lv]p?e?|system|popen|dlopen|dlmopen)\s*\(")
 ROLES = {"Port", "Host", "Test", "C100", "Output"}
 

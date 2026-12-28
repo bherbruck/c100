@@ -51,6 +51,12 @@
 - bench/fuzz-results.json
 - bench/fuzz.md
 - bench/fuzz.py
+- bench/geometry.c
+- bench/geometry.c100
+- bench/geometry.md
+- bench/geometry.py
+- bench/geometry.rs
+- bench/geometry_oracle.py
 - bench/instance-replay.md
 - bench/instance-results.json
 - bench/instance_replay.py
@@ -84,6 +90,10 @@
 - bench/patch.py
 - bench/pending-results.md
 - bench/pending.py
+- bench/pipeline.cpp
+- bench/pipeline.py
+- bench/pipeline.rs
+- bench/pipeline_start.c
 - bench/proof_dependencies.py
 - bench/proof_jobs.py
 - bench/proof_sets.py
