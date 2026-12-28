@@ -1,7 +1,7 @@
 # Proof certificates and numerical correctness
 
 [Addendum 003](../spec/C100-Addendum-003.md) tracks six milestones.
-Each replay selects one function. The [coverage matrix](certificate-coverage.md)
+Each replay selects one function. A [build](build-certificates.md#requiring-several-functions-together) or [live update](live-certificates.md#several-required-functions) can require up to 16 independent replays together. The [coverage matrix](certificate-coverage.md)
 lists five rule families. A successful replay establishes the claims in
 the selected rule's `checked` array. Whole-program
 certification and floating-point language support remain open.

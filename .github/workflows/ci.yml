@@ -87,6 +87,9 @@ jobs:
           cmp build/checked.cert build/midpoint.cert
           reply=$(build/c100 prove std/math.c100 --certify midpoint -o build/math.cert --proof-cache build/lemmas --json)
           case "$reply" in *'"cacheHit":true'*) ;; *) exit 1 ;; esac
+          build/c100 check std/math.c100 --require-cert midpoint build/math.cert --require-cert clamp build/clamp.cert --json
+          reply=$(printf 'call clamp 90 40 42\nquit\n' | build/c100 live std/math.c100 --require-cert midpoint build/math.cert --require-cert clamp build/clamp.cert)
+          case "$reply" in *'"activeCertificates"'*'"value":42'*) ;; *) exit 1 ;; esac
           reply=$(printf 'call midpoint 40 44\nquit\n' | build/c100 live examples/midpoint.c100 --require-cert midpoint build/midpoint.cert)
           case "$reply" in *'"activeCertificate"'*'"value":42'*) ;; *) exit 1 ;; esac
           printf 'damage' >> build/midpoint.cert

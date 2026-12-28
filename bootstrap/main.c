@@ -93,7 +93,8 @@ static bool elaborate(Context *c, Options *o) {
     c->host = o->host != NULL;
     watch_file(c->watch,o->file);
     if (o->locked) watch_file(c->watch,o->locked);
-    if (o->required_artifact) watch_file(c->watch,o->required_artifact);
+    for (unsigned i=0; o->required && i<o->required->count; ++i)
+        watch_file(c->watch,o->required->artifact[i]);
     Module *root = parse_module(c, o->overlay ? o->overlay : load_source(c, o->file));
     if (!root) return false;
     c->modules = root;
@@ -106,19 +107,34 @@ static bool elaborate(Context *c, Options *o) {
     return check_program(c, root, o->executable);
 }
 
-static bool require_certificate(Context *c, Options *o) {
-    const char *name = o->required_function;
-    int rc = replay_required(c,name,o->required_artifact);
+static bool require_certificates(Context *c, Options *o) {
+    const RequiredProofs *set=o->required;
+    unsigned checked;
+    int rc = replay_required(c,set,&checked);
     const char *result = rc==2 ? "tool failure" : rc ? "rejected" : "checked";
     if (o->json) {
-        /* The option parser restricts names to ASCII identifiers. */
-        size_t size = strlen(name)+192;
-        char *fields = arena_alloc(c,size);
-        snprintf(fields,size,",\"certificate\":\"%s\",\"scope\":\"typed-ast\",\"function\":\"%s\","
-                             "\"whole_program\":false,\"native_code\":false",result,name);
+        /* Names are ASCII identifiers. Keep the original single-function
+         * report and make unattempted obligations explicit for a set. */
+        size_t size=192;
+        for (unsigned i=0; i<set->count; ++i) size+=strlen(set->function[i])+96;
+        char *fields=arena_alloc(c,size);
+        size_t used=snprintf(fields,size,",\"certificate\":\"%s\",\"scope\":\"typed-ast\","
+                                        "\"whole_program\":false,\"native_code\":false",result);
+        if (set->count==1) {
+            snprintf(fields+used,size-used,",\"function\":\"%s\"",set->function[0]);
+        } else {
+            used+=snprintf(fields+used,size-used,",\"certificates\":[");
+            for (unsigned i=0; i<set->count; ++i) {
+                const char *status=i<checked ? "checked" : i==checked ? result : "skipped";
+                used+=snprintf(fields+used,size-used,"%s{\"function\":\"%s\",\"status\":\"%s\"}",
+                               i?",":"",set->function[i],status);
+            }
+            strcpy(fields+used,"]");
+        }
         c->json_fields = fields;
     }
     if (!rc) return true;
+    const char *name=set->function[checked];
     Node *fn = find_function(c,name);
     diagnose(c,fn ? fn->span : (Span){c->modules->source,0,0},"E0700",
              "Required certificate %s for %s",result,name);
@@ -133,7 +149,7 @@ static Program *compile_candidate(Context *c, Options *o, FILE *report, bool sta
     if (c->errors || c->failed) return NULL;
     /* Standalone checks gate lowering itself, including every native cache
      * lookup. Live sessions replay separately after interface compatibility. */
-    if (standalone && o->required_function && !require_certificate(c,o)) return NULL;
+    if (standalone && o->required && !require_certificates(c,o)) return NULL;
     /* Proof reuse still requires full compatibility. Only an editor can
      * undo a helper insertion, since it publishes no callable handles. */
     EditKind edit=EDIT_BODY;
@@ -207,24 +223,24 @@ int invoke(Context *c, Node *fn, int argc, char **argv, bool run) {
 }
 
 static int usage(FILE *stream) {
-    fputs("usage: c100 check FILE [--json] [--root DIR] [--locked PATH] [--require-cert FUNCTION ARTIFACT]\n"
+    fputs("usage: c100 check FILE [--json] [--root DIR] [--locked PATH] [--require-cert FUNCTION ARTIFACT]...\n"
           "       c100 lock FILE [--root DIR] -o PATH\n"
           "       c100 check|lock|build FILE --freestanding [--target TRIPLE] ...\n"
           "       c100 rebuild|bootstrap\n"
           "       c100 dist [--check]\n"
           "       c100 package [--manifest|--check-manifest|--gzip|--verify]\n"
-          "       c100 build FILE -o PATH [--locked PATH] [--require-cert FUNCTION ARTIFACT] [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
+          "       c100 build FILE -o PATH [--locked PATH] [--require-cert FUNCTION ARTIFACT]... [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE --certify FUNCTION -o ARTIFACT [--proof-cache DIR] [--strict] [--json]\n"
           "       c100 replay-proof FILE FUNCTION ARTIFACT [--json]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX | --stdin | --input-file [PATH]] ...\n"
           "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
-          "       c100 serve FILE --session NAME [--extend] [--root DIR] [--require-cert FUNCTION ARTIFACT] [--native [--llvm-lib ABS_PATH]]\n"
+          "       c100 serve FILE --session NAME [--extend] [--root DIR] [--require-cert FUNCTION ARTIFACT]... [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 client NAME COMMAND [ARGS...]\n"
           "       c100 bench FILE --replace FROM TO [--native [--llvm-lib ABS_PATH]] [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]\n"
-          "       c100 watch FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--root DIR] [--require-cert FUNCTION ARTIFACT] [--call FUNCTION ARGS... | --step FUNCTION]\n"
-          "       c100 live FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--require-cert FUNCTION ARTIFACT]\n"
-          "       c100 run FILE [--locked PATH] [--require-cert FUNCTION ARTIFACT]\n"
+          "       c100 watch FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--root DIR] [--require-cert FUNCTION ARTIFACT]... [--call FUNCTION ARGS... | --step FUNCTION]\n"
+          "       c100 live FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--require-cert FUNCTION ARTIFACT]...\n"
+          "       c100 run FILE [--locked PATH] [--require-cert FUNCTION ARTIFACT]...\n"
           "       c100 ir|llvm|tokens|index FILE\n"
           "       c100 eval|fuzz FILE FUNCTION [--locked PATH] ... | replay FILE WITNESS [--locked PATH]\n"
           "       c100 search|describe|examples|capabilities ...\n"
@@ -301,6 +317,7 @@ static int driver(Context *c, int argc, char **argv) {
     bool profile = locking || build || EQS(cmd,"check");
     if (!replay && !locking && !EQS(cmd,"doc") && !serving && !watching && !build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
         !EQS(cmd,"index") && !EQS(cmd,"live") && !EQS(cmd,"ir") && !EQS(cmd,"llvm") && !EQS(cmd,"tokens")) return usage(stderr);
+    RequiredProofs required={0};
     Options o = {.file=argv[2], .opt="0", .timeout=-1};
     if (EQS(cmd,"doc") || EQS(cmd,"index")) o.json = true;
     const char *finite = NULL, *async = NULL, *hex = NULL;
@@ -370,13 +387,16 @@ static int driver(Context *c, int argc, char **argv) {
         else if (build && EQS(arg,"--shared")) o.shared = true;
         else if (serving && EQS(arg,"--session") && !session && i+1<argc) session = argv[++i];
         else if ((interactive || build || run || EQS(cmd,"check")) && EQS(arg,"--require-cert")) {
-            if (o.required_function || i+2>=argc) return usage(stderr);
+            if (required.count==REQUIRED_LIMIT || i+2>=argc) return usage(stderr);
             const char *name=argv[++i], *path=argv[++i];
             if (!*name || (*name>='0' && *name<='9') ||
                 name[strspn(name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")] ||
                 !*path || !strncmp(path,"--",2)) return usage(stderr);
-            o.required_function=name;
-            o.required_artifact=path;
+            for (unsigned j=0; j<required.count; ++j)
+                if (EQS(required.function[j],name)) return usage(stderr);
+            required.function[required.count]=name;
+            required.artifact[required.count++]=path;
+            o.required=&required;
         }
         else if (interactive && EQS(arg,"--extend") && !o.extend) o.extend = true;
         else if (interactive && EQS(arg,"--native")) o.shared = true;
@@ -401,16 +421,19 @@ static int driver(Context *c, int argc, char **argv) {
         fputs("c100: --target requires --freestanding and " C100_AARCH64 " or " C100_TARGET "\n",stderr);
         return 2;
     }
-    if (o.required_function) {
+    if (o.required) {
         if (o.host || (o.target && !EQS(o.target,C100_TARGET))) {
             fputs("c100: --require-cert requires " C100_TARGET " without --host\n",stderr);
             return 2;
         }
         struct stat dst, artifact;
-        if (o.output && !stat(o.output,&dst) && !stat(o.required_artifact,&artifact) &&
-            dst.st_dev==artifact.st_dev && dst.st_ino==artifact.st_ino) {
-            fputs("c100: output would overwrite required certificate\n",stderr);
-            return 2;
+        if (o.output && !stat(o.output,&dst)) {
+            for (unsigned i=0; i<required.count; ++i)
+                if (!stat(required.artifact[i],&artifact) && dst.st_dev==artifact.st_dev &&
+                    dst.st_ino==artifact.st_ino) {
+                    fputs("c100: output would overwrite required certificate\n",stderr);
+                    return 2;
+                }
         }
     }
     if (certify || evidence || proof_cache) {

@@ -3,9 +3,14 @@
 #define C100_VERSION "0.23"
 #define C100_AARCH64 "aarch64-linux-gnu"
 #include "ir.h"
+enum { REQUIRED_LIMIT = 16 };
+typedef struct {
+    unsigned count;
+    const char *function[REQUIRED_LIMIT], *artifact[REQUIRED_LIMIT];
+} RequiredProofs;
 typedef struct {
     const char *file, *root, *output, *opt, *host, *cache_dir, *llvm_lib, *locked, *target;
-    const char *required_function, *required_artifact;
+    const RequiredProofs *required;
     bool json, strict, shared, executable, core, extend;
     long timeout;
     Source *overlay; /* optional unsaved editor root */

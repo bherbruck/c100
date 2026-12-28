@@ -19,6 +19,30 @@ succeed before lowering, execution or a native cache lookup. A stale claim,
 invalid proof or missing artifact leaves any previous executable in place.
 To recover, inspect the changes and issue appropriate evidence separately.
 
+## Requiring several functions together
+
+Repeat `--require-cert` for up to 16 distinct root functions. Each file
+still binds one typed function. Each proof must replay independently
+against the same checked program. One claim cannot supply an assumption
+for another.
+
+```sh
+build/c100 prove std/math.c100 --certify midpoint -o build/math.cert
+build/c100 prove std/math.c100 --certify clamp -o build/clamp.cert
+build/c100 check std/math.c100 --json \
+    --require-cert midpoint build/math.cert --require-cert clamp build/clamp.cert
+```
+
+With multiple requests, `certificate` reports the overall outcome.
+A `certificates` array replaces the singular `function` field. Each entry
+contains a `function` and its `status` in command-line order. The driver
+stops at the first failure and reports later entries as `skipped`.
+Duplicate names and more than 16 requests are usage errors. The limit
+bounds the amount of synchronous replay per candidate. All the same
+checks run before restoring a cached executable. The [set regression
+tests](../tools/test_certificate_set.py) include replacement of every
+artifact in turn, output and cache aliases, and live rollback.
+
 ## Reading results
 
 A successful `check --json` includes these fields with the usual revision

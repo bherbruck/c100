@@ -512,9 +512,21 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
     return ferror(stdout)?2:status;
 }
 
-int replay_required(Context *c,const char *name,const char *path) {
+static int replay_one(Context *c,const char *name,const char *path) {
     ProofData d={0};
     Node *fn=find_function(c,name);
     if (!reconstruct(fn,&d)) return 1;
     return execute(c,fn,&d,path,true);
+}
+
+/* Certificates are separate scoped claims. No replay can supply an
+ * assumption for another. A failure stops the whole publication. */
+int replay_required(Context *c,const RequiredProofs *set,unsigned *checked) {
+    *checked=0;
+    for (unsigned i=0; i<set->count; ++i) {
+        int rc=replay_one(c,set->function[i],set->artifact[i]);
+        if (rc) return rc;
+        ++*checked;
+    }
+    return 0;
 }

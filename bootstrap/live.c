@@ -42,7 +42,7 @@ typedef struct {
     Site *sites;
     bool *visible;
     NativePatch *image;
-    const char *checked_function; /* evidence checked for this generation */
+    const RequiredProofs *checked; /* immutable session policy, replayed for this generation */
     unsigned rev;
     /* A root pins this generation, including every frame and poll entry.
        Do not unload the image or replace the program until it drains. */
@@ -282,16 +282,26 @@ static void progress(Snapshot *s, bool pending) {
            pending?"true":"false",s->rev,s->root->id,s->slot,s->task,s->clock);
 }
 
-static void respond(Snapshot *s, const char *err, Context *candidate) {
+static void reply(Snapshot *s, const char *err, Context *candidate, const char *failed) {
     fprintf(s->out,"{\"schema\":1,\"revision\":%u,\"ok\":%s,\"reused\":%u,\"proof_reused\":%u,\"syntax_reused\":%u,\"diagnostics\":",
            s->rev,err?"false":"true",s->p?s->p->reused:0,s->ctx.proof_reused,s->ctx.parsed_reused);
     if (candidate) write_diagnostics(candidate,s->out); else fputs("[]",s->out);
     if (err) { fputs(",\"error\":",s->out); json_string(s->out,err); }
     if (s->run) progress(s,true);
-    if (s->checked_function) {
-        fputs(",\"activeCertificate\":{\"function\":",s->out);
-        json_string(s->out,s->checked_function);
-        fprintf(s->out,",\"revision\":%u,\"scope\":\"typed-ast\",\"status\":\"checked\"}",s->rev);
+    if (failed) {
+        fputs(",\"failedCertificate\":",s->out);
+        json_string(s->out,failed);
+    }
+    if (s->checked) {
+        bool many=s->checked->count>1;
+        fputs(many ? ",\"activeCertificates\":[" : ",\"activeCertificate\":",s->out);
+        for (unsigned i=0; i<s->checked->count; ++i) {
+            if (i) fputc(',',s->out);
+            fputs("{\"function\":",s->out);
+            json_string(s->out,s->checked->function[i]);
+            fprintf(s->out,",\"revision\":%u,\"scope\":\"typed-ast\",\"status\":\"checked\"}",s->rev);
+        }
+        if (many) fputc(']',s->out);
     }
     fprintf(s->out,",\"semantic_reused\":%u,\"semantic_checked\":%u",
             s->ctx.semantic_reused,s->ctx.semantic_checked);
@@ -303,6 +313,10 @@ static void respond(Snapshot *s, const char *err, Context *candidate) {
                 patch_compacted(s->image),emitted && emitted==s->p->count ? "true" : "false");
     }
     fputs("}\n",s->out);
+}
+
+static void respond(Snapshot *s, const char *err, Context *candidate) {
+    reply(s,err,candidate,NULL);
 }
 
 static int publish(Snapshot *current, Options o, Watch *files) {
@@ -333,19 +347,22 @@ static int publish(Snapshot *current, Options o, Watch *files) {
      * even for fully reused code. A failed replay cannot install a slot or
      * start compilation of a native patch. No evidence is ever issued here. */
     int failure=1;
-    if (!err && o.required_function) {
-        int rc=replay_required(&next.ctx,o.required_function,o.required_artifact);
+    const char *failed=NULL;
+    if (!err && o.required) {
+        unsigned checked;
+        int rc=replay_required(&next.ctx,o.required,&checked);
         if (rc) {
+            failed=o.required->function[checked];
             failure=rc;
             err=rc==1 ? "certificate rejected" : "certificate tool failure";
-        } else next.checked_function=o.required_function;
+        } else next.checked=o.required;
     }
     if (!err && o.shared) {
         next.image = patch_prepare(&next.ctx,next.p,o,current->image);
         if (!next.image) err = "native build failed";
     }
     if (err) {
-        respond(current,err,&next.ctx);
+        reply(current,err,&next.ctx,failed);
         discard(&next);
         return failure;
     }

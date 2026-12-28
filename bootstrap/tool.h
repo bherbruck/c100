@@ -33,7 +33,7 @@ void error_names(FILE *, Type *, bool json);
 void effect_names_list(FILE *, unsigned mask, bool json);
 bool check_lock(Context *, const char *path, const char *target);
 int write_lock(Context *, const char *path, const char *target);
-int replay_required(Context *, const char *, const char *);
+int replay_required(Context *, const RequiredProofs *, unsigned *checked);
 int certificate(Context *, const char *, const char *, bool, bool, const char *);
 int bench_tool(Context *, int argc, char **argv);
 int rebuild_tool(Context *);

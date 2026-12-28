@@ -16,11 +16,29 @@ build/c100 serve examples/midpoint.c100 --session arithmetic --require-cert midp
 
 Run each foreground command separately. Put the option before a watch action. The server selects the function and artifact at startup. Session clients cannot change either one. The option also works with `--native` and the optional LLVM backend.
 
+## Several required functions
+
+Use the [same repeated options as a build](build-certificates.md#requiring-several-functions-together).
+For example, after issuing the two math certificates, run
+
+```sh
+build/c100 live std/math.c100 --require-cert midpoint build/math.cert \
+    --require-cert clamp build/clamp.cert
+```
+
+A candidate is published only after every requested proof replays.
+For two or more functions, replies contain `activeCertificates` with
+one checked entry per function at the same active revision. A rejected
+replay identifies the candidate's `failedCertificate` by name. If the
+second check fails, a successful first check cannot update any part of
+the active generation. Watch monitors all requested files, including
+ones after the first failure. A successful retry replays the full set.
+
 ## Publication order
 
 1. A stale reload base or an active async task prevents a new attempt. The session keeps the running generation pinned.
 2. The compiler checks the candidate and its normal mandatory obligations, prepares its checked IR and compares interfaces against the active generation.
-3. For an eligible candidate the compiler reconstructs the selected claim from that candidate's typed syntax and replays the supplied evidence synchronously. It checks the artifact again even when every function body is reused. This operation never issues or replaces evidence.
+3. For an eligible candidate the compiler reconstructs each selected claim from that candidate's typed syntax and replays the supplied evidence synchronously. It checks the artifact again even when every function body is reused. This operation never issues or replaces evidence.
 4. Only successful replay allows native patch compilation and publication to proceed. The compiler switches the active table only after all required work succeeds. A failure leaves the previous revision, callable handles, code and step state intact.
 
 There is no background proof queue. A replay result belongs to the checked candidate inside that one serialized publication attempt. File events during a watch attempt can schedule a later attempt. Changing or removing the on-disk artifact does not revoke an already active revision.

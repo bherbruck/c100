@@ -319,6 +319,7 @@
 - tools/test_build_cache.py
 - tools/test_build_certificate.py
 - tools/test_certificate.py
+- tools/test_certificate_set.py
 - tools/test_chunked.py
 - tools/test_compress.py
 - tools/test_core.py

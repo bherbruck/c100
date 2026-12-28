@@ -240,9 +240,9 @@ static int lookup(BuildCache *b, Options *o, const char *parent) {
         (st.st_mode&0077)) { close(fd); return -1; }
     /* A mismatched record is normally replaceable on a miss. Never replace
      * this invocation's proof input even if placed at that exact cache key. */
-    if (o->required_artifact) {
+    for (unsigned i=0; o->required && i<o->required->count; ++i) {
         struct stat proof;
-        if (stat(o->required_artifact,&proof) ||
+        if (stat(o->required->artifact[i],&proof) ||
             (proof.st_dev==st.st_dev && proof.st_ino==st.st_ino)) {
             close(fd);
             return -1;
