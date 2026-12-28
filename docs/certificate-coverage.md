@@ -14,9 +14,10 @@ program or generated machine code.
 | `integer-minimum-v1` | Two integers of one fixed-width type. The result equals an input and is no greater than either input. | [Minimum tests](../tools/test_selection_certificate.py). Reject swapped returns and an incorrect binder on equal inputs. |
 | `integer-maximum-v1` | Two integers of one fixed-width type. The result equals an input and is no less than either input. | [Maximum tests](../tools/test_selection_certificate.py). Reject reversed comparisons and omitted, duplicate or reordered cases. |
 | `boolean-selection-v1` | A Boolean and two integers of one fixed-width type. The true case returns the first integer and the false case returns the second. | [Standard selector](../std/core.c100) and [selector tests](../tools/test_selection_certificate.py). Reject a changed condition, exit, binder or claim. |
+| `slice-scan-v1` | [Shared slice scan](scan-certificate.md) with a cursor and fixed-width integer comparison. Check the invariant, index, increment, strict decrease, termination and both result bounds. | [find_byte and generated scans](../tools/test_scan_certificate.py). Reject a changed index, unsafe guard, invalid stride, altered induction row or stale live certificate. |
 | General integer and Boolean expressions | Unsupported beyond the exact rules above. | No arbitrary arithmetic, conversions or propositional formulas. |
-| Memory, ownership and resources | Unsupported. | No bound, initialization, loan, move, allocation, task or scheduling evidence. |
-| Calls and loops | Unsupported. | No call substitution, loop invariants, termination or progress evidence. |
+| Other memory, ownership and resources | Unsupported beyond the scan index. | No initialization, loan, move, allocation, task or scheduling evidence. |
+| Calls and other loops | Unsupported beyond the scan. | No call substitution or general induction. |
 | Floating point and mathematical libraries | Unsupported for typed source replay. | The separate [rounding experiments](rounding.md) do not establish language support, geometry or approximation results. |
 
 For the selection rules, fixed-width types are `i8`, `u8`, `i16`, `u16`,

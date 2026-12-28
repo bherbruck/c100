@@ -14,7 +14,7 @@
 enum { GOAL=1, STEP, CAP=8192 };
 /* Numeric tags are shared with the constructor and replay kernel. Each
  * family has a fixed number of four-field evidence rows. */
-typedef enum { UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT } Rule;
+typedef enum { UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN } Rule;
 typedef struct {
     const char *name, *profile, *row;
     unsigned rows, fields;
@@ -36,7 +36,11 @@ static const RuleInfo rules[]={
         "integer-total-order-v1","rank-substitution-v1"},
     [SELECT]={"boolean-selection-v1","checked-boolean-v1","sel",2,3,
         "[\"false\",\"true\",\"selected-binder\"]",
-        "boolean-cases-v1","binder-substitution-v1"}
+        "boolean-cases-v1","binder-substitution-v1"},
+    [SCAN]={"slice-scan-v1","checked-slice-v1","ind",8,6,
+        "[\"invariant-entry\",\"variant-bounds\",\"index-safe\",\"invariant-step\","
+        "\"add-safe\",\"strict-decrease\",\"early-bound\",\"exit-bound\",\"termination\"]",
+        "shared-slice-usize-v1","linear-induction-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -64,7 +68,7 @@ typedef struct {
     long long derive_ns, replay_ns;
     bool hit;
     unsigned steps[8][4];
-    /* Tests and return binders, up to two comparisons and three exits. */
+    /* Per-rule source fields, including comparison and return binders. */
     unsigned branch[9];
     Rule rule;
     bool signed_type, explicit_else;
@@ -241,8 +245,78 @@ static bool select_pair(Node *fn,ProofData *d) {
     return true;
 }
 
+static bool length_of(Node *expr,Node *slice,Type *cursor) {
+    return expr && expr->kind==N_DOT && !expr->binding && !strcmp(expr->name,"len") &&
+           ref(expr->left,slice) && same_type(expr->type,cursor);
+}
+
+static bool scan_literal(Node *n,Type *cursor,unsigned *field) {
+    if (!n || n->kind!=N_INT || !same_type(n->type,cursor) || n->value>INT32_MAX)
+        return false;
+    *field=(unsigned)n->value;
+    return true;
+}
+
+/* The input is a shared slice with a stable length. Accept only one
+ * bounded loop and one read. Leave the entry, guard strictness, stride
+ * and both exits to the kernel, independently of symbolic verification. */
+static bool slice_scan(Node *fn,ProofData *d) {
+    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC) ||
+        !(fn->flags&F_PURE) || !(fn->flags&F_TERMINATES)) return false;
+    Node *slice=fn->params,*value=slice ? slice->next : NULL;
+    Type *cursor=fn->type->elem;
+    if (!value || value->next || slice->type->kind!=TY_SLICE || (slice->type->flags&F_MUT) ||
+        !integer_width(value->type) || !strcmp(value->type->name,"isize") ||
+        !same_type(slice->type->elem,value->type) || cursor->kind!=TY_INT ||
+        strcmp(cursor->name,"usize") || cursor->bits!=64 || cursor->is_signed) return false;
+    Node *post=fn->clauses;
+    if (!post || post->kind!=N_ENSURES || post->next || !op(post->left,"<=") ||
+        !ref(post->left->left,NULL) || !length_of(post->left->right,slice,cursor)) return false;
+
+    unsigned *r=d->branch;
+    Node *i=fn->body ? fn->body->body : NULL;
+    if (!i || i->kind!=N_LOCAL || !same_type(i->type,cursor) ||
+        !scan_literal(i->left,cursor,&r[0])) return false;
+    Node *loop=i->next;
+    if (!loop || loop->kind!=N_WHILE || !loop->body ||
+        (!op(loop->left,"<") && !op(loop->left,"<=")) || !ref(loop->left->left,i) ||
+        !length_of(loop->left->right,slice,cursor)) return false;
+    r[1]=op(loop->left,"<=");
+    Node *inv=loop->clauses,*variant=inv ? inv->next : NULL;
+    if (!variant || variant->next || inv->kind!=N_INVARIANT || variant->kind!=N_DECREASES ||
+        !op(inv->left,"<=") || !ref(inv->left->left,i) ||
+        !length_of(inv->left->right,slice,cursor) || !op(variant->left,"-") ||
+        !length_of(variant->left->left,slice,cursor) || !ref(variant->left->right,i) ||
+        !same_type(variant->left->type,cursor)) return false;
+
+    Node *branch=loop->body->body;
+    if (!branch || branch->kind!=N_IF || branch->other || !branch->body) return false;
+    unsigned test=0;
+    while (test<6 && !op(branch->left,comparisons[test])) test++;
+    if (test==6 || !ref(branch->left->right,value)) return false;
+    Node *read=branch->left->left,*early=branch->body->body;
+    if (read->kind!=N_INDEX || !ref(read->left,slice) || !ref(read->right,i) ||
+        !same_type(read->type,value->type) || !early || early->kind!=N_RETURN ||
+        early->next || !ref(early->left,i)) return false;
+    r[2]=test;
+    Node *step=branch->next;
+    if (!step || step->next || step->kind!=N_ASSIGN || !ref(step->left,i) ||
+        !op(step->right,"+") || !ref(step->right->left,i) ||
+        !same_type(step->right->type,cursor) || !scan_literal(step->right->right,cursor,&r[3]))
+        return false;
+    Node *last=loop->next;
+    if (!last || last->kind!=N_RETURN || last->next) return false;
+    r[4]=length_of(last->left,slice,cursor);
+    if (!r[4] && !ref(last->left,i)) return false;
+    r[5]=cursor->bits;
+    d->width=value->type->bits;
+    d->signed_type=value->type->is_signed;
+    d->rule=SCAN;
+    return true;
+}
+
 static bool reconstruct(Node *fn,ProofData *d) {
-    return quotient(fn,d) || select_range(fn,d) || select_pair(fn,d);
+    return quotient(fn,d) || select_range(fn,d) || select_pair(fn,d) || slice_scan(fn,d);
 }
 
 static unsigned rows(ProofData *d) { return rules[d->rule].rows; }
@@ -436,6 +510,16 @@ static int goal(char *header,const char *format,const char *module,const char *n
             "ensures (c && result==x) || (!c && result==y)\n"
             "goals false true selected-binder\n",
             sign,d->width,r[0] ? "!" : "",pair[r[1]],otherwise,pair[r[2]]);
+        break;
+    case SCAN:
+        n=snprintf(body,space,
+            "forall a slice<%c%u> v %c%u cursor usize%u\nrequires true\n"
+            "i=%u\nwhile i%sa.len\ninvariant i<=a.len\ndecreases a.len-i\n"
+            "if a[i]%sv return i\ni=i+%u\nreturn %s\nensures result<=a.len\n"
+            "goals invariant-entry variant-bounds index-safe invariant-step add-safe "
+            "strict-decrease early-bound exit-bound termination\n",
+            sign,d->width,sign,d->width,r[5],r[0],comparisons[r[1]],comparisons[r[2]],
+            r[3],r[4] ? "a.len" : "i");
         break;
     default: return -1;
     }
