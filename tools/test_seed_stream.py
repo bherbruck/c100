@@ -38,6 +38,7 @@ def check(folder, first, source, level, tools):
         assert module == first, (generation, "compiler changed its own translation")
 
     services(folder, exe)
+    specializations(folder, exe, level, tools)
     acceptance(folder, exe, level, tools)
 
     # The last executable has no host driver. Require the same result
@@ -57,6 +58,78 @@ def check(folder, first, source, level, tools):
     command([exe, "--print-result", "--compiler"], source, 2)
     command([exe], bytes(2 * 1024 * 1024 + 1), 2)
     print(f"Direct compiler -O{level} passed three generations, application and rejection checks")
+
+
+def specializations(folder, compiler, level, tools):
+    from test_seed_generics import AGGREGATES, RECURSION, APP, LIB, chain
+
+    cases = [
+        (AGGREGATES, 42),
+        (RECURSION, 42),
+        ((ROOT / "examples/seed_enums.c100").read_text(), 0),
+        ("""module values;
+            type Small=i32;
+            T id<T>(T x){return x;}
+            i32 main(){
+                #check(id::<f32>(2.5)==2.5);
+                return id::<Small>(id::<i32>(42));
+            }""", 42),
+        ("""module stride;
+            struct Row { i32 a; i32 b; };
+            type Rows = Row[3];
+            type View = slice_mut<Row>;
+            #effects(external) void put(View data){
+                data[1] = data[0];
+                data[1].b = 42;
+            }
+            i32 main(){
+                Rows a=[Row{a:1,b:2},Row{a:3,b:4},Row{a:5,b:6}];
+                put(view_mut(a,1,3));
+                #check(a[0].a==1 && a[1].b==4 && a[2].a==3);
+                return a[2].b;
+            }""", 42),
+    ]
+    cases.append((cases[-1][0].replace("view_mut(a,1,3)", "view_mut(a,1,2)"), "T0006"))
+    for clause, x, trap in (("#requires(x>0)", 0, "T0004"),
+                            ("#ensures(result==x)", 1, "T0005"), ("", 255, "T0001")):
+        cases.append(("module trap; T inc<T>(T x) " + clause + "{return x+1;}"
+                      f"i32 main(){{return cast<i32>(inc::<u8>({x}));}}", trap))
+    # Reference the template through an import and share the same
+    # specialization through both the alias and the primitive spelling.
+    app = APP.split("auto z=")[0] + "return cast<i32>(y.T+1);}"
+    (folder / "library.c100").write_text(LIB)
+    cases.append((app, 42))
+    path = folder / "generic.c100"
+    for text, expected in cases:
+        path.write_text(text)
+        payload = text.encode()
+        mode = "--print-result"
+        if text == app:
+            payload += b"\0" + LIB.encode()
+            mode = "--modules-print-result"
+        ir = command([compiler, mode], payload)
+        assert ir == command([SEEDS[-1], "emit-llvm", path, "--print-result"])
+        if text.startswith("module values;"):
+            # Main and two concrete id functions.
+            assert sum(line.startswith(b"define internal ") and b" @f" in line
+                       and line.split(b" @f")[1][:1].isdigit()
+                       for line in ir.splitlines()) == 3
+        _, exe = compile_module(folder, "generic", ir, level, tools)
+        status = 101 if isinstance(expected, str) else 0
+        reference = command([ZERO, "run", path, "--print-result"], status=status)
+        if status:
+            assert reference.startswith(expected.encode() + b" at [")
+        else:
+            assert reference == f"{expected}\n".encode()
+        assert command([exe], status=status) == reference
+    for data, code in (
+        (chain(49), "E0400"),
+        ("module err;T id<T>(T x){return x;}i32 main(){return id::<bool>(1);}", "E0400"),
+        ("module err;void f<T>(){}i32 main(){f::<slice<u8>>();return 0;}", "E0500"),
+        ("module err;void f<T>(){}i32 main(){return 0;}", "E0200"),
+    ):
+        assert command([compiler], data.encode(), 1).startswith(code.encode()+b" at [")
+    print("Direct specializations, record and enum views, checked traps and rejections passed")
 
 
 def services(folder, compiler):

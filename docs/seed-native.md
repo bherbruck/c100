@@ -29,7 +29,7 @@ return. The ordinary semantic checker runs. The emitter preserves
 verifier still checks mandatory proof expressions.
 
 Direct compilation also handles nominal enums, thin function pointers,
-fixed arrays of integers, Booleans, enums or records, and borrowed scalar
+fixed arrays of integers, Booleans, enums or records, and borrowed
 views. A record can contain inline arrays, including arrays of records
 with their own array fields. The checked layout assigns up to 256
 64-bit cells in declaration order. Indexing checks the element count
@@ -39,7 +39,7 @@ Each by-value argument and result has independent storage, including
 when it comes from a field or a subscript.
 
 Shared and exclusive views keep the seed's loan rules and pass a data
-address and length. A scalar view can start at a named array, another
+address and length. Views of scalars, enums and records can start at a named array, another
 view or a projected array field such as `view_mut(a.rows[i].x, 1, 3)`.
 The view borrows the original storage. See the [record tests](../tools/test_seed_record_native.py)
 for copies, nested bounds checks and loan conflicts. Float arrays, float slices,
@@ -50,6 +50,21 @@ before any backend process starts. A direct LLVM build never retries
 with C. Use `check` for the full seed language. A successful check alone
 does not establish support in this backend. Direct expression lowering
 limits nesting to 128, including left operands.
+
+## Explicit generic functions
+
+Concrete applications such as `identity::<u32>(42)` use the same
+specialization table as the hosted seed. A type alias and its underlying
+type share a specialization. The direct backend emits a checked function
+for each distinct instance, including mutual recursion and imported
+templates. Each concrete body and parameter type must fit the direct
+profile. Uninstantiated templates, expansion limits and invalid type
+arguments remain subject to the seed's ordinary diagnostics.
+
+Slice bounds count elements. A view of a multi-cell record scales the
+index by its checked layout width only after a successful bounds check.
+The [standalone tests](../tools/test_seed_stream.py) compare guards and
+trap intervals with the interpreter at both optimization levels.
 
 ## Checked operations
 

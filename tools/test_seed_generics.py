@@ -132,7 +132,7 @@ def count(n):
             "return 0;}")
 
 
-with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed generics ") as tmp:
+def exercise(tmp):
     work = Path(tmp)
     path, out = work / "main.c100", work / "app"
     unit = compare(ROOT / "examples/generics.c100", out, 0)
@@ -228,4 +228,9 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed generics ") as tmp:
     check(path, "E0200", STAGES[1:])
     reject_build(path, out)
 
-print("Seed explicit generic functions, canonical instances, guards, recursion and rejection limits passed")
+    print("Seed explicit generic functions, canonical instances, guards, recursion and rejection limits passed")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed generics ") as tmp:
+        exercise(tmp)

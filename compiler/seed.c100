@@ -10038,12 +10038,15 @@ void irProfile(i32 first) {
         i32 k = kind(i);
         bool sliceAlias = k == TYPE && kind(i+1) == ID && kind(i+2) == 61 &&
                           sliceKeyword(kind(i+3)) && kind(i+4) == 60 &&
-                          (kind(i+5) == BOOL || integerWidth(kind(i+5)) != 0) && kind(i+6) == 62 && kind(i+7) == 59;
+                          (kind(i+5) == BOOL || kind(i+5) == ID || integerWidth(kind(i+5)) != 0) && kind(i+6) == 62 && kind(i+7) == 59;
         if (sliceAlias || sliceKeyword(k) || viewKeyword(k)) { i = i + 1; continue; }
         bool fixedAlias = k == TYPE && kind(i+1) == ID && kind(i+2) == 61 &&
                           (kind(i+3) == BOOL || integerWidth(kind(i+3)) != 0) &&
                           (kind(i+4) == 59 || (kind(i+4) == 91 && kind(i+5) == INT && kind(i+6) == 93));
-        if (!(k == 91 || k == 93 || fixedAlias || k == ID || k == INT || k == MODULE || k == IMPORT || k == BOOL || numberType(k) || k == DECIMAL ||
+        bool namedAlias = k == TYPE && kind(i+1) == ID && kind(i+2) == 61 &&
+                          kind(i+3) == ID && (kind(i+4) == 59 ||
+                          (kind(i+4) == 91 && kind(i+5) == INT && kind(i+6) == 93));
+        if (!(k == 91 || k == 93 || fixedAlias || namedAlias || k == APPLY || k == ID || k == INT || k == MODULE || k == IMPORT || k == BOOL || numberType(k) || k == DECIMAL ||
             k == EFFECTS || k == ENUM || (k == TYPE && i+3 < reg(LEX_NEXT) && kind(i+3) == FN) || k == 45062 ||
             (k == FN && i > 3 && kind(i-3) == TYPE && kind(i-1) == 61) ||
             k == RETURN || k == IF || k == ELSE || k == TRUE || k == FALSE || k == CHECK ||
@@ -10663,12 +10666,12 @@ i32 irReadCell(i32 ptr, i32 ty) {
 }
 
 // A slice argument or local contains only the borrowed base and its
-// current extent in cells. Copying a descriptor never copies its data.
+// current extent in elements. Copying a descriptor never copies its data.
 // The existing loan checker controls lifetime and mutable access.
 i32 irSliceItem(i32 k) {
     if (!sliceType(k)) { reject(700,reg(CURRENT)); }
     i32 ty = element(k);
-    if (ty != BOOL && integerWidth(ty) == 0) { reject(700,reg(CURRENT)); }
+    if (!irFieldType(ty) || arrayType(ty)) { reject(700,reg(CURRENT)); }
     return ty;
 }
 
