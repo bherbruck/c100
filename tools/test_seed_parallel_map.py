@@ -219,17 +219,12 @@ def invalid(src, out):
         for cc in SEEDS:
             run(cc, "build", src, "--host", "bootstrap/host.c", "-o", out, env=NO_TOOLS, status=1)
             assert out.read_bytes() == b"prior"
-            if program == BATCH:
-                ir, errors = run(cc, "emit-llvm", src, env=NO_TOOLS)
-                assert b"@batchWork" in ir and not errors
-                continue
-            # The direct path still rejects cancellation before launching
-            # tools, emitting partial IR or replacing a binary.
+            ir, errors = run(cc, "emit-llvm", src, env=NO_TOOLS)
+            assert b"@batchWork" in ir and not errors
+            # A missing backend still leaves the previous product intact.
             env = dict(NO_TOOLS, C100_LD="/missing/ld", C100_LLC="/missing/llc")
-            for args in [("emit-llvm", src), ("build", src, "--native", "-o", out)]:
-                raw, errors = run(cc, *args, env=env, status=1)
-                assert raw == b"" and b"E0700" in errors, (cc, args, raw[:80], errors)
-                assert out.read_bytes() == b"prior"
+            run(cc, "build", src, "--native", "-o", out, env=env, status=2)
+            assert out.read_bytes() == b"prior"
 
 
 def installed(src, out):

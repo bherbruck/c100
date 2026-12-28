@@ -80,7 +80,7 @@ ordinary `?` operator with a compatible enclosing return type.
   paths commits staged output.
 
 The scheduler assigns input indices in ascending order. Once it records a
-cancellation or trap under its lock, no worker claims another job. Previously
+cancellation or trap, no worker claims another job. Previously
 claimed jobs run to completion or trap. The caller waits for all workers
 before returning the result.
 Any lower index was already claimed, so a later completion can still
@@ -93,8 +93,8 @@ an external token or cancels an async task.
 
 Freestanding, custom host, C import and cached object builds reject both
 operations. The [direct LLVM path](seed-parallel-map.md#direct-llvm-workers)
-executes `parallel_map` with one serial worker or a pool of Linux child
-processes. It rejects `parallel_try_map`. Hosted builds still use the C
+executes both forms with one serial worker or a pool of Linux child
+processes. Hosted builds still use the C
 worker runtime and POSIX threads. Async task migration remains outside
 both operations.
 
