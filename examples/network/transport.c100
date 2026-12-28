@@ -1,0 +1,68 @@
+module transport;
+
+// Callers choose the operations. One absolute deadline covers every
+// retry, including interrupted waits, and every short transfer.
+pub type Clock = fn() -> i64;
+pub type Wait = fn(i64, i64, i32, i32) -> i64;
+pub type Read = fn(i64, slice_mut<u8>) -> i64;
+pub type Write = fn(i64, slice<u8>) -> i64;
+pub struct Driver { Clock clock; Wait wait; Read read; Write write; };
+pub struct Budget { i64 until; i64 timer; };
+pub struct Transfer { usize count; i64 error; bool eof; };
+
+pub Budget deadline(Driver driver, i32 ms, i64 timer) {
+    if (ms < 1 || ms > 60000) { return Budget{until:-22,timer:0}; }
+    i64 now = driver.clock();
+    if (now < 0) { return Budget{until:now,timer:0}; }
+    if (now > 9223372036854775807-cast<i64>(ms)) { return Budget{until:-75,timer:0}; }
+    return Budget{until:now+cast<i64>(ms),timer:timer};
+}
+
+pub i64 ready(Driver driver, i64 key, Budget budget, i32 direction) {
+    if (budget.until < 0) { return budget.until; }
+    while (true) {
+        i64 now = driver.clock();
+        if (now < 0) { return now; }
+        if (now >= budget.until) { return -110; }
+        i64 remaining = budget.until-now;
+        if (remaining > 60000) { return -22; }
+        i64 status = driver.wait(key,budget.timer,direction,cast<i32>(remaining));
+        if (status != -4) { return status; }
+    }
+    return -110;
+}
+
+// A read may return EOF or an error after a valid prefix. Preserve the
+// prefix count and leave the untouched suffix available to the caller.
+pub Transfer read_exact(Driver driver, i64 key, slice_mut<u8> bytes, Budget budget) {
+    usize done = 0;
+    while (done < bytes.len) {
+        i64 state = ready(driver,key,budget,0);
+        if (state != 0) { return Transfer{count:done,error:state,eof:false}; }
+        i64 n = driver.read(key,view_mut(bytes,done,bytes.len));
+        if (n == -11 || n == -4) { continue; }
+        if (n <= 0) { return Transfer{count:done,error:n,eof:n==0}; }
+        if (cast<usize>(n) > bytes.len-done) { return Transfer{count:done,error:-5,eof:false}; }
+        done = done+cast<usize>(n);
+    }
+    return Transfer{count:done,error:0,eof:false};
+}
+
+// Restrict the offered chunk independently of the count actually sent.
+// Never retry a prefix already accepted by the kernel.
+pub Transfer write_all(Driver driver, i64 key, slice<u8> bytes, usize chunk, Budget budget) {
+    usize done = 0;
+    if (chunk == 0 || chunk > 65536) { return Transfer{count:0,error:-22,eof:false}; }
+    while (done < bytes.len) {
+        i64 state = ready(driver,key,budget,1);
+        if (state != 0) { return Transfer{count:done,error:state,eof:false}; }
+        usize end = bytes.len;
+        if (chunk < bytes.len-done) { end = done+chunk; }
+        i64 n = driver.write(key,view(bytes,done,end));
+        if (n == -11 || n == -4) { continue; }
+        if (n < 0) { return Transfer{count:done,error:n,eof:false}; }
+        if (n == 0 || cast<usize>(n) > end-done) { return Transfer{count:done,error:-5,eof:false}; }
+        done = done+cast<usize>(n);
+    }
+    return Transfer{count:done,error:0,eof:false};
+}
