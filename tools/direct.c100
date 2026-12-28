@@ -1072,12 +1072,20 @@ i32 certificatePlan(i32 command, i32 cursor) {
 // A single named target precedes the campaign options. Pass numbers as
 // original argv indices so the compiler can check the entire u64 seed.
 i32 samplePlan(i32 command,i32 end) {
-    end=limit(end+1);
+    i32 file=end+1;
+    end=limit(file);
     if (end<0) { return 2; }
+    bool project=keyword(file,end)==PROJECT;
+    i32 count=3;
+    if (project) {
+        if (command!=FUZZ) { return 2; }
+        end=limit(end+1);
+        if (end<0) { return 2; }
+        count=4;
+    }
     i32 name=end+1;
     end=limit(name);
     if (end<0 || !taskName(name,end)) { return 2; }
-    i32 count=3;
     i32 runs=0;
     i32 seed=0;
     i32 fuel=0;
@@ -1112,7 +1120,10 @@ i32 samplePlan(i32 command,i32 end) {
         return 2;
     }
     if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
-    send(count); send(root); send(pin); send(0);
+    if (project) {
+        if (root!=0) { return 2; }
+        send(count); send(3); send(pin); send(0); send(APP);
+    } else { send(count); send(root); send(pin); send(0); }
     emitRequirements(guards);
     if (command==FUZZ) { send(SAMPLE_VM); } else { send(ENUMERATE_VM); }
     send(runs); send(seed); send(fuel);

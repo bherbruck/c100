@@ -11332,6 +11332,16 @@ void campaign() {
     bool fuzzing=vmByte(pos)==102 && vmByte(pos+1)==117 && vmByte(pos+2)==122 && vmByte(pos+3)==122 && vmByte(pos+4)==0;
     if (!exhaustive && !fuzzing) { fail(0,0,0); }
     pos=liveAfter(pos);
+    // Project campaigns require the same checked synchronous entry as
+    // project build. Check this exact loaded graph before starting a worker.
+    if (fuzzing && vmByte(pos)==45 && vmByte(pos+1)==45 &&
+        vmByte(pos+2)==101 && vmByte(pos+3)==110 && vmByte(pos+4)==116 &&
+        vmByte(pos+5)==114 && vmByte(pos+6)==121 && vmByte(pos+7)==0) {
+        if (io_mode()!=53 && io_mode()!=55) { fail(0,0,0); }
+        if (reg(ENTRY)==0) { fail(301,0,0); }
+        if (asyncDecl(reg(ENTRY))) { reject(400,reg(ENTRY)); }
+        pos=liveAfter(pos);
+    }
     u64 runs=0;
     u64 seed=0;
     if (exhaustive) {

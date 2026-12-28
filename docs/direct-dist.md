@@ -1105,6 +1105,22 @@ an object alone cannot verify the actual foreign implementation.
     bin/c100 fuzz examples/midpoint.c100 midpoint --seed 84 --runs 1000
     bin/c100 fuzz examples/midpoint.c100 midpoint --require-cert midpoint build/mid.cert
 
+For a project use the same function name and a directory of reviewed
+entry pins, for example
+
+    bin/c100 fuzz --project demo midpoint --locked demo-pins --seed 84
+
+The standalone driver checks a synchronous `i32 main()` in `main.c100`
+but executes only the selected pure function. It ignores test files
+and project hooks. It snapshots the entry, pins and any required proofs,
+then checks those files and the imports again before publishing a result.
+An observed change during evaluation suppresses the report and exits 2.
+Use stable trusted directories throughout. This check cannot prevent edits
+after the last comparison. As with guarded file commands, project mode
+also needs scratch space and the shell utilities for temporary directories,
+copying, comparing, printing and cleanup. File mode accepts `--root`.
+In project mode the project itself supplies the root.
+
 For a small domain, create a source file and check every input pair.
 
     printf '%s\n' 'module demo; #pure bool lt(u8 a,u8 b){return a<b;}' > build/compare.c100

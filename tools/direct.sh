@@ -27,6 +27,7 @@ usage() {
         'c100 test [--opt 0|2]' \
         'c100 test --manifest FILE [--opt 0|2]' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
+        'c100 fuzz --project DIR NAME [--runs N] [--seed N] [--fuel N] [--locked DIR]' \
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
@@ -1103,9 +1104,11 @@ EOF
     53) exec "$bin/c100-ir" --serve "$4" "$source" --require-cert "$6" "$7" ;;
     48) exec "$bin/c100-ir" --live "$source" --require-cert "$4" "$5" ;;
     '47 '*) proof_snapshot ;;
+    '49 '*) if [ "$project" = 61 ]; then proof_snapshot; fi ;;
     '15 '*) : ;;
     *) if [ "$project" = 61 ] && [ -n "$out" ]; then proof_snapshot; fi ;;
 esac
+guard_actions=$actions
 while [ "$actions" != "${actions#47 }" ]; do
     read -r prefix namearg certarg actions <<EOF
 $actions
@@ -1114,6 +1117,11 @@ EOF
     pick "$certarg" "$@"; certificate=$selected
     [ -f "$certificate" ] && [ ! -L "$certificate" ] || fail 'invalid certificate file'
     if [ -n "$out" ] && [ "$out" -ef "$certificate" ]; then fail 'output aliases evidence'; fi
+    if [ "$project" = 61 ] && [ "$1" = fuzz ]; then
+        cp -P -- "$certificate" "$work/guard.$certarg" || fail 'cannot snapshot evidence'
+        certificate=$work/guard.$certarg
+        [ -f "$certificate" ] && [ ! -L "$certificate" ] || fail 'invalid campaign evidence'
+    fi
     replay "$fn" "$certificate" > "$work/guard-report"
 done
 case $actions in
@@ -1125,6 +1133,35 @@ EOF
         if [ "$runarg" != 0 ]; then pick "$runarg" "$@"; runs=$selected; fi
         if [ "$seedarg" != 0 ]; then pick "$seedarg" "$@"; seed=$selected; fi
         if [ "$fuelarg" != 0 ]; then pick "$fuelarg" "$@"; fuel=$selected; fi
+        if [ "$project" = 61 ]; then
+            # Only a completed campaign produces a report. A failure to
+            # validate any captured input supersedes even a genuine trap.
+            status=0
+            compile --eval-project-locked "$4" --fuzz --entry "$runs" "$seed" "$fuel" \
+                > "$work/report" || status=$?
+            [ "$status" -le 1 ] || exit "$status"
+            if [ ! -s "$work/report" ]; then
+                [ "$status" != 0 ] || fail 'missing campaign report'
+                exit "$status"
+            fi
+            [ -f "$base/main.c100" ] && [ ! -L "$base/main.c100" ] &&
+                cmp -s -- "$source" "$base/main.c100" || fail 'project entry changed'
+            if [ -n "$pins" ]; then
+                [ -f "$pins/main.c100.lock" ] && [ ! -L "$pins/main.c100.lock" ] &&
+                    cmp -s -- "$pin" "$pins/main.c100.lock" || fail 'project lock changed'
+            fi
+            while [ "$guard_actions" != "${guard_actions#47 }" ]; do
+                read -r prefix namearg certarg guard_actions <<EOF
+$guard_actions
+EOF
+                pick "$certarg" "$@"
+                [ -f "$selected" ] && [ ! -L "$selected" ] &&
+                    cmp -s -- "$work/guard.$certarg" "$selected" || fail 'project evidence changed'
+            done
+            compile --check-project-locked || fail 'project dependencies changed'
+            cat "$work/report" || fail 'cannot write report'
+            exit "$status"
+        fi
         if [ "$op" = 49 ]; then set -- "$3" --fuzz "$runs" "$seed" "$fuel"
         else set -- "$3" --all "$fuel"; fi
         if [ -n "$pin" ]; then

@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -82,7 +83,59 @@ def campaigns(cli, zero):
         report = json.loads(run(cli,*args,status=1).stdout)
         assert report["witness"]["origin"] == "lib"
         assert report["witness"]["start"] == imported.read_text().index("42/d")
+        # Resolve only main.c100. Never run its trapping entry, hooks or
+        # malformed tests. Pin validation must precede the first trial.
+        entry = folder/"main.c100"
+        entry.write_text(path.read_text().replace("return 0;", "return 1/0;"))
+        tests = folder/"tests"
+        tests.mkdir()
+        (tests/"bad.c100").write_text("invalid")
+        pins = folder/"campaign pins"
+        run(cli,"lock","--project",folder,"--entry","-o",pins,native=True)
+        project = ("fuzz","--project",folder,"target","--runs","1000","--seed","84","--json")
+        locked = (*project,"--locked",pins)
+        direct = run(cli,*locked,status=1,native=True).stdout
+        assert direct == run(cli,*project,status=1,native=True).stdout
+        ref = json.loads(run(zero,*locked,status=1).stdout)
+        for key in ("args","origin","start","end","trap"):
+            assert json.loads(direct)["witness"][key] == ref["witness"][key]
+        run(cli,*project,"--root",folder,status=2)
+        run(cli,*project,"--locked",lock,status=2)
+        # Simulate a dependency changing just after successful evaluation.
+        front = folder/"test driver"
+        front.mkdir()
+        shutil.copy2(cli,front/"c100")
+        shutil.copy2(cli.with_name("c100-plan"),front/"c100-plan")
+        adapter = front/"c100-ir"
+        adapter.write_text("""#!/bin/sh
+"$REAL" "$@"
+rc=$?
+if [ "$1" = --eval-project-locked ]; then printf ' ' >> "$CHANGE"; fi
+exit "$rc"
+""")
+        adapter.chmod(0o700)
+
+        def changed_during_run(src, options):
+            data = src.read_bytes()
+            env = dict(os.environ, REAL=str(cli.with_name("c100-ir")), CHANGE=str(src))
+            stale = subprocess.run([front/"c100",*options], capture_output=True, env=env, timeout=30)
+            assert src.read_bytes() == data + b" ", stale
+            assert stale.returncode == 2 and not stale.stdout, stale
+            src.write_bytes(data)
+
+        for src in (entry, imported, pins/"main.c100.lock"):
+            changed_during_run(src, locked)
         imported.write_text(imported.read_text().replace("42/d","43/d"))
+        assert not run(cli,*locked,status=1,native=True).stdout
+        backup = entry.read_bytes()
+        entry.unlink()
+        entry.symlink_to(path)
+        run(cli,*project,status=2)
+        entry.unlink()
+        for invalid in ("", "async i32 main(){return 0;}", "i32 main(i32 x){return x;}"):
+            entry.write_text("module m;#pure i32 target(i32 a){return a;}"+invalid)
+            assert not run(cli,*project,status=1,native=True).stdout
+        entry.write_bytes(backup)
         assert not run(cli,*args,status=1).stdout
 
         path.write_bytes((ROOT/"examples/midpoint.c100").read_bytes())
@@ -90,7 +143,12 @@ def campaigns(cli, zero):
         run(cli,"prove",path,"--certify","midpoint","-o",cert,native=True)
         gated = ("fuzz",path,"midpoint","--require-cert","midpoint",cert)
         assert json.loads(run(cli,*gated,native=True).stdout)["ok"]
+        entry.write_bytes(path.read_bytes())
+        guarded = ("fuzz","--project",folder,"midpoint","--require-cert","midpoint",cert)
+        assert json.loads(run(cli,*guarded,native=True).stdout)["ok"]
+        changed_during_run(cert, guarded)
         cert.write_bytes(cert.read_bytes()[:-1])
+        assert not run(cli,*guarded,status=1,native=True).stdout
         assert not run(cli,*gated,status=1,native=True).stdout
 
     print("Standalone seeded trials, shrinking, finite domains, locks and required evidence passed")
