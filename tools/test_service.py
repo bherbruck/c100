@@ -107,7 +107,7 @@ def discovery(folder):
     assert [json.loads(r)["result"]["structuredContent"] for r in replies] == cli
     hits, entry, examples, caps, wasm, missing = cli
     assert caps["runtimeABI"] == 3 and caps["capabilities"] == ["core"]
-    assert {"std.math", "std.core", "std.search", "std.slice", "std.text", "std.mem", "std.io"} <= set(caps["modules"])
+    assert {"std.math", "std.core", "std.search", "std.slice", "std.text", "std.mem", "std.io", "std.utf8"} <= set(caps["modules"])
     assert wasm["availability"] == missing["availability"] == "unavailable"
     assert not wasm["capabilities"] and wasm["indexRevision"] != caps["indexRevision"]
     assert entry["indexRevision"] == hits["indexRevision"] == examples["indexRevision"]
@@ -152,7 +152,7 @@ def discovery(folder):
             run("build", source, "-o", binary, "--opt", "2")
             subprocess.run([binary], check=True, timeout=10)
     assert {"examples/modules.c100", "examples/message.c100", "examples/memory.c100",
-            "examples/binary.c100"} <= published
+            "examples/binary.c100", "examples/unicode.c100"} <= published
     parser = json.loads(run("describe", "std.text.parse_message", "--json"))
     assert parser["family"] == "Result" and parser["successType"] == "usize"
     assert parser["errorType"] == "std.text.MessageError"

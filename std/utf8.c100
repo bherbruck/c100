@@ -1,0 +1,82 @@
+module std.utf8;
+
+pub enum Utf8Error {
+    InvalidOffset, Truncated, InvalidLead, InvalidContinuation,
+    Overlong, Surrogate, OutOfRange
+};
+
+pub struct Scalar {
+    u32 value;
+    usize next;
+};
+
+#pure #terminates
+Result<u8, Utf8Error> continuation(u8 byte) {
+    if (byte < 128 || byte > 191) { return Err(Utf8Error.InvalidContinuation); }
+    return Ok(byte - 128);
+}
+
+// Accumulate up to four payloads in base 64. Unused leading groups are zero.
+#pure #terminates
+u32 assemble(u8 a, u8 b, u8 c, u8 d) {
+    u32 top = cast<u32>(a) * 64 + cast<u32>(b);
+    return (top * 64 + cast<u32>(c)) * 64 + cast<u32>(d);
+}
+
+// Decode one Unicode scalar and return its value and the next byte offset.
+// An offset beyond the slice is invalid. At the end or with only part of
+// a valid sequence remaining, decoding returns Truncated.
+pub #pure #terminates
+Result<Scalar, Utf8Error> decode(slice<u8> bytes, usize offset) {
+    if (offset > bytes.len) { return Err(Utf8Error.InvalidOffset); }
+    usize available = bytes.len - offset;
+    if (available < 1) { return Err(Utf8Error.Truncated); }
+    u8 lead = bytes[offset];
+    if (lead < 128) { return Ok(Scalar{value: cast<u32>(lead), next: offset + 1}); }
+    if (lead < 192 || lead >= 248) { return Err(Utf8Error.InvalidLead); }
+    if (lead < 194) { return Err(Utf8Error.Overlong); }
+    if (lead > 244) { return Err(Utf8Error.OutOfRange); }
+
+    if (available < 2) { return Err(Utf8Error.Truncated); }
+    u8 b = continuation(bytes[offset + 1])?;
+    if (lead < 224) {
+        u32 value = assemble(0, 0, lead - 192, b);
+        return Ok(Scalar{value: value, next: offset + 2});
+    }
+
+    // Reject malformed prefixes immediately, even when later bytes are absent.
+    if (lead == 224 && b < 32) { return Err(Utf8Error.Overlong); }
+    if (lead == 237 && b >= 32) { return Err(Utf8Error.Surrogate); }
+    if (lead == 240 && b < 16) { return Err(Utf8Error.Overlong); }
+    if (lead == 244 && b >= 16) { return Err(Utf8Error.OutOfRange); }
+    if (available < 3) { return Err(Utf8Error.Truncated); }
+    u8 c = continuation(bytes[offset + 2])?;
+    if (lead < 240) {
+        u32 value = assemble(0, lead - 224, b, c);
+        return Ok(Scalar{value: value, next: offset + 3});
+    }
+
+    if (available < 4) { return Err(Utf8Error.Truncated); }
+    u8 d = continuation(bytes[offset + 3])?;
+    u32 value = assemble(lead - 240, b, c, d);
+    return Ok(Scalar{value: value, next: offset + 4});
+}
+
+// Validate the entire byte slice and return its number of Unicode scalars.
+pub #pure #terminates
+Result<usize, Utf8Error> validate(slice<u8> bytes) {
+    usize offset = 0;
+    usize count = 0;
+    while (offset < bytes.len)
+        #invariant(count <= offset && offset <= bytes.len)
+        #decreases(bytes.len - offset)
+    {
+        Scalar scalar = decode(bytes, offset)?;
+        usize next = scalar.next;
+        // Check the decoder made progress before advancing the loop.
+        if (next <= offset || next > bytes.len) { return Err(Utf8Error.InvalidOffset); }
+        offset = next;
+        count = count + 1;
+    }
+    return Ok(count);
+}

@@ -42,6 +42,21 @@ shows both byte orders. Strict proofs cover arithmetic, access bounds and
 termination. The [differential suite](../tools/test_io.py) checks byte order
 and verifies that rejected writes leave the buffer intact.
 
+## Decoding UTF-8
+
+[std.utf8](utf8.c100) accepts borrowed bytes. `decode(bytes, offset)`
+returns one Unicode scalar value and the byte offset immediately after it.
+`validate(bytes)` checks the full input and returns a scalar count.
+Combining marks count individually. Neither operation performs normalization.
+The [Unicode example](../examples/unicode.c100) shows a mixture of widths.
+
+An offset beyond the buffer gives `InvalidOffset`. Reaching the end before
+a valid prefix is complete gives `Truncated`. The decoder distinguishes
+invalid leads, invalid continuations, overlong encodings, UTF-16 surrogate
+values and values beyond U+10FFFF. It reports the first malformed prefix
+even when later bytes are missing. The [tests](../tools/test_utf8.py) cover
+every Unicode scalar and compare malformed byte strings with Python.
+
 ## Parsing a borrowed byte slice
 
 [std.text](text.c100) reads one message from `slice<u8>`. Its first byte
