@@ -33,7 +33,8 @@ verifier still checks mandatory proof expressions.
 
 Direct compilation also handles nominal enums, thin function pointers,
 fixed arrays of integers, floats, Booleans, enums or records, and borrowed
-views. A record can contain inline arrays, including arrays of records
+views. A fixed array can itself be the element of another array or a view.
+A record can contain inline arrays, including arrays of records
 with their own array fields. The checker allows 1,023 logical cells
 per stored record and 256 per fixed array. An unused record declaration
 can describe any larger size up to the target address limit within
@@ -46,7 +47,9 @@ checker still charges every copied cell against the function's
 
 In the private direct layout, `u8` arrays store consecutive bytes.
 A nine-byte array takes two 64-bit words. The last word has zeroed
-padding for whole-value copies. Each record field begins on a word
+padding for whole-value copies. Each nested byte row starts a new word,
+so `type Row=u8[3]; type Pair=Row[2];` takes two words.
+Each record field begins on a word
 boundary. Views and element loans into byte arrays may start at any
 byte. A standalone scalar `u8` field still occupies one word. Tags
 reserve their original checked union capacity and zero unused space.

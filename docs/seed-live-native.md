@@ -44,8 +44,8 @@ This profile accepts a synchronous file or project with integers,
 Booleans, `f32`, `f64`, void results, scalar constants, casts, loops,
 direct calls, contracts and ordinary proof checks. Internal calls can
 also pass and return records and fixed arrays by value. A record field
-may contain a scalar or fixed array, and array elements may be scalars
-or records. Nested `Option` and `Result` values can carry these values.
+may contain a scalar or fixed array, and array elements may be scalars,
+records or fixed arrays. Nested `Option` and `Result` values can carry these values.
 Use tagged types inline or define a direct alias such as
 `type Answer = Result<i32,bool>;`. Constructors, copies, pattern bindings,
 `match` and `?` all run in native code.
@@ -123,7 +123,7 @@ i32 tick(i32 n){
 
 Use `view` for a shared borrow or `view_mut` for a mutable one. Both
 take a half-open range. Views can borrow subranges of other views and
-array fields reached through a checked index. The checker enforces the
+rows and array fields reached through a checked index. The checker enforces the
 same loan rules as for interpreted code. An empty view at the end is
 valid. An invalid range or index traps with `T0006`, including when
 an assignment evaluates its destination before the right operand.
@@ -131,7 +131,7 @@ an assignment evaluates its destination before the right operand.
 Each function may have up to 64 arguments. No main function is required.
 Imports require project mode. Every reachable module must fit this
 profile. A record can have up to 64 fields. Each fixed array occupies
-at most 256 guest cells, counting the full width of record elements.
+at most 256 guest cells, counting the full width of records and nested arrays.
 Direct record-valued and tagged fields, pointers, tasks, callbacks,
 generics, enums and foreign code are outside this profile. There is no
 automatic interpreter fallback.
