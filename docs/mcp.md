@@ -1,5 +1,8 @@
 # Read-only MCP server
 
+The [standalone MCP server](seed-mcp.md) also supports project entry
+locks, named proof replay and certificate coverage.
+
 Run `build/c100 mcp [ROOT]` over stdio. ROOT defaults to the working
 directory. Use a trusted, stable project tree. The service exposes seven
 queries and does not run project programs, invoke a shell or write files.

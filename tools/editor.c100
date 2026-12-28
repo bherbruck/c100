@@ -811,9 +811,9 @@ struct Diagnostic { i32 code; i32 low; i32 high; };
 
 i32 checker(i32 action,i32 base,i32 size) {
     // Never serve a result for a directory replaced under the same name.
-    if (entryMode() && io_lock(28,2,0)!=0) { return 2; }
+    if ((entryMode() || mcpEntry()) && io_lock(28,2,0)!=0) { return 2; }
     i32 status=io_lock(action,base,size);
-    if (entryMode() && io_lock(28,2,0)!=0) { return 2; }
+    if ((entryMode() || mcpEntry()) && io_lock(28,2,0)!=0) { return 2; }
     return status;
 }
 
@@ -1357,6 +1357,9 @@ const i32 SEARCH_TOOL=4;
 const i32 DESCRIBE_TOOL=5;
 const i32 EXAMPLES_TOOL=6;
 const i32 CAPS_TOOL=7;
+const i32 COVERAGE_TOOL=8;
+bool fileTool(i32 tool) { return tool<=INDEX_TOOL || tool==COVERAGE_TOOL; }
+bool mcpEntry() { return io_mode()==70 && io_lock(28,0,0)>0; }
 
 i32 toolNumber(i32 t) {
     if (!string(t)) { return 0; }
@@ -1367,10 +1370,12 @@ i32 toolNumber(i32 t) {
     if (/* c100_describe */ same(t,13,7198888718672599267,213431538,0)) { return DESCRIBE_TOOL; }
     if (/* c100_examples */ same(t,13,7909415157133744355,242841200,0)) { return EXAMPLES_TOOL; }
     if (/* c100_capabilities */ same(t,17,7053067054190696675,65187086474097890,0)) { return CAPS_TOOL; }
+    if (/* c100_certificate_coverage */ same(t,25,8423304833004214499,7187630270004753257,447768029657967)) { return COVERAGE_TOOL; }
     return 0;
 }
 
 void toolName(i32 tool) {
+    if (tool==COVERAGE_TOOL) { /* c100_certificate_coverage */ lit(8423304833004214499); lit(7187630270004753257); lit(447768029657967); }
     if (tool==CHECK_TOOL) { /* c100_check */ lit(7191020579104495843); lit(107); }
     if (tool==PROVE_TOOL) { /* c100_prove */ lit(8565788792501049571); lit(101); }
     if (tool==INDEX_TOOL) { /* c100_index */ lit(7334599411664427235); lit(120); }
@@ -1382,7 +1387,8 @@ void toolName(i32 tool) {
 
 void describe(i32 tool) {
     if (tool==CHECK_TOOL) { /* Check a root-relative C100 file and its imports */ lit(8233007857788351555); lit(8413765543936210927); lit(2333077414891584361); lit(2362625131370198246); lit(8277549519829006953); lit(14836); }
-    if (tool==PROVE_TOOL) { /* Issue and replay a certificate for one root function */ lit(7268111636051589577); lit(7008136545938536736); lit(7193263794760020384); lit(8016912555401902689); lit(7368403007740326638); lit(487627477809013); }
+    if (tool==PROVE_TOOL) { /* Report proof obligations or issue and replay a certificate for one root function */ lit(8277760869161251538); lit(7481520317158504431); lit(8277197883774237281); lit(7981085729125889184); lit(2374390305219448932); lit(7623934080659804257); lit(2370511000563429603); lit(2371637231574677359); lit(62416317159553766); }
+    if (tool==COVERAGE_TOOL) { /* Report certificate coverage for root functions */ lit(7333693797273711314); lit(7343549232954636914); lit(7336231397916144032); lit(8421660462233154336); lit(7989288596422882080); lit(115); }
     if (tool==INDEX_TOOL) { /* List checked function declarations and byte spans in one C100 file */ lit(7191020562336773324); lit(8414900786443137771); lit(7050824120499156969); lit(7008110605126938866); lit(8305085933985215086); lit(8016894738441154800); lit(7368101759172489966); lit(1668713); }
     if (tool==SEARCH_TOOL) { /* Search tool names and descriptions in this server */ lit(8063839470523806419); lit(2371030228035712623); lit(8270807038307153761); lit(7584571357430364265); lit(7342700959738171502); lit(240745330); }
     if (tool==DESCRIBE_TOOL) { /* Describe a tool by its c100_ name */ lit(2363135601651020484); lit(8774282452395692129); lit(3486005026310927520); lit(3499798270047); }
@@ -1391,7 +1397,8 @@ void describe(i32 tool) {
 }
 
 void example(i32 tool) {
-    if (tool==CHECK_TOOL || tool==INDEX_TOOL) { /* {"file":"examples/midpoint.c100"} */ lit(2482762327715844475); lit(3451894108270394469); lit(3380438943263175917); lit(4304195557603); }
+    if (mcpEntry() && fileTool(tool)) { /* {"file":"main.c100"} */ lit(2482762327715844475); lit(3486005030058356973); lit(16034); return; }
+    if (tool==CHECK_TOOL || tool==INDEX_TOOL || tool==COVERAGE_TOOL) { /* {"file":"examples/midpoint.c100"} */ lit(2482762327715844475); lit(3451894108270394469); lit(3380438943263175917); lit(4304195557603); }
     if (tool==PROVE_TOOL) { /* {"file":"examples/midpoint.c100","function":"midpoint"} */ lit(2482762327715844475); lit(3451894108270394469); lit(3380438943263175917); lit(8488310452324669667); lit(2482762637759033838); lit(2515747814808040685); lit(125); }
     if (tool==SEARCH_TOOL) { /* {"query":"certificate"} */ lit(4199016860613366139); lit(7193263794760020386); lit(33627404897); }
     if (tool==DESCRIBE_TOOL || tool==EXAMPLES_TOOL) { /* {"id":"c100_prove"} */ lit(3586705689031627131); lit(2507338956842457136); lit(125); }
@@ -1399,7 +1406,7 @@ void example(i32 tool) {
 }
 
 i32 requiredKey(i32 tool) {
-    if (tool<=INDEX_TOOL) { return FILE_KEY; }
+    if (fileTool(tool)) { return FILE_KEY; }
     if (tool==SEARCH_TOOL) { return QUERY_KEY; }
     if (tool==CAPS_TOOL) { return 0; }
     return ID;
@@ -1415,17 +1422,20 @@ void schema(i32 tool) {
     /* {"name":" */ lit(2482762327967633787); toolName(tool); /* ","description":" */ lit(7630663053969233442); lit(19396583107492464); describe(tool);
     /* ","inputSchema":{"type":"object","properties":{ */ lit(6046600949226051106); lit(2519457322757616739); lit(7124283196333374708); lit(8277767169888547562); lit(2515145283782408303); lit(15802);
     i32 key=requiredKey(tool);
-    if (key>0) { keyName(key); /* :{"type":"string"} */ lit(4198928836328996282); lit(9026796359945894306); }
+    if (key>0) {
+        keyName(key);
+        if (key==FILE_KEY && mcpEntry()) { /* :{"type":"string","const":"main.c100"} */ lit(4198928836328996282); lit(3190131242873731490); lit(2482762845001609634); lit(3486005030058356973); lit(16034); }
+        else { /* :{"type":"string"} */ lit(4198928836328996282); lit(9026796359945894306); }
+    }
     if (tool==PROVE_TOOL) { /* ,"function":{"type":"string"} */ lit(8058016288103567660); lit(7341403551357112686); lit(7484322424057011490); lit(16034); }
     /* },"required":[ */ lit(8274193946876876413); lit(24549831269); keyName(key);
-    if (tool==PROVE_TOOL) { /* ,"function" */ lit(8058016288103567660); lit(4462); }
     /* ],"additionalProperties":false},"annotations":{"readOnlyHint":true}} */ lit(7631814826484340317); lit(7341359514489747311); lit(7047263802940357234); lit(7988687629866072556); lit(2515185069410777711); lit(7971251555389717946); lit(8391485554758401260); lit(33818245874);
 }
 
 void listTools() {
     /* {"tools":[ */ lit(4198990268847690107); lit(91);
     i32 i=1;
-    while (i<=CAPS_TOOL) {
+    while (i<=COVERAGE_TOOL) {
         if (i!=1) { emit(44); }
         schema(i);
         i=i+1;
@@ -1471,9 +1481,13 @@ bool includes(i32 query,i32 beginPos,i32 endPos) {
 void discover(i32 id,i32 tool,i32 value) {
     if (tool==CAPS_TOOL) {
         /* {"schema":1,"ok":true,"scope":"server","target":"x86_64-pc-linux-gnu", */ lit(2505047228301496699); lit(8391485245639825594); lit(8133377344272956146); lit(7344749970912612709); lit(7336305584440545650); lit(3944829774564594036); lit(8493128515338376884); lit(194713916921592);
+        if (mcpEntry()) {
+            /* "entry":"main.c100","locked": */ lit(2482763016544432802); lit(3486005030058356973); lit(7263091371702523426); lit(7458);
+            if (io_lock(28,0,0)==2) { /* true, */ lit(12024904052); } else { /* false, */ lit(1539183423718); }
+        }
         /* "imports":true,"source_bytes":2000000,"graph_bytes":2097152,"tools":[ */ lit(2515211562371478690); lit(8063283255622548026); lit(7343654749024614773); lit(3485998880075452787); lit(6904514173681047088); lit(3487168297504160994); lit(8063846191750470585); lit(3142378649199);
         i32 i=1;
-        while (i<=CAPS_TOOL) {
+        while (i<=COVERAGE_TOOL) {
             if (i!=1) { emit(44); }
             emit(34); toolName(i); emit(34);
             i=i+1;
@@ -1484,7 +1498,7 @@ void discover(i32 id,i32 tool,i32 value) {
             /* {"schema":1,"ok":true,"scope":"server","matches":[ */ lit(2505047228301496699); lit(8391485245639825594); lit(8133377344272956146); lit(7344749970912612709); lit(7550235360954618226); lit(24549833189);
             i32 i=1;
             bool any=false;
-            while (i<=CAPS_TOOL) {
+            while (i<=COVERAGE_TOOL) {
                 i32 pos=get(OUT);
                 toolName(i); emit(32); describe(i);
                 bool found=includes(value,pos,get(OUT));
@@ -1569,7 +1583,9 @@ void checked(i32 id,Diagnostic diag) {
 // Validate the compiler report as one compact JSON object before
 // embedding it twice. Preserve the ID before recycling the token table.
 void childReport(i32 id, i32 rc, i32 size) {
-    if (rc!=0) { checked(id,diagnostic(rc,size)); return; }
+    // A completed analysis may itself report a blocked obligation.
+    // Only accept a compact object consistent with the child status.
+    if (rc!=0 && (rc!=1 || io_read(0)!=123)) { checked(id,diagnostic(rc,size)); return; }
     i32 n=0;
     while (n<MAX_REPORT && io_read(n)>=32) {
         put(OUTPUT+n,io_read(n));
@@ -1588,29 +1604,42 @@ void childReport(i32 id, i32 rc, i32 size) {
     bool valid=parse(0) && cur()==-1 && io_get(TAG,1)==OBJECT;
     i32 ok=0;
     if (valid) { ok=field(1,OK_KEY); }
-    valid=valid && ok>0 && io_get(TAG,ok)==ATOM && byte(io_get(BASE,ok))==116;
+    valid=valid && ok>0 && io_get(TAG,ok)==ATOM;
+    if (valid && rc==0) { valid=byte(io_get(BASE,ok))==116; }
+    if (valid && rc==1) { valid=byte(io_get(BASE,ok))==102; }
     save(RAW,id,raw); save(TAG,id,tag); save(SIZE,id,length);
     if (!valid) { failure(id,32603); return; }
     set(OUT,n);
-    report(id,true);
+    report(id,rc==0);
 }
 
 void projectQuery(i32 id,i32 tool,i32 value,i32 target) {
-    if (tool==PROVE_TOOL && !proofName(target)) { failure(id,32602); return; }
-    i32 n=readSource(value);
-    if (n<0) { failure(id,32602); return; }
-    if (tool==CHECK_TOOL) { checked(id,check(SOURCE,n)); return; }
-    if (tool==INDEX_TOOL) {
-        childReport(id,io_lock(24,SOURCE,n),n);
+    if (target!=0 && !proofName(target)) { failure(id,32602); return; }
+    i32 n=0;
+    i32 limit=LIMIT;
+    if (mcpEntry()) {
+        // Entry workers open only main.c100 under the launcher's grant.
+        // No client-selected file is copied to argv or used as a path.
+        if (!/* main.c100 */ same(value,9,3486005030058356973,0,0)) { failure(id,32602); return; }
+    } else {
+        n=readSource(value);
+        if (n<0) { failure(id,32602); return; }
+        limit=n;
+    }
+    if (tool==CHECK_TOOL) { checked(id,diagnostic(checker(22,SOURCE,n),limit)); return; }
+    if (target==0) {
+        i32 action=24;
+        if (tool==PROVE_TOOL) { action=44; }
+        if (tool==COVERAGE_TOOL) { action=45; }
+        childReport(id,checker(action,SOURCE,n),limit);
         return;
     }
-    // Replay consumes the previous child's bounded certificate on
-    // descriptor 6. Both children receive the same root snapshot and
-    // resolve imports afresh under the same directory descriptors.
-    i32 issued=io_lock(25,SOURCE,n);
-    if (issued!=0) { checked(id,diagnostic(issued,n)); return; }
+    // Replay reconstructs the goal independently against the same entry
+    // grant or file snapshot. Descriptor 6 supplies only the issued bytes.
+    i32 issued=checker(25,SOURCE,n);
+    if (issued!=0) { checked(id,diagnostic(issued,limit)); return; }
     if (io_read(0)<0 || io_read(8192)>=0) { failure(id,32603); return; }
-    childReport(id,io_lock(26,SOURCE,n),n);
+    childReport(id,checker(26,SOURCE,n),limit);
 }
 
 bool argument(i32 value) {
@@ -1649,8 +1678,8 @@ void callTool(i32 id,i32 params) {
             k=io_get(NEXT,k+1);
         }
     }
-    if ((required!=0 && value==0) || (tool==PROVE_TOOL && target==0)) { failure(id,32602); return; }
-    if (tool<=INDEX_TOOL) { projectQuery(id,tool,value,target); }
+    if (required!=0 && value==0) { failure(id,32602); return; }
+    if (fileTool(tool)) { projectQuery(id,tool,value,target); }
     else { discover(id,tool,value); }
 }
 
@@ -1678,6 +1707,7 @@ void mcpRequest(i32 id,i32 method,i32 params) {
 }
 
 i32 mcp() {
+    if (mcpEntry() && io_lock(28,3,0)<0) { return 2; }
     while (true) {
         i32 n=0;
         i32 c=io_lock(10,0,0);
