@@ -902,10 +902,10 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
         if (n->kind == N_ACCURACY) {
             copy->kind = N_ENSURES;
             copy->right = NULL;
-            copy->left = clone_tree(p,n->variant_callee,base,offset,false);
+            copy->left = clone_tree(p,n->detail.variant_callee,base,offset,false);
         } else if (n->kind == N_PAUSE || n->kind == N_READ_BYTE) {
             copy->kind = N_AWAIT;
-            copy->left = clone_tree(p,n->pause_call,base,offset,false);
+            copy->left = clone_tree(p,n->detail.pause_call,base,offset,false);
         } else CHILD(left);
         /* Intrinsic and constructor names are contextual. Re-resolve after edits. */
         if (n->kind == N_BORROW_FN || n->kind == N_CANCEL || n->kind == N_CANCELLED ||
@@ -914,10 +914,10 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
             copy->name = NULL;
         }
         if (n->kind == N_VARIANT) {
-            if (n->variant_callee) {
+            if (n->detail.variant_callee) {
                 copy->kind = N_CALL;
                 copy->name = NULL;
-                copy->left = clone_tree(p,n->variant_callee,base,offset,false);
+                copy->left = clone_tree(p,n->detail.variant_callee,base,offset,false);
             } else copy->kind = N_ID;
         }
 #undef CHILD

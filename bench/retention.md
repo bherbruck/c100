@@ -104,3 +104,41 @@ snapshot's arena. No string storage is borrowed from the previous
 revision. This reduced the initial capacity by 10,228,608 bytes without
 changing the retention budget. Use the same probe on both revisions
 with the source from `git show ae47342:compiler/seed.c100` and `--lines 0`.
+
+## Compact syntax nodes
+
+At `a321bb3` opening the 1,339,083-byte compiler left 1,956,688 bytes
+of the 64 MiB snapshot budget free. Reordering scalar fields and sharing
+storage between mutually exclusive node kinds reduced each stage-zero
+syntax node from 280 to 240 bytes on Linux x86-64. The arena rounds both
+sizes to a multiple of 16. Clause offsets retain their own field because
+an accuracy clause also needs its original call when the editor clones
+the syntax. Field widths, source limits and the retention policy are
+unchanged.
+
+On the same compiler source, GCC 14.2.0 measured **7,999,296 fewer bytes**
+for the initial snapshot, leaving 9,955,984 bytes free. Each edit and
+repair in the growth trial now checks one function and reuses the rest.
+
+| Added lines | Node layout | Functions | Open bytes | First edit bytes | Functions checked per edit |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 0 | Original | 1,340 | 65,152,176 | 62,103,344 | 1 |
+| 0 | Compact | 1,340 | 57,152,880 | 54,431,888 | 1 |
+| 2,400 | Original | 1,420 | 68,918,960 | 68,918,960 | 1,420 |
+| 2,400 | Compact | 1,420 | 60,460,688 | 57,739,696 | 1 |
+| 4,800 | Original | 1,500 | 72,751,344 | 72,751,344 | 1,500 |
+| 4,800 | Compact | 1,500 | 63,768,528 | 60,981,968 | 1 |
+
+Build the probe above with each bootstrap revision. Use the same seed
+for both the document and line samples in this comparison. Its remaining
+single-word literal lines differ from the earlier 0.66 growth trial.
+
+```sh
+git show a321bb3:compiler/seed.c100 > build/seed-a321bb3.c100
+python3 bench/retention.py --compiler build/c100-probe --sample build/seed-a321bb3.c100 \
+    --lines 0 2400 4800 -- build/seed-a321bb3.c100
+```
+
+The regression in [test_lsp.py](../tools/test_lsp.py) uses a separate
+fixed workload of 48,000 calls. Editing a single literal in another
+function must preserve the other 161 semantic results and IR bodies.

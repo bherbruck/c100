@@ -306,6 +306,25 @@ def unicode_batches(client, folder):
     assert not client.diagnostics(uri, None)
 
 
+def retention(client, folder):
+    # Freeze the syntax workload independently of ongoing compiler changes.
+    # 48,000 calls used to evict this snapshot on 64-bit hosts, turning a
+    # single-constant edit into a full semantic check and IR rebuild.
+    uri = (folder / "pressure.c100").as_uri()
+    source = "module pressure; bool lower(i32 c){return 48 <= c;}\nvoid sink(i32 x){}\n"
+    body = "sink(1);" * 300
+    source += "".join(f"void f{i}(){{{body}}}\n" for i in range(160))
+    client.open(uri, source)
+    assert client.stats["semantic_checked"] == 162
+    client.notify("textDocument/didChange", textDocument=dict(uri=uri, version=2),
+                  contentChanges=[{"range": span(source, "48"), "text": "49"}])
+    assert not client.diagnostics(uri, 2)
+    assert client.stats["semantic_checked"] == 1, client.stats
+    assert client.stats["semantic_reused"] == client.stats["reused"] == 161
+    client.notify("textDocument/didClose", textDocument=dict(uri=uri))
+    assert not client.diagnostics(uri, None)
+
+
 def reuse(client, folder):
     uri = (folder / "work.c100").as_uri()
     doc = {"uri": uri}
@@ -543,6 +562,7 @@ def session(folder, shutdown):
                 incremental(client, folder)
                 unicode_batches(client, folder)
                 reuse(client, folder)
+                retention(client, folder)
                 declarations(client, folder)
                 large_text(client, folder)
                 assert client.request("shutdown") is None
