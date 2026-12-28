@@ -112,6 +112,7 @@ void fail(i32 code, i32 begin, i32 end) {
     // VM traps must refer to the defining file, even when a caller in
     // another module invokes a guard. Source diagnostics use graph offsets.
     if (liveMode()) { liveReject(code,begin,end); }
+    if (evaluating() && io_get(VM_FRAME,1026) == 1) { liveReject(code,begin,end); }
     if (code < 0 && vmProject()) {
         i32 m = reg(MODULE_HEAD);
         i32 base = 0;
@@ -9201,16 +9202,386 @@ void vmCaptures(i32 s, i32 base, i32 env) {
 
 // The dispatch loop never recurses on the compiler's own stack. Each
 // call consumes its arguments and leaves only its result, if any.
+
+// Pure scalar campaigns. A single worker owns the private stack, corpus
+// and coverage map. Keep the last input in the shared page so a trap
+// can terminate normally without unwinding any VM or compiler frames.
+const i32 SAMPLE = 199000;
+const i32 POOL = 199096;
+const u64 U32_BASE = 4294967296;
+const u64 WORD_LIMIT = 18446744073709551615;
+
+bool campaignRequested() {
+    i32 pos = liveAfter(0);
+    return vmByte(pos) == 45 && vmByte(pos+1) == 45;
+}
+
+u64 campaignNumber(i32 pos) {
+    if (vmByte(pos) <= 0) { fail(0,0,0); }
+    if (vmByte(pos) == 48 && vmByte(pos+1) != 0) { fail(0,0,0); }
+    u64 x = 0;
+    while (vmByte(pos) > 0) {
+        i32 digitValue = vmByte(pos)-48;
+        if (digitValue < 0 || digitValue > 9) { fail(0,0,0); }
+        u64 d = cast<u64>(digitValue);
+        if (x > (WORD_LIMIT-d)/10) { fail(0,0,0); }
+        x = x*10+d;
+        pos = pos+1;
+    }
+    return x;
+}
+
+// SplitMix64. Use explicit modular arithmetic in the checked language.
+// The two cross products contribute only their low 32 bits.
+#pure u64 wordProduct(u64 x,u64 y) {
+    u64 a = x%U32_BASE;
+    u64 b = y%U32_BASE;
+    u64 low = a*b;
+    u64 high = low/U32_BASE + (x/U32_BASE*b)%U32_BASE + (y/U32_BASE*a)%U32_BASE;
+    return high%U32_BASE*U32_BASE+low%U32_BASE;
+}
+
+#pure u64 wordMix(u64 x,u64 scale) {
+    u64 r = x/scale;
+    u64 bit = 1;
+    while (r != 0) {
+        if (r%2 != 0) {
+            if (x/bit%2 == 0) { x=x+bit; } else { x=x-bit; }
+        }
+        r=r/2;
+        bit=bit*2;
+    }
+    return x;
+}
+
+#pure u64 wordNext(u64 x) {
+    if (x >= 7046029254386353131) { return x-7046029254386353131; }
+    return x+11400714819323198485;
+}
+
+#pure u64 randomWord(u64 x) {
+    x=wordProduct(wordMix(x,1073741824),13787848793156543929);
+    x=wordProduct(wordMix(x,134217728),10723151780598845931);
+    return wordMix(x,2147483648);
+}
+
+void sampleWrite(i32 sampleSlot,u64 value) {
+    set(VM_FRAME,sampleSlot,cast<i32>(value%RADIX));
+    set(VM_FRAME,sampleSlot+1,cast<i32>(value/RADIX%RADIX));
+    set(VM_FRAME,sampleSlot+2,cast<i32>(value/RADIX/RADIX));
+}
+
+u64 sampleRead(i32 sampleSlot) {
+    u64 hi = cast<u64>(io_get(VM_FRAME,sampleSlot+2))*RADIX+cast<u64>(io_get(VM_FRAME,sampleSlot+1));
+    return hi*RADIX+cast<u64>(io_get(VM_FRAME,sampleSlot));
+}
+
+i32 sampleWidth(i32 i) {
+    i32 w = io_get(VM_FRAME,1040+i);
+    if (w < 0) { return -w; }
+    return w;
+}
+
+u64 sampleMask(i32 i) {
+    i32 width = sampleWidth(i);
+    if (width == 64) { return WORD_LIMIT; }
+    return powerTwo(width)-1;
+}
+
+void sampleSave(i32 i) {
+    liveSend(16+i*3,io_get(VM_LOW,i));
+    liveSend(17+i*3,io_get(VM_MID,i));
+    liveSend(18+i*3,io_get(VM_HIGH,i));
+}
+
+void sampleRestore(i32 i) {
+    set(VM_LOW,i,liveRead(16+i*3));
+    set(VM_MID,i,liveRead(17+i*3));
+    set(VM_HIGH,i,liveRead(18+i*3));
+}
+
+// Record both sides of each conditional modulo 32. Rejecting a sample
+// must not grant its coverage to the next accepted case.
+u64 sampleCoverage(u64 map,bool commit) {
+    i32 i=0;
+    u64 bit=1;
+    while (i<64) {
+        if (io_get(VM_FRAME,1100+i) != 0) {
+            if (commit && map/bit%2 == 0) { map=map+bit; }
+            set(VM_FRAME,1100+i,0);
+        }
+        if (i<63) { bit=bit*2; }
+        i=i+1;
+    }
+    return map;
+}
+
+void sampleWorker(i32 s,i32 pc,i32 fuel,i32 runs,u64 state,bool exhaustive) {
+    set(VM_FRAME,1026,1);
+    i32 count=io_get(ARITY,s);
+    i32 pool=0;
+    i32 trial=0;
+    i32 accepted=0;
+    u64 map=0;
+    while (trial<runs) {
+        i32 source=0;
+        i32 flip= -1;
+        u64 bit=0;
+        if (!exhaustive && trial>=49 && trial%2==1 && count>0 && pool>0) {
+            state=wordNext(state);
+            source=POOL+96*cast<i32>(randomWord(state)%cast<u64>(pool));
+            state=wordNext(state);
+            flip=cast<i32>(randomWord(state)%cast<u64>(count));
+            state=wordNext(state);
+            bit=powerTwo(cast<i32>(randomWord(state)%cast<u64>(sampleWidth(flip))));
+        }
+        u64 index=cast<u64>(trial);
+        i32 i=0;
+        while (i<count) {
+            u64 raw=0;
+            u64 mask=sampleMask(i);
+            bool negative=io_get(VM_FRAME,1040+i)<0;
+            if (exhaustive) {
+                raw=index%(mask+1);
+                index=index/(mask+1);
+            } else {
+                if (trial<49) {
+                    raw=sampleBoundary(cast<u32>(trial),cast<u32>(i),cast<u32>(sampleWidth(i)),negative);
+                } else {
+                    if (flip>=0) {
+                        raw=sampleRead(source+i*3);
+                        if (flip==i) {
+                            if (raw/bit%2==0) { raw=raw+bit; } else { raw=raw-bit; }
+                        }
+                    } else {
+                        state=wordNext(state);
+                        raw=randomWord(state);
+                        if (mask!=WORD_LIMIT) { raw=raw%(mask+1); }
+                    }
+                }
+            }
+            sampleWrite(SAMPLE+i*3,raw);
+            if (negative && raw>mask/2) { vmPut(i,Number{negative:true,size:mask-raw+1}); }
+            else { vmPut(i,vmBits(raw)); }
+            sampleSave(i);
+            i=i+1;
+        }
+        liveSend(3,accepted+1);
+        liveSend(4,trial-accepted);
+        i32 outcome=vmRun(s,pc,fuel,true);
+        accepted=accepted+outcome;
+        u64 updated=sampleCoverage(map,outcome==1);
+        if (updated!=map && pool<64) {
+            i=0;
+            while (i<count) {
+                sampleWrite(POOL+pool*96+i*3,sampleRead(SAMPLE+i*3));
+                i=i+1;
+            }
+            pool=pool+1;
+            map=updated;
+            liveSend(5,cast<i32>(map%RADIX));
+            liveSend(6,cast<i32>(map/RADIX%RADIX));
+            liveSend(7,cast<i32>(map/RADIX/RADIX));
+        }
+        trial=trial+1;
+    }
+    liveSend(3,accepted);
+    liveSend(4,trial-accepted);
+    liveEnd(0);
+}
+
+i32 sampleReduce(i32 s,i32 pc,i32 fuel,i32 code,i32 lo,i32 hi) {
+    i32 count=io_get(ARITY,s);
+    i32 i=0;
+    i32 reduced=0;
+    while (i<count) {
+        i32 width=sampleWidth(i);
+        while (width>0) {
+            width=width-1;
+            Number value=vmGet(i);
+            u64 bit=powerTwo(width);
+            if (value.size/bit%2==0) { continue; }
+            u64 less=value.size-bit;
+            vmPut(i,Number{negative:value.negative && less!=0,size:less});
+            i32 status=io_lock(12,0,0);
+            if (status==0) {
+                set(VM_FRAME,1026,1);
+                i32 resultCode=vmRun(s,pc,fuel,true);
+                liveEnd(0);
+            }
+            if (status<1 || (status==2 && liveRead(0)>=0)) { liveEnd(2); }
+            if (status==2 && liveRead(0)==code && liveRead(1)==lo && liveRead(2)==hi) {
+                reduced=reduced+1;
+            } else { vmPut(i,value); }
+        }
+        i=i+1;
+    }
+    return reduced;
+}
+
+void sampleReport(i32 s,i32 pc,i32 fuel,u64 seed,i32 runs,bool exhaustive,bool failed) {
+    i32 code=liveRead(0);
+    i32 lo=liveRead(1);
+    i32 hi=liveRead(2);
+    i32 accepted=liveRead(3);
+    bool limited=code== -10 || code== -11 || code== -7;
+    bool ok=!failed && accepted>0;
+    i32 count=io_get(ARITY,s);
+    i32 reduced=0;
+    if (failed) {
+        if (code>=0) { liveEnd(2); }
+        i32 i=0;
+        while (i<count) { sampleRestore(i); i=i+1; }
+        if (!exhaustive) { reduced=sampleReduce(s,pc,fuel,code,lo,hi); }
+    }
+    /* {"schema":1,"engine":"direct-vm-1","function":" */ irText6(2505047228301496699,7985901894827186362,7191064767041016165,2474879224758769396,2512374514449103590,4410);
+    i32 b=start(s);
+    while (b<finish(s)) { irByte(io_read(b)); b=b+1; }
+    /* ","ok": */ irText(256283884688930);
+    if (ok) { /* true */ irText(213743988); } else { /* false */ irText(27354935526); }
+    if (exhaustive) { /* ,"backend":"exhaustive","domain": */ irText4(7268131804638908716,8352918675261005090,8054838988302562548,2002224050413); irNum(runs); }
+    else { /* ,"backend":"fuzz","seed": */ irText3(7268131804638908716,3190215221269011746,256281985776034); irMagnitude(seed); }
+    /* ,"fuel": */ irText(32804369090580780); irNum(fuel);
+    /* ,"accepted": */ irText2(7343615270754734380,954724); irNum(accepted);
+    /* ,"rejected": */ irText2(7343558098033611052,954724); irNum(liveRead(4));
+    /* ,"coverage": */ irText2(7477043210934079788,954725); irMagnitude((cast<u64>(liveRead(7))*RADIX+cast<u64>(liveRead(6)))*RADIX+cast<u64>(liveRead(5)));
+    /* ,"reductions": */ irText2(7631789022330523948,15642457967); irNum(reduced);
+    /* ,"status":" */ irText2(2515216025387847980,4410);
+    if (exhaustive) {
+        if (limited) { /* unknown */ irText(487903953876853); }
+        else {
+            if (failed) { /* refuted */ irText(443306370249458); }
+            else { if (ok) { /* proved */ irText(3463335115120); } else { /* infeasible */ irText2(7837855024036820841,101); } }
+        }
+    } else {
+        if (limited) { /* limit */ irText(31360513260); }
+        else {
+            if (failed) { /* trap */ irText(236484980); }
+            else { if (ok) { /* passed */ irText(3463328887024); } else { /* vacuous */ irText(509825481502966); } }
+        }
+    }
+    /* ","witness": */ irText2(8343969058938983970,954739);
+    if (!failed) { /* null */ irText(228276974); }
+    else {
+        /* {"trap":"T00 */ irText2(2482762702739280251,792660);
+        if (code> -10) { irByte(48); }
+        irNum(-code);
+        /* ","start": */ irText2(2515765133463557666,58); irNum(lo);
+        /* ,"end": */ irText(256282004640044); irNum(hi);
+        /* ,"args":[ */ irText(6590045667590689068);
+        i32 i=0;
+        i32 p=firstType(s);
+        while (i<count) {
+            if (i!=0) { irByte(44); }
+            Number n=vmGet(i);
+            if (bindingType(typeEnd(p)+1)==BOOL) {
+                if (n.size==0) { /* false */ irText(27354935526); } else { /* true */ irText(213743988); }
+            } else {
+                if (n.negative) { irByte(45); }
+                irMagnitude(n.size);
+            }
+            p=nextType(p);
+            i=i+1;
+        }
+        /* ]} */ irChars(93125000);
+    }
+    /* }\n */ irChars(125010000);
+    i32 written=io_finish();
+    if (written!=0) { liveEnd(2); }
+    if (!ok) { liveEnd(1); }
+    liveEnd(0);
+}
+
+void campaign() {
+    i32 s=io_get(VM_FRAME,1024);
+    if (s==0 || io_get(LINK,s-1)/4%2==0 || inferredBound(s)!=0) { fail(0,0,0); }
+    i32 count=io_get(ARITY,s);
+    i32 ty=io_get(SYMBOL,s);
+    if (count>32 || (ty!=VOID && ty!=BOOL && integerWidth(ty)==0)) { fail(0,0,0); }
+    i32 p=firstType(s);
+    i32 i=0;
+    i32 bits=0;
+    while (i<count) {
+        i32 k=bindingType(typeEnd(p)+1);
+        i32 width=cast<i32>(integerWidth(k));
+        if (k==BOOL) { width=1; }
+        if (width==0) { fail(0,0,0); }
+        set(VM_FRAME,1040+i,width);
+        bits=bits+sampleWidth(i);
+        i=i+1;
+        p=nextType(p);
+    }
+    i32 pos=liveAfter(0)+2;
+    bool exhaustive=vmByte(pos)==97 && vmByte(pos+1)==108 && vmByte(pos+2)==108 && vmByte(pos+3)==0;
+    bool fuzzing=vmByte(pos)==102 && vmByte(pos+1)==117 && vmByte(pos+2)==122 && vmByte(pos+3)==122 && vmByte(pos+4)==0;
+    if (!exhaustive && !fuzzing) { fail(0,0,0); }
+    pos=liveAfter(pos);
+    u64 runs=0;
+    u64 seed=0;
+    if (exhaustive) {
+        if (bits>16) { fail(0,0,0); }
+        runs=powerTwo(bits);
+    } else {
+        runs=campaignNumber(pos);
+        pos=liveAfter(pos);
+        seed=campaignNumber(pos);
+        pos=liveAfter(pos);
+    }
+    u64 allowance=campaignNumber(pos);
+    if (liveAfter(pos)!=io_async(-2,-2) || runs==0 || runs>1000000 ||
+        allowance==0 || allowance>100000000) { fail(0,0,0); }
+    i32 fuel=cast<i32>(allowance);
+    i32 pc=vmHere();
+    vmEmit(VM_CALL,s,s);
+    vmEmit(VM_DONE,0,s);
+    set(VM_OP,0,-1);
+    if (io_lock(22,0,0)!=1) { fail(0,0,0); }
+    i32 status=io_lock(12,0,0);
+    if (status==0) { sampleWorker(s,pc,fuel,cast<i32>(runs),seed,exhaustive); }
+    if (status<1) { liveEnd(2); }
+    sampleReport(s,pc,fuel,seed,cast<i32>(runs),exhaustive,status==2);
+}
+
+// Keep this function in sync with std.fuzz.boundary.
+#pure u64 sampleBoundary(u32 trial, u32 sampleIndex, u32 width, bool negative)
+    #requires((width == 1 && !negative) || width == 8 || width == 16 || width == 32 || width == 64)
+{
+    u32 index = (trial % 7 + (sampleIndex % 7) * ((trial / 7) % 7)) % 7;
+    u64 mask = 1;
+    if (width == 8) { mask = 255; }
+    if (width == 16) { mask = 65535; }
+    if (width == 32) { mask = 4294967295; }
+    if (width == 64) { mask = 18446744073709551615; }
+    u64 high = mask;
+    if (negative) { high = mask / 2; }
+
+    if (index == 0) { return 0; }
+    if (index == 1) { return high; }
+    if (index == 2) {
+        if (negative) { return mask / 2 + 1; }
+        return 1;
+    }
+    if (index == 3 && high > 0) { return high - 1; }
+    if (index == 4) { return 1; }
+    if (index == 5) { return mask; }
+    return high / 2 + 1;
+}
+
 void vmExecute() {
     i32 pc = vmHere();
     i32 entry = vmSelect();
     vmEmit(VM_CALL,entry,entry);
     vmEmit(VM_DONE,0,entry);
     set(VM_OP,0,-1);
+    i32 resultCode = vmRun(entry,pc,10000000,false);
+}
+
+// Use the same VM and trap sites for a single call and a campaign.
+// Only the target's own failed entry requirements filter samples.
+i32 vmRun(i32 entry, i32 pc, i32 fuel, bool trial) {
     i32 base = 0;
     i32 sp = io_get(ARITY,entry);
     i32 depth = 0;
-    i32 fuel = 10000000;
     while (true) {
         i32 op = io_get(VM_OP,pc);
         i32 arg = io_get(VM_ARG,pc);
@@ -9295,12 +9666,20 @@ void vmExecute() {
         if (op == VM_LOGIC || op == VM_FALSE || op >= VM_GUARD) {
             Number n = vmGet(sp-1);
             sp = sp-1;
+            if (trial && op < VM_GUARD) {
+                i32 edge = (pc%32)*2;
+                if (n.size == 0) { edge = edge+1; }
+                set(VM_FRAME,1100+edge,1);
+            }
             if (op == VM_LOGIC) {
                 if ((kind(t) == AND) == (n.size == 0)) { sp = sp+1; pc = arg; }
             } else {
                 if (n.size == 0) {
                     if (op == VM_FALSE) { pc = arg; }
-                    else { fail(VM_GUARD-op,start(t),finish(arg)); }
+                    else {
+                        if (trial && depth == 1 && op == VM_GUARD+4 && kind(t) == REQUIRES) { return 0; }
+                        fail(VM_GUARD-op,start(t),finish(arg));
+                    }
                 }
             }
             continue;
@@ -9366,12 +9745,14 @@ void vmExecute() {
         }
         if (op == VM_DONE) {
             if (!liveMode() && io_get(VM_FRAME,VM_TREE+1) != 0) { reject(-7,t); }
+            if (trial) { return 1; }
             if (liveMode()) { liveResult(io_get(SYMBOL,entry)); }
             else { vmPrint(io_get(SYMBOL,entry)); }
-            return;
+            return 1;
         }
         reject(700,t);
     }
+    return 0;
 }
 
 
@@ -18628,7 +19009,20 @@ void irLivePart3() {
 void irLivePart4() {
     /* %iface = load i32, ptr @interface\n */ irText4(2340327190974543013,3198909552285743084,8421069406013831200,47477578905957);
     /*   %live = icmp eq i32 %iface, 56\n */ irText4(4413975920382660640,2369901686454547616,7188760173753440745,358204577381);
-    /*   br i1 %live, label %dispatch, label %none\n */ irText5(2684364498795008032,7116726461758551276,7053146426505180773,7333416423313256948,6077511830687852);
+    /* %allocate = icmp eq i32 %action, 22\n */ irText4(7343549234577879205,7296327749556772512,7188471795999723633,748944451931206900);
+    /* br i1 %allocate, label %campaign, label %mail_ready\n */ irText6(7836990142184700258,7800431570329335788,7909320582349025633,7050527495710994672,7841760266929517282,48165042092383);
+    /* campaign:\n */ irText2(4241721581914255587,10);
+    /*   %space = call i64 @live_sys(i64 9, i64 0, i64 4096, i64 3, i64 33, i64 -1, i64 0)\n */ irText6(2363139724315021344,3950364300693524541,8340551845496754228,3202764823924980217,7584256944505730208,2330852273175403062); irText4(3950362086232365929,3777857093771251764,2335357517758748320,169136);
+    /*   %mapped = icmp sge i64 %space, 0\n */ irText4(7263113804855726112,8305134066087763616,8307595001549304551,5841717302980848);
+    /*   br i1 %mapped, label %remember, label %bad\n */ irText5(2684364498795008032,7800431531974734061,7911638352860377441,7050527496780429029,777300923488350946);
+    /* remember:\n */ irText2(4243964348314907378,10);
+    /*   %mailbox = inttoptr i64 %space to ptr\n */ irText5(8054040656708456480,8064209114027217016,2684375960011979376,2368841754271578227,22854256);
+    /*   store ptr %mailbox, ptr @live_mail\n */ irText5(8088913080506699808,7122907967802325364,4630205810101402735,7841760282643641580,10);
+    /*   ret i32 1\n */ irText2(3632053075268374560,170144);
+    /* mail_ready:\n */ irText2(7260813694712049901,171385);
+    /*   %current = load ptr, ptr @live_mail\n */ irText5(7983698615395242016,2362568458057502836,2370533334273800816,7621136198070335040,1388);
+    /*   %enabled = icmp ne ptr %current, null\n */ irText5(7339049963993255968,2369376220934525028,7154675643903914734,7944547272199289205,22754933);
+    /*   br i1 %enabled, label %dispatch, label %none\n */ irText6(2684364498795008032,2331056111347070821,7622506225761562860,7800431668884961395,7989307854246474081,1381);
     /* none:\n */ irText(359380269038);
     /*   ret i32 0\n */ irText2(3632053075268374560,170016);
     /* dispatch:\n */ irText2(4238326667964904676,10);
@@ -19254,6 +19648,7 @@ void compile() {
     proveTermination();
     if (liveMode()) { return; }
     if (certificateMode()) { certFinish(); return; }
+    if (evaluating() && campaignRequested()) { campaign(); return; }
     if (interpreting()) { vmExecute(); return; }
     if (irApi()) {
         if (reg(TAG_COUNT) != 0) { irTagPadding(); }
