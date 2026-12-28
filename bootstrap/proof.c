@@ -77,11 +77,11 @@ typedef struct Site {
 enum { SNAPSHOT_BYTES=32*1024*1024, FORMULA_NODES=65536, LABEL_BYTES=4*1024*1024 };
 typedef enum {
     FORM_PREDICATE, FORM_UNSUPPORTED, FORM_REFUTED, FORM_INFEASIBLE, FORM_SUMMARY,
-    FORM_PRODUCT, FORM_FUSED, FORM_SEPARATE
+    FORM_PRODUCT, FORM_FUSED, FORM_SEPARATE, FORM_PRODUCT_ADD
 } FormKind;
 static const char *const form_names[]={
     "predicate", "unsupported", "entry-refuted", "entry-infeasible", "termination-summary",
-    "ieee-product-v1", "ieee-fma-v1", "ieee-mul-add-v1"
+    "ieee-product-v1", "ieee-fma-v1", "ieee-mul-add-v1", "ieee-product-add-v1"
 };
 typedef struct Origin {
     const void *object;
@@ -1042,10 +1042,16 @@ static Term *call(Proof *p, State *s, Node *n) {
     if (n->type->kind == TY_TASK) obligation(p,s,n,"task allocation",NULL);
     args.facts = s->facts;
     args.path = s->path;
+    /* Only the exact call whose two guards were checked by the linked
+     * numerical rule gets that proof. Calls elsewhere keep ordinary VCs. */
+    ProductGoal goal;
+    bool product=direct && n->type->kind==TY_FLOAT && numerical_product(p->fn,&goal) &&
+                 goal.call==n && goal.clause->value==NUM_PRODUCT_ADD;
     for (Node *q = signature->clauses; q; q = q->next) if (q->kind == N_REQUIRES) {
         Term *test = expression(p, &args, q->left);
         p->premise=q;
-        obligation(p, &args, n, "requires", test);
+        if (product) record(p,args,n,"requires",PROVED,false,FORM_PRODUCT_ADD,test);
+        else obligation(p, &args, n, "requires", test);
         p->premise=NULL;
         learn_from(p,&args,n,test,true,"callee-requires",q);
     }
@@ -1181,6 +1187,7 @@ static FormKind accuracy_form(Node *q) {
     if (q->value==NUM_PRODUCT) return FORM_PRODUCT;
     if (q->value==NUM_FUSED) return FORM_FUSED;
     if (q->value==NUM_SEPARATE) return FORM_SEPARATE;
+    if (q->value==NUM_PRODUCT_ADD) return FORM_PRODUCT_ADD;
     return FORM_UNSUPPORTED;
 }
 

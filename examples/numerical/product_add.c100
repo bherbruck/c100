@@ -1,0 +1,12 @@
+module product_add;
+import accuracy;
+
+// The imported helper rounds the product before this addition.
+pub #pure f64 blend(f64 x, f64 y, f64 z)
+    #requires(finite(x) && finite(y) && finite(z))
+    #requires(abs(x) <= 800.0 && abs(y) <= 800.0 && abs(z) <= 12.0)
+    #ensures(finite(result))
+    #ensures(abs(real(result) - (real(x) * real(y) + real(z))) <= rational(1, 8589934592))
+{
+    return accuracy.product(x, y) + z;
+}

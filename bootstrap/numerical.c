@@ -147,7 +147,20 @@ bool numerical_product(Node *fn,ProductGoal *goal) {
             g.operation=NUM_SEPARATE;
             r=r->left;
         }
-        if (!binary(r,"*") || !reference(r->left,x) || !reference(r->right,y)) return false;
+        if (z && r && r->kind==N_CALL) {
+            /* The only accepted child has exactly two operands and a
+             * direct multiplication body. Thus recursion stops here. */
+            Node *callee=r->left,*a=r->args;
+            if (!callee || (callee->kind!=N_ID && callee->kind!=N_DOT) || r->type_args ||
+                !reference(a,x) || !reference(a->next,y) || a->next->next) return false;
+            Node *target=callee->binding;
+            ProductGoal child;
+            if (!signature(target,2) || !target->module || target->effects ||
+                !same_type(target->type->elem,fn->type->elem) ||
+                !numerical_product(target,&child) || child.operation!=NUM_PRODUCT) return false;
+            g.operation=NUM_PRODUCT_ADD;
+            g.call=r;
+        } else if (!binary(r,"*") || !reference(r->left,x) || !reference(r->right,y)) return false;
     }
     Node *p=fn->clauses;
     if (!p || p->kind!=N_REQUIRES || !binary(p->left,"&&")) return false;
@@ -173,6 +186,7 @@ bool numerical_product(Node *fn,ProductGoal *goal) {
     if (!p || p->kind!=N_ENSURES || !unary(p->left,"finite",NULL)) return false;
     p=p->next;
     if (!p || p->kind!=N_ACCURACY || p->next || !p->right->value) return false;
+    g.clause=p;
     g.numerator=p->left->value;
     g.denominator=p->right->value;
     *goal=g;
@@ -306,6 +320,21 @@ static void enclose(const ProductGoal *g,unsigned steps[][4]) {
     error[1]=precision-bounds[3];
     error[2]=box[3]==1 ? 1 : 1+(1u<<(error[0]-error[1]));
     error[3]=box[3]==1 ? error[1] : error[0];
+    if (g->call) {
+        /* One child, ordered arguments and addend. */
+        steps[3][0]=1;
+        for (unsigned i=0;i<3;i++) steps[3][i+1]=i;
+    }
+}
+
+static bool link_product(Context *kernel,const ProductGoal *caller,const ProductGoal *child,
+                         unsigned half,unsigned steps[][4]) {
+    if (!child || child->operation!=NUM_PRODUCT || child->clause->value!=NUM_PRODUCT) return false;
+    unsigned *box=steps[0],*link=steps[3];
+    uint64_t args[]={caller->width,child->width,child->limit[0],child->limit[1],half,
+                     child->numerator,child->denominator,box[0],box[1],box[2],box[3],
+                     link[0],link[1],link[2],link[3]};
+    return query(kernel,"product_add_link",args,15)==1;
 }
 
 static int multiply_add(Context *kernel,const ProductGoal *g,unsigned steps[][4]) {
@@ -324,16 +353,18 @@ static int multiply_add(Context *kernel,const ProductGoal *g,unsigned steps[][4]
 }
 
 /* Workers borrow the exact checked kernel selected by the candidate. */
-int numerical_replay(const Context *c,const ProductGoal *g,unsigned steps[][4],bool generate) {
+int numerical_replay(const Context *c,const ProductGoal *g,unsigned steps[][4],bool generate,
+                     const ProductGoal *helper,unsigned helper_half) {
     if (!c->modules || !c->modules->numerical) return 2;
     Context kernel={.modules=c->modules->numerical};
     if (g->operation!=NUM_PRODUCT) {
         if (generate) { enclose(g,steps); return 0; }
         /* Bind all fields to the typed operation before using any
          * proposed exponents. The C100 program rederives every bound. */
-        unsigned expected[3][4];
+        unsigned expected[4][4];
         enclose(g,expected);
-        if (memcmp(expected,steps,sizeof expected)) return 1;
+        if (memcmp(expected,steps,(g->call ? 4u : 3u)*sizeof *steps)) return 1;
+        if (g->call && !link_product(&kernel,g,helper,helper_half,steps)) return 2;
         int result=multiply_add(&kernel,g,steps);
         return result<0 ? 2 : result ? 0 : 1;
     }
@@ -412,7 +443,7 @@ static bool refute(Context *c,Context *kernel,Node *fn,const ProductGoal *g,
  * (or zero addend for the fused operation). In smaller boxes try 1+2^-p. */
 static int refute_sum(Context *c,Context *kernel,Node *fn,const ProductGoal *g,
                       clock_t start,long timeout) {
-    bool wide=g->width==64, separate=g->operation==NUM_SEPARATE;
+    bool wide=g->width==64, separate=g->operation!=NUM_FUSED;
     bool large=g->limit[0]>=768 && g->limit[1]>=769;
     uint64_t one=wide ? UINT64_C(0x3ff0000000000000) : 0x3f800000;
     uint64_t x=large ? (wide ? UINT64_C(4649966615260037120) : 1145044992) : one;
@@ -423,8 +454,8 @@ static int refute_sum(Context *c,Context *kernel,Node *fn,const ProductGoal *g,
                      g->numerator,g->denominator,x,large?x+2:x,z,separate?rounded:0,rounded};
     int rc=query(kernel,"replay_multiply_add",args,12);
     if (expired(start,timeout) || rc<0 || !current(kernel->modules)) return -1;
-    if (rc==1) witness(c,fn,separate ? "ieee-mul-add-v1" : "ieee-fma-v1",
-                       "replay_multiply_add",args,12);
+    if (rc==1) witness(c,fn,g->call ? "ieee-product-add-v1" :
+                       separate ? "ieee-mul-add-v1" : "ieee-fma-v1","replay_multiply_add",args,12);
     return rc;
 }
 
@@ -445,50 +476,75 @@ int numerical_counterexample(Context *c,Node *fn,bool json) {
     return c->failed ? 2 : 1;
 }
 
+static bool discharge(Context *c,Context *kernel,Node *fn,ProductGoal *goal,
+                      clock_t start,long timeout) {
+    Node *q=goal->clause;
+    int rc=-1;
+    if (expired(start,timeout)) goto timed_out;
+    if (goal->operation==NUM_PRODUCT)
+        rc=bound(kernel,goal,19,goal->width==64 ? 33 : 4);
+    else {
+        unsigned steps[4][4];
+        enclose(goal,steps);
+        ProductGoal child;
+        if (!goal->call || (numerical_product(goal->call->left->binding,&child) &&
+            link_product(kernel,goal,&child,child.width==64 ? 34 : 5,steps)))
+            rc=multiply_add(kernel,goal,steps);
+    }
+    if (expired(start,timeout)) goto timed_out;
+    if (rc==1) { q->value=goal->operation; return true; }
+    if (!rc && goal->operation!=NUM_PRODUCT) {
+        int result=refute_sum(c,kernel,fn,goal,start,timeout);
+        if (result==1) return false;
+        if (result==0) {
+            c->json_fields=",\"certificate\":\"unknown\",\"checked\":[]";
+            diagnose(c,q->span,"E0700","Multiply-add enclosure insufficient and no checked counterexample");
+            return false;
+        }
+    } else if (!rc && refute(c,kernel,fn,goal,start,timeout)) return false;
+    if (expired(start,timeout)) goto timed_out;
+    unavailable(c,q->span);
+    return false;
+timed_out:
+    c->json_fields=",\"timeout\":true,\"certificate\":\"unknown\"";
+    diagnose(c,q->span,"E0700","Exact arithmetic proof unknown (timeout)");
+    return false;
+}
+
 bool numerical_check(Context *c,long timeout) {
     Context kernel={.pool=c->pool,.watch=c->watch};
     clock_t start=timeout<0 ? 0 : clock();
     unsigned count=0;
+    /* Imports follow the root in source order. Delay callers until every
+     * leaf in this exact graph passed. No prior snapshot lends its marker. */
+    typedef struct Caller {
+        ProductGoal goal;
+        Node *fn;
+        struct Caller *next;
+    } Caller;
+    Caller *head=NULL,**tail=&head;
     for (Module *m=c->modules; m; m=m->next) {
         for (Node *fn=m->decls; fn; fn=fn->next) {
             if (fn->kind!=N_FUNC) continue;
             for (Node *q=fn->clauses; q; q=q->next) {
                 if (q->kind!=N_ACCURACY) continue;
                 ProductGoal goal;
-                if (++count>64 || !numerical_product(fn,&goal)) {
+                if (++count>64 || !numerical_product(fn,&goal) || goal.clause!=q) {
                     diagnose(c,q->span,"E0700","Unsupported exact arithmetic goal or more than 64 goals");
                     goto done;
                 }
-                if (expired(start,timeout)) goto timed_out;
-                int rc;
-                if (goal.operation==NUM_PRODUCT)
-                    rc=bound(&kernel,&goal,19,goal.width==64 ? 33 : 4);
-                else {
-                    unsigned steps[3][4];
-                    enclose(&goal,steps);
-                    rc=multiply_add(&kernel,&goal,steps);
-                }
-                if (expired(start,timeout)) goto timed_out;
-                if (rc==1) { q->value=goal.operation; continue; }
-                if (!rc && goal.operation!=NUM_PRODUCT) {
-                    int result=refute_sum(c,&kernel,fn,&goal,start,timeout);
-                    if (result==1) goto done;
-                    if (result==0) {
-                        c->json_fields=",\"certificate\":\"unknown\",\"checked\":[]";
-                        diagnose(c,q->span,"E0700","Multiply-add enclosure insufficient and no checked counterexample");
-                        goto done;
-                    }
-                } else if (!rc && refute(c,&kernel,fn,&goal,start,timeout)) goto done;
-                if (expired(start,timeout)) goto timed_out;
-                unavailable(c,q->span);
-                goto done;
-timed_out:
-                c->json_fields=",\"timeout\":true,\"certificate\":\"unknown\"";
-                diagnose(c,q->span,"E0700","Exact arithmetic proof unknown (timeout)");
-                goto done;
+                q->value=0;
+                if (goal.call) {
+                    Caller *entry=arena_alloc(c,sizeof *entry);
+                    *entry=(Caller){goal,fn,NULL};
+                    *tail=entry;
+                    tail=&entry->next;
+                } else if (!discharge(c,&kernel,fn,&goal,start,timeout)) goto done;
             }
         }
     }
+    for (Caller *job=head;job;job=job->next)
+        if (!discharge(c,&kernel,job->fn,&job->goal,start,timeout)) goto done;
     if (kernel.modules) {
         if (!current(kernel.modules)) unavailable(c,(Span){c->modules->source,0,0});
         else {

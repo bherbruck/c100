@@ -21,7 +21,7 @@ typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
     BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND, AFFINE, PREDICATE,
     BYTE_MAP, RESULT_MAP, PREFIX, FOLD, MAPPED_FOLD, LITERAL_WINDOW, ALL_BYTES, IEEE_PRODUCT,
-    IEEE_FMA, IEEE_MUL_ADD
+    IEEE_FMA, IEEE_MUL_ADD, IEEE_PRODUCT_ADD
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -141,11 +141,16 @@ static const RuleInfo rules[]={
     [IEEE_MUL_ADD]={"ieee-mul-add-v1","strict-ieee-v1","mad",3,0,
         "[\"finite-inputs\",\"exact-product-range\",\"rounded-product-range\","
         "\"sum-range\",\"two-roundings\",\"finite-result\",\"absolute-error\"]",
-        "nearest-even-gradual-v1","dyadic-two-grids-v1"}
+        "nearest-even-gradual-v1","dyadic-two-grids-v1"},
+    [IEEE_PRODUCT_ADD]={"ieee-product-add-v1","strict-ieee-v1","pad",4,0,
+        "[\"product-replayed\",\"argument-binding\",\"callee-preconditions\","
+        "\"finite-inputs\",\"exact-product-range\",\"rounded-product-range\","
+        "\"sum-range\",\"two-roundings\",\"finite-result\",\"absolute-error\"]",
+        "nearest-even-gradual-v1","dyadic-product-link-v1"}
 };
 
 static bool numerical_rule(Rule rule) {
-    return rule==IEEE_PRODUCT || rule==IEEE_FMA || rule==IEEE_MUL_ADD;
+    return rule==IEEE_PRODUCT || rule==IEEE_FMA || rule==IEEE_MUL_ADD || rule==IEEE_PRODUCT_ADD;
 }
 typedef struct {
     char bytes[CAP+1];
@@ -178,7 +183,7 @@ struct ProofData {
     unsigned width, divisor, offered;
     ProductGoal product;
     const char *cache;
-    long long derive_ns, replay_ns;
+    long long derive_ns, replay_ns, cache_ns;
     bool hit;
     unsigned steps[MAX_ROWS][4]; /* largest rule */
     /* Per-rule source fields, including comparison and return binders. */
@@ -1526,13 +1531,24 @@ static ProofData *window_match(ProofGraph *g,Node *fn) {
 
 static ProofData *reconstruct(ProofGraph *g,Node *fn) {
     if (fn && fn->type->elem->kind==TY_FLOAT) {
-        ProofData *root=g->entries;
-        if (!numerical_product(fn,&root->product)) return NULL;
+        ProductGoal goal;
+        if (!numerical_product(fn,&goal)) return NULL;
+        ProofData *child=NULL;
+        if (goal.call) {
+            child=&g->entries[g->count++];
+            child->subject=goal.call->left->binding;
+            if (!numerical_product(child->subject,&child->product) ||
+                child->product.operation!=NUM_PRODUCT) return NULL;
+            child->rule=IEEE_PRODUCT;
+            child->width=child->product.width;
+        }
+        ProofData *root=&g->entries[g->count++];
         root->subject=fn;
-        root->rule=root->product.operation==NUM_PRODUCT ? IEEE_PRODUCT :
-                   root->product.operation==NUM_FUSED ? IEEE_FMA : IEEE_MUL_ADD;
-        root->width=root->product.width;
-        g->count=1;
+        root->product=goal;
+        root->callee[0]=child;
+        root->rule=child ? IEEE_PRODUCT_ADD : goal.operation==NUM_PRODUCT ? IEEE_PRODUCT :
+                   goal.operation==NUM_FUSED ? IEEE_FMA : IEEE_MUL_ADD;
+        root->width=goal.width;
         return root;
     }
     if (fn && fn->type->elem->kind==TY_BOOL) {
@@ -1575,7 +1591,7 @@ static unsigned rows(ProofData *d) {
 /* Unlike ordered calls, the equality proof has multiple rows per call. */
 static unsigned calls(ProofData *d) {
     if (d->rule==MAPPED_FOLD) return 2;
-    if (d->rule==EQUAL) return 1;
+    if (d->rule==EQUAL || d->rule==IEEE_PRODUCT_ADD) return 1;
     if (d->rule==PREDICATE || d->rule==PREFIX || d->rule==ALL_BYTES) return d->uses;
     return d->rule==COMPOSE ? rows(d) : 0;
 }
@@ -1693,7 +1709,11 @@ static int solve(Context *c,ProofData *d,bool generate) {
     /* Numerical candidates use a different checked C100 program.
      * Recheck the selected profile even on a matching cache entry. */
     if (numerical_rule(d->rule)) {
-        int result=numerical_replay(c,&d->product,d->steps,generate);
+        ProofData *child=d->callee[0];
+        if (d->rule==IEEE_PRODUCT_ADD && (!child || !child->verified || child->rule!=IEEE_PRODUCT ||
+            child->subject!=d->product.call->left->binding)) return 2;
+        int result=numerical_replay(c,&d->product,d->steps,generate,
+            child ? &child->product : NULL,child ? child->steps[1][3] : 0);
         if (clock_gettime(CLOCK_MONOTONIC,&end)) return 2;
         long long elapsed=(end.tv_sec-begin.tv_sec)*1000000000LL+end.tv_nsec-begin.tv_nsec;
         if (generate) d->derive_ns+=elapsed;
@@ -2082,6 +2102,21 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
     size_t space=CAP-prefix;
     int n;
     switch (d->rule) {
+    case IEEE_PRODUCT_ADD: {
+        Node *fn=d->subject,*target=d->callee[0]->subject;
+        n=snprintf(body,space,
+            "forall x y z f%u result f%u\nsignature %u %u %u\n"
+            "requires finite(x)&&finite(y)&&finite(z)\n"
+            "requires abs(x)<=%u&&abs(y)<=%u&&abs(z)<=%u\n"
+            "call p %s %s x y\nreturn add-rne(p,z)\nensures finite(result)\n"
+            "ensures abs(real(result)-(real(x)*real(y)+real(z)))<=rational(%" PRIu64 ",%" PRIu64 ")\n"
+            "goals product-replayed argument-binding callee-preconditions finite-inputs "
+            "exact-product-range rounded-product-range sum-range two-roundings finite-result absolute-error\n",
+            d->width,d->width,fn->flags,fn->type->effects.declared,fn->type->effects.inferred,
+            d->product.limit[0],d->product.limit[1],d->product.limit[2],
+            target->module->name,target->name,d->product.numerator,d->product.denominator);
+        break;
+    }
     case IEEE_FMA: case IEEE_MUL_ADD:
         n=snprintf(body,space,
             "forall x y z f%u result f%u\n"
@@ -2483,7 +2518,16 @@ static int execute(Context *c,ProofGraph *g,const char *path,bool replay,
         d->cache=cache;
         int status;
         if (replay) status=solve(c,d,false);
-        else if (cache) status=lookup(c,g,d,path);
+        else if (cache && numerical_rule(d->rule)) {
+            /* Exclude nested construction and checking time. This leaves
+             * canonicalization, slot access, parsing and optional repair. */
+            struct timespec begin,end;
+            if (clock_gettime(CLOCK_MONOTONIC,&begin)) return 2;
+            status=lookup(c,g,d,path);
+            if (clock_gettime(CLOCK_MONOTONIC,&end)) return 2;
+            d->cache_ns=(end.tv_sec-begin.tv_sec)*1000000000LL+end.tv_nsec-begin.tv_nsec
+                        -d->derive_ns-d->replay_ns;
+        } else if (cache) status=lookup(c,g,d,path);
         else {
             status=solve(c,d,true);
             if (!status) status=solve(c,d,false);
@@ -2584,11 +2628,14 @@ static void literal_hex(ProofData *d,char text[33]) {
  * immutable tool code, a tool failure latch and reporting counters. */
 static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,const char *name,
                       const char *path,bool replay,bool json,const char *cache) {
+    struct timespec begin,end;
+    bool timed=cache && json && !clock_gettime(CLOCK_MONOTONIC,&begin);
     ProofGraph graph={0};
     ProofData *root=fn && fn->type_params ? NULL : reconstruct(&graph,fn);
     bool supported=root!=NULL;
     int status=!supported ? 1 : batch->unavailable ? 2 :
         execute(c,&graph,path,replay,cache,&batch->kernel,&batch->constructor);
+    if (timed && clock_gettime(CLOCK_MONOTONIC,&end)) timed=false;
     if (!supported) batch->unsupported++;
     else if (status==2) {
         batch->failed++;
@@ -2607,15 +2654,23 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
         if (graph.oversized)
             fprintf(out,",\"failure\":\"artifact-size-limit\",\"limitBytes\":%u",CAP);
         if (cache) {
-            long long derive=0,replay_time=0;
+            long long derive=0,replay_time=0,cache_time=0;
             unsigned hits=0;
             for (unsigned i=0;i<graph.count;i++) {
                 derive+=graph.entries[i].derive_ns;
                 replay_time+=graph.entries[i].replay_ns;
+                cache_time+=graph.entries[i].cache_ns;
                 hits+=graph.entries[i].hit;
             }
             fprintf(out,",\"cacheHit\":%s,\"derive_ns\":%lld,\"replay_ns\":%lld",
                 !status && hits==graph.count?"true":"false",derive,replay_time);
+            if (numerical_rule(d.rule)) {
+                fprintf(out,",\"cache_ns\":%lld",cache_time);
+                if (timed) {
+                    long long issue=(end.tv_sec-begin.tv_sec)*1000000000LL+end.tv_nsec-begin.tv_nsec;
+                    fprintf(out,",\"issue_ns\":%lld",issue);
+                }
+            }
             if (calls(&d)) fprintf(out,",\"lemmaHits\":%u,\"lemmas\":%u",hits,graph.count);
         }
         if (calls(&d)) {
@@ -2628,6 +2683,13 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
                 json_string(out,child->subject->name);
                 fprintf(out,",\"rule\":\"%s\"",rules[child->rule].name);
                 if (cache) fprintf(out,",\"cacheHit\":%s",child->hit?"true":"false");
+                if (numerical_rule(child->rule)) {
+                    fprintf(out,",\"absoluteError\":{\"numerator\":\"%" PRIu64
+                            "\",\"denominator\":\"%" PRIu64 "\"}",
+                            child->product.numerator,child->product.denominator);
+                    if (cache) fprintf(out,",\"derive_ns\":%lld,\"replay_ns\":%lld,\"cache_ns\":%lld",
+                                       child->derive_ns,child->replay_ns,child->cache_ns);
+                }
                 fprintf(out,"}");
             }
             fprintf(out,"]");
@@ -2877,13 +2939,14 @@ static bool pinned_literal(const char *name,ProofData *d) {
 
 /* Pin the exact width and source rational. A different, weaker
  * postcondition can still have a perfectly valid certificate. */
-static bool pinned_product(const char *name,Rule rule,ProductGoal *goal) {
+static bool pinned_product(const char *name,Rule rule,ProofData *root) {
     const char *base=rules[rule].name;
     size_t n=strlen(base);
     if (strncmp(name,base,n) || name[n]!='=') return false;
     const char *p=name+n+1;
-    unsigned count=rule==IEEE_PRODUCT ? 3 : 6;
-    uint64_t values[6]={0};
+    unsigned root_fields=rule==IEEE_PRODUCT ? 3 : 6;
+    unsigned count=root_fields+(rule==IEEE_PRODUCT_ADD ? 2 : 0);
+    uint64_t values[8]={0};
     for (unsigned i=0;i<count;++i) {
         const char *start=p;
         while (*p>='0' && *p<='9') {
@@ -2894,16 +2957,22 @@ static bool pinned_product(const char *name,Rule rule,ProductGoal *goal) {
         if (p==start || (*start=='0' && p!=start+1)) return false;
         if (i+1<count && *p++!=':') return false;
     }
-    if (*p || (values[0]!=32 && values[0]!=64) || !values[count-1]) return false;
-    for (unsigned i=1;i<count-2;i++)
+    if (*p || (values[0]!=32 && values[0]!=64) || !values[root_fields-1] || !values[count-1])
+        return false;
+    ProductGoal *goal=root ? &root->product : NULL;
+    for (unsigned i=1;i<root_fields-2;i++)
         if (!values[i] || values[i]>1000 || (goal && goal->limit[i-1]!=values[i])) return false;
-    return !goal || (goal->width==values[0] && goal->numerator==values[count-2] &&
-                     goal->denominator==values[count-1]);
+    if (root && rule==IEEE_PRODUCT_ADD) {
+        ProductGoal *child=&root->callee[0]->product;
+        if (child->numerator!=values[6] || child->denominator!=values[7]) return false;
+    }
+    return !goal || (goal->width==values[0] && goal->numerator==values[root_fields-2] &&
+                     goal->denominator==values[root_fields-1]);
 }
 
 bool certificate_rule(const char *name) {
     if (pinned_product(name,IEEE_PRODUCT,NULL) || pinned_product(name,IEEE_FMA,NULL) ||
-        pinned_product(name,IEEE_MUL_ADD,NULL)) return true;
+        pinned_product(name,IEEE_MUL_ADD,NULL) || pinned_product(name,IEEE_PRODUCT_ADD,NULL)) return true;
     if (pinned_literal(name,NULL) || pinned_set(name,ALL_BYTES,0)) return true;
     if (pinned_fold(name,FOLD,NULL) || pinned_fold(name,MAPPED_FOLD,NULL)) return true;
     if (pinned_set(name,PREDICATE,0) || pinned_set(name,PREFIX,0) ||
@@ -2925,7 +2994,7 @@ static int check_one(Context *c,const char *name,const char *path,const char *ru
     /* Only replay knows which rule was actually discharged. A legacy
      * artifact can establish less than a newly reconstructed goal. */
     if (!rc && rule && strcmp(rule,rules[root->rule].name)) {
-        if (numerical_rule(root->rule)) return pinned_product(rule,root->rule,&root->product) ? 0 : 1;
+        if (numerical_rule(root->rule)) return pinned_product(rule,root->rule,root) ? 0 : 1;
         if (root->rule==LITERAL_WINDOW) return pinned_literal(rule,root) ? 0 : 1;
         if (root->rule==FOLD || root->rule==MAPPED_FOLD)
             return pinned_fold(rule,root->rule,root) ? 0 : 1;
