@@ -346,7 +346,12 @@ an empty struct. For example, a record with a `usize` length and a
 `u8[256]` buffer costs 257 cells. It fits as a record and exceeds the
 array limit even for a single element. The checker resolves forward
 references before enforcing both bounds, including arrays inside
-`Option` and `Result`. Arrays of arrays still require stage zero.
+`Option` and `Result`. Nested arrays use a type
+alias for each inner dimension. For example, `type Row=u8[3];` and
+`type Grid=Row[2];` define a six-cell grid. Indexing checks each dimension
+separately. A row copies by value, while `view_mut(grid[1],0,3)` borrows
+its storage. The seed supports up to 32 dimensions and 8,192 distinct
+array types used as elements of other arrays or slices.
 
 An unused record declaration needs no temporary or runtime storage.
 The checker can validate layouts through `2^60 - 1` logical cells, the
