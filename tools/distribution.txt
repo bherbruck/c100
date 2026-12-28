@@ -347,6 +347,7 @@
 - docs/seed-editor.md
 - docs/seed-exports.md
 - docs/seed-float.md
+- docs/seed-format.md
 - docs/seed-imports.md
 - docs/seed-json.md
 - docs/seed-lambdas.md
@@ -735,6 +736,7 @@
 - tools/test_seed_float_native.py
 - tools/test_seed_float_proofs.py
 - tools/test_seed_flow.py
+- tools/test_seed_format.py
 - tools/test_seed_generics.py
 - tools/test_seed_import_native.py
 - tools/test_seed_imports.py
