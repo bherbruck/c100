@@ -22,7 +22,8 @@ PROBE = r"""
 enum { CELLS=22, ADDR=CELLS, TMP, OK, SLOTS };
 static Ins code[16384];
 static Source src;
-static Node decl;
+static NodeExtra metadata;
+static Node decl = {.extra=&metadata};
 static Type closure = {.kind=TY_FN, .decl=&decl, .representation=CALL_CLOSURE};
 static Function f = {.id=1, .decl=&decl, .slots=SLOTS, .input=1, .result=1, .code=code};
 
@@ -68,7 +69,7 @@ static void test(Op op, int delta, unsigned bytes) {
 int main(void) {
     f.origin.source=&src;
     decl.type=&closure;
-    decl.detail.closure.bytes=80;
+    metadata.detail.closure.bytes=80;
     for (unsigned n=0;n<=9;n++) {
         for (int d=-1;d<=1;d++) {
             test(K_COPY,d*8,n*8);
