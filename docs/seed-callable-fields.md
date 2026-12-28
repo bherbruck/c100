@@ -91,8 +91,9 @@ Each callback occupies one cell. A stored record can hold 1,023 cells
 and a fixed array can hold 256. Signature dependencies count toward
 depth even though the function body occupies no space in the record.
 
-Named thin callback aliases take data or [borrowed callback](seed-borrowed.md)
-parameters and return data or `void`.
+Synchronous callback aliases take data, thin callback or
+[borrowed callback](seed-borrowed.md) parameters and return data,
+a thin callback or `void`.
 When a signature itself contains a callback sequence, use the same
 element declaration on both sides of the signature. The seed treats
 such nested sequence types by identity. A borrowed `fn_ref`

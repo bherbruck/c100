@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from test_borrowed import BAD, CONTEXTUAL, CONTRACT, FORWARD, body
+from test_borrowed import BAD, CONTEXTUAL, CONTRACT, FORWARD, HIGHER, HIGHER_GUARD, body
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
@@ -153,8 +153,9 @@ def main():
         src, out = work / "client.c100", work / "app"
         (work / "lib.c100").write_text(LIB)
         for text in ((ROOT / "examples/borrowed.c100").read_text(), FORWARD, CONTEXTUAL,
-                     CONTRACT, STORED, SIDE_EFFECTS, CLIENT):
+                     CONTRACT, HIGHER, STORED, SIDE_EFFECTS, CLIENT):
             compare(src, out, text)
+        compare(src, out, HIGHER_GUARD, b"T0004")
         compare(src, out, CONTRACT.replace("borrow_fn(f),42", "borrow_fn(f),0"), b"T0004")
         compare(src, out, body("i32 x=1;auto f=fn[x](i32 n)->i32{return n+x;};"
                                "return apply(borrow_fn(f),2147483647);"), b"T0001")

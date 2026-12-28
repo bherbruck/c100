@@ -75,7 +75,7 @@ still uses the broader C backend.
 - Named thin function aliases with scalar, struct, array, slice or callback parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals, [record fields and array elements](../docs/seed-callable-fields.md) can store, copy and reassign them.
 - [Cooperative tasks](../docs/seed-async.md) with direct calls and named async callbacks, scoped spawning, checked suspension, typed results, cancellation, timers and byte input.
 - [Owned and borrowed scalars](../docs/seed-ownership.md), [structs and arrays](#whole-object-ownership) and [tagged values](../docs/seed-ownership.md#owned-options-and-results), including moves, mutable access and scoped arena storage.
-- [Borrowed synchronous callbacks](../docs/seed-borrowed.md) with first-order data signatures. Forward a `fn_ref` parameter directly or pass a local function slot or closure with `borrow_fn`.
+- [Borrowed synchronous callbacks](../docs/seed-borrowed.md) with data and callback parameters and non-borrowed results. Forward a `fn_ref` parameter directly or pass a local function slot or closure with `borrow_fn`.
 - Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<T>(x)` between any two supported integer types. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
 - Checked `#pure`, `#noalloc`, `#noblock` and `#effects(...)` promises on functions, including mutually recursive functions.
@@ -676,7 +676,10 @@ until the summaries stabilize, including calls inside an unreachable
 branch. A pure function may still trap or diverge. A synchronous callback
 signature with `#terminates` requires a source that also has that guarantee.
 Indirect calls remain outside the seed's termination proof rules. The seed
-rejects async termination promises and callback types nested inside aliases.
+rejects async termination promises and recursive callback signatures.
+Synchronous aliases can accept other callback parameters and return a
+thin callback. Nested slots must match exactly, including effects and
+contracts.
 Local bindings and ordinary parameters accept inline thin signatures
 such as `fn(i32)->i32`, with the same contract and effect checks as
 named types. Parameters also accept inline borrowed signatures or named

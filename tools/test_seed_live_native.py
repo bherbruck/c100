@@ -1854,7 +1854,7 @@ i32 main(){Op f=inc;auto g=other;auto h=change;return f(41);}
 
 def borrowed_values(exe, source, tools):
     """The hosted engine, VM and static live image must agree exactly."""
-    from test_borrowed import BAD, CONTEXTUAL, CONTRACT, FORWARD
+    from test_borrowed import BAD, CONTEXTUAL, CONTRACT, FORWARD, HIGHER, HIGHER_GUARD
     from test_seed_borrowed import REJECT, SIDE_EFFECTS, STORED
     from test_seed_native import ZERO, fixtures
 
@@ -1880,8 +1880,9 @@ def borrowed_values(exe, source, tools):
             compare(text, expected)
             names.remove(name)
     assert not names
-    for text in (FORWARD, CONTRACT, CONTEXTUAL, STORED, SIDE_EFFECTS):
+    for text in (FORWARD, CONTRACT, CONTEXTUAL, STORED, SIDE_EFFECTS, HIGHER):
         compare(text)
+    compare(HIGHER_GUARD, ("T0004", "#requires(v>0)"))
     # Recursive activations of the very same literal own different
     # frames. Each outer borrow survives the inner call and its unwind.
     compare("""module frames;

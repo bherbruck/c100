@@ -45,6 +45,34 @@ rebindable plain slot needs a sufficient declared bound. A concrete
 closure is tied to one body, so its inferred effects are checked after
 call-graph propagation. The same rule applies to a copy of the closure.
 
+## Passing callbacks through a borrowed parameter
+
+A synchronous `fn_ref` can itself accept thin or borrowed callbacks.
+Here `run` calls `apply` through `f` and forwards `op` to it. Each
+argument keeps its own context until the call returns.
+
+```c100
+module pipeline;
+type Step = fn_ref(i32) -> i32;
+type Apply = fn_ref(Step, i32) -> i32;
+i32 apply(Step op, i32 n) { return op(n); }
+i32 run(Apply f, Step op, i32 n) { return f(op, n); }
+i32 main() {
+    auto f = apply;
+    i32 bias = 2;
+    auto add = fn[&bias](i32 x) -> i32 { return x + bias; };
+    return run(borrow_fn(f), borrow_fn(add), 40);
+}
+```
+
+The signature for each inner slot must agree on the callable kind,
+parameter and result types, effects, termination promise and contract
+predicates. Equivalent aliases can use different parameter names.
+The outer operation can also return a thin callback. For example,
+`type Select = fn_ref(Plain) -> Plain;` can choose a target of type
+`Plain` when `Plain` is a named thin function type. Returning a
+`fn_ref` or escaping a captured environment remains an error.
+
 ## Generated code and limits
 
 In generated C, each borrowed parameter becomes a typed C99 function pointer and a
@@ -74,11 +102,11 @@ programs using borrowed thin slots can now trap sooner.
 - Use a named `fn_ref` alias for lambda and generic parameters. Ordinary
   function parameters also accept an inline signature. Each inline
   signature consumes four additional token-arena slots.
-- A borrowed signature takes up to 64 data arguments and returns
-  data or `void`, subject to the existing callback result restrictions.
-  Use a named alias for contracts that reference module constants.
-  Higher-order `fn_ref` signatures and indirect termination proofs
-  remain outside the seed profile.
+- A borrowed signature takes up to 64 arguments, including callbacks,
+  and returns data, a thin callback or `void`. Use named aliases for
+  nested callbacks and for contracts that reference module constants.
+  The seed still excludes pointer slots in callback aliases, recursive
+  callback signatures and indirect termination proofs.
 - A [thin callback](seed-callable-fields.md) can accept a named
   `fn_ref` parameter. The thin callback itself can be stored in a
   record or array. No borrowed value travels with it.
@@ -101,3 +129,18 @@ three self-hosted stages, and native execution at both optimization
 levels against the interpreter. They include forwarded callbacks,
 mutation through a slice, mismatched effects, escape attempts,
 host-bridge replacement and exact trap locations.
+
+To test the standalone distribution against the same language cases, use
+
+```sh
+python3 tools/test_borrowed.py --standalone build/c100-ir-linux-x86_64/bin/c100
+```
+
+The standalone test reads the stack VM's `ir` listing and `emit-llvm`
+output. Each logical VM cell carries the callback's target and context.
+LLVM passes a two-pointer pair and the C adapter passes each code pointer
+with its corresponding context. The test also exercises both live engines
+with a body edit and a newly visible `borrow_fn` declaration. The
+standalone compiler rechecks callback-heavy body edits in full. The
+native engine can still reuse unchanged machine code. The hosted
+compiler separately tracks parsed declarations across those edits.

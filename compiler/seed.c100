@@ -4171,7 +4171,9 @@ void adapterHeader(i32 t) {
     i32 param = firstType(s);
     i32 i = 0;
     while (i < io_get(ARITY, s)) {
-        put(44); typeName(namedType(param)); variable(i);
+        i32 ty=namedType(param);
+        put(44); typeName(ty); variable(i);
+        if (callbackRef(ty)) { put(44); contextType(); contextName(i); }
         param = nextType(param);
         i = i + 1;
     }
@@ -4270,10 +4272,15 @@ void adapters() {
             cap = nextCapture(cap);
             if (cap != 0 || io_get(ARITY, s) != 0) { put(44); }
         }
+        // The adapter's own z selects the outer binding. Forward
+        // each inner pair with its original, independent context.
         i32 i = 0;
+        i32 param=firstType(s);
         while (i < io_get(ARITY, s)) {
             if (i != 0) { put(44); }
             variable(i);
+            if (callbackRef(namedType(param))) { put(44); contextName(i); }
+            param=nextType(param);
             i = i + 1;
         }
         put(41); line();
@@ -27463,9 +27470,12 @@ void callbackSignature(i32 s, bool check) {
                 if (peek() == ID) { advance(); }
                 fail(500, start(first), finish(at() - 1));
             }
-            // A thin callback may itself forward borrowed parameters.
-            // Borrowed signatures stay first-order in this profile.
-            if (!dataType(input) && !(kind(begin) == FN && input < 0)) { reject(400, first); }
+            // Both synchronous forms may forward callback arguments.
+            // Closure values are never signature types. The ordinary
+            // argument checker still requires a nonescaping fn_ref.
+            if (!dataType(input) && !((kind(begin)==FN || kind(begin)==REF_SIG) && input<0)) {
+                reject(400,first);
+            }
             count = count + 1;
             if (count > 64) { exhausted(s,CAP_PARAMETERS_PER_FUNCTION,64,count); }
             if (peek() == ID) { advance(); }
@@ -27480,7 +27490,7 @@ void callbackSignature(i32 s, bool check) {
     i32 resultStart = at();
     i32 ty = readResult(slotType);
     if (interpreting() && ty != VOID) { vmType(ty,resultStart); }
-    if (ty < 0 && !callbackRef(ty) && kind(begin)!=FN) { reject(400, resultStart); }
+    if (ty < 0 && !callbackRef(ty) && kind(begin)!=FN && kind(begin)!=REF_SIG) { reject(400,resultStart); }
     i32 flags = promises();
     // A synchronous callback may require an already checked total
     // source. checkEffects enforces this for every conversion. This
