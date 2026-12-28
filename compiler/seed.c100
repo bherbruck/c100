@@ -603,20 +603,32 @@ void validate(i32 base) {
     }
 }
 
-i32 trivia(i32 offset) {
+// The prior live image is immutable, with a validated length and
+// original source bytes. Checking can widen and rewrite its token
+// records, so compare fresh lexical extents instead of those records.
+i32 scanByte(i32 i,i32 priorSize) {
+    if (priorSize<0) { return io_read(i); }
+    if (i>=priorSize) { return -1; }
+    return io_lock(15,i,0);
+}
+
+i32 trivia(i32 offset) { return triviaFrom(offset,-1); }
+i32 scan(i32 t,i32 offset) { return scanFrom(t,offset,-1); }
+
+i32 triviaFrom(i32 offset,i32 priorSize) {
     i32 i = offset;
-    while (io_read(i) >= 0) {
-        i32 c = io_read(i);
-        i32 d = io_read(i + 1);
+    while (scanByte(i,priorSize) >= 0) {
+        i32 c = scanByte(i,priorSize);
+        i32 d = scanByte(i + 1,priorSize);
         if (c == 47 && d == 47) {
             i = i + 2;
-            while (io_read(i) >= 0 && io_read(i) != 10) { i = i + 1; }
+            while (scanByte(i,priorSize) >= 0 && scanByte(i,priorSize) != 10) { i = i + 1; }
         } else {
             if (c == 47 && d == 42) {
                 i32 begin = i;
                 i = i + 2;
-                while (io_read(i) != 42 || io_read(i + 1) != 47) {
-                    if (io_read(i) < 0) { fail(1, begin, i); }
+                while (scanByte(i,priorSize) != 42 || scanByte(i + 1,priorSize) != 47) {
+                    if (scanByte(i,priorSize) < 0) { fail(1, begin, i); }
                     i = i + 1;
                 }
                 i = i + 2;
@@ -629,36 +641,39 @@ i32 trivia(i32 offset) {
     return i;
 }
 
-i32 scan(i32 t, i32 offset) {
+i32 scanFrom(i32 t,i32 offset,i32 priorSize) {
     i32 i = offset;
-    i32 c = io_read(i);
-    i32 d = io_read(i + 1);
+    i32 c = scanByte(i,priorSize);
+    i32 d = scanByte(i + 1,priorSize);
     set(START, t, i);
     if (c < 0) { set(END, t, i); return 0; }
     if (letter(c) == 1 || (c == 35 && letter(d) == 1)) {
         i = i + 1;
-        while (letter(io_read(i)) == 1 || digit(io_read(i)) == 1) { i = i + 1; }
+        while (letter(scanByte(i,priorSize)) == 1 || digit(scanByte(i,priorSize)) == 1) { i = i + 1; }
         set(END, t, i);
+        // Replaying an old token only needs its extent. Exact spelling
+        // determines the same keyword in the freshly lexed candidate.
+        if (priorSize>=0) { return ID; }
         return keyword(t);
     }
     if (digit(c) == 1) {
         i32 k = INT;
-        while (digit(io_read(i)) == 1) { i = i + 1; }
-        if (io_read(i) == 46 && digit(io_read(i + 1)) == 1) {
+        while (digit(scanByte(i,priorSize)) == 1) { i = i + 1; }
+        if (scanByte(i,priorSize) == 46 && digit(scanByte(i + 1,priorSize)) == 1) {
             k = DECIMAL;
             i = i + 1;
-            while (digit(io_read(i)) == 1) { i = i + 1; }
+            while (digit(scanByte(i,priorSize)) == 1) { i = i + 1; }
         }
         bool incomplete = false;
-        if (io_read(i) == 69 || io_read(i) == 101) {
+        if (scanByte(i,priorSize) == 69 || scanByte(i,priorSize) == 101) {
             k = DECIMAL;
             i = i + 1;
-            if (io_read(i) == 43 || io_read(i) == 45) { i = i + 1; }
-            incomplete = digit(io_read(i)) == 0;
-            while (digit(io_read(i)) == 1) { i = i + 1; }
+            if (scanByte(i,priorSize) == 43 || scanByte(i,priorSize) == 45) { i = i + 1; }
+            incomplete = digit(scanByte(i,priorSize)) == 0;
+            while (digit(scanByte(i,priorSize)) == 1) { i = i + 1; }
         }
-        if (incomplete || letter(io_read(i)) == 1) {
-            while (letter(io_read(i)) == 1 || digit(io_read(i)) == 1) { i = i + 1; }
+        if (incomplete || letter(scanByte(i,priorSize)) == 1) {
+            while (letter(scanByte(i,priorSize)) == 1 || digit(scanByte(i,priorSize)) == 1) { i = i + 1; }
             fail(1, offset, i);
         }
         set(END, t, i);
@@ -11602,10 +11617,16 @@ void liveFailed(i32 rev,i32 workerStatus) {
     if (code < 100) { irByte(48); }
     if (code < 10) { irByte(48); }
     irNum(code);
+    i32 lo=liveRead(1);
+    i32 hi=liveRead(2);
     i32 base=0;
-    if (trap && liveProject()) { base=sampleOrigin(liveRead(1)); }
-    /* ","start": */ irText2(2515765133463557666,58); irNum(liveRead(1)-base);
-    /* ,"end": */ irText(256282004640044); irNum(liveRead(2)-base);
+    if (trap && liveProject()) { base=sampleOrigin(lo); }
+    if (trap && !liveProject() && liveInteractive() && hi>lo) {
+        lo=liveRelocate(lo,false);
+        hi=liveRelocate(hi,true);
+    }
+    /* ","start": */ irText2(2515765133463557666,58); irNum(lo-base);
+    /* ,"end": */ irText(256282004640044); irNum(hi-base);
     if (!trap && code==200) {
         capacityFields(liveRead(10),liveRead(11),cast<u64>(liveRead(13))*LAYOUT_RADIX+cast<u64>(liveRead(12)));
     }
@@ -11625,6 +11646,95 @@ bool liveIdentical() {
     return true;
 }
 
+// Interactive single-file VM only. A candidate may stage up to 128
+// displacement changes in mailbox 32..287. The active map in 288..543
+// survives failed candidates and is never read by a compiler worker.
+// Benchmarks use these cells for timings and do not enter this path.
+const i32 LIVE_SPAN_COUNT=27;
+const i32 LIVE_SYNTAX=28;
+const i32 LIVE_STAGED=32;
+const i32 LIVE_SPANS=288;
+
+i32 liveTriviaMatch() {
+    if (reg(LEX_NEXT)!=liveOld(VM_FRAME,LIVE_GRAPH_END)) { return -1; }
+    i32 prior=liveOld(VM_FRAME,1024);
+    i32 cursor=0;
+    i32 shift=0;
+    i32 changes=0;
+    i32 t=1;
+    while (t<reg(LEX_NEXT)) {
+        i32 pos=triviaFrom(cursor,prior);
+        if (kind(t)==0) {
+            if (pos!=prior || t+1!=reg(LEX_NEXT)) { return -1; }
+            return changes;
+        }
+        // Slot zero is temporary and restored before any full check.
+        i32 tag=scanFrom(0,pos,prior);
+        cursor=finish(0);
+        if (tag==0 || cursor-pos!=finish(t)-start(t)) { return -1; }
+        i32 delta=start(t)-pos;
+        i32 i=pos;
+        while (i<cursor) {
+            if (io_read(i+delta)!=io_lock(15,i,0)) { return -1; }
+            i=i+1;
+        }
+        if (delta!=shift) {
+            if (changes==128) { return -1; }
+            liveSend(LIVE_STAGED+2*changes,pos);
+            liveSend(LIVE_STAGED+2*changes+1,delta);
+            changes=changes+1;
+            shift=delta;
+        }
+        t=t+1;
+    }
+    return -1;
+}
+
+void liveTriviaProbe() {
+    i32 savedStart=start(0);
+    i32 savedEnd=finish(0);
+    i32 changes=liveTriviaMatch();
+    set(START,0,savedStart);
+    set(END,0,savedEnd);
+    if (changes>=0) { liveReject(10004,changes,0); }
+}
+
+// Offsets always refer to the checked image, even after repeated
+// relocations. The left endpoint belongs to its token, an exclusive
+// right endpoint to the preceding byte, including at adjacent tokens.
+i32 liveRelocate(i32 offset,bool right) {
+    i32 i=liveRead(LIVE_SPAN_COUNT);
+    while (i>0) {
+        i=i-1;
+        i32 pos=liveRead(LIVE_SPANS+2*i);
+        if (pos<offset || (pos==offset && !right)) {
+            return offset+liveRead(LIVE_SPANS+2*i+1);
+        }
+    }
+    return offset;
+}
+
+void liveCommitSpans(i32 changes) {
+    i32 i=0;
+    while (i<2*changes) {
+        liveSend(LIVE_SPANS+i,liveRead(LIVE_STAGED+i));
+        i=i+1;
+    }
+    liveSend(LIVE_SPAN_COUNT,changes);
+}
+
+// Count parsed source functions once, including unused templates.
+// The semantic counters instead measure ordinary and instantiated bodies.
+i32 liveSourceCount() {
+    i32 n=io_get(VM_FRAME,LIVE_COUNT);
+    i32 s=reg(TEMPLATES);
+    while (s!=0) {
+        n=n+1;
+        s=io_get(LINK,s+1);
+    }
+    return n;
+}
+
 void liveStatus(i32 rev) {
     liveHeader(rev,true);
     liveMetrics();
@@ -11639,7 +11749,7 @@ void liveMetrics() {
         /* ,"native_reused": */ irText2(6902851987503288620,32804094208733938); irNum(liveBodies()-emitted);
     }
     /* ,"reused": */ irText2(2506701378319847724,58); irNum(reused);
-    /* ,"proof_reused":0,"syntax_reused": */ irText4(8268498410611151148,3197812017419057893,8268577095745960354,256281986005733); irNum(reused);
+    /* ,"proof_reused":0,"syntax_reused": */ irText4(8268498410611151148,3197812017419057893,8268577095745960354,256281986005733); irNum(liveRead(LIVE_SYNTAX));
     /* ,"diagnostics":[],"semantic_reused": */ irText4(8349598109620834604,3223290707803960564,7193325534099110306,4198924058717944159); irNum(reused);
     /* ,"semantic_checked": */ irText3(7631836716063314220,7263091369010851811,7458); irNum(liveBodies()-reused);
 }
@@ -12962,6 +13072,10 @@ i32 liveReload(i32 rev,bool grow) {
         i32 first = lex(0);
         benchStamp(801);
         set(VM_FRAME,1024,start(reg(LEX_NEXT)-1));
+        // This hit retains the entire checked binding graph. A changed
+        // token or map overflow goes through ordinary generic checking.
+        if (rev!=0 && !liveProject() && !guarded && liveInteractive() &&
+            liveOld(0,TEMPLATES)!=0) { liveTriviaProbe(); }
         if (guarded) { set(CERT_STATE,CERT_EOF,reg(LEX_NEXT)-1); }
         if (!liveProject() && !guarded && liveSimple()) { set(VM_FRAME,LIVE_SIMPLE,1); }
         else {
@@ -12997,10 +13111,18 @@ i32 liveReload(i32 rev,bool grow) {
     if (status == 2 && liveRead(0) == 10004) {
         // Leave the active mapping and all verified code intact.
         liveSend(6,liveBodies());
+        if (io_lock(23,0,0)!=4) {
+            liveSend(LIVE_SYNTAX,liveSourceCount());
+            liveCommitSpans(liveRead(1));
+        }
         if (native) { set(VM_FRAME,LIVE_EMITTED,0); }
     } else {
         if (status != 1) { liveFailed(rev,status); return rev; }
         liveSend(6,io_get(VM_FRAME,LIVE_USED));
+        if (io_lock(23,0,0)!=4) {
+            liveSend(LIVE_SYNTAX,liveRead(6));
+            liveCommitSpans(0);
+        }
     }
     if (io_lock(23,0,0)!=4) { liveStatus(rev+1); }
     return rev+1;

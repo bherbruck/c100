@@ -108,6 +108,7 @@ i32 main(){return read();}
     live_captures(folder)
     live_maps(folder)
     live_generics(folder)
+    live_generic_trivia(folder)
 
 
 CAPTURE_ROWS = """module rows;
@@ -222,6 +223,115 @@ def live_session(cli, *args):
                 proc.kill()
 
 
+def live_generic_trivia(folder):
+    """Reuse a whole validated graph, preserving bindings and byte locations."""
+    from test_extension_syntax import SOURCE
+    cli = folder / "bin/c100"
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        src = Path(tmp) / "extension.c100"
+        src.write_text(SOURCE)
+
+        def hit(rev, text, syntax, semantic):
+            src.write_text(text)
+            row = ask(f"reload {rev}")
+            assert row["revision"] == rev+1 and row["syntax_reused"] == syntax, row
+            assert row["semantic_reused"] == row["reused"] == semantic, row
+            assert not row["semantic_checked"] and row == ask("status"), row
+
+        def reject(rev, text, code):
+            src.write_text(text)
+            row = ask(f"reload {rev}", False)
+            assert row["revision"] == rev and row["diagnostics"][0]["code"] == code, row
+            diagnostic = row["diagnostics"][0]
+            cold = subprocess.run([cli, "interpret", src], capture_output=True, env={"PATH": ""}, timeout=10)
+            assert cold.returncode == 1 and cold.stderr == (
+                f'{code} at [{diagnostic["start"]},{diagnostic["end"]})\n'.encode()), (row, cold)
+
+        with live_session(cli, src) as ask:
+            hit(1, "// shift byte offsets\n" + SOURCE, 5, 5)
+            assert ask("call main")["value"] == 42
+            reject(2, SOURCE + "i32 Ok(i32 n) { return n; }\n", "E0400")
+            # The non-trivia bytes agree, but identifier boundaries changed.
+            reject(2, SOURCE.replace("i32 main", "i32m ain"), "E0301")
+            assert ask("call main")["value"] == 42
+            hit(2, SOURCE.replace("r?", "r /* π */ ?").replace("Ok(n)", "Ok (n)"), 5, 5)
+            assert ask("call main")["value"] == 42
+            src.write_text(SOURCE.replace("-42", "-43"))
+            row = ask("reload 3")
+            assert row["semantic_checked"] == 5 and not row["syntax_reused"], row
+            assert ask("call main")["value"] == 43
+
+        # Two unused templates change syntax counts but have no instance.
+        # Trap endpoints include trivia inside an expression and exclude
+        # newly inserted trivia before the adjacent semicolon.
+        base = """module traps;
+T first<T>(T x){return x;}
+T second<T>(T x){return x;}
+T ratio<T>(T n){return 7/n;}
+i32 tick(i32 x) #requires(x>=0){return x+1;}
+i32 main(){return ratio::<i32>(0);}
+async i32 task(){await yield_now();return main();}
+"""
+        src.write_text(base)
+        moved = ("// π\r\n" + base.replace("7/n;", "7 /* a */ / n /* b */ ;")
+                 .replace("x>=0", "x >= 0").replace("return x+1;", "return x  +  1;") + " // trailing")
+
+        def trap(cmd, text, fragment=b"7 /* a */ / n"):
+            err = ask(cmd, False)
+            lo = text.encode().index(fragment)
+            assert (err["trap"], err["start"], err["end"]) == ("T0002", lo, lo+len(fragment)), err
+
+        with live_session(cli, src) as ask:
+            assert ask("handle tick")["handle"] == "@1"
+            hit(1, moved, 6, 4)
+            guard = ask("call tick -1", False)
+            assert guard["trap"] == "T0004"
+            assert moved.encode()[guard["start"]:guard["end"]] == b"#requires(x >= 0)"
+            trap("call main", moved)
+            assert ask("start task")["generation"] == 2
+            assert ask("poll")["pending"]
+            src.write_text(base)
+            assert ask("reload 2", False)["error"] == "busy"
+            trap("call main", moved)
+            trap("drain", moved)
+            assert ask("step @1")["value"] == 1
+            # An edit stages new displacements before the bad token.
+            # Neither those offsets nor the invalid body can survive.
+            reject(2, "/* different */" + base.replace("x+1", "x+true"), "E0400")
+            reject(2, moved.replace("return x  +  1;", "#prove(false);return x;"), "E0701")
+            reject(2, moved + "\n/* incomplete", "E0001")
+            reject(2, moved + "\x00", "E0001")
+            trap("call main", moved)
+            assert ask("step @1")["value"] == 2
+            hit(2, moved, 6, 4)
+            trap("call main", moved)
+            hit(3, base, 6, 4)
+            trap("call main", base, b"7/n")
+            hit(4, moved, 6, 4)
+            src.write_text("/* very long previous prefix */\n" + base.replace("7/n", "8/n"))
+            assert ask("reload 5")["semantic_checked"] == 4
+            trap("call main", src.read_text(), b"8/n")
+            hit(6, "// shorter\n" + base.replace("7/n", "8/n"), 6, 4)
+            trap("call main", src.read_text(), b"8/n")
+            hit(7, src.read_text().split("\n", 1)[1].replace("8/n", "8 / n"), 6, 4)
+            trap("call main", src.read_text(), b"8 / n")
+
+        # 128 changes fit the relocation mailbox. A larger map must
+        # take the complete checker path even if all tokens still match.
+        def many(count):
+            return ("module large;T id<T>(T x){return x;}i32 main(){"
+                    + "".join(" "*int(i < count) + "#check(true);" for i in range(129))
+                    + "return id::<i32>(42);}")
+
+        src.write_text(many(0))
+        with live_session(cli, src) as ask:
+            hit(1, many(128), 2, 2)
+            src.write_text(many(129))
+            row = ask("reload 2")
+            assert row["semantic_checked"] == 2 and not row["syntax_reused"], row
+            assert ask("call main")["value"] == 42
+
+
 def live_generics(folder, backend=()):
     """Private specializations must track the current, fully checked graph."""
     cli = folder / "bin/c100"
@@ -330,6 +440,10 @@ T late<T>(T n){return n;}
             assert report["semantic_checked"] == 4 and report["semantic_reused"] == 0
             proof.write_bytes(proof.read_bytes()[:-1])
             assert ask("reload 2", False)["diagnostics"][0]["code"] == "E0700"
+            if not backend:
+                # A trivia-only edit must not mask bad evidence.
+                src.write_text("// moved\n" + src.read_text())
+                assert ask("reload 2", False)["diagnostics"][0]["code"] == "E0700"
             assert ask("call tick 41")["value"] == 42
 
         # A module containing only a public template has no handles.

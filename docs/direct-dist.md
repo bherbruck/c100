@@ -1238,13 +1238,28 @@ The call returns 42. Change `x+1` to `x+2` and enter `reload 1`, then
 a generated instance is available by name or numeric slot. The same
 rule applies to imported templates in projects.
 
-Every changed snapshot containing a template gets a full check.
-Even a comment-only edit reports zero `syntax_reused` and
-`semantic_reused` in this implementation. The hosted compiler can
-reuse declaration syntax on that edit. Each distinct concrete instance
-counts once in `semantic_checked` alongside ordinary functions. Unused
-templates receive a syntax check. Compatible edits can add or remove
-specializations through calls in function bodies.
+An interpreted single-file session without required evidence can keep
+the whole checked template graph across whitespace and comment edits.
+The compiler validates and lexes the candidate, then compares every
+token boundary and spelling against the original source, including
+unused templates. A match skips parsing, specialization and checking.
+`syntax_reused` counts ordinary functions and source templates once each.
+`semantic_reused` counts ordinary bodies and concrete instances. A
+template called at two types can contribute two instances. Unused
+templates contribute no checked bodies.
+
+Runtime trap positions refer to the newly accepted bytes. The session
+tracks up to 128 changes in byte displacement between corresponding
+tokens. It always measures against the last fully checked image, so
+repeated shifts and rejected edits cannot accumulate position errors.
+Larger maps fall back to a fresh check. Native and project sessions
+still check changed template sources. A proof requirement always
+forces verification, even on a byte-identical reload.
+
+Every token edit to a graph containing a template gets a full check.
+Each distinct concrete instance counts once in `semantic_checked` alongside
+ordinary functions. Unused templates receive a syntax check. Compatible
+edits can add or remove specializations through calls in function bodies.
 The session compares template signatures, all other declaration tokens
 and inferred effects of ordinary functions before publication. Calls
 retain the last checked code and handles if any check fails. Project
