@@ -59,6 +59,9 @@ const i32 SESSION = 42;
 
 const i32 WATCH = 43;
 
+const i32 MCP = 44;
+const i32 INDEX = 45;
+
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
 i32 triple(i32 start, i32 end) {
@@ -85,6 +88,10 @@ i32 keyword(i32 start, i32 end) {
     if (size == 9 && a == 45045115 && b == 101115115 && c == 105111110) { return SESSION; }
     // --watch
     if (size == 7 && a == 45045119 && b == 97116099 && c == 104000000) { return WATCH; }
+    // mcp
+    if (size == 3 && a == 109099112) { return MCP; }
+    // index
+    if (size == 5 && a == 105110100 && b == 101120000) { return INDEX; }
     // lsp
     if (size == 3 && a == 108115112) { return LSP; }
     // fuzz
@@ -237,6 +244,8 @@ const i32 REQUIRE_SESSION = 53;
 const i32 CLIENT_REQUEST = 54;
 const i32 WATCH_SESSION = 55;
 const i32 WATCH_REQUIRED = 56;
+const i32 START_MCP = 57;
+const i32 CHECKED_INDEX = 58;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -563,6 +572,7 @@ i32 streamPlan(i32 command, i32 cursor) {
         }
     }
     if (command == TOKENS) { action = TOKEN_SPANS; }
+    if (command == INDEX) { action = CHECKED_INDEX; }
     if (command == C_HEADER) { action = ADAPTER_HEADER; }
     if (command == EMIT_LLVM && io_read(end+1) != 0) {
         i32 start = end+1;
@@ -754,6 +764,17 @@ i32 main() {
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);
     if (command == SERVE || command == CLIENT) { return sessionPlan(command,end); }
+    if (command == MCP) {
+        i32 count=1;
+        if (io_read(end+1)>0) {
+            end=limit(end+1);
+            if (end<0) { return 2; }
+            count=2;
+        }
+        if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
+        send(count); send(0); send(0); send(0); send(START_MCP);
+        return io_finish();
+    }
     if (command == LSP) {
         if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
         send(1); send(0); send(0); send(0); send(START_EDITOR);
@@ -761,7 +782,7 @@ i32 main() {
     }
     if (command == FUZZ || command == ENUMERATE) { return samplePlan(command,end); }
     if (command == PROVE || command == REPLAY) { return certificatePlan(command,end); }
-    if (command == LIVE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
+    if (command == INDEX || command == LIVE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
     if (command == TEST) { return testPlan(end); }
     if (command < CHECK || command > RUN) { return 2; }
     end = limit(end+1);

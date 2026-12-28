@@ -7,7 +7,13 @@ parser. A pinned [direct compiler](direct-dist.md) handles each compiler
 query. No stage-zero compiler, build tool or script interpreter is needed
 to serve requests.
 
-## Launch
+## Installed commands
+
+Start `bin/c100 mcp ROOT` from an extracted direct package. Omitting
+ROOT selects the current directory. For one checked function index
+use `bin/c100 index examples/midpoint.c100`.
+
+## Build and launch from source
 
 Build the [standalone editor](seed-editor.md) with the matching
 `bin/c100-ir`. Instead of starting LSP, pass `--mcp`, the trusted

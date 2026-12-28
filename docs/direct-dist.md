@@ -14,6 +14,14 @@ for each standalone module. Identical text and exact repairs can reuse
 cached results. Imports, symbol navigation and incremental analysis of
 changed functions are still outside this server.
 
+## Query checked declarations
+
+Run `bin/c100 index examples/midpoint.c100` for a JSON function index
+with half-open byte spans. For a persistent read-only client connection,
+use `bin/c100 mcp ROOT`. The [MCP guide](seed-mcp.md) lists supported
+queries and how the server confines file reads to its root. This
+profile checks standalone modules and discovers the server's own tools.
+
 ## Build or run an application
 
 From the extracted directory, run

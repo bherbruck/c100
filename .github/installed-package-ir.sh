@@ -30,6 +30,7 @@ $name/compiler/seed.c100
 $name/docs/direct-dist.md
 $name/docs/seed-certificates.md
 $name/docs/seed-editor.md
+$name/docs/seed-mcp.md
 $name/docs/seed-platform.md
 $name/docs/seed-tls.md
 $name/examples/midpoint.c100
@@ -53,7 +54,7 @@ EOF
 cmp "$root/names" "$root/expected"
 tar -C "$root" -xf "$archive"
 install=$root/$name
-for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100 examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100 std/*.c100 tools/direct.c100 tools/editor.c100 tools/package-ir.sh tools/package.c100; do
+for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100 examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100 std/*.c100 tools/direct.c100 tools/editor.c100 tools/package-ir.sh tools/package.c100; do
     cmp "$path" "$install/$path"
 done
 cmp tools/direct.sh "$install/bin/c100"
@@ -260,10 +261,14 @@ exercise_cli() {
     function reject() { print "Unexpected CLI operation:", $0; bad=1 }
     FNR==1 { linker=0; map=""; editor=0 }
     editor && /^(open|creat)/ && / = [0-9]+$/ {
+        if (editor==2 && $2=="/install" && /O_PATH/ && /O_NOFOLLOW/ && /O_DIRECTORY/) { roots++; next }
+        if (editor==2 && $1=="openat2(4, " && $2=="examples/midpoint.c100" &&
+            /O_RDONLY/ && /RESOLVE_NO_SYMLINKS/ && /RESOLVE_BENEATH/) { documents++; next }
         if ($2!="/install/bin/c100-ir" || $0 !~ /O_PATH/ || $0 !~ /O_NOFOLLOW/) reject()
         pins++
     }
     /^execveat/ {
+        if ($0 ~ /^execveat\([0-9]+, "", \["c100-ir", "--symbols"\], NULL, AT_EMPTY_PATH\) = 0$/) { symbols++; next }
         if ($0 !~ /^execveat\([0-9]+, "", \["c100-ir", "--check"\], NULL, AT_EMPTY_PATH\) = 0$/) reject()
         editorChecks++
         next
@@ -277,6 +282,11 @@ exercise_cli() {
         if ($1!="execve(" || $0 !~ / = 0$/) reject()
         if ($2=="/install/bin/c100") { commands++; next }
         if ($2=="/install/bin/c100-lsp") {
+            if (NF==11 && $4==$2 && $6=="--mcp" && $8=="/install/bin/c100-ir" && $10=="/install") {
+                editor=2
+                servers++
+                next
+            }
             if (NF!=9 || $4!=$2 || $6!="--stdio" || $8!="/install/bin/c100-ir") reject()
             editor=1
             editors++
@@ -342,7 +352,8 @@ exercise_cli() {
     }
     END {
         print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links,", passes+0, "optimizer calls"
-        if (bad || editors!=1 || editorChecks!=1 || pins!=1 || commands<20 || plans!=commands || !compiles || debug!=5 ||
+        if (bad || editors!=1 || editorChecks!=1 || pins!=2 || servers!=1 ||
+            roots!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || !compiles || debug!=5 ||
             opt!=3 || passes!=requested*opt || links!=7 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }

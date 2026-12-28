@@ -343,6 +343,7 @@
 - docs/seed-imports.md
 - docs/seed-json.md
 - docs/seed-lambdas.md
+- docs/seed-mcp.md
 - docs/seed-native.md
 - docs/seed-ownership.md
 - docs/seed-parallel-map.md
@@ -739,6 +740,7 @@
 - tools/test_seed_loan_captures.py
 - tools/test_seed_lock.py
 - tools/test_seed_madd.py
+- tools/test_seed_mcp.py
 - tools/test_seed_mem.py
 - tools/test_seed_modules.py
 - tools/test_seed_modules_native.py

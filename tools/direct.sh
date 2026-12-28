@@ -12,6 +12,8 @@ usage() {
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH)' \
         'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
         'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
+        'c100 mcp [ROOT]' \
+        'c100 index FILE' \
         'c100 lsp' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
@@ -57,6 +59,7 @@ resolve_source() {
 entries=
 case $actions in
     54) shift; exec "$bin/c100-ir" --client "$@" ;;
+    57) exec "$bin/c100-lsp" --mcp "$bin/c100-ir" "${2:-.}" ;;
     51) exec "$bin/c100-lsp" --stdio "$bin/c100-ir" ;;
     '13 '*)
         actions=${actions#13 }
@@ -362,6 +365,7 @@ perform() {
 case $actions in
     55) exec "$bin/c100-ir" --serve-watch "$4" "$source" ;;
     56) exec "$bin/c100-ir" --serve-watch "$4" "$source" --require-cert "$7" "$8" ;;
+    58) exec "$bin/c100-ir" --symbols < "$source" ;;
     52) exec "$bin/c100-ir" --serve "$4" "$source" ;;
     53) exec "$bin/c100-ir" --serve "$4" "$source" --require-cert "$6" "$7" ;;
     48) exec "$bin/c100-ir" --live "$source" --require-cert "$4" "$5" ;;

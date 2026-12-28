@@ -59,7 +59,7 @@ for file in $stdlib; do
     shift
 done
 [ "$#" -eq 0 ] || fail "unexpected standard source"
-sources='compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100'
+sources='compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100'
 tools='tools/direct.c100 tools/editor.c100 tools/package-ir.sh tools/package.c100'
 pin=examples/modules.lock
 network='examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100'

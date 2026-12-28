@@ -44,7 +44,9 @@ executables. The compiler comes from `compiler/seed.c100`. The command
 planner comes from `tools/direct.c100`, compiled by that compiler.
 The [editor service](seed-editor.md) comes from `tools/editor.c100`.
 It starts a pinned copy of the same installed executable with a single
-fixed `--check` argument for changed documents. Both tools link only
+fixed `--check` argument for changed documents. The [MCP mode](seed-mcp.md) of the same editor
+binary adds a pinned root directory and fixed query arguments for
+checking, declaration spans and certificate issue and replay. Both tools link only
 their own LLVM object. The shell adapter `tools/direct.sh` is installed as `bin/c100` and
 invokes the planner, compiler, LLVM, GNU ld, generated application and
 the file utilities listed in the package guide. With an explicit

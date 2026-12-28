@@ -57,6 +57,13 @@ payload='{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocumen
 printf 'Content-Length: %s\r\n\r\n%s' "${#payload}" "$payload" | PATH='' "$cli" lsp > answer
 case $(cat answer) in *'"character":30'*'"character":37'*'"code":"E0301"'*) ;; *) exit 1 ;; esac
 
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize"}' \
+    '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"c100_index","arguments":{"file":"examples/midpoint.c100"}}}' |
+    PATH='' "$cli" mcp "$1" > answer
+case $(cat answer) in *'"protocolVersion"'*'"structuredContent"'*'"name":"midpoint"'*'"start":14,"end":141'*) ;; *) exit 1 ;; esac
+PATH='' "$cli" index "$1/examples/midpoint.c100" > answer
+case $(cat answer) in *'"scope":"functions"'*'"name":"midpoint"'*'"name":"main"'*) ;; *) exit 1 ;; esac
+
 # Propagate ordinary process status and distinguish source and tool failures.
 expect() {
     want=$1
