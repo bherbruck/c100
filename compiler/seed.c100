@@ -259,6 +259,7 @@ void diagnose(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
         begin = begin-base;
         end = end-base;
     }
+    if (code<0 && evaluating() && jobGet(TRACE_LIMIT)>0) { traceFinish(false,-code,begin,end); }
     if (io_mode()==CHECK_JSON && code>0) { checkJson(code,begin,end,id,limit,requested); }
     if (!editorProject() && (inventoryMode() || certificateCoverage())) {
         coverageFailure(code,begin,end,id,limit,requested);
@@ -8810,6 +8811,9 @@ void vmBegin(i32 s, i32 k, i32 count) {
     if (k != VOID) { vmType(k,s); }
     // Keep the selected declaration outside the 512 two-word frames.
     if (evaluating() && reg(SELECT_TASK)==0 && kind(s) != FN && reg(MODULE_ID) == 1 && io_get(VM_FRAME,1025) == 0 && vmMatches(s,false)) { set(VM_FRAME,1024,s); }
+    if (evaluating() && reg(SELECT_TASK)==0 && kind(s)!=FN) {
+        jobSet(VM_HEAP+s/2,s);
+    }
     set(VM_ADDR,s,vmHere());
     // Arguments are already contiguous, in source order. The '(' of
     // the signature records their total width for the call and return.
@@ -9716,7 +9720,8 @@ i32 vmSelect() {
     if (vmExample(pos,s)) { return s; }
     if (asyncDecl(s)) {
         if (io_get(ARITY,s) != 0 || (ty != I32 && ty != U32)) { fail(0,0,0); }
-        vmScript(pos);
+        if (traceFlag(pos,/* trace */ 27321203060)) { traceOptions(liveAfter(pos),s); }
+        else { vmScript(pos); }
         return s;
     }
     i32 p = firstType(s);
@@ -11431,6 +11436,159 @@ i32 vmHex(i32 byte) {
     return 0;
 }
 
+// Trace bookkeeping never shares guest stack, heap or job storage.
+// Dispatch counters fit the instruction budget. Two spare job words
+// distinguish creation order from recycled task records and code slots.
+const i32 TRACE_LIMIT = 1440;
+const i32 TRACE_COUNT = 1441;
+const i32 TRACE_READY = 1442;
+const i32 TRACE_CHOICE = 1443;
+const i32 TRACE_RNG = 1444; // three limbs
+const i32 TRACE_INPUT = 1447;
+const i32 TRACE_CANCEL = 1448;
+const i32 TRACE_CREATED = 1449;
+const i32 JOB_SERIAL = 10;
+const i32 JOB_SLOT = 11;
+
+// Assign the same one-based, root-first slots as the checked IR.
+// Evaluation records original named declarations by token order.
+// Distinct function names cannot occupy adjacent tokens, so each
+// token pair needs one word in the unused upper half of VM_FRAME.
+void traceSlots() {
+    i32 i=0;
+    i32 taskSlot=0;
+    while (i*2<reg(LEX_NEXT)) {
+        i32 s=jobGet(VM_HEAP+i);
+        if (s!=0) {
+            taskSlot=taskSlot+1;
+            if (asyncDecl(s)) {
+                i32 pc=io_get(VM_ADDR,s);
+                while (pc<vmHere() && io_get(VM_OP,pc)!=VM_COLD) { pc=pc+1; }
+                if (pc>=vmHere() || io_get(VM_SITE,pc)!=s) { fail(0,0,0); }
+                set(VM_ARG,pc,taskSlot);
+            }
+        }
+        i=i+1;
+    }
+}
+
+bool traceFlag(i32 pos,u64 name) {
+    if (vmByte(pos)!=45 || vmByte(pos+1)!=45) { return false; }
+    pos=pos+2;
+    while (name!=0) {
+        if (vmByte(pos)!=cast<i32>(name%128)) { return false; }
+        name=name/128;
+        pos=pos+1;
+    }
+    return vmByte(pos)==0;
+}
+
+void traceOptions(i32 pos,i32 s) {
+    u64 seed=0;
+    u64 steps=10000;
+    bool seeded=false;
+    bool bounded=false;
+    while (pos<io_async(-2,-2)) {
+        i32 next=liveAfter(pos);
+        if (!seeded && traceFlag(pos,/* seed */ 211383027)) {
+            seed=campaignNumber(next);
+            seeded=true;
+        } else {
+            if (!bounded && traceFlag(pos,/* steps */ 31106628211)) {
+                steps=campaignNumber(next);
+                if (steps<1 || steps>10000) { fail(0,0,0); }
+                bounded=true;
+            } else {
+                vmScript(pos);
+                break;
+            }
+        }
+        pos=liveAfter(next);
+    }
+    // Enable the isolated exit channel only after validating every option.
+    if (io_lock(22,0,0)!=1) { fail(0,0,0); }
+    traceSlots();
+    sampleWrite(TRACE_RNG,seed);
+    jobSet(TRACE_LIMIT,cast<i32>(steps));
+    /* {"schema":1,"executor":1,"revision": */ irText4(2505047228301496699,8486918900876515514,8233901232056219636,4198968380091956069); graphRevision();
+    /* ,"target":"x86_64-pc-linux-gnu","abi":4,"function":" */ irText6(2515708164444066092,3272105902586335546,3310664105543299568,7621644260044797799,7196144389986262306,151535805527284);
+    i32 p=start(s);
+    while (p<finish(s)) { irByte(io_read(p)); p=p+1; }
+    /* ","seed": */ irText(4198924054954546722); irMagnitude(seed);
+    /* ,"budget": */ irText2(2515708160727617836,58); irMagnitude(steps);
+    /* ,"fuel":10000000,"input":" */ irText3(3563626476949049644,2474940763726420016,19396584730802025);
+    p=jobGet(JOB_SCRIPT);
+    while (p!=0 && vmByte(p)>0) { jsonHex(vmHex(vmByte(p))); p=p+1; }
+    /* ","schedule":[ */ irText2(8487481300706956834,24549831404);
+}
+
+// XOR with a left shift modulo 2^64. Only low bits survive the
+// shift. Avoid even an intermediate overflow at bit 63.
+#pure u64 traceShift(u64 x,u64 scale) {
+    u64 bits=x%(WORD_LIMIT/scale+1);
+    while (bits!=0) {
+        if (bits%2!=0) {
+            if (x/scale%2==0) { x=x+scale; } else { x=x-scale; }
+        }
+        bits=bits/2;
+        if (bits!=0) { scale=scale*2; }
+    }
+    return x;
+}
+
+i32 traceChoice() {
+    i32 ready=jobGet(TRACE_READY);
+    u64 seed=sampleRead(TRACE_RNG);
+    i32 choice=0;
+    if (ready>1 && seed!=0) {
+        seed=traceShift(wordMix(traceShift(seed,8192),128),131072);
+        sampleWrite(TRACE_RNG,seed);
+        choice=cast<i32>(seed%cast<u64>(ready));
+    }
+    jobSet(TRACE_CHOICE,choice);
+    jobSet(TRACE_READY,ready-1);
+    jobSet(TRACE_COUNT,jobGet(TRACE_COUNT)+1);
+    return choice;
+}
+
+void traceEvent(i32 job,u64 event) {
+    if (jobGet(TRACE_COUNT)>1) { irByte(44); }
+    /* {"task": */ irText(32804338447225211); irNum(jobGet(job+JOB_SERIAL));
+    /* ,"slot": */ irText(32804646634180908); irNum(jobGet(job+JOB_SLOT));
+    /* ,"clock": */ irText(4198954775231385900); irMagnitude(jobTime(JOB_NOW));
+    /* ,"choice": */ irText2(2507255186978296108,58); irNum(jobGet(TRACE_CHOICE));
+    /* ,"nextReady": */ irText2(7046809224943997228,122207460); irNum(jobGet(TRACE_READY));
+    /* ,"read": */ irText(32804093105574188); irNum(jobGet(TRACE_INPUT));
+    /* ,"cancel": */ irText2(2511204426303721772,58); irNum(jobGet(TRACE_CANCEL));
+    /* ,"event":" */ irText2(4198994732943757612,34); irText(event); /* "} */ irText(16034);
+    jobSet(JOB_ACTIVE,0);
+}
+
+void traceFinish(bool done,i32 trap,i32 lo,i32 hi) {
+    if (trap!=0 && jobGet(JOB_ACTIVE)!=0) { traceEvent(jobGet(JOB_ACTIVE),/* trap */ 236484980); }
+    /* ],"status":" */ irText2(8353001996582164061,564514);
+    if (done) { /* complete */ irText(57371618252126179); }
+    else {
+        if (trap==0 || trap==10) { /* limit */ irText(31360513260); }
+        else { if (trap==3) { /* property */ irText(68631062118136176); } else { /* trap */ irText(236484980); } }
+    }
+    /* ","steps": */ irText2(2515193524856067618,58); irNum(jobGet(TRACE_COUNT));
+    /* ,"clock": */ irText(4198954775231385900); irMagnitude(jobTime(JOB_NOW));
+    if (trap!=0) {
+        /* ,"trap":"T00 */ irText2(2482762702739280172,792660); irByte(48+trap/10); irByte(48+trap%10);
+        /* ","start": */ irText2(2515765133463557666,58); irNum(lo); /* ,"end": */ irText(256282004640044); irNum(hi);
+    }
+    if (done) {
+        /* ,"value": */ irText(4198929004599546156);
+        Number value=vmGet(0);
+        if (value.negative) { irByte(45); }
+        irMagnitude(value.size);
+    }
+    irByte(125); irByte(10);
+    if (io_finish()!=0) { liveEnd(2); }
+    liveEnd(0);
+}
+
 // --eval ENTRY [--input-hex HEX]. Validate all bytes before dispatch,
 // even those that the guest never reads. There is no descriptor input.
 void vmScript(i32 pos) {
@@ -11512,6 +11670,7 @@ void jobRelease(i32 job) {
 }
 
 void jobEnqueue(i32 job) {
+    if (jobGet(TRACE_LIMIT)>0) { jobSet(TRACE_READY,jobGet(TRACE_READY)+1); }
     i32 tail = jobGet(JOB_TAIL);
     jobSet(job+JOB_STATE,JOB_READY);
     jobSet(job,0);
@@ -11537,6 +11696,7 @@ void jobSleep(i32 job, u64 ticks) {
 void jobCancel(i32 job, i32 t) {
     if (jobGet(job+JOB_STATE) == JOB_DONE || jobGet(job+JOB_CANCEL) != 0) { return; }
     jobSet(job+JOB_CANCEL,1);
+    if (jobGet(TRACE_LIMIT)>0) { jobSet(TRACE_CANCEL,jobGet(TRACE_CANCEL)+1); }
     if (jobGet(job+JOB_STATE) == JOB_SLEEPING) {
         i32 link = JOB_TIMERS;
         while (jobGet(link) != job) {
@@ -11564,9 +11724,19 @@ i32 jobNext(i32 t) {
         }
         jobSet(JOB_TIMERS,timer);
     }
-    i32 job = jobGet(JOB_HEAD);
-    jobSet(JOB_HEAD,jobGet(job));
-    if (jobGet(JOB_HEAD) == 0) { jobSet(JOB_TAIL,0); }
+    i32 link=JOB_HEAD;
+    i32 choice=0;
+    if (jobGet(TRACE_LIMIT)>0) { choice=traceChoice(); }
+    while (choice>0) {
+        link=jobGet(link);
+        choice=choice-1;
+    }
+    i32 job=jobGet(link);
+    jobSet(link,jobGet(job));
+    if (jobGet(job)==0) {
+        if (link==JOB_HEAD) { jobSet(JOB_TAIL,0); }
+        else { jobSet(JOB_TAIL,link); }
+    }
     jobSet(job,0);
     jobSet(job+JOB_STATE,JOB_RUNNING);
     jobSet(JOB_ACTIVE,job);
@@ -11592,6 +11762,7 @@ i32 jobInput(i32 job, i32 sp, i32 t) {
         } else {
             value = vmHex(vmByte(pos))*16+vmHex(vmByte(pos+1));
             jobSet(JOB_SCRIPT,pos+2);
+            if (jobGet(TRACE_LIMIT)>0) { jobSet(TRACE_INPUT,jobGet(TRACE_INPUT)+1); }
         }
     }
     vmPut(sp,Number{negative:false,size:cast<u64>(value)});
@@ -11604,6 +11775,7 @@ struct Resume { i32 pc; i32 sp; };
 
 Resume vmSchedule(i32 op, i32 arg, i32 t, i32 pc, i32 sp) {
     i32 job = jobGet(JOB_ACTIVE);
+    u64 event=/* complete */ 57371618252126179;
     if (op == VM_START) {
         i32 root = io_get(VM_LOW,sp-1);
         jobSet(JOB_ROOT,root);
@@ -11615,6 +11787,7 @@ Resume vmSchedule(i32 op, i32 arg, i32 t, i32 pc, i32 sp) {
             i32 resultAt = io_get(VM_SIZE,arg+1)*2;
             if (job == jobGet(JOB_ROOT)) {
                 vmCopy(0,resultAt,width);
+                if (jobGet(TRACE_LIMIT)>0) { traceEvent(job,event); }
                 jobRelease(job);
                 if (jobGet(JOB_COUNT) != 0) { reject(700,t); }
                 return Resume{pc:jobGet(JOB_EXIT),sp:width};
@@ -11649,6 +11822,7 @@ Resume vmSchedule(i32 op, i32 arg, i32 t, i32 pc, i32 sp) {
                 if (state == JOB_COLD) { jobEnqueue(child); }
                 jobSet(child+JOB_PARENT,job);
                 jobSet(job+JOB_STATE,JOB_WAITING);
+                event=/* await */ 31360318433;
                 // On resumption consume the completed result without
                 // evaluating the original constructor expression again.
                 pc = pc-1;
@@ -11661,10 +11835,16 @@ Resume vmSchedule(i32 op, i32 arg, i32 t, i32 pc, i32 sp) {
                         delay = vmGet(sp).size;
                     }
                 }
+                if (op==VM_INPUT) { event=/* read */ 211317490; }
+                else { if (delay==0) { event=/* yield */ 27071706361; } else { event=/* sleep */ 30278252147; } }
                 jobSleep(job,delay);
             }
             jobSave(job,0,sp,pc,t);
         }
+    }
+    if (jobGet(TRACE_LIMIT)>0 && op!=VM_START) {
+        traceEvent(job,event);
+        if (jobGet(TRACE_COUNT)>=jobGet(TRACE_LIMIT)) { traceFinish(false,0,0,0); }
     }
     i32 next = jobNext(t);
     sp = jobLoad(next,0,t);
@@ -12371,6 +12551,11 @@ i32 vmRun(i32 entry, i32 pc, i32 fuel, bool trial) {
             // The constructor has already checked requires and copied
             // arguments. Return its cold handle without entering the body.
             i32 job = vmCreate(base,sp,pc,t);
+            if (jobGet(TRACE_LIMIT)>0) {
+                jobSet(TRACE_CREATED,jobGet(TRACE_CREATED)+1);
+                jobSet(job+JOB_SERIAL,jobGet(TRACE_CREATED));
+                jobSet(job+JOB_SLOT,arg);
+            }
             vmDescriptor(base,0,job);
             sp = base+1;
             depth = depth-1;
@@ -12428,7 +12613,10 @@ i32 vmRun(i32 entry, i32 pc, i32 fuel, bool trial) {
             if (!liveMode() && io_get(VM_FRAME,VM_TREE+1) != 0) { reject(-7,t); }
             if (trial) { return 1; }
             if (liveMode()) { liveResult(io_get(SYMBOL,entry)); }
-            else { vmPrint(io_get(SYMBOL,entry)); }
+            else {
+                if (jobGet(TRACE_LIMIT)>0) { traceFinish(true,0,0,0); }
+                vmPrint(io_get(SYMBOL,entry));
+            }
             return 1;
         }
         reject(700,t);
@@ -18571,6 +18759,12 @@ u64 revisionValue() {
     u64 high=3421674724;
     u64 low=2216829733;
     i32 limit=io_read(-2);
+    // The single-source reader has no graph size query. Include the
+    // same final boundary as a project containing just this module.
+    if (limit<0) {
+        limit=0;
+        while (io_read(limit)>=0) { limit=limit+1; }
+    }
     i32 i=0;
     while (i<=limit) {
         i32 c=io_read(i);

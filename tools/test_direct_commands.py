@@ -1502,6 +1502,13 @@ def stream_commands(folder):
         assert result([cli,*args],101) == (b"", f"T0002 at [{start},{start+4})\n".encode())
     call = [cli,"eval",source,"--root",root]
     assert result([*call,"call","1"],0) == (b"42\n",b"")
+    import json
+    race = folder / "race.c100"
+    race.write_text("module race;async i32 race(){await yield_now();return 42;}")
+    flags = ["race", "--trace", "--seed", "0", "--input-hex", "2a"]
+    event, err = result([cli, "eval", race, *flags], 0)
+    assert not err and json.loads(event)["value"] == 42
+    assert result([raw, "--eval", *flags], 0, race.read_bytes()) == (event, b"")
     for args in (["divide","1"], ["--root",root,"call","1"], [], ["--locked"]):
         result([*call,*args],2)
     lib.write_bytes(lib.read_bytes()+b"async i32 ready(){return 1;}")

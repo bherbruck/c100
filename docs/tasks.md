@@ -201,6 +201,15 @@ budget or replay mismatch exits 1. An invalid invocation or file error
 exits 2. The lower-level `run --trace` command prints one outcome and exits
 0 when the report was produced, including a reported trap.
 
+The [standalone interpreter](direct-dist.md#trace-one-schedule) can
+also produce a single witness. From the repository with both builds,
+compare the two schedulers on one trace.
+
+```sh
+build/c100-ir-linux-x86_64/bin/c100 eval examples/cancel.c100 race --trace --input-hex 2a >build/direct-race.json
+build/c100 schedule examples/cancel.c100 race --replay build/direct-race.json
+```
+
 ## Storage and current limits
 
 The managed heap holds each task's state, resume instruction, result area

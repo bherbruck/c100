@@ -987,8 +987,29 @@ argument buffer as the entry name. The default script is empty.
 A read yields before consuming input. If cancelled before dispatch,
 it returns `None` and leaves the next byte untouched. The same checked
 program and input repeat the FIFO schedule. The VM does not read
-files, terminals or sockets for task input. Use the hosted tools for
-schedule exploration and trace files.
+files, terminals or sockets for task input.
+
+### Trace one schedule
+
+```sh
+bin/c100 eval examples/packets.c100 example --trace --seed 1 --steps 250 --input-hex 036162630100
+```
+
+After the entry name, pass `--trace` followed by optional `--seed N`
+and `--steps N` in either order. Put `--input-hex HEX` last. Seed zero
+(the default) keeps FIFO. A nonzero unsigned 64-bit seed selects among
+ready tasks. The dispatch limit defaults to 10,000 and accepts 1 through
+10,000. Use unsigned decimal numbers without redundant leading zeroes.
+The same options work with the raw `--eval` streams.
+
+A trace writes one [JSON schedule](tasks.md#exploration-and-replay)
+and exits 0 even for a reported failure. Inspect `status` for the outcome.
+The record contains the whole input script, including unused bytes.
+Use public test data. The hosted `schedule --replay` command can
+independently check the witness. A replay mismatch is possible when
+a run reaches VM-specific instruction or storage limits. The two
+interpreters count distinct instructions. Multi-run exploration and
+shrinking still use the hosted driver.
 
 The same task entry syntax works with `--eval-project` and
 `--eval-project-locked`. The VM admits up to 4,096 outstanding tasks

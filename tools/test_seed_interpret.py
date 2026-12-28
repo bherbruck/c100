@@ -563,6 +563,17 @@ async i32 main_job(){
     return len(programs)+1
 
 
+def trace(exe, src, name, *options):
+    # Reuse the public protocol, including byte ranges local to imported files.
+    flags = ["--trace", *options]
+    expected, err = run(ZERO, "run", src, "--async", name, *flags)
+    actual = command(["/bin/sh", "-c",
+                      'exec 3< "$3" 4< "$4" < "$2"; vm=$1; shift 4; exec "$vm" --eval-project "$@"',
+                      "trace", exe, src, src.parent, ROOT, name, *flags])
+    assert not err and expected == actual, (src, name, expected[-400:], actual[-400:])
+    return actual
+
+
 def asynchronous(folder, exe):
     # Includes three independent FIFO-model replays of 512 different
     # delay, cancellation, input and join order combinations.
@@ -586,6 +597,8 @@ def asynchronous(folder, exe):
             actual = command([exe, "--eval", *args], data, status)
             assert command([exe, "--eval", *args], data, status) == actual
         assert actual == (err if status else out), (src, name, actual, out, err)
+        for seed in ("0", "1", "18446744073709551615"):
+            trace(exe, src, name, "--seed", seed, "--input-hex", script.hex())
         count += 1
 
     for code, body in expressions.TRAPS:
@@ -620,6 +633,18 @@ def asynchronous(folder, exe):
     data = (ROOT / "examples/cancel.c100").read_bytes()
     assert command([exe, "--eval", "race", "--input-hex", "Ff"], data) == b"255\n"
     assert command([exe, "--eval", "race"], data) == b"-1\n"
+    race = ROOT / "examples/cancel.c100"
+    witness = folder / "race.json"
+    for options in ([], ["--steps", "1"], ["--seed", "3", "--input-hex", "Ff"]):
+        raw = trace(exe, race, "race", *options)
+        assert command([exe, "--eval", "race", "--trace", *options], data) == raw
+        witness.write_bytes(raw)
+        replay, err = run(ZERO, "schedule", race, "race", "--replay", witness)
+        assert not err and json.loads(replay)["reproduced"]
+    for bad in (["--seed"], ["--seed", "-1"], ["--seed", "18446744073709551616"],
+                ["--steps", "0"], ["--steps", "10001"], ["--steps", "2", "--steps", "3"],
+                ["--trace"], ["--seed", "1", "--seed", "2"], ["--input-hex", "ff0"]):
+        command([exe, "--eval", "race", "--trace", *bad], data, 2)
     for bad in (["--input-hex"], ["--input-hex", "x0"], ["--input-hex", "a"],
                 ["--input-hex", "00", "more"], ["--input-file"], ["--stdin"], ["1"]):
         command([exe, "--eval", "race", *bad], data, 2)
