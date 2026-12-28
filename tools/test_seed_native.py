@@ -190,6 +190,21 @@ i32 main(){auto f=positive;return apply(borrow_fn(f));}
 """
 
 
+HIGHER_ORDER = """module higher;
+type Map=fn(Op)->Op;
+type Op=fn(i32 n)->i32 #requires(n>0);
+type Invoke=fn(Map,fn(i32 x)->i32 #requires(x>0),i32)->i32;
+Op keep(Op f){return f;}
+i32 inc(i32 n)#requires(n>0){return n+1;}
+i32 apply(Map m,Op f,i32 x){return m(f)(x);}
+i32 main(){
+    Invoke invoke=apply;
+    fn(fn(i32 y)->i32 #requires(y>0))->Op echo=keep;
+    return invoke(echo,inc,41);
+}
+"""
+
+
 INLINE_FUNCS = """module inline;
 #pure i32 inc(i32 n){return n+1;}
 T apply<T>(fn(T)->T f,T n){return f(n);}
@@ -219,6 +234,8 @@ def fixtures():
             Op[2] a=[id,f];
             return a[1](42);
         }""", 42
+    yield "higher_order", HIGHER_ORDER, 42
+    yield "higher_guard", HIGHER_ORDER.replace("inc,41", "inc,0"), ("T0004", "#requires(n>0)")
     yield "inline_functions", INLINE_FUNCS, 42
     yield "inline_precondition", INLINE_FUNCS.replace("checked(positive,41)", "checked(positive,0)"), ("T0004", "#requires(n>0)")
     yield "lambda", (ROOT / "examples/seed_lambdas.c100").read_text(), 0

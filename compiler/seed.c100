@@ -1904,8 +1904,7 @@ bool samePredicate(i32 a, i32 b) {
     return a == b;
 }
 
-// Function aliases have data parameter and result types. A named
-// function may itself take or return one of those aliases. Nested slots
+// Thin function aliases can take and return other aliases. Nested slots
 // require exact flags, even when the outer slot permits weaker effects.
 bool sameSlot(i32 a, i32 b) { return slotMatch(a,b,false); }
 bool sameSignature(i32 a, i32 b) { return signatureMatch(a,b,false); }
@@ -1943,13 +1942,42 @@ bool sameTag(i32 a, i32 b, bool layout) {
     return true;
 }
 
+bool cachedSignature(i32 s) {
+    // A lambda also uses FN but reserves no layout cell.
+    return alias(s) || (callbackToken(s) && kind(io_get(ARITY,s+1))==INLINE_REF);
+}
+
 bool slotMatch(i32 a, i32 b, bool layout) {
     if (a == b) { return true; }
     if (a >= 0 || b >= 0) { return sameTag(a,b,layout); }
     if (callbackRef(a) != callbackRef(b)) { return false; }
     if (!layout && (io_get(LINK,-a-1) != io_get(LINK,-b-1) ||
         terminating(-a) != terminating(-b) || declaredBound(-a) != declaredBound(-b))) { return false; }
-    return signatureMatch(-a,-b,layout);
+    // Only type declarations have a reserved cell after their name.
+    // Keep separate equivalence classes for representation and semantic
+    // equality. Compare every child before publishing a match. This
+    // bounds work for repeated parameter types in a shared signature DAG.
+    if (!cachedSignature(-a) || !cachedSignature(-b)) {
+        return signatureMatch(-a,-b,layout);
+    }
+    i32 bank = LEFT;
+    if (layout) { bank = RIGHT; }
+    i32 x = -a + 2;
+    i32 y = -b + 2;
+    while (io_get(bank,x)>0) { x=io_get(bank,x); }
+    while (io_get(bank,y)>0) { y=io_get(bank,y); }
+    if (x == y) { return true; }
+    if (!signatureMatch(-a,-b,layout)) { return false; }
+    i32 n=io_get(bank,x);
+    i32 m=io_get(bank,y);
+    if (n <= m) {
+        set(bank,x,n+m);
+        set(bank,y,x);
+    } else {
+        set(bank,y,n+m);
+        set(bank,x,y);
+    }
+    return true;
 }
 
 bool signatureMatch(i32 a, i32 b, bool layout) {
@@ -2027,8 +2055,7 @@ type TypeTest = fn(i32) -> bool #pure;
 #pure bool dataType(i32 k) { return scalar(k) || recordType(k) || sequence(k) || tagged(k); }
 #pure bool slotType(i32 k) { return k < 0 || pointer(k) || dataType(k); }
 
-// Regular functions can return a named callback. A callback alias
-// restricts its result to a data type or void.
+// Ordinary functions and synchronous thin aliases can return named callbacks.
 i32 readResult(TypeTest accepts) {
     i32 t = at();
     i32 k = readType();
@@ -26764,6 +26791,9 @@ void callbackSignature(i32 s, bool check) {
     if (peek() != 41) {
         while (true) {
             i32 first = at();
+            if (inlineTagSlot(first)) {
+                i32 nested = resolveTagSlot(first,reg(SCOPE),0);
+            }
             i32 input = readType();
             if (interpreting()) { vmType(input,first); }
             if (asyncDecl(s) && (pointer(input) || sliceType(input) || callbackRef(input))) {
@@ -26772,7 +26802,7 @@ void callbackSignature(i32 s, bool check) {
             }
             // A thin callback may itself forward borrowed parameters.
             // Borrowed signatures stay first-order in this profile.
-            if (!dataType(input) && !(kind(begin) == FN && callbackRef(input))) { reject(400, first); }
+            if (!dataType(input) && !(kind(begin) == FN && input < 0)) { reject(400, first); }
             count = count + 1;
             if (count > 64) { exhausted(s,CAP_PARAMETERS_PER_FUNCTION,64,count); }
             if (peek() == ID) { advance(); }
@@ -26782,12 +26812,12 @@ void callbackSignature(i32 s, bool check) {
     }
     expect(41);
     expect(45062);
-    if (sliceKeyword(peek())) { reject(100, at()); }
+    if (sliceKeyword(peek()) || peek()==FN) { reject(100, at()); }
     if (kind(baseEnd(at()) + 1) == 91) { reject(100, baseEnd(at()) + 1); }
     i32 resultStart = at();
     i32 ty = readResult(slotType);
     if (interpreting() && ty != VOID) { vmType(ty,resultStart); }
-    if (ty < 0 && !callbackRef(ty)) { reject(400, resultStart); }
+    if (ty < 0 && !callbackRef(ty) && kind(begin)!=FN) { reject(400, resultStart); }
     i32 flags = promises();
     // A synchronous callback may require an already checked total
     // source. checkEffects enforces this for every conversion. This
@@ -26831,6 +26861,10 @@ void callbackSignature(i32 s, bool check) {
             skipGroup();
         }
         if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { fail(500, start(begin), finish(at() - 1)); }
+        // A named alias uses its signature keyword. Inline signatures reserve
+        // the corresponding synthetic cell in inlineSignature.
+        set(LEFT,s+2,-1);
+        set(RIGHT,s+2,-1);
         set(SYMBOL, s, ty);
         signatureInfo(s);
         set(ARITY, s, count);

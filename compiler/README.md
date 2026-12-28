@@ -72,7 +72,7 @@ still uses the broader C backend.
 - [Tagged values](#tagged-values), exhaustive two-arm matches and early error propagation.
 - [Explicit generic functions](#explicit-generic-functions) with checked concrete instances.
 - Named parameters, forward calls, mutual recursion and `void` functions.
-- Named thin function aliases with scalar, struct, array or slice parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals, [record fields and array elements](../docs/seed-callable-fields.md) can store, copy and reassign them.
+- Named thin function aliases with scalar, struct, array, slice or callback parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals, [record fields and array elements](../docs/seed-callable-fields.md) can store, copy and reassign them.
 - [Cooperative tasks](../docs/seed-async.md) with direct calls and named async callbacks, scoped spawning, checked suspension, typed results, cancellation, timers and byte input.
 - [Owned and borrowed scalars](../docs/seed-ownership.md), [structs and arrays](#whole-object-ownership) and [tagged values](../docs/seed-ownership.md#owned-options-and-results), including moves, mutable access and scoped arena storage.
 - [Borrowed synchronous callbacks](../docs/seed-borrowed.md) with first-order data signatures. Forward a `fn_ref` parameter directly or pass a local function slot or closure with `borrow_fn`.
@@ -625,6 +625,15 @@ i32 next(i32 n) #requires(n < 100) #ensures(result == n + 1) { return n + 1; }
 #pure i32 apply(Step step) { return step(41); }
 i32 main() { return apply(next); }
 ```
+
+Synchronous thin signatures can also take another thin function as
+an argument or return a named thin alias. For example, a function with
+type `fn(Step)->Step` can accept and return the guarded callback above.
+Nested parameters may use inline signatures. The inner positions
+require identical contracts, termination promises and effect bounds.
+The checker caches a pair of equal signatures only after checking
+all children. A separate layout comparison cannot establish semantic
+equality. A cyclic signature is rejected before the compiler emits it.
 
 Callback parameter names are optional. Contracts compare each predicate
 in source order, matching parameters by position and constants by their

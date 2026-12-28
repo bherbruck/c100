@@ -155,7 +155,30 @@ INVALID = [
 with tempfile.TemporaryDirectory(dir=BUILD) as directory:
     path = Path(directory) / "seed callbacks.c100"
     out = path.with_suffix(".out")
-    from test_seed_native import INLINE_FUNCS
+    from test_seed_native import HIGHER_ORDER, INLINE_FUNCS
+    path.write_text(HIGHER_ORDER)
+    compare(path, out, 42)
+    path.write_text(HIGHER_ORDER.replace("inc,41", "inc,0"))
+    compare(path, out, "T0004")
+    # These shared type graphs would require 2**30 leaf comparisons
+    # if signature checking unfolded both arguments on every visit.
+    dag = ("type A0=i32;type B0=i32;" + "".join(
+        f"type {p}{i+1}=fn({p}{i},{p}{i})->i32;" for p in "AB" for i in range(30))
+        + "void invoke(A30 a){B30 b=a;} i32 main(){return 0;}")
+    path.write_text("module callbacks; " + dag)
+    for cc in STAGES:
+        run(cc, "check", path, "--json")
+    reject(path, dag.replace("B0=i32", "B0=u32"), "E0400")
+    for code, decl in (
+        ("E0400", "type A=fn(A)->i32;"),
+        ("E0100", "type A=fn(fn(i32)->i32)->fn(i32)->i32;"),
+        ("E0600", "type Safe=fn(fn()->void)->void #noalloc;void invoke(fn()->void f){f();}"
+                  "void bad(){Safe g=invoke;}"),
+        ("E0400", BASE + PURE + "type Call=fn(Op)->Op;Op id(Safe f){return inc;}void bad(){Call g=id;}"),
+        ("E0400", BASE + "type Call=fn(Op)->Op;type P=fn(i32 n)->i32 #requires(n>0);"
+                  "Op id(P f){return inc;}void bad(){Call g=id;}"),
+    ):
+        reject(path, decl, code)
     path.write_text(INLINE_FUNCS)
     compare(path, out, 42)
     path.write_text(INLINE_FUNCS.replace("checked(positive,41)", "checked(positive,0)"))
