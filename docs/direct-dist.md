@@ -398,6 +398,20 @@ The runner reports full nonzero signed and unsigned results. It ignores
 `main` here and reports E0400 for missing or incompatible async entries.
 Use individual file commands for live input descriptors.
 
+From a checkout, run the shared project suite against the installed CLI.
+
+```sh
+python3 tools/test_async_project.py --standalone "$cli"
+```
+
+The installed suite runs the interpreter with an empty `PATH`, then
+selects `--opt 0` and `--opt 2` separately. The hosted `--stage`
+matrix requires the source-bootstrap installation. The suite checks
+that a missing lock prevents any test from starting, while a stale
+import rejects just the affected test. A returned 101 is a nonzero
+result, distinct from a runtime trap. Missing tools or malformed native
+result lines count as errors and make the command exit 2.
+
 Use a new directory for each lock set. Each file is an ordinary direct
 package lock named after the source with `.lock` appended. The planner
 orders separate write and verification passes. The launcher copies each
