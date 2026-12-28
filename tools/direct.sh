@@ -31,6 +31,7 @@ usage() {
         'c100 prove FILE --certificate-coverage --json [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certify NAME -o CERT [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME CERT [--root DIR] [--locked PIN] [--json]' \
+        'c100 watch --project DIR [--locked DIR] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 serve FILE --session NAME [--watch] [--require-cert FUNCTION CERT]' \
         'c100 client NAME COMMAND [ARG ...]' \
         'c100 live --project DIR [--locked PINS]' \
@@ -121,6 +122,24 @@ EOF
         source=$base/main.c100
         if [ "$project" = 62 ]; then entries=project; fi ;;
 
+    119|120|121)
+        directory "$3"
+        root=$path
+        shift 3
+        if [ "$pinarg" != 0 ]; then
+            directory "$2"
+            pins=$path
+            shift 2
+        fi
+        case $actions in
+            119) set -- status ;;
+            120) shift; set -- call "$@" ;;
+            121) shift; set -- step "$@" ;;
+        esac
+        if [ "$pinarg" != 0 ]; then
+            exec "$bin/c100-ir" --watch-project-locked "$@" < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins"
+        fi
+        exec "$bin/c100-ir" --watch-project "$@" < /dev/null 3< "$root" 4< "$bin/.." ;;
     54) shift; exec "$bin/c100-ir" --client "$@" ;;
     57) exec "$bin/c100-lsp" --mcp "$bin/c100-ir" "${2:-.}" "$bin/.." ;;
     51) if [ "$argc" = 2 ]; then exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "$2" "$bin/.."; fi
