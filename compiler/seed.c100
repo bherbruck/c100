@@ -6557,6 +6557,22 @@ i32 rangeExpr(i32 t, i32 depth) {
             i32 leaf=constantLeaf(a);
             if (leaf!=0) { return leaf; }
         }
+        // The normal continuation of a pure fn_ref parameter call can
+        // keep facts about unaliased scalar locals. Its result is fresh
+        // and unknown. Never infer totality or eliminate the call guard.
+        if (assertionsOnly() && kind(a)==ID && callbackRef(valueType(a)) &&
+            io_get(ARITY,io_get(LEFT,a))>0 && scalar(valueType(t))) {
+            i32 signature= -valueType(a);
+            if (declaredBound(signature)==0 && io_get(ARITY,signature-1)==0 &&
+                !asyncDecl(signature)) {
+                i32 arg=io_get(RIGHT,t);
+                while (arg!=0) {
+                    rangeRequire(scalar(valueType(arg)));
+                    arg=io_get(NEXT,arg);
+                }
+                return t;
+            }
+        }
         rangeRequire(loopCallee(a, t));
         return t;
     }
@@ -7127,15 +7143,22 @@ void confirmBindings(i32 token, i32 prior, i32 entry, i32 framed) {
                 p = reg(p);
             }
             rangeRequire(p != entry);
-            // A nested loop cannot change the enclosing progress measure.
+            // An inner loop may drain a single unsigned counter to zero.
+            // Require both the old positive snapshot and the actual exit
+            // bound. A break, untracked write or lossy join cannot supply
+            // that bound. Every backedge still checks strict progress.
             if (io_get(ARITY, write) > reg(LOOPS) + 1) {
                 i32 x = io_get(LEFT, reg(VARIANT));
                 if (kind(x) == 45) {
                     i32 y = io_get(RIGHT, x);
                     rangeRequire(kind(y) != ID || io_get(LEFT, y) != s);
                     x = io_get(LEFT, x);
+                    rangeRequire(kind(x) != ID || io_get(LEFT, x) != s);
+                } else {
+                    if (kind(x)==ID && io_get(LEFT,x)==s) {
+                        rangeRequire(ranged(0,reg(OLD_HI),true) && ranged(rangeAtom(x),0,false));
+                    }
                 }
-                rangeRequire(kind(x) != ID || io_get(LEFT, x) != s);
             }
         }
         write = io_get(RIGHT, write);

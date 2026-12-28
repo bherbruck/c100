@@ -121,3 +121,8 @@ does not matter. The compiler still verifies the function and emits
 the ordinary call. Signed locals initialized to a literal in this profile
 keep their exact value in a separate fact. The checker rejects a write
 to such a local before it can reuse a stale value.
+
+An assertion after a call through an effect-free scalar `fn_ref` parameter
+can still use an independent local value. The result of the call is unknown.
+This rule only applies on a normal continuation. The call still executes,
+its runtime guards stay in place and the rule provides no termination proof.

@@ -870,7 +870,9 @@ functions with postconditions. Use stage zero for more complex proofs.
 ### Nested loops and assignments
 
 Every nested loop must establish its own invariants and strict progress.
-It cannot assign either endpoint of an enclosing variant. The verifier
+A nested loop may write an enclosing unsigned counter when the outer
+snapshot is strictly positive and the current value is proved zero.
+For a difference measure both endpoints remain protected. The verifier
 scans for possible writes to unsigned variables, gives each such binding
 an unknown value at the loop head and retains facts about unchanged
 bindings. It checks every resolved assignment against the scan before

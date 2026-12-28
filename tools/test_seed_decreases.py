@@ -179,10 +179,21 @@ i32 main(){
 """)
     check(path, "E0700")
 
-    # A nested loop cannot write an enclosing variant.
-    path.write_text("module loops;#terminates void f(u32 n){while(n>0)#decreases(n){"
-                    "while(n>0)#decreases(n){n=n-1;}}}i32 main(){return 0;}")
-    check(path, "E0700", STAGES[1:])
+    # Inner and outer variants are checked on their respective backedges.
+    loop = ("module loops;#terminates void f(u32 n){while(n>0)#decreases(n){"
+            "while(n>0)#decreases(n){n=n-1;}}}i32 main(){f(17);return 42;}")
+    path.write_text(loop)
+    compare(path, out, 42)
+    path.write_text(loop.replace("n=n-1;", "n=n-1;continue;"))
+    compare(path, out, 42)
+    # No progress on the first edge, a bypass of the false condition, a
+    # nonzero exit, and an outer reassignment can all prevent termination.
+    for bad in (loop.replace("n=n-1;", "continue;"),
+                loop.replace("n=n-1;", "break;"),
+                loop.replace("decreases(n){while(n>0)", "decreases(n){while(n>1)"),
+                loop.replace("n=n-1;}", "n=n-1;}n=1;")):
+        path.write_text(bad)
+        check(path, "E0700")
     out.write_bytes(b"previous")
     run(STAGES[2], "build", path, "-o", out, status=1)
     assert out.read_bytes() == b"previous"

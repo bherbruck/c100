@@ -213,6 +213,16 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed assert ") as tmp:
     truth_tables(path)
     path.write_text(ORDERS)
     compare(path, exe, 42)
+    # A successful scalar callback cannot change an unrelated local.
+    # Neither its result nor success follows from a zero effect mask.
+    flow = ("module flow;type Op=fn_ref(i32)->i32 #effects();"
+            "i32 apply(Op f){i32 x=0;auto v=f(0);#prove(x==0);return v;}")
+    path.write_text(flow)
+    check(path)
+    path.write_text(flow.replace("x==0","v==0"))
+    check(path, "E0700")
+    path.write_text(flow.replace("x==0","x==1"))
+    check(path, "E0701")
     # A theorem can rely on reaching a guard's success continuation.
     # The emitted program must still trap on the other input.
     path.write_text(ORDERS.replace("checked(41,42)", "checked(42,42)"))
