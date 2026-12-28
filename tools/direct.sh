@@ -39,6 +39,8 @@ usage() {
         'c100 replay FILE CASE [--root DIR] [--locked PIN]' \
         'c100 replay --project DIR CASE [--locked DIR]' \
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
+        'c100 schedule FILE [--root DIR] [--locked PIN] NAME [--seed N] [--steps N] [--runs N] [--input-hex HEX] [--shrink] [--save FILE]' \
+        'c100 schedule FILE [--root DIR] [--locked PIN] NAME --replay FILE' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
         'c100 prove --project DIR --entry [--locked PINS] [--strict] [--timeout 0] --json' \
         'c100 prove --project DIR --certificate-coverage --json [--locked PINS]' \
@@ -521,7 +523,7 @@ if [ "$outarg" != 0 ]; then
     out=$selected
     case $out in */|*.c100) fail 'invalid output path' ;; esac
     [ ! -L "$out" ] || fail 'symlink output'
-    if [ "$1" = fuzz ]; then
+    if [ "$1" = fuzz ] || [ "$1" = schedule ]; then
         [ ! -e "$out" ] || fail 'case already exists'
     fi
     if [ -e "$out" ]; then
@@ -1657,6 +1659,7 @@ EOF
                 read -r recorded allowance words <<EOF
 $words
 EOF
+                case $recorded in -*|'') fail 'invalid saved case' ;; esac
                 if [ "$1" = replay ]; then
                     flags=4 runs=1 fuel=$allowance target=$recorded
                 else
@@ -1721,6 +1724,66 @@ EOF
             "$bin/c100-ir" --eval-project "$@" < "$source" 3< "$root" 4< "$bin/.."
         fi
         exit 0 ;;
+    '193 '*)
+        read -r op prefix replay <<EOF
+$actions
+EOF
+        shift "$prefix"
+        target=$1
+        shift
+        mode=--eval-project
+        if [ -n "$pin" ]; then mode=--eval-project-locked; fi
+        if [ "$replay" != 0 ]; then
+            prior=$2
+            [ -f "$prior" ] && [ ! -L "$prior" ] || fail 'invalid schedule file'
+            scratch
+            dd if="$prior" of="$work/input" iflag=nofollow,nonblock,fullblock conv=excl bs=2000001 count=1 status=none ||
+                fail 'cannot snapshot schedule'
+            # Validate the exact bytes used for comparison. Only fixed
+            # options, decimal numbers and lowercase hex may cross here.
+            { printf 'C100-SCHEDULE-1\n'; cat "$work/input"; } > "$work/frame"
+            words=$(case_words "$work/frame") || fail 'invalid schedule'
+            case $words in '--seed '*) ;; *) fail 'invalid schedule parameters' ;; esac
+            compile "$mode" "$target" --trace $words > "$work/actual" || exit "$?"
+            [ -s "$work/actual" ] || fail 'missing schedule'
+            status=0
+            cmp -s -- "$work/input" "$work/actual" || status=$?
+            case $status in
+                0) match=true ;;
+                1) match=false ;;
+                *) fail 'cannot compare schedules' ;;
+            esac
+            printf '{"reproduced":%s,"trace":' "$match"
+            cat "$work/actual"
+            printf '}\n'
+            exit "$status"
+        fi
+        if [ -z "$out" ]; then
+            compile "$mode" "$target" --schedule "$@"
+            exit 0
+        fi
+        # The planner admitted --save only at the end. Preserve the
+        # original word boundaries while dropping that final pair.
+        last=$(($#-2))
+        shift_count=$#
+        for word do
+            if [ "$last" = 0 ]; then break; fi
+            set -- "$@" "$word"
+            last=$((last-1))
+        done
+        shift "$shift_count"
+        scratch
+        status=0
+        compile "$mode" "$target" --schedule "$@" > "$work/report" || status=$?
+        [ "$status" -le 1 ] || exit "$status"
+        if [ ! -s "$work/report" ]; then exit "$status"; fi
+        IFS= read -r report < "$work/report" || fail 'incomplete schedule'
+        trace=${report#*'"trace":'}
+        [ "$trace" != "$report" ] || fail 'missing trace'
+        printf '%s\n' "${trace%\}}" > "$work/witness"
+        ln -T -- "$work/witness" "$out" || fail 'cannot publish schedule'
+        cat "$work/report"
+        exit "$status" ;;
     '33 '*)
         shift "${actions#33 }"
         if [ -n "$pin" ]; then

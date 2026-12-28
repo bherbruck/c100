@@ -9720,8 +9720,11 @@ i32 vmSelect() {
     if (vmExample(pos,s)) { return s; }
     if (asyncDecl(s)) {
         if (io_get(ARITY,s) != 0 || (ty != I32 && ty != U32)) { fail(0,0,0); }
-        if (traceFlag(pos,/* trace */ 27321203060)) { traceOptions(liveAfter(pos),s); }
-        else { vmScript(pos); }
+        if (traceFlag(pos,/* trace */ 27321203060)) { traceOptions(liveAfter(pos),false); }
+        else {
+            if (traceFlag(pos,/* schedule */ 57336981465215475)) { traceOptions(liveAfter(pos),true); }
+            else { vmScript(pos); }
+        }
         return s;
     }
     i32 p = firstType(s);
@@ -11483,7 +11486,89 @@ bool traceFlag(i32 pos,u64 name) {
     return vmByte(pos)==0;
 }
 
-void traceOptions(i32 pos,i32 s) {
+// Every trial starts with the same checked source and pristine VM banks.
+// A worker writes only four integer outcome fields before exiting. The
+// parent re-executes the chosen schedule once to produce the full record.
+const i32 TRACE_SERIES = 1450;
+const i32 TRACE_END = 1451;
+const i32 TRACE_RUNS = 1452;
+const i32 TRACE_SHRINK = 1453;
+
+struct TrialResult { i32 code; i32 lo; i32 hi; i32 steps; };
+
+TrialResult scheduleTrial(i32 s,i32 pc,u64 seed,i32 end) {
+    i32 status=io_lock(12,0,0);
+    if (status==0) {
+        jobSet(TRACE_END,end);
+        sampleWrite(TRACE_RNG,seed);
+        i32 unused=vmRun(s,pc,10000000,false);
+        liveEnd(2);
+    }
+    if (status!=1) { liveEnd(2); }
+    return TrialResult{code:liveRead(0),lo:liveRead(1),hi:liveRead(2),steps:liveRead(3)};
+}
+
+#pure bool sameTrial(TrialResult a,TrialResult b) {
+    return a.code==b.code && a.lo==b.lo && a.hi==b.hi;
+}
+
+void exploreTrials(i32 s,i32 pc) {
+    u64 seed=sampleRead(TRACE_RNG);
+    i32 end=jobGet(TRACE_END);
+    TrialResult kept=scheduleTrial(s,pc,seed,end);
+    i32 runs=1;
+    while (runs<jobGet(TRACE_RUNS) && kept.code==0) {
+        if (seed==WORD_LIMIT) { seed=0; }
+        else { seed=seed+1; }
+        kept=scheduleTrial(s,pc,seed,end);
+        runs=runs+1;
+    }
+    i32 reductions=0;
+    if (jobGet(TRACE_SHRINK)!=0 && kept.code!=0 && kept.code!=10) {
+        // Mirror tools/schedule.c100. Trim whole bytes, then simplify the
+        // seed high bit first, trying FIFO last. A seed reduction may not
+        // lengthen the dispatch sequence. Never shrink a resource limit.
+        i32 remove=65536;
+        while (remove>=2) {
+            if (end-jobGet(JOB_SCRIPT)>=remove) {
+                TrialResult shorter=scheduleTrial(s,pc,seed,end-remove);
+                if (sameTrial(kept,shorter)) {
+                    kept=shorter;
+                    end=end-remove;
+                    reductions=reductions+1;
+                }
+            }
+            remove=remove/2;
+        }
+        u64 bit=9223372036854775808;
+        while (seed!=0) {
+            if (bit==0 || (seed/bit)%2!=0) {
+                u64 candidate=0;
+                if (bit!=0) { candidate=seed-bit; }
+                TrialResult simpler=scheduleTrial(s,pc,candidate,end);
+                if (sameTrial(kept,simpler) && simpler.steps<=kept.steps) {
+                    kept=simpler;
+                    seed=candidate;
+                    reductions=reductions+1;
+                }
+            }
+            if (bit==0) { break; }
+            bit=bit/2;
+        }
+    }
+    sampleWrite(TRACE_RNG,seed);
+    jobSet(TRACE_END,end);
+    jobSet(TRACE_SERIES,2);
+    liveSend(0,kept.code);
+    liveSend(1,kept.lo);
+    liveSend(2,kept.hi);
+    liveSend(3,kept.steps);
+    /* {"runs": */ irText(32804612024865147); irNum(runs);
+    /* ,"reductions": */ irText2(7631789022330523948,15642457967); irNum(reductions);
+    /* ,"trace": */ irText(4198928383207084332);
+}
+
+void traceOptions(i32 pos,bool series) {
     u64 seed=0;
     u64 steps=10000;
     bool seeded=false;
@@ -11493,23 +11578,51 @@ void traceOptions(i32 pos,i32 s) {
         if (!seeded && traceFlag(pos,/* seed */ 211383027)) {
             seed=campaignNumber(next);
             seeded=true;
-        } else {
-            if (!bounded && traceFlag(pos,/* steps */ 31106628211)) {
-                steps=campaignNumber(next);
-                if (steps<1 || steps>10000) { fail(0,0,0); }
-                bounded=true;
-            } else {
-                vmScript(pos);
-                break;
-            }
+            pos=liveAfter(next);
+            continue;
         }
-        pos=liveAfter(next);
+        if (!bounded && traceFlag(pos,/* steps */ 31106628211)) {
+            steps=campaignNumber(next);
+            if (steps<1 || steps>10000) { fail(0,0,0); }
+            bounded=true;
+            pos=liveAfter(next);
+            continue;
+        }
+        if (series && jobGet(TRACE_RUNS)==0 && traceFlag(pos,/* runs */ 242989810)) {
+            u64 runs=campaignNumber(next);
+            if (runs<1 || runs>1000) { fail(0,0,0); }
+            jobSet(TRACE_RUNS,cast<i32>(runs));
+            pos=liveAfter(next);
+            continue;
+        }
+        if (series && jobGet(TRACE_SHRINK)==0 && traceFlag(pos,/* shrink */ 3706241987699)) {
+            jobSet(TRACE_SHRINK,1);
+            pos=next;
+            continue;
+        }
+        if (jobGet(JOB_SCRIPT)==0 && traceFlag(pos,/* input-hex */ 8704228204258015081)) {
+            jobSet(JOB_SCRIPT,next);
+            while (vmByte(next)!=0) {
+                i32 high=vmHex(vmByte(next));
+                i32 low=vmHex(vmByte(next+1));
+                next=next+2;
+            }
+            jobSet(TRACE_END,next);
+            pos=liveAfter(next);
+            continue;
+        }
+        fail(0,0,0);
     }
-    // Enable the isolated exit channel only after validating every option.
     if (io_lock(22,0,0)!=1) { fail(0,0,0); }
     traceSlots();
     sampleWrite(TRACE_RNG,seed);
     jobSet(TRACE_LIMIT,cast<i32>(steps));
+    if (series) { jobSet(TRACE_SERIES,1); }
+}
+
+void traceHeader(i32 s) {
+    u64 seed=sampleRead(TRACE_RNG);
+    u64 steps=cast<u64>(jobGet(TRACE_LIMIT));
     /* {"schema":1,"executor":1,"revision": */ irText4(2505047228301496699,8486918900876515514,8233901232056219636,4198968380091956069); graphRevision();
     /* ,"target":"x86_64-pc-linux-gnu","abi":4,"function":" */ irText6(2515708164444066092,3272105902586335546,3310664105543299568,7621644260044797799,7196144389986262306,151535805527284);
     i32 p=start(s);
@@ -11518,7 +11631,7 @@ void traceOptions(i32 pos,i32 s) {
     /* ,"budget": */ irText2(2515708160727617836,58); irMagnitude(steps);
     /* ,"fuel":10000000,"input":" */ irText3(3563626476949049644,2474940763726420016,19396584730802025);
     p=jobGet(JOB_SCRIPT);
-    while (p!=0 && vmByte(p)>0) { jsonHex(vmHex(vmByte(p))); p=p+1; }
+    while (p!=0 && p<jobGet(TRACE_END)) { jsonHex(vmHex(vmByte(p))); p=p+1; }
     /* ","schedule":[ */ irText2(8487481300706956834,24549831404);
 }
 
@@ -11552,6 +11665,7 @@ i32 traceChoice() {
 }
 
 void traceEvent(i32 job,u64 event) {
+    if (jobGet(TRACE_SERIES)==1) { jobSet(JOB_ACTIVE,0); return; }
     if (jobGet(TRACE_COUNT)>1) { irByte(44); }
     /* {"task": */ irText(32804338447225211); irNum(jobGet(job+JOB_SERIAL));
     /* ,"slot": */ irText(32804646634180908); irNum(jobGet(job+JOB_SLOT));
@@ -11565,6 +11679,16 @@ void traceEvent(i32 job,u64 event) {
 }
 
 void traceFinish(bool done,i32 trap,i32 lo,i32 hi) {
+    i32 series=jobGet(TRACE_SERIES);
+    i32 code=trap;
+    if (!done && trap==0) { code=10; }
+    if (series==1) {
+        liveSend(0,code); liveSend(1,lo); liveSend(2,hi);
+        liveSend(3,jobGet(TRACE_COUNT));
+        liveEnd(0);
+    }
+    if (series==2 && (code!=liveRead(0) || lo!=liveRead(1) || hi!=liveRead(2) ||
+        jobGet(TRACE_COUNT)!=liveRead(3))) { liveEnd(2); }
     if (trap!=0 && jobGet(JOB_ACTIVE)!=0) { traceEvent(jobGet(JOB_ACTIVE),/* trap */ 236484980); }
     /* ],"status":" */ irText2(8353001996582164061,564514);
     if (done) { /* complete */ irText(57371618252126179); }
@@ -11584,8 +11708,11 @@ void traceFinish(bool done,i32 trap,i32 lo,i32 hi) {
         if (value.negative) { irByte(45); }
         irMagnitude(value.size);
     }
-    irByte(125); irByte(10);
+    irByte(125);
+    if (series==2) { irByte(125); }
+    irByte(10);
     if (io_finish()!=0) { liveEnd(2); }
+    if (series==2 && !done) { liveEnd(1); }
     liveEnd(0);
 }
 
@@ -11753,6 +11880,7 @@ i32 jobInput(i32 job, i32 sp, i32 t) {
     bool present=jobGet(job+JOB_CANCEL)==0;
     if (decoded) { present=present && pos<io_async(-2,-2); }
     else { present=present && pos!=0 && vmByte(pos)!=0; }
+    if (jobGet(TRACE_LIMIT)>0 && pos>=jobGet(TRACE_END)) { present=false; }
     if (sp+2 > VM_HEAP) { reject(-10,t); }
     i32 value = 0;
     if (present) {
@@ -12391,6 +12519,8 @@ void vmExecute() {
     if (asyncDecl(entry)) { vmEmit(VM_START,entry,entry); }
     vmEmit(VM_DONE,0,entry);
     set(VM_OP,0,-1);
+    if (jobGet(TRACE_SERIES)==1) { exploreTrials(entry,pc); }
+    if (jobGet(TRACE_LIMIT)>0) { traceHeader(entry); }
     i32 resultCode = vmRun(entry,pc,10000000,false);
 }
 

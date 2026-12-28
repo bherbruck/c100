@@ -12,6 +12,8 @@ i32 io_write(i32 byte) { return -1; }
 i32 io_number(i32 value) { return -1; }
 i32 io_finish() { return 0; }
 
+const i32 SCHEDULE = 193;
+const i32 SCHEDULE_REPLAY = 194;
 const i32 TOOLCHAIN = 149;
 const i32 CHECK = 1;
 const i32 LOCK = 2;
@@ -208,6 +210,9 @@ i32 keyword(i32 start, i32 end) {
     if (size == 6 && a == 45045106 && b == 115111110) { return JSON; }
     // live
     if (size == 4 && a == 108105118 && b == 101000000) { return LIVE; }
+    // schedule, --replay
+    if (size == 8 && a == 115099104 && b == 101100117 && c == 108101000) { return SCHEDULE; }
+    if (size == 8 && a == 45045114 && b == 101112108 && c == 97121000) { return SCHEDULE_REPLAY; }
     // eval
     if (size == 4 && a == 101118097 && b == 108000000) { return EVAL; }
     // interpret
@@ -881,7 +886,7 @@ i32 streamPlan(i32 command, i32 cursor) {
     i32 root = 0;
     i32 pin = 0;
     i32 prefix = 2;
-    if (command == DOCUMENT || command == EVAL || command == INTERPRET || command == C_HEADER) {
+    if (command == DOCUMENT || command == SCHEDULE || command == EVAL || command == INTERPRET || command == C_HEADER) {
         while (io_read(end+1) > 0) {
             i32 next = limit(end+1);
             if (next < 0) { return 2; }
@@ -897,6 +902,38 @@ i32 streamPlan(i32 command, i32 cursor) {
             }
         }
         prefix = count;
+    }
+    if (command == SCHEDULE) {
+        // Only the final pair may select a witness. Replay supplies
+        // all schedule parameters, so it excludes other trial options.
+        i32 entry=end+1;
+        end=limit(entry);
+        if (end<0 || !taskName(entry,end)) { return 2; }
+        count=count+1;
+        i32 save=0;
+        i32 replay=0;
+        while (io_read(end+1)>0) {
+            i32 arg=end+1;
+            end=limit(arg);
+            count=count+1;
+            if (end<0 || end-entry>=32757 || count-prefix>16) { return 2; }
+            i32 key=keyword(arg,end);
+            if (key==SAVE_CASE || key==SCHEDULE_REPLAY) {
+                end=limit(end+1);
+                count=count+1;
+                if (end<0) { return 2; }
+                if (key==SAVE_CASE) { save=count; }
+                else {
+                    if (count!=prefix+3) { return 2; }
+                    replay=count;
+                }
+                break;
+            }
+        }
+        if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
+        send(count); send(root); send(pin); send(save);
+        send(SCHEDULE); send(prefix); send(replay);
+        return io_finish();
     }
     if (command == EVAL) {
         // File, name and up to 64 scalar inputs. Only the compiler
@@ -2912,7 +2949,7 @@ i32 commandPlan() {
         if (command==TEST && next>0 && keyword(end+1,next)==MANIFEST) { return manifestPlan(next+1); }
         if (next>0 && keyword(end+1,next)==PROJECT) { return projectPlan(command,next+1); }
     }
-    if (command == DOCUMENT || command == FORMAT || command == INDEX || command == LIVE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
+    if (command == DOCUMENT || command == FORMAT || command == INDEX || command == LIVE || command == SCHEDULE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
     if (command == DIST) { return distributionPlan(end); }
     if (command == SELF_REBUILD) { return rebuildPlan(end); }
     if (command == TEST) { return testPlan(end); }
