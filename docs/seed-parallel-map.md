@@ -66,7 +66,9 @@ Lengths must match. A bounds violation raises T0006, including an invalid
 worker count for an empty batch. Allocation or thread startup failure
 raises T0007. The compiler-generated C11 adapter copies values through
 64-bit cells without changing signed bits, floating zeros or NaN payloads.
-Each thread has its own depth counter and trap destination. After joining,
+Each job starts with the caller's depth and an independent trap destination.
+Worker entry at depth 511 is allowed and at depth 512 traps with T0011.
+An empty batch never enters the worker. After joining,
 the caller propagates the trap and source span of the lowest failing index.
 It copies the staged results to the output only when the entire batch succeeds.
 

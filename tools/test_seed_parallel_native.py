@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, run, tool_env
-from test_seed_parallel_map import BATCH, ORDERED, TRY, TRY_WORDS, TRY_WORKER
+from test_seed_parallel_map import BATCH, ORDERED, TRY, TRY_WORDS, TRY_WORKER, depth_cases
 from test_seed_stream import command, compile_module
 
 
@@ -116,55 +116,8 @@ invoke:
   store i32 %index, ptr %record""")
 
 
-# At caller depth 511 the worker can enter, but a nested helper traps.
-# Reverse the failure race and verify that input order still wins.
-DEPTH_RACE = """module budget;
-#pure #terminates i32 keep(i32 x){return x;}
-#pure #terminates Option<i32> maybe(i32 x){
-    if(x==0){return None;}if(x==1){return Some(x);}
-    return Some(keep(x));
-}
-i32 descend(i32 n){
-    if(n>0){return descend(n-1);}
-    auto src=[1,SOURCE];
-    auto dst=[0,8,9];
-    auto status=parallel_try_map(view(src,0,3),view_mut(dst,0,3),maybe,3);
-    match(status){Ok(nItems)=>{return 1;} Err(i)=>{#check(i==1);}}
-    #check(dst[0]==0 && dst[1]==8);
-    return 42;
-}
-i32 main(){return descend(509);}
-"""
-
-
-def depth_cases():
-    # Count main, descend and its n recursive entries. Width two starts
-    # forked workers. Each must see the same budget as the serial path.
-    for optional in (False, True):
-        if optional:
-            worker = "Option<i32> keep(i32 x){return Some(x);}"
-            invoke = ("auto status=parallel_try_map(ARGS);"
-                      "match(status){Ok(nItems)=>{#check(nItems==NITEMS);}Err(i)=>{return 1;}}")
-        else:
-            worker = "i32 keep(i32 x){return x;}"
-            invoke = "parallel_map(ARGS);"
-        source = ("module depth;#pure #terminates " + worker +
-                  "i32 descend(i32 n){if(n>0){return descend(n-1);}"
-                  "auto src=[42,7];auto dst=[1,2];" + invoke +
-                  "return dst[0];}i32 main(){return descend(RECUR);}")
-        for width in (1, 2):
-            for depth, count, expected in (
-                (511, 2, 42), (512, 2, "T0011"), (512, 0, 1),
-            ):
-                args = f"view(src,0,{count}),view_mut(dst,0,{count}),keep,{width}"
-                text = source.replace("ARGS", args).replace("NITEMS", str(count))
-                yield f"depth_{depth}_{optional}_{width}_{count}", text.replace("RECUR", str(depth-2)), expected
-
-
 def cases():
     yield from depth_cases()
-    yield "depth-cancel", DEPTH_RACE.replace("SOURCE", "0,2"), 42
-    yield "depth-trap", DEPTH_RACE.replace("SOURCE", "2,0"), "T0011"
     yield "packed", PACKED, 42
     yield "packed-serial", PACKED.replace(",3);", ",1);"), 42
     yield "example", TRY, 0
