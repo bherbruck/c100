@@ -2135,6 +2135,235 @@ i32 watchPlan(i32 cursor) {
     return io_finish();
 }
 
+// --navigation is a separate private normalizer, never an argv source.
+// The immutable stream is scanned as one object with one event array.
+// Banks 0 and 1 retain raw value spans, 26 slots per record at most
+// (260026 cells per bank). Banks 2..5 hold up to 2 MB of compact JSON
+// plus the frame. The compact grammar checks it before any output.
+const i32 SCHEDULE_SIZE=260026;
+const i32 SCHEDULE_COUNT=260027;
+
+i32 scheduleRead(i32 p) {
+    if (io_mode()!=85) { return io_read(p); }
+    if (p<0 || p>=io_get(0,SCHEDULE_SIZE)) { return -1; }
+    return io_get(2+p/524288,p%524288);
+}
+
+bool scheduleHex(i32 p,i32 end) {
+    while (p<end) {
+        i32 c=scheduleRead(p);
+        if (!caseDigit(c) && (c<97 || c>102)) { return false; }
+        p=p+1;
+    }
+    return true;
+}
+
+// Only literal ASCII and its equivalent JSON Unicode escapes can
+// occur in these keys and values. Reject control and quoting escapes
+// rather than letting decoded bytes introduce JSON delimiters.
+i32 traceCharacter(i32 p) {
+    i32 c=io_read(p);
+    if (c==92) {
+        if (io_read(p+1)!=117 || io_read(p+2)!=48 || io_read(p+3)!=48) { return -1; }
+        c=0;
+        i32 i=4;
+        while (i<6) {
+            i32 d=io_read(p+i);
+            if (d>=65 && d<=70) { d=d+32; }
+            if (d>=97 && d<=102) { d=d-39; }
+            else { if (!caseDigit(d)) { return -1; } }
+            c=c*16+d-48;
+            i=i+1;
+        }
+    }
+    if (c==45 || c==46 || c==95 || caseDigit(c) || (c>=65 && c<=90) || (c>=97 && c<=122)) { return c; }
+    return -1;
+}
+
+i32 traceStringEnd(i32 p) {
+    if (io_read(p)!=34) { return -1; }
+    p=p+1;
+    while (io_read(p)!=34) {
+        if (traceCharacter(p)<0) { return -1; }
+        if (io_read(p)==92) { p=p+6; } else { p=p+1; }
+    }
+    return p+1;
+}
+
+// Each nonempty field name occupies at most nine seven-bit characters.
+u64 traceKey(i32 i) {
+    if (i==1) { /* schema */ return 3362367615475; }
+    if (i==2) { /* executor */ return 64668495198649445; }
+    if (i==3) { /* revision */ return 62416316903830258; }
+    if (i==4) { /* target */ return 4013059518708; }
+    if (i==5) { /* abi */ return 1732961; }
+    if (i==6) { /* function */ return 62416317159553766; }
+    if (i==7) { /* seed */ return 211383027; }
+    if (i==8) { /* budget */ return 4013059291874; }
+    if (i==9) { /* fuel */ return 228162278; }
+    if (i==10) { /* input */ return 31385728873; }
+    if (i==11) { /* schedule */ return 57336981465215475; }
+    if (i==12) { /* status */ return 3983021734515; }
+    if (i==13) { /* steps */ return 31106628211; }
+    if (i==14) { /* clock */ return 28932044387; }
+    if (i==15) { /* trap */ return 236484980; }
+    if (i==16) { /* start */ return 31379192435; }
+    if (i==17) { /* end */ return 1652581; }
+    if (i==18) { /* value */ return 27359129846; }
+    if (i==19) { /* task */ return 226291956; }
+    if (i==20) { /* slot */ return 245102195; }
+    if (i==21) { /* clock */ return 28932044387; }
+    if (i==22) { /* choice */ return 3497130718307; }
+    if (i==23) { /* nextReady */ return 8775693977033519854; }
+    if (i==24) { /* read */ return 211317490; }
+    if (i==25) { /* cancel */ return 3738173157603; }
+    if (i==26) { /* event */ return 31370869605; }
+    return 0;
+}
+
+i32 traceRank(i32 p,i32 end,i32 row) {
+    u64 name=0;
+    u64 scale=1;
+    i32 i=0;
+    while (p<end) {
+        if (i==9) { return 0; }
+        name=name+cast<u64>(traceCharacter(p))*scale;
+        scale=scale*128;
+        i=i+1;
+        if (io_read(p)==92) { p=p+6; } else { p=p+1; }
+    }
+    i=1;
+    i32 last=18;
+    if (row!=0) { i=19; last=26; }
+    while (i<=last) {
+        if (traceKey(i)==name) { return i; }
+        i=i+1;
+    }
+    return 0;
+}
+
+i32 traceArray(i32 p) {
+    if (io_read(p)!=91) { return -1; }
+    p=skipSpace(p+1);
+    i32 row=0;
+    if (io_read(p)!=93) {
+        while (true) {
+            if (row==10000) { return -1; }
+            row=row+1;
+            p=traceObject(p,row);
+            if (p<0) { return -1; }
+            p=skipSpace(p);
+            if (io_read(p)!=44) { break; }
+            p=skipSpace(p+1);
+        }
+    }
+    if (io_read(p)!=93) { return -1; }
+    i32 ignored=io_set(0,SCHEDULE_COUNT,row);
+    return p+1;
+}
+
+i32 traceObject(i32 p,i32 row) {
+    if (io_read(p)!=123) { return -1; }
+    p=skipSpace(p+1);
+    while (true) {
+        i32 end=traceStringEnd(p);
+        if (end<0) { return -1; }
+        i32 key=traceRank(p+1,end-1,row);
+        // Keys 1..18 belong to the root. Keys 19..26 belong to events.
+        i32 slot=row*26+key-1;
+        if (key==0 || io_get(0,slot)!=0) { return -1; }
+        p=skipSpace(end);
+        if (io_read(p)!=58) { return -1; }
+        p=skipSpace(p+1);
+        i32 ignored=io_set(0,slot,p);
+        if (key==11) {
+            p=traceArray(p);
+        } else {
+            if (io_read(p)==34) { p=traceStringEnd(p); }
+            else {
+                if (io_read(p)==45) { p=p+1; }
+                if (!caseDigit(io_read(p))) { return -1; }
+                p=endDigits(p);
+            }
+        }
+        if (p<0) { return -1; }
+        ignored=io_set(1,slot,p);
+        p=skipSpace(p);
+        if (io_read(p)==125) { return p+1; }
+        if (io_read(p)!=44) { return -1; }
+        p=skipSpace(p+1);
+    }
+    return -1;
+}
+
+// Removing whitespace and decoding escapes cannot grow the stream,
+// apart from the optional final LF. Keep an explicit output bound.
+i32 traceAppend(i32 p,i32 c) {
+    if (p<0 || p>=2000016) { return -1; }
+    i32 ignored=io_set(2+p/524288,p%524288,c);
+    return p+1;
+}
+
+i32 traceRecord(i32 p,i32 row) {
+    p=traceAppend(p,123);
+    i32 i=1;
+    i32 last=18;
+    if (row!=0) { i=19; last=26; }
+    bool comma=false;
+    while (p>=0 && i<=last) {
+        i32 slot=row*26+i-1;
+        i32 pos=io_get(0,slot);
+        if (pos!=0) {
+            if (comma) { p=traceAppend(p,44); }
+            comma=true;
+            p=traceAppend(p,34);
+            u64 name=traceKey(i);
+            while (name!=0) {
+                p=traceAppend(p,cast<i32>(name%128));
+                name=name/128;
+            }
+            p=traceAppend(traceAppend(p,34),58);
+            if (i==11) {
+                p=traceAppend(p,91);
+                i32 j=1;
+                while (p>=0 && j<=io_get(0,SCHEDULE_COUNT)) {
+                    if (j!=1) { p=traceAppend(p,44); }
+                    p=traceRecord(p,j);
+                    j=j+1;
+                }
+                p=traceAppend(p,93);
+            } else {
+                i32 end=io_get(1,slot);
+                while (p>=0 && pos<end) {
+                    if (io_read(pos)==92) {
+                        p=traceAppend(p,traceCharacter(pos));
+                        pos=pos+6;
+                    } else {
+                        p=traceAppend(p,io_read(pos));
+                        pos=pos+1;
+                    }
+                }
+            }
+        }
+        i=i+1;
+    }
+    return traceAppend(p,125);
+}
+
+i32 normalizeSchedule() {
+    if (io_read(2000016)!= -1) { return 2; }
+    i32 p=16;
+    if (io_read(p)==239 && io_read(p+1)==187 && io_read(p+2)==191) { p=p+3; }
+    p=traceObject(skipSpace(p),0);
+    if (p<0 || io_read(skipSpace(p))!= -1) { return 2; }
+    i32 start=0;
+    while (start<16) { start=traceAppend(start,io_read(start)); }
+    i32 size=traceAppend(traceRecord(start,0),10);
+    if (size<0) { return 2; }
+    i32 ignored=io_set(0,SCHEDULE_SIZE,size);
+    return scheduleWords();
+}
+
 // C100-SCHEDULE-1 LF + the compact, ordered JSON emitted by run --trace.
 // Read through the final LF before returning any words. Only the seed,
 // budget and lowercase script enter argv. The adapter must compare the
@@ -2142,7 +2371,7 @@ i32 watchPlan(i32 cursor) {
 i32 scheduleText(i32 p,u64 word) {
     if (p<0) { return -1; }
     while (word!=0) {
-        if (io_read(p)!=cast<i32>(word%128)) { return -1; }
+        if (scheduleRead(p)!=cast<i32>(word%128)) { return -1; }
         p=p+1;
         word=word/128;
     }
@@ -2150,11 +2379,11 @@ i32 scheduleText(i32 p,u64 word) {
 }
 
 i32 scheduleNumber(i32 p,u64 maximum) {
-    if (p<0 || !caseDigit(io_read(p))) { return -1; }
-    if (io_read(p)==48) { return p+1; }
+    if (p<0 || !caseDigit(scheduleRead(p))) { return -1; }
+    if (scheduleRead(p)==48) { return p+1; }
     u64 n=0;
-    while (caseDigit(io_read(p))) {
-        u64 d=cast<u64>(io_read(p)-48);
+    while (caseDigit(scheduleRead(p))) {
+        u64 d=cast<u64>(scheduleRead(p)-48);
         if (n>(maximum-d)/10) { return -1; }
         n=10*n+d;
         p=p+1;
@@ -2212,19 +2441,19 @@ bool scheduleTrailer(i32 p) {
     if (done) {
         /* ,"value": */ p=scheduleText(p,4198929004599546156);
         if (p<0) { return false; }
-        if (io_read(p)==45) {
-            if (io_read(p+1)==48) { return false; }
+        if (scheduleRead(p)==45) {
+            if (scheduleRead(p+1)==48) { return false; }
             p=scheduleNumber(p+1,2147483648);
         } else {
             p=scheduleNumber(p,4294967295);
         }
     } else {
-        if (!bounded || io_read(p)!=125) {
+        if (!bounded || scheduleRead(p)!=125) {
             /* ,"trap":"T */ p=scheduleText(p,2482762702739280172); p=scheduleText(p,84);
             if (p<0) { return false; }
             i32 i=0;
             while (i<4) {
-                if (!caseDigit(io_read(p))) { return false; }
+                if (!caseDigit(scheduleRead(p))) { return false; }
                 p=p+1;
                 i=i+1;
             }
@@ -2235,57 +2464,81 @@ bool scheduleTrailer(i32 p) {
         }
     }
     /* }\n */ p=scheduleText(p,1405);
-    return p>=0 && io_read(p)== -1;
+    return p>=0 && scheduleRead(p)== -1;
 }
 
 void scheduleCopy(i32 p,i32 end) {
-    while (p<end) { put(io_read(p)); p=p+1; }
+    while (p<end) { put(scheduleRead(p)); p=p+1; }
 }
 
 i32 scheduleWords() {
     i32 p=0;
     /* C100-SCHEDULE-1\n */ p=scheduleText(p,5012803918418942147); p=scheduleText(p,45676317846212);
-    if (p<0 || io_read(p+2000000)!= -1) { return 2; }
-    /* {"schema":1,"executor":1,"revision":"r */ p=scheduleText(p,2505047228301496699); p=scheduleText(p,8486918900876515514); p=scheduleText(p,8233901232056219636); p=scheduleText(p,4198968380091956069); p=scheduleText(p,14626);
-    if (p<0 || !policyHex(p,p+16,16,false)) { return 2; }
+    if (p<0 || scheduleRead(p+2000000)!= -1) { return 2; }
+    /* {"schema": */ p=scheduleText(p,2505047228301496699); p=scheduleText(p,58);
+    p=scheduleWord(p);
+    /* ,"executor": */ p=scheduleText(p,8064213133228069164); p=scheduleText(p,954738);
+    p=scheduleWord(p);
+    /* ,"revision":"r */ p=scheduleText(p,8058012098329612588); p=scheduleText(p,30673899886);
+    if (p<0 || !scheduleHex(p,p+16)) { return 2; }
     p=p+16;
-    /* ","target":"x86_64-pc-linux-gnu","abi":4,"function":" */ p=scheduleText(p,8415995795778082338); p=scheduleText(p,3777813872586038562); p=scheduleText(p,8713263851077433389); p=scheduleText(p,7116401415982658477); p=scheduleText(p,7992650269618770281); p=scheduleText(p,19396583107492451);
+    /* ","target":" */ p=scheduleText(p,8415995795778082338); p=scheduleText(p,564514);
+    if (p<0) { return 2; }
+    i32 target=p;
+    while (scheduleRead(p)!=34) {
+        i32 c=scheduleRead(p);
+        if (p-target>=255 || (c!=45 && c!=46 && c!=95 && (c<65 || c>90) &&
+            (c<97 || c>122) && !caseDigit(c))) { return 2; }
+        p=p+1;
+    }
+    if (p==target) { return 2; }
+    /* ","abi": */ p=scheduleText(p,32804265163003426);
+    p=scheduleWord(p);
+    /* ,"function":" */ p=scheduleText(p,8058016288103567660); p=scheduleText(p,72257902);
     if (p<0) { return 2; }
     i32 name=p;
-    while (io_read(p)>0 && io_read(p)!=34) { p=p+1; }
-    if (!taskName(name,p)) { return 2; }
+    while (scheduleRead(p)!=34) {
+        i32 c=scheduleRead(p);
+        if (c!=95 && (c<65 || c>90) && (c<97 || c>122) && (p==name || !caseDigit(c))) { return 2; }
+        p=p+1;
+    }
+    if (p==name) { return 2; }
     /* ","seed": */ p=scheduleText(p,4198924054954546722);
     i32 seed=p;
     i32 seedEnd=scheduleWord(p);
     p=seedEnd;
     /* ,"budget": */ p=scheduleText(p,2515708160727617836); p=scheduleText(p,58);
-    if (p<0 || io_read(p)==48) { return 2; }
+    if (p<0 || scheduleRead(p)==48) { return 2; }
     i32 budget=p;
     i32 budgetEnd=scheduleNumber(p,10000);
     p=budgetEnd;
     /* ,"fuel":10000000,"input":" */ p=scheduleText(p,3563626476949049644); p=scheduleText(p,2474940763726420016); p=scheduleText(p,19396584730802025);
     if (p<0) { return 2; }
     i32 scriptStart=p;
-    while (io_read(p)>0 && io_read(p)!=34) {
+    while (scheduleRead(p)>0 && scheduleRead(p)!=34) {
         if (p-scriptStart>=65536) { return 2; }
         p=p+1;
     }
     i32 size=p-scriptStart;
-    if (size%2!=0 || !policyHex(scriptStart,p,size,false)) { return 2; }
+    if (size%2!=0 || !scheduleHex(scriptStart,p)) { return 2; }
     /* ","schedule":[ */ p=scheduleText(p,8487481300706956834); p=scheduleText(p,24549831404);
     if (p<0) { return 2; }
-    if (io_read(p)!=93) {
+    if (scheduleRead(p)!=93) {
         i32 count=0;
         while (true) {
             if (count>=10000) { return 2; }
             p=scheduleEvent(p);
             if (p<0) { return 2; }
             count=count+1;
-            if (io_read(p)!=44) { break; }
+            if (scheduleRead(p)!=44) { break; }
             p=p+1;
         }
     }
     if (!scheduleTrailer(p)) { return 2; }
+    if (io_mode()==85) {
+        scheduleCopy(16,io_get(0,SCHEDULE_SIZE));
+        return io_finish();
+    }
     /* --seed  */ lit(144200787875501);
     scheduleCopy(seed,seedEnd);
     /*  --steps  */ lit(2371078336780392096);
@@ -3418,6 +3671,7 @@ i32 commandPlan() {
 i32 main() {
     if (io_mode()==89) { return discover(true); }
     if (io_mode()==81) { return llvmVersion(); }
+    if (io_mode()==85) { return normalizeSchedule(); }
     if (io_mode()==82) {
         if (io_read(0)==67) { return scheduleWords(); }
         return witnessWords();
