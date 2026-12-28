@@ -86,6 +86,7 @@
 - docs/0.11.md
 - docs/0.12.md
 - docs/0.13.md
+- docs/0.14.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -238,6 +239,7 @@
 - tools/schedule.py
 - tools/service.py
 - tools/test.py
+- tools/test_aarch64.py
 - tools/test_abi.py
 - tools/test_accept.py
 - tools/test_async.py
@@ -304,6 +306,7 @@
 - tools/test_stdin.py
 - tools/test_stream.py
 - tools/test_syntax.py
+- tools/test_target.py
 - tools/test_url.py
 - tools/test_utf8.py
 - tools/test_watch.py

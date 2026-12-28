@@ -264,16 +264,16 @@ static void coroutine(Emitter *e, Function *f) {
          "  unreachable\n",EXECUTOR);
 }
 
-static void module(Program *p, FILE *out, bool host, bool shared, bool core, const bool *selected) {
+static void module(Program *p, FILE *out, bool host, bool shared, bool core, const bool *selected, const char *target) {
     Emitter state = {out,0,core ? "c100_move" : "llvm.memmove.p0.p0.i64",false,selected!=NULL}, *e = &state;
-    line("target triple = \"" C100_TARGET "\"\n"
+    line("target triple = \"%s\"\n"
          "declare void @%s(ptr,ptr,i64,i1)\n"
          "declare ptr @rt_enter(ptr,i32,i64,i64)\ndeclare void @rt_leave(ptr)\n"
          "declare void @rt_fail(ptr,i32,i64,i64) noreturn\n"
          "declare i64 @rt_cast(ptr,i32,i32,i64,i64,i64)\n"
          "declare i64 @rt_alloc(ptr,ptr,i32,i32,i64,i64)\n"
          "declare void @rt_free(ptr,i64,i64,i64)\n"
-         "declare i64 @rt_mark(ptr)\ndeclare void @rt_release(ptr,i64)\n",e->copy);
+         "declare i64 @rt_mark(ptr)\ndeclare void @rt_release(ptr,i64)\n",target,e->copy);
     if (p->tasks)
         line("declare i64 @rt_create(ptr,ptr,i32,ptr,i32,i32,i32,i64,i64)\n"
              "declare void @rt_cancel(ptr,i64)\ndeclare i64 @rt_cancelled(ptr)\n"
@@ -358,10 +358,12 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
     }
 }
 
-void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core) {
-    module(p,out,host,shared,core,NULL);
+void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core, const char *target) {
+    const char *triple = target && !strcmp(target,C100_AARCH64) ?
+        "aarch64-unknown-linux-gnu" : C100_TARGET;
+    module(p,out,host,shared,core,NULL,triple);
 }
 
 void emit_selected(Program *p, FILE *out, const bool *selected) {
-    module(p,out,false,true,false,selected);
+    module(p,out,false,true,false,selected,C100_TARGET);
 }

@@ -10,8 +10,10 @@ import sys
 import tempfile
 
 import service
+from test_lsp import Client
 from service import DISCOVERY, ROOT, documentation, query
 
+ARM = "aarch64-linux-gnu"
 CC = service.CC = Path(sys.argv[1] if len(sys.argv)>1 else "build/c100").resolve()
 
 
@@ -77,7 +79,7 @@ def reference(cmd, args, data):
                   revision=rev, indexRevision=rev, availability="available", targets=[host], executor=executor)
     if target != host:
         return dict(report, ok=False, availability="unavailable", modules=[], capabilities=[], executor=None,
-                    reason=f"Unsupported target {target}. This toolchain supports {host}.")
+                    targets=[host, ARM], reason=f"Unsupported target {target}. This toolchain supports {host} and {ARM} (freestanding only).")
     if cmd == "capabilities":
         caps = sorted({c for entry in entries.values() for c in (entry["capabilities"] or [])})
         return dict(report, capabilities=caps, modules=modules)
@@ -130,6 +132,102 @@ def compare(cmd, **args):
     return revision
 
 
+def arm(*argv, status=0, cc=CC):
+    result = native(*argv, "--json", "--target", ARM, status=status, cc=cc)
+    assert result["target"] == ARM and result["targets"] == [ARM], result
+    assert result["profile"] == "freestanding" and result["executor"] is None
+    assert result["ok"] == (status == 0)
+    return result
+
+
+def freestanding(host_revision):
+    caps = arm("capabilities")
+    assert caps["capabilities"] == ["core"] and "std.stream" not in caps["modules"]
+    assert caps["indexRevision"] != host_revision
+    plain = subprocess.check_output([CC, "capabilities", "--target=" + ARM], text=True)
+    assert "freestanding" in plain and "Executor" not in plain and "std.stream" not in plain
+    found = arm("search", "std")
+    assert [row["id"] for row in found["matches"]] == sorted(
+        key for key, row in data[3].items() if row["capabilities"] == ["core"])
+    for row in found["matches"]:
+        assert row["kind"] == "sync" and row["capabilities"] == ["core"]
+        assert row["targets"] == [ARM] and "examples/packets.c100" not in row["examples"]
+        assert row["id"].rsplit(".", 1)[0] in caps["modules"]
+    assert not arm("search", "std.stream.read_message")["matches"]
+    writer = arm("describe", "std.io.write_u32_be")
+    assert writer["capabilities"] == ["core"] and writer["effects"]
+    samples = arm("examples", "std.text")
+    assert {s["entry"] for s in samples["examples"]} == {"main", "bytes_main"}
+    for sample in samples["examples"]:
+        assert sample["target"] == ARM and "asyncEntry" not in sample
+        assert "std.text.parse_message" in sample["symbols"]
+    unavailable = arm("describe", "std.stream.read_message", status=1)
+    missing = arm("examples", "std.stream", status=1)
+    assert all(item["availability"] == "unavailable" and "std.stream" not in item["modules"]
+               for item in (missing, unavailable))
+
+    # Verify complete JSON records and unavailable responses on both protocols.
+    cases = [("capabilities", {}, caps), ("search", {"query": "std"}, found),
+             ("describe", {"id": writer["id"]}, writer), ("examples", {"id": "std.text"}, samples),
+             ("describe", {"id": "std.stream.read_message"}, unavailable),
+             ("examples", {"id": "std.stream"}, missing)]
+    assert all(result["indexRevision"] == caps["indexRevision"] for _, _, result in cases)
+    env = dict(os.environ, PATH="/nonexistent", C100_CLANG="/nonexistent/clang")
+    with tempfile.TemporaryDirectory() as cwd:
+        with subprocess.Popen([CC, "lsp"], cwd=cwd, env=env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+            try:
+                client = Client(proc)
+                client.request("initialize")
+                for method, params, expected in cases:
+                    assert client.request("c100/" + method, target=ARM, **params) == expected
+                client.request("shutdown")
+                client.notify("exit")
+                assert proc.wait(timeout=10) == 0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        calls = [dict(jsonrpc="2.0", id=i, method="tools/call", params=dict(
+            name="c100_" + method, arguments=dict(params, target=ARM)))
+            for i, (method, params, _) in enumerate(cases)]
+        replies = subprocess.check_output([CC, "mcp"], cwd=cwd, env=env, timeout=60,
+                                          input=b"".join(json.dumps(q).encode() + b"\n" for q in calls))
+        results = [json.loads(line)["result"] for line in replies.splitlines()]
+        assert len(results) == len(cases)
+        for (_, _, expected), result in zip(cases, results):
+            assert result["structuredContent"] == expected and result["isError"] != expected["ok"]
+
+
+def mixed_installation(root, cc):
+    # Whole-unit checks apply even to private, unused definitions and imports.
+    (root / "std/private_heap.c100").write_text(
+        "module std.private_heap; pub #pure i32 simple(){return 42;}"
+        "i32 unused(){auto p=alloc(2);free(p);return 2;}")
+    (root / "std/indirect.c100").write_text(
+        "module std.indirect; import std.stream; pub #pure i32 simple(){return 42;}")
+    (root / "std/mixed.c100").write_text(
+        "module std.mixed; pub #effects(alloc) i32 broad(){return 2;}"
+        "pub #pure i32 narrow(){return 1;}")
+    examples = {
+        "ok": "",
+        "async_job": "async i32 unused(){return 0;}",
+        "arena_job": "i32 unused(){arena r{} return 0;}",
+        "duplicate_entry": "i32 bytes_main(slice<u8> b){return 1;}",
+        "wide": "i32 other(){return mixed.broad();}",
+    }
+    for name, body in examples.items():
+        (root / "examples" / (name + ".c100")).write_text(
+            "module sample; import std.mixed; i32 main(){return mixed.narrow();}" + body)
+    host = native("describe", "std.mixed.narrow", "--json", cc=cc)
+    assert len(host["examples"]) == len(examples)
+    for module in ("std.indirect", "std.private_heap"):
+        assert native("describe", module + ".simple", "--json", cc=cc)["ok"]
+        assert module not in arm("capabilities", cc=cc)["modules"]
+    assert not arm("search", "mixed broad", cc=cc)["matches"]
+    assert arm("describe", "std.mixed.narrow", cc=cc)["examples"] == ["examples/ok.c100"]
+    assert [s["id"] for s in arm("examples", "std.mixed", cc=cc)["examples"]] == ["examples/ok.c100"]
+
+
 data = catalogue()
 rev = compare("capabilities")
 for term in ("STD", "empty slice", "Copy...bytes", "!!!", "💡", "--target", "u32",
@@ -139,7 +237,8 @@ for key in (*sorted(data[3]), "std.absent", "std", "--json"):
     assert compare("describe", id=key) == rev
 for key in ("std", "std.math", "std.json", "std.stream", "std.slice.is_empty", "std.absent", "--"):
     assert compare("examples", id=key) == rev
-for target in ("wasm32", "--json", 'a"b\n'):
+freestanding(rev)
+for target in ("aarch64", "arm64-linux-gnu", ARM.upper(), "wasm32", "--json", 'a"b\n'):
     assert compare("capabilities", target=target) != rev
 assert native("status")["compiler"] == str(CC)
 assert native("status", "--json")["indexRevision"] == rev
@@ -166,6 +265,7 @@ with tempfile.TemporaryDirectory(prefix="c100 installed ") as tmp:
     native("capabilities", status=2, cc=cc)
     shutil.copy(ROOT / "tools/discover.c100", root / "tools")
     assert native("capabilities", "--json", cc=cc)["indexRevision"] == rev
+    mixed_installation(root, cc)
     src = root / "std/math.c100"
     src.write_text(src.read_text().replace("pub ", "// Café\n// Second line\npub ", 1))
     changed = native("search", "math Second line", "--json", cc=cc)
@@ -179,4 +279,4 @@ with tempfile.TemporaryDirectory(prefix="c100 installed ") as tmp:
     sample.unlink()
     os.mkfifo(sample)
     native("capabilities", status=2, cc=cc)
-print("Discovery, checked metadata, example references, revisions and Python-free queries passed")
+print("Discovery, checked metadata, example references, revisions and freestanding CLI, LSP and MCP queries passed")

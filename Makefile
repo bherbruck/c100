@@ -106,6 +106,7 @@ test: all
 	python3 tools/test_generics.py $(TEST_CC)
 	python3 tools/test_borrowed.py $(TEST_CC)
 	python3 tools/test_core.py $(TEST_CC)
+	python3 tools/test_target.py $(TEST_CC)
 	python3 tools/test_mem.py $(TEST_CC)
 	python3 tools/test_io.py $(TEST_CC)
 	python3 tools/test_utf8.py $(TEST_CC)

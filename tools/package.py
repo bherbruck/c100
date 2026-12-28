@@ -6,7 +6,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.13-linux-x86_64"
+NAME = "c100-0.14-linux-x86_64"
 BUILD = ROOT / "build"
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
 
@@ -70,6 +70,7 @@ def main():
             ["build/stage3", "check", "examples/callback.c100"],
             ["build/c100", "build", "examples/packet.c100", "--freestanding",
              "--opt", "2", "-o", "build/packet.o"],
+            ["build/c100", "check", "examples/packet.c100", "--freestanding", "--target", "aarch64-linux-gnu"],
             ["build/c100", "doc", "examples/ownership.c100"],
             ["build/c100", "fmt", "tools/format.c100"],
             ["build/c100", "test", "examples/midpoint.c100"],

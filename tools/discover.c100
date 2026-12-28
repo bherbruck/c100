@@ -18,6 +18,7 @@ const i32 SIGNATURE = 3;
 const i32 PROSE = 4;
 const i32 HOST = 5;
 const i32 TARGET = 6;
+const i32 FREESTANDING = 7;
 
 bool same(i32 a, i32 b, i32 row) {
     i32 pos = 0;
@@ -69,7 +70,7 @@ bool matches(i32 row) {
 }
 
 i32 main() {
-    if (!same(HOST, TARGET, 0)) { return 1; }
+    if (!same(HOST, TARGET, 0) && !same(FREESTANDING, TARGET, 0)) { return 1; }
     i32 mode = io_info(0);
     if (mode == CAPABILITIES) { return 0; }
     i32 count = io_info(1);

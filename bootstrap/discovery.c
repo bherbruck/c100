@@ -20,13 +20,13 @@ typedef struct {
 typedef struct {
     const char *path, *source;
     uint64_t revision;
-    bool *used, selected, async;
+    bool *used, selected, async, bytes, unavailable;
 } Sample;
 typedef struct {
     Context *ctx;
     const char *root, *query, *target, *compiler;
     unsigned mode, count, samples, caps, modules;
-    bool json, status;
+    bool json, status, core;
     uint64_t revision;
     size_t bytes, query_len, target_len;
     Row rows[MAX_ROWS];
@@ -94,7 +94,7 @@ static const char *render(Catalogue *c, Context *ctx, Node *fn, bool errors) {
     FILE *stream = open_memstream(&data,&len);
     if (!stream) return NULL;
     if (errors) error_names(stream,fn->type->elem,false);
-    else index_fields(stream,ctx,fn);
+    else index_fields(stream,ctx,fn,c->core ? C100_AARCH64 : C100_TARGET);
     bool failed = ferror(stream);
     if (fclose(stream) || failed || len>MAX_BYTES-c->bytes) { free(data); return NULL; }
     c->bytes += len;
@@ -143,6 +143,22 @@ static void record_ref(void *data, Node *fn) {
             return;
         }
     }
+    /* A sample using an omitted library export would suggest support for
+     * that export, even if the same sample also uses a portable function. */
+    if (c->core && !strncmp(fn->module->name,"std.",4))
+        c->examples[c->samples].unavailable = true;
+}
+
+static bool entry_point(Context *unit, Program *program, Sample *s, bool core) {
+    if (core) {
+        if (!core_profile(unit,program)) return false;
+        s->bytes = program->entry->decl->params!=NULL;
+        return true;
+    }
+    s->async = !find_function(unit,"main");
+    Node *entry = find_function(unit,s->async ? "example" : "main");
+    return entry && !entry->params && !!(entry->flags & F_ASYNC)==s->async &&
+           !strcmp(entry->type->elem->name,"i32");
 }
 
 static bool collect(Catalogue *c, const char *name, bool library) {
@@ -152,24 +168,28 @@ static bool collect(Catalogue *c, const char *name, bool library) {
     if (lstat(options.file,&info) || !S_ISREG(info.st_mode) ||
         (uintmax_t)info.st_size>MAX_BYTES-c->bytes) return false;
     c->bytes += info.st_size;
-    bool ok = compile(&unit,&options,NULL)!=NULL;
+    Program *program = compile(&unit,&options,NULL);
+    bool ok = program!=NULL;
     if (!ok) print_diagnostics(&unit,false);
-    else if (library) {
+    else if (c->core && library && !core_ops(program)) {
+        /* Native freestanding builds check the entire lowered unit, including
+         * unused functions and imports. No export can bypass that gate. */
+        context_free(&unit);
+        return true;
+    } else if (library) {
         for (Node *fn=unit.modules->decls; fn && ok; fn=fn->next)
-            if (fn->kind==N_FUNC && (fn->flags & F_PUB)) ok = add_row(c,&unit,fn);
+            if (fn->kind==N_FUNC && (fn->flags & F_PUB) &&
+                (!c->core || index_capabilities(fn)==1)) ok = add_row(c,&unit,fn);
     } else {
-        bool async = !find_function(&unit,"main");
-        Node *entry = find_function(&unit,async ? "example" : "main");
-        if (!entry || entry->params || !!(entry->flags & F_ASYNC)!=async ||
-            strcmp(entry->type->elem->name,"i32")) {
+        Sample *s = c->examples+c->samples;
+        *s = (Sample){0};
+        if (!entry_point(&unit,program,s,c->core)) {
             context_free(&unit);
             return true;
         }
-        Sample *s = c->examples+c->samples;
-        s->async = async;
         s->used = arena_alloc(c->ctx,c->count*sizeof(bool));
         index_references(unit.modules,record_ref,c);
-        for (unsigned i=0; i<c->count; ++i) if (s->used[i]) {
+        for (unsigned i=0; !s->unavailable && i<c->count; ++i) if (s->used[i]) {
             s->source = arena_str(c->ctx,unit.modules->source->data);
             s->path = name;
             s->revision = unit.revision;
@@ -213,7 +233,7 @@ static bool catalogue(Catalogue *c) {
     c->revision = UINT64_C(14695981039346656037);
     mix(c,C100_TARGET);
     mix(c,c->target);
-    mix(c,executor_json);
+    mix(c,c->core ? "freestanding" : executor_json);
     c->revision ^= C100_RUNTIME_ABI;
     if (!scan(c,"std",true) || !c->count) return false;
     qsort(c->rows,c->count,sizeof(Row),by_id);
@@ -236,6 +256,7 @@ static uint32_t query_io(void *data, unsigned service, const uint64_t *args) {
         if (a==0 && pos<c->query_len) s = c->query;
         else if (a==5 && pos<sizeof(C100_TARGET)-1) s = C100_TARGET;
         else if (a==6 && pos<c->target_len) s = c->target;
+        else if (a==7 && pos<sizeof(C100_AARCH64)-1) s = C100_AARCH64;
         else if (a>=1 && a<=4 && row<c->count && pos<c->rows[row].sizes[a-1]) {
             Row *r = c->rows+row;
             s = a==1 ? r->id : a==2 ? r->module : a==3 ? r->signature : r->prose;
@@ -280,6 +301,7 @@ static void sample(Catalogue *c, Sample *s) {
     json_string(stdout,s->path);
     fputs(",\"source\":",stdout);
     json_string(stdout,s->source);
+    if (c->core) printf(",\"entry\":\"%s\"",s->bytes ? "bytes_main" : "main");
     if (s->async) fputs(",\"asyncEntry\":\"example\"",stdout);
     fputs(",\"symbols\":[",stdout);
     bool first = true;
@@ -288,22 +310,26 @@ static void sample(Catalogue *c, Sample *s) {
         json_string(stdout,c->rows[i].id);
         first = false;
     }
-    printf("],\"revision\":\"r%016" PRIx64 "\",\"target\":\"%s\"}",s->revision,C100_TARGET);
+    printf("],\"revision\":\"r%016" PRIx64 "\",\"target\":\"%s\"}",s->revision,c->target);
 }
 
 static void output(Catalogue *c, int status) {
     const char *caps[4];
     for (unsigned i=0; i<c->caps; ++i) caps[i] = capabilities[i];
     qsort(caps,c->caps,sizeof *caps,by_name);
-    bool supported = !strcmp(c->target,C100_TARGET);
+    bool supported = c->core || !strcmp(c->target,C100_TARGET);
     if (c->json) {
         printf("{\"schema\":1,\"ok\":%s,\"diagnostics\":[],\"target\":",status ? "false" : "true");
         json_string(stdout,c->target);
         printf(",\"runtimeABI\":%d,\"indexRevision\":\"i%016" PRIx64 "\",\"executor\":%s",
-               C100_RUNTIME_ABI,c->revision,supported ? executor_json : "null");
-        if (status || c->mode!=DESCRIBE)
-            printf(",\"revision\":\"i%016" PRIx64 "\",\"availability\":\"%s\",\"targets\":[\"%s\"]",
-                   c->revision,status ? "unavailable" : "available",C100_TARGET);
+               C100_RUNTIME_ABI,c->revision,supported && !c->core ? executor_json : "null");
+        if (c->core) fputs(",\"profile\":\"freestanding\"",stdout);
+        if (status || c->mode!=DESCRIBE) {
+            printf(",\"revision\":\"i%016" PRIx64 "\",\"availability\":\"%s\",\"targets\":",
+                   c->revision,status ? "unavailable" : "available");
+            if (supported) strings(&c->target,1);
+            else strings((const char *[]){C100_TARGET,C100_AARCH64},2);
+        }
         if (c->status) {
             fputs(",\"compiler\":",stdout);
             json_string(stdout,c->compiler);
@@ -322,7 +348,8 @@ static void output(Catalogue *c, int status) {
         size_t len = c->query_len+c->target_len+sizeof(C100_TARGET)+128;
         for (unsigned i=0; i<c->modules; ++i) len += strlen(c->names[i])+2;
         char *reason = arena_alloc(c->ctx,len);
-        if (!supported) snprintf(reason,len,"Unsupported target %s. This toolchain supports %s.",c->target,C100_TARGET);
+        if (!supported) snprintf(reason,len,"Unsupported target %s. This toolchain supports %s and %s (freestanding only).",
+                                 c->target,C100_TARGET,C100_AARCH64);
         else {
             size_t pos = snprintf(reason,len,"%s is unavailable for %s. Installed modules: ",c->query,c->target);
             for (unsigned i=0; i<c->modules; ++i)
@@ -336,7 +363,7 @@ static void output(Catalogue *c, int status) {
             puts(c->target);
             for (unsigned i=0; i<c->caps; ++i) puts(caps[i]);
             for (unsigned i=0; i<c->modules; ++i) puts(c->names[i]);
-            puts("Executor cooperative fifo virtual clock");
+            puts(c->core ? "Profile freestanding" : "Executor cooperative fifo virtual clock");
         }
     } else if (c->mode==EXAMPLES) {
         if (c->json) fputs(",\"examples\":[",stdout);
@@ -346,7 +373,11 @@ static void output(Catalogue *c, int status) {
             if (c->json) {
                 if (!first) putchar(',');
                 sample(c,s);
-            } else { puts(s->path); puts(s->source); }
+            } else {
+                puts(s->path);
+                if (c->core) printf("Freestanding entry %s\n",s->bytes ? "bytes_main" : "main");
+                puts(s->source);
+            }
             first = false;
         }
         if (c->json) putchar(']');
@@ -400,6 +431,7 @@ int discovery_tool(Context *ctx, int argc, char **argv) {
     if ((c->mode==CAPABILITIES) != (c->query==NULL) || (c->query && !valid(c->query)) ||
         (c->target && (!valid(c->target) || c->status))) goto invalid;
     if (!c->target) c->target = C100_TARGET;
+    c->core = !strcmp(c->target,C100_AARCH64);
     if (!c->query) c->query = "";
     c->target_len = strlen(c->target);
     c->query_len = strlen(c->query);

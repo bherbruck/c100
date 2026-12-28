@@ -1,9 +1,10 @@
 #ifndef C100_DRIVER_H
 #define C100_DRIVER_H
-#define C100_VERSION "0.13"
+#define C100_VERSION "0.14"
+#define C100_AARCH64 "aarch64-linux-gnu"
 #include "ir.h"
 typedef struct {
-    const char *file, *root, *output, *opt, *host, *cache_dir, *llvm_lib, *locked;
+    const char *file, *root, *output, *opt, *host, *cache_dir, *llvm_lib, *locked, *target;
     bool json, strict, shared, executable, core;
     long timeout;
     Source *overlay; /* optional unsaved editor root */
@@ -16,6 +17,8 @@ int drive_entry(Context *, Program *, bool trace, uint64_t seed, unsigned budget
 int trace_entry(Context *, Program *, FILE *, uint64_t, unsigned, Outcome *, unsigned *);
 void index_module(Context *);
 Program *compile(Context *, Options *, FILE *report);
+bool core_ops(Program *p);
+bool core_profile(Context *, Program *);
 int native(Context *, Program *, Options *);
 int live(Options *);
 int watch(Options *, const char *action);

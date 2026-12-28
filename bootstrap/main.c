@@ -101,7 +101,7 @@ Program *compile(Context *c, Options *o, FILE *report) {
     char *dir = arena_str(c, o->file), *slash = strrchr(dir, '/');
     if (slash) slash[1] = 0; else dir = ".";
     imports(c, root, o->root ? o->root : dir, 0);
-    if (c->failed || c->errors || (o->locked && !check_lock(c,o->locked))) return NULL;
+    if (c->failed || c->errors || (o->locked && !check_lock(c,o->locked,o->target))) return NULL;
     if (!check_program(c, root, o->executable)) return NULL;
     bool reuse = o->previous && compatible(o->previous, c);
     verify(c, reuse ? o->previous : NULL, o->strict, o->timeout, report, o->json);
@@ -167,6 +167,7 @@ int invoke(Context *c, Node *fn, int argc, char **argv, bool run) {
 static int usage(FILE *stream) {
     fputs("usage: c100 check FILE [--json] [--root DIR] [--locked PATH]\n"
           "       c100 lock FILE [--root DIR] -o PATH\n"
+          "       c100 check|lock|build FILE --freestanding [--target TRIPLE] ...\n"
           "       c100 rebuild|bootstrap|package [--gzip]\n"
           "       c100 build FILE -o PATH [--locked PATH] [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
@@ -232,6 +233,7 @@ static int driver(Context *c, int argc, char **argv) {
     const char *action = NULL;
     bool eval = EQS(cmd,"eval"), fuzz = EQS(cmd,"fuzz") || EQS(cmd,"replay");
     bool locking = EQS(cmd,"lock");
+    bool profile = locking || build || EQS(cmd,"check");
     if (!locking && !EQS(cmd,"doc") && !serving && !watching && !build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
         !EQS(cmd,"index") && !EQS(cmd,"live") && !EQS(cmd,"ir") && !EQS(cmd,"llvm") && !EQS(cmd,"tokens")) return usage(stderr);
     Options o = {.file=argv[2], .opt="0", .timeout=-1};
@@ -294,7 +296,8 @@ static int driver(Context *c, int argc, char **argv) {
         else if (build && EQS(arg,"--opt") && i+1<argc) o.opt = argv[++i];
         else if (build && EQS(arg,"--cache") && i+1<argc && !o.cache_dir) o.cache_dir = argv[++i];
         else if (build && EQS(arg,"--host") && i+1<argc) o.host = argv[++i];
-        else if (build && EQS(arg,"--freestanding")) o.core = true;
+        else if (profile && EQS(arg,"--freestanding")) o.core = true;
+        else if (profile && EQS(arg,"--target") && i+1<argc && !o.target) o.target = argv[++i];
         else if (build && EQS(arg,"--shared")) o.shared = true;
         else if (serving && EQS(arg,"--session") && !session && i+1<argc) session = argv[++i];
         else if ((serving || watching || EQS(cmd,"live")) && EQS(arg,"--native")) o.shared = true;
@@ -313,6 +316,10 @@ static int driver(Context *c, int argc, char **argv) {
             action = line;
         }
         else return usage(stderr);
+    }
+    if (o.target && (!o.core || (!EQS(o.target,C100_AARCH64) && !EQS(o.target,C100_TARGET)))) {
+        fputs("c100: --target requires --freestanding and " C100_AARCH64 " or " C100_TARGET "\n",stderr);
+        return 2;
     }
     if (locking && (!o.output || !*o.output)) return usage(stderr);
     if (o.locked && (o.host || (o.output && same_file(o.output,o.locked)))) return usage(stderr);
@@ -336,7 +343,11 @@ static int driver(Context *c, int argc, char **argv) {
         if (finite) o.strict = false;
         Program *p = compile(c, &o, proof && !finite ? stdout : NULL);
         if (p) {
-            if (locking) return write_lock(c,o.output);
+            if (o.core && !build && !core_profile(c,p)) {
+                print_diagnostics(c,o.json);
+                return c->failed ? 2 : 1;
+            }
+            if (locking) return write_lock(c,o.output,o.target);
             if (async) {
                 Node *entry = find_function(c,async);
                 if (!entry || !(entry->flags & F_ASYNC) || entry->params ||
@@ -361,7 +372,7 @@ static int driver(Context *c, int argc, char **argv) {
                                             run?0:argc-4,run?NULL:argv+4,run);
             if (fuzz) return fuzz_command(c,argc-1,argv+1);
             if (EQS(cmd,"ir")) dump_ir(p,stdout);
-            if (EQS(cmd,"llvm")) emit_llvm(p,stdout,false,false,false);
+            if (EQS(cmd,"llvm")) emit_llvm(p,stdout,false,false,false,NULL);
         }
     }
     print_diagnostics(c,o.json);

@@ -78,3 +78,13 @@ excluded. The self-hosted stages and editor overlays do not enforce locks.
 Run `python3 tools/test_lock.py build/c100` to exercise relocation,
 conflicting and malformed inputs, concurrent refreshes, cached builds,
 watch recovery and both interpreted and native live sessions.
+
+## Freestanding target identity
+
+Use `--freestanding --target aarch64-linux-gnu` on **all three** of
+`lock`, `check` and `build` for an AArch64 object. The target is part of
+the lock even when all source bytes match. On the host, the default
+`x86_64-pc-linux-gnu` lock works for either hosted or freestanding
+compilation. A freestanding check also validates the entry and rejects
+allocations, arenas and asynchronous functions anywhere in the program.
+See the [cross-compilation example](0.14.md).

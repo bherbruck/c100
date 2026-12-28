@@ -13,6 +13,7 @@ enum { MAX_LOCK=64*1024*1024 };
 
 typedef struct {
     Module *current, *next;
+    const char *target;
     Node *edge, *pending;
     FILE *file;
     bool writing, mismatch, failed;
@@ -41,7 +42,7 @@ static bool copy_field(Lock *l, uint64_t field) {
     if (field==HEADER) {
         char config[256];
         int n = snprintf(config,sizeof config,"C100-lock 1 %s %s ABI=%d effects=%d\n",
-                         C100_VERSION,C100_TARGET,C100_RUNTIME_ABI,EFFECT_SUMMARY_VERSION);
+                         C100_VERSION,l->target ? l->target : C100_TARGET,C100_RUNTIME_ABI,EFFECT_SUMMARY_VERSION);
         return n>0 && (size_t)n<sizeof config && transfer(l,config,(size_t)n);
     }
     if (!l->current) return false;
@@ -93,10 +94,10 @@ static bool emit(Lock *l) {
     return !status && !l->failed && !l->next && l->size;
 }
 
-bool check_lock(Context *ctx, const char *path) {
+bool check_lock(Context *ctx, const char *path, const char *target) {
     struct stat info;
     int fd = open(path,O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
-    Lock l = {.next=ctx->modules};
+    Lock l = {.next=ctx->modules,.target=target};
     if (fd>=0 && !fstat(fd,&info) && S_ISREG(info.st_mode)) l.file = fdopen(fd,"rb");
     if (l.file) {
         bool ok = emit(&l);
@@ -125,13 +126,13 @@ static bool destination(Module *root, const char *path) {
     return true;
 }
 
-int write_lock(Context *ctx, const char *path) {
+int write_lock(Context *ctx, const char *path, const char *target) {
     const char suffix[] = ".tmp.XXXXXX";
     char *tmp = arena_alloc(ctx,strlen(path)+sizeof suffix);
     strcat(strcpy(tmp,path),suffix);
     int fd = mkstemp(tmp);
     if (fd>=0) {
-        Lock l = {.next=ctx->modules,.file=fdopen(fd,"wb"),.writing=true};
+        Lock l = {.next=ctx->modules,.target=target,.file=fdopen(fd,"wb"),.writing=true};
         if (l.file) {
             bool ok = emit(&l) && !fflush(l.file) && !fsync(fd);
             if (fclose(l.file)) ok = false;

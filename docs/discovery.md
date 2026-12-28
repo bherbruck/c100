@@ -15,12 +15,16 @@ build/c100 describe std.text.parse_message --json
 build/c100 index examples/generics.c100
 build/c100 index examples/async.c100
 build/c100 index examples/modules.c100
+build/c100 capabilities --target aarch64-linux-gnu --json
+build/c100 describe std.io.write_u32_be --target aarch64-linux-gnu --json
+build/c100 examples std.text --target aarch64-linux-gnu --json
 build/c100 capabilities --target wasm32 --json
 ```
 
 The last query intentionally exits 1. Its report says `unavailable` and
-lists supported targets. The shipped profile is `x86_64-pc-linux-gnu`.
-There is no implicit fallback, network lookup or hosted service. A search
+lists both supported targets. Omitting `--target` selects the hosted
+`x86_64-pc-linux-gnu` catalogue. There is no implicit fallback, network
+lookup or hosted service. A search
 with no matches succeeds with an empty array. An unknown qualified ID
 produces an availability error. Omit `--json` for plain text.
 
@@ -51,6 +55,40 @@ Search compares case-insensitive alphanumeric terms against qualified
 IDs, signatures and adjacent documentation comments. Every term must
 match. Results are sorted by qualified ID. Examples include source,
 target, revision and the IDs of referenced public functions.
+
+## Freestanding AArch64
+
+Pass the exact triple `aarch64-linux-gnu` to any of the four queries.
+For instance, use `{"target":"aarch64-linux-gnu","id":"std.text"}` as
+the arguments to `c100_examples` or the parameters to `c100/examples`.
+The response identifies the selected target, reports
+`"profile":"freestanding"` and has a null `executor`. The only library
+capability is `core`. The `runtimeABI` number identifies the toolchain's
+ABI revision. To embed an object, use the
+[freestanding interface](freestanding.md).
+
+Discovery checks the whole lowered module and its imports with the
+freestanding build rules. Even an unused async function, allocation,
+free or arena operation rules out the entire unit. Within a compatible
+module, only exports whose capability is known to be `core` appear.
+This includes mutable byte-slice writers. It excludes the hosted
+`std.stream` module. A search for its functions returns an empty list.
+A direct description or example query for those functions reports
+`unavailable`.
+
+Each published AArch64 example passes the same entry and instruction
+checks as a freestanding build. Its `entry` identifies either
+`i32 main()` or `i32 bytes_main(slice<u8>)`. The server skips examples
+referencing any unavailable standard library export. Build the returned
+source as a relocatable object, for example with
+
+```sh
+build/c100 build examples/packet.c100 --target aarch64-linux-gnu --freestanding -o build/packet-arm.o
+```
+
+Discovery does not invoke the cross compiler, run target code or probe
+the local installation for external build tools. The `index` command
+still describes the default host profile.
 
 ## Where the information comes from
 
@@ -128,7 +166,7 @@ toolchain modules. Contiguous `//` comments immediately above a declaration
 supply documentation. References resolved in executable examples determine
 which example paths to attach. The integration suite compiles and runs
 published examples. Queries themselves never execute an example.
-An executable example has a synchronous `i32 main()` or, when there is no
+A hosted example has a synchronous `i32 main()` or, when there is no
 main, an `async i32 example()` entry. In the latter case `examples` adds
 `"asyncEntry":"example"` to the sample. Pass `--async example` to run
 or build that sample. The default script is empty.
@@ -164,7 +202,8 @@ is checked in its own temporary compiler context. An invalid unit fails
 the request before a partial list can reach the caller.
 
 Run `python3 tools/test_discovery.py build/c100` for a differential check
-against the previous Python query implementation and installation tests.
+against the previous Python host queries, installation tests and
+AArch64 CLI, LSP and MCP comparisons.
 
 Run `python3 tools/test_service.py build/c100` to compare all three
 interfaces, test unavailable queries and compile the published examples.

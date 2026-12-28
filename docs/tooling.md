@@ -8,6 +8,7 @@
 | Edit a C100 function | [Live, watch and shared sessions](live.md) in the development compiler. [Measured compiler edit](../bench/seed-results.md) |
 | Check, interpret, verify, fuzz and emit LLVM | C99 development compiler with Clang for native builds. Native sessions can use the [optional LLVM library](llvm-live.md) and system linker |
 | Lock project dependencies | [C100 writer](../tools/lock.c100) over resolved import buffers with a bounded C99 [comparison and publication adapter](lock.md) |
+| Cross-compile a freestanding object | [AArch64](freestanding.md) via Clang and LLD. Python and QEMU run the separate execution suite |
 | Recompile the seed | [C100 coordinator](../compiler/build.c100), [C100 compiler](../compiler/README.md), C host services and Clang. Python independently verifies generated code and runs the acceptance suite |
 | Format a source | [C100 formatter](../tools/format.c100) in the checked interpreter with a bounded byte and token adapter |
 | Run or inspect one file | `c100 test FILE` and `c100 status FILE` use the interpreter and index directly |

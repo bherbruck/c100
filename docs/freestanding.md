@@ -1,7 +1,7 @@
 # Freestanding objects
 
 Stage zero can turn a synchronous C100 program into a relocatable Linux
-x86-64 object with no external symbols to resolve. The [packet example](../examples/packet.c100)
+x86-64 or AArch64 object with no external symbols to resolve. The [packet example](../examples/packet.c100)
 calls the same parser as the [in-memory example](../examples/message.c100).
 The embedding application controls where bytes come from and owns all
 working memory.
@@ -56,7 +56,43 @@ returns 7. The runtime also uses the native call stack and caps depth at 512.
 Each invocation needs its own scratch. The API does not retain pointers or
 clear scratch on exit.
 
-The [runtime](../runtime/core.c) uses compiler builtins for trap recovery.
-Only the Linux x86-64 profile has been exercised. Link one generated program
-per final image. The profile provides no time budget or isolation against
-nonterminating code.
+Link one generated program per final image. The profile provides no time
+budget or isolation against nonterminating code.
+
+## Linux AArch64 objects
+
+The development driver runs on Linux x86-64. Use `--freestanding` on
+`check` to validate the core profile without invoking the backend.
+The default object target is `x86_64-pc-linux-gnu`. To emit an AArch64
+ELF object use a Clang distribution with AArch64 code generation and
+the LLD linker (`ld.lld`) on PATH. A target libc or sysroot is unnecessary.
+
+```sh
+build/c100 check examples/packet.c100 --freestanding --target aarch64-linux-gnu --json
+build/c100 build examples/packet.c100 --freestanding --target aarch64-linux-gnu --opt 2 -o build/arm.o
+nm -u build/arm.o
+python3 tools/test_aarch64.py build/c100
+```
+
+The backend emits and links target-specific objects. The driver checks
+the ELF header for a little-endian 64-bit relocatable object of the
+requested machine type before publication. A target flag on a hosted
+build is an error. Use a [separate dependency lock](lock.md) per target.
+
+The [runtime](../runtime/core.c) uses Clang's setjmp builtins on x86-64.
+On little-endian AArch64 Linux, a synchronous AAPCS64 call frame saves
+the stack pointer, x19–x30 and the low halves of v8–v15. A trap restores
+that frame directly and returns the positive trap number. The saved
+stack pointer belongs to one invocation. Its lifetime ends on return.
+This profile assumes the ordinary Linux LP64 calling convention, without
+mandatory return-address signing, an alternate shadow stack or external
+unwinding through C100 frames.
+
+The [execution suite](../tools/test_aarch64.py) links static test images
+without libc and runs them on Linux x86-64 and under `qemu-aarch64`.
+Set `QEMU_AARCH64` to an alternate emulator path. The tests cover
+packet prefixes, scratch exhaustion, traps, repeated invocations, ABI
+preservation, callable values and byte decoding at both optimization
+levels. The QEMU job is separate from the source bootstrap and host
+validation jobs. The AArch64 tests do not cover a physical device,
+an OS loader for hosted programs or asynchronous execution.

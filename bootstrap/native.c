@@ -3,6 +3,7 @@
 #include "build_cache.h"
 #include "../runtime/host.h"
 #include <errno.h>
+#include <elf.h>
 #include <limits.h>
 #include <spawn.h>
 #include <stdlib.h>
@@ -84,9 +85,26 @@ static bool host_signatures(Context *c, Program *p, const char *host) {
     return !c->errors && !c->failed;
 }
 
+static Ins *unsupported_core_instruction(Program *p) {
+    for (Function *f=p->first; f; f=f->next)
+        for (unsigned i=0; i<f->count; ++i) {
+            Ins *x=f->code+i;
+            if (x->op==K_ALLOC || x->op==K_FREE || x->op==K_MARK || x->op==K_RELEASE) return x;
+        }
+    return NULL;
+}
+
+bool core_ops(Program *p) {
+    return !p->tasks && !unsupported_core_instruction(p);
+}
+
 /* One explicit, pointer-free C100 result. An optional bytes_main entry
  * accepts the caller's immutable bytes as a checked shared slice. */
-static bool core_profile(Context *c, Program *p) {
+bool core_profile(Context *c, Program *p) {
+    if (p->tasks) {
+        diagnose(c,(Span){c->modules->source,0,0},"E0600","Async functions require the hosted task runtime");
+        return false;
+    }
     Node *bytes = find_function(c,"bytes_main");
     if (bytes) {
         Node *arg=bytes->params;
@@ -102,15 +120,24 @@ static bool core_profile(Context *c, Program *p) {
         diagnose(c,(Span){c->modules->source,0,0},"E0301","Missing freestanding entry main or bytes_main");
         return false;
     }
-    for (Function *f=p->first; f; f=f->next)
-        for (unsigned i=0; i<f->count; ++i) {
-            Ins x=f->code[i];
-            if (x.op == K_ALLOC || x.op == K_FREE || x.op == K_MARK || x.op == K_RELEASE) {
-                diagnose(c,x.span,"E0600","Freestanding code cannot use allocation, free or arenas");
-                return false;
-            }
-        }
+    Ins *x = unsupported_core_instruction(p);
+    if (x) {
+        diagnose(c,x->span,"E0600","Freestanding code cannot use allocation, free or arenas");
+        return false;
+    }
     return true;
+}
+
+/* Reject an executable, a non-ELF output or a backend that ignored the
+ * requested target before replacing an existing relocatable object. */
+static bool core_object(const char *file, bool arm) {
+    FILE *f = fopen(file,"rb");
+    if (!f) return false;
+    Elf64_Ehdr h;
+    bool ok = fread(&h,1,sizeof h,f)==sizeof h && !memcmp(h.e_ident,ELFMAG,SELFMAG) &&
+        h.e_ident[EI_CLASS]==ELFCLASS64 && h.e_ident[EI_DATA]==ELFDATA2LSB &&
+        h.e_type==ET_REL && h.e_machine==(arm ? EM_AARCH64 : EM_X86_64);
+    return !fclose(f) && ok;
 }
 
 int native(Context *c, Program *p, Options *o) {
@@ -123,7 +150,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         return 2;
     }
     if (selected && (!o->shared || p->tasks || o->core || o->host)) return 2;
-    if (p->tasks && (o->core || o->host)) {
+    if (p->tasks && o->host) {
         diagnose(c,(Span){c->modules->source,0,0},"E0600","Async functions require the hosted task runtime");
         print_diagnostics(c,false);
         return 1;
@@ -132,6 +159,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         print_diagnostics(c,false);
         return c->failed ? 2 : 1;
     }
+    bool arm = o->target && !strcmp(o->target,C100_AARCH64);
     const char *dest = o->output;
     struct stat src, dst;
     if (!stat(dest, &dst)) {
@@ -165,7 +193,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
     FILE *file = fopen(ll, "w");
     if (!file) { perror("c100: IR"); goto done; }
     if (selected) emit_selected(p,file,selected);
-    else emit_llvm(p, file, o->host != NULL, o->shared, o->core);
+    else emit_llvm(p, file, o->host != NULL, o->shared, o->core, o->target);
     int bad = ferror(file);
     if (fclose(file) || bad) { fputs("c100: failed writing IR\n", stderr); goto done; }
     char *clang = getenv("C100_CLANG");
@@ -194,6 +222,10 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         cmd[9] = "-fno-stack-protector";
         cmd[10] = "-fPIC";
         cmd[11] = "-fno-builtin";
+        if (arm) {
+            cmd[12] = "--target=" C100_AARCH64;
+            cmd[13] = "-fuse-ld=lld";
+        }
     }
     int hit = o->cache_dir ? build_cache_lookup(c,&cache,o,parent,cmd) : 0;
     if (hit < 0) goto done;
@@ -206,7 +238,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         unlink(obj);
     } else if (!hit) failure = spawn_tool(cmd);
     if (failure || lstat(out, &dst) || !S_ISREG(dst.st_mode) || !dst.st_size ||
-        (!o->core && access(out, X_OK))) {
+        (o->core ? !core_object(out,arm) : access(out,X_OK))) {
         fputs(o->llvm_lib ? "c100: LLVM live build failed\n" :
               "c100: Clang failed to produce the requested output\n", stderr);
         goto done;

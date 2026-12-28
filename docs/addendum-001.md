@@ -17,7 +17,7 @@ The [function body cache](live.md#publication-and-reuse) can replay eligible typ
 
 ## Extension gates
 
-Stage zero 0.13 supports synchronous and cooperative async execution. The baseline
+Stage zero 0.14 supports synchronous and cooperative async execution. The baseline
 self-hosting corpus is unchanged. These additional tests run under `make test`.
 
 | Slice | Implemented behavior | Tests |
@@ -35,8 +35,9 @@ self-hosting corpus is unchanged. These additional tests run under `make test`.
 The [task profile](tasks.md) supports scripted streams, Linux standard input and an explicit regular file.
 General event adapters, parallel task migration, owner-carrying tagged
 payloads, the wider hosted and protocol libraries and a general C callback
-interface remain outside this release. AArch64 support covers compilation
-of layout probes and generated objects, with no runtime execution claim.
+interface remain outside this release. The [AArch64 profile](freestanding.md)
+runs freestanding code under QEMU on Linux. Hosted execution, async tasks
+and native reload remain x86-64 features.
 
 ## Reproduce the checks
 

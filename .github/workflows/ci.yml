@@ -84,6 +84,8 @@ jobs:
           build/stage3 build examples/seed_mutable.c100 -o build/seed-mutable
           build/seed-mutable
           build/c100 run examples/chunked.c100
+          build/c100 lock examples/packet.c100 --freestanding --target aarch64-linux-gnu -o build/arm.lock
+          build/c100 check examples/packet.c100 --freestanding --target aarch64-linux-gnu --locked build/arm.lock
           build/c100 run examples/positions.c100
           build/c100 run examples/json_pointer.c100
           init='{"jsonrpc":"2.0","id":1,"method":"initialize"}'
@@ -133,3 +135,22 @@ jobs:
           build/packets build/incoming
           build/c100 package
           build/c100 package --gzip
+
+  aarch64-core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install the cross linker and user-mode emulator for testing
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld qemu-user
+          ld.lld --version
+          qemu-aarch64 --version
+      - name: Compare x86-64 and emulated AArch64 freestanding execution
+        run: |
+          sh bootstrap/stage0.sh
+          python3 tools/test_target.py build/c100
+          python3 tools/test_aarch64.py build/c100

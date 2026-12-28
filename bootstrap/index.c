@@ -308,7 +308,7 @@ unsigned index_capabilities(Node *fn) {
     return mask & EFFECT_ALLOC ? 2 : 1;
 }
 
-void index_fields(FILE *out, Context *ctx, Node *fn) {
+void index_fields(FILE *out, Context *ctx, Node *fn, const char *target) {
     fprintf(out,"\"id\":\"%s.%s\",\"revision\":\"r%016" PRIx64 "\","
            "\"public\":%s,\"start\":%zu,\"end\":%zu,\"signature\":",
            fn->module->name,index_name(fn),ctx->revision,fn->flags & F_PUB ? "true" : "false",
@@ -340,7 +340,7 @@ void index_fields(FILE *out, Context *ctx, Node *fn) {
     fprintf(out,"],\"targets\":[\"%s\"],"
            "\"availability\":\"available\",\"verification\":\"%s\","
            "\"stability\":\"experimental\",\"capabilities\":",
-           C100_TARGET,fn->flags & F_TERMINATES ? "verified" : "unknown");
+           target,fn->flags & F_TERMINATES ? "verified" : "unknown");
     unsigned count = index_capabilities(fn);
     if (!count) fputs("null",out);
     else {
@@ -505,7 +505,7 @@ void index_module(Context *ctx) {
     for (Node *fn=ctx->modules->decls; fn; fn=fn->next) if (fn->kind == N_FUNC) {
         if (!first) putchar(',');
         fputs("{\"schema\":1,",stdout);
-        index_fields(stdout,ctx,fn);
+        index_fields(stdout,ctx,fn,C100_TARGET);
         putchar('}');
         first = false;
     }

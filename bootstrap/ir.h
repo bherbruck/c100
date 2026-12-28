@@ -49,5 +49,5 @@ unsigned closure_size(Type *);
 unsigned closure_alignment(Type *);
 Program *lower(Context *ctx, Program *previous);
 void dump_ir(Program *p, FILE *out);
-void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core);
+void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core, const char *target);
 #endif
