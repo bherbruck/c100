@@ -22,6 +22,13 @@ already rebuilds its own compiler and tools without a C compiler.
 
 The default switch requires the remaining language, diagnostics, proof,
 runtime, tooling and packaging checks in [issue 6](https://github.com/bherbruck/c100/issues/6).
+The [installed diagnostic tests](../tools/test_seed_diagnostics.py) also
+run the generated semantic, async and extension cases from the hosted
+test suites. They require the same outcome, source revision and first
+error including its path and byte range. The comparison ignores wording
+and subsequent diagnostics. The hosted suites retain their own checks
+on the expected errors and the extension programs' execution results.
+
 The [independent literal comparison](../tools/test_seed_parity.py)
 measures acceptance and first errors. The optional execution checks run
 synchronous and async entries through both interpreters and an

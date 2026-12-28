@@ -560,6 +560,27 @@ def compare(cli, zero):
         assert standalone == reference, (args, standalone, reference)
         return standalone["revision"]
 
+    # These trusted test modules construct many bodies at runtime. Use
+    # their exact declarations and whitespace so their first diagnostic
+    # and byte range remain comparable, even on generated limit cases.
+    from test_sema import CASES as semantic
+    from test_async_sema import CASES as asynchronous
+    from test_extension_sema import ERRORS, PROGRAMS
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / "case.c100"
+        for suite, cases, suffix in (
+            ("semantic", semantic, "\n"),
+            ("async", asynchronous, "\n"),
+            ("extensions", ERRORS + [("", text) for _, text in PROGRAMS], ""),
+        ):
+            for index, (code, text) in enumerate(cases):
+                source.write_text("module demo;\n" + text + suffix, encoding="utf-8")
+                try:
+                    check(source, status=int(bool(code)))
+                except AssertionError as exc:
+                    raise AssertionError((suite, index, text[:120], exc)) from exc
+            print(f"Matched revisions, outcomes and first errors for {len(cases)} {suite} inputs")
+
     for row in json.loads((ROOT/"tests/manifest.json").read_bytes()):
         check(ROOT/"tests"/row["file"], status=int(str(row["expect"]).startswith("E")))
     # Check the actual compiler, tools and library graphs, not only
