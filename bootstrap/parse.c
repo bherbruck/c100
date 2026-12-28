@@ -497,11 +497,14 @@ static Node *args(Parser *p, const char *close, bool named) {
 
 static Node *lambda(Parser *p) {
     Node *n = node(p, N_LAMBDA);
+    /* Each closure and capture owns writable layout data, even after cloning. */
+    extend_node(p->ctx,n);
     advance(p);
     if (eat(p, "[")) {
         Node **tail = &extend_node(p->ctx,n)->captures;
         do {
             Node *capture = node(p, N_CAPTURE);
+            extend_node(p->ctx,capture);
             if (eat(p, "&")) capture->flags |= F_REF;
             capture->name = id(p);
             *tail = finish(p, capture);
@@ -906,10 +909,10 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
         if (n->kind == N_ACCURACY) {
             copy->kind = N_ENSURES;
             copy->right = NULL;
-            copy->left = clone_tree(p,n->detail.variant_callee,base,offset,false);
+            copy->left = clone_tree(p,n->extra->detail.variant_callee,base,offset,false);
         } else if (n->kind == N_PAUSE || n->kind == N_READ_BYTE) {
             copy->kind = N_AWAIT;
-            copy->left = clone_tree(p,n->detail.pause_call,base,offset,false);
+            copy->left = clone_tree(p,n->extra->detail.pause_call,base,offset,false);
         } else CHILD(left);
         /* Intrinsic and constructor names are contextual. Re-resolve after edits. */
         if (n->kind == N_BORROW_FN || n->kind == N_CANCEL || n->kind == N_CANCELLED ||
@@ -918,10 +921,10 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
             copy->name = NULL;
         }
         if (n->kind == N_VARIANT) {
-            if (n->detail.variant_callee) {
+            if (node_extra(n)->detail.variant_callee) {
                 copy->kind = N_CALL;
                 copy->name = NULL;
-                copy->left = clone_tree(p,n->detail.variant_callee,base,offset,false);
+                copy->left = clone_tree(p,n->extra->detail.variant_callee,base,offset,false);
             } else copy->kind = N_ID;
         }
 #undef CHILD

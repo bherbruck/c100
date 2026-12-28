@@ -165,3 +165,35 @@ using `git show e91c595:compiler/seed.c100` for both the source and the
 sample. The initial reduction of 12,785,760 bytes keeps both edits
 within the unchanged 64 MiB retention policy. Larger snapshots still
 fall back to full checking.
+
+## Keeping the 0.113 compiler in the hosted editor
+
+At `b8a84bd`, opening the 1,833-function compiler took 69,602,368
+arena bytes. That exceeded the 64 MiB retention limit, so changing
+one byte in `digit` rechecked all 1,833 bodies. Both the Linux and
+sanitizer LSP tests detected this loss of reuse.
+
+The hosted compiler now stores import, variant, suspension and
+closure details on the nodes that use them. Flags, parse height,
+effect masks and semantic state each fit in 16 bits. This reduces
+a common node from 176 to 160 bytes on Linux x86-64. Lowering frees
+the temporary instruction buffer after copying completed bodies.
+The first snapshot saves 4,556,896 bytes. Both edits reuse 1,832
+semantic results and IR bodies without changing the budget.
+
+| Extra lines | Functions | Open bytes before | Open bytes after | First edit bytes after | Bodies checked before / after |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 1,833 | 69,602,368 | 65,045,472 | 62,750,592 | 1,833 / 1 |
+| 900 | 1,863 | 70,555,856 | 65,933,392 | 63,638,512 | 1,863 / 1 |
+| 1,800 | 1,893 | 71,574,960 | 66,886,928 | 64,592,048 | 1,893 / 1 |
+
+Run the [linker probe](#reproduce) with GCC 14.2.0 and `-O0` on each
+bootstrap. Use the same original file for both arguments. Extra lines
+sample single-word literal calls. Different statements can exhaust
+the budget sooner.
+
+```sh
+git show b8a84bd:compiler/seed.c100 >build/subject.c100
+python3 bench/retention.py --compiler build/c100-probe \
+    --sample build/subject.c100 --lines 0 900 1800 -- build/subject.c100
+```

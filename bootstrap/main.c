@@ -121,7 +121,7 @@ static void imports(Context *c, Module *m, const char *root, unsigned depth,
             }
             imports(c, *tail, root, depth+1, overlay,o);
         }
-        n->detail.imported = *tail;
+        extend_node(c,n)->detail.imported = *tail;
     }
     m->symbols = m; /* finished DFS, replaced by symbol table in sema */
 }
