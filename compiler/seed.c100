@@ -12928,7 +12928,7 @@ struct CertPart { i32 root; i32 next; };
 
 // Ordinary functions need not retain statement roots for termination.
 // Walk the checked tokens up to the delimiter. Accept only a name or
-// integer, its negation or a binary comparison, allowing grouping.
+// integer, its negation or one comparison or remainder with grouping.
 // Callers check each literal type and identifier binding separately.
 CertPart certPart(i32 t, i32 delimiter) {
     CertPart invalid = CertPart{root:0,next:0};
@@ -12945,7 +12945,7 @@ CertPart certPart(i32 t, i32 delimiter) {
             }
         } else {
             if (k!=40 && k!=41) {
-                if (op!=0 || (k!=33 && certComparison(k)<0)) { return invalid; }
+                if (op!=0 || (k!=33 && k!=37 && certComparison(k)<0)) { return invalid; }
                 op=t;
             }
         }
@@ -13211,6 +13211,199 @@ bool certCheckCuts(i32 width) {
         row=row+1;
     }
     return x==256;
+}
+
+// Checked ordered maps keep the optional modulus, number of guards,
+// and up to eight pairs of typed test/return roots in cells 900..917.
+// Only one resolved byte can appear, even after a local reduction.
+const i32 CERT_MAP=19;
+i32 mapGoal(i32 i) { return io_get(CERT_STATE,900+i); }
+void mapStore(i32 i,i32 n) { set(CERT_STATE,900+i,n); }
+
+bool mapTest(i32 t,i32 x) {
+    return certComparison(kind(t))>=0 && certParameter(io_get(LEFT,t),x) &&
+           certLiteral(io_get(RIGHT,t),U8)>=0;
+}
+bool mapResult(i32 t,i32 x) {
+    if (certParameter(t,x) || certLiteral(t,U8)>=0) { return true; }
+    if ((kind(t)!=43 && kind(t)!=45) || valueType(t)!=U8) { return false; }
+    i32 a=io_get(LEFT,t);
+    i32 b=io_get(RIGHT,t);
+    return (certParameter(a,x) && certLiteral(b,U8)>=0) ||
+           (certParameter(b,x) && certLiteral(a,U8)>=0);
+}
+
+bool certMap(i32 s,i32 body) {
+    if (io_get(SYMBOL,s)!=U8 || io_get(ARITY,s)!=1 || io_get(ARITY,s-1)!=0 ||
+        asyncDecl(s)) { return false; }
+    i32 x=typeEnd(firstType(s))+1;
+    if (bindingType(x)!=U8) { return false; }
+    i32 t=body+1;
+    mapStore(0,256);
+    if (kind(t)!=IF) {
+        if (kind(t)==CONST) { t=t+1; }
+        if ((kind(t)!=AUTO && kind(t)!=U8 && kind(t)!=ID) || kind(t+1)!=ID ||
+            kind(t+2)!=61 || bindingType(t+1)!=U8) { return false; }
+        CertPart reduced=certPart(t+3,59);
+        i32 root=reduced.root;
+        if (root==0 || kind(root)!=37 || valueType(root)!=U8 || !certParameter(io_get(LEFT,root),x)) { return false; }
+        i32 divisor=certLiteral(io_get(RIGHT,root),U8);
+        if (divisor<0) { return false; }
+        mapStore(0,divisor);
+        x=t+1;
+        t=reduced.next;
+    }
+    i32 i=0;
+    while (true) {
+        bool branch=kind(t)==IF;
+        if (branch) {
+            if (i==7) { return false; }
+            i32 test=io_get(LEFT,t);
+            mapStore(2+2*i,test);
+            if (kind(test)==AND || kind(test)==OR) {
+                if (!mapTest(io_get(RIGHT,test),x)) { return false; }
+                test=io_get(LEFT,test);
+            }
+            if (!mapTest(test,x)) { return false; }
+            t=io_get(RIGHT,t);
+            if (kind(t)!=123) { return false; }
+            t=t+1;
+        }
+        if (kind(t)!=RETURN || !mapResult(io_get(LEFT,t),x)) { return false; }
+        mapStore(3+2*i,io_get(LEFT,t));
+        t=io_get(RIGHT,t)+1;
+        if (kind(t)!=125) { return false; }
+        if (!branch) { mapStore(1,i); return i!=0 && t==io_get(VALUE,s+1); }
+        t=t+1;
+        i=i+1;
+    }
+    return false;
+}
+
+void mapText(i32 t) {
+    i32 op=kind(t);
+    if (op==ID) { certByte(118); return; }
+    if (op==INT) { certNumber(certLiteral(t,U8)); return; }
+    mapText(io_get(LEFT,t));
+    if (op==AND) { /*  &&  */ certText(67736352); }
+    if (op==OR) { /*  ||  */ certText(69156384); }
+    if (op==43 || op==45) { certByte(op); }
+    certComparisonText(certComparison(op));
+    mapText(io_get(RIGHT,t));
+}
+void certMapHeader(i32 s) {
+    /* \nforall x u8\n */ certText(8665404409214923530); certText(21904032);
+    certSignature(s);
+    /* \nresult u8\nv=x */ certText(8449266816843872522); certText(32342115640);
+    if (mapGoal(0)!=256) { certByte(37); certNumber(mapGoal(0)); }
+    i32 i=0;
+    while (i<=mapGoal(1)) {
+        certByte(10);
+        if (i<mapGoal(1)) { /* if  */ certText(537449); mapText(mapGoal(2+2*i)); certByte(32); }
+        /* return  */ certText(144547908498162);
+        mapText(mapGoal(3+2*i));
+        i=i+1;
+    }
+    /* \ngoals ["byte-coverage","first-exit","arithmetic-safe","exact-values","termination"]\n */ certText(2501331361105441674); certText(7344736689404591330); certText(7623619323981590770); certText(2515726337146960370); certText(7339639953746841900); certText(2507268107189941492); certText(8528642445680398636); certText(8378015920177378913); certText(8058016219359050085); certText(22499694);
+    /* dependencies unsigned-byte-v1 ordered-byte-map-v1\n */ certText(7196073973044228836); certText(7481551517411767017); certText(3299964034328638190); certText(7342440962027165942); certText(7051149580422387428); certText(2789054192);
+}
+
+// Propose by walking backwards from the default. Evaluate only the
+// winning expression. Invalid results use a non-byte candidate.
+i32 mapValue(i32 t,i32 v) {
+    if (kind(t)==ID) { return v; }
+    if (kind(t)==INT) { return certLiteral(t,U8); }
+    i32 a=mapValue(io_get(LEFT,t),v);
+    i32 b=mapValue(io_get(RIGHT,t),v);
+    if (kind(t)==43) { return a+b; }
+    return a-b;
+}
+void certMapDerive() {
+    i32 i=0;
+    while (i<264) {
+        i32 packed=0;
+        i32 place=1;
+        while (place<=262144) {
+            if (i<256 && mapGoal(0)>0) {
+                i32 v=i%mapGoal(0);
+                i32 j=mapGoal(1);
+                i32 selected=j;
+                while (j>0) {
+                    j=j-1;
+                    if (certPredicateValue(mapGoal(2+2*j),v,1)) { selected=j; }
+                }
+                i32 code=mapValue(mapGoal(3+2*selected),v);
+                if (code<0) { code=256; }
+                packed=packed+place*code;
+            }
+            i=i+1; place=place*512;
+        }
+        set(CERT_STATE,CERT_FIELDS+i/3-1,packed);
+    }
+}
+
+// Replay walks forward to the first true guard. Check byte equality
+// over mathematical results in [-255,510] before accepting a digit.
+bool mapMatches(i32 t,i32 v) {
+    return certOrdered(certComparison(kind(t)),v,certLiteral(io_get(RIGHT,t),U8));
+}
+bool mapOutput(i32 t,i32 v,i32 code) {
+    if (code>=256) { return false; }
+    if (kind(t)==ID) { return code==v; }
+    if (kind(t)==INT) { return code==certLiteral(t,U8); }
+    i32 a=io_get(LEFT,t);
+    i32 b=io_get(RIGHT,t);
+    if (kind(a)==ID) {
+        i32 k=certLiteral(b,U8);
+        if (kind(t)==43) { return code-v==k; }
+        return v-code==k;
+    }
+    i32 k=certLiteral(a,U8);
+    if (kind(t)==43) { return code-v==k; }
+    return k-code==v;
+}
+bool certMapCheck() {
+    if (mapGoal(0)<1) { return false; }
+    i32 i=0;
+    while (i<264) {
+        i32 wordValue=certField(i/12,i%12/3);
+        i32 end=i+3;
+        while (i<end && i<256) {
+            i32 v=i%mapGoal(0);
+            i32 j=0;
+            while (j<mapGoal(1)) {
+                i32 test=mapGoal(2+2*j);
+                i32 op=kind(test);
+                if (op==AND || op==OR) {
+                    bool a=mapMatches(io_get(LEFT,test),v);
+                    bool b=mapMatches(io_get(RIGHT,test),v);
+                    if ((op==AND && a && b) || (op==OR && (a || b))) { break; }
+                } else { if (mapMatches(test,v)) { break; } }
+                j=j+1;
+            }
+            if (!mapOutput(mapGoal(3+2*j),v,wordValue%512)) { return false; }
+            i=i+1;
+            wordValue=wordValue/512;
+        }
+        if (wordValue!=0) { return false; }
+        i=end;
+    }
+    return true;
+}
+
+void certMapReport() {
+    /* ,"outputMap":" */ irText2(5614255386635522348,9249011809);
+    i32 i=0;
+    while (i<256) {
+        i32 tripleValue=certField(i/12,i%12/3);
+        i32 end=i+3;
+        while (i<end && i<256) {
+            jsonHex(tripleValue%512/16); jsonHex(tripleValue%16);
+            tripleValue=tripleValue/512;
+            i=i+1;
+        }
+    }
+    /* ","checked":["byte-coverage","first-exit","arithmetic-safe","exact-values","termination"], */ irText6(7338491547910444578,7343654732628398436,7336231397916144045,3308403647062775330,8269322920587328613,3298789585051073129); irText4(8703920284597072115,7344160496070504929,7627913797751738739,3223041826508058862);
 }
 
 // The seven-byte HTTP method recognizers are instances of the same
@@ -14003,6 +14196,7 @@ void certSelect(i32 s, i32 body, i32 divisor) {
     set(CERT_STATE,CERT_DIVISOR,divisor);
     if (divisor!=0) { certSet(2,CERT_QUOTIENT); }
     else {
+        if (certMap(s,body)) { certSet(2,CERT_MAP); return; }
         if (certWindow(s,body)) { certSet(2,CERT_WINDOW); return; }
         if (certFold(s,body)) { certSet(2,CERT_FOLD); return; }
         if (certPartition(s,body)) { certSet(2,CERT_PARTITION); }
@@ -14292,12 +14486,13 @@ void certHeader(i32 s, i32 width, i32 divisor, i32 node, bool lemma) {
     else {
         if (rule==CERT_SELECT) { /* checked-boolean-v1 */ certText(7087420267537462371); certText(3597451920278239215); }
         else { if (certNumerical(rule)) { /* strict-ieee-v1 */ certText(7337128667559803507); certText(13401551589); }
-            else { if (rule==CERT_FOLD || rule==CERT_PARTITION || rule==CERT_PREDICATE) { /* checked-byte-v1 */ certText(7087420267537462371); certText(1715398605433); }
+            else { if (rule==CERT_MAP || rule==CERT_FOLD || rule==CERT_PARTITION || rule==CERT_PREDICATE) { /* checked-byte-v1 */ certText(7087420267537462371); certText(1715398605433); }
                 else { /* checked-order-v1 */ certText(8024168990030525539); certText(219571048510066); }
             }
         }
     } }
     /*  x86_64-pc-linux-gnu\nrule  */ certText(8096013859611884576); certText(7447796749231134435); certText(18462343705049838);
+    if (rule==CERT_MAP) { /* byte-map-v1 */ certText(3306072494506327266); certText(6390); }
     if (rule==CERT_WINDOW) { /* byte-literal-v1 */ certText(7343584710456327394); certText(1715398717682); }
     if (rule==CERT_FOLD) { /* byte-fold-v1 */ certText(7267049698911665378); certText(817965); }
     if (rule==CERT_PARTITION) { /* byte-partition-v1 */ certText(8423287674185268450); certText(28105093156600425); }
@@ -14316,6 +14511,7 @@ void certHeader(i32 s, i32 width, i32 divisor, i32 node, bool lemma) {
     if (lemma) { certByte(42); } else { certModule(m); }
     /* \nfunction  */ certText(7989288596422882058); certText(32);
     if (lemma) { certByte(42); } else { certName(s); }
+    if (rule==CERT_MAP) { certMapHeader(s); return; }
     if (rule==CERT_WINDOW) { certWindowGoal(s); return; }
     if (rule==CERT_FOLD) { certFoldGoal(s); return; }
     if (rule==CERT_PARTITION) { certPartitionGoal(s,width); return; }
@@ -14377,6 +14573,7 @@ void certOfferChoice(i32 c) {
 }
 
 void certOrderDerive(i32 rule) {
+    if (rule==CERT_MAP) { certMapDerive(); return; }
     if (rule==CERT_WINDOW) { certDeriveWindow(); return; }
     if (rule==CERT_FOLD) { certDeriveFold(); return; }
     if (rule==CERT_PARTITION) { certDeriveCuts(); return; }
@@ -14418,6 +14615,7 @@ i32 certReadNumber() {
 
 i32 certRowCount(i32 rule, i32 node) {
     i32 count = 3;
+    if (rule==CERT_MAP) { count=22; }
     if (rule==CERT_WINDOW) { count=13+certWindowField(5); }
     if (rule==CERT_FOLD) { count=2*certFoldField(0); }
     if (rule==CERT_PARTITION) { count=certCut(0)+1; }
@@ -14444,6 +14642,7 @@ void certRows(i32 rule, i32 node) {
         if (rule==CERT_PRODUCT) { /* prd  */ certText(68761968); }
         if (rule==CERT_FUSED) { /* fma  */ certText(68712166); }
         if (rule==CERT_SEPARATE) { /* mad  */ certText(68759789); }
+        if (rule==CERT_MAP) { /* map  */ certText(68956397); }
         if (rule==CERT_WINDOW) { /* lit  */ certText(69022956); }
         if (rule==CERT_FOLD) { /* fld  */ certText(68761190); }
         if (rule==CERT_PARTITION) { /* cut  */ certText(69024483); }
@@ -14789,6 +14988,7 @@ bool certNumericCheck(i32 rule, i32 width) {
 
 bool certReplay(i32 rule, i32 width, i32 divisor) {
     if (certNumerical(rule)) { return certNumericCheck(rule,width); }
+    if (rule==CERT_MAP) { return width==8 && certMapCheck(); }
     if (rule==CERT_WINDOW) { return width==8 && certCheckWindow(); }
     if (rule==CERT_FOLD) { return width==32 && certCheckFold(); }
     if (rule==CERT_PARTITION) { return certCheckCuts(width); }
@@ -14863,6 +15063,7 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
         /* ","scope":"typed-ast", */ irText3(2507312564542150178,7015362674888085818,92846707);
     }
     if (rule==0) { /* "profile":"unsupported","rule":"unsupported", */ irText5(2507294766995912738,8061939965394506042,8495065851875654258,8495965561535640300,3190117742449260656); }
+    if (rule==CERT_MAP) { /* "profile":"checked-byte-v1","rule":"byte-map-v1", */ irText6(2507294766995912738,7263091369010843962,2478063288040976685,2482762327741206828,3306072494506327266,92838134); }
     if (rule==CERT_WINDOW) { /* "profile":"checked-slice-v1","rule":"byte-literal-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,8418267216077549858,3189894007121017189); }
     if (rule==CERT_FOLD) { /* "profile":"checked-byte-v1","rule":"byte-fold-v1", */ irText6(2507294766995912738,7263091369010843962,2478063288040976685,2482762327741206828,7267049698911665378,11883281197); }
     if (rule==CERT_PARTITION) { /* "profile":"checked-byte-v1","rule":"byte-partition-v1", */ irText6(2507294766995912738,7263091369010843962,2478063288040976685,2482762327741206828,8423287674185268450,2478063290446150249); irText(44); }
@@ -14908,6 +15109,7 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
         if (integerWidth(io_get(SYMBOL,s))<0) { /* ,"signed":true */ irText2(2506701202771464492,27359230522); }
         else { /* ,"signed":false */ irText2(2506701202771464492,3501431747386); }
         if (status==0) {
+            if (rule==CERT_MAP) { certMapReport(); }
             if (rule==CERT_WINDOW) { certWindowReport(); }
             if (rule==CERT_FOLD) { certFoldReport(); }
             if (rule==CERT_PARTITION) { /* ,"checked":["byte-coverage","first-exit","range"], */ irText6(7263091369010843948,3299964034305416482,2507272505085769699,7303663901323399468,7981444047071687928,12006765287); }
@@ -14922,6 +15124,7 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
     if (status!=0) { /* ,"checked":[], */ irText2(7263091369010843948,12007693602); }
     /* "trusted":["frontend","goal reconstruction","C100 stream checker", */ irText6(2506701412176280098,7343606822290894266,7837318033013518958,8280377499846277408,2474881338411135477,7342507425977342147); irText2(7338491547910420193,725362);
     if (rule==CERT_CALLS) { /* "ordered-quotient-v1","bound-substitution-v1", */ irText6(3299334874080262050,3308381210184252145,7992692048359102710,8418304804828010212,2478063290446150261,44); }
+    if (rule==CERT_MAP) { /* "unsigned-byte-v1","ordered-byte-map-v1"], */ irText5(7263104701686332066,2478063288040976685,7263122223808631084,8125537638344978733,1536865106733); certReportEnd(); return; }
     if (rule==CERT_WINDOW) { /* "shared-slice-usize-v1","literal-window-v1","integer-total-order-v1"], */ irText6(8312399368057141666,8850646025467655404,7626997023593305829,7985970032200692468,2474879244220364772,8384518531802019689); irText2(7334617196713769583,196718733661938); certReportEnd(); return; }
     if (rule==CERT_FOLD) { /* "unsigned-byte-v1","radix-expansion-v1"], */ irText5(7263104701686332066,2478063288040976685,7303681146137383212,3305008048620730488,12006758646); certReportEnd(); return; }
     if (rule==CERT_PARTITION) { /* "unsigned-byte-v1","finite-partition-v1"], */ irText5(7263104701686332066,2478063288040976685,3299963487919903020,7989288598046028016,1536865106733); certReportEnd(); return; }
@@ -15037,7 +15240,7 @@ i32 certAttempt(i32 s) {
         rule=certNumericalGoal(s);
         certSet(2,rule);
     }
-    if ((rule==CERT_FOLD || rule==CERT_WINDOW) && inferredBound(s)!=0) { certSet(2,0); return CERT_UNSUPPORTED; }
+    if ((rule==CERT_MAP || rule==CERT_FOLD || rule==CERT_WINDOW) && inferredBound(s)!=0) { certSet(2,0); return CERT_UNSUPPORTED; }
     i32 node=0;
     if (rule==0 && certVisit(s,io_get(SYMBOL,s))==1 && certNode(1,1)==0) {
         node=1;
