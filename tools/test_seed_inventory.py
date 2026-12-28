@@ -103,6 +103,48 @@ def exercise(folder, cli, zero):
     assert report(cli, ROOT/"examples/quarter.c100", "--strict")["proved"] == 37
 
     path = folder/"source.c100"
+    # A proved constructor or single-return callee fixes the exit only
+    # when no nested propagation can change the tag. At zero budget
+    # neither exit is pruned. Compare exact source paths and ordinals.
+    path.write_text("""module tag;
+        #terminates Option<u8> no() {return None;}
+        #terminates Option<u8> hop() #ensures(true){return Some(no()?);}
+        #terminates Option<u8> hidden() {return Some(None?);}
+        #terminates Option<u8> opaque() #ensures(true){return Some(hidden()?);}
+        #terminates Option<u8> present() #ensures(true){return Some(Some(1)?);}
+        #terminates Option<u8> absent() #ensures(true){return Some(None?);}
+        #terminates Result<u8,bool> error() #ensures(true){return Ok(Err(false)?);}
+        #terminates Result<u8,bool> success() #ensures(true){return Ok(Ok(42)?);}
+        #terminates Result<u8,bool> pass(Result<u8,bool> x,bool g)
+            #requires(g) #ensures(g){return Ok(x?);}
+    """)
+    for flags, exits, status in [(("--strict",),18,0), (("--timeout","0"),23,1)]:
+        actual, expected = compare(path, *flags, status=status)
+        assert len(actual["obligations"]) == exits
+        assert actual["obligations"] == expected["obligations"]
+        assert [f["exits"] for f in actual["inventory"]["functions"]] == [
+            f["exits"] for f in expected["inventory"]["functions"]]
+
+    # The ordinary profiles retain payload traps and failure epilogues.
+    def run(*args):
+        return subprocess.run(args, capture_output=True, timeout=30)
+
+    for clause, body, code in [("#ensures(false)", "None?", "T0005"),
+                               ("", "Some(1/0)?", "T0002")]:
+        path.write_text("module guard;Option<i32> f()" + clause + "{return Some(" + body +
+                        ");}i32 main(){auto v=f();return 0;}")
+        ref = run(zero, "run", path)
+        assert ref.returncode == 101 and ref.stderr.startswith(code.encode())
+        for args in [("eval", path, "main"), ("run", path, "--opt", "0"), ("run", path, "--opt", "2")]:
+            emitted = run(cli, *args)
+            assert (emitted.returncode, emitted.stdout, emitted.stderr) == (101, b"", ref.stderr)
+        path.write_text(path.read_text().replace("Option<i32>", "#terminates Option<i32>"))
+        for cc in (zero, cli):
+            refused = run(cc, "check", path)
+            assert refused.returncode == 1 and b"E0700" in refused.stderr
+        denied = run(cli, "prove", path, "--json")
+        assert denied.returncode == 1 and b'"inventory"' not in denied.stdout
+
     # A continue reaches the same clauses as a normal iteration end.
     # A break or return does not. Sites are selected in both cases.
     def ordered(data):

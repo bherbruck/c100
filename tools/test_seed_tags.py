@@ -243,7 +243,32 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         path.write_text("module tags;" + body_text)
         check(path)
     path.write_text("module tags;#terminates Option<i32> f(){return Some(Some(1)?);}")
-    check(path, "E0700", STAGES[1:])
+    check(path)
+    path.write_text("""module tags;
+        #terminates Option<i32> present() #ensures(true) {return Some(Some(42)?);}
+        #terminates Option<i32> absent() #ensures(true) {return Some(None?);}
+        #terminates Result<i32,i32> failed() #ensures(true) {return Ok(Err(42)?);}
+        #terminates Result<i32,i32> carry(Result<i32,i32> r,bool gate)
+            #requires(gate) #ensures(gate) {return Ok(r?);}
+        i32 main(){
+            match(present()){Some(x)=>{#check(x==42);} None=>{return 1;}}
+            match(absent()){Some(x)=>{return 2;} None=>{}}
+            match(carry(Ok(42),true)){Ok(x)=>{#check(x==42);} Err(e)=>{return 3;}}
+            match(carry(failed(),true)){Ok(x)=>{return 4;} Err(e)=>{return e;}}
+        }
+    """)
+    compare(path)
+    # A constructor's tag alone cannot prove the payload is safe. Every
+    # possible implicit return must satisfy every postcondition.
+    for decl in (
+        "Option<i32> f(){return Some(Some(1/0)?);}",
+        "Result<i32,i32> f(){return Ok(Err(1/0)?);}",
+        "Option<i32> f() #ensures(false){return Some(None?);}",
+        "Option<i32> f(Option<i32> r,bool a,bool b) #requires(a) "
+        "#ensures(a) #ensures(b){return Some(r?);}",
+    ):
+        path.write_text("module tags;#terminates " + decl)
+        check(path, "E0700")
     # Depth must include already interned aliases. A repeated child DAG
     # must neither double storage nor force exponential typedef emission.
     aliases = "module tags;type X0=i32;"
