@@ -23,7 +23,6 @@ const i32 OPT = 8;
 const i32 PRINT = 9;
 const i32 TEST = 10;
 const i32 SELF_REBUILD = 70;
-const i32 VERIFY_INSTALL = 71;
 const i32 C_API = 11;
 const i32 TASK = 12;
 const i32 HEX = 13;
@@ -131,8 +130,6 @@ i32 keyword(i32 start, i32 end) {
     // self-rebuild
     if (size == 12 && a == 115101108 && b == 102045114 && c == 101098117 &&
         triple(start+9,end) == 105108100) { return SELF_REBUILD; }
-    // --verify
-    if (size == 8 && a == 45045118 && b == 101114105 && c == 102121000) { return VERIFY_INSTALL; }
     // --linux-loopback
     if (size == 16 && a == 45045108 && b == 105110117 && c == 120045108 &&
         triple(start+9,end) == 111111112 && triple(start+12,end) == 98097099 &&
@@ -314,7 +311,7 @@ i32 rebuildPlan(i32 end) {
         if (end < 0) { return 2; }
         count = 3;
         output = 3;
-    } else { if (flag != VERIFY_INSTALL) { return 2; } }
+    } else { if (flag != VERIFY_SET) { return 2; } }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
     send(count); send(0); send(0); send(output);
     send(BEGIN_REBUILD);
