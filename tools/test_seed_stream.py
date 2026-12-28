@@ -268,10 +268,12 @@ def tasks(folder, compiler, level, tools):
 
 
 def tagged_callbacks(folder, compiler, level, tools):
-    from test_seed_record_native import TAG_CALLBACKS, TAG_CALLBACK_TRAP, TAG_CALLBACK_ERRORS
+    from test_seed_record_native import (TAG_CALLBACKS, TAG_CALLBACK_TRAP, TAG_CALLBACK_ERRORS,
+                                         TAG_INLINE, TAG_INLINE_TRAP)
 
     path = folder / "callbacks.c100"
-    for text, status in ((TAG_CALLBACKS, 0), (TAG_CALLBACK_TRAP, 101)):
+    for text, status in ((TAG_CALLBACKS, 0), (TAG_CALLBACK_TRAP, 101),
+                         (TAG_INLINE, 0), (TAG_INLINE_TRAP, 101)):
         path.write_text(text)
         expected = command([ZERO, "run", path, "--print-result"], status=status)
         assert command([compiler, "--interpret"], text.encode(), status) == expected

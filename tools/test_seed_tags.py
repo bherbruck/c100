@@ -281,6 +281,14 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
     check(path, stages=STAGES[1:])
     path.write_text(aliases + "type TooDeep=Option<X32>;")
     check(path, "E0200", STAGES[1:])
+    # Each nested callback consumes one layout level in addition to
+    # the enclosing tag. Inline spelling must preserve the same bound.
+    slot = "i32"
+    for depth in range(1, 18):
+        slot = f"Option<fn({slot})->i32>"
+        if depth >= 16:
+            path.write_text(f"module tags;type Nested={slot};")
+            check(path, "E0200" if depth > 16 else None, STAGES[1:])
     http_example(path.parent)
 
 print("Seed tagged data, match scopes, early returns, nested layouts and HTTP fixture passed")

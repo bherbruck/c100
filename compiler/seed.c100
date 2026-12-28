@@ -1371,7 +1371,31 @@ i32 typeEnd(i32 t) {
     return endAtDepth(t, 0);
 }
 
+// Type lookahead can precede alias resolution. Skip the complete
+// signature, including nested groups and contracts, without declaring
+// a callback or changing the enclosing function's promises.
+bool inlineTagSlot(i32 t) {
+    return kind(t) == FN || refWord(t) || inlineAsync(t);
+}
+
+i32 inlineSlotEnd(i32 t) {
+    i32 cursor = at();
+    i32 flags = reg(FLAGS);
+    i32 bound = reg(BOUND);
+    i32 total = reg(TERMINATING);
+    save(CURSOR,t);
+    syntaxType();
+    i32 last = at() - 1;
+    save(CURSOR,cursor);
+    save(FLAGS,flags);
+    save(BOUND,bound);
+    save(TERMINATING,total);
+    return last;
+}
+
 i32 endAtDepth(i32 t, i32 depth) {
+    if (kind(t) == INLINE_REF) { return io_get(OPERAND,t); }
+    if (depth > 0 && inlineTagSlot(t)) { return inlineSlotEnd(t); }
     if (tagSpelling(t)) {
         if (depth >= 32) { exhausted(t,CAP_TAGGED_TYPE_DEPTH,32,depth+1); }
         i32 last = t + 1;
@@ -1444,15 +1468,48 @@ i32 resolveBase(i32 t, i32 scope, i32 depth) {
     return k;
 }
 
+// An inline signature can occur while reading a record or a forward
+// alias in another module. Check it in the spelling's scope and leave
+// typedef emission to the ordinary layout dependency walk.
+i32 resolveTagSlot(i32 t, i32 scope, i32 depth) {
+    if (!inlineTagSlot(t)) { return resolveType(t, scope, depth); }
+    i32 cursor = at();
+    i32 outer = reg(SCOPE);
+    i32 current = reg(CURRENT);
+    i32 tempCount = reg(TEMP);
+    i32 clause = reg(CLAUSE);
+    i32 post = reg(POST);
+    i32 aliasCheck = reg(ALIAS_CHECK);
+    i32 flags = reg(FLAGS);
+    i32 bound = reg(BOUND);
+    i32 total = reg(TERMINATING);
+    save(CURSOR,t);
+    save(SCOPE,scope);
+    enter();
+    inlineSignature(false);
+    leave();
+    save(CURSOR,cursor);
+    save(SCOPE,outer);
+    save(CURRENT,current);
+    save(TEMP,tempCount);
+    save(CLAUSE,clause);
+    save(POST,post);
+    save(ALIAS_CHECK,aliasCheck);
+    save(FLAGS,flags);
+    save(BOUND,bound);
+    save(TERMINATING,total);
+    return io_get(TYPE_BINDING,t);
+}
+
 i32 resolveTag(i32 t, i32 scope, i32 depth) {
     i32 k = io_get(TYPE_BINDING, t);
     if (k != 0) { return k; }
     if (depth >= 128) { reject(200, t); }
     i32 end = endAtDepth(t, 0);
-    i32 a = resolveType(t + 2, scope, depth + 1);
+    i32 a = resolveTagSlot(t + 2, scope, depth + 1);
     i32 b = 0;
     i32 middle = typeEnd(t + 2) + 1;
-    if (middle != end) { b = resolveType(middle + 1, scope, depth + 1); }
+    if (middle != end) { b = resolveTagSlot(middle + 1, scope, depth + 1); }
     if (pointer(a) || pointer(b) || sliceType(a) || sliceType(b) || callbackRef(a) || callbackRef(b)) { fail(500, start(t), finish(end)); }
     if (!tagPayload(a) || (middle != end && !tagPayload(b))) { fail(400, start(t), finish(end)); }
     k = internTag(a, b, t);
@@ -1649,13 +1706,23 @@ void recordCall(i32 edge, i32 target, i32 callNode) {
     set(VALUE, s, edge);
 }
 
+// Distinct C tag wrappers can exchange values only if their data
+// slots agree and any callback slots have identical checked signatures.
+#pure bool tagSlotShape(i32 a, i32 b) { return a == b || (a < 0 && b < 0); }
+
 // Conversions are checked after all contract trees and inferred effects
 // are available. Each consumes a source token and a target signature.
-// Negative destinations in the queue denote invariant sequences. Their
-// elements must have exactly the same signature, contracts and flags.
+// Negative destinations denote invariant sequences or tagged values.
+// A negative source token checks only the error propagated by '?'.
 void conversion(i32 t, i32 want) {
     i32 ty = valueType(t);
     if (closure(ty) || closure(want) || callbackRef(ty) != callbackRef(want)) { reject(400, t); }
+    if (tagged(want) && tagged(ty)) {
+        if (!tagSlotShape(successType(ty), successType(want)) ||
+            !tagSlotShape(errorType(ty), errorType(want))) { reject(400, t); }
+        queueConversion(t, want);
+        return;
+    }
     if (sequence(want) && sequence(ty)) {
         if (element(ty) >= 0 || element(want) >= 0 ||
             arrayType(ty) != arrayType(want) || mutableSlice(ty) != mutableSlice(want) ||
@@ -1668,7 +1735,10 @@ void conversion(i32 t, i32 want) {
 
 void queueConversion(i32 t, i32 want) {
     i32 next = reg(CONVERSIONS) + 2;
-    if (next >= 262144) { exhausted(t,CAP_PENDING_CONVERSIONS,(262143-CONV_BASE)/2,(next-CONV_BASE)/2); }
+    if (next >= 262144) {
+        if (t < 0) { t = -t; }
+        exhausted(t,CAP_PENDING_CONVERSIONS,(262143-CONV_BASE)/2,(next-CONV_BASE)/2);
+    }
     save(next - 1, t);
     save(next, -want);
     save(CONVERSIONS, next);
@@ -1679,8 +1749,18 @@ void checkEffects() {
     while (next < reg(CONVERSIONS)) {
         next = next + 2;
         i32 t = reg(next - 1);
-        i32 s = -valueType(t);
         i32 dest = reg(next);
+        if (t < 0) {
+            i32 source = valueType(io_get(LEFT,-t));
+            if (!sameSlot(errorType(source),errorType(-dest))) { reject(400,-t); }
+            continue;
+        }
+        i32 s = -valueType(t);
+        if (tagged(-dest)) {
+            if (!sameSlot(successType(-s),successType(-dest)) ||
+                !sameSlot(errorType(-s),errorType(-dest))) { reject(400,t); }
+            continue;
+        }
         if (dest < 0) {
             if (!sameSlot(element(-s), element(-dest))) { reject(400, t); }
             continue;
@@ -1706,7 +1786,7 @@ void checkEffects() {
     next = reg(CONVERSIONS);
     while (next > CONV_BASE) {
         i32 t = reg(next - 1);
-        if ((directName(t) || closure(valueType(t))) && !fitsBound(inferredBound(-valueType(t)), declaredBound(reg(next)))) {
+        if (reg(next) > 0 && (directName(t) || closure(valueType(t))) && !fitsBound(inferredBound(-valueType(t)), declaredBound(reg(next)))) {
             reject(600, t);
         }
         next = next - 2;
@@ -1962,6 +2042,8 @@ void ensureSequence(i32 k) {
     if (tagged(k)) {
         i32 a = successType(k);
         i32 b = errorType(k);
+        if (a < 0 && callbackToken(-a)) { i32 ignored = defineCallback(-a, 0); }
+        if (b < 0 && callbackToken(-b)) { i32 ignored = defineCallback(-b, 0); }
         if (tagged(a) || sequence(a)) { ensureSequence(a); }
         if (tagged(b) || sequence(b)) { ensureSequence(b); }
         n = reg(TYPE_COUNT);
@@ -2935,6 +3017,7 @@ i32 allocationType(i32 t, i32 hint) {
         i32 item = pointee(hint);
         if (valueType(a) == PENDING_TAG && !tagged(item)) { reject(400, a); }
         if (valueType(a) == PENDING_TAG || valueType(a) == PENDING_TRY ||
+            (tagged(item) && tagged(valueType(a))) ||
             (valueType(a) == INT && numberType(item)) ||
             (floatHint(valueType(a)) && floatType(item)) ||
             (kind(a) == ARRAY && arrayType(item) && arrayLength(item) == arrayLength(valueType(a)))) {
@@ -3691,7 +3774,10 @@ i32 tree(i32 min) {
                 // Context can provide T to a direct Some(x)? or Ok(x)?.
                 set(VALUE, t, PENDING_TRY);
             } else {
-                if (!tagged(ty) || errorType(ty) != errorType(ret)) { reject(400, t); }
+                if (!tagged(ty) || !tagSlotShape(errorType(ty),errorType(ret))) { reject(400, t); }
+                if (errorType(ty) != errorType(ret)) {
+                    queueConversion(-t, ret);
+                }
                 set(VALUE, t, successType(ty));
             }
             a = t;
@@ -4727,6 +4813,24 @@ i32 copyCallbacks(i32 t, i32 want) {
     return dest;
 }
 
+// Evaluate once and copy only the active union member. The direct
+// backends already use a common cell layout for these wrappers.
+i32 copyTagCallbacks(i32 t, i32 want) {
+    i32 src = atom(t);
+    i32 dest = newTemp(want);
+    /* {.ok= */ chars(123046111); chars(107061000);
+    temp(src); /* .ok} */ chars(46111107); put(125); line();
+    /* if( */ chars(105102040); temp(src); /* .ok){ */ chars(46111107); chars(41123000);
+    payloadField(dest,true); put(61); payloadField(src,true); line();
+    put(125);
+    if (errorType(want) != 0) {
+        /* else{ */ chars(101108115); chars(101123000);
+        payloadField(dest,false); put(61); payloadField(src,false); line();
+        put(125);
+    }
+    return dest;
+}
+
 // Descend the left spine iteratively. For each binary expression, record
 // the parent on its left child. Only right operands and nested primaries
 // recurse, following the same depth bound as the precedence parser.
@@ -4775,6 +4879,7 @@ i32 emit(i32 root, i32 expected) {
         if (ty != want) {
             conversion(t, want);
             if (sequence(want)) { return finishTree(root, t, copyCallbacks(t, want)); }
+            if (tagged(want)) { return finishTree(root, t, copyTagCallbacks(t, want)); }
         }
         i32 a = io_get(LEFT, t);
         if (precedence(kind(t)) == 0 || a == 0) { return finishTree(root, t, atom(t)); }
@@ -26141,6 +26246,8 @@ bool knownTagNames(i32 t) {
     i32 last = typeEnd(t);
     i32 i = t + 2;
     while (i < last) {
+        if (inlineTagSlot(i)) { i = inlineSlotEnd(i) + 1; continue; }
+        if (kind(i) == INLINE_REF) { i = typeEnd(i) + 1; continue; }
         if (kind(i) == ID && kind(i - 1) != 46 && !tagSpelling(i) &&
             floatName(i) == 0 && io_get(TYPE_BINDING, i) == 0 && lookup(i) == 0) { return false; }
         i = i + 1;
@@ -26183,7 +26290,7 @@ void discoverCalls(i32 depth) {
         // In particular the second word of async fn is not a lambda.
         if (k==INLINE_REF) { save(CURSOR,typeEnd(at())+1); continue; }
         if ((k==FN || k==ID) && inlineLocal()) {
-            inlineSignature();
+            inlineSignature(true);
             continue;
         }
         if (k == FN) {
@@ -26238,7 +26345,7 @@ void discoverCalls(i32 depth) {
             i32 t = at();
             if (peek() == 62 || peek() == 44) { reject(100, t); }
             if (peek()==FN || refWord(t) || inlineAsync(t)) {
-                inlineSignature();
+                inlineSignature(true);
                 save(CURSOR,t);
             }
             if (count >= io_get(ARITY, s)) { fail(400, start(t), finish(typeEnd(t))); }
@@ -26497,12 +26604,17 @@ bool syntaxLocal() {
     if (kind(t)==46 && syntaxName(kind(t+1))) { t=t+2; }
     if (kind(t)==60) {
         i32 nested=1;
+        i32 groups=0;
         t=t+1;
         while (nested>0) {
             i32 token=kind(t);
             if (token==0 || token==59 || token==123 || token==125 || token==61) { return false; }
-            if (token==60) { nested=nested+1; }
-            if (token==62) { nested=nested-1; }
+            // Comparisons inside callback predicates do not delimit a
+            // tag. Keep syntax retry from masking the actual type error.
+            if (token==40) { groups=groups+1; }
+            if (token==41) { groups=groups-1; if (groups<0) { return false; } }
+            if (groups==0 && token==60) { nested=nested+1; }
+            if (groups==0 && token==62) { nested=nested-1; }
             t=t+1;
         }
     }
@@ -26668,7 +26780,7 @@ bool inlineLocal() {
 
 // An inline callback type uses the same metadata as an alias. Reserve
 // four cells, including the layout cache, outside the source tokens.
-void inlineSignature() {
+void inlineSignature(bool define) {
     i32 t = at();
     i32 s = reg(LEX_NEXT) + 1;
     if (s + 2 >= TOKEN_LIMIT) { reject(200, t); }
@@ -26689,7 +26801,7 @@ void inlineSignature() {
     set(LINK, s + 1, first);
     callbackSignature(s, false);
     set(END, s, finish(at() - 1));
-    i32 ignored = defineCallback(s, 0);
+    if (define) { i32 ignored = defineCallback(s, 0); }
     save(CURSOR, t);
     callbackSignature(s, true);
     set(KIND, t, INLINE_REF);
@@ -26711,7 +26823,7 @@ void resolveSequences() {
             }
             if ((kind(at() - 1) == 40 || kind(at() - 1) == 44) &&
                 (peek()==FN || refWord(at()) || inlineAsync(at()))) {
-                inlineSignature();
+                inlineSignature(true);
                 continue;
             }
             if (tagSpelling(at()) || sliceKeyword(peek()) || ((peek() == ID || scalar(peek()) || peek() == VOID) &&

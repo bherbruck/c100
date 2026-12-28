@@ -39,8 +39,9 @@ by field from one evaluation, preserving pointer type and slice length.
 
 ## Tagged payloads
 
-A named thin callback can occupy the payload of `Option` or either
-alternative of `Result`. A match copies the code pointer into the arm's
+A thin callback can occupy the payload of `Option` or either alternative
+of `Result`. Use a named alias or an inline signature such as
+`Option<fn(i32)->i32>`. A match copies the code pointer into the arm's
 binding. Postfix `?` can return an error callback unchanged even when
 the enclosing function has a different success type.
 
@@ -48,7 +49,7 @@ the enclosing function has a different success type.
 module tagged;
 type Op = fn(i32) -> i32;
 i32 inc(i32 x) { return x + 1; }
-Result<i32,Op> apply(Result<Op,Op> choice) {
+Result<i32,Op> apply(Result<Op,fn(i32)->i32> choice) {
     return Ok(choice?(41));
 }
 i32 main() {
@@ -59,12 +60,18 @@ i32 main() {
 }
 ```
 
-Use the same signature declaration for corresponding slots when
-passing a complete tag or propagating an error. A simple alias of
-`Op` keeps that identity. A fresh `fn` declaration creates a distinct
-slot type even with identical parameters. Inline signatures such as
-`Option<fn(i32)->i32>` still require stage zero. Live sessions, C
-interfaces and freestanding transforms exclude direct callback payloads.
+When copying a complete tagged value or propagating an error, direct
+callback slots can use different declarations. Their parameter and
+result types, async convention, effect bounds, termination flags and
+positional contracts must agree. Parameter names may differ. The C
+backend evaluates the source once and copies the active alternative
+into the destination wrapper. The direct backend uses the same cell
+layout for equivalent signatures.
+
+This conversion applies to values. Use the same declared tag for
+pointer targets, nested tag slots and tags inside callback signatures.
+Live sessions, C interfaces and freestanding transforms exclude direct
+callback payloads.
 
 ## Seed limits
 

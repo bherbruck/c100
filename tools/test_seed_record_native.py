@@ -263,7 +263,61 @@ i32 main(){
 """
 TAG_CALLBACK_TRAP = TAG_CALLBACKS.replace("apply(t,41)", "apply(t,0)")
 
+# Moving between equivalent declarations copies only the active member
+# of each C wrapper. The same signature retains its guard across '?'.
+TAG_INLINE = """module inline_tags;
+type First=fn(i32 a)->i32 #requires(a>0);
+type Second=fn(i32 b)->i32 #requires(b>0);
+type Alias=Option<fn(i32 a)->i32 #requires(a>0)>;
+struct Box { Option<fn(i32 x)->i32 #requires(x>0)> op; };
+i32 inc(i32 n) #requires(n>0){return n+1;}
+Option<T> wrap<T>(T item){return Some(item);}
+Alias one(){return wrap::<First>(inc);}
+Result<First,Second> select(Box box){
+    match(box.op){
+        Some(f)=>{return Ok(f);}
+        None=>{return Err(inc);}
+    }
+}
+Result<i32,First> apply(Result<fn(i32 x)->i32 #requires(x>0),Second> r){
+    return Ok(r?(41));
+}
+i32 main(){
+    own Option<Second>* p=alloc(one());
+    Box full=Box{op:*p};
+    *p=None;
+    Option<fn(i32 arg)->i32 #requires(arg>0)> none=*p;
+    free(p);
+    match(apply(select(full))){
+        Ok(n)=>{#check(n==42);}
+        Err(f)=>{return -1;}
+    }
+    Result<Second,fn(i32 v)->i32 #requires(v>0)> err=select(Box{op:none});
+    match(apply(err)){
+        Ok(n)=>{return -2;}
+        Err(f)=>{return f(41);}
+    }
+}
+"""
+TAG_INLINE_TRAP = TAG_INLINE.replace("return f(41)", "return f(0)")
+
 TAG_CALLBACK_ERRORS = [
+    ("E0500", "type Bad=Option<fn_ref(i32)->i32>;"),
+    ("E0500", "type Bad=Result<fn()->i32,fn_ref()->i32>;"),
+    ("E0400", "Option<fn(i32)->i32> f(fn_ref(i32)->i32 r){return Some(r);}"),
+    ("E0400", "Option<fn(i32)->i32> f(i32 n){return Some(fn[n](i32 x)->i32{return x+n;});}"),
+    ("E0400", "Option<fn(i32)->i32> f(i32 n){return Some(fn[&n](i32 x)->i32{return x+n;});}"),
+    ("E0400", "type Bad=Option<fn(Bad)->i32>;"),
+    ("E0400", "struct Bad{Option<fn(Bad)->i32> next;};"),
+    ("E0400", "type A=fn(u32)->i32;Option<fn(i32)->i32> f(Option<A> x){return x;}"),
+    ("E0400", "type A=fn()->i32 #pure;Option<fn()->i32> f(Option<A> x){return x;}"),
+    ("E0400", "type A=fn()->i32;Option<async fn()->i32> f(Option<A> x){return x;}"),
+    ("E0400", "type F=fn(i32 n)->i32 #requires(n>0);Option<fn(i32 x)->i32 #requires(x>1)> f(Option<F> g){return g;}"),
+    ("E0400", "type A=fn()->i32 #pure;Result<i32,fn()->i32> f(Result<i32,A> r){return Ok(r?);}"),
+    ("E0400", "void f(){Option<fn(i32 x)->i32 #requires(x>0)> saved=Some(0);}"),
+    ("E0400", "type A=fn()->i32;Option<fn()->i32 #pure> f(Option<A> x){return x;}"),
+    ("E0400", "type A=fn()->i32 #terminates;Option<fn()->i32> f(Option<A> x){return x;}"),
+    ("E0600", "#pure Option<fn(i32 x)->i32 #requires(x>0)> f(){auto x=alloc(0);free(x);return None;}"),
     ("E0500", "type Ref=fn_ref(i32)->i32;type Bad=Result<u8,Ref>;"),
     ("E0400", "type F=fn(i32)->i32;type R=fn_ref(i32)->i32;Option<F> f(R r){return Some(r);}"),
     ("E0400", "type F=fn(i32)->i32;Option<F> f(i32 x){return Some(fn[x](i32 n)->i32{return n+x;});}"),
@@ -513,6 +567,8 @@ def fixtures():
     yield "tags", TAGS, 42
     yield "tag_flow", TAG_FLOW, 42
     yield "tag_bits", TAG_BITS, 42
+    yield "tag_inline", TAG_INLINE, 42
+    yield "tag_inline_trap", TAG_INLINE_TRAP, ("T0004", "#requires(n>0)")
     yield "tag_callbacks", TAG_CALLBACKS, 42
     yield "tag_callbacks_trap", TAG_CALLBACK_TRAP, ("T0004", "#requires(n>0)")
     yield "tag_post", TAG_POST, ("T0005", "#ensures(n>0)")

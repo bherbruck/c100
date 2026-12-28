@@ -729,10 +729,9 @@ levels and 128 operations in a single unparenthesized expression chain.
 [C API builds](../docs/seed-exports.md) allow unused templates alongside
 selected concrete exports. Some inline callback types and async templates
 remain outside the unused-template parser. A template can wrap a thin
-callback in `Option<T>` or either slot of `Result<T,E>`. Nested callable
-signatures and inline function types written directly inside a tag still
-require [stage zero](../docs/generics.md), which also reports the
-instantiation chain in diagnostics.
+callback in `Option<T>` or either slot of `Result<T,E>`. General nested
+callable signatures still require [stage zero](../docs/generics.md),
+which also reports the instantiation chain in diagnostics.
 
 The limits are 32 type parameters per function, 48 instances along one
 expansion path and 1,024 instances per compilation. Each new instance
@@ -751,7 +750,7 @@ from an absent key. The outer value reports empty or unsorted input.
 
 Use `Option<T>` and `Result<T, E>` in function and callback signatures,
 aliases and locals. Payloads may be scalars, enums, supported structs,
-supported fixed arrays, [named thin callbacks](../docs/seed-callable-fields.md#tagged-payloads)
+supported fixed arrays, [thin callbacks](../docs/seed-callable-fields.md#tagged-payloads)
 or nested tagged values. The surrounding type
 determines what `Some`, `None`, `Ok` and `Err` construct. A `match` checks
 both alternatives and copies each payload into an arm-local binding.
