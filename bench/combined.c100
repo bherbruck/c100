@@ -1,0 +1,72 @@
+module kernels;
+i32 fib(i32 n) {
+    if (n < 2) { return n; }
+    return fib(n - 1) + fib(n - 2);
+}
+i32 transform_main(slice<u8> data, slice_mut<u8> buf) {
+    i32 op = cast<i32>(data[0]);
+    if (op == 1) { return fib(cast<i32>(data[1])); }
+    i32 total = 0;
+    usize i = 0;
+    if (op == 2) {
+        i = 2;
+        while (i < buf.len) {
+            if (buf[i] == 0) {
+                total = total + 1;
+                usize j = i * i;
+                while (j < buf.len) { buf[j] = 1; j = j + i; }
+            }
+            i = i + 1;
+        }
+    }
+    if (op == 3) {
+        i = 1;
+        while (i < buf.len) {
+            u8 key = buf[i];
+            usize pos = i;
+            while (pos > 0 && buf[pos - 1] > key) {
+                buf[pos] = buf[pos - 1];
+                pos = pos - 1;
+            }
+            buf[pos] = key;
+            i = i + 1;
+        }
+        return cast<i32>(buf[buf.len / 2]);
+    }
+    if (op == 4) {
+        while (i < data.len) { total = total + cast<i32>(data[i]); i = i + 1; }
+    }
+    if (op == 5) {
+        i32 k = 1;
+        i32 n = cast<i32>(data[1]) * 1000;
+        while (k <= n) {
+            i32 a = k;
+            i32 b = n;
+            while (b != 0) {
+                i32 rem = a % b;
+                a = b;
+                b = rem;
+            }
+            total = total + a;
+            k = k + 1;
+        }
+    }
+    if (op == 6) {
+        usize dim = cast<usize>(data[1]);
+        while (i < dim) {
+            usize col = 0;
+            while (col < dim) {
+                usize t = 0;
+                i32 dot = 0;
+                while (t < dim) {
+                    dot = dot + cast<i32>(data[2 + i * dim + t]) * cast<i32>(data[2 + t * dim + col]);
+                    t = t + 1;
+                }
+                total = total + dot / 100;
+                col = col + 1;
+            }
+            i = i + 1;
+        }
+    }
+    return total;
+}
