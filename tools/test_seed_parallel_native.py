@@ -179,9 +179,13 @@ def cases():
     yield "empty", empty, "T0006"
 
 
+WAIT_FAULTS = ("wait4:error=EINTR:when=1", "wait4:error=EINTR:when=1+2",
+               "wait4:error=ECHILD:when=1", "wait4:error=ECHILD:when=2",
+               "wait4:retval=0:when=3")
+
+
 def inject(folder, exe, fault, workers, text):
-    # Observe just the parent. Inject the second fork failing to check
-    # cleanup after a partial launch, and the first wait interrupted.
+    # Observe just the parent, including repeated waits on the same PID.
     log = folder / "trace"
     attempt = subprocess.run(["strace", "-qq", "-o", log, "-e",
                               "trace=mmap,munmap,pipe,close,fork,wait4,socketpair,read,sendto,shutdown", "-e", "inject="+fault,
@@ -191,6 +195,15 @@ def inject(folder, exe, fault, workers, text):
     launched = re.findall(r"^fork\(\)\s+= (\d+)$", trace, re.M)
     reaped = re.findall(r"^wait4\((\d+),.* = \1$", trace, re.M)
     assert len(launched) == workers and launched == reaped, trace
+    if fault.startswith("wait4:"):
+        waited = re.findall(r"^wait4\((\d+),", trace, re.M)
+        if fault.endswith("1+2"):
+            # Interrupt the first wait for each of the three children.
+            expected = [pid for pid in launched for _ in range(2)]
+        else:
+            index = int(fault.split("when=")[1]) - 1
+            expected = launched[:index] + [launched[index]] + launched[index:]
+        assert waited == expected, trace
     if workers < 3:
         assert "sendto(" not in trace, trace  # no work during partial startup
     if "EINTR" in fault:
@@ -310,7 +323,7 @@ def pooled_faults(folder, ir, text, level, tools):
     # Shutdown follows the last committed batch. Failures here affect
     # process status and still require complete child reaping.
     for fault in ("shutdown:error=EIO:when=2", "close:error=EIO:when=4",
-                  "wait4:error=EINTR:when=1", "wait4:error=ECHILD:when=1", "munmap:error=ENOMEM"):
+                  *WAIT_FAULTS, "munmap:error=ENOMEM"):
         inject(folder, raw, fault, 3, text)
 
 
@@ -357,10 +370,12 @@ def exercise(folder, stream, tools):
                 last = text.index(";", first)
                 assert command([failed], status=101) == f"T0007 at [{first},{last})\n".encode()
                 for fault, workers in (("mmap:error=ENOMEM", 0), ("pipe:error=EMFILE", 0),
+                                       ("fork:error=EAGAIN:when=1", 0),
                                        ("fork:error=EAGAIN:when=2", 1),
+                                       ("fork:error=EAGAIN:when=3", 2),
+                                       ("close:error=EIO:when=1", 3),
                                        ("close:error=EIO:when=2", 3),
-                                       ("wait4:error=EINTR:when=1", 3),
-                                       ("wait4:error=ECHILD:when=1", 3),
+                                       *((wait, 3) for wait in WAIT_FAULTS),
                                        ("munmap:error=ENOMEM", 3)):
                     inject(folder, observed, fault, workers, text)
     for code, text in [
@@ -486,6 +501,59 @@ void readerPolicy(){
 isize echoMap(usize bytes){return cast<isize>(bytes);}
 isize sameSize(isize handle,usize bytes){#check(cast<usize>(handle)==bytes);return 0;}
 isize failedDrop(isize handle,usize bytes){return -12;}
+isize cleanExit(isize pid,slice_mut<i32> state){
+    #check(pid==17 && state[0]==-1);state[0]=0;return pid;
+}
+isize noStatus(isize pid,slice_mut<i32> state){return pid;}
+isize wrongPid(isize pid,slice_mut<i32> state){state[0]=0;return pid+1;}
+isize badExit(isize pid,slice_mut<i32> state){state[0]=256;return pid;}
+isize neverWait(isize pid,slice_mut<i32> state){#check(false);return 0;}
+isize startGood(usize job,i32 reader,i32 writer,usize slot){
+    #check(job==7 && reader==3 && writer==4 && slot<3);
+    return cast<isize>(slot)+17;
+}
+isize startPartial(usize job,i32 reader,i32 writer,usize slot){
+    #check(slot<=1);
+    if(slot==1){return -11;}
+    return 17;
+}
+isize neverStart(usize job,i32 reader,i32 writer,usize slot){#check(false);return 17;}
+bool closeGood(i32 fd){#check(fd==3 || fd==4);return true;}
+bool failReader(i32 fd){return fd!=3;}
+bool failWriter(i32 fd){return fd!=4;}
+void openGate(usize job,bool ready){#check(job==7 && ready);}
+void closedGate(usize job,bool ready){#check(job==7 && !ready);}
+bool allJoined(isize pid){#check(pid>=17 && pid<=19);return true;}
+bool firstJoined(isize pid){#check(pid==17);return true;}
+bool neverJoin(isize pid){#check(false);return false;}
+bool checkLast(isize pid){#check(pid!=19);return false;}
+bool failJoin(isize pid){return false;}
+void joins(){
+    i32[1] status=[0];
+    #check(!reapChild(0,view_mut(status,0,1),neverWait));
+    #check(!reapChild(-1,view_mut(status,0,1),neverWait));
+    #check(!reapChild(2147483648,view_mut(status,0,1),neverWait));
+    #check(!reapChild(17,view_mut(status,0,0),neverWait));
+    #check(reapChild(17,view_mut(status,0,1),cleanExit));
+    #check(!reapChild(17,view_mut(status,0,1),noStatus));
+    #check(!reapChild(17,view_mut(status,0,1),badExit));
+    #check(!reapChild(17,view_mut(status,0,1),wrongPid));
+    isize[17] ids=[90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90,90];
+    #check(!isolatedTeam(view_mut(ids,0,0),7,3,4,neverStart,closeGood,closedGate,neverJoin));
+    #check(!isolatedTeam(view_mut(ids,0,1),7,3,4,neverStart,closeGood,closedGate,neverJoin));
+    #check(!isolatedTeam(view_mut(ids,0,17),7,3,4,neverStart,closeGood,closedGate,neverJoin));
+    #check(!isolatedTeam(view_mut(ids,0,3),7,3,4,startPartial,closeGood,closedGate,firstJoined));
+    #check(ids[0]==17 && ids[1]==90 && ids[2]==90);
+    #check(isolatedTeam(view_mut(ids,0,3),7,3,4,startGood,closeGood,openGate,allJoined));
+    #check(ids[0]==17 && ids[1]==18 && ids[2]==19 && ids[3]==90);
+    #check(!isolatedTeam(view_mut(ids,0,3),7,3,4,startGood,failReader,closedGate,allJoined));
+    #check(!isolatedTeam(view_mut(ids,0,3),7,3,4,startGood,failWriter,openGate,allJoined));
+    #check(!isolatedTeam(view_mut(ids,0,3),7,3,4,startGood,closeGood,openGate,failJoin));
+    #check(stopChild(3,17,closeGood,closeGood,firstJoined));
+    #check(!stopChild(3,17,failReader,closeGood,firstJoined));
+    #check(!stopChild(3,17,closeGood,failReader,firstJoined));
+    #check(!stopChild(3,17,closeGood,closeGood,failJoin));
+}
 void mappings(){
     usize maximum=18446744073709551615;
     #check(mapCells(1,0,false,0,echoMap,unexpected)==8);
@@ -533,6 +601,7 @@ i32 main(){
     readerPolicy();
     memory();
     mappings();
+    joins();
     #check(teamWidth(0,0,0)==17 && teamWidth(0,0,17)==17);
     #check(teamWidth(0,0,1)==0 && teamWidth(1,1,16)==1);
     #check(teamWidth(9,9,1)==1 && teamWidth(3,3,5)==3);
@@ -563,6 +632,8 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("isolated-cleanup", POLICY_CASE.replace("openGate,failJoin", "openGate,checkLast")),
+        ("pool-cleanup", POLICY_CASE.replace("failReader,closeGood,firstJoined", "failReader,closeGood,neverJoin")),
         ("wrong-size", POLICY_CASE.replace("true,8440,badRead,sameSize", "true,8448,badRead,sameSize")),
         ("cleanup", POLICY_CASE.replace("stopTeam(2,stop)", "stopTeam(3,stop)")),
         ("file-rollback", POLICY_CASE.replace("fakeOpen,errorInput,fakeRelease", "fakeOpen,errorInput,forbiddenInput")),
@@ -589,7 +660,7 @@ def checked_policy(folder, stream, tools):
 
     # Regeneration is C100-only. Compare the exact checked module with
     # the functions embedded in the standalone emitter. The sole edit
-    # to these functions is namespacing the seventeen definition symbols.
+    # to these functions is namespacing the twenty definition symbols.
     seed = (ROOT / "compiler/seed.c100").read_bytes()
     pack_ir = command([stream, "--compiler"], source)
     _, pack = compile_module(folder, "pack", pack_ir, 0, tools)
@@ -598,10 +669,12 @@ def checked_policy(folder, stream, tools):
     assert command([pack, "--modules"], joined) == seed
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 17
+    assert len(definitions) >= 20
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks"}
-    modules = [(emitted, {"queue"}), (command([stream, "--async", "test"], job), roles)]
+    modules = [(emitted, {"queue", "reaps", "stops"}),
+               (command([stream, "--isolated-result"], BATCH.encode()), {"queue", "reaps", "gates"}),
+               (command([stream, "--async", "test"], job), roles)]
     for flag, extra in (("--stdin", set()), ("--input-file", {"files"}), ("--input-tcp", {"socks"})):
         unit = command([stream, "--async", "test", flag], job)
         modules.append((unit, roles | {"reads"} | extra))
@@ -613,17 +686,19 @@ def checked_policy(folder, stream, tools):
     arena = b"module region;i32 main(){arena a{auto p=alloc(a,42);}return 0;}"
     modules.append((command([stream, "--print-result"], arena), set()))
     prefixes = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4
-                + ["reads"] * 2 + ["files", "socks", "cells"])
+                + ["reads"] * 2 + ["files", "socks", "cells", "reaps", "gates", "stops"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         for module, role in modules:
             assert module.count(expected) == (prefix in role)
-    groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap")
+    groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
+              b"reap", b"gate", b"stop")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
     for i, literal in ((0, b"65536"), (5, b"4096"), (7, b"1048576"), (9, b"18446744073709551615"),
-                       (13, b"11"), (14, b"32768"), (15, b"2147483647"), (16, b"1055")):
+                       (13, b"11"), (14, b"32768"), (15, b"2147483647"), (16, b"1055"),
+                       (17, b"2147483647"), (18, b"16"), (19, b"512")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
@@ -634,6 +709,7 @@ def checked_policy(folder, stream, tools):
     for malformed in (compact, compact + b"\0", compact + b"\0" + foreign,
                       compact + b"\0" + pack_ir + b"\0other",
                       compact + b"\0" + pack_ir[:pack_ir.index(definitions[16])],
+                      compact + b"\0" + pack_ir[:pack_ir.index(definitions[19])],
                       compact + compact + b"\0" + pack_ir):
         assert command([pack, "--modules"], malformed, 2) == b""
 
