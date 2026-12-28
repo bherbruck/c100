@@ -45,3 +45,39 @@ proportional to module size even for one changed expression. Remaining
 bodies include the compiler's aggregate and slice operations. Moving
 a declaration to a different token index forces a full mixed-module
 check. Projects and proof-gated sessions keep their full checks.
+
+## Skipping repeated scans on a 0.99 source file
+
+The [paired results](live-scan.json) use the same edit on the full 0.99
+compiler. Both versions checked 136 functions and reused 1,390 every
+time. The optimized engine records the body's opening brace when
+reading a declaration. It skips call discovery inside unchanged scalar
+bodies after matching all signatures and exact body bytes. The opening
+positions belong to one revision. A declaration with a different
+length or an unmatched body cannot inherit an old position.
+
+| Engine | Median edit, ms | P95, ms | Cold, ms | Rejected edit, ms |
+| --- | ---: | ---: | ---: | ---: |
+| e91c595 | 455.52 | 623.76 | 660.83 | 339.88 |
+| e29029f | 407.29 | 545.19 | 753.59 | 318.65 |
+
+The median fell 10.6%. Each engine ran 21 timed edits in randomized
+pair order after two warmups. Both rejected an unknown name and kept
+the previous result. Cold and rejected times each represent one
+observation, with a slower cold sample for the new engine. The machine
+also ran compiler builds. No improvement in cold cost is established.
+
+Use the 0.99 installed compiler and LLVM 19 on Linux x86-64.
+The raw data include both executable hashes and the source hash.
+
+```sh
+mkdir -p build
+git show e91c595:compiler/seed.c100 >build/before.c100
+git show e29029f:compiler/seed.c100 >build/after.c100
+for tag in before after; do
+  c100-ir --compiler <build/$tag.c100 >build/$tag.ll
+  llc -filetype=obj -O=2 -o build/$tag.o - <build/$tag.ll
+  ld -static -e _start --build-id=none -o build/$tag build/$tag.o
+done
+taskset -c 3 python3 bench/live-compiler.py build/before build/after build/before.c100 --reuse-both
+```
