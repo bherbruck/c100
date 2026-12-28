@@ -8,6 +8,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve()
+DIRECT = "--standalone" in sys.argv[2:]
 ENV = dict(os.environ, PATH="", C100_CLANG="/missing-clang")
 SYNC = """module demo; import std.sample;
 i32 main(){ #check(sample.one() == 1); return sample.two() - 2; }
@@ -35,6 +36,9 @@ with tempfile.TemporaryDirectory() as tmp:
         path.mkdir(parents=True)
     (project / "examples/invalid.c100").write_text("unrelated invalid source")
     out, err = run(CC)
+    if DIRECT:
+        assert "PASS examples/partial.c100" in out and "PASS examples/wire.c100" in out
+        assert out == run(ROOT/"build/c100")[0]
     assert "PASS examples/channels.c100" in out and "PASS examples/retry.c100" in out
     assert out.endswith("0 failures\n") and not err
     for options in (("--stage", "all"), ("--json",), ("--project", str(project))):
@@ -42,6 +46,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
     driver = root / "build/c100"
     shutil.copy2(CC, driver)
+    if DIRECT:
+        for name in ("c100-plan", "c100-ir"):
+            shutil.copy2(CC.parent/name, driver.parent/name)
+        assert run(driver, 2)[0] == ""  # No library or applications yet.
     tool = root / "tools/discover.c100"
     shutil.copyfile(ROOT / "tools/discover.c100", tool)
     lib = root / "std/sample.c100"
@@ -84,7 +92,31 @@ with tempfile.TemporaryDirectory() as tmp:
     out, err = run(driver, 2)
     assert "E0301" in err and not out
     main.write_text(SYNC)
-    tool.write_text(tool.read_text().replace("return testExamples(count, samples);", "return 0;"))
-    assert not run(driver, 2)[0]
+    if DIRECT:
+        # Mutate the graph after discovery and before the first instruction.
+        stream = driver.parent/"c100-ir"
+        stream.rename(driver.parent/"compiler")
+        stream.write_text(r"""#!/bin/sh
+dir=${0%/*}
+if [ "$1" = --eval-project ]; then
+    printf '\n' >> "$dir/../std/sample.c100"
+fi
+exec "$dir/compiler" "$@"
+""")
+        stream.chmod(0o700)
+        out, err = run(driver, 2)
+        assert not out and "E0304" in err, (out, err)
+        stream.unlink()
+        (driver.parent/"compiler").rename(stream)
+        lib.write_text(API)
+        main.unlink()
+        main.symlink_to(async_entry)
+        assert not run(driver, 2)[0]
+        main.unlink()
+        main.write_text(SYNC)
+        assert run(driver) == (expected, "")
+    else:
+        tool.write_text(tool.read_text().replace("return testExamples(count, samples);", "return 0;"))
+        assert not run(driver, 2)[0]
 
 print("Installed library example coverage, full results, async tasks, traps and execution limits passed")

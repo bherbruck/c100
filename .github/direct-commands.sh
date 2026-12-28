@@ -42,6 +42,12 @@ case $(cat answer) in *'std.math.midpoint '*) ;; *) exit 1 ;; esac
 PATH='' "$cli" examples std.compress --target=aarch64-linux-gnu --json > answer
 case $(cat answer) in *'"entry":"transform_main"'*) ;; *) exit 1 ;; esac
 
+PATH='' "$cli" test --examples > answer
+case $(cat answer) in
+    *'PASS examples/channels.c100'*'PASS examples/partial.c100'*'PASS examples/wire.c100'*'0 failures') ;;
+    *) exit 1 ;;
+esac
+
 # Exercise project planning, test discovery and a pinned offline run.
 mkdir demo demo/tests
 cp "$1/examples/midpoint.c100" demo/main.c100

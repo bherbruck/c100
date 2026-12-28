@@ -17,7 +17,14 @@ Use `test FILE` to run the entry function of one file directly in the interprete
 
 ```sh
 PATH='' build/c100 test --examples
+# From the standalone installation
+PATH='' bin/c100 test --examples
 ```
+
+The [standalone planner and VM](direct-dist.md#test-the-published-library-examples)
+run the same installed examples without an external compiler.
+The [differential suite](../tools/test_examples.py) also checks missing
+coverage, traps, full-width results, stale dependencies and execution limits.
 
 The [C100 discovery tool](../tools/discover.c100) checks the host
 catalogue of the installed library. Every published function must have

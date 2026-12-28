@@ -9,7 +9,7 @@ already rebuilds its own compiler and tools without a C compiler.
 | Workflow | Implementation and limits |
 | --- | --- |
 | Rebuild an installation | The C100 compiler emits LLVM IR. A shell adapter invokes LLVM and GNU ld. `self-rebuild --verify` compares stage 2 and 3 IR, objects, executables and rebuilt tools. |
-| Check, build, test and run | The C100 checker, VM and native emitter handle files and project entries. `test` runs the installed manifest. [Supported profiles](direct-dist.md) differ by mode. |
+| Check, build, test and run | The C100 checker, VM and native emitter handle files and project entries. `test` runs the installed manifest. [`test --examples`](direct-dist.md#test-the-published-library-examples) checks references and executes published examples. [Supported profiles](direct-dist.md) differ by mode. |
 | Diagnose and prove | `check --json` reports the first error. [Project proofs](acceptance.md) and [coverage](seed-certificates.md) use standalone checking. Some [proof obligations](proof-inventory.md) remain unknown even when stage zero can discharge them. |
 | Fuzz and replay | The [standalone VM](direct-dist.md#fuzz-and-enumerate-checked-functions) runs file and project campaigns, shrinks traps and replays cases in its own format. |
 | Discover libraries | The C100 planner joins checked exports to installed examples for [search, describe, examples and capabilities](direct-dist.md#discover-the-installed-standard-library). |

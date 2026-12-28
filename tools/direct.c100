@@ -114,6 +114,7 @@ i32 keyword(i32 start, i32 end) {
     i32 size = end-start;
     if (size==6 && a==115101097 && b==114099104) { return SEARCH; }
     if (size==8 && a==100101115 && b==99114105 && c==98101000) { return DESCRIBE; }
+    if (size==10 && a==45045101 && b==120097109 && c==112108101 && triple(start+9,end)==115000000) { return TEST_EXAMPLES; }
     if (size==8 && a==101120097 && b==109112108 && c==101115000) { return EXAMPLES; }
     if (size==12 && a==99097112 && b==97098105 && c==108105116 && triple(start+9,end)==105101115) { return CAPABILITIES; }
     // toolchain
@@ -1865,7 +1866,9 @@ const i32 SEARCH=155;
 const i32 DESCRIBE=156;
 const i32 EXAMPLES=157;
 const i32 CAPABILITIES=158;
+const i32 TEST_EXAMPLES=159;
 const i32 DISCOVER=190;
+const i32 RUN_EXAMPLES=191;
 
 void remember(i32 bank,i32 i,i32 x) { i32 saved=io_set(bank,i,x); }
 i32 discoveryPos(i32 f) { return io_get(0,f); }
@@ -2259,6 +2262,38 @@ void unavailable(i32 query,i32 target,i32 modules,bool supported,bool json) {
     if (json) { put(34); } else { put(10); }
 }
 
+// Check every published export before returning any execution plan.
+// The adapter supplies restricted, relative example paths from its own
+// installation. Bind each selected entry to the checked source graph.
+i32 examplePlan(i32 count,i32 samples) {
+    bool missing=false;
+    i32 i=0;
+    while (i<count) {
+        i32 r=io_get(1,i);
+        i32 j=0;
+        while (j<samples && !used(io_get(3,j),r)) { j=j+1; }
+        if (j==samples) {
+            missing=true;
+            plain(r); put(10);
+        }
+        i=i+1;
+    }
+    if (missing) {
+        if (io_finish()!=0) { return 2; }
+        return 1;
+    }
+    send(samples); send(count);
+    i=0;
+    while (i<samples) {
+        i32 sample=io_get(3,i);
+        i32 entry=discoveryHead(afterList(afterList(sample+1)+1));
+        plain(sample); put(32); put(entry); put(32);
+        graphId(sample+1); put(32);
+        i=i+1;
+    }
+    return io_finish();
+}
+
 i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
     i32 profile=keyword(discoveryPos(target),discoveryStop(target));
     bool core=profile==ARM_TARGET;
@@ -2325,6 +2360,10 @@ i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
         f=f+1;
     }
     if (f+1!=fields || discoveryHead(f)!=90 || discoveryStop(f)!=discoveryPos(f)+1) { return 2; }
+    if (cmd==TEST_EXAMPLES) {
+        if (!supported || core) { return 2; }
+        return examplePlan(count,samples);
+    }
     bool ok=cmd==SEARCH || cmd==CAPABILITIES;
     i32 i=0;
     while (i<count) {
@@ -2422,6 +2461,16 @@ i32 discover(bool render) {
     remember(0,fields,p);
     if (fields<2) { return 2; }
     i32 cmd=keyword(0,discoveryStop(0));
+    if (cmd==TEST) {
+        if (fields<3 || keyword(discoveryPos(1),discoveryStop(1))!=TEST_EXAMPLES || !empty(2)) { return 2; }
+        if (!render) {
+            if (fields!=3) { return 2; }
+            send(2); send(0); send(0); send(0); send(RUN_EXAMPLES);
+            return io_finish();
+        }
+        if (fields<5) { return 2; }
+        return present(TEST_EXAMPLES,0,3,false,4,fields);
+    }
     if (cmd<SEARCH || cmd>CAPABILITIES) { return 2; }
     bool json=false;
     bool positional=false;
@@ -2516,6 +2565,7 @@ i32 commandPlan() {
     if (command == PROVE || command == REPLAY) { return certificatePlan(command,end); }
     if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET || command==DOCUMENT || command==FORMAT || command==LIVE) {
         i32 next=limit(end+1);
+        if (command==TEST && next>0 && keyword(end+1,next)==TEST_EXAMPLES) { return discover(false); }
         if (command==TEST && next>0 && keyword(end+1,next)==MANIFEST) { return manifestPlan(next+1); }
         if (next>0 && keyword(end+1,next)==PROJECT) { return projectPlan(command,next+1); }
     }

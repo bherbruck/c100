@@ -25,6 +25,7 @@ usage() {
         'c100 index FILE' \
         'c100 self-rebuild --verify | -o NEW_DIR' \
         'c100 lsp [ROOT] | lsp --project DIR [--locked PINS]' \
+        'c100 test --examples' \
         'c100 test [--opt 0|2]' \
         'c100 test --manifest FILE [--opt 0|2]' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
@@ -79,7 +80,7 @@ EOF
 # Keep the scanner off the user's PATH and out of the working tree.
 # A missing final marker invalidates the whole scan, including any
 # successful compilation earlier in the pipeline.
-if [ "$actions" = 190 ]; then
+if [ "$actions" = 190 ] || [ "$actions" = 191 ]; then
     home=$bin/..
     catalogue() (
         export LC_ALL=C
@@ -115,6 +116,46 @@ if [ "$actions" = 190 ]; then
         printf .
         exit "$code"
     ) || status=$?
+    if [ "$actions" = 191 ]; then
+        case $status in
+            0) ;;
+            1)
+                for export_id in ${answer%.}; do
+                    printf 'c100 test: no published example for %s\n' "$export_id" >&2
+                done
+                exit 1 ;;
+            *) fail 'cannot read installed library and examples' ;;
+        esac
+        # Globbing is disabled and catalogue paths have a restricted
+        # alphabet. Never evaluate a generated command or source text.
+        set -- ${answer%.}
+        total=$1 exports=$2
+        shift 2
+        [ "$total" -gt 0 ] && [ "$#" -eq "$((total*3))" ] || fail 'invalid example inventory'
+        failed=0
+        while [ "$#" -gt 0 ]; do
+            sample=$1 revision=$3
+            case $2 in 1) entry=main ;; 3) entry=example ;; *) fail 'invalid example entry' ;; esac
+            shift 3
+            path=$home/$sample
+            [ -f "$path" ] && [ ! -L "$path" ] || fail "invalid example $sample"
+            code=0
+            result=$("$bin/c100-ir" --eval-project "$entry" --example "$revision" \
+                < "$path" 3< "$home" 4< "$home" 2>&1) || code=$?
+            case $code/$result in
+                0/0) printf 'PASS %s\n' "$sample"; continue ;;
+                0/*) printf 'FAIL %s returned %s\n' "$sample" "$result" >&2 ;;
+                101/T0010*) fail "could not complete $sample within the execution limits" ;;
+                2/*) fail "invalid example or execution limits exceeded for $sample ($result)" ;;
+                101/*) printf 'FAIL %s %s\n' "$sample" "$result" >&2 ;;
+                *) fail "invalid, changed or incomplete example $sample ($result)" ;;
+            esac
+            failed=$((failed+1))
+        done
+        printf 'Ran %s examples covering %s library functions, %s failures\n' "$total" "$exports" "$failed"
+        [ "$failed" -eq 0 ] || exit 1
+        exit 0
+    fi
     case $status/$dirarg in
         0/*|1/1) printf '%s' "${answer%.}" ;;
         1/0) printf '%s' "${answer%.}" >&2 ;;

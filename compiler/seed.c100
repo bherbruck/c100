@@ -9500,6 +9500,34 @@ i32 vmArgument(i32 pos, i32 ty, i32 index) {
     return pos+1;
 }
 
+// Only the installed example runner requests this check. Bind the
+// invocation to the checked catalogue revision before executing any
+// guest instructions. This freshness test grants no access or proof.
+bool vmExample(i32 pos,i32 s) {
+    if (io_mode()!=53 || vmByte(pos)!=45 || vmByte(pos+1)!=45 || vmByte(pos+2)!=101) { return false; }
+    i32[10] flag=[45,45,101,120,97,109,112,108,101,0];
+    usize i=0;
+    while (i<flag.len) {
+        if (vmByte(pos)!=flag[i]) { fail(0,0,0); }
+        pos=pos+1; i=i+1;
+    }
+    if (vmByte(pos)!=114 || vmByte(pos+17)!=0 || vmByte(pos+18)!= -1 ||
+        io_get(SYMBOL,s)!=I32 || io_get(ARITY,s)!=0) { fail(0,0,0); }
+    if (asyncDecl(s)) {
+        if (finish(s)-start(s)!=7 || triple(start(s),finish(s))!=101120097 ||
+            triple(start(s)+3,finish(s))!=109112108 || io_read(start(s)+6)!=101) { fail(0,0,0); }
+        jobSet(JOB_POLLS,10001);
+    } else { if (!mainName(s)) { fail(0,0,0); } }
+    u64 expected=0;
+    i32 j=1;
+    while (j<=16) {
+        expected=expected*16+cast<u64>(vmHex(vmByte(pos+j)));
+        j=j+1;
+    }
+    if (revisionValue()!=expected) { fail(304,0,0); }
+    return true;
+}
+
 i32 vmSelect() {
     if (liveMode()) { return liveTarget(); }
     if (!evaluating()) { return reg(ENTRY); }
@@ -9508,6 +9536,7 @@ i32 vmSelect() {
     i32 ty = io_get(SYMBOL,s);
     if (ty != VOID && ty != BOOL && integerWidth(ty) == 0) { fail(0,0,0); }
     i32 pos = finish(s)-start(s)+1;
+    if (vmExample(pos,s)) { return s; }
     if (asyncDecl(s)) {
         if (io_get(ARITY,s) != 0 || (ty != I32 && ty != U32)) { fail(0,0,0); }
         vmScript(pos);
@@ -10903,6 +10932,7 @@ const i32 JOB_FREE = 1418;
 const i32 JOB_FRESH = 1419;
 const i32 JOB_COUNT = 1420;
 const i32 JOB_SCRIPT = 1421;
+const i32 JOB_POLLS = 1422;
 
 // Job metadata uses the tail of VM_FRAME above the last heap word.
 // The first word links into exactly one of the three lists.
@@ -11053,6 +11083,9 @@ void jobCancel(i32 job, i32 t) {
 }
 
 i32 jobNext(i32 t) {
+    i32 polls=jobGet(JOB_POLLS);
+    if (polls==1) { fail(0,0,0); }
+    if (polls>1) { jobSet(JOB_POLLS,polls-1); }
     if (jobGet(JOB_HEAD) == 0) {
         i32 timer = jobGet(JOB_TIMERS);
         if (timer == 0) { reject(700,t); }

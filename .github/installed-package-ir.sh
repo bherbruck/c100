@@ -510,6 +510,13 @@ exercise_cli() {
                 else if ($10=="E") sampleScans++
                 else reject()
             }
+            if ($6=="--eval-project" && $10=="--example") {
+                if (NF!=13 || $4!=$2 || length($12)!=17 || $12 !~ /^r[0-9a-f]+$/) reject()
+                if ($8=="main") synchronous++
+                else if ($8=="example") asynchronous++
+                else reject()
+                scan=1
+            }
             if ($6=="--format-map") maps++
             next
         }
@@ -570,7 +577,7 @@ exercise_cli() {
         print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links,", passes+0, "optimizer calls"
         if (bad || editors!=1 || editorChecks!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=3 ||
-            queries!=2 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
+            queries!=3 || synchronous!=24 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             projectPlans!=2 || !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=24 ||
             llcVersions!=opt || optVersions!=passes || banners!=llcVersions+optVersions ||
             fixtures!=78 || verdicts!=133 || opt!=22 || passes!=requested*opt || links!=45 || reads!=links ||

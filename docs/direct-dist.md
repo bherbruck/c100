@@ -465,6 +465,23 @@ The default debug path, raw IR emission, live sessions and reproducible
 compiler and tool rebuilds keep their previous policies. They need no
 optimizer.
 
+## Test the published library examples
+
+From a trusted, stable installation, run `PATH='' bin/c100 test --examples`.
+The C100 planner requires a checked reference to every public function
+before starting any example. The interpreter runs each selected installed
+file once, in path order. The synchronous entry is `i32 main()`. Async
+examples use `async i32 example()` with an empty input script and virtual
+time. No application receives network or filesystem privileges.
+
+The VM checks the graph revision again before entry. This detects stale
+inputs in a trusted installation. Revision hashes cannot authenticate
+untrusted sources. The VM limits a run to ten million instructions and
+ten thousand task dispatches. A nonzero signed return or a trap fails
+the example and testing continues. Missing coverage or a failed example
+causes exit 1. Invalid or changed inputs and exhausted budgets cause
+exit 2. Ordinary discovery never executes code.
+
 ## Test selected programs
 
 Supply one to 256 source files in the order to run them. For example,
