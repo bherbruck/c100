@@ -151,6 +151,7 @@ the installed products from [the package manifest](../tools/distribution.txt).
 | runtime | `parallel.c parallel.h` | Port | Port the C host adapter for independent freestanding jobs, retaining isolated scratch and trap state. |
 | runtime | `callback.c callback.h` | Host | Optional C embedding ABI for loading, replacing and draining typed callback registrations. |
 | runtime | `network.c network.h network_adapter.c network_filter.c network_tls.h network_resolver.c tcp.h` | Port | Move grants, deadlines, buffer policy and connection lifecycle into the library. Keep socket calls, system DNS and OpenSSL bindings. |
+| tools | `pack-ir.c100` | C100 | Regenerates and verifies packed LLVM literals in the compiler source. |
 | tools | `accept.c100 bench.c100 ci.c100 direct.c100 dist.c100 lock.c100 manifest.c100 package.c100 rebuild.c100` | C100 | Project, measurement, build, validation and archive policies. |
 | tools | `cert.c100 derive.c100 decimal.c100 ieee.c100 rounding.c100` | C100 | Certificate kernel and constructor, decimal reference, arithmetic and rounding evidence. |
 | tools | `discover.c100 doc.c100 editor.c100 format.c100 fuzz.c100 lsp.c100 mcp.c100 schedule.c100` | C100 | Discovery, rendering, campaigns, protocol handling and schedule exploration. |
