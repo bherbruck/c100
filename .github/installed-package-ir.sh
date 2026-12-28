@@ -23,6 +23,7 @@ printf '%s\n' std/*.c100 | cmp - "$root/standard"
 [ -s "$root/standard" ]
 cat > "$root/expected" <<EOF
 $name/bin/c100
+$name/bin/c100-fmt
 $name/bin/c100-ir
 $name/bin/c100-lsp
 $name/bin/c100-plan
@@ -30,6 +31,7 @@ $name/compiler/seed.c100
 $name/docs/direct-dist.md
 $name/docs/seed-certificates.md
 $name/docs/seed-editor.md
+$name/docs/seed-format.md
 $name/docs/seed-live-native.md
 $name/docs/seed-mcp.md
 $name/docs/seed-platform.md
@@ -49,18 +51,24 @@ while read -r path; do printf '%s/%s\n' "$name" "$path"; done < "$root/standard"
 cat >> "$root/expected" <<EOF
 $name/tools/direct.c100
 $name/tools/editor.c100
+$name/tools/format.c100
 $name/tools/package-ir.sh
 $name/tools/package.c100
 EOF
 cmp "$root/names" "$root/expected"
 tar -C "$root" -xf "$archive"
 install=$root/$name
-for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100 examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100 std/*.c100 tools/direct.c100 tools/editor.c100 tools/package-ir.sh tools/package.c100; do
+for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100 examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100 std/*.c100 tools/direct.c100 tools/editor.c100 tools/format.c100 tools/package-ir.sh tools/package.c100; do
     cmp "$path" "$install/$path"
 done
 cmp tools/direct.sh "$install/bin/c100"
 [ -x "$install/bin/c100" ] && [ -x "$install/bin/c100-plan" ] || exit 1
-[ -x "$install/bin/c100-lsp" ] || exit 1
+[ -x "$install/bin/c100-lsp" ] && [ -x "$install/bin/c100-fmt" ] || exit 1
+readelf -lW "$install/bin/c100-fmt" > "$root/formatter.elf"
+if grep -E 'INTERP|DYNAMIC' "$root/formatter.elf"; then exit 1; fi
+"$install/bin/c100-ir" --format-map < tools/format.c100 > "$root/format-map"
+"$install/bin/c100-fmt" < "$root/format-map" > "$root/formatted"
+cmp "$root/formatted" tools/format.c100
 readelf -lW "$install/bin/c100-lsp" > "$root/editor.elf"
 if grep -E 'INTERP|DYNAMIC' "$root/editor.elf"; then exit 1; fi
 readelf -lW "$install/bin/c100-plan" > "$root/plan.elf"
@@ -129,7 +137,7 @@ dd if=/dev/zero of="$root/large" bs=1048576 count=2 status=none
 tar -xOf "$root/two.tar" a | cmp - "$root/large"
 tar -xOf "$root/two.tar" b > "$root/member"
 printf B | cmp - "$root/member"
-for program in "$root/writer" "$install/bin/c100-ir" "$install/bin/c100-plan"; do
+for program in "$root/writer" "$install/bin/c100-fmt" "$install/bin/c100-ir" "$install/bin/c100-plan"; do
     status=0
     "$program" < "$root/input" > "$root/unpublished" || status=$?
     [ "$status" = 2 ] && [ ! -s "$root/unpublished" ] || exit 1
@@ -180,7 +188,7 @@ awk -F'"' -v catalog="$root/standard" '
         if (!count) exit 1
     }
     function reject() { print "Unexpected operation:", $0; bad=1 }
-    FNR==1 { linker=compiler=first=0 }
+    FNR==1 { linker=compiler=first=formatter=0 }
     /^execve/ {
         print
         if ($1!="execve(" || $0 !~ / = 0$/) reject()
@@ -189,7 +197,7 @@ awk -F'"' -v catalog="$root/standard" '
             links++
             if (NF!=21 || $4!=$2 || $6!="-static" || $8!="-e" || $10!="_start" ||
                 $12!="--build-id=none" || $14!="--fatal-warnings" || $16!="-o" ||
-                $18 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|bin\/c100-lsp|bin\/c100-plan|mid|modules|package)$/ ||
+                $18 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-fmt|bin\/c100-ir|bin\/c100-lsp|bin\/c100-plan|mid|modules|package)$/ ||
                 $20!=$18 ".o") reject()
             input=$20
             output=$18
@@ -198,18 +206,24 @@ awk -F'"' -v catalog="$root/standard" '
         if ($2=="/bin/llc") {
             backends++
             if (NF!=15 || $4!=$2 || $6!="-filetype=obj" || $8!="-O=2" || $10!="-o" ||
-                $12 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|bin\/c100-lsp|bin\/c100-plan|mid|modules|package)[.]o$/ ||
+                $12 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-fmt|bin\/c100-ir|bin\/c100-lsp|bin\/c100-plan|mid|modules|package)[.]o$/ ||
                 $14!="-") reject()
             next
         }
         if ($2 ~ /^\/bin\/(sh|mkdir|mktemp|rm|cp|cmp|cat|wc)$/) next
         if ($2=="bin/c100-ir") { seed++; next }
-        if ($2 ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|bin\/c100-plan|mid|modules|package)$/) {
+        if ($2 ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-fmt|bin\/c100-ir|bin\/c100-plan|mid|modules|package)$/) {
             generated++
+            if ($2 ~ /\/bin\/c100-fmt$/) {
+                if (NF!=7 || $4!=$2 || $6!="--check") reject()
+                formatter=1
+                fmtchecks++
+            }
             if ($2 ~ /\/bin\/c100-ir$/) {
                 compiler=1
                 mode=$6
                 if (mode=="--check-project") checks++
+                else if (mode=="--format-map") maps++
                 else if (mode=="--lock-project") lock++
                 else if (mode=="--project-locked-print-result") locked++
                 else if (mode!="--print-result" && mode!="--compiler") reject()
@@ -218,6 +232,7 @@ awk -F'"' -v catalog="$root/standard" '
         }
         reject()
     }
+    formatter && /^(open|creat)/ { reject() }
     compiler && /^(open|creat)/ && / = [0-9]+$/ {
         if ($1!="openat2(4, " || !($2 in known) || !/O_RDONLY/ ||
             !/RESOLVE_BENEATH/ || !/RESOLVE_NO_SYMLINKS/) reject()
@@ -237,8 +252,8 @@ awk -F'"' -v catalog="$root/standard" '
             if (written[path] != readlock[path]) bad=1
             if (path ~ /^std\/(math|core|search|slice)[.]c100$/ && readlock[path]!=1) bad=1
         }
-        if (bad || seed!=1 || links!=7 || reads!=7 || backends!=7 ||
-            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+12) exit 1
+        if (bad || seed!=1 || links!=8 || reads!=8 || backends!=8 || maps!=1 || fmtchecks!=1 ||
+            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+15) exit 1
     }
 ' "$root"/work/trace.*
 echo 'The extracted direct compiler reproduced the archive offline.'
@@ -260,7 +275,8 @@ exercise_cli() {
         /bin/sh /commands.sh /install
     awk -F'"' -v requested="$requested" '
     function reject() { print "Unexpected CLI operation:", $0; bad=1 }
-    FNR==1 { linker=0; map=""; editor=0 }
+    FNR==1 { linker=0; map=""; editor=formatter=0 }
+    formatter && /^(open|creat)/ { reject() }
     editor && /^(open|creat)/ && / = [0-9]+$/ {
         if (editor==2 && $2=="/install/bin/.." && /O_PATH/ && /O_NOFOLLOW/ && /O_DIRECTORY/) { catalogs++; next }
         if (editor==2 && $2=="/install" && /O_PATH/ && /O_NOFOLLOW/ && /O_DIRECTORY/) { roots++; next }
@@ -295,12 +311,25 @@ exercise_cli() {
             next
         }
         if ($2=="/bin/wc" && NF==7 && $4=="wc" && $6=="-c") next
+        if ($2=="/install/bin/c100-fmt") {
+            formatter=1
+            if ($4!=$2) reject()
+            if (NF==5) renders++
+            else if (NF==7 && $6=="--check") fmtchecks++
+            else reject()
+            next
+        }
         if ($2=="/install/bin/c100-plan") {
             if ($6=="--tokens") inspections++
+            else if ($6=="--interpret" && NF==7 && $4==$2) projectPlans++
             else plans++
             next
         }
-        if ($2=="/install/bin/c100-ir") { compiles++; next }
+        if ($2=="/install/bin/c100-ir") {
+            compiles++
+            if ($6=="--format-map") maps++
+            next
+        }
         if ($2=="/bin/opt") {
             if (!requested || NF!=15 || $4!=$2 || $6!="-passes=default<O2>" ||
                 $8!="-S" || $10!="-o" || $12!="-" || $14!="-") reject()
@@ -355,7 +384,8 @@ exercise_cli() {
     END {
         print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links,", passes+0, "optimizer calls"
         if (bad || editors!=1 || editorChecks!=1 || pins!=2 || servers!=1 ||
-            roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || !compiles || debug!=5 ||
+            roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands ||
+            projectPlans!=2 || !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=5 ||
             opt!=3 || passes!=requested*opt || links!=7 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }
