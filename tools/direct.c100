@@ -151,6 +151,8 @@ i32 keyword(i32 start, i32 end) {
     if (size == 7 && a == 45045119 && b == 97116099 && c == 104000000) { return WATCH; }
     // mcp
     if (size == 3 && a == 109099112) { return MCP; }
+    // --bindings
+    if (size==10 && a==45045098 && b==105110100 && c==105110103 && triple(start+9,end)==115000000) { return BINDINGS; }
     // index
     if (size == 5 && a == 105110100 && b == 101120000) { return INDEX; }
     // --native
@@ -387,6 +389,7 @@ const i32 WATCH_SESSION = 55;
 const i32 WATCH_REQUIRED = 56;
 const i32 START_MCP = 57;
 const i32 CHECKED_INDEX = 58;
+const i32 BINDINGS = 186;
 const i32 START_NATIVE = 59;
 const i32 NATIVE_THEN_PROOF = 103;
 const i32 PROOF_THEN_NATIVE = 104;
@@ -1011,11 +1014,17 @@ i32 streamPlan(i32 command, i32 cursor) {
     i32 root = 0;
     i32 pin = 0;
     i32 prefix = 2;
-    if (command == DOCUMENT || command == SCHEDULE || command == EVAL || command == INTERPRET || command == C_HEADER) {
+    if (command == INDEX || command == DOCUMENT || command == SCHEDULE || command == EVAL || command == INTERPRET || command == C_HEADER) {
         while (io_read(end+1) > 0) {
             i32 next = limit(end+1);
             if (next < 0) { return 2; }
             i32 key = keyword(end+1,next);
+            if (command==INDEX && key==BINDINGS && action!=BINDINGS) {
+                action=BINDINGS;
+                end=next;
+                count=count+1;
+                continue;
+            }
             if (key != ROOT && key != PIN) { break; }
             end = limit(next+1);
             if (end < 0) { return 2; }
@@ -1116,7 +1125,10 @@ i32 streamPlan(i32 command, i32 cursor) {
         }
     }
     if (command == TOKENS) { action = TOKEN_SPANS; }
-    if (command == INDEX) { action = CHECKED_INDEX; }
+    if (command==INDEX) {
+        if (count==2) { action=CHECKED_INDEX; }
+        else { action=BINDINGS; }
+    }
     if (command == C_HEADER) {
         action = ADAPTER_HEADER;
         if (root != 0 || pin != 0) { action = FOREIGN_HEADER; }

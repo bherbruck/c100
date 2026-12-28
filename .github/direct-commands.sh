@@ -34,6 +34,8 @@ done
 printf '42\n' | cmp - answer
 cp "$out" saved
 cp "$pin" saved.lock
+PATH='' "$cli" status "$src" --locked "$pin" --root 'local $src' > answer
+case $(cat answer) in *'"scope":"bindings"'*'"name":"get"'*'"file":"answer.c100"'*) ;; *) exit 1 ;; esac
 C100_OPT=false "$cli" run "$src" --root 'local $src' --opt 0 --print-result --locked "$pin" > answer
 printf '42\n' | cmp - answer
 "$cli" run "$1/examples/modules.c100" --locked "$1/examples/modules.lock" --print-result > answer

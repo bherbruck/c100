@@ -143,9 +143,24 @@ names and the host capabilities report, including the checked catalogue
 revision. This revision is independent of the installation directory.
 For another target use `capabilities --target TRIPLE --json`.
 `status FILE` is an alias for the standalone `index FILE` and returns
-the compact root-function list. Locked filenames and the full hosted
-file index are outside that alias. Use the [MCP bindings query](seed-mcp.md)
-for declaration and use spans.
+the compact root-function list.
+
+### Inspect declarations and references
+
+```sh
+bin/c100 index examples/midpoint.c100 --bindings
+bin/c100 status examples/modules.c100 --locked examples/modules.lock
+```
+
+Adding `--bindings`, `--root DIR` or `--locked PIN` to either file
+command selects the [bindings report](seed-mcp.md). The compiler
+checks imports and all bodies before publishing the report. A stale
+lock or failed check leaves standard output empty. The root file comes
+from the command line and has a null `file` in this stream. Imported
+definitions use paths relative to the local or standard library root.
+As in MCP, the report covers source references and omits duplicate
+bodies from generic instantiations. These commands do not yet include
+the hosted index's revision and executor metadata.
 
 Search words are ASCII letters and digits. Every word must occur in the
 qualified name, signature or adjacent comments, ignoring ASCII case.

@@ -2154,6 +2154,51 @@ def discovery_commands(folder):
     for args in (("--json", "--json"), ("--target", arm), ("--target="+arm,),
                  ("--", "--json"), (source, "--json")):
         run("status", *args, status=2)
+    # Detailed file queries use the same resolved declarations as MCP.
+    for name in ("midpoint.c100", "async.c100"):
+        path = BUILD.parent / "examples" / name
+        report = json.loads(run("index", path, "--bindings").stdout)
+        assert report["scope"] == "bindings" and report["ok"]
+        rows = json.loads(run("index", path, exe=reference).stdout)["symbols"]
+        for row in rows:
+            assert Path(row["file"]) == path
+            row["file"] = None
+        assert report["symbols"] == rows
+    with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+        root = Path(tmp) / "local imports"
+        root.mkdir()
+        source = Path(tmp) / "entry.c100"
+        dep = root / "answer.c100"
+        pin = Path(tmp) / "entry lock"
+        source.write_text("module entry; import answer; i32 main(){return answer.get();}")
+        dep.write_text("module answer; pub i32 get(){return 42;}")
+        subprocess.run([cli, "lock", source, "--root", root, "-o", pin], check=True, timeout=15)
+        opts = ["--root", root, "--locked", pin]
+        expected = run("index", source, "--root", root).stdout
+        rows = json.loads(expected)["symbols"]
+        use, = [r for r in rows if r["name"] == "get"]
+        assert use["file"] == dep.name and not use["declaration"]
+        assert dep.read_bytes()[use["definition"]:use["definitionEnd"]] == b"pub i32 get(){return 42;}"
+        assert source.read_bytes()[use["start"]:use["end"]] == b"answer.get"
+        for command in ("index", "status"):
+            assert run(command, source, *opts).stdout == expected
+            for flags in permutations((("--bindings",), ("--locked", pin), ("--root", root))):
+                assert run(command, source, *sum(flags, ())).stdout == expected
+            for bad in (("--bindings", "--bindings"), ("--locked",), ("--root", root, "--root", root),
+                        ("--locked", pin, "--locked", pin), ("--bindings", "--json")):
+                run(command, source, *bad, status=2)
+        dep.write_text(dep.read_text().replace("42", "43"))
+        for command in ("index", "status"):
+            assert not run(command, source, *opts, status=1).stdout
+        dep.write_text(dep.read_text().replace("43", "true"))
+        assert not run("index", source, "--root", root, status=1).stdout
+        dep.unlink()
+        dep.symlink_to(source)
+        assert not run("status", source, "--root", root, status=1).stdout
+    for args in (("2",), ("0", "extra"), ("",), ("01",)):
+        raw = subprocess.run([folder / "bin/c100-ir", "--bindings", *args],
+                             input=b"module test;", env=env, capture_output=True, timeout=10)
+        assert raw.returncode == 2 and not raw.stdout
     # Relocation changes the launcher path but leaves the index intact.
     import shutil
     with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
