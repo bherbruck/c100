@@ -196,16 +196,34 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
                     "i32 main(){auto nested=[[1],[2]];B b=nested;return b[1][0];}")
     compare(path, out, status=2)
 
-    # These representations are outside the bounded seed profile.
-    for decl in [
-        "type A=i32[257];",
+    # An unused alias has no storage requirement. Keep all previous
+    # over-capacity fixtures as executable tests, then request storage
+    # and confirm failure leaves the old binary in place.
+    wide = [
+        ("type A=i32[257];", "A"),
+        ("type Row=u8[129];type Table=Row[2];", "Table"),
+        ("type Fn=fn(i32)->i32;type Callbacks=Fn[257];", "Callbacks"),
+        ("type Fn=fn()->void;type Table=Fn[1152921504606846975];type Alias=Table;", "Alias"),
+    ]
+    for decl, name in wide:
+        path.write_text("module demo; " + decl + " i32 main(){u8[1] a=[42];return cast<i32>(a[0]);}")
+        compare(path, out, status=42)
+    for decl in ("type Big=u8[1152921504606846975];type Double=Big[2];",
+                 "type Fn=fn()->void;type Table=Fn[1152921504606846976];"):
+        path.write_text("module demo; " + decl + " i32 main(){return 0;}")
+        check(path, "E0400")
+    for decl in [text + f"void use({name} a){{}}" for text, name in wide] + [
         "struct Pair{i32 x;i32 y;};type A=Pair[129];",
-        "type Row=u8[129];type Table=Row[2];",
-        "type Fn=fn(i32)->i32;type Callbacks=Fn[257];",
         "struct Box{Rows r;};type Row=Pair[8];type Rows=Row[17];struct Pair{i32 x;i32 y;};",
     ]:
         path.write_text("module demo; " + decl + " i32 main(){return 0;}")
-        check(path, stages=STAGES[:1])
+        # The cold IR also rejects the maximal layout as a parameter.
+        # Its function-wide storage diagnostic differs from the seed's
+        # per-array capacity report. Both must refuse publication.
+        if "1152921504606846975" in decl:
+            check(path, "E0401", STAGES[:1])
+        else:
+            check(path, stages=STAGES[:1])
         check(path, "E0200", STAGES[1:])
         out.write_bytes(b"previous output")
         run(STAGES[2], "build", path, "-o", out, status=1)

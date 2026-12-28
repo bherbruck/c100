@@ -406,6 +406,7 @@ const i32 ARRAY_BASE = POINTER_TAG + 8192;
 const i32 SLICE_BASE = 900000000;
 const i32 MUT_BASE = 1000000000;
 const i32 TAG_BASE = 1100000000;
+const i32 LARGE_ARRAY_BASE = 1200000000;
 // Three disjoint pointer modes above all value types.
 const i32 PTR_BASE = 1300000000;
 const i32 PTR_STRIDE = 280000000;
@@ -1116,7 +1117,7 @@ i32 addressType(i32 access, i32 item) {
 #pure bool arrayType(i32 k) { return k >= ARRAY_BASE && k < SLICE_BASE; }
 #pure bool sliceType(i32 k) { return k >= SLICE_BASE && k < TAG_BASE; }
 #pure bool mutableSlice(i32 k) { return k >= MUT_BASE && k < TAG_BASE; }
-#pure bool tagged(i32 k) { return k >= TAG_BASE && k < PTR_BASE; }
+#pure bool tagged(i32 k) { return k >= TAG_BASE && k < LARGE_ARRAY_BASE; }
 #pure bool sliceKeyword(i32 k) { return k == SLICE || k == MUT_SLICE; }
 #pure bool viewKeyword(i32 k) { return k == VIEW || k == MUT_VIEW; }
 #pure bool sequence(i32 k) { return arrayType(k) || sliceType(k); }
@@ -1450,9 +1451,67 @@ i32 endAtDepth(i32 t, i32 depth) {
     return last;
 }
 
+// A type alias can describe a layout larger than any value we can
+// materialize. Keep the exact width and dimension count off the packed
+// runtime path. The bracket token identifies the declaring array even
+// across imports, and the next token is its integer length.
+#pure bool largeArray(i32 k) {
+    return k>=LARGE_ARRAY_BASE && k<LARGE_ARRAY_BASE+TOKEN_CELLS;
+}
+
+bool arrayAliasRhs(i32 t) {
+    return t>=4 && kind(t-3)==TYPE && kind(t-1)==61;
+}
+
+u64 arrayExtent(i32 arrayKey) {
+    return cast<u64>(io_get(LEFT,arrayKey))*LAYOUT_RADIX + cast<u64>(io_get(RIGHT,arrayKey));
+}
+
+void saveExtent(i32 arrayKey,u64 n) {
+    set(LEFT,arrayKey,cast<i32>(n/LAYOUT_RADIX));
+    set(RIGHT,arrayKey,cast<i32>(n%LAYOUT_RADIX));
+}
+
+// Check arrays of scalars and callbacks at declaration size. Record
+// widths can still be pending here and use the record layout pass.
+i32 declarationArray(i32 t,i32 elem,u64 n) {
+    i32 dimensions=1;
+    u64 stride=1;
+    if (largeArray(elem)) {
+        i32 prior=elem-LARGE_ARRAY_BASE;
+        stride=arrayExtent(prior);
+        dimensions=io_get(ARITY,prior)+1;
+    } else {
+        i32 inner=elem;
+        while (arrayType(inner)) {
+            dimensions=dimensions+1;
+            stride=stride*cast<u64>(arrayLength(inner));
+            inner=arrayElement(inner);
+        }
+        if (!scalar(inner) && !irThin(inner)) { return 0; }
+    }
+    i32 arrayKey=baseEnd(t)+1;
+    if (n==0 || n>MAX_LAYOUT/stride || dimensions>256) {
+        fail(400,start(t),finish(arrayKey+2));
+    }
+    if (dimensions<=32 && stride*n<=cast<u64>(ARRAY_CELLS)) { return 0; }
+    saveExtent(arrayKey,stride*n);
+    saveExtent(arrayKey+1,n);
+    set(ARITY,arrayKey,dimensions);
+    set(VALUE,arrayKey,elem);
+    return LARGE_ARRAY_BASE+arrayKey;
+}
+
+void rejectArrayStorage(i32 k,i32 t) {
+    i32 arrayKey=k-LARGE_ARRAY_BASE;
+    i32 dimensions=io_get(ARITY,arrayKey);
+    if (dimensions>32) { exhausted(t,CAP_ARRAY_DIMENSIONS,32,dimensions); }
+    diagnose(200,start(t),finish(t),CAP_CELLS_PER_ARRAY,ARRAY_CELLS,arrayExtent(arrayKey));
+}
+
 // Resolve a spelling once in its declaring module. Walking an alias can
 // enter another module, whose imports and private types are independent.
-i32 resolveBase(i32 t, i32 scope, i32 depth) {
+i32 resolveBase(i32 t, i32 scope, i32 depth, bool payload) {
     if (kind(t) != ID) { return kind(t); }
     if (kind(t+1) != 46 && floatName(t) != 0) {
         // Only resolved type spellings count. A value can be named f64.
@@ -1481,6 +1540,7 @@ i32 resolveBase(i32 t, i32 scope, i32 depth) {
         k = resolveType(s + 2, io_get(SYMBOL, io_get(VALUE, s)), depth + 1);
         set(TYPE_BINDING, s, k);
     }
+    if (largeArray(k) && !payload && kind(t-1)!=TYPE && !arrayAliasRhs(t)) { rejectArrayStorage(k,t); }
     set(TYPE_BINDING, t, k);
     return k;
 }
@@ -1489,7 +1549,7 @@ i32 resolveBase(i32 t, i32 scope, i32 depth) {
 // alias in another module. Check it in the spelling's scope and leave
 // typedef emission to the ordinary layout dependency walk.
 i32 resolveTagSlot(i32 t, i32 scope, i32 depth) {
-    if (!inlineTagSlot(t)) { return resolveType(t, scope, depth); }
+    if (!inlineTagSlot(t)) { return resolveTypeIn(t, scope, depth, true); }
     i32 cursor = at();
     i32 outer = reg(SCOPE);
     i32 current = reg(CURRENT);
@@ -1527,6 +1587,14 @@ i32 resolveTag(i32 t, i32 scope, i32 depth) {
     i32 b = 0;
     i32 middle = typeEnd(t + 2) + 1;
     if (middle != end) { b = resolveTagSlot(middle + 1, scope, depth + 1); }
+    // Reserve the discriminant before enforcing the smaller value
+    // budget. Overflow belongs to the complete tagged type.
+    if ((largeArray(a) && arrayExtent(a-LARGE_ARRAY_BASE)==MAX_LAYOUT) ||
+        (largeArray(b) && arrayExtent(b-LARGE_ARRAY_BASE)==MAX_LAYOUT)) {
+        fail(400,start(t),finish(end));
+    }
+    if (largeArray(a)) { rejectArrayStorage(a,t+2); }
+    if (largeArray(b)) { rejectArrayStorage(b,middle+1); }
     if (pointer(a) || pointer(b) || sliceType(a) || sliceType(b) || callbackRef(a) || callbackRef(b)) { fail(500, start(t), finish(end)); }
     if (!tagPayload(a) || (middle != end && !tagPayload(b))) { fail(400, start(t), finish(end)); }
     k = internTag(a, b, t);
@@ -1535,6 +1603,10 @@ i32 resolveTag(i32 t, i32 scope, i32 depth) {
 }
 
 i32 resolveType(i32 t, i32 scope, i32 depth) {
+    return resolveTypeIn(t,scope,depth,false);
+}
+
+i32 resolveTypeIn(i32 t,i32 scope,i32 depth,bool payload) {
     if (kind(t) == OWN || kind(t) == MUT || kind(payloadEnd(t) + 1) == 42) {
         i32 base = t;
         i32 access = SHARED;
@@ -1543,7 +1615,7 @@ i32 resolveType(i32 t, i32 scope, i32 depth) {
         if (kind(star) != 42) { reject(200, t); }
         i32 item = 0;
         if (tagSpelling(base)) { item = resolveTag(base, scope, depth); }
-        else { item = resolveBase(base, scope, depth); }
+        else { item = resolveBase(base, scope, depth, false); }
         if (pointer(item) || sliceType(item) || callbackRef(item)) {
             fail(500, start(t), finish(star));
         }
@@ -1555,14 +1627,14 @@ i32 resolveType(i32 t, i32 scope, i32 depth) {
     if (tagSpelling(t)) { return resolveTag(t, scope, depth); }
     if (sliceKeyword(kind(t))) {
         i32 end = typeEnd(t);
-        i32 item = resolveBase(t + 2, scope, depth);
+        i32 item = resolveBase(t + 2, scope, depth, false);
         if (item == VOID) { fail(400, start(t), finish(end)); }
         if (pointer(item) || sliceType(item) || callbackRef(item)) { fail(500, start(t), finish(end)); }
         if (!elementType(item)) { reject(200, t); }
         if (kind(t) == MUT_SLICE) { return MUT_BASE + packElement(item); }
         return SLICE_BASE + packElement(item);
     }
-    i32 elem = resolveBase(t, scope, depth);
+    i32 elem = resolveBase(t, scope, depth, payload);
     i32 last = baseEnd(t);
     if (kind(last + 1) != 91) { return elem; }
     if (kind(last + 2) != INT) { reject(100, last + 2); }
@@ -1577,6 +1649,10 @@ i32 resolveType(i32 t, i32 scope, i32 depth) {
         }
         n = n * 10 + digitValue;
         i = i + 1;
+    }
+    if (payload || arrayAliasRhs(t)) {
+        i32 wide=declarationArray(t,elem,n);
+        if (wide!=0) { return wide; }
     }
     if (elem == VOID || n == 0 || n > 1152921504606846975 / cast<u64>(cells(elem))) {
         fail(400, start(t), finish(last + 3));
@@ -26198,6 +26274,11 @@ void docType(i32 k) {
     }
     if (enumType(k)) { docQualified(k-ENUM_BASE); return; }
     if (recordType(k)) { docQualified(k-STRUCT_BASE); return; }
+    if (largeArray(k)) {
+        i32 arrayKey=k-LARGE_ARRAY_BASE;
+        docType(io_get(VALUE,arrayKey)); irByte(91); irMagnitude(arrayExtent(arrayKey+1)); irByte(93);
+        return;
+    }
     if (arrayType(k)) {
         docType(arrayElement(k)); irByte(91); irNum(arrayLength(k)); irByte(93);
         return;
@@ -28591,6 +28672,7 @@ void inlineSignature(bool define) {
 // prototype, including types whose aliases are declared in a later file.
 void resolveSequences() {
     while (peek() != 0) {
+        if (peek()==TYPE && largeArray(io_get(TYPE_BINDING,at()+1))) { skipType(); continue; }
         if (skipTemplate()) { continue; }
         if (peek() == 123) { skipBlock(); }
         else {
@@ -28620,7 +28702,7 @@ void resolveAliases(bool predicates) {
             else {
                 if (predicates) { skipType(); continue; }
                 i32 resolved = namedType(at() + 1);
-                if (interpreting()) { vmType(resolved,at()+1); }
+                if (interpreting() && !largeArray(resolved)) { vmType(resolved,at()+1); }
                 skipType();
             }
         } else {

@@ -85,8 +85,23 @@ def resources(cli):
         capacity(check("void f(" + "Option<"*33 + "u8" + ">"*33 + " x){}"), "tagged-type-depth", 32, 33)
         grid = "type A0=u8;" + "".join(f"type A{i+1}=A{i}[1];" for i in range(32))
         check(grid, status=0)
-        capacity(check(grid + "type A33=A32[1];"), "array-dimensions", 32, 33)
-        capacity(check("type Row=u8[129];type Grid=Row[2];"), "cells-per-array", 256, 258)
+        grid += "type A33=A32[1];"
+        check(grid, status=0)
+        capacity(check(grid + "void use(A33 x){}"), "array-dimensions", 32, 33)
+        grid += "".join(f"type A{i+1}=A{i}[1];" for i in range(33, 256))
+        check(grid, status=0)
+        d = check(grid + "type A257=A256[1];")
+        assert d["code"] == "E0400" and src.read_bytes()[d["start"]:d["end"]] == b"A256[1]"
+        rows = "type Row=u8[129];type Grid=Row[2];"
+        check(rows, status=0)
+        capacity(check(rows + "void use(Grid x){}"), "cells-per-array", 256, 258)
+        aliases = "type Op=fn(i32)->i32;type Big=Op[1152921504606846975];type Alias=Big;"
+        check(aliases, status=0)
+        symbols = json.loads(run(cli, "index", src, "--bindings"))["symbols"]
+        assert any(item["name"] == "Alias" and item["type"] == "fn(i32)->i32[1152921504606846975]"
+                   for item in symbols)
+        for use in ("void take(Alias v){}", "struct Box{Big v;};", "type Take=fn(Big)->void;"):
+            capacity(check(aliases + use), "cells-per-array", 256, 2**60 - 1)
         generic = check(unknown)
         assert generic["code"] == "E0200" and not {"resource", "requested", "limit"}.intersection(generic)
 

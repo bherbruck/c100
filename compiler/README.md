@@ -352,7 +352,7 @@ references before enforcing both bounds, including arrays inside
 alias for each inner dimension. For example, `type Row=u8[3];` and
 `type Grid=Row[2];` define a six-cell grid. Indexing checks each dimension
 separately. A row copies by value, while `view_mut(grid[1],0,3)` borrows
-its storage. The seed supports up to 32 dimensions and 8,192 distinct
+its storage. Stored arrays support up to 32 dimensions and 8,192 distinct
 array types used as elements of other arrays or slices.
 
 An unused record declaration needs no temporary or runtime storage.
@@ -364,8 +364,16 @@ a tag as one cell plus its largest alternative. Size overflow gives
 of a tag whose payload exceeds the storage limit. The C bridge emits
 an opaque declaration for such records and tagged types.
 
-The 64-field, 32-level and fixed-array limits apply even to unused
-declarations. An attempt to use a larger record as a value, parameter,
+An alias for a scalar or thin callback array can describe up to 256
+dimensions and `2^60 - 1` cells without allocating a value. Layout
+checking performs division before multiplication to catch overflow.
+The compiler records each oversized dimension on its bracket token,
+outside the packed value IDs. The editor can display the exact type.
+Trying to store one of these arrays reports `E0200` with the requested
+width or rank. Arrays of records still need a materializable layout.
+The 64-field and 32-level limits still apply to record declarations.
+
+An attempt to use a larger record as a value, parameter,
 return type, slice element in a binding or pointer target in a binding
 fails with `E0200`. This includes inactive alternatives of a tagged value.
 The largest stored record plus its temporary identifier fits exactly in the

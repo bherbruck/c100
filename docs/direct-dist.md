@@ -1692,8 +1692,10 @@ For a nested array the limit covers the entire value, including all
 rows. With `type Row=i32[3]; type Table=Row[2];`, a table uses six slots.
 Each index has its own bounds check. Assigning `auto row=a[1];` copies
 three cells. A slice such as `view_mut(a[1],0,3)` borrows those cells.
-Use at most 32 dimensions and 8,192 distinct array types as elements
-of arrays and slices.
+Stored values allow at most 32 dimensions and 8,192 distinct array
+types as elements of arrays and slices. Unused scalar and thin callback
+array aliases can describe up to 256 dimensions and `2^60 - 1` cells.
+The compiler checks layout arithmetic even if no value is ever stored.
 For example,
 `struct Row { u8[2] bytes; bool valid; };` uses three slots, so an array
 of 85 rows fits and an array of 86 exceeds the limit. Aliases retain
