@@ -307,15 +307,19 @@ python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 \
 ```
 
 The standalone build at `3161a49` matches every stage-zero proof on
-the 66 common reports. Both sides count 4,694 selected sites and
-5,221 obligations. Nine of the 75 entries produce no inventory on
-either path and remain outside these figures.
+the 68 common reports. Both sides count 4,698 selected sites and
+5,227 obligations. The harness passes `--root examples/project` to
+the project entries. This resolves two more graphs than the earlier
+default-root comparison. The other seven entries declare C imports.
+Both ordinary proof commands must refuse them with E0600 at the same
+`#extern_c` declaration. A missing report for any other reason fails
+the comparison. Foreign implementations remain outside the proof.
 
 | Compiler | Proved | Unsupported | Inconclusive |
 | --- | ---: | ---: | ---: |
-| Stage zero | 5,004 | 36 | 181 |
-| Standalone `f0834c7` | 5,005 | 128 | 88 |
-| Standalone `3161a49` | 5,018 | 107 | 96 |
+| Stage zero | 5,008 | 36 | 183 |
+| Standalone `f0834c7` | 5,009 | 130 | 88 |
+| Standalone `3161a49` | 5,022 | 109 | 96 |
 
 The standalone compiler gained 13 proofs without losing any. Two
 conversions use the range of a fresh typed operand, and three enum
@@ -328,7 +332,7 @@ arguments to functions whose postconditions bound the return value.
 
 The 14 additional standalone proofs cover five index bounds, five
 overflow checks, two assertions, one view and one invariant entry.
-The remaining 203 unknown results still need guards or strict refusal.
+The remaining 205 unknown results still need guards or strict refusal.
 This comparison measures proof coverage only. It does not establish
 matching diagnostics, independent replay or general feature parity.
 

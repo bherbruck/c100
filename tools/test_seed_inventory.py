@@ -1520,19 +1520,38 @@ def coverage(cli, zero, baseline):
 
     for path in paths:
         reports = {}
+        refusals = {}
+        project = ROOT/"examples/project"
+        root = ["--root", project] if project in path.parents else []
         for name, cc in compilers.items():
-            run = subprocess.run([cc,"prove",path,"--json"],cwd=ROOT,capture_output=True,timeout=30)
+            run = subprocess.run([cc,"prove",path,"--json",*root],cwd=ROOT,capture_output=True,timeout=30)
             assert run.returncode in (0,1), (name,path,run.stderr[:300])
             data = json.loads(run.stdout) if run.stdout else {}
             if "inventory" not in data:
                 assert run.returncode == 1
                 missing[name].append(str(path.relative_to(ROOT)))
+                if name == "before":
+                    continue
+                # The ordinary proof command cannot authorize a foreign
+                # implementation. Refuse to count a missing inventory for
+                # any other reason, even if both compilers fail together.
+                if data.get("diagnostics"):
+                    diag, = data["diagnostics"]
+                    assert diag["code"] == "E0600", (path, diag)
+                    span = diag["start"], diag["end"]
+                else:
+                    refusal = re.fullmatch(rb"E0600 at \[(\d+),(\d+)\)\s*", run.stderr)
+                    assert refusal, (path, run.stderr[:400])
+                    span = tuple(map(int, refusal.groups()))
+                assert path.read_bytes()[span[0]:span[1]].startswith(b"#extern_c "), (path, span)
+                refusals[name] = span
                 continue
             if name != "stageZero":
                 checks.check_graph(data)
             assert data["inventory"]["symbolic"] == checks.tally(data["obligations"])
             reports[name] = data
         if "after" not in reports or "stageZero" not in reports:
+            assert "after" in refusals and refusals["after"] == refusals.get("stageZero"), (path, refusals)
             continue
         new, reference = reports["after"], reports["stageZero"]
         assert sites(reference) == sites(new), path
