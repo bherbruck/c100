@@ -85,6 +85,8 @@ copies it into its own array wrapper. No heap or host bridge is needed.
   or shared reference. Fixed arrays support copying. The seed rejects
   directly captured shared arrays, read-only slices and tagged values
   with `E0200`. Mutable slices and closures cannot be captured.
+  A captured closure in an explicitly typed array can produce `E0500`
+  in the seed and `E0400` in stage zero. Both reject the program.
 - A literal can have at most 64 captures totaling at most 256 value
   cells. Shared fields count at the size of their contents. Environment
   temporaries and hidden parameters count toward the existing 1,024

@@ -43,12 +43,15 @@
 - bench/patch.py
 - bench/pending-results.md
 - bench/pending.py
+- bench/proof_dependencies.py
 - bench/proof_jobs.py
 - bench/proof_sets.py
 - bench/results.md
 - bench/seed-llvm.md
 - bench/seed-results.md
 - bench/seed.py
+- bench/tool-sessions.md
+- bench/tool_sessions.py
 - bootstrap/README.md
 - bootstrap/accept.c
 - bootstrap/bench.c
@@ -135,6 +138,7 @@
 - docs/0.25.1.md
 - docs/0.25.2.md
 - docs/0.25.md
+- docs/0.26.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -148,6 +152,7 @@
 - docs/build-cache.md
 - docs/build-certificates.md
 - docs/byte-certificate.md
+- docs/call-certificate.md
 - docs/certificate-coverage.md
 - docs/certificates.md
 - docs/compiler.md
@@ -225,6 +230,8 @@
 - examples/project/main.c100
 - examples/project/support/limits.c100
 - examples/project/support/range.c100
+- examples/project/tests/range.c100
+- examples/quarter.c100
 - examples/regions.c100
 - examples/seed_arrays.c100
 - examples/seed_dispatch.c100
@@ -340,6 +347,7 @@
 - tools/test_build_cache.py
 - tools/test_build_certificate.py
 - tools/test_byte_certificate.py
+- tools/test_call_certificate.py
 - tools/test_certificate.py
 - tools/test_certificate_set.py
 - tools/test_chunked.py

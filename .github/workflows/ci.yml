@@ -33,6 +33,8 @@ jobs:
         run: |
           python3 bench/diagnostics.py --samples 2 --warmup 1
           python3 bench/proof_jobs.py --samples 4 --warmup 1
+          python3 bench/proof_dependencies.py --samples 2 --warmup 0
+          python3 bench/tool_sessions.py --warmup 0 --samples 2
           python3 bench/editor.py --samples 2 --warmup 1
 
   source-bootstrap:
@@ -137,9 +139,14 @@ jobs:
           build/seed-dispatch
           build/stage3 build examples/seed_lambdas.c100 --opt 2 -o build/seed-lambdas
           build/seed-lambdas
+          build/stage3 build examples/callables.c100 --opt 2 -o build/seed-callables
+          build/seed-callables
           build/c100 bench compiler/seed.c100 --native --replace '48 <= c' '49 <= c' --samples 3 --warmup 1 --call digit 48
           build/c100 prove std/core.c100 --certify select_u32 -o build/pick.cert --strict --json
           build/c100 replay-proof std/core.c100 select_u32 build/pick.cert --json
+          build/c100 prove examples/quarter.c100 --certify lower_quarter -o build/quarter.cert --proof-cache build/lemmas --json
+          build/c100 replay-proof examples/quarter.c100 lower_quarter build/quarter.cert --json
+          build/c100 run examples/quarter.c100 --require-cert lower_quarter build/quarter.cert
           build/c100 prove std/mem.c100 --certify find_byte -o build/find.cert --strict --json
           build/c100 replay-proof std/mem.c100 find_byte build/find.cert --json
           build/c100 prove std/position.c100 --certify width -o build/width.cert --strict --json
@@ -192,6 +199,9 @@ jobs:
           build/c100 doc tools/doc.c100 > build/doc.md
           build/c100 test --lint
           build/c100 test --stage all
+          build/c100 test --project examples/project
+          build/c100 lock examples/project/tests/range.c100 --root examples/project -o build/range.c100.lock
+          build/c100 test --project examples/project --locked build
           build/c100 fmt tools/format.c100 > build/formatted.c100
           cmp tools/format.c100 build/formatted.c100
           build/c100 test examples/midpoint.c100

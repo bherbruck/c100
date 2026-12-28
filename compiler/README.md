@@ -489,8 +489,10 @@ The checker propagates new effects through reverse direct-call edges
 until the summaries stabilize, including calls inside an unreachable
 branch. A pure function may still trap or diverge. The seed rejects
 `#terminates` on callbacks, inline function types, callback types nested
-inside aliases and explicit captures. [Captureless lambdas](../docs/seed-lambdas.md)
+inside aliases. [Captureless lambdas](../docs/seed-lambdas.md)
 produce thin function values with checked bodies and effect bounds.
+[Explicit captures](../docs/seed-lambdas.md#explicit-captures) produce
+local closures with checked snapshot values and shared loans.
 
 ## Explicit generic functions
 
