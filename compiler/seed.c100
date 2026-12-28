@@ -193,6 +193,9 @@ const i32 CANCELLED = 342;
 const i32 ASYNC_SIG = 343;
 const i32 FOLDED = 344;
 const i32 NOW_TICKS = 345;
+const i32 DECIMAL = 346;
+const i32 F32 = 347;
+const i32 F64 = 348;
 
 // Carry the originating declaration in the type of each local handle.
 // Reserve one 262144-token range on each side of the packed callback
@@ -257,6 +260,8 @@ i32 longWord(i32 t, i32 x, i32 y, i32 z) {
 }
 
 i32 keyword(i32 t) {
+    if (word(t, /* f32 */ 102051050, 0) == 1) { return F32; }
+    if (word(t, /* f64 */ 102054052, 0) == 1) { return F64; }
     if (word(t, /* module */ 109111100, 117108101) == 1) { return MODULE; }
     if (word(t, /* i32 */ 105051050, 0) == 1) { return I32; }
     if (word(t, /* void */ 118111105, 100000000) == 1) { return VOID; }
@@ -402,10 +407,27 @@ i32 scan(i32 t, i32 offset) {
         return keyword(t);
     }
     if (digit(c) == 1) {
+        i32 k = INT;
         while (digit(io_read(i)) == 1) { i = i + 1; }
-        if (letter(io_read(i)) == 1) { fail(1, offset, i + 1); }
+        if (io_read(i) == 46 && digit(io_read(i + 1)) == 1) {
+            k = DECIMAL;
+            i = i + 1;
+            while (digit(io_read(i)) == 1) { i = i + 1; }
+        }
+        bool incomplete = false;
+        if (io_read(i) == 69 || io_read(i) == 101) {
+            k = DECIMAL;
+            i = i + 1;
+            if (io_read(i) == 43 || io_read(i) == 45) { i = i + 1; }
+            incomplete = digit(io_read(i)) == 0;
+            while (digit(io_read(i)) == 1) { i = i + 1; }
+        }
+        if (incomplete || letter(io_read(i)) == 1) {
+            while (letter(io_read(i)) == 1 || digit(io_read(i)) == 1) { i = i + 1; }
+            fail(1, offset, i);
+        }
         set(END, t, i);
-        return INT;
+        return k;
     }
     i32 pair = c * 1000 + d;
     if (pair == EQ || pair == NE || pair == LE || pair == GE ||
@@ -2222,7 +2244,7 @@ i32 pointerExpr(i32 t) {
 bool taskPrefix(i32 t) {
     if (kind(t) != ID || !(word(t, /* await */ 97119097, 105116000) == 1 || word(t, /* spawn */ 115112097, 119110000) == 1)) { return false; }
     i32 k = kind(t + 1);
-    return k == ID || k == INT || k == FN || k == CAST || k == TRUE || k == FALSE ||
+    return k == ID || k == INT || k == DECIMAL || k == FN || k == CAST || k == TRUE || k == FALSE ||
            k == 33 || k == 38 || k == MOVE || k == SLICE ||
            (reg(POLLING) != 0 && (k == 40 || k == 91 || k == 45 || k == 42));
 }
