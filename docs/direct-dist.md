@@ -734,6 +734,25 @@ measured `times_us` values. `reused` reports skipped bodies per edit and
 the compiler's own and its largest waited child's high-water marks.
 Concurrent memory use can be higher.
 
+`phase_totals_us` partitions the sum of all measured `times_us` entries.
+These are elapsed microseconds including scheduling delays. Cold runs
+and warmups contribute nothing to the totals.
+
+| Field | Work measured |
+| --- | --- |
+| `snapshot` | Launch checking worker, load source, compare with previous bytes |
+| `lex` | Validate bytes and scan tokens |
+| `declarations` | Select the profile, check declarations, signatures and constants |
+| `plan` | Match reusable functions to the prior image |
+| `bodies` | Resolve calls and check or relocate function bodies |
+| `finish` | Finish specialized and lifted bodies, effects and proof checks |
+| `publish` | Check compatibility, reap worker and publish checked snapshot |
+| `execute` | Look up the target, run the first call and collect its result |
+
+The raw two-file protocol may receive identical sources. In that case
+an exact hit skips compilation and charges the full reload to `publish`.
+The public command requires a distinct edit.
+
 The shell adapter uses `cp`, `cat`, `mktemp` and `rm`. The compiler uses
 Linux CLOCK_MONOTONIC and getrusage. No external timer, language runtime
 or code generation tool is required. Project graphs, native patches,

@@ -1768,6 +1768,12 @@ i32 main() { return go(40); }
         assert r["p50_us"] == sorted(times)[(n-1)//2]
         assert r["p95_us"] == sorted(times)[(n*95-1)//100]
         assert r["peak_rss_kib"] > 0
+        phases = r["phase_totals_us"]
+        assert set(phases) == {"snapshot", "lex", "declarations", "plan",
+                               "bodies", "finish", "publish", "execute"}
+        assert all(type(t) is int and t >= 0 for t in phases.values())
+        assert sum(phases.values()) == sum(times)
+        assert sum(times) - phases["execute"] == sum(r["ready_us"])
         assert sum(r["reused"]) == r["totals"]["semantic_reused"]
         return r
 
