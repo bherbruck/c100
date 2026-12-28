@@ -69,8 +69,13 @@ contracts retain their lexical checks and runtime guards. The inventory
 tracks private scalar writes in a straight-line proof body and
 can specialize immutable worker inputs fixed by distinct literal
 equalities. The ordinary task allocation guard remains. A zero-tick
-sleep fits the unsigned virtual clock at any current time. A positive
-delay can still have an unresolved deadline check.
+sleep fits the unsigned virtual clock at any current time. In the
+uninterrupted prefix of a task, a guard such as
+`now_ticks() <= 18446744073709551615 - cast<u64>(ticks)` can justify
+`await sleep_ticks(ticks)`. The compiler reuses the observed clock only
+until a loop or a possible suspension, including a conditional yield,
+timer, byte read or task await. Later observations have distinct IDs.
+A bound for another delay does not justify the requested deadline.
 
 The decision procedure folds nonnegative constants through `4294967295`.
 It checks arithmetic and cast bounds in the source type. A product above
@@ -112,16 +117,22 @@ borrowed local. In the single-counter analysis a write, nested loop
 header or exit discards that counter. An immediately preceding write
 may still supply a value on the corresponding invariant edge.
 
-For structured synchronous loops the standalone pass can follow up to
-two mutable `usize` locals. A write replaces the current value. It saves
-the incoming values before an `if`, checks each arm independently, and
-forgets disagreements between arms that reach the join. A new header
+For structured loops the standalone pass can follow up to eight
+mutable unsigned locals. A write replaces the current value. The pass
+saves incoming values before an `if` or two-arm `match`, checks each arm
+independently, and forgets disagreements between arms that reach the
+join. A terminating arm contributes no fallthrough value. This also
+applies to private integer locals in tasks, independently of clock
+and scheduler state. A new header
 starts with fresh values even for nested loops. The runtime invariant
 guard precedes the condition on every visit, including the final false
 test. A passing check supplies a fact for that visit. Initial entry
 and every backedge, including `continue`, have separate obligations.
-Bodies with `break`, `match`, multiple invariants, a recorded variant
-or over 192 levels of nested control use the single-counter analysis.
+A `break` can skip the final test, so the pass forgets tracked values
+at the exit of such a loop. It falls back to the single-counter
+analysis for multiple invariant clauses, a recorded variant, or
+when the product of the tracked local count and maximum control
+nesting depth exceeds 384.
 
 For byte windows, `4 <= data.len - i` establishes `i + 3 < data.len`
 once the subtraction succeeds. A guarded `count <= data.len - base`
@@ -138,8 +149,25 @@ division and remainder by positive constants. For example, shifting a
 byte into the high half of a two-byte word by multiplying by 256, then
 adding another byte, gives at most 65535. Bounds above `u32` and arithmetic
 chains beyond eight levels fall outside this small-range procedure.
+For unsigned 64-bit additions and products, a separate bounded
+calculation propagates exact upper endpoints up to `UINT64_MAX`. It
+takes type bounds and comparisons on the current snapshot, and follows
+up to eight levels of addition, multiplication, quotient and remainder.
+Division and remainder require exact positive divisors. For example,
+`x % 4503599627370496` is at most `2^52 - 1`. Multiplication by 4096
+then leaves room for 4095, but adding 4096 can overflow. The solver
+checks each sum and product before forming its endpoint. It never
+saturates a too-large result to the maximum of the destination.
 All intermediate operations still have their own obligations. The direct
 reporting pass leaves runtime guards and mandatory checking unchanged.
+
+The 32 integer safety checks in [std.real.sqrt](../std/real.c100) use
+these bounds. Reinterpreting a float as bits gives a fresh unsigned
+`bits` term. The integer proof does not establish correct rounding,
+special-value behavior or numerical error. The four output assertions
+in [radical](../examples/radical.c100) remain guarded. A separate
+[exact comparison test](../tools/test_real_sqrt.py) exercises the native
+implementation at both optimization levels.
 
 A mutable unsigned local initialized by one element read can keep that
 snapshot up to a write or loop boundary. An exclusive loan disqualifies
@@ -230,6 +258,29 @@ unsupported cases, stale locks and strict refusals.
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100
 ```
 
+### Standard library coverage
+
+A strict report on an entry that imports all 25 standard modules
+checks 1,821 obligations. The standalone build at `110df28` proved
+1,801. The additional 20 proofs cover 18 checked integer operations
+in `std.real.sqrt`, one deadline in `std.async.delay` and one invariant
+backedge in `std.stream.read_message`. Stage zero and the updated
+standalone compiler both prove all 1,821, with identical counts by
+source occurrence.
+
+Checking each module in its own importer also passes all 25 strict
+runs. That counts 2,019 obligations because imported dependencies recur
+in different reports. To check a single module, import it in a fresh
+local entry file.
+
+```sh
+printf '%s\n' 'module sample; import std.real;' > sample.c100
+bin/c100 prove sample.c100 --strict --json
+```
+
+These numbers count symbolic safety checks. They do not give a
+termination proof, certificate, or native correctness guarantee.
+
 ### Example coverage
 
 Use `--examples` to compare the current standalone installation with stage
@@ -240,13 +291,27 @@ generated count, obligation kind, module, function and mandatory flag.
 ```sh
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 --examples
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 \
-    --baseline /path/to/9ff1bc0/bin/c100
+    --baseline /path/to/110df28/bin/c100
 ```
 
-Each of the 74 `examples/**/*.c100` entries was run individually with
-`prove FILE --json` and default import resolution. All builds issued
-inventories on the same 65 entries. Nine entries without reports were
-excluded. Imported definitions count once per report in which they occur.
+Each `examples/**/*.c100` entry was run individually with
+`prove FILE --json` and default import resolution. Imported definitions count
+once per report in which they occur. At `110df28`, all three builds
+issued inventories on the same 66 of 75 entries, including `radical`.
+Nine entries without reports were excluded.
+
+| Compiler | Selected sites | Generated obligations | Proved | Unsupported | Inconclusive |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Standalone `110df28` | 4,694 | 5,221 | 4,982 | 152 | 87 |
+| Standalone with wide integer bounds and task checks | 4,694 | 5,221 | 5,005 | 128 | 88 |
+| Stage zero `110df28` | 4,694 | 5,221 | 5,004 | 36 | 181 |
+
+The 23 additional proofs cover 18 overflows, three deadlines and two
+invariant backedges. No previously proved occurrence was lost. The sets
+still differ by 13 stage-zero-only and 14 standalone-only proofs. No
+run reported refutations or timeouts.
+
+The previous 74-entry corpus yielded 65 inventories.
 
 On the `9ff1bc0` snapshot the updated standard library and existing
 thin dispatch rules give a new baseline. The three runs below used the
@@ -377,7 +442,7 @@ For example, the addition in `midpoint` checks that `a + (b - a) / 2` lies betwe
 ### Term encoding
 
 * `var` names an immutable atom. Its identity is its ID. Different IDs can take the same value, but a reader must never merge them based on spelling or source. `type` gives a shallow type summary including width and signedness where present. A slice atom models only the unsigned `usize` length in elements. Its `exclusive` field describes the declared slice type. An enum or struct atom can include its nominal `declaration` span.
-* `role` and `source` locate an atom's introduction. `input` uses a zero-based `input` index into the function's declared inputs. `binding` and `freshened` cover fresh local versions. `element` is an abstract read, including separate atoms for separate reads of the same element. `tag`, `payload` and `error` reference a `container` term. The internal success tag has null type and is tested as a predicate. Other origins include `variant`, `task`, `await-result`, `clock`, `intrinsic`, `call-result` and `expression`. `opaque` marks missing origin metadata.
+* `role` and `source` locate an atom's introduction. `input` uses a zero-based `input` index into the function's declared inputs. `binding` and `freshened` cover fresh local versions. `element` is an abstract read, including separate atoms for separate reads of the same element. `tag`, `payload` and `error` reference a `container` term. The internal success tag has null type and is tested as a predicate. Other origins include `variant`, `task`, `await-result`, `clock`, `intrinsic`, `bits`, `call-result` and `expression`. `opaque` marks missing origin metadata.
 * `number` stores an exact signed decimal string in `value`, including `0` and `1` for folded Booleans. `unrepresentable` records that the symbolic engine lost an exact value outside its signed-magnitude range. No numeric value can be recovered from this marker.
 * `add`, `sub`, `mul`, `div`, `rem`, `lt`, `le`, `eq`, `and` and `or` take two ordered term IDs in `args`. `not` takes one. The verifier works in mathematical integers, with division toward zero and remainder signed like the dividend. Separate guards cover invalid divisor and overflow cases. Casts retain the mathematical value and generate range checks. Comparisons can swap operands or use negation. The terms retain the generated form after substitution and constant folding. Use the source site to recover the original syntax and operation type.
 

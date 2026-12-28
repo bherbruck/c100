@@ -115,6 +115,36 @@ def async_proofs(path, cli, zero):
 
 
 
+def wide_bounds(path, report, cli):
+    """Find the exact last safe product and sum over an unconstrained u64."""
+    maximum = (1 << 64) - 1
+    source = "module bounds;\n"
+    tests = []
+    for exponent in (1, 8, 31, 32, 33, 52, 53, 63):
+        divisor = 1 << exponent
+        for op, high in (("%", divisor - 1), ("/", maximum // divisor)):
+            # Both maxima have witnesses. For remainder take divisor-1.
+            # For quotient take UINT64_MAX. Check both sides of each
+            # representable threshold without wrapping the Python oracle.
+            scale, tail = divmod(maximum, high)
+            for factor, extra in ((scale, tail), (scale, tail+1), (scale+1, 0)):
+                if factor > maximum:
+                    continue
+                index = len(tests)
+                source += (f"u64 f{index}(u64 x){{return (x{op}{divisor})*{factor}+{extra};}}\n")
+                tests.append((high*factor <= maximum, high*factor + extra <= maximum))
+    path.write_text(source)
+    result = report(cli, path)
+    for i, (product, total) in enumerate(tests):
+        goals = [g for g in result["obligations"] if g["function"] == f"f{i}"]
+        assert [g["kind"] for g in goals] == ["nonzero divisor", "overflow", "overflow"]
+        assert goals[0]["status"] == "proved"
+        assert (goals[1]["status"] == "proved") == product, goals
+        # Only a successful multiplication reaches addition.
+        if product:
+            assert (goals[2]["status"] == "proved") == total, goals
+
+
 def signed_guards(path, report, cli):
     """Check every i8 pair that can reach an addition under 96 guard shapes."""
     import itertools
@@ -192,13 +222,13 @@ def byte_offsets(path, report, cli):
 
 
 def exercise(folder, cli, zero):
-    def report(cc, path, *args, status=0):
+    def report(cc, path, *args, status=0, floating=False):
         checks.CC = cc
-        return checks.report(path, *args, status=status)
+        return checks.report(path, *args, status=status, floating=floating)
 
-    def compare(path, *args, status=0):
-        native = report(cli, path, *args, status=status)
-        ref = report(zero, path, *args, status=status)
+    def compare(path, *args, status=0, floating=False):
+        native = report(cli, path, *args, status=status, floating=floating)
+        ref = report(zero, path, *args, status=status, floating=floating)
         assert sites(native) == sites(ref), (path, sites(native)-sites(ref), sites(ref)-sites(native))
         assert occurrences(native) == occurrences(ref), (path, occurrences(native)-occurrences(ref),
                                                          occurrences(ref)-occurrences(native))
@@ -308,14 +338,14 @@ def exercise(folder, cli, zero):
     assert len(reads) == 2 and reads[0]["id"] != reads[1]["id"]
     assert direct["obligations"][-1]["enforcement"] == "blocked"
 
-    def denied(source, kind, trap):
+    def denied(source, kind, trap, *, floating=False):
         # Require a block at the actual trapping expression. Another
         # unknown index or overflow in this function is insufficient.
         failure = traps(source, trap)
         span = re.search(rb"\[(\d+),(\d+)\)", failure)
         assert span, failure
         site = tuple(map(int, span.groups()))
-        for result in compare(path, "--strict", status=1):
+        for result in compare(path, "--strict", status=1, floating=floating):
             assert any(g["kind"] == kind and g["enforcement"] == "blocked"
                        and (g["start"], g["end"]) == site
                        for g in result["obligations"]), (kind, site, source)
@@ -330,6 +360,60 @@ def exercise(folder, cli, zero):
            "i32 main(){auto x=f(65535);return 0;}", "cast", b"T0009")
     denied("module remainder;u8 f(u16 n){return cast<u8>(n%257);}"
            "i32 main(){auto x=f(256);return 0;}", "cast", b"T0009")
+
+    # The symbolic engine checks the integer operations inside sqrt.
+    # It does not assume any numerical result for floating-point calls.
+    path.write_text("module realcheck;import std.real;")
+    for result in compare(path, "--strict", floating=True):
+        assert result["proved"] == 32 and not result["unknown"]
+    direct = report(cli, path, "--timeout", "0", floating=True)
+    assert direct["timeout"] and not direct["proved"]
+    radical = report(cli, ROOT/"examples/radical.c100", floating=True)
+    assert [g["kind"] for g in radical["obligations"] if g["status"] != "proved"] == ["check"] * 4
+
+    wide_bounds(path, report, cli)
+    for value, expr in [
+            (1 << 63, "(n%9223372036854775809)*2"),
+            ((1 << 52)-1, "(n%4503599627370496)*4096+4096"),
+            ((1 << 64)-1, "(n/2)*2+2"),
+            (1 << 63, "n*2")]:
+        guard = "if(n>9223372036854775808){return 0;}" if expr == "n*2" else ""
+        denied("module wide;u64 f(u64 n){" + guard + "return " + expr + ";}"
+               "i32 main(){auto value=f(" + str(value) + ");return 0;}", "overflow", b"T0001")
+    denied("module wide;u64 f(f64 x){return f64_bits(x)*2;}"
+           "i32 main(){auto value=f(-0.0);return 0;}", "overflow", b"T0001", floating=True)
+    denied("module wide;u64 f(u64 x,u64 y){u64 a=(x%4503599627370496)*4+1;"
+           "u64 b=(y%4503599627370496)*4;if(b<a){return 0;}return b-(a+4);}"
+           "i32 main(){auto value=f(0,1);return 0;}", "overflow", b"T0001")
+
+    # The guarded deadline belongs to one uninterrupted poll and one
+    # delay term. Even a conditional suspension invalidates the clock.
+    wait = ("module timed;async i32 f(u32 n,u32 m,bool change){"
+            "if(now_ticks()>18446744073709551615-cast<u64>(n)){return 0;}"
+            "PAUSE await sleep_ticks(TICKS);return 1;}")
+    path.write_text(wait.replace("PAUSE", "").replace("TICKS", "n"))
+    compare(path, "--strict")
+    for pause, ticks in [("await yield_now();", "n"), ("await sleep_ticks(0);", "n"),
+                         ("auto byte=await read_byte();", "n"), ("", "m"),
+                         ("if(change){await yield_now();}", "n")]:
+        path.write_text(wait.replace("PAUSE", pause).replace("TICKS", ticks))
+        for result in compare(path, "--strict", status=1):
+            timer = [g for g in result["obligations"] if g["kind"] == "timer deadline"][-1]
+            assert timer["enforcement"] == "blocked"
+
+    # Match joins retain only fallthrough values. A break can skip
+    # the invariant guard and must discard any final false-test fact.
+    chooser = ("module choose;void run(Option<u8> item,slice<u8> a){usize i=0;"
+               "while(i<a.len)#invariant(i<=a.len){match(item){ARMS}"
+               "auto x=a[i];i=i+1;}}i32 main(){u8[1] a=[3];"
+               "run(Some(0),view(a,0,1));return 0;}")
+    for arms in ("Some(x)=>{i=a.len;}None=>{break;}",
+                 "None=>{break;}Some(x)=>{i=a.len;}",
+                 "Some(x)=>{i=a.len;}None=>{i=0;}"):
+        denied(chooser.replace("ARMS", arms), "index bounds", b"T0006")
+    denied(chooser.replace("ARMS", "Some(x)=>{i=a.len;break;}None=>{i=0;}")
+           .replace("auto x=a[i];i=i+1;}", "i=i+1;}auto x=a[i];"),
+           "index bounds", b"T0006")
 
     # The selected index must refer to the guarded slice on every path.
     read = ("module inputs;u8 read(slice<u8> a,slice<u8> b){BODY}"
