@@ -9,27 +9,27 @@ bool host_byte(u8 ch) {
 }
 
 bool hostname(slice<u8> text) {
-    if (text.len==0 || text.len>253) { return false; }
+    if (text.len<1 || text.len>253) { return false; }
     usize i=0;
     usize length=0;
     while (i<text.len) {
         u8 ch=text[i];
         if (ch==46) {
-            if (length==0 || text[i-1]==45) { return false; }
+            if (i==0 || length==0 || text[i-1]==45) { return false; }
             length=0;
         } else {
-            if (!host_byte(ch) || (length==0 && ch==45) || length==63) { return false; }
+            if (!host_byte(ch) || (length==0 && ch==45) || length>=63) { return false; }
             length=length+1;
         }
         i=i+1;
     }
-    return length>0 && text[i-1]!=45;
+    return length>0 && text[text.len-1]!=45;
 }
 
 // Host names must be lowercase ASCII without the final root dot.
 // Validate the complete request before modifying the output.
 pub usize query(slice<u8> name, u16 id, slice_mut<u8> output) {
-    if (!hostname(name) || output.len<name.len+18) { return 0; }
+    if (name.len>253 || !hostname(name) || output.len<name.len+18) { return 0; }
     output[0]=cast<u8>(id/256);
     output[1]=cast<u8>(id%256);
     usize i=2;
@@ -38,11 +38,16 @@ pub usize query(slice<u8> name, u16 id, slice_mut<u8> output) {
     output[5]=1;
     usize label=12;
     i=0;
-    while (i<name.len) {
+    while (i<name.len)
+        #invariant(i<=name.len && 12<=label && label<=12+i)
+    {
         if (name[i]==46) {
             output[label]=cast<u8>(12+i-label);
             label=13+i;
-        } else { output[13+i]=name[i]; }
+            i=i+1;
+            continue;
+        }
+        output[13+i]=name[i];
         i=i+1;
     }
     output[label]=cast<u8>(12+i-label);
@@ -80,56 +85,69 @@ bool question(slice<u8> packet) {
 }
 
 bool matches(slice<u8> name, slice<u8> packet) {
-    if (name.len+18!=packet.len) { return false; }
+    if (name.len>253 || packet.len<19 || packet.len>271 || name.len+18!=packet.len) { return false; }
     usize i=12;
     while (i<packet.len-5) {
-        if (i!=12 && name[i-13]!=46) { return false; }
+        if (i>12 && name[i-13]!=46) { return false; }
         usize next=i+1+cast<usize>(packet[i]);
         i=i+1;
         while (i<next) {
-            if (packet[i]!=name[i-13]) { return false; }
+            if (i<13 || i>=packet.len-5 || packet[i]!=name[i-13]) { return false; }
             i=i+1;
         }
     }
     return true;
 }
 
-void put_word(slice_mut<u8> output, usize i, u32 value) {
-    output[i]=cast<u8>(value/16777216);
-    output[i+1]=cast<u8>(value/65536%256);
-    output[i+2]=cast<u8>(value/256%256);
-    output[i+3]=cast<u8>(value%256);
-}
-
-u32 word(slice<u8> input, usize i) {
+u32 word(slice<u8> input, usize i)
+    #requires(i<=input.len && input.len-i>=4)
+{
     u32 a=cast<u32>(input[i])*256+cast<u32>(input[i+1]);
     u32 b=cast<u32>(input[i+2])*256+cast<u32>(input[i+3]);
     return a*65536+b;
 }
 
+void header(slice<u8> request, slice_mut<u8> output, bool known)
+    #requires(request.len>=19 && output.len>=request.len)
+{
+    usize i=0;
+    while (i<request.len) { output[i]=request[i]; i=i+1; }
+    output[2]=133;
+    if (known) { output[7]=1; } else { output[3]=3; }
+}
+
 // An exact match produces one compressed answer. Other valid names get
 // an authoritative negative response. A malformed request gets no reply.
 pub usize respond(slice<u8> request, slice<u8> name, u32 address, u32 ttl, slice_mut<u8> output) {
-    if (!hostname(name) || !question(request) || ttl>2147483647) { return 0; }
     usize n=request.len;
-    bool known=matches(name,request);
-    if (output.len<n || (known && output.len<n+16)) { return 0; }
-    usize i=0;
-    while (i<n) { output[i]=request[i]; i=i+1; }
-    output[2]=133;
-    if (!known) { output[3]=3; return n; }
-    output[7]=1;
+    if (n<19 || n>271 || !hostname(name) || !question(request) || ttl>2147483647) { return 0; }
+    if (output.len<n) { return 0; }
+    if (!matches(name,request)) {
+        header(request,output,false);
+        return n;
+    }
+    usize size=n+16;
+    if (output.len<size) { return 0; }
+    // Both capacities are checked before writing the record or header.
+    // Compression pointer to the question, type A, class IN.
     output[n]=192;
     output[n+1]=12;
     output[n+2]=0;
     output[n+3]=1;
     output[n+4]=0;
     output[n+5]=1;
-    put_word(output,n+6,ttl);
+    output[n+6]=cast<u8>(ttl/16777216);
+    output[n+7]=cast<u8>(ttl/65536%256);
+    output[n+8]=cast<u8>(ttl/256%256);
+    output[n+9]=cast<u8>(ttl%256);
     output[n+10]=0;
     output[n+11]=4;
-    put_word(output,n+12,address);
-    return n+16;
+    output[n+12]=cast<u8>(address/16777216);
+    output[n+13]=cast<u8>(address/65536%256);
+    output[n+14]=cast<u8>(address/256%256);
+    output[n+15]=cast<u8>(address%256);
+    header(request,output,true);
+    return size;
 }
 
 // The only accepted compression pointer names the already validated
@@ -137,7 +155,7 @@ pub usize respond(slice<u8> request, slice<u8> name, u32 address, u32 ttl, slice
 pub Answer answer(slice<u8> request, slice<u8> packet) {
     auto bad=Answer{error:-74,address:0,ttl:0};
     usize n=request.len;
-    if (!question(request) || packet.len<n || packet[2]!=133) { return bad; }
+    if (n<19 || n>271 || !question(request) || packet.len<n || packet[2]!=133) { return bad; }
     usize i=0;
     while (i<n) {
         if (i!=2 && i!=3 && i!=7 && packet[i]!=request[i]) { return bad; }

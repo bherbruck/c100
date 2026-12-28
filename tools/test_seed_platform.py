@@ -31,6 +31,57 @@ def project(stream, mode, source, status=0):
 DNS_CHECKS = (NETWORK.parent / "wire.c100").read_bytes()
 
 
+def dns_limits():
+    # A 222-byte name gives a 240-byte question and a full 256-byte
+    # answer, the largest single fixed byte array in the direct compiler.
+    name = b".".join([b"a" * 63] * 3 + [b"b" * 30])
+    return b"""
+module wire_limits;
+import std.dns;
+
+bool unchanged(slice<u8> data) {
+    usize i=0;
+    while (i<data.len) {
+        if (data[i]!=42) { return false; }
+        i=i+1;
+    }
+    return true;
+}
+
+i32 main() {
+    u8[222] name=[%s];
+    u8[240] ask=[%s];
+    u8[256] reply=[%s];
+    // Merge two maximal labels. No header or prefix may escape.
+    name[63]=97;
+    #check(dns.query(view(name,0,222),65535,view_mut(ask,0,240))==0);
+    #check(unchanged(view(ask,0,240)));
+    name[63]=46;
+    #check(dns.query(view(name,0,222),65535,view_mut(ask,0,240))==240);
+    #check(ask[0]==255 && ask[1]==255 && ask[12]==63 && ask[76]==63);
+    #check(ask[140]==63 && ask[204]==30 && ask[235]==0 && ask[239]==1);
+
+    // One byte too short or a TTL with the high bit set.
+    #check(dns.respond(view(ask,0,240),view(name,0,222),4045620583,2147483647,view_mut(reply,0,255))==0);
+    #check(unchanged(view(reply,0,256)));
+    #check(dns.respond(view(ask,0,240),view(name,0,222),4045620583,2147483648,view_mut(reply,0,256))==0);
+    #check(unchanged(view(reply,0,256)));
+    #check(dns.respond(view(ask,0,240),view(name,0,222),4045620583,2147483647,view_mut(reply,0,256))==256);
+    #check(reply[246]==127 && reply[247]==255 && reply[248]==255 && reply[249]==255);
+    #check(reply[252]==241 && reply[253]==35 && reply[254]==69 && reply[255]==103);
+    auto ok=dns.answer(view(ask,0,240),view(reply,0,256));
+    #check(ok.error==0 && ok.ttl==2147483647 && ok.address==4045620583);
+
+    // An authoritative negative response fits exactly the question.
+    name[221]=99;
+    #check(dns.respond(view(ask,0,240),view(name,0,222),1,2,view_mut(reply,0,240))==240);
+    auto miss=dns.answer(view(ask,0,240),view(reply,0,240));
+    #check(miss.error==-2 && miss.address==0 && miss.ttl==0);
+    return 0;
+}
+""" % tuple(",".join(map(str, data)).encode() for data in (name, b"*" * 240, b"*" * 256))
+
+
 def declarations(source):
     return b"\n".join(line for line in source.splitlines() if line.startswith(b"#extern_c "))
 
@@ -288,6 +339,7 @@ def main():
     args = parser.parse_args()
     tools = tool_env()
     if args.zero:
+        command([args.zero, "prove", ROOT / "std/dns.c100", "--strict", "--json"])
         for name in ("loopback.c100", "datagrams.c100", "resolver.c100"):
             command([args.zero, "check", NETWORK / name, "--json"])
         for name in ("wire.c100", "partial.c100"):
@@ -303,6 +355,7 @@ def main():
     assert b"define i32 @main(" not in app and b"declare i64 @c100_import_" not in app
     packets = project(args.stream, MODE+"-project", UDP)
     wire = project(args.stream, "--project", DNS_CHECKS)
+    limits = project(args.stream, "--project", dns_limits())
     resolver = project(args.stream, MODE+"-project", RESOLVER)
     datagrams = command([args.stream, MODE], DATAGRAMS)
     resources = command([args.stream, MODE], RESOURCES)
@@ -326,6 +379,7 @@ def main():
             run(build("resources", resources))
             run(build("messages", datagrams))
             run(build("wire", wire))
+            run(build("wire-limits", limits))
             dns = build("resolver", resolver)
             run(dns)
             udp = build("udp", packets)
