@@ -14,7 +14,8 @@ usage() {
         'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
         'c100 check --project DIR [--entry [--json]] [--locked DIR]' \
         'c100 lock --project DIR [--entry [--c-api]] (-o NEW_DIR | --verify DIR)' \
-        'c100 interpret|test --project DIR [--locked DIR] (test also accepts --opt 0|2)' \
+        'c100 interpret --project DIR [--locked DIR]' \
+        'c100 test --project DIR [--locked DIR] [--opt 0|2] [--async NAME [--input-hex HEX]]' \
         'c100 run|build --project DIR [--locked DIR] [--opt 0|2] [--print-result] (build requires -o FILE)' \
         'c100 doc FILE [--root DIR] [--locked PIN]' \
         'c100 doc --project DIR [--locked DIR]' \
@@ -425,6 +426,7 @@ esac
 # The C100 planner validates the task and provider flags and chooses which argument
 # belongs to compilation and which belongs only to program execution.
 task=
+script=
 runtime_arg=
 grant=
 tls_ca=
@@ -540,13 +542,16 @@ compile() {
     if [ -n "$task" ]; then
         mode=$1
         set -- "${mode%-print-result}" --async "$task"
-        case $inputmode in
+        case $mode in
+            --interpret-project*) set -- "--eval-project${mode#--interpret-project}" --async "$task" --input-hex "${script-}" ;;
+            *) case $inputmode in
             0) ;;
             13) set -- "$@" --input-hex "$script" ;;
             14) set -- "$@" --stdin ;;
             15) set -- "$@" --input-file ;;
             16) set -- "$@" --input-tcp ;;
             *) fail 'unknown task input' ;;
+            esac ;;
         esac
         case $mode in *-print-result) set -- "$@" --print-result ;; esac
     fi
@@ -1097,7 +1102,12 @@ perform() {
                     if [ "$status" = 101 ]; then exit 101; fi
                     fail "unexpected program status $status"
                 }
-                "$bin/c100-plan" --check < "$work/result" || {
+                check_file=$work/result
+                if [ -n "$task" ]; then
+                    check_file=$work/task-result
+                    { printf '@' && cat "$work/result"; } > "$check_file" || fail 'cannot read task result'
+                fi
+                "$bin/c100-plan" --check < "$check_file" || {
                     status=$?
                     [ "$status" = 3 ] || fail 'missing or invalid test result'
                     printf 'Returned ' >&2
@@ -1439,7 +1449,8 @@ passed=0
 failed=0
 errors=0
 test_one() {
-    printf 'TEST %s\n' "$source" >&2
+    if [ -n "$task" ]; then printf 'TEST %s --async %s\n' "$source" "$task" >&2
+    else printf 'TEST %s\n' "$source" >&2; fi
     set +e
     (set -e; resolve_source "$@"; perform)
     status=$?
