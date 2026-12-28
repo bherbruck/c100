@@ -113,6 +113,7 @@ test: all
 	python3 tools/test_parallel.py $(TEST_CC)
 	python3 tools/test_parallel_map.py $(TEST_CC)
 	python3 tools/test_network.py $(TEST_CC)
+	python3 tools/test_network_programs.py $(TEST_CC)
 	python3 tools/test_interop.py $(TEST_CC)
 	python3 tools/test_imports.py $(TEST_CC)
 	python3 tools/test_c_object.py $(TEST_CC)
@@ -150,6 +151,7 @@ test: all
 	python3 tools/test_read_certificate.py $(TEST_CC)
 	python3 tools/test_write_certificate.py $(TEST_CC)
 	python3 tools/test_certificate_coverage.py $(TEST_CC)
+	python3 tools/test_certificate_matrix.py $(TEST_CC)
 	python3 tools/test_byte_certificate.py $(TEST_CC)
 	python3 tools/test_call_certificate.py $(TEST_CC)
 	python3 tools/test_proof_cache.py $(TEST_CC)
@@ -260,6 +262,8 @@ bootstrap: all
 	python3 tools/test_seed_float.py
 	python3 tools/test_seed_float_proofs.py
 	python3 tools/test_seed_imports.py
+	python3 tools/test_seed_exports.py
+	python3 tools/test_callbacks.py build/stage3
 	for stage in 1 2 3; do python3 tools/test_c_object.py build/stage$$stage || exit 1; done
 	python3 tools/test_seed_parallel_map.py
 	python3 tools/test_clock.py build/c100 --stages
