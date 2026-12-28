@@ -7,7 +7,7 @@
 
 enum {
     C100_NET_IPV4=1, C100_NET_IPV6=2, C100_NET_CLIENT=4, C100_NET_SERVER=8,
-    C100_NET_UDP=16, C100_NET_DNS=32, C100_NET_EXTERNAL=64
+    C100_NET_UDP=16, C100_NET_DNS=32, C100_NET_EXTERNAL=64, C100_NET_DEADLINE=256
 };
 enum {
     C100_NET_SLOTS=32, C100_NET_BYTES=65536, C100_NET_DATAGRAM=65507,
@@ -16,6 +16,7 @@ enum {
 
 typedef struct C100Net C100Net;
 typedef struct { const C100Net *owner; uint64_t key; } C100Socket;
+typedef struct { const C100Net *owner; uint64_t key; } C100Deadline;
 typedef struct {
     unsigned family; /* 4 or 6 */
     uint16_t port;   /* host byte order, zero for ephemeral bind */
@@ -27,7 +28,12 @@ typedef struct {
 int c100_net_create(unsigned grants, C100Net **out);
 void c100_net_destroy(C100Net *net);
 int c100_net_cancel(C100Net *net);
+/* Reset manual cancellation and invalidate any pending or fired timer. */
 int c100_net_reset(C100Net *net);
+/* One owner-managed timer per context. Only its socket is cancelled.
+ * Expiry remains observable until clear, reset or socket close. */
+int c100_net_cancel_after(C100Net *net, C100Socket socket, unsigned ms, C100Deadline *out);
+int c100_net_clear(C100Net *net, C100Deadline token);
 int c100_net_close(C100Net *net, C100Socket socket);
 int c100_net_local(C100Net *net, C100Socket socket, C100Endpoint *out);
 

@@ -130,7 +130,7 @@ static int setup(C100Net *net, C100Socket s, int client, const char *name, const
     slot->state=FAILED;
     if (!(net->grants&C100_NET_TLS)) return EACCES;
     if (!name || !*name || (file && !*file) || slot->used) return EINVAL;
-    int err=cancelled(net);
+    int err=cancelled(net,slot->fd);
     if (err) return err;
     ERR_clear_error();
     slot->tls=OPENSSL_zalloc(sizeof *slot->tls);
@@ -163,7 +163,7 @@ static int advance(C100Net *net, Slot *slot, enum Action action, unsigned ms) {
     int err=deadline(ms,&end);
     if (err) return err;
     for (;;) {
-        if ((err=cancelled(net))) return err;
+        if ((err=cancelled(net,slot->fd))) return err;
         ERR_clear_error();
         errno=0;
         size_t count=0;
@@ -219,7 +219,7 @@ static int tls_read(C100Net *net, Slot *slot, void *buffer, size_t capacity,
     struct Secure *tls=slot->tls;
     if (ms>C100_NET_MAX_MS) return EINVAL;
     if (tls->pending) return EALREADY;
-    int err=cancelled(net);
+    int err=cancelled(net,slot->fd);
     if (err) return err;
     if (tls->end==tls->start) {
         err=advance(net,slot,READ_RECORD,ms);
@@ -238,7 +238,7 @@ static int tls_write(C100Net *net, Slot *slot, const void *data, size_t size,
     struct Secure *tls=slot->tls;
     if (ms>C100_NET_MAX_MS) return EINVAL;
     if (SSL_get_shutdown(tls->ssl)) return EPIPE;
-    int err=cancelled(net);
+    int err=cancelled(net,slot->fd);
     if (err) return err;
     if (size>RECORD) size=RECORD;
     if (tls->pending && (size!=tls->pending || memcmp(data,tls->output,size)))

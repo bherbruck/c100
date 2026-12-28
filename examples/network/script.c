@@ -1,7 +1,11 @@
 /* Deterministic fixture for program.c100, with the same typed bridge.
  * No network.c, descriptors, resolver, clock, sleeping or host threads.
  * One stream pair and two datagrams per exchange, loopback endpoints only. */
+#ifdef C100_SCRIPT_DEADLINES
+#include "deadline_host.c"
+#else
 #include "loopback.c"
+#endif
 
 enum { LISTENER, CLIENT, SERVER, FIRST, SECOND, SLOTS };
 typedef struct {
@@ -13,23 +17,35 @@ typedef struct {
 } ScriptSlot;
 
 struct C100Net {
-    uint64_t next;
-    int cancelled;
+    uint64_t next, timer_id, target;
+    unsigned grants, remaining;
+    int cancelled, armed;
     ScriptSlot slots[SLOTS];
 };
 
 int c100_net_create(unsigned grants, C100Net **out) {
-    if (grants != C100_PROGRAM_GRANTS) return EACCES;
+    if (!grants || (grants & ~(unsigned)C100_PROGRAM_GRANTS)) return EACCES;
     *out = calloc(1, sizeof **out);
-    return *out ? 0 : ENOMEM;
+    if (!*out) return ENOMEM;
+    (*out)->grants = grants;
+    return 0;
 }
 
 void c100_net_destroy(C100Net *net) { free(net); }
 int c100_net_cancel(C100Net *net) { net->cancelled = 1; return 0; }
-int c100_net_reset(C100Net *net) { net->cancelled = 0; return 0; }
+int c100_net_reset(C100Net *net) { net->armed = net->cancelled = 0; return 0; }
 
-static int wait_error(unsigned ms) {
-    return ms > C100_NET_MAX_MS ? EINVAL : ms ? ETIMEDOUT : EAGAIN;
+static int stopped(C100Net *n, C100Socket s) {
+    return n->cancelled || (n->armed && n->target == s.key && !n->remaining);
+}
+
+/* A wait without progress consumes virtual milliseconds. A timer runs
+ * during waits on other sockets, but only cancels its own target. */
+static int wait_error(C100Net *n, C100Socket s, unsigned ms) {
+    if (ms > C100_NET_MAX_MS) return EINVAL;
+    if (n->armed) n->remaining = ms >= n->remaining ? 0 : n->remaining - ms;
+    if (stopped(n,s)) return ECANCELED;
+    return ms ? ETIMEDOUT : EAGAIN;
 }
 
 static ScriptSlot *slot(C100Net *net, C100Socket s) {
@@ -38,12 +54,35 @@ static ScriptSlot *slot(C100Net *net, C100Socket s) {
     return p->open && p->key == s.key ? p : NULL;
 }
 
+int c100_net_cancel_after(C100Net *n, C100Socket s, unsigned ms, C100Deadline *out) {
+    if (!slot(n,s)) return EBADF;
+    if (!(n->grants & C100_NET_DEADLINE)) return EACCES;
+    if (!out || !ms || ms > C100_NET_MAX_MS) return EINVAL;
+    if (n->armed) return EBUSY;
+    if (n->timer_id == UINT64_MAX) return EOVERFLOW;
+    n->armed = 1;
+    n->remaining = ms;
+    n->target = s.key;
+    *out = (C100Deadline){n,++n->timer_id};
+    return 0;
+}
+
+int c100_net_clear(C100Net *n, C100Deadline token) {
+    if (!n || n != token.owner || !n->armed || token.key != n->timer_id) return EBADF;
+    n->armed = 0;
+    return 0;
+}
+
 static int same(C100Endpoint a, C100Endpoint b) {
     return a.family == b.family && a.port == b.port && !memcmp(a.ip,b.ip,sizeof a.ip);
 }
 
 static int install(C100Net *n, int index, C100Endpoint local, C100Socket *out) {
     if (n->cancelled) return ECANCELED;
+    unsigned need = index == CLIENT ? C100_NET_CLIENT :
+                    index >= FIRST ? C100_NET_UDP : C100_NET_SERVER;
+    need |= local.family == 4 ? C100_NET_IPV4 : C100_NET_IPV6;
+    if ((n->grants & need) != need) return EACCES;
     if (n->slots[index].open) return EMFILE;
     if (n->next > UINT64_MAX - SLOTS) return EOVERFLOW;
     Endpoint addr = unpack_address(local);
@@ -75,12 +114,14 @@ int c100_net_connect(C100Net *n, C100Endpoint peer, C100Socket *out) {
 
 int c100_net_connected(C100Net *n, C100Socket s, unsigned ms) {
     if (!slot(n,s) || s.key % SLOTS != CLIENT) return EBADF;
-    return n->cancelled ? ECANCELED : ms > C100_NET_MAX_MS ? EINVAL : 0;
+    return ms > C100_NET_MAX_MS ? EINVAL : stopped(n,s) ? ECANCELED : 0;
 }
 
 int c100_net_accept(C100Net *n, C100Socket s, unsigned ms, C100Socket *out, C100Endpoint *peer) {
     if (!slot(n,s) || s.key % SLOTS != LISTENER) return EBADF;
-    if (!n->slots[CLIENT].open) return wait_error(ms);
+    if (ms > C100_NET_MAX_MS) return EINVAL;
+    if (stopped(n,s)) return ECANCELED;
+    if (!n->slots[CLIENT].open) return wait_error(n,s,ms);
     int error = install(n,SERVER,n->slots[LISTENER].local,out);
     if (!error) *peer = n->slots[CLIENT].local;
     return error;
@@ -96,10 +137,12 @@ static ScriptSlot *other(C100Net *n, C100Socket s) {
 int c100_net_write(C100Net *n, C100Socket s, const void *data, size_t size,
                    unsigned ms, size_t *count) {
     ScriptSlot *p = other(n,s);
-    if (!p || p->eof) return ENOTCONN;
-    if (n->cancelled) return ECANCELED;
-    if (!size) return EINVAL;
-    if (p->used == sizeof p->bytes) return wait_error(ms);
+    if (!p) return ENOTCONN;
+    if (!size || ms > C100_NET_MAX_MS) return EINVAL;
+    if (size > C100_NET_BYTES) return E2BIG;
+    if (stopped(n,s)) return ECANCELED;
+    if (p->eof) return EPIPE;
+    if (p->used == sizeof p->bytes) return wait_error(n,s,ms);
     if (size > 2) size = 2;
     if (size > sizeof p->bytes - p->used) size = sizeof p->bytes - p->used;
     memcpy(p->bytes+p->used,data,size);
@@ -111,10 +154,12 @@ int c100_net_write(C100Net *n, C100Socket s, const void *data, size_t size,
 int c100_net_read(C100Net *n, C100Socket s, void *buffer, size_t size,
                   unsigned ms, size_t *count) {
     ScriptSlot *p = slot(n,s);
-    if (!p || !other(n,s)) return ENOTCONN;
-    if (n->cancelled) return ECANCELED;
-    if (!size) return EINVAL;
-    if (!p->used && !p->eof) return wait_error(ms);
+    if (!p) return EBADF;
+    if (!p->eof && !other(n,s)) return ENOTCONN;
+    if (!size || ms > C100_NET_MAX_MS) return EINVAL;
+    if (size > C100_NET_BYTES) return E2BIG;
+    if (stopped(n,s)) return ECANCELED;
+    if (!p->used && !p->eof) return wait_error(n,s,ms);
     if (size > 2) size = 2;
     if (size > p->used) size = p->used;
     memcpy(buffer,p->bytes,size);
@@ -134,6 +179,9 @@ int c100_net_shutdown_write(C100Net *n, C100Socket s) {
 int c100_net_close(C100Net *n, C100Socket s) {
     ScriptSlot *p = slot(n,s);
     if (!p) return EBADF;
+    if (n->armed && n->target == s.key) n->armed = 0;
+    ScriptSlot *peer = other(n,s);
+    if (peer) peer->eof = 1; /* Deliver queued bytes before EOF. */
     p->open = 0;
     return 0;
 }
@@ -146,10 +194,11 @@ int c100_net_send(C100Net *n, C100Socket s, C100Endpoint peer,
                   const void *data, size_t size, unsigned ms) {
     ScriptSlot *from = slot(n,s);
     if (!from || s.key % SLOTS < FIRST) return EBADF;
-    if (n->cancelled) return ECANCELED;
+    if (ms > C100_NET_MAX_MS) return EINVAL;
+    if (stopped(n,s)) return ECANCELED;
     ScriptSlot *p = &n->slots[s.key % SLOTS == FIRST ? SECOND : FIRST];
     if (!p->open || !same(peer,p->local)) return ECONNREFUSED;
-    if (p->packet) return wait_error(ms);
+    if (p->packet) return wait_error(n,s,ms);
     if (size > sizeof p->bytes) return EMSGSIZE;
     memcpy(p->bytes,data,size);
     p->packet = 1;
@@ -162,8 +211,10 @@ int c100_net_receive(C100Net *n, C100Socket s, void *buffer, size_t size, unsign
                      size_t *count, C100Endpoint *peer) {
     ScriptSlot *p = slot(n,s);
     if (!p || s.key % SLOTS < FIRST) return EBADF;
-    if (n->cancelled) return ECANCELED;
-    if (!p->packet) return wait_error(ms);
+    if (!size || ms > C100_NET_MAX_MS) return EINVAL;
+    if (size > C100_NET_DATAGRAM) return E2BIG;
+    if (stopped(n,s)) return ECANCELED;
+    if (!p->packet) return wait_error(n,s,ms);
     p->packet = 0;
     if (size < p->used) return EMSGSIZE;
     memcpy(buffer,p->bytes,p->used);

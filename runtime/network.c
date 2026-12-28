@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/timerfd.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -34,21 +35,22 @@ static void tls_free(Slot *slot);
 
 struct C100Net {
     unsigned grants;
-    int cancel;
-    uint64_t next;
+    int cancel, timer;
+    uint64_t next, timer_id, target;
     Slot slots[C100_NET_SLOTS];
     uint8_t packet[C100_NET_DATAGRAM];
 };
 
 int c100_net_create(unsigned grants, C100Net **out) {
     unsigned known=C100_NET_IPV4|C100_NET_IPV6|C100_NET_CLIENT|C100_NET_SERVER|
-                   C100_NET_UDP|C100_NET_DNS|C100_NET_EXTERNAL;
+                   C100_NET_UDP|C100_NET_DNS|C100_NET_EXTERNAL|C100_NET_DEADLINE;
 #ifdef C100_NET_OPENSSL
     known|=C100_NET_TLS;
 #endif
     if (!out || (grants & ~known)) return EINVAL;
     C100Net *net=calloc(1,sizeof *net);
     if (!net) return ENOMEM;
+    net->timer=-1;
     net->cancel=eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK);
     if (net->cancel<0) {
         int err=errno;
@@ -60,8 +62,18 @@ int c100_net_create(unsigned grants, C100Net **out) {
     return 0;
 }
 
+/* Waiting and lifetime changes run on the same owner. Closing the one-shot
+ * timer removes the event source itself. No deferred callback or worker can
+ * fire later against a recycled socket or context. */
+static int drop_timer(C100Net *net) {
+    int fd=net->timer;
+    net->timer=-1;
+    return fd>=0 && close(fd) ? errno : 0;
+}
+
 void c100_net_destroy(C100Net *net) {
     if (!net) return;
+    drop_timer(net);
     for (unsigned i=0; i<C100_NET_SLOTS; ++i) {
         Slot *slot=&net->slots[i];
         if (slot->state!=VACANT) c100_net_close(net,(C100Socket){net,slot->key});
@@ -82,13 +94,21 @@ int c100_net_reset(C100Net *net) {
     eventfd_t ignored;
     int rc;
     do { rc=eventfd_read(net->cancel,&ignored); } while (rc<0 && errno==EINTR);
-    return rc<0 && errno!=EAGAIN ? errno : 0;
+    return rc<0 && errno!=EAGAIN ? errno : drop_timer(net);
 }
 
-static int cancelled(const C100Net *net) {
-    struct pollfd p={net->cancel,POLLIN,0};
+/* A timer is attached to a socket generation. Network-wide operations
+ * (including DNS and slot acquisition) see only manual cancellation. */
+static int socket_timer(const C100Net *net, int fd) {
+    if (net->timer<0 || fd<0) return -1;
+    const Slot *slot=&net->slots[net->target % C100_NET_SLOTS];
+    return slot->state!=VACANT && slot->key==net->target && slot->fd==fd ? net->timer : -1;
+}
+
+static int cancelled(const C100Net *net, int fd) {
+    struct pollfd p[2]={{net->cancel,POLLIN,0},{socket_timer(net,fd),POLLIN,0}};
     int rc;
-    do { rc=poll(&p,1,0); } while (rc<0 && errno==EINTR);
+    do { rc=poll(p,2,0); } while (rc<0 && errno==EINTR);
     return rc<0 ? errno : rc ? ECANCELED : 0;
 }
 
@@ -103,7 +123,7 @@ static int deadline(unsigned ms, uint64_t *end) {
 /* Use a single deadline across signals, competing readiness and retries.
  * Cancellation wins over a simultaneously ready descriptor. */
 static int wait_for(const C100Net *net, int fd, short events, uint64_t end) {
-    struct pollfd p[2]={{net->cancel,POLLIN,0},{fd,events,0}};
+    struct pollfd p[3]={{net->cancel,POLLIN,0},{fd,events,0},{socket_timer(net,fd),POLLIN,0}};
     for (;;) {
         int timeout=0;
         if (end) {
@@ -113,10 +133,10 @@ static int wait_for(const C100Net *net, int fd, short events, uint64_t end) {
             if (now>=end) return ETIMEDOUT;
             timeout=(int)((end-now+999999u)/1000000u);
         }
-        int rc=poll(p,2,timeout);
+        int rc=poll(p,3,timeout);
         if (rc<0 && errno==EINTR && end) continue;
         if (rc<0) return errno;
-        if (p[0].revents) return ECANCELED;
+        if (p[0].revents || p[2].revents) return ECANCELED;
         if (!rc) return end ? ETIMEDOUT : EAGAIN;
         return p[1].revents&POLLNVAL ? EBADF : 0;
     }
@@ -145,7 +165,7 @@ static int allowed(C100Net *net, C100Endpoint endpoint, unsigned right) {
 }
 
 static int vacant(C100Net *net, Slot **out) {
-    int err=cancelled(net);
+    int err=cancelled(net,-1);
     if (err) return err;
     if (net->next>UINT64_MAX-C100_NET_SLOTS) return EOVERFLOW;
     for (unsigned i=0; i<C100_NET_SLOTS; ++i) {
@@ -171,14 +191,42 @@ static Slot *lookup(C100Net *net, C100Socket s) {
     return slot->state!=VACANT && slot->key==s.key ? slot : NULL;
 }
 
+int c100_net_cancel_after(C100Net *net, C100Socket s, unsigned ms, C100Deadline *out) {
+    Slot *slot=lookup(net,s);
+    if (!slot) return EBADF;
+    if (!(net->grants&C100_NET_DEADLINE)) return EACCES;
+    if (!out || !ms || ms>C100_NET_MAX_MS) return EINVAL;
+    if (slot->state==FAILED || slot->state==CLOSED) return ENOTCONN;
+    if (net->timer>=0) return EBUSY;
+    if (net->timer_id==UINT64_MAX) return EOVERFLOW;
+    int fd=timerfd_create(CLOCK_MONOTONIC,TFD_NONBLOCK|TFD_CLOEXEC);
+    if (fd<0) return errno;
+    struct itimerspec when={.it_value={ms/1000,(long)(ms%1000)*1000000}};
+    if (timerfd_settime(fd,0,&when,NULL)) {
+        int error=errno;
+        close(fd);
+        return error;
+    }
+    net->target=s.key;
+    net->timer=fd;
+    *out=(C100Deadline){net,++net->timer_id};
+    return 0;
+}
+
+int c100_net_clear(C100Net *net, C100Deadline token) {
+    if (!net || net!=token.owner || net->timer<0 || token.key!=net->timer_id) return EBADF;
+    return drop_timer(net);
+}
+
 int c100_net_close(C100Net *net, C100Socket s) {
     Slot *slot=lookup(net,s);
     if (!slot) return EBADF;
 #ifdef C100_NET_OPENSSL
     tls_free(slot);
 #endif
+    int error=net->timer>=0 && net->target==s.key ? drop_timer(net) : 0;
     slot->state=VACANT;
-    return close(slot->fd) ? errno : 0;
+    return close(slot->fd) ? errno : error;
 }
 
 int c100_net_address(const char *ip, unsigned port, C100Endpoint *out) {
@@ -279,7 +327,7 @@ int c100_net_connected(C100Net *net, C100Socket s, unsigned ms) {
     Slot *slot=lookup(net,s);
     if (!slot) return EBADF;
     if (ms>C100_NET_MAX_MS) return EINVAL;
-    if (slot->state==STREAM) return cancelled(net);
+    if (slot->state==STREAM) return cancelled(net,slot->fd);
     if (slot->state!=CONNECTING) return ENOTCONN;
     int err=ready(net,slot->fd,POLLOUT,ms);
     if (err) return err;
@@ -510,7 +558,7 @@ int c100_net_resolve(C100Net *net, const char *helper, const char *name,
         !out || !count || !capacity || capacity>C100_NET_ANSWERS || port>65535) return EINVAL;
     if (!(net->grants & C100_NET_EXTERNAL) && strcmp(name,"localhost")) return EACCES;
     uint64_t end=0;
-    if ((err=deadline(ms,&end)) || (err=cancelled(net))) return err;
+    if ((err=deadline(ms,&end)) || (err=cancelled(net,-1))) return err;
     if (!ms) return EAGAIN;
     int pipefd[2];
     if (pipe2(pipefd,O_CLOEXEC|O_NONBLOCK)) return errno;

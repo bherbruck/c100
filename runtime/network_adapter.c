@@ -27,6 +27,39 @@ typedef c100_record_NetSocket NetSocket;
 typedef c100_record_Endpoint Endpoint;
 typedef c100_record_Transfer Transfer;
 
+/* The generated header proves consistency with the source declaration.
+ * Also bind that declaration to the provider's widths. A narrower owner
+ * or key could truncate a generation and make stale handles usable. */
+#define NET_FIELD(type, field, scalar) \
+    _Static_assert(_Generic(&((c100_record_##type *)0)->field_##field, scalar *:1, default:0), \
+                   "network adapter field " #type "." #field)
+#define NET_RECORD(type, count) \
+    _Static_assert(C100_RECORD_##type##_FIELD_COUNT == count, "network adapter record " #type)
+NET_RECORD(Network, 2);
+NET_FIELD(Network, id, uint64_t);
+NET_FIELD(Network, error, int32_t);
+NET_RECORD(NetSocket, 3);
+NET_FIELD(NetSocket, owner, uint64_t);
+NET_FIELD(NetSocket, key, uint64_t);
+NET_FIELD(NetSocket, error, int32_t);
+#ifdef C100_RECORD_NetDeadline_DEFINED
+NET_RECORD(NetDeadline, 3);
+NET_FIELD(NetDeadline, owner, uint64_t);
+NET_FIELD(NetDeadline, key, uint64_t);
+NET_FIELD(NetDeadline, error, int32_t);
+#endif
+NET_RECORD(Endpoint, 5);
+NET_FIELD(Endpoint, family, uint32_t);
+NET_FIELD(Endpoint, port, uint16_t);
+NET_FIELD(Endpoint, high, uint64_t);
+NET_FIELD(Endpoint, low, uint64_t);
+NET_FIELD(Endpoint, error, int32_t);
+NET_RECORD(Transfer, 2);
+NET_FIELD(Transfer, count, size_t);
+NET_FIELD(Transfer, error, int32_t);
+#undef NET_FIELD
+#undef NET_RECORD
+
 /* Import programs have one synchronous owner. A new context never reuses
  * an old epoch, even if malloc recycles the native context address. */
 static C100Net *active;
@@ -80,6 +113,21 @@ static C100Socket lookup_socket(NetSocket s) {
         return (C100Socket){0};
     return (C100Socket){active, s.field_key - 1};
 }
+
+#ifdef C100_RECORD_NetDeadline_DEFINED
+c100_record_NetDeadline c100_import_net_cancel_after(NetSocket s, uint32_t ms) {
+    C100Deadline token;
+    int error = c100_net_cancel_after(active, lookup_socket(s), ms, &token);
+    if (error) return (c100_record_NetDeadline){.field_error = error};
+    return (c100_record_NetDeadline){.field_owner = epoch, .field_key = token.key};
+}
+
+int32_t c100_import_net_clear(c100_record_NetDeadline token) {
+    if (!active || token.field_error || token.field_owner != epoch || !token.field_key)
+        return EBADF;
+    return c100_net_clear(active, (C100Deadline){active, token.field_key});
+}
+#endif
 
 /* Two big-endian numeric halves, IPv4 in the low 32 bits. */
 static Endpoint unpack_address(C100Endpoint address) {

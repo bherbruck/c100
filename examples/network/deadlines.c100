@@ -1,0 +1,130 @@
+module deadlines;
+
+pub struct Network { u64 id; i32 error; };
+pub struct NetSocket { u64 owner; u64 key; i32 error; };
+pub struct NetDeadline { u64 owner; u64 key; i32 error; };
+pub struct Endpoint { u32 family; u16 port; u64 high; u64 low; i32 error; };
+pub struct Transfer { usize count; i32 error; };
+
+#extern_c Network net_open(u32 grants);
+#extern_c i32 net_destroy(Network n);
+#extern_c i32 net_cancel(Network n);
+#extern_c i32 net_reset(Network n);
+#extern_c NetDeadline net_cancel_after(NetSocket s, u32 ms);
+#extern_c i32 net_clear(NetDeadline token);
+#extern_c Endpoint net_local(NetSocket s);
+#extern_c NetSocket net_listen(Network n, Endpoint local);
+#extern_c NetSocket net_connect(Network n, Endpoint peer);
+#extern_c i32 net_connected(NetSocket s, u32 ms);
+#extern_c NetSocket net_accept(NetSocket s, u32 ms, slice_mut<Endpoint> peer);
+#extern_c i32 net_close(NetSocket s);
+#extern_c Transfer net_read(NetSocket s, slice_mut<u8> bytes, u32 ms);
+#extern_c Transfer net_write(NetSocket s, slice<u8> bytes, u32 ms);
+#extern_c NetSocket net_udp(Network n, Endpoint local);
+#extern_c i32 net_send(NetSocket s, Endpoint peer, slice<u8> bytes, u32 ms);
+#extern_c Transfer net_receive(NetSocket s, slice_mut<u8> bytes, u32 ms, slice_mut<Endpoint> peer);
+
+void accept_and_read(Network n, Endpoint local) {
+    NetSocket listener = net_listen(n, local);
+    #check(listener.error == 0);
+    Endpoint[1] peer = [local];
+    NetDeadline timeout = net_cancel_after(listener, 5);
+    #check(timeout.error == 0);
+    NetSocket stopped = net_accept(listener, 2000, view_mut(peer, 0, 1));
+    #check(stopped.error == 125 && peer[0].port == 0);
+    #check(net_clear(timeout) == 0 && net_clear(timeout) == 9);
+
+    NetSocket client = net_connect(n, net_local(listener));
+    #check(client.error == 0 && net_connected(client, 2000) == 0);
+    NetSocket server = net_accept(listener, 2000, view_mut(peer, 0, 1));
+    #check(server.error == 0);
+    u8[1] data = [42];
+    NetDeadline token = net_cancel_after(server, 5);
+    #check(token.error == 0);
+    #check(net_close(listener) == 0);
+    Transfer waiting = net_read(server, view_mut(data, 0, 1), 2000);
+    #check(waiting.error == 125 && waiting.count == 0 && data[0] == 42);
+
+    // An expired deadline is sticky on its socket. Other sockets can run.
+    Transfer sent = net_write(client, view(data, 0, 1), 2000);
+    #check(sent.error == 0 && sent.count == 1);
+    data[0] = 7;
+    Transfer queued = net_read(server, view_mut(data, 0, 1), 0);
+    #check(queued.error == 125 && data[0] == 7);
+    #check(net_reset(n) == 0 && net_clear(token) == 9);
+    Transfer received = net_read(server, view_mut(data, 0, 1), 2000);
+    #check(received.error == 0 && received.count == 1 && data[0] == 42);
+
+    // Closing the peer leaves queued bytes readable, then EOF. Reject an
+    // invalid per-operation timeout before consuming that final byte.
+    Transfer last = net_write(client, view(data, 0, 1), 2000);
+    #check(last.error == 0 && last.count == 1 && net_close(client) == 0);
+    data[0] = 7;
+    Transfer invalid = net_read(server, view_mut(data, 0, 1), 60001);
+    #check(invalid.error == 22 && data[0] == 7);
+    Transfer final_byte = net_read(server, view_mut(data, 0, 1), 2000);
+    #check(final_byte.error == 0 && final_byte.count == 1 && data[0] == 42);
+    Transfer eof = net_read(server, view_mut(data, 0, 1), 2000);
+    #check(eof.error == 0 && eof.count == 0);
+    #check(net_close(server) == 0);
+}
+
+void reuse(Network n, Endpoint local) {
+    NetSocket a = net_udp(n, local);
+    #check(a.error == 0);
+    NetDeadline zero = net_cancel_after(a, 0);
+    NetDeadline large = net_cancel_after(a, 60001);
+    #check(zero.error == 22 && large.error == 22);
+    NetDeadline first = net_cancel_after(a, 60000);
+    NetDeadline overlap = net_cancel_after(a, 1);
+    #check(first.error == 0 && overlap.error == 16);
+    #check(net_close(a) == 0);
+    NetSocket b = net_udp(n, local);
+    NetDeadline stale = net_cancel_after(a, 1);
+    #check(stale.error == 9 && b.error == 0);
+    NetDeadline next = net_cancel_after(b, 60000);
+    #check(next.error == 0 && net_clear(first) == 9);
+
+    Endpoint[1] peer = [local];
+    u8[1] data = [5];
+    Transfer earlier = net_receive(b, view_mut(data, 0, 1), 1, view_mut(peer, 0, 1));
+    #check(earlier.error == 110 && net_clear(next) == 0);
+    usize i = 0;
+    while (i < 5) {
+        NetDeadline timer = net_cancel_after(b, 2);
+        #check(timer.error == 0 && net_clear(next) == 9);
+        Transfer read = net_receive(b, view_mut(data, 0, 1), 1000, view_mut(peer, 0, 1));
+        #check(read.error == 125 && read.count == 0 && data[0] == 5 && peer[0].port == 0);
+        #check(net_clear(timer) == 0);
+        i = i + 1;
+    }
+    NetDeadline manual = net_cancel_after(b, 60000);
+    #check(manual.error == 0 && net_cancel(n) == 0 && net_clear(manual) == 0);
+    Transfer cancelled = net_receive(b, view_mut(data, 0, 1), 0, view_mut(peer, 0, 1));
+    #check(cancelled.error == 125 && net_reset(n) == 0 && net_close(b) == 0);
+}
+
+i32 main() {
+    Endpoint local = Endpoint{family: 4, port: 0, high: 0, low: 2130706433, error: 0};
+    Network plain = net_open(31);
+    if (plain.error != 0) { return plain.error; }
+    NetSocket socket = net_udp(plain, local);
+    NetDeadline denied = net_cancel_after(socket, 1);
+    #check(denied.error == 13 && net_destroy(plain) == 0);
+
+    Network first = net_open(287); // Loopback grants plus 256 for cancellation deadlines.
+    if (first.error != 0) { return first.error; }
+    NetSocket s = net_udp(first, local);
+    NetDeadline old = net_cancel_after(s, 60000);
+    #check(old.error == 0 && net_destroy(first) == 0);
+
+    Network n = net_open(287);
+    #check(n.error == 0);
+    NetSocket new_socket = net_udp(n, local);
+    NetDeadline fresh = net_cancel_after(new_socket, 60000);
+    #check(fresh.error == 0 && fresh.key == old.key && fresh.owner != old.owner);
+    #check(net_clear(old) == 9 && net_clear(fresh) == 0 && net_close(new_socket) == 0);
+    accept_and_read(n, local);
+    reuse(n, Endpoint{family: 6, port: 0, high: 0, low: 1, error: 0});
+    return net_destroy(n);
+}
