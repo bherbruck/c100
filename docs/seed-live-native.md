@@ -42,10 +42,12 @@ uses the same line protocol, revision check and interface rules.
 
 This profile accepts a synchronous file or project with integers,
 Booleans, `f32`, `f64`, void results, scalar constants, casts, loops,
-direct calls, contracts and ordinary proof checks. Internal calls can
-also pass and return records and fixed arrays by value. A record field
-may contain a scalar or fixed array, and array elements may be scalars,
-records or fixed arrays. Nested `Option` and `Result` values can carry these values.
+direct and indirect calls, contracts and ordinary proof checks.
+Internal calls can also pass and return records, fixed arrays and
+thin functions by value. A record field may contain a scalar, thin
+function or fixed array. Array elements may also be records or fixed
+arrays. Nested `Option` and `Result` values can carry data including
+records and arrays. A thin function cannot be a direct tag payload.
 Use tagged types inline or define a direct alias such as
 `type Answer = Result<i32,bool>;`. Constructors, copies, pattern bindings,
 `match` and `?` all run in native code.
@@ -132,10 +134,9 @@ Each function may have up to 64 arguments. No main function is required.
 Imports require project mode. Every reachable module must fit this
 profile. A record can have up to 64 fields. Each fixed array occupies
 at most 256 guest cells, counting the full width of records and nested arrays.
-Direct record-valued and tagged fields, pointers, tasks, thin function
-values, erased callbacks, generics, enums and foreign code are outside
-this profile. There is no
-automatic interpreter fallback.
+Direct record-valued and tagged fields, pointers, tasks, erased
+callbacks, generics, enums and foreign code are outside this profile.
+There is no automatic interpreter fallback.
 
 The compiler lowers checked instructions into native LLVM blocks
 with direct branches and calls. It preserves the interpreter's evaluation
@@ -156,6 +157,47 @@ invocation executes the published static image in its own
 process. A fixed binary packet transports validated arguments and returns
 a scalar or trap. No user command text becomes source, LLVM syntax or a
 shell command.
+
+## Thin functions
+
+Call a named function or captureless lambda through a checked slot.
+For example, `call read 21` returns 42. The `pick` result is a function,
+so `call pick` is unavailable over the scalar command protocol.
+
+```c100
+module select;
+type Op=fn(i32)->i32 #pure;
+struct Table { Op method; };
+Op pick(){return fn(i32 n)->i32{return n*2;};}
+i32 read(i32 n){
+    auto table=Table{method:pick()};
+    return table.method(n);
+}
+```
+
+Thin functions can occupy record fields and array slots. In a source
+checkout, try `call main` with
+[seed_dispatch.c100](../examples/seed_dispatch.c100).
+The call selects its target before evaluating the arguments. Updating a
+slot through a mutable view during argument evaluation affects the next
+lookup only. Each value occupies one guest cell and holds an integer
+identifier private to the checked revision.
+
+An inferred local storing a captureless lambda has an unrestricted
+effect bound. Use an explicit slot such as `fn(i32)->i32 #pure f`
+to keep indirect calls pure. A reload that changes a caller's inferred
+effects fails the interface check.
+
+The compiler groups equivalent signatures by their parameter types,
+result and positional contracts. It allows up to 524,288 structural
+signature comparisons per publication. Exceeding this budget rejects
+the candidate with E0700. Repeated calls through the same declared slot
+type reuse its group. The native dispatcher accepts only identifiers
+produced by that program. It checks the signature group, argument
+width, effect bound and termination requirement, then calls the
+selected body directly. Normal preconditions, postconditions and
+execution limits apply. The dispatcher takes no extra guest frame and
+never converts guest data to a host address.
 
 ## Local captures
 
@@ -185,8 +227,9 @@ offset on the guest stack before passing any arguments. The private
 helper reads shared bindings from their checked slots in the enclosing
 frame. Its own frame, captured parameters and instructions count toward
 the usual stack, depth and fuel limits. No closure can escape a call,
-cross a generation or receive a public handle. Calls through `fn_ref`
-and literals without captures remain outside the native profile.
+cross a generation or receive a public handle. Only a literal without
+captures can supply a thin slot. Calls through `fn_ref` remain outside
+the native profile.
 
 ## Require a certificate
 
@@ -287,11 +330,13 @@ tokens or inferred effects reject the revision. Within that compatible
 interface, the compiler compares each complete function declaration
 byte for byte, including comments and whitespace. It emits LLVM
 definitions for changed declarations and for each declaration containing
-a lambda. Each such group includes its private helpers. Rebuilding them
-together avoids reusing a previous revision's private identities and
-capture layouts. Other identical callers retain their machine code
-even when a callee changes. The linker resolves
-their existing references to the new implementation.
+a lambda, creating a thin function value or making an indirect call.
+Each group includes its private helpers. The dispatcher shares the
+revision marker's COMDAT group. Replacing these together keeps
+selectors, signature groups and capture layouts in the same revision.
+Other identical callers retain their machine code even when a callee
+changes. The linker resolves their existing references to the new
+implementation.
 
 The compiler invokes llc at O0 for the patch and passes that object
 first to GNU ld with `-r -x`. The linker selects each replacement group
@@ -310,7 +355,7 @@ returned by an `f64` function, still needs its rounded payload. The
 checker skips integer-only relocation for such snapshots. Unchanged
 machine code remains reusable after checking.
 
-Moving an intact declaration without lambdas needs no machine-code
+Moving a declaration that qualifies for reuse needs no machine-code
 changes. The worker reports traps by function ordinal and
 declaration-relative byte range.
 The session resolves these against the current checked source, even
@@ -381,6 +426,9 @@ Array tests cover the compiler's 171-limb arithmetic, reads from
 temporary arrays, projected mutable views, full-width invalid indices,
 stack exhaustion and traps during a step. They run with O0 and O2
 guest objects and compare the trap ranges against the interpreter.
+Thin function tests replace and remove private dispatch targets,
+check trap ranges and locked imports, and inject invalid selectors
+into isolated copies of emitted code to check runtime rejection.
 The suite exercises rollback after failed calls, failed publication,
 descriptor exhaustion and a successful linker exit
 with no executable. Syscall traces check the actual LLVM function

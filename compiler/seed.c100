@@ -10752,6 +10752,7 @@ void nativeTransfer(i32 dst,i32 src) {
 // validated after layout, including unused and imported declarations.
 void nativeValue(i32 ty,i32 t) {
     while (sequence(ty)) { ty=element(ty); }
+    if (irThin(ty) && !asyncDecl(-ty)) { return; }
     if (!tagged(ty) && !recordType(ty)) { nativeScalar(ty,t); }
 }
 
@@ -10760,7 +10761,7 @@ void nativeRecord(i32 s) {
     i32 width=0;
     while (field!=0) {
         i32 ty=valueType(field);
-        if (arrayType(ty)) { nativeValue(ty,field); }
+        if (arrayType(ty) || irThin(ty)) { nativeValue(ty,field); }
         else { nativeScalar(ty,field); }
         if (io_get(VM_ADDR,field)!=width) { reject(700,field); }
         width=width+vmWidth(ty);
@@ -10975,6 +10976,151 @@ void nativeSequence(i32 op,i32 arg,i32 t) {
     nativeFlag(op==VM_TARGET); nativeArg(vmExtent(ty)); nativeEndCall(t);
 }
 
+// Thin values in the guest stack are positive declaration tokens. Never
+// reuse a body that materializes such a token or checks a generation-local
+// signature. VM_MID/HIGH/LOW at s+1 are scratch after body checking;
+// s itself keeps the stable public ordinal or the private helper's owner.
+bool nativeThinSites(i32 s) {
+    if (io_get(VM_FRAME,LIVE_SIMPLE)!=0) { return false; }
+    bool found=false;
+    i32 pc=io_get(VM_ADDR,s);
+    while (io_get(VM_OP,pc)!=VM_RETURN) {
+        i32 op=io_get(VM_OP,pc);
+        if (op==VM_FUNCTION || op==VM_INVOKE) {
+            found=true;
+            i32 t=io_get(VM_SITE,pc);
+            if (op==VM_INVOKE) { t=io_get(LEFT,t); }
+            i32 ty=valueType(t);
+            if (ty>=0 || callbackRef(ty) || asyncDecl(-ty)) { reject(700,t); }
+            set(VM_MID,1-ty,0);
+            set(VM_HIGH,1-ty,0);
+        }
+        pc=pc+1;
+    }
+    return found;
+}
+
+// Intern structural signatures, including positional contracts. Effects
+// and termination are checked separately since a slot can weaken them.
+// Limit comparisons, not the number of uses of a common signature.
+i32 nativeShape(i32 s) {
+    i32 known=io_get(VM_MID,s+1);
+    if (known!=0) { return known; }
+    i32 p=io_get(VM_MID,0);
+    while (p!=0) {
+        i32 work=io_get(VM_LOW,0)+1;
+        if (work>TOKEN_CELLS) { reject(700,s); }
+        set(VM_LOW,0,work);
+        if (sameSignature(p,s)) {
+            set(VM_MID,s+1,p);
+            return p;
+        }
+        p=io_get(VM_LOW,p+1);
+    }
+    set(VM_LOW,s+1,io_get(VM_MID,0));
+    set(VM_MID,0,s);
+    set(VM_MID,s+1,s);
+    return s;
+}
+
+// A nonterminating target needs an extra permission bit, above all
+// ordinary effects. The checker already validates each conversion.
+i32 nativePermissions(i32 s,bool target) {
+    i32 mask=declaredBound(s);
+    if (target) { mask=inferredBound(s); }
+    if (mask<0 || mask>UNKNOWN) { reject(700,s); }
+    if (!terminating(s)) { mask=mask+UNKNOWN+1; }
+    return mask;
+}
+
+void nativeThinLiteral(i32 outer,i32 s,i32 t) {
+    if (io_get(ARITY,s+1)!=t || io_get(VM_MID,s)!=0 || firstCapture(s)!=0) { reject(700,t); }
+    set(VM_MID,s,io_get(VM_MID,outer));
+}
+
+void nativeThin(i32 outer,i32 s,i32 op,i32 arg,i32 t) {
+    if (!irThin(-s) || asyncDecl(s)) { reject(700,t); }
+    if (op==VM_FUNCTION) {
+        if (kind(s)==FN) { nativeThinLiteral(outer,s,t); }
+        if (io_get(VM_MID,s)<1 || io_get(VM_ADDR,s)<1) { reject(700,t); }
+        // Link each distinct address-taken target once. Zero is unseen.
+        if (io_get(VM_HIGH,s+1)==0) {
+            set(VM_HIGH,s+1,io_get(VM_HIGH,0)+1);
+            set(VM_HIGH,0,s);
+        }
+        i32 dest=nativePush(t);
+        /* store i64  */ irText2(3777857109205187187,32); irNum(s); /* , ptr  */ irText(1130358378540); irRef(dest); irByte(10);
+        return;
+    }
+    /* call void @indirect(i32 %next */ irText4(7265361395332100323,7191064767201173536,7339905333470057588,14968);
+    nativeArg(arg); nativeArg(nativeShape(s)); nativeArg(nativePermissions(s,false)); nativeEndCall(t);
+}
+
+// Only targets that can actually be produced in this candidate appear
+// in the dispatch switch. External relocations keep direct calls to
+// reused definitions intact. No guest bit pattern becomes a code pointer.
+void nativeThinDispatch() {
+    if (io_get(VM_MID,0)==0) { return; }
+    nativeThinHeader();
+    i32 s=io_get(VM_HIGH,0);
+    while (s!=0) {
+        /* i64  */ irText(67967849); irNum(s); /* , label %target */ irText2(2684623863781462060,4013059518708); irNum(s); irByte(10);
+        s=io_get(VM_HIGH,s+1)-1;
+    }
+    /* ]\nbad:\ncall void @badthin()\nunreachable\n */ irText5(7045364667446232413,4630143859404846700,2977366774742855906,7048572183686920842,22640226);
+    s=io_get(VM_HIGH,0);
+    while (s!=0) {
+        /* target */ irText(4013059518708); irNum(s); /* :\ncall void @verifythin(i32 %shape, i32 %allow, i32 %words */ irText6(8064965510249891130,7409489216423866985,3632053348543904377,2331060884410782368,8059669865097370089,8595825308176225911); irText(242825583);
+        nativeArg(nativeShape(s)); nativeArg(nativePermissions(s,true)); nativeArg(io_get(VM_SIZE,s+1));
+        /* )\ncall void @unpack(i32 0, i32 0 */ irText4(8064965510249891113,7188804347558900329,2330825026438845547,12952836585); nativeArg(s); /* , i32 %words, i32 %a, i32 %b)\n */ irText4(8065547823430127660,2334218423713460850,2684367060838592677,169186);
+        if (kind(s)==FN) {
+            /* call void @local */ irText2(7265361395332100323,478348727492640); irNum(s); /* (i32 %next, i32 0 */ irText2(8704254294969087144,27164067150435956);
+        } else {
+            if (io_get(VM_HIGH,s)==1) { set(VM_HIGH,s,2); }
+            /* call void @fn */ irText2(7265361395332100323,232366112); irNum(io_get(VM_MID,s)); /* (i32 %next */ irText2(8704254294969087144,116);
+        }
+        /* , i32 %a, i32 %b)\nret void\n */ irText3(3225304123913687084,744089177033602208,777336576280441586);
+        s=io_get(VM_HIGH,s+1)-1;
+    }
+    /* }\n */ irText(1405);
+}
+
+void nativeThinHeader() {
+    //|define internal void @indirect(i32 %next, i32 %words, i32 %shape, i32 %allow, i32 %a, i32 %b) nounwind comdat($revision) {
+    //|  %top = load i32, ptr @sp
+    //|  %count = add i32 %words, 1
+    //|  %base = sub i32 %top, %count
+    //|  %slot = call ptr @slot(i32 0, i32 %base)
+    //|  %id = load i64, ptr %slot
+    //|  switch i64 %id, label %bad [
+    irBlob(7248262093087308483,7962518856455653993,16461611733403071694,11352418410045728883,7935388048141968503,7885795682965512047,16242643866772618084,8131679081279269299,7171712409705287394,8620844726611140463,15376001574911567015,12569785855745847397);
+    irBlob(11345560365256634211,13147306331877261428,12134339391731540108,8402999638807980935,12371342789176431370,46885659291,0,0,0,0,0,0);
+}
+
+void nativeThinRuntime() {
+    //|define void @badthin() noreturn {
+    //|  call void @exit(i32 2)
+    //|  unreachable
+    //|}
+    //|define void @verifythin(i32 %shape, i32 %allow, i32 %words, i32 %actual, i32 %needs, i32 %width) {
+    //|  %same = icmp eq i32 %shape, %actual
+    //|  %granted = and i32 %allow, %needs
+    //|  %fits = icmp eq i32 %granted, %needs
+    //|  %size = icmp eq i32 %words, %width
+    //|  %type = and i1 %same, %fits
+    //|  %ok = and i1 %type, %size
+    //|  br i1 %ok, label %good, label %bad
+    //|bad:
+    //|  call void @badthin()
+    //|  unreachable
+    //|good:
+    //|  ret void
+    //|}
+    irBlob(7526810627225287363,8463615472605669526,18421010049076850290,10639809235043924174,774445831440206559,12715631411391040125,10139456986446128745,10080293399306990464,16461611733403072413,12854802639270278342,2317498333561087091,16817968648802470523);
+    irBlob(14316491798802363299,13218741685980984692,11352346938688758940,9730717154930503287,13218741809979832422,753141711419368604,12067293949387792775,749977617753338724,7257420393302553735,13287499501253260190,11413449158787795571,17616641031555545460);
+    irBlob(11197197097820222407,11858999928238545506,12117100172817359615,13790692111597363091,16779745239390709514,687370,0,0,0,0,0,0);
+}
+
 // The VM gives each literal one immutable environment per active frame.
 // A checked closure copy retains the same declaration and environment.
 // Shared captures always point to a known slot in that same frame. Keep
@@ -11015,7 +11161,7 @@ void nativeCaptures(i32 s,bool creating,i32 t) {
 void nativeClosure(i32 outer,i32 op,i32 arg,i32 t) {
     i32 ty=valueType(t);
     if (op==VM_INVOKE) { ty=valueType(io_get(LEFT,t)); }
-    if (!closure(ty)) { reject(700,t); }
+    if (!closure(ty)) { nativeThin(outer,-ty,op,arg,t); return; }
     i32 s=0-ty;
     if (op==VM_FUNCTION) {
         if (io_get(ARITY,s+1)!=t || io_get(VM_MID,s)!=0) { reject(700,t); }
@@ -11091,6 +11237,12 @@ void nativeInstruction(i32 pc,i32 s) {
     }
     if (op == VM_DROP) { nativeDrop(arg); }
     if (op == VM_UNARY || op == VM_BINARY) { nativeMath(op,t); }
+    if (op == VM_CALL && kind(arg)==FN) {
+        nativeThinLiteral(s,arg,io_get(LEFT,t));
+        /* call void @local */ irText2(7265361395332100323,478348727492640); irNum(arg); /* (i32 %next, i32 0, i32  */ irText3(8704254294969087144,3197698204819265140,8695641248); nativeSpan(t); /* )\n */ irText(1321);
+        nativePC(next);
+        return;
+    }
     if (op == VM_CALL) {
         // One declaration per unchanged dependency, including calls to
         // definitions that precede the changed body in source order.
@@ -11229,7 +11381,7 @@ i32 nativePlan(i32 count,bool patch) {
     while (i < count) {
         i32 s = io_get(VM_FRAME,LIVE_NAMES+i);
         set(VM_MID,s,i+1);
-        if (patch && nativeSame(s,liveOld(VM_FRAME,LIVE_NAMES+i))) {
+        if (!nativeThinSites(s) && patch && nativeSame(s,liveOld(VM_FRAME,LIVE_NAMES+i))) {
             set(VM_HIGH,s,1);
         } else {
             set(VM_HIGH,s,0);
@@ -11251,14 +11403,18 @@ void nativeGeneration() {
         i32 k = kind(i);
         if (k == TYPE && !tagSpelling(i+3)) { nativeValue(io_get(TYPE_BINDING,i+1),i+1); }
         if (k == STRUCT) { nativeRecord(i+1); }
-        if (k==ENUM || (k==FN && kind(i+1)!=91 && firstCapture(i)==0)) { reject(700,i); }
+        if (k==ENUM || k==REF_SIG || k==ASYNC_SIG) { reject(700,i); }
         i = i+1;
     }
     set(NATIVE_NAMES,0,0);
     i32 count = io_get(VM_FRAME,LIVE_COUNT);
     bool patch = liveRead(7) != 0;
+    set(VM_MID,0,0);
+    set(VM_HIGH,0,0);
+    set(VM_LOW,0,0);
     i32 local=reg(LAMBDA_HEAD);
     while (local!=0) {
+        bool checkedSites=nativeThinSites(local);
         set(VM_MID,local,0);
         local=io_get(LINK,local);
     }
@@ -11267,6 +11423,7 @@ void nativeGeneration() {
     else {
         irPrelude0(); irPrelude1(); irPrelude2();
         nativeRuntime();
+        nativeThinRuntime();
         // A later edit may introduce the first FP operation. Keep one
         // runtime copy across all generations, including integer starts.
         irFloatHelpers();
@@ -11291,6 +11448,7 @@ void nativeGeneration() {
         nativeFunction(local);
         local=io_get(LINK,local);
     }
+    nativeThinDispatch();
     if (patch) {
         i = 0;
         while (i < count) {
@@ -38986,7 +39144,10 @@ void nativeClosureABI(bool patch) {
 void nativeClosureRefs() {
     //|declare void @capture(i32,i32,i32,i32,i32,i32,i32)
     //|declare void @unpack(i32,i32,i32,i32,i32,i32)
-    irBlob(8097863554181343588,10117667020734100852,7578586656304556332,12145197935166565516,14299175105535650148,7578586656304576107,3210056274463501452,11045993,0,0,0,0);
+    //|declare void @badthin() noreturn
+    //|declare void @verifythin(i32,i32,i32,i32,i32,i32)
+    irBlob(8097863554181343588,10117667020734100852,7578586656304556332,12145197935166565516,14299175105535650148,7578586656304576107,3210056274463501452,18413687984158706793,2317428109721508450,7208695591435816302,7379623489563168681,7578586988793066617);
+    irBlob(3210056274463501452,185321013415017,0,0,0,0,0,0,0,0,0,0);
 }
 
 void nativeRuntime() {

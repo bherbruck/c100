@@ -1094,8 +1094,10 @@ the suspension. Both edits fail with E0500. The usual
 [task frame and loan checks](seed-async.md) apply. The lambda itself
 cannot suspend. General address expressions and ownership operations
 remain unavailable in live mode. [Native live](seed-live-native.md#local-captures)
-also accepts synchronous local closures in synchronous programs. Tasks,
-thin functions and erased callbacks remain outside its profile.
+also accepts synchronous local closures and
+[thin function values](seed-live-native.md#thin-functions) inside
+synchronous programs. Tasks and erased callbacks remain outside the
+native live profile.
 
 ## Reload a project in the interpreter
 

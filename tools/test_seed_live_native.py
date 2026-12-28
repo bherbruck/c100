@@ -411,7 +411,7 @@ i32 checkCopy(bool good){
             assert accepted["native_emitted"] == accepted["native_reused"] == 1, accepted
             assert query("step "+handle)["value"] == 3
             for body in (local.replace("s[0]=", "a[0]="), local.replace("view_mut", "view"),
-                         "auto f=[tick];"+local):
+                         "auto f=[fn[n]()->i32{return n;}];"+local):
                 refused = edit(2, body)
                 assert not refused["ok"] and refused["revision"] == 2 and refused["diagnostics"], refused
                 assert query("call tick 40")["value"] == 42
@@ -422,6 +422,8 @@ i32 checkCopy(bool good){
             assert trap["trap"] == "T0006" and trap["start"] == source.read_bytes().index(b"s[184")
             assert edit(3, local)["native_emitted"] == 1
             assert query("step "+handle)["value"] == 5
+            assert edit(4, "auto f=[tick];"+local)["native_emitted"] == 1
+            assert query("step "+handle)["value"] == 7
             print("quit", file=proc.stdin, flush=True)
             assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
         finally:
@@ -520,7 +522,7 @@ quit
             assert query("status") == initial and query("call main")["value"] == 42
             # Keep the ABI but insert an unsupported local. Refuse the
             # changed producer without invalidating the old generation.
-            source.write_text(program.replace("r.low=42;", "auto a=[next];r.low=42;"))
+            source.write_text(program.replace("r.low=42;", "auto a=alloc(1);free(a);r.low=42;"))
             assert query("reload 1")["diagnostics"][0]["code"] == "E0700"
             assert query("status") == initial
             trapped = program.replace("next(r.num)", "next(r.num+2147483646)")
@@ -537,6 +539,11 @@ quit
             assert query("step "+handle)["value"] == 3
             assert query("call parse 40")["value"] == 42
             assert query("reload 3")["native_emitted"] == 0
+            # A local array holding a checked, contracted callback
+            # used to be rejected even if it never escaped the producer.
+            source.write_text(program.replace("r.low=42;", "auto a=[next];r.low=42;"))
+            assert query("reload 4")["native_emitted"] == 1
+            assert query("step "+handle)["value"] == 4
             print("quit", file=proc.stdin, flush=True)
             assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
         finally:
@@ -1101,6 +1108,46 @@ i32 main(){
             if proc.poll() is None:
                 proc.kill()
 
+    # Imported named and private targets have no public handle. The
+    # import's byte offsets can change without moving any root slot.
+    entry.write_text("module root; import leaf; i32 main(){return leaf.pick()(41);}")
+    helper = """module leaf;
+pub type Op=fn(i32)->i32;
+i32 inc(i32 n){return n+1;}
+pub Op pick(){return inc;}
+"""
+    leaf.write_text(helper)
+    issue()
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, env=ENV, text=True) as proc:
+        def ask(line):
+            print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        try:
+            assert json.loads(proc.stdout.readline())["native_emitted"] == 3
+            assert ask("call main") == cold() and cold()["value"] == 42
+            assert not ask("call @2")["ok"] and not ask("call @3")["ok"]
+            changed = helper.replace("return inc;", "return fn(i32 n)->i32{return 1/(n-41);};")
+            leaf.write_text(changed)
+            assert ask("reload 1")["diagnostics"][0]["code"] == "E0304"
+            assert ask("call @1")["value"] == 42
+            issue()
+            patch = ask("reload 1")
+            assert patch["native_emitted"] == 2 and patch["native_reused"] == 1, patch
+            trap = ask("call @1")
+            assert trap == {**cold(), "revision": 2} and trap["trap"] == "T0002", trap
+            assert trap["origin"] == "leaf" and changed[trap["start"]:trap["end"]] == "1/(n-41)"
+            leaf.write_text(helper.replace("n+1", "n+3"))
+            issue()
+            assert ask("reload 2")["native_emitted"] == 3
+            assert ask("call @1") == {**cold(), "revision": 3, "value": 44}
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
 
 def missing_patch(module, folder, tools):
     # Simulate a successful compiler process that wrote no patch. GNU ld
@@ -1181,9 +1228,13 @@ def captures(exe, source, tools):
     for capture in ("x", "&x"):
         text = f"module hot;i32 read(i32 x){{return fn[{capture}]()->i32{{return x;}}();}}"
         assert all_three(text, "call read 42\nquit\n")[-1]["value"] == 42
+    assert all_three("module hot;i32 read(){return fn()->i32{return 42;}();}",
+                     "call read\nquit\n")[0]["value"] == 42
+    assert all_three("module hot;i32 a(){return 42;}i32 b(){auto f=a;return f();}",
+                     "call b\nquit\n")[0]["value"] == 42
     for rejected in (recurse, CAPTURE_ROWS,
-                     "module hot;i32 read(){return fn()->i32{return 42;}();}",
-                     "module hot;i32 a(){return 42;}i32 b(){auto f=a;return f();}"):
+                     "module hot;type F=fn_ref()->i32;i32 a(){return 42;}",
+                     "module hot;type F=async fn()->i32;i32 a(){return 42;}"):
         source.write_text(rejected)
         denied, = batch(native(exe, source, tools), "", 1)
         assert denied["revision"] == 0 and denied["diagnostics"][0]["code"] == "E0700", denied
@@ -1295,6 +1346,21 @@ i32 read(){return tick(41);}
             shifted = original.replace("return 0;", "i32 k=8;return k;")
             patch(5, shifted, emitted=2)
             assert ask("call main")["value"] == 8 and ask("call read")["value"] == 42
+            # Introducing a thin dispatcher in a previously closure-only
+            # session requires fresh evidence before it can be published.
+            thin = shifted.replace("fn[n]()->i32{return n+1;};return f();",
+                                   "fn(i32 x)->i32{return x+4;};return f(n);")
+            source.write_text(thin)
+            proof.write_bytes(good[:-1])
+            denied = ask("reload 6")
+            assert denied["revision"] == 6 and denied["diagnostics"][0]["code"] == "E0700"
+            assert ask("call read")["value"] == 42
+            proof.write_bytes(good)
+            # The auto slot of a thin function has an unrestricted
+            # effect bound. An explicit pure slot preserves tick's ABI.
+            assert ask("reload 6")["error"] == "incompatible interface"
+            patch(6, thin.replace("auto f=", "fn(i32)->i32 #pure f="))
+            assert ask("call read")["value"] == 45
             print("quit", file=proc.stdin, flush=True)
             assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
         finally:
@@ -1302,9 +1368,194 @@ i32 read(){return tick(41);}
                 proc.kill()
 
 
+def thin_values(exe, source, tools):
+    """Compare the VM, hosted checker and native selector protocol."""
+    from test_seed_native import fixtures
+
+    def compare(text, expected=42):
+        source.write_text(text)
+        oracle(source, text, expected)
+        lines = "call main\nquit\n"
+        initial, reply = batch(native(exe, source, tools), lines)
+        assert initial["native"] and reply == batch([exe, "--live", source], lines)[1], reply
+        if isinstance(expected, int):
+            assert reply["value"] == expected, reply
+        else:
+            trap, site = expected
+            assert reply["trap"] == trap and text[reply["start"]:reply["end"]] == site, reply
+
+    for name in ("callables", "seed_dispatch", "seed_lambdas"):
+        compare((ROOT / "examples" / (name+".c100")).read_text(), 0)
+    for name, text, expected in fixtures():
+        if name == "total_callback":
+            compare(text, expected)
+            break
+    else:
+        raise AssertionError("missing total callback fixture")
+
+    # An argument may overwrite the selected slot. Evaluate the callee
+    # exactly once, before the argument, including across alias wrappers.
+    compare("""module selected;
+type Op=fn(i32)->i32;
+type Other=fn(i32)->i32;
+i32 inc(i32 x){return x+1;}
+i32 twice(i32 x){return x*2;}
+i32 replace(slice_mut<Other> table){table[0]=twice;return 41;}
+i32 main(){
+    Op[2] original=[inc,twice];
+    Other[2] copy=original;
+    #check(original[0](replace(view_mut(original,0,2)))==42);
+    #check(copy[0](41)==42);
+    auto invoke=fn[copy]()->i32{return copy[0](41);};
+    #check(invoke()==42);
+    return original[0](21);
+}
+""")
+    compare("""module arrays;
+type Pair=i32[2];
+type Adjust=fn(Pair,i32)->Pair;
+Pair adjust(Pair v,i32 delta){v[1]=v[1]+delta;return v;}
+i32 main(){
+    Adjust f=adjust;
+    auto a=[1,40];
+    Pair b=f(a,2);
+    #check(a[1]==40);
+    return b[1];
+}
+""")
+    checked = """module guarded;
+type Checked=fn(i32 n)->i32 #requires(n>0) #ensures(result==n+1);
+struct Box{ Checked step; };
+i32 inc(i32 a) #requires(a>0) #ensures(result==a+1){return a+1;}
+Box make(){return Box{step:inc};}
+i32 main(){Box[1] items=[make()];return items[0].step(41);}
+"""
+    compare(checked)
+    compare(checked.replace("step(41)", "step(0)"), ("T0004", "#requires(a>0)"))
+    compare(checked.replace("return a+1", "return a+2"), ("T0005", "#ensures(result==a+1)"))
+
+    source.write_text("""module limits;
+i32 down(i32 n){if(n==0){return 42;}auto f=down;return f(n-1);}
+i32 busy(){auto f=fn()->i32{while(true){}return 0;};return f();}
+i32 wide(i32 n){auto f=wide;auto table=[""" + ",".join(["f"]*256) +
+                      "];auto copy=table;if(n>0){return copy[0](n-1);}return 42;}")
+    lines = "call down 511\ncall down 512\ncall busy\ncall wide 511\ncall wide 1\nquit\n"
+    replies = batch(native(exe, source, tools), lines)[1:]
+    assert replies == batch([exe, "--live", source], lines)[1:], replies
+    assert [r.get("value", r.get("trap")) for r in replies] == [42, "T0011", "T0010", "T0010", 42]
+
+
+def thin_reload(exe, source, tools):
+    original = """module hot;
+type Op=fn(i32)->i32 #pure;
+#pure i32 inc(i32 n){return n+1;}
+#pure i32 twice(i32 n){return n*2;}
+#pure Op pick(){return inc;}
+#pure i32 tick(i32 n){return pick()(n);}
+i32 read(){return tick(41);}
+i32 effect(i32 n){auto a=[n];auto v=view_mut(a,0,1);return v[0];}
+#pure i32 wrong(bool v){if(v){return 1;}return 2;}
+#pure i32 positive(i32 n) #requires(n>0){return n;}
+"""
+    source.write_text(original)
+    with subprocess.Popen(native(exe, source, tools), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, env=ENV) as proc:
+        def ask(line):
+            print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        def patch(version, text, emitted=2):
+            source.write_text(text)
+            row = ask(f"reload {version}")
+            assert row["ok"] and row["revision"] == version+1, row
+            assert row["native_emitted"] == emitted and row["native_reused"] == 8-emitted, row
+
+        try:
+            initial = json.loads(proc.stdout.readline())
+            assert initial["native_emitted"] == 8 and ask("handle tick")["handle"] == "@4"
+            assert ask("step @4")["value"] == 1
+            assert ask("call pick")["error"] == "invalid scalar arguments"
+            for name, code in (("wrong", "E0400"), ("positive", "E0400"), ("effect", "E0600")):
+                source.write_text(original.replace("return inc;", f"return {name};"))
+                denied = ask("reload 1")
+                assert denied["revision"] == 1 and denied["diagnostics"][0]["code"] == code, denied
+                assert ask("status") == initial and ask("call read")["value"] == 42
+            patch(1, original.replace("return inc;", "return twice;"))
+            assert ask("step @4")["value"] == 2 and ask("call read")["value"] == 82
+            hidden = original.replace("return inc;", "return fn(i32 x)->i32{return inc(x);};")
+            patch(2, hidden)
+            assert ask("step @4")["value"] == 3 and not ask("call @9")["ok"]
+            failed = hidden.replace("inc(x)", "x/0")
+            patch(3, failed)
+            trap = ask("step @4")
+            assert trap["trap"] == "T0002" and failed[trap["start"]:trap["end"]] == "x/0", trap
+            # Move both the signature use and the anonymous target. The
+            # caller of tick stays linked and the failed step did not commit.
+            patch(4, hidden.replace("n+1", "n+1+5"), emitted=3)
+            assert ask("step @4")["value"] == 9 and ask("call read")["value"] == 47
+            # Remove the entire switch, then bring it back.
+            patch(5, original.replace("pick()(n)", "fn(i32 v)->i32{return v*3;}(n)"), emitted=3)
+            assert ask("call read")["value"] == 123
+            patch(6, original)
+            assert ask("call read")["value"] == 42
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def thin_gate(exe, folder, tools):
+    """Inject invalid guest selectors into private copies of the emitted image."""
+    source = folder / "gate.c100"
+    # 1,024 distinct positional contracts need 523,776 comparisons.
+    # One more signature must stop before invoking a backend. A known
+    # failing backend distinguishes this rejection from reaching llc.
+    shapes = [f"type Sig{i}=fn(i32 x)->i32 #requires(x!={i});"
+              f"i32 test{i}(Sig{i} f){{return f(0);}}\n" for i in range(1025)]
+    text = "module caps;\n"+"".join(shapes)
+    args = native(exe, source, tools)
+    args[3] = "/bin/false"
+    source.write_text(text.removesuffix(shapes[-1]))
+    assert batch(args, "", 1)[0]["error"] == "worker failed"
+    source.write_text(text)
+    denied, = batch(args, "", 1)
+    diag = denied["diagnostics"][0]
+    assert diag["code"] == "E0700" and text[diag["start"]:diag["end"]] == "Sig1024", denied
+
+    source.write_text("""module gate;
+type Op=fn(i32)->i32 #pure;
+#pure i32 inc(i32 x){return x+1;}
+#pure i32 other(bool x){if(x){return 42;}return 0;}
+i32 change(i32 x){auto a=[x];auto v=view_mut(a,0,1);return v[0]+1;}
+i32 main(){Op f=inc;auto g=other;auto h=change;return f(41);}
+""")
+    log = folder / "gate.trace"
+    args = [shutil.which("strace"), "-qq", "-f", "-s", "262144", "-e", "trace=pwrite64",
+            "-o", log, *native(exe, source, tools)]
+    assert batch(args, "call main\nquit\n")[1]["value"] == 42
+    line, = [row for row in log.read_text().splitlines() if "define internal void @indirect(" in row]
+    module, _ = json.JSONDecoder().raw_decode(line.split(", ", 1)[1])
+    head, body = module.split("define void @fn4(")
+    right, wrong_type, wrong_effect, literal = re.findall(r"store i64 (\d+), ptr %x", body)
+    assert literal == "41"
+    request = (4).to_bytes(4, "little") + bytes(768)
+    for replacement in (right, "0", wrong_type, wrong_effect):
+        local = body.replace(f"store i64 {right},", f"store i64 {replacement},", 1)
+        _, image = compile_module(folder, "gate"+replacement,
+                                  (head+"define void @fn4("+local).encode(), 2, tools)
+        run = subprocess.run([image], input=request, capture_output=True, timeout=10, env=ENV)
+        if replacement == right:
+            assert run.returncode == 0 and len(run.stdout) == 16 and run.stdout[12:] == b"*\0\0\0"
+        else:
+            assert run.returncode == 2 and not run.stdout and not run.stderr, run
+
+
 def exercise(exe, folder, tools):
     source = folder / "hot $ file.c100"
     count = differential(exe, source, tools)
+    thin_values(exe, source, tools)
+    thin_reload(exe, source, tools)
     captures(exe, source, tools)
     capture_reload(exe, source, tools)
     floating(exe, source, tools)
@@ -1332,6 +1583,8 @@ def main():
         assert module.count(flag) == 1
         variant = module.replace(flag, flag[:-1]+b"2")
         _, optimized = compile_module(folder, "guest-O2", variant, 0, tools)
+        thin_gate(optimized, folder, tools)
+        thin_reload(optimized, folder / "guest.c100", tools)
         capture_reload(optimized, folder / "guest.c100", tools)
         floating(optimized, folder / "guest.c100", tools)
         sequences(optimized, folder / "guest.c100", tools)
