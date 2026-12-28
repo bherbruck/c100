@@ -76,6 +76,140 @@ def verify(planner):
     print(f"Direct command planner passed {runs} valid orders and invalid framing checks")
 
 
+def task_plans(planner):
+    # Require exact positions even when paths and data resemble shell
+    # syntax. A file or descriptor is a launch argument only for run.
+    total = 0
+    for cmd, root, pin, level in product(("build", "run"), (True, False),
+                                         (False, True), ("0", "2")):
+        for source, key, value in (
+            (0, "", ""), (13, "--input-hex", "Ff00"), (13, "--input-hex", ""),
+            (14, "--stdin", ""), (15, "--input-file", "a $file\n'"),
+            (16, "--input-tcp", "2147483647"),
+        ):
+            printing = source in (0, 13) and level == "2"
+            flags = [["--async", "_entry2"], ["--opt", level]]
+            if cmd == "build":
+                flags.append(["-o", "out"])
+            if root:
+                flags.append(["--root", "root"])
+            if pin:
+                flags.append(["--locked", "pin"])
+            if printing:
+                flags.append(["--print-result"])
+            has_arg = source == 13 or (source >= 15 and cmd == "run")
+            if key:
+                flags.append([key, value] if has_arg else [key])
+            for order in (flags, reversed(flags)):
+                args = [cmd, "src"] + [v for pair in order for v in pair]
+                plan = [len(args), *(args.index(w)+1 if w in args else 0
+                                     for w in ("root", "pin", "out")),
+                        23, args.index("_entry2")+1, source,
+                        args.index(value)+1 if has_arg else 0,
+                        4+int(pin)+2*int(printing), 8 if level == "0" else 9,
+                        10, 11 if cmd == "build" else 12]
+                data = ("\0".join(args)+"\0\0").encode()
+                assert list(map(int, invoke(planner, data, 0).split())) == plan, args
+                total += 1
+    for args in (
+        ["run", "x", "--input-hex", "23"], ["build", "x", "--stdin", "-o", "out"],
+        ["test", "x", "--async", "go"], ["check", "x", "--async", "go"],
+        ["build", "x", "-o", "out", "--input-file", "path", "--async", "go"],
+        ["build", "x", "--async", "go", "--c-api", "-o", "out"],
+        ["build", "x", "--c-api", "-o", "out", "--async", "go"],
+        *(["run", "x", "--async", name] for name in ("", "2", "x;y", "--stdin", "x y")),
+        *(["run", "x", "--async", "go", *flags] for flags in (
+            ["--async", "go"], ["--input-file"], ["--input-file", "--stdin"],
+            ["--input-tcp"], ["--input-hex"], ["--input-hex", "A"],
+            ["--input-hex", "00"*32769], ["--input-hex", "Q1"],
+            ["--input-hex", "ab", "--input-hex", "ab"],
+            ["--stdin", "--stdin"], ["--input-file", "x", "--stdin"],
+            ["--stdin", "--print-result"], ["--input-tcp", "3", "--print-result"],
+            ["--input-file", "x", "--print-result"], ["--input-hex", "", "--stdin"],
+        )),
+        *(["run", "x", "--input-tcp", fd, "--async", "go"]
+          for fd in ("0", "1", "2", "03", "+3", "-4", " 3", "3x", "2147483648", "9"*100)),
+    ):
+        data = ("\0".join(args)+"\0\0").encode()
+        assert invoke(planner, data, 2) == b"", args
+    print(f"Async planner passed {total} plans plus malformed options and bounds")
+
+
+def exercise_tasks(folder):
+    import test_tcp
+
+    cli = folder / "bin/c100"
+    env = dict(os.environ, TMPDIR=str(folder), C100_CLANG="/missing/clang")
+    src = folder / "async $reader.c100"
+    root = folder / "local tasks"
+    root.mkdir()
+    helper = root / "reader.c100"
+    helper.write_text("""module reader;
+pub async i32 receive(){
+    match(await read_byte()){
+        None=>{return -1;}
+        Some(n)=>{return cast<i32>(n);}
+    }
+}""")
+    src.write_text("""module work; import reader;
+async i32 answer(){
+    scope {
+        auto t=spawn reader.receive();
+        await yield_now();
+        request_cancel(t);
+        #check(await t==-1);
+    }
+    return await reader.receive();
+}
+async u32 high(){return 4294967295;}
+async i32 trap(){await yield_now();return 1/0;}
+""")
+    pin = folder / "async.lock"
+    app = folder / "reader"
+    data = folder / "byte $file\n'$(false)"
+    data.write_bytes(b"*")
+    graph = [src, "--root", root, "--locked", pin]
+    task = [*graph, "--async", "answer"]
+
+    def run(*args, status=0, stdin=b"", expected=b"", **kwargs):
+        p = subprocess.run([cli, *args], cwd=folder, env=env, capture_output=True,
+                           input=stdin, timeout=30, **kwargs)
+        assert (p.returncode, p.stdout) == (status, expected), (args, p)
+        assert not list(folder.glob(".c100.*")), args
+        return p.stderr
+
+    run("lock", src, "--root", root, "-o", pin)
+    run("run", *graph, "--async", "high", "--print-result", expected=b"4294967295\n")
+    for opt in ("0", "2"):
+        run("run", *task, "--opt", opt, "--input-hex", "2A", "--print-result", expected=b"42\n")
+        run("run", *task, "--opt", opt, "--stdin", stdin=b"*", status=42)
+        run("run", *task, "--opt", opt, "--input-file", data, status=42)
+        run("build", *task, "--opt", opt, "--input-file", "-o", app)
+        assert subprocess.run([app, data], timeout=10).returncode == 42
+        with test_tcp.connection() as (reader, writer):
+            fd = reader.fileno()
+            writer.sendall(b"*")
+            run("run", *task, "--opt", opt, "--input-tcp", str(fd),
+                pass_fds=(fd,), status=42)
+        run("build", *task, "--opt", opt, "--input-tcp", "-o", app)
+        test_tcp.transfer([app], b"*", 42, close=False)
+    assert b"TCP" in run("run", *task, "--input-tcp", "2147483647", status=2)
+    assert b"regular input file" in run("run", *task, "--input-file", root, status=2)
+    run("run", *task, "--input-hex", "", "--print-result", expected=b"-1\n")
+    run("run", *task, "--input-hex", "2a"+"00"*32767, status=42)
+    assert b"T0002" in run("run", *graph, "--async", "trap", status=101)
+    # A stale lock, an invalid entry or an invalid flag must not reach
+    # the lowering tools or replace the existing output.
+    before = app.read_bytes()
+    env["C100_LLC"] = "/missing/llc"
+    assert b"E0400" in run("build", *graph, "--async", "absent", "-o", app, status=1)
+    assert b"c100 run" in run("build", *task, "--input-hex", "1", "-o", app, status=2)
+    helper.write_text(helper.read_text()+"\n")
+    assert b"E0304" in run("build", *task, "-o", app, status=1)
+    assert app.read_bytes() == before
+    print("Async CLI passed locked projects, input modes, cancellation, traps and rollback")
+
+
 def exercise_programs(folder):
     cli = folder / "bin/c100"
     env = dict(os.environ, TMPDIR=str(folder))
@@ -329,6 +463,8 @@ if __name__ == "__main__":
                 path.write_bytes(archive.extractfile(entry).read())
                 path.chmod(0o700)
         verify(folder / "bin/c100-plan")
+        task_plans(folder / "bin/c100-plan")
+        exercise_tasks(folder)
         exercise_programs(folder)
         exercise_optimizer(folder)
         export_tests(folder)

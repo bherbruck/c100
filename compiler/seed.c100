@@ -13360,17 +13360,23 @@ void irTaskOptions2() {
 }
 
 void irTaskOptions3() {
-    // Extra arguments never grant filesystem access. The optional prefix
-    // selects only the existing NUL-separated module or locked byte stream.
+    // Only explicit project prefixes grant directory access. Task input
+    // options describe the executable and never open files in the compiler.
     /* define internal i1 @task_options(ptr %stack, i64 %argc) {\n */ irText(7985589326853026532); irText(3590076327578612468); irText(8133359499063664672); irText(8280361901622031604); irText(2331086826038416032); irText(7192190375154228073); irText(22990889);
     /* entry:\n */ irText(46006051616613);
     /*   %arg = getelementptr i64, ptr %stack, i64 2\n */ irText(2340327263719477280); irText(7983676176075666151); irText(3200048646361790580); irText(7055395871765903392); irText(3621124682503894499); irChars(10000000);
     /*   %first = load ptr, ptr %arg\n */ irText(2371654924569759776); irText(8421875502917816381); irText(7010560455828051570); irChars(114103010);
     /*   %mods = call i1 @equals(ptr %first, ptr @flag3)\n */ irText(4414036876171235360); irText(2333890480545755552); irText(8093478042870772416); irText(8423925165576436084); irText(7839923656680280108); irText(2771186657);
     /*   %lock = call i1 @equals(ptr %first, ptr @flag10)\n */ irText(4414001657437311008); irText(2333890480545755552); irText(8093478042870772416); irText(8423925165576436084); irText(7839923656680280108); irText(354704716769);
-    /*   %prefix = or i1 %mods, %lock\n */ irText(8706473131575431200); irText(2333890482161589920); irText(7803191584771274405); irText(22737391);
+    /*   %dir = call i1 @equals(ptr %first, ptr @flag12)\n */ irText(2340327639266971680); irText(4629919537806651619); irText(8421911205609568485); irText(3236346053024895090); irText(7050836025246824480); irText(2771163367);
+    /*   %pin = call i1 @equals(ptr %first, ptr @flag16)\n */ irText(2340327501853184032); irText(4629919537806651619); irText(8421911205609568485); irText(3236346053024895090); irText(7050836025246824480); irText(2771228903);
+    /*   %memory = or i1 %mods, %lock\n */ irText(8783637128994705440); irText(2333890482161589920); irText(7803191584771274405); irText(22737391);
+    /*   %directory = or i1 %dir, %pin\n */ irText(8414861101892194336); irText(2370508603021752687); irText(2331117819160697065); irText(2916775973);
+    /*   %prefix = or i1 %memory, %directory\n */ irText(8706473131575431200); irText(2333890482161589920); irText(2331148917828843173); irText(8277566767515726373); irChars(121010000);
     /*   %base = select i1 %mods, i32 10, i32 8\n */ irText(4413975815134990368); irText(7584575374841444768); irText(2331122048512380977); irText(7584256949027117545); irText(2802325811);
-    /*   %mode = select i1 %lock, i32 14, i32 %base\n */ irText(4413975303520079904); irText(7584575374841444768); irText(2331086829778456625); irText(7584257086466071017); irText(777943020303030579);
+    /*   %stream = select i1 %lock, i32 14, i32 %base\n */ irText(7909332046704103456); irText(8414860894691401376); irText(7766386511461512352); irText(3200024152567861292); irText(8341661748407628960); irChars(101010000);
+    /*   %project = select i1 %dir, i32 15, i32 %stream\n */ irText(7191029792748687392); irText(7191038245345382516); irText(8274116550088872052); irText(3200587102521282604); irText(8280374970275394720); irText(22769893);
+    /*   %mode = select i1 %pin, i32 18, i32 %project\n */ irText(4413975303520079904); irText(7584575374841444768); irText(7584259094530838577); irText(3734189305496082739); irText(7191029792748687410); irChars(116010000);
     /*   store i32 %mode, ptr @mode\n */ irText(7584509922241204256); irText(3227835730884041011); irText(7268728443546449952); irChars(101010000);
     /*   %offset = zext i1 %prefix to i64\n */ irText(8416048161351094304); irText(7584576096424173216); irText(8706473131575431217); irText(5860081633327648);
     /*   %start = getelementptr i64, ptr %arg, i64 %offset\n */ irText(2371649945387749408); irText(7911614186138488893); irText(3950364509031184229); irText(7010560455828051508); irText(2684375960010830834); irText(47993549599599);

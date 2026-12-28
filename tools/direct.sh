@@ -14,7 +14,9 @@ usage() {
         'c100 lock FILE [--root DIR] -o PIN' \
         'c100 build FILE --c-api [--opt 0|2] -o NEW_DIR' \
         'c100 build FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result] -o FILE' \
-        'c100 run FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result]' >&2
+        'c100 run FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result]' \
+        'build and run also accept --async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]' \
+        'run requires PATH after --input-file or FD after --input-tcp. Only scripts allow --print-result.' >&2
     exit 2
 }
 case $0 in */*) bin=${0%/*} ;; *) fail 'cannot locate installation' ;; esac
@@ -43,6 +45,22 @@ case $actions in
         actions=${actions%% 0 *}
         [ -n "$entries" ] || fail 'empty test plan' ;;
     *) source=$2; resolve_source "$@" ;;
+esac
+# The C100 planner validates the task flags and chooses which argument
+# belongs to compilation and which belongs only to program execution.
+task=
+runtime_arg=
+case $actions in
+    '23 '*)
+        read -r prefix entryarg inputmode inputarg actions <<EOF
+$actions
+EOF
+        pick "$entryarg" "$@"
+        task=$selected
+        if [ "$inputarg" != 0 ]; then
+            pick "$inputarg" "$@"
+            if [ "$inputmode" = 13 ]; then script=$selected; else runtime_arg=$selected; fi
+        fi ;;
 esac
 pin=
 if [ "$pinarg" != 0 ]; then
@@ -74,10 +92,23 @@ scratch() {
     trap 'exit 2' HUP INT TERM
 }
 compile() {
+    if [ -n "$task" ]; then
+        mode=$1
+        set -- "${mode%-print-result}" --async "$task"
+        case $inputmode in
+            0) ;;
+            13) set -- "$@" --input-hex "$script" ;;
+            14) set -- "$@" --stdin ;;
+            15) set -- "$@" --input-file ;;
+            16) set -- "$@" --input-tcp ;;
+            *) fail 'unknown task input' ;;
+        esac
+        case $mode in *-print-result) set -- "$@" --print-result ;; esac
+    fi
     if [ -n "$pin" ]; then
-        "$bin/c100-ir" "$1" < "$source" 3< "$root" 4< "$bin/.." 5< "$pin"
+        "$bin/c100-ir" "$@" < "$source" 3< "$root" 4< "$bin/.." 5< "$pin"
     else
-        "$bin/c100-ir" "$1" < "$source" 3< "$root" 4< "$bin/.."
+        "$bin/c100-ir" "$@" < "$source" 3< "$root" 4< "$bin/.."
     fi
 }
 optimize() {
@@ -180,7 +211,9 @@ perform() {
             11)
                 [ -s "$work/product" ] && [ ! -L "$work/product" ] || fail 'invalid product'
                 mv -T -- "$work/product" "$out" || fail 'publication failed' ;;
-            12) "$work/product" ;;
+            12)
+                if [ -n "$runtime_arg" ]; then "$work/product" "$runtime_arg"
+                else "$work/product"; fi ;;
             14)
                 "$work/product" > "$work/result" || {
                     status=$?

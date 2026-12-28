@@ -22,6 +22,11 @@ const i32 OPT = 8;
 const i32 PRINT = 9;
 const i32 TEST = 10;
 const i32 C_API = 11;
+const i32 TASK = 12;
+const i32 HEX = 13;
+const i32 STDIN = 14;
+const i32 FILE_INPUT = 15;
+const i32 TCP_INPUT = 16;
 
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
@@ -59,6 +64,16 @@ i32 keyword(i32 start, i32 end) {
     if (size == 2 && a == 45111000) { return OUTPUT; }
     // --c-api
     if (size == 7 && a == 45045099 && b == 45097112 && c == 105000000) { return C_API; }
+    // --async
+    if (size == 7 && a == 45045097 && b == 115121110 && c == 99000000) { return TASK; }
+    // --input-hex
+    if (size == 11 && a == 45045105 && b == 110112117 && c == 116045104 && triple(start+9,end) == 101120000) { return HEX; }
+    // --stdin
+    if (size == 7 && a == 45045115 && b == 116100105 && c == 110000000) { return STDIN; }
+    // --input-file
+    if (size == 12 && a == 45045105 && b == 110112117 && c == 116045102 && triple(start+9,end) == 105108101) { return FILE_INPUT; }
+    // --input-tcp
+    if (size == 11 && a == 45045105 && b == 110112117 && c == 116045116 && triple(start+9,end) == 99112000) { return TCP_INPUT; }
     // --opt
     if (size == 5 && a == 45045111 && b == 112116000) { return OPT; }
     // --print-result
@@ -97,6 +112,9 @@ const i32 API_OPT = 19;
 const i32 API_LINK = 20;
 const i32 API_INSPECT = 21;
 const i32 API_PUBLISH = 22;
+// Prefix the translation actions with three numbers. Keep the entry,
+// script bytes and runtime path or descriptor out of the plan itself.
+const i32 TASK_ARGS = 23;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -328,6 +346,44 @@ i32 exportPlan() {
     return io_finish();
 }
 
+bool taskName(i32 pos, i32 end) {
+    i32 i = pos;
+    while (i < end) {
+        i32 c = io_read(i);
+        if (!(c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+              (i > pos && c >= 48 && c <= 57))) { return false; }
+        i = i+1;
+    }
+    return pos < end;
+}
+
+bool script(i32 pos, i32 end) {
+    if (end-pos > 65536 || (end-pos)%2 != 0) { return false; }
+    i32 i = pos;
+    while (i < end) {
+        i32 c = io_read(i);
+        if (!((c >= 48 && c <= 57) || (c >= 65 && c <= 70) ||
+              (c >= 97 && c <= 102))) { return false; }
+        i = i+1;
+    }
+    return true;
+}
+
+// Only canonical descriptor numbers can reach the program. It checks
+// the duplicated descriptor's protocol, peer and low-water mark itself.
+bool descriptor(i32 pos, i32 end) {
+    if (io_read(pos) == 48) { return false; }
+    i32 i = pos;
+    i32 value = 0;
+    while (i < end) {
+        i32 d = io_read(i)-48;
+        if (d < 0 || d > 9 || value > (2147483647-d)/10) { return false; }
+        value = value*10+d;
+        i = i+1;
+    }
+    return value >= 3;
+}
+
 i32 main() {
     if (io_mode() == 2) { return exportPlan(); }
     if (io_mode() == 1) { return testResult(); }
@@ -345,6 +401,9 @@ i32 main() {
     i32 output = 0;
     bool print = false;
     bool api = false;
+    i32 task = 0;
+    i32 input = 0;
+    i32 argument = 0;
     i32 opt = -1;
     i32 index = 2;
     while (io_read(end+1) != 0) {
@@ -361,10 +420,29 @@ i32 main() {
             print = true;
             continue;
         }
+        if (key >= HEX && key <= TCP_INPUT) {
+            if (!native || input != 0) { return 2; }
+            input = key;
+            // build records a file or TCP source. Only run consumes
+            // the corresponding launch argument.
+            if (key == STDIN || (command == BUILD && key != HEX)) { continue; }
+        }
         start = end+1;
-        end = limit(start);
+        if (key == HEX && io_read(start) == 0) { end = start; }
+        else { end = limit(start); }
         if (end < 0) { return 2; }
         index = index+1;
+        if (key == TASK && native && task == 0 && taskName(start,end)) {
+            task = index;
+            continue;
+        }
+        if (key == HEX || key == FILE_INPUT || key == TCP_INPUT) {
+            if (key == HEX && !script(start,end)) { return 2; }
+            if (key == TCP_INPUT && !descriptor(start,end)) { return 2; }
+            if (key == FILE_INPUT && io_read(start) == 45 && io_read(start+1) == 45) { return 2; }
+            argument = index;
+            continue;
+        }
         if (key == ROOT && root == 0) {
             root = index;
             continue;
@@ -383,6 +461,7 @@ i32 main() {
         } else { return 2; }
     }
     if (io_read(end+2) != -1 || (publish && output == 0)) { return 2; }
+    if ((input != 0 && task == 0) || (print && input >= STDIN) || (api && task != 0)) { return 2; }
 
     send(index);
     send(root);
@@ -407,6 +486,12 @@ i32 main() {
         send(WRITE_PIN);
         send(PUBLISH);
         return io_finish();
+    }
+    if (task != 0) {
+        send(TASK_ARGS);
+        send(task);
+        send(input);
+        send(argument);
     }
     if (pin != 0) {
         if (print) { send(TRANSLATE_PIN_PRINT); } else { send(TRANSLATE_PIN); }
