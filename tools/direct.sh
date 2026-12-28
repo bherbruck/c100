@@ -68,6 +68,7 @@ usage() {
         'c100 build --project DIR --c-api [--locked PINS] [--opt 0|2] -o NEW_DIR' \
         'c100 build FILE --c-api [--root DIR] [--locked PIN] [--opt 0|2] -o NEW_DIR' \
         'each --c-api command accepts repeated --export NAME selectors' \
+        'C library builds accept up to 16 --require-cert NAME CERT pairs with distinct names' \
         'c100 build FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result] -o FILE' \
         'synchronous file and project builds also accept --cache DIR' \
         'c100 run FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result]' \
@@ -540,8 +541,24 @@ if [ "$outarg" != 0 ]; then
     fi
 fi
 case $parent in /*) ;; *) parent=./$parent ;; esac
-# Only export commands consume the appended selector list.
-case $actions in '15 '*|31|143|144) shift "$argc" ;; esac
+# Keep original argv for guarded library builds until publication.
+# Separate the planner's positional requirements between the lock and
+# header actions. No caller-supplied word is parsed as shell text.
+api_guards=
+case $actions in
+    '15 '*)
+        read -r snapshot prepare actions <<EOF
+$actions
+EOF
+        while [ "${actions%% *}" = 47 ]; do
+            read -r prefix namearg certarg actions <<EOF
+$actions
+EOF
+            api_guards="$api_guards $namearg $certarg"
+        done
+        actions="$snapshot $prepare $actions" ;;
+    31|143|144) shift "$argc" ;;
+esac
 work=
 scratch() {
     [ -z "$work" ] || return 0
@@ -1047,6 +1064,38 @@ api_snapshot() {
     root=/proc/self/fd/3
     mkdir "$work/api" || fail 'cannot stage API files'
 }
+# Forward only the appended export names to either emission pass.
+api_compile() {
+    api_mode=$1
+    shift
+    shift "$argc"
+    compile "$api_mode" "$@"
+}
+api_evidence() {
+    phase=$1
+    shift
+    pending=$api_guards
+    while [ -n "$pending" ]; do
+        read -r namearg certarg pending <<EOF
+$pending
+EOF
+        pick "$certarg" "$@"
+        api_file "$selected"
+        # Keep one extra byte so the checker rejects oversized evidence.
+        # Refuse links and avoid waiting for a replaced pipe on either pass.
+        proof=$work/guard.$certarg.$phase
+        dd if="$src" of="$proof" iflag=nofollow,nonblock,fullblock conv=excl bs=8193 count=1 status=none ||
+            fail 'cannot snapshot API certificate'
+        exec 6<&-
+        if [ "$phase" = replay ]; then
+            pick "$namearg" "$@"
+            replay "$selected" "$proof" > "$work/guard-report"
+            [ -s "$work/guard-report" ] || fail 'missing API proof report'
+        else
+            cmp -s -- "$work/guard.$certarg.replay" "$proof" || fail 'API certificate changed'
+        fi
+    done
+}
 api_validate() {
     open_parent "$api_root"
     [ /proc/self/fd/6 -ef "$root" ] || fail 'API root changed'
@@ -1267,10 +1316,11 @@ perform() {
                 exec 6<&-
                 pin=$work/pin ;;
             16)
-                compile --c-api-header-project-locked "$@" > "$work/api/c100.h"
+                api_evidence replay "$@"
+                api_compile --c-api-header-project-locked "$@" > "$work/api/c100.h"
                 "$bin/c100-plan" --tokens < "$work/api/c100.h" > "$work/map" ||
                     fail 'invalid ABI header' ;;
-            17) compile --c-api-project-locked "$@" > "$work/module.ll" ;;
+            17) api_compile --c-api-project-locked "$@" > "$work/module.ll" ;;
             18) api_lower -O=0 ;;
             19) api_lower -O=2 ;;
             20)
@@ -1278,7 +1328,7 @@ perform() {
                     --build-id=none --version-script "$work/map" -o "$work/api/libc100.so" \
                     "$work/module.o" || fail 'library link failed' ;;
             21) api_inspect ;;
-            142) api_validate ;;
+            142) api_validate; api_evidence compare "$@" ;;
             22) publish_directory "$work/api" ;;
             24)
                 if [ -n "$pin" ]; then compile --interpret-project-locked
