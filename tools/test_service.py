@@ -88,6 +88,8 @@ def discovery(folder):
         ("capabilities", {}),
         ("capabilities", {"target": "wasm32"}),
         ("describe", {"id": "std.fs.read"}),
+        ("describe", {"id": "std.real.sqrt"}),
+        ("examples", {"id": "std.real"}),
     ]
     cli = []
     for command, params in queries:
@@ -105,9 +107,12 @@ def discovery(folder):
              for i, (cmd, args) in enumerate(queries)]
     replies = run("mcp", folder, data=b"\n".join(agent) + b"\n").splitlines()
     assert [json.loads(r)["result"]["structuredContent"] for r in replies] == cli
-    hits, entry, examples, caps, wasm, missing = cli
+    hits, entry, examples, caps, wasm, missing, sqrt, real = cli
+    assert sqrt["result"] == "f64" and sqrt["capabilities"] == ["core"]
+    assert sqrt["verification"] == "unknown" and sqrt["examples"] == ["examples/radical.c100"]
+    assert [e["id"] for e in real["examples"]] == sqrt["examples"]
     assert caps["runtimeABI"] == 4 and caps["capabilities"] == ["alloc", "async", "core", "io"]
-    assert {"std.net", "std.dns", "std.math", "std.core", "std.search", "std.slice", "std.text", "std.mem", "std.io",
+    assert {"std.net", "std.dns", "std.math", "std.real", "std.core", "std.search", "std.slice", "std.text", "std.mem", "std.io",
             "std.utf8", "std.csv", "std.json", "std.stream", "std.compress", "std.http", "std.ws", "std.url", "std.base64", "std.position"} <= set(caps["modules"])
     assert wasm["availability"] == missing["availability"] == "unavailable"
     assert not wasm["capabilities"] and wasm["indexRevision"] != caps["indexRevision"]
@@ -157,7 +162,7 @@ def discovery(folder):
             "examples/binary.c100", "examples/unicode.c100", "examples/json_tokens.c100",
             "examples/csv_fields.c100", "examples/packets.c100", "examples/http.c100", "examples/chunked.c100",
             "examples/ws.c100", "examples/channels.c100", "examples/wire.c100",
-            "examples/partial.c100"} <= published
+            "examples/partial.c100", "examples/radical.c100"} <= published
     parser = json.loads(run("describe", "std.text.parse_message", "--json"))
     assert parser["family"] == "Result" and parser["successType"] == "usize"
     assert parser["errorType"] == "std.text.MessageError"

@@ -111,8 +111,9 @@ Invalid arguments or an incomplete scan exit 2 without publishing rows.
 
 The default target is `x86_64-pc-linux-gnu`. Select
 `--target=aarch64-linux-gnu` for the freestanding catalogue. It omits
-graphs with async functions, allocation, free or arenas and publishes
-only exports with a known core capability. Samples need one compatible
+graphs with async functions, floating-point types or operations,
+allocation, free or arenas. It publishes only exports with a known core
+capability. Samples need one compatible
 entry named `main`, `bytes_main` or `transform_main`. Discovery reports
 source availability. A native build still checks the selected backend's
 type and instruction limits.

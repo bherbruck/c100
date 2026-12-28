@@ -147,8 +147,10 @@ def freestanding(host_revision):
     plain = subprocess.check_output([CC, "capabilities", "--target=" + ARM], text=True)
     assert "freestanding" in plain and "Executor" not in plain and "std.stream" not in plain
     found = arm("search", "std")
+    # Pure floating-point APIs require hosted code even without any effects.
+    assert data[3]["std.real.sqrt"]["capabilities"] == ["core"] and "std.real" not in caps["modules"]
     assert [row["id"] for row in found["matches"]] == sorted(
-        key for key, row in data[3].items() if row["capabilities"] == ["core"])
+        key for key, row in data[3].items() if row["capabilities"] == ["core"] and key != "std.real.sqrt")
     for row in found["matches"]:
         assert row["kind"] == "sync" and row["capabilities"] == ["core"]
         assert row["targets"] == [ARM] and "examples/packets.c100" not in row["examples"]
@@ -166,11 +168,17 @@ def freestanding(host_revision):
     assert all(item["availability"] == "unavailable" and "std.stream" not in item["modules"]
                for item in (missing, unavailable))
 
+    floating = arm("describe", "std.real.sqrt", status=1)
+    radicals = arm("examples", "std.real", status=1)
+    assert floating["availability"] == radicals["availability"] == "unavailable"
+
     # Verify complete JSON records and unavailable responses on both protocols.
     cases = [("capabilities", {}, caps), ("search", {"query": "std"}, found),
              ("describe", {"id": writer["id"]}, writer), ("examples", {"id": "std.text"}, samples),
              ("describe", {"id": "std.stream.read_message"}, unavailable),
-             ("examples", {"id": "std.stream"}, missing)]
+             ("examples", {"id": "std.stream"}, missing),
+             ("describe", {"id": "std.real.sqrt"}, floating),
+             ("examples", {"id": "std.real"}, radicals)]
     assert all(result["indexRevision"] == caps["indexRevision"] for _, _, result in cases)
     env = dict(os.environ, PATH="/nonexistent", C100_CLANG="/nonexistent/clang")
     with tempfile.TemporaryDirectory() as cwd:
@@ -205,11 +213,17 @@ def mixed_installation(root, cc):
         "i32 unused(){auto p=alloc(2);free(p);return 2;}")
     (root / "std/indirect.c100").write_text(
         "module std.indirect; import std.stream; pub #pure i32 simple(){return 42;}")
+    (root / "std/private_float.c100").write_text(
+        "module std.private_float; pub #pure i32 simple(){return 42;}"
+        "f64 unused(f64 x){return x;}")
+    (root / "std/indirect_float.c100").write_text(
+        "module std.indirect_float; import std.private_float; pub #pure i32 simple(){return 42;}")
     (root / "std/mixed.c100").write_text(
         "module std.mixed; pub #effects(alloc) i32 broad(){return 2;}"
-        "pub #pure i32 narrow(){return 1;}")
+        "pub #pure i32 narrow(){i32 f64=1;return f64;}")
     examples = {
         "ok": "",
+        "float_job": "i32 unused(){auto x=1.0;return 0;}",
         "async_job": "async i32 unused(){return 0;}",
         "arena_job": "i32 unused(){arena r{} return 0;}",
         "duplicate_entry": "i32 bytes_main(slice<u8> b){return 1;}",
@@ -220,7 +234,7 @@ def mixed_installation(root, cc):
             "module sample; import std.mixed; i32 main(){return mixed.narrow();}" + body)
     host = native("describe", "std.mixed.narrow", "--json", cc=cc)
     assert len(host["examples"]) == len(examples)
-    for module in ("std.indirect", "std.private_heap"):
+    for module in ("std.indirect", "std.private_heap", "std.private_float", "std.indirect_float"):
         assert native("describe", module + ".simple", "--json", cc=cc)["ok"]
         assert module not in arm("capabilities", cc=cc)["modules"]
     assert not arm("search", "mixed broad", cc=cc)["matches"]

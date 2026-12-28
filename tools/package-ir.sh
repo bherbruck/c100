@@ -68,6 +68,7 @@ std/mem.c100
 std/net.c100
 std/position.c100
 std/proof.c100
+std/real.c100
 std/search.c100
 std/slice.c100
 std/stream.c100
@@ -148,6 +149,7 @@ examples/packets.c100
 examples/partial.c100
 examples/positions.c100
 examples/quarter.c100
+examples/radical.c100
 examples/ratios.c100
 examples/retry.c100
 examples/seed_library.c100

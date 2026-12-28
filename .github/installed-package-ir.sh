@@ -67,6 +67,7 @@ $name/examples/packets.c100
 $name/examples/partial.c100
 $name/examples/positions.c100
 $name/examples/quarter.c100
+$name/examples/radical.c100
 $name/examples/ratios.c100
 $name/examples/retry.c100
 $name/examples/seed_library.c100
@@ -586,7 +587,7 @@ exercise_cli() {
         print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links,", passes+0, "optimizer calls"
         if (bad || editors!=1 || editorChecks!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=3 ||
-            queries!=3 || synchronous!=24 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
+            queries!=3 || synchronous!=25 || asynchronous!=4 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             strictChecks!=1 || expiredChecks!=1 ||
             interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=6 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=25 ||

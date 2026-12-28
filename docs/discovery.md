@@ -73,11 +73,12 @@ ABI revision. To embed an object, use the
 [freestanding interface](freestanding.md).
 
 Discovery checks the whole lowered module and its imports with the
-freestanding build rules. Even an unused async function, allocation,
-free or arena operation rules out the entire unit. Within a compatible
-module, only exports whose capability is known to be `core` appear.
-This includes mutable byte-slice writers. It excludes the hosted
-`std.stream` module. A search for its functions returns an empty list.
+freestanding build rules. An async function, floating-point type or
+operation, allocation, free or arena rules out the entire unit, even
+when unused. Within a compatible module, only exports with a known
+`core` capability appear.
+This includes mutable byte-slice writers. A search for functions from
+the hosted `std.stream` or `std.real` module returns an empty list.
 A direct description or example query for those functions reports
 `unavailable`.
 

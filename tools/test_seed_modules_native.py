@@ -177,7 +177,7 @@ def applications(folder, stream, tools):
     cases = """
         base64 binary callback chunked compress count csv_fields finite fuzz
         generics http json_encode json_members json_pointer json_tokens ledger
-        memory message midpoint modules ownership positions quarter ratios regions seed_arrays
+        memory message midpoint modules ownership positions quarter radical ratios regions seed_arrays
         seed_dispatch seed_enums seed_library seed_mutable seed_nested seed_slices seed_structs
         seed_tags unicode url ws network/scripted
     """.split()
