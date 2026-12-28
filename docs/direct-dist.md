@@ -2,7 +2,7 @@
 
 The direct package includes a statically linked C100 compiler, a C100
 command planner, their sources, standard library sources, the C100
-archive writer, shell adapters, and four examples. Install LLVM llc and
+archive writer, shell adapters, and examples. Install LLVM llc and
 GNU ld to build executables. The compiler and planner themselves do
 not need dynamic libraries.
 
@@ -262,8 +262,9 @@ This direct profile checks a single synchronous module without templates,
 imports, native code, external effects or certificate requirements. It
 compares all declaration tokens outside function bodies, plus the inferred
 effects. This can refuse a change that the hosted driver permits. A
-byte-identical reload keeps the complete checked snapshot. Other reloads
-currently check every function. Diagnostics report a code and byte range.
+byte-identical reload keeps the complete checked snapshot. Compatible scalar edits
+can reuse unchanged bodies when all signatures match. More complex changes
+receive a full check. Diagnostics report a code and byte range.
 The hosted driver provides the richer diagnostic messages, native reload,
 shared sessions, async commands and file watcher.
 

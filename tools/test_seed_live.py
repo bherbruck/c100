@@ -90,3 +90,93 @@ i32 main(){return read();}
         bad = subprocess.run([cli,"live",file], capture_output=True, env=env, timeout=10)
         assert bad.returncode == 1 and json.loads(bad.stdout)["diagnostics"]
     print(f"Standalone live session passed {edits} replacements, rollback, handles, traps and recovery")
+
+
+def reuse(exe, edits=80):
+    """Check relocation, cache invalidation, hash collisions and rollback."""
+    import re
+    import random
+    rng = random.Random(68)
+    # Find two valid identifiers in the same top-level bucket.
+    names = {}
+    for n in range(63002):
+        name = f"f{n}"
+        bucket = 0
+        for c in name.encode():
+            bucket = (bucket*131+c)%63001
+        if bucket in names:
+            a,b = names[bucket],name
+            break
+        names[bucket] = name
+    base = """module edits;
+i32 outer(i32 x){return tick(x)+sum(3);}
+i32 A(){return 20;}
+i32 tick(i32 x){return EXPR;}
+i32 B(){return 22;}
+i32 sum(i32 n){
+    i32 i=0;i32 total=0;
+    while(i<n){
+        i=i+1;
+        if(i==2){continue;}
+        if(i>8){break;}
+        total=total+tick(i);
+    }
+    return total;
+}
+i32 recur(i32 n){if(n==0){return 0;}return recur(n-1)+tick(n);}
+i32 divide(i32 n){return 42/n;}
+i32 guard(i32 n){#check(n==0 || 10/n>0);return cast<i32>(cast<i8>(n));}
+i32 main(){return A()+B();}
+""".replace("A()",a+"()").replace("B()",b+"()")
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp)/"entry.c100"
+        source.write_text(base.replace("EXPR","x+1"))
+        env = {"PATH":""}
+        with subprocess.Popen([exe, "--live", source],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                              env=env,text=True) as proc:
+            def query(line):
+                print(line,file=proc.stdin,flush=True)
+                return json.loads(proc.stdout.readline())
+
+            def compare(name, *args):
+                actual = query("call " + " ".join([name,*args]))
+                with source.open() as src:
+                    ref = subprocess.run([exe,"--eval",name,*args],stdin=src,
+                                         capture_output=True,env=env,text=True,timeout=10)
+                if ref.returncode == 101:
+                    trap, start, end = re.fullmatch(r"(T\d+) at \[(\d+),(\d+)\)\n",ref.stderr).groups()
+                    assert (actual["trap"],actual["start"],actual["end"]) == (trap,int(start),int(end)),actual
+                else:
+                    assert ref.returncode == 0 and actual["value"] == int(ref.stdout), (ref,actual)
+
+            try:
+                assert json.loads(proc.stdout.readline())["semantic_checked"] == 9
+                for rev in range(1,edits+1):
+                    expr = rng.choice(["x+N", "x-N*3", "(N+x)/2", "x+N/(x-1)", "-N"])
+                    text = base.replace("EXPR",expr.replace("N",str(rev+10)))
+                    source.write_text(text)
+                    info = query(f"reload {rev}")
+                    assert info["ok"] and info["semantic_reused"] == 8 and info["semantic_checked"] == 1,info
+                    compare("main")
+                    compare("outer","4")
+                    compare("divide","0")
+                    compare("recur","5")
+                    compare("guard",rng.choice(["0","1","-1","256"]))
+                for broken in (text.replace("i32 "+a+"()", "i32 "+b+"()"),
+                               text.replace("return 22;","return false;"),
+                               text.replace("return 22;","return unknown;"),
+                               text.replace("return 22;","#prove(false);return 22;")):
+                    source.write_text(broken)
+                    info = query(f"reload {edits+1}")
+                    assert not info["ok"] and info["diagnostics"],info
+                    assert query("call main")["value"] == 42
+                source.write_text(text.replace("return 22;", "i32[1] xs=[22];return xs[0];"))
+                full = query(f"reload {edits+1}")
+                assert full["ok"] and full["semantic_checked"] == 9,full
+                compare("main")
+                print("quit",file=proc.stdin,flush=True)
+                assert proc.wait(timeout=5) == 0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    print(f"Checked {edits} live edits against fresh calls with shifted loops, guards and recursion")

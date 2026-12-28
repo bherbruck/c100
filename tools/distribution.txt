@@ -60,6 +60,9 @@
 - bench/kernels.c
 - bench/kernels.c100
 - bench/kernels.py
+- bench/live-service.json
+- bench/live-service.md
+- bench/live-service.py
 - bench/llvm_edits.py
 - bench/mixed-results.md
 - bench/mixed.py
@@ -387,11 +390,13 @@
 - examples/network/deadline_host.c
 - examples/network/deadline_script.c
 - examples/network/deadlines.c100
+- examples/network/dns.c100
 - examples/network/frames.c100
 - examples/network/loopback.c
 - examples/network/loopback.c100
 - examples/network/program.c100
 - examples/network/reply.c100
+- examples/network/resolver.c100
 - examples/network/script.c
 - examples/network/scripted.c100
 - examples/network/transport.c100
