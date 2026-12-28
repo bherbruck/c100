@@ -25,6 +25,12 @@ Both single-file commands take exactly one function name. Their total
 input limit is 4 MiB, including the separator and evidence. The artifact
 limit is 8 KiB.
 
+Replay also accepts a root rule pin, for example
+`--replay-proof midpoint@ordered-quotient-v1`. Both the single-file and
+project modes verify the entire reconstructed rule name and version.
+A different root rule fails with E0700 even when a dependency uses
+the requested rule. Successful pinned reports include `requiredRule`.
+
 A successful replay writes JSON naming the checked function, its
 half-open source byte span, operand width, trust assumptions and checked
 claims. Selection reports include signedness. For `midpoint`, the

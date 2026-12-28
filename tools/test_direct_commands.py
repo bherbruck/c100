@@ -708,6 +708,16 @@ int main(void) {
         assert header == (folder/"certified API 0/c100.h").read_bytes()
         interop.link(caller,exe,dest)
         interop.run(exe)
+    policy = ("--require-cert","midpoint@ordered-quotient-v1",public)
+    other_rule = ("--require-cert","midpoint@integer-minimum-v1",public)
+    pinned = folder / "pinned API"
+    locked = ("build",*graph,"--locked",pins,"--c-api")
+    run(*locked,*policy,*second,"-o",pinned)
+    interop.link(caller,exe,pinned)
+    interop.run(exe)
+    for repeated in ((*first,*policy),(*policy,*first),(*policy,*other_rule)):
+        run(*locked,*repeated,"-o",absent,status=2)
+    assert run(*locked,*other_rule,"-o",absent,status=1,C100_LLC="/missing").startswith(b"E0700 ")
     # Requiring a private function alone leaves the default ABI intact.
     all_public = folder / "default API"
     run("build",entry,"--c-api","-o",all_public,*second)
@@ -1079,6 +1089,107 @@ def certificate_cache(folder):
     print("Direct lemma rebinding, replay on hits, tampering, slot safety and collisions passed")
 
 
+def rule_pins(folder):
+    """A matching proof is required on every request, including cache hits."""
+    import json
+    import re
+    import shutil
+
+    cli = folder / "bin/c100"
+    root = folder / "rule pins"
+    root.mkdir()
+    source = root / "main.c100"
+    source.write_bytes((BUILD.parent/"examples/midpoint.c100").read_bytes())
+    proof = root / "proof $(touch BAD)\nfile"
+    out, pin, cache = root / "app", root / "lock", root / "cache"
+    env = dict(os.environ, C100_REPORT_CACHE="1", C100_OPT="off")
+    valid = "midpoint@ordered-quotient-v1"
+    wrong = "midpoint@ordered-calls-v1"
+    good = ("--require-cert",valid,proof)
+    bad = ("--require-cert",wrong,proof)
+    plain = ("--require-cert","midpoint",proof)
+
+    def run(*args, status=0, data=b"", **tools):
+        result = subprocess.run([cli,*args],cwd=root,input=data,capture_output=True,
+                                env=dict(env,**tools),timeout=30)
+        assert result.returncode == status, (args,result)
+        return result
+
+    # The standalone spellings must be complete and collision-free.
+    table = (BUILD.parent/"bootstrap/certificate.c").read_text()
+    rules = re.findall(r'^    \[\w+\]=\{"([a-z0-9-]+-v[12])",', table, re.M)
+    assert len(set(rules)) == len(rules) >= 29
+    for rule in rules:
+        request = b"check\0src\0--require-cert\0f@" + rule.encode() + b"\0cert\0\0"
+        invoke(folder/"bin/c100-plan", request, 0)
+        invoke(folder/"bin/c100-plan", request.replace(b"\0cert", b"x\0cert"), 2)
+    run("lock",source,"-o",pin)
+    run("prove",source,"--certify","midpoint","-o",proof)
+    evidence = proof.read_bytes()
+    expected = json.loads(run("replay-proof",source,"midpoint",proof).stdout)
+    assert expected["rule"] == "ordered-quotient-v1" and "requiredRule" not in expected
+    for _ in range(2):
+        report = json.loads(run("replay-proof",source,valid,proof,"--json").stdout)
+        assert report == dict(expected,requiredRule=expected["rule"])
+        assert run("replay-proof",source,wrong,proof,status=1).stderr.startswith(b"E0700 ")
+    for name in ("@ordered-quotient-v1","midpoint@","midpoint@@ordered-quotient-v1",
+                 valid+"@"+valid, valid+"\n",valid+"=1",valid.upper(),
+                 valid.replace("v1","v2"),"midpoint@unknown", valid[:-1]+"é"):
+        run("check",source,"--require-cert",name,proof,status=2)
+    for pair in ((*plain,*good),(*good,*plain),(*good,*bad),(*good,*good)):
+        run("check",source,*pair,status=2)
+    run("prove",source,"--certify",valid,"-o",proof,status=2)
+    assert proof.read_bytes()==evidence
+    run("check",source,*good)
+    run("check",source,*bad,status=1)
+    run("check",source,*good)
+    assert run("run",source,*good,"--print-result").stdout == b"0\n"
+    run("run",source,*bad,status=1,C100_LLC="/missing")
+    for guard, status in ((good,0),(bad,1)):
+        run("fuzz",source,"midpoint","--runs","4",*guard,status=status)
+        live = run("live",source,*guard,data=b"quit\n",status=status,PATH="")
+        assert json.loads(live.stdout)["revision"] == 1-status
+    locked = ("--locked",pin)
+    build = ("build",source,"--cache",cache,"-o",out,*locked)
+    assert json.loads(run(*build).stderr)["nativeCache"]=="miss"
+    original = out.read_bytes()
+    slot, = cache.iterdir()
+    cached = slot.read_bytes()
+    assert json.loads(run(*build,*good).stderr)["nativeCache"]=="hit"
+    assert out.read_bytes()==original
+    out.write_bytes(b"previous")
+    assert run(*build,*bad,status=1).stderr.startswith(b"E0700 ")
+    for forged, guard in ((evidence[:-1],good), (evidence+b"x",good),
+                          (evidence+b"x"*8192,good),
+                          (evidence.replace(b"ordered-quotient",b"ordered-calls"),bad)):
+        proof.write_bytes(forged)
+        assert run(*build,*guard,status=1).stderr.startswith(b"E0700 ")
+    proof.write_bytes(evidence)
+    assert out.read_bytes()==b"previous" and slot.read_bytes()==cached
+    # A valid certificate at the exact cache slot must survive a miss.
+    slot.write_bytes(evidence)
+    run(*build,*good[:-1],slot,status=2)
+    assert out.read_bytes()==b"previous" and slot.read_bytes()==evidence
+    slot.write_bytes(cached)
+    assert json.loads(run(*build,*good).stderr)["nativeCache"]=="hit"
+    # Even a valid replay cannot publish if a tool edits the inputs.
+    linker = root / "linker"
+    linker.write_text('#!/bin/sh\nset -eu\n"$REAL_LD" "$@"\nprintf x >> "$EDIT"\n')
+    linker.chmod(0o700)
+    actual = shutil.which(os.environ.get("C100_LD","ld"))
+    assert actual
+    out.write_bytes(b"previous")
+    for target in (proof,pin,source):
+        tools = dict(C100_LD=str(linker),REAL_LD=actual,EDIT=str(target))
+        old = target.read_bytes()
+        for command in (("build",source,"-o",out),("run",source,"--print-result")):
+            assert not run(*command,*good,*locked,status=2,**tools).stdout
+            assert target.read_bytes()==old+b"x" and out.read_bytes()==b"previous"
+            target.write_bytes(old)
+    assert not (root/"BAD").exists()
+    print("Standalone rule pins passed replay, live, campaign, cache and snapshot checks")
+
+
 def certificates(folder):
     import json
 
@@ -1166,6 +1277,10 @@ def certificates(folder):
     assert report["dependencies"][0]["module"] == "accuracy"
     assert report == json.loads(execute(*check, *project))
     assert report == json.loads(execute(*check, "--json", *locked))
+    # A valid helper cannot satisfy a pin on the root.
+    assert report["rule"] == "ieee-product-add-v1"
+    execute("check", caller, *locked, "--require-cert", "blend@ieee-product-add-v1", artifact)
+    execute("check", caller, *locked, "--require-cert", "blend@ieee-product-v1", artifact, status=1)
     original = artifact.read_bytes()
     for invalid in ((*check, *project, *project), (*export, *locked, "--locked", pin),
                     (*export, "--certify", "blend"), (*check, "--locked"),
@@ -2099,6 +2214,7 @@ if __name__ == "__main__":
         loopback_commands(folder)
         certificate_cache(folder)
         certificates(folder)
+        rule_pins(folder)
         verify(folder / "bin/c100-plan")
         task_plans(folder / "bin/c100-plan")
         exercise_tasks(folder)

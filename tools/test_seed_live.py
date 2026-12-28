@@ -737,6 +737,34 @@ def guarded_live(folder):
         proof.write_bytes(good)
         bad = subprocess.run(live,capture_output=True,timeout=10)
         assert bad.returncode == 1 and not json.loads(bad.stdout)["ok"]
+        # The edited function now calls a helper. Its new evidence is
+        # valid for ordered-calls, with an ordered-quotient dependency.
+        # A pin on the old root must reject this otherwise valid change.
+        helper = b"""#pure u32 half(u32 a,u32 b) #requires(a<=b)
+                     #ensures(a<=result&&result<=b) { return a+(b-a)/3; }
+"""
+        initial = data.replace(b"module demo;",b"module demo;\n"+helper)
+        changed = initial.replace(b"a + (b - a) / 2",b"half(a,b)")
+        assert changed != initial
+        for options in ([],backend):
+            src.write_bytes(initial)
+            subprocess.run(issue,check=True)
+            command = [*live[:3],*options,"--require-cert","midpoint@ordered-quotient-v1",proof]
+            with subprocess.Popen(command,stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE,env=tools) as proc:
+                try:
+                    assert json.loads(proc.stdout.readline())["revision"]==1
+                    src.write_bytes(changed)
+                    subprocess.run(issue,check=True)
+                    subprocess.run([cli,"check",src,"--require-cert","midpoint@ordered-calls-v1",proof],
+                                   check=True,timeout=10)
+                    output, errors = proc.communicate(b"reload 1\ncall midpoint 4 10\nquit\n", timeout=20)
+                    refused, kept = map(json.loads,output.splitlines())
+                    assert not refused["ok"] and refused["revision"]==1 and kept["value"]==7
+                    assert proc.returncode==0 and not errors
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
     print("Guarded live reload passed stale, truncated, missing and redirected evidence checks")
 
 

@@ -45,16 +45,16 @@ usage() {
         'c100 prove FILE --json [--strict | --timeout 0] [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certificate-coverage --json [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certify NAME -o CERT [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
-        'c100 replay-proof FILE NAME CERT [--root DIR] [--locked PIN] [--json]' \
+        'c100 replay-proof FILE NAME[@RULE] CERT [--root DIR] [--locked PIN] [--json]' \
         'c100 watch FILE [--root DIR] [--locked PIN] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 watch --project DIR [--locked DIR] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
-        'c100 serve FILE --session NAME [--watch] [--require-cert FUNCTION CERT]' \
+        'c100 serve FILE --session NAME [--watch] [--require-cert FUNCTION[@RULE] CERT]' \
         'c100 serve --project DIR --session NAME [--watch] [--locked PINS] [--native /path/to/llc /path/to/ld]' \
         'c100 client NAME COMMAND [ARG ...]' \
         'c100 live --project DIR [--locked PINS] [--native /path/to/llc /path/to/ld]' \
-        'c100 live FILE --native /path/to/llc /path/to/ld [--require-cert NAME CERT]' \
-        'c100 live FILE [--require-cert NAME CERT]' \
-        'ordinary check, build, run, fuzz and exhaustive accept up to 32 --require-cert NAME CERT pairs' \
+        'c100 live FILE --native /path/to/llc /path/to/ld [--require-cert NAME[@RULE] CERT]' \
+        'c100 live FILE [--require-cert NAME[@RULE] CERT]' \
+        'ordinary check, build, run, fuzz and exhaustive accept up to 32 --require-cert NAME[@RULE] CERT pairs' \
         'c100 interpret FILE [--root DIR] [--locked PIN]' \
         'c100 tokens FILE' \
         'c100 c-header FILE [--root DIR] [--locked PIN]' \
@@ -68,7 +68,7 @@ usage() {
         'c100 build --project DIR --c-api [--locked PINS] [--opt 0|2] -o NEW_DIR' \
         'c100 build FILE --c-api [--root DIR] [--locked PIN] [--opt 0|2] -o NEW_DIR' \
         'each --c-api command accepts repeated --export NAME selectors' \
-        'C library builds accept up to 16 --require-cert NAME CERT pairs with distinct names' \
+        'C library builds accept up to 16 --require-cert NAME[@RULE] CERT pairs with distinct names' \
         'c100 build FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result] -o FILE' \
         'synchronous file and project builds also accept --cache DIR' \
         'c100 run FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result]' \
@@ -1071,6 +1071,13 @@ api_compile() {
     shift "$argc"
     compile "$api_mode" "$@"
 }
+guard_copy() {
+    # Keep one extra byte so the checker rejects oversized evidence.
+    # Refuse links and avoid waiting for a replaced pipe on either pass.
+    [ -f "$1" ] && [ ! -L "$1" ] || fail 'invalid certificate file'
+    dd if="$1" of="$2" iflag=nofollow,nonblock,fullblock conv=excl bs=8193 count=1 status=none ||
+        fail 'cannot snapshot certificate'
+}
 api_evidence() {
     phase=$1
     shift
@@ -1081,11 +1088,8 @@ $pending
 EOF
         pick "$certarg" "$@"
         api_file "$selected"
-        # Keep one extra byte so the checker rejects oversized evidence.
-        # Refuse links and avoid waiting for a replaced pipe on either pass.
         proof=$work/guard.$certarg.$phase
-        dd if="$src" of="$proof" iflag=nofollow,nonblock,fullblock conv=excl bs=8193 count=1 status=none ||
-            fail 'cannot snapshot API certificate'
+        guard_copy "$src" "$proof"
         exec 6<&-
         if [ "$phase" = replay ]; then
             pick "$namearg" "$@"
@@ -1231,6 +1235,33 @@ manifest_suite() {
 case $actions in 111|112|113|132|133|134) manifest_suite ;; esac
 
 
+# The planner records argv positions, never shell words. Keep all
+# comparisons ahead of publication, cache insertion and execution.
+validate_guards() {
+    case ${guard_actions-} in '47 '*) ;; *) return 0 ;; esac
+    if [ "$1" = run ] || { [ "$project" != 61 ] && [ -z "$native_cache" ]; }; then
+        [ -f "$campaign_source" ] && [ ! -L "$campaign_source" ] &&
+            cmp -s -- "$source" "$campaign_source" || fail 'guarded source changed'
+        if [ -n "$campaign_pin" ]; then
+            [ -f "$campaign_pin" ] && [ ! -L "$campaign_pin" ] &&
+                cmp -s -- "$pin" "$campaign_pin" || fail 'guarded lock changed'
+        fi
+        compile --check-project-locked
+    fi
+    pending=$guard_actions
+    while [ "$pending" != "${pending#47 }" ]; do
+        read -r prefix namearg certarg pending <<EOF
+$pending
+EOF
+        pick "$certarg" "$@"
+        guard_copy "$selected" "$work/guard.$certarg.final"
+        cmp -s -- "$work/guard.$certarg" "$work/guard.$certarg.final" || fail 'certificate changed'
+        if [ "$cache_result" = miss ] && [ "$slot" -ef "$selected" ]; then
+            fail 'native cache slot aliases evidence'
+        fi
+    done
+}
+
 perform() {
     for action in $actions; do
         case $action in
@@ -1280,9 +1311,11 @@ perform() {
                     [ ! -e "$out" ] || [ -f "$out" ] || fail 'invalid destination'
                 fi
                 if [ -n "$native_cache" ]; then build_stage; fi
+                validate_guards "$@"
                 mv -T -- "$work/product" "$out" || fail 'publication failed'
                 if [ -n "$native_cache" ]; then build_save; fi ;;
             12)
+                validate_guards "$@"
                 if [ -n "$tls_ca" ]; then "$work/product" --tls "$tls_ca" "$tls_chain" "$tls_key"
                 elif [ -n "$grant" ]; then "$work/product" --input-file "$grant"
                 elif [ -n "$runtime_arg" ]; then "$work/product" "$runtime_arg"
@@ -1585,12 +1618,16 @@ EOF
     pick "$certarg" "$@"; certificate=$selected
     [ -f "$certificate" ] && [ ! -L "$certificate" ] || fail 'invalid certificate file'
     if [ -n "$out" ] && [ "$out" -ef "$certificate" ]; then fail 'output aliases evidence'; fi
-    if [ "$1" = fuzz ] || [ "$1" = replay ]; then
+    if [ "$1" = build ] || [ "$1" = run ]; then
+        guard_copy "$certificate" "$work/guard.$certarg"
+        certificate=$work/guard.$certarg
+    elif [ "$1" = fuzz ] || [ "$1" = replay ]; then
         cp -P -- "$certificate" "$work/guard.$certarg" || fail 'cannot snapshot evidence'
         certificate=$work/guard.$certarg
         [ -f "$certificate" ] && [ ! -L "$certificate" ] || fail 'invalid campaign evidence'
     fi
     replay "$fn" "$certificate" > "$work/guard-report"
+    [ -s "$work/guard-report" ] || fail 'missing proof report'
 done
 case $actions in
     '49 '*|'50 '*)
@@ -1692,7 +1729,7 @@ EOF
         exec "$bin/c100-ir" --eval-project "$@" < "$source" 3< "$root" 4< "$bin/.." ;;
 esac
 if [ -z "$entries" ]; then
-    case $actions in '15 '*|31) perform "$@" ;; *) perform ;; esac
+    case $guard_actions in '15 '*|31|'47 '*) perform "$@" ;; *) perform ;; esac
     exit 0
 fi
 

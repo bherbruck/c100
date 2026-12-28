@@ -106,7 +106,7 @@ still requires concrete uses of all templates for C exports.
 
 Both standalone build forms [accept certificate requirements](direct-dist.md#require-certificates-for-a-c-library)
 for up to 16 distinct root functions, including private helpers. The
-driver replays each `--require-cert NAME CERT` against the same checked
+driver replays each `--require-cert NAME[@RULE] CERT` against the same checked
 entry and dependency lock before emitting the header or LLVM. It checks
 the evidence bytes again before publication. A certificate covers only
 its stated claims. The normal ABI, effect, loan and trap checks still apply.
