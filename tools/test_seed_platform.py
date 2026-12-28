@@ -13,12 +13,20 @@ from test_seed_stream import ROOT, command, compile_module, tool_env
 NETWORK = ROOT / "examples/network"
 MODE = "--linux-loopback"
 APP = (NETWORK / "loopback.c100").read_bytes()
+UDP = (NETWORK / "datagrams.c100").read_bytes()
 TRANSPORT = (NETWORK / "transport.c100").read_bytes()
-BUNDLE = b"\0".join((APP, TRANSPORT, (NETWORK / "frames.c100").read_bytes()))
+FRAMES = (NETWORK / "frames.c100").read_bytes()
+BUNDLE = b"\0".join((APP, TRANSPORT, FRAMES))
+PACKETS = b"\0".join((UDP, TRANSPORT, FRAMES))
+
+
+def declarations(source):
+    return b"\n".join(line for line in source.splitlines() if line.startswith(b"#extern_c "))
+
 
 # Every handle is checked against both identity and operation. Repeat past
 # RLIMIT_NOFILE so leaking a descriptor on a full table also fails the test.
-RESOURCES = b"module limits;\n" + APP[APP.index(b"#extern_c"):APP.index(b"bool cleanup")] + b"""
+RESOURCES = b"module limits;\n" + declarations(APP) + b"""
 i32 main() {
     #check(linux_close(0)==-9 && linux_close(-1)==-9 && linux_close(3)==-9);
     #check(linux_timer(-1)==-22 && linux_timer(0)==-22 && linux_timer(60001)==-22);
@@ -56,6 +64,54 @@ i32 main() {
         }
         round=round+1;
     }
+    return 0;
+}
+"""
+
+# Use three different endpoints. A wrong peer consumes exactly one packet
+# without exposing its bytes. An invalid key never reaches the receive.
+DATAGRAMS = b"module messages;\n" + declarations(UDP) + b"""
+#extern_c i64 linux_listen();
+#extern_c i64 linux_read(i64 key, slice_mut<u8> bytes);
+#extern_c i64 linux_write(i64 key, slice<u8> bytes);
+#extern_c i64 linux_shutdown(i64 key);
+i32 main() {
+    i64 server=linux_datagram();
+    i64 peer=linux_datagram();
+    i64 other=linux_datagram();
+    i64 listener=linux_listen();
+    #check(server>0 && peer>0 && other>0 && listener>0);
+    u8[3] payload=[1,2,3];
+    u8[3] buffer=[7,8,9];
+    #check(linux_send(listener,server,view(payload,0,3))==-9);
+    #check(linux_send(peer,listener,view(payload,0,3))==-9);
+    #check(linux_recv(listener,peer,view_mut(buffer,0,3))==-9);
+    #check(linux_wait(server,0,0,1)==-110 && linux_wait(server,0,1,0)==0);
+    #check(linux_wait(server,peer,0,0)==-9);
+    #check(linux_read(server,view_mut(buffer,0,3))==-9);
+    #check(linux_write(server,view(payload,0,3))==-9 && linux_shutdown(server)==-9);
+    #check(linux_recv(server,peer,view_mut(buffer,0,3))==-11);
+    #check(linux_send(other,server,view(payload,0,3))==3);
+    #check(linux_send(peer,server,view(payload,0,3))==3);
+    #check(linux_send(peer,server,view(payload,1,2))==1);
+    #check(linux_close(other)==0 && linux_close(other)==-9);
+    i64 replacement=linux_datagram();
+    #check(replacement>other);
+    #check(linux_recv(server,other,view_mut(buffer,0,3))==-9);
+    #check(linux_send(peer,other,view(payload,0,3))==-9);
+    #check(linux_recv(server,peer,view_mut(buffer,0,3))==-13);
+    #check(buffer[0]==7 && buffer[1]==8 && buffer[2]==9);
+    #check(linux_recv(server,peer,view_mut(buffer,0,2))==-90);
+    #check(buffer[0]==7 && buffer[1]==8 && buffer[2]==9);
+    #check(linux_recv(server,peer,view_mut(buffer,1,3))==1);
+    #check(buffer[0]==7 && buffer[1]==2 && buffer[2]==9);
+    #check(linux_send(peer,server,view(payload,0,1))==1);
+    #check(linux_recv(server,peer,view_mut(buffer,0,0))==-90);
+    #check(linux_send(peer,server,view(payload,0,0))==0);
+    #check(linux_recv(server,peer,view_mut(buffer,0,0))==0);
+    #check(linux_wait(server,0,0,0)==-11);
+    #check(linux_close(server)==0 && linux_close(peer)==0);
+    #check(linux_close(replacement)==0 && linux_close(listener)==0);
     return 0;
 }
 """
@@ -117,6 +173,10 @@ def refusals(stream):
         "i64 linux_write(i64 fd,slice_mut<u8> data)",
         "i64 linux_write(i64 fd,slice<u32> data)",
         "i64 linux_wait(i64 fd,i64 timer,i32 direction,i64 timeout)",
+        "i64 linux_datagram(i32 port)", "i64 linux_recv(i64 fd,slice_mut<u8> data)",
+        "i64 linux_send(i64 fd,u64 peer,slice<u8> data)",
+        "i64 linux_send(i64 fd,i64 peer,slice_mut<u8> data)",
+        "i64 linux_recv(i64 fd,i64 peer,slice<u8> data)",
     ):
         source = f"module app; #extern_c {signature}; i32 main(){{return 0;}}"
         err = command([stream, MODE], source.encode(), status=1)
@@ -183,6 +243,19 @@ def trace(folder, app):
     assert len(opened) == 5 and sorted(opened) == sorted(closed), (opened, closed)
 
 
+def trace_packets(folder, app):
+    log = folder / "packets"
+    run(shutil.which("strace"), "-qq", "-f", "-o", log, app)
+    calls = log.read_text()
+    assert calls.count("socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK") == 2
+    assert calls.count("bind(") == 2 and calls.count('inet_addr("127.0.0.1")') >= 8
+    assert calls.count("sendto(") == 3 and calls.count("recvfrom(") == 3
+    assert calls.count("MSG_TRUNC") == 3 and calls.count("MSG_NOSIGNAL") == 3
+    opened = re.findall(r"\b(?:socket|timerfd_create)\(.*\) += (\d+)$", calls, re.M)
+    closed = re.findall(r"\bclose\((\d+)\) += 0$", calls, re.M)
+    assert len(opened) == 3 and sorted(opened) == sorted(closed), (opened, closed)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--stream", required=True, type=Path)
@@ -191,11 +264,14 @@ def main():
     args = parser.parse_args()
     tools = tool_env()
     if args.zero:
-        command([args.zero, "check", NETWORK / "loopback.c100", "--json"])
+        for name in ("loopback.c100", "datagrams.c100"):
+            command([args.zero, "check", NETWORK / name, "--json"])
     refusals(args.stream)
     app = command([args.stream, MODE], BUNDLE)
     assert b"define internal i64 @c100_import_linux_listen" in app
     assert b"define i32 @main(" not in app and b"declare i64 @c100_import_" not in app
+    packets = command([args.stream, MODE], PACKETS)
+    datagrams = command([args.stream, MODE], DATAGRAMS)
     resources = command([args.stream, MODE], RESOURCES)
     bounds = command([args.stream, MODE], READ + b"i64 n=linux_read(1,view_mut(a,0,2)); return 0;}")
     scripted = command([args.stream, "--modules"], SCRIPTED)
@@ -210,11 +286,15 @@ def main():
             assert command([build("bounds", bounds)], status=101).startswith(b"T0006")
             run(build("scripted", scripted))
             run(build("resources", resources))
+            run(build("messages", datagrams))
+            udp = build("udp", packets)
+            run(udp)
             exe = build("loopback", app)
             exercise(folder, exe)
             if args.trace:
                 trace(folder, exe)
-    print("Checked C100 loopback, read-only grant, deadlines and cancellation at O0 and O2")
+                trace_packets(folder, udp)
+    print("Checked C100 TCP and UDP loopback, read-only grant, deadlines and cancellation at O0 and O2")
 
 
 if __name__ == "__main__":

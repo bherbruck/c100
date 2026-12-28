@@ -37,6 +37,12 @@ exchange and cleanup succeeded, 1 means the exchange failed, and 2 means
 the launch arguments or file were rejected before the application ran.
 Checked traps still exit 101.
 
+To run the [UDP example](../examples/network/datagrams.c100), substitute
+`examples/network/datagrams.c100` for the root source in the bundle,
+keeping the same dependencies and mode. Run it without a file argument.
+The client sends a request and an empty datagram. The server receives
+two messages and replies with one uppercase frame.
+
 ## Authority and checks
 
 This is a synchronous stream mode. Use the exact private `#extern_c`
@@ -69,17 +75,20 @@ with their sign reversed. These include `-9` for a bad key or kind,
 | `linux_connect(listener)` | Start a nonblocking connection to this live listener and return a stream key. |
 | `linux_connected(stream)` | After write readiness, check SO_ERROR and getpeername. Success is 0. |
 | `linux_accept(listener)` | Return a stream key for a 127.0.0.1 peer or `-11` when the queue is empty. |
+| `linux_datagram()` | Bind a nonblocking IPv4 UDP socket to 127.0.0.1 on a kernel-selected port and return a datagram key. |
+| `linux_send(local, peer, buffer)` | Send one byte view from a UDP key to a live UDP peer key. Return bytes sent. |
+| `linux_recv(local, peer, buffer)` | Receive one datagram from the expected UDP endpoint into a mutable byte view. Return bytes received. |
 | `linux_file()` | Consume the sole read-only launch grant. Absent or already consumed returns `-13`. |
 | `linux_clock()` | Return monotonic time in milliseconds. |
 | `linux_timer(ms)` | Arm a one-shot monotonic cancellation timer for 1 through 60,000 ms and return its key. |
-| `linux_wait(key, timer, direction, ms)` | Poll a listener, stream or file for reading (0), or a stream for writing (1). Pass timer 0 to disable cancellation. |
+| `linux_wait(key, timer, direction, ms)` | Poll listeners and files for reading (0), or TCP and UDP sockets for reading (0) or writing (1). Pass timer 0 to disable cancellation. |
 | `linux_read(key, buffer)` | Read a stream or granted file into a mutable byte view. Return bytes read or 0 at EOF. |
 | `linux_write(stream, buffer)` | Send a byte view with MSG_NOSIGNAL and return the actual byte count. |
 | `linux_shutdown(stream)` | Half-close the write direction. Success is 0. |
 | `linux_close(key)` | Retire any live resource. Success is 0. |
 
-A single read or write takes 1 through 65,536 bytes. A wait accepts 0
-through 60,000 ms and returns 0 on readiness, including hangup or error.
+`linux_read` and `linux_write` take 1 through 65,536 bytes. A wait accepts
+0 through 60,000 ms and returns 0 on readiness, including hangup or error.
 Check the next operation for the outcome. An empty zero-time poll returns
 `-11` and a positive wait that times out returns `-110`.
 An expired timer returns `-125` even when data is ready in the same poll.
@@ -93,11 +102,28 @@ return the completed prefix count even on failure. The example limits
 writes to two bytes per call, checks that a timed cancellation leaves
 queued data intact and verifies EOF with an untouched sentinel byte.
 
+## Datagram boundaries
+
+The UDP operations require two live datagram keys, even for a zero-length
+view. Invalid keys return `-9` before touching the queue. The kernel supplies
+the peer address from its bound socket. The receiver checks the source
+family, IPv4 address and port against that endpoint. This compares addresses
+only. A port may be reused after its original socket closes.
+
+One send transmits one message. An empty message returns 0 and is distinct
+from an empty queue (`-11`). The IPv4 binding rejects views over 65,507 bytes
+with `-90`. Language limits on array and view sizes still apply. A wrong
+sender (`-13`) or message too large for the receive view (`-90`) consumes
+one datagram and leaves the entire destination unchanged. The compiler
+discards the staged bytes on failure. On success only the received prefix
+changes. The example uses the same absolute deadlines and timer checks
+as the stream helpers. Cancellation at the wait leaves queued data intact.
+
 ## Limits and verification
 
 Loopback confines addresses but does not authenticate peers. Other local
 processes can connect to the listener. This mode has no arbitrary remote
-connections, DNS, UDP, TLS or filesystem writes. Use a trusted launch path.
+connections, DNS, TLS or filesystem writes. Use a trusted launch path.
 The final path component must be a regular file and cannot be a symlink.
 Parent directory traversal uses normal Linux path resolution. Even a
 nonblocking regular file read may block on storage. The deadline does
@@ -108,4 +134,5 @@ Run the [regression suite](../tools/test_seed_platform.py) with
 Add `--trace` for a syscall audit with strace and `--zero build/c100`
 to cross-check the source with stage zero. It tests both LLC optimization
 levels 0 and 2, invalid signatures and grants, borrow and bounds checks,
-a low descriptor limit, and scripted short writes and partial failures.
+a low descriptor limit, scripted short writes, partial failures, empty
+datagrams, truncation and unexpected senders.
