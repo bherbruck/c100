@@ -2436,12 +2436,19 @@ The standalone driver checks a synchronous `i32 main()` in `main.c100`
 but executes only the selected pure function. It ignores test files
 and project hooks. It snapshots the entry, pins and any required proofs,
 then checks those files and the imports again before publishing a result.
-An observed change during evaluation suppresses the report and exits 2.
-Use stable trusted directories throughout. This check cannot prevent edits
-after the last comparison. As with guarded file commands, project mode
-also needs scratch space and the shell utilities for temporary directories,
-copying, comparing, printing and cleanup. File mode accepts `--root`.
-In project mode the project itself supplies the root.
+Project fuzz and replay also use GNU `stat` to check the identities,
+sizes and timestamps of the launcher, planner, compiler, entry, lock,
+proofs and any prior case. These checks run again after reading a case
+and before publishing the result. A stale dependency lock at startup
+exits 1. A detected input change during the campaign suppresses the report
+and exits 2. Use stable trusted directories throughout. Changes after the
+last comparison can escape detection.
+
+As with guarded file commands, project mode also needs scratch space
+and the shell utilities for temporary directories, copying, comparing,
+printing and cleanup. File mode accepts `--root`. In project mode the
+project itself supplies the root. Prefix relative paths starting with
+`--` with `./` so they are unambiguous option values.
 
 For a small domain, create a source file and check every input pair.
 

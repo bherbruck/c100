@@ -2048,8 +2048,43 @@ esac
 case_words() {
     "$bin/c100-plan" --editor-symbols < "$1"
 }
+# Remember the exact installed participants, entry, pin and original
+# evidence and case paths. This catches a replacement even if the new
+# file has identical bytes. Imported source bytes are checked by the VM
+# against the private dependency lock.
+campaign_identity() {
+    remaining=$campaign_actions
+    count=$#
+    set -- "$@" "$bin/c100" "$bin/c100-plan" "$bin/c100-ir" "$campaign_source"
+    if [ -n "$campaign_pin" ]; then set -- "$@" "$campaign_pin"; fi
+    while [ "$remaining" != "${remaining#47 }" ]; do
+        read -r prefix namearg certarg remaining <<EOF
+$remaining
+EOF
+        pick "$certarg" "$@"
+        set -- "$@" "$selected"
+    done
+    if [ "${remaining##* }" != 0 ]; then
+        pick "${remaining##* }" "$@"
+        set -- "$@" "$selected"
+    fi
+    shift "$count"
+    LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$@"
+}
+campaign_fresh() {
+    [ "$project" = 61 ] || return 0
+    current=$(campaign_identity "$@") && [ "$current" = "$campaign_before" ] ||
+        fail 'project campaign inputs changed'
+    if [ -n "$out" ]; then
+        [ ! -e "$out" ] && [ ! -L "$out" ] || fail 'case already exists'
+    fi
+}
 campaign_source=${source:-}
 campaign_pin=$pin
+if [ "$project" = 61 ] && { [ "${1:-}" = fuzz ] || [ "${1:-}" = replay ]; }; then
+    campaign_actions=$actions
+    campaign_before=$(campaign_identity "$@") || fail 'invalid project campaign input'
+fi
 if [ -n "$native_cache" ]; then
     cache_source=$source
     cache_pin=$pin
@@ -2134,10 +2169,17 @@ EOF
             if [ "$priorarg" != 0 ]; then
                 pick "$priorarg" "$@"; prior=$selected
                 [ -f "$prior" ] && [ ! -L "$prior" ] || fail 'invalid saved case'
+                # A previously stale dependency lock is a source rejection.
+                # Changes across the subsequent witness read are a failed
+                # snapshot and must never produce a campaign report.
+                if [ "$project" = 61 ] && [ -n "$campaign_pin" ]; then
+                    compile --check-project-locked
+                fi
                 size=$(wc -c < "$prior")
                 [ "$size" -lt 65536 ] || fail 'oversized saved case'
                 cp -P -- "$prior" "$work/input" || fail 'cannot snapshot case'
                 [ -f "$work/input" ] && [ ! -L "$work/input" ] || fail 'unsafe case snapshot'
+                campaign_fresh "$@"
                 words=$(case_words "$work/input") || fail 'invalid saved case'
                 read -r recorded allowance words <<EOF
 $words
@@ -2157,9 +2199,15 @@ EOF
             if [ "$flags" = 0 ]; then flags=; fi
             compile --eval-project-locked "$target" --fuzz $entry "$runs" "$seed" "$fuel" $flags $words \
                 > "$work/report" || status=$?
-            [ "$status" -le 1 ] || exit "$status"
+            if [ "$status" -gt 1 ]; then
+                if [ "$project" = 61 ]; then fail 'invalid project campaign or stale case'; fi
+                exit "$status"
+            fi
             if [ ! -s "$work/report" ]; then
                 [ "$status" != 0 ] || fail 'missing campaign report'
+                if [ "$project" = 61 ] && [ -n "$prior" ]; then
+                    compile --check-project-locked || fail 'project dependencies changed'
+                fi
                 exit "$status"
             fi
             [ -f "$campaign_source" ] && [ ! -L "$campaign_source" ] &&
@@ -2181,6 +2229,8 @@ EOF
                     cmp -s -- "$work/guard.$certarg" "$selected" || fail 'project evidence changed'
             done
             compile --check-project-locked || fail 'project dependencies changed'
+            report=$work/report
+            saved=-
             if [ -n "$out" ]; then
                 {
                     IFS= read -r saved || fail 'incomplete case'
@@ -2191,12 +2241,14 @@ EOF
                     [ "$status" = 1 ] || fail 'unexpected failure case'
                     printf '%s\n' "$saved" > "$work/case"
                     case_words "$work/case" > /dev/null || fail 'invalid generated case'
-                    ln -T -- "$work/case" "$out" || fail 'cannot publish case'
                 fi
-                cat "$work/json" || fail 'cannot write report'
-            else
-                cat "$work/report" || fail 'cannot write report'
+                report=$work/json
             fi
+            campaign_fresh "$@"
+            if [ "$saved" != - ]; then
+                ln -T -- "$work/case" "$out" || fail 'cannot publish case'
+            fi
+            cat "$report" || fail 'cannot write report'
             exit "$status"
         fi
         if [ "$op" = 49 ]; then set -- "$3" --fuzz "$runs" "$seed" "$fuel"
