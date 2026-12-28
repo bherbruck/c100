@@ -2855,7 +2855,7 @@ def project_bench_commands(folder):
     root.mkdir()
     pins.mkdir()
     tools.mkdir()
-    for tool in ("cat", "cmp", "cp", "mktemp", "rm"):
+    for tool in ("cat", "cmp", "cp", "dd", "mktemp", "rm"):
         (tools / tool).symlink_to(shutil.which(tool))
     env = dict(PATH=str(tools), TMPDIR=str(folder), C100_LLC="/missing", C100_LD="/missing")
     src = root / "main.c100"
@@ -2954,6 +2954,68 @@ def project_bench_commands(folder):
     shadow.mkdir()
     shutil.copy2(folder / "std/math.c100", shadow)
     run(*wide, failure=True)
+    # Supply a proof for a separate entry function. Both versions still
+    # call the same imported helper. No semantic cache hit can skip replay.
+    src.write_bytes(base + b"#pure u32 midpoint(u32 a,u32 b) #requires(a<=b) "
+                    b"#ensures(a<=result && result<=b){return a+(b-a)/2;}")
+    proof = pins / 'reviewed "$ proof'
+    subprocess.run([cli, "prove", src, "--certify", "midpoint", "-o", proof], check=True, timeout=20)
+    original = proof.read_bytes()
+    rule = "ordered-quotient-v1"
+    guard = ("--require-cert", "midpoint@" + rule, proof)
+    for backend in ((), native):
+        row = run(*guard, *locked, *edit, *backend, *counts, *call)
+        assert row["project"] == dict(entry="main.c100", locked=True,
+                                      requirements=[dict(function="midpoint", evidence="supplied",
+                                                         requiredRule=rule)],
+                                      result_bits=["000000000000002a", "000000000000002c"])
+        totals = row["totals"]
+        assert totals["certificate_replays"] == 2 and totals["semantic_checked"] == 10
+        assert totals["semantic_reused"] == totals["ir_reused"] == totals["proof_reused"] == 0
+        assert row["results"] == [42, 44] and row["reused"] == [0, 0]
+        if backend:
+            assert totals["native_emitted"] == 2 and totals["native_reused"] == 8
+        # Both quotients are legal. Only the original satisfies this proof.
+        run(*locked, "--replace", ")/2", ")/3", *backend, *guard, *counts, *call, failure=True)
+    guarded = src.read_bytes()
+    src.write_bytes(guarded + b"async i32 later(){await yield_now();return go(39);}")
+    row = run(*edit, *counts, "--require-cert", "midpoint", proof, "--call", "later")
+    assert row["results"] == [42, 44] and row["totals"]["certificate_replays"] == 2
+    assert row["project"]["requirements"] == [dict(function="midpoint", evidence="supplied")]
+    assert not row["project"]["locked"]
+    src.write_bytes(guarded)
+    for name in ("midpoint@branch-selection-v1", "midpoint@unknown", "inc", "go"):
+        run(*edit, "--require-cert", name, proof, *counts, *call, failure=True)
+    run(*guard, *edit, *guard, *counts, *call, failure=True)
+    run(*guard, *counts, *call, failure=True)
+    run(*guard, *edit, *counts, *call, *guard, failure=True)
+    for invalid in (original[:-1], b"", original+b"x"*8192):
+        proof.write_bytes(invalid)
+        run(*edit, *guard, *counts, *call, failure=True)
+    proof.unlink()
+    run(*guard, *edit, *counts, *call, failure=True)
+    proof.symlink_to(pin)
+    run(*guard, *edit, *counts, *call, failure=True)
+    proof.unlink()
+    os.mkfifo(proof)
+    run(*guard, *edit, *counts, *call, failure=True)
+    proof.unlink()
+    proof.write_bytes(original)
+    # An exact selector includes the entire policy argument. A different
+    # byte set of the same size must fail even with the original proof.
+    (root / "digits.c100").write_text("module digits; pub bool digit(u8 n){return n>=48 && n<=57;}")
+    src.write_text("module app; import digits; bool accepts(u8 c){return digits.digit(c)||c==65;}"
+                   "i32 decode(u8 c){if(accepts(c)){return 1;}return 0;} i32 main(){return 0;}")
+    evidence = pins / "digits.proof"
+    subprocess.run([cli, "prove", src, "--certify", "accepts", "-o", evidence], check=True, timeout=20)
+    masks = [f"{sum(1 << n for n in [*range(48, 58), extra]):064x}" for extra in (65, 66)]
+    rules = ["byte-predicate-v1=" + m for m in masks]
+    patch = ("--replace", "return 1;", "return 2;", *counts, "--call", "decode", "65")
+    row = run("--require-cert", "accepts@" + rules[0], evidence, *patch)
+    assert row["project"]["requirements"] == [
+        dict(function="accepts", evidence="supplied", requiredRule=rules[0])]
+    assert row["results"] == [1, 2] and row["totals"]["certificate_replays"] == 2
+    run("--require-cert", "accepts@" + rules[1], evidence, *patch, failure=True)
     src.write_bytes(base)
     # Simulate a concurrent save after the final sample but before
     # publication. Every kind of stale input invalidates the whole report.
@@ -2964,14 +3026,17 @@ def project_bench_commands(folder):
         stream.write_text('#!/bin/sh\n"$0.saved" "$@" || exit $?\n'
                           'case "$1" in --bench-project*) printf " " >> "$BENCH_EDIT" ;; esac\n')
         stream.chmod(0o700)
-        for path in (src, leaf, pin):
+        for path in (src, leaf, pin, proof):
+            if path == proof:
+                src.write_bytes(guarded)
             original = path.read_bytes()
-            run(*edit, *locked, *counts, *call, failure=True, change=path)
+            options = guard if path == proof else ()
+            run(*edit, *locked, *options, *counts, *call, failure=True, change=path)
             assert path.read_bytes() == original + b" "
             path.write_bytes(original)
     finally:
         saved.replace(stream)
-    print("Standalone project bench passed VM/native edits, graph locks, result bits and stale input checks")
+    print("Standalone project bench passed VM/native edits, certificate replay, locks, result bits and stale inputs")
 
 
 def bench_commands(folder):

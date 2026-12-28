@@ -955,8 +955,8 @@ The public command requires a distinct edit.
 
 The shell adapter uses `cp`, `cat`, `mktemp` and `rm`. The compiler uses
 Linux CLOCK_MONOTONIC and getrusage. No external timer, language runtime
-or code generation tool is required for the interpreter. Campaigns requiring
-certificates remain unsupported.
+or code generation tool is required for the interpreter. Certificate guards
+are available for [project benchmarks](#require-a-certificate-during-project-benchmarks).
 
 ### Time edits to a project entry
 
@@ -993,7 +993,7 @@ These checks do not provide filesystem isolation or detect a transient
 change restored between checks.
 
 The JSON `project` object includes `entry`, `locked` (whether the caller
-supplied the pin directory), an empty `requirements` list and
+supplied the pin directory), a `requirements` list (empty by default) and
 `result_bits` for the original and edited calls. Each hexadecimal value
 uses the declared result width, zero extended to 64 bits. For example,
 `i32` −1 is `00000000ffffffff`. Both cold native results must also
@@ -1003,10 +1003,49 @@ value with their own cold result.
 
 Project `snapshot` time includes opening the physical entry and the
 private entry overlay. Dependency reads, lexing of imports and lock
-verification are included in `declarations`. Both engines can reuse
+verification are included in `declarations`. Both unguarded engines can reuse
 [unchanged scalar bodies](#reuse-scalar-bodies-across-imports).
 Native code has a separate reuse check. Lock preparation, final
 validation and report publication are outside the timed intervals.
+
+### Require a certificate during project benchmarks
+
+Use one `--require-cert NAME[@RULE] CERT` before or after the replacement
+pair and before `--call`. This example uses a fresh directory and the
+[shipped midpoint](../examples/midpoint.c100). Both caller revisions
+satisfy the same claim.
+
+```sh
+mkdir quotient
+cp examples/midpoint.c100 quotient/main.c100
+"$C100_HOME/bin/c100" prove quotient/main.c100 --certify midpoint -o midpoint.cert
+"$C100_HOME/bin/c100" bench --project quotient \
+    --require-cert midpoint@ordered-quotient-v1 midpoint.cert \
+    --replace '40, 44) == 42' '42, 44) == 43' --samples 5 --warmup 1 --call main
+```
+
+The selector identifies a function declared in the entry. The called
+function can be different. Both VM and native benchmarks replay the
+same supplied bytes against the current graph on each cold check, warmup
+and timed reload. The VM also supports an asynchronous call. A guard
+forces full semantic checking before replay. Native code can still be
+reused after a successful replay. Changing the divisor with
+`--replace ' / 2;' ' / 4;'` invalidates this certificate and aborts the
+run with exit 2 and no timing report.
+
+The launcher uses `dd` to take a bounded private copy and compares a
+second read with the copy before printing results. Evidence must be a
+regular file of at most 8192 bytes. Missing, oversized, symlinked, stale or
+incompatible evidence aborts the run. As with lock checks, a transient
+external change restored between reads is outside this guarantee.
+
+The project report includes one `requirements` object with `function`,
+`evidence` set to `supplied` and, when specified, `requiredRule` including
+any policy parameters. It omits the artifact path and proof contents.
+`totals.certificate_replays` counts measured samples only. The `snapshot`
+phase includes loading the private proof and `finish` includes replay.
+Generating a certificate during measurement and combining several
+requirements are outside this standalone benchmark profile.
 
 ### Measure native patches
 
