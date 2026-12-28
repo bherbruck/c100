@@ -34,7 +34,7 @@ verifier still checks mandatory proof expressions.
 Direct compilation also handles nominal enums, thin function pointers,
 fixed arrays of integers, floats, Booleans, enums or records, and borrowed
 views. A record can contain inline arrays, including arrays of records
-with their own array fields. The checker allows 512 logical cells
+with their own array fields. The checker allows 1,023 logical cells
 per record and 256 per fixed array. Each byte counts as one logical
 cell. A full byte array can share a record with other fields. The
 checker still charges every copied cell against the function's

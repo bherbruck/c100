@@ -26,7 +26,7 @@ alternative. Constructing, copying and changing a field need no allocation.
 
 The record layout pass visits both alternatives before emitting the containing
 type. A path through a record's fields may contain up to 32 records and tags
-combined. Inline arrays contribute their element's depth. The 512-cell record
+combined. Inline arrays contribute their element's depth. The 1,023-cell record
 limit charges one cell for the discriminant and the larger alternative's size
 for the payload. A repeated layout is checked at every use, including when an
 earlier declaration already computed its size. Cycles through either alternative

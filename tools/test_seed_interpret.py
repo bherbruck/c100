@@ -783,7 +783,7 @@ def wide_frames(folder, exe):
             path.write_text(source.replace("second[253]=42", "second[253]=43"))
             assert request("reload 1")["revision"] == 2
             assert request("call main")["value"] == 43
-            path.write_text(source.replace("second;", "second;u32[3] extra;"))
+            path.write_text(source.replace("second;", "second;u32[256] a;u32[256] b;u32[2] c;"))
             failure = request("reload 2")
             assert not failure["ok"] and failure["diagnostics"][0]["code"] == "E0200"
             assert request("call main")["value"] == 43

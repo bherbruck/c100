@@ -42,7 +42,7 @@ by field from one evaluation, preserving pointer type and slice length.
 The seed emits declarations in dependency order. Record, tagged union
 and callback dependencies share a maximum height of 32. Cycles are
 rejected, including a callback taking a record containing that callback.
-Each callback occupies one cell. A record can hold 512 cells in total
+Each callback occupies one cell. A record can hold 1,023 cells in total
 and a fixed array can hold 256. Signature dependencies count toward
 depth even though the function body occupies no space in the record.
 
