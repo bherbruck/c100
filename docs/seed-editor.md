@@ -216,10 +216,10 @@ or request ID. JSON nesting is bounded at 64 and token count at 262,143.
 A batch may contain up to 1,024 changes with at most 64 MiB of cumulative
 pre-edit snapshots. A malformed JSON payload consumes one known-length
 frame. Invalid framing stops the server with status 2. Navigation accepts
-a compiler table up to 4 MiB and declaration names up to 4,096 bytes.
+a compiler table up to 8 MiB and declaration names up to 4,096 bytes.
 Function hovers accept up to 65,536 source bytes for the signature and
 adjacent documentation. Excess returns a request error with no partial
-hover. Responses including the dependency snapshot are capped at 8 MiB.
+hover. Responses including the dependency snapshot are capped at 12 MiB.
 Outlines and reference lists stop with an error if another item is
 needed after the response has passed 900,000 bytes.
 

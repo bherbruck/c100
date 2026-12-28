@@ -273,11 +273,14 @@ def services(folder, compiler):
 def high_tokens(folder, compiler, level, tools):
     # Empty scopes exercise the whole token table without exhausting the
     # independent temporary, instruction, or stack bounds.
-    before = b"module large; void fill(){" + b"{}" * 140000 + b"} "
+    before = b"module large; void fill(){" + b"{}" * 261700 + b"} "
     after = b"""
 enum State{Off,On};
 struct Item{i32 n;};
 type Items=Item[2];
+type Huge=Item[256];
+void replace(mut Huge* p){(*p)[255].n=40;}
+i32 read(Huge* p){return (*p)[255].n;}
 type Flags=State[2];
 type Fn=fn(i32 x)->i32;
 i32 add(i32 x){return x+2;}
@@ -293,15 +296,38 @@ i32 main(){
     free(q);
     #check(flags[0]==State.On);
     Fn f=add;
-    return f(items[0].n);
+    Fn[2] callbacks=[f,f];
+    own Huge* all=alloc([ITEMS]);
+    replace(&mut *all);
+    i32 x=read(&*all);
+    free(all);
+    #check(x==items[0].n);
+    return callbacks[1](x);
 }
-"""
+""".replace(b"ITEMS", b",".join([b"a"]*256))
     data = before + after
     assert not command([compiler, "--check"], data)
     assert command([compiler, "--interpret"], data) == b"42\n"
     ir = command([compiler, "--print-result"], data)
     _, exe = compile_module(folder, "large", ir, level, tools)
     assert command([exe]) == b"42\n"
+    # At the top of the type bands a shorter array must still be distinct.
+    wrong = data.replace(b"read(Huge*", b"read(Items*")
+    assert command([compiler, "--check"], wrong, 1).startswith(b"E0400 ")
+    # Late task and join handles retain the originating declaration.
+    task = before + (ROOT / "examples/cancel.c100").read_bytes().split(b";", 1)[1]
+    ir = command([compiler, "--async", "race", "--input-hex", "2a", "--print-result"], task)
+    _, exe = compile_module(folder, "large-async", ir, level, tools)
+    assert command([exe]) == b"42\n"
+    # Certificate and navigation metadata also index late declarations.
+    late = before + (ROOT / "examples/midpoint.c100").read_bytes().split(b";", 1)[1]
+    report = json.loads(command([compiler, "--certificate-coverage"], late))
+    assert [row["function"] for row in report["functions"] if row["ok"]] == ["midpoint"]
+    nav = command([compiler, "--navigation"], late)
+    use = late.rindex(b"midpoint")
+    offsets = (use, use+8, late.index(b"midpoint"), 0)
+    link = b"\0" + b"".join(i.to_bytes(3, "little") for i in offsets)
+    assert nav.startswith(b"NAV\2") and link in nav
     # A candidate with a late bad return cannot overwrite the prior image.
     path = folder / "large.c100"
     data = before + b"i32 add(i32 x){return x+2;} i32 main(){return add(40);}"
@@ -309,13 +335,17 @@ i32 main(){
     with subprocess.Popen([compiler, "--live", path], env={"PATH": ""},
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         assert json.loads(proc.stdout.readline())["ok"]
+        path.write_bytes(data.replace(b"return x+2;", b"return x+3;"))
+        proc.stdin.write(b"reload 1\n")
+        proc.stdin.flush()
+        assert json.loads(proc.stdout.readline())["ok"]
         path.write_bytes(data.replace(b"return x+2;", b"return true;"))
-        output, _ = proc.communicate(b"reload 1\ncall main\n", timeout=30)
+        output, _ = proc.communicate(b"reload 2\ncall main\n", timeout=30)
         rejected, result = map(json.loads, output.splitlines())
         assert proc.returncode == 0 and not rejected["ok"], rejected
-        assert rejected["revision"] == 1 and result["value"] == 42, result
-    data = b"module large; i32 main(){" + b"{}"*143992 + b"return -42;}"
-    assert command([compiler, "--tokens"], data).count(b"\n") == 287997
+        assert rejected["revision"] == 2 and result["value"] == 43, result
+    data = b"module large; i32 main(){" + b"{}"*262136 + b"return -42;}"
+    assert command([compiler, "--tokens"], data).count(b"\n") == 524285
     assert not command([compiler, "--check"], data)
     full = data + b";"
     expected = f"E0100 at [{len(data)},{len(full)})\n".encode()
