@@ -1,0 +1,86 @@
+# Production readiness
+
+C100 is in development. Passing a bootstrap or an individual milestone
+does not establish production readiness. The open design decisions are
+tracked in [issue #5](https://github.com/bherbruck/c100/issues/5).
+The [draft language](../spec/language.md) and the three addenda remain
+the source of detailed requirements.
+
+## Numerical semantics and verification
+
+Track each acceptance test in the [proof checklist](certificates.md)
+and [rule matrix](certificate-coverage.md).
+
+- [x] P0. Report versioned obligation coverage, unsupported sites, unknown
+  outcomes and omissions. Keep existing guard and verifier outcomes intact.
+- [x] P1. Independently replay integer midpoint arithmetic and range claims.
+  Reject changes to the premise, conclusion, coefficients or dependencies.
+- [ ] P2. Record acceptance of [the numerical profile](../spec/C100-Addendum-003.md#2-numerical-profile)
+  before enabling native floating point. Check binary32 and binary64,
+  decimal conversions, explicit fused operations, subnormal results,
+  signed zeros, infinities and NaNs against the independent evaluator,
+  interpreter and native code at both optimization levels.
+- [ ] P3. Bind exact rounding and rational bounds to typed source operations.
+  Certify the product example and replay both the tight-bound failure
+  and increment counterexample. Reject nonfinite conversion to real values.
+  The [integer encoding exercises](rounding.md) are preliminary evidence.
+- [ ] P4. Extend existing proof libraries, dependency invalidation and
+  [live replay](live-certificates.md) to the accepted numerical domains.
+  Measure construction and replay separately. Reject stale publication.
+- [ ] P5. Maintain the rule matrix as domains expand, include positive
+  and adversarial tests for each family, and identify all unproved claims.
+
+## Full self-hosting and C100 tools
+
+- [ ] Compare the development compiler and self-hosted stages on the
+  same full positive and negative corpus, including diagnostics and spans,
+  ownership, effects, tasks, numerical semantics, generics, callable layouts,
+  verification and native behavior. The [seed](../compiler/README.md)
+  currently implements a subset.
+- [ ] Move the remaining frontend, checked IR, backend, live compiler and
+  [tooling](tooling.md) paths into C100, with audited platform interfaces.
+  Test from committed source and the distribution without Make or Python.
+  Retain independent validation, compare stage 2 and 3 binaries and require
+  token, generated C and optimized IR agreement.
+- [ ] Preserve project locks, artifact identity and atomic replacement
+  under failure and concurrency. Compare clean checks with incremental
+  edits and shared sessions. Track real compiler edits through diagnostics
+  and first execution, with memory, cold cost, median, P95 and reuse counts.
+
+## C interoperability
+
+- [ ] Check imports and exports against explicit C declarations and
+  generated headers. Test signed and unsigned widths, views, record
+  layout, calling conventions and incompatible signatures on each target.
+  The [bootstrap adapters](ffi.md) cover specific trusted services.
+- [ ] Bound callback lifetimes, model effects and ownership transfer,
+  and handle stale callbacks, traps and errors without unwinding through C.
+  Keep ordinary builds free of implicit host calls.
+
+## Parallel execution and production networking
+
+- [ ] Execute work simultaneously under a checked transfer and sharing
+  model. Test bounded workers, synchronization, joins, cancellation,
+  failure cleanup, deterministic replay and live-generation lifetime.
+  The [cooperative executor](tasks.md) is single-threaded.
+- [ ] Require explicit network capabilities. Test nonblocking connections,
+  partial reads and writes, timeouts, backpressure, cancellation, orderly
+  and abrupt disconnects and resource exhaustion. Cover both loopback
+  and deterministic scripted execution. Keep ordinary tests offline.
+- [ ] Record supported protocols, targets and provider versions, including
+  any TLS dependency and certificate validation policy. The current
+  [protocol codecs](../std/README.md) operate on supplied bytes.
+
+## Release evidence
+
+- [ ] Keep [#3](https://github.com/bherbruck/c100/issues/3) and
+  [#4](https://github.com/bherbruck/c100/issues/4) in the regression suite.
+  Compare optimized C, combined and split kernels, threshold cases and
+  tiny calls. Report compile cost, text size, undefined symbols and
+  remaining gaps against 2×. Preserve traps, spans, rollback, scratch,
+  depth, aliasing and ABI. See [measurements](../bench/combined-results.md)
+  and [short-call costs](../bench/buffer-validation.md).
+- [ ] For each supported target, publish reproducible build instructions,
+  negative and differential results, sanitizer coverage, extracted-package
+  tests and limitations. Resolve outstanding production blockers and
+  document the release licensing decision.

@@ -65,7 +65,7 @@ build/c100 rebuild
 build/c100 rebuild
 build/c100 rebuild --sanitize
 ASAN_OPTIONS=detect_leaks=1 build/c100-sanitize test
-build/c100 bootstrap
+build/c100 bootstrap --verify
 cmp build/stage2 build/stage3
 build/c100 test --stage all
 PATH='' build/c100 test --examples

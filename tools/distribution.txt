@@ -191,6 +191,7 @@
 - docs/0.40.md
 - docs/0.41.md
 - docs/0.42.md
+- docs/0.43.md
 - docs/0.5.md
 - docs/0.6.md
 - docs/0.7.md
@@ -239,8 +240,10 @@
 - docs/position.md
 - docs/predicate-certificate.md
 - docs/prefix-certificate.md
+- docs/production.md
 - docs/proof-cache.md
 - docs/proof-inventory.md
+- docs/rational-order.md
 - docs/read-certificate.md
 - docs/rebuild.md
 - docs/roadmap.md
@@ -254,6 +257,7 @@
 - docs/seed-json.md
 - docs/seed-lambdas.md
 - docs/seed-ownership.md
+- docs/seed-remainders.md
 - docs/seed-transform.md
 - docs/seed-ws.md
 - docs/semantics.md
@@ -262,6 +266,7 @@
 - docs/tooling.md
 - docs/url.md
 - docs/verification.md
+- docs/window-certificate.md
 - docs/write-certificate.md
 - docs/ws.md
 - examples/async.c100
@@ -301,6 +306,7 @@
 - examples/project/support/range.c100
 - examples/project/tests/range.c100
 - examples/quarter.c100
+- examples/ratios.c100
 - examples/regions.c100
 - examples/retry.c100
 - examples/seed_arrays.c100
@@ -346,9 +352,11 @@
 - std/math.c100
 - std/mem.c100
 - std/position.c100
+- std/proof.c100
 - std/search.c100
 - std/slice.c100
 - std/stream.c100
+- std/test.c100
 - std/text.c100
 - std/url.c100
 - std/utf8.c100
@@ -442,6 +450,7 @@
 - tools/test_csv.py
 - tools/test_decimal.py
 - tools/test_derive_jobs.py
+- tools/test_developer.py
 - tools/test_discovery.py
 - tools/test_dist.py
 - tools/test_doc.py
@@ -521,6 +530,7 @@
 - tools/test_seed_assert.py
 - tools/test_seed_async.py
 - tools/test_seed_async_callbacks.py
+- tools/test_seed_async_expressions.py
 - tools/test_seed_base64.py
 - tools/test_seed_binary.py
 - tools/test_seed_borrowed.py
@@ -551,6 +561,7 @@
 - tools/test_seed_projected_proofs.py
 - tools/test_seed_projected_views.py
 - tools/test_seed_propagation.py
+- tools/test_seed_remainders.py
 - tools/test_seed_sanitize.py
 - tools/test_seed_slice_captures.py
 - tools/test_seed_slices.py
@@ -583,6 +594,7 @@
 - tools/test_utf8.py
 - tools/test_watch.py
 - tools/test_watch_events.c
+- tools/test_window_certificate.py
 - tools/test_write_certificate.py
 - tools/test_ws.py
 - tools/verify_package.c

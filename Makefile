@@ -237,6 +237,7 @@ bootstrap: all
 	python3 tools/test_seed_slice_captures.py
 	python3 tools/test_seed_async.py
 	python3 tools/test_seed_async_callbacks.py
+	python3 tools/test_seed_async_expressions.py
 	python3 tools/test_async_project.py build/c100
 	python3 tools/test_task_fifo.py
 	python3 tools/test_seed_callbacks.py
@@ -246,6 +247,7 @@ bootstrap: all
 	python3 tools/test_seed_library.py
 	python3 tools/test_seed_termination.py
 	python3 tools/test_seed_decreases.py
+	python3 tools/test_seed_remainders.py
 	python3 tools/test_seed_mem.py
 	python3 tools/test_seed_tags.py
 	python3 tools/test_seed_io.py
