@@ -12,6 +12,7 @@ import tempfile
 import test_aarch64 as cross
 import test_reduction as reduction
 import test_transform as abi
+import test_seed_array_native as array_tests
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bench"))
@@ -333,6 +334,161 @@ int test_runner(void) {
 """.replace("EXACT", str(cells))
 
 
+# Use the same by-value arguments, reassignments, temporaries, Boolean
+# and integer arrays and postcondition snapshots as the hosted backend.
+ARRAY_BYTES = array_tests.COPY.replace("Count main()", "i32 bytes_main(slice<u8> src)")
+ARRAY_WIDTHS = array_tests.widths().replace("i32 main()", "i32 bytes_main(slice<u8> src)")
+
+
+def array_bytes_budget(frames):
+    # At most one helper runs inside the caller in these two fixtures.
+    need = frames["bytes_main"] + max((n for key, n in frames.items() if key != "bytes_main"), default=0)
+    return """
+int test_runner(void) {
+    CHECK(check(NULL,0,NEED-1,7,0));
+    CHECK(check(NULL,0,NEED,0,42));
+    return 0;
+}
+""".replace("NEED", str(need))
+
+
+ARRAY_TRANSFORM = """module tables;
+type Block = u8[9];
+i32 f(){auto a=[1,2];return a[0];}
+enum Choice { First, Last };
+Block descend(Block x, i32 n) #requires(x.len == 9) #ensures(result.len == x.len) {
+    if(n==0){x[8]=42;return x;}
+    return descend(x,n-1);
+}
+i32 transform_main(slice<u8> input,slice_mut<u8> output) {
+    output[0]=31;
+    Block x=[8,7,6,5,4,3,2,1,0];
+    u8 mode=input[0];
+    if(mode==1){return cast<i32>(x[18446744073709551615]);}
+    if(mode==2){x[x.len]=1/0;}
+    if(mode==3){return cast<i32>(view(x,2,1).len);}
+    if(mode==4){return cast<i32>(view(x,1,10).len);}
+    if(mode==5){auto unused=[1/0,2].len;return cast<i32>(unused);}
+    if(mode==6){x=[1,2,3,4,5,6,7,8,255+mode];}
+    if(mode==7){return cast<i32>(descend(x,512)[8]);}
+    if(mode==8){return cast<i32>(descend(x,510)[8]);}
+    auto y=x;
+    view_mut(x,1,9)[7]=17;
+    #check(y[8]==0 && x[8]==17 && view(x,9,9).len==0);
+    Choice[2] z=[Choice.Last,Choice.First];
+    #check(z[1]==Choice.First);
+    usize i=0;
+    while(i<4000){
+        Block local=[8,7,6,5,4,3,2,1,0];
+        local[0]=x[8];
+        i=i+1;
+        if(i%2==0){continue;}
+        y[8]=local[0];
+    }
+    output[0]=y[8];
+    return 42;
+}
+"""
+
+
+def array_budget(frames):
+    return """
+int test_runner(void) {
+    const int traps[]={0,6,6,6,6,2,1,11,0};
+    for (uint8_t tag=0; tag<9; ++tag) {
+        size_t need=2+ROOT+(tag<7 ? 0 : 511*CHILD);
+        for (unsigned step=0; step<3; ++step) {
+            size_t limit=step==2 ? CELLS-1 : need-1+step;
+            int32_t result[3]={83,84,85};
+            uint8_t out[3]={23,24,25};
+            scratch[limit]=123456;
+            int trap=checked_run(scratch,limit,&tag,1,out+1,1,result+1);
+            CHECK(trap==(step ? traps[tag] : 7));
+            CHECK(out[0]==23 && out[1]==(trap ? 24 : tag ? 31 : 17) && out[2]==25);
+            CHECK(result[0]==83 && result[1]==(trap ? 84 : 42) && result[2]==85);
+            CHECK(scratch[limit]==123456);
+        }
+    }
+    return 0;
+}
+""".replace("ROOT", str(frames["transform_main"])).replace("CHILD", str(frames["descend"]))
+
+
+def checksum_source():
+    # Compile the actual helpers and both 256-element tables, stopping
+    # before the DEFLATE parser's record payloads and propagation.
+    source = (ROOT/"std/compress.c100").read_text()
+    first = source.index("#pure #terminates\nu32 little(")
+    last = source.index("\n}", source.index("u32 crc32(", first)) + 2
+    return "module checksum;\n" + source[first:last] + """
+i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
+    u32 crc=crc32(src);
+    dst[0]=cast<u8>(crc%256);
+    return cast<i32>(crc/256);
+}
+"""
+
+
+def checksum_budget(frames):
+    need = 10 + sum(frames[key] for key in ("transform_main", "crc32", "exclusive_or", "combine_nibbles"))
+    # CRC-32("123456789") is 0xcbf43926. Empty input has checksum zero.
+    return """
+int test_runner(void) {
+    const uint8_t data[]="123456789";
+    for(unsigned i=0; i<3; ++i) {
+        size_t limit=i==2 ? CELLS-1 : NEED-1+i;
+        uint8_t out=75;
+        int32_t result=-1;
+        scratch[limit]=123456;
+        CHECK(checked_run(scratch,limit,data,9,&out,1,&result)==(i ? 0 : 7));
+        CHECK(out==(i ? 0x26 : 75) && result==(i ? 0xcbf439 : -1));
+        CHECK(scratch[limit]==123456);
+        CHECK(!checked_run(scratch,limit,NULL,0,&out,1,&result));
+        CHECK(out==0 && result==0);
+    }
+    return 0;
+}
+""".replace("NEED", str(need))
+
+
+def checksum_batch():
+    # Timed only on request. Validate all 32 bits on every invocation.
+    return """
+int test_runner(void) {
+    uint8_t data[1024];
+    for(unsigned i=0;i<1024;++i) data[i]=(uint8_t)i;
+#ifdef __aarch64__
+    const unsigned repeats=128;
+#else
+    const unsigned repeats=1024;
+#endif
+    for(unsigned repeat=0;repeat<repeats;++repeat) {
+        uint8_t out=0;
+        int32_t result=-1;
+        CHECK(!checked_run(scratch,CELLS,data,1024,&out,1,&result));
+        CHECK(out==0x26 && result==0xb70b4c);
+    }
+    return 0;
+}
+"""
+
+
+def time_checksum(tmp, arm):
+    from statistics import median
+    from time import perf_counter_ns
+    samples = {"reference": [], "runner": []}
+    for i in range(8):
+        for executable in (reversed(samples) if i % 2 else samples):
+            cmd = [cross.QEMU, tmp/executable] if arm else [tmp/executable]
+            start = perf_counter_ns()
+            run(*cmd)
+            elapsed = perf_counter_ns()-start
+            if i:
+                samples[executable].append(round(elapsed / 1e6, 3))
+    for name, timings in samples.items():
+        print("QEMU AArch64" if arm else "x86-64", name, timings, "median ms", median(timings))
+
+
 def workloads(cases):
     # The C caller and its expected bytes are test fixtures. They are
     # compiled independently of the C100 object, with no target libc.
@@ -595,7 +751,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         tests = tests(frames)
     for arm in (False, True):
         caller(tmp, tests, arm, symbol)
-        if symbol == "c100_run":
+        if symbol == "c100_run" or name in ("arrays", "crc32"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -635,7 +791,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             obj, exe = tmp / "program.o", tmp / "runner"
             run(args.llc, "-relocation-model=pic", "-filetype=obj",
                 "-O=0" if level == "0" else "-O=2", "-o", obj, "-", data=module)
-            if args.cli and name in ("transform", "bytes", "recovery", "packet", "kernels", "combined", "split"):
+            if args.cli and name in ("arrays", "transform", "bytes", "recovery", "packet", "kernels", "combined", "split"):
                 flags = ("--freestanding", "--target",
                          "aarch64-linux-gnu" if arm else "x86_64-pc-linux-gnu")
                 env = dict(os.environ, C100_LD="/missing", C100_LLC="/missing", C100_OPT="/missing")
@@ -678,6 +834,9 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
                 else:
                     abi.invalid_buffers(fn)
                     wrapped_endpoints(fn)
+        if name == "crc32" and args.benchmark_crc32:
+            # runner is the last object linked above (opt + llc O2).
+            time_checksum(tmp, arm)
     print(name, "passed on x86-64 and AArch64 at O0, O2 and opt + O2", flush=True)
 
 
@@ -716,12 +875,29 @@ def reject(stream):
                  entry.replace("_main(", "_main<T>("), entry+"i32 f(){return true;}",
                  "async "+entry, entry+"async i32 worker(){return 0;}",
                  entry+"i32 f(){auto p=alloc(1);free(p);return 0;}",
-                 entry+"f32 f(f32 x){return x;}", entry+"i32 f(){auto a=[1,2];return a[0];}"):
+                 entry+"f32 f(f32 x){return x;}"):
         for mode in ("--transform", "--transform-aarch64"):
             p = subprocess.run([stream, mode], input=("module bad;"+text).encode(),
                                capture_output=True, timeout=10)
             assert p.returncode == 1 and not p.stdout, (mode, text, p)
             assert re.fullmatch(rb"E0[0-9]{3} at \[[0-9]+,[0-9]+\)\n", p.stderr), p.stderr
+
+    # Unsupported representations, bad shapes and conflicting loans
+    # must fail before either object stream can publish any LLVM text.
+    for code, function in (
+        ("E0700", "struct T { i32 n; }; i32 f(T[2] a){return a[0].n;}"),
+        ("E0700", "Option<i32[2]> f(){return Some([1,2]);}"),
+        ("E0700", "i32 f(){auto a=[1,2];auto x=view(a,0,2);return x[0];}"),
+        ("E0400", "i32 f(){auto a=[1,2];a=[1];return a[0];}"),
+        ("E0400", "i32 f(){auto a=[1,2];return a[false];}"),
+        ("E0500", "i32 f(){u8[2] a=[1,2];auto x=view(a,0,2);a[0]=0;return cast<i32>(x[0]);}"),
+        ("E0500", "i32 f(){u8[2] a=[1,2];auto x=view_mut(a,0,2);a[0]=0;return cast<i32>(x[0]);}"),
+    ):
+        for mode in ("--transform", "--transform-aarch64"):
+            text = ("module bad;" + entry + function).encode()
+            p = subprocess.run([stream, mode], input=text, capture_output=True, timeout=10)
+            assert p.returncode == 1 and not p.stdout, (mode, text, p)
+            assert re.fullmatch(code.encode()+rb" at \[[0-9]+,[0-9]+\)\n", p.stderr), p.stderr
 
 
 def main():
@@ -732,14 +908,24 @@ def main():
     parser.add_argument("--llc", default=os.environ.get("C100_LLC", "llc"))
     parser.add_argument("--opt", default=os.environ.get("C100_OPT", "opt"))
     parser.add_argument("--ld", default=os.environ.get("C100_LLD", "ld.lld"))
+    parser.add_argument("--benchmark-crc32", action="store_true",
+                        help="time the 1 KiB CRC-32 workload against stage zero on both targets")
     args = parser.parse_args()
     args.stream = args.stream.resolve(strict=True)
+    if args.benchmark_crc32:
+        with tempfile.TemporaryDirectory(prefix="checksum ") as folder:
+            probe(Path(folder), args, "crc32", checksum_source(), checksum_batch())
+        return
     reject(args.stream)
     retain_checks(args.stream)
     combined = (ROOT/"bench/combined.c100").read_text()
     with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
         tmp = Path(folder)
         local_graph(tmp, args.stream)
+        probe(tmp, args, "arraycopy", ARRAY_BYTES, array_bytes_budget, "c100_run")
+        probe(tmp, args, "arraywidths", ARRAY_WIDTHS, array_bytes_budget, "c100_run")
+        probe(tmp, args, "arrays", ARRAY_TRANSFORM, array_budget)
+        probe(tmp, args, "crc32", checksum_source(), checksum_budget)
         probe(tmp, args, "packet", (ROOT/"examples/packet.c100").read_text(),
               packet_budget, "c100_run")
         probe(tmp, args, "bytes", BYTES, byte_budget, "c100_run")

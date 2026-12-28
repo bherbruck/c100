@@ -203,8 +203,8 @@ above. Both stream flags select the entry from the root declaration.
 A `bytes_main` object exports only `c100_run`. A plain `main` or a
 combination of entry declarations is rejected.
 The direct profile covers integer and Boolean calculations, enums,
-byte slices and views, direct function calls, checked casts, contracts,
-loops and bounded call depth. `Option` and `Result` with scalar payloads
+fixed scalar arrays, byte slices and views, direct function calls, checked
+casts, contracts, loops and bounded call depth. `Option` and `Result` with scalar payloads
 support construction, copies, calls and matching. Nested tags, `?` propagation,
 allocation, pointer operations, other aggregates, floating point, indirect calls,
 workers and tasks are outside this profile. Unsupported operations in
@@ -269,6 +269,56 @@ compilers and check successful reuse of scratch after traps.
 ```sh
 python3 tools/test_seed_transform_native.py --stream bin/c100-ir --zero build/c100
 ```
+
+### Fixed arrays and the CRC-32 workload
+
+A fixed array of integers, Booleans or enum members supports literals,
+indexing, assignment, copies, by-value parameters and returns. The
+[normal array and aggregate limits](seed-native.md) still apply. Only
+byte arrays can become slices in this profile. Bounds apply to the
+complete `usize` index. Assignment checks its destination before
+evaluating the right-hand side. Arguments receive private copies,
+including two uses of the same array in a single call.
+
+The checked frame charges one cell per element, even for packed
+`u8` storage. Forming a view for an index or a slice charges an address
+and a two-cell descriptor. A temporary base also pays for evaluating
+the expression. Reading `.len` charges a full value read even when the
+length folds to a constant. A temporary used only for its length can
+still trap. A failed call leaves the host's output and result unchanged.
+The ABI returns a trap number. Hosted diagnostics also carry a source
+span.
+
+The test extracts the unchanged `crc32` and its three helpers from
+[`std.compress`](../std/compress.c100). Its 256-byte nibble table and
+256-word remainder table exercise packed and full-cell access in one
+loop. The checked frame for `crc32` needs 1,710 cells plus its link on
+both targets. The complete [gunzip entry](seed-transform.md) still
+requires stage zero for record payloads and `?` propagation.
+
+Run the paired timing check after the correctness suite.
+
+```sh
+taskset -c 3 python3 tools/test_seed_transform_native.py \
+    --stream bin/c100-ir --zero build/c100 --benchmark-crc32
+```
+
+Each call checks the complete CRC-32 of the same 1 KiB input, returning
+the low byte in the output and the upper 24 bits in the result. The
+test links the same freestanding caller against both objects. It measures
+wall time per process including startup, alternates order, discards one
+warmup pair and prints all seven measured pairs. Compilation and linking
+are outside the timer. Use an available CPU in place of 3.
+
+| Target | Calls per process | Stage zero O2 median (range), ms | Direct opt O2 + llc O2 median (range), ms |
+| --- | ---: | ---: | ---: |
+| Linux x86-64 | 1,024 | 334.325 (304.944–352.473) | 10.435 (9.630–26.335) |
+| Linux AArch64 on QEMU | 128 | 488.615 (433.041–667.467) | 13.997 (11.590–18.764) |
+
+These measurements used stage zero 0.97, LLVM 19.1.7 and QEMU 10.0.13
+on a shared Xeon Platinum 8573C runner with variable load. QEMU timings
+include emulation and translation. They describe this harness alone
+and cannot predict performance on physical Arm hardware.
 
 ### Checked loop and call shortcuts
 

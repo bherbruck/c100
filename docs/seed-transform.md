@@ -20,8 +20,12 @@ Stages 1–3 accept this file in library check mode. Their executable
 builds still require a hosted `i32 main()`. Stage zero builds the
 [freestanding object](freestanding.md#returning-bytes-to-the-host)
 that exports `c100_transform`. The [direct stream transform](freestanding.md#direct-stream-transforms)
-accepts single-file scalar and byte-slice programs. The imported decoder
-and its aggregate values still require the wider stage-zero profile.
+supports module graphs and [scalar arrays](freestanding.md#fixed-arrays-and-the-crc-32-workload).
+It now compiles the decoder's CRC-32 helpers, including both fixed tables,
+on x86-64 and AArch64. The full project still reports `E0700` at
+`match_length` in `std.compress`. Its `Result<Field, GzipError>` contains
+a record, and the parser also uses `?` propagation. Use the stage-zero
+command above for the complete decoder.
 
 ## Why the count fits
 

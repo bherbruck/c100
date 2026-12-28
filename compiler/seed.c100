@@ -21039,6 +21039,8 @@ void irTransformSignature(i32 s, i32 first, i32 ty, i32 count) {
 
 bool irCoreScalar(i32 k) { return k == BOOL || enumType(k) || integerWidth(k) != 0; }
 i32 irCoreWidth(i32 k, i32 t) {
+    // Logical width never depends on the packed native byte layout.
+    if (arrayType(k) && irCoreScalar(arrayElement(k))) { return arrayLength(k); }
     if (sliceType(k) && element(k) == U8) { return 2; }
     if (tagged(k) && irCoreScalar(successType(k)) &&
         (errorType(k) == 0 || irCoreScalar(errorType(k)))) { return 2; }
@@ -23556,6 +23558,20 @@ i32 irReadItem(i32 address, i32 ty) {
     return v;
 }
 
+// The checked IR forms an array view from its place address and two
+// descriptor cells. A named base needs no value copy. A temporary first
+// evaluates normally, then takes the address of that result. A slice
+// already has a descriptor and gets its usual expression charge.
+i32 irSequenceBase(i32 base, i32 depth) {
+    if (irTransform() && arrayType(valueType(base))) {
+        if (depth > 128) { reject(700,base); }
+        i32 width = irCoreWidth(valueType(base),base);
+        irCoreCharge(3);
+        if (kind(base) == ID) { return irBufferAddress(io_get(LEFT,base)); }
+    }
+    return irExpr(base,depth);
+}
+
 // Evaluate source, lo and hi exactly once in that order. An empty
 // suffix may point one element past the end, but cannot be indexed.
 i32 irView(i32 t, i32 depth) {
@@ -23567,7 +23583,7 @@ i32 irView(i32 t, i32 depth) {
     bool indirect = kind(base) == DEREF && arrayType(k);
     if (kind(base) != ID && !arrayField(base) && !indirect) { reject(700,t); }
     if (!sequence(k) || element(k) != ty) { reject(700,t); }
-    i32 storage = irExpr(base,depth+1);
+    i32 storage = irSequenceBase(base,depth+1);
     i32 lo = irExpr(io_get(RIGHT,t),depth+1);
     i32 hi = irExpr(io_get(TYPE_BINDING,t),depth+1);
     i32 size = irExtent(k,storage);
@@ -23599,7 +23615,7 @@ i32 irIndex(i32 t, i32 depth) {
     if (sliceType(k)) { item = irSliceItem(k); }
     else { item = irItem(k); }
     if (item != valueType(t)) { reject(700,t); }
-    i32 storage = irExpr(base,depth+1);
+    i32 storage = irSequenceBase(base,depth+1);
     i32 index = irExpr(io_get(RIGHT,t),depth+1);
     i32 size = irExtent(k,storage);
     i32 ok = irFresh();
@@ -23776,8 +23792,13 @@ i32 irLength(i32 t, i32 depth) {
     if (pointer(k)) { k = pointee(k); }
     if (sliceType(k)) { return irExtent(k,irExpr(base,depth+1)); }
     i32 elem = irItem(k);
-    // A temporary base can trap even though its size is static.
-    if (kind(base) != ID && kind(base) != RESULT) { i32 ignored = irExpr(base,depth+1); }
+    if (kind(base) == ID || kind(base) == RESULT) {
+        // Even a folded length reads the entire array in the checked IR.
+        if (irTransform()) { irCoreExpr(base,kind(base),k); }
+    } else {
+        // A temporary base can trap even though its size is static.
+        i32 ignored = irExpr(base,depth+1);
+    }
     return irExtent(k,0);
 }
 
