@@ -324,6 +324,111 @@ quit
     assert result[1]["trap"] == "T0010"
 
 
+def sequences(exe, source, tools):
+    """Compare temporary and borrowed storage, projection, traps and patching."""
+    from test_seed_array_native import array_fixtures, table
+    from test_seed_float_native import CELLS
+
+    args = native(exe, source, tools)
+    vm = [exe, "--live", source]
+
+    def compare(commands):
+        opened, *values = batch(args, commands)
+        assert opened["native"] and values == batch(vm, commands)[1:], (opened, values)
+        return values
+
+    for name, text, expected in [*array_fixtures(), ("floating fields", CELLS, 42)]:
+        source.write_text(text)
+        oracle(source, text, expected)
+        value, = compare("call main\nquit\n")
+        if isinstance(expected, int):
+            assert value["value"] == expected, (name, value)
+        else:
+            code, span = expected
+            start = text.encode().index(span.encode())
+            assert (value["trap"], value["start"], value["end"]) == (code, start, start+len(span.encode()))
+
+    # A borrowed destination can survive a call or a successful '?',
+    # while propagation discards the descriptor and the partial sum.
+    source.write_text("""module arrays;
+type Row = i32[2];
+struct Cell{u8 flag;Row data;};
+struct Batch{Cell[2] rows;};
+void edit(slice_mut<Cell> s,i32 n){
+    auto p=view_mut(s[0].data,1,2);
+    p[0]=n;
+}
+Row array(Row a){a[1]=42;return a;}
+i32 read(slice<i32> s){return s[0];}
+Option<i32> pick(bool good){if(good){return Some(42);}return None;}
+Option<i32> extract(bool good){
+    Row r=[1,2];
+    r[0]=4+pick(good)?;
+    return Some(r[0]);
+}
+i32 checkCopy(bool good){
+    auto first=Cell{flag:0,data:[11,22]};
+    Batch b=Batch{rows:[first,first]};
+    auto copy=b;
+    edit(view_mut(b.rows,1,b.rows.len),42);
+    #check(b.rows[1].data[1]==42 && copy.rows[1].data[1]==22);
+    #check(array(copy.rows[0].data)[1]==42);
+    #check(read(view(view(b.rows,1,2)[0].data,1,2))==42);
+    match(extract(good)){Some(x)=>{return x;}None=>{return -1;}}
+}
+""")
+    copied, early, returned, borrowed = compare("call checkCopy true\ncall checkCopy false\n"
+                                                "call array 1\ncall read 1\nquit\n")
+    assert copied["value"] == 46 and early["value"] == -1
+    assert returned["error"] == borrowed["error"] == "invalid scalar arguments"
+
+    # The argument copy and its pre-state each occupy 256 guest cells.
+    # Exhaust storage before hitting the 512-frame recursion limit.
+    source.write_text("module limit; i32 dive(i32[256] a,i32 n){if(n==0){return a[255];}"
+                      "return dive(a,n-1);}i32 start(i32 n){return dive("+table(256)+",n);}")
+    ok, exhausted = compare("call start 1\ncall start 511\nquit\n")
+    assert ok["value"] == 255 and exhausted["trap"] == "T0010"
+
+    initial = "module seq;i32 update(i32 n){return n+1;}i32 tick(i32 n){return update(n);}"
+    local = "auto a=[n,n];auto s=view_mut(a,1,a.len);s[0]=n+2;return s[0];"
+    source.write_text(initial.replace("return n+1;", local.replace("n+2", "n+1")))
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, env=ENV, text=True) as proc:
+        def query(line=None):
+            if line:
+                print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        def edit(rev, body):
+            source.write_text(initial.replace("return n+1;", body))
+            return query(f"reload {rev}")
+
+        try:
+            assert query()["native_emitted"] == 2
+            handle = query("handle tick")["handle"]
+            assert query("step "+handle)["value"] == 1
+            accepted = edit(1, local)
+            assert accepted["native_emitted"] == accepted["native_reused"] == 1, accepted
+            assert query("step "+handle)["value"] == 3
+            for body in (local.replace("s[0]=", "a[0]="), local.replace("view_mut", "view"),
+                         "auto f=[tick];"+local):
+                refused = edit(2, body)
+                assert not refused["ok"] and refused["revision"] == 2 and refused["diagnostics"], refused
+                assert query("call tick 40")["value"] == 42
+            # A trap after mutation must leave step state at 3.
+            trapped = local.replace("return s[0]", "return s[18446744073709551615]")
+            assert edit(2, trapped)["native_emitted"] == 1
+            trap = query("step "+handle)
+            assert trap["trap"] == "T0006" and trap["start"] == source.read_bytes().index(b"s[184")
+            assert edit(3, local)["native_emitted"] == 1
+            assert query("step "+handle)["value"] == 5
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def records(exe, source, tools):
     # Copies must survive slot mutation. read can propagate a four-cell
     # error with the assignment target still below its call on the stack.
@@ -415,7 +520,7 @@ quit
             assert query("status") == initial and query("call main")["value"] == 42
             # Keep the ABI but insert an unsupported local. Refuse the
             # changed producer without invalidating the old generation.
-            source.write_text(program.replace("r.low=42;", "i32[2] a=[0,1];r.low=42;"))
+            source.write_text(program.replace("r.low=42;", "auto a=[next];r.low=42;"))
             assert query("reload 1")["diagnostics"][0]["code"] == "E0700"
             assert query("status") == initial
             trapped = program.replace("next(r.num)", "next(r.num+2147483646)")
@@ -452,7 +557,7 @@ quit
     assert replies[1:] == batch([exe, "--live", source], commands)[1:], replies
     assert replies[1]["value"] == 63 and replies[2]["trap"] == "T0010"
 
-    for field in ("Option<i32>", "i32[1]", "Other"):
+    for field in ("Option<i32>", "Other"):
         source.write_text("module reject;struct Other{i32 x;};i32 main(){return 42;}"
                           "struct Hidden{"+field+" x;};")
         assert batch([exe, "--live", source], "call main\nquit\n")[1]["value"] == 42
@@ -520,7 +625,7 @@ i32 main(){return tick(41);}
                         "step main", "reload 0", "call tick 1;exit"):
                 assert not query(bad)["ok"], bad
             for change in ("return true;", "return unknown;", "return 2147483648;",
-                           "#prove(false);return 1;", "auto a=[1,2];return a[1];",
+                           "#prove(false);return 1;", "auto a=[1,2];auto v=view(a,0,2);v[1]=n;return n;",
                            "auto p=alloc(n);i32 x=*p;free(p);return x;"):
                 reject(base.replace("return n+1;", change))
             reject(base.replace("tick(i32 n)", "tick(i32 n) #requires(n>0)"))
@@ -926,6 +1031,25 @@ pub Point bump(Point p){if(p.ok){p.x=p.x+1;}return p;}
     opened, result = batch(args, "call main\nquit\n")
     assert opened["native_emitted"] == 2 and result == cold() and result["value"] == 42
 
+    # The borrowed window addresses only the two middle elements
+    # in the caller's frame, even across an imported function boundary.
+    entry.write_text("""module root; import leaf;
+i32 main(){
+    i32[4] a=[11,40,1,22];
+    leaf.bump(view_mut(a,1,3));
+    #check(a[0]==11 && a[3]==22);
+    return a[1]+a[2];
+}
+""")
+    leaf.write_text("module leaf;pub void bump(slice_mut<i32> s){s[1]=s[1]+1;}")
+    issue()
+    opened, result = batch(args, "call main\nquit\n")
+    assert opened["native_emitted"] == 2 and result == cold() and result["value"] == 42
+    leaf.write_text("module leaf;pub void bump(slice_mut<i32> s){s[2]=1;}")
+    issue()
+    opened, result = batch(args, "call main\nquit\n")
+    assert result == cold() and result["trap"] == "T0006" and result["origin"] == "leaf"
+
     # A floating-point helper can be replaced behind the same integer
     # caller only after its imported bytes have been pinned again.
     entry.write_text("module root;import leaf;i32 main(){return cast<i32>(leaf.shift(40));}")
@@ -995,6 +1119,7 @@ def exercise(exe, folder, tools):
     floating(exe, source, tools)
     tagged(exe, source, tools)
     records(exe, source, tools)
+    sequences(exe, source, tools)
     replace(exe, source, tools)
     failures(exe, source, tools)
     trace(exe, source, tools)
@@ -1017,6 +1142,7 @@ def main():
         variant = module.replace(flag, flag[:-1]+b"2")
         _, optimized = compile_module(folder, "guest-O2", variant, 0, tools)
         floating(optimized, folder / "guest.c100", tools)
+        sequences(optimized, folder / "guest.c100", tools)
         for level in (0, 2):
             _, exe = compile_module(folder, f"live-O{level}", module, level, tools)
             exercise(exe, folder, tools)
