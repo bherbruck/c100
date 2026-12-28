@@ -267,3 +267,42 @@ semantic and IR bodies per edit. With full O2 the largest mean phases
 were checking or relocating bodies (62.3 ms), lexing (33.1 ms) and
 checking declarations (18.4 ms). The first interpreted call itself
 averaged 0.42 ms. The benchmark excludes building the compiler.
+
+## Checking the depth limit before incrementing
+
+On Linux x86-64, LLVM 19.1.7 produced two different optimized modules
+in four runs on identical input from development commit `9200dcf`.
+The first difference was the depth check in the allocation diagnostic
+helper. One output compared the incoming depth with 512 and moved
+the increment to the success branch. The other compared the incremented
+depth with 513. Later inlining choices differed as well. Both C100
+stages had emitted identical input to the optimizer.
+
+The direct emitter now checks the incoming unsigned depth against 512.
+A call from depth 511 can consume the final frame. A call from 512
+or a malformed all-ones depth traps at the function span. This also
+applies to the thin callback adapter and the C100 policies embedded
+by the packer. [Boundary tests](../tools/test_seed_stream.py) inject
+all three depths into the same program at O0 and O2.
+
+To isolate the optimizer on the affected input, build the compiler at
+`9200dcf`, then run the following with its unmodified source and LLVM
+19.1.7. The second input changes only the guard. The comparison is a
+reproduction experiment. The package gate still requires byte equality
+of the actual emitted IR, optimized IR, object files and executables.
+
+```sh
+c100-ir --compiler <compiler/seed.c100 >original.ll
+sed 's/icmp ule i32 %next, 512/icmp ult i32 %depth, 512/g' original.ll >guard.ll
+for source in original guard; do
+    for run in 1 2 3 4 5; do
+        opt '-passes=default<O2>' -S -o - - <"$source.ll" | sha256sum
+    done
+done
+```
+
+The original input had SHA-256
+`377deea5c7c0b5ba320011d7c6dfa4d66db1fc50b4cb5578c6067e5b86b9ba7f`.
+Five runs on the changed input produced the same optimized IR digest
+`e3d94276b0da45ffba44a74b7760bed3c22c164b0156798eb12ac0f70a77d69e`.
+The original variability is intermittent. Repeated runs can agree.

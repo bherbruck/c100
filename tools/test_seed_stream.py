@@ -39,6 +39,7 @@ def check(folder, first, source, level, tools):
         module = command([exe, "--compiler"], source)
         assert module == first, (generation, "compiler changed its own translation")
 
+    frame_limit(folder, exe, level, tools)
     cell_bounds(folder, first, level, tools)
     root_scope_lookup(folder, exe, level, tools)
     library(folder, exe, level, tools)
@@ -66,6 +67,22 @@ def check(folder, first, source, level, tools):
     command([exe, "--print-result", "--compiler"], source, 2)
     source_limits(folder, exe, level)
     print(f"Direct compiler -O{level} passed three generations, application and rejection checks")
+
+
+def frame_limit(folder, compiler, level, tools):
+    # Only a malformed caller can supply UINT32_MAX. Adding one to it
+    # before checking would make that request look like a fresh stack.
+    source = b"module limit;i32 main(){return 42;}"
+    ir = command([compiler, "--print-result"], source)
+    entry = b"%result = call i32 @f5(i32 0)"
+    assert ir.count(entry) == 1
+    for depth in (511, 512, -1):
+        variant = ir.replace(entry, entry[:-2] + str(depth).encode() + b")")
+        _, exe = compile_module(folder, "frame", variant, level, tools)
+        if depth == 511:
+            assert command([exe]) == b"42\n"
+        else:
+            assert command([exe], status=101) == b"T0011 at [13,35)\n"
 
 
 def cell_bounds(folder, module, level, tools):
