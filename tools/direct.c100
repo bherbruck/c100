@@ -44,6 +44,8 @@ const i32 PROVE = 27;
 const i32 REPLAY = 28;
 const i32 CERTIFY = 29;
 const i32 COVERAGE = 46;
+const i32 STRICT_PROOF = 80;
+const i32 PROOF_TIMEOUT = 81;
 const i32 PROOF_CACHE = 55;
 const i32 JSON = 30;
 const i32 LOOPBACK_TLS = 31;
@@ -153,6 +155,10 @@ i32 keyword(i32 start, i32 end) {
     // --proof-cache
     if (size == 13 && a == 45045112 && b == 114111111 && c == 102045099 &&
         triple(start+9,end) == 97099104 && triple(start+12,end) == 101000000) { return PROOF_CACHE; }
+    // --strict
+    if (size == 8 && a == 45045115 && b == 116114105 && c == 99116000) { return STRICT_PROOF; }
+    // --timeout
+    if (size == 9 && a == 45045116 && b == 105109101 && c == 111117116) { return PROOF_TIMEOUT; }
     // --certificate-coverage
     if (size == 22 && a == 45045099 && b == 101114116 && c == 105102105 &&
         triple(start+9,end) == 99097116 && triple(start+12,end) == 101045099 &&
@@ -270,6 +276,9 @@ const i32 ISSUE_CERT = 39;
 const i32 VERIFY_CERT = 40;
 const i32 PRINT_CERT = 41;
 const i32 COVERAGE_REPORT = 60;
+const i32 INVENTORY = 100;
+const i32 STRICT_INVENTORY = 101;
+const i32 ZERO_INVENTORY = 102;
 const i32 USE_CACHE = 72;
 const i32 TLS_COMPILE = 42;
 const i32 TLS_PINNED = 43;
@@ -823,6 +832,7 @@ i32 certificatePlan(i32 command, i32 cursor) {
     i32 pin = 0;
     bool report = false;
     bool scan = false;
+    i32 inventory = INVENTORY;
     i32 cache = 0;
     if (!issue) {
         i32 target = end+1;
@@ -838,6 +848,7 @@ i32 certificatePlan(i32 command, i32 cursor) {
         if (end < 0) { return 2; }
         i32 key = keyword(flag,end);
         count = count+1;
+        if (issue && key == STRICT_PROOF && inventory == INVENTORY) { inventory=STRICT_INVENTORY; continue; }
         if (issue && key == COVERAGE && !scan) { scan = true; continue; }
         if (key == JSON && !report) { report = true; continue; }
         i32 start = end+1;
@@ -846,6 +857,10 @@ i32 certificatePlan(i32 command, i32 cursor) {
         count = count+1;
         if (key == ROOT && root == 0) { root = count; continue; }
         if (key == PIN && pin == 0) { pin = count; continue; }
+        if (issue && key == PROOF_TIMEOUT && inventory == INVENTORY && end == start+1 && io_read(start)==48) {
+            inventory=ZERO_INVENTORY;
+            continue;
+        }
         if (issue && key == PROOF_CACHE && cache == 0) { cache = count; continue; }
         if (issue && key == OUTPUT && output == 0) { output = count; continue; }
         if (issue && key == CERTIFY && name == 0 && taskName(start,end)) {
@@ -855,6 +870,11 @@ i32 certificatePlan(i32 command, i32 cursor) {
         return 2;
     }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
+    if (issue && !scan && report && name==0 && output==0 && cache==0) {
+        send(count); send(root); send(pin); send(0); send(inventory);
+        return io_finish();
+    }
+    if (inventory!=INVENTORY) { return 2; }
     if (scan) {
         if (!report || name != 0 || output != 0 || cache != 0) { return 2; }
         send(count); send(root); send(pin); send(0); send(COVERAGE_REPORT);

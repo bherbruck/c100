@@ -152,7 +152,7 @@ void fail(i32 code, i32 begin, i32 end) {
         begin = begin-base;
         end = end-base;
     }
-    if (certificateCoverage()) { coverageFailure(code,begin,end); }
+    if (inventoryMode() || certificateCoverage()) { coverageFailure(code,begin,end); }
     i32 ignored = io_error(code, begin, end);
 }
 
@@ -2600,6 +2600,7 @@ i32 pointerExpr(i32 t) {
     i32 source = io_get(LEFT, a);
     if (source <= io_get(ARITY, reg(CURRENT) + 1) || source >= t) { reject(500, a); }
     set(KIND, t, ADDRESS);
+    if (inventoryMode() && exclusive) { set(VM_LOW,source,1); }
     set(LEFT, t, source);
     set(RIGHT, t, projected);
     if (exclusive) { set(VALUE, t, addressType(MUT, ty)); }
@@ -4356,6 +4357,12 @@ void requireProof(bool ok) {
 }
 
 void obligation(i32 key, i32 root) {
+    if (inventoryMode()) {
+        i32 tag=kind(key);
+        if (tag==CHECK || tag==RETURN) { ivNote(tag,key,root,at()); }
+        else { if (tag==IF || tag==125) { ivNote(tag,key,root,key); }
+        else { if (tag!=59 && tag!=61) { ivNote(0,key,root,key); } } }
+    }
     // A variant selects forward proof during parsing, before the
     // ordinary deferred, immutable-expression obligations are built.
     if (provingLoop()) {
@@ -6956,6 +6963,7 @@ void theorem(i32 t) {
     i32 tempCount = reg(TEMP);
     save(ALIAS_CHECK, 1);
     i32 checked = emit(root, BOOL);
+    if (inventoryMode()) { ivNote(PROVE,t,root,t); }
     save(ALIAS_CHECK, 0);
     save(TEMP, tempCount);
     save(CLAUSE, 0);
@@ -7004,6 +7012,7 @@ i32 loopStatement(i32 t) {
         set(LEFT, clause, predicate);
         if (valueType(predicate) != BOOL) { reject(400, predicate); }
         guard(clause, 8);
+        if (inventoryMode()) { ivNote(INVARIANT,clause,predicate,clause); }
         set(RIGHT, clause, reg(INVARIANTS));
         save(INVARIANTS, clause);
         save(CLAUSE, 0);
@@ -7029,6 +7038,7 @@ i32 loopStatement(i32 t) {
     }
     permitWait(test);
     i32 v = emit(test, BOOL);
+    if (inventoryMode()) { ivNote(WHILE,t,test,t); if (provingLoop()) { ivNote(-6,reg(VARIANT),io_get(LEFT,reg(VARIANT)),reg(VARIANT)); } }
     if (irMode()) { irLoopTest(t,test); }
     if (interpreting()) {
         vmExpr(test,0);
@@ -7056,6 +7066,16 @@ i32 loopStatement(i32 t) {
     save(LOOPS, reg(LOOPS) + 1);
     i32 ignored = block();
     save(LOOPS, reg(LOOPS) - 1);
+    if (inventoryMode()) {
+        i32 q=reg(INVARIANTS);
+        while (q!=0) {
+            ivNote(-5,q,io_get(LEFT,q),q);
+            q=io_get(RIGHT,q);
+        }
+        i32 variantSite=reg(VARIANT);
+        if (variantSite!=0 && kind(variantSite)==DECREASES) { ivNote(DECREASES,variantSite,io_get(LEFT,variantSite),variantSite); }
+        ivNote(-2,t,test,0);
+    }
     if (ignored == 0 && reg(OWNED) != reg(LOOP_OWNED)) { fail(500, start(t), finish(at() - 1)); }
     save(OWNED, reg(LOOP_OWNED));
     save(LOOP_OWNED, outerOwners);
@@ -7229,6 +7249,7 @@ i32 statement() {
             rangePredicate(root, false, true, 0);
         }
         if (proving) { premise(opposite, -root); }
+        if (inventoryMode()) { ivNote(-1,t,root,0); }
         i32 z = 0;
         if (peek() == ELSE) {
             advance();
@@ -7259,6 +7280,7 @@ i32 statement() {
             if (a * z == 0) { irLabel(join); }
         }
         if (interpreting()) { set(VM_ARG,join,vmHere()); }
+        if (inventoryMode()) { ivNote(-2,t,root,a+2*z); }
         return a * z;
     }
     if (k == WHILE) { return loopStatement(t); }
@@ -7296,6 +7318,7 @@ i32 valueStatement(i32 t, i32 k) {
         }
         i32 v = emit(root, k);
         if (k==U32 && (certificateMode() || liveRequired())) { certKeepPrefix(reg(CURRENT),root); }
+        if (inventoryMode()) { ivNote(-4,s,root,0); }
         if (irMode()) { irStore(s,k,root,true); }
         if (interpreting()) {
             i32 location = vmLocal(s,k);
@@ -7344,6 +7367,10 @@ i32 valueStatement(i32 t, i32 k) {
     } else {
         i32 target = tree(1);
         if (peek() == 61) {
+            if (inventoryMode()) {
+                if (kind(target)==ID) { set(VM_LOW,io_get(LEFT,target),1); }
+                else { ivNote(0,target,target,target); }
+            }
             i32 access = firstProjection(target);
             i32 base = target;
             if (access != 0) { base = io_get(LEFT, access); }
@@ -7357,6 +7384,7 @@ i32 valueStatement(i32 t, i32 k) {
                 save(DESTINATION, path);
                 i32 v = expression(valueType(target));
                 if (irMode()) { irAssign(target,path,reg(LAST_EXPR)); }
+                if (inventoryMode()) { ivNote(0,target,reg(LAST_EXPR),target); }
                 if (interpreting()) {
                     vmPlace(target,0);
                     vmExpr(reg(LAST_EXPR),0);
@@ -7421,6 +7449,7 @@ i32 valueStatement(i32 t, i32 k) {
             save(DESTINATION, s);
             i32 v = expression(valueType(target));
             if (irMode()) { irAssign(target,s,reg(LAST_EXPR)); }
+            if (inventoryMode()) { ivNote(0,target,reg(LAST_EXPR),target); }
             if (interpreting()) {
                 // Hold a checked destination across all RHS evaluation.
                 if (kind(target) != ID) { vmPlace(target,0); }
@@ -7463,6 +7492,7 @@ i32 valueStatement(i32 t, i32 k) {
             }
             permitWait(target);
             i32 ignored = emit(target, VOID);
+            if (inventoryMode()) { ivNote(0,target,target,target); }
             if (irMode()) { i32 unused = irExpr(target,0); }
             if (interpreting()) { vmExpr(target,0); }
             obligation(at(), target);
@@ -13640,6 +13670,1152 @@ void coverageScan() {
     else { if (rejected!=0) { set(CERT_STATE,CERT_SCAN_STATUS,1); } }
 }
 
+// The inventory consumes the checked trees after mandatory verification.
+// It shares the idle VM banks. Keep event, definition, source site,
+// obligation, term and fact IDs independent. No report is emitted until
+// every selected body and reference fits. A limit fails the entire query.
+const i32 INV_NORMAL=95;
+const i32 INV_STRICT=96;
+const i32 INV_EXPIRED=97;
+bool inventoryMode() { return io_mode()>=INV_NORMAL && io_mode()<=INV_EXPIRED; }
+const i32 IV_FNS=1;
+const i32 IV_EVENTS=2;
+const i32 IV_SITES=3;
+const i32 IV_GOALS=4;
+const i32 IV_TERMS=5;
+const i32 IV_FACTS=6;
+const i32 IV_CONTEXT=7;
+const i32 IV_OWNER=8;
+const i32 IV_CHAIN=9;
+const i32 IV_PRUNE=10;
+const i32 IV_OUT=11;
+const i32 IV_TOTAL=12;
+const i32 IV_BLOCK=13;
+const i32 IV_GUARD=14;
+const i32 IV_FLOAT=15;
+const i32 IV_BUDGET=16;
+const i32 IV_THEOREM=17;
+const i32 IV_ASYNC=18;
+const i32 IV_POINTS=19;
+const i32 IV_REQUIRED=20;
+const i32 IV_OMITTED=21;
+i32 iv(i32 i) { return io_get(VM_FRAME,i); }
+void ivSet(i32 i,i32 n) { set(VM_FRAME,i,n); }
+i32 ivInc(i32 i,i32 maximum) {
+    i32 n=iv(i)+1;
+    if (n>maximum) { fail(200,0,0); }
+    ivSet(i,n);
+    return n;
+}
+void ivTick() { i32 ignored=ivInc(IV_BUDGET,2000000); }
+
+// Definitions store the name, module, event interval, obligation and
+// exit counts, and the recognized ordered quotient (if any).
+i32 ivFn(i32 f,i32 col) { return iv(1024+f*12+col); }
+void ivPut(i32 f,i32 col,i32 n) { ivSet(1024+f*12+col,n); }
+i32 ivSite(i32 i,i32 col) { return io_get(VM_SITE,8*i+col); }
+i32 ivGoal(i32 i,i32 col) { return io_get(VM_END,12*i+col); }
+i32 ivTerm(i32 i,i32 col) { return io_get(VM_SIZE,6*i+col); }
+i32 ivFact(i32 i,i32 col) { return io_get(VM_HIGH,8*i+col); }
+i32 ivEvent(i32 i,i32 col) { return io_get(VM_ARG,4*i+col); }
+
+void ivBegin(i32 s) {
+    i32 f=ivInc(IV_FNS,20000);
+    set(VM_OP,s,f);
+    ivPut(f,0,s);
+    ivPut(f,1,reg(MODULE_ID));
+    ivPut(f,2,iv(IV_EVENTS)+1);
+    if (asyncDecl(s)) { ivSet(IV_ASYNC,iv(IV_ASYNC)+1); }
+}
+
+void ivNote(i32 op,i32 t,i32 root,i32 end) {
+    i32 n=ivInc(IV_EVENTS,65000)*4;
+    set(VM_ARG,n,op);
+    set(VM_ARG,n+1,t);
+    set(VM_ARG,n+2,root);
+    set(VM_ARG,n+3,end);
+}
+
+void ivClose(i32 s,i32 body) {
+    i32 f=io_get(VM_OP,s);
+    ivPut(f,3,iv(IV_EVENTS));
+    // Use the exact typed shape, including both clauses and the
+    // contextual literal type. Never infer a theorem from its name.
+    if (body!=0 && kind(s)==ID && !asyncDecl(s) && kind(body+1)==RETURN) {
+        ivPut(f,8,certKeepRange(s,body));
+        // Ordinary calls may specialize one side-effect-free scalar
+        // return, excluding early propagation paths and async frames.
+        i32 i=body+2;
+        while (i<io_get(VALUE,s+1)) {
+            if (kind(i)==63) { return; }
+            i=i+1;
+        }
+        if (batchScalar(io_get(SYMBOL,s))) { ivPut(f,9,reg(LAST_EXPR)); }
+    }
+}
+
+const i32 IV_ADD=1;
+const i32 IV_NZ=2;
+const i32 IV_DIV=3;
+const i32 IV_CAST=4;
+const i32 IV_INDEX=5;
+const i32 IV_VIEW=6;
+const i32 IV_ALLOC=7;
+const i32 IV_MAP=8;
+const i32 IV_TASK=9;
+const i32 IV_WAIT=10;
+const i32 IV_TIMER=11;
+const i32 IV_FLOAT_CAST=12;
+const i32 IV_ACCURACY=13;
+const i32 IV_PRE=14;
+const i32 IV_POST=15;
+const i32 IV_CHECK=16;
+const i32 IV_PROVE=17;
+const i32 IV_INDIRECT=18;
+const i32 IV_CALL_TOTAL=19;
+const i32 IV_LOOP_TOTAL=20;
+const i32 IV_VARIANT=21;
+const i32 IV_INIT=22;
+const i32 IV_STEP=23;
+const i32 IV_TERMINATION=24;
+const i32 IV_EMPTY=25;
+i32 ivDomain(i32 op) {
+    if (op<=IV_CAST) { return 1; }
+    if (op<=IV_VIEW) { return 2; }
+    if (op<=IV_TIMER) { return 4; }
+    if (op<=IV_ACCURACY) { return 5; }
+    return 3;
+}
+
+i32 ivSelect(i32 t,i32 op,i32 end) {
+    i32 i=io_get(VM_ADDR,t);
+    while (i!=0) {
+        if (ivSite(i,1)==op) { return i; }
+        i=ivSite(i,5);
+    }
+    i=ivInc(IV_SITES,32000);
+    set(VM_SITE,8*i,t);
+    set(VM_SITE,8*i+1,op);
+    set(VM_SITE,8*i+2,end);
+    set(VM_SITE,8*i+3,iv(IV_OWNER));
+    set(VM_SITE,8*i+5,io_get(VM_ADDR,t));
+    set(VM_ADDR,t,i);
+    return i;
+}
+
+// Formula references are local to their concrete analysis context.
+// Term 0 means unsupported. Never treat an absent operand as a proof.
+const i32 IV_NUM=1;
+const i32 IV_VAR=2;
+const i32 IV_HIGH=3;
+const i32 IV_LOW=4;
+i32 ivNew(i32 op,i32 a,i32 b,i32 ty,i32 token) {
+    i32 n=ivInc(IV_TERMS,42000);
+    set(VM_SIZE,6*n,op);
+    set(VM_SIZE,6*n+1,a);
+    set(VM_SIZE,6*n+2,b);
+    set(VM_SIZE,6*n+3,iv(IV_CONTEXT));
+    set(VM_SIZE,6*n+4,ty);
+    set(VM_SIZE,6*n+5,token);
+    return n;
+}
+i32 ivNumber(i32 n) { return ivNew(IV_NUM,n,0,0,0); }
+i32 ivTruth(bool x) { if (x) { return ivNumber(1); } return ivNumber(0); }
+i32 ivLiteral(i32 termRef) {
+    if (ivTerm(termRef,0)==IV_NUM) { return ivTerm(termRef,1); }
+    return -1;
+}
+
+// Fold only nonnegative constants representable in i32. Checked
+// arithmetic in a wider source type stays symbolic beyond this subset.
+i32 ivOp(i32 op,i32 a,i32 b) {
+    if (a==0 || (op!=33 && b==0)) { return 0; }
+    i64 x=cast<i64>(ivLiteral(a));
+    i64 y=cast<i64>(ivLiteral(b));
+    if (x>=0 && op==33) { return ivTruth(x==0); }
+    if (x>=0 && y>=0) {
+        if (op==EQ) { return ivTruth(x==y); }
+        if (op==LE) { return ivTruth(x<=y); }
+        if (op==60) { return ivTruth(x<y); }
+        if (op==AND) { return ivTruth(x!=0 && y!=0); }
+        if (op==OR) { return ivTruth(x!=0 || y!=0); }
+        i64 n= -1;
+        if (op==43) { n=x+y; }
+        if (op==45) { n=x-y; }
+        if (op==42) { n=x*y; }
+        if (op==47 && y!=0) { n=x/y; }
+        if (op==37 && y!=0) { n=x%y; }
+        if (n>=0 && n<=2147483647) { return ivNumber(cast<i32>(n)); }
+    }
+    return ivNew(op,a,b,0,0);
+}
+
+i32 ivBound(i32 ty,i32 x) {
+    if (x==0) { return 0; }
+    i32 width=cast<i32>(integerWidth(ty));
+    i32 n=ivLiteral(x);
+    if (n>=0) {
+        if (width==8) { return ivTruth(n<=255); }
+        if (width==16) { return ivTruth(n<=65535); }
+        if (width== -8) { return ivTruth(n<=127); }
+        if (width== -16) { return ivTruth(n<=32767); }
+        if (width!=0) { return ivNumber(1); }
+    }
+    i32 low=ivNew(IV_LOW,0,0,ty,0);
+    i32 high=ivNew(IV_HIGH,0,0,ty,0);
+    return ivOp(AND,ivOp(LE,low,x),ivOp(LE,x,high));
+}
+
+const i32 IV_SOURCE=1;
+const i32 IV_SAFE=2;
+const i32 IV_BOUND=3;
+const i32 IV_REQUIRES=4;
+const i32 IV_ENSURES=5;
+void ivLearn(i32 role,i32 predicate,i32 t,i32 basis,bool positive) {
+    if (predicate==0 || iv(IV_PRUNE)!=0) { return; }
+    i32 n=ivInc(IV_FACTS,32000);
+    set(VM_HIGH,n*8,role);
+    set(VM_HIGH,n*8+1,predicate);
+    set(VM_HIGH,n*8+2,t);
+    set(VM_HIGH,n*8+3,basis);
+    set(VM_HIGH,n*8+4,iv(IV_CHAIN));
+    set(VM_HIGH,n*8+5,iv(IV_CONTEXT));
+    set(VM_HIGH,n*8+6,iv(IV_OWNER));
+    // Skip derived guards in the bounded path view in O(1). These
+    // indices sit above the last possible certReturnSlot entry.
+    i32 path=io_get(CERT_STATE,224000+iv(IV_CHAIN));
+    if (role==IV_SOURCE || role==IV_REQUIRES) { path=n; }
+    set(CERT_STATE,224000+n,path);
+    if (positive) { set(VM_HIGH,n*8+7,1); }
+    ivSet(IV_CHAIN,n);
+}
+
+const i32 IV_PROVED=1;
+const i32 IV_FAILED=2;
+const i32 IV_UNSUPPORTED=3;
+const i32 IV_TIMEOUT=4;
+const i32 IV_OPEN=5;
+
+// A checked unsigned x+k fits if a positive fact in the current
+// path constrains the same input x to at most MAX-k. Form the bound
+// in i64, never in the source width. Preserve the original predicate.
+bool ivAddBound(i32 predicate) {
+    if (ivTerm(predicate,0)!=AND) { return false; }
+    i32 high=ivTerm(predicate,2);
+    if (ivTerm(high,0)!=LE || ivTerm(ivTerm(high,2),0)!=IV_HIGH) { return false; }
+    i32 sum=ivTerm(high,1);
+    if (ivTerm(sum,0)!=43) { return false; }
+    i32 x=ivTerm(sum,1);
+    i32 k=ivLiteral(ivTerm(sum,2));
+    if (k<0 || ivTerm(x,0)!=IV_VAR) { return false; }
+    i32 ty=ivTerm(ivTerm(high,2),4);
+    if (ty!=ivTerm(x,4) || integerWidth(ty)<=0 || integerWidth(ty)>32) { return false; }
+    i64 maximum=certMaximum(cast<i32>(integerWidth(ty)));
+    i32 fact=iv(IV_CHAIN);
+    while (fact!=0) {
+        ivTick();
+        i32 test=ivFact(fact,1);
+        i32 op=ivTerm(test,0);
+        if (ivFact(fact,7)!=0 && (op==60 || op==LE) && ivTerm(test,1)==x) {
+            i32 value=ivLiteral(ivTerm(test,2));
+            if (op==60) { value=value-1; }
+            if (value>=0 && cast<i64>(value)+cast<i64>(k)<=maximum) { return true; }
+        }
+        fact=ivFact(fact,4);
+    }
+    return false;
+}
+
+void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
+    i32 site=ivSelect(t,op,end);
+    if (iv(IV_PRUNE)!=0) { return; }
+    set(VM_SITE,8*site+4,ivSite(site,4)+1);
+    i32 f=iv(IV_CONTEXT);
+    i32 s=ivFn(f,0);
+    i32 verdict=IV_OPEN;
+    bool summary=op==IV_TERMINATION;
+    if (predicate==0 && !summary) { verdict=IV_UNSUPPORTED; }
+    else {
+        if (io_mode()==INV_EXPIRED) { verdict=IV_TIMEOUT; }
+        else {
+            if (ivLiteral(predicate)==0 || op==IV_EMPTY) { verdict=IV_FAILED; }
+            if (ivLiteral(predicate)==1 || op==IV_PROVE || (op==IV_ADD && ivAddBound(predicate)) ||
+                (iv(IV_THEOREM)!=0 && (op==IV_ADD || op==IV_NZ || op==IV_POST))) { verdict=IV_PROVED; }
+            if (summary && ivFn(f,10)==0) { verdict=IV_PROVED; }
+        }
+    }
+    bool mandatory=terminating(s) || op==IV_PROVE || op==IV_VARIANT || op==IV_ACCURACY || iv(IV_REQUIRED)!=0;
+    // These facts have already been checked by the mandatory forward
+    // or termination pass. Those passes discard their internal state.
+    // Keep this provenance explicit and never invent a retained formula.
+    bool alreadyChecked=op==IV_PROVE || op==IV_VARIANT || op==IV_ACCURACY ||
+        (op==IV_POST && kind(io_get(RIGHT,t))==ACCURACY) ||
+        (terminating(s) && (op==IV_ADD || op==IV_NZ || op==IV_DIV || op==IV_CAST ||
+         op==IV_INDEX || op==IV_VIEW || op==IV_PRE || op==IV_POST || op==IV_CHECK ||
+         op==IV_INIT || op==IV_STEP));
+    if (alreadyChecked && verdict!=IV_FAILED) {
+        if (io_mode()==INV_EXPIRED) { verdict=IV_TIMEOUT; } else { verdict=IV_PROVED; }
+    }
+    i32 goal=ivInc(IV_GOALS,21000);
+    i32 row=goal*12;
+    if (alreadyChecked && predicate==0 && !summary) {
+        set(VM_END,row+10,1);
+        ivSet(IV_OMITTED,iv(IV_OMITTED)+1);
+    }
+    set(VM_END,row,site);
+    set(VM_END,row+1,f);
+    set(VM_END,row+2,predicate);
+    set(VM_END,row+3,iv(IV_CHAIN));
+    set(VM_END,row+4,verdict);
+    set(VM_END,row+5,related);
+    set(VM_END,row+6,exitEnd);
+    if (mandatory) { set(VM_END,row+7,1); }
+    ivPut(f,4,ivFn(f,4)+1);
+    set(VM_END,row+8,ivFn(f,4));
+    if (verdict!=IV_PROVED) {
+        ivPut(f,10,1);
+        if (mandatory || io_mode()==INV_STRICT) {
+            set(VM_END,row+9,1);
+            ivSet(IV_BLOCK,iv(IV_BLOCK)+1);
+        } else { ivSet(IV_GUARD,iv(IV_GUARD)+1); }
+    } else { if (summary) { ivSet(IV_TOTAL,iv(IV_TOTAL)+1); } }
+    i32 bucket=64+8*ivDomain(op)+verdict;
+    ivSet(bucket,iv(bucket)+1);
+    ivSet(64+verdict,iv(64+verdict)+1);
+}
+
+void ivGuard(i32 t,i32 op,i32 predicate) {
+    ivRecord(t,t,op,predicate,0,0);
+    ivLearn(IV_SAFE,predicate,0,t,true);
+}
+
+i32 ivCall(i32 t,i32 depth) {
+    i32 a=io_get(LEFT,t);
+    i32 arg=io_get(RIGHT,t);
+    bool direct=directName(a) && !closure(valueType(a));
+    if (!direct) { i32 discard=ivExpr(a,depth+1); }
+    while (arg!=0) {
+        i32 termRef=ivExpr(arg,depth+1);
+        set(VM_LOW,arg,termRef);
+        arg=io_get(NEXT,arg);
+    }
+    i32 s= -valueType(a);
+    i32 child=io_get(VM_OP,s);
+    i32 caller=iv(IV_OWNER);
+    if (handle(valueType(t))) { ivGuard(t,IV_TASK,0); }
+    if (!direct || child==0) {
+        i32 clause=io_get(ARITY,s-1);
+        while (clause!=0) {
+            ivTick();
+            if (kind(clause)==REQUIRES) {
+                ivRecord(t,t,IV_PRE,0,clause,certOwner(s));
+            }
+            clause=io_get(RIGHT,clause);
+        }
+        if (!direct) { ivGuard(t,IV_INDIRECT,0); }
+        return 0;
+    }
+    // Bind call inputs into the caller's term namespace. No recursive
+    // inlining or reuse of a previous function's symbolic values.
+    bool fresh=child!=caller && caller==iv(IV_CONTEXT);
+    if (fresh) {
+        i32 p=firstType(s);
+        arg=io_get(RIGHT,t);
+        while (arg!=0) {
+            i32 binding=typeEnd(p)+1;
+            set(VM_MID,binding,io_get(VM_LOW,arg));
+            p=nextType(p);
+            arg=io_get(NEXT,arg);
+        }
+    }
+    i32 saved=iv(IV_CHAIN);
+    i32 q=io_get(ARITY,s-1);
+    bool known=true;
+    while (q!=0) {
+        ivTick();
+        if (kind(q)==REQUIRES) {
+            i32 test=0;
+            if (fresh) {
+                ivSet(IV_OWNER,child);
+                test=ivExpr(io_get(LEFT,q),depth+1);
+                ivSet(IV_OWNER,caller);
+            }
+            ivRecord(t,t,IV_PRE,test,q,ivFn(child,1));
+            if (ivLiteral(test)!=1) { known=false; }
+            ivLearn(IV_REQUIRES,test,t,q,true);
+        }
+        q=io_get(RIGHT,q);
+    }
+    i32 value=0;
+    bool inlineCall=fresh && ivFn(child,9)!=0 && inferredBound(s)==0;
+    if (terminating(ivFn(caller,0)) && !terminating(s) && !handle(valueType(t))) {
+        if (inlineCall) { i32 selected=ivSelect(t,IV_CALL_TOTAL,t); }
+        else { ivGuard(t,IV_CALL_TOTAL,0); }
+    }
+    if (inlineCall) {
+        ivSet(IV_OWNER,child);
+        value=ivExpr(ivFn(child,9),depth+1);
+        ivSet(IV_OWNER,caller);
+    }
+    ivSet(IV_CHAIN,saved);
+    if (!known) { value=0; }
+    if (value!=0 && ivFn(child,8)!=0) {
+        i32 before=iv(IV_OUT);
+        ivSet(IV_OUT,value);
+        q=io_get(ARITY,s-1);
+        while (q!=0) {
+            if (kind(q)==ENSURES) {
+                i32 predicate=ivExpr(io_get(LEFT,q),depth+1);
+                ivLearn(IV_ENSURES,predicate,t,q,true);
+            }
+            q=io_get(RIGHT,q);
+        }
+        ivSet(IV_OUT,before);
+    }
+    return value;
+}
+
+void ivExit(i32 t,i32 end,i32 value,i32 how,i32 depth) {
+    i32 f=iv(IV_CONTEXT);
+    if (iv(IV_PRUNE)==0) { ivPut(f,how,ivFn(f,how)+1); }
+    i32 saved=iv(IV_OUT);
+    ivSet(IV_OUT,value);
+    i32 q=io_get(ARITY,ivFn(f,0)-1);
+    while (q!=0) {
+        ivTick();
+        if (kind(q)==ENSURES) {
+            i32 pred=ivExpr(io_get(LEFT,q),depth+1);
+            ivRecord(q,q,IV_POST,pred,t,end);
+        }
+        if (kind(q)==ACCURACY) { ivRecord(q,q,IV_ACCURACY,0,t,end); }
+        q=io_get(RIGHT,q);
+    }
+    ivSet(IV_OUT,saved);
+}
+
+// Traverse only typed operand edges. A node outside the formula
+// fragment still contributes all its observable run-time checks.
+i32 ivExpr(i32 t,i32 depth) {
+    if (t==0) { return 0; }
+    if (depth>128) { reject(200,t); }
+    ivTick();
+    i32 op=kind(t);
+    i32 a=io_get(LEFT,t);
+    i32 b=io_get(RIGHT,t);
+    i32 ty=valueType(t);
+    if (floatType(ty)) { ivSet(IV_FLOAT,1); }
+    if (op==INT) {
+        if (floatType(ty)) { return 0; }
+        u64 n=magnitude(t,0);
+        if (n>2147483647) { return 0; }
+        return ivNumber(cast<i32>(n));
+    }
+    if (op==TRUE || op==FALSE) { return ivTruth(op==TRUE); }
+    if (op==ID) {
+        if (integerWidth(ty)==0 && ty!=BOOL && !tagged(ty)) { return 0; }
+        i32 ref=io_get(VM_MID,a);
+        if (ref<=0 || ivTerm(ref,3)!=iv(IV_CONTEXT)) { return 0; }
+        return ref;
+    }
+    if (op==RESULT) { return iv(IV_OUT); }
+    if (op==40) { return ivCall(t,depth); }
+    if (op==ARRAY || op==RECORD || op==BATCH || floatBuiltin(op)) {
+        if (op==BATCH || floatBuiltin(op)) { a=b; }
+        while (a!=0) {
+            i32 item=a;
+            if (op==RECORD) { item=io_get(RIGHT,a); }
+            i32 ignored=ivExpr(item,depth+1);
+            if (op==RECORD) { a=io_get(LINK,a); }
+            else { a=io_get(NEXT,a); }
+        }
+        if (op==BATCH) { ivGuard(t,IV_MAP,0); }
+        return 0;
+    }
+    if (op==ADDRESS || (op>=SOME && op<=ERR)) {
+        if (op!=NONE && b!=0) { i32 ignored=ivExpr(b,depth+1); }
+        return 0;
+    }
+    if (op==INDEX || viewKeyword(op)) {
+        i32 ignored=ivExpr(a,depth+1);
+        i32 offset=ivExpr(b,depth+1);
+        if (op==INDEX) {
+            i32 test=0;
+            if (arrayType(valueType(a))) { test=ivOp(60,offset,ivNumber(arrayLength(valueType(a)))); }
+            ivGuard(t,IV_INDEX,test);
+        } else {
+            ignored=ivExpr(io_get(TYPE_BINDING,t),depth+1);
+            ivGuard(t,IV_VIEW,0);
+        }
+        return 0;
+    }
+    if (op==WAIT || op==SPAWN || op==PAUSE || op==ALLOC || op==SCOPED ||
+        op==MOVE || op==DEREF || op==LENGTH || op==46 || op==ERASE || op==FREE || op==63) {
+        i32 ignored=ivExpr(a,depth+1);
+        if (op==WAIT || op==PAUSE) { ivSet(IV_POINTS,iv(IV_POINTS)+1); }
+        if (op==WAIT) {
+            // A directly created handle retains its statically checked
+            // target. Other awaits still need an explicit obligation.
+            if (kind(a)==40 || (kind(a)==ID && io_get(VM_MID,io_get(LEFT,a))== -1)) {
+                i32 selected=ivSelect(t,IV_WAIT,t);
+            } else { ivGuard(t,IV_WAIT,0); }
+            if (integerWidth(ty)!=0 || ty==BOOL) { return ivNew(IV_VAR,-2,t,ty,t); }
+        }
+        if (op==PAUSE && a!=0) {
+            i32 clock=ivNew(IV_VAR,-1,t,U64,t);
+            i32 limit=ivOp(45,ivNew(IV_HIGH,0,0,U64,0),ignored);
+            ivGuard(t,IV_TIMER,ivOp(LE,clock,limit));
+        }
+        if (op==ALLOC) { ivGuard(t,IV_ALLOC,0); }
+        if (op==63) {
+            i32 saved=iv(IV_CHAIN);
+            i32 test=0;
+            if (ignored!=0 && ivTerm(ignored,0)==IV_VAR) {
+                test=ivNew(IV_VAR,-3,ignored,BOOL,a);
+                ivLearn(IV_SOURCE,test,t,0,false);
+            }
+            ivExit(t,t,0,6,depth);
+            ivSet(IV_CHAIN,saved);
+            if (test!=0) {
+                ivLearn(IV_SOURCE,test,t,0,true);
+                if (integerWidth(ty)!=0 || ty==BOOL) { return ivNew(IV_VAR,-4,ignored,ty,a); }
+            }
+        }
+        if (op==LENGTH && arrayType(valueType(a))) { return ivNumber(arrayLength(valueType(a))); }
+        return 0;
+    }
+    if (op==CAST || op==33 || (op==45 && a==0)) {
+        if (b==0) { return 0; }
+        i32 x=ivExpr(b,depth+1);
+        if (op==33) { return ivOp(33,x,0); }
+        if (integerWidth(ty)==0) { return 0; }
+        if (floatType(valueType(b))) { ivGuard(t,IV_FLOAT_CAST,0); return 0; }
+        if (op==45) { x=ivOp(45,ivNumber(0),x); }
+        i32 test=ivBound(ty,x);
+        if (op==45) { ivGuard(t,IV_ADD,test); }
+        else { ivGuard(t,IV_CAST,test); }
+        if (ivLiteral(test)==0) { return 0; }
+        return x;
+    }
+    if (precedence(op)==0) { return 0; }
+    i32 x=ivExpr(a,depth+1);
+    i32 previous=iv(IV_CHAIN);
+    i32 dead=iv(IV_PRUNE);
+    if (op==AND || op==OR) {
+        ivLearn(IV_SOURCE,x,a,0,op==AND);
+        if ((op==AND && ivLiteral(x)==0) || (op==OR && ivLiteral(x)==1)) { ivSet(IV_PRUNE,1); }
+    }
+    i32 y=ivExpr(b,depth+1);
+    if (op==AND || op==OR) {
+        ivSet(IV_CHAIN,previous);
+        ivSet(IV_PRUNE,dead);
+        if ((op==AND && ivLiteral(x)==0) || (op==OR && ivLiteral(x)==1)) { return x; }
+    }
+    if (floatType(valueType(a)) || floatType(ty)) { return 0; }
+    if (op==GE) { return ivOp(LE,y,x); }
+    if (op==62) { return ivOp(60,y,x); }
+    if (op==NE) { return ivOp(33,ivOp(EQ,x,y),0); }
+    i32 termRef=ivOp(op,x,y);
+    if (op==43 || op==45 || op==42) {
+        i32 test=ivBound(ty,termRef);
+        if (op==45 && integerWidth(ty)>0) { test=ivOp(LE,y,x); }
+        ivGuard(t,IV_ADD,test);
+        if (ivLiteral(test)==0) { return 0; }
+    }
+    if (op==47 || op==37) {
+        ivGuard(t,IV_NZ,ivOp(33,ivOp(EQ,y,ivNumber(0)),0));
+        if (integerWidth(ty)<0) {
+            i32 safe=0;
+            if (ivLiteral(y)>=0) { safe=ivNumber(1); }
+            ivGuard(t,IV_DIV,safe);
+        } else { if (op==47 && termRef!=0) {
+            ivLearn(IV_BOUND,ivOp(LE,ivNumber(0),termRef),0,t,true);
+            ivLearn(IV_BOUND,ivOp(LE,termRef,x),0,t,true);
+        } }
+    }
+    return termRef;
+}
+
+bool ivSameValue(i32 x,i32 y) {
+    return x==y || (ivLiteral(x)>=0 && ivLiteral(x)==ivLiteral(y));
+}
+
+// Opposite integer inequalities contradict if either is strict. Test
+// only against earlier premises. The challenged fact cannot prove itself.
+bool ivContradiction(i32 test) {
+    if (ivLiteral(test)==0) { return true; }
+    i32 op=ivTerm(test,0);
+    if (op!=60 && op!=LE) { return false; }
+    i32 fact=iv(IV_CHAIN);
+    while (fact!=0) {
+        ivTick();
+        i32 prior=ivFact(fact,1);
+        i32 relation=ivTerm(prior,0);
+        if (ivFact(fact,7)!=0 && (relation==60 || (relation==LE && op==60)) &&
+            ivSameValue(ivTerm(prior,1),ivTerm(test,2)) &&
+            ivSameValue(ivTerm(prior,2),ivTerm(test,1))) { return true; }
+        fact=ivFact(fact,4);
+    }
+    return false;
+}
+
+void ivAnalyze(i32 f) {
+    ivSet(IV_CONTEXT,f);
+    ivSet(IV_OWNER,f);
+    ivSet(IV_CHAIN,0);
+    ivSet(IV_PRUNE,0);
+    ivSet(IV_THEOREM,ivFn(f,8));
+    i32 s=ivFn(f,0);
+    i32 p=firstType(s);
+    i32 n=0;
+    while (n<io_get(ARITY,s)) {
+        i32 binding=typeEnd(p)+1;
+        i32 ty=bindingType(binding);
+        if (floatType(ty)) { ivSet(IV_FLOAT,1); }
+        if (integerWidth(ty)!=0 || ty==BOOL || tagged(ty)) {
+            if (io_get(VM_LOW,binding)==0) { set(VM_MID,binding,ivNew(IV_VAR,n,p,ty,binding)); }
+            else { set(VM_MID,binding,0); }
+        }
+        p=nextType(p);
+        n=n+1;
+    }
+    i32 q=io_get(ARITY,s-1);
+    while (q!=0) {
+        if (kind(q)==REQUIRES) {
+            i32 test=ivExpr(io_get(LEFT,q),0);
+            if (io_mode()!=INV_EXPIRED && ivContradiction(test)) {
+                ivRecord(q,q,IV_EMPTY,test,0,0);
+                ivPut(f,11,1);
+                break;
+            }
+            ivLearn(IV_SOURCE,test,q,0,true);
+        }
+        q=io_get(RIGHT,q);
+    }
+    i32 i=ivFn(f,2);
+    while (i<=ivFn(f,3)) {
+        i32 op=ivEvent(i,0);
+        i32 t=ivEvent(i,1);
+        i32 root=ivEvent(i,2);
+        i32 end=ivEvent(i,3);
+        i=i+1;
+        if (op== -1 || op== -2) {
+            ivSet(IV_CHAIN,io_get(VM_LOW,t));
+            ivSet(IV_PRUNE,io_get(VM_LOW,t+1));
+            if (op== -1 || end!=0) {
+                i32 test=io_get(VM_MID,t);
+                bool positive=op== -2 && end==2;
+                if (ivLiteral(test)==0 && positive) { ivSet(IV_PRUNE,1); }
+                if (ivLiteral(test)==1 && !positive) { ivSet(IV_PRUNE,1); }
+                ivLearn(IV_SOURCE,test,root,0,positive);
+            }
+            continue;
+        }
+        if (op==PROVE || op==DECREASES || op== -6) { ivSet(IV_REQUIRED,1); }
+        i32 value=ivExpr(root,0);
+        ivSet(IV_REQUIRED,0);
+        if (op==IF || op==WHILE) {
+            set(VM_LOW,t,iv(IV_CHAIN));
+            set(VM_LOW,t+1,iv(IV_PRUNE));
+            set(VM_MID,t,value);
+            ivLearn(IV_SOURCE,value,root,0,true);
+            if (ivLiteral(value)==0) { ivSet(IV_PRUNE,1); }
+        }
+        if (op==CHECK || op==PROVE) {
+            i32 tag=IV_CHECK;
+            if (op==PROVE) { tag=IV_PROVE; }
+            set(VM_MID,t,end);
+            ivRecord(t,end,tag,value,0,0);
+            ivLearn(IV_SOURCE,value,t,0,true);
+        }
+        if (op==RETURN) { ivExit(t,end,value,5,0); }
+        if (op==125) { ivExit(t,end,0,7,0); }
+        if (op==INVARIANT) { ivRecord(t,t,IV_INIT,value,0,0); }
+        if (op== -5) { ivRecord(t,t,IV_STEP,value,0,0); }
+        if (op==DECREASES) { ivRecord(t,t,IV_VARIANT,0,0,0); }
+        if (op== -4 && io_get(VM_LOW,t)==0) {
+            if (handle(bindingType(t)) && (kind(root)==40 || kind(root)==SPAWN)) { value= -1; }
+            set(VM_MID,t,value);
+        }
+    }
+    if (terminating(s)) { ivRecord(ivStart(s),io_get(VALUE,s+1),IV_TERMINATION,0,0,0); }
+}
+
+void ivBool(bool value) { if (value) { /* true */ irText(213743988); } else { /* false */ irText(27354935526); } }
+void ivNullable(i32 n) { if (n==0) { /* null */ irText(228276974); } else { irNum(n); } }
+void ivSep(i32 n) { if (n>1) { irByte(44); } }
+void ivDomainName(i32 n) {
+    if (n==1) { /* integer-boolean */ irText2(7087481839119316841,3805823055855); }
+    if (n==2) { /* memory */ irText(4188364567277); }
+    if (n==3) { /* functions-loops */ irText2(8349039631521266406,3981669299757); }
+    if (n==4) { /* tasks-resources */ irText2(8343984214244126964,3978691394287); }
+    if (n==5) { /* floating-point */ irText2(3301063001141671526,31370934256); }
+    if (n==6) { /* domain-libraries */ irText2(7627047689007101924,509274108754274); }
+}
+void ivKind(i32 k) {
+    if (k==IV_ADD) { /* overflow */ irText(67482966092774255); }
+    if (k==IV_NZ) { /* nonzero divisor */ irText2(7224265929844832238,3947049417577); }
+    if (k==IV_DIV) { /* division overflow */ irText2(2368259326117524708,67482966092774255); }
+    if (k==IV_CAST) { /* cast */ irText(245166307); }
+    if (k==IV_INDEX) { /* index bounds */ irText2(8493658087762769769,1897070); }
+    if (k==IV_VIEW) { /* view bounds */ irText2(7992692047980623094,14820); }
+    if (k==IV_ALLOC) { /* allocation */ irText2(8058016216418825825,110); }
+    if (k==IV_MAP) { /* parallel batch */ irText2(2367089546928894192,28126818530); }
+    if (k==IV_TASK) { /* task allocation */ irText2(8059669863913550068,3809589670115); }
+    if (k==IV_WAIT) { /* await target */ irText2(8269683170072886241,1913575); }
+    if (k==IV_TIMER) { /* timer deadline */ irText2(7046885501952554228,27344402020); }
+    if (k==IV_FLOAT_CAST) { /* floating conversion */ irText3(2364314278648608358,8058012403039451107,110); }
+    if (k==IV_ACCURACY) { /* accuracy */ irText(68555714711843297); }
+    if (k==IV_PRE) { /* requires */ irText(65187392784200434); }
+    if (k==IV_POST) { /* ensures */ irText(509276531259237); }
+    if (k==IV_CHECK) { /* check */ irText(28931880035); }
+    if (k==IV_PROVE) { /* prove */ irText(27361278320); }
+    if (k==IV_INDIRECT) { /* indirect call */ irText2(2371584111572236137,228274403); }
+    if (k==IV_CALL_TOTAL) { /* call termination */ irText2(7918902242069655779,487627477776233); }
+    if (k==IV_LOOP_TOTAL) { /* loop termination */ irText2(7918902242078095340,487627477776233); }
+    if (k==IV_VARIANT) { /* decreases */ irText(8343990395253355236); }
+    if (k==IV_INIT) { /* invariant entry */ irText2(8421035652367103849,4188375069344); }
+    if (k==IV_STEP) { /* invariant preservation */ irText3(8421035652367103849,7056519594902337568,232518900); }
+    if (k==IV_TERMINATION) { /* termination */ irText2(7631779987078296308,14191); }
+    if (k==IV_EMPTY) { /* infeasible precondition */ irText3(7837855024036820841,7268175510798864485,29762419305); }
+}
+
+void ivModule(i32 m) {
+    i32 i=m+1;
+    while (kind(i)!=59) { indexName(i); i=i+1; }
+}
+
+void ivName(i32 s) {
+    if (kind(s)==FN) { /* <lambda> */ irText(35332970134402620); } else { indexName(s); }
+}
+
+void ivCoords(i32 m,i32 t,i32 end) {
+    i32 base=io_get(VALUE,m);
+    /* ,"start": */ irText(4198994869305004332); irNum(start(t)-base);
+    /* ,"end": */ irText(256282004640044); irNum(finish(end)-base);
+}
+
+void ivSource(i32 m,i32 t,i32 end) {
+    /* {"module":" */ irText2(2507295178775810427,4410); ivModule(m); irByte(34);
+    ivCoords(m,t,end);
+    irByte(125);
+}
+
+i32 ivStart(i32 s) {
+    i32 t=io_get(ARITY,s+1);
+    if (kind(t-1)==PUB) { t=t-1; }
+    return t;
+}
+
+void ivSnippet(i32 t,i32 end) {
+    i32 p=start(t);
+    i32 last=finish(end);
+    if (last-p>512 || last<p) { /* null */ irText(228276974); return; }
+    i32 i=p;
+    while (i<last) {
+        i32 c=io_read(i);
+        if (c<0 || c>=127) { /* null */ irText(228276974); return; }
+        i=i+1;
+    }
+    irByte(34);
+    while (p<last) {
+        i32 c=io_read(p);
+        if (c<32) {
+            /* \u00 */ irText(101464796); irByte(48+c/16);
+            if (c%16>9) { irByte(87+c%16); } else { irByte(48+c%16); }
+        } else {
+            if (c==34 || c==92) { irByte(92); }
+            irByte(c);
+        }
+        p=p+1;
+    }
+    irByte(34);
+}
+
+void ivType(i32 ty,bool atomType) {
+    i32 w=cast<i32>(integerWidth(ty));
+    irByte(123);
+    if (atomType) {
+        if (ty==BOOL) { /* "kind":"boolean", */ irText2(7081040796137977250,24923137354971119); }
+        else { if (tagged(ty)) {
+            if (errorType(ty)==0) { /* "kind":"option", */ irText2(8017789518631040418,194712040012400); } else { /* "kind":"result", */ irText2(8233962300744824226,194713644530149); }
+        } else { /* "kind":"integer", */ irText2(7585443954403472802,24923275871746670); } }
+    }
+    /* "name":" */ irText(19396580687247138);
+    if (w!=0) {
+        i32 bits=w;
+        if (w<0) { irByte(105); bits= -w; } else { irByte(117); }
+        if (ty==USIZE || ty==ISIZE) { /* size */ irText(213824755); } else { irNum(bits); }
+        /* ","bits": */ irText(4198990542086379042); irNum(bits);
+        /* ,"signed": */ irText2(2506701202771464492,58); ivBool(w<0);
+    } else {
+        if (ty==BOOL) { /* bool */ irText(228325346); }
+        else { if (ty==VOID) { /* void */ irText(211449846); }
+        else { if (ty==F32) { /* f32 */ irText(825830); }
+        else { if (ty==F64) { /* f64 */ irText(858982); }
+        else { if (sliceType(ty)) { /* slice */ irText(27321333363); }
+        else { if (tagged(ty)) {
+            if (errorType(ty)==0) { /* Option */ irText(3809589672015); } else { /* Result */ irText(4014967943890); }
+        } else { if (ty<0) { /* function */ irText(62416317159553766); } else { /* aggregate */ irText(7343549369344979937); } } } } } } }
+        irByte(34);
+    }
+    irByte(125);
+}
+
+void ivUse(i32 s) {
+    i32 use=io_get(VM_LOW,s);
+    if (use>1) {
+        /* ,"firstUse": */ irText2(8334988215991243052,954725); ivSource(io_get(VM_MID,s),use,use);
+    }
+}
+
+void ivFunction(i32 f) {
+    i32 s=ivFn(f,0);
+    i32 m=ivFn(f,1);
+    /* {"id": */ irText(2002203070843); irNum(f);
+    /* ,"function":" */ irText2(8058016288103567660,72257902); ivName(s);
+    /* ","source": */ irText2(7334054470649157154,7458); ivSource(m,ivStart(s),io_get(VALUE,s+1));
+    /* ,"resultType": */ irText2(6118619133979169068,15642228857); ivType(io_get(SYMBOL,s),false);
+    /* ,"inputs":[ */ irText2(2515211665714860332,11706);
+    i32 p=firstType(s);
+    i32 n=0;
+    while (n<io_get(ARITY,s)) {
+        if (n!=0) { irByte(44); }
+        i32 binding=typeEnd(p)+1;
+        /* {"name":" */ irText(2482762327967633787); indexName(binding);
+        /* ","type": */ irText(4198928836328986146); ivType(bindingType(binding),false);
+        irByte(125);
+        p=nextType(p);
+        n=n+1;
+    }
+    irByte(93);
+    ivUse(s);
+    /* ,"obligations": */ irText2(8413743689643053356,2002234619881); irNum(ivFn(f,4));
+    /* ,"entry":" */ irText2(4199016864625021228,34);
+    if (ivFn(f,11)!=0) { /* infeasible */ irText2(7837855024036820841,101); } else { /* not-established */ irText2(7116764513172273134,3463305819372); }
+    /* ","assumptions":[ */ irText2(8132330631056627234,51484731792684276);
+    i32 q=io_get(ARITY,s-1);
+    n=0;
+    while (q!=0) {
+        if (kind(q)==REQUIRES) {
+            n=n+1;
+            ivSep(n);
+            ivSource(m,q,q);
+        }
+        q=io_get(RIGHT,q);
+    }
+    /* ],"exits":{"returns": */ irText3(2515211255525447261,7991030223385181626,954739); irNum(ivFn(f,5));
+    /* ,"propagations": */ irText2(7048000955720929580,256286031344884); irNum(ivFn(f,6));
+    /* ,"fallthrough": */ irText2(8273626428922761516,2002211437295); ivBool(ivFn(f,7)!=0);
+    /* }} */ irText(16125);
+}
+
+void ivReportSite(i32 i) {
+    i32 t=ivSite(i,0);
+    i32 op=ivSite(i,1);
+    i32 f=ivSite(i,3);
+    i32 end=ivSite(i,2);
+    /* {"id": */ irText(2002203070843); irNum(i);
+    /* ,"owner": */ irText(4198985630031270188); irNum(f);
+    /* ,"kind":" */ irText(2482762293893058860); ivKind(op);
+    /* ","domain":" */ irText2(7985875475010983458,564514); ivDomainName(ivDomain(op));
+    /* ","source": */ irText2(7334054470649157154,7458); ivSource(ivFn(f,1),t,end);
+    if (integerWidth(valueType(t))!=0 && (op<=IV_FLOAT_CAST || op==IV_PRE || op==IV_INDIRECT)) {
+        /* ,"operationType": */ irText2(7631780123449741612,32804131533305711); ivType(valueType(t),false);
+    }
+    /* ,"generated": */ irText2(8413791931258753324,122204773); irNum(ivSite(i,4));
+    /* ,"coverage":" */ irText2(7477043210934079788,72257893);
+    if (ivSite(i,4)==0) { /* not- */ irText(96286702); }
+    /* generated"} */ irText2(7263130886193525479,16034);
+}
+
+i32 ivSourceEnd(i32 t) {
+    if (kind(t)==CHECK && io_get(VM_MID,t)!=0) { return io_get(VM_MID,t); }
+    return t;
+}
+
+void ivReportGoal(i32 i) {
+    i32 site=ivGoal(i,0);
+    i32 f=ivGoal(i,1);
+    i32 t=ivSite(site,0);
+    i32 op=ivSite(site,1);
+    i32 end=ivSite(site,2);
+    i32 m=ivFn(ivSite(site,3),1);
+    i32 status=ivGoal(i,4);
+    /* {"module":" */ irText2(2507295178775810427,4410); ivModule(ivFn(f,1));
+    /* ","function":" */ irText2(7631788786376545826,9249011567); ivName(ivFn(f,0)); irByte(34);
+    ivCoords(m,t,end);
+    /* ,"kind":" */ irText(2482762293893058860); ivKind(op);
+    /* ","status":" */ irText2(8353001996582164002,564514);
+    if (status==IV_PROVED) { /* proved */ irText(3463335115120); }
+    else { if (status==IV_FAILED) { /* refuted */ irText(443306370249458); } else { /* unknown */ irText(487903953876853); } }
+    /* ","enforcement":" */ irText2(7198369822041216546,19396584715941605);
+    if (status==IV_PROVED) { /* static */ irText(3430044695155); }
+    else { if (ivGoal(i,9)!=0) { /* blocked */ irText(443303916729954); } else { /* guarded */ irText(443302068910823); } }
+    /* ","origin":" */ irText2(7985901726679471650,564514); ivModule(m);
+    /* ","ordinal": */ irText2(7051976378247845410,954732); irNum(ivGoal(i,8));
+    /* ,"expression": */ irText2(8351810709031047468,15642376169); ivSnippet(t,end);
+    /* ,"mandatory": */ irText2(8064125209025401132,122207474); ivBool(ivGoal(i,7)!=0);
+    /* ,"id": */ irText(2002203070764); irNum(i);
+    /* ,"functionId": */ irText2(8058016288103567660,15642207470); irNum(f);
+    /* ,"siteId": */ irText2(2506577751721169196,58); irNum(site);
+    /* ,"domain":" */ irText2(2512347849438073132,4410); ivDomainName(ivDomain(op));
+    /* ","analysis":" */ irText2(8355218610375398946,9249012201);
+    if (status==IV_TIMEOUT) { /* timeout */ irText(514223494624500); }
+    else { if (status==IV_UNSUPPORTED) { /* unsupported */ irText2(8423349264855136117,12901); }
+    else { if (status==IV_OPEN) { /* inconclusive */ irText2(8352966879311624041,1669993); } else { /* decided */ irText(443302050067172); } } }
+    /* ","certificate":"missing","scope":"typed-ast" */ irText5(7409498454703511074,7873674330836070889,2474881097624517097,8378077489093407219,2515769512420800633);
+    ivUse(ivFn(f,0));
+    i32 related=ivGoal(i,5);
+    if (op==IV_PRE) {
+        /* ,"clause": */ irText2(2507325964289626412,58); ivSource(ivGoal(i,6),related,related);
+    }
+    if (op==IV_POST || op==IV_ACCURACY) {
+        /* ,"exit":{"kind":" */ irText2(8895888711713640748,19396580421039522);
+        if (kind(related)==RETURN) { /* return */ irText(3810420142834); }
+        else { if (kind(related)==63) { /* propagation */ irText2(7631779744418888048,14191); } else { /* fallthrough */ irText2(8493730929349177574,13415); } }
+        /* ","site": */ irText(4198928969470875170);
+        if (kind(related)==125) {
+            i32 s=ivFn(f,0);
+            ivSource(m,ivStart(s),io_get(VALUE,s+1));
+        } else { ivSource(m,related,ivGoal(i,6)); }
+        irByte(125);
+    }
+    i32 pass=0;
+    /* ,"path":[ */ irText(6590045293087822124);
+    while (pass<2) {
+        i32 fact=io_get(CERT_STATE,224000+ivGoal(i,3));
+        i32 printed=0;
+        while (fact!=0 && printed<64) {
+            i32 source=ivFact(fact,2);
+            if (source!=0 && ivFact(fact,0)!=IV_ENSURES) {
+                printed=printed+1;
+                ivSep(printed);
+                i32 owner=ivFn(ivFact(fact,6),1);
+                if (pass==0) {
+                    i32 base=io_get(VALUE,owner);
+                    irByte(91); irNum(start(source)-base); irByte(44);
+                    irNum(finish(ivSourceEnd(source))-base); irByte(44);
+                    ivBool(ivFact(fact,7)!=0); irByte(93);
+                } else { irByte(34); ivModule(owner); irByte(34); }
+            }
+            fact=io_get(CERT_STATE,224000+ivFact(fact,4));
+        }
+        if (pass==0) {
+            /* ],"pathTruncated": */ irText2(8262314925251663453,4198924058944403317); ivBool(fact!=0);
+            /* ,"pathOrigins":[ */ irText2(7630574719103406380,402224467129575);
+        }
+        pass=pass+1;
+    }
+    /* ]} */ irText(16093);
+}
+
+void ivCount(i32 domain) {
+    i32 base=64+8*domain;
+    i32 proved=iv(base+IV_PROVED);
+    i32 failed=iv(base+IV_FAILED);
+    i32 unknown=iv(base+IV_OPEN)+iv(base+IV_UNSUPPORTED)+iv(base+IV_TIMEOUT);
+    /* {"total": */ irText(4198959105907167611); irNum(proved+failed+unknown);
+    /* ,"proved": */ irText2(2506701479815680300,58); irNum(proved);
+    /* ,"refuted": */ irText2(7263131570167124268,7458); irNum(failed);
+    /* ,"unknown": */ irText2(7993818380318363948,7458); irNum(unknown);
+    /* ,"unsupported": */ irText2(8061939965394506028,2002203015794); irNum(iv(base+IV_UNSUPPORTED));
+    /* ,"timeout": */ irText2(8425037735927812396,7458); irNum(iv(base+IV_TIMEOUT));
+    /* ,"inconclusive": */ irText2(7838439827339628844,256282289928693); irNum(iv(base+IV_OPEN));
+    irByte(125);
+}
+
+void ivMagnitude(u64 n) {
+    if (n>=10) { ivMagnitude(n/10); }
+    irByte(48+cast<i32>(n%10));
+}
+
+void ivLimit(i32 ty,bool low) {
+    i32 width=cast<i32>(integerWidth(ty));
+    if (low && width>0) { irByte(48); return; }
+    if (width<0) { width= -width-1; }
+    u64 n=0;
+    while (width>0) { n=n*2+1; width=width-1; }
+    if (low) { irByte(45); n=n+1; }
+    ivMagnitude(n);
+}
+
+void ivReportTerm(i32 i) {
+    i32 op=ivTerm(i,0);
+    i32 a=ivTerm(i,1);
+    i32 b=ivTerm(i,2);
+    i32 f=ivTerm(i,3);
+    i32 ty=ivTerm(i,4);
+    /* {"id": */ irText(2002203070843); irNum(i);
+    /* ,"functionId": */ irText2(8058016288103567660,15642207470); irNum(f);
+    /* ,"op":" */ irText(151535809712428);
+    if (op==IV_VAR) {
+        /* var","type": */ irText2(8139078830122643702,954725);
+        if (a== -3) { /* null */ irText(228276974); } else { ivType(ty,true); }
+        /* ,"role":" */ irText(2482762327728623916);
+        if (a== -1) { /* clock */ irText(28932044387); }
+        if (a== -2) { /* await-result */ irText2(8343984214508076001,1914485); }
+        if (a== -3) { /* tag */ irText(1700084); }
+        if (a== -4) { /* payload */ irText(443167570555120); }
+        if (a>=0) { /* input */ irText(31385728873); }
+        /* ","source": */ irText2(7334054470649157154,7458);
+        if (a<= -3) {
+            ivSource(ivFn(f,1),ivTerm(i,5),ivTerm(i,5));
+            /* ,"container": */ irText2(7985875715284848940,122206565); irNum(b);
+        } else { ivSource(ivFn(f,1),b,ivTerm(i,5)); }
+        if (a>=0) { /* ,"input": */ irText(4198994976398004524); irNum(a); }
+    } else {
+        if (op<=IV_LOW) {
+            /* number","value":" */ irText2(2474881473150941934,19396580704202998);
+            if (op==IV_NUM) { irNum(a); }
+            else { ivLimit(ty,op==IV_LOW); }
+            irByte(34);
+        } else {
+            if (op==43) { /* add */ irText(1651297); }
+            if (op==45) { /* sub */ irText(1620723); }
+            if (op==42) { /* mul */ irText(1784557); }
+            if (op==47) { /* div */ irText(1946852); }
+            if (op==37) { /* rem */ irText(1798898); }
+            if (op==60) { /* lt */ irText(14956); }
+            if (op==LE) { /* le */ irText(13036); }
+            if (op==EQ) { /* eq */ irText(14565); }
+            if (op==AND) { /* and */ irText(1652577); }
+            if (op==OR) { /* or */ irText(14703); }
+            if (op==33) { /* not */ irText(1914862); }
+            /* ","args":[ */ irText2(4198990097823602210,91); irNum(a);
+            if (op!=33) { irByte(44); irNum(b); }
+            irByte(93);
+        }
+    }
+    irByte(125);
+}
+
+void ivReportFact(i32 i) {
+    i32 role=ivFact(i,0);
+    i32 source=ivFact(i,2);
+    i32 basis=ivFact(i,3);
+    i32 m=ivFn(ivFact(i,6),1);
+    /* {"id": */ irText(2002203070843); irNum(i);
+    /* ,"functionId": */ irText2(8058016288103567660,15642207470); irNum(ivFact(i,5));
+    /* ,"test": */ irText(32804647693259052); irNum(ivFact(i,1));
+    /* ,"positive": */ irText2(8562419653857251628,954725); ivBool(ivFact(i,7)!=0);
+    /* ,"previous": */ irText2(8493691823953023276,954739); ivNullable(ivFact(i,4));
+    /* ,"role":" */ irText(2482762327728623916);
+    if (role==IV_SOURCE) { /* source */ irText(3497149691891); }
+    if (role==IV_SAFE) { /* guard */ irText(27084225255); }
+    if (role==IV_BOUND) { /* division-bound */ irText2(3305008048610587876,27076163554); }
+    if (role==IV_REQUIRES) { /* callee-requires */ irText2(7342194702287581411,3978722704113); }
+    if (role==IV_ENSURES) { /* callee-ensures */ irText2(7983394699234455779,31083772659); }
+    /* ","source": */ irText2(7334054470649157154,7458);
+    if (source!=0) { ivSource(m,source,ivSourceEnd(source)); } else { /* null */ irText(228276974); }
+    if (basis!=0) {
+        /* ,"basis": */ irText(4198990166812561708);
+        if (role==IV_REQUIRES || role==IV_ENSURES) {
+            m=ivFn(io_get(VM_OP,-valueType(io_get(LEFT,source))),1);
+        }
+        ivSource(m,basis,basis);
+    }
+    irByte(125);
+}
+
+void ivReportRoot(i32 i) {
+    i32 op=ivSite(ivGoal(i,0),1);
+    /* {"obligationId": */ irText2(8413743689643053435,256281927202793); irNum(i);
+    if (ivGoal(i,10)!=0) {
+        /* ,"complete":false,"kind":"omitted","predicate":null,"facts":null,"reason":"snapshot-limit","verifier":"mandatory"} */ irText6(8416017720502964524,3227901595418005861,8017789518631040418,2474880992152466669,7343549232950376816,7369212144421412130); irText6(7848571087997448673,7989331924596856428,7559224968461458722,2515725960394537583,7337378982272012588,7046368764363706738); irText(4304349738996);
+        return;
+    }
+    /* ,"complete":true,"kind":" */ irText3(8416017720502964524,2475176248872964453,151535784539371);
+    if (op==IV_TERMINATION) {
+        /* termination-summary","obligationRange":[ */ irText5(7631779987078296308,8269655029735716719,7481520317161738617,7484286138555464289,191795557); irNum(i-ivGoal(i,8)+1);
+        irByte(44); irNum(i); /* ],"facts":null */ irText2(2515211043195098717,29219452730);
+    } else {
+        if (op==IV_EMPTY) { /* entry-refuted */ irText2(7407235493376374629,211384949); }
+        else { if (ivGoal(i,2)==0) { /* unsupported */ irText2(8423349264855136117,12901); } else { /* predicate */ irText(7343549232950376816); } }
+        /* ","facts": */ irText2(2515211043195098658,58); ivNullable(ivGoal(i,3));
+    }
+    /* ,"predicate": */ irText2(7045783925278118188,122204916); ivNullable(ivGoal(i,2)); irByte(125);
+}
+
+void ivReport() {
+    i32 i=1;
+    while (i<=iv(IV_FNS)) { ivAnalyze(i); i=i+1; }
+    /* {"schema":1,"revision":null,"ok": */ irText4(2505047228301496699,8346255529966508218,7843537117721114601,2002217849132); ivBool(iv(IV_BLOCK)==0);
+    /* ,"diagnostics":[],"obligations":[ */ irText4(8349598109620834604,3223290707803960564,7631779746557769634,3142378649455);
+    i=1;
+    while (i<=iv(IV_GOALS)) { ivSep(i); ivReportGoal(i); i=i+1; }
+    /* ],"strict": */ irText2(8414878697062438493,7458); ivBool(io_mode()==INV_STRICT);
+    /* ,"timeout": */ irText2(8425037735927812396,7458); ivBool(io_mode()==INV_EXPIRED);
+    /* ,"proved": */ irText2(2506701479815680300,58); irNum(iv(64+IV_PROVED));
+    /* ,"unknown": */ irText2(7993818380318363948,7458); irNum(iv(64+IV_UNSUPPORTED)+iv(64+IV_OPEN)+iv(64+IV_TIMEOUT));
+    /* ,"refuted": */ irText2(7263131570167124268,7458); irNum(iv(64+IV_FAILED));
+    /* ,"termination":{"proved": */ irText3(7051976687465861420,8090133792609268980,256281986054130); irNum(iv(IV_TOTAL));
+    /* ,"functions": */ irText2(8058016288103567660,122206702); irNum(iv(IV_FNS)); irByte(125);
+    if (iv(IV_ASYNC)!=0) {
+        /* ,"progress":{"status":"unknown","asyncFunctions": */ irText6(8343986206049833260,8413801188032418163,7987058803642776053,8784135913859693551,8058016288103051758,122206702); irNum(iv(IV_ASYNC));
+        /* ,"suspensionPoints": */ irText3(8348995891343708460,8352412931813259241,7458); irNum(iv(IV_POINTS)); irByte(125);
+    }
+    /* ,"dependencies":[ */ irText2(7334599278900875564,51484731773710830);
+    i32 m=reg(MODULE_HEAD);
+    while (m!=0) {
+        irByte(34); ivModule(m); irByte(34);
+        m=io_get(LINK,m);
+        if (m!=0) { irByte(44); }
+    }
+    /* ],"inventory":{"version":1,"obligationVersion":1,"selection":"concrete-functions","scope":"typed-ast", */ irText6(8421053690171397725,7344398867806189935,3198374970077641202,7631779746557769634,7989288566070294383,7339063756087647522); irText6(7153098392862358115,7375655555552573295,2515185069410809717,4198928833610305836,8341430835259275810,725364);
+    /* "profile":{"target":"x86_64-pc-linux-gnu","runtimeABI":4,"integers":"checked"},"symbolic": */ irText6(2507294766995912738,8415995795778092474,3777813872586038562,8713263851077433389,8495065851911451565,2491346075684338286); irText4(7479304112426392122,7336800383464700261,8305961431130011107,4198919796218705657);
+    ivCount(0);
+    /* ,"enforcement":{"static": */ irText3(7334054262065418540,8306306574735618797,256281725972724); irNum(iv(64+IV_PROVED));
+    /* ,"guarded": */ irText2(7263061097034928428,7458); irNum(iv(IV_GUARD));
+    /* ,"blocked": */ irText2(7263091371703570732,7458); irNum(iv(IV_BLOCK));
+    /* },"replay":{"status":"not-run","checked":0,"missing": */ irText6(8774053888736663165,8496471324219071778,8240412485154148723,7191020562721322869,7873613227506610923,32804199682865641); irNum(iv(IV_GOALS));
+    /* },"domains":[ */ irText2(7985875475010983549,191795571);
+    i=1;
+    while (i<=6) {
+        ivSep(i); /* {"domain":" */ irText2(2512347849438073211,4410); ivDomainName(i);
+        /* ","coverage":" */ irText2(7054211203520304674,9249010407);
+        if (i==6 || (i==5 && iv(IV_FLOAT)==0)) { /* omitted */ irText(443306368202479); } else { /* partial */ irText(478350348693744); }
+        /* ","symbolic": */ irText2(7845142387417978402,122204649); ivCount(i); irByte(125); i=i+1;
+    }
+    /* ],"omitted":["floating-point */ irText4(7343633003088221789,7052552569543889252,7985937133032158452,116);
+    if (iv(IV_FLOAT)!=0) { /* -arithmetic */ irText2(8416021845538287789,12777); }
+    /* ","domain-libraries","ownership-and-loans","initialized-memory","scheduler-progress","peak-resources","native-code","foreign-behavior"],"functions":[ */ irText6(7985875475010983458,7337431483945743917,8271911569412788595,3299373857375941747,7585382385778718700,7346962424143885550); irText6(2518580362359822052,7848528603757990188,7342450136079628645,7765216767748127219,7334054470650263853,8562419377474572659); irText5(2474881026232997605,7087464316189587430,6721001763611636837,8058016288103567660,24549833198);
+    i=1;
+    while (i<=iv(IV_FNS)) { ivSep(i); ivFunction(i); i=i+1; }
+    /* ],"templates":[ */ irText2(7050881570425050717,3142378648308);
+    i=reg(TEMPLATES);
+    while (i!=0) {
+        /* {"function":" */ irText2(8058016288103567739,72257902); ivName(i);
+        /* ","source": */ irText2(7334054470649157154,7458); ivSource(io_get(VALUE,i),io_get(VALUE,i+1),io_get(OPERAND,i));
+        /* ,"coverage":"instances-only"} */ irText4(7477043210934079788,7055398399453860197,8780255084928397806,16034);
+        i=io_get(LINK,i+1);
+        if (i!=0) { irByte(44); }
+    }
+    /* ],"sites":[ */ irText2(2515145658787731037,11706);
+    i32 missing=0;
+    i=1;
+    while (i<=iv(IV_SITES)) {
+        ivSep(i); ivReportSite(i);
+        if (ivSite(i,4)==0) { missing=missing+1; }
+        i=i+1;
+    }
+    /* ],"formulas":{"version":1,"nodeLimit":74000,"snapshotByteLimit":5242880,"labelByteLimit":2097152,"roots":[ */ irText6(7848568634737202781,8271943836478519777,2474945501743281395,8418273668965677038,2474940763734924578,4821595188782200691); irText6(2515725960328346233,3197803963714673338,8427091862004200994,3635684346921903717,8233901265104264368,402224467228655);
+    i=1;
+    while (i<=iv(IV_GOALS)) { ivSep(i); ivReportRoot(i); i=i+1; }
+    /* ],"terms":[ */ irText2(2515180773368698461,11706);
+    i=1;
+    while (i<=iv(IV_TERMS)) { ivSep(i); ivReportTerm(i); i=i+1; }
+    /* ],"facts":[ */ irText2(2515211043195098717,11706);
+    i=1;
+    while (i<=iv(IV_FACTS)) { ivSep(i); ivReportFact(i); i=i+1; }
+    /* ],"omitted": */ irText2(7343633003088221789,954724); irNum(iv(IV_OMITTED));
+    /* ,"truncated": */ irText2(8413726271705256236,122204773); ivBool(iv(IV_OMITTED)>0);
+    /* },"siteCounts":{"selected": */ irText3(8036558801943959165,8306306574733621109,4198924058948630117); irNum(iv(IV_SITES));
+    /* ,"generated": */ irText2(8413791931258753324,122204773); irNum(iv(IV_SITES)-missing);
+    /* ,"notGenerated": */ irText2(7340188166319214892,256281986019570); irNum(missing);
+    /* }}}\n */ irText(23035645);
+}
+
+
 // A total unary float function may use only operations that cannot
 // trap in the strict profile. In particular, integer arithmetic and
 // float-to-integer conversions still require separate proof.
@@ -13691,6 +14867,7 @@ void checkFloatLeaf(i32 s, i32 body) {
 }
 
 void functionBody(i32 s, i32 k, i32 count) {
+    if (inventoryMode()) { ivBegin(s); }
     save(CURRENT, s);
     save(TEMP, 0);
     save(FACTS, 0);
@@ -13740,6 +14917,7 @@ void functionBody(i32 s, i32 k, i32 count) {
     }
     if (returns == 0) { obligation(at() - 1, 0); }
     if (certificateMode() || liveRequired()) { certRemember(s,body); }
+    if (inventoryMode()) { ivClose(s,body); }
     rememberHelper(s,body,k,product);
     if (product != 0) { rememberAccuracy(product,s); }
     if (unary) { checkFloatLeaf(s,body); }
@@ -13829,6 +15007,7 @@ void constructor(i32 s) {
 }
 
 void pollBody(i32 s, i32 k, i32 outer) {
+    if (inventoryMode()) { ivBegin(s); }
     save(POLLING, s);
     save(CURRENT, s);
     save(SPILLS, 0);
@@ -13869,6 +15048,10 @@ void pollBody(i32 s, i32 k, i32 outer) {
     /* switch(PC()){case 1:; */ chars(115119105); chars(116099104); chars(40080067); chars(40041041); chars(123099097); chars(115101032); chars(49058059);
     i32 returns = block();
     if (returns == 0 && reg(OWNED) != 0) { fail(500, start(s), finish(at() - 1)); }
+    if (inventoryMode()) {
+        if (returns==0) { ivNote(125,at()-1,0,at()-1); }
+        ivClose(s,0);
+    }
     if (k != VOID && returns == 0) { fail(400, start(io_get(ARITY, s + 1)), finish(at() - 1)); }
     put(125);
     if (irMode()) {
@@ -15282,6 +16465,10 @@ i32 enqueueInstance(i32 s, i32 depth, i32 bucket, i32 site) {
     i32 dest = item + 1 + count * 2;
     set(PUBLIC, item, dest);
     set(VALUE, item, dest + s - first);
+    if (inventoryMode()) {
+        set(VM_LOW,io_get(VALUE,item),at());
+        set(VM_MID,io_get(VALUE,item),reg(MODULE_ID));
+    }
     set(TYPE_BINDING, item, scope);
     set(SYMBOL, item, s);
     set(ARITY, item, depth);
@@ -16321,7 +17508,7 @@ const i32 PROJECT_LOCKED = 18;
 const i32 CHECK_PROJECT_LOCKED = 19;
 bool pinnedDirectory() {
     if (reportGraph()) { return io_async(-2,0)==49; }
-    return io_mode()==91 || io_mode()==CERT_LEMMAS || io_mode() == CERT_SCAN_PINNED || io_mode() == ISSUE_PINNED || io_mode() == REPLAY_PINNED ||
+    return inventoryMode() || io_mode()==91 || io_mode()==CERT_LEMMAS || io_mode() == CERT_SCAN_PINNED || io_mode() == ISSUE_PINNED || io_mode() == REPLAY_PINNED ||
            io_mode() == PROJECT_LOCKED || io_mode() == CHECK_PROJECT_LOCKED ||
            io_mode() == 54 || io_mode() == 55 || io_mode() == LOOPBACK_PINNED || io_mode() == TLS_PINNED;
 }
@@ -16335,7 +17522,7 @@ bool makePin() {
 }
 bool checkingOnly() {
     if (reportGraph()) { return true; }
-    return certificateMode() || navigating() || indexQuery() || io_mode() == EDITOR_CHECK || io_mode() == 1 || io_mode() == CHECK_MODULES || io_mode() == CHECK_LOCKED || io_mode() == CHECK_PROJECT || io_mode() == CHECK_PROJECT_LOCKED;
+    return inventoryMode() || certificateMode() || navigating() || indexQuery() || io_mode() == EDITOR_CHECK || io_mode() == 1 || io_mode() == CHECK_MODULES || io_mode() == CHECK_LOCKED || io_mode() == CHECK_PROJECT || io_mode() == CHECK_PROJECT_LOCKED;
 }
 bool pinnedStream() { return io_mode() == IR_LOCKED || io_mode() == CHECK_LOCKED; }
 bool moduleStream() { return io_mode() >= IR_MODULES && io_mode() != NAV_SINGLE && io_mode() != SYMBOL_INDEX && !directoryMode() && !irApi() && !interpreting() && !irTransform() && !certificateMode(); }
@@ -21694,6 +22881,9 @@ void irStream0() {
     //|@lemma_lock = private constant [29 x i8] c"--proof-goals-project-locked\00"
     //|@issue_lock = private constant [25 x i8] c"--certify-project-locked\00"
     //|@replay_lock = private constant [30 x i8] c"--replay-proof-project-locked\00"
+    //|@inv0 = private constant [19 x i8] c"--inventory-locked\00"
+    //|@inv1 = private constant [26 x i8] c"--inventory-strict-locked\00"
+    //|@inv2 = private constant [27 x i8] c"--inventory-expired-locked\00"
     //|@cover = private constant [23 x i8] c"--certificate-coverage\00"
     //|@cover_dir = private constant [31 x i8] c"--certificate-coverage-project\00"
     //|@cover_pin = private constant [38 x i8] c"--certificate-coverage-project-locked\00"
@@ -21752,28 +22942,30 @@ void irStream0() {
     irBlob(8243662901528192576,9901039975647440993,8410355429362348488,17968750601168171498,3295348118092852514,730398276316721096,6904701529659237440,18008683009827901286,2319690166122812851,7218475405980586872,2514518025805587311,7376820794290487306);
     irBlob(12968655750796240783,8655974773286025109,12062378323841998291,16527208296288729965,7310876509630106146,14450195711275460447,16894329955771083697,2520148629325363249,8747795276110179629,2514517999985084461,7448805965669482506,16983576162279121266);
     irBlob(3689268831787004921,3255296560075077664,8029856758263410826,16527309490056867174,6872894824471595554,18008683009828152221,2321943065448125875,14424234809773380472,8325870825058496367,7177943737080727597,7584072917485138539,7738201617802294131);
-    irBlob(13228677366453225609,6760879545340062324,7598892411287053049,3300129655288068454,730398275880575901,7177998356800637504,10787240323177810283,15237964730609595575,10335913071450716509,14424297810340359545,12856479087988599407,8534148945589495132);
-    irBlob(10787240323177810352,15237964743477720247,8408329549982660957,8026309449912772201,2514517557552197750,7232693549301710858,12968655750796243561,8655972582852704149,12710052245253217747,7146626995909454196,14424296676232558191,4614539136694250095);
-    irBlob(9914235185987481443,8410355429362348488,17968750601168237546,7379557765350239522,12715473069690020713,14729708436814391137,2514517888331914541,7592900125572743178,16983576162229121907,3472814574696510457,3255296560075077664,16527218213305757795);
-    irBlob(6874304407119333922,16983576162566369418,3833102544886150137,3255296560075077664,8029856758263410826,10333016807327489126,18008683009824601191,2319971641099523507,9596376009232208760,2514517592985990071,9887147651330621450,8410355429362348488);
-    irBlob(17968750601167713002,12062455884008992034,16527229690933489005,17918348950788639266,736552442985801504,17918245970250077760,4672417042330904352,12810639984447426406,3596815584248199659,3252436062290059314,2514518017272223277,9887988777725870090);
-    irBlob(8410355429362348488,2520148629325363434,6658977086719601965,6877960302471291621,16983576163536958706,3545153643711149049,3255296560075077664,7129933978700977772,16527211642185673670,14438385840017115682,18008683009834510959,2321943065448125875);
-    irBlob(7794936158284010360,14295254924114032022,8054737907316174187,8376706451902352490,9922111004636836716,8410355429362348488,17968750601168106474,3276498017832480034,7814921194307777181,11325933395420654963,4614539136692546403,9902117733266582644);
-    irBlob(8410355429362348488,17968750601168106218,3276498017832480034,7814921194307777181,2514517583258791283,7901396722053562378,16983576162264376927,3977217732962006009,3255296560075077664,7129933978700977772,7944360887674760134,14450305636908949437);
-    irBlob(16894329955771083697,2520148629325362482,11325841084336844077,7669568787842491122,13649917932885859532,12810640539454250335,10154056641699641835,3255296560075077664,7129933978700977772,3300129655288064966,730398275880575901,9902117733271432768);
-    irBlob(8410355429362348488,17968750601167844074,3276498017832480034,7177943322011562653,11919128301092035691,14450194744990463143,16894329955771083697,2520148629325361713,8405869100661943597,14800587637679021171,12725595196040832873,13228677366453225609);
-    irBlob(6760879545272887924,7307140299391574777,7367900135371354266,16983576161335535503,3833102544886150137,3255296560075077664,7307140326288862563,7367900135371354266,18008683009824483215,2319408691146102195,7866993752321938296,2514517619159426159);
-    irBlob(14450138498787065866,16894329955771083697,2520148629325361970,8340514109140053293,15596961862348359725,10333016807327489140,12968655750796227943,15237964768031848341,7757967322641529181,7462295532810200412,10787240323177810230,6760879545419199671);
-    irBlob(8331777891145425657,7462295532810200412,10787240323177810231,15237964756345844919,7757967322641529181,6661878784728198445,4064374858049004261,13228677366453225609,17968750601168218740,16527202808125795618,9888048322462091810,8410355429362348488);
-    irBlob(17968750601168040426,11325827015093595426,4614539136692546403,12810639980135681894,4173276336551623147,3255296560075077664,730398275880575901,14450134967655556672,16894329955771083697,2520148629325361714,14424381355840056621,6662187739538879638);
-    irBlob(3559971699783508709,10787240323177810226,15237964730576041143,7669568786791594333,10333016807327489228,18008683009824469351,2320254215587861939,14424234809773380472,3275408615511190127,730398274847536010,14450138266190440000,16894329955771083697);
-    irBlob(2520148629325362737,8054737873986268461,7367900135371361386,16983576161419356047,3833102544886150137,3255296560075077664,14729708436814783389,8606212037185561948,13228677366453225609,16887802028203698804,4122260623195145065,4614603238356798258);
-    irBlob(7431212795891114350,3907207155552051869,8048066813542758432,770250130009471126,7431212795829251392,8655980270845649565,13300941353239207302,11547241197662210921,7105949178369045348,3832905476630309515,12716512085185929267,12716592545329092207);
-    irBlob(9887144352795738122,8410355429362348488,17968750601168171498,3300129655288048930,730398275880575901,14450141564725323328,16894329955771083697,2520148629325361203,11325933395420654893,3275408615509486435,730398274847536010,14450142664236951104);
-    irBlob(16894329955771083697,2520148629325361970,8054737873986268461,6679519272926825578,8458488459010122469,10043763185249987174,15237964756467856618,7618004176143523933,10840234717735446923,11342070438939553648,7176046480061533026,11342070438939647855);
-    irBlob(15841061223564217186,12968655750796240833,8655971474751141781,15474699466505280979,8030832972811033796,7431212795890463349,4051044184365949597,2332252694937940022,7605288637264015482,13289393989092028538,14018406693300402346,8386676005326569687);
-    irBlob(16900710454817519786,2342778045140645686,10840076866679591800,4614694807997737400,11342070438938639073,7822017257961327458,10043763185249987187,3616728296503391978,8048066813538236448,770250130009471126,12299449783351731008,15547142119300210936);
-    irBlob(17918247963345733696,4672417042330904352,16983576161355796326,3544872168734438393,3255296560075077664,16527278712218283875,9886077997625117218,8410355429362348488,17968750601168040426,9956742542138354978,2853118261123187,0);
+    irBlob(13228677366453225609,6760879545340062324,7598892411287053049,3300129655288068454,730398275880575901,7177998356800637504,10787240323177810283,15237964730609595575,10335913071450716509,14424297810340359545,12856479087988599407,3492143762864530780);
+    irBlob(13228677366453225609,6760879545407105652,12092858336818307833,16527280906845367673,14450135264791628322,16894329955771083697,2520148629325362738,3276834726263270701,7177943359005754739,10826664649191895659,12968655750796227190,8655979175627503509);
+    irBlob(8545067014865640915,9973626880617195474,16527280906845367652,9921560199875791394,8410355429362348488,17968750601167909610,7379557765350239522,12715473069690020713,4614539136687499105,8244230955023626083,13228677366453225609,6760879545273018996);
+    irBlob(7598892411287053049,8534148867764218214,7669568787735601584,8026329373183663308,12810640419278794870,3740930772324055531,3252436062290059320,7163369285424800557,7449429281368911339,11325933395420654949,4614539136692546403,8319108795144826824);
+    irBlob(12968655750796240245,8655971474751141781,12710052245253217747,730398274923948404,8109398972594899008,12968655750796245391,8655976972309280661,8109343750917545427,6658131625004333455,3776144481897292517,10787240323177810229,15237964739165975735);
+    irBlob(8338279664177051997,4614539136688039782,12810640005955817318,3668873178286127595,3252436062290059312,3273456562638128429,730398275099083105,7431212797468306752,10826664743097033373,7431212795896948436,10333017690474242717,18008683009824338535);
+    irBlob(2319971641099523507,10821355107876983672,4614539136694513876,12810640018790387558,4101218742513695211,3255296560075077664,2514517574883028323,8426902802109054986,12968655750796260201,8655972578557736853,10839088075057487315,7766003401605609589);
+    irBlob(730398274823681069,7669569002719179840,10787240323177810380,15237964769247524023,8473078690230761821,3272927682494279032,14729708436815309940,8317150430243251548,12810640539454250335,3740930772324055531,3252436062290059318,17482179323914251309);
+    irBlob(3275080600262526562,7738201404781260744,7814941665673960626,12810640234381139827,3668873178286127595,3252436062290059318,17482179323914251309,3275080600262526562,4614539136687891357,7376735280402042736,12968655750796240783,8655979171332536213);
+    irBlob(10839088075057487315,7766003401605609589,6898791425528489308,16983576163956453320,3833384019862860793,3255296560075077664,7129933978700977772,6686836575070677958,11339990667960656613,18008683009832807267,8656073422414517683,10839088075057487315);
+    irBlob(7766003401605609589,7177943737080727597,7944360887674778219,12810640234381139901,3668873178286127595,3252436062290059314,17482179323914251309,6659526000720463458,8405869100974875365,16983576162264376927,3616929762772366329,3255296560075077664);
+    irBlob(6661796537194589539,7451712897505960677,14450275056567738222,16894329955771083697,2520148629325361457,12725595195201236269,7462295532810200412,12968655750796226610,8655976972309280661,3270507426284658131,12725595195201646689,7462295532810200412);
+    irBlob(10787240323177810227,15237964730576041143,7237123167005899101,4614539136688439157,16983576161406127974,3689268831787004921,3255296560075077664,14424312447683030893,6662187739538879638,3848202075935220453,13228677366453225609,17968750601168284276);
+    irBlob(16527203109729807650,9887203897531959842,8410355429362348488,2520148629325363690,16527211865384234285,9887485372508670498,8410355429362348488,17968750601168105962,7867062501273054498,2514517619159426159,14450142896833576970,16894329955771083697);
+    irBlob(3252436062290059319,730398274688884013,12810640019698968128,3596815584248199659,3252436062290059317,7738201403158025773,10333016807327489202,18008683009824272743,8655982162949412275,7177943052981984723,7367900135371354731,16983576161352247183);
+    irBlob(3617211237749076985,3255296560075077664,8401122253498704797,2514517623873702445,9886018452888895498,8410355429362348488,17968750601167712746,6686836575070661922,3559971699783508709,10787240323177810227,15237964743477720247,7669568786791594333);
+    irBlob(8325516839916940748,7367900135371338968,16983576161402578831,3905160138924078073,3255296560075077664,14729708436814801366,7462295532810200412,12968655750796227889,8655976972309280661,7177943052981984723,16527309490056867179,14450212199769049634);
+    irBlob(16894329955771083697,9469357378932056115,14641828239240213792,7020619282374603167,7105949178369041773,8655978103055903371,13300941353239207379,7872303901727886185,7105949178369040829,6739205972183607947,10045763400085043744,8314947008950467177);
+    irBlob(16900710454817519786,2320256718522101810,10840076866679591800,4614694807997737400,12810640005905485670,3596815584248199659,3252436062290059319,7177943737080727597,7367900135371354731,16983576161452910479,3473377524649931769,3255296560075077664);
+    irBlob(7738201404781260744,8325516839916940722,7367900135371338968,16983576161469687695,3689268831787004921,3255296560075077664,14729708436814801366,2514517888331914541,12278630500363419658,3813013290186383608,2332252694937745712,7605288637264015482);
+    irBlob(8030083544456540282,10043763185249987187,16100196690652354498,10043763185249987188,7476498571823470530,13228677366453225609,6760879545256110708,6684703872099623673,8247620833385259749,7105949178369041763,3474025976591608459,12716512085185929273);
+    irBlob(12716592545329092207,17918336847506587658,4672417042330904352,17918262037967040456,3978625205204248352,15237965087164084273,7618004176143523933,8854428757041768843,10043763185249987173,12282279963280857026,3957128478262239480,8655973670700266032);
+    irBlob(13300941353239207310,7151727961348606825,2375836478147765615,14429770436657192295,7431212795927360662,10333017690474242717,12968655750796226919,8655972574262769557,8026308632787901907,730398275847088549,12810639989634197056,3596815584248199659);
+    irBlob(3252436062290059317,15596961862348359725,43535129716,0,0,0,0,0,0,0,0,0);
 }
 
 void irStream1() {
@@ -22054,6 +23246,19 @@ void irStream2Part0() {
     //|  store i32 66, ptr @interface
     //|  br label %input
     //|language:
+    //|  %inventory = call i1 @equals(ptr %arg, ptr @inv0)
+    //|  %strict_inventory = call i1 @equals(ptr %arg, ptr @inv1)
+    //|  %zero_inventory = call i1 @equals(ptr %arg, ptr @inv2)
+    //|  %request_inv = or i1 %inventory, %strict_inventory
+    //|  %use_inv = or i1 %request_inv, %zero_inventory
+    //|  br i1 %use_inv, label %inventory_request, label %scan_request
+    //|inventory_request:
+    //|  %ordinary_inv = select i1 %strict_inventory, i32 96, i32 95
+    //|  %selected_inv = select i1 %zero_inventory, i32 97, i32 %ordinary_inv
+    //|  store i32 15, ptr @mode
+    //|  store i32 %selected_inv, ptr @interface
+    //|  br label %input
+    //|scan_request:
     //|  %scan = call i1 @equals(ptr %arg, ptr @cover)
     //|  %scan_dir = call i1 @equals(ptr %arg, ptr @cover_dir)
     //|  %scan_pin = call i1 @equals(ptr %arg, ptr @cover_pin)
@@ -22101,16 +23306,19 @@ void irStream2Part0() {
     irBlob(8315828300230649793,11124624954047370907,7526508529634866186,7476450093260108967,12063018900618969699,8385532579028179828,13938652504907279317,9773211230895302003,8399376859337053556,8337123286196382677,7162906786016957948,10852394634059237288);
     irBlob(17440922255251240304,18139241051665426804,734824974456825478,773395147041259813,7525622121332698247,18191036657905472704,8244231486463436737,12856479090901551016,18191036657905472704,12148021132603058113,8386699116362296455,7483694634477648295);
     irBlob(11374804780186624370,7267522025826184035,14455281189094918761,16245439827058387567,7757968072811584435,7310291951716124682,7021788601255190899,17322469684907305072,7738202150498389133,4161937595577806002,8029282846348866007,8348385739196140227);
-    irBlob(15482204268608386493,15305890666297519017,18191036657905472704,7476498571831699393,13950977820067350440,7022632918507570390,14047186579533984871,17637898053891274294,753356164101120185,11629815281033375375,14596329947739157383,7187296138191670133);
-    irBlob(13214532758123083375,14596329946581918815,7187296138191670133,12137879825539954287,13877402858189714311,13978174386265034900,8097384677756878439,14438460568141015190,7166245874485193327,7166263238494281655,7166219911619960759,8331280569576415159);
-    irBlob(14438460568143574883,13214533030352022127,12715473071528064863,12711537970950530913,7306916330961068810,11135818269879142305,13214532857509048496,3585477509810997343,7166219910048263221,10227802019702661047,10840269544332959436,3690631914763829804);
-    irBlob(8029178951923631882,13214532857509048515,7166322998686763103,13991685408277553079,13214532879596007991,14082595225584962143,7881219510691426570,17637898053891310447,753356164101120185,10192639510188684399,8325877848994005094,3559971701903573500);
-    irBlob(10418163444993263528,13720148079821944266,9904409161987755878,2334708984557391482,8459008516316368601,10049160865866871743,7462296075546786931,13864459474603321395,13978174386265034900,9775120610599812711,7898935006736314312,8026169298084258927);
-    irBlob(13865362616643905652,13978174386265034900,9775121710111440487,14596329946602302425,7403468920305453941,7268636658381514639,8325877848994005183,3992317266131141116,14739701475615868840,3585477509810997406,17321274119815310384,13991676519527664781);
-    irBlob(17321556602442146865,3203080145063562381,17321837070458827458,3224406768815623309,8108461073955369410,8325877848994005142,4064374860169069052,13869229131582310312,13978174386265034900,9775126108157951591,14596329947655791517,7403468920305453941);
-    irBlob(7594344028086298511,14596329946701852787,7403468920305453941,10840313459530360719,7738201889493856878,8759343441250660018,8115148488563787530,748692867307941014,12715525199319033223,16443541374499382889,11442676816893381220,3761000661059016304);
-    irBlob(10718692910125544676,7476534429602925200,9775118178979899070,14596329946622751626,7403468920305453941,8328993717351442319,10049160865866894448,7462296075546786931,8819607618242229297,8325877848994005093,3559971701903573500,9904470464930490421);
-    irBlob(8325658667565489831,9914232140160726232,7399076021163957927,4101662090,0,0,0,0,0,0,0,0);
+    irBlob(15482204268608386493,15305890666297519017,18191036657905472704,7476498571831699393,13950977820067350440,7022632918507570390,14047186579533984871,17637898053891274294,753356164101120185,11629815281033375375,10718700874839266951,7476534429602925200);
+    irBlob(9616178785803474622,12092858337661838185,8325877848994005113,12119598462042358268,15165474131856620167,10049160865866873255,3636259493676973171,6887522760223524776,15165474403376526998,8386662952986376615,9730723706584864351,12072310664360981365);
+    irBlob(10835543491471313566,8545122276288933494,7310316117887133650,12092858338668615263,11210978402499190649,7310874409231147891,6879714428159658645,12071794989214298506,17327201953163351652,8386662952985349261,13991691904030774879,9730648467074463289);
+    irBlob(8545122228711820659,6876909196714741232,4161937906662012566,6879742757463122999,13705915754309383830,10192670637332590445,10862249739481816233,10851740760173602516,6897090700088997232,8324800099242045834,10049160865866889059,8534149488326081651);
+    irBlob(7232701164348221616,10049160865866871401,8534149488326081651,8324807645565575088,10418163590377748323,13720148079821944266,12148020601163247459,7669569003859440519,6897090702575372748,6897090702840326500,6897090702179210864,13214532856887998903);
+    irBlob(7669569003859440558,13213481469500394188,7449429281368939385,7136710522198530917,9773204161065678447,17343532084105798515,14438460568142531725,3185507021479504495,6897090702179186882,11442676817115179366,13991723551719646067,9730646259461272631);
+    irBlob(17348832705109255027,14438460568142531725,6897090703752194671,3618574321791756646,9970889737791336714,17368909796257738906,14082594817676899235,2358185012871075518,8389936126117320345,13863924030242926696,13978174386265034900,9775117312064929383);
+    irBlob(8487755416291546824,10333155747893638027,14878355448262046311,10293294048163896948,8340514109140076298,18191036657905472704,12120144887785875393,10418163392877388423,13720148079821944266,8054837090055589734,7237123654390762602,7526763346867240821);
+    irBlob(10418163406658242314,13720148079821944266,7771391788524736358,10049160865866871712,7462296075546786931,13888930686427441206,13978174386265034900,9775123909134696039,14456216763901531490,3184099646595951215,14739701457121589442,16443137210547033758);
+    irBlob(14739701461431932258,3657534722502547870,14739701465711534564,3585477453883073182,13877403027085911089,13978174386265034900,9775125008646323815,10418163465656578166,13720148079821944266,7178042537685782374,10049160865866887787,7462296075546786931);
+    irBlob(8102936035063246897,10049160865866873231,7462296075546786931,12857379396245795121,12588241984044312457,9730723601861273956,3212879211514425444,7315827543833194946,7379623487940103664,748974346579618937,10840338904472643207,17646286628260196974);
+    irBlob(14596329946581918855,7403468920305453941,8325616017614137231,10049160865866872024,7462296075546786931,14731401471487128369,18191036657905472704,3760901029432813505,13863621604462200744,13978174386265034900,12120648292994825831,11432257309328893575);
+    irBlob(8419606542838557028,11432257458280236810,7316773445557056406,62586,0,0,0,0,0,0,0,0);
 }
 
 void irStream2Part1() {
@@ -24540,10 +25748,13 @@ void irStream10() {
     //|%vm = icmp ult i32 %vm_number, 7
     //|  %nav_first = sub i32 %iface, 85
     //|  %nav = icmp ult i32 %nav_first, 2
+    //|  %inventory_first = sub i32 %iface, 95
+    //|  %inventory_mode = icmp ult i32 %inventory_first, 3
+    //|  %services = or i1 %inventory_mode, %nav
     //|  %doc_banks = icmp eq i32 %iface, 89
     //|  %format_banks = icmp eq i32 %iface, 100
     //|  %graph_banks = or i1 %doc_banks, %format_banks
-    //|  %reports = or i1 %nav, %graph_banks
+    //|  %reports = or i1 %services, %graph_banks
     //|  %graph_id = sub i32 %iface, 90
     //|  %live_graph = icmp ult i32 %graph_id, 2
     //|  %all_vm = or i1 %vm, %live_graph
@@ -24563,10 +25774,11 @@ void irStream10() {
     //|  call void @exit(i32 2)
     //|  unreachable
     irBlob(7174456275561216707,7761780787052440717,755232725006522084,13731161240647395719,7887533530616878230,8498486433637822047,3855756133778695010,11778277194922862039,12709841449523309942,6878792608194901890,11773102052059801958,735556246849349225);
-    irBlob(11778277195072499335,10768785547405451630,6873459933850514050,7379609687482414946,7387884954602071494,8316942770010549671,3567525757626983401,7525622121327220528,11432257307924718175,8316942770004782948,13214229515261666990,8405810969783726955);
-    irBlob(12571342537587394931,13214229158825128551,8097879393961669483,7612036053874728808,7820455919952971366,15615220639880865755,6874868395014595444,8529714920138375851,7831317158279219565,9730704776767891419,11432257578390221006,12065295883490975650);
-    irBlob(8316942770670039924,7257393357260623344,3585476851746876594,11778277194722642483,8316942771330725730,10854648000981141258,3760842372188108995,11413449158787795508,18346525543222128225,11649684182617201579,11806306860038185607,3544955447258363746);
-    irBlob(7249257636536398900,8701964580786889379,14547400175622825226,774445831642901694,7089075547170113671,9836083537376830655,14915821444852769290,16110405225282320056,3025179029063306,0,0,0);
+    irBlob(11778277195072499335,10768785547405451630,12092858338325967490,8498456815475253113,4143986509930406754,8766206606473366069,11778277196365262175,7594862797718189718,12714654650880660850,11432257307818551670,8029178686782731926,7243770029205794499);
+    irBlob(16821907468532540271,4123188832489597347,7088590418138793738,14296230219851459511,8243707001221251685,8316942770005110881,7088493668585088905,13505634917009288119,9981958589934690911,8331280569471379312,7471035711150978736,7761780644709949810);
+    irBlob(7525622121327168115,7379609107704097631,15811161750243534278,8419677864024175207,12348703535153702819,7887596949040935554,15811204176955746185,14881874937347404391,11717987490309912432,8405810970444527199,17326310626800634483,12854600931552971917);
+    irBlob(3688943064886460972,7107653111008823050,753063998079790007,14093631806149780103,3761685680488612472,7034170407455524618,12393514695888888494,9773281773958619803,7107762601888961890,3760842372188105655,11773705240824973876,754567989522978146);
+    irBlob(13747768649142334501,9730800374150126444,13790692162600369032,758998141697157604,13316862230497696354,10006879247645314230,11817105582278,0,0,0,0,0);
     /* }\n */ irChars(125010000);
 }
 
@@ -24924,6 +26136,7 @@ void compile() {
     replayAccuracy();
     adapters();
     proveTermination();
+    if (inventoryMode()) { ivReport(); return; }
     if (liveMode()) { return; }
     if (navigating()) { navFinish(); return; }
     if (reportGraph()) { docRender(); return; }
@@ -24969,5 +26182,6 @@ i32 main() {
     if (io_mode() == 2) { dump(); } else { compile(); }
     i32 status=io_finish();
     if (status==0 && certificateCoverage()) { return io_get(CERT_STATE,CERT_SCAN_STATUS); }
+    if (status==0 && inventoryMode() && iv(IV_BLOCK)!=0) { return 1; }
     return status;
 }

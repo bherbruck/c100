@@ -9,6 +9,91 @@ The first command reports six source sites and nine symbolic obligations. The ve
 
 **A symbolic result supplies no certificate.** This report describes the compiler's [symbolic analysis](verification.md) on the checked syntax tree before lowering. It depends on source loading, elaboration, type checking, path selection, obligation generation and the symbolic engine. It makes no assertion about emitted machine code or external implementations. The replay fields describe only evidence checked during this invocation. They are independent of the command's exit status.
 
+## Standalone inventory
+
+Use the installed Linux x86-64 compiler from a checkout with the examples.
+
+```sh
+c100 prove examples/midpoint.c100 --json
+c100 prove examples/midpoint.c100 --strict --json
+c100 prove examples/count.c100 --timeout 0 --json
+```
+
+The final command deliberately exits 1. With a zero analysis budget,
+mandatory checks remain unknown. Ordinary mode keeps runtime guards for
+optional unknown or refuted checks. Strict mode blocks any obligation
+without a positive decision. Read the `blocked` count and each obligation's
+`enforcement` field. An exit status of zero can still include guarded
+checks in ordinary mode. The standalone planner requires JSON and accepts
+either `--strict` or `--timeout 0`. Positive budgets are unavailable.
+
+Use `--root DIR` to select an import root and `--locked PIN` to require
+an exact graph. The adapter snapshots the entry and supplied pin, or
+creates a private pin when none is supplied. Normal loading, checking,
+mandatory proofs and resource limits precede the report. A failure in an
+earlier pass can produce only diagnostics. Never treat a missing report
+as zero obligations. The raw modes `--inventory-locked`,
+`--inventory-strict-locked` and `--inventory-expired-locked` take the
+entry on standard input, project and installation directories on
+descriptors 3 and 4 and the required lock on descriptor 5.
+
+### What the standalone pass covers
+
+The pass walks checked expressions after ordinary verification. It
+records concrete declarations, generic instances with first-use locations,
+lambdas, input types, assumptions, normal exits and propagation. Sites and
+obligations have separate IDs. Pruned branches and short-circuit operands
+can have a selected site with no generated obligation. Direct scalar
+return expressions can add specialized checks in another function's
+context. A separate pass joins those checks to their lexical owner.
+Active terms and facts refer to earlier IDs in the same analysis context.
+
+The decision procedure handles small nonnegative constants, guarded
+unsigned additions, directly opposed integer premises and the checked
+unsigned quotient shape in `midpoint`. It also records existing mandatory
+decisions, including forward loop checks and numerical accuracy checks.
+When the mandatory pass discarded its internal state, the report marks
+the corresponding formula as omitted with `reason: "snapshot-limit"` and
+`verifier: "mandatory"`. The result then has no inspectable formula for
+that obligation. A formula unsupported by the analyzer is reported as
+`unknown` with `analysis: "unsupported"`. A retained but undecided query
+is `inconclusive`.
+
+For example, these are the ordinary reports on the checked-in fixtures.
+
+| Entry | Selected sites | Generated obligations | Standalone proved | Stage-zero proved |
+| --- | ---: | ---: | ---: | ---: |
+| `midpoint` | 6 | 9 | 9 | 9 |
+| `count` | 9 | 10 | 9 | 10 |
+| `async` | 7 | 5 | 0 | 0 |
+| `quarter` | 22 | 37 | 23 | 35 |
+
+The standalone pass lacks stage zero's general symbolic arithmetic,
+path merging, aggregate and memory reasoning, and full call summaries.
+It can report additional unknowns and select different contexts for
+complex control flow. Scheduler progress remains unknown. The direct
+report uses `revision: null` and shallow aggregate type names. Its IDs
+are valid only within that report. The direct checker still requires a
+concrete use for every generic template. A rejected mandatory proof
+prevents publication of the inventory.
+
+The direct tables support 20,000 definitions, 65,000 body events,
+32,000 sites, 21,000 obligations, 42,000 terms and 32,000 facts.
+The expression traversal limit is 128 levels with a two-million-step
+analysis budget. The ordinary stream size limits apply. Exhausting an
+accounting table rejects the request before emitting the inventory.
+
+This mode never consults a proof cache, publishes a certificate or
+establishes native correctness. For checked evidence use the
+[standalone certificate commands](seed-certificates.md). The
+[differential test](../tools/test_seed_inventory.py) invokes both
+drivers and checks graph joins, exact midpoint obligations, domain counts,
+unsupported cases, stale locks and strict refusals.
+
+```sh
+python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100
+```
+
 ## Version and scope
 
 The outer JSON envelope remains schema 1. Its `revision`, `dependencies`, diagnostics, `obligations`, symbolic counts, termination summary and optional async progress summary keep their meanings. The additional `inventory` object carries `version: 1` and `obligationVersion: 1`. Readers should check both versions before interpreting identifiers or counts.
