@@ -297,7 +297,7 @@ Program *compile_verified_update(Context *c, Options *o, bool *same_interface) {
 
 Node *find_function(Context *c, const char *name) {
     for (Node *n = c->modules->decls; n; n = n->next)
-        if (n->kind == N_FUNC && !n->generic_origin && EQS(n->name,name)) return n;
+        if (n->kind == N_FUNC && !node_extra(n)->generic_origin && EQS(n->name,name)) return n;
     return NULL;
 }
 

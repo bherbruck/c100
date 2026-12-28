@@ -21,7 +21,7 @@ static bool ident(Node *n,const char *name) {
 }
 
 static bool raw_call(Node *n,const char *name,bool pair) {
-    return n && n->kind==N_CALL && !n->type_args && ident(n->left,name) &&
+    return n && n->kind==N_CALL && !node_extra(n)->type_args && ident(n->left,name) &&
            n->args && (pair ? n->args->next && !n->args->next->next : !n->args->next);
 }
 
@@ -51,7 +51,7 @@ static Node *word(Context *c,Node *token,Type *type,uint64_t value) {
 }
 
 static bool signature(Node *fn,unsigned count) {
-    if (!fn || fn->kind!=N_FUNC || fn->type_params || fn->generic_origin ||
+    if (!fn || fn->kind!=N_FUNC || node_extra(fn)->type_params || node_extra(fn)->generic_origin ||
         (fn->flags & F_ASYNC) || !fn->type || !fn->params) return false;
     Type *result=fn->type->elem;
     if (result->kind!=TY_FLOAT || (result->bits!=32 && result->bits!=64)) return false;
@@ -151,7 +151,7 @@ bool numerical_product(Node *fn,ProductGoal *goal) {
             /* The only accepted child has exactly two operands and a
              * direct multiplication body. Thus recursion stops here. */
             Node *callee=r->left,*a=r->args;
-            if (!callee || (callee->kind!=N_ID && callee->kind!=N_DOT) || r->type_args ||
+            if (!callee || (callee->kind!=N_ID && callee->kind!=N_DOT) || node_extra(r)->type_args ||
                 !reference(a,x) || !reference(a->next,y) || a->next->next) return false;
             Node *target=callee->binding;
             ProductGoal child;
