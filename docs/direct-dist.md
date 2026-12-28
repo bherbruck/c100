@@ -855,7 +855,8 @@ commands the driver replays proofs before a cache lookup and compares
 the inputs again before publication or execution. Reusing machine code
 never skips proof replay. Keep inputs stable throughout.
 
-A single-file live session accepts one requirement. It opens both paths
+A `live` session accepts one requirement, including for a
+[project entry](#require-a-certificate-on-each-project-reload). It opens both paths
 at startup and on each accepted reload request. It checks the candidate with fresh
 evidence even when the program bytes have not changed. Missing, stale,
 redirected or malformed evidence prevents publication. The previous
@@ -1270,8 +1271,43 @@ the command. These modes require Linux openat2 and the same
 interpreter profile as a file session, extended to project imports.
 For a supported graph, add `--native /absolute/llc /absolute/ld` after the
 directory to use [native project sessions](seed-live-native.md#reload-a-project).
-The lock check still runs on every reload. Only the native object can
-reuse unchanged code. Project sessions reject certificate requirements.
+The lock check still runs on every reload. Native sessions can reuse
+unchanged machine code.
+
+### Require a certificate on each project reload
+
+Use one `--require-cert NAME[@RULE] CERT` on `live --project` to protect a
+function in `main.c100`. For example, in a writable package use a project
+that calls the standard library's midpoint helper.
+
+```sh
+mkdir guarded-demo
+cat > guarded-demo/main.c100 <<'EOF'
+module demo;
+import std.math;
+#pure u32 center(u32 a,u32 b) #requires(a<=b) #ensures(a<=result && result<=b){
+    return math.midpoint(a,b);
+}
+i32 main(){return cast<i32>(center(40,44));}
+EOF
+bin/c100 lock --project guarded-demo --entry -o guarded-pins
+bin/c100 prove guarded-demo/main.c100 --certify center -o center.cert
+bin/c100 live --project guarded-demo --locked guarded-pins \
+    --require-cert center@ordered-calls-v1 center.cert
+```
+
+Try `call main` and `reload 1`. The worker rereads the certificate and
+checks the selected function and its proof dependencies against the
+candidate graph, even on an unchanged reload. A dependency lock is
+optional. If present, the worker verifies it before replay. A fresh lock
+cannot authorize a stale proof. A failed check leaves the previous
+revision, handles and state in place. The certificate covers the selected
+claim only. Ordinary checks and runtime traps still apply.
+
+Raw clients append the same three arguments to `--live-project` or
+`--live-project-locked`. Named project servers and watch commands do not
+accept certificate requirements.
+
 Use [serve](#share-a-project-entry) to share a project across clients.
 
 ## Evaluate a function

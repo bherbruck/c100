@@ -620,6 +620,104 @@ i32 sync(){return 7;}
     print("Standalone async live passed FIFO, scripted cancellation, isolation and publication checks")
 
 
+def guarded_project(folder, backend):
+    """Replay a dependency bundle in the candidate, against the current graph."""
+    cli = folder / "bin/c100"
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        work = Path(tmp)
+        root = work / "source $ project"
+        root.mkdir()
+        entry = root / "main.c100"
+        helper = root / "helper.c100"
+        proof = work / "proof $ file"
+        pins = work / "pins"
+        lock = pins / "main.c100.lock"
+        body = """module demo;
+import helper;
+#pure u32 midpoint(u32 a,u32 b) #requires(a<=b) #ensures(a<=result && result<=b){
+    return helper.half(a,b);
+}
+i32 tick(i32 n){return n+1;}
+i32 main(){return cast<i32>(midpoint(40,44));}
+"""
+        leaf = ("module helper;pub #pure u32 half(u32 a,u32 b) #requires(a<=b)"
+                " #ensures(a<=result&&result<=b){return a+(b-a)/2;}")
+        project = ["--project", root]
+        guard = ["--require-cert", "midpoint@ordered-calls-v1", proof]
+        certify = [cli, "prove", entry, "--certify", "midpoint", "-o", proof]
+
+        def refresh():
+            fresh = work / "fresh"
+            subprocess.run([cli, "lock", *project, "--entry", "-o", fresh], check=True, timeout=10)
+            pins.mkdir(exist_ok=True)
+            (fresh / lock.name).replace(lock)
+            fresh.rmdir()
+
+        for locked in ([], ["--locked", pins]):
+            entry.write_text(body)
+            helper.write_text(leaf)
+            refresh()
+            subprocess.run(certify, check=True, timeout=10)
+            good = proof.read_bytes()
+            assert b"rule ordered-calls-v1" in good and b"module helper" in good
+            flags = [*backend, *guard] if not locked else [*guard, *locked, *backend]
+            check = [cli, "check", *project, "--entry", *locked, *guard]
+            subprocess.run(check, check=True, timeout=10)
+            for name in ("midpoint@ordered-quotient-v1", "half"):
+                # A helper in the dependency graph is not a root selector.
+                result = subprocess.run([cli, "live", *project, *backend, *locked,
+                                         "--require-cert", name, proof], input=b"",
+                                        capture_output=True, timeout=10)
+                assert result.returncode == 1, result
+                reply = json.loads(result.stdout)
+                assert reply["revision"] == 0 and reply["diagnostics"][0]["code"] == "E0700"
+            with live_session(cli, *project, *flags) as ask:
+                def refuse(code):
+                    result = ask("reload 1", False)
+                    assert result["revision"] == 1 and result["diagnostics"][0]["code"] == code, result
+                    assert ask("call @1 40 44")["value"] == 42
+                    return result["diagnostics"][0]
+
+                def regular(code):
+                    d = refuse(code)
+                    reference = subprocess.run(check, capture_output=True, timeout=10)
+                    expected = f"{code} at [{d['start']},{d['end']})".encode()
+                    assert reference.returncode == 1 and expected in reference.stderr, reference
+
+                assert ask("step tick")["value"] == 1
+                assert ask("call midpoint 44 40", False)["trap"] == "T0004"
+                for bad in (good[:-1], good+b"\n", b"x"*8193):
+                    proof.write_bytes(bad)
+                    refuse("E0700")
+                proof.unlink()
+                refuse("E0700")
+                copy = work / "proof-copy"
+                copy.write_bytes(good)
+                proof.symlink_to(copy)
+                refuse("E0700")
+                copy.replace(proof)
+                helper.write_text(leaf.replace("/2", "/3"))
+                if locked:
+                    regular("E0304")
+                    refresh()
+                # A freshly pinned dependency still needs fresh evidence.
+                regular("E0700")
+                subprocess.run(certify, check=True, timeout=10)
+                subprocess.run(check, check=True, timeout=10)
+                patch = ask("reload 1")
+                assert patch["revision"] == 2 and patch["semantic_checked"] == 4, patch
+                if backend:
+                    assert patch["native_emitted"] == 1 and patch["native_reused"] == 3, patch
+                assert ask("call main")["value"] == 41 and ask("step tick")["value"] == 2
+                # A valid but differently derived proof cannot change a pinned rule.
+                entry.write_text(body.replace("helper.half(a,b)", "a+(b-a)/2"))
+                subprocess.run(certify, check=True, timeout=10)
+                subprocess.run([*check[:-2], "midpoint", proof], check=True, timeout=10)
+                failed = ask("reload 2", False)
+                assert failed["revision"] == 2 and failed["diagnostics"][0]["code"] == "E0700"
+                assert ask("call main")["value"] == 41
+
+
 def project_live(folder, native=False):
     """Exercise the same project edits using the installed VM and native adapters."""
     import shutil
@@ -666,6 +764,7 @@ i32 main(){return math.clamp(tick(40),0,100);}
             tools = tool_env()
             backend = ["--native", tools["C100_LLC"], tools["C100_LD"]]
             live_generics(folder, backend)
+        guarded_project(folder, backend)
         args = [*launch, *backend]
         locked = [*args, "--locked", pins]
 
@@ -960,7 +1059,9 @@ i32 main(){return tick(40);}
         error = subprocess.run(locked, input=b"call main\n", capture_output=True, env=offline, timeout=5)
         assert error.returncode == 1 and json.loads(error.stdout)["revision"] == 0
         for flags in (["--native", "llc", "ld"], ["--native", "/llc"], ["--entry"], ["--root", root],
-                      ["--locked", pins, "--locked", pins], ["--watch"], ["--require-cert", "tick", lock]):
+                      ["--locked", pins, "--locked", pins], ["--watch"], ["--require-cert", "tick"],
+                      ["--require-cert", "tick@unknown-rule", lock],
+                      ["--require-cert", "tick", lock, "--require-cert", "main", lock]):
             bad = subprocess.run([*args, *flags], input=b"", capture_output=True, env=offline, timeout=5)
             assert bad.returncode == 2 and not bad.stdout, bad
         # Even a currently import-free project must take the graph path.

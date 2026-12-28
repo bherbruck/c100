@@ -1828,7 +1828,8 @@ i32 projectPlan(i32 command,i32 start) {
             if (opt!=0 && opt!=2) { return 2; }
             continue;
         }
-        if (key==REQUIRE_CERT && (command==RUN || command==BUILD || command==CHECK)) {
+        if (key==REQUIRE_CERT && (command==RUN || command==BUILD || command==CHECK ||
+            (command==LIVE && guards==0))) {
             if (!addRequirement(guards,index,start,end)) { return 2; }
             guards=guards+1;
             end=limit(end+1);
@@ -1878,6 +1879,8 @@ i32 projectPlan(i32 command,i32 start) {
         } else {
             if (pin==0) { send(PROJECT_LIVE); } else { send(PROJECT_LIVE_PIN); }
         }
+        // The worker must reopen this one artifact on every revision.
+        emitRequirements(guards);
         return io_finish();
     }
     if (task!=0) {

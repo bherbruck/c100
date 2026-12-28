@@ -466,8 +466,15 @@ changed dependencies. The interface comparison checks module names,
 import order, constants, declarations and effects. Reusing a caller
 also requires that each checked call still targets the same function
 ordinal. Session counters include every compiled definition in the
-graph. Project sessions reject `--require-cert`. Keep certificate
-requirements on single-file sessions.
+graph.
+
+To [require a certificate on each project reload](direct-dist.md#require-a-certificate-on-each-project-reload),
+pass one `--require-cert NAME[@RULE] CERT` before or after the native tool
+options. The selector names a function in `main.c100`. Replaying an
+imported helper's evidence as part of that claim uses the same checked
+graph as the initial image or patch. Missing, stale or malformed evidence
+blocks publication before either native tool runs, even for a patch that
+could reuse every object. The current revision remains callable.
 
 For a [shared project server](direct-dist.md#share-a-project-entry), run
 `bin/c100 serve --project hot --session demo --native /absolute/llc /absolute/ld`.
@@ -476,7 +483,8 @@ The server also accepts `--locked pins` and `--watch`. A valid synchronous
 
 Raw clients use `bin/c100-ir --live-project-native LLC LD 3< hot 4< .`
 or `bin/c100-ir --live-project-native-locked LLC LD 3< hot 4< . 5< pins`.
-Use absolute tool paths. The directory grants remain with the compiler.
+Append `--require-cert NAME[@RULE] CERT` after `LLC LD` for guarded raw
+sessions. Use absolute tool paths. The directory grants remain with the compiler.
 The backend, linker and application receive no project directory access
 through those descriptors.
 

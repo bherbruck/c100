@@ -54,7 +54,7 @@ help_text() {
         'c100 serve FILE --session NAME [--watch] [--require-cert FUNCTION[@RULE] CERT]' \
         'c100 serve --project DIR --session NAME [--watch] [--locked PINS] [--native /path/to/llc /path/to/ld]' \
         'c100 client NAME COMMAND [ARG ...]' \
-        'c100 live --project DIR [--locked PINS] [--native /path/to/llc /path/to/ld]' \
+        'c100 live --project DIR [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
         'c100 live FILE --native /path/to/llc /path/to/ld [--require-cert NAME[@RULE] CERT]' \
         'c100 live FILE [--require-cert NAME[@RULE] CERT]' \
         'ordinary check, build, run, fuzz and exhaustive accept up to 32 --require-cert NAME[@RULE] CERT pairs' \
@@ -1734,18 +1734,38 @@ fi
 case $actions in
     55) exec "$bin/c100-ir" --serve-watch "$4" "$source" ;;
     56) exec "$bin/c100-ir" --serve-watch "$4" "$source" --require-cert "$7" "$8" ;;
-    '114 '*|'115 '*)
-        read -r op llcarg ldarg <<EOF
+    96|97|'96 '*|'97 '*|'114 '*|'115 '*)
+        read -r op options <<EOF
 $actions
 EOF
-        pick "$llcarg" "$@"; backend=$selected
-        pick "$ldarg" "$@"; linker=$selected
-        if [ "$op" = 115 ]; then
-            exec "$bin/c100-ir" --live-project-native-locked "$backend" "$linker" 3< "$root" 4< "$bin/.." 5< "$pins"
+        mode=--live-project
+        case $op in
+            114|115)
+                read -r llcarg ldarg options <<EOF
+$options
+EOF
+                pick "$llcarg" "$@"; backend=$selected
+                pick "$ldarg" "$@"; linker=$selected
+                mode=$mode-native ;;
+        esac
+        # Forward the path to the reload worker, which reads the evidence
+        # alongside the current entry and imports in each candidate.
+        if [ -n "$options" ]; then
+            read -r guard namearg certarg <<EOF
+$options
+EOF
+            [ "$guard" = 47 ] || fail 'invalid live requirement'
+            pick "$namearg" "$@"; target=$selected
+            pick "$certarg" "$@"
+            set -- --require-cert "$target" "$selected"
+        else
+            set --
         fi
-        exec "$bin/c100-ir" --live-project-native "$backend" "$linker" 3< "$root" 4< "$bin/.." ;;
-    96) exec "$bin/c100-ir" --live-project 3< "$root" 4< "$bin/.." ;;
-    97) exec "$bin/c100-ir" --live-project-locked 3< "$root" 4< "$bin/.." 5< "$pins" ;;
+        case $op in 114|115) set -- "$backend" "$linker" "$@" ;; esac
+        case $op in
+            97|115) exec "$bin/c100-ir" "$mode-locked" "$@" 3< "$root" 4< "$bin/.." 5< "$pins" ;;
+        esac
+        exec "$bin/c100-ir" "$mode" "$@" 3< "$root" 4< "$bin/.." ;;
     59) exec "$bin/c100-ir" --live-native "$source" "$4" "$5" ;;
     103) exec "$bin/c100-ir" --live-native "$source" "$4" "$5" --require-cert "$7" "$8" ;;
     104) exec "$bin/c100-ir" --live-native "$source" "$7" "$8" --require-cert "$4" "$5" ;;

@@ -1333,6 +1333,42 @@ pub Op pick(){return inc;}
     tagged_callbacks_project(args, entry, leaf, issue, cold)
     heap_project(vm, entry, leaf, issue)
     heap_project(args, entry, leaf, issue)
+    guarded_native_project(grants, entry, leaf, issue)
+
+
+def guarded_native_project(grants, entry, leaf, issue):
+    """Neither a rejected initial graph nor a rejected patch may invoke tools."""
+    proof = entry.parent / "live proof"
+    log = entry.parent / "proof.trace"
+    body = (ROOT / "examples/midpoint.c100").read_text().replace("module demo;", "module demo;import leaf;")
+    entry.write_text(body.replace("return 0;", "return leaf.read();"))
+    leaf.write_text("module leaf;pub i32 read(){return 42;}")
+    issue()
+    shell = ["/bin/sh", "-c"]
+    good = command([*shell, 'exec "$1" --certify-project midpoint < "$2/main.c100" 3< "$2" 4< "$3"',
+                    "cert", *grants])
+    args = [*shell, 'exec "$1" --live-project-native-locked "$5" "$6" --require-cert midpoint "$7" '
+            '3< "$2" 4< "$3" 5< "$4"', "guard", *grants, proof]
+    for malformed in ('--wrong midpoint "$7"', '--require-cert midpoint', '--require-cert midpoint "$7" extra'):
+        bad = args.copy()
+        bad[2] = bad[2].replace('--require-cert midpoint "$7"', malformed)
+        assert batch(bad, "", 2) == []
+    traced = [shutil.which("strace"), "-f", "-qq", "-e", "trace=execveat", "-o", log, *args]
+    proof.write_bytes(good[:-1])
+    denied, = batch(traced, "", 1)
+    assert denied["revision"] == 0 and denied["diagnostics"][0]["code"] == "E0700"
+    assert "execveat(" not in log.read_text()
+    proof.write_bytes(good)
+    with loan_session(traced) as ask:
+        leaf.write_text(leaf.read_text().replace("42", "43"))
+        assert ask("reload 1")["diagnostics"][0]["code"] == "E0304"
+        issue()
+        proof.write_bytes(good+b"\n")
+        assert ask("reload 1")["diagnostics"][0]["code"] == "E0700"
+        assert ask("call main")["value"] == 42
+    trace = log.read_text()
+    # Exactly one backend and one linker, for the initial image.
+    assert trace.count("-filetype=obj") == trace.count("--fatal-warnings") == 1, trace
 
 
 def tagged_callbacks_project(args, entry, leaf, issue, cold):
