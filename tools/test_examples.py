@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert out == run(ROOT/"build/c100")[0]
     assert "PASS examples/channels.c100" in out and "PASS examples/retry.c100" in out
     assert "PASS examples/radical.c100" in out
-    assert out.endswith("Ran 29 examples covering 73 library functions, 0 failures\n") and not err
+    assert out.endswith("Ran 29 examples covering 74 library functions, 0 failures\n") and not err
     for options in (("--stage", "all"), ("--json",), ("--project", str(project))):
         run(CC, 2, *options)
 

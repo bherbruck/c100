@@ -80,6 +80,45 @@ pub i64 accept_connected(Tcp io, i64 listener, i64 client, Budget budget) {
     return -110;
 }
 
+pub type Listen = fn() -> i64;
+pub type Exchange = fn(i64, i64) -> i64;
+pub struct Endpoints { Listen listen; KeyOperation connect; KeyOperation close; Exchange exchange; };
+
+// Acquire a listener, client and peer. The exchange borrows the two
+// stream keys until it returns. Each operation returns zero or a
+// negative error unless it creates a fresh positive key.
+pub i64 with_connection(Tcp io, Endpoints endpoints, Budget budget) {
+    if (budget.until<0) { return budget.until; }
+    i64 now=io.clock();
+    if (now<0) { return now; }
+    if (now>=budget.until) { return -110; }
+    i64 listener=endpoints.listen();
+    if (listener<0) { return listener; }
+    if (listener==0) { return -5; }
+    i64 client=endpoints.connect(listener);
+    if (client==0 || client==listener) { client=-5; }
+    if (client<0) { return after_close(client,endpoints.close(listener)); }
+    i64 peer=accept_connected(io,listener,client,budget);
+    i64 status=peer;
+    if (peer==listener || peer==client) { status=-5; }
+    else {
+        if (peer>0) {
+            status=endpoints.exchange(client,peer);
+            status=after_close(status,endpoints.close(peer));
+        }
+    }
+    status=after_close(status,endpoints.close(client));
+    return after_close(status,endpoints.close(listener));
+}
+
+// Preserve the first failure, but still attempt every remaining close.
+i64 after_close(i64 status,i64 closed) {
+    if (status>0) { return -5; }
+    if (status<0) { return status; }
+    if (closed>0) { return -5; }
+    return closed;
+}
+
 // A read may return EOF or an error after a valid prefix. Preserve the
 // prefix count and leave the untouched suffix available to the caller.
 pub Transfer read_exact(Driver driver, i64 key, slice_mut<u8> bytes, Budget budget) {

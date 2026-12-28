@@ -335,6 +335,21 @@ def trace(folder, app, v6=False):
     assert len(opened) == 5 and sorted(opened) == sorted(closed), (opened, closed)
 
 
+def trace_rollback(folder, app):
+    # Every failed acquisition releases the earlier handles. A failed
+    # exchange still retires all three stream and listener resources.
+    log = folder / "rollback.log"
+    for call, code, count in (("connect", "ECONNREFUSED", 2),
+                              ("accept4", "EMFILE", 2), ("sendto", "EPIPE", 4)):
+        run(shutil.which("strace"), "-qq", "-o", log, "-e", f"inject={call}:error={code}:when=1",
+            app, status=1)
+        calls = log.read_text()
+        assert calls.count("INJECTED") == 1, calls[-600:]
+        opened = re.findall(r"\b(?:socket|accept4|timerfd_create)\(.*\) += (\d+)$", calls, re.M)
+        closed = re.findall(r"\bclose\((\d+)\) += 0$", calls, re.M)
+        assert len(opened) == count and opened[::-1] == closed, (call, opened, closed)
+
+
 def trace_packets(folder, app, count, v6=False):
     log = folder / "packets"
     run(shutil.which("strace"), "-qq", "-f", "-o", log, app)
@@ -430,6 +445,8 @@ def main():
                 trace_packets(folder, udp6, 3, True)
                 trace_packets(folder, dns6, 4, True)
                 trace(folder, exe)
+                trace_rollback(folder, exe)
+                trace_rollback(folder, tcp6)
                 trace_packets(folder, udp, 3)
                 trace_packets(folder, dns, 4)
     print("Checked C100 IPv4 and IPv6 TCP and UDP loopback, DNS, read-only grant, deadlines and cancellation at O0 and O2")

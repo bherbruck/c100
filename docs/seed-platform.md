@@ -161,6 +161,33 @@ caller owns the positive peer key. It keeps responsibility for closing
 the listener and client on every path. The peer may be a different local
 process. Authenticate it before relying on its identity.
 
+Use `net.with_connection(tcp, endpoints, budget)` when the library
+should own the lifetime of a single listener, client and accepted peer.
+The [TCP example](../examples/network/loopback.c100) supplies a
+`net.Tcp` and a `net.Endpoints` record. The latter supplies four functions.
+
+| Field | Contract |
+| --- | --- |
+| `listen()` | Return a fresh positive listener key or a negative error. |
+| `connect(listener)` | Begin a nonblocking connection and return a distinct positive client key or a negative error. |
+| `exchange(client, peer)` | Use the two borrowed keys synchronously. Return zero or a negative error. |
+| `close(key)` | Consume a key once, even on failure. Return zero or a negative error. |
+
+The setup budget covers the connection and accept waits. The exchange
+chooses its own transfer budgets. It must leave both keys open and
+cannot rely on them after returning. Keys are integers, so this is a
+driver contract. A saved key no longer authorizes access after close.
+Zero or duplicate keys from opening callbacks and positive completion
+statuses give `-5`. On each ordinary return the helper closes all acquired
+keys in reverse order. It preserves the first failure, including a
+cleanup failure when the exchange succeeded. A trap terminates the
+program without resuming C100 callbacks. Linux reclaims open descriptors.
+
+The [scripted example](../examples/partial.c100) exercises cancellation,
+duplicate keys and competing errors. The [platform tests](../tools/test_seed_platform.py)
+inject connection refusal, failed accept and a broken pipe, then check
+every acquired descriptor against the close trace on both address families.
+
 The stream driver takes four thin functions. It uses one
 absolute deadline across interrupted waits, would-block retries and
 partial transfers. Reads report EOF separately. Both transfer helpers

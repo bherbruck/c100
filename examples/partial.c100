@@ -25,10 +25,42 @@ i64 connected(i64 key) {
 i64 accept(i64 key) { return key; }
 i64 send(i64 local, i64 peer, slice<u8> bytes) { return 2; }
 i64 receive(i64 local, i64 peer, slice_mut<u8> bytes) { return 9; }
+i64 open_listener(){return 4;}
+i64 open_client(i64 listener){#check(listener==4);return 8;}
+i64 failed_client(i64 listener){#check(listener==4);return -111;}
+i64 open_peer(i64 listener){#check(listener==4);return 12;}
+i64 close_key(i64 key){#check(key==4 || key==8 || key==12);return 0;}
+i64 close_listener(i64 key){#check(key==4);return -4;}
+i64 close_failure(i64 key){if(key==12){return -4;}return -9;}
+i64 exchange(i64 client,i64 peer){#check(client==8 && peer==12);return 0;}
+i64 reject_exchange(i64 client,i64 peer){return -32;}
+i64 no_exchange(i64 client,i64 peer){#check(false);return -5;}
+void lifetime(net.Budget budget) {
+    auto io=net.Tcp{clock:clock,wait:wait,connected:connected,accept:open_peer};
+    auto endpoints=net.Endpoints{listen:open_listener,connect:open_client,close:close_key,exchange:exchange};
+    #check(net.with_connection(io,endpoints,budget)==0);
+    endpoints.exchange=no_exchange;
+    auto expired=net.Budget{until:7,timer:0};
+    #check(net.with_connection(io,endpoints,expired)==-110);
+    auto cancelled=net.Budget{until:20,timer:9};
+    #check(net.with_connection(io,endpoints,cancelled)==-125);
+    endpoints.close=close_failure;
+    endpoints.exchange=exchange;
+    #check(net.with_connection(io,endpoints,budget)==-4);
+    endpoints.exchange=reject_exchange;
+    #check(net.with_connection(io,endpoints,budget)==-32);
+    endpoints.exchange=no_exchange;
+    io.accept=accept;
+    #check(net.with_connection(io,endpoints,budget)==-5);
+    endpoints.connect=failed_client;
+    endpoints.close=close_listener;
+    #check(net.with_connection(io,endpoints,budget)==-111);
+}
 i32 main() {
     auto driver=net.Driver{clock:clock,wait:wait,read:read,write:write};
     auto budget=net.deadline(driver,13,0);
     #check(budget.until==20);
+    lifetime(budget);
     auto tcp=net.Tcp{clock:clock,wait:wait,connected:connected,accept:accept};
     #check(net.accept_connected(tcp,4,8,budget)==4);
     #check(net.accept_connected(tcp,4,7,budget)==-111);

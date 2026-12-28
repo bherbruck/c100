@@ -60,25 +60,24 @@ bool exchange(net.Driver io, i64 client, i64 server) {
            response[5]==99 && frames.expected(view(response,0,5));
 }
 
-bool serve(net.Driver io, i64 listener, i64 client) {
-    auto budget=net.deadline(io,2000,0);
-    auto tcp=net.Tcp{clock:linux_clock,wait:linux_wait,connected:linux_connected,accept:linux_accept};
-    i64 server=net.accept_connected(tcp,listener,client,budget);
-    if (server<0) { return false; }
-    bool ok=exchange(io,client,server);
-    return cleanup(server) && ok;
+i64 open_listener() { return linux_listen(); }
+
+i64 close_endpoint(i64 key) {
+    auto status=linux_close(key);
+    #check(linux_close(key)==-9);
+    return status;
+}
+
+i64 respond(i64 client,i64 server) {
+    auto io=net.Driver{clock:linux_clock,wait:linux_wait,read:linux_read,write:linux_write};
+    if (exchange(io,client,server)) { return 0; }
+    return -5;
 }
 
 i32 main() {
-    net.Driver io=net.Driver{clock:linux_clock,wait:linux_wait,read:linux_read,write:linux_write};
-    i64 listener=linux_listen();
-    if (listener<0) { return 1; }
-    i64 client=linux_connect(listener);
-    if (client<0) { #check(cleanup(listener)); return 1; }
-    bool ok=serve(io,listener,client);
-    bool closedClient=cleanup(client);
-    bool closedListener=cleanup(listener);
-    #check(closedClient && closedListener);
-    if (ok) { return 0; }
+    auto tcp=net.Tcp{clock:linux_clock,wait:linux_wait,connected:linux_connected,accept:linux_accept};
+    auto endpoints=net.Endpoints{listen:open_listener,connect:linux_connect,close:close_endpoint,exchange:respond};
+    auto budget=net.deadline_with(linux_clock,2000,0);
+    if (net.with_connection(tcp,endpoints,budget)==0) { return 0; }
     return 1;
 }
