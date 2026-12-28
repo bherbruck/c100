@@ -3546,13 +3546,22 @@ bool natural(i32 t, u64 n) {
     return kind(t) == INT && magnitude(t, 0) == n;
 }
 
-// Every checked subview is at most as long as its named ancestors.
-// This is an inequality, never an assumption of equal extents.
+// A direct subview is no longer than its base. Follow immutable
+// slice bindings only through copies and direct views. Ownership's
+// via() also crosses projections, where lengths are unrelated:
+// cells[0].bytes can have more elements than cells itself.
 bool lengthFits(i32 length, i32 base) {
-    if (kind(length) != LENGTH) { return false; }
+    if (kind(length) != LENGTH || kind(base) != ID) { return false; }
     i32 inner = term(io_get(LEFT, length));
-    return kind(inner) == ID && kind(base) == ID &&
-           via(io_get(LEFT, inner), io_get(LEFT, base));
+    while (kind(inner) == ID) {
+        proofStep(0);
+        i32 s = io_get(LEFT, inner);
+        if (s == io_get(LEFT, base)) { return true; }
+        if (!sliceType(valueType(inner)) || io_get(ARITY, s) >= 0) { return false; }
+        inner = -io_get(ARITY, s);
+        if (viewKeyword(kind(inner))) { inner = io_get(LEFT, inner); }
+    }
+    return false;
 }
 
 // A requested upper bound is either an expression or the implicit length
@@ -3950,7 +3959,7 @@ u64 unsignedMax(i32 t, i32 depth) {
 // For unsigned values a <= ceiling - b implies a+b fits. The guard's
 // own evaluation has a separate safety obligation. Alternatively, compare
 // a literal increment with the remaining space above a known upper bound.
-bool sumFact(i32 f, i32 a, i32 b, i32 ty, i32 depth) {
+bool sumFact(i32 f, i32 a, i32 b, i32 ty, u64 ceiling, i32 depth) {
     proofStep(depth);
     bool positive = f > 0;
     if (!positive) { f = -f; }
@@ -3958,8 +3967,8 @@ bool sumFact(i32 f, i32 a, i32 b, i32 ty, i32 depth) {
     if ((positive && op == AND) || (!positive && op == OR)) {
         i32 sign = 1;
         if (!positive) { sign = -1; }
-        return sumFact(sign * io_get(LEFT, f), a, b, ty, depth + 1) ||
-               sumFact(sign * io_get(RIGHT, f), a, b, ty, depth + 1);
+        return sumFact(sign * io_get(LEFT, f), a, b, ty, ceiling, depth + 1) ||
+               sumFact(sign * io_get(RIGHT, f), a, b, ty, ceiling, depth + 1);
     }
     if (op != 60 && op != 62 && op != LE && op != GE) { return false; }
     i32 lo = io_get(LEFT, f);
@@ -3968,11 +3977,18 @@ bool sumFact(i32 f, i32 a, i32 b, i32 ty, i32 depth) {
     if (!identical(a, lo, 0)) { return false; }
     if (b != 0 && integerWidth(ty) > 0 && kind(hi) == 45 && io_get(LEFT, hi) != 0 &&
         valueType(hi) == ty && identical(b, io_get(RIGHT, hi), 0)) { return true; }
+    // A field's length is fixed even when the enclosing record is
+    // mutable. Proving the field path itself is a separate obligation.
+    if (b == 0 && ty == USIZE && kind(hi) == LENGTH &&
+        arrayType(valueType(io_get(LEFT, hi)))) {
+        u64 n = cast<u64>(arrayLength(valueType(io_get(LEFT, hi))));
+        return n <= ceiling || ((op == 60 || op == 62) == positive && n > 0 && n - 1 <= ceiling);
+    }
     if (kind(hi) != INT || (b != 0 && kind(b) != INT)) { return false; }
-    // b == 0 requests a literal upper bound for a narrowing cast.
+    // b == 0 requests a literal bound for a cast, index or endpoint.
     u64 n = 0;
     if (b != 0) { n = magnitude(b, 0); }
-    u64 limit = literalLimit(ty, 0) - n;
+    u64 limit = ceiling - n;
     return magnitude(hi, 0) <= limit ||
            ((op == 60 || op == 62) == positive && natural(hi, limit + 1));
 }
@@ -3987,31 +4003,57 @@ bool safePlus(i32 a, i32 b, i32 ty) {
     }
     i32 fact = reg(FACTS);
     while (fact != 0) {
-        if (sumFact(io_get(TYPE_BINDING, fact), a, b, ty, 0)) { return true; }
+        if (sumFact(io_get(TYPE_BINDING, fact), a, b, ty, literalLimit(ty, 0), 0)) { return true; }
         fact = io_get(PUBLIC, fact);
     }
     return false;
 }
 
-// Follow full-length views back to their fixed array. For a bounded
-// prefix use only its own end. No bound survives a nonzero start.
-bool fixedExtent(i32 hi, i32 base) {
-    if (kind(hi) != INT) { return false; }
-    u64 n = magnitude(hi, 0);
+// An exact static size, or zero when empty or unknown. Each view
+// initializer and projection has its own safety obligation. For
+// [lo, other.len), follow the endpoint, subtracting all known starts.
+// Obligations may be visited in reverse order, so even a malformed
+// interval cannot overflow the checker while it awaits rejection.
+u64 knownExtent(i32 base) {
+    u64 skipped = 0;
+    u64 endAt = 0;
     while (sliceType(valueType(base))) {
         proofStep(0);
-        i32 init = io_get(ARITY, io_get(LEFT, base));
-        if (init >= 0) { return false; }
-        i32 root = -init;
-        if (kind(root) == ID) { base = root; continue; }
-        if (!viewKeyword(kind(root)) || !natural(io_get(RIGHT, root), 0)) { return false; }
-        i32 limit = io_get(TYPE_BINDING, root);
-        if (kind(limit) == INT) { return n <= magnitude(limit, 0); }
-        base = io_get(LEFT, root);
-        if (kind(limit) != LENGTH || !identical(io_get(LEFT, limit), base, 0)) { return false; }
+        if (kind(base) == ID) {
+            i32 init = io_get(ARITY, io_get(LEFT, base));
+            if (init >= 0) { return 0; }
+            base = -init;
+            continue;
+        }
+        if (!viewKeyword(kind(base))) { return 0; }
+        i32 lo = io_get(RIGHT, base);
+        i32 hi = io_get(TYPE_BINDING, base);
+        if (kind(lo) != INT) { return 0; }
+        u64 startAt = magnitude(lo, 0);
+        if (startAt > MAX_DECIMAL - skipped) { return 0; }
+        skipped = skipped + startAt;
+        if (kind(hi) == INT) { endAt = magnitude(hi, 0); break; }
+        if (kind(hi) != LENGTH) { return 0; }
+        base = io_get(LEFT, hi);
     }
-    return arrayType(valueType(base)) && n <= cast<u64>(arrayLength(valueType(base)));
+    if (arrayType(valueType(base))) { endAt = cast<u64>(arrayLength(valueType(base))); }
+    if (endAt < skipped) { return 0; }
+    return endAt - skipped;
 }
+
+bool atMost(i32 t, u64 limit, i32 depth) {
+    if (unsignedMax(t, depth) <= limit) { return true; }
+    i32 fact = reg(FACTS);
+    while (fact != 0) {
+        if (sumFact(io_get(TYPE_BINDING, fact), t, 0, USIZE, limit, 0)) { return true; }
+        fact = io_get(PUBLIC, fact);
+    }
+    return false;
+}
+
+// Keep projected arrays distinct from named sequences. In particular
+// LEFT of a projection is an expression, never a length binding.
+bool arrayField(i32 t) { return kind(t) == 46 && arrayType(valueType(t)); }
 
 // On failure ? returns immediately. With no enclosing postcondition,
 // either tag of a named value or a checked direct call is safe.
@@ -4054,11 +4096,17 @@ void safeExpression(i32 t, i32 depth) {
         return;
     }
     if (k == INDEX) {
-        requireProof(kind(a) == ID && sequence(valueType(a)) && integerWidth(valueType(t)) > 0);
+        requireProof(sequence(valueType(a)) &&
+                     (integerWidth(valueType(t)) > 0 || recordType(valueType(t))));
+        if (kind(a) != ID) {
+            requireProof(arrayField(a) || viewKeyword(kind(a)));
+            safeExpression(a, depth + 1);
+        }
         safeExpression(b, depth + 1);
-        if (arrayType(valueType(a)) &&
-            unsignedMax(b, depth + 1) < cast<u64>(arrayLength(valueType(a)))) { return; }
-        requireProof(checkedByte(a, b) || available(0, unsignedMax(b, depth + 1), a, true));
+        u64 extent = knownExtent(a);
+        if (extent > 0 && atMost(b, extent - 1, depth + 1)) { return; }
+        requireProof(kind(a) == ID && (checkedByte(a, b) ||
+                     available(0, unsignedMax(b, depth + 1), a, true)));
         return;
     }
     if (k == CAST) {
@@ -4102,13 +4150,23 @@ void safeExpression(i32 t, i32 depth) {
     }
     if (viewKeyword(k)) {
         i32 hi = io_get(TYPE_BINDING, t);
-        requireProof(kind(a) == ID);
+        if (kind(a) != ID) {
+            requireProof(arrayField(a));
+            safeExpression(a, depth + 1);
+        }
         safeExpression(b, depth + 1);
         safeExpression(hi, depth + 1);
+        u64 extent = knownExtent(a);
+        if (kind(hi) == LENGTH) {
+            u64 n = knownExtent(io_get(LEFT, hi));
+            if (n > 0 && n <= extent && atMost(b, n, depth + 1)) { return; }
+        }
         requireProof(ordered(b, hi, false));
+        if (natural(hi, 0) || (extent > 0 && atMost(hi, extent, depth + 1))) { return; }
+        requireProof(kind(a) == ID);
         i32 distance = 0;
         if (kind(hi) == 43) { distance = boundLiteral(io_get(RIGHT, hi)); }
-        requireProof(natural(hi, 0) || lengthFits(hi, a) || fixedExtent(hi, a) ||
+        requireProof(lengthFits(hi, a) ||
                      impliedOrder(hi, 0, false, a) ||
                      (kind(hi) == 45 && lengthFits(io_get(LEFT, hi), a)) ||
                      (distance != 0 && available(io_get(LEFT, hi), magnitude(distance, 0), a, false)));
@@ -4761,12 +4819,25 @@ i32 rangeExpr(i32 t, i32 depth) {
     if (viewKeyword(k)) {
         // The new slice gets its own extent. Prove the endpoints against
         // the immediate base without reusing an ancestor's length.
-        rangeRequire(kind(a) == ID);
+        if (kind(a) != ID) {
+            rangeRequire(arrayField(a));
+            i32 ignored = rangeExpr(a, depth + 1);
+        }
         i32 lo = rangeExpr(b, depth + 1);
-        i32 hi = rangeExpr(io_get(TYPE_BINDING, t), depth + 1);
-        bool fixed = arrayType(valueType(a)) && literalKey(hi) &&
-            keyNumber(hi) <= cast<u64>(arrayLength(valueType(a)));
-        rangeRequire(ranged(lo, hi, false) && (fixed || ranged(hi, -io_get(LEFT, a), false)));
+        i32 endAt = io_get(TYPE_BINDING, t);
+        if (arrayType(valueType(a)) && kind(endAt) == LENGTH &&
+            arrayField(io_get(LEFT, endAt))) {
+            i32 source = io_get(LEFT, endAt);
+            i32 ignored = rangeExpr(source, depth + 1);
+            u64 n = cast<u64>(arrayLength(valueType(source)));
+            rangeRequire(n <= cast<u64>(arrayLength(valueType(a))) && belowLimit(lo, n));
+            return t;
+        }
+        i32 hi = rangeExpr(endAt, depth + 1);
+        bool fixed = arrayType(valueType(a)) &&
+                     belowLimit(hi, cast<u64>(arrayLength(valueType(a))));
+        rangeRequire(ranged(lo, hi, false) && (fixed ||
+                     (kind(a) == ID && ranged(hi, -io_get(LEFT, a), false))));
         return t;
     }
     if (simpleRange(t)) { return rangeAtom(t); }
@@ -4774,7 +4845,10 @@ i32 rangeExpr(i32 t, i32 depth) {
     if (k == FALSE) { return -TRUTH; }
     if (k == FN || k == MEMBER || (k == 45 && b == 0)) { return t; }
     if (k == INDEX) {
-        rangeRequire(kind(a) == ID);
+        if (kind(a) != ID) {
+            rangeRequire(arrayField(a));
+            i32 ignored = rangeExpr(a, depth + 1);
+        }
         i32 index = rangeExpr(b, depth + 1);
         if (arrayType(valueType(a))) {
             u64 length = cast<u64>(arrayLength(valueType(a)));
@@ -4785,7 +4859,7 @@ i32 rangeExpr(i32 t, i32 depth) {
             if (length > 0 && (unsignedMax(b, depth + 1) < length ||
                                belowLimit(index, length - 1))) { return t; }
         }
-        rangeRequire(ranged(index, -io_get(LEFT, a), true));
+        rangeRequire(kind(a) == ID && ranged(index, -io_get(LEFT, a), true));
         return t;
     }
     if (k == 33) { return -rangeExpr(b, depth + 1); }

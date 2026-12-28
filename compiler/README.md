@@ -720,6 +720,14 @@ possible assignment to the copy. Unsigned parameter writes require a
 function without postconditions. Fixed byte arrays also admit reads when
 the verifier proves the index below the declared length.
 
+For a [view of an array field](../docs/seed-ownership.md#proving-the-bounds),
+both the loop-free and forward verifiers check the path to the field
+and require `lo <= hi <= field length`. The loop-free verifier can
+derive exact lengths from constant intervals, length endpoints and
+copies of views. A guarded index can use a literal bound or the known
+length of a fixed array. More complex arithmetic can still give `E0700`
+even when stage zero proves the same function.
+
 The right operand of `&&` can rely on the left operand being true. For
 `||` it can rely on the left operand being false. Those assumptions expire
 at the end of the expression. The same rules let a guard such as
@@ -857,6 +865,7 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_aggregate_ownership.py
     python3 tools/test_seed_projected_loans.py
     python3 tools/test_seed_projected_views.py
+    python3 tools/test_seed_projected_proofs.py
     python3 tools/test_seed_sanitize.py
 
 ## Implementation limits

@@ -207,6 +207,36 @@ rejected. The seed guards the source while evaluating bounds and
 immediate subscripts, so an `E0500` diagnostic can point directly to
 a conflicting argument where stage zero marks the containing access.
 
+### Proving the bounds
+
+A `#terminates` function can form a view of a fixed array field
+after proving that each index along its path is in bounds. This
+includes a record selected from a slice. Even an empty view must
+have a valid source.
+
+```c100
+module packets;
+struct Packet { u8[4] bytes; };
+
+#terminates u8 last(slice<Packet> packets, usize i) {
+    if (i >= packets.len) { return 0; }
+    auto data = view(packets[i].bytes, 1, 4);
+    return data[2];
+}
+```
+
+Here the guard proves that packet `i` exists. Its four-byte field
+allows the interval `[1, 4)`, which supplies three bytes. The
+verifier can follow a shared copy or a direct subview back to its
+parent for an upper bound on length. It stops at a field selection.
+A three-byte view of one packet gives no guarantee that the original
+slice holds three packets.
+
+For a loop with `#decreases`, guard the index with the length of the
+sequence being indexed. The verifier checks the view bounds and the
+loop's progress separately. Bounds it cannot establish give `E0700`.
+Pointer-based views remain outside the seed's proof profile.
+
 ## Borrowing through a slice
 
 A `slice<T>` permits a shared loan of an element. A writable
@@ -275,9 +305,6 @@ Reading through a shared pointer can remain pure.
   aggregate values. Bind a slice before taking a narrower subview.
   The borrowed value must be a supported scalar, enum, struct or fixed
   array. Array elements may be scalar, enum or struct values.
-- The seed's termination checker requires a named source for a view.
-  A projected source in a function marked `#terminates` can fail with
-  `E0700` even when stage zero proves the bounds.
 - Pointer arithmetic, nested pointers, array loan captures in lambdas
   and storing pointers in aggregates are outside this profile.
   Use named function declarations for pointer
@@ -296,6 +323,7 @@ python3 tools/test_seed_ownership.py
 python3 tools/test_seed_aggregate_ownership.py
 python3 tools/test_seed_projected_loans.py
 python3 tools/test_seed_projected_views.py
+python3 tools/test_seed_projected_proofs.py
 python3 tools/test_seed_borrowed.py
 python3 tools/test_seed_sanitize.py
 ```
