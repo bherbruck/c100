@@ -52,6 +52,17 @@ GUARD = """module guard;
         u32 sub(u32 x) { #check(0!=x); #prove(x>0); return x-1; }
         i32 main() { auto ignored=sub(0); return 0; }
     """
+SIGNED_WRITES = """module snapshots;
+i32 guarded(i32 x) {
+    #check(x>1);
+    i32 old=x;
+    x=0;
+    #prove(old>0);
+    #prove(x==0);
+    return old;
+}
+i32 main() { return guarded(42); }
+"""
 MIXED = """
 module corners;
 #terminates i16 product(i8 x, i8 y) { return cast<i16>(x) * cast<i16>(y); }

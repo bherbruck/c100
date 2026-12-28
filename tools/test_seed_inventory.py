@@ -7,7 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 import test_inventory as checks
-from test_intervals import ENDPOINTS, GUARD, SAFE
+from test_intervals import ENDPOINTS, GUARD, SAFE, SIGNED_WRITES
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -140,6 +140,24 @@ def exercise(folder, cli, zero):
         blocked, _ = compare(path, "--strict", status=1)
         assert any(g["kind"] == "cast" and g["enforcement"] == "blocked"
                    for g in blocked["obligations"])
+
+    traps(SIGNED_WRITES.replace("guarded(42)", "guarded(0)"), b"T0003")
+    direct, reference = compare(path)
+    # The inventory can omit a formula for the mutated formal, while
+    # the mandatory snapshot proof still establishes both assertions.
+    for data in (direct, reference):
+        assert [(g["kind"],g["status"],g["enforcement"]) for g in data["obligations"]] == [
+            ("check","unknown","guarded"), ("prove","proved","static"), ("prove","proved","static")]
+    timed, _ = compare(path, "--timeout", "0", status=1)
+    assert timed["timeout"] and not timed["proved"]
+    stale = SIGNED_WRITES.replace("old>0", "x>0")
+    path.write_text(stale)
+    start = stale.index("#prove(x>0);")
+    for cc in (zero, cli):
+        rejected = subprocess.run([cc,"check",path,"--json"], capture_output=True, timeout=30)
+        assert rejected.returncode == 1
+        first = json.loads(rejected.stdout)["diagnostics"][0]
+        assert (first["code"],first["start"],first["end"]) == ("E0701",start,start+len("#prove(x>0);"))
 
     traps(GUARD, b"T0003")
     guarded, _ = compare(path)

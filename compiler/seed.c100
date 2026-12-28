@@ -6222,7 +6222,7 @@ i32 matchStatement() {
 // Keep all snapshots in the register bank below the conversion queue.
 bool provingLoop() { return reg(VARIANT) != 0; }
 
-bool tracked(i32 ty) { return ty == BOOL || integerWidth(ty) > 0; }
+bool tracked(i32 ty) { return ty == BOOL || integerWidth(ty) != 0; }
 
 // Boolean identities have their own edges. Negate an identity to denote
 // its complement. The constant is outside the token and fresh key ranges
@@ -6746,12 +6746,11 @@ bool signedPredicate(i32 k, i32 a, i32 b) {
 }
 
 // Signed comparisons never enter the unsigned order graph, whose
-// implicit lower bound is zero. Record only a comparison of the same
-// unchanged integer parameter with an exact literal. In forward proof
-// mode signed assignments and pointer aliases are rejected by the checker.
+// implicit lower bound is zero. Compare immutable snapshot keys. The
+// ordinary binding log tracks signed writes, copies and joins and
+// assigns a fresh identity before checking each possible loop write.
 // Masks 1, 2 and 4 mean less, equal and greater, respectively.
 const i32 SIGNED_RELATION=16;
-const i32 SIGNED_VALUE=23;
 i32 comparisonMask(i32 k,bool reversed,bool yes) {
     i32 mask=0;
     if (k==EQ) { mask=2; }
@@ -6763,48 +6762,75 @@ i32 comparisonMask(i32 k,bool reversed,bool yes) {
     return mask;
 }
 
-bool signedRelation(i32 k,i32 a,i32 b,bool yes,bool learn) {
-    bool reversed=kind(a)!=ID;
-    if (reversed) { i32 swap=a; a=b; b=swap; }
-    if (kind(a)!=ID || b==0 || !signedAtom(b) || valueType(a)!=valueType(b)) { return learn; }
-    i32 binding=io_get(LEFT,a);
-    if (io_get(SYMBOL,binding)!=ID || bindingType(binding)!=valueType(a)) { return learn; }
-    if (io_get(ARITY,binding)<=0) {
-        if (learn) { return true; }
-        i32 edge=reg(RANGE_HEAD);
-        while (edge!=0) {
-            proofStep(0);
-            if (reg(edge+1)==SIGNED_VALUE && reg(edge+2)==binding) {
-                i32 literal=reg(edge+3);
-                if (reversed) { return signedPredicate(k,b,literal)==yes; }
-                return signedPredicate(k,literal,b)==yes;
-            }
-            edge=reg(edge);
-        }
-        return false;
+// Rank the complete signed type in u64 from MIN = 0 through MAX.
+// No signed negation is needed even at either i64 endpoint. A forward
+// call's literal may not yet have been checked by the ordinary pass.
+u64 signedRank(i32 ty,i32 x) {
+    u64 base=literalLimit(ty,1);
+    if (literalKey(x)) {
+        u64 value=keyNumber(x);
+        rangeRequire(value<=literalLimit(ty,0));
+        return base+value;
     }
+    u64 n=magnitude(x+1,1);
+    rangeRequire(n<=base);
+    return base-n;
+}
+
+bool signedRelation(i32 k,i32 a,i32 b,bool yes,bool learn) {
+    i32 ty=valueType(a);
+    if (ty!=valueType(b) || (kind(a)!=ID && !signedAtom(a)) ||
+        (kind(b)!=ID && !signedAtom(b))) { return learn; }
+    if (kind(a)==ID) { a=rangeAtom(a); }
+    if (kind(b)==ID) { b=rangeAtom(b); }
+    if (signedAtom(a) && signedAtom(b)) { return learn || signedPredicate(k,a,b)==yes; }
+    bool reversed=signedAtom(a);
+    if (reversed) { i32 tmp=a; a=b; b=tmp; }
     i32 mask=comparisonMask(k,reversed,yes);
-    if (learn) { rangeEdge(SIGNED_RELATION+mask,binding,b); return true; }
+    if (a==b) { return learn || mask/2%2==1; }
+    if (!signedAtom(b)) { return learn; }
+    if (learn) { rangeEdge(SIGNED_RELATION+mask,a,b); return true; }
+
+    u64 target=signedRank(ty,b);
+    u64 lo=0;
+    u64 hi=literalLimit(ty,1)+literalLimit(ty,0);
+    bool excluded=false;
     i32 p=reg(RANGE_HEAD);
     while (p!=0) {
         proofStep(0);
         i32 prior=reg(p+1)-SIGNED_RELATION;
-        if (prior>0 && prior<7 && reg(p+2)==binding && signedPredicate(EQ,b,reg(p+3))) {
-            // A value distinct from its minimum must be greater. At the
-            // maximum the dual fact holds. Use unsigned magnitudes so
-            // that even the i64 minimum needs no signed negation.
-            i32 ty=valueType(a);
-            if (literalKey(b) && keyNumber(b)==literalLimit(ty,0)) {
-                if (prior>=4) { prior=prior-4; }
+        if (prior>0 && prior<7 && reg(p+2)==a) {
+            u64 bound=signedRank(ty,reg(p+3));
+            if (prior==5) {
+                // Only a disequality at an endpoint tightens this interval.
+                if (bound==target) { excluded=true; }
+                if (lo==bound && hi==bound) { return false; }
+                if (lo==bound) { lo=lo+1; }
+                if (hi==bound) { hi=hi-1; }
+            } else {
+                if (prior==1) {
+                    if (bound<=lo) { return false; }
+                    bound=bound-1;
+                }
+                if (prior==4) {
+                    if (bound>=hi) { return false; }
+                    bound=bound+1;
+                }
+                if (prior<=3 && bound<hi) { hi=bound; }
+                if ((prior==2 || prior>=4) && bound>lo) { lo=bound; }
             }
-            if (!literalKey(b) && magnitude(b+1,1)==literalLimit(ty,1)) {
-                if (prior%2==1) { prior=prior-1; }
-            }
-            if (prior!=0 && prior%2<=mask%2 && prior/2%2<=mask/2%2 && prior/4<=mask/4) { return true; }
+            if (lo>hi) { return false; }
         }
         p=reg(p);
     }
-    return false;
+    // Every remaining possibility must be admitted by the claim.
+    if (lo<target && mask%2==0) { return false; }
+    if (hi>target && mask/4==0) { return false; }
+    if (lo<=target && target<=hi) {
+        if (!excluded && mask/2%2==0) { return false; }
+        if (excluded && lo==hi) { return false; }
+    }
+    return true;
 }
 
 // Equality against a constant is either a copy or a negation. Other
@@ -7775,12 +7801,6 @@ i32 valueStatement(i32 t, i32 k) {
         if (provingLoop()) {
             i32 key = rangeExpr(root, 0);
             if (tracked(k)) { rangeEdge(0, s, key); }
-            // Signed scalar assignments and aliases are prohibited in
-            // this proof profile. Keep exact values out of unsigned bounds.
-            if (assertionsOnly() && integerWidth(k)<0 && key>0 && kind(key)==INT &&
-                (kind(root)==40 || kind(root)==INT)) {
-                rangeEdge(SIGNED_VALUE,s,key);
-            }
         } else {
             obligation(at(), root);
             // A later assignment replaces the negative initializer
@@ -7857,7 +7877,7 @@ i32 valueStatement(i32 t, i32 k) {
                                  scalar(valueType(target)));
                 } else {
                     rangeRequire(kind(target) == ID &&
-                                 (integerWidth(valueType(target)) > 0 || valueType(target) == BOOL ||
+                                 (tracked(valueType(target)) ||
                                   enumType(valueType(target)) || recordType(valueType(target))) &&
                                  (io_get(ARITY, io_get(LEFT, target)) == 0 || reg(POST) == 0));
                 }

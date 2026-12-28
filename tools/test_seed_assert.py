@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from test_intervals import ENDPOINTS, GUARD
+from test_intervals import ENDPOINTS, GUARD, SIGNED_WRITES
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
@@ -352,9 +352,57 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed assert ") as tmp:
         path.write_text("module signs;void f(i8 x,i8 y){" + body + "}")
         check(path, code)
 
-    # A signed assignment invalidates the premise. Refuse the program
-    # even though the seed may reject the write before the assertion.
+    # Widening a bound is safe on the same snapshot, including at
+    # both i64 endpoints. A direct zero initializer is an exact value.
+    path.write_text("module limit;void f(i32 x){if(x>1){#prove(x>0);}}i32 main(){return 0;}")
+    check(path)
+    path.write_text("""module signs;
+        void edges(i64 x) {
+            if(x> -9223372036854775808){#prove(x>=-9223372036854775807);}
+            if(x<9223372036854775807){#prove(x<=9223372036854775806);}
+            if(0>x){#prove(x<1);}
+        }
+        void locals(i8 x,bool b,u32 n) {
+            i8 a=0;
+            #prove(a==0);
+            a=-128;
+            #prove(a< -127);
+            a=127;
+            #prove(a>126);
+            if(x< -10 && x>= -11){#prove(x==-11);}
+            if(x>1){
+                if(b){x=0;return;}
+                #prove(x>=2);
+                i8 old=x;
+                while(n>0)#decreases(n){x=0;#prove(x==0);n=n-1;}
+                #prove(old>0);
+            }
+        }
+    """)
+    check(path)
+    path.write_text(SIGNED_WRITES)
+    compare(path, exe, 42)
     path.write_text("module signs;void f(i8 x){if(x>0){x=0;#prove(x>0);}}")
+    check(path, "E0701")
+    for code, body in (
+        ("E0701", "x=-128;#prove(x>0);"),
+        ("E0701", "i8 old=x;x=0;#prove(old==x);"),
+        ("E0701", "if(b){x=0;}else{return;}#prove(x>0);"),
+        ("E0700", "if(b){x=0;}#prove(x>0);"),
+        ("E0700", "x=y;#prove(x>0);"),
+        ("E0700", "match(v){Some(k)=>{x=k;}None=>{return;}}#prove(x>0);"),
+        ("E0700", "while(n>0)#decreases(n){#prove(x>0);x=0;n=n-1;}"),
+        ("E0701", "while(n>0)#decreases(n){x=0;#prove(x>0);n=n-1;}"),
+        ("E0700", "while(n>0)#decreases(n){x=0;break;}#prove(x>0);"),
+        ("E0700", "while(n>0)#decreases(n){x=0;n=n-1;continue;}#prove(x>0);"),
+        ("E0700", "while(n>0)#decreases(n){u32 m=n;while(m>0)#decreases(m){"
+                  "x=0;m=m-1;}n=n-1;}#prove(x>0);"),
+    ):
+        path.write_text("module signs;void f(i8 x,i8 y,bool b,u32 n,Option<i8> v){"
+                        "if(x>1){" + body + "}}")
+        check(path, code)
+    # Mutable aliases remain outside the forward proof profile.
+    path.write_text("module signs;void f(i8 x){if(x>1){auto p=&mut x;" + "*p=0;#prove(x>0);}}")
     for cc in STAGES:
         run(cc, "check", path, status=1)
 
@@ -373,10 +421,9 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed assert ") as tmp:
         for cc in STAGES:
             run(cc, "check", path, status=1)
 
-    # Unsupported proofs must fail closed even for unused functions.
-    path.write_text("module limit;void f(i32 x){if(x>1){#prove(x>0);}}i32 main(){return 0;}")
-    check(path, stages=STAGES[:1])
-    check(path, "E0700", STAGES[1:])
+    # An inconclusive proof in an unused function must fail closed.
+    path.write_text("module limit;void f(i32 x){if(x>1){#prove(x>2);}}i32 main(){return 0;}")
+    check(path, "E0700")
     exe.write_bytes(b"previous")
     for cc in STAGES[1:]:
         run(cc, "emit-c", path, status=1)

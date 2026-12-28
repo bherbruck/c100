@@ -24,7 +24,7 @@ A false test gives `n <= i`. These two bounds prove `#prove(i == n);`.
 A `break` could bypass the false test, so the checker discards the
 corresponding exit facts if the loop has a break.
 
-The forward checker tracks unsigned values, Booleans, copies, literal
+The forward checker tracks integer values, Booleans, copies, literal
 bounds and the lengths of named slices and arrays. Assignments create new snapshots.
 After two branches rejoin, any possibly changed binding loses its old
 bounds. In a function with no `#terminates` or `#decreases` obligation, an
@@ -46,14 +46,20 @@ execution path expire at the end of the expression.
 
 ## Integer endpoints
 
-A comparison between an unchanged signed parameter and a literal can
-justify another comparison of that pair in either order. For example,
-`x != -128` implies `x > -128` for an `i8`. The same claim with -127
-fails because -128 is still possible. The checker handles signed minima
-as magnitudes, including the minimum of `i64`. Signed parameters never
-inherit the unsigned lower bound of zero. Similarly, excluding a type's
-maximum gives a strict upper bound. These rules do not establish general
-relations between different literals or different parameters.
+The forward checker intersects signed literal bounds on the same
+snapshot. For example, `x > 1` implies both `x > 0` and `x >= 2`.
+For `i8`, `x != -128` implies `x > -128`. Excluding -127 leaves values
+on both sides, so it cannot justify a strict bound. Internally, the
+checker numbers the values of each signed type from its minimum in
+increasing order. This represents both endpoints of `i64` exactly,
+without assuming that signed inputs are nonnegative.
+
+A copy keeps the original value even when the source changes. An
+assignment replaces only the destination's snapshot. A possible write
+across a branch join gives the destination an unknown value. The
+checker also forgets values that a loop body may change before proving
+the body for an arbitrary iteration. Relations between independent
+signed parameters and general arithmetic can remain unproved.
 
 In a function using only local theorems for mandatory proof, a literal
 `if (false)` leaves its first arm unreachable. A literal `if (true)`
@@ -118,6 +124,5 @@ A local assertion can use an integer literal returned by a direct call
 to a parameterless `#terminates` function. The entire body must be a
 single nonnegative literal return, with no contracts. Declaration order
 does not matter. The compiler still verifies the function and emits
-the ordinary call. Signed locals initialized to a literal in this profile
-keep their exact value in a separate fact. The checker rejects a write
-to such a local before it can reuse a stale value.
+the ordinary call. The snapshot records the literal value, including
+zero. Assigning another value to the local replaces that snapshot.
