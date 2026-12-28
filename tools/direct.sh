@@ -19,6 +19,8 @@ usage() {
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
         'c100 prove FILE --certify NAME -o CERT [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME CERT [--root DIR] [--locked PIN] [--json]' \
+        'c100 serve FILE --session NAME [--require-cert FUNCTION CERT]' \
+        'c100 client NAME COMMAND [ARG ...]' \
         'c100 live FILE [--require-cert NAME CERT]' \
         'ordinary check, build, run, fuzz and exhaustive accept up to 32 --require-cert NAME CERT pairs' \
         'c100 interpret FILE [--root DIR] [--locked PIN]' \
@@ -54,6 +56,7 @@ resolve_source() {
 }
 entries=
 case $actions in
+    54) shift; exec "$bin/c100-ir" --client "$@" ;;
     51) exec "$bin/c100-lsp" --stdio "$bin/c100-ir" ;;
     '13 '*)
         actions=${actions#13 }
@@ -357,6 +360,8 @@ perform() {
 # Replay each requirement against the exact bytes used by the compiler.
 # The root still refers to the original project, never the scratch directory.
 case $actions in
+    52) exec "$bin/c100-ir" --serve "$4" "$source" ;;
+    53) exec "$bin/c100-ir" --serve "$4" "$source" --require-cert "$6" "$7" ;;
     48) exec "$bin/c100-ir" --live "$source" --require-cert "$4" "$5" ;;
     '47 '*) proof_snapshot ;;
 esac

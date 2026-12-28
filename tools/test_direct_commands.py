@@ -704,9 +704,10 @@ if __name__ == "__main__":
                 path.write_bytes(archive.extractfile(entry).read())
                 path.chmod(0o700)
         stream_commands(folder)
-        from test_seed_live import live_commands, reuse, guarded_live
+        from test_seed_live import live_commands, reuse, guarded_live, shared_sessions
         live_commands(folder)
         guarded_live(folder)
+        shared_sessions(folder)
         reuse(folder/"bin/c100-ir")
         loopback_commands(folder)
         certificates(folder)

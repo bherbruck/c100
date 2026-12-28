@@ -53,6 +53,10 @@ const i32 RUNS_ARG = 37;
 const i32 FUEL_ARG = 38;
 const i32 LSP = 39;
 
+const i32 SERVE = 40;
+const i32 CLIENT = 41;
+const i32 SESSION = 42;
+
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
 i32 triple(i32 start, i32 end) {
@@ -71,6 +75,12 @@ i32 keyword(i32 start, i32 end) {
     i32 b = triple(start+3,end);
     i32 c = triple(start+6,end);
     i32 size = end-start;
+    // serve
+    if (size == 5 && a == 115101114 && b == 118101000) { return SERVE; }
+    // client
+    if (size == 6 && a == 99108105 && b == 101110116) { return CLIENT; }
+    // --session
+    if (size == 9 && a == 45045115 && b == 101115115 && c == 105111110) { return SESSION; }
     // lsp
     if (size == 3 && a == 108115112) { return LSP; }
     // fuzz
@@ -218,6 +228,9 @@ const i32 GUARDED_LIVE = 48;
 const i32 SAMPLE_VM = 49;
 const i32 ENUMERATE_VM = 50;
 const i32 START_EDITOR = 51;
+const i32 START_SESSION = 52;
+const i32 REQUIRE_SESSION = 53;
+const i32 CLIENT_REQUEST = 54;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -674,6 +687,48 @@ void emitRequirements(i32 guards) {
     }
 }
 
+i32 sessionPlan(i32 command,i32 end) {
+    bool server=command==SERVE;
+    i32 count=2;
+    i32 action=CLIENT_REQUEST;
+    if (server) {
+        end=limit(end+1);
+        if (end<0) { return 2; }
+        i32 flag=end+1;
+        end=limit(flag);
+        if (end<0 || keyword(flag,end)!=SESSION) { return 2; }
+        count=4;
+    }
+    i32 name=end+1;
+    end=limit(name);
+    if (end<0 || end-name>64) { return 2; }
+    if (server) {
+        action=START_SESSION;
+        if (io_read(end+1)>0) {
+            i32 flag=end+1;
+            end=limit(flag);
+            if (end<0 || keyword(flag,end)!=REQUIRE_CERT) { return 2; }
+            i32 fnName=end+1;
+            end=limit(fnName);
+            if (end<0 || !taskName(fnName,end)) { return 2; }
+            end=limit(end+1);
+            if (end<0) { return 2; }
+            count=7;
+            action=REQUIRE_SESSION;
+        }
+    } else {
+        while (io_read(end+1)>0) {
+            end=limit(end+1);
+            count=count+1;
+            if (end<0 || count>66 || end-name>=32768) { return 2; }
+        }
+        if (count==2) { return 2; }
+    }
+    if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
+    send(count); send(0); send(0); send(0); send(action);
+    return io_finish();
+}
+
 i32 main() {
     if (io_mode() == 66) { return 2; }
     if (io_mode() == 2) { return exportPlan(); }
@@ -681,6 +736,7 @@ i32 main() {
     i32 end = limit(0);
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);
+    if (command == SERVE || command == CLIENT) { return sessionPlan(command,end); }
     if (command == LSP) {
         if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
         send(1); send(0); send(0); send(0); send(START_EDITOR);

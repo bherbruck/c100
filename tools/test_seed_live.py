@@ -240,3 +240,88 @@ def guarded_live(folder):
         bad = subprocess.run(live,capture_output=True,timeout=10)
         assert bad.returncode == 1 and not json.loads(bad.stdout)["ok"]
     print("Guarded live reload passed stale, truncated, missing and redirected evidence checks")
+
+
+def shared_sessions(folder):
+    """Serve one fixed source, even when multiple clients race to publish."""
+    from concurrent.futures import ThreadPoolExecutor
+    import socket
+    import struct
+    import uuid
+
+    cli = folder/"bin/c100"
+    name = "s-"+uuid.uuid4().hex
+    env = dict(PATH="", CC="/missing", C100_LLC="/missing", C100_LD="/missing")
+
+    def request(*args, status=0):
+        r = subprocess.run([cli,"client",name,*args],env=env,capture_output=True,timeout=8)
+        assert r.returncode == status, (r.returncode,r.stderr)
+        if status:
+            assert not r.stdout
+            return None
+        assert not r.stderr and r.stdout.count(b"\n")==1
+        return json.loads(r.stdout)
+
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        src = Path(tmp)/"program $ edits.c100"
+        base = "module hot;i32 tick(i32 n){return n+1;}i32 read(){return tick(42);}"
+        src.write_text(base)
+        server = [cli,"serve",src,"--session",name]
+        request("status",status=2)
+        with subprocess.Popen(server,env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as proc:
+            try:
+                assert json.loads(proc.stdout.readline())["revision"]==1
+                duplicate = subprocess.run(server,capture_output=True,env=env,timeout=4)
+                assert duplicate.returncode==2 and not duplicate.stdout
+                assert request("step","tick")["value"]==1
+                handle = request("handle","tick")["handle"]
+                assert request("call",handle,"3")["value"]==4
+                assert request("call",handle,"2147483647")["trap"]=="T0001"
+                for invalid in (("quit",),("stop","1"),("status\nstop",),("reload","0"),("call","nope")):
+                    assert not request(*invalid)["ok"]
+                # A bad packet cannot be joined with a later request.
+                addr = b"\0c100.vm1."+struct.pack("<I",os.geteuid())+name.encode()
+                for data in (b"stop",b"stop\0\0",b"step\0tick\0extra",b"status\0"*5000,b""):
+                    with socket.socket(socket.AF_UNIX,socket.SOCK_SEQPACKET) as sock:
+                        sock.connect(addr)
+                        if data:
+                            sock.sendall(data)
+                assert request("status")["revision"]==1
+                src.write_text(base.replace("n+1","true"))
+                assert not request("reload","1")["ok"]
+                assert request("call","read")["value"]==43
+                src.write_text(base.replace("n+1","n+2"))
+                with ThreadPoolExecutor(8) as pool:
+                    results = list(pool.map(lambda _:request("reload","1"),range(8)))
+                assert sum(item["ok"] for item in results)==1,results
+                assert all(item["revision"]==2 for item in results)
+                assert request("step",handle)["value"]==3
+                assert request("call","read")["value"]==44
+                same = request("reload","2")
+                assert same["semantic_checked"]==0 and same["semantic_reused"]==2
+                assert len(os.listdir(f"/proc/{proc.pid}/fd"))==4
+                assert request("stop")["ok"]
+                assert proc.wait(timeout=4)==0 and not proc.stdout.read() and not proc.stderr.read()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        request("status",status=2)
+        proof = Path(tmp)/"proof"
+        src.write_bytes((Path(__file__).resolve().parents[1]/"examples/midpoint.c100").read_bytes())
+        subprocess.run([cli,"prove",src,"--certify","midpoint","-o",proof],check=True)
+        with subprocess.Popen([*server,"--require-cert","midpoint",proof],
+                              stdout=subprocess.PIPE,stderr=subprocess.PIPE,env=env) as proc:
+            try:
+                assert json.loads(proc.stdout.readline())["ok"]
+                proof.write_bytes(proof.read_bytes()[:-1])
+                assert not request("reload","1")["ok"]
+                assert request("call","midpoint","4","6")["value"]==5
+                assert request("stop")["revision"]==1
+                assert proc.wait(timeout=4)==0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        for args in ([*server,"extra"],[cli,"client",name],[*server[:-1],"x"*65],
+                     [*server[:-1],"bad/name"],[*server[:-1],"bad name"]):
+            assert subprocess.run(args,env=env,capture_output=True,timeout=4).returncode==2
+    print("Standalone shared sessions passed race, rollback, reuse, peer framing and proof checks")
