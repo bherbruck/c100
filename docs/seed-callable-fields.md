@@ -74,9 +74,11 @@ reads only the active alternative. The direct backend uses the same
 cell layout for equivalent signatures. The checker compares contracts
 separately after binding their predicates.
 
-These conversions apply to values. Pointer targets must still use the
-same declared tag. Record identity and the restrictions on borrowed
-callbacks and capturing closures also apply.
+Pointers to equivalent tagged callback types preserve the original
+address, ownership and access mode. A shared loan cannot grant a
+mutable loan, and transferring an owner still requires a move.
+Record identity and the restrictions on borrowed callbacks and
+capturing closures also apply.
 Live sessions accept named thin payloads. C interfaces and freestanding
 transforms exclude direct callback payloads.
 

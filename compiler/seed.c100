@@ -1729,12 +1729,23 @@ bool tagSlotShape(i32 a, i32 b) {
     return a == b || (a < 0 && b < 0) || sameTag(a,b,true);
 }
 
+// A pointer to a tag retains its original address and access mode.
+// Different spellings require full signature equality, including every
+// positional predicate. All alias contracts are bound before bodies.
+bool samePointer(i32 a, i32 b) {
+    if (a == b) { return true; }
+    if (!pointer(a) || !pointer(b) ||
+        (a-PTR_BASE)/PTR_STRIDE != (b-PTR_BASE)/PTR_STRIDE) { return false; }
+    return sameTag(pointee(a),pointee(b),false);
+}
+
 // Conversions are checked after all contract trees and inferred effects
 // are available. Each consumes a source token and a target signature.
 // Negative destinations denote invariant sequences or tagged values.
 // A negative source token checks only the error propagated by '?'.
 void conversion(i32 t, i32 want) {
     i32 ty = valueType(t);
+    if (pointer(ty) && samePointer(ty,want)) { return; }
     if (closure(ty) || closure(want) || callbackRef(ty) != callbackRef(want)) { reject(400, t); }
     if (tagged(want) && tagged(ty)) {
         if (!tagSlotShape(successType(ty), successType(want)) ||
@@ -2785,17 +2796,17 @@ void borrowArgument(i32 arg, i32 param) {
         else {
             if (kind(arg) == ALLOC || kind(arg) == SCOPED) { requireContext(io_get(LEFT, arg)); }
         }
-        if (ownedPtr(ty) && ty == expected) {
+        if (ownedPtr(ty) && samePointer(ty,expected)) {
             if (kind(arg) == ID) { reject(500, arg); }
             // Move has cleared the source bit, but the actual argument
             // still owns the value until every argument has completed.
             save(PENDING_OWNER, 1);
             return;
         }
-        if (ownedPtr(ty) && expected == addressType(SHARED, pointee(ty)) && kind(arg) == ID) {
+        if (ownedPtr(ty) && kind(arg) == ID && samePointer(addressType(SHARED,pointee(ty)),expected)) {
             needOwner(arg);
         }
-        else { if (ty != expected || !loan(ty)) { reject(400, arg); } }
+        else { if (!loan(ty) || !samePointer(ty,expected)) { reject(400, arg); } }
         if (kind(arg) == SCOPED) { return; }
         i32 source = borrowPath(arg);
         if (mutPtr(ty) && io_get(SYMBOL, source) != ID) { reject(500, arg); }
@@ -4961,9 +4972,9 @@ i32 emit(i32 root, i32 expected) {
             if (kind(t) == ID) { reject(500, t); }
         }
         if (ownedPtr(ty) && kind(t) == ID) {
-            if (want == ty) { reject(500, t); }
+            if (samePointer(ty,want)) { reject(500, t); }
             // The sole implicit conversion is an immediate argument.
-            if (want == addressType(SHARED, pointee(ty)) && io_get(PUBLIC, t) != 0) { return atom(t); }
+            if (io_get(PUBLIC,t) != 0 && samePointer(addressType(SHARED,pointee(ty)),want)) { return atom(t); }
         }
         if (ty != want) {
             conversion(t, want);
@@ -25973,7 +25984,7 @@ void function(i32 pass) {
 // Named callback types accept data parameters, optionally named, and
 // data or void results. Collect them before parsing any signatures so
 // declarations may use a later alias. Check predicates before instance
-// comparison on generic graphs, with the other bodies otherwise.
+// comparison on generic graphs, during call discovery otherwise.
 void callbackType(bool check) {
     expect(TYPE);
     i32 s = at();
@@ -26769,18 +26780,6 @@ const i32 INSTANCE_BUCKETS = 96;
 const i32 RETRY_SYNTAX = 8190;
 const i32 DIAGNOSTIC_SITE = 8191;
 
-// A by-value tag can cross equivalent signature declarations. A
-// pointer still refers to its original concrete type. Keep separate
-// specializations when a template's interface can expose such a pointer.
-bool templatePointer(i32 s) {
-    i32 t = io_get(VALUE,s+1);
-    while (t < io_get(OPERAND,s) && kind(t) != 123) {
-        if (kind(t) == 42) { return true; }
-        t = t + 1;
-    }
-    return false;
-}
-
 bool sameInstance(i32 item, i32 s) {
     if (io_get(SYMBOL, item) != s) { return false; }
     i32 count = io_get(ARITY, s);
@@ -26789,7 +26788,6 @@ bool sameInstance(i32 item, i32 s) {
         i32 a = io_get(TYPE_BINDING, item + 2 + i * 2);
         i32 b = reg(ARG_BASE + i);
         if (!sameSlot(a,b)) { return false; }
-        if (a != b && callbackTag(a) && templatePointer(s)) { return false; }
         i = i + 1;
     }
     return true;
@@ -27069,7 +27067,13 @@ void discoverCalls(i32 depth) {
                 continue;
             }
         }
-        if (k == TYPE) { skipType(); continue; }
+        if (k == TYPE) {
+            // Templates bind these in Phase.Signatures. Otherwise bind
+            // them here so even a forward pointer use sees every guard.
+            if (reg(TEMPLATES)==0 && callbackToken(at()+3)) { callbackType(true); }
+            else { skipType(); }
+            continue;
+        }
         // Parameter signatures were resolved before declaration checking.
         // In particular the second word of async fn is not a lambda.
         if (k==INLINE_REF) { save(CURSOR,typeEnd(at())+1); continue; }
@@ -27677,8 +27681,7 @@ void checkBodies() {
         if (peek() == C_IMPORT) { importFunction(1); continue; }
         if (skipTemplate()) { continue; }
         if (peek() == TYPE || peek() == ENUM || peek() == STRUCT) {
-            if (reg(TEMPLATES)==0 && peek() == TYPE && callbackToken(at() + 3)) { callbackType(true); }
-            else { skipType(); }
+            skipType();
         } else {
             if (peek() == CONST) {
                 while (peek() != 59) { advance(); }

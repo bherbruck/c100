@@ -1,5 +1,6 @@
 """Compare tagged values, match and early returns across all compiler stages."""
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -298,10 +299,53 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
             aliases += f"type {name}{i+1}=Result<{name}{i},{name}{i}>;"
     path.write_text(aliases + "X29 convert(Y29 x){return x;}")
     check(path)
-    # Value equivalence must not implicitly reinterpret a pointer.
+    # Equivalent signatures share the original pointer and loan.
     path.write_text("module test;type A=fn()->i32;type B=fn()->i32;"
                     "void bind(Option<A> x){Option<B>* p=&x;}")
-    check(path, "E0400", STAGES[1:])
+    check(path)
+    pointers = path.read_text() + """
+        type X=Option<A>;
+        type Y=Option<B>;
+        i32 answer(){return 42;}
+        void set(mut Y* p){*p=Some(answer);}
+        i32 read(Y* p){match(*p){Some(f)=>{return f();}None=>{return 0;}}}
+        i32 take(own Y* p){auto n=read(p);free(p);return n;}
+    """
+    path.write_text(pointers + """
+        i32 main(){
+            own X* p=alloc(None);
+            mut Y* q=&mut *p;
+            set(q);
+            match(*p){Some(f)=>{#check(f()==42);}None=>{free(p);return -1;}}
+            *p=None;
+            #check(read(p)==0);
+            set(&mut *p);
+            return take(move p);
+        }
+    """)
+    compare(path)
+    # Both wrapper names must refer to one C union type. An aliasing
+    # write through Y is observed through X and conversely.
+    unit = path.with_suffix(".c")
+    unit.write_bytes(run(STAGES[-1], "emit-c", path)[0])
+    assert re.search(rb"typedef y\d+ y\d+\s*;", unit.read_bytes())
+    app = path.with_suffix(".out")
+    run(os.environ.get("CC", "cc"), "-std=c99", "-O2", "-pedantic-errors",
+        "-fstrict-aliasing", "-Werror=incompatible-pointer-types",
+        "-include", "compiler/seed_rt.h", unit, "-o", app)
+    run(app, status=42)
+    for code, body in (
+        ("E0400", "void bad(X x){mut Y* p=&x;}"),
+        ("E0400", "void bad(X x){Y* p=&mut x;}"),
+        ("E0500", "void bad(X x){Y* p=&x;set(&mut x);auto n=read(p);}"),
+        ("E0500", "void bad(own X* x){auto n=take(x);}"),
+        ("E0500", "void bad(own X* x){own Y* y=x;free(y);}"),
+        ("E0400", "void bad(X x){Option<Pure>* p=&x;}type Pure=fn()->i32 #pure;"),
+        ("E0400", "void bad(Option<G> x){Option<H>* p=&x;}"
+                  "type G=fn(i32 n)->i32 #requires(n>0);type H=fn(i32 m)->i32 #requires(m>1);"),
+    ):
+        path.write_text(pointers + body + "i32 main(){return 0;}")
+        check(path, code)
     http_example(path.parent)
 
 print("Seed tagged data, match scopes, early returns, nested layouts and HTTP fixture passed")

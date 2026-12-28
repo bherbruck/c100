@@ -283,10 +283,10 @@ def tagged_callbacks(folder, compiler, level, tools):
         assert module == command([SEEDS[-1], "emit-llvm", path, "--print-result"])
         if text == TAG_NESTED:
             # Four ordinary functions, two id instances (shared Left/Right
-            # and separate Extra), and two read instances for exact T*.
+            # and separate Extra), and one read instance for both loans.
             assert sum(line.startswith(b"define internal ") and b" @f" in line
                        and line.split(b" @f")[1][:1].isdigit()
-                       for line in module.splitlines()) == 8
+                       for line in module.splitlines()) == 7
         _, exe = compile_module(folder, "callbacks", module, level, tools)
         assert command([exe], status=status) == expected
     for code, body in [*TAG_CALLBACK_ERRORS, *TAG_NESTED_ERRORS]:
