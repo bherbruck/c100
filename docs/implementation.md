@@ -1,6 +1,6 @@
 # Who builds and runs C100
 
-The Linux x86-64 default in 0.117 is the C99 driver `build/c100`.
+The Linux x86-64 default in 0.118 is the C99 driver `build/c100`.
 The separate [standalone installation](direct-dist.md) uses
 `bin/c100` and rebuilds without the C99 driver. The
 [cutover checklist](production.md#cutover-checks) tracks
@@ -101,7 +101,7 @@ the compiled C100 runtime policies. Team size, growth, dispatch, failure
 selection, worker launch gates, wait retries, ordered joins and shutdown
 decisions come from this module. It also controls
 task stack reservations, rollback and release, activation, FIFO dispatch,
-timer wakeups, scripted input consumption, suspension and completion,
+timer wakeups, scripted input consumption, suspension, resumption and completion,
 cancellation, single-waiter joins, result consumption,
 [range and alias checks for borrowed exports](seed-exports.md#checked-export-ranges),
 the [staging and publication decision](seed-exports.md#checked-export-ranges)
