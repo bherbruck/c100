@@ -7617,7 +7617,8 @@ Number constantValue(i32 s, i32 depth) {
 
 // Self-hosted interpreter. Lower checked trees while bindings and loop
 // targets are live. Nothing runs until all bodies and proofs succeed.
-bool interpreting() { return io_mode() == 50; }
+bool evaluating() { return io_mode() == 51; }
+bool interpreting() { return io_mode() == 50 || evaluating(); }
 
 void vmProfile() {
     i32 t = 1;
@@ -7700,6 +7701,8 @@ void vmEmit(i32 op, i32 arg, i32 t) {
 
 void vmBegin(i32 s, i32 k, i32 count) {
     if (k != VOID) { vmType(k,s); }
+    // Keep the selected declaration outside the 512 two-word frames.
+    if (evaluating() && vmMatches(s)) { set(VM_FRAME,1024,s); }
     set(VM_ADDR,s,vmHere());
     // Arguments are already contiguous, in source order. The '(' of
     // the signature records their total width for the call and return.
@@ -7940,23 +7943,99 @@ Number vmUnary(i32 t, Number n) {
     return checkedNumber(t,n.negative != (kind(t) == 45),n.size);
 }
 
-void vmPrint(Number n) {
-    i32 value = 0;
-    if (n.negative) { value = -1-cast<i32>(n.size-1); }
-    else { value = cast<i32>(n.size); }
-    i32 ignored = io_number(value);
-    ignored = io_write(10);
+// --eval reuses the bounded byte buffer of the mutually exclusive
+// task command. Arguments are separate NUL-terminated words. Never
+// re-lex command text as source or alter source offsets.
+i32 vmByte(i32 pos) {
+    if (pos >= io_async(-2,-2)) { return -1; }
+    return io_async(-2,pos);
+}
+
+bool vmMatches(i32 s) {
+    i32 i = 0;
+    while (start(s)+i < finish(s)) {
+        if (vmByte(i) != io_read(start(s)+i)) { return false; }
+        i = i+1;
+    }
+    return vmByte(i) == 0;
+}
+
+i32 vmArgument(i32 pos, i32 ty, i32 index) {
+    i32 byte = vmByte(pos);
+    if (ty == BOOL) {
+        if (byte == 116 && vmByte(pos+1) == 114 && vmByte(pos+2) == 117 &&
+            vmByte(pos+3) == 101 && vmByte(pos+4) == 0) {
+            vmPut(index,booleanNumber(true));
+            return pos+5;
+        }
+        if (byte == 102 && vmByte(pos+1) == 97 && vmByte(pos+2) == 108 &&
+            vmByte(pos+3) == 115 && vmByte(pos+4) == 101 && vmByte(pos+5) == 0) {
+            vmPut(index,booleanNumber(false));
+            return pos+6;
+        }
+        fail(0,0,0);
+    }
+    bool negative = byte == 45;
+    if (integerWidth(ty) == 0 || (negative && integerWidth(ty) > 0)) { fail(0,0,0); }
+    i32 sign = 0;
+    if (negative) { sign = 1; pos = pos+1; byte = vmByte(pos); }
+    u64 cap = literalLimit(ty,sign);
+    u64 n = 0;
+    if (byte == 0) { fail(0,0,0); }
+    while (byte != 0) {
+        if (byte < 48 || byte > 57) { fail(0,0,0); }
+        u64 d = cast<u64>(byte-48);
+        if (n > (cap-d)/10) { fail(0,0,0); }
+        n = n*10+d;
+        pos = pos+1;
+        byte = vmByte(pos);
+    }
+    vmPut(index,Number{negative:negative && n != 0,size:n});
+    return pos+1;
+}
+
+i32 vmSelect() {
+    if (!evaluating()) { return reg(ENTRY); }
+    i32 s = io_get(VM_FRAME,1024);
+    if (s == 0) { fail(0,0,0); }
+    i32 ty = io_get(SYMBOL,s);
+    if (ty != VOID && ty != BOOL && integerWidth(ty) == 0) { fail(0,0,0); }
+    i32 pos = finish(s)-start(s)+1;
+    i32 p = firstType(s);
+    i32 i = 0;
+    while (i < io_get(ARITY,s)) {
+        pos = vmArgument(pos,bindingType(typeEnd(p)+1),i);
+        p = nextType(p);
+        i = i+1;
+    }
+    if (pos != io_async(-2,-2)) { fail(0,0,0); }
+    return s;
+}
+
+void vmPrint(i32 ty) {
+    if (ty == VOID) { /* void */ irText(211449846); }
+    else {
+        Number n = vmGet(0);
+        if (ty == BOOL) {
+            if (n.size == 0) { /* false */ irText(27354935526); } else { /* true */ irText(213743988); }
+        } else {
+            if (n.negative) { irByte(45); }
+            irMagnitude(n.size);
+        }
+    }
+    irByte(10);
 }
 
 // The dispatch loop never recurses on the compiler's own stack. Each
 // call consumes its arguments and leaves only its result, if any.
 void vmExecute() {
     i32 pc = vmHere();
-    vmEmit(VM_CALL,reg(ENTRY),reg(ENTRY));
-    vmEmit(VM_DONE,0,reg(ENTRY));
+    i32 entry = vmSelect();
+    vmEmit(VM_CALL,entry,entry);
+    vmEmit(VM_DONE,0,entry);
     set(VM_OP,0,-1);
     i32 base = 0;
-    i32 sp = 0;
+    i32 sp = io_get(ARITY,entry);
     i32 depth = 0;
     i32 fuel = 10000000;
     while (true) {
@@ -8039,7 +8118,7 @@ void vmExecute() {
             base = io_get(VM_FRAME,depth*2+1);
             continue;
         }
-        if (op == VM_DONE) { vmPrint(vmGet(0)); return; }
+        if (op == VM_DONE) { vmPrint(io_get(SYMBOL,entry)); return; }
         reject(700,t);
     }
 }
@@ -14274,8 +14353,24 @@ void irStream2Part0() {
     /* define internal void @init(ptr %stack) {\n */ irText(7985589326853026532); irText(8064965507324621556); irText(2948071558889353833); irText(7188822090003036784); irText(2942833899);
     /* start:\n */ irText(46004709128819);
     /*   %argc = load i64, ptr %stack\n */ irText(4413966611286413344); irText(3777857108901099040); irText(8423584011122380844); irText(22737377);
-    /*   switch i64 %argc, label %bad [i64 1, label %input i64 2, label %options i64 3, label %extra i64 4, label %extra i64 5, label %extra i64 6, label %extra i64 7, label %extra]\n */ irText(2364829225140932640); irText(7192190375154228073); irText(2684623863781462060); irText(2335357533572116706); irText(2367089200400438833); irText(3950364578018997413); irText(7333416423312363572); irText(7989288599913320556); irText(2330838221121540211); irText(8703933086283903212); irText(3765239870580619636); irText(2684623863781462060); irText(3777857108131527781); irText(7839512471903345312); irText(7584492331405496992); irText(7116726461658569270); irText(7054277240123045477); irText(7800429967137682592); irText(8426680385636233569); irText(22507762);
+    /* switch i64 %argc, label %range [i64 1, label %input i64 2, label %options]\n */ irText(3950364160878607347); irText(2331051783627558964); irText(7053926772806037740); irText(2335357533572133870); irText(2367089200400438833); irText(3950364578018997413); irText(7333416423312363572); irText(7989288599913320556); irChars(115093010);
+    /* range:\n */ irText(46000659738866);
+    /*   %few = icmp ule i64 %argc, 67\n */ irText(2340327809996116000); irText(2363179972448449001); irText(7192190375154228073); irText(2800586796);
+    /*   %many = icmp uge i64 %argc, 3\n */ irText(4414063604289589280); irText(7336316544281539744); irText(7486536371118388384); irText(2791839331);
+    /*   %argc_ok = and i1 %few, %many\n */ irText(8052312160248352800); irText(7584505382820597867); irText(2684343008094670897); irText(2939924717);
+    /*   br i1 %argc_ok, label %extra, label %bad\n */ irText(2684364498795008032); irText(2331087237782567265); irText(8703933086283903212); irText(7333416423313144180); irText(47442683318380);
     /* extra:\n */ irText(45999609166949);
+    /* %argp = getelementptr i64, ptr %stack, i64 2\n */ irText(7440215995047522469); irText(8421053378525231717); irText(2330843389263395440); irText(7188822090003036784); irText(748865976961341035);
+    /*   %flag = load ptr, ptr %argp\n */ irText(4413983995713900576); irText(8280361622690330144); irText(8269335723884941356); irChars(103112010);
+    /*   %eval = call i1 @equals(ptr %flag, ptr @eval_flag)\n */ irText(4414005988628713504); irText(2333890480545755552); irText(8093478042870772416); irText(3228948331693095284); irText(7056461126734526496); irText(5813384760635372);
+    /*   br i1 %eval, label %evaluate, label %task\n */ irText(2684364498795008032); irText(7116726461772888933); irText(8491967789557888613); irText(7333416423313209953); irText(6104068162932844);
+    /* evaluate:\n */ irText(4236711937420327781); irChars(10000000);
+    /*   %args = call i1 @save_eval(ptr %stack, i64 %argc)\n */ irText(4414036980030591008); irText(2333890480545755552); irText(7056462210416540096); irText(8423584011122381932); irText(2335357517759705569); irText(45416007381157);
+    /*   br i1 %args, label %input, label %bad\n */ irText(2684364498795008032); irText(7116726461787666785); irText(8425042441994253925); irText(2684623863781462060); irText(22622434);
+    /* task:\n */ irText(359392932084);
+    /*   %short = icmp ule i64 %argc, 7\n */ irText(2371650423202861088); irText(7848229915894370365); irText(8269335707111805029); irText(358429176295);
+    /*   br i1 %short, label %parse_task, label %bad\n */ irText(2684364498795008032); irText(7050527497344775283); irText(8351230077855019746); irText(7800431776219607013); irText(7260797837961163105); irChars(10000000);
+    /* parse_task:\n */ irText(8341742924769046768); irChars(107058010);
     /*   %tasks = call i1 @task_options(ptr %stack, i64 %argc)\n */ irText(2371056822485864480); irText(3590076330503884861); irText(8133359499063664672); irText(8280361901622031604); irText(2331086826038416032); irText(7192190375154228073); irChars(41010000);
     /*   br i1 %tasks, label %input, label %bad\n */ irText(2684364498795008032); irText(7050527497061724404); irText(8494276300110508770); irText(2367089200400438900); irText(2895671589);
     /* options:\n */ irText(753736622616164463);
@@ -14414,7 +14509,46 @@ void irStream4() {
     /* }\n */ irChars(125010000);
 }
 
+void irEvalAdapter() {
+    /* @eval_flag = private constant [7 x i8] c"--eval\00"\n */ irText(7050837110764188352); irText(7056480458209448039); irText(7055398401200370420); irText(7584590652540205678); irText(8559853509387235000); irText(45161683301985);
+    /* @eval_error = private constant [32 x i8] c"c100: invalid scalar invocation\0A"\n */ irText(8279189511082980032); irText(8562411075896097135); irText(8423907778734160481); irText(8665147362229696353); irText(3586707097228555424); irText(7837349078891403312); irText(8269650214540292713); irText(7631779610750596256); irText(45166246705007);
+    /* define internal i1 @save_eval(ptr %stack, i64 %argc) {\n */ irText(7985589326853026532); irText(3590076327578612468); irText(8560075358403878944); irText(8307597148510893665); irText(3777857093889487092); irText(8881282214585193120); irChars(10000000);
+    /* start:\n */ irText(46004709128819);
+    /*   br label %word\n */ irText(7333416423459950624); irText(6073251242004588);
+    /* word:\n */ irText(359378237431);
+    /*   %i = phi i64 [2, %start], [%next, %advance]\n */ irText(7557183016970833952); irText(3199082971157647465); irText(3223402600025871008); irText(2331127131071409568); irText(6758653403286024357); irChars(10000000);
+    /*   %pos = phi i32 [0, %start], [%after, %advance]\n */ irText(2340327675262488608); irText(6575477138887701616); irText(8423287830279099952); irText(7343571136189830749); irText(7981463921232451186); irText(22508259);
+    /*   %next = add i64 %i, 1\n */ irText(4414041958730256416); irText(2335357517877031072); irText(356818564261);
+    /*   %slot = getelementptr i64, ptr %stack, i64 %next\n */ irText(4414041651382145056); irText(7339626483659928480); irText(3777857112699058798); irText(8423584011122380844); irText(2335357517759705569); irText(374989223717);
+    /*   %p = load ptr, ptr %slot\n */ irText(8059334375437324320); irText(8088662393188004449); irText(786370059938838900);
+    /*   br label %byte\n */ irText(7333416423459950624); irText(6077720648306796);
+    /* byte:\n */ irText(359380368610);
+    /*   %cursor = phi ptr [%p, %word], [%q, %copy]\n */ irText(8277562889127677984); irText(8421875676596412064); irText(8595825118250717298); irText(8163738608314431855); irText(773466327970566188);
+    /*   %n = phi i32 [%pos, %word], [%after, %copy]\n */ irText(7557183016981319712); irText(8091681015799107689); irText(7270427980454377967); irText(7343571136189830749); irText(6769969611684714098); irChars(10000000);
+    /*   %ok = icmp ult i32 %n, 32768\n */ irText(7584331181796708384); irText(7584575688214853347); irText(3631732428443752755); irText(21895991);
+    /*   br i1 %ok, label %copy, label %bad\n */ irText(2684364498795008032); irText(7839512471903352303); irText(7800432256479711904); irText(7260797837961163105); irChars(10000000);
+    /* copy:\n */ irText(359422244835);
+    /*   %c = load i8, ptr %cursor\n */ irText(8059334375410061344); irText(8421873567752794721); irText(8277562889127678066); irChars(10000000);
+    /*   %q = getelementptr i8, ptr %cursor, i64 1\n */ irText(7335943685293035552); irText(8136240011767657204); irText(8421873567752796532); irText(8277562889127678066); irText(5846117398499372);
+    /*   %dest = getelementptr i8, ptr @task_bytes, i32 %n\n */ irText(4414041786910593056); irText(7339626483659928480); irText(3202522260302477934); irText(8341741841093048352); irText(2331122084240469995); irText(47770036378089);
+    /*   store i8 %c, ptr %dest\n */ irText(7584509922241204256); irText(8280361607660916792); irText(47997278294688);
+    /*   %after = add i32 %n, 1\n */ irText(2370467519915446304); irText(3632053070971031613); irText(45672776307360);
+    /*   %end = icmp eq i8 %c, 0\n */ irText(2340327159574908960); irText(7584562230907859433); irText(5841717297762360);
+    /*   br i1 %end, label %advance, label %byte\n */ irText(2684364498795008032); irText(7333416423313192805); irText(7196056996639494252); irText(2367089200400438885); irText(370954629413);
+    /* advance:\n */ irText(753674671722705505);
+    /*   %last = icmp eq i64 %next, %argc\n */ irText(4414041785853628448); irText(2369901686454547616); irText(8426682895079119721); irText(6068475997540396);
+    /*   br i1 %last, label %done, label %word\n */ irText(2684364498795008032); irText(7116726461789958380); irText(3227879708933240421); irText(8595827314449217056); irText(22624623);
+    /* done:\n */ irText(359380269028);
+    /*   store i32 %after, ptr @task_source\n */ irText(7584509922241204256); irText(8271937369824303411); irText(7055171421610971180); irText(7334054470650164723); irChars(10000000);
+    /*   store i32 51, ptr @interface\n */ irText(7584509922241204256); irText(8421873565764688179); irText(7414499104735105138); irText(22639073);
+    /*   ret i1 true\n */ irText(2333890482678829088); irText(2898098548);
+    /* bad:\n */ irText(2807640290);
+    /*   ret i1 false\n */ irText(2333890482678829088); irText(370952319206);
+    /* }\n */ irChars(125010000);
+}
+
 void irTaskOptions0() {
+    irEvalAdapter();
     /* @task_name = internal global ptr null\n */ irText(7909370973872749120); irText(8271937646839681125); irText(7045247638846517486); irText(7848570216121110636); irChars(108010000);
     /* @task_bytes = internal global [32768 x i8] zeroinitializer\n */ irText(8427232154462222912); irText(7343606594034743781); irText(7124610197440984946); irText(4065868188035331681); irText(7346640840345271328); irText(7837292110609545202); irText(2925100393);
     /* @task_source = internal global i32 0\n */ irText(8493735015756626496); irText(8421068314114617842); irText(8059645660678044005); irText(3477000595256848610); irChars(10000000);
@@ -14771,7 +14905,9 @@ void irStream9() {
 void irStream10() {
     /* define internal ptr @cell(i32 %bank, i32 %index) {\n */ irText(7985589326853026532); irText(8421875777793733364); irText(7589044099314880626); irText(3231256927080552755); irText(7268146973558764704); irText(376682740837);
     /*   %iface = load i32, ptr @interface\n */ irText(2363139721609695264); irText(3734191240778551357); irText(7602220856873850418); irText(777872652795214446);
-    /*   %vm = icmp eq i32 %iface, 50\n */ irText(7584331182348259360); irText(3734191688363292387); irText(3227830850064830514); irText(21764768);
+    /*   %interpret = icmp eq i32 %iface, 50\n */ irText(8135075045113942048); irText(7910472706361733874); irText(2334218423857926256); irText(3837263893679944869); irChars(48010000);
+    /*   %evaluate = icmp eq i32 %iface, 51\n */ irText(7055930120034930720); irText(8132251100266377972); irText(2684367060839723680); irText(3560800732027843433); irChars(10000000);
+    /*   %vm = or i1 %interpret, %evaluate\n */ irText(8016676746575826976); irText(8421068478164390002); irText(2684342905041860965); irText(777947423599786853);
     /*   %banks = select i1 %vm, i32 23, i32 13\n */ irText(2371056650649423904); irText(2371584109953470525); irText(7584259063503395049); irText(3734189304156002611); irText(2792116274);
     /*   %a = icmp ult i32 %bank, %banks\n */ irText(7192954397090467872); irText(3734191793498503277); irText(2331087203956510770); irText(47960789905701);
     /*   %b = icmp ult i32 %index, 262144\n */ irText(7192954397092565024); irText(3734191793498503277); irText(3238535800499556402); irText(5859997918271776);
@@ -14861,6 +14997,13 @@ void irStream14() {
 
 void irStream15() {
     /* define internal i32 @io_error(i32 %d, i32 %code, i32 %a, i32 %b) {\n */ irText(7985589326853026532); irText(3734191515654468340); irText(8279189511904170034); irText(7226731021455735151); irText(8054288824361701420); irText(2684367060838593252); irText(7082615833379739233); irText(22990889);
+    /* %usage = icmp eq i32 %code, 0\n */ irText(2340327192048499365); irText(7584562230907859433); irText(3227835728199686451); irChars(32048010);
+    /*   br i1 %usage, label %invalid, label %diagnose\n */ irText(2684364498795008032); irText(7050527493294946805); irText(7056502119072477922); irText(7333416423313192172); irText(8060773793167659116); irChars(115101010);
+    /* invalid:\n */ irText(753670479297754985);
+    /*   %written = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 1, i64 2, ptr @eval_error, i64 32)\n */ irText(7343633004447223840); irText(2367119952744239214); irText(8305121077417024361); irText(8414860688773182057); irText(7843448794317115680); irText(8702023050029700642); irText(8888407769877501565); irText(7631292234251006578); irText(9104580552796591741); irText(8284364264091220347); irText(7911619342664423601); irText(3777857366121150831); irText(3621124682503887008); irText(8559936647106138156); irText(3235202563346789985); irText(743878551841649824);
+    /*   call void @exit(i32 2)\n */ irText(8064965510249893920); irText(2948071901412995689); irText(45402704091625);
+    /*   unreachable\n */ irText(7550151937012617248); irText(2897949025);
+    /* diagnose:\n */ irText(4236708018520618212); irChars(10000000);
     /*   %trap = icmp slt i32 %code, 0\n */ irText(4414023579772473376); irText(8419986408524543136); irText(7268683535233119392); irText(2785547877);
     /*   br i1 %trap, label %runtime, label %source\n */ irText(2684364498795008032); irText(7116726461781277044); irText(7631837404464690789); irText(7839512471903351533); irText(777873240931226272);
     /* runtime:\n */ irText(753675014017628914);
@@ -15078,7 +15221,7 @@ void compile() {
     if (reg(SELECT_TASK) != 0) {
         if (reg(TASK_ENTRY) == 0) { fail(400, 0, 0); }
     } else {
-        if (reg(ENTRY) == 0 && !checkingOnly() && io_mode() != 4 && !makePin() && io_mode() != C_HEADER && io_mode() != IR_PROTOTYPES && !exportMode()) { fail(301, 0, 0); }
+        if (reg(ENTRY) == 0 && !evaluating() && !checkingOnly() && io_mode() != 4 && !makePin() && io_mode() != C_HEADER && io_mode() != IR_PROTOTYPES && !exportMode()) { fail(301, 0, 0); }
     }
     if (irMode()) {
         irPrelude();
