@@ -208,6 +208,43 @@ select stages, compare engines, enforce a timeout or sandbox test code.
 Use `run --locked PIN` for a single locked graph. Only execute trusted
 tests and tools.
 
+## Interpret a scalar program
+
+The installed compiler can check and execute one module from standard
+input. No linker, LLVM tools, C frontend or temporary files are needed.
+
+```sh
+bin/c100-ir --interpret < examples/midpoint.c100
+```
+
+The example prints `0`. Success prints the signed decimal return value
+of `i32 main()` and exits with status 0. A rejected source exits with 1.
+A trap exits with 101. Both failures leave standard output empty and
+report the code and half-open source byte interval on standard error.
+
+The interpreter supports `bool`, all ten integer types, constants,
+initialized locals, assignment, casts, direct calls, recursion, void
+functions, short-circuit operators, branches and loops including
+`break` and `continue`. It checks the whole module before starting
+`main`, including mandatory proofs and effect checks. Contracts use
+parameter entry values in postconditions. Loop invariants run before
+every condition test. Proof-only expressions never run.
+
+Use a single synchronous module. Imports, aliases, aggregate types,
+pointers, callbacks, floating-point values, generics and tasks fall
+outside this profile. Unsupported constructs are rejected even in
+functions that would never run.
+
+The C100 checker lowers expressions and control flow into a private
+instruction buffer. The interpreter uses explicit frames and the same
+checked integer arithmetic as constant evaluation. Calls beyond 512
+active frames trap with `T0011`. Each run has a budget of 10,000,000
+interpreter instructions and 262,144 value slots shared by arguments,
+entry copies, results, locals and temporary operands. Exhausting either
+budget traps with `T0010`. Instruction counts are specific to this
+interpreter. The compiler rejects expression nesting beyond 128 levels
+or more than 262,143 instructions during lowering.
+
 ## Compile a program with the stream interface
 
 Use a new writable directory for generated artifacts. With LLVM 19 and
@@ -230,8 +267,8 @@ status before using its file. A failed command can leave an empty file.
 The direct backend supports checked scalar programs, integer and floating-point
 arithmetic, views and records containing arrays. Some language features still require the full
 toolchain. Checking a standard module does not guarantee native lowering
-of all its features. There is no C fallback, installed runtime object,
-interpreter or editor service. Single-source and bundled modes use only
+of all its features. There is no C fallback, installed runtime object
+or editor service. Single-source and bundled modes use only
 standard streams. Project modes accept explicit directory descriptors. The compiler accepts at most 2 MiB of input
 and buffers up to 64 MiB of output. Use the trusted `--compiler` profile
 only when compiling the included tool sources.

@@ -398,6 +398,7 @@ jobs:
           C100_OPT=/usr/lib/llvm-18/bin/opt python3 tools/test_seed_reductions.py
           python3 tools/test_seed_float_native.py
           python3 tools/test_seed_stream.py
+          python3 tools/test_seed_interpret.py
           python3 tools/test_seed_modules_native.py
           python3 tools/test_seed_ownership_native.py
           python3 tools/test_seed_parallel_native.py
