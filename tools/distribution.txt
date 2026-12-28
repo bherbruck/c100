@@ -404,6 +404,7 @@
 - docs/http.md
 - docs/ieee.md
 - docs/implementation.md
+- docs/import-parity.json
 - docs/json.md
 - docs/live-certificates.md
 - docs/live.md

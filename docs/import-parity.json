@@ -1,0 +1,35 @@
+{
+  "corpusSHA256": "1c3d1fd68f5c6b78e62a8a7a491abb8ae22ddf200634dd61a2bb4b980e82e4aa",
+  "counts": {
+    "accepted": 341,
+    "rejected": 458
+  },
+  "gaps": [],
+  "groups": {
+    "example": {
+      "accepted": 43
+    },
+    "literal": {
+      "accepted": 273,
+      "rejected": 458
+    },
+    "std": {
+      "accepted": 25
+    }
+  },
+  "inputs": 799,
+  "installedCLI": true,
+  "mode": "imports",
+  "outcomes": {
+    "reference": {
+      "accepted": 341,
+      "rejected": 458
+    },
+    "standalone": {
+      "accepted": 341,
+      "rejected": 458
+    }
+  },
+  "revisionMismatches": 0,
+  "schema": 1
+}
