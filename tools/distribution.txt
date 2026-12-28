@@ -59,6 +59,10 @@
 - bench/seed-llvm.md
 - bench/seed-results.md
 - bench/seed.py
+- bench/task-replay-repeat.json
+- bench/task-replay.json
+- bench/task-replay.md
+- bench/task_replay.py
 - bench/tool-rechecks.json
 - bench/tool-sessions.md
 - bench/tool_sessions.py

@@ -25,6 +25,9 @@ successful trial checks the result against a clean execution. The separate
 [suspension benchmark](../bench/pending.py) measures a request made
 while earlier children are still running.
 
+See the [task and compiler edit comparison](../bench/task-replay.md) for
+paired timings and the cost of rebuilding ownership and task state.
+
 The [C100 coordinator](../tools/bench.c100) first asks for two independent
 clean compilations and calls, edited then original. It alternates the two
 snapshots, checking the return value against the corresponding clean call.
