@@ -2055,6 +2055,20 @@ i32 allocationType(i32 t, i32 hint) {
     return valueType(t);
 }
 
+// Explicit *p and implicit p.field both dereference a named pointer.
+// A borrow's read was checked at the ID. Owners also need a live slot.
+i32 dereference(i32 a) {
+    i32 ty = valueType(a);
+    if (!pointer(ty)) { reject(400, a); }
+    if (ownedPtr(ty)) {
+        needOwner(a);
+        checkAccess(io_get(LEFT, a), a, READ, a);
+    }
+    if (kind(a) != ID) { reject(200, a); }
+    if (!sharedPtr(ty)) { includeEffects(reg(CURRENT), EXTERNAL); }
+    return pointee(ty);
+}
+
 i32 pointerExpr(i32 t) {
     if (reg(CLAUSE) != 0) { reject(400, t); }
     pointerMode(t);
@@ -2075,15 +2089,8 @@ i32 pointerExpr(i32 t) {
         return t;
     }
     if (k == 42) {
-        if (!pointer(ty)) { reject(400, a); }
-        if (ownedPtr(ty)) {
-            needOwner(a);
-            checkAccess(io_get(LEFT, a), a, READ, a);
-        }
-        if (kind(a) != ID) { reject(200, a); }
-        if (!sharedPtr(ty)) { includeEffects(reg(CURRENT), EXTERNAL); }
         set(KIND, t, DEREF);
-        set(VALUE, t, pointee(ty));
+        set(VALUE, t, dereference(a));
         return t;
     }
     if (handle(ty) || pointer(ty)) { reject(500, a); }
@@ -2478,11 +2485,19 @@ i32 invocation(i32 target) {
     return t;
 }
 
-// The final load or store still depends on the root slice even when
-// indexing a fixed array nested inside one of its elements.
-void holdIndexedBase(i32 base) {
+// Keep the root live across the index even when the array is several
+// fields deep. A reborrow through that same pointer may mutate the
+// object. Assignment is a statement, so an owner can be consumed but
+// never refilled in an index. Check its bit again after the index.
+i32 holdIndexedBase(i32 base) {
     while (kind(base) == 46 || kind(base) == INDEX) { base = io_get(LEFT, base); }
-    if (!sliceType(valueType(base))) { return; }
+    if (kind(base) == DEREF) { base = io_get(LEFT, base); }
+    if (kind(base) == ID && pointer(valueType(base))) {
+        if (ownedPtr(valueType(base))) { return io_get(LEFT, base); }
+        hold(base, KEEP);
+        return 0;
+    }
+    if (!sliceType(valueType(base))) { return 0; }
     if (kind(base) == ID) { hold(base, KEEP); }
     else {
         // Reserve a temporary view and keep its named parent live too.
@@ -2491,6 +2506,7 @@ void holdIndexedBase(i32 base) {
         if (mutableSlice(valueType(base))) { hold(base, RESERVE); }
         else { hold(base, SHARE); }
     }
+    return 0;
 }
 
 i32 tree(i32 min) {
@@ -2498,13 +2514,6 @@ i32 tree(i32 min) {
     i32 a = primary();
     i32 postfix = 0;
     while (peek() == 40 || peek() == 46 || peek() == 91 || peek() == 63) {
-        // Whole-object dereferences copy values. A projected place
-        // would instead need to retain its source address across index
-        // evaluation and reserve that address through a following store.
-        if ((peek() == 91 || peek() == 46) &&
-            ((kind(a) == DEREF && objectTypeID(valueType(a))) || objectPointer(valueType(a)))) {
-            reject(200, a);
-        }
         postfix = postfix + 1;
         if (postfix > 128) { reject(200, at()); }
         if (peek() == 63) {
@@ -2532,13 +2541,14 @@ i32 tree(i32 min) {
             i32 t = at();
             advance();
             i32 outer = reg(HELD);
-            holdIndexedBase(a);
+            i32 owner = holdIndexedBase(a);
             i32 index = tree(1);
             save(HELD, outer);
             expect(93);
             set(START, t, start(a));
             set(END, t, finish(at() - 1));
             if (reg(CLAUSE) != 0 || !sequence(valueType(a))) { reject(400, t); }
+            if (owner != 0 && !liveOwner(owner)) { reject(500, t); }
             if (mutableSlice(valueType(a))) { includeEffects(reg(CURRENT), EXTERNAL); }
             set(KIND, t, INDEX);
             set(LEFT, t, a);
@@ -2562,6 +2572,11 @@ i32 tree(i32 min) {
                 set(VALUE, dot, USIZE);
                 a = dot;
                 continue;
+            }
+            if (pointer(ty) && reg(CLAUSE) == 0) {
+                // A captured loan may be this function's first pointer use.
+                pointerMode(a);
+                ty = dereference(a);
             }
             if (!recordType(ty) || reg(CLAUSE) != 0) { reject(400, dot); }
             i32 field = lookupIn(name, io_get(ARITY, ty - STRUCT_BASE));
@@ -2867,9 +2882,21 @@ void checkPath(i32 first, i32 last, i32 place) {
     }
 }
 
+// A bare owner assignment refills its slot. Only a dereference or
+// a field access designates the object itself.
+i32 placePointer(i32 base, i32 first) {
+    if (kind(base) == DEREF) { return io_get(LEFT, base); }
+    if (first != 0 && pointer(valueType(base))) { return base; }
+    return 0;
+}
+
 void emitPlace(i32 base, i32 place, i32 first, i32 last) {
-    if (place != 0) { temp(place); }
-    else { variable(io_get(LEFT, base)); }
+    i32 ptr = placePointer(base, first);
+    if (ptr != 0) { put(40); put(42); variable(io_get(LEFT, ptr)); put(41); }
+    else {
+        if (place != 0) { temp(place); }
+        else { variable(io_get(LEFT, base)); }
+    }
     i32 t = first;
     while (t != 0) {
         if (kind(t) == INDEX) { subscript(io_get(OPERAND, t)); }
@@ -2887,7 +2914,9 @@ i32 readPlace(i32 t) {
     if (first != 0) { base = io_get(LEFT, first); }
     i32 place = 0;
     // Even .len evaluates its base, including calls and checked indices.
-    if (kind(base) != ID) { place = emit(base, valueType(base)); }
+    // Load from the original object after the checked indices. A
+    // snapshot taken here would miss writes made by the index itself.
+    if (kind(base) != ID && kind(base) != DEREF) { place = emit(base, valueType(base)); }
     checkPath(first, last, place);
     i32 dest = newTemp(valueType(t));
     if (kind(t) == LENGTH) { sequenceLength(last, place); }
@@ -5530,20 +5559,25 @@ i32 statement() {
         variable(s); put(61); temp(v);
     } else {
         i32 target = tree(1);
-        if (peek() == 61 && kind(target) == DEREF) {
-            i32 a = io_get(LEFT, target);
-            i32 path = io_get(LEFT, a);
-            if (sharedPtr(valueType(a)) || io_get(SYMBOL, path) != ID) { reject(400, target); }
-            checkAccess(path, target, EXCLUSIVE, at());
-            advance();
-            save(DESTINATION, path);
-            i32 v = expression(valueType(target));
-            save(DESTINATION, 0);
-            expect(59);
-            put(42); variable(path); put(61); temp(v); line();
-            return 0;
-        }
         if (peek() == 61) {
+            i32 access = firstProjection(target);
+            i32 base = target;
+            if (access != 0) { base = io_get(LEFT, access); }
+            i32 ptr = placePointer(base, access);
+            if (ptr != 0) {
+                i32 path = io_get(LEFT, ptr);
+                if (sharedPtr(valueType(ptr)) || io_get(SYMBOL, path) != ID) { reject(400, target); }
+                checkAccess(path, target, EXCLUSIVE, at());
+                advance();
+                checkPath(access, target, 0);
+                save(DESTINATION, path);
+                i32 v = expression(valueType(target));
+                save(DESTINATION, 0);
+                expect(59);
+                emitPlace(base, 0, access, target);
+                put(61); temp(v); line();
+                return 0;
+            }
             if (provingLoop()) {
                 if (kind(target) == INDEX) {
                     i32 owner = io_get(LEFT, target);
@@ -5569,9 +5603,6 @@ i32 statement() {
                     }
                 }
             }
-            i32 access = firstProjection(target);
-            i32 base = target;
-            if (access != 0) { base = io_get(LEFT, access); }
             bool temporary = kind(base) == MUT_VIEW && access != 0;
             if (kind(base) != ID && !temporary) { reject(400, target); }
             i32 s = borrowPath(base);

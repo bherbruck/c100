@@ -78,6 +78,48 @@ paths need a finer analysis.
   different branch can extend a loan. A use earlier in a loop guard
   or body is considered reachable on the next iteration.
 
+## Fields and array elements
+
+A named pointer to a struct supports both `p.field` and `(*p).field`.
+For a pointer to an array, write `(*p)[i]` and `(*p).len`. These
+operations can be nested, as in `p.rows[i].values[j]`. Reads copy
+the selected value. Writes update the original object in place,
+through a writable owner or mutable loan.
+
+```c100
+module counters;
+type Row = u8[2];
+struct Buckets { Row values; };
+
+#pure u8 get(Buckets* b, usize i) { return b.values[i]; }
+void add(mut Buckets* b, usize i) {
+    (*b).values[i] = b.values[i] + 1;
+}
+
+i32 main() {
+    auto p = alloc(Buckets{values:[0,41]});
+    add(&mut *p, 1);
+    own Row* q = alloc(p.values);
+    (*q)[0] = get(p, 1);
+    free(p);
+    i32 result_code = cast<i32>((*q)[0]);
+    free(q);
+    return result_code;
+}
+```
+
+This program returns 42. The second allocation copies the array, so
+freeing `p` leaves the contents of `q` intact.
+
+The seed evaluates indices once, from left to right. Each index must
+be smaller than the length of its array. An invalid index traps with
+`T0006` at that subscript before any later index or right-hand side
+runs. An index may update the object through a valid reborrow of the
+same pointer. The read observes the updated value. The compiler keeps
+loans live throughout index evaluation and rejects moving or freeing
+the root there. For a store, it reserves the entire root during the
+right-hand side, even when the store targets just one element.
+
 ## Allocation and effects
 
 The generated C uses typed pointers for loads and stores. The runtime
@@ -99,11 +141,14 @@ Reading through a shared pointer can remain pure.
 
 ## Limits and checks
 
-- Borrow a named local or dereference a named pointer to access a
-  whole payload. Array elements may be scalar, enum or struct values.
-  Projected borrows, pointer arithmetic, nested pointers, array loan
-  captures in lambdas and storing pointers in aggregates
-  are outside this profile. Use named function declarations for pointer
+- Use a named pointer for field and element access. The seed rejects
+  temporary pointer roots such as `(&*p).field`, borrowing a projection
+  with `&p.field` or `&mut (*p)[i]`, and taking a slice of a projected
+  array. Borrow the whole object instead. Array elements may be scalar,
+  enum or struct values.
+- Pointer arithmetic, nested pointers, array loan captures in lambdas
+  and storing pointers in aggregates are outside this profile.
+  Use named function declarations for pointer
   parameters and owner results. A callback type alias cannot contain
   pointer slots.
 - At most 30 owner and task handle declarations, including parameters,
@@ -126,6 +171,7 @@ the three seed stages, and native results at both optimization levels
 against the interpreter. They include owner transfers across branches,
 refilling moved slots in loops, nested regions, shared captures, integer
 extrema, nominal type mismatches, call argument conflicts and rejection
-before output publication. The sanitizer suite also builds and runs the
-scalar cases at both optimization levels with AddressSanitizer and
-UndefinedBehaviorSanitizer.
+before output publication. They also check nested indices, mutation
+during indexing and the order of bounds and arithmetic traps. The
+sanitizer suite builds and runs scalar and aggregate cases at both
+optimization levels with AddressSanitizer and UndefinedBehaviorSanitizer.

@@ -49,7 +49,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - Named parameters, forward calls, mutual recursion and `void` functions.
 - Named thin function aliases with scalar, struct, array or slice parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals, [record fields and array elements](../docs/seed-callable-fields.md) can store, copy and reassign them.
 - [Cooperative tasks](../docs/seed-async.md) with direct calls and named async callbacks, scoped spawning, checked suspension, typed results, cancellation, timers and byte input.
-- [Owned and borrowed scalars](../docs/seed-ownership.md) and [whole structs and arrays](#whole-object-ownership), including moves, mutable access, shared captures and scoped arena storage.
+- [Owned and borrowed scalars](../docs/seed-ownership.md) and [structs and arrays](#whole-object-ownership), including moves, mutable access, shared captures and scoped arena storage.
 - [Borrowed synchronous callbacks](../docs/seed-borrowed.md) with first-order data signatures. Forward a `fn_ref` parameter directly or pass a local function slot or closure with `borrow_fn`.
 - Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<T>(x)` between any two supported integer types. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
@@ -354,12 +354,16 @@ initializes the object through a pointer to its actual C type. Allocation
 failure traps with `T0007` at the allocation expression. The existing
 cell and temporary limits apply to copies and scoped storage.
 
-The seed supports whole-value loads and stores. To change one field or
-element, read into a local, update that local and write it back.
-Projections through a pointer such as `(*p).data` and `(*p)[0]` require
-stage zero. So does capturing a loan of an entire array in a lambda,
-since its C wrapper can be local to an enclosing block. Structs and
-arrays still cannot contain pointers, borrowed callbacks or slices.
+The seed also supports [field and element access through named
+pointers](../docs/seed-ownership.md#fields-and-array-elements). For
+example, `p.data[0] = 42` writes through the owner in the example
+above. Use `(*p)[0]` when the payload itself is an array. Shared
+loans allow reads. Writes require a writable owner or mutable loan.
+
+Borrowing just one field or element requires stage zero. So does
+capturing a loan of an entire array in a lambda, since its C wrapper
+can be local to an enclosing block. Structs and arrays still cannot
+contain pointers, borrowed callbacks or slices.
 
 ## Read-only slices
 
