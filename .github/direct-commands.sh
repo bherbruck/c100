@@ -131,15 +131,16 @@ esac
 
 # Check the network library graph without granting sockets or starting
 # an external solver. A timeout must never promote a site to proved.
+# The 239 obligations include eight for std.net.with_connection.
 printf 'module services; import std.net; import std.dns;\n' > services.c100
 "$cli" prove services.c100 --strict --json > verified
 case $(cat verified) in
-    *'"strict":true,"timeout":false,"proved":231,"unknown":0,"refuted":0'*) ;;
+    *'"strict":true,"timeout":false,"proved":239,"unknown":0,"refuted":0'*) ;;
     *) exit 1 ;;
 esac
 "$cli" prove services.c100 --timeout 0 --json > expired
 case $(cat expired) in
-    *'"timeout":true,"proved":0,"unknown":231,"refuted":0'*) ;;
+    *'"timeout":true,"proved":0,"unknown":239,"refuted":0'*) ;;
     *) exit 1 ;;
 esac
 
