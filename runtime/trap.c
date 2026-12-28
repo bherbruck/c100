@@ -62,7 +62,7 @@ void rt_leave(Machine *m) {
 
 uint64_t rt_alloc(Machine *m, uint64_t *src, unsigned n, int arena, uint64_t s, uint64_t e) {
     uint64_t *p = reserve(m, arena ? &m->region : &m->heap, n, s, e);
-    memcpy(p, src, sizeof(*p) * n);
+    if (src) memcpy(p, src, sizeof(*p) * n);
     return (uintptr_t)p;
 }
 void rt_free(Machine *m, uint64_t ptr, uint64_t s, uint64_t e) {

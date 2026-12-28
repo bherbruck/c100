@@ -1,11 +1,11 @@
 #include "sema.h"
 #include <string.h>
 
-/* Each source evaluation step is a graph vertex. Owners flow forward and
+/* Each source evaluation step is a graph vertex. Owners and handles flow forward and
  * must agree exactly at a join. Loans flow backward by union, ending at last
  * use. A path through a child loan may use an otherwise suspended parent.
  * All projections of one root overlap. */
-typedef enum { NONE, READ, WRITE, SHARED, EXCLUSIVE, TAKE, EMPTY, DEFINE, USE, END, EXIT } Action;
+typedef enum { NONE, READ, WRITE, SHARED, EXCLUSIVE, TAKE, EMPTY, DEFINE, USE, END, EXIT, SUSPEND } Action;
 typedef struct Resource Resource;
 typedef struct Event Event;
 struct Resource {
@@ -26,12 +26,13 @@ struct Event {
 typedef struct {
     Context *ctx;
     Resource *resources;
+    bool async;
     unsigned count, events;
     Event *first, *tail, *last, *head, *done;
 } Flow;
 
 static bool owner(Type *t) {
-    return t->kind == TY_PTR && (t->flags & F_OWN);
+    return task_handle(t) || (t->kind == TY_PTR && (t->flags & F_OWN));
 }
 
 static bool borrow(Type *t) {
@@ -101,12 +102,26 @@ static Node *base(Node *n) {
 
 static void expression(Flow *f, Node *n);
 
+/* Lowering saves an address before evaluating an index or the RHS of an
+ * assignment, even if the destination is an empty owner slot. Track these
+ * temporary pointers without strengthening existing alias checks. */
+static void reserved_operand(Flow *f, Node *n) {
+    if (!f->async) {
+        expression(f,n->right);
+        return;
+    }
+    track(f,n,NULL,false);
+    step(f,n,DEFINE,n);
+    expression(f,n->right);
+    step(f,n,USE,n);
+}
+
 static void access(Flow *f, Node *n, Action action) {
     Node *origin = base(n);
     if (n->kind == N_CALL) expression(f,n);
     else if (n->kind == N_DOT || n->kind == N_INDEX) {
         access(f,n->left,READ);
-        if (n->kind == N_INDEX) expression(f,n->right);
+        if (n->kind == N_INDEX) reserved_operand(f,n);
     } else if (n->kind == N_UNARY) expression(f,n->left);
     else if (n->kind != N_ID) expression(f,n);
     if (origin) step(f,n,action,origin);
@@ -150,6 +165,13 @@ static void call(Flow *f, Node *n) {
     expression(f,callee);
     Node *fn = callee->type->decl;
     Node *p = fn->params;
+    /* The context pointer for a concrete closure is materialized before
+     * evaluating any arguments, including for a copy-only environment. */
+    bool environment = f->async && callee->type->representation == CALL_CLOSURE;
+    if (environment) {
+        track(f,callee,NULL,false);
+        step(f,callee,DEFINE,callee);
+    }
     /* Keep earlier borrowed arguments live through all later arguments. */
     for (; a; a=a->next,p=p->next) {
         expression(f,a);
@@ -181,6 +203,7 @@ static void call(Flow *f, Node *n) {
         } else if (owner(p->type)) step(f,a,TAKE,a);
         else if (borrow(p->type)) step(f,a,USE,a);
     }
+    if (environment) step(f,callee,USE,callee);
     captures(f,fn,false);
 }
 
@@ -193,6 +216,17 @@ static void expression(Flow *f, Node *n) {
         break;
     case N_LAMBDA: captures(f,n,true); break;
     case N_CALL: call(f,n); break;
+    case N_AWAIT: case N_SPAWN:
+        if (n->left->kind == N_ID) step(f,n,TAKE,n->left->binding);
+        else expression(f,n->left);
+        if (n->kind == N_AWAIT) step(f,n,SUSPEND,NULL);
+        break;
+    case N_CANCEL: expression(f,n->args); break;
+    case N_CANCELLED: break;
+    case N_PAUSE: case N_READ_BYTE:
+        expression(f,n->left);
+        step(f,n,SUSPEND,NULL);
+        break;
     case N_VARIANT: case N_BORROW_FN: expression(f,n->args); break;
     case N_TRY: {
         /* The failure alternative returns normally. Check all live
@@ -223,7 +257,7 @@ static void expression(Flow *f, Node *n) {
         expression(f,n->left);
         Node *origin = base(n->left);
         if (origin) step(f,n,READ,origin);
-        expression(f,n->right);
+        reserved_operand(f,n);
         if (origin) step(f,n,READ,origin);
         break;
     }
@@ -251,7 +285,7 @@ static void statement(Flow *f, Node *n) {
     case N_ASSIGN:
         if (owner(n->left->type)) {
             step(f,n,EMPTY,n->left->binding);
-            expression(f,n->right);
+            reserved_operand(f,n);
             step(f,n,DEFINE,n->left->binding);
         } else {
             access(f,n->left,WRITE);
@@ -301,7 +335,7 @@ static void statement(Flow *f, Node *n) {
         step(f,n,EXIT,NULL);
         f->tail = NULL;
         break;
-    case N_ARENA: statement(f,n->body); break;
+    case N_ARENA: case N_SCOPE: statement(f,n->body); break;
     default: expression(f,n->left); break;
     }
 }
@@ -336,21 +370,36 @@ static bool via(Resource *path, Resource *ancestor) {
 
 static const char *validate(Flow *f, Event *e, uint64_t *out) {
     Resource *p=e->path;
-    if (e->action == EXIT) {
-        for (Resource *r=f->resources; r; r=r->next)
-            if (r->owner && (out[r->word] & r->mask)) return "Live owner at function exit";
+    if (e->action == EXIT || e->action == SUSPEND) {
+        /* Outstanding siblings may cross suspension. All other linear
+         * resources, and every loan live on a successor, must have ended. */
+        for (Resource *r=f->resources; r; r=r->next) {
+            if (r->owner && (out[r->word] & r->mask)) {
+                bool handle = task_handle(r->key->type);
+                if (e->action == EXIT)
+                    return handle ? "Unconsumed task or join at function exit" : "Live owner at function exit";
+                if (!handle) return "Live owner across suspension";
+            }
+            if (e->action == SUSPEND && (e->live[r->word] & r->mask))
+                return "Live loan or reserved address across suspension";
+        }
         return NULL;
     }
     if (e->action == NONE || e->action == USE) return NULL;
     if (p && p->owner) {
         bool live = (out[p->word] & p->mask) != 0;
         if (e->action == EMPTY) return live ? "Cannot overwrite a live owner" : NULL;
-        if (e->action == END) return live ? "Live owner at scope exit" : NULL;
+        if (e->action == END) {
+            if (!live) return NULL;
+            return task_handle(p->key->type) ? "Unconsumed task or join at scope exit" : "Live owner at scope exit";
+        }
         if (e->action == DEFINE) {
             if (live) return "Cannot overwrite a live owner";
             out[p->word] |= p->mask;
-        } else if (!live) return "Owner has already been consumed";
-        else if (e->action == TAKE) out[p->word] &= ~p->mask;
+        } else if (!live) {
+            if (task_handle(p->key->type)) return "Task or join handle has already been consumed";
+            return "Owner has already been consumed";
+        } else if (e->action == TAKE) out[p->word] &= ~p->mask;
     }
     if (e->action == DEFINE) return NULL;
     bool mut = e->action == WRITE || e->action == EXCLUSIVE || e->action == TAKE;
@@ -363,7 +412,7 @@ static const char *validate(Flow *f, Event *e, uint64_t *out) {
 }
 
 void check_ownership(Context *ctx, Node *function) {
-    Flow f = {.ctx=ctx};
+    Flow f = {.ctx=ctx,.async=(function->flags & F_ASYNC) != 0};
     f.first = step(&f,function,NONE,NULL);
     for (Node *p=function->params; p; p=p->next) {
         if (owner(p->type) || borrow(p->type)) {
@@ -406,7 +455,7 @@ void check_ownership(Context *ctx, Node *function) {
                 queue[end++] = s;
                 memcpy(s->owned,out,bytes);
             } else if (memcmp(s->owned,out,bytes)) {
-                diagnose(ctx,s->at->span,"E0500","Owner liveness differs across paths");
+                diagnose(ctx,s->at->span,"E0500","Owner or task liveness differs across paths");
                 return;
             }
         }

@@ -114,6 +114,32 @@ contracts and effects of both snapshots. `proof_reused` counts those
 functions. Other proofs are recomputed. Failed candidates leave the
 previous generation callable. Fresh reports never use persisted proofs.
 
+## Async safety and progress
+
+Run `build/c100 prove examples/async.c100 --json` to inspect suspension
+points. The `progress` field counts async functions and syntactic
+suspension points. Its status is `unknown`. A safety proof makes no
+claim about scheduler fairness, completion or the availability of input.
+The compiler rejects `#terminates` on async functions.
+
+Argument evaluation and preconditions happen once at task creation.
+A dynamic frame allocation needs a runtime guard. A cold call supplies
+no return facts. On normal completion the callee checks postconditions
+against its original parameters, including on typed errors returned
+via `?`. The caller learns those predicates after awaiting the task or
+joining its child. A cancellation request preserves the join obligation.
+Each cancellation observation and each input read produces a fresh value
+for verification.
+
+After a suspension, the verifier retains facts about private copies and
+discards bindings to external state. It checks timer argument arithmetic
+and whether the deadline fits the unsigned virtual clock. A positive
+delay can leave that obligation unknown because the previous clock value
+is unconstrained. Strict mode rejects unresolved checks, including dynamic
+frame allocation. Ordinary builds retain their runtime guards. The
+[async metadata tests](../tools/test_async_metadata.py) compare proof
+reports with interpreter and optimized and unoptimized native execution.
+
 ## Optional exhaustive backend
 
 ```sh
@@ -164,8 +190,8 @@ or successful reproduction. Exit 1 means a witness, a vacuous run or a
 replay mismatch. Check `status` for `limit` versus `trap`. Exit 2 indicates
 an invocation, interpreter or file error. `--save PATH` exclusively creates
 a new canonical witness file when a failure occurs. Replay requires that
-format, the recorded target, VM profile and a matching revision. ABI 2
-changes the instruction stream for function values. Regenerate witnesses
+format, the recorded target, VM profile and a matching revision. ABI 3
+adds cooperative task instructions and extended machine state. Regenerate witnesses
 from earlier builds because coverage, path and fuel counts can change. A revision or
 path fingerprint is a diagnostic aid, never a trust boundary.
 

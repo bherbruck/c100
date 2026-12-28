@@ -27,3 +27,11 @@ The generator uses a chain of up to 400 calls, one fan-out function calling an e
 The clock starts after the source write completes, immediately before sending the reload request. It stops after receiving and decoding the reply, then again after the changed function returns. Each call's result and revision must match the edit. Rejections leave the active generation unchanged. They have no first-call measurement. The counters for rejected candidates describe the previous generation, so those cells are left blank. Syntax reuse counts declarations, including the shared record. IR and proof reuse count functions. The semantic recheck count follows the frontend's whole-module traversal on every parsed candidate.
 
 Reported percentiles use nearest rank. Peak resident memory is the live process's Linux VmHWM for all edit classes at a given size. Native compilation and linking are separate single samples on the final repaired source and are sensitive to host load. The recorded machine is a shared cloud instance. Compare these figures with repeated runs on the intended development host before drawing performance conclusions.
+
+
+## Suspended tasks
+
+Run `python3 bench/pending.py` after `make` for the [pending edit benchmark](pending-results.md).
+The benchmark checks that an active root pins its current generation,
+drains the old code and retries the edit. Native timings include compilation,
+linking and loading. Both engines check the result after publication.

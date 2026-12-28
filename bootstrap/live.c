@@ -7,8 +7,8 @@
 #include <string.h>
 #include <unistd.h>
 
-/* A session is the cache namespace. All calls are synchronous and use
-   the private C100 calling convention. Switching target, ABI or execution
+/* A session is the cache namespace. Entries use the private C100
+   calling convention. Switching target, ABI or execution
    mode would invalidate both the stored entries and their dependencies. */
 typedef struct {
     const char *target, *opt;
@@ -39,6 +39,12 @@ typedef struct {
     bool *visible;
     void *image;
     unsigned rev;
+    /* A root pins this generation, including every frame and poll entry.
+       Do not unload the image or replace the program until it drains. */
+    AsyncRun *run;
+    Function *root;
+    uint64_t task, clock;
+    unsigned slot;
 } Snapshot;
 
 static bool interface(Type *a, Type *b) {
@@ -227,8 +233,15 @@ static bool load_image(Snapshot *s, Options opt) {
 }
 
 static void discard(Snapshot *s) {
+    if (s->run) async_close(s->run);
     if (s->image) dlclose(s->image);
     context_free(&s->ctx);
+}
+
+static void progress(Snapshot *s, bool pending) {
+    printf(",\"pending\":%s,\"generation\":%u,\"function_id\":%u,"
+           "\"slot\":%u,\"task\":%" PRIu64 ",\"clock\":%" PRIu64,
+           pending?"true":"false",s->rev,s->root->id,s->slot,s->task,s->clock);
 }
 
 static void respond(Snapshot *s, const char *err, Context *candidate) {
@@ -236,10 +249,15 @@ static void respond(Snapshot *s, const char *err, Context *candidate) {
            s->rev,err?"false":"true",s->p?s->p->reused:0,s->ctx.proof_reused,s->ctx.parsed_reused);
     if (candidate) write_diagnostics(candidate,stdout); else fputs("[]",stdout);
     if (err) { fputs(",\"error\":",stdout); json_string(stdout,err); }
+    if (s->run) progress(s,true);
     puts("}");
 }
 
 static bool publish(Snapshot *current, Options o) {
+    if (current->run) {
+        respond(current,"busy",NULL);
+        return false;
+    }
     Configuration config = {C100_TARGET, o.opt, C100_RUNTIME_ABI,
                             EFFECT_SUMMARY_VERSION, o.shared, o.host != NULL};
     if (current->p && (!same_config(current->config,config) || current->rev == UINT_MAX)) {
@@ -277,12 +295,17 @@ static bool publish(Snapshot *current, Options o) {
 }
 
 typedef void (*Entry)(Machine *,uint64_t *,uint64_t *);
-static Outcome native_call(void *image, Function *fn, uint64_t *input) {
+static Entry resolve_entry(void *image, Function *fn) {
     char name[32];
     snprintf(name,sizeof(name),"f%u",fn->id);
     void *symbol = dlsym(image,name);
     Entry entry;
     memcpy(&entry,&symbol,sizeof(entry));
+    return entry;
+}
+
+static Outcome native_call(void *image, Function *fn, uint64_t *input) {
+    Entry entry = resolve_entry(image,fn);
     if (!entry) return (Outcome){.trap=-1};
     Machine *m = calloc(1,sizeof(*m));
     if (!m) return (Outcome){.trap=-1};
@@ -307,6 +330,53 @@ static Function *lookup(Snapshot *s, const char *name) {
     return fn ? fn->codegen : NULL;
 }
 
+static void result(Type *t, Outcome out) {
+    if (out.trap < 0) fputs(",\"error\":\"execution failed\"",stdout);
+    else if (out.trap) printf(",\"trap\":\"T%04d\",\"start\":%zu,\"end\":%zu",
+                              out.trap,out.span.start,out.span.end);
+    else {
+        uint64_t x = out.value;
+        fputs(",\"value\":",stdout);
+        if (t->kind == TY_BOOL) fputs(x?"true":"false",stdout);
+        else if (t->is_signed && x>>(t->bits-1)) printf("-%" PRIu64,-x & (UINT64_MAX>>(64-t->bits)));
+        else printf("%" PRIu64,x);
+    }
+}
+
+static void begin(Snapshot *s, Function *f) {
+    if (s->run) { respond(s,"busy",NULL); return; }
+    Type *t = f->decl->type->elem;
+    if (!(f->decl->flags & F_ASYNC) || f->decl->params || t->kind != TY_INT || t->bits != 32) {
+        respond(s,"start expects async i32() or u32()",NULL);
+        return;
+    }
+    Entry entry = s->image ? resolve_entry(s->image,f) : NULL;
+    if ((!s->image || entry) && (s->run = async_open(f->decl,10000000,entry))) {
+        s->root = f;
+        s->slot = f->id;
+        s->task = s->clock = 0;
+        respond(s,NULL,NULL);
+    } else respond(s,"execution failed",NULL);
+}
+
+static void poll_run(Snapshot *s, bool drain) {
+    if (!s->run) { respond(s,"no async run",NULL); return; }
+    Outcome out = {0};
+    int done;
+    do {
+        done = async_step(s->run,&out,&s->task,&s->clock,&s->slot);
+    } while (!done && drain);
+    printf("{\"schema\":1,\"revision\":%u,\"ok\":%s",s->rev,done<0?"false":"true");
+    progress(s,!done);
+    if (done) {
+        result(s->root->decl->type->elem,out);
+        async_close(s->run);
+        s->run = NULL;
+        s->root = NULL;
+    }
+    puts("}");
+}
+
 static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
     const char *ws = " \r\n\t";
     char *cmd = strtok(line,ws), *arg = strtok(NULL,ws);
@@ -319,14 +389,25 @@ static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
         else publish(s,*o);
         return;
     }
+    if (!strcmp(cmd,"poll") || !strcmp(cmd,"drain")) {
+        if (arg) respond(s,"extra arguments",NULL);
+        else poll_run(s,!strcmp(cmd,"drain"));
+        return;
+    }
     Function *f = lookup(s,arg);
     if (!f) { respond(s,"unknown function",NULL); return; }
     if (!strcmp(cmd,"handle")) {
         printf("{\"schema\":1,\"revision\":%u,\"ok\":true,\"handle\":\"@%u\"}\n",s->rev,f->id);
         return;
     }
+    if (!strcmp(cmd,"start")) {
+        if (strtok(NULL,ws)) respond(s,"extra arguments",NULL);
+        else begin(s,f);
+        return;
+    }
     bool step = !strcmp(cmd,"step");
     if (!step && strcmp(cmd,"call")) { respond(s,"unknown command",NULL); return; }
+    if (f->decl->flags & F_ASYNC) { respond(s,"async function requires start",NULL); return; }
     uint64_t input[257] = {0};
     Node *param = f->decl->params;
     Type *t = f->decl->type->elem;
@@ -365,15 +446,8 @@ static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
         return;
     }
     printf("{\"schema\":1,\"revision\":%u,\"ok\":%s",s->rev,out.trap?"false":"true");
-    if (out.trap) printf(",\"trap\":\"T%04d\",\"start\":%zu,\"end\":%zu",out.trap,out.span.start,out.span.end);
-    else {
-        uint64_t x = out.value;
-        if (step) *state = x;
-        fputs(",\"value\":",stdout);
-        if (t->kind == TY_BOOL) fputs(x?"true":"false",stdout);
-        else if (t->is_signed && x>>(t->bits-1)) printf("-%" PRIu64,-x & (UINT64_MAX>>(64-t->bits)));
-        else printf("%" PRIu64,x);
-    }
+    if (step && !out.trap) *state = out.value;
+    result(t,out);
     puts("}");
 }
 

@@ -1,0 +1,35 @@
+module stream;
+import std.text;
+
+// Collect one packet from the deterministic byte source. The parser
+// accepts payloads of at most 64 bytes following a one-byte prefix.
+async i32 packet() {
+    u8[65] data = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    usize count = 0;
+    while (count < data.len) {
+        match (await read_byte()) {
+            Some(byte) => {
+                data[count] = byte;
+                count = count + 1;
+            }
+            None => { break; }
+        }
+        if (count > cast<usize>(data[0]) || data[0] > 64) { break; }
+    }
+    return bytes_main(view(data, 0, count));
+}
+
+#pure i32 bytes_main(slice<u8> input) {
+    match (text.parse_message(input)) {
+        Ok(size) => { return cast<i32>(size); }
+        Err(code) => {
+            if (code == text.MessageError.Truncated) { return -1; }
+            return -2;
+        }
+    }
+}

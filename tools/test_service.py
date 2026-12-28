@@ -106,7 +106,7 @@ def discovery(folder):
     replies = run("mcp", folder, data=b"\n".join(agent) + b"\n").splitlines()
     assert [json.loads(r)["result"]["structuredContent"] for r in replies] == cli
     hits, entry, examples, caps, wasm, missing = cli
-    assert caps["runtimeABI"] == 2 and caps["capabilities"] == ["core"]
+    assert caps["runtimeABI"] == 3 and caps["capabilities"] == ["core"]
     assert {"std.math", "std.core", "std.search", "std.slice", "std.text"} <= set(caps["modules"])
     assert wasm["availability"] == missing["availability"] == "unavailable"
     assert not wasm["capabilities"] and wasm["indexRevision"] != caps["indexRevision"]

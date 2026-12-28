@@ -8,6 +8,8 @@ typedef struct {
     Context *previous;
     Program *cache;
 } Options;
+bool set_script(Context *, Program *, const char *);
+int drive_entry(Context *, Program *, bool trace, uint64_t seed, unsigned budget);
 void index_module(Context *);
 Program *compile(Context *, Options *, FILE *report);
 int native(Context *, Program *, Options *);

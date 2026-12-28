@@ -147,7 +147,7 @@ def fuzz(directory):
     run("replay", GOOD, path, status=2)
     run("fuzz", BAD, "midpoint", "--save", path, status=2)
     assert saved == json.loads(path.read_text())
-    assert saved["target"] == "x86_64-pc-linux-gnu" and saved["vm"] == "c100-ir64-v2"
+    assert saved["target"] == "x86_64-pc-linux-gnu" and saved["vm"] == "c100-ir64-v3"
     for field, wrong in (("target", "other"), ("vm", "c100-ir64-v1")):
         path.write_text(json.dumps({**saved, field: wrong}, separators=(",", ":")))
         run("replay", BAD, path, status=2)

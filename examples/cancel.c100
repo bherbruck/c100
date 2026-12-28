@@ -1,0 +1,30 @@
+module cancellation;
+
+enum Failure { Cancelled, End };
+
+async Result<u8, Failure> receive() {
+    auto data = await read_byte();
+    if (cancelled()) { return Err(Failure.Cancelled); }
+    match (data) {
+        Some(x) => { return Ok(x); }
+        None => { return Err(Failure.End); }
+    }
+}
+
+// Under FIFO the reader is pending when its parent requests cancellation.
+async i32 race() {
+    scope {
+        auto child = spawn receive();
+        await yield_now();
+        request_cancel(child);
+        request_cancel(child);
+        match (await child) {
+            Err(reason) => { #check(reason == Failure.Cancelled); }
+            Ok(value) => { return 1; }
+        }
+    }
+    match (await read_byte()) {
+        Some(value) => { return cast<i32>(value); }
+        None => { return -1; }
+    }
+}

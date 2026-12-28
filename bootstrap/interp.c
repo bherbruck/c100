@@ -1,4 +1,5 @@
 #include "ir.h"
+#include "../runtime/task.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -9,12 +10,23 @@ typedef struct {
     Function **table;
 } VM;
 
-static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args) {
+static void poll_frame(Machine *, uint64_t *, uint64_t *);
+
+static uint64_t create(VM *vm, Function *fn, const uint64_t *in) {
+    return rt_create(&vm->m,poll_frame,fn->id,in,fn->input,fn->slots,fn->result,
+                     fn->origin.start,fn->origin.end);
+}
+
+static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args,
+                    uint64_t *persistent) {
     Machine *m = &vm->m;
     Span origin = fn->origin;
-    uint64_t *v = rt_enter(m, fn->slots, origin.start, origin.end);
-    memcpy(v, args, fn->input * sizeof(*v));
-    unsigned pc = 0;
+    uint64_t *v = persistent;
+    if (!v) {
+        v = rt_enter(m,fn->slots,origin.start,origin.end);
+        memcpy(v,args,fn->input*sizeof(*v));
+    }
+    unsigned pc = persistent ? rt_pc(m) : 0;
     for (;;) {
         Ins x = fn->code[pc++];
         uint64_t *d = v+x.dst, *a = v+x.a;
@@ -56,11 +68,25 @@ static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args
             if (*a == x.b) pc = x.imm;
             break;
         case K_JUMP: pc = x.imm; break;
-        case K_CALL: execute(vm, vm->table[*a], d, v+x.b); break;
+        case K_CALL: {
+            Function *callee = vm->table[*a];
+            if (callee->decl->flags & F_ASYNC) *d = create(vm,callee,v+x.b);
+            else execute(vm,callee,d,v+x.b,NULL);
+            break;
+        }
+        case K_COLD: rt_cold(m,pc); return;
+        case K_CANCEL: rt_cancel(m,*a); break;
+        case K_CANCELLED: *d = rt_cancelled(m); break;
+        case K_READ_BYTE: rt_read_byte(m,pc,d); return;
+        case K_PAUSE: rt_pause(m,pc,*a); return;
+        case K_SPAWN: *d = rt_spawn(m,*a); break;
+        case K_AWAIT:
+            if (!rt_await(m,*a,pc,d)) return;
+            break;
         case K_RET:
             if (!x.imm) rt_fail(m, STACK, s, e);
             memcpy(result, a, x.imm*8);
-            rt_leave(m);
+            if (!persistent) rt_leave(m);
             return;
         case K_ALLOC: *d = rt_alloc(m, a, x.imm, x.b, s, e); break;
         case K_FREE: rt_free(m, *a, s, e); break;
@@ -70,8 +96,16 @@ static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args
     }
 }
 
+static void poll_frame(Machine *m, uint64_t *out, uint64_t *cells) {
+    VM *vm = (VM *)m; /* Machine is the first member. */
+    execute(vm,vm->table[rt_task_id(m)],out,NULL,cells);
+}
+
 static void run_vm(VM *vm, Function *fn, const uint64_t *in) {
-    if (!setjmp(vm->m.unwind)) execute(vm, fn, &vm->out.value, in);
+    if (!setjmp(vm->m.unwind)) {
+        if (fn->decl->flags & F_ASYNC) rt_drive(&vm->m,create(vm,fn,in),&vm->out.value);
+        else execute(vm,fn,&vm->out.value,in,NULL);
+    }
 }
 
 Outcome evaluate(Context *c, Node *function, const uint64_t *args, uint64_t fuel) {
@@ -101,3 +135,61 @@ Outcome evaluate(Context *c, Node *function, const uint64_t *args, uint64_t fuel
     free(vm); free(in);
     return out;
 }
+
+struct AsyncRun {
+    VM vm;
+    Function *fn;
+    Poll entry;
+    bool finished;
+};
+
+AsyncRun *async_open(Node *fn, uint64_t fuel, Poll entry) {
+    if (!fn || !(fn->flags & F_ASYNC) || fn->params || !fn->codegen) return NULL;
+    Function *f = fn->codegen;
+    if (f->input != 1 || f->result != 1) return NULL;
+    AsyncRun *run = calloc(1,sizeof *run);
+    if (run) {
+        run->fn = f;
+        run->vm.table = f->table;
+        run->vm.m.fuel = run->vm.fuel = fuel;
+        run->entry = entry;
+    }
+    return run;
+}
+
+int async_step(AsyncRun *run, Outcome *out, uint64_t *task, uint64_t *clock, unsigned *slot) {
+    if (!run || run->finished) { *out=(Outcome){.trap=-1}; return -1; }
+    VM *vm = &run->vm;
+    Machine *m = &vm->m;
+    /* Each dispatch establishes a fresh trap boundary. No C activation
+     * record or jump buffer from an earlier poll may be resumed. */
+    int status;
+    if (setjmp(m->unwind)) {
+        status = -1;
+        vm->out.trap = m->trap;
+        vm->out.span.start = m->start;
+        vm->out.span.end = m->end;
+    } else {
+        if (!m->root) {
+            uint64_t input=0, handle=0;
+            if (run->entry) run->entry(m,&handle,&input);
+            else handle = create(vm,run->fn,&input);
+            rt_start(m,handle);
+        }
+        status = rt_step(m,&vm->out.value);
+    }
+    if (status) run->finished = true;
+    *out = vm->out;
+    *task = m->last_task;
+    *clock = m->now;
+    *slot = m->last_fn;
+    return status;
+}
+
+void async_close(AsyncRun *run) {
+    if (!run) return;
+    rt_clear(&run->vm.m);
+    free(run);
+}
+
+Machine *async_machine(AsyncRun *run) { return &run->vm.m; }

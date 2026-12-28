@@ -1,7 +1,7 @@
 #ifndef C100_RUNTIME_H
 #define C100_RUNTIME_H
 #define C100_TARGET "x86_64-pc-linux-gnu"
-#define C100_RUNTIME_ABI 2
+#define C100_RUNTIME_ABI 3
 #include <stdint.h>
 #include <stddef.h>
 #include <setjmp.h>
@@ -9,11 +9,18 @@
 #include "codes.h"
 
 typedef struct Block Block;
+typedef struct Task Task;
 typedef struct {
     jmp_buf unwind;
     Block *heap, *region, *frames;
     uint64_t bytes, fuel;
     unsigned depth;
+    Task *root, *current, *head, *tail, *timers;
+    uint64_t created, steps, now, last_task;
+    unsigned last_fn;
+    const uint8_t *script;
+    uint64_t length, cursor, rng, ready, choice, cancellations;
+    const char *transition;
     int trap;
     uint64_t start, end;
 } Machine;

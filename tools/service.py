@@ -49,7 +49,7 @@ def catalogue():
         index = query("index", src)
         if not index["ok"]:
             raise ValueError(f"cannot index {src.name}: {index['diagnostics']}")
-        profiles.add((index["target"], index["runtimeABI"]))
+        profiles.add((index["target"], index["runtimeABI"], json.dumps(index["executor"], sort_keys=True)))
         data = src.read_bytes()
         for entry in index["api"]:
             if not entry["public"]:
@@ -59,7 +59,7 @@ def catalogue():
             entries[entry["id"]] = entry
     if len(profiles) != 1:
         raise ValueError("missing or inconsistent toolchain profile")
-    target, abi = profiles.pop()
+    target, abi, executor = profiles.pop()
     for src in sorted((ROOT / "examples").glob("*.c100")):
         index = query("index", src, ROOT)
         if not index["ok"]:
@@ -75,7 +75,7 @@ def catalogue():
             entries[identifier]["examples"].append(name)
         examples.append(dict(id=name, source=src.read_bytes().decode(), symbols=used,
                              revision=index["revision"], target=target))
-    return target, abi, entries, examples
+    return target, abi, json.loads(executor), entries, examples
 
 
 def discovery(cmd, args):
@@ -85,17 +85,17 @@ def discovery(cmd, args):
             (field and field not in args) or
             any(not isinstance(x, str) or not x.strip() for x in args.values())):
         raise ValueError(f"expected {field or 'optional target'} for {cmd}")
-    host, abi, entries, examples = catalogue()
+    host, abi, executor, entries, examples = catalogue()
     target = args.get("target", host)
     # A presentation revision over all semantic and documentation inputs.
     # Never use it to authorize reads or accept cached proof results.
-    payload = json.dumps([target, host, abi, entries, examples], sort_keys=True).encode()
+    payload = json.dumps([target, host, abi, executor, entries, examples], sort_keys=True).encode()
     rev = "i" + hashlib.blake2b(payload, digest_size=8).hexdigest()
     modules = sorted({key.rsplit(".", 1)[0] for key in entries})
     report = dict(schema=1, ok=True, diagnostics=[], target=target, runtimeABI=abi,
-                  revision=rev, indexRevision=rev, availability="available", targets=[host])
+                  revision=rev, indexRevision=rev, availability="available", targets=[host], executor=executor)
     if target != host:
-        return dict(report, ok=False, availability="unavailable", modules=[], capabilities=[],
+        return dict(report, ok=False, availability="unavailable", modules=[], capabilities=[], executor=None,
                     reason=f"Unsupported target {target}. This toolchain supports {host}.")
     if cmd == "capabilities":
         caps = sorted({c for entry in entries.values() for c in (entry["capabilities"] or [])})
@@ -140,6 +140,8 @@ def discovery_cli(parser, args):
             print(item["id"], item["source"], sep="\n")
     else:
         print(result["target"], *result["capabilities"], *result["modules"], sep="\n")
+        executor = result["executor"]
+        print("Executor", executor["kind"], executor["queue"], executor["clock"] + " clock")
     return int(not result["ok"])
 
 
@@ -432,7 +434,11 @@ def main():
         if entry["errors"]:
             print("\nError alternatives", ", ".join(entry["errors"]))
         effects = entry["effectSummary"]["inferred"]
-        print("\nInferred effects", effects if isinstance(effects, str) else ", ".join(effects) or "none")
+        if entry["kind"] == "async":
+            print("\nCreation effects", ", ".join(entry["creationEffects"]) or "none")
+            print("Inferred poll effects", effects if isinstance(effects, str) else ", ".join(effects) or "none")
+        else:
+            print("\nInferred effects", effects if isinstance(effects, str) else ", ".join(effects) or "none")
     return 0
 
 

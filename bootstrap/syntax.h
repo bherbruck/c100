@@ -28,13 +28,14 @@ typedef enum {
     N_CHECK, N_PROVE, N_LOCAL, N_ASSIGN, N_EXPR,
     N_INT, N_BOOL, N_ID, N_BINARY, N_UNARY, N_CALL, N_INDEX, N_DOT,
     N_ARRAY, N_RECORD, N_INIT, N_CAST, N_LAMBDA,
-    N_TRY, N_MATCH, N_ARM, N_VARIANT, N_BORROW_FN
+    N_TRY, N_MATCH, N_ARM, N_VARIANT, N_BORROW_FN,
+    N_SCOPE, N_AWAIT, N_SPAWN, N_PAUSE, N_CANCEL, N_CANCELLED, N_READ_BYTE
 } NodeKind;
 
 enum {
     F_PUB = 1, F_PURE = 2, F_NOALLOC = 4, F_TERMINATES = 8,
     F_MUT = 16, F_OWN = 32, F_CONST = 64, F_REF = 128,
-    F_NOBLOCK = 256, F_EFFECTS = 512, F_FN_REF = 1024
+    F_NOBLOCK = 256, F_EFFECTS = 512, F_FN_REF = 1024, F_ASYNC = 2048
 };
 
 struct Node {
@@ -49,6 +50,7 @@ struct Node {
     Node *type_args; /* type application or explicit generic call */
     Node *effect_names; /* N_ID list, empty #effects() distinguished by F_EFFECTS */
     Node *variant_callee; /* original N_CALL left, for syntax-only cloning */
+    Node *pause_call; /* original await operand for N_PAUSE and N_READ_BYTE */
     Node *generic_origin, *generic_parent, *generic_use; /* specialization provenance */
     Node *clauses; /* requires, ensures, invariant, decreases (each predicate in left) */
     Node *body; /* N_BLOCK for functions/if/while/arena. First statement for N_BLOCK */

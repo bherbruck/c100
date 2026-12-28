@@ -166,6 +166,7 @@ typedef struct {
     Token *token;
     size_t end;
     unsigned depth;
+    bool async_body;
     jmp_buf recovery;
 } Parser;
 
@@ -361,6 +362,10 @@ static Node *base(Parser *p) {
 static Node *type(Parser *p) {
     enter(p);
     Node *n = node(p, N_PTR);
+    if (is(p->token, "async") && is(p->token->next, "fn")) {
+        n->flags |= F_ASYNC;
+        advance(p);
+    }
     bool ref = is(p->token, "fn_ref") && is(p->token->next, "(");
     if (ref || is(p->token, "fn")) {
         advance(p);
@@ -429,7 +434,10 @@ static Node *lambda(Parser *p) {
     n->params = params(p, false);
     expect(p, "->");
     n->type_ref = type(p);
+    bool outer = p->async_body;
+    p->async_body = false;
     n->body = block(p);
+    p->async_body = outer;
     return finish(p, n);
 }
 
@@ -475,6 +483,21 @@ static Node *combine(Parser *p, NodeKind kind, Node *left) {
 
 static Node *prefix(Parser *p) {
     Token *t = p->token;
+    if (is(t, "await") || is(t, "spawn")) {
+        Token *u = t->next;
+        /* Keep ordinary calls, subscripts and arithmetic on existing
+         * identifiers in synchronous code. Unambiguous uses outside async
+         * still reach the checker for a targeted diagnostic. */
+        if (u->kind == ID || u->kind == INT || is(u, "fn") || is(u, "cast") ||
+            is(u, "true") || is(u, "false") || is(u, "!") || is(u, "&") ||
+            is(u, "move") || is(u, "slice") ||
+            (p->async_body && (is(u, "(") || is(u, "[") || is(u, "-") || is(u, "*")))) {
+            Node *n = node(p, is(t, "await") ? N_AWAIT : N_SPAWN);
+            advance(p);
+            n->left = expr(p, 7);
+            return finish(p, n);
+        }
+    }
     if (is(t, "!") || is(t, "-") || is(t, "*") || is(t, "&") || is(t, "move")) {
         Node *n = node(p, N_UNARY);
         n->name = advance(p);
@@ -596,6 +619,7 @@ static bool function_local(Token *t) {
  * prefix matches. Otherwise parse the multiplication or subscript. */
 static bool local(Token *t) {
     if (is(t,"slice") && is(t->next,".")) return false;
+    if (is(t, "async") && is(t->next, "fn")) return function_local(t->next);
     if (is(t, "fn") || (is(t, "fn_ref") && is(t->next, "(")))
         return function_local(t);
     if (t->kind != ID)
@@ -628,7 +652,13 @@ static Node *statement(Parser *p) {
     Token *t = p->token;
     if (is(t, "{")) return block(p);
     Node *n = node(p, N_EXPR);
-    if (is(t, "match") && is(t->next, "(") && is(after_group(t->next), "{")) {
+    if (is(t, "scope") && is(t->next, "{") &&
+        !(t->next->next->kind == ID && is(t->next->next->next, ":")) &&
+        !(is(t->next->next, "}") && is(t->next->next->next, ";"))) {
+        advance(p);
+        n->kind = N_SCOPE;
+        n->body = block(p);
+    } else if (is(t, "match") && is(t->next, "(") && is(after_group(t->next), "{")) {
         advance(p);
         n->kind = N_MATCH;
         n->left = parenthesized(p);
@@ -692,6 +722,16 @@ static Node *block(Parser *p) {
     return finish(p, n);
 }
 
+/* A result type named async can still precede an ordinary or generic
+ * function name. Consume the modifier only when another type follows. */
+static bool async_modifier(Token *t) {
+    if (!is(t, "async")) return false;
+    t = t->next;
+    if (t->kind == ID) return !is(after_type_args(t->next), "(");
+    return t->kind == PRIMITIVE || is(t, "fn") || is(t, "mut") || is(t, "own") ||
+           is(t, "slice") || is(t, "slice_mut");
+}
+
 static Node *decl(Parser *p) {
     Node *n = node(p, N_FUNC);
     if (eat(p, "pub")) n->flags |= F_PUB;
@@ -734,6 +774,10 @@ static Node *decl(Parser *p) {
         n->left = expr(p, 1);
     } else {
         n->flags |= flags(p,n);
+        if (async_modifier(p->token)) {
+            advance(p);
+            n->flags |= F_ASYNC;
+        }
         n->type_ref = type(p);
         n->name = id(p);
         if (eat(p, "<")) {
@@ -742,7 +786,9 @@ static Node *decl(Parser *p) {
         }
         n->params = params(p, false);
         n->clauses = clauses(p, false);
+        p->async_body = (n->flags & F_ASYNC) != 0;
         n->body = block(p);
+        p->async_body = false;
         return finish(p, n);
     }
     expect(p, ";");
@@ -765,9 +811,13 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
 #define CHILD(field) copy->field = clone_tree(p,n->field,base,offset,true)
         CHILD(params); CHILD(type_ref); CHILD(clauses); CHILD(body);
         CHILD(type_params); CHILD(type_args); CHILD(effect_names);
-        CHILD(other); CHILD(captures); CHILD(left); CHILD(right); CHILD(args);
-        /* Constructor names are contextual. Re-resolve them after edits. */
-        if (n->kind == N_BORROW_FN) {
+        CHILD(other); CHILD(captures); CHILD(right); CHILD(args);
+        if (n->kind == N_PAUSE || n->kind == N_READ_BYTE) {
+            copy->kind = N_AWAIT;
+            copy->left = clone_tree(p,n->pause_call,base,offset,false);
+        } else CHILD(left);
+        /* Intrinsic and constructor names are contextual. Re-resolve after edits. */
+        if (n->kind == N_BORROW_FN || n->kind == N_CANCEL || n->kind == N_CANCELLED) {
             copy->kind = N_CALL;
             copy->name = NULL;
         }
@@ -806,6 +856,7 @@ static Node *try_decl(Parser *p) {
     if (!setjmp(p->recovery)) return decl(p);
     unsigned braces = 0;
     p->depth = 0;
+    p->async_body = false;
     p->token = start;
     while (p->token->kind != END) {
         if (eat(p, "{")) ++braces;

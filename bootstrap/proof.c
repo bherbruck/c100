@@ -39,8 +39,19 @@ typedef struct Tagged {
     struct Tagged *next;
 } Tagged;
 
+/* A cold task or its join handle identifies one invocation. The captured
+ * parameter values predate suspension and remain immutable even when the
+ * argument expressions used mutable local bindings. */
+typedef struct Pending {
+    Term *handle;
+    Node *signature;
+    Binding *parameters;
+    struct Pending *next;
+} Pending;
+
 typedef struct {
     Context *ctx, store;
+    Pending *pending[256];
     Tagged *tags[256];
     Node *fn;
     Binding *entry;
@@ -48,7 +59,7 @@ typedef struct {
     char *json;
     size_t used, capacity;
     unsigned count, unknown, refuted, depth, ordinal;
-    unsigned functions, total;
+    unsigned functions, total, asynchronous, suspensions;
     bool strict, required, timeout, terminating, noted_instance;
     clock_t start;
     long limit;
@@ -186,18 +197,49 @@ static bool may_write(Node *callee) {
     return (is_direct_callee(callee) ? effects.inferred : effects.declared) & EFFECT_EXTERNAL;
 }
 
+/* Terms refer to immutable snapshots. On a resume, drop the bindings
+ * through which external state could be read again. Earlier facts about a
+ * private copy stay valid. Alias writes within this task are handled by
+ * the ordinary write analysis. Never modify a binding shared by a branch. */
+static bool preserved(Node *decl, bool write) {
+    if (!decl || (decl->kind != N_LOCAL && decl->kind != N_PARAM)) return false;
+    Type *t = decl->type;
+    /* Linear handles cannot be reassigned or reached by a pointer. */
+    if (write) return t->kind == TY_TASK || t->kind == TY_JOIN;
+    return t->kind != TY_PTR && t->kind != TY_SLICE && t->kind != TY_ARENA &&
+           (t->kind != TY_FN || t->representation == CALL_THIN);
+}
+
+static void invalidate(Proof *p, State *s, bool write) {
+    Binding *last = NULL;
+    for (Binding *b=s->vars; b; b=b->next)
+        if (!preserved(b->decl,write)) last = b;
+    if (!last) return;
+    Binding *head, **tail = &head;
+    for (Binding *b=s->vars; b != last; b=b->next) {
+        if (!preserved(b->decl,write)) continue;
+        *tail = arena_alloc(&p->store,sizeof **tail);
+        **tail = *b;
+        tail = &(*tail)->next;
+    }
+    *tail = last->next;
+    s->vars = head;
+}
+
 /* Freshen only bindings that can change. The syntax walk also sees
  * writes hidden in nested loops or a short-circuit RHS. Pointer writes
- * and calls with external effects conservatively invalidate all locals. */
+ * and calls with external effects conservatively invalidate ordinary locals. */
 static void forget_writes(Proof *p, State *s, Node *nodes) {
     for (Node *n = nodes; n; n = n->next) {
         if (n->kind == N_LAMBDA) continue;
         if (n->kind == N_ASSIGN) {
             if (n->left->kind == N_ID)
                 bind(p, s, n->left->binding, fresh(&p->store, n->left->type));
-            else s->vars = NULL;
+            else invalidate(p,s,true);
         }
-        if (n->kind == N_CALL && may_write(n->left)) s->vars = NULL;
+        if (n->kind == N_CALL && n->type->kind != TY_TASK && may_write(n->left)) invalidate(p,s,true);
+        if (n->kind == N_AWAIT || n->kind == N_PAUSE || n->kind == N_READ_BYTE)
+            invalidate(p,s,false);
         forget_writes(p, s, n->left);
         forget_writes(p, s, n->right);
         forget_writes(p, s, n->args);
@@ -338,6 +380,44 @@ static bool propagates(Node *list) {
     return false;
 }
 
+/* A normal synchronous return or a successful await has already passed
+ * the callee's postcondition guards. The caller can learn their predicates. */
+static void completed(Proof *p, State *s, Node *signature, Binding *parameters,
+                      Term *result, Node *at) {
+    State args = *s;
+    args.vars = parameters;
+    bind(p,&args,NULL,result);
+    for (Node *q=signature->clauses; q; q=q->next) if (q->kind == N_ENSURES) {
+        Term *test = expression(p,&args,q->left);
+        learn(p,&args,at,test,true);
+    }
+    s->facts = args.facts;
+}
+
+static Term *create_task(Proof *p, Node *at, Node *signature, Binding *parameters) {
+    Term *handle = fresh(&p->store,at->type);
+    Pending **bucket = &p->pending[((uintptr_t)handle >> 4) & 255];
+    Pending *task = arena_alloc(&p->store,sizeof *task);
+    *task = (Pending){handle,signature,parameters,*bucket};
+    *bucket = task;
+    return handle;
+}
+
+static Term *await_task(Proof *p, State *s, Node *n) {
+    Term *handle = expression(p,s,n->left);
+    Term *value = fresh(&p->store,n->type);
+    if (s->dead) return value;
+    invalidate(p,s,false);
+    for (Pending *t=p->pending[((uintptr_t)handle >> 4) & 255]; t; t=t->next) {
+        if (t->handle != handle) continue;
+        completed(p,s,t->signature,t->parameters,value,n);
+        return value;
+    }
+    /* Invalidation or a control-flow join lost the task's identity. */
+    obligation(p,s,n,"await target",NULL);
+    return value;
+}
+
 static Term *call(Proof *p, State *s, Node *n) {
     Context *c = &p->store;
     Node *callee = n->left;
@@ -370,6 +450,7 @@ static Term *call(Proof *p, State *s, Node *n) {
         param = param->next;
     }
     if (s->dead) return fresh(c,n->type);
+    if (n->type->kind == TY_TASK) obligation(p,s,n,"task allocation",NULL);
     args.facts = s->facts;
     args.path = s->path;
     for (Node *q = signature->clauses; q; q = q->next) if (q->kind == N_REQUIRES) {
@@ -377,8 +458,14 @@ static Term *call(Proof *p, State *s, Node *n) {
         obligation(p, &args, n, "requires", test);
         learn(p, &args, n, test, true);
     }
-    if (may_write(callee)) s->vars = NULL;
     if (!direct) obligation(p, s, n, "indirect call", NULL);
+    if (n->type->kind == TY_TASK) {
+        /* Only argument evaluation, preconditions and frame storage occur
+         * at creation. Never inline a cold body's return or import ensures. */
+        s->facts = args.facts;
+        return create_task(p,n,signature,args.vars);
+    }
+    if (may_write(callee)) invalidate(p,s,true);
     Term *result = fresh(c, n->type);
     /* Specialize a leaf return expression. No unfolding of recursion. */
     Node *stmt = direct && target->body ? target->body->body : NULL;
@@ -389,13 +476,8 @@ static Term *call(Proof *p, State *s, Node *n) {
         --p->depth;
     } else if (p->terminating && (!direct || !(target->flags & F_TERMINATES)))
         obligation(p, s, n, "call termination", NULL);
-    bind(p, &args, NULL, result);
-    for (Node *q = signature->clauses; q; q = q->next) if (q->kind == N_ENSURES) {
-        /* A normal return has passed its guarded postcondition. */
-        Term *test = expression(p, &args, q->left);
-        learn(p, &args, n, test, true);
-    }
     s->facts = args.facts;
+    completed(p,s,signature,args.vars,result,n);
     return result;
 }
 
@@ -408,6 +490,32 @@ static Term *expression(Proof *p, State *s, Node *n) {
         return variant(p,n->type,n->value != 0,v);
     }
     case N_TRY: return propagate(p,s,n);
+    case N_AWAIT: return await_task(p,s,n);
+    case N_SPAWN:
+        /* Spawn transfers the cold handle. Only a join exposes the result. */
+        return expression(p,s,n->left);
+    case N_CANCEL:
+        /* Requesting cancellation leaves the join handle live. */
+        expression(p,s,n->args);
+        break;
+    case N_CANCELLED:
+        /* Each observation sees the current request, even across resumes. */
+        break;
+    case N_READ_BYTE:
+        invalidate(p,s,false);
+        break;
+    case N_PAUSE:
+        if (n->left) {
+            /* A task can resume at any virtual time. The runtime checks
+             * that a timer deadline still fits in the unsigned clock. */
+            static Type clock_type = {.kind=TY_INT,.bits=64};
+            Term *ticks = expression(p,s,n->left);
+            Term *now = fresh(c,&clock_type);
+            Term *limit = combine(c,S_SUB,number(c,UINT64_MAX),ticks);
+            obligation(p,s,n,"timer deadline",combine(c,S_LE,now,limit));
+        }
+        invalidate(p,s,false);
+        break;
     case N_BORROW_FN:
         /* Constructing a shared callback reference does not invoke it. */
         expression(p,s,n->args);
@@ -419,6 +527,7 @@ static Term *expression(Proof *p, State *s, Node *n) {
     case N_CAST: return checked(p, s, n, expression(p, s, n->left));
     case N_UNARY: {
         Term *a = expression(p, s, n->left);
+        if (n->type->kind == TY_TASK || n->type->kind == TY_JOIN) return a;
         if (*n->name == '!') return combine(c, S_NOT, a, NULL);
         if (*n->name == '-') return checked(p, s, n, combine(c, S_SUB, number(c, 0), a));
         break;
@@ -555,12 +664,12 @@ static void block(Proof *p, State *s, Node *block_node, Loop *loop) {
             expression(p, s, n->left);
             Term *v = expression(p, s, n->right);
             if (n->left->kind == N_ID) bind(p, s, n->left->binding, v);
-            else s->vars = NULL;
+            else invalidate(p,s,true);
             break;
         }
         case N_EXPR: expression(p, s, n->left); break;
         case N_BLOCK: block(p, s, n, loop); break;
-        case N_ARENA: block(p, s, n->body, loop); break;
+        case N_ARENA: case N_SCOPE: block(p, s, n->body, loop); break;
         case N_IF: branch(p, s, n, loop); break;
         case N_MATCH: match(p, s, n, loop); break;
         case N_WHILE: iteration(p, s, n); break;
@@ -590,7 +699,11 @@ static bool scan(Proof *p, Node *nodes, bool *leaf) {
     bool mandatory = false;
     for (Node *n = nodes; n; n = n->next) {
         if (n->kind == N_LAMBDA) { *leaf = false; function(p, n, NULL); continue; }
-        if (n->kind == N_CALL) *leaf = false;
+        if (n->kind == N_CALL || n->kind == N_AWAIT || n->kind == N_PAUSE ||
+            n->kind == N_SPAWN || n->kind == N_CANCEL || n->kind == N_CANCELLED ||
+            n->kind == N_READ_BYTE) *leaf = false;
+        if (n->kind == N_AWAIT || n->kind == N_PAUSE || n->kind == N_READ_BYTE)
+            ++p->suspensions;
         if (n->kind == N_PROVE || n->kind == N_DECREASES) mandatory = true;
         mandatory |= scan(p, n->left, leaf);
         mandatory |= scan(p, n->right, leaf);
@@ -633,6 +746,13 @@ static void function(Proof *p, Node *fn, Node *old) {
     bool leaf = true;
     bool mandatory = scan(p, fn->body, &leaf);
     p->terminating = (fn->flags & F_TERMINATES) != 0;
+    if (fn->flags & F_ASYNC) {
+        ++p->asynchronous;
+        if (p->terminating) {
+            diagnose(p->ctx,fn->span,"E0700","Async termination requires scheduler progress");
+            return;
+        }
+    }
     if (p->ctx->host && fn->name && !strncmp(fn->name, "io_", 3) &&
         (fn->clauses || p->terminating || mandatory)) {
         diagnose(p->ctx, fn->span, "E0700", "Cannot verify contracts for a replaced host function");
@@ -683,6 +803,7 @@ static void function(Proof *p, Node *fn, Node *old) {
         record(p, s, fn, "termination", ok ? PROVED : UNKNOWN, true);
     }
     memset(p->tags,0,sizeof p->tags);
+    memset(p->pending,0,sizeof p->pending);
     context_free(&p->store);
 }
 void verify(Context *ctx, Context *previous, bool strict, long timeout_ms, FILE *report, bool json) {
@@ -701,6 +822,9 @@ void verify(Context *ctx, Context *previous, bool strict, long timeout_ms, FILE 
         append(&p, "],\"strict\":%s,\"timeout\":%s,\"proved\":%u,\"unknown\":%u,\"refuted\":%u",
                strict ? "true" : "false", p.timeout ? "true" : "false",
                p.count - p.unknown - p.refuted, p.unknown, p.refuted);
+        if (p.asynchronous)
+            append(&p,",\"progress\":{\"status\":\"unknown\",\"asyncFunctions\":%u,\"suspensionPoints\":%u}",
+                   p.asynchronous,p.suspensions);
         append(&p, ",\"termination\":{\"proved\":%u,\"functions\":%u},\"dependencies\":[",
                p.total, p.functions);
         for (Module *m = ctx->modules; m; m = m->next)
@@ -708,6 +832,9 @@ void verify(Context *ctx, Context *previous, bool strict, long timeout_ms, FILE 
         append(&p, "]");
         ctx->json_fields = p.json;
     } else if (report) {
+        if (p.asynchronous)
+            fprintf(report,"Scheduler progress unknown (%u async functions, %u suspension points)\n",
+                    p.asynchronous,p.suspensions);
         fprintf(report, "%u proved, %u unknown, %u refuted%s\n",
                 p.count - p.unknown - p.refuted, p.unknown, p.refuted,
                 p.timeout ? " (timeout)" : "");

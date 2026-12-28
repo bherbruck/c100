@@ -1,0 +1,17 @@
+module async;
+
+async u32 identity(u32 x) {
+    await yield_now();
+    await sleep_ticks(x - 19);
+    return x;
+}
+
+async u32 answer() {
+    scope {
+        auto left = spawn identity(20);
+        auto right = spawn identity(22);
+        u32 a = await left;
+        u32 b = await right;
+        return a + b;
+    }
+}

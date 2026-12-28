@@ -29,7 +29,9 @@ static Type primitives[] = {
 #define VOID (&primitives[0])
 #define BOOL (&primitives[1])
 #define I32 (&primitives[2])
+#define U32 (&primitives[3])
 #define USIZE (&primitives[4])
+#define U8 (&primitives[9])
 
 typedef struct Symbol {
     Node *decl;
@@ -64,7 +66,7 @@ typedef struct {
     Node *instance;
     unsigned specializations, expanded;
     NodeKind clause;
-    unsigned loops, depth, eval_depth;
+    unsigned loops, scopes, depth, eval_depth;
 } Checker;
 
 static Type *resolve(Checker *c, Node *n);
@@ -110,6 +112,7 @@ static bool closure(const Type *t) {
 
 static void storable(Checker *c, Node *n, Type *t) {
     if (t == VOID || t->kind == TY_ARENA) BAD(n, "Expected a value");
+    if (task_handle(t)) RESOURCE(n,"Task and join handles cannot escape a local binding");
     if (owner(t) || borrowed(t) || closure(t))
         RESOURCE(n, "Owners, borrows and capturing closures cannot be stored here");
 }
@@ -209,6 +212,7 @@ static bool equal_expr(Comparison *m, Node *a, Node *b) {
 }
 
 static bool invocation(Comparison *m, const Type *a, const Type *b) {
+    if ((a->flags ^ b->flags) & F_ASYNC) return false;
     if (!compare_types(m,a->elem,b->elem)) return false;
     Node *x = a->decl->params, *y = b->decl->params;
     for (; x && y; x=x->next,y=y->next)
@@ -397,7 +401,12 @@ static Type *resolve(Checker *c, Node *n) {
     case N_LAMBDA: case N_FUNC: case N_FN_TYPE:
         t = type(c,TY_FN,"function");
         t->decl = n;
-        t->flags = n->flags & (F_PURE | F_NOALLOC | F_TERMINATES | F_EFFECTS | F_NOBLOCK);
+        t->flags = n->flags & (F_PURE | F_NOALLOC | F_TERMINATES | F_EFFECTS | F_NOBLOCK | F_ASYNC);
+        if (t->flags & F_ASYNC) {
+            if (n->flags & F_TERMINATES) BAD(n,"#terminates is unavailable on async functions");
+            if (n->flags & F_FN_REF) BAD(n,"An async function cannot use fn_ref");
+            if (n->kind == N_FUNC && IS(n->name,"main")) BAD(n,"Expected synchronous i32 main()");
+        }
         if (t->flags & F_PURE) t->flags |= F_NOALLOC;
         t->representation = n->flags & F_FN_REF ? CALL_BORROWED :
                             n->captures ? CALL_CLOSURE : CALL_THIN;
@@ -407,11 +416,14 @@ static Type *resolve(Checker *c, Node *n) {
         t->elem = resolve(c,n->type_ref);
         include_type(c,n,t,t->elem);
         if (borrowed(t->elem)) RESOURCE(n,"Cannot return a borrow");
+        if ((t->flags & F_ASYNC) && owner(t->elem))
+            RESOURCE(n,"Async results must be copyable");
         unique_fields(c,n);
         EACH(p,n->params) {
             p->type = resolve(c,p->type_ref);
             include_type(c,p,t,p->type);
             if (p->type == VOID) BAD(p,"Parameter cannot be void");
+            if (t->flags & F_ASYNC) storable(c,p,p->type);
         }
         if (n->kind != N_FN_TYPE) push(c,&c->functions,n);
         if (n->clauses) {
@@ -504,14 +516,20 @@ static bool temporary(Node *n) {
     return n->kind == N_CALL || (n->kind == N_UNARY && IS(n->name,"move"));
 }
 
-static Type *value(Checker *c, Node *n, Type *expected) {
+static Type *initializer(Checker *c, Node *n, Type *expected, bool local) {
     Type *t = expr(c,n,expected);
+    if (task_handle(t) && !(local && !expected && (n->kind == N_CALL || n->kind == N_SPAWN)))
+        RESOURCE(n,"A handle must be consumed by await or spawn");
     if (t == VOID || t->kind == TY_ARENA) BAD(n,"Expected a value");
     if (callback_ref(t)) RESOURCE(n,"Borrowed callbacks cannot escape a parameter");
     if (owner(t) && !temporary(n)) RESOURCE(n,"Named owner requires an explicit move");
     if (borrowed(t) && (t->flags & F_MUT) && n->kind == N_ID)
         RESOURCE(n,"Exclusive borrow cannot be copied");
     return t;
+}
+
+static Type *value(Checker *c, Node *n, Type *expected) {
+    return initializer(c,n,expected,false);
 }
 
 static Type *builtin(Checker *c, Node *n, Type *expected) {
@@ -587,10 +605,91 @@ static void callback_argument(Checker *c, Node *n, Type *target) {
 
 #include "generic.h"
 
+static void require_async(Checker *c, Node *n) {
+    if (c->clause || !c->fn || !(c->fn->flags & F_ASYNC))
+        BAD(n,"This operation requires an async function body");
+}
+
+static void execution(Checker *c, Node *callee) {
+    Type *f = callee->type;
+    /* Indirect slots promise only their declaration. Direct calls can use
+     * the narrower fixed point because their target is statically known. */
+    if (!is_direct_callee(callee)) effect(c,f->effects.declared);
+    else {
+        Edge *e = arena_alloc(c->ctx,sizeof *e);
+        *e = (Edge){&c->fn->type->effects,&f->effects,c->edges};
+        c->edges = e;
+    }
+}
+
+/* A cold call contributes only argument evaluation and frame storage. The
+ * consuming operation adds the execution edge even for a named task. A join
+ * has already incurred that cost at the spawn site. */
+static Type *consume(Checker *c, Node *n) {
+    require_async(c,n);
+    bool spawn = n->kind == N_SPAWN;
+    if (spawn && !c->scopes) BAD(n,"spawn requires an enclosing scope");
+    if (!spawn && c->region) RESOURCE(n,"Cannot suspend inside an active arena");
+    Node *a = n->left;
+    if (a->kind == N_TRY && !spawn) BAD(a,"To propagate after suspension, write (await task)?");
+    if (a->kind != N_ID && a->kind != N_CALL)
+        BAD(a,"Expected a named handle or a cold call");
+    n->effects = spawn ? EFFECT_SPAWN : EFFECT_SUSPEND;
+    if (!spawn && a->kind == N_CALL && !a->type_args && a->left->kind == N_ID &&
+        !lookup(c,a->module,a->left->name)) {
+        const char *name = a->left->name;
+        bool timer = IS(name,"sleep_ticks");
+        bool input = IS(name,"read_byte");
+        if (timer || input || IS(name,"yield_now")) {
+            if (timer) {
+                if (!a->args || a->args->next) BAD(a,"sleep_ticks requires one u32 argument");
+                expr(c,a->args,U32);
+                n->effects |= EFFECT_CLOCK;
+            } else if (a->args) BAD(a,"%s takes no arguments",name);
+            n->pause_call = a;
+            n->kind = input ? N_READ_BYTE : N_PAUSE;
+            n->left = a->args;
+            if (input) n->effects |= EFFECT_IO;
+            effect(c,n->effects);
+            return input ? tagged(c,n,U8,NULL) : VOID;
+        }
+    }
+    effect(c,n->effects);
+    Type *handle = expr(c,a,NULL);
+    if (!task_handle(handle)) BAD(a,"Expected a task or join handle");
+    if (handle->kind == TY_TASK) execution(c,handle->decl->left);
+    if (!spawn) return handle->elem;
+    if (handle->kind != TY_TASK) BAD(a,"spawn requires a cold task");
+    Type *join = type(c,TY_JOIN,"join handle");
+    join->elem = handle->elem;
+    join->decl = handle->decl;
+    return join;
+}
+
 static Type *call(Checker *c, Node *n, Type *expected) {
     if (c->clause) BAD(n,"Calls are forbidden in specifications and constants");
     if (erasure(c,n)) RESOURCE(n,"borrow_fn is only valid as a callback argument");
-    if (!n->type_args && n->left->kind == N_ID && intrinsic(n->left->name)) return builtin(c,n,expected);
+    if (!n->type_args && n->left->kind == N_ID) {
+        const char *name = n->left->name;
+        if (intrinsic(name)) return builtin(c,n,expected);
+        if ((IS(name,"cancelled") || IS(name,"request_cancel")) &&
+            !lookup(c,n->module,name)) {
+            require_async(c,n);
+            n->effects = EFFECT_EXTERNAL;
+            effect(c,n->effects);
+            if (IS(name,"cancelled")) {
+                if (n->args) BAD(n,"cancelled takes no arguments");
+                n->kind = N_CANCELLED;
+                return BOOL;
+            }
+            Node *a = n->args;
+            if (!a || a->next || a->kind != N_ID || expr(c,a,NULL)->kind != TY_JOIN ||
+                !a->binding || a->binding->kind != N_LOCAL)
+                BAD(n,"request_cancel requires one local join handle");
+            n->kind = N_CANCEL;
+            return VOID;
+        }
+    }
     Type *f = n->type_args ? instantiate(c,n) : expr(c,n->left,NULL);
     if (f->kind != TY_FN) BAD(n,"Expected a callable value");
     Node *p = f->decl->params;
@@ -608,14 +707,16 @@ static Type *call(Checker *c, Node *n, Type *expected) {
         p = p->next;
     }
     if (p) BAD(n,"Too few arguments");
-    /* Indirect slots promise only their declaration. Direct calls can use
-     * the narrower fixed point because their target is statically known. */
-    if (!is_direct_callee(n->left)) effect(c,f->effects.declared);
-    else {
-        Edge *e = arena_alloc(c->ctx,sizeof *e);
-        *e = (Edge){&c->fn->type->effects,&f->effects,c->edges};
-        c->edges = e;
+    if (f->flags & F_ASYNC) {
+        require_async(c,n);
+        n->effects = EFFECT_ALLOC;
+        effect(c,n->effects);
+        Type *task = type(c,TY_TASK,"cold task");
+        task->decl = n;
+        task->elem = f->elem;
+        return task;
     }
+    execution(c,n->left);
     return f->elem;
 }
 
@@ -816,6 +917,7 @@ static Type *expr(Checker *c, Node *n, Type *expected) {
     Type *t = NULL;
     if (id) t = variant(c,n,id,expected);
     else switch (n->kind) {
+    case N_AWAIT: case N_SPAWN: t = consume(c,n); break;
     case N_TRY: t = propagate(c,n,expected); break;
     case N_INT:
         t = expected && expected->kind == TY_INT ? expected : I32;
@@ -977,12 +1079,19 @@ static bool match_arms(Checker *c, Node *n) {
 static bool statement(Checker *c, Node *n) {
     switch (n->kind) {
     case N_BLOCK: return block(c,n);
+    case N_SCOPE: {
+        require_async(c,n);
+        c->scopes++;
+        bool leaves = block(c,n->body);
+        c->scopes--;
+        return leaves;
+    }
     case N_MATCH: return match_arms(c,n);
     case N_CHECK: expr(c,n->left,BOOL); break;
     case N_PROVE: clause(c,n); break;
     case N_LOCAL: {
         Type *expected = n->type_ref ? resolve(c,n->type_ref) : NULL;
-        Type *actual = value(c,n->left,expected);
+        Type *actual = initializer(c,n->left,expected,true);
         n->type = expected ? expected : slot_type(c,actual);
         bind(c,n,false);
         break;
@@ -990,14 +1099,15 @@ static bool statement(Checker *c, Node *n) {
     case N_ASSIGN: {
         Type *t = expr(c,n->left,NULL);
         if (!place(n->left,true)) BAD(n->left,"Expected a writable place");
+        if (task_handle(t)) RESOURCE(n,"Cannot reassign a task or join handle");
         if (borrowed(t) || closure(t))
             RESOURCE(n,"Cannot change a borrow or closure binding");
         value(c,n->right,t);
         break;
     }
     case N_EXPR:
-        if (n->left->kind != N_CALL || expr(c,n->left,NULL) != VOID)
-            BAD(n,"Expression statement must be a void call");
+        if ((n->left->kind != N_CALL && n->left->kind != N_AWAIT) || expr(c,n->left,NULL) != VOID)
+            BAD(n,"Expression statement must be a void call or void await");
         break;
     case N_IF: {
         expr(c,n->left,BOOL);
@@ -1051,13 +1161,14 @@ static bool block(Checker *c, Node *n) {
 static void function(Checker *c, Node *n) {
     Node *saved_fn = c->fn;
     Symbol *saved = c->locals;
-    unsigned loops = c->loops;
+    unsigned loops = c->loops, scopes = c->scopes;
     unsigned i = 0;
     EACH(cap,n->captures) {
         Node *d = cap->binding = named(c,cap);
         if (d->kind != N_LOCAL && d->kind != N_PARAM && d->kind != N_CAPTURE)
             BAD(cap,"Expected a local capture");
-        if (owner(d->type) || (d->type->flags & F_MUT) || closure(d->type) || callback_ref(d->type))
+        if (task_handle(d->type) || owner(d->type) || (d->type->flags & F_MUT) ||
+            closure(d->type) || callback_ref(d->type))
             RESOURCE(cap,"Cannot capture a linear value, local closure or borrowed callback");
         cap->index = i++;
         cap->type = d->type;
@@ -1066,7 +1177,7 @@ static void function(Checker *c, Node *n) {
     if (c->ctx->host && n->name && !strncmp(n->name,"io_",3))
         effect(c,EFFECT_UNKNOWN);
     c->locals = NULL;
-    c->loops = 0;
+    c->loops = c->scopes = 0;
     EACH(cap,n->captures) bind(c,cap,false);
     EACH(p,n->params) {
         if (find(saved,p->name)) FAIL(p,"E0302","Parameter shadows '%s'",p->name);
@@ -1074,6 +1185,7 @@ static void function(Checker *c, Node *n) {
     }
     if (!block(c,n->body) && n->type->elem != VOID) BAD(n,"Missing return on a reachable path");
     c->loops = loops;
+    c->scopes = scopes;
     c->locals = saved;
     c->fn = saved_fn;
 }

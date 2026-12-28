@@ -4,7 +4,7 @@
 
 typedef enum {
     TY_ERROR, TY_VOID, TY_INT, TY_BOOL, TY_ENUM,
-    TY_STRUCT, TY_ARRAY, TY_PTR, TY_SLICE, TY_FN, TY_ARENA, TY_OPTION, TY_RESULT
+    TY_STRUCT, TY_ARRAY, TY_PTR, TY_SLICE, TY_FN, TY_ARENA, TY_OPTION, TY_RESULT, TY_TASK, TY_JOIN
 } TypeKind;
 
 /* Unknown is a distinct top element. It includes all known operations, so
@@ -24,7 +24,7 @@ typedef struct {
     unsigned published; /* declared bound, otherwise the inferred summary */
 } EffectSummary;
 
-/* Every call in this profile is synchronous and uses the private C100 ABI. */
+/* The F_ASYNC flag distinguishes cold calls. All calls use the private C100 ABI. */
 typedef enum { CALL_THIN, CALL_CLOSURE, CALL_BORROWED } CallableRepresentation;
 
 struct Type {
@@ -34,16 +34,29 @@ struct Type {
     unsigned bits;     /* integers, enums, bool */
     bool is_signed;
     unsigned flags;    /* F_MUT / F_OWN, or function promises */
-    Type *elem;        /* array, slice or pointer payload, function result */
+    Type *elem;        /* array, slice or pointer payload, function or task/join result */
     Type *error;       /* TY_RESULT failure payload, NULL for TY_OPTION */
     uint64_t size_bytes; /* checked tagged width, including one tag cell */
     uint64_t length;   /* array length */
-    Node *decl;        /* struct/enum or N_FUNC/N_FN_TYPE/N_LAMBDA, params in decl->params */
+    Node *decl;        /* struct/enum or N_FUNC/N_FN_TYPE/N_LAMBDA, params in decl->params, or originating task call */
     CallableRepresentation representation; /* TY_FN only */
     EffectSummary effects;                 /* TY_FN only */
 };
 
+static inline bool task_handle(const Type *t) {
+    return t->kind == TY_TASK || t->kind == TY_JOIN;
+}
+
 /*
+ * Async functions and async fn types carry F_ASYNC. Their effects describe
+ * polling. Creation allocates a frame separately. TY_TASK and TY_JOIN are
+ * lexical handles. Their decl is the original cold N_CALL and elem is the
+ * result exposed by await. N_PAUSE has optional u32 ticks in left.
+ * N_READ_BYTE is a suspension returning Option<u8>. N_CANCEL observes a
+ * local join in args without consuming it. N_CANCELLED has no arguments.
+ * Node.effects on these operations, including task creation, spawn and
+ * await, records the operation cost excluding arguments and poll effects.
+ *
  * N_FUNC, N_LAMBDA, N_FN_TYPE have type TY_FN. After checking, Node.effects
  * mirrors the inferred body effects on N_FUNC/N_LAMBDA for existing consumers.
  * N_ID and qualified N_DOT bind to the declaration (including N_CAPTURE

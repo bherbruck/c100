@@ -1,6 +1,6 @@
-# Runtime ABI 2
+# Runtime ABI 3
 
-Thin functions use one nonzero 64-bit entry slot. Capturing closures store their fields inline, padded to the largest field alignment. The enclosing frame reserves whole cells even when the payload is smaller. Calls pass a private temporary environment address for concrete closures. Rebuild compiled images and restart live sessions when updating from ABI 1.
+Thin functions use one nonzero 64-bit entry slot. Capturing closures store their fields inline, padded to the largest field alignment. The enclosing frame reserves whole cells even when the payload is smaller. Calls pass a private temporary environment address for concrete closures. Rebuild compiled images and restart live sessions when updating from earlier versions.
 
 Erased `fn_ref` callback parameters occupy two cells for an entry and shared context. Tagged values use a private tag and enough cells for the largest alternative. The [freestanding object profile](../docs/freestanding.md) has a separate entry and frame allocator.
 
@@ -21,6 +21,13 @@ A trap stops the current invocation before the invalid operation. The host relea
 | T0009 | Cast would lose information |
 | T0010 | Execution exhausted its instruction allowance |
 | T0011 | Call depth exceeded |
+| T0012 | Invalid executor transition or virtual clock overflow |
+
+The [task runtime](task.c) is linked when a program defines async functions.
+Each outstanding task owns a managed block. Synchronous calls within a poll
+use ordinary call frames. A suspended task keeps its locals, resume point
+and any unconsumed child handles until it resumes. See [execution and
+cancellation](../docs/tasks.md).
 
 The private `rt_enter` and `rt_leave` pair pushes and pops frames. `rt_alloc` copies initialized cells into a fresh block. Only the owner can pass the block to `rt_free`. `rt_mark` returns a borrowed region checkpoint and `rt_release` releases all newer region allocations. `rt_clear` releases everything still owned by a machine. `rt_fail` transfers control to that machine's execution boundary. Shared objects use `rt_tick` to bound execution. `rt_number` and `rt_cast` operate on value bits without retaining references. The compiler generates `c100_entry` for ordinary root programs. Arguments and result cells belong to the caller.
 

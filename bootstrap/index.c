@@ -71,7 +71,13 @@ static void type_name(Type *t, unsigned *budget) {
         if (t->error) { putchar(','); type_name(t->error,budget); }
         putchar('>');
         break;
+    case TY_TASK: case TY_JOIN:
+        fputs(t->kind == TY_TASK ? "Task<" : "Join<",stdout);
+        type_name(t->elem,budget);
+        putchar('>');
+        break;
     case TY_FN:
+        if (t->flags & F_ASYNC) fputs("async ",stdout);
         fputs(t->representation == CALL_BORROWED ? "fn_ref(" : "fn(",stdout);
         for (Node *a=t->decl->params; a; a=a->next) {
             if (a != t->decl->params) putchar(',');
@@ -177,9 +183,10 @@ static void callable(Type *type, Use use) {
     Node *fn = type->decl;
     EffectSummary s = type->effects;
     unsigned effective = use == INTERFACE ? s.published : use == DIRECT ? s.inferred : s.declared;
-    printf("\"kind\":\"sync\",\"representation\":\"%s\",\"callingConvention\":\"c100\","
+    bool async = (type->flags & F_ASYNC) != 0;
+    printf("\"kind\":\"%s\",\"representation\":\"%s\",\"callingConvention\":\"c100\","
            "\"effectSummary\":{\"version\":%d,\"declared\":",
-           type->representation == CALL_CLOSURE ? "closure" :
+           async ? "async" : "sync",type->representation == CALL_CLOSURE ? "closure" :
            type->representation == CALL_BORROWED ? "fn_ref" : "thin", EFFECT_SUMMARY_VERSION);
     effects(s.declared);
     fputs(",\"inferred\":",stdout);
@@ -188,8 +195,18 @@ static void callable(Type *type, Use use) {
     effects(s.published);
     fputs("},\"effects\":",stdout);
     effects(effective);
-    printf(",\"allocation\":\"%s\",\"modes\":[",
-           effective == EFFECT_UNKNOWN ? "unknown" : effective & EFFECT_ALLOC ? "possible" : "none");
+    const char *allocation = effective == EFFECT_UNKNOWN ? "unknown" :
+                             effective & EFFECT_ALLOC ? "possible" : "none";
+    if (async) {
+        fputs(",\"creationEffects\":",stdout);
+        effects(EFFECT_ALLOC);
+        fputs(",\"pollEffects\":",stdout);
+        effects(effective);
+        printf(",\"pollAllocation\":\"%s\",\"frameAllocation\":\"dynamic\","
+               "\"requiresAt\":\"creation\",\"ensuresAt\":\"completion\","
+               "\"progress\":\"unknown\",\"requiresExecutor\":true",allocation);
+    }
+    printf(",\"allocation\":\"%s\",\"modes\":[",async ? "required" : allocation);
     for (Node *a = fn->params; a; a=a->next)
         printf("%s\"%s\"",a == fn->params ? "" : ",",mode(a->type));
     fputs("],\"result\":",stdout);
@@ -244,7 +261,13 @@ static void entry(Context *ctx, Node *fn) {
            "\"stability\":\"experimental\",\"capabilities\":",
            C100_TARGET,fn->flags & F_TERMINATES ? "verified" : "unknown");
     unsigned mask = fn->type->effects.published;
-    if (mask & ~EFFECT_ALLOC) fputs("null",stdout);
+    if (fn->flags & F_ASYNC) {
+        if (mask & ~(EFFECT_ALLOC | EFFECT_SUSPEND | EFFECT_SPAWN | EFFECT_CLOCK | EFFECT_IO))
+            fputs("null",stdout);
+        else if (mask & EFFECT_IO) fputs("[\"core\",\"alloc\",\"async\",\"io\"]",stdout);
+        else fputs("[\"core\",\"alloc\",\"async\"]",stdout);
+    }
+    else if (mask & ~EFFECT_ALLOC) fputs("null",stdout);
     else if (mask & EFFECT_ALLOC) fputs("[\"core\",\"alloc\"]",stdout);
     else fputs("[\"core\"]",stdout);
     putchar('}');
@@ -268,16 +291,57 @@ static void call_site(Node *n, Node *caller) {
     putchar('}');
 }
 
-static void visit(Node *n, Node *caller, bool calls, bool *first) {
+/* Keep the creation site and the operation which actually executes its
+ * body distinct. The semantic checker carries the originating call on
+ * both cold handles and join handles, including indirect calls. */
+static void task_event(Node *n, Node *caller, bool *first) {
+    Node *handle = NULL;
+    const char *operation;
+    switch (n->kind) {
+    case N_PAUSE: operation = n->left ? "sleep_ticks" : "yield_now"; break;
+    case N_READ_BYTE: operation = "read_byte"; break;
+    case N_CANCELLED: operation = "cancelled"; break;
+    case N_CANCEL: operation = "request_cancel"; handle = n->args; break;
+    case N_SPAWN: operation = "spawn"; handle = n->left; break;
+    case N_AWAIT:
+        handle = n->left;
+        operation = handle->type->kind == TY_JOIN ? "join" : "await";
+        break;
+    default: return;
+    }
+    if (!*first) putchar(',');
+    *first = false;
+    printf("{\"caller\":\"%s.%s\",\"start\":%zu,\"end\":%zu,\"operation\":\"%s\","
+           "\"callerTypeArguments\":",caller->module->name,source_name(caller),
+           n->span.start,n->span.end,operation);
+    arguments(caller);
+    fputs(",\"operationEffects\":",stdout);
+    effects(n->effects);
+    if (handle) {
+        Node *creation = handle->type->decl;
+        printf(",\"creation\":{\"start\":%zu,\"end\":%zu}",creation->span.start,creation->span.end);
+        if (handle->type->kind == TY_TASK) {
+            Node *callee = creation->left;
+            EffectSummary summary = callee->type->effects;
+            fputs(",\"pollEffects\":",stdout);
+            effects(is_direct_callee(callee) ? summary.inferred : summary.declared);
+        }
+    }
+    putchar('}');
+}
+
+typedef enum { SYMBOLS, CALLS, TASK_EVENTS } Stream;
+static void visit(Node *n, Node *caller, Stream stream, bool *first) {
     for (; n; n=n->next) {
         if (n->kind == N_FUNC) caller = n;
-        if (calls && n->kind == N_CALL && n->left->type && caller) {
+        if (stream == TASK_EVENTS && caller) task_event(n,caller,first);
+        if (stream == CALLS && n->kind == N_CALL && n->left->type && caller) {
             if (!*first) putchar(',');
             *first = false;
             call_site(n,caller);
         }
         Node *d = kind(n) ? n : n->binding;
-        if (!calls && d && d->name && kind(d)) {
+        if (stream == SYMBOLS && d && d->name && kind(d)) {
             if (!*first) putchar(',');
             *first = false;
             fputs("{\"name\":",stdout);
@@ -287,7 +351,10 @@ static void visit(Node *n, Node *caller, bool calls, bool *first) {
                    kind(d),n->span.start,n->span.end,n==d?"true":"false",d->span.start,d->span.end);
             json_string(stdout,d->span.source->path);
             printf(",\"effects\":%u,\"type\":",d->effects);
-            json_string(stdout,d->type && d->type->name ? d->type->name : "");
+            if (d->type && (d->type->kind == TY_TASK || d->type->kind == TY_JOIN)) {
+                resolved(d->type);
+                fputs(",\"linear\":true",stdout);
+            } else json_string(stdout,d->type && d->type->name ? d->type->name : "");
             if (d->kind == N_FUNC || d->kind == N_ALIAS || d->kind == N_CONST ||
                 d->kind == N_ENUM || d->kind == N_STRUCT)
                 printf(",\"id\":\"%s.%s\"",d->module->name,source_name(d));
@@ -303,30 +370,36 @@ static void visit(Node *n, Node *caller, bool calls, bool *first) {
             }
             putchar('}');
         }
-        visit(n->type_ref,caller,calls,first);
-        if (!n->generic_origin) visit(n->type_args,caller,calls,first);
-        visit(n->params,caller,calls,first);
-        visit(n->captures,caller,calls,first);
-        visit(n->clauses,caller,calls,first);
-        visit(n->body,caller,calls,first);
-        visit(n->other,caller,calls,first);
-        visit(n->left,caller,calls,first);
-        visit(n->right,caller,calls,first);
-        visit(n->args,caller,calls,first);
+        visit(n->type_ref,caller,stream,first);
+        if (!n->generic_origin) visit(n->type_args,caller,stream,first);
+        visit(n->params,caller,stream,first);
+        visit(n->captures,caller,stream,first);
+        visit(n->clauses,caller,stream,first);
+        visit(n->body,caller,stream,first);
+        visit(n->other,caller,stream,first);
+        visit(n->left,caller,stream,first);
+        visit(n->right,caller,stream,first);
+        visit(n->args,caller,stream,first);
     }
 }
 
 void index_module(Context *ctx) {
     bool first = true;
     printf("{\"schema\":1,\"ok\":true,\"revision\":\"r%016" PRIx64 "\","
-           "\"target\":\"%s\",\"runtimeABI\":%d,\"module\":",
+           "\"target\":\"%s\",\"runtimeABI\":%d,"
+           "\"executor\":{\"kind\":\"cooperative\",\"queue\":\"fifo\",\"clock\":\"virtual\","
+           "\"frameAllocation\":\"dynamic\",\"progress\":\"unknown\","
+           "\"cancellation\":\"cooperative\",\"input\":\"scripted-bytes\"},\"module\":",
            ctx->revision,C100_TARGET,C100_RUNTIME_ABI);
     json_string(stdout,ctx->modules->name);
     fputs(",\"symbols\":[",stdout);
-    visit(ctx->modules->decls,NULL,false,&first);
+    visit(ctx->modules->decls,NULL,SYMBOLS,&first);
     fputs("],\"calls\":[",stdout);
     first = true;
-    visit(ctx->modules->decls,NULL,true,&first);
+    visit(ctx->modules->decls,NULL,CALLS,&first);
+    fputs("],\"taskEvents\":[",stdout);
+    first = true;
+    visit(ctx->modules->decls,NULL,TASK_EVENTS,&first);
     fputs("],\"api\":[",stdout);
     first = true;
     for (Node *fn=ctx->modules->decls; fn; fn=fn->next) if (fn->kind == N_FUNC) {
@@ -342,7 +415,7 @@ void index_module(Context *ctx) {
                fn->module->name,fn->name,fn->flags & F_PUB ? "true" : "false",
                fn->span.start,fn->span.end,ctx->revision);
         signature(fn);
-        fputs(",\"typeParameters\":[",stdout);
+        printf(",\"kind\":\"%s\",\"typeParameters\":[",fn->flags & F_ASYNC ? "async" : "sync");
         for (Node *a=fn->type_params; a; a=a->next) {
             if (a != fn->type_params) putchar(',');
             json_string(stdout,a->name);

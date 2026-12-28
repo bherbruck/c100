@@ -7,9 +7,9 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.2-linux-x86_64"
+NAME = "c100-0.3-linux-x86_64"
 BUILD = ROOT / "build"
-BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o")
+BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
 
 
 def main():
@@ -50,6 +50,10 @@ def main():
             ["build/c100", "build", "examples/packet.c100", "--freestanding",
              "--opt", "2", "-o", "build/packet.o"],
             ["build/c100", "doc", "examples/ownership.c100"],
+            ["build/c100", "schedule", "examples/async.c100", "answer"],
+            ["build/c100", "build", "examples/stream.c100", "--async", "packet",
+             "--input-hex", "00", "-o", "build/stream"],
+            ["build/stream"],
             ["build/stage3", "check", "tests/cases/min.c100", "--json"],
         ]:
             subprocess.run(command, cwd=install, check=True, timeout=30, stdout=subprocess.DEVNULL)

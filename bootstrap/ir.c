@@ -142,6 +142,7 @@ static Function *declare(Builder *b, Node *decl) {
     f->origin = decl->span;
     f->name = decl->name;
     decl->codegen = f;
+    if (decl->flags & F_ASYNC) p->tasks = true;
     f->id = ++p->count;
     if (p->last) p->last->next = f;
     else p->first = f;
@@ -306,6 +307,20 @@ static unsigned expr(Builder *b, Node *n) {
         a = expr(b, n->left);
         emit(b, n, K_CAST, r, a, encoding(n->left->type), encoding(n->type));
         break;
+    case N_AWAIT: case N_SPAWN:
+        a = expr(b,n->left);
+        emit(b,n,n->kind == N_AWAIT ? K_AWAIT : K_SPAWN,r,a,0,size);
+        break;
+    case N_CANCEL:
+        a = expr(b,n->args);
+        emit(b,n,K_CANCEL,r,a,0,0);
+        break;
+    case N_CANCELLED: emit(b,n,K_CANCELLED,r,0,0,0); break;
+    case N_READ_BYTE: emit(b,n,K_READ_BYTE,r,0,0,0); break;
+    case N_PAUSE:
+        a = n->left ? expr(b,n->left) : constant(b,n,0);
+        emit(b,n,K_PAUSE,r,a,0,0);
+        break;
     case N_BORROW_FN: {
         /* A concrete lambda already takes its environment in input[0].
          * A thin binding needs an adapter to read its current entry. */
@@ -391,6 +406,7 @@ static void finish(Builder *b, Node *n) {
 
 static void statement(Builder *b, Node *n) {
     switch (n->kind) {
+    case N_SCOPE: statement(b,n->body); break;
     case N_BLOCK:
         for (Node *s = n->body; s; s = s->next) statement(b, s);
         break;
@@ -522,6 +538,7 @@ static void function(Builder *b, Function *f) {
     }
     for (Node *p = decl->clauses; p; p = p->next)
         if (p->kind == N_REQUIRES) guard(b, p, REQUIRE);
+    if (decl->flags & F_ASYNC) emit(b,decl,K_COLD,0,0,0,0);
     statement(b, decl->body);
     /* A final terminator also gives unreachable merge edges a valid target. */
     if (decl->type->elem->kind == TY_VOID) {
@@ -578,6 +595,10 @@ static bool valid(Function *f, Ins x) {
     case K_BRANCH: return x.b <= 1 && x.imm < f->count;
     case K_JUMP: return x.imm < f->count;
     case K_CALL: return range(f,x.b,x.imm);
+    case K_AWAIT: return (f->decl->flags & F_ASYNC) && range(f,x.dst,x.imm);
+    case K_READ_BYTE: return (f->decl->flags & F_ASYNC) && range(f,x.dst,2);
+    case K_CANCEL: case K_CANCELLED:
+    case K_COLD: case K_PAUSE: case K_SPAWN: return (f->decl->flags & F_ASYNC) != 0;
     case K_PACK: return x.imm && x.b+x.imm <= 8*(f->slots-x.dst);
     case K_UNPACK: return x.imm && x.b+x.imm <= closure_size(f->decl->type)
                           && range(f,x.dst,(x.imm+7)/8);
@@ -621,7 +642,8 @@ Program *lower(Context *ctx, Program *previous) {
 
 void dump_ir(Program *p, FILE *out) {
     static const char *const ops[] = {"const","copy","addr","load","store","offset",
-        "index","view","op","cast","guard","branch","jump","call","ret","alloc","free","mark","release","pack","unpack"};
+        "index","view","op","cast","guard","branch","jump","call","ret","alloc","free","mark","release","pack","unpack",
+        "cold","await","spawn","pause","cancel","cancelled","read_byte"};
     for (Function *f = p->first; f; f = f->next) {
         fprintf(out, "fn %u %s slots=%u input=%u result=%u callable_bytes=%u\n",
                 f->id, f->name ? f->name : "<lambda>", f->slots, f->input,

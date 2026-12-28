@@ -4,7 +4,7 @@
 
 /* Value names are local to one function. All accesses use explicit offsets
    without inbounds, aliasing or signed overflow assumptions. */
-typedef struct { FILE *out; unsigned id; const char *copy; } Emitter;
+typedef struct { FILE *out; unsigned id; const char *copy; bool async; } Emitter;
 #define line(...) fprintf(e->out, __VA_ARGS__)
 
 static unsigned ptr(Emitter *e, unsigned offset) {
@@ -155,6 +155,39 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
     case K_JUMP:
         line("  br label %%i%" PRIu64 "\n", x.imm);
         return;
+    case K_COLD:
+        line("  call void @rt_cold(ptr %%m, i32 %u)\n  ret void\n",pc+1);
+        return;
+    case K_CANCEL:
+        a = load(e,x.a);
+        line("  call void @rt_cancel(ptr %%m, i64 %%v%u)\n",a);
+        break;
+    case K_CANCELLED:
+        line("  %%v%u = call i64 @rt_cancelled(ptr %%m)\n",z);
+        store(e,x.dst,z);
+        break;
+    case K_READ_BYTE:
+        d = ptr(e,x.dst);
+        line("  call void @rt_read_byte(ptr %%m, i32 %u, ptr %%v%u)\n  ret void\n",pc+1,d);
+        return;
+    case K_PAUSE:
+        a = load(e,x.a);
+        line("  call void @rt_pause(ptr %%m, i32 %u, i64 %%v%u)\n  ret void\n",pc+1,a);
+        return;
+    case K_SPAWN:
+        a = load(e,x.a);
+        line("  %%v%u = call i64 @rt_spawn(ptr %%m, i64 %%v%u)\n",z,a);
+        store(e,x.dst,z);
+        break;
+    case K_AWAIT:
+        a = load(e,x.a);
+        d = ptr(e,x.dst);
+        line("  %%v%u = call i32 @rt_await(ptr %%m, i64 %%v%u, i32 %u, ptr %%v%u)\n",
+             z,a,pc+1,d);
+        line("  %%ready%u = icmp ne i32 %%v%u, 0\n"
+             "  br i1 %%ready%u, label %%i%u, label %%pending%u\npending%u:\n  ret void\n",
+             pc,z,pc,pc+1,pc,pc);
+        return;
     case K_CALL:
         a = load(e, x.a);
         b = ptr(e, x.b);
@@ -168,7 +201,8 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
         if (!x.imm) { line("  unreachable\n"); return; }
         a = ptr(e, x.a);
         line("  call void @%s(ptr %%out, ptr %%v%u, i64 %" PRIu64 ", i1 false)\n", e->copy,a, x.imm*8);
-        line("  call void @rt_leave(ptr %%m)\n  ret void\n");
+        if (!e->async) line("  call void @rt_leave(ptr %%m)\n");
+        line("  ret void\n");
         return;
     case K_ALLOC:
         a = ptr(e, x.a);
@@ -206,8 +240,27 @@ static void bridge(Emitter *e, Function *f) {
     line(")\n");
 }
 
+/* An async slot always names the cold constructor. Its typed poll
+ * function uses managed frame cells and resumes only at saved boundaries. */
+static void coroutine(Emitter *e, Function *f) {
+    line("  %%handle = call i64 @rt_create(ptr %%m, ptr @poll%u, i32 %u, ptr %%args, "
+         "i32 %u, i32 %u, i32 %u, i64 %zu, i64 %zu)\n"
+         "  store i64 %%handle, ptr %%out\n  ret void\n}\n",
+         f->id,f->id,f->input,f->slots,f->result,f->origin.start,f->origin.end);
+    line("define internal void @poll%u(ptr %%m, ptr %%out, ptr %%frame) {\n"
+         "  %%resume = call i32 @rt_pc(ptr %%m)\n"
+         "  switch i32 %%resume, label %%invalid [i32 0, label %%i0\n",f->id);
+    for (unsigned i=0; i<f->count; ++i) {
+        Op op = f->code[i].op;
+        if (op == K_COLD || op == K_PAUSE || op == K_READ_BYTE || op == K_AWAIT)
+            line("    i32 %u, label %%i%u\n",i+1,i+1);
+    }
+    line("  ]\ninvalid:\n  call void @rt_fail(ptr %%m, i32 %u, i64 0, i64 0)\n"
+         "  unreachable\n",EXECUTOR);
+}
+
 void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core) {
-    Emitter state = {out,0,core ? "c100_move" : "llvm.memmove.p0.p0.i64"}, *e = &state;
+    Emitter state = {out,0,core ? "c100_move" : "llvm.memmove.p0.p0.i64",false}, *e = &state;
     line("target triple = \"" C100_TARGET "\"\n"
          "declare void @%s(ptr,ptr,i64,i1)\n"
          "declare ptr @rt_enter(ptr,i32,i64,i64)\ndeclare void @rt_leave(ptr)\n"
@@ -216,6 +269,13 @@ void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core) {
          "declare i64 @rt_alloc(ptr,ptr,i32,i32,i64,i64)\n"
          "declare void @rt_free(ptr,i64,i64,i64)\n"
          "declare i64 @rt_mark(ptr)\ndeclare void @rt_release(ptr,i64)\n",e->copy);
+    if (p->tasks)
+        line("declare i64 @rt_create(ptr,ptr,i32,ptr,i32,i32,i32,i64,i64)\n"
+             "declare void @rt_cancel(ptr,i64)\ndeclare i64 @rt_cancelled(ptr)\n"
+             "declare void @rt_script(ptr,ptr,i64)\ndeclare void @rt_read_byte(ptr,i32,ptr)\n"
+             "declare i32 @rt_pc(ptr)\ndeclare void @rt_cold(ptr,i32)\n"
+             "declare void @rt_pause(ptr,i32,i64)\ndeclare i64 @rt_spawn(ptr,i64)\n"
+             "declare i32 @rt_await(ptr,i64,i32,ptr)\ndeclare void @rt_drive(ptr,i64,ptr)\n");
     if (shared) line("declare void @rt_tick(ptr,i64,i64)\n");
     const char *ops[] = {"sadd","ssub","smul","uadd","usub","umul"};
     for (unsigned i = 0; i < 6; ++i)
@@ -231,10 +291,14 @@ void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core) {
             bridge(e, f);
             continue;
         }
-        line("  %%frame = call ptr @rt_enter(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n",
-             f->slots, f->origin.start, f->origin.end);
-        line("  call void @%s(ptr %%frame, ptr %%args, i64 %u, i1 false)\n", e->copy,f->input*8);
-        line("  br label %%i0\n");
+        e->async = (f->decl->flags & F_ASYNC) != 0;
+        if (e->async) coroutine(e,f);
+        else {
+            line("  %%frame = call ptr @rt_enter(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n",
+                 f->slots, f->origin.start, f->origin.end);
+            line("  call void @%s(ptr %%frame, ptr %%args, i64 %u, i1 false)\n", e->copy,f->input*8);
+            line("  br label %%i0\n");
+        }
         for (unsigned i = 0; i < f->count; ++i) {
             line("i%u:\n", i);
             if (shared)
@@ -247,6 +311,19 @@ void emit_llvm(Program *p, FILE *out, bool host, bool shared, bool core) {
     if (core) {
         line("define hidden void @c100_core_entry(ptr %%m, ptr %%out, ptr %%args) {\n"
              "  call void @f%u(ptr %%m, ptr %%out, ptr %%args)\n  ret void\n}\n", p->entry->id);
+    } else if (p->entry && (p->entry->decl->flags & F_ASYNC)) {
+        if (p->script_length) {
+            line("@script = private constant [%zu x i8] c\"",p->script_length);
+            for (size_t i=0; i<p->script_length; ++i) line("\\%02X",p->script[i]);
+            line("\"\n");
+        }
+        line("define void @c100_entry(ptr %%m, ptr %%out, ptr %%unused) {\n");
+        if (p->script_length)
+            line("  call void @rt_script(ptr %%m, ptr @script, i64 %zu)\n",p->script_length);
+        line("  %%env = alloca i64\n  store i64 0, ptr %%env\n"
+             "  %%cold = alloca i64\n  call void @f%u(ptr %%m, ptr %%cold, ptr %%env)\n"
+             "  %%handle = load i64, ptr %%cold\n  call void @rt_drive(ptr %%m, i64 %%handle, ptr %%out)\n"
+             "  ret void\n}\n",p->entry->id);
     } else if (p->entry) {
         line("define void @c100_entry(ptr %%m, ptr %%out, ptr %%unused) {\n"
              "  %%env = alloca i64\n  store i64 0, ptr %%env\n"

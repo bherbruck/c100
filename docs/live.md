@@ -37,9 +37,28 @@ Send `call factory` and save the `handle` from the response. In this module it i
 
 Handles belong to one session. Each accepted generation owns the entry table, compiled bodies and any native image. Only root declarations and thin entries actually returned by C100 are available as host handles. Capturing closures remain local, and the host cannot retain a pointer to their environment.
 
+## Polling an async root
+
+Start `build/c100 live examples/async.c100`. Add `--native` to run the same commands against compiled code.
+
+```text
+start answer
+poll
+reload 1
+drain
+reload 1
+quit
+```
+
+`start` accepts a name or saved handle for an async function taking no arguments and returning `i32` or `u32`. The session can run one such root at a time. `poll` takes one scheduler step. `drain` keeps stepping until the root returns, traps or exhausts its budget. Ordinary synchronous `call` and `step` remain available between polls. Neither can invoke an async function.
+
+The first poll in this example starts two children and suspends the parent. The first reload returns `"error":"busy"` with the pinned `generation` and root `function_id`. The response also gives the last polled function `slot`, its `task` ID and the virtual `clock`. Task zero means no poll has run yet. While `pending` is true, all frames and their original code stay together. Reload attempts during that time do not read or queue the edited source.
+
+Here `drain` returns 42 at virtual tick 3 with `pending` false. Retry the reload against revision 1 to check the current file and publish a compatible edit. A terminal trap also releases the run and its frames. Quitting with suspended tasks discards the session without resuming them.
+
 ## Compatible edits
 
-Each reload compares the target, C100 runtime ABI, optimization level, execution mode and effect summary version before using the previous snapshot. This profile supports synchronous C100 calls only. The compiler compares parameter modes, result, callable representation, clauses and published effects. A declared effect bound remains stable if the implementation narrows its effects within the bound. With no declared bound, a change in inferred effects changes the published interface.
+Each reload compares the target, C100 runtime ABI, optimization level, execution mode and effect summary version before using the previous snapshot. The compiler compares parameter modes, result, sync or async call kind, callable representation, clauses and published effects. A declared effect bound remains stable if the implementation narrows its effects within the bound. With no declared bound, a change in inferred effects changes the published interface.
 
 The checker specializes each generic declaration again for the current graph. Reload compares the template signature, parameter order and resolved concrete type arguments, including both payload types in a Result. Changing the active specialization set may require a restart. Neither generated instances nor thin-binding callback adapters are public live handles. A borrowed callback exists only for the duration of a synchronous call.
 
@@ -57,4 +76,4 @@ Run `build/c100 lsp` as a stdio language server. It accepts full document synchr
 
 Run `build/c100 mcp DIRECTORY` for a newline-delimited JSON-RPC MCP server. The default directory is the working directory. Use a trusted project root. The tools `c100_check`, `c100_index` and `c100_prove` accept a single string argument named `file` pointing to a C100 source under that directory. They read source and return structured compiler results. The [library discovery tools](discovery.md) query installed public modules. No tool edits files, compiles native code or runs a program. Both adapters use the same CLI queries as a fresh process and require Python 3.
 
-Tests in [test_live.py](../tools/test_live.py), [test_service.py](../tools/test_service.py) and [test_proof.py](../tools/test_proof.py) exercise these boundaries.
+Tests in [test_live.py](../tools/test_live.py), [test_async.py](../tools/test_async.py), [test_service.py](../tools/test_service.py) and [test_proof.py](../tools/test_proof.py) exercise these boundaries.

@@ -161,6 +161,8 @@ static int usage(FILE *stream) {
     fputs("usage: c100 check FILE [--json] [--root DIR]\n"
           "       c100 build FILE -o PATH [--opt 0|2] [--host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
+          "       c100 run|build FILE --async FUNCTION [--input-hex HEX] ...\n"
+          "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
           "       c100 run|ir|llvm|tokens|index|live FILE\n"
           "       c100 eval|fuzz FILE FUNCTION ... | replay FILE WITNESS\n"
           "       c100 search|describe|examples|capabilities ...\n"
@@ -172,8 +174,8 @@ static int driver(Context *c, int argc, char **argv) {
     if (argc < 2) return usage(stderr);
     const char *cmd = argv[1];
     if (EQS(cmd,"--help")) { usage(stdout); return 0; }
-    if (EQS(cmd,"--version")) { puts("c100 0.2 (stage 0, " C100_TARGET ")"); return 0; }
-    if (EQS(cmd,"search") || EQS(cmd,"describe") || EQS(cmd,"examples") || EQS(cmd,"capabilities") ||
+    if (EQS(cmd,"--version")) { puts("c100 0.3 (stage 0, " C100_TARGET ")"); return 0; }
+    if (EQS(cmd,"schedule") || EQS(cmd,"search") || EQS(cmd,"describe") || EQS(cmd,"examples") || EQS(cmd,"capabilities") ||
         EQS(cmd,"lsp") || EQS(cmd,"mcp") || EQS(cmd,"fmt") || EQS(cmd,"doc") ||
         EQS(cmd,"status") || EQS(cmd,"test")) return adapter(cmd, argc-2, argv+2);
     if (argc < 3) return usage(stderr);
@@ -183,7 +185,10 @@ static int driver(Context *c, int argc, char **argv) {
         !EQS(cmd,"index") && !EQS(cmd,"live") && !EQS(cmd,"ir") && !EQS(cmd,"llvm") && !EQS(cmd,"tokens")) return usage(stderr);
     Options o = {.file=argv[2], .opt="0", .timeout=-1};
     if (EQS(cmd,"index")) o.json = true;
-    const char *finite = NULL;
+    const char *finite = NULL, *async = NULL, *hex = NULL;
+    uint64_t seed = 0;
+    unsigned steps = 10000;
+    bool trace = false, configured = false;
     if (eval && argc < 4) return usage(stderr);
     for (int i=3; !eval && !fuzz && i<argc; i++) {
         char *arg = argv[i];
@@ -196,7 +201,20 @@ static int driver(Context *c, int argc, char **argv) {
             errno = 0;
             o.timeout = strtol(argv[++i],&end,10);
             if (errno || *end || !*argv[i] || o.timeout<0) return usage(stderr);
-        } else if (build && EQS(arg,"-o") && i+1<argc && !o.output) o.output = argv[++i];
+        } else if ((build || run) && EQS(arg,"--async") && i+1<argc && !async) async = argv[++i];
+        else if ((build || run) && EQS(arg,"--input-hex") && i+1<argc && !hex) hex = argv[++i];
+        else if (run && EQS(arg,"--trace")) trace = true;
+        else if (run && (EQS(arg,"--seed") || EQS(arg,"--steps")) && i+1<argc) {
+            char *end;
+            errno = 0;
+            uint64_t value = strtoull(argv[++i],&end,10);
+            if (errno || *end || *argv[i]<'0' || *argv[i]>'9') return usage(stderr);
+            if (EQS(arg,"--seed")) seed=value;
+            else if (value && value<=10000) steps=(unsigned)value;
+            else return usage(stderr);
+            configured=true;
+        }
+        else if (build && EQS(arg,"-o") && i+1<argc && !o.output) o.output = argv[++i];
         else if (build && EQS(arg,"--opt") && i+1<argc) o.opt = argv[++i];
         else if (build && EQS(arg,"--host") && i+1<argc) o.host = argv[++i];
         else if (build && EQS(arg,"--freestanding")) o.core = true;
@@ -206,7 +224,9 @@ static int driver(Context *c, int argc, char **argv) {
     }
     if (build && (!o.output || !*o.output || (o.shared && o.host) || (o.core && (o.host || o.shared)) ||
                   (!EQS(o.opt,"0") && !EQS(o.opt,"2")))) return usage(stderr);
-    o.executable = run || (build && !o.shared && !o.core);
+    if ((!async && (trace || hex)) || (!trace && configured)) return usage(stderr);
+    if (async && (o.shared || o.core || o.host)) return usage(stderr);
+    o.executable = !async && (run || (build && !o.shared && !o.core));
     if (EQS(cmd,"live")) return live(&o);
     if (EQS(cmd,"tokens")) dump_tokens(c, load_source(c,o.file), stdout);
     else {
@@ -216,6 +236,19 @@ static int driver(Context *c, int argc, char **argv) {
         if (finite) o.strict = false;
         Program *p = compile(c, &o, proof && !finite ? stdout : NULL);
         if (p) {
+            if (async) {
+                Node *entry = find_function(c,async);
+                if (!entry || !(entry->flags & F_ASYNC) || entry->params ||
+                    (!EQS(entry->type->elem->name,"i32") && !EQS(entry->type->elem->name,"u32"))) {
+                    diagnose(c,(Span){c->modules->source,0,0},"E0400",
+                             "Expected async i32 or u32 entry with no parameters");
+                    print_diagnostics(c,false);
+                    return 1;
+                }
+                p->entry = entry->codegen;
+                if (!set_script(c,p,hex)) return usage(stderr);
+                if (run) return drive_entry(c,p,trace,seed,steps);
+            }
             if (finite) return exhaustive(c,find_function(c,finite),strict,o.timeout,o.json);
             if (EQS(cmd,"index")) { index_module(c); return 0; }
             if (build) return native(c, p, &o);

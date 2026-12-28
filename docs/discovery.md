@@ -13,6 +13,7 @@ build/c100 describe std.slice.is_empty --json
 build/c100 examples std.math --json
 build/c100 describe std.text.parse_message --json
 build/c100 index examples/generics.c100
+build/c100 index examples/async.c100
 build/c100 index examples/modules.c100
 build/c100 capabilities --target wasm32 --json
 ```
@@ -56,7 +57,7 @@ module and declaration names. The checked syntax supplies signature,
 parameter and result spellings and ordered contract expressions.
 Resolved types supply modes, representation, calling convention, layout
 and effects. Parameter modes are `value`, `shared`, `exclusive` and
-`own`. All currently supported functions are synchronous. Borrowed
+`own`. Callable `kind` is `sync` or `async`. Borrowed
 callbacks have mode `shared`, representation `fn_ref` and a 16-byte
 layout on x86-64. Calling a borrowed callback consumes its slot's bound.
 
@@ -90,6 +91,32 @@ summary consumed by analysis. Direct calls use inferred effects. Indirect
 calls use the declared bound of the slot. `target` is null for an
 anonymous closure or an indirect call. Layout offsets and sizes are in
 bytes. The numeric effect mask in legacy symbol records remains available.
+
+## Async calls and the executor
+
+For async functions, `effectSummary`, `effects` and `pollEffects` describe
+execution of the body. Each cold call has a separate `creationEffects`
+list for frame storage. Argument expressions incur their own costs.
+The current executor allocates a frame dynamically, so `allocation` is
+`required` even when `pollAllocation` is `none`. The entry remains a thin
+function reference. Its `result` is the value delivered on completion.
+Preconditions apply at creation and postconditions at normal completion.
+
+In the root module, `taskEvents` lists suspension, spawning, cancellation
+and input operations with source byte spans. Each event carries its
+`operationEffects`. An await on a cold task or a spawn also carries
+`pollEffects`. The `creation` span points back to the cold call. A later
+join waits for the spawned task without charging its body a second time.
+Symbols carrying task or join handles have `linear: true`.
+
+The separate `executor` field on the index and discovery responses
+describes the hosted cooperative FIFO scheduler, virtual clock, scripted
+byte input and cooperative cancellation. An unsupported target has no
+executor. The `capabilities` list on the discovery command continues to
+describe the installed public library. Running an async program requires
+the hosted executor even when all its imports are portable core modules.
+
+## Library records
 
 Public discovery takes only exported functions from compiler-checked
 toolchain modules. Contiguous `//` comments immediately above a declaration

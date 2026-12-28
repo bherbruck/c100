@@ -50,7 +50,7 @@ int adapter(const char *name, int argc, char **argv) {
     exe[len] = 0;
     char **cmd = arena_alloc(&c, sizeof(char *)*((size_t)argc+6));
     cmd[0] = "python3";
-    cmd[1] = sibling(&c, "../tools/service.py");
+    cmd[1] = sibling(&c, !strcmp(name,"schedule") ? "../tools/schedule.py" : "../tools/service.py");
     cmd[2] = "--compiler";
     cmd[3] = exe;
     cmd[4] = (char *)name;
@@ -122,6 +122,11 @@ static bool core_profile(Context *c, Program *p) {
 }
 
 int native(Context *c, Program *p, Options *o) {
+    if (p->tasks && (o->core || o->host)) {
+        diagnose(c,(Span){c->modules->source,0,0},"E0600","Async functions require the hosted task runtime");
+        print_diagnostics(c,false);
+        return 1;
+    }
     if ((o->host && !host_signatures(c,p)) || (o->core && !core_profile(c,p))) {
         print_diagnostics(c,false);
         return c->failed ? 2 : 1;
@@ -174,6 +179,11 @@ int native(Context *c, Program *p, Options *o) {
         cmd[10] = host;
     }
     if (o->shared) { cmd[6] = "-shared"; cmd[7] = "-fPIC"; }
+    if (p->tasks) {
+        cmd[8] = sibling(c,"task.o");
+        if (!cmd[8]) goto done;
+        if (!o->shared) { cmd[6] = cmd[8]; cmd[8] = NULL; }
+    }
     if (o->core) {
         cmd[6] = "-ffreestanding";
         cmd[7] = "-nostdlib";

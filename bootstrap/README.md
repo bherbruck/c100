@@ -9,6 +9,8 @@ Run `make` at the repository root. The build compiles the C99 core and a Linux h
 | `check FILE [--json]` | Check a library or executable including mandatory proofs |
 | `build FILE -o PATH [--opt 0\|2]` | Emit textual LLVM IR, compile and link. Default optimization is 0 |
 | `build FILE --freestanding -o PATH` | Produce a [relocatable core object](../docs/freestanding.md) with caller-provided storage |
+| `run FILE --async FUNCTION [--input-hex HEX] [--trace]` | Drive a cooperative task. Native `build` also accepts the entry and script options |
+| `schedule FILE FUNCTION [--seed N] [--runs N] [--save PATH]` | [Explore or replay a bounded schedule](../docs/tasks.md) |
 | `run FILE` | Execute the root `i32 main()` in the checked interpreter |
 | `eval FILE FUNCTION [ARGS...]` | Call a scalar function with decimal or boolean arguments and print its result |
 | `tokens FILE` | Print half-open byte ranges of nontrivia tokens |
@@ -41,6 +43,6 @@ Successful commands exit 0. Source errors exit 1. Invalid invocations, file and 
 4. [Lowering](ir.c) preserves left-to-right evaluation in typed frame slots. Arguments, operands, return values and entry snapshots occupy separate cells. An assignment computes its place before its right-hand side. Branches implement short-circuit operators. Every normal exit crossing an arena releases its allocations. Checked numerical instructions encode width and signedness.
 5. The [interpreter](interp.c) executes those instructions with a fuel budget. The [LLVM emitter](llvm.c) produces explicit branches, overflow intrinsics and guarded division. [Native publication](native.c) uses a private directory beside the destination and renames the executable only after a successful link. A failed build preserves an existing executable.
 
-This implementation uses frame offsets for mutable storage and LLVM SSA temporaries for scalar operations. It does not build a separate optimizing SSA graph. The draft's persistent query database and asynchronous scheduling are outside this build. On Linux the private host adapter uses POSIX process and file interfaces and `/proc/self/exe`.
+This implementation uses frame offsets for mutable storage and LLVM SSA temporaries for scalar operations. It does not build a separate optimizing SSA graph. Async calls use the [cooperative executor](../docs/tasks.md). The persistent query database is future work. On Linux the private host adapter uses POSIX process and file interfaces and `/proc/self/exe`.
 
 Input files are bounded to 16 MiB, one million tokens, parser descent of 128, and a constructed tree height of 512. Additional [checker limits](../docs/semantics.md) and [runtime limits](../runtime/README.md) apply. Resource exhaustion at the host level can stop compilation.

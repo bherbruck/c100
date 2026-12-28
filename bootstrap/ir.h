@@ -9,7 +9,8 @@
 typedef enum {
     K_CONST, K_COPY, K_ADDR, K_LOAD, K_STORE, K_OFFSET, K_INDEX, K_VIEW,
     K_OP, K_CAST, K_GUARD, K_BRANCH, K_JUMP, K_CALL, K_RET,
-    K_ALLOC, K_FREE, K_MARK, K_RELEASE, K_PACK, K_UNPACK
+    K_ALLOC, K_FREE, K_MARK, K_RELEASE, K_PACK, K_UNPACK,
+    K_COLD, K_AWAIT, K_SPAWN, K_PAUSE, K_CANCEL, K_CANCELLED, K_READ_BYTE
 } Op;
 
 typedef struct {
@@ -32,6 +33,9 @@ typedef struct Function {
 typedef struct {
     Function *first, *last, *entry;
     unsigned count, reused;
+    bool tasks;
+    const uint8_t *script;
+    size_t script_length;
 } Program;
 
 /* Native values use eight-byte frame cells. Environment fields themselves

@@ -1,12 +1,12 @@
 # Addendum 001 implementation status
 
-[Revision 2](../spec/C100-Addendum-001.md) applies to the synchronous stage-zero compiler. The bootstrap acceptance manifest and the [self-hosted profile](../compiler/README.md) stay unchanged. Names from proposed extensions can still be used as ordinary identifiers.
+[Revision 2](../spec/C100-Addendum-001.md) applies to the stage-zero compiler. The bootstrap acceptance manifest and the [self-hosted profile](../compiler/README.md) stay unchanged. Names from proposed extensions can still be used as ordinary identifiers.
 
 ## Changes in this release
 
 | Area | Previous behavior and resolution | Regression tests |
 | --- | --- | --- |
-| Calls | [Lowering](../bootstrap/ir.c) used an entry and environment for every function. ABI 2 uses a single 8-byte entry for plain functions and captureless lambdas. Concrete closures carry only inline capture fields. | [ABI checks](../tools/test_abi.py), [interpreter and native example](../examples/callables.c100) |
+| Calls | [Lowering](../bootstrap/ir.c) used an entry and environment for every function. The current ABI uses a single 8-byte entry for plain functions and captureless lambdas. Concrete closures carry only inline capture fields. | [ABI checks](../tools/test_abi.py), [interpreter and native example](../examples/callables.c100) |
 | Effects | [Type checking](../bootstrap/check.c) now distinguishes declared, inferred and published effects. Direct calls can depend on the inferred body summary. Indirect calls use the slot bound. Unknown is conservative. | [Semantic tests](../tools/test_sema.py) |
 | Live updates | [Live sessions](../bootstrap/live.c) check the target, runtime ABI, optimization, engine, effect schema, callable interface and closure identity and layout. A returned thin function uses a stable handle. A rejected edit keeps the prior generation. | [Reload and rollback](../tools/test_live.py) |
 | Ownership | [Loan analysis](../bootstrap/ownership.c) already preserves roots and liveness at joins. [Lowering](../bootstrap/ir.c) routes normal exits through a shared arena unwind operation. Traps terminate the invocation. | [Driver tests](../tools/test_driver.py), [region example](../examples/regions.c100) |
@@ -17,24 +17,26 @@ All declarations still receive semantic analysis on each live update. Changes ca
 
 ## Extension gates
 
-Stage zero 0.2 selects the synchronous extension profile. The baseline
+Stage zero 0.3 supports synchronous and cooperative async execution. The baseline
 self-hosting corpus is unchanged. These additional tests run under `make test`.
 
 | Slice | Implemented behavior | Tests |
 | --- | --- | --- |
-| A | Effect summary version 2 with intersecting `#effects`, `#noblock`, `#noalloc` and `#pure` bounds. An unknown operation cannot satisfy a restricted bound. | [Type and effect cases](../tools/test_extension_sema.py) |
+| A | Effect summary version 2 with intersecting `#effects`, `#noblock`, `#noalloc` and `#pure` bounds. Unknown cannot satisfy a restricted bound. Async and synchronous callable types are distinct. | [Type and effect cases](../tools/test_extension_sema.py) |
 | §4.1 | Two-word `fn_ref` parameters can borrow local closures and thin bindings, with forwarding and contract checks. | [Callbacks and rejected escapes](../tools/test_borrowed.py) |
 | B | Copyable [Option and Result values](semantics.md), exhaustive match and propagation through postconditions and cleanup. | [Flow checks](../tools/test_extension_flow.py) |
 | C | [Explicit specialization](generics.md), recursion through identical instances, concrete type reuse and bounded expansion. | [Generics](../tools/test_generics.py) |
 | D | Five [portable modules](../std/README.md), typed length-prefixed parsing, compiler-derived discovery and [freestanding objects](freestanding.md). | [Embedding](../tools/test_core.py), [discovery](../tools/test_service.py) |
+| E | Cold constructors, explicit suspension, checked frames, live state and join consumption. | [Async semantics](../tools/test_async_sema.py) |
+| F | FIFO execution, scoped children, explicit joins and pinned live generations. | [Differential and live tests](../tools/test_async.py) |
+| G | Scripted input, cooperative cancellation, virtual timers, seed exploration, replay and shrinking. | [Schedule checks](../tools/test_schedule.py), [async metadata](../tools/test_async_metadata.py) |
+| H | Native LLVM coroutines and interpreter parity on Linux x86-64. Freestanding and hosted linkage checks. | [Pending-task measurements](../bench/pending-results.md), [layout probes](../tools/test_abi.py) |
 
-The current runtime executes synchronous code. Slice A's async type checks
-and slices E through H still require suspension, structured tasks,
-cancellation, schedule replay and additional native execution profiles.
-The message tests simulate partial delivery by supplying larger prefixes.
-The AArch64 test compiles objects only. Owner-carrying error payloads,
-parallel execution, a general C callback interface and the wider hosted
-and protocol libraries remain outside the shipped profile.
+The [task profile](tasks.md) supports simulated byte streams. Operating
+system event adapters, parallel task migration, owner-carrying tagged
+payloads, the wider hosted and protocol libraries and a general C callback
+interface remain outside this release. AArch64 support covers compilation
+of layout probes and generated objects, with no runtime execution claim.
 
 ## Reproduce the checks
 
