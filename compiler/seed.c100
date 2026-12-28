@@ -10253,7 +10253,7 @@ bool liveScalarToken(i32 t) {
     return true;
 }
 
-// The mixed path is limited to unguarded interpreted snapshots without
+// The mixed path is limited to unguarded snapshots without
 // cross-body proofs. A proof can depend on the structure of a helper
 // even when its signature and inferred effects are unchanged.
 bool liveMixed() {
@@ -12281,7 +12281,7 @@ i32 liveReload(i32 rev) {
         if (guarded) { set(CERT_STATE,CERT_EOF,reg(LEX_NEXT)-1); }
         if (!liveProject() && !guarded && liveSimple()) { set(VM_FRAME,LIVE_SIMPLE,1); }
         else {
-            if (!liveProject() && !guarded && !native && liveMixed()) { set(VM_FRAME,LIVE_MIXED,1); }
+            if (!liveProject() && !guarded && liveMixed()) { set(VM_FRAME,LIVE_MIXED,1); }
         }
         compile();
         benchStamp(805);

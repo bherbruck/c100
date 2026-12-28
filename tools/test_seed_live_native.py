@@ -167,7 +167,11 @@ quit
             source.write_text(text)
             row = query(f"reload {rev}")
             assert row["revision"] == rev+1 and row["native_emitted"] == emitted, row
-            assert row["native_reused"] == 2-emitted and not row["semantic_reused"], row
+            assert row["native_reused"] == 2-emitted, row
+            # The integer caller stays reusable when only the floating
+            # literal changes. Profile transitions and moving the module
+            # prefix still invalidate the mixed semantic plan.
+            assert row["semantic_reused"] == int(rev == 2 or rev >= 5), row
 
         try:
             assert query()["native_emitted"] == 2
@@ -2754,9 +2758,57 @@ def heap_project(args, entry, leaf, issue):
         assert changed[trap["start"]:trap["end"]] == "x/0"
 
 
+def mixed_reload(exe, source, tools):
+    # This non-scalar module permits reuse only of checked scalar bodies.
+    # A new call can invalidate a pure caller two reused edges away.
+    base = """module hybrid;
+const i32 extra=1;
+i32 clean(i32 x){return x+extra;}
+i32 dirty(i32 x){i32[1] a=[x];auto v=view_mut(a,0,1);return v[0];}
+i32 choose(i32 x){return clean(x);}
+i32 forward(i32 x){return choose(x)+extra;}
+#pure i32 main(){return forward(40);}
+i32 fail(i32 x){return 12/x;}
+"""
+    vm = [exe, "--live", source]
+    compiled = native(exe, source, tools)
+    for args in (vm, compiled):
+        source.write_text(base)
+        with loan_session(args) as ask:
+            for revision, amount in enumerate((2, 105, 51, 999, 0, 23), 1):
+                text = base.replace("x+extra", f"x+{amount}")
+                source.write_text(text)
+                row = ask(f"reload {revision}")
+                assert row["ok"] and row["semantic_reused"] == 4, row
+                if args == compiled:
+                    assert row["native_emitted"] == 1 and row["native_reused"] == 5
+                reply = ask("call main")
+                assert reply["value"] == 41 + amount
+                trap = ask("call fail 0")
+                assert trap["trap"] == "T0002" and text[trap["start"]:trap["end"]] == "12/x"
+                cold = batch(vm, "call main\ncall fail 0\nquit\n")
+                assert reply == {**cold[1], "revision": revision + 1}
+                assert trap == {**cold[2], "revision": revision + 1}
+                if revision == 2:
+                    source.write_text(text.replace("return clean", "return dirty"))
+                    rejection = ask("reload 3")
+                    assert rejection["diagnostics"][0]["code"] == "E0600", rejection
+                    assert ask("call main") == reply
+            for edit in (base.replace("extra=1", "extra=0"),
+                         base.replace("return x+extra;", "#prove(false);return x+extra;")):
+                source.write_text(edit)
+                assert not ask("reload 7")["ok"]
+                assert ask("call main") == reply
+            source.write_text(base.replace("x+extra", "x+extra+1"))
+            row = ask("reload 7")
+            assert row["semantic_checked"] == 6 and row["semantic_reused"] == 0, row
+            assert ask("call main")["value"] == 43
+
+
 def exercise(exe, folder, tools):
     source = folder / "hot $ file.c100"
     count = differential(exe, source, tools)
+    mixed_reload(exe, source, tools)
     heap_calls(exe, source, tools)
     heap_first_edit(exe, source, tools)
     heap_reload(exe, source, tools)
