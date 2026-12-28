@@ -3137,6 +3137,10 @@ def project_bench_commands(folder):
     original = proof.read_bytes()
     rule = "ordered-quotient-v1"
     guard = ("--require-cert", "midpoint@" + rule, proof)
+    # The proof path here is argument 11. It must not select the
+    # build publisher or add a stat dependency to an offline benchmark.
+    reordered = run(*edit, *locked, *guard, *counts, *call)
+    assert reordered["results"] == [42, 44] and reordered["totals"]["certificate_replays"] == 2
     for backend in ((), native):
         row = run(*guard, *locked, *edit, *backend, *counts, *call)
         assert row["project"] == dict(entry="main.c100", locked=True,
