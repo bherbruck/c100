@@ -48,6 +48,7 @@ const i32 STRICT_PROOF = 80;
 const i32 PROOF_TIMEOUT = 81;
 const i32 PROOF_CACHE = 55;
 const i32 JSON = 30;
+const i32 REPORT_CHECK = 164;
 const i32 LOOPBACK_TLS = 31;
 const i32 TLS_FILES = 32;
 const i32 REQUIRE_CERT = 33;
@@ -1153,6 +1154,7 @@ i32 projectPlan(i32 command,i32 start) {
     bool entry=command==RUN || command==BUILD || command==INTERPRET || command==LIVE;
     bool print=false;
     bool checkFormat=false;
+    bool reportCheck=false;
     bool api=false;
     i32 guards=0;
     while (io_read(end+1)!=0) {
@@ -1161,6 +1163,7 @@ i32 projectPlan(i32 command,i32 start) {
         if (end<0) { return 2; }
         index=index+1;
         i32 key=keyword(start,end);
+        if (key==JSON && command==CHECK && !reportCheck) { reportCheck=true; continue; }
         if (key==CLEAN && command==FORMAT && !checkFormat) {
             checkFormat=true;
             continue;
@@ -1216,6 +1219,7 @@ i32 projectPlan(i32 command,i32 start) {
         (command==BUILD && output==0) ||
         (command==LOCK && (pin==0)==(output==0))) { return 2; }
     if (command==FORMAT && !checkFormat) { return 2; }
+    if (reportCheck && (!entry || guards!=0)) { return 2; }
     if (api && (!entry || print || guards!=0)) { return 2; }
     send(index); send(3); send(pin); send(output);
     if (command==FORMAT) { send(CHECK_FORMAT_PROJECT); return io_finish(); }
@@ -1246,6 +1250,7 @@ i32 projectPlan(i32 command,i32 start) {
     emitRequirements(guards);
     bool pinned=pin!=0 || guards!=0 || command==BUILD;
     if (command==CHECK) {
+        if (reportCheck) { send(REPORT_CHECK); return io_finish(); }
         if (entry) {
             if (pinned) { send(CHECK_PIN_MAIN); } else { send(CHECK_MAIN); }
         } else {
@@ -1633,6 +1638,7 @@ i32 main() {
     bool api = false;
     bool local = false;
     bool secure = false;
+    bool reportCheck = false;
     bool adapterLock = false;
     i32 object = 0;
     i32 adapter = 0;
@@ -1654,6 +1660,7 @@ i32 main() {
             secure = key == LOOPBACK_TLS;
             continue;
         }
+        if (key == JSON && command == CHECK && !reportCheck) { reportCheck=true; continue; }
         if (key == IMPORTS && command == LOCK && !adapterLock) {
             adapterLock = true;
             continue;
@@ -1742,7 +1749,7 @@ i32 main() {
         (input != 0 && (command != RUN || input != FILE_INPUT)))) { return 2; }
     if ((input != 0 && task == 0 && !local) || (print && input >= STDIN) || (api && task != 0)) { return 2; }
 
-    if (guards > 0 && (api || task != 0 || local)) { return 2; }
+    if (guards > 0 && (api || task != 0 || local || reportCheck)) { return 2; }
     if ((adapterLock || object!=0 || adapter!=0) && (local || task!=0 || api || print || guards!=0)) { return 2; }
     send(index);
     send(root);
@@ -1763,6 +1770,7 @@ i32 main() {
         return apiPlan(opt,pin);
     }
     if (command == CHECK) {
+        if (reportCheck) { send(REPORT_CHECK); return io_finish(); }
         if (pin != 0 || guards > 0) { send(VERIFY_PIN); } else { send(VERIFY); }
         return io_finish();
     }

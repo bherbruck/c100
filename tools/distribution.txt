@@ -738,6 +738,7 @@
 - tools/test_seed_constants.py
 - tools/test_seed_contracts.py
 - tools/test_seed_decreases.py
+- tools/test_seed_diagnostics.py
 - tools/test_seed_doc.py
 - tools/test_seed_editor.py
 - tools/test_seed_effect_sets.py

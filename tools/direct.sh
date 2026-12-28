@@ -12,7 +12,7 @@ usage() {
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH)' \
         'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
         'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
-        'c100 check --project DIR [--entry] [--locked DIR]' \
+        'c100 check --project DIR [--entry [--json]] [--locked DIR]' \
         'c100 lock --project DIR [--entry [--c-api]] (-o NEW_DIR | --verify DIR)' \
         'c100 interpret|test --project DIR [--locked DIR] (test also accepts --opt 0|2)' \
         'c100 run|build --project DIR [--locked DIR] [--opt 0|2] [--print-result] (build requires -o FILE)' \
@@ -49,7 +49,7 @@ usage() {
         'c100 build|run FILE --c-imports ADAPTER.c [--c-object EXTRA.o] [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
         'c100 build|run FILE --c-object ADAPTER.o [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
         'c100 emit-llvm FILE [--print-result | --c-api | --c-imports | --transform | --transform-aarch64]' \
-        'c100 check FILE [--root DIR] [--locked PIN]' \
+        'c100 check FILE [--json] [--root DIR] [--locked PIN]' \
         'c100 lock FILE [--root DIR] -o PIN' \
         'c100 build --project DIR --c-api [--locked PINS] [--opt 0|2] -o NEW_DIR' \
         'c100 build FILE --c-api [--root DIR] [--locked PIN] [--opt 0|2] -o NEW_DIR' \
@@ -809,6 +809,11 @@ perform() {
                 else result=$(compile --interpret-project)
                 fi
                 if [ "$result" != 0 ]; then printf 'Returned %s\n' "$result" >&2; exit 3; fi ;;
+            164)
+                check_kind=0
+                if [ "$project" = 61 ]; then check_kind=2; fi
+                if [ -n "$pin" ]; then check_kind=$((check_kind+1)); fi
+                compile --check-json "$check_kind" "$source" "$root" "$bin/.." ;;
             1) compile --check-project ;;
             2) compile --check-project-locked ;;
             3) scratch; compile --lock-project > "$work/product" ;;

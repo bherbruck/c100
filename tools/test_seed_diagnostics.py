@@ -1,0 +1,75 @@
+"""Differential checks for the installed checker's structured diagnostics."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run(*argv, status=0):
+    p = subprocess.run(argv, cwd=ROOT, env={"PATH": "" if argv[1] == "check" else "/usr/bin:/bin", "LC_ALL": "C"},
+                       capture_output=True, timeout=30)
+    assert p.returncode == status and not p.stderr, (argv, p.returncode, p.stdout[:300], p.stderr[:300])
+    return p.stdout
+
+
+def compare(cli, zero):
+    def check(*args, status=0):
+        standalone, reference = [json.loads(run(exe, "check", *args, "--json", status=status))
+                                 for exe in (cli, zero)]
+        assert standalone["ok"] == (status == 0)
+        if status:
+            for obj in (standalone, reference):
+                first = obj["diagnostics"][0]
+                assert first.pop("message") and first["severity"] == "error"
+                del obj["diagnostics"][1:]
+        assert standalone == reference, (args, standalone, reference)
+        return standalone["revision"]
+
+    for row in json.loads((ROOT/"tests/manifest.json").read_bytes()):
+        check(ROOT/"tests"/row["file"], status=int(str(row["expect"]).startswith("E")))
+    check("examples/modules.c100")
+    check("--project", "examples/project", "--entry")
+
+    with tempfile.TemporaryDirectory() as d:
+        folder = Path(d)
+        root = folder/'Dép "X"\n\\'
+        (root/"sub").mkdir(parents=True)
+        src = folder/'entry \t"A" 🔎.c100'
+        lib = root/"sub/value.c100"
+        args = (src, "--root", root)
+        src.write_text("module entry; import sub.value; i32 main(){return value.answer();}\n")
+        lib.write_text("module sub.value; pub i32 answer(){return 42;}\n")
+        initial = check(*args)
+        report = json.loads(run(cli, "prove", *args, "--json"))
+        assert report["revision"] == initial
+        pin = folder/"pin"
+        run(cli, "lock", *args, "-o", pin)
+        assert check(*args, "--locked", pin) == initial
+        lib.write_text(lib.read_text() + "// Δ\r\n")
+        assert check(*args) != initial
+        stale = json.loads(run(cli, "check", *args, "--locked", pin, "--json", status=1))
+        assert stale["diagnostics"][0]["code"] == "E0304"
+        for body in ["return false;", "return missing();", "return @;"]:
+            lib.write_text("module sub.value; pub i32 answer(){" + body + "}\n")
+            check(*args, status=1)
+        src.write_text("module entry; i32 main(){return false;}")
+        check(*args, status=1)
+        src.write_text("module entry; i32 main(){return 42;}")
+        check(*args)
+        for invalid in [("--json",), ("--project", root), (src, "--json"),
+                        (src, "--require-cert", "main", pin)]:
+            p = subprocess.run([cli, "check", *invalid, "--json"], capture_output=True, timeout=10)
+            assert p.returncode == 2 and not p.stdout, (invalid, p)
+
+    print("Standalone check JSON matched revision, code, path and span on corpus and imported modules")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cli", type=Path, required=True)
+    parser.add_argument("--zero", type=Path, required=True)
+    args = parser.parse_args()
+    compare(args.cli.resolve(), args.zero.resolve())

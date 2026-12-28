@@ -101,7 +101,8 @@ The standalone pass lacks stage zero's general symbolic arithmetic,
 path merging, aggregate and memory reasoning, and full call summaries.
 It can report additional unknowns and select different contexts for
 complex control flow. Scheduler progress remains unknown. The direct
-report uses `revision: null` and shallow aggregate type names. Its IDs
+report uses the [checked graph revision](direct-dist.md#check-a-file-or-project-entry-as-json)
+and shallow aggregate type names. Its formula IDs
 are valid only within that report. The direct checker parses unused
 templates without emitting symbolic facts for them. A rejected mandatory proof
 prevents publication of the inventory.

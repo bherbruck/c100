@@ -6,6 +6,29 @@ archive writer, shell adapters, and examples. Install LLVM llc and
 GNU ld to build executables. The compiler and planner themselves do
 not need dynamic libraries.
 
+## Check a file or project entry as JSON
+
+~~~sh
+bin/c100 check examples/modules.c100 --json --locked examples/modules.lock
+bin/c100 check --project demo --entry --json
+~~~
+
+Both commands write one schema 1 object to stdout. A successful check
+exits 0 with an empty diagnostics list. An ordinary source rejection
+exits 1 with the first error code, path and half-open byte range within
+that file. The standalone messages describe the error category. The
+bootstrap can add more detail and secondary diagnostics. Invalid CLI
+options, missing input grants or tool errors can exit 2 without JSON.
+Use UTF-8 paths. File checks also accept `--root DIR`, and project
+entries can use `--locked PINS`. Use a separate checked command to
+require certificate evidence. The planner rejects combining
+`--require-cert` with this output mode.
+
+The revision tracks the exact file bytes visited in import order, with
+a separator after each file. An early error can stop graph discovery.
+Treat the ID as a display aid. The lock and certificate paths still
+compare their full inputs independently.
+
 ## Check unsaved changes
 
 Configure an LSP client to launch `bin/c100 lsp` from the extracted
