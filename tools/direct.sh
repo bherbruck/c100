@@ -12,7 +12,7 @@ usage() {
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH)' \
         'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
         'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
-        'c100 check --project DIR [--entry [--json]] [--locked DIR]' \
+        'c100 check --project DIR [--entry [--json] [--require-cert NAME[@RULE] CERT]...] [--locked DIR]' \
         'c100 lock --project DIR [--entry [--c-api]] (-o NEW_DIR | --verify DIR)' \
         'c100 interpret --project DIR [--locked DIR]' \
         'c100 test --project DIR [--locked DIR] [--opt 0|2] [--async NAME [--input-hex HEX]]' \
@@ -65,7 +65,7 @@ usage() {
         'c100 build|run FILE --c-object ADAPTER.o [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
         'c100 emit-llvm FILE [--print-result | --c-api | --c-imports | --transform | --transform-aarch64]' \
         'c100 check|build|lock FILE --freestanding [--target x86_64-pc-linux-gnu|aarch64-linux-gnu] [--root DIR] [--locked PIN] (lock and build require -o FILE, build accepts --opt 0|2)' \
-        'c100 check FILE [--json] [--root DIR] [--locked PIN]' \
+        'c100 check FILE [--json] [--root DIR] [--locked PIN] [--require-cert NAME[@RULE] CERT]...' \
         'c100 lock FILE [--root DIR] -o PIN' \
         'c100 build --project DIR --c-api [--locked PINS] [--opt 0|2] -o NEW_DIR' \
         'c100 build FILE --c-api [--root DIR] [--locked PIN] [--opt 0|2] -o NEW_DIR' \
@@ -1265,7 +1265,7 @@ case $actions in 111|112|113|132|133|134) manifest_suite ;; esac
 # comparisons ahead of publication, cache insertion and execution.
 validate_guards() {
     case ${guard_actions-} in '47 '*) ;; *) return 0 ;; esac
-    if [ "$1" = run ] || { [ "$project" != 61 ] && [ -z "$native_cache" ]; }; then
+    if [ "$1" = run ] || [ "$1" = check ] || { [ "$project" != 61 ] && [ -z "$native_cache" ]; }; then
         [ -f "$campaign_source" ] && [ ! -L "$campaign_source" ] &&
             cmp -s -- "$source" "$campaign_source" || fail 'guarded source changed'
         if [ -n "$campaign_pin" ]; then
@@ -1286,6 +1286,84 @@ EOF
             fail 'native cache slot aliases evidence'
         fi
     done
+}
+
+# Only the compiler can accept a certificate. Start with the usual
+# source check (including the project entry requirement) on the private
+# lock. Delay publication until all checked evidence is revalidated.
+guarded_check_json() {
+    proof_source=$source
+    proof_snapshot diagnostics
+    check_kind=1
+    if [ "$project" = 61 ]; then check_kind=3; fi
+    status=0
+    compile --check-json "$check_kind" "$proof_source" "$root" "$bin/.." > "$work/check" || status=$?
+    if [ "$status" != 0 ]; then cat "$work/check"; exit "$status"; fi
+    IFS= read -r body < "$work/check" || fail 'missing check report'
+    case $body in
+        '{"schema":1,"revision":"r'*'","ok":true,"diagnostics":[]}') ;;
+        *) fail 'invalid check report' ;;
+    esac
+    guard_actions=$actions
+    verdict=checked
+    rows=
+    while [ "${actions%% *}" = 47 ]; do
+        read -r prefix namearg certarg actions <<EOFPLAN
+$actions
+EOFPLAN
+        pick "$namearg" "$@"; fn=$selected
+        name=${fn%%@*}
+        # Names and exact rule values have a restricted ASCII grammar
+        # checked by c100-plan. Paths only enter JSON via the compiler.
+        fields='"function":"'"$name"'"'
+        case $fn in *@*) fields=$fields',"requiredRule":"'"${fn#*@}"'"' ;; esac
+        row=skipped
+        if [ "$status" = 0 ]; then
+            pick "$certarg" "$@"
+            proof=$work/guard.$certarg
+            if (guard_copy "$selected" "$proof") 2>/dev/null; then
+                replay "$fn" "$proof" > "$work/report" 2> "$work/replay.err" || status=$?
+                if [ "$status" = 0 ]; then
+                    IFS= read -r answer < "$work/report" || fail 'missing proof report'
+                    case $answer in
+                        '{"schema":1,"ok":true,"certificate":"checked",'*'"native_code":false}') ;;
+                        *) fail 'invalid proof report' ;;
+                    esac
+                elif [ "$status" = 1 ]; then
+                    read -r code detail < "$work/replay.err" || fail 'missing replay error'
+                    [ "$code" = E0700 ] || fail 'source changed during replay'
+                else
+                    fail 'certificate replay failed'
+                fi
+            else
+                status=2
+            fi
+            if [ "$status" != 0 ]; then
+                kind=A
+                if [ "$status" = 2 ]; then kind=C; fi
+                result=0
+                compile --check-json "$kind" "$proof_source" "$root" "$bin/.." "$name" > "$work/diagnostic" || result=$?
+                [ "$result" = 1 ] || [ "$result" = 2 ] || fail 'missing rejection'
+                {
+                    IFS= read -r code && [ "$code" = 700 ] && IFS= read -r body || fail 'source changed during replay'
+                } < "$work/diagnostic"
+                status=$result
+                if [ "$status" = 1 ]; then verdict=rejected; else verdict='tool failure'; fi
+            fi
+            row=$verdict
+        fi
+        if [ -z "$rows" ] && [ "$actions" = 164 ]; then
+            suffix=$fields
+        else
+            rows=$rows${rows:+,}'{'"$fields"',"status":"'"$row"'"}'
+            suffix='"certificates":['"$rows"']'
+        fi
+    done
+    [ "$actions" = 164 ] || fail 'invalid proof request'
+    if [ "$status" = 0 ]; then validate_guards "$@"; fi
+    printf '%s,"certificate":"%s","scope":"typed-ast","whole_program":false,"native_code":false,%s}\n' \
+        "${body%\}}" "$verdict" "$suffix"
+    exit "$status"
 }
 
 perform() {
@@ -1632,6 +1710,7 @@ EOF
     52) exec "$bin/c100-ir" --serve "$4" "$source" ;;
     53) exec "$bin/c100-ir" --serve "$4" "$source" --require-cert "$6" "$7" ;;
     48) exec "$bin/c100-ir" --live "$source" --require-cert "$4" "$5" ;;
+    '47 '*' 164') guarded_check_json "$@" ;;
     '47 '*) proof_snapshot ;;
     '49 '*)
         if [ "$project" = 61 ] || [ -n "$out" ] || [ "${actions##* }" != 0 ]; then proof_snapshot; fi ;;

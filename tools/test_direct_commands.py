@@ -52,6 +52,15 @@ def verify(planner):
                 actual = invoke(planner, data, 0)
                 assert list(map(int, actual.split())) == expected, (args, actual)
                 runs += 1
+    # Keep the complete list of obligations ahead of the JSON action.
+    head = b"check\0source\0--json\0"
+    frame = b"".join(b"--require-cert\0f%d\0cert\0" % i for i in range(32))
+    guards = [item for n in range(5,101,3) for item in (47,n,n+1)]
+    full = invoke(planner, head + frame + b"\0", 0)
+    assert list(map(int, full.split())) == [99, 0, 0, 0, *guards, 164]
+    for invalid in (frame + b"--require-cert\0more\0other\0", frame[:-1],
+                    frame.replace(b"f31", b"f0"), frame.replace(b"f7", b"bad@pin")):
+        assert not invoke(planner, head + invalid + b"\0", 2)
     # Truncated and surplus data, prefixes, noncanonical levels, empty
     # paths and repeated selectors must never produce usable actions.
     for invalid in (
@@ -1256,6 +1265,41 @@ def rule_pins(folder):
         run("check",source,"--require-cert",name,proof,status=2)
     for pair in ((*plain,*good),(*good,*plain),(*good,*bad),(*good,*good)):
         run("check",source,*pair,status=2)
+    # JSON check identifies obligations by name. Keep repeated plain
+    # checks outside this report compatible with existing invocations.
+    for args in ((*plain,*plain), (*good,*plain), (*good,*bad),
+                 (*good,"--json"), ("--require-cert",valid,"--locked"),
+                 ("--require-cert","malicious\"key",proof),
+                 ("--require-cert",valid+'","ok":true',proof),
+                 ("--require-cert","digit@byte-predicate-v1="+"0"*63+'"',proof)):
+        for subject in ((source,), ("--project",root,"--entry")):
+            assert not run("check",*subject,"--json",*args,status=2).stdout
+    assert not run("check","--project",root,"--json",*good,status=2).stdout
+    for provider in (root/"symlink",root/"fifo"):
+        if provider.name == "fifo":
+            os.mkfifo(provider)
+        else:
+            provider.symlink_to(proof)
+        broken = run("check",source,"--json",*good[:2],provider,status=2)
+        assert json.loads(broken.stdout)["certificate"] == "tool failure" and not broken.stderr
+    # Trigger edits immediately after real replay. A racing update must
+    # never publish the previously buffered success, including in a project.
+    proxy = root/"proxy"
+    proxy.mkdir()
+    shutil.copy2(cli,proxy/"c100")
+    (proxy/"c100-plan").symlink_to(cli.with_name("c100-plan"))
+    engine = proxy/"c100-ir"
+    engine.write_text('#!/bin/sh\nset -eu\n"$ENGINE" "$@"\n'
+                      'if [ "$1" = --replay-proof-project-locked ]; then printf x >> "$EDIT"; fi\n')
+    engine.chmod(0o700)
+    for subject in ((source, "--locked", pin), ("--project", root, "--entry")):
+        for change in ((proof, source, pin) if pin in subject else (proof, source)):
+            old = change.read_bytes()
+            result = subprocess.run([proxy/"c100","check",*subject,"--json",*good],
+                                    env=dict(env,ENGINE=str(cli.with_name("c100-ir")),EDIT=str(change)),
+                                    capture_output=True,timeout=10)
+            assert result.returncode == 2 and not result.stdout and change.read_bytes() == old+b"x", result
+            change.write_bytes(old)
     run("prove",source,"--certify",valid,"-o",proof,status=2)
     assert proof.read_bytes()==evidence
     run("check",source,*good)
@@ -1333,7 +1377,11 @@ def exact_pins(folder):
         report = json.loads(run("replay-proof",source,base+value,proof,"--json"))
         assert report["requiredRule"]==rule+"="+value and report["rule"]==rule
         run("check",source,"--require-cert",base+value,proof)
+        accepted = json.loads(run("check",source,"--json","--require-cert",base+value,proof))
+        assert accepted["certificate"] == "checked" and accepted["requiredRule"] == rule+"="+value
         for mismatch in others:
+            refused = json.loads(run("check",source,"--require-cert",base+mismatch,proof,"--json",status=1))
+            assert refused["certificate"] == "rejected" and refused["requiredRule"] == rule+"="+mismatch
             assert not run("check",source,"--require-cert",base+mismatch,proof,status=1)
         run("check",source,"--require-cert",base+value,proof)
         return "--require-cert",base+value,proof
