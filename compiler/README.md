@@ -351,10 +351,15 @@ The largest record plus its temporary identifier fits exactly in the
 [1,024-slot function budget](#implementation-limits). A function can
 forward such a parameter to a `void` callee. A second temporary in
 that function exceeds the budget. Captures, arrays, async frames and
-the interpreter value stack keep their independent limits. Constructing
-a record from two literal `u64[256]` tables would require 1,027
-temporary slots in one function, exceeding the 1,024-slot limit even
-though its declaration is valid.
+the interpreter value stack keep their independent limits.
+
+A record constructor initializes a fixed array of plain nonnegative
+integer literals directly in its field. Each literal is range-checked
+against the declared element type. Two such `u64[256]` fields require
+513 slots for the whole record including its identifier. Introducing a
+call, read, cast or arithmetic operation in either table restores the
+separate array temporary and ordered element evaluation for that table.
+Copying an existing array into a field still charges for the copy.
 
 ## Whole-object ownership
 

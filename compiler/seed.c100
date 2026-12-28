@@ -3689,15 +3689,42 @@ i32 operation(i32 t, i32 a, i32 z, i32 k) {
     return v;
 }
 
-// C initializer evaluation order is unspecified. Compute each field
-// value first so that calls and traps always follow C100 source order.
+// A field containing only nonnegative integer literals can be initialized
+// in its destination. Every call, projection, conversion, unary minus or
+// other operation still uses the ordinary expression and spill paths.
+bool literalTable(i32 t, i32 ty) {
+    if (kind(t) != ARRAY || !arrayType(ty) || arrayLength(valueType(t)) != arrayLength(ty) ||
+        integerWidth(arrayElement(ty)) == 0) { return false; }
+    i32 item = io_get(LEFT, t);
+    while (item != 0) {
+        if (kind(item) != INT) { return false; }
+        item = io_get(NEXT, item);
+    }
+    return true;
+}
+
+// C initializer evaluation order is unspecified. Evaluate effectful
+// fields and validate all literals in C100 source order. Zero denotes
+// an inline table with no intermediate value to save across a poll.
 i32 recordValue(i32 t) {
     i32 mark = reg(SPILLS);
     i32 name = io_get(LINK, t);
     while (name != 0) {
-        i32 v = emit(io_get(RIGHT, name), valueType(name));
-        set(OPERAND, name, v);
-        retain(v, valueType(name));
+        i32 root = io_get(RIGHT, name);
+        i32 ty = valueType(name);
+        i32 v = 0;
+        if (literalTable(root,ty)) {
+            set(VALUE,root,ty);
+            i32 item = io_get(LEFT,root);
+            while (item != 0) {
+                u64 checked = checkedMagnitude(arrayElement(ty),item,0);
+                item = io_get(NEXT,item);
+            }
+        } else {
+            v = emit(root,ty);
+            retain(v,ty);
+        }
+        set(OPERAND,name,v);
         name = io_get(LINK, name);
     }
     if (reg(POLLING) != 0) { save(SPILLS, mark); }
@@ -3706,7 +3733,8 @@ i32 recordValue(i32 t) {
     name = io_get(LINK, t);
     if (name == 0) { put(48); }
     while (name != 0) {
-        temp(io_get(OPERAND, name));
+        if (io_get(OPERAND,name) == 0) { arrayInitializer(io_get(RIGHT,name),true); }
+        else { temp(io_get(OPERAND,name)); }
         name = io_get(LINK, name);
         if (name != 0) { put(44); }
     }
@@ -3720,12 +3748,7 @@ i32 recordValue(i32 t) {
 i32 arrayValue(i32 t) {
     i32 elem = arrayElement(valueType(t));
     i32 item = io_get(LEFT, t);
-    bool table = integerWidth(elem) != 0;
-    while (table && item != 0) {
-        table = kind(item) == INT;
-        item = io_get(NEXT, item);
-    }
-    item = io_get(LEFT, t);
+    bool table = literalTable(t,valueType(t));
     i32 mark = reg(SPILLS);
     while (!table && item != 0) {
         i32 v = emit(item, elem);
@@ -3735,8 +3758,15 @@ i32 arrayValue(i32 t) {
     }
     if (reg(POLLING) != 0) { save(SPILLS, mark); }
     i32 dest = newTemp(valueType(t));
+    arrayInitializer(t,table);
+    line();
+    return dest;
+}
+
+void arrayInitializer(i32 t, bool table) {
+    i32 elem = arrayElement(valueType(t));
     put(123); put(123);
-    item = io_get(LEFT, t);
+    i32 item = io_get(LEFT, t);
     while (item != 0) {
         if (table) {
             set(VALUE, item, elem);
@@ -3745,8 +3775,7 @@ i32 arrayValue(i32 t) {
         item = io_get(NEXT, item);
         if (item != 0) { put(44); }
     }
-    put(125); put(125); line();
-    return dest;
+    put(125); put(125);
 }
 
 void sequenceLength(i32 base, i32 v) {
@@ -20914,9 +20943,13 @@ i32 irRecordLiteral(i32 t, i32 depth) {
     i32 offset = 0;
     while (name != 0) {
         i32 ty = valueType(name);
-        i32 v = irExpr(io_get(RIGHT,name),depth+1);
-        i32 address = irOffset(dst,offset);
-        irWriteCell(address,ty,v);
+        i32 root = io_get(RIGHT,name);
+        if (literalTable(root,ty)) {
+            irArrayInto(root,depth+1,irOffset(dst,offset));
+        } else {
+            i32 v = irExpr(root,depth+1);
+            irWriteCell(irOffset(dst,offset),ty,v);
+        }
         offset = offset + irCells(ty);
         name = io_get(LINK,name);
     }
@@ -20924,9 +20957,15 @@ i32 irRecordLiteral(i32 t, i32 depth) {
 }
 
 i32 irArrayLiteral(i32 t, i32 depth) {
+    i32 dst = irBuffer(valueType(t));
+    irArrayInto(t,depth,dst);
+    return dst;
+}
+
+void irArrayInto(i32 t, i32 depth, i32 dst) {
+    if (depth > 128) { reject(700,t); }
     i32 k = valueType(t);
     i32 ty = irItem(k);
-    i32 dst = irBuffer(k);
     // Whole-cell copies include the final short word. Initialize it
     // before writing its live bytes so its padding is deterministic.
     if (ty == U8 && arrayLength(k)%8 != 0) {
@@ -20944,7 +20983,6 @@ i32 irArrayLiteral(i32 t, i32 depth) {
         i = i+1;
         p = io_get(NEXT,p);
     }
-    return dst;
 }
 
 i32 irLength(i32 t, i32 depth) {
