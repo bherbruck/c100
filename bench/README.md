@@ -35,3 +35,10 @@ Run `python3 bench/pending.py` after `make` for the [pending edit benchmark](pen
 The benchmark checks that an active root pins its current generation,
 drains the old code and retries the edit. Native timings include compilation,
 linking and loading. Both engines check the result after publication.
+
+## Editing the compiler
+
+Run `python3 bench/seed.py --native-samples 10` for the [real C100 lexer edit](seed-results.md).
+The benchmark saves private copies, alternates the digit predicate, checks each return value
+and compares fresh evaluation, explicit live reload and automatic watch. See also the
+[C99 development build measurements](bootstrap.md).

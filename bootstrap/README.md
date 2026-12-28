@@ -19,6 +19,7 @@ Run `make` at the repository root. The build compiles the C99 core and a Linux h
 | `prove FILE [--strict] [--timeout MS] [--exhaustive FUNCTION] [--json]` | Check safety and contract obligations |
 | `fuzz FILE FUNCTION [--seed N] [--runs N] [--fuel N] [--save PATH] [--from PATH]` | Exercise a pure scalar function, report and shrink a failing input |
 | `replay FILE PATH` | Reproduce a saved witness against matching source |
+| `watch FILE [--native] [--call FUNCTION ARGS... \| --step FUNCTION]` | [Check and optionally call on save](../docs/live.md) |
 | `live FILE [--native]` | Start a versioned line-oriented session |
 | `test [FILE]` | Run the acceptance manifest or execute one file's main |
 | `fmt FILE` | Reindent lines using tokenized braces, preserving comments. Writes to stdout |
@@ -27,7 +28,7 @@ Run `make` at the repository root. The build compiles the C99 core and a Linux h
 | `search TEXT`, `describe ID`, `examples ID`, `capabilities` | [Discover installed public APIs](../docs/discovery.md) with optional `--target TRIPLE` and `--json` |
 | `lsp` and `mcp [ROOT]` | Start a stdio language server or read-only agent service |
 
-Imports map `a.b` to `a/b.c100` under the root file's directory. Use `--root DIR` with check, build, run, prove, index or live to set a different import root. Each module has one source. Imports that resolve outside that directory, name mismatches, cycles and duplicate qualifiers are rejected. Access public imports using the final module component.
+Imports map `a.b` to `a/b.c100` under the root file's directory. Use `--root DIR` with check, build, run, prove, index, watch or live to set a different import root. Each module has one source. Imports that resolve outside that directory, name mismatches, cycles and duplicate qualifiers are rejected. Access public imports using the final module component.
 
 The toolchain resolves `std.*` separately in `../std` relative to the stage-zero executable. Project files cannot replace those modules. The final component in `std.slice` can qualify calls such as `slice.is_empty(bytes)`. The type spelling `slice<u8>` is unchanged.
 

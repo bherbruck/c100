@@ -91,6 +91,8 @@ typedef struct {
     Module *modules;
     Diagnostic *diagnostics;
     unsigned errors, proof_reused, parsed_reused;
+    unsigned semantic_reused, semantic_checked;
+    struct Watch *watch; /* borrowed only during one watch compilation */
     Module *baseline; /* immutable, borrowed only while parsing live candidates */
     bool host; /* native build replaces bootstrap host stubs */
     bool failed; /* tool failure */

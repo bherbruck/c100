@@ -1,5 +1,18 @@
 # Live development and tools
 
+## Automatic updates
+
+```sh
+build/c100 watch examples/midpoint.c100 --call midpoint 40 44
+build/c100 watch compiler/seed.c100 --native --call digit 48
+```
+
+Each command stays in the foreground until interrupted. A Linux inotify queue tracks the entry file and its imports, including missing modules and editor replacements by rename. The subscription set follows the latest attempted compilation. Notifications may coalesce during a burst. There is no polling delay or persistent disk cache.
+
+The first JSON line describes publication. Each successful publication optionally runs a live `--call` or `--step` and prints a second line for its result. Put `--root DIR` and `--native` before the action. Without an action, only publication is reported. A failed candidate emits diagnostics and keeps the previous revision and step state. Fix the file to retry. Restart after intentional interface changes. A successful watch invocation updates the running session only. Use `build` to write an executable.
+
+## Explicit updates
+
 Start the session from the repository root.
 
 ```sh

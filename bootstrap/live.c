@@ -1,5 +1,6 @@
 #define _XOPEN_SOURCE 700
 #include "driver.h"
+#include "watch.h"
 #include <dlfcn.h>
 #include <inttypes.h>
 #include <limits.h>
@@ -253,7 +254,7 @@ static void respond(Snapshot *s, const char *err, Context *candidate) {
     puts("}");
 }
 
-static bool publish(Snapshot *current, Options o) {
+static bool publish(Snapshot *current, Options o, Watch *files) {
     if (current->run) {
         respond(current,"busy",NULL);
         return false;
@@ -267,9 +268,11 @@ static bool publish(Snapshot *current, Options o) {
     Snapshot next = {.rev=current->rev+1, .config=config};
     o.previous = current->p ? &current->ctx : NULL;
     o.cache = current->p;
+    next.ctx.watch = files;
     next.ctx.baseline = current->ctx.modules;
     next.p = compile(&next.ctx,&o,NULL);
     next.ctx.baseline = NULL;
+    next.ctx.watch = NULL;
     if (next.p) init_slots(&next);
     const char *err = NULL;
     if (!next.p) err = next.ctx.failed ? "tool failure" : "rejected";
@@ -386,7 +389,7 @@ static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
         char rev[32];
         snprintf(rev,sizeof(rev),"%u",s->rev);
         if (!arg || strcmp(arg,rev)) respond(s,"stale revision",NULL);
-        else publish(s,*o);
+        else publish(s,*o,NULL);
         return;
     }
     if (!strcmp(cmd,"poll") || !strcmp(cmd,"drain")) {
@@ -454,7 +457,7 @@ static void request(Snapshot *s, Options *o, char *line, uint64_t *state) {
 int live(Options *o) {
     Snapshot current = {0};
     uint64_t state = 0;
-    if (!publish(&current,*o)) return 1;
+    if (!publish(&current,*o,NULL)) return 1;
     char *line = NULL;
     size_t cap = 0;
     while (!fflush(stdout) && getline(&line,&cap,stdin) >= 0) {
@@ -464,4 +467,25 @@ int live(Options *o) {
     free(line);
     discard(&current);
     return ferror(stdin) || ferror(stdout) ? 2 : 0;
+}
+
+/* Recreate subscriptions with every candidate. A failed check retains the
+ * previous generation while the failed source graph remains watchable.
+ * Register before reads so an edit during compilation queues another pass. */
+int watch(Options *o, const char *action) {
+    Snapshot current = {0};
+    uint64_t state = 0;
+    Watch *files = watch_open();
+    if (!files) return 2;
+    do {
+        if (publish(&current,*o,files) && action) {
+            char *line = strdup(action);
+            if (!line) break;
+            request(&current,o,line,&state);
+            free(line);
+        }
+    } while (watch_wait(files));
+    watch_close(files);
+    discard(&current);
+    return 2;
 }

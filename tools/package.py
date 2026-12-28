@@ -17,7 +17,7 @@ def main():
     for directory in ("bootstrap", "compiler", "runtime", "tools", "spec", "std",
                       "docs", "bench", "examples", "tests"):
         files.extend(f for f in (ROOT/directory).rglob("*")
-                     if f.is_file() and f.suffix in {".c", ".h", ".c100", ".py", ".md", ".json"})
+                     if f.is_file() and f.suffix in {".c", ".h", ".sh", ".c100", ".py", ".md", ".json"})
     files.extend(BUILD / name for name in BINS)
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
         tmp = Path(folder)

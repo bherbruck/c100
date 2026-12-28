@@ -21,7 +21,7 @@ i32 main() {
 
 ## Try it
 
-Use Linux x86-64, Make and a C99 compiler. The native backend needs Clang with opaque-pointer LLVM IR support. Set `C100_CLANG` to an executable path if `clang` is absent from PATH. The build does no downloading. The tests, editor tools and packaging use Python 3.12 with its standard library.
+Use Linux x86-64 and a C99 compiler. Run `sh bootstrap/stage0.sh` in place of `make` for a clean source bootstrap without GNU Make or Python. GNU Make 4.2+ supports incremental C builds. The native backend needs Clang with opaque-pointer LLVM IR support. Set `C100_CLANG` to an executable path if `clang` is absent from PATH. The build does no downloading. The tests, editor tools and packaging use Python 3.12 with its standard library.
 
 ```sh
 make
@@ -47,10 +47,21 @@ The evaluation prints `42`. The interpreter and compiled program exit successful
 
 The reference run used GCC 14.2, Clang 19.1.7 and Python 3.12.14 on Debian 13. Keep the extracted directory layout together. The compiler finds its runtime objects beside its own executable. Finished ordinary programs run independently.
 
+## Edit the compiler
+
+Run the following command and save an edit to the body of `digit` in a working copy of the compiler source. The watcher checks the edit and calls the function again. Stop with Ctrl-C.
+
+```sh
+build/c100 watch compiler/seed.c100 --call digit 48
+```
+
+The initial result is 1. Changing the lower bound from 48 to 49 makes it 0. This exercises the lexer directly. See the [measured edit](bench/seed-results.md) and [tooling migration](docs/tooling.md).
+
 ## What is implemented
 
 | Area | Where to start |
 | --- | --- |
+| Tooling | [Addendum 002](spec/C100-Addendum-002.md) and [current status](docs/tooling.md) |
 | Addendum | [Revision 2](spec/C100-Addendum-001.md), [implemented and deferred features](docs/addendum-001.md) |
 | Language | [Draft reference](spec/language.md), [grammar](spec/grammar.md) and [checker decisions](docs/semantics.md) |
 | Execution | [Driver, IR, runtime and command reference](bootstrap/README.md), [trap codes](runtime/README.md) |

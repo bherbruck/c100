@@ -1,5 +1,6 @@
 #define _XOPEN_SOURCE 700
 #include "driver.h"
+#include "watch.h"
 #include "proof.h"
 #include <errno.h>
 #include <inttypes.h>
@@ -42,6 +43,7 @@ static char *library(Context *c, Span where, const char *name, const char *proje
     char *base = sibling(c,"../std");
     if (!base) { c->failed = true; return NULL; }
     char *file = module_path(c,base,name+4);
+    watch_file(c->watch,file);
     if (project && !access(project,F_OK) && !same_file(project,file)) {
         diagnose(c,where,"E0302","Project file shadows toolchain module %s",name);
         return NULL;
@@ -65,6 +67,7 @@ static void imports(Context *c, Module *m, const char *root, unsigned depth) {
             if (!(*tail)->symbols) diagnose(c, n->span, "E0303", "Import cycle through %s", n->name);
         } else {
             char *path = module_path(c,root,n->name);
+            watch_file(c->watch,path);
             if (!strncmp(n->name,"std.",4)) {
                 path = library(c,n->span,n->name,path);
                 if (!path) return;
@@ -87,6 +90,7 @@ static void imports(Context *c, Module *m, const char *root, unsigned depth) {
 
 Program *compile(Context *c, Options *o, FILE *report) {
     c->host = o->host != NULL;
+    watch_file(c->watch,o->file);
     Module *root = parse_module(c, load_source(c, o->file));
     if (!root) return NULL;
     c->modules = root;
@@ -163,6 +167,7 @@ static int usage(FILE *stream) {
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX] ...\n"
           "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
+          "       c100 watch FILE [--native] [--root DIR] [--call FUNCTION ARGS... | --step FUNCTION]\n"
           "       c100 run|ir|llvm|tokens|index|live FILE\n"
           "       c100 eval|fuzz FILE FUNCTION ... | replay FILE WITNESS\n"
           "       c100 search|describe|examples|capabilities ...\n"
@@ -180,8 +185,10 @@ static int driver(Context *c, int argc, char **argv) {
         EQS(cmd,"status") || EQS(cmd,"test")) return adapter(cmd, argc-2, argv+2);
     if (argc < 3) return usage(stderr);
     bool build = EQS(cmd,"build"), proof = EQS(cmd,"prove"), run = EQS(cmd,"run");
+    bool watching = EQS(cmd,"watch");
+    const char *action = NULL;
     bool eval = EQS(cmd,"eval"), fuzz = EQS(cmd,"fuzz") || EQS(cmd,"replay");
-    if (!build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
+    if (!watching && !build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
         !EQS(cmd,"index") && !EQS(cmd,"live") && !EQS(cmd,"ir") && !EQS(cmd,"llvm") && !EQS(cmd,"tokens")) return usage(stderr);
     Options o = {.file=argv[2], .opt="0", .timeout=-1};
     if (EQS(cmd,"index")) o.json = true;
@@ -219,7 +226,19 @@ static int driver(Context *c, int argc, char **argv) {
         else if (build && EQS(arg,"--host") && i+1<argc) o.host = argv[++i];
         else if (build && EQS(arg,"--freestanding")) o.core = true;
         else if (build && EQS(arg,"--shared")) o.shared = true;
-        else if (EQS(cmd,"live") && EQS(arg,"--native")) o.shared = true;
+        else if ((watching || EQS(cmd,"live")) && EQS(arg,"--native")) o.shared = true;
+        else if (watching && (EQS(arg,"--call") || EQS(arg,"--step")) && i+1<argc) {
+            if (argc-i>258 || (EQS(arg,"--step") && i+2!=argc)) return usage(stderr);
+            size_t size = 6;
+            for (int j=i+1; j<argc; ++j) {
+                if (!*argv[j] || strpbrk(argv[j]," \t\r\n")) return usage(stderr);
+                size += strlen(argv[j])+1;
+            }
+            char *line = arena_alloc(c,size);
+            strcpy(line,arg+2);
+            while (++i < argc) { strcat(line," "); strcat(line,argv[i]); }
+            action = line;
+        }
         else return usage(stderr);
     }
     if (build && (!o.output || !*o.output || (o.shared && o.host) || (o.core && (o.host || o.shared)) ||
@@ -227,6 +246,7 @@ static int driver(Context *c, int argc, char **argv) {
     if ((!async && (trace || hex)) || (!trace && configured)) return usage(stderr);
     if (async && (o.shared || o.core || o.host)) return usage(stderr);
     o.executable = !async && (run || (build && !o.shared && !o.core));
+    if (watching) return watch(&o,action);
     if (EQS(cmd,"live")) return live(&o);
     if (EQS(cmd,"tokens")) dump_tokens(c, load_source(c,o.file), stdout);
     else {

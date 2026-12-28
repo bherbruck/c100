@@ -1,30 +1,74 @@
 CC ?= cc
 CFLAGS ?= -O2 -g
 WARN = -std=c99 -Wall -Wextra -Wpedantic
-SOURCES = $(filter-out bootstrap/host.c,$(wildcard bootstrap/*.c))
-HEADERS = $(wildcard bootstrap/*.h runtime/*.h)
-RUNTIME = build/runtime.o build/host.o build/shared.o build/task.o
+SANFLAGS = -O1 -g -fno-omit-frame-pointer -fno-pie -fsanitize=address,undefined -fno-sanitize-recover=all
+SOURCES := $(filter-out bootstrap/host.c,$(wildcard bootstrap/*.c)) runtime/trap.c runtime/task.c
+OBJECTS := $(patsubst %.c,build/obj/%.o,$(SOURCES))
+SANOBJECTS := $(patsubst %.c,build/san/%.o,$(SOURCES))
+RUNTIME := build/runtime.o build/host.o build/shared.o build/task.o
 
-.PHONY: all clean test
+.SUFFIXES:
+.DELETE_ON_ERROR:
+.PHONY: all clean test FORCE
 all: build/c100
 
-build:
+build build/obj/bootstrap build/obj/runtime build/san/bootstrap build/san/runtime:
 	mkdir -p $@
 
-build/c100: $(SOURCES) $(HEADERS) $(RUNTIME) Makefile | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -DC100_INTERPRETER $(SOURCES) runtime/trap.c runtime/task.c $(LDFLAGS) -ldl -o $@
+# Make compares timestamps, so record the effective commands too. Keep the
+# old stamp when nothing changed. A source removal must still trigger a link.
+quote = '$(subst ','"'"',$(1))'
+COMPILE = $(CC) $(CPPFLAGS) $(CFLAGS) $(WARN)
+SANCOMPILE = $(CC) $(CPPFLAGS) $(WARN) $(SANFLAGS)
+DRIVER := $(shell command -v $(firstword $(CC)))
+LINK_INPUTS := $(LDFLAGS) $(SOURCES)
+ifneq ($(file <build/.compile),$(DRIVER) $(COMPILE))
+build/.compile: FORCE
+endif
+ifneq ($(file <build/.sancompile),$(DRIVER) $(SANCOMPILE))
+build/.sancompile: FORCE
+endif
+ifneq ($(file <build/.link),$(LINK_INPUTS))
+build/.link: FORCE
+endif
+build/.compile: $(DRIVER) | build
+	@printf '%s\n' $(call quote,$(DRIVER) $(COMPILE)) > $@
+build/.sancompile: $(DRIVER) | build
+	@printf '%s\n' $(call quote,$(DRIVER) $(SANCOMPILE)) > $@
+build/.link: | build
+	@printf '%s\n' $(call quote,$(LINK_INPUTS)) > $@
 
-build/runtime.o: runtime/trap.c runtime/runtime.h runtime/cast.h runtime/codes.h | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -fPIC -c $< -o $@
+# Every translation unit owns its object and dependency file. The interpreter,
+# sanitizer and native runtime variants have distinct preprocessor settings.
+$(OBJECTS): build/obj/%.o: %.c build/.compile Makefile | build/obj/bootstrap build/obj/runtime
+	$(COMPILE) -DC100_INTERPRETER -MMD -MP -c $< -o $@
 
-build/host.o: runtime/trap.c runtime/runtime.h runtime/cast.h runtime/codes.h | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -DC100_HOST -fPIC -c $< -o $@
+$(SANOBJECTS): build/san/%.o: %.c build/.sancompile Makefile | build/san/bootstrap build/san/runtime
+	$(SANCOMPILE) -DC100_INTERPRETER -MMD -MP -c $< -o $@
 
-build/shared.o: runtime/trap.c runtime/runtime.h runtime/cast.h runtime/codes.h | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -DC100_SHARED -fPIC -c $< -o $@
+build/host.o: runtime_define = -DC100_HOST
+build/shared.o: runtime_define = -DC100_SHARED
+$(RUNTIME): build/.compile Makefile | build
+build/runtime.o build/host.o build/shared.o: runtime/trap.c
+	$(COMPILE) $(runtime_define) -fPIC -MMD -MP -c $< -o $@
 
-build/task.o: runtime/task.c runtime/task.h runtime/runtime.h runtime/codes.h | build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -fPIC -c $< -o $@
+build/task.o: runtime/task.c
+	$(COMPILE) -fPIC -MMD -MP -c $< -o $@
+
+# Recover a missing dependency file by rebuilding its corresponding object.
+DEPS := $(OBJECTS:.o=.d) $(SANOBJECTS:.o=.d) $(RUNTIME:.o=.d)
+PRESENT := $(wildcard $(DEPS))
+MISSING := $(filter-out $(PRESENT),$(DEPS))
+$(MISSING:.d=.o): FORCE
+-include $(PRESENT)
+
+# The PIC runtime objects must be beside each compiler, but are only linked
+# into programs it generates.
+build/c100: $(OBJECTS) build/.link | $(RUNTIME)
+	$(CC) $(CFLAGS) $(OBJECTS) $(LDFLAGS) -ldl -o $@
+
+build/c100-sanitize: $(SANOBJECTS) build/.link | $(RUNTIME)
+	$(CC) $(SANFLAGS) -no-pie $(SANOBJECTS) $(LDFLAGS) -ldl -o $@
 
 TEST_CC ?= build/c100
 
@@ -35,6 +79,7 @@ test: all
 	python3 tools/test_syntax.py $(TEST_CC)
 	python3 tools/test_sema.py $(TEST_CC)
 	python3 tools/test_live.py $(TEST_CC)
+	python3 tools/test_watch.py $(TEST_CC)
 	python3 tools/test_abi.py $(TEST_CC)
 	python3 tools/test_service.py $(TEST_CC)
 	python3 tools/test_proof.py $(TEST_CC)
@@ -50,10 +95,7 @@ test: all
 	python3 tools/test_schedule.py $(TEST_CC)
 
 .PHONY: sanitize
-build/c100-sanitize: $(SOURCES) $(HEADERS) $(RUNTIME) Makefile | build
-	$(CC) $(CPPFLAGS) $(WARN) -O1 -g -fno-omit-frame-pointer -fno-pie -no-pie -fsanitize=address,undefined -fno-sanitize-recover=all -DC100_INTERPRETER $(SOURCES) runtime/trap.c runtime/task.c $(LDFLAGS) -ldl -o $@
-
-sanitize: build/c100-sanitize
+sanitize: all build/c100-sanitize
 	ASAN_OPTIONS=detect_leaks=1 $(MAKE) test TEST_CC=build/c100-sanitize
 
 clean:
@@ -72,6 +114,7 @@ bench: all
 
 .PHONY: ci
 ci:
+	python3 tools/test_stage0.py
 	$(MAKE) CFLAGS="-O2 -g -Werror" test
 	$(MAKE) sanitize
 	$(MAKE) dist

@@ -14,6 +14,7 @@ void index_module(Context *);
 Program *compile(Context *, Options *, FILE *report);
 int native(Context *, Program *, Options *);
 int live(Options *);
+int watch(Options *, const char *action);
 bool compatible(Context *a, Context *b);
 bool scalar(Type *, const char *, uint64_t *);
 Node *find_function(Context *, const char *);

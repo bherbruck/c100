@@ -1,0 +1,14 @@
+# Tooling migration
+
+[Addendum 002](../spec/C100-Addendum-002.md) defines the destination. The released tools currently mix C100, C99 and Python.
+
+| Task | Current implementation |
+| --- | --- |
+| Build the development compiler | [C99 source bootstrap](../bootstrap/stage0.sh) via POSIX shell and host C compiler, or a [per-file Make build](../bench/bootstrap.md) |
+| Edit a C100 function | [Live and watch](live.md) in the development compiler. [Measured compiler edit](../bench/seed-results.md) |
+| Check, interpret, verify, fuzz and emit LLVM | C99 development compiler with Clang for native compilation and linking |
+| Recompile the seed | [C100 compiler](../compiler/README.md), C host services and Clang. Python compares stages and runs the acceptance suite |
+| Editor, agent, format, documentation, discovery and schedule commands | Python adapters over the compiler's checked metadata and command protocols |
+| Test harnesses, benchmark reports and packaging | Python standard library |
+
+An installed compiler can already check, run, build and watch individual C100 programs without Make. Rebuilding the development compiler, testing the toolchain and producing a distribution have separate dependencies. The self-hosted seed supports a subset of stage zero.
