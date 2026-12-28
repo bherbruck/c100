@@ -122,8 +122,8 @@ expect 2 lock "$src" -o "$pin" --locked "$pin"
 expect 2 build "$src" --root 'local $src'
 expect 2 run "$src" --root ''
 expect 2 run "$src" --other
-# A failing optimizer and a successful one with no output both preserve
-# the existing executable. Shell builtins require no extra tool mounts.
+# Shell builtins cannot stand in for a trusted LLVM executable.
+# The host tests also cover failure and empty output after version checks.
 C100_OPT=false expect 2 build "$src" --root 'local $src' --opt 2 -o "$out"
 C100_OPT=true expect 2 build "$src" --root 'local $src' --opt 2 -o "$out"
 C100_LLC=false expect 2 build "$src" --root 'local $src' -o "$out"

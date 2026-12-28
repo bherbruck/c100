@@ -319,12 +319,14 @@ def exercise_optimizer(folder):
     command(*build, status=2, C100_LLC=str(backend))
     assert output.stat().st_ino == inode
     other = missing / "opt-19"
-    fake(other, ": > lowered", "17.0.1")
+    fake(other, ": > lowered", "0.0.1")
     assert b"mismatch" in command(*build, status=2, C100_LLC=str(backend)).stderr
     for version in ("19", "19.1.", "wrong", "19.1.7!"):
         fake(other, ": > lowered", version)
         command(*build, status=2, C100_LLC=str(backend))
-    for value in (str(opt), str(tools / "missing"), "true"):
+    empty = tools / "empty"
+    fake(empty, "exit 0")
+    for value in (str(opt), str(tools / "missing"), str(empty), "true"):
         command(*build, status=2, C100_OPT=value, C100_LLC=str(llc))
         assert not lower.exists() and output.stat().st_ino == inode
         assert output.read_bytes() == original

@@ -96,8 +96,6 @@ llvm_version() {
 pipeline() {
     resolve_llvm "${C100_LLC:-llc}"
     codegen=$resolved
-    llvm_version "$codegen"
-    llc_version=$version
     optimizer=
     opt_json=null
     passes=codegen
@@ -114,6 +112,10 @@ pipeline() {
         esac
         resolve_llvm "$candidate"
         optimizer=$resolved
+    fi
+    llvm_version "$codegen"
+    llc_version=$version
+    if [ -n "$optimizer" ]; then
         llvm_version "$optimizer"
         [ "$version" = "$llc_version" ] || fail "LLVM version mismatch (llc $llc_version, opt $version)"
         opt_json="\"$version\""
