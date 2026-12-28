@@ -322,10 +322,14 @@ escaping frame addresses, loops, captures, effects and other calls.
 [Regression tests](../tools/test_recursion.py) check selection, arithmetic
 traps, exact capacities, depth and output rollback.
 
-For recursive bodies up to 48 instructions and three self-call sites,
-the optimizer also inlines one level. Each copy tests the same remaining
-budget and carries the same trap locations. Its own recursive calls
-target the original body, bounding the expansion.
+For these recursive bodies the optimizer inlines one level at up to
+48 checked IR instructions and three self-call sites. Bodies of at most
+27 instructions with exactly two self-call sites can inline a second
+level. Seven copies fit the original expansion limit of 192 instructions.
+Each copy tests its own remaining budget and keeps the original trap
+locations. Calls from the deepest copy target the original body. See
+the [entry and recursion measurements](../bench/entry-cost.md) for
+code size, timing and the remaining fixed cost of tiny transforms.
 
 ## Compact byte staging
 

@@ -687,22 +687,24 @@ static void zero_local(Emitter *e, const Function *f) {
     line("  call void @llvm.memset.inline.p0.i64(ptr %%frame, i8 0, i64 %u, i1 false)\n",f->slots*8);
 }
 
-/* Peel a single level of small scalar calls. The clone contains the
- * identical guard and budget decrement. Its calls return to the original
- * function, bounding code growth even for nonterminating recursion. */
-static void recursive_body(Emitter *e, const Function *f, const Leaf *leaf, bool child, bool peel) {
+/* Every level executes the original instructions and tests its own
+ * logical frame budget. Only the last clone calls back into @rec. */
+static void recursive_body(Emitter *e, const Function *f, const Leaf *leaf,
+                           unsigned level, unsigned limit) {
+    static const char *const names[]={"rec","child","grandchild"};
+    const char *target=names[level<limit ? level+1 : 0];
     e->id=0;
     line("define internal fastcc i64 @%s%u(ptr %%m, i64 %%arg, i64 %%budget) %s\"no-builtins\" {\n"
          "  %%left = trunc i64 %%budget to i32\n"
          "  %%empty = icmp eq i32 %%left, 0\n"
-         "  %%next = sub i64 %%budget, 1\n",child?"child":"rec",f->id,child?"alwaysinline ":"");
+         "  %%next = sub i64 %%budget, 1\n",names[level],f->id,level?"alwaysinline ":"");
     zero_local(e,f);
     unsigned arg=ptr(e,1);
     line("  store i64 %%arg, ptr %%v%u\n  br label %%i0\n",arg);
     for (unsigned i=0; i<f->count; ++i) {
         line("i%u:\n",i);
         Ins x=f->code[i];
-        if (x.op==K_CALL) recursive_call(e,f,x,i,peel && !child ? "child" : "rec");
+        if (x.op==K_CALL) recursive_call(e,f,x,i,target);
         else if (x.op==K_RET && x.imm) {
             unsigned result=load(e,x.a);
             line("  ret i64 %%v%u\n",result);
@@ -918,10 +920,15 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
             if (local && leaf.recursive) {
                 unsigned calls=0;
                 for (unsigned i=0; i<f->count; ++i) calls+=f->code[i].op==K_CALL;
-                bool peel=f->count<=48 && calls<=3;
+                /* The one-level policy admits at most 48*(1+3) IR
+                 * instructions after expansion. Two binary levels cost
+                 * 1+2+4 copies. Keep them inside the same ceiling. */
+                unsigned levels=0;
+                if (f->count<=48 && calls<=3) levels=1;
+                if (calls==2 && f->count<=48*4/7) levels=2;
                 recursive_wrapper(e,f);
-                recursive_body(e,f,&leaf,false,peel);
-                if (peel) recursive_body(e,f,&leaf,true,peel);
+                for (unsigned level=0; level<=levels; ++level)
+                    recursive_body(e,f,&leaf,level,levels);
                 continue;
             }
             if (local) zero_local(e,f);
