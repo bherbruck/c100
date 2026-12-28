@@ -33,7 +33,7 @@ as large as the key, or the slice length. The caller must establish the
 ordering premise.
 
 [Stages 1–3](../compiler/README.md) can check and import `std.base64`, `std.channels`, `std.compress`, `std.core`, `std.csv`, `std.dns`, `std.fuzz`,
-`std.http`, `std.io`, `std.json`, `std.math`, `std.mem`, `std.net`, `std.position`, `std.proof`, `std.search`, `std.slice`, `std.test`, `std.text`, `std.url`, `std.utf8` and `std.ws` from the installed library. The self-hosted [task profile](../docs/seed-async.md)
+`std.http`, `std.io`, `std.json`, `std.math`, `std.mem`, `std.net`, `std.position`, `std.proof`, `std.real`, `std.search`, `std.slice`, `std.test`, `std.text`, `std.url`, `std.utf8` and `std.ws` from the installed library. The self-hosted [task profile](../docs/seed-async.md)
 also supports the asynchronous `std.async` and `std.stream` modules. See the [scanline
 example](../examples/seed_library.c100) for synchronous library calls.
 

@@ -46,8 +46,12 @@ def report(src,*args,**opts):
 def libraries(tmp):
     proof=tmp/'standalone.cert'
     checked=total=0
-    for src in sorted((ROOT/'std').glob('*.c100')):
+    sources=sorted((ROOT/'std').glob('*.c100'))
+    assert len(sources)==25 and ROOT/'std/real.c100' in sources
+    for src in sources:
         rows=report(src)
+        if src.name=='real.c100':
+            assert [(r['function'],r['certificate']) for r in rows]==[('sqrt','unsupported')]
         idx=request('index',src)
         names=[r['name'] for r in idx['symbols'] if r['kind']=='function'
                and r['declaration'] and r['file']==str(src)]
@@ -63,7 +67,7 @@ def libraries(tmp):
             else:
                 assert row['certificate']=='unsupported' and not proof.exists()
                 assert {k:v for k,v in row.items() if k not in ('start','end')}==single
-    assert (total,checked)==(162,42),(total,checked)
+    assert (total,checked)==(165,42),(total,checked)
     print(f'Coverage matched {total} library declarations and {checked} independent replays')
 
 

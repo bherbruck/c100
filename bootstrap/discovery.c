@@ -173,7 +173,7 @@ static bool collect(Catalogue *c, const char *name, bool library) {
     Program *program = compile(&unit,&options,NULL);
     bool ok = program!=NULL;
     if (!ok) print_diagnostics(&unit,false);
-    else if (c->core && library && !core_ops(program)) {
+    else if (c->core && (unit.uses_float || (library && !core_ops(program)))) {
         /* Native freestanding builds check the entire lowered unit, including
          * unused functions and imports. No export can bypass that gate. */
         context_free(&unit);

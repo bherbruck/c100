@@ -1400,6 +1400,8 @@ def discovery_commands(folder):
     assert compare("search", "STD") == hosted
     assert compare("search", "empty slice", "--target=x86_64-pc-linux-gnu") == hosted
     assert compare("describe", "std.math.midpoint") == hosted
+    assert compare("describe", "std.real.sqrt") == hosted
+    assert compare("examples", "std.real") == hosted
     assert compare("examples", "std.stream") == hosted
     assert compare("examples", "std.math.midpoint") == hosted
     assert compare("describe", 'unknown"\\\n', status=1) == hosted
@@ -1408,6 +1410,8 @@ def discovery_commands(folder):
     assert core != hosted and compare("search", "std", "--target=" + arm) == core
     assert compare("examples", "std.text", "--target", arm) == core
     assert compare("examples", "std.compress", "--target", arm) == core
+    assert compare("describe", "std.real.sqrt", "--target", arm, status=1) == core
+    assert compare("examples", "std.real", "--target", arm, status=1) == core
     assert compare("describe", "std.stream.read_message", "--target", arm, status=1) == core
     plain("describe", "std.test.first_mismatch")
     plain("examples", "std.math")
@@ -1427,13 +1431,18 @@ def discovery_commands(folder):
     samples = folder / "examples"
     extras = {
         std / "mixed.c100": ("module std.mixed; pub #effects(alloc) i32 broad(){return 2;}"
-                             "pub #pure i32 narrow(){return 1;}"),
+                             "pub #pure i32 narrow(){i32 f64=1;return f64;}"),
         std / "private_heap.c100": ("module std.private_heap; pub #pure i32 simple(){return 42;}"
                                     "i32 unused(){auto p=alloc(2);free(p);return 2;}"),
+        std / "private_float.c100": ("module std.private_float; pub #pure i32 simple(){return 42;}"
+                                     "f64 unused(f64 x){return x;}"),
+        std / "indirect_float.c100": ("module std.indirect_float; import std.private_float; "
+                                      "pub #pure i32 simple(){return 42;}"),
         std / "indirect.c100": ("module std.indirect; import std.stream; "
                                 "pub #pure i32 simple(){return 42;}"),
     }
     for name, suffix in {"ok": "", "async_job": "async i32 unused(){return 0;}",
+                         "float_job": "i32 unused(){auto x=1.0;return 0;}",
                          "arena_job": "i32 unused(){arena r{} return 0;}",
                          "duplicate_entry": "i32 bytes_main(slice<u8> b){return 1;}",
                          "wide": "i32 other(){return mixed.broad();}"}.items():
@@ -1443,11 +1452,12 @@ def discovery_commands(folder):
         assert not path.exists()
         path.write_text(source)
     hosted_data = json.loads(run("describe", "std.mixed.narrow", "--json").stdout)
-    assert hosted_data["indexRevision"] != hosted and len(hosted_data["examples"]) == 5
+    assert hosted_data["indexRevision"] != hosted and len(hosted_data["examples"]) == 6
     core_data = json.loads(run("search", "std", "--target", arm, "--json").stdout)
     rows = {row["id"]: row for row in core_data["matches"]}
     assert rows["std.mixed.narrow"]["examples"] == ["examples/ok.c100"]
-    assert not rows.keys() & {"std.mixed.broad", "std.private_heap.simple", "std.indirect.simple"}
+    assert not rows.keys() & {"std.mixed.broad", "std.private_heap.simple", "std.indirect.simple",
+                              "std.private_float.simple", "std.indirect_float.simple"}
     for path in extras:
         path.unlink()
     bad = samples / "zzz.c100"

@@ -1269,7 +1269,11 @@ i32 endAtDepth(i32 t, i32 depth) {
 // enter another module, whose imports and private types are independent.
 i32 resolveBase(i32 t, i32 scope, i32 depth) {
     if (kind(t) != ID) { return kind(t); }
-    if (kind(t+1) != 46 && floatName(t) != 0) { return floatName(t); }
+    if (kind(t+1) != 46 && floatName(t) != 0) {
+        // Only resolved type spellings count. A value can be named f64.
+        if (catalogueMode()) { set(VM_FRAME,0,1); }
+        return floatName(t);
+    }
     i32 k = io_get(TYPE_BINDING, t);
     if (k != 0) { return k; }
     i32 s = lookupIn(t, scope);
@@ -18081,7 +18085,9 @@ void catalogueRows() {
         if (word(root+1,115116100,0)!=1 || kind(root+2)!=46) { reject(303,root); }
         docName(root,46); irByte(0);
     }
-    bool core=true;
+    // docModule stores path identities from slot four. Slot zero flags
+    // a resolved float type anywhere in the checked graph.
+    bool core=io_get(VM_FRAME,0)==0;
     i32 entries=0;
     i32 n=1;
     while (n<=io_get(VM_ARG,0)) {
@@ -18094,6 +18100,7 @@ void catalogueRows() {
             // Only a checked allocation expression has an operand. The
             // same token in #effects(alloc) widens just the named export.
             if ((io_get(VM_SITE,i)!=0 && asyncDecl(i)) ||
+                kind(i)==DECIMAL || floatBuiltin(kind(i)) ||
                 (kind(i)==ALLOC && io_get(LEFT,i)!=0) || kind(i)==SCOPED ||
                 kind(i)==FREE || kind(i)==ARENA) { core=false; }
             i=i+1;
