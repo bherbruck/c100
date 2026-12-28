@@ -80,6 +80,31 @@ void rt_release(Machine *m, uint64_t mark) {
     while ((uintptr_t)m->region != mark) release(m, &m->region, m->region);
 }
 
+#include "strict.h"
+
+void rt_float_env(Machine *m, uint64_t s, uint64_t e) {
+    int error=strict_env();
+    if (error) rt_fail(m,error,s,e);
+}
+
+uint64_t rt_float_cast(Machine *m, unsigned from, unsigned to, uint64_t a,
+                       uint64_t s, uint64_t e) {
+    uint64_t bits;
+    int error=strict_cast(from,to,a,&bits);
+    if (error) rt_fail(m,error,s,e);
+    return bits;
+}
+
+#ifdef C100_INTERPRETER
+uint64_t rt_float(Machine *m, unsigned op, unsigned width, uint64_t a, uint64_t b,
+                  uint64_t c, uint64_t s, uint64_t e) {
+    uint64_t bits;
+    int error=strict_float(op,width,a,b,c,&bits);
+    if (error) rt_fail(m,error,s,e);
+    return bits;
+}
+#endif
+
 #include "cast.h"
 
 uint64_t rt_number(Machine *m, unsigned op, unsigned t, uint64_t a, uint64_t b,
