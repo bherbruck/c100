@@ -1,0 +1,46 @@
+module url_component;
+import std.http;
+import std.mem;
+import std.url;
+
+#terminates
+i32 component(slice<u8> raw) {
+    u8[7] decoded = [0, 0, 0, 0, 0, 0, 0];
+    match (url.percent_decode(raw, view_mut(decoded, 0, decoded.len))) {
+        Err(code) => { return 1; }
+        Ok(size) => { if (size != decoded.len) { return 2; } }
+    }
+
+    // The segment a%2Fb+c%20d contains an escaped slash and a literal plus.
+    auto bytes = view(decoded, 0, decoded.len);
+    u8[7] expected = [97, 47, 98, 43, 99, 32, 100];
+    if (!mem.equal(bytes, view(expected, 0, expected.len))) { return 3; }
+
+    // Encoding the segment again escapes the plus as well: a%2Fb%2Bc%20d.
+    u8[13] encoded = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    match (url.percent_encode(bytes, view_mut(encoded, 0, encoded.len))) {
+        Err(code) => { return 4; }
+        Ok(size) => { if (size != encoded.len) { return 5; } }
+    }
+    u8[13] canonical = [97, 37, 50, 70, 98, 37, 50, 66, 99, 37, 50, 48, 100];
+    if (!mem.equal(view(encoded, 0, encoded.len), view(canonical, 0, canonical.len))) { return 6; }
+    return 0;
+}
+
+#terminates
+i32 main() {
+    // GET /a%2Fb+c%20d HTTP/1.1 followed by CRLF.
+    u8[27] request = [71, 69, 84, 32, 47, 97, 37, 50, 70, 98, 43, 99, 37, 50,
+                      48, 100, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10];
+    auto bytes = view(request, 0, request.len);
+    match (http.read_request(bytes, 0, true)) {
+        Err(code) => { return 7; }
+        Ok(line) => {
+            // This fixture contains exactly one path segment and no query.
+            usize start = line.target_start;
+            usize end = line.target_end;
+            if (start >= end || end > bytes.len || bytes[start] != 47) { return 8; }
+            return component(view(bytes, start + 1, end));
+        }
+    }
+}

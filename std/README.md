@@ -1,6 +1,6 @@
 # C100 library
 
-The compiler ships these ordinary C100 sources with the toolchain. The twelve portable modules use no foreign calls, heap allocation or executor. The async `std.stream` module uses the hosted task runtime. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
+The compiler ships these ordinary C100 sources with the toolchain. The fourteen portable modules use no foreign calls, heap allocation or executor. The async `std.stream` module uses the hosted task runtime. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
 
 Run from the repository root.
 
@@ -30,6 +30,11 @@ message framing remain caller responsibilities.
 and returns typed errors for EOF, truncation, oversize and cancellation.
 It requires a hosted executor. Strict verification covers local safety.
 Suspension and completion depend on the input source.
+
+[std.url](../docs/url.md) percent-encodes or decodes individual URI
+components. Split a request target into components before decoding them.
+[std.base64](../docs/base64.md) converts to and from canonical padded
+Base64. Both libraries leave caller buffers unchanged on errors.
 
 ## Working with bytes
 

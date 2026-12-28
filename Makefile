@@ -121,6 +121,8 @@ test: all
 	python3 tools/test_stream.py $(TEST_CC)
 	python3 tools/test_http.py $(TEST_CC)
 	python3 tools/test_ws.py $(TEST_CC)
+	python3 tools/test_url.py $(TEST_CC)
+	python3 tools/test_base64.py $(TEST_CC)
 
 .PHONY: sanitize
 sanitize: all build/c100-sanitize
@@ -141,6 +143,7 @@ bootstrap: all
 	python3 tools/test_seed_wide.py
 	python3 tools/test_seed_modules.py
 	python3 tools/test_seed_enums.py
+	python3 tools/test_seed_structs.py
 
 .PHONY: dist bench
 dist: bootstrap

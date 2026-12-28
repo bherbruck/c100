@@ -38,17 +38,18 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 
 [seed.c100](seed.c100) is the complete self-hosted compiler source. The profile covers every feature used by that source.
 
-- Dotted module names, offline project imports and a required root `i32 main()`. A module can export functions, scalar constants, enums and type aliases with `pub`. Only the root entry starts the program.
+- Dotted module names, offline project imports and a required root `i32 main()`. A module can export functions, scalar constants, enums, structs and type aliases with `pub`. Only the root entry starts the program.
 - The scalar types `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize` and `bool` for constants, locals, parameters and return values. Top-level constants accept decimal or boolean literals and enum members. Only signed literals may have a leading minus.
 - Nominal enums, named scalar aliases, qualified members and equality tests.
+- Nominal structs with up to 64 scalar fields, ordered construction, field access and mutable assignment.
 - Named parameters, forward calls, mutual recursion and `void` functions.
-- Named thin function aliases with scalar parameters and a scalar or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
-- Initialized locals with explicit scalar types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
+- Named thin function aliases with scalar or struct parameters and a scalar, struct or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
+- Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<T>(x)` between any two supported integer types. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
 - Checked `#pure`, `#noalloc` and `#noblock` promises on functions, including mutually recursive functions.
-- Executable `#requires` and `#ensures` clauses on scalar and void functions. The seed checks predicates at runtime. Use stage 0 for static verification.
+- Executable `#requires` and `#ensures` clauses on functions. The seed checks predicates at runtime. Use stage 0 for static verification.
 - Arithmetic and ordering on matching integers, equality on matching scalars, and boolean logic with short-circuit evaluation. A typed arithmetic peer or the enclosing declaration, argument or return type selects literal width. Unconstrained integers default to `i32`.
-- The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including standard-library imports, records, ownership, live edits and proofs.
+- The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including standard-library imports, nested records, ownership, live edits and proofs.
 
 For example, both sides of this comparison use `u32`. The leading decimal literal receives its width from the parameter.
 
@@ -170,6 +171,47 @@ uses the `Phase` enum to select each pass over the modules.
     build/stage2 build examples/seed_enums.c100 -o build/seed-enums
     build/seed-enums
 
+## Structs with scalar fields
+
+Each `struct` declaration creates a distinct type. Write every initializer
+with its field name and in declaration order. The compiler evaluates them
+once, from left to right. Fields can hold integers, booleans and enums,
+including aliases of those types. The compiler accepts an empty record.
+
+Structs are copied by value in assignments, function calls and returns.
+A writable local or parameter allows assignment to one field at a time.
+The following program returns 42 and verifies that updating a parameter
+preserves the original record.
+
+```c
+module scores;
+struct Score { i32 value; bool active; };
+#pure Score increase(Score s) {
+    if (s.active) { s.value = s.value + 1; }
+    return s;
+}
+i32 main() {
+    const auto first = Score{value: 41, active: true};
+    auto second = increase(first);
+    #check(first.value == 41);
+    return second.value;
+}
+```
+
+The [struct example](../examples/seed_structs.c100) also uses enum fields
+and a callback. The compiler itself passes a `ModulePath` record between
+the import parser and loader. A `pub struct` can be constructed by importers
+using the module qualifier, for example `scores.Score{value: 1, active: true}`.
+
+    build/stage2 build examples/seed_structs.c100 -o build/seed-structs
+    build/seed-structs
+
+Compare individual fields in ordinary expressions or `#check`. Record
+equality, top-level record constants and field selection in `#requires`
+or `#ensures` are rejected. Stages 1–3 also reject nested record fields,
+callback fields and records with more than 64 fields. Use stage zero for
+those storage layouts.
+
 ## Offline project imports
 
 The compiler looks for `import numbers.step;` at `numbers/step.c100`
@@ -280,13 +322,15 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_wide.py
     python3 tools/test_seed_modules.py
     python3 tools/test_seed_enums.py
+    python3 tools/test_seed_structs.py
     python3 tools/test_seed_sanitize.py
 
 ## Implementation limits
 
 The scanner validates UTF-8 and records byte spans in indexed buffers. The
-parser collects enum and alias names, resolves aliases, collects ordinary
-declarations and finally checks bodies and contracts. It resolves names, tracks fallthrough and builds each
+parser collects type names, resolves struct layouts and aliases, collects
+ordinary declarations and finally checks bodies and contracts. It resolves
+names, tracks fallthrough and builds each
 expression in token-indexed buffers. It propagates operand types before
 emitting typed temporaries and branches in C. The seed accumulates decimal
 magnitudes in `u64`, checking each digit before multiplication. It emits
@@ -302,8 +346,11 @@ path and 2 MiB of source bytes across the project. The token budget is
 262,141 slots, including one separator between files. Relative import
 paths may use at most 4,095 bytes including the `.c100` extension. The
 compiler limits unresolved alias chains to 128, combined block and
-expression recursion to 128, parameters
-to 64 and expression temporaries to 1,024 per function. It reports the first error using byte offsets. Integer overloads, inferred function signatures, rich diagnostics and library-only builds are outside this profile.
+expression recursion to 128 and parameters to 64. The 1,024 temporary
+slots per function charge one slot per expression temporary plus one for
+each copied record field. The compiler reports the first error using byte
+offsets. Integer overloads, inferred function signatures, rich diagnostics
+and library-only builds are outside this profile.
 
 ## Host boundary
 

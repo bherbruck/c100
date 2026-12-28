@@ -1,0 +1,102 @@
+module std.url;
+
+pub enum UrlError { OutputTooSmall, TruncatedEscape, InvalidEscape };
+
+// Encode one URI component, keeping only RFC 3986 unreserved bytes.
+// Return the number of bytes written. Errors leave the destination intact.
+pub #effects(external) #terminates
+Result<usize, UrlError> percent_encode(slice<u8> input, slice_mut<u8> output) {
+    u8[16] hex = [48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 65, 66, 67, 68, 69, 70];
+    usize written = 0;
+    usize pass = 0;
+    // First establish the whole component fits, then repeat with stores.
+    while (pass < 2)
+        #invariant(pass <= 2)
+        #decreases(2 - pass)
+    {
+        written = 0;
+        usize i = 0;
+        while (i < input.len)
+            #invariant(i <= input.len && written <= output.len)
+            #decreases(input.len - i)
+        {
+            u8 c = input[i];
+            i = i + 1;
+            if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+                || c == 45 || c == 46 || c == 95 || c == 126) {
+                if (written >= output.len) { return Err(UrlError.OutputTooSmall); }
+                if (pass == 1) { output[written] = c; }
+                written = written + 1;
+                continue;
+            }
+            if (output.len - written < 3) { return Err(UrlError.OutputTooSmall); }
+            if (pass == 1) {
+                output[written] = 37;
+                output[written + 1] = hex[cast<usize>((c / 16) % 16)];
+                output[written + 2] = hex[cast<usize>(c % 16)];
+            }
+            written = written + 3;
+        }
+        pass = pass + 1;
+    }
+    return Ok(written);
+}
+
+// Decode percent escapes once. A plus sign remains a plus sign.
+// Return the number of bytes written. Errors leave the destination intact.
+pub #effects(external) #terminates
+Result<usize, UrlError> percent_decode(slice<u8> input, slice_mut<u8> output) {
+    usize written = 0;
+    usize pass = 0;
+    while (pass < 2)
+        #invariant(pass <= 2)
+        #decreases(2 - pass)
+    {
+        written = 0;
+        usize i = 0;
+        while (i < input.len)
+            #invariant(written <= i && i <= input.len)
+            #decreases(input.len - i)
+        {
+            u8 c = input[i];
+            if (c != 37) {
+                if (pass == 1) {
+                    if (written >= output.len) { return Err(UrlError.OutputTooSmall); }
+                    output[written] = c;
+                }
+                written = written + 1;
+                i = i + 1;
+                continue;
+            }
+            if (input.len - i < 3) { return Err(UrlError.TruncatedEscape); }
+            u8[2] digits = [input[i + 1], input[i + 2]];
+            usize j = 0;
+            while (j < 2)
+                #invariant(j <= 2)
+                #decreases(2 - j)
+            {
+                u8 d = digits[j];
+                if (d >= 97 && d <= 102) { d = d - 32; }
+                if (d >= 65 && d <= 70) {
+                    digits[j] = d - 55;
+                } else {
+                    if (d < 48 || d > 57) { return Err(UrlError.InvalidEscape); }
+                    digits[j] = d - 48;
+                }
+                j = j + 1;
+            }
+            u16 value = cast<u16>(digits[0]) * 16 + cast<u16>(digits[1]);
+            if (value > 255) { return Err(UrlError.InvalidEscape); }
+            i = i + 3;
+            if (pass == 1) {
+                if (written >= output.len) { return Err(UrlError.OutputTooSmall); }
+                output[written] = cast<u8>(value);
+            }
+            written = written + 1;
+        }
+        // Report malformed input before checking the requested capacity.
+        if (written > output.len) { return Err(UrlError.OutputTooSmall); }
+        pass = pass + 1;
+    }
+    return Ok(written);
+}

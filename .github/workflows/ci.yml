@@ -56,6 +56,10 @@ jobs:
           build/c100 run examples/json_members.c100
           build/stage3 build examples/seed_enums.c100 -o build/seed-enums
           build/seed-enums
+          build/stage3 build examples/seed_structs.c100 -o build/seed-structs
+          build/seed-structs
+          build/c100 run examples/base64.c100
+          build/c100 run examples/url.c100
           build/stage3 check tools/rebuild.c100 --json
           build/stage3 build examples/callback.c100 -o build/seed-callback
           result=0

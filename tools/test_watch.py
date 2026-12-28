@@ -37,18 +37,18 @@ def replace(path, text):
 def lexer(src):
     src.write_text(SEED)
     with watching(src, "--call", "digit", "48") as (read, quiet):
-        read(1)
+        total = read(1)["semantic_checked"]
         read(1, value=1)
         src.with_suffix(".bak").write_text("unrelated")
         assert quiet()
         replace(src, SEED.replace("48 <= c", "49 <= c"))
-        update = read(2)
-        assert update["syntax_reused"] and update["reused"]
+        update = read(2, semantic_checked=1, semantic_reused=total-1, reused=total-1)
+        assert update["syntax_reused"]
         read(2, value=0)
         src.write_text("/*")
         assert read(2, False)["diagnostics"]
         replace(src, SEED)
-        read(3)
+        read(3, semantic_checked=1, semantic_reused=total-1)
         read(3, value=1)
         assert quiet()
 
@@ -65,7 +65,7 @@ def imports(src, native):
         dep.parent.mkdir()
         read(0, False)
         dep.write_text(body)
-        read(1)
+        total = read(1)["semantic_checked"]
         read(1, value=1)
         replace(dep, body.replace("+1", "+4"))
         read(2)

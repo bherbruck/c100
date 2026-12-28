@@ -187,6 +187,103 @@ def generic_edits(src, generic, native):
         assert query("call answer")["value"] == 10
 
 
+def enum_edits(src, native):
+    dependency = src.with_name("palette.c100")
+    colors = """module palette;
+pub enum Color { Light, Dark };
+pub type Tone = Color;
+pub const Tone BASE=Color.Light;
+pub #pure Tone select(Tone first) {return first;}
+"""
+    dependency.write_text(colors)
+    source = """module root;
+import palette;
+enum Color { Light, Dark };
+type Shade = palette.Tone;
+#pure bool local(Color c) {return c==Color.Dark;}
+#pure bool check_color(Shade c) {
+    auto value = palette.select(c);
+    Shade other=palette.BASE;
+    other=Shade.Dark;
+    return value==other && value!=palette.Color.Light;
+}
+i32 answer() {
+    if(local(Color.Dark) && check_color(palette.Tone.Dark)){return 42;}
+    return 0;
+}
+i32 bump(){return 0;}
+"""
+    with session(src, source, 5, native) as (query, reload):
+        for i in range(8):
+            current = "/* 🔴 */\n" * i + source.replace("bump(){return 0", f"bump(){{return {1+i}")
+            counts(reload(1+i, current), 4, 1)
+            assert query("call answer")["value"] == 42
+        # Identical spelling and representation cannot hide a nominal change.
+        result = reload(9, current.replace("local(Color.Dark)", "local(Shade.Dark)"))
+        assert result["diagnostics"][0]["code"] == "E0400", result
+        dependency.write_text(colors.replace("Light, Dark", "Light, Dim"))
+        assert not reload(9, current)["ok"]
+        assert query("call answer")["value"] == 42
+        dependency.write_text(colors.replace("return first", "return Color.Light"))
+        counts(reload(9, current), 4, 1)
+        assert query("call answer")["value"] == 0
+        dependency.write_text(colors.replace("select(Tone", "select(/* hue */ Tone"))
+        counts(reload(10, current), 3, 2)
+        assert query("call answer")["value"] == 42
+        dependency.write_text(colors.replace("Light, Dark", "Light, /* order */ Dark"))
+        counts(reload(11, current), 0, 5)
+        assert query("call answer")["value"] == 42
+
+
+def record_edits(src, native):
+    dependency = src.with_name("records.c100")
+    library = """module records;
+pub enum State { Ready, Done };
+pub struct Row { i32 n; State state; };
+pub #pure Row finish(Row r) {r.state=State.Done; return r;}
+"""
+    dependency.write_text(library)
+    source = """module root;
+import records;
+type Item=records.Row;
+type Transform=fn(Item r)->Item #pure;
+#pure Item invoke(Transform f, Item item){return f(item);}
+#effects(alloc,external) Item inc(Item x){x.n=x.n+1;return x;}
+#pure Item row() {
+    auto r=Item{n:39,state:records.State.Ready};
+    r.n=r.n+1;
+    return invoke(records.finish,invoke(inc,r));
+}
+i32 answer(){
+    Item item=row();
+    if(item.state==records.State.Done){return row().n+1;}
+    return 0;
+}
+"""
+    with session(src, source, 5, native) as (query, reload):
+        for i in range(4):
+            current = ("/* offset */\n"*i) + source.replace("n+1;return x",f"n+{i+1};return x")
+            counts(reload(1+i, current), 4 if i else 5, 1 if i else 0)
+            assert query("call answer")["value"] == 42+i
+        # Changing a body can invalidate a previously successful conversion
+        # even with byte-identical headers. Check the error span on new text.
+        counts(reload(5, current+"\n"), 5, 0)
+        bad = current.replace("x.n=x.n+4", "free(alloc(3));x.n=x.n+4")
+        err = reload(6, bad)
+        assert err["diagnostics"][0]["code"] == "E0600", err
+        assert query("call answer")["value"] == 45
+        # Header changes invalidate the user of a passed function too.
+        adjusted = current.replace("inc(Item x)", "inc(/* row */ Item x)")
+        counts(reload(6, adjusted), 3, 2)
+        assert not reload(7, adjusted.replace("inc(/* row */ Item x)", "inc(i32 x)"))["ok"]
+        dependency.write_text(library.replace("i32 n;", "i32 other;"))
+        assert not reload(7, adjusted)["ok"]
+        assert query("call answer")["value"] == 45
+        dependency.write_text(library.replace("i32 n;", "i32 /* field */ n;"))
+        counts(reload(7, adjusted), 0, 5)
+        assert query("call answer")["value"] == 45
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="semantic-cache-") as tmp:
         src = Path(tmp) / "edit.c100"
@@ -194,6 +291,10 @@ def main():
         scalar_edits(src, True)
         imported(src)
         fallback(src)
+        enum_edits(src, False)
+        enum_edits(src, True)
+        record_edits(src, False)
+        record_edits(src, True)
     print("Semantic reuse, effect propagation, fresh diagnostics, offsets and conservative fallback passed")
 
 

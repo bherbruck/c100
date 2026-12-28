@@ -1231,22 +1231,57 @@ static void effects(Checker *c) {
         if (p->source->inferred & ~p->required) FAIL(p->at,"E0600","Incompatible function effects");
 }
 
-/* The scalar subset in semantic_cache.c needs only literal values and
- * interned types from the accepted body. Rebind every reference in the new
- * scope, keep the parser's new spans, and reconstruct all direct-call edges.
- * Nothing from the previous arena survives publication. */
+/* Never copy arena-owned types from the accepted body. Rebind every
+ * reference in the new scope, keep the parser's new spans and reconstruct
+ * both effect edges and callback conversions. */
 static void replay_body(Checker *c, Node *n, const Node *prior) {
     Symbol *saved = c->locals;
     for (; n; n=n->next,prior=prior->next) {
-        n->type = prior->type;
+        if (n->kind == N_CALL) {
+            /* Rebuild signature comparisons, effect constraints and
+             * diagnostics for any function-to-slot conversions. */
+            Node *arg = prior->args;
+            while (arg && arg->type->kind != TY_FN) arg = arg->next;
+            if (arg) {
+                expr(c,n,NULL);
+                continue;
+            }
+        }
+        /* Nominal type identity is specific to the candidate. Recover it
+         * from a new binding, the new callee or the replayed initializer. */
+        bool nominal = prior->type &&
+                       (prior->type->kind == TY_ENUM || prior->type->kind == TY_STRUCT);
+        n->type = nominal ? NULL : prior->type;
         n->value = prior->value;
         if (n->type_ref) resolve(c,n->type_ref);
+        if (n->kind == N_RECORD) {
+            n->binding = named(c,n);
+            n->type = n->binding->type;
+            Node *field = n->type->decl->params;
+            const Node *init = prior->args;
+            EACH(a,n->args) {
+                a->binding = field;
+                replay_body(c,a->left,init->left);
+                a->type = a->left->type;
+                field = field->next;
+                init = init->next;
+            }
+            continue;
+        }
+        if (n->kind == N_DOT && prior->binding->kind == N_FIELD) {
+            replay_body(c,n->left,prior->left);
+            n->binding = member(c,n,n->left->type);
+            n->type = n->binding->type;
+            continue;
+        }
         if (n->kind == N_ID || n->kind == N_DOT) {
-            n->binding = n->kind == N_ID ? named(c,n) : qualified_expr(c,n);
+            if (nominal) n->type = expr(c,n,NULL);
+            else n->binding = n->kind == N_ID ? named(c,n) : qualified_expr(c,n);
             continue;
         }
         if (n->kind == N_CALL) {
-            expr(c,n->left,NULL);
+            Type *callee = expr(c,n->left,NULL);
+            if (nominal) n->type = callee->elem;
             if (n->args) replay_body(c,n->args,prior->args);
             execution(c,n->left);
             continue;
@@ -1256,7 +1291,10 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
         if (n->body) replay_body(c,n->body,prior->body);
         if (n->other) replay_body(c,n->other,prior->other);
         if (n->clauses) replay_body(c,n->clauses,prior->clauses);
-        if (n->kind == N_LOCAL) push(c,&c->locals,n);
+        if (n->kind == N_LOCAL) {
+            if (nominal) n->type = n->left->type;
+            push(c,&c->locals,n);
+        }
     }
     c->locals = saved;
 }

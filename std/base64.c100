@@ -1,0 +1,190 @@
+module std.base64;
+
+pub enum Base64Error {
+    LengthOverflow, InvalidLength, InvalidByte, InvalidPadding,
+    NonCanonical, OutputTooSmall
+};
+
+// usize is 64 bits on the current target.
+const usize MAX_SIZE = 18446744073709551615;
+
+#pure #terminates
+Result<usize, Base64Error> doubled(usize n) {
+    if (n > MAX_SIZE - n) { return Err(Base64Error.LengthOverflow); }
+    return Ok(n + n);
+}
+
+// Return the required number of ASCII bytes, including padding.
+pub #pure #terminates
+Result<usize, Base64Error> encoded_length(usize length) {
+    if (length < 1) { return Ok(0); }
+    // Round up without first adding two to a possibly maximal length.
+    usize last = (length - 1) / 3;
+    if (last >= MAX_SIZE) { return Err(Base64Error.LengthOverflow); }
+    usize half = doubled(last + 1)?;
+    return doubled(half);
+}
+
+// RFC 4648 section 4. The final alphabet entries are plus and slash.
+#pure #terminates
+u8 symbol(u8 index) {
+    if (index < 26) { return 65 + index; }
+    if (index < 52) { return 71 + index; }
+    if (index < 62) { return index - 4; }
+    if (index == 62) { return 43; }
+    return 47;
+}
+
+#pure #terminates
+Result<u8, Base64Error> sextet(u8 c) {
+    if (c >= 65 && c <= 90) { return Ok(c - 65); }
+    if (c >= 97 && c <= 122) { return Ok(c - 71); }
+    if (c >= 48 && c <= 57) { return Ok(c + 4); }
+    if (c == 43) { return Ok(62); }
+    if (c == 47) { return Ok(63); }
+    if (c == 61) { return Err(Base64Error.InvalidPadding); }
+    return Err(Base64Error.InvalidByte);
+}
+
+struct Quartet {
+    u8 a;
+    u8 b;
+    u8 c;
+    u8 d;
+    usize consumed;
+};
+
+// Missing input bytes are zero, so the unused bits are always zero.
+#pure #terminates
+Quartet pack(u8 a, u8 b, u8 c, usize size) {
+    u32 high = cast<u32>(a) * 256 + cast<u32>(b);
+    u32 word = high * 256 + cast<u32>(c);
+    u8 first = symbol(cast<u8>((word / 262144) % 64));
+    u8 second = symbol(cast<u8>((word / 4096) % 64));
+    u8 third = 61;
+    u8 fourth = 61;
+    if (size >= 2) { third = symbol(cast<u8>((word / 64) % 64)); }
+    if (size == 3) { fourth = symbol(cast<u8>(word % 64)); }
+    return Quartet{a: first, b: second, c: third, d: fourth, consumed: size};
+}
+
+#pure #terminates
+Quartet read_bytes(slice<u8> bytes, usize at)
+    #requires(at < bytes.len)
+{
+    u8 a = bytes[at];
+    if (bytes.len - at < 2) { return pack(a, 0, 0, 1); }
+    u8 b = bytes[at + 1];
+    if (bytes.len - at < 3) { return pack(a, b, 0, 2); }
+    return pack(a, b, bytes[at + 2], 3);
+}
+
+// Encode to standard padded Base64. Do not insert line breaks or a terminator.
+pub #effects(external_write) #noalloc #noblock #terminates
+Result<usize, Base64Error> encode(slice<u8> bytes, slice_mut<u8> out) {
+    usize size = encoded_length(bytes.len)?;
+    if (size > out.len) { return Err(Base64Error.OutputTooSmall); }
+    usize i = 0;
+    usize pos = 0;
+    while (i < bytes.len)
+        #invariant(i <= bytes.len && pos <= out.len)
+        #decreases(bytes.len - i)
+    {
+        Quartet group = read_bytes(bytes, i);
+        usize count = group.consumed;
+        if (count < 1 || count > bytes.len - i) { return Err(Base64Error.InvalidLength); }
+        if (out.len - pos < 4) { return Err(Base64Error.OutputTooSmall); }
+        out[pos] = group.a;
+        out[pos + 1] = group.b;
+        out[pos + 2] = group.c;
+        out[pos + 3] = group.d;
+        i = i + count;
+        pos = pos + 4;
+    }
+    return Ok(pos);
+}
+
+struct Triple {
+    u8 a;
+    u8 b;
+    u8 c;
+    usize size;
+};
+
+#pure #terminates
+Triple unpack(u8 a, u8 b, u8 c, u8 d, usize size) {
+    u32 high = cast<u32>(a) * 64 + cast<u32>(b);
+    u32 word = (high * 64 + cast<u32>(c)) * 64 + cast<u32>(d);
+    return Triple{a: cast<u8>((word / 65536) % 256), b: cast<u8>((word / 256) % 256),
+        c: cast<u8>(word % 256), size: size};
+}
+
+// Only the last group may use padding. One output byte leaves four
+// unused bits in the second symbol. Two leave two in the third.
+#pure #terminates
+Result<Triple, Base64Error> read_group(slice<u8> text, usize at) {
+    if (at > text.len || text.len - at < 4) { return Err(Base64Error.InvalidLength); }
+    u8 a = sextet(text[at])?;
+    u8 b = sextet(text[at + 1])?;
+    u8 third = text[at + 2];
+    u8 fourth = text[at + 3];
+    if (third == 61) {
+        if (text.len - at != 4 || fourth != 61) { return Err(Base64Error.InvalidPadding); }
+        if (b % 16 != 0) { return Err(Base64Error.NonCanonical); }
+        return Ok(unpack(a, b, 0, 0, 1));
+    }
+    u8 c = sextet(third)?;
+    if (fourth == 61) {
+        if (text.len - at != 4) { return Err(Base64Error.InvalidPadding); }
+        if (c % 4 != 0) { return Err(Base64Error.NonCanonical); }
+        return Ok(unpack(a, b, c, 0, 2));
+    }
+    u8 d = sextet(fourth)?;
+    return Ok(unpack(a, b, c, d, 3));
+}
+
+// Validate the full encoded input and return the exact decoded byte count.
+pub #pure #terminates
+Result<usize, Base64Error> decoded_length(slice<u8> text) {
+    if (text.len % 4 != 0) { return Err(Base64Error.InvalidLength); }
+    usize i = 0;
+    usize length = 0;
+    while (i < text.len)
+        #invariant(length <= i && i <= text.len)
+        #decreases(text.len - i)
+    {
+        if (text.len - i < 4) { return Err(Base64Error.InvalidLength); }
+        Triple group = read_group(text, i)?;
+        usize width = group.size;
+        if (width > 3) { return Err(Base64Error.InvalidLength); }
+        length = length + width;
+        i = i + 4;
+    }
+    return Ok(length);
+}
+
+// Decode canonical Base64. Validate the entire spelling and output capacity
+// before storing a byte. A malformed suffix takes priority over a short buffer.
+pub #effects(external_write) #noalloc #noblock #terminates
+Result<usize, Base64Error> decode(slice<u8> text, slice_mut<u8> out) {
+    usize size = decoded_length(text)?;
+    if (size > out.len) { return Err(Base64Error.OutputTooSmall); }
+    usize i = 0;
+    usize pos = 0;
+    while (i < text.len)
+        #invariant(i <= text.len && pos <= out.len)
+        #decreases(text.len - i)
+    {
+        if (text.len - i < 4) { return Err(Base64Error.InvalidLength); }
+        Triple group = read_group(text, i)?;
+        usize width = group.size;
+        if (width < 1 || width > 3) { return Err(Base64Error.InvalidLength); }
+        if (width > out.len - pos) { return Err(Base64Error.OutputTooSmall); }
+        out[pos] = group.a;
+        if (width >= 2) { out[pos + 1] = group.b; }
+        if (width == 3) { out[pos + 2] = group.c; }
+        i = i + 4;
+        pos = pos + width;
+    }
+    return Ok(pos);
+}

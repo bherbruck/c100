@@ -102,9 +102,12 @@ const i32 IMPORT = 292;
 const i32 PUB = 293;
 const i32 ENUM = 294;
 const i32 MEMBER = 295;
+const i32 STRUCT = 296;
+const i32 RECORD = 297;
 // Nominal IDs sit above every lexer code. The declaring token uniquely
 // identifies an enum even when another module uses the same spelling.
 const i32 ENUM_BASE = 1000000;
+const i32 STRUCT_BASE = 2000000;
 const i32 OR = 124124;
 const i32 AND = 38038;
 const i32 EQ = 61061;
@@ -163,7 +166,7 @@ i32 keyword(i32 t) {
     if (word(t, /* import */ 105109112, 111114116) == 1) { return IMPORT; }
     if (word(t, /* pub */ 112117098, 0) == 1) { return PUB; }
     if (word(t, /* type */ 116121112, 101000000) == 1) { return TYPE; }
-    if (word(t, /* struct */ 115116114, 117099116) == 1) { return UNSUPPORTED; }
+    if (word(t, /* struct */ 115116114, 117099116) == 1) { return STRUCT; }
     if (word(t, /* enum */ 101110117, 109000000) == 1) { return ENUM; }
     if (word(t, /* mut */ 109117116, 0) == 1) { return UNSUPPORTED; }
     if (word(t, /* own */ 111119110, 0) == 1) { return UNSUPPORTED; }
@@ -498,7 +501,8 @@ i32 declaredBound(i32 s) { return io_get(SYMBOL, s - 1); }
 i32 inferredBound(i32 s) { return io_get(VALUE, s - 1); }
 bool alias(i32 s) { return kind(s - 1) == TYPE; }
 
-#pure bool enumType(i32 k) { return k >= ENUM_BASE; }
+#pure bool enumType(i32 k) { return k >= ENUM_BASE && k < STRUCT_BASE; }
+#pure bool recordType(i32 k) { return k >= STRUCT_BASE; }
 
 i32 typeEnd(i32 t) {
     if (kind(t) == ID && kind(t + 1) == 46 && kind(t + 2) == ID) { return t + 2; }
@@ -519,7 +523,7 @@ i32 resolveType(i32 t, i32 scope, i32 depth) {
         if (s == 0 || io_get(PUBLIC, s) == 0) { fail(301, start(t), finish(last)); }
     }
     if (s == 0) { reject(301, t); }
-    if (!alias(s) && kind(s - 1) != ENUM) { fail(400, start(t), finish(last)); }
+    if (!alias(s) && kind(s - 1) != ENUM && kind(s - 1) != STRUCT) { fail(400, start(t), finish(last)); }
     k = io_get(TYPE_BINDING, s);
     if (k == 0) {
         // Only simple aliases need expansion. The declaration's arity
@@ -744,10 +748,11 @@ type TypeTest = fn(i32) -> bool #pure;
 }
 
 #pure bool scalar(i32 k) { return integerWidth(k) != 0 || k == BOOL || enumType(k); }
-#pure bool slotType(i32 k) { return k < 0 || scalar(k); }
+#pure bool dataType(i32 k) { return scalar(k) || recordType(k); }
+#pure bool slotType(i32 k) { return k < 0 || dataType(k); }
 
 // Regular functions can return a named callback. A callback alias
-// restricts its result to a scalar or void.
+// restricts its result to a data type or void.
 i32 readResult(TypeTest accepts) {
     i32 t = at();
     i32 k = readType();
@@ -757,6 +762,7 @@ i32 readResult(TypeTest accepts) {
 
 void typeName(i32 k) {
     if (k < 0) { signatureName(-k); put(32); return; }
+    if (recordType(k)) { put(115); num(k - STRUCT_BASE); put(32); return; }
     if (k == I32) { integer(); return; }
     if (enumType(k)) { k = U32; }
     i32 bits = cast<i32>(integerWidth(k));
@@ -774,6 +780,8 @@ void temp(i32 x) { put(116); num(x); }
 
 i32 newTemp(i32 k) {
     i32 x = reg(TEMP) + 1;
+    // Charge each copied field against the temporary budget.
+    if (recordType(k)) { x = x + io_get(VALUE, k - STRUCT_BASE); }
     if (x > 1024) { reject(200, at()); }
     save(TEMP, x);
     typeName(k);
@@ -863,6 +871,7 @@ i32 commonType(i32 t, i32 a, i32 z) {
         if (x != BOOL) { reject(400, a); }
         if (y != BOOL) { reject(400, z); }
     }
+    if (recordType(x) || recordType(y)) { reject(400, t); }
     if (x < 0 || y < 0 || x == VOID || y == VOID) { reject(400, t); }
     if (x == y) { return x; }
     if (x == INT && integerWidth(y) != 0) { return y; }
@@ -879,11 +888,57 @@ void skipGroup() {
     i32 depth = 1;
     while (depth > 0) {
         i32 k = peek();
+        if (k == 123 && kind(at() - 1) == ID) {
+            // A record literal in a contract is always invalid, even
+            // when its scalar fields would make a constant predicate.
+            i32 first = at() - 1;
+            if (kind(first - 1) == 46) { first = first - 2; }
+            skipBlock();
+            fail(400, start(first), finish(at() - 1));
+        }
         if (k == 0 || k == 123 || k == 125 || k == 59) { reject(100, at()); }
         if (k == 40) { depth = depth + 1; }
         if (k == 41) { depth = depth - 1; }
         advance();
     }
+}
+
+// Record constructors consume the fields in declaration order. Each
+// initializer name links to its scalar type and its expression root.
+i32 construct(i32 t, i32 s) {
+    i32 ty = io_get(TYPE_BINDING, s);
+    if (s == 0 || !recordType(ty) || reg(CLAUSE) != 0) {
+        skipBlock();
+        if (s == 0) { fail(301, start(t), finish(at() - 1)); }
+        fail(400, start(t), finish(at() - 1));
+    }
+    expect(123);
+    set(KIND, t, RECORD);
+    set(VALUE, t, ty);
+    i32 field = io_get(ARITY, ty - STRUCT_BASE);
+    i32 last = t;
+    if (peek() != 125) {
+        while (true) {
+            i32 name = at();
+            expect(ID);
+            expect(58);
+            i32 value = tree(1);
+            if (field == 0 || equal(field, name) != 1) {
+                fail(400, start(name), finish(at() - 1));
+            }
+            set(LINK, last, name);
+            set(RIGHT, name, value);
+            set(VALUE, name, valueType(field));
+            last = name;
+            field = io_get(LINK, field);
+            if (peek() != 44) { break; }
+            advance();
+        }
+    }
+    expect(125);
+    set(END, t, finish(at() - 1));
+    if (field != 0) { reject(400, t); }
+    return t;
 }
 
 i32 primary() {
@@ -954,6 +1009,7 @@ i32 primary() {
         return t;
     }
     i32 s = lookup(t);
+    if (peek() == 123) { return construct(t, s); }
     if (s == 0) { reject(301, t); }
     if (peek() == 46 && io_get(SYMBOL, s) == IMPORT) {
         advance();
@@ -963,16 +1019,17 @@ i32 primary() {
         set(RIGHT, t, s);
         i32 target = io_get(VALUE, s);
         s = lookupIn(member, io_get(SYMBOL, target));
-        if (s == 0 || io_get(PUBLIC, s) == 0) { reject(301, t); }
+        if (s != 0 && io_get(PUBLIC, s) == 0) { s = 0; }
+        if (peek() == 123) { return construct(t, s); }
+        if (s == 0) { reject(301, t); }
     }
     i32 tag = io_get(SYMBOL, s);
-    if (peek() == 46) {
+    if (peek() == 46 && (tag == ENUM || (alias(s) && enumType(io_get(TYPE_BINDING, s))))) {
         advance();
         i32 name = at();
         expect(ID);
         set(END, t, finish(name));
         i32 ty = io_get(TYPE_BINDING, s);
-        if ((tag != ENUM && !alias(s)) || !enumType(ty)) { reject(400, t); }
         i32 member = lookupIn(name, io_get(ARITY, ty - ENUM_BASE));
         if (member == 0) { reject(301, t); }
         set(KIND, t, MEMBER);
@@ -982,7 +1039,7 @@ i32 primary() {
         return t;
     }
     set(LEFT, t, s);
-    if (tag == IMPORT || tag == ENUM || alias(s)) { reject(400, t); }
+    if (tag == IMPORT || tag == ENUM || tag == STRUCT || alias(s)) { reject(400, t); }
     if (tag == ID || tag == CONST) { set(VALUE, t, bindingType(s)); }
     else { set(VALUE, t, -s); }
     return t;
@@ -1026,12 +1083,24 @@ i32 invocation(i32 target) {
 i32 tree(i32 min) {
     enter();
     i32 a = primary();
-    while (peek() == 40) { a = invocation(a); }
-    if (peek() == 46 && enumType(valueType(a))) {
-        // Only a type name has members. An enum value has no fields.
-        advance();
-        expect(ID);
-        fail(400, start(a), finish(at() - 1));
+    while (peek() == 40 || peek() == 46) {
+        if (peek() == 40) { a = invocation(a); }
+        else {
+            i32 dot = at();
+            advance();
+            i32 name = at();
+            expect(ID);
+            i32 ty = valueType(a);
+            set(START, dot, start(a));
+            set(END, dot, finish(name));
+            if (!recordType(ty) || reg(CLAUSE) != 0) { reject(400, dot); }
+            i32 field = lookupIn(name, io_get(ARITY, ty - STRUCT_BASE));
+            if (field == 0) { reject(301, dot); }
+            set(LEFT, dot, a);
+            set(RIGHT, dot, field);
+            set(VALUE, dot, valueType(field));
+            a = dot;
+        }
     }
     while (precedence(peek()) >= min) {
         i32 t = at();
@@ -1100,10 +1169,40 @@ i32 operation(i32 t, i32 a, i32 z, i32 k) {
     return v;
 }
 
+// C initializer evaluation order is unspecified. Compute each field
+// value first so that calls and traps always follow C100 source order.
+i32 recordValue(i32 t) {
+    i32 name = io_get(LINK, t);
+    while (name != 0) {
+        i32 v = emit(io_get(RIGHT, name), valueType(name));
+        set(OPERAND, name, v);
+        name = io_get(LINK, name);
+    }
+    i32 dest = newTemp(valueType(t));
+    put(123);
+    name = io_get(LINK, t);
+    if (name == 0) { put(48); }
+    while (name != 0) {
+        temp(io_get(OPERAND, name));
+        name = io_get(LINK, name);
+        if (name != 0) { put(44); }
+    }
+    put(125); line();
+    return dest;
+}
+
 i32 atom(i32 t) {
     i32 k = kind(t);
     i32 ty = valueType(t);
     if (k == 40) { return call(t); }
+    if (k == RECORD) { return recordValue(t); }
+    if (k == 46) {
+        i32 base = io_get(LEFT, t);
+        i32 v = emit(base, valueType(base));
+        i32 dest = newTemp(ty);
+        temp(v); put(46); variable(io_get(RIGHT, t)); line();
+        return dest;
+    }
     if (k == MEMBER) {
         i32 v = newTemp(ty);
         num(valueType(io_get(LEFT, t))); line();
@@ -1374,17 +1473,19 @@ i32 statement() {
         if (tag == CONST) { /* const  */ chars(99111110); chars(115116032); }
         typeName(k); variable(s); put(61); temp(v);
     } else {
-        if (k == ID && kind(t + 1) == 61) {
-            if (resultName(t)) { reject(400, t); }
-            i32 s = lookup(t);
-            if (s == 0) { reject(301, t); }
-            if (io_get(SYMBOL, s) != ID) { reject(400, t); }
+        i32 target = tree(1);
+        if (peek() == 61) {
+            i32 base = target;
+            if (kind(target) == 46) { base = io_get(LEFT, target); }
+            i32 s = io_get(LEFT, base);
+            if (kind(base) != ID || io_get(SYMBOL, s) != ID) { reject(400, target); }
             advance();
-            advance();
-            i32 v = expression(bindingType(s));
-            variable(s); put(61); temp(v);
+            i32 v = expression(valueType(target));
+            variable(s);
+            if (base != target) { put(46); variable(io_get(RIGHT, target)); }
+            put(61); temp(v);
         } else {
-            i32 ignored = expression(VOID);
+            i32 ignored = emit(target, VOID);
         }
     }
     expect(59);
@@ -1413,6 +1514,10 @@ void constant() {
     i32 first = at();
     expect(CONST);
     i32 k = readType();
+    if (recordType(k)) {
+        while (peek() != 59 && peek() != 0) { advance(); }
+        fail(400, start(first), finish(at()));
+    }
     if (!scalar(k)) { reject(200, first + 1); }
     i32 t = at();
     expect(ID);
@@ -1578,8 +1683,8 @@ void function(i32 pass) {
     }
 }
 
-// Named callback types accept scalar parameters, optionally named, and
-// scalar or void results. Collect them before parsing any signatures so
+// Named callback types accept data parameters, optionally named, and
+// data or void results. Collect them before parsing any signatures so
 // declarations may use a later alias. Bodies are checked in the final pass.
 void callbackType(bool check) {
     i32 outer = reg(SCOPE);
@@ -1593,7 +1698,7 @@ void callbackType(bool check) {
     if (peek() != 41) {
         while (true) {
             i32 first = at();
-            if (!scalar(readType())) { reject(400, first); }
+            if (!dataType(readType())) { reject(400, first); }
             count = count + 1;
             if (count > 64) { reject(200, s); }
             if (peek() == ID) { advance(); }
@@ -1603,7 +1708,7 @@ void callbackType(bool check) {
     }
     expect(41);
     expect(45062);
-    i32 ty = readResult(scalar);
+    i32 ty = readResult(dataType);
     i32 flags = promises();
     if (check) {
         // Without a predicate, optional labels only need to be distinct
@@ -1649,14 +1754,16 @@ void callbackType(bool check) {
 
 // An import exposes just its last component as a qualifier. Whitespace
 // and comments between name components never enter the filesystem path.
-i32 moduleName() {
+struct ModulePath { i32 first; i32 last; };
+
+ModulePath moduleName() {
     i32 first = at();
     expect(ID);
     if (peek() == 46 && word(first, /* std */ 115116100, 0) == 1) {
         reject(200, first);
     }
     while (peek() == 46) { advance(); expect(ID); }
-    return at() - 1;
+    return ModulePath{first: first, last: at() - 1};
 }
 
 bool sameModule(i32 a, i32 b) {
@@ -1669,10 +1776,10 @@ bool sameModule(i32 a, i32 b) {
     return false;
 }
 
-i32 loadPath(i32 first, i32 last) {
-    i32 t = first;
+i32 loadPath(ModulePath path) {
+    i32 t = path.first;
     i32 n = 0;
-    while (t <= last) {
+    while (t <= path.last) {
         if (n + finish(t) - start(t) > 4090) { return -301; }
         if (kind(t) == 46) {
             set(PATH_BYTES, n, 47);
@@ -1699,15 +1806,15 @@ i32 loadPath(i32 first, i32 last) {
 // The module keyword anchors the module list, its own namespace, source
 // base, first declaration and DFS completion flag. An edge to an unfinished
 // module closes a cycle. An edge to a finished module reuses its symbols.
-void resolveModule(i32 m, i32 base, i32 request, i32 last, i32 depth) {
+void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
     if (depth > 128) { fail(303, base, base); }
     save(CURSOR, m);
     save(SCOPE, 0);
     expect(MODULE);
-    i32 end = moduleName();
+    ModulePath self = moduleName();
     expect(59);
-    if (request != 0 && !sameModule(m + 1, request)) {
-        fail(303, start(request - 1), finish(last + 1));
+    if (request.first != 0 && !sameModule(self.first, request.first)) {
+        fail(303, start(request.first - 1), finish(request.last + 1));
     }
     set(LINK, m, reg(MODULE_HEAD));
     save(MODULE_HEAD, m);
@@ -1715,22 +1822,22 @@ void resolveModule(i32 m, i32 base, i32 request, i32 last, i32 depth) {
     while (peek() == IMPORT) {
         i32 clause = at();
         advance();
-        i32 first = at();
-        i32 qualifier = moduleName();
+        ModulePath path = moduleName();
+        i32 qualifier = path.last;
         expect(59);
         i32 resume = at();
         i32 child = reg(MODULE_HEAD);
-        while (child != 0 && !sameModule(child + 1, first)) {
+        while (child != 0 && !sameModule(child + 1, path.first)) {
             child = io_get(LINK, child);
         }
         if (child != 0) {
             if (io_get(OPERAND, child) == 0) { fail(303, start(clause), finish(resume - 1)); }
         } else {
-            i32 offset = loadPath(first, qualifier);
+            i32 offset = loadPath(path);
             if (offset < 0) { fail(-offset, start(clause), finish(resume - 1)); }
             i32 scope = reg(SCOPE);
             child = lex(offset);
-            resolveModule(child, offset, first, qualifier, depth + 1);
+            resolveModule(child, offset, path, depth + 1);
             save(SCOPE, scope);
             save(CURSOR, resume);
         }
@@ -1773,6 +1880,70 @@ void enumeration() {
     set(OPERAND, s, at() - 1);
 }
 
+// All nominal declarations are bound before resolving any field type.
+// The second pass resolves record layouts before emitting callable types.
+void recordName() {
+    i32 first = at();
+    expect(STRUCT);
+    i32 s = at();
+    expect(ID);
+    skipBlock();
+    expect(59);
+    declare(s, STRUCT, first, at() - 1);
+    set(TYPE_BINDING, s, STRUCT_BASE + s);
+    set(OPERAND, s, at() - 1);
+}
+
+void recordLayout() {
+    i32 first = at();
+    expect(STRUCT);
+    i32 s = at();
+    expect(ID);
+    expect(123);
+    /* typedef struct{ */ chars(116121112); chars(101100101); chars(102032115);
+    chars(116114117); chars(99116123);
+    i32 last = 0;
+    i32 count = 0;
+    while (peek() != 125) {
+        i32 begin = at();
+        if (peek() == UNSUPPORTED || peek() == 38 || peek() == FN) { reject(200, begin); }
+        i32 ty = readType();
+        if (peek() == 91 || peek() == 42 || peek() == 38) { reject(200, begin); }
+        i32 name = at();
+        expect(ID);
+        expect(59);
+        if (lookupIn(name, io_get(ARITY, s)) != 0) {
+            fail(302, start(begin), finish(at() - 1));
+        }
+        if (ty == STRUCT_BASE + s) { fail(400, start(first), finish(io_get(OPERAND, s))); }
+        if (ty == VOID) { fail(400, start(begin), finish(at() - 1)); }
+        if (!scalar(ty) || count >= 64) { reject(200, begin); }
+        if (last == 0) { set(ARITY, s, name); }
+        else { set(LINK, last, name); }
+        set(VALUE, name, ty);
+        last = name;
+        count = count + 1;
+        typeName(ty); variable(name); line();
+    }
+    expect(125);
+    expect(59);
+    set(VALUE, s, count);
+    // A C99 struct must have a member. The empty record has no visible
+    // fields, so store one private zero in its place.
+    if (count == 0) { integer(); put(122); line(); }
+    put(125); typeName(STRUCT_BASE + s); line();
+}
+
+void resolveLayouts() {
+    while (peek() != 0) {
+        if (peek() == STRUCT) { recordLayout(); }
+        else {
+            if (peek() == 123) { skipBlock(); }
+            else { advance(); }
+        }
+    }
+}
+
 void aliasName() {
     i32 first = at();
     expect(TYPE);
@@ -1798,10 +1969,13 @@ void aliasName() {
 
 void collectTypes() {
     while (peek() != 0) {
-        if (peek() == TYPE || peek() == ENUM) {
+        if (peek() == TYPE || peek() == ENUM || peek() == STRUCT) {
             bool exported = kind(at() - 1) == PUB;
-            if (peek() == TYPE) { aliasName(); }
-            else { enumeration(); }
+            if (peek() == STRUCT) { recordName(); }
+            else {
+                if (peek() == TYPE) { aliasName(); }
+                else { enumeration(); }
+            }
             if (exported) { set(PUBLIC, reg(SCOPE), 1); }
         } else {
             if (peek() == 123) { skipBlock(); }
@@ -1836,7 +2010,7 @@ void collectDeclarations() {
         i32 first = at();
         bool exported = peek() == PUB;
         if (exported) { advance(); }
-        if (peek() == ENUM || peek() == TYPE) { skipType(); }
+        if (peek() == ENUM || peek() == TYPE || peek() == STRUCT) { skipType(); }
         else {
             if (peek() == CONST) { constant(); }
             else {
@@ -1854,7 +2028,7 @@ void collectDeclarations() {
 void checkBodies() {
     while (peek() != 0) {
         if (peek() == PUB) { advance(); }
-        if (peek() == TYPE || peek() == ENUM) {
+        if (peek() == TYPE || peek() == ENUM || peek() == STRUCT) {
             if (peek() == TYPE && kind(at() + 3) == FN) { callbackType(true); }
             else { skipType(); }
         } else {
@@ -1866,7 +2040,7 @@ void checkBodies() {
     }
 }
 
-enum Phase { Types, Aliases, Declarations, Bodies };
+enum Phase { Types, Layouts, Aliases, Declarations, Bodies };
 
 void visitModules(Phase phase) {
     i32 m = reg(MODULE_HEAD);
@@ -1876,6 +2050,7 @@ void visitModules(Phase phase) {
         save(SCOPE, io_get(SYMBOL, m));
         save(CURSOR, io_get(ARITY, m));
         if (phase == Phase.Types) { collectTypes(); }
+        if (phase == Phase.Layouts) { resolveLayouts(); }
         if (phase == Phase.Aliases) { resolveAliases(); }
         if (phase == Phase.Declarations) { collectDeclarations(); }
         if (phase == Phase.Bodies) { checkBodies(); }
@@ -1886,9 +2061,10 @@ void visitModules(Phase phase) {
 
 void compile() {
     save(CONVERSIONS, CONV_BASE);
-    resolveModule(1, 0, 0, 0, 0);
+    resolveModule(1, 0, ModulePath{first: 0, last: 0}, 0);
     // Resolve every signature before any body, including recursive calls.
     visitModules(Phase.Types);
+    visitModules(Phase.Layouts);
     visitModules(Phase.Aliases);
     visitModules(Phase.Declarations);
     if (reg(ENTRY) == 0) { reject(400, at()); }

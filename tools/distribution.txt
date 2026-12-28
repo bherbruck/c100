@@ -73,6 +73,7 @@
 - compiler/build_host.c
 - compiler/seed.c100
 - compiler/seed_rt.h
+- docs/0.10.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -81,6 +82,7 @@
 - docs/0.9.md
 - docs/acceptance.md
 - docs/addendum-001.md
+- docs/base64.md
 - docs/build-cache.md
 - docs/compiler.md
 - docs/csv.md
@@ -101,9 +103,11 @@
 - docs/stream.md
 - docs/tasks.md
 - docs/tooling.md
+- docs/url.md
 - docs/verification.md
 - docs/ws.md
 - examples/async.c100
+- examples/base64.c100
 - examples/binary.c100
 - examples/borrowed.c100
 - examples/callables.c100
@@ -130,8 +134,10 @@
 - examples/project/support/range.c100
 - examples/regions.c100
 - examples/seed_enums.c100
+- examples/seed_structs.c100
 - examples/stream.c100
 - examples/unicode.c100
+- examples/url.c100
 - examples/ws.c100
 - runtime/README.md
 - runtime/cast.h
@@ -148,6 +154,7 @@
 - spec/grammar.md
 - spec/language.md
 - std/README.md
+- std/base64.c100
 - std/core.c100
 - std/csv.c100
 - std/http.c100
@@ -159,6 +166,7 @@
 - std/slice.c100
 - std/stream.c100
 - std/text.c100
+- std/url.c100
 - std/utf8.c100
 - std/ws.c100
 - tests/cases/add_overflow.c100
@@ -209,6 +217,7 @@
 - tools/test_async.py
 - tools/test_async_metadata.py
 - tools/test_async_sema.py
+- tools/test_base64.py
 - tools/test_bootstrap.py
 - tools/test_borrowed.py
 - tools/test_build_cache.py
@@ -247,6 +256,7 @@
 - tools/test_seed_flow.py
 - tools/test_seed_modules.py
 - tools/test_seed_sanitize.py
+- tools/test_seed_structs.py
 - tools/test_seed_types.py
 - tools/test_seed_wide.py
 - tools/test_seed_widths.py
@@ -258,6 +268,7 @@
 - tools/test_stdin.py
 - tools/test_stream.py
 - tools/test_syntax.py
+- tools/test_url.py
 - tools/test_utf8.py
 - tools/test_watch.py
 - tools/test_ws.py

@@ -1,0 +1,43 @@
+module base64_example;
+import std.base64;
+import std.mem;
+
+// The caller supplies the input slice. Only the returned prefix of each
+// destination contains the converted bytes.
+#noalloc #noblock #terminates
+Result<bool, base64.Base64Error> round_trip(slice<u8> data) {
+    usize need = base64.encoded_length(data.len)?;
+    u8[8] text = [0, 0, 0, 0, 0, 0, 0, 0];
+    if (need != text.len) { return Ok(false); }
+    usize written = base64.encode(data, view_mut(text, 0, text.len))?;
+    if (written != text.len) { return Ok(false); }
+    auto encoded = view(text, 0, text.len);
+    // +/8AQUI=
+    u8[8] expected = [43, 47, 56, 65, 81, 85, 73, 61];
+    if (!mem.equal(encoded, view(expected, 0, expected.len))) { return Ok(false); }
+
+    usize size = base64.decoded_length(encoded)?;
+    u8[5] recovered = [0, 0, 0, 0, 0];
+    if (size != recovered.len) { return Ok(false); }
+    usize used = base64.decode(encoded, view_mut(recovered, 0, recovered.len))?;
+    return Ok(used == recovered.len && mem.equal(data, view(recovered, 0, recovered.len)));
+}
+
+#terminates
+i32 main() {
+    u8[5] data = [251, 255, 0, 65, 66];
+    match (round_trip(view(data, 0, data.len))) {
+        Err(code) => { return 1; }
+        Ok(valid) => { if (!valid) { return 2; } }
+    }
+
+    // Zh== has nonzero unused bits. The canonical spelling for f is Zg==.
+    u8[4] bad = [90, 104, 61, 61];
+    u8[1] destination = [42];
+    match (base64.decode(view(bad, 0, 4), view_mut(destination, 0, 1))) {
+        Ok(count) => { return 3; }
+        Err(code) => { if (code != base64.Base64Error.NonCanonical) { return 4; } }
+    }
+    if (destination[0] != 42) { return 5; }
+    return 0;
+}

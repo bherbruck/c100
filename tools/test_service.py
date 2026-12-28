@@ -108,7 +108,7 @@ def discovery(folder):
     hits, entry, examples, caps, wasm, missing = cli
     assert caps["runtimeABI"] == 4 and caps["capabilities"] == ["alloc", "async", "core", "io"]
     assert {"std.math", "std.core", "std.search", "std.slice", "std.text", "std.mem", "std.io",
-            "std.utf8", "std.csv", "std.json", "std.stream", "std.http", "std.ws"} <= set(caps["modules"])
+            "std.utf8", "std.csv", "std.json", "std.stream", "std.http", "std.ws", "std.url", "std.base64"} <= set(caps["modules"])
     assert wasm["availability"] == missing["availability"] == "unavailable"
     assert not wasm["capabilities"] and wasm["indexRevision"] != caps["indexRevision"]
     assert entry["indexRevision"] == hits["indexRevision"] == examples["indexRevision"]

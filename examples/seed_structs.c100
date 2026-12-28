@@ -1,0 +1,28 @@
+module seed_structs;
+
+enum Unit { Items, Boxes };
+
+struct Entry {
+    Unit unit;
+    i32 count;
+    bool full;
+};
+
+#pure Entry increase(Entry current) {
+    current.count = current.count + 1;
+    current.full = current.count >= 42;
+    return current;
+}
+
+type Change = fn(Entry) -> Entry #pure;
+
+i32 main() {
+    auto old = Entry{unit: Unit.Items, count: 41, full: false};
+    Change inc = increase;
+    Entry now = inc(old);
+    #check(!old.full && now.full && old.count == 41);
+    #check(now.unit == Unit.Items);
+    #check(increase(now).count == 43);
+    #check(now.count == 42);
+    return 0;
+}
