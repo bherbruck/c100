@@ -62,6 +62,40 @@ The C99 source bootstrap and independent oracles keep separate jobs.
   edits and shared sessions. Track real compiler edits through diagnostics
   and first execution, with memory, cold cost, median, P95 and reuse counts.
 
+## Application performance and concurrency
+
+Work follows the [self-hosting cutover](#full-self-hosting-and-c100-tools).
+Use the same checks, traps, source spans and transactional guarantees at
+both optimization settings. Keep timing separate from CI correctness.
+
+- [ ] [#7](https://github.com/bherbruck/c100/issues/7) Make full O2 the
+  standalone release default, test both pipelines and compare the six
+  kernels and combined versus split fixtures.
+- [ ] [#8](https://github.com/bherbruck/c100/issues/8) Compare geometric,
+  text, allocation, service and parallel workloads against C, C++ and Rust.
+  Validate complete outputs and record unsupported runs.
+- [ ] [#9](https://github.com/bherbruck/c100/issues/9) Reuse bounded
+  workers. Preserve deterministic serial execution, isolation, ordered
+  failures, cancellation, joins, generation lifetime and atomic output.
+- [ ] [#10](https://github.com/bherbruck/c100/issues/10) Measure the
+  serial crossover, account for affinity and quotas, then evaluate
+  chunking and bounded stealing against the simple queue.
+- [ ] [#11](https://github.com/bherbruck/c100/issues/11) Prove disjoint
+  writes and safe captures across parallel constructs in both compilers.
+  Reject uncertain access even with one worker.
+- [ ] [#12](https://github.com/bherbruck/c100/issues/12) Check finite
+  parallel ranges with implicit joins and explicit failure ordering
+  after the pool, sizing policy and disjointness checks are ready.
+- [ ] [#13](https://github.com/bherbruck/c100/issues/13) Add structured
+  CPU work with linear handles, bounded admission and replay. Keep the
+  cooperative executor responsive while joining.
+- [ ] [#14](https://github.com/bherbruck/c100/issues/14) Infer full array
+  and slice views and worker counts for both map variants. Require
+  explicit storage for dynamic results.
+- [ ] [#15](https://github.com/bherbruck/c100/issues/15) Combine monotonic
+  deadlines, nonblocking I/O and CPU completions with bounded queues and
+  cancellation. Preserve virtual time and deterministic offline replay.
+
 ## C interoperability
 
 - [x] Export pure scalar functions to [C99 callers](c-api.md) with a generated header and recoverable trap status.
