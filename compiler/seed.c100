@@ -721,11 +721,11 @@ i32 tagCells(i32 k) {
     if (!tagged(k)) { return cells(k); }
     i32 index = tagIndex(k) + 2;
     i32 packed = io_get(PATH_BYTES, index);
-    if (packed >= 64) { return packed / 64; }
+    if (packed >= 4096) { return packed / 4096; }
     i32 a = tagCells(successType(k));
     i32 b = tagCells(errorType(k));
     if (b > a) { a = b; }
-    set(PATH_BYTES, index, packed + (a + 1) * 64);
+    set(PATH_BYTES, index, packed + (a + 1) * 4096);
     return a + 1;
 }
 
@@ -2386,6 +2386,14 @@ bool ordered(i32 x, i32 y, bool strict) {
         }
     }
     if (!strict && kind(b) == LENGTH && lengthFits(a, term(io_get(LEFT, b)))) { return true; }
+    // A guard on the remaining byte count also bounds an endpoint
+    // passed to a helper requiring offset + n <= data.len.
+    if (kind(b) == LENGTH && kind(a) == 43 && valueType(a) == USIZE) {
+        i32 base = term(io_get(LEFT, b));
+        i32 step = io_get(RIGHT, a);
+        if (kind(base) == ID && kind(step) == INT &&
+            available(io_get(LEFT, a), magnitude(step, 0), base, strict)) { return true; }
+    }
     return impliedOrder(a, b, strict, 0);
 }
 
@@ -2730,6 +2738,7 @@ void safeExpression(i32 t, i32 depth) {
         safeExpression(a, depth + 1);
         return;
     }
+    if (k == LENGTH || k == 46) { safeExpression(a, depth + 1); return; }
     if (tagged(valueType(t)) && k != 40 && k != ID) {
         // A constructor is total exactly when its payload is safe.
         requireProof(compatibleTag(k, valueType(t)));
@@ -2802,7 +2811,6 @@ void safeExpression(i32 t, i32 depth) {
                      (distance != 0 && available(io_get(LEFT, hi), magnitude(distance, 0), a, false)));
         return;
     }
-    if (k == LENGTH || k == 46) { safeExpression(a, depth + 1); return; }
     if (k == 33) { safeExpression(b, depth + 1); return; }
     requireProof(precedence(k) != 0 && a != 0);
     safeExpression(a, depth + 1);
@@ -4483,7 +4491,7 @@ void recordLayout() {
         if (ty == STRUCT_BASE + s) { fail(400, start(first), finish(io_get(OPERAND, s))); }
         if (ty == VOID) { fail(400, start(begin), finish(at() - 1)); }
         if (sliceType(ty)) { fail(500, start(begin), finish(at() - 1)); }
-        if ((!scalar(ty) && !recordType(ty) && !arrayType(ty)) || count >= 64) { reject(200, begin); }
+        if (!dataType(ty) || count >= 64) { reject(200, begin); }
         if (last == 0) { set(ARITY, s, name); }
         else { set(LINK, last, name); }
         set(VALUE, name, ty);
@@ -4492,6 +4500,25 @@ void recordLayout() {
     }
     expect(125);
     expect(59);
+}
+
+// Define both alternatives before emitting a tag typedef. All recursive
+// layout paths pass through a record, whose pending mark detects cycles.
+// The tag metadata packs tag-only depth, completed layout height (six
+// bits each) and size. Cache both bounds to handle shared subgraphs.
+i32 defineField(i32 ty, i32 depth, i32 field) {
+    if (arrayType(ty)) { ty = arrayElement(ty); }
+    if (recordType(ty)) { return defineRecord(ty - STRUCT_BASE, depth); }
+    if (!tagged(ty)) { return 0; }
+    i32 index = tagIndex(ty) + 2;
+    i32 height = io_get(PATH_BYTES, index) / 64 % 64;
+    if (depth >= 32 || depth + height > 32) { reject(200, field); }
+    if (height != 0) { return height; }
+    i32 a = defineField(successType(ty), depth + 1, field);
+    i32 b = defineField(errorType(ty), depth + 1, field);
+    if (b > a) { a = b; }
+    set(PATH_BYTES, index, io_get(PATH_BYTES, index) + (a + 1) * 64);
+    return a + 1;
 }
 
 // The struct keyword caches the height of the completed layout. A
@@ -4509,21 +4536,12 @@ i32 defineRecord(i32 s, i32 depth) {
     i32 field = io_get(ARITY, s);
     while (field != 0) {
         i32 ty = valueType(field);
-        i32 elem = ty;
-        i32 count = 1;
-        if (arrayType(ty)) {
-            elem = arrayElement(ty);
-            count = arrayLength(ty);
-        }
-        if (recordType(elem)) {
-            i32 child = defineRecord(elem - STRUCT_BASE, depth + 1);
-            if (height <= child) { height = child + 1; }
-        }
-        // A forward-declared element may have been incomplete when
-        // readType first saw the array. Charge its final size here.
-        total = total + count * cells(elem);
+        i32 child = defineField(ty, depth + 1, field);
+        if (height <= child) { height = child + 1; }
+        // Charge resolved sizes, including the tag and larger alternative.
+        total = total + tagCells(ty);
         if (total > 256) { reject(200, field); }
-        if (arrayType(ty)) { ensureSequence(ty); }
+        if (arrayType(ty) || tagged(ty)) { ensureSequence(ty); }
         field = io_get(LINK, field);
     }
     /* typedef struct{ */ chars(116121112); chars(101100101); chars(102032115);

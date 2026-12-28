@@ -242,7 +242,7 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
         ("struct Row{u8[65] data;};type Rows=Row[4];", "E0200"),
         ("struct S{u8[256] data;u8 other;};", "E0200"),
         ("struct S{u8[256] data;};void f(S s){auto a=s;auto b=a;auto c=b;auto d=c;}", "E0200"),
-        ("struct S{Option<i32> value;};", "E0200"),
+        ("type Item=Option<i32>;struct S{Item[1] values;};", "E0200"),
         ("struct S{u8[2] data;};void f(S s){auto x=view(s.data,0,2);}", "E0500"),
         ("struct S{u8[2] data;};void f(S s){auto x=view_mut(s.data,0,2);}", "E0500"),
         ("struct S{u8[2] data;};#terminates void f(S s){s.data[0]=1;}", "E0700"),
