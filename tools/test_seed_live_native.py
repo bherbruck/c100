@@ -1217,6 +1217,23 @@ pub Point bump(Point p){if(p.ok){p.x=p.x+1;}return p;}
     opened, result = batch(args, "call main\nquit\n")
     assert opened["native_emitted"] == 2 and result == cold() and result["value"] == 42
 
+    # An imported declaration can be called through a thin callback
+    # inside the guest but cannot become a command handle.
+    entry.write_text("""module root; import leaf;
+type Op=fn(i32)->i32;
+i32 inc(i32 n){return n+1;}
+Op choose(bool local){if(local){return inc;}return leaf.bump;}
+i32 main(){return choose(false)(40);}
+""")
+    leaf.write_text("module leaf; pub i32 bump(i32 n){return n+2;}")
+    issue()
+    for process in (vm, args):
+        with loan_session(process) as ask:
+            assert ask("call main")["value"] == 42
+            assert ask("call choose true")["handle"] == ask("handle inc")["handle"]
+            assert ask("call choose false")["error"] == "invalid scalar arguments"
+            assert ask("call main")["value"] == 42
+
     # The borrowed window addresses only the two middle elements
     # in the caller's frame, even across an imported function boundary.
     entry.write_text("""module root; import leaf;
@@ -1746,6 +1763,44 @@ i32 wide(i32 n){auto f=wide;auto table=[""" + ",".join(["f"]*256) +
     assert [r.get("value", r.get("trap")) for r in replies] == [42, "T0011", "T0010", "T0010", 42]
 
 
+def named_results(exe, source, tools):
+    from test_seed_native import ZERO
+    base = """module factory;
+type Op=fn(i32)->i32;
+i32 plus(i32 n){return n+1;}
+i32 twice(i32 n){return n*2;}
+Op select(bool first){if(first){return plus;}return twice;}
+Op chained(){return select(false);}
+Op hidden(){return fn(i32 n)->i32{return n;};}
+i32 through(i32 n){return hidden()(n);}
+i32 main(){return select(true)(41);}
+"""
+    # Hosted and installed named results identify the same declarations.
+    for args in ([ZERO, "live", source], [exe, "--live", source], native(exe, source, tools)):
+        source.write_text(base)
+        with loan_session(args) as ask:
+            plus = ask("call select true")["handle"]
+            twice = ask("call chained")["handle"]
+            assert plus == ask("handle plus")["handle"] and twice == ask("handle twice")["handle"]
+            assert ask("call select false")["handle"] == twice
+            assert ask("call " + plus + " 41")["value"] == 42
+            assert ask("call " + twice + " 21")["value"] == 42
+            if args[0] != ZERO:
+                assert ask("call hidden")["error"] == "invalid scalar arguments"
+            assert ask("call through 41")["value"] == 41
+            # Relocate the declarations and the selected target.
+            changed = base.replace("n+1", "n+2+3")
+            source.write_text(changed)
+            assert ask("reload 1")["ok"]
+            assert ask("call chained")["handle"] == twice
+            assert ask("call select true")["handle"] == plus
+            assert ask("call " + plus + " 41")["value"] == 46
+            source.write_text(changed.replace("return plus;", "return missing;"))
+            assert not ask("reload 2")["ok"]
+            assert ask("call select true")["handle"] == plus
+            assert ask("call " + plus + " 41")["value"] == 46
+
+
 def thin_reload(exe, source, tools):
     original = """module hot;
 type Op=fn(i32)->i32 #pure;
@@ -1775,16 +1830,21 @@ i32 effect(i32 n){auto a=[n];auto v=view_mut(a,0,1);return v[0];}
             initial = json.loads(proc.stdout.readline())
             assert initial["native_emitted"] == 8 and ask("handle tick")["handle"] == "@4"
             assert ask("step @4")["value"] == 1
-            assert ask("call pick")["error"] == "invalid scalar arguments"
+            selected = ask("call pick")["handle"]
+            assert selected == ask("handle inc")["handle"]
+            assert ask("call " + selected + " 41")["value"] == 42
             for name, code in (("wrong", "E0400"), ("positive", "E0400"), ("effect", "E0600")):
                 source.write_text(original.replace("return inc;", f"return {name};"))
                 denied = ask("reload 1")
                 assert denied["revision"] == 1 and denied["diagnostics"][0]["code"] == code, denied
                 assert ask("status") == initial and ask("call read")["value"] == 42
             patch(1, original.replace("return inc;", "return twice;"))
+            assert ask("call pick")["handle"] == ask("handle twice")["handle"]
+            assert ask("call " + selected + " 41")["value"] == 42
             assert ask("step @4")["value"] == 2 and ask("call read")["value"] == 82
             hidden = original.replace("return inc;", "return fn(i32 x)->i32{return inc(x);};")
             patch(2, hidden)
+            assert ask("call pick")["error"] == "invalid scalar arguments"
             assert ask("step @4")["value"] == 3 and not ask("call @9")["ok"]
             failed = hidden.replace("inc(x)", "x/0")
             patch(3, failed)
@@ -3264,6 +3324,7 @@ def exercise(exe, folder, tools):
     borrowed_reload(exe, source, tools)
     thin_values(exe, source, tools)
     thin_reload(exe, source, tools)
+    named_results(exe, source, tools)
     captures(exe, source, tools)
     capture_reload(exe, source, tools)
     floating(exe, source, tools)

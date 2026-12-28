@@ -11861,7 +11861,10 @@ i32 liveTarget() {
         return s;
     }
     if (ty != VOID && ty != BOOL && integerWidth(ty) == 0) {
-        if (liveRead(5)!=1 || !liveInteractive() || !irThin(ty) || !asyncDecl(-ty)) { fail(0,0,0); }
+        // Only interactive call commands can return a handle. Timings,
+        // automatic calls and state transitions still require scalar data.
+        if (liveRead(5)!=1 || !irThin(ty) || (io_lock(23,0,0)!=0 && !namedLive()) ||
+            (asyncDecl(-ty) && !liveInteractive())) { fail(0,0,0); }
     }
     i32 i = 0;
     while (i < count) {
@@ -11873,21 +11876,25 @@ i32 liveTarget() {
     return s;
 }
 
-// Only a checked thin async factory can return a function through
-// liveTarget. Translate its VM declaration to an existing command
-// slot. Never export a borrowed environment or an imported target.
+// Translate the checked declaration ID to an existing root slot.
+// Imported functions, private lambdas and captured or borrowed values
+// have no such slot. Never publish a raw token or environment.
 const i32 LIVE_HANDLE_RESULT = -1;
+void liveFunctionResult(i32 ty,i32 s) {
+    i32 n=0;
+    while (n<liveRoots() && io_get(VM_FRAME,LIVE_NAMES+n)!=s) { n=n+1; }
+    if (n==liveRoots() || !irThin(ty) || kind(s)!=ID || firstCapture(s)!=0 ||
+        !sameSignature(s,-ty) || (terminating(-ty) && !terminating(s)) ||
+        !fitsBound(inferredBound(s),declaredBound(-ty))) { fail(0,0,0); }
+    liveSend(0,LIVE_HANDLE_RESULT);
+    liveSend(1,n+1);
+    liveEnd(0);
+}
+
 void liveResult(i32 ty) {
     if (ty<0) {
-        i32 s=io_get(VM_LOW,0);
-        i32 n=0;
-        while (n<liveRoots() && io_get(VM_FRAME,LIVE_NAMES+n)!=s) { n=n+1; }
-        if (n==liveRoots() || !asyncDecl(s) || io_get(VM_HIGH,0)!=0 || io_get(VM_MID,0)!=0) {
-            fail(0,0,0);
-        }
-        liveSend(0,LIVE_HANDLE_RESULT);
-        liveSend(1,n+1);
-        liveEnd(0);
+        if (io_get(VM_HIGH,0)!=0 || io_get(VM_MID,0)!=0) { fail(0,0,0); }
+        liveFunctionResult(ty,io_get(VM_LOW,0));
     }
     liveSend(0,ty);
     liveSend(1,io_get(VM_HIGH,0));
@@ -13122,9 +13129,26 @@ void nativeFunction(i32 s) {
     /* }\n */ irText(1405);
 }
 
+bool nativeCommandSignature(i32 s) {
+    i32 ty=io_get(SYMBOL,s);
+    if (!irThin(ty)) { return liveScalarSignature(s); }
+    if (asyncDecl(-ty)) { return false; }
+    i32 count=io_get(ARITY,s);
+    i32 p=firstType(s);
+    while (count>0) {
+        if (!liveInteger(bindingType(typeEnd(p)+1))) { return false; }
+        p=nextType(p);
+        count=count-1;
+    }
+    return true;
+}
+
 void nativeEntry(i32 s,i32 id) {
-    if (!liveScalarSignature(s)) { return; }
+    if (!nativeCommandSignature(s)) { return; }
     i32 ty = io_get(SYMBOL,s);
+    // Thin values use a single cell containing the declaration ID.
+    // Keep trap codes separate from negative callable types.
+    if (ty<0) { ty=U64; }
     /* run */ irText(1817330); irNum(id); /* :\ncall void @arguments(i32  */ irText3(8064965510249891130,7920599836658250345,2334218426009859941); irNum(io_get(ARITY,s)); /* )\n */ irText(1321);
     // The VM wraps every call in two synthetic instructions.
     nativeTick(s);
@@ -13368,7 +13392,7 @@ void nativeGeneration() {
     nativeDispatch();
     i = 0;
     while (i < count) {
-        if (liveScalarSignature(io_get(VM_FRAME,LIVE_NAMES+i))) {
+        if (nativeCommandSignature(io_get(VM_FRAME,LIVE_NAMES+i))) {
             /* i32  */ irText(67934697); irNum(i+1); /* , label %run */ irText2(2684623863781462060,1817330); irNum(i+1); irByte(10);
         }
         i = i+1;
@@ -13409,7 +13433,12 @@ void nativeInvoke(i32 index) {
         if (lo < 0 || hi < lo || hi > finish(io_get(VALUE,owner+1))-byteBase) { liveEnd(99); }
         liveReject(liveRead(0),byteBase+lo,byteBase+hi);
     }
-    if (liveRead(0) != io_get(SYMBOL,s)) { liveEnd(99); }
+    i32 ty=io_get(SYMBOL,s);
+    if (ty<0) {
+        if (liveRead(0)!=U64 || liveRead(1)!=0 || liveRead(2)!=0) { liveEnd(99); }
+        liveFunctionResult(ty,liveRead(3));
+    }
+    if (liveRead(0) != ty) { liveEnd(99); }
     liveEnd(0);
 }
 

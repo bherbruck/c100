@@ -1312,6 +1312,26 @@ an i32-to-i32 function with a signed state initially zero. Only a
 successful step replaces the state. Use the integer and boolean argument
 syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
 
+In interactive VM and native sessions, `call` can return a handle to
+a named function in the root module. For example, save this program
+and open it with `c100 live`.
+
+```c100
+module factory;
+type Op=fn(i32)->i32;
+i32 inc(i32 n){return n+1;}
+Op choose(){return inc;}
+i32 main(){return choose()(41);}
+```
+
+Both `call choose` and `handle inc` yield `"handle":"@1"`. Use
+`call @1 41` to get 42. The handle stays bound to `inc` even when
+a later edit makes `choose` return another function. Only targets
+with an existing command slot qualify. Imported targets, anonymous
+functions and borrowed environments stay inside the program.
+The [async handle rules](#resume-a-task-from-another-client) apply
+to interpreted tasks.
+
 Without `--root` or `--locked`, the file command checks a single
 module without imports or foreign code. For imports, use
 [a file session with directory grants](#reload-a-file-with-imports).

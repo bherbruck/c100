@@ -54,7 +54,12 @@ Use tagged types inline or define a direct alias such as
 `match` and `?` all run in native code.
 
 The command packet accepts only integer and Boolean arguments. Results
-can also be void. For example, given this file, `call read 41` returns
+can also be void or a [named function handle](direct-dist.md#keep-a-checked-program-running).
+For a thin function result the wrapper writes its declaration number
+as a 64-bit unsigned value in the private result packet. The worker
+checks the complete number against the current root declarations,
+signature, effects and termination before returning the existing slot.
+The client receives only the handle. For example, given this file, `call read 41` returns
 42 and `call read 0` returns -1. A direct
 `call find 41` fails argument validation because the result is tagged.
 
@@ -286,8 +291,8 @@ identifier private to the checked revision.
 
 A callback inside `Option` or either arm of `Result` can use a named or
 inline thin signature. In this example `call read 41` returns 42 and
-`call read 0` returns -1. The native command interface cannot accept or
-return callbacks or tagged values.
+`call read 0` returns -1. The native command interface cannot accept
+callback arguments or exchange tagged values.
 
 ```c100
 module choices;
