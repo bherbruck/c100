@@ -222,7 +222,7 @@ def live_session(cli, *args):
                 proc.kill()
 
 
-def live_generics(folder):
+def live_generics(folder, backend=()):
     """Private specializations must track the current, fully checked graph."""
     cli = folder / "bin/c100"
     base = """module generic;
@@ -244,7 +244,7 @@ T late<T>(T n){return n;}
                                   capture_output=True, timeout=10)
 
         src.write_text(base)
-        with live_session(cli, src) as ask:
+        with live_session(cli, src, *backend) as ask:
             assert ask("status")["semantic_checked"] == 6
             assert ask("handle tick")["handle"] == "@3"
             assert ask("handle main")["handle"] == "@4"
@@ -304,17 +304,18 @@ T late<T>(T n){return n;}
             publish(5, base.replace("identity::<i32>(n)", "n"), 5)
             assert ask("step @3")["value"] == 4 and ask("call @4")["value"] == 42
 
-        # A pending worker and calls dispatched alongside it both use the
-        # published bindings until the scheduler releases the snapshot.
-        task = "async i32 work(){await yield_now();return tick(cap);}"
-        src.write_text(base+task)
-        with live_session(cli, src) as ask:
-            assert ask("start @5")["pending"] and ask("poll")["pending"]
-            src.write_text(swap+task)
-            assert ask("reload 1", False)["error"] == "busy"
-            assert ask("call @4")["value"] == ask("drain")["value"] == 42
-            assert ask("reload 1")["semantic_checked"] == 7
-            assert ask("start work")["generation"] == 2 and ask("drain")["value"] == 43
+        if not backend:
+            # A pending worker and calls dispatched alongside it both use the
+            # published bindings until the scheduler releases the snapshot.
+            task = "async i32 work(){await yield_now();return tick(cap);}"
+            src.write_text(base+task)
+            with live_session(cli, src) as ask:
+                assert ask("start @5")["pending"] and ask("poll")["pending"]
+                src.write_text(swap+task)
+                assert ask("reload 1", False)["error"] == "busy"
+                assert ask("call @4")["value"] == ask("drain")["value"] == 42
+                assert ask("reload 1")["semantic_checked"] == 7
+                assert ask("start work")["generation"] == 2 and ask("drain")["value"] == 43
 
         # Guarded snapshots must replay the proof even for identical
         # source bytes. The proof selector refers to a real declaration.
@@ -324,7 +325,7 @@ T late<T>(T n){return n;}
         proof = root / "required.cert"
         subprocess.run([cli, "prove", src, "--certify", "midpoint", "-o", proof],
                        check=True, timeout=10)
-        with live_session(cli, src, "--require-cert", "midpoint@ordered-quotient-v1", proof) as ask:
+        with live_session(cli, src, "--require-cert", "midpoint@ordered-quotient-v1", proof, *backend) as ask:
             report = ask("reload 1")
             assert report["semantic_checked"] == 4 and report["semantic_reused"] == 0
             proof.write_bytes(proof.read_bytes()[:-1])
@@ -349,7 +350,7 @@ T late<T>(T n){return n;}
             fresh.rmdir()
 
         lock()
-        with live_session(cli, *args) as ask:
+        with live_session(cli, *args, *backend) as ask:
             assert ask("call @1")["value"] == 42 and cold(*args).stdout == b"42\n"
             assert ask("handle add", False)["error"] == "unknown function"
             assert ask("call @2", False)["error"] == "unknown function"
@@ -369,7 +370,8 @@ T late<T>(T n){return n;}
             dep.write_text(leaf.replace("x+1", "x+2"))
             lock()
             assert ask("reload 2")["revision"] == 3 and ask("call @1")["value"] == 43
-    print("Live generic snapshots passed private calls, full checks, task pinning and project locks")
+    mode = "native" if backend else "interpreted"
+    print(f"Live {mode} generic snapshots passed private calls, full checks and project locks")
 
 
 def live_captures(folder):
@@ -650,6 +652,7 @@ i32 main(){return math.clamp(tick(40),0,100);}
             from test_seed_native import tool_env
             tools = tool_env()
             backend = ["--native", tools["C100_LLC"], tools["C100_LD"]]
+            live_generics(folder, backend)
         args = [*launch, *backend]
         locked = [*args, "--locked", pins]
 

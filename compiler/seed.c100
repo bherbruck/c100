@@ -10511,7 +10511,6 @@ const i32 LIVE_INSTANCES=66989;
 i32 liveBodies() { return io_get(VM_FRAME,LIVE_COUNT)+io_get(VM_FRAME,LIVE_INSTANCES); }
 
 void liveRemember(i32 s) {
-    if (reg(TEMPLATES)!=0 && liveNative()) { reject(700,s); }
     if (io_get(VM_FRAME,1025)!=0) { return; }
     i32 n = io_get(VM_FRAME,LIVE_COUNT);
     if (n >= 65536) { exhausted(s,CAP_LIVE_FUNCTIONS,65536,n+1); }
@@ -11023,7 +11022,7 @@ void liveMetrics() {
     if (liveNative()) {
         i32 emitted = io_get(VM_FRAME,LIVE_EMITTED);
         /* ,"native":true,"native_emitted": */ irText4(2507338751189684524,7051662189324450362,8418273536627291380,15642211060); irNum(emitted);
-        /* ,"native_reused": */ irText2(6902851987503288620,32804094208733938); irNum(io_get(VM_FRAME,LIVE_COUNT)-emitted);
+        /* ,"native_reused": */ irText2(6902851987503288620,32804094208733938); irNum(liveBodies()-emitted);
     }
     /* ,"reused": */ irText2(2506701378319847724,58); irNum(reused);
     /* ,"proof_reused":0,"syntax_reused": */ irText4(8268498410611151148,3197812017419057893,8268577095745960354,256281986005733); irNum(reused);
@@ -11411,7 +11410,7 @@ void nativeBorrowCase(i32 t) {
         /* call void @local */ irText2(7265361395332100323,478348727492640); irNum(target); /* (i32 %next, i32 %outer, i32 %a, i32 %b)\n */ irText5(8704254294969087144,8019364555872802420,3632053055968082549,2334218423713157792,21655845);
     } else {
         i32 id=io_get(VM_MID,owner);
-        if (id<1 || id>io_get(VM_FRAME,LIVE_COUNT)) { reject(700,t); }
+        if (id<1 || id>liveBodies()) { reject(700,t); }
         i32 ownerStart=nativeOrigin(io_get(VM_FRAME,LIVE_NAMES+id-1));
         /* call void @adapter(i32 %next */ irText4(7265361395332100323,8271937713554874400,8704254294969087144,116);
         nativeArg(id); nativeArg(start(t)-ownerStart); nativeArg(finish(t)-ownerStart); /* )\n */ irText(1321);
@@ -11768,7 +11767,10 @@ void nativeClosure(i32 outer,i32 op,i32 arg,i32 t) {
 // the whole COMDAT on edits and attribute traps to its current byte base.
 void nativeLocalHeader(i32 s,i32 id) {
     /* define internal void @local */ irText3(7985589326853026532,8064965507324621556,7837265551239426665); irNum(s);
-    /* (i32 %depth, i32 %outer, i32 %a, i32 %b) nounwind comdat($fn */ irText6(8127749562200552616,2684367060838593652,3734189321175775983,3632053055931371570,7992692460133847712,7267612542294013175); irText(3807027804769); irNum(id); /* ) {\n */ irText(22990889);
+    /* (i32 %depth, i32 %outer, i32 %a, i32 %b) nounwind comdat( */ irText6(8127749562200552616,2684367060838593652,3734189321175775983,3632053055931371570,7992692460133847712,7267612542294013175); irText(670305);
+    if (id>io_get(VM_FRAME,LIVE_COUNT)) { /* $revision */ irText(7989288563690273060); }
+    else { /* $fn */ irText(1815332); irNum(id); }
+    /* ) {\n */ irText(22990889);
 }
 
 // Keep the map, checked direct worker call and result staging together.
@@ -11983,13 +11985,20 @@ void nativeFunction(i32 s) {
         i = i+1;
     }
     i32 id = io_get(VM_MID,s);
-    if (id<1 || id>io_get(VM_FRAME,LIVE_COUNT)) { reject(700,s); }
+    if (id<1 || id>liveBodies()) { reject(700,s); }
     i32 owner=io_get(VM_FRAME,LIVE_NAMES+id-1);
     save(SOURCE_BASE,nativeOrigin(owner));
     if (kind(s)==FN) { nativeLocalHeader(s,id); }
     else {
-        /* $fn */ irText(1815332); irNum(id); /*  = comdat any\n */ irText2(8413730633748586144,2939924640);
-        /* define void @fn */ irText2(8064965270285431524,3807086391913); irNum(id); /* (i32 %depth, i32 %a, i32 %b) nounwind comdat {\n */ irText6(8127749562200552616,2684367060838593652,7082615833379739233,7985972268028891177,2371575279789854820,1403);
+        if (id>io_get(VM_FRAME,LIVE_COUNT)) {
+            // Instantiation order is private to this checked revision.
+            // Replacing the revision also removes retired instances.
+            /* define internal void @fn */ irText3(7985589326853026532,8064965507324621556,3807086391913); irNum(id);
+            /* (i32 %depth, i32 %a, i32 %b) nounwind comdat($revision) {\n */ irText6(8127749562200552616,2684367060838593652,7082615833379739233,7985972268028891177,2948036032093278308,7989288563690273060); irText(22990889);
+        } else {
+            /* $fn */ irText(1815332); irNum(id); /*  = comdat any\n */ irText2(8413730633748586144,2939924640);
+            /* define void @fn */ irText2(8064965270285431524,3807086391913); irNum(id); /* (i32 %depth, i32 %a, i32 %b) nounwind comdat {\n */ irText6(8127749562200552616,2684367060838593652,7082615833379739233,7985972268028891177,2371575279789854820,1403);
+        }
     }
     // T0011 belongs to the callee declaration. Exhaustion while
     // reserving a frame belongs to the caller's instruction instead.
@@ -12085,13 +12094,15 @@ bool nativeSame(i32 s,i32 prior) {
         i = i+1;
         j = j+1;
     }
-    return !liveProject() || nativeCallsMatch(s,prior);
+    // A private target never satisfies nativeCallsMatch, even when
+    // its ordinal happens to match. Rebuild every such direct caller.
+    return (!liveProject() && reg(TEMPLATES)==0) || nativeCallsMatch(s,prior);
 }
 
 // The checked operand banks are idle until the next isolated invocation.
-// Give each definition its stable handle ordinal, including forward calls.
-// All calls remain external relocations into the merged object. Callee
-// body edits never require inlined callers to be found or invalidated.
+// Ordinary definitions have stable ordinals for external relocations.
+// Private definitions follow them in this revision's discovery order.
+// Visit their callback sites too, but never consult a previous slot.
 bool nativePlan(i32 count,bool patch) {
     // Mixed reuse requires identical declarations at the same token
     // positions. Keep the entire dispatch group only if every changed
@@ -12103,14 +12114,15 @@ bool nativePlan(i32 count,bool patch) {
     i32 i = 0;
     i32 changed = 0;
     i32 pending = 0;
+    i32 ordinary=io_get(VM_FRAME,LIVE_COUNT);
     while (i < count) {
         i32 s = io_get(VM_FRAME,LIVE_NAMES+i);
         set(VM_MID,s,i+1);
         bool site=nativeThinSites(s);
         i32 prior=0;
-        if (patch) { prior=liveOld(VM_FRAME,LIVE_NAMES+i); }
+        if (patch && i<ordinary) { prior=liveOld(VM_FRAME,LIVE_NAMES+i); }
         if (keep && s!=prior) { keep=false; }
-        if (patch && (!site || keep) && nativeSame(s,prior)) {
+        if (patch && i<ordinary && (!site || keep) && nativeSame(s,prior)) {
             if (site) {
                 set(VM_HIGH,s,3);
                 pending=pending+1;
@@ -12148,20 +12160,33 @@ void nativeCallbackGroup() {
 void nativeGeneration() {
     // Check through every module EOF, including unused declarations in
     // imports. A cached object must never bypass the native profile.
+    // Include synthetic bodies when looking for allocator operations.
+    // TYPE_ARG bindings name checked slots and have no alias syntax.
     i32 end=reg(LEX_NEXT);
-    if (liveProject()) { end=io_get(VM_FRAME,LIVE_GRAPH_END); }
     bool heap=false;
     i32 i = 1;
     while (i<end) {
         i32 k = kind(i);
-        if (k == TYPE && !tagSpelling(i+3) && !callbackRef(io_get(TYPE_BINDING,i+1))) { nativeValue(io_get(TYPE_BINDING,i+1),i+1); }
+        if (k==TYPE && io_get(SYMBOL,i+1)!=TYPE_ARG && !tagSpelling(i+3) &&
+            !callbackRef(io_get(TYPE_BINDING,i+1))) { nativeValue(io_get(TYPE_BINDING,i+1),i+1); }
         if (k == STRUCT) { nativeRecord(i+1); }
         if (k==ASYNC_SIG) { reject(700,i); }
         if (k==ALLOC || k==FREE) { heap=true; }
         i = i+1;
     }
     set(NATIVE_NAMES,0,0);
+    // Append private trap owners only after the original project has
+    // been ordered. LIVE_COUNT and LIVE_CALLABLE remain unchanged.
     i32 count = io_get(VM_FRAME,LIVE_COUNT);
+    i32 item=reg(INSTANCE_HEAD);
+    while (item!=0) {
+        i32 name=io_get(VALUE,item);
+        if (count>=65536) { exhausted(name,CAP_LIVE_FUNCTIONS,65536,count+1); }
+        set(VM_FRAME,LIVE_NAMES+count,name);
+        count=count+1;
+        item=io_get(OPERAND,item);
+    }
+    if (count!=liveBodies()) { liveEnd(99); }
     bool patch = liveRead(7) != 0;
     set(VM_MID,0,0);
     set(VM_HIGH,0,0);
@@ -12238,8 +12263,8 @@ void nativeGeneration() {
         if (io_lock(32,revision,0) != 1) { liveEnd(99); }
         return;
     }
-    // Imported definitions have relocation ordinals but no callable
-    // dispatcher entries, even for a duplicated root function name.
+    // Neither imports nor private instances receive command entries.
+    count=io_get(VM_FRAME,LIVE_COUNT);
     if (liveProject()) { count=io_get(VM_FRAME,LIVE_CALLABLE); }
     nativeDispatch();
     i = 0;
@@ -12277,7 +12302,7 @@ void nativeInvoke(i32 index) {
         i32 id = liveRead(3);
         // The two synthetic wrapper ticks report the selected symbol.
         if (id == 0) { liveReject(liveRead(0),start(s),finish(s)); }
-        if (id < 1 || id > io_get(VM_FRAME,LIVE_COUNT)) { liveEnd(99); }
+        if (id < 1 || id > liveBodies()) { liveEnd(99); }
         i32 owner = io_get(VM_FRAME,LIVE_NAMES+id-1);
         i32 byteBase = nativeOrigin(owner);
         i32 lo = liveRead(1);
@@ -46218,7 +46243,6 @@ void compile() {
         return;
     }
     if (liveMode()) {
-        if (reg(TEMPLATES)!=0 && liveNative()) { reject(700,reg(TEMPLATES)); }
         set(VM_FRAME,LIVE_INSTANCES,reg(INSTANCE_COUNT));
         return;
     }

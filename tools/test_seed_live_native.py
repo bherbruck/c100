@@ -1844,10 +1844,7 @@ def borrowed_values(exe, source, tools):
             compare(text, expected)
             names.remove(name)
     assert not names
-    # Keep the dispatch record and copied closure. The generic invocation
-    # and its declaration are outside the live profile.
-    stored = "\n".join(line for line in STORED.splitlines() if "generic" not in line)
-    for text in (FORWARD, CONTRACT, CONTEXTUAL, stored, SIDE_EFFECTS):
+    for text in (FORWARD, CONTRACT, CONTEXTUAL, STORED, SIDE_EFFECTS):
         compare(text)
     # Recursive activations of the very same literal own different
     # frames. Each outer borrow survives the inner call and its unwind.
@@ -1994,7 +1991,7 @@ i32 main(){
 
 def tagged_callbacks(exe, source, tools):
     from test_seed_native import ZERO
-    from test_seed_record_native import TAG_CALLBACKS, TAG_CALLBACK_ERRORS
+    from test_seed_record_native import TAG_CALLBACKS, TAG_CALLBACK_ERRORS, TAG_NESTED, TAG_NESTED_TRAP
 
     hosted = [ZERO, "live", source]
     vm = [exe, "--live", source]
@@ -2007,9 +2004,9 @@ def tagged_callbacks(exe, source, tools):
         assert batch(vm, lines)[1] == batch(compiled, lines)[1] == expected
         return expected
 
-    # Only the generic helper remains outside the live profile.
-    checks = TAG_CALLBACKS.replace("Option<T> wrap<T>(T x){return Some(x);}", "")
-    checks = checks.replace("return wrap::<Op>(f);", "return Some(f);")
+    assert compare(TAG_NESTED)["value"] == 42
+    assert compare(TAG_NESTED_TRAP)["trap"] == "T0004"
+    checks = TAG_CALLBACKS
     assert compare(checks)["value"] == 42
     checks = checks.replace("own Option<Op>* saved=alloc(select(true));", "Option<Op> saved=select(true);")
     checks = checks.replace("*saved", "saved").replace("free(saved);", "")
@@ -2332,6 +2329,90 @@ def loan_session(args):
                 proc.kill()
 
 
+def generic_reload(exe, source, tools):
+    """Reorder, remove and restore private slots under unchanged public callers."""
+    from test_seed_native import ZERO
+
+    base = """module tuples;
+struct Cell { i64 low; i32 value; bool valid; };
+T keep<T>(T x){return x;}
+T bump<T>(T n) #requires(n>=0){return n+1;}
+i32 lead(){return cast<i32>(bump::<u8>(255));}
+i32 tick(i32 n){
+    Cell p=keep::<Cell>(Cell{low:-1,value:n,valid:true});
+    #check(p.valid && p.low==-1);
+    return bump::<i32>(p.value);
+}
+i32 relay(i32 n){return tick(n);}
+i32 main(){return relay(41);}
+"""
+    old = "cast<i32>(bump::<u8>(255))"
+    # Change discovery order without changing the signature of any
+    # declaration or the body of tick. Its earlier Cell and i32 calls
+    # must not resolve to the new u8 and Cell instances.
+    reordered = base.replace(old, "bump::<i32>(cast<i32>(bump::<u8>(40)))")
+    fewer = base.replace(old, "bump::<i32>(255)")
+    nested = "/* π */"+fewer.replace("return n+1;", "auto f=fn[n]()->T{return n+2;};return f();")
+    plain = base.replace(old, "42").replace(
+        "keep::<Cell>(Cell{low:-1,value:n,valid:true})", "Cell{low:-1,value:n,valid:true}").replace(
+        "bump::<i32>(p.value)", "p.value+3")
+    source.write_text(base)
+    compiled = native(exe, source, tools)
+    vm = [exe, "--live", source]
+    hosted = [ZERO, "live", source]
+    commands = ("call lead", "call tick 2147483647", "call tick -1", "call main")
+    script = "\n".join(commands)+"\nquit\n"
+    log = source.with_suffix(".generic-trace")
+    traced = [shutil.which("strace"), "-f", "-qq", "-s", "65536", "-e",
+              "trace=pwrite64", "-o", log, *compiled]
+    with loan_session(traced) as ask:
+        for rev, (text, instances, answer) in enumerate(
+                ((base, 3, 42), (reordered, 3, 42), (fewer, 2, 42),
+                 (nested, 2, 43), (plain, 0, 44), (base, 3, 42)), 1):
+            source.write_text(text)
+            row = ask("status" if rev == 1 else f"reload {rev-1}")
+            assert row["ok"] and row["revision"] == rev, row
+            assert row["semantic_checked"] == 4+instances and row["semantic_reused"] == 0, row
+            # relay and main call only stable public definitions.
+            reused = 0 if rev == 1 else 2
+            assert row["native_reused"] == reused and row["native_emitted"] == 4+instances-reused, row
+            assert ask("handle tick")["handle"] == "@2"
+            for hidden in ("handle bump", "call keep", "call @5", "call @7"):
+                assert ask(hidden)["error"] == "unknown function"
+            expected = batch(vm, script)[1:]
+            assert batch(hosted, script)[1:] == expected and expected[-1]["value"] == answer
+            assert [ask(cmd) for cmd in commands] == [{**r, "revision": rev} for r in expected]
+            if rev == 4:
+                for before, after in (("i64 low", "i32 low"), ("n>=0", "n>0")):
+                    source.write_text(text.replace(before, after))
+                    assert ask("reload 4")["error"] == "incompatible interface"
+                source.write_text(text.replace("return n+2;", "return false;"))
+                diag = batch(vm, "", 1)[0]["diagnostics"][0]
+                rejected = ask("reload 4")
+                assert diag["code"] == "E0400" and rejected["diagnostics"][0] == diag
+                assert ask("status") == row and ask("call main")["value"] == 43
+
+    # Verify the generated dispatcher itself, beyond the command parser.
+    trace = log.read_text()
+    assert re.findall(r"\\nrun(\d+):", trace) == ["1", "2", "3", "4"]
+    assert re.findall(r"define void @fn(\d+)\(", trace) == ["1", "2", "3", "4"]+["1", "2"]*5
+    suffix = r"\([^)]*\) nounwind comdat\(\$revision\)"
+    assert re.findall(r"define internal void @fn(\d+)"+suffix, trace) == (
+        ["5", "6", "7"]*2+["5", "6"]*2+["5", "6", "7"])
+    assert re.search(r"define internal void @local\d+"+suffix, trace)
+
+    # Declaration traps use the public template's defining span, even
+    # when its concrete copy lives beyond the lexical token arena.
+    recursive = "module recur;pub T dive<T>(T n){return dive::<T>(n);}i32 main(){return dive::<i32>(42);}"
+    source.write_text(recursive)
+    lines = "call main\nquit\n"
+    trap = batch(compiled, lines)[1]
+    assert trap == batch(vm, lines)[1] == batch(hosted, lines)[1]
+    assert trap["trap"] == "T0011" and recursive[trap["start"]:trap["end"]] == (
+        "pub T dive<T>(T n){return dive::<T>(n);}")
+
+
+
 def map_reload(exe, source, tools):
     """Both direct engines must keep the current worker and caller paired."""
     from test_seed_parallel_native import cases
@@ -2585,7 +2666,7 @@ def heap_first_edit(exe, source, tools):
 
 def heap_calls(exe, source, tools):
     from test_seed_native import ZERO
-    from test_seed_ownership_native import fixtures, objects, scalar, tagged
+    from test_seed_ownership_native import fixtures, scalar, tagged
 
     vm = [exe, "--live", source]
     compiled = native(exe, source, tools)
@@ -2597,10 +2678,6 @@ def heap_calls(exe, source, tools):
         reference = batch([ZERO, "live", source], lines)[1]
         actual = batch(vm, lines)[1]
         assert actual == reference, (text, actual, reference)
-        if text in (objects.ARRAYS, tagged.GENERIC):
-            # Only the interpreter supports live specializations.
-            assert batch(compiled, "", 1)[0]["diagnostics"][0]["code"] == "E0700"
-            continue
         if text in (scalar.TYPED, tagged.OWNERS):
             # Compare enum payloads and their integer equivalents.
             assert batch(compiled, lines)[1] == reference
@@ -2857,6 +2934,7 @@ def exercise(exe, folder, tools):
     heap_calls(exe, source, tools)
     heap_first_edit(exe, source, tools)
     heap_reload(exe, source, tools)
+    generic_reload(exe, source, tools)
     map_reload(exe, source, tools)
     stack_loans(exe, source, tools)
     loan_reload(exe, source, tools)
@@ -2900,6 +2978,7 @@ def main():
         heap_reload(optimized, folder / "guest.c100", tools)
         borrowed_gate(optimized, folder, tools)
         thin_gate(optimized, folder, tools)
+        generic_reload(optimized, folder / "guest.c100", tools)
         map_reload(optimized, folder / "guest.c100", tools)
         loan_reload(optimized, folder / "guest.c100", tools)
         tagged_reload(optimized, folder / "guest.c100", tools)

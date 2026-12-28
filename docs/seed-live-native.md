@@ -42,7 +42,8 @@ uses the same line protocol, revision check and interface rules.
 
 This profile accepts a synchronous file or project with integers,
 Booleans, `f32`, `f64`, void results, scalar constants, casts, loops,
-direct and indirect calls, contracts and ordinary proof checks.
+direct and indirect calls, [generic functions](direct-dist.md#live-generic-functions),
+contracts and ordinary proof checks.
 Internal calls can also pass and return records, fixed arrays and
 thin functions by value. A record field may contain another record,
 a scalar, a thin function, a fixed array or a tagged value. Array
@@ -148,7 +149,7 @@ toward the layout depth limit of 32 and the 1,023-cell limit per stored
 record. Larger declarations are checked without allocating storage
 and cannot be used as values. Each fixed array occupies at most 256
 guest cells, counting the full width of records and nested arrays.
-Tasks, async callbacks, generics and foreign code are outside this profile.
+Tasks, async callbacks, async templates and foreign code are outside this profile.
 There is no automatic interpreter fallback.
 
 The compiler lowers checked instructions into native LLVM blocks
@@ -483,7 +484,7 @@ through those descriptors.
 
 The initial build lowers the runtime, entry dispatcher and all functions
 to one static image. The session keeps the corresponding sealed ELF
-relocatable object. Each top-level function has its own COMDAT group,
+relocatable object. Each ordinary top-level function has its own COMDAT group,
 keyed by its stable declaration ordinal. Calls between these functions
 use external symbols, including forward calls and recursion. No inlining crosses
 that boundary.
@@ -514,6 +515,16 @@ through its ordinal. The [live tests](../tools/test_seed_live_native.py)
 patch a target through both a thin value and a borrowed call, then
 replace and remove a callback producer. Moving a declaration, changing
 the token count or introducing a private helper disables this shortcut.
+
+A generic instance has a private ordinal for trap attribution and no
+command entry. The compiler emits all instances and their lambdas as
+internal functions in the revision group. Every patch replaces these
+functions and rebuilds ordinary functions that call an instance directly.
+This allows a body edit to add, reorder or retire specializations without
+binding an existing call to a different type. Trap ranges refer to the
+current template source, including in an imported module. The native
+session allows 65,536 ordinary and private definitions combined, subject
+to the compiler's 1,024-instance limit.
 
 The compiler invokes llc at O0 for the patch and passes that object
 first to GNU ld with `-r -x`. The linker selects each replacement group
@@ -601,6 +612,8 @@ unequal payloads, both arm orders, propagation through pending operands,
 contract traps, failed proof and layout edits, and reuse of callers across
 replacements. Tagged callback tests also exercise field updates through
 mutable views, failed steps, both arms of a result and locked imports.
+Generic tests compare changed instance order, private dispatch, recursive
+depth traps, contract failures and rollback to fresh VM and hosted calls.
 Record cases check nested copies, field assignments across calls and
 propagation, mutable borrows, empty records, 64-field stack exhaustion,
 scalar dispatch and interface changes in both root and locked imported

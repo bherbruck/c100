@@ -996,9 +996,9 @@ syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
 
 The file command checks a single module without imports or foreign code.
 Both engines support
-[stack loans and scoped arenas](seed-live-native.md#stack-loans-and-scoped-arenas)
-and [heap ownership](#heap-ownership-in-live-calls).
-The interpreter also supports synchronous [generic functions](#live-generic-functions).
+[stack loans and scoped arenas](seed-live-native.md#stack-loans-and-scoped-arenas),
+[heap ownership](#heap-ownership-in-live-calls) and synchronous
+[generic functions](#live-generic-functions).
 The compiler compares all declaration tokens outside function bodies, plus the inferred
 effects. This can refuse a change that the hosted driver permits. A
 byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
@@ -1032,7 +1032,7 @@ untrusted native code. The static compiler starts no LLVM tool or C frontend.
 ### Live generic functions
 
 Use a concrete root function to call a synchronous template. For example,
-save this file and enter `call tick 41` in an interpreted session.
+save this file and enter `call tick 41` in either live engine.
 
 ```c100
 module demo;
@@ -1053,8 +1053,9 @@ The session compares template signatures, all other declaration tokens
 and inferred effects of ordinary functions before publication. Calls
 retain the last checked code and handles if any check fails. Project
 locks, required proofs and the rule against reloading during a pending
-task still apply. Async templates and generic declarations in native
-live sessions remain unsupported.
+task still apply. [Native patches](seed-live-native.md#function-level-publication)
+replace the private instances and their direct callers together. Async
+templates remain unsupported in both engines.
 
 ### Heap ownership in live calls
 
