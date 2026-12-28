@@ -1,0 +1,3377 @@
+{
+  "cpu": 2,
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "python": "3.12.14",
+  "cpu_model": "INTEL(R) XEON(R) PLATINUM 8573C",
+  "rounds": 21,
+  "warmup": 3,
+  "build_rounds": 5,
+  "stream_sha256": "30ffa0a89ada98387af79e7fa5dd8dcf098963a1e8deb96ccc9ed412d51a07a0",
+  "benchmark_sha256": "0f0ea39a953eb0ca25fee3d59822124eb02ccd441ae16f09c368914f21d594e2",
+  "tools": {
+    "clang": "Debian clang version 19.1.7 (3+b1)",
+    "llc": "Debian LLVM version 19.1.7",
+    "opt": "Debian LLVM version 19.1.7",
+    "ld": "GNU ld (GNU Binutils for Debian) 2.44"
+  },
+  "builds": {
+    "combined/llc": {
+      "source_sha256": "82f17419a41dd835f33747a3fdb81dc07daac991e1a62712ac45927a8476c399",
+      "bridge_ir_sha256": "465df1b5106dd06a661953d38db9eb790afd7494f38ef57d7d09cbd4676f7a41",
+      "ir": {
+        "bytes": 30411,
+        "sha256": "465df1b5106dd06a661953d38db9eb790afd7494f38ef57d7d09cbd4676f7a41",
+        "report_calls": 1,
+        "report_true_calls": 0,
+        "guard_calls": 59,
+        "stack_saves": 10,
+        "overflow_sites": 28
+      },
+      "text_bytes": 3254,
+      "object_bytes": 5040,
+      "library_bytes": 13776,
+      "object_sha256": "1661243d286d923a69e96a10139cb3050b82ad06c73cb5ae11e0a5ed252261ef",
+      "samples": [
+        {
+          "stream": {
+            "wall_ns": 3310584,
+            "child_cpu_ns": 3046000
+          },
+          "llc": {
+            "wall_ns": 54847419,
+            "child_cpu_ns": 54416000
+          },
+          "link": {
+            "wall_ns": 3879144,
+            "child_cpu_ns": 3633000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 1978419,
+            "child_cpu_ns": 1812000
+          },
+          "llc": {
+            "wall_ns": 39332292,
+            "child_cpu_ns": 39029000
+          },
+          "link": {
+            "wall_ns": 2916756,
+            "child_cpu_ns": 2745000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 1913451,
+            "child_cpu_ns": 1747000
+          },
+          "llc": {
+            "wall_ns": 38196641,
+            "child_cpu_ns": 37907000
+          },
+          "link": {
+            "wall_ns": 2912480,
+            "child_cpu_ns": 2690000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2370426,
+            "child_cpu_ns": 2182000
+          },
+          "llc": {
+            "wall_ns": 40287959,
+            "child_cpu_ns": 39950000
+          },
+          "link": {
+            "wall_ns": 2867561,
+            "child_cpu_ns": 2690000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2013713,
+            "child_cpu_ns": 1831000
+          },
+          "llc": {
+            "wall_ns": 37302205,
+            "child_cpu_ns": 37007000
+          },
+          "link": {
+            "wall_ns": 2805861,
+            "child_cpu_ns": 2629000
+          }
+        }
+      ],
+      "median_wall_ns": 44227467,
+      "median_child_cpu_ns": 43586000
+    },
+    "kernels/llc": {
+      "source_sha256": "950669c8789f1d3cf71fa481e385084a931c608acb3737910ebe5e599ae0d1b7",
+      "bridge_ir_sha256": "94d687dbbb07309ed49191db4cb35e5ada411df36bc87d243091f86abdb6f035",
+      "ir": {
+        "bytes": 37510,
+        "sha256": "94d687dbbb07309ed49191db4cb35e5ada411df36bc87d243091f86abdb6f035",
+        "report_calls": 1,
+        "report_true_calls": 0,
+        "guard_calls": 66,
+        "stack_saves": 12,
+        "overflow_sites": 28
+      },
+      "text_bytes": 4166,
+      "object_bytes": 6416,
+      "library_bytes": 18016,
+      "object_sha256": "e7e8b0d6ce15c37c81b41996327ee032f22b79f3c3f21e1af04b45f815e7bb97",
+      "samples": [
+        {
+          "stream": {
+            "wall_ns": 4116953,
+            "child_cpu_ns": 3867000
+          },
+          "llc": {
+            "wall_ns": 60424926,
+            "child_cpu_ns": 59983000
+          },
+          "link": {
+            "wall_ns": 3808169,
+            "child_cpu_ns": 3592000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2711079,
+            "child_cpu_ns": 2521000
+          },
+          "llc": {
+            "wall_ns": 45352448,
+            "child_cpu_ns": 45072000
+          },
+          "link": {
+            "wall_ns": 2800210,
+            "child_cpu_ns": 2624000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2572284,
+            "child_cpu_ns": 2399000
+          },
+          "llc": {
+            "wall_ns": 44570627,
+            "child_cpu_ns": 44287000
+          },
+          "link": {
+            "wall_ns": 3074237,
+            "child_cpu_ns": 2898000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2713725,
+            "child_cpu_ns": 2526000
+          },
+          "llc": {
+            "wall_ns": 46199762,
+            "child_cpu_ns": 45892000
+          },
+          "link": {
+            "wall_ns": 2812688,
+            "child_cpu_ns": 2641000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 3612737,
+            "child_cpu_ns": 3326000
+          },
+          "llc": {
+            "wall_ns": 48251328,
+            "child_cpu_ns": 47420000
+          },
+          "link": {
+            "wall_ns": 2974918,
+            "child_cpu_ns": 2800000
+          }
+        }
+      ],
+      "median_wall_ns": 51726175,
+      "median_child_cpu_ns": 51059000
+    },
+    "combined/opt": {
+      "source_sha256": "82f17419a41dd835f33747a3fdb81dc07daac991e1a62712ac45927a8476c399",
+      "bridge_ir_sha256": "465df1b5106dd06a661953d38db9eb790afd7494f38ef57d7d09cbd4676f7a41",
+      "ir": {
+        "bytes": 20460,
+        "sha256": "45daca832f75b71bb9d9c9b4c6dabb5e888244131f9780c40de53652f6bd3c8d",
+        "report_calls": 0,
+        "report_true_calls": 0,
+        "guard_calls": 17,
+        "stack_saves": 0,
+        "overflow_sites": 8
+      },
+      "text_bytes": 1375,
+      "object_bytes": 2552,
+      "library_bytes": 13536,
+      "object_sha256": "68a6f069155d405e3a585d1004eb5c4e26fd306a6c7bc4dec191a57936c41336",
+      "samples": [
+        {
+          "stream": {
+            "wall_ns": 2706815,
+            "child_cpu_ns": 2476000
+          },
+          "opt": {
+            "wall_ns": 42143924,
+            "child_cpu_ns": 41746000
+          },
+          "llc": {
+            "wall_ns": 30697280,
+            "child_cpu_ns": 30451000
+          },
+          "link": {
+            "wall_ns": 2956378,
+            "child_cpu_ns": 2773000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2197428,
+            "child_cpu_ns": 1910000
+          },
+          "opt": {
+            "wall_ns": 42319664,
+            "child_cpu_ns": 42043000
+          },
+          "llc": {
+            "wall_ns": 30509891,
+            "child_cpu_ns": 29946000
+          },
+          "link": {
+            "wall_ns": 2870846,
+            "child_cpu_ns": 2693000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2017082,
+            "child_cpu_ns": 1752000
+          },
+          "opt": {
+            "wall_ns": 41488568,
+            "child_cpu_ns": 41050000
+          },
+          "llc": {
+            "wall_ns": 32874964,
+            "child_cpu_ns": 32494000
+          },
+          "link": {
+            "wall_ns": 3107187,
+            "child_cpu_ns": 2789000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 1922461,
+            "child_cpu_ns": 1759000
+          },
+          "opt": {
+            "wall_ns": 41942665,
+            "child_cpu_ns": 41681000
+          },
+          "llc": {
+            "wall_ns": 30376629,
+            "child_cpu_ns": 30073000
+          },
+          "link": {
+            "wall_ns": 3057016,
+            "child_cpu_ns": 2880000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2287320,
+            "child_cpu_ns": 2012000
+          },
+          "opt": {
+            "wall_ns": 41038418,
+            "child_cpu_ns": 40744000
+          },
+          "llc": {
+            "wall_ns": 30720567,
+            "child_cpu_ns": 30420000
+          },
+          "link": {
+            "wall_ns": 2760597,
+            "child_cpu_ns": 2588000
+          }
+        }
+      ],
+      "median_wall_ns": 77897829,
+      "median_child_cpu_ns": 76592000
+    },
+    "combined/C": {
+      "source_sha256": "96aec4c8edac303a3ee9590cc67c97882ee41b2e2334e2010a425e6335e0e8e6",
+      "text_bytes": 1188,
+      "object_bytes": 2720,
+      "library_bytes": 15320,
+      "object_sha256": "c207f34692ed10bb9b3057c238c39d84579e45d1f5965465bd1f0b32eb2f1ad1",
+      "samples": [
+        {
+          "clang": {
+            "wall_ns": 69666598,
+            "child_cpu_ns": 69301000
+          },
+          "link": {
+            "wall_ns": 40758241,
+            "child_cpu_ns": 40407000
+          }
+        },
+        {
+          "clang": {
+            "wall_ns": 50213833,
+            "child_cpu_ns": 50008000
+          },
+          "link": {
+            "wall_ns": 29777556,
+            "child_cpu_ns": 29552000
+          }
+        },
+        {
+          "clang": {
+            "wall_ns": 70091986,
+            "child_cpu_ns": 68627000
+          },
+          "link": {
+            "wall_ns": 51905079,
+            "child_cpu_ns": 39931000
+          }
+        },
+        {
+          "clang": {
+            "wall_ns": 51392626,
+            "child_cpu_ns": 51123000
+          },
+          "link": {
+            "wall_ns": 28729841,
+            "child_cpu_ns": 28510000
+          }
+        },
+        {
+          "clang": {
+            "wall_ns": 51342895,
+            "child_cpu_ns": 51114000
+          },
+          "link": {
+            "wall_ns": 30363050,
+            "child_cpu_ns": 30149000
+          }
+        }
+      ],
+      "median_wall_ns": 81705945,
+      "median_child_cpu_ns": 81263000
+    },
+    "split/opt": {
+      "source_sha256": "f05b8fc95f784939ddde0ba547aace64c1c9be579dfcae3de13705a89e99d7d5",
+      "bridge_ir_sha256": "b98c4b7f0e82ace766248a42a8f0e628e7bb505f4aba2137e48695258a548fc3",
+      "ir": {
+        "bytes": 20149,
+        "sha256": "b65615a8ab4b389928d5dd28730210c47fbaceee5897f6e8e86d0f2e199fac34",
+        "report_calls": 0,
+        "report_true_calls": 0,
+        "guard_calls": 17,
+        "stack_saves": 0,
+        "overflow_sites": 8
+      },
+      "text_bytes": 1330,
+      "object_bytes": 2872,
+      "library_bytes": 13608,
+      "object_sha256": "1fc0f38b1592cc34504c83b3956d35e6f99595c2b6f824630445304fb3b77fc4",
+      "samples": [
+        {
+          "stream": {
+            "wall_ns": 2692140,
+            "child_cpu_ns": 2414000
+          },
+          "opt": {
+            "wall_ns": 50380911,
+            "child_cpu_ns": 49754000
+          },
+          "llc": {
+            "wall_ns": 29972631,
+            "child_cpu_ns": 29683000
+          },
+          "link": {
+            "wall_ns": 3039997,
+            "child_cpu_ns": 2864000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2524311,
+            "child_cpu_ns": 2333000
+          },
+          "opt": {
+            "wall_ns": 48324467,
+            "child_cpu_ns": 47950000
+          },
+          "llc": {
+            "wall_ns": 29010542,
+            "child_cpu_ns": 28731000
+          },
+          "link": {
+            "wall_ns": 3127957,
+            "child_cpu_ns": 2952000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2418558,
+            "child_cpu_ns": 2230000
+          },
+          "opt": {
+            "wall_ns": 48947847,
+            "child_cpu_ns": 48627000
+          },
+          "llc": {
+            "wall_ns": 30215229,
+            "child_cpu_ns": 29625000
+          },
+          "link": {
+            "wall_ns": 2927561,
+            "child_cpu_ns": 2743000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2517313,
+            "child_cpu_ns": 2318000
+          },
+          "opt": {
+            "wall_ns": 47897017,
+            "child_cpu_ns": 47331000
+          },
+          "llc": {
+            "wall_ns": 30236362,
+            "child_cpu_ns": 29985000
+          },
+          "link": {
+            "wall_ns": 2880527,
+            "child_cpu_ns": 2701000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2307910,
+            "child_cpu_ns": 2131000
+          },
+          "opt": {
+            "wall_ns": 45720944,
+            "child_cpu_ns": 45372000
+          },
+          "llc": {
+            "wall_ns": 29176700,
+            "child_cpu_ns": 28930000
+          },
+          "link": {
+            "wall_ns": 3206105,
+            "child_cpu_ns": 2910000
+          }
+        }
+      ],
+      "median_wall_ns": 83531219,
+      "median_child_cpu_ns": 82335000
+    },
+    "split/llc": {
+      "source_sha256": "f05b8fc95f784939ddde0ba547aace64c1c9be579dfcae3de13705a89e99d7d5",
+      "bridge_ir_sha256": "b98c4b7f0e82ace766248a42a8f0e628e7bb505f4aba2137e48695258a548fc3",
+      "ir": {
+        "bytes": 34104,
+        "sha256": "b98c4b7f0e82ace766248a42a8f0e628e7bb505f4aba2137e48695258a548fc3",
+        "report_calls": 1,
+        "report_true_calls": 0,
+        "guard_calls": 64,
+        "stack_saves": 10,
+        "overflow_sites": 28
+      },
+      "text_bytes": 3862,
+      "object_bytes": 6120,
+      "library_bytes": 13920,
+      "object_sha256": "2837cc5dd77bab477909db7781184b545abe4e84c1ceba79999e176c929479ad",
+      "samples": [
+        {
+          "stream": {
+            "wall_ns": 3579132,
+            "child_cpu_ns": 3345000
+          },
+          "llc": {
+            "wall_ns": 61598073,
+            "child_cpu_ns": 61047000
+          },
+          "link": {
+            "wall_ns": 3451389,
+            "child_cpu_ns": 3193000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2382745,
+            "child_cpu_ns": 2183000
+          },
+          "llc": {
+            "wall_ns": 42932438,
+            "child_cpu_ns": 42548000
+          },
+          "link": {
+            "wall_ns": 2758796,
+            "child_cpu_ns": 2586000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2348992,
+            "child_cpu_ns": 2183000
+          },
+          "llc": {
+            "wall_ns": 42285514,
+            "child_cpu_ns": 41933000
+          },
+          "link": {
+            "wall_ns": 2907220,
+            "child_cpu_ns": 2657000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2416928,
+            "child_cpu_ns": 2244000
+          },
+          "llc": {
+            "wall_ns": 44245478,
+            "child_cpu_ns": 43946000
+          },
+          "link": {
+            "wall_ns": 2856201,
+            "child_cpu_ns": 2677000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2342925,
+            "child_cpu_ns": 2166000
+          },
+          "llc": {
+            "wall_ns": 44132562,
+            "child_cpu_ns": 43778000
+          },
+          "link": {
+            "wall_ns": 2908395,
+            "child_cpu_ns": 2735000
+          }
+        }
+      ],
+      "median_wall_ns": 49383882,
+      "median_child_cpu_ns": 48679000
+    },
+    "kernels/C": {
+      "source_sha256": "3789c6ca284876c85333be801720b902a1a9b9f631df7cb4f5ac7df2f9d919fc",
+      "text_bytes": 980,
+      "object_bytes": 2528,
+      "library_bytes": 15448,
+      "object_sha256": "a68073b86455dc1006a7cde4fff504cc4ecfc250f006d328fa0a63b02c04e156",
+      "samples": [
+        {
+          "clang": {
+            "wall_ns": 68495958,
+            "child_cpu_ns": 68073000
+          },
+          "link": {
+            "wall_ns": 39346624,
+            "child_cpu_ns": 38703000
+          }
+        },
+        {
+          "clang": {
+            "wall_ns": 47952451,
+            "child_cpu_ns": 47660000
+          },
+          "link": {
+            "wall_ns": 29277663,
+            "child_cpu_ns": 29066000
+          }
+        },
+        {
+          "clang": {
+            "wall_ns": 48886813,
+            "child_cpu_ns": 48592000
+          },
+          "link": {
+            "wall_ns": 32554642,
+            "child_cpu_ns": 32353000
+          }
+        },
+        {
+          "clang": {
+            "wall_ns": 46737991,
+            "child_cpu_ns": 46496000
+          },
+          "link": {
+            "wall_ns": 29290909,
+            "child_cpu_ns": 29030000
+          }
+        },
+        {
+          "clang": {
+            "wall_ns": 49576509,
+            "child_cpu_ns": 49267000
+          },
+          "link": {
+            "wall_ns": 29859009,
+            "child_cpu_ns": 28700000
+          }
+        }
+      ],
+      "median_wall_ns": 79435518,
+      "median_child_cpu_ns": 77967000
+    },
+    "kernels/opt": {
+      "source_sha256": "950669c8789f1d3cf71fa481e385084a931c608acb3737910ebe5e599ae0d1b7",
+      "bridge_ir_sha256": "94d687dbbb07309ed49191db4cb35e5ada411df36bc87d243091f86abdb6f035",
+      "ir": {
+        "bytes": 21066,
+        "sha256": "c2d5604d4e18df37a752bba454e0ec699fe04dff525da498df7a5b20cba2b2fe",
+        "report_calls": 0,
+        "report_true_calls": 0,
+        "guard_calls": 13,
+        "stack_saves": 0,
+        "overflow_sites": 7
+      },
+      "text_bytes": 1408,
+      "object_bytes": 2888,
+      "library_bytes": 13664,
+      "object_sha256": "c8ca54d958abf660398a20bc77c4abc194f7a5f448bfe406ace9ec9f1c90c92f",
+      "samples": [
+        {
+          "stream": {
+            "wall_ns": 2748663,
+            "child_cpu_ns": 2465000
+          },
+          "opt": {
+            "wall_ns": 45301961,
+            "child_cpu_ns": 44993000
+          },
+          "llc": {
+            "wall_ns": 32100706,
+            "child_cpu_ns": 31831000
+          },
+          "link": {
+            "wall_ns": 4064417,
+            "child_cpu_ns": 3885000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2553983,
+            "child_cpu_ns": 2313000
+          },
+          "opt": {
+            "wall_ns": 46114108,
+            "child_cpu_ns": 45452000
+          },
+          "llc": {
+            "wall_ns": 31356448,
+            "child_cpu_ns": 31085000
+          },
+          "link": {
+            "wall_ns": 2822340,
+            "child_cpu_ns": 2652000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2571523,
+            "child_cpu_ns": 2340000
+          },
+          "opt": {
+            "wall_ns": 46015499,
+            "child_cpu_ns": 45694000
+          },
+          "llc": {
+            "wall_ns": 32169071,
+            "child_cpu_ns": 31826000
+          },
+          "link": {
+            "wall_ns": 3201806,
+            "child_cpu_ns": 3025000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2540713,
+            "child_cpu_ns": 2331000
+          },
+          "opt": {
+            "wall_ns": 45071492,
+            "child_cpu_ns": 44660000
+          },
+          "llc": {
+            "wall_ns": 31803460,
+            "child_cpu_ns": 31547000
+          },
+          "link": {
+            "wall_ns": 3245858,
+            "child_cpu_ns": 3068000
+          }
+        },
+        {
+          "stream": {
+            "wall_ns": 2535556,
+            "child_cpu_ns": 2306000
+          },
+          "opt": {
+            "wall_ns": 47533541,
+            "child_cpu_ns": 47090000
+          },
+          "llc": {
+            "wall_ns": 32015619,
+            "child_cpu_ns": 31765000
+          },
+          "link": {
+            "wall_ns": 3041495,
+            "child_cpu_ns": 2869000
+          }
+        }
+      ],
+      "median_wall_ns": 83957899,
+      "median_child_cpu_ns": 82885000
+    }
+  },
+  "cases": {
+    "kernels/fib28": {
+      "answer": 317811,
+      "input_sha256": "774e33e878c3e22aba021f52a92fce5221c8c8e152ce67c08557d23eea236e5d",
+      "initial_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "input_len": 2,
+      "output_len": 0,
+      "times": {
+        "kernels/C": {
+          "thread_ns": [
+            1438504,
+            1784856,
+            1401332,
+            1426422,
+            1625442,
+            1392513,
+            1483966,
+            1415720,
+            1653364,
+            1512159,
+            1479987,
+            1455428,
+            1427020,
+            1433131,
+            1834740,
+            1587551,
+            1543274,
+            1562922,
+            1402597,
+            1423444,
+            1394378
+          ],
+          "wall_ns": [
+            1437648,
+            1782645,
+            1400571,
+            1425707,
+            1622111,
+            1391668,
+            1482280,
+            1414913,
+            1651805,
+            1510743,
+            1478989,
+            1454483,
+            1424724,
+            1432199,
+            2124051,
+            1586214,
+            1541175,
+            1561587,
+            1401696,
+            1421511,
+            1393495
+          ]
+        },
+        "kernels/llc": {
+          "thread_ns": [
+            3132099,
+            3086979,
+            3111945,
+            3321974,
+            3426114,
+            3277773,
+            3062830,
+            3234732,
+            3238411,
+            3184428,
+            3483365,
+            3617355,
+            3147495,
+            3138811,
+            3873090,
+            3508903,
+            3285426,
+            3213278,
+            3325088,
+            3299286,
+            3096702
+          ],
+          "wall_ns": [
+            3254696,
+            3086069,
+            3111059,
+            3353995,
+            3424474,
+            3275259,
+            3062060,
+            3231979,
+            3236159,
+            3183184,
+            3481624,
+            3614348,
+            3146469,
+            3137890,
+            4249613,
+            3507189,
+            3283785,
+            3212028,
+            3440670,
+            3297895,
+            3095147
+          ]
+        },
+        "kernels/opt": {
+          "thread_ns": [
+            2729082,
+            2658991,
+            2594334,
+            2563761,
+            2887289,
+            2542718,
+            2426386,
+            2570622,
+            2556604,
+            2782035,
+            2527907,
+            2713923,
+            2570141,
+            2547698,
+            2556944,
+            2558701,
+            2606618,
+            2532239,
+            2600393,
+            2706886,
+            2430732
+          ],
+          "wall_ns": [
+            2784178,
+            2657889,
+            2593268,
+            2555819,
+            2885750,
+            2541441,
+            2425679,
+            2569499,
+            2555551,
+            2780530,
+            2526882,
+            2712625,
+            2568834,
+            2569797,
+            2555693,
+            2557804,
+            2605421,
+            2530921,
+            2605587,
+            2705179,
+            2429892
+          ]
+        }
+      },
+      "median_thread_ns": {
+        "kernels/C": 1455428,
+        "kernels/llc": 3238411,
+        "kernels/opt": 2570141
+      },
+      "median_wall_ns": {
+        "kernels/C": 1454483,
+        "kernels/llc": 3254696,
+        "kernels/opt": 2569499
+      },
+      "ratios": {
+        "kernels/llc": 2.2250575088565014,
+        "kernels/opt": 1.7659004773853464
+      }
+    },
+    "kernels/sieve": {
+      "answer": 9592,
+      "input_sha256": "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a",
+      "initial_sha256": "4728bc46c732f5e97a7ecf5f7a68b51dcc4edbf7c69a458a09e327e4558e8e16",
+      "output_sha256": "6a12c4e23d248f785120354738f3453fa6a39ccee88737004eda494c43867519",
+      "input_len": 1,
+      "output_len": 100000,
+      "times": {
+        "kernels/C": {
+          "thread_ns": [
+            144843,
+            176721,
+            145775,
+            144719,
+            164851,
+            150148,
+            208423,
+            119806,
+            136394,
+            272002,
+            167344,
+            128645,
+            149169,
+            222454,
+            134632,
+            225162,
+            160055,
+            170736,
+            127259,
+            132036,
+            148574
+          ],
+          "wall_ns": [
+            144252,
+            175695,
+            144675,
+            144195,
+            164184,
+            147574,
+            207284,
+            118037,
+            135386,
+            270377,
+            166053,
+            127277,
+            148485,
+            219546,
+            133704,
+            222353,
+            158743,
+            169751,
+            126415,
+            130953,
+            147988
+          ]
+        },
+        "kernels/llc": {
+          "thread_ns": [
+            694191,
+            749478,
+            723608,
+            720839,
+            847586,
+            785794,
+            711781,
+            715043,
+            820203,
+            813401,
+            772179,
+            733344,
+            840696,
+            936060,
+            805020,
+            979780,
+            730199,
+            805258,
+            759430,
+            767928,
+            804155
+          ],
+          "wall_ns": [
+            692485,
+            748350,
+            722379,
+            719837,
+            845218,
+            783870,
+            706176,
+            713996,
+            818687,
+            810991,
+            770700,
+            732114,
+            837400,
+            933518,
+            902239,
+            1230346,
+            727690,
+            803288,
+            757249,
+            766455,
+            801954
+          ]
+        },
+        "kernels/opt": {
+          "thread_ns": [
+            363164,
+            416554,
+            335634,
+            356591,
+            332397,
+            318681,
+            317765,
+            330083,
+            311730,
+            337177,
+            319852,
+            342368,
+            380858,
+            325520,
+            345080,
+            418987,
+            324826,
+            314374,
+            341451,
+            318359,
+            330823
+          ],
+          "wall_ns": [
+            362339,
+            414623,
+            335005,
+            355206,
+            331588,
+            317312,
+            315734,
+            328928,
+            310277,
+            335639,
+            319061,
+            340580,
+            378502,
+            324612,
+            367565,
+            556737,
+            323959,
+            313504,
+            366883,
+            317266,
+            329126
+          ]
+        }
+      },
+      "median_thread_ns": {
+        "kernels/C": 149169,
+        "kernels/llc": 772179,
+        "kernels/opt": 332397
+      },
+      "median_wall_ns": {
+        "kernels/C": 147988,
+        "kernels/llc": 770700,
+        "kernels/opt": 331588
+      },
+      "ratios": {
+        "kernels/llc": 5.176538020634314,
+        "kernels/opt": 2.2283249200571165
+      }
+    },
+    "kernels/insertion": {
+      "answer": 128,
+      "input_sha256": "dbc1b4c900ffe48d575b5da5c638040125f65db0fe3e24494b76ea986457d986",
+      "initial_sha256": "46a3c88a36fe7f210f81afbd723a0093753cbd82462ff4cf4b2e4bc2cedcd79a",
+      "output_sha256": "df91153044d168c140e5a40aac86d05d2cc1b689ae31cd39ac33ed6c24d93c1a",
+      "input_len": 1,
+      "output_len": 2048,
+      "times": {
+        "kernels/C": {
+          "thread_ns": [
+            765991,
+            966001,
+            1007873,
+            949865,
+            1023614,
+            934720,
+            918699,
+            912720,
+            929154,
+            1071923,
+            933913,
+            933146,
+            906802,
+            932498,
+            1062613,
+            952312,
+            991905,
+            936049,
+            971534,
+            1000419,
+            916069
+          ],
+          "wall_ns": [
+            764960,
+            965197,
+            1006665,
+            949027,
+            1022514,
+            934053,
+            917921,
+            911858,
+            928372,
+            1070498,
+            932875,
+            932170,
+            906034,
+            931698,
+            1192233,
+            983463,
+            990679,
+            934857,
+            970372,
+            999375,
+            915191
+          ]
+        },
+        "kernels/llc": {
+          "thread_ns": [
+            2715598,
+            2563553,
+            2788286,
+            2675209,
+            2979329,
+            2597584,
+            2573995,
+            2877603,
+            2769178,
+            2582865,
+            2813217,
+            2887611,
+            2441272,
+            2544679,
+            3012316,
+            2678580,
+            2855639,
+            2561367,
+            2723539,
+            2576837,
+            2679471
+          ],
+          "wall_ns": [
+            2714015,
+            2562760,
+            2786632,
+            2674021,
+            2977655,
+            2596300,
+            2572839,
+            4562421,
+            2767625,
+            2581875,
+            2811761,
+            2886061,
+            2439611,
+            2543708,
+            3234456,
+            2673679,
+            2853965,
+            2560506,
+            2721996,
+            2575880,
+            2677666
+          ]
+        },
+        "kernels/opt": {
+          "thread_ns": [
+            659397,
+            617165,
+            639746,
+            658608,
+            692104,
+            625172,
+            637019,
+            623200,
+            840561,
+            765464,
+            620019,
+            662547,
+            621955,
+            638028,
+            746119,
+            639775,
+            691439,
+            606199,
+            686776,
+            674512,
+            705176
+          ],
+          "wall_ns": [
+            658631,
+            616335,
+            638986,
+            657888,
+            690722,
+            624451,
+            636306,
+            622343,
+            838866,
+            764255,
+            619372,
+            661446,
+            621116,
+            637326,
+            842593,
+            638915,
+            690195,
+            605187,
+            685553,
+            975361,
+            702598
+          ]
+        }
+      },
+      "median_thread_ns": {
+        "kernels/C": 936049,
+        "kernels/llc": 2679471,
+        "kernels/opt": 658608
+      },
+      "median_wall_ns": {
+        "kernels/C": 934857,
+        "kernels/llc": 2677666,
+        "kernels/opt": 657888
+      },
+      "ratios": {
+        "kernels/llc": 2.862532837490345,
+        "kernels/opt": 0.7036041916609066
+      }
+    },
+    "kernels/sum": {
+      "answer": 12739202,
+      "input_sha256": "df035040eec746097fa50668d6fefa7292726040413afe542e53e29682da71a3",
+      "initial_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "input_len": 100001,
+      "output_len": 0,
+      "times": {
+        "kernels/C": {
+          "thread_ns": [
+            13869,
+            13536,
+            13372,
+            99004,
+            31439,
+            13143,
+            11375,
+            11828,
+            11959,
+            103390,
+            13410,
+            12855,
+            12318,
+            12414,
+            12643,
+            30943,
+            12220,
+            12568,
+            12255,
+            13038,
+            11921
+          ],
+          "wall_ns": [
+            12692,
+            12562,
+            12422,
+            96889,
+            29552,
+            12337,
+            10510,
+            11074,
+            11181,
+            100397,
+            12670,
+            11603,
+            11183,
+            11422,
+            11209,
+            42265,
+            11283,
+            11699,
+            11302,
+            12441,
+            10896
+          ]
+        },
+        "kernels/llc": {
+          "thread_ns": [
+            173519,
+            171888,
+            267541,
+            268931,
+            195905,
+            169003,
+            119100,
+            151825,
+            145181,
+            158101,
+            195499,
+            147607,
+            158077,
+            143260,
+            142671,
+            246011,
+            155625,
+            183116,
+            197950,
+            159749,
+            142810
+          ],
+          "wall_ns": [
+            172456,
+            170850,
+            264887,
+            266567,
+            193754,
+            168341,
+            117979,
+            150822,
+            143909,
+            157071,
+            194000,
+            146798,
+            156977,
+            142496,
+            141824,
+            273681,
+            154150,
+            181821,
+            196906,
+            158679,
+            141732
+          ]
+        },
+        "kernels/opt": {
+          "thread_ns": [
+            60822,
+            95941,
+            62439,
+            78770,
+            1892632,
+            63187,
+            58718,
+            56365,
+            56206,
+            54053,
+            55629,
+            61011,
+            52570,
+            59313,
+            154537,
+            78740,
+            57090,
+            56765,
+            54477,
+            91265,
+            54433
+          ],
+          "wall_ns": [
+            60062,
+            94645,
+            60672,
+            77611,
+            1887841,
+            61465,
+            57831,
+            55042,
+            55167,
+            53239,
+            54283,
+            59983,
+            51619,
+            57288,
+            152205,
+            85476,
+            56031,
+            55817,
+            53358,
+            89524,
+            53557
+          ]
+        }
+      },
+      "median_thread_ns": {
+        "kernels/C": 12855,
+        "kernels/llc": 159749,
+        "kernels/opt": 59313
+      },
+      "median_wall_ns": {
+        "kernels/C": 11699,
+        "kernels/llc": 158679,
+        "kernels/opt": 57831
+      },
+      "ratios": {
+        "kernels/llc": 12.426993387786853,
+        "kernels/opt": 4.614002333722287
+      }
+    },
+    "kernels/gcds": {
+      "answer": 1750000,
+      "input_sha256": "e52d9c508c502347344d8c07ad91cbd6068afc75ff6292f062a09ca381c89e71",
+      "initial_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "input_len": 1,
+      "output_len": 0,
+      "times": {
+        "kernels/C": {
+          "thread_ns": [
+            4503717,
+            4687800,
+            4547701,
+            4783471,
+            4725011,
+            4924164,
+            4562853,
+            4508743,
+            4514743,
+            4694755,
+            4455890,
+            4425148,
+            4719433,
+            4402542,
+            5982898,
+            4660292,
+            4675325,
+            4725309,
+            4472295,
+            5004327,
+            4628524
+          ],
+          "wall_ns": [
+            4502176,
+            4686497,
+            4735991,
+            4781968,
+            4723636,
+            4922222,
+            4582905,
+            4536331,
+            4513442,
+            4753976,
+            4454606,
+            4423633,
+            4717720,
+            4401515,
+            6886579,
+            4658401,
+            4673246,
+            4723985,
+            4471082,
+            5002410,
+            4626863
+          ]
+        },
+        "kernels/llc": {
+          "thread_ns": [
+            4719504,
+            4806505,
+            5007072,
+            4832631,
+            4862901,
+            4924782,
+            4682782,
+            4752837,
+            4716311,
+            4967372,
+            4841907,
+            4691326,
+            4700630,
+            4688352,
+            5964078,
+            4638659,
+            4804581,
+            4626056,
+            4730078,
+            5016435,
+            4876892
+          ],
+          "wall_ns": [
+            4718141,
+            4839721,
+            5005453,
+            4830900,
+            4861390,
+            4923121,
+            4681611,
+            4921772,
+            4715146,
+            4965447,
+            4840194,
+            4690015,
+            4699056,
+            4687399,
+            7587603,
+            4649226,
+            4802903,
+            4625011,
+            4728796,
+            5013946,
+            4874717
+          ]
+        },
+        "kernels/opt": {
+          "thread_ns": [
+            4614678,
+            5480936,
+            4900030,
+            4610372,
+            4742406,
+            4722361,
+            4533352,
+            4759001,
+            4592373,
+            4652520,
+            4611957,
+            4864689,
+            4581162,
+            4595307,
+            5463585,
+            4710942,
+            4821099,
+            4632568,
+            4594402,
+            4829142,
+            4794474
+          ],
+          "wall_ns": [
+            4613185,
+            6243492,
+            4898726,
+            4608846,
+            4741070,
+            4719174,
+            4532068,
+            5154755,
+            4591305,
+            4651057,
+            4610842,
+            4862111,
+            4579835,
+            4594222,
+            6292634,
+            4709433,
+            4819435,
+            4631376,
+            4593295,
+            4827331,
+            4792715
+          ]
+        }
+      },
+      "median_thread_ns": {
+        "kernels/C": 4660292,
+        "kernels/llc": 4804581,
+        "kernels/opt": 4710942
+      },
+      "median_wall_ns": {
+        "kernels/C": 4673246,
+        "kernels/llc": 4830900,
+        "kernels/opt": 4709433
+      },
+      "ratios": {
+        "kernels/llc": 1.030961364652687,
+        "kernels/opt": 1.010868417687132
+      }
+    },
+    "kernels/square": {
+      "answer": 301932295,
+      "input_sha256": "7ed65663b2f87cc6cb49d181268d3393e6a80276eaf7406044455e5e0410dd41",
+      "initial_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "input_len": 9217,
+      "output_len": 0,
+      "times": {
+        "kernels/C": {
+          "thread_ns": [
+            432849,
+            494409,
+            537167,
+            430146,
+            437580,
+            403015,
+            427491,
+            466164,
+            408169,
+            408616,
+            441821,
+            478837,
+            437801,
+            493693,
+            515526,
+            583839,
+            429060,
+            568471,
+            518627,
+            457786,
+            472711
+          ],
+          "wall_ns": [
+            431975,
+            775627,
+            536090,
+            429473,
+            436700,
+            402378,
+            426676,
+            514981,
+            407019,
+            407361,
+            441088,
+            477415,
+            437178,
+            492672,
+            614256,
+            875662,
+            428152,
+            567119,
+            517584,
+            456979,
+            471722
+          ]
+        },
+        "kernels/llc": {
+          "thread_ns": [
+            3401216,
+            3565296,
+            3610972,
+            3399652,
+            3431264,
+            3546454,
+            3689891,
+            3345899,
+            3710511,
+            3566567,
+            3415475,
+            3642090,
+            3647509,
+            3497717,
+            4773573,
+            4343296,
+            3381958,
+            3820375,
+            3949620,
+            3236802,
+            3458399
+          ],
+          "wall_ns": [
+            3426339,
+            3564090,
+            3609745,
+            3398660,
+            3429848,
+            3545190,
+            3688460,
+            3344848,
+            3708594,
+            3565068,
+            3414689,
+            3640278,
+            3645885,
+            3496553,
+            5884633,
+            4889225,
+            3380984,
+            3818363,
+            4071324,
+            3235764,
+            3457415
+          ]
+        },
+        "kernels/opt": {
+          "thread_ns": [
+            1022427,
+            1184714,
+            1081478,
+            1041821,
+            1127880,
+            1026702,
+            1107511,
+            1070080,
+            1017711,
+            1179036,
+            963523,
+            1043006,
+            1015879,
+            1057443,
+            1558085,
+            1196849,
+            1018691,
+            1016241,
+            1036729,
+            1076325,
+            1014804
+          ],
+          "wall_ns": [
+            1021749,
+            1183549,
+            1080518,
+            1041153,
+            1126337,
+            1025606,
+            1106498,
+            1067629,
+            1016911,
+            1177686,
+            961750,
+            1042200,
+            1014967,
+            1056394,
+            2025314,
+            1367565,
+            1017938,
+            1015482,
+            1035796,
+            1075173,
+            1014014
+          ]
+        }
+      },
+      "median_thread_ns": {
+        "kernels/C": 457786,
+        "kernels/llc": 3565296,
+        "kernels/opt": 1043006
+      },
+      "median_wall_ns": {
+        "kernels/C": 456979,
+        "kernels/llc": 3564090,
+        "kernels/opt": 1042200
+      },
+      "ratios": {
+        "kernels/llc": 7.7881280773112325,
+        "kernels/opt": 2.27837024286457
+      }
+    },
+    "combined/fib28": {
+      "answer": 317811,
+      "input_sha256": "387da93c57e24aca43495b2e241399d532048e038ee0ed9ca740c22a06cbce91",
+      "initial_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "input_len": 2,
+      "output_len": 0,
+      "times": {
+        "combined/opt": {
+          "thread_ns": [
+            2475681,
+            2555581,
+            2588496,
+            2467692,
+            2890624,
+            2606338,
+            2690798,
+            3176009,
+            3631795,
+            2601989,
+            2533806,
+            2630043,
+            2555163,
+            2588166,
+            3068678,
+            2459943,
+            2558598,
+            2535040,
+            2672540,
+            2503076,
+            2532089
+          ],
+          "wall_ns": [
+            2474377,
+            2554777,
+            2587506,
+            2466887,
+            2888826,
+            2605268,
+            2689562,
+            3376149,
+            3628502,
+            2638307,
+            2532741,
+            2649918,
+            2554195,
+            2587000,
+            3512810,
+            2458934,
+            2557703,
+            2534114,
+            2742936,
+            2501625,
+            2531247
+          ]
+        },
+        "split/opt": {
+          "thread_ns": [
+            2581860,
+            2614251,
+            2647571,
+            2619673,
+            2914247,
+            2567646,
+            2568296,
+            2659992,
+            3381073,
+            2530864,
+            2546090,
+            2462465,
+            2568327,
+            2637525,
+            3003540,
+            2769429,
+            2469367,
+            2602859,
+            2714619,
+            2669466,
+            2545100
+          ],
+          "wall_ns": [
+            2580735,
+            2632402,
+            2645783,
+            2626619,
+            2911972,
+            2566308,
+            2567488,
+            2861258,
+            3378641,
+            2530008,
+            2545139,
+            2461739,
+            2567403,
+            2636298,
+            3448155,
+            2767946,
+            2468359,
+            2600385,
+            2724826,
+            2668114,
+            2544076
+          ]
+        },
+        "combined/llc": {
+          "thread_ns": [
+            3145132,
+            3082196,
+            3285464,
+            3070423,
+            3474837,
+            3160033,
+            3052137,
+            3442678,
+            3251925,
+            3134116,
+            3209057,
+            3570567,
+            3127802,
+            3124174,
+            3921646,
+            3181695,
+            3138596,
+            3162770,
+            3138529,
+            3063213,
+            3245698
+          ],
+          "wall_ns": [
+            3143658,
+            3081305,
+            3284463,
+            3069529,
+            3471513,
+            3158740,
+            3051350,
+            3604633,
+            3249365,
+            3131961,
+            3207615,
+            3569147,
+            3126837,
+            3123259,
+            4560945,
+            3180369,
+            3137636,
+            3161683,
+            3137418,
+            3062167,
+            3244292
+          ]
+        },
+        "combined/C": {
+          "thread_ns": [
+            1386348,
+            1418292,
+            1415390,
+            1433399,
+            1522914,
+            1375679,
+            1509519,
+            1400271,
+            1418187,
+            1387160,
+            1447108,
+            1406482,
+            1410906,
+            1420520,
+            1659925,
+            1414885,
+            1406817,
+            1485394,
+            1402844,
+            1497774,
+            1406066
+          ],
+          "wall_ns": [
+            1384375,
+            1417544,
+            1414625,
+            1432670,
+            1521875,
+            1374894,
+            1508360,
+            1399105,
+            1417340,
+            1386419,
+            1446268,
+            1405683,
+            1410076,
+            1419692,
+            1795079,
+            1414139,
+            1406029,
+            1484313,
+            1401911,
+            1496680,
+            1405188
+          ]
+        },
+        "split/llc": {
+          "thread_ns": [
+            3170003,
+            3106814,
+            3165247,
+            3076836,
+            3377378,
+            3120727,
+            3139728,
+            3258030,
+            3165573,
+            3081582,
+            3189896,
+            3119513,
+            3200829,
+            3250091,
+            3783767,
+            3189615,
+            3161287,
+            3274835,
+            3132012,
+            3258526,
+            3140791
+          ],
+          "wall_ns": [
+            3168563,
+            3105863,
+            3197568,
+            3075966,
+            3440239,
+            3119473,
+            3138850,
+            3256613,
+            3160572,
+            3080510,
+            3188851,
+            3118587,
+            3232524,
+            3248810,
+            4162535,
+            3188211,
+            3160221,
+            3301079,
+            3130982,
+            3257107,
+            3139495
+          ]
+        }
+      },
+      "median_thread_ns": {
+        "combined/opt": 2588166,
+        "split/opt": 2614251,
+        "combined/llc": 3160033,
+        "combined/C": 1415390,
+        "split/llc": 3165573
+      },
+      "median_wall_ns": {
+        "combined/opt": 2587000,
+        "split/opt": 2626619,
+        "combined/llc": 3158740,
+        "combined/C": 1414625,
+        "split/llc": 3168563
+      },
+      "ratios": {
+        "combined/opt": 1.8285885868912455,
+        "split/opt": 1.8470181363440465,
+        "combined/llc": 2.232623517193141,
+        "split/llc": 2.236537632737267
+      }
+    },
+    "combined/sieve": {
+      "answer": 9592,
+      "input_sha256": "fa345019a25f632945e06308a3369199bffbed38ae888d91378857677bc544cd",
+      "initial_sha256": "9192c25b734fcbadbe32dadc28089c60db0e39f90cc20ce2e5733f57261acc0c",
+      "output_sha256": "cff5e57c40c943ec7c2fe5f80c0db9f76d44bb399b7f36bef40309f7babb4300",
+      "input_len": 2,
+      "output_len": 100000,
+      "times": {
+        "combined/opt": {
+          "thread_ns": [
+            390118,
+            356610,
+            352699,
+            360849,
+            355969,
+            350088,
+            364279,
+            356131,
+            445180,
+            510753,
+            368849,
+            387608,
+            389079,
+            383107,
+            399129,
+            429444,
+            398188,
+            361999,
+            407041,
+            346053,
+            394221
+          ],
+          "wall_ns": [
+            387398,
+            355486,
+            351950,
+            359687,
+            354896,
+            348489,
+            363145,
+            354728,
+            442545,
+            508131,
+            367101,
+            385053,
+            387692,
+            381393,
+            397144,
+            451087,
+            396520,
+            360161,
+            405298,
+            344770,
+            392587
+          ]
+        },
+        "split/opt": {
+          "thread_ns": [
+            466673,
+            351765,
+            450167,
+            384113,
+            370316,
+            370995,
+            349550,
+            385100,
+            345499,
+            386427,
+            347211,
+            473066,
+            336020,
+            381366,
+            397593,
+            345134,
+            378279,
+            383387,
+            419030,
+            371870,
+            385901
+          ],
+          "wall_ns": [
+            464171,
+            350918,
+            447433,
+            382940,
+            368765,
+            368837,
+            348209,
+            382742,
+            341809,
+            407476,
+            345996,
+            470385,
+            334508,
+            389106,
+            414360,
+            343281,
+            376456,
+            381753,
+            463524,
+            370457,
+            384342
+          ]
+        },
+        "combined/llc": {
+          "thread_ns": [
+            798125,
+            806474,
+            865645,
+            782798,
+            817575,
+            783877,
+            785606,
+            917426,
+            739853,
+            1110555,
+            736611,
+            841819,
+            789736,
+            811926,
+            812194,
+            872409,
+            766640,
+            746252,
+            783427,
+            773422,
+            778089
+          ],
+          "wall_ns": [
+            795385,
+            805304,
+            863040,
+            781362,
+            815418,
+            782666,
+            783776,
+            914719,
+            737525,
+            1107586,
+            734255,
+            839230,
+            787606,
+            809186,
+            854415,
+            870585,
+            764170,
+            745138,
+            781036,
+            771618,
+            776144
+          ]
+        },
+        "combined/C": {
+          "thread_ns": [
+            336791,
+            348742,
+            432571,
+            348268,
+            370744,
+            366727,
+            346040,
+            341558,
+            375437,
+            476187,
+            363511,
+            356771,
+            362088,
+            440082,
+            320184,
+            793671,
+            361734,
+            326889,
+            372523,
+            337268,
+            330158
+          ],
+          "wall_ns": [
+            335704,
+            347802,
+            430400,
+            347301,
+            369592,
+            364940,
+            345016,
+            340922,
+            374609,
+            482875,
+            361763,
+            355267,
+            360379,
+            437649,
+            318724,
+            840943,
+            359908,
+            325869,
+            370832,
+            336643,
+            328944
+          ]
+        },
+        "split/llc": {
+          "thread_ns": [
+            836679,
+            750929,
+            863535,
+            767657,
+            762703,
+            813812,
+            846631,
+            717262,
+            790788,
+            956454,
+            721465,
+            820970,
+            768806,
+            733914,
+            784339,
+            1068934,
+            754489,
+            791478,
+            775132,
+            853963,
+            763182
+          ],
+          "wall_ns": [
+            834037,
+            749778,
+            860974,
+            766505,
+            761305,
+            810034,
+            844743,
+            715141,
+            788622,
+            953628,
+            720294,
+            818975,
+            767151,
+            731899,
+            782896,
+            1360297,
+            752479,
+            789508,
+            772969,
+            851517,
+            761158
+          ]
+        }
+      },
+      "median_thread_ns": {
+        "combined/opt": 383107,
+        "split/opt": 381366,
+        "combined/llc": 789736,
+        "combined/C": 361734,
+        "split/llc": 784339
+      },
+      "median_wall_ns": {
+        "combined/opt": 381393,
+        "split/opt": 381753,
+        "combined/llc": 787606,
+        "combined/C": 359908,
+        "split/llc": 782896
+      },
+      "ratios": {
+        "combined/opt": 1.0590848524053587,
+        "split/opt": 1.0542719235681468,
+        "combined/llc": 2.1831953866653397,
+        "split/llc": 2.1682755837162113
+      }
+    },
+    "combined/insertion": {
+      "answer": 131,
+      "input_sha256": "579dcf4b2884b4d6212e2ab4db770ebd5884415869e907457694ddd221973fdf",
+      "initial_sha256": "bfb154414c9d157e8175193aeb3d9db9dd71b69c24ab49026d4b4f3bdd048500",
+      "output_sha256": "ccf3f01e718a7e86792864097aea62de0bb2fc75da526ad6987c76e8d54cc5b5",
+      "input_len": 2,
+      "output_len": 2048,
+      "times": {
+        "combined/opt": {
+          "thread_ns": [
+            1150817,
+            1220125,
+            1350665,
+            1279744,
+            1237823,
+            1045189,
+            1271987,
+            1242448,
+            1369315,
+            1221804,
+            1241681,
+            1251593,
+            1240502,
+            1261513,
+            1307454,
+            1374216,
+            1227276,
+            1237242,
+            1212488,
+            1300597,
+            1353367
+          ],
+          "wall_ns": [
+            1150041,
+            1219233,
+            1349377,
+            1278704,
+            1237129,
+            1044225,
+            1270785,
+            1241286,
+            1368047,
+            1220960,
+            1240783,
+            1250783,
+            1260053,
+            1260307,
+            1306319,
+            1372857,
+            1226332,
+            1236318,
+            1211581,
+            1299585,
+            1352056
+          ]
+        },
+        "split/opt": {
+          "thread_ns": [
+            1137583,
+            1266773,
+            1254833,
+            1301123,
+            1229184,
+            1248674,
+            1201494,
+            1253496,
+            1335940,
+            1274110,
+            1245563,
+            1223633,
+            1237933,
+            1247079,
+            1530972,
+            1312528,
+            1214715,
+            1239728,
+            1220567,
+            1259090,
+            1233753
+          ],
+          "wall_ns": [
+            1136473,
+            1266008,
+            1254036,
+            1299694,
+            1228520,
+            1247386,
+            1200326,
+            1252569,
+            1334538,
+            1273302,
+            1244725,
+            1222713,
+            1237082,
+            1246166,
+            1529281,
+            1311151,
+            1213827,
+            1238901,
+            1225964,
+            1371361,
+            1232552
+          ]
+        },
+        "combined/llc": {
+          "thread_ns": [
+            2691639,
+            2542901,
+            2560106,
+            2664614,
+            2570477,
+            2746498,
+            3180414,
+            2669207,
+            2665898,
+            2710740,
+            2596758,
+            2573221,
+            2616398,
+            2594204,
+            2957057,
+            2696063,
+            2658518,
+            2691691,
+            2647420,
+            2667232,
+            2951730
+          ],
+          "wall_ns": [
+            2690014,
+            2542067,
+            2559209,
+            2663180,
+            2569751,
+            2745097,
+            3179053,
+            2667677,
+            2664397,
+            2709430,
+            2595726,
+            2572301,
+            2615386,
+            2593272,
+            3063430,
+            2694780,
+            2657159,
+            2690181,
+            2651967,
+            2695726,
+            2950408
+          ]
+        },
+        "combined/C": {
+          "thread_ns": [
+            585889,
+            617017,
+            637706,
+            602964,
+            604704,
+            610736,
+            630119,
+            624475,
+            760472,
+            712739,
+            672244,
+            623062,
+            606022,
+            728166,
+            701106,
+            640278,
+            631901,
+            651508,
+            637792,
+            619540,
+            623684
+          ],
+          "wall_ns": [
+            584962,
+            616421,
+            637060,
+            602441,
+            604179,
+            609967,
+            628827,
+            623854,
+            759239,
+            711418,
+            671420,
+            622379,
+            605467,
+            726885,
+            700056,
+            639415,
+            630606,
+            650777,
+            636966,
+            618930,
+            622978
+          ]
+        },
+        "split/llc": {
+          "thread_ns": [
+            2598591,
+            3093464,
+            2894472,
+            3028748,
+            2762652,
+            3262775,
+            2769550,
+            2731447,
+            3502570,
+            2884503,
+            2751004,
+            2713423,
+            2626811,
+            2732458,
+            3242199,
+            2982373,
+            2851181,
+            2928253,
+            2801450,
+            2915384,
+            3113962
+          ],
+          "wall_ns": [
+            2597371,
+            3091974,
+            2893290,
+            3027658,
+            2761720,
+            3261047,
+            2768147,
+            2748912,
+            3521211,
+            2883536,
+            2748860,
+            2712378,
+            2625913,
+            2750678,
+            3239298,
+            2979603,
+            2850134,
+            2926362,
+            2894819,
+            2943986,
+            3112248
+          ]
+        }
+      },
+      "median_thread_ns": {
+        "combined/opt": 1242448,
+        "split/opt": 1247079,
+        "combined/llc": 2665898,
+        "combined/C": 630119,
+        "split/llc": 2884503
+      },
+      "median_wall_ns": {
+        "combined/opt": 1250783,
+        "split/opt": 1246166,
+        "combined/llc": 2664397,
+        "combined/C": 628827,
+        "split/llc": 2893290
+      },
+      "ratios": {
+        "combined/opt": 1.9717672376170214,
+        "split/opt": 1.9791166430467895,
+        "combined/llc": 4.23078497871037,
+        "split/llc": 4.577711511635104
+      }
+    },
+    "combined/sum": {
+      "answer": 12781826,
+      "input_sha256": "73856742da3407e5f67add34db1e807be7514ad8e272457272dc8d8f60c41c46",
+      "initial_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "input_len": 100000,
+      "output_len": 0,
+      "times": {
+        "combined/opt": {
+          "thread_ns": [
+            59048,
+            90975,
+            60422,
+            60907,
+            60801,
+            63111,
+            87144,
+            61760,
+            52993,
+            50734,
+            51723,
+            51990,
+            62592,
+            51168,
+            54593,
+            57047,
+            52412,
+            50530,
+            56139,
+            169966,
+            51860
+          ],
+          "wall_ns": [
+            58320,
+            89364,
+            59801,
+            60061,
+            59950,
+            62471,
+            85514,
+            60992,
+            51913,
+            49349,
+            50870,
+            51007,
+            61475,
+            50177,
+            53339,
+            55918,
+            51397,
+            49663,
+            55167,
+            167222,
+            50393
+          ]
+        },
+        "split/opt": {
+          "thread_ns": [
+            60207,
+            63168,
+            71803,
+            63503,
+            60282,
+            60650,
+            56771,
+            91902,
+            51550,
+            60010,
+            57644,
+            56300,
+            51730,
+            52822,
+            76540,
+            51920,
+            50174,
+            53251,
+            94810,
+            51008,
+            96875
+          ],
+          "wall_ns": [
+            59560,
+            61975,
+            70932,
+            62149,
+            59451,
+            59703,
+            55788,
+            52669,
+            50764,
+            59200,
+            56969,
+            54988,
+            51079,
+            50601,
+            86589,
+            50919,
+            49391,
+            52216,
+            93620,
+            50125,
+            95490
+          ]
+        },
+        "combined/llc": {
+          "thread_ns": [
+            127186,
+            170507,
+            170467,
+            170886,
+            170303,
+            238981,
+            155396,
+            130902,
+            144740,
+            224082,
+            149908,
+            143348,
+            165432,
+            159403,
+            259284,
+            180653,
+            153107,
+            139451,
+            147018,
+            152454,
+            186043
+          ],
+          "wall_ns": [
+            125413,
+            169608,
+            169485,
+            169963,
+            169421,
+            237387,
+            154606,
+            130218,
+            143847,
+            221909,
+            148965,
+            142214,
+            164491,
+            158269,
+            284663,
+            178936,
+            147595,
+            137919,
+            145826,
+            150987,
+            184531
+          ]
+        },
+        "combined/C": {
+          "thread_ns": [
+            13316,
+            16583,
+            17164,
+            16151,
+            16450,
+            17605,
+            12426,
+            15998,
+            47155,
+            17185,
+            16686,
+            14353,
+            16131,
+            13005,
+            15083,
+            13839,
+            14147,
+            16965,
+            16037,
+            15862,
+            14370
+          ],
+          "wall_ns": [
+            12244,
+            15677,
+            16067,
+            15653,
+            15652,
+            16336,
+            11664,
+            15002,
+            45875,
+            16574,
+            16106,
+            13296,
+            15022,
+            11606,
+            14222,
+            12950,
+            13087,
+            16280,
+            14878,
+            14774,
+            13550
+          ]
+        },
+        "split/llc": {
+          "thread_ns": [
+            160291,
+            170899,
+            230476,
+            172329,
+            207548,
+            282503,
+            133825,
+            138634,
+            158974,
+            146661,
+            153147,
+            189171,
+            153770,
+            169241,
+            232003,
+            144114,
+            155629,
+            179576,
+            142189,
+            174293,
+            143014
+          ],
+          "wall_ns": [
+            159621,
+            169943,
+            251590,
+            171574,
+            206640,
+            280077,
+            132856,
+            137716,
+            158077,
+            145697,
+            152266,
+            187843,
+            144553,
+            167650,
+            266726,
+            142866,
+            154952,
+            177985,
+            140636,
+            139546,
+            141954
+          ]
+        }
+      },
+      "median_thread_ns": {
+        "combined/opt": 57047,
+        "split/opt": 60010,
+        "combined/llc": 159403,
+        "combined/C": 16037,
+        "split/llc": 160291
+      },
+      "median_wall_ns": {
+        "combined/opt": 55918,
+        "split/opt": 56969,
+        "combined/llc": 158269,
+        "combined/C": 15002,
+        "split/llc": 158077
+      },
+      "ratios": {
+        "combined/opt": 3.5572114485252855,
+        "split/opt": 3.741971690465798,
+        "combined/llc": 9.939701939265449,
+        "split/llc": 9.995073891625616
+      }
+    },
+    "combined/gcds": {
+      "answer": 1750000,
+      "input_sha256": "71663361f062120ea0a761a59afcd734212ebb7d26d00366ee4ee015933e5590",
+      "initial_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "input_len": 2,
+      "output_len": 0,
+      "times": {
+        "combined/opt": {
+          "thread_ns": [
+            5202953,
+            4986479,
+            4991137,
+            5024061,
+            5175475,
+            4967015,
+            5029891,
+            5227987,
+            4954899,
+            5140966,
+            5078095,
+            5022543,
+            4989966,
+            5112881,
+            5116332,
+            4999446,
+            4955171,
+            5181044,
+            4994603,
+            5124288,
+            4949487
+          ],
+          "wall_ns": [
+            5221166,
+            4985367,
+            4990020,
+            5023111,
+            5174088,
+            4965587,
+            5028741,
+            5225644,
+            4953672,
+            5139497,
+            5114075,
+            5020968,
+            4988898,
+            5110520,
+            5114637,
+            4998042,
+            4953930,
+            5179376,
+            4992045,
+            5122449,
+            4947803
+          ]
+        },
+        "split/opt": {
+          "thread_ns": [
+            4987809,
+            4981006,
+            4984473,
+            5061244,
+            5399844,
+            4965219,
+            4935475,
+            5356216,
+            4948885,
+            5551942,
+            5050060,
+            4957113,
+            5133366,
+            5118690,
+            5392088,
+            5093570,
+            4973032,
+            4989416,
+            5110712,
+            5056821,
+            4909479
+          ],
+          "wall_ns": [
+            4986606,
+            4979928,
+            4979873,
+            5060017,
+            5398405,
+            4964190,
+            4934324,
+            5427384,
+            4947835,
+            5584492,
+            5048471,
+            4955567,
+            5130634,
+            5116898,
+            6686812,
+            5281384,
+            4971976,
+            4988157,
+            5108667,
+            5054906,
+            4908266
+          ]
+        },
+        "combined/llc": {
+          "thread_ns": [
+            6877653,
+            6149116,
+            6546673,
+            6017685,
+            6328725,
+            6255702,
+            6063146,
+            7410466,
+            6830461,
+            6813737,
+            6199633,
+            6251137,
+            7095562,
+            5859820,
+            6470853,
+            7022040,
+            5875916,
+            5907173,
+            5919557,
+            6938899,
+            6302577
+          ],
+          "wall_ns": [
+            6876481,
+            6147795,
+            6545551,
+            6016630,
+            6326434,
+            6254590,
+            6060757,
+            7408357,
+            6829224,
+            6811718,
+            6198437,
+            6281267,
+            7093514,
+            5891814,
+            6436283,
+            7513755,
+            5874430,
+            5905272,
+            5917491,
+            7163591,
+            6301293
+          ]
+        },
+        "combined/C": {
+          "thread_ns": [
+            4893533,
+            4810793,
+            4840821,
+            4826513,
+            4959022,
+            4963009,
+            4800376,
+            4965260,
+            4805146,
+            4951193,
+            4760792,
+            5077074,
+            4782727,
+            4827704,
+            4795586,
+            5076664,
+            5126962,
+            5440057,
+            5124239,
+            5122525,
+            4830145
+          ],
+          "wall_ns": [
+            4892114,
+            4809845,
+            4839734,
+            4825447,
+            4957675,
+            4984779,
+            4799213,
+            4983950,
+            4838160,
+            4947574,
+            4759629,
+            5075333,
+            4781540,
+            4826277,
+            4794322,
+            5075059,
+            5125235,
+            5437921,
+            5122272,
+            5120523,
+            4828883
+          ]
+        },
+        "split/llc": {
+          "thread_ns": [
+            5250169,
+            5296705,
+            5273273,
+            5318403,
+            5706047,
+            5249576,
+            5391694,
+            5863583,
+            5242232,
+            5493893,
+            5150011,
+            5316812,
+            5915031,
+            5434546,
+            6163286,
+            5392088,
+            5279724,
+            5418936,
+            5273475,
+            5354922,
+            5479147
+          ],
+          "wall_ns": [
+            5248770,
+            5295662,
+            5272393,
+            5335971,
+            5920393,
+            5248602,
+            5390406,
+            5938782,
+            5241016,
+            5491913,
+            5148841,
+            5315423,
+            5912360,
+            5432864,
+            7673356,
+            5449765,
+            5278297,
+            5417142,
+            5272249,
+            5351407,
+            5477336
+          ]
+        }
+      },
+      "median_thread_ns": {
+        "combined/opt": 5024061,
+        "split/opt": 5050060,
+        "combined/llc": 6302577,
+        "combined/C": 4893533,
+        "split/llc": 5354922
+      },
+      "median_wall_ns": {
+        "combined/opt": 5023111,
+        "split/opt": 5048471,
+        "combined/llc": 6301293,
+        "combined/C": 4892114,
+        "split/llc": 5351407
+      },
+      "ratios": {
+        "combined/opt": 1.0266735710170953,
+        "split/opt": 1.0319865013682343,
+        "combined/llc": 1.2879400220658572,
+        "split/llc": 1.0942854579707544
+      }
+    },
+    "combined/square": {
+      "answer": 145699913,
+      "input_sha256": "e49efe480503211d4e959f125c6a42c91ffeff293a3994b26e9b29e4992ecab5",
+      "initial_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "output_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "input_len": 9218,
+      "output_len": 0,
+      "times": {
+        "combined/opt": {
+          "thread_ns": [
+            1085547,
+            1041155,
+            1052021,
+            1028215,
+            1086560,
+            1063550,
+            1024036,
+            1058551,
+            1026438,
+            1071513,
+            1052828,
+            1019946,
+            1053665,
+            1026821,
+            1113591,
+            1026928,
+            1051660,
+            1026441,
+            1062128,
+            1003861,
+            1001122
+          ],
+          "wall_ns": [
+            1125558,
+            1034885,
+            1051212,
+            1027520,
+            1085116,
+            1062731,
+            1023288,
+            1057522,
+            1025493,
+            1070011,
+            1052002,
+            1019111,
+            1052816,
+            1026087,
+            1210277,
+            1025918,
+            1050867,
+            1025666,
+            1061093,
+            1003034,
+            999534
+          ]
+        },
+        "split/opt": {
+          "thread_ns": [
+            1040281,
+            1262331,
+            1051297,
+            1050811,
+            1277100,
+            1045282,
+            1062248,
+            1043254,
+            1152672,
+            1888315,
+            1101469,
+            1066748,
+            1044593,
+            1043729,
+            1231567,
+            1019168,
+            1040525,
+            1125175,
+            1041826,
+            1090023,
+            1040193
+          ],
+          "wall_ns": [
+            1038951,
+            1261235,
+            1050042,
+            1049954,
+            1274185,
+            1044603,
+            1061424,
+            1042252,
+            1151456,
+            1886184,
+            1100363,
+            1065937,
+            1043924,
+            1042884,
+            1317152,
+            1018284,
+            1039686,
+            1124052,
+            1041051,
+            1089203,
+            1039496
+          ]
+        },
+        "combined/llc": {
+          "thread_ns": [
+            4054010,
+            4385689,
+            3982718,
+            4066576,
+            4674748,
+            4037373,
+            4365707,
+            4291624,
+            4386315,
+            4695002,
+            4140212,
+            4143395,
+            4078461,
+            4459854,
+            4881755,
+            4116575,
+            4069504,
+            4115550,
+            4071906,
+            4138986,
+            4069809
+          ],
+          "wall_ns": [
+            4052345,
+            4384399,
+            3981790,
+            4065741,
+            4672999,
+            4116334,
+            4364088,
+            4289475,
+            4384658,
+            4692394,
+            4139186,
+            4262741,
+            4077443,
+            4458388,
+            5419715,
+            4114789,
+            4068510,
+            4113493,
+            4070434,
+            4137095,
+            4068531
+          ]
+        },
+        "combined/C": {
+          "thread_ns": [
+            559055,
+            564155,
+            545732,
+            521236,
+            593749,
+            538581,
+            735252,
+            522708,
+            632136,
+            654100,
+            567285,
+            539272,
+            538042,
+            598415,
+            821692,
+            531542,
+            538931,
+            589475,
+            537762,
+            535987,
+            601404
+          ],
+          "wall_ns": [
+            558248,
+            563373,
+            545026,
+            520708,
+            591793,
+            537597,
+            734029,
+            521979,
+            629730,
+            652767,
+            566287,
+            538552,
+            537389,
+            597195,
+            919082,
+            530717,
+            538228,
+            588372,
+            536819,
+            535280,
+            600284
+          ]
+        },
+        "split/llc": {
+          "thread_ns": [
+            4241575,
+            4230129,
+            4051950,
+            4209721,
+            6817726,
+            4195785,
+            4145195,
+            4134847,
+            4343152,
+            4295452,
+            4071167,
+            4082231,
+            4148649,
+            4194726,
+            5395159,
+            4000089,
+            3966688,
+            4221698,
+            4069987,
+            4237785,
+            4375788
+          ],
+          "wall_ns": [
+            4239759,
+            4228943,
+            4050993,
+            4208482,
+            8007484,
+            4247764,
+            4143882,
+            4133500,
+            4341659,
+            4293527,
+            4069885,
+            4081244,
+            4146842,
+            4193290,
+            6662748,
+            3998878,
+            3965741,
+            4219788,
+            4068897,
+            4236267,
+            4373705
+          ]
+        }
+      },
+      "median_thread_ns": {
+        "combined/opt": 1051660,
+        "split/opt": 1051297,
+        "combined/llc": 4138986,
+        "combined/C": 559055,
+        "split/llc": 4195785
+      },
+      "median_wall_ns": {
+        "combined/opt": 1050867,
+        "split/opt": 1050042,
+        "combined/llc": 4137095,
+        "combined/C": 558248,
+        "split/llc": 4208482
+      },
+      "ratios": {
+        "combined/opt": 1.8811387072828254,
+        "split/opt": 1.8804893972864924,
+        "combined/llc": 7.403539902156317,
+        "split/llc": 7.505138134888338
+      }
+    }
+  }
+}
