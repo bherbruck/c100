@@ -2,6 +2,7 @@
 import argparse
 import fcntl
 import json
+import os
 from pathlib import Path
 import shutil
 import signal
@@ -229,6 +230,7 @@ def audit(exe, stream, folder):
             assert c.request("textDocument/hover", textDocument={"uri": uri}, position=at)
             c.change(uri, 2, source)
             assert not c.diagnostics(uri, 2) and c.stats["diagnostic_reused"]
+            assert c.request("textDocument/hover", textDocument={"uri": uri, "version": 2}, position=at)
             c.change(uri, 3, source.replace("5", "wrong"))
             assert c.diagnostics(uri, 3)[0]["code"] == "E0301"
             c.change(uri, 4, source)
@@ -598,6 +600,24 @@ def graph_session(driver, folder, zero, trace):
                     assert ask("definition", position=clamp)[0]["uri"] == libmath.as_uri()
                     assert ask("references", position=point, context={"includeDeclaration":True}) == [
                         dict(uri=uri, range=span(source,"step")), target]
+                    # Byte-for-byte comparisons are required even when the
+                    # dependency path, length and mtime all look unchanged.
+                    old = dep.stat()
+                    dep.write_bytes(library.replace("Café", "Cofé").encode())
+                    os.utime(dep, ns=(old.st_atime_ns, old.st_mtime_ns))
+                    assert ask("hover", position=point)["contents"]["value"] == (
+                        signature+"\n\n"+lines.replace("Café", "Cofé"))
+                    dep.write_bytes(library.encode())
+                    assert ask("hover", position=point) == hover
+                    # A new project-local shadow of an installed name is a
+                    # change even when the installed bytes are unchanged.
+                    shadow = workspace/"std/math.c100"
+                    shadow.parent.mkdir()
+                    shadow.write_bytes(libmath.read_bytes())
+                    assert ask("diagnostic")["items"][0]["code"] == "E0302"
+                    assert not ask("definition", position=clamp)
+                    shadow.unlink()
+                    assert ask("hover", position=point) == hover
                     # A second unsaved buffer retains a distinct, independent
                     # module. Its text cannot override the first one's imports.
                     c.open(dep.as_uri(), library.replace("step(", "other("))
@@ -617,7 +637,8 @@ def graph_session(driver, folder, zero, trace):
                     assert not ask("definition", position=point)
                     leaf.write_text(value)
                     assert not ask("diagnostic")["items"]
-                    # Freeze a transitive read and replace an already read input.
+                    assert ask("definition", position=point) == [target]
+                    # Freeze a transitive probe and replace an already read input.
                     mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
                     try:
                         with leaf.open("r+b") as gate:
@@ -724,6 +745,7 @@ def graph_session(driver, folder, zero, trace):
         assert "only in editor.c100" not in calls and "main.c100" not in calls
         assert '["c100-ir", "--project-navigation", "--graph"]' in calls
         assert '["c100-ir", "--editor-check", "--graph"]' in calls
+        assert '["c100-ir", "--editor-snapshot", "--graph"]' in calls
     if zero:
         exercise([zero.resolve(), "lsp"], False)
 
@@ -827,6 +849,51 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
             target.write_bytes(saved)
         assert not pull()
 
+    def reuse():
+        args = [driver.relative_to(folder), *flags, *locked]
+        log = folder/"reuse.log"
+        if trace:
+            args = [shutil.which("strace"), "-qq", "-f", "-s", "256", "-o", log,
+                    "-e", "trace=execveat,openat2", *args]
+        nonlocal c
+        with subprocess.Popen(args, env={"PATH": ""}, cwd=folder,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+            try:
+                c = Client(proc)
+                c.request("initialize")
+                c.open(doc["uri"], overlay)
+                point = span(overlay, "answer")["start"]
+                def hover():
+                    return query("hover", position=point)
+                first = hover()
+                assert first["contents"]["value"] == "pub i32 answer()"
+                assert query("definition", position=point)[0]["uri"] == dep.as_uri()
+                assert not pull()
+                c.change(doc["uri"], 2, overlay)
+                assert not c.diagnostics(doc["uri"], 2) and c.stats["diagnostic_reused"]
+                assert hover() == first
+                # A rejected batch cannot advance the cache to a new root.
+                c.notify("textDocument/didChange", textDocument=dict(doc, version=3),
+                         contentChanges=[dict(text=""), dict(range=span(overlay, "answer"), text="bad", rangeLength=6)])
+                assert c.receive()["method"] == "window/logMessage"
+                denied("documentSymbol", version=3)
+                assert hover() == first
+                c.request("shutdown")
+                c.notify("exit")
+                assert proc.wait(timeout=10) == 0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        if trace:
+            calls = log.read_text()
+            # Seven independent reads of the root, transitive imports and
+            # lock. Only the open and first hover perform semantic analysis.
+            assert calls.count('["c100-ir", "--editor-check", "--locked"]') == 1, calls
+            assert calls.count('["c100-ir", "--project-navigation", "--locked"]') == 1, calls
+            assert calls.count('["c100-ir", "--editor-snapshot", "--locked"]') == 5, calls
+            for source in ("main.c100", "main.c100.lock", "leaf.c100"):
+                assert calls.count('"'+source+'"') >= 14, calls
+
     def exercise(compiler, options):
         nonlocal c
         launch = driver.relative_to(folder) if compiler == driver else compiler
@@ -863,16 +930,21 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                     assert not edit(7, overlay)
                     for target in (lock, leaf):
                         content = target.read_bytes()
-                        target.write_bytes(content+b" ")
-                        assert query("documentSymbol") == []
-                        mismatch, = pull()
-                        assert mismatch["code"] == "E0304" and "relatedInformation" not in mismatch
-                        assert query("definition", position=point) == []
-                        assert query("hover", position=identity) is None
-                        assert not query("definition", position=span(overlay, "buffer", 1)["start"])
-                        target.write_bytes(content)
-                        assert not pull()
+                        changed = content.replace(b"return 42;", b"return 24;")
+                        assert changed != content and len(changed) == len(content)
+                        for modified in (changed, content+b" "):
+                            assert query("definition", position=point) == [definition]
+                            target.write_bytes(modified)
+                            assert query("documentSymbol") == []
+                            mismatch, = pull()
+                            assert mismatch["code"] == "E0304" and "relatedInformation" not in mismatch
+                            assert query("definition", position=point) == []
+                            assert query("hover", position=identity) is None
+                            assert not query("definition", position=span(overlay, "buffer", 1)["start"])
+                            target.write_bytes(content)
+                            assert not pull()
                     for target in (entry, lock, dep):
+                        assert query("definition", position=point) == [definition]
                         interrupt(target)
                     lock.unlink()
                     denied("diagnostic")
@@ -979,6 +1051,7 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                 if proc.poll() is None:
                     proc.kill()
     c = None
+    reuse()
     for compiler in [driver] + ([zero.resolve()] if zero else []):
         exercise(compiler, locked)
         exercise(compiler, [])

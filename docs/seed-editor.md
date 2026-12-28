@@ -215,10 +215,37 @@ Both local and installed `std.*` modules use their physical directory
 paths. In `--project` mode only the unsaved entry accepts queries. In
 `lsp ROOT`, each open buffer can be queried as its own root.
 
-The server keeps one checked navigation result for a single-document
-version until another compiler request, close or version change. Project
-queries always recheck dependencies. The compiler emits a private binary
-table of declaration ranges and uses linked to declaring name offsets.
+### Reusing checked navigation
+
+The server retains one successful, validated navigation table. It
+belongs to the open document and version that produced it. Closing
+that document or running another full compiler request evicts the table.
+A rejected edit batch leaves it intact. A higher version with exactly
+the same source bytes can retain it. In disk-free mode, another lookup
+then needs no checker process.
+
+In `lsp ROOT` and `lsp --project DIR`, repeated navigation, diagnostic
+pulls and identical edits can reuse that table's semantic result.
+Each candidate still starts a fresh compiler child. It lexes the root,
+resolves the full import graph, checks the lock when present and checks
+for concurrent changes. It returns a binary snapshot of all dependencies
+without checking declarations or bodies. The editor compares the entire
+snapshot to the one accompanying the table, including order, directory
+selectors, paths, byte offsets and every byte of source. Modification
+times alone cannot qualify a result for reuse.
+
+On equality, a query uses the retained bindings or returns a clean
+diagnostic. An identical edit publishes `diagnostic_reused: true`.
+Differences or source rejections discard the table and trigger a full
+check. Unavailable or unstable inputs invalidate reuse and produce the
+usual stale query or edit diagnostic. No failed result is reused this
+way. The legacy project profile without graph snapshots always runs the
+full check.
+
+### Navigation data
+
+The compiler emits a private binary table of declaration ranges and
+uses linked to declaring name offsets.
 For a generic application, the NAV3 format adds a table of checked type
 argument lists. Calls with the same template and arguments share a row.
 The editor validates row lengths, display characters and declaration
@@ -262,7 +289,8 @@ Each argument list or inferred type must fit in 65,536 bytes and the whole table
 counts toward the 8 MiB limit. Excess returns a request error with no
 partial hover. A checked source graph may use up to 4 MiB, including
 one separator per imported file. Responses including the dependency
-snapshot are capped at 12 MiB.
+snapshot are capped at 12 MiB. The graph-only probe uses an 8 MiB
+limit and separate scratch space in the existing editor byte store.
 Outlines and reference lists stop with an error if another item is
 needed after the response has passed 900,000 bytes.
 
@@ -273,8 +301,10 @@ files. The child redirects standard streams, marks other descriptors
 close-on-exec with `close_range` and executes the pinned file descriptor
 with `execveat` and an empty environment. Single-document requests use
 `--check` and `--navigation`. The project equivalents are `--editor-check`
-and `--project-navigation`. Independent graph queries add the fixed
-`--graph` switch. No client text enters the argument vector.
+and `--project-navigation`. The private `--editor-snapshot` operation
+only resolves inputs. Its output carries no semantic verdict. These
+operations use `--graph` for independent roots and `--entry` or `--locked`
+for project entries. No client text enters the argument vector.
 The parent waits for that child and closes both temporary files.
 Use a Linux kernel supporting `CLOSE_RANGE_CLOEXEC`. The checker is
 trusted and synchronous. The single-document mode has no child timeout.
@@ -294,5 +324,9 @@ using Linux file leases and recovery from unavailable inputs.
 The optional
 `--trace` uses strace to verify the pinned executable, fixed arguments,
 process count, project reads and reuse across an edit and repair.
+The locked reuse test checks for one initial check, one navigation
+pass and five snapshot probes, including a query after a rejected edit.
+It verifies that each child still opens the entry, lock and transitive
+dependency and repeats the file probes.
 The optional `--large` runs all four navigation requests on the compiler's
 actual source, introduces an unresolved name and repairs it.

@@ -30,6 +30,9 @@ const i32 MAX_OPEN=64;
 const i32 MAX_TEXT=16*MIB;
 const i32 GRAPH_BYTES=DOCS+MAX_TEXT;
 const i32 OUTPUT=GRAPH_BYTES+LIMIT;
+// During a graph probe the child response occupies 55..63 MiB,
+// before output formatting. The previous NAV table stays in io_read.
+const i32 PROBE=55*MIB;
 const i32 MAX_WORK=64*MIB;
 
 const i32 CURSOR=0;
@@ -515,6 +518,7 @@ const i32 LIBRARY_URI=ENTRY_URI+4096;
 const i32 LIBRARY_SIZE=14;
 const i32 GRAPH_COUNT=15;
 const i32 NAV_START=16;
+const i32 GRAPH_LENGTH=17;
 const i32 GRAPH_FILES=9;
 bool graphMode() { return get(ENTRY_SIZE)>0; }
 void stale(i32 id) {
@@ -1027,10 +1031,13 @@ void document(i32 params, i32 kind, i32 id) {
     i32 rev=integer(version);
     if (kind==PULL) {
         if (version!=0 && rev!=meta(slot,REV)) { stale(id); return; }
-        // Only standalone documents can reuse a result from text alone.
-        // A pull must observe changed imports even with the same version.
+        // A successful navigation check also proves a clean diagnostic.
+        // Revalidate the graph even when the client version is unchanged.
         if (io_mode()==80) {
-            auto fresh=check(base,old,slot);
+            i32 hit=navProbe(slot,base,old);
+            if (hit<0) { stale(id); return; }
+            auto fresh=Diagnostic{code:0,low:0,high:0};
+            if (hit==0) { fresh=check(base,old,slot); }
             if (graphMode() && fresh.code<0) { stale(id); return; }
             update(slot,ERROR,fresh.code);
             update(slot,LOW,fresh.low);
@@ -1056,14 +1063,29 @@ void document(i32 params, i32 kind, i32 id) {
         size=staged.size;
     }
     if (size>LIMIT || get(USED)-old+size>MAX_TEXT) { invalid(id); return; }
-    bool reused=io_mode()==57 && exists && meta(slot,ERROR)>=0 && old==size && equal(base,buffer,size);
+    bool sameText=exists && old==size && equal(base,buffer,size);
+    bool reused=io_mode()==57 && sameText && meta(slot,ERROR)>=0;
+    i32 hit=0;
+    if (graphMode() && sameText) {
+        hit=navProbe(slot,base,size);
+        if (hit==1) {
+            reused=true;
+            update(slot,ERROR,0);
+            update(slot,LOW,0);
+            update(slot,HIGH,0);
+        }
+    }
+    if (reused && navCurrent(slot)) { set(NAV_REV,rev); }
     if (!reused) {
         // Retain one previous clean text for exact repairs. No fingerprints,
         // stale spans or assumptions about which edits leave a body valid.
         auto diag=Diagnostic{code:0,low:0,high:0};
         if (get(SAVED)==slot+1 && size==get(SAVED_SIZE) && equal(BASELINE,buffer,size)) {
             reused=true;
-        } else { diag=check(buffer,size,slot); }
+        } else {
+            if (hit<0) { diag.code= -1; }
+            else { diag=check(buffer,size,slot); }
+        }
         if (io_mode()==57 && exists && meta(slot,ERROR)==0) {
             copy(BASELINE,base,old);
             set(SAVED,slot+1);
@@ -1167,12 +1189,38 @@ i32 typeTable(i32 pos,i32 count,i32 limit,i32 stop) {
     return pos;
 }
 
+bool navCurrent(i32 slot) {
+    return get(NAV_SLOT)==slot+1 && get(NAV_REV)==meta(slot,REV);
+}
+
+// Only a fully validated navigation response may be reused. The root
+// version pins its bytes. The graph worker resolves every import from
+// that root, checks aliases, locks and probe stability, then returns
+// fresh GRF1 bytes without a declaration or body pass. Compare all
+// paths, directory selectors, offsets and contents, including length.
+// A different graph requires a full check. An unstable one is stale.
+i32 navProbe(i32 slot,i32 base,i32 size) {
+    if (!navCurrent(slot)) { return 0; }
+    if (io_mode()==57) { return 1; }
+    if (!graphMode()) { return 0; }
+    i32 n=checker(46,base,size);
+    if (n==get(GRAPH_LENGTH) && n>=7) {
+        i32 i=0;
+        while (i<n && io_read(i)==byte(PROBE+i)) { i=i+1; }
+        if (i==n) { return 1; }
+    }
+    set(NAV_SLOT,0);
+    // A source rejection gets a normal check with the full diagnostic.
+    if (n==1 || n>=7) { return 0; }
+    return -1;
+}
+
 i32 navigation(i32 slot,i32 base,i32 size) {
     // io_read holds the most recent child response. All other compiler
     // operations invalidate this slot before replacing that response.
-    if (io_mode()==57 && get(NAV_SLOT)==slot+1 && get(NAV_REV)==meta(slot,REV)) {
-        return get(NAV_LIMIT);
-    }
+    i32 hit=navProbe(slot,base,size);
+    if (hit<0) { return -1; }
+    if (hit==1) { return get(NAV_LIMIT); }
     set(NAV_SLOT,0);
     i32 rc=checker(27,base,size);
     if (rc==1 && diagnostic(rc,size,0).code>0) { return 0; }
@@ -1239,6 +1287,7 @@ i32 navigation(i32 slot,i32 base,i32 size) {
     set(NAV_SLOT,slot+1);
     set(NAV_REV,meta(slot,REV));
     set(NAV_LIMIT,end);
+    set(GRAPH_LENGTH,header);
     return end;
 }
 
