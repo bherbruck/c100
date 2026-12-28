@@ -278,6 +278,13 @@ def file_guards(cli, work):
     with watch(cli, *call, file=True) as (event, quiet):
         event(1)
         event(1, value=63)
+        # Even an identical root must pass lock validation before reuse.
+        approved = reviewed.read_text()
+        put(reviewed, "invalid")
+        assert event(1, False)["diagnostics"][0]["code"] == "E0304"
+        put(reviewed, approved)
+        event(2, semantic_checked=0, semantic_reused=1)
+        event(2, value=63)
         quiet()
     pin = root / "pin"
     pin.symlink_to(src)
@@ -311,13 +318,44 @@ i32 main(){i32 n=fn4105();return fn110()+n;}
         put(src, text.replace("fn4105(){", "fn110(){"))
         assert event(1, False)["diagnostics"][0]["code"] == "E0302"
         put(src, text.replace("return 40", "return 30"))
-        event(2, semantic_checked=3, semantic_reused=0)
+        event(2, semantic_checked=1, semantic_reused=2)
         event(2, value=32)
         put(src, text.replace("delta+1", "missing+1"))
         assert event(2, False)["diagnostics"][0]["code"] == "E0301"
         put(src, text)
-        event(3, semantic_checked=3, semantic_reused=0)
+        event(3, semantic_checked=1, semantic_reused=2)
         event(3, value=42)
+        quiet()
+
+
+def mixed_edits(cli, work):
+    # Reordering through the declaration cache must never mark an
+    # ineligible array body as reusable. Its element metadata is local
+    # to the new check, even across multiple scalar-only edits.
+    src = work / "mixed.c100"
+    text = """module mixed;
+i32 scalar(){return 40;}
+i32 array(){i32[2] a=[1,2];return a[1];}
+i32 main(){return scalar()+array();}
+"""
+    put(src, text)
+    with watch(cli, src, "--call", "main", file=True) as (event, quiet):
+        event(1, semantic_checked=3, semantic_reused=0)
+        event(1, value=42)
+        for revision, value in enumerate((50, 60, 70), 2):
+            put(src, text.replace("40", str(value)))
+            event(revision, semantic_checked=2, semantic_reused=1)
+            event(revision, value=value+2)
+        # Changing the number of tokens forces a full check. A failed
+        # edit cannot update the reuse plan or the current revision.
+        put(src, text.replace("40", "1+39"))
+        event(5, semantic_checked=3, semantic_reused=0)
+        event(5, value=42)
+        put(src, text.replace("40", "1+missing"))
+        assert event(5, False)["diagnostics"][0]["code"] == "E0301"
+        put(src, text.replace("40", "1+29"))
+        event(6, semantic_checked=2, semantic_reused=1)
+        event(6, value=32)
         quiet()
 
 
@@ -326,11 +364,17 @@ def compiler_edits(cli, work):
     src = work / "compiler source.c100"
     put(src, seed)
     with watch(cli, src, "--call", "digit", "48", file=True) as (event, quiet):
-        event(1)
+        total = event(1, semantic_reused=0)["semantic_checked"]
         event(1, value=1)
         put(src, seed.replace("48 <= c", "49 <= c"))
-        event(2)
+        edited = event(2)
+        assert edited["semantic_reused"] > 1000
+        assert edited["semantic_checked"] + edited["semantic_reused"] == total
         event(2, value=0)
+        put(src, seed)
+        event(3, semantic_checked=edited["semantic_checked"],
+              semantic_reused=edited["semantic_reused"])
+        event(3, value=1)
         quiet()
 
 
@@ -347,6 +391,7 @@ def main():
         assert file_edits(cli, work / "file", log) == file_edits(args.zero.resolve(), work / "reference")
         file_guards(cli, work)
         indexed_edits(cli, work)
+        mixed_edits(cli, work)
         compiler_edits(cli, work)
         root = work / "project $(touch invoked)"
         assert compare(cli, root) == compare(args.zero.resolve(), work / "oracle")
