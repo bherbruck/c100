@@ -740,14 +740,26 @@ Snapshot changes(i32 base, i32 size, i32 edits, i32 available) {
         i32 first=0;
         i32 end=size;
         if (range>0) {
-            first=offset(base,size,field(range,START));
-            end=offset(base,size,field(range,FINISH));
+            // Reject a reversed client range before clamping. Two
+            // distinct positions can map to the same end of line or EOF.
+            i32 from=field(range,START);
+            i32 to=field(range,FINISH);
+            i32 a=integer(field(from,LINE));
+            i32 b=integer(field(to,LINE));
+            if (a>b || (a==b && integer(field(from,CHARACTER))>integer(field(to,CHARACTER)))) {
+                return bad;
+            }
+            first=offset(base,size,from);
+            end=offset(base,size,to);
             if (first<0 || end<first) { return bad; }
             if (length!=0 && integer(length)!=units(base+first,base+end)) { return bad; }
         } else { if (length!=0) { return bad; } }
         i32 inserted=io_get(SIZE,text);
         i32 next=size-(end-first)+inserted;
         if (next>LIMIT || next>available) { return bad; }
+        // A validated empty insertion still consumes one change and its
+        // full pre-edit work allowance, but needs no staging copy.
+        if (first==end && inserted==0) { t=io_get(NEXT,t); continue; }
         copy(dest,base,first);
         copy(dest+first,io_get(BASE,text),inserted);
         copy(dest+first+inserted,base+end,size-end);
@@ -925,28 +937,46 @@ Diagnostic diagnostic(i32 rc, i32 size,i32 note) {
     return Diagnostic{code:code,low:low,high:high};
 }
 
-void diagnosticMessage(i32 code,bool related,i32 low,i32 high) {
-    if (code==304) { /* Project lock mismatch */ lit(7800748156951198032); lit(7051457579051577839); lit(1716724); }
-    else {
-        if (code==301) { /* Unknown name */ lit(7944837646635431765); lit(1668833); }
-        else {
-            if (code==400) { /* Type mismatch */ lit(7919482543676341460); lit(219740769); }
-            else { /* Source rejected by C100 */ lit(7342137527158798291); lit(8774282174843646698); lit(12986376608); }
-        }
+// Match ordinary check --json messages. Dependency offsets in the
+// private graph are absolute, whereas root offsets index the saved
+// document. An import-clause fallback does not name the rejected token.
+bool unknownName(i32 base,i32 low,i32 high) {
+    if (base==0 || low>=high || high-low>4096) { return false; }
+    i32 i=low;
+    while (i<high) {
+        i32 c=byte(base+i);
+        if (c!=95 && (lower(c)<97 || lower(c)>122) && (i==low || !digit(c))) { return false; }
+        i=i+1;
     }
-    // Only include an unresolved name if the entire span is one
-    // bounded identifier, never arbitrary bytes from malformed input.
-    if (related && code==301 && high>low && high-low<=4096) {
-        i32 i=low;
-        while (i<high) {
-            i32 c=byte(GRAPH_BYTES+i);
-            if (c!=95 && (lower(c)<97 || lower(c)>122) && (i==low || !digit(c))) { return; }
-            i=i+1;
-        }
+    return true;
+}
+
+void diagnosticMessage(i32 code,i32 base,i32 low,i32 high) {
+    if (code==301 && unknownName(base,low,high)) {
+        /* Unknown name */ lit(7944837646635431765); lit(1668833);
         emit(32); emit(39);
-        while (low<high) { emit(byte(GRAPH_BYTES+low)); low=low+1; }
+        while (low<high) { emit(byte(base+low)); low=low+1; }
         emit(39);
+        return;
     }
+    if (code==701 && base>0 && high-low>=6 && packed(base+low,base+low+6)==3502243624995) {
+        /* prove refuted */ lit(7407235041339373936); lit(211384949);
+        return;
+    }
+    if (code==1) { /* Invalid source bytes or token */ lit(8305081154491234121); lit(8427229988154817263); lit(7773161310629935589); lit(14181); return; }
+    if (code==100) { /* Invalid syntax or expression depth */ lit(8305081154491234121); lit(2370508618995677049); lit(8058012437390834789); lit(461412845031534); return; }
+    if (code==200) { /* Unsupported construct or compiler limit */ lit(8423349264855136085); lit(8280377499845145189); lit(8054269667962597877); lit(7626990650790672493); lit(1914093); return; }
+    if (code==301) { /* Unresolved name or module */ lit(7344723926372366165); lit(8277197402440175716); lit(447945167861408); return; }
+    if (code==302) { /* Conflicting declaration */ lit(7631788612163188675); lit(8269650283765183470); lit(29762419297); return; }
+    if (code==303) { /* Invalid module graph */ lit(7872735590263666505); lit(7054217042011714159); lit(13424); return; }
+    if (code==304) { /* Dependency lock mismatch */ lit(7196073973044228804); lit(7627553359695384697); lit(3600232773363); return; }
+    if (code==400) { /* Type or signature mismatch */ lit(8305142912908016852); lit(2363206383244653545); lit(58986213758792941); return; }
+    if (code==401) { /* Value outside the target type */ lit(8425035362983424214); lit(2363162345879450867); lit(8784415823734026484); lit(13040); return; }
+    if (code==500) { /* Ownership or borrowing violation */ lit(8130021656379505615); lit(8063074450508920736); lit(7845173459066533111); lit(29762419297); return; }
+    if (code==600) { /* Effect restriction violated */ lit(7342138042527363909); lit(7989288596412349043); lit(7263130884603804448); return; }
+    if (code==700) { /* Required proof not established */ lit(2362586152696574674); lit(8421653265472289136); lit(8346211442031915680); lit(1651432); return; }
+    if (code==701) { /* Required proof refuted */ lit(2362586152696574674); lit(7407235041593129328); lit(211384949); return; }
+    /* Source check failed */ lit(7549866059971262419); lit(7339080748027802085); lit(100);
 }
 
 void display(i32 code, i32 base, i32 size, i32 first, i32 last,i32 slot) {
@@ -972,7 +1002,12 @@ void display(i32 code, i32 base, i32 size, i32 first, i32 last,i32 slot) {
     if (code==200 && byte(note)>0) {
         i32 i=0;
         while (i<byte(note)) { emit(byte(note+1+i)); i=i+1; }
-    } else { diagnosticMessage(code,related,low,high); }
+    } else {
+        i32 source=base;
+        if (related) { source=GRAPH_BYTES; }
+        else { if (dependency) { source=0; } }
+        diagnosticMessage(code,source,low,high);
+    }
     emit(34);
     if (related) {
         /* ,"relatedInformation":[{"location":{"uri": */ lit(7263130884582969644); lit(7631779955138475849); lit(8059345317558531951); lit(8895888507134619875); lit(2002213714594); graphUri(1);
@@ -980,7 +1015,7 @@ void display(i32 code, i32 base, i32 size, i32 first, i32 last,i32 slot) {
         i32 origin=graphFirst(1);
         sourceRange(GRAPH_BYTES+origin,graphLast(1)-origin,low-origin,high-origin);
         /* },"message":" */ lit(7477048085448267389); lit(72257893);
-        diagnosticMessage(code,true,low,high);
+        diagnosticMessage(code,GRAPH_BYTES,low,high);
         emit(34); emit(125); emit(93);
     }
     emit(125);
