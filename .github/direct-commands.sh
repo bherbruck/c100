@@ -100,6 +100,25 @@ printf '42\n' | cmp - answer
 printf 'handle midpoint\ncall @1 40 44\nreload 1\nquit\n' | PATH='' "$cli" live "$1/examples/midpoint.c100" > answer
 case $(cat answer) in *'"value":42'*'"revision":2,"ok":true'*) ;; *) exit 1 ;; esac
 
+# A row copied before suspension keeps its value. A pending task pins
+# the checked generation until drain releases it for the next reload.
+cat > rows.c100 <<'C100'
+module rows;
+async i32 answer(){
+    auto a=[[1,2,3],[4,5,42]];
+    auto copy=a;
+    a[1][2]=9;
+    await yield_now();
+    return copy[1][2];
+}
+C100
+printf 'start answer\npoll\nreload 1\ndrain\nreload 1\nquit\n' |
+    PATH='' "$cli" live rows.c100 > answer
+case $(cat answer) in
+    *'"task":0'*'"task":1'*'"error":"busy"'*'"value":42,"pending":false'*'"revision":2,"ok":true'*) ;;
+    *) exit 1 ;;
+esac
+
 # Check the network library graph without granting sockets or starting
 # an external solver. A timeout must never promote a site to proved.
 printf 'module services; import std.net; import std.dns;\n' > services.c100
