@@ -20,6 +20,8 @@ tar -tf "$archive" > "$root/names"
 # independent manifest and the standard modules in the source checkout.
 awk '$2 ~ /^std\/.*[.]c100$/ {print $2}' tools/distribution.txt > "$root/standard"
 printf '%s\n' std/*.c100 | cmp - "$root/standard"
+awk '$2 ~ /^tests\/cases\/.*[.]c100$/ || $2=="tests/manifest.json" {print $2}' tools/distribution.txt > "$root/corpus"
+printf '%s\n' tests/cases/*.c100 tests/manifest.json | cmp - "$root/corpus"
 [ -s "$root/standard" ]
 cat > "$root/expected" <<EOF
 $name/bin/c100
@@ -48,6 +50,7 @@ $name/examples/network/secure.c100
 $name/examples/network/transport.c100
 EOF
 while read -r path; do printf '%s/%s\n' "$name" "$path"; done < "$root/standard" >> "$root/expected"
+while read -r path; do printf '%s/%s\n' "$name" "$path"; done < "$root/corpus" >> "$root/expected"
 cat >> "$root/expected" <<EOF
 $name/tools/direct.c100
 $name/tools/editor.c100
@@ -59,7 +62,7 @@ EOF
 cmp "$root/names" "$root/expected"
 tar -C "$root" -xf "$archive"
 install=$root/$name
-for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100 examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100 std/*.c100 tools/direct.c100 tools/editor.c100 tools/format.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100; do
+for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100 examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100 std/*.c100 tests/cases/*.c100 tests/manifest.json tools/direct.c100 tools/editor.c100 tools/format.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100; do
     cmp "$path" "$install/$path"
 done
 cmp tools/direct.sh "$install/bin/c100"
@@ -96,6 +99,17 @@ cp -R "$install" "$root/changed"
         grep -F "$1" "$root/error"
         [ ! -e "build/$name.tar" ]
     }
+    cp tests/cases/zero.c100 tests/cases/zzz.c100
+    rejected 'unexpected test source'
+    mv tests/cases/zzz.c100 tests/cases/.hidden.c100
+    rejected 'unexpected hidden test source'
+    rm tests/cases/.hidden.c100
+    mv tests/cases/zero.c100 missing
+    rejected 'expected tests/cases/zero.c100'
+    ln -s ../../missing tests/cases/zero.c100
+    rejected 'invalid input tests/cases/zero.c100'
+    rm tests/cases/zero.c100
+    mv missing tests/cases/zero.c100
     cp std/math.c100 std/zzz.c100
     rejected 'unexpected standard source'
     mv std/zzz.c100 spare
@@ -260,7 +274,13 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
                 verifier=1
             }
             generated++
-            if ($2 ~ /\/bin\/c100-plan$/) planChecks++
+            if ($2 ~ /\/bin\/c100-plan$/) {
+                if ($4!=$2) reject()
+                if (NF==5) planChecks++
+                else if (NF==7 && $6=="--symbols") verdicts++
+                else if (NF==7 && $6=="--format-map") fixtures++
+                else reject()
+            }
             if ($2 ~ /\/pack$/) {
                 if (NF!=7 || $4!=$2 || $6!="--check") reject()
                 verifier=1
@@ -275,6 +295,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
                 compiler=1
                 mode=$6
                 if (mode=="--check-project") checks++
+                else if (mode=="--interpret" && NF==7 && $4==$2) suite++
                 else if (mode=="--format-map") maps++
                 else if (mode=="--lock-project") lock++
                 else if (mode=="--project-locked-print-result") locked++
@@ -305,12 +326,12 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
             if (path ~ /^std\/(math|core|search|slice)[.]c100$/ && readlock[path]!=1) bad=1
         }
         for (path in linked) if (!assembled[path]) bad=1
-        if (planChecks!=(self ? 2 : 1)) bad=1
+        if (planChecks!=(self ? 3 : 2) || fixtures!=26 || verdicts!=27 || suite!=26) bad=1
         if (self && (commands!=1 || plans!=1 || one!=1 || two!=6)) bad=1
         expected=self ? 15 : 9
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected || verified!=1 || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+(self ? 25 : 17)) exit 1
+            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+(self ? 25 : 17)+80) exit 1
     }
 ' "$root/work/$2".*
 }
@@ -330,10 +351,6 @@ echo 'The extracted direct compiler reproduced the archive offline.'
 # Exercise the installed CLI separately from the repack. The clean
 # project directory contains no checkout, compiler or prebuilt outputs.
 cp .github/direct-commands.sh "$root/commands.sh"
-mkdir -p "$root/suite/cases"
-cp tests/manifest.json "$root/suite/"
-cp tests/cases/*.c100 "$root/suite/cases/"
-chmod -R a+rX "$root/suite"
 exercise_cli() {
     project=$1
     requested=$2
@@ -343,7 +360,7 @@ exercise_cli() {
         --security-opt=no-new-privileges --user "$(id -u):$(id -g)" \
         --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
         -e C100_LLC=/bin/llc -e C100_LD=/bin/ld -v "$project:/project" \
-        -v "$root/suite:/suite:ro" -v "$root/commands.sh:/commands.sh:ro" -w /project "$@" "$image" \
+        -v "$root/commands.sh:/commands.sh:ro" -w /project "$@" "$image" \
         /bin/strace -ff -qq -s 1024 -o trace -e trace=execve,execveat,open,openat,openat2,creat,renameat2 \
         /bin/sh /commands.sh /install
     awk -F'"' -v requested="$requested" '
@@ -461,7 +478,7 @@ exercise_cli() {
         if (bad || editors!=1 || editorChecks!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands ||
             projectPlans!=2 || !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=24 ||
-            fixtures!=52 || verdicts!=106 || opt!=22 || passes!=requested*opt || links!=45 || reads!=links ||
+            fixtures!=78 || verdicts!=133 || opt!=22 || passes!=requested*opt || links!=45 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }
 ' "$project"/trace.*

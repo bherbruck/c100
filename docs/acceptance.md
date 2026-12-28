@@ -11,7 +11,7 @@ build/c100 test --stage all
 build/c100 test --stage 3
 ```
 
-Use `test FILE` to run the entry function of one file directly in the interpreter. Its exit code is the program result. With no file, the command instead runs the installed corpus using stage zero, including when launched from another directory. `--stage N` chooses which binary checks and compiles each case. The runner itself stays on stage zero. `--lint` validates the corpus without launching a compiler. The [Python acceptance harness](../tools/test.py) remains an independent check in the full suite.
+Use `test FILE` to run the entry function of one file directly in the interpreter. Its exit code is the program result. With no file, the development driver runs the installed corpus using stage zero, including when launched from another directory. The [standalone package](#run-the-corpus-with-the-standalone-installation) runs its own copy of the suite directly. `--stage N` chooses which binary checks and compiles each case. The runner itself stays on stage zero. `--lint` validates the corpus without launching a compiler. The [Python acceptance harness](../tools/test.py) remains an independent check in the full suite.
 
 ## Testing published library examples
 
@@ -628,14 +628,20 @@ The [host](../bootstrap/accept.c) provides fixed process actions, bounded byte s
 
 ## Run the corpus with the standalone installation
 
-From a source checkout, set C100 to the absolute path of the direct
-installation's bin/c100 and run the following commands.
+From an extracted standalone installation, run the following commands.
 
 ~~~sh
-"$C100" test --manifest tests/manifest.json
-"$C100" test --manifest tests/manifest.json --opt 0
-"$C100" test --manifest tests/manifest.json --opt 2
+bin/c100 test
+bin/c100 test --opt 0
+bin/c100 test --opt 2
 ~~~
+
+The package includes `tests/manifest.json` and all 26 source files.
+The launcher finds them relative to its installation even from another
+working directory. Supply `--manifest FILE` immediately after `test`
+for an external suite, with its own adjacent `cases/` directory.
+Packaging and self-rebuild run the installed interpreter suite before
+publishing and require the full inventory.
 
 The first command checks all 26 expectations in the interpreter. Each
 native run also compares status, output, diagnostic code and byte span

@@ -319,6 +319,9 @@ const i32 VERIFY_FORMAT = 71;
 const i32 DOCUMENT_FILE = 90;
 const i32 DOCUMENT_PROJECT = 91;
 const i32 CHECK_FORMAT_PROJECT = 107;
+const i32 INSTALLED_CASES = 132;
+const i32 INSTALLED_DEBUG = 133;
+const i32 INSTALLED_OPT = 134;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -383,7 +386,17 @@ i32 testPlan(i32 end) {
         i32 ignored = io_set(0,count,index);
         count = count+1;
     }
-    if (count == 0 || io_read(end+2) != -1) { return 2; }
+    if (io_read(end+2) != -1) { return 2; }
+    if (count == 0) {
+        // Only a bare test or a single --opt can select the installed
+        // suite. An empty explicit list or root never changes targets.
+        if (!options || root != 0) { return 2; }
+        send(index); send(0); send(0); send(0);
+        if (opt == -1) { send(INSTALLED_CASES); }
+        if (opt == 0) { send(INSTALLED_DEBUG); }
+        if (opt == 2) { send(INSTALLED_OPT); }
+        return io_finish();
+    }
     send(index);
     send(root);
     send(0);

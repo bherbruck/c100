@@ -3,8 +3,11 @@
 set -eu
 export TMPDIR=.
 cli=$1/bin/c100
+# All three invocations must find the installed corpus without a checkout.
+"$cli" test > answer
+printf '26 cases, 0 failures\n' | cmp - answer
 for level in 0 2; do
-    "$cli" test --manifest /suite/manifest.json --opt "$level" > answer
+    "$cli" test --opt "$level" > answer
     printf '26 cases, 0 failures\n' | cmp - answer
 done
 mkdir 'local $src'
