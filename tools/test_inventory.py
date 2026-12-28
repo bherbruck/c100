@@ -195,7 +195,7 @@ def limits(path):
             assert d["diagnostics"][-1]["code"] == "E0701"
 
 
-def report(path, *args, status=0):
+def report(path, *args, status=0, floating=False):
     run = subprocess.run([CC, "prove", path, "--json", *args], cwd=ROOT,
                          capture_output=True, timeout=30)
     assert run.returncode == status, (path, args, run.stderr[:500], run.stdout[:500])
@@ -213,8 +213,10 @@ def report(path, *args, status=0):
     modes = Counter(g["enforcement"] for g in goals)
     assert inv["enforcement"] == {k: modes[k] for k in ("static", "guarded", "blocked")}
     domains = {d["domain"]: d for d in inv["domains"]}
-    assert {k for k, d in domains.items() if d["coverage"] == "omitted"} == {
-        "floating-point", "domain-libraries"}
+    omitted = {"domain-libraries"} if floating else {"floating-point", "domain-libraries"}
+    assert {k for k, d in domains.items() if d["coverage"] == "omitted"} == omitted
+    if floating:
+        assert domains["floating-point"]["coverage"] == "partial"
     for key, d in domains.items():
         assert d["symbolic"] == tally([g for g in goals if g["domain"] == key])
     funcs = {f["id"]: f for f in inv["functions"]}
