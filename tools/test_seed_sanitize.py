@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -21,7 +22,9 @@ def run(*argv, cwd=ROOT, expected=0):
 with tempfile.TemporaryDirectory(prefix="seed checks ", dir=ROOT/"build") as tmp:
     work = Path(tmp)
     src = work / "seed.c"
-    compiler = work / "instrumented"
+    (work / "build").mkdir()
+    shutil.copytree(ROOT / "std", work / "std")
+    compiler = work / "build/instrumented"
     args = ["emit-c", "compiler/seed.c100", "--host", "bootstrap/host.c"]
     src.write_bytes(run("build/stage3", *args))
     run(os.environ.get("CC", "cc"), "-std=c99", "-O1", "-g", "-D_XOPEN_SOURCE=700",
@@ -43,6 +46,29 @@ with tempfile.TemporaryDirectory(prefix="seed checks ", dir=ROOT/"build") as tmp
                 "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                 "-include", "compiler/seed_rt.h", unit, "-o", app)
             run(app, expected=0 if text in examples else 42)
+    # Instrument both sides of the task ABI. Exercise typed continuations,
+    # cancellation, a padded union payload and unwinding with a live child.
+    flags = ("-std=c99", "-fno-pie", "-fno-omit-frame-pointer",
+             "-fsanitize=address,undefined", "-fno-sanitize-recover=all")
+    cc = os.environ.get("CC", "cc")
+    objects = [work / "task.o", work / "trap.o"]
+    for obj in objects:
+        run(cc, *flags, "-O1", "-c", f"runtime/{obj.stem}.c", "-o", obj)
+    fault = work / "fault.c100"
+    fault.write_text("module fault; async i32 child(){await yield_now();return 1/0;}"
+                     "async i32 answer(){return await child();}")
+    for source, entry, data, status in [
+        ("examples/async.c100", "answer", "", 42),
+        ("examples/cancel.c100", "race", "2a", 42),
+        ("examples/stream.c100", "packet", "02ff00", 2),
+        ("examples/packets.c100", "example", "034331300100", 4),
+        (fault, "answer", "", 101),
+    ]:
+        unit.write_bytes(run(compiler, "emit-c", source, "--async", entry, "--input-hex", data))
+        for opt in ("-O0", "-O2"):
+            run(cc, *flags, opt, "-no-pie", "-DC100_ASYNC", "-iquote", "runtime",
+                "-include", "compiler/seed_rt.h", unit, *objects, "-o", app)
+            run(app, expected=status)
     # A basename with no parent used to leak its strdup buffer.
     report = run(compiler, "check", "main.c100", "--json", cwd=ROOT/"examples/project")
     assert json.loads(report)["ok"]
@@ -61,4 +87,4 @@ with tempfile.TemporaryDirectory(prefix="seed checks ", dir=ROOT/"build") as tmp
     assert json.loads(bad)["diagnostics"][0]["code"]=="E0001"
     module.write_bytes(b" "*(2*1024*1024))
     run(compiler, "check", "main.c100", cwd=work, expected=2)
-print("Sanitized self-host translation, basename imports, rejection and size limits passed")
+print("Sanitized self-host translation, async tasks, imports, rejection and size limits passed")

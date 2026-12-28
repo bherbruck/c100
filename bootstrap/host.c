@@ -33,7 +33,13 @@ static char install[MAX_PATH], header[MAX_PATH];
 static unsigned char data[MAX_BYTES + MAX_SOURCES + 1];
 static int cells[BANKS][MAX_ITEMS];
 static char *input, *output, *bridge, *opt = "-O0";
-static int mode, json, print_result;
+static int mode, json, print_result, has_tasks;
+static const char *async_name;
+static size_t async_length;
+/* As in stage zero, a script is at most 65536 hexadecimal digits.
+ * Negative lengths select a hosted reader configured at program startup. */
+static int script_length;
+static unsigned char script[32768];
 static FILE *stream;
 static LockStream pin;
 static int lock_started, lock_complete_ok;
@@ -44,6 +50,22 @@ static void fail(const char *msg) {
     exit(2);
 }
 
+static int nibble(unsigned char ch) {
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+    fail("invalid hexadecimal script");
+    return 0;
+}
+
+static void decode(const char *hex) {
+    size_t n = strlen(hex);
+    if (n % 2 || n > 2 * sizeof script) fail("invalid hexadecimal script length");
+    script_length = (int)(n / 2);
+    for (size_t i = 0; i < n; i += 2)
+        script[i/2] = (unsigned char)(16 * nibble(hex[i]) + nibble(hex[i+1]));
+}
+
 void c100_host_init(int argc, char **argv) {
     if (argc < 3) fail("expected check, build, lock, tokens or emit-c followed by a file");
     if (!strcmp(argv[1], "check")) mode = CHECK_ONLY;
@@ -52,11 +74,24 @@ void c100_host_init(int argc, char **argv) {
     else if (!strcmp(argv[1], "emit-c")) mode = EMIT_C;
     else if (strcmp(argv[1], "build")) fail("unrecognized command");
     input = argv[2];
+    int byte_source = 0;
     for (int i = 3; i < argc; ++i) {
         if (!strcmp(argv[i], "--root") && i + 1 < argc && !root && *argv[i+1]) root = argv[++i];
         else if (!strcmp(argv[i], "--json") && mode == CHECK_ONLY) json = 1;
         else if (!strcmp(argv[i], "--print-result") && !print_result && mode == BUILD) print_result = 1;
-        else if (!strcmp(argv[i], "--locked") && !lock && mode != TOKENS && mode != WRITE_LOCK &&
+        else if (!strcmp(argv[i], "--async") && !async_name && i + 1 < argc) {
+            async_name = argv[++i];
+            async_length = strlen(async_name);
+        } else if (!strcmp(argv[i], "--input-hex") && !byte_source && i + 1 < argc) {
+            byte_source = 1;
+            decode(argv[++i]);
+        } else if (!strcmp(argv[i], "--stdin") && !byte_source) {
+            byte_source = 1;
+            script_length = -1;
+        } else if (!strcmp(argv[i], "--input-file") && !byte_source) {
+            byte_source = 1;
+            script_length = -2;
+        } else if (!strcmp(argv[i], "--locked") && !lock && mode != TOKENS && mode != WRITE_LOCK &&
                  i + 1 < argc && *argv[i+1]) lock = argv[++i];
         else if (!strcmp(argv[i], "-o") && (mode == BUILD || mode == WRITE_LOCK) &&
                  !output && i + 1 < argc) output = argv[++i];
@@ -70,6 +105,9 @@ void c100_host_init(int argc, char **argv) {
             else fail("expected --opt 0 or --opt 2");
         } else fail("invalid option");
     }
+    if ((byte_source && !async_name) ||
+        (async_name && (bridge || print_result || (mode != BUILD && mode != EMIT_C))))
+        fail("invalid async options");
     if (bridge && (print_result || lock || mode == WRITE_LOCK)) fail("invalid host options");
     if (mode == WRITE_LOCK && (!output || !*output)) fail("lock requires -o PATH");
     if (mode == BUILD && (!output || !*output)) fail("build requires -o PATH");
@@ -116,6 +154,25 @@ void c100_host_init(int argc, char **argv) {
 
 int io_mode(void) { return mode; }
 int io_host(void) { return bridge != NULL; }
+
+/* Only a validated source span is compared with the requested entry.
+ * Arguments never enter the generated C as identifiers or source text. */
+int io_async(int begin, int end) {
+    if (begin == -1 && end == -1) {
+        has_tasks = 1;
+        return 0;
+    }
+    if (begin == -2) {
+        if (end == -2) return script_length;
+        if (end < 0 || end >= script_length) fail("invalid script offset");
+        return script[end];
+    }
+    if (!begin && !end) return async_name != NULL;
+    if (begin < 0 || end <= begin || (size_t)end > length) fail("invalid async entry span");
+    return async_name && (size_t)(end - begin) == async_length &&
+           !memcmp(data + begin, async_name, async_length);
+}
+
 int io_read(int i) {
     if (i < 0 || (size_t)i >= length) return -1;
     if (!data[i]) {
@@ -286,6 +343,10 @@ static void report(int code, int start, int end) {
         }
         puts("]}");
     } else if (code == 304) fprintf(stderr, "%s:0-0: E0304 %s\n", path, LOCK_DIAGNOSTIC);
+    else if (code == 400 && async_name && !start && !end)
+        fprintf(stderr, "%s:0-0: E0400 Expected async i32 or u32 entry with no parameters\n", path);
+    else if (code == 600 && bridge && has_tasks && !start && !end)
+        fprintf(stderr, "%s:0-0: E0600 Async functions require the hosted task runtime\n", path);
     else if (code) fprintf(stderr, "%s:%d-%d: E%04d\n", path, start, end, code);
 }
 
@@ -372,26 +433,50 @@ static void publish_lock(void) {
     free(tmp);
 }
 
+/* Pass installed inputs by inherited descriptor. This keeps installation
+ * paths (including quotes and newlines) out of generated directives and
+ * compiler options. The runtime directory is only a quoted-include root. */
+static int installed_input(char *file, int directory, char *name) {
+    struct stat src, dest;
+    int fd = open_input(file, 1, 0);
+    if (fd < 0 || fstat(fd, &src) || !(directory ? S_ISDIR(src.st_mode) : S_ISREG(src.st_mode))) {
+        fprintf(stderr, "c100 seed: missing installed %s\n", file);
+        exit(2);
+    }
+    if (!stat(output, &dest) && src.st_ino == dest.st_ino && src.st_dev == dest.st_dev)
+        fail("output would overwrite installed input");
+    int pass = fcntl(fd, F_DUPFD, 3);
+    close(fd);
+    if (pass < 0) fail("cannot pass installed input");
+    snprintf(name, MAX_PATH, "/proc/self/fd/%d", pass);
+    return pass;
+}
+
 /* stdin is the unpublished translation unit. An absolute temporary output
  * in the destination directory avoids Clang option or response-file parsing. */
 static int compile_native(void) {
     char *cc = getenv("C100_CLANG");
     if (!cc || !*cc) cc = "clang";
-    /* Clang turns -include into a quoted directive. Pass a pinned descriptor
-     * so quotes or line breaks in the installation path never enter C text.
-     * The bootstrap bridge instead uses a fixed checkout-relative name
-     * because its header includes ../runtime/host.h. */
-    int include_fd = -1;
+    int fd[4], used = 0;
+    char include_dir[MAX_PATH], tasks[MAX_PATH], runtime[MAX_PATH];
     if (!bridge) {
         char relative[] = "compiler/seed_rt.h";
-        struct stat meta;
-        int fd = open_input(relative, 1, 0);
-        if (fd < 0 || fstat(fd, &meta) || !S_ISREG(meta.st_mode))
-            fail("missing installed compiler/seed_rt.h");
-        include_fd = fcntl(fd, F_DUPFD, 3);
-        close(fd);
-        if (include_fd < 0) fail("cannot pass installed compiler header");
-        snprintf(header, sizeof header, "/proc/self/fd/%d", include_fd);
+        fd[used++] = installed_input(relative, 0, header);
+    }
+    if (has_tasks) {
+        char dir[] = "runtime", task[] = "build/task.o", entry[] = "build/runtime.o", shared[] = "build/shared.o";
+        int headers_fd = installed_input(dir, 1, include_dir);
+        fd[used++] = headers_fd;
+        fd[used++] = installed_input(task, 0, tasks);
+        fd[used++] = installed_input(async_name ? entry : shared, 0, runtime);
+        const char *headers[] = {"task.h", "runtime.h", "codes.h"};
+        for (size_t i = 0; i < sizeof headers / sizeof *headers; ++i) {
+            struct stat src, dest;
+            if (fstatat(headers_fd, headers[i], &src, AT_SYMLINK_NOFOLLOW) || !S_ISREG(src.st_mode))
+                fail("missing installed task runtime header");
+            if (!stat(output, &dest) && src.st_ino == dest.st_ino && src.st_dev == dest.st_dev)
+                fail("output would overwrite installed input");
+        }
     }
     char *parent = strdup(output);
     if (!parent) fail("out of memory");
@@ -412,9 +497,25 @@ static int compile_native(void) {
         fail("out of memory");
     }
     snprintf(dest, capacity, "%s/program", tmp);
-    char *cmd[] = {cc, "-std=c99", "-D_XOPEN_SOURCE=700", opt, "-Wl,--build-id=none",
-                   "-include", header, "-x", "c", "-", "-o", dest,
-                   bridge ? "-DC100_HOST" : print_result ? "-DC100_TEST_RESULT" : NULL, bridge, NULL};
+    char *cmd[23] = {cc, "-std=c99", "-D_XOPEN_SOURCE=700", opt, "-Wl,--build-id=none",
+                     "-include", header, "-x", "c", "-", "-o", dest};
+    int argc = 0;
+    while (cmd[argc]) ++argc;
+    if (bridge) {
+        cmd[argc++] = "-DC100_HOST";
+        cmd[argc++] = bridge;
+    }
+    if (print_result) cmd[argc++] = "-DC100_TEST_RESULT";
+    if (has_tasks) {
+        cmd[argc++] = "-DC100_ASYNC";
+        cmd[argc++] = "-iquote";
+        cmd[argc++] = include_dir;
+        cmd[argc++] = "-x";
+        cmd[argc++] = "none";
+        cmd[argc++] = tasks;
+        cmd[argc++] = runtime;
+    }
+    cmd[argc] = NULL;
     posix_spawn_file_actions_t actions;
     pid_t pid;
     int err = posix_spawn_file_actions_init(&actions);
@@ -423,7 +524,7 @@ static int compile_native(void) {
         if (!err) err = posix_spawnp(&pid, cc, &actions, NULL, cmd, environ);
         posix_spawn_file_actions_destroy(&actions);
     }
-    if (include_fd >= 0) close(include_fd);
+    while (used) close(fd[--used]);
     if (err) fprintf(stderr, "%s: %s\n", cc, strerror(err));
     int status = 0;
     pid_t done = -1;
@@ -444,6 +545,8 @@ static int compile_native(void) {
 
 int io_finish(void) {
     if ((lock || mode == WRITE_LOCK) && !lock_complete_ok) lock_failure();
+    if (async_name && !has_tasks) return io_error(400, 0, 0);
+    if (bridge && has_tasks) return io_error(600, 0, 0);
     if (mode == WRITE_LOCK) publish_lock();
     if (mode == CHECK_ONLY) report(0, 0, 0);
     if (stream && fflush(stream)) fail("write failed");

@@ -17,10 +17,91 @@
 #define ENTRY(fn) int main(void) { return fn(); }
 #endif
 
+#ifdef C100_ASYNC
+#include <string.h>
+#include "task.h"
+/* One single-threaded executor per native program. A cold constructor can
+ * be called before a poll, so it also needs access to the active machine. */
+static Machine *c100_machine;
+#endif
+
 static inline void trap(int code, int start, int end) {
+#ifdef C100_ASYNC
+    if (c100_machine) rt_fail(c100_machine, code, start, end);
+#endif
     fprintf(stderr, "T%04d at [%d,%d)\n", code, start, end);
     exit(101);
 }
+
+#ifdef C100_ASYNC
+typedef uint64_t task;
+
+/* Task handles and result and frame words have the same representation
+ * as the shared interpreter/LLVM scheduler. Store both lengths just
+ * before the frame so every spill and continuation checks its actual
+ * allocation. The constructor reserves one extra cell in its argument
+ * array. Even a zero-argument task has one cell for the lengths. */
+static inline task c100_create(Poll poll, unsigned frame, unsigned result,
+                               int start, int end, uint64_t *args, unsigned count) {
+    if (!c100_machine || count > frame || frame > 8192 || result > 8192)
+        trap(EXECUTOR, start, end);
+    if (count) memmove(args + 1, args, (size_t)count * sizeof *args);
+    args[0] = ((uint64_t)result << 32) | frame;
+    return rt_create(c100_machine, poll, 0, args, count + 1, frame + 1, result, start, end);
+}
+
+static inline uint64_t *c100_slot(uint64_t *cells, size_t words, size_t off, size_t n) {
+    if (off > words || n > words - off) trap(EXECUTOR, 0, 0);
+    return cells + off;
+}
+
+#define C100_FITS(x,n) \
+    ((void)sizeof(char[(n) > 0 && sizeof(x) <= (size_t)(n) * sizeof(uint64_t) ? 1 : -1]))
+#define C100_ARGS(args,n) \
+    ((void)sizeof(char[(n) <= 8192 && sizeof(args) == ((size_t)(n)+1)*sizeof(uint64_t) ? 1 : -1]))
+#define CREATE(fn,w,r,s,e,args,n) \
+    (C100_ARGS(args,n), \
+     c100_create(fn, w, r, s, e, args, n))
+#define POLL(fn) static void fn(Machine *c100_env, uint64_t *out, uint64_t *c100_raw)
+#define FRAME(words,result) \
+    const size_t c100_words = (words); C100_ARGS(cells,words); (void)c100_words
+#define PFRAME(limit,result) \
+    uint64_t *cells = c100_raw + 1; const size_t c100_words = (uint32_t)c100_raw[0]; \
+    enum { c100_result = (result) }; \
+    if (c100_words > (limit) || (c100_raw[0] >> 32) != c100_result) trap(EXECUTOR, 0, 0)
+
+/* Copy object representations. No cast from a uint64_t slot to a pointer
+ * to a generated C struct, narrow integer or array is needed. */
+#define C100_SLOT(off,n) c100_slot(cells, c100_words, off, n)
+#define SAVE(off,x,n) (C100_FITS(x,n), (void)memcpy(C100_SLOT(off,n), &(x), sizeof(x)))
+#define LOAD(off,x,n) (C100_FITS(x,n), (void)memcpy(&(x), C100_SLOT(off,n), sizeof(x)))
+#define RESULT(x,n) (C100_FITS(x,n), (void)sizeof(char[(n) <= c100_result ? 1 : -1]), \
+                     (void)memcpy(out, &(x), sizeof(x)))
+#define PC() rt_pc(c100_env)
+#define COLD() rt_cold(c100_env, 1)
+#define PAUSE(resume,ticks) rt_pause(c100_env, resume, ticks)
+#define SPAWN(handle) rt_spawn(c100_env, handle)
+#define CANCEL(handle) rt_cancel(c100_env, handle)
+#define CANCELLED() rt_cancelled(c100_env)
+#define READ(resume,off,s,e) rt_read_byte(c100_env, resume, C100_SLOT(off,2), s, e)
+#define WAIT(handle,resume,off,n) rt_await(c100_env, handle, resume, C100_SLOT(off,n))
+
+/* Only a compiled file reader consumes argv[1]. The runtime owns argv
+ * validation, unwinding, frame reclamation and the program exit code. */
+#define INPUT(kind,...) \
+    static const unsigned char c100_script[] = { __VA_ARGS__ }; \
+    enum { c100_input = (kind) }; \
+    typedef char c100_script_size[(kind) < 0 || sizeof c100_script == (size_t)(kind)+1 ? 1 : -1];
+#define ASYNC_ENTRY(fn) \
+    void c100_entry(Machine *m, uint64_t *value, uint64_t *arg) { \
+        c100_machine = m; \
+        if (c100_input == -2) { \
+            if (rt_input_file(m, (const char *)(uintptr_t)*arg)) { *value = 2; return; } \
+        } else if (c100_input == -1) rt_stdin(m); \
+        else rt_script(m, c100_script, sizeof c100_script - 1); \
+        rt_drive(m, fn(), value); \
+    }
+#endif
 
 /* The seed owns only individual i32 objects. A region slot instead
  * lives in the declaring C block. The compiler checks both lifetimes. */
