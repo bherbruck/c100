@@ -156,3 +156,14 @@ checks and the bounds branches warrant separate investigation. The
 timings do not isolate their individual costs. This measurement covers
 point transforms and boxes only. Triangle normals and mesh processing
 remain separate workloads.
+
+## Interpreting the floating-point checks
+
+A reached operation must still report T0014 at its own source location
+if the floating-point controls are unsupported. Moving a trap to entry
+could penalize a skipped branch or mask an earlier bounds trap.
+The current checks observe the control state. They cannot make a read
+and the following arithmetic instruction atomic. LLVM can schedule
+several control reads ahead of the arithmetic. Embedding callers must
+keep the controls stable, including across signal handling. No checks
+were removed for this benchmark.

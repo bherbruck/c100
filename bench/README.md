@@ -3,7 +3,9 @@
 For [standalone release pipelines](pipeline-results.md) compare the six
 integer kernels and their combined and split layouts. For [3D point
 transforms and bounding boxes](geometry.md) see the strict floating-point
-oracle and per-tool measurements. These offline checks verify results
+oracle and per-tool measurements. The [process pool study](pool.md)
+compares warm and cold calls with serial and isolated execution.
+These offline checks verify results
 without imposing a speed threshold.
 
 ```sh

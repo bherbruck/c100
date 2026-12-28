@@ -97,6 +97,10 @@
 - bench/pipeline.py
 - bench/pipeline.rs
 - bench/pipeline_start.c
+- bench/pool-one.json
+- bench/pool-three.json
+- bench/pool.md
+- bench/pool.py
 - bench/proof_dependencies.py
 - bench/proof_jobs.py
 - bench/proof_sets.py
