@@ -8708,6 +8708,7 @@ const i32 LIVE_NAMES = 1027;
 // During checking only, index the head of the exact module scope.
 // Earlier snapshots and local prefixes still walk their own chains.
 // Hash collisions use the same full byte comparison as a linear search.
+const i32 LIVE_STARTED = 66998;
 const i32 LIVE_ROOT = 66999;
 const i32 LIVE_BUCKETS = 199000;
 
@@ -8753,6 +8754,24 @@ bool liveSimple() {
     return true;
 }
 
+// A complex module still has a stable top-level namespace once every
+// signature has been checked. Index that exact scope only. A lookup
+// starting inside a local scope must walk its prefix before using this
+// table. The index lives in otherwise unused pre-execution stack cells.
+// This optimization does not authorize reusing any type or body checks.
+void liveIndexModule() {
+    if (io_get(VM_FRAME,LIVE_SIMPLE)!=0 || io_get(VM_FRAME,LIVE_STARTED)!=0) { return; }
+    i32 first=io_get(SYMBOL,1);
+    i32 s=first;
+    while (s!=0) {
+        i32 bucket=liveBucket(s);
+        set(VM_LOW,s,io_get(VM_FRAME,bucket));
+        set(VM_FRAME,bucket,s);
+        s=io_get(LINK,s);
+    }
+    set(VM_FRAME,LIVE_ROOT,first);
+}
+
 void liveDeclaration(i32 s) {
     i32 i = io_get(VM_FRAME,LIVE_TOTAL);
     if (i >= 65536) { reject(200,s); }
@@ -8764,6 +8783,7 @@ void liveDeclaration(i32 s) {
             i32 bucket = liveBucket(s);
             set(VM_LOW,s,io_get(VM_FRAME,bucket));
             set(VM_FRAME,bucket,s);
+            set(VM_FRAME,LIVE_STARTED,1);
             set(VM_FRAME,LIVE_ROOT,s);
         }
     }
@@ -21388,6 +21408,7 @@ void compile() {
         visitModules(passes[i]);
         i = i + 1;
     }
+    if (liveMode()) { liveIndexModule(); }
     finishImports();
     if (reg(SELECT_TASK) != 0) {
         if (reg(TASK_ENTRY) == 0) { fail(400, 0, 0); }
