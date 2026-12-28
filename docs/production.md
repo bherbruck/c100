@@ -77,14 +77,23 @@ both optimization settings. Keep timing separate from CI correctness.
   text, allocation, service and parallel workloads against C, C++ and Rust.
   Validate complete outputs and record unsupported runs. The
   [3D transforms and bounding boxes](../bench/geometry.md) have results.
-  Mesh processing, allocation, text and service workloads remain open.
+  Use shared vertices for the indexed mesh fixture, validate normals,
+  areas and bounds against a high-precision oracle and reject invalid
+  indices. Measure the first validated edit alongside serial and parallel
+  runs. Include public buffer access, strict square root and named
+  resource limits in the [consumer follow-up](https://github.com/bherbruck/c100/issues/8).
+  Allocation, text and service workloads remain open.
 - [ ] [#9](https://github.com/bherbruck/c100/issues/9) Reuse bounded
   workers. Preserve deterministic serial execution, isolation, ordered
   failures, cancellation, joins, generation lifetime and atomic output.
   The [process pool](seed-parallel-map.md#direct-llvm-workers) has
   [measurements](../bench/pool.md) and failure tests. Checked C100 handles team width, growth,
   dispatch, failure ordering and teardown. LLVM still handles atomic work
-  claims, isolated workers, data movement and system calls.
+  claims, isolated workers, data movement and system calls. Compare
+  serial, reusable process and shared-memory thread modes on one program
+  before changing the default. Measure staging, startup and the crossover
+  by workload. Test cancellation, trap rollback and an in-flight edit
+  across backends. Keep explicit process isolation available.
 - [ ] [#10](https://github.com/bherbruck/c100/issues/10) Measure the
   serial crossover, account for affinity and quotas, then evaluate
   chunking and bounded stealing against the simple queue.

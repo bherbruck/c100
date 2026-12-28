@@ -68,10 +68,10 @@ services. The [installed self-rebuild](direct-dist.md#rebuild-an-installed-compi
 compiles `tools/pack-ir.c100` to check the emitter templates and
 the compiled C100 runtime policies. Team size, growth, dispatch, failure
 selection and shutdown decisions come from this module. It also controls
-task stack reservations and rollback, release and the cumulative scratch
-budget for foreign views. The templates
-still implement atomic claims, worker entry, data transfer and Linux
-system calls. The rebuild compares
+task stack reservations, rollback and release, FIFO dispatch, timer wakeups,
+cancellation and the cumulative scratch budget for foreign views. The
+templates still implement task field access, stack switching, descriptor
+polling, atomic claims, worker entry, data transfer and Linux system calls. The rebuild compares
 the final two stages and duplicate tool builds. The package also includes
 the standard library sources and examples. The adapter generates a temporary C100 module importing each
 standard module in inventory order to verify declarations. Only the pin
