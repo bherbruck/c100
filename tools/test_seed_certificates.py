@@ -278,7 +278,13 @@ def local_product():
     return local + helper.split(b";", 1)[1]
 
 
-def guarded_ieee(stream):
+def guarded_replay(stream):
+    def request(command=None):
+        if command:
+            proc.stdin.write(command.encode()+b"\n")
+            proc.stdin.flush()
+        return json.loads(proc.stdout.readline())
+
     # Optional integration with the guarded live service. Each accepted
     # revision has an independently readable integer result for rollback.
     data = (ROOT / "examples/numerical/multiply_add.c100").read_bytes()
@@ -293,12 +299,6 @@ def guarded_ieee(stream):
         with subprocess.Popen([stream, "--live", src, "--require-cert", "separate", proof],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               env={"PATH": ""}) as proc:
-            def request(command=None):
-                if command:
-                    proc.stdin.write(command.encode()+b"\n")
-                    proc.stdin.flush()
-                return json.loads(proc.stdout.readline())
-
             try:
                 assert request()["revision"] == 1
                 for invalid in (good[:-1], good.replace(b"mad 34", b"mad 2147483647"),
@@ -330,6 +330,88 @@ def guarded_ieee(stream):
             p = subprocess.run([stream, "--live", src, "--require-cert", "blend", proof],
                                input=b"quit\n", capture_output=True, env={"PATH": ""}, timeout=10)
             assert p.returncode == expected and json.loads(p.stdout)["ok"] == (expected == 0)
+
+        chain = (b"module sample;" + interval_fn("half", "x+(y-x)/2") +
+                 interval_fn("range", "half(x,half(x,y))"))
+        src.write_bytes(chain)
+        proof.write_bytes(run(tmp, stream, "--certify", "range", data=chain))
+        with subprocess.Popen([stream, "--live", src, "--require-cert", "range", proof],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env={"PATH": ""}) as proc:
+            assert request()["revision"] == 1
+            assert request("call range 0 36")["value"] == 9
+            changed = chain.replace(b"/2", b"/3")
+            src.write_bytes(changed)
+            assert not request("reload 1")["ok"]
+            assert request("call range 0 36")["value"] == 9
+            proof.write_bytes(run(tmp, stream, "--certify", "range", data=changed))
+            assert request("reload 1")["revision"] == 2
+            assert request("call range 0 36")["value"] == 4
+            proc.stdin.write(b"quit\n")
+            proc.stdin.flush()
+            assert proc.wait(timeout=5) == 0 and not proc.stderr.read()
+
+
+def interval_fn(name, expression):
+    return (f"#pure u32 {name}(u32 x,u32 y)#requires(x<=y)"
+            f"#ensures(x<=result&&result<=y){{return {expression};}}").encode()
+
+
+def check_calls(issue, replay, interchange):
+    base = b"module local;" + interval_fn("half", "x+(y-x)/2")
+
+    def compose(expr):
+        return base + interval_fn("range", expr)
+
+    for width in ("u8", "u16", "u32"):
+        for expr in ("half(x,half(x,y))", "half(half(x,y),y)", "half(half(x,x),half(y,y))",
+                     "half(x," * 8 + "y" + ")" * 8):
+            interchange(compose(expr).replace(b"u32", width.encode()), "range")
+    # A complete row and header cannot jointly assume the reverse order.
+    good = interchange(compose("half(x,y)"), "range")
+    reversed_proof = good.replace(b"half 0 1", b"half 1 0").replace(b"use 1 0 1 2", b"use 1 1 0 2")
+    bad = compose("half(y,x)")
+    assert issue(bad, "range", 1) == replay(bad, reversed_proof, "range", 1)
+    for expr in ("range(x,y)", "x", "half(x,y)+1", "half(y,half(x,y))", "half(half(y,y),half(x,x))",
+                 "half(half(x,y),x)", "half(x," * 9 + "y" + ")" * 9):
+        program = compose(expr)
+        assert issue(program, "range", 1) == replay(program, good, "range", 1)
+    mutual = b"module local;" + interval_fn("range", "other(x,y)") + interval_fn("other", "range(x,y)")
+    generic = (b"module local;" + interval_fn("half<T>", "x+(y-x)/2").replace(b"u32", b"T") +
+               interval_fn("range", "half::<u32>(x,y)"))
+    for unsupported in (mutual, generic):
+        refusal = issue(unsupported, "range", 1)
+        assert refusal.startswith(b"E0700") and refusal == replay(unsupported, good, "range", 1)
+    # Two wrappers share a leaf. Each dependency occurs only once. The
+    # first occurrence of a target determines its ID within that body.
+    diamond = (base + interval_fn("low", "half(x,x)") + interval_fn("high", "half(y,y)") +
+               interval_fn("range", "half(low(x,x),high(y,y))"))
+    bundle = interchange(diamond, "range")
+    assert bundle.count(b"C100-DEPENDENCY 1") == 3 and bundle.count(b"lin ") == 5
+    assert bundle.endswith(b"use 1 0 0 2\nuse 2 1 1 3\nuse 3 2 3 4\n")
+    for line in bundle.splitlines(True):
+        if line.startswith((b"use ", b"lin ")):
+            for j in range(1, 5):
+                words = line.split()
+                words[j] = b"2147483647"
+                forged = bundle.replace(line, b" ".join(words)+b"\n", 1)
+                assert replay(diamond, forged, "range", 1).startswith(b"E0700")
+    # Intermediate proofs are checked even when the root's rows match.
+    changed = diamond.replace(b"half(x,x)", b"half(y,x)")
+    forged = bundle.replace(b"call 2 local half 0 0", b"call 2 local half 1 0", 1)
+    forged = forged.replace(b"use 1 0 0 2", b"use 1 1 0 2", 1)
+    assert issue(changed, "range", 1) == replay(changed, forged, "range", 1)
+    for length, calls in ((16, 1), (17, 1), (16, 8)):
+        chain = base
+        target = "half"
+        for i in range(1, length):
+            expr = f"{target}(x," * calls + "y" + ")" * calls
+            target = f"level{i}"
+            chain += interval_fn(target, expr)
+        if length == 16 and calls == 1:
+            assert interchange(chain, target).count(b"C100-DEPENDENCY 1") == 15
+        else:
+            assert issue(chain, target, 1).startswith(b"E0700")
 
 
 def project_proofs(folder, stream, zero):
@@ -399,6 +481,27 @@ def project_proofs(folder, stream, zero):
     extra.unlink()
     extra.symlink_to(helper)
     assert command("--certify-project", status=1).startswith(b"E0301 ")
+
+    # An actual installed module and a second imported module sharing
+    # that declaration form a postorder graph, independent of DFS import order.
+    extra.unlink()
+    extra.write_bytes(b"module extra; import std.math; pub " +
+                      interval_fn("lower", "math.midpoint(x,math.midpoint(x,y))"))
+    src.write_bytes(b"module app; import extra; import std.math;" +
+                    interval_fn("range", "math.midpoint(extra.lower(x,y),y)"))
+    pin.write_bytes(command("--lock-project"))
+    run(folder, zero, "prove", src, "--root", graph, "--certify", "range", "-o", proof, "--json")
+    good = proof.read_bytes()
+    assert command("--certify-project-locked", "range") == good
+    actual = json.loads(command("--replay-proof-project-locked", "range"))
+    assert [d["module"] for d in actual["dependencies"]] == ["std.math", "extra"]
+    assert actual["rule"] == "ordered-calls-v1"
+    for old, new in ((b"call 3 std.math midpoint 2 1", b"call 3 std.math midpoint 1 2"),
+                     (b"signature 11", b"signature 3"), (b"use 2 2 1 3", b"use 1 2 1 3"),
+                     (b"return 3", b"return 2"), (b"/2", b"/3")):
+        forged = good.replace(old,new,1)
+        proof.write_bytes(forged)
+        assert forged != good and command("--replay-proof-project", "range", 1).startswith(b"E0700")
 
 
 def exercise(folder, stream, zero):
@@ -505,6 +608,7 @@ def exercise(folder, stream, zero):
     assert issue(SOURCE) == good
     assert run(isolated, stream, "--eval", "midpoint", "40", "44", data=SOURCE) == b"42\n"
     check_orders(issue, replay, interchange)
+    check_calls(issue, replay, interchange)
     check_ieee(issue, replay, interchange)
     project_proofs(folder, stream, zero)
     assert not list(isolated.iterdir())
@@ -519,7 +623,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="proof interchange ") as tmp:
         exercise(Path(tmp), args.stream.resolve(strict=True), args.zero.resolve(strict=True))
     if args.guarded_live:
-        guarded_ieee(args.stream.resolve(strict=True))
+        guarded_replay(args.stream.resolve(strict=True))
     print("standalone integer and numerical certificates passed")
 
 

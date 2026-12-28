@@ -1,6 +1,6 @@
 # Integer and numerical certificates with the standalone compiler
 
-The Linux x86-64 stream compiler can issue and replay five integer
+The Linux x86-64 stream compiler can issue and replay six integer
 rules and four numerical rules using only its own executable. It accepts the same `C100-CERT 1`
 artifact bytes as stage zero. Run from the direct package directory.
 
@@ -36,6 +36,7 @@ the generated machine code is certified. No runtime guards are removed.
 | Rule | Claim | Rows |
 | --- | --- | ---: |
 | [`ordered-quotient-v1`](certificates.md#checked-unsigned-quotient-proposition) | The single expression `x + (y - x) / K` is safe and lies between the two ordered inputs. | 5 |
+| [`ordered-calls-v1`](call-certificate.md) | Each call receives ordered arguments and its result remains within the original inclusive interval. | 1 per call + dependency proofs |
 | [`branch-selection-v1`](order-certificate.md) | Both tests and the final fallthrough return a value in the declared interval for every ordered pair of bounds. | 8 |
 | `integer-minimum-v1` | The result equals an input and is at most both inputs. | 3 |
 | `integer-maximum-v1` | The result equals an input and is at least both inputs. | 3 |
@@ -62,6 +63,37 @@ bin/c100-ir --certify least <tests/replay/scalars.c100 >build/least.cert
     cat build/least.cert
 } | bin/c100-ir --replay-proof least
 ```
+
+## Checking a range across calls
+
+The [quarter example](../examples/quarter.c100) calls the installed
+`std.math.midpoint` twice. Its certificate includes one checked proof of
+the shared helper. Run from the checkout with the direct install on PATH.
+
+```sh
+mkdir -p build
+src=examples/quarter.c100
+c100 prove "$src" --certify lower_quarter -o build/quarter.cert
+c100 replay-proof "$src" lower_quarter build/quarter.cert
+c100 run "$src" --require-cert lower_quarter build/quarter.cert
+```
+
+Every function takes two ordered inputs and returns the same unsigned
+type, `u8`, `u16` or `u32`. Each body returns a quotient expression
+or a direct call whose arguments are input names or further direct
+calls. The graph can contain at most 16 distinct declarations including
+the root, with at most eight calls per body. The 8 KiB artifact limit
+also applies. Recursive premises and indirect calls are excluded.
+
+The checker reconstructs declaration identities, signatures, effect
+masks, argument positions and call order. It replays shared dependencies
+once before their callers. Each call must establish its precondition
+from the two input bounds and earlier results. An arbitrary pair of
+intermediate values may both lie in range without being ordered.
+Reversing the arguments in both the source and the proof still fails
+when the reverse order cannot be established. The rule proves the
+inclusive range alone. The exact values in the example remain runtime
+checks.
 
 ## Strict floating-point evidence
 
@@ -126,7 +158,7 @@ c100 check "$src" --locked build/product.lock --require-cert blend build/blend.c
 ```
 
 The entry directory is the default import root. Override it with
-`--root DIR`. All nine rules support an entry that imports modules.
+`--root DIR`. All ten rules support an entry that imports modules.
 The selected function must belong to the entry. Its dependency uses
 the fully qualified name of the resolved declaration, even when two
 modules export the same function name. A valid lock binds the module
@@ -211,7 +243,7 @@ source, header, numeric fields and row dependencies. It also compares
 branch selection against an independent oracle on concrete inputs and
 uses exact rational arithmetic to check both floating formats. When
 testing a stream with guarded live sessions, add `--guarded-live` to
-exercise rejection of stale numerical evidence and revision rollback.
+exercise rejection of stale numerical and range evidence and revision rollback.
 
 ```sh
 python3 tools/test_seed_certificates.py --stream bin/c100-ir --zero build/c100
