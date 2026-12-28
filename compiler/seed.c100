@@ -21121,7 +21121,10 @@ bool ivFits(i32 t,i32 predicate) {
     if (op==CAST && ivNarrow(ref,ty)) { return true; }
     i64 hi=ivSmallUpper(ref,0);
     if (hi>=0 && cast<u64>(hi)<=literalLimit(ty,0)) { return true; }
-    return integerWidth(ty)==64 && (op==43 || op==42) && ivUnsignedBound(ref,0).known;
+    // An exact nonnegative bound can justify a narrower destination
+    // only after comparison with that operation's own upper endpoint.
+    IvCap cap=ivUnsignedBound(ref,0);
+    return cap.known && cap.high<=literalLimit(ty,0);
 }
 
 // Flatten only the two cases where both operands must hold. The
@@ -21554,6 +21557,11 @@ u64 ivUpperFact(i32 test,bool yes,i32 ref,u64 ceiling,i32 depth) {
         u64 left=ivUpperFact(a,yes,ref,ceiling,depth+1);
         return ivUpperFact(b,yes,ref,left,depth+1);
     }
+    if (op==EQ && yes) {
+        if (b==ref) { i32 tmp=a; a=b; b=tmp; }
+        if (a==ref && ivExactPositive(b) && ivUnsigned(b)<ceiling) { return ivUnsigned(b); }
+        return ceiling;
+    }
     if (op!=60 && op!=LE) { return ceiling; }
     if (!yes) { i32 tmp=a; a=b; b=tmp; }
     if (a!=ref || !ivExactPositive(b)) { return ceiling; }
@@ -21577,6 +21585,36 @@ bool ivNarrow(i32 ref,i32 ty) {
     return ivLower(ref,0) && ivCeiling(ref,18446744073709551615)<=literalLimit(ty,0);
 }
 
+// Each disjunct must tie the same concrete call result to a known
+// unsigned value. Both alternatives must fit, regardless of the flag.
+u64 ivChoiceCeiling(i32 ref,u64 ceiling) {
+    i32 f=iv(IV_CHAIN);
+    i32 budget=64;
+    while (f!=0 && budget>0) {
+        ivTick();
+        budget=budget-1;
+        i32 test=ivFact(f,1);
+        if (ivFact(f,0)==IV_ENSURES && ivFact(f,7)!=0 && ivTerm(test,0)==OR) {
+            i32 a=ivTerm(test,1);
+            i32 b=ivTerm(test,2);
+            i32 left=ivTerm(a,2);
+            i32 right=ivTerm(b,2);
+            if (ivTerm(a,0)==AND && ivTerm(b,0)==AND && ivTerm(left,0)==EQ && ivTerm(right,0)==EQ &&
+                ivTerm(left,1)==ref && ivTerm(right,1)==ref) {
+                i32 x=ivTerm(left,2);
+                i32 y=ivTerm(right,2);
+                if (ivExactPositive(x) && ivExactPositive(y)) {
+                    u64 n=ivUnsigned(x);
+                    if (ivUnsigned(y)>n) { n=ivUnsigned(y); }
+                    if (n<ceiling) { return n; }
+                }
+            }
+        }
+        f=ivFact(f,4);
+    }
+    return ceiling;
+}
+
 // Propagate nonnegative bounds through an unsigned expression. A
 // saturated result would unsoundly prove the very overflow in question.
 // Check each addition and multiplication in advance. Division and
@@ -21591,7 +21629,9 @@ IvCap ivUnsignedBound(i32 ref,i32 depth) {
     if (op==IV_VAR) {
         i32 ty=ivTerm(ref,4);
         if (integerWidth(ty)<=0) { return missing; }
-        return IvCap{known:true,high:ivCeiling(ref,literalLimit(ty,0))};
+        u64 limit=ivCeiling(ref,literalLimit(ty,0));
+        if (ivTerm(ref,1)== -5) { limit=ivChoiceCeiling(ref,limit); }
+        return IvCap{known:true,high:limit};
     }
     if (op!=43 && op!=42 && op!=47 && op!=37) { return missing; }
     IvCap a=ivUnsignedBound(ivTerm(ref,1),depth+1);
@@ -22121,6 +22161,45 @@ i32 ivSliceResult(i32 s,i32 site) {
     return 0;
 }
 
+// Retain the complete two-arm postcondition of a checked unsigned
+// selector on entry snapshots. Do not infer a choice from its body.
+i32 ivChoiceArg(i32 t) {
+    if (kind(t)!=ID) { return 0; }
+    i32 name=io_get(LEFT,t);
+    if (io_get(SYMBOL,name)!=ID || io_get(ARITY,name)<=0 || io_get(VM_LOW,name)!=0) { return 0; }
+    i32 arg=io_get(VM_MID,name);
+    if (arg<=0 || ivTerm(arg,3)!=iv(IV_CONTEXT)) { return 0; }
+    return arg;
+}
+
+i32 ivChoiceResult(i32 s,i32 site) {
+    i32 ty=io_get(SYMBOL,s);
+    if (!terminating(s) || asyncDecl(s) || integerWidth(ty)<=0) { return 0; }
+    i32 q=io_get(ARITY,s-1);
+    while (kind(q)==REQUIRES) { q=io_get(RIGHT,q); }
+    if (kind(q)!=ENSURES || io_get(RIGHT,q)!=0) { return 0; }
+    i32 test=io_get(LEFT,q);
+    if (kind(test)!=OR) { return 0; }
+    i32 a=io_get(LEFT,test);
+    i32 b=io_get(RIGHT,test);
+    if (kind(a)!=AND || kind(b)!=AND) { return 0; }
+    i32 cond=io_get(LEFT,a);
+    i32 neg=io_get(LEFT,b);
+    i32 yes=io_get(RIGHT,a);
+    i32 no=io_get(RIGHT,b);
+    if (kind(neg)!=33 || kind(yes)!=EQ || kind(no)!=EQ || kind(io_get(LEFT,yes))!=RESULT ||
+        kind(io_get(LEFT,no))!=RESULT || valueType(cond)!=BOOL) { return 0; }
+    i32 flag=ivChoiceArg(cond);
+    i32 x=ivChoiceArg(io_get(RIGHT,yes));
+    i32 y=ivChoiceArg(io_get(RIGHT,no));
+    if (flag==0 || ivChoiceArg(io_get(RIGHT,neg))!=flag || !ivExactPositive(x) || !ivExactPositive(y)) { return 0; }
+    i32 answer=ivNew(IV_VAR,-5,site,ty,site);
+    i32 left=ivOp(AND,flag,ivOp(EQ,answer,x));
+    i32 right=ivOp(AND,ivOp(33,flag,0),ivOp(EQ,answer,y));
+    ivLearn(IV_ENSURES,ivOp(OR,left,right),site,q,true);
+    return answer;
+}
+
 i32 ivCall(i32 t,i32 depth) {
     i32 a=io_get(LEFT,t);
     i32 arg=io_get(RIGHT,t);
@@ -22224,6 +22303,7 @@ i32 ivCall(i32 t,i32 depth) {
     bool identity=fresh && outer && pure && !inlineCall && ivIdentity(s);
     if (fresh && outer && pure && !inlineCall && !identity && !ivExpired()) {
         if (io_get(SYMBOL,s)==USIZE) { return ivSliceResult(s,t); }
+        if (integerWidth(io_get(SYMBOL,s))>0) { return ivChoiceResult(s,t); }
         return ivBandResult(s,t,depth);
     }
     if (identity) { value=ivNew(IV_VAR,-5,t,io_get(SYMBOL,s),t); }

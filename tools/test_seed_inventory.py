@@ -305,6 +305,121 @@ def wide_bounds(path, report, cli):
             assert (goals[2]["status"] == "proved") == total, goals
 
 
+def unsigned_bounds(path, report, cli, zero):
+    """Serialize std.ws lengths with exact wide endpoints, including field reads."""
+    path.write_text("""module network;
+        import std.ws;
+        u32 upper(u64 x){return cast<u32>(x/4294967296);}
+        u32 lower(u64 x){return cast<u32>(x%4294967296);}
+        u8 first(u64 x){return cast<u8>(x/72057594037927936);}
+        u8 second(u64 x){return cast<u8>(x/281474976710656%256);}
+        u8 lowerByte(u64 x){return cast<u8>(x%256);}
+        u16 lowWord(u64 x){return cast<u16>(x%65536);}
+        u8 last(ws.Header h){return cast<u8>(h.payload_length%256);}
+        u32 sizeHi(ws.Header h){return cast<u32>(h.payload_length/4294967296);}
+        u8 tag(u64 x){return cast<u8>(x%128)+128;}
+        u8 clipped(u64 x){return cast<u8>((x%128)+128);}
+        u16 pair(u64 x){return cast<u16>((x/256%256)*256+(x%256));}
+        u32 lengths(u32 a,u32 b) #requires(a<=65535 && b<=65535){return a+b;}
+    """)
+    direct, hosted = [report(cc, path, "--strict") for cc in (cli, zero)]
+    assert sites(direct) == sites(hosted) and occurrences(direct) == occurrences(hosted)
+    assert direct["proved"] == hosted["proved"] == len(direct["obligations"])
+    timed = report(cli, path, "--timeout", "0", status=1)
+    assert timed["timeout"] and timed["proved"] == 0
+    # 255 * 256 + 255 = 65535. Either operand growing by one can trap.
+    path.write_text("""module pairs;
+        u16 full(u16 a,u16 b) #requires(a<=255 && b<=255){return a*256+b;}
+        u16 equal(u16 a,u16 b) #requires(255==a && b==255){return a*256+b;}
+        u16 neg(u16 a,u16 b){if(a>255 || b>255){return 0;}return a*256+b;}
+    """)
+    assert report(cli, path, "--strict")["proved"] == 6
+
+    def traps(source, calls):
+        path.write_text(source)
+        direct, hosted = [report(cc, path, "--strict", status=1) for cc in (cli, zero)]
+        assert sites(direct) == sites(hosted) and occurrences(direct) == occurrences(hosted)
+        for args in calls:
+            results = [subprocess.run([cc, "eval", path, *args.split()], capture_output=True,
+                                      timeout=10) for cc in (cli, zero)]
+            assert results[0].stderr == results[1].stderr
+            assert all(r.returncode == 101 for r in results), results
+            match = re.fullmatch(rb"(T000[19]) at \[(\d+),(\d+)\)", results[0].stderr.strip())
+            assert match, results
+            kind = "cast" if match[1] == b"T0009" else "overflow"
+            for data in (direct, hosted):
+                assert any(g["function"] == args.split()[0] and g["kind"] == kind
+                           and g["enforcement"] == "blocked" and g["start"] == int(match[2])
+                           and g["end"] == int(match[3]) for g in data["obligations"]), args
+
+    traps("""module risky;
+        u32 upper(u64 x){return cast<u32>(x/4294967295);}
+        u32 lower(u64 x){return cast<u32>(x%4294967297);}
+        u8 first(u64 x){return cast<u8>(x/72057594037927935);}
+        u8 second(u64 x){return cast<u8>(x/281474976710656%257);}
+        i8 signed(u64 x){return cast<i8>(x%256);}
+        u8 wrong(u64 x){return cast<u8>((x%128)+129);}
+        u16 pair(u64 x){return cast<u16>((x/256%256)*256+(x%257));}
+        u32 links(u32 a,u32 b) #requires(a<=4294967290 && b<=6){return a+b;}
+        u16 join(u16 a,u16 b) #requires(a<=255 && b<=256){return a*256+b;}
+        u16 cross(u16 a,u16 b) #requires(a<=255 || b<=255){return a*256+b;}
+        u16 neq(u16 a) #requires(a!=255){return a*256;}
+        u16 other(u16 a,u16 b) #requires(b==255){return a*256;}
+        u16 stale(u16 a,u16 b){u16 x=a;if(x>255){return 0;}x=b;return x*256;}
+        u8 chain(u64 x){return cast<u8>((x*2)%256);}
+    """, ["upper 18446744073709551615", "lower 4294967296", "first 18446744073709551615",
+          "second 72057594037927936", "signed 128", "wrong 127", "pair 16842751",
+          "links 4294967290 6", "join 255 256", "cross 256 1", "neq 256", "other 256 255",
+          "stale 255 256", "chain 9223372036854775808"])
+
+    # Both branches of the retained postcondition must constrain this
+    # call result. The condition in this example depends on a pixel read.
+    example = ROOT/"examples/seed_library.c100"
+    direct, hosted = [report(cc, example) for cc in (cli, zero)]
+    assert sites(direct) == sites(hosted) and occurrences(direct) == occurrences(hosted)
+    goal, = [g for g in direct["obligations"] if g["kind"] == "cast" and "select_u32" in g["expression"]]
+    assert goal["status"] == "proved"
+    graph = direct["inventory"]["formulas"]
+    facts = checks.chain(graph, graph["roots"][goal["id"]-1])
+    post, = [f for f in facts if f["role"] == "callee-ensures" and f["basis"]["module"] == "std.core"]
+    terms = graph["terms"]
+    test = terms[post["test"]-1]
+    assert test["op"] == "or" and post["positive"]
+    arms = [terms[n-1] for n in test["args"]]
+    assert all(a["op"] == "and" for a in arms)
+    equal = [terms[a["args"][1]-1] for a in arms]
+    assert all(e["op"] == "eq" for e in equal)
+    assert equal[0]["args"][0] == equal[1]["args"][0]
+    assert terms[equal[0]["args"][0]-1]["role"] == "call-result"
+    assert {terms[e["args"][1]-1]["value"] for e in equal} == {"0", "255"}
+
+    traps("""module choose;
+        import std.core;
+        u8 safe(bool c){return cast<u8>(core.select_u32(c,255,0));}
+        u8 big(bool c){return cast<u8>(core.select_u32(c,256,0));}
+        u8 pair(bool c){u32 a=core.select_u32(c,255,0);u32 b=core.select_u32(c,255,256);return cast<u8>(b);}
+        i8 bad(bool c){return cast<i8>(core.select_u32(c,255,0));}
+    """, ["big true", "pair false", "bad true"])
+
+    # A similar implementation without the contract supplies no such
+    # bounds. An invalid implementation fails before publishing a report.
+    selector = """module select;
+        #pure #terminates u32 pick(bool c,u32 x,u32 y)
+            #ensures((c && result==x) || (!c && result==y))
+            {if(c){return x;}return y;}
+        u8 small(bool c){return cast<u8>(pick(c,255,0));}
+    """
+    path.write_text(selector)
+    assert report(cli, path, "--strict")["proved"] == 4
+    path.write_text(selector.replace("#ensures((c && result==x) || (!c && result==y))", ""))
+    rejected = report(cli, path, "--strict", status=1)
+    assert any(g["kind"] == "cast" and g["status"] == "unknown" for g in rejected["obligations"])
+    path.write_text(selector.replace("return x;", "return y;"))
+    failure = subprocess.run([cli, "prove", path, "--json"], capture_output=True, timeout=10)
+    assert failure.returncode == 1 and b"E0700" in failure.stdout + failure.stderr
+    assert b'"inventory"' not in failure.stdout
+
+
 def signed_ranges(path, report, cli, zero):
     """Signed interval propagation and independently reachable endpoint failures."""
     import itertools
@@ -890,6 +1005,7 @@ def exercise(folder, cli, zero):
     slice_results(path, compare, denied)
     midpoint_bounds(path, report, cli, denied)
     byte_offsets(path, report, cli)
+    unsigned_bounds(path, report, cli, zero)
     signed_ranges(path, report, cli, zero)
     signed_divisions(path, report, cli, zero)
     signed_guards(path, report, cli)

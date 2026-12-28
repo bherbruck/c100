@@ -160,15 +160,20 @@ division and remainder by positive constants. For example, shifting a
 byte into the high half of a two-byte word by multiplying by 256, then
 adding another byte, gives at most 65535. Bounds above `u32` and arithmetic
 chains beyond eight levels fall outside this small-range procedure.
-For unsigned 64-bit additions and products, a separate bounded
-calculation propagates exact upper endpoints up to `UINT64_MAX`. It
-takes type bounds and comparisons on the current snapshot, and follows
+A separate bounded calculation propagates unsigned upper endpoints up
+to `UINT64_MAX`. It takes type bounds and comparisons on the current
+snapshot, including equality to a known nonnegative integer, and follows
 up to eight levels of addition, multiplication, quotient and remainder.
 Division and remainder require exact positive divisors. For example,
 `x % 4503599627370496` is at most `2^52 - 1`. Multiplication by 4096
 then leaves room for 4095, but adding 4096 can overflow. The solver
 checks each sum and product before forming its endpoint. It never
 saturates a too-large result to the maximum of the destination.
+For casts and narrower sums and products, the computed endpoint must
+fit the operation's own destination type. For example, the 64-bit
+`payload_length` of [std.ws.Header](../std/ws.c100) can be split into
+32-bit halves by division and remainder by 4294967296. Dividing by
+4294967295 instead can yield 4294967297, which does not fit in `u32`.
 All intermediate operations still have their own obligations. The direct
 reporting pass leaves runtime guards and mandatory checking unchanged.
 
@@ -219,6 +224,18 @@ limit. Multiplying it by -65536 can produce 2147483648 and remains
 guarded. If any endpoint calculation would overflow `i64`, this rule
 declines the proof. Each intermediate operation and narrowing has a
 separate obligation. Runtime checks remain in place.
+
+For a direct call to a pure, terminating unsigned selector, the checker
+recognizes the single checked postcondition
+`(c && result == x) || (!c && result == y)`. It binds the stable formal
+parameters to that call's argument snapshots and retains the complete
+disjunction for the fresh result. Both integer arguments must be known
+nonnegative constants. The checker examines up to 64 preceding facts
+to find the matching result. In [seed_library](../examples/seed_library.c100),
+`core.select_u32(pixels[i] > cut, 255, 0)` fits in `u8` for either pixel
+comparison outcome. A 256 in either arm prevents this conclusion.
+The checker requires established premises and does not infer the bound
+from an implementation without the postcondition.
 
 A direct pure, terminating signed helper with the single postcondition
 `lo <= result && result <= hi` can supply a fresh bounded result. This
