@@ -84,14 +84,16 @@ $name/tools/direct.c100
 $name/tools/editor.c100
 $name/tools/format.c100
 $name/tools/gzip.c100
+$name/tools/ieee.c100
 $name/tools/pack-ir.c100
 $name/tools/package-ir.sh
 $name/tools/package.c100
+$name/tools/rounding.c100
 EOF
 cmp "$root/names" "$root/expected"
 tar -C "$root" -xf "$archive"
 install=$root/$name
-for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 std/*.c100 tests/cases/*.c100 tests/manifest.json tools/direct.c100 tools/editor.c100 tools/format.c100 tools/gzip.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100; do
+for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 std/*.c100 tests/cases/*.c100 tests/manifest.json tools/direct.c100 tools/editor.c100 tools/format.c100 tools/gzip.c100 tools/ieee.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100 tools/rounding.c100; do
     cmp "$path" "$install/$path"
 done
 # Check all shipped standalone samples, including those referenced only by
@@ -363,6 +365,12 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
                 compiler=1
                 mode=$6
                 if (mode=="--check-project") checks++
+                else if (mode=="--eval-project") {
+                    if (NF!=21 || $4!=$2 || $8!="replay_product" || $10!="64" || $12!="1" ||
+                        $14!="17179869185" || $16 !~ /^4649966615260037120$/ || $18 !~ /^4649966615260037122$/ ||
+                        $20 !~ /^469331376167347814[67]$/ || witnesses[$20]++) reject()
+                    trials++
+                }
                 else if (mode=="--interpret" && NF==7 && $4==$2) suite++
                 else if (mode=="--format-map") maps++
                 else if (mode=="--lock-project" && NF==7 && $4==$2) lock++
@@ -376,6 +384,13 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
     }
     (formatter || verifier) && /^(open|creat)/ { reject() }
     compiler && /^(open|creat)/ && / = [0-9]+$/ {
+        if (mode=="--eval-project") {
+            if (!/O_RDONLY/ || !/RESOLVE_BENEATH/ || !/RESOLVE_NO_SYMLINKS/) reject()
+            if ($1=="openat2(3, " && $2=="tools/ieee.c100") ieee++
+            else if ($1=="openat2(4, " && $2=="std/proof.c100") proofReads++
+            else reject()
+            next
+        }
         if ($1!="openat2(4, " || !($2 in known) || !/O_RDONLY/ ||
             !/RESOLVE_BENEATH/ || !/RESOLVE_NO_SYMLINKS/) reject()
         if (mode=="--check-project" && !first++) checked[$2]++
@@ -396,6 +411,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
             if (path ~ /^std\/(math|core|search|slice)[.]c100$/ && readlock[path]!=1) bad=1
         }
         for (path in linked) if (!assembled[path]) bad=1
+        if (trials!=2 || ieee!=2 || proofReads!=2) bad=1
         if (planChecks!=(self ? 3 : 2) || fixtures!=26 || verdicts!=27 || suite!=26) bad=1
         if (self && (commands!=1 || plans!=1 || one!=1 || two!=7)) bad=1
         if (published!=(self==2 ? 1 : 0)) bad=1
@@ -403,7 +419,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected || verified!=1 || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 31 : 19)+82) exit 1
+            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 31 : 19)+84) exit 1
     }
 ' "${3:-$root/work}/$2".*
 }

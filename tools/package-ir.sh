@@ -168,7 +168,7 @@ examples/unicode.c100
 examples/url.c100
 examples/wire.c100
 examples/ws.c100'
-tools='tools/direct.c100 tools/editor.c100 tools/format.c100 tools/gzip.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100'
+tools='tools/direct.c100 tools/editor.c100 tools/format.c100 tools/gzip.c100 tools/ieee.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100 tools/rounding.c100'
 pin=examples/modules.lock
 network='examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100'
 [ -d examples ] && [ ! -L examples ] || fail "invalid examples directory"
@@ -349,6 +349,20 @@ done
 "$compiler" --inventory-strict-locked < "$work/catalog.c100" 3< "$work/examples" 4< "$work" \
     5< "$work/catalog.lock" > "$work/catalog.json" || fail "strict library proof failed"
 [ -s "$work/catalog.json" ] || fail "empty library proof report"
+
+# Recompute a binary64 product with the integer reference evaluator.
+# A neighboring output word must fail even though the input pair and
+# claimed bound are unchanged. Neither probe uses host floating point.
+for word in 4693313761673478146 4693313761673478147; do
+    "$compiler" --eval-project replay_product 64 1 17179869185 \
+        4649966615260037120 4649966615260037122 "$word" \
+        < "$work/tools/rounding.c100" 3< "$work" 4< "$work" > "$work/result"
+    case "$word" in
+        4693313761673478146) expected=1 ;;
+        4693313761673478147) expected=-2 ;;
+    esac
+    printf '%s\n' "$expected" | cmp - "$work/result" || fail "numerical replay mismatch"
+done
 
 # The pin is generated in a full release, checked against the shipped
 # pin when repacking, and consumed by the actual application build.

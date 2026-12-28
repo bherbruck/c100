@@ -672,6 +672,25 @@ also shows how to lock this project and grant a read-only file.
 No foreign adapter or C compiler is needed. For TLS, use the separate
 [OpenSSL 3 profile](seed-tls.md) and explicit certificate grants.
 
+## Replay a numerical counterexample
+
+The standalone installation includes two experimental C100 source
+modules for evaluating binary32 and binary64 operations on unsigned
+IEEE words. Run them from the extracted package root.
+
+```sh
+bin/c100 eval tools/ieee.c100 add32 1065353216 1065353216
+bin/c100 eval tools/rounding.c100 --root . replay_product 64 1 17179869185 \
+    4649966615260037120 4649966615260037122 4693313761673478146
+```
+
+The first command adds two binary32 ones and prints the word
+`1073741824` for two. The second recomputes a rounded binary64 product
+and prints `1` because its exact error exceeds 1/17179869185. Changing
+the last word by one produces `-2` for invalid evidence. Packaging
+requires both replay results. These are integer reference calculations.
+They do not certify a compiled application or change the numerical profile.
+
 ## Check a certificate
 
     mkdir -p build
