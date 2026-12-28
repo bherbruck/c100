@@ -13,9 +13,10 @@ build/c100 test --stage 3
 
 Use `test FILE` to run the entry function of one file directly in the interpreter. Its exit code is the program result. With no file, the command instead runs the installed corpus using stage zero, including when launched from another directory. `--stage N` chooses which binary checks and compiles each case. The runner itself stays on stage zero. `--lint` validates the corpus without launching a compiler. The [Python acceptance harness](../tools/test.py) remains an independent check in the full suite.
 
-## Building and running a project entry
+## Checking, building and running a project entry
 
-Use `run --project DIR` to interpret `DIR/main.c100` or
+Use `check --project DIR --entry` to check `DIR/main.c100` without
+executing it. Use `run --project DIR` to interpret the same entry or
 `build --project DIR -o OUT` to publish a native executable. Stage zero
 runs the installed [C100 planner](../tools/accept.c100) to select one
 entry. It resolves local imports relative to `DIR` and `std.*` from the
@@ -28,6 +29,7 @@ takes place.
 PATH='' build/c100 run --project examples/project --print-result
 PATH='' build/c100 lock --project examples/project --entry -o build/demo-pins
 PATH='' build/c100 lock --project examples/project --entry --verify build/demo-pins
+PATH='' build/c100 check --project examples/project --entry --locked build/demo-pins --json
 PATH='' build/c100 run --project examples/project --locked build/demo-pins
 build/c100 build --project examples/project -o build/demo --opt 2 --locked build/demo-pins
 build/demo
@@ -36,11 +38,18 @@ build/demo
 The first command prints `0`. The entry must be a regular file with a
 synchronous executable `main` accepted by the ordinary driver. Project and
 lock directories and the entry and lock files reject final symlinks.
-Both commands accept an optional [entry lock directory](lock.md#locking-a-project-entry).
+All three commands accept an optional [entry lock directory](lock.md#locking-a-project-entry).
 All mandatory frontend and proof checks apply before execution or lowering.
-Use the single-file commands for other options such as named async entries,
-explicit certificate requirements or freestanding targets. The test, check,
-format, documentation and coverage inventories still start at `DIR/tests/`.
+Use the single-file commands for named async entries or freestanding
+targets. Without `--entry`, project checking still starts at `DIR/tests/`,
+as do the test, format, documentation and coverage commands.
+
+Successful `check --project DIR --entry` is silent by default. Add
+`--json` for the ordinary per-file revision, diagnostics and any replay
+results. The command needs neither Clang nor a test directory. It checks
+the executable signature even if nothing calls `main`. See
+[entry certificate requirements](#entry-certificate-requirements)
+to require specific evidence before checking succeeds.
 
 The interpreter needs no other program. Like `run FILE`, it exits with
 the low byte of the program result. `--print-result` prints the full result
@@ -57,6 +66,47 @@ aliases of source and lock inputs, and paths that would shadow an imported
 standard module are rejected. Keep the toolchain and directories trusted
 and stable. The final checks detect observed changes and cannot exclude a
 write between the last check and the rename.
+
+## Entry certificate requirements
+
+Use the [same replay requirements](build-certificates.md) with project
+entry checking, running and building. Repeat
+`--require-cert FUNCTION[@RULE] ARTIFACT` for up to 16 distinct functions
+in `main.c100`. Pinning `@RULE` requires an exact rule version. An unpinned
+request accepts any compatible rule supported by the checker.
+
+The following example creates an application from the shipped
+[midpoint example](../examples/midpoint.c100) in a fresh directory.
+
+```sh
+mkdir build/quotient
+cp examples/midpoint.c100 build/quotient/main.c100
+app=build/quotient
+pins=build/quotient-pins
+proof=build/quotient.cert
+claim=midpoint@ordered-quotient-v1
+PATH='' build/c100 lock --project "$app" --entry -o "$pins"
+PATH='' build/c100 prove "$app/main.c100" --root "$app" --certify midpoint -o "$proof"
+PATH='' build/c100 check --project "$app" --entry --json --locked "$pins" --require-cert "$claim" "$proof"
+PATH='' build/c100 run --project "$app" --locked "$pins" --require-cert "$claim" "$proof"
+build/c100 build --project "$app" --locked "$pins" --require-cert "$claim" "$proof" -o build/demo
+```
+
+The lock pins imports. A change in an entry function can still invalidate
+its certificate. After source, lock and mandatory proof checks, the driver
+replays requests in command-line order before lowering. A rejected claim
+reports E0700 and exits 1. An unavailable artifact or checker reports
+E0700 and exits 2. A multi-request JSON report records earlier successes
+and marks later unattempted requests as `skipped`. Each successful replay
+covers only the specified typed function and the obligations of its rule.
+The report makes no whole-program or native-code claim.
+
+Keep artifacts separate from the executable. The driver checks for hard
+link aliases as well as matching paths. It retains the artifact and checker
+bytes used for successful replay and compares them again before execution
+or returning a successful report and before publishing a native build.
+An observed change blocks publication. The checks have the same trusted
+filesystem and stable-directory assumptions as the source checks above.
 
 ## Checking a project without executing tests
 

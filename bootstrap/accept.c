@@ -793,6 +793,8 @@ int project_locks(Context *ctx, char *root, char *dest, bool verify, bool entry)
 }
 
 struct ProjectEntry {
+    Context *inputs;
+    ProofInputs *proofs;
     struct stat root, lock, project, locks, parent, prior;
     const char *lock_dir, *output_dir, *leaf;
     bool replace;
@@ -804,7 +806,7 @@ static bool same_inode(const struct stat *a, const struct stat *b) {
 
 /* The planner has its own compiler context. Only the validated entry
  * snapshot and optional canonical lock go to the ordinary driver. */
-int project_entry(Context *ctx, Options *o, char *root, const char *locks) {
+int project_entry(Context *ctx, Context *inputs, Options *o, char *root, const char *locks) {
     struct ProjectEntry *e=arena_alloc(ctx,sizeof *e);
     Case file={0};
     Suite s={.ctx=ctx,.root=root,.locks=locks,.project=true,.entry="main.c100",
@@ -819,10 +821,7 @@ int project_entry(Context *ctx, Options *o, char *root, const char *locks) {
         (!locks || !stat(locks,&e->locks)))
         o->overlay=read_regular_source(ctx,fd,s.entry,file.path,&e->root);
     int error=closedir(s.directory);
-    if (ctx->errors) {
-        print_diagnostics(ctx,false);
-        return error || ctx->failed ? 2 : 1;
-    }
+    if (ctx->errors) return error || ctx->failed ? 2 : 1;
     if (error || !o->overlay) {
         fputs("c100: cannot load project entry main.c100\n",stderr);
         return 2;
@@ -832,6 +831,7 @@ int project_entry(Context *ctx, Options *o, char *root, const char *locks) {
     o->root=root;
     o->locked=file.lock;
     e->lock_dir=locks;
+    e->inputs=inputs;
     if (o->output) {
         const char *slash=strrchr(o->output,'/');
         char *parent=arena_str(ctx,slash ? o->output : ".");
@@ -847,6 +847,26 @@ int project_entry(Context *ctx, Options *o, char *root, const char *locks) {
         }
     }
     return 0;
+}
+
+/* Use the live compiler's evidence snapshot. Keep tool bytes out of the
+ * user's revision. If an input cannot be frozen, diagnose the first
+ * failure in request order without crediting an unchecked prefix. */
+int project_replay(Context *ctx, const Options *o, unsigned *checked) {
+    struct ProjectEntry *e=o->entry;
+    unsigned failed=0;
+    int status=freeze_proofs(e->inputs,o->required,&e->proofs,&failed);
+    if (!status) return replay_frozen(ctx,o->required,e->proofs,checked);
+    /* Include the failed slot. For example, an absent root function is
+     * rejected before opening its artifact in ordinary standalone mode. */
+    RequiredProofs prefix=*o->required;
+    prefix.count=failed+1;
+    int rc=replay_required(ctx,&prefix,checked);
+    if (rc) return rc;
+    /* A second read succeeded after the snapshot failed. Never publish
+     * from that changed input or report that obligation as checked. */
+    *checked=failed;
+    return 2;
 }
 
 static bool current_directory(Context *ctx, const char *path, const struct stat *before) {
@@ -867,8 +887,12 @@ static bool safe_destination(Context *ctx, const Options *o) {
         (o->locked && same_inode(&e->lock,&e->prior))) return false;
     for (Module *m=ctx->modules; m; m=m->next)
         if (stat(m->source->path,&st) || same_inode(&st,&e->prior)) return false;
+    if (o->required) {
+        for (unsigned i=0; i<o->required->count; ++i)
+            if (stat(o->required->artifact[i],&st) || same_inode(&st,&e->prior)) return false;
+    }
     if (stat("/proc/self/exe",&st) || same_inode(&st,&e->prior)) return false;
-    const char *tools[]={"../tools/accept.c100","../tools/lock.c100","runtime.o","task.o",NULL};
+    const char *tools[]={"../tools/accept.c100","../tools/lock.c100","../tools/cert.c100","runtime.o","task.o",NULL};
     for (unsigned i=0; tools[i]; ++i) {
         char *path=sibling(ctx,tools[i]);
         if (!path || (!stat(path,&st) ? same_inode(&st,&e->prior) : errno!=ENOENT)) return false;
@@ -884,6 +908,10 @@ bool project_entry_current(Context *ctx, const Options *o) {
         (o->locked && (!current_directory(ctx,e->lock_dir,&e->locks) ||
                        !project_file_current(o->locked,&e->lock))) || !sources_current(ctx,o)) {
         fputs("c100: project entry, imports or lock changed\n",stderr);
+        return false;
+    }
+    if (o->required && (!e->proofs || !proofs_current(e->proofs,o->required))) {
+        fputs("c100: project certificate inputs changed\n",stderr);
         return false;
     }
     if (o->output && !safe_destination(ctx,o)) {

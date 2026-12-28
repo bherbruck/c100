@@ -1,4 +1,5 @@
 """Offline entry planning, pinned project runs and guarded native publication."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -14,11 +15,17 @@ def run(*args, status=0, env=None):
     p = subprocess.run([driver, *args], cwd=work, env=offline if env is None else env,
                        capture_output=True, text=True, timeout=60)
     assert p.returncode == status, (args, p.returncode, p.stdout, p.stderr)
-    if status in (1, 2):
+    if status in (1, 2) and "--json" not in args:
         assert not p.stdout and p.stderr, p
     if status == 0:
         assert not p.stderr, p
     return p
+
+
+def report(*args, status=0):
+    result = json.loads(run(*args, "--json", status=status).stdout)
+    assert result["ok"] == (status == 0), result
+    return result
 
 
 def execute(code):
@@ -35,6 +42,8 @@ with tempfile.TemporaryDirectory(prefix='entry "$ offline" ') as tmp:
     driver = Path(shutil.copy2(CC, install / "build/c100"))
     planner = Path(shutil.copy2(ROOT / "tools/accept.c100", install / "tools"))
     shutil.copy2(ROOT / "tools/lock.c100", install / "tools")
+    kernel = Path(shutil.copy2(ROOT / "tools/cert.c100", install / "tools"))
+    shutil.copy2(ROOT / "tools/derive.c100", install / "tools")
     shutil.copy2(CC.parent / "runtime.o", install / "build")
     shutil.copytree(ROOT / "std", install / "std")
     sentinel = work / "invoked"
@@ -55,10 +64,13 @@ with tempfile.TemporaryDirectory(prefix='entry "$ offline" ') as tmp:
     output = root / "-out $(touch invoked)"
     create = ("lock", "--project", root.name, "--entry", "-o", pins)
     verify = ("lock", "--project", root.name, "--verify", pins, "--entry")
+    check = ("check", "--project", root.name, "--entry")
     command = ("run", "--project", root.name)
     build = ("build", "--project", root.name)
     locked = ("--locked", pins)
-    for bad in [command[:2], (*command[:2], ""), command, (*command, "--print-result", "--print-result"),
+    report(*check, status=2)
+    for bad in [(*check, "--entry"), (*check, "--json", "--json"), (*check, "--root", root),
+                (*check, "--print-result"), (*check, "--derive-cert", "missing"), command[:2], (*command[:2], ""), command, (*command, "--print-result", "--print-result"),
                 (*command, "--opt", "2"), (*command, "--root", root), (*command, "--locked", ""),
                 (*command, "--async", "task"), (*command, *locked, *locked),
                 build, (*build, "-o"), (*build, "-o", ""), (*build, "-o", output, "-o", output),
@@ -83,6 +95,9 @@ with tempfile.TemporaryDirectory(prefix='entry "$ offline" ') as tmp:
         entry.write_bytes(invalid)
         ordinary = run("run", Path(root.name) / entry.name, "--root", root.name, status=1)
         assert run(*command, status=1).stderr == ordinary.stderr
+        assert run(*check, status=1).stderr == ordinary.stderr
+        failed = report(*check, status=1)
+        assert failed["diagnostics"] and "certificate" not in failed
         run(*build, "-o", output, status=1)
         run(*create, status=1)
         assert not pins.exists() and not output.exists()
@@ -96,6 +111,8 @@ with tempfile.TemporaryDirectory(prefix='entry "$ offline" ') as tmp:
     (root / "unrelated.c100").write_text("invalid")
     shutil.copy2(hook, root / "build.sh")
     run(*command, status=42)
+    assert not run(*check).stdout
+    assert report(*check) == report("check", Path(root.name) / entry.name, "--root", root.name)
     assert "Published 1" in run(*create).stdout
     assert "Verified 1" in run(*verify).stdout
     assert list(pins.iterdir()) == [lock]
@@ -115,12 +132,14 @@ with tempfile.TemporaryDirectory(prefix='entry "$ offline" ') as tmp:
     (root / "tests/main.c100").write_text("invalid")
     run(*verify)
     run(*command, *locked, status=42)
+    run(*check[:3], *locked, "--entry")
     run("lock", "--project", root, "-o", work / "tests", status=1)
     extra = pins / "extra"
     extra.touch()
     run(*verify, status=2)
     extra.unlink()
     leaf.write_text(value + "\n")
+    assert report(*check, *locked, status=1)["diagnostics"][0]["code"] == "E0304"
     for args in (verify, (*command, *locked), (*build, *locked, "-o", output)):
         assert "E0304" in run(*args, status=1).stderr
     leaf.write_text(value)
@@ -174,15 +193,89 @@ with tempfile.TemporaryDirectory(prefix='entry "$ offline" ') as tmp:
     assert run(*command, *locked, "--print-result").stdout == "-1\n"
     entry.write_text(main.replace("return math", "#check(false);return math"))
     run(*verify)
+    assert report(*check, *locked)["ok"]  # never execute the trapping body
     trap = run(*command, *locked, status=101).stderr
     assert trap.startswith("T") and " at [" in trap
     run(*build, *locked, "-o", output, env=native)
     assert execute(101) == trap
 
+    # Check, run and build gate on exactly the same selected root rules.
+    # Changes to the entry body leave import pins valid.
+    fn = ("#pure u32 midpoint(u32 a,u32 b) #requires(a<=b) "
+          "#ensures(a<=result && result<=b){return a+(b-a)/2;} ")
+    source = main + fn + fn.replace("midpoint", "third").replace("/2", "/3")
+    entry.write_text(source)
+    mid, third = work / "midpoint pin", work / "third pin"
+    rule = "ordered-quotient-v1"
+    first = ("--require-cert", "midpoint@" + rule, mid)
+    second = ("--require-cert", "third@" + rule, third)
+    both = first + second
+    for name, evidence in (("midpoint", mid), ("third", third)):
+        run("prove", entry, "--root", root, "--certify", name, "-o", evidence)
+    saved = third.read_bytes()
+    ordinary = ("check", Path(root.name) / entry.name, "--root", root.name, "--locked", lock)
+    for flags in (first, both):
+        result = report(*check, *flags, *locked)
+        assert result == report(*ordinary, *flags)
+        assert result["certificate"] == "checked" and not result["native_code"]
+    assert result["certificates"] == [dict(function=n, status="checked", requiredRule=rule)
+                                      for n in ("midpoint", "third")]
+    assert run(*command, *locked, *both, "--print-result").stdout == "298\n"
+    for opt in ("0", "2"):
+        run(*build, "--opt", opt, *first, *locked, "-o", output, *second, env=native)
+        assert not execute(42)
+    original = output.read_bytes()
+
+    for args in (check, command, (*build, "-o", output)):
+        for bad in (first + first, first + ("--require-cert", "midpoint", mid),
+                    ("--require-cert", "midpoint@unknown-rule", mid), ("--require-cert", "midpoint")):
+            run(*args, *bad, status=2)
+    run(*check[:3], *first, status=2)  # default test-root command has no entry
+    run(*check, "--require-cert", "midpoint", lock, status=1)
+    for path in (mid, third, kernel):
+        os.link(path, linked)
+        for dest in (path, linked):
+            run(*build, *locked, *both, "-o", dest, status=2)
+        linked.unlink()
+    for path in (third, kernel):
+        before = path.read_bytes()
+        changed = dict(native, C100_CLANG=str(fake), EDIT=str(path))
+        run(*build, *locked, *both, "-o", output, env=changed, status=2)
+        assert path.read_bytes() == before + b" " and output.read_bytes() == original
+        path.write_bytes(before)
+
+    wrong = first + ("--require-cert", "third@branch-selection-v1", third)
+    for flags, status in ((wrong, 1), (both, 1), (both, 2)):
+        if flags == both:
+            third.unlink()
+            if status == 1:
+                third.write_bytes(mid.read_bytes())
+        result = report(*check, *locked, *flags, status=status)
+        assert result == report(*ordinary, *flags, status=status)
+        assert result["diagnostics"][0]["code"] == "E0700"
+        assert [row["status"] for row in result["certificates"]] == [
+            "checked", "rejected" if status == 1 else "tool failure"]
+        run(*command, *locked, *flags, status=status)
+        run(*build, *locked, *flags, "-o", output, status=status)
+        assert not sentinel.exists() and output.read_bytes() == original
+    absent = first + ("--require-cert", "absent", third)
+    assert report(*check, *locked, *absent, status=1) == report(*ordinary, *absent, status=1)
+    entry.write_text(source.replace("/2", "/4"))
+    rows = report(*check, *locked, *both, status=1)["certificates"]
+    assert [r["status"] for r in rows] == ["rejected", "skipped"]
+    entry.write_text(source)
+    leaf.write_text(value + "\n")
+    result = report(*check, *locked, *both, status=1)
+    assert "certificate" not in result and result["diagnostics"][0]["code"] == "E0304"
+    leaf.write_text(value)
+    third.write_bytes(saved)
+    assert report(*check, *locked, *both)["ok"]
+
     # A damaged planner cannot claim success without selecting the entry.
     planner.write_text(planner.read_text().replace("return io_case(0, 9, 0) == 0;", "return true;"))
     run(*command, status=2)
+    report(*check, *both, status=2)
     run(*verify, status=2)
     run(*build, "-o", output, status=2)
     assert not sentinel.exists()
-print("Project entry planning, offline locks, checked runs and guarded native builds passed")
+print("Project entry checks, locks, certificate requirements, runs and guarded native builds passed")

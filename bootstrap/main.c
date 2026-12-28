@@ -153,7 +153,7 @@ static bool elaborate(Context *c, Options *o) {
 static bool require_certificates(Context *c, Options *o) {
     const RequiredProofs *set=o->required;
     unsigned checked;
-    int rc = replay_required(c,set,&checked);
+    int rc = o->entry ? project_replay(c,o,&checked) : replay_required(c,set,&checked);
     const char *result = rc==2 ? "tool failure" : rc ? "rejected" : "checked";
     if (o->json) {
         /* Names are ASCII identifiers. Keep the original single-function
@@ -284,10 +284,11 @@ int invoke(Context *c, Node *fn, int argc, char **argv, bool run) {
 static int usage(FILE *stream) {
     fputs("usage: c100 check FILE [--json] [--root DIR] [--locked PATH] [--require-cert FUNCTION[@RULE] ARTIFACT]...\n"
           "       c100 check --project DIR [--locked LOCKDIR]\n"
+          "       c100 check --project DIR --entry [--json] [--locked LOCKDIR] [--require-cert FUNCTION[@RULE] ARTIFACT]...\n"
           "       c100 lock FILE [--root DIR] -o PATH\n"
           "       c100 lock --project DIR [--entry] (-o NEW_LOCKDIR | --verify LOCKDIR)\n"
-          "       c100 build --project DIR -o PATH [--opt 0|2] [--locked LOCKDIR]\n"
-          "       c100 run --project DIR [--print-result] [--locked LOCKDIR]\n"
+          "       c100 build --project DIR -o PATH [--opt 0|2] [--locked LOCKDIR] [--require-cert FUNCTION[@RULE] ARTIFACT]...\n"
+          "       c100 run --project DIR [--print-result] [--locked LOCKDIR] [--require-cert FUNCTION[@RULE] ARTIFACT]...\n"
           "       c100 check|lock|build FILE --freestanding [--target TRIPLE] ...\n"
           "       c100 rebuild|bootstrap\n"
           "       c100 dist [--check]\n"
@@ -325,7 +326,7 @@ static int stage_number(const char *arg) {
     return strlen(arg)==1 && *arg>='0' && *arg<='3' ? *arg-'0' : -1;
 }
 
-static int driver(Context *c, int argc, char **argv) {
+static int driver(Context *c, Context *inputs, int argc, char **argv) {
     if (argc < 2) return usage(stderr);
     const char *cmd = argv[1];
     if (EQS(cmd,"--help")) { usage(stdout); return 0; }
@@ -344,12 +345,11 @@ static int driver(Context *c, int argc, char **argv) {
         }
         return scan && json ? project_coverage(c,argv[3],locks) : usage(stderr);
     }
-    if ((EQS(cmd,"check") || EQS(cmd,"doc")) && argc>=3 && EQS(argv[2],"--project")) {
+    if (EQS(cmd,"doc") && argc>=3 && EQS(argv[2],"--project")) {
         if ((argc!=4 && argc!=6) || !*argv[3] ||
             (argc==6 && (!EQS(argv[4],"--locked") || !*argv[5]))) return usage(stderr);
         char *locks=argc==6 ? argv[5] : NULL;
-        if (EQS(cmd,"doc")) return project_docs(c,argv[3],locks);
-        return project_checks(c,argv[3],locks);
+        return project_docs(c,argv[3],locks);
     }
     if (EQS(cmd,"lock") && argc>=3 && EQS(argv[2],"--project")) {
         bool entry=argc==7 && (EQS(argv[4],"--entry") || EQS(argv[6],"--entry"));
@@ -473,33 +473,50 @@ static int driver(Context *c, int argc, char **argv) {
             for (int i=4; i+1<argc; ++i)
                 if (EQS(argv[i],"--save") && same_file(argv[i+1],o.locked)) return usage(stderr);
     }
-    bool project=(run || build) && EQS(argv[2],"--project");
-    if (project) {
-        if (argc<4 || !*argv[3]) return usage(stderr);
-        const char *locks=NULL;
-        bool optimized=false;
-        for (int i=4; i<argc; ++i) {
-            if (run && EQS(argv[i],"--print-result") && !print_result) print_result=true;
-            else if (i+1>=argc || !*argv[i+1]) return usage(stderr);
-            else if (EQS(argv[i],"--locked") && !locks) locks=argv[++i];
-            else if (build && EQS(argv[i],"-o") && !o.output) o.output=argv[++i];
-            else if (build && EQS(argv[i],"--opt") && !optimized) {
-                optimized=true;
-                o.opt=argv[++i];
-                if (!EQS(o.opt,"0") && !EQS(o.opt,"2")) return usage(stderr);
-            } else return usage(stderr);
-        }
-        if (build && !o.output) return usage(stderr);
-        int status=project_entry(c,&o,argv[3],locks);
-        if (status) return status;
-    }
-    for (int i=replay ? 5 : 3; !project && !eval && !fuzz && i<argc; i++) {
+    bool checking=EQS(cmd,"check");
+    bool project=(run || build || checking) && EQS(argv[2],"--project");
+    bool entry=false, optimized=false;
+    char *lock_path=NULL;
+    if (project && (argc<4 || !*argv[3])) return usage(stderr);
+    for (int i=project ? 4 : replay ? 5 : 3; !eval && !fuzz && i<argc; i++) {
         char *arg = argv[i];
-        if ((proof || replay || EQS(cmd,"check") || EQS(cmd,"doc")) && EQS(arg,"--json")) o.json = true;
-        else if ((run || build) && EQS(arg,"--print-result") && !print_result) print_result = true;
+        if (checking && project && EQS(arg,"--entry") && !entry) entry=true;
+        else if ((proof || replay || checking || EQS(cmd,"doc")) && EQS(arg,"--json") &&
+                 (!project || !o.json)) o.json=true;
+        else if ((run || (build && !project)) && EQS(arg,"--print-result") && !print_result)
+            print_result=true;
+        else if (!locking && !EQS(cmd,"tokens") && EQS(arg,"--locked") && !lock_path &&
+                 i+1<argc && *argv[i+1]) lock_path=argv[++i];
+        else if ((build || locking) && EQS(arg,"-o") && i+1<argc && !o.output) o.output=argv[++i];
+        else if (build && EQS(arg,"--opt") && i+1<argc && (!project || !optimized)) {
+            o.opt=argv[++i];
+            optimized=true;
+        }
+        else if (((interactive || build || run || checking) && EQS(arg,"--require-cert")) ||
+                 ((serving || EQS(cmd,"live")) && EQS(arg,"--derive-cert"))) {
+            bool derive=EQS(arg,"--derive-cert");
+            if (required.count==REQUIRED_LIMIT || argc-i < (derive ? 2 : 3)) return usage(stderr);
+            char *name=arena_str(c,argv[++i]);
+            const char *path=derive ? NULL : argv[++i];
+            char *rule=strchr(name,'@');
+            if (rule) {
+                *rule++=0;
+                if (!certificate_rule(rule)) return usage(stderr);
+                required.rule[required.count]=rule;
+            }
+            if (!*name || (*name>='0' && *name<='9') ||
+                name[strspn(name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")] ||
+                (path && (!*path || !strncmp(path,"--",2)))) return usage(stderr);
+            for (unsigned j=0; j<required.count; ++j)
+                if (EQS(required.function[j],name)) return usage(stderr);
+            required.function[required.count]=name;
+            required.artifact[required.count++]=path;
+            o.required=&required;
+        }
+        /* Project entries share the ordinary option grammar above. Never
+         * accept a second root, alternate ABI, hook or implicit entry. */
+        else if (project) return usage(stderr);
         else if (EQS(arg,"--root") && i+1<argc && !o.root) o.root = argv[++i];
-        else if (!locking && !EQS(cmd,"tokens") && EQS(arg,"--locked") && !o.locked &&
-                 i+1<argc && *argv[i+1]) o.locked = argv[++i];
         else if (proof && EQS(arg,"--proof-cache") && !proof_cache && i+1<argc && *argv[i+1])
             proof_cache=argv[++i];
         else if (proof && EQS(arg,"--certificate-coverage") && !coverage) coverage=true;
@@ -533,8 +550,6 @@ static int driver(Context *c, int argc, char **argv) {
             else return usage(stderr);
             configured=true;
         }
-        else if ((build || locking) && EQS(arg,"-o") && i+1<argc && !o.output) o.output = argv[++i];
-        else if (build && EQS(arg,"--opt") && i+1<argc) o.opt = argv[++i];
         else if (build && EQS(arg,"--cache") && i+1<argc && !o.cache_dir) o.cache_dir = argv[++i];
         else if (build && EQS(arg,"--host") && i+1<argc) o.host = argv[++i];
         else if (profile && EQS(arg,"--freestanding")) o.core = true;
@@ -542,27 +557,6 @@ static int driver(Context *c, int argc, char **argv) {
         else if (build && EQS(arg,"--shared")) o.shared = true;
         else if (serving && EQS(arg,"--watch") && !automatic) automatic=true;
         else if (serving && EQS(arg,"--session") && !session && i+1<argc) session = argv[++i];
-        else if (((interactive || build || run || EQS(cmd,"check")) && EQS(arg,"--require-cert")) ||
-                 ((serving || EQS(cmd,"live")) && EQS(arg,"--derive-cert"))) {
-            bool derive=EQS(arg,"--derive-cert");
-            if (required.count==REQUIRED_LIMIT || argc-i < (derive ? 2 : 3)) return usage(stderr);
-            char *name=arena_str(c,argv[++i]);
-            const char *path=derive ? NULL : argv[++i];
-            char *rule=strchr(name,'@');
-            if (rule) {
-                *rule++=0;
-                if (!certificate_rule(rule)) return usage(stderr);
-                required.rule[required.count]=rule;
-            }
-            if (!*name || (*name>='0' && *name<='9') ||
-                name[strspn(name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")] ||
-                (path && (!*path || !strncmp(path,"--",2)))) return usage(stderr);
-            for (unsigned j=0; j<required.count; ++j)
-                if (EQS(required.function[j],name)) return usage(stderr);
-            required.function[required.count]=name;
-            required.artifact[required.count++]=path;
-            o.required=&required;
-        }
         else if (interactive && EQS(arg,"--extend") && !o.extend) o.extend = true;
         else if (interactive && EQS(arg,"--native")) o.shared = true;
         else if (interactive && EQS(arg,"--llvm-lib") &&
@@ -582,6 +576,21 @@ static int driver(Context *c, int argc, char **argv) {
             action = line;
         }
         else return usage(stderr);
+    }
+    if (project && checking && !entry) {
+        if (o.json || o.required) return usage(stderr);
+        return project_checks(c,argv[3],lock_path);
+    }
+    if (lock_path) o.locked=lock_path;
+    if (build && (!o.output || !*o.output || (o.shared && o.host) || (o.core && (o.host || o.shared)) ||
+                  (!EQS(o.opt,"0") && !EQS(o.opt,"2")))) return usage(stderr);
+    if (project) {
+        int status=project_entry(c,inputs,&o,argv[3],lock_path);
+        if (status) {
+            if (status==2) c->failed=true;
+            print_diagnostics(c,o.json);
+            return status;
+        }
     }
     if (o.target && (!o.core || (!EQS(o.target,C100_AARCH64) && !EQS(o.target,C100_TARGET)))) {
         fputs("c100: --target requires --freestanding and " C100_AARCH64 " or " C100_TARGET "\n",stderr);
@@ -619,15 +628,13 @@ static int driver(Context *c, int argc, char **argv) {
     }
     if (locking && (!o.output || !*o.output)) return usage(stderr);
     if (o.locked && (o.host || (o.output && same_file(o.output,o.locked)))) return usage(stderr);
-    if (build && (!o.output || !*o.output || (o.shared && o.host) || (o.core && (o.host || o.shared)) ||
-                  (!EQS(o.opt,"0") && !EQS(o.opt,"2")))) return usage(stderr);
     if (print_result && (trace || use_stdin || file_input || o.shared || o.host || o.cache_dir || o.core)) return usage(stderr);
     if (use_stdin && file_input) return usage(stderr);
     if ((use_stdin || file_input) && (!async || trace || hex)) return usage(stderr);
     if ((!async && (trace || hex)) || (!trace && configured)) return usage(stderr);
     if (o.cache_dir && (!*o.cache_dir || async || o.shared || o.core || o.host)) return usage(stderr);
     if (async && (o.shared || o.core || o.host)) return usage(stderr);
-    o.executable = !async && (run || (build && !o.shared && !o.core));
+    o.executable = !async && (entry || run || (build && !o.shared && !o.core));
     if (o.llvm_lib && !o.shared) return usage(stderr);
     if (serving) return session ? serve(&o,session,automatic) : usage(stderr);
     if (watching) return watch(&o,action);
@@ -640,7 +647,12 @@ static int driver(Context *c, int argc, char **argv) {
         if (finite) o.strict = false;
         Program *p = compile_candidate(c, &o, proof && !finite ? stdout : NULL,true,NULL);
         if (p) {
-            if (project && !project_entry_current(c,&o)) return 2;
+            if (project && !project_entry_current(c,&o)) {
+                c->failed=true;
+                c->json_fields=NULL;
+                print_diagnostics(c,o.json);
+                return 2;
+            }
             if (o.core && !build && !core_profile(c,p)) {
                 print_diagnostics(c,o.json);
                 return c->failed ? 2 : 1;
@@ -682,8 +694,9 @@ static int driver(Context *c, int argc, char **argv) {
 }
 
 int main(int argc, char **argv) {
-    Context c = {0};
-    int status = driver(&c,argc,argv);
+    Context c = {0}, inputs={0};
+    int status = driver(&c,&inputs,argc,argv);
+    context_free(&inputs);
     context_free(&c);
     return status;
 }
