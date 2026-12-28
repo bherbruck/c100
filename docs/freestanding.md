@@ -334,6 +334,7 @@ in scratch. The runtime reserves the same cell count as before, checks all
 four caller ranges, copies input and initial output, and publishes only on
 success. Slice descriptors remain pairs of cells. Views and indexes use
 one-byte stride for this mode. Indexed loads zero-extend a single byte.
+See [disjoint transfers and timings](../bench/staging.md) for the runtime copy path.
 
 [Selection](../bootstrap/packed.h) starts with the sole freestanding
 entry, `transform_main`. All source definitions still pass through the

@@ -126,6 +126,31 @@ def check(fn):
                 execute(fn, data, initial, 0, -7, b"7!" + data[2:2+n] + initial[2+n:])
 
 
+def adjacent(fn):
+    # The two byte ranges may share an allocation. Test adjacency in
+    # both orders, a one-byte overlap, and rollback after both stores.
+    scratch = (ct.c_uint64 * 65536)()
+    rng = random.Random(3700)
+    for n in (3, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 255, 256, 4097):
+        for reverse in (False, True):
+            for code, overlap in ((255, 0), (3, 0), (255, 1)):
+                data = bytes([code]) + rng.randbytes(n-1)
+                old = rng.randbytes(n)
+                before = b"!" + (old + data if reverse else data + old) + b"?"
+                storage = ct.create_string_buffer(before, len(before))
+                left, right = 1, n+1-overlap
+                src, dest = (right,left) if reverse else (left,right)
+                result = ct.c_int32(123)
+                trap = fn(scratch, len(scratch), ct.byref(storage,src), n,
+                          ct.byref(storage,dest), n, ct.byref(result))
+                if overlap or code == 3:
+                    assert (trap, result.value, storage.raw) == (7 if overlap else 3, 123, before)
+                else:
+                    expected = b"7!" + data[2:-1] + old[-1:]
+                    assert (trap, result.value) == (0, -7)
+                    assert storage.raw == before[:dest] + expected + before[dest+n:]
+
+
 def main(tmp):
     shim = tmp/"probe"
     shim.write_text(PROBE)
@@ -133,6 +158,7 @@ def main(tmp):
     fixtures = [build(tmp, "bytes"+level, SOURCE, level, level=="2") for level in ("0", "2")]
     for fn in fixtures:
         check(fn)
+        adjacent(fn)
     # Compute the full scratch threshold from the unoptimized ABI. Crossing
     # it must change the outcome at exactly the same size in packed mode.
     src, initial = b"\xff\0\xfe", b"abcd"

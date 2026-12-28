@@ -133,6 +133,15 @@ void c100_move(void *dst, const void *src, uint64_t n, _Bool unused) {
 #include "cast.h"
 
 #if defined(C100_CORE_TRANSFORM)
+#ifdef C100_CORE_PACKED
+/* valid_buffers has established disjointness before these byte transfers.
+ * Scope the promise to each staging copy. C100 moves can still overlap.
+ * The loop also permits a null byte pointer for an empty slice. */
+static inline void transfer(uint8_t *restrict to, const uint8_t *restrict from, size_t n) {
+    for (size_t i=0; i<n; ++i) to[i]=from[i];
+}
+#endif
+
 /* Validate the four caller ranges without forming out-of-bounds pointers.
  * The embedder is responsible for the backing storage and permissions. */
 static int valid_buffers(uint64_t *scratch, size_t cells, const uint8_t *input, size_t count,
@@ -172,15 +181,18 @@ int c100_run(uint64_t *scratch, size_t cells, const uint8_t *input, size_t count
     /* Compact staging changes the element stride only. Keep the same
      * scratch reservation, rollback boundary and output initialization. */
 #if defined(C100_CORE_PACKED) && defined(C100_CORE_TRANSFORM)
-    typedef uint8_t Element;
+    uint8_t *staged=(uint8_t *)scratch;
+    uint8_t *dest=staged+count;
+    transfer(staged,input,count);
+    transfer(dest,output,capacity);
 #else
-    typedef uint64_t Element;
-#endif
-    Element *staged = (Element *)scratch;
-    for (size_t i=0; i<count; ++i) staged[i]=input[i];
+    for (size_t i=0; i<count; ++i) scratch[i]=input[i];
 #if defined(C100_CORE_TRANSFORM)
-    Element *dest = staged + count;
+    uint64_t *dest=scratch+count;
     for (size_t i=0; i<capacity; ++i) dest[i]=output[i];
+#endif
+#endif
+#if defined(C100_CORE_TRANSFORM)
     m.used += capacity;
     uint64_t args[] = {0,(uintptr_t)scratch,count,(uintptr_t)dest,capacity};
 #else
@@ -194,7 +206,11 @@ int c100_run(uint64_t *scratch, size_t cells, const uint8_t *input, size_t count
     c100_core_entry(&m,&out,args);
 #endif
 #if defined(C100_CORE_TRANSFORM)
+#ifdef C100_CORE_PACKED
+    transfer(output,dest,capacity);
+#else
     for (size_t i=0; i<capacity; ++i) output[i]=(uint8_t)dest[i];
+#endif
 #endif
     *result = (int32_t)out;
     return 0;
