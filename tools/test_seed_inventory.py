@@ -600,6 +600,29 @@ def exercise(folder, cli, zero):
            "return i+1+cast<usize>(n);}i32 main(){auto v=f(18446744073709551613,255);return 0;}",
            "overflow", b"T0001")
 
+    # A checked unsigned field cast keeps its sign on normal return.
+    # The length itself may be too large. Prove the two subsequent
+    # operations without treating the preceding cast as infallible.
+    for result in compare(ROOT/"examples/packets.c100"):
+        local = {g["expression"]:g["status"] for g in result["obligations"]
+                 if g["module"] == "packets"}
+        assert local["cast<i32>(message.size)"] == "unknown"
+        assert local["2147483647 - length"] == local["total + length"] == "proved"
+    packet = ("module packet;struct Frame{usize size;usize extra;};"
+              "i32 sum(i32 total,Frame frame){i32 n=cast<i32>(frame.size);"
+              "if(total>2147483647-n){return 0;}return total+n;}"
+              "i32 main(){return sum(2147483647,Frame{size:0,extra:1});}")
+    denied(packet.replace("total+n", "total+cast<i32>(frame.extra)"), "overflow", b"T0001")
+    denied(packet.replace("size:0", "size:2147483648"), "cast", b"T0009")
+    denied(packet.replace("return total+n", "total=2147483647;return total+n")
+           .replace("sum(2147483647,Frame{size:0", "sum(0,Frame{size:1"), "overflow", b"T0001")
+    # An upper bound alone cannot justify adding two negative values.
+    denied("module under;i32 sum(i32 x,i32 y){if(x>0-y){return 0;}return x+y;}"
+           "i32 main(){return sum(-2147483648,-1);}", "overflow", b"T0001")
+    # Re-entering the loop loses the initial zero and any prior guard.
+    denied("module again;i32 sum(i32 n){i32 x=0;while(x<2147483647){x=x+n;}return x;}"
+           "i32 main(){return sum(2147483646);}", "overflow", b"T0001")
+
     # The two bracketed guards apply to one immutable snapshot. An
     # unrelated field cannot borrow them, even on the same record.
     delay = ("module wait;struct Time{i64 until;i64 other;};"

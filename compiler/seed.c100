@@ -16063,7 +16063,14 @@ bool ivSpace(i32 ty,i32 sum,i32 extent) {
     if (ivTerm(sum,0)!=43) { return false; }
     i32 x=ivTerm(sum,1);
     i32 y=ivTerm(sum,2);
-    if (!ivLower(x,0) || !ivLower(y,0)) { return false; }
+    // The upper test matches the exact operands of this sum. For a
+    // signed sum, either nonnegative operand suffices to rule out
+    // underflow. Extent reasoning still needs two nonnegative terms.
+    if (extent==0 && integerWidth(ty)<0) {
+        if (!ivLower(x,0) && !ivLower(y,0)) { return false; }
+    } else {
+        if (!ivLower(x,0) || !ivLower(y,0)) { return false; }
+    }
     i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
     while (f!=0) {
         ivTick();
@@ -16681,7 +16688,7 @@ i32 ivExpr(i32 t,i32 depth) {
                 return ivNew(IV_VAR,-4,ignored,ty,a);
             }
         }
-        if (op==46 && kind(a)==ID && recordType(valueType(a)) && integerWidth(ty)<0 &&
+        if (op==46 && kind(a)==ID && recordType(valueType(a)) && integerWidth(ty)!=0 &&
             iv(IV_OWNER)==iv(IV_CONTEXT)) { return ivNew(IV_VAR,-10,t,ty,t); }
         if (op==LENGTH && arrayType(valueType(a))) { return ivNumber(arrayLength(valueType(a))); }
         if (op==LENGTH && sliceType(valueType(a))) { return ignored; }
@@ -16873,7 +16880,7 @@ void ivCounter(i32 root) {
     set(VM_MID,name,ivNew(IV_VAR,-7,t,valueType(t),t));
 }
 
-// Keep at most eight unsigned locals. Skip all exclusive loans and
+// Keep at most eight integer locals. Skip all exclusive loans and
 // mutable parameters. Never carry a starting value into an arbitrary
 // iteration. Two cells per tracked local per nesting level fit in the
 // 768-cell range beginning at 192, before the per-function table.
@@ -16919,7 +16926,7 @@ void ivLocals(i32 f) {
             if (level<0) { return; }
         }
         if (op== -4 && io_get(VM_LOW,t)==1 && io_get(ARITY,t)==0 &&
-            integerWidth(bindingType(t))>0) {
+            integerWidth(bindingType(t))!=0) {
             if (activeCount==8) { return; }
             ivSet(IV_LOCAL_A+activeCount,t);
             activeCount=activeCount+1;

@@ -118,7 +118,7 @@ header or exit discards that counter. An immediately preceding write
 may still supply a value on the corresponding invariant edge.
 
 For structured loops the standalone pass can follow up to eight
-mutable unsigned locals. A write replaces the current value. The pass
+mutable integer locals. A write replaces the current value. The pass
 saves incoming values before an `if` or two-arm `match`, checks each arm
 independently, and forgets disagreements between arms that reach the
 join. A terminating arm contributes no fallthrough value. This also
@@ -175,14 +175,21 @@ it. The pass models lengths of slices of records and can give an
 integer-element view a fresh length after its bounds guard. A subsequent
 check on the view constrains that length independently of the parent.
 
-Each signed integer field read on a named record gets a fresh `field`
+Each integer field read on a named record gets a fresh `field`
 term. Signed integer returns from indirect calls get fresh terms on the
 normal continuation. Dispatch keeps its own obligation. A guard can establish
 that a particular value is nonnegative before a cast to `usize` or that
 a divisor is positive. For example, `0 <= now` and `now < until` imply
 that both operands of `until - now` are nonnegative. A later narrowing
 can use two guards on the very same difference. For signed nonnegative
-operands, subtraction fits and a guard such as `x <= MAX - y` also bounds `x + y`. Wide unsigned
+operands, subtraction fits. For a signed sum, a successful guard
+`x <= MAX - y` bounds the result from above. If either addend is
+nonnegative, the sum cannot underflow. In [packets](../examples/packets.c100),
+the checked conversion of the unsigned message size to `i32` retains
+its runtime guard. If execution continues, the converted length is
+nonnegative and the two subsequent arithmetic operations are safe.
+A new field read or a write to the accumulator invalidates reuse of
+the earlier comparison for that changed value. Wide unsigned
 literals and positive signed limits can participate in exact comparisons
 without entering the small-range arithmetic procedure.
 
