@@ -51,12 +51,9 @@ def test_reuse(src):
             assert json.loads(proc.stdout.readline())["ok"]
             src.write_text("// shift byte offsets\n" + SOURCE)
             edited = request("reload 1")
+            assert edited["ok"] and edited["syntax_reused"] == 5, edited
             if options.standalone:
-                # The installed checker still rebuilds snapshots with templates.
-                assert edited["ok"] and edited["syntax_reused"] == edited["semantic_reused"] == 0, edited
-                assert edited["semantic_checked"] == 5, edited
-            else:
-                assert edited["ok"] and edited["syntax_reused"] == 5, edited
+                assert edited["semantic_reused"] == 5 and edited["semantic_checked"] == 0, edited
             assert request("call main")["value"] == 42
             # A newly visible ordinary function takes priority over a
             # contextual constructor, even in cached declaration syntax.
@@ -100,7 +97,7 @@ def main():
             check(src, SOURCE.replace(old, new, 1), "E0100")
         test_reuse(src)
     if options.standalone:
-        print("Contextual syntax, depth limits, live template rebuild and rollback passed")
+        print("Contextual syntax, depth limits, live template reuse and rollback passed")
     else:
         print("Contextual syntax, nested type arguments, depth limits and live template reuse passed")
 

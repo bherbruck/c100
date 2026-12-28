@@ -447,4 +447,6 @@ jobs:
           python3 tools/test_async_sema.py build/c100-ir-linux-x86_64/bin/c100
           python3 tools/test_sema.py build/c100-ir-linux-x86_64/bin/c100
           python3 tools/test_extension_sema.py build/c100-ir-linux-x86_64/bin/c100
+          python3 tools/test_syntax.py build/c100-ir-linux-x86_64/bin/c100
+          python3 tools/test_extension_syntax.py --standalone
           python3 tools/test_seed_tls.py --stream "$direct" --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100 --trace
