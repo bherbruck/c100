@@ -394,7 +394,14 @@ const i32 FUNCTION_KEY=19;
 const i32 QUERY_KEY=20;
 const i32 OK_KEY=21;
 
+const i32 POSITION=22;
+const i32 CONTEXT=23;
+const i32 INCLUDE_DECL=24;
+
 i32 fieldName(i32 t) {
+    if (/* position */ same(t,8,62416317172217840,0,0)) { return POSITION; }
+    if (/* context */ same(t,7,514323920959459,0,0)) { return CONTEXT; }
+    if (/* includeDeclaration */ same(t,18,7316545264969906025,7989288595894072931,0)) { return INCLUDE_DECL; }
     if (/* name */ same(t,4,213610734,0,0)) { return TOOL_NAME; }
     if (/* arguments */ same(t,9,8352412793914915169,0,0)) { return ARGUMENTS; }
     if (/* file */ same(t,4,213595366,0,0)) { return FILE_KEY; }
@@ -598,6 +605,11 @@ void writePoint(i32 base, i32 size, i32 pos) {
     i32 line=0;
     i32 column=0;
     i32 i=0;
+    if (get(NAV_POINTS)!=0) {
+        i=pos/256*256;
+        line=io_get(NAV_LINES,pos/256);
+        column=io_get(NAV_COLUMNS,pos/256);
+    }
     while (i<pos) {
         i32 c=byte(base+i);
         if (c==10 || (c==13 && (i+1==size || byte(base+i+1)!=10))) {
@@ -657,6 +669,7 @@ Snapshot changes(i32 base, i32 size, i32 edits, i32 available) {
 struct Diagnostic { i32 code; i32 low; i32 high; };
 
 Diagnostic check(i32 base, i32 size) {
+    set(NAV_SLOT,0);
     return diagnostic(io_lock(22,base,size),size);
 }
 Diagnostic diagnostic(i32 rc, i32 size) {
@@ -754,6 +767,7 @@ void document(i32 params, i32 kind, i32 id) {
     i32 base=baseOf(slot);
     i32 old=meta(slot,BYTES);
     if (kind==CLOSE) {
+        if (get(NAV_SLOT)==slot+1) { set(NAV_SLOT,0); }
         if (get(SAVED)==slot+1) { set(SAVED,0); }
         replace(slot,base,base,0);
         update(slot,NAME,0);
@@ -819,6 +833,216 @@ void document(i32 params, i32 kind, i32 id) {
     publish(uri,slot,base,0,reused);
 }
 
+// Private checked navigation stream. NAV1 records are sorted by source
+// name and refer to declarations by byte offset, never by spelling.
+const i32 SYMBOLS=5;
+const i32 HOVER=6;
+const i32 DEFINITION=7;
+const i32 REFERENCES=8;
+const i32 NAV_SLOT=9;
+const i32 NAV_REV=10;
+const i32 NAV_LIMIT=11;
+const i32 NAV_POINTS=12;
+const i32 NAV_LINES=7;
+const i32 NAV_COLUMNS=8;
+
+i32 coord(i32 atByte) {
+    return io_read(atByte)+256*io_read(atByte+1)+65536*io_read(atByte+2);
+}
+
+// Sparse checkpoints keep a full outline linear in the source size.
+// The parser has already validated UTF-8 and no selection splits a rune.
+void positionIndex(i32 base,i32 size) {
+    i32 line=0;
+    i32 column=0;
+    i32 i=0;
+    while (i<=size) {
+        if (i%256==0) {
+            save(NAV_LINES,i/256,line);
+            save(NAV_COLUMNS,i/256,column);
+        }
+        if (i==size) { break; }
+        i32 c=byte(base+i);
+        if (c==10 || (c==13 && (i+1==size || byte(base+i+1)!=10))) {
+            line=line+1;
+            column=0;
+        } else {
+            if (c!=13 && !continuation(c)) { column=column+1; }
+            if (c>=240) { column=column+1; }
+        }
+        i=i+1;
+    }
+}
+
+i32 navigation(i32 slot,i32 base,i32 size) {
+    // io_read holds the most recent child response. All other compiler
+    // operations invalidate this slot before replacing that response.
+    if (io_mode()==57 && get(NAV_SLOT)==slot+1 && get(NAV_REV)==meta(slot,REV)) {
+        return get(NAV_LIMIT);
+    }
+    set(NAV_SLOT,0);
+    i32 rc=io_lock(27,base,size);
+    if (rc==1 && diagnostic(rc,size).code>0) { return 0; }
+    if (rc!=0 || io_read(0)!=78 || io_read(1)!=65 || io_read(2)!=86 || io_read(3)!=1) { return -1; }
+    i32 end=4;
+    i32 previous=0;
+    while (io_read(end)>=0) {
+        if (end>=4+13*262142 || io_read(end+12)<0) { return -1; }
+        i32 start=coord(end+1);
+        i32 last=coord(end+4);
+        i32 low=coord(end+7);
+        i32 high=coord(end+10);
+        if (start<previous || start>=last || last>size) { return -1; }
+        if (io_read(end)==0) {
+            if (high!=0 || low>=size) { return -1; }
+        } else {
+            if (low>start || last>high || high>size) { return -1; }
+        }
+        previous=last;
+        end=end+13;
+    }
+    positionIndex(base,size);
+    set(NAV_SLOT,slot+1);
+    set(NAV_REV,meta(slot,REV));
+    set(NAV_LIMIT,end);
+    return end;
+}
+
+void sourceRange(i32 base,i32 size,i32 start,i32 end) {
+    /* {"start": */ lit(4198994869305004411); writePoint(base,size,start);
+    /* ,"end": */ lit(256282004640044); writePoint(base,size,end);
+    emit(125);
+}
+
+void location(i32 uri,i32 base,i32 size,i32 start,i32 end) {
+    /* {"uri": */ lit(256283355468155); original(uri); /* ,"range": */ lit(4198928524100014380); sourceRange(base,size,start,end); emit(125);
+}
+
+void sourceText(i32 start,i32 end) {
+    emit(34);
+    while (start<end) {
+        i32 ch=byte(start);
+        if (ch==92 || ch==34) { emit(92); }
+        if (ch<32) { emit(32); } else { emit(ch); }
+        start=start+1;
+    }
+    emit(34);
+}
+
+bool outline(i32 base,i32 size,i32 end) {
+    emit(91);
+    bool any=false;
+    i32 i=4;
+    while (i<end) {
+        i32 tag=io_read(i);
+        if (tag==12 || tag==14 || tag==23 || tag==10 || tag==26) {
+            i32 name=coord(i+1);
+            i32 last=coord(i+4);
+            if (last-name>4096 || get(OUT)>900000) { return false; }
+            if (any) { emit(44); }
+            any=true;
+            /* {"name": */ lit(32804130678083963); sourceText(base+name,base+last);
+            /* ,"kind": */ lit(32804096603509036); number(tag);
+            /* ,"range": */ lit(4198928524100014380); sourceRange(base,size,coord(i+7),coord(i+10));
+            /* ,"selectionRange": */ lit(7631788474722210092); lit(4198928524099499887); sourceRange(base,size,name,last);
+            emit(125);
+        }
+        i=i+13;
+    }
+    emit(93);
+    return true;
+}
+
+i32 symbolAt(i32 pos,i32 end) {
+    i32 i=4;
+    while (i<end && coord(i+1)<=pos) {
+        if (pos<coord(i+4)) { return i; }
+        i=i+13;
+    }
+    return 0;
+}
+
+bool navigationReply(i32 kind,i32 uri,i32 base,i32 size,i32 end,i32 pos,bool include) {
+    if (kind==SYMBOLS) { return outline(base,size,end); }
+    i32 item=symbolAt(pos,end);
+    if (item==0) {
+        if (kind==HOVER) { /* null */ lit(228276974); } else { /* [] */ lit(11995); }
+        return true;
+    }
+    i32 decl=item;
+    if (io_read(item)==0) {
+        decl=symbolAt(coord(item+7),end);
+        if (decl==0 || io_read(decl)==0 || coord(decl+1)!=coord(item+7)) { return false; }
+    }
+    i32 first=coord(decl+7);
+    i32 last=coord(decl+10);
+    if (kind==HOVER) {
+        i32 nameEnd=coord(decl+4);
+        if (nameEnd-first>4096) { first=coord(decl+1); }
+        if (nameEnd-first>4096) { return false; }
+        /* {"contents":{"kind":"plaintext","value": */ lit(8421053621465567611); lit(7268149379430519155); lit(8421070560280747298); lit(7837346451181878373); lit(122204917);
+        sourceText(base+first,base+nameEnd);
+        /* },"range": */ lit(2507272947224843901); lit(58); sourceRange(base,size,coord(item+1),coord(item+4)); emit(125);
+        return true;
+    }
+    emit(91);
+    if (kind==DEFINITION) { location(uri,base,size,first,last); }
+    else {
+        i32 name=coord(decl+1);
+        bool any=false;
+        i32 i=4;
+        while (i<end) {
+            bool use=io_read(i)==0 && coord(i+7)==name;
+            if (use || (include && i==decl)) {
+                if (get(OUT)>900000) { return false; }
+                if (any) { emit(44); }
+                any=true;
+                if (use) { location(uri,base,size,coord(i+1),coord(i+4)); }
+                else { location(uri,base,size,first,last); }
+            }
+            i=i+13;
+        }
+    }
+    emit(93);
+    return true;
+}
+
+void navigate(i32 id,i32 kind,i32 params) {
+    i32 doc=field(params,DOCUMENT);
+    i32 uri=field(doc,URI);
+    if (!fileUri(uri)) { invalid(id); return; }
+    i32 slot=lookup(uri,false);
+    if (slot<0) { invalid(id); return; }
+    i32 version=field(doc,VERSION);
+    if (version!=0 && integer(version)!=meta(slot,REV)) { invalid(id); return; }
+    i32 base=baseOf(slot);
+    i32 size=meta(slot,BYTES);
+    i32 pos=0;
+    if (kind!=SYMBOLS) {
+        pos=offset(base,size,field(params,POSITION));
+        if (pos<0) { invalid(id); return; }
+    }
+    bool include=false;
+    if (kind==REFERENCES) {
+        i32 context=field(params,CONTEXT);
+        i32 choice=field(context,INCLUDE_DECL);
+        if (choice<=0 || io_get(TAG,choice)!=ATOM) { invalid(id); return; }
+        i32 ch=byte(io_get(BASE,choice));
+        if (ch!=116 && ch!=102) { invalid(id); return; }
+        include=ch==116;
+    }
+    i32 end=navigation(slot,base,size);
+    if (end<0) { failure(id,32603); return; }
+    set(NAV_POINTS,1);
+    begin(id);
+    /* ,"result": */ lit(2515739432082772268); lit(58);
+    bool ok=navigationReply(kind,uri,base,size,end,pos,include);
+    set(NAV_POINTS,0);
+    if (!ok) { set(OUT,0); failure(id,32603); return; }
+    emit(125);
+}
+
+
 i32 request(i32 size) {
     set(CURSOR,FRAME);
     set(END,FRAME+size);
@@ -843,7 +1067,11 @@ i32 request(i32 size) {
     if (/* textDocument/didChange */ same(method,22,7920582133718856436,7532150866191398757,213514081)) { kind=CHANGE; }
     if (/* textDocument/didClose */ same(method,21,7920582133718856436,7820381242343110501,1669615)) { kind=CLOSE; }
     if (/* textDocument/diagnostic */ same(method,23,7920582133718856436,7984749434602600293,26797226479)) { kind=PULL; }
-    if ((exitMessage || (kind>0 && kind!=PULL)) && id>0) { failure(0,32600); return -1; }
+    if (/* textDocument/documentSymbol */ same(method,27,7920582133718856436,7920582142164023141,7845142387352221541)) { kind=SYMBOLS; }
+    if (/* textDocument/hover */ same(method,18,7920582133718856436,8271946477056374629,0)) { kind=HOVER; }
+    if (/* textDocument/definition */ same(method,23,7920582133718856436,7985897187303044965,29762419305)) { kind=DEFINITION; }
+    if (/* textDocument/references */ same(method,23,7920582133718856436,8271875767399167845,31083525989)) { kind=REFERENCES; }
+    if ((exitMessage || (kind>0 && kind<PULL)) && id>0) { failure(0,32600); return -1; }
     if (exitMessage) {
         if (get(STOP)!=0) { return 0; }
         return 1;
@@ -856,6 +1084,8 @@ i32 request(i32 size) {
         if (id>0) {
             begin(id);
             /* ,"result":{"capabilities":{"textDocumentSync":2,"positionEncoding":"utf-16", */ lit(2515739432082772268); lit(7621646954466426298); lit(8895888676248958188); lit(8486961098843060770); lit(2506178207848051437); lit(8418300272925415738); lit(7622833983775815657); lit(3300526829689418734); lit(92838705);
+            /* "documentSymbolProvider":true,"hoverProvider":true, */ lit(8421053382801486370); lit(8062924817476320467); lit(8280124200664511734); lit(8271946477027930869); lit(2514582159086057808); lit(1539187718714);
+            /* "definitionProvider":true,"referencesProvider":true, */ lit(7631815171435491874); lit(7334577872542381935); lit(2475176248872964466); lit(7334036329484366578); lit(8271867109953022067); lit(197016027995426);
             /* "diagnosticProvider":{"interFileDependencies": */ lit(8423912143631053346); lit(7334577872542380521); lit(7343606594702053746); lit(7341313959113941874); lit(2515145279210615406); lit(58);
             if (io_mode()==80) { /* true */ lit(213743988); } else { /* false */ lit(27354935526); }
             /* ,"workspaceDiagnostics":false}}}} */ lit(7053146499139359020); lit(8349598109620318947); lit(7837276904556655860); lit(4328785933043);
@@ -868,6 +1098,10 @@ i32 request(i32 size) {
             /* ,"result":null} */ lit(2515739432082772268); lit(4324186748730);
             set(STOP,1);
         }
+        return -1;
+    }
+    if (kind>=SYMBOLS) {
+        if (id>0) { navigate(id,kind,params); }
         return -1;
     }
     if (kind>0) {
