@@ -432,6 +432,36 @@ def guarded_replay(stream):
             proc.stdin.flush()
             assert proc.wait(timeout=5) == 0 and not proc.stderr.read()
 
+        # A fresh child with a stale root and a fully stale artifact both
+        # fail. Execute the old revision after each rejection, then the new.
+        for name,source,old,new,probe,tag,before,after in (
+                ("prefix", PREFIX_SOURCE, b">=48", b">=49",
+                 b"i32 probe(){u8[2] a=[48,49];return cast<i32>(prefix(view(a,0,2),0));}",
+                 b"\npfx ", 2, 0),
+                ("unit", MAPPED_SOURCE, b"*16", b"*17",
+                 b"i32 probe(){u8[2] a=[12,14];return cast<i32>(unit(view(a,0,2),0));}",
+                 b"\nwin ", 151, 160)):
+            src.write_bytes(source+probe)
+            good = run(tmp,stream,"--certify",name,data=source+probe)
+            proof.write_bytes(good)
+            with subprocess.Popen([stream,"--live",src,"--require-cert",name,proof],
+                                  stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                                  env={"PATH": ""}) as proc:
+                assert request()["revision"] == 1
+                changed = source.replace(old,new)+probe
+                src.write_bytes(changed)
+                fresh = run(tmp,stream,"--certify",name,data=changed)
+                for invalid in (good,fresh[:fresh.index(tag)]+good[good.index(tag):]):
+                    proof.write_bytes(invalid)
+                    assert request("reload 1")["diagnostics"][0]["code"] == "E0700"
+                    assert request("call probe")["value"] == before
+                proof.write_bytes(fresh)
+                assert request("reload 1")["revision"] == 2
+                assert request("call probe")["value"] == after
+                proc.stdin.write(b"quit\n")
+                proc.stdin.flush()
+                assert proc.wait(timeout=5) == 0 and not proc.stderr.read()
+
         # Changing significance needs fresh evidence even when both
         # revisions pass ordinary bounds and termination checks.
         probe = (b"i32 probe(){u8[4] bytes=[0,0,0,0];"
@@ -716,6 +746,112 @@ CURSOR_CASES = {
         usize i=s;while(i<e)#invariant(i<=e&&e<=a.len)#decreases(e-i){
         u8 x=a[i];if(x<20||x>=220){return false;}i=i+1;}return true;}""")
 }
+
+
+# Put each caller before its helpers. The prefix uses a repeated
+# dependency, and the mapped fold reverses positional significance.
+PREFIX_BODY = b"""#terminates usize prefix(slice<u8> a,usize i){
+    if(i>a.len){return a.len;}
+    while(i<a.len&&accept(a[i]))#invariant(i<=a.len)#decreases(a.len-i){
+        i=i+1;
+    }return i;
+}"""
+PREFIX_SOURCE = (b"module app;" + PREFIX_BODY +
+                 b"bool accept(u8 x){return part(x)&&part(x)&&x<=57;}"
+                 b"bool part(u8 x){return x>=48;}")
+MAPPED_SOURCE = b"""module app;
+u32 unit(slice<u8> a,usize i)#requires(i<=a.len&&a.len-i>=2){
+    u8 x=convert(a[i]);return join(x,convert(a[i+1]));
+}
+u8 convert(u8 x){if(x<10){return 3;}return x-5;}
+u32 join(u8 x,u8 y){return cast<u32>(y)*16+cast<u32>(x);}
+"""
+EQUAL_SOURCE = (b"module app;#pure #terminates bool same(slice<i16> a,slice<i16> b)"
+                b"#ensures(!result||a.len==b.len){if(a.len!=b.len){return false;}"
+                b"return 0==order(b,a);}" + CURSOR_CASES["order"][3].encode())
+
+
+def check_bundles(issue, replay, interchange):
+    cases = {"same": (EQUAL_SOURCE, b"equ", 6, ["order"]),
+             "prefix": (PREFIX_SOURCE, b"pfx", 20, ["part","accept"]),
+             "unit": (MAPPED_SOURCE, b"win", 20, ["convert","join"])}
+    proofs = {}
+    for name, (src,label,count,children) in cases.items():
+        good = proofs[name] = interchange(src,name)
+        result = json.loads(replay(src,good,name))
+        assert [child["function"] for child in result["dependencies"]] == children
+        if name == "same":
+            assert result["signed"] and result["width"] == 16
+        if name == "prefix":
+            assert result["acceptedBytes"] == list(range(48,58))
+        if name == "unit":
+            assert result["weights"] == [16,1] and result["parameterOrder"] == [1,0]
+            assert (result["minimumValue"],result["maximumValue"]) == (51,4250)
+        lines = good.splitlines(keepends=True)
+        base = next(i for i,line in enumerate(lines) if line.startswith(label+b" "))
+        assert len(lines)-base == count
+        # Every root field and at least one row from each child.
+        child_rows = [i for i,line in enumerate(lines[:base])
+                      if line.split()[0] in (b"lex",b"set",b"map",b"fld")]
+        for i in [*child_rows[::4],*range(base,len(lines))]:
+            for j in range(1,5):
+                words = lines[i].split()
+                words[j] = str(int(words[j])+1).encode()
+                bad = b"".join(lines[:i]+[b" ".join(words)+b"\n"]+lines[i+1:])
+                assert replay(src,bad,name,1).startswith(b"E0700")
+        for bad in (good[:-1],good+lines[-1],b"".join(lines[:base]),b"".join(lines[base:])):
+            assert replay(src,bad,name,1).startswith(b"E0700")
+
+    # Freshly checked children still cannot authenticate a stale caller.
+    for name,old,new,label in (
+            ("prefix", b">=48", b">=49", b"pfx"),
+            ("unit", b"x-5", b"x-6", b"win"),
+            ("unit", b"*16", b"*17", b"win")):
+        src = cases[name][0].replace(old,new)
+        fresh = interchange(src,name)
+        stale = proofs[name]
+        assert replay(src,stale,name,1).startswith(b"E0700")
+        forged = fresh[:fresh.index(b"\n"+label+b" ")] + stale[stale.index(b"\n"+label+b" "):]
+        assert replay(src,forged,name,1).startswith(b"E0700")
+
+    bounded = PREFIX_SOURCE.replace(
+        b"usize i){\n    if(i>a.len){return a.len;}",
+        b"usize s)#requires(s<=a.len)#ensures(s<=result&&result<=a.len){usize i=s;"
+    ).replace(b"#invariant(i",b"#invariant(s<=i&&i").replace(b"&&accept",b"&&!accept")
+    proof = interchange(bounded,"prefix")
+    result = json.loads(replay(bounded,proof,"prefix"))
+    assert result["startPolicy"] == "bounded" and result["predicateNegated"]
+    assert result["acceptedBytes"] == [x for x in range(256) if x not in range(48,58)]
+    interchange(MAPPED_SOURCE.replace(b"u8 x=convert(a[i]);return join(x,",
+                                      b"return join(convert(a[i]),"),"unit")
+
+    # Match the header to the edit so a shape-only parser or an
+    # unchecked use of a child lemma would admit the changed program.
+    for name,old,new,claim,replacement in (
+            ("same",b"order(b,a)",b"order(a,a)",b"order b a",b"order a a"),
+            ("same",b"0==order",b"0!=order",b"0==order",b"0!=order"),
+            ("same",b"return false",b"return true",b"return false",b"return true"),
+            ("same",b"y>x",b"y<x",b"y>x",b"y<x"),
+            ("prefix",b"i>a.len",b"i<a.len",b"i>a.len",b"i<a.len"),
+            ("prefix",b"i=i+1",b"i=i+2",b"i=i+1",b"i=i+2"),
+            ("prefix",b"i<a.len",b"i<=a.len",b"i<a.len",b"i<=a.len"),
+            ("unit",b"i+1",b"i+0",b"i+1",b"i+0"),
+            ("unit",b"i>=2",b"i>=1",b"i>=2",b"i>=1")):
+        data = cases[name][0].replace(old,new)
+        forged = proofs[name].replace(claim,replacement)
+        assert data != cases[name][0] and forged != proofs[name]
+        assert issue(data,name,1).startswith(b"E0700")
+        assert replay(data,forged,name,1).startswith(b"E0700")
+    for name,old,new in (
+            ("same",b"return 0",b"#check(true);return 0"),
+            ("prefix",b"a[i]",b"a[0]"),
+            ("prefix",b"i=i+1",b"i=i+1;i=i+1"),
+            ("unit",b"join(x,",b"join(1,"),
+            ("unit",b"return join",b"x=1;return join"),
+            ("unit",b"u8 x=convert(a[i])",b"u8 x=convert(a[i+1])")):
+        data = cases[name][0].replace(old,new)
+        assert issue(data,name,1).startswith(b"E0700")
+        assert replay(data,proofs[name],name,1).startswith(b"E0700")
 
 
 def check_cursors(issue, replay, interchange):
@@ -1355,6 +1491,15 @@ def coverage(folder, stream, zero):
     assert rows[0]["certificate"] == "rejected" and "acceptedMask" not in rows[0]
     assert rows[1]["acceptedBytes"] == [9,32]
 
+    # Failed caller rows publish no checked fields. The same helpers
+    # remain independently checkable later in this coverage traversal.
+    for invalid in (EQUAL_SOURCE.replace(b"0==order",b"0!=order"),
+                    MAPPED_SOURCE.replace(b"i+1",b"i+0")):
+        rows = scan(invalid,1)["functions"]
+        assert rows[0]["certificate"] == "rejected"
+        assert not {"weights","minimumValue","maximumValue","byteMap"} & rows[0].keys()
+        assert all(r["ok"] for r in rows[1:])
+
     # Cross-check source membership independently, including private
     # declarations, on every installed standard library module.
     total = 0
@@ -1382,6 +1527,11 @@ def coverage(folder, stream, zero):
             assert json.loads(run(folder,zero,"replay-proof",original,name,proof,"--json")) == ref
 
         for row, ref in zip(observed["functions"],baseline["functions"]):
+            assert row["certificate"] == ref["certificate"], (source,row["function"])
+            if ref["rule"] in ("slice-equal-v1","byte-prefix-v1","mapped-byte-fold-v1"):
+                assert row["ok"] and row["dependencies"] == ref["dependencies"]
+                assert {**ref,"trusted":row["trusted"]} == row
+                exchange(row,ref)
             if ref["rule"] in ("slice-scan-v2","slice-fill-v1","slice-bisect-v2","slice-compare-v1",
                                 "byte-range-v1"):
                 assert row["ok"] and row["width"] == ref["width"] and row["signed"] == ref["signed"]
@@ -1546,6 +1696,7 @@ def exercise(folder, stream, zero):
     check_predicates(issue, replay, interchange)
     check_partitions(issue, replay, interchange)
     check_cursors(issue, replay, interchange)
+    check_bundles(issue, replay, interchange)
     check_codecs(issue, replay, interchange)
     check_result_maps(issue, replay, interchange)
     check_maps(issue, replay, interchange)
