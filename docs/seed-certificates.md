@@ -1,7 +1,7 @@
 # Integer and numerical certificates with the standalone compiler
 
 The Linux x86-64 stream compiler can issue and replay six integer
-rules, six byte rules and four numerical rules using only its own
+rules, eight byte rules and four numerical rules using only its own
 executable. It accepts the same `C100-CERT 1`
 artifact bytes as stage zero. Run from the direct package directory.
 
@@ -211,12 +211,6 @@ The replay report gives `4f5054494f4e53` for `OPTIONS`. The same rule
 checks `connect_method` against `CONNECT`. Neither recognizer proof
 establishes the correctness of its HTTP caller.
 
-Across 25 standard modules, the two HTTP recognizers and five plain
-byte conversions (`symbol` plus JSON’s `simple_escape`, `short_escape`,
-`nibble` and `hex_digit`) raised standalone coverage from 16 to 23 of
-165 named functions. The two tagged conversions bring it to 25.
-Stage zero covers 42 on the same sources.
-
 Replay checks the three order classes for each guard, one successful
 witness, all byte comparison outcomes and a separate row per read.
 The first two guards establish `start <= end <= data.len` before the
@@ -224,6 +218,45 @@ subtraction. The third requires `end - start == n`. Each displacement
 `d` must be the next position from zero, and its row must give the
 exact remaining space `n - d - 1`. Thus both `start + d` and the read
 fit, even at positions skipped by short-circuit evaluation.
+
+## Reading and writing unsigned words
+
+The [`byte-read-v1`](read-certificate.md) and
+[`byte-write-v1`](write-certificate.md) rules cover all eight
+[standard I/O functions](../std/io.c100) for 16- and 32-bit unsigned
+words in either byte order. The reader needs a valid shared byte slice.
+The writer needs exclusive access to a valid mutable byte slice.
+
+From the direct installation directory, issue and replay both proofs.
+
+```sh
+mkdir -p build
+for name in read_u32_le write_u32_le; do
+    bin/c100-ir --certify-project "$name" <std/io.c100 3<. 4<. >"build/$name.cert"
+    bin/c100-ir --replay-proof-project "$name" <std/io.c100 3<. 4<. 6<"build/$name.cert"
+done
+```
+
+The report gives the word `width`, the reconstructed `byteOrder` and
+the nominal `errorType`. Replay checks all three order classes for
+each guard. An offset beyond the slice returns `InvalidOffset` before
+subtracting. A valid position with too few bytes, including a position
+equal to the slice length, returns `Truncated`. Neither path accesses
+the buffer contents.
+
+For success, replay checks nonnegative linear combinations that bound
+every index. A reader loads consecutive bytes and combines them with
+checked multiplication by 256 and addition. A writer splits the input
+word into digits using division and remainder. Replay checks each
+digit’s significance and the exact set of writes. The prefix and suffix
+are unchanged, and the returned offset follows the last written byte.
+Changing the order requires fresh evidence even if the operation
+remains within bounds. The certificate leaves all runtime checks in
+place.
+
+Across 25 standard modules, the eight I/O proofs bring standalone
+certificate coverage from 25 to 33 of 165 functions. Stage zero covers
+42 on those sources.
 
 ## Checking a classifier’s return range
 

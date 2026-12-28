@@ -1,9 +1,41 @@
-# Checking the gunzip transform with the seed
+# Building and checking the gunzip transform
 
 The [gunzip entry](../examples/gunzip.c100) decodes into caller-provided
 storage. It returns a byte count on success, `-2` for insufficient output
 space and `-1` for other errors. Discard the destination on any negative
 result, including a late checksum error.
+
+## Standalone objects
+
+Run the [installed compiler](freestanding.md#direct-stream-transforms)
+from the installation root. The compiler reads the shipped `std.compress`
+module and builds the complete entry without stage zero or a C frontend.
+
+```sh
+mkdir -p build
+bin/c100 lock examples/gunzip.c100 --freestanding -o build/gunzip.lock
+bin/c100 build examples/gunzip.c100 --freestanding --locked build/gunzip.lock \
+    --opt 2 -o build/gunzip.o
+bin/c100 build examples/gunzip.c100 --freestanding --target aarch64-linux-gnu \
+    --opt 2 -o build/gunzip-arm.o
+```
+
+Both objects export only [`c100_transform`](freestanding.md#returning-bytes-to-the-host).
+The parser passes `Field` and `Item` records through checked `Result`
+values. An error propagated by `?` reaches the entry's `Err` arm, which
+returns a negative count with ABI status zero. A runtime trap returns a
+positive status and leaves both the host destination and result untouched.
+
+The [direct tests](../tools/test_seed_transform_native.py) compare the
+object with stage zero on x86-64 and with AArch64 execution under QEMU.
+They check the scratch charge for all 16 functions. The late-failure
+case runs the final checksum one cell short, then repeats it with
+exactly enough storage and with a damaged trailer. The same caller
+checks malformed blocks, stored data, overlapping copies and short
+output buffers. The optimized x86-64 object also exercises all 30
+legal distance codes through a full 32 KiB history window.
+
+## Bootstrap checks
 
 All four stages check the unchanged source, including `#terminates` on
 the entry and the imported [decoder](seed-compress.md). After building
@@ -19,13 +51,7 @@ build/c100 build examples/gunzip.c100 --freestanding --opt 2 -o build/gunzip.o
 Stages 1–3 accept this file in library check mode. Their executable
 builds still require a hosted `i32 main()`. Stage zero builds the
 [freestanding object](freestanding.md#returning-bytes-to-the-host)
-that exports `c100_transform`. The [direct stream transform](freestanding.md#direct-stream-transforms)
-supports module graphs and [scalar arrays](freestanding.md#fixed-arrays-and-the-crc-32-workload).
-It now compiles the decoder's CRC-32 helpers, including both fixed tables,
-on x86-64 and AArch64. The full project still reports `E0700` at
-`match_length` in `std.compress`. Its `Result<Field, GzipError>` contains
-a record, and the parser also uses `?` propagation. Use the stage-zero
-command above for the complete decoder.
+that exports `c100_transform`.
 
 ## Why the count fits
 

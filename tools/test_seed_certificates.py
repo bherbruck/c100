@@ -432,6 +432,34 @@ def guarded_replay(stream):
             proc.stdin.flush()
             assert proc.wait(timeout=5) == 0 and not proc.stderr.read()
 
+        # Changing significance needs fresh evidence even when both
+        # revisions pass ordinary bounds and termination checks.
+        probe = (b"i32 probe(){u8[4] bytes=[0,0,0,0];"
+                 b"match(convert(view_mut(bytes,0,4),0,16909060)){"
+                 b"Ok(next)=>{return cast<i32>(bytes[0]);}Err(code)=>{return -1;}}}")
+        app = codec_source(True)+probe
+        src.write_bytes(app)
+        proof.write_bytes(run(tmp, stream, "--certify", "convert", data=app))
+        with subprocess.Popen([stream, "--live", src, "--require-cert", "convert", proof],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env={"PATH": ""}) as proc:
+            assert request()["revision"] == 1
+            assert request("call probe")["value"] == 4
+            changed = codec_source(True, order="big")+probe
+            src.write_bytes(changed)
+            assert not request("reload 1")["ok"]
+            assert request("call probe")["value"] == 4
+            updated = run(tmp, stream, "--certify", "convert", data=changed)
+            proof.write_bytes(updated.replace(b"wrt 5 6 0 14", b"wrt 5 6 1 14"))
+            assert not request("reload 1")["ok"]
+            assert request("call probe")["value"] == 4
+            proof.write_bytes(updated)
+            assert request("reload 1")["revision"] == 2
+            assert request("call probe")["value"] == 1
+            proc.stdin.write(b"quit\n")
+            proc.stdin.flush()
+            assert proc.wait(timeout=5) == 0 and not proc.stderr.read()
+
 
 def interval_fn(name, expression):
     return (f"#pure u32 {name}(u32 x,u32 y)#requires(x<=y)"
@@ -631,6 +659,114 @@ def window(data, name="test"):
     return (f"bool {name}(slice<u8> a,usize s,usize e){{"
             f"if(e>a.len||s>e||e-s!={len(data)}){{return false;}}"
             "return "+" && ".join(tests)+";}").encode()
+
+
+def codec_source(writing=False, width=32, order="little"):
+    n = width // 8
+    word = f"u{width}"
+    ty = "usize" if writing else word
+    flags = "#effects(external)" if writing else "#pure"
+    data = "slice_mut" if writing else "slice"
+    extra = f",{word} v" if writing else ""
+    src = ("module codec;pub enum Failure{InvalidOffset,Truncated};"
+           f"pub {flags} #terminates Result<{ty},Failure> convert({data}<u8> a,usize p{extra}){{"
+           "if(p>a.len){return Err(Failure.InvalidOffset);}"
+           f"if(a.len-p<{n}){{return Err(Failure.Truncated);}}")
+    for i in range(n):
+        index = f"p+{i}" if i else "p"
+        if writing:
+            weight = 256**(i if order == "little" else n-i-1)
+            term = f"(v/{weight})" if weight != 1 else "v"
+            src += f"a[{index}]=cast<u8>({term}%256);"
+        else:
+            src += f"{word} b{i}=cast<{word}>(a[{index}]);"
+    if writing:
+        value = f"p+{n}"
+    else:
+        digits = list(range(n))
+        if order == "little":
+            digits.reverse()
+        value = f"b{digits[0]}"
+        for i in digits[1:]:
+            value = f"({value}*256+b{i})"
+    return (src + f"return Ok({value});}}").encode()
+
+
+def check_codecs(issue, replay, interchange):
+    for writing, width, order in product((False,True),(16,32),("little","big")):
+        data = codec_source(writing,width,order)
+        proof = interchange(data,"convert")
+        row = json.loads(replay(data,proof,"convert"))
+        assert row["width"] == width and row["byteOrder"] == order
+        assert row["errorType"] == "codec.Failure"
+        assert row["rule"] == ("byte-write-v1" if writing else "byte-read-v1")
+        n = width//8
+        assert proof.count(b"\nwrt " if writing else b"\nbyt ") == (13+4*n if writing else 7+3*n)
+        # Reversed operands are equivalent but have distinct canonical goals.
+        reversed_data = data.replace(b"p>a.len",b"a.len<p").replace(
+            f"a.len-p<{n}".encode(),f"{n}>a.len-p".encode())
+        assert interchange(reversed_data,"convert") != proof
+        assert replay(reversed_data, proof, "convert", 1).startswith(b"E0700")
+
+    for writing, label in ((False,b"byt "), (True,b"wrt ")):
+        data = codec_source(writing)
+        proof = issue(data, "convert")
+        lines = proof.splitlines(keepends=True)
+        base = next(i for i,line in enumerate(lines) if line.startswith(label))
+        # Every error path, symbolic bound, weight, endpoint, frame and
+        # source is binding, including both extreme regions of a write.
+        for i in range(base, len(lines)):
+            for j in range(1,5):
+                words = lines[i].split()
+                words[j] = str(int(words[j])+1).encode()
+                forged = b"".join(lines[:i]+[b" ".join(words)+b"\n"]+lines[i+1:])
+                assert replay(data, forged, "convert", 1).startswith(b"E0700")
+        for old,new in ((b"little-endian",b"big-endian"), (b"usize64",b"u64"),
+                        (b"codec.Failure",b"other.Failure"), (b"Truncated=1",b"Truncated=0"),
+                        (label+b"0 ",label+b"00 "), (label+b"1 ",label+b"2147483648 ")):
+            assert old in proof and replay(data, proof.replace(old,new,1), "convert", 1).startswith(b"E0700")
+        # Change both the source and matching header. Where possible,
+        # compensate the corresponding rows for the false premise.
+        edits = [
+            (b"p>a.len", b"p>=a.len", b"offset>len", b"offset>=len", {1:b"0 1 1 0"}),
+            (b"p<4", b"p<=4", b"offset<4", b"offset<=4", {4:b"1 1 1 1"}),
+            (b"Failure.InvalidOffset", b"Failure.Truncated", b"Err(InvalidOffset)",
+             b"Err(Truncated)", {2:b"0 2 1 1"}),
+            (b"p+1", b"p+0", b"offset+1", b"offset+0", {9:b"4 1 3 3"}),
+        ]
+        if writing:
+            edits += [
+                (b"v/65536",b"v/256",b"value/65536",b"value/256",{19:b"2 1 256 255"}),
+                (b"v%256",b"v%255",b"value%256",b"value%255",{17:b"0 0 1 254"}),
+                (b"Ok(p+4)",b"Ok(p+3)",b"Ok(offset+4)",b"Ok(offset+3)",{15:b"4 1 3 1"}),
+            ]
+            explicit = data.replace(b"v%256",b"(v/1)%256")
+            assert interchange(explicit,"convert") != proof
+            extras = ((b"a[p]=", b"v=0;a[p]="), (b"return Ok", b"a[p]=0;return Ok"),
+                      (b"return Err(Failure.Truncated)", b"a[0]=0;return Err(Failure.Truncated)"))
+        else:
+            edits += [
+                (b"256+b2",b"256+b1",b"256+b2",b"256+b1",{16:b"1 65536 0 65535"}),
+                (b"256+b0",b"255+b0",b"256+b0",b"255+b0",{}),
+            ]
+            extras = ((b"u32 b1=",b"b0=0;u32 b1="), (b"a[p+2]",b"a[p+1+1]"),
+                      (b"u32 b0",b"u8 unused=a[p];u32 b0"))
+        for old,new,before,after,changes in edits:
+            assert old in data and before in proof
+            changed = data.replace(old,new,1)
+            forged = lines.copy()
+            for index,fields in changes.items():
+                forged[base+index] = label+fields+b"\n"
+            forged = b"".join(forged).replace(before,after,1)
+            assert issue(changed, "convert", 1).startswith(b"E0700")
+            assert replay(changed, forged, "convert", 1).startswith(b"E0700")
+        for old,new in extras+((b"#terminates", b""), (b"Truncated", b"Short"),
+                               (b"InvalidOffset,Truncated", b"Truncated,InvalidOffset"),
+                               (b"InvalidOffset,Truncated", b"InvalidOffset,Truncated,More")):
+            assert old in data
+            changed = data.replace(old,new,1 if old!=b"Truncated" else -1)
+            assert issue(changed, "convert", 1).startswith(b"E0700")
+            assert replay(changed, proof, "convert", 1).startswith(b"E0700")
 
 
 def check_result_maps(issue, replay, interchange):
@@ -1105,6 +1241,16 @@ def coverage(folder, stream, zero):
     assert rows[0]["errorType"] == "msg.E" and rows[3]["errorType"] == "msg.F"
     assert "errorType" not in rows[2]
 
+    # The issuer must distinguish safe execution from correct byte
+    # significance. A bad writer must leave no frame or claim behind.
+    prefix = b"module codec;pub enum Failure{InvalidOffset,Truncated};"
+    reader = codec_source()
+    writer = codec_source(True).removeprefix(prefix).replace(b"convert",b"write")
+    wrong = writer.replace(b"write",b"wrong").replace(b"p+1",b"p+0")
+    rows = scan(reader+wrong+writer, 1)["functions"]
+    assert [row["certificate"] for row in rows] == ["checked","rejected","checked"]
+    assert not {"byteOrder","errorType"} & rows[1].keys()
+
     # Cross-check source membership independently, including private
     # declarations, on every installed standard library module.
     total = 0
@@ -1118,15 +1264,24 @@ def coverage(folder, stream, zero):
         def spans(report):
             return [(r["function"], r["start"], r["end"]) for r in report["functions"]]
         assert spans(observed) == spans(baseline), source
+        def exchange(row, ref):
+            name = ref["function"]
+            proof = folder/"conversion.cert"
+            run(folder,zero,"prove",original,"--certify",name,"-o",proof,"--json")
+            issue = 'exec "$1" --certify-project "$4" < "$2" 3< "$3" 4< "$3"'
+            direct = run(folder,"/bin/sh","-c",issue,"conversion",stream,source,ROOT,name)
+            assert direct == proof.read_bytes()
+            replay = 'exec "$1" --replay-proof-project "$4" < "$2" 3< "$3" 4< "$3" 6< "$5"'
+            seen = run(folder,"/bin/sh","-c",replay,"conversion",stream,source,ROOT,name,proof)
+            assert json.loads(seen) == row
+            proof.write_bytes(direct)
+            assert json.loads(run(folder,zero,"replay-proof",original,name,proof,"--json")) == ref
+
         for row, ref in zip(observed["functions"],baseline["functions"]):
             if ref["rule"] in ("byte-map-v1", "byte-result-map-v1"):
                 name = ref["function"]
                 assert row["ok"] and row["outputMap"] == ref["outputMap"]
-                proof = folder/"mapped.cert"
-                run(folder, zero, "prove", original, "--certify", name, "-o", proof, "--json")
-                issue = 'exec "$1" --certify-project "$4" < "$2" 3< "$3" 4< "$3"'
-                direct = run(folder, "/bin/sh", "-c", issue, "map", stream, source, ROOT, name)
-                assert direct == proof.read_bytes()
+                exchange(row,ref)
                 if ref["rule"] == "byte-result-map-v1":
                     assert row["errorType"] == ref["errorType"]
                     assert row["errorMembers"] == ref["errorMembers"]
@@ -1138,12 +1293,6 @@ def coverage(folder, stream, zero):
                         assert name == "continuation"
                         values = [i%64 if 128<=i<=191 else 259 for i in range(256)]
                     assert row["outputMap"] == "".join(f"{v:03x}" for v in values)
-                    replay = 'exec "$1" --replay-proof-project "$4" < "$2" 3< "$3" 4< "$3" 6< "$5"'
-                    seen = run(folder,"/bin/sh","-c",replay,"map",stream,source,ROOT,name,proof)
-                    assert json.loads(seen) == row
-                    proof.write_bytes(direct)
-                    expected = run(folder,zero,"replay-proof",original,name,proof,"--json")
-                    assert json.loads(expected) == ref
             if row["ok"]:
                 assert ref["ok"] and row["checked"] == ref["checked"] and row["rule"] == ref["rule"]
                 if row["rule"] == "byte-fold-v1":
@@ -1152,6 +1301,19 @@ def coverage(folder, stream, zero):
                     assert row["acceptedMask"] == ref["acceptedMask"] and row["acceptedBytes"] == ref["acceptedBytes"]
             else:
                 assert row["certificate"] == "unsupported" and not row["checked"]
+        if source.name == "io.c100":
+            expected = {f"{mode}_u{width}_{order[0]}e": (mode,width,order)
+                        for mode,width,order in product(("read","write"),(16,32),("little","big"))}
+            for row,ref in zip(observed["functions"],baseline["functions"]):
+                name = row["function"]
+                if name not in expected:
+                    continue
+                mode,width,order = expected.pop(name)
+                assert row["ok"] and row["rule"] == f"byte-{mode}-v1"
+                assert row["width"] == width and row["byteOrder"] == order
+                assert row["errorType"] == "std.io.ByteError"
+                exchange(row,ref)
+            assert not expected
         if source.name == "http.c100":
             for name, expected in (("options_method", b"OPTIONS"), ("connect_method", b"CONNECT")):
                 row = next(r for r in observed["functions"] if r["function"] == name)
@@ -1273,6 +1435,7 @@ def exercise(folder, stream, zero):
     check_calls(issue, replay, interchange)
     check_predicates(issue, replay, interchange)
     check_partitions(issue, replay, interchange)
+    check_codecs(issue, replay, interchange)
     check_result_maps(issue, replay, interchange)
     check_maps(issue, replay, interchange)
     check_windows(issue, replay, interchange)

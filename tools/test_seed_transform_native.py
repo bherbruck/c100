@@ -5,11 +5,13 @@ import mmap
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import sys
 import tempfile
 
 import test_aarch64 as cross
+import test_compress as compression
 import test_reduction as reduction
 import test_transform as abi
 import test_seed_array_native as array_tests
@@ -414,6 +416,148 @@ int test_runner(void) {
 """.replace("ROOT", str(frames["transform_main"])).replace("CHILD", str(frames["descend"]))
 
 
+PROPAGATION = """module propagation;
+struct Tiny { i32 n; };
+struct Wide { i32 a; i32 b; i32 c; };
+struct Problem { i32 code; u8 line; };
+Result<Tiny,Problem> read_one(u8 tag,slice_mut<u8> dst) #ensures(tag!=5) {
+    dst[0]=dst[0]+1;
+    if(tag==1 || tag==4){return Err(Problem{code:20,line:2});}
+    return Ok(Tiny{n:17});
+}
+Result<Wide,Problem> expand(u8 tag,slice_mut<u8> dst) #ensures(tag!=4) {
+    Tiny item=read_one(tag,dst)?;
+    dst[0]=dst[0]+1;
+    Wide w=Wide{a:item.n,b:20,c:5};
+    if(tag==6){w.c=2147483647;}
+    w.c=w.c+1;
+    if(tag==2){return Err(Problem{code:30,line:3});}
+    return Ok(w);
+}
+Result<i32,Problem> project(u8 tag,slice_mut<u8> dst) {
+    Wide w=expand(tag,dst)?;
+    dst[0]=dst[0]+1;
+    return Ok(w.a+w.b+w.c);
+}
+Option<Wide> optional(u8 tag) {
+    if(tag==7 || tag==8){return None;}
+    return Some(Wide{a:4,b:8,c:16});
+}
+Option<Tiny> narrow(u8 tag) #ensures(tag!=8) {
+    return Some(Tiny{n:optional(tag)?.b});
+}
+Tiny change(Tiny t){t.n=t.n+1;return t;}
+i32 transform_main(slice<u8> src,slice_mut<u8> dst) {
+    u8 tag=src[0];
+    dst[0]=10;
+    if(tag>=7){
+        match(narrow(tag)){
+            Some(v)=>{return change(v).n+v.n;}
+            None=>{return -1;}
+        }
+    }
+    auto saved=project(tag,dst);
+    match(saved){
+        Ok(v)=>{return v;}
+        Err(error)=>{error.code=0;}
+    }
+    match(saved){
+        Ok(v)=>{return -2;}
+        Err(error)=>{return error.code+cast<i32>(error.line);}
+    }
+}
+"""
+
+
+def propagation_budget(frames):
+    # The Err payload is wider than the success value in read_one and
+    # narrower in expand. Early returns must still check #ensures.
+    result = 2 + sum(frames[k] for k in ("transform_main", "project", "expand", "read_one"))
+    option = 2 + sum(frames[k] for k in ("transform_main", "narrow", "optional"))
+    return """
+int test_runner(void) {
+    const int traps[]={0,0,0,0,5,5,1,0,5,0};
+    const int answers[]={43,22,33,43,0,0,0,-1,0,17};
+    const int writes[]={13,11,12,13,0,0,0,10,0,10};
+    for(uint8_t tag=0;tag<10;++tag){
+        for(unsigned step=0;step<3;++step){
+            size_t exact=tag<7 ? RESULT_CELLS : OPTION_CELLS;
+            size_t limit=step==2 ? CELLS-1 : exact-1+step;
+            int32_t result=84;
+            uint8_t dst=75;
+            scratch[limit]=123456;
+            int trap=checked_run(scratch,limit,&tag,1,&dst,1,&result);
+            CHECK(trap==(step ? traps[tag] : 7));
+            CHECK(result==(trap ? 84 : answers[tag]));
+            CHECK(dst==(trap ? 75 : writes[tag]));
+            CHECK(scratch[limit]==123456);
+        }
+    }
+    return 0;
+}
+""".replace("RESULT_CELLS", str(result)).replace("OPTION_CELLS", str(option))
+
+
+def gunzip_budget(frames):
+    # Exhaust the final checksum helper after the decoder has written
+    # every byte. Compare the trap with a normal negative return after
+    # the same writes. Only the trap rolls back the host destination.
+    path = ("transform_main", "gunzip", "verify", "crc32", "exclusive_or", "combine_nibbles")
+    raw = b"abc" * 128
+    wire = compression.encoded(raw)
+    assert wire[10] & 7 == 3
+    exact = len(wire) + len(raw) + sum(frames[k] for k in path)
+    # Reuse the existing corruption, truncation, invalid distance and
+    # short-buffer corpus. A negative result leaves the interior unspecified.
+    rejects = []
+    for packet in compression.invalid():
+        reason, capacity, length = struct.unpack_from("<BHH", packet)
+        data = packet[9:]
+        assert length == 0 and 0 < reason <= len(compression.ERRORS) and capacity <= 512 and len(data) <= 64
+        result = -2 if compression.ERRORS[reason-1] == "OutputTooSmall" else -1
+        payload = ",".join(map(str, data)) or "0"
+        rejects.append("{%d,%d,%d,{%s}}" % (result, capacity, len(data), payload))
+    return """
+int test_runner(void) {
+    static const struct {
+        int32_t result;
+        size_t capacity, n;
+        uint8_t wire[64];
+    } bad[]={REJECTS};
+    static const uint8_t stored[]={STORED};
+    uint8_t data[]={WIRE};
+    uint8_t out[386];
+    for(unsigned step=0;step<4;++step){
+        size_t limit=EXACT-(step==0);
+        for(unsigned i=0;i<386;++i) out[i]=75;
+        int32_t result=84;
+        scratch[limit]=123456;
+        if(step==2 || step==3) data[sizeof(data)-8]^=1;
+        int trap=checked_run(scratch,limit,data,sizeof(data),out+1,384,&result);
+        CHECK(trap==(step ? 0 : 7));
+        CHECK(result==(!step ? 84 : step==2 ? -1 : 384));
+        for(unsigned i=0;i<384;++i) CHECK(out[i+1]==(step ? 'a'+i%3 : 75));
+        CHECK(out[0]==75 && out[385]==75 && scratch[limit]==123456);
+    }
+    for(unsigned i=0;i<386;++i) out[i]=75;
+    int32_t result=84;
+    CHECK(!checked_run(scratch,CELLS,stored,sizeof(stored),out+1,384,&result));
+    CHECK(result==384 && out[0]==75 && out[385]==75);
+    for(unsigned i=0;i<384;++i) CHECK(out[i+1]=='a'+i%3);
+    for(unsigned i=0;i<sizeof(bad)/sizeof(bad[0]);++i) {
+        uint8_t output[514];
+        for(unsigned j=0;j<514;++j) output[j]=75;
+        result=84;
+        size_t m=bad[i].capacity;
+        CHECK(!checked_run(scratch,CELLS,bad[i].wire,bad[i].n,output+1,m,&result));
+        CHECK(result==bad[i].result && output[0]==75 && output[m+1]==75);
+    }
+    return 0;
+}
+""".replace("WIRE", ",".join(map(str, wire))).replace("EXACT", str(exact)).replace(
+        "STORED", ",".join(map(str, compression.encoded(raw, 0)))).replace("REJECTS", ",".join(rejects))
+
+
 def checksum_source():
     # Compile the actual helpers and both 256-element tables, stopping
     # before the DEFLATE parser's record payloads and propagation.
@@ -688,7 +832,7 @@ def project_ir(stream, mode, src, pin=None, error=None, install=ROOT):
     return p.stdout
 
 
-def packet_ir(args, mode, src, arm):
+def imported_ir(args, mode, src, arm):
     target = ["--target", cross.ARM] if arm else []
     pin = src.parent/"entry.lock"
     pin.unlink(missing_ok=True)
@@ -702,13 +846,15 @@ def packet_ir(args, mode, src, arm):
     assert ir == project_ir(args.stream, locked, src, pin)
     project_ir(args.stream, locked, src, error=b"E0304")
     previous = pin.read_bytes()
-    for stale in (previous[:-1], previous+b"x", previous.replace(b"size > 64", b"size > 63"),
+    dependency = "compress" if src.stem == "gunzip" else "text"
+    old, new = (b"match_length", b"match_lengTh") if dependency == "compress" else (b"size > 64", b"size > 63")
+    for stale in (previous[:-1], previous+b"x", previous.replace(old, new),
                   project_ir(args.stream, other, src)):
         assert stale != previous
         pin.write_bytes(stale)
         project_ir(args.stream, locked, src, pin, b"E0304")
     # A stream bundle must not impersonate an installed standard module.
-    bundle = src.read_bytes()+b"\0"+(ROOT/"std/text.c100").read_bytes()
+    bundle = src.read_bytes()+b"\0"+(ROOT/"std"/(dependency+".c100")).read_bytes()
     assert not run(args.stream, mode, data=bundle, env={"PATH": ""}, status=1)
     project_ir(args.stream, graph, src, install=src.parent, error=b"E0")
     return ir
@@ -751,7 +897,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         tests = tests(frames)
     for arm in (False, True):
         caller(tmp, tests, arm, symbol)
-        if symbol == "c100_run" or name in ("arrays", "crc32"):
+        if symbol == "c100_run" or name in ("arrays", "crc32", "gunzip", "propagation"):
             # Execute the same independent consumer against stage zero.
             target = ["--target", cross.ARM] if arm else []
             ref, exe = tmp/"reference.o", tmp/"reference"
@@ -759,8 +905,8 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             run(args.ld, "-static", "-e", "_start", tmp/"entry.o", tmp/"caller.o", ref, "-o", exe)
             run(*([cross.QEMU, exe] if arm else [exe]))
         mode = "--transform-aarch64" if arm else "--transform"
-        if name == "packet":
-            ir = packet_ir(args, mode, src, arm)
+        if name in ("packet", "gunzip"):
+            ir = imported_ir(args, mode, src, arm)
         else:
             ir = run(args.stream, mode, data=source.encode(), env={"PATH": ""})
         if name in ("products", "kernels", "combined", "split"):
@@ -780,8 +926,8 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
         actual = re.findall(rb"^%needed = add i64 0, (\d+)", ir, re.M)
         # The direct backend emits dependencies before the root.
         expected = list(frames.values())
-        if name == "packet":
-            expected = [frames["parse_message"], frames["bytes_main"]]
+        if name in ("packet", "gunzip"):
+            expected = expected[1:] + expected[:1]
         assert list(map(int, actual)) == expected, (name, actual, frames)
         assert b"@guard(" not in ir and b"asm " not in ir
         for level in ("0", "2", "opt"):
@@ -791,12 +937,13 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             obj, exe = tmp / "program.o", tmp / "runner"
             run(args.llc, "-relocation-model=pic", "-filetype=obj",
                 "-O=0" if level == "0" else "-O=2", "-o", obj, "-", data=module)
-            if args.cli and name in ("arrays", "transform", "bytes", "recovery", "packet", "kernels", "combined", "split"):
+            if args.cli and name in ("gunzip", "arrays", "transform", "bytes", "recovery",
+                                     "packet", "kernels", "combined", "split"):
                 flags = ("--freestanding", "--target",
                          "aarch64-linux-gnu" if arm else "x86_64-pc-linux-gnu")
                 env = dict(os.environ, C100_LD="/missing", C100_LLC="/missing", C100_OPT="/missing")
-                if name == "packet":
-                    pin = tmp/"packet pin"
+                if name in ("packet", "gunzip"):
+                    pin = tmp/(name+" pin")
                     pin.unlink(missing_ok=True)
                     run(args.cli, "lock", src, *flags, "--root", tmp, "-o", pin, env=env)
                     assert pin.read_bytes() == project_ir(args.stream,
@@ -819,7 +966,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
             assert run("nm", "-g", "--defined-only", obj).split()[1:] == [b"T", symbol.encode()]
             run(args.ld, "-static", "-e", "_start", tmp/"entry.o", tmp/"caller.o", obj, "-o", exe)
             run(*([cross.QEMU, exe] if arm else [exe]))
-            if not arm and name in ("transform", "staging", "bytes"):
+            if not arm and (name in ("transform", "staging", "bytes") or (name == "gunzip" and level == "opt")):
                 so = tmp / f"{name}-{level}.so"
                 run(args.ld, "-shared", "-z", "defs", obj, "-o", so)
                 fn = getattr(ct.CDLL(str(so)), symbol)
@@ -829,7 +976,9 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
                     continue
                 fn.argtypes = [ct.c_void_p, ct.c_size_t, ct.c_void_p, ct.c_size_t,
                                ct.c_void_p, ct.c_size_t, ct.c_void_p]
-                if name == "staging":
+                if name == "gunzip":
+                    abi.gunzip(fn, compression.distance_cases())
+                elif name == "staging":
                     page_limits(fn)
                 else:
                     abi.invalid_buffers(fn)
@@ -887,6 +1036,11 @@ def reject(stream):
     for code, function in (
         ("E0700", "struct T { i32 n; }; i32 f(T[2] a){return a[0].n;}"),
         ("E0700", "Option<i32[2]> f(){return Some([1,2]);}"),
+        ("E0700", "struct T { u8[3] b; }; i32 f(T x){return cast<i32>(x.b[0]);}"),
+        ("E0700", "struct T { i32 n; }; struct U { T t; }; i32 f(U x){return x.t.n;}"),
+        ("E0700", "struct T { Option<i32> o; }; Option<T> f(){return None;}"),
+        ("E0400", "Option<i32> f(Result<i32,u8> x){return Some(x?);}"),
+        ("E0400", "Result<i32,u8> f(Result<i32,u16> x){return Ok(x?);}"),
         ("E0700", "i32 f(){auto a=[1,2];auto x=view(a,0,2);return x[0];}"),
         ("E0400", "i32 f(){auto a=[1,2];a=[1];return a[0];}"),
         ("E0400", "i32 f(){auto a=[1,2];return a[false];}"),
@@ -926,6 +1080,8 @@ def main():
         probe(tmp, args, "arraywidths", ARRAY_WIDTHS, array_bytes_budget, "c100_run")
         probe(tmp, args, "arrays", ARRAY_TRANSFORM, array_budget)
         probe(tmp, args, "crc32", checksum_source(), checksum_budget)
+        probe(tmp, args, "propagation", PROPAGATION, propagation_budget)
+        probe(tmp, args, "gunzip", abi.EXAMPLE.read_text(), gunzip_budget)
         probe(tmp, args, "packet", (ROOT/"examples/packet.c100").read_text(),
               packet_budget, "c100_run")
         probe(tmp, args, "bytes", BYTES, byte_budget, "c100_run")

@@ -452,59 +452,85 @@ i32 floatName(i32 t) {
     return 0;
 }
 
+// Each triple encodes at most three bytes, right padded with zeros.
+// Match the exact length first so an identifier extending a keyword
+// always stays an identifier. Read each triple at most once.
 i32 keyword(i32 t) {
-    if (word(t, /* module */ 109111100, 117108101) == 1) { return MODULE; }
-    if (word(t, /* i32 */ 105051050, 0) == 1) { return I32; }
-    if (word(t, /* void */ 118111105, 100000000) == 1) { return VOID; }
-    if (word(t, /* return */ 114101116, 117114110) == 1) { return RETURN; }
-    if (word(t, /* if */ 105102000, 0) == 1) { return IF; }
-    if (word(t, /* else */ 101108115, 101000000) == 1) { return ELSE; }
-    if (word(t, /* while */ 119104105, 108101000) == 1) { return WHILE; }
-    if (word(t, /* true */ 116114117, 101000000) == 1) { return TRUE; }
-    if (word(t, /* false */ 102097108, 115101000) == 1) { return FALSE; }
-    if (word(t, /* #check */ 35099104, 101099107) == 1) { return CHECK; }
-    if (word(t, /* #prove */ 35112114, 111118101) == 1) { return PROVE; }
-    if (word(t, /* const */ 99111110, 115116000) == 1) { return CONST; }
-    if (word(t, /* import */ 105109112, 111114116) == 1) { return IMPORT; }
-    if (word(t, /* pub */ 112117098, 0) == 1) { return PUB; }
-    if (word(t, /* type */ 116121112, 101000000) == 1) { return TYPE; }
-    if (word(t, /* struct */ 115116114, 117099116) == 1) { return STRUCT; }
-    if (word(t, /* enum */ 101110117, 109000000) == 1) { return ENUM; }
-    if (word(t, /* mut */ 109117116, 0) == 1) { return MUT; }
-    if (word(t, /* own */ 111119110, 0) == 1) { return OWN; }
-    if (word(t, /* slice */ 115108105, 99101000) == 1) { return SLICE; }
-    if (longWord(t, /* slice_mut */ 115108105, 99101095, 109117116) == 1) { return MUT_SLICE; }
-    if (word(t, /* fn */ 102110000, 0) == 1) { return FN; }
-    if (word(t, /* break */ 98114101, 97107000) == 1) { return BREAK; }
-    if (longWord(t, /* continue */ 99111110, 116105110, 117101000) == 1) { return CONTINUE; }
-    if (word(t, /* arena */ 97114101, 110097000) == 1) { return ARENA; }
-    if (word(t, /* auto */ 97117116, 111000000) == 1) { return AUTO; }
-    if (word(t, /* move */ 109111118, 101000000) == 1) { return MOVE; }
-    if (word(t, /* cast */ 99097115, 116000000) == 1) { return CAST; }
-    if (word(t, /* i8 */ 105056000, 0) == 1) { return I8; }
-    if (word(t, /* i16 */ 105049054, 0) == 1) { return I16; }
-    if (word(t, /* i64 */ 105054052, 0) == 1) { return I64; }
-    if (word(t, /* isize */ 105115105, 122101000) == 1) { return ISIZE; }
-    if (word(t, /* u8 */ 117056000, 0) == 1) { return U8; }
-    if (word(t, /* u16 */ 117049054, 0) == 1) { return U16; }
-    if (word(t, /* u32 */ 117051050, 0) == 1) { return U32; }
-    if (word(t, /* u64 */ 117054052, 0) == 1) { return U64; }
-    if (word(t, /* usize */ 117115105, 122101000) == 1) { return USIZE; }
-    if (word(t, /* bool */ 98111111, 108000000) == 1) { return BOOL; }
-    if (word(t, /* alloc */ 97108108, 111099000) == 1) { return ALLOC; }
-    if (word(t, /* free */ 102114101, 101000000) == 1) { return FREE; }
-    if (word(t, /* view */ 118105101, 119000000) == 1) { return VIEW; }
-    if (longWord(t, /* view_mut */ 118105101, 119095109, 117116000) == 1) { return MUT_VIEW; }
-    if (longWord(t, /* #requires */ 35114101, 113117105, 114101115) == 1) { return REQUIRES; }
-    if (longWord(t, /* #ensures */ 35101110, 115117114, 101115000) == 1) { return ENSURES; }
-    if (longWord(t, /* #extern_c */ 35101120,116101114,110095099) == 1) { return C_IMPORT; }
-    if (word(t, /* #pure */ 35112117, 114101000) == 1) { return PURE; }
-    if (longWord(t, /* #noalloc */ 35110111, 97108108, 111099000) == 1) { return NOALLOC; }
-    if (longWord(t, /* #noblock */ 35110111, 98108111, 99107000) == 1) { return NOBLOCK; }
-    if (longWord(t, /* #effects */ 35101102, 102101099, 116115000) == 1) { return EFFECTS; }
-    if (io_read(start(t)) == 35) {
-        i32 i = start(t);
-        i32 end = finish(t);
+    i32 i=start(t);
+    i32 end=finish(t);
+    i32 width=end-i;
+    if (width==1) { return ID; }
+    if (width<=9) {
+        i32 x=triple(i,end);
+        i32 y=0;
+        i32 z=0;
+        if (width>3) { y=triple(i+3,end); }
+        if (width>6) { z=triple(i+6,end); }
+        if (width==2) {
+            if (/* if */ x==105102000) { return IF; }
+            if (/* fn */ x==102110000) { return FN; }
+            if (/* i8 */ x==105056000) { return I8; }
+            if (/* u8 */ x==117056000) { return U8; }
+        }
+        if (width==3) {
+            if (/* i32 */ x==105051050) { return I32; }
+            if (/* pub */ x==112117098) { return PUB; }
+            if (/* mut */ x==109117116) { return MUT; }
+            if (/* own */ x==111119110) { return OWN; }
+            if (/* i16 */ x==105049054) { return I16; }
+            if (/* i64 */ x==105054052) { return I64; }
+            if (/* u16 */ x==117049054) { return U16; }
+            if (/* u32 */ x==117051050) { return U32; }
+            if (/* u64 */ x==117054052) { return U64; }
+        }
+        if (width==4) {
+            if (/* void */ x==118111105 && y==100000000) { return VOID; }
+            if (/* else */ x==101108115 && y==101000000) { return ELSE; }
+            if (/* true */ x==116114117 && y==101000000) { return TRUE; }
+            if (/* type */ x==116121112 && y==101000000) { return TYPE; }
+            if (/* enum */ x==101110117 && y==109000000) { return ENUM; }
+            if (/* auto */ x==97117116 && y==111000000) { return AUTO; }
+            if (/* move */ x==109111118 && y==101000000) { return MOVE; }
+            if (/* cast */ x==99097115 && y==116000000) { return CAST; }
+            if (/* bool */ x==98111111 && y==108000000) { return BOOL; }
+            if (/* free */ x==102114101 && y==101000000) { return FREE; }
+            if (/* view */ x==118105101 && y==119000000) { return VIEW; }
+        }
+        if (width==5) {
+            if (/* while */ x==119104105 && y==108101000) { return WHILE; }
+            if (/* false */ x==102097108 && y==115101000) { return FALSE; }
+            if (/* const */ x==99111110 && y==115116000) { return CONST; }
+            if (/* slice */ x==115108105 && y==99101000) { return SLICE; }
+            if (/* break */ x==98114101 && y==97107000) { return BREAK; }
+            if (/* arena */ x==97114101 && y==110097000) { return ARENA; }
+            if (/* isize */ x==105115105 && y==122101000) { return ISIZE; }
+            if (/* usize */ x==117115105 && y==122101000) { return USIZE; }
+            if (/* alloc */ x==97108108 && y==111099000) { return ALLOC; }
+            if (/* #pure */ x==35112117 && y==114101000) { return PURE; }
+        }
+        if (width==6) {
+            if (/* module */ x==109111100 && y==117108101) { return MODULE; }
+            if (/* return */ x==114101116 && y==117114110) { return RETURN; }
+            if (/* #check */ x==35099104 && y==101099107) { return CHECK; }
+            if (/* #prove */ x==35112114 && y==111118101) { return PROVE; }
+            if (/* import */ x==105109112 && y==111114116) { return IMPORT; }
+            if (/* struct */ x==115116114 && y==117099116) { return STRUCT; }
+        }
+        if (width==8) {
+            if (/* continue */ x==99111110 && y==116105110 && z==117101000) { return CONTINUE; }
+            if (/* view_mut */ x==118105101 && y==119095109 && z==117116000) { return MUT_VIEW; }
+            if (/* #ensures */ x==35101110 && y==115117114 && z==101115000) { return ENSURES; }
+            if (/* #noalloc */ x==35110111 && y==97108108 && z==111099000) { return NOALLOC; }
+            if (/* #noblock */ x==35110111 && y==98108111 && z==99107000) { return NOBLOCK; }
+            if (/* #effects */ x==35101102 && y==102101099 && z==116115000) { return EFFECTS; }
+        }
+        if (width==9) {
+            if (/* slice_mut */ x==115108105 && y==99101095 && z==109117116) { return MUT_SLICE; }
+            if (/* #requires */ x==35114101 && y==113117105 && z==114101115) { return REQUIRES; }
+            if (/* #extern_c */ x==35101120 && y==116101114 && z==110095099) { return C_IMPORT; }
+        }
+    }
+    if (io_read(i)==35) {
         if (end - i == 11 && /* #terminates */ triple(i, end) == 35116101 &&
             triple(i + 3, end) == 114109105 && triple(i + 6, end) == 110097116 &&
             triple(i + 9, end) == 101115000) { return TERMINATES; }
@@ -8172,6 +8198,7 @@ i32 valueStatement(i32 t, i32 k) {
             if (flowProof()) { flowLocal(s,k,root); }
         } else {
             obligation(at(), root);
+            if (k==U16 || k==U32) { certCodecStep(t,-s); }
             // A later assignment replaces the negative initializer
             // with a write chain. Only immutable bounds survive.
             if (terminating(reg(CURRENT))) {
@@ -8328,6 +8355,7 @@ i32 valueStatement(i32 t, i32 k) {
                 }
             } else {
                 obligation(at(), reg(LAST_EXPR));
+                if (kind(target)==INDEX) { certCodecStep(t,target); }
                 if (terminating(reg(CURRENT)) && access == 0) {
                     set(ARITY, at(), io_get(OPERAND, s));
                     set(OPERAND, s, at());
@@ -12372,13 +12400,18 @@ void constants() {
 
 void skipBlock() {
     expect(123);
+    // No parsing actions occur inside a skipped block. Publish the
+    // cursor once, retaining the exact EOF token for unbalanced input.
     i32 depth = 1;
+    i32 pos = at();
     while (depth > 0) {
-        if (peek() == 0) { reject(100, at()); }
-        if (peek() == 123) { depth = depth + 1; }
-        if (peek() == 125) { depth = depth - 1; }
-        advance();
+        i32 k = kind(pos);
+        if (k == 0) { save(CURSOR,pos); reject(100,pos); }
+        if (k == 123) { depth = depth + 1; }
+        if (k == 125) { depth = depth - 1; }
+        pos = pos+1;
     }
+    save(CURSOR,pos);
 }
 
 void parameter(i32 definition, i32 index) {
@@ -13644,6 +13677,526 @@ void certMapReport() {
     /* ","checked":["byte-coverage","first-exit","arithmetic-safe","exact-values","termination"], */ irText6(7338491547910444578,7343654732628398436,7336231397916144045,3308403647062775330,8269322920587328613,3298789585051073129); irText4(8703920284597072115,7344160496070504929,7627913797751738739,3223041826508058862);
 }
 
+// On the statement semicolon, distinguish a declaration (-binding)
+// from a write (+index expression). Record the exact starting token.
+// The termination pass already records its expression in TYPE_BINDING.
+// A statement cannot be skipped by scanning into a later initializer.
+void certCodecStep(i32 first,i32 target) {
+    if ((certificateMode() || liveRequired()) && !provingLoop() && reg(POLLING)==0 &&
+        terminating(reg(CURRENT)) && peek()==59) {
+        set(LEFT,at(),target);
+        set(RIGHT,at(),first);
+    }
+}
+
+// Keep the byte codec goal in 920..953, separate from evidence.
+// 0..25 follow the tools/cert.c100 kernel layout, with the error
+// declaration in slot 1. 26..33 identify the binders and word type.
+const i32 CERT_READ=13;
+const i32 CERT_WRITE=14;
+i32 codec(i32 i) { return io_get(CERT_STATE,920+i); }
+void codecSet(i32 i,i32 value) { set(CERT_STATE,920+i,value); }
+bool codecRule(i32 rule) { return rule==CERT_READ || rule==CERT_WRITE; }
+
+bool codecEnum(i32 e) {
+    if (io_get(SYMBOL,e)!=ENUM || certOwner(e)==0 || io_get(ARITY,e)!=e+4 ||
+        valueType(e+2)!=0 || valueType(e+4)!=1) { return false; }
+    i32 i=start(e+2);
+    i32 end=finish(e+2);
+    // InvalidOffset and Truncated in that order, no other members.
+    return end-i==13 && triple(i,end)==73110118 && triple(i+3,end)==97108105 &&
+           triple(i+6,end)==100079102 && triple(i+9,end)==102115101 && io_read(i+12)==116 &&
+           longWord(e+4,84114117,110099097,116101100)==1;
+}
+
+bool codecLength(i32 t) {
+    return kind(t)==LENGTH && valueType(t)==USIZE && certParameter(io_get(LEFT,t),codec(26));
+}
+
+i32 codecGuardEnd(i32 t,i32 ty,i32 j) {
+    if (kind(t)!=IF) { return 0; }
+    i32 test=io_get(LEFT,t);
+    i32 op=certComparison(kind(test));
+    i32 brace=io_get(RIGHT,t);
+    if (op<0 || kind(brace)!=123 || kind(brace+1)!=RETURN) { return 0; }
+    i32 tag=io_get(LEFT,brace+1);
+    i32 semi=io_get(RIGHT,brace+1);
+    if (kind(tag)!=ERR || valueType(tag)!=ty || kind(semi)!=59 || kind(semi+1)!=125) { return 0; }
+    i32 member=io_get(RIGHT,tag);
+    if (kind(member)!=MEMBER || valueType(member)!=errorType(ty)) { return 0; }
+    i32 entry=io_get(LEFT,member);
+    if (entry!=codec(1)+2 && entry!=codec(1)+4) { return 0; }
+    i32 a=io_get(LEFT,test);
+    i32 b=io_get(RIGHT,test);
+    i32 reverse=0;
+    if ((j==0 && codecLength(a)) || (j==1 && kind(a)==INT)) {
+        reverse=1; a=b; b=io_get(LEFT,test);
+    }
+    if (j==0) {
+        if (!certParameter(a,codec(27)) || !codecLength(b)) { return 0; }
+    } else {
+        if (kind(a)!=45 || valueType(a)!=USIZE || !codecLength(io_get(LEFT,a)) ||
+            !certParameter(io_get(RIGHT,a),codec(27))) { return 0; }
+        codecSet(9,certLiteral(b,USIZE));
+        if (codec(9)<0) { return 0; }
+    }
+    codecSet(3+3*j,op);
+    codecSet(4+3*j,reverse);
+    codecSet(5+3*j,valueType(entry));
+    return semi+2;
+}
+
+bool codecIndex(i32 expr,i32 j) {
+    if (kind(expr)!=INDEX || valueType(expr)!=U8 || !certParameter(io_get(LEFT,expr),codec(26))) { return false; }
+    i32 pos=io_get(RIGHT,expr);
+    if (j==0) { codecSet(12,0); return certParameter(pos,codec(27)); }
+    if (kind(pos)!=43 || valueType(pos)!=USIZE || !certParameter(io_get(LEFT,pos),codec(27))) { return false; }
+    codecSet(12+j,certLiteral(io_get(RIGHT,pos),USIZE));
+    return codec(12+j)>=0;
+}
+
+bool codecStore(i32 expr,i32 j) {
+    i32 ty=codec(29);
+    if (kind(expr)!=37 || valueType(expr)!=ty) { return false; }
+    i32 k=certLiteral(io_get(RIGHT,expr),ty);
+    if (k<0) { return false; }
+    codecSet(20+j,k);
+    i32 codecTerm=io_get(LEFT,expr);
+    if (certParameter(codecTerm,codec(28))) { codecSet(16+j,1); return true; }
+    if (kind(codecTerm)!=47 || valueType(codecTerm)!=ty ||
+        !certParameter(io_get(LEFT,codecTerm),codec(28))) { return false; }
+    i32 d=certLiteral(io_get(RIGHT,codecTerm),ty);
+    if (d<0) { return false; }
+    codecSet(16+j,d);
+    i32 mask=1;
+    while (j>0) { mask=mask*2; j=j-1; }
+    codecSet(25,codec(25)+mask);
+    return true;
+}
+
+bool codecFold(i32 t,i32 n) {
+    i32 ty=codec(29);
+    i32 j=n;
+    while (j>0) {
+        j=j-1;
+        i32 itemToken=t;
+        if (j!=0) {
+            if (kind(t)!=43 || valueType(t)!=ty) { return false; }
+            i32 product=io_get(LEFT,t);
+            if (kind(product)!=42 || valueType(product)!=ty) { return false; }
+            i32 radix=certLiteral(io_get(RIGHT,product),ty);
+            if (radix<0) { return false; }
+            codecSet(19+j,radix);
+            itemToken=io_get(RIGHT,t);
+            t=io_get(LEFT,product);
+        }
+        i32 index=0;
+        while (index<n && !certParameter(itemToken,codec(30+index))) { index=index+1; }
+        if (index==n) { return false; }
+        codecSet(16+j,index);
+    }
+    return true;
+}
+
+bool certCodec(i32 s,i32 body) {
+    i32 ty=io_get(SYMBOL,s);
+    i32 count=io_get(ARITY,s);
+    if (!tagged(ty) || !enumType(errorType(ty)) || (count!=2 && count!=3) ||
+        io_get(ARITY,s-1)!=0 || asyncDecl(s) || !terminating(s)) { return false; }
+    codecSet(1,errorType(ty)-ENUM_BASE);
+    if (!codecEnum(codec(1))) { return false; }
+    i32 p=firstType(s);
+    i32 data=typeEnd(p)+1;
+    i32 pos=typeEnd(nextType(p))+1;
+    if (bindingType(pos)!=USIZE) { return false; }
+    codecSet(26,data); codecSet(27,pos); codecSet(10,64);
+    bool writing=count==3;
+    i32 tyWord=successType(ty);
+    if (writing) {
+        if (tyWord!=USIZE || bindingType(data)!=MUT_BASE+packElement(U8)) { return false; }
+        i32 wordArg=typeEnd(nextType(nextType(p)))+1;
+        codecSet(28,wordArg);
+        tyWord=bindingType(wordArg);
+        codecSet(2,CERT_WRITE);
+        codecSet(25,0);
+    } else {
+        if (bindingType(data)!=SLICE_BASE+packElement(U8)) { return false; }
+        i32 first=io_get(ARITY,s+1);
+        while (first<s && kind(first)!=PURE) { first=first+1; }
+        if (first==s) { return false; }
+        codecSet(2,CERT_READ);
+    }
+    if (tyWord!=U16 && tyWord!=U32) { return false; }
+    codecSet(29,tyWord);
+    codecSet(0,cast<i32>(integerWidth(tyWord)));
+    i32 n=codec(0)/8;
+    i32 t=codecGuardEnd(body+1,ty,0);
+    if (t==0) { return false; }
+    t=codecGuardEnd(t,ty,1);
+    if (t==0) { return false; }
+    i32 j=0;
+    while (j<n) {
+        i32 semi=t;
+        while (kind(semi)!=59) {
+            if (kind(semi)==123 || kind(semi)==125 || kind(semi)==0) { return false; }
+            semi=semi+1;
+        }
+        if (io_get(RIGHT,semi)!=t) { return false; }
+        i32 target=io_get(LEFT,semi);
+        i32 expr=io_get(TYPE_BINDING,semi);
+        if (kind(expr)!=CAST) { return false; }
+        if (writing) {
+            if (target<=0 || !codecIndex(target,j) || valueType(expr)!=U8 ||
+                !codecStore(io_get(RIGHT,expr),j)) { return false; }
+        } else {
+            if (target>=0) { return false; }
+            target= -target;
+            if (kind(target)!=ID || bindingType(target)!=tyWord || valueType(expr)!=tyWord ||
+                !codecIndex(io_get(RIGHT,expr),j)) { return false; }
+            codecSet(30+j,target);
+        }
+        t=semi+1;
+        j=j+1;
+    }
+    if (kind(t)!=RETURN || io_get(RIGHT,t)+1!=io_get(VALUE,s+1)) { return false; }
+    i32 exitTag=io_get(LEFT,t);
+    if (kind(exitTag)!=OK || valueType(exitTag)!=ty) { return false; }
+    i32 resultExpr=io_get(RIGHT,exitTag);
+    codecSet(11,0);
+    if (writing) {
+        if (kind(resultExpr)!=43 || valueType(resultExpr)!=USIZE ||
+            !certParameter(io_get(LEFT,resultExpr),pos)) { return false; }
+        codecSet(24,certLiteral(io_get(RIGHT,resultExpr),USIZE));
+        if (codec(24)<0) { return false; }
+        if (codec(16)==1) { codecSet(11,1); }
+    } else {
+        if (!codecFold(resultExpr,n)) { return false; }
+        if (codec(16)==n-1) { codecSet(11,1); }
+    }
+    return true;
+}
+
+void codecGuardSide(i32 j,bool rhs) {
+    if (j==0) {
+        if (rhs) { /* len */ certText(1815276); } else { /* offset */ certText(4013084488559); }
+    } else {
+        if (rhs) { certNumber(codec(9)); } else { /* len-offset */ certText(7343008377804141292); certText(116); }
+    }
+}
+
+void codecHeader(i32 s,i32 width) {
+    bool writing=codec(2)==CERT_WRITE;
+    i32 n=width/8;
+    i32 e=codec(1);
+    /* \nforall bytes slice */ certText(7080137340380508938); certText(7193290504089991801); certText(101);
+    if (writing) { /* _mut */ certText(245200607); }
+    /* <u8> offset usize64 */ certText(8344496633006668476); certText(3948508223906527845); certText(52);
+    if (writing) { /*  value u */ certText(66009384007269152); certNumber(width); /*  returns Result<usize, */ certText(2371069987635427616); certText(8352756356670616274); certText(93945193); }
+    else { /*  returns Result<u */ certText(2371069987635427616); certText(66133042308903634); certNumber(width); certByte(44); }
+    certModule(certOwner(e)); certByte(46); certName(e);
+    /* >\n */ certText(1342);
+    certSignature(s);
+    /* \nenum  */ certText(1129018274442); certNumber(io_get(PUBLIC,e));
+    /*  InvalidOffset=0 Truncated=1\nrequires true\n */ certText(5749310456361362592); certText(6071065531224224614); certText(4452256446330682098); certText(7342459138040694065); certText(47482446614643);
+    i32 j=0;
+    while (j<2) {
+        /* if  */ certText(537449);
+        codecGuardSide(j,codec(4+3*j)!=0);
+        certComparisonText(codec(3+3*j));
+        codecGuardSide(j,codec(4+3*j)==0);
+        /*  return Err( */ certText(4990476120904792352); certText(670066); certName(e+2+2*codec(5+3*j)); /* )\n */ certText(1321);
+        j=j+1;
+    }
+    i32 mask=0;
+    if (writing) { mask=codec(25); }
+    j=0;
+    while (j<n) {
+        if (!writing) {
+            certByte(98); certNumber(j);
+            /* =cast<u */ certText(516664407388605); certNumber(width); /* >( */ certText(5182);
+        }
+        /* bytes[offset */ certText(7407786828100353250); certText(1913587);
+        if (j>0) { certByte(43); certNumber(codec(12+j)); }
+        certByte(93);
+        if (writing) {
+            /* =cast<u8>( */ certText(4499612692150514109); certText(40);
+            if (mask%2!=0) { /* (value/ */ certText(210210154642216); certNumber(codec(16+j)); certByte(41); }
+            else { /* value */ certText(27359129846); }
+            mask=mask/2;
+            certByte(37); certNumber(codec(20+j));
+        }
+        /* )\n */ certText(1321);
+        j=j+1;
+    }
+    if (writing) { /* return Ok(offset+ */ certText(7754780156287070962); certText(24720522811652008); certNumber(codec(24)); }
+    else {
+        /* fold b */ certText(3376055793638); certNumber(codec(16));
+        j=1;
+        while (j<n) {
+            /* \nfold fold* */ certText(7845157328253612810); certText(5476); certNumber(codec(19+j)); /* +b */ certText(12587); certNumber(codec(16+j));
+            j=j+1;
+        }
+        /* \nreturn Ok(fold */ certText(5711052061284071690); certText(3465199326315);
+    }
+    /* )\nensures  */ certText(8343986688151340329); certText(32);
+    if (codec(11)!=0) { /* little */ certText(3499569788140); } else { /* big */ certText(1701090); }
+    /* -endian u */ certText(8449240047355146925); certNumber(width);
+    if (writing) {
+        /*  in [offset,offset+ */ certText(8344496648782328992); certText(8416048161351219813); certText(43); certNumber(n); /* ) only, Ok(offset+ */ certText(5710762028304158761); certText(3164226919891457131); certNumber(n);
+        /* ) or exact offset error with no writes\n */ certText(7188839199982473257); certText(2371593385474248820); certText(8418315151391635813); certText(8418296128444534888); certText(178661);
+        /* goals invalid-offset sub-safe truncated no-writes-on-error positions-safe indices-safe division-safe remainder-safe byte-casts byte-order encoded-value exact-coverage outside-unchanged next-offset termination\n */ certText(8565183516845307879); certText(8344496636576822881); certText(7054527177318480485); certText(7045806503118779110); certText(8281758520401539828); certText(7303637357104298601); certText(7631278658910157170); certText(7404988089990116596); certText(8343920301110349925); certText(8562346773074966957); certText(7404988088649939433); certText(7268149055920574565); certText(7080106347897518437); certText(8352434643873135225); certText(7270425455191028000); certText(7334603607689935205); certText(7296279648323606244); certText(7344736689435767032); certText(8352443903134789874); certText(7048572634513633897); certText(8426682893880357870); certText(8377208981723658157); certText(8058016219359050085); certText(1390);
+        /* dependencies exclusive-slice-usize-v1 typed-byte-store-v1\n */ certText(7196073973044228836); certText(8491976654361260777); certText(7193290507550569715); certText(8528577267393976037); certText(7087420268926013489); certText(7342485492379253369); certText(21789485);
+    } else {
+        /*  or exact offset error\n */ certText(8414843714649503648); certText(7296345071154739104); certText(2925263218);
+        /* goals invalid-offset sub-safe truncated positions-safe indices-safe byte-casts multiply-safe add-safe byte-order decoded-value termination\n */ certText(8565183516845307879); certText(8344496636576822881); certText(7054527177318480485); certText(7045806503118779110); certText(8418300272922145524); certText(7335668467283769321); certText(3307778609059181728); certText(7343654732113228019); certText(8492244767600046509); certText(7054527965171448428); certText(7054527241436803814); certText(8024173907227980518); certText(8054572631100846706); certText(7344160496070243044); certText(8413774476270467616); certText(22788073);
+        /* dependencies shared-slice-usize-v1 typed-byte-fold-v1\n */ certText(7196073973044228836); certText(7342423507384201961); certText(8456518883067352804); certText(8376914877930714355); certText(7343654735600777337); certText(748681030845330221);
+    }
+}
+
+// Propose the canonical offset and frame proof. The independent checker
+// below validates each fact against the actual guard, index and digit.
+void codecDerive() {
+    bool writing=codec(2)==CERT_WRITE;
+    i32 n=codec(0)/8;
+    certOffer(0,0,0,0,2); certOffer(1,0,1,0,2); certOffer(2,0,2,1,0);
+    certOffer(3,1,0,1,1); certOffer(4,1,1,0,2); certOffer(5,1,2,0,2);
+    certOffer(6,1,1,2,1);
+    i32 j=0;
+    while (j<n) {
+        certOffer(7+2*j,4,1,3,n-j-1);
+        certOffer(8+2*j,1,1,6+2*j,1);
+        j=j+1;
+    }
+    i32 row=7+2*n;
+    if (writing) {
+        certOffer(row,4,1,3,0);
+        certOffer(row+1,1,1,6+2*n,1);
+        row=row+2;
+    }
+    i64 bound=0;
+    j=0;
+    while (j<n) {
+        if (writing) {
+            i32 exponent=j;
+            if (codec(11)==0) { exponent=n-j-1; }
+            certOffer(row+j,j,exponent,codec(16+j),255);
+        } else {
+            i32 weight=1;
+            i32 i=j+1;
+            while (i<n) { weight=weight*256; i=i+1; }
+            bound=bound*256+255;
+            certOffer(row+j,codec(16+j),weight,cast<i32>(bound/65536),cast<i32>(bound%65536));
+        }
+        j=j+1;
+    }
+    if (writing) {
+        row=row+n;
+        certOffer(row,0,n+2,0,2);
+        certOffer(row+1,0,n+2,0,3);
+        certOffer(row+2,0,1,0,2);
+        j=0;
+        while (j<n) {
+            certOffer(row+3+j,1+j,2+j,j+1,6+2*j);
+            j=j+1;
+        }
+        certOffer(row+3+n,n+1,n+2,0,6+2*n);
+    }
+}
+
+void codecReport() {
+    /* ,"byteOrder":" */ irText2(7270286645884653868,9249012069);
+    if (codec(11)==1) { /* little */ irText(3499569788140); } else { /* big */ irText(1701090); }
+    /* ","errorType":" */ irText2(6117506324862899746,1183873333369);
+    docQualified(codec(1));
+    if (codec(2)==CERT_WRITE) {
+        /* ","checked":["invalid-offset","sub-safe","truncated","no-writes-on-error","positions-safe","indices-safe","division-safe","remainder-safe","byte-casts","byte-order","encoded-value","exact-coverage","outside-unchanged","next-offset","termination"], */ irText6(7338491547910444578,7056502118390075748,7343008377803977964,8312391121855254900,8495426150638121825,2474880992152154606); irText6(8343995071677036526,8277558486674159533,7631815344864663074,2507268107190204271,8343920301110350124,7225094411814205869); irText6(8312443689741482857,7911638252847199073,7054527722749146337,7343654732529447654,2474881511572664749,7334617196699401442); irText6(7268686061982388594,2507334451165098597,7159548158959767852,3190122204114811759,3299893120541226914,7263074153708189557); irText4(8024240010021082658,8378015920445780838,8058016219359050085,93802862);
+    } else {
+        /* ","checked":["invalid-offset","sub-safe","truncated","positions-safe","indices-safe","byte-casts","multiply-safe","add-safe","byte-order","decoded-value","termination"], */ irText6(7338491547910444578,7056502118390075748,7343008377803977964,8312391121855254900,8495426150638121825,2474880992152154606); irText6(8349039631533930480,7585382382003845549,7054527757106705006,7343654732529447654,2474881511572664749,3311187541815409389); irText6(7260516604024828147,2474881026740770532,7334617196699401442,7268685752476307826,2507334451165098597,7051976687465861420); irText(196718861481204);
+    }
+}
+
+// Stream adaptation of the codec verifier in tools/cert.c100.
+// Tags 13 and 14. Test the actual comparison and Err member on all three
+// order classes. Guard 0 compares offset with length. Only its two
+// non-error classes reach guard 1, comparing remaining bytes with K.
+bool codecGuard(i32 phase) {
+    i32 index = 3 + 3*phase;
+    i32 test = codec(index);
+    i32 reversed = codec(index+1);
+    if (test < 0 || test > 5 || reversed < 0 || reversed > 1) { return false; }
+    i32 rank = 0;
+    while (rank < 3) {
+        i32 row = 3*phase + rank;
+        if (certField(row,0) != phase || certField(row,1) != rank) { return false; }
+        i32 actual = rank;
+        if (reversed == 1) { actual = 2-rank; }
+        bool take = (test == 0 && actual < 1) || (test == 1 && actual <= 1) ||
+                    (test == 2 && actual > 1) || (test == 3 && actual >= 1) ||
+                    (test == 4 && actual == 1) || (test == 5 && actual != 1);
+        if (take != ((phase == 0 && rank == 2) || (phase == 1 && rank == 0))) { return false; }
+        if (take) {
+            if (certField(row,2) != 1 || certField(row,3) != phase || codec(index+2) != phase) {
+                return false;
+            }
+        } else {
+            if (certField(row,2) != 0 || certField(row,3) != 2) { return false; }
+        }
+        rank = rank + 1;
+    }
+    return true;
+}
+
+// Nonnegative forms in (U, L, O, 1). The type facts are U-L and O.
+// Falling through both guards supplies L-O-K. Derive U-(L-O) before
+// using the remaining-length comparison, then L-O-d-1 and U-O-d-1
+// for each byte displacement d. The latter strictly bounds O+d.
+CertForm codecForm(i32 id) {
+    if (id == 1) { return CertForm{u:1, x:-1, y:0, q:0}; }
+    if (id == 2) { return CertForm{u:0, x:0, y:1, q:0}; }
+    if (id == 3) { return CertForm{u:0, x:0, y:0, q:1}; }
+    if (id == 4) { return CertForm{u:0, x:1, y:-1, q:-cast<i64>(codec(9))}; }
+    if (id == 5) { return CertForm{u:1, x:-1, y:1, q:0}; }
+    // The writer's final two facts bound the returned position O+R.
+    // Equality with L is valid here, unlike at an indexed store.
+    i64 coefficient = 0;
+    if (codec(2) == CERT_WRITE && id >= 6 + 2*(codec(0)/8)) {
+        coefficient = -cast<i64>(codec(24));
+    } else {
+        coefficient = -1 - cast<i64>(codec(12+(id-6)/2));
+    }
+    if (id % 2 == 0) { return CertForm{u:0, x:1, y:-1, q:coefficient}; }
+    return CertForm{u:1, x:0, y:-1, q:coefficient};
+}
+
+bool codecBound(i32 id, i32 first, i32 second) {
+    i32 row = id + 1;
+    if (certField(row,0) != first || certField(row,1) != 1 ||
+        certField(row,2) != second || first >= id || second >= id) { return false; }
+    i64 k = cast<i64>(certField(row,3));
+    if (k < 0) { return false; }
+    CertForm a = codecForm(first);
+    CertForm b = codecForm(second);
+    CertForm t = codecForm(id);
+    return a.u + k*b.u == t.u && a.x + k*b.x == t.x &&
+           a.y + k*b.y == t.y && a.q + k*b.q == t.q;
+}
+
+// The loads occur in increasing offset order. The expression folds
+// those loaded binders from most to least significant. Compute each
+// digit's required weight from its position and check that successive
+// weights agree with the actual multiplications, ending at weight one.
+bool codecReadDigits(i32 n, i64 limit) {
+    i64 bound = 0;
+    i64 previous = 0;
+    i32 j = 0;
+    while (j < n) {
+        i32 row = 7 + 2*n + j;
+        i32 digitId = certField(row,0);
+        if (digitId < 0 || digitId >= n || digitId != codec(16+j)) { return false; }
+        i32 exponent = digitId;
+        if (codec(11) == 0) { exponent = n-1-digitId; }
+        i64 weight = 1;
+        while (exponent > 0) {
+            weight = weight * 256;
+            exponent = exponent - 1;
+        }
+        if (weight != cast<i64>(certField(row,1))) { return false; }
+        if (j > 0) {
+            i64 factor = cast<i64>(codec(19+j));
+            if (factor != 256 || previous != weight*factor) { return false; }
+            i64 product = bound*factor;
+            if (product > limit) { return false; }
+            bound = product;
+        }
+        previous = weight;
+        // Each u8 converts exactly. Check the product and sum separately.
+        bound = bound + 255;
+        i32 hi = certField(row,2);
+        i32 lo = certField(row,3);
+        if (hi < 0 || hi > 65535 || lo < 0 || lo > 65535 || bound > limit ||
+            bound != cast<i64>(hi)*65536 + cast<i64>(lo)) { return false; }
+        j = j + 1;
+    }
+    return previous == 1 && bound == limit;
+}
+
+// Each successive store must use the actual input word. Division by
+// 256^e followed by remainder modulo 256 projects digit e. Verify the
+// significance of every store, including the two middle digits of u32.
+bool codecStoredDigits(i32 n, i64 limit) {
+    i32 mask = codec(25);
+    if (mask < 0) { return false; }
+    i32 j = 0;
+    while (j < n) {
+        i32 row = 9 + 2*n + j;
+        i32 exponent = j;
+        if (codec(11) == 0) { exponent = n-1-j; }
+        if (certField(row,0) != j || certField(row,1) != exponent) { return false; }
+        i64 weight = 1;
+        while (exponent > 0) {
+            weight = weight * 256;
+            exponent = exponent - 1;
+        }
+        i64 divisor = cast<i64>(codec(16+j));
+        i64 modulus = cast<i64>(codec(20+j));
+        if (divisor != weight || divisor != cast<i64>(certField(row,2)) ||
+            (mask % 2 == 0 && divisor != 1) || modulus != 256) { return false; }
+        // Positive divisors. The full input range contains complete
+        // cycles of this digit. Every remainder is a lossless u8.
+        if (divisor > limit || modulus > limit || limit / divisor > limit ||
+            (limit+1) % (divisor*modulus) != 0 ||
+            cast<i64>(certField(row,3)) != modulus-1 || modulus-1 > 255) { return false; }
+        mask = mask / 2;
+        j = j + 1;
+    }
+    return mask == 0;
+}
+
+// Endpoint IDs 0, 1..N+1 and N+2 denote 0, O..O+N and L.
+// Source 0 preserves input bytes. Source j+1 uses checked digit j.
+// The last field binds the returning guard row or the position fact.
+bool codecWriteFrame(i32 n) {
+    i32 row = 9 + 3*n;
+    // Both errors precede all stores. No offset endpoint is needed
+    // for InvalidOffset, where O lies outside the destination.
+    if (!certExactRow(row,0,n+2,0,2) || !certExactRow(row+1,0,n+2,0,3)) { return false; }
+    // Successful paths cover the prefix, N consecutive singleton
+    // stores and the suffix. The two untouched regions may be empty.
+    if (!certExactRow(row+2,0,1,0,2)) { return false; }
+    i32 j = 0;
+    while (j < n) {
+        if (!certExactRow(row+3+j,j+1,j+2,j+1,6+2*j)) { return false; }
+        j = j + 1;
+    }
+    return certExactRow(row+3+n,n+1,n+2,0,6+2*n);
+}
+
+bool codecCheck() {
+    i32 width = codec(0);
+    if ((width != 16 && width != 32) || codec(10) != 64 ||
+        codec(11) < 0 || codec(11) > 1) { return false; }
+    i32 n = width / 8;
+    if (codec(9) != n || !codecGuard(0) || !codecBound(5,1,2) || !codecGuard(1)) {
+        return false;
+    }
+    i32 j = 0;
+    while (j < n) {
+        i32 id = 6 + 2*j;
+        if (codec(12+j) != j || !codecBound(id,4,3) || !codecBound(id+1,1,id)) {
+            return false;
+        }
+        j = j + 1;
+    }
+    if (codec(2) == CERT_WRITE) {
+        i32 next = 6 + 2*n;
+        if (codec(24) != n || !codecBound(next,4,3) || !codecBound(next+1,1,next) ||
+            !codecStoredDigits(n,certMaximum(width)) || !codecWriteFrame(n)) { return false; }
+    } else {
+        if (!codecReadDigits(n,certMaximum(width))) { return false; }
+    }
+    return true;
+}
+
 // The seven-byte HTTP method recognizers are instances of the same
 // theorem as any binary literal of 1..16 bytes. Keep the goal separate
 // from the untrusted rows. Cells 832..885 hold three ordered guard
@@ -13782,7 +14335,7 @@ void certDeriveWindow() {
     }
 }
 
-bool certWindowRow(i32 i,i32 a,i32 b,i32 c,i32 d) {
+bool certExactRow(i32 i,i32 a,i32 b,i32 c,i32 d) {
     return certField(i,0)==a && certField(i,1)==b && certField(i,2)==c && certField(i,3)==d;
 }
 
@@ -13792,14 +14345,14 @@ bool certWindowRow(i32 i,i32 a,i32 b,i32 c,i32 d) {
 bool certCheckWindow() {
     i32 n=certWindowField(5);
     if (n<1 || n>16 || n!=certWindowField(3) || certWindowField(4)!=0 ||
-        !certWindowRow(9,n,0,n,n)) { return false; }
+        !certExactRow(9,n,0,n,n)) { return false; }
     i32 i=0;
     while (i<9) {
         i32 rank=i%3;
         i32 op=certWindowField(i/3);
         i32 proceed=1;
         if ((i<6 && rank==2) || (i>=6 && rank!=1)) { proceed=0; }
-        if (certOrdered(op,rank,1)!=(proceed==0) || !certWindowRow(i,i/3,rank,op,proceed)) { return false; }
+        if (certOrdered(op,rank,1)!=(proceed==0) || !certExactRow(i,i/3,rank,op,proceed)) { return false; }
         i=i+1;
     }
     // At each read, L-(S+d)-1=(L-E)+(n-d-1) >= 0. Require every
@@ -13809,13 +14362,13 @@ bool certCheckWindow() {
         i32 d=certWindowField(6+3*j);
         i32 test=certWindowField(7+3*j);
         i32 byte=certWindowField(8+3*j);
-        if (d!=j || byte<0 || byte>255 || !certWindowRow(13+j,j,d,n-d-1,byte)) { return false; }
+        if (d!=j || byte<0 || byte>255 || !certExactRow(13+j,j,d,n-d-1,byte)) { return false; }
         i32 rank=0;
         while (rank<3) {
             i32 action=0;
             if (rank==1) { action=1; }
             if (certOrdered(test,rank,1)!=(rank==1) ||
-                !certWindowRow(10+rank,rank,test,action,action)) { return false; }
+                !certExactRow(10+rank,rank,test,action,action)) { return false; }
             rank=rank+1;
         }
         j=j+1;
@@ -14434,6 +14987,7 @@ void certSelect(i32 s, i32 body, i32 divisor) {
     set(CERT_STATE,CERT_DIVISOR,divisor);
     if (divisor!=0) { certSet(2,CERT_QUOTIENT); }
     else {
+        if (certCodec(s,body)) { certSet(2,codec(2)); return; }
         if (certMap(s,body)) { certSet(2,CERT_MAP); return; }
         if (certWindow(s,body)) { certSet(2,CERT_WINDOW); return; }
         if (certFold(s,body)) { certSet(2,CERT_FOLD); return; }
@@ -14719,7 +15273,7 @@ void certHeader(i32 s, i32 width, i32 divisor, i32 node, bool lemma) {
     } else {
         /* C100-CERT 1\nprofile  */ certText(6099305574859282627); certText(7841782346717239456); certText(4197);
     } }
-    if (rule==CERT_WINDOW) { /* checked-slice-v1 */ certText(8312399366182237283); certText(219571021214956); }
+    if (rule==CERT_WINDOW || codecRule(rule)) { /* checked-slice-v1 */ certText(8312399366182237283); certText(219571021214956); }
     else { if (rule==CERT_QUOTIENT || rule==CERT_CALLS) { /* checked-unsigned-v1 */ certText(8456514554258093155); certText(8528572149109783022); certText(49); }
     else {
         if (rule==CERT_SELECT) { /* checked-boolean-v1 */ certText(7087420267537462371); certText(3597451920278239215); }
@@ -14734,6 +15288,8 @@ void certHeader(i32 s, i32 width, i32 divisor, i32 node, bool lemma) {
         if (mapTagged()) { /* byte-result-map-v1 */ certText(8495925879082138850); certText(3597451989013461612); }
         else { /* byte-map-v1 */ certText(3306072494506327266); certText(6390); }
     }
+    if (rule==CERT_READ) { /* byte-read-v1 */ certText(7260813681275780322); certText(817965); }
+    if (rule==CERT_WRITE) { /* byte-write-v1 */ certText(8418296131913333986); certText(104699621); }
     if (rule==CERT_WINDOW) { /* byte-literal-v1 */ certText(7343584710456327394); certText(1715398717682); }
     if (rule==CERT_FOLD) { /* byte-fold-v1 */ certText(7267049698911665378); certText(817965); }
     if (rule==CERT_PARTITION) { /* byte-partition-v1 */ certText(8423287674185268450); certText(28105093156600425); }
@@ -14752,6 +15308,7 @@ void certHeader(i32 s, i32 width, i32 divisor, i32 node, bool lemma) {
     if (lemma) { certByte(42); } else { certModule(m); }
     /* \nfunction  */ certText(7989288596422882058); certText(32);
     if (lemma) { certByte(42); } else { certName(s); }
+    if (codecRule(rule)) { codecHeader(s,width); return; }
     if (rule==CERT_MAP) { certMapHeader(s); return; }
     if (rule==CERT_WINDOW) { certWindowGoal(s); return; }
     if (rule==CERT_FOLD) { certFoldGoal(s); return; }
@@ -14814,6 +15371,7 @@ void certOfferChoice(i32 c) {
 }
 
 void certOrderDerive(i32 rule) {
+    if (codecRule(rule)) { codecDerive(); return; }
     if (rule==CERT_MAP) { certMapDerive(); return; }
     if (rule==CERT_WINDOW) { certDeriveWindow(); return; }
     if (rule==CERT_FOLD) { certDeriveFold(); return; }
@@ -14856,6 +15414,8 @@ i32 certReadNumber() {
 
 i32 certRowCount(i32 rule, i32 node) {
     i32 count = 3;
+    if (rule==CERT_READ) { count=7+3*(codec(0)/8); }
+    if (rule==CERT_WRITE) { count=13+4*(codec(0)/8); }
     if (rule==CERT_MAP) { count=22; }
     if (rule==CERT_WINDOW) { count=13+certWindowField(5); }
     if (rule==CERT_FOLD) { count=2*certFoldField(0); }
@@ -14887,6 +15447,8 @@ void certRows(i32 rule, i32 node) {
             if (mapTagged()) { /* tag  */ certText(68808948); }
             else { /* map  */ certText(68956397); }
         }
+        if (rule==CERT_READ) { /* byt  */ certText(69024994); }
+        if (rule==CERT_WRITE) { /* wrt  */ certText(69024119); }
         if (rule==CERT_WINDOW) { /* lit  */ certText(69022956); }
         if (rule==CERT_FOLD) { /* fld  */ certText(68761190); }
         if (rule==CERT_PARTITION) { /* cut  */ certText(69024483); }
@@ -15232,6 +15794,7 @@ bool certNumericCheck(i32 rule, i32 width) {
 
 bool certReplay(i32 rule, i32 width, i32 divisor) {
     if (certNumerical(rule)) { return certNumericCheck(rule,width); }
+    if (codecRule(rule)) { return width==codec(0) && codec(2)==rule && codecCheck(); }
     if (rule==CERT_MAP) { return width==8 && certMapCheck(); }
     if (rule==CERT_WINDOW) { return width==8 && certCheckWindow(); }
     if (rule==CERT_FOLD) { return width==32 && certCheckFold(); }
@@ -15311,6 +15874,8 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
         if (mapTagged()) { /* "profile":"checked-byte-v1","rule":"byte-result-map-v1", */ irText6(2507294766995912738,7263091369010843962,2478063288040976685,2482762327741206828,8495925879082138850,3597451989013461612); irText(5666); }
         else { /* "profile":"checked-byte-v1","rule":"byte-map-v1", */ irText6(2507294766995912738,7263091369010843962,2478063288040976685,2482762327741206828,3306072494506327266,92838134); }
     }
+    if (rule==CERT_READ) { /* "profile":"checked-slice-v1","rule":"byte-read-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,7046947517822300450,1521059993316); }
+    if (rule==CERT_WRITE) { /* "profile":"checked-slice-v1","rule":"byte-write-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,7630748609752756514,194695679144692); }
     if (rule==CERT_WINDOW) { /* "profile":"checked-slice-v1","rule":"byte-literal-v1", */ irText6(2507294766995912738,7263091369010843962,3597451611585853869,4198928697812096546,8418267216077549858,3189894007121017189); }
     if (rule==CERT_FOLD) { /* "profile":"checked-byte-v1","rule":"byte-fold-v1", */ irText6(2507294766995912738,7263091369010843962,2478063288040976685,2482762327741206828,7267049698911665378,11883281197); }
     if (rule==CERT_PARTITION) { /* "profile":"checked-byte-v1","rule":"byte-partition-v1", */ irText6(2507294766995912738,7263091369010843962,2478063288040976685,2482762327741206828,8423287674185268450,2478063290446150249); irText(44); }
@@ -15356,6 +15921,7 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
         if (integerWidth(io_get(SYMBOL,s))<0) { /* ,"signed":true */ irText2(2506701202771464492,27359230522); }
         else { /* ,"signed":false */ irText2(2506701202771464492,3501431747386); }
         if (status==0) {
+            if (codecRule(rule)) { codecReport(); }
             if (rule==CERT_MAP) { certMapReport(); }
             if (rule==CERT_WINDOW) { certWindowReport(); }
             if (rule==CERT_FOLD) { certFoldReport(); }
@@ -15374,6 +15940,12 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
     if (rule==CERT_MAP) {
         if (mapTagged()) { /* "unsigned-byte-v1","ordered-result-map-v1"], */ irText5(7263104701686332066,2478063288040976685,7263122223808631084,7880124413934926125,25179997908727905); }
         else { /* "unsigned-byte-v1","ordered-byte-map-v1"], */ irText5(7263104701686332066,2478063288040976685,7263122223808631084,8125537638344978733,1536865106733); }
+        certReportEnd(); return;
+    }
+    if (codecRule(rule)) {
+        if (rule==CERT_READ) { /* "shared-slice-usize-v1","typed-byte-fold-v1", */ irText5(8312399368057141666,8850646025467655404,8784422127827523301,3299964034328638192,3189894007104419814); }
+        else { /* "exclusive-slice-usize-v1","typed-byte-store-v1","natural-division-v1","euclidean-remainder-v1", */ irText6(8562415666223526562,8456518883067352805,3189894007106745587,8774339349440264738,3299954899615970036,8496471096336881910); irText5(8346255663671488754,2474879244220217321,7981389156739250917,7334599412330101037,1521059993330); }
+        /* "integer-total-order-v1","nonnegative-linear-v1"], */ irText6(3307215795504526498,7270425457030150132,7945670338267543909,8562419375737124719,3307198136991815397,12006758646);
         certReportEnd(); return;
     }
     if (rule==CERT_WINDOW) { /* "shared-slice-usize-v1","literal-window-v1","integer-total-order-v1"], */ irText6(8312399368057141666,8850646025467655404,7626997023593305829,7985970032200692468,2474879244220364772,8384518531802019689); irText2(7334617196713769583,196718733661938); certReportEnd(); return; }
@@ -15491,6 +16063,9 @@ i32 certAttempt(i32 s) {
         rule=certNumericalGoal(s);
         certSet(2,rule);
     }
+    if ((rule==CERT_READ && inferredBound(s)!=0) || (rule==CERT_WRITE && inferredBound(s)!=EXTERNAL)) {
+        certSet(2,0); return CERT_UNSUPPORTED;
+    }
     if ((rule==CERT_MAP || rule==CERT_FOLD || rule==CERT_WINDOW) && inferredBound(s)!=0) { certSet(2,0); return CERT_UNSUPPORTED; }
     i32 node=0;
     if (rule==0 && certVisit(s,io_get(SYMBOL,s))==1 && certNode(1,1)==0) {
@@ -15502,6 +16077,7 @@ i32 certAttempt(i32 s) {
     if (rule==0) { return CERT_UNSUPPORTED; }
     i32 width = cast<i32>(integerWidth(io_get(SYMBOL,s)));
     if (width<0) { width= -width; }
+    if (codecRule(rule)) { width=codec(0); }
     if (rule==CERT_PREDICATE || rule==CERT_WINDOW || rule==CERT_MAP) { width=8; }
     if (io_get(SYMBOL,s)==F32) { width=32; }
     if (io_get(SYMBOL,s)==F64) { width=64; }
@@ -21452,13 +22028,27 @@ void irTransformSignature(i32 s, i32 first, i32 ty, i32 count) {
 }
 
 bool irCoreScalar(i32 k) { return k == BOOL || enumType(k) || integerWidth(k) != 0; }
+
+// A scalar or a flat record has the same physical and logical width.
+// Keep nested tags, array payloads and aggregate fields out of this
+// profile until their distinct place and copy rules are covered.
+bool irCorePayload(i32 k) {
+    if (!recordType(k)) { return irCoreScalar(k); }
+    i32 field = io_get(ARITY,k-STRUCT_BASE);
+    while (field != 0) {
+        if (!irCoreScalar(valueType(field))) { return false; }
+        field = io_get(LINK,field);
+    }
+    return true;
+}
+
 i32 irCoreWidth(i32 k, i32 t) {
     // Logical width never depends on the packed native byte layout.
     if (arrayType(k) && irCoreScalar(arrayElement(k))) { return arrayLength(k); }
     if (sliceType(k) && element(k) == U8) { return 2; }
-    if (tagged(k) && irCoreScalar(successType(k)) &&
-        (errorType(k) == 0 || irCoreScalar(errorType(k)))) { return 2; }
-    if (k == VOID || irCoreScalar(k)) { return 1; }
+    if (tagged(k) && irCorePayload(successType(k)) &&
+        (errorType(k) == 0 || irCorePayload(errorType(k)))) { return tagCells(k); }
+    if (k == VOID || irCorePayload(k)) { return cells(k); }
     reject(700,t);
     return 0;
 }
@@ -21515,8 +22105,16 @@ void irCoreExpr(i32 t, i32 op, i32 ty) {
             p = io_get(NEXT,p);
         }
     }
-    if (op == BATCH || op == ERASE || op == FN || op == 63 || op == ADDRESS ||
-        op == MOVE || op == DEREF || op == 46 || floatBuiltin(op)) { reject(700,t); }
+    if (op == 63) {
+        // The expression slot holds the success payload. The failure
+        // edge owns a separate full result slot in the enclosing type
+        // and its own checked copy of every postcondition.
+        if (reg(CLAUSE) != 0) { reject(400,t); }
+        irCoreCharge(irCoreWidth(io_get(SYMBOL,reg(CURRENT)),t));
+        set(NATIVE_NAMES,2,io_get(NATIVE_NAMES,2)+1);
+    }
+    if (op == BATCH || op == ERASE || op == FN || op == ADDRESS ||
+        op == MOVE || op == DEREF || floatBuiltin(op)) { reject(700,t); }
 }
 
 // C exports are produced only after the complete program has passed
@@ -24059,6 +24657,14 @@ i32 irFieldAddress(i32 t, i32 depth) {
         field = io_get(LINK,field);
     }
     if (field == 0 || offset+irCells(valueType(t)) > irCells(k)) { reject(700,t); }
+    if (irTransform()) {
+        if (depth >= 128 || !irCorePayload(k)) { reject(700,t); }
+        if (reg(CLAUSE) != 0) { reject(400,t); }
+        // Both reads and writes form the base address and the field
+        // offset. Only a temporary base evaluates a record value.
+        irCoreCharge(2);
+        if (kind(base) == ID) { return irOffset(irBufferAddress(io_get(LEFT,base)),offset); }
+    }
     return irOffset(irExpr(base,depth+1),offset);
 }
 
@@ -24217,7 +24823,7 @@ i32 irLength(i32 t, i32 depth) {
 }
 
 void irAssign(i32 target, i32 name, i32 root) {
-    if (irTransform() && kind(target) != INDEX) { irCoreCharge(1); }
+    if (irTransform() && kind(target) == ID) { irCoreCharge(1); }
     i32 k = valueType(target);
     if (kind(target) == DEREF) {
         i32 address = irExpr(io_get(LEFT,target),0);

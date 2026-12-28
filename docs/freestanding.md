@@ -203,13 +203,25 @@ above. Both stream flags select the entry from the root declaration.
 A `bytes_main` object exports only `c100_run`. A plain `main` or a
 combination of entry declarations is rejected.
 The direct profile covers integer and Boolean calculations, enums,
-fixed scalar arrays, byte slices and views, direct function calls, checked
-casts, contracts, loops and bounded call depth. `Option` and `Result` with scalar payloads
-support construction, copies, calls and matching. Nested tags, `?` propagation,
-allocation, pointer operations, other aggregates, floating point, indirect calls,
-workers and tasks are outside this profile. Unsupported operations in
-unused concrete functions also cause rejection. The wider language profile
-remains available through the stage-zero driver.
+fixed scalar arrays, records with scalar fields, byte slices and views,
+direct calls, checked casts, contracts, loops and bounded call depth.
+`Option` and `Result` accept scalar or flat record payloads, including
+record errors. They support construction, copies, calls, matching and
+`?` propagation. Nested tags, array payloads, aggregate fields, arrays
+of records, allocation, pointer operations, floating point, indirect
+calls, workers and tasks remain outside this profile. Unsupported
+operations in unused concrete functions also cause rejection. The wider
+language profile remains available through the stage-zero driver.
+
+Reading or writing a field charges the base address and field offset.
+A temporary base also pays for evaluating the complete record.
+A tagged value holds a discriminant and space for its largest payload.
+Each `?` evaluates its operand once and reserves a success slot and
+a separate failure result at the enclosing function's full width.
+The failure path transfers only the tag and error payload, zeroes any
+inactive tail, and runs the enclosing postconditions. The checked frame
+includes one copy of each postcondition per return site, including
+every propagation site, even when LLVM shares their epilogue.
 
 The raw flags above accept one source or a local module bundle. Separate
 sources with a NUL in first-visit depth-first order, root first, without a
@@ -293,8 +305,10 @@ The test extracts the unchanged `crc32` and its three helpers from
 [`std.compress`](../std/compress.c100). Its 256-byte nibble table and
 256-word remainder table exercise packed and full-cell access in one
 loop. The checked frame for `crc32` needs 1,710 cells plus its link on
-both targets. The complete [gunzip entry](seed-transform.md) still
-requires stage zero for record payloads and `?` propagation.
+both targets. The [complete gunzip transform](seed-transform.md)
+uses the same tables, plus checked records and propagation in the
+DEFLATE parser. Both targets run the unchanged entry against stored
+and fixed-Huffman streams, malformed inputs and short buffers.
 
 Run the paired timing check after the correctness suite.
 

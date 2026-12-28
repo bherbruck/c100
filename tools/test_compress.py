@@ -160,7 +160,7 @@ def corpus(tmp):
             yield packet(corrupt, error="Reject")
 
 
-def long_cases(tmp):
+def distance_cases():
     # Select the largest extra-bit spelling for each legal distance code.
     # The last case reads at exactly 32 KiB and expands a 258-byte match.
     for code in range(30):
@@ -172,6 +172,10 @@ def long_cases(tmp):
         wire = member(bits(stream), raw)
         assert gzip.decompress(wire) == raw
         yield packet(wire, len(raw))
+
+
+def long_cases(tmp):
+    yield from distance_cases()
     raw = b"ABC" + b"z"*32765 + b"ABC" + b"z"*255
     yield packet(writer(tmp, raw), len(raw))
     yield packet(writer(tmp, raw), len(raw)-1)
