@@ -97,7 +97,8 @@ The `semantic_checked` and `semantic_reused` fields describe the separate
 checker. For example, a contract can require a fresh check even when
 its function has reusable native code. These counts exclude the runtime,
 entry dispatcher and generation marker. Source comparison and both
-link steps still scale with module size.
+link steps still scale with module size. See the
+[paired measurements](../bench/direct-live-native.md).
 
 ## Tool and process boundary
 
