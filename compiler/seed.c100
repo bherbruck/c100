@@ -10883,7 +10883,9 @@ i32 liveReload(i32 rev) {
         bool guarded = liveRequired();
         if (!liveProject() && !guarded && rev != 0 && liveIdentical()) { liveReject(10004,0,0); }
         save(LEX_NEXT,1);
+        benchStamp(800);
         i32 first = lex(0);
+        benchStamp(801);
         set(VM_FRAME,1024,start(reg(LEX_NEXT)-1));
         if (guarded) { set(CERT_STATE,CERT_EOF,reg(LEX_NEXT)-1); }
         if (!liveProject() && !guarded && liveSimple()) { set(VM_FRAME,LIVE_SIMPLE,1); }
@@ -10891,6 +10893,7 @@ i32 liveReload(i32 rev) {
             if (!liveProject() && !guarded && !native && liveMixed()) { set(VM_FRAME,LIVE_MIXED,1); }
         }
         compile();
+        benchStamp(805);
         // Certificate replay is mandatory before interface comparison
         // and any reuse or emission of native code, even on an exact hit.
         if (guarded) { certFinish(); }
@@ -11086,6 +11089,12 @@ i32 projectWatch() {
 // Only the private two-file interpreter owns this mailbox layout.
 // Cold replies occupy cells 16..23, timings use 32..799. A normal
 // interpreter call writes only its status and three scalar words.
+// Cells 800..805 carry elapsed times from the checking child. Its
+// monotonic origin is inherited from the caller before fork.
+void benchStamp(i32 benchCell) {
+    if (liveMode() && io_lock(23,0,0)==4) { liveSend(benchCell,io_lock(40,1,0)); }
+}
+
 i32 benchRank(i32 n,i32 rank) {
     i32 low=0;
     i32 high=2147483647;
@@ -11124,10 +11133,15 @@ i32 benchSession() {
     i32 reused=0;
     i32 rev=0;
     i32 iteration=0;
+    u64[8] phases=[0,0,0,0,0,0,0,0];
     while (iteration<samples+warm+2) {
         // Cold edited then cold original. Both use revision zero, which
         // forces a complete check and disables compatibility and reuse.
         if (iteration<2) { rev=0; }
+        // A byte-identical reload may finish before scanning. In that
+        // case the entire reload belongs to the publication interval.
+        i32 benchCell=800;
+        while (benchCell<806) { liveSend(benchCell,0); benchCell=benchCell+1; }
         if (io_lock(40,0,0)!=0 || liveReload(rev)!=rev+1) { return 1; }
         rev=rev+1;
         i32 ready=io_lock(40,1,0);
@@ -11154,6 +11168,17 @@ i32 benchSession() {
             liveSend(32+sample,elapsed);
             liveSend(288+sample,ready);
             liveSend(544+sample,saved);
+            i32 previous=0;
+            usize phase=0;
+            while (phase<8) {
+                i32 stamp=elapsed;
+                if (phase<6) { stamp=liveRead(800+cast<i32>(phase)); }
+                if (phase==6) { stamp=ready; }
+                if (stamp<previous) { return 2; }
+                phases[phase]=phases[phase]+cast<u64>(stamp-previous);
+                previous=stamp;
+                phase=phase+1;
+            }
         }
         iteration=iteration+1;
     }
@@ -11184,6 +11209,16 @@ i32 benchSession() {
     /* ,"proof_reused":0},"times_us": */ irText4(8268498410611151148,9034477134491220709,8484728023176515884,954739); benchSeries(32,samples);
     /* ,"ready_us": */ irText2(8484754373866197292,954739); benchSeries(288,samples);
     /* ,"reused": */ irText2(2506701378319847724,58); benchSeries(544,samples);
+    /* ,"phase_totals_us":{ */ irText3(8412609334300381484,2515215308648118895,15802);
+    /* "snapshot": */ irText2(8421629731706485154,7458); irMagnitude(phases[0]);
+    /* ,"lex": */ irText(256287354589484); irMagnitude(phases[1]);
+    /* ,"declarations": */ irText2(7054193264520925484,256286031344884); irMagnitude(phases[2]);
+    /* ,"plan": */ irText(32804436717605164); irMagnitude(phases[3]);
+    /* ,"bodies": */ irText2(2515145279481090348,58); irMagnitude(phases[4]);
+    /* ,"finish": */ irText2(2509014405316448556,58); irMagnitude(phases[5]);
+    /* ,"publish": */ irText2(7559194556877246764,7458); irMagnitude(phases[6]);
+    /* ,"execute": */ irText2(7343637192848789804,7458); irMagnitude(phases[7]);
+    irByte(125);
     irByte(125); irByte(10);
     return io_finish();
 }
@@ -35709,12 +35744,15 @@ void compile() {
         irPrelude();
     }
     constants();
+    benchStamp(802);
     if (liveMode() && !liveProject()) { livePlan(); }
+    benchStamp(803);
     visitModules(Phase.Calls);
     instantiate();
     save(ACCURACY_HEAD,0);
     set(PATH_BYTES, FILE_TYPES, reg(TYPE_COUNT));
     visitModules(Phase.Bodies);
+    benchStamp(804);
     // Specialized copies are private. A command can only address root declarations.
     if (interpreting()) { set(VM_FRAME,1025,1); }
     instanceBodies();
