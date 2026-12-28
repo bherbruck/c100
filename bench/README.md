@@ -145,3 +145,26 @@ the new revision took longer at the median, including an extra call,
 worker startup, status polling and input comparisons. Tail latencies
 vary with scheduling. This measures a live interpreter session with a
 single client. It excludes native compilation.
+
+## Watching the compiler source
+
+The foreground file watcher loads even a single file through the project
+resolver. Building its declaration index once per check removed repeated
+linear name lookups. Both versions still checked all 1,600 functions and
+returned the expected result after every edit.
+
+On a shared Linux x86-64 host, the median time from replacing the file
+to receiving the changed result fell from 3,292 ms to 704 ms (4.68×).
+These are wall times including filesystem notification, full checking
+and execution. Other builds were active. See the [seven paired observations
+and binary hashes](watch-compiler.json). The harness drops one warmup
+pair, then alternates the bound in `digit` between 48 and 49. It shuffles
+the order of the two independent watchers on each round.
+
+Build direct distributions at `450727f` and `9f3a091` using the same
+LLVM and linker. The source input is identical in both revisions' runs.
+
+```sh
+git show 450727f:compiler/seed.c100 >build/watch.c100
+python3 bench/watch-compiler.py /before/bin/c100 /after/bin/c100 build/watch.c100
+```

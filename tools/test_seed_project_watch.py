@@ -27,7 +27,7 @@ def put(path, value):
 
 
 @contextmanager
-def watch(tool, root, *args, log=None, file=False):
+def watch(tool, root, *args, log=None, file=False, timeout=8):
     target = [root] if file else ["--project", str(root) + "//"]
     command = [tool, "watch", *target, *args]
     if log:
@@ -37,7 +37,7 @@ def watch(tool, root, *args, log=None, file=False):
             command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err,
             cwd=root.parent, env=OFFLINE, bufsize=0, start_new_session=True) as proc:
         def event(revision, ok=True, **want):
-            data = proc.stdout.readline() if select.select([proc.stdout], [], [], 8)[0] else b""
+            data = proc.stdout.readline() if select.select([proc.stdout], [], [], timeout)[0] else b""
             if not data:
                 err.seek(0)
                 raise AssertionError((args, proc.poll(), err.read()[-500:]))

@@ -156,6 +156,8 @@
 - bench/transform.py
 - bench/validation-frame.json
 - bench/validation-staging.json
+- bench/watch-compiler.json
+- bench/watch-compiler.py
 - bootstrap/README.md
 - bootstrap/accept.c
 - bootstrap/bench.c
