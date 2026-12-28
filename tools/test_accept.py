@@ -388,21 +388,12 @@ def native_project(root, env):
     assert one.stdout.splitlines() == [
         *report.stdout.splitlines()[-5:-1], "Ran 2 project tests on 1 stage (4 results), 0 failures"
     ], one
-    # Every stage must reject a stale dependency. A mismatching seed
-    # snapshot cannot become a successful build under a matching lock.
+    # Every stage must reject a stale dependency.
     dep.write_text(dep.read_text() + "\n")
     stale = invoke(root, env, *all_stages, status=1,
                    summary="Ran 2 project tests on 4 stages (16 results), 8 failures")
     assert stale.stderr.count("E0304") == 8 and stale.stderr.count("source rejected") == 8, stale
     dep.write_text(dep.read_text().rstrip())
-    inputs = a.read_bytes() + b"\0" + dep.read_bytes() + b"\0"
-    compare = [root / "build/c100", "check", a, "--root", project, "--locked",
-               locks / (a.name + ".lock"), "--test-inputs"]
-    for stream in (inputs, inputs + b"x", inputs[:-1], inputs.replace(b"0", b"1")):
-        result = subprocess.run(compare, input=stream, env=env, capture_output=True, timeout=10)
-        assert result.returncode == (0 if stream == inputs else 1), result
-        if stream != inputs:
-            assert b"E0304" in result.stderr, result
 
     # Every failure must have the same cause on all native backends and
     # the interpreter. Failures at O0 must not prevent the O2 attempt.

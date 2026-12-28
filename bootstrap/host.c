@@ -2,6 +2,7 @@
  * parser, symbol lookup, language checks or code generation live here. */
 #define _XOPEN_SOURCE 700
 #include "../runtime/host.h"
+#include "lock_stream.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <spawn.h>
@@ -13,7 +14,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { BUILD, CHECK, TOKENS, EMIT_C };
+enum { BUILD, CHECK_ONLY, TOKENS, EMIT_C, WRITE_LOCK };
 enum { MAX_BYTES = 2 * 1024 * 1024, MAX_ITEMS = 262144, BANKS = 12,
        PATH_BANK = 9, MAX_PATH = 4096, MAX_SOURCES = 1024 };
 typedef struct {
@@ -21,8 +22,8 @@ typedef struct {
     size_t base, size;
     dev_t device;
     ino_t inode;
-} Source;
-static Source files[MAX_SOURCES];
+} SeedSource;
+static SeedSource files[MAX_SOURCES];
 static size_t count, length;
 static char *root, *lock;
 static int root_fd = -1, install_fd = -1;
@@ -34,6 +35,8 @@ static int cells[BANKS][MAX_ITEMS];
 static char *input, *output, *bridge, *opt = "-O0";
 static int mode, json, print_result;
 static FILE *stream;
+static LockStream pin;
+static int lock_started, lock_complete_ok;
 extern char **environ;
 
 static void fail(const char *msg) {
@@ -42,19 +45,21 @@ static void fail(const char *msg) {
 }
 
 void c100_host_init(int argc, char **argv) {
-    if (argc < 3) fail("expected check, build, tokens or emit-c followed by a file");
-    if (!strcmp(argv[1], "check")) mode = CHECK;
+    if (argc < 3) fail("expected check, build, lock, tokens or emit-c followed by a file");
+    if (!strcmp(argv[1], "check")) mode = CHECK_ONLY;
+    else if (!strcmp(argv[1], "lock")) mode = WRITE_LOCK;
     else if (!strcmp(argv[1], "tokens")) mode = TOKENS;
     else if (!strcmp(argv[1], "emit-c")) mode = EMIT_C;
     else if (strcmp(argv[1], "build")) fail("unrecognized command");
     input = argv[2];
     for (int i = 3; i < argc; ++i) {
         if (!strcmp(argv[i], "--root") && i + 1 < argc && !root && *argv[i+1]) root = argv[++i];
-        else if (!strcmp(argv[i], "--json") && mode == CHECK) json = 1;
+        else if (!strcmp(argv[i], "--json") && mode == CHECK_ONLY) json = 1;
         else if (!strcmp(argv[i], "--print-result") && !print_result && mode == BUILD) print_result = 1;
-        else if (!strcmp(argv[i], "--locked") && !lock && mode == BUILD && i+1<argc && *argv[i+1])
-            lock = argv[++i];
-        else if (!strcmp(argv[i], "-o") && mode == BUILD && !output && i + 1 < argc) output = argv[++i];
+        else if (!strcmp(argv[i], "--locked") && !lock && mode != TOKENS && mode != WRITE_LOCK &&
+                 i + 1 < argc && *argv[i+1]) lock = argv[++i];
+        else if (!strcmp(argv[i], "-o") && (mode == BUILD || mode == WRITE_LOCK) &&
+                 !output && i + 1 < argc) output = argv[++i];
         else if (!strcmp(argv[i], "--host") && i + 1 < argc && !bridge && mode != TOKENS) {
             bridge = argv[++i];
             if (strcmp(bridge, "bootstrap/host.c")) fail("expected --host bootstrap/host.c");
@@ -65,7 +70,8 @@ void c100_host_init(int argc, char **argv) {
             else fail("expected --opt 0 or --opt 2");
         } else fail("invalid option");
     }
-    if ((bridge && print_result) || (lock && !print_result)) fail("invalid test build options");
+    if (bridge && (print_result || lock || mode == WRITE_LOCK)) fail("invalid host options");
+    if (mode == WRITE_LOCK && (!output || !*output)) fail("lock requires -o PATH");
     if (mode == BUILD && (!output || !*output)) fail("build requires -o PATH");
     /* Linux /proc resolves the running image, including symlink launches.
      * Bootstrap's explicit host build runs from the trusted checkout while
@@ -80,7 +86,8 @@ void c100_host_init(int argc, char **argv) {
         if (snprintf(header, sizeof header, "%s/compiler/seed_rt.h", bridge ? "." : install)
             >= (int)sizeof header) fail("installation path too long");
         struct stat src, dest;
-        const char *sources[] = {input, header, "runtime/host.h", bridge ? bridge : lock, NULL};
+        const char *sources[] = {input, header, "runtime/host.h", bridge ? bridge : lock,
+                                 bridge ? "bootstrap/lock_stream.h" : NULL, NULL};
         if (!stat(output, &dest)) {
             for (size_t i = 0; sources[i]; ++i)
                 if (!stat(sources[i], &src) && src.st_ino == dest.st_ino && src.st_dev == dest.st_dev)
@@ -100,7 +107,7 @@ void c100_host_init(int argc, char **argv) {
     int bad = ferror(src);
     if (fclose(src) || bad) fail("read failed");
     if (length > MAX_BYTES) fail("source exceeds 2 MiB");
-    files[count++] = (Source){input, 0, length, meta.st_dev, meta.st_ino};
+    files[count++] = (SeedSource){input, 0, length, meta.st_dev, meta.st_ino};
     if (mode == BUILD || mode == EMIT_C) {
         stream = tmpfile();
         if (!stream) fail(strerror(errno));
@@ -151,6 +158,7 @@ static int same_path(const char *a, const char *b) {
 }
 
 int io_load(int offset, int bytes) {
+    if (lock_started) fail("cannot import after locking");
     /* A negative-one offset checks that an explicit std.* root names its
      * actual installed file. Never append a second copy to the revision. */
     int verify_root = offset == -1;
@@ -215,7 +223,7 @@ int io_load(int offset, int bytes) {
         free(display);
         fail(size > remaining ? "combined sources exceed 2 MiB" : "import read failed");
     }
-    files[count++] = (Source){display, base, size, meta.st_dev, meta.st_ino};
+    files[count++] = (SeedSource){display, base, size, meta.st_dev, meta.st_ino};
     length = base + size;
     return (int)base;
 }
@@ -244,7 +252,7 @@ int io_number(int value) {
 static void report(int code, int start, int end) {
     const char *path = input;
     for (size_t i = 0; i < count; ++i) {
-        const Source *f = &files[i];
+        const SeedSource *f = &files[i];
         if (start >= (int)f->base && end >= start && end <= (int)(f->base + f->size)) {
             path = f->path;
             start -= (int)f->base;
@@ -255,14 +263,14 @@ static void report(int code, int start, int end) {
     if (json) {
         uint64_t revision = UINT64_C(14695981039346656037);
         for (size_t k = 0; k < count; ++k) {
-            const Source *f = &files[k];
+            const SeedSource *f = &files[k];
             for (size_t i = 0; i < f->size; ++i)
                 revision = (revision ^ data[f->base + i]) * UINT64_C(1099511628211);
             revision = (revision ^ UINT64_C(255)) * UINT64_C(1099511628211);
         }
         printf("{\"schema\":1,\"revision\":\"r%016llx\",\"ok\":%s,\"diagnostics\":[",
                (unsigned long long)revision, code ? "false" : "true");
-        if (code) {
+        if (code > 0) {
             printf("{\"code\":\"E%04d\",\"severity\":\"error\",\"file\":\"", code);
             for (const unsigned char *s = (const unsigned char *)path; *s; ++s) {
                 if (*s < 32) printf("\\u%04x", *s);
@@ -271,11 +279,14 @@ static void report(int code, int start, int end) {
                     putchar(*s);
                 }
             }
-            printf("\",\"start\":%d,\"end\":%d,\"message\":\"Seed profile error E%04d\"}",
-                   start, end, code);
+            printf("\",\"start\":%d,\"end\":%d,\"message\":\"", start, end);
+            if (code == 304) fputs(LOCK_DIAGNOSTIC, stdout);
+            else printf("Seed profile error E%04d", code);
+            fputs("\"}", stdout);
         }
         puts("]}");
-    } else if (code) fprintf(stderr, "%s:%d-%d: E%04d\n", path, start, end, code);
+    } else if (code == 304) fprintf(stderr, "%s:0-0: E0304 %s\n", path, LOCK_DIAGNOSTIC);
+    else if (code) fprintf(stderr, "%s:%d-%d: E%04d\n", path, start, end, code);
 }
 
 int io_error(int code, int start, int end) {
@@ -283,38 +294,87 @@ int io_error(int code, int start, int end) {
     exit(1);
 }
 
-/* The seed and the installed stage-zero lock checker both discover
- * modules in depth-first order. Give the checker exactly the buffers used
- * for code generation, including the root and all NUL separators. It
- * verifies the import lock and compares every byte before Clang runs. */
-static int verify_inputs(void) {
-    char driver[MAX_PATH];
-    if (snprintf(driver,sizeof driver,"%s/build/c100",install)>=(int)sizeof driver)
-        fail("installation path too long");
-    char *args[]={driver,"check",input,"--root",root,"--locked",lock,"--test-inputs",NULL};
-    FILE *snapshot=tmpfile();
-    if (!snapshot || fwrite(data,1,length+1,snapshot)!=length+1 || fseek(snapshot,0,SEEK_SET))
-        fail("cannot prepare test inputs");
-    posix_spawn_file_actions_t actions;
-    pid_t pid;
-    int err=posix_spawn_file_actions_init(&actions);
-    if (!err) {
-        err=posix_spawn_file_actions_adddup2(&actions,fileno(snapshot),STDIN_FILENO);
-        if (!err) err=posix_spawn(&pid,driver,&actions,NULL,args,environ);
-        posix_spawn_file_actions_destroy(&actions);
+static void lock_failure(void) {
+    /* The check JSON envelope distinguishes tool failure (no source
+     * diagnostic) from a stale graph (E0304). */
+    if (json) report(-1, 0, 0);
+    fprintf(stderr, "c100: cannot %s dependency lock %s\n",
+            lock ? "verify" : "publish", lock ? lock : output);
+    exit(2);
+}
+
+/* The seed supplies the record order, names, edges, lengths and raw source
+ * spans from this revision. Never reopen a module or interpret lock bytes. */
+int io_lock(int action, int begin, int end) {
+    if (action == 0 && !lock_started) {
+        if (!lock && mode != WRITE_LOCK) return 0;
+        lock_started = 1;
+        if (lock) {
+            if (!lock_open(&pin, lock)) lock_failure();
+        } else {
+            pin.writing = true;
+            pin.file = tmpfile();
+            if (!pin.file) lock_failure();
+        }
+        if (!lock_header(&pin, NULL)) lock_failure();
+        return 1;
     }
-    int status;
-    pid_t done=-1;
-    if (!err) do done=waitpid(pid,&status,0); while (done<0 && errno==EINTR);
-    if (fclose(snapshot) || done<0 || !WIFEXITED(status) || WEXITSTATUS(status)>1)
-        fail("cannot verify locked test inputs");
-    return WEXITSTATUS(status);
+    if (!pin.file || lock_complete_ok) fail("invalid lock state");
+    if (action == 1 && begin >= 0 && begin <= end && (size_t)end <= length) {
+        if (!lock_transfer(&pin, (const char *)data + begin, (size_t)(end - begin))) lock_failure();
+    } else if (action == 2 && (unsigned)begin <= 255 && end == 0) {
+        char byte = (char)begin;
+        if (!lock_transfer(&pin, &byte, 1)) lock_failure();
+    } else if (action == 3) {
+        if (lock) {
+            int status = lock_complete(&pin);
+            if (status == 2) lock_failure();
+            if (status) return 1;
+        } else if (fflush(pin.file) || fseek(pin.file, 0, SEEK_SET)) lock_failure();
+        lock_complete_ok = 1;
+    } else fail("invalid lock operation");
+    return 0;
+}
+
+/* Publish only after the complete program has passed semantic checks. */
+static void publish_lock(void) {
+    static const char suffix[] = ".tmp.XXXXXX";
+    char *tmp = malloc(strlen(output) + sizeof suffix);
+    if (!tmp) fail("out of memory");
+    strcat(strcpy(tmp, output), suffix);
+    int fd = mkstemp(tmp);
+    if (fd < 0) { free(tmp); lock_failure(); }
+    FILE *out = fdopen(fd, "wb");
+    int ok = 0;
+    if (out) {
+        char bytes[8192];
+        size_t n;
+        while ((n = fread(bytes, 1, sizeof bytes, pin.file)))
+            if (fwrite(bytes, 1, n, out) != n) break;
+        ok = !n && !ferror(pin.file) && !fflush(out) && !fsync(fd);
+        if (fclose(out)) ok = 0;
+    } else close(fd);
+    if (fclose(pin.file)) ok = 0;
+    struct stat dest, src;
+    if (lstat(output, &dest)) {
+        if (errno != ENOENT) ok = 0;
+    } else if (ok) {
+        ok = S_ISREG(dest.st_mode);
+        for (size_t i = 0; ok && i < count; ++i)
+            if (stat(files[i].path, &src) ||
+                (src.st_dev == dest.st_dev && src.st_ino == dest.st_ino)) ok = 0;
+    }
+    if (!ok || rename(tmp, output)) {
+        unlink(tmp);
+        free(tmp);
+        lock_failure();
+    }
+    free(tmp);
 }
 
 /* stdin is the unpublished translation unit. An absolute temporary output
  * in the destination directory avoids Clang option or response-file parsing. */
-static int compile(void) {
-    if (lock && verify_inputs()) return 1;
+static int compile_native(void) {
     char *cc = getenv("C100_CLANG");
     if (!cc || !*cc) cc = "clang";
     /* Clang turns -include into a quoted directive. Pass a pinned descriptor
@@ -383,11 +443,13 @@ static int compile(void) {
 }
 
 int io_finish(void) {
-    if (mode == CHECK) report(0, 0, 0);
+    if ((lock || mode == WRITE_LOCK) && !lock_complete_ok) lock_failure();
+    if (mode == WRITE_LOCK) publish_lock();
+    if (mode == CHECK_ONLY) report(0, 0, 0);
     if (stream && fflush(stream)) fail("write failed");
     if (mode == BUILD || mode == EMIT_C) {
         if (fseek(stream, 0, SEEK_SET)) fail("seek failed");
-        if (mode == BUILD) return compile();
+        if (mode == BUILD) return compile_native();
         int c;
         while ((c = getc(stream)) != EOF) putchar(c);
         if (ferror(stream)) fail("read failed");

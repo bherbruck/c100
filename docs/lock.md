@@ -73,11 +73,39 @@ read the configured lock again on reload. A rejected candidate leaves the
 previous generation active. The lock does not select a build profile,
 fetch missing dependencies, pin host tools or replace the
 [native artifact key](build-cache.md). Arbitrary `--host` builds are
-excluded. The self-hosted stages and editor overlays do not enforce locks.
+excluded. Editor overlays do not enforce locks.
 
 Run `python3 tools/test_lock.py build/c100` to exercise relocation,
 conflicting and malformed inputs, concurrent refreshes, cached builds,
 watch recovery and both interpreted and native live sessions.
+
+## Self-hosted stages
+
+After bootstrap, stages 1–3 can create and verify locks without the
+stage-zero executable or its tool sources. For example, run these commands
+from the installation directory.
+
+```sh
+build/stage1 lock examples/project/main.c100 -o build/project.lock
+build/stage2 check examples/project/main.c100 --locked build/project.lock --json
+build/stage3 build examples/project/main.c100 --locked build/project.lock -o build/project
+```
+
+For the [self-hosted profile](../compiler/README.md), use `lock FILE -o PATH`
+or pass `--locked PATH` to `check`, `build` or `emit-c`. All accept `--root DIR`.
+The seed supports only the host target. Neither `--host` nor `tokens`
+accepts a lock. The [C100 compiler](../compiler/seed.c100) visits the
+resolved module token ranges in discovery order. It emits names, edges
+and byte counts to the [same bounded stream](../bootstrap/lock_stream.h)
+as stage zero. A lock written by any stage works with every other stage
+for programs in their common profile. The seed resolves imports before
+comparing the stream and checks declarations and bodies afterward. A
+stale lock can therefore precede a body syntax diagnostic. It publishes
+new locks only after checking the whole program.
+
+Run `python3 tools/test_seed_lock.py` after bootstrap to compare exact
+bytes, diagnostics and native builds in a relocated installation with
+no stage-zero driver.
 
 ## Freestanding target identity
 

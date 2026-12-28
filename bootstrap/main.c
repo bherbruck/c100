@@ -294,30 +294,6 @@ static int usage(FILE *stream) {
     return 2;
 }
 
-/* A locked seed test build passes its complete source buffers on stdin
- * in first-discovery order. Successful C100 sources contain no NUL bytes.
- * Compare the checked graph directly, never parse input-supplied sizes. */
-static int match_inputs(Context *c) {
-    char bytes[8192];
-    for (Module *m=c->modules; m; m=m->next) {
-        Source *src=m->source;
-        size_t offset=0;
-        while (offset<src->length) {
-            size_t n=src->length-offset;
-            if (n>sizeof bytes) n=sizeof bytes;
-            if (fread(bytes,1,n,stdin)!=n || memcmp(bytes,src->data+offset,n)) goto mismatch;
-            offset+=n;
-        }
-        if (fgetc(stdin)!=0) goto mismatch;
-    }
-    if (fgetc(stdin)==EOF && !ferror(stdin)) return 0;
-mismatch:
-    if (ferror(stdin)) return 2;
-    diagnose(c,(Span){c->modules->source,0,0},"E0304","Seed inputs differ from checked project sources");
-    print_diagnostics(c,false);
-    return 1;
-}
-
 static int stage_number(const char *arg) {
     if (EQS(arg,"all")) return ACCEPT_ALL;
     return strlen(arg)==1 && *arg>='0' && *arg<='3' ? *arg-'0' : -1;
@@ -400,7 +376,7 @@ static int driver(Context *c, int argc, char **argv) {
         certify=argv[3];
         evidence=argv[4];
     }
-    bool print_result = false, test_inputs = false;
+    bool print_result = false;
     bool locking = EQS(cmd,"lock");
     bool profile = locking || build || EQS(cmd,"check");
     if (!replay && !locking && !EQS(cmd,"doc") && !serving && !watching && !build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
@@ -432,7 +408,6 @@ static int driver(Context *c, int argc, char **argv) {
         char *arg = argv[i];
         if ((proof || replay || EQS(cmd,"check") || EQS(cmd,"doc")) && EQS(arg,"--json")) o.json = true;
         else if ((run || build) && EQS(arg,"--print-result") && !print_result) print_result = true;
-        else if (EQS(cmd,"check") && EQS(arg,"--test-inputs") && !test_inputs) test_inputs = true;
         else if (EQS(arg,"--root") && i+1<argc && !o.root) o.root = argv[++i];
         else if (!locking && !EQS(cmd,"tokens") && EQS(arg,"--locked") && !o.locked &&
                  i+1<argc && *argv[i+1]) o.locked = argv[++i];
@@ -547,7 +522,6 @@ static int driver(Context *c, int argc, char **argv) {
     if (build && (!o.output || !*o.output || (o.shared && o.host) || (o.core && (o.host || o.shared)) ||
                   (!EQS(o.opt,"0") && !EQS(o.opt,"2")))) return usage(stderr);
     if (print_result && (async || o.shared || o.host || o.cache_dir || o.core)) return usage(stderr);
-    if (test_inputs && (!o.locked || o.json || o.core)) return usage(stderr);
     if (use_stdin && file_input) return usage(stderr);
     if ((use_stdin || file_input) && (!async || trace || hex)) return usage(stderr);
     if ((!async && (trace || hex)) || (!trace && configured)) return usage(stderr);
@@ -590,7 +564,6 @@ static int driver(Context *c, int argc, char **argv) {
             if (finite) return exhaustive(c,find_function(c,finite),strict,o.timeout,o.json);
             if (EQS(cmd,"doc")) return document_module(c->modules);
             if (EQS(cmd,"index")) { index_module(c); return 0; }
-            if (test_inputs) return match_inputs(c);
             if (build) {
                 p->print_result=print_result;
                 return native(c, p, &o);

@@ -26,9 +26,10 @@ All bridge arguments and return values are signed 32-bit integers passed by valu
 
 | C100 signature | Behavior of the supplied adapter |
 | --- | --- |
-| `i32 io_mode()` | 0 for build, 1 for check, 2 for tokens, 3 for emit-c |
+| `i32 io_mode()` | 0 for build, 1 for check, 2 for tokens, 3 for emit-c, 4 for lock |
 | `i32 io_host()` | 1 when the seed was asked to link its host, otherwise 0 |
 | `i32 io_load(i32 offset, i32 count)` | Loads one project input using path bytes in bank 9 and returns its starting byte offset, or a negative diagnostic number |
+| `i32 io_lock(i32 action, i32 begin, i32 end)` | Starts, transfers bytes to or finishes the bounded [lock stream](lock.md) |
 | `i32 io_read(i32 offset)` | Returns one input byte as 0–255, or −1 at file boundaries and outside the loaded sources |
 | `i32 io_get(i32 bank, i32 index)` | Reads a checked host-owned integer cell |
 | `i32 io_set(i32 bank, i32 index, i32 value)` | Updates a checked cell and returns zero |
@@ -38,6 +39,13 @@ All bridge arguments and return values are signed 32-bit integers passed by valu
 | `i32 io_finish()` | Finalizes output and returns a command status |
 
 Stage zero checks the C100 signature before invoking Clang and includes the ABI header while compiling the supplied C file. An invalid C100 signature is a source rejection. An incompatible C definition or link failure is a tool failure. These checks cannot enforce the behavior of a dishonest host. The provided [adapter](../bootstrap/host.c) owns its buffers for the process lifetime and bounds its indexing. A private runtime trap leaves the host through the runtime's execution boundary. Host implementations must not unwind through C100, retain C100 addresses or invoke C100 callbacks.
+
+For `io_lock`, action 0 returns zero when locking is disabled or starts
+the stream with its configuration header and returns one. Once started,
+the adapter rejects further imports. Action 1 transfers source bytes in
+`[begin,end)`. Action 2 transfers one byte in `begin` with `end` set to zero.
+Action 3 finishes and returns one on mismatch, zero otherwise. I/O errors
+exit with status 2. Only `io_finish` publishes the completed lock.
 
 ## Project source loading
 

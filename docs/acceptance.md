@@ -112,15 +112,12 @@ Traps retain exit 101 and their diagnostic on stderr. Ordinary builds
 keep the usual eight-bit exit status. The test entry point cannot be used
 with host, cached, shared, asynchronous-entry or freestanding builds.
 
-For a locked project test, stage zero checks the lock on its own source
-buffers as usual. A seed test build also requires the installed
-`build/c100` driver. Before calling Clang, the seed passes its in-memory
-sources, including the entry and installed modules, to the driver's lock
-checker through a private temporary file. The checker compares every byte
-and file boundary in first-discovery order against its own resolved inputs.
-A mismatch reports E0304 and prevents the build. This check applies to
-each individual build. Keep the checkout stable across the matrix.
-Ordinary seed builds still lack standalone lock checking.
+Each selected stage checks the [lock](lock.md) against its own in-memory
+source buffers before invoking Clang. Stages 1–3 perform this check
+directly, without passing source bytes to the stage-zero driver. A mismatch
+reports E0304 and prevents the build. Keep the checkout stable across the
+matrix. Each build reads its own snapshot and the lock allows edits to
+the test entry body. The test coordinator still runs in stage zero.
 
 After bootstrap, run `python3 tools/test_accept.py build/c100 --stages`
 to compare native results and diagnostics with the interpreter in a

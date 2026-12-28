@@ -413,8 +413,9 @@ import numbers.step;
 i32 main() { return step.next(40) + step.UNIT; }
 ```
 
-    build/stage2 check app.c100 --root project --json
-    build/stage2 build app.c100 --root project --opt 2 -o build/example
+    build/stage2 lock app.c100 --root project -o build/example.lock
+    build/stage2 check app.c100 --root project --locked build/example.lock --json
+    build/stage2 build app.c100 --root project --locked build/example.lock --opt 2 -o build/example
     build/example
     echo $?
 
@@ -782,6 +783,6 @@ and library-only builds are outside this profile.
 
 ## Host boundary
 
-The [host bridge](../bootstrap/host.c) supplies checked buffer indices, source bytes, output, process arguments and Clang invocation through the [host ABI](../docs/ffi.md). Its ten i32 functions replace matching stubs only for an explicit host build. Stages 1–3 require the exact path bootstrap/host.c and literal-return stubs. Ordinary builds never substitute host implementations. Avoid enabling host mode for untrusted inputs.
+The [host bridge](../bootstrap/host.c) supplies checked buffer indices, source bytes, output, process arguments and Clang invocation through the [host ABI](../docs/ffi.md). Its i32 functions replace matching stubs only for an explicit host build. Stages 1–3 require the exact path bootstrap/host.c and literal-return stubs. Ordinary builds never substitute host implementations. Avoid enabling host mode for untrusted inputs.
 
 The generated C references the runtime header in this directory. Rebuild all stages with `build/c100 bootstrap` after changing the header or seed source. Run bootstrap from the repository root. For ordinary builds the compiler passes the installed header to Clang through an open file descriptor under `/proc/self/fd`. Finished ordinary executables use the system C runtime and can run independently of the source tree.

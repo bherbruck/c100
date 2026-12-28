@@ -6,6 +6,7 @@ i32 io_mode() { return 0; }
 i32 io_host() { return 0; }
 i32 io_read(i32 offset) { return -1; }
 i32 io_load(i32 offset, i32 count) { return -1; }
+i32 io_lock(i32 action, i32 begin, i32 end) { return 0; }
 i32 io_get(i32 bank, i32 index) { return 0; }
 i32 io_set(i32 bank, i32 index, i32 value) { return 0; }
 i32 io_write(i32 ch) { return 0; }
@@ -496,6 +497,7 @@ i32 external(i32 t) {
 i32 hostArity(i32 t) {
     if (longWord(t, /* io_mode */ 105111095, 109111100, 101000000) == 1) { return 0; }
     if (longWord(t, /* io_host */ 105111095, 104111115, 116000000) == 1) { return 0; }
+    if (longWord(t, /* io_lock */ 105111095, 108111099, 107000000) == 1) { return 3; }
     if (longWord(t, /* io_load */ 105111095, 108111097, 100000000) == 1) { return 2; }
     if (longWord(t, /* io_read */ 105111095, 114101097, 100000000) == 1) { return 1; }
     if (word(t, /* io_get */ 105111095, 103101116) == 1) { return 2; }
@@ -5172,6 +5174,51 @@ i32 loadPath(ModulePath path, bool verifyRoot) {
     return io_load(0, n + 5);
 }
 
+// Emit the same canonical records as tools/lock.c100. Module and import
+// clauses have already been validated. Copy just their name tokens so
+// whitespace and comments between components do not enter a name.
+void lockByte(i32 byte) {
+    i32 ignored = io_lock(2, byte, 0);
+}
+
+void lockLength(i32 size) {
+    if (size >= 10) { lockLength(size / 10); }
+    lockByte(48 + size % 10);
+}
+
+i32 lockName(i32 t) {
+    while (kind(t) != 59) {
+        i32 ignored = io_lock(1, start(t), finish(t));
+        t = t + 1;
+    }
+    lockByte(10);
+    return t + 1;
+}
+
+// Each newly discovered file gets a contiguous range ending with its
+// own EOF. The token ranges are in DFS order even for shared imports.
+void projectLock() {
+    if (io_lock(0, 0, 0) == 0) { return; }
+    i32 m = 1;
+    while (m < reg(LEX_NEXT)) {
+        i32 t = lockName(m + 1);
+        while (kind(t) == IMPORT) {
+            lockByte(43);
+            t = lockName(t + 1);
+        }
+        while (kind(t) != 0) { t = t + 1; }
+        if (m != 1) {
+            i32 base = io_get(VALUE, m);
+            lockLength(finish(t) - base);
+            lockByte(10);
+            i32 ignored = io_lock(1, base, finish(t));
+        }
+        lockByte(10);
+        m = t + 1;
+    }
+    if (io_lock(3, 0, 0) != 0) { fail(304, 0, 0); }
+}
+
 // The module keyword anchors the module list, its own namespace, source
 // base, first declaration and DFS completion flag. An edge to an unfinished
 // module closes a cycle. An edge to a finished module reuses its symbols.
@@ -5974,6 +6021,7 @@ void visitModules(Phase phase) {
 void compile() {
     save(CONVERSIONS, CONV_BASE);
     resolveModule(1, 0, ModulePath{first: 0, last: 0}, 0);
+    projectLock();
     // Resolve every signature before any body, including recursive calls.
     const Phase[8] passes = [
         Phase.Types, Phase.Layouts, Phase.Aliases, Phase.Definitions,
@@ -5984,7 +6032,7 @@ void compile() {
         visitModules(passes[i]);
         i = i + 1;
     }
-    if (reg(ENTRY) == 0 && io_mode() != 1) { fail(301, 0, 0); }
+    if (reg(ENTRY) == 0 && io_mode() != 1 && io_mode() != 4) { fail(301, 0, 0); }
     instantiate();
     visitModules(Phase.Bodies);
     instanceBodies();

@@ -35,6 +35,11 @@ with tempfile.TemporaryDirectory(prefix="seed checks ", dir=ROOT/"build") as tmp
     (work/"main.c100").write_text("module app;import values;i32 main(){return values.X;}")
     run(compiler, "build", "main.c100", "-o", "values.c100", cwd=work, expected=2)
     assert module.read_text() == "module values; pub const i32 X=42;"
+    run(compiler, "lock", "main.c100", "-o", "project.lock", cwd=work)
+    run(compiler, "check", "main.c100", "--locked", "project.lock", cwd=work)
+    module.write_text(module.read_text() + " ")
+    bad = run(compiler, "check", "main.c100", "--json", "--locked", "project.lock", cwd=work, expected=1)
+    assert json.loads(bad)["diagnostics"][0]["code"] == "E0304"
     module.write_bytes(b"module values;\xff")
     bad = run(compiler, "check", "main.c100", "--json", cwd=work, expected=1)
     assert json.loads(bad)["diagnostics"][0]["code"]=="E0001"
