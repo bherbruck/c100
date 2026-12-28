@@ -405,6 +405,33 @@ def guarded_replay(stream):
             proc.stdin.flush()
             assert proc.wait(timeout=5) == 0 and not proc.stderr.read()
 
+        # An old proof still predicts the same byte and ordinal after an
+        # unused member rename. The exact enum premise must block reload.
+        app = (b"module mapped;enum Fault{Invalid,Other};"
+               b"Result<u8,Fault> read(u8 x){if(x<10){return Ok(x+48);}return Err(Fault.Invalid);}"
+               b"i32 revision(){return 1;}")
+        src.write_bytes(app)
+        proof.write_bytes(run(tmp, stream, "--certify", "read", data=app))
+        with subprocess.Popen([stream, "--live", src, "--require-cert", "read", proof],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env={"PATH": ""}) as proc:
+            assert request()["revision"] == 1
+            changed = app.replace(b"Other", b"Changed").replace(b"return 1;", b"return 2;")
+            src.write_bytes(changed)
+            assert request("reload 1")["diagnostics"][0]["code"] == "E0700"
+            assert request("call revision")["value"] == 1
+            proof.write_bytes(run(tmp, stream, "--certify", "read", data=changed))
+            assert request("reload 1")["error"] == "incompatible interface"
+            assert request("call revision")["value"] == 1
+            changed = changed.replace(b"Changed", b"Other").replace(b"Fault.Invalid", b"Fault.Other")
+            src.write_bytes(changed)
+            proof.write_bytes(run(tmp, stream, "--certify", "read", data=changed))
+            assert request("reload 1")["revision"] == 2
+            assert request("call revision")["value"] == 2
+            proc.stdin.write(b"quit\n")
+            proc.stdin.flush()
+            assert proc.wait(timeout=5) == 0 and not proc.stderr.read()
+
 
 def interval_fn(name, expression):
     return (f"#pure u32 {name}(u32 x,u32 y)#requires(x<=y)"
@@ -576,12 +603,111 @@ def project_proofs(folder, stream, zero):
     assert command("--replay-proof-project-locked", "test", 1).startswith(b"E0304")
     assert command("--replay-proof-project", "test", 1).startswith(b"E0700")
 
+    # Same enum spelling and ordinal, different defining modules.
+    # A changed but unused error alternative also invalidates the proof.
+    helper.write_bytes(b"module numbers.accuracy; pub enum Reason{Invalid,Missing};")
+    extra.write_bytes(b"module extra; pub enum Reason{Invalid,Missing};")
+    app = (b"module app; import extra; import numbers.accuracy;"
+           b"Result<u8,accuracy.Reason> read(u8 x){if(x==0){return Err(accuracy.Reason.Invalid);}"
+           b"return Ok(x-1);}")
+    src.write_bytes(app)
+    pin.write_bytes(command("--lock-project"))
+    run(folder, zero, "prove", src, "--root", graph, "--certify", "read", "-o", proof, "--json")
+    good = proof.read_bytes()
+    assert command("--certify-project-locked", "read") == good
+    actual = json.loads(command("--replay-proof-project-locked", "read"))
+    assert actual["errorType"] == "numbers.accuracy.Reason"
+    assert actual["errorMembers"] == ["Invalid","Missing"]
+    src.write_bytes(app.replace(b"accuracy.Reason", b"extra.Reason"))
+    assert command("--replay-proof-project", "read", 1).startswith(b"E0700")
+    src.write_bytes(app)
+    helper.write_bytes(helper.read_bytes().replace(b"Missing", b"Unused"))
+    assert command("--replay-proof-project-locked", "read", 1).startswith(b"E0304")
+    assert command("--replay-proof-project", "read", 1).startswith(b"E0700")
+
 
 def window(data, name="test"):
     tests = ["a[s]=="+str(data[0])] + [f"a[s+{j}]=={x}" for j,x in enumerate(data[1:],1)]
     return (f"bool {name}(slice<u8> a,usize s,usize e){{"
             f"if(e>a.len||s>e||e-s!={len(data)}){{return false;}}"
             "return "+" && ".join(tests)+";}").encode()
+
+
+def check_result_maps(issue, replay, interchange):
+    def program(body, names="First,Second,Unused", visibility=""):
+        return (f"module sample;{visibility}enum Fault{{{names}}};"
+                f"Result<u8,Fault> read(u8 x){{{body}}}").encode()
+
+    def exact(data, names, model):
+        artifact = interchange(data, "read")
+        row = json.loads(replay(data, artifact, "read"))
+        assert row["rule"] == "byte-result-map-v1" and artifact.count(b"\ntag ") == 22
+        assert row["errorType"] == "sample.Fault" and row["errorMembers"] == names.split(",")
+        assert row["outputMap"] == "".join(f"{model(x):03x}" for x in range(256))
+        assert row["checked"] == ["byte-coverage", "first-exit", "arithmetic-safe",
+                                  "exact-ok-values", "exact-errors", "termination"]
+        return artifact
+
+    # Err(ordinal 0) and Ok(0) must remain distinct. Cover every tag
+    # bit, payload bits at both extremes, and the unused final bytes.
+    names = ",".join(f"M{i}" for i in range(256))
+    body = ("if(x==0){return Err(Fault.M0);}if(x==255){return Err(Fault.M255);}"
+            "if(x==1){return Ok(0);}if(x==254){return Ok(255);}return Ok(x);")
+    data = program(body, names)
+    proof = exact(data, names, lambda x: {0:256, 1:0, 254:255, 255:511}.get(x,x))
+    assert issue(program(body,names+",M256"),"read",1).startswith(b"E0700")
+    lines = proof.splitlines(keepends=True)
+    base = next(i for i,line in enumerate(lines) if line.startswith(b"tag "))
+    for slot in range(264):
+        i = base + slot//12
+        j = 1 + slot%12//3
+        for mask in ((1, 255, 256) if slot in (0,1,254,255) else (256,)):
+            words = lines[i].split()
+            words[j] = str(int(words[j]) ^ (mask << (9*(slot%3)))).encode()
+            forged = b"".join(lines[:i]+[b" ".join(words)+b"\n"]+lines[i+1:])
+            assert replay(data, forged, "read", 1).startswith(b"E0700")
+
+    body = ("u8 v=x%16;if(v<10){return Ok(v+48);}if(v==12){return Err(Fault.First);}"
+            "if(v<=12){return Ok(255-v);}return Err(Fault.Second);")
+    data = program(body)
+    def model(x):
+        v = x%16
+        if v < 10:
+            return v+48
+        if v == 12:
+            return 256
+        return 255-v if v < 12 else 257
+    proof = exact(data, "First,Second,Unused", model)
+    # Type aliases resolve to the same nominal declaration.
+    aliased = data.replace(b"Result<u8,Fault>", b"type E=Fault; Result<u8,E>").replace(b"Fault.", b"E.")
+    assert interchange(aliased, "read") == proof
+    for changed in (program(body,visibility="pub "), program(body,"First,Second,Third"),
+                    program(body,"First,Second,Unused,More"), program(body,"Second,First,Unused"),
+                    data.replace(b"Fault",b"Other"), data.replace(b"%16",b"%15"),
+                    data.replace(b"Fault.First",b"Fault.Second"),
+                    data.replace(b"Err(Fault.First)",b"Ok(0)")):
+        assert replay(changed, proof, "read", 1).startswith(b"E0700")
+        assert interchange(changed, "read") != proof
+    for old,new in ((b"Err 0",b"Ok 0"), (b"Err 1",b"Err 0"), (b"enum 0",b"enum 1"),
+                    (b"byte-result-map-v1",b"byte-map-v1"), (b"tag ",b"map ")):
+        assert old in proof and replay(data, proof.replace(old,new), "read", 1).startswith(b"E0700")
+
+    # A result that overflows may have exactly the bits of a legal
+    # Err code. Supply a matching header with those rows unchanged.
+    for test, value, expr in (("x==255","First","x+1"), ("x==255","Second","2+x"),
+                              ("x==0","First","x-1"), ("x==2","First","1-x")):
+        body = f"if({test}){{return Err(Fault.{value});}}return Ok(x);"
+        proof = interchange(program(body), "read")
+        invalid = program(body.replace(f"Err(Fault.{value})",f"Ok({expr})"))
+        forged = proof.replace(b"Err 0" if value=="First" else b"Err 1",
+                               b"Ok "+expr.replace("x","v").encode())
+        assert issue(invalid, "read", 1).startswith(b"E0700")
+        assert replay(invalid, forged, "read", 1).startswith(b"E0700")
+    for unsupported in (b"Result<u8,u8> read(u8 x){if(x<8){return Ok(x);}return Err(0);}",
+                        b"Option<u8> read(u8 x){if(x<8){return Some(x);}return None;}",
+                        b"Result<u8,E> read(u8 x){if(x<8){return Ok(x);}return Err(other());}"
+                        b"E other(){return E.Fail;}"):
+        assert issue(b"module m;enum E{Fail};"+unsupported, "read", 1).startswith(b"E0700")
 
 
 def check_maps(issue, replay, interchange):
@@ -968,6 +1094,17 @@ def coverage(folder, stream, zero):
     assert [r["certificate"] for r in rows] == ["checked", "rejected", "checked", "checked"]
     assert "outputMap" not in rows[1]
 
+    result_maps = (b"module msg;enum E{A,B};Result<u8,E> first(u8 x){"
+                   b"if(x<4){return Err(E.A);}return Ok(x-4);}"
+                   b"Result<u8,E> bad(u8 x){if(x==255){return Ok(x+1);}return Err(E.B);}"
+                   b"u8 middle(u8 x){if(x==255){return 0;}return x+1;}"
+                   b"enum F{C}; Result<u8,F> last(u8 x){if(x<5){return Err(F.C);}return Ok(x);}")
+    rows = scan(result_maps, 1)["functions"]
+    assert [r["certificate"] for r in rows] == ["checked", "rejected", "checked", "checked"]
+    assert not {"outputMap","errorType","errorMembers"} & rows[1].keys()
+    assert rows[0]["errorType"] == "msg.E" and rows[3]["errorType"] == "msg.F"
+    assert "errorType" not in rows[2]
+
     # Cross-check source membership independently, including private
     # declarations, on every installed standard library module.
     total = 0
@@ -982,7 +1119,7 @@ def coverage(folder, stream, zero):
             return [(r["function"], r["start"], r["end"]) for r in report["functions"]]
         assert spans(observed) == spans(baseline), source
         for row, ref in zip(observed["functions"],baseline["functions"]):
-            if ref["rule"] == "byte-map-v1":
+            if ref["rule"] in ("byte-map-v1", "byte-result-map-v1"):
                 name = ref["function"]
                 assert row["ok"] and row["outputMap"] == ref["outputMap"]
                 proof = folder/"mapped.cert"
@@ -990,6 +1127,23 @@ def coverage(folder, stream, zero):
                 issue = 'exec "$1" --certify-project "$4" < "$2" 3< "$3" 4< "$3"'
                 direct = run(folder, "/bin/sh", "-c", issue, "map", stream, source, ROOT, name)
                 assert direct == proof.read_bytes()
+                if ref["rule"] == "byte-result-map-v1":
+                    assert row["errorType"] == ref["errorType"]
+                    assert row["errorMembers"] == ref["errorMembers"]
+                    if name == "sextet":
+                        alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+                        values = [alphabet.index(i) if i in alphabet else 259 if i == 61 else 258
+                                  for i in range(256)]
+                    else:
+                        assert name == "continuation"
+                        values = [i%64 if 128<=i<=191 else 259 for i in range(256)]
+                    assert row["outputMap"] == "".join(f"{v:03x}" for v in values)
+                    replay = 'exec "$1" --replay-proof-project "$4" < "$2" 3< "$3" 4< "$3" 6< "$5"'
+                    seen = run(folder,"/bin/sh","-c",replay,"map",stream,source,ROOT,name,proof)
+                    assert json.loads(seen) == row
+                    proof.write_bytes(direct)
+                    expected = run(folder,zero,"replay-proof",original,name,proof,"--json")
+                    assert json.loads(expected) == ref
             if row["ok"]:
                 assert ref["ok"] and row["checked"] == ref["checked"] and row["rule"] == ref["rule"]
                 if row["rule"] == "byte-fold-v1":
@@ -1119,6 +1273,7 @@ def exercise(folder, stream, zero):
     check_calls(issue, replay, interchange)
     check_predicates(issue, replay, interchange)
     check_partitions(issue, replay, interchange)
+    check_result_maps(issue, replay, interchange)
     check_maps(issue, replay, interchange)
     check_windows(issue, replay, interchange)
     check_folds(issue, replay, interchange)

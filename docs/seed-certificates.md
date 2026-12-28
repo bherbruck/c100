@@ -1,7 +1,7 @@
 # Integer and numerical certificates with the standalone compiler
 
 The Linux x86-64 stream compiler can issue and replay six integer
-rules, five byte rules and four numerical rules using only its own
+rules, six byte rules and four numerical rules using only its own
 executable. It accepts the same `C100-CERT 1`
 artifact bytes as stage zero. Run from the direct package directory.
 
@@ -130,8 +130,7 @@ ordered guards with one return each and a final default return.
 Without a local, the guards and returns use the original parameter.
 Each guard compares that same binding with a byte literal or combines
 two such tests with `&&` or `||`. A return can be a literal, the binding,
-or one addition or subtraction of the two in either order. Tagged
-`Result` conversions still require stage zero.
+or one addition or subtraction of the two in either order.
 
 From the direct installation directory, verify the actual encoder.
 
@@ -157,6 +156,37 @@ padding in the last eight digit positions. A proof with the right
 output bytes still fails if the current signature, modulus, tests or
 return expressions differ from its reconstructed goal.
 
+### Exact byte results and errors
+
+[`byte-result-map-v1`](map-certificate.md) accepts the same input and
+guards with return type `Result<u8,E>`. Each exit directly returns
+`Ok(expression)` or `Err(E.Member)`. The expression follows the byte
+rules above. The error type must be a resolved enum with 1 to 256
+members. The artifact binds its defining module, name, visibility
+and every member in declaration order, including unused members.
+
+```sh
+mkdir -p build
+bin/c100-ir --certify-project sextet <std/base64.c100 3<. 4<. >build/sextet.cert
+bin/c100-ir --replay-proof-project sextet <std/base64.c100 3<. 4<. 6<build/sextet.cert
+```
+
+For each input from 0 through 255, read **three** hex digits in
+`outputMap`. Values `000` through `0ff` encode successful bytes. Values
+`100` through `1ff` encode an error. Subtract `0x100` to index the
+reported `errorMembers` of `errorType`. In `std.base64.sextet`, input 65
+(`A`) yields `000` for `Ok(0)`. Input 61 (`=`) yields `103` for
+`Err(Base64Error.InvalidPadding)`. The same rule verifies
+`std.utf8.continuation` on every byte.
+
+Replay checks the selected return constructor before its payload.
+For an error it compares the member at the supplied ordinal against
+the exact declaration referenced by the expression. For a success it
+still requires the mathematical result to fit a byte. Even when an
+addition would produce 256, an error code of `100` cannot satisfy the
+proof for that addition. These checks cover individual conversions.
+They make no claim about higher-level decoder behavior.
+
 ## Matching an exact byte sequence
 
 The [`byte-literal-v1` rule](window-certificate.md#literal-matching)
@@ -181,10 +211,11 @@ The replay report gives `4f5054494f4e53` for `OPTIONS`. The same rule
 checks `connect_method` against `CONNECT`. Neither recognizer proof
 establishes the correctness of its HTTP caller.
 
-Across 25 standard modules, the two HTTP recognizers and five byte
-conversions (`symbol` plus JSON’s `simple_escape`, `short_escape`,
-`nibble` and `hex_digit`) raise standalone coverage from 16 to 23 of
-165 named functions. Stage zero covers 42 on the same sources.
+Across 25 standard modules, the two HTTP recognizers and five plain
+byte conversions (`symbol` plus JSON’s `simple_escape`, `short_escape`,
+`nibble` and `hex_digit`) raised standalone coverage from 16 to 23 of
+165 named functions. The two tagged conversions bring it to 25.
+Stage zero covers 42 on the same sources.
 
 Replay checks the three order classes for each guard, one successful
 witness, all byte comparison outcomes and a separate row per read.
@@ -291,7 +322,7 @@ c100 check "$src" --locked build/product.lock --require-cert blend build/blend.c
 ```
 
 The entry directory is the default import root. Override it with
-`--root DIR`. All thirteen rules support an entry that imports modules.
+`--root DIR`. All supported rules support an entry that imports modules.
 The selected function must belong to the entry. Its dependency uses
 the fully qualified name of the resolved declaration, even when two
 modules export the same function name. A valid lock binds the module
@@ -318,7 +349,7 @@ truncated, oversized or nonregular evidence fails replay.
 
 ## Reusing checked lemmas
 
-All thirteen rules can use the [persistent lemma cache](proof-cache.md)
+All supported rules can use the [persistent lemma cache](proof-cache.md)
 during issuance. For example, run these two commands from the checkout
 with the standalone installation on PATH.
 
