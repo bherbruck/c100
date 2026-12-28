@@ -254,6 +254,7 @@
 - docs/0.108.md
 - docs/0.109.md
 - docs/0.11.md
+- docs/0.110.md
 - docs/0.12.md
 - docs/0.13.md
 - docs/0.14.md
