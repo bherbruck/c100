@@ -15907,6 +15907,39 @@ bool ivMemory(i32 op,i32 test) {
            ivExtentFits(extent,ivKnown(ivTerm(lo,1)));
 }
 
+// The type checker has established initialization and the exact thin
+// signature. Only dispatch through this owner's by-value record formal
+// is covered. Never infer a target, result, effect or termination fact.
+bool ivThinDispatch(i32 t) {
+    i32 owner=ivFn(iv(IV_OWNER),0);
+    if (terminating(owner)) { return false; }
+    i32 field=io_get(LEFT,t);
+    if (kind(field)!=46) { return false; }
+    i32 receiver=io_get(LEFT,field);
+    if (kind(receiver)!=ID || !recordType(valueType(receiver))) { return false; }
+    i32 name=io_get(LEFT,receiver);
+    i32 index=io_get(ARITY,name);
+    if (io_get(SYMBOL,name)!=ID || bindingType(name)!=valueType(receiver) ||
+        index<=0 || index>io_get(ARITY,owner)) { return false; }
+    i32 p=firstType(owner);
+    while (index>1) { ivTick(); p=nextType(p); index=index-1; }
+    if (typeEnd(p)+1!=name) { return false; }
+    i32 ty=valueType(field);
+    if (ty>=0 || ty!=valueType(io_get(RIGHT,field)) || callbackRef(ty) || closure(ty)) { return false; }
+    i32 sig= -ty;
+    if (asyncDecl(sig) || io_get(ARITY,sig-1)!=0 || integerWidth(io_get(SYMBOL,sig))==0) { return false; }
+    i32 count=io_get(ARITY,sig);
+    p=firstType(sig);
+    while (count>0) {
+        ivTick();
+        i32 input=namedType(p);
+        if (integerWidth(input)==0 && !(sliceType(input) && element(input)==U8)) { return false; }
+        p=nextType(p);
+        count=count-1;
+    }
+    return true;
+}
+
 void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
     i32 site=ivSelect(t,op,end);
     if (iv(IV_PRUNE)!=0) { return; }
@@ -15915,8 +15948,14 @@ void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
     i32 s=ivFn(f,0);
     i32 verdict=IV_OPEN;
     bool summary=op==IV_TERMINATION;
-    if (predicate==0 && !summary) { verdict=IV_UNSUPPORTED; }
-    else {
+    bool mandatory=terminating(s) || op==IV_PROVE || op==IV_VARIANT || op==IV_ACCURACY || iv(IV_REQUIRED)!=0;
+    bool dispatch=op==IV_INDIRECT && !mandatory && ivThinDispatch(t);
+    if (predicate==0 && !summary) {
+        verdict=IV_UNSUPPORTED;
+        if (dispatch) {
+            if (ivExpired()) { verdict=IV_TIMEOUT; } else { verdict=IV_PROVED; }
+        }
+    } else {
         if (ivExpired()) { verdict=IV_TIMEOUT; }
         else {
             if (ivLiteral(predicate)==0 || op==IV_EMPTY) { verdict=IV_FAILED; }
@@ -15937,7 +15976,6 @@ void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
             if (summary && ivFn(f,10)==0) { verdict=IV_PROVED; }
         }
     }
-    bool mandatory=terminating(s) || op==IV_PROVE || op==IV_VARIANT || op==IV_ACCURACY || iv(IV_REQUIRED)!=0;
     // These facts have already been checked by the mandatory forward
     // or termination pass. Those passes discard their internal state.
     // Keep this provenance explicit and never invent a retained formula.
@@ -15963,6 +16001,7 @@ void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
     set(VM_END,row+5,related);
     set(VM_END,row+6,exitEnd);
     if (mandatory) { set(VM_END,row+7,1); }
+    if (dispatch) { set(VM_END,row+11,1); }
     ivPut(f,4,ivFn(f,4)+1);
     set(VM_END,row+8,ivFn(f,4));
     if (verdict!=IV_PROVED) {
@@ -16058,8 +16097,8 @@ i32 ivCall(i32 t,i32 depth) {
         }
         if (!direct) {
             ivGuard(t,IV_INDIRECT,0);
-            // The indirect dispatch itself remains guarded. Model only
-            // the normal scalar result, freshly for each invocation.
+            // Even a checked dispatch supplies no body facts. Model the
+            // normal scalar result freshly for each invocation.
             if (integerWidth(valueType(t))<0 && iv(IV_OWNER)==iv(IV_CONTEXT)) {
                 return ivNew(IV_VAR,-5,t,valueType(t),t);
             }
@@ -17162,7 +17201,10 @@ void ivReportRoot(i32 i) {
         irByte(44); irNum(i); /* ],"facts":null */ irText2(2515211043195098717,29219452730);
     } else {
         if (op==IV_EMPTY) { /* entry-refuted */ irText2(7407235493376374629,211384949); }
-        else { if (ivGoal(i,2)==0) { /* unsupported */ irText2(8423349264855136117,12901); } else { /* predicate */ irText(7343549232950376816); } }
+        else {
+            if (op==IV_INDIRECT && ivGoal(i,11)!=0) { /* thin-field-dispatch-v1 */ irText3(7839543413280765044,7199434494245934820,104699624); }
+            else { if (ivGoal(i,2)==0) { /* unsupported */ irText2(8423349264855136117,12901); } else { /* predicate */ irText(7343549232950376816); } }
+        }
         /* ","facts": */ irText2(2515211043195098658,58); ivNullable(ivGoal(i,3));
     }
     /* ,"predicate": */ irText2(7045783925278118188,122204916); ivNullable(ivGoal(i,2)); irByte(125);
