@@ -577,6 +577,13 @@ def compare(cli, zero):
             check(copy, status=1)
             entry.write_text(f"module probe; import std.{lib.stem}; i32 main(){{return 0;}}\n")
             check(entry)
+        # Even when no installed module has this name, a project file
+        # cannot claim it. Importing that missing name is a different
+        # error, with a span covering the import rather than [0,0).
+        entry.write_text("module std.uninstalled; import std.stream;")
+        check(entry, status=1)
+        entry.write_text("module probe; import std.uninstalled;")
+        check(entry, status=1)
         assert modules >= 104 and len(standard) >= 25
         print(f"Matched {modules} shipped inputs and {len(standard)} standard imports and shadow checks")
     check("--project", "examples/project", "--entry")

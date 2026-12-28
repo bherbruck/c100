@@ -26719,7 +26719,9 @@ i32 projectFile(i32 size, bool installed, bool verifyRoot) {
     if (installed) {
         if (io_get(PATH_BYTES,SEPARATE_DIRS) == 2) { return -301; }
         dir = STD_ROOT;
-        missing = -200;
+        // A user entry claiming an absent std.* name shadows the
+        // reserved namespace. A missing import is an unavailable API.
+        if (verifyRoot) { missing = -302; } else { missing = -200; }
         if (!verifyRoot && io_get(PATH_BYTES,SEPARATE_DIRS) != 0) {
             i32 probe = io_load(PROJECT_ROOT,size);
             if (probe >= 0) { i32 ignored = io_load(5,probe); }
