@@ -504,6 +504,73 @@ def project_proofs(folder, stream, zero):
         assert forged != good and command("--replay-proof-project", "range", 1).startswith(b"E0700")
 
 
+    # A checked predicate can be called from two modules. Its complete
+    # set is a premise in each, with only one copy in the final bundle.
+    helper.write_bytes(b"module numbers.accuracy; pub bool digit(u8 x){return x>=48 && x<=57;}")
+    extra.write_bytes(b"module extra; import numbers.accuracy;"
+                      b"pub bool saved(u8 x){return accuracy.digit(x)||x==65;}")
+    src.write_bytes(b"module app; import extra; import numbers.accuracy;"
+                    b"bool test(u8 c){return extra.saved(c)||accuracy.digit(c);}")
+    pin.write_bytes(command("--lock-project"))
+    run(folder, zero, "prove", src, "--root", graph, "--certify", "test", "-o", proof, "--json")
+    good = proof.read_bytes()
+    assert command("--certify-project-locked", "test") == good and good.count(b"\nset ")==12
+    result = json.loads(command("--replay-proof-project-locked", "test"))
+    assert result["acceptedBytes"] == sorted(b"0123456789A")
+    assert [d["function"] for d in result["dependencies"]] == ["digit", "saved"]
+    helper.write_bytes(helper.read_bytes().replace(b"x>=48",b"x>=49"))
+    assert command("--replay-proof-project-locked", "test", 1).startswith(b"E0304")
+    assert command("--replay-proof-project", "test", 1).startswith(b"E0700")
+
+
+def check_predicates(issue, replay, interchange):
+    def source(expr, prefix=""):
+        return f"module predicates; {prefix} bool accept(u8 c){{return {expr};}}".encode()
+
+    def exact(src, expected):
+        evidence = interchange(src, "accept")
+        result = json.loads(replay(src, evidence, "accept"))
+        assert result["rule"] == "byte-predicate-v1"
+        assert result["acceptedBytes"] == sorted(expected)
+        assert result["acceptedMask"] == f"{sum(1 << x for x in expected):064x}"
+        return evidence
+
+    for op, compare in OPS.items():
+        for n in (0, 127, 255):
+            exact(source(f"c{op}{n}"), {x for x in range(256) if compare(x,n)})
+    extra = ("bool digit(u8 x){return x>=48 && x<=57;} "
+             "bool extended(u8 x){return digit(x) || x==65;}")
+    program = source("!(extended(c) || (c==90 && !digit(c)))", extra)
+    good = exact(program, set(range(256))-set(b"0123456789AZ"))
+    assert good.count(b"C100-DEPENDENCY 1") == 2 and good.count(b"\nset ") == 12
+    lines = good.splitlines(True)
+    for i, line in enumerate(lines):
+        if line.startswith(b"set "):
+            for field in range(1,5):
+                parts = line.split()
+                parts[field] = str(int(parts[field]) ^ 1).encode()
+                changed = lines[:i]+[b" ".join(parts)+b"\n"]+lines[i+1:]
+                assert replay(program, b"".join(changed), "accept", 1).startswith(b"E0700")
+    for old, new in ((b"\nset 0",b"\nset 65536"), (b"call0",b"call1"), (b" !",b" "),
+                     (b"bind 0 predicates extended",b"bind 0 predicates digit"),
+                     (b"signature 0 ",b"signature 2 "), (b"x>=48",b"x>48")):
+        invalid = good.replace(old,new,1)
+        assert invalid != good and replay(program, invalid, "accept", 1).startswith(b"E0700")
+    # Mutate the source and the corresponding header in tandem. The
+    # old bit set must still disagree with the independently replayed leaf.
+    edited = program.replace(b"x>=48",b"x>48")
+    assert replay(edited,good.replace(b"x>=48",b"x>48"),"accept",1).startswith(b"E0700")
+    exact(source(" || ".join(f"c=={i}" for i in range(16))), set(range(16)))
+    exact(source(" || ".join(["digit(c)"]*8),extra),set(b"0123456789"))
+    for src in (source(" || ".join(f"c=={i}" for i in range(17))),
+                source(" || ".join(["digit(c)"]*9),extra),
+                source("c>=0 || accept(c)"), source("c<=255 || digit(c+1)",extra),
+                source("digit(42)",extra),source("2<c"),source("c==c"),source("true"),
+                program.replace(b"(u8 x){", b"(u8 x)#requires(x<255){", 1)):
+        assert issue(src,"accept",1).startswith(b"E0700")
+        assert replay(src,good,"accept",1).startswith(b"E0700")
+
+
 def coverage(folder, stream, zero):
     """Compare inventories and claims independently of the selected target."""
     src = folder / "inventory.c100"
@@ -578,6 +645,8 @@ def coverage(folder, stream, zero):
         for row, ref in zip(observed["functions"],baseline["functions"]):
             if row["ok"]:
                 assert ref["ok"] and row["checked"] == ref["checked"] and row["rule"] == ref["rule"]
+                if row["rule"] == "byte-predicate-v1":
+                    assert row["acceptedMask"] == ref["acceptedMask"] and row["acceptedBytes"] == ref["acceptedBytes"]
             else:
                 assert row["certificate"] == "unsupported" and not row["checked"]
         total += observed["summary"]["total"]
@@ -689,6 +758,7 @@ def exercise(folder, stream, zero):
     assert run(isolated, stream, "--eval", "midpoint", "40", "44", data=SOURCE) == b"42\n"
     check_orders(issue, replay, interchange)
     check_calls(issue, replay, interchange)
+    check_predicates(issue, replay, interchange)
     check_ieee(issue, replay, interchange)
     project_proofs(folder, stream, zero)
     coverage(folder, stream, zero)

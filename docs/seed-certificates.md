@@ -1,7 +1,7 @@
 # Integer and numerical certificates with the standalone compiler
 
 The Linux x86-64 stream compiler can issue and replay six integer
-rules and four numerical rules using only its own executable. It accepts the same `C100-CERT 1`
+rules, one byte predicate rule and four numerical rules using only its own executable. It accepts the same `C100-CERT 1`
 artifact bytes as stage zero. Run from the direct package directory.
 
 ```sh
@@ -95,6 +95,30 @@ when the reverse order cannot be established. The rule proves the
 inclusive range alone. The exact values in the example remain runtime
 checks.
 
+## Exact byte predicates
+
+The [`byte-predicate-v1` rule](predicate-certificate.md) checks every
+result of an effect-free function with one `u8` input and a Boolean
+return. It accepts comparisons of the parameter to byte literals,
+`!`, `&&`, `||` and direct calls passing the same parameter. Each body
+has one return and no contracts. The checker admits up to 31 postfix
+tokens and eight calls in one body, with the same 16-declaration and
+8 KiB limits as ordered calls.
+
+The issuer evaluates the checked expression tree. The replay checker
+independently evaluates the postfix expression for all 256 inputs.
+Every called predicate must already have a verified result table. Four
+rows of four 16-bit words bind the exact set for each declaration.
+`acceptedBytes` lists accepted values in order. `acceptedMask` encodes
+the same set in 64 hexadecimal digits, with bit zero at the right.
+
+For example, a scan of the installed `std/json.c100` reports an
+accepted set of 48 through 57 for `digit`. The report describes the
+implemented behavior. To require a particular protocol policy, compare
+it with an independent specification. The standalone gate takes a
+function name and artifact. The stage-zero driver also supports pinning
+an explicit expected mask.
+
 ## Strict floating-point evidence
 
 | Rule | Claim | Rows |
@@ -158,7 +182,7 @@ c100 check "$src" --locked build/product.lock --require-cert blend build/blend.c
 ```
 
 The entry directory is the default import root. Override it with
-`--root DIR`. All ten rules support an entry that imports modules.
+`--root DIR`. All eleven rules support an entry that imports modules.
 The selected function must belong to the entry. Its dependency uses
 the fully qualified name of the resolved declaration, even when two
 modules export the same function name. A valid lock binds the module
