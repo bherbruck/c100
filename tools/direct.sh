@@ -401,8 +401,9 @@ case $actions in
         fi
         total=0
         while IFS= read -r name; do
-            if [ "$project" = 157 ] && { [ ! -f "$base/$name" ] || [ -L "$base/$name" ]; }; then
-                if [ "$proof_options" -lt 4 ]; then
+            if { [ "$project" = 157 ] || { [ "$project" = 61 ] && [ "${actions##* }" = 164 ]; }; } &&
+               { [ ! -f "$base/$name" ] || [ -L "$base/$name" ]; }; then
+                if [ "$project" = 61 ] || [ "$proof_options" -lt 4 ]; then
                     printf '%s\n' '{"schema":1,"revision":null,"ok":false,"diagnostics":[]}'
                 fi
                 fail 'missing or unsafe application entry'
@@ -695,6 +696,28 @@ if [ "$outarg" != 0 ]; then
     fi
 fi
 case $parent in /*) ;; *) parent=./$parent ;; esac
+# Executable builds can reach imports known only to the checker. Deny
+# multiply linked destinations, including aliases with a different suffix.
+# Check the installed planner, checker and destination again before rename.
+entry_publication() {
+    if [ -n "$pins" ] && [ "$parent" -ef "$pins" ]; then
+        fail 'cannot publish an executable in the lock directory'
+    fi
+    [ ! -L "$out" ] || fail 'symlink output'
+    set -- "$bin/c100" "$bin/c100-plan" "$bin/c100-ir"
+    if [ -e "$out" ]; then
+        [ -f "$out" ] || fail 'invalid destination'
+        links=$(stat -c '%h:%s' -- "$out") || fail 'cannot inspect destination'
+        [ "${links%%:*}" = 1 ] || fail 'multiply linked destination'
+        set -- "$@" "$out"
+    fi
+    LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$@" || fail 'cannot identify project publication inputs'
+}
+if [ "$project" = 61 ] && [ "${actions##* }" = 11 ]; then
+    entry_new=0
+    if [ ! -e "$out" ]; then entry_new=1; fi
+    entry_before=$(entry_publication) || exit 2
+fi
 # Keep original argv for guarded library builds until publication.
 # Separate the planner's positional requirements between the lock and
 # header actions. No caller-supplied word is parsed as shell text.
@@ -1641,10 +1664,10 @@ perform() {
                 [ -s "$work/product" ] && [ ! -L "$work/product" ] || fail 'invalid product'
                 if [ "$project" = 61 ]; then
                     [ -f "$base/main.c100" ] && [ ! -L "$base/main.c100" ] &&
-                        cmp -- "$source" "$base/main.c100" || fail 'project entry changed'
+                        cmp -s -- "$source" "$base/main.c100" || fail 'project entry changed'
                     if [ -n "$pins" ]; then
                         [ -f "$pins/main.c100.lock" ] && [ ! -L "$pins/main.c100.lock" ] &&
-                            cmp -- "$pin" "$pins/main.c100.lock" || fail 'project lock changed'
+                            cmp -s -- "$pin" "$pins/main.c100.lock" || fail 'project lock changed'
                     fi
                     compile --check-project-locked
                     [ ! -L "$out" ] || fail 'symlink output'
@@ -1652,7 +1675,18 @@ perform() {
                 fi
                 if [ -n "$native_cache" ]; then build_stage; fi
                 validate_guards "$@"
-                mv -T -- "$work/product" "$out" || fail 'publication failed'
+                if [ "$project" = 61 ]; then
+                    entry_after=$(entry_publication) || exit 2
+                    [ "$entry_before" = "$entry_after" ] || fail 'project destination or compiler changed'
+                fi
+                if [ "$project" = 61 ] && [ "$entry_new" = 1 ]; then
+                    # A new destination can still appear after inspection.
+                    # GNU mv -n also returns success when it skips the move.
+                    mv -Tn -- "$work/product" "$out" || fail 'publication failed'
+                    [ ! -e "$work/product" ] || fail 'project destination already exists'
+                else
+                    mv -T -- "$work/product" "$out" || fail 'publication failed'
+                fi
                 if [ -n "$native_cache" ]; then build_save; fi ;;
             12)
                 validate_guards "$@"
