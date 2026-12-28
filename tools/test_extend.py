@@ -250,6 +250,137 @@ i32 sync(){return 42;}
             assert 'restart' in q('reload 1')['error']
 
 
+def closure_growth(tmp,native,library=None):
+    src=tmp/'closures.c100'
+    original="""module closures;
+type Fn=fn(i32)->i32;
+type Ref=fn_ref(i32)->i32;
+i32 base(i32 n){return n+1;}
+Fn factory(bool pick){
+    if(pick){return fn(i32 x)->i32{return base(x)+2;};}
+    return base;
+}
+i32 apply(Ref f,i32 n){return f(n);}
+i32 entry(i32 n){
+    i32 a=3;
+    i32 b=4;
+    auto plus=fn[a,b](i32 x)->i32{return a*x+b;};
+    return plus(n)+apply(borrow_fn(plus),n)+factory(true)(n);
+}
+"""
+    helper="i32 helper(i32 n){return base(n)+5;}\n"
+    added=original.replace('i32 base',helper+'i32 base')
+    edit=added.replace('base(x)+2','helper(x)+2').replace('a*x+b','a*x-b')
+    extra="i32 extra(i32 n){return helper(n)/n;}\n"
+    more=edit.replace(helper,extra+helper)
+    src.write_text(original)
+    with start(src,native,library=library) as q:
+        base=q('call factory false')['handle']
+        anon=q('call factory true')['handle']
+        entry=q('handle entry')['handle']
+        assert (base,anon,entry)==('@1','@5','@4'),(base,anon,entry)
+        def retain(delta,sign):
+            assert q('call factory false')['handle']==base
+            assert q('call factory true')['handle']==anon
+            assert q('call '+base+' 7')['value']==8
+            assert q('call '+anon+' 7')['value']==10+delta
+            assert q('call '+entry+' 7')['value']==2*(21+sign*4)+10+delta
+        def publish(rev,text,ids):
+            src.write_text(text)
+            reply=q(f'reload {rev}')
+            assert reply['ok'] and reply['revision']==rev+1,reply
+            if native:
+                assert reply['native_emitted']==len(ids),reply
+                if ids and not library:
+                    assert json.loads((tmp/'calls').read_text().splitlines()[-1])==ids
+        retain(0,1)
+        publish(1,added,[7])
+        assert q('handle helper')['handle']=='@7'
+        retain(0,1)
+        publish(2,edit,[5,6])
+        retain(5,-1)
+        if native and not library:
+            src.write_text(more)
+            (tmp/'failure').write_text('binding')
+            assert q('reload 3')['error']=='native build failed'
+            (tmp/'failure').write_text('')
+            assert not q('handle extra')['ok']
+            retain(5,-1)
+        publish(3,more,[8])
+        extra_id=q('handle extra')['handle']
+        assert extra_id=='@8'
+        assert q('call '+extra_id+' 2')['value']==4
+        retain(5,-1)
+        for bad in (original, more.replace('[a,b]','[b,a]'),
+                    more.replace('plus','different'),more.replace('i32 a=3','u32 a=3').replace('a*x','cast<i32>(a)*x'),
+                    more.replace('return fn(i32 x)->i32{return helper(x)+2;};','return base;'),
+                    more+'i32 h(){auto v=fn()->i32{return 1;};return v();}',
+                    more+'i32 h(){Fn v=base;return apply(borrow_fn(v),1);}',
+                    more+'pub i32 nope(){return 1;}'):
+            src.write_text(bad)
+            assert q('reload 4')['error']=='incompatible interface, restart required',bad
+            retain(5,-1)
+        moved='/* shifted 🔧 */\n'+more
+        publish(4,moved,[])
+        trap=q('call '+extra_id+' 0')
+        off=moved.encode().index(b'helper(n)/n')
+        assert trap['trap']=='T0002' and (trap['start'],trap['end'])==(off,off+11),trap
+        retain(5,-1)
+    src.write_text(original)
+    with start(src,native,False,library) as q:
+        src.write_text(added)
+        assert 'restart' in q('reload 1')['error']
+
+
+def nested_growth(tmp,native,library=None):
+    src=tmp/'nested.c100'
+    old="""module nested;
+type Fn=fn(i32)->i32;
+Fn get(){
+    return fn(i32 n)->i32{
+        auto twice=fn[n]()->i32{return n+n;};
+        return twice()+1;
+    };
+}
+i32 choose(bool first){
+    if(first){auto h=fn()->i32{return 42;};return h();}
+    auto h=fn()->i32{return 41;};return h();
+}
+"""
+    new=old.replace('Fn get','i32 step(i32 n){return n+2;}\nFn get')
+    edit=new.replace('twice()+1','step(twice())')
+    src.write_text(old)
+    with start(src,native,library=library) as q:
+        anon=q('call get')['handle']
+        for rev,txt in enumerate([new,edit],1):
+            src.write_text(txt)
+            row=q(f'reload {rev}')
+            assert row['ok'],row
+            assert q('call get')['handle']==anon
+            assert q('call '+anon+' 4')['value']==8+rev
+            assert q('call choose true')['value']==42
+        for bad in [edit.replace('twice','two'),edit.replace('return 41','return 40'),
+                    edit.replace('fn[n]','fn[&n]')]:
+            src.write_text(bad+'i32 extra(){return 0;}')
+            row=q('reload 3')
+            assert not row['ok'] and 'restart' in row['error'],row
+            assert q('call '+anon+' 4')['value']==10
+            assert q('call choose false')['value']==41
+    # A thin binding needs a generated adapter with no lambda anchor.
+    adapter="""module borrowed;
+type Fn=fn(i32)->i32;
+type Ref=fn_ref(i32)->i32;
+i32 leaf(i32 x){return x+1;}
+i32 invoke(Ref f){return f(41);}
+i32 entry(){Fn f=leaf;return invoke(borrow_fn(f));}
+"""
+    src.write_text(adapter)
+    with start(src,native,library=library) as q:
+        src.write_text(adapter+'i32 extra(){return 0;}')
+        assert 'restart' in q('reload 1')['error']
+        assert q('call entry')['value']==42
+
+
 def certified(tmp):
     from test_live_certificate import BASE, issue
     src, proof=tmp/'cert.c100',tmp/'evidence'
@@ -273,11 +404,15 @@ def main():
             exercise(tmp,native)
             task_growth(tmp,native)
             generic_growth(tmp,native)
+            closure_growth(tmp,native)
+            nested_growth(tmp,native)
         certified(tmp)
         if len(sys.argv)>2:
             exercise(tmp,True,sys.argv[2])
             task_growth(tmp,True,sys.argv[2])
             generic_growth(tmp,True,sys.argv[2])
+            closure_growth(tmp,True,sys.argv[2])
+            nested_growth(tmp,True,sys.argv[2])
     print('Private helper growth, stable callbacks, imports, native selection and rollback passed')
 
 

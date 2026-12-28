@@ -260,8 +260,8 @@ static void init_slots(Snapshot *s) {
     if (!lambdas) return;
     s->sites = arena_alloc(&s->ctx,count*sizeof(*s->sites));
     Site **buckets = arena_alloc(&s->ctx,count*sizeof(*buckets));
-    for (Function *f=s->p->first; f && f->decl->kind == N_FUNC; f=f->next)
-        sites(s,buckets,f,f->decl,f->decl->body);
+    for (Function *f=s->p->first; f; f=f->next)
+        if (f->decl->kind==N_FUNC) sites(s,buckets,f,f->decl,f->decl->body);
 }
 
 static bool same_site(Site *x, Site *y) {
@@ -274,11 +274,12 @@ static bool same_site(Site *x, Site *y) {
            !memcmp(a.source->data+a.start,b.source->data+b.start,a.end-a.start);
 }
 
-static bool environments(Snapshot *a, Snapshot *b) {
+static bool environments(Snapshot *a, Snapshot *b, bool growing) {
     Function *x=a->p->first,*y=b->p->first;
     for (; x && y; x=x->next,y=y->next) {
         Node *p=x->decl, *q=y->decl;
         if (x->id != y->id || p->kind != q->kind) return false;
+        if (growing && p->kind!=N_FUNC && p->kind!=N_LAMBDA) return false;
         if (p->kind != N_LAMBDA) continue;
         if (!same_site(&a->sites[x->id],&b->sites[y->id]) ||
             !interface(p->type,q->type) || !shape(p->captures,q->captures,false) ||
@@ -292,6 +293,8 @@ static bool environments(Snapshot *a, Snapshot *b) {
                 capture_size(i) != capture_size(j) || capture_alignment(i) != capture_alignment(j))
                 return false;
     }
+    if (growing)
+        for (; y; y=y->next) if (y->decl->kind!=N_FUNC) return false;
     return x == y;
 }
 
@@ -299,14 +302,10 @@ static bool publishable(Snapshot *active, Snapshot *next, bool extend, bool same
     /* Once a helper has been interleaved, falling back to declaration
      * order could silently redirect existing numeric handles. */
     if (active->p->pinned && !next->p->pinned) return false;
-    if (same_interface) return environments(active,next);
+    if (same_interface) return environments(active,next,false);
     if (!extend || !next->p->pinned || next->p->count<=active->p->count ||
         next->p->tasks != active->p->tasks || !structural_edit(&active->ctx,&next->ctx,EDIT_HELPERS)) return false;
-    /* Anonymous slots (including borrowed callback adapters) are assigned
-     * during lowering. Reject them even if their source text looks stable. */
-    for (Function *f=next->p->first; f; f=f->next)
-        if (f->decl->kind!=N_FUNC) return false;
-    return true;
+    return environments(active,next,true);
 }
 
 static void discard(Snapshot *s) {

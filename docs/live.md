@@ -169,7 +169,7 @@ tasks can also add private async functions. It must drain its active
 root before publication. The old declarations
 must retain their order and compatible interfaces. Existing handles and
 references to imports keep their numeric slots. The compiler assigns new
-helpers fresh slots at the end before lowering bodies. Changing an old
+helpers fresh slots at the end. Changing an old
 body to call a new helper can publish both changes together. The usual
 proof, effect and native publication checks apply to the whole candidate.
 
@@ -178,8 +178,20 @@ or global constant. Removing a function still requires a restart. An inserted
 helper may call an existing generic specialization if the template
 headers, concrete types and discovery order still match. New or reordered
 specializations require a restart. Generated entries retain their slots
-but stay private. Lambdas and generated adapters still prevent growth. Adding the first async function requires a restart to switch
+but stay private. Adding the first async function requires a restart to switch
 runtimes. Omit the flag to keep the original fixed interface.
+
+Existing lambdas can survive a helper insertion. The compiler rebuilds
+the checked IR, proposes the previous sequence of lambda slots and
+updates each function reference using its recorded instruction index.
+An integer literal equal to a function slot stays unchanged. Publication
+still requires the same enclosing function, expression identity and
+capture layout at each slot. A nested lambda must pass the same checks.
+The native backend can retain unchanged code even after fresh lowering.
+Adding or removing a lambda, changing the order of lambda sites, or
+growing a program with generated adapters for borrowed thin functions
+requires a restart.
+
 [Regression tests](../tools/test_extend.py) exercise retained callbacks,
 suspended roots, generic calls across imports, rollback, certificate
 failures and rebased traps. The [real compiler

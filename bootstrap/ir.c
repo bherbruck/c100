@@ -13,7 +13,14 @@ typedef struct Loop {
     Region *outer;
     struct Loop *parent;
 } Loop;
+typedef struct SlotUse {
+    Function *caller, *target;
+    unsigned pc;
+    struct SlotUse *next;
+} SlotUse;
 typedef struct {
+    bool relocating;
+    SlotUse *uses;
     Context *ctx;
     Program *program;
     Function *fn;
@@ -131,6 +138,18 @@ static unsigned constant(Builder *b, Node *n, uint64_t x) {
     return r;
 }
 
+/* Lambda slots only become known during lowering. When a helper edit
+ * needs a later permutation, remember just the function constants.
+ * Code arrays can grow, so retain instruction indices, never pointers. */
+static void entry_constant(Builder *b, Node *n, unsigned dst, Function *target) {
+    unsigned pc=emit(b,n,K_CONST,dst,0,0,target->id);
+    if (b->relocating) {
+        SlotUse *use=arena_alloc(b->ctx,sizeof *use);
+        *use=(SlotUse){b->fn,target,pc,b->uses};
+        b->uses=use;
+    }
+}
+
 static unsigned encoding(Type *t) {
     unsigned bits = t->kind == TY_BOOL ? 1 : t->kind == TY_ENUM ? 32 : t->bits;
     return (t->is_signed ? SIGNED : 0) | bits;
@@ -233,8 +252,10 @@ static unsigned call(Builder *b, Node *n, unsigned r) {
        needs an environment. Its implementation is known from its type. */
     unsigned callee = expr(b, n->left), fn = callee;
     Type *type = n->left->type;
-    if (type->representation == CALL_CLOSURE)
-        fn = constant(b,n,((Function *)type->decl->codegen)->id);
+    if (type->representation == CALL_CLOSURE) {
+        fn=slots(b,1);
+        entry_constant(b,n,fn,type->decl->codegen);
+    }
     unsigned input = slots(b, 1);
     if (type->representation == CALL_CLOSURE) emit(b,n,K_ADDR,input,callee,0,0);
     else if (type->representation == CALL_BORROWED) emit(b,n,K_COPY,input,callee+1,0,1);
@@ -268,7 +289,7 @@ static unsigned expr(Builder *b, Node *n) {
         } else if (d->kind == N_CONST || d->kind == N_MEMBER) {
             emit(b, n, K_CONST, r, 0, 0, d->value);
         } else if (d->kind == N_FUNC) {
-            emit(b, n, K_CONST, r, 0, 0, ((Function *)d->codegen)->id);
+            entry_constant(b,n,r,d->codegen);
         } else {
             a = place(b, n);
             emit(b, n, K_LOAD, r, a, 0, size);
@@ -329,7 +350,7 @@ static unsigned expr(Builder *b, Node *n) {
         Function *entry = target->representation == CALL_CLOSURE ?
             target->decl->codegen : declare(b,n);
         unsigned context = place(b,n->args);
-        emit(b,n,K_CONST,r,0,0,entry->id);
+        entry_constant(b,n,r,entry);
         emit(b,n,K_COPY,r+1,context,0,1);
         break;
     }
@@ -369,7 +390,7 @@ static unsigned expr(Builder *b, Node *n) {
     case N_LAMBDA: {
         Function *fn = declare(b, n);
         if (!n->captures) {
-            emit(b, n, K_CONST, r, 0, 0, fn->id);
+            entry_constant(b,n,r,fn);
             break;
         }
         /* Only the inline payload is stored. No per-instance code word,
@@ -608,16 +629,26 @@ static bool valid(Function *f, Ins x) {
     return false;
 }
 
-/* Bind existing named functions to their actual slots before lowering
- * any body. Then a copied K_CONST for a callee or thin callback is still
- * correct. New helpers occupy only the unassigned suffix. An editor may
+/* Pin named functions before copying any IR. Programs with anonymous
+ * entries instead get fresh IR and explicit relocation after lowering.
+ * New helpers occupy only the unassigned suffix. An editor may
  * also remove a suffix, but a hole forces a fresh program. No old arena
  * pointer survives this operation, including on a failed attempt. */
 static bool pin_slots(Context *ctx, Program *p, Program *previous, const Module *prior) {
     if (p->tasks != previous->tasks) return false;
-    for (Function *f=previous->first; f; f=f->next)
-        if (f->decl->kind!=N_FUNC) return false;
     Function **order=arena_alloc(ctx,((size_t)p->count+1)*sizeof *order);
+    /* Keep the anonymous subsequence. This only proposes a slot for
+     * each lambda. Live publication must still match its owning slot,
+     * source anchor and entire environment. Adapters remain excluded. */
+    Function *anon=p->first;
+    for (Function *f=previous->first; f; f=f->next) {
+        if (f->decl->kind==N_FUNC) continue;
+        while (anon && anon->decl->kind==N_FUNC) anon=anon->next;
+        if (f->decl->kind!=N_LAMBDA || !anon || anon->decl->kind!=N_LAMBDA ||
+            f->id>p->count) return false;
+        order[f->id]=anon;
+        anon=anon->next;
+    }
     unsigned next=previous->count;
     for (Module *m=ctx->modules; m; m=m->next, prior=prior->next) {
         if (!prior || strcmp(prior->name,m->name)) return false;
@@ -662,9 +693,12 @@ Program *lower(Context *ctx, Program *previous, const Module *prior, EditKind ed
                 Function *f = declare(&b, d);
                 if (m == ctx->modules && !strcmp(d->name, "main")) p->entry = f;
             }
-    /* Nested lambda IDs depend on body order. Rebuild those generations. */
-    if (prior && !pin_slots(ctx,p,previous,prior)) previous=NULL;
-    Function *old = previous && (p->pinned || previous->count==p->count) ? previous->first : NULL;
+    Function *old=NULL;
+    if (prior) {
+        for (Function *f=previous->first; f; f=f->next)
+            if (f->decl->kind!=N_FUNC) { b.relocating=true; break; }
+        if (!b.relocating && pin_slots(ctx,p,previous,prior)) old=previous->first;
+    } else if (previous && previous->count==p->count) old=previous->first;
     for (Function *f = p->first; f; f = f->next) {
         Node *d=f->decl;
         /* The semantic dependency walk covers the body. A constant used
@@ -675,6 +709,9 @@ Program *lower(Context *ctx, Program *previous, const Module *prior, EditKind ed
         else function(&b, f);
         if (old) old = old->next;
     }
+    if (b.relocating && pin_slots(ctx,p,previous,prior))
+        for (SlotUse *u=b.uses; u; u=u->next)
+            u->caller->code[u->pc].imm=u->target->id;
     Function **table = arena_alloc(ctx,(p->count+1u)*sizeof(*table));
     for (Function *f = p->first; f; f = f->next) {
         table[f->id] = f;
