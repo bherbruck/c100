@@ -21,7 +21,7 @@ i32 main() {
 
 ## Try it
 
-Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.15 distribution](docs/0.15.md), skip the first command.
+Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.16 distribution](docs/0.16.md), skip the first command.
 
 ```sh
 sh bootstrap/stage0.sh
@@ -46,9 +46,10 @@ build/seed-midpoint
 build/c100 test --stage 3
 build/c100 package
 build/c100 package --gzip
+build/c100 package --verify
 ```
 
-The [C100 build coordinator](compiler/build.c100) compiles three generations and compares the last two before publication. The formatter, documentation generator, library queries, schedule explorer, [MCP](docs/mcp.md) and [editor](docs/editor.md) handlers, packager, [gzip compressor](docs/gzip.md) and acceptance runner also run in C100. These commands work without Make or Python. For incremental C builds run [`build/c100 rebuild`](docs/rebuild.md). Use [`--locked PATH`](docs/lock.md) to pin project imports and [`--cache DIR`](docs/build-cache.md) to reuse ordinary native executables across builds. GNU Make 4.2+ is also supported. The independent [validation suite](compiler/README.md) and benchmarks use Python 3.12 with its standard library.
+The [C100 build coordinator](compiler/build.c100) compiles three generations and compares the last two before publication. The formatter, documentation generator, library queries, schedule explorer, [MCP](docs/mcp.md) and [editor](docs/editor.md) handlers, packager, [gzip writer and decoder](docs/gzip.md) and acceptance runner also run in C100. These commands work without Make or Python. For incremental C builds run [`build/c100 rebuild`](docs/rebuild.md). Use [`--locked PATH`](docs/lock.md) to pin project imports and [`--cache DIR`](docs/build-cache.md) to reuse ordinary native executables across builds. GNU Make 4.2+ is also supported. The independent [validation suite](compiler/README.md) and benchmarks use Python 3.12 with its standard library.
 
 The midpoint evaluation prints `42`. The interpreter and compiled program exit successfully without output. Try `eval examples/midpoint.c100 midpoint 44 40` to see the precondition trap. Checking, interpreting, proving and fuzzing work without Clang.
 
@@ -58,7 +59,7 @@ The midpoint evaluation prints `42`. The interpreter and compiled program exit s
 | `make sanitize` | Repeat the suite with a stage-zero compiler instrumented by AddressSanitizer and UndefinedBehaviorSanitizer |
 | `make ci` | Run the normal, sanitized and distribution checks used by continuous integration |
 | `make bootstrap` | Build stages 1–3, compare token boundaries, intermediate output and executable bytes, test stages 2 and 3 |
-| `make dist` | Run bootstrap, package the binaries and matching source in `build/c100-0.15-linux-x86_64.tar.gz`, then smoke-test an extracted copy |
+| `make dist` | Run bootstrap, package the binaries and matching source in `build/c100-0.16-linux-x86_64.tar.gz`, then smoke-test an extracted copy |
 | `make bench` | Print measurements for 100, 1,000 and 10,000 functions |
 | `make clean` | Remove the generated build directory |
 
@@ -94,8 +95,8 @@ The initial result is 1. Changing the lower bound from 48 to 49 makes it 0. This
 | Verification | [Counterexamples, replay, strict and exhaustive verification](docs/verification.md), [loop termination](examples/count.c100) |
 | Self-hosting | [Frozen profile and reproducibility](compiler/README.md), [C100 compiler source](compiler/seed.c100), [host ABI](docs/ffi.md) |
 
-The [original roadmap](docs/roadmap.md) and [compiler design](docs/compiler.md) describe a longer-term architecture. Stage zero supports the wider draft language. Stages 1–3 implement the seed with [project imports](examples/project/main.c100), [nominal enums](examples/seed_enums.c100), [structs](examples/seed_structs.c100), [fixed arrays](examples/seed_arrays.c100), [shared slices](examples/seed_slices.c100), [mutable reborrows](examples/seed_mutable.c100), [installed library imports](examples/seed_library.c100), checked effect lists, loop invariants, limited termination proofs and thin callbacks. Live updates reuse syntax, eligible function checks, IR, selected proofs and synchronous native functions. [Named sessions](docs/live.md#sharing-a-warm-compiler) keep these results available between clients. Live state is one host-owned `i32`. A general foreign interface, persistent semantic and proof caches, background verification and hosted cross-target execution are future work. The checker and proof engines have conservative limits. They provide no proof of compiler or native machine-code correctness.
+The [original roadmap](docs/roadmap.md) and [compiler design](docs/compiler.md) describe a longer-term architecture. Stage zero supports the wider draft language. Stages 1–3 implement the seed with [project imports](examples/project/main.c100), [nominal enums](examples/seed_enums.c100), [structs](examples/seed_structs.c100), [fixed arrays](examples/seed_arrays.c100), [shared slices](examples/seed_slices.c100), [mutable reborrows](examples/seed_mutable.c100), [installed library imports](examples/seed_library.c100), checked effect lists, [tagged values](examples/seed_tags.c100), [unsigned loop proofs](std/search.c100) and thin callbacks. Live updates reuse syntax, eligible function checks, IR, selected proofs and synchronous native functions. [Named sessions](docs/live.md#sharing-a-warm-compiler) keep these results available between clients. Live state is one host-owned `i32`. A general foreign interface, persistent semantic and proof caches, background verification and hosted cross-target execution are future work. The checker and proof engines have conservative limits. They provide no proof of compiler or native machine-code correctness.
 
 No project license has been selected.
 
-Stage zero 0.15 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md) and virtual time. The [freestanding compiler](docs/freestanding.md) can cross-compile synchronous code for AArch64 Linux. General OS event handling, parallel execution and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.
+Stage zero 0.16 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md) and virtual time. The [freestanding compiler](docs/freestanding.md) can cross-compile synchronous code for AArch64 Linux. General OS event handling, parallel execution and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.

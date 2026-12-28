@@ -168,7 +168,8 @@ static int usage(FILE *stream) {
     fputs("usage: c100 check FILE [--json] [--root DIR] [--locked PATH]\n"
           "       c100 lock FILE [--root DIR] -o PATH\n"
           "       c100 check|lock|build FILE --freestanding [--target TRIPLE] ...\n"
-          "       c100 rebuild|bootstrap|package [--gzip]\n"
+          "       c100 rebuild|bootstrap\n"
+          "       c100 package [--gzip|--verify]\n"
           "       c100 build FILE -o PATH [--locked PATH] [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX | --stdin | --input-file [PATH]] ...\n"
@@ -221,7 +222,9 @@ static int driver(Context *c, int argc, char **argv) {
     if (EQS(cmd,"lsp")) return argc==2 ? lsp_server(c) : usage(stderr);
     if (EQS(cmd,"rebuild")) return argc==2 ? rebuild_tool(c) : usage(stderr);
     if (EQS(cmd,"package")) {
-        if (argc==2 || (argc==3 && EQS(argv[2],"--gzip"))) return package_tool(c,argc==3);
+        if (argc==2) return package_tool(c,PACKAGE_TAR);
+        if (argc==3 && EQS(argv[2],"--gzip")) return package_tool(c,PACKAGE_GZIP);
+        if (argc==3 && EQS(argv[2],"--verify")) return package_tool(c,PACKAGE_VERIFY);
         return usage(stderr);
     }
     if (EQS(cmd,"bootstrap")) return argc==2 ? bootstrap_tool() : usage(stderr);

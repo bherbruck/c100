@@ -1,0 +1,18 @@
+module gunzip;
+import std.compress;
+
+// A nonnegative result is a checked byte count. Discard the destination
+// on any negative result, including a late checksum mismatch.
+#noalloc #noblock #terminates
+i32 transform_main(slice<u8> input, slice_mut<u8> output) {
+    match (compress.gunzip(input, output)) {
+        Ok(n) => {
+            if (n > 2147483647) { return -1; }
+            return cast<i32>(n);
+        }
+        Err(code) => {
+            if (code == compress.GzipError.OutputTooSmall) { return -2; }
+            return -1;
+        }
+    }
+}

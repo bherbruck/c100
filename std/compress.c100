@@ -35,9 +35,9 @@ u8 exclusive_or(u8 a, u8 b, slice<u8> table)
     u8 low_b = b % 16;
     usize high = cast<usize>(combine_nibbles(high_a, high_b));
     usize low = cast<usize>(combine_nibbles(low_a, low_b));
-    u8 upper = table[high] % 16;
-    u8 lower = table[low] % 16;
-    return combine_nibbles(upper, lower);
+    u16 upper = cast<u16>(table[high]);
+    u16 lower = cast<u16>(table[low]);
+    return cast<u8>((upper * 16 + lower) % 256);
 }
 
 // Reflected CRC-32, initial and final XOR 0xffffffff. Entry n of the
@@ -134,27 +134,14 @@ Result<u16, GzipError> bits(slice<u8> bytes, usize pos, usize width) {
     return Ok(cast<u16>(((value / divisor) % modulus) % 65536));
 }
 
-#pure #terminates
-u16 append_bit(u16 high, u16 low) {
-    u32 pair = cast<u32>(high) * 2 + cast<u32>(low);
-    return cast<u16>(pair % 65536);
-}
-
-// DEFLATE puts Huffman codes into the bit stream most significant bit
-// first. Reverse the nine-bit lookahead, leaving any suffix at the low end.
+// Reverse three groups of three bits for the fixed Huffman lookahead.
 #pure #terminates
 u16 reverse_nine(u16 raw) {
-    u16 result_bits = 0;
-    u16 i = 0;
-    while (i < 9)
-        #invariant(i <= 9)
-        #decreases(9 - i)
-    {
-        result_bits = append_bit(result_bits, raw % 2);
-        raw = raw / 2;
-        i = i + 1;
-    }
-    return result_bits;
+    u16[8] reverse = [0, 4, 2, 6, 1, 5, 3, 7];
+    u32 a = cast<u32>(reverse[cast<usize>(raw % 8)]);
+    u32 b = cast<u32>(reverse[cast<usize>((raw / 8) % 8)]);
+    u32 c = cast<u32>(reverse[cast<usize>((raw / 64) % 8)]);
+    return cast<u16>((a * 64 + b * 8 + c) % 65536);
 }
 
 // Literal count 1, end-of-block count 0, or a back-reference count 3..258.

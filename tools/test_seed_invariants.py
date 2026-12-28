@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory(dir=BUILD) as directory:
             d = json.loads(run(cc, "check", path, "--json", status=1).stdout)["diagnostics"][0]
             errors.append((d["code"], d["start"], d["end"]))
         assert len(set(errors)) == 1, (predicate, errors)
-    # A runtime guard alone cannot discharge the variant proof.
+    # The increasing variant must fail the strict progress check.
     path.write_text("module loops; i32 main(){i32 x=0;while(x<1)#invariant(x>=0)"
                     "#decreases(x){x=x+1;}return 0;}")
     for cc in STAGES[1:]:

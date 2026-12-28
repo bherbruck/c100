@@ -34,6 +34,7 @@ void effect_names_list(FILE *, unsigned mask, bool json);
 bool check_lock(Context *, const char *path, const char *target);
 int write_lock(Context *, const char *path, const char *target);
 int rebuild_tool(Context *);
-int package_tool(Context *, bool gzip);
+typedef enum { PACKAGE_TAR, PACKAGE_GZIP, PACKAGE_VERIFY } PackageMode;
+int package_tool(Context *, PackageMode);
 int acceptance(Context *, int stage, bool lint);
 #endif

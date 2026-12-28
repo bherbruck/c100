@@ -106,6 +106,7 @@ test: all
 	python3 tools/test_generics.py $(TEST_CC)
 	python3 tools/test_borrowed.py $(TEST_CC)
 	python3 tools/test_core.py $(TEST_CC)
+	python3 tools/test_transform.py $(TEST_CC)
 	python3 tools/test_target.py $(TEST_CC)
 	python3 tools/test_mem.py $(TEST_CC)
 	python3 tools/test_io.py $(TEST_CC)
@@ -154,6 +155,9 @@ bootstrap: all
 	python3 tools/test_seed_modules.py
 	python3 tools/test_seed_library.py
 	python3 tools/test_seed_termination.py
+	python3 tools/test_seed_decreases.py
+	python3 tools/test_seed_mem.py
+	python3 tools/test_seed_tags.py
 	python3 tools/test_seed_std.py
 	python3 tools/test_seed_enums.py
 	python3 tools/test_seed_structs.py

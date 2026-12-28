@@ -21,6 +21,7 @@ def run(*args, env=None, status=0):
     if not status:
         return root/p.stdout.strip()
     assert not p.stdout
+    return p.stderr
 
 
 with tempfile.TemporaryDirectory(prefix="compressed package ") as tmp:
@@ -36,8 +37,13 @@ with tempfile.TemporaryDirectory(prefix="compressed package ") as tmp:
     for name in ("ld","as"):
         (path/name).symlink_to(shutil.which(name))
     normal = dict(os.environ,PATH=str(path),C100_CLANG=CLANG)
-    shutil.copyfile(ROOT/"runtime/host.h",host/"host.h")
-    for name in ("package.c100","gzip.c100","gzip_host.c"):
+    for file in (ROOT/"runtime").iterdir():
+        if file.suffix in (".c", ".h", ".S"):
+            shutil.copyfile(file,host/file.name)
+    for directory, file in [("std","compress.c100"), ("examples","gunzip.c100")]:
+        (root/directory).mkdir()
+        shutil.copyfile(ROOT/directory/file,root/directory/file)
+    for name in ("package.c100","gzip.c100","gzip_host.c","verify_package.c"):
         shutil.copyfile(ROOT/"tools"/name,tools/name)
     shutil.copy(CC,build/"c100")
     shutil.copy(ROOT/"build/host.o",build/"host.o")
@@ -59,6 +65,41 @@ with tempfile.TemporaryDirectory(prefix="compressed package ") as tmp:
     with ThreadPoolExecutor(max_workers=3) as pool:
         for file in pool.map(lambda _:run("--gzip"),range(3)):
             assert file.read_bytes()==saved
+    # The verifier regenerates the tar from the current inputs. A stale
+    # plain archive must neither bias the check nor get overwritten.
+    raw.write_bytes(b"unrelated")
+    assert run("--verify") == out
+    assert raw.read_bytes()==b"unrelated" and out.read_bytes()==saved
+    member = build/"task.o"
+    old = member.read_bytes()
+    member.write_bytes(old[::-1])
+    run("--verify",status=1)
+    member.write_bytes(old)
+    assert out.read_bytes()==saved
+    out.write_bytes(saved[:-8]+bytes([saved[-8]^1])+saved[-7:])
+    run("--verify",status=1)
+    assert out.read_bytes()!=saved
+    with out.open("wb") as stream:
+        stream.truncate(256 * 1024 * 1024)
+    run("--verify",status=1)
+    assert out.stat().st_size == 256 * 1024 * 1024
+    out.unlink()
+    out.symlink_to(raw)
+    run("--verify",status=2)
+    out.unlink()
+    os.mkfifo(out)
+    run("--verify",status=2)
+    out.unlink()
+    run("--verify",status=2)
+    out.write_bytes(saved)
+    run("--verify",env=dict(normal,C100_CLANG="/nonexistent"),status=2)
+    reader = root/"examples/gunzip.c100"
+    reader.write_text("module gunzip; i32 transform_main(slice<u8> a, slice_mut<u8> b)"
+                      "{#check(false);return 0;}")
+    assert "T0003" in run("--verify",status=2)
+    run("--gzip","--verify",status=2)
+    assert raw.read_bytes()==b"unrelated" and out.read_bytes()==saved
+    assert not list(build.glob(".package-*"))
     run("--gzip",env=dict(normal,C100_CLANG="/nonexistent"),status=2)
     assert out.read_bytes()==saved
     run("--gzip","bad",status=2)
@@ -68,4 +109,4 @@ with tempfile.TemporaryDirectory(prefix="compressed package ") as tmp:
     (tools/"gzip.c100").write_text("module broken; i32 main(){return 0;}")
     run("--gzip",status=2)
     assert out.read_bytes()==saved and not list(build.glob(".package-*"))
-print("C100 package --gzip passed independent decoding, restricted PATH, concurrency and rollback")
+print("C100 package --gzip and --verify passed independent decoding, restricted PATH, concurrency and rollback")

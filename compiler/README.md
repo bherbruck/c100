@@ -44,14 +44,15 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - Nominal structs with up to 64 scalar fields, ordered construction, field access and mutable assignment.
 - Fixed-size arrays of scalars and scalar-field structs with checked indexing, `.len`, assignments and value copies.
 - Shared `slice<T>` and exclusive `slice_mut<T>` parameters and locals, checked `view` and `view_mut` ranges, indexed access and `.len`.
+- [Tagged values](#tagged-values), exhaustive two-arm matches and early error propagation.
 - Named parameters, forward calls, mutual recursion and `void` functions.
 - Named thin function aliases with scalar, struct, array or slice parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
 - Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<T>(x)` between any two supported integer types. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
 - Checked `#pure`, `#noalloc`, `#noblock` and `#effects(...)` promises on functions, including mutually recursive functions.
-- Executable `#requires` and `#ensures` clauses on functions and `#invariant` predicates on loops. A restricted verifier checks loop-free `#terminates` functions. Use stage 0 for general proof reports.
+- Executable `#requires` and `#ensures` clauses on functions and `#invariant` predicates on loops. A restricted verifier checks `#terminates` functions and unsigned loop variants. Use stage 0 for general proof reports.
 - Arithmetic and ordering on matching integers, equality on matching scalars, and boolean logic with short-circuit evaluation. A typed arithmetic peer or the enclosing declaration, argument or return type selects literal width. Unconstrained integers default to `i32`.
-- The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including nested records, ownership, live edits and loop variant proofs.
+- The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including nested records, ownership, live edits and general loop proofs.
 
 For example, both sides of this comparison use `u32`. The leading decimal literal receives its width from the parameter.
 
@@ -414,7 +415,7 @@ name. It refuses symlinks at every imported path component, duplicate
 physical files and output paths that would overwrite an input. It performs
 no network lookup. Stages 1–3 resolve `std.*` against the installed library
 beside the compiler's binary directory. A project cannot substitute its
-own standard library. The installed `std.core`, `std.math` and `std.slice`
+own standard library. The installed `std.core`, `std.math`, `std.mem`, `std.search` and `std.slice`
 sources fit the seed profile. Other modules still require stage 0.
 
     build/stage3 check std/math.c100 --json
@@ -472,6 +473,28 @@ branch. A pure function may still trap or diverge. The seed rejects
 `#terminates` on callbacks, inline function types, callback types nested
 inside aliases, anonymous functions and closures.
 
+## Tagged values
+
+The [lookup example](../examples/seed_tags.c100) returns a
+`Result<Option<usize>, LookupError>`. The inner value distinguishes a hit
+from an absent key. The outer value reports empty or unsorted input.
+
+    build/stage3 build examples/seed_tags.c100 -o build/seed-tags
+    build/seed-tags
+
+Use `Option<T>` and `Result<T, E>` in function and callback signatures,
+aliases and locals. Payloads may be scalars, enums, scalar-field structs,
+supported fixed arrays or nested tagged values. The surrounding type
+determines what `Some`, `None`, `Ok` and `Err` construct. A `match` checks
+both alternatives and copies each payload into an arm-local binding.
+Postfix `?` propagates `None` or an error of the same type. Early returns
+still check the enclosing function's postconditions.
+
+The profile allows up to 32 levels of nesting and 8,192 distinct tagged
+types per compilation, subject to temporary limits. It excludes borrowed
+and callable payloads, tagged record fields and arrays of tags. The
+verifier rejects tagged operations in functions requiring a proof.
+
 ## Loop guards
 
 A `while` loop may declare multiple `#invariant(predicate)` clauses between
@@ -480,8 +503,8 @@ before evaluating the condition on every visit, including the first
 visit, fallthrough and `continue`. A false predicate traps with `T0008`.
 A `break` or `return` exits without another check. Predicates observe
 current values, follow the same expression restrictions as preconditions
-and cannot refer to `result`. The seed rejects `#decreases` because it
-cannot prove a loop variant.
+and cannot refer to `result`. A `#decreases` clause additionally
+requires proof of strict progress at compile time.
 
 ## Restricted termination proofs
 
@@ -500,11 +523,45 @@ calls and postconditions on each normal exit. It tracks branch facts
 and understands comparisons, simple arithmetic and unsigned midpoints
 of ordered bounds. Runtime checks stay in the executable.
 
-This fragment rejects loops, assignments, indirect calls, host
-replacements, casts and unrecognized arithmetic in marked functions.
+In loop-free code this fragment rejects assignments, indirect calls,
+host replacements, casts and unrecognized arithmetic in marked functions.
 A proof search has a 50,000-step budget per function and a depth limit
 of 48. Valid programs can exceed these limits. Use stage zero for a
 broader proof language or an explanation of unresolved obligations.
+
+### Unsigned loop variants
+
+The [lower-bound search](../std/search.c100) works on the interval
+`[lo, hi)`. Its invariant states that `lo <= hi` and `hi <= values.len`.
+The verifier checks these facts before the loop, discards initial
+bindings at the loop head and uses the invariant and condition to bound
+the midpoint. The update on either path must keep the invariant true
+and strictly reduce `hi - lo`. Every `continue` counts as a backedge.
+
+A function with `#decreases` uses a bounded forward proof. Each loop
+must declare an unsigned variant of the form `hi - lo` or `hi`. The
+verifier supports unit increments and decrements, midpoints with
+positive literal divisors, reads from named slices and early returns.
+It rejects nested loops, `break`, calls, parameter writes in functions
+with postconditions, and branches whose two reachable
+paths would require merging mutations. Use stage zero for more complex
+proofs.
+
+### Byte slices and memory operations
+
+The [memory example](../examples/memory.c100) uses `std.mem` to find a
+delimiter, compare a binary prefix and clear the payload. The verifier
+checks each array initializer and both endpoints of a view. A child
+view can supply an upper bound on an index into an ancestor. The reverse
+direction is unsafe because a child may be shorter. For a unit increment
+of a `usize` index the verifier requires a strict bound before adding one.
+
+In the unsigned loop fragment the verifier also checks indexed stores
+through named mutable slices. It proves the index lies below that slice's
+length and checks the right-hand side separately. It tracks no contents
+across stores. A signed literal returned from a loop function can
+discharge a comparison in a postcondition. Zero and negative zero compare
+equal, including in a disjunction.
 
 ## Reproducing the profile checks
 
@@ -531,6 +588,9 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_modules.py
     python3 tools/test_seed_library.py
     python3 tools/test_seed_termination.py
+    python3 tools/test_seed_decreases.py
+    python3 tools/test_seed_mem.py
+    python3 tools/test_seed_tags.py
     python3 tools/test_seed_std.py
     python3 tools/test_seed_enums.py
     python3 tools/test_seed_structs.py

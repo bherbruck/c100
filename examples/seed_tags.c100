@@ -1,0 +1,48 @@
+module seed_tags;
+import std.search;
+
+enum LookupError { Empty, Unsorted };
+type Hit = Option<usize>;
+type Lookup = Result<Hit, LookupError>;
+
+// Distinguish a malformed list from a valid list with no matching value.
+#effects()
+Result<usize, LookupError> insertion_index(slice<i32> items, i32 key) {
+    if (items.len == 0) { return Err(LookupError.Empty); }
+    usize i = 1;
+    while (i < items.len) #invariant(1 <= i && i <= items.len) {
+        if (items[i] < items[i - 1]) { return Err(LookupError.Unsorted); }
+        i = i + 1;
+    }
+    return Ok(search.lower_bound(items, key));
+}
+
+#pure Lookup find(slice<i32> items, i32 key) {
+    auto index = insertion_index(items, key)?;
+    if (index == items.len || items[index] != key) { return Ok(None); }
+    return Ok(Some(index));
+}
+
+i32 outcome(Lookup found) {
+    match (found) {
+        Ok(hit) => {
+            match (hit) {
+                Some(index) => { return cast<i32>(index); }
+                None => { return -1; }
+            }
+        }
+        Err(reason) => {
+            if (reason == LookupError.Empty) { return -2; }
+            return -3;
+        }
+    }
+}
+
+i32 main() {
+    auto items = [10, 20, 20, 30, 5];
+    #check(outcome(find(view(items, 0, 4), 20)) == 1);
+    #check(outcome(find(view(items, 0, 4), 40)) == -1);
+    #check(outcome(find(view(items, 0, 0), 20)) == -2);
+    #check(outcome(find(view(items, 0, 5), 20)) == -3);
+    return 0;
+}

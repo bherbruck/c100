@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+import test_transform as transform
+
 ROOT = Path(__file__).resolve().parents[1]
 CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve()
 CLANG = os.environ.get("C100_CLANG", "clang")
@@ -173,9 +175,9 @@ _start:
 """
 
 
-def arm_entry():
+def arm_entry(symbol):
     # Seed every callee-saved integer and the low 64 bits of v8..v15.
-    # Check them in assembly immediately after c100_run, before C code
+    # Check them in assembly immediately after the C entry, before C code
     # could mask an ABI violation by restoring registers from its own frame.
     regs = [f"x{i}" for i in range(19, 31)] + [f"d{i}" for i in range(8, 16)]
     code = [".text", ".globl _start", "_start:", "bl test_runner", "mov x8, #93",
@@ -191,7 +193,7 @@ def arm_entry():
     for i, reg in enumerate(preserved):
         op = "fmov" if reg.startswith("d") else "mov"
         code += seed(i) + [f"{op} {reg}, x9"]
-    code += ["bl c100_run", "cmp sp, x29", "b.ne broken"]
+    code += [f"bl {symbol}", "cmp sp, x29", "b.ne broken"]
     for i, reg in enumerate(preserved):
         op = "fmov" if reg.startswith("d") else "mov"
         code += seed(i) + [f"{op} x10, {reg}", "cmp x9, x10", "b.ne broken"]
@@ -240,8 +242,11 @@ def harness(obj, unit, code, opt, arm, clobber=False):
     tmp = obj.parent
     exe = tmp / "image"
     src, entry = tmp / "host.c", tmp / "start.S"
-    src.write_text(HARNESS + code)
-    entry.write_text((arm_entry() if arm else X86_ENTRY) + (clobber_on_trap() if clobber else ""))
+    writing = code in (transform.CHECK_TRANSFORM, transform.CHECK_GUNZIP)
+    symbol = "c100_transform" if writing else "c100_run"
+    preamble = transform.PREAMBLE if writing else HARNESS
+    src.write_text(preamble + code)
+    entry.write_text((arm_entry(symbol) if arm else X86_ENTRY) + (clobber_on_trap() if clobber else ""))
     wrap = ["-DCLOBBER_ON_TRAP", "-Wl,--wrap=rt_fail"] if clobber else []
     run(CLANG, *([f"--target={ARM}"] if arm else []), "-fuse-ld=lld",
         "-nostdlib", "-static", "-ffreestanding", "-fno-builtin",
@@ -250,7 +255,7 @@ def harness(obj, unit, code, opt, arm, clobber=False):
     elf(exe, arm, 2)
     p = subprocess.run([QEMU, exe] if arm else [exe], timeout=45, capture_output=True)
     if p.returncode:
-        lines = (HARNESS + code).splitlines()
+        lines = (preamble + code).splitlines()
         why = "ABI register corruption" if p.returncode == 240 else "execution failed"
         if 0 < p.returncode <= len(lines):
             why = lines[p.returncode-1].strip()
@@ -289,7 +294,11 @@ def main():
         listing = json.loads(run(CC, "search", "std", "--target", ARM, "--json").stdout)
         published = {path for row in listing["matches"] for path in row["examples"]}
         assert {"examples/packet.c100", "examples/binary.c100", "examples/chunked.c100"} <= published
-        for path in sorted(published - {"examples/packet.c100"}):
+        rewrite = tmp / "rewrite.c100"
+        rewrite.write_text(transform.SOURCE)
+        assert "examples/gunzip.c100" in published
+        cases += [(rewrite, transform.CHECK_TRANSFORM), (transform.EXAMPLE, transform.CHECK_GUNZIP)]
+        for path in sorted(published - {"examples/packet.c100", "examples/gunzip.c100"}):
             cases.append((ROOT / path, MAIN.replace("EXPECTED", "0")))
         for name, value in (("callables", 0), ("borrowed", 42)):
             cases.append((ROOT / f"examples/{name}.c100", MAIN.replace("EXPECTED", str(value))))

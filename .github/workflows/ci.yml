@@ -86,6 +86,11 @@ jobs:
           build/stage3 check std/math.c100 --json
           build/stage3 build examples/seed_library.c100 -o build/seed-library
           build/seed-library
+          build/stage3 check std/search.c100 --json
+          build/stage3 build examples/seed_tags.c100 -o build/seed-tags
+          build/seed-tags
+          build/stage3 build examples/memory.c100 --opt 2 -o build/seed-memory
+          build/seed-memory
           build/c100 run examples/compress.c100
           build/c100 run examples/chunked.c100
           build/c100 lock examples/packet.c100 --freestanding --target aarch64-linux-gnu -o build/arm.lock
@@ -139,6 +144,7 @@ jobs:
           build/packets build/incoming
           build/c100 package
           build/c100 package --gzip
+          build/c100 package --verify
 
   aarch64-core:
     runs-on: ubuntu-24.04

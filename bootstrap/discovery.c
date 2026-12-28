@@ -1,5 +1,6 @@
 #define _XOPEN_SOURCE 700
 #include "tool.h"
+#include "../runtime/core.h"
 #include <limits.h>
 #include <dirent.h>
 #include <errno.h>
@@ -18,9 +19,9 @@ typedef struct {
     bool selected;
 } Row;
 typedef struct {
-    const char *path, *source;
+    const char *path, *source, *entry;
     uint64_t revision;
-    bool *used, selected, async, bytes, unavailable;
+    bool *used, selected, async, unavailable;
 } Sample;
 typedef struct {
     Context *ctx;
@@ -152,7 +153,8 @@ static void record_ref(void *data, Node *fn) {
 static bool entry_point(Context *unit, Program *program, Sample *s, bool core) {
     if (core) {
         if (!core_profile(unit,program)) return false;
-        s->bytes = program->entry->decl->params!=NULL;
+        Node *arg = program->entry->decl->params;
+        s->entry = !arg ? "main" : arg->next ? "transform_main" : "bytes_main";
         return true;
     }
     s->async = !find_function(unit,"main");
@@ -235,6 +237,7 @@ static bool catalogue(Catalogue *c) {
     mix(c,c->target);
     mix(c,c->core ? "freestanding" : executor_json);
     c->revision ^= C100_RUNTIME_ABI;
+    if (c->core) c->revision ^= (uint64_t)C100_CORE_ABI << 32;
     if (!scan(c,"std",true) || !c->count) return false;
     qsort(c->rows,c->count,sizeof(Row),by_id);
     for (unsigned i=0; i<c->count; ++i) {
@@ -301,7 +304,7 @@ static void sample(Catalogue *c, Sample *s) {
     json_string(stdout,s->path);
     fputs(",\"source\":",stdout);
     json_string(stdout,s->source);
-    if (c->core) printf(",\"entry\":\"%s\"",s->bytes ? "bytes_main" : "main");
+    if (c->core) printf(",\"entry\":\"%s\"",s->entry);
     if (s->async) fputs(",\"asyncEntry\":\"example\"",stdout);
     fputs(",\"symbols\":[",stdout);
     bool first = true;
@@ -323,7 +326,7 @@ static void output(Catalogue *c, int status) {
         json_string(stdout,c->target);
         printf(",\"runtimeABI\":%d,\"indexRevision\":\"i%016" PRIx64 "\",\"executor\":%s",
                C100_RUNTIME_ABI,c->revision,supported && !c->core ? executor_json : "null");
-        if (c->core) fputs(",\"profile\":\"freestanding\"",stdout);
+        if (c->core) printf(",\"profile\":\"freestanding\",\"coreABI\":%d",C100_CORE_ABI);
         if (status || c->mode!=DESCRIBE) {
             printf(",\"revision\":\"i%016" PRIx64 "\",\"availability\":\"%s\",\"targets\":",
                    c->revision,status ? "unavailable" : "available");
@@ -363,7 +366,8 @@ static void output(Catalogue *c, int status) {
             puts(c->target);
             for (unsigned i=0; i<c->caps; ++i) puts(caps[i]);
             for (unsigned i=0; i<c->modules; ++i) puts(c->names[i]);
-            puts(c->core ? "Profile freestanding" : "Executor cooperative fifo virtual clock");
+            if (c->core) printf("Profile freestanding, core ABI %d\n",C100_CORE_ABI);
+            else puts("Executor cooperative fifo virtual clock");
         }
     } else if (c->mode==EXAMPLES) {
         if (c->json) fputs(",\"examples\":[",stdout);
@@ -375,7 +379,7 @@ static void output(Catalogue *c, int status) {
                 sample(c,s);
             } else {
                 puts(s->path);
-                if (c->core) printf("Freestanding entry %s\n",s->bytes ? "bytes_main" : "main");
+                if (c->core) printf("Freestanding entry %s\n",s->entry);
                 puts(s->source);
             }
             first = false;

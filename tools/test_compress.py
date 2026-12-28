@@ -32,7 +32,7 @@ def run(*args):
 def prove(unit):
     report = json.loads(run(CC, "prove", unit, "--strict", "--json"))
     assert report["ok"] and report["strict"] and report["unknown"] == report["refuted"] == 0
-    assert report["termination"]["proved"] == report["termination"]["functions"] >= 16
+    assert report["termination"]["proved"] == report["termination"]["functions"] >= 15
     assert {"index bounds", "decreases", "overflow"} <= {x["kind"] for x in report["obligations"]}
 
 

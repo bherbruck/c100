@@ -105,9 +105,33 @@ void c100_move(void *dst, const void *src, uint64_t n, _Bool unused) {
 
 #include "cast.h"
 
+#if defined(C100_CORE_TRANSFORM)
+/* Validate the four caller ranges without forming out-of-bounds pointers.
+ * The embedder is responsible for the backing storage and permissions. */
+static int valid_buffers(uint64_t *scratch, size_t cells, const uint8_t *input, size_t count,
+                         uint8_t *output, size_t capacity, int32_t *result) {
+    if (!scratch || !result || (!input && count) || (!output && capacity) ||
+        (uintptr_t)scratch % sizeof(*scratch) || (uintptr_t)result % sizeof(*result) ||
+        cells > PTRDIFF_MAX/sizeof(*scratch) || count > cells || capacity >= cells-count) return 0;
+    uintptr_t start[] = {(uintptr_t)scratch, (uintptr_t)input, (uintptr_t)output, (uintptr_t)result};
+    size_t size[] = {cells*sizeof(*scratch), count, capacity, sizeof(*result)};
+    for (unsigned i=0; i<4; ++i) {
+        if (!size[i]) continue;
+        if (size[i] > UINTPTR_MAX - start[i]) return 0;
+        for (unsigned j=0; j<i; ++j)
+            if (size[j] && start[i] < start[j]+size[j] && start[j] < start[i]+size[i]) return 0;
+    }
+    return 1;
+}
+
+int c100_transform(uint64_t *scratch, size_t cells, const uint8_t *input, size_t count,
+                   uint8_t *output, size_t capacity, int32_t *result) {
+    if (!valid_buffers(scratch,cells,input,count,output,capacity,result)) return ALLOCATION;
+#else
 int c100_run(uint64_t *scratch, size_t cells, const uint8_t *input, size_t count, int32_t *result) {
     if (!scratch || !result || (!input && count) || count > cells ||
         cells > SIZE_MAX/sizeof(*scratch)) return ALLOCATION;
+#endif
     Machine m;
     m.data=scratch;
     m.capacity=cells;
@@ -119,13 +143,23 @@ int c100_run(uint64_t *scratch, size_t cells, const uint8_t *input, size_t count
     if (__builtin_setjmp(m.continuation)) return failure;
 #endif
     for (size_t i=0; i<count; ++i) scratch[i]=input[i];
+#if defined(C100_CORE_TRANSFORM)
+    uint64_t *dest = scratch + count;
+    for (size_t i=0; i<capacity; ++i) dest[i]=output[i];
+    m.used += capacity;
+    uint64_t args[] = {0,(uintptr_t)scratch,count,(uintptr_t)dest,capacity};
+#else
     uint64_t args[] = {0,(uintptr_t)scratch,count};
+#endif
     uint64_t out=0;
 #if defined(__aarch64__)
     int trap = c100_invoke(&m,&out,args,&m.saved_stack);
     if (trap) return trap;
 #else
     c100_core_entry(&m,&out,args);
+#endif
+#if defined(C100_CORE_TRANSFORM)
+    for (size_t i=0; i<capacity; ++i) output[i]=(uint8_t)dest[i];
 #endif
     *result = (int32_t)out;
     return 0;

@@ -137,12 +137,27 @@ static bool fixed_point(Archive *a) {
 /* Compression builds and runs code from the trusted installation, just
  * like bootstrap. The user-visible file changes only after the helper
  * exits successfully with a complete, private output. */
-static bool compress_archive(char *tar) {
-    char exe[PATH_MAX], local[PATH_MAX];
-    if (!realpath("/proc/self/exe",exe) || !realpath("build/c100",local) || strcmp(exe,local)) {
-        fputs("c100: run build/c100 package --gzip from its trusted source root\n",stderr);
-        return false;
-    }
+static int verify_archive(char *exe, char *tar) {
+    char tmp[] = "build/.package-verify-XXXXXX";
+    if (!mkdtemp(tmp)) return 2;
+    char object[128], tool[128];
+    snprintf(object,sizeof object,"%s/decoder.o",tmp);
+    snprintf(tool,sizeof tool,"%s/verify",tmp);
+    char *clang = getenv("C100_CLANG");
+    char *build[] = {exe,"build","examples/gunzip.c100","--freestanding",
+                     "--opt","2","-o",object,NULL};
+    char *link[] = {clang ? clang : "clang","-std=c99","-O2","tools/verify_package.c",
+                    object,"-o",tool,NULL};
+    char *run[] = {tool,OUTPUT ".gz",tar,NULL};
+    int status = 2;
+    if (!spawn_tool(build) && !spawn_tool(link)) status = spawn_tool(run);
+    unlink(object);
+    unlink(tool);
+    rmdir(tmp);
+    return status;
+}
+
+static bool compress_archive(char *exe, char *tar) {
     char tmp[] = "build/.package-gzip-XXXXXX";
     if (!mkdtemp(tmp)) return false;
     char tool[128], output[128];
@@ -160,7 +175,13 @@ static bool compress_archive(char *tar) {
     return ok;
 }
 
-int package_tool(Context *ctx, bool gzip) {
+int package_tool(Context *ctx, PackageMode mode) {
+    char exe[PATH_MAX], local[PATH_MAX];
+    if (mode!=PACKAGE_TAR &&
+        (!realpath("/proc/self/exe",exe) || !realpath("build/c100",local) || strcmp(exe,local))) {
+        fputs("c100: run build/c100 package from its trusted source root\n",stderr);
+        return 2;
+    }
     static const ToolService api[] = {
         [MANIFEST]={"io_manifest",1}, [OPEN]={"io_open",2}, [NAME_BYTE]={"io_name",1},
         [WRITE]={"io_write",1}, [COPY]={"io_copy",0}, {0}
@@ -185,12 +206,19 @@ int package_tool(Context *ctx, bool gzip) {
     if (a.source) { fclose(a.source); a.failed = true; }
     if (!status && !a.failed && !fixed_point(&a)) a.failed = true;
     ok = !fclose(a.output) && !status && !a.failed && a.required==255;
-    if (ok) ok = gzip ? compress_archive(tmp) : !rename(tmp,OUTPUT);
-    if (gzip || !ok) unlink(tmp);
+    if (ok && mode==PACKAGE_VERIFY) {
+        status = verify_archive(exe,tmp);
+        unlink(tmp);
+        if (!status) puts(OUTPUT ".gz");
+        else if (status!=1) fputs("c100 package: verification tool or file error\n",stderr);
+        return status;
+    }
+    if (ok) ok = mode==PACKAGE_GZIP ? compress_archive(exe,tmp) : !rename(tmp,OUTPUT);
+    if (mode!=PACKAGE_TAR || !ok) unlink(tmp);
     if (!ok) {
         fputs("c100 package: invalid manifest, incomplete stages or archive failure\n",stderr);
         return 2;
     }
-    puts(gzip ? OUTPUT ".gz" : OUTPUT);
+    puts(mode==PACKAGE_GZIP ? OUTPUT ".gz" : OUTPUT);
     return 0;
 }

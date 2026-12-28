@@ -59,6 +59,33 @@ especially random data. A literal costs at most nine bits. A three-byte
 match takes at most 25 bits and longer matches take at most 31 bits. The
 adapter bounds output to `n + floor(n / 8) + 32` bytes including framing.
 
+## Checking the current distribution
+
+Run both commands from the trusted installation root after bootstrap.
+
+```sh
+build/c100 package --gzip
+build/c100 package --verify
+```
+
+Verification builds a new private tar from the manifest and current
+files, including the stage 2 and 3 equality check. It compiles the
+[decoder entry](../examples/gunzip.c100) and links it with a small
+[file adapter](../tools/verify_package.c). The decoder validates the
+gzip member and trailer. The adapter compares every output byte with
+the fresh tar. Verification leaves the published archives untouched
+and never extracts files. A successful check prints the compressed
+archive path. A format or content mismatch returns 1. A file, compiler
+or runtime failure returns 2.
+
+The comparison covers the decoded tar. It does not authenticate a
+publisher or require a unique compressed byte sequence. Only run the
+command in a trusted source or distribution tree. It executes code from
+that tree. The decoder uses a bounded in-memory buffer sized from the
+fresh tar. The freestanding runtime needs one 64-bit scratch cell per
+compressed and uncompressed byte, plus 524,288 more cells for frames.
+A near-limit archive can require several GiB of memory.
+
 ## Trust boundary and tests
 
 The [native adapter](../tools/gzip_host.c) holds an input snapshot and

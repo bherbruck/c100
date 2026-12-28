@@ -98,26 +98,40 @@ bool core_ops(Program *p) {
     return !p->tasks && !unsupported_core_instruction(p);
 }
 
-/* One explicit, pointer-free C100 result. An optional bytes_main entry
- * accepts the caller's immutable bytes as a checked shared slice. */
+static bool byte_slice(Node *arg, unsigned flags) {
+    return arg && arg->type->kind==TY_SLICE && arg->type->flags==flags &&
+           arg->type->elem->kind==TY_INT && !strcmp(arg->type->elem->name,"u8");
+}
+
+/* Only root declarations can select a freestanding entry. The two slice
+ * entries share a first parameter, and only transform_main accepts output. */
 bool core_profile(Context *c, Program *p) {
     if (p->tasks) {
         diagnose(c,(Span){c->modules->source,0,0},"E0600","Async functions require the hosted task runtime");
         return false;
     }
-    Node *bytes = find_function(c,"bytes_main");
-    if (bytes) {
-        Node *arg=bytes->params;
-        if (p->entry || !arg || arg->next || arg->type->kind != TY_SLICE ||
-            arg->type->flags || strcmp(arg->type->elem->name,"u8") ||
-            strcmp(bytes->type->elem->name,"i32")) {
-            diagnose(c,bytes->span,"E0400","Expected just i32 bytes_main(slice<u8> input) or i32 main()");
+    for (Node *d=c->modules->templates; d; d=d->next) {
+        if (!strcmp(d->name,"transform_main") || !strcmp(d->name,"bytes_main")) {
+            diagnose(c,d->span,"E0400","Freestanding entry %s cannot be generic",d->name);
             return false;
         }
-        p->entry = bytes->codegen;
+    }
+    Node *bytes = find_function(c,"bytes_main");
+    Node *transform = find_function(c,"transform_main");
+    Node *entry = transform ? transform : bytes;
+    if (entry) {
+        Node *input=entry->params, *output=input ? input->next : NULL;
+        if (p->entry || (bytes && transform) || !byte_slice(input,0) ||
+            (transform ? (!byte_slice(output,F_MUT) || output->next) : output!=NULL) ||
+            entry->type->elem->kind!=TY_INT || strcmp(entry->type->elem->name,"i32")) {
+            diagnose(c,entry->span,"E0400","Expected exactly one freestanding entry: i32 main(), "
+                     "i32 bytes_main(slice<u8> input), or i32 transform_main(slice<u8> input, slice_mut<u8> output)");
+            return false;
+        }
+        p->entry = entry->codegen;
     }
     if (!p->entry) {
-        diagnose(c,(Span){c->modules->source,0,0},"E0301","Missing freestanding entry main or bytes_main");
+        diagnose(c,(Span){c->modules->source,0,0},"E0301","Missing freestanding entry main, bytes_main or transform_main");
         return false;
     }
     Ins *x = unsupported_core_instruction(p);
@@ -222,9 +236,12 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         cmd[9] = "-fno-stack-protector";
         cmd[10] = "-fPIC";
         cmd[11] = "-fno-builtin";
+        unsigned at = 12;
+        if (!strcmp(p->entry->decl->name,"transform_main"))
+            cmd[at++] = "-DC100_CORE_TRANSFORM";
         if (arm) {
-            cmd[12] = "--target=" C100_AARCH64;
-            cmd[13] = "-fuse-ld=lld";
+            cmd[at++] = "--target=" C100_AARCH64;
+            cmd[at++] = "-fuse-ld=lld";
         }
     }
     int hit = o->cache_dir ? build_cache_lookup(c,&cache,o,parent,cmd) : 0;

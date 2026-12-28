@@ -6,7 +6,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.15-linux-x86_64"
+NAME = "c100-0.16-linux-x86_64"
 BUILD = ROOT / "build"
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
 
@@ -101,6 +101,10 @@ def main():
             ["build/stage3", "check", "std/math.c100", "--json"],
             ["build/stage3", "build", "examples/seed_library.c100", "-o", "build/seed-library"],
             ["build/seed-library"],
+            ["build/stage3", "build", "examples/seed_tags.c100", "-o", "build/seed-tags"],
+            ["build/seed-tags"],
+            ["build/stage3", "build", "examples/memory.c100", "-o", "build/seed-memory"],
+            ["build/seed-memory"],
             ["build/c100", "run", "examples/compress.c100"],
             ["build/c100", "run", "examples/chunked.c100"],
             ["build/c100", "run", "examples/json_pointer.c100"],
@@ -125,6 +129,8 @@ def main():
         assert (install / "build/cold").read_bytes() == (install / "build/warm").read_bytes()
         assert (install / "build" / archive.name).read_bytes() == archive.read_bytes()
         assert (install / "build" / plain.name).read_bytes() == plain.read_bytes()
+        subprocess.run(["build/c100", "package", "--verify"], cwd=install, check=True, timeout=180)
+        assert (install / "build" / archive.name).read_bytes() == archive.read_bytes()
         # Exercise both paths in the extracted toolchain after comparing
         # the exact archive. Rebuilding can change debug source paths.
         for _ in range(2):

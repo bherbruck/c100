@@ -21,12 +21,26 @@ parser. It does not run an async executor.
 
 ## Embedding contract
 
-Choose one root entry, either `i32 main()` or
-`i32 bytes_main(slice<u8> input)`. Programs containing allocation, free
+Choose exactly one root entry. Entry functions cannot be generic.
+The generated object exports the
+corresponding embedding function from [runtime/core.h](../runtime/core.h).
+
+| Root declaration | C entry |
+| --- | --- |
+| `i32 main()` | `c100_run` |
+| `i32 bytes_main(slice<u8> input)` | `c100_run` |
+| `i32 transform_main(slice<u8> input, slice_mut<u8> output)` | `c100_transform` |
+
+Freestanding ABI 2 adds the transform entry. The header defines
+`C100_CORE_ABI` as 2. Existing `c100_run` objects and callers keep the
+same calling convention. The hosted runtime has a separate ABI version.
+Freestanding discovery reports `coreABI` and identifies each example by
+its `entry`. Transform-only examples are excluded from hosted discovery.
+
+Programs containing allocation, free
 or arena instructions are rejected in this profile, including unused
 functions that emit those operations. Host replacement and live shared
-libraries cannot be combined with this build mode. The matching
-[header](../runtime/core.h) declares the C entry.
+libraries cannot be combined with this build mode.
 
 ```c
 #include "runtime/core.h"
@@ -58,6 +72,77 @@ clear scratch on exit.
 
 Link one generated program per final image. The profile provides no time
 budget or isolation against nonterminating code.
+
+## Returning bytes to the host
+
+The [gunzip example](../examples/gunzip.c100) accepts streams produced
+by the [C100 gzip writer](gzip.md). See the [decoder profile](compress.md)
+for its limits and supported block types. Build the object and a host
+program from the checkout root.
+
+```sh
+build/c100 build examples/gunzip.c100 --freestanding --opt 2 -o build/gunzip.o
+```
+
+Save this caller as `build/expand.c`.
+
+```c
+#include "runtime/core.h"
+
+int main(void) {
+    static uint64_t scratch[65536];
+    const uint8_t bytes[] = {
+        31,139,8,0,0,0,0,0,4,3,51,52,50,54,49,53,51,183,176,4,0,38,57,244,203,9,0,0,0
+    };
+    uint8_t output[16] = {0};
+    int32_t n;
+    int trap = c100_transform(scratch, 65536, bytes, sizeof bytes,
+                              output, sizeof output, &n);
+    if (trap) return trap;
+    if (n != 9) return 20;
+    for (int i = 0; i < n; ++i) if (output[i] != '1' + i) return 21;
+    return output[9] == 0 ? 0 : 22;
+}
+```
+
+```sh
+cc -I. build/expand.c build/gunzip.o -o build/expand
+build/expand
+python3 tools/test_transform.py build/c100
+```
+
+The C signature is
+
+```c
+int c100_transform(uint64_t *scratch, size_t cells,
+                   const uint8_t *input, size_t count,
+                   uint8_t *output, size_t capacity, int32_t *result);
+```
+
+- Supply four valid, disjoint buffers. Scratch and result must have their
+  natural alignment. Either byte pointer may be null for a zero-length
+  slice. The runtime checks for missing pointers, overlap, address wrap,
+  alignment and insufficient scratch. It cannot establish that a host
+  address is mapped, writable or backed by the claimed number of bytes.
+- Reserve one scratch cell for each input byte **and** each byte of output
+  capacity, plus the active frames described above. The runtime copies
+  both buffers into scratch before executing C100. Initialize the entire
+  output buffer first. A transform can read its previous contents.
+- A positive return is a runtime trap. Validation or scratch failure gives
+  7. On any trap `output` and `*result` retain their original contents.
+  Scratch can change, including on failure.
+- Zero means the C100 function returned normally. The runtime copies the
+  entire output slice back and stores the signed C100 return value in
+  `*result`. Bytes the program left untouched retain their original
+  values. The runtime gives no special meaning to the signed result.
+  Even a negative program result commits writes.
+
+In the gunzip example a nonnegative result is the checked byte count.
+A result of −2 indicates insufficient output capacity and −1 indicates
+another decoder error. Discard the destination on either error. To check
+a local archive produced by the C100 writer, append its path to
+`python3 tools/test_transform.py build/c100`. The test compares every
+decoded byte with Python gzip at both optimization levels.
 
 ## Linux AArch64 objects
 
@@ -92,7 +177,7 @@ The [execution suite](../tools/test_aarch64.py) links static test images
 without libc and runs them on Linux x86-64 and under `qemu-aarch64`.
 Set `QEMU_AARCH64` to an alternate emulator path. The tests cover
 packet prefixes, scratch exhaustion, traps, repeated invocations, ABI
-preservation, callable values and byte decoding at both optimization
+preservation, callable values, transform writes, rollback and byte decoding at both optimization
 levels. The QEMU job is separate from the source bootstrap and host
 validation jobs. The AArch64 tests do not cover a physical device,
 an OS loader for hosted programs or asynchronous execution.
