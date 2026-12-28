@@ -114,6 +114,47 @@ def async_proofs(path, cli, zero):
 
 
 
+def signed_guards(path, report, cli):
+    """Check every i8 pair that can reach an addition under 96 guard shapes."""
+    import itertools
+    import operator
+
+    ops = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge}
+    plan = itertools.product(("x", "y"), ("x", "y"), ops, ("", "!"),
+                             ("x>=0 && y>=0", "x>=0", "true"))
+    source = "module pairs;\n"
+    checks_by_start = {}
+    for i, (left, right, op, negate, sign) in enumerate(plan):
+        cond = f"{sign} && {negate}({left}{op}127-{right})"
+        source += f"i8 add_{i}(i8 x,i8 y){{if({cond}){{return "
+        # 127 - a negative operand traps before reaching the addition.
+        unsafe = False
+        for x in range(-128 if sign == "true" else 0, 128):
+            for y in range(0 if sign == "x>=0 && y>=0" else -128, 128):
+                if -128 <= x + y <= 127:
+                    continue
+                a = x if left == "x" else y
+                b = x if right == "x" else y
+                if b >= 0 and ops[op](a, 127-b) != bool(negate):
+                    unsafe = True
+                    break
+            if unsafe:
+                break
+        checks_by_start[len(source)] = unsafe
+        source += "x+y;}return 0;}\n"
+    path.write_text(source)
+    data = report(cli, path)
+    proved = 0
+    assert len(checks_by_start) == 96 and any(checks_by_start.values())
+    for g in data["obligations"]:
+        if g["start"] in checks_by_start:
+            unsafe = checks_by_start.pop(g["start"])
+            if g["status"] == "proved":
+                assert not unsafe, g
+                proved += 1
+    assert not checks_by_start and proved >= 8
+
+
 def byte_offsets(path, report, cli):
     """Enumerate every potentially trapping pair for 216 guarded u8 updates."""
     import itertools
@@ -296,6 +337,116 @@ def exercise(folder, cli, zero):
 
 
     byte_offsets(path, report, cli)
+    signed_guards(path, report, cli)
+    # A verified interval justifies both endpoints, not an arbitrary
+    # postcondition, another call or a tighter type. The input may be
+    # unknown. Each return is checked by the mandatory pass.
+    clamp = """module bands;
+        #pure #terminates i32 clamp(i32 n,i32 lo,i32 hi)
+            #requires(lo<=hi) #ensures(lo<=result && result<=hi) {
+            if(n<lo){return lo;} if(n>hi){return hi;} return n;
+        }
+        u8 index(i32 n){auto byte=cast<u8>(127+clamp(n,-127,128));return byte;}
+        i32 main(){auto n=index(400);return 0;}
+    """
+    path.write_text(clamp)
+    direct, other = compare(path, "--strict")
+    assert direct["proved"] == other["proved"] and not direct["unknown"]
+    graph = direct["inventory"]["formulas"]
+    result_id, = [t["id"] for t in graph["terms"] if t.get("role") == "call-result"]
+    cast, = [g for g in direct["obligations"] if g["kind"] == "cast"]
+    facts = checks.chain(graph, graph["roots"][cast["id"]-1])
+    band, = [f for f in facts if f["role"] == "callee-ensures"]
+    terms = graph["terms"]
+    a, b = terms[band["test"]-1]["args"]
+    assert terms[a-1]["args"][1] == terms[b-1]["args"][0] == result_id
+    denied(clamp.replace("128)", "129)"), "cast", b"T0009")
+    denied(clamp.replace("-127,128", "-128,128").replace("400", "-500"), "cast", b"T0009")
+    # Reversing the bounds violates the premise. The standalone pass
+    # must not import an inconsistent range from the failed call.
+    path.write_text(clamp.replace("-127,128", "128,-127"))
+    direct, other = compare(path, "--strict", status=1)
+    for result in (direct, other):
+        assert any(g["kind"] == "requires" and g["status"] == "refuted"
+                   for g in result["obligations"])
+    assert not any(f["role"] == "callee-ensures"
+                   for f in direct["inventory"]["formulas"]["facts"])
+    assert all(g["status"] == "unknown" for g in direct["obligations"]
+               if g["kind"] in ("cast", "overflow"))
+    # Changing the implementation invalidates the theorem before any
+    # caller can borrow it. No partial inventory escapes the failed check.
+    path.write_text(clamp.replace("return hi;", "return n;"))
+    failed = subprocess.run([cli, "prove", path, "--json"], capture_output=True, timeout=30)
+    assert failed.returncode == 1 and b'"inventory"' not in failed.stdout
+    assert b"E0700" in failed.stdout + failed.stderr
+
+    # An indirect call remains a separate obligation. A successful
+    # signed result can be narrowed only on its own guarded path.
+    callback = """module callback;
+        type Read=fn(i32)->i64;
+        i64 get(i32 n){if(n==1){return -1;}return 2;}
+        usize size(Read pick){i64 n=pick(0);if(n<0){return 0;}return cast<usize>(n);}
+        i32 main(){auto n=size(get);return 0;}
+    """
+    space = """module space;
+        type Read=fn(i32)->i64;
+        i64 get(i32 x){if(x==0){return 9223372036854775807;}return 1;}
+        i64 add(Read read){
+            i64 a=read(0);i64 b=read(1);
+            if(a<0 || b<0){return 0;}
+            if(a>9223372036854775807-b){return 0;}
+            return a+b;
+        }
+        i32 main(){auto n=add(get);return 0;}
+    """
+    for src, calls in ((callback, 1), (space, 2)):
+        path.write_text(src)
+        direct, other = compare(path, "--strict", status=1)
+        for result in (direct, other):
+            blocked = [g["kind"] for g in result["obligations"] if g["enforcement"] == "blocked"]
+            assert blocked == ["indirect call"] * calls
+        results = [t["id"] for t in direct["inventory"]["formulas"]["terms"]
+                   if t.get("role") == "call-result"]
+        assert len(set(results)) == calls
+    denied(callback.replace("usize>(n)", "usize>(pick(1))"), "cast", b"T0009")
+    denied(space.replace("5807-b", "5807-0"), "overflow", b"T0001")
+    denied(space.replace("5807-b", "5807-a").replace("a>922", "0>922"), "overflow", b"T0001")
+
+    # Only a whole constant declaration may supply the exact limit.
+    limit = ("module limits;const u64 Maximum=18446744073709551615;"
+             "u64 distance(u64 n){return Maximum-n;}"
+             "i32 main(){auto n=distance(18446744073709551615);return 0;}")
+    path.write_text(limit)
+    direct, other = compare(path, "--strict")
+    assert direct["proved"] == other["proved"] == 2
+    denied(limit.replace("615;", "615-1;"), "overflow", b"T0001")
+    divisor = ("module divisor;u64 f(u64 n,u64 by){if(by<=0){return 0;}return n/by;}"
+               "i32 main(){auto n=f(1,0);return 0;}")
+    path.write_text(divisor)
+    compare(path, "--strict")
+    denied(divisor.replace("by<=0", "by>0"), "nonzero divisor", b"T0002")
+
+    # A freshly checked dynamic projection gets its own length. The
+    # preceding assertion and projection can still trap at runtime.
+    views = ("module slices;u8 last(slice<u8> a,usize n){auto part=view(a,0,n);"
+             "#check(part.len==2);return part[1];}"
+             "i32 main(){u8[3] x=[1,2,3];auto n=last(view(x,0,3),2);return 0;}")
+    path.write_text(views)
+    direct, other = compare(path, "--strict", status=1)
+    for result in (direct, other):
+        assert [g["kind"] for g in result["obligations"] if g["enforcement"] == "blocked"] == [
+            "view bounds", "check"]
+    assert any(t.get("role") == "view" and t["type"]["model"] == "usize-length"
+               for t in direct["inventory"]["formulas"]["terms"])
+    denied(views.replace("part[1]", "part[2]"), "index bounds", b"T0006")
+    denied(views.replace("part[1]", "view(a,0,1)[1]"), "index bounds", b"T0006")
+    byte_read = ("module bytes;u8 fold(slice<u8> a){if(a.len==0){return 0;}"
+            "u8 n=a[0];if(n>=32){n=n-32;}return n;}"
+            "i32 main(){u8[1] x=[32];auto n=fold(view(x,0,1));return 0;}")
+    path.write_text(byte_read)
+    assert report(cli, path, "--strict")["unknown"] == 0
+    denied(byte_read.replace("n=n-32", "n=0;n=n-32"), "overflow", b"T0001")
+
 
     # An arbitrary iteration has a fresh counter. A strict guard proves
     # both the access and the successor, regardless of the input length.
