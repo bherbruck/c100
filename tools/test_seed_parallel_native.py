@@ -437,6 +437,52 @@ void queues(){
     #check(!driveTasks(1,noItems,noItems,none,none,forbidden,forbidden,none,idle,none,none,finalPoll,forbidden));
     #check(driveTasks(1,oneItem,noItems,none,none,noLink,forbidden,none,idle,clearQueue,clearQueue,finalPoll,forbidden));
 }
+bool yesInput(){return true;}
+bool noInput(){return false;}
+void badAction(){#check(false);}
+void noWaitFirst(usize item,usize following){#check(item==1 && following==0);}
+usize resumedFirst(usize item){#check(item==1);return item;}
+isize waitInput(isize amount){#check(amount==-1);return 1;}
+isize probeInput(isize amount){#check(amount==0);return 0;}
+isize errorInput(isize amount){return -5;}
+isize forbiddenInput(isize amount){#check(false);return -5;}
+isize failedRead(usize address){#check(address==8);return -5;}
+isize emptyRead(usize address){#check(address==8);return 0;}
+isize goodRead(usize address){#check(address==8);return 1;}
+isize badRead(usize address){#check(false);return -5;}
+isize fakeOpen(usize address){#check(address==8);return 9;}
+isize fileRegular(isize fd){#check(fd==9);return 32768;}
+isize fakeRelease(isize fd){#check(fd==9);return -4;}
+isize fakePeer(isize fd){#check(fd==9);return 10;}
+bool tcpMatch(isize fd,isize key,i32 wanted){
+    #check(fd==9);
+    return (key==3 && wanted==1) || (key==38 && wanted==6) || (key==18 && wanted==1);
+}
+bool badLow(isize fd,isize key,i32 wanted){return key!=18;}
+void readerPolicy(){
+    #check(notifyReader(0,0,false,0,0,forbiddenInput,none,forbidden,none,none));
+    #check(notifyReader(1,2,false,0,0,forbiddenInput,none,forbidden,none,none));
+    #check(notifyReader(1,0,false,1,0,probeInput,none,forbidden,none,none));
+    #check(notifyReader(1,0,false,0,1,probeInput,none,forbidden,none,none));
+    #check(!notifyReader(1,0,false,0,0,errorInput,none,forbidden,none,none));
+    #check(notifyReader(1,0,false,0,0,waitInput,checkOne,sequence,checkTwo,checkOne));
+    #check(notifyReader(1,0,true,0,0,forbiddenInput,checkOne,sequence,checkTwo,checkOne));
+    #check(readDescriptor(1,8,yesInput,idle,noItems,forbidden,badLink,none,forbidden,none,noInput,badRead,badAction)==0);
+    #check(readDescriptor(1,8,noInput,badAction,noItems,forbidden,noWaitFirst,checkOne,noLink,none,noInput,badRead,badAction)==-2);
+    #check(readDescriptor(1,8,noInput,badAction,noItems,forbidden,noWaitFirst,checkOne,resumedFirst,clearQueue,noInput,failedRead,badAction)==-1);
+    #check(readDescriptor(1,8,noInput,badAction,noItems,forbidden,noWaitFirst,checkOne,resumedFirst,clearQueue,yesInput,badRead,badAction)==0);
+    #check(readDescriptor(1,8,noInput,badAction,noItems,forbidden,noWaitFirst,checkOne,resumedFirst,clearQueue,noInput,emptyRead,idle)==0);
+    #check(readDescriptor(1,8,noInput,badAction,noItems,forbidden,noWaitFirst,checkOne,resumedFirst,clearQueue,noInput,goodRead,badAction)==1);
+    #check(acquireFile(8,failedRead,forbiddenInput,forbiddenInput)==-1);
+    #check(acquireFile(8,fakeOpen,fileRegular,forbiddenInput)==9);
+    #check(acquireFile(8,fakeOpen,errorInput,fakeRelease)==-1);
+    #check(acquireSocket(2,badRead,tcpMatch,forbiddenInput,forbiddenInput)==-1);
+    #check(acquireSocket(2147483648,badRead,tcpMatch,forbiddenInput,forbiddenInput)==-1);
+    #check(acquireSocket(8,failedRead,tcpMatch,forbiddenInput,forbiddenInput)==-1);
+    #check(acquireSocket(8,fakeOpen,badLow,forbiddenInput,fakeRelease)==-1);
+    #check(acquireSocket(8,fakeOpen,tcpMatch,errorInput,fakeRelease)==-1);
+    #check(acquireSocket(8,fakeOpen,tcpMatch,fakePeer,forbiddenInput)==9);
+}
 void memory(){
     #check(acquireTask(testReserve,testProtect,unexpected)==8192);
     #check(acquireTask(refused,unexpected,unexpected)==0);
@@ -457,6 +503,7 @@ void memory(){
 }
 i32 main(){
     queues();
+    readerPolicy();
     memory();
     #check(teamWidth(0,0,0)==17 && teamWidth(0,0,17)==17);
     #check(teamWidth(0,0,1)==0 && teamWidth(1,1,16)==1);
@@ -489,6 +536,8 @@ def checked_policy(folder, stream, tools):
     for name, fixture in [
         ("ok", POLICY_CASE),
         ("cleanup", POLICY_CASE.replace("stopTeam(2,stop)", "stopTeam(3,stop)")),
+        ("file-rollback", POLICY_CASE.replace("fakeOpen,errorInput,fakeRelease", "fakeOpen,errorInput,forbiddenInput")),
+        ("tcp-rollback", POLICY_CASE.replace("badLow,forbiddenInput,fakeRelease", "badLow,forbiddenInput,forbiddenInput")),
         ("rollback", POLICY_CASE.replace("testReserve,denied,testRelease", "testReserve,denied,unexpected")),
         ("bad-records", POLICY_CASE.replace("view(records,0,64)", "view(records,0,63)", 1)),
     ]:
@@ -511,7 +560,7 @@ def checked_policy(folder, stream, tools):
 
     # Regeneration is C100-only. Compare the exact checked module with
     # the functions embedded in the standalone emitter. The sole edit
-    # to these functions is namespacing the twelve definition symbols.
+    # to these functions is namespacing the sixteen definition symbols.
     seed = (ROOT / "compiler/seed.c100").read_bytes()
     pack_ir = command([stream, "--compiler"], source)
     _, pack = compile_module(folder, "pack", pack_ir, 0, tools)
@@ -520,19 +569,28 @@ def checked_policy(folder, stream, tools):
     assert command([pack, "--modules"], joined) == seed
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 12
-    tasks = command([stream, "--async", "test"], b"module job;async i32 test(){return 0;}")
+    assert len(definitions) >= 16
+    job = b"module job;async i32 test(){return 0;}"
+    roles = {"pages", "tasks"}
+    modules = [(emitted, {"queue"}), (command([stream, "--async", "test"], job), roles)]
+    for flag, extra in (("--stdin", set()), ("--input-file", {"files"}), ("--input-tcp", {"socks"})):
+        unit = command([stream, "--async", "test", flag], job)
+        modules.append((unit, roles | {"reads"} | extra))
     views = command([stream, "--c-imports"],
                     b"module ffi;#extern_c void use(slice<u8> data);i32 main(){return 0;}")
-    for i, body in enumerate(definitions[:12]):
-        prefix = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4)[i]
-        expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), body, count=1)
-        for module, role in ((emitted, {"queue"}), (tasks, {"pages", "tasks"}), (views, {"views"})):
+    modules.append((views, {"views"}))
+    prefixes = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4
+                + ["reads"] * 2 + ["files", "socks"])
+    for i, prefix in enumerate(prefixes):
+        expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
+        for module, role in modules:
             assert module.count(expected) == (prefix in role)
-    markers = [b"    //+" + group + b"\n    //|\n" for group in (b"pool", b"task", b"view", b"fifo")]
+    groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock")
+    markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
-    for i, literal in ((0, b"65536"), (5, b"4096"), (7, b"1048576"), (9, b"18446744073709551615")):
+    for i, literal in ((0, b"65536"), (5, b"4096"), (7, b"1048576"), (9, b"18446744073709551615"),
+                       (13, b"11"), (14, b"32768"), (15, b"2147483647")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
@@ -542,7 +600,7 @@ def checked_policy(folder, stream, tools):
     foreign = pack_ir.replace(definitions[1], definitions[1].replace(b"@guard", b"@f123", 1))
     for malformed in (compact, compact + b"\0", compact + b"\0" + foreign,
                       compact + b"\0" + pack_ir + b"\0other",
-                      compact + b"\0" + pack_ir[:pack_ir.index(definitions[11])],
+                      compact + b"\0" + pack_ir[:pack_ir.index(definitions[15])],
                       compact + compact + b"\0" + pack_ir):
         assert command([pack, "--modules"], malformed, 2) == b""
 

@@ -230,8 +230,8 @@ callbacks. A zero link ends a queue. There is no per-turn allocation.
   Root completion returns to the native entry for result retrieval
   and stack release.
 
-The private LLVM adapters access task fields, swap stacks and handle
-descriptor polling and notification. Construction, argument snapshots,
+The private LLVM adapters access task fields, swap stacks and issue
+descriptor system calls. Construction, argument snapshots,
 single-join enforcement and consumption of completed results still use
 the native task wrappers. This change adds no tracing API to programs.
 
@@ -279,6 +279,79 @@ successful yield. The scheduler now branches to that reporter only on
 a failed check. The full FIFO case still cost 4.2% more CPU in this
 run. It includes two stack mappings per case, and elapsed timings vary
 with host load. These samples do not isolate the cause of that difference.
+
+### Checked descriptor input
+
+The direct executor uses four more functions from
+[tools/pack-ir.c100](../tools/pack-ir.c100) for Linux descriptor input.
+Only the selected acquisition path is emitted. Native adapters parse
+launch arguments, issue individual system calls, access task fields
+and switch stacks.
+
+* `acquireFile` retries interrupted opens and accepts only a regular
+  file. It also validates the optional file grant in a loopback program.
+  The open flags still prohibit writes and final symlink traversal.
+* `acquireSocket` accepts a descriptor number from 3 through 2147483647.
+  It requires a private close-on-exec duplicate, stream type, TCP protocol,
+  a receive low-water mark of one and a connected IPv4 or IPv6 peer.
+  A failed check rolls back the duplicate. No read uses the caller's
+  original descriptor directly.
+* `notifyReader` chooses the oldest eligible reader and retries
+  interrupted polls. It blocks only when the ready and timer queues
+  are both empty. A pending notification prevents a second selection.
+* `readDescriptor` queues readers in order and checks the selected
+  task again after suspension. Cancellation consumes no byte, including
+  cancellation between notification and dispatch. An interrupted
+  receive retries immediately. Stale readiness returns the same reader
+  to the front. EOF is remembered. Only a one-byte result publishes
+  `Some`. A missing notification on a noncancelled task is a scheduler
+  failure (`T0012`). Input errors report `T0013` at the original await.
+
+An owned descriptor is published only after validation. Rejection
+closes it once and preserves launch status 2. A task executable drops
+its accepted file or socket duplicate on normal or trapped exit. A
+regular file opened as descriptor zero is owned. Standard input in
+`--stdin` mode is borrowed. The Linux cleanup path never retries
+`close` after an error and preserves the original exit status. The
+process still relies on the kernel for final cleanup on abnormal
+termination. Scripted reads continue to use the in-memory cursor.
+
+The [task tests](../tools/test_seed_task_native.py) inject failures
+into descriptor acquisition, validation, polling, reads, stack creation
+and release with `strace`. They verify descriptor identity, one close
+per acquisition, untouched borrowed inputs, byte order after a lost
+notification, cancellation, EOF and exact diagnostics. Checked C100
+callback fixtures also run against stage zero, the VM and native code.
+
+#### Input measurements
+
+Use the same compiler and tool settings as the
+[dispatch measurements](#dispatch-measurements).
+
+```sh
+taskset -c 3 python3 tools/test_seed_task_native.py --benchmark-input "$OLD" "$NEW"
+```
+
+The single-reader and alternating two-reader cases validate 16,384
+file bytes each. The cancellation case spawns and cancels a notified
+child before each of 1,024 reads. It includes stack allocation and
+teardown. Each program checks its result and the harness reports
+elapsed and child CPU nanoseconds per byte. Three runs on a shared
+Xeon Platinum 8573C host, pinned to CPU 3, gave 93 measured pairs
+per case. Each run used two warmup pairs and 31 alternating measured
+pairs, LLVM 19.1.7 and GNU ld 2.44. The first two columns of results
+are separate wall medians in ns/byte. The ratios are medians of the
+paired samples (checked input divided by 0.93).
+
+| Case | 0.93 | Checked input | Wall ratio | CPU ratio |
+|---|---:|---:|---:|---:|
+| One reader | 419.19 | 415.85 | 0.990 | 1.001 |
+| Two alternating readers | 422.67 | 415.12 | 1.005 | 0.998 |
+| Cancel and read | 8245.53 | 8116.21 | 0.972 | 0.992 |
+
+The small differences varied across runs. These measurements cover
+a cached file and include process launch, validation and cleanup.
+They establish neither TCP latency nor throughput on physical storage.
 
 ## Supported source
 
