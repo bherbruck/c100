@@ -1,4 +1,4 @@
-/* One exact postcondition over stored IEEE operands. The checker consumes
+/* Exact postconditions over stored IEEE operands. The checker consumes
  * words and integer ratios only. No host floating operation decides a claim. */
 #define _POSIX_C_SOURCE 200809L
 #include "numerical.h"
@@ -50,30 +50,40 @@ static Node *word(Context *c,Node *token,Type *type,uint64_t value) {
     return n;
 }
 
-static bool signature(Node *fn,bool pair) {
+static bool signature(Node *fn,unsigned count) {
     if (!fn || fn->kind!=N_FUNC || fn->type_params || fn->generic_origin ||
         (fn->flags & F_ASYNC) || !fn->type || !fn->params) return false;
     Type *result=fn->type->elem;
-    Node *x=fn->params, *y=x->next;
-    return result->kind==TY_FLOAT && (result->bits==32 || result->bits==64) &&
-        same_type(x->type,result) && (pair ? y && !y->next && same_type(y->type,result) : !y);
+    if (result->kind!=TY_FLOAT || (result->bits!=32 && result->bits!=64)) return false;
+    for (Node *param=fn->params;param;param=param->next) {
+        if (!count || !same_type(param->type,result)) return false;
+        --count;
+    }
+    return count==0;
 }
 
 /* This deliberately small grammar has no executable interpretation.
  * Recognize the whole scoped formula or leave it to ordinary checking.
  * The original syntax remains available for cloning after an edit. */
 bool numerical_clause(Context *c,Node *fn,Node *q,Type *boolean,Type *u64) {
-    if (q->kind!=N_ENSURES || !signature(fn,true) || !binary(q->left,"<=")) return false;
-    Node *x=fn->params, *y=x->next;
+    if (q->kind!=N_ENSURES || !binary(q->left,"<=") ||
+        (!signature(fn,2) && !signature(fn,3))) return false;
+    Node *x=fn->params, *y=x->next, *z=y->next;
     Node *abs=q->left->left, *ratio=q->left->right;
     if (!raw_call(abs,"abs",false) || !raw_call(ratio,"rational",true)) return false;
     const char *reserved[]={"abs","real","rational"};
     for (unsigned i=0; i<3; ++i)
         if (semantic_global(fn->module,reserved[i]) || !strcmp(x->name,reserved[i]) ||
-            !strcmp(y->name,reserved[i])) return false;
+            !strcmp(y->name,reserved[i]) || (z && !strcmp(z->name,reserved[i]))) return false;
     Node *diff=abs->args;
-    if (!binary(diff,"-") || !exact(diff->left,"result") || !binary(diff->right,"*") ||
-        !exact(diff->right->left,x->name) || !exact(diff->right->right,y->name)) return false;
+    if (!binary(diff,"-") || !exact(diff->left,"result")) return false;
+    Node *product=diff->right;
+    if (z) {
+        if (!binary(product,"+") || !exact(product->right,z->name)) return false;
+        product=product->left;
+    }
+    if (!binary(product,"*") || !exact(product->left,x->name) ||
+        !exact(product->right,y->name)) return false;
     uint64_t num,den;
     if (!ratio_term(ratio->args,&num) || !ratio_term(ratio->args->next,&den) || !den) {
         diagnose(c,ratio->span,"E0400","Expected rational(u64 literal, positive u64 literal)");
@@ -102,9 +112,19 @@ static bool literal(Node *n,unsigned width,uint64_t bits) {
            n->type->bits==width && n->value==bits;
 }
 
-static bool limited(Node *n,Node *param,unsigned width) {
-    return binary(n,"<=") && unary(n->left,"abs",param) &&
-           literal(n->right,width,width==64 ? UINT64_C(0x408f400000000000) : 0x447a0000);
+/* Decode the typed literal in integer arithmetic. Only exact stored
+ * integer endpoints in [1,1000] enter a certificate. */
+static unsigned limit(Node *n,Node *param,unsigned width) {
+    if (!binary(n,"<=") || !unary(n->left,"abs",param)) return 0;
+    Node *bound=n->right;
+    if ((bound->kind!=N_FLOAT && bound->kind!=N_INT) ||
+        bound->type->kind!=TY_FLOAT || bound->type->bits!=width) return 0;
+    unsigned bits=width==64 ? 52 : 23, bias=width==64 ? 1023 : 127;
+    uint64_t field=bound->value>>bits, unit=UINT64_C(1)<<bits;
+    if (field<bias || field>bias+9) return 0;
+    uint64_t scale=unit>>(field-bias), significand=unit+bound->value%unit;
+    if (significand%scale || significand/scale>1000) return 0;
+    return (unsigned)(significand/scale);
 }
 
 static Node *returned(Node *fn) {
@@ -113,26 +133,54 @@ static Node *returned(Node *fn) {
 }
 
 bool numerical_product(Node *fn,ProductGoal *goal) {
-    if (!signature(fn,true)) return false;
-    Node *x=fn->params,*y=x->next, *r=returned(fn);
-    unsigned width=fn->type->elem->bits;
-    if (!binary(r,"*") || !reference(r->left,x) || !reference(r->right,y)) return false;
+    if (!signature(fn,2) && !signature(fn,3)) return false;
+    Node *x=fn->params,*y=x->next,*z=y->next,*r=returned(fn);
+    ProductGoal g={.width=fn->type->elem->bits,.operation=NUM_PRODUCT};
+    if (z && r && r->kind==N_FLOAT_BUILTIN && !strcmp(r->name,"fma")) {
+        Node *a=r->args;
+        if (!reference(a,x) || !reference(a->next,y) || !reference(a->next->next,z) ||
+            a->next->next->next) return false;
+        g.operation=NUM_FUSED;
+    } else {
+        if (z) {
+            if (!binary(r,"+") || !reference(r->right,z)) return false;
+            g.operation=NUM_SEPARATE;
+            r=r->left;
+        }
+        if (!binary(r,"*") || !reference(r->left,x) || !reference(r->right,y)) return false;
+    }
     Node *p=fn->clauses;
-    if (!p || p->kind!=N_REQUIRES || !binary(p->left,"&&") ||
-        !unary(p->left->left,"finite",x) || !unary(p->left->right,"finite",y)) return false;
+    if (!p || p->kind!=N_REQUIRES || !binary(p->left,"&&")) return false;
+    Node *test=p->left;
+    if (z) {
+        if (!unary(test->right,"finite",z) || !binary(test->left,"&&")) return false;
+        test=test->left;
+    }
+    if (!unary(test->left,"finite",x) || !unary(test->right,"finite",y)) return false;
     p=p->next;
-    if (!p || p->kind!=N_REQUIRES || !binary(p->left,"&&") ||
-        !limited(p->left->left,x,width) || !limited(p->left->right,y,width)) return false;
+    if (!p || p->kind!=N_REQUIRES || !binary(p->left,"&&")) return false;
+    test=p->left;
+    if (z) {
+        g.limit[2]=limit(test->right,z,g.width);
+        if (!g.limit[2] || !binary(test->left,"&&")) return false;
+        test=test->left;
+    }
+    g.limit[0]=limit(test->left,x,g.width);
+    g.limit[1]=limit(test->right,y,g.width);
+    if (!g.limit[0] || !g.limit[1] ||
+        (!z && (g.limit[0]!=1000 || g.limit[1]!=1000))) return false;
     p=p->next;
     if (!p || p->kind!=N_ENSURES || !unary(p->left,"finite",NULL)) return false;
     p=p->next;
     if (!p || p->kind!=N_ACCURACY || p->next || !p->right->value) return false;
-    *goal=(ProductGoal){width,p->left->value,p->right->value};
+    g.numerator=p->left->value;
+    g.denominator=p->right->value;
+    *goal=g;
     return true;
 }
 
 bool numerical_increment(Node *fn) {
-    if (!signature(fn,false)) return false;
+    if (!signature(fn,1)) return false;
     Node *x=fn->params,*r=returned(fn),*p=fn->clauses;
     unsigned width=fn->type->elem->bits;
     uint64_t one=width==64 ? UINT64_C(0x3ff0000000000000) : 0x3f800000;
@@ -236,10 +284,60 @@ static int bound(Context *kernel,const ProductGoal *g,unsigned top,unsigned spac
     return checked==(g->numerator>=least) ? checked : -1;
 }
 
-/* First row: operand limits, endpoint, top binade. Second: precision
- * without the hidden bit, exponent bias and negative gap/half-gap powers. */
+/* A candidate contains the three input caps and number of roundings,
+ * product and final radii and binades, then two half-gap exponents and
+ * their combined bound in units of 2^-e. Only checked caps reach here. */
+static unsigned binade(unsigned radius) {
+    unsigned top=0;
+    while (radius>1) { radius/=2; ++top; }
+    return top;
+}
+
+static void enclose(const ProductGoal *g,unsigned steps[][4]) {
+    unsigned *box=steps[0],*bounds=steps[1],*error=steps[2];
+    for (unsigned i=0;i<3;i++) box[i]=g->limit[i];
+    box[3]=g->operation==NUM_FUSED ? 1 : 2;
+    bounds[0]=box[0]*box[1];
+    bounds[1]=bounds[0]+box[2];
+    bounds[2]=binade(bounds[0]);
+    bounds[3]=binade(bounds[1]);
+    unsigned precision=g->width==64 ? 53 : 24;
+    error[0]=precision-bounds[2];
+    error[1]=precision-bounds[3];
+    error[2]=box[3]==1 ? 1 : 1+(1u<<(error[0]-error[1]));
+    error[3]=box[3]==1 ? error[1] : error[0];
+}
+
+static int multiply_add(Context *kernel,const ProductGoal *g,unsigned steps[][4]) {
+    unsigned *box=steps[0],*r=steps[1],*e=steps[2];
+    uint64_t args[]={g->width,box[3],box[0],box[1],box[2],g->numerator,g->denominator,
+                     r[0],r[1],r[2],r[3],e[0],e[1],e[2],e[3]};
+    int checked=query(kernel,"multiply_add_bound",args,15);
+    /* Cross-check ceil(d * units / 2^exponent) without a wide product.
+     * Adding at most 1000 changes the binade by at most ten. Thus
+     * units <= 1025, scale <= 2^53 and the fractional product fits u64.
+     * The bound is at most 1/16, so the integral part fits as well. */
+    uint64_t scale=UINT64_C(1)<<e[3];
+    uint64_t tail=(g->denominator%scale)*e[2];
+    uint64_t least=(g->denominator/scale)*e[2]+tail/scale+(tail%scale!=0);
+    return checked==(g->numerator>=least) ? checked : -1;
+}
+
+/* Workers borrow the exact checked kernel selected by the candidate. */
 int numerical_replay(const Context *c,const ProductGoal *g,unsigned steps[][4],bool generate) {
     if (!c->modules || !c->modules->numerical) return 2;
+    Context kernel={.modules=c->modules->numerical};
+    if (g->operation!=NUM_PRODUCT) {
+        if (generate) { enclose(g,steps); return 0; }
+        /* Bind all fields to the typed operation before using any
+         * proposed exponents. The C100 program rederives every bound. */
+        unsigned expected[3][4];
+        enclose(g,expected);
+        if (memcmp(expected,steps,sizeof expected)) return 1;
+        int result=multiply_add(&kernel,g,steps);
+        return result<0 ? 2 : result ? 0 : 1;
+    }
+    /* The original product rule retains its two-row encoding. */
     unsigned *range=steps[0],*grid=steps[1];
     if (generate) {
         range[0]=range[1]=1000;
@@ -255,8 +353,6 @@ int numerical_replay(const Context *c,const ProductGoal *g,unsigned steps[][4],b
     if (range[0]!=1000 || range[1]!=1000 || range[2]!=1000000 || range[3]!=19 ||
         grid[0]!=(g->width==64 ? 52u : 23u) || grid[1]!=(g->width==64 ? 1023u : 127u) ||
         grid[2]+range[3]!=grid[0] || grid[3]!=grid[2]+1) return 1;
-    /* Borrow the frozen checked IR. A worker must not reopen any source. */
-    Context kernel={.modules=c->modules->numerical};
     int status=bound(&kernel,g,range[3],grid[2]);
     return status<0 ? 2 : status ? 0 : 1;
 }
@@ -271,6 +367,27 @@ static bool expired(clock_t start,long timeout) {
 /* Report a refutation only after the independent checker verifies the
  * complete word trace, including its entry premises. The replay arguments
  * are decimal strings so JSON clients never lose a low bit. */
+static void witness(Context *c,Node *fn,const char *rule,const char *action,
+                    const uint64_t *args,unsigned count) {
+    size_t capacity=1024+strlen(fn->name)+count*24;
+    char *fields=arena_alloc(c,capacity);
+    size_t used=snprintf(fields,capacity,",\"certificate\":\"refuted\",\"scope\":\"typed-ast\","
+             "\"profile\":\"strict-ieee-v1\",\"rule\":\"%s\",\"function\":\"%s\","
+             "\"whole_program\":false,\"native_code\":false,\"checked\":[],"
+             "\"witness\":{\"file\":\"tools/rounding.c100\",\"function\":\"%s\",\"args\":[",
+             rule,fn->name,action);
+    for (unsigned i=0;i<count;i++)
+        used+=snprintf(fields+used,capacity-used,"%s\"%" PRIu64 "\"",i?",":"",args[i]);
+    strcpy(fields+used,"]}");
+    c->json_fields=fields;
+    char words[128];
+    used=0;
+    for (unsigned i=count==12 ? 7 : count-3;i<count;i++)
+        used+=snprintf(words+used,sizeof words-used,"%s%" PRIu64,used?", ":"",args[i]);
+    diagnose(c,fn->span,"E0701","Refuted by %s on binary%u words %s",
+             action,fn->type->elem->bits,words);
+}
+
 static bool refute(Context *c,Context *kernel,Node *fn,const ProductGoal *g,
                    clock_t start,long timeout) {
     unsigned width=fn->type->elem->bits;
@@ -281,24 +398,34 @@ static bool refute(Context *c,Context *kernel,Node *fn,const ProductGoal *g,
     const char *action=g ? "replay_product" : "replay_increment";
     uint64_t product[]={width,g ? g->numerator : 0,g ? g->denominator : 0,x,second,y};
     uint64_t increment[]={width,x,second,y};
-    int rc=query(kernel,action,g ? product : increment,g ? 6 : 4);
+    const uint64_t *args=g ? product : increment;
+    unsigned count=g ? 6 : 4;
+    int rc=query(kernel,action,args,count);
     if (expired(start,timeout)) return false;
     if (rc!=1 || !current(kernel->modules)) { c->failed=true; return false; }
-    char premise[96]="";
-    if (g) snprintf(premise,sizeof premise,"\"%" PRIu64 "\",\"%" PRIu64 "\",",
-                    g->numerator,g->denominator);
-    size_t capacity=1024+strlen(fn->name);
-    char *fields=arena_alloc(c,capacity);
-    snprintf(fields,capacity,",\"certificate\":\"refuted\",\"scope\":\"typed-ast\","
-             "\"profile\":\"strict-ieee-v1\",\"rule\":\"%s\",\"function\":\"%s\","
-             "\"whole_program\":false,\"native_code\":false,\"checked\":[],"
-             "\"witness\":{\"file\":\"tools/rounding.c100\",\"function\":\"%s\","
-             "\"args\":[\"%u\",%s\"%" PRIu64 "\",\"%" PRIu64 "\",\"%" PRIu64 "\"]}",
-             g ? "ieee-product-v1" : "ieee-increment-v1",fn->name,action,width,premise,x,second,y);
-    c->json_fields=fields;
-    diagnose(c,fn->span,"E0701","Refuted by %s on binary%u words %" PRIu64 ", %" PRIu64 ", %" PRIu64,
-             action,width,x,second,y);
+    witness(c,fn,g ? "ieee-product-v1" : "ieee-increment-v1",action,args,count);
     return true;
+}
+
+/* A failing enclosure alone proves nothing. For boxes containing 768
+ * and its second successor, use a tie followed by another upward tie
+ * (or zero addend for the fused operation). In smaller boxes try 1+2^-p. */
+static int refute_sum(Context *c,Context *kernel,Node *fn,const ProductGoal *g,
+                      clock_t start,long timeout) {
+    bool wide=g->width==64, separate=g->operation==NUM_SEPARATE;
+    bool large=g->limit[0]>=768 && g->limit[1]>=769;
+    uint64_t one=wide ? UINT64_C(0x3ff0000000000000) : 0x3f800000;
+    uint64_t x=large ? (wide ? UINT64_C(4649966615260037120) : 1145044992) : one;
+    uint64_t rounded=large ? (wide ? UINT64_C(4693313761673478146) : 1225785346) : one;
+    uint64_t z=wide ? UINT64_C(0x3ca0000000000000) : 0x33800000;
+    if (large) z=separate ? (wide ? UINT64_C(13677432068324196352) : 3170893824u) : 0;
+    uint64_t args[]={g->width,separate?2:1,g->limit[0],g->limit[1],g->limit[2],
+                     g->numerator,g->denominator,x,large?x+2:x,z,separate?rounded:0,rounded};
+    int rc=query(kernel,"replay_multiply_add",args,12);
+    if (expired(start,timeout) || rc<0 || !current(kernel->modules)) return -1;
+    if (rc==1) witness(c,fn,separate ? "ieee-mul-add-v1" : "ieee-fma-v1",
+                       "replay_multiply_add",args,12);
+    return rc;
 }
 
 static void unavailable(Context *c,Span where) {
@@ -329,20 +456,35 @@ bool numerical_check(Context *c,long timeout) {
                 if (q->kind!=N_ACCURACY) continue;
                 ProductGoal goal;
                 if (++count>64 || !numerical_product(fn,&goal)) {
-                    diagnose(c,q->span,"E0700","Unsupported exact product goal or more than 64 goals");
+                    diagnose(c,q->span,"E0700","Unsupported exact arithmetic goal or more than 64 goals");
                     goto done;
                 }
                 if (expired(start,timeout)) goto timed_out;
-                int rc=bound(&kernel,&goal,19,goal.width==64 ? 33 : 4);
+                int rc;
+                if (goal.operation==NUM_PRODUCT)
+                    rc=bound(&kernel,&goal,19,goal.width==64 ? 33 : 4);
+                else {
+                    unsigned steps[3][4];
+                    enclose(&goal,steps);
+                    rc=multiply_add(&kernel,&goal,steps);
+                }
                 if (expired(start,timeout)) goto timed_out;
-                if (rc==1) { q->value=1; continue; }
-                if (!rc && refute(c,&kernel,fn,&goal,start,timeout)) goto done;
+                if (rc==1) { q->value=goal.operation; continue; }
+                if (!rc && goal.operation!=NUM_PRODUCT) {
+                    int result=refute_sum(c,&kernel,fn,&goal,start,timeout);
+                    if (result==1) goto done;
+                    if (result==0) {
+                        c->json_fields=",\"certificate\":\"unknown\",\"checked\":[]";
+                        diagnose(c,q->span,"E0700","Multiply-add enclosure insufficient and no checked counterexample");
+                        goto done;
+                    }
+                } else if (!rc && refute(c,&kernel,fn,&goal,start,timeout)) goto done;
                 if (expired(start,timeout)) goto timed_out;
                 unavailable(c,q->span);
                 goto done;
 timed_out:
                 c->json_fields=",\"timeout\":true,\"certificate\":\"unknown\"";
-                diagnose(c,q->span,"E0700","Exact product proof unknown (timeout)");
+                diagnose(c,q->span,"E0700","Exact arithmetic proof unknown (timeout)");
                 goto done;
             }
         }

@@ -2,7 +2,7 @@ module tools.rounding;
 import tools.ieee;
 import std.proof;
 
-// Experimental Addendum 003 P3. These three fixed mathematical questions
+// Experimental Addendum 003 P3. These bounded mathematical questions
 // are independent of source parsing, proof artifacts and code generation.
 // See docs/rounding.md for the statements, status codes and assumptions.
 const i32 INVALID = -1;
@@ -40,7 +40,7 @@ struct Part { u64 coefficient; i32 shift; };
 }
 
 // These exact integer endpoints fit in both significands.
-#pure u64 endpoint(Profile fmt, u64 value) #requires(value >= 1 && value <= 1000000) {
+#pure u64 endpoint(Profile fmt, u64 value) #requires(value >= 1 && value <= 1001000) {
     u64 power = 1;
     i32 field = fmt.bias;
     while (power * 2 <= value) {
@@ -308,4 +308,134 @@ pub #pure i32 replay_increment(u32 width, u64 x, u64 sum, u64 delta) {
     }
     if (delta == one) { return 0; }
     return 1;
+}
+
+// A multiply-add rounds either once (fma) or twice (ordinary multiply
+// followed by add). The three symmetric intervals include signed zeros.
+#pure bool valid_box(u32 width, u64 rounds, u64 a, u64 b, u64 c, u64 d) {
+    return (width == 32 || width == 64) && (rounds == 1 || rounds == 2) &&
+           a >= 1 && a <= LIMIT && b >= 1 && b <= LIMIT && c >= 1 && c <= LIMIT && d > 0;
+}
+
+#pure u64 sum_bits(u32 width, u64 x, u64 y) {
+    if (width == 32) { return cast<u64>(ieee.add32(cast<u32>(x), cast<u32>(y))); }
+    return ieee.add64(x, y);
+}
+
+#pure u64 fused_bits(u32 width, u64 x, u64 y, u64 z) {
+    if (width == 32) {
+        return cast<u64>(ieee.fma32(cast<u32>(x), cast<u32>(y), cast<u32>(z)));
+    }
+    return ieee.fma64(x, y, z);
+}
+
+#pure bool stored_integer(Profile fmt, u64 n) {
+    return compare(value_at(fmt, endpoint(fmt, n), 0), shifted(n, fmt.scale)) == 0;
+}
+
+// At every covered exponent, each point rounds within the closed
+// interval if the endpoints are representable. No outward adjustment
+// of an exact integer endpoint is needed, even at a power of two.
+#pure bool enclosure(Profile fmt, u64 limit, u64 binade, u64 half) {
+    if (binade > 19 || half < 1 || half > 53) { return false; }
+    u64 edge = 1;
+    u64 i = 0;
+    while (i < binade) {
+        edge = edge * 2;
+        i = i + 1;
+    }
+    if (edge > limit || limit >= edge * 2 || !stored_integer(fmt, limit)) { return false; }
+    i32 last = fmt.bias + cast<i32>(binade);
+    if (!covers(fmt, last, 1 - cast<i32>(half))) { return false; }
+    u64 upper = cast<u64>(last + 1) * fmt.unit;
+    return compare(value_at(fmt, upper, 0), shifted(edge * 2, fmt.scale)) == 0;
+}
+
+// Each supplied row is checked independently of the C constructor.
+// With two roundings both bounds contribute to the total absolute
+// error, even for near cancellation. Align their dyadic denominators.
+pub #pure i32 multiply_add_bound(u32 width, u64 rounds, u64 a, u64 b, u64 c,
+    u64 n, u64 d, u64 ab, u64 total, u64 prod_bin, u64 sum_bin,
+    u64 prod_half, u64 sum_half, u64 units, u64 exponent) {
+    if (!valid_box(width, rounds, a, b, c, d)) { return INVALID; }
+    if (a * b != ab || ab + c != total) { return BAD_EVIDENCE; }
+    auto fmt = profile(width);
+    if (!stored_integer(fmt, a) || !stored_integer(fmt, b) || !stored_integer(fmt, c)) {
+        return DISAGREEMENT;
+    }
+    if (!enclosure(fmt, ab, prod_bin, prod_half) ||
+        !enclosure(fmt, total, sum_bin, sum_half)) { return BAD_EVIDENCE; }
+    u64 x = endpoint(fmt, a);
+    u64 y = endpoint(fmt, b);
+    u64 z = endpoint(fmt, c);
+    u64 p = endpoint(fmt, ab);
+    u64 s = endpoint(fmt, total);
+    if (multiply_bits(width, x, y) != p || sum_bits(width, p, z) != s ||
+        fused_bits(width, x, y, z) != s) { return DISAGREEMENT; }
+
+    u64 e = sum_half;
+    u64 numerator = 1;
+    if (rounds == 2) {
+        if (sum_half > prod_half) { return BAD_EVIDENCE; }
+        while (e < prod_half) {
+            numerator = numerator * 2;
+            e = e + 1;
+        }
+        numerator = numerator + 1;
+    }
+    if (units != numerator || exponent != e) { return BAD_EVIDENCE; }
+    u64 denominator = 1;
+    while (e > 0) {
+        denominator = denominator * 2;
+        e = e - 1;
+    }
+    i32 wide = compare(shifted(n, cast<i32>(exponent)), times(shifted(d, 0), units));
+    if (proof.compare(n, d, numerator, denominator) != wide) { return DISAGREEMENT; }
+    if (wide < 0) { return 0; }
+    return 1;
+}
+
+// A sufficient witness subset uses nonnegative x, y, product and sum.
+// Check signed z and every proposed rounded word before accepting.
+// For a fused trace, intermediate must be zero and is never added.
+pub #pure i32 replay_multiply_add(u32 width, u64 rounds, u64 a, u64 b, u64 c,
+    u64 n, u64 d, u64 x, u64 y, u64 z, u64 intermediate, u64 rounded) {
+    if (!valid_box(width, rounds, a, b, c, d)) { return INVALID; }
+    auto fmt = profile(width);
+    if (!finite(fmt, x) || !finite(fmt, y) || !finite(fmt, z) ||
+        !finite(fmt, intermediate) || !finite(fmt, rounded)) { return INVALID; }
+    if (x > endpoint(fmt, a) || y > endpoint(fmt, b) ||
+        z % fmt.sign > endpoint(fmt, c)) { return INVALID; }
+    if (intermediate > endpoint(fmt, a * b) || rounded > endpoint(fmt, a * b + c)) {
+        return BAD_EVIDENCE;
+    }
+    auto left = split(fmt, x);
+    auto right = split(fmt, y);
+    auto exact = times(shifted(left.coefficient, left.shift + right.shift), right.coefficient);
+    auto before = exact;
+    auto addend = value_at(fmt, z, fmt.scale);
+    if (rounds == 2) {
+        if (!nearest(fmt, exact, intermediate, fmt.scale)) { return BAD_EVIDENCE; }
+        if (multiply_bits(width, x, y) != intermediate) { return DISAGREEMENT; }
+        before = value_at(fmt, intermediate, fmt.scale);
+    } else {
+        if (intermediate != 0) { return BAD_EVIDENCE; }
+    }
+    if (z >= fmt.sign) {
+        if (compare(exact, addend) < 0 || compare(before, addend) < 0) { return INVALID; }
+        exact = minus(exact, addend);
+        before = minus(before, addend);
+    } else {
+        exact = plus(exact, addend);
+        before = plus(before, addend);
+    }
+    if (!nearest(fmt, before, rounded, fmt.scale)) { return BAD_EVIDENCE; }
+    if (rounds == 2) {
+        if (sum_bits(width, intermediate, z) != rounded) { return DISAGREEMENT; }
+    } else {
+        if (fused_bits(width, x, y, z) != rounded) { return DISAGREEMENT; }
+    }
+    auto error = distance(exact, value_at(fmt, rounded, fmt.scale));
+    if (compare(times(error, d), shifted(n, fmt.scale * 2)) > 0) { return 1; }
+    return 0;
 }

@@ -1,4 +1,5 @@
 #include "proof.h"
+#include "numerical.h"
 #include "semantic_cache.h"
 #include "linear.h"
 #include "../runtime/runtime.h"
@@ -75,10 +76,12 @@ typedef struct Site {
  * and facts. Sources and types belong to the enclosing checked program. */
 enum { SNAPSHOT_BYTES=32*1024*1024, FORMULA_NODES=65536, LABEL_BYTES=4*1024*1024 };
 typedef enum {
-    FORM_PREDICATE, FORM_UNSUPPORTED, FORM_REFUTED, FORM_INFEASIBLE, FORM_SUMMARY, FORM_PRODUCT
+    FORM_PREDICATE, FORM_UNSUPPORTED, FORM_REFUTED, FORM_INFEASIBLE, FORM_SUMMARY,
+    FORM_PRODUCT, FORM_FUSED, FORM_SEPARATE
 } FormKind;
 static const char *const form_names[]={
-    "predicate", "unsupported", "entry-refuted", "entry-infeasible", "termination-summary", "ieee-product-v1"
+    "predicate", "unsupported", "entry-refuted", "entry-infeasible", "termination-summary",
+    "ieee-product-v1", "ieee-fma-v1", "ieee-mul-add-v1"
 };
 typedef struct Origin {
     const void *object;
@@ -1174,6 +1177,13 @@ static void assertion(Proof *p, State *s, Node *n, const char *kind) {
     learn(p, s, n, test, true);
 }
 
+static FormKind accuracy_form(Node *q) {
+    if (q->value==NUM_PRODUCT) return FORM_PRODUCT;
+    if (q->value==NUM_FUSED) return FORM_FUSED;
+    if (q->value==NUM_SEPARATE) return FORM_SEPARATE;
+    return FORM_UNSUPPORTED;
+}
+
 static void postconditions(Proof *p, State s, Term *result, Node *exit) {
     if (s.dead) return;
     if (p->inventory) {
@@ -1186,13 +1196,14 @@ static void postconditions(Proof *p, State s, Term *result, Node *exit) {
     s.vars = p->entry;
     bind(p,&s,NULL,result);
     for (Node *q=p->fn->clauses; q; q=q->next) {
-        /* Only the validated product schema sets this marker. Its proof
-         * covers both finite(result) and the exact rational bound. */
-        if (q->kind==N_ACCURACY)
-            record(p,s,q,"accuracy",q->value==1 ? PROVED : UNKNOWN,true,FORM_PRODUCT,NULL);
-        else if (q->kind==N_ENSURES) {
-            if (q->next && q->next->kind==N_ACCURACY && q->next->value==1)
-                record(p,s,q,"ensures",PROVED,false,FORM_PRODUCT,NULL);
+        /* Only the checked interval rules set these markers. Their proofs
+         * cover both finite(result) and the exact rational bound. */
+        if (q->kind==N_ACCURACY) {
+            FormKind form=accuracy_form(q);
+            record(p,s,q,"accuracy",form==FORM_UNSUPPORTED ? UNKNOWN : PROVED,true,form,NULL);
+        } else if (q->kind==N_ENSURES) {
+            if (q->next && q->next->kind==N_ACCURACY && accuracy_form(q->next)!=FORM_UNSUPPORTED)
+                record(p,s,q,"ensures",PROVED,false,accuracy_form(q->next),NULL);
             else assertion(p,&s,q,"ensures");
         }
     }

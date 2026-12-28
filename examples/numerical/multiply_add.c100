@@ -1,0 +1,21 @@
+module multiply_add;
+
+// One rounding, including when the product nearly cancels z.
+pub #pure f64 fused(f64 x, f64 y, f64 z)
+    #requires(finite(x) && finite(y) && finite(z))
+    #requires(abs(x) <= 1000.0 && abs(y) <= 1000.0 && abs(z) <= 1000.0)
+    #ensures(finite(result))
+    #ensures(abs(real(result) - (real(x) * real(y) + real(z))) <= rational(1, 17179869184))
+{
+    return fma(x, y, z);
+}
+
+// The rounded product contributes another half-gap.
+pub #pure f64 separate(f64 x, f64 y, f64 z)
+    #requires(finite(x) && finite(y) && finite(z))
+    #requires(abs(x) <= 1000.0 && abs(y) <= 1000.0 && abs(z) <= 1000.0)
+    #ensures(finite(result))
+    #ensures(abs(real(result) - (real(x) * real(y) + real(z))) <= rational(1, 8589934592))
+{
+    return x * y + z;
+}

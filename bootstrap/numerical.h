@@ -7,9 +7,12 @@
 bool numerical_clause(Context *, Node *fn, Node *clause, Type *boolean, Type *u64);
 bool numerical_check(Context *, long timeout_ms);
 
+/* Positive markers are attached only after the installed checker passes. */
+enum { NUM_PRODUCT=1, NUM_FUSED, NUM_SEPARATE };
 typedef struct {
     unsigned width;
     uint64_t numerator, denominator;
+    unsigned operation, limit[3];
 } ProductGoal;
 
 bool numerical_product(Node *, ProductGoal *);
