@@ -1198,7 +1198,13 @@ cases in the interpreter. Both packaging and self-rebuild require the
 complete fixture inventory and matching expectations.
 The compiler checks every standard module against the staged
 installation. An additional import of the complete catalog checks that
-every module declares its expected name. Packaging requires the exact
+every module declares its expected name. The rebuilt compiler locks
+that graph and runs a strict proof inventory over it. Any unknown or
+refuted obligation blocks publication, including a failure in an unused
+private function. The inventory covers symbolic safety, separately
+from certificate replay and numerical accuracy. The offline audit
+checks that the verifier read each staged standard module.
+Packaging requires the exact
 list of standard sources in the adapter and rejects symlinked inputs.
 The full distribution generates `examples/modules.lock`. A repack
 requires the original pin to match. The compiler builds and runs both

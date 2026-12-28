@@ -352,7 +352,8 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
                 if (mode=="--check-project") checks++
                 else if (mode=="--interpret" && NF==7 && $4==$2) suite++
                 else if (mode=="--format-map") maps++
-                else if (mode=="--lock-project") lock++
+                else if (mode=="--lock-project" && NF==7 && $4==$2) lock++
+                else if (mode=="--inventory-strict-locked" && NF==7 && $4==$2) strict++
                 else if (mode=="--project-locked-print-result") locked++
                 else if (mode!="--print-result" && mode!="--compiler") reject()
             }
@@ -366,6 +367,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
             !/RESOLVE_BENEATH/ || !/RESOLVE_NO_SYMLINKS/) reject()
         if (mode=="--check-project" && !first++) checked[$2]++
         if (mode=="--lock-project") written[$2]++
+        if (mode=="--inventory-strict-locked") proved[$2]++
         if (mode=="--project-locked-print-result") readlock[$2]++
     }
     linker && /^(open|creat)/ && / = [0-9]+$/ {
@@ -377,7 +379,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
     END {
         for (path in known) {
             if (!checked[path]) { print "Missing standard root", path; bad=1 }
-            if (written[path] != readlock[path]) bad=1
+            if (proved[path]!=1 || written[path]!=readlock[path]+proved[path]) bad=1
             if (path ~ /^std\/(math|core|search|slice)[.]c100$/ && readlock[path]!=1) bad=1
         }
         for (path in linked) if (!assembled[path]) bad=1
@@ -387,7 +389,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         expected=self ? 15 : 9
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected || verified!=1 || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+(self ? 25 : 17)+80) exit 1
+            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 25 : 17)+82) exit 1
     }
 ' "${3:-$root/work}/$2".*
 }

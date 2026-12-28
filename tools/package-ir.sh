@@ -325,6 +325,15 @@ done
 "$compiler" --check-project < "$work/catalog.c100" 3< "$work/examples" 4< "$work" > "$work/check"
 [ ! -s "$work/check" ] || fail "unexpected catalog output"
 
+# Require the rebuilt compiler to discharge the same checked library
+# in strict mode before publishing anything. Pin the whole graph and
+# verify the staged bytes under the same descriptor grants on both runs.
+"$compiler" --lock-project < "$work/catalog.c100" 3< "$work/examples" 4< "$work" > "$work/catalog.lock"
+[ -s "$work/catalog.lock" ] || fail "missing library lock"
+"$compiler" --inventory-strict-locked < "$work/catalog.c100" 3< "$work/examples" 4< "$work" \
+    5< "$work/catalog.lock" > "$work/catalog.json" || fail "strict library proof failed"
+[ -s "$work/catalog.json" ] || fail "empty library proof report"
+
 # The pin is generated in a full release, checked against the shipped
 # pin when repacking, and consumed by the actual application build.
 app=$work/examples/modules.c100
