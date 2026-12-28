@@ -12261,7 +12261,7 @@ void irReduce(i32 t, i32 head) {
     irDef(sum); /* phi i32 [  */ irText(6575477138887701616); irChars(32000000); irRef(init); /* , %b */ irText(206131244); irNum(check);
     /*  ], [  */ irText(1124007095968); irRef(total); /* , %b */ irText(206131244); irNum(fast); /*  ]\n */ irChars(32093010);
     i32 cell = irCellAddress(k,seq,pos);
-    i32 v = irReadCell(cell,item);
+    i32 v = irReadItem(cell,item);
     i32 termValue = irFresh();
     irDef(termValue); /* zext  */ irText(8835183354); irValue(item,v); /*  to i32\n */ irText(5851182461090336);
     irDef(total); /* add i32  */ irText(18236081436176993); irPair(sum,termValue); irByte(10);
