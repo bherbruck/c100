@@ -1,13 +1,17 @@
 """Proof, resource and runtime checks for match and propagation."""
+import argparse
 import json
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve(strict=True)
+parser = argparse.ArgumentParser()
+parser.add_argument("compiler", type=Path, nargs="?", default=ROOT / "build/c100")
+parser.add_argument("--standalone", action="store_true")
+options = parser.parse_args()
+CC = options.compiler.resolve(strict=True)
 
 
 def run(*args, status=0):
@@ -23,11 +27,17 @@ def report(path, *options, status=0):
 
 
 def differential(path, tmp, status=0):
-    vm = run(CC, "run", path, status=status)
+    # Standalone interpret reports an integer on stdout. Request the same
+    # ABI from both optimized and unoptimized executables, including traps.
+    code = status if not options.standalone or status == 101 else 0
+    vm = run(CC, "interpret" if options.standalone else "run", path, status=code)
+    if options.standalone:
+        assert vm.stdout == ("" if code == 101 else f"{status}\n"), vm
     out = tmp / "test"
     for level in ("0", "2"):
-        run(CC, "build", path, "--opt", level, "-o", out)
-        native = run(out, status=status)
+        flags = ["--print-result"] if options.standalone else []
+        run(CC, "build", path, "--opt", level, *flags, "-o", out)
+        native = run(out, status=code)
         assert (vm.stdout, vm.stderr) == (native.stdout, native.stderr)
     return vm
 
@@ -50,7 +60,11 @@ def resource_checks(path, tmp):
         p = run(CC, "check", path, status=1)
         assert "E0500" in p.stderr, (body, p.stderr)
         if "?" in body:
-            assert "Live owner at function exit" in p.stderr
+            if options.standalone:
+                start = path.read_text().index("r?")
+                assert p.stderr == f"E0500 at [{start},{start+2})\n", p.stderr
+            else:
+                assert "Live owner at function exit" in p.stderr
     path.write_text("module flow; " + consume + """
         Option<i32> read(Option<i32> r) {
             i32 n=r?;
@@ -94,7 +108,19 @@ def guards(path, tmp):
         assert sorted(o["path"][0] for o in checks) == [[start, start+2, b] for b in (False, True)]
     ir = run(CC, "ir", path).stdout
     ops = re.findall(r"^\s+\d+\s+(\w+)", ir, re.M)
-    assert " ".join(ops).count("guard release release ret") == 2, ops
+    if options.standalone:
+        # Scoped locals live in distinct cells in the invocation's frame.
+        # Both the propagation and normal return use one guarded epilogue.
+        body = ir.split("\nfn ")[0]
+        function = body.split()[1]
+        assert len(set(re.findall(r" scoped (\d+) ", body))) == 2, body
+        assert " alloc " not in body and " free " not in body
+        assert f" try {function} " in body and " post " in body
+        assert " ".join(ops).count("post load guard ret") == 1 and f" ret {function} " in body
+    else:
+        assert " ".join(ops).count("guard release release ret") == 2, ops
+    assert differential(path, tmp, 101).stderr.startswith("T0005")
+    path.write_text(program.replace("Err(7)", "Ok(7)"))
     assert differential(path, tmp, 101).stderr.startswith("T0005")
     path.write_text(program.replace("gate=true", "gate=false").replace("read(false", "read(true"))
     differential(path, tmp)
@@ -121,7 +147,15 @@ def proof_checks(path):
         "#terminates Option<i32> f() #ensures(false) {i32 x=None?;return Some(x);}",
     ]:
         path.write_text("module flow; " + body)
-        assert "E0701" in run(CC, "check", path, status=1).stderr, body
+        if options.standalone:
+            errors = json.loads(run(CC, "check", path, "--json", status=1).stdout)["diagnostics"]
+            codes = [d["code"] for d in errors]
+            assert codes == (["E0700", "E0701"] if body.startswith("#terminates") else ["E0701"]), errors
+            if body.startswith("#terminates"):
+                span = path.read_text()[errors[1]["start"]:errors[1]["end"]]
+                assert span == ("1/0" if "1/0" in body else "#ensures(false)"), errors
+        else:
+            assert "E0701" in run(CC, "check", path, status=1).stderr, body
     path.write_text("""module flow;
         #terminates i32 payload(){
             Result<i32,bool> r=Ok(41);
@@ -168,14 +202,28 @@ def proof_checks(path):
 
 
 def messages(tmp):
-    parser = ROOT / "std/text.c100"
+    parser = (CC.parent.parent if options.standalone else ROOT) / "std/text.c100"
     checks = report(parser, "--strict")
     assert {"index bounds", "overflow", "cast", "termination"} <= {o["kind"] for o in checks}
     assert all(o["status"] == "proved" for o in checks)
-    index = json.loads(run(CC, "index", parser).stdout)
+    if options.standalone:
+        pin = tmp / "text.lock"
+        run(CC, "lock", parser, "-o", pin)
+        assert report(parser, "--strict", "--locked", pin) == checks
+        expired = report(parser, "--timeout", "0", status=1)
+        assert any(o["status"] == "unknown" for o in expired)
+        pin.write_bytes(b"stale")
+        stale = json.loads(run(CC, "prove", parser, "--json", "--locked", pin, status=1).stdout)
+        assert not stale["ok"] and stale["diagnostics"][0]["code"] == "E0304", stale
+        shadow = tmp / "text.c100"
+        shadow.write_bytes(parser.read_bytes())
+        local = json.loads(run(CC, "prove", shadow, "--json", status=1).stdout)
+        assert not local["ok"] and local["diagnostics"][0]["code"] == "E0302", local
+    flags = ["--bindings"] if options.standalone else []
+    index = json.loads(run(CC, "index", parser, *flags).stdout)
     fn = next(a for a in index["api"] if a["id"] == "std.text.parse_message")
     assert fn["effects"] == [] and fn["allocation"] == "none" and fn["modes"] == ["shared"]
-    assert not re.search(r"^\s+\d+\s+(alloc|call|free|mark|release)\s", run(CC, "ir", parser).stdout, re.M)
+    assert not re.search(r"^\s+\d+\s+(alloc|call|free|mark|release|scoped)\s", run(CC, "ir", parser).stdout, re.M)
     differential(ROOT / "examples/message.c100", tmp)
 
 

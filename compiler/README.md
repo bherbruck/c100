@@ -757,7 +757,15 @@ selected concrete exports. Some inline callback types and async templates
 remain outside the unused-template parser. A template can wrap a thin
 callback in `Option<T>` or either slot of `Result<T,E>`. General nested
 callable signatures still require [stage zero](../docs/generics.md),
-which also reports the instantiation chain in diagnostics.
+which reports the instantiation chain for more kinds of errors.
+
+The installed compiler's `check --json` reports expanding recursion
+as `E0400` at the triggering call. It follows the actual parent chain
+to distinguish a cycle from a long acyclic sequence and includes up to
+eight specialization locations in source order. Repeated nesting
+of `Option` or `Result` can reach the tagged type depth limit of 32
+before the specialization depth limit of 48. A repeated call with
+the same resolved arguments reuses its instance.
 
 The limits are 32 type parameters per function, 48 instances along one
 expansion path and 1,024 instances per compilation. Each new instance

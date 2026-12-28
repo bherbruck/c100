@@ -1,12 +1,18 @@
 """Specialization, bounds, concrete layouts and live publication."""
+import argparse
 import json
+import os
+import shutil
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
-CC = Path(sys.argv[1] if len(sys.argv) > 1 else "build/c100").resolve()
 ROOT = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser()
+parser.add_argument("compiler", type=Path, nargs="?", default=ROOT / "build/c100")
+parser.add_argument("--standalone", action="store_true")
+options = parser.parse_args()
+CC = options.compiler.resolve(strict=True)
 
 
 def run(*args, status=0):
@@ -16,13 +22,19 @@ def run(*args, status=0):
 
 
 def differential(path, tmp, status=0):
-    ref = run(CC, "run", path, status=status)
-    for opt in ("0", "2"):
-        out = tmp / "executable"
-        run(CC, "build", path, "--opt", opt, "-o", out)
-        result = run(out, status=status)
-        assert (result.stdout, result.stderr) == (ref.stdout, ref.stderr)
-    return ref
+    # Standalone interpret reports an integer on stdout. Request the same
+    # ABI from both optimized and unoptimized executables, including traps.
+    code = status if not options.standalone or status == 101 else 0
+    vm = run(CC, "interpret" if options.standalone else "run", path, status=code)
+    if options.standalone:
+        assert vm.stdout == ("" if code == 101 else f"{status}\n"), vm
+    out = tmp / "test"
+    for level in ("0", "2"):
+        flags = ["--print-result"] if options.standalone else []
+        run(CC, "build", path, "--opt", level, *flags, "-o", out)
+        native = run(out, status=code)
+        assert (vm.stdout, vm.stderr) == (native.stdout, native.stderr)
+    return vm
 
 
 def generics(tmp):
@@ -30,8 +42,11 @@ def generics(tmp):
     differential(example, tmp)
     ir = run(CC, "ir", example).stdout
     names = [line.split()[2] for line in ir.splitlines() if line.startswith("fn ")]
-    assert sum(name.startswith("identity$") for name in names) == 2, names
-    assert sum(name.startswith("repeat$") for name in names) == 1, names
+    if options.standalone:
+        assert names.count("generics.identity") == 2 and names.count("generics.repeat") == 1, names
+    else:
+        assert sum(name.startswith("identity$") for name in names) == 2, names
+        assert sum(name.startswith("repeat$") for name in names) == 1, names
     path = tmp / "main.c100"
     library = tmp / "library.c100"
     library.write_text("""module library;
@@ -52,7 +67,11 @@ i32 main(){
 }""")
     differential(path, tmp, 42)
     # One record, one integer (two spellings), and one tagged instantiation.
-    assert run(CC, "ir", path).stdout.count(" id$") == 3
+    ir = run(CC, "ir", path).stdout
+    if options.standalone:
+        assert sum(line.split()[2] == "library.id" for line in ir.splitlines() if line.startswith("fn ")) == 3
+    else:
+        assert ir.count(" id$") == 3
     path.write_text("module test; T plus<T>(T x) #requires(x>0){return x+1;} "
                     "i32 main(){return plus::<i32>(0);}")
     assert differential(path, tmp, 101).stderr.startswith("T0004")
@@ -81,7 +100,24 @@ i32 main(){
     path.write_text("module test; void grow<T>(){grow::<Option<T>>();} "
                     "i32 main(){grow::<u8>();return 0;}")
     data = json.loads(run(CC,"check",path,"--json",status=1).stdout)
-    assert len(data["diagnostics"]) <= 9 and "Expanding generic recursion" in str(data)
+    assert len(data["diagnostics"]) <= 9 and "Expanding generic recursion" in str(data), data
+    first = data["diagnostics"][0]
+    assert first["code"] == "E0400" and path.read_text()[first["start"]:first["end"]] == "grow::<Option<T>>()"
+    if options.standalone:
+        assert "tagged type depth 32" in first["message"]
+        # A mutual expansion also repeats a template on the current path.
+        path.write_text("module test; void a<T>(){b::<Option<T>>();} void b<T>(){a::<T>();} "
+                        "i32 main(){a::<u8>();return 0;}")
+        chain = json.loads(run(CC, "check", path, "--json", status=1).stdout)["diagnostics"]
+        assert len(chain) == 9 and all(d["code"] == "E0400" for d in chain), chain
+        assert [path.read_text()[d["start"]:d["end"]] for d in chain] == (
+            ["b::<Option<T>>()"] * 4 + ["a::<T>()"] * 5), chain
+        assert "Expanding generic recursion at 'a' exceeds depth 48" in chain[4]["message"], chain
+        # A long acyclic chain reaches the same structural bound.
+        chain = "".join(f"void f{i}<T>(){{f{i+1}::<T>();}}" for i in range(49))
+        path.write_text("module test; " + chain + "void f49<T>(){} i32 main(){f0::<u8>();return 0;}")
+        error = json.loads(run(CC, "check", path, "--json", status=1).stdout)["diagnostics"][0]
+        assert error["code"] == "E0400" and "recursion" not in error["message"], error
 
 
 def live(tmp, native):
@@ -92,7 +128,13 @@ Result<u32,i32> get(){return Ok(cast<u32>(add::<u32,u64>(41)));}
 i32 answer(){match(get()){Ok(x) => {return cast<i32>(x);} Err(e) => {return e;}}}
 """
     path.write_text(program)
-    with subprocess.Popen([CC,"live",path] + (["--native"] if native else []),
+    backend = ["--native"] if native else []
+    if native and options.standalone:
+        for tool in ("llc", "ld"):
+            executable = shutil.which(os.environ.get("C100_" + tool.upper(), tool))
+            assert executable, tool
+            backend.append(str(Path(executable).absolute()))
+    with subprocess.Popen([CC, "live", path, *backend],
                           stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as p:
         def req(line):
             print(line, file=p.stdin, flush=True)

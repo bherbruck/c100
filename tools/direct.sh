@@ -716,8 +716,8 @@ EOF
 entry_proof_pass() {
     [ -f "$source" ] && [ ! -L "$source" ] || exit 2
     locked=0
-    if [ -n "$pins" ]; then
-        pin=$pins/main.c100.lock
+    if [ "$project" = 157 ] && [ -n "$pins" ]; then pin=$pins/main.c100.lock; fi
+    if [ -n "$pin" ]; then
         [ -f "$pin" ] && [ ! -L "$pin" ] || exit 2
         locked=1
     fi
@@ -726,11 +726,12 @@ entry_proof_pass() {
         exit 2
     }
 }
+joined_proof() {
+    (entry_proof_pass && entry_proof_pass && printf '\002') | "$bin/c100-ir" --prove-entry J ||
+        { [ "$?" = 1 ] && exit 1; fail 'incomplete entry proof'; }
+}
 case $actions in
-    157)
-        (entry_proof_pass && entry_proof_pass && printf '\002') | "$bin/c100-ir" --prove-entry J ||
-            { [ "$?" = 1 ] && exit 1; fail 'incomplete entry proof'; }
-        exit 0 ;;
+    157) joined_proof; exit 0 ;;
     158)
         (graph_pass --scan-graph && graph_pass --scan-graph repeat && printf '\002') | "$bin/c100-ir" --scan-graph J ||
             { [ "$?" = 1 ] && exit 1; fail 'incomplete certificate scan or tool failure'; }
@@ -1713,6 +1714,14 @@ perform() {
             40) replay "$proof_target" "$certificate" ;;
             41) cat "$work/report" ;;
             100|101|102)
+                # A private copy loses the installed std.* identity. Check
+                # the original descriptor twice instead. The stream checks
+                # module identity and the complete graph on both passes.
+                if [ "$source" -ef "$bin/../std/${source##*/}" ]; then
+                    proof_options=$((action-96))
+                    joined_proof
+                    continue
+                fi
                 proof_source=$source
                 proof_snapshot diagnostics
                 case $action in

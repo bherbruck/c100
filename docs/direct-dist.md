@@ -79,6 +79,33 @@ If an unlocked import changes while diagnostics are being produced,
 a matching failure can describe the later revision. A divergent failure
 cannot publish a successful inventory.
 
+For an installed library such as `bin/c100 prove std/text.c100 --strict --json`,
+a private copy would lose the source identity checked by the module
+loader. The driver uses the two-pass [entry proof](#prove-a-project-entry-or-scan-a-test-suite)
+protocol instead. Each pass checks the installed file identity, all
+imports and any supplied `--locked PIN`. Publication requires identical
+graph bytes and reports within the same 8 MiB input budget as project
+proofs. These reports use project diagnostic framing. A copy that
+declares the same `std.*` module fails with `E0302`.
+
+A failed `#terminates` check can have both a function-level `E0700`
+and a concrete `E0701` in `check --json`. The standalone checker
+recognizes literal zero divisors and `None?` reaching a false
+postcondition in an unconditional first return or local initializer of
+a zero-argument function. It may report only the primary failure when
+the witness depends on a branch, a parameter or a previous statement.
+The plain diagnostic continues to print the primary code and span.
+
+Run the shared language acceptance cases from a checkout, pointing at
+the installed CLI. The generics suite exercises rollback in both live
+backends. The flow suite checks guard traps in the VM and native code
+at both optimization levels.
+
+```sh
+python3 tools/test_generics.py --standalone "$C100_HOME/bin/c100"
+python3 tools/test_extension_flow.py --standalone "$C100_HOME/bin/c100"
+```
+
 ### Identify an exhausted compiler resource
 
 The standalone checker reports `E0200` when a function needs more than

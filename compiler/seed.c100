@@ -1297,7 +1297,7 @@ i32 internTag(i32 a, i32 b, i32 t) {
     i32 depth = payloadDepth(a);
     if (payloadDepth(b) > depth) { depth = payloadDepth(b); }
     i32 n = reg(TAG_COUNT);
-    if (depth>=32 && reg(DIAGNOSTIC_SITE)<0) { badApplication(-reg(DIAGNOSTIC_SITE)); }
+    if (depth>=32 && reg(DIAGNOSTIC_SITE)<0) { expansionLimit(-reg(DIAGNOSTIC_SITE),32); }
     if (depth >= 32) { exhausted(t,CAP_TAGGED_TYPE_DEPTH,32,depth+1); }
     if (n >= 8192) { exhausted(t,CAP_DISTINCT_TAGGED_TYPES,8192,n+1); }
     i32 k = TAG_BASE + n;
@@ -6257,6 +6257,38 @@ bool literalIncrements(i32 s) {
     return used;
 }
 
+// A rejected total function can also have a concrete, reachable
+// refutation. Report one only for the first eager return or initializer
+// in a zero-input proof root. No guards, prior statements, helper calls,
+// branch predicates or short-circuit expressions establish reachability.
+// This diagnostic never establishes a fact or changes proof acceptance.
+i32 entryRefutation(i32 s,i32 event) {
+    if (event==0 || io_get(TYPE_BINDING,s+1)!=1 || io_get(ARITY,s)!=0) { return 0; }
+    i32 opening=s+3;
+    i32 clause=io_get(ARITY,s-1);
+    if (clause!=0) {
+        if (kind(clause)!=ENSURES || io_get(RIGHT,clause)!=0 ||
+            kind(io_get(LEFT,clause))!=FALSE || clause!=opening) { return 0; }
+        opening=clause+4;
+    }
+    if (kind(opening)!=123) { return 0; }
+    // Deferred obligations are linked in reverse source order.
+    while (io_get(PUBLIC,event)!=0) { event=io_get(PUBLIC,event); }
+    if (io_get(OPERAND,event)!=0) { return 0; }
+    if (kind(event)==RETURN) {
+        if (event!=opening+1) { return 0; }
+    } else {
+        if (kind(event)!=59 || !(scalar(kind(opening+1)) || kind(opening+1)==AUTO) ||
+            kind(opening+2)!=ID || kind(opening+3)!=61) { return 0; }
+    }
+    i32 t=io_get(TYPE_BINDING,event);
+    while (kind(t)==SOME || kind(t)==OK || kind(t)==ERR) { t=io_get(RIGHT,t); }
+    if (kind(t)==63 && kind(io_get(LEFT,t))==NONE) { return clause; }
+    if ((kind(t)==47 || kind(t)==37) && integerWidth(valueType(t))!=0 &&
+        kind(io_get(LEFT,t))==INT && kind(io_get(RIGHT,t))==INT && magnitude(io_get(RIGHT,t),0)==0) { return t; }
+    return 0;
+}
+
 void proveFunction(i32 s) {
     save(CURRENT, s);
     save(PROOF_BUDGET, 50000);
@@ -6278,6 +6310,7 @@ void proveFunction(i32 s) {
         clause = io_get(RIGHT, clause);
     }
     i32 event = io_get(SYMBOL, s + 1);
+    if (jsonDiscovery()) { set(VM_FRAME,JSON_REFUTATION,entryRefutation(s,event)); }
     while (event != 0) {
         i32 root = io_get(TYPE_BINDING, event);
         save(FACTS, io_get(OPERAND, event));
@@ -6298,6 +6331,7 @@ void proveFunction(i32 s) {
         }
         event = io_get(PUBLIC, event);
     }
+    if (jsonDiscovery()) { set(VM_FRAME,JSON_REFUTATION,0); }
 }
 
 // A return-only helper has no local control flow, assignments or
@@ -21741,8 +21775,13 @@ void jsonDependency(i32 base,ModulePath path) {
 // possibly another specialization. Save the actual checked call span
 // before grouping or an enclosing expression can widen it.
 const i32 JSON_INSTANCE=5120;
+const i32 JSON_TEMPLATE=5121;
+const i32 JSON_CALLER=5122;
+const i32 JSON_EXPANSION=5123;
+const i32 JSON_REFUTATION=5124;
+bool jsonDiscovery() { return io_mode()==CHECK_JSON && io_async(-2,0)<=51; }
 bool jsonInstances() {
-    return io_mode()==CHECK_JSON && reg(MODULE_HEAD)>1 && io_async(-2,0)<=51;
+    return jsonDiscovery() && reg(MODULE_HEAD)>1;
 }
 
 void jsonApplication(i32 t,i32 s) {
@@ -21942,6 +21981,23 @@ void jsonMessage(i32 code) {
     if (code==302) { /* Conflicting declaration */ irChars(67111110); irChars(102108105); irChars(99116105); irChars(110103032); irChars(100101099); irChars(108097114); irChars(97116105); irChars(111110000); return; }
     if (code==303) { /* Invalid module graph */ irChars(73110118); irChars(97108105); irChars(100032109); irChars(111100117); irChars(108101032); irChars(103114097); irChars(112104000); return; }
     if (code==304) { /* Dependency lock mismatch */ irChars(68101112); irChars(101110100); irChars(101110099); irChars(121032108); irChars(111099107); irChars(32109105); irChars(115109097); irChars(116099104); return; }
+    if ((code==700 || code==701) && jsonDiscovery() && io_get(VM_FRAME,JSON_REFUTATION)!=0) {
+        if (code==700) { /* termination unknown */ irText3(7631779987078296308,8637828626725222255,110); }
+        else { if (kind(io_get(VM_FRAME,JSON_REFUTATION))==ENSURES) {
+            /* ensures refuted */ irText2(8233089395364525925,3463331017573);
+        } else { /* nonzero divisor refuted */ irText3(7224265929844832238,7342137977058524009,27057273574); } }
+        return;
+    }
+    if (code==400 && jsonDiscovery() && io_get(VM_FRAME,JSON_EXPANSION)!=0) {
+        /* Expanding generic recursion at ' */ irText4(7484321941373598789,2362040793840579488,7989288566104060658,10538004640);
+        certReportName(io_get(VM_FRAME,JSON_TEMPLATE));
+        if (io_get(VM_FRAME,JSON_EXPANSION)==32) {
+            /* ' exceeds tagged type depth 32 */ irText4(8343366009563467815,8377138609760270880,7559788052996520057,825760);
+        } else {
+            /* ' exceeds depth 48 */ irText2(8343366009563467815,4064643005978079776);
+        }
+        return;
+    }
     if (code==400) { /* Type or signature mismatch */ irChars(84121112); irChars(101032111); irChars(114032115); irChars(105103110); irChars(97116117); irChars(114101032); irChars(109105115); irChars(109097116); irChars(99104000); return; }
     if (code==401) { /* Value outside the target type */ irChars(86097108); irChars(117101032); irChars(111117116); irChars(115105100); irChars(101032116); irChars(104101032); irChars(116097114); irChars(103101116); irChars(32116121); irChars(112101000); return; }
     if (code==500) { /* Ownership or borrowing violation */ irChars(79119110); irChars(101114115); irChars(104105112); irChars(32111114); irChars(32098111); irChars(114114111); irChars(119105110); irChars(103032118); irChars(105111108); irChars(97116105); irChars(111110000); return; }
@@ -22082,13 +22138,25 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Accurac
     } else { graphRevision(); }
     if (code==0) { /* ,"ok":true,"diagnostics":[]}\n */ irChars(44034111); irChars(107034058); irChars(116114117); irChars(101044034); irChars(100105097); irChars(103110111); irChars(115116105); irChars(99115034); irChars(58091093); irChars(125010000); return; }
     /* ,"ok":false,"diagnostics":[ */ irText3(7837276904540066092,7984749434574156531,6590045666498394607);
-    if (code==400 && id==0 && note.clause==0 && jsonInstances() && io_get(VM_FRAME,JSON_INSTANCE)!=0) {
-        jsonTypeError(begin,end,io_get(VM_FRAME,JSON_INSTANCE));
+    i32 context=0;
+    if (code==400 && id==0 && note.clause==0 && jsonDiscovery()) {
+        if (io_get(VM_FRAME,JSON_EXPANSION)!=0) { context=io_get(VM_FRAME,JSON_CALLER); }
+        else { context=io_get(VM_FRAME,JSON_INSTANCE); }
+    }
+    if (context!=0) {
+        jsonTypeError(begin,end,context);
     } else {
         if ((code==100 || (code==200 && id==0 && io_read(begin)==35)) &&
             reg(RETRY_SYNTAX)>0 && reg(DEPTH)<=8 && io_async(-2,0)<=51) {
             jsonSyntaxErrors(code,begin,end);
         } else { jsonDiagnostic(code,begin,end,id,limit,requested,note,0); }
+    }
+    if (code==700 && id==0 && note.clause==0 && jsonDiscovery()) {
+        i32 refuted=io_get(VM_FRAME,JSON_REFUTATION);
+        if (refuted!=0) {
+            irByte(44);
+            jsonDiagnostic(701,start(refuted),finish(refuted),0,0,0,note,0);
+        }
     }
     irByte(93);
     accuracyFields(note);
@@ -22213,7 +22281,11 @@ bool ivNamedReport() {
     return io_mode()>=INV_NORMAL && io_mode()<=INV_EXPIRED && io_async(-2,-2)>0;
 }
 bool ivStrict() { return io_mode()==INV_STRICT || (io_mode()==PROVE_ENTRY && io_async(-2,2)%2==1); }
-bool ivExpired() { return io_mode()==INV_EXPIRED || (io_mode()==PROVE_ENTRY && io_async(-2,2)>=50); }
+bool ivExpired() { return io_mode()==INV_EXPIRED || (io_mode()==PROVE_ENTRY && io_async(-2,2)%4>=2); }
+// The high selector bit requests an installed standard-library root.
+// These are checked like entry reports, but must have std.* identity
+// instead of an executable entry point.
+bool libraryInventory() { return io_mode()==PROVE_ENTRY && io_async(-2,2)>=52; }
 const i32 IV_MATCH= -70;
 const i32 IV_TAG_ARM= -71;
 const i32 IV_TAG_END= -72;
@@ -27247,7 +27319,7 @@ bool docRequest() {
     if (io_read(-2)>4194304 || n<2 || n>264 || io_async(-2,1)!=0 ||
         (io_async(-2,0)!=48 && io_async(-2,0)!=49)) { return false; }
     if (io_mode()==PROVE_ENTRY) {
-        return n==4 && io_async(-2,2)>=48 && io_async(-2,2)<=51;
+        return n==4 && io_async(-2,2)>=48 && io_async(-2,2)<=54;
     }
     if (catalogueMode()) { return true; }
     if (n==2) { return io_mode()==DOC_GRAPH; }
@@ -27989,7 +28061,7 @@ void resolveModule(i32 m, i32 base, ModulePath request, i32 depth) {
     if (depth == 0 && self.first != self.last && word(self.first, /* std */ 115116100, 0) == 1) {
         i32 status = loadPath(self, true);
         if (status < 0) { fail(-status, 0, 0); }
-    }
+    } else { if (depth==0 && libraryInventory()) { fail(302,0,0); } }
     if (request.first != 0 && !sameModule(self.first, request.first)) {
         fail(303, start(request.first - 1), finish(request.last + 1));
     }
@@ -28464,6 +28536,23 @@ void badApplication(i32 site) {
     fail(400,start(name),finish(at()-1));
 }
 
+// Reaching a structural limit is not sufficient evidence of recursion.
+// Follow the discovery chain only on failure, looking for a repeated
+// template on the current path. A sibling instance is not a caller.
+void expansionLimit(i32 site,i32 limit) {
+    if (jsonDiscovery()) {
+        i32 caller=io_get(VM_FRAME,JSON_CALLER);
+        while (caller!=0) {
+            if (io_get(SYMBOL,caller)==io_get(VM_FRAME,JSON_TEMPLATE)) {
+                set(VM_FRAME,JSON_EXPANSION,limit);
+                break;
+            }
+            caller=io_get(VM_LOW,caller);
+        }
+    }
+    badApplication(site);
+}
+
 // A descriptor, one synthetic 'type Name' binding per argument, and a
 // copy of the concrete declaration share the ordinary token arena. The
 // aliases bind in the defining module. Never copy spelling from a caller
@@ -28475,7 +28564,8 @@ i32 enqueueInstance(i32 s, i32 depth, i32 bucket, i32 site) {
     i32 item = reg(LEX_NEXT);
     // Removing '<T,U,...>' frees exactly the descriptor + binding slots.
     i32 end = item + last - first + 1;
-    if (depth > 48 || reg(INSTANCE_COUNT) >= 1024) { badApplication(site); }
+    if (depth > 48) { expansionLimit(site,48); }
+    if (reg(INSTANCE_COUNT) >= 1024) { badApplication(site); }
     if (end >= TOKEN_LIMIT) { reject(200, site); }
     save(LEX_NEXT, end + 1);
     save(INSTANCE_COUNT, reg(INSTANCE_COUNT) + 1);
@@ -28774,6 +28864,10 @@ void discoverCalls(i32 depth,i32 parentItem) {
         }
         if (s == 0) { reject(301, name); }
         if (io_get(SYMBOL, s) != TEMPLATE) { badApplication(site); }
+        if (jsonDiscovery()) {
+            set(VM_FRAME,JSON_TEMPLATE,s);
+            set(VM_FRAME,JSON_CALLER,parentItem);
+        }
         advance();
         expect(60);
         i32 count = 0;
@@ -28819,14 +28913,14 @@ void discoverCalls(i32 depth,i32 parentItem) {
         while (item != 0 && !sameInstance(item, s)) { item = io_get(LINK, item); }
         if (item == 0) {
             item = enqueueInstance(s, depth, bucket, site);
-            if (jsonInstances() && enclosing!=0 && site<io_get(VALUE,enclosing+1)) {
+            if (jsonDiscovery()) {
+                set(VM_LOW,item,parentItem);
                 // Negative values distinguish unlowered tokens from
                 // checked byte offsets written by jsonApplication.
                 i32 first=name;
                 if (kind(name-1)==46) { first=beforeGroups(name-1); }
                 set(VM_MID,item,-first);
                 set(VM_SIZE,item,at());
-                set(VM_LOW,item,parentItem);
             }
         }
         if (navigating()) { navApplication(name,s,item); }
@@ -50541,7 +50635,7 @@ void compile() {
     provePolls();
     proveTermination();
     if (inventoryMode()) {
-        if (io_mode()==PROVE_ENTRY) {
+        if (io_mode()==PROVE_ENTRY && !libraryInventory()) {
             if (reg(ENTRY)==0) { fail(301,0,0); }
             if (asyncDecl(reg(ENTRY))) { fail(400,0,0); }
         }
