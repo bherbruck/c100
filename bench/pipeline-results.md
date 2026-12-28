@@ -221,3 +221,22 @@ both clocks. The change in absolute build times across these runs
 includes concurrent builds. These measurements support the relative
 runtime target on this matrix. They do not isolate a compiler speed
 change between releases.
+
+## Repeating the measurements with 0.96
+
+The [0.96 run](pipeline-0.96.json) uses `24cdc9d` for both the installed
+compiler and the checkout. Use the command above with `--cpu 3` and
+`--compiler-revision 24cdc9d`. The shared builder ran 31 runtime rounds
+and 11 build rounds. All three full O2 objects match 0.94 byte for byte.
+
+| Layout | Codegen O2 / C | Full O2 / C | Worst full O2 / C | Full build median | Text bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Issue 3 kernels | 1.767× | 1.025× | 1.26× square | 204.22 ms | 2,744 |
+| Issue 4 combined | 1.590× | 1.050× | 1.29× Fibonacci | 204.91 ms | 2,520 |
+| Issue 4 split | 1.649× | 1.064× | 1.32× Fibonacci | 206.80 ms | 2,472 |
+
+The table uses thread CPU medians for execution. All 18 full O2 medians
+were within 2× optimized C on both clocks. Byte sum had the largest
+combined-to-split ratio at 1.31× CPU and 1.33× elapsed. Differences
+between these builds and the prior run include load variation. This
+comparison covers the six workloads and their tested shapes only.
