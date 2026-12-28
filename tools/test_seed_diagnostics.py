@@ -136,6 +136,10 @@ def proof_errors(cli, zero):
                     assert direct["diagnostics"][0][key] == ref["diagnostics"][0][key]
                 if code == "E0600":
                     assert direct == ref
+                if not switches:
+                    out = folder/"unpublished"
+                    named = run(cli,*cmd,"--certify","main","-o",out,status=1)
+                    assert json.loads(named)==direct and not out.exists(), (named,direct,pinned)
 
         # Locks cover the root's module/import names and complete imported
         # bytes. A valid dependency pin cannot authorize a foreign call.
@@ -201,7 +205,141 @@ def proof_errors(cli, zero):
             (folder/"edit").write_text(helper.replace("42", replacement))
             failure = json.loads(run(proxy/"c100", "prove", *args, "--json", status=1))
             assert failure == {"schema": 1, "revision": None, "ok": False, "diagnostics": []}
+            dep.write_text(helper.replace("42", "false"))
+            out = folder/"kept"
+            out.write_bytes(b"old proof")
+            named = run(proxy/"c100","prove",*args,"--certify","main","-o",out,"--json",status=1)
+            assert json.loads(named)==failure and out.read_bytes()==b"old proof"
     print("Matched file proof errors, foreign import refusals, imported spans and pin precedence")
+
+
+def certificate_refusals(cli,zero):
+    """Keep diagnostics, claims and checked counterexamples distinct."""
+    from test_numerical_profile import Binary
+
+    with tempfile.TemporaryDirectory(prefix="certificate refusal ") as temp:
+        folder = Path(temp)
+        src = folder/'root "λ".c100'
+        artifact, pin, cache = folder/"artifact", folder/"pin", folder/"cache"
+        artifact.write_bytes(b"previous")
+        frozen = b"previous"
+
+        def issue(cc,name,extra=()):
+            data = run(cc,"prove",src,"--certify",name,"-o",artifact,*extra,"--json",status=1)
+            assert artifact.read_bytes()==frozen
+            doc = json.loads(data)
+            assert not doc["ok"] and not doc.get("native_code") and not doc.get("whole_program")
+            return doc
+
+        def same(name,extra=()):
+            direct = issue(cli,name,extra)
+            expected = issue(zero,name,extra)
+            if "trusted" in expected:
+                assert "C100 stream checker" in direct.pop("trusted")
+                assert "C100 checker and interpreter" in expected.pop("trusted")
+            assert direct==expected, (direct,expected)
+            return direct
+
+        src.write_text("module demo;i32 main(){return 0;}")
+        assert same("main")["certificate"]=="unsupported"
+        assert same("missing")["function"] is None
+        cached = ("--proof-cache",cache)
+        async_source = (ROOT/"examples/async.c100").read_text()
+        src.write_text(async_source)
+        assert same("answer")["function"]=="answer"
+        # Do not let a valid dependency pin, or a warm cache hit,
+        # authorize a source declaring a foreign call.
+        good = (ROOT/"examples/midpoint.c100").read_text()
+        src.write_text(good)
+        run(cli,"lock",src,"-o",pin)
+        success = ("prove",src,"--certify","midpoint","-o",artifact,"--json",*cached)
+        assert not json.loads(run(cli,*success))["cacheHit"]
+        frozen = artifact.read_bytes()
+        saved = {p:p.read_bytes() for p in cache.iterdir()}
+        src.write_text(good.replace("module demo;", "module demo; #extern_c i32 foreign(i32 x);"))
+        for options in ((),("--locked",pin)):
+            failure = same("midpoint",options)
+            assert failure["diagnostics"][0]["code"]=="E0600"
+            assert issue(cli,"midpoint",(*options,*cached))==failure
+        assert saved=={p:p.read_bytes() for p in cache.iterdir()}
+        # The 8 KiB failure is measured against the whole artifact.
+        # Verify the original name, source span and explicit trust list.
+        huge = "f"*8192
+        src.write_text(good.replace("midpoint",huge))
+        for extra in ((),cached):
+            reports = []
+            for cc in (cli,zero):
+                opts = ("--proof-cache",folder/"oracle") if extra and cc==zero else extra
+                data = run(cc,"prove",src,"--certify",huge,"-o",artifact,*opts,"--json",status=2)
+                row = json.loads(data)
+                assert row["certificate"]=="tool failure" and row["checked"]==[]
+                assert row["failure"]=="artifact-size-limit" and row["limitBytes"]==8192
+                if extra:
+                    assert row["cacheHit"] is False
+                assert row["whole_program"] is False and row["native_code"] is False
+                assert row["trusted"] and artifact.read_bytes()==frozen
+                reports.append((row["function"],row["start"],row["end"],row["rule"]))
+            assert reports[0]==reports[1]
+        claims = (ROOT/"examples/numerical/increment_delta.c100").read_text()
+        install = cli.parent.parent
+        if not (install/"tools/rounding.c100").exists():
+            install = ROOT
+        name = "increment_delta"
+        for width,bits in ((32,23),(64,52)):
+            text = claims.replace("f64",f"f{width}")
+            src.write_text(text)
+            run(cli,"lock",src,"-o",pin)
+            locked = ("--locked",pin)
+            result = same(name)
+            for flags in (locked,cached,(*locked,*cached)):
+                assert issue(cli,name,flags)==result
+            assert result["certificate"]=="refuted" and result["rule"]=="ieee-increment-v1"
+            assert result["checked"]==[] and result["diagnostics"][0]["code"]=="E0701"
+            witness = result["witness"]
+            assert (witness["file"],witness["function"])==("tools/rounding.c100","replay_increment")
+            fmt = Binary(width,bits)
+            x = fmt.rounded(1 << (bits+1))
+            assert witness["args"]==[str(width),str(x),str(x),"0"]
+            assert fmt.add(x,fmt.one)==x and fmt.add(x,x|fmt.sign)==0
+            replay = ("eval",install/witness["file"],"--root",install,witness["function"])
+            assert run(cli,*replay,*witness["args"])==b"1\n"
+            for i in range(1,4):
+                bad = witness["args"].copy()
+                bad[i] = str(int(bad[i])^1)
+                assert int(run(cli,*replay,*bad))!=1
+            for old,new in (("(x + 1.0) - x","1.0"), ("x + 1.0","x + 2.0"),
+                            ("finite(x)","true"), ("result == 1.0","result == 0.0"),
+                            ("return (x","x = 0.0; return (x")):
+                src.write_text(text.replace(old,new))
+                unsupported = same(name)
+                assert unsupported["certificate"]=="unsupported" and "witness" not in unsupported
+
+        # A refuted dependency is reported by its own declaration span.
+        # A stale pin must instead fail before semantic replay.
+        src.write_bytes((ROOT/"examples/numerical/product_add.c100").read_bytes())
+        helper = folder/"accuracy.c100"
+        good = (ROOT/"examples/numerical/accuracy.c100").read_text()
+        helper.write_text(good)
+        run(cli,"lock",src,"-o",pin)
+        success = ("prove",src,"--certify","blend","-o",artifact,"--json",*locked,*cached)
+        assert not json.loads(run(cli,*success))["cacheHit"]
+        frozen = artifact.read_bytes()
+        saved = {p:p.read_bytes() for p in cache.iterdir()}
+        helper.write_text(good.replace("1000000000","17179869185"))
+        failure = same("blend")
+        assert failure["certificate"]=="refuted" and failure["function"]=="product"
+        assert failure["diagnostics"][0]["file"]==str(helper)
+        assert issue(cli,"blend",cached)==failure
+        stale = issue(cli,"blend",(*locked,*cached))
+        assert stale["diagnostics"][0]["code"]=="E0304" and "witness" not in stale
+        assert saved=={p:p.read_bytes() for p in cache.iterdir()}
+        helper.write_text(good)
+        assert json.loads(run(cli,*success))["cacheHit"] and artifact.read_bytes()==frozen
+        src.write_text("module m;void bad(){#prove(false);}")
+        denial = issue(cli,"bad")
+        assert denial["diagnostics"][0]["code"]=="E0701"
+        assert "witness" not in denial and "certificate" not in denial
+    print("Standalone named proof failures matched numerical witnesses, imported spans and rollback")
 
 
 def numerical_witnesses(cli, zero):
@@ -227,6 +365,10 @@ def numerical_witnesses(cli, zero):
             direct = run(cli,"check",src,"--json",status=1)
             assert direct == run(zero,"check",src,"--json",status=1)
             assert direct == run(cli,"prove",src,"--json",status=1)
+            target = "blend" if " blend(" in text else "product"
+            artifact = folder/"blocked"
+            assert direct == run(cli,"prove",src,"--json","--certify",target,"-o",artifact,status=1)
+            assert not artifact.exists()
             data = json.loads(direct)
             scan = subprocess.run([cli,"prove",src,"--certificate-coverage","--json"],
                                   cwd=ROOT,capture_output=True,timeout=30)
@@ -417,5 +559,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     resources(args.cli.resolve())
     proof_errors(args.cli.resolve(), args.zero.resolve())
+    certificate_refusals(args.cli.resolve(), args.zero.resolve())
     numerical_witnesses(args.cli.resolve(), args.zero.resolve())
     compare(args.cli.resolve(), args.zero.resolve())

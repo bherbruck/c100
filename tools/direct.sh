@@ -731,7 +731,7 @@ proof_snapshot() {
         cp -P -- "$pin" "$work/proof.lock" || fail 'cannot snapshot proof lock'
         [ -f "$work/proof.lock" ] && [ ! -L "$work/proof.lock" ] || fail 'invalid proof lock'
     else
-        if [ "${1-}" = inventory ]; then
+        if [ "${1-}" = diagnostics ]; then
             compile --lock-project > "$work/proof.lock" 2> "$work/proof.err" ||
                 proof_failure "$?" 4
         else
@@ -743,19 +743,32 @@ proof_snapshot() {
 # Only recheck a compiler rejection. The root and optional pin remain
 # private copies. Imports may change while diagnosing an unlocked graph:
 # never substitute a passing check or a different failure for the original.
+proof_recheck() {
+    if [ "$1" = 7 ]; then
+        if [ -n "$cache_path" ]; then set -- 9; fi
+        compile --check-json "$1" "$proof_source" "$root" "$bin/.." "$proof_target"
+    else
+        compile --check-json "$1" "$proof_source" "$root" "$bin/.."
+    fi
+}
 proof_failure() {
     if [ "$1" = 1 ] && [ -s "$work/proof.err" ]; then
-        if IFS= read -r initial < "$work/proof.err" &&
-           ! compile --check-json "$2" "$proof_source" "$root" "$bin/.." > "$work/proof.json"; then
+        if IFS= read -r initial < "$work/proof.err"; then
+            result=0
+            proof_recheck "$2" > "$work/proof.json" || result=$?
             {
-                if read -r code begin end &&
+                if [ "$result" != 0 ] && read -r code begin end &&
                    [ "$initial" = "$(printf 'E%04d at [%s,%s)' "$code" "$begin" "$end")" ]; then
                     cat
+                    # The raw issuer returns E0700 at its byte ceiling.
+                    # Only a matching measured failure can refine that
+                    # to the hosted JSON artifact-size status.
+                    if [ "$2" = 7 ] && [ "$result" = 2 ]; then exit 2; fi
                     exit 1
                 fi
             } < "$work/proof.json"
         fi
-        if [ "$2" = 4 ]; then
+        if [ "$2" = 4 ] || [ "$2" = 7 ]; then
             printf '%s\n' '{"schema":1,"revision":null,"ok":false,"diagnostics":[]}'
         fi
     fi
@@ -943,8 +956,19 @@ cache_read() {
         fail 'cannot read proof slot'
     cmp -s -n 12 -- "$work/magic" "$2" || fail 'unrecognized file in proof slot'
 }
+# Redirect only the compiler's candidate bytes. A failure report must
+# reach the caller, never the candidate, cache, or published artifact.
+issue_step() {
+    step_output=$1
+    shift
+    if [ -n "$issue_json" ]; then
+        "$@" > "$step_output" 2> "$work/proof.err" || proof_failure "$?" 7
+    else
+        "$@" > "$step_output"
+    fi
+}
 cache_inputs() {
-    compile --proof-goals-project-locked "$proof_target" > "$work/goals"
+    issue_step "$work/goals" compile --proof-goals-project-locked "$proof_target"
     printf '\377' >> "$work/goals"
     { printf L; cat "$work/goals"; } > "$work/list"
     slots=$("$bin/c100-plan" --compiler < "$work/list") || fail 'invalid proof manifest'
@@ -982,7 +1006,7 @@ cache_save() {
 cache_issue() {
     cache_source=$source
     cache_pin=$pin
-    proof_snapshot
+    proof_snapshot "$issue_json"
     started=$(date +%s%N)
     cache_inputs
     hit=false
@@ -1003,10 +1027,10 @@ cache_issue() {
     fi
     if [ "$hit" = false ]; then
         from=$(date +%s%N)
-        compile --certify-project-locked "$proof_target" > "$work/product"
+        issue_step "$work/product" compile --certify-project-locked "$proof_target"
         now=$(date +%s%N)
         derive=$((now-from))
-        replay "$proof_target" "$work/product" > "$work/report"
+        issue_step "$work/report" replay "$proof_target" "$work/product"
         checked=$((checked+$(date +%s%N)-now))
         cache_save
     fi
@@ -1463,15 +1487,18 @@ perform() {
             36) scratch; compile --linux-loopback-lock > "$work/product" ;;
             38) exec "$bin/c100-ir" --live "$source" ;;
             39)
+                proof_source=$source
+                issue_json=
+                case $actions in *' 41') issue_json=diagnostics ;; esac
                 if [ -n "$cache_path" ]; then cache_issue; continue; fi
-                proof_snapshot
-                compile --certify-project-locked "$proof_target" > "$work/product"
-                replay "$proof_target" "$work/product" > "$work/report" ;;
+                proof_snapshot "$issue_json"
+                issue_step "$work/product" compile --certify-project-locked "$proof_target"
+                issue_step "$work/report" replay "$proof_target" "$work/product" ;;
             40) replay "$proof_target" "$certificate" ;;
             41) cat "$work/report" ;;
             100|101|102)
                 proof_source=$source
-                proof_snapshot inventory
+                proof_snapshot diagnostics
                 case $action in
                     100) mode=--inventory-locked ;;
                     101) mode=--inventory-strict-locked ;;
