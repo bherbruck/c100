@@ -16,20 +16,59 @@ archive=$(sh tools/package-ir.sh)
 sha256sum "$archive"
 tar -tvf "$archive"
 tar -tf "$archive" > "$root/names"
+# Cross-check the package adapter against both the full distribution's
+# independent manifest and the standard modules in the source checkout.
+awk '$2 ~ /^std\/.*[.]c100$/ {print $2}' tools/distribution.txt > "$root/standard"
+printf '%s\n' std/*.c100 | cmp - "$root/standard"
+[ -s "$root/standard" ]
 cat > "$root/expected" <<EOF
 $name/bin/c100-ir
 $name/compiler/seed.c100
 $name/docs/direct-dist.md
 $name/examples/midpoint.c100
+$name/examples/modules.c100
+$name/examples/modules.lock
+EOF
+while read -r path; do printf '%s/%s\n' "$name" "$path"; done < "$root/standard" >> "$root/expected"
+cat >> "$root/expected" <<EOF
 $name/tools/package-ir.sh
 $name/tools/package.c100
 EOF
 cmp "$root/names" "$root/expected"
 tar -C "$root" -xf "$archive"
 install=$root/$name
-for path in compiler/seed.c100 docs/direct-dist.md examples/midpoint.c100 tools/package-ir.sh tools/package.c100; do
+for path in compiler/seed.c100 docs/direct-dist.md examples/midpoint.c100 examples/modules.c100 std/*.c100 tools/package-ir.sh tools/package.c100; do
     cmp "$path" "$install/$path"
 done
+# Rebuild the pin from the original checkout and compare the exact bytes.
+"$install/bin/c100-ir" --lock-project < examples/modules.c100 3< examples 4< . > "$root/pin"
+cmp "$root/pin" "$install/examples/modules.lock"
+# A changed dependency must fail the locked build before any IR is published.
+cp -R "$install" "$root/changed"
+(
+    cd "$root/changed"
+    printf '\n' >> std/math.c100
+    status=0
+    bin/c100-ir --project-locked-print-result < examples/modules.c100 3< examples 4< . \
+        5< examples/modules.lock > "$root/partial" 2> "$root/error" || status=$?
+    [ "$status" = 1 ] && [ ! -s "$root/partial" ] || exit 1
+    grep '^E0304 at ' "$root/error"
+    # Unknown files and even an exact source reached through a symlink
+    # must be rejected by the inventory check before starting a build.
+    rejected() {
+        status=0
+        sh tools/package-ir.sh > "$root/stdout" 2> "$root/error" || status=$?
+        [ "$status" = 2 ] && [ ! -s "$root/stdout" ] || exit 1
+        grep -F "$1" "$root/error"
+        [ ! -e "build/$name.tar" ]
+    }
+    cp std/math.c100 std/zzz.c100
+    rejected 'unexpected standard source'
+    mv std/zzz.c100 spare
+    mv std/math.c100 original
+    ln -s ../original std/math.c100
+    rejected 'invalid input std/math.c100'
+)
 readelf -lW "$install/bin/c100-ir" > "$root/compiler.elf"
 if grep -E 'INTERP|DYNAMIC' "$root/compiler.elf"; then exit 1; fi
 
@@ -93,9 +132,13 @@ docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
     /bin/strace -ff -qq -s 1024 -o build/trace -e trace=execve,execveat,open,openat,openat2,creat \
     /bin/sh tools/package-ir.sh --check
 cmp "$archive" "$root/work/$name.tar"
-awk -F'"' '
+awk -F'"' -v catalog="$root/standard" '
+    BEGIN {
+        while ((getline path < catalog) > 0) { known[path]=1; count++ }
+        if (!count) exit 1
+    }
     function reject() { print "Unexpected operation:", $0; bad=1 }
-    FNR==1 { linker=0 }
+    FNR==1 { linker=compiler=first=0 }
     /^execve/ {
         print
         if ($1!="execve(" || $0 !~ / = 0$/) reject()
@@ -104,7 +147,7 @@ awk -F'"' '
             links++
             if (NF!=21 || $4!=$2 || $6!="-static" || $8!="-e" || $10!="_start" ||
                 $12!="--build-id=none" || $14!="--fatal-warnings" || $16!="-o" ||
-                $18 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|mid|package)$/ ||
+                $18 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|mid|modules|package)$/ ||
                 $20!=$18 ".o") reject()
             input=$20
             output=$18
@@ -113,17 +156,32 @@ awk -F'"' '
         if ($2=="/bin/llc") {
             backends++
             if (NF!=15 || $4!=$2 || $6!="-filetype=obj" || $8!="-O=2" || $10!="-o" ||
-                $12 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|mid|package)[.]o$/ ||
+                $12 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|mid|modules|package)[.]o$/ ||
                 $14!="-") reject()
             next
         }
         if ($2 ~ /^\/bin\/(sh|mkdir|mktemp|rm|cp|cmp|cat|wc)$/) next
         if ($2=="bin/c100-ir") { seed++; next }
-        if ($2 ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|mid|package)$/) {
+        if ($2 ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|mid|modules|package)$/) {
             generated++
+            if ($2 ~ /\/bin\/c100-ir$/) {
+                compiler=1
+                mode=$6
+                if (mode=="--check-project") checks++
+                else if (mode=="--lock-project") lock++
+                else if (mode=="--project-locked-print-result") locked++
+                else if (mode!="--print-result" && mode!="--compiler") reject()
+            }
             next
         }
         reject()
+    }
+    compiler && /^(open|creat)/ && / = [0-9]+$/ {
+        if ($1!="openat2(4, " || !($2 in known) || !/O_RDONLY/ ||
+            !/RESOLVE_BENEATH/ || !/RESOLVE_NO_SYMLINKS/) reject()
+        if (mode=="--check-project" && !first++) checked[$2]++
+        if (mode=="--lock-project") written[$2]++
+        if (mode=="--project-locked-print-result") readlock[$2]++
     }
     linker && /^(open|creat)/ && / = [0-9]+$/ {
         if ($2 ~ /^\/lib\// || $2 ~ /^\/proc\// || $2=="/dev/null") next
@@ -132,7 +190,13 @@ awk -F'"' '
         reject()
     }
     END {
-        if (bad || seed!=1 || links!=4 || reads!=4 || backends!=4 || generated!=5) exit 1
+        for (path in known) {
+            if (!checked[path]) { print "Missing standard root", path; bad=1 }
+            if (written[path] != readlock[path]) bad=1
+            if (path ~ /^std\/(math|core|search|slice)[.]c100$/ && readlock[path]!=1) bad=1
+        }
+        if (bad || seed!=1 || links!=5 || reads!=5 || backends!=5 ||
+            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+9) exit 1
     }
 ' "$root"/work/trace.*
 echo 'The extracted direct compiler reproduced the archive offline.'
