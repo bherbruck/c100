@@ -1036,7 +1036,12 @@ def certificate_cache(folder):
         result = subprocess.run([cli,*args],cwd=folder,capture_output=True,timeout=15)
         assert result.returncode == status, (args,result.returncode,result.stderr[:300])
         if status:
-            assert not result.stdout
+            if status==1 and "--json" in args and "--certify" in args:
+                report = json.loads(result.stdout)
+                assert not result.stderr and not report["ok"] and report["certificate"]=="rejected"
+                assert report["checked"]==[] and not report["native_code"]
+            else:
+                assert not result.stdout
             return
         return json.loads(result.stdout) if result.stdout else None
 
@@ -1466,7 +1471,10 @@ def certificates(folder):
     def execute(*args, status=0):
         run = subprocess.run([cli,*args],cwd=folder,env=env,capture_output=True,timeout=10)
         assert run.returncode == status, (args,run.returncode,run.stderr[:512])
-        if status:
+        if status==1 and "--json" in args and "--certify" in args:
+            report = json.loads(run.stdout)
+            assert not run.stderr and not report["ok"] and report["diagnostics"]
+        elif status:
             assert not run.stdout
         return run.stdout
 

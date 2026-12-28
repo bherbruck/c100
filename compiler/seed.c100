@@ -13128,7 +13128,8 @@ void checkImport(i32 first, i32 s, i32 ty, i32 count) {
     // of a foreign function. Keep the file proof policy independent
     // of whether the launcher needed to generate a private lock.
     if (proofDiagnostic()) { set(VM_FRAME,1,1); }
-    if (proofDiagnostic() || (io_mode()>=INV_NORMAL && io_mode()<=INV_EXPIRED) ||
+    if (proofDiagnostic() || io_mode()==ISSUE_PROJECT || io_mode()==ISSUE_PINNED ||
+        io_mode()==CERT_LEMMAS || (io_mode()>=INV_NORMAL && io_mode()<=INV_EXPIRED) ||
         io_host() != 0 || (!checkingOnly() && !writingC() && !importStream())) {
         fail(600,start(first),finish(at()-1));
     }
@@ -13400,7 +13401,7 @@ const i32 SCAN_GRAPH = 127;
 const i32 PROVE_ENTRY = 128;
 bool certificateCoverage() { return io_mode()==EDITOR_COVERAGE || io_mode()==SCAN_GRAPH || (io_mode()>=CERT_SCAN && io_mode()<=CERT_SCAN_PINNED); }
 bool certificateProject() {
-    return io_mode()==SCAN_GRAPH || io_mode()==CERT_LEMMAS || (io_mode()>=ISSUE_PROJECT && io_mode()<=REPLAY_PINNED) ||
+    return certificateDiagnostic() || io_mode()==SCAN_GRAPH || io_mode()==CERT_LEMMAS || (io_mode()>=ISSUE_PROJECT && io_mode()<=REPLAY_PINNED) ||
            io_mode()==CERT_SCAN_PROJECT || io_mode()==CERT_SCAN_PINNED ||
            io_mode()==EDITOR_ISSUE || io_mode()==EDITOR_REPLAY || io_mode()==EDITOR_COVERAGE;
 }
@@ -13464,6 +13465,7 @@ const i32 CERT_GOAL = 36;
 const i32 CERT_ELSE = 48;
 const i32 CERT_GRAPH_END = 49;
 const i32 CERT_SCAN_STATUS = 960;
+const i32 CERT_ASYNC_NAME = 961;
 const i32 CERT_UNSUPPORTED = 1;
 const i32 CERT_REJECTED = 2;
 const i32 CERT_OVERSIZE = 3;
@@ -17584,6 +17586,69 @@ i32 affCheck() {
     return 0;
 }
 
+// An increment witness is a refutation only. Do not introduce a new
+// acceptance rule or derive any assumptions for ordinary calls.
+const i32 INCREMENT_REFUTED=30;
+bool incrementOne(i32 t,i32 ty,u64 one) {
+    // A contract checked without lowering can retain the literal hint.
+    // The result or parameter on the left fixes the operation's width.
+    return (kind(t)==INT || kind(t)==DECIMAL) && (valueType(t)==ty || valueType(t)==kind(t)) &&
+           decimalBits(t,ty)==one;
+}
+
+bool incrementClaim(i32 s,i32 body) {
+    i32 ty=io_get(SYMBOL,s);
+    if (!floatType(ty) || asyncDecl(s) || io_get(ARITY,s)!=1 || kind(body+1)!=RETURN) { return false; }
+    i32 x=typeEnd(firstType(s))+1;
+    if (bindingType(x)!=ty) { return false; }
+    i32 pre=io_get(ARITY,s-1);
+    if (pre==0 || kind(pre)!=REQUIRES || !finiteGuard(io_get(LEFT,pre),x)) { return false; }
+    i32 post=io_get(RIGHT,pre);
+    if (post==0 || kind(post)!=ENSURES || io_get(RIGHT,post)!=0) { return false; }
+    i32 eq=io_get(LEFT,post);
+    u64 one=gridWord(productGrid(ty),1);
+    if (one==0 || kind(eq)!=EQ || !productRef(io_get(LEFT,eq),0) ||
+        !incrementOne(io_get(RIGHT,eq),ty,one)) { return false; }
+    i32 expr=reg(LAST_EXPR);
+    if (kind(expr)!=45 || valueType(expr)!=ty || !productRef(io_get(RIGHT,expr),x)) { return false; }
+    i32 sum=io_get(LEFT,expr);
+    return kind(sum)==43 && valueType(sum)==ty && productRef(io_get(LEFT,sum),x) &&
+           incrementOne(io_get(RIGHT,sum),ty,one);
+}
+
+// x=2^precision. Verify both adjacent finite encodings on the
+// integer grid. x+1 lies exactly halfway to its successor and the
+// lower significand is even. The stored sum is x, so subtracting x
+// gives exact positive zero, contradicting the checked result==1.
+#pure u64 incrementWitness(ProductGrid g) {
+    i32 exponent=g.fraction+1;
+    if (exponent>g.bias || g.unit!=powerTwo(g.fraction)) { return 0; }
+    u64 x=cast<u64>(g.bias+exponent)*g.unit;
+    auto lo=gridPoint(g,x);
+    auto hi=gridPoint(g,x+1);
+    if (lo.exponent!=1 || hi.exponent!=1 || lo.coefficient%2!=0 ||
+        2*lo.coefficient!=powerTwo(exponent) || hi.coefficient!=lo.coefficient+1) { return 0; }
+    return x;
+}
+
+bool certificateDiagnostic() {
+    return io_mode()==CHECK_JSON && (io_async(-2,0)==55 || io_async(-2,0)==57);
+}
+
+bool diagnosticSelector(i32 s) {
+    // The private request carries the unqualified root identifier last.
+    i32 end=io_async(-2,-2)-1;
+    i32 p=end-(finish(s)-start(s));
+    if (p<2 || vmByte(p-1)!=0) { return false; }
+    i32 j=start(s);
+    while (p<end) {
+        if (vmByte(p)!=io_read(j)) { return false; }
+        p=p+1;
+        j=j+1;
+    }
+    return true;
+}
+
 void certRemember(i32 s, i32 body) {
     // Generic copies follow the graph EOF. Lambdas have no identifier
     // declaration here. Async constructors never enter functionBody.
@@ -17594,7 +17659,15 @@ void certRemember(i32 s, i32 body) {
     set(CERT_STATE,certReturnSlot(s)+4,body);
     if (io_mode()!=SCAN_GRAPH && (reg(MODULE_ID)!=1 || s>=io_get(CERT_STATE,CERT_EOF))) { return; }
     if (certificateCoverage()) { return; }
-    if (vmMatches(s,replayEvidence())) { certSelect(s,body,divisor); }
+    if (certificateDiagnostic()) {
+        if (!diagnosticSelector(s)) { return; }
+    } else { if (!vmMatches(s,replayEvidence())) { return; } }
+    if (!replayEvidence() && incrementClaim(s,body)) {
+        set(CERT_STATE,CERT_FUNCTION,s);
+        certSet(2,INCREMENT_REFUTED);
+        return;
+    }
+    certSelect(s,body,divisor);
 }
 
 void certSelect(i32 s, i32 body, i32 divisor) {
@@ -17624,7 +17697,7 @@ void certReject() { reject(700,io_get(CERT_STATE,CERT_FUNCTION)); }
 
 void certByte(i32 byte) {
     i32 pos = io_get(CERT_STATE,CERT_CURSOR);
-    if (certificateCoverage()) {
+    if (certificateCoverage() || certificateDiagnostic()) {
         // Measure the exact serialized candidate without writing it.
         if (pos<=8192) { set(CERT_STATE,CERT_CURSOR,pos+1); }
         return;
@@ -18581,6 +18654,7 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
         if (status==CERT_OVERSIZE) { /* tool failure */ irText2(7841760025228605428,1669493); }
         /* ","scope":"typed-ast", */ irText3(2507312564542150178,7015362674888085818,92846707);
     }
+    if (certificateDiagnostic() && io_async(-2,0)==57) { /* "cacheHit":false, */ irText2(8418110811317760418,25217981214203170); }
     certRuleProfile(rule);
     if (replayEvidence() && vmByte(finish(s)-start(s))==64) {
         /* "requiredRule":" */ irText2(7263122365808736546,151535786605266);
@@ -18588,19 +18662,25 @@ void certReport(i32 s, i32 width, i32 divisor, i32 status) {
         while (vmByte(p)>0) { irByte(vmByte(p)); p=p+1; }
         irByte(34); irByte(44);
     }
-    /* "function":" */ irText2(7989288596422882082,564514);
-    certReportName(s);
-    i32 first=io_get(ARITY,s+1);
-    i32 last=io_get(VALUE,s+1);
-    if (kind(s+1)==60) {
-        first=io_get(VALUE,s+1);
-        if (kind(first-1)==PUB) { first=first-1; }
-        last=io_get(OPERAND,s);
+    if (s==0) { /* "function":null */ irText2(7989288596422882082,3740089949474); }
+    else {
+        /* "function":" */ irText2(7989288596422882082,564514);
+        certReportName(s);
+        irByte(34);
     }
-    i32 offset=0;
-    if (io_mode()==SCAN_GRAPH) { offset=io_get(VALUE,certOwner(s)); }
-    /* ","start": */ irText2(2515765133463557666,58); irNum(start(first)-offset);
-    /* ,"end": */ irText(256282004640044); irNum(finish(last)-offset);
+    if (!certificateDiagnostic() || status!=CERT_UNSUPPORTED) {
+        i32 first=io_get(ARITY,s+1);
+        i32 last=io_get(VALUE,s+1);
+        if (kind(s+1)==60) {
+            first=io_get(VALUE,s+1);
+            if (kind(first-1)==PUB) { first=first-1; }
+            last=io_get(OPERAND,s);
+        }
+        i32 offset=0;
+        if (io_mode()==SCAN_GRAPH) { offset=io_get(VALUE,certOwner(s)); }
+        /* ,"start": */ irText(4198994869305004332); irNum(start(first)-offset);
+        /* ,"end": */ irText(256282004640044); irNum(finish(last)-offset);
+    }
     if (status==CERT_OVERSIZE) { /* ,"failure":"artifact-size-limit","limitBytes":8192 */ irText6(7342511603205116204,7047473328346930466,7808001327013526115,7626997023733610217,2515145662981289197,13542120506); }
     if (status==CERT_UNSUPPORTED) {
         /* ,"checked":[],"trusted":["frontend","goal reconstruction","C100 stream checker"], */ irText6(7263091369010843948,8495426150761684258,7369417114720500339,3190118047664551922,7191062261060596642,7631789026120103791); irText3(3486003927185930095,7152198955581651360,3223041961266574056);
@@ -19015,11 +19095,42 @@ i32 certAttempt(i32 s) {
     return 0;
 }
 
+// Reconstruct only the requested failure against the locked graph.
+// Prefix a private code and graph span to compare with the original
+// rejection. A now-successful check supplies no replacement result.
+void certificateFailure(i32 s,i32 status) {
+    if (status==0) { return; }
+    i32 begin=0;
+    i32 end=0;
+    if (s!=0) {
+        begin=start(s); end=finish(s);
+        if (status==CERT_UNSUPPORTED) {
+            begin=start(io_get(ARITY,s+1));
+            end=finish(io_get(VALUE,s+1));
+        }
+    }
+    irNum(700); irByte(32); irNum(begin); irByte(32); irNum(end); irByte(10);
+    if (s==0) { s=io_get(CERT_STATE,CERT_ASYNC_NAME); }
+    certReport(s,certGoal(0),io_get(CERT_STATE,CERT_DIVISOR),status);
+    i32 outcome=1;
+    if (status==CERT_OVERSIZE) { outcome=2; }
+    set(CERT_STATE,CERT_SCAN_STATUS,outcome);
+}
+
 void certFinish() {
     if (certificateCoverage()) { coverageScan(1,io_get(CERT_STATE,CERT_EOF)); return; }
     i32 s = io_get(CERT_STATE,CERT_FUNCTION);
+    if (s==0 && certificateDiagnostic()) { certificateFailure(0,CERT_UNSUPPORTED); return; }
     if (s == 0) { fail(700,0,0); }
+    if (!replayEvidence() && certGoal(2)==INCREMENT_REFUTED) {
+        u64 x=incrementWitness(productGrid(io_get(SYMBOL,s)));
+        if (x==0) { certReject(); }
+        diagnoseWithAccuracy(701,start(io_get(ARITY,s+1)),finish(io_get(VALUE,s+1)),0,0,0,
+            AccuracyNotice{clause:s,rule:INCREMENT_REFUTED,a:x,b:x,c:0});
+        return;
+    }
     i32 status=certAttempt(s);
+    if (certificateDiagnostic()) { certificateFailure(s,status); return; }
     if (status==CERT_UNSUPPORTED) { fail(700,start(io_get(ARITY,s+1)),finish(io_get(VALUE,s+1))); }
     if (status!=0) { certReject(); }
     if (replayEvidence() && !liveMode()) { certReport(s,certGoal(0),io_get(CERT_STATE,CERT_DIVISOR),0); }
@@ -19090,14 +19201,16 @@ void graphRevision() {
 
 const i32 CHECK_JSON=131;
 
-// Private variants 4 and 5 replay a rejected file proof, with the
-// copied dependency pin when present. Echo its graph coordinates for
-// the launcher's comparison before giving the file-relative report.
+// Private variants 4 and 5 replay a rejected file proof with the copied
+// dependency pin when present. Variants 7 and 9 diagnose uncached and
+// cached issuance on the locked snapshot. Echo graph coordinates for the launcher to check
+// before returning the file-relative report.
 bool proofDiagnostic() { return io_mode()==CHECK_JSON && io_async(-2,0)>=52; }
 
 bool jsonArgs() {
     i32 size=io_async(-2,-2);
-    if (size<8 || io_async(-2,1)!=0 || io_async(-2,0)<48 || io_async(-2,0)>53) { return false; }
+    if (size<8 || io_async(-2,1)!=0 || io_async(-2,0)<48 ||
+        (io_async(-2,0)>53 && !certificateDiagnostic())) { return false; }
     i32 i=2;
     i32 fields=0;
     while (i<size) {
@@ -19122,6 +19235,7 @@ bool jsonArgs() {
         }
         i=i+1;
     }
+    if (certificateDiagnostic()) { return fields==4; }
     return fields==3;
 }
 
@@ -19177,8 +19291,8 @@ i32 jsonPath(i32 begin) {
     return io_get(VM_FRAME,3*item);
 }
 
-// A nonzero clause is supplied only after the mandatory numerical
-// replay has checked the declaration, operation and complete input box.
+// A nonzero clause records either a checked numerical clause or the
+// selected declaration for the exact increment refutation.
 // Carry it on the failure path so no other E0701 can inherit a witness.
 struct AccuracyNotice {
     i32 clause;
@@ -19193,6 +19307,7 @@ AccuracyNotice noAccuracy() {
 }
 
 void accuracyAction(i32 rule) {
+    if (rule==INCREMENT_REFUTED) { /* replay_increment */ irText2(7985867087494787826,513980308748643); return; }
     if (rule==CERT_PRODUCT) { /* replay_product */ irText2(8278038113320448754,31348060783); }
     else { /* replay_multiply_add */ irText3(8492522045573968626,7260787550449203820,100); }
 }
@@ -19203,40 +19318,46 @@ void accuracyAction(i32 rule) {
 // at the large tie adds a negative half-gap to the rounded product.
 void accuracyWords(AccuracyNotice note,bool message) {
     i32 q=note.clause;
-    i32 s=io_get(TYPE_BINDING,q);
+    i32 s=accuracyFunction(note);
     i32 ty=io_get(SYMBOL,s);
     auto g=productGrid(ty);
     u64 width=32;
     if (ty==F64) { width=64; }
-    u64 n=magnitude(io_get(LEFT,q),0);
-    u64 d=magnitude(valueType(q),0);
     u64 zero=0;
-    auto args=[width,zero,note.a,note.b,note.c,n,d,zero,zero,zero,zero,zero];
+    auto args=[width,zero,note.a,note.b,note.c,zero,zero,zero,zero,zero,zero,zero];
     usize count=12;
     usize first=7;
-    if (note.rule==CERT_PRODUCT) {
-        first=3; count=6;
-        args[1]=n; args[2]=d;
-        args[3]=g.witness; args[4]=g.witness+2; args[5]=g.rounded;
+    if (note.rule==INCREMENT_REFUTED) {
+        first=1; count=4;
+        args[1]=note.a; args[2]=note.b; args[3]=note.c;
     } else {
-        bool fused=note.rule==CERT_FUSED;
-        args[1]=2;
-        if (fused) { args[1]=1; }
-        if (largeTie(note.a,note.b)) {
-            args[7]=g.witness;
-            args[8]=g.witness+2;
-            args[11]=g.rounded;
-            if (!fused) {
-                u64 sign=cast<u64>(2*g.bias+2)*g.unit;
-                args[9]=sign+halfGapWord(g,g.fraction-18);
-            }
+        u64 n=magnitude(io_get(LEFT,q),0);
+        u64 d=magnitude(valueType(q),0);
+        args[5]=n; args[6]=d;
+        if (note.rule==CERT_PRODUCT) {
+            first=3; count=6;
+            args[1]=n; args[2]=d;
+            args[3]=g.witness; args[4]=g.witness+2; args[5]=g.rounded;
         } else {
-            u64 one=gridWord(g,1);
-            args[7]=one; args[8]=one;
-            args[9]=halfGapWord(g,g.fraction+1);
-            args[11]=one;
+            bool fused=note.rule==CERT_FUSED;
+            args[1]=2;
+            if (fused) { args[1]=1; }
+            if (largeTie(note.a,note.b)) {
+                args[7]=g.witness;
+                args[8]=g.witness+2;
+                args[11]=g.rounded;
+                if (!fused) {
+                    u64 sign=cast<u64>(2*g.bias+2)*g.unit;
+                    args[9]=sign+halfGapWord(g,g.fraction-18);
+                }
+            } else {
+                u64 one=gridWord(g,1);
+                args[7]=one; args[8]=one;
+                args[9]=halfGapWord(g,g.fraction+1);
+                args[11]=one;
+            }
+            if (!fused) { args[10]=args[11]; }
         }
-        if (!fused) { args[10]=args[11]; }
     }
     if (message) {
         /* Refuted by  */ irText2(7080101920596669138,4217); accuracyAction(note.rule);
@@ -19252,6 +19373,11 @@ void accuracyWords(AccuracyNotice note,bool message) {
     }
 }
 
+i32 accuracyFunction(AccuracyNotice note) {
+    if (note.rule==INCREMENT_REFUTED) { return note.clause; }
+    return io_get(TYPE_BINDING,note.clause);
+}
+
 void accuracyFields(AccuracyNotice note) {
     if (note.clause==0) { return; }
     if (note.rule==0) {
@@ -19259,11 +19385,12 @@ void accuracyFields(AccuracyNotice note) {
         return;
     }
     /* ,"certificate":"refuted","scope":"typed-ast","profile":"strict-ieee-v1","rule":" */ irText6(7623934080659804460,7342144828307484899,8305958322112903910,8784422608972822499,3190188586984616688,2507294766995912738); irText3(3308332971527557434,3189894007106401001,19396580685478178);
+    if (note.rule==INCREMENT_REFUTED) { /* ieee-increment-v1 */ irText2(8270785170894320361,28105094765049573); }
     if (note.rule==CERT_PRODUCT) { /* ieee-product-v1 */ irText2(7268752086508597993,1715398849013); }
     if (note.rule==CERT_FUSED) { /* ieee-fma-v1 */ irText2(3297680781244723945,6390); }
     if (note.rule==CERT_SEPARATE) { /* ieee-mul-add-v1 */ irText2(3303908655622615785,1715398586977); }
     if (note.rule==CERT_LINKED) { /* ieee-product-add-v1 */ irText3(7268752086508597993,8528572111138927093,49); }
-    /* ","function":" */ irText2(7631788786376545826,9249011567); certReportName(io_get(TYPE_BINDING,note.clause));
+    /* ","function":" */ irText2(7631788786376545826,9249011567); certReportName(accuracyFunction(note));
     /* ","whole_program":false,"native_code":false,"checked":[],"witness":{"file":"tools/rounding.c100","function":" */ irText6(6902808210020275746,4198963503399958896,7051662189320155366,7334603603664811252,2475176178503752994,4198924056532710499); irText6(7340255305890737883,7841779703320459763,8347913937635676517,7484321941415524655,7369209585548947886,4198968380093953909); irText(34);
     accuracyAction(note.rule);
     /* ","args":[ */ irText2(4198990097823602210,91);
@@ -19344,6 +19471,10 @@ void coverageFailure(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,A
 // Templates are indexed before their specializations and async entries
 // before the ordinary body pass. Neither has an ordinary typed body.
 void coverageEntry(i32 s) {
+    // An async root has a name but no ordinary theorem body. Retain it
+    // only for reporting the unsupported target, never for selection.
+    if (certificateDiagnostic() && reg(MODULE_ID)==1 && s>0 && kind(s+1)==40 &&
+        asyncDecl(s) && diagnosticSelector(s)) { set(CERT_STATE,CERT_ASYNC_NAME,s); }
     if (certificateCoverage() && (reg(MODULE_ID)==1 || io_mode()==SCAN_GRAPH)) {
         set(CERT_STATE,certReturnSlot(s)+3,s);
     }
@@ -40536,7 +40667,7 @@ i32 main() {
     if (io_mode()==CHECK_JSON) { checkJson(0,0,0,0,0,0,noAccuracy()); }
     i32 status=io_finish();
     if (io_mode()==PROVE_ENTRY || io_mode()==SCAN_GRAPH) { return status; }
-    if (status==0 && certificateCoverage()) { return io_get(CERT_STATE,CERT_SCAN_STATUS); }
+    if (status==0 && (certificateCoverage() || certificateDiagnostic())) { return io_get(CERT_STATE,CERT_SCAN_STATUS); }
     if (status==0 && inventoryMode() && iv(IV_BLOCK)!=0) { return 1; }
     return status;
 }

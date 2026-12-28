@@ -671,7 +671,33 @@ for bounds, lock directories and entry-only analysis.
 
 ## Reading a refusal
 
-Both commands run the ordinary seed checker, including mandatory
+For the installed `bin/c100 prove FILE --certify NAME -o CERT --json`
+command, a failure leaves an existing artifact untouched. Source and
+mandatory proof errors use the same first diagnostic as `check --json`,
+including file-relative locations for imported modules. A named proof
+failure reports `unsupported` or `rejected` with no checked claims.
+An artifact over 8192 bytes reports `tool failure` with
+`failure: "artifact-size-limit"` and exits 2. A cached refusal never
+claims a hit. Timings and lemma counts apply to successful issuance.
+
+The launcher diagnoses a compiler rejection against the private entry
+and the dependency lock available for that pass. It compares the
+original error code and graph span before forwarding a diagnostic.
+If an edit during diagnosis changes the rejection, the response keeps
+`ok: false`, a null revision and an empty diagnostic list. The original
+failure still blocks publication.
+
+The named [increment example](../examples/numerical/increment_delta.c100)
+also has a checked refutation for binary32 and binary64. The checker
+requires the exact finite-input contract, a result equal to one and
+the expression `(x + 1.0) - x`. At two raised to the precision of the
+format, one is half the distance to the next representable number.
+The sum rounds to the even lower word and subtraction returns zero.
+The `E0701` report includes decimal bit strings that can be replayed
+with `tools/rounding.c100` using `replay_increment`. Counterexamples
+do not authorize compilation or remove runtime guards.
+
+Both raw stream commands run the ordinary seed checker, including mandatory
 theorems in unselected functions. Any source error stops the command.
 A checked numerical counterexample reports `E0701`. An unresolved
 accuracy obligation or rejected proof reports `E0700`. Both exit with
