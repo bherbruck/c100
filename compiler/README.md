@@ -1025,7 +1025,7 @@ accepts the whole file.
 
 The profile accepts up to 1,024 source files, 128 import edges along one
 path and 2 MiB of source bytes across the project. The token budget is
-262,141 slots, including one separator between files and any generic
+287,997 slots, including one separator between files and any generic
 expansions. Relative import
 paths may use at most 4,095 bytes including the `.c100` extension. The
 compiler limits unresolved alias chains to 128, combined block and

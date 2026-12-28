@@ -354,9 +354,17 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed lambda ") as tmp:
         check(src, stages=STAGES[:1])
         check(src, "E0200" if n > 64 else None, STAGES[1:])
 
-    # The 262140 source tokens fit. The extra three metadata cells do not.
+    # Keep temporary exhaustion independent of lambda metadata exhaustion.
     src.write_text("module demo; i32 main(){" + "#check(true);"*52423 +
                    "{}auto f=fn()->void{};return 0;}")
     check(src, "E0200", STAGES[1:])
+
+    # Empty blocks use tokens but no temporaries. At 287993 tokens the
+    # compiler can still append the lambda's three reserved metadata cells.
+    for blocks, diagnostic in ((143985, None), (143986, "E0200"),
+                               (143987, "E0200"), (143988, "E0100")):
+        src.write_text("module demo; i32 main(){" + "{}"*blocks +
+                       "auto f=fn()->void{};return 0;}")
+        check(src, diagnostic, STAGES[1:])
 
 print("Seed lambdas, copy and shared captures, scopes, effects, loans, bounds and traps passed")

@@ -83,9 +83,9 @@ modules (`-200`), invalid or unavailable paths (`-301`), or a repeated
 physical file or source-count limit (`-303`). The compiler handles import
 cycles and reuses previously resolved modules without reloading them.
 
-The adapter provides twelve banks of 262,144 signed 32-bit cells. Banks
+The adapter provides thirteen banks of 288,000 signed 32-bit cells. Banks
 0–8 retain their existing uses. The seed uses banks 10 and 11 for public
-visibility and resolved type bindings. See the [seed profile](../compiler/README.md)
+visibility and resolved type bindings. Bank 12 holds auxiliary compiler state. See the [seed profile](../compiler/README.md)
 for size limits, supported declarations and a complete project example.
 
 ## Build coordinator

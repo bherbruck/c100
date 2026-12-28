@@ -40,6 +40,7 @@ def check(folder, first, source, level, tools):
 
     library(folder, exe, level, tools)
     services(folder, exe)
+    high_tokens(folder, exe, level, tools)
     tasks(folder, exe, level, tools)
     specializations(folder, exe, level, tools)
     acceptance(folder, exe, level, tools)
@@ -267,6 +268,58 @@ def services(folder, compiler):
         expected = f"{code} at [{error['start']},{error['end']})\n".encode()
         assert command(standalone, data, 1) == expected
     print("Standalone checking, token spans and rejection diagnostics passed")
+
+
+def high_tokens(folder, compiler, level, tools):
+    # Empty scopes exercise the whole token table without exhausting the
+    # independent temporary, instruction, or stack bounds.
+    before = b"module large; void fill(){" + b"{}" * 140000 + b"} "
+    after = b"""
+enum State{Off,On};
+struct Item{i32 n;};
+type Items=Item[2];
+type Flags=State[2];
+type Fn=fn(i32 x)->i32;
+i32 add(i32 x){return x+2;}
+i32 main(){
+    Item a=Item{n:40};
+    own Items* p=alloc([a,a]);
+    auto items=*p;
+    free(p);
+    own Flags* q=alloc([State.On,State.Off]);
+    auto flags=*q;
+    free(q);
+    #check(flags[0]==State.On);
+    Fn f=add;
+    return f(items[0].n);
+}
+"""
+    data = before + after
+    assert not command([compiler, "--check"], data)
+    assert command([compiler, "--interpret"], data) == b"42\n"
+    ir = command([compiler, "--print-result"], data)
+    _, exe = compile_module(folder, "large", ir, level, tools)
+    assert command([exe]) == b"42\n"
+    # A candidate with a late bad return cannot overwrite the prior image.
+    path = folder / "large.c100"
+    data = before + b"i32 add(i32 x){return x+2;} i32 main(){return add(40);}"
+    path.write_bytes(data)
+    with subprocess.Popen([compiler, "--live", path], env={"PATH": ""},
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        assert json.loads(proc.stdout.readline())["ok"]
+        path.write_bytes(data.replace(b"return x+2;", b"return true;"))
+        output, _ = proc.communicate(b"reload 1\ncall main\n", timeout=30)
+        rejected, result = map(json.loads, output.splitlines())
+        assert proc.returncode == 0 and not rejected["ok"], rejected
+        assert rejected["revision"] == 1 and result["value"] == 42, result
+    data = b"module large; i32 main(){" + b"{}"*143992 + b"return -42;}"
+    assert command([compiler, "--tokens"], data).count(b"\n") == 287997
+    assert not command([compiler, "--check"], data)
+    full = data + b";"
+    expected = f"E0100 at [{len(data)},{len(full)})\n".encode()
+    assert command([compiler, "--check"], full, 1) == expected
+    assert command([compiler, "--tokens"], full, 1) == expected
+    print("Late callback, aggregate identities, live rollback and token bounds passed")
 
 
 def acceptance(folder, compiler, level, tools):
