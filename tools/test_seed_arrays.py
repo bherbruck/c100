@@ -169,12 +169,16 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
         ("auto a=[1];#check(a==a);", "E0400"),
         ("auto a=[1];auto b=a.wrong;", "E0400"),
         ("auto a=[1,2];u8[2] b=a;", "E0400"),
+        ("auto a=[[1,2],[3]];", "E0400"),
+        ("auto a=[[1,2],[3,4]];a[1]=[5];", "E0400"),
+        ("auto a=[[1],[2]];auto r=view(a[1],0,1);a[1][0]=3;#check(r[0]==2);", "E0500"),
         ("auto a=cast<i32>([1]);", "E0400"),
     ]:
         path.write_text("module demo; i32 main(){" + body + "return 0;}")
         check(path, code)
 
     for decl, code in [
+        ("type Row=u8[1];type Rows=Row[2];void f(){Rows r=[[1],[256]];}", "E0401"),
         ("type A=i32[0];", "E0400"),
         ("type A=void[1];", "E0400"),
         ("type A=i32[18446744073709551615];", "E0400"),
@@ -188,13 +192,17 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
         path.write_text("module demo; " + decl + " i32 main(){return 0;}")
         check(path, code)
 
+    path.write_text("module demo;type A=i32[1];type B=A[2];"
+                    "i32 main(){auto nested=[[1],[2]];B b=nested;return b[1][0];}")
+    compare(path, out, status=2)
+
     # These representations are outside the bounded seed profile.
     for decl in [
         "type A=i32[257];",
         "struct Pair{i32 x;i32 y;};type A=Pair[129];",
-        "type A=i32[1];type B=A[2];",
+        "type Row=u8[129];type Table=Row[2];",
         "type Fn=fn(i32)->i32;type Callbacks=Fn[257];",
-        "void f(){auto nested=[[1],[2]];}",
+        "struct Box{Rows r;};type Row=Pair[8];type Rows=Row[17];struct Pair{i32 x;i32 y;};",
     ]:
         path.write_text("module demo; " + decl + " i32 main(){return 0;}")
         check(path, stages=STAGES[:1])

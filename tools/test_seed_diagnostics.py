@@ -82,6 +82,10 @@ def resources(cli):
         capacity(check("struct Wide{" + "".join(f"u8 v{i};" for i in range(65)) + "};"),
                  "fields-per-record", 64, 65)
         capacity(check("void f(" + "Option<"*33 + "u8" + ">"*33 + " x){}"), "tagged-type-depth", 32, 33)
+        grid = "type A0=u8;" + "".join(f"type A{i+1}=A{i}[1];" for i in range(32))
+        check(grid, status=0)
+        capacity(check(grid + "type A33=A32[1];"), "array-dimensions", 32, 33)
+        capacity(check("type Row=u8[129];type Grid=Row[2];"), "cells-per-array", 256, 258)
         generic = check(unknown)
         assert generic["code"] == "E0200" and not {"resource", "requested", "limit"}.intersection(generic)
 

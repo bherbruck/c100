@@ -184,12 +184,72 @@ i32 main(){{
 """
 
 
+MATRIX = """module matrix;
+type Row=i32[3];
+type Table=Row[2];
+type Cube=Table[2];
+Table change(Table a, Row b){
+    a[0]=a[1];
+    a[1]=b;
+    return a;
+}
+void update(slice_mut<Row> rows){
+    rows[1]=rows[0];
+    rows[1][1]=42;
+}
+i32 main(){
+    Table a=[[10,11,12],[20,21,22]];
+    auto copy=a[1];
+    Cube cube=[a,change(a,a[0])];
+    #check(cube[1][1][1]==11 && cube[0][1][1]==21);
+    #check(change(a,copy)[0][2]==22);
+    update(view_mut(a,0,2));
+    #check(copy[1]==21 && a[1][1]==42 && a[0][1]==11);
+    auto v=view_mut(a[1],0,3);
+    #check(v.len==3);
+    v[2]=42;
+    #check(a[1].len==3 && a[0][2]==12);
+    return a[1][2];
+}
+"""
+
+PACKED = """module bytes;
+type Row=u8[3];
+type Table=Row[2];
+struct Box{Table table;};
+i32 main(){
+    Box b=Box{table:[[10,11,12],[20,21,22]]};
+    auto first=b.table[0];
+    b.table[0]=b.table[1];
+    auto bytes=view_mut(b.table[1],1,3);
+    bytes[0]=42;
+    #check(first[1]==11 && b.table[0][1]==21 && b.table[1][2]==22);
+    return cast<i32>(b.table[1][1]);
+}
+"""
+
+
+def nested_arrays():
+    yield "matrix", MATRIX, 42
+    yield "packed", PACKED, 42
+    for i, (body, span) in enumerate([
+        ("a[2][1/0]=1/0;", "a[2]"),
+        ("a[1][3]=1/0;", "a[1][3]"),
+        ("auto v=view(a[0],0,4);", "view(a[0],0,4)"),
+    ]):
+        text = "module grid;i32 main(){auto a=[[1,2,3],[4,5,6]];" + body + "return 0;}"
+        yield f"matrix_guard{i}", text, ("T0006", span)
+
+
 def cases():
     yield "dispatch", "module example;i32 f(){return 42;} i32 main(){auto a=[f];return a[0]();}", 42
+    # Pointer loans are available in the interpreter and static backends.
+    yield "matrix_pointer", MATRIX.replace("auto v=view_mut(a[1]", "auto p=&mut a;auto v=view_mut((*p)[1]"), 42
     yield from array_fixtures()
 
 
 def array_fixtures():
+    yield from nested_arrays()
     yield "copy", COPY, 42
     yield "widths", widths(), 42
     yield "tables", tables(), 42
