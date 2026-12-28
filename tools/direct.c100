@@ -666,6 +666,7 @@ void emitRequirements(i32 guards) {
 }
 
 i32 main() {
+    if (io_mode() == 66) { return 2; }
     if (io_mode() == 2) { return exportPlan(); }
     if (io_mode() == 1) { return testResult(); }
     i32 end = limit(0);
