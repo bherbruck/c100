@@ -203,10 +203,15 @@ docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
     /bin/strace -ff -qq -s 1024 -o build/trace -e trace=execve,execveat,open,openat,openat2,creat \
     /bin/sh tools/package-ir.sh --check
 cmp "$archive" "$root/work/$name.tar"
-awk -F'"' -v catalog="$root/standard" '
+audit_rebuild() {
+awk -F'"' -v self="$1" -v catalog="$root/standard" '
     BEGIN {
         while ((getline path < catalog) > 0) { known[path]=1; count++ }
         if (!count) exit 1
+    }
+    function allowed(path) {
+        if (self) return path ~ /^\/proc\/self\/fd\/9\/rebuild\/(stage[123]|bin\/c100-(fmt|plan|lsp)|mid|modules|pack|package|compare-(c100-(fmt|plan|lsp)|pack|package))$/
+        return path ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-(fmt|ir|lsp|plan)|mid|modules|pack|package)$/
     }
     function reject() { print "Unexpected operation:", $0; bad=1 }
     FNR==1 { linker=compiler=first=formatter=verifier=0 }
@@ -216,9 +221,10 @@ awk -F'"' -v catalog="$root/standard" '
         if ($2=="/bin/ld") {
             linker=1
             links++
+            if (linked[$18]++) reject()
             if (NF!=21 || $4!=$2 || $6!="-static" || $8!="-e" || $10!="_start" ||
                 $12!="--build-id=none" || $14!="--fatal-warnings" || $16!="-o" ||
-                $18 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-fmt|bin\/c100-ir|bin\/c100-lsp|bin\/c100-plan|mid|modules|pack|package)$/ ||
+                !allowed($18) ||
                 $20!=$18 ".o") reject()
             input=$20
             output=$18
@@ -226,14 +232,33 @@ awk -F'"' -v catalog="$root/standard" '
         }
         if ($2=="/bin/llc") {
             backends++
+            module=$12
+            if (!sub(/[.]o$/, "", module) || assembled[module]++) reject()
             if (NF!=15 || $4!=$2 || $6!="-filetype=obj" || $8!="-O=2" || $10!="-o" ||
-                $12 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-fmt|bin\/c100-ir|bin\/c100-lsp|bin\/c100-plan|mid|modules|pack|package)[.]o$/ ||
+                !allowed(module) ||
                 $14!="-") reject()
             next
         }
         if ($2 ~ /^\/bin\/(sh|mkdir|mktemp|rm|cp|cmp|cat|wc)$/) next
         if ($2=="bin/c100-ir") { seed++; next }
-        if ($2 ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-fmt|bin\/c100-ir|bin\/c100-plan|mid|modules|pack|package)$/) {
+        if (self && $2=="/install/bin/c100") {
+            if (NF!=9 || $4!=$2 || $6!="self-rebuild" || $8!="--verify") reject()
+            commands++
+            next
+        }
+        if (self && $2=="/install/bin/c100-plan") {
+            if (NF!=5 || $4!=$2) reject()
+            plans++
+            next
+        }
+        if ((!self && allowed($2) && $2 !~ /\/c100-lsp$/) ||
+            (self && $2 ~ /^\/proc\/self\/fd\/9\/rebuild\/(stage[12]|bin\/c100-(fmt|ir|plan)|mid|modules|pack|package|compare-package)$/)) {
+            if (self && $2 ~ /\/stage[12]$/) {
+                if ($6!="--compiler" || NF!=7 || $4!=$2) reject()
+                if ($2 ~ /1$/) one++
+                else two++
+                verifier=1
+            }
             generated++
             if ($2 ~ /\/pack$/) {
                 if (NF!=7 || $4!=$2 || $6!="--check") reject()
@@ -278,10 +303,25 @@ awk -F'"' -v catalog="$root/standard" '
             if (written[path] != readlock[path]) bad=1
             if (path ~ /^std\/(math|core|search|slice)[.]c100$/ && readlock[path]!=1) bad=1
         }
-        if (bad || seed!=1 || links!=9 || reads!=9 || backends!=9 || verified!=1 || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+17) exit 1
+        for (path in linked) if (!assembled[path]) bad=1
+        if (self && (commands!=1 || plans!=1 || one!=1 || two!=6)) bad=1
+        expected=self ? 15 : 9
+        if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected || verified!=1 || maps!=1 || fmtchecks!=1 ||
+            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+(self ? 24 : 17)) exit 1
     }
-' "$root"/work/trace.*
+' "$root/work/$2".*
+}
+audit_rebuild 0 trace
+# Exercise the user-facing command inside the same offline, read-only
+# installation. Audit every stage, duplicate tool build and link input.
+docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
+    --security-opt=no-new-privileges --user "$(id -u):$(id -g)" \
+    --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
+    -e C100_LLC=/bin/llc -e C100_LD=/bin/ld -e TMPDIR=/install/build \
+    -v "$root/work:/install/build" -w /install "$image" \
+    /bin/strace -ff -qq -s 1024 -o build/self -e trace=execve,execveat,open,openat,openat2,creat \
+    /install/bin/c100 self-rebuild --verify
+audit_rebuild 1 self
 echo 'The extracted direct compiler reproduced the archive offline.'
 
 # Exercise the installed CLI separately from the repack. The clean
