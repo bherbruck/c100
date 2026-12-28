@@ -720,13 +720,26 @@ consumes the final owner before returning its tag is safe to propagate.
 
 The verifier checks tagged constructors and their payloads. A marked
 function can match a tagged parameter, local, field or marked direct call.
-The verifier checks both arms independently and assumes no specific tag
-or payload value. In marked functions, `?` can propagate a named value,
+The verifier checks both arms independently. For a loop-free
+`#terminates` function containing `#prove`, it can establish an arm
+from a local initialized directly with a constructor, or from the normal
+continuation of a direct `i32 saved = item?;` declaration. Signed integer
+payloads support equality with the saved value or an exact nonnegative
+literal and checked addition of a nonnegative literal. Assigning to
+a signed local or arm binding replaces that binding's value. Earlier
+copies keep their original snapshots. The checker rejects mutable
+aliases and discards arm facts at the join. An unreachable arm is still parsed and type-checked. Its assertions
+remain visible as selected sites with no generated obligation.
+
+In marked functions, `?` can propagate a named value,
 a typed constructor or a marked direct call. Both the loop and loop-free
 verifiers check payloads, callee requirements and every implicit return.
 An enclosing postcondition on a propagating function must be literal
 `true` or an entry Boolean parameter required by a matching `#requires`.
-The normal return and assignment restrictions also apply. Runtime checks
+An assigned Boolean parameter in this loop-free proof profile can use
+such a postcondition. Body assertions observe the updated value and the
+exit checks use the entry snapshot. Other assignment limits remain.
+Runtime checks
 still execute through the common postcondition epilogue. The direct proof
 inventory tracks both exits for an unknown tag. With proof time available
 it can select one exit for a constructor or a pure, single-return helper
@@ -870,7 +883,9 @@ functions with postconditions. Use stage zero for more complex proofs.
 ### Nested loops and assignments
 
 Every nested loop must establish its own invariants and strict progress.
-It cannot assign either endpoint of an enclosing variant. The verifier
+A nested loop may write an enclosing unsigned counter when the outer
+snapshot is strictly positive and the current value is proved zero.
+For a difference measure both endpoints remain protected. The verifier
 scans for possible writes to unsigned variables, gives each such binding
 an unknown value at the loop head and retains facts about unchanged
 bindings. It checks every resolved assignment against the scan before

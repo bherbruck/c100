@@ -126,3 +126,8 @@ single nonnegative literal return, with no contracts. Declaration order
 does not matter. The compiler still verifies the function and emits
 the ordinary call. The snapshot records the literal value, including
 zero. Assigning another value to the local replaces that snapshot.
+
+An assertion after a call through an effect-free scalar `fn_ref` parameter
+can still use an independent local value. The result of the call is unknown.
+This rule only applies on a normal continuation. The call still executes,
+its runtime guards stay in place and the rule provides no termination proof.

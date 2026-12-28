@@ -5190,8 +5190,11 @@ void safeExpression(i32 t, i32 depth) {
         return;
     }
     if (k == INDEX) {
+        // Signed elements have the same bounds obligation. This checks
+        // the address only. Arithmetic must still admit the full signed
+        // range of a read, including the minimum representable value.
         requireProof(sequence(valueType(a)) &&
-                     (integerWidth(valueType(t)) > 0 || recordType(valueType(t))));
+                     (integerWidth(valueType(t)) != 0 || recordType(valueType(t))));
         if (kind(a) != ID) {
             requireProof(arrayField(a) || viewKeyword(kind(a)));
             safeExpression(a, depth + 1);
@@ -6183,8 +6186,18 @@ i32 matchStatement() {
         }
         // Prove each arm independently. Do not export local facts or
         // silently discard a changed binding on a path to the join.
+        i32 witnessToken=flowArm(root,binding,positive);
+        if (inventoryMode() && witnessToken!=0) {
+            i32 arm=first;
+            if (!positive) { arm= -first; }
+            ivNote(IV_TAG_ARM,arm,witnessToken,binding);
+        }
         i32 exits = block();
-        if (inventoryMode()) { ivNote(-2,matchToken,0,0); }
+        if (inventoryMode()) {
+            if (witnessToken!=0) { set(END,first,finish(at()-1)); }
+            if (witnessToken>0 && exits!=0) { ivNote(IV_TAG_END,matchToken,0,0); }
+            ivNote(-2,matchToken,0,0);
+        }
         if (exits == 0) {
             if (irMode()) { irJump(join); }
             if (interpreting() && count == 0) {
@@ -6203,6 +6216,13 @@ i32 matchStatement() {
         count = count + 1;
     }
     expect(125);
+    // Only a terminal match with one feasible arm can supply path
+    // provenance to the summary. Never carry it into another statement.
+    if (inventoryMode() && leaves==1 && at()==io_get(VALUE,reg(CURRENT)+1) &&
+        flowProof() && kind(root)==ID &&
+        (flowFact(FLOW_TRY,io_get(LEFT,root))!=0 || flowFact(FLOW_TAG,io_get(LEFT,root))!=0)) {
+        ivNote(IV_TAG_SUMMARY,matchToken,0,0);
+    }
     if (joined != -1) { save(OWNED, joined); }
     if (irMode() && leaves == 0) { irLabel(join); }
     if (interpreting() && join != 0) { set(VM_ARG,join,vmHere()); }
@@ -6215,12 +6235,92 @@ i32 matchStatement() {
 // Functions with a variant or theorem use a forward proof over immutable
 // values. A path is a persistent list of bindings (tag 0), <= (1) and
 // < (2) edges, Boolean equivalences (4), dead arms (10), signed
-// literal relations (17..22) and sums tagged by unsigned type.
+// literal relations (17..22), tag and payload facts (24..26), and
+// sums tagged by unsigned type.
 // In the unsigned graph, positive identities denote
 // declarations or expressions. Negative keys denote lengths and derived
 // sums, which occupy disjoint ranges. Zero denotes the literal 0.
 // Keep all snapshots in the register bank below the conversion queue.
 bool provingLoop() { return reg(VARIANT) != 0; }
+
+// Only the loop-free forward pass permits these facts. It rejects
+// pointers, writes to tags and mutable aliasing.
+// Keep the facts separate from the unsigned order graph.
+const i32 FLOW_TAG=24;
+const i32 FLOW_TRY=25;
+const i32 FLOW_PAYLOAD=26;
+bool flowProof() {
+    return reg(VARIANT)!=0 && kind(reg(VARIANT))==PROVE && terminating(reg(CURRENT));
+}
+
+i32 flowFact(i32 role,i32 binding) {
+    i32 edge=reg(RANGE_HEAD);
+    while (edge!=0) {
+        proofStep(0);
+        if (reg(edge+1)==role && reg(edge+2)==binding) { return reg(edge+3); }
+        edge=reg(edge);
+    }
+    return 0;
+}
+
+// Record only direct initializers. Reaching a declaration after x?
+// proves that x held its success alternative and fixes that payload.
+// A short-circuited or nested propagation is not such a witness.
+void flowLocal(i32 s,i32 ty,i32 root) {
+    if (compatibleTag(kind(root),ty)) { rangeEdge(FLOW_TAG,s,root); }
+    if (integerWidth(ty)<0 && kind(root)==63) {
+        i32 source=io_get(LEFT,root);
+        if (kind(source)==ID && tagged(valueType(source))) {
+            rangeEdge(FLOW_TRY,io_get(LEFT,source),s);
+            // The payload snapshot is the propagation expression, even
+            // if the local receiving its result is later overwritten.
+            rangeEdge(FLOW_PAYLOAD,s,root);
+        }
+    }
+}
+
+// Return the constructor token or previous payload binding. Negation
+// marks an impossible arm. The caller restores the incoming path after
+// every arm, including those ending in return.
+i32 flowArm(i32 subject,i32 binding,bool positive) {
+    if (!flowProof() || kind(subject)!=ID) { return 0; }
+    i32 source=io_get(LEFT,subject);
+    i32 witnessToken=flowFact(FLOW_TRY,source);
+    if (witnessToken!=0) {
+        if (positive) {
+            i32 key=flowFact(FLOW_PAYLOAD,witnessToken);
+            rangeRequire(key!=0 && binding!=0);
+            rangeEdge(0,binding,key);
+            return witnessToken;
+        }
+    } else {
+        witnessToken=flowFact(FLOW_TAG,source);
+        if (witnessToken==0) { return 0; }
+        if (positive==positiveTag(kind(witnessToken))) {
+            if (binding!=0 && integerWidth(bindingType(binding))<0) {
+                i32 value=io_get(RIGHT,witnessToken);
+                if (kind(value)==INT) { rangeEdge(0,binding,rangeAtom(value)); }
+            }
+            return witnessToken;
+        }
+    }
+    rangeEdge(DEAD_ARM,0,0);
+    return -witnessToken;
+}
+
+// An assigned Boolean can occur in postconditions only if all of them
+// are proved on entry. The body still sees the current value.
+bool entryPosts() {
+    if (!flowProof()) { return false; }
+    i32 first=io_get(ARITY,reg(CURRENT)-1);
+    i32 q=first;
+    while (q!=0) {
+        proofStep(0);
+        if (kind(q)==ENSURES && !propagationPost(io_get(LEFT,q),first)) { return false; }
+        q=io_get(RIGHT,q);
+    }
+    return true;
+}
 
 bool tracked(i32 ty) { return ty == BOOL || integerWidth(ty) != 0; }
 
@@ -6557,6 +6657,22 @@ i32 rangeExpr(i32 t, i32 depth) {
             i32 leaf=constantLeaf(a);
             if (leaf!=0) { return leaf; }
         }
+        // The normal continuation of a pure fn_ref parameter call can
+        // keep facts about unaliased scalar locals. Its result is fresh
+        // and unknown. Never infer totality or eliminate the call guard.
+        if (assertionsOnly() && kind(a)==ID && callbackRef(valueType(a)) &&
+            io_get(ARITY,io_get(LEFT,a))>0 && scalar(valueType(t))) {
+            i32 signature= -valueType(a);
+            if (declaredBound(signature)==0 && io_get(ARITY,signature-1)==0 &&
+                !asyncDecl(signature)) {
+                i32 arg=io_get(RIGHT,t);
+                while (arg!=0) {
+                    rangeRequire(scalar(valueType(arg)));
+                    arg=io_get(NEXT,arg);
+                }
+                return t;
+            }
+        }
         rangeRequire(loopCallee(a, t));
         return t;
     }
@@ -6662,6 +6778,13 @@ i32 rangeExpr(i32 t, i32 depth) {
         save(PROOF_EXPR, t);
         if ((k == 47 || k == 37) && literalKey(y) && keyNumber(y) == 0) {
             proofFailure(reg(CURRENT), 701);
+        }
+    }
+    if (k==43 && integerWidth(valueType(t))<0 && kind(a)==ID && kind(b)==INT && flowProof()) {
+        // Use the current snapshot. The original payload may be stale.
+        if (x==0 || (x>0 && kind(x)==INT && valueType(x)==valueType(t))) {
+            rangeRequire(keyNumber(x)<=literalLimit(valueType(t),0)-magnitude(b,0));
+            return t;
         }
     }
     rangeRequire(integerWidth(valueType(t)) > 0);
@@ -7047,6 +7170,7 @@ void loopStart(i32 s) {
 
 void loopReturn(i32 root) {
     save(RETURNED, rangeExpr(root, 0));
+    if (reg(POST)!=0 && entryPosts()) { return; }
     i32 clause = io_get(ARITY, reg(CURRENT) - 1);
     while (clause != 0) {
         if (kind(clause) == ENSURES) {
@@ -7153,15 +7277,22 @@ void confirmBindings(i32 token, i32 prior, i32 entry, i32 framed) {
                 p = reg(p);
             }
             rangeRequire(p != entry);
-            // A nested loop cannot change the enclosing progress measure.
+            // An inner loop may drain a single unsigned counter to zero.
+            // Require both the old positive snapshot and the actual exit
+            // bound. A break, untracked write or lossy join cannot supply
+            // that bound. Every backedge still checks strict progress.
             if (io_get(ARITY, write) > reg(LOOPS) + 1) {
                 i32 x = io_get(LEFT, reg(VARIANT));
                 if (kind(x) == 45) {
                     i32 y = io_get(RIGHT, x);
                     rangeRequire(kind(y) != ID || io_get(LEFT, y) != s);
                     x = io_get(LEFT, x);
+                    rangeRequire(kind(x) != ID || io_get(LEFT, x) != s);
+                } else {
+                    if (kind(x)==ID && io_get(LEFT,x)==s) {
+                        rangeRequire(ranged(0,reg(OLD_HI),true) && ranged(rangeAtom(x),0,false));
+                    }
                 }
-                rangeRequire(kind(x) != ID || io_get(LEFT, x) != s);
             }
         }
         write = io_get(RIGHT, write);
@@ -7801,6 +7932,7 @@ i32 valueStatement(i32 t, i32 k) {
         if (provingLoop()) {
             i32 key = rangeExpr(root, 0);
             if (tracked(k)) { rangeEdge(0, s, key); }
+            if (flowProof()) { flowLocal(s,k,root); }
         } else {
             obligation(at(), root);
             // A later assignment replaces the negative initializer
@@ -7879,7 +8011,10 @@ i32 valueStatement(i32 t, i32 k) {
                     rangeRequire(kind(target) == ID &&
                                  (tracked(valueType(target)) ||
                                   enumType(valueType(target)) || recordType(valueType(target))) &&
-                                 (io_get(ARITY, io_get(LEFT, target)) == 0 || reg(POST) == 0));
+                                 (io_get(ARITY,io_get(LEFT,target))==0 || reg(POST)==0 ||
+                                  (valueType(target)==BOOL && entryPosts())));
+                    if (inventoryMode() && valueType(target)==BOOL && reg(POST)!=0 &&
+                        io_get(ARITY,io_get(LEFT,target))>0) { set(VM_LOW,io_get(LEFT,target),2); }
                 }
             } else {
                 if (terminating(reg(CURRENT))) {
@@ -14445,6 +14580,9 @@ bool inventoryMode() { return io_mode()==PROVE_ENTRY || (io_mode()>=INV_NORMAL &
 bool ivStrict() { return io_mode()==INV_STRICT || (io_mode()==PROVE_ENTRY && io_async(-2,2)%2==1); }
 bool ivExpired() { return io_mode()==INV_EXPIRED || (io_mode()==PROVE_ENTRY && io_async(-2,2)>=50); }
 const i32 IV_MATCH= -70;
+const i32 IV_TAG_ARM= -71;
+const i32 IV_TAG_END= -72;
+const i32 IV_TAG_SUMMARY= -73;
 const i32 IV_FNS=1;
 const i32 IV_EVENTS=2;
 const i32 IV_SITES=3;
@@ -14805,6 +14943,37 @@ bool ivUnitStep(i32 t) {
     return false;
 }
 
+// For an exact Boolean input on an early-return path the retained
+// branch determines its value. A refutation also needs a concrete
+// unguarded prefix. Accept only a first initializer of the form
+// input && None? (or its dual), with no preconditions or other calls.
+i32 ivBoolExit(i32 test,i32 exitToken) {
+    i32 input=test;
+    if (ivTerm(test,0)==33) { input=ivTerm(test,1); }
+    if (ivTerm(input,0)!=IV_VAR || ivTerm(input,1)<0 || ivTerm(input,4)!=BOOL) { return -1; }
+    i32 fact=iv(IV_CHAIN);
+    while (fact!=0) {
+        ivTick();
+        if (ivFact(fact,0)==IV_SOURCE && ivFact(fact,1)==input) {
+            if ((ivFact(fact,7)!=0)==(input==test)) { return 1; }
+            i32 f=iv(IV_CONTEXT);
+            i32 s=ivFn(f,0);
+            i32 first=ivFn(f,2);
+            i32 branch=ivFact(fact,2);
+            if (kind(exitToken)==63 && ivEvent(first,0)== -4 &&
+                kind(io_get(LEFT,exitToken))==NONE && kind(branch)==ID &&
+                io_get(LEFT,branch)==ivTerm(input,5) && ivFact(fact,4)==0 &&
+                (kind(branch+1)==AND || kind(branch+1)==OR) &&
+                io_get(LEFT,branch+1)==branch && io_get(RIGHT,branch+1)==exitToken &&
+                ivEvent(first,2)==branch+1 && kind(io_get(ARITY,s-1))==ENSURES &&
+                io_get(RIGHT,io_get(ARITY,s-1))==0) { return 0; }
+            return -1;
+        }
+        fact=ivFact(fact,4);
+    }
+    return -1;
+}
+
 void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
     i32 site=ivSelect(t,op,end);
     if (iv(IV_PRUNE)!=0) { return; }
@@ -14823,6 +14992,11 @@ void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
                 (op==IV_ADD && (ivAddBound(predicate) || ivUnitStep(t))) ||
                 (op==IV_TIMER && ivTerm(ivTerm(predicate,2),0)==IV_HIGH) ||
                 (iv(IV_THEOREM)!=0 && (op==IV_ADD || op==IV_NZ || op==IV_POST)))) { verdict=IV_PROVED; }
+            if (op==IV_POST && verdict==IV_OPEN) {
+                i32 answer=ivBoolExit(predicate,related);
+                if (answer==1) { verdict=IV_PROVED; }
+                if (answer==0) { verdict=IV_FAILED; }
+            }
             if (summary && ivFn(f,10)==0) { verdict=IV_PROVED; }
         }
     }
@@ -15009,7 +15183,11 @@ void ivExit(i32 t,i32 end,i32 value,i32 how,i32 depth) {
     while (q!=0) {
         ivTick();
         if (kind(q)==ENSURES) {
-            i32 pred=ivExpr(io_get(LEFT,q),depth+1);
+            i32 root=io_get(LEFT,q);
+            i32 pred=ivExpr(root,depth+1);
+            if (kind(root)==ID && valueType(root)==BOOL && io_get(VM_LOW,io_get(LEFT,root))<0) {
+                pred= -io_get(VM_LOW,io_get(LEFT,root));
+            }
             ivRecord(q,q,IV_POST,pred,t,end);
         }
         if (kind(q)==ACCURACY) { ivRecord(q,q,IV_ACCURACY,0,t,end); }
@@ -15104,6 +15282,9 @@ i32 ivExpr(i32 t,i32 depth) {
     if (op==RESULT) { return iv(IV_OUT); }
     if (op==40) { return ivCall(t,depth); }
     if (op==ARRAY || op==RECORD || op==BATCH || floatBuiltin(op)) {
+        // Record initializers use LINK for the head and each successor.
+        // Visit them in declaration order even inside a tag constructor.
+        if (op==RECORD) { a=io_get(LINK,t); }
         if (op==BATCH || floatBuiltin(op)) { a=b; }
         while (a!=0) {
             i32 item=a;
@@ -15216,9 +15397,17 @@ i32 ivExpr(i32 t,i32 depth) {
     }
     i32 y=ivExpr(b,depth+1);
     if (op==AND || op==OR) {
+        i32 rightDead=iv(IV_PRUNE);
         ivSet(IV_CHAIN,previous);
         ivSet(IV_PRUNE,dead);
         if ((op==AND && ivLiteral(x)==0) || (op==OR && ivLiteral(x)==1)) { return x; }
+        if (dead==0 && rightDead!=0 && !ivExpired()) {
+            // Only skipping the propagating operand can continue.
+            // Discard all facts learned while evaluating that operand.
+            if (ivLiteral(x)>=0) { ivSet(IV_PRUNE,1); }
+            else { ivLearn(IV_SOURCE,x,a,0,op==OR); }
+            return x;
+        }
     }
     if (floatType(valueType(a)) || floatType(ty)) { return 0; }
     if (op==GE) { return ivOp(LE,y,x); }
@@ -15344,7 +15533,9 @@ void ivAnalyze(i32 f) {
         i32 ty=bindingType(binding);
         if (floatType(ty)) { ivSet(IV_FLOAT,1); }
         if (integerWidth(ty)!=0 || ty==BOOL || tagged(ty)) {
-            if (io_get(VM_LOW,binding)==0) { set(VM_MID,binding,ivNew(IV_VAR,n,p,ty,binding)); }
+            if (io_get(VM_LOW,binding)==0 || (ty==BOOL && io_get(VM_LOW,binding)==2)) {
+                set(VM_MID,binding,ivNew(IV_VAR,n,p,ty,binding));
+            }
             else { set(VM_MID,binding,0); }
         }
         p=nextType(p);
@@ -15363,6 +15554,21 @@ void ivAnalyze(i32 f) {
         }
         q=io_get(RIGHT,q);
     }
+    if (terminating(s)) {
+        // Preserve the immutable entry term only for postconditions.
+        // The current value is opaque after the parameter is assigned.
+        p=firstType(s);
+        n=0;
+        while (n<io_get(ARITY,s)) {
+            i32 name=typeEnd(p)+1;
+            if (bindingType(name)==BOOL && io_get(VM_LOW,name)==2) {
+                set(VM_LOW,name,-io_get(VM_MID,name));
+                set(VM_MID,name,0);
+            }
+            p=nextType(p);
+            n=n+1;
+        }
+    }
     if (asyncDecl(s) && ivFn(f,11)==0) { ivPollInputs(io_get(ARITY,s-1)); }
     bool linear=asyncDecl(s) && io_get(VM_LOW,s+1)!=0;
     i32 i=ivFn(f,2);
@@ -15372,6 +15578,29 @@ void ivAnalyze(i32 f) {
         i32 root=ivEvent(i,2);
         i32 end=ivEvent(i,3);
         i=i+1;
+        if (op==IV_TAG_END) { set(VM_MID,t,iv(IV_CHAIN)); continue; }
+        if (op==IV_TAG_SUMMARY) { ivSet(IV_CHAIN,io_get(VM_MID,t)); continue; }
+        if (op==IV_TAG_ARM) {
+            bool reachable=root>0;
+            if (!reachable && !ivExpired()) { ivSet(IV_PRUNE,1); }
+            bool positive=t>0;
+            if (!positive) { t= -t; }
+            ivLearn(IV_SOURCE,ivTruth(reachable==positive),t,0,positive);
+            // This inventory has no write history for ordinary locals.
+            // Omit a payload formula if either binding can be rewritten.
+            if (reachable && end!=0 && integerWidth(bindingType(end))<0 && io_get(VM_LOW,end)==0) {
+                i32 payload=0;
+                if (kind(root)==ID) {
+                    if (io_get(VM_LOW,root)==0) { payload=io_get(VM_MID,root); }
+                }
+                else {
+                    i32 literal=io_get(RIGHT,root);
+                    if (kind(literal)==INT) { payload=ivExpr(literal,0); }
+                }
+                set(VM_MID,end,payload);
+            }
+            continue;
+        }
         if (op==IV_MATCH) {
             set(VM_LOW,t,iv(IV_CHAIN));
             set(VM_LOW,t+1,iv(IV_PRUNE));
