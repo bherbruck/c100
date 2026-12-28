@@ -194,6 +194,10 @@ static bool elaborate(Context *c, Options *o) {
     /* Proof-only clauses have no executable fallback. Check them even for
      * interface queries, cached builds and candidate live generations. */
     if (!check_program(c,root,o->executable) || !validate_imports(c,o) || !numerical_check(c,o->timeout)) return false;
+    if (c->uses_parallel && (o->core || o->host || o->c_imports || o->cache_dir)) {
+        diagnose(c,(Span){root->source,0,0},"E0200","parallel_map requires hosted execution without a custom adapter or build cache");
+        return false;
+    }
     if (c->uses_float && !rt_float_supported()) {
         diagnose(c,(Span){root->source,0,0},"E0200","Strict IEEE environment unavailable");
         return false;

@@ -17,7 +17,7 @@ typedef struct {
 typedef struct {
     FILE *out;
     unsigned id;
-    bool core, async, patch, packed;
+    bool core, async, patch, packed, shared;
     const unsigned *map; /* one-based private offsets, zero stays in scratch */
     Promotion *work;
 } Emitter;
@@ -375,6 +375,7 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
              "  br i1 %%ready%u, label %%i%u, label %%pending%u\npending%u:\n  ret void\n",
              pc,z,pc,pc+1,pc,pc);
         return;
+    case K_PARALLEL:
     case K_CALL:
         a = load(e, x.a);
         b = ptr(e, x.b);
@@ -386,7 +387,10 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
         } else line("  %%v%u = getelementptr ptr, ptr @slots, i64 %%v%u\n", z, a);
         a = ++e->id;
         line("  %%v%u = load ptr, ptr %%v%u\n", a, z);
-        line("  call void %%v%u(ptr %%m, ptr %%v%u, ptr %%v%u)\n", a, d, b);
+        if (x.op==K_PARALLEL)
+            line("  call void @%s(ptr %%m, ptr %%v%u, ptr %%v%u, i64 %zu, i64 %zu)\n",
+                 e->shared ? "rt_parallel_serial" : "rt_parallel",a,b,s,end);
+        else line("  call void %%v%u(ptr %%m, ptr %%v%u, ptr %%v%u)\n", a, d, b);
         break;
     case K_RET:
         if (!x.imm) { line("  unreachable\n"); return; }
@@ -800,7 +804,7 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
     Promotion work={0};
     bool *reachable = core && optimize && !selected ? packed_program(p) : NULL;
     bool packed = reachable && prepare_promotion(&work,p,reachable);
-    Emitter state = {.out=out,.core=core,.patch=selected!=NULL,.packed=packed,.work=&work}, *e = &state;
+    Emitter state = {.out=out,.core=core,.shared=shared,.patch=selected!=NULL,.packed=packed,.work=&work}, *e = &state;
     line("target triple = \"%s\"\n"
          "declare void @%s(ptr,ptr,i64,i1)\n"
          "declare ptr @rt_enter(ptr,i32,i64,i64)\ndeclare void @rt_leave(ptr)\n"
@@ -810,7 +814,9 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
          "declare void @rt_free(ptr,i64,i64,i64)\n"
          "declare i64 @rt_mark(ptr)\ndeclare void @rt_release(ptr,i64)\n",target,move_helper(e));
     if (!core && !host)
-        line("declare void @rt_float_env(ptr,i64,i64)\n"
+        line("declare void @rt_parallel(ptr,ptr,ptr,i64,i64)\n"
+             "declare void @rt_parallel_serial(ptr,ptr,ptr,i64,i64)\n"
+             "declare void @rt_float_env(ptr,i64,i64)\n"
              "declare i64 @rt_float_cast(ptr,i32,i32,i64,i64,i64)\n"
              "declare float @llvm.fma.f32(float,float,float)\n"
              "declare double @llvm.fma.f64(double,double,double)\n");

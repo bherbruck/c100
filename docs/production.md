@@ -67,6 +67,7 @@ and [rule matrix](certificate-coverage.md).
 ## Parallel execution and production networking
 
 - [x] Run [bounded batches](parallel.md) of independent freestanding jobs on Linux worker threads.
+- [x] Check [parallel_map](parallel-map.md) loans, effects and scalar worker types. Join workers before publishing ordered output. Exercise serial replay and live rollback.
 - [x] Read from [one inherited TCP connection](tcp.md) and expose [virtual ticks](tasks.md#observing-virtual-time) for deadline checks.
 - [ ] Execute work simultaneously under a checked transfer and sharing
   model. Test explicit bounded scopes, ordered results, mandatory joins, cancellation,

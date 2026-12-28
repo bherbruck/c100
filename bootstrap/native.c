@@ -373,6 +373,13 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
             cmd[at++] = "-fuse-ld=lld";
         }
     }
+    if (c->uses_parallel && !o->shared) {
+        unsigned at=0;
+        while (cmd[at]) ++at;
+        cmd[at++]="-pthread";
+        cmd[at]=sibling(c,"../runtime/map.c");
+        if (!cmd[at]) goto done;
+    }
     if (c->uses_float) {
         unsigned at=0;
         while (cmd[at]) ++at;

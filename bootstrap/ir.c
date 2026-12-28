@@ -334,6 +334,19 @@ static unsigned expr(Builder *b, Node *n) {
         emit(b,n,n->type->kind == TY_FLOAT || n->left->type->kind == TY_FLOAT ?
              K_FLOAT_CAST : K_CAST,r,a,encoding(n->left->type),encoding(n->type));
         break;
+    case N_PARALLEL: {
+        unsigned params=slots(b,5);
+        Node *in=n->args, *out=in->next, *job=out->next;
+        a=expr(b,in);
+        emit(b,in,K_COPY,params,a,0,2);
+        a=expr(b,out);
+        emit(b,out,K_COPY,params+2,a,0,2);
+        unsigned fn=expr(b,job);
+        a=expr(b,job->next);
+        emit(b,job->next,K_COPY,params+4,a,0,1);
+        emit(b,n,K_PARALLEL,0,fn,params,0);
+        break;
+    }
     case N_FLOAT_BUILTIN:
         a = expr(b,n->args);
         if (!strcmp(n->name,"fma")) {
@@ -645,6 +658,7 @@ static bool valid(Function *f, Ins x) {
     case K_BRANCH: return x.b <= 1 && x.imm < f->count;
     case K_JUMP: return x.imm < f->count;
     case K_CALL: return range(f,x.b,x.imm);
+    case K_PARALLEL: return range(f,x.b,5) && !x.imm;
     case K_AWAIT: return (f->decl->flags & F_ASYNC) && range(f,x.dst,x.imm);
     case K_READ_BYTE: return (f->decl->flags & F_ASYNC) && range(f,x.dst,2);
     case K_CANCEL: case K_CANCELLED: case K_NOW_TICKS:
@@ -759,7 +773,7 @@ Program *lower(Context *ctx, Program *previous, const Module *prior, EditKind ed
 void dump_ir(Program *p, FILE *out) {
     static const char *const ops[] = {"const","copy","addr","load","store","offset",
         "index","view","op","cast","guard","branch","jump","call","ret","alloc","free","mark","release","pack","unpack",
-        "cold","await","spawn","pause","cancel","cancelled","read_byte","now_ticks","float","float_cast"};
+        "cold","await","spawn","pause","cancel","cancelled","read_byte","now_ticks","float","float_cast","parallel"};
     for (Function *f = p->first; f; f = f->next) {
         fprintf(out, "fn %u %s slots=%u input=%u result=%u callable_bytes=%u\n",
                 f->id, f->name ? f->name : "<lambda>", f->slots, f->input,

@@ -880,7 +880,7 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
         } else CHILD(left);
         /* Intrinsic and constructor names are contextual. Re-resolve after edits. */
         if (n->kind == N_BORROW_FN || n->kind == N_CANCEL || n->kind == N_CANCELLED ||
-            n->kind == N_NOW_TICKS || n->kind == N_FLOAT_BUILTIN) {
+            n->kind == N_NOW_TICKS || n->kind == N_FLOAT_BUILTIN || n->kind == N_PARALLEL) {
             copy->kind = N_CALL;
             copy->name = NULL;
         }

@@ -29,7 +29,7 @@ typedef enum {
     N_ARRAY, N_RECORD, N_INIT, N_CAST, N_LAMBDA,
     N_TRY, N_MATCH, N_ARM, N_VARIANT, N_BORROW_FN,
     N_SCOPE, N_AWAIT, N_SPAWN, N_PAUSE, N_CANCEL, N_CANCELLED, N_READ_BYTE, N_NOW_TICKS,
-    N_FLOAT, N_FLOAT_BUILTIN, N_ACCURACY
+    N_FLOAT, N_FLOAT_BUILTIN, N_ACCURACY, N_PARALLEL
 } NodeKind;
 
 enum {
@@ -106,6 +106,7 @@ typedef struct {
     Module *baseline; /* borrowed during live parsing and semantic checks */
     bool host; /* native build replaces bootstrap host stubs */
     bool has_c_imports;
+    bool uses_parallel;
     bool uses_float;
     bool failed; /* tool failure */
     uint64_t revision;

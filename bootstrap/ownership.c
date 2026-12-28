@@ -221,6 +221,21 @@ static void expression(Flow *f, Node *n) {
         else expression(f,n->left);
         if (n->kind == N_AWAIT) step(f,n,SUSPEND,NULL);
         break;
+    case N_PARALLEL: {
+        Node *in=n->args, *out=in->next;
+        for (Node *arg=in;arg;arg=arg->next) {
+            expression(f,arg);
+            if (arg==in || arg==out) {
+                Node *origin=base(arg);
+                step(f,arg,arg==in ? SHARED : EXCLUSIVE,origin);
+                track(f,arg,origin,arg==out);
+                step(f,arg,DEFINE,arg);
+            }
+        }
+        step(f,in,USE,in);
+        step(f,out,USE,out);
+        break;
+    }
     case N_FLOAT_BUILTIN:
         for (Node *a=n->args; a; a=a->next) expression(f,a);
         break;

@@ -80,6 +80,27 @@ void rt_release(Machine *m, uint64_t mark) {
     while ((uintptr_t)m->region != mark) release(m, &m->region, m->region);
 }
 
+#ifdef C100_SHARED
+#include "map.h"
+/* A live generation uses the same synchronous execution budget, source
+ * spans and slot table as its caller. No worker survives a reload. */
+void rt_parallel_serial(Machine *m, MapJob job, const uint64_t *args, uint64_t s, uint64_t e) {
+    uint64_t count=args[1];
+    if (count!=args[3] || count>C100_MAP_MAX_JOBS || !args[4] || args[4]>C100_MAP_MAX_WORKERS)
+        rt_fail(m,BOUNDS,s,e);
+    if (!count) return;
+    const uint64_t *src=(const uint64_t *)(uintptr_t)args[0];
+    uint64_t *dest=(uint64_t *)(uintptr_t)args[2];
+    uint64_t *temp=(uint64_t *)(uintptr_t)rt_alloc(m,NULL,(unsigned)count,0,s,e);
+    for (uint64_t i=0;i<count;++i) {
+        uint64_t in[]={0,src[i]};
+        job(m,temp+i,in);
+    }
+    memcpy(dest,temp,count*sizeof *temp);
+    rt_free(m,(uintptr_t)temp,s,e);
+}
+#endif
+
 #include "strict.h"
 
 void rt_float_env(Machine *m, uint64_t s, uint64_t e) {

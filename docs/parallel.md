@@ -1,5 +1,7 @@
 # Experimental parallel batches
 
+For the language operation and its guarantees see [parallel_map](parallel-map.md).
+
 A Linux x86-64 C host can evaluate independent inputs to one checked
 C100 program on multiple POSIX threads. Link the optional adapter in
 [runtime/parallel.c](../runtime/parallel.c) with a [freestanding

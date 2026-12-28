@@ -210,7 +210,7 @@ static Domain domain(const char *kind) {
     if (!strcmp(kind,"overflow") || !strcmp(kind,"cast") ||
         !strcmp(kind,"division overflow") || !strcmp(kind,"nonzero divisor")) return INTEGER;
     if (!strcmp(kind,"index bounds") || !strcmp(kind,"view bounds")) return MEMORY;
-    if (!strcmp(kind,"allocation") || !strcmp(kind,"task allocation") ||
+    if (!strcmp(kind,"allocation") || !strcmp(kind,"parallel batch") || !strcmp(kind,"task allocation") ||
         !strcmp(kind,"await target") || !strcmp(kind,"timer deadline")) return RESOURCE;
     return CONTRACT;
 }
@@ -328,6 +328,7 @@ static void candidates(Proof *p, Definition *def, Node *nodes) {
         case N_PROVE: SITE("prove"); break;
         case N_CHECK: SITE("check"); break;
         case N_ENSURES: SITE("ensures"); break;
+        case N_PARALLEL: SITE("parallel batch"); break;
         case N_ACCURACY: SITE("accuracy"); break;
         case N_DECREASES: SITE("decreases"); break;
         case N_INVARIANT: SITE("invariant entry"); SITE("invariant preservation"); break;
@@ -821,7 +822,8 @@ static void forget_writes(Proof *p, State *s, Node *nodes) {
                 bind(p, s, n->left->binding, atom(p,n->left->type,"freshened",n->left,NULL));
             else if (!element_store(n->left)) invalidate(p,s,true);
         }
-        if (n->kind == N_CALL && n->type->kind != TY_TASK && may_write(n->left)) invalidate(p,s,true);
+        if (n->kind == N_PARALLEL ||
+            (n->kind == N_CALL && n->type->kind != TY_TASK && may_write(n->left))) invalidate(p,s,true);
         if (n->kind == N_AWAIT || n->kind == N_PAUSE || n->kind == N_READ_BYTE)
             invalidate(p,s,false);
         forget_writes(p, s, n->left);
@@ -1111,6 +1113,11 @@ static Term *expression(Proof *p, State *s, Node *n) {
         break;
     /* An IEEE comparison is opaque, even if both terms are identical.
      * Evaluate operands first to preserve obligations and effects. */
+    case N_PARALLEL:
+        for (Node *a=n->args; a; a=a->next) expression(p,s,a);
+        obligation(p,s,n,"parallel batch",NULL);
+        invalidate(p,s,true);
+        break;
     case N_FLOAT_BUILTIN:
         for (Node *a=n->args; a; a=a->next) expression(p,s,a);
         return atom(p,n->type,"floating",n,NULL);
@@ -1333,7 +1340,7 @@ static bool scan(Proof *p, Node *nodes, bool *leaf) {
     bool mandatory = false;
     for (Node *n = nodes; n; n = n->next) {
         if (n->kind == N_LAMBDA) { *leaf = false; function(p, n, NULL); continue; }
-        if (n->kind == N_CALL || n->kind == N_AWAIT || n->kind == N_PAUSE ||
+        if (n->kind == N_PARALLEL || n->kind == N_CALL || n->kind == N_AWAIT || n->kind == N_PAUSE ||
             n->kind == N_SPAWN || n->kind == N_CANCEL || n->kind == N_CANCELLED ||
             n->kind == N_READ_BYTE || n->kind == N_NOW_TICKS) *leaf = false;
         if (n->kind == N_AWAIT || n->kind == N_PAUSE || n->kind == N_READ_BYTE)
