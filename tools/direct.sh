@@ -566,7 +566,7 @@ scratch() {
     [ -z "$work" ] || return 0
     work=$(mktemp -d "$parent/.c100.XXXXXXXX") || fail 'cannot create temporary directory'
     trap 'rm -rf "$work"' EXIT
-    trap 'exit 2' HUP INT TERM
+    trap 'exit 2' HUP INT TERM PIPE
 }
 compile() {
     if [ -n "$task" ]; then

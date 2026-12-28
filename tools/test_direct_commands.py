@@ -1731,6 +1731,75 @@ def stream_commands(folder):
     print("Standalone interpretation, token spans and LLVM emission passed with empty PATH")
 
 
+def schedule_commands(folder):
+    """Exercise checked exploration, publication and replay with no LLVM or C tools."""
+    import json
+    cli = folder / "bin/c100"
+    root = folder / "schedule inputs"
+    root.mkdir()
+    env = dict(os.environ, TMPDIR=str(root), C100_LLC="/missing", C100_LD="/missing")
+    source = root / "probe.c100"
+    saved = root / "- witness $()"
+    pin = root / "pin"
+    source.write_text("""module probe;
+        async i32 run(){
+            match(await read_byte()){
+                Some(x)=>{#check(x!=42);}
+                None=>{return 0;}
+            }
+            return 1;
+        }""")
+
+    def run(*flags, status=0):
+        p = subprocess.run([cli, "schedule", source, *flags], env=env, capture_output=True, timeout=30)
+        assert p.returncode == status, (flags, p.returncode, p.stderr[:250])
+        assert not list(root.glob(".c100.*"))
+        if status == 2:
+            assert not p.stdout
+            return
+        assert not p.stderr, p.stderr
+        return json.loads(p.stdout)
+
+    subprocess.run([cli, "lock", source, "-o", pin], env=env, check=True)
+    selected = ["--root",root,"--locked",pin,"run"]
+    data = run(*selected, "--runs", "3", "--seed", str(2**64-1))
+    assert data["runs"] == 3 and data["trace"]["seed"] == 1 and data["trace"]["value"] == 0
+    limited = run("run", "--steps", "1", status=1)
+    assert limited["trace"]["status"] == "limit"
+    result = run(*selected, "--input-hex", "2a03616263", "--runs", "4", "--seed", "33",
+                 "--shrink", "--save", saved, status=1)
+    trace = result["trace"]
+    assert (result["runs"], result["reductions"]) == (1, 3)
+    assert (trace["status"], trace["seed"], trace["input"]) == ("property", 0, "2a")
+    original = saved.read_bytes()
+    assert original == json.dumps(trace, separators=(",", ":")).encode() + b"\n"
+    run("run", "--save", saved, status=2)
+    assert saved.read_bytes() == original
+    assert run(*selected, "--replay", saved) == {"reproduced": True, "trace": trace}
+    for before, after in ((b'"choice":0', b'"choice":1'), (b'"read":1', b'"read":0'),
+                          (b'"start":', b'"start":1'), (b'"function":"run"', b'"function":"other"')):
+        assert before in original
+        saved.write_bytes(original.replace(before, after, 1))
+        assert run(*selected, "--replay", saved, status=1) == {"reproduced": False, "trace": trace}
+    for broken in (original + original, original[:40], b'{}', b'["direct-vm-1","failure",100,0,1,0,1]\n'):
+        saved.write_bytes(broken)
+        run("run", "--replay", saved, status=2)
+    saved.write_bytes(original)
+    source.write_text(source.read_text().replace("42", "43"))
+    assert not run("run", "--replay", saved, status=1)["reproduced"]
+    refused = root / "refused"
+    for args in (["--runs", "0"], ["--runs", "1001"], ["--runs", "2", "--runs", "3"],
+                 ["--shrink", "--shrink"], ["--steps", "0"], ["--input-hex", "f"],
+                 ["--seed", "1", "--replay", saved], ["--replay", saved]):
+        run("run", *args, "--save", refused, status=2)
+        assert not refused.exists()
+    saved.unlink()
+    saved.symlink_to(source)
+    run("run", "--replay", saved, status=2)
+    run("run", "--save", saved, status=2)
+    print("Schedule trials, seed wrap, failure shrinking, exclusive save, replay and mismatch checks passed")
+
+
 def async_project_commands(folder):
     """Check the same eventual result in a PATH-empty VM and both LLVM modes."""
     cli=folder/"bin/c100"
@@ -2419,6 +2488,7 @@ if __name__ == "__main__":
         manifest_commands(folder)
         project_commands(folder)
         async_project_commands(folder)
+        schedule_commands(folder)
         stream_commands(folder)
         from test_seed_live import live_commands, project_live, reuse, guarded_live, shared_sessions
         live_commands(folder)

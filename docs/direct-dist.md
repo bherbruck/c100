@@ -1018,8 +1018,8 @@ files, terminals or sockets for task input.
 bin/c100 eval examples/packets.c100 example --trace --seed 1 --steps 250 --input-hex 036162630100
 ```
 
-After the entry name, pass `--trace` followed by optional `--seed N`
-and `--steps N` in either order. Put `--input-hex HEX` last. Seed zero
+After the entry name, pass `--trace` followed by optional `--seed N`,
+`--steps N` and `--input-hex HEX` in any order. Seed zero
 (the default) keeps FIFO. A nonzero unsigned 64-bit seed selects among
 ready tasks. The dispatch limit defaults to 10,000 and accepts 1 through
 10,000. Use unsigned decimal numbers without redundant leading zeroes.
@@ -1031,8 +1031,40 @@ The record contains the whole input script, including unused bytes.
 Use public test data. The hosted `schedule --replay` command can
 independently check the witness. A replay mismatch is possible when
 a run reaches VM-specific instruction or storage limits. The two
-interpreters count distinct instructions. Multi-run exploration and
-shrinking still use the hosted driver.
+interpreters count distinct instructions.
+
+### Explore, shrink and replay schedules
+
+Run from the standalone installation root.
+
+```sh
+bin/c100 schedule examples/packets.c100 example --runs 16 --seed 1 --input-hex 036162630100 --save packets.json
+bin/c100 schedule examples/packets.c100 example --replay packets.json
+```
+
+Supply `--root DIR` and `--locked PIN` before the function name.
+Use `--save FILE` last. Replay takes no other trial options.
+The planner accepts 1 to 1,000 trials, with a default of one. Each
+trial starts from one checked graph in a fresh fork of the compiler.
+The VM has no application file or socket input. Seed increments wrap
+at 64 bits. The first property failure, trap or limit ends the series.
+The report includes the final trial and actual run count.
+
+For traps and failed checks, `--shrink` tries shorter input prefixes
+and simpler seeds. A candidate must preserve the trap code and byte
+range. Seed changes must also preserve or lower the dispatch count.
+Before reporting, the parent executes the selected trial again and
+checks the outcome and dispatch count. Saving requires GNU `ln` for
+exclusive publication in the destination directory. A failure or
+limit still produces a witness and exits 1.
+
+Replay uses GNU `dd` to snapshot at most 2,000,001 bytes. The planner
+rejects files larger than 2,000,000 bytes and extracts only validated
+numbers and hexadecimal input. The interpreter regenerates the trace
+from the requested entry. Replay compares the complete record, including
+revision, outcome and every dispatch, using `cmp`. A match exits 0 and
+a mismatch exits 1. Invalid requests and malformed witnesses exit 2.
+The interpreter's 32,768-byte argument limit also applies to replay.
 
 The same task entry syntax works with `--eval-project` and
 `--eval-project-locked`. The VM admits up to 4,096 outstanding tasks

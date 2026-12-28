@@ -202,7 +202,8 @@ exits 2. The lower-level `run --trace` command prints one outcome and exits
 0 when the report was produced, including a reported trap.
 
 The [standalone interpreter](direct-dist.md#trace-one-schedule) can
-also produce a single witness. From the repository with both builds,
+also [explore, shrink and replay](direct-dist.md#explore-shrink-and-replay-schedules)
+schedules. From the repository with both builds,
 compare the two schedulers on one trace.
 
 ```sh

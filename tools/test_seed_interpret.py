@@ -599,6 +599,17 @@ def asynchronous(folder, exe):
         assert actual == (err if status else out), (src, name, actual, out, err)
         for seed in ("0", "1", "18446744073709551615"):
             trace(exe, src, name, "--seed", seed, "--input-hex", script.hex())
+        for flags in (["--runs", "3", "--seed", str(2**64-1)], ["--seed", "128", "--steps", "2"],
+                      ["--seed", "33", "--shrink"]):
+            if script:
+                flags.extend(["--input-hex", script.hex()])
+            ref = subprocess.run([ZERO, "schedule", src, name, *flags], capture_output=True, timeout=30)
+            vm = subprocess.run(["/bin/sh", "-c",
+                                 'exec 3< "$3" 4< "$4" < "$2"; vm=$1; shift 4; exec "$vm" --eval-project "$@"',
+                                 "series", exe, src, src.parent, ROOT, name, "--schedule", *flags],
+                                env={"PATH": "", "LC_ALL": "C"}, capture_output=True, timeout=30)
+            assert vm.returncode == ref.returncode in (0, 1) and not vm.stderr and not ref.stderr
+            assert json.loads(vm.stdout) == json.loads(ref.stdout), (src, name, flags[:2])
         count += 1
 
     for code, body in expressions.TRAPS:
