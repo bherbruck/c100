@@ -2466,33 +2466,7 @@ i32 discover(bool render) {
     return present(cmd,query,target,json,f+2,fields);
 }
 
-i32 main() {
-    if (io_mode()==89) { return discover(true); }
-    if (io_mode()==81) { return llvmVersion(); }
-    if (io_mode()==82) { return witnessWords(); }
-    if (io_mode()==87) { return fixture(); }
-    if (io_mode()==71) {
-        if (io_read(0)==33 && (io_read(1)==88 || io_read(1)==120)) {
-            if (transformObject(62)) { return 0; }
-            return 2;
-        }
-        if (io_read(0)==33 && (io_read(1)==65 || io_read(1)==97)) {
-            if (transformObject(183)) { return 0; }
-            return 2;
-        }
-        if (io_read(0)==33) { return caseResult(); }
-        return caseList();
-    }
-    if (io_mode()==50) { return catalogue(); }
-    // Private archive mode preserves embedded NUL bytes. Accept only
-    // ELF64 little-endian x86-64 relocatables. ld validates sections.
-    if (io_mode() == 66) {
-        if (io_read(63)<0 || !elfHeader(0,1) || field(20,4)!=1) { return 2; }
-        return 0;
-    }
-    if (io_mode() == 2) { return exportPlan(); }
-    if (io_mode() == 1) { return testResult(); }
-    if (io_host() == 1) { return cachePlan(); }
+i32 commandPlan() {
     i32 end = limit(0);
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);
@@ -2770,4 +2744,34 @@ i32 main() {
     if (secure) { send(TLS_LINK); } else { send(LINK); }
     if (publish) { send(PUBLISH); } else { send(EXECUTE); }
     return io_finish();
+}
+
+i32 main() {
+    if (io_mode()==89) { return discover(true); }
+    if (io_mode()==81) { return llvmVersion(); }
+    if (io_mode()==82) { return witnessWords(); }
+    if (io_mode()==87) { return fixture(); }
+    if (io_mode()==71) {
+        if (io_read(0)==33 && (io_read(1)==88 || io_read(1)==120)) {
+            if (transformObject(62)) { return 0; }
+            return 2;
+        }
+        if (io_read(0)==33 && (io_read(1)==65 || io_read(1)==97)) {
+            if (transformObject(183)) { return 0; }
+            return 2;
+        }
+        if (io_read(0)==33) { return caseResult(); }
+        return caseList();
+    }
+    if (io_mode()==50) { return catalogue(); }
+    // Private archive mode preserves embedded NUL bytes. Accept only
+    // ELF64 little-endian x86-64 relocatables. ld validates sections.
+    if (io_mode() == 66) {
+        if (io_read(63)<0 || !elfHeader(0,1) || field(20,4)!=1) { return 2; }
+        return 0;
+    }
+    if (io_mode() == 2) { return exportPlan(); }
+    if (io_mode() == 1) { return testResult(); }
+    if (io_host() == 1) { return cachePlan(); }
+    return commandPlan();
 }
