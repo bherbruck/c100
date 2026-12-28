@@ -267,6 +267,7 @@
 - docs/0.113.md
 - docs/0.114.md
 - docs/0.115.md
+- docs/0.116.md
 - docs/0.12.md
 - docs/0.13.md
 - docs/0.14.md

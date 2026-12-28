@@ -1,6 +1,6 @@
 # Who builds and runs C100
 
-The Linux x86-64 default in 0.115 is the C99 driver `build/c100`.
+The Linux x86-64 default in 0.116 is the C99 driver `build/c100`.
 Use the installed self-hosted compiler for [issue #6](https://github.com/bherbruck/c100/issues/6).
 
 ```sh
@@ -37,7 +37,12 @@ peer credentials, poll and file metadata. For a pending interpreted task,
 a private socket pair connects the server to the scheduler worker.
 The Linux adapter uses a parent-death signal and reaps the child with
 `wait4`. C100 decides when the generation can accept an edit. [Native live sessions](seed-live-native.md) pin LLVM and GNU ld
-and build an isolated executable. The direct interpreter also supports explicit project live sessions
+and build an isolated executable. Both named servers and foreground
+watches can use this backend for a single file or a project. The C100
+planner selects the tools and optional proof inputs. The Linux adapter
+pins executables and tracks file metadata. C100 checks each candidate
+and assigns stable handles to private additions with `--extend`.
+The direct interpreter also supports explicit project live sessions
 and a lock directory. It rechecks all reachable dependencies before publication.
 
 `C100_LLC` and `C100_LD` select the direct tools. `CC` selects the cold
@@ -52,7 +57,10 @@ The compiler checks both cold results and computes nearest ranks
 over a private interpreted or native session. In the
 [native benchmark](../bench/native-compiler.md) the compiler pins
 llc and ld and reports checked body reuse and native emission separately. Its Linux adapter alternates the input paths and
-reads the monotonic clock and process resource usage.
+reads the monotonic clock and process resource usage. For
+[project measurements](direct-dist.md#time-edits-to-a-project-entry)
+the compiler checks the private entry against a frozen import lock
+and revalidates the on-disk inputs before reporting.
 For discovery the planner receives checked catalogue records from the
 compiler, matches resolved references to examples and filters by target.
 The [editor service](seed-editor.md) comes from `tools/editor.c100`.
@@ -89,6 +97,7 @@ selection, worker launch gates, wait retries, ordered joins and shutdown
 decisions come from this module. It also controls
 task stack reservations, rollback and release, FIFO dispatch, timer wakeups,
 cancellation, single-waiter joins, result consumption,
+[range and alias checks for borrowed exports](seed-exports.md#checked-export-ranges),
 the cumulative scratch budget for foreign views and
 the mapping sizes and release checks for owners and foreign buffers. For loopback
 programs the [resource policy](seed-platform.md#ownership-and-waiting)
