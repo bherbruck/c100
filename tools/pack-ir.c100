@@ -388,6 +388,61 @@ bool stopChild(i32 fd,isize pid,EndLink shutdown,EndLink finish,JoinChild join) 
     return ended && closed && joined;
 }
 
+// A private handle identifies one worker's stack-local job description.
+// The atomic counter returns a zero-extended u32. All exhausted indices
+// and all claims after the stop bit is set are outside the legal range.
+// Once claimed, a job always runs even if another worker has since failed.
+type ClaimIndex = fn(usize job)->usize;
+type InvokeJob = fn(usize job,usize index)->bool;
+type CancelJob = fn(usize job)->void;
+bool runClaims(usize count,usize job,ClaimIndex claim,InvokeJob invoke,CancelJob cancel)
+        #requires(count<=65536) {
+    while (true) {
+        usize index=claim(job);
+        if (index>=count) { return true; }
+        if (!invoke(job,index)) {
+            cancel(job);
+            return false;
+        }
+    }
+    return true;
+}
+
+// Reject invalid nonempty input and output ranges before dispatch. The
+// widths are independent. Only the ordinary cell layout needs alignment.
+// Validate both exclusive ends before doing either address addition.
+#pure bool validBatchRanges(usize count,usize src,usize dst,bool srcByte,bool dstByte) {
+    if (count==0) { return true; }
+    if (count>65536 || src==0 || dst==0) { return false; }
+    usize input=count;
+    usize output=count;
+    if (!srcByte) {
+        if (src%8!=0) { return false; }
+        input=count*8;
+    }
+    if (!dstByte) {
+        if (dst%8!=0) { return false; }
+        output=count*8;
+    }
+    usize maximum=18446744073709551615;
+    if (src>maximum-input || dst>maximum-output) { return false; }
+    return src+input<=dst || dst+output<=src;
+}
+
+// Only EOF after dropping our copy of the writer permits an acquire
+// load of the parent's launch decision. Close the reader even on error.
+// Return 0 for a clean abort, 1 for work and 2 for a failed child.
+type ReadGate = fn(i32 fd)->isize;
+type GateFlag = fn(usize job)->usize;
+usize awaitStart(usize job,i32 reader,i32 writer,EndLink finish,ReadGate receive,GateFlag flag) {
+    if (!finish(writer)) { return 2; }
+    isize n=receive(reader);
+    while (n==-4) { n=receive(reader); }
+    if (!finish(reader) || n!=0) { return 2; }
+    if (flag(job)==1) { return 1; }
+    return 0;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -499,13 +554,16 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the twenty leading scalar policy functions
+// checked --compiler output. Only the twenty-three leading scalar policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
-// @socks15, @cells16, @reaps17, @gates18 and @stops19. No inter-function references.
-bool policyMode() { return io_mode()==10 || io_mode()==11; }
-bool comparing() { return io_mode()==1 || io_mode()==11; }
+// @socks15, @cells16, @reaps17, @gates18, @stops19, @works20..21 and @doors22.
+// No inter-function references.
+bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
+bool comparing() {
+    return io_mode()==1 || io_mode()==11 || (io_mode()==66 && io_read(2)==67);
+}
 
 bool bytesAt(i32 p,u64 text) {
     while (text!=0) {
@@ -513,6 +571,27 @@ bool bytesAt(i32 p,u64 text) {
         p=p+1;
         text=text/256;
     }
+    return true;
+}
+
+// --archive accepts a framed pair of trusted inputs up to 8 MiB together.
+// Ordinary checking, module loading and the seed itself retain 2 MiB.
+// Check the envelope before rendering. Compare from the first seed byte.
+bool policyArchive() {
+    if (!bytesAt(0,/* PKC1 */ 826493776) && !bytesAt(0,/* PKE1 */ 826624848)) { return false; }
+    i32 p=4;
+    while (p<=2097156 && io_read(p)>0) { p=p+1; }
+    if (p==4 || p>2097156 || io_read(p-1)!=10 || io_read(p)!=0) { return false; }
+    i32 q=p+1;
+    while (io_read(q)>0) { q=q+1; }
+    if (q==p+1 || io_read(q)!=0 || !bytesAt(q+1,/* END1 */ 826560069) || io_read(q+5)>=0) { return false; }
+    // Require the complete compiler entry terminator, even if a truncated
+    // module containing the leading policy functions has been reframed.
+    if (q-p<15 || !bytesAt(q-14,/* unreacha */ 7018969289221893749) ||
+        !bytesAt(q-6,/* ble\n}\n */ 11532161608802)) { return false; }
+    i32 ignored=io_set(1,0,4);
+    ignored=io_set(1,2,p);
+    ignored=io_set(1,3,q);
     return true;
 }
 
@@ -529,6 +608,8 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+reap\n */ 752208226105896751)) { return 9; }
     if (bytesAt(p+4,/* //+gate\n */ 749132874718588719)) { return 10; }
     if (bytesAt(p+4,/* //+stop\n */ 752223683709972271)) { return 11; }
+    if (bytesAt(p+4,/* //+work\n */ 750819585953574703)) { return 12; }
+    if (bytesAt(p+4,/* //+door\n */ 752786611936898863)) { return 13; }
     return 0;
 }
 
@@ -556,8 +637,15 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==9) { first=17; limit=18; prefix=495806670194; }
     if (policy==10) { first=18; limit=19; prefix=495623364967; }
     if (policy==11) { first=19; limit=20; prefix=495807591539; }
+    if (policy==12) { first=20; limit=22; prefix=495723900791; }
+    if (policy==13) { first=22; limit=23; prefix=495841144676; }
     i32 total=io_read(-2);
-    while (io_read(p)>=0) { p=p+1; }
+    if (io_mode()==66) {
+        p=io_get(1,2);
+        total=io_get(1,3);
+    } else {
+        while (io_read(p)>=0) { p=p+1; }
+    }
     p=p+1;
     // Only one embedded compiler module is accepted. The packer never
     // consumes LLVM during ordinary repacks or when running a user program.
@@ -574,7 +662,7 @@ i32 policyBytes(i32 p,i32 policy) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16))) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || index==22)) { return -1; }
         while (true) {
             bool end=io_read(p)==125 && io_read(p+1)==10;
             while (true) {
@@ -637,11 +725,17 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[11] found=[false,false,false,false,false,false,false,false,false,false,false];
+    bool[13] found=[false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
-    while (io_read(p)>=0) {
+    i32 limit=2097153;
+    if (io_mode()==66) {
+        if (!policyArchive()) { return 2; }
+        p=4;
+        limit=io_get(1,2);
+    }
+    while (p<limit && io_read(p)>=0) {
         if (!literal(p) && policy==0) {
             if (policyMode()) {
                 policy=policyMarker(p);
@@ -653,7 +747,7 @@ i32 main() {
                 }
             }
             if (generated(p)) { return 2; }
-            while (io_read(p)>=0) {
+            while (p<limit && io_read(p)>=0) {
                 i32 c=io_read(p);
                 put(c);
                 p=p+1;
@@ -697,7 +791,8 @@ i32 main() {
             p=p+3;
         }
     }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=11)) { return 2; }
+    if (io_mode()==66 && p!=limit) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=13)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

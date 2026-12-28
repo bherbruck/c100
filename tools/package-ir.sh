@@ -286,12 +286,15 @@ fi
 # this verifier from the included source, without a prebuilt generator.
 "$compiler" --compiler < "$work/tools/pack-ir.c100" > "$work/pack.ll"
 link_module "$work/pack"
-# The scheduler is generated from the first five checked functions of
-# the packer. Compare that code and all packed template bytes together.
-cat "$src" > "$work/templates"
+# The seed source and the packer's compiled module travel as a framed pair.
+# PKC1 requires a silent comparison. Never accept regenerated text here.
+printf 'PKC1' > "$work/templates"
+cat "$src" >> "$work/templates"
 printf '\000' >> "$work/templates"
 cat "$work/pack.ll" >> "$work/templates"
-"$work/pack" --check-modules < "$work/templates" || fail "stale scheduler or LLVM templates"
+printf '\000END1' >> "$work/templates"
+"$work/pack" --archive < "$work/templates" > "$work/verified" || fail "stale policy or LLVM templates"
+[ ! -s "$work/verified" ] || fail "unexpected template verifier output"
 
 # Build the installed command planner from its source, then check a
 # representative invocation before creating the distribution.

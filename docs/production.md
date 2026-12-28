@@ -89,8 +89,9 @@ both optimization settings. Keep timing separate from CI correctness.
   failures, cancellation, joins, generation lifetime and atomic output.
   The [process pool](seed-parallel-map.md#direct-llvm-workers) has
   [measurements](../bench/pool.md) and failure tests. Checked C100 handles team width, growth,
-  dispatch, failure ordering and teardown. LLVM still handles atomic work
-  claims, isolated workers, data movement and system calls. Compare
+  dispatch, buffer validation, isolated startup, the worker claim loop,
+  failure ordering and teardown. LLVM still handles individual atomics,
+  typed job calls, data movement and system calls. Compare
   serial, reusable process and shared-memory thread modes on one program
   before changing the default. Measure staging, startup and the crossover
   by workload. Test cancellation, trap rollback and an in-flight edit

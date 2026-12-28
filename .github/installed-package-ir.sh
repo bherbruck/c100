@@ -345,7 +345,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
                 else tarRuns++
             }
             if ($2 ~ /\/pack$/) {
-                if (NF!=7 || $4!=$2 || $6!="--check-modules") reject()
+                if (NF!=7 || $4!=$2 || $6!="--archive") reject()
                 verifier=1
                 verified++
             }
