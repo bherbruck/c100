@@ -119,7 +119,7 @@ def overlap(tmp):
     probe, ir = tmp / "probe", tmp / "moves.ll"
     run(CLANG, "-std=c99", "-DC100_INTERPRETER", "-ffunction-sections",
         "-Wl,--gc-sections", "-I", ROOT, src,
-        "bootstrap/llvm.c", "bootstrap/interp.c", "runtime/trap.c", "runtime/task.c",
+        "bootstrap/llvm.c", "bootstrap/interp.c", "runtime/trap.c", "runtime/task.c", "-lm",
         "-o", probe)
     ir.write_bytes(run(probe).stdout)
     src.write_text(CALLER)

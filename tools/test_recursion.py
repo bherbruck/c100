@@ -99,7 +99,7 @@ def probe(tmp):
     source.write_text(PROBE)
     run(CLANG, "-std=c99", "-DC100_INTERPRETER", "-ffunction-sections",
         "-Wl,--gc-sections", "-I", ROOT, source, "bootstrap/interp.c", "runtime/trap.c",
-        "runtime/task.c", "-o", exe)
+        "runtime/task.c", "-lm", "-o", exe)
     run(exe)
 
 

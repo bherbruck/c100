@@ -170,7 +170,7 @@ def probe(tmp):
     src.write_text(PROBE)
     run(CLANG, "-std=c99", "-DC100_INTERPRETER", "-ffunction-sections",
         "-Wl,--gc-sections", "-I", ROOT, src, "bootstrap/interp.c", "runtime/trap.c",
-        "runtime/task.c", "-o", exe)
+        "runtime/task.c", "-lm", "-o", exe)
     ir.write_bytes(run(exe).stdout)
     src.write_text(CALLER)
     for opt in ("-O0", "-O2"):
