@@ -866,7 +866,9 @@ standard streams. Project modes accept explicit directory descriptors. The compi
 and buffers up to 64 MiB of output. Use the trusted `--compiler` profile
 only when compiling the included tool sources.
 
-The same compiler accepts single-file ABI 2 transforms. Use
+Use `bin/c100 build FILE --freestanding -o FILE.o` to build a single-file
+ABI 2 transform. Add `--target aarch64-linux-gnu` for cross-compilation.
+For LLVM IR use
 `bin/c100-ir --transform` for x86-64 or `bin/c100-ir --transform-aarch64`
 for AArch64 Linux. See [direct stream transforms](freestanding.md#direct-stream-transforms)
 for the supported profile, caller scratch requirements and object commands.

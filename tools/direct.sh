@@ -49,6 +49,7 @@ usage() {
         'c100 build|run FILE --c-imports ADAPTER.c [--c-object EXTRA.o] [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
         'c100 build|run FILE --c-object ADAPTER.o [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
         'c100 emit-llvm FILE [--print-result | --c-api | --c-imports | --transform | --transform-aarch64]' \
+        'c100 check|build FILE --freestanding [--target x86_64-pc-linux-gnu|aarch64-linux-gnu] (build requires -o FILE, accepts --opt 0|2)' \
         'c100 check FILE [--json] [--root DIR] [--locked PIN]' \
         'c100 lock FILE [--root DIR] -o PIN' \
         'c100 build --project DIR --c-api [--locked PINS] [--opt 0|2] -o NEW_DIR' \
@@ -949,6 +950,29 @@ perform() {
                 [ -f "$work/product" ] && [ -x "$work/product" ] || fail 'missing executable' ;;
             27) "$bin/c100-ir" < "$source" ;;
             28) "$bin/c100-ir" --c-imports < "$source" ;;
+            165) "$bin/c100-ir" --transform < "$source" > /dev/null ;;
+            166) "$bin/c100-ir" --transform-aarch64 < "$source" > /dev/null ;;
+            167|168)
+                scratch
+                if [ "$action" = 167 ]; then mode=--transform; machine=X
+                else mode=--transform-aarch64; machine=A; fi
+                "$bin/c100-ir" "$mode" < "$source" > "$work/module.ll" ;;
+            169|170)
+                if [ "$action" = 169 ]; then level=-O=0; else level=-O=2; fi
+                optimize "$level"
+                "${C100_LLC:-llc}" -relocation-model=pic -filetype=obj "$level" \
+                    -o "$work/product" - < "$ir" 2> "$work/diagnostics" || {
+                        cat "$work/diagnostics" >&2
+                        fail 'transform lowering failed'
+                    }
+                if [ -s "$work/diagnostics" ]; then
+                    cat "$work/diagnostics" >&2
+                    fail 'unexpected backend diagnostics'
+                fi
+                [ -f "$work/product" ] && [ ! -L "$work/product" ] || fail 'missing object'
+                printf '!%s' "$machine" > "$work/inspect"
+                cat "$work/product" >> "$work/inspect"
+                "$bin/c100-plan" --symbols < "$work/inspect" || fail 'invalid transform object' ;;
             29) "$bin/c100-ir" --transform < "$source" ;;
             30) "$bin/c100-ir" --transform-aarch64 < "$source" ;;
             31) "$bin/c100-ir" --c-api "$@" < "$source" ;;

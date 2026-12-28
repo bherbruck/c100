@@ -410,6 +410,38 @@ def wrapped_endpoints(fn):
     assert result.value == -1
 
 
+def cli_rejections(tmp, args, src, output):
+    # The driver must reject malformed options and preserve the existing
+    # output even if a backend returns success with an unusable object.
+    original = output.read_bytes()
+    cmd = (args.cli, "build", src, "--freestanding", "-o", output)
+    for flags in (("--freestanding",), ("--target", "unknown"), ("--root", tmp),
+                  ("--target", "aarch64-linux-gnu", "--target", "aarch64-linux-gnu"),
+                  ("--print-result",), ("--c-api",), ("--locked", src)):
+        run(*cmd, *flags, status=2)
+    run(args.cli, "check", src, "--target", "aarch64-linux-gnu", status=2)
+    unsupported = tmp/"hosted.c100"
+    unsupported.write_text("module example;i32 main(){return 0;}")
+    run(args.cli, "build", unsupported, "--freestanding", "-o", output, status=1)
+    fake = tmp/"substitute llc"
+    fake.write_text('#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done\ncp "$IMAGE" "$2"\n')
+    fake.chmod(0o700)
+    image = tmp/"substitute.o"
+    # Include a well-formed object with the right entry and an undefined reference.
+    run(args.llc, "-filetype=obj", "-o", image, "-", data=b"""
+target triple = "x86_64-pc-linux-gnu"
+declare void @missing()
+define void @c100_transform() { call void @missing()
+  ret void }
+""")
+    for bad in (image.read_bytes(), b"", original[:64],
+                original[:18] + b"\xb7\0" + original[20:],
+                original.replace(b"c100_transform\0", b"c100_transforx\0")):
+        image.write_bytes(bad)
+        run(*cmd, env=dict(os.environ, C100_LLC=str(fake), IMAGE=str(image)), status=2)
+        assert output.read_bytes() == original
+
+
 def probe(tmp, args, name, source, tests):
     src = tmp / (name + ".c100")
     src.write_text(source)
@@ -448,6 +480,19 @@ def probe(tmp, args, name, source, tests):
             obj, exe = tmp / "program.o", tmp / "runner"
             run(args.llc, "-relocation-model=pic", "-filetype=obj",
                 "-O=0" if level == "0" else "-O=2", "-o", obj, "-", data=module)
+            if args.cli and name in ("transform", "kernels", "combined", "split"):
+                flags = ("--freestanding", "--target",
+                         "aarch64-linux-gnu" if arm else "x86_64-pc-linux-gnu")
+                env = dict(os.environ, C100_LD="/missing", C100_LLC="/missing", C100_OPT="/missing")
+                run(args.cli, "check", src, *flags, env=env)
+                env.update(C100_LLC=args.llc, C100_OPT=args.opt if level == "opt" else "")
+                out = tmp/"standalone object.o"
+                run(args.cli, "build", src, *flags, "--opt", "0" if level == "0" else "2",
+                    "-o", out, env=env)
+                assert out.read_bytes() == obj.read_bytes(), (name, arm, level)
+                if name == "transform" and not arm and level == "0":
+                    cli_rejections(tmp, args, src, out)
+                obj = out
             cross.elf(obj, arm, 1)
             assert not run("nm", "-u", obj).strip()
             assert run("nm", "-g", "--defined-only", obj).split()[1:] == [b"T", b"c100_transform"]
@@ -507,6 +552,7 @@ def reject(stream):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zero", type=Path, default=ROOT/"build/c100")
+    parser.add_argument("--cli", type=Path)
     parser.add_argument("--stream", type=Path, required=True)
     parser.add_argument("--llc", default=os.environ.get("C100_LLC", "llc"))
     parser.add_argument("--opt", default=os.environ.get("C100_OPT", "opt"))

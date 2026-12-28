@@ -36,6 +36,10 @@ const i32 TOKENS = 18;
 const i32 C_HEADER = 19;
 const i32 EMIT_LLVM = 20;
 const i32 IMPORTS = 21;
+const i32 CORE_FLAG = 130;
+const i32 TARGET_FLAG = 131;
+const i32 X86_TARGET = 132;
+const i32 ARM_TARGET = 133;
 const i32 TRANSFORM = 22;
 const i32 TRANSFORM_ARM = 23;
 const i32 EVAL = 24;
@@ -185,6 +189,10 @@ i32 keyword(i32 start, i32 end) {
     if (size == 4 && a == 101118097 && b == 108000000) { return EVAL; }
     // interpret
     if (size == 9 && a == 105110116 && b == 101114112 && c == 114101116) { return INTERPRET; }
+    return actionKeyword(start,end,a,b,c,size);
+}
+
+i32 actionKeyword(i32 start,i32 end,i32 a,i32 b,i32 c,i32 size) {
     // tokens
     if (size == 6 && a == 116111107 && b == 101110115) { return TOKENS; }
     // c-header
@@ -195,6 +203,14 @@ i32 keyword(i32 start, i32 end) {
     if (size == 10 && a == 45045099 && b == 45111098 && c == 106101099 && triple(start+9,end) == 116000000) { return OBJECT_FILE; }
     // --c-imports
     if (size == 11 && a == 45045099 && b == 45105109 && c == 112111114 && triple(start+9,end) == 116115000) { return IMPORTS; }
+    // --freestanding
+    if (size == 14 && a == 45045102 && b == 114101101 && c == 115116097 && triple(start+9,end) == 110100105 && triple(start+12,end) == 110103000) { return CORE_FLAG; }
+    // --target
+    if (size == 8 && a == 45045116 && b == 97114103 && c == 101116000) { return TARGET_FLAG; }
+    // x86_64-pc-linux-gnu
+    if (size == 19 && a == 120056054 && b == 95054052 && c == 45112099 && triple(start+9,end) == 45108105 && triple(start+12,end) == 110117120 && triple(start+15,end) == 45103110 && triple(start+18,end) == 117000000) { return X86_TARGET; }
+    // aarch64-linux-gnu
+    if (size == 17 && a == 97097114 && b == 99104054 && c == 52045108 && triple(start+9,end) == 105110117 && triple(start+12,end) == 120045103 && triple(start+15,end) == 110117000) { return ARM_TARGET; }
     // --transform
     if (size == 11 && a == 45045116 && b == 114097110 && c == 115102111 && triple(start+9,end) == 114109000) { return TRANSFORM; }
     // --transform-aarch64
@@ -283,6 +299,12 @@ const i32 TOKEN_SPANS = 25;
 const i32 ADAPTER_HEADER = 26;
 const i32 LLVM = 27;
 const i32 LLVM_IMPORTS = 28;
+const i32 CORE_VERIFY = 165;
+const i32 CORE_VERIFY_ARM = 166;
+const i32 CORE_LOWER = 167;
+const i32 CORE_LOWER_ARM = 168;
+const i32 CORE_DEBUG = 169;
+const i32 CORE_OPT = 170;
 const i32 LLVM_TRANSFORM = 29;
 const i32 LLVM_TRANSFORM_ARM = 30;
 const i32 LLVM_EXPORTS = 31;
@@ -492,16 +514,28 @@ i32 field(i32 pos, i32 bytes) {
     return value;
 }
 
-bool elfHeader(i32 base, i32 kind) {
+bool elfHeader(i32 base, i32 kind) { return elfTarget(base,kind,62); }
+bool elfTarget(i32 base,i32 kind,i32 machine) {
     return io_read(base) == 127 && field(base+1,3) == 4607045 &&
         io_read(base+4) == 2 && io_read(base+5) == 1 && io_read(base+6) == 1 &&
-        field(base+16,2) == kind && field(base+18,2) == 62 && field(base+52,2) == 64;
+        field(base+16,2) == kind && field(base+18,2) == machine && field(base+52,2) == 64;
 }
 
 // Mirror the hosted producer's dynamic symbol checks. Reject undefined
 // nonlocal symbols as well. Do not trust section lengths or termination.
 bool validExports(i32 base, i32 count) {
-    if (!elfHeader(base,3) || field(base+58,2) != 64) { return false; }
+    return elfHeader(base,3) && validSymbols(base,count,false);
+}
+
+// An ABI 2 transform is an ordinary relocatable object. Verify exactly
+// one global function and no undefined imports in its static symbols.
+bool transformObject(i32 machine) {
+    return elfTarget(2,1,machine) && field(22,4)==1 && validSymbols(2,1,true);
+}
+bool validSymbols(i32 base, i32 count, bool core) {
+    i32 sectionType=11;
+    if (core) { sectionType=2; }
+    if (field(base+58,2) != 64) { return false; }
     i32 sections = field(base+40,8);
     i32 total = field(base+60,2);
     if (sections < 64 || total <= 0 || io_read(base+sections+64*total-1) < 0) { return false; }
@@ -509,7 +543,7 @@ bool validExports(i32 base, i32 count) {
     i32 i = 0;
     while (i < total) {
         i32 at = base+sections+64*i;
-        if (field(at+4,4) == 11) {
+        if (field(at+4,4) == sectionType) {
             if (table != 0) { return false; }
             table = at;
         }
@@ -532,7 +566,10 @@ bool validExports(i32 base, i32 count) {
         i32 symbol = base+symbols+i;
         i = i+24;
         i32 info = io_read(symbol+4);
-        if (info/16 == 0) { continue; }
+        if (info/16 == 0) {
+            if (core && i>24 && field(symbol+6,2)==0) { return false; }
+            continue;
+        }
         i32 section = field(symbol+6,2);
         i32 name = field(symbol,4);
         if (info != 18 || io_read(symbol+5)%4 != 0 || section <= 0 || section >= total ||
@@ -544,6 +581,14 @@ bool validExports(i32 base, i32 count) {
             if (length > 8191) { return false; }
         }
         if (name+length >= bytes) { return false; }
+        if (core) {
+            // c100_transform
+            if (length!=14 || triple(start,start+length)!=99049048 ||
+                triple(start+3,start+length)!=48095116 || triple(start+6,start+length)!=114097110 ||
+                triple(start+9,start+length)!=115102111 || triple(start+12,start+length)!=114109000) { return false; }
+            found=found+1;
+            continue;
+        }
         i32 matchIndex = findName(count,start,length);
         if (matchIndex < 0 || io_get(SEEN,matchIndex) != 0) { return false; }
         i32 ignored = io_set(SEEN,matchIndex,1);
@@ -1634,6 +1679,14 @@ i32 watchPlan(i32 cursor) {
 i32 main() {
     if (io_mode()==87) { return fixture(); }
     if (io_mode()==71) {
+        if (io_read(0)==33 && io_read(1)==88) {
+            if (transformObject(62)) { return 0; }
+            return 2;
+        }
+        if (io_read(0)==33 && io_read(1)==65) {
+            if (transformObject(183)) { return 0; }
+            return 2;
+        }
         if (io_read(0)==33) { return caseResult(); }
         return caseList();
     }
@@ -1688,6 +1741,8 @@ i32 main() {
     bool local = false;
     bool secure = false;
     bool reportCheck = false;
+    bool core = false;
+    i32 target = 0;
     bool adapterLock = false;
     i32 object = 0;
     i32 adapter = 0;
@@ -1707,6 +1762,19 @@ i32 main() {
         if ((key == LOOPBACK || key == LOOPBACK_TLS) && !local && (native || command == LOCK)) {
             local = true;
             secure = key == LOOPBACK_TLS;
+            continue;
+        }
+        if (key==CORE_FLAG && !core && (command==CHECK || command==BUILD)) {
+            core=true;
+            continue;
+        }
+        if (key==TARGET_FLAG && target==0) {
+            start=end+1;
+            end=limit(start);
+            if (end<0) { return 2; }
+            index=index+1;
+            target=keyword(start,end);
+            if (target!=X86_TARGET && target!=ARM_TARGET) { return 2; }
             continue;
         }
         if (key == JSON && command == CHECK && !reportCheck) { reportCheck=true; continue; }
@@ -1803,6 +1871,9 @@ i32 main() {
         (input != 0 && (command != RUN || input != FILE_INPUT)))) { return 2; }
     if ((input != 0 && task == 0 && !local) || (print && input >= STDIN) || (api && task != 0)) { return 2; }
 
+    if (target!=0 && !core) { return 2; }
+    if (core && (root!=0 || pin!=0 || print || task!=0 || api || guards!=0 || local ||
+                 reportCheck || object!=0 || adapter!=0 || exports!=0)) { return 2; }
     if (!api && exports!=0) { return 2; }
     if (guards > 0 && (api || task != 0 || local || reportCheck)) { return 2; }
     if ((adapterLock || object!=0 || adapter!=0) && (local || task!=0 || api || print || guards!=0)) { return 2; }
@@ -1812,6 +1883,16 @@ i32 main() {
     send(output);
     emitExports(exports);
     emitRequirements(guards);
+    if (core) {
+        if (command==CHECK) {
+            if (target==ARM_TARGET) { send(CORE_VERIFY_ARM); } else { send(CORE_VERIFY); }
+        } else {
+            if (target==ARM_TARGET) { send(CORE_LOWER_ARM); } else { send(CORE_LOWER); }
+            if (opt==2) { send(CORE_OPT); } else { send(CORE_DEBUG); }
+            send(PUBLISH);
+        }
+        return io_finish();
+    }
     if (adapterLock) { send(FOREIGN_LOCK); send(PUBLISH); return io_finish(); }
     if (object!=0 || adapter!=0) {
         send(FOREIGN_OBJECT); send(object); send(adapter);

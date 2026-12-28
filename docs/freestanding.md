@@ -146,6 +146,25 @@ decoded byte with Python gzip at both optimization levels.
 
 ## Direct stream transforms
 
+From a source checkout, use the standalone Linux x86-64 installation
+to build a single ABI 2 transform for either target.
+
+```sh
+mkdir -p build
+bin/c100 check bench/combined.c100 --freestanding
+bin/c100 build bench/combined.c100 --freestanding --opt 2 -o build/combined.o
+bin/c100 build bench/combined.c100 --freestanding --target aarch64-linux-gnu --opt 2 -o build/arm.o
+```
+
+The default target is `x86_64-pc-linux-gnu` and the default level is 0.
+Checking runs the same lowering without invoking LLVM tools. Building
+uses `llc` directly, with an optional `C100_OPT` pass at level 2.
+The planner checks the ELF target, relocatable type and global symbol
+table before replacing the destination. The object and two-byte inspection
+prefix together must fit in 2 MiB. LLVM and the filesystem remain trusted.
+The standalone command does not yet support the packet profile,
+project imports or locks for these objects.
+
 The standalone x86-64 stream compiler accepts a single source on standard
 input and emits LLVM IR for the same `c100_transform` ABI 2 on either
 target. From a source checkout with the direct compiler installed at
