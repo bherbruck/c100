@@ -323,6 +323,7 @@
 - docs/0.92.md
 - docs/0.93.md
 - docs/0.94.md
+- docs/0.95.md
 - docs/acceptance.md
 - docs/addendum-001.md
 - docs/affine-certificate.md
@@ -415,6 +416,7 @@
 - docs/seed-ws.md
 - docs/self-rebuild.md
 - docs/semantics.md
+- docs/sqrt.md
 - docs/stream.md
 - docs/tasks.md
 - docs/tcp.md
@@ -486,6 +488,7 @@
 - examples/project/support/range.c100
 - examples/project/tests/range.c100
 - examples/quarter.c100
+- examples/radical.c100
 - examples/ratios.c100
 - examples/regions.c100
 - examples/retry.c100
@@ -550,6 +553,7 @@
 - std/net.c100
 - std/position.c100
 - std/proof.c100
+- std/real.c100
 - std/search.c100
 - std/slice.c100
 - std/stream.c100
@@ -757,6 +761,7 @@
 - tools/test_proof_jobs.py
 - tools/test_reach.py
 - tools/test_read_certificate.py
+- tools/test_real_sqrt.py
 - tools/test_rebuild.py
 - tools/test_rebuild_sanitize.py
 - tools/test_recursion.py
