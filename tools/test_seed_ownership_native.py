@@ -74,20 +74,40 @@ def fixtures():
 
 
 def failures(folder, compiler, tools):
+    trace = folder / "trace"
+    args = ["strace", "-qq", "-e", "trace=mmap,munmap", "-o", trace]
     source = b"module heap; i32 main(){auto p=alloc(42);i32 n=*p;free(p);return n;}"
+    # One word for a scalar. A packed record uses one word for start,
+    # two for nine bytes and one for tail. The arena needs no syscall.
+    for program, size, reserve, release in (
+            (source, 8, b"alloc(42)", b"free(p)"),
+            (PACKED.encode(), 32, b"alloc(q)", b"free(heap)")):
+        ir = command([compiler, "--print-result"], program)
+        assert ir.count(b"define internal i64 @cells16(") == 1
+        assert ir.count(f"call i64 @cells16(i32 0, i64 {size//8}, i64 0,".encode()) == 2
+        for level in (0, 2):
+            _, exe = compile_module(folder, "heap", ir, level, tools)
+            assert run(*args, exe) == (b"42\n", b"")
+            allocated, released = trace.read_text().splitlines()
+            assert allocated.startswith(f"mmap(NULL, {size}, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS,")
+            address = allocated.split()[-1]
+            assert address.startswith("0x") and released.startswith(f"munmap({address}, {size})")
+            for fault, site in (("mmap:error=ENOMEM", reserve), ("mmap:retval=0", reserve),
+                                ("munmap:error=ENOMEM", release), ("munmap:retval=1", release)):
+                start = program.index(site)
+                expected = f"T0007 at [{start},{start+len(site)})\n".encode()
+                assert run(*args, "-e", "inject="+fault, exe, status=101) == (b"", expected)
+                # No release on a rejected reservation and no retry on
+                # a failed release, which could target a reused address.
+                assert len(trace.read_text().splitlines()) == (1 if site == reserve else 2)
+
+    # A failing initializer precedes both the policy and its callbacks.
+    failed = source.replace(b"alloc(42)", b"alloc(42/0)")
+    ir = command([compiler, "--print-result"], failed)
     for level in (0, 2):
-        ir = command([compiler, "--print-result"], source)
-        _, exe = compile_module(folder, "heap", ir, level, tools)
-        trace = folder / "trace"
-        args = ["strace", "-qq", "-e", "trace=mmap,munmap", "-o", trace]
-        normal = run(*args, exe)
-        assert normal == (b"42\n", b"")
-        events = trace.read_text().splitlines()
-        assert len(events) == 2 and events[0].startswith("mmap(") and events[1].startswith("munmap(")
-        for call, site in (("mmap", b"alloc(42)"), ("munmap", b"free(p)")):
-            start = source.index(site)
-            expected = f"T0007 at [{start},{start+len(site)})\n".encode()
-            assert run(*args, "-e", f"inject={call}:error=ENOMEM", exe, status=101) == (b"", expected)
+        _, exe = compile_module(folder, "initializer", ir, level, tools)
+        result = run(*args, exe, status=101)
+        assert result[1].startswith(b"T0002 at [") and not trace.read_bytes()
 
 
 def check(folder, compiler, tools):
@@ -109,8 +129,6 @@ def check(folder, compiler, tools):
                       "check", compiler, path, folder, ROOT])
         assert ir == command([SEEDS[i % len(SEEDS)], "emit-llvm", path, "--print-result"])
         if source == PACKED:
-            # One word for start, two for the nine bytes, then one for tail.
-            assert b"i64 9, i64 0, i64 32, i64 3, i64 34" in ir
             assert b"getelementptr i8, ptr %x" in ir
             assert b"load i8, ptr %x" in ir and b"store i8 " in ir
         for level in (0, 2):

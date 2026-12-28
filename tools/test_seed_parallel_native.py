@@ -483,6 +483,33 @@ void readerPolicy(){
     #check(acquireSocket(8,fakeOpen,tcpMatch,errorInput,fakeRelease)==-1);
     #check(acquireSocket(8,fakeOpen,tcpMatch,fakePeer,forbiddenInput)==9);
 }
+isize echoMap(usize bytes){return cast<isize>(bytes);}
+isize sameSize(isize handle,usize bytes){#check(cast<usize>(handle)==bytes);return 0;}
+isize failedDrop(isize handle,usize bytes){return -12;}
+void mappings(){
+    usize maximum=18446744073709551615;
+    #check(mapCells(1,0,false,0,echoMap,unexpected)==8);
+    #check(mapCells(1055,0,false,0,echoMap,unexpected)==8440);
+    #check(mapCells(1055,0,true,8440,badRead,sameSize)==1);
+    #check(mapCells(1,1,false,0,echoMap,unexpected)==8);
+    #check(mapCells(32,32,false,0,echoMap,unexpected)==256);
+    #check(mapCells(1048608,32,false,0,echoMap,unexpected)==8388864);
+    #check(mapCells(1048608,32,true,8388864,badRead,sameSize)==1);
+    #check(mapCells(0,0,false,0,badRead,unexpected)==0);
+    #check(mapCells(1056,0,false,0,badRead,unexpected)==0);
+    #check(mapCells(1056,0,true,8192,badRead,unexpected)==0);
+    #check(mapCells(31,32,false,0,badRead,unexpected)==0);
+    #check(mapCells(33,33,true,8192,badRead,unexpected)==0);
+    #check(mapCells(1048578,1,false,0,badRead,unexpected)==0);
+    #check(mapCells(maximum,1,false,0,badRead,unexpected)==0);
+    #check(mapCells(8,maximum,false,0,badRead,unexpected)==0);
+    #check(mapCells(1,0,false,1,badRead,unexpected)==0);
+    #check(mapCells(1,0,true,0,badRead,unexpected)==0);
+    #check(mapCells(1,0,true,-1,badRead,unexpected)==0);
+    #check(mapCells(1,0,false,0,refused,unexpected)==0);
+    #check(mapCells(4,1,false,0,nullMap,unexpected)==0);
+    #check(mapCells(1,0,true,8192,badRead,failedDrop)==0);
+}
 void memory(){
     #check(acquireTask(testReserve,testProtect,unexpected)==8192);
     #check(acquireTask(refused,unexpected,unexpected)==0);
@@ -505,6 +532,7 @@ i32 main(){
     queues();
     readerPolicy();
     memory();
+    mappings();
     #check(teamWidth(0,0,0)==17 && teamWidth(0,0,17)==17);
     #check(teamWidth(0,0,1)==0 && teamWidth(1,1,16)==1);
     #check(teamWidth(9,9,1)==1 && teamWidth(3,3,5)==3);
@@ -535,6 +563,7 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("wrong-size", POLICY_CASE.replace("true,8440,badRead,sameSize", "true,8448,badRead,sameSize")),
         ("cleanup", POLICY_CASE.replace("stopTeam(2,stop)", "stopTeam(3,stop)")),
         ("file-rollback", POLICY_CASE.replace("fakeOpen,errorInput,fakeRelease", "fakeOpen,errorInput,forbiddenInput")),
         ("tcp-rollback", POLICY_CASE.replace("badLow,forbiddenInput,fakeRelease", "badLow,forbiddenInput,forbiddenInput")),
@@ -560,7 +589,7 @@ def checked_policy(folder, stream, tools):
 
     # Regeneration is C100-only. Compare the exact checked module with
     # the functions embedded in the standalone emitter. The sole edit
-    # to these functions is namespacing the sixteen definition symbols.
+    # to these functions is namespacing the seventeen definition symbols.
     seed = (ROOT / "compiler/seed.c100").read_bytes()
     pack_ir = command([stream, "--compiler"], source)
     _, pack = compile_module(folder, "pack", pack_ir, 0, tools)
@@ -569,7 +598,7 @@ def checked_policy(folder, stream, tools):
     assert command([pack, "--modules"], joined) == seed
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 16
+    assert len(definitions) >= 17
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks"}
     modules = [(emitted, {"queue"}), (command([stream, "--async", "test"], job), roles)]
@@ -578,19 +607,23 @@ def checked_policy(folder, stream, tools):
         modules.append((unit, roles | {"reads"} | extra))
     views = command([stream, "--c-imports"],
                     b"module ffi;#extern_c void use(slice<u8> data);i32 main(){return 0;}")
-    modules.append((views, {"views"}))
+    modules.append((views, {"views", "cells"}))
+    owner = b"module heap;i32 main(){auto p=alloc(42);free(p);return 0;}"
+    modules.append((command([stream, "--print-result"], owner), {"cells"}))
+    arena = b"module region;i32 main(){arena a{auto p=alloc(a,42);}return 0;}"
+    modules.append((command([stream, "--print-result"], arena), set()))
     prefixes = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4
-                + ["reads"] * 2 + ["files", "socks"])
+                + ["reads"] * 2 + ["files", "socks", "cells"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         for module, role in modules:
             assert module.count(expected) == (prefix in role)
-    groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock")
+    groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
     for i, literal in ((0, b"65536"), (5, b"4096"), (7, b"1048576"), (9, b"18446744073709551615"),
-                       (13, b"11"), (14, b"32768"), (15, b"2147483647")):
+                       (13, b"11"), (14, b"32768"), (15, b"2147483647"), (16, b"1055")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
@@ -600,7 +633,7 @@ def checked_policy(folder, stream, tools):
     foreign = pack_ir.replace(definitions[1], definitions[1].replace(b"@guard", b"@f123", 1))
     for malformed in (compact, compact + b"\0", compact + b"\0" + foreign,
                       compact + b"\0" + pack_ir + b"\0other",
-                      compact + b"\0" + pack_ir[:pack_ir.index(definitions[15])],
+                      compact + b"\0" + pack_ir[:pack_ir.index(definitions[16])],
                       compact + compact + b"\0" + pack_ir):
         assert command([pack, "--modules"], malformed, 2) == b""
 

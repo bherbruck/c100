@@ -132,15 +132,26 @@ The direct import and loopback wrappers use `chargeView` from the
 each length and cell width before multiplication, reserves one extra
 word per descriptor and returns the next offset. Zero signals refusal.
 Up to 32 extra words are outside the 1,048,576-cell payload budget.
-Every view must pass before the first allocation or copy. The mapping,
-ABI copies and release still use the native wrapper. The
-[import tests](../tools/test_seed_import_native.py) call that wrapper
-with disjoint static arrays to exercise empty, exact-limit and oversized
-inputs beyond the ordinary local array limits. On a separate comparison
-with `5a04199`, 10,000 calls with either one or 32 fixed two-byte shared
-views produced byte-identical optimized binaries for each case (LLVM
-19.1.7, default O2 passes, llc O2). Variable lengths still run checked
-arithmetic.
+Every view must pass before the first allocation or copy.
+
+The wrapper passes the final word count and descriptor count to
+[`mapCells`](seed-native.md#owned-values-and-loans) for allocation and
+release. This checked C100 function requires one spacer per descriptor
+and at most 1,048,576 payload words before calculating the byte count.
+The wrapper retains the ABI conversions and copy order. Allocation or
+release failure traps with `T0007` at the import declaration. The
+[import tests](../tools/test_seed_import_native.py) replace the two OS
+callbacks separately to check those failures. They also exercise empty,
+exact-limit and oversized inputs using disjoint static arrays beyond the
+ordinary local array limits.
+
+The original `chargeView` comparison (`749e13f` against `5a04199`)
+used 10,000 calls with either one or 32 fixed two-byte shared views.
+Each pair produced byte-identical optimized binaries. With `mapCells`
+and the same LLVM 19.1.7 default O2 passes and llc O2, a loop of 20,000
+calls with one two-byte shared view produced the same object and
+executable as `bc33980` when both builds read IR from stdin. Variable
+lengths still run checked arithmetic.
 
 The [network program test](../tools/test_network_programs.py) exercises
 the same interface with deterministic partial operations, denied

@@ -91,11 +91,24 @@ the target address range fail with `E0400`.
 The [ownership checks](seed-ownership.md) apply to allocation, moves,
 explicit release, reborrowing and projections. Heap allocation evaluates
 the initializer once and uses an anonymous private Linux mapping sized
-for the private layout (whole words rounded to pages by the kernel). An owner transfer passes the address. Explicit release calls
-munmap with the size of the same layout. A failed mapping or release
-traps with T0007 at its expression. This policy favors independent
-lifetimes and simple cleanup. Small allocations each incur a system
-call and consume a mapping, which can limit throughput and scale.
+for the private layout. An owner transfer passes the address. Small
+allocations each incur a system call and consume a mapping, which can
+limit throughput and scale.
+
+The compiler embeds [`mapCells`](../tools/pack-ir.c100) in programs that
+allocate or free owners or need [import scratch](seed-imports.md). The
+checked C100 function validates a positive word count before multiplying
+by eight. The owner ceiling is 1,055 words, enough for the largest
+materializable 1,023-cell record plus 32 tag cells. The independent
+type, temporary and nesting limits still apply. The compiler supplies
+the same private width for allocation and release, including byte arrays
+packed into words. Linux rounds each request to pages.
+
+Two native adapters issue `mmap` and `munmap`. C100 accepts a positive
+mapping handle for new storage, requires a positive handle for release
+and accepts only a zero release status. A failed request traps with
+`T0007` at its expression. A release is never retried. The OS reclaims
+remaining mappings on process exit.
 
 Arena slots use stack storage and the existing loop stack restores.
 A borrowed field or element addresses its source storage. Loading an
@@ -103,7 +116,9 @@ aggregate by value makes a separate copy. Narrow scalar field projections
 access the low bytes of a word on little-endian Linux x86-64. The
 [direct tests](../tools/test_seed_ownership_native.py) cover checked
 loans, trap order, typed results, full-size arrays, mapping failures
-and cleanup.
+and cleanup. Syscall traces match the exact address and byte count for
+a scalar and a packed record, including failures with null results,
+nonzero release status and a trapping initializer.
 
 ## Closures and borrowed callbacks
 
