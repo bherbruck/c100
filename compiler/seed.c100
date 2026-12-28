@@ -9643,7 +9643,7 @@ void vmType(i32 k, i32 t) {
     }
     while (sequence(k)) { k = element(k); }
     if (k < 0) {
-        if (liveMode() && asyncDecl(-k)) { reject(700,t); }
+        if (liveMode() && asyncDecl(-k) && !liveInteractive()) { reject(700,t); }
         return;
     }
     if (!recordType(k) && !tagged(k)) { vmScalar(k,t); }
@@ -10900,7 +10900,7 @@ bool liveMixed() {
         if (k==38 || k==MUT || k==ARENA || k==ALLOC || k==OWN || k==MOVE || k==FREE ||
             (k==42 && livePointerStar(t)) ||
             (k==FN && kind(t+1)==91) || k==TERMINATES || k==DECREASES || k==PROVE || k==ACCURACY ||
-            k==IMPORT || (k==ID && word(t, /* async */ 97115121,110099000)==1)) { return false; }
+            k==IMPORT || k==ASYNC_SIG || (k==ID && word(t, /* async */ 97115121,110099000)==1)) { return false; }
         t=t+1;
     }
     return true;
@@ -11677,7 +11677,9 @@ i32 liveTarget() {
         vmPut(0,vmGet(262143));
         return s;
     }
-    if (ty != VOID && ty != BOOL && integerWidth(ty) == 0) { fail(0,0,0); }
+    if (ty != VOID && ty != BOOL && integerWidth(ty) == 0) {
+        if (liveRead(5)!=1 || !liveInteractive() || !irThin(ty) || !asyncDecl(-ty)) { fail(0,0,0); }
+    }
     i32 i = 0;
     while (i < count) {
         pos = vmArgument(pos,bindingType(typeEnd(p)+1),i);
@@ -11688,7 +11690,22 @@ i32 liveTarget() {
     return s;
 }
 
+// Only a checked thin async factory can return a function through
+// liveTarget. Translate its VM declaration to an existing command
+// slot. Never export a borrowed environment or an imported target.
+const i32 LIVE_HANDLE_RESULT = -1;
 void liveResult(i32 ty) {
+    if (ty<0) {
+        i32 s=io_get(VM_LOW,0);
+        i32 n=0;
+        while (n<liveRoots() && io_get(VM_FRAME,LIVE_NAMES+n)!=s) { n=n+1; }
+        if (n==liveRoots() || !asyncDecl(s) || io_get(VM_HIGH,0)!=0 || io_get(VM_MID,0)!=0) {
+            fail(0,0,0);
+        }
+        liveSend(0,LIVE_HANDLE_RESULT);
+        liveSend(1,n+1);
+        liveEnd(0);
+    }
     liveSend(0,ty);
     liveSend(1,io_get(VM_HIGH,0));
     liveSend(2,io_get(VM_MID,0));
@@ -13318,13 +13335,17 @@ i32 liveExecute(i32 index,i32 cmd,bool reference) {
     return status;
 }
 
+void liveReplyHandle(i32 rev,i32 index) {
+    liveHeader(rev,true);
+    /* ,"handle":"@ */ irText2(2507294597315170604,1052986); irNum(liveHandle(index)); irByte(34);
+}
+
 void liveCall(i32 rev,i32 cmd) {
     i32 index = liveIndex();
     if (index == 0) { liveError(rev,2); return; }
     if (cmd == 3) {
         if (liveAfter(liveAfter(0)) != io_async(-2,-2)) { liveError(rev,6); return; }
-        liveHeader(rev,true);
-        /* ,"handle":"@ */ irText2(2507294597315170604,1052986); irNum(liveHandle(index)); irByte(34);
+        liveReplyHandle(rev,index);
         return;
     }
     i32 status=liveExecute(index,cmd,false);
@@ -13340,6 +13361,10 @@ void liveAnswer(i32 rev,i32 cmd,i32 status) {
     if (cmd==8 && status==2 && liveRead(0)==0 && liveRead(14)==0) { liveError(rev,13); return; }
     if (status != 1) { liveFailed(rev,status); return; }
     if (cmd==8 && liveRead(14)==2) { return; }
+    if (cmd==1 && liveRead(0)==LIVE_HANDLE_RESULT) {
+        liveReplyHandle(rev,liveRead(1));
+        return;
+    }
     set(VM_HIGH,0,liveRead(1));
     set(VM_MID,0,liveRead(2));
     set(VM_LOW,0,liveRead(3));
@@ -28361,7 +28386,7 @@ void aliasName() {
         set(PUBLIC, s + 1, TOKEN_CELLS);
     }
     if (refWord(at())) { set(KIND, at(), REF_SIG); }
-    if (liveMode() && peek() == ASYNC_SIG) { reject(700,at()); }
+    if (liveMode() && peek() == ASYNC_SIG && !liveInteractive()) { reject(700,at()); }
     if (callbackToken(at())) {
         // The next pass checks the signature, then emits its typedef.
         set(TYPE_BINDING, s, -s);
@@ -29524,7 +29549,7 @@ void inlineSignature(bool define) {
     save(LEX_NEXT, s + 3);
     i32 first = t + 2;
     if (inlineAsync(t)) {
-        if (liveMode()) { reject(700,t); }
+        if (liveMode() && !liveInteractive()) { reject(700,t); }
         set(KIND,t,ASYNC_SIG);
         set(PUBLIC,s+1,TOKEN_CELLS);
         first = t + 3;

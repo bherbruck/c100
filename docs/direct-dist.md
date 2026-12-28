@@ -1424,8 +1424,41 @@ functions can start a run, but imported tasks can participate.
 The installed task commands work in interpreted file and project
 sessions, including [manual](#resume-a-task-from-another-client) and
 [watched](#save-an-edit-while-a-task-runs) named servers.
-Native live and edit benchmarks still reject async declarations.
-Live sessions also exclude async callback signatures.
+Interpreted file and project sessions accept [named async callbacks](seed-async.md#named-async-callbacks),
+including inline signatures in locals and parameters. For example, append these
+declarations to `jobs.c100` before starting the session.
+
+```c100
+type Root = async fn()->u32;
+Root factory(){return answer;}
+```
+
+`call factory` returns the same `"handle":"@2"` as `handle answer`.
+Use `start @2` to run the task. A synchronous factory can return an async
+function handle only when its target already has a root command slot.
+Imported targets can be invoked inside the program but cannot be returned
+through this interface. The result grants no additional call forms.
+Command arguments are still integers or booleans, and `start` still
+requires a zero-argument async root returning `i32` or `u32`. Reloads
+preserve handles even when `extend` inserts a helper before the factory.
+Edits to async bodies receive a full check. Native live, foreground
+watches and edit benchmarks still reject async callback signatures.
+
+Run the shared async suites from the checkout against an installed CLI.
+
+```sh
+python3 tools/test_async.py --standalone "$C100_HOME/bin/c100"
+python3 tools/test_async_helpers.py --standalone "$C100_HOME/bin/c100"
+```
+
+These compare interpreted execution and native builds at both optimization
+levels. The installed path checks the FIFO trace and generation pinning in
+the live VM and verifies that native live refuses tasks. It uses
+`eval FILE example --trace` for cancellation and timing and proves the
+installed `std.async` as a dependency. The 200 retry checks exceed the
+[temporary slot limit](#identify-an-exhausted-compiler-resource) in one
+body. The suite verifies that diagnostic, then runs the same checks in
+order in four helpers called by the async entry.
 
 ### Capture values in a live session
 

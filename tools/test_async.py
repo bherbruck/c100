@@ -1,12 +1,15 @@
 """Cold calls, cooperative scheduling, ownership and live generation pinning."""
+import argparse
 import json
+import os
+import shutil
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve()
+CC = ROOT / "build/c100"
+STANDALONE = False
 EXAMPLE = ROOT / "examples/async.c100"
 ID = "async i32 id(i32 x){await yield_now(); return x;}\n"
 
@@ -122,7 +125,12 @@ def run(*cmd, status=0):
 def execute(src, exe, expected=42, flags=("--async", "answer")):
     run(CC, "check", src)
     status = 101 if isinstance(expected, str) else expected
-    interpreted = run(CC, "run", src, *flags, status=status)
+    if STANDALONE:
+        cmd = ("eval", src, flags[1]) if flags else ("interpret", src)
+        interpreted = run(CC, *cmd, status=101 if status == 101 else 0)
+        assert interpreted.stdout == ("" if status == 101 else f"{expected}\n"), interpreted
+    else:
+        interpreted = run(CC, "run", src, *flags, status=status)
     if status == 101:
         assert expected in interpreted.stderr, interpreted
     for opt in ("0", "2"):
@@ -138,6 +146,17 @@ type Root = async fn()->u32;
 Root factory(){ return answer; }
 """
     src.write_text(text)
+    if STANDALONE and native:
+        # The installed native live backend has no resumable task frames.
+        tools = []
+        for key in ("LLC", "LD"):
+            tool = shutil.which(os.environ.get("C100_" + key) or key.lower())
+            assert tool, f"Set C100_{key} to the installed {key.lower()} executable"
+            tools.append(Path(tool).resolve())
+        failure = json.loads(run(CC, "live", src, "--native", *tools, status=1).stdout)
+        assert not failure["ok"] and failure["revision"] == 0, failure
+        assert failure["diagnostics"][0]["code"] == "E0700", failure
+        return None
     with subprocess.Popen([CC, "live", src] + (["--native"] if native else []),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         def request(cmd):
@@ -182,13 +201,19 @@ Root factory(){ return answer; }
             ], trace
             assert not request("drain")["ok"]
             accepted = request("reload 1")
-            assert accepted["ok"] and accepted["syntax_reused"] == 4, accepted
+            if STANDALONE:
+                assert accepted["ok"] and accepted["semantic_checked"] == 4, accepted
+                assert accepted["syntax_reused"] == accepted["semantic_reused"] == 0, accepted
+                assert request("call factory")["handle"] == handle
+            else:
+                assert accepted["ok"] and accepted["syntax_reused"] == 4, accepted
             assert request("start " + handle)["pending"]
             assert request("drain")["value"] == 43
             # Preserve the old call kind even when no tasks are in flight.
             src.write_text(edited.replace("i32 sync()", "async i32 sync()"))
             incompatible = request("reload 2")
-            assert not incompatible["ok"] and "restart" in incompatible["error"], incompatible
+            refusal = "incompatible interface" if STANDALONE else "restart"
+            assert not incompatible["ok"] and refusal in incompatible["error"], incompatible
             assert request("call sync")["value"] == 1
             src.write_text(edited.replace("a + b + 1", "a / 0"))
             assert request("reload 2")["ok"]
@@ -223,9 +248,21 @@ def main():
             src.write_text("module tasks;\n" + code)
             report = json.loads(run(CC, "check", src, "--json", status=1).stdout)
             assert expected in [d["code"] for d in report["diagnostics"]], (code, report)
-        assert live(src, False) == live(src, True)
-    print(f"Async execution passed {len(CASES)+1} programs, {len(BAD)} rejections and live parity")
+        trace = live(src, False)
+        if STANDALONE:
+            assert live(src, True) is None
+        else:
+            assert trace == live(src, True)
+    modes = "live VM and native live refusal" if STANDALONE else "live parity"
+    print(f"Async execution passed {len(CASES)+1} programs, {len(BAD)} rejections and {modes}")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compiler", nargs="?", type=Path)
+    parser.add_argument("--standalone", action="store_true")
+    args = parser.parse_args()
+    STANDALONE = args.standalone
+    default = ROOT / "build/c100-ir-linux-x86_64/bin/c100" if STANDALONE else CC
+    CC = (args.compiler or default).resolve()
     main()

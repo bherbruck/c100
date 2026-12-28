@@ -731,7 +731,62 @@ i32 sync(){return 7;}
         at = lib.index("2/0")
         assert (err["pending"], err["origin"], err["trap"], err["start"], err["end"]) == (
             False, "lib", "T0002", at, at+3), err
-    print("Standalone async live passed FIFO, scripted cancellation, isolation and publication checks")
+
+        # A callback can cross suspension and invoke an imported constructor
+        # inside the guest. Only declared root functions have command handles.
+        base = """module app;import lib;
+type Job=async fn()->i32;
+Job choose(bool local){if(local){return answer;}return lib.other;}
+async i32 answer(){
+    async fn()->i32 target=choose(false);
+    await yield_now();
+    return await target();
+}
+i32 sync(){return 42;}
+i32 extra(async fn(i32)->i32 step){return 0;}
+"""
+        src.write_text(base)
+        dep = root / "lib.c100"
+        dep.write_text("module lib;pub async i32 other(){return 41;}")
+        with live_session(cli, "--project", root) as ask:
+            assert ask("call choose true")["handle"] == ask("handle answer")["handle"] == "@2"
+            for cmd in ("call choose false", "handle other", "start @5", "call extra @2", "call extra 2"):
+                assert "handle" not in ask(cmd, False)
+            assert ask("start @2")["pending"]
+            assert ask("poll")["pending"]
+            assert ask("call choose true")["handle"] == "@2"
+            assert ask("call choose false", False)["pending"]
+            assert ask("drain")["value"] == 41
+            # Keep all existing handles when a helper is inserted before
+            # the factory, including an async result chosen after the edit.
+            edited = base.replace("Job choose", "async i32 next(){return 42;} Job choose")
+            edited = edited.replace("return lib.other;", "return next;")
+            src.write_text(edited)
+            assert ask("extend 1")["revision"] == 2
+            assert ask("call @1 true")["handle"] == "@2"
+            assert ask("call @1 false")["handle"] == ask("handle next")["handle"] == "@5"
+            for bad in (edited.replace("return next;", "return sync;"),
+                        edited.replace("async fn()->i32 target", "fn()->i32 target"),
+                        edited.replace("return await target();", "auto t=target();return 0;"),
+                        edited.replace("await yield_now();", "#prove(false);")):
+                src.write_text(bad)
+                assert ask("reload 2", False)["diagnostics"]
+                assert ask("call @1 false")["handle"] == "@5"
+                assert ask("start @2")["generation"] == 2
+                assert ask("drain")["value"] == 42
+
+        # Preconditions apply to the cold indirect call, before a later
+        # statement or suspension can change the first reported trap.
+        src.write_text("""module guarded;
+type Step=async fn(i32 x)->i32 #requires(x>0);
+async i32 worker(i32 x) #requires(x>0){return x;}
+async i32 answer(){Step f=worker;auto t=f(0);#check(false);return await t;}
+""")
+        with live_session(cli, src) as ask:
+            assert ask("start answer")["pending"]
+            trap = ask("drain", False)
+            assert trap["trap"] == "T0004" and not trap["pending"], trap
+    print("Standalone async live passed FIFO, cancellation, callback handles, isolation and publication")
 
 
 def guarded_project(folder, backend):
@@ -1535,14 +1590,22 @@ i32 main(){return adjust(change(39));}
                                text.replace("return 22;", "i32 x=22;i32* p=&x;x=23;return *p;"),
                                text.replace("return 22;", "arena a{arena b{auto p=alloc(a,22);return *p;}}"),
                                text.replace("i32 "+a+"()", "async i32 "+a+"()"),
-                               text+"type Async=async fn()->i32;",
-                               text+"i32 extra(async fn(i32)->i32 step){return 0;}",
+                               text+"type Async=async fn(i32*)->i32;",
+                               text+"i32 extra(async fn(i32*)->i32 step){return 0;}",
                                text.replace("return 22;","return false;"),
                                text.replace("return 22;","return unknown;"),
                                text.replace("return 22;","#prove(false);return 22;")):
                     source.write_text(broken)
                     info = query(f"reload {edits+1}")
                     assert not info["ok"] and info["diagnostics"],info
+                    assert query("call main")["value"] == 42
+                # Both callback declarations check independently, but
+                # neither can be inserted by an ordinary body edit.
+                for added in ("type Async=async fn()->i32;",
+                              "i32 extra(async fn(i32)->i32 step){return 0;}"):
+                    source.write_text(text+added)
+                    refused = query(f"reload {edits+1}")
+                    assert not refused["ok"] and refused["error"] == "incompatible interface", refused
                     assert query("call main")["value"] == 42
                 source.write_text(text.replace("return 22;", "i32[1] xs=[22];return xs[0];"))
                 full = query(f"reload {edits+1}")
