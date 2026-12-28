@@ -1003,10 +1003,10 @@ result or trap releases the worker and leaves the generation available.
 Quit or end of input drops any pending run. In a project only root
 functions can start a run, but imported tasks can participate.
 
-The installed live task commands require interactive interpreted file
-or project sessions. Native live, watchers, named servers and edit
-benchmarks still reject async declarations. Live sessions also exclude
-async callback signatures.
+The installed task commands work in interpreted file and project
+sessions, including [manual named servers](#resume-a-task-from-another-client).
+Native live, watchers and edit benchmarks still reject async declarations.
+Live sessions also exclude async callback signatures.
 
 ### Capture values in a live session
 
@@ -1901,8 +1901,8 @@ reloads with the same base can succeed. Clients can use the live
 `call`, `step` and `handle` commands. State and handles belong to the
 server. The source path and any `--require-cert FUNCTION CERT` pair
 are fixed at launch. Put that pair after `--watch` when using both.
-The live single-module restrictions apply. Named servers accept only
-synchronous declarations.
+The live single-module restrictions apply. Use a manual server for
+[async tasks](#resume-a-task-from-another-client).
 
 With automatic reload, `update` returns the last attempted publication,
 including errors. `status` reports the active revision. The server
@@ -1928,6 +1928,49 @@ one second for the packet after accepting a peer. The client waits up
 to 30 seconds for one reply. Exit 2 means transport or invocation failure.
 Inspect the JSON `ok` field for the command result. A lost reply does
 not roll back an executed command. Check status before retrying.
+
+### Resume a task from another client
+
+Use a manual interpreted session for this example.
+
+```sh
+bin/c100 serve examples/async.c100 --session jobs
+```
+
+In another terminal run each command separately, or share the name
+with another client running under the same user ID.
+
+```sh
+bin/c100 client jobs start answer
+bin/c100 client jobs poll
+bin/c100 client jobs status
+bin/c100 client jobs reload 1
+bin/c100 client jobs drain
+bin/c100 client jobs reload 1
+bin/c100 client jobs stop
+```
+
+The first poll runs the parent until it waits for its children. Status
+shows the pinned generation, function ID, last polled slot, task and
+virtual clock. The first reload returns `busy` and leaves the edit
+unqueued. Drain returns 42 at tick 3. The second reload checks the
+current files and any required lock or certificate. A stale revision
+or a rejected candidate leaves the previous image callable.
+
+The [live task rules](#poll-a-task-in-a-live-interpreter) apply, including
+`start @SLOT` and optional `--input-hex HEX`. One task tree belongs to
+the session. A client can disconnect after sending `start` and another
+client can poll or drain the same tree. Check `status` before retrying a
+lost reply. Calls and steps run independently while the root is pending.
+A competing start returns `busy`. A terminal result, trap or worker
+failure releases the pin. `stop` discards a pending tree and exits.
+
+The server alone accepts client connections. A private Linux socket
+pair lets the server suspend and resume the scheduler worker. That
+worker closes its copies of the public sockets and uses
+`PR_SET_PDEATHSIG` to exit if the server dies. The server reaps the
+worker on completion and checks for unexpected worker exit even when
+no clients are connected. No task survives a server restart.
 
 ### Share a project entry
 
@@ -1970,8 +2013,10 @@ revision, code and step state intact. A watched server monitors the
 including missing imports and the lock. For a dependency edit in a
 locked project, review the new entry lock and replace `main.c100.lock`
 inside the original lock directory. The watcher retries automatically.
-Project servers do not accept certificate requirements, asynchronous
-tasks or background proof jobs.
+A manual interpreted project server can [start a task](#resume-a-task-from-another-client)
+declared in the root module. The synchronous `main` requirement still
+applies. Project servers exclude certificate requirements and background
+proof jobs.
 
 Raw clients use `bin/c100-ir --serve-project NAME 3< ROOT 4< INSTALL`.
 Use `--serve-project-watch` for automatic reloads. Append `-locked` to

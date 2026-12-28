@@ -10354,11 +10354,12 @@ i32 liveIndex() {
     return 0;
 }
 
-// A task root is exclusive to an interactive interpreted session.
-// Watchers and named servers must never consume a command from stdin.
+// Manual interpreted sessions pin one root. A named server remains
+// the only public session endpoint even while the worker is suspended.
 bool liveInteractive() {
-    return !liveNative() && io_lock(23,0,0)==0 &&
-        (!liveProject() || io_lock(39,-1,0)<0);
+    if (liveNative()) { return false; }
+    i32 role=io_lock(23,0,0);
+    return role==1 || (role==0 && (!liveProject() || io_lock(39,-1,0)<0));
 }
 
 // Only an executing child borrows the checker's dead workspace for
@@ -10423,11 +10424,18 @@ void liveRestoreState() {
     set(VM_LOW,262143,liveRead(23));
 }
 
-// The original process waits for this worker. The worker owns the
-// suspended scheduler and is the sole command reader until completion.
-// A nested sync call gets a private fork, never this scheduler's stack.
+// A named scheduler sends only a suspension acknowledgement, then
+// blocks until the server resumes it or closes the private channel.
+// In a terminal the worker itself reads commands until completion.
+// Synchronous calls always run in separate copies of the VM.
 void liveWait(bool initial) {
     if (jobGet(LIVE_DRAIN)!=0) { return; }
+    if (io_lock(23,0,0)==1) {
+        i32 resume=io_lock(12,3,0);
+        if (resume==10) { jobSet(LIVE_DRAIN,1); }
+        else { if (resume!=9) { liveEnd(99); } }
+        return;
+    }
     i32 rev=liveRead(15);
     if (initial) {
         liveSend(14,1);
@@ -10553,6 +10561,11 @@ void liveError(i32 rev,i32 code) {
     if (code == 12) { /* ,"error":"no async run" */ irText3(4198985974691746092,7196162445736146722,9359423776); }
     if (code == 13) { /* ,"error":"invalid input script" */ irText4(4198985974691746092,2362603536578753698,8270804671958628201,73218153); }
     if (code == 8) { /* ,"error":"source unavailable" */ irText4(4198985974691746092,8449200536107612578,7837819601285918958,4453); }
+    if (io_lock(23,0,0)==1 && liveRead(14)==3) {
+        liveMetrics();
+        liveProgress(true);
+        return;
+    }
     /* ,"diagnostics":[] */ irText2(8349598109620834604,52756570135131380);
 }
 
@@ -10597,8 +10610,13 @@ bool liveIdentical() {
 }
 
 void liveStatus(i32 rev) {
-    i32 reused = liveRead(6);
     liveHeader(rev,true);
+    liveMetrics();
+    if (io_lock(23,0,0)==1 && liveRead(14)==3) { liveProgress(true); }
+}
+
+void liveMetrics() {
+    i32 reused = liveRead(6);
     if (liveNative()) {
         i32 emitted = io_get(VM_FRAME,LIVE_EMITTED);
         /* ,"native":true,"native_emitted": */ irText4(2507338751189684524,7051662189324450362,8418273536627291380,15642211060); irNum(emitted);
@@ -11236,7 +11254,9 @@ i32 liveReload(i32 rev) {
 i32 liveExecute(i32 index,i32 cmd) {
     liveSend(4,io_get(VM_FRAME,LIVE_NAMES+index-1));
     liveSend(5,cmd);
-    i32 status = io_lock(12,0,0);
+    i32 launch=0;
+    if (cmd==8 && io_lock(23,0,0)==1) { launch=2; }
+    i32 status = io_lock(12,launch,0);
     if (status == 0) {
         if (jobGet(LIVE_RUNNING)!=0) {
             set(VM_OP,0,jobGet(LIVE_PC));
@@ -11260,6 +11280,15 @@ void liveCall(i32 rev,i32 cmd) {
         return;
     }
     i32 status=liveExecute(index,cmd);
+    if (status==3) {
+        liveSend(14,3);
+        liveStatus(rev);
+        return;
+    }
+    liveAnswer(rev,cmd,status);
+}
+
+void liveAnswer(i32 rev,i32 cmd,i32 status) {
     if (cmd==8 && status==2 && liveRead(0)==0 && liveRead(14)==0) { liveError(rev,13); return; }
     if (status != 1) { liveFailed(rev,status); return; }
     if (cmd==8 && liveRead(14)==2) { return; }
@@ -11301,8 +11330,32 @@ i32 sessionRequest() {
     if (size==7 && vmByte(0)==117 && vmByte(1)==112 && vmByte(2)==100 &&
         vmByte(3)==97 && vmByte(4)==116 && vmByte(5)==101) { return 7; }
     i32 cmd=liveCommand();
-    if (cmd>=8 || cmd==6 || (cmd==4 && size!=7)) { return 0; }
+    if (cmd==6 || (cmd==4 && size!=7) ||
+        (cmd>=9 && liveAfter(0)!=size) || (cmd>=8 && !liveInteractive())) { return 0; }
     return cmd;
+}
+
+// Command 3 is the worker's private acknowledgement. While the
+// scheduler sleeps the server continues to own the revision, peer
+// validation, scalar calls, step state and all response formatting.
+bool sessionPinned(i32 rev,i32 cmd) {
+    if (liveRead(14)!=3) { return false; }
+    // A killed worker can never publish a stale scalar or trap packet.
+    if (io_lock(12,4,0)!=3) {
+        liveSend(14,0);
+        if (cmd==9 || cmd==10) { liveError(rev,7); liveProgress(false); return true; }
+        return false;
+    }
+    if (cmd==8) { liveError(rev,11); return true; }
+    if (cmd!=9 && cmd!=10) { return false; }
+    i32 status=io_lock(12,cmd,0);
+    if (status==3) { liveHeader(rev,true); liveProgress(true); }
+    else {
+        liveSend(14,0);
+        liveAnswer(rev,cmd,status);
+        liveProgress(false);
+    }
+    return true;
 }
 
 void sessionFlush() {
@@ -11568,9 +11621,17 @@ i32 liveSession() {
                 i32 saved=io_lock(29,2,0);
             }
             cmd=sessionRequest();
+            if (cmd==6 || cmd== -1) {
+                if (role==1 && liveRead(14)==3) {
+                    if (cmd==6) { liveStatus(rev); }
+                    i32 reaped=io_lock(12,6,0);
+                } else { if (cmd==6) { liveHeader(rev,true); } }
+                if (cmd== -1) { return 2; }
+                sessionFlush();
+                return 0;
+            }
+            if (role==1 && sessionPinned(rev,cmd)) { sessionFlush(); continue; }
             if (cmd== -2) { continue; }
-            if (cmd== -1) { return 2; }
-            if (cmd==6) { liveHeader(rev,true); sessionFlush(); return 0; }
         } else {
             cmd=liveLine();
             if (cmd==6) { return 0; }
@@ -11586,8 +11647,11 @@ i32 liveSession() {
             if (liveNumber(startArg) != rev || rev >= 2147483647 ||
                 liveAfter(startArg) != io_async(-2,-2)) { liveError(rev,1); }
             else {
-                rev=sessionReload(rev);
-                if (role==3) { i32 saved=io_lock(29,1,0); }
+                if (role==1 && liveRead(14)==3) { liveError(rev,11); }
+                else {
+                    rev=sessionReload(rev);
+                    if (role==3) { i32 saved=io_lock(29,1,0); }
+                }
             }
         }
         if (cmd >= 1 && cmd <= 3) { liveCall(rev,cmd); }
@@ -39894,6 +39958,12 @@ void irLivePart5() {
     //|  store i32 %end, ptr @task_source
     //|  ret i32 0
     //|spawn:
+    //|  %persistent = icmp uge i32 %a, 2
+    //|  br i1 %persistent, label %named_task, label %isolated
+    //|named_task:
+    //|  %exchange = call i32 @session_task(i32 %a)
+    //|  ret i32 %exchange
+    //|isolated:
     //|  %out = call i32 @live_spawn(i32 %a)
     //|  ret i32 %out
     //|stop:
@@ -39926,11 +39996,12 @@ void irLivePart5() {
     //|  %bounded = icmp ult i32 %a, 1024
     //|  br i1 %bounded, label %message, label %bad
     //|message:
-    irBlob(7035576854552077093,7169963638996064544,11135542194273415334,11575361512619025252,8030867477279063652,8347354692898222709,8462131352265253232,8103061413897879668,12133120212957296481,17479889024011183069,10139494810262999969,7549874518192841088);
-    irBlob(7599413635055575649,13018779006327289199,734986699756762328,11778277195042878343,4051043064581816930,7257420476301346570,753400157855022750,13225312210015390343,8701964582658809444,11222796967774701322,11135724686822578826,15595272155118602145);
-    irBlob(4049356405210243491,11135544143794080312,748352240491864932,7381297966768307079,9730647335048938086,7813647011544862051,7311029426059994212,15927662386667228898,11634056352916438691,8419677850993914503,3689636878220419491,7306634594269934640);
-    irBlob(7307010623343474569,7377304963327027374,11124625125912255333,7381267442468217354,7035577657781482342,4122262826464588930,12066113675162225202,8062679649792480251,13967499774534051430,12066113675164308450,14878355384371218186,10293294440231523188);
-    irBlob(7857203170330795274,16100195527541156193,9394970019918819940,8026196332566949937,8319104458121438431,7857262248205838177,45428965941408613,0,0,0,0,0);
+    irBlob(7035576854552077093,7169963638996064544,11135542194273415334,11575361512619025252,8030867477279063652,8347354692898222709,12713810875479712112,11773930556072564193,16262622254606746209,6895694244692611733,10335606567254873460,6895694244683080860);
+    irBlob(13247002435880998260,8315179351716947303,10139410175595885537,13247002557150683520,7249827209000121447,10416474594573518753,13145575622723230572,8462162397260513420,18421010699621042804,10639861324407290062,774445831440206559,11633771383799319152);
+    irBlob(7035595516975775367,8402999503572120194,3617941235822811316,14093600561865175604,12586433539865020792,7033086080693083507,15377715083069734754,11135931876416657070,7105442757216264801,15376001205948517018,3855751587321186661,8036403296643200050);
+    irBlob(15376031730281047654,11135637742319480421,3472700163996230500,18117010859611534386,773462880991291022,7180583758904819335,17615265497271135373,7473568033499543708,3783693991612560485,9730647326509513009,11413449156403290483,780645208653543282);
+    irBlob(8746724286118589383,11275150939778096028,9925216037436884897,3618700035180684442,7171712142435235891,8045350862143582837,13651367485640041580,7180659626756966154,12067262206391317109,15456586419769346404,8620977149133267137,11631787804753290407);
+    irBlob(15615301954315444871,3761121628006753140,11219140532542555914,11197469716773037421,7022083123459037794,10577255,0,0,0,0,0,0);
 }
 
 void irLivePart6() {
@@ -40152,11 +40223,14 @@ void irSession3() {
     //|  %socket = load i64, ptr @session_socket
     //|%role = load i32, ptr @session_role
     //|  %watching = icmp eq i32 %role, 3
-    //|  %ms = select i1 %watching, i64 100, i64 -1
+    //|  %task = load i64, ptr @session_child
+    //|  %pinned = icmp sgt i64 %task, 0
+    //|  %periodic = or i1 %watching, %pinned
+    //|  %ms = select i1 %periodic, i64 100, i64 -1
     //|  %pending = call i1 @packet_ready(i64 %socket, i64 %ms)
     //|br i1 %pending, label %accept, label %idle
     //|idle:
-    //|  br i1 %watching, label %again, label %bad
+    //|  br i1 %periodic, label %again, label %bad
     //|accept:
     //|  %peer = call i64 @live_sys(i64 288, i64 %socket, i64 0, i64 0, i64 526336, i64 0, i64 0)
     //|  %open = icmp sge i64 %peer, 0
@@ -40179,11 +40253,12 @@ void irSession3() {
     //|  store i32 %size, ptr @task_source
     //|  ret i32 %size
     //|drop:
-    irBlob(8327312908982024899,7305901134867166053,11532165173895263344,7738151126740072837,16245439828647666365,773892785793359795,8340260664462242341,13794369939024474981,16818577182450747146,9730646581537895075,13508440208712954733,3287598254294275798);
-    irBlob(13864215336815986679,9970896370609983636,7738151126626630042,8115123313663919549,7305901391285216416,13811144500595881072,11198084847492384673,764031507175139169,8108627175577838534,8348385702253211749,14211170412118569849,3864085995299499891);
-    irBlob(9775341400436717106,8119820148169548018,11214230012280615013,762904283532995445,10418163990199905141,12714635225581052275,17566194347151491294,17470136524499679131,11135862157279852298,13649221282440724601,7309483888233581151,10000146425556606896);
-    irBlob(11224207649515731354,14151826848621949540,15811171300219455393,14210321515013175667,8401141335724156272,7088502903032306720,11468846193186151545,18245834296343803788,13796131442627348392,736398151283535535,7454500155949020039,8319705246312869748);
-    irBlob(7394458377641747041,14408261433314669496,12926628076751778677,12926468866877725541,13740593997769974117,12926280581669676403,8854506822416583790,2336998100138559845,7312405039229341401,8462109078520689854,17616640986332816242,2717020772);
+    irBlob(8327312908982024899,7305901134867166053,11532165173895263344,7738151126740072837,16245439828647666365,773892785793359795,8340260664462242341,13794369939024474981,16818577182450747146,9730646581537895075,7310396106686059892,7236275070727086451);
+    irBlob(8337484998209734410,15529093029656753255,7163367111986802823,7464389533067290505,7892288633465893038,7615710797222506611,11521669782334694511,7464264072658679597,6898788704237688000,7165072529495267978,11436232042493623659,7189604724350689392);
+    irBlob(12324874074021195877,7237119332734968255,11211255419032527721,8390317584989985378,10414223052189501345,3612131488691379052,13649112426011244600,3905521609723977725,7454500411585046781,14400122027668189029,7449406419362357490,17548172230847534689);
+    irBlob(6874020671569040576,12710689222117323637,11220825637939038120,11653171199733822052,8111146483289066119,16031014267704404934,3523276845416280192,7172716303127070632,9947029300129285221,9709882325424432483,2368457419515456656,9844781260185351476);
+    irBlob(15381077902488803033,15645632221373685611,11472979662936680838,8338527442918258233,4002717580732102068,7308620312269699126,15529096164978160564,13225312210012829063,8030954372569931364,13790692157487051885,17470136523112539291,8119974328670577674);
+    irBlob(12961768082119766117,771076287961981791,7196617554720907655,11813234906213936815,6875823953498438369,11807862505994547059,45584044384352993,0,0,0,0,0);
 }
 
 void irSession4() {
@@ -40206,6 +40281,173 @@ void irSession4() {
     irBlob(8327312908982024899,7813897497132233573,8324633960154474617,7310396106686030703,14730908670564229491,16313580334271345513,15164613854389976718,6898788704237688000,7165072529493893235,8386676005326601835,7451636215788003812,15811171300218817902);
     irBlob(8342130101037791603,17413392250966860655,9723821879080136898,16245439828642049312,12928088981171822515,3619872010,0,0,0,0,0,0);
     /* }\n */ irChars(125010000);
+}
+
+// Each manual server owns at most one private SOCK_SEQPACKET pair.
+// The child closes both public descriptors, arms PR_SET_PDEATHSIG,
+// and checks its parent again to cover the interval before prctl.
+// Only four-byte control words pass over the pair. Terminal status
+// follows wait4 just like a single isolated call. The shared mailbox
+// supplies progress and the final result only after those boundaries.
+void irSessionWorker0() {
+    //|@session_child = internal global i64 -1
+    //|@session_channel = internal global i64 -1
+    //|define internal i32 @session_spawn() {
+    //|  %pair = alloca [2 x i32]
+    //|  %ptr = ptrtoint ptr %pair to i64
+    //|  %rc = call i64 @live_sys(i64 53, i64 1, i64 524293, i64 0, i64 %ptr, i64 0, i64 0)
+    //|  %ok = icmp eq i64 %rc, 0
+    //|  br i1 %ok, label %fork, label %bad
+    //|fork:
+    //|  %second = getelementptr i32, ptr %pair, i64 1
+    //|  %left = load i32, ptr %pair
+    //|  %right = load i32, ptr %second
+    //|  %a = zext i32 %left to i64
+    //|  %b = zext i32 %right to i64
+    //|  %server = call i64 @live_sys(i64 39, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0)
+    //|  %pid = call i64 @live_sys(i64 57, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0)
+    //|  %child = icmp eq i64 %pid, 0
+    //|  br i1 %child, label %worker, label %parent
+    //|worker:
+    //|  %guard = call i64 @live_sys(i64 157, i64 1, i64 9, i64 0, i64 0, i64 0, i64 0)
+    //|  %owner = call i64 @live_sys(i64 110, i64 0, i64 0, i64 0, i64 0, i64 0, i64 0)
+    //|  %same = icmp eq i64 %owner, %server
+    //|  %armed = icmp eq i64 %guard, 0
+    //|  %safe = and i1 %same, %armed
+    //|  br i1 %safe, label %detach, label %abort
+    //|abort:
+    //|  call void @exit(i32 99)
+    //|  unreachable
+    //|detach:
+    //|  %listener = load i64, ptr @session_socket
+    //|  %peer = load i64, ptr @session_connection
+    //|  %x = call i64 @live_sys(i64 3, i64 %listener, i64 0, i64 0, i64 0, i64 0, i64 0)
+    //|  %y = call i64 @live_sys(i64 3, i64 %peer, i64 0, i64 0, i64 0, i64 0, i64 0)
+    //|  %z = call i64 @live_sys(i64 3, i64 %a, i64 0, i64 0, i64 0, i64 0, i64 0)
+    //|  store i64 %b, ptr @session_channel
+    //|  ret i32 0
+    //|parent:
+    //|  %unused = call i64 @live_sys(i64 3, i64 %b, i64 0, i64 0, i64 0, i64 0, i64 0)
+    //|  %started = icmp sgt i64 %pid, 0
+    //|  br i1 %started, label %remember, label %release
+    //|remember:
+    //|  store i64 %a, ptr @session_channel
+    //|  store i64 %pid, ptr @session_child
+    //|  ret i32 1
+    //|release:
+    //|  %closed = call i64 @live_sys(i64 3, i64 %a, i64 0, i64 0, i64 0, i64 0, i64 0)
+    //|  br label %bad
+    //|bad:
+    //|  ret i32 -1
+    //|}
+    irBlob(15447263027789132608,11342070438938569833,8304909486062472034,7978080971438256997,10043763185249987213,9324134323112976518,12961768082116742904,2965741813638394719,8244227728808246048,2320174462053223305,9838544974543425144,7593474145161352921);
+    irBlob(7165938436381679730,8320809172800145088,3863861565135855838,9855506780433560626,7165983376447875325,7757281703164893058,11631574519320830619,12001806466918478727,13801271847291543920,7593474307387454566,8388068008568228466,748920978421485282);
+    irBlob(13809009312615981447,7099654911857554534,7451613104826120841,8324634010502329448,15811171300223776432,18246671581532354931,9709949296411475453,2368457419515456656,15458510054813939509,9415743346785414249,8618592728698505175,7965286027234405287);
+    irBlob(9773286642788272756,7822900713624794471,3832880897661170651,12177167391405481783,10414223052340948871,3540073894653451116,8324808245059072049,7959953667726339425,9730783968700378800,13940162226832960961,7306634594283389540,7308604919498717065);
+    irBlob(7022175092757873070,11198418990195762534,12061309449586303585,13166501107990765940,10006879247764365452,13647044587945027782,11571270732451244230,16245439828647666352,773892785793359795,8340251868116906119,7976828627694220133,9709893318006237644);
+    irBlob(2368457419515456656,18280287451076150579,10414222816540412925,3684189082729306988,12163094484672147653,8348385702253197959,18258091187722154873,8340212067749907453,7978080971438256997,9971375121964534413,12858750963986560110,8320809172800145088);
+    irBlob(14699183359464251614,8337399434595108776,14400122006382015591,14946755138325102997,10012862890192384098,7039110419354668909,15447263027789132734,12353567227676290743,15447263027789132734,10013686551099501673,8330924319884826047,8751579760238706866);
+    irBlob(18301891960297807475,764031496611277003,9076773888953784930,10,0,0,0,0,0,0,0,0);
+}
+
+void irSessionWorker1() {
+    //|define internal i32 @session_reap() {
+    //|  %pid = load i64, ptr @session_child
+    //|  %fd = load i64, ptr @session_channel
+    //|  %status = alloca i32
+    //|  %ptr = ptrtoint ptr %status to i64
+    //|  %known = icmp sgt i64 %pid, 0
+    //|  br i1 %known, label %close, label %bad
+    //|close:
+    //|  store i64 -1, ptr @session_child
+    //|  store i64 -1, ptr @session_channel
+    //|  %ignored = call i64 @live_sys(i64 3, i64 %fd, i64 0, i64 0, i64 0, i64 0, i64 0)
+    //|  br label %wait
+    //|wait:
+    //|  %got = call i64 @live_sys(i64 61, i64 %pid, i64 %ptr, i64 0, i64 0, i64 0, i64 0)
+    //|  %retry = icmp eq i64 %got, -4
+    //|  br i1 %retry, label %wait, label %check
+    //|check:
+    //|  %seen = icmp eq i64 %got, %pid
+    //|  br i1 %seen, label %result, label %bad
+    //|result:
+    //|  %code = load i32, ptr %status
+    //|  %ok = icmp eq i32 %code, 0
+    //|  %reported = icmp eq i32 %code, 256
+    //|  %error = select i1 %reported, i32 2, i32 -1
+    //|  %answer = select i1 %ok, i32 1, i32 %error
+    //|  ret i32 %answer
+    //|bad:
+    //|  ret i32 -1
+    //|}
+    irBlob(8327312908982024899,8097905748633285477,12353522256962398504,12961768082119755490,7387885140156470879,16245439828647666276,9730745451557576627,7178046803562314645,15674929722537184865,8319762137422066838,8029473413389539616,8119836640843951735);
+    irBlob(8606218822121652907,7105384384343284590,17411309181627206298,8315179547715510406,748842639874307041,7310395738572228337,10191285138142519667,13863431427018295050,16029289037251252358,14699183366469923616,772474502392101288,8390038463045984631);
+    irBlob(8320809172800145088,14243602238725824734,8756557365752233352,3759804700521115625,7023253090141390602,12237980494953094072,12675838983801381227,14342464463766318951,8419606542522803571,8419606540089713307,12001779386004244385,16857966309134416789);
+    irBlob(9982184055714571171,8026439183715051376,12720146900468269763,8109468680425875314,13991613951883123879,17343493503887865645,16443137212828011661,8338313404861608624,14041556897652977783,176027437,0,0);
+}
+
+void irSessionWorker2() {
+    //|define internal i32 @session_task(i32 %op) {
+    //|  %word = alloca i32
+    //|  store i32 %op, ptr %word
+    //|  %address = ptrtoint ptr %word to i64
+    //|  %worker = icmp eq i32 %op, 3
+    //|  %channel = load i64, ptr @session_channel
+    //|  %fresh = icmp slt i64 %channel, 0
+    //|  %launch = icmp eq i32 %op, 2
+    //|  %correct = icmp eq i1 %fresh, %launch
+    //|  br i1 %correct, label %route, label %bad
+    //|route:
+    //|  switch i32 %op, label %bad [i32 2, label %launching i32 3, label %signal i32 4, label %probe i32 6, label %finish i32 9, label %signal i32 10, label %signal]
+    //|launching:
+    //|  %start = call i32 @session_spawn()
+    //|  %parent = icmp eq i32 %start, 1
+    //|  br i1 %parent, label %opening, label %return
+    //|return:
+    //|  ret i32 %start
+    //|opening:
+    //|  %new = load i64, ptr @session_channel
+    //|  br label %receive
+    //|probe:
+    //|  %closed = call i1 @packet_ready(i64 %channel, i64 0)
+    //|  br i1 %closed, label %finish, label %pending
+    //|signal:
+    //|  %sent = call i1 @packet_send(i64 %channel, ptr %word, i32 4)
+    //|  br i1 %sent, label %receive, label %ended
+    //|receive:
+    //|  %fd = phi i64 [%new, %opening], [%channel, %signal], [%fd, %receive]
+    //|  %count = call i64 @live_sys(i64 45, i64 %fd, i64 %address, i64 4, i64 32, i64 0, i64 0)
+    //|  %retry = icmp eq i64 %count, -4
+    //|  br i1 %retry, label %receive, label %inspect
+    //|inspect:
+    //|  %complete = icmp eq i64 %count, 4
+    //|  br i1 %complete, label %read, label %ended
+    //|read:
+    //|  %message = load i32, ptr %word
+    //|  %ack = icmp eq i32 %message, 3
+    //|  br i1 %worker, label %resume, label %paused
+    //|resume:
+    //|  ret i32 %message
+    //|paused:
+    //|  br i1 %ack, label %pending, label %finish
+    //|pending:
+    //|  ret i32 3
+    //|ended:
+    //|  br i1 %worker, label %bad, label %finish
+    //|finish:
+    //|  %status = call i32 @session_reap()
+    //|  ret i32 %status
+    //|bad:
+    //|  ret i32 -1
+    //|}
+    irBlob(8327312908982024899,7770244686486270821,755232727048948918,7178046803313915783,8621845322584985185,8325577476001129639,9280076698417138035,9730738211996870519,9435784393377163127,16324825960145160755,6896103340173934214,9972806904250808278);
+    irBlob(15469711254187436147,16109243751805578935,9730645482885343702,7394604324284442467,781057393594758026,8258322312590746567,8217550218399085935,13292219903116080495,7632082266846569430,10869120558582341772,10047082037379318375,14007710448252302530);
+    irBlob(4162003850552318774,3472770691787907483,10307153550624940443,13949204548147402463,16245439827876429940,2913397269337431987,16822192048754952104,8126736192290002339,10853941851450149473,14990915747538049895,13949235593141449333,9773206563013659252);
+    irBlob(7310396106686817646,10191285138142519667,14151826851007346954,7171878388426065930,14299087785463804829,9285993186337996139,7189900922324957142,7526475927341134749,16215887303931883675,13894294826759450215,8313571707737641108,10191285138698953888);
+    irBlob(12120525993083893670,14151826851052549063,7305834799072321691,7525666041645998532,12571628408584963689,2691888539965497586,7955575406586673110,12566281170905619851,7171712329454019466,15811171300219871087,14210321515013175667,8319145101381428326);
+    irBlob(9982132906029429919,8421572302149876101,8756557637966114178,8329015828685228699,11658817177096211568,12675834973139198855,14342333698225958755,11135884126159466339,11644771565067083931,7306916068917079431,9730700615317098210,8319104458259262406);
+    irBlob(8630878427226138465,7887337361564003239,770805434216913765,11807771255035491210,8139244094811759981,7766114104744572257,18058141026503127195,10836963006431654761,7250806617495413095,11218585038793187762,749976236970449506,13516858983934290426);
+    irBlob(8315179351716950901,12117058361675985889,7064585914979558365,756032088383005082,0,0,0,0,0,0,0,0);
 }
 
 void irSessionStat() {
@@ -40289,6 +40531,9 @@ void irStream6() {
     irSession2();
     irSession3();
     irSession4();
+    irSessionWorker0();
+    irSessionWorker1();
+    irSessionWorker2();
 
     irLivePart0();
     irLivePart1();

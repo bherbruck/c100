@@ -1057,6 +1057,190 @@ def guarded_live(folder):
     print("Guarded live reload passed stale, truncated, missing and redirected evidence checks")
 
 
+def named_async(folder):
+    """Pin a scheduler across independently connected named-session clients."""
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
+    import signal
+    import socket
+    import struct
+    import time
+    import uuid
+
+    cli = folder / "bin/c100"
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    offline = dict(PATH="", C100_LLC="/missing", C100_LD="/missing")
+    name = "async-" + uuid.uuid4().hex
+    address = b"\0c100.vm1." + struct.pack("<I", os.geteuid()) + name.encode()
+
+    def request(*args):
+        out = subprocess.run([cli, "client", name, *args], env=offline, capture_output=True, timeout=8)
+        assert out.returncode == 0 and not out.stderr, (args, out)
+        return json.loads(out.stdout)
+
+    def abandon(packet):
+        # A client that sends a whole command need not wait for its reply.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as peer:
+            peer.settimeout(5)
+            peer.connect(address)
+            peer.sendall(packet)
+
+    def children(proc):
+        links = Path(f"/proc/{proc.pid}/task/{proc.pid}/children")
+        if links.exists():
+            return [int(pid) for pid in links.read_bytes().split()]
+        # The per-task children file requires CONFIG_CHECKPOINT_RESTORE.
+        result = []
+        for stat in Path("/proc").glob("[0-9]*/stat"):
+            try:
+                ppid = stat.read_bytes().rsplit(b")", 1)[1].split()[1]
+            except (PermissionError, ProcessLookupError, FileNotFoundError):
+                continue
+            if int(ppid) == proc.pid:
+                result.append(int(stat.parent.name))
+        return result
+
+    def fds(proc):
+        return len(os.listdir(f"/proc/{proc.pid}/fd"))
+
+    @contextmanager
+    def serve(*options):
+        with subprocess.Popen([cli, "serve", *options], env=offline, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                initial = json.loads(proc.stdout.readline())
+                assert initial["ok"] and initial["revision"] == 1, initial
+                yield proc
+                assert request("stop")["ok"]
+                assert proc.wait(timeout=5) == 0 and not proc.stdout.read() and not proc.stderr.read()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        gone = subprocess.run([cli, "client", name, "status"], env=offline,
+                              capture_output=True, timeout=5)
+        assert gone.returncode == 2 and not gone.stdout
+
+    with tempfile.TemporaryDirectory(dir=folder) as tmp:
+        root = Path(tmp)
+        src = root / "main.c100"
+        data = (examples / "async.c100").read_text() + """
+i32 tick(i32 n){return n+1;}
+i32 bad(i32 n){return n/0;}
+""" + (examples / "cancel.c100").read_text().split(";", 1)[1]
+        src.write_text(data)
+        args = [src, "--session", name]
+        # Automatic publication must remain outside this profile.
+        watched = subprocess.run([cli, "serve", *args, "--watch"], env=offline,
+                                 capture_output=True, timeout=5)
+        assert watched.returncode == 1 and json.loads(watched.stdout)["diagnostics"][0]["code"] == "E0700"
+        with serve(*args) as proc:
+            initial = fds(proc)
+            assert not children(proc)
+            handle = request("handle", "answer")["handle"]
+            assert request("step", "tick")["value"] == 1
+            for bad in (("start", "identity"), ("start", "tick"), ("call", handle),
+                        ("start", "race", "--input-hex", "001x"), ("poll",), ("drain",)):
+                assert not request(*bad)["ok"] and not children(proc)
+            abandon(b"start\0answer\0")
+            pending = request("status")
+            assert pending["pending"] and pending["task"] == 0 and pending["generation"] == 1
+            worker, = children(proc)
+            assert fds(proc) == initial + 1
+            first = request("poll")
+            assert first["task"] == 1 and first["slot"] == int(handle[1:])
+            edited = data.replace("a + b;", "a + b + 1;")
+            src.write_text(edited)
+            assert request("reload", "0")["error"] == "stale revision"
+            for cmd in (("reload", "1"), ("start", handle), ("reload", "1")):
+                busy = request(*cmd)
+                assert busy["error"] == "busy" and busy["generation"] == busy["revision"] == 1
+            for cmd in (("poll", "x"), ("drain", "x"), ("stop", "x"), ("quit",)):
+                assert not request(*cmd)["ok"]
+            abandon(b"drain\0\0")
+            assert request("step", "tick")["value"] == 2
+            assert request("step", "bad")["trap"] == "T0002"
+            assert request("call", "tick", "41")["value"] == 42
+            assert children(proc) == [worker] and request("status")["task"] == 1
+            # Two clients race the final dispatch. Only one receives a value.
+            with ThreadPoolExecutor(2) as pool:
+                results = list(pool.map(lambda _: request("drain"), range(2)))
+            done, = [r for r in results if r["ok"]]
+            refused, = [r for r in results if not r["ok"]]
+            assert done["value"] == 42 and done["clock"] == 3 and not done["pending"]
+            assert refused["error"] == "no async run" and not children(proc)
+            assert request("reload", "1")["revision"] == 2
+            assert request("step", "tick")["value"] == 3
+            src.write_text(edited.replace("i32 tick", "async i32 tick"))
+            assert not request("reload", "2")["ok"]
+            assert request("start", handle)["generation"] == 2
+            assert request("drain")["value"] == 43
+            trap = edited.replace("a + b + 1", "a / 0")
+            src.write_text(trap)
+            assert request("reload", "2")["revision"] == 3
+            assert request("start", handle)["pending"]
+            fault = request("drain")
+            at = trap.index("a / 0")
+            assert (fault["trap"], fault["pending"], fault["start"], fault["end"]) == (
+                "T0002", False, at, at + 5)
+            assert request("start", "race", "--input-hex", "00ff")["pending"]
+            abandon(b"poll\0")
+            assert request("status")["task"] == 1
+            assert request("drain")["value"] == 0
+            assert request("start", "race", "--input-hex", "FF")["pending"]
+            abandon(b"drain\0")
+            assert not request("status").get("pending")
+            assert fds(proc) == initial and not children(proc)
+            # Worker loss releases the pin without publishing stale mailbox
+            # contents. Even with no clients the server must reap the child.
+            assert request("start", handle)["pending"]
+            worker, = children(proc)
+            os.kill(worker, signal.SIGKILL)
+            deadline = time.monotonic() + 5
+            while children(proc) and time.monotonic() < deadline:
+                time.sleep(.02)
+            assert not children(proc) and fds(proc) == initial
+            assert not request("status").get("pending")
+            assert request("step", "tick")["value"] == 4
+            assert request("start", handle)["pending"]
+            assert request("poll")["pending"]
+            stopped, = children(proc)
+        assert not Path(f"/proc/{stopped}").exists()
+
+        # Only a project root can start a task. A changed dependency must
+        # satisfy the original pin before the checked image can be replaced.
+        src.write_text("module app;import lib;async i32 root(){return await lib.run();}"
+                       "i32 main(){return 0;}")
+        lib = root / "lib.c100"
+        lib.write_text("module lib;pub async i32 run(){await yield_now();return 42;}")
+        pins = root / "pins"
+        subprocess.run([cli, "lock", "--project", root, "--entry", "-o", pins],
+                       check=True, timeout=8)
+        with serve("--project", root, "--session", name, "--locked", pins):
+            assert not request("start", "run")["ok"]
+            assert request("start", "root")["pending"]
+            lib.write_text(lib.read_text().replace("42", "43"))
+            assert request("reload", "1")["error"] == "busy"
+            assert request("drain")["value"] == 42
+            rejected = request("reload", "1")
+            assert not rejected["ok"] and rejected["diagnostics"][0]["code"] == "E0304"
+            assert request("start", "root")["generation"] == 1
+            assert request("drain")["value"] == 42
+
+        src.write_text((examples / "midpoint.c100").read_text() +
+                       "async u32 guarded(){await yield_now();return midpoint(40,44);}")
+        proof = root / "proof"
+        subprocess.run([cli, "prove", src, "--certify", "midpoint", "-o", proof], check=True, timeout=8)
+        with serve(*args, "--require-cert", "midpoint", proof):
+            assert request("start", "guarded")["pending"]
+            proof.write_bytes(proof.read_bytes()[:-1])
+            assert request("reload", "1")["error"] == "busy"
+            assert request("drain")["value"] == 42
+            assert not request("reload", "1")["ok"]
+            assert request("start", "guarded")["generation"] == 1
+            assert request("drain")["value"] == 42
+    print("Named async sessions passed peer handoff, pinning, rollback and worker cleanup")
+
+
 def shared_sessions(folder):
     """Serve one fixed source, even when multiple clients race to publish."""
     from concurrent.futures import ThreadPoolExecutor
@@ -1193,3 +1377,4 @@ def shared_sessions(folder):
                      [*server[:-1],"bad/name"],[*server[:-1],"bad name"]):
             assert subprocess.run(args,env=env,capture_output=True,timeout=4).returncode==2
     print("Standalone shared sessions passed race, rollback, reuse, peer framing and proof checks")
+    named_async(folder)
