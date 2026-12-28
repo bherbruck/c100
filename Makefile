@@ -99,6 +99,7 @@ test: all
 	python3 tools/test_project_format.py $(TEST_CC)
 	python3 tools/test_project_doc.py $(TEST_CC)
 	python3 tools/test_project_coverage.py $(TEST_CC)
+	python3 tools/test_project_prove.py $(TEST_CC)
 	python3 tools/test_project_entry.py $(TEST_CC)
 	python3 tools/test_project_watch.py $(TEST_CC)
 	python3 tools/test_project_session.py $(TEST_CC)

@@ -362,6 +362,7 @@ static int usage(FILE *stream) {
           "       c100 build FILE --c-api -o NEWDIR [--export NAME]... [--opt 0|2]\n"
           "       c100 build FILE -o PATH [--locked PATH] [--require-cert FUNCTION[@RULE] ARTIFACT]... [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n", stream);
     fputs("       c100 prove FILE --certificate-coverage --json [--strict]\n"
+          "       c100 prove --project DIR --entry [--locked LOCKDIR] [--strict] [--timeout MS] [--json]\n"
           "       c100 prove --project DIR --certificate-coverage --json [--locked LOCKDIR]\n"
           "       c100 prove FILE --certify FUNCTION -o ARTIFACT [--proof-cache DIR] [--strict] [--json]\n"
           "       c100 replay-proof FILE FUNCTION ARTIFACT [--json]\n"
@@ -418,6 +419,48 @@ bool add_requirement(Context *c, RequiredProofs *set, const char *function, cons
     return true;
 }
 
+/* A project proof must name its entry. The C100 planner resolves the
+ * entry and lock, exactly as for check and build. Hold even text output
+ * until the project snapshot is revalidated. */
+static int prove_entry(Context *c, Context *inputs, int argc, char **argv) {
+    Options o={.opt="0",.executable=true,.timeout=-1};
+    const char *locks=NULL;
+    if (!*argv[3]) return usage(stderr);
+    for (int i=5;i<argc;++i) {
+        if (EQS(argv[i],"--json") && !o.json) o.json=true;
+        else if (EQS(argv[i],"--strict") && !o.strict) o.strict=true;
+        else if (EQS(argv[i],"--locked") && !locks && i+1<argc && *argv[i+1])
+            locks=argv[++i];
+        else if (EQS(argv[i],"--timeout") && o.timeout==-1 && i+1<argc) {
+            char *end;
+            errno=0;
+            o.timeout=strtol(argv[++i],&end,10);
+            if (errno || *end || !*argv[i] || o.timeout<0) return usage(stderr);
+        } else return usage(stderr);
+    }
+    int status=project_entry(c,inputs,&o,argv[3],locks);
+    if (status) {
+        if (status==2) c->failed=true;
+        print_diagnostics(c,o.json);
+        return status;
+    }
+    char *text=NULL;
+    size_t bytes=0;
+    FILE *out=open_memstream(&text,&bytes);
+    if (!out) { perror("c100: proof report"); return 2; }
+    Program *p=compile_candidate(c,&o,out,true,NULL);
+    int failed=ferror(out);
+    if (fclose(out) || failed || c->failed ||
+        !(p ? project_entry_current(c,&o) : project_rejection_current(c,&o))) {
+        c->failed=true;
+        c->json_fields=NULL;
+        fputs("c100: could not publish a current project proof report\n",stderr);
+    } else if (bytes && fwrite(text,1,bytes,stdout)!=bytes) c->failed=true;
+    free(text);
+    print_diagnostics(c,o.json);
+    return c->failed || ferror(stdout) ? 2 : c->errors ? 1 : 0;
+}
+
 static int driver(Context *c, Context *inputs, int argc, char **argv) {
     if (argc < 2) return usage(stderr);
     const char *cmd = argv[1];
@@ -425,6 +468,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
     if (EQS(cmd,"bench")) return bench_tool(c,argc,argv);
     if (EQS(cmd,"--version")) { puts("c100 " C100_VERSION " (stage 0, " C100_TARGET ")"); return 0; }
     if (EQS(cmd,"prove") && argc>=3 && EQS(argv[2],"--project")) {
+        if (argc>=5 && EQS(argv[4],"--entry")) return prove_entry(c,inputs,argc,argv);
         if (argc<6 || !*argv[3]) return usage(stderr);
         bool scan=false, json=false;
         char *locks=NULL;

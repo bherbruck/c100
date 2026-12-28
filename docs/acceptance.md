@@ -196,6 +196,31 @@ and no completed summary. For a single root's JSON diagnostics use
 Run `python3 tools/test_project_check.py build/c100` to exercise the
 offline install, exact diagnostics, lock handling and discovery guards.
 
+## Proving the project entry
+
+```sh
+PATH='' build/c100 prove --project examples/project --entry --json
+PATH='' build/c100 prove --project examples/project --entry --locked build/demo-pins --json
+```
+
+Use the entry lock directory from the [project build](#checking-building-and-running-a-project-entry).
+Place `--entry` immediately after the directory. The C100 planner selects
+`main.c100` and resolves the same imports as `check --project DIR --entry`.
+The root needs a valid executable entry. The verifier analyzes the reachable
+modules without running the program, hooks or unrelated test files.
+
+Use `--strict` to reject remaining unknown proof obligations and
+`--timeout MS` to limit verifier time. A zero budget exercises the
+timeout path. The text summary and JSON [inventory](proof-inventory.md)
+use the same verifier as a single-file proof. The driver rechecks the
+source snapshot and lock before publishing a successful report.
+A stale snapshot fails with status 2. A mismatch against an existing lock
+is a rejected input and returns status 1.
+
+The project entry report covers symbolic obligations. The command below
+scans the project test roots for independent certificate support.
+Use the single-file interface to issue an individual proof artifact.
+
 ## Project certificate coverage
 
 Use the stage-zero driver to inventory replayable claims for all named
