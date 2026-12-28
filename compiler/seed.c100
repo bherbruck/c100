@@ -3263,7 +3263,8 @@ i32 tree(i32 min) {
 }
 
 // A thunk is emitted once per borrow site, after the source functions
-// have all been defined. It adds no C100 frame, effects or guards.
+// have all been defined. Only a thin binding requires a checked adapter
+// frame. A concrete closure already has its own environment.
 void adapterHeader(i32 t) {
     i32 s = -valueType(t);
     typeName(io_get(SYMBOL, s)); put(98); num(t); put(40);
@@ -3340,10 +3341,21 @@ void adapters() {
             continue;
         }
         i32 s = -valueType(io_get(LEFT, t));
+        i32 cap = firstCapture(s);
+        bool thin = cap == 0;
+        i32 base = reg(SOURCE_BASE);
+        save(SOURCE_BASE,io_get(PUBLIC,t));
+        if (irMode() && thin) { irThinAdapter(t); }
         adapterHeader(t);
         put(123);
-        if (io_get(SYMBOL, s) != VOID) { /* return  */ chars(114101116); chars(117114110); put(32); }
-        i32 cap = firstCapture(s);
+        i32 ty = io_get(SYMBOL,s);
+        if (thin) {
+            /* p( */ chars(112040000);
+            position(start(t)); put(44); position(finish(t)); put(41); line();
+            if (ty != VOID) { typeName(ty); put(121); put(61); }
+        } else {
+            if (ty != VOID) { /* return  */ chars(114101116); chars(117114110); put(32); }
+        }
         if (cap == 0) {
             put(40); contextField(-s, 0, 0); put(41);
         } else { functionName(s); }
@@ -3365,7 +3377,13 @@ void adapters() {
             variable(i);
             i = i + 1;
         }
-        put(41); line(); put(125); put(10);
+        put(41); line();
+        if (thin) {
+            /* q(); */ chars(113040041); line();
+            if (ty != VOID) { /* return y */ chars(114101116); chars(117114110); chars(32121000); line(); }
+        }
+        save(SOURCE_BASE,base);
+        put(125); put(10);
         t = io_get(RIGHT, t);
     }
 }
@@ -3425,6 +3443,8 @@ i32 borrowValue(i32 t) {
     save(TEMP, reg(TEMP) + slots);
     i32 dest = newTemp(valueType(t));
     put(98); num(t); line();
+    // Emit the delayed adapter guard in the borrow site's module.
+    set(PUBLIC, t, reg(SOURCE_BASE));
     set(RIGHT, t, reg(ADAPTERS));
     save(ADAPTERS, t);
     return dest;
@@ -10056,6 +10076,14 @@ void irProfile(i32 first) {
     i32 i = first;
     while (kind(i) != 0) {
         i32 k = kind(i);
+        // '&' is only admitted inside an explicit capture list.
+        if (k == FN && kind(i+1) == 91) {
+            i = i+2;
+            while (kind(i) == 38 || kind(i) == ID || kind(i) == 44) { i = i+1; }
+            if (kind(i) != 93) { reject(700,i); }
+            i = i+1;
+            continue;
+        }
         bool sliceAlias = k == TYPE && kind(i+1) == ID && kind(i+2) == 61 &&
                           sliceKeyword(kind(i+3)) && kind(i+4) == 60 &&
                           (kind(i+5) == BOOL || kind(i+5) == ID || numberType(kind(i+5))) && kind(i+6) == 62 && kind(i+7) == 59;
@@ -10067,8 +10095,8 @@ void irProfile(i32 first) {
                           kind(i+3) == ID && (kind(i+4) == 59 ||
                           (kind(i+4) == 91 && kind(i+5) == INT && kind(i+6) == 93));
         if (!(k == 91 || k == 93 || fixedAlias || namedAlias || k == APPLY || k == ID || k == INT || k == MODULE || k == IMPORT || k == BOOL || numberType(k) || k == DECIMAL ||
-            k == EFFECTS || k == ENUM || (k == TYPE && i+3 < reg(LEX_NEXT) && (kind(i+3) == FN || tagSpelling(i+3))) || k == 45062 ||
-            (k == FN && i > 3 && kind(i-3) == TYPE && kind(i-1) == 61) ||
+            k == EFFECTS || k == ENUM || (k == TYPE && i+3 < reg(LEX_NEXT) && (kind(i+3) == FN || tagSpelling(i+3) || refWord(i+3))) || k == 45062 ||
+            k == FN ||
             k == RETURN || k == IF || k == ELSE || k == TRUE || k == FALSE || k == CHECK ||
             k == AUTO || k == CONST || k == VOID || k == PUB || k == REQUIRES || k == ENSURES ||
             k == STRUCT || k == 58 || k == ARM_ARROW || k == 63 ||
@@ -10098,6 +10126,7 @@ void irType(i32 k) {
     if (floatType(k)) { irWidth(floatWidth(k)); return; }
     if (enumType(k)) { /* i32 */ irChars(105051050); return; }
     if (irThin(k)) { /* ptr */ irChars(112116114); return; }
+    if (closure(k) || callbackRef(k)) { /* { ptr, ptr } */ irChars(123032112); irChars(116114044); irChars(32112116); irChars(114032125); return; }
     if (irAggregate(k)) { i32 size = irCells(k); /* ptr */ irChars(112116114); return; }
     if (sliceType(k)) { i32 ty = irSliceItem(k); /* { ptr, i64 } */ irChars(123032112); irChars(116114044); irChars(32105054); irChars(52032125); return; }
     if (k == VOID) { /* void */ irChars(118111105); irChars(100000000); return; }
@@ -10977,13 +11006,141 @@ void irFunction(i32 s) {
     } else { irByte(102); irNum(s); }
 }
 
+// A concrete closure and a borrowed callback share the same code and
+// context pair. The code takes the context after the optional result
+// pointer. Every borrow is synchronous, including forwarded callbacks.
+i32 irCallback(i32 s, i32 env, i32 site) {
+    i32 head = irFresh();
+    irDef(head); /* insertvalue { ptr, ptr } poison, ptr  */ irChars(105110115); irChars(101114116); irChars(118097108); irChars(117101032); irChars(123032112); irChars(116114044); irChars(32112116); irChars(114032125); irChars(32112111); irChars(105115111); irChars(110044032); irChars(112116114); irChars(32000000);
+    if (site == 0) { irFunction(s); }
+    else { /* @adapt */ irChars(64097100); irChars(97112116); irNum(site); }
+    /* , 0\n */ irChars(44032048); irChars(10000000);
+    i32 pair = irFresh();
+    irDef(pair); /* insertvalue { ptr, ptr }  */ irChars(105110115); irChars(101114116); irChars(118097108); irChars(117101032); irChars(123032112); irChars(116114044); irChars(32112116); irChars(114032125); irChars(32000000); irRef(head); /* , ptr  */ irChars(44032112); irChars(116114032); irRef(env); /* , 1\n */ irChars(44032049); irChars(10000000);
+    return pair;
+}
+
+i32 irCallbackPart(i32 pair, i32 index) {
+    i32 v = irFresh();
+    irDef(v); /* extractvalue { ptr, ptr }  */ irChars(101120116); irChars(114097099); irChars(116118097); irChars(108117101); irChars(32123032); irChars(112116114); irChars(44032112); irChars(116114032); irChars(125032000); irRef(pair); /* ,  */ irChars(44032000); irNum(index); irByte(10);
+    return v;
+}
+
+// Each capture occupies the cells already charged by bindCaptures.
+// Shared entries hold the original address. A copied slice retains its
+// two-word descriptor, with the same checked loan as its source.
+i32 irCaptureCells(i32 cap) {
+    i32 ty = valueType(cap);
+    if (pointer(ty) || handle(ty) || mutableSlice(ty) || callbackRef(ty) || closure(ty)) { reject(700,cap); }
+    if (kind(cap-1) == 38) { return 1; }
+    if (sliceType(ty)) { return 2; }
+    return tagCells(ty);
+}
+
+i32 irClosure(i32 s) {
+    i32 env = irFresh();
+    irDef(env); /* alloca i64, i64  */ irChars(97108108); irChars(111099097); irChars(32105054); irChars(52044032); irChars(105054052); irChars(32000000); irNum(io_get(SYMBOL,s+1)); irByte(10);
+    i32 offset = 0;
+    i32 cap = firstCapture(s);
+    while (cap != 0) {
+        i32 ty = valueType(cap);
+        i32 source = io_get(LEFT,cap);
+        i32 dst = irOffset(env,offset);
+        if (kind(cap-1) == 38) {
+            /* store ptr %v */ irChars(115116111); irChars(114101032); irChars(112116114); irChars(32037118); irNum(source); /* , ptr  */ irChars(44032112); irChars(116114032); irRef(dst); irByte(10);
+        } else {
+            if (irAggregate(ty)) { irCopy(dst,irBufferAddress(source),ty); }
+            else {
+                i32 value = irFresh();
+                irDef(value); /* load  */ irChars(108111097); irChars(100032000); irType(ty); irSlot(source);
+                /* store  */ irChars(115116111); irChars(114101032); irValue(ty,value); /* , ptr  */ irChars(44032112); irChars(116114032); irRef(dst); irByte(10);
+            }
+        }
+        offset = offset + irCaptureCells(cap);
+        cap = nextCapture(cap);
+    }
+    if (offset > io_get(SYMBOL,s+1)) { reject(700,s); }
+    return irCallback(s,env,0);
+}
+
+// Lifted bodies see immutable capture bindings. The checker rejects
+// mutation, rebinding and any escape past the environment's scope.
+void irBindCaptures(i32 s) {
+    i32 offset = 0;
+    i32 cap = firstCapture(s);
+    while (cap != 0) {
+        bool shared = kind(cap-1) == 38;
+        i32 field = 0;
+        if (shared) { field = irFresh(); irDef(field); }
+        else { /* %v */ irChars(37118000); irNum(cap); /*  =  */ irChars(32061032); }
+        /* getelementptr i64, ptr %env, i64  */ irChars(103101116); irChars(101108101); irChars(109101110); irChars(116112116); irChars(114032105); irChars(54052044); irChars(32112116); irChars(114032037); irChars(101110118); irChars(44032105); irChars(54052032); irNum(offset); irByte(10);
+        if (shared) {
+            /* %v */ irChars(37118000); irNum(cap); /*  = load ptr, ptr  */ irChars(32061032); irChars(108111097); irChars(100032112); irChars(116114044); irChars(32112116); irChars(114032000); irRef(field); irByte(10);
+        }
+        offset = offset + irCaptureCells(cap);
+        cap = nextCapture(cap);
+    }
+}
+
+i32 irBorrow(i32 t) {
+    i32 a = io_get(LEFT,t);
+    i32 name = io_get(LEFT,a);
+    if (closure(valueType(a))) {
+        i32 pair = irFresh();
+        irDef(pair); /* load { ptr, ptr } */ irChars(108111097); irChars(100032123); irChars(32112116); irChars(114044032); irChars(112116114); irChars(32125000); irSlot(name);
+        return pair;
+    }
+    // A thin source has no hidden parameter. Its adapter receives the
+    // address of the binding so reusing the signature needs no casts.
+    return irCallback(0,irBufferAddress(name),t);
+}
+
+void irAdapterArgs(i32 s) {
+    i32 p = firstType(s);
+    i32 i = 0;
+    while (i < io_get(ARITY,s)) {
+        /* ,  */ irChars(44032000); irType(namedType(p)); /*  %arg */ irChars(32037097); irChars(114103000); irNum(i);
+        p = nextType(p);
+        i = i+1;
+    }
+}
+
+// A thin adapter consumes one checked frame at the borrow site, just
+// like the interpreter. The original function runs its own contracts.
+void irThinAdapter(i32 t) {
+    i32 s = -valueType(t);
+    i32 ty = io_get(SYMBOL,s);
+    bool aggregateReturn = irAggregate(ty);
+    if (aggregateReturn) { ty = VOID; }
+    /* define internal  */ irChars(100101102); irChars(105110101); irChars(32105110); irChars(116101114); irChars(110097108); irChars(32000000); irType(ty); /*  @adapt */ irChars(32064097); irChars(100097112); irChars(116000000); irNum(t); /* (i32 %depth */ irChars(40105051); irChars(50032037); irChars(100101112); irChars(116104000);
+    if (aggregateReturn) { /* , ptr %out */ irChars(44032112); irChars(116114032); irChars(37111117); irChars(116000000); }
+    /* , ptr %env */ irChars(44032112); irChars(116114032); irChars(37101110); irChars(118000000); irAdapterArgs(s);
+    /* ) {\nentry:\n%next = add i32 %depth, 1\n */ irChars(41032123); irChars(10101110); irChars(116114121); irChars(58010037); irChars(110101120); irChars(116032061); irChars(32097100); irChars(100032105); irChars(51050032); irChars(37100101); irChars(112116104); irChars(44032049); irChars(10000000);
+    i32 ok = irFresh();
+    irDef(ok); /* icmp ule i32 %next, 512\n */ irChars(105099109); irChars(112032117); irChars(108101032); irChars(105051050); irChars(32037110); irChars(101120116); irChars(44032053); irChars(49050010);
+    irGuard(ok,11,start(t),finish(t));
+    /* %code = load ptr, ptr %env\n */ irChars(37099111); irChars(100101032); irChars(61032108); irChars(111097100); irChars(32112116); irChars(114044032); irChars(112116114); irChars(32037101); irChars(110118010);
+    if (ty != VOID) { /* %answer =  */ irChars(37097110); irChars(115119101); irChars(114032061); irChars(32000000); }
+    /* call  */ irChars(99097108); irChars(108032000); irType(ty); /*  %code(i32 %next */ irChars(32037099); irChars(111100101); irChars(40105051); irChars(50032037); irChars(110101120); irChars(116000000);
+    if (aggregateReturn) { /* , ptr %out */ irChars(44032112); irChars(116114032); irChars(37111117); irChars(116000000); }
+    irAdapterArgs(s); /* )\nret  */ irChars(41010114); irChars(101116032); irType(ty);
+    if (ty != VOID) { /*  %answer */ irChars(32037097); irChars(110115119); irChars(101114000); }
+    /* \n}\n */ irChars(10125010);
+}
+
 i32 irCall(i32 t, i32 depth) {
     i32 callee = io_get(LEFT,t);
-    // A checked thin function has one code pointer and no environment.
     // Evaluate a computed callee once, before its arguments.
     i32 code = 0;
-    if (!directName(callee)) { code = irExpr(callee,depth+1); }
+    i32 env = 0;
     i32 s = -valueType(callee);
+    if (closure(-s) || callbackRef(-s)) {
+        i32 pair = irExpr(callee,depth+1);
+        code = irCallbackPart(pair,0);
+        env = irCallbackPart(pair,1);
+    } else {
+        if (!directName(callee)) { code = irExpr(callee,depth+1); }
+    }
     i32 p = io_get(RIGHT,t);
     while (p != 0) {
         set(NATIVE_NAMES,p,irOwned(p,depth+1));
@@ -10998,6 +11155,7 @@ i32 irCall(i32 t, i32 depth) {
     else { irByte(32); irRef(code); }
     /* (i32 %next */ irChars(40105051); irChars(50032037); irChars(110101120); irChars(116000000);
     if (irAggregate(valueType(t))) { /* , ptr  */ irChars(44032112); irChars(116114032); irRef(v); }
+    if (env != 0) { /* , ptr  */ irChars(44032112); irChars(116114032); irRef(env); }
     p = io_get(RIGHT,t);
     while (p != 0) {
         /* ,  */ irChars(44032000); irValue(valueType(p),io_get(NATIVE_NAMES,p));
@@ -11038,6 +11196,8 @@ i32 irExpr(i32 t, i32 depth) {
         return v;
     }
     if (op == BATCH) { return irBatch(t,depth); }
+    if (op == ERASE) { return irBorrow(t); }
+    if (op == FN && closure(k)) { return irClosure(-k); }
     if (op == 40) { return irCall(t,depth); }
     if (op == 63) { return irTry(t,depth); }
     if (op >= SOME && op <= ERR) {
@@ -11074,7 +11234,7 @@ i32 irExpr(i32 t, i32 depth) {
         /* or i32 0,  */ irChars(111114032); irChars(105051050); irChars(32048044); irChars(32000000); irNum(valueType(a)); irByte(10);
         return v;
     }
-    if (op == ID && directName(t)) {
+    if (directName(t)) {
         /* freeze ptr  */ irChars(102114101); irChars(101122101); irChars(32112116); irChars(114032000); irFunction(a); irByte(10);
         return v;
     }
@@ -11111,6 +11271,7 @@ void irBegin(i32 s, i32 ty, i32 count) {
     if (aggregateReturn) { i32 size = irCells(ty); ty = VOID; }
     /* define internal  */ irChars(100101102); irChars(105110101); irChars(32105110); irChars(116101114); irChars(110097108); irChars(32000000); irType(ty); /*  @f */ irChars(32064102); irNum(s); /* (i32 %depth */ irChars(40105051); irChars(50032037); irChars(100101112); irChars(116104000);
     if (aggregateReturn) { /* , ptr %out */ irChars(44032112); irChars(116114032); irChars(37111117); irChars(116000000); }
+    if (firstCapture(s) != 0) { /* , ptr %env */ irChars(44032112); irChars(116114032); irChars(37101110); irChars(118000000); }
     i32 p = firstType(s);
     i32 i = 0;
     while (i < count) {
@@ -11124,6 +11285,7 @@ void irBegin(i32 s, i32 ty, i32 count) {
     irDef(ok); /* icmp ule i32 %next, 512\n */ irChars(105099109); irChars(112032117); irChars(108101032); irChars(105051050); irChars(32037110); irChars(101120116); irChars(44032053); irChars(49050010);
     irGuard(ok,11,start(io_get(ARITY,s+1)),finish(io_get(VALUE,s+1)));
     if (ty != VOID) { /* %out = alloca  */ irChars(37111117); irChars(116032061); irChars(32097108); irChars(108111099); irChars(97032000); irType(ty); irByte(10); }
+    irBindCaptures(s);
     p = firstType(s);
     i = 0;
     while (i < count) {
