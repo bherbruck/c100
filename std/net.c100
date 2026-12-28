@@ -10,6 +10,10 @@ pub struct Driver { Clock clock; Wait wait; Read read; Write write; };
 pub struct Budget { i64 until; i64 timer; };
 pub struct Transfer { usize count; i64 error; bool eof; };
 
+// Keep the clock and wait services separate from stream capabilities.
+struct TimeSource { Clock clock; };
+struct Poller { Clock clock; Wait wait; };
+
 pub Budget deadline(Driver driver, i32 ms, i64 timer) {
     return deadline_with(driver.clock,ms,timer);
 }
@@ -18,8 +22,13 @@ pub Budget deadline(Driver driver, i32 ms, i64 timer) {
 // without importing any stream operations.
 pub Budget deadline_with(Clock clock, i32 ms, i64 timer) {
     if (ms < 1 || ms > 60000) { return Budget{until:-22,timer:0}; }
-    i64 now = clock();
+    return after(TimeSource{clock:clock},ms,timer);
+}
+
+Budget after(TimeSource io, i32 ms, i64 timer) {
+    i64 now = io.clock();
     if (now < 0) { return Budget{until:now,timer:0}; }
+    if (ms < 1 || ms > 60000) { return Budget{until:-22,timer:0}; }
     if (now > 9223372036854775807-cast<i64>(ms)) { return Budget{until:-75,timer:0}; }
     return Budget{until:now+cast<i64>(ms),timer:timer};
 }
@@ -29,14 +38,19 @@ pub i64 ready(Driver driver, i64 key, Budget budget, i32 direction) {
 }
 
 pub i64 ready_with(Clock clock, Wait wait, i64 key, Budget budget, i32 direction) {
+    return poll(Poller{clock:clock,wait:wait},key,budget,direction);
+}
+
+i64 poll(Poller io, i64 key, Budget budget, i32 direction) {
     if (budget.until < 0) { return budget.until; }
     while (true) {
-        i64 now = clock();
+        i64 now = io.clock();
         if (now < 0) { return now; }
-        if (now >= budget.until) { return -110; }
-        i64 remaining = budget.until-now;
-        if (remaining > 60000) { return -22; }
-        i64 status = wait(key,budget.timer,direction,cast<i32>(remaining));
+        i64 until=budget.until;
+        if (now >= until) { return -110; }
+        i64 remaining = until-now;
+        if (remaining < 1 || remaining > 60000) { return -22; }
+        i64 status = io.wait(key,budget.timer,direction,cast<i32>(remaining));
         if (status > 0) { return -5; }
         if (status != -4) { return status; }
     }
@@ -73,10 +87,11 @@ pub Transfer read_exact(Driver driver, i64 key, slice_mut<u8> bytes, Budget budg
     while (done < bytes.len) {
         i64 state = ready(driver,key,budget,0);
         if (state != 0) { return Transfer{count:done,error:state,eof:false}; }
+        if (done>=bytes.len) { return Transfer{count:done,error:-5,eof:false}; }
         i64 n = driver.read(key,view_mut(bytes,done,bytes.len));
         if (n == -11 || n == -4) { continue; }
         if (n <= 0) { return Transfer{count:done,error:n,eof:n==0}; }
-        if (cast<usize>(n) > bytes.len-done) { return Transfer{count:done,error:-5,eof:false}; }
+        if (done>bytes.len || cast<usize>(n) > bytes.len-done) { return Transfer{count:done,error:-5,eof:false}; }
         done = done+cast<usize>(n);
     }
     return Transfer{count:done,error:0,eof:false};
@@ -90,11 +105,14 @@ pub Transfer write_all(Driver driver, i64 key, slice<u8> bytes, usize chunk, Bud
     while (done < bytes.len) {
         i64 state = ready(driver,key,budget,1);
         if (state != 0) { return Transfer{count:done,error:state,eof:false}; }
+        if (done>=bytes.len) { return Transfer{count:done,error:-5,eof:false}; }
         usize end = bytes.len;
         if (chunk < bytes.len-done) { end = done+chunk; }
+        if (done>end || end>bytes.len) { return Transfer{count:done,error:-5,eof:false}; }
         i64 n = driver.write(key,view(bytes,done,end));
         if (n == -11 || n == -4) { continue; }
         if (n < 0) { return Transfer{count:done,error:n,eof:false}; }
+        if (done>end) { return Transfer{count:done,error:-5,eof:false}; }
         if (n == 0 || cast<usize>(n) > end-done) { return Transfer{count:done,error:-5,eof:false}; }
         done = done+cast<usize>(n);
     }

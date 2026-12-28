@@ -77,11 +77,11 @@ typedef struct Site {
 enum { SNAPSHOT_BYTES=32*1024*1024, FORMULA_NODES=65536, LABEL_BYTES=4*1024*1024 };
 typedef enum {
     FORM_PREDICATE, FORM_UNSUPPORTED, FORM_REFUTED, FORM_INFEASIBLE, FORM_SUMMARY,
-    FORM_PRODUCT, FORM_FUSED, FORM_SEPARATE, FORM_PRODUCT_ADD
+    FORM_PRODUCT, FORM_FUSED, FORM_SEPARATE, FORM_PRODUCT_ADD, FORM_FIELD_DISPATCH
 } FormKind;
 static const char *const form_names[]={
     "predicate", "unsupported", "entry-refuted", "entry-infeasible", "termination-summary",
-    "ieee-product-v1", "ieee-fma-v1", "ieee-mul-add-v1", "ieee-product-add-v1"
+    "ieee-product-v1", "ieee-fma-v1", "ieee-mul-add-v1", "ieee-product-add-v1", "thin-field-dispatch-v1"
 };
 typedef struct Origin {
     const void *object;
@@ -1029,6 +1029,30 @@ static bool inline_cost(Proof *p, Node *nodes) {
     return true;
 }
 
+/* Only the invocation is justified here. Checked records supply every
+ * field, thin values carry no borrowed environment and invocation
+ * compatibility requires identical contracts. No additional entry
+ * conditions can be hidden behind this contract-free type.
+ * Callee bodies have their own obligations. We import no return facts,
+ * progress guarantees, purity or trusted native code. */
+static bool field_dispatch(const Node *callee) {
+    if (callee->kind!=N_DOT || !callee->binding || callee->binding->kind!=N_FIELD)
+        return false;
+    const Node *base=callee->left;
+    if (base->kind!=N_ID || !base->binding || base->binding->kind!=N_PARAM ||
+        base->type->kind!=TY_STRUCT) return false;
+    const Type *fn=callee->type;
+    if (fn->kind!=TY_FN || fn->representation!=CALL_THIN || (fn->flags&F_ASYNC) ||
+        fn->decl->clauses || fn->elem->kind!=TY_INT) return false;
+    for (const Node *a=fn->decl->params; a; a=a->next) {
+        const Type *t=a->type;
+        if (t->kind==TY_INT) continue;
+        if (t->kind!=TY_SLICE || t->elem->kind!=TY_INT ||
+            t->elem->is_signed || t->elem->bits!=8) return false;
+    }
+    return true;
+}
+
 static Term *call(Proof *p, State *s, Node *n) {
     Context *c = &p->store;
     Node *callee = n->left;
@@ -1083,7 +1107,12 @@ static Term *call(Proof *p, State *s, Node *n) {
         p->premise=NULL;
         learn_from(p,&args,n,test,true,"callee-requires",q);
     }
-    if (!direct) obligation(p, s, n, "indirect call", NULL);
+    if (!direct) {
+        if (!p->terminating && !p->required && field_dispatch(callee)) {
+            Verdict v=expired(p) ? UNKNOWN : PROVED;
+            record(p,*s,n,"indirect call",v,false,FORM_FIELD_DISPATCH,NULL);
+        } else obligation(p,s,n,"indirect call",NULL);
+    }
     if (n->type->kind == TY_TASK) {
         /* Only argument evaluation, preconditions and frame storage occur
          * at creation. Never inline a cold body's return or import ensures. */
