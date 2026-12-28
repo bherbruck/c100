@@ -378,6 +378,100 @@ def exercise(folder, stream, tools):
         assert err.startswith(code.encode()+b" at ["), (code, err)
 
 
+# Run the identical policy definitions as ordinary C100 with test workers.
+# An unexpected call traps. The second fixture checks that teardown still
+# reaches the third slot after a failure in the first slot.
+POLICY_CASE = """
+bool never(usize i){#check(false);return false;}
+bool all(usize i){#check(i<16);return true;}
+bool extra(usize i){#check(i>=2 && i<4);return true;}
+bool fail(usize i){#check(i<2);return i!=1;}
+bool stop(usize i){#check(i<2);return false;}
+usize outcome(slice<u8> data,usize i){
+    u8 index=data[16*i];
+    if(index==0){return 65536;}
+    return cast<usize>(index)-1;
+}
+i32 main(){
+    #check(teamWidth(0,0,0)==17 && teamWidth(0,0,17)==17);
+    #check(teamWidth(0,0,1)==0 && teamWidth(1,1,16)==1);
+    #check(teamWidth(9,9,1)==1 && teamWidth(3,3,5)==3);
+    #check(teamWidth(65536,65536,16)==16 && teamWidth(65537,65537,16)==17);
+    #check(teamWidth(4,3,3)==17 && teamWidth(4,4,18446744073709551615)==17);
+    #check(growTeam(2,4,extra) && growTeam(4,2,never));
+    #check(!growTeam(0,17,never) && !growTeam(17,4,never));
+    #check(!growTeam(0,4,fail));
+    #check(!dispatchTeam(1,never,never) && !dispatchTeam(17,never,never));
+    #check(dispatchTeam(16,all,all));
+    #check(!dispatchTeam(4,fail,never) && !dispatchTeam(4,all,fail));
+    #check(stopTeam(0,never) && stopTeam(16,all));
+    #check(!stopTeam(17,never) && !stopTeam(2,stop));
+    u8[64] records=[ZEROS];
+    #check(firstFailure(view(records,0,64),outcome)==4);
+    records[0]=7; records[16]=8; records[32]=2; records[48]=5;
+    #check(firstFailure(view(records,0,64),outcome)==2);
+    records[48]=1;
+    #check(firstFailure(view(records,0,64),outcome)==3);
+    return 42;
+}
+""".replace("ZEROS", ",".join(["0"] * 64))
+
+
+def checked_policy(folder, stream, tools):
+    source = (ROOT / "tools/pack-ir.c100").read_bytes()
+    policy, rest = source.split(b"// Rebuild literal blocks", 1)
+    assert rest
+    for name, fixture in [
+        ("ok", POLICY_CASE),
+        ("cleanup", POLICY_CASE.replace("stopTeam(2,stop)", "stopTeam(3,stop)")),
+        ("bad-records", POLICY_CASE.replace("view(records,0,64)", "view(records,0,63)", 1)),
+    ]:
+        src = folder / f"policy-{name}.c100"
+        program = policy + fixture.encode()
+        src.write_bytes(program)
+        status = 0 if name == "ok" else 101
+        reference = run(ZERO, "run", src, "--print-result", status=status)
+        if status:
+            trap = b"T0003" if name == "cleanup" else b"T0004"
+            assert reference[1].startswith(trap + b" at [")
+        else:
+            assert reference == (b"42\n", b"")
+        expected = reference[1] if status else reference[0]
+        assert command([stream, "--interpret"], program, status) == expected
+        ir = command([stream, "--print-result"], program)
+        for level in (0, 2):
+            _, exe = compile_module(folder, "policy", ir, level, tools)
+            assert run(exe, status=status) == reference
+
+    # Regeneration is C100-only. Compare the exact checked module with
+    # the functions embedded in the standalone emitter. The sole edit
+    # to these functions is namespacing the five definition symbols.
+    seed = (ROOT / "compiler/seed.c100").read_bytes()
+    pack_ir = command([stream, "--compiler"], source)
+    _, pack = compile_module(folder, "pack", pack_ir, 0, tools)
+    joined = seed + b"\0" + pack_ir
+    assert command([pack, "--check-modules"], joined) == b""
+    assert command([pack, "--modules"], joined) == seed
+    emitted = command([stream, "--print-result"], BATCH.encode())
+    definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
+    assert len(definitions) >= 5
+    for i, body in enumerate(definitions[:5]):
+        expected = re.sub(rb"@f\d+\(", f"@queue{i}(".encode(), body, count=1)
+        assert emitted.count(expected) == 1
+    marker = b"    //+pool\n"
+    compact = marker + b"    //|\n"
+    stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
+    changed = pack_ir.replace(definitions[0], definitions[0].replace(b"65536", b"65535", 1))
+    assert changed != pack_ir
+    assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
+    foreign = pack_ir.replace(definitions[1], definitions[1].replace(b"@guard", b"@f123", 1))
+    for malformed in (compact, compact + b"\0", compact + b"\0" + foreign,
+                      compact + b"\0" + pack_ir + b"\0other",
+                      compact + b"\0" + pack_ir[:pack_ir.index(definitions[4])],
+                      compact + compact + b"\0" + pack_ir):
+        assert command([pack, "--modules"], malformed, 2) == b""
+
+
 def main():
     tools = tool_env()
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="process map ") as tmp:
@@ -386,7 +480,8 @@ def main():
         _, stream = compile_module(folder, "compiler", compiler, 0, tools)
         exercise(folder, stream, tools)
         pool_pressure(folder, stream, tools)
-    print("Direct serial, pooled and isolated workers, ordered cancellation, traps, cleanup and rollback passed")
+        checked_policy(folder, stream, tools)
+    print("Checked C100 policy, serial, pooled and isolated workers, ordered cancellation, traps, cleanup and rollback passed")
 
 
 if __name__ == "__main__":
