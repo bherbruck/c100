@@ -105,8 +105,8 @@ void set(i32 bank, i32 key, i32 value) {
 
 i32 reg(i32 key) { return io_get(0, key); }
 void save(i32 key, i32 value) { set(0, key, value); }
-void put(i32 ch) { if (reg(ALIAS_CHECK) == 0 && ((io_mode() < 8 && io_mode() != 1) || (irApi() && io_get(NATIVE_NAMES,3) == -1))) { i32 ignored = io_write(ch); } }
-void num(i32 n) { if (reg(ALIAS_CHECK) == 0 && ((io_mode() < 8 && io_mode() != 1) || (irApi() && io_get(NATIVE_NAMES,3) == -1))) { i32 ignored = io_number(n); } }
+void put(i32 ch) { if (reg(ALIAS_CHECK) == 0 && ((io_mode() < 8 && io_mode() != 1) || ((irApi() || io_mode() == IR_PROTOTYPES) && io_get(NATIVE_NAMES,3) == -1))) { i32 ignored = io_write(ch); } }
+void num(i32 n) { if (reg(ALIAS_CHECK) == 0 && ((io_mode() < 8 && io_mode() != 1) || ((irApi() || io_mode() == IR_PROTOTYPES) && io_get(NATIVE_NAMES,3) == -1))) { i32 ignored = io_number(n); } }
 
 void fail(i32 code, i32 begin, i32 end) {
     i32 ignored = io_error(code, begin, end);
@@ -7637,11 +7637,22 @@ const i32 C_RECORDS = 65;
 const i32 C_FIRST = 66;
 const i32 C_EFFECTS = 487;
 
-bool writingC() { return io_mode() == C_HEADER || io_mode() == IMPORT_BUILD; }
+const i32 IR_IMPORTS = 33;
+const i32 IR_PROTOTYPES = 34;
+bool importStream() { return io_mode() == IR_IMPORTS || io_mode() == IR_PROTOTYPES; }
+bool writingC() { return io_mode() == C_HEADER || io_mode() == IMPORT_BUILD || io_mode() == IR_PROTOTYPES; }
+
+i32 importChannel(i32 marker) {
+    if (io_mode() != IR_PROTOTYPES) { return io_write(marker); }
+    // The stream product is private until the complete source checks.
+    if (marker == 256) { set(NATIVE_NAMES,3,-1); }
+    else { set(NATIVE_NAMES,3,0); }
+    return 0;
+}
 
 void headerStart() {
     if (!writingC()) { return; }
-    i32 channel = io_write(256);
+    i32 channel = importChannel(256);
     /* Generated C100 C imports for Linux x86-64. Borrowed views expire on return. \n */ chars(47042032); chars(71101110); chars(101114097); chars(116101100); chars(32067049); chars(48048032);
     chars(67032105); chars(109112111); chars(114116115); chars(32102111); chars(114032076); chars(105110117);
     chars(120032120); chars(56054045); chars(54052046); chars(32066111); chars(114114111); chars(119101100);
@@ -7658,7 +7669,7 @@ void headerStart() {
     /* sizeof(float)==4 && sizeof(double)==8,"C100 ABI");\n */ chars(115105122); chars(101111102); chars(40102108); chars(111097116); chars(41061061); chars(52032038);
     chars(38032115); chars(105122101); chars(111102040); chars(100111117); chars(98108101); chars(41061061);
     chars(56044034); chars(67049048); chars(48032065); chars(66073034); chars(41059010);
-    channel = io_write(257);
+    channel = importChannel(257);
 }
 
 i32 cNameLimit() {
@@ -7786,11 +7797,11 @@ bool cValue(i32 ty) {
 void checkImport(i32 first, i32 s, i32 ty, i32 count) {
     if (reg(MODULE_ID) != 1 || mainName(s)) { fail(400,start(first),finish(at()-1)); }
     if (sliceType(ty) || loan(ty) || callbackRef(ty)) { fail(500,start(first),finish(at()-1)); }
-    if (io_host() != 0 || (!checkingOnly() && !writingC())) {
+    if (io_host() != 0 || (!checkingOnly() && !writingC() && !importStream())) {
         fail(600,start(first),finish(at()-1));
     }
     i32 channel = 0;
-    if (writingC()) { channel = io_write(256); }
+    if (writingC()) { channel = importChannel(256); }
     if (reg(C_FUNCTIONS) >= 64 || finish(s)-start(s) > 127 || (ty != VOID && !cValue(ty))) {
         fail(400,start(first),finish(at()-1));
     }
@@ -7805,7 +7816,7 @@ void checkImport(i32 first, i32 s, i32 ty, i32 count) {
         p = nextType(p);
         i = i+1;
     }
-    if (writingC()) { importPrototype(s,ty,count); channel = io_write(257); }
+    if (writingC()) { importPrototype(s,ty,count); channel = importChannel(257); }
 }
 
 // Generate one pair of transfers per ABI record. Every scalar transfer
@@ -7921,7 +7932,7 @@ void importBody(i32 s, i32 ty, i32 count, i32 first) {
 }
 
 void finishImports() {
-    if (io_mode() == IMPORT_BUILD) {
+    if (io_mode() == IMPORT_BUILD || importStream()) {
         if (reg(C_FUNCTIONS) == 0 || reg(TASK_RUNTIME) != 0) { fail(600,0,0); }
     }
     i32 i = 0;
@@ -7973,6 +7984,7 @@ void importFunction(i32 pass) {
         signatureType(s);
     } else {
         if (io_mode() == IMPORT_BUILD) { importBody(s,ty,count,first); }
+        if (io_mode() == IR_IMPORTS) { irImportBody(s,ty,count,first); }
         save(SCOPE,outer);
     }
 }
@@ -10090,14 +10102,14 @@ const i32 LOCK_PROJECT = 17;
 const i32 PROJECT_LOCKED = 18;
 const i32 CHECK_PROJECT_LOCKED = 19;
 bool pinnedDirectory() { return io_mode() == PROJECT_LOCKED || io_mode() == CHECK_PROJECT_LOCKED; }
-bool directoryMode() { return io_mode() >= IR_PROJECT && !irApi(); }
+bool directoryMode() { return io_mode() >= IR_PROJECT && !irApi() && !importStream(); }
 bool makePin() { return io_mode() == LOCK_MODULES || io_mode() == LOCK_PROJECT; }
 bool checkingOnly() {
     return io_mode() == 1 || io_mode() == CHECK_MODULES || io_mode() == CHECK_LOCKED || io_mode() == CHECK_PROJECT || io_mode() == CHECK_PROJECT_LOCKED;
 }
 bool pinnedStream() { return io_mode() == IR_LOCKED || io_mode() == CHECK_LOCKED; }
-bool moduleStream() { return io_mode() >= IR_MODULES && !directoryMode() && !irApi(); }
-bool irMode() { return irApi() || io_mode() == 8 || io_mode() == 9 || io_mode() == IR_MODULES || io_mode() == IR_LOCKED || io_mode() == IR_PROJECT || io_mode() == PROJECT_LOCKED; }
+bool moduleStream() { return io_mode() >= IR_MODULES && !directoryMode() && !irApi() && !importStream(); }
+bool irMode() { return io_mode() == IR_IMPORTS || irApi() || io_mode() == 8 || io_mode() == 9 || io_mode() == IR_MODULES || io_mode() == IR_LOCKED || io_mode() == IR_PROJECT || io_mode() == PROJECT_LOCKED; }
 void irByte(i32 c) { if (io_mode() != IR_API_HEADER) { i32 ignored = io_write(c); } }
 void irNum(i32 n) { if (io_mode() != IR_API_HEADER) { i32 ignored = io_number(n); } }
 // Longer fragments store up to nine nonzero 7-bit characters, low
@@ -10129,6 +10141,7 @@ void irProfile(i32 first) {
             i = i+1;
             continue;
         }
+        if (k == C_IMPORT && io_mode() == IR_IMPORTS) { i = i+1; continue; }
         if (irApi() && (k == ALLOC || k == FREE || k == OWN || k == ARENA)) { reject(700,i); }
         bool sliceAlias = k == TYPE && kind(i+1) == ID && kind(i+2) == 61 &&
                           sliceKeyword(kind(i+3)) && kind(i+4) == 60 &&
@@ -10262,6 +10275,172 @@ void irApiFault(i32 ty) {
     /* fault:\nret  */ irText(7342039297217622246); irChars(116032000);
     if (ty == VOID || irAggregate(ty)) { /* void\n */ irText(2895804406); }
     else { irType(ty); /*  zeroinitializer\n */ irText(8418278076434709792); irText(6134380141162729); }
+}
+
+// Foreign adapters have a stable prefix and receive platform values.
+// The checked wrapper, including calls through thin values, always uses
+// the private C100 convention. Sign extension belongs to the C boundary.
+void irImportType(i32 ty) {
+    if (ty == BOOL || ty == U8 || ty == U16) { /* zeroext  */ irText(18528722420019962); }
+    if (ty == I8 || ty == I16) { /* signext  */ irText(18528722417743091); }
+    if (floatType(ty)) { irApiType(ty); }
+    else { irType(ty); }
+}
+
+void irImportSignature(i32 s, i32 ty, i32 count, bool callSite) {
+    if (recordType(ty)) { reject(700,s); }
+    if (!callSite) { /* declare  */ irText(18462544483644132); }
+    else {
+        if (ty != VOID) { /* %result =  */ irText(4414041550719908133); irChars(32000000); }
+        /* call  */ irText(8818208995);
+    }
+    irImportType(ty);
+    /*  @c100_import_ */ irText(7913806971918671904); irText(25746520048);
+    i32 pos = start(s);
+    while (pos < finish(s)) { irByte(io_read(pos)); pos = pos+1; }
+    irByte(40);
+    i32 p = firstType(s);
+    i32 i = 0;
+    while (i < count) {
+        if (i > 0) { /* ,  */ irChars(44032000); }
+        i32 name = typeEnd(p)+1;
+        i32 k = bindingType(name);
+        if (recordType(k) || (sliceType(k) && recordType(element(k)))) { reject(700,p); }
+        if (sliceType(k)) {
+            if (callSite) { /* ptr %buf */ irText(57938843946236528); irNum(name); /* , i64 %len */ irText(7338779434106376236); irChars(110000000); irNum(name); }
+            else { /* ptr, i64 */ irText(29514508546128496); }
+        } else {
+            irApiType(k);
+            if (callSite) {
+                if (floatType(k)) { /*  %fp */ irText(236556960); } else { /*  %p */ irChars(32037112); }
+                irNum(name);
+            }
+        }
+        p = nextType(p);
+        i = i+1;
+    }
+    /* )\n */ irChars(41010000);
+}
+
+// Each view gets a disjoint naturally aligned range in a temporary
+// mapping. Transfer scalar bits at C element width. The private descriptor
+// and original storage never cross the foreign boundary.
+void irImportCopy(i32 name, i32 ty, bool publish) {
+    i32 pre = irFresh();
+    i32 test = irFresh();
+    i32 copy = irFresh();
+    i32 end = irFresh();
+    irJump(pre);
+    irLabel(pre);
+    i32 base = irFresh();
+    irDef(base); /* extractvalue { ptr, i64 } %p */ irText(7056528317471341669); irText(8280361628727868140); irText(2684696247311945772); irChars(112000000); irNum(name); /* , 0\n */ irText(21762092);
+    irJump(test);
+    irLabel(test);
+    i32 index = irFresh();
+    i32 next = irFresh();
+    irDef(index); /* phi i64 [ 0, %b */ irText(6575486038059938928); irText(3377254307872); irNum(pre); /*  ], [  */ irText(1124007095968); irRef(next); /* , %b */ irText(206131244); irNum(copy); /*  ]\n */ irChars(32093010);
+    i32 more = irFresh();
+    irDef(more); /* icmp ult i64  */ irText(2371624221749768681); irText(67967849); irRef(index); /* , %len */ irText(3806910304300); irNum(name); irByte(10);
+    irBranch(more,copy,end);
+    irLabel(copy);
+    i32 src = irElementAddress(base,index,ty);
+    i32 dst = irFresh();
+    irDef(dst); /* getelementptr  */ irText(7983676176075666151); irText(8830924916); irType(ty); /* , ptr %buf */ irText(8486071455952146476); irChars(102000000); irNum(name);
+    /* , i64  */ irText(1113585242156); irRef(index); irByte(10);
+    if (publish) {
+        i32 raw = irFresh();
+        irDef(raw); /* load  */ irText(8801253356); irType(ty); /* , ptr  */ irText(1130358378540); irRef(dst); irByte(10);
+        if (ty == U8) { /* store i8  */ irText(2337831128353471091); irRef(raw); /* , ptr  */ irText(1130358378540); irRef(src); irByte(10); }
+        else { irWriteCell(src,ty,raw); }
+    } else {
+        i32 raw = irReadItem(src,ty);
+        /* store  */ irText(1126864517747); irValue(ty,raw); /* , ptr  */ irText(1130358378540); irRef(dst); irByte(10);
+    }
+    irDef(next); /* add i64  */ irText(18244980608414305); irRef(index); /* , 1\n */ irText(21778476);
+    irJump(test);
+    irLabel(end);
+}
+
+void irImportBody(i32 s, i32 ty, i32 count, i32 first) {
+    irImportSignature(s,ty,count,false);
+    irBegin(s,ty,count);
+    i32 p = firstType(s);
+    i32 i = 0;
+    i32 cellsUsed = 0;
+    i32 slots = 0;
+    i32 begin = start(first);
+    i32 end = finish(io_get(VALUE,s+1));
+    while (i < count) {
+        i32 name = typeEnd(p)+1;
+        i32 k = bindingType(name);
+        if (floatType(k)) {
+            /* %fp */ irChars(37102112); irNum(name); /*  = bitcast  */ irText(8341668880569605792); irChars(116032000); irType(k); /*  %p */ irChars(32037112); irNum(name);
+            /*  to  */ irText(68942368); irApiType(k); irByte(10);
+        }
+        if (sliceType(k)) {
+            /* %len */ irText(232355365); irNum(name); /*  = extractvalue { ptr, i64 } %p */ irText(7188813350693248672); irText(2375230092941491060); irText(2335357517759822448); irText(235491453); irNum(name); /* , 1\n */ irText(21778476);
+            i32 valid = irFresh();
+            irDef(valid); /* icmp ule i64 %len */ irText(2363179972448449001); irText(62372418425789289); irNum(name); /* , 1048576\n */ irText(3922307360156831788); irChars(10000000);
+            irGuard(valid,7,begin,end);
+            // At most 32 ranges, each independently bounded above.
+            /* %offset */ irText(513674814535589); irNum(name); /*  = add i64  */ irText(3950364023667039904); irChars(52032000); irRef(cellsUsed); /* ,  */ irChars(44032000); irNum(slots); irByte(10);
+            slots = slots+1;
+            i32 sum = irFresh();
+            irDef(sum); /* add i64  */ irText(18244980608414305); irRef(cellsUsed); /* , %len */ irText(3806910304300); irNum(name); irByte(10);
+            cellsUsed = sum;
+        }
+        p = nextType(p);
+        i = i+1;
+    }
+    if (slots > 0) {
+        i32 fits = irFresh();
+        irDef(fits); /* icmp ule i64  */ irText(2363179972448449001); irText(67967849); irRef(cellsUsed); /* , 1048576\n */ irText(3922307360156831788); irChars(10000000);
+        irGuard(fits,7,begin,end);
+        // One extra slot per descriptor keeps empty ranges nonnull and
+        // ensures their addresses are distinct even at the end of a view.
+        /* %cells = add i64  */ irText(2340327674449850789); irText(18244980608414305); irRef(cellsUsed); /* ,  */ irChars(44032000); irNum(slots); irByte(10);
+        /* %bytes = mul i64 %cells, 8\n */ irText(2340327672587907365); irText(2684375960011881197); irText(752243418186068707);
+        /* %map = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}"(i64 9, i64 0, i64 %bytes, i64 3, i64 34, i64 -1, i64 0)\n */ irText(7045461509326534309); irText(8341371998754584172); irText(7407743187214454893); irText(7198977178591900133); irText(8897574658801088097); irText(8702023045658587378); irText(8888407255286732413); irText(8703711895518607858); irText(8888405283091437181); irText(3241157520619691122); irText(8934213602231762430); irText(7339723843875657970); irText(3950396947058964461); irText(2335357517758877748); irText(7082615902904522288); irText(3777857093906299513); irText(3693182276541815200); irText(3556297394673423924); irText(743869108287328300);
+        i32 allocated = irFresh();
+        irDef(allocated); /* icmp sgt i64 %map, 0\n */ irText(2371602162797736425); irText(3234014898175155049); irChars(32048010);
+        irGuard(allocated,7,begin,end);
+        /* %scratch = inttoptr i64 %map to ptr\n */ irText(2364829222982711717); irText(8422223503446134845); irText(7051112007908085874); irText(785266265579917424);
+    }
+    i32 pass = 0;
+    while (pass < 2) {
+        p = firstType(s);
+        i = 0;
+        while (i < count) {
+            i32 name = typeEnd(p)+1;
+            i32 k = bindingType(name);
+            if (sliceType(k)) {
+                if (pass == 0) {
+                    /* %buf */ irText(215839013); irNum(name); /*  = getelementptr i64, ptr %scratch, i64 %offset */ irText(7339063808556015264); irText(7584567165833687789); irText(2684650771077339702); irText(2331073636959302131); irText(8344496634285857641); irChars(101116000); irNum(name); irByte(10);
+                    irImportCopy(name,element(k),false);
+                } else {
+                    if (mutableSlice(k)) { irImportCopy(name,element(k),true); }
+                }
+            }
+            p = nextType(p);
+            i = i+1;
+        }
+        if (pass == 0) { irImportSignature(s,ty,count,true); }
+        pass = pass+1;
+    }
+    if (slots > 0) {
+        /* %drop = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},~{rcx},~{r11},~{memory}"(i64 11, ptr %scratch, i64 %bytes)\n */ irText(7151985618912588325); irText(7007831602287556193); irText(7407180204263094003); irText(8355247211140412134); irText(4414795793401852131); irText(7054305421726087547); irText(3241368143564324600); irText(8284364264060025211); irText(3558912293043403875); irText(8277536052076320381); irText(3549067088482582265); irText(8307597148510754353); irText(7584258886771177827); irText(8343995616965696054); irChars(41010000);
+        i32 released = irFresh();
+        irDef(released); /* icmp eq i64 %drop, 0\n */ irText(7584562230907859433); irText(3234076659546593846); irChars(32048010);
+        irGuard(released,7,begin,end);
+    }
+    if (ty == VOID) { /* ret void\n */ irText(777336576280441586); }
+    else {
+        if (floatType(ty)) {
+            /* %bits = bitcast  */ irText(7079928025690304805); irText(144754293144169); irApiType(ty); /*  %result to  */ irText(2371624244006916768); irChars(116111032); irType(ty); irByte(10);
+            /* ret  */ irText(69022450); irType(ty); /*  %bits\n */ irText(47963195347616);
+        } else { /* ret  */ irText(69022450); irType(ty); /*  %result\n */ irText(786357175172502176); }
+    }
+    irFinishFrame();
 }
 
 void irApiType(i32 ty) {
@@ -13111,6 +13290,8 @@ void irStream0() {
     /* @mode = internal global i32 8\n */ irText(7584331180164249280); irText(7440424936102525550); irText(3632053073112250348); irChars(32056010);
     /* @interface = internal global i32 0\n */ irText(7188760500348105920); irText(8271937646839681125); irText(7045247638846517486); irText(5841718808825964);
     /* @flag19 = private constant [8 x i8] c"--c-api\00"\n */ irText(4413780034955457344); irText(2363214492696623136); irText(2371632353202911203); irText(2358447262101150811); irText(7629525952135647587); irText(2756450396);
+    /* @import_flag = private constant [12 x i8] c"--c-imports\00"\n */ irText(7403868957882152128); irText(7630717365836706028); irText(8349039402818547958); irText(2334209146735014132); irText(3262168561322971256); irText(8423349264023515565); irText(352825650803);
+    /* @foreign_header = private constant [11 x i8] c"--c-header\00"\n */ irText(6907852562395558720); irText(2340327638194221800); irText(7152164422979058032); irText(6575769435210839919); irText(2358447262101149873); irText(7046903536670167395); irText(5780695462752996);
     /* @flag20 = private constant [15 x i8] c"--c-api-header\00"\n */ irText(4413740486896595776); irText(2363214492696623136); irText(2371632353202911203); irText(6733344369594423515); irText(8125258003611431328); irText(6693922611102619369); irText(21534768);
     /* @flag3 = private constant [10 x i8] c"--modules\00"\n */ irText(2340325474061464384); irText(7152164422979058032); irText(6575769435210839919); irText(2358447262101149745); irText(7848528948583158115); irText(45161683302885);
     /* @flag4 = private constant [23 x i8] c"--modules-print-result\00"\n */ irText(2340325508421202752); irText(7152164422979058032); irText(6575769435210839919); irText(2358447262101150130); irText(7848528948583158115); irText(3308381350029654501); irText(3486194746831729394); irChars(34010000);
@@ -13241,9 +13422,13 @@ void irStream2Part1() {
     /*   %api = call i1 @equals(ptr %arg, ptr @flag19)\n */ irText(2340327331902083104); irText(4629919537806651619); irText(8421911205609568485); irText(8088662014662627442); irText(3589236301939358068); irChars(57041010);
     /*   %header = call i1 @equals(ptr %arg, ptr @flag20)\n */ irText(8271866830495764512); irText(7584540498613247648); irText(8347852570478252081); irText(7486536371249428520); irText(7839923656680280108); irText(354704733153);
     /*   %library = select i1 %api, i32 31, i32 0\n */ irText(8269676638775103520); irText(7191038245345382521); irText(7629525659281936500); irText(3198344098800619564); irText(45638428193952);
-    /*   %iface = select i1 %header, i32 32, i32 %library\n */ irText(2363139721609695264); irText(2371584109953470525); irText(7334542102013417705); irText(3631732618907096690); irText(7627009809714925612); irText(376318753122);
+    /*   %ci = call i1 @equals(ptr %arg, ptr @import_flag)\n */ irText(7151985617007104032); irText(7313988244219836001); irText(8280361901617609457); irText(8421873580389192352); irText(8423349264023818354); irText(45417068442463);
+    /*   %ch = call i1 @equals(ptr %arg, ptr @foreign_header)\n */ irText(7151985616738668576); irText(7313988244219836001); irText(8280361901617609457); irText(8421873580389192352); irText(7481490080734908530); irText(3018985315168301038); irChars(10000000);
+    /*   %ci_mode = select i1 %ci, i32 33, i32 %library\n */ irText(7268729528261365792); irText(7191038245345382501); irText(3230080569387405428); irText(2330838868578596000); irText(8270200331494529513); irText(22968673);
+    /*   %ch_mode = select i1 %ch, i32 34, i32 %ci_mode\n */ irText(7268729527992930336); irText(7191038245345382501); irText(3229517619433984116); irText(2330843266625107104); irText(7908223202206980585); irText(22639215);
+    /*   %iface = select i1 %header, i32 32, i32 %ch_mode\n */ irText(2363139721609695264); irText(2371584109953470525); irText(7334542102013417705); irText(3631732618907096690); irText(7549885666096205868); irText(370920912607);
     /*   store i32 %iface, ptr @interface\n */ irText(7584509922241204256); irText(7333979186688170291); irText(7985727694616399916); irText(6077130099962612);
-    /*   %export = or i1 %api, %header\n */ irText(8423349266967777312); irText(2333890482161589920); irText(7336527632252285093); irText(2925097569);
+    /*   %export = icmp ne i32 %iface, 0\n */ irText(8423349266967777312); irText(7944846095898123936); irText(7409148177740877925); irText(45638416429537);
     /*   %sourceMode = or i1 %stream, %dirs\n */ irText(7334054470649204768); irText(8277196007389345741); irText(7342507427285988512); irText(8351264849909200609); irChars(10000000);
     /*   %valid = or i1 %export, %sourceMode\n */ irText(2362603536577548320); irText(2684364498795221053); irText(2684342908525231205); irText(7268588995353606131); irChars(101010000);
     /*   br i1 %valid, label %input, label %bad\n */ irText(2684364498795008032); irText(7050527493030883574); irText(8494276300110508770); irText(2367089200400438900); irText(2895671589);
@@ -13940,7 +14125,7 @@ void compile() {
     if (reg(SELECT_TASK) != 0) {
         if (reg(TASK_ENTRY) == 0) { fail(400, 0, 0); }
     } else {
-        if (reg(ENTRY) == 0 && !checkingOnly() && io_mode() != 4 && !makePin() && io_mode() != C_HEADER && !exportMode()) { fail(301, 0, 0); }
+        if (reg(ENTRY) == 0 && !checkingOnly() && io_mode() != 4 && !makePin() && io_mode() != C_HEADER && io_mode() != IR_PROTOTYPES && !exportMode()) { fail(301, 0, 0); }
     }
     if (irMode()) {
         irPrelude();
