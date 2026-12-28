@@ -75,6 +75,25 @@ def exercise(folder, cli, zero):
     assert {s["kind"] for s in strict["inventory"]["sites"] if not s["generated"]} == {
         "check", "nonzero divisor", "division overflow"}
 
+    # A guard or dead continuation in one match arm cannot justify
+    # pruning another arm or proving a bound there or after the join.
+    for body, kind, arg in [
+            ("match(arg){Some(v)=>{if(true){return 0;}} None=>{#check(false);}} return 0;", "check", "None"),
+            ("match(arg){Some(v)=>{if(x<255){}else{return 0;}} None=>{return x+1;}} return 0;", "overflow", "None"),
+            ("match(arg){Some(v)=>{} None=>{if(x<255){}else{return 0;}}} return x+1;", "overflow", "Some(1)")]:
+        path.write_text("module sites;u8 f(Option<u8> arg,u8 x){" + body + "}")
+        for cc in (cli, zero):
+            rejected = report(cc, path, "--strict", status=1)
+            assert any(g["kind"] == kind and g["enforcement"] == "blocked"
+                       for g in rejected["obligations"])
+        path.write_text(path.read_text() + "i32 main(){Option<u8> y=" + arg +
+                        ";return cast<i32>(f(y,255));}")
+        reference = subprocess.run([zero, "run", path], capture_output=True, timeout=10)
+        result = subprocess.run([cli, "interpret", path], capture_output=True, timeout=10)
+        assert result.returncode == reference.returncode == 101
+        assert result.stderr == reference.stderr and result.stderr.startswith(b"T")
+
+
     path.write_text("""module sites;
         T inc<T>(T n){return n+1;}
         i32 main(){auto f=fn()->i32{#check(true);return 0;};
