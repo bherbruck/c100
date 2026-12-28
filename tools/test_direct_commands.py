@@ -987,6 +987,72 @@ def project_commands(folder):
 
 
 
+def manifest_commands(folder):
+    cli = folder / "bin/c100"
+    base = folder / "suite $data"
+    cases = base / "cases"
+    cases.mkdir(parents=True)
+    manifest = base / "tests.json"
+    fixture = cases / "one case.c100"
+    entry = '{"expect":101,"file":"cases/one case.c100"}'
+    valid = '[' + entry + ']'
+
+    def run(status, *flags, path=manifest, **env):
+        result = subprocess.run([cli, 'test', '--manifest', path, *flags], cwd=folder,
+                                capture_output=True, env={**os.environ, **env}, timeout=60)
+        assert result.returncode == status, (flags, result)
+        return result
+
+    def single():
+        fixture.write_bytes(b'module answer; i32 main(){ return 101; }\n')
+        manifest.write_text(valid)
+
+    single()
+    for flags in [(), ('--opt', '0'), ('--opt', '2')]:
+        assert run(0, *flags).stdout == b'1 cases, 0 failures\n'
+        assert run(0, *flags, path=BUILD.parent/'tests/manifest.json').stdout == b'26 cases, 0 failures\n'
+    run(2, '--opt', '1')
+    run(2, '--opt', '0', C100_LLC='/missing-llc')
+    for wrong in ['102', '"T0001"', '"E1000"']:
+        manifest.write_text(valid.replace("101", wrong))
+        result = run(1, '--opt', '0')
+        assert result.stdout == b'1 cases, 1 failures\n' and b'FAIL cases/one case.c100' in result.stderr
+    # During preflight even a correct first fixture must never be run.
+    engine = folder / "bin/c100-ir"
+    backup = engine.with_suffix(".saved")
+    engine.rename(backup)
+    try:
+        engine.write_text("#!/bin/sh\necho bad > engine-launched\nexit 2\n")
+        engine.chmod(0o700)
+        for invalid in [
+            '[]', '[{},]', valid+'x', valid.replace('101','256'), valid.replace('101', '01'),
+            valid.replace('101','"T123"'), valid.replace('101','101,"expect":101'),
+            valid.replace('101','101,"other":true'), '['+entry+','+entry+']',
+            valid.replace('one case','../one'), valid.replace('one case',r'one\u0020case'),
+            valid.replace('cases/', '/cases/'), valid.replace('cases/', 'cases//'),
+            valid+' '*1048576, valid.replace('one case', 'missing'),
+        ]:
+            manifest.write_text(invalid)
+            run(2)
+        single()
+        extra = cases / ".hidden.c100"
+        extra.write_bytes(fixture.read_bytes())
+        run(2)
+        fixture.unlink()
+        fixture.symlink_to(extra)
+        run(2)
+        fixture.unlink()
+        single()
+        manifest.write_text('['+entry+','+entry.replace('one case', '.hidden')+']')
+        for bad in [b'', b' \t\n', b'bad\x00', b'\xed\xa0\x80', b'\xff', b'\xe2', b'x'*2097153]:
+            extra.write_bytes(bad)
+            run(2)
+        assert not (folder / "engine-launched").exists()
+    finally:
+        backup.replace(engine)
+    print("Direct manifest interpreter, native parity and invalid inventory tests passed")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         folder = Path(tmp)
@@ -998,6 +1064,7 @@ if __name__ == "__main__":
                 assert entry.isfile() and entry.mode == 0o755
                 path.write_bytes(archive.extractfile(entry).read())
                 path.chmod(0o700)
+        manifest_commands(folder)
         project_commands(folder)
         stream_commands(folder)
         from test_seed_live import live_commands, project_live, reuse, guarded_live, shared_sessions

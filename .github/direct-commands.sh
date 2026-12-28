@@ -3,6 +3,10 @@
 set -eu
 export TMPDIR=.
 cli=$1/bin/c100
+for level in 0 2; do
+    "$cli" test --manifest /suite/manifest.json --opt "$level" > answer
+    printf '26 cases, 0 failures\n' | cmp - answer
+done
 mkdir 'local $src'
 src='entry
 with space $name.c100'

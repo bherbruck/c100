@@ -1011,3 +1011,10 @@ one second for the packet after accepting a peer. The client waits up
 to 30 seconds for one reply. Exit 2 means transport or invocation failure.
 Inspect the JSON `ok` field for the command result. A lost reply does
 not roll back an executed command. Check status before retrying.
+
+### Acceptance cases
+
+Run `bin/c100 test --manifest /path/to/tests/manifest.json` with the
+[checkout's fixtures](acceptance.md#run-the-corpus-with-the-standalone-installation).
+Add `--opt 0` or `--opt 2` for interpreter and native result and span
+comparisons. The fixtures are external inputs to the installed tools.

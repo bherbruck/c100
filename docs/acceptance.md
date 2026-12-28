@@ -619,3 +619,29 @@ The runner checks schema 1, revision, success flag, diagnostic messages, source 
 ## Host boundary
 
 The [host](../bootstrap/accept.c) provides fixed process actions, bounded byte streams and file metadata. No manifest entry supplies a shell command, compiler path or output destination. Each native suite uses a private temporary directory. The supported limits are 4,096 files, a 1 MiB manifest, 16 MiB per fixture, 1 MiB per child output stream and 15 seconds per subprocess. A timeout or output overflow terminates the subprocess group. The installed suite, compiler binaries and local project are trusted code. Process limits do not provide a sandbox.
+
+## Run the corpus with the standalone installation
+
+From a source checkout, set C100 to the absolute path of the direct
+installation's bin/c100 and run the following commands.
+
+~~~sh
+"$C100" test --manifest tests/manifest.json
+"$C100" test --manifest tests/manifest.json --opt 0
+"$C100" test --manifest tests/manifest.json --opt 2
+~~~
+
+The first command checks all 26 expectations in the interpreter. Each
+native run also compares status, output, diagnostic code and byte span
+against a fresh interpreter run on the same snapshot. A successful
+101 result is distinct from a trap. Each case runs as an independent
+source file without an import root. The runner prints every mismatch
+and exits 1 if any case fails. Invalid inventories and tool failures
+exit 2.
+
+The direct planner accepts up to 4,096 entries and 1 MiB of JSON using
+the plain ASCII names above without JSON escapes. Use nonblank UTF-8
+files up to 2 MiB each. It checks coverage and snapshots the sources
+in a private directory before the first compiler invocation. Provide
+trusted local fixtures only. This command does not isolate native
+programs or enforce the host runner's child time or output limits.

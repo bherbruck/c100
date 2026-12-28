@@ -23,6 +23,7 @@ usage() {
         'c100 index FILE' \
         'c100 self-rebuild --verify | -o NEW_DIR' \
         'c100 lsp [ROOT]' \
+        'c100 test --manifest FILE [--opt 0|2]' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
@@ -120,6 +121,7 @@ EOF
         source=$base/main.c100
         if [ "$project" = 62 ]; then entries=project; fi ;;
 
+    111|112|113) source=$3; resolve_source "$@" ;;
     54) shift; exec "$bin/c100-ir" --client "$@" ;;
     57) exec "$bin/c100-lsp" --mcp "$bin/c100-ir" "${2:-.}" "$bin/.." ;;
     51) if [ "$argc" = 2 ]; then exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "$2" "$bin/.."; fi
@@ -537,6 +539,96 @@ api_inspect() {
     } > "$work/image"
     "$bin/c100-plan" --tokens < "$work/image" || fail 'invalid library or ABI symbol set'
 }
+perform_link() {
+    "${C100_LD:-ld}" -static -e _start --build-id=none --fatal-warnings \
+        -o "$work/product" "$work/module.o" || fail 'link failed'
+    [ -f "$work/product" ] && [ -x "$work/product" ] || fail 'missing executable'
+}
+# Each case is a private snapshot. Never let a failing command reuse the
+# preceding executable or substitute test data into a shell expression.
+case_result() {
+    printf '!%s %s %s\n' "$want" "$status" "$bytes" > "$work/frame"
+    cat "$work/stdout" >> "$work/frame"
+    printf '\000' >> "$work/frame"
+    cat "$work/stderr" >> "$work/frame"
+    printf '\000' >> "$work/frame"
+    verdict=0
+    "$bin/c100-plan" --symbols < "$work/frame" || verdict=$?
+    case $verdict in
+        0) ;;
+        1) bad=1 ;;
+        *) fail "tool failure testing $name" ;;
+    esac
+}
+manifest_suite() {
+    scratch
+    [ -f "$source" ] && [ ! -L "$source" ] || fail 'expected a regular manifest'
+    "$bin/c100-plan" --symbols < "$source" > "$work/list" || fail 'invalid manifest'
+    [ -s "$work/list" ] || fail 'empty manifest'
+    directory "$root/cases"
+    cases=$path
+    mkdir "$work/cases"
+    tab=$(printf '\t')
+    total=0
+    while IFS="$tab" read -r want name; do
+        input=$cases/$name
+        local_case=$work/cases/$name
+        [ -f "$input" ] && [ ! -L "$input" ] || fail "invalid fixture $name"
+        length=$(wc -c < "$input") || fail "cannot inspect fixture $name"
+        [ "$length" -le 2097152 ] || fail "oversized fixture $name"
+        cp -P -- "$input" "$local_case" || fail 'cannot snapshot fixture'
+        [ -f "$local_case" ] && [ ! -L "$local_case" ] || fail 'invalid snapshot'
+        "$bin/c100-plan" --format-map < "$local_case" || fail "invalid source bytes in $name"
+        total=$((total+1))
+    done < "$work/list"
+    # An unlisted source could otherwise silently reduce coverage.
+    count=0
+    set +f
+    for item in "$cases"/*.c100 "$cases"/.*.c100 "$cases"/.c100; do
+        if [ -e "$item" ] || [ -L "$item" ]; then count=$((count+1)); fi
+    done
+    set -f
+    [ "$count" = "$total" ] || fail 'manifest does not cover every source in cases'
+    failures=0
+    while IFS="$tab" read -r want name; do
+        local_case=$work/cases/$name
+        bytes=$(wc -c < "$local_case")
+        bad=0
+        status=0
+        "$bin/c100-ir" --interpret < "$local_case" > "$work/stdout" 2> "$work/stderr" || status=$?
+        case_result
+        if [ "$actions" != 111 ]; then
+            cp "$work/stdout" "$work/reference"
+            cp "$work/stderr" "$work/diagnostic"
+            previous=$status
+            status=0
+            "$bin/c100-ir" --print-result < "$local_case" > "$work/module.ll" 2> "$work/stderr" || status=$?
+            if [ "$status" = 0 ]; then
+                [ ! -s "$work/stderr" ] || bad=1
+                if [ "$actions" = 112 ]; then lower -O=0; else lower -O=2; fi
+                perform_link
+                "$work/product" < /dev/null > "$work/stdout" 2> "$work/stderr" || status=$?
+            else
+                [ ! -s "$work/module.ll" ] || bad=1
+                : > "$work/stdout"
+            fi
+            case_result
+            [ "$previous" = "$status" ] && cmp -s "$work/reference" "$work/stdout" &&
+                cmp -s "$work/diagnostic" "$work/stderr" || bad=1
+            rm -f "$work/product" "$work/module.o"
+        fi
+        if [ "$bad" = 1 ]; then
+            printf 'FAIL cases/%s\n' "$name" >&2
+            failures=$((failures+1))
+        fi
+    done < "$work/list"
+    printf '%s cases, %s failures\n' "$total" "$failures"
+    if [ "$failures" != 0 ]; then exit 1; fi
+    exit 0
+}
+case $actions in 111|112|113) manifest_suite ;; esac
+
+
 perform() {
     for action in $actions; do
         case $action in
@@ -566,10 +658,7 @@ perform() {
             7) scratch; compile --project-locked-print-result > "$work/module.ll" ;;
             8) lower -O=0 ;;
             9) lower -O=2 ;;
-            10)
-                "${C100_LD:-ld}" -static -e _start --build-id=none --fatal-warnings \
-                    -o "$work/product" "$work/module.o" || fail 'link failed'
-                [ -f "$work/product" ] && [ -x "$work/product" ] || fail 'missing executable' ;;
+            10) perform_link ;;
             11)
                 [ -s "$work/product" ] && [ ! -L "$work/product" ] || fail 'invalid product'
                 if [ "$project" = 61 ]; then

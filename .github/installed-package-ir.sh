@@ -330,6 +330,10 @@ echo 'The extracted direct compiler reproduced the archive offline.'
 # Exercise the installed CLI separately from the repack. The clean
 # project directory contains no checkout, compiler or prebuilt outputs.
 cp .github/direct-commands.sh "$root/commands.sh"
+mkdir -p "$root/suite/cases"
+cp tests/manifest.json "$root/suite/"
+cp tests/cases/*.c100 "$root/suite/cases/"
+chmod -R a+rX "$root/suite"
 exercise_cli() {
     project=$1
     requested=$2
@@ -339,7 +343,7 @@ exercise_cli() {
         --security-opt=no-new-privileges --user "$(id -u):$(id -g)" \
         --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
         -e C100_LLC=/bin/llc -e C100_LD=/bin/ld -v "$project:/project" \
-        -v "$root/commands.sh:/commands.sh:ro" -w /project "$@" "$image" \
+        -v "$root/suite:/suite:ro" -v "$root/commands.sh:/commands.sh:ro" -w /project "$@" "$image" \
         /bin/strace -ff -qq -s 1024 -o trace -e trace=execve,execveat,open,openat,openat2,creat,renameat2 \
         /bin/sh /commands.sh /install
     awk -F'"' -v requested="$requested" '
@@ -391,6 +395,8 @@ exercise_cli() {
         if ($2=="/install/bin/c100-plan") {
             if ($6=="--tokens") inspections++
             else if ($6=="--interpret" && NF==7 && $4==$2) projectPlans++
+            else if ($6=="--symbols" && NF==7 && $4==$2) verdicts++
+            else if ($6=="--format-map" && NF==7 && $4==$2) fixtures++
             else plans++
             next
         }
@@ -454,8 +460,8 @@ exercise_cli() {
         print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links,", passes+0, "optimizer calls"
         if (bad || editors!=1 || editorChecks!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands ||
-            projectPlans!=2 || !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=5 ||
-            opt!=3 || passes!=requested*opt || links!=7 || reads!=links ||
+            projectPlans!=2 || !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=24 ||
+            fixtures!=52 || verdicts!=106 || opt!=22 || passes!=requested*opt || links!=45 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }
 ' "$project"/trace.*
