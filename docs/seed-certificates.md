@@ -327,9 +327,23 @@ array for sortedness.
 The byte range checker proves the two entry guards, the empty case,
 each step over a byte and exhaustion. It evaluates the rejection test
 on every possible byte and verifies the complement in `acceptedMask`
-and `acceptedBytes`. This version accepts closed tests with comparisons
-and Boolean operators. Tests that call another predicate require
-separate evidence and remain unsupported.
+and `acceptedBytes`. A rejection test can combine comparisons, Boolean
+operators and direct calls to [byte predicates](predicate-certificate.md).
+For example, `if (!digit(x)) { return false; }` accepts the exact set
+proved for `digit`. The argument must be the byte just loaded from the
+slice. Up to eight call sites may appear in one rejection test.
+
+Each distinct helper contributes four `set` rows. Replay checks these
+tables in dependency order before checking the range's 24 `rng` rows.
+An edited helper needs a fresh proof even when its new expression
+accepts the same bytes. A stale table cannot authorize a reload.
+
+For both byte ranges and prefixes, a loop with `#decreases` in a
+function without `#terminates` can call a contract-free `bool(u8)`
+predicate that explicitly declares termination and zero effects.
+The compiler checks the argument and independently proves the callee's
+totality. A `#terminates` caller can also use eligible helpers checked
+through its termination graph.
 
 ## Checking a caller and its dependencies
 
