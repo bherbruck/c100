@@ -120,8 +120,8 @@ python3 tools/test_compact.py build/c100 --save build/current
 | 64 | 64 | no | yes | yes |
 | 64 | 64 | yes | no | yes |
 | 1,024 | 4,096 | yes | no | yes |
-| 1,025 | 64 | no | no | no |
-| 64 | 4,097 | no | no | no |
+| 1,025 | 64 | no | no | yes |
+| 64 | 4,097 | no | no | yes |
 
 On Clang 19 x86-64, the optimized sum used a 16-byte LLVM load and a
 `psadbw` reduction in assembly. Before the change, the cases just over
@@ -136,3 +136,44 @@ nor larger frame limits can establish that all remaining checks on
 arbitrary input dimensions are redundant. The packed profile limits
 and the cost of spilling in blocks with many live values remain areas
 for further work.
+
+## Larger frames
+
+After 0.25.1, increasing the number of checked operations exposed a
+second limit. The entire program lost packed byte staging if any
+function exceeded 1,024 cells or 4,096 instructions. The updated
+[analysis](../docs/freestanding.md#compact-loop-storage) uses the
+existing IR limits and a heap workspace in the compiler. It leaves the
+native private storage budget at 128 cells.
+
+The [size sweep](combined_scale.py) inserts true guards before dispatch,
+checks the requested slot counts in the actual IR and runs the same
+100,000-byte sum. Each stage must return 12781826 and each object must
+have no undefined symbols. Measurements used 21 randomized rounds on
+CPU 2, with 100 timed calls after three warmups. Times are medians in
+µs per call. [Raw data](combined-scale.json) include object and text
+sizes. The 353, 1,023 and 1,024 cell cases already used the compact
+path before this change.
+
+| Cells | 6862868 | 6358a4f |
+| ---: | ---: | ---: |
+| 353 | 5.892 | 5.914 |
+| 1,023 | 6.098 | 6.253 |
+| 1,024 | 6.186 | 7.247 |
+| 1,025 | 540.737 | 5.929 |
+| 1,152 | 619.431 | 6.114 |
+| 2,400 | 639.649 | 6.572 |
+
+Reproduce with a separate build of 6862868 in PREVIOUS.
+
+```sh
+python3 bench/combined_scale.py --compiler before "$PREVIOUS/build/c100" \
+    --compiler after build/c100 --cpu 2 --rounds 21 --json build/scale.json
+```
+
+The [large source tests](../tools/test_large_frame.py) separate two
+reductions with thousands of guards. A second version passes an
+address to a helper, forcing ordinary storage. Both versions check
+scratch boundaries, trap order and rollback. The cost of high register
+pressure, many simultaneously live locals and repeated scratch spills
+is outside the scope of this guard-padding experiment.

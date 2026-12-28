@@ -8,11 +8,13 @@
 - bench/certificate.py
 - bench/combined-results.json
 - bench/combined-results.md
+- bench/combined-scale.json
 - bench/combined.c
 - bench/combined.c100
 - bench/combined.md
 - bench/combined.py
 - bench/combined_driver.c
+- bench/combined_scale.py
 - bench/compaction.md
 - bench/diagnostics-results.md
 - bench/diagnostics.py
@@ -131,6 +133,7 @@
 - docs/0.23.md
 - docs/0.24.md
 - docs/0.25.1.md
+- docs/0.25.2.md
 - docs/0.25.md
 - docs/0.4.md
 - docs/0.5.md
@@ -370,6 +373,7 @@
 - tools/test_json_encode.py
 - tools/test_json_members.py
 - tools/test_json_pointer.py
+- tools/test_large_frame.py
 - tools/test_leaf.py
 - tools/test_live.py
 - tools/test_live_certificate.py

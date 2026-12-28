@@ -272,11 +272,21 @@ measure native stack capacity.
 
 The original typed operations and guard spans remain in place. A
 recognized reduction can use the existing guarded fast path, with the
-checked loop on guard failure. Analysis and cloned labels use the packed
-profile's 1,024-cell and 4,096-instruction bounds. A function beyond
-either limit prevents packed staging for the program. Tests at both
-boundaries check the fallback. The historical 128-cell whole-frame
-budget stays fixed.
+checked loop on guard failure. The emitter sizes its analysis
+storage from the largest checked slot and instruction counts. Both are
+bounded by the existing IR limit of 1,048,576. It checks the layout of
+every function, allocates the workspace before writing the module, and
+falls back to ordinary staging for the entire module if an optional
+allocation fails. The compiler's workspace grows linearly with these
+counts. The generated private array remains bounded by 128 cells.
+
+For a reduction candidate the first unconditional jump after the loop
+header must return to that header. The emitter records these disjoint
+intervals in one pass, clears each candidate's facts even after partial
+failure and offsets cloned labels by the function's instruction count.
+This avoids scanning ahead from every block and clearing a full-sized
+workspace for each small loop. [Boundary tests](../tools/test_compact.py)
+also inject failures at each optional allocation.
 
 ## Bounded scalar recursion
 
@@ -310,7 +320,7 @@ unreachable functions. Only scalar values, byte slices, their views and
 direct calls operating on those representations are eligible. An IR check
 tracks both cells of each descriptor, the type of each address and each
 callee signature. Arrays, other pointer origins, escaped index addresses,
-unsupported constructs and oversized bodies keep ordinary staging.
+unsupported constructs and unavailable workspace keep ordinary staging.
 [Tests](../tools/test_packed.py) compare both paths at scratch boundaries
 and on traps and verify which layout each compilation used.
 
