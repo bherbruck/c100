@@ -67,6 +67,7 @@ usage() {
         'c100 build FILE --c-api [--root DIR] [--locked PIN] [--opt 0|2] -o NEW_DIR' \
         'each --c-api command accepts repeated --export NAME selectors' \
         'c100 build FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result] -o FILE' \
+        'synchronous file and project builds also accept --cache DIR' \
         'c100 run FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result]' \
         'build and run also accept --async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]' \
         'run requires PATH after --input-file or FD after --input-tcp. Only scripts allow --print-result.' >&2
@@ -475,8 +476,15 @@ EOF
             [ -f "$foreign_source" ] && [ ! -L "$foreign_source" ] || fail 'invalid adapter source'
         fi ;;
 esac
+native_cache=
+cache_result=
 cache_path=
 case $actions in
+    '182 '*)
+        read -r prefix cachearg actions <<EOF
+$actions
+EOF
+        pick "$cachearg" "$@"; cache_path=$selected; native_cache=1 ;;
     '72 '*)
         read -r prefix cachearg actions <<EOF
 $actions
@@ -714,19 +722,23 @@ replay() {
 }
 optimize() {
     ir=$work/module.ll
-    codegen=${C100_LLC:-llc}
+    if [ -z "$native_cache" ]; then codegen=${C100_LLC:-llc}; fi
     if [ "$1" = -O=2 ]; then
-        pipeline
+        if [ -z "$native_cache" ]; then pipeline; fi
         if [ -n "$optimizer" ]; then
             "$optimizer" '-passes=default<O2>' -S -o - - < "$ir" > "$work/optimized.ll" ||
                 fail 'LLVM optimization failed'
             ir=$work/optimized.ll
             [ -s "$ir" ] || fail 'missing optimized IR'
         fi
-        if [ "${C100_REPORT_PIPELINE:-}" = 1 ]; then printf '%s\n' "$pipeline_json" >&2; fi
+        if [ -z "$native_cache" ] && [ "${C100_REPORT_PIPELINE:-}" = 1 ]; then printf '%s\n' "$pipeline_json" >&2; fi
     fi
 }
 lower() {
+    if [ -n "$native_cache" ]; then
+        build_lookup "$1"
+        if [ "$cache_result" = hit ]; then return 0; fi
+    fi
     optimize "$1"
     "$codegen" -filetype=obj "$1" -o "$work/module.o" - < "$ir" ||
         fail 'LLVM code generation failed'
@@ -757,19 +769,116 @@ cache_directory() {
     open_parent "$container"
     directory=/proc/self/fd/6/${cache_path##*/}
     if [ ! -e "$directory" ]; then
-        mkdir -m 700 -- "$directory" 2>/dev/null || [ -d "$directory" ] || fail 'cannot create proof cache'
+        mkdir -m 700 -- "$directory" 2>/dev/null || [ -d "$directory" ] || fail 'cannot create cache'
     fi
-    [ -d "$directory" ] && [ ! -L "$directory" ] || fail 'invalid proof cache'
+    [ -d "$directory" ] && [ ! -L "$directory" ] || fail 'invalid cache'
     exec 7< "$directory"
     cache=/proc/self/fd/7
-    [ ! -L "$directory" ] && [ "$directory" -ef "$cache" ] || fail 'proof cache replaced'
+    [ ! -L "$directory" ] && [ "$directory" -ef "$cache" ] || fail 'cache replaced'
     exec 6<&-
     owner=$(id -u)
-    [ "$(stat -Lc %u:%a -- "$cache")" = "$owner:700" ] || fail 'expected a private proof cache'
-    [ ! "$parent" -ef "$cache" ] || fail 'write the certificate outside the proof cache'
-    staging=$(mktemp -d "$cache/.c100.XXXXXXXX") || fail 'cannot stage lemmas'
+    [ "$(stat -Lc %u:%a -- "$cache")" = "$owner:700" ] || fail 'expected a private cache'
+    [ ! "$parent" -ef "$cache" ] || fail 'write the output outside the cache'
+    if [ -z "$native_cache" ]; then
+        cache_staging
+        printf 'C100-LEMMA 1' > "$work/magic"
+    fi
+}
+cache_staging() {
+    staging=$(mktemp -d "$cache/.c100.XXXXXXXX") || fail 'cannot stage cache record'
     trap 'rm -rf -- "$work" "$staging"' EXIT
-    printf 'C100-LEMMA 1' > "$work/magic"
+}
+# The C100 planner chooses a slot and checks the entire binary record.
+# File operations stay under the opened directory. A hit is copied to
+# private destination staging, never hard-linked to editable output.
+build_identity() {
+    printf '%s\000' c100-direct-v1 x86_64-pc-linux-gnu ABI=4 effects=2 "$cache_level" \
+        "$pipeline_json" "$PWD" "$PATH" "${LD_LIBRARY_PATH-}" "${C100_CACHE_TOOLCHAIN-}" \
+        "${SOURCE_DATE_EPOCH-}" "${C100_LLC-}" "${C100_OPT-}" "${C100_LD-}"
+    set -- "$bin/c100" "$bin/c100-ir" "$bin/c100-plan" "$codegen" "$cache_ld"
+    if [ -n "$optimizer" ]; then set -- "$@" "$optimizer"; fi
+    printf '%s\000' "$@"
+    LC_ALL=C stat -Lc '%d %i %s %y %z' -- "$@" || fail 'cannot identify build tool'
+}
+build_request() {
+    printf '%s%s\n' "$1" "$key_size" > "$work/request"
+    shift
+    cat "$work/key" "$@" >> "$work/request" || fail 'cannot stage native input'
+}
+build_lookup() {
+    cache_level=$1
+    if [ "$cache_level" = -O=2 ]; then
+        pipeline
+        if [ "${C100_REPORT_PIPELINE:-}" = 1 ]; then printf '%s\n' "$pipeline_json" >&2; fi
+    else
+        resolve_llvm "${C100_LLC:-llc}"
+        codegen=$resolved
+        optimizer=
+        pipeline_json=codegen-O0
+    fi
+    resolve_llvm "${C100_LD:-ld}"
+    cache_ld=$resolved
+    for tool in "$codegen" "$optimizer" "$cache_ld"; do
+        if [ -n "$tool" ] && [ "$out" -ef "$tool" ]; then fail 'output aliases a build tool'; fi
+    done
+    cache_directory
+    flock -x 7 || fail 'cannot lock build cache'
+    build_identity > "$work/identity"
+    cat "$work/identity" "$work/module.ll" > "$work/key" || fail 'cannot read build inputs'
+    key_size=$(wc -c < "$work/key")
+    if [ "$key_size" -gt 512000 ]; then cache_result=bypass; return 0; fi
+    build_request K
+    number=$("$bin/c100-plan" --compiler < "$work/request") || fail 'invalid native cache key'
+    case $number in ''|*[!0-9]*) fail 'invalid native slot' ;; esac
+    slot=$cache/c100-native-$number
+    cache_result=miss
+    if [ ! -e "$slot" ] && [ ! -L "$slot" ]; then return 0; fi
+    [ -f "$slot" ] && [ ! -L "$slot" ] || fail 'unsafe native cache entry'
+    details=$(stat -c '%h:%s' -- "$slot") || fail 'cannot inspect native cache'
+    [ "${details%%:*}" = 1 ] || fail 'unsafe native cache entry'
+    [ "${details#*:}" -le 1536010 ] || return 0
+    build_request R "$slot"
+    if "$bin/c100-plan" --compiler < "$work/request" > "$work/product"; then
+        [ -s "$work/product" ] || fail 'empty native cache result'
+        chmod 700 "$work/product" || fail 'cannot set product permissions'
+        cache_result=hit
+    else
+        [ "$?" = 3 ] || fail 'native cache lookup failed'
+        rm -f -- "$work/product" || fail 'cannot discard invalid product'
+    fi
+}
+build_stage() {
+    if [ "$cache_result" = miss ]; then
+        if [ "$(stat -c %s -- "$work/product")" -gt 512000 ]; then
+            cache_result=bypass
+        else
+            cache_staging
+            build_request W "$work/product"
+            "$bin/c100-plan" --compiler < "$work/request" > "$staging/record" ||
+                fail 'invalid native executable'
+        fi
+    fi
+    build_identity > "$work/current"
+    cmp -s "$work/current" "$work/identity" || fail 'build tools changed'
+    if [ "$project" != 61 ]; then
+        [ -f "$cache_source" ] && [ ! -L "$cache_source" ] &&
+            cmp -s -- "$cache_source" "$source" || fail 'source changed'
+        if [ -n "$cache_pin" ]; then
+            [ -f "$cache_pin" ] && [ ! -L "$cache_pin" ] &&
+                cmp -s -- "$cache_pin" "$pin" || fail 'lock changed'
+        fi
+        compile --check-project-locked
+    fi
+    [ ! -L "$out" ] || fail 'symlink output'
+    [ ! -e "$out" ] || [ -f "$out" ] || fail 'invalid destination'
+}
+build_save() {
+    if [ "$cache_result" = miss ]; then
+        mv -T -- "$staging/record" "$slot" || printf 'c100: cannot update native cache\n' >&2
+    fi
+    if [ "${C100_REPORT_CACHE:-}" = 1 ]; then
+        printf '{"schema":1,"nativeCache":"%s"}\n' "$cache_result" >&2
+    fi
 }
 cache_read() {
     slot=$cache/c100-proof-$1
@@ -1076,7 +1185,7 @@ perform() {
             7) scratch; compile --project-locked-print-result > "$work/module.ll" ;;
             8) lower -O=0 ;;
             9) lower -O=2 ;;
-            10) perform_link ;;
+            10) if [ "$cache_result" != hit ]; then perform_link; fi ;;
             11)
                 [ -s "$work/product" ] && [ ! -L "$work/product" ] || fail 'invalid product'
                 if [ "$project" = 61 ]; then
@@ -1090,7 +1199,9 @@ perform() {
                     [ ! -L "$out" ] || fail 'symlink output'
                     [ ! -e "$out" ] || [ -f "$out" ] || fail 'invalid destination'
                 fi
-                mv -T -- "$work/product" "$out" || fail 'publication failed' ;;
+                if [ -n "$native_cache" ]; then build_stage; fi
+                mv -T -- "$work/product" "$out" || fail 'publication failed'
+                if [ -n "$native_cache" ]; then build_save; fi ;;
             12)
                 if [ -n "$tls_ca" ]; then "$work/product" --tls "$tls_ca" "$tls_chain" "$tls_key"
                 elif [ -n "$grant" ]; then "$work/product" --input-file "$grant"
@@ -1295,6 +1406,10 @@ case_words() {
 }
 campaign_source=${source:-}
 campaign_pin=$pin
+if [ -n "$native_cache" ]; then
+    cache_source=$source
+    cache_pin=$pin
+fi
 case $actions in
     55) exec "$bin/c100-ir" --serve-watch "$4" "$source" ;;
     56) exec "$bin/c100-ir" --serve-watch "$4" "$source" --require-cert "$7" "$8" ;;
@@ -1321,7 +1436,7 @@ EOF
     '49 '*)
         if [ "$project" = 61 ] || [ -n "$out" ] || [ "${actions##* }" != 0 ]; then proof_snapshot; fi ;;
     '15 '*) : ;;
-    *) if [ "$project" = 61 ] && [ -n "$out" ]; then proof_snapshot; fi ;;
+    *) if [ -n "$native_cache" ] || { [ "$project" = 61 ] && [ -n "$out" ]; }; then proof_snapshot; fi ;;
 esac
 guard_actions=$actions
 while [ "$actions" != "${actions#47 }" ]; do

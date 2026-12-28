@@ -21,7 +21,11 @@ printf 'module demo; import answer; i32 main(){return answer.get();}\n' > "$src"
 "$cli" check "$src" --root 'local $src'
 "$cli" lock "$src" -o "$pin" --root 'local $src'
 "$cli" check "$src" --root 'local $src' --locked "$pin"
-"$cli" build "$src" -o "$out" --root 'local $src' --locked "$pin" --print-result --opt 2
+for status in miss hit; do
+    C100_REPORT_CACHE=1 "$cli" build "$src" -o "$out" --root 'local $src' --locked "$pin" \
+        --print-result --opt 2 --cache 'compiled code' 2>cache-report
+    printf '{"schema":1,"nativeCache":"%s"}\n' "$status" | cmp - cache-report
+done
 "./$out" > answer
 printf '42\n' | cmp - answer
 cp "$out" saved

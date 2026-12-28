@@ -231,7 +231,7 @@ cp tools/direct.sh "$base/source/tools/direct.sh"
 cp "$archive" "$root/work/"
 cp -L "${C100_LLC:-$(command -v llc)}" "$base/bin/llc"
 cp -L "${C100_LD:-$(command -v ld)}" "$base/bin/ld"
-for tool in sh mkdir mktemp rm cp mv cmp cat wc ln strace; do
+for tool in sh mkdir mktemp rm cp mv cmp cat wc ln chmod flock stat id strace; do
     cp -L "$(command -v "$tool")" "$base/bin/$tool"
 done
 cp -L /lib64/ld-linux-x86-64.so.2 "$base/lib64/"
@@ -485,6 +485,12 @@ exercise_cli() {
             next
         }
         if ($2=="/bin/wc" && NF==7 && $4=="wc" && $6=="-c") next
+        if ($2=="/bin/flock" && NF==9 && $4=="flock" && $6=="-x" && $8=="7") { cacheLocks++; next }
+        if ($2=="/bin/chmod" && NF==9 && $4=="chmod" && $6=="700" &&
+            $8 ~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/product$/) { cacheHits++; next }
+        if ($2=="/bin/id" && NF==7 && $4=="id" && $6=="-u") next
+        if ($2=="/bin/stat" && $4=="stat" && ($6=="-Lc" || $6=="-c") && $10=="--" &&
+            ($8=="%u:%a" || $8=="%d %i %s %y %z" || $8=="%h:%s" || $8=="%s")) next
         if ($2=="/install/bin/c100-fmt") {
             formatter=1
             if ($4!=$2) reject()
@@ -494,7 +500,8 @@ exercise_cli() {
             next
         }
         if ($2=="/install/bin/c100-plan") {
-            if ($6=="--tokens") inspections++
+            if ($6=="--compiler" && NF==7 && $4==$2) cachePlans++
+            else if ($6=="--tokens") inspections++
             else if ($6=="--check" && NF==7 && $4==$2) taskResults++
             else if ($6=="--interpret" && NF==7 && $4==$2) projectPlans++
             else if ($6=="--document" && NF==9 && $4==$2 && $8=="0") { queries++; scan=2 }
@@ -593,7 +600,8 @@ exercise_cli() {
             strictChecks!=1 || expiredChecks!=1 ||
             interpretedTasks!=1 || nativeTasks!=2 || taskResults!=2 || projectPlans!=6 ||
             !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=25 ||
-            llcVersions!=opt || optVersions!=passes || banners!=llcVersions+optVersions ||
+            cacheLocks!=2 || cacheHits!=1 || cachePlans!=4 ||
+            llcVersions!=opt+1 || optVersions!=passes+requested || banners!=llcVersions+optVersions ||
             fixtures!=78 || verdicts!=133 || opt!=23 || passes!=requested*opt || links!=47 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }

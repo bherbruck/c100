@@ -53,6 +53,7 @@ const i32 COVERAGE = 46;
 const i32 STRICT_PROOF = 80;
 const i32 PROOF_TIMEOUT = 81;
 const i32 PROOF_CACHE = 55;
+const i32 BUILD_CACHE = 182;
 const i32 JSON = 30;
 const i32 REPORT_CHECK = 164;
 const i32 LOOPBACK_TLS = 31;
@@ -184,6 +185,8 @@ i32 keyword(i32 start, i32 end) {
     if (size == 5 && a == 112114111 && b == 118101000) { return PROVE; }
     // replay-proof
     if (size == 12 && a == 114101112 && b == 108097121 && c == 45112114 && triple(start+9,end) == 111111102) { return REPLAY; }
+    // --cache
+    if (size==7 && a==45045099 && b==97099104 && c==101000000) { return BUILD_CACHE; }
     // --proof-cache
     if (size == 13 && a == 45045112 && b == 114111111 && c == 102045099 &&
         triple(start+9,end) == 97099104 && triple(start+12,end) == 101000000) { return PROOF_CACHE; }
@@ -895,8 +898,85 @@ i32 cacheNumber(i32 at) {
     return -1;
 }
 
+// Private build cache protocol. K selects a candidate slot. W stores
+// the exact length-prefixed key and two copies of a static executable.
+// R checks the complete key and both images before returning any bytes.
+// A slot collision only causes a miss. Treat the directory as trusted.
+bool staticImage(i32 base,i32 bytes) {
+    if (bytes<64 || bytes>512000 || !elfHeader(base,2) || field(base+20,4)!=1 ||
+        field(base+54,2)!=56) { return false; }
+    i32 entry=field(base+24,8);
+    i32 table=field(base+32,8);
+    i32 count=field(base+56,2);
+    if (entry<=0 || count<=0 || table<64 || table>bytes-56*count) { return false; }
+    bool executable=false;
+    i32 i=0;
+    while (i<count) {
+        i32 pos=base+table+56*i;
+        i32 segment=field(pos,4);
+        // No dynamic segment or external interpreter.
+        if (segment==2 || segment==3) { return false; }
+        if (segment==1) {
+            i32 flags=field(pos+4,4);
+            i32 offset=field(pos+8,8);
+            i32 addr=field(pos+16,8);
+            i32 size=field(pos+32,8);
+            i32 memory=field(pos+40,8);
+            if (flags<0 || flags>7 || flags%4==3 || offset<0 || addr<0 ||
+                size<0 || size>memory || offset>bytes-size) { return false; }
+            if (flags%2==1 && addr<=entry && entry-addr<size) { executable=true; }
+        }
+        i=i+1;
+    }
+    return executable;
+}
+
+i32 nativeRecord(i32 op) {
+    i32 start=1;
+    i32 size=0;
+    while (io_read(start)!=10) {
+        i32 digit=io_read(start)-48;
+        if (digit<0 || digit>9 || start>6) { return 2; }
+        size=size*10+digit;
+        start=start+1;
+    }
+    if (size<1 || size>512000) { return 2; }
+    i32 end=start+1+size;
+    if (io_read(end-1)<0) { return 2; }
+    if (op==75) {
+        if (io_read(end)!= -1) { return 2; }
+        i32 slot=1;
+        i32 i=1;
+        while (i<end) {
+            slot=(slot*257+io_read(i))%65521;
+            i=i+1;
+        }
+        i32 done=io_number(slot);
+        return io_finish();
+    }
+    i32 base=end;
+    if (op==82) {
+        if (!sameRange(1,end,end)) { return 3; }
+        base=end+end-1;
+    }
+    i32 finish=base;
+    while (io_read(finish)>=0) { finish=finish+1; }
+    i32 bytes=finish-base;
+    if (op==82) {
+        if (bytes%2!=0 || !staticImage(base,bytes/2) ||
+            !sameRange(base,base+bytes/2,base+bytes/2)) { return 3; }
+        copyRange(base,base+bytes/2);
+    } else {
+        if (!staticImage(base,bytes)) { return 2; }
+        copyRange(1,finish);
+        copyRange(base,finish);
+    }
+    return io_finish();
+}
+
 i32 cachePlan() {
     i32 op=io_read(0);
+    if (op==75 || op==82 || op==87) { return nativeRecord(op); }
     if (op!=76 && op!=66 && op!=83) { return 2; }
     i32 bound=limit(1);
     if (bound<2 || bound>8193) { return 2; }
@@ -1333,6 +1413,7 @@ i32 projectPlan(i32 command,i32 start) {
     i32 output=0;
     i32 opt= -1;
     i32 backend=0;
+    i32 nativeCache=0;
     bool entry=command==RUN || command==BUILD || command==INTERPRET || command==LIVE;
     bool watching=false;
     if (command==SERVE) {
@@ -1401,6 +1482,7 @@ i32 projectPlan(i32 command,i32 start) {
             exports=exports+1;
             continue;
         }
+        if (key==BUILD_CACHE && command==BUILD && nativeCache==0) { nativeCache=index; continue; }
         if (key==VERIFY_SET && command==LOCK && pin==0) { pin=index; continue; }
         if (key==OUTPUT && output==0 && (command==LOCK || command==BUILD)) {
             output=index;
@@ -1428,6 +1510,7 @@ i32 projectPlan(i32 command,i32 start) {
         (command==LOCK && (pin==0)==(output==0))) { return 2; }
     if (command==FORMAT && !checkFormat) { return 2; }
     if (reportCheck && (!entry || guards!=0)) { return 2; }
+    if (nativeCache!=0 && (api || task!=0)) { return 2; }
     if (api && (!entry || print || guards!=0)) { return 2; }
     if (dataArg!=0 && task==0) { return 2; }
     if (!api && exports!=0) { return 2; }
@@ -1453,6 +1536,7 @@ i32 projectPlan(i32 command,i32 start) {
         return io_finish();
     }
     if (entry) { send(APP); } else { send(SUITE); }
+    if (nativeCache!=0) { send(BUILD_CACHE); send(nativeCache); }
     if (api) { return apiPlan(opt,pin); }
     if (command==LIVE) {
         if (backend!=0) {
@@ -2594,6 +2678,7 @@ i32 commandPlan() {
     if (command < CHECK || command > RUN) { return 2; }
     end = limit(end+1);
     if (end < 0) { return 2; }
+    i32 nativeCache=0;
     bool native = command == BUILD || command == RUN;
     bool publish = command == BUILD || command == LOCK;
     i32 root = 0;
@@ -2693,6 +2778,7 @@ i32 commandPlan() {
             exports=exports+1;
             continue;
         }
+        if (key==BUILD_CACHE && command==BUILD && nativeCache==0) { nativeCache=index; continue; }
         if (key == IMPORTS && native && adapter == 0) {
             adapter = index;
             continue;
@@ -2735,6 +2821,7 @@ i32 commandPlan() {
         (input != 0 && (command != RUN || input != FILE_INPUT)))) { return 2; }
     if ((input != 0 && task == 0 && !local) || (print && input >= STDIN) || (api && task != 0)) { return 2; }
 
+    if (nativeCache!=0 && (api || task!=0 || core || local || adapter!=0 || object!=0)) { return 2; }
     if (target!=0 && !core) { return 2; }
     if (core && (adapterLock || print || task!=0 || api || guards!=0 || local ||
                  reportCheck || object!=0 || adapter!=0 || exports!=0)) { return 2; }
@@ -2746,6 +2833,7 @@ i32 commandPlan() {
     send(pin);
     send(output);
     emitExports(exports);
+    if (nativeCache!=0) { send(BUILD_CACHE); send(nativeCache); }
     emitRequirements(guards);
     if (core) {
         if (command==LOCK) {
@@ -2803,7 +2891,7 @@ i32 commandPlan() {
             if (pin != 0) { send(NET_PINNED); } else { send(NET_COMPILE); }
         }
     } else {
-        if (pin != 0 || guards > 0) {
+        if (pin != 0 || guards > 0 || nativeCache!=0) {
             if (print) { send(TRANSLATE_PIN_PRINT); } else { send(TRANSLATE_PIN); }
         } else {
             if (print) { send(TRANSLATE_PRINT); } else { send(TRANSLATE); }

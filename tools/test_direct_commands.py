@@ -1471,6 +1471,128 @@ def discovery_commands(folder):
     print("Standalone discovery matched checked host and freestanding catalogues and rejected partial scans")
 
 
+def native_cache(folder):
+    from concurrent.futures import ThreadPoolExecutor
+    import json
+    import shutil
+
+    cli = folder/"bin/c100"
+    root = folder/"cache project"
+    root.mkdir()
+    cache = root/"cache with $spaces"
+    src = root/"main.c100"
+    dep = root/"number.c100"
+    out = root/"app"
+    pin = root/"entry.lock"
+    source = "module demo;import number;i32 main(){return number.value();}"
+    value = "module number;pub i32 value(){return 42;}"
+    src.write_text(source)
+    dep.write_text(value)
+    log = root/"backend.log"
+    wrapper = root/"code generator"
+    llc = shutil.which(os.environ.get("C100_LLC", "llc"))
+    assert llc
+    wrapper.write_text("""#!/bin/sh
+set -eu
+if [ "$1" != --version ]; then
+    echo compile >> backend.log
+    case ${MODE-} in
+        fail) exit 42 ;;
+        change) echo ' ' >> number.c100 ;;
+        tool) touch "$0" ;;
+    esac
+fi
+exec "$REAL_LLC" "$@"
+""")
+    wrapper.chmod(0o700)
+    env = dict(os.environ, REAL_LLC=llc, C100_LLC=str(wrapper),
+               C100_OPT="off", C100_REPORT_CACHE="1")
+
+    def invoke(*args, status=0, **changes):
+        result = subprocess.run([cli, *args], cwd=root, capture_output=True, timeout=60,
+                                env=dict(env, **changes))
+        assert result.returncode == status, (args, result)
+        return result
+
+    def build(expected, *flags, output=out, entry=(src,), **changes):
+        result = invoke("build", *entry, "--cache", cache, "-o", output, *flags, **changes)
+        assert not result.stdout and json.loads(result.stderr) == {"schema":1,"nativeCache":expected}
+        return output.read_bytes()
+
+    invoke("lock", src, "-o", pin)
+    original = build("miss")
+    record, = cache.iterdir()
+    saved = record.read_bytes()
+    assert record.stat().st_mode & 0o777 == 0o600
+    assert out.stat().st_ino != record.stat().st_ino
+    out.write_bytes(b"edited")
+    assert build("hit", "--locked", pin, MODE="fail") == original
+    assert build("hit", entry=("--project", root), MODE="fail") == original
+    assert subprocess.run([out], timeout=10).returncode == 42
+    assert log.read_text().splitlines() == ["compile"]
+    assert build("miss", "--opt", "2") != b""
+    build("hit", "--opt", "2", MODE="fail")
+    build("miss", "--print-result")
+    assert subprocess.check_output([out], timeout=10) == b"42\n"
+    build("miss", C100_CACHE_TOOLCHAIN="different")
+    assert build("hit") == original
+
+    # Damage either image, the stored key, and the framing independently.
+    for data in (saved[:-1], saved+b"x", b"x"*1536011,
+                 saved[:25]+bytes([saved[25]^1])+saved[26:],
+                 saved[:-1]+bytes([saved[-1]^1])):
+        record.write_bytes(data)
+        assert build("miss") == original and record.read_bytes() == saved
+    dep.write_text(value.replace("42","43"))
+    invoke("build", src, "--locked", pin, "--cache", cache, "-o", out, status=1)
+    invoke("build", src, "--cache", cache, "-o", out, MODE="fail", status=2)
+    assert out.read_bytes() == original and record.read_bytes() == saved
+    build("miss")
+    assert subprocess.run([out], timeout=10).returncode == 43
+    # A valid executable from another key in this slot must still miss.
+    other = next(p for p in cache.iterdir() if p.read_bytes().endswith(out.read_bytes()))
+    record.write_bytes(other.read_bytes())
+    dep.write_text(value)
+    assert build("miss") == original
+    src.write_text(source.replace("number.value()", "missing()"))
+    invoke("build", src, "--cache", cache, "-o", out, status=1)
+    src.write_text(source)
+    for mode in ("change", "tool"):
+        invoke("build", src, "--cache", cache, "-o", out, MODE=mode,
+               C100_CACHE_TOOLCHAIN=mode, status=(1 if mode=="change" else 2))
+        assert out.read_bytes() == original
+        dep.write_text(value)
+    build("miss")  # touching the backend invalidates the old identity
+    alias = root/"alias"
+    alias.symlink_to(cache, target_is_directory=True)
+    for destination, location in ((out,alias),(cache/"unsafe",cache)):
+        invoke("build", src, "--cache", location, "-o", destination, status=2)
+    cache.chmod(0o755)
+    invoke("build", src, "--cache", cache, "-o", out, status=2)
+    cache.chmod(0o700)
+    for extra in (("--cache", cache), ("--async", "run"), ("--freestanding",),
+                  ("--c-api",), ("--c-imports",src), ("--linux-loopback",)):
+        invoke("build", src, "--cache", cache, "-o", out, *extra, status=2)
+    invoke("run", src, "--cache", cache, status=2)
+    assert out.read_bytes() == original
+
+    # Independent processes serialize the first compilation. No outputs
+    # share an inode, including after user edits and failed cache reads.
+    def race(n):
+        result = invoke("build", src, "--cache", cache, "-o", root/str(n),
+                        C100_CACHE_TOOLCHAIN="parallel")
+        return json.loads(result.stderr)["nativeCache"]
+    log.write_text("")
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(race, range(6)))
+    assert results.count("miss")==1 and results.count("hit")==5, results
+    assert log.read_text().splitlines()==["compile"]
+    assert all((root/str(i)).read_bytes()==original for i in range(6))
+    assert len({(root/str(i)).stat().st_ino for i in range(6)})==6
+    assert not list(cache.glob(".c100.*")) and not list(root.glob(".c100.*"))
+    print("Standalone native cache passed hits, corruption, dependency edits, rollback and concurrent publication")
+
+
 def installed_commands(folder):
     import json
 
@@ -1634,6 +1756,7 @@ if __name__ == "__main__":
                 assert path.read_bytes() == (BUILD.parent / rel).read_bytes()
         discovery_commands(folder)
         installed_commands(folder)
+        native_cache(folder)
         manifest_commands(folder)
         project_commands(folder)
         async_project_commands(folder)
