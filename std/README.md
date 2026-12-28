@@ -148,3 +148,7 @@ arithmetic safety and termination. The meaning of the returned length
 and the error cases are tested by [the in-memory example](../examples/message.c100).
 The [freestanding entry](../examples/packet.c100) calls the same parser
 with a host-supplied buffer.
+
+[std.real.sqrt](../docs/sqrt.md) rounds a binary64 square root to nearest.
+The C100 implementation uses integer operations on the encoding, handles
+subnormals and preserves the sign of zero.
