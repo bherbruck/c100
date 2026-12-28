@@ -5,7 +5,7 @@
 /* Token text excludes trivia. Keeping byte offsets independent of text is
  * important for paths separated by comments and folded signed literals. */
 enum { TOKEN_LIMIT = 1000000 };
-typedef enum { END, ID, WORD, PRIMITIVE, INT, OP, DIRECTIVE, CACHED } TokenKind;
+typedef enum { END, ID, WORD, PRIMITIVE, INT, FLOAT, OP, DIRECTIVE, CACHED } TokenKind;
 typedef struct Token {
     TokenKind kind;
     Span span;
@@ -31,7 +31,8 @@ static bool letter(char c) {
 
 static TokenKind classify(const char *s) {
     static const char *const names[] = {
-        "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "bool", "void"
+        "i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize",
+        "f32", "f64", "bool", "void"
     };
     static const char *const words[] = {
         "module", "import", "pub", "type", "struct", "enum", "const",
@@ -121,6 +122,23 @@ static Token *lex(Context *ctx, Source *src, Module *prior, bool *retry) {
         } else if (digit(c)) {
             kind = INT;
             do ++i; while (digit(s[i]));
+            /* Keep a field selector separate from the integer before
+             * it. Both sides of a decimal point require digits. */
+            if (s[i] == '.' && digit(s[i + 1])) {
+                kind = FLOAT;
+                do ++i; while (digit(s[i]));
+            }
+            if (s[i] == 'e' || s[i] == 'E') {
+                kind = FLOAT;
+                ++i;
+                if (s[i] == '+' || s[i] == '-') ++i;
+                if (!digit(s[i])) {
+                    while (letter(s[i]) || digit(s[i])) ++i;
+                    diagnose(ctx, (Span){src, start, i}, "E0001", "Expected exponent digits");
+                    return NULL;
+                }
+                do ++i; while (digit(s[i]));
+            }
             if (letter(s[i])) {
                 while (letter(s[i]) || digit(s[i])) ++i;
                 diagnose(ctx, (Span){src, start, i}, "E0001", "Suffix on decimal literal");
