@@ -23,6 +23,7 @@ const i32 OUTPUT = 7;
 const i32 OPT = 8;
 const i32 PRINT = 9;
 const i32 TEST = 10;
+const i32 DIST = 184;
 const i32 SELF_REBUILD = 70;
 const i32 C_API = 11;
 const i32 EXPORT_NAME = 120;
@@ -60,7 +61,7 @@ const i32 LOOPBACK_TLS = 31;
 const i32 TLS_FILES = 32;
 const i32 REQUIRE_CERT = 33;
 
-const i32 PRIOR_CASE = 146;
+const i32 FROM_FLAG = 146;
 const i32 SAVE_CASE = 147;
 const i32 REPLAY_CASE = 148;
 const i32 FUZZ = 34;
@@ -153,7 +154,7 @@ i32 keyword(i32 start, i32 end) {
     // lsp
     if (size == 3 && a == 108115112) { return LSP; }
     // --from
-    if (size == 6 && a == 45045102 && b == 114111109) { return PRIOR_CASE; }
+    if (size == 6 && a == 45045102 && b == 114111109) { return FROM_FLAG; }
     // --save
     if (size == 6 && a == 45045115 && b == 97118101) { return SAVE_CASE; }
     // replay
@@ -168,6 +169,8 @@ i32 keyword(i32 start, i32 end) {
     if (size == 6 && a == 45045114 && b == 117110115) { return RUNS_ARG; }
     // --fuel
     if (size == 6 && a == 45045102 && b == 117101108) { return FUEL_ARG; }
+    // dist
+    if (size == 4 && a == 100105115 && b == 116000000) { return DIST; }
     // self-rebuild
     if (size == 12 && a == 115101108 && b == 102045114 && c == 101098117 &&
         triple(start+9,end) == 105108100) { return SELF_REBUILD; }
@@ -361,6 +364,8 @@ const i32 COMPARE_STAGES = 82;
 const i32 VERIFY_TOOLS = 83;
 const i32 COMPARE_INSTALL = 84;
 const i32 PUBLISH_INSTALL = 85;
+const i32 WRITE_DIST = 86;
+const i32 COMPARE_DIST = 87;
 const i32 START_SESSION = 52;
 const i32 REQUIRE_SESSION = 53;
 const i32 CLIENT_REQUEST = 54;
@@ -393,6 +398,41 @@ void send(i32 value) {
 
 // Stage 1 incorporates source edits. Require a fixed point at stages 2
 // and 3 and run each of those compilers over every packaged C100 tool.
+void rebuildSteps(bool verify) {
+    send(BEGIN_REBUILD);
+    send(NEXT_STAGE); send(NEXT_STAGE); send(NEXT_STAGE);
+    send(COMPARE_STAGES); send(VERIFY_TOOLS);
+    if (verify) { send(COMPARE_INSTALL); } else { send(PUBLISH_INSTALL); }
+}
+
+// dist [--from DIR] (-o NEW_FILE | --check FILE)
+// Both kinds of archive need a fresh toolchain built from source.
+// The check compares the new archive, never the starting executables.
+i32 distributionPlan(i32 end) {
+    i32 source = 0;
+    i32 start = end+1;
+    end = limit(start);
+    if (end < 0) { return 2; }
+    if (keyword(start,end) == FROM_FLAG) {
+        source = 3;
+        end = limit(end+1);
+        if (end < 0) { return 2; }
+        start = end+1;
+        end = limit(start);
+        if (end < 0) { return 2; }
+    }
+    i32 flag = keyword(start,end);
+    if (flag != OUTPUT && flag != CLEAN) { return 2; }
+    end = limit(end+1);
+    if (end < 0 || io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
+    i32 count = 3;
+    if (source != 0) { count = 5; }
+    send(count); send(source); send(0); send(count);
+    if (flag == OUTPUT) { send(WRITE_DIST); } else { send(COMPARE_DIST); }
+    rebuildSteps(false);
+    return io_finish();
+}
+
 i32 rebuildPlan(i32 end) {
     i32 start = end+1;
     end = limit(start);
@@ -408,10 +448,7 @@ i32 rebuildPlan(i32 end) {
     } else { if (flag != VERIFY_SET) { return 2; } }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
     send(count); send(0); send(0); send(output);
-    send(BEGIN_REBUILD);
-    send(NEXT_STAGE); send(NEXT_STAGE); send(NEXT_STAGE);
-    send(COMPARE_STAGES); send(VERIFY_TOOLS);
-    if (output == 0) { send(COMPARE_INSTALL); } else { send(PUBLISH_INSTALL); }
+    rebuildSteps(output == 0);
     return io_finish();
 }
 
@@ -1222,7 +1259,7 @@ i32 samplePlan(i32 command,i32 end) {
         if (key==RUNS_ARG && command==FUZZ && runs==0) { runs=count; continue; }
         if (key==SEED_ARG && command==FUZZ && seed==0) { seed=count; continue; }
         if (key==SAVE_CASE && command==FUZZ && save==0) { save=count; continue; }
-        if (key==PRIOR_CASE && command==FUZZ && prior==0) { prior=count; continue; }
+        if (key==FROM_FLAG && command==FUZZ && prior==0) { prior=count; continue; }
         if (key==FUEL_ARG && fuel==0 && command!=REPLAY_CASE) { fuel=count; continue; }
         return 2;
     }
@@ -2673,6 +2710,7 @@ i32 commandPlan() {
         if (next>0 && keyword(end+1,next)==PROJECT) { return projectPlan(command,next+1); }
     }
     if (command == DOCUMENT || command == FORMAT || command == INDEX || command == LIVE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
+    if (command == DIST) { return distributionPlan(end); }
     if (command == SELF_REBUILD) { return rebuildPlan(end); }
     if (command == TEST) { return testPlan(end); }
     if (command < CHECK || command > RUN) { return 2; }

@@ -12,12 +12,24 @@ fail() {
 check=0
 installed=
 self=
-if [ "$#" -eq 2 ] && [ "$1" = --self ]; then
+dist=
+if [ "$#" -eq 3 ] && [ "$1" = --dist ]; then
+    dist=1
+    installed=$2
+    self=$3
+    case $self in ''|*[!0-9\ ]*) fail 'invalid archive plan' ;; esac
+elif [ "$#" -eq 2 ] && [ "$1" = --self ]; then
     # Internal entry for bin/c100. Only numeric C100 plan actions.
     self=$2
     case $self in ''|*[!0-9\ ]*) fail 'invalid rebuild plan' ;; esac
 elif [ "$#" -eq 2 ] && [ "$1" = --from-installed ]; then
     installed=$2
+elif [ "$#" -eq 1 ] && [ "$1" = --check ]; then
+    check=1
+elif [ "$#" -ne 0 ]; then
+    fail 'usage: sh tools/package-ir.sh [--check | --from-installed ABSOLUTE_DIR]'
+fi
+if [ -n "$installed" ]; then
     case $installed in /*) ;; *) fail 'expected absolute installation path' ;; esac
     for dir in "$installed" "$installed/bin"; do
         [ ! -L "$dir" ] && [ -d "$dir" ] || fail 'invalid installed directory'
@@ -25,10 +37,8 @@ elif [ "$#" -eq 2 ] && [ "$1" = --from-installed ]; then
     for tool in "$installed/bin/c100-ir" "$installed/bin/c100-plan"; do
         [ ! -L "$tool" ] && [ -f "$tool" ] && [ -x "$tool" ] || fail 'missing installed tool'
     done
-elif [ "$#" -eq 1 ] && [ "$1" = --check ]; then
-    check=1
-elif [ "$#" -ne 0 ]; then
-    fail 'usage: sh tools/package-ir.sh [--check | --from-installed ABSOLUTE_DIR]'
+elif [ "${1:-}" = --from-installed ]; then
+    fail 'missing installation'
 fi
 llc=${C100_LLC:-llc}
 ld=${C100_LD:-ld}
@@ -158,7 +168,7 @@ examples/unicode.c100
 examples/url.c100
 examples/wire.c100
 examples/ws.c100'
-tools='tools/direct.c100 tools/editor.c100 tools/format.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100'
+tools='tools/direct.c100 tools/editor.c100 tools/format.c100 tools/gzip.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100'
 pin=examples/modules.lock
 network='examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100'
 [ -d examples ] && [ ! -L examples ] || fail "invalid examples directory"
@@ -194,6 +204,7 @@ link_module() {
         "$work/bin/c100-fmt") tool=format ;;
         "$work/pack") tool=pack-ir ;;
         "$work/package") tool=package ;;
+        "$work/gzip") tool=gzip ;;
         "$work/mid"|"$work/modules") return 0 ;;
         *) fail "unverified tool $1" ;;
     esac
@@ -206,7 +217,9 @@ link_module() {
 src=$work/compiler/seed.c100
 compiler=$work/bin/c100-ir
 [ ! -L bin ] && [ ! -L bin/c100-ir ] || fail "invalid compiler path"
-if [ -n "$installed" ]; then
+if [ -n "$installed" ] && [ -n "$dist" ]; then
+    adapter=tools/direct.sh
+elif [ -n "$installed" ]; then
     # Bootstrap a trusted source checkout with the installed planner and
     # compiler only. No local stage or lock is an input to this operation.
     adapter=tools/direct.sh
@@ -355,6 +368,11 @@ link_module "$work/mid"
 printf '0\n' | cmp - "$work/result" || fail "midpoint result mismatch"
 "$compiler" --compiler < "$work/tools/package.c100" > "$work/package.ll"
 link_module "$work/package"
+"$compiler" --compiler < "$work/tools/gzip.c100" > "$work/gzip.ll"
+link_module "$work/gzip"
+# Check the header, final block, CRC and input length on a standard vector.
+printf 'E123456789' | "$work/gzip" --archive > "$work/vector"
+printf '\037\213\010\000\000\000\000\000\000\377\063\064\062\066\061\065\063\267\260\004\000\046\071\364\313\011\000\000\000' | cmp - "$work/vector" >&2 || fail 'gzip vector mismatch'
 
 # Supply a sorted manifest, a NUL separator and length-prefixed bytes.
 # Use a regular temporary file so a failed read cannot end a pipeline
@@ -375,7 +393,16 @@ link_module "$work/package"
 if [ -n "$self" ]; then
     "$work/compare-package" --archive < "$work/input" > "$work/other.tar"
     cmp "$work/output" "$work/other.tar" >&2 || fail 'archive writer mismatch'
-    if [ -n "$installed" ]; then
+    { printf E; cat "$work/output"; } > "$work/encode"
+    "$work/gzip" --archive < "$work/encode" > "$work/output.gz"
+    "$work/compare-gzip" --archive < "$work/encode" > "$work/other.gz"
+    [ -s "$work/output.gz" ] && cmp "$work/output.gz" "$work/other.gz" >&2 || fail 'gzip writer mismatch'
+    { printf D; cat "$work/output.gz"; } > "$work/decode"
+    "$work/gzip" --archive < "$work/decode" > "$work/decoded" || fail 'gzip verification failed'
+    cmp "$work/output" "$work/decoded" >&2 || fail 'gzip content mismatch'
+    if [ -n "$dist" ]; then
+        [ "$finish" = 85 ] || fail 'incomplete archive plan'
+    elif [ -n "$installed" ]; then
         mv -T "$work/output" "$out"
         printf '%s\n' "$out"
     elif [ "$finish" = 84 ]; then

@@ -83,31 +83,32 @@ void c100_host_init(int argc, char **argv) {
     if (!output || sigprocmask(SIG_SETMASK,&old,NULL)) fail("cannot open output stream");
 }
 
-int io_gz_size(void) { return size; }
+int io_mode(void) { return 1; }
 
-int io_gz_byte(int i) {
+int io_read(int i) {
+    if (i==-2) return size;
     if (i<0 || i>=size) fail("input index out of bounds");
     return input[i];
 }
 
-int io_gz_get(int i) {
-    if (i<0 || i>=WORDS) fail("scratch index out of bounds");
+int io_get(int bank, int i) {
+    if (bank!=0 || i<0 || i>=WORDS) fail("scratch index out of bounds");
     return scratch[i];
 }
 
-int io_gz_set(int i, int value) {
-    if (i<0 || i>=WORDS) fail("scratch index out of bounds");
+int io_set(int bank, int i, int value) {
+    if (bank!=0 || i<0 || i>=WORDS) fail("scratch index out of bounds");
     scratch[i] = value;
     return 0;
 }
 
-int io_gz_write(int value) {
+int io_write(int value) {
     if (!output || value<0 || value>255 || ++written>size+size/8+32 || fputc(value,output)==EOF)
         fail("invalid byte, output limit or write failure");
     return 0;
 }
 
-int io_gz_finish(void) {
+int io_finish(void) {
     if (!output || !written || fflush(output) || fsync(fileno(output)) || fclose(output))
         fail("output flush failed");
     output = NULL;

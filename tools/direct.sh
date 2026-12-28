@@ -24,6 +24,7 @@ usage() {
         'c100 mcp [ROOT] | mcp --project DIR [--locked PINS]' \
         'c100 search TEXT | describe ID | examples ID | capabilities [--target TRIPLE] [--json]' \
         'c100 index FILE' \
+        'c100 dist [--from DIR] (-o NEW_ARCHIVE.tar.gz | --check ARCHIVE.tar.gz)' \
         'c100 self-rebuild --verify | -o NEW_DIR' \
         'c100 lsp [ROOT] | lsp --project DIR [--locked PINS]' \
         'c100 test --examples' \
@@ -421,7 +422,7 @@ EOF
         entries=${actions#* 0 }
         actions=${actions%% 0 *}
         [ -n "$entries" ] || fail 'empty test plan' ;;
-    '80 '*) source= ;;
+    '80 '*|'86 '*|'87 '*) source= ;;
     *) source=$2; resolve_source "$@" ;;
 esac
 # The C100 planner validates the task and provider flags and chooses which argument
@@ -524,6 +525,7 @@ if [ "$outarg" != 0 ]; then
     if [ -e "$out" ]; then
         case $actions in
             '15 '*) fail 'C API requires a new directory' ;;
+            '86 '*) fail 'dist requires a new file' ;;
             '80 '*) fail 'self-rebuild requires a new directory' ;;
         esac
         [ -f "$out" ] || fail 'expected a regular output'
@@ -1407,18 +1409,51 @@ perform() {
         esac
     done
 }
-# The installed package adapter runs from its own root and inherits only
-# the private staging location for output. Never run a project script.
+# By default rebuild only the installation. An explicit --from
+# authorizes a trusted source checkout, including its package adapter.
 case $actions in
-    '80 '*)
+    '80 '*|'86 '*|'87 '*)
+        operation=${actions%% *}
+        if [ "$operation" = 87 ]; then
+            [ -f "$out" ] || fail 'missing archive'
+            expected=${out##*/}
+            out=
+        fi
         reserve_directory
-        case $bin in /*) installation=$bin/.. ;; *) installation=./$bin/.. ;; esac
-        script=$installation/tools/package-ir.sh
-        [ ! -L "$bin" ] && [ ! -L "$installation/tools" ] &&
-            [ ! -L "$script" ] && [ -f "$script" ] || fail 'invalid package adapter'
+        [ ! -L "$bin" ] || fail 'invalid tool directory'
+        installation=$(CDPATH= cd -P -- "$bin/.." && printf '%s.' "$PWD") || fail 'invalid installation'
+        installation=${installation%.}
+        tree=$installation
+        if [ "$dirarg" != 0 ]; then
+            pick "$dirarg" "$@"
+            open_parent "$selected"
+            tree=/proc/self/fd/6
+        fi
+        script=$tree/tools/package-ir.sh
+        [ ! -L "$tree/tools" ] && [ ! -L "$script" ] && [ -f "$script" ] || fail 'invalid package adapter'
         for tool in "${C100_LLC:-llc}" "${C100_LD:-ld}"; do
             case $tool in /*) ;; */*) fail 'use absolute backend and linker paths for self-rebuild' ;; esac
         done
+        if [ "$operation" != 80 ]; then
+            origin=
+            if [ "$dirarg" != 0 ]; then origin=$installation; fi
+            (unset CDPATH; cd -P "$tree" && exec /bin/sh tools/package-ir.sh --dist "$origin" "${actions#* }") ||
+                fail 'archive build failed'
+            archive=$work/rebuild/output.gz
+            [ -f "$archive" ] && [ ! -L "$archive" ] && [ -s "$archive" ] || fail 'missing staged archive'
+            open_parent "$requested_parent"
+            [ /proc/self/fd/6 -ef "$parent" ] && [ ! -L "$staging" ] && [ "$staging" -ef "$work" ] ||
+                fail 'archive directory changed'
+            if [ "$operation" = 87 ]; then
+                [ -f "$parent/$expected" ] && [ ! -L "$parent/$expected" ] &&
+                    cmp -s "$archive" "$parent/$expected" || fail 'archive mismatch'
+                printf '%s\n' 'Verified reproducible C100 archive.'
+            else
+                ln -T -- "$archive" "$out" || fail 'cannot publish archive'
+                printf '%s\n' 'Published verified C100 archive.'
+            fi
+            exit 0
+        fi
         (unset CDPATH; cd -P "$installation" && exec /bin/sh tools/package-ir.sh --self "$actions") ||
             fail 'self-rebuild failed'
         if [ -n "$out" ]; then

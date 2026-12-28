@@ -1,13 +1,28 @@
 module gzip;
 
-// Native builds replace only these six private scalar stubs. Ordinary
-// execution fails closed because no input is available.
-i32 io_gz_size() { return -1; }
-i32 io_gz_byte(i32 index) { return -1; }
-i32 io_gz_get(i32 index) { return -1; }
-i32 io_gz_set(i32 index, i32 value) { return -1; }
-i32 io_gz_write(i32 value) { return -1; }
-i32 io_gz_finish() { return 2; }
+// The file adapter grants a bounded regular file. The standalone
+// stream adapter grants input bytes and a zero-initialized bank.
+i32 io_mode() { return 0; }
+i32 io_read(i32 index) { return -1; }
+i32 io_get(i32 bank, i32 index) { return -1; }
+i32 io_set(i32 bank, i32 index, i32 value) { return -1; }
+i32 io_write(i32 value) { return -1; }
+i32 io_finish() { return 2; }
+
+i32 inputSize() {
+    if (io_mode() == 1) { return io_read(-2); }
+    if (io_mode() != 66) { return -1; }
+    // --archive provides byte reads up to 8 MiB. EOF is distinct
+    // from all byte values, including NUL. Locate it in at most 24 reads.
+    i32 lo = 0;
+    i32 hi = 8388608;
+    while (lo < hi) {
+        i32 mid = (lo + hi) / 2;
+        if (io_read(mid) < 0) { hi = mid; }
+        else { lo = mid + 1; }
+    }
+    return lo;
+}
 
 // Offsets in a zero-initialized bank of 166000 i32 words.
 const i32 HEAD = 0;
@@ -20,7 +35,7 @@ const i32 WINDOW = 32768;
 const i32 PROBES = 8;
 
 void byte(i32 value) {
-    i32 ignored = io_gz_write(value);
+    i32 ignored = io_write(value);
 }
 
 // DEFLATE transmits Huffman codes most significant bit first inside a
@@ -33,8 +48,8 @@ void assign(i32 symbol, i32 code, i32 scale) {
         code = code / 2;
         remaining = remaining / 2;
     }
-    i32 ignored = io_gz_set(CODE + symbol, reversed);
-    ignored = io_gz_set(SCALE + symbol, scale);
+    i32 ignored = io_set(0, CODE + symbol, reversed);
+    ignored = io_set(0, SCALE + symbol, scale);
 }
 
 void fixed_codes() {
@@ -52,12 +67,12 @@ void fixed_codes() {
 i32 match_at(i32 pos, i32 limit, i32 head) {
     i32 best = 2;
     i32 distance = 0;
-    i32 candidate = io_gz_get(HEAD + head) - 1;
+    i32 candidate = io_get(0, HEAD + head) - 1;
     i32 tries = 0;
     while (candidate >= 0 && pos - candidate <= WINDOW && tries < PROBES) {
-        if (io_gz_byte(candidate + best) == io_gz_byte(pos + best)) {
+        if (io_read(candidate + best) == io_read(pos + best)) {
             i32 n = 0;
-            while (n < limit && io_gz_byte(candidate + n) == io_gz_byte(pos + n)) {
+            while (n < limit && io_read(candidate + n) == io_read(pos + n)) {
                 n = n + 1;
             }
             if (n > best) {
@@ -66,7 +81,7 @@ i32 match_at(i32 pos, i32 limit, i32 head) {
                 if (best == limit) { break; }
             }
         }
-        candidate = io_gz_get(PREVIOUS + candidate % WINDOW) - 1;
+        candidate = io_get(0, PREVIOUS + candidate % WINDOW) - 1;
         tries = tries + 1;
     }
     if (distance == 0) { return 0; }
@@ -75,9 +90,9 @@ i32 match_at(i32 pos, i32 limit, i32 head) {
 
 // One final fixed-Huffman block. Each turn encodes a literal, a length,
 // a pending distance or the end marker. Only the first two consume input.
-void deflate(i32 size) {
+void deflate(i32 size, i32 start) {
     fixed_codes();
-    i32 pos = 0;
+    i32 pos = start;
     i32 distance = 0;
     i32 bits = 3;
     i32 scale = 8;
@@ -108,12 +123,12 @@ void deflate(i32 size) {
                 if (limit > 258) { limit = 258; }
                 i32 pair = 0;
                 if (limit >= 3) {
-                    i32 a = io_gz_byte(pos) * 251 + io_gz_byte(pos + 1);
-                    pair = match_at(pos, limit, (a * 251 + io_gz_byte(pos + 2)) % 65536);
+                    i32 a = io_read(pos) * 251 + io_read(pos + 1);
+                    pair = match_at(pos, limit, (a * 251 + io_read(pos + 2)) % 65536);
                 }
                 i32 length = 1;
                 if (pair == 0) {
-                    symbol = io_gz_byte(pos);
+                    symbol = io_read(pos);
                 } else {
                     length = pair / WINDOW;
                     distance = pair % WINDOW + 1;
@@ -140,21 +155,21 @@ void deflate(i32 size) {
                 i32 end = pos + length;
                 while (pos < end) {
                     if (size - pos >= 3) {
-                        i32 a = io_gz_byte(pos) * 251 + io_gz_byte(pos + 1);
-                        i32 key = (a * 251 + io_gz_byte(pos + 2)) % 65536;
-                        ignored = io_gz_set(PREVIOUS + pos % WINDOW, io_gz_get(HEAD + key));
-                        ignored = io_gz_set(HEAD + key, pos + 1);
+                        i32 a = io_read(pos) * 251 + io_read(pos + 1);
+                        i32 key = (a * 251 + io_read(pos + 2)) % 65536;
+                        ignored = io_set(0, PREVIOUS + pos % WINDOW, io_get(0, HEAD + key));
+                        ignored = io_set(0, HEAD + key, pos + 1);
                     }
                     pos = pos + 1;
                 }
             }
         }
         // Fewer than 8 pending bits plus at most 5 + 13 distance bits.
-        i32 width = io_gz_get(SCALE + symbol);
-        bits = bits + scale * (io_gz_get(CODE + symbol) + width * extra);
+        i32 width = io_get(0, SCALE + symbol);
+        bits = bits + scale * (io_get(0, CODE + symbol) + width * extra);
         scale = scale * width * units;
         while (scale >= 256) {
-            ignored = io_gz_write(bits % 256);
+            ignored = io_write(bits % 256);
             bits = bits / 256;
             scale = scale / 256;
         }
@@ -171,8 +186,8 @@ void checksums() {
     while (i < 65536) {
         i32 a = i / 256;
         i32 b = i % 256;
-        i32 high = io_gz_get(XOR + (a / 2) * 256 + b / 2);
-        ignored = io_gz_set(XOR + i, 2 * high + (a + b) % 2);
+        i32 high = io_get(0, XOR + (a / 2) * 256 + b / 2);
+        ignored = io_set(0, XOR + i, 2 * high + (a + b) % 2);
         i = i + 1;
     }
     // Reflected CRC-32 polynomial 0xedb88320, least significant byte first.
@@ -190,36 +205,37 @@ void checksums() {
             c = c / 2 + (d % 2) * 128;
             d = d / 2;
             if (odd) {
-                a = io_gz_get(XOR + a * 256 + 32);
-                b = io_gz_get(XOR + b * 256 + 131);
-                c = io_gz_get(XOR + c * 256 + 184);
-                d = io_gz_get(XOR + d * 256 + 237);
+                a = io_get(0, XOR + a * 256 + 32);
+                b = io_get(0, XOR + b * 256 + 131);
+                c = io_get(0, XOR + c * 256 + 184);
+                d = io_get(0, XOR + d * 256 + 237);
             }
             bit = bit + 1;
         }
-        ignored = io_gz_set(CRC + 4 * i, a);
-        ignored = io_gz_set(CRC + 4 * i + 1, b);
-        ignored = io_gz_set(CRC + 4 * i + 2, c);
-        ignored = io_gz_set(CRC + 4 * i + 3, d);
+        ignored = io_set(0, CRC + 4 * i, a);
+        ignored = io_set(0, CRC + 4 * i + 1, b);
+        ignored = io_set(0, CRC + 4 * i + 2, c);
+        ignored = io_set(0, CRC + 4 * i + 3, d);
         i = i + 1;
     }
 }
 
-void trailer(i32 size) {
+void trailer(i32 size, i32 start) {
     checksums();
     i32 a = 255;
     i32 b = 255;
     i32 c = 255;
     i32 d = 255;
-    i32 i = 0;
+    i32 i = start;
     while (i < size) {
-        i32 row = CRC + 4 * io_gz_get(XOR + a * 256 + io_gz_byte(i));
-        a = io_gz_get(XOR + b * 256 + io_gz_get(row));
-        b = io_gz_get(XOR + c * 256 + io_gz_get(row + 1));
-        c = io_gz_get(XOR + d * 256 + io_gz_get(row + 2));
-        d = io_gz_get(row + 3);
+        i32 row = CRC + 4 * io_get(0, XOR + a * 256 + io_read(i));
+        a = io_get(0, XOR + b * 256 + io_get(0, row));
+        b = io_get(0, XOR + c * 256 + io_get(0, row + 1));
+        c = io_get(0, XOR + d * 256 + io_get(0, row + 2));
+        d = io_get(0, row + 3);
         i = i + 1;
     }
+    size = size - start;
     byte(255 - a);
     byte(255 - b);
     byte(255 - c);
@@ -232,9 +248,118 @@ void trailer(i32 size) {
     }
 }
 
+// The standalone D frame accepts exactly the fixed-block profile above.
+// Decode into the host's private output buffer. Only io_finish publishes
+// it. Keep the 32 KiB history in bank zero below the checksum tables.
+i32 field(i32 pos, i32 width) {
+    i32[14] powers = [1,2,4,8,16,32,64,128,256,512,1024,2048,4096,8192];
+    i32 i = pos / 8;
+    i32 v = io_read(i) + 256 * io_read(i+1) + 65536 * io_read(i+2);
+    return v / powers[cast<usize>(pos%8)] % powers[cast<usize>(width)];
+}
+
+i32 prefix(i32 pos) {
+    i32 v = field(pos,9);
+    i32[8] rev = [0,4,2,6,1,5,3,7];
+    return rev[cast<usize>(v%8)] * 64 + rev[cast<usize>(v/8%8)] * 8 +
+           rev[cast<usize>(v/64)];
+}
+
+i32 decode(i32 end) {
+    if (end < 21 || io_read(1) != 31 || io_read(2) != 139 || io_read(3) != 8 ||
+        io_read(10) != 255 || io_read(11)%8 != 3) { return 2; }
+    i32 i = 4;
+    while (i < 10) {
+        if (io_read(i) != 0) { return 2; }
+        i = i+1;
+    }
+    checksums();
+    i32 a = 255;
+    i32 b = 255;
+    i32 c = 255;
+    i32 d = 255;
+    i32[29] lengths = [3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,
+        35,43,51,59,67,83,99,115,131,163,195,227,258];
+    i32[30] distances = [1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,
+        257,385,513,769,1025,1537,2049,3073,4097,6145,8193,12289,16385,24577];
+    i32 tail = end-8;
+    i32 limit = tail*8;
+    i32 pos = 91;
+    i32 used = 0;
+    while (true) {
+        // Trailer bytes supply lookahead but never count as payload.
+        if (pos+7 > limit) { return 2; }
+        i32 p = prefix(pos);
+        if (p < 4) {
+            pos = pos+7;
+            if (limit-pos >= 8 || field(pos,limit-pos) != 0) { return 2; }
+            break;
+        }
+        i32 count = 1;
+        i32 distance = 0;
+        i32 value = 0;
+        if (p >= 400) {
+            pos = pos+9;
+            value = p-256;
+        } else { if (p >= 96 && p < 384) {
+            pos = pos+8;
+            value = p/2-48;
+        } else {
+            i32 k = p/4-1;
+            pos = pos+7;
+            if (p >= 384) {
+                k = p/2-169;
+                pos = pos+1;
+            }
+            if (k > 28) { return 2; }
+            i32 width = 0;
+            if (k >= 8 && k < 28) { width = k/4-1; }
+            if (pos+width+5 > limit) { return 2; }
+            count = lengths[cast<usize>(k)] + field(pos,width);
+            if (k == 27 && count == 258) { return 2; }
+            pos = pos+width;
+            k = prefix(pos)/16;
+            if (k >= 30) { return 2; }
+            pos = pos+5;
+            width = 0;
+            if (k >= 4) { width = k/2-1; }
+            distance = distances[cast<usize>(k)] + field(pos,width);
+            if (distance > used) { return 2; }
+            pos = pos+width;
+        } }
+        if (pos > limit || used+count >= 8388608) { return 2; }
+        while (count > 0) {
+            if (distance != 0) { value = io_get(0,(used-distance)%WINDOW); }
+            if (io_set(0,used%WINDOW,value) != 0 || io_write(value) != 0) { return 2; }
+            i32 row = CRC + 4 * io_get(0, XOR + a * 256 + value);
+            a = io_get(0, XOR + b * 256 + io_get(0, row));
+            b = io_get(0, XOR + c * 256 + io_get(0, row + 1));
+            c = io_get(0, XOR + d * 256 + io_get(0, row + 2));
+            d = io_get(0, row + 3);
+            used = used+1;
+            count = count-1;
+        }
+    }
+    if (io_read(tail) != 255-a || io_read(tail+1) != 255-b ||
+        io_read(tail+2) != 255-c || io_read(tail+3) != 255-d) { return 2; }
+    i = tail+4;
+    while (i < end) {
+        if (io_read(i) != used%256) { return 2; }
+        used = used/256;
+        i = i+1;
+    }
+    return io_finish();
+}
+
 i32 main() {
-    i32 size = io_gz_size();
+    i32 size = inputSize();
     if (size < 0 || size > 268435456) { return 2; }
+    i32 start = 0;
+    if (io_mode() == 66) {
+        if (io_read(0) == 68) { return decode(size); }
+        if (io_read(0) != 69) { return 2; }
+        start = 1;
+    }
     // Gzip, DEFLATE, no optional fields, zero timestamp, unknown OS.
     byte(31);
     byte(139);
@@ -246,7 +371,7 @@ i32 main() {
     byte(0);
     byte(0);
     byte(255);
-    deflate(size);
-    trailer(size);
-    return io_gz_finish();
+    deflate(size,start);
+    trailer(size,start);
+    return io_finish();
 }

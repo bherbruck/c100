@@ -422,6 +422,7 @@ jobs:
         run: |
           tar -xf build/c100-ir-linux-x86_64.tar -C build
           direct=build/c100-ir-linux-x86_64/bin/c100-ir
+          python3 tools/test_gzip.py --standalone "$direct"
           python3 tools/test_examples.py build/c100-ir-linux-x86_64/bin/c100 --standalone
           python3 tools/test_seed_transform_native.py --stream "$direct" --zero build/c100 --cli build/c100-ir-linux-x86_64/bin/c100
           python3 bench/pipeline.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100 --check

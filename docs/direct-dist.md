@@ -1153,6 +1153,43 @@ the installed shell scripts as source. Keep inputs stable throughout
 the build. Rebuilding assumes a trusted starting compiler, planner,
 adapters and backend. It cannot establish source or binary provenance.
 
+## Publish a compressed standalone release
+
+With a standalone installation from 0.97 onward, run
+
+```sh
+bin/c100 dist -o ../c100-ir-linux-x86_64.tar.gz
+bin/c100 dist --check ../c100-ir-linux-x86_64.tar.gz
+```
+
+Both commands rebuild three compiler generations and all the tools from
+the **installed sources**. To upgrade from a trusted source checkout,
+give its root explicitly. This executes its package adapter and the
+programs built from that checkout. Keep the tree and tools stable.
+
+```sh
+bin/c100 dist --from ../c100 -o ../next.tar.gz
+bin/c100 dist --from ../c100 --check ../next.tar.gz
+```
+
+The C100 planner selects the source, publication or comparison, and
+the same three-stage plan as `self-rebuild`. The shell adapter performs
+the file and process operations and enforces the package inventory.
+Both rebuilt tar writers must agree. Both rebuilt gzip writers must
+produce identical bytes. The staged C100 decoder then checks the fixed
+block, CRC-32 and length and the adapter compares every decoded byte
+with the tar. The tar and compressed member must each fit in 8 MiB
+minus one byte. Only the installed distribution is included. The
+separate C99 bootstrap and its development tools stay outside this tar.
+
+Use an existing writable, executable directory with hard link support.
+The command stages work there for both modes. `-o` publishes a **new**
+file with GNU `ln -T` and cannot overwrite another writer. `--check`
+rebuilds and compares the entire compressed file without replacing it.
+Symlinked destination components, a failed rebuild or a mismatch exit
+2. Neither the compiler nor the package needs a system gzip executable.
+Use a trusted tar reader to extract the resulting file.
+
 ## Build a clean source checkout with an installed compiler
 
 Run this command in the trusted checkout you want to build. Set

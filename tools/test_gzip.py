@@ -16,6 +16,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("compiler", nargs="?", type=Path, default=ROOT / "build/c100")
+parser.add_argument("--standalone", type=Path, help="also test the installed stream compiler")
 parser.add_argument("--full-limit", action="store_true", help="also compress a 256 MiB input")
 args = parser.parse_args()
 CC = args.compiler.resolve()
@@ -64,7 +65,7 @@ def archive():
     return stream.getvalue()
 
 
-def roundtrip(tools, work, data):
+def roundtrip(tools, work, data, direct=()):
     source = work / 'unusual name "$()\n.tar'
     source.write_bytes(data)
     previous = None
@@ -86,6 +87,9 @@ def roundtrip(tools, work, data):
         if previous is not None:
             assert result == previous
         previous = result
+    for exe in direct:
+        assert run(exe, "--archive", input=b"E" + data).stdout == previous
+        assert run(exe, "--archive", input=b"D" + previous).stdout == data
     return len(previous)
 
 
@@ -156,8 +160,8 @@ def boundaries(tool, work):
 def services(work):
     invalid = work / "invalid.c100"
     exe = work / "invalid"
-    for stub in ("i32 io_gz_byte(){return 0;}", "bool io_gz_size(){return false;}",
-                 "i32 io_build_stage(i32 x,i32 y){return 2;}", "i32 io_mode(){return 0;}"):
+    for stub in ("i32 io_read(){return 0;}", "bool io_mode(){return false;}",
+                 "i32 io_build_stage(i32 x,i32 y){return 2;}", "i32 io_load(i32 a,i32 b){return 0;}"):
         invalid.write_text("module invalid; " + stub + " i32 main(){return 0;}")
         p = run(CC, "build", invalid, "--host", HOST, "-o", exe, status=1)
         assert b"E0700" in p.stderr and not exe.exists()
@@ -166,13 +170,63 @@ def services(work):
     source, out = work / "zero", work / "bad"
     source.write_bytes(b"")
     stubs = (ROOT / SOURCE).read_text().split("const i32 HEAD")[0]
-    for statement in ("return io_gz_byte(0);", "return io_gz_get(166000);",
-                      "return io_gz_set(-1, 0);", "return io_gz_write(256);",
-                      "i32 n=0; while(n<33){i32 ok=io_gz_write(0); n=n+1;} return 0;"):
+    for statement in ("return io_get(1,0);", "return io_set(1,0,0);",
+                      "return io_read(0);", "return io_get(0,166000);",
+                      "return io_set(0,-1,0);", "return io_write(256);",
+                      "i32 n=0; while(n<33){i32 ok=io_write(0); n=n+1;} return 0;"):
         invalid.write_text(stubs + "i32 main(){" + statement + "}")
         run(CC, "build", invalid, "--host", HOST, "-o", exe)
         run(exe, source, out, status=2)
         assert not out.exists() and not list(work.glob(".c100-gzip-*"))
+
+
+def standalone(work):
+    if not args.standalone:
+        return []
+    ir = run(args.standalone.absolute(), "--compiler", input=(ROOT / SOURCE).read_bytes()).stdout
+    results = []
+    for level in ("0", "2"):
+        obj = work / "stream.o"
+        exe = work / ("stream-" + level)
+        run(os.environ.get("C100_LLC", "llc"), "-O=" + level, "-filetype=obj", "-o", obj, "-",
+            input=ir)
+        run(os.environ.get("C100_LD", "ld"), "-static", "-e", "_start", "--build-id=none",
+            "--fatal-warnings", "-o", exe, obj)
+        results.append(exe)
+        assert not run(exe, status=2).stdout
+        # A corrupt trailer or nonzero padding must discard even a fully
+        # reconstructed payload. Exercise every bit in the empty member.
+        empty = run(exe, "--archive", input=b"E").stdout
+        for i in range(len(empty) * 8):
+            wire = bytearray(empty)
+            wire[i // 8] ^= 1 << (i % 8)
+            assert not run(exe, "--archive", input=b"D" + wire, status=2).stdout
+        wire = run(exe, "--archive", input=b"E" + b"abc" * 65536).stdout
+        for bad in [b"", b"?", b"D", b"D" + wire + wire, b"D" + wire + b"x",
+                    b"D" + wire[:10] + b"\x03\x02" + wire[-8:]]:
+            assert not run(exe, "--archive", input=bad, status=2).stdout
+        for i in (0, 1, 9, 11, 14, len(wire)//2, len(wire)-1):
+            assert not run(exe, "--archive", input=b"D" + wire[:i], status=2).stdout
+        for i in range(1, 9):
+            damaged = bytearray(wire)
+            damaged[-i] ^= 1
+            assert not run(exe, "--archive", input=b"D" + damaged, status=2).stdout
+    # Check the last byte at the input boundary and the decoded size
+    # independently. Write one zero then enough distance-one copies to
+    # overflow the limit in a single block. zlib can split large streams.
+    full = bytes(8388607)
+    wire = run(results[-1], "--archive", input=b"E" + full).stdout
+    assert gzip.decompress(wire) == full
+    assert run(results[-1], "--archive", input=b"D" + wire).stdout == full
+    assert not run(results[-1], "--archive", input=b"E" + full + b"x", status=2).stdout
+    repeats = len(full) // 258 + 1
+    excess = bytes(1 + repeats * 258)
+    bits = "110" + "00110000" + "1100010100000" * repeats + "0000000"
+    data = int(bits[::-1], 2).to_bytes((len(bits)+7)//8, "little")
+    wire = HEADER + data + struct.pack("<II", zlib.crc32(excess), len(excess))
+    assert gzip.decompress(wire) == excess and data[0] & 7 == 3
+    assert not run(results[-1], "--archive", input=b"D" + wire, status=2).stdout
+    return results
 
 
 def main():
@@ -183,11 +237,12 @@ def main():
         tools = [work / "gzip 0", work / "gzip 2"]
         for opt, tool in zip(("0", "2"), tools):
             run(CC, "build", SOURCE, "--host", HOST, "--opt", opt, "-o", tool)
+        direct = standalone(work)
         for data in corpus():
-            roundtrip(tools, work, data)
+            roundtrip(tools, work, data, direct)
         assert roundtrip(tools, work, b"abc" * 100000) < 4000
         tar = archive()
-        assert roundtrip(tools, work, tar) < len(tar) // 2
+        assert roundtrip(tools, work, tar, direct) < len(tar) // 2
         boundaries(tools[1], work)
         services(work)
     print("C100 gzip reproducibility, DEFLATE roundtrips, limits and publication checks passed")

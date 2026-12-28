@@ -83,6 +83,7 @@ cat >> "$root/expected" <<EOF
 $name/tools/direct.c100
 $name/tools/editor.c100
 $name/tools/format.c100
+$name/tools/gzip.c100
 $name/tools/pack-ir.c100
 $name/tools/package-ir.sh
 $name/tools/package.c100
@@ -90,7 +91,7 @@ EOF
 cmp "$root/names" "$root/expected"
 tar -C "$root" -xf "$archive"
 install=$root/$name
-for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 std/*.c100 tests/cases/*.c100 tests/manifest.json tools/direct.c100 tools/editor.c100 tools/format.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100; do
+for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 std/*.c100 tests/cases/*.c100 tests/manifest.json tools/direct.c100 tools/editor.c100 tools/format.c100 tools/gzip.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100; do
     cmp "$path" "$install/$path"
 done
 # Check all shipped standalone samples, including those referenced only by
@@ -266,9 +267,8 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         if (!count) exit 1
     }
     function allowed(path) {
-        if (self==2) return path ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(stage[123]|bin\/c100-(fmt|plan|lsp)|mid|modules|pack|package|compare-(c100-(fmt|plan|lsp)|pack|package))$/
-        if (self) return path ~ /^\/proc\/self\/fd\/9\/rebuild\/(stage[123]|bin\/c100-(fmt|plan|lsp)|mid|modules|pack|package|compare-(c100-(fmt|plan|lsp)|pack|package))$/
-        return path ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-(fmt|ir|lsp|plan)|mid|modules|pack|package)$/
+        if (self) return path ~ /^\/proc\/self\/fd\/9\/rebuild\/(stage[123]|bin\/c100-(fmt|plan|lsp)|mid|modules|pack|gzip|package|compare-(c100-(fmt|plan|lsp)|pack|gzip|package))$/
+        return path ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-(fmt|ir|lsp|plan)|mid|modules|pack|gzip|package)$/
     }
     function reject() { print "Unexpected operation:", $0; bad=1 }
     FNR==1 { linker=compiler=first=formatter=verifier=0 }
@@ -297,9 +297,9 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
             next
         }
         if ($2 ~ /^\/bin\/(sh|mkdir|mktemp|rm|cp|cmp|cat|wc)$/) next
-        if (self==2 && $2=="/bin/mv") {
-            if (NF!=11 || $4!="mv" || $6!="-T" || $8 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/output$/ ||
-                $10!="build/c100-ir-linux-x86_64.tar") reject()
+        if (self==2 && $2=="/bin/ln") {
+            if (NF!=13 || $4!="ln" || $6!="-T" || $8!="--" || $10!="/proc/self/fd/9/rebuild/output.gz" ||
+                $12!="/proc/self/fd/7/c100-ir-linux-x86_64.tar.gz") reject()
             published++
             next
         }
@@ -309,8 +309,11 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
             verifier=1
             next
         }
-        if (self==1 && $2=="/install/bin/c100") {
-            if (NF!=9 || $4!=$2 || $6!="self-rebuild" || $8!="--verify") reject()
+        if (self && $2=="/install/bin/c100") {
+            if ($4!=$2) reject()
+            if (self==1 && (NF!=9 || $6!="self-rebuild" || $8!="--verify")) reject()
+            if (self==2 && (NF!=15 || $6!="dist" || $8!="--from" || $10!="/source" ||
+                $12!="-o" || $14!="/source/build/c100-ir-linux-x86_64.tar.gz")) reject()
             commands++
             next
         }
@@ -320,8 +323,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
             next
         }
         if ((!self && allowed($2) && $2 !~ /\/c100-lsp$/) ||
-            (self==2 && $2 ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(stage[12]|bin\/c100-(fmt|ir|plan)|mid|modules|pack|package|compare-package)$/) ||
-            (self==1 && $2 ~ /^\/proc\/self\/fd\/9\/rebuild\/(stage[12]|bin\/c100-(fmt|ir|plan)|mid|modules|pack|package|compare-package)$/)) {
+            (self && $2 ~ /^\/proc\/self\/fd\/9\/rebuild\/(stage[12]|bin\/c100-(fmt|ir|plan)|mid|modules|pack|gzip|package|compare-package|compare-gzip)$/)) {
             if (self && $2 ~ /\/stage[12]$/) {
                 if ($6!="--compiler" || NF!=7 || $4!=$2) reject()
                 if ($2 ~ /1$/) one++
@@ -335,6 +337,12 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
                 else if (NF==7 && $6=="--symbols") verdicts++
                 else if (NF==7 && $6=="--format-map") fixtures++
                 else reject()
+            }
+            if ($2 ~ /\/(compare-)?(package|gzip)$/) {
+                if (NF!=7 || $4!=$2 || $6!="--archive") reject()
+                verifier=1
+                if ($2 ~ /gzip$/) gzipRuns++
+                else tarRuns++
             }
             if ($2 ~ /\/pack$/) {
                 if (NF!=7 || $4!=$2 || $6!="--check-modules") reject()
@@ -384,12 +392,13 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         }
         for (path in linked) if (!assembled[path]) bad=1
         if (planChecks!=(self ? 3 : 2) || fixtures!=26 || verdicts!=27 || suite!=26) bad=1
-        if (self && (commands!=(self==1 ? 1 : 0) || plans!=1 || one!=1 || two!=6)) bad=1
+        if (self && (commands!=1 || plans!=1 || one!=1 || two!=7)) bad=1
         if (published!=(self==2 ? 1 : 0)) bad=1
-        expected=self ? 15 : 9
+        if (gzipRuns!=(self ? 4 : 1) || tarRuns!=(self ? 2 : 1)) bad=1
+        expected=self ? 17 : 10
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected || verified!=1 || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 25 : 17)+82) exit 1
+            checks!=count+1 || lock!=2 || strict!=1 || locked!=1 || generated!=count+(self ? 31 : 19)+82) exit 1
     }
 ' "${3:-$root/work}/$2".*
 }
@@ -412,7 +421,9 @@ docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
     -e C100_LLC=/bin/llc -e C100_LD=/bin/ld \
     -v "$root/upgraded:/source/build" -w /source "$image" \
     /bin/strace -ff -qq -s 1024 -o build/upgrade -e trace=execve,execveat,open,openat,openat2,creat \
-    /bin/sh tools/package-ir.sh --from-installed /install
+    /install/bin/c100 dist --from /source -o "/source/build/$name.tar.gz"
+# Independent decoder on the host after the offline build has exited.
+gzip -dc "$root/upgraded/$name.tar.gz" > "$root/upgraded/$name.tar"
 cmp "$archive" "$root/upgraded/$name.tar"
 audit_rebuild 2 upgrade "$root/upgraded"
 echo 'The extracted direct compiler reproduced the archive offline and rebuilt a clean source tree.'

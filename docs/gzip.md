@@ -10,7 +10,29 @@ timestamps, time zone or optimization level.
 and checks the trailer. Its accepted gzip subset is narrower than that
 of a general-purpose decompressor.
 
-## Standalone use
+## Standalone distribution
+
+Use [`bin/c100 dist`](direct-dist.md#publish-a-compressed-standalone-release)
+to build and verify a compressed installation. The standalone compiler
+builds the same writer from source with the bounded stream services.
+The private `--archive` protocol takes one operation byte followed by
+the complete input. The frame limit is 8 MiB including the operation.
+`E` encodes the remaining bytes. `D` accepts only the writer's exact
+header and one final fixed block. It checks every length and distance,
+zero padding, CRC-32, original length and end of input before releasing
+any decoded bytes. Its output limit is 8 MiB minus one byte. Publication
+also requires a byte comparison against the staged tar.
+
+The decoder uses a 32 KiB history ring and shares the writer's CRC tables.
+An independent Python test compares the hosted and standalone writers
+at O0 and O2, decodes with gzip and zlib, and checks corrupt and oversized
+frames. Supply the installed compiler and the separate cold implementation.
+
+```sh
+python3 tools/test_gzip.py build/c100 --standalone bin/c100-ir
+```
+
+## Hosted file adapter
 
 From the trusted checkout root, use the stage-zero compiler and Clang.
 
@@ -95,7 +117,7 @@ reads, scratch reads and writes, byte output and completion. The compiler
 selects this service list for the exact argument `--host tools/gzip_host.c`.
 The writer uses no compression library, subprocess, Python or external
 gzip command. Its entire input must fit in memory. It does not implement
-a streaming input interface, dynamic Huffman blocks or decompression.
+a streaming input interface or dynamic Huffman blocks.
 
 ```sh
 python3 tools/test_gzip.py build/c100

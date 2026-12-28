@@ -12,9 +12,10 @@ python3 tools/test_abi.py build/c100
 An ordinary build compiles the C100 bodies of functions named `io_*`. Supplying `--host FILE.c` explicitly authorizes compiling and linking the specified C implementation. Treat it as trusted native code with the process's permissions. The interpreter and proof checker cannot certify its behavior. Host mode cannot be combined with shared-library output.
 
 [Compressed packaging](gzip.md) uses its own profile in
-[tools/gzip_host.c](../tools/gzip_host.c). The six `io_gz_*` services
-supply input size, indexed input bytes, scratch reads and writes, output
-bytes and publication. The C100 writer owns compression and checksums.
+[tools/gzip_host.c](../tools/gzip_host.c). The file adapter
+implements six of the compiler's scalar signatures. It reports mode 1,
+returns the input size for `io_read(-2)` and accepts scratch access
+only in bank zero. It owns the file snapshot and publication. The C100 writer owns compression and checksums.
 Run `package --gzip` only from a trusted installation. It builds and runs
 the local writer and adapter before replacing the destination.
 

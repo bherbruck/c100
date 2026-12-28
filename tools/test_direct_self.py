@@ -1,5 +1,6 @@
 """Run from the checkout against a trusted, freshly built direct tarball."""
 from pathlib import Path
+import gzip
 import os
 import shutil
 import subprocess
@@ -63,6 +64,57 @@ def upgrade_failures(folder, install, env):
     reject(picked)
 
 
+def distribution(folder, install, archive, env):
+    # Keep checkout and installation separate. Running in a project
+    # with a broken adapter must still package the installed snapshot.
+    cli = install / "bin/c100"
+    target = folder / "new ; $ archive.tar.gz"
+    source = folder / "new $ checkout"
+    tools = Path(env["PATH"])
+    link = tools / "ln"
+    real = shutil.which("ln")
+    link.symlink_to(real)
+
+    def dist(*args, status=2):
+        p = subprocess.run([cli, "dist", *args], env=env, cwd=folder,
+                           capture_output=True, timeout=300)
+        assert p.returncode == status, (args, p)
+        if status:
+            assert p.stderr and not p.stdout, p
+        else:
+            assert b"archive" in p.stdout and not p.stderr, p
+        assert not list(folder.rglob(".c100.*"))
+        return p.stderr
+
+    for args in ([], ["--from", source], ["--from", "", "-o", target],
+                 ["-o", ""], ["--check"], ["--check", target], ["--from", ".", "-o"],
+                 ["--from", "indirect", "-o", target], ["-o", target, "--check", target],
+                 ["-o", target, "--opt", "0"], ["-o", folder / "indirect" / "target"]):
+        dist(*args)
+    # upgrade_failures left this checkout with a broken compiler and
+    # decoy bootstrap programs. No output or fallback is allowed.
+    dist("--from", source, "-o", target)
+    assert not target.exists() and not (source / "called").exists()
+    dist("-o", target.name, status=0)
+    saved = target.read_bytes()
+    assert gzip.decompress(saved) == archive.read_bytes()
+    dist("-o", target)
+    assert target.read_bytes() == saved
+    target.write_bytes(saved[:-1])
+    assert b"archive mismatch" in dist("--check", target)
+    assert target.read_bytes() == saved[:-1]
+    target.unlink()
+    # Simulate another creator winning the very last publication step.
+    link.unlink()
+    link.write_text('#!/bin/sh\nset -eu\nprintf rival > "$4"\nexec "$LINK" "$@"\n')
+    link.chmod(0o700)
+    env = dict(env, LINK=real)
+    assert b"cannot publish archive" in dist("-o", target)
+    assert target.read_bytes() == b"rival"
+    target.unlink()
+    print("Compressed standalone packaging, independent decode, mismatch and exclusive publication passed")
+
+
 def exercise(folder, archive):
     # Only the independent test reads tar. The installed command runs
     # without tar, make, Python, a C toolchain or the original checkout.
@@ -108,6 +160,7 @@ def exercise(folder, archive):
     rebuild("-o", install)
     indirect = folder / "indirect"
     indirect.symlink_to(folder, target_is_directory=True)
+    distribution(folder, install, archive, env)
     rebuild("-o", indirect / dest.name)
     rebuild("-o", dest, C100_LLC="./llvm")
     rebuild("-o", dest, C100_LLC="/missing")
@@ -166,8 +219,8 @@ if [ "${2##*/}" = "$ALTER" ]; then printf 'different' >> "$2"; fi
     assert stale.read_bytes().endswith(b"stale")
     linked = log.read_text().splitlines()
     assert linked[:3] == ["stage1", "stage2", "stage3"], linked
-    for tool in ["pack", "package", "c100-plan", "c100-lsp", "c100-fmt"]:
-        if tool in ("pack", "package") or (dest / "bin" / tool).exists():
+    for tool in ["pack", "package", "gzip", "c100-plan", "c100-lsp", "c100-fmt"]:
+        if tool in ("pack", "package", "gzip") or (dest / "bin" / tool).exists():
             assert linked.count(tool) == linked.count("compare-" + tool) == 1, linked
     assert inventory(dest) == original
     rebuild("--verify", source=dest, status=0)

@@ -31,17 +31,17 @@ void c100_host_init(int argc, char **argv);
 
 /* Only bounded byte and scratch storage for tools/gzip.c100. */
 #define C100_GZIP_SERVICES(X)                  \
-    X(io_gz_size,   0, (void))                 \
-    X(io_gz_byte,   1, (int))                  \
-    X(io_gz_get,    1, (int))                  \
-    X(io_gz_set,    2, (int, int))             \
-    X(io_gz_write,  1, (int))                  \
-    X(io_gz_finish, 0, (void))
+    X(io_mode,   0, (void))                 \
+    X(io_read,   1, (int))                  \
+    X(io_get,    2, (int, int))             \
+    X(io_set,    3, (int, int, int))        \
+    X(io_write,  1, (int))                  \
+    X(io_finish, 0, (void))
 
 #define C100_HOST_DECL(name, arity, args) int name args;
 C100_HOST_SERVICES(C100_HOST_DECL)
 C100_BUILD_SERVICES(C100_HOST_DECL)
-C100_GZIP_SERVICES(C100_HOST_DECL)
+/* Gzip services are a strict subset of the declared host signatures. */
 #undef C100_HOST_DECL
 
 #endif
