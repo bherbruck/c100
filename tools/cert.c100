@@ -289,7 +289,50 @@ i32 check_bytes() {
     return 0;
 }
 
+// Terms 0 and 1 are X and Y. Each verified call i introduces term i+2
+// with lower and upper bounds given by its two actual arguments. Only
+// previously checked rows are visible. Follow an upper bound on the
+// left, or a lower bound on the right. Both moves strictly reduce the
+// term ID. X <= term <= Y holds inductively for all previous results.
+bool ordered(i32 a, i32 b) {
+    while (true) {
+        if (a == b || a == 0 || b == 1) { return true; }
+        if (a >= 2) {
+            a = io_step(a - 2, 2);
+        } else {
+            if (b < 2) { return false; }
+            b = io_step(b - 2, 1);
+        }
+    }
+    return false;
+}
+
+// For each call, require a separately replayed range theorem on this
+// callee at this width. Its only premise is that argument 1 <= argument 2.
+// X = Y = 0 witnesses the nonempty entry domain.
+i32 check_calls() {
+    i32 count = io_goal(3);
+    i32 width = io_goal(0);
+    if (maximum(width) < 0 || count < 1 || count > 8) { return 1; }
+    i32 i = 0;
+    while (i < count) {
+        i32 use = io_step(i, 0);
+        i32 a = io_step(i, 1);
+        i32 b = io_step(i, 2);
+        i32 out = io_step(i, 3);
+        i32 at = 4 + 3*i;
+        if (use < 1 || use > i + 1 || use != io_goal(at) ||
+            io_goal(28 + i) != width || out != i + 2 ||
+            a < 0 || b < 0 || a >= out || b >= out ||
+            a != io_goal(at + 1) || b != io_goal(at + 2)) { return 1; }
+        if (!ordered(a, b)) { return 1; }
+        i = i + 1;
+    }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 8) { return check_calls(); }
     if (io_goal(2) == 7) { return check_bytes(); }
     if (io_goal(2) == 6) { return check_scan(); }
     if (io_goal(2) == 5) { return check_choice(); }

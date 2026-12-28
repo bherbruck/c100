@@ -24,9 +24,10 @@ The compiler reconstructs the selected function's typed goal on each request.
 The canonical lemma identifies the target, integer profile, width,
 premises, operations, branch or loop structure, conclusions, selected
 safety goals and versioned proof rules. Locations and parameter spellings do
-not participate. These rules accept no helper calls, imported facts or foreign
-assumptions. The cache therefore cannot reuse a proof across arbitrary changes to
-a called function. Code requiring such dependencies remains unsupported.
+not participate. [Ordered calls](call-certificate.md) include each reachable
+helper's identity, signature, typed goal and dependencies. Every such helper
+requires independent replay before its consumer. Other rules accept no
+helper calls or foreign assumptions.
 
 Use a dedicated private cache directory. The compiler creates it with mode
 0700. It checks the directory owner and rejects group or public access.
@@ -75,7 +76,7 @@ nearest-rank p95 in milliseconds over 40 checks after two warm-ups.
 | 8 | 8.477 / 11.253 | 3.590 / 4.753 |
 | 16 | 14.215 / 17.070 | 3.781 / 5.355 |
 
-Only checks with more than one requirement avoid repeated loading.
+Multiple requirements and multiple declarations in one artifact share the loaded checker.
 The [earlier implementation](https://github.com/bherbruck/c100/commit/10dfbc3)
 loads the tool on every proof. Build each driver beside its own tools and
 pass its path to the current benchmark.

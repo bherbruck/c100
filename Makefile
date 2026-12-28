@@ -111,6 +111,7 @@ test: all
 	python3 tools/test_selection_certificate.py $(TEST_CC)
 	python3 tools/test_scan_certificate.py $(TEST_CC)
 	python3 tools/test_byte_certificate.py $(TEST_CC)
+	python3 tools/test_call_certificate.py $(TEST_CC)
 	python3 tools/test_proof_cache.py $(TEST_CC)
 	python3 tools/test_live_certificate.py $(TEST_CC)
 	python3 tools/test_proof_jobs.py $(TEST_CC)

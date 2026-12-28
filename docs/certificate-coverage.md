@@ -18,7 +18,8 @@ program or generated machine code.
 | `byte-partition-v1` | [Byte classifier](byte-certificate.md) with ordered literal cuts. Check complete coverage, first exit and the result bound on all 256 inputs. | [width and generated classifiers](../tools/test_byte_certificate.py). Reject a gap, wrong boundary, unreachable arm, changed operator or forged out-of-range value. |
 | General integer and Boolean expressions | Unsupported beyond the exact rules above. | No arbitrary arithmetic, conversions or propositional formulas. |
 | Other memory, ownership and resources | Unsupported beyond the scan index. | No initialization, loan, move, allocation, task or scheduling evidence. |
-| Calls and other loops | Unsupported beyond the scan. | No call substitution or general induction. |
+| `ordered-calls-v1` | [Direct calls](call-certificate.md) over ordered unsigned inputs. Replay each reachable range theorem and prove the preconditions at each use. | [Quarter, shared dependencies and substitution tests](../tools/test_call_certificate.py). Reject stale imports, cycles and reversed operands. |
+| Other calls and loops | Unsupported beyond ordered calls and the scan. | No arbitrary contracts or general induction. |
 | Floating point and mathematical libraries | Unsupported for typed source replay. | The separate [rounding experiments](rounding.md) do not establish language support, geometry or approximation results. |
 
 For the selection rules, fixed-width types are `i8`, `u8`, `i16`, `u16`,

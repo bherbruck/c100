@@ -2,7 +2,7 @@
 
 [Addendum 003](../spec/C100-Addendum-003.md) tracks six milestones.
 Each replay selects one function. A [build](build-certificates.md#requiring-several-functions-together) or [live update](live-certificates.md#several-required-functions) can require up to 16 independent replays together. The [coverage matrix](certificate-coverage.md)
-lists seven rule families. A successful replay establishes the claims in
+lists eight rule families. A successful replay establishes the claims in
 the selected rule's `checked` array. Whole-program
 certification and floating-point language support remain open.
 
@@ -14,7 +14,7 @@ certification and floating-point language support remain open.
 | P1 · Integer replay | [C100 kernel](../tools/cert.c100), [goal reconstruction](../bootstrap/certificate.c) and [adversarial tests](../tools/test_certificate.py) cover midpoint range, subtraction, division and addition. | Generalize arithmetic beyond ordered unsigned quotients. |
 | P2 · Strict floating point | [Proposed profile](../spec/C100-Addendum-003.md#2-numerical-profile) under review. The [C100 reference evaluator and decimal converter](ieee.md) run against an exact rational oracle. | Confirm the language profile. Compare binary32 and binary64 results across an independent reference evaluator, interpreter and both native optimization levels. |
 | P3 · Rounding and error bounds | [Experimental grid enclosure and independent dyadic replay](rounding.md) for the proposed product and increment examples. | Bind proofs and counterexamples to actual typed floating operations after profile acceptance. Generalize beyond these fixed claims. |
-| P4 · Reuse and publication | [Cached lemmas](proof-cache.md) require exact matching and fresh replay. [Ordinary builds](build-certificates.md) can require evidence even on cache hits. [Live publication](live-certificates.md) rejects stale and invalid candidates, including after [background replay](live-certificates.md#background-replay). [Measurements](../bench/certificate-results.md) separate construction and replay. | Support imported proof dependencies, background construction and automatic scheduling. |
+| P4 · Reuse and publication | [Cached lemmas](proof-cache.md) require exact matching and fresh replay. [Ordinary builds](build-certificates.md) can require evidence even on cache hits. [Live publication](live-certificates.md) rejects stale and invalid candidates, including after [background replay](live-certificates.md#background-replay). [Measurements](../bench/certificate-results.md) separate construction and replay. | Extend [imported range proofs](call-certificate.md) to more contracts. Add background construction and automatic scheduling. |
 | P5 · Domain coverage | The [integer order rule](order-certificate.md) covers all three return paths in clamp. [Selection rules](certificate-coverage.md) cover extrema and Boolean selection with generated adversarial cases. [Slice induction](scan-certificate.md) covers a bounded scan and its termination. [Byte partitions](byte-certificate.md) check classifier ranges on every byte. | Add replay rules and both positive and adversarial tests for each admitted family. |
 
 ## Replay coverage
@@ -32,7 +32,7 @@ ordinary symbolic obligations separately.
 | Boolean expressions | [Standard selector](../std/core.c100) on both flag values | [Changed arguments, binders and postconditions](../tools/test_selection_certificate.py) fail replay. No general Boolean derivations. |
 | Byte classifiers | [width](byte-certificate.md) on all 256 inputs | [Changed cuts and forged out-of-range traces](../tools/test_byte_certificate.py) fail replay. |
 | Memory and ownership | [Shared slice scan](scan-certificate.md) checks the read index. | Initialization, moves and loan validity are outside the rule. |
-| Calls and loops | [Scan induction](scan-certificate.md) checks the invariant, strict decrease and termination. | No call substitution or general loop replay. |
+| Calls and loops | [Scan induction](scan-certificate.md) checks the invariant, strict decrease and termination. | [Ordered calls](call-certificate.md) use verified callee ranges. General substitution and loop replay remain open. |
 | Floating point | None | [Mathematical witnesses](rounding.md) run separately. No floating-point source certificates. |
 | Tasks and resources | None | No scheduling, cancellation or storage proofs. |
 | Domain libraries | [find_byte](scan-certificate.md) result bound and safety | No geometry or approximation rules. |

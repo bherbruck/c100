@@ -80,7 +80,20 @@ i32 partition() {
     return io_offer(begin,256,row,io_goal(7 + 3*row));
 }
 
+// Propose the concrete substitution for each call in evaluation order.
+// Only the checker can authorize the callee fact and argument ordering.
+i32 calls() {
+    i32 i = 0;
+    while (i < io_goal(3)) {
+        i32 at = 4 + 3*i;
+        if (io_offer(io_goal(at),io_goal(at+1),io_goal(at+2),i+2) != 0) { return 2; }
+        i = i + 1;
+    }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 8) { return calls(); }
     if (io_goal(2) == 7) { return partition(); }
     if (io_goal(2) == 6) { return scan(); }
     if (io_goal(2) == 5) {

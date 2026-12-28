@@ -22,7 +22,7 @@ To recover, inspect the changes and issue appropriate evidence separately.
 ## Requiring several functions together
 
 Repeat `--require-cert` for up to 16 distinct root functions. Each file
-still binds one typed function. Each proof must replay independently
+binds one typed root and any [required callees](call-certificate.md). Each proof must replay independently
 against the same checked program. One claim cannot supply an assumption
 for another.
 

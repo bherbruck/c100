@@ -39,7 +39,7 @@ ones after the first failure. A successful retry replays the full set.
 1. A stale reload base or an active async task prevents a new attempt. The session keeps the running generation pinned.
 2. The compiler checks the candidate and its normal mandatory obligations, prepares its checked IR and compares interfaces against the active generation.
 3. For an eligible candidate the compiler reconstructs each selected claim from that candidate's typed syntax and replays the supplied evidence synchronously. It checks the artifact again even when every function body is reused. This operation never issues or replaces evidence.
-4. Only successful replay allows native patch compilation and publication to proceed. The compiler switches the active table only after all required work succeeds. A failure leaves the previous revision, callable handles, code and step state intact.
+4. Every [imported range proof](call-certificate.md) must replay against the candidate imports. Only successful replay allows native patch compilation and publication to proceed. The compiler switches the active table only after all required work succeeds. A failure leaves the previous revision, callable handles, code and step state intact.
 
 Ordinary `reload`, startup and watch updates remain synchronous.
 File events during a watch attempt can schedule a later attempt.

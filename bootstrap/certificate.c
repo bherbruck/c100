@@ -11,10 +11,10 @@
 
 /* Only the elaborated program supplies the goal. No name lookup, type,
  * axiom, source offset or verdict in the artifact can establish a premise. */
-enum { GOAL=1, STEP, CAP=8192 };
+enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8 };
 /* Numeric tags are shared with the constructor and replay kernel. Each
  * family fixes the row count from its rule and typed goal. */
-typedef enum { UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION } Rule;
+typedef enum { UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE } Rule;
 typedef struct {
     const char *name, *profile, *row;
     unsigned rows, fields;
@@ -43,7 +43,10 @@ static const RuleInfo rules[]={
         "shared-slice-usize-v1","linear-induction-v1"},
     [PARTITION]={"byte-partition-v1","checked-byte-v1","cut",0,26,
         "[\"byte-coverage\",\"first-exit\",\"range\"]",
-        "unsigned-byte-v1","finite-partition-v1"}
+        "unsigned-byte-v1","finite-partition-v1"},
+    [COMPOSE]={"ordered-calls-v1","checked-unsigned-v1","use",0,25,
+        "[\"callee-ranges\",\"call-preconditions\",\"range\"]",
+        "ordered-quotient-v1","bound-substitution-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -64,8 +67,9 @@ typedef struct {
     Program *program;
     unsigned *services;
 } ReplayKernel;
-typedef struct {
-    ReplayKernel *kernel;
+typedef struct ProofData ProofData;
+struct ProofData {
+    ReplayKernel *kernel, *constructor;
     unsigned width, divisor, offered;
     const char *cache;
     long long derive_ns, replay_ns;
@@ -75,7 +79,17 @@ typedef struct {
     unsigned branch[26];
     Rule rule;
     bool signed_type, explicit_else;
-} ProofData;
+    Node *subject;
+    ProofData *callee[CALLS];
+    bool verified;
+};
+
+typedef struct {
+    ReplayKernel constructor;
+    ProofData entries[FUNCTIONS];
+    Node *active[FUNCTIONS];
+    unsigned count;
+} ProofGraph;
 
 static bool op(Node *n, const char *name) {
     return n && n->kind==N_BINARY && !strcmp(n->name,name);
@@ -88,7 +102,7 @@ static bool ref(Node *n, Node *param) {
 
 /* Recognize the entire function, including the order and number of
  * clauses and statements. x and y denote binders, not textual names. */
-static bool quotient(Node *fn, ProofData *d) {
+static bool ordered_signature(Node *fn) {
     if (!fn || fn->type_params || fn->generic_origin || (fn->flags & F_ASYNC) ||
         !fn->params || !fn->params->next || fn->params->next->next) return false;
     Node *x=fn->params,*y=x->next;
@@ -103,6 +117,12 @@ static bool quotient(Node *fn, ProofData *d) {
     Node *lower=post->left->left, *upper=post->left->right;
     if (!op(lower,"<=") || !ref(lower->left,x) || !ref(lower->right,NULL) ||
         !op(upper,"<=") || !ref(upper->left,NULL) || !ref(upper->right,y)) return false;
+    return true;
+}
+
+static bool quotient(Node *fn, ProofData *d) {
+    Node *x=fn->params,*y=x->next;
+    Type *t=fn->type->elem;
     Node *stmt=fn->body ? fn->body->body : NULL;
     if (!stmt || stmt->next || stmt->kind!=N_RETURN || !op(stmt->left,"+") ||
         !ref(stmt->left->left,x)) return false;
@@ -358,12 +378,75 @@ static bool byte_partition(Node *fn,ProofData *d) {
     return true;
 }
 
-static bool reconstruct(Node *fn,ProofData *d) {
-    return quotient(fn,d) || select_range(fn,d) || select_pair(fn,d) || slice_scan(fn,d) ||
-           byte_partition(fn,d);
+/* Only the checked binding can identify the referenced declaration.
+ * Each term is an input (0,1) or a previous call result (2..9).
+ * Collect every argument in evaluation order before its enclosing call. */
+static ProofData *ordered_function(ProofGraph *,Node *,unsigned);
+
+static bool ordered_term(ProofGraph *g,ProofData *d,Node *term,unsigned depth,
+                         unsigned nesting,unsigned *result) {
+    Node *x=d->subject->params;
+    if (ref(term,x)) { *result=0; return true; }
+    if (ref(term,x->next)) { *result=1; return true; }
+    if (nesting>=CALLS || !term || term->kind!=N_CALL || term->type_args ||
+        !term->left || (term->left->kind!=N_ID && term->left->kind!=N_DOT) ||
+        !term->args || !term->args->next || term->args->next->next) return false;
+    Node *fn=term->left->binding;
+    if (!fn || fn->kind!=N_FUNC || !fn->module || !same_type(d->subject->type->elem,term->type) ||
+        !same_type(fn->type->elem,term->type)) return false;
+    unsigned lo,hi;
+    if (!ordered_term(g,d,term->args,depth,nesting+1,&lo) ||
+        !ordered_term(g,d,term->args->next,depth,nesting+1,&hi)) return false;
+    unsigned row=d->branch[0];
+    if (row>=CALLS) return false;
+    ProofData *callee=ordered_function(g,fn,depth+1);
+    if (!callee) return false;
+    d->callee[row]=callee;
+    unsigned first=0;
+    while (d->callee[first]!=callee) ++first;
+    d->branch[1+3*row]=first+1;
+    d->branch[2+3*row]=lo;
+    d->branch[3+3*row]=hi;
+    ++d->branch[0];
+    *result=row+2;
+    return true;
+}
+
+/* Intern by declaration, not by name. Acyclic postorder makes every
+ * premise available strictly before its first consumer, even in a diamond. */
+static ProofData *ordered_function(ProofGraph *g,Node *fn,unsigned depth) {
+    for (unsigned i=0;i<g->count;i++)
+        if (g->entries[i].subject==fn) return &g->entries[i];
+    if (depth>=FUNCTIONS || g->count>=FUNCTIONS || !ordered_signature(fn)) return NULL;
+    for (unsigned i=0;i<depth;i++) if (g->active[i]==fn) return NULL;
+    g->active[depth]=fn;
+    ProofData d={.subject=fn};
+    if (!quotient(fn,&d)) {
+        Node *stmt=fn->body ? fn->body->body : NULL;
+        unsigned result;
+        if (!stmt || stmt->next || stmt->kind!=N_RETURN ||
+            !ordered_term(g,&d,stmt->left,depth,0,&result) ||
+            !d.branch[0] || result!=d.branch[0]+1) return NULL;
+        d.width=fn->type->elem->bits;
+        d.rule=COMPOSE;
+    }
+    if (g->count>=FUNCTIONS) return NULL;
+    g->entries[g->count]=d;
+    return &g->entries[g->count++];
+}
+
+static ProofData *reconstruct(ProofGraph *g,Node *fn) {
+    if (ordered_signature(fn)) return ordered_function(g,fn,0);
+    ProofData *d=g->entries;
+    if (!(select_range(fn,d) || select_pair(fn,d) || slice_scan(fn,d) || byte_partition(fn,d)))
+        return NULL;
+    d->subject=fn;
+    g->count=1;
+    return d;
 }
 
 static unsigned rows(ProofData *d) {
+    if (d->rule==COMPOSE) return d->branch[0];
     return d->rule==PARTITION ? d->branch[0]+1 : rules[d->rule].rows;
 }
 
@@ -373,6 +456,12 @@ static uint32_t read_fact(void *data, unsigned id, const uint64_t *args) {
         if (args[0]==0) return d->width;
         if (args[0]==1) return d->divisor;
         if (args[0]==2) return d->rule;
+        /* A constructor, artifact or cache entry cannot assert this fact.
+         * Supply only a theorem already replayed for this very program. */
+        if (d->rule==COMPOSE && args[0]>=28 && args[0]<28+rows(d)) {
+            ProofData *child=d->callee[args[0]-28];
+            return child->verified ? child->width : UINT32_MAX;
+        }
         if (args[0]>=3 && args[0]<3+rules[d->rule].fields) return d->branch[args[0]-3];
     }
     if (id==STEP && args[0]<rows(d) && args[1]<4) return d->steps[args[0]][args[1]];
@@ -401,8 +490,7 @@ static int solve(ProofData *d,bool generate) {
     static const ToolService api[]={
         [GOAL]={"io_goal",1},[STEP]={"io_step",2},{0}
     };
-    ReplayKernel local={0};
-    ReplayKernel *tool=generate || !d->kernel ? &local : d->kernel;
+    ReplayKernel *tool=generate ? d->constructor : d->kernel;
     ToolIO io={.invoke=generate ? offer : read_fact,.data=d,.services=tool->services};
     struct timespec begin,end;
     if (clock_gettime(CLOCK_MONOTONIC,&begin)) return 2;
@@ -417,7 +505,6 @@ static int solve(ProofData *d,bool generate) {
         Outcome out=evaluate_tool(&tool->context,tool->program->entry->decl,NULL,1000000,&io);
         if (!out.trap && out.value<=1) rc=(int)out.value;
     }
-    if (tool==&local) context_free(&local.context);
     if (clock_gettime(CLOCK_MONOTONIC,&end)) return 2;
     long long ns=(end.tv_sec-begin.tv_sec)*1000000000LL+end.tv_nsec-begin.tv_nsec;
     if (generate) d->derive_ns+=ns;
@@ -428,8 +515,8 @@ static int solve(ProofData *d,bool generate) {
 
 /* The rule fixes the row count. Enforce canonical decimal encodings, checked
  * integer conversion, exact field separators and complete consumption. */
-static bool parse(ProofData *d, const char *data, size_t size) {
-    size_t at=0;
+static bool parse(ProofData *d, const char *data, size_t size,size_t *offset) {
+    size_t at=*offset;
     for (unsigned i=0;i<rows(d);i++) {
         if (size-at<4 || memcmp(data+at,rules[d->rule].row,3) || data[at+3]!=' ') return false;
         at+=4;
@@ -446,7 +533,8 @@ static bool parse(ProofData *d, const char *data, size_t size) {
             d->steps[i][j]=n;
         }
     }
-    return at==size;
+    *offset=at;
+    return true;
 }
 
 static int read_artifact(const char *path, char *buffer, size_t *size) {
@@ -512,7 +600,7 @@ static int publish(Context *c,const char *path,const char *buffer,size_t size) {
     return 2;
 }
 
-static int goal(char *header,const char *format,const char *module,const char *name,ProofData *d) {
+static int unit_goal(char *header,const char *format,const char *module,const char *name,ProofData *d) {
     const RuleInfo *info=&rules[d->rule];
     int prefix=snprintf(header,CAP,
         "%s 1\nprofile %s " C100_TARGET "\nrule %s\nmodule %s\nfunction %s\n",
@@ -528,6 +616,26 @@ static int goal(char *header,const char *format,const char *module,const char *n
     size_t space=CAP-prefix;
     int n;
     switch (d->rule) {
+    case COMPOSE: {
+        Node *caller=d->subject;
+        n=snprintf(body,space,"forall x y u%u\nrequires x<=y\n"
+            "signature %u %u %u\n",d->width,caller->flags,
+            caller->type->effects.declared,caller->type->effects.inferred);
+        for (unsigned i=0;i<r[0];i++) {
+            if (n<0 || (size_t)n>=space) return -1;
+            Node *fn=d->callee[i]->subject;
+            int part=snprintf(body+n,space-n,"call %u %s %s %u %u\n",
+                i+2,fn->module->name,fn->name,r[2+3*i],r[3+3*i]);
+            if (part<0 || (size_t)part>=space-n) return -1;
+            n+=part;
+        }
+        if (n<0 || (size_t)n>=space) return -1;
+        int last=snprintf(body+n,space-n,"return %u\nensures x<=result<=y\n"
+            "goals callee-ranges call-preconditions range\n",r[0]+1);
+        if (last<0 || (size_t)last>=space-n) return -1;
+        n+=last;
+        break;
+    }
     case QUOTIENT:
         n=snprintf(body,space,
             "forall x y u%u\nrequires x<=y\nreturn x+(y-x)/%u\n"
@@ -592,12 +700,49 @@ static int goal(char *header,const char *format,const char *module,const char *n
     return tail<0 || (size_t)tail>=space-n ? -1 : prefix+n+tail;
 }
 
+/* Repeat the postorder walk from the selected root. A preceding sibling
+ * could otherwise change the order of shared dependencies in a cache key.
+ * The reconstructed graph is acyclic with at most FUNCTIONS vertices. */
+static void collect(ProofData *d,ProofData **list,unsigned *count) {
+    for (unsigned i=0;i<*count;i++) if (list[i]==d) return;
+    if (d->rule==COMPOSE) {
+        for (unsigned i=0;i<rows(d);i++) collect(d->callee[i],list,count);
+    }
+    list[(*count)++]=d;
+}
+
+/* Include every reachable declaration once, in dependency order. Neither
+ * an unrelated sibling nor the particular graph index is part of a lemma.
+ * Exact headers, not hashes, bind the signatures, operations and targets. */
+static int goal(char *header,const char *format,const char *module,const char *name,ProofData *d) {
+    int n=unit_goal(header,format,module,name,d);
+    if (n<0 || d->rule!=COMPOSE) return n;
+    char part[CAP];
+    ProofData *list[FUNCTIONS];
+    unsigned count=0;
+    collect(d,list,&count);
+    for (unsigned i=0;i+1<count;i++) {
+        ProofData *child=list[i];
+        Node *fn=child->subject;
+        int len=unit_goal(part,"C100-DEPENDENCY",fn->module->name,fn->name,child);
+        if (len<0 || len>=CAP-n) return -1;
+        memcpy(header+n,part,len);
+        n+=len;
+        if (child->rule==COMPOSE) continue; /* signature already recorded */
+        int extra=snprintf(header+n,CAP-n,"signature %u %u %u\n",
+            fn->flags,fn->type->effects.declared,fn->type->effects.inferred);
+        if (extra<0 || extra>=CAP-n) return -1;
+        n+=extra;
+    }
+    return n;
+}
+
 /* A bounded direct-mapped library of 64 proofs. The filename is only a
  * slot. A hit requires the complete typed, versioned proposition and a
  * fresh replay of every evidence row. Replace source names with
  * non-identifier placeholders only in the universal lemma, never in a
  * certificate returned to a caller. */
-static const char *slot(Context *c,ProofData *d,const char *path) {
+static const char *slot(Context *c,ProofData *d,const char *path,const char *header,int length) {
     struct stat dir,entry;
     if (mkdir(d->cache,0700) && errno!=EEXIST) return NULL;
     if (lstat(d->cache,&dir) || !S_ISDIR(dir.st_mode) ||
@@ -605,7 +750,9 @@ static const char *slot(Context *c,ProofData *d,const char *path) {
     size_t n=strlen(d->cache)+40;
     char *file=arena_alloc(c,n);
     unsigned key=d->width*7+d->divisor;
-    if (d->rule!=QUOTIENT) {
+    if (d->rule==COMPOSE) {
+        for (int i=0;i<length;i++) key=key*31+(unsigned char)header[i];
+    } else if (d->rule!=QUOTIENT) {
         key+=d->signed_type;
         if (d->rule!=CLAMP) key=key*31+d->rule*2+d->explicit_else;
         for (unsigned j=0;j<rules[d->rule].fields;j++) key=key*31+d->branch[j];
@@ -645,11 +792,11 @@ static int lookup(Context *c,ProofData *d,const char *path) {
     char header[CAP],bytes[CAP+1];
     int n=goal(header,"C100-LEMMA","*","*",d);
     if (n<0 || n>=CAP) return 2;
-    const char *file=slot(c,d,path);
+    const char *file=slot(c,d,path,header,n);
     if (!file) return 2;
-    size_t size=0;
+    size_t size=0,at=(size_t)n;
     if (!read_artifact(file,bytes,&size) && size>=(size_t)n &&
-        !memcmp(bytes,header,n) && parse(d,bytes+n,size-(size_t)n)) {
+        !memcmp(bytes,header,n) && parse(d,bytes,size,&at) && at==size) {
         int status=solve(d,false);
         if (status==2) return 2;
         if (!status) { d->hit=true; return 0; }
@@ -664,36 +811,58 @@ static int lookup(Context *c,ProofData *d,const char *path) {
     return publish(c,file,bytes,size);
 }
 
-static int execute(Context *c,Node *fn,ProofData *d,const char *path,bool replay) {
+/* Replay the entire postorder bundle even when a caller lemma hits. Never
+ * consult a lemma cache or the constructor while checking a bound artifact. */
+static int execute(Context *c,ProofGraph *g,const char *path,bool replay,
+                   const char *cache,ReplayKernel *kernel) {
+    ProofData *root=&g->entries[g->count-1];
     char header[CAP],bytes[CAP+1];
-    int n=goal(header,"C100-CERT",c->modules->name,fn->name,d);
+    int n=goal(header,"C100-CERT",c->modules->name,root->subject->name,root);
     if (n<0 || n>=CAP) return 2;
     size_t size=(size_t)n;
     if (replay) {
-        const Evidence *file=d->kernel ? d->kernel->evidence : NULL;
+        const Evidence *file=kernel->evidence;
         if (file) size=file->size;
         else {
             int status=read_artifact(path,bytes,&size);
             if (status) return status;
         }
         const char *data=file ? file->bytes : bytes;
-        if (size<(size_t)n || memcmp(data,header,n) ||
-            !parse(d,data+n,size-(size_t)n)) return 1;
-        return solve(d,false);
+        if (size<(size_t)n || memcmp(data,header,n)) return 1;
+        size_t at=(size_t)n;
+        for (unsigned i=0;i<g->count;i++)
+            if (!parse(&g->entries[i],data,size,&at)) return 1;
+        if (at!=size) return 1;
+    } else memcpy(bytes,header,size);
+    for (unsigned i=0;i<g->count;i++) {
+        ProofData *d=&g->entries[i];
+        d->kernel=kernel;
+        d->constructor=&g->constructor;
+        d->cache=cache;
+        int status;
+        if (replay) status=solve(d,false);
+        else if (cache) status=lookup(c,d,path);
+        else {
+            status=solve(d,true);
+            if (!status) status=solve(d,false);
+        }
+        if (status) return status;
+        d->verified=true;
+        if (!replay && encode(d,bytes,&size)) return 2;
     }
-    int status=d->cache ? lookup(c,d,path) : solve(d,true);
-    if (status) return status;
-    if (!d->cache && (status=solve(d,false))!=0) return status;
-    memcpy(bytes,header,size);
-    if (encode(d,bytes,&size)) return 2;
-    return publish(c,path,bytes,size);
+    return replay ? 0 : publish(c,path,bytes,size);
 }
 
 int certificate(Context *c,const char *name,const char *path,bool replay,bool json,const char *cache) {
-    ProofData d={.cache=cache};
+    ProofGraph graph={0};
+    ReplayKernel kernel={0};
     Node *fn=find_function(c,name);
-    bool supported=reconstruct(fn,&d);
-    int status=supported ? execute(c,fn,&d,path,replay) : 1;
+    ProofData *root=reconstruct(&graph,fn);
+    bool supported=root!=NULL;
+    int status=supported ? execute(c,&graph,path,replay,cache,&kernel) : 1;
+    context_free(&kernel.context);
+    context_free(&graph.constructor.context);
+    ProofData d=root ? *root : (ProofData){0};
     const char *result=!supported ? "unsupported" : status==2 ? "tool failure" :
                        status ? "rejected" : "checked";
     if (json) {
@@ -702,8 +871,32 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
                "\"scope\":\"typed-ast\",\"profile\":\"%s\",\"rule\":\"%s\",\"function\":",
                status?"false":"true",result,info->profile,info->name);
         if (fn) json_string(stdout,fn->name); else fputs("null",stdout);
-        if (cache) printf(",\"cacheHit\":%s,\"derive_ns\":%lld,\"replay_ns\":%lld",
-                          d.hit?"true":"false",d.derive_ns,d.replay_ns);
+        if (cache) {
+            long long derive=0,replay_time=0;
+            unsigned hits=0;
+            for (unsigned i=0;i<graph.count;i++) {
+                derive+=graph.entries[i].derive_ns;
+                replay_time+=graph.entries[i].replay_ns;
+                hits+=graph.entries[i].hit;
+            }
+            printf(",\"cacheHit\":%s,\"derive_ns\":%lld,\"replay_ns\":%lld",
+                !status && hits==graph.count?"true":"false",derive,replay_time);
+            if (d.rule==COMPOSE) printf(",\"lemmaHits\":%u,\"lemmas\":%u",hits,graph.count);
+        }
+        if (d.rule==COMPOSE) {
+            printf(",\"dependencies\":[");
+            for (unsigned i=0;i+1<graph.count;i++) {
+                ProofData *child=&graph.entries[i];
+                printf("%s{\"module\":",i?",":"");
+                json_string(stdout,child->subject->module->name);
+                printf(",\"function\":");
+                json_string(stdout,child->subject->name);
+                printf(",\"rule\":\"%s\"",rules[child->rule].name);
+                if (cache) printf(",\"cacheHit\":%s",child->hit?"true":"false");
+                printf("}");
+            }
+            printf("]");
+        }
         if (supported) {
             printf(",\"start\":%zu,\"end\":%zu,\"width\":%u",fn->span.start,fn->span.end,d.width);
             if (d.rule!=QUOTIENT) printf(",\"signed\":%s",d.signed_type?"true":"false");
@@ -712,20 +905,21 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
         printf(",\"checked\":%s,\"trusted\":[\"frontend\",\"goal reconstruction\","
                "\"C100 checker and interpreter\"",status?"[]":info->goals);
         if (supported) printf(",\"%s\",\"%s\"",info->premise,info->inference);
+        if (d.rule==COMPOSE) printf(",\"natural-division-v1\",\"nonnegative-linear-v1\"");
         printf("],\"whole_program\":false,\"native_code\":false}\n");
     } else fprintf(status?stderr:stdout,"C100 certificate %s for %s (typed function only)\n",result,name);
     return ferror(stdout)?2:status;
 }
 
 static int replay_one(Context *c,const char *name,const char *path,ReplayKernel *kernel) {
-    ProofData d={.kernel=kernel};
+    ProofGraph graph={0};
     Node *fn=find_function(c,name);
-    if (!reconstruct(fn,&d)) return 1;
-    return execute(c,fn,&d,path,true);
+    if (!reconstruct(&graph,fn)) return 1;
+    return execute(c,&graph,path,true,NULL,kernel);
 }
 
-/* Certificates are separate scoped claims. No replay can supply an
- * assumption for another. A failure stops the whole publication. */
+/* Separate bundles never share assumptions. A failure in any bundle
+ * stops the whole publication. */
 int replay_required(Context *c,const RequiredProofs *set,unsigned *checked) {
     return replay_frozen(c,set,NULL,checked);
 }

@@ -1,0 +1,16 @@
+module quarter;
+import std.math;
+
+#pure
+u32 lower_quarter(u32 x, u32 y)
+    #requires(x <= y)
+    #ensures(x <= result && result <= y)
+{
+    return math.midpoint(x, math.midpoint(x, y));
+}
+
+i32 main() {
+    #check(lower_quarter(0, 100) == 25);
+    #check(lower_quarter(4294967291, 4294967295) == 4294967292);
+    return 0;
+}
