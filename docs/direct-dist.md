@@ -230,6 +230,53 @@ socket and file interface. The [loopback walkthrough](seed-platform.md)
 also shows how to lock this project and grant a read-only file.
 No foreign adapter or C compiler is needed.
 
+## Keep a checked program running
+
+```sh
+bin/c100 live examples/midpoint.c100
+```
+
+After the first JSON line, send one command per line on standard input.
+For example, try these commands in order.
+
+```text
+handle midpoint
+call @1 40 44
+call midpoint 44 40
+status
+reload 1
+quit
+```
+
+The handle selects the same declaration across compatible edits. The
+first call returns 42 and the second reports T0004. Edit the file before
+`reload 1` to try a new body. Reloads require the last published revision.
+A successful reload increments it. The session keeps the previous code
+and revision on a stale request, missing file, checking error, failed
+proof or incompatible interface. A second command, `step NAME`, calls
+an i32-to-i32 function with a signed state initially zero. Only a
+successful step replaces the state. Use the integer and boolean argument
+syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
+
+This direct profile checks a single synchronous module without templates,
+imports, native code, external effects or certificate requirements. It
+compares all declaration tokens outside function bodies, plus the inferred
+effects. This can refuse a change that the hosted driver permits. A
+byte-identical reload keeps the complete checked snapshot. Other reloads
+currently check every function. Diagnostics report a code and byte range.
+The hosted driver provides the richer diagnostic messages, native reload,
+shared sessions, async commands and file watcher.
+
+The raw command is `bin/c100-ir --live FILE`. It needs Linux x86-64 with
+fork, wait4, memfd_create, ftruncate and mmap. The caller supplies a regular
+file. The compiler reopens it without following a final symlink. It checks
+a candidate in a child process with a fresh anonymous file mapping. Only
+success publishes a private mapping to the parent. A call runs in a
+forked copy of the checked program. A shared page carries a scalar result
+or a diagnostic. The child executes no new program. The process boundary
+provides rollback for compiler and VM data. It is unsuitable for running
+untrusted native code. The static compiler starts no LLVM tool or C frontend.
+
 ## Evaluate a function
 
 ```sh

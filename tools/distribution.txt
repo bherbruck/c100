@@ -80,6 +80,8 @@
 - bench/reach-results.json
 - bench/reach-results.md
 - bench/results.md
+- bench/retention.md
+- bench/retention.py
 - bench/scan-reuse.json
 - bench/scan-reuse.md
 - bench/seed-llvm.md

@@ -22,15 +22,17 @@ The [direct compiler](self-rebuild.md) uses the same seed frontend.
 In compiler mode the emitter includes a Linux stream adapter for checked
 memory cells and bounded byte I/O. For each generation, the only link
 input is the object produced from that generation's LLVM text. The
-static compiler starts no subprocess. In [project modes](direct-dist.md#project-input)
+static compiler starts no subprocess during compilation. The separate
+[live session](direct-dist.md#keep-a-checked-program-running) forks workers for
+transactional checks and execution. In [project modes](direct-dist.md#project-input)
 the same emitter also supplies a Linux x86-64 adapter for fstat, openat2,
 read and close. It resolves beneath the supplied directories with
 RESOLVE_BENEATH and RESOLVE_NO_SYMLINKS. The C100 resolver selects
 the directory, validates identities and compares locks. The caller invokes llc and ld.
 The [isolated rebuild](../.github/installed-self.sh) traces these jobs.
-The [standalone CLI](direct-dist.md) can also execute checked scalar
+The [standalone CLI](direct-dist.md) can also execute checked
 programs inside the static compiler. Only that interpreter uses the
-instruction and frame banks. The hosted engine still owns live sessions.
+instruction and frame banks. The hosted engine still owns native and shared live sessions.
 
 `C100_LLC` and `C100_LD` select the direct tools. `CC` selects the cold
 bootstrap compiler and `C100_CLANG` the legacy application driver.
