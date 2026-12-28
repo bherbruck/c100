@@ -12,6 +12,7 @@ i32 io_write(i32 byte) { return -1; }
 i32 io_number(i32 value) { return -1; }
 i32 io_finish() { return 0; }
 
+const i32 TOOLCHAIN = 149;
 const i32 CHECK = 1;
 const i32 LOCK = 2;
 const i32 BUILD = 3;
@@ -111,6 +112,8 @@ i32 keyword(i32 start, i32 end) {
     i32 b = triple(start+3,end);
     i32 c = triple(start+6,end);
     i32 size = end-start;
+    // toolchain
+    if (size == 9 && a == 116111111 && b == 108099104 && c == 97105110) { return TOOLCHAIN; }
     // doc
     if (size == 3 && a == 100111099) { return DOCUMENT; }
     // fmt
@@ -272,6 +275,7 @@ i32 limit(i32 start) {
 }
 
 // Action numbers are consumed by the command adapter in tools/direct.sh.
+const i32 REPORT_BACKEND = 181;
 const i32 VERIFY = 1;
 const i32 VERIFY_PIN = 2;
 const i32 WRITE_PIN = 3;
@@ -1811,7 +1815,46 @@ i32 witnessWords() {
     return io_finish();
 }
 
+// Read the release word in the first line of LLVM --version.
+// Distribution prefixes are common. Compare the complete version,
+// including a package suffix. Emit only bytes safe for a JSON string.
+i32 llvmVersion() {
+    i32 i=0;
+    while (i<256 && io_read(i)>=32 && io_read(i)<=126) {
+        if ((i==0 || io_read(i-1)==32) &&
+            triple(i,i+13)==76076086 && triple(i+3,i+13)==77032118 &&
+            triple(i+6,i+13)==101114115 && triple(i+9,i+13)==105111110 &&
+            io_read(i+12)==32) {
+            i=i+13;
+            i32 first=i;
+            i32 dots=0;
+            bool digit=false;
+            while (i<first+96) {
+                i32 c=io_read(i);
+                if (c<0 || c==10 || c==13 || c==32) {
+                    if (!digit || dots!=2) { return 2; }
+                    return io_finish();
+                }
+                if (c>=48 && c<=57) { digit=true; }
+                else {
+                    if (c==46 && digit && dots<2) { dots=dots+1; digit=false; }
+                    else {
+                        if (dots!=2 || !digit || !((c>=65 && c<=90) ||
+                            (c>=97 && c<=122) || c==45 || c==43 || c==46 || c==126 || c==95)) { return 2; }
+                    }
+                }
+                put(c);
+                i=i+1;
+            }
+            return 2;
+        }
+        i=i+1;
+    }
+    return 2;
+}
+
 i32 main() {
+    if (io_mode()==81) { return llvmVersion(); }
     if (io_mode()==82) { return witnessWords(); }
     if (io_mode()==87) { return fixture(); }
     if (io_mode()==71) {
@@ -1839,6 +1882,11 @@ i32 main() {
     i32 end = limit(0);
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);
+    if (command==TOOLCHAIN) {
+        if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
+        send(1); send(0); send(0); send(0); send(REPORT_BACKEND);
+        return io_finish();
+    }
     if (command == WATCH_COMMAND) { return watchPlan(end); }
     if (command == SERVE) {
         i32 next=limit(end+1);

@@ -279,12 +279,18 @@ def exercise_optimizer(folder):
     marker = folder / "optimizer.argv"
     lower = folder / "lowered"
     opt = tools / "opt"
+    import json
+    import shutil
+    from test_seed_float_native import VECTORS, casts, fused, proof_example
     # Even valid IR on stdout is unpublished if the optimizer fails.
-    opt.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > optimizer.argv\ncat\nexit 1\n')
-    opt.chmod(0o700)
+    def fake(path, body, version="19.1.7"):
+        path.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "LLVM version '+version+
+                        '"; exit 0; fi\n'+body+'\n')
+        path.chmod(0o700)
+
+    fake(opt, 'printf "%s\\n" "$@" > optimizer.argv\ncat\nexit 1')
     llc = tools / "observe"
-    llc.write_text('#!/bin/sh\n: > lowered\nexit 1\n')
-    llc.chmod(0o700)
+    fake(llc, ': > lowered\nexit 1')
     env = dict(os.environ, TMPDIR=str(folder), PATH=str(tools) + os.pathsep + os.environ["PATH"])
     requested = env.pop("C100_OPT", None)
 
@@ -295,30 +301,56 @@ def exercise_optimizer(folder):
         return p
 
     build = ["build", source, "-o", output, "--opt", "2", "--print-result"]
-    command(*build)
+    # A decoy opt earlier on PATH must never be used implicitly.
+    selected = json.loads(command("toolchain").stdout)
+    assert selected["pipeline"]=="default<O2>" and selected["opt"]==selected["llc"]
+    fast = json.loads(command("toolchain", C100_OPT="off").stdout)
+    assert fast == dict(selected, pipeline="codegen", opt=None)
+    result = command(*build, C100_REPORT_PIPELINE="1")
+    assert json.loads(result.stderr)==selected
     command(*build, C100_OPT="")
     command("run", source, "--opt", "0", "--print-result", C100_OPT=str(opt))
     assert not marker.exists(), "unexpected optimizer discovery"
     inode, original = output.stat().st_ino, output.read_bytes()
+    missing = folder / "no optimizer"
+    missing.mkdir()
+    backend = missing / "llc-19"
+    backend.symlink_to(Path(shutil.which(env.get("C100_LLC") or "llc")).resolve())
+    command(*build, status=2, C100_LLC=str(backend))
+    assert output.stat().st_ino == inode
+    other = missing / "opt-19"
+    fake(other, ": > lowered", "17.0.1")
+    assert b"mismatch" in command(*build, status=2, C100_LLC=str(backend)).stderr
+    for version in ("19", "19.1.", "wrong", "19.1.7!"):
+        fake(other, ": > lowered", version)
+        command(*build, status=2, C100_LLC=str(backend))
     for value in (str(opt), str(tools / "missing"), "true"):
         command(*build, status=2, C100_OPT=value, C100_LLC=str(llc))
         assert not lower.exists() and output.stat().st_ino == inode
         assert output.read_bytes() == original
     assert marker.read_text().splitlines() == ["-passes=default<O2>", "-S", "-o", "-", "-"]
     assert subprocess.check_output([output], timeout=5) == b"42\n"
+    command(*build, C100_LLC=str(backend), C100_OPT="off")
+    if requested and requested!="off":
+        command(*build, C100_LLC=str(backend), C100_OPT=requested)
 
-    if requested:
-        for program, trap in (
-            ("i32 add(i32 n){return n+1;} i32 main(){return add(2147483647);}", b"T0001"),
-            ("i32 pos(i32 n) #requires(n>0){return n;} i32 main(){return pos(0);}", b"T0004"),
-        ):
-            source.write_text("module demo; " + program)
-            run = ["run", source, "--opt", "2", "--print-result"]
-            direct = command(*run, status=101)
-            optimized = command(*run, status=101, C100_OPT=requested)
-            assert not direct.stdout and not optimized.stdout
-            assert direct.stderr.startswith(trap + b" at [") and direct.stderr == optimized.stderr
-        print("Explicit LLVM O2 retained overflow and precondition trap intervals")
+    run = ["run", source, "--opt", "2", "--print-result"]
+    for program, trap in (
+        ("i32 add(i32 n){return n+1;} i32 main(){return add(2147483647);}", b"T0001"),
+        ("i32 pos(i32 n) #requires(n>0){return n;} i32 main(){return pos(0);}", b"T0004"),
+        ("i32 main(){i32[2] x=[1,2];usize i=2;return x[i];}", b"T0006"),
+    ):
+        source.write_text("module demo; " + program)
+        direct = command(*run, status=101, C100_OPT="off")
+        optimized = command(*run, status=101)
+        assert not direct.stdout and not optimized.stdout
+        assert direct.stderr.startswith(trap + b" at [") and direct.stderr == optimized.stderr
+    for program in (casts(), fused(), VECTORS, proof_example()):
+        source.write_text(program)
+        for mode in ("off", ""):
+            result = command(*run, C100_OPT=mode)
+            assert result.stdout==b"42\n" and not result.stderr
+    print("Automatic LLVM O2 and codegen-only paths retain trap spans and strict FP vectors")
     print("Optimizer selection and atomic failure checks passed")
 
 

@@ -380,24 +380,48 @@ build leaves no partial directory. An existing destination, including a
 concurrent creator, wins. This provides atomic visibility without crash
 durability.
 
-## Optional LLVM optimization
+## LLVM optimization
 
-By default `--opt 2` uses `llc -O=2` directly. To run LLVM's standard
-O2 optimization passes on checked IR first, set `C100_OPT` to the
-trusted `opt` executable matching your LLVM installation. For example,
-with Debian LLVM 19 installed, use
+The normal release setting `--opt 2` runs LLVM's `default<O2>` passes
+on checked IR, then `llc -O=2`. It applies to standalone build, run and
+native test commands, including projects, freestanding objects and C ABI
+builds. To inspect the release pipeline or shorten the edit loop, use
 
 ```sh
-C100_OPT=/usr/lib/llvm-19/bin/opt bin/c100 run examples/modules.c100 --opt 2 --print-result
+bin/c100 toolchain
+C100_OPT=off bin/c100 toolchain
+C100_OPT=off bin/c100 run examples/modules.c100 --opt 2 --print-result
+C100_REPORT_PIPELINE=1 bin/c100 run examples/modules.c100 --opt 2 --print-result
 ```
 
-This applies only to `bin/c100 build`, `run` and `test` with `--opt 2`.
-The adapter invokes `opt '-passes=default<O2>' -S -o - -` on standard
-input. Only a successful nonempty translation reaches llc. An optimizer
-failure returns 2 and preserves any previous executable. Setting the
-variable to an empty value or leaving it unset disables the extra
-step even when `opt` is on PATH. The unoptimized path, raw IR emitter,
-rebuild and packaging commands require no optimizer.
+`C100_OPT=off` selects code generation alone, including on llc-only
+installations. An unset or empty value selects the full pipeline.
+Use `C100_LLC` to select a trusted executable. Otherwise the adapter
+looks up `llc` on PATH. It looks for `opt` in the same directory
+as that executable, preserving version suffixes such as `llc-19`.
+It never searches the rest of PATH for a substitute. For a wrapper
+or a different layout, set `C100_OPT` to the matching executable.
+Use absolute paths for both tools to avoid any PATH lookup.
+
+The C100 planner reads each tool's LLVM version from its first banner
+line. Full mode requires identical version words, including package
+suffixes. Use trusted installation directories and keep them stable.
+Versions identify releases, and cannot authenticate executables.
+An unavailable, mismatched or failing tool returns 2 without replacing
+a previous output. The optimizer must successfully produce nonempty IR
+before lowering. The driver requests no fast math or reassociation.
+
+`toolchain` returns the selected level-2 pipeline as JSON. Set
+`C100_REPORT_PIPELINE=1` for the same JSON on stderr after optimization
+selection and any required passes, before each level-2 lowering. The
+schema, level, pipeline, llc version and opt version distinguish the two
+profiles. Preserve these fields with the target and exact tool identities
+in external artifact cache keys. These commands rebuild their objects
+on each request. They share no object cache with the live compiler.
+The proof cache stores source evidence independently of optimization.
+The default debug path, raw IR emission, live sessions and reproducible
+compiler and tool rebuilds keep their previous policies. They need no
+optimizer.
 
 ## Test selected programs
 

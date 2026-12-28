@@ -418,6 +418,7 @@ exercise_cli() {
         if ($2=="/install/bin/c100-plan") {
             if ($6=="--tokens") inspections++
             else if ($6=="--interpret" && NF==7 && $4==$2) projectPlans++
+            else if ($6=="--editor-check" && NF==7 && $4==$2) banners++
             else if ($6=="--editor-symbols" && NF==7 && $4==$2) cases++
             else if ($6=="--symbols" && NF==7 && $4==$2) verdicts++
             else if ($6=="--format-map" && NF==7 && $4==$2) fixtures++
@@ -429,6 +430,8 @@ exercise_cli() {
             if ($6=="--format-map") maps++
             next
         }
+        if ($2=="/bin/llc" && NF==7 && $4==$2 && $6=="--version") { llcVersions++; next }
+        if ($2=="/bin/opt" && requested && NF==7 && $4==$2 && $6=="--version") { optVersions++; next }
         if ($2=="/bin/opt") {
             if (!requested || NF!=15 || $4!=$2 || $6!="-passes=default<O2>" ||
                 $8!="-S" || $10!="-o" || $12!="-" || $14!="-") reject()
@@ -485,6 +488,7 @@ exercise_cli() {
         if (bad || editors!=1 || editorChecks!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=3 ||
             projectPlans!=2 || !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=24 ||
+            llcVersions!=opt || optVersions!=passes || banners!=llcVersions+optVersions ||
             fixtures!=78 || verdicts!=133 || opt!=22 || passes!=requested*opt || links!=45 || reads!=links ||
             inspections!=6 || pic!=2 || scripts!=2 || published!=2) exit 1
     }
@@ -493,9 +497,9 @@ exercise_cli() {
 
 # The baseline image never contains opt. Only the explicitly requested
 # second run receives it. Use the same LLVM library closure as llc.
-exercise_cli "$root/project" 0
+exercise_cli "$root/project" 0 -e C100_OPT=off
 if [ -n "${C100_OPT:-}" ]; then
     cp -L "$C100_OPT" "$root/opt"
     chmod a+rx "$root/opt"
-    exercise_cli "$root/optimized" 1 -v "$root/opt:/bin/opt:ro" -e C100_OPT=/bin/opt
+    exercise_cli "$root/optimized" 1 -v "$root/opt:/bin/opt:ro"
 fi

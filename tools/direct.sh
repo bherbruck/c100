@@ -30,6 +30,7 @@ usage() {
         'c100 fuzz --project DIR NAME [--runs N] [--seed N] [--fuel N] [--locked DIR]' \
         'c100 fuzz FILE NAME [--runs N] [--seed N] [--fuel N] [--root DIR] [--locked PIN]' \
         'c100 fuzz also accepts --save NEW_CASE and --from CASE' \
+        'c100 toolchain (report the --opt 2 pipeline. C100_OPT=off selects codegen only)' \
         'c100 replay FILE CASE [--root DIR] [--locked PIN]' \
         'c100 replay --project DIR CASE [--locked DIR]' \
         'c100 exhaustive FILE NAME [--fuel N] [--root DIR] [--locked PIN]' \
@@ -74,6 +75,58 @@ read -r argc dirarg pinarg outarg actions <<EOF
 $plan
 EOF
 [ "$argc" = "$#" ] && [ -n "$actions" ] || fail 'incomplete command plan'
+# The release backend is a matched pair. A second PATH search could
+# silently pick up an unrelated optimizer. Resolve it beside llc unless
+# the caller explicitly selects another trusted executable.
+resolve_llvm() {
+    case $1 in
+        -*|'') fail 'expected an LLVM executable' ;;
+        */*) resolved=$1 ;;
+        *) resolved=$(command -v "$1") || fail "cannot locate $1" ;;
+    esac
+    case $resolved in */*) ;; *) fail 'expected a filesystem executable' ;; esac
+    [ -f "$resolved" ] && [ -x "$resolved" ] || fail "cannot execute $resolved"
+}
+llvm_version() {
+    banner=$(LC_ALL=C "$1" --version < /dev/null) || fail "cannot query $1"
+    version=$(printf '%s\n' "$banner" | "$bin/c100-plan" --editor-check) ||
+        fail "unrecognized LLVM version from $1"
+    [ -n "$version" ] || fail 'missing LLVM version'
+}
+pipeline() {
+    resolve_llvm "${C100_LLC:-llc}"
+    codegen=$resolved
+    llvm_version "$codegen"
+    llc_version=$version
+    optimizer=
+    opt_json=null
+    passes=codegen
+    if [ "${C100_OPT:-}" != off ]; then
+        case ${C100_OPT:-} in
+            '')
+                name=${codegen##*/}
+                case $name in
+                    llc|llc-[0-9]*) candidate=${codegen%/*}/opt${name#llc} ;;
+                    *) fail 'set C100_OPT to a matching opt executable or off for codegen only' ;;
+                esac
+                [ -x "$candidate" ] || fail 'missing matching opt beside llc. Set C100_OPT to its path or off for codegen only' ;;
+            *) candidate=$C100_OPT ;;
+        esac
+        resolve_llvm "$candidate"
+        optimizer=$resolved
+        llvm_version "$optimizer"
+        [ "$version" = "$llc_version" ] || fail "LLVM version mismatch (llc $llc_version, opt $version)"
+        opt_json="\"$version\""
+        passes='default<O2>'
+    fi
+    pipeline_json=$(printf '{"schema":1,"pipeline":"%s","llc":"%s","opt":%s,"level":2}' \
+        "$passes" "$llc_version" "$opt_json")
+}
+if [ "$actions" = 181 ]; then
+    pipeline
+    printf '%s\n' "$pipeline_json"
+    exit 0
+fi
 pick() {
     n=$1
     shift
@@ -548,18 +601,21 @@ replay() {
 }
 optimize() {
     ir=$work/module.ll
-    # Optional optimizer. A separate file preserves each tool's exit status
-    # and prevents a partial translation from reaching the next stage.
-    if [ "$1" = -O=2 ] && [ -n "${C100_OPT:-}" ]; then
-        "$C100_OPT" '-passes=default<O2>' -S -o - - < "$ir" > "$work/optimized.ll" ||
-            fail 'LLVM optimization failed'
-        ir=$work/optimized.ll
-        [ -s "$ir" ] || fail 'missing optimized IR'
+    codegen=${C100_LLC:-llc}
+    if [ "$1" = -O=2 ]; then
+        pipeline
+        if [ -n "$optimizer" ]; then
+            "$optimizer" '-passes=default<O2>' -S -o - - < "$ir" > "$work/optimized.ll" ||
+                fail 'LLVM optimization failed'
+            ir=$work/optimized.ll
+            [ -s "$ir" ] || fail 'missing optimized IR'
+        fi
+        if [ "${C100_REPORT_PIPELINE:-}" = 1 ]; then printf '%s\n' "$pipeline_json" >&2; fi
     fi
 }
 lower() {
     optimize "$1"
-    "${C100_LLC:-llc}" -filetype=obj "$1" -o "$work/module.o" - < "$ir" ||
+    "$codegen" -filetype=obj "$1" -o "$work/module.o" - < "$ir" ||
         fail 'LLVM code generation failed'
     [ -s "$work/module.o" ] || fail 'missing object'
 }
@@ -753,7 +809,7 @@ api_validate() {
 api_lower() {
     optimize "$1"
     status=0
-    "${C100_LLC:-llc}" -filetype=obj "$1" -relocation-model=pic \
+    "$codegen" -filetype=obj "$1" -relocation-model=pic \
         -mtriple=x86_64-unknown-linux-gnu -o "$work/module.o" - \
         < "$ir" 2> "$work/diagnostics" || status=$?
     # LLVM reports excessive native stack frames as warnings.
@@ -1040,7 +1096,7 @@ perform() {
             169|170)
                 if [ "$action" = 169 ]; then level=-O=0; else level=-O=2; fi
                 optimize "$level"
-                "${C100_LLC:-llc}" -relocation-model=pic -filetype=obj "$level" \
+                "$codegen" -relocation-model=pic -filetype=obj "$level" \
                     -o "$work/product" - < "$ir" 2> "$work/diagnostics" || {
                         cat "$work/diagnostics" >&2
                         fail 'transform lowering failed'

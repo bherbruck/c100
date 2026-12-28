@@ -51,9 +51,11 @@ checking, declaration spans and certificate issue and replay. The
 formatter comes from `tools/format.c100` and consumes a brace map from
 the compiler. Each executable links only its own LLVM object. The shell adapter `tools/direct.sh` is installed as `bin/c100` and
 invokes the planner, compiler, LLVM, GNU ld, generated application and
-the file utilities listed in the package guide. With an explicit
-`C100_OPT` and `--opt 2`, the command adapter runs LLVM `opt` on the
-checked IR before llc. For standalone ABI 1 builds, the planner emits
+the file utilities listed in the package guide. With `--opt 2`, the
+adapter runs a matching LLVM `opt` on checked IR before llc unless
+`C100_OPT=off` selects code generation alone. The planner validates
+the version words from both tools. Saving a VM failure also requires
+GNU `ln -T` for exclusive hard-link publication. For standalone ABI 1 builds, the planner emits
 a GNU ld export list and checks the resulting ELF function symbols.
 The adapter runs both compiler modes on one private copy, then uses
 LLVM PIC lowering and GNU ld to create the library. The package includes

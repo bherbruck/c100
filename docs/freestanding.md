@@ -158,7 +158,8 @@ bin/c100 build bench/combined.c100 --freestanding --target aarch64-linux-gnu --o
 
 The default target is `x86_64-pc-linux-gnu` and the default level is 0.
 Checking runs the same lowering without invoking LLVM tools. Building
-uses `llc` directly, with an optional `C100_OPT` pass at level 2.
+uses the [standalone pipeline](direct-dist.md#llvm-optimization) at
+level 2. Use `C100_OPT=off` for code generation alone.
 The planner checks the ELF target, relocatable type and global symbol
 table before replacing the destination. The object and two-byte inspection
 prefix together must fit in 2 MiB. LLVM and the filesystem remain trusted.

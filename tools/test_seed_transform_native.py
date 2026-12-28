@@ -650,7 +650,7 @@ def probe(tmp, args, name, source, tests, symbol="c100_transform"):
                         "--locked", pin, env=env, status=1)
                     flags += ("--root", tmp, "--locked", pin)
                 run(args.cli, "check", src, *flags, env=env)
-                env.update(C100_LLC=args.llc, C100_OPT=args.opt if level == "opt" else "")
+                env.update(C100_LLC=args.llc, C100_OPT=args.opt if level == "opt" else "off")
                 out = tmp/"standalone object.o"
                 run(args.cli, "build", src, *flags, "--opt", "0" if level == "0" else "2",
                     "-o", out, env=env)
