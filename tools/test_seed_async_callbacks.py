@@ -6,6 +6,16 @@ from pathlib import Path
 from test_seed_async import BUILD, NO_TOOLS, SEEDS, STAGES, check, execute, run
 
 
+MATRIX = """module matrix;
+async i32 answer(){
+    auto a=[[1,2,3],[4,5,42]];
+    auto f=fn[a]()->i32{return a[1][2];};
+    a[1][2]=9;
+    await yield_now();
+    return f();
+}
+"""
+
 WORKERS = """module workers;
 pub type Step = async fn(i32) -> i32 #effects(suspend);
 pub async i32 increment(i32 n){await yield_now();return n+1;}
@@ -298,7 +308,7 @@ def main():
         folder = Path(temp)
         src, exe = folder / "callbacks.c100", folder / "program"
         (folder / "workers.c100").write_text(WORKERS)
-        for source in (FORWARD, TABLE, GUARDS, PURE, LAMBDAS, LOANS, REPEAT, INLINE):
+        for source in (FORWARD, TABLE, GUARDS, PURE, LAMBDAS, LOANS, REPEAT, INLINE, MATRIX):
             src.write_text(source)
             execute(src, exe, "answer", 42)
             strict(src, "--async", "answer")

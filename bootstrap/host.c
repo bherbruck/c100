@@ -44,7 +44,8 @@ static size_t async_length;
  * Negative lengths select a hosted reader configured at program startup. */
 static int script_length;
 static unsigned char script[32768];
-static FILE *stream, *prototypes;
+static FILE *stream, *prototypes, *suffix;
+static int writing_suffix;
 static int writing_header, api, writing_symbol;
 enum { MAX_EXPORTS = 64, MAX_SIGNATURE = 8192 };
 static const char *requested[MAX_EXPORTS], *expected[MAX_EXPORTS];
@@ -409,6 +410,15 @@ int io_write(int ch) {
         signatures[nexpected][siglen++] = (char)ch;
         return 0;
     }
+    /* Let C100 append declarations discovered while emitting a body
+     * before that body. The host only concatenates two private streams. */
+    if (ch == 260 || ch == 261) {
+        if ((mode != EMIT_C && mode != BUILD) || writing_header ||
+            writing_suffix != (ch == 261)) fail("invalid output channel");
+        if (!suffix && !(suffix = tmpfile())) fail(strerror(errno));
+        writing_suffix = ch == 260;
+        return 0;
+    }
     if (ch < 0 || ch > 257) fail("invalid output channel");
     /* Two byte streams, both private until semantic checking succeeds. */
     if (ch == 256 || ch == 257) {
@@ -416,14 +426,14 @@ int io_write(int ch) {
         writing_header = ch == 256;
         return 0;
     }
-    FILE *dest = writing_header ? prototypes : stream;
+    FILE *dest = writing_header ? prototypes : writing_suffix ? suffix : stream;
     if (dest && fputc(ch, dest) == EOF) fail("write failed");
     return 0;
 }
 
 int io_number(int value) {
     if (writing_symbol) fail("expected symbol byte");
-    FILE *dest = writing_header ? prototypes : stream;
+    FILE *dest = writing_header ? prototypes : writing_suffix ? suffix : stream;
     if (dest && fprintf(dest, "%d", value) < 0) fail("write failed");
     return 0;
 }
@@ -918,6 +928,14 @@ int io_finish(void) {
     if (bridge && (has_tasks || has_float)) return io_error(600, 0, 0);
     if (mode == WRITE_LOCK) publish_lock();
     if (mode == CHECK_ONLY) report(0, 0, 0);
+    if (suffix) {
+        unsigned char block[16384];
+        if (writing_suffix || fseek(suffix, 0, SEEK_SET)) fail("unfinished output");
+        size_t n;
+        while ((n = fread(block, 1, sizeof block, suffix)) != 0)
+            if (fwrite(block, 1, n, stream) != n) fail("write failed");
+        if (ferror(suffix) || fclose(suffix)) fail("read failed");
+    }
     if (stream && fflush(stream)) fail("write failed");
     if (mode == BUILD || mode == EMIT_C || mode == C_HEADER ||
         mode == EMIT_LLVM || mode == LLVM_BUILD) {

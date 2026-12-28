@@ -37,6 +37,27 @@ type Read=fn_ref(usize)->i32 #pure;
 }
 """
 
+# No alias introduces these rows at file scope. The lifted parameters,
+# nested closure and erased call all need the same underlying row type.
+MATRIX = """module capture;
+type Read=fn_ref(usize)->i32;
+i32 apply(Read f){return f(1);}
+i32 main(){
+    auto a=[[1,2,3],[4,5,42]];
+    auto copy=fn[a]()->i32{return a[1][2];};
+    a[1][2]=40;
+    auto p=&a;
+    auto read=fn[p]()->i32{return (*p)[1][2];};
+    auto rows=view(a,0,2);
+    auto fetch=fn[&rows](usize i)->i32{
+        auto nested=fn[rows,i]()->i32{return rows[i][2];};
+        return nested();
+    };
+    #check(apply(borrow_fn(fetch))==40 && read()==40);
+    return copy();
+}
+"""
+
 PARAMS = """module parameters;
 type Read=fn_ref()->i32 #pure;
 #pure i32 call(Read f){return f();}
@@ -184,7 +205,7 @@ BAD = {
 def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed shared views ") as folder:
         src, out = Path(folder)/"main.c100", Path(folder)/"app"
-        for text in (LOCAL, PARAMS, PROJECTED, CALLBACKS):
+        for text in (LOCAL, MATRIX, PARAMS, PROJECTED, CALLBACKS):
             compare(src, out, text)
         # One-past empty subviews carry a pointer that must never be
         # dereferenced, even after two rounds of callback forwarding.

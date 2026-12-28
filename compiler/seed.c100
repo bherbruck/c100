@@ -1854,6 +1854,32 @@ void opaqueType(i32 ty) {
 // checked length and a pointer, const-qualified for a shared loan.
 // Reuse the path scratch bank after resolving the complete import graph.
 // Visible typedefs form a stack, restored at each lexical block exit.
+// The C oracle must use the same row type in a creating block, a
+// lifted lambda and any borrowed adapter. C regards two locally
+// declared structs as different types even with identical fields.
+// Keep a separate file-wide set for late array declarations. The
+// ordinary block stack still controls which wrappers were inferred
+// locally, including charges for reconstructed capture buffers.
+const i32 LATE_ARRAYS = ROW_COUNT + 1;
+const i32 LATE_SLOTS = TOKEN_CELLS - LATE_ARRAYS - 1;
+bool cTranslation() {
+    return io_mode()==0 || io_mode()==3 || io_mode()==IMPORT_BUILD || io_mode()==EXPORT_BUILD;
+}
+
+bool newArrayWrapper(i32 k) {
+    i32 startSlot=(k%LATE_SLOTS + (k/LATE_SLOTS)*257)%LATE_SLOTS;
+    i32 rowSlot=startSlot;
+    while (true) {
+        i32 here=LATE_ARRAYS+1+rowSlot;
+        i32 prev=io_get(PATH_BYTES,here);
+        if (prev==k) { return false; }
+        if (prev==0) { set(PATH_BYTES,here,k); return true; }
+        rowSlot=(rowSlot+1)%LATE_SLOTS;
+        if (rowSlot==startSlot) { reject(200,at()); }
+    }
+    return false;
+}
+
 void ensureSequence(i32 k) {
     i32 n = reg(TYPE_COUNT);
     i32 i = 0;
@@ -1879,6 +1905,11 @@ void ensureSequence(i32 k) {
         u64 size = layoutCells(k,at());
         if (declarationOnly(k)) { opaqueType(k); return; }
     }
+    bool hoist=arrayType(k) && cTranslation() && reg(ALIAS_CHECK)==0 && io_get(PATH_BYTES,LATE_ARRAYS)>0;
+    if (hoist) {
+        if (!newArrayWrapper(k)) { return; }
+        put(261);
+    }
     /* typedef struct{ */ chars(116121112); chars(101100101); chars(102032115);
     chars(116114117); chars(99116123);
     if (tagged(k)) {
@@ -1898,6 +1929,7 @@ void ensureSequence(i32 k) {
         /* d[ */ chars(100091000); num(arrayLength(k)); put(93); line();
     }
     put(125); typeName(k); line();
+    if (hoist) { put(260); }
 }
 
 // Inline tagged pointer types also require their payload typedef.
@@ -40865,6 +40897,9 @@ void compile() {
     instantiate();
     save(ACCURACY_HEAD,0);
     set(PATH_BYTES, FILE_TYPES, reg(TYPE_COUNT));
+    // Channel 260 defers the generated C suffix until all the
+    // file-level wrappers have been written on channel 261.
+    if (cTranslation()) { set(PATH_BYTES,LATE_ARRAYS,1); put(260); }
     visitModules(Phase.Bodies);
     benchStamp(804);
     // Specialized copies are private. A command can only address root declarations.
@@ -40932,6 +40967,7 @@ i32 main() {
     if (io_mode() == 2) { dump(); } else { compile(); }
     if (editorChanged()) { return 2; }
     if (io_mode()==CHECK_JSON) { checkJson(0,0,0,0,0,0,noAccuracy()); }
+    if (cTranslation() && io_get(PATH_BYTES,LATE_ARRAYS)>0) { put(261); }
     i32 status=io_finish();
     if (io_mode()==PROVE_ENTRY || io_mode()==SCAN_GRAPH) { return status; }
     if (status==0 && (certificateCoverage() || certificateDiagnostic())) { return io_get(CERT_STATE,CERT_SCAN_STATUS); }

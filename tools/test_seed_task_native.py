@@ -39,7 +39,7 @@ def fixtures(src):
     for source in (
         tasks.SNAPSHOT, tasks.FLOW, tasks.CHAIN, tasks.SHADOW, tasks.PROPAGATION,
         tasks.TIMER, callbacks.FORWARD, callbacks.TABLE, callbacks.GUARDS, callbacks.PURE,
-        callbacks.LAMBDAS, callbacks.LOANS, callbacks.REPEAT, callbacks.INLINE,
+        callbacks.LAMBDAS, callbacks.LOANS, callbacks.REPEAT, callbacks.INLINE, callbacks.MATRIX,
         expressions.HANDLES, expressions.TYPED, expressions.FLOW, expressions.RELEASED,
     ):
         src.write_text(source)

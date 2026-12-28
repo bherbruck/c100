@@ -112,13 +112,16 @@ is a field in a heap object, the same check prevents moving or freeing
 the owner before the last use.
 
 The generated C shares a file-scope type declaration for each captured
-tag and its payloads. A shared pointer to an array with a file-scope
-wrapper passes directly. A locally inferred array may have a wrapper
-visible only in the creating block. In that case the helper takes a
-read-only element buffer and reconstructs the immutable array inside
-its own scope. Array value captures use this same element interface.
-No pointer to a local wrapper is treated as a pointer to another
-struct type.
+tag and its payloads. A shared pointer to an array declared at file
+scope passes directly. A locally inferred array uses a read-only element
+buffer. The helper reconstructs the immutable array in its own scope.
+Array value captures use this same interface.
+
+When an element is itself an array, its type must agree across the
+creating block, lifted function and borrowed adapter. The C100 emitter
+writes each inferred array declaration once before the function bodies.
+The C host concatenates the two private streams after checking succeeds.
+A shared slice of rows keeps its original pointer and length.
 
 ## Shared slice captures
 
