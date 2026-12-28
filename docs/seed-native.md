@@ -1,0 +1,102 @@
+# Direct LLVM builds with the self-hosted compiler
+
+On Linux x86-64, take `build/stage3` from the distribution. The executable
+can be copied out of the installed tree. Supply a source file, LLVM
+`llc` with the x86 backend, GNU `ld`, and the dynamic libraries needed
+by the tools. Set `C100_LLC` and `C100_LD` to override executable lookup.
+The isolated job records their versions and the resolved libraries.
+
+```sh
+build/stage3 emit-llvm examples/midpoint.c100 --print-result > build/mid.ll
+build/stage3 build examples/midpoint.c100 --native --opt 2 --print-result -o build/mid
+build/mid
+```
+
+The midpoint example checks that the midpoint of 40 and 44 is 42. Its
+`main` returns zero. With `--print-result` the executable prints the
+signed decimal return value and exits successfully. Without the flag,
+it uses the return value as the process exit status. A trap writes its
+code and half-open byte interval to standard error, then exits with 101.
+
+## Input profile
+
+Use one module with an `i32 main()` entry. Supported constructs include
+the ten signed and unsigned integer types and `bool`, constant expressions,
+parameters, initialized locals, assignment, casts, ordinary direct calls,
+recursion, void functions, branches, loops, `break`, `continue` and early
+return. The ordinary semantic checker runs. The emitter preserves
+`#check`, preconditions, postconditions and loop invariants. The seed
+verifier still checks mandatory proof expressions.
+
+Imports, floats, records, arrays, views, indirect calls, tasks, parallel
+maps, C bindings and compiler host services are outside this path.
+Unsupported constructs such as array declarations produce a diagnostic
+before any backend process starts. A direct LLVM build never retries
+with C. Use `check` for the full seed language. A successful check alone
+does not establish support in this backend. Direct expression lowering
+limits nesting to 128, including left operands.
+
+## Checked operations
+
+[The C100 implementation](../compiler/seed.c100) emits integer operands
+at their source widths and booleans as `i1`. The checked call graph uses
+private functions and an extra depth parameter. A 513th active call traps
+at the function span. This is an executable entry point, with no exported
+C ABI. The [C library interface](seed-exports.md) remains separate.
+
+* Addition, subtraction, multiplication and negation inspect the overflow
+  bit of signed or unsigned LLVM intrinsics. Division and remainder reject
+  zero and the signed minimum divided by minus one before either instruction.
+* Casts extend the input and the result to 128 bits according to their
+  respective signedness, then require equality. All source integer values
+  and destination ranges fit that comparison.
+* Argument evaluation follows source order. Conditional edges skip the
+  unused side of short-circuit expressions. Every normal return checks
+  postconditions against the original parameters and the computed result.
+* A loop checks invariants before the condition. Its stack mark reclaims
+  local storage on back edges and exits, including nested jumps. The
+  regression test repeats a nested loop a million times on a 512 KiB stack.
+  This does not establish a memory bound for arbitrary source programs.
+
+## Tools and link inputs
+
+The [host adapter](../bootstrap/host.c) feeds the LLVM bytes directly to
+the first command's standard input. The output directory contains a
+private temporary directory. The commands below abbreviate its path.
+
+```sh
+llc -filetype=obj -O=2 -mtriple=x86_64-unknown-linux-gnu -o module.o -
+ld -m elf_x86_64 -static -e _start --fatal-warnings --build-id=none -o program module.o
+```
+
+`--opt 0` selects `-O=0`. This setting controls LLVM code generation.
+There is no separate middle-end optimization pass. The only object is
+the one generated from the current program. The C100 emitter supplies
+the Linux entry sequence, integer formatting, guard reporting and the
+write and exit system calls in the same IR. No C translation unit, C
+frontend, assembler subprocess, C header, startup object, runtime object
+or standard library is required. Publication follows a successful link.
+
+## Reproduce the comparison
+
+After a cold bootstrap, run the following commands from a checkout.
+
+```sh
+sh .github/installed-native.sh
+python3 tools/test_seed_native.py
+python3 tools/test_seed_cast_native.py
+python3 tools/test_implementation.py
+```
+
+The first test prepares an offline Linux container with the installed
+compiler, LLVM code generator, linker, resolved libraries and a tracing
+observer. The outer host needs Docker, strace, binutils and shell tools.
+The script checks process arguments, file access, static linking, the
+midpoint result, overflow, a failed precondition and rejection of an
+unsupported array. Python runs separate differential checks, including
+the legacy C and interpreter oracles, without entering that container.
+
+The [component inventory](implementation.md) identifies the remaining
+C dependencies. The compiler cannot yet compile its own full source
+through this emitter. Stage 2 and 3 bootstrap equality still exercises
+the legacy path.

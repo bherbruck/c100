@@ -366,3 +366,30 @@ jobs:
           persist-credentials: false
       - name: Build from committed sources without networking, Python or Make
         run: sh .github/source-only.sh
+
+  installed-native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      C100_LLC: /usr/lib/llvm-18/bin/llc
+      C100_LD: /usr/bin/ld
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check component inventory
+        run: python3 tools/test_implementation.py
+      - name: Prepare the cold bootstrap and separate reference tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y llvm-18 strace
+          "$C100_LLC" --version
+          "$C100_LD" --version
+          sh bootstrap/stage0.sh
+          build/c100 bootstrap --verify
+      - name: Audit self-hosted scalar builds without a C frontend or stage zero
+        run: sh .github/installed-native.sh
+      - name: Compare direct LLVM builds with the independent engines
+        run: |
+          python3 tools/test_seed_native.py
+          python3 tools/test_seed_cast_native.py

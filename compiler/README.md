@@ -45,6 +45,13 @@ The target builds four stages from source. It needs no downloaded C100 binary or
 
 The run fixes the locale, timezone, source epoch, working directory and flags, disables linker build IDs, feeds the generated translation unit on stdin, and checks the chosen Clang version before and after the build. The version and target appear in the log. Exact binary equality across different toolchains, library versions or machines is outside this test. Intermediate C and LLVM files remain in build/ for investigation.
 
+## Direct LLVM builds
+
+The installed self-hosted compiler supports [direct LLVM compilation](../docs/seed-native.md)
+for an integer and Boolean subset, including checked loops and contracts.
+Use `build/stage3 emit-llvm FILE` to inspect the IR. The ordinary bootstrap
+still uses the broader C backend.
+
 ## Frozen profile
 
 [seed.c100](seed.c100) is the complete self-hosted compiler source. The profile covers every feature used by that source.

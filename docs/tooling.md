@@ -4,6 +4,7 @@
 
 | Task | Current implementation |
 | --- | --- |
+| Build a scalar application without C | [C100 LLVM emitter](seed-native.md), LLVM `llc` and GNU `ld` in a separate [installed-toolchain job](../.github/installed-native.sh) |
 | Validate a checkout | [C100 validation plan](ci.md), bounded command adapter and isolated source job |
 | Build the development compiler | [C99 source bootstrap](../bootstrap/stage0.sh) via POSIX shell and host C compiler, then a [C100 incremental scheduler](rebuild.md). The [per-file Make build](../bench/bootstrap.md) remains available |
 | Edit a C100 function | [Live, watch and shared sessions](live.md), including [automatic updates](live.md#watch-a-shared-session) in the development compiler. [Measured compiler edit](../bench/seed-results.md) and [language server repairs](../bench/tool-sessions.md) |

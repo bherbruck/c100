@@ -215,6 +215,7 @@
 - docs/0.46.md
 - docs/0.47.md
 - docs/0.48.md
+- docs/0.49.md
 - docs/0.5.md
 - docs/0.6.md
 - docs/0.7.md
@@ -255,6 +256,7 @@
 - docs/gzip.md
 - docs/http.md
 - docs/ieee.md
+- docs/implementation.md
 - docs/json.md
 - docs/live-certificates.md
 - docs/live.md
@@ -294,6 +296,7 @@
 - docs/seed-imports.md
 - docs/seed-json.md
 - docs/seed-lambdas.md
+- docs/seed-native.md
 - docs/seed-ownership.md
 - docs/seed-parallel-map.md
 - docs/seed-remainders.md
@@ -561,6 +564,7 @@
 - tools/test_gzip.py
 - tools/test_http.py
 - tools/test_ieee.py
+- tools/test_implementation.py
 - tools/test_imports.py
 - tools/test_input_file.py
 - tools/test_interop.py
@@ -642,6 +646,7 @@
 - tools/test_seed_borrowed.py
 - tools/test_seed_callable_fields.py
 - tools/test_seed_callbacks.py
+- tools/test_seed_cast_native.py
 - tools/test_seed_compress.py
 - tools/test_seed_constants.py
 - tools/test_seed_contracts.py
@@ -666,6 +671,7 @@
 - tools/test_seed_mem.py
 - tools/test_seed_modules.py
 - tools/test_seed_mutable.py
+- tools/test_seed_native.py
 - tools/test_seed_nested.py
 - tools/test_seed_ownership.py
 - tools/test_seed_parallel_map.py
