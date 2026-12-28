@@ -140,23 +140,30 @@ static bool scalar(const Type *t) {
     return primitive(t) || t->kind == TY_ENUM;
 }
 
-/* Payloads have no ownership or invocation edges. No recursive traversal
- * of an arbitrarily shared type graph during the eligibility walk. */
-static bool payload(const Type *t) {
+/* Count edges, not storage cells. A shared alias DAG such as
+ * Result<T,T> at every level can be exponentially larger when expanded.
+ * Bound the walk and the corresponding replay_payload reconstruction.
+ * Callable fields still need conversion edges, so fall back on any. */
+static bool payload(const Type *t, unsigned *budget) {
+    if (!*budget) return false;
+    --*budget;
     if (scalar(t)) return true;
-    if (t->kind != TY_STRUCT) return false;
-    for (const Node *p=t->decl->params; p; p=p->next)
-        if (!scalar(p->type)) return false;
-    return true;
+    switch (t->kind) {
+    case TY_ARRAY: case TY_OPTION:
+        return payload(t->elem,budget);
+    case TY_RESULT:
+        return payload(t->elem,budget) && payload(t->error,budget);
+    case TY_STRUCT:
+        for (const Node *p=t->decl->params; p; p=p->next)
+            if (!payload(p->type,budget)) return false;
+        return true;
+    default: return false;
+    }
 }
 
 static bool replay_type(const Type *t) {
-    switch (t->kind) {
-    case TY_SLICE: case TY_ARRAY: return scalar(t->elem);
-    case TY_OPTION: return payload(t->elem);
-    case TY_RESULT: return payload(t->elem) && payload(t->error);
-    default: return payload(t);
-    }
+    unsigned budget=128;
+    return payload(t->kind==TY_SLICE ? t->elem : t,&budget);
 }
 
 static bool sequence(const Type *t) {

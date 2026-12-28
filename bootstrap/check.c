@@ -1262,8 +1262,9 @@ static void replay_bind(Checker *c, Node *n) {
 }
 
 /* A constructor can depend on a contextual result type without a type
- * annotation at the call site. The eligibility check admitted only
- * primitives and fixed nominal declarations in an unchanged module graph. */
+ * annotation at the call site. Reconstruct structural wrappers around
+ * current nominal declarations. The eligibility walk bounds expansion
+ * including repeated references to the same alias. */
 static Type *replay_payload(Checker *c,Node *at,Type *old) {
     if (!old || old->kind==TY_INT || old->kind==TY_BOOL || old->kind==TY_VOID) return old;
     if (old->kind==TY_STRUCT || old->kind==TY_ENUM) {
@@ -1271,6 +1272,19 @@ static Type *replay_payload(Checker *c,Node *at,Type *old) {
             const Node *d=semantic_global(m,old->decl->name);
             if (d && d->kind==old->decl->kind) return d->type;
         }
+    }
+    if (old->kind==TY_ARRAY) {
+        Type *array=type(c,TY_ARRAY,"array");
+        array->length=old->length;
+        array->elem=replay_payload(c,at,old->elem);
+        include_type(c,at,array,array->elem);
+        storage(c,at,array);
+        return array;
+    }
+    if (is_tagged(old)) {
+        Type *elem=replay_payload(c,at,old->elem);
+        Type *error=replay_payload(c,at,old->error);
+        return tagged(c,at,elem,error);
     }
     BAD(at,"Cannot resolve tagged payload");
 }
