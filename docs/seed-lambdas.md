@@ -44,10 +44,10 @@ it cannot supply a slot requiring them.
 - A termination proof can cover creating the function pointer. Calling
   an unmarked lambda from a `#terminates` function remains unproved.
   Local `#prove` requests in a lambda are checked independently, even if
-  the lambda is never called. Proof coverage can differ between stages.
-  For example, after `if (n == 0) { return 0; }` with `u32 n`, the seed
-  proves `#prove(n > 0);` while stage zero reports `E0700` for unknown.
-  This difference also occurs in ordinary named functions.
+  the lambda is never called. For example, after
+  `if (n == 0) { return 0; }` with `u32 n`, all four stages prove
+  `#prove(n > 0);`. A signed value could still be negative after
+  the same guard.
 
 After building stage zero, run these checks from the repository root.
 

@@ -216,6 +216,16 @@ static void import_fact(System *s, Term *x, bool positive, int *budget) {
     } else if (positive && x->op == S_EQ) {
         constrain(s, x->a, x->b, false);
         constrain(s, x->b, x->a, false);
+    } else if (x->op == S_EQ) {
+        /* Excluding an endpoint leaves a single interval. Interior
+         * disequalities still need two cases and supply no linear row. */
+        Term *v = x->a->op == S_VAR ? x->a : x->b;
+        Term *k = v == x->a ? x->b : x->a;
+        if (v->op != S_VAR || !v->type || v->type->kind != TY_INT || k->op != S_NUM)
+            return;
+        Z lo = bound(v->type, false), hi = bound(v->type, true);
+        if (lo.sign == k->z.sign && lo.n == k->z.n) constrain(s, k, v, true);
+        if (hi.sign == k->z.sign && hi.n == k->z.n) constrain(s, v, k, true);
     } else if (x->op == S_VAR) {
         Row r = {.k = positive ? one : zero};
         term(&r, x, positive ? -1 : 1);

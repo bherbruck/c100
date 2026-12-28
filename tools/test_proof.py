@@ -59,6 +59,13 @@ def verify(directory):
         "u8 change(mut usize* p){ *p=1; return 0; } void f(slice_mut<u8> b) { "
         "if(b.len==0){return;} usize i=0; b[0]=change(&mut i); #prove(i==0); }",
         "i32 main() { #prove(false); return 0; }",
+        # A disequality in the interior permits values on either side.
+        "void f(i32 x) { if (x==0) {return;} #prove(x>0); }",
+        "void f(u32 x) { if (x==1) {return;} #prove(x>0); }",
+        "void f(i8 x) { if (x!=-127) { #prove(x<127); } }",
+        "void f(u32 x,bool b) { if (b && x==0) {return;} #prove(x>0); }",
+        "void f(u32 x,u32 y) { if (x==0) {return;} x=y; #prove(x>0); }",
+        "void f(u64 x) { if (x==0) {return;} #prove(x+1>x); }",
         "i32 f(u32 x) { #prove(x / 2 < x); return 0; }",
         "i32 f(u32 x) { #prove(x / 1 < x); return 0; }",
         "i32 f(u32 x) { #prove(x - 1 < x); return 0; }",
@@ -106,6 +113,32 @@ def verify(directory):
         i64 neg(i64 x) #requires(x > -9223372036854775808) { return -x; }
     """)
     report("prove", src, "--strict")
+
+    # Both endpoint directions work at full width, including reversed
+    # comparisons. A mandatory assertion can still depend on a runtime guard.
+    src.write_text("""module endpoints;
+        u64 inc(u64 x) { if (18446744073709551615==x) {return x;}
+            #prove(x<18446744073709551615); return x+1; }
+        i64 pred(i64 x) { if (x!=-9223372036854775808) {
+            #prove(x>-9223372036854775808); return x-1; } return x; }
+        i8 step(i8 x) { if (127!=x) { #prove(x<127); return x+1; } return x; }
+        #terminates u32 sub(u32 x) { if (x==0) {return 0;} #prove(x>0); return x-1; }
+    """)
+    report("prove", src, "--strict")
+    src.write_text("""module guard;
+        u32 sub(u32 x) { #check(0!=x); #prove(x>0); return x-1; }
+        i32 main() { auto ignored=sub(0); return 0; }
+    """)
+    obj = report("prove", src)
+    assert any(o["kind"] == "check" and o["enforcement"] == "guarded"
+               for o in obj["obligations"])
+    expected = run("run", src, status=101).stderr
+    assert expected.startswith("T0003")
+    for opt in ("0", "2"):
+        exe = directory / ("endpoint " + opt)
+        run("build", src, "--opt", opt, "-o", exe)
+        actual = subprocess.run([exe], capture_output=True, text=True, timeout=10)
+        assert actual.returncode == 101 and actual.stderr == expected, actual
 
     # Entry holds. The invariant fails after one trip round the loop.
     src.write_text("module p; i32 main(){ i32 x=0; while(x<1) #invariant(x==0) { x=x+1; } return x; }")
@@ -187,6 +220,7 @@ def fuzz(directory):
 def live(directory):
     src = directory / "live.c100"
     initial = ("module l; i32 f(i32 x) #requires(x >= 0) { #prove(x >= 0); return x; }"
+               " u32 dec(u32 n){if(n==0){return 0;}#prove(n>0);return n-1;}"
                " i32 main() { return 1; }")
     src.write_text(initial)
     with subprocess.Popen([CC, "live", src], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -198,17 +232,25 @@ def live(directory):
         assert json.loads(process.stdout.readline())["ok"]
         changed = initial.replace("return 1;", "return 2;")
         src.write_text(changed)
-        assert request("reload 1")["proof_reused"] == 1
+        assert request("reload 1")["proof_reused"] == 2
         assert request("call main")["value"] == 2
         # Changing a premise, or the theorem itself, must defeat reuse.
         for candidate in [changed.replace("#requires(x >= 0)", "#requires(x >= -1)"),
-                          changed.replace("#prove(x >= 0)", "#prove(x > 0)")]:
+                          changed.replace("#prove(x >= 0)", "#prove(x > 0)"),
+                          changed.replace("n==0", "n==1"),
+                          changed.replace("#prove(n>0)", "n=0;#prove(n>0)"),
+                          changed.replace("#prove(n>0)", "#prove(n>1)")]:
             src.write_text(candidate)
             fresh = report("check", src, status=1)
             update = request("reload 2")
             assert update["diagnostics"] == fresh["diagnostics"], update
             assert not update["ok"] and update["revision"] == 2
             assert request("call main")["value"] == 2
+        src.write_text(changed.replace("n==0", "0==n"))
+        fresh = report("check", src)
+        recovered = request("reload 2")
+        assert recovered["ok"] and recovered["diagnostics"] == fresh["diagnostics"]
+        assert recovered["proof_reused"] == 1 and recovered["revision"] == 3
         print("quit", file=process.stdin, flush=True)
         assert process.wait(timeout=10) == 0
 

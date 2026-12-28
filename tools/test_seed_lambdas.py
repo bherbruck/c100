@@ -121,7 +121,7 @@ PROOFS = """module proofs;
 i32 main(){
     auto f=fn(u32 n)->u32{
         if(n==0){return 0;}
-        #prove(n==n);
+        #prove(n>0);
         return n-1;
     };
     #check(f(43)==42);
