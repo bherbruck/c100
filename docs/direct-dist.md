@@ -167,8 +167,10 @@ lock or failed check leaves standard output empty. The root file comes
 from the command line and has a null `file` in this stream. Imported
 definitions use paths relative to the local or standard library root.
 As in MCP, the report covers source references and omits duplicate
-bodies from generic instantiations. These commands do not yet include
-the hosted index's revision and executor metadata.
+bodies from generic instantiations. The binding report includes the checked
+graph revision, target, runtime ABI, executor settings and generic
+declarations. The hosted index also includes call, task event and API
+tables. Those tables remain outside this report.
 
 Search words are ASCII letters and digits. Every word must occur in the
 qualified name, signature or adjacent comments, ignoring ASCII case.

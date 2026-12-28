@@ -2196,12 +2196,21 @@ def discovery_commands(folder):
     for args in (("--json", "--json"), ("--target", arm), ("--target="+arm,),
                  ("--", "--json"), (source, "--json")):
         run("status", *args, status=2)
-    # Detailed file queries use the same resolved declarations as MCP.
-    for name in ("midpoint.c100", "async.c100"):
-        path = BUILD.parent / "examples" / name
+    # Revisions, executor settings and generic signatures are shared
+    # between checked queries, including async and unused templates.
+    def detail(path):
         report = json.loads(run("index", path, "--bindings").stdout)
         assert report["scope"] == "bindings" and report["ok"]
-        rows = json.loads(run("index", path, exe=reference).stdout)["symbols"]
+        hosted = json.loads(run("index", path, exe=reference).stdout)
+        for field in ("schema", "ok", "module", "revision", "runtimeABI", "target",
+                      "executor", "diagnostics", "templates"):
+            assert report[field] == hosted[field], (path, field, report[field])
+        return report, hosted["symbols"]
+
+    for path in sorted((BUILD.parent / "examples").glob("*.c100")):
+        report, rows = detail(path)
+        if path.name not in ("midpoint.c100", "async.c100"):
+            continue
         for row in rows:
             assert Path(row["file"]) == path
             row["file"] = None
@@ -2212,12 +2221,21 @@ def discovery_commands(folder):
         source = Path(tmp) / "entry.c100"
         dep = root / "answer.c100"
         pin = Path(tmp) / "entry lock"
+        source.write_bytes(b"module kind;\r\npub async T one<T>(T x){return x;}\r\n"
+                           b"async i32 answer(){return await one::<i32>(42);}"
+                           b"T unused<T,U>(T x,U y) /* } */ {return x;}")
+        templates = detail(source)[0]["templates"]
+        assert [t["kind"] for t in templates] == ["async", "sync"]
+        assert [t["typeParameters"] for t in templates] == [["T"], ["T", "U"]]
+        assert all(t["verification"] == "unknown" for t in templates)
         source.write_text("module entry; import answer; i32 main(){return answer.get();}")
         dep.write_text("module answer; pub i32 get(){return 42;}")
         subprocess.run([cli, "lock", source, "--root", root, "-o", pin], check=True, timeout=15)
         opts = ["--root", root, "--locked", pin]
         expected = run("index", source, "--root", root).stdout
-        rows = json.loads(expected)["symbols"]
+        snapshot = json.loads(expected)
+        assert snapshot["revision"] == json.loads(run("check", source, *opts, "--json").stdout)["revision"]
+        rows = snapshot["symbols"]
         use, = [r for r in rows if r["name"] == "get"]
         assert use["file"] == dep.name and not use["declaration"]
         assert dep.read_bytes()[use["definition"]:use["definitionEnd"]] == b"pub i32 get(){return 42;}"
@@ -2230,6 +2248,9 @@ def discovery_commands(folder):
                         ("--locked", pin, "--locked", pin), ("--bindings", "--json")):
                 run(command, source, *bad, status=2)
         dep.write_text(dep.read_text().replace("42", "43"))
+        changed = json.loads(run("status", source, "--root", root).stdout)
+        assert changed["revision"] != snapshot["revision"]
+        assert changed["symbols"] == rows
         for command in ("index", "status"):
             assert not run(command, source, *opts, status=1).stdout
         dep.write_text(dep.read_text().replace("43", "true"))

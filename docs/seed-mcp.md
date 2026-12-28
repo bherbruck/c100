@@ -140,6 +140,14 @@ calls in a locked entry, send
 {"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"c100_index","arguments":{"file":"main.c100","scope":"bindings"}}}
 ```
 
+A successful binding report includes `revision` for the checked import
+graph, `target`, `runtimeABI`, `executor` and an empty `diagnostics` array.
+The `templates` table lists the root module's generic declarations in
+source order. Each row gives the qualified ID, visibility, original
+signature, ordered type parameters, sync or async kind, byte range and
+graph revision. Verification is `unknown` for the declaration even if
+the compiler proved one of its concrete uses.
+
 Each row of `symbols` has a `name`, `kind`, checked display `type` and
 a boolean `declaration`. All spans are half-open UTF-8 byte offsets.
 `start` and `end` select the declaration or use in the requested file.

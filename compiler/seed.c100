@@ -19696,8 +19696,8 @@ u64 revisionValue() {
     return high*U32_BASE+low;
 }
 
-void graphRevision() {
-    u64 id=revisionValue();
+void graphRevision() { writeRevision(revisionValue()); }
+void writeRevision(u64 id) {
     irByte(34); irByte(114);
     revisionWord(id/U32_BASE); revisionWord(id%U32_BASE);
     irByte(34);
@@ -23327,19 +23327,23 @@ bool bindingTypeText(i32 s,i32 tag) {
     return handle(ty);
 }
 
-void bindingFunction(i32 t,i32 s) {
+void bindingSignature(i32 s) {
     i32 end=io_get(VM_MID,s);
     if (end==0) { end=io_get(VM_HIGH,s); }
     /* ,"signature":" */ irText2(8496471114988179756,9249010418);
     i32 i=io_get(VM_LOW,s);
     while (i<end) { jsonChar(io_read(i)); i=i+1; }
+}
+
+void bindingFunction(i32 t,i32 s) {
+    bindingSignature(s);
     /* ","typeArguments":[ */ irText3(8251605551009011234,4198990543436085991,91);
     i32 tuple=io_get(VM_ADDR,t);
     i32 target=s;
     if (tuple!=0) {
         i32 item=io_get(VM_FRAME,tuple+1);
         target=io_get(VALUE,item);
-        i=0;
+        i32 i=0;
         while (i<io_get(ARITY,s)) {
             if (i!=0) { irByte(44); }
             irByte(34);
@@ -23392,6 +23396,38 @@ void bindingRecord(i32 t,i32 s,i32 tag) {
     irByte(125);
 }
 
+// Reuse the checked graph snapshot. A template describes source, not
+// an executable body, and cannot inherit a specialization's proof.
+void bindingMetadata(u64 revision) {
+    /* ,"revision": */ irText2(8058012098329612588,954734); writeRevision(revision);
+    /* ,"target":"x86_64-pc-linux-gnu","runtimeABI":4, */ irText6(2515708164444066092,3272105902586335546,3310664105543299568,7992703046140131175,4198804095416104180,5684);
+    /* "executor":{"kind":"cooperative","queue":"fifo", */ irText6(8277567385427128994,2506740614316350754,7054210997388103994,8494502901924607220,7409434121595353829,725359);
+    /* "clock":"virtual","frameAllocation":"dynamic", */ irText6(2482762531471045026,3190152789655074038,7843308123887285026,4198968380093919727,2506155809044328994,44);
+    /* "progress":"unknown","cancellation":"cooperative", */ irText6(8351810706596476962,8637828626725248290,7334036187877413230,4198968380093920876,8413791931816735138,11884133225);
+    /* "input":"scripted-bytes","hostedInput": */ irText5(2482762845542659234,3299334945763013107,7513324791722228962,8494275217655151087,954740);
+    /* ["stdin","file","tcp"]},"diagnostics":[] */ irText5(3190161856062607707,8378015916433765154,7622493448484468835,8342821171468415969,196533538);
+}
+
+void bindingTemplate(i32 s,u64 revision) {
+    /* {"id":" */ irText(151535784448379); docQualified(s);
+    /* ","public": */ irText2(7193289942784054818,7458); ivBool(io_get(PUBLIC,s)==1);
+    /* ,"start": */ irText(4198994869305004332); irNum(io_get(VM_LOW,s));
+    /* ,"end": */ irText(256282004640044); irNum(io_get(VM_HIGH,s));
+    /* ,"verification":"unknown","revision": */ irText5(7193263794196156716,8450135085545060961,2474881340571104750,2512374514193380082,58); writeRevision(revision);
+    bindingSignature(s);
+    /* ","kind":" */ irText2(4198924365249156642,34);
+    if (io_get(VM_SIZE,s)==1) { /* async */ irText(26807794145); }
+    else { /* sync */ irText(209435891); }
+    /* ","typeParameters":[ */ irText3(7035070701665556002,2515202320920965362,11706);
+    i32 i=0;
+    while (i<io_get(ARITY,s)) {
+        if (i!=0) { irByte(44); }
+        irByte(34); indexName(s+2+2*i); irByte(34);
+        i=i+1;
+    }
+    irByte(93); irByte(125);
+}
+
 void bindingReport() {
     /* {"schema":1,"ok":true,"scope":"bindings","module":" */ irText6(2505047228301496699,8391485245639825594,8133377344272956146,7622829788592247141,7268727415807734766,1183873332853);
     docName(1,46);
@@ -23404,6 +23440,21 @@ void bindingReport() {
             if (!first) { irByte(44); }
             first=false;
             bindingRecord(t,s,io_get(VM_ARG,s));
+        }
+        t=t+1;
+    }
+    irByte(93);
+    // Compute the graph digest once, even for a large template library.
+    u64 revision=revisionValue();
+    bindingMetadata(revision);
+    /* ,"templates":[ */ irText2(8413765920668586284,24549833189);
+    first=true;
+    t=1;
+    while (t<io_get(VM_FRAME,1026)) {
+        if (io_get(VM_OP,t)==t && io_get(VM_ARG,t)==12 && io_get(SYMBOL,t)==TEMPLATE) {
+            if (!first) { irByte(44); }
+            first=false;
+            bindingTemplate(t,revision);
         }
         t=t+1;
     }
@@ -25035,7 +25086,8 @@ void collectTemplates() {
         }
         i32 first = at();
         i32 flags = promises();
-        if (asyncModifier()) { advance(); }
+        bool polling=asyncModifier();
+        if (polling) { advance(); }
         i32 s = typeEnd(at()) + 1;
         if (kind(s) != ID || kind(s + 1) != 60) {
             // Leave ordinary signatures to the regular declaration pass.
@@ -25068,7 +25120,12 @@ void collectTemplates() {
         skipGroup();
         while (peek() == REQUIRES || peek() == ENSURES) { advance(); skipGroup(); }
         if (io_mode()==DOC_GRAPH) { docSave(first,s,-at()); }
-        if (navigating()) { navSignature(s); }
+        if (navigating()) {
+            navSignature(s);
+            // The original template name cannot be a specialization
+            // tuple or a type annotation. Keep its source modifier.
+            if (polling) { set(VM_SIZE,s,1); }
+        }
         skipBlock();
         if (mainName(s) || (irTransform() && (irTransformName(s) || irBytesName(s)))) {
             if (exported) { first = first - 1; }

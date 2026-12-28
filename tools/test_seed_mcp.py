@@ -154,7 +154,10 @@ def bindings(args, root, zero):
         reference = query([zero.resolve(), "mcp", root], [
             call("index", i, file=f) for i, f in enumerate(paths)])
         for i, reply in enumerate(reference):
-            rows = report(reply)["symbols"]
+            hosted = report(reply)
+            for field in ("revision", "executor", "target", "runtimeABI", "templates"):
+                assert tables[i][field] == hosted[field], (paths[i], field)
+            rows = hosted["symbols"]
             for row in rows:
                 row["file"] = str(Path(row["file"]).relative_to(root))
             if i < 2:
