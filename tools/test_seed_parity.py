@@ -6,6 +6,7 @@ the compilers' checking commands. No test module is imported or executed.
 import argparse
 import ast
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -43,10 +44,13 @@ def check(argv, data=None):
     if data is None:
         j = json.loads(p.stdout)
         assert j["ok"] == (p.returncode == 0)
+        assert not p.stderr and j["schema"] == 1 and "revision" in j, argv
         if j["ok"]:
-            return None
+            assert not j["diagnostics"]
+            return j["revision"], None
         first = j["diagnostics"][0]
-        return first["code"], first["start"], first["end"]
+        assert first["file"] == str(argv[2]) and first["severity"] == "error", first
+        return j["revision"], (first["code"], first["start"], first["end"])
     assert not p.stdout
     if not p.returncode:
         assert not p.stderr
@@ -56,35 +60,68 @@ def check(argv, data=None):
     return m[1].decode(), int(m[2]), int(m[3])
 
 
-def compare(zero, stream, source):
+def compare(zero, stream, source, cli=None):
     counts = Counter()
+    gaps = []
+    corpus = hashlib.sha256()
     for origin, data in sources():
+        digest = hashlib.sha256(data).digest()
+        corpus.update(digest)
         source.write_bytes(data)
-        expected = check([zero, "check", source, "--json"])
+        revision, expected = check([zero, "check", source, "--json"])
         got = check([stream, "--check"], data)
+        if cli:
+            actual_revision, diagnostic = check([cli, "check", source, "--json"])
+            assert (actual_revision, diagnostic) == (revision, got), (
+                origin, revision, actual_revision, diagnostic, got)
         if got == expected:
             counts["rejected" if got else "accepted"] += 1
             continue
         if not got:
-            counts["unexpected acceptance"] += 1
+            kind = "unexpected acceptance"
         elif not expected:
-            counts["standalone rejection"] += 1
+            kind = "standalone rejection"
         elif got[0] != expected[0]:
-            counts["different first code"] += 1
+            kind = "different first code"
         else:
-            counts["different first span"] += 1
+            kind = "different first span"
+        counts[kind] += 1
+        gaps.append(dict(origin=origin, sha256=digest.hex(), kind=kind, reference=expected, standalone=got))
         print(origin, "stage zero", expected, "standalone", got)
     print(sum(counts.values()), "unique module literals", json.dumps(counts, sort_keys=True))
-    assert not counts["unexpected acceptance"], counts
-    assert counts["accepted"] >= 440 and counts["rejected"] >= 60, counts
-    return counts
+    return dict(schema=1, installedCLI=bool(cli), corpusSHA256=corpus.hexdigest(),
+                inputs=sum(counts.values()), counts=counts, gaps=gaps)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zero", required=True, type=Path)
     parser.add_argument("--stream", required=True, type=Path)
+    parser.add_argument("--cli", type=Path, help="compare installed check --json to both engines")
+    parser.add_argument("--report", type=Path, help="write the current corpus and all differences")
+    parser.add_argument("--baseline", type=Path, help="fail on new or changed differences")
+    parser.add_argument("--require-parity", action="store_true", help="fail on any difference")
     args = parser.parse_args()
+    previous = json.loads(args.baseline.read_bytes()) if args.baseline else None
     with tempfile.TemporaryDirectory() as directory:
-        compare(args.zero.resolve(strict=True), args.stream.resolve(strict=True),
-                Path(directory) / "input.c100")
+        report = compare(args.zero.resolve(strict=True), args.stream.resolve(strict=True),
+                         Path(directory) / "input.c100", args.cli and args.cli.resolve(strict=True))
+    if args.report:
+        args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+    counts = report["counts"]
+    if counts["unexpected acceptance"] or counts["accepted"] < 440 or counts["rejected"] < 60:
+        raise SystemExit("Unexpected acceptance or insufficient corpus coverage")
+    if args.require_parity and report["gaps"]:
+        raise SystemExit("Standalone check parity incomplete")
+    if previous is not None:
+        if previous["schema"] != 1 or (previous["installedCLI"] and not args.cli):
+            raise SystemExit("Parity baseline requires matching comparison modes")
+        # Identify cases by exact input bytes, independent of line numbers.
+        # A resolved gap is welcome. Replacing it with a new one is not.
+        def identity(row):
+            return (row["sha256"], row["kind"], tuple(row["reference"] or ()),
+                    tuple(row["standalone"] or ()))
+        old = {identity(row) for row in previous["gaps"]}
+        for row in report["gaps"]:
+            if identity(row) not in old:
+                raise SystemExit("New check parity difference in " + row["origin"])

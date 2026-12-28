@@ -22,6 +22,32 @@ measures acceptance and first errors. It never executes the programs.
 Its totals change as the validation suite grows. A matching count alone
 cannot establish equivalent traps, resource bounds or code generation.
 
+### Reproduce the standalone check comparison
+
+With a freshly built bootstrap and unpacked standalone compiler, run
+
+```sh
+direct=build/c100-ir-linux-x86_64/bin
+python3 tools/test_seed_parity.py --zero build/c100 --stream "$direct/c100-ir" \
+    --cli "$direct/c100" --baseline docs/check-parity.json --report build/check-parity.json
+```
+
+The [recorded report](check-parity.json) lists the remaining differences
+and the SHA-256 of each input. The corpus digest covers the concatenated
+binary digests of the unique inputs in scan order. Compare digests before
+comparing totals across versions. The inputs are static, import-free
+module literals from the Python validation sources. Some are deliberately
+unfinished or malformed. This check excludes generated cases, imports,
+runtime behavior, additional diagnostics and message wording.
+
+The installed command runs with an empty PATH. Its revision must match
+the reference and its first code and byte range must match the direct
+stream. CI rejects any unexpected acceptance and any new difference
+in code, byte range or acceptance for a given input. Moving a fixture
+does not change its identity. Fixes can remove differences. Re-run with
+`--require-parity` for the stricter cutover check, which fails on every
+remaining difference. Other release checks are still required.
+
 ## Source-bootstrap distribution and development tools
 
 | Task | Current implementation |

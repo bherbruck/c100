@@ -299,6 +299,7 @@
 - docs/certificate-coverage.md
 - docs/certificates.md
 - docs/channels.md
+- docs/check-parity.json
 - docs/ci.md
 - docs/compare-certificate.md
 - docs/compiler.md
