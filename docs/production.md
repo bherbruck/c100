@@ -53,6 +53,7 @@ and [rule matrix](certificate-coverage.md).
 
 ## C interoperability
 
+- [x] Export pure scalar functions to [C99 callers](c-api.md) with a generated header and recoverable trap status.
 - [ ] Check imports and exports against explicit C declarations and
   generated headers. Test signed and unsigned widths, views, record
   layout, calling conventions and incompatible signatures on each target.
@@ -65,6 +66,8 @@ and [rule matrix](certificate-coverage.md).
 
 ## Parallel execution and production networking
 
+- [x] Run [bounded batches](parallel.md) of independent freestanding jobs on Linux worker threads.
+- [x] Read from [one inherited TCP connection](tcp.md) and expose [virtual ticks](tasks.md#observing-virtual-time) for deadline checks.
 - [ ] Execute work simultaneously under a checked transfer and sharing
   model. Test explicit bounded scopes, ordered results, mandatory joins, cancellation,
   failure cleanup, deterministic replay and live-generation lifetime.
