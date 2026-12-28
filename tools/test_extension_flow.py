@@ -231,6 +231,43 @@ def proof_checks(path):
         ("indirect call", "unknown"), ("prove", "proved")]
 
 
+def literal_paths(path, tmp):
+    # A syntactically present trap is harmless only on a dead path.
+    # Check nested arms, normal joins and fallthrough after a return.
+    source = """module flow;
+        #terminates bool a(){return false && (1/0==0);}
+        #terminates bool b(){return true || (1%0==0);}
+        #terminates i32 c(bool p){if(false){if(p){return 1/0;}} return 40;}
+        #terminates i32 d(){if(true){return 2;}else{return 1/0;}}
+        #terminates i32 e(){if(true){return 0;}return 1/0;}
+        i32 main(){if(a()){return 1;}if(!b()){return 2;}return c(true)+d()+e();}
+    """
+    path.write_text(source)
+    obligations = report(path)
+    proved = {o["function"] for o in obligations if o["kind"] == "termination" and o["status"] == "proved"}
+    assert proved == {"a", "b", "c", "d", "e"}, obligations
+    assert not any(o["kind"] == "nonzero divisor" for o in obligations), obligations
+    differential(path, tmp, 42)
+    for old, new in [("false &&", "true &&"), ("true ||", "false ||"),
+                     ("if(false)", "if(true)"), ("if(true){return 2", "if(false){return 2"),
+                     ("if(true){return 0", "if(false){return 0")]:
+        edited = source.replace(old, new)
+        path.write_text(edited)
+        errors = json.loads(run(CC, "check", path, "--json", status=1).stdout)["diagnostics"]
+        assert errors[0]["code"] == "E0700", (new, errors)
+        assert errors[0]["start"] <= source.index(old) < errors[0]["end"], (new, errors)
+    for body, code in [
+        ("#terminates void f(){if(false){f();}}", "E0700"),
+        ("#terminates i32 f(bool p){if(p){return 1/0;}return 1;}", "E0700"),
+        ("#terminates bool f(bool p){return p || (1/0==0);}", "E0700"),
+        ("#terminates i32 f(){if(false){return true;}return 1;}", "E0400"),
+        ("#terminates void f() #requires(false) {}", "E0700"),
+    ]:
+        path.write_text("module flow; " + body)
+        errors = json.loads(run(CC, "check", path, "--json", status=1).stdout)["diagnostics"]
+        assert errors[0]["code"] == code, (body, errors)
+
+
 def messages(tmp):
     parser = (CC.parent.parent if options.standalone else ROOT) / "std/text.c100"
     checks = report(parser, "--strict")
@@ -264,5 +301,6 @@ with tempfile.TemporaryDirectory() as directory:
     returned_tags(path)
     guards(path, folder)
     proof_checks(path)
+    literal_paths(path, folder)
     messages(folder)
 print("Propagation, ownership, proof branches, borrowed callback effects and byte messages passed")

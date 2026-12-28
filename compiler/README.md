@@ -856,6 +856,13 @@ These are local proofs. They do not add a promise to a function type or
 qualify a worker for `parallel_map`. Indirect calls, replaced host functions
 and recursion remain outside this rule.
 
+For loop-free obligations, `false && expr` and `true || expr` skip
+the right operand. A literal `if` condition also excludes obligations
+on the impossible arm or fallthrough. The checker inspects at most 128
+enclosing facts for this refinement. Type, ownership, effect and call
+graph checks still apply to the whole function. In particular, even an
+unreachable recursive edge prevents a termination proof.
+
 The seed checks each reached helper before its callers, using its own
 preconditions. All calls must establish the callee's preconditions. All
 return paths must establish its postconditions. A narrow exception allows

@@ -6173,6 +6173,9 @@ void safeExpression(i32 t, i32 depth) {
     requireProof(precedence(k) != 0 && a != 0);
     safeExpression(a, depth + 1);
     if (k == AND || k == OR) {
+        // Literal short-circuiting is independent of the incoming
+        // facts. The left expression has already been checked above.
+        if ((k==AND && kind(a)==FALSE) || (k==OR && kind(a)==TRUE)) { return; }
         // The right operand runs only on this branch. Restore the
         // incoming facts before leaving the expression.
         i32 prior = reg(FACTS);
@@ -6289,6 +6292,23 @@ i32 entryRefutation(i32 s,i32 event) {
     return 0;
 }
 
+// The condition's parentheses hold the immutable true/false facts
+// attached to an obligation. Only an impossible literal branch lets
+// us skip that obligation. A longer path simply loses this refinement.
+// Declaration checking, effects and the call graph still include both
+// arms, including recursive edges.
+bool impossibleLiteralArm(i32 anchor) {
+    i32 left=128;
+    while (anchor!=0 && left>0) {
+        i32 test=io_get(TYPE_BINDING,anchor);
+        if (kind(anchor)==40 && test>0 && kind(test)==FALSE) { return true; }
+        if (kind(anchor)==41 && test<0 && kind(-test)==TRUE) { return true; }
+        anchor=io_get(PUBLIC,anchor);
+        left=left-1;
+    }
+    return false;
+}
+
 void proveFunction(i32 s) {
     save(CURRENT, s);
     save(PROOF_BUDGET, 50000);
@@ -6315,6 +6335,10 @@ void proveFunction(i32 s) {
         i32 root = io_get(TYPE_BINDING, event);
         save(FACTS, io_get(OPERAND, event));
         save(RETURNED, 0);
+        if (impossibleLiteralArm(reg(FACTS))) {
+            event=io_get(PUBLIC,event);
+            continue;
+        }
         safeExpression(root, 0);
         if (kind(event) == CHECK) { requireProof(establish(root, true, 0)); }
         if (kind(event) == RETURN || kind(event) == 125) {
