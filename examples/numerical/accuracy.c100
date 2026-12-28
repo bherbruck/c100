@@ -1,0 +1,11 @@
+module accuracy;
+
+// Bound the absolute rounding error relative to the stored operands.
+pub #pure f64 product(f64 x, f64 y)
+    #requires(finite(x) && finite(y))
+    #requires(abs(x) <= 1000.0 && abs(y) <= 1000.0)
+    #ensures(finite(result))
+    #ensures(abs(real(result) - real(x) * real(y)) <= rational(1, 1000000000))
+{
+    return x * y;
+}

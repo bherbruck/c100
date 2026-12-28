@@ -1,0 +1,9 @@
+module increment;
+
+// The postcondition fails at 2^53 because the addition rounds back to x.
+pub f64 increment_delta(f64 x)
+    #requires(finite(x))
+    #ensures(result == 1.0)
+{
+    return (x + 1.0) - x;
+}

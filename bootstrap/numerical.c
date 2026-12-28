@@ -242,9 +242,16 @@ static bool refute(Context *c,Context *kernel,Node *fn,const ProductGoal *g,
     return true;
 }
 
+static void unavailable(Context *c,Span where) {
+    c->failed=true;
+    c->json_fields=",\"certificate\":\"unknown\",\"failure\":\"numerical-checker-unavailable\","
+                   "\"checked\":[],\"whole_program\":false,\"native_code\":false";
+    diagnose(c,where,"E0700","Independent numerical replay unavailable");
+}
+
 int numerical_counterexample(Context *c,Node *fn,bool json) {
     Context kernel={0};
-    if (!refute(c,&kernel,fn,NULL,0,-1)) diagnose(c,fn->span,"E0700","Increment replay unavailable");
+    if (!refute(c,&kernel,fn,NULL,0,-1)) unavailable(c,fn->span);
     context_free(&kernel);
     print_diagnostics(c,json);
     return c->failed ? 2 : 1;
@@ -270,8 +277,7 @@ bool numerical_check(Context *c,long timeout) {
                 if (rc==1) { q->value=1; continue; }
                 if (!rc && refute(c,&kernel,fn,&goal,start,timeout)) goto done;
                 if (expired(start,timeout)) goto timed_out;
-                c->failed=true;
-                diagnose(c,q->span,"E0700","Exact product replay unavailable");
+                unavailable(c,q->span);
                 goto done;
 timed_out:
                 c->json_fields=",\"timeout\":true,\"certificate\":\"unknown\"";

@@ -1,5 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "tool.h"
+#include "numerical.h"
+#include <inttypes.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -18,7 +20,7 @@ enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, TOKENS=31, BISECT_ROWS=13,
 typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
     BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND, AFFINE, PREDICATE,
-    BYTE_MAP, RESULT_MAP, PREFIX, FOLD, MAPPED_FOLD, LITERAL_WINDOW, ALL_BYTES
+    BYTE_MAP, RESULT_MAP, PREFIX, FOLD, MAPPED_FOLD, LITERAL_WINDOW, ALL_BYTES, IEEE_PRODUCT
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -127,7 +129,10 @@ static const RuleInfo rules[]={
     [ALL_BYTES]={"byte-range-v1","checked-slice-v1","rng",24,9,
         "[\"invalid-range-false\",\"empty-range-true\",\"index-safe\",\"add-safe\","
         "\"invariant-step\",\"strict-decrease\",\"exact-accepted-set\","
-        "\"all-members\",\"termination\"]","shared-slice-usize-v1","byte-range-induction-v1"}
+        "\"all-members\",\"termination\"]","shared-slice-usize-v1","byte-range-induction-v1"},
+    [IEEE_PRODUCT]={"ieee-product-v1","strict-ieee-v1","prd",2,0,
+        "[\"finite-inputs\",\"exact-product-range\",\"finite-result\",\"absolute-error\"]",
+        "nearest-even-gradual-v1","dyadic-grid-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -158,6 +163,7 @@ typedef struct ProofData ProofData;
 struct ProofData {
     ReplayKernel *kernel, *constructor;
     unsigned width, divisor, offered;
+    ProductGoal product;
     const char *cache;
     long long derive_ns, replay_ns;
     bool hit;
@@ -1506,6 +1512,15 @@ static ProofData *window_match(ProofGraph *g,Node *fn) {
 }
 
 static ProofData *reconstruct(ProofGraph *g,Node *fn) {
+    if (fn && fn->type->elem->kind==TY_FLOAT) {
+        ProofData *root=g->entries;
+        if (!numerical_product(fn,&root->product)) return NULL;
+        root->subject=fn;
+        root->rule=IEEE_PRODUCT;
+        root->width=root->product.width;
+        g->count=1;
+        return root;
+    }
     if (fn && fn->type->elem->kind==TY_BOOL) {
         ProofData *equal=slice_equality(g,fn);
         if (equal) return equal;
@@ -1661,6 +1676,16 @@ static int solve(ProofData *d,bool generate) {
     ToolIO io={.invoke=generate ? offer : read_fact,.data=d,.services=tool->services};
     struct timespec begin,end;
     if (clock_gettime(CLOCK_MONOTONIC,&begin)) return 2;
+    /* Numerical candidates use a different checked C100 program.
+     * Recheck the selected profile even on a matching cache entry. */
+    if (d->rule==IEEE_PRODUCT) {
+        int result=numerical_replay(&d->product,d->steps,generate);
+        if (clock_gettime(CLOCK_MONOTONIC,&end)) return 2;
+        long long elapsed=(end.tv_sec-begin.tv_sec)*1000000000LL+end.tv_nsec-begin.tv_nsec;
+        if (generate) d->derive_ns+=elapsed;
+        else d->replay_ns+=elapsed;
+        return result;
+    }
     if (!tool->program) {
         tool->program=generate ? load_tool_source(&tool->context,"../tools/derive.c100",maker,&io,tool->source)
                                : load_tool_source(&tool->context,"../tools/cert.c100",api,&io,tool->source);
@@ -2045,6 +2070,16 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
     size_t space=CAP-prefix;
     int n;
     switch (d->rule) {
+    case IEEE_PRODUCT:
+        n=snprintf(body,space,
+            "forall x y f%u result f%u\n"
+            "requires finite(x)&&finite(y)\n"
+            "requires abs(x)<=1000&&abs(y)<=1000\n"
+            "return mul-rne(x,y)\nensures finite(result)\n"
+            "ensures abs(real(result)-real(x)*real(y))<=rational(%" PRIu64 ",%" PRIu64 ")\n"
+            "goals finite-inputs exact-product-range finite-result absolute-error\n",
+            d->width,d->width,d->product.numerator,d->product.denominator);
+        break;
     case FOLD:
     case MAPPED_FOLD:
         n=fold_goal(body,space,d);
@@ -2304,7 +2339,7 @@ static const char *slot(Context *c,ProofData *d,const char *path,const char *hea
     size_t n=strlen(d->cache)+40;
     char *file=arena_alloc(c,n);
     unsigned key=d->width*7+d->divisor;
-    if (calls(d) || d->rule==AFFINE || d->rule==PREDICATE || d->rule==FOLD ||
+    if (calls(d) || d->rule==IEEE_PRODUCT || d->rule==AFFINE || d->rule==PREDICATE || d->rule==FOLD ||
         d->rule==BYTE_MAP || d->rule==RESULT_MAP ||
         d->rule==LITERAL_WINDOW || d->rule==ALL_BYTES) {
         for (int i=0;i<length;i++) key=key*31+(unsigned char)header[i];
@@ -2573,7 +2608,11 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
         }
         if (supported) {
             fprintf(out,",\"start\":%zu,\"end\":%zu,\"width\":%u",fn->span.start,fn->span.end,d.width);
-            if (d.rule!=QUOTIENT) fprintf(out,",\"signed\":%s",d.signed_type?"true":"false");
+            if (d.rule==IEEE_PRODUCT) {
+                fprintf(out,",\"absoluteError\":{\"numerator\":\"%" PRIu64
+                        "\",\"denominator\":\"%" PRIu64 "\"}",d.product.numerator,d.product.denominator);
+                if (!status) fprintf(out,",\"halfGap\":\"1/%s\"",d.width==64 ? "17179869184" : "32");
+            } else if (d.rule!=QUOTIENT) fprintf(out,",\"signed\":%s",d.signed_type?"true":"false");
             else fprintf(out,",\"divisor\":%u",d.divisor);
         }
         if (!supported && fn && !path)
@@ -2634,7 +2673,9 @@ static void release_batch(CertificateBatch *batch) {
 
 int certificate(Context *c,const char *name,const char *path,bool replay,bool json,const char *cache) {
     CertificateBatch batch={0};
-    int rc=report_one(stdout,c,&batch,find_function(c,name),name,path,replay,json,cache);
+    Node *fn=find_function(c,name);
+    if (!replay && numerical_increment(fn)) return numerical_counterexample(c,fn,json);
+    int rc=report_one(stdout,c,&batch,fn,name,path,replay,json,cache);
     release_batch(&batch);
     return rc;
 }
@@ -2800,7 +2841,31 @@ static bool pinned_literal(const char *name,ProofData *d) {
     return !strcmp(text,actual);
 }
 
+/* Pin the exact width and source rational. A different, weaker
+ * postcondition can still have a perfectly valid certificate. */
+static bool pinned_product(const char *name,ProductGoal *goal) {
+    const char *base=rules[IEEE_PRODUCT].name;
+    size_t n=strlen(base);
+    if (strncmp(name,base,n) || name[n]!='=') return false;
+    const char *p=name+n+1;
+    uint64_t values[3]={0};
+    for (unsigned i=0;i<3;++i) {
+        const char *start=p;
+        while (*p>='0' && *p<='9') {
+            unsigned digit=(unsigned)(*p++-'0');
+            if (values[i]>(UINT64_MAX-digit)/10) return false;
+            values[i]=values[i]*10+digit;
+        }
+        if (p==start || (*start=='0' && p!=start+1)) return false;
+        if (i<2 && *p++!=':') return false;
+    }
+    if (*p || (values[0]!=32 && values[0]!=64) || !values[2]) return false;
+    return !goal || (goal->width==values[0] && goal->numerator==values[1] &&
+                     goal->denominator==values[2]);
+}
+
 bool certificate_rule(const char *name) {
+    if (pinned_product(name,NULL)) return true;
     if (pinned_literal(name,NULL) || pinned_set(name,ALL_BYTES,0)) return true;
     if (pinned_fold(name,FOLD,NULL) || pinned_fold(name,MAPPED_FOLD,NULL)) return true;
     if (pinned_set(name,PREDICATE,0) || pinned_set(name,PREFIX,0) ||
@@ -2822,6 +2887,7 @@ static int check_one(Context *c,const char *name,const char *path,const char *ru
     /* Only replay knows which rule was actually discharged. A legacy
      * artifact can establish less than a newly reconstructed goal. */
     if (!rc && rule && strcmp(rule,rules[root->rule].name)) {
+        if (root->rule==IEEE_PRODUCT) return pinned_product(rule,&root->product) ? 0 : 1;
         if (root->rule==LITERAL_WINDOW) return pinned_literal(rule,root) ? 0 : 1;
         if (root->rule==FOLD || root->rule==MAPPED_FOLD)
             return pinned_fold(rule,root->rule,root) ? 0 : 1;
