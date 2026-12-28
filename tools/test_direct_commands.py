@@ -451,6 +451,46 @@ int main(void) {
     print("Standalone ABI 1 passed C calls, traps, ELF checks, warnings, refusal and publication races")
 
 
+def certificates(folder):
+    import json
+
+    cli = folder / "bin/c100"
+    source = folder / "input $ midpoint.c100"
+    proof = folder / "output $ midpoint.cert"
+    data = (BUILD.parent/"examples/midpoint.c100").read_bytes()
+    source.write_bytes(data)
+    env = dict(os.environ, TMPDIR=str(folder), C100_LLC="/missing", C100_LD="/missing")
+
+    def execute(*args, status=0):
+        run = subprocess.run([cli,*args],cwd=folder,env=env,capture_output=True,timeout=10)
+        assert run.returncode == status, (args,run.returncode,run.stderr[:512])
+        if status:
+            assert not run.stdout
+        return run.stdout
+
+    issue = ("prove",source,"--certify","midpoint","-o",proof)
+    replay = ("replay-proof",source,"midpoint",proof)
+    issued = json.loads(execute(*issue,"--json"))
+    assert issued["certificate"] == "checked" and not issued["native_code"]
+    assert json.loads(execute(*replay)) == issued
+    good = proof.read_bytes()
+    assert good.startswith(b"C100-CERT 1")
+    source.write_bytes(data.replace(b"a <= b",b"a >= b"))
+    execute(*issue,status=1)
+    execute(*replay,"--json",status=1)
+    assert proof.read_bytes() == good
+    source.write_bytes(data)
+    for invalid in (good[:-1],good+b"x",good.replace(b"midpoint",b"midpoinT")):
+        proof.write_bytes(invalid)
+        execute(*replay,status=1)
+    assert not execute(*issue) and proof.read_bytes() == good
+    for invalid in (issue[:-1],replay[:-1],(*issue,"--json","--json"),
+                    (*replay,"--extra"),(*issue[:-1],source)):
+        execute(*invalid,status=2)
+    assert proof.read_bytes() == good and source.read_bytes() == data
+    print("Direct certificate publication, replay, mutation and refusal passed")
+
+
 def loopback_commands(folder):
     cli = folder / "bin/c100"
     env = dict(os.environ, TMPDIR=str(folder), C100_CLANG="/missing/clang", CC="/missing/cc")
@@ -563,6 +603,7 @@ if __name__ == "__main__":
         live_commands(folder)
         reuse(folder/"bin/c100-ir")
         loopback_commands(folder)
+        certificates(folder)
         verify(folder / "bin/c100-plan")
         task_plans(folder / "bin/c100-plan")
         exercise_tasks(folder)

@@ -27,7 +27,9 @@ $name/bin/c100-ir
 $name/bin/c100-plan
 $name/compiler/seed.c100
 $name/docs/direct-dist.md
+$name/docs/seed-certificates.md
 $name/docs/seed-platform.md
+$name/docs/seed-tls.md
 $name/examples/midpoint.c100
 $name/examples/modules.c100
 $name/examples/modules.lock
@@ -36,6 +38,7 @@ $name/examples/network/dns.c100
 $name/examples/network/frames.c100
 $name/examples/network/loopback.c100
 $name/examples/network/resolver.c100
+$name/examples/network/secure.c100
 $name/examples/network/transport.c100
 EOF
 while read -r path; do printf '%s/%s\n' "$name" "$path"; done < "$root/standard" >> "$root/expected"
@@ -47,7 +50,7 @@ EOF
 cmp "$root/names" "$root/expected"
 tar -C "$root" -xf "$archive"
 install=$root/$name
-for path in compiler/seed.c100 docs/direct-dist.md docs/seed-platform.md examples/midpoint.c100 examples/modules.c100 examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/transport.c100 std/*.c100 tools/direct.c100 tools/package-ir.sh tools/package.c100; do
+for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100 examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100 std/*.c100 tools/direct.c100 tools/package-ir.sh tools/package.c100; do
     cmp "$path" "$install/$path"
 done
 cmp tools/direct.sh "$install/bin/c100"

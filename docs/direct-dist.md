@@ -228,7 +228,20 @@ The two import commands accept a single source or a local module stream.
 Use `--linux-loopback` to build or run a program with the narrow Linux
 socket and file interface. The [loopback walkthrough](seed-platform.md)
 also shows how to lock this project and grant a read-only file.
-No foreign adapter or C compiler is needed.
+No foreign adapter or C compiler is needed. For TLS, use the separate
+[OpenSSL 3 profile](seed-tls.md) and explicit certificate grants.
+
+## Check an unsigned quotient certificate
+
+    mkdir -p build
+    bin/c100 prove examples/midpoint.c100 --certify midpoint -o build/mid.cert --json
+    bin/c100 replay-proof examples/midpoint.c100 midpoint build/mid.cert --json
+
+Issuance snapshots the input, produces a candidate and checks it
+independently before publishing it. Failed checks preserve an existing
+file. Both commands can report the four checked obligations and the
+trust boundary in JSON. The [proof guide](seed-certificates.md)
+describes the exact proposition and the raw stream format.
 
 ## Keep a checked program running
 
@@ -259,7 +272,7 @@ successful step replaces the state. Use the integer and boolean argument
 syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
 
 This direct profile checks a single synchronous module without templates,
-imports, native code, external effects or certificate requirements. It
+closure literals, imports, native code, external effects or certificate requirements. It
 compares all declaration tokens outside function bodies, plus the inferred
 effects. This can refuse a change that the hosted driver permits. A
 byte-identical reload keeps the complete checked snapshot. Compatible scalar edits

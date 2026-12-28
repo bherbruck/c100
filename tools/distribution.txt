@@ -330,6 +330,7 @@
 - docs/seed-async.md
 - docs/seed-borrowed.md
 - docs/seed-callable-fields.md
+- docs/seed-certificates.md
 - docs/seed-compress.md
 - docs/seed-exports.md
 - docs/seed-float.md
@@ -341,6 +342,7 @@
 - docs/seed-parallel-map.md
 - docs/seed-platform.md
 - docs/seed-remainders.md
+- docs/seed-tls.md
 - docs/seed-transform.md
 - docs/seed-ws.md
 - docs/self-rebuild.md
@@ -400,6 +402,7 @@
 - examples/network/resolver.c100
 - examples/network/script.c
 - examples/network/scripted.c100
+- examples/network/secure.c100
 - examples/network/transport.c100
 - examples/numerical/accuracy.c100
 - examples/numerical/increment_delta.c100
@@ -701,6 +704,7 @@
 - tools/test_seed_callable_fields.py
 - tools/test_seed_callbacks.py
 - tools/test_seed_cast_native.py
+- tools/test_seed_certificates.py
 - tools/test_seed_compress.py
 - tools/test_seed_constants.py
 - tools/test_seed_contracts.py
@@ -754,6 +758,7 @@
 - tools/test_seed_tags.py
 - tools/test_seed_task_native.py
 - tools/test_seed_termination.py
+- tools/test_seed_tls.py
 - tools/test_seed_transform.py
 - tools/test_seed_transform_native.py
 - tools/test_seed_types.py
