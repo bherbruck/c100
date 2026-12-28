@@ -502,10 +502,13 @@ async i32 answer() {
 The example returns 42. The seed also supports imported aliases, inferred
 `auto` slots, record fields and fixed arrays of callbacks. Named functions
 can take and return thin pointers, including across suspension. Use a
-declared alias for the callback type. Inline `async fn` declarations and
-callback aliases taking or returning another function directly remain
-outside this profile. Async signatures exclude borrowed parameters and
-results, owners, `fn_ref` and `#terminates`.
+declared alias or write the signature directly on a local or function
+parameter. For example, `async fn(i32) -> i32 #effects(suspend) op = increment;`
+is equivalent to the `Step op` declaration above. Inline signatures use
+the same rules for effects and contracts as aliases. Callback aliases
+taking or returning another function directly remain outside this profile.
+Async signatures exclude borrowed parameters and results, owners, `fn_ref`
+and `#terminates`.
 
 Assignments require the same async calling convention, parameter and
 result types, and matching contracts after renaming parameters by position.

@@ -169,11 +169,45 @@ async i32 answer(){
 }
 """
 
+# The same constructor crosses an inline parameter boundary, a
+# suspension while evaluating its argument and renamed guards.
+INLINE = """module callbacks;
+async i32 inc(i32 n) #requires(n>0) #ensures(result==n+1){
+    await yield_now();
+    return n+1;
+}
+async void pause(){await yield_now();}
+#effects(alloc,suspend)
+async i32 apply(i32 n, async fn(i32 x)->i32 #effects(suspend)
+                  #requires(x>0) #ensures(result==x+1) op){
+    await yield_now();
+    return await op(n);
+}
+#effects(alloc,suspend)
+async i32 answer(){
+    const async fn(i32 y)->i32 #effects(suspend)
+        #requires(y>0) #ensures(result==y+1) step=inc;
+    async fn()->void #effects(suspend) wait=pause;
+    i32 async=40;
+    await wait();
+    return await step(await apply(async,step));
+}
+"""
+
+INLINE_TRAPS = [
+    (INLINE.replace("async=40", "async=0"), "T0004"),
+    (INLINE.replace("return n+1", "return n+2"), "T0005"),
+]
+
 # The only async declaration here is a type. This C translation must
 # compile without the scheduler, just like a purely synchronous program.
 ALIAS_ONLY = """module callbacks;
 type Step=async fn(i32)->i32;
 Step passthrough(Step input){return input;}
+Step inline_pass(async fn(i32)->i32 input){
+    async fn(i32)->i32 local=input;
+    return local;
+}
 i32 main(){return 42;}
 """
 
@@ -204,8 +238,15 @@ INVALID = {
         "async i32 f(){Step s=id;return await s(true);}",
         "async i32 f(){Step s=id;return await s();}",
         "async i32 f(){auto g=fn()->i32{return await id(1);};return g();}",
+        "async i32 f(){async fn(i32)->i32 #terminates g=id;return await g(42);}",
+        "async i32 f(){async fn(i32)->i32 g=fn(i32 n)->i32{return n;};return await g(42);}",
+        "async i32 f(){async fn(i32)->i32 g=id;async fn(i32)->i32 #pure h=g;return await h(42);}",
+        "async i32 f(){async fn(i32 n)->i32 #requires(n>0) g=id;return await g(42);}",
     ],
     "E0500": [
+        "async i32 f(){async fn(i32* p)->i32 g=id;return await g(42);}",
+        "async i32 f(){async fn(slice<i32> p)->i32 g=id;return await g(42);}",
+        "async i32 f(){async fn(i32)->i32 g=id;auto t=g(42);return 42;}",
         "async i32 f(){i32 n=42;auto g=fn[&n]()->i32{return n;};auto copy=g;await yield_now();return copy();}",
         "async i32 f(){auto a=[42];auto v=view(a,0,1);auto g=fn[v]()->i32{return v[0];};"
         "await yield_now();return g();}",
@@ -224,6 +265,8 @@ INVALID = {
         "async i32 f(){Step s=id;scope {auto t=spawn s(1);auto n=await t;return await t;}}",
     ],
     "E0600": [
+        "async i32 wait(i32 n){await yield_now();return n;}"
+        "async i32 f(){async fn(i32)->i32 #pure op=wait;return await op(42);}",
         "#effects(suspend) async i32 f(){i32 n=0;auto g=fn[n]()->i32{auto p=alloc(n);free(p);return 42;};"
         "await yield_now();return g();}",
         "type Safe=async fn(i32)->i32 #pure;async i32 wait(i32 n){await yield_now();return n;}"
@@ -255,12 +298,13 @@ def main():
         folder = Path(temp)
         src, exe = folder / "callbacks.c100", folder / "program"
         (folder / "workers.c100").write_text(WORKERS)
-        for source in (FORWARD, TABLE, GUARDS, PURE, LAMBDAS, LOANS, REPEAT):
+        for source in (FORWARD, TABLE, GUARDS, PURE, LAMBDAS, LOANS, REPEAT, INLINE):
             src.write_text(source)
             execute(src, exe, "answer", 42)
             strict(src, "--async", "answer")
-        src.write_text(LAMBDA_TRAP)
-        execute(src, exe, "answer", "T0002")
+        for source, trap in [(LAMBDA_TRAP, "T0002"), *INLINE_TRAPS]:
+            src.write_text(source)
+            execute(src, exe, "answer", trap)
         src.write_text(IO)
         execute(src, exe, "answer", 42, b"*", clock=3)
         strict(src, "--async", "answer")

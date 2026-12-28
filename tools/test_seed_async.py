@@ -245,11 +245,12 @@ BAD = [
      "auto j=spawn reader();return await j;}}async i32 reader(){auto x=await read_byte();return 1;}"),
 ]
 
-# Stage zero accepts these programs. The seed must explicitly decline
-# forms that need a wider callable profile.
-LIMITS = [
-    ID+"async i32 test(){async fn(i32)->i32 f=id;return await f(42);}",
-]
+
+def callback_frame(extra):
+    args = ",".join(f"i32[256] a{i}" for i in range(15))
+    return (f"async void f({args}){{"
+            "auto read=fn[a0]()->i32{return a0[0];};auto copy=read;"
+            + extra + "await yield_now();#check(copy()==a0[0]);}")
 
 
 def builds(src, args, exe):
@@ -400,20 +401,15 @@ def limits(src):
         check(src, "E0200" if count > 16 else None, SEEDS)
     # Two 256-word environments plus two copies of 15 array parameters
     # also fill the frame. A third environment cannot fit as a thin pointer.
-    args = ",".join(f"i32[256] a{i}" for i in range(15))
     for extra in ("", "auto another=read;"):
-        src.write_text(f"module large;async void f({args}){{"
-                       "auto read=fn[a0]()->i32{return a0[0];};auto copy=read;"
-                       + extra + "await yield_now();#check(copy()==a0[0]);}")
+        src.write_text("module large;" + callback_frame(extra))
         check(src, stages=[ZERO])
         check(src, "E0200" if extra else None, SEEDS)
     for expr in ("await id(20)+await id(22)", "await id(await id(42))"):
         src.write_text("module nested;"+ID+"async i32 test(){return "+expr+";}")
         check(src)
-    for text in LIMITS:
-        src.write_text("module demo;\n" + text)
-        check(src, stages=[ZERO])
-        check(src, "E0200", SEEDS)
+    src.write_text("module demo;" + ID + "async i32 test(){async fn(i32)->i32 f=id;return await f(42);}")
+    check(src)
 
 
 def rejected_builds(src, exe):

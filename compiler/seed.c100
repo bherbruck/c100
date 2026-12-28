@@ -24679,6 +24679,9 @@ void discoverCalls(i32 depth) {
             }
         }
         if (k == TYPE) { skipType(); continue; }
+        // Parameter signatures were resolved before declaration checking.
+        // In particular the second word of async fn is not a lambda.
+        if (k==INLINE_REF) { save(CURSOR,typeEnd(at())+1); continue; }
         if ((k==FN || k==ID) && inlineLocal()) {
             inlineSignature();
             continue;
@@ -24856,11 +24859,13 @@ void syntaxContracts() {
 
 void syntaxType() {
     enter();
+    if (inlineAsync(at())) { advance(); }
     if (peek()==FN || refWord(at())) {
         advance();
         syntaxParams(true);
         expect(45062);
         syntaxBase();
+        i32 flags=promises();
         syntaxContracts();
     } else {
         if (syntaxTake(SLICE) || syntaxTake(MUT_SLICE)) {
@@ -24976,7 +24981,7 @@ bool syntaxLocal() {
     if (k==SLICE && kind(at()+1)==46) { return false; }
     if (syntaxPrimitive(k) || k==SLICE || k==MUT_SLICE || k==MUT ||
         k==OWN || k==CONST || k==AUTO) { return true; }
-    if ((k==FN || refWord(at())) && inlineLocal()) { return true; }
+    if ((k==FN || k==ID) && inlineLocal()) { return true; }
     if (!syntaxName(k)) { return false; }
     i32 t=at()+1;
     if (kind(t)==46 && syntaxName(kind(t+1))) { t=t+2; }
@@ -25122,17 +25127,23 @@ void instanceBodies() {
     }
 }
 
-// Discover signature and alias sequence types before any C function
-// prototype, including types whose aliases are declared in a later file.
+// Only the two-word prefix introduces an async inline signature.
+// The contextual name async may be used as an ordinary binding.
+bool inlineAsync(i32 t) {
+    return kind(t)==ID && kind(t+1)==FN && word(t, /* async */ 97115121, 110099000)==1;
+}
+
 // A lambda and a local thin-function type start with the same token.
 // Commit to a type only for a complete declaration prefix ending in
 // a binding name followed by '='. Leave ordinary fn_ref calls alone.
 bool inlineLocal() {
     i32 t=at();
-    if ((kind(t)!=FN && !refWord(t)) || kind(t+1)!=40) { return false; }
     i32 prior=kind(t-1);
     if (prior!=123 && prior!=125 && prior!=59 && prior!=CONST) { return false; }
-    advance();
+    i32 fnToken=t;
+    if (inlineAsync(t)) { fnToken=t+1; }
+    if ((kind(fnToken)!=FN && !refWord(t)) || kind(fnToken+1)!=40) { return false; }
+    save(CURSOR,fnToken+1);
     skipGroup();
     if (peek()!=45062) { save(CURSOR,t); return false; }
     advance();
@@ -25155,12 +25166,20 @@ void inlineSignature() {
     i32 s = reg(LEX_NEXT) + 1;
     if (s + 2 >= TOKEN_LIMIT) { reject(200, t); }
     save(LEX_NEXT, s + 3);
-    if (kind(t)!=FN) { set(KIND,t,REF_SIG); }
+    i32 first = t + 2;
+    if (inlineAsync(t)) {
+        if (liveMode()) { reject(700,t); }
+        set(KIND,t,ASYNC_SIG);
+        set(PUBLIC,s+1,TOKEN_CELLS);
+        first = t + 3;
+    } else {
+        if (kind(t)!=FN) { set(KIND,t,REF_SIG); }
+    }
     set(KIND, s, kind(t));
     // The synthetic signature is never a lambda with an environment.
     set(ARITY,s+1,t);
     set(START, s, start(t));
-    set(LINK, s + 1, t + 2);
+    set(LINK, s + 1, first);
     callbackSignature(s, false);
     set(END, s, finish(at() - 1));
     i32 ignored = defineCallback(s, 0);
@@ -25171,6 +25190,8 @@ void inlineSignature() {
     set(OPERAND, t, at() - 1);
 }
 
+// Discover signature and alias sequence types before any C function
+// prototype, including types whose aliases are declared in a later file.
 void resolveSequences() {
     while (peek() != 0) {
         if (skipTemplate()) { continue; }
@@ -25181,7 +25202,8 @@ void resolveSequences() {
                 skipGroup();
                 continue;
             }
-            if ((kind(at() - 1) == 40 || kind(at() - 1) == 44) && (peek()==FN || refWord(at()))) {
+            if ((kind(at() - 1) == 40 || kind(at() - 1) == 44) &&
+                (peek()==FN || refWord(at()) || inlineAsync(at()))) {
                 inlineSignature();
                 continue;
             }

@@ -39,13 +39,14 @@ def fixtures(src):
     for source in (
         tasks.SNAPSHOT, tasks.FLOW, tasks.CHAIN, tasks.SHADOW, tasks.PROPAGATION,
         tasks.TIMER, callbacks.FORWARD, callbacks.TABLE, callbacks.GUARDS, callbacks.PURE,
-        callbacks.LAMBDAS, callbacks.LOANS, callbacks.REPEAT,
+        callbacks.LAMBDAS, callbacks.LOANS, callbacks.REPEAT, callbacks.INLINE,
         expressions.HANDLES, expressions.TYPED, expressions.FLOW, expressions.RELEASED,
     ):
         src.write_text(source)
         yield src, "answer", b"", 42
-    src.write_text(callbacks.LAMBDA_TRAP)
-    yield src, "answer", b"", "T0002"
+    for source, trap in [(callbacks.LAMBDA_TRAP, "T0002"), *callbacks.INLINE_TRAPS]:
+        src.write_text(source)
+        yield src, "answer", b"", trap
     for source, data in (
         (tasks.MESSAGE, b"\x02\x00\xff"), (callbacks.IO, b"*"), (expressions.INPUT, b"\x04\x02"),
     ):
