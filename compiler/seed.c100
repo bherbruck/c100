@@ -2686,7 +2686,6 @@ i32 lambdaValue(i32 t) {
     i32 s = io_get(LEFT, t);
     if (s == 0 || reg(CLAUSE) != 0) { reject(400, t); }
     bindCaptures(s);
-    if (reg(POLLING) != 0) { reject(200, t); }
     i32 p = firstType(s);
     i32 count = io_get(ARITY, s);
     while (count > 0) {
@@ -4297,6 +4296,19 @@ void slot(i32 offset, i32 binding, i32 n, bool restore, bool temporary) {
     put(44); num(n); put(41); line();
 }
 
+// A copied view or shared pointer is still a loan, even if the list
+// contains no explicit '&'. bindCaptures excludes nested environments.
+bool closureLoan(i32 ty) {
+    if (!closure(ty)) { return false; }
+    i32 cap = firstCapture(-ty);
+    while (cap != 0) {
+        i32 k = valueType(cap);
+        if (kind(cap - 1) == 38 || sharedPtr(k) || sliceType(k)) { return true; }
+        cap = nextCapture(cap);
+    }
+    return false;
+}
+
 // Keep the constructor's parameter snapshot at the start of the frame.
 // Reuse the suffix at every suspension. Save and restore see exactly
 // the same lexical scope, including enclosing match arm bindings.
@@ -4307,7 +4319,7 @@ i32 transferLocals(i32 t, bool restore) {
     if (reg(REGION) != 0) { reject(500, t); }
     while (local != reg(FILE_SCOPE)) {
         i32 ty = bindingType(local);
-        if (loan(ty) || sliceType(ty) || callbackRef(ty)) {
+        if (loan(ty) || sliceType(ty) || callbackRef(ty) || closureLoan(ty)) {
             i32 from = io_get(RIGHT, t);
             if (reg(LOOP_TOKEN) != 0) { from = reg(OUTER_LOOP); }
             if (lastUse(local) >= from) { reject(500, t); }
@@ -4321,11 +4333,12 @@ i32 transferLocals(i32 t, bool restore) {
             if (ownedPtr(ty)) {
                 if (needed) { reject(500, t); }
             } else {
-                // Thin code pointers are copied as objects by SAVE and
-                // LOAD. Never carry a local environment across polls.
-                if (closure(ty) || local == 0) { reject(200, t); }
+                if (local == 0) { reject(200, t); }
                 if (needed) {
                     i32 n = taskWords(ty);
+                    // Charge each copy of an owned environment at its
+                    // full checked layout, not as a thin code pointer.
+                    if (closure(ty)) { n = io_get(SYMBOL, -ty + 1); }
                     if (atWord + n > 8192) { exhausted(t,CAP_ASYNC_FRAME_WORDS,8192,atWord+n); }
                     slot(atWord, local, n, restore, false);
                     atWord = atWord + n;

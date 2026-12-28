@@ -398,6 +398,15 @@ def limits(src):
         src.write_text(f"module large;async void f({args}){{await yield_now();}}")
         check(src, stages=[ZERO])
         check(src, "E0200" if count > 16 else None, SEEDS)
+    # Two 256-word environments plus two copies of 15 array parameters
+    # also fill the frame. A third environment cannot fit as a thin pointer.
+    args = ",".join(f"i32[256] a{i}" for i in range(15))
+    for extra in ("", "auto another=read;"):
+        src.write_text(f"module large;async void f({args}){{"
+                       "auto read=fn[a0]()->i32{return a0[0];};auto copy=read;"
+                       + extra + "await yield_now();#check(copy()==a0[0]);}")
+        check(src, stages=[ZERO])
+        check(src, "E0200" if extra else None, SEEDS)
     for expr in ("await id(20)+await id(22)", "await id(await id(42))"):
         src.write_text("module nested;"+ID+"async i32 test(){return "+expr+";}")
         check(src)

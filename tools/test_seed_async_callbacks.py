@@ -103,6 +103,72 @@ async i32 answer(){
 }
 """
 
+# Every suspended worker owns its own copies. A thin callee can also
+# survive suspension while an argument is being evaluated.
+LAMBDAS = """module callbacks;
+type Apply = fn_ref(i32)->i32;
+i32 invoke(Apply action,i32 n){return action(n);}
+async i32 id(i32 n){await yield_now();return n;}
+async i32 worker(i32 base){
+    auto delta = [1,2];
+    auto add = fn[base,delta](i32 n)->i32{return base+delta[0]+n;};
+    auto copy = add;
+    base = 100;
+    delta[0] = 200;
+    auto twice = fn(i32 x)->i32{return x*2;};
+    await yield_now();
+    i32 n = twice(await id(1));
+    #check(add(n)==copy(n));
+    return invoke(borrow_fn(copy),n);
+}
+async i32 answer(){
+    scope {
+        auto a=spawn worker(17);
+        auto b=spawn worker(19);
+        return await a + await b;
+    }
+}
+"""
+
+# A shared capture or copied slice may die before the next suspension.
+LOANS = """module callbacks;
+async i32 answer(){
+    i32 k=40;
+    auto shared=fn[&k]()->i32{return k;};
+    auto values=[2];
+    auto v=view(values,0,1);
+    auto read=fn[v]()->i32{return v[0];};
+    i32 saved=shared()+read();
+    k=0;
+    values[0]=0;
+    await yield_now();
+    return saved;
+}
+"""
+
+REPEAT = """module callbacks;
+async i32 answer(){
+    i32 total=0;
+    i32 i=20;
+    while(i<22){
+        auto inc=fn[i]()->i32{return i;};
+        await yield_now();
+        total=total+inc();
+        i=i+1;
+    }
+    return total+1;
+}
+"""
+
+LAMBDA_TRAP = """module callbacks;
+async i32 answer(){
+    i32 n=0;
+    auto f=fn[n]()->i32{return 1/n;};
+    await yield_now();
+    return f();
+}
+"""
+
 # The only async declaration here is a type. This C translation must
 # compile without the scheduler, just like a purely synchronous program.
 ALIAS_ONLY = """module callbacks;
@@ -137,8 +203,19 @@ INVALID = {
         "void f(){Step s=id;auto t=s(1);}",
         "async i32 f(){Step s=id;return await s(true);}",
         "async i32 f(){Step s=id;return await s();}",
+        "async i32 f(){auto g=fn()->i32{return await id(1);};return g();}",
     ],
     "E0500": [
+        "async i32 f(){i32 n=42;auto g=fn[&n]()->i32{return n;};auto copy=g;await yield_now();return copy();}",
+        "async i32 f(){auto a=[42];auto v=view(a,0,1);auto g=fn[v]()->i32{return v[0];};"
+        "await yield_now();return g();}",
+        "async i32 f(){i32 n=42;auto p=&n;auto g=fn[p]()->i32{return *p;};await yield_now();return g();}",
+        "async i32 f(){i32 n=1;auto g=fn[n](i32 x)->i32{return x+n;};return g(await id(1));}",
+        "async i32 f(){i32 n=42;auto g=fn[&n]()->i32{return n;};n=1;return g();}",
+        "async i32 f(){i32 n=42;auto g=fn[&n]()->i32{return n;};while(g()>0){await yield_now();}return 1;}",
+        "async i32 f(){i32 n=42;auto g=fn[&n]()->i32{return n;};auto saved=[g];return saved[0]();}",
+        "type Ref=fn_ref(i32)->i32;i32 use(Ref op,i32 n){return op(n);}"
+        "async i32 f(){i32 n=1;auto g=fn[n](i32 x)->i32{return x+n;};return use(borrow_fn(g),await id(1));}",
         "type Ref=fn_ref(i32)->i32;type Bad=async fn(Ref u)->i32;",
         "type Bad=async fn(i32* p)->i32;",
         "type Bad=async fn(slice<i32> p)->i32;",
@@ -147,6 +224,8 @@ INVALID = {
         "async i32 f(){Step s=id;scope {auto t=spawn s(1);auto n=await t;return await t;}}",
     ],
     "E0600": [
+        "#effects(suspend) async i32 f(){i32 n=0;auto g=fn[n]()->i32{auto p=alloc(n);free(p);return 42;};"
+        "await yield_now();return g();}",
         "type Safe=async fn(i32)->i32 #pure;async i32 wait(i32 n){await yield_now();return n;}"
         "void f(){Safe v=wait;}",
         "type Safe=async fn(i32)->i32 #pure;async i32 wait(i32 n){return await id(n);}"
@@ -176,10 +255,12 @@ def main():
         folder = Path(temp)
         src, exe = folder / "callbacks.c100", folder / "program"
         (folder / "workers.c100").write_text(WORKERS)
-        for source in (FORWARD, TABLE, GUARDS, PURE):
+        for source in (FORWARD, TABLE, GUARDS, PURE, LAMBDAS, LOANS, REPEAT):
             src.write_text(source)
             execute(src, exe, "answer", 42)
             strict(src, "--async", "answer")
+        src.write_text(LAMBDA_TRAP)
+        execute(src, exe, "answer", "T0002")
         src.write_text(IO)
         execute(src, exe, "answer", 42, b"*", clock=3)
         strict(src, "--async", "answer")
