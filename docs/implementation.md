@@ -1,6 +1,6 @@
 # Who builds and runs C100
 
-The Linux x86-64 default in 0.97 is the C99 driver `build/c100`.
+The Linux x86-64 default in 0.98 is the C99 driver `build/c100`.
 Use the installed self-hosted compiler for [issue #6](https://github.com/bherbruck/c100/issues/6).
 
 ```sh
@@ -43,6 +43,11 @@ bootstrap compiler and `C100_CLANG` the legacy application driver.
 The optional [direct package](direct-dist.md) carries four static
 executables. The compiler comes from `compiler/seed.c100`. The command
 planner comes from `tools/direct.c100`, compiled by that compiler.
+The [standalone benchmark](direct-dist.md#time-edits-to-the-compiler)
+uses the planner to validate arguments and generate the edited snapshot.
+The compiler runs a private interpreter session against both files and
+computes nearest ranks. Its Linux adapter alternates the input paths and
+reads the monotonic clock and process resource usage.
 For discovery the planner receives checked catalogue records from the
 compiler, matches resolved references to examples and filters by target.
 The [editor service](seed-editor.md) comes from `tools/editor.c100`.

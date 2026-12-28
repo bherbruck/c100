@@ -1,5 +1,12 @@
 # Benchmark a C100 source edit
 
+For the [installed standalone equivalent](direct-dist.md#time-edits-to-the-compiler),
+replace `build/c100` in the first example with `bin/c100`. The standalone
+command reads two private file snapshots. It reports wall time through
+checked publication and first execution, including snapshot reads. The
+development compiler below uses in-memory edits and also accepts projects,
+native publication and async functions.
+
 ```sh
 build/c100 bench compiler/seed.c100 --replace '48 <= c' '49 <= c' \
     --samples 100 --warmup 10 --call digit 48
