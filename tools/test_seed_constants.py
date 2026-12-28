@@ -169,9 +169,20 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed constants ") as folder:
     chain = "".join(f"const u64 A{i}=A{i+1}+A{i+1};" for i in range(60))
     compare(path, out, f"module app;{chain}const u64 A60=1;"
                        "i32 main(){#check(A0==1152921504606846976);return 42;}")
-    source("".join(f"const u64 A{i}=A{i+1};" for i in range(140)) + "const u64 A140=1;")
-    check(path, stages=STAGES[:1])
-    check(path, "E0200", STAGES[1:])
+    # Count only dependencies actually visited. Each identifier adds
+    # one evaluator node and each initializer one pending declaration.
+    for count in (141, 256, 257):
+        source("".join(f"const u64 A{i}=A{i+1};" for i in range(count - 1)) +
+               f"const u64 A{count-1}=1;")
+        check(path, "E0400" if count > 256 else None)
+    for extra in (0, 1):
+        chain = "".join(f"const i32 N{i}=N{i+1}" + "+1" * 63 + ";" for i in range(7))
+        source(chain + "const i32 N7=0" + "+1" * (63 + extra) + ";")
+        check(path, "E0400" if extra else None)
+    # Cycle behind a skipped right arm must not consume an extra frame.
+    source("".join(f"const bool X{i}=X{i+1};" for i in range(255)) +
+           "const bool X255=true || X0;")
+    check(path)
     source("const u64 BAD=18446744073709551615+1;")
     out.write_bytes(b"previous")
     for cc in STAGES:

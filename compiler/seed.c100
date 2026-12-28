@@ -3981,7 +3981,7 @@ i32 tree(i32 min) {
         advance();
         i32 incoming = reg(OWNED);
         i32 z = tree(level + 1);
-        if (level <= 2 && reg(OWNED) != incoming) { reject(500, t); }
+        if (level <= 2 && reg(OWNED) != incoming) { fail(500,start(a),finish(at()-1)); }
         set(LEFT, t, a);
         set(RIGHT, t, z);
         set(START, t, start(a));
@@ -7135,7 +7135,7 @@ bool literalKey(i32 x) {
 u64 keyNumber(i32 x) {
     if (x == 0) { return 0; }
     if (kind(x) == FOLDED) {
-        Number folded = constantValue(x - 1, 0);
+        Number folded = constantValue(x - 1);
         return folded.size;
     }
     return magnitude(x, 0);
@@ -8958,7 +8958,11 @@ i32 block() {
     put(123); put(10);
     i32 leaves = 0;
     while (peek() != 125) {
-        if (leaves == 1) { reject(400, at()); }
+        if (leaves == 1) {
+            i32 dead=at();
+            syntaxStatement();
+            fail(400,start(dead),finish(at()-1));
+        }
         leaves = statement();
     }
     expect(125);
@@ -9133,73 +9137,126 @@ Number combineNumbers(i32 t, Number x, Number y) {
     return checkedNumber(t, a, u % v);
 }
 
-Number evaluate(i32 t, i32 depth) {
-    if (depth > 128) { reject(200, t); }
-    i32 op = kind(t);
-    i32 a = io_get(LEFT, t);
-    i32 b = io_get(RIGHT, t);
-    if (op == TRUE || op == FALSE) { return booleanNumber(op == TRUE); }
-    if (op == MEMBER) { return Number{negative: false, size: cast<u64>(valueType(a))}; }
-    if (op == ID) { return constantValue(a, depth + 1); }
-    if (floatType(valueType(t))) {
-        u64 raw = 0;
-        if (op == 45) {
-            if (b == 0) { raw = decimalBits(t+1,valueType(t)); }
-            else {
-                Number child = evaluate(b,depth+1);
-                raw = child.size;
-            }
-            raw = flipSign(valueType(t),raw);
-        } else {
-            if (op != INT && op != DECIMAL) { reject(400,t); }
-            raw = decimalBits(t,valueType(t));
-        }
-        return Number{negative:false,size:raw};
-    }
-    if (op == INT) { return Number{negative: false, size: magnitude(t, 0)}; }
-    if (a == 0) {
-        if (b == 0) { return checkedNumber(t, true, magnitude(t + 1, 1)); }
-        Number child = evaluate(b, depth + 1);
-        if (op == 33) { return booleanNumber(child.size == 0); }
-        return checkedNumber(t, child.negative != (op == 45), child.size);
-    }
-    Number x = evaluate(a, depth + 1);
-    if ((op == AND && x.size == 0) || (op == OR && x.size != 0)) { return x; }
-    return combineNumbers(t, x, evaluate(b, depth + 1));
-}
-
-// Memoize a completed initializer on its '=' token as three base-10^9
-// limbs in existing i32 banks. Only a dependency actually taken at
-// evaluation time can encounter a declaration still in progress.
+// The cold checker limits constant evaluation to 512 expression nodes
+// and 256 pending declarations. Use the idle poll spill area before
+// bodies are checked, so a long path cannot exhaust the compiler's own
+// frame budget. Each frame holds an expression token and three limbs.
+// Negative tokens are waiting for a right operand. Short-circuit arms
+// that are not taken never enter the evaluator.
 const u64 RADIX = 1000000000;
 
-Number constantValue(i32 s, i32 depth) {
-    i32 key = s + 1;
-    i32 state = io_get(TYPE_BINDING, key);
-    if (state == 2) {
-        i32 upper = valueType(key);
-        bool neg = upper < 0;
-        if (neg) { upper = -1 - upper; }
-        u64 high = cast<u64>(upper) * RADIX + cast<u64>(io_get(SYMBOL, key));
-        return Number{negative: neg, size: high * RADIX + cast<u64>(io_get(LINK, key))};
-    }
-    if (state == 1) {
+Number savedNumber(i32 key) {
+    i32 upper = valueType(key);
+    bool neg = upper < 0;
+    if (neg) { upper = -1 - upper; }
+    u64 high = cast<u64>(upper) * RADIX + cast<u64>(io_get(SYMBOL, key));
+    return Number{negative: neg, size: high * RADIX + cast<u64>(io_get(LINK, key))};
+}
+
+void beginConstant(i32 key, i32 pending) {
+    if (io_get(TYPE_BINDING,key)==1 || pending>=256) {
         i32 first = io_get(OPERAND, key);
         i32 last = valueType(first);
         if (kind(first - 1) == PUB) { first = first - 1; }
         fail(400, start(first), finish(last));
     }
     set(TYPE_BINDING, key, 1);
-    Number n = evaluate(io_get(ARITY, key), depth);
+}
+
+void endConstant(i32 key, Number n) {
     u64 high = n.size / RADIX;
     i32 upper = cast<i32>(high / RADIX);
     if (n.negative) { upper = -1 - upper; }
-    set(VALUE, key, upper);
-    set(SYMBOL, key, cast<i32>(high % RADIX));
-    set(LINK, key, cast<i32>(n.size % RADIX));
-    set(TYPE_BINDING, key, 2);
+    set(VALUE,key,upper);
+    set(SYMBOL,key,cast<i32>(high%RADIX));
+    set(LINK,key,cast<i32>(n.size%RADIX));
+    set(TYPE_BINDING,key,2);
+}
+
+Number foldedLeafValue(i32 t) {
+    i32 op=kind(t);
+    if (op==TRUE || op==FALSE) { return booleanNumber(op==TRUE); }
+    if (op==MEMBER) { return Number{negative:false,size:cast<u64>(valueType(io_get(LEFT,t)))}; }
+    if (op==ID) { return savedNumber(io_get(LEFT,t)+1); }
+    if (floatType(valueType(t))) { return Number{negative:false,size:floatLiteral(t)}; }
+    if (op==INT) { return Number{negative:false,size:magnitude(t,0)}; }
+    return checkedNumber(t,true,magnitude(t+1,1));
+}
+
+Number constantValue(i32 s) {
+    i32 key = s + 1;
+    if (io_get(TYPE_BINDING,key)==2) { return savedNumber(key); }
+    beginConstant(key,0);
+    i32 pending = 1;
+    i32 t = io_get(ARITY,key);
+    i32 level = 0;
+    Number n = booleanNumber(false);
+    while (true) {
+        if (level>=512) { reject(400,t); }
+        i32 op = kind(t);
+        i32 a = io_get(LEFT,t);
+        i32 b = io_get(RIGHT,t);
+        if (op==ID && io_get(TYPE_BINDING,a+1)!=2) {
+            beginConstant(a+1,pending);
+            pending=pending+1;
+            save(SPILLS+1+level*4,t);
+            level=level+1;
+            t=io_get(ARITY,a+1);
+            continue;
+        }
+        if (op!=ID && op!=TRUE && op!=FALSE && op!=MEMBER && op!=INT &&
+            op!=DECIMAL && !(op==45 && a==0 && b==0)) {
+            if (floatType(valueType(t)) && op!=45) { reject(400,t); }
+            save(SPILLS+1+level*4,t);
+            level=level+1;
+            if (a==0) { t=b; } else { t=a; }
+            continue;
+        }
+        n=foldedLeafValue(t);
+        while (level!=0) {
+            level=level-1;
+            i32 p=SPILLS+1+level*4;
+            t=reg(p);
+            if (t<0) {
+                i32 upper=reg(p+3);
+                bool neg=upper<0;
+                if (neg) { upper= -1-upper; }
+                u64 high=cast<u64>(upper)*RADIX+cast<u64>(reg(p+2));
+                Number x=Number{negative:neg,size:high*RADIX+cast<u64>(reg(p+1))};
+                n=combineNumbers(-t,x,n);
+                continue;
+            }
+            op=kind(t);
+            a=io_get(LEFT,t);
+            if (op==ID) {
+                endConstant(a+1,n);
+                pending=pending-1;
+                continue;
+            }
+            if (a==0) {
+                if (floatType(valueType(t))) { n.size=flipSign(valueType(t),n.size); continue; }
+                if (op==33) { n=booleanNumber(n.size==0); continue; }
+                n=checkedNumber(t,n.negative!=(op==45),n.size);
+                continue;
+            }
+            if ((op==AND && n.size==0) || (op==OR && n.size!=0)) { continue; }
+            u64 high=n.size/RADIX;
+            i32 upper=cast<i32>(high/RADIX);
+            if (n.negative) { upper= -1-upper; }
+            save(p,-t);
+            save(p+1,cast<i32>(n.size%RADIX));
+            save(p+2,cast<i32>(high%RADIX));
+            save(p+3,upper);
+            level=level+1;
+            t=io_get(RIGHT,t);
+            break;
+        }
+        if (level==0) { break; }
+    }
+    endConstant(key,n);
     return n;
 }
+
 
 // Self-hosted interpreter. Lower checked trees while bindings and loop
 // targets are live. Nothing runs until all bodies and proofs succeed.
@@ -9974,7 +10031,7 @@ void vmRememberBits(i32 t, u64 raw) {
 #pure Number vmBits(u64 raw) { return Number{negative:false,size:raw}; }
 
 Number vmLiteral(i32 t) {
-    if (!floatType(valueType(t)) || !floatLeaf(t)) { return evaluate(t,0); }
+    if (!floatType(valueType(t)) || !floatLeaf(t)) { return foldedLeafValue(t); }
     u64 upper = cast<u64>(io_get(VM_SIZE,t))*RADIX+cast<u64>(io_get(VM_END,t));
     return vmBits(upper*RADIX+cast<u64>(io_get(VM_ADDR,t)));
 }
@@ -14702,7 +14759,7 @@ void constants() {
     p = reg(CONST_HEAD);
     while (p != 0) {
         i32 s = io_get(SYMBOL, p);
-        Number value = constantValue(s, 0);
+        Number value = constantValue(s);
         if (irMode()) { irConstant(s,value); }
         if (interpreting()) { vmScalar(valueType(s),s); set(VM_ADDR,s,-1); }
         // Only immutable, nonnegative results can enter the unsigned

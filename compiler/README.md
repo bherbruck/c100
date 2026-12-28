@@ -209,10 +209,12 @@ The seed caches completed values as unsigned magnitudes with a separate
 sign and emits only normalized C literals. Folded unsigned and Boolean
 values supply exact bounds and truth values for local range checks.
 Contract matching still distinguishes separately declared bindings.
-The seed limits expression checking to 128 nested edges and limits a
-single evaluation path to 128 edges including references to unevaluated
-declarations. Longer paths can be rejected even when stage zero accepts
-them. Evaluation reuses completed dependencies across branches.
+The seed still limits expression checking to 128 nested edges within
+one initializer. Constant evaluation uses an explicit stack of up to
+512 expression nodes across at most 256 pending declarations. These
+two evaluation limits match stage zero. The evaluator reuses completed
+dependencies and counts only the branches taken. It uses the poll spill
+area before body checking, without changing the runtime frame budget.
 
 ## Nominal enums
 
