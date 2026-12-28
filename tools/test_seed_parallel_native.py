@@ -676,7 +676,52 @@ void memory(){
     #check(chargeView(maximum,0,0,1)==0 && chargeView(0,maximum,0,1)==0);
     #check(chargeView(0,1,0,1)==0 && chargeView(0,0,1,0)==0);
 }
+usize keyAt(usize i){#check(i<16);if(i==2){return 9;}if(i==15){return 41;}return 0;}
+isize locate(usize key){#check(key==9 || key==0);return 2;}
+isize noRoom(usize key){#check(key==0);return -1;}
+usize kindTwo(usize i){#check(i==2);return 2;}
+usize invalidKind(usize i){return 3;}
+isize twoFd(usize i){#check(i==2);return 9;}
+void slotPublish(usize i,usize key,usize kind,isize fd,usize next){
+    #check(i==2 && key==9223372036854775806 && kind==8 && fd==9 && next==9223372036854775807);
+}
+isize closeEither(isize key){#check(key==9 || key==41);if(key==9){return -4;}return -2;}
+isize skipFirst(isize key){#check(key==9);return -4;}
+isize queryFd(usize key,usize mask){
+    if(key==9){#check(mask==59);return 3;}
+    if(key==10){#check(mask==50);return 4;}
+    #check(mask==4);if(key==11){return 5;}return -9;
+}
+isize observePair(isize fd,isize timer,bool writing,i32 delay){
+    if(writing){#check(fd==4 && timer==5 && delay==60000);return 2;}
+    #check(fd==3 && timer==-1);
+    if(delay==3){return -4;}
+    if(delay==4){return 1;}
+    return 0;
+}
+void resourcePolicy(){
+    #check(findResource(41,keyAt)==15 && findResource(0,keyAt)==0 && findResource(8,keyAt)==-1);
+    #check(installResource(9,8,9223372036854775806,locate,slotPublish,forbiddenInput)==9223372036854775806);
+    #check(installResource(9,8,9223372036854775807,locate,slotPublish,fakeRelease)==-75);
+    #check(installResource(9,8,0,locate,slotPublish,fakeRelease)==-75);
+    #check(installResource(9,8,9,noRoom,slotPublish,fakeRelease)==-24);
+    #check(installResource(-5,8,1,badRead,slotPublish,forbiddenInput)==-5);
+    #check(accessResource(0,63,true,badRead,forbidden,badRead,none,forbiddenInput)==-9);
+    #check(accessResource(9,63,false,locate,invalidKind,badRead,none,forbiddenInput)==-9);
+    #check(accessResource(9,4,false,locate,kindTwo,badRead,none,forbiddenInput)==-9);
+    #check(accessResource(9,50,false,locate,kindTwo,twoFd,none,forbiddenInput)==9);
+    #check(accessResource(9,63,true,locate,kindTwo,twoFd,checkTwo,fakeRelease)==-4);
+    #check(drainResources(keyAt,closeEither)==-4);
+    #check(waitResource(10,11,1,60000,queryFd,observePair)==-125);
+    #check(waitResource(10,12,1,0,queryFd,observePair)==-9);
+    #check(waitResource(9,0,0,60001,queryFd,observePair)==-22);
+    #check(waitResource(9,0,0,0,queryFd,observePair)==-11);
+    #check(waitResource(9,0,0,1,queryFd,observePair)==-110);
+    #check(waitResource(9,0,0,3,queryFd,observePair)==-4);
+    #check(waitResource(9,0,0,4,queryFd,observePair)==0);
+}
 i32 main(){
+    resourcePolicy();
     queues();
     readerPolicy();
     memory();
@@ -723,6 +768,9 @@ def checked_policy(folder, stream, tools):
         ("file-rollback", POLICY_CASE.replace("fakeOpen,errorInput,fakeRelease", "fakeOpen,errorInput,forbiddenInput")),
         ("tcp-rollback", POLICY_CASE.replace("badLow,forbiddenInput,fakeRelease", "badLow,forbiddenInput,forbiddenInput")),
         ("rollback", POLICY_CASE.replace("testReserve,denied,testRelease", "testReserve,denied,unexpected")),
+        ("drain-all", POLICY_CASE.replace("keyAt,closeEither", "keyAt,skipFirst")),
+        ("revoke", POLICY_CASE.replace("twoFd,checkTwo", "twoFd,none")),
+        ("table-full", POLICY_CASE.replace("noRoom,slotPublish,fakeRelease", "noRoom,slotPublish,forbiddenInput")),
         ("bad-records", POLICY_CASE.replace("view(records,0,64)", "view(records,0,63)", 1)),
     ]:
         src = folder / f"policy-{name}.c100"
@@ -744,7 +792,7 @@ def checked_policy(folder, stream, tools):
 
     # Regeneration is C100-only. Compare the exact checked module with
     # the functions embedded in the standalone emitter. The sole edit
-    # to these functions is namespacing the twenty-three definition symbols.
+    # to these functions is namespacing the twenty-eight definition symbols.
     seed = (ROOT / "compiler/seed.c100").read_bytes()
     pack_ir = command([stream, "--compiler"], source)
     _, pack = compile_module(folder, "pack", pack_ir, 0, tools)
@@ -758,7 +806,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 23
+    assert len(definitions) >= 28
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks"}
     modules = [(emitted, {"queue", "reaps", "stops", "works"}),
@@ -769,6 +817,8 @@ def checked_policy(folder, stream, tools):
         modules.append((unit, roles | {"reads"} | extra))
     views = command([stream, "--c-imports"],
                     b"module ffi;#extern_c void use(slice<u8> data);i32 main(){return 0;}")
+    net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
+    modules.append((command([stream, "--linux-loopback"], net), {"slots", "waits", "files", "views"}))
     modules.append((views, {"views", "cells"}))
     owner = b"module heap;i32 main(){auto p=alloc(42);free(p);return 0;}"
     modules.append((command([stream, "--print-result"], owner), {"cells"}))
@@ -776,13 +826,13 @@ def checked_policy(folder, stream, tools):
     modules.append((command([stream, "--print-result"], arena), set()))
     prefixes = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4
                 + ["reads"] * 2 + ["files", "socks", "cells", "reaps", "gates", "stops"]
-                + ["works", "works", "doors"])
+                + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2)
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         for module, role in modules:
-            assert module.count(expected) == (prefix in role)
+            assert module.count(expected) == (prefix in role), (prefix, i, role)
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
-              b"reap", b"gate", b"stop", b"work", b"door")
+              b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -796,18 +846,19 @@ def checked_policy(folder, stream, tools):
     for broken in (pair, b"PKX1"+pair, b"PKC1", b"PKE1"+pair[:-1], b"PKC1"+pair[:-5],
                    b"PKC1"+compact[:-1]+b"\0"+pack_ir+b"\0END1",
                    b"PKC1"+compact+b"\0"+pack_ir[:-1]+b"\0END1",
-                   b"PKC1"+pair+b"x", b"PKC1"+compact+b"\0"+pack_ir[:pack_ir.index(definitions[22])]+b"\0END1",
+                   b"PKC1"+pair+b"x", b"PKC1"+compact+b"\0"+pack_ir[:pack_ir.index(definitions[27])]+b"\0END1",
                    b"PKE1"+pair.replace(b"END1", b"STOP"), b"PKE1"+pair+b"\0END1",
                    b"PKC1"+b"x"*4194305+pair, b"PKC1"+b"x"*8388605):
         assert command([pack, "--archive"], broken, 2) == b""
     for i, literal in ((0, b"65536"), (5, b"4096"), (7, b"1048576"), (9, b"18446744073709551615"),
                        (13, b"11"), (14, b"32768"), (15, b"2147483647"), (16, b"1055"),
                        (17, b"2147483647"), (18, b"16"), (19, b"512"), (20, b"65536"),
-                       (21, b"65536"), (22, b"512")):
+                       (21, b"65536"), (22, b"512"), (23, b"16"), (24, b"9223372036854775807"),
+                       (25, b"9223372036854775807"), (26, b"60000"), (27, b"16")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i==22:
+        if i==27:
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):

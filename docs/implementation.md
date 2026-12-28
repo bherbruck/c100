@@ -83,8 +83,10 @@ selection, worker launch gates, wait retries, ordered joins and shutdown
 decisions come from this module. It also controls
 task stack reservations, rollback and release, FIFO dispatch, timer wakeups,
 cancellation, the cumulative scratch budget for foreign views and
-the mapping sizes and release checks for owners and foreign buffers. The
-templates still implement task field access, stack switching, descriptor
+the mapping sizes and release checks for owners and foreign buffers. For loopback
+programs the [resource policy](seed-platform.md#ownership-and-waiting)
+checks keys, kinds, publication, cancellation priority and cleanup.
+The templates still implement task field access, stack switching, descriptor
 polling, atomic claims, worker entry, data transfer and Linux system calls. The rebuild compares
 the final two stages and duplicate tool builds. The package also includes
 the standard library sources and examples. The adapter generates a temporary C100 module importing each

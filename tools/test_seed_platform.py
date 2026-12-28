@@ -130,6 +130,24 @@ i32 main() {
 }
 """
 
+# Set the initial sequence to the final usable key in the test image.
+# Each later installation must roll back despite already owning an fd.
+EXHAUSTED = b"module exhausted;\n" + declarations(APP) + b"""
+i32 main() {
+    i64 handle=linux_timer(60000);
+    #check(handle==9223372036854775806);
+    #check(linux_close(handle)==0 && linux_close(handle)==-9);
+    #check(linux_close(9223372036854775807)==-9);
+    i32 n=0;
+    while (n<48) {
+        #check(linux_timer(60000)==-75);
+        n=n+1;
+    }
+    return 0;
+}
+"""
+
+
 # Use three different endpoints. A wrong peer consumes exactly one packet
 # without exposing its bytes. An invalid key never reaches the receive.
 DATAGRAMS = b"module messages;\n" + declarations(UDP) + b"""
@@ -359,6 +377,10 @@ def main():
     resolver = project(args.stream, MODE+"-project", RESOLVER)
     datagrams = command([args.stream, MODE], DATAGRAMS)
     resources = command([args.stream, MODE], RESOURCES)
+    exhausted = command([args.stream, MODE], EXHAUSTED)
+    initial = b"@sequence = internal global i64 1\n"
+    assert exhausted.count(initial) == 1
+    exhausted = exhausted.replace(initial, b"@sequence = internal global i64 9223372036854775806\n")
     bounds = command([args.stream, MODE], READ + b"i64 n=linux_read(1,view_mut(a,0,2)); return 0;}")
     scripted = project(args.stream, "--project", SCRIPTED)
     v6 = [project(args.stream, MODE+"-project", ipv6(source)) for source in (APP, UDP, RESOLVER)]
@@ -377,6 +399,8 @@ def main():
             assert command([build("bounds", bounds)], status=101).startswith(b"T0006")
             run(build("scripted", scripted))
             run(build("resources", resources))
+            capped = build("exhausted", exhausted)
+            run(capped)
             run(build("messages", datagrams))
             run(build("wire", wire))
             run(build("wire-limits", limits))
@@ -393,6 +417,10 @@ def main():
             for program in (udp6, dns6, messages6, resources6):
                 run(program)
             if args.trace:
+                log = folder / "exhausted.log"
+                run(shutil.which("strace"), "-qq", "-o", log, "-e", "timerfd_create,close", capped)
+                calls = log.read_text()
+                assert calls.count("timerfd_create(") == calls.count("close(") == 49, calls[:500]
                 log = folder / "setup"
                 run(shutil.which("strace"), "-qq", "-o", log, "-e", "inject=setsockopt:error=EPERM",
                     build("denied", denied))

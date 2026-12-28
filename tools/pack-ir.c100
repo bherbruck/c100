@@ -443,6 +443,103 @@ usize awaitStart(usize job,i32 reader,i32 writer,EndLink finish,ReadGate receive
     return 0;
 }
 
+// The loopback application owns one table. Zero is the unpublished
+// key. Only installation searches for it. The five accessors operate
+// on indices checked here, without exposing addresses to the program.
+type SlotWord = fn(usize index)->usize;
+type SlotLookup = fn(usize key)->isize;
+type SlotDescriptor = fn(usize index)->isize;
+type SlotRevoke = fn(usize index)->void;
+type SlotPublish = fn(usize index,usize key,usize kind,isize fd,usize next)->void;
+type ResolveKey = fn(usize key,usize allow)->isize;
+type PollPair = fn(isize fd,isize timer,bool writing,i32 delay)->isize;
+
+isize findResource(usize key,SlotWord readKey) {
+    usize i=0;
+    while (i<16) {
+        if (readKey(i)==key) { return cast<isize>(i); }
+        i=i+1;
+    }
+    return -1;
+}
+
+// Each kind is a single bit. A caller must request that exact bit.
+// Revocation invalidates the key before releasing TLS state. Linux
+// close consumes the descriptor even on EINTR, so never retry it.
+isize accessResource(usize key,usize allow,bool closing,SlotLookup find,
+                     SlotWord readKind,SlotDescriptor readFd,SlotRevoke revoke,
+                     InspectInput release) {
+    if (key==0 || key>=9223372036854775807) { return -9; }
+    isize index=find(key);
+    if (index<0 || index>=16) { return -9; }
+    usize slot=cast<usize>(index);
+    usize kind=readKind(slot);
+    if (kind!=1 && kind!=2 && kind!=4 && kind!=8 && kind!=16 && kind!=32) { return -9; }
+    if ((allow/kind)%2==0) { return -9; }
+    isize fd=readFd(slot);
+    if (fd<0) { return -9; }
+    if (!closing) { return fd; }
+    revoke(slot);
+    return release(fd);
+}
+
+// The descriptor belongs to this operation until publication. On
+// failure discard it exactly once, preserving the original error.
+isize installResource(isize fd,usize kind,usize key,SlotLookup find,
+                      SlotPublish publish,InspectInput release) {
+    if (fd<0) { return fd; }
+    isize index=find(0);
+    isize error=-24;
+    if (index>=0 && index<16) {
+        if (key>0 && key<9223372036854775807) {
+            publish(cast<usize>(index),key,kind,fd,key+1);
+            return cast<isize>(key);
+        }
+        error=-75;
+    }
+    isize ignored=release(fd);
+    return error;
+}
+
+// The poll primitive returns errno, zero or one plus the timer's
+// raw revents. A cancellation wins even when the data fd is ready.
+isize waitResource(usize key,usize token,i32 direction,i32 delay,
+                   ResolveKey resolve,PollPair probe) {
+    if (delay<0 || delay>60000 || direction<0 || direction>1) { return -22; }
+    usize mask=59;
+    if (direction==1) { mask=50; }
+    isize fd=resolve(key,mask);
+    if (fd<0) { return -9; }
+    isize timer=-1;
+    if (token!=0) {
+        timer=resolve(token,4);
+        if (timer<0) { return -9; }
+    }
+    isize status=probe(fd,timer,direction==1,delay);
+    if (status<0) { return status; }
+    if (status==0) {
+        if (delay==0) { return -11; }
+        return -110;
+    }
+    if (timer>=0 && status>1) { return -125; }
+    return 0;
+}
+
+// Release every live entry before tearing down the TLS provider.
+isize drainResources(SlotWord readKey,InspectInput closeKey) {
+    usize i=0;
+    isize firstError=0;
+    while (i<16) {
+        usize key=readKey(i);
+        if (key>0 && key<9223372036854775807) {
+            isize status=closeKey(cast<isize>(key));
+            if (firstError==0) { firstError=status; }
+        }
+        i=i+1;
+    }
+    return firstError;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -554,11 +651,12 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the twenty-three leading scalar policy functions
+// checked --compiler output. Only the twenty-eight leading scalar policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
-// @socks15, @cells16, @reaps17, @gates18, @stops19, @works20..21 and @doors22.
+// @socks15, @cells16, @reaps17, @gates18, @stops19, @works20..21, @doors22
+// and @slots23..25 and @waits26..27.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -610,6 +708,8 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+stop\n */ 752223683709972271)) { return 11; }
     if (bytesAt(p+4,/* //+work\n */ 750819585953574703)) { return 12; }
     if (bytesAt(p+4,/* //+door\n */ 752786611936898863)) { return 13; }
+    if (bytesAt(p+4,/* //+slot\n */ 753349549257076527)) { return 14; }
+    if (bytesAt(p+4,/* //+wait\n */ 753342905009778479)) { return 15; }
     return 0;
 }
 
@@ -639,6 +739,8 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==11) { first=19; limit=20; prefix=495807591539; }
     if (policy==12) { first=20; limit=22; prefix=495723900791; }
     if (policy==13) { first=22; limit=23; prefix=495841144676; }
+    if (policy==14) { first=23; limit=26; prefix=495874698355; }
+    if (policy==15) { first=26; limit=28; prefix=495874302327; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -662,7 +764,7 @@ i32 policyBytes(i32 p,i32 policy) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || index==22)) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || index>=22)) { return -1; }
         while (true) {
             bool end=io_read(p)==125 && io_read(p+1)==10;
             while (true) {
@@ -725,7 +827,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[13] found=[false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[15] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -792,7 +894,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=13)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=15)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

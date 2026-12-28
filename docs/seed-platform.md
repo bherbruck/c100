@@ -81,6 +81,39 @@ before invoking Linux close, even if the syscall reports an error.
 Failed installation closes the descriptor. The OS reclaims any remaining
 descriptors on process exit.
 
+### Ownership and waiting
+
+Both plaintext and TLS programs include five checked functions from
+[the C100 runtime source](../tools/pack-ir.c100). The
+[rebuild check](seed-parallel-map.md#checked-scheduling-policy)
+compares these functions with the embedded LLVM on each release.
+
+| Function | Generated symbol | Decision |
+| --- | --- | --- |
+| `findResource` | `@slots23` | Scan the 16 key cells. Only installation searches for an empty slot. |
+| `accessResource` | `@slots24` | Check identity and allowed kinds, then borrow the descriptor or retire it once. |
+| `installResource` | `@slots25` | Issue one fresh positive key or discard the descriptor. |
+| `waitResource` | `@waits26` | Validate the request and give a ready timer priority over data. |
+| `drainResources` | `@waits27` | Close every live entry before TLS provider teardown, continuing after a failed close. |
+
+The LLVM adapter owns slot field access, Linux syscalls and OpenSSL
+calls. Publication writes the descriptor and kind before the key.
+Revocation clears the key before releasing TLS state. A close error
+never makes the key live again. A successful poll returns one plus
+the timer's event bits to the checked function. Zero means timeout
+and negative values are syscall errors. The one-owner restriction
+keeps the table stable between lookup and use.
+
+A full table takes precedence over sequence exhaustion. The final
+usable key is 9,223,372,036,854,775,806. Further attempts with a free slot
+return `-75` without wrapping. The [platform test](../tools/test_seed_platform.py)
+starts an instrumented executable at this key. Under a 32-descriptor
+limit it creates and closes the final timer, then verifies 48 denied
+installations and counts all 49 closes. The [policy test](../tools/test_seed_parallel_native.py)
+also uses test callbacks to check error ordering without a socket.
+
+### Operation results
+
 Each operation returns i64. Negative results are Linux error numbers
 with their sign reversed. These include `-9` for a bad key or kind,
 `-22` for invalid arguments and `-24` for a full table.
