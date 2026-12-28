@@ -1,5 +1,8 @@
 # C100 language server
 
+See [standalone editor diagnostics](seed-editor.md) for the static C100
+server and its single-module protocol subset.
+
 Configure the editor command with the absolute path to `build/c100` and
 one argument, `lsp`. The compiler locates the installed tools and library
 relative to itself. Keep that layout together. The server reads JSON-RPC
