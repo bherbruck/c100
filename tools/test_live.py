@@ -106,9 +106,21 @@ def block_edges(src):
             assert proc.wait(timeout=10) == 0
 
 
-def session(src, native):
+def locations(diagnostics):
+    # The standalone live protocol gives byte ranges without prose.
+    return [(d["code"], d["start"], d["end"]) for d in diagnostics]
+
+
+def session(src, native, installed=None):
     src.write_text(BASE)
-    with subprocess.Popen([CC,"live",src] + (["--native"] if native else []),
+    backend = []
+    if native:
+        backend = ["--native"]
+        if installed:
+            from test_seed_native import tool_env
+            tools = tool_env()
+            backend.extend([tools["C100_LLC"], tools["C100_LD"]])
+    with subprocess.Popen([installed or CC,"live",src, *backend],
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as proc:
         def request(line):
             print(line, file=proc.stdin, flush=True)
@@ -164,12 +176,25 @@ def session(src, native):
                 clean = subprocess.run([CC, "check", src, "--json"],capture_output=True,timeout=5)
                 expected = json.loads(clean.stdout)
                 patch = request(f"reload {rev}")
-                assert patch["diagnostics"] == expected["diagnostics"], (i,patch,expected)
+                if installed:
+                    checked = subprocess.run([installed, "check", src, "--json"],
+                                             capture_output=True, timeout=10)
+                    fresh = json.loads(checked.stdout)
+                    assert checked.returncode == clean.returncode and not checked.stderr, (i, checked)
+                    assert fresh["revision"] == expected["revision"] and fresh["ok"] == expected["ok"], (i, fresh, expected)
+                    actual = locations(patch["diagnostics"])
+                    assert actual == locations(fresh["diagnostics"]) == locations(expected["diagnostics"]), (
+                        i, patch, fresh, expected)
+                else:
+                    assert patch["diagnostics"] == expected["diagnostics"], (i,patch,expected)
                 assert patch["ok"] == (expected["ok"] and not incompatible), (i,patch,expected)
                 if patch["ok"]:
                     rev += 1
                     cold = subprocess.run([CC,"run",src],capture_output=True,timeout=5)
                     assert not cold.stderr and cold.returncode == 41+x
+                    if installed:
+                        vm = subprocess.run([installed, "interpret", src], capture_output=True, timeout=10)
+                        assert vm.returncode == 0 and not vm.stderr and vm.stdout == f"{cold.returncode}\n".encode(), (i, vm)
                     old = cold.returncode
                 assert patch["revision"] == rev
                 assert request("call " + handle)["value"] == old
@@ -270,9 +295,17 @@ def callable_session(src, native):
 
 
 with tempfile.TemporaryDirectory() as tmp:
-    declaration_ranges(Path(tmp)/"ranges.c100")
-    block_edges(Path(tmp)/"edges.c100")
-    for native in (False,True):
-        callable_session(Path(tmp)/"values.c100", native)
-        session(Path(tmp)/"edit.c100",native)
-print("1,000 clean comparisons plus interpreter/native handle, closure, state and rollback tests passed")
+    if len(sys.argv) == 4 and sys.argv[2] == "--standalone":
+        cli = Path(sys.argv[3]).resolve()
+        for native in (False, True):
+            session(Path(tmp)/"edit.c100", native, cli)
+        print("Installed live passed 1,000 cold comparisons plus VM and native handle, state and rollback tests")
+    elif len(sys.argv) <= 2:
+        declaration_ranges(Path(tmp)/"ranges.c100")
+        block_edges(Path(tmp)/"edges.c100")
+        for native in (False,True):
+            callable_session(Path(tmp)/"values.c100", native)
+            session(Path(tmp)/"edit.c100",native)
+        print("1,000 clean comparisons plus interpreter/native handle, closure, state and rollback tests passed")
+    else:
+        sys.exit("usage: test_live.py [ZERO [--standalone CLI]]")

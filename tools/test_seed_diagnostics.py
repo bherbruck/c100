@@ -104,6 +104,10 @@ def resources(cli):
             capacity(check(aliases + use), "cells-per-array", 256, 2**60 - 1)
         generic = check(unknown)
         assert generic["code"] == "E0200" and not {"resource", "requested", "limit"}.intersection(generic)
+        for mode in ("interpret", "emit-llvm"):
+            proc = subprocess.run([cli, mode, src], capture_output=True, timeout=10)
+            expected = f'E0200 at [{generic["start"]},{generic["end"]})\n'.encode()
+            assert (proc.returncode, proc.stdout, proc.stderr) == (1, b"", expected), (mode, proc)
 
         # Keep the last valid program live after a failed edit.
         check("i32 main(){return 42;}", status=0)

@@ -31,6 +31,14 @@ error including its path and byte range. The comparison ignores wording
 and subsequent diagnostics. The hosted suites retain their own checks
 on the expected errors and the extension programs' execution results.
 
+The [shared live test](../tools/test_live.py) applies the same 1,000
+seeded edits to the hosted and installed interpreters. It compares
+acceptance, source revision, error codes and byte ranges against fresh
+checks, then tests the published handle after every edit. Successful
+edits also run cold. The shorter state and rollback sequence runs with
+native compilation in both installations. The hosted closure and
+declaration tests run separately.
+
 The [independent literal comparison](../tools/test_seed_parity.py)
 measures acceptance and primary errors. For generic instantiations it
 compares the ordered JSON caller frames separately, including spans and

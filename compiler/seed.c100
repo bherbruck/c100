@@ -9660,6 +9660,8 @@ bool interpreting() { return io_mode() == 50 || io_mode() == 51 || vmProject() |
 void vmProfile(i32 t) {
     while (kind(t) != 0) {
         i32 k = kind(t);
+        // Unknown directives are language errors in every engine.
+        if (k == UNSUPPORTED) { reject(200,t); }
         // The checker binds each capture and enforces all loan and
         // suspension rules. Shared captures stay inside the frame.
         if (k==FN && kind(t+1)==91 && liveMode()) {
@@ -31065,6 +31067,8 @@ void irProfile(i32 first) {
     i32 i = first;
     while (kind(i) != 0) {
         i32 k = kind(i);
+        // Unknown directives are language errors in every engine.
+        if (k == UNSUPPORTED) { reject(200,i); }
         if (irTransform() && (k == FN || k == 38 || k == MUT || k == MOVE ||
             k == F32 || k == F64 || k == DECIMAL)) { reject(700,i); }
         // '&' is only admitted inside an explicit capture list.
