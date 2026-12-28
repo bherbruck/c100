@@ -449,6 +449,79 @@ def exercise(folder, cli, zero):
     assert report(cli, path, "--strict")["unknown"] == 0
     denied(byte_read.replace("n=n-32", "n=0;n=n-32"), "overflow", b"T0001")
 
+    # Both installed modules are admitted via the ordinary public import
+    # path. Keep the strict scope identical to stage zero's.
+    path.write_text("module services; import std.dns; import std.net;")
+    direct, other = compare(path, "--strict")
+    assert direct["proved"] == other["proved"] and not direct["unknown"]
+    assert {g["module"] for g in direct["obligations"]} == {"std.dns", "std.net"}
+    timeout, _ = compare(path, "--timeout", "0")
+    assert timeout["timeout"] and not timeout["proved"]
+
+    # The trailing width must fit after the chosen offset. Moving the
+    # limit one byte back leaves the last element outside the view.
+    tail = ("module narrow;u8 at(slice<u8> data,usize i)"
+            "#requires(i<=data.len && data.len-i>=4){return data[i+3];}"
+            "i32 main(){u8[4] x=[1,2,3,4];auto c=at(view(x,0,4),0);return 0;}")
+    path.write_text(tail)
+    compare(path, "--strict")
+    denied(tail.replace(">=4",">=3").replace("0,4),0","0,4),1"), "index bounds", b"T0006")
+
+    # Checked end = base + count admits end-1 and i<end for this slice
+    # only. Keep underflow, overflow and the index as separate guards.
+    block = ("module block;u8 last(slice<u8> a,slice<u8> b,usize base,usize count){"
+             "if(base>a.len || count<1 || count>a.len-base){return 0;}"
+             "usize end=base+count;usize i=base;while(i<end){auto c=a[i];i=i+1;}"
+             "return a[end-1];}"
+             "i32 main(){u8[2] x=[1,2];auto c=last(view(x,0,2),view(x,0,1),0,2);return 0;}")
+    path.write_text(block)
+    compare(path, "--strict")
+    for before, after in [("a[end-1]", "b[end-1]"), ("a[end-1]", "a[end]"),
+                          ("c=a[i]", "c=b[i]"), ("i<end", "i<=end")]:
+        denied(block.replace(before, after), "index bounds", b"T0006")
+    denied(block.replace("count<1 || ", "").replace("1),0,2", "1),0,0"),
+           "overflow", b"T0001")
+    denied("module limits;usize f(usize i,u8 n){if(i>=18446744073709551614){return 0;}"
+           "return i+1+cast<usize>(n);}i32 main(){auto v=f(18446744073709551613,255);return 0;}",
+           "overflow", b"T0001")
+
+    # The two bracketed guards apply to one immutable snapshot. An
+    # unrelated field cannot borrow them, even on the same record.
+    delay = ("module wait;struct Time{i64 until;i64 other;};"
+             "i32 delay(Time clock,i64 now){if(now<0){return 0;}"
+             "i64 until=clock.until;if(now>=until){return 0;}"
+             "i64 left=until-now;if(left<1 || left>2147483647){return 0;}"
+             "return cast<i32>(left);}i32 main(){"
+             "auto n=delay(Time{until:2147483649,other:-9223372036854775808},1);return 0;}")
+    path.write_text(delay)
+    compare(path, "--strict")
+    denied(delay.replace("=until-now", "=clock.other-now"), "overflow", b"T0001")
+    denied(delay.replace(">2147483647", ">2147483648"), "cast", b"T0009")
+
+    # A checked loop header applies at the final false condition, never
+    # after break. A continuing arm may change either tracked coordinate.
+    cursors = ("module cursors;void overwrite(mut usize* p,usize n){*p=n;}"
+               "u8 first(slice<u8> x,bool flip){if(x.len<1){return 0;}"
+               "usize i=0;usize label=0;while(i<x.len)#invariant(i<=x.len && label<x.len){"
+               "BODY}return x[label];}"
+               "i32 main(){u8[2] x=[1,2];auto c=first(view(x,0,2),true);return 0;}")
+    for body in ("label=x.len;break;",
+                 "if(flip){label=x.len;}auto c=x[label];i=i+1;",
+                 "if(!flip){}else{label=x.len;}auto c=x[label];i=i+1;",
+                 "if(flip){overwrite(&mut label,x.len);}auto c=x[label];i=i+1;"):
+        denied(cursors.replace("BODY", body), "index bounds", b"T0006")
+
+    # The explicit continue fails preservation while the fallthrough
+    # backedge satisfies both conjuncts on every iteration.
+    paired = ("module bad;void scan(usize n,bool flip){usize i=0;usize j=0;"
+              "while(i<n)#invariant(i<=n && j<=i){"
+              "if(flip){j=n;i=i+1;continue;}i=i+1;}}"
+              "i32 main(){scan(2,true);return 0;}")
+    traps(paired, b"T0008")
+    for result in compare(path, "--strict", status=1):
+        edges = [g["enforcement"] for g in result["obligations"]
+                 if g["kind"] == "invariant preservation"]
+        assert edges == ["blocked", "static"]
 
     # An arbitrary iteration has a fresh counter. A strict guard proves
     # both the access and the successor, regardless of the input length.

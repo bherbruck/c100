@@ -7976,6 +7976,7 @@ i32 statement() {
             else { backedge(); }
         }
         if (inventoryMode() && k==CONTINUE) { ivRepeat(t); }
+        if (inventoryMode() && k==BREAK) { set(VM_OP,reg(LOOP_TOKEN),-1); }
         advance();
         expect(59);
         if (reg(OWNED) != reg(LOOP_OWNED)) {
@@ -15601,8 +15602,9 @@ bool ivFits(i32 t,i32 predicate) {
     }
     i32 ref=ivTerm(upper,1);
     if (ivRangeFits(ty,ref)) { return true; }
-    if (op==43 && ivSpace(ty,ref)) { return true; }
+    if (op==43 && ivSpace(ty,ref,0)) { return true; }
     if (op==CAST && integerWidth(ty)==64 && ivLower(ref,0)) { return true; }
+    if (op==CAST && ivNarrow(ref,ty)) { return true; }
     i64 hi=ivSmallUpper(ref,0);
     return hi>=0 && cast<u64>(hi)<=literalLimit(ty,0);
 }
@@ -15684,7 +15686,7 @@ bool ivOffsetFits(i32 t,i32 test) {
 // Checked affine comparisons for retained unsigned terms. An atom is
 // a term ID, 0 denotes zero and -2 denotes the mathematical u64 maximum.
 // A dropped or signed operand is never treated as a lower bound of zero.
-// Eight u32 offsets on either side and two transitive edges fit i64.
+// Intermediate sums of u32 offsets use checked i64 arithmetic.
 struct IvLine { i32 atom; i64 offset; };
 
 IvLine ivLine(i32 ref,i32 depth) {
@@ -15698,6 +15700,7 @@ IvLine ivLine(i32 ref,i32 depth) {
     if (op==IV_VAR && (integerWidth(ty)>0 || sliceType(ty))) {
         return IvLine{atom:ref,offset:0};
     }
+    if (op==IV_LOW && integerWidth(ty)>0) { return IvLine{atom:0,offset:0}; }
     if (op==IV_HIGH && integerWidth(ty)!=0 && integerWidth(ty)>= -32) {
         if (integerWidth(ty)==64) { return IvLine{atom:-2,offset:0}; }
         return IvLine{atom:0,offset:cast<i64>(literalLimit(ty,0))};
@@ -15712,14 +15715,35 @@ IvLine ivLine(i32 ref,i32 depth) {
     return IvLine{atom:form.atom,offset:form.offset+step};
 }
 
+// Normalize k <= x - y into y + k <= x, and x - y <= k into
+// x <= y + k. Use mathematical offsets only. The actual subtraction
+// remains a separate checked operation, before the comparison.
+struct IvSides { IvLine a; IvLine b; };
+IvSides ivSides(i32 p,i32 q) {
+    IvLine a=ivLine(p,0);
+    IvLine b=ivLine(q,0);
+    if (a.atom==0 && b.atom== -1 && ivTerm(q,0)==45) {
+        IvLine y=ivLine(ivTerm(q,2),0);
+        a=IvLine{atom:y.atom,offset:y.offset+a.offset};
+        b=ivLine(ivTerm(q,1),0);
+    } else {
+        if (b.atom==0 && a.atom== -1 && ivTerm(p,0)==45) {
+            IvLine y=ivLine(ivTerm(p,2),0);
+            b=IvLine{atom:y.atom,offset:y.offset+b.offset};
+            a=ivLine(ivTerm(p,1),0);
+        }
+    }
+    return IvSides{a:a,b:b};
+}
+
 // Seek x + need <= y. Each comparison supplies a + gap <= b. If
 // neither endpoint matches we cannot substitute an unrelated term.
 // Limit both depth and total visits across the current path.
 const i32 IV_RELATIONS=24;
 bool ivDominates(i32 x,i64 need,i32 y) {
     if (need<=0 && (x==0 || x==y || y== -2)) { return true; }
-    // At most six normalized lines contribute offsets to a query.
-    // Even their sum plus UINT32_MAX fits both i64 and u64.
+    // A goal and up to three comparisons each contribute at most
+    // three eight-step lines of u32 offsets, safely within i64.
     if (x==0 && y== -2) { return true; }
     if (x>0) {
         i32 ty=ivTerm(x,4);
@@ -15759,8 +15783,9 @@ bool ivPathEdge(i32 x,i64 need,i32 y,i32 depth,i32 test,bool yes) {
         return ivPathEdge(x,need,y,depth,p,yes) || ivPathEdge(x,need,y,depth,q,yes);
     }
     if (op!=60 && op!=LE && op!=EQ) { return false; }
-    IvLine a=ivLine(p,0);
-    IvLine b=ivLine(q,0);
+    IvSides sides=ivSides(p,q);
+    IvLine a=sides.a;
+    IvLine b=sides.b;
     if (op==EQ) {
         if (yes) { return ivEdge(x,need,y,depth,a,b,false) || ivEdge(x,need,y,depth,b,a,false); }
         // Non-equality with zero entails positivity only for atoms
@@ -15789,12 +15814,16 @@ bool ivOrder(i32 x,i64 need,i32 y,i32 depth) {
 bool ivOrdered(i32 test) {
     i32 op=ivTerm(test,0);
     if (op!=60 && op!=LE) { return false; }
-    IvLine a=ivLine(ivTerm(test,1),0);
-    IvLine b=ivLine(ivTerm(test,2),0);
+    IvSides sides=ivSides(ivTerm(test,1),ivTerm(test,2));
+    IvLine a=sides.a;
+    IvLine b=sides.b;
     i64 need=a.offset-b.offset;
     if (op==60) { need=need+1; }
     ivSet(IV_RELATIONS,96);
-    return ivOrder(a.atom,need,b.atom,1);
+    if (a.atom== -1 || b.atom== -1) { return false; }
+    if (ivOrder(a.atom,need,b.atom,1)) { return true; }
+    ivSet(IV_RELATIONS,192);
+    return ivOrder(a.atom,need,b.atom,2);
 }
 
 // A retained call result is an arbitrary integer of its declared
@@ -15846,34 +15875,68 @@ bool ivRangeFits(i32 ty,i32 ref) {
 // Prove a nonnegative signed input or result on the continuing path,
 // or a positive divisor. Only a selected side of a short-circuit test
 // supplies a premise. Keep every other occurrence of a call distinct.
-bool ivLowerFact(i32 test,bool yes,i32 ref,i64 need,i32 depth) {
+bool ivLowerFact(i32 test,bool yes,i32 ref,i64 need,i32 depth,bool link) {
     if (test==0 || depth>12) { return false; }
     ivTick();
     i32 op=ivTerm(test,0);
     i32 a=ivTerm(test,1);
     i32 b=ivTerm(test,2);
-    if (op==33) { return ivLowerFact(a,!yes,ref,need,depth+1); }
+    if (op==33) { return ivLowerFact(a,!yes,ref,need,depth+1,link); }
     if ((yes && op==AND) || (!yes && op==OR)) {
-        return ivLowerFact(a,yes,ref,need,depth+1) || ivLowerFact(b,yes,ref,need,depth+1);
+        return ivLowerFact(a,yes,ref,need,depth+1,link) || ivLowerFact(b,yes,ref,need,depth+1,link);
     }
     if (op==EQ && yes) {
         return (b==ref && ivKnown(a)>=need) || (a==ref && ivKnown(b)>=need);
     }
     if (op!=60 && op!=LE) { return false; }
     if (!yes) { i32 tmp=a; a=b; b=tmp; }
-    if (b!=ref || ivKnown(a)<0) { return false; }
+    if (b!=ref) { return false; }
+    if (ivKnown(a)<0) {
+        return link && a!=ref && ivMinimum(a,need,false);
+    }
     return ivKnown(a)>=need || ((op==60)==yes && ivKnown(a)+1>=need);
 }
 
-bool ivLower(i32 ref,i64 need) {
+bool ivMinimum(i32 ref,i64 need,bool link) {
     if (ivExactPositive(ref)) { return ivUnsigned(ref)>=cast<u64>(need); }
-    if (ivTerm(ref,0)!=IV_VAR || integerWidth(ivTerm(ref,4))==0) { return false; }
-    if (need==0 && integerWidth(ivTerm(ref,4))>0) { return true; }
+    IvLine form=ivLine(ref,0);
+    if (form.atom>=0 && form.offset>=need) { return true; }
+    if (ivTerm(ref,0)!=IV_VAR && ivTerm(ref,0)!=45) { return false; }
     i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
     while (f!=0) {
         ivTick();
         if (ivFact(f,0)==IV_SOURCE &&
-            ivLowerFact(ivFact(f,1),ivFact(f,7)!=0,ref,need,0)) { return true; }
+            ivLowerFact(ivFact(f,1),ivFact(f,7)!=0,ref,need,0,link)) { return true; }
+        f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
+    }
+    return false;
+}
+
+bool ivLower(i32 ref,i64 need) { return ivMinimum(ref,need,true); }
+
+// A signed value with separate lower and upper guards can narrow
+// only if both still refer to this very snapshot.
+bool ivUpperFact(i32 test,bool yes,i32 ref,i32 ty,i32 depth) {
+    if (test==0 || depth>12) { return false; }
+    ivTick();
+    i32 op=ivTerm(test,0);
+    i32 a=ivTerm(test,1);
+    i32 b=ivTerm(test,2);
+    if (op==33) { return ivUpperFact(a,!yes,ref,ty,depth+1); }
+    if ((yes && op==AND) || (!yes && op==OR)) {
+        return ivUpperFact(a,yes,ref,ty,depth+1) || ivUpperFact(b,yes,ref,ty,depth+1);
+    }
+    if (op!=60 && op!=LE) { return false; }
+    if (!yes) { i32 tmp=a; a=b; b=tmp; }
+    return a==ref && ivExactPositive(b) && ivUnsigned(b)<=literalLimit(ty,0);
+}
+bool ivNarrow(i32 ref,i32 ty) {
+    if (!ivLower(ref,0)) { return false; }
+    i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
+    while (f!=0) {
+        ivTick();
+        if (ivFact(f,0)==IV_SOURCE &&
+            ivUpperFact(ivFact(f,1),ivFact(f,7)!=0,ref,ty,0)) { return true; }
         f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
     }
     return false;
@@ -15888,15 +15951,15 @@ bool ivDivisor(i32 predicate) {
 // x+y fits if both are nonnegative and the checked continuation
 // establishes x <= limit-y for those very terms. A lower or upper
 // endpoint of another type cannot stand in for this operation's limit.
-bool ivSpaceFact(i32 test,bool yes,i32 x,i32 y,i32 ty,i32 depth) {
+bool ivSpaceFact(i32 test,bool yes,i32 x,i32 y,i32 ty,i32 extent,i32 depth) {
     if (test==0 || depth>12) { return false; }
     ivTick();
     i32 op=ivTerm(test,0);
     i32 a=ivTerm(test,1);
     i32 b=ivTerm(test,2);
-    if (op==33) { return ivSpaceFact(a,!yes,x,y,ty,depth+1); }
+    if (op==33) { return ivSpaceFact(a,!yes,x,y,ty,extent,depth+1); }
     if ((yes && op==AND) || (!yes && op==OR)) {
-        return ivSpaceFact(a,yes,x,y,ty,depth+1) || ivSpaceFact(b,yes,x,y,ty,depth+1);
+        return ivSpaceFact(a,yes,x,y,ty,extent,depth+1) || ivSpaceFact(b,yes,x,y,ty,extent,depth+1);
     }
     if (op!=60 && op!=LE) { return false; }
     if (!yes) { i32 tmp=a; a=b; b=tmp; }
@@ -15904,11 +15967,16 @@ bool ivSpaceFact(i32 test,bool yes,i32 x,i32 y,i32 ty,i32 depth) {
     i32 other=ivTerm(b,2);
     if (!((a==x && other==y) || (a==y && other==x))) { return false; }
     i32 limit=ivTerm(b,1);
-    if (ivExactPositive(limit)) { return ivUnsigned(limit)<=literalLimit(ty,0); }
-    return ty==USIZE && ivTerm(limit,0)==IV_VAR && sliceType(ivTerm(limit,4));
+    if (extent==0 && ivExactPositive(limit)) { return ivUnsigned(limit)<=literalLimit(ty,0); }
+    IvLine endpoint=ivLine(limit,0);
+    if (extent!=0) {
+        IvLine bound=ivLine(extent,0);
+        return bound.atom!= -1 && endpoint.atom==bound.atom && endpoint.offset<=bound.offset;
+    }
+    return ty==USIZE && endpoint.atom>=0 && endpoint.offset<=0;
 }
 
-bool ivSpace(i32 ty,i32 sum) {
+bool ivSpace(i32 ty,i32 sum,i32 extent) {
     if (ivTerm(sum,0)!=43) { return false; }
     i32 x=ivTerm(sum,1);
     i32 y=ivTerm(sum,2);
@@ -15917,10 +15985,42 @@ bool ivSpace(i32 ty,i32 sum) {
     while (f!=0) {
         ivTick();
         if (ivFact(f,0)==IV_SOURCE &&
-            ivSpaceFact(ivFact(f,1),ivFact(f,7)!=0,x,y,ty,0)) { return true; }
+            ivSpaceFact(ivFact(f,1),ivFact(f,7)!=0,x,y,ty,extent,0)) { return true; }
         f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
     }
     return false;
+}
+
+// A label or payload with a checked end gives two frequent bounds:
+// end-1 is inside the same slice, and every i<end is inside it.
+// Never exchange the extent for another slice of the same type.
+bool ivInside(i32 index,i32 extent) {
+    if (ivTerm(index,0)==45 && ivKnown(ivTerm(index,2))==1 &&
+        ivSpace(USIZE,ivTerm(index,1),extent)) { return true; }
+    if (ivTerm(index,0)!=IV_VAR) { return false; }
+    i32 f=io_get(CERT_STATE,IV_PATH_BASE+iv(IV_CHAIN));
+    while (f!=0) {
+        ivTick();
+        i32 test=ivFact(f,1);
+        if (ivFact(f,0)==IV_SOURCE && ivFact(f,7)!=0 && ivTerm(test,0)==60 &&
+            ivTerm(test,1)==index && ivSpace(USIZE,ivTerm(test,2),extent)) { return true; }
+        f=io_get(CERT_STATE,IV_PATH_BASE+ivFact(f,4));
+    }
+    return false;
+}
+
+// A small unsigned read can be bounded by its source type when adding
+// it to a guarded counter. This proves the addition only, not the index.
+bool ivAddSmall(i32 sum) {
+    if (ivTerm(sum,0)!=43) { return false; }
+    i32 base=ivTerm(sum,1);
+    i64 step=ivSmallUpper(ivTerm(sum,2),0);
+    if (step<0) { return false; }
+    if (step==1 && ivInside(base,0)) { return true; }
+    IvLine addend=ivLine(base,0);
+    if (addend.atom<0 || addend.offset<0) { return false; }
+    ivSet(IV_RELATIONS,96);
+    return ivOrder(addend.atom,addend.offset+step,-2,1);
 }
 
 bool ivArithmetic(i32 t,i32 test) {
@@ -15933,10 +16033,20 @@ bool ivArithmetic(i32 t,i32 test) {
             ivLower(ivTerm(diff,1),0) && ivLower(ivTerm(diff,2),0);
     }
     if (integerWidth(valueType(t))<=0 && kind(t)!=CAST) { return false; }
-    if (kind(t)==45) { return ivOrdered(test); }
+    if (kind(t)==45) {
+        if (ivOrdered(test)) { return true; }
+        i32 sum=ivTerm(test,2);
+        if (ivTerm(test,0)!=LE || ivKnown(ivTerm(test,1))!=1 || ivTerm(sum,0)!=43) { return false; }
+        i32 a=ivTerm(sum,1);
+        i32 b=ivTerm(sum,2);
+        return (ivLower(a,1) && ivLower(b,0)) || (ivLower(a,0) && ivLower(b,1));
+    }
     if ((kind(t)!=43 && kind(t)!=CAST) || ivTerm(test,0)!=AND) { return false; }
     i32 upper=ivTerm(test,2);
     if (ivTerm(upper,0)!=LE || ivTerm(ivTerm(upper,2),0)!=IV_HIGH) { return false; }
+    if (kind(t)==43 && valueType(t)==USIZE && ivAddSmall(ivTerm(upper,1))) { return true; }
+    if (kind(t)==CAST && ivTerm(ivTerm(upper,1),0)==45 &&
+        ivOrdered(ivTerm(test,1)) && ivOrdered(upper)) { return true; }
     IvLine x=ivLine(ivTerm(upper,1),0);
     return x.atom!= -1 && x.offset>=0 && ivOrdered(upper);
 }
@@ -15948,7 +16058,7 @@ bool ivMemory(i32 op,i32 test) {
         if (ivOrdered(test)) { return true; }
         i64 offset=ivSmallUpper(ivTerm(test,1),0);
         if (offset>=0) { return ivExtentFits(ivTerm(test,2),offset+1); }
-        return ivWindow(ivTerm(test,1),ivTerm(test,2));
+        return ivWindow(ivTerm(test,1),ivTerm(test,2)) || ivInside(ivTerm(test,1),ivTerm(test,2));
     }
     if (op!=IV_VIEW || ivTerm(test,0)!=AND) { return false; }
     i32 lo=ivTerm(test,1);
@@ -16018,7 +16128,7 @@ void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
                 ((op==IV_PRE || op==IV_POST || op==IV_CHECK) && ivCan(predicate,0)) ||
                 (op==IV_ADD && (ivAddBound(predicate) || ivUnitStep(t) || ivOffsetFits(t,predicate))) ||
                 ((op==IV_CAST || op==IV_ADD) && (ivFits(t,predicate) || ivArithmetic(t,predicate))) ||
-                ((op==IV_INIT || op==IV_STEP) && ivOrdered(predicate)) ||
+                ((op==IV_INIT || op==IV_STEP) && ivCan(predicate,0)) ||
                 ((op==IV_INDEX || op==IV_VIEW) && ivMemory(op,predicate)) ||
                 (op==IV_NZ && ivDivisor(predicate)) ||
                 (op==IV_TIMER && ivTerm(ivTerm(predicate,2),0)==IV_HIGH) ||
@@ -16353,6 +16463,10 @@ i32 ivExpr(i32 t,i32 depth) {
             kind(io_get(OPERAND,a+1))==CONST && io_get(SYMBOL,io_get(OPERAND,a+1))==a &&
             kind(-io_get(OPERAND,a))==INT) { return ivExpr(-io_get(OPERAND,a),depth+1); }
         i32 ref=io_get(VM_MID,a);
+        if (ref==0 && iv(IV_OWNER)==iv(IV_CONTEXT) && ivTracks(a)) {
+            ref=ivNew(IV_VAR,-7,t,ty,t);
+            set(VM_MID,a,ref);
+        }
         if (ref<=0 || ivTerm(ref,3)!=iv(IV_CONTEXT)) { return 0; }
         return ref;
     }
@@ -16465,6 +16579,8 @@ i32 ivExpr(i32 t,i32 depth) {
                 return ivNew(IV_VAR,-4,ignored,ty,a);
             }
         }
+        if (op==46 && kind(a)==ID && recordType(valueType(a)) && integerWidth(ty)<0 &&
+            iv(IV_OWNER)==iv(IV_CONTEXT)) { return ivNew(IV_VAR,-10,t,ty,t); }
         if (op==LENGTH && arrayType(valueType(a))) { return ivNumber(arrayLength(valueType(a))); }
         if (op==LENGTH && sliceType(valueType(a))) { return ignored; }
         return 0;
@@ -16651,10 +16767,90 @@ void ivCounter(i32 root) {
     set(VM_MID,name,ivNew(IV_VAR,-7,t,valueType(t),t));
 }
 
+// Keep two unsigned local snapshots in small structured bodies. The
+// tracked declarations exclude exclusive loans and mutable parameters.
+// Match joins and loops with break use the single-counter rule. Never
+// carry an initial value into an arbitrary iteration of a loop.
+const i32 IV_LOCAL_A=28;
+const i32 IV_LOCAL_B=29;
+const i32 IV_LEVEL=30;
+bool ivTracks(i32 name) {
+    return name!=0 && (name==iv(IV_LOCAL_A) || name==iv(IV_LOCAL_B));
+}
+void ivFreshLocals() {
+    if (iv(IV_LOCAL_A)!=0) { set(VM_MID,iv(IV_LOCAL_A),0); }
+    if (iv(IV_LOCAL_B)!=0) { set(VM_MID,iv(IV_LOCAL_B),0); }
+}
+void ivLocals(i32 f) {
+    ivSet(IV_LOCAL_A,0);
+    ivSet(IV_LOCAL_B,0);
+    ivSet(IV_LEVEL,0);
+    if (asyncDecl(ivFn(f,0))) { return; }
+    i32 first=0;
+    i32 second=0;
+    i32 level=0;
+    bool loop=false;
+    i32 i=ivFn(f,2);
+    while (i<=ivFn(f,3)) {
+        ivTick();
+        i32 op=ivEvent(i,0);
+        i32 t=ivEvent(i,1);
+        if (op==IV_MATCH || op== -6) { return; }
+        if (op==INVARIANT && ivEvent(i+1,0)!=WHILE) { return; }
+        if (op==WHILE) {
+            if (io_get(VM_OP,t)== -1) { return; }
+            loop=true;
+        }
+        if (op==IF || op==WHILE) { level=level+1; if (level>192) { return; } }
+        if (op== -2) { level=level-1; if (level<0) { return; } }
+        if (op== -4 && io_get(VM_LOW,t)==1 && io_get(ARITY,t)==0 &&
+            integerWidth(bindingType(t))>0) {
+            if (bindingType(t)!=USIZE) { return; }
+            if (first==0) { first=t; }
+            else { if (second!=0) { return; } second=t; }
+        }
+        i=i+1;
+    }
+    if (!loop || level!=0) { return; }
+    ivSet(IV_LOCAL_A,first);
+    ivSet(IV_LOCAL_B,second);
+    ivFreshLocals();
+}
+// Four cells per nesting level in the gap before ivFn. Save incoming
+// values, switch to the other arm, then join only the reaching arms.
+// A zero entry means the next read gets a new unconstrained value.
+void ivFork() {
+    if (iv(IV_LOCAL_A)==0) { return; }
+    i32 savedPair=192+4*iv(IV_LEVEL);
+    ivSet(savedPair,io_get(VM_MID,iv(IV_LOCAL_A)));
+    if (iv(IV_LOCAL_B)!=0) { ivSet(savedPair+1,io_get(VM_MID,iv(IV_LOCAL_B))); }
+    ivSet(IV_LEVEL,iv(IV_LEVEL)+1);
+}
+void ivRestore(i32 name,i32 savedPair,i32 op,i32 end,bool loop) {
+    if (name==0) { return; }
+    i32 value=io_get(VM_MID,name);
+    if (loop) { set(VM_MID,name,iv(savedPair)); return; }
+    if (op== -1) {
+        ivSet(savedPair+2,value);
+        set(VM_MID,name,iv(savedPair));
+        return;
+    }
+    if (end==2) { set(VM_MID,name,iv(savedPair+2)); }
+    if (end==0 && value!=iv(savedPair+2)) { set(VM_MID,name,0); }
+}
+void ivJoin(i32 op,i32 t,i32 end) {
+    if (iv(IV_LOCAL_A)==0) { return; }
+    i32 level=iv(IV_LEVEL)-1;
+    ivRestore(iv(IV_LOCAL_A),192+4*level,op,end,kind(t)==WHILE);
+    ivRestore(iv(IV_LOCAL_B),193+4*level,op,end,kind(t)==WHILE);
+    if (op== -2) { ivSet(IV_LEVEL,level); }
+}
+
 void ivAnalyze(i32 f) {
     ivForgetRead();
     ivSet(IV_CONTEXT,f);
     ivSet(IV_OWNER,f);
+    ivLocals(f);
     ivSet(IV_CHAIN,0);
     ivSet(IV_PRUNE,0);
     ivSet(IV_THEOREM,ivFn(f,8));
@@ -16742,9 +16938,10 @@ void ivAnalyze(i32 f) {
         }
         if (op== -1 || op== -2) {
             if (kind(t)==WHILE) { ivForgetCounter(); }
+            ivJoin(op,t,end);
             ivSet(IV_CHAIN,io_get(VM_LOW,t));
             ivSet(IV_PRUNE,io_get(VM_LOW,t+1));
-            if (op== -1 || end!=0) {
+            if (op== -1 || end!=0 || (kind(t)==WHILE && iv(IV_LOCAL_A)!=0)) {
                 i32 test=io_get(VM_MID,t);
                 bool positive=op== -2 && end==2;
                 if (ivLiteral(test)==0 && positive) { ivSet(IV_PRUNE,1); }
@@ -16763,7 +16960,7 @@ void ivAnalyze(i32 f) {
         if ((op==INVARIANT || op==CONTINUE) && i-2>=ivFn(f,2) &&
             (ivEvent(i-2,0)== -4 || ivEvent(i-2,0)== -7)) {
             i32 binding=ivEvent(i-2,1);
-            if (io_get(VM_LOW,binding)==1 && io_get(ARITY,binding)==0 &&
+            if (!ivTracks(binding) && io_get(VM_LOW,binding)==1 && io_get(ARITY,binding)==0 &&
                 integerWidth(bindingType(binding))>0) {
                 recent=binding;
                 set(VM_MID,binding,iv(IV_RECENT));
@@ -16783,19 +16980,30 @@ void ivAnalyze(i32 f) {
             ivRecord(t,t,IV_INIT,initial,0,0);
             if (recent!=0) { set(VM_MID,recent,0); }
             ivSet(IV_CHAIN,saved);
+            ivFreshLocals();
             i32 header=ivExpr(root,0);
+            // The executable invariant guard precedes every condition,
+            // including the final false test. Never assume it on entry.
+            if (iv(IV_LOCAL_A)!=0) { ivLearn(IV_SOURCE,header,t,0,true); }
             i32 selected=ivSelect(t,IV_STEP,t);
             continue;
         }
         if (op== -6) { i32 selected=ivSelect(t,IV_VARIANT,t); }
         if (op==PROVE || op== -6) { ivSet(IV_REQUIRED,1); }
         // A write checks the destination bounds but reads no value.
-        if (op==WHILE) { ivCounter(root); }
+        if (op==WHILE) {
+            if (iv(IV_LOCAL_A)==0) { ivCounter(root); }
+            else {
+                ivForgetRead();
+                if (i-2<ivFn(f,2) || ivEvent(i-2,0)!=INVARIANT) { ivFreshLocals(); }
+            }
+        }
         if (op==0 && root==t && kind(root)==INDEX) { ivSet(IV_PLACE,root); }
         i32 value=ivExpr(root,0);
         ivSet(IV_PLACE,0);
         ivSet(IV_REQUIRED,0);
         if (op==IF || op==WHILE) {
+            ivFork();
             set(VM_LOW,t,iv(IV_CHAIN));
             set(VM_LOW,t+1,iv(IV_PRUNE));
             set(VM_MID,t,value);
@@ -16813,10 +17021,11 @@ void ivAnalyze(i32 f) {
         if (op==125) { ivExit(t,end,0,7,0); }
         if (op== -7 || op== -4) { ivSet(IV_RECENT,value); }
         if (op== -7) { set(VM_MID,t,0); }
+        if ((op== -4 || op== -7) && ivTracks(t)) { set(VM_MID,t,value); }
         // A local initialized by one scalar read keeps that immutable
         // snapshot until the first write. Drop it at every nested loop
         // header and exclude any binding with an exclusive loan.
-        if (op== -4 && io_get(VM_LOW,t)==1 && kind(root)==INDEX &&
+        if (op== -4 && !ivTracks(t) && io_get(VM_LOW,t)==1 && kind(root)==INDEX &&
             ivTerm(value,0)==IV_VAR && ivTerm(value,1)== -6 && integerWidth(bindingType(t))>0) {
             ivForgetRead();
             ivSet(IV_READ_LOCAL,t);
@@ -17166,6 +17375,7 @@ void ivReportTerm(i32 i) {
         if (a== -3) { /* tag */ irText(1700084); }
         if (a== -4) { /* payload */ irText(443167570555120); }
         if (a== -5) { /* call-result */ irText2(8495925879096684771,14956); }
+        if (a== -10) { /* field */ irText(27071706342); }
         if (a== -9) { /* view */ irText(251229430); }
         if (a== -7) { /* counter */ irText(504879006971875); }
         if (a== -8) { /* condition */ irText(7989288598012409827); }
