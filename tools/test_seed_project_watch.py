@@ -360,7 +360,7 @@ i32 main(){return scalar()+array();}
 
 
 def large_live_table(cli, work):
-    # More than 424 declarations put live token IDs in all frame cells
+    # Regression for live IDs that once overlapped the frame cells
     # used by schedule metadata during a separate --eval invocation.
     src = work / "many.c100"
     text = "module many;\n" + "".join(f"i32 f{i}(){{return {i};}}\n" for i in range(512))
