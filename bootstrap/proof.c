@@ -969,15 +969,23 @@ static bool propagates(Node *list) {
     return false;
 }
 
+static FormKind accuracy_form(Node *q);
+
 /* A normal synchronous return or a successful await has already passed
  * the callee's postcondition guards. The caller can learn their predicates. */
 static void completed(Proof *p, State *s, Node *signature, Binding *parameters,
-                      Term *result, Node *at) {
+                      Term *result, Node *at, bool prove_guards) {
     State args = *s;
     args.vars = parameters;
     bind(p,&args,NULL,result);
     for (Node *q=signature->clauses; q; q=q->next) if (q->kind == N_ENSURES) {
         Term *test = expression(p,&args,q->left);
+        /* Returning from an unmarked helper must itself be safe before a
+         * total caller can rely on a postcondition. An exact numerical
+         * rule separately checks its paired finite-result predicate. */
+        if (prove_guards && !(q->next && q->next->kind==N_ACCURACY &&
+                              accuracy_form(q->next)!=FORM_UNSUPPORTED))
+            obligation(p,&args,q,"ensures",test);
         learn_from(p,&args,at,test,true,"callee-ensures",q);
     }
     s->facts = args.facts;
@@ -999,7 +1007,7 @@ static Term *await_task(Proof *p, State *s, Node *n) {
     invalidate(p,s,false);
     for (Pending *t=p->pending[((uintptr_t)handle >> 4) & 255]; t; t=t->next) {
         if (t->handle != handle) continue;
-        completed(p,s,t->signature,t->parameters,value,n);
+        completed(p,s,t->signature,t->parameters,value,n,false);
         return value;
     }
     /* Invalidation or a control-flow join lost the task's identity. */
@@ -1066,15 +1074,17 @@ static Term *call(Proof *p, State *s, Node *n) {
     Term *result = atom(p,n->type,"call-result",n,NULL);
     /* Specialize a leaf return expression. No unfolding of recursion. */
     Node *stmt = direct && target->body ? target->body->body : NULL;
+    bool prove_guards = false;
     if (stmt && stmt->kind == N_RETURN && stmt->left && !target->effects &&
         !p->depth && target != p->fn && !propagates(stmt->left)) {
+        prove_guards = p->terminating && !(target->flags & F_TERMINATES);
         ++p->depth;
         result = expression(p, &args, stmt->left);
         --p->depth;
     } else if (p->terminating && (!direct || !(target->flags & F_TERMINATES)))
         obligation(p, s, n, "call termination", NULL);
     s->facts = args.facts;
-    completed(p,s,signature,args.vars,result,n);
+    completed(p,s,signature,args.vars,result,n,prove_guards);
     return result;
 }
 
