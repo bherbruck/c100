@@ -163,9 +163,8 @@ static bool sequence(const Type *t) {
     return t->kind==TY_ARRAY || t->kind==TY_SLICE;
 }
 
-/* The only admitted callable values are named functions passed to
- * thin callback parameters, and the parameters when invoked. The
- * checker revisits the whole call when conversions may be required. */
+/* Recheck every conversion involving a thin slot against the candidate
+ * signature. Lambda, field, generic and result slots still fall back. */
 static bool thin_callback(const Type *t) {
     if (t->kind!=TY_FN || t->representation!=CALL_THIN ||
         !replay_type(t->elem)) return false;
@@ -174,9 +173,17 @@ static bool thin_callback(const Type *t) {
     return true;
 }
 
+static bool callback_source(const Node *n, const SemanticChanges *changes) {
+    if ((n->kind!=N_ID && n->kind!=N_DOT) || !n->binding || n->type_args ||
+        !thin_callback(n->type)) return false;
+    const Node *d=n->binding;
+    if (d->kind==N_FUNC) return !d->generic_origin && !changed(changes,d);
+    return n->kind==N_ID && (d->kind==N_LOCAL || d->kind==N_PARAM);
+}
+
 static bool simple_signature(const Node *fn) {
     if (!fn) return false;
-    if (fn->kind==N_PARAM) return thin_callback(fn->type);
+    if (fn->kind==N_PARAM || fn->kind==N_LOCAL) return thin_callback(fn->type);
     if (fn->kind!=N_FUNC || !replay_type(fn->type->elem))
         return false;
     for (const Node *p=fn->params; p; p=p->next)
@@ -191,10 +198,15 @@ static bool simple(const Node *n, const SemanticChanges *changes, bool arguments
     for (; n; n=n->next) {
         if (n->binding && n->binding->kind==N_CONST && changed(changes,n->binding))
             return false;
+        if (n->kind==N_ASSIGN && n->left->type->kind==TY_FN) {
+            if (!callback_source(n->left,changes) || !callback_source(n->right,changes))
+                return false;
+            continue;
+        }
         if (n->type && n->type->kind==TY_FN) {
-            if (!arguments || (n->kind!=N_ID && n->kind!=N_DOT) || !n->binding ||
-                n->binding->kind!=N_FUNC || n->type_args || changed(changes,n->binding) ||
-                !thin_callback(n->type)) return false;
+            if (n->kind==N_LOCAL) {
+                if (!thin_callback(n->type) || !callback_source(n->left,changes)) return false;
+            } else if (!arguments || !callback_source(n,changes)) return false;
             continue;
         }
         if (n->type && task_handle(n->type)) {

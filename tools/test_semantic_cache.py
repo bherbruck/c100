@@ -538,6 +538,63 @@ async i32 root() {
         assert result() == 42
 
 
+def local_callbacks(src, native):
+    source = """module callbacks;
+type Simple = fn(i32) -> i32 #pure;
+type Worker = async fn(i32) -> i32 #effects(suspend);
+i32 twice(i32 n){return n*2;}
+i32 synchronous(){
+    Simple op=twice;
+    auto alias=op;
+    op=alias;
+    return op(21);
+}
+async i32 first(i32 n){await yield_now();return n+1;}
+async i32 second(i32 n){await yield_now();return n*2;}
+async i32 apply(Worker initial){
+    Worker slot=initial;
+    auto cold=slot(19);
+    slot=second;
+    auto alias=slot;
+    i32 part=await cold;
+    return await alias(part);
+}
+async i32 root(){
+    auto selected=first;
+    Worker typed=first;
+    return await apply(typed);
+}
+"""
+    # Inferred slots carry declared, never inferred, effect bounds.
+    with session(src, source, 6, native) as (query, reload):
+        handle=query("handle root")["handle"]
+
+        def answer():
+            assert query("start "+handle)["pending"]
+            return query("drain")["value"]
+
+        assert answer()==40
+        changed=source.replace("n+1","n+2")
+        counts(reload(1, changed), 5, 1)
+        assert answer()==42
+        moved="// shifted\n"+changed
+        counts(reload(2, moved), 6, 0)
+        assert answer()==42 and query("call synchronous")["value"]==42
+        for bad in (moved.replace("return n*2;", "auto p=alloc(n);free(p);return n*2;", 1),
+                    moved.replace("second(i32 n){await yield_now()", "second(i32 n){await sleep_ticks(1)"),
+                    moved.replace("first(i32 n)", "first(i32 n,i32 k)"),
+                    moved.replace("typed=first", "typed=selected"),
+                    moved+"i32 alias(){return 0;}", moved+"i32 selected(){return 0;}"):
+            rejected=reload(3, bad)
+            assert not rejected["ok"] and rejected["diagnostics"], rejected
+            assert answer()==42
+        switched=moved.replace("slot=second", "slot=initial")
+        counts(reload(3, switched), 5, 1)
+        assert answer()==23
+        counts(reload(4, source), 4, 2)
+        assert answer()==40
+
+
 def task_callbacks(src, native):
     source = """module jobs;
 type Step = async fn(i32) -> i32 #effects(suspend);
@@ -649,6 +706,7 @@ def main():
         for native in (False, True):
             tasks(src, native)
             task_callbacks(src, native)
+            local_callbacks(src, native)
             cancel_tasks(src, native)
             ordered_headers(src, native)
             tags_and_loans(src, native)

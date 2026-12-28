@@ -1293,6 +1293,14 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
             expr(c,n,NULL);
             continue;
         }
+        /* Inferred slots must forget the initializer's implementation
+         * effects. Repeat conversion and shadow checks at every write,
+         * including an assignment between two existing thin slots. */
+        if ((n->kind==N_LOCAL && prior->type->kind==TY_FN) ||
+            (n->kind==N_ASSIGN && prior->left->type->kind==TY_FN)) {
+            statement(c,n);
+            continue;
+        }
         if (prior->kind==N_VARIANT) {
             /* Parsing restores the original contextual name or call. A new
              * declaration of this name forced fresh checking in reusable_body. */
