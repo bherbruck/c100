@@ -145,7 +145,8 @@ bool core_profile(Context *c, Program *p) {
 /* The two supported Linux linkers emit ordinary ELF64 section numbers,
  * one static symbol table and an uncompressed string table. Do not treat
  * stripped, extended-index or dynamic objects as proof of self-containment. */
-static bool core_symbols(FILE *f, const Elf64_Shdr *sh, unsigned count, uint64_t size) {
+static bool core_symbols(FILE *f, const Elf64_Shdr *sh, unsigned count, uint64_t size,
+                         bool transform) {
     const Elf64_Shdr *table = NULL;
     if (sh[0].sh_type!=SHT_NULL || sh[0].sh_size || sh[0].sh_link || sh[0].sh_info) return false;
     for (unsigned i=1; i<count; ++i) {
@@ -174,6 +175,8 @@ static bool core_symbols(FILE *f, const Elf64_Shdr *sh, unsigned count, uint64_t
 
     /* Entry zero is the sole permitted undefined symbol, even for weak
      * references. Never print unchecked bytes from a backend in a terminal. */
+    const char *entry = transform ? "c100_transform" : "c100_run";
+    bool found = false;
     Elf64_Sym symbol, zero = {0};
     if (fread(&symbol,sizeof symbol,1,f)!=1 || memcmp(&symbol,&zero,sizeof zero)) return false;
     for (uint64_t i=1; i<n; ++i) {
@@ -192,11 +195,32 @@ static bool core_symbols(FILE *f, const Elf64_Shdr *sh, unsigned count, uint64_t
             return false;
         }
         if (symbol.st_shndx>=count && symbol.st_shndx!=SHN_ABS) return false;
+
+        /* ABI 2 exports exactly one of two incompatible entry points. Check
+         * all nonlocal bindings, including weak or hidden lookalikes. Read
+         * one byte beyond the longest spelling so prefixes cannot match. */
+        if (i<table->sh_info) continue;
+        char name[sizeof "c100_transform"+1] = {0};
+        uint64_t bytes = names->sh_size-symbol.st_name;
+        if (bytes>=sizeof name) bytes = sizeof name-1;
+        if (fseeko(f,names->sh_offset+symbol.st_name,SEEK_SET) ||
+            fread(name,1,bytes,f)!=bytes ||
+            fseeko(f,table->sh_offset+(i+1)*sizeof symbol,SEEK_SET)) return false;
+        if (strcmp(name,"c100_run") && strcmp(name,"c100_transform")) continue;
+        if (found || strcmp(name,entry) || symbol.st_info!=ELF64_ST_INFO(STB_GLOBAL,STT_FUNC) ||
+            symbol.st_other!=STV_DEFAULT || symbol.st_shndx>=count) return false;
+        const Elf64_Shdr *code = &sh[symbol.st_shndx];
+        const uint64_t flags = SHF_ALLOC|SHF_EXECINSTR;
+        if (code->sh_type!=SHT_PROGBITS || (code->sh_flags&(flags|SHF_COMPRESSED))!=flags ||
+            !symbol.st_size || symbol.st_value>=code->sh_size ||
+            symbol.st_size>code->sh_size-symbol.st_value) return false;
+        found = true;
     }
-    return true;
+    if (!found) fprintf(stderr,"c100: missing freestanding entry: %s\n",entry);
+    return found;
 }
 
-static bool core_object(const char *file, bool arm) {
+static bool core_object(const char *file, bool arm, bool transform) {
     FILE *f = fopen(file,"rb");
     if (!f) return false;
     Elf64_Ehdr h;
@@ -213,7 +237,7 @@ static bool core_object(const char *file, bool arm) {
     if (ok) {
         Elf64_Shdr *sh = malloc(h.e_shnum*sizeof *sh);
         ok = sh && !fseeko(f,h.e_shoff,SEEK_SET) && fread(sh,sizeof *sh,h.e_shnum,f)==h.e_shnum &&
-             sh[h.e_shstrndx].sh_type==SHT_STRTAB && core_symbols(f,sh,h.e_shnum,st.st_size);
+             sh[h.e_shstrndx].sh_type==SHT_STRTAB && core_symbols(f,sh,h.e_shnum,st.st_size,transform);
         free(sh);
     }
     return !fclose(f) && ok;
@@ -296,6 +320,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         if (!cmd[8]) goto done;
         if (!o->shared) { cmd[6] = cmd[8]; cmd[8] = NULL; }
     }
+    bool transform = o->core && !strcmp(p->entry->decl->name,"transform_main");
     if (o->core) {
         cmd[6] = "-ffreestanding";
         cmd[7] = "-nostdlib";
@@ -304,7 +329,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         cmd[10] = "-fPIC";
         cmd[11] = "-fno-builtin";
         unsigned at = 12;
-        if (!strcmp(p->entry->decl->name,"transform_main"))
+        if (transform)
             cmd[at++] = "-DC100_CORE_TRANSFORM";
         if (packed) cmd[at++] = "-DC100_CORE_PACKED";
         if (arm) {
@@ -323,7 +348,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         unlink(obj);
     } else if (!hit) failure = spawn_tool(cmd);
     if (failure || lstat(out, &dst) || !S_ISREG(dst.st_mode) || !dst.st_size ||
-        (o->core ? !core_object(out,arm) : access(out,X_OK))) {
+        (o->core ? !core_object(out,arm,transform) : access(out,X_OK))) {
         fputs(o->llvm_lib ? "c100: LLVM live build failed\n" :
               "c100: Clang failed to produce the requested output\n", stderr);
         goto done;

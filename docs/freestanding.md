@@ -203,7 +203,8 @@ unaligned offsets, self-copy, fallback and failed guards. See the
 [paired benchmark](../bench/move-results.md) for commands and limits.
 
 Before publishing an object the driver also checks the ELF64 target and
-ordinary static symbol table. It rejects undefined entries, including weak
+ordinary static symbol table. It requires the selected ABI entry to be a
+global function in executable code and rejects undefined entries, including weak
 references, after the reserved null entry. This catches unexpected compiler
 library calls even on a different supported Clang version. A malformed,
 stripped, extended-index or dynamic symbol table fails the build and leaves

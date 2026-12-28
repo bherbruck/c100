@@ -39,6 +39,11 @@ def damaged_tables(data):
     strings = rows[link]
     start, length = struct.unpack_from("<QQ", data, strings + 24)
     assert stride == 64 and data[start + length - 1] == 0 and size >= 48
+    entries = range(symbols, symbols + size, 24)
+    entry, = [pos for pos in entries
+              if data.startswith(b"c100_run\0", start + struct.unpack_from("<I", data, pos)[0])]
+    text = rows[struct.unpack_from("<H", data, entry + 6)[0]]
+    text_size, = struct.unpack_from("<Q", data, text + 32)
     for pos, fmt, value in (
         (40, "Q", 2**64 - 1), (58, "H", 0), (60, "H", 0), (60, "H", 65535),
         (table + 4, "I", 1), (table + 4, "I", 11), (table + 8, "Q", 0x800),
@@ -48,10 +53,20 @@ def damaged_tables(data):
         (strings + 4, "I", 2), (start + length - 1, "B", 65),
         (symbols, "I", 1), (symbols + size - 24, "I", length),
         (symbols + size - 18, "H", 0), (symbols + size - 18, "H", 65535),
+        # A defined name alone is insufficient. Check binding, type,
+        # visibility, section, start, size and executable storage.
+        (entry + 4, "B", 0x22), (entry + 4, "B", 0x11), (entry + 5, "B", 2),
+        (entry + 6, "H", 0xfff1), (entry + 8, "Q", text_size), (entry + 16, "Q", 0),
+        (entry + 16, "Q", 2**64 - 1), (text + 8, "Q", 2), (text + 8, "Q", 4),
     ):
         bad = bytearray(data)
         struct.pack_into("<" + fmt, bad, pos, value)
         yield bad
+    # Duplicate the entire entry in place of another global function.
+    other = next(pos for pos in entries if pos != entry and data[pos + 4] == 0x12)
+    bad = bytearray(data)
+    bad[other:other + 24] = data[entry:entry + 24]
+    yield bad
 
 
 with tempfile.TemporaryDirectory(prefix="core profile ") as tmp:
@@ -96,9 +111,9 @@ with tempfile.TemporaryDirectory(prefix="core profile ") as tmp:
     run("build", unit, *HOST, "-o", obj, env=env)
     assert obj.read_bytes() == old
 
-    def reject(data, flags=HOST):
+    def reject(data, flags=HOST, program=unit):
         source.write_bytes(data)
-        result = run("build", unit, *flags, "-o", obj, env=env, status=2)
+        result = run("build", program, *flags, "-o", obj, env=env, status=2)
         assert obj.read_bytes() == old and not list(work.glob(".c100-*"))
         return result.stderr
 
@@ -107,14 +122,31 @@ with tempfile.TemporaryDirectory(prefix="core profile ") as tmp:
     for data in damaged_tables(old):
         reject(data)
 
+    # Replay real objects with the opposite ABI. Even complete objects
+    # without external dependencies must match the selected entry.
+    transform = work/"transform.c100"
+    transform.write_text("module transform; i32 transform_main(slice<u8> input, "
+                         "slice_mut<u8> output) { return 0; }")
+    run("build", transform, *HOST, "-o", source, env=os.environ)
+    reject(source.read_bytes())
+    reject(old, program=transform)
+
+    def compile_object(code):
+        subprocess.run([os.environ.get("C100_CLANG", "clang"), "-ffreestanding", "-fno-pic",
+                        "-x", "c", "-c", "-", "-o", source], input=code.encode(),
+                       check=True, timeout=15)
+        return bytearray(source.read_bytes())
+
+    for name, program in (("c100_run", unit), ("c100_transform", transform)):
+        data = compile_object(f"int {name}_suffix(void){{return 0;}}")
+        assert b"missing freestanding entry: " + name.encode() in reject(data, program=program)
+    reject(compile_object("int c100_run(void){return 0;} int c100_transform(void){return 0;}"))
+
     # Produce real undefined strong and weak references. Changing only the
     # machine field also exercises the AArch64 scanner without a cross linker.
     for attr in ("", "__attribute__((weak))"):
         code = f"extern int dependency(void) {attr}; int use(void){{return dependency();}}"
-        subprocess.run([os.environ.get("C100_CLANG", "clang"), "-ffreestanding", "-fno-pic",
-                        "-x", "c", "-c", "-", "-o", source], input=code.encode(),
-                       check=True, timeout=15)
-        data = bytearray(source.read_bytes())
+        data = compile_object(code)
         for flags, machine in ((HOST, 62), (ARM, 183)):
             struct.pack_into("<H", data, 18, machine)
             assert b"undefined freestanding symbol: dependency" in reject(data, flags)
