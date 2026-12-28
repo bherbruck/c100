@@ -1,6 +1,8 @@
 """Exercise the standalone P1 issuer and checker against C100-CERT 1."""
 import argparse
+from itertools import product
 import json
+import operator
 from pathlib import Path
 import subprocess
 import tempfile
@@ -19,6 +21,142 @@ def run(folder, *cmd, data=b"", status=0):
         return p.stderr
     assert not p.stderr, p.stderr[:300]
     return p.stdout
+
+
+OPS = {"<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
+       "==": operator.eq, "!=": operator.ne}
+
+
+def pair(rule, test, exits="xy", ty="i32", otherwise=False):
+    selector = rule == "select"
+    if selector:
+        claim = "(c && result==x) || (!c && result==y)"
+    else:
+        op = "<=" if rule == "min" else ">="
+        claim = f"result{op}x && result{op}y && (result==x || result==y)"
+    suffix = f"return {exits[1]};"
+    if otherwise:
+        suffix = "else {" + suffix + "}"
+    prefix = "bool c," if selector else ""
+    return (f"module choose; {ty} f({prefix}{ty} x,{ty} y) #ensures({claim})"
+            f"{{if({test}){{return {exits[0]};}} {suffix}}}").encode()
+
+
+def clamp(first="x<a", second="x>b", exits="abx", ty="i32"):
+    return (f"module choose; {ty} f({ty} x,{ty} a,{ty} b)"
+            "#requires(a<=b)#ensures(a<=result && result<=b){"
+            f"if({first}){{return {exits[0]};}} if({second}){{return {exits[1]};}}"
+            f"return {exits[2]};}}").encode()
+
+
+def check_orders(issue, replay, interchange):
+    # Use the matrix sources with ordinary module names. Standard modules
+    # can only claim their namespace under the installed project loader.
+    scalars = (ROOT / "tests/replay/scalars.c100").read_bytes()
+    interchange(scalars, "least")
+    interchange(scalars, "greatest")
+    for module, name in (("math", "clamp"), ("core", "select_u32")):
+        source = (ROOT / f"std/{module}.c100").read_bytes().replace(b"module std.", b"module ")
+        interchange(source, name)
+    for ty in ("i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "isize"):
+        interchange(pair("min", "((y) >= (x))", ty=ty, otherwise=True), "f")
+        interchange(pair("max", "x<y", "yx", ty), "f")
+        interchange(pair("select", "!(c)", "yx", ty, True), "f")
+        interchange(clamp("b<=x", "a>=x", "bax", ty), "f")
+
+    def check(program, valid):
+        result = issue(program, "f", int(not valid))
+        if valid:
+            assert json.loads(replay(program, result, "f"))["ok"]
+        else:
+            assert result.startswith(b"E0700"), (program, result)
+        return int(valid)
+
+    # Compare independently with concrete inputs, including ties, signed
+    # extremes, swapped binders and duplicate reads of the same operand.
+    domain = (-2**31, -3, 0, 2**31-1)
+    pairs = list(product("xy", repeat=2))
+    accepted = 0
+    for rule, operation in (("min", min), ("max", max)):
+        for op, (l, r), exits in product(OPS, pairs, pairs):
+            valid = True
+            for x, y in product(domain, repeat=2):
+                values = dict(x=x, y=y)
+                selected = exits[0] if OPS[op](values[l], values[r]) else exits[1]
+                if values[selected] != operation(x, y):
+                    valid = False
+                    break
+            accepted += check(pair(rule, l+op+r, exits), valid)
+    assert accepted == 16
+    for negated, exits in product((False, True), pairs):
+        valid = all(exits[int(c == negated)] == ("x" if c else "y") for c in (False, True))
+        accepted += check(pair("select", "!c" if negated else "c", exits), valid)
+    assert accepted == 18
+    for first, second in (("x<a", "x>b"), ("b<x", "a>=x"), ("x==a", "b!=x"), ("x<x", "a==b")):
+        for exits in product("xab", repeat=3):
+            valid = True
+            for x, a, b in product(domain, repeat=3):
+                if a > b:
+                    continue
+                v = dict(x=x, a=a, b=b)
+                chosen = exits[2]
+                for i, predicate in enumerate((first, second)):
+                    if OPS[predicate[1:-1]](v[predicate[0]], v[predicate[-1]]):
+                        chosen = exits[i]
+                        break
+                if not a <= v[chosen] <= b:
+                    valid = False
+                    break
+            check(clamp(first, second, exits), valid)
+
+    for program, tag, count in ((clamp(), b"ord ", 8), (pair("min", "x<y"), b"ext ", 3),
+                                (pair("max", "x>y"), b"ext ", 3), (pair("select", "c"), b"sel ", 2)):
+        good = interchange(program, "f")
+        rows = [line for line in good.splitlines(True) if line.startswith(tag)]
+        assert len(rows) == count
+
+        def reject(proof, src=program):
+            assert proof != good or src != program
+            assert replay(src, proof, "f", 1).startswith(b"E0700")
+
+        for row in rows:
+            reject(good.replace(row, b""))
+            for field in range(1, 5):
+                words = row.split()
+                words[field] = b"0" if words[field] != b"0" else b"1"
+                reject(good.replace(row, b" ".join(words) + b"\n"))
+        reject(good.replace(rows[0]+rows[1], rows[1]+rows[0]))
+        reject(good.replace(rows[0], rows[1]))
+        reject(good+rows[-1])
+        reject(good.replace(tag, b"lin ", 1))
+        reject(good.replace(b"i32", b"u32"))
+        for old, new in ((b"i32", b"usize"), (b"return x;", b"return (x+0);"),
+                         (b"return x;", b"#check(true);return x;"),
+                         (b"#ensures", b"#requires(true)#ensures"),
+                         (b"if(", b"x=x;if(")):
+            changed = program.replace(old, new)
+            assert issue(changed, "f", 1).startswith(b"E0700")
+            reject(good, changed)
+        # A different exit with all corresponding rows updated is a
+        # consistent trace of an invalid claim. The checker must reject it.
+        changed = program.replace(b"return x;", b"return y;")
+        forged = good.replace(b"return x", b"return y")
+        if tag == b"ord ":
+            changed = program.replace(b"return a;", b"return x;")
+            forged = good.replace(b"return a", b"return x")
+        else:
+            for row in rows:
+                if row.endswith(b" 0 0\n"):
+                    forged = forged.replace(row, row[:-2]+b"1\n")
+            reject(good, program.replace(b"return y;", b"else {return y;}"))
+        reject(forged, changed)
+
+    for changed in (pair("min", "x<y").replace(b"result==y", b"result==x"),
+                    pair("max", "x>y").replace(b" && (result==x || result==y)", b""),
+                    pair("select", "c==true"), pair("select", "c").replace(b"!c &&", b"c &&"),
+                    pair("min", "x<y && x==x"), clamp().replace(b"a<=b", b"a<b"),
+                    clamp().replace(b"result<=b", b"result<=a")):
+        assert issue(changed, "f", 1).startswith(b"E0700")
 
 
 def exercise(folder, stream, zero):
@@ -47,7 +185,9 @@ def exercise(folder, stream, zero):
         assert "C100 stream checker" in checked.pop("trusted")
         assert "C100 checker and interpreter" in baseline.pop("trusted")
         assert checked == baseline, (checked, baseline)
-        assert checked["checked"] == ["sub-safe", "divisor-nonzero", "add-safe", "range"]
+        assert checked["checked"]
+        if name == "midpoint":
+            assert checked["checked"] == ["sub-safe", "divisor-nonzero", "add-safe", "range"]
         assert not checked["whole_program"] and not checked["native_code"]
         return candidate
 
@@ -122,6 +262,7 @@ def exercise(folder, stream, zero):
         assert issue(bad, status=1) == replay(bad, good, status=1) == expected
     assert issue(SOURCE) == good
     assert run(isolated, stream, "--eval", "midpoint", "40", "44", data=SOURCE) == b"42\n"
+    check_orders(issue, replay, interchange)
     assert not list(isolated.iterdir())
 
 
@@ -132,7 +273,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="proof interchange ") as tmp:
         exercise(Path(tmp), args.stream.resolve(strict=True), args.zero.resolve(strict=True))
-    print("standalone ordered quotient certificates passed")
+    print("standalone quotient, clamp, extrema and Boolean certificates passed")
 
 
 if __name__ == "__main__":

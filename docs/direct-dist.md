@@ -231,7 +231,7 @@ also shows how to lock this project and grant a read-only file.
 No foreign adapter or C compiler is needed. For TLS, use the separate
 [OpenSSL 3 profile](seed-tls.md) and explicit certificate grants.
 
-## Check an unsigned quotient certificate
+## Check a certificate
 
     mkdir -p build
     bin/c100 prove examples/midpoint.c100 --certify midpoint -o build/mid.cert --json
@@ -239,7 +239,7 @@ No foreign adapter or C compiler is needed. For TLS, use the separate
 
 Issuance snapshots the input, produces a candidate and checks it
 independently before publishing it. Failed checks preserve an existing
-file. Both commands can report the four checked obligations and the
+file. Both commands can report the checked obligations and the
 trust boundary in JSON. The [proof guide](seed-certificates.md)
 describes the exact proposition and the raw stream format.
 
