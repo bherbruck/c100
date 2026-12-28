@@ -10,6 +10,8 @@ from test_seed_generics import AGGREGATES, RECURSION, chain, count, params
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, fixtures as native_fixtures, oracle, run, tool_env
 from test_seed_record_native import DISPATCH, FIELDS, TAG_BITS, TAGS, TAG_FLOW, TAG_POST, deep, record_fixtures, wide
 from test_seed_ownership_native import fixtures as ownership_fixtures, objects, scalar, tagged
+from test_seed_parallel_map import BATCH, SCALARS, TRY, TRY_WORDS, TRY_WORKER
+from test_seed_parallel_native import cases as batch_cases
 from test_seed_stream import command, compile_module
 from test_seed_task_native import callbacks, expressions, fixtures as task_fixtures, tasks
 
@@ -492,6 +494,90 @@ def wrong_environment(folder, module, tools):
     assert command([exe, "--interpret"], source.replace(b"f64", b"i32")) == b"2\n"
 
 
+def maps(folder, exe):
+    path = folder / "vm_map.c100"
+    # The interpreter enters the worker in the caller's synchronous
+    # chain. A caller depth of 511 fits and a depth of 512 traps.
+    depth = """module pressure;
+#pure #terminates i32 copy(i32 n){return n;}
+i32 descend(i32 n){
+    if(n>0){return descend(n-1);}
+    auto src=[42];
+    auto dst=[0];
+    parallel_map(view(src,0,1),view_mut(dst,0,1),copy,16);
+    return dst[0];
+}
+i32 main(){return descend(510);}
+"""
+    programs = [
+        *batch_cases(), ("scalar", SCALARS, 0),
+        ("depth511", depth.replace("510", "509"), 42),
+        ("depth512", depth, "T0011"),
+        ("imported", TRY_WORDS, 0),
+    ]
+    (folder / "worker.c100").write_text(TRY_WORKER)
+    for name, text, result in programs:
+        path.write_text(text)
+        status = 101 if isinstance(result, str) else 0
+        out, err = run(ZERO, "run", path, "--print-result", status=status)
+        if status:
+            assert err.startswith(result.encode()+b" at ["), (name, err)
+        else:
+            assert out == f"{result}\n".encode(), (name, out)
+        if name == "imported":
+            actual = command(["/bin/sh", "-c",
+                              'exec "$1" --interpret-project < "$2" 3< "$3" 4< "$4"',
+                              "map", exe, path, folder, ROOT], status=status)
+        else:
+            actual = command([exe, "--interpret"], text.encode(), status)
+        assert actual == (err if status else out), (name, actual, out, err)
+
+    # A synchronous map in a task may use heap projections. Release
+    # both owners before suspension and deliver the result at join.
+    path.write_text("""module jobs;
+#pure #terminates i32 keep(i32 n){return n;}
+async i32 work(){
+    auto a=[0,42];
+    auto p=alloc(a);
+    auto dst=alloc([7,9]);
+    parallel_map(view(*p,0,2),view_mut(*dst,0,2),keep,2);
+    i32 answer=(*dst)[1];
+    free(p);
+    free(dst);
+    await yield_now();
+    return answer;
+}
+async i32 main_job(){
+    scope {
+        auto job=spawn work();
+        await yield_now();
+        return await job;
+    }
+}
+""")
+    out, err = run(ZERO, "run", path, "--async", "main_job", "--print-result")
+    assert not err and out == b"42\n"
+    assert command([exe, "--eval", "main_job"], path.read_bytes()) == out
+
+    for code, text in [
+        ("E0500", BATCH.replace("view_mut(output", "view_mut(input")),
+        ("E0500", BATCH.replace("add_five, 3", "add_five, cast<usize>(output[0])")),
+        ("E0400", BATCH.replace("#pure ", "")),
+        ("E0400", BATCH.replace("#terminates", "")),
+        ("E0700", BATCH.replace("x + 5", "x + 6")),
+        ("E0500", TRY.replace("view_mut(output", "view_mut(input")),
+        ("E0400", TRY.replace("i32[4] output", "i64[4] output")),
+        ("E0400", TRY.replace("auto batch", "Result<usize,u32> batch")),
+        ("E0400", TRY.replace("parallel_try_map", "parallel_map")),
+        ("E0600", TRY.replace("i32 main", "#pure i32 main")),
+        ("E0700", TRY.replace("#requires(x < 1000)", "")),
+    ]:
+        expected = command([exe, "--check"], text.encode(), 1)
+        assert expected.startswith(code.encode() + b" at ["), expected
+        assert command([exe, "--interpret"], text.encode(), 1) == expected
+    return len(programs)+1
+
+
 def asynchronous(folder, exe):
     # Includes three independent FIFO-model replays of 512 different
     # delay, cancellation, input and join order combinations.
@@ -716,7 +802,7 @@ def check(folder, exe):
         actual = command([exe, "--interpret"], text.encode(), status)
         assert actual == (err if status else out), (name, actual, out, err)
         count += 1
-    count += ownership(folder, exe) + asynchronous(folder, exe)
+    count += ownership(folder, exe) + asynchronous(folder, exe) + maps(folder, exe)
     rejection(exe)
     loans(folder, exe)
     layouts(exe)

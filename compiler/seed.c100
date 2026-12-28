@@ -7782,6 +7782,8 @@ const i32 VM_TIME = 42;
 const i32 VM_CANCEL = 43;
 const i32 VM_CANCELLED = 44;
 const i32 VM_FINISH = 45;
+const i32 VM_MAP = 46;
+const i32 VM_STAGE = 47;
 // Guards encode the trap number above this base.
 const i32 VM_GUARD = 100;
 
@@ -7933,6 +7935,20 @@ void vmExpr(i32 t, i32 depth) {
         }
         if (indirect) { vmEmit(VM_INVOKE,width,t); }
         else { vmEmit(VM_CALL,-valueType(a),t); }
+        return;
+    }
+    if (op == BATCH) {
+        if (liveMode()) { reject(700,t); }
+        i32 output = io_get(NEXT,b);
+        i32 worker = io_get(NEXT,output);
+        vmExpr(b,depth+1);
+        vmExpr(output,depth+1);
+        vmExpr(io_get(NEXT,worker),depth+1);
+        // The worker is a checked, named function. Only this call
+        // and its result staging repeat for subsequent inputs.
+        vmEmit(VM_MAP,0,t);
+        vmEmit(VM_CALL,-valueType(worker),t);
+        vmEmit(VM_STAGE,0,t);
         return;
     }
     if (op == WAIT || op == SPAWN) {
@@ -9505,6 +9521,49 @@ Resume vmSchedule(i32 op, i32 arg, i32 t, i32 pc, i32 sp) {
     return Resume{pc:jobGet(next+JOB_PC),sp:sp};
 }
 
+// Map workers are pure and terminating, so a worker cannot start a
+// nested map. Run jobs in input order against the caller's remaining
+// depth and instruction budgets, as in the stage-zero interpreter.
+// Keep staged outputs private until every item has succeeded.
+const i32 VM_MAP_FIRST = 1430;
+const i32 VM_MAP_INDEX = 1431;
+
+i32 vmMapStart(i32 first, i32 t) {
+    Number width = vmGet(first+2);
+    i32 count = io_get(VM_LOW,first);
+    i32 src = io_get(VM_MID,first);
+    i32 dst = io_get(VM_MID,first+1);
+    if (width.negative || width.size == 0 || width.size > 16 ||
+        count < 0 || count > 65536 || io_get(VM_LOW,first+1) != count ||
+        (src < dst+count && dst < src+count)) { reject(-6,t); }
+    if (first+2+count >= VM_HEAP) { reject(-10,t); }
+    set(VM_FRAME,VM_MAP_FIRST,first);
+    return count;
+}
+
+// Both view descriptors stay below the private staging area. Each
+// scalar uses one cell, including floating values with NaN payloads.
+i32 vmMapItem(i32 index, i32 t) {
+    i32 first = io_get(VM_FRAME,VM_MAP_FIRST);
+    i32 arg = first+2+io_get(VM_LOW,first);
+    set(VM_FRAME,VM_MAP_INDEX,index);
+    vmTransfer(arg,io_get(VM_MID,first)+index,1,t);
+    return arg+1;
+}
+
+i32 vmMapEnd(i32 index, i32 t) {
+    i32 first = io_get(VM_FRAME,VM_MAP_FIRST);
+    i32 count = io_get(VM_LOW,first);
+    if (index == count && count != 0) {
+        vmTransfer(io_get(VM_MID,first+1),first+2,count,t);
+    }
+    if (valueType(t) == VOID) { return first; }
+    // Ok(count) or Err(first cancellation index), both usize.
+    vmPut(first,Number{negative:false,size:cast<u64>(index)});
+    vmPut(first+1,booleanNumber(index == count));
+    return first+2;
+}
+
 // The dispatch loop never recurses on the compiler's own stack. Each
 // call consumes its arguments and leaves only its result, if any.
 void vmExecute() {
@@ -9673,6 +9732,31 @@ void vmExecute() {
             auto next = vmSchedule(op,arg,t,pc,sp);
             pc = next.pc;
             sp = next.sp;
+            continue;
+        }
+        if (op == VM_MAP) {
+            if (vmMapStart(sp-3,t) == 0) {
+                sp = vmMapEnd(0,t);
+                pc = pc+2;
+            } else {
+                sp = vmMapItem(0,t);
+            }
+            continue;
+        }
+        if (op == VM_STAGE) {
+            i32 index = io_get(VM_FRAME,VM_MAP_INDEX);
+            i32 first = io_get(VM_FRAME,VM_MAP_FIRST);
+            i32 count = io_get(VM_LOW,first);
+            if (valueType(t) == VOID || io_get(VM_LOW,sp-1) != 0) {
+                vmCopy(first+2+index,first+2+count,1);
+                index = index+1;
+                if (index < count) {
+                    sp = vmMapItem(index,t);
+                    pc = pc-2;
+                    continue;
+                }
+            }
+            sp = vmMapEnd(index,t);
             continue;
         }
         if (op == VM_POST) { pc = io_get(VM_END,arg); continue; }
