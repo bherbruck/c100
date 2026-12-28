@@ -376,10 +376,8 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         cmd[10]="c";
         cmd[11]=host;
         if (o->c_object) {
-            cmd[12]="-x";
-            cmd[13]="none";
-            cmd[14]="-Xlinker";
-            cmd[15]=object;
+            cmd[12]="-Xlinker";
+            cmd[13]=object;
         }
     }
     if (o->shared) { cmd[6] = "-shared"; cmd[7] = "-fPIC"; }

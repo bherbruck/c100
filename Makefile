@@ -115,6 +115,7 @@ test: all
 	python3 tools/test_interop.py $(TEST_CC)
 	python3 tools/test_imports.py $(TEST_CC)
 	python3 tools/test_c_object.py $(TEST_CC)
+	python3 tools/test_callbacks.py $(TEST_CC)
 	python3 tools/test_service.py $(TEST_CC)
 	python3 tools/test_examples.py $(TEST_CC)
 	python3 tools/test_mcp.py $(TEST_CC)
@@ -163,6 +164,7 @@ test: all
 	python3 tools/test_float_live.py $(TEST_CC)
 	python3 tools/test_float_proofs.py $(TEST_CC)
 	python3 tools/test_float_madd.py $(TEST_CC)
+	python3 tools/test_float_dependencies.py $(TEST_CC)
 	python3 tools/test_float_snapshot.py $(TEST_CC)
 	python3 tools/test_float_runtime.py
 	$(CC) $(CFLAGS) $(WARN) -DC100_INTERPRETER tools/test_strict.c runtime/trap.c -lm -o build/test-strict
@@ -257,6 +259,7 @@ bootstrap: all
 	python3 tools/test_seed_float.py
 	python3 tools/test_seed_float_proofs.py
 	python3 tools/test_seed_imports.py
+	for stage in 1 2 3; do python3 tools/test_c_object.py build/stage$$stage || exit 1; done
 	python3 tools/test_seed_parallel_map.py
 	python3 tools/test_clock.py build/c100 --stages
 	python3 tools/test_tcp.py build/c100
