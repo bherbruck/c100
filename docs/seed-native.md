@@ -29,13 +29,21 @@ return. The ordinary semantic checker runs. The emitter preserves
 verifier still checks mandatory proof expressions.
 
 Direct compilation also handles nominal enums, thin function pointers,
-fixed arrays of integer, Boolean or enum elements, and borrowed scalar
-views. Arrays use flat 64-bit cells, checked indices and by-value
-copies. Shared and exclusive views keep the seed's loan rules and pass
-a data address and length. The supported views start at named arrays
-or views. Nested scalar records use separate caller storage for returned
-values. Arrays in record fields, closures, floats, tasks,
-parallel maps and C bindings remain outside this path.
+fixed arrays of integers, Booleans, enums or records, and borrowed scalar
+views. A record can contain inline arrays, including arrays of records
+with their own array fields. The checked layout assigns up to 256
+64-bit cells in declaration order. Indexing checks the element count
+before scaling the index by the element's cell count. Assignments
+check the whole destination before evaluating the value to store.
+Each by-value argument and result has independent storage, including
+when it comes from a field or a subscript.
+
+Shared and exclusive views keep the seed's loan rules and pass a data
+address and length. A scalar view can start at a named array, another
+view or a projected array field such as `view_mut(a.rows[i].x, 1, 3)`.
+The view borrows the original storage. See the [record tests](../tools/test_seed_record_native.py)
+for copies, nested bounds checks and loan conflicts. Closures, floats,
+tasks, parallel maps and C bindings remain outside this path.
 Unsupported constructs such as float array declarations produce a diagnostic
 before any backend process starts. A direct LLVM build never retries
 with C. Use `check` for the full seed language. A successful check alone

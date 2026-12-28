@@ -47,6 +47,64 @@ i32 main() {
 }
 """
 
+FIELDS = """module fields;
+enum Color { White, Black };
+struct Sheet { bool valid; Row[2] rows; u64 tail; };
+struct Row { Color[2] ink; i32[3] x; bool[2] flags; i8 id; };
+Row replace(Row a, Row b) {
+    a.x[2]=a.x[2]+1;
+    #check(b.x[2]==41);
+    return a;
+}
+i32[3] edit(i32[3] col) {
+    col[1]=col[1]+1;
+    return col;
+}
+Row[2] pair(Row r) { return [r,r]; }
+Sheet make(Row r) { return Sheet{valid:true,rows:pair(r),tail:18446744073709551615}; }
+i32 main() {
+    Row r=Row{ink:[Color.White,Color.Black],x:[20,40,41],flags:[true,false],id:-1};
+    Sheet a=make(r);
+    auto matrix=a.rows;
+    matrix[0].x[1]=0;
+    #check(a.rows[0].x[1]==40 && matrix[1].x[1]==40);
+    auto cp=a.rows[1];
+    cp.x[1]=3;
+    auto data=a.rows[0].x;
+    data[0]=11;
+    #check(a.rows[0].x[0]==20 && a.rows[1].x[1]==40);
+    a.rows[1]=replace(a.rows[0],a.rows[0]);
+    a.rows[1].x=edit(a.rows[0].x);
+    #check(a.rows[1].x[1]==41 && a.rows[0].x[1]==40 && a.rows[0].x[2]==41);
+    auto v=view_mut(a.rows[1].x,1,3);
+    v[1]=v[0]+1;
+    #check(view(a.rows[1].x,2,3)[0]==42);
+    #check(view(a.rows[0].x,3,3).len==0);
+    a.rows[1].flags=[false,true];
+    a.rows[1].ink[1]=Color.White;
+    #check(a.valid && a.tail==18446744073709551615 && a.rows[1].id==-1);
+    #check(a.rows[1].ink[1]==Color.White && a.rows[0].ink[1]==Color.Black);
+    #check(a.rows[1].flags[1] && !a.rows[0].flags[1] && a.rows[0].flags[0]);
+    #check(make(r).rows[1].x.len==3 && pair(r)[0].x[2]==41);
+    return a.rows[1].x[2];
+}
+"""
+
+FIELD_GUARDS = """module trap;
+struct Box { i32[2] cells; };
+struct Rows { Box[2] table; };
+Rows sample(bool pass) #requires(pass) {
+    Box b=Box{cells:[0,1]};
+    return Rows{table:[b,b]};
+}
+usize i(){ return 2; }
+usize boom(){ return 1/0; }
+i32 main(){
+    Rows r=sample(true);
+    BODY
+}
+"""
+
 LOOPS = """module loops;
 struct State { bool skip; i32 count; };
 State next(State current) {
@@ -110,6 +168,20 @@ i32 main(){{
 """
 
 
+def packet():
+    data = ",".join(map(str, range(255)))
+    return f"""module packet;
+struct Packet {{ u8[255] data; i8 tail; }};
+i32 main() {{
+    Packet block=Packet{{data:[{data}],tail:-1}};
+    #check(block.data[254]==254 && block.tail==-1);
+    block.data[254]=42;
+    #check(block.tail==-1);
+    return cast<i32>(block.data[254]);
+}}
+"""
+
+
 def deep(n):
     decl, init, field = "", "42", "value"
     for i in range(n):
@@ -122,8 +194,18 @@ def deep(n):
 
 def fixtures():
     yield "copy", COPY, 42
+    yield "fields", FIELDS, 42
+    for i, (body, code, span) in enumerate([
+        ("r.table[i()].cells[boom()]=1/0;return 0;", "T0006", "r.table[i()]"),
+        ("r.table[1].cells[i()]=1/0;return 0;", "T0006", "r.table[1].cells[i()]"),
+        ("return view(r.table[i()].cells,boom(),1)[0];", "T0006", "r.table[i()]"),
+        ("return view(r.table[0].cells,0,3)[0];", "T0006", "view(r.table[0].cells,0,3)"),
+        ("return cast<i32>(sample(false).table[0].cells.len);", "T0004", "#requires(pass)"),
+    ]):
+        yield f"field_guard{i}", FIELD_GUARDS.replace("BODY", body), (code, span)
     yield "widths", widths(), 42
     yield "wide", wide(), 42
+    yield "packet", packet(), 42
     yield "deep", deep(32), 42
     yield "loops", LOOPS, 50000
     for i, (body, code, span) in enumerate([
@@ -165,7 +247,11 @@ def reject(folder, env):
     blocked = dict(env, C100_LLC="/missing/llc", C100_LD="/missing/ld")
     for code, text in [
         ("E0700", "module unused;struct Unused{f32 x;};i32 main(){return 0;}"),
-        ("E0700", "module unused;struct Unused{i32[2] pair;};i32 main(){return 0;}"),
+        ("E0700", "module unused;type Op=fn(i32)->i32;struct Unused{Op[2] ops;};i32 main(){return 0;}"),
+        ("E0200", "module big;struct TooBig{u8[256] data;bool b;};i32 main(){return 0;}"),
+        ("E0400", FIELDS.replace("x:[20,40,41]", "x:[20,40]")),
+        ("E0400", FIELDS.replace("Sheet a=make(r)", "const Sheet a=make(r)")),
+        ("E0500", FIELDS.replace("v[1]=v[0]+1;", "a.tail=0;v[1]=v[0]+1;")),
         ("E0700", "module unused;type Op=fn(i32)->i32;struct Unused{Op x;};i32 main(){return 0;}"),
         ("E0200", wide("auto another=block;")),
         ("E0200", wide().replace("Row d;", "Row d;bool tail;")),
@@ -190,7 +276,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="record values ") as tmp:
         compare(Path(tmp), env)
         reject(Path(tmp), env)
-    print("Seed LLVM record copies, nested fields, bounded layouts, traps and unsupported fields passed")
+    print("Seed LLVM record copies, nested array fields, bounded layouts, traps and unsupported fields passed")
 
 
 if __name__ == "__main__":
