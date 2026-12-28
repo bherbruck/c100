@@ -18,6 +18,68 @@ TRANSPORT = (NETWORK / "transport.c100").read_bytes()
 FRAMES = (NETWORK / "frames.c100").read_bytes()
 BUNDLE = b"\0".join((APP, TRANSPORT, FRAMES))
 PACKETS = b"\0".join((UDP, TRANSPORT, FRAMES))
+DNS = (NETWORK / "dns.c100").read_bytes()
+RESOLVER = b"\0".join(((NETWORK / "resolver.c100").read_bytes(), TRANSPORT, DNS))
+
+# Independent wire fixtures. Reject every truncated prefix and mutations
+# to echoed fields, compression pointers, type, class and answer length.
+DNS_CHECKS = b"""module wire;
+import dns;
+i32 main() {
+    u8[9] host=[110,111,100,101,46,116,101,115,116];
+    u8[27] ask=[18,52,1,0,0,1,0,0,0,0,0,0,4,110,111,100,101,4,116,101,115,116,0,0,1,0,1];
+    u8[44] packet=[18,52,133,0,0,1,0,1,0,0,0,0,4,110,111,100,101,4,116,101,115,116,0,0,1,0,1,
+                   192,12,0,1,0,1,0,0,0,60,0,4,127,0,0,1,99];
+    auto ok=dns.answer(view(ask,0,27),view(packet,0,43));
+    #check(ok.error==0 && ok.address==2130706433 && ok.ttl==60);
+    usize i=0;
+    while (i<43) {
+        auto bad=dns.answer(view(ask,0,27),view(packet,0,i));
+        #check(bad.error==-74 && bad.address==0 && bad.ttl==0);
+        if (i<33 || i==37 || i==38) {
+            packet[i]=packet[i]+1;
+            auto changed=dns.answer(view(ask,0,27),view(packet,0,43));
+            #check(changed.error==-74);
+            packet[i]=packet[i]-1;
+        }
+        i=i+1;
+    }
+    auto extra=dns.answer(view(ask,0,27),view(packet,0,44));
+    #check(extra.error==-74);
+    packet[28]=27;
+    auto cycle=dns.answer(view(ask,0,27),view(packet,0,43));
+    #check(cycle.error==-74);
+    packet[0]=0;
+    #check(dns.respond(view(ask,0,27),view(host,0,9),2130706433,60,view_mut(packet,0,42))==0);
+    #check(packet[0]==0);
+    #check(dns.respond(view(ask,0,27),view(host,0,9),2130706433,60,view_mut(packet,0,44))==43);
+    #check(packet[43]==99);
+    ask[12]=192;
+    #check(dns.respond(view(ask,0,27),view(host,0,9),2130706433,60,view_mut(packet,0,44))==0);
+    i=0;
+    while (i<256) {
+        ask[12]=cast<u8>(i);
+        auto fuzz=dns.answer(view(ask,0,27),view(packet,0,43));
+        #check((i==4 && fuzz.error==0) || (i!=4 && fuzz.error==-74));
+        i=i+1;
+    }
+    ask[0]=0;
+    #check(dns.query(view(host,0,9),4660,view_mut(ask,0,26))==0 && ask[0]==0);
+    host[0]=45;
+    #check(dns.query(view(host,0,9),4660,view_mut(ask,0,27))==0);
+    host[0]=110;
+    host[3]=46;
+    #check(dns.query(view(host,0,9),4660,view_mut(ask,0,27))==0);
+    host[3]=101;
+    #check(dns.query(view(host,0,9),4660,view_mut(ask,0,27))==27);
+    i=0;
+    while (i<27) {
+        if (i!=2 && i!=7) { #check(ask[i]==packet[i]); }
+        i=i+1;
+    }
+    return 0;
+}
+""" + b"\0" + DNS
 
 
 def declarations(source):
@@ -243,14 +305,15 @@ def trace(folder, app):
     assert len(opened) == 5 and sorted(opened) == sorted(closed), (opened, closed)
 
 
-def trace_packets(folder, app):
+def trace_packets(folder, app, count):
     log = folder / "packets"
     run(shutil.which("strace"), "-qq", "-f", "-o", log, app)
     calls = log.read_text()
     assert calls.count("socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK") == 2
     assert calls.count("bind(") == 2 and calls.count('inet_addr("127.0.0.1")') >= 8
-    assert calls.count("sendto(") == 3 and calls.count("recvfrom(") == 3
-    assert calls.count("MSG_TRUNC") == 3 and calls.count("MSG_NOSIGNAL") == 3
+    assert calls.count("sendto(") == count and calls.count("recvfrom(") == count
+    assert calls.count("MSG_TRUNC") == count and calls.count("MSG_NOSIGNAL") == count
+    assert calls.count("execve(") == 1 and "open(" not in calls and "openat(" not in calls
     opened = re.findall(r"\b(?:socket|timerfd_create)\(.*\) += (\d+)$", calls, re.M)
     closed = re.findall(r"\bclose\((\d+)\) += 0$", calls, re.M)
     assert len(opened) == 3 and sorted(opened) == sorted(closed), (opened, closed)
@@ -264,13 +327,15 @@ def main():
     args = parser.parse_args()
     tools = tool_env()
     if args.zero:
-        for name in ("loopback.c100", "datagrams.c100"):
+        for name in ("loopback.c100", "datagrams.c100", "resolver.c100"):
             command([args.zero, "check", NETWORK / name, "--json"])
     refusals(args.stream)
     app = command([args.stream, MODE], BUNDLE)
     assert b"define internal i64 @c100_import_linux_listen" in app
     assert b"define i32 @main(" not in app and b"declare i64 @c100_import_" not in app
     packets = command([args.stream, MODE], PACKETS)
+    wire = command([args.stream, "--modules"], DNS_CHECKS)
+    resolver = command([args.stream, MODE], RESOLVER)
     datagrams = command([args.stream, MODE], DATAGRAMS)
     resources = command([args.stream, MODE], RESOURCES)
     bounds = command([args.stream, MODE], READ + b"i64 n=linux_read(1,view_mut(a,0,2)); return 0;}")
@@ -287,14 +352,18 @@ def main():
             run(build("scripted", scripted))
             run(build("resources", resources))
             run(build("messages", datagrams))
+            run(build("wire", wire))
+            dns = build("resolver", resolver)
+            run(dns)
             udp = build("udp", packets)
             run(udp)
             exe = build("loopback", app)
             exercise(folder, exe)
             if args.trace:
                 trace(folder, exe)
-                trace_packets(folder, udp)
-    print("Checked C100 TCP and UDP loopback, read-only grant, deadlines and cancellation at O0 and O2")
+                trace_packets(folder, udp, 3)
+                trace_packets(folder, dns, 4)
+    print("Checked C100 TCP and UDP loopback, DNS, read-only grant, deadlines and cancellation at O0 and O2")
 
 
 if __name__ == "__main__":
