@@ -130,6 +130,35 @@ i32 main(){return A()+B();}
 """.replace("A()",a+"()").replace("B()",b+"()")
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp)/"entry.c100"
+        # Constants disable simple-body caching. Check the complete module
+        # index handles bucket collisions and inner scopes independently.
+        mixed = base.replace("module edits;", "module edits; const i32 cap=1;")
+        mixed = mixed.replace("EXPR","x+cap")
+        source.write_text(mixed)
+        with subprocess.Popen([exe, "--live", source],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                              env={"PATH":""},text=True) as child:
+            def request(cmd):
+                print(cmd,file=child.stdin,flush=True)
+                return json.loads(child.stdout.readline())
+
+            try:
+                assert json.loads(child.stdout.readline())["ok"]
+                assert request("call main")["value"] == 42
+                assert request("call tick 2")["value"] == 3
+                source.write_text(mixed.replace("x+cap","x+bad"))
+                assert request("reload 1")["diagnostics"][0]["code"] == "E0301"
+                assert request("call tick 2")["value"] == 3
+                source.write_text(mixed.replace("cap=1","cap=2"))
+                assert request("reload 1")["error"] == "incompatible interface"
+                source.write_text(mixed.replace("x+cap","x+cap+1"))
+                info = request("reload 1")
+                assert info["ok"] and info["semantic_reused"] == 0,info
+                assert request("call tick 2")["value"] == 4
+                print("quit",file=child.stdin,flush=True)
+                assert child.wait(timeout=5)==0
+            finally:
+                if child.poll() is None:
+                    child.kill()
         source.write_text(base.replace("EXPR","x+1"))
         env = {"PATH":""}
         with subprocess.Popen([exe, "--live", source],stdin=subprocess.PIPE,stdout=subprocess.PIPE,

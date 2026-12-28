@@ -59,3 +59,5 @@ Lexing, declaration collection, interface comparison and copying still
 scale with the file. Each call and each reload forks a worker. These
 costs remain even for small edits. There is no native compilation in
 this benchmark.
+
+For edits to the full compiler, see [the compiler measurements](live-compiler.md).
