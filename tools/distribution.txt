@@ -235,6 +235,7 @@
 - docs/0.56.md
 - docs/0.57.md
 - docs/0.58.md
+- docs/0.59.md
 - docs/0.6.md
 - docs/0.7.md
 - docs/0.8.md
@@ -721,6 +722,7 @@
 - tools/test_seed_structs.py
 - tools/test_seed_tagged_ownership.py
 - tools/test_seed_tags.py
+- tools/test_seed_task_native.py
 - tools/test_seed_termination.py
 - tools/test_seed_transform.py
 - tools/test_seed_types.py
