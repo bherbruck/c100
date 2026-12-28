@@ -7742,7 +7742,7 @@ void vmEmit(i32 op, i32 arg, i32 t) {
 void vmBegin(i32 s, i32 k, i32 count) {
     if (k != VOID) { vmType(k,s); }
     // Keep the selected declaration outside the 512 two-word frames.
-    if (evaluating() && reg(MODULE_ID) == 1 && vmMatches(s)) { set(VM_FRAME,1024,s); }
+    if (evaluating() && reg(MODULE_ID) == 1 && io_get(VM_FRAME,1025) == 0 && vmMatches(s)) { set(VM_FRAME,1024,s); }
     set(VM_ADDR,s,vmHere());
     // Arguments are already contiguous, in source order. The '(' of
     // the signature records their total width for the call and return.
@@ -16348,6 +16348,8 @@ void compile() {
     save(ACCURACY_HEAD,0);
     set(PATH_BYTES, FILE_TYPES, reg(TYPE_COUNT));
     visitModules(Phase.Bodies);
+    // Specialized copies are private. A command can only address root declarations.
+    if (interpreting()) { set(VM_FRAME,1025,1); }
     instanceBodies();
     lambdaBodies();
     checkEffects();

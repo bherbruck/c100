@@ -317,6 +317,9 @@ i32 first(i32[1] a){return a[0];}
     params = ",".join(f"i32 a{i}" for i in range(64))
     many = f"module many; i32 last({params}){{return a63;}}".encode()
     assert command([exe, "--eval", "last", *map(str, range(64))], many) == b"63\n"
+    private = b"module e;T id<T>(T x){return x;} i32 main(){return id::<i32>(42);}"
+    assert command([exe,"--eval","main"], private) == b"42\n"
+    command([exe,"--eval","id","1"], private, 2)
 
 
 def generic_rejections(exe):
