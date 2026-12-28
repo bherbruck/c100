@@ -2783,9 +2783,11 @@ i32 floatCall(i32 t, i32 k) {
 bool batchName(i32 t) {
     i32 i = start(t);
     i32 end = finish(t);
-    return end-i == 12 && /* parallel_map */ triple(i,end) == 112097114 &&
-           triple(i+3,end) == 97108108 && triple(i+6,end) == 101108095 &&
-           triple(i+9,end) == 109097112;
+    if ((end-i != 12 && end-i != 16) || /* parallel_ */ triple(i,end) != 112097114 ||
+        triple(i+3,end) != 97108108 || triple(i+6,end) != 101108095) { return false; }
+    if (end-i == 12) { return /* map */ triple(i+9,end) == 109097112; }
+    return /* try_map */ triple(i+9,end) == 116114121 &&
+           triple(i+12,end) == 95109097 && triple(i+15,end) == 112000000;
 }
 
 #pure bool batchScalar(i32 k) { return numberType(k) || k == BOOL; }
@@ -2793,6 +2795,7 @@ bool batchName(i32 t) {
 // Acquire both complete loans in source order, before checking the
 // width expression. Neither view may be invalidated by a later argument.
 i32 parallelBatch(i32 t) {
+    bool cancellable = finish(t)-start(t) == 16;
     expect(40);
     i32 outer = reg(HELD);
     i32 count = 0;
@@ -2800,6 +2803,8 @@ i32 parallelBatch(i32 t) {
     while (peek() != 41) {
         i32 a = tree(1);
         count = count+1;
+        // An exclusive loan requires a writable binding. A mutable view
+        // held through const auto cannot be the output of either map.
         if (count <= 2 && sliceType(valueType(a))) { borrowArgument(a,0); }
         if (last == 0) { set(RIGHT,t,a); }
         else { set(NEXT,last,a); }
@@ -2822,10 +2827,17 @@ i32 parallelBatch(i32 t) {
     if (kind(worker) != ID || !directName(worker)) { reject(400,worker); }
     i32 s = -valueType(worker);
     if (kind(s) != ID || asyncDecl(s) || !terminating(s) || io_get(LINK,s-1)/4%2 == 0 ||
-        io_get(ARITY,s) != 1 || namedType(firstType(s)) != element(inType) ||
-        io_get(SYMBOL,s) != element(outType)) { reject(400,worker); }
+        io_get(ARITY,s) != 1 || namedType(firstType(s)) != element(inType)) { reject(400,worker); }
+    i32 workerResult = io_get(SYMBOL,s);
+    i32 ty = VOID;
+    if (cancellable) {
+        if (!tagged(workerResult) || errorType(workerResult) != 0) { reject(400,worker); }
+        workerResult = successType(workerResult);
+        ty = internTag(USIZE,USIZE,t);
+    }
+    if (workerResult != element(outType)) { reject(400,worker); }
     set(KIND,t,BATCH);
-    set(VALUE,t,VOID);
+    set(VALUE,t,ty);
     // alloc | external_write | block | spawn. A worker is checked
     // independently by the existing effect and termination passes.
     includeEffects(reg(CURRENT),23);
@@ -3269,16 +3281,24 @@ void contextField(i32 ty, i32 i, i32 buffer) {
     /* *)z[ */ chars(42041000); chars(122091000); num(i); put(93);
 }
 
+void batchPrefix(i32 t) {
+    if (valueType(t) != VOID) { /* C100_TRY_ */ chars(67049048); chars(48095084); chars(82089095); }
+    else { /* C100_MAP_ */ chars(67049048); chars(48095077); chars(65080095); }
+}
+
 // Like other callback adapters the actual thunk follows all generated
 // functions. The runtime owns the thread-local machine and ordered join.
 void batchJob(i32 t) {
     i32 input = io_get(RIGHT,t);
     i32 output = io_get(NEXT,input);
     i32 worker = io_get(NEXT,output);
-    /* C100_MAP_JOB( */ chars(67049048); chars(48095077); chars(65080095); chars(74079066); put(40);
+    batchPrefix(t);
+    /* JOB( */ chars(74079066); put(40);
     num(t); put(44); functionName(-valueType(worker)); put(44);
     typeName(element(valueType(input))); put(44);
-    typeName(element(valueType(output))); put(41); put(10);
+    typeName(element(valueType(output)));
+    if (valueType(t) != VOID) { put(44); typeName(io_get(SYMBOL,-valueType(worker))); }
+    put(41); put(10);
 }
 
 i32 emitBatch(i32 t) {
@@ -3288,13 +3308,22 @@ i32 emitBatch(i32 t) {
     i32 a = emit(input,valueType(input));
     i32 b = emit(output,valueType(output));
     i32 w = emit(width,USIZE);
-    /* C100_MAP_CALL( */ chars(67049048); chars(48095077); chars(65080095); chars(67065076); chars(76040000);
+    i32 v = 0;
+    if (valueType(t) != VOID) {
+        ensureSequence(valueType(t));
+        v = newTemp(valueType(t));
+        /* {0}; */ chars(123048125); line();
+    }
+    batchPrefix(t);
+    /* CALL( */ chars(67065076); chars(76040000);
     num(t); put(44); temp(a); put(44); temp(b); put(44);
     typeName(element(valueType(output))); put(44); temp(w);
-    put(44); position(start(t)); put(44); position(finish(t)); put(41); line();
+    put(44); position(start(t)); put(44); position(finish(t));
+    if (v != 0) { put(44); temp(v); }
+    put(41); line();
     set(OPERAND,t,reg(ADAPTERS));
     save(ADAPTERS,t);
-    return 0;
+    return v;
 }
 
 void adapters() {
@@ -7229,7 +7258,8 @@ i32 statement() {
             put(61); temp(v);
         } else {
             if (peek() == 59 && valueType(target) != VOID &&
-                (kind(target) == WAIT || kind(target) == READ_BYTE || handle(valueType(target)))) {
+                (kind(target) == WAIT || kind(target) == READ_BYTE ||
+                 kind(target) == BATCH || handle(valueType(target)))) {
                 fail(400, start(t), finish(at()));
             }
             permitWait(target);
@@ -7973,7 +8003,8 @@ bool totalFloatTree(i32 t, i32 param, i32 depth) {
     if (depth >= 48 || t == 0) { return false; }
     i32 k = kind(t);
     if (k == ID) { return io_get(LEFT,t) == param; }
-    if (floatLeaf(t) || k == TRUE || k == FALSE) { return true; }
+    if (floatLeaf(t) || k == TRUE || k == FALSE || k == NONE) { return true; }
+    if (k == SOME) { return totalFloatTree(io_get(RIGHT,t),param,depth+1); }
     i32 a = io_get(LEFT,t);
     i32 b = io_get(RIGHT,t);
     if (floatBuiltin(k)) {
@@ -7991,6 +8022,7 @@ bool totalFloatTree(i32 t, i32 param, i32 depth) {
 }
 
 bool floatLeafCandidate(i32 s, i32 ty, i32 count) {
+    if (tagged(ty) && errorType(ty) == 0) { ty = successType(ty); }
     if (!terminating(s) || count != 1 || kind(s) != ID || !batchScalar(ty)) { return false; }
     i32 arg = bindingType(typeEnd(firstType(s))+1);
     if (!batchScalar(arg) || (!floatType(arg) && !floatType(ty))) { return false; }

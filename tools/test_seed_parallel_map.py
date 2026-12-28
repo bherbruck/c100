@@ -10,6 +10,73 @@ ZERO, *SEEDS = STAGES
 BATCH = (ROOT / "examples/parallel/batch.c100").read_text()
 ORDERED = BATCH.replace("#requires(x <= 4294967290)",
                         "#requires(x != 1) #requires(x != 4) #requires(x <= 4294967290)")
+TRY = (ROOT / "examples/parallel/try_map.c100").read_text()
+TRY_CALL = "parallel_try_map(view(input, 0, 4), view_mut(output, 0, 4), normalize, 3)"
+# Each failed precondition yields a different source interval. A lower
+# cancellation index must suppress either failure, a later one cannot.
+TRY_ORDER = TRY.replace("#requires(x < 1000)",
+                        "#requires(x != 98) #requires(x != 99) #requires(x < 1000)")
+TRY_WORKER = """module worker;
+pub #pure #terminates Option<i8> signed_copy(i8 x){return Some(x);}
+"""
+TRY_WORDS = """module optional;
+import worker;
+#pure #terminates Option<bool> nonzero(u64 x){return Some(x!=0);}
+#pure #terminates Option<f32> raw(f32 x){return Some(x);}
+#pure #terminates Option<u64> bits(f64 x){return Some(f64_bits(x));}
+#pure #terminates Option<u8> filter(u8 x) #requires(x!=255) {
+    if(x==0){return None;}
+    return Some(x);
+}
+usize width(mut usize* n){*n=*n+1;return *n;}
+Result<usize,usize> collect(slice<u8> src,slice_mut<u8> dst,usize w){
+    usize n=parallel_try_map(src,dst,filter,w)?;
+    dst[0]=42;
+    return Ok(n);
+}
+i32 main(){
+    i8[3] input=[-128,0,127];
+    i8[4] copied=[1,1,1,1];
+    usize count=0;
+    auto batch=(parallel_try_map)(view(input,0,3),view_mut(copied,1,4),worker.signed_copy,width(&mut count));
+    match(batch){Ok(n)=>{#check(n==3 && count==1);}Err(i)=>{return 1;}}
+    #check(copied[0]==1 && copied[1]==-128 && copied[2]==0 && copied[3]==127);
+    f64[2] dbl=[0.0,-0.0];
+    u64[2] encoded=[7,7];
+    match(parallel_try_map(view(dbl,0,2),view_mut(encoded,0,2),bits,16)){
+        Ok(n)=>{#check(n==2 && encoded[0]==0 && encoded[1]==9223372036854775808);}
+        Err(i)=>{return 2;}
+    }
+    bool[2] flags=[true,false];
+    match(parallel_try_map(view(encoded,0,2),view_mut(flags,0,2),nonzero,2)){
+        Ok(n)=>{#check(n==2 && !flags[0] && flags[1]);}
+        Err(i)=>{return 3;}
+    }
+    f32[2] words=[-0.0,f32_from_bits(2143289357)];
+    f32[2] updated=[0,0];
+    match(parallel_try_map(view(words,0,2),view_mut(updated,0,2),raw,1)){
+        Ok(n)=>{#check(n==2 && f32_bits(updated[0])==2147483648 && f32_bits(updated[1])==2143289357);}
+        Err(i)=>{return 4;}
+    }
+    u8[4] data=[255,3,0,255];
+    u8[3] dst=[1,2,3];
+    match(collect(view(data,1,4),view_mut(dst,0,3),16)){
+        Err(i)=>{#check(i==1 && dst[0]==1 && dst[1]==2 && dst[2]==3);}
+        Ok(n)=>{return 5;}
+    }
+    data[2]=4;
+    data[3]=5;
+    match(collect(view(data,1,4),view_mut(dst,0,3),2)){
+        Err(i)=>{return 6;}
+        Ok(n)=>{#check(n==3 && dst[0]==42 && dst[1]==4 && dst[2]==5);}
+    }
+    match(parallel_try_map(view(data,0,0),view_mut(dst,0,0),filter,1)){
+        Err(i)=>{return 7;}
+        Ok(n)=>{#check(n==0 && dst[0]==42);}
+    }
+    return 0;
+}
+"""
 SCALARS = """module words;
 #pure #terminates bool is_finite(f64 x){return finite(x);}
 #pure #terminates u32 bits(f32 x){return f32_bits(x);}
@@ -111,15 +178,51 @@ def invalid(src, out):
     # No async suspension may occur while the mapped views are held.
     reject(BATCH.replace("i32 main", "async usize width(){return 2;}async i32 go")
            .replace("add_five, 3", "add_five, await width()") + "i32 main(){return 0;}")
-    src.write_text(BATCH)
-    for cc in SEEDS:
-        run(cc, "build", src, "--host", "bootstrap/host.c", "-o", out, env=NO_TOOLS, status=1)
-        assert out.read_bytes() == b"prior"
+    # A mutable view bound to a const name is read-only in both modes.
+    reject(BATCH.replace("parallel_map(", "const auto dst=view_mut(output,0,5); parallel_map(")
+           .replace("view_mut(output, 0, 5)", "dst"), "E0500")
+    reject(TRY.replace("auto batch", "const auto dst=view_mut(output,0,4);auto batch")
+           .replace("view_mut(output, 0, 4)", "dst", 1), "E0500")
+    for old, new, code in [
+        ("view_mut(output", "view_mut(input", "E0500"),
+        ("view_mut(output", "view(output", "E0500"),
+        ("normalize, 3", "normalize, cast<usize>(output[0])", "E0500"),
+        ("normalize, 3", "normalize, true", "E0400"),
+        ("normalize, 3", "normalize", "E0400"),
+        ("#pure ", "", "E0400"), ("#terminates", "", "E0400"),
+        ("i32[4] output", "i64[4] output", "E0400"),
+        ("i32[4] input", "i16[4] input", "E0400"),
+        ("parallel_try_map", "parallel_map", "E0400"),
+    ]:
+        assert old in TRY
+        reject(TRY.replace(old, new), code)
+    for worker in ["i32 normalize(i32 x){return x;}",
+                   "Result<i32,i32> normalize(i32 x){return Ok(x);}",
+                   "Option<Option<i32>> normalize(i32 x){return Some(Some(x));}"]:
+        reject("module bad; #pure #terminates " + worker + " i32 main()" + TRY.split("i32 main()")[1],
+               "E0400")
+    reject(TRY.replace("auto batch", "auto fnvalue=normalize;auto batch")
+           .replace("normalize, 3", "fnvalue, 3"), "E0400")
+    reject(TRY.replace("auto batch", "Result<usize,u32> batch"), "E0400")
+    reject(TRY.split("auto batch")[0]+TRY_CALL+";return 0;}", "E0400")
+    reject(TRY.replace("#requires(x < 1000)", ""), "E0700")
+    reject(TRY.replace("i32 main", "#terminates i32 main"), "E0700")
+    reject(TRY.replace("i32 main", "async usize width(){return 2;}async i32 go")
+           .replace("normalize, 3", "normalize, await width()") + "i32 main(){return 0;}")
+    for flags in ["#pure", "#noalloc", "#noblock", "#effects(alloc,external,block)"]:
+        reject(TRY.replace("i32 main", flags+" i32 main"), "E0600")
+    for ty, expr in [("i32", "cast<i32>(x)"), ("u64", "f64_bits(x)+1")]:
+        reject(f"module trap; #pure #terminates Option<{ty}> f(f64 x)"
+               f"{{return Some({expr});}}i32 main(){{return 0;}}", "E0700")
+    for program in (BATCH, TRY):
+        src.write_text(program)
+        for cc in SEEDS:
+            run(cc, "build", src, "--host", "bootstrap/host.c", "-o", out, env=NO_TOOLS, status=1)
+            assert out.read_bytes() == b"prior"
 
 
 def installed(src, out):
     # No driver, source checkout, symlinks or compiler bridge required.
-    src.write_text(BATCH)
     root = out.parent / 'isolated "map" install'
     files = ["build/stage3", "build/shared.o", "compiler/seed_rt.h", "runtime/map.h",
              "runtime/runtime.h", "runtime/codes.h", "runtime/map.c"]
@@ -128,8 +231,10 @@ def installed(src, out):
         dest.parent.mkdir(exist_ok=True, parents=True)
         shutil.copy2(ROOT / file, dest)
     cc = root / files[0]
-    run(cc, "build", src, "-o", out)
-    run(out, env=NO_TOOLS)
+    for program in (BATCH, TRY):
+        src.write_text(program)
+        run(cc, "build", src, "-o", out)
+        run(out, env=NO_TOOLS)
     for file in files[1:]:
         alias = root / "alias"
         os.link(root / file, alias)
@@ -155,9 +260,25 @@ def main():
         execute(src, out, BATCH.replace("0, 5)", "0, 0)").split("#check")[0]+"return 0;}")
         execute(src, out, "module shadow;void parallel_map(i32 x){#check(x==7);}"
                 "i32 main(){parallel_map(7);return 0;}")
+        execute(src, out, TRY)
+        (src.parent / "worker.c100").write_text(TRY_WORKER)
+        execute(src, out, TRY_WORDS)
+        # No publication even if later workers trap before the earlier None.
+        cancel = TRY_ORDER.replace("[2, -1, 0, -2]", "[2, -1, 0, 99]")
+        execute(src, out, cancel)
+        execute(src, out, cancel.replace("normalize, 3", "normalize, 1"))
+        ordered = TRY_ORDER.replace("[2, -1, 0, -2]", "[2, 99, -1, 98]")
+        execute(src, out, ordered, b"T0004")
+        execute(src, out, ordered.replace("[2, 99, -1, 98]", "[2, 98, 99, -1]")
+                .replace("i32 main()", "async i32 go()"), b"T0004", "go")
+        execute(src, out, TRY.replace("normalize, 3", "normalize, 0")
+                .replace("0, 4)", "0, 0)"), b"T0006")
+        execute(src, out, TRY.replace("view_mut(output, 0", "view_mut(output, 1"), b"T0006")
+        execute(src, out, "module shadow;i32 parallel_try_map(i32 x){return x;}"
+                "i32 main(){return parallel_try_map(0);}")
         invalid(src, out)
         installed(src, out)
-    print("Seed parallel_map loans, workers, ordered traps and installed runtime passed")
+    print("Seed parallel_map and parallel_try_map loans, workers, ordered traps and installed runtime passed")
 
 
 if __name__ == "__main__":
