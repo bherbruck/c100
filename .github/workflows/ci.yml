@@ -26,6 +26,8 @@ jobs:
           test -n "$lib"
           python3 tools/test_llvm.py build/c100 "$lib"
           python3 tools/test_extend.py build/c100 "$lib"
+          python3 tools/test_bench.py build/c100 "$lib"
+          python3 bench/extensions.py --samples 35 --warmup 0 --llvm-lib "$lib"
           ASAN_OPTIONS=detect_leaks=1 python3 tools/test_llvm.py build/c100-sanitize "$lib"
       - name: Check real compiler diagnostics and recovery
         run: |
@@ -124,6 +126,10 @@ jobs:
           build/stage3 check std/json.c100 --json
           build/stage3 check std/ws.c100 --json
           build/stage3 check std/compress.c100 --json
+          build/stage3 check examples/gunzip.c100 --json
+          build/stage3 build examples/count.c100 --opt 2 -o build/seed-count
+          build/seed-count
+          build/c100 bench compiler/seed.c100 --native --replace '48 <= c' '49 <= c' --samples 3 --warmup 1 --call digit 48
           build/c100 prove std/core.c100 --certify select_u32 -o build/pick.cert --strict --json
           build/c100 replay-proof std/core.c100 select_u32 build/pick.cert --json
           build/c100 bench compiler/seed.c100 --replace 'i32 digit(i32 c) {' 'i32 digit_alias(i32 c) {return digit(c);} i32 digit(i32 c) {' --samples 4 --warmup 0 --call digit 48

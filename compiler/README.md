@@ -51,7 +51,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<T>(x)` between any two supported integer types. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
 - Checked `#pure`, `#noalloc`, `#noblock` and `#effects(...)` promises on functions, including mutually recursive functions.
-- Executable `#requires` and `#ensures` clauses on functions and `#invariant` predicates on loops. A restricted verifier checks `#terminates` functions and unsigned loop variants. Use stage 0 for general proof reports.
+- Executable `#requires` and `#ensures` clauses on functions and `#invariant` predicates on loops. A restricted verifier checks `#terminates` functions, unsigned loop variants and [local `#prove` statements](../docs/seed-assert.md). Use stage 0 for general proof reports.
 - Arithmetic and ordering on matching integers, equality on matching scalars, and boolean logic with short-circuit evaluation. A typed arithmetic peer or the enclosing declaration, argument or return type selects literal width. Unconstrained integers default to `i32`.
 - The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including ownership, live edits and general loop proofs.
 
@@ -597,7 +597,8 @@ of ordered bounds. Runtime checks stay in the executable.
 
 In loop-free code the verifier tracks upper bounds through immutable
 unsigned locals, constant division and remainder, widening and bounded
-narrowing casts, addition and multiplication. It checks guards on
+narrowing casts, addition and multiplication. A guarded unsigned count
+can fit a signed result, as in the [gunzip transform](../docs/seed-transform.md). It checks guards on
 byte-slice reads and writes. For example, after checking `offset <= bytes.len`
 and `bytes.len - offset >= 2`, it allows access to `bytes[offset + 1]`
 and the end cursor `offset + 2`. The cursor can equal the length.

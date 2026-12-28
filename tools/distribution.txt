@@ -6,6 +6,7 @@
 - bench/cache.py
 - bench/certificate-results.md
 - bench/certificate.py
+- bench/compaction.md
 - bench/diagnostics-results.md
 - bench/diagnostics.py
 - bench/editor-comparison.md
@@ -118,6 +119,7 @@
 - docs/0.20.md
 - docs/0.21.md
 - docs/0.22.md
+- docs/0.23.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -160,8 +162,10 @@
 - docs/rebuild.md
 - docs/roadmap.md
 - docs/rounding.md
+- docs/seed-assert.md
 - docs/seed-compress.md
 - docs/seed-json.md
+- docs/seed-transform.md
 - docs/seed-ws.md
 - docs/semantics.md
 - docs/stream.md
@@ -369,6 +373,7 @@
 - tools/test_rounding.py
 - tools/test_schedule.py
 - tools/test_seed_arrays.py
+- tools/test_seed_assert.py
 - tools/test_seed_base64.py
 - tools/test_seed_binary.py
 - tools/test_seed_callbacks.py
@@ -394,6 +399,7 @@
 - tools/test_seed_structs.py
 - tools/test_seed_tags.py
 - tools/test_seed_termination.py
+- tools/test_seed_transform.py
 - tools/test_seed_types.py
 - tools/test_seed_unicode.py
 - tools/test_seed_url.py
