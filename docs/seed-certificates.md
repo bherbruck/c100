@@ -1,7 +1,7 @@
 # Integer and numerical certificates with the standalone compiler
 
 The Linux x86-64 stream compiler can issue and replay five integer
-rules and three numerical rules using only its own executable. It accepts the same `C100-CERT 1`
+rules and four numerical rules using only its own executable. It accepts the same `C100-CERT 1`
 artifact bytes as stage zero. Run from the direct package directory.
 
 ```sh
@@ -69,6 +69,7 @@ bin/c100-ir --certify least <tests/replay/scalars.c100 >build/least.cert
 | [`ieee-product-v1`](float-proofs.md) | A product of finite operands with magnitudes at most 1,000 is finite and within the claimed absolute error. | 2 |
 | [`ieee-fma-v1`](multiply-add-proofs.md) | A fused multiply-add has one rounding at the sum. | 3 |
 | [`ieee-mul-add-v1`](multiply-add-proofs.md) | A separate multiplication and addition have two roundings. | 3 |
+| [`ieee-product-add-v1`](numerical-dependencies.md) | The caller satisfies a local product helper’s preconditions and both roundings meet the claimed bound. | 2 helper + 4 caller |
 
 Use the exact clauses from the [product](../examples/numerical/accuracy.c100)
 or [multiply-add](../examples/numerical/multiply_add.c100) examples.
@@ -98,6 +99,18 @@ retains the exact numerator and denominator as decimal strings. A
 change to either field requires matching evidence even if the ratio
 is mathematically unchanged. A helper call requires separate dependency
 evidence and cannot use a direct two-rounding certificate.
+
+For the dependency rule, use `return product(x, y) + z;` and put the
+[product declaration](../examples/numerical/accuracy.c100) in the same
+module as the [caller](../examples/numerical/product_add.c100). Remove
+the import and qualifier. The helper can follow the caller in the file.
+The certificate binds both function names, signatures, modifiers,
+declared and inferred effects, and exact error fractions. Replay checks
+the two product rows before the caller’s three numerical rows and one
+argument-binding row. It uses the verified operation on the caller’s
+possibly narrower input range. A change to the call target or the
+helper’s claim invalidates the old evidence. Imported helpers still
+require the stage-zero driver.
 
 ## Reading a refusal
 
