@@ -87,6 +87,8 @@ Both plaintext and TLS programs include five checked functions from
 [the C100 runtime source](../tools/pack-ir.c100). The
 [rebuild check](seed-parallel-map.md#checked-scheduling-policy)
 compares these functions with the embedded LLVM on each release.
+TLS builds add two [session policies](seed-tls.md#checked-operation-state)
+for validating requests and committing provider results.
 
 | Function | Generated symbol | Decision |
 | --- | --- | --- |

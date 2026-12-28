@@ -331,6 +331,8 @@ The `//+slot` and `//+wait` blocks implement the
 [loopback resource table and waits](seed-platform.md#ownership-and-waiting).
 The `//+live`, `//+mark` and `//+span` blocks implement the
 [native live heap](seed-live-native.md#heap-ownership).
+The `//+prep` and `//+done` blocks implement the
+[TLS request and completion checks](seed-tls.md#checked-operation-state).
 Only programs using the corresponding runtime receive each block.
 The packer renames their definitions to avoid collisions with application symbols. Their
 bodies, including contracts, overflow checks and stack restoration,
@@ -339,7 +341,7 @@ transformer and assumes compiler-generated input. It cannot verify
 arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all thirty-one runtime
+The two-input verification additionally checks all thirty-three runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run

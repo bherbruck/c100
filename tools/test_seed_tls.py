@@ -50,6 +50,43 @@ PENDING = b"""
     return true;
 """
 
+# A wait cancellation and an invalid size must leave the original
+# pending read intact. Commit only the received prefix. Then consume
+# the authenticated close alert and finish both shutdown operations.
+PREFIX = b"""
+    auto budget=net.deadline_with(linux_clock,2000,0);
+    #check(both(linux_handshake,client,server,budget));
+    u8[3] data=[71,72,73];
+    #check(linux_pull(server,view_mut(data,0,3))==-11);
+    i64 timer=linux_timer(5);
+    #check(timer>0 && linux_wait(server,timer,0,2000)==-125);
+    #check(linux_close(timer)==0);
+    #check(linux_pull(server,view_mut(data,0,0))==-22);
+    #check(linux_pull(server,view_mut(data,0,3))==-11 && data[0]==71);
+    u8[1] reply=[42];
+    #check(send(client,view(reply,0,1),budget));
+    i64 n=linux_pull(server,view_mut(data,0,3));
+    while (pending(n)) {
+        #check(net.ready_with(linux_clock,linux_wait,server,budget,want_direction(n))==0);
+        n=linux_pull(server,view_mut(data,0,3));
+    }
+    #check(n==1 && data[0]==42 && data[1]==72 && data[2]==73);
+    i64 bye=linux_finish(client);
+    while (bye==-115) {
+        #check(net.ready_with(linux_clock,linux_wait,client,budget,1)==0);
+        bye=linux_finish(client);
+    }
+    #check(bye==-11);
+    n=linux_pull(server,view_mut(data,0,3));
+    while (pending(n)) {
+        #check(net.ready_with(linux_clock,linux_wait,server,budget,want_direction(n))==0);
+        n=linux_pull(server,view_mut(data,0,3));
+    }
+    #check(n==0 && data[0]==42 && data[1]==72 && data[2]==73);
+    #check(both(linux_finish,client,server,budget));
+    return linux_pull(server,view_mut(data,0,3))==-71;
+"""
+
 # An unclean peer close must not turn into authenticated EOF.
 TRUNCATED = b"""
     auto budget=net.deadline_with(linux_clock,2000,0);
@@ -254,7 +291,7 @@ def main():
     rejection(args.stream)
     tools = tool_env()
     cases = {"secure": APP, "stalled": variant(STALLED), "pending": variant(PENDING),
-             "truncated": variant(TRUNCATED), "trap": variant(b" #check(false); return false;")}
+             "prefix": variant(PREFIX), "truncated": variant(TRUNCATED), "trap": variant(b" #check(false); return false;")}
     cases["secure6"] = APP.replace(b"linux_listen(", b"linux_listen6(")
     modules = {name: project(args.stream, MODE+"-project", source) for name, source in cases.items()}
     with tempfile.TemporaryDirectory(prefix="C100 TLS ") as name:
@@ -266,6 +303,7 @@ def main():
             apps = {name: build(folder, name, ir, level, tools) for name, ir in modules.items()}
             app = apps["secure"]
             run(app, trace=args.trace)
+            run(apps["prefix"], trace=args.trace)
             run(apps["secure6"], trace=args.trace)
             run(apps["secure6"], ("--tls", "other.pem", "local.pem", "leaf.key"), 1, trace=args.trace)
             run(apps["secure6"], ("--tls", "root.pem", "wrong.pem", "leaf.key"), 1)

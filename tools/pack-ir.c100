@@ -615,6 +615,64 @@ usize liveOwnerBounds(slice_mut<usize> bounds,usize first,usize width,bool dropp
     return first;
 }
 
+// Only the private adapter supplies the opaque slot and data handles.
+// The staging operation either copies a new write or compares a retry.
+// Publication copies exactly the granted read prefix, then changes state.
+type TlsStage = fn(usize slot,usize data,usize count,bool retry)->bool;
+type TlsPublish = fn(usize slot,usize data,i32 state,usize prefix)->void;
+
+// States -1 open, 0 handshake, 1 read, 2 write, 3 shutdown, 4 terminal.
+// Bad ordering is fatal even for an empty request. An invalid size alone
+// leaves the pending operation and its original bytes intact.
+isize tlsRequest(usize slot,usize data,i32 previous,i32 op,usize count,usize original,
+                 TlsStage stage,TlsPublish publish) {
+    if (op<0 || op>3 || (previous!=op && !(previous==-1 && op!=0))) {
+        publish(slot,data,4,0);
+        return -71;
+    }
+    if (op==1 || op==2) {
+        if (count==0 || count>16384) { return -22; }
+        bool retry=previous==op;
+        if ((retry && count!=original) || (op==2 && !stage(slot,data,count,retry))) {
+            publish(slot,data,4,0);
+            return -71;
+        }
+    }
+    return 0;
+}
+
+// The provider supplies its raw return code. On handshake success the
+// detail is the verification result, never an SSL_get_error selector.
+// On failure 2 and 3 request readiness, 6 is authenticated close_notify.
+isize tlsOutcome(usize slot,usize data,i32 op,usize count,i32 rc,isize detail,
+                 TlsPublish publish) {
+    i32 next=4;
+    isize status=-71;
+    usize prefix=0;
+    if (op==0 && rc==1) {
+        if (detail==0) { next=-1; status=0; }
+    }
+    if (op==3 && rc>=0) {
+        if (rc==1) { status=0; }
+        if (rc==0) { next=3; status=-11; }
+    }
+    if ((op==1 || op==2) && rc>0) {
+        usize n=cast<usize>(rc);
+        if (n<=count && count<=16384) {
+            next=-1;
+            status=cast<isize>(n);
+            if (op==1) { prefix=n; }
+        }
+    }
+    if (rc<=0 && op>=0 && op<=3 && !(op==3 && rc==0)) {
+        if (detail==2) { next=op; status=-11; }
+        if (detail==3) { next=op; status=-115; }
+        if (detail==6 && op==1) { next=3; status=0; }
+    }
+    publish(slot,data,next,prefix);
+    return status;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -726,12 +784,12 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the thirty-one leading scalar policy functions
+// checked --compiler output. Only the thirty-three leading scalar policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
 // @socks15, @cells16, @reaps17, @gates18, @stops19, @works20..21, @doors22
-// @slots23..25, @waits26..27 and @buddy28..30.
+// @slots23..25, @waits26..27, @buddy28..30 and @steps31..32.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -788,6 +846,8 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+live\n */ 749135108185468719)) { return 16; }
     if (bytesAt(p+4,/* //+mark\n */ 750819525656260399)) { return 17; }
     if (bytesAt(p+4,/* //+span\n */ 751645323413892911)) { return 18; }
+    if (bytesAt(p+4,/* //+prep\n */ 752212679953428271)) { return 19; }
+    if (bytesAt(p+4,/* //+done\n */ 749126337728032559)) { return 20; }
     return 0;
 }
 
@@ -822,6 +882,8 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==16) { first=28; limit=29; prefix=521375348066; }
     if (policy==17) { first=29; limit=30; prefix=521375348066; }
     if (policy==18) { first=30; limit=31; prefix=521375348066; }
+    if (policy==19) { first=31; limit=32; prefix=495806936179; }
+    if (policy==20) { first=32; limit=33; prefix=495806936179; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -908,7 +970,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[18] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[20] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -975,7 +1037,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=18)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=20)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

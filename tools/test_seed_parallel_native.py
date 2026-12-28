@@ -720,7 +720,47 @@ void resourcePolicy(){
     #check(waitResource(9,0,0,3,queryFd,observePair)==-4);
     #check(waitResource(9,0,0,4,queryFd,observePair)==0);
 }
+// The fake handles encode the expected next state plus one and the
+// exact number of bytes allowed to reach the read destination.
+void nextTls(usize slot,usize data,i32 state,usize prefix){
+    #check(cast<usize>(state+1)==slot && prefix==data);
+}
+void noTls(usize slot,usize data,i32 state,usize prefix){#check(false);}
+bool noStage(usize slot,usize data,usize count,bool retry){#check(false);return false;}
+bool writeStage(usize slot,usize data,usize count,bool retry){
+    #check(retry==(slot!=1) && data==0 && count==16384);
+    return slot!=5;
+}
+void tlsPolicy(){
+    #check(tlsRequest(1,0,0,0,0,0,noStage,noTls)==0);
+    #check(tlsRequest(5,0,0,2,0,0,noStage,nextTls)==-71);
+    #check(tlsRequest(5,0,4,3,0,0,noStage,nextTls)==-71);
+    #check(tlsRequest(5,0,-1,0,0,0,noStage,nextTls)==-71);
+    #check(tlsRequest(1,0,-1,2,16384,0,writeStage,noTls)==0);
+    #check(tlsRequest(2,0,2,2,16384,16384,writeStage,noTls)==0);
+    #check(tlsRequest(5,0,2,2,16384,16384,writeStage,nextTls)==-71);
+    #check(tlsRequest(5,0,2,2,16383,16384,noStage,nextTls)==-71);
+    #check(tlsRequest(5,0,1,2,16384,16384,noStage,nextTls)==-71);
+    #check(tlsRequest(1,0,1,1,0,2,noStage,noTls)==-22);
+    #check(tlsRequest(1,0,-1,2,16385,0,noStage,noTls)==-22);
+    #check(tlsRequest(1,0,-1,2,18446744073709551615,0,noStage,noTls)==-22);
+    #check(tlsOutcome(0,0,0,0,1,0,nextTls)==0);
+    #check(tlsOutcome(5,0,0,0,1,2,nextTls)==-71);
+    #check(tlsOutcome(5,0,0,0,1,3,nextTls)==-71);
+    #check(tlsOutcome(1,0,0,0,-1,2,nextTls)==-11);
+    #check(tlsOutcome(2,0,1,2,-1,3,nextTls)==-115);
+    #check(tlsOutcome(3,0,2,2,-1,2,nextTls)==-11);
+    #check(tlsOutcome(0,1,1,2,1,0,nextTls)==1);
+    #check(tlsOutcome(0,0,2,2,1,0,nextTls)==1);
+    #check(tlsOutcome(5,0,1,2,3,0,nextTls)==-71);
+    #check(tlsOutcome(5,0,1,2,0,5,nextTls)==-71);
+    #check(tlsOutcome(5,0,2,2,0,6,nextTls)==-71);
+    #check(tlsOutcome(4,0,1,2,0,6,nextTls)==0);
+    #check(tlsOutcome(4,0,3,0,0,0,nextTls)==-11);
+    #check(tlsOutcome(5,0,3,0,1,0,nextTls)==0);
+}
 i32 main(){
+    tlsPolicy();
     resourcePolicy();
     queues();
     readerPolicy();
@@ -758,6 +798,8 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("tls-retry", POLICY_CASE.replace("16384,16384,writeStage,nextTls", "16384,16384,noStage,nextTls")),
+        ("tls-prefix", POLICY_CASE.replace("tlsOutcome(0,1,1,2,1,0", "tlsOutcome(0,0,1,2,1,0")),
         ("claim-limit", POLICY_CASE.replace("65536,65536,fakeClaim", "65537,65536,fakeClaim")),
         ("cancel-publish", POLICY_CASE.replace("cancelLast,didCancel", "cancelLast,none")),
         ("reader-close", POLICY_CASE.replace("closeGood,gateError", "writerOnly,gateError")),
@@ -792,7 +834,7 @@ def checked_policy(folder, stream, tools):
 
     # Regeneration is C100-only. Compare the exact checked module with
     # the functions embedded in the standalone emitter. The sole edit
-    # to these functions is namespacing the thirty-one definition symbols.
+    # to these functions is namespacing the thirty-three definition symbols.
     seed = (ROOT / "compiler/seed.c100").read_bytes()
     pack_ir = command([stream, "--compiler"], source)
     _, pack = compile_module(folder, "pack", pack_ir, 0, tools)
@@ -806,7 +848,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 31
+    assert len(definitions) >= 33
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks"}
     modules = [(emitted, {"queue", "reaps", "stops", "works"}),
@@ -819,6 +861,7 @@ def checked_policy(folder, stream, tools):
                     b"module ffi;#extern_c void use(slice<u8> data);i32 main(){return 0;}")
     net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
     modules.append((command([stream, "--linux-loopback"], net), {"slots", "waits", "files", "views"}))
+    modules.append((command([stream, "--linux-loopback-tls"], net), {"slots", "waits", "views", "steps"}))
     modules.append((views, {"views", "cells"}))
     owner = b"module heap;i32 main(){auto p=alloc(42);free(p);return 0;}"
     modules.append((command([stream, "--print-result"], owner), {"cells"}))
@@ -826,13 +869,15 @@ def checked_policy(folder, stream, tools):
     modules.append((command([stream, "--print-result"], arena), set()))
     prefixes = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4
                 + ["reads"] * 2 + ["files", "socks", "cells", "reaps", "gates", "stops"]
-                + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3)
+                + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
+                + ["steps"] * 2)
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         for module, role in modules:
             assert module.count(expected) == (prefix in role), (prefix, i, role)
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
-              b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span")
+              b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
+              b"prep", b"done")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -846,7 +891,7 @@ def checked_policy(folder, stream, tools):
     for broken in (pair, b"PKX1"+pair, b"PKC1", b"PKE1"+pair[:-1], b"PKC1"+pair[:-5],
                    b"PKC1"+compact[:-1]+b"\0"+pack_ir+b"\0END1",
                    b"PKC1"+compact+b"\0"+pack_ir[:-1]+b"\0END1",
-                   b"PKC1"+pair+b"x", b"PKC1"+compact+b"\0"+pack_ir[:pack_ir.index(definitions[30])]+b"\0END1",
+                   b"PKC1"+pair+b"x", b"PKC1"+compact+b"\0"+pack_ir[:pack_ir.index(definitions[32])]+b"\0END1",
                    b"PKE1"+pair.replace(b"END1", b"STOP"), b"PKE1"+pair+b"\0END1",
                    b"PKC1"+b"x"*4194305+pair, b"PKC1"+b"x"*8388605):
         assert command([pack, "--archive"], broken, 2) == b""
@@ -855,11 +900,12 @@ def checked_policy(folder, stream, tools):
                        (17, b"2147483647"), (18, b"16"), (19, b"512"), (20, b"65536"),
                        (21, b"65536"), (22, b"512"), (23, b"16"), (24, b"9223372036854775807"),
                        (25, b"9223372036854775807"), (26, b"60000"), (27, b"16"),
-                       (28, b"65536"), (29, b"32768"), (30, b"294912")):
+                       (28, b"65536"), (29, b"32768"), (30, b"294912"), (31, b"16384"),
+                       (32, b"16384")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i==30:
+        if i==32:
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):

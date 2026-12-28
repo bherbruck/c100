@@ -122,6 +122,37 @@ buffer. Program exit, including a checked trap, releases remaining live
 handles and provider contexts. The single-threaded process blocks SIGPIPE
 so a failed socket write can be handled as a provider error.
 
+## Checked operation state
+
+Two functions in [the C100 runtime source](../tools/pack-ir.c100)
+control each synchronous TLS step. The [template verifier](seed-parallel-map.md#checked-scheduling-policy)
+compares both embedded functions with a fresh compilation. Plaintext
+programs omit them.
+
+| Function | Generated symbol | Responsibility |
+| --- | --- | --- |
+| `tlsRequest` | `@steps31` | Check the operation and size, then stage new writes or require identical retry bytes. |
+| `tlsOutcome` | `@steps32` | Check the provider result, choose the next state and authorize any read prefix. |
+
+An invalid key fails before the provider sees a request. Switching
+operations while one is pending is a fatal protocol error, even for an
+empty view. An invalid size on the same operation leaves the pending
+state intact. A cancelled wait also leaves it intact. The caller can retry with the original
+arguments or close the key.
+
+The private adapter resolves the slot, stages bytes and calls OpenSSL.
+It obtains the error immediately on the same thread after a failed
+operation. Successful handshakes require a zero verification result.
+The numeric verification code cannot request a retry. Only a successful
+read within the original view permits copying any bytes back. An
+authenticated EOF permits shutdown. After a fatal error the caller
+can only close the key.
+
+The C100 policy takes opaque slot and staging handles valid for one
+step. Only the adapter can access the corresponding storage. No
+additional thread, timer, buffer allocation or provider call is required
+to run the policy. Wait budgets and cancellation remain with the caller.
+
 ## Verify offline
 
 From the source checkout set `C100_BIN` to the direct installation's
@@ -132,10 +163,14 @@ python3 tools/test_seed_tls.py --stream "$C100_BIN/c100-ir" --cli "$C100_BIN/c10
 ```
 
 The suite uses the local OpenSSL 3 command to create two temporary roots
-and signed leaves. It runs at LLC levels 0 and 2, exercises cancelled
-handshakes, retries and truncated connections, rejects an untrusted CA,
-a wrong DNS name, a Common Name without a SAN, encrypted or mismatched
-keys, and checks the separation of TLS and plaintext imports. The
+and signed leaves. At LLC levels 0 and 2, it exercises cancelled
+handshakes, retries, short reads, authenticated EOF and truncated
+connections. It rejects an untrusted CA, a wrong DNS name, a Common
+Name without a SAN and encrypted or mismatched keys. It also checks
+the separation of TLS and plaintext imports.
+The [scripted policy tests](../tools/test_seed_parallel_native.py) also
+compare stage zero, the standalone interpreter and native execution for
+retry decisions, verifier errors and exact prefix lengths. The
 `--cli` option checks locked builds, launch grants and failed publication.
 The optional `--trace` requires strace and audits process arguments and
 descriptor cleanup. Add `--zero build/c100` to cross-check the C100 source.
