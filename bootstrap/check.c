@@ -175,6 +175,7 @@ static Node *lookup(Checker *c, Module *m, const char *name) {
 }
 
 static void bind(Checker *c, Node *n, bool global) {
+    if (n->flags & F_C_IMPORT) c->ctx->has_c_imports=true;
     if (!n->name) return;
     const char *s = short_name(n);
     if (c->instance) {
@@ -352,6 +353,8 @@ static Type *tagged(Checker *c, Node *at, Type *success, Type *error) {
 }
 
 static unsigned declared_effects(Checker *c, Node *n) {
+    if (n->flags & F_C_IMPORT)
+        return EFFECT_ALL & ~(EFFECT_SUSPEND | EFFECT_SPAWN);
     unsigned bound = EFFECT_UNKNOWN;
     if (n->flags & F_EFFECTS) {
         bound = 0;
@@ -1290,7 +1293,11 @@ static void function(Checker *c, Node *n) {
         if (find(saved,p->name)) FAIL(p,"E0302","Parameter shadows '%s'",p->name);
         bind(c,p,false);
     }
-    if (!block(c,n->body) && n->type->elem != VOID) BAD(n,"Missing return on a reachable path");
+    if (n->flags & F_C_IMPORT) {
+        if (n->module != c->ctx->modules || IS(n->name,"main"))
+            BAD(n,"C imports must be private root declarations other than main");
+        effect(c,n->type->effects.declared);
+    } else if (!block(c,n->body) && n->type->elem != VOID) BAD(n,"Missing return on a reachable path");
     c->loops = loops;
     c->scopes = scopes;
     c->locals = saved;

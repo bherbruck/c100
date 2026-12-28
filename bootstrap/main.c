@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 #include "tool.h"
 #include "interop.h"
+#include "imports.h"
 #include "numerical.h"
 #include "watch.h"
 #include "session.h"
@@ -191,7 +192,7 @@ static bool elaborate(Context *c, Options *o) {
     if (c->failed || c->errors || (o->locked && !check_lock(c,o->locked,o->target))) return false;
     /* Proof-only clauses have no executable fallback. Check them even for
      * interface queries, cached builds and candidate live generations. */
-    if (!check_program(c,root,o->executable) || !numerical_check(c,o->timeout)) return false;
+    if (!check_program(c,root,o->executable) || !validate_imports(c,o) || !numerical_check(c,o->timeout)) return false;
     if (c->uses_float && !rt_float_supported()) {
         diagnose(c,(Span){root->source,0,0},"E0200","Strict IEEE environment unavailable");
         return false;
@@ -351,6 +352,8 @@ static int usage(FILE *stream) {
           "       c100 rebuild [--sanitize] | bootstrap [--verify]\n"
           "       c100 dist [--check]\n"
           "       c100 package [--manifest|--check-manifest|--gzip|--verify]\n"
+          "       c100 c-header FILE\n"
+          "       c100 build FILE --c-imports ADAPTER.c --opt 0|2 -o PATH\n"
           "       c100 build FILE --c-api -o NEWDIR [--export NAME]... [--opt 0|2]\n"
           "       c100 build FILE -o PATH [--locked PATH] [--require-cert FUNCTION[@RULE] ARTIFACT]... [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE --certificate-coverage --json [--strict]\n"
@@ -542,11 +545,11 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
         certify=argv[3];
         evidence=argv[4];
     }
-    bool print_result = false, interop = false;
+    bool print_result = false, interop = false, header = EQS(cmd,"c-header");
     CExports exports = {0};
     bool locking = EQS(cmd,"lock");
     bool profile = locking || build || EQS(cmd,"check");
-    if (!replay && !locking && !EQS(cmd,"doc") && !serving && !watching && !build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
+    if (!header && !replay && !locking && !EQS(cmd,"doc") && !serving && !watching && !build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
         !EQS(cmd,"index") && !EQS(cmd,"live") && !EQS(cmd,"ir") && !EQS(cmd,"llvm") && !EQS(cmd,"tokens")) return usage(stderr);
     RequiredProofs required={0};
     Options o = {.file=argv[2], .opt="0", .timeout=-1};
@@ -646,6 +649,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
             configured=true;
         }
         else if (build && EQS(arg,"--cache") && i+1<argc && !o.cache_dir) o.cache_dir = argv[++i];
+        else if (build && EQS(arg,"--c-imports") && !o.c_imports && i+1<argc) o.c_imports=argv[++i];
         else if (build && EQS(arg,"--host") && i+1<argc) o.host = argv[++i];
         else if (profile && EQS(arg,"--freestanding")) o.core = true;
         else if (profile && EQS(arg,"--target") && i+1<argc && !o.target) o.target = argv[++i];
@@ -684,6 +688,10 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
         if (o.json || o.required) return usage(stderr);
         return project_checks(c,argv[3],lock_path);
     }
+    o.inspect_c = header || checking || EQS(cmd,"index") || EQS(cmd,"doc");
+    if (o.c_imports && (!*o.c_imports || o.host || o.shared || o.core || o.cache_dir ||
+                        o.required || async || project || interop || lock_path || o.locked))
+        return usage(stderr);
     if (exports.count && !interop) return usage(stderr);
     if (interop && (o.host || o.cache_dir || o.shared || o.core || async || print_result))
         return usage(stderr);
@@ -786,6 +794,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
             }
             if (finite) return exhaustive(c,find_function(c,finite),strict,o.timeout,o.json);
             if (EQS(cmd,"doc")) return document_module(c->modules);
+            if (header) return emit_imports(c,stdout,false) ? 0 : 2;
             if (EQS(cmd,"index")) { index_module(c); return 0; }
             if (build) {
                 if (interop) return c_api(c,p,&o,&exports);

@@ -35,7 +35,7 @@ typedef enum {
 enum {
     F_PUB = 1, F_PURE = 2, F_NOALLOC = 4, F_TERMINATES = 8,
     F_MUT = 16, F_OWN = 32, F_CONST = 64, F_REF = 128,
-    F_NOBLOCK = 256, F_EFFECTS = 512, F_FN_REF = 1024, F_ASYNC = 2048
+    F_NOBLOCK = 256, F_EFFECTS = 512, F_FN_REF = 1024, F_ASYNC = 2048, F_C_IMPORT = 4096
 };
 
 struct Node {
@@ -104,6 +104,7 @@ typedef struct {
     struct Watch *watch; /* borrowed only during one watch compilation */
     Module *baseline; /* borrowed during live parsing and semantic checks */
     bool host; /* native build replaces bootstrap host stubs */
+    bool has_c_imports;
     bool uses_float;
     bool failed; /* tool failure */
     uint64_t revision;

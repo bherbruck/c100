@@ -1,5 +1,6 @@
 #define _XOPEN_SOURCE 700
 #include "patch.h"
+#include "imports.h"
 #include "build_cache.h"
 #include "../runtime/host.h"
 #include <errno.h>
@@ -267,7 +268,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         return 2;
     }
     if (selected && (!o->shared || o->core || o->host)) return 2;
-    if (p->tasks && o->host) {
+    if (p->tasks && (o->host || o->c_imports)) {
         diagnose(c,(Span){c->modules->source,0,0},"E0600","Async functions require the hosted task runtime");
         print_diagnostics(c,false);
         return 1;
@@ -280,7 +281,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
     const char *dest = o->output;
     struct stat src, dst;
     if (!stat(dest, &dst)) {
-        if (o->host && !stat(o->host,&src) &&
+        if ((o->host || o->c_imports) && !stat(o->host ? o->host : o->c_imports,&src) &&
             src.st_ino == dst.st_ino && src.st_dev == dst.st_dev) {
             fputs("c100: output would overwrite host source\n", stderr);
             return 2;
@@ -295,7 +296,8 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
     char *slash = strrchr(dir, '/');
     if (slash) slash[1] = 0; else dir = ".";
     char parent[PATH_MAX], host[PATH_MAX];
-    if (!realpath(dir, parent) || (o->host && !realpath(o->host, host))) {
+    const char *adapter=o->host ? o->host : o->c_imports;
+    if (!realpath(dir, parent) || (adapter && !realpath(adapter,host))) {
         perror("c100: path"); return 2;
     }
     size_t capacity = strlen(parent)+32;
@@ -307,6 +309,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
     sprintf(out, "%s/output", tmp);
     int rc = 2;
     BuildCache *cache = NULL;
+    char *header = NULL;
     FILE *file = fopen(ll, "w");
     if (!file) { perror("c100: IR"); goto done; }
     bool packed = false;
@@ -327,6 +330,20 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         cmd[8] = "-x";
         cmd[9] = "c";
         cmd[10] = host;
+    }
+    if (o->c_imports) {
+        header=arena_alloc(c,strlen(tmp)+16);
+        sprintf(header,"%s/imports.h",tmp);
+        FILE *h=fopen(header,"wx");
+        if (!h) { perror("c100: imports"); goto done; }
+        bool ok=emit_imports(c,h,true);
+        if (fclose(h) || !ok) { fputs("c100: cannot write C imports\n",stderr); goto done; }
+        cmd[6]="-std=c11";
+        cmd[7]="-include";
+        cmd[8]=header;
+        cmd[9]="-x";
+        cmd[10]="c";
+        cmd[11]=host;
     }
     if (o->shared) { cmd[6] = "-shared"; cmd[7] = "-fPIC"; }
     if (p->tasks) {
@@ -378,6 +395,7 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
     rc = 0;
 done:
     build_cache_close(cache,rc == 0);
+    if (header) unlink(header);
     unlink(ll);
     unlink(out);
     rmdir(tmp);

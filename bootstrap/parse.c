@@ -821,6 +821,7 @@ static Node *decl(Parser *p) {
         expect(p, "=");
         n->left = expr(p, 1);
     } else {
+        if (eat(p,"#extern_c")) n->flags |= F_C_IMPORT;
         n->flags |= flags(p,n);
         if (async_modifier(p->token)) {
             advance(p);
@@ -834,6 +835,14 @@ static Node *decl(Parser *p) {
         }
         n->params = params(p, false);
         n->clauses = clauses(p, false);
+        if (n->flags & F_C_IMPORT) {
+            if (n->flags != F_C_IMPORT || n->clauses || n->type_params)
+                error(p,"Expected a private synchronous C import prototype");
+            Node *empty = node(p,N_BLOCK);
+            expect(p,";");
+            n->body = finish(p,empty);
+            return finish(p,n);
+        }
         p->async_body = (n->flags & F_ASYNC) != 0;
         n->body = block(p);
         p->async_body = false;

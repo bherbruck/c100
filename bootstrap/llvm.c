@@ -858,6 +858,18 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
          * loop/store idioms from introducing external libc calls. */
         line("define %svoid @f%u(ptr %%m, ptr %%out, ptr %%args)%s {\n",
              shared?"":"internal ", f->id, core?" \"no-builtins\"":"");
+        if (f->decl->flags & F_C_IMPORT) {
+            /* The C translation unit converts private frame words into
+             * real target ABI values. Trap only after C has returned. */
+            line("  %%status = call i32 @c100_shim_%s(ptr %%out, ptr %%args)\n"
+                 "  %%ok = icmp eq i32 %%status, 0\n"
+                 "  br i1 %%ok, label %%done, label %%failed\n"
+                 "failed:\n  call void @rt_fail(ptr %%m, i32 %%status, i64 %zu, i64 %zu)\n"
+                 "  unreachable\ndone:\n  ret void\n}\n"
+                 "declare i32 @c100_shim_%s(ptr,ptr)\n",
+                 f->name,f->origin.start,f->origin.end,f->name);
+            continue;
+        }
         if (host && f->name && !strncmp(f->name, "io_", 3)) {
             bridge(e, f);
             continue;
