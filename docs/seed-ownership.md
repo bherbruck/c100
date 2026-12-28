@@ -99,9 +99,52 @@ record field can also be borrowed directly with `&record.field` or
 `&mut record.field`. The ordinary whole-record loan rules apply.
 
 At a join, every arm that continues must agree on which owners are
-live. An arm that returns must discharge its owners first. Propagating
-errors with `?` remains outside the pointer profile because it can exit
-during the evaluation of a larger expression.
+live. An arm that returns must discharge its owners first.
+
+## Early returns with owners
+
+The `?` operator can return from a function immediately after evaluating
+its operand. At that point, every owner, task and join handle belonging
+to the function must have been consumed. This applies even when the
+success path frees everything later. A borrow can end on the failure
+path. Normal alias checks still apply to the success path.
+
+```c100
+module delivery;
+type Message = Option<i32>;
+
+Message take(own Message* p) {
+    auto saved = *p;
+    free(p);
+    return Some(saved?);
+}
+
+Message adjust(mut Message* p) {
+    *p = Some((*p)? + 1);
+    return *p;
+}
+
+i32 main() {
+    Message item = Some(41);
+    auto updated = adjust(&mut item);
+    match (take(alloc(updated))) {
+        Some(n) => { return n; }
+        None => { return 0; }
+    }
+}
+```
+
+In `take`, writing `(*p)?` before `free(p)` would abandon the owner
+on failure. The compiler rejects it with `E0500`. In `adjust`, the caller owns the storage.
+If the value is `None`, propagation skips the store.
+
+Argument order matters. In `consume(move p, next()?)`, the first
+argument is still waiting for the call when `next()?` can return.
+The seed rejects this case, including when a nested call computes the
+second argument. The same rule applies to `consume(alloc(1), next()?)`.
+In `consume(move p)?` the call has already taken the owner. In
+`alloc(next()?)` the allocation has yet to run. Either form is allowed
+if no other owner or handle would escape cleanup.
 
 ## Loans
 
@@ -360,15 +403,15 @@ Reading through a shared pointer can remain pure.
   pointer slots.
 - At most 30 owner and task handle declarations, including parameters,
   may be in scope at once. Leaving a block recycles its declaration slots.
-- Keep pointer operations separate from propagation with `?` and
-  proof requests such as `#terminates` and `#prove` within one function.
-  Ordinary runtime `#check` is supported.
+- Pointer operations remain outside the seed's proof profiles for
+  `#terminates` and `#prove`. Ordinary runtime `#check` is supported.
 
 ```sh
 build/c100 bootstrap
 python3 tools/test_seed_ownership.py
 python3 tools/test_seed_aggregate_ownership.py
 python3 tools/test_seed_tagged_ownership.py
+python3 tools/test_seed_propagation.py --matrix
 python3 tools/test_seed_projected_loans.py
 python3 tools/test_seed_projected_views.py
 python3 tools/test_seed_projected_proofs.py

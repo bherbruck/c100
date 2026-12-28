@@ -329,12 +329,9 @@ P_TRAPS = [
     (P_ARRAY+"auto q=&mut *p;(*q)[0]=(*q)[1]+255;free(p);", b"T0001"),
 ]
 
-# A projection through a capture keeps its function in the pointer-only profile.
 # Capturing a pointer to a local array wrapper would require a new ABI.
 UNSUPPORTED = [
     HEAP+"auto x=(&*p).x;free(p);",
-    HEAP+"auto r=&*p;auto f=fn[r]()->Option<i32>{Option<i32> v=Some(r.x);return Some(v?);};"
-         "auto c=f();free(p);",
     "Row a=[1,2];auto p=&a;auto get=fn[p]()->Row{return *p;};auto b=get();",
 ]
 
@@ -370,6 +367,12 @@ def main():
         ]:
             src.write_text(PREFIX+text)
             check(src, code)
+        # Failure inside the closure exits only that invocation. The
+        # caller still owns the captured loan's source and releases it.
+        src.write_text(PREFIX+"i32 main(){"+HEAP+
+                       "auto r=&*p;auto f=fn[r]()->Option<i32>{Option<i32> v=Some(r.x);"
+                       "return Some(v?);};auto c=f();free(p);return 0;}")
+        check(src)
         for text in UNSUPPORTED:
             src.write_text(PREFIX+"i32 main(){"+text+"return 0;}")
             check(src, stages=STAGES[:1])

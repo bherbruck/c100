@@ -85,6 +85,7 @@ const i32 FILE_SCOPE = 36;
 const i32 SELECT_TASK = 37;
 const i32 CONST_HEAD = 38;
 const i32 CONST_TAIL = 39;
+const i32 PENDING_OWNER = 40;
 const i32 CONV_BASE = 8192;
 
 // Additional indexed banks hold relative path bytes, visibility and
@@ -1506,11 +1507,19 @@ void span(i32 t) {
 // A typed arithmetic peer fixes their width in either operand order.
 i32 valueType(i32 t) { return io_get(VALUE, t); }
 
+// Without a destination, a bare constructor inside alloc or before
+// propagation has no payload type. Report the constructor itself.
+void requireContext(i32 t) {
+    if (kind(t) == 63 && valueType(t) == PENDING_TRY) { reject(400, io_get(LEFT, t)); }
+    if (valueType(t) == PENDING_TAG || valueType(t) == PENDING_TRY) { reject(400, t); }
+}
+
 // Auto initializers and cast operands have no external type hint.
 i32 inferred(i32 root) {
     i32 k = valueType(root);
     if (k == INT) { return I32; }
-    if (pointer(k) && pointee(k) == PENDING_TAG) { reject(400, io_get(LEFT, root)); }
+    if (kind(root) == ALLOC || kind(root) == SCOPED) { requireContext(io_get(LEFT, root)); }
+    requireContext(root);
     if (!slotType(k)) { reject(400, root); }
     return k;
 }
@@ -1825,9 +1834,14 @@ void borrowArgument(i32 arg, i32 param) {
         // A borrow parameter compares the independently inferred argument
         // type. In particular, alloc(r, 1) here is a mutable i32 loan.
         if (ownedPtr(expected)) { ty = allocationType(arg, expected); }
-        if (pointee(ty) == PENDING_TAG) { reject(400, io_get(LEFT, arg)); }
+        else {
+            if (kind(arg) == ALLOC || kind(arg) == SCOPED) { requireContext(io_get(LEFT, arg)); }
+        }
         if (ownedPtr(ty) && ty == expected) {
             if (kind(arg) == ID) { reject(500, arg); }
+            // Move has cleared the source bit, but the actual argument
+            // still owns the value until every argument has completed.
+            save(PENDING_OWNER, 1);
             return;
         }
         if (ownedPtr(ty) && expected == addressType(SHARED, pointee(ty)) && kind(arg) == ID) {
@@ -2021,17 +2035,9 @@ i32 lambdaValue(i32 t) {
     return t;
 }
 
-// Ownership and early propagation are separate seed profiles. A ? can
-// also exit while an earlier argument still holds a temporary owner.
 void pointerMode(i32 t) {
-    if (reg(POINTERS) == 2) { reject(200, t); }
     if (terminating(reg(CURRENT)) || provingLoop()) { unproved(reg(CURRENT)); }
     save(POINTERS, 1);
-}
-
-void propagationMode(i32 t) {
-    if (reg(POINTERS) == 1) { reject(200, t); }
-    save(POINTERS, 2);
 }
 
 // One bit per in-scope owner, recycled only at a lexical block exit.
@@ -2089,7 +2095,7 @@ i32 allocation(i32 t) {
         if (ty == INT) { ty = I32; }
         // A bare constructor needs the allocated slot's payload type.
         // Preserve the allocation mode until the initializer is checked.
-        if (ty != PENDING_TAG && !addressable(ty)) { reject(200, a); }
+        if (ty != PENDING_TAG && ty != PENDING_TRY && !addressable(ty)) { reject(200, a); }
         includeEffects(reg(CURRENT), 1);
         if (scoped) { set(KIND, t, SCOPED); set(VALUE, t, addressType(MUT, ty)); }
         else { set(VALUE, t, addressType(OWN, ty)); }
@@ -2103,12 +2109,14 @@ i32 allocation(i32 t) {
 i32 allocationType(i32 t, i32 hint) {
     if (kind(t) == ALLOC || kind(t) == SCOPED) {
         i32 a = io_get(LEFT, t);
-        if (valueType(a) == PENDING_TAG && (!pointer(hint) || !tagged(pointee(hint)))) {
-            reject(400, a);
+        if (!pointer(hint) || !addressable(pointee(hint))) {
+            requireContext(a);
+            return valueType(t);
         }
-        if (!pointer(hint)) { return valueType(t); }
         i32 item = pointee(hint);
-        if (valueType(a) == PENDING_TAG || (valueType(a) == INT && integerWidth(item) != 0) ||
+        if (valueType(a) == PENDING_TAG && !tagged(item)) { reject(400, a); }
+        if (valueType(a) == PENDING_TAG || valueType(a) == PENDING_TRY ||
+            (valueType(a) == INT && integerWidth(item) != 0) ||
             (kind(a) == ARRAY && arrayType(item) && arrayLength(item) == arrayLength(valueType(a)))) {
             if (kind(t) == SCOPED) { set(VALUE, t, addressType(MUT, item)); }
             else { set(VALUE, t, addressType(OWN, item)); }
@@ -2516,6 +2524,9 @@ i32 invocation(i32 target) {
     set(START, t, start(target));
     i32 count = 0;
     i32 outer = reg(HELD);
+    // A nested call inherits pending arguments of its enclosing call.
+    // Only this call's own arguments are transferred at dispatch.
+    i32 pending = reg(PENDING_OWNER);
     if (closure(valueType(target))) { hold(target, CALL_LOANS); }
     if (peek() != 41) {
         i32 param = 0;
@@ -2541,6 +2552,7 @@ i32 invocation(i32 target) {
     set(END, t, finish(at() - 1));
     if (count != io_get(ARITY, s)) { reject(400, t); }
     save(HELD, outer);
+    save(PENDING_OWNER, pending);
     // A valid cold task must execute once in this same function.
     // Charge its poll effects here, before a slot can be reassigned.
     // recordCall uses the declared bound for indirect constructors.
@@ -2587,8 +2599,11 @@ i32 tree(i32 min) {
         if (postfix > 128) { reject(200, at()); }
         if (peek() == 63) {
             i32 t = at();
-            if (reg(POLLING) != 0 && reg(OWNED) != 0) { reject(500, t); }
-            propagationMode(t);
+            // The failure edge returns here, after evaluating this
+            // operand but before any following argument or store. Save
+            // the exact state now. The operand may still need a type
+            // hint before we can diagnose the ownership obligation.
+            if (reg(OWNED) != 0 || reg(PENDING_OWNER) != 0) { set(TYPE_BINDING, t, 1); }
             advance();
             set(START, t, start(a));
             set(LEFT, t, a);
@@ -3062,6 +3077,8 @@ i32 tryValue(i32 t) {
         ensureSequence(ty);
     }
     i32 v = emit(child, ty);
+    // No owner, task, join or pending owner argument may be abandoned.
+    if (io_get(TYPE_BINDING, t) != 0) { reject(500, t); }
     /* if(! */ chars(105102040); put(33); temp(v);
     /* .ok){ */ chars(46111107); chars(41123000);
     i32 failure = newTemp(ret);
@@ -3379,7 +3396,7 @@ i32 emit(i32 root, i32 expected) {
                 reject(400, t);
             }
             if (ty == PENDING_TRY && kind(t) != 63 && integerWidth(want) == 0) { reject(400, t); }
-            if (sliceType(want)) { reject(500, t); }
+            if (sliceType(want) || pointer(want)) { reject(500, t); }
             if (!dataType(want)) { reject(400, t); }
             ty = want;
             set(VALUE, t, ty);
@@ -6180,6 +6197,7 @@ void functionBody(i32 s, i32 k, i32 count) {
     contracts(s, count);
     loopStart(s);
     save(POINTERS, 0);
+    save(PENDING_OWNER, 0);
     save(OWNED, 0);
     save(OWNER_BIT, 1);
     i32 p = firstType(s);
@@ -6275,6 +6293,7 @@ void pollBody(i32 s, i32 k, i32 outer) {
     save(TEMP, 0);
     save(FACTS, 0);
     save(POINTERS, 0);
+    save(PENDING_OWNER, 0);
     save(OWNED, 0);
     save(OWNER_BIT, 1);
     save(VARIANT, 0);

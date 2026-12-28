@@ -669,7 +669,10 @@ can hold a tagged value. Use
 [an owner or loan of a tagged value](../docs/seed-ownership.md#owned-options-and-results)
 to store or replace the complete value. A match on `*p` copies the
 payload before the arm runs. Each arm that continues must leave
-the same owners live. Keep `?` in a separate pointer-free function.
+the same owners live. At [an early return with `?`](../docs/seed-ownership.md#early-returns-with-owners),
+the seed checks all live owners and handles, including earlier
+owner arguments still waiting for a call to begin. An operand that
+consumes the final owner before returning its tag is safe to propagate.
 
 The verifier checks tagged constructors and their payloads. A marked
 function can match a tagged parameter, local, field or marked direct call.
@@ -875,6 +878,7 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_ownership.py
     python3 tools/test_seed_aggregate_ownership.py
     python3 tools/test_seed_tagged_ownership.py
+    python3 tools/test_seed_propagation.py
     python3 tools/test_seed_projected_loans.py
     python3 tools/test_seed_projected_views.py
     python3 tools/test_seed_projected_proofs.py

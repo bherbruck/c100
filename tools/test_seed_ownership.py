@@ -357,12 +357,10 @@ def main():
         ]:
             src.write_text("module objects;"+snippet)
             check(src)
-        # A match finishes its subject before either owner flow begins.
-        # Early propagation can exit in the middle of an expression.
-        src.write_text("module limited;"+body("",
+        # A propagation site after the last free leaves no live owner.
+        src.write_text("module released;"+body("",
             "Option<i32> get(Option<i32> o){auto x=alloc(1);free(x);return Some(o?);}"))
-        check(src, stages=STAGES[:1])
-        check(src, "E0200", STAGES[1:])
+        check(src)
         # Stage zero finds the leaked owner on the skipping branch at
         # the return. The seed diagnoses the state change at the operator.
         src.write_text("module short;"+body(OWNER+"bool b=true&&take(move p);",
