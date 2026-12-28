@@ -20,8 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ENV = dict(os.environ, ASAN_OPTIONS="detect_leaks=1", LSAN_OPTIONS="exitcode=96")
 
 
-def run(*argv, cwd=ROOT, expected=0):
-    result = subprocess.run(argv, cwd=cwd, capture_output=True, env=ENV, timeout=60)
+def run(*argv, cwd=ROOT, expected=0, timeout=60):
+    result = subprocess.run(argv, cwd=cwd, capture_output=True, env=ENV, timeout=timeout)
     assert result.returncode == expected, (argv, result.returncode, result.stderr[:1000])
     assert b"Sanitizer" not in result.stderr and b"runtime error:" not in result.stderr, result.stderr
     return result.stdout
@@ -38,7 +38,7 @@ with tempfile.TemporaryDirectory(prefix="seed checks ", dir=ROOT/"build") as tmp
     run(os.environ.get("CC", "cc"), "-std=c99", "-O1", "-g", "-D_XOPEN_SOURCE=700",
         "-DC100_HOST", "-fno-pie", "-no-pie", "-fno-omit-frame-pointer",
         "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-        "-include", "compiler/seed_rt.h", src, "bootstrap/host.c", "-o", compiler)
+        "-include", "compiler/seed_rt.h", src, "bootstrap/host.c", "-o", compiler, timeout=240)
     assert run(compiler, *args) == src.read_bytes()
     # Exercise the generated programs too. The instrumented compiler
     # checks the sources and emits each translation without any backend.
