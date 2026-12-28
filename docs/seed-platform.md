@@ -3,7 +3,7 @@
 The Linux x86-64 stream compiler has an explicit `--linux-loopback` mode.
 The [example](../examples/network/loopback.c100) makes a TCP connection to
 its own listener, sends a framed request and returns an uppercase response.
-[Transport policy](../examples/network/transport.c100), [framing](../examples/network/frames.c100)
+[Transport policy](../std/net.c100), [framing](../examples/network/frames.c100)
 and both endpoints are C100. The compiler emits internal LLVM routines
 for the Linux system calls. The executable needs neither a C frontend nor
 a C runtime, external adapter or daemon. For a separately authorized
@@ -32,19 +32,14 @@ override the import directory. The raw project flags are
 ## Run from the checkout
 
 Use the stream binary from the [direct distribution](direct-dist.md).
-Set `C100_IR` to its path. The bundle starts with the root module.
-Separate modules with one NUL byte and leave off the final separator.
+Set `C100_IR` to its path. The example imports `std.net`, so provide
+the local source directory on descriptor 3 and the trusted checkout
+containing `std/` on descriptor 4. Raw NUL-separated bundles cannot
+provide standard modules.
 
 ```sh
 mkdir -p build
-{
-    cat examples/network/loopback.c100
-    printf '\000'
-    cat examples/network/transport.c100
-    printf '\000'
-    cat examples/network/frames.c100
-} > build/loopback.bundle
-"$C100_IR" --linux-loopback < build/loopback.bundle > build/loopback.ll
+"$C100_IR" --linux-loopback-project < examples/network/loopback.c100 3< examples/network 4< . > build/loopback.ll
 llc -O=2 -filetype=obj -o build/loopback.o build/loopback.ll
 ld -static -e _start --build-id=none --fatal-warnings -o build/loopback build/loopback.o
 build/loopback
@@ -59,8 +54,8 @@ the launch arguments or file were rejected before the application ran.
 Checked traps still exit 101.
 
 To run the [UDP example](../examples/network/datagrams.c100), substitute
-`examples/network/datagrams.c100` for the root source in the bundle,
-keeping the same dependencies and mode. Run it without a file argument.
+`examples/network/datagrams.c100` for the entry in the command,
+keeping the same directory grants and mode. Run it without a file argument.
 The client sends a request and an empty datagram. The server receives
 two messages and replies with one uppercase frame.
 
@@ -118,12 +113,40 @@ An expired timer returns `-125` even when data is ready in the same poll.
 Cancellation stays active until the timer is closed. It acts at wait
 boundaries and cannot interrupt an in-progress file read.
 
-The C100 transport takes a driver of four thin functions. It uses one
+## Library operations
+
+Import `std.net` for transport operations and `std.dns` for the bounded
+wire codec. Imports alone grant no access to files, sockets or time. The
+caller supplies checked function pointers. In the network examples the
+private Linux declarations provide those pointers. An application can
+also use scripted functions in the interpreter without a Linux grant.
+
+`net.accept_connected` waits for a client, checks its connection status
+and accepts a peer from the supplied listener. It retries interrupted
+or temporarily unavailable accepts under one deadline. On success the
+caller owns the positive peer key. It keeps responsibility for closing
+the listener and client on every path. The peer may be a different local
+process. Authenticate it before relying on its identity.
+
+The stream driver takes four thin functions. It uses one
 absolute deadline across interrupted waits, would-block retries and
 partial transfers. Reads report EOF separately. Both transfer helpers
 return the completed prefix count even on failure. The example limits
 writes to two bytes per call, checks that a timed cancellation leaves
 queued data intact and verifies EOF with an untouched sentinel byte.
+
+Clock callbacks return monotonic milliseconds or a negative error.
+Wait callbacks must return zero or a negative error. Transfer callbacks
+must respect the granted view and return a count or negative error.
+`-4` and `-11` denote interrupted and temporarily unavailable operations.
+Unexpected positive waits, oversized counts and incomplete datagram sends
+produce `-5`. No library can undo writes made by an incorrect callback.
+The Linux adapter stages receive data and commits only a valid prefix.
+
+Run [scripted transfers](../examples/network/partial.c100) and
+[wire checks](../examples/network/wire.c100) directly from a checkout
+with `bin/c100 interpret FILE` or `bin/c100 run FILE --opt 2`. Neither
+program requires networking.
 
 ## Selecting IPv6
 
@@ -161,8 +184,7 @@ as the stream helpers. Cancellation at the wait leaves queued data intact.
 The [resolver](../examples/network/resolver.c100) uses the same UDP
 authority to exchange DNS packets with a deterministic server on
 127.0.0.1. Build it with the loopback flag and no file argument.
-For a raw module bundle, supply `resolver.c100`, `transport.c100`
-and `dns.c100` in that order. Run from a checkout with a direct
+Its dependencies are `std.net` and `std.dns`. Run from a checkout with a direct
 installation using
 
 ```sh
@@ -176,7 +198,7 @@ Both sides use the same C100 datagram helpers and share one deadline per
 transaction. They exchange no public DNS traffic and open no files.
 The returned address grants no authority to connect to it.
 
-The [wire codec](../examples/network/dns.c100) accepts one A/IN question
+The [wire codec](../std/dns.c100) accepts one A/IN question
 with a lowercase ASCII hostname, no final dot and no empty labels. Labels
 contain 1 to 63 letters, digits or internal hyphens. It checks the echoed
 question, ID, flags and counts. A successful reply must be authoritative

@@ -61,7 +61,7 @@ def compare(cli, zero):
             check(copy, status=1)
             entry.write_text(f"module probe; import std.{lib.stem}; i32 main(){{return 0;}}\n")
             check(entry)
-        assert modules >= 103 and len(standard) >= 22
+        assert modules >= 103 and len(standard) >= 24
         print(f"Matched {modules} shipped inputs and {len(standard)} standard imports and shadow checks")
     check("--project", "examples/project", "--entry")
 

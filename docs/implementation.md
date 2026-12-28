@@ -168,8 +168,8 @@ the installed products from [the package manifest](../tools/distribution.txt).
 | tools | `gzip.c100` | C100 | Compress release tar streams. |
 | examples | `gunzip.c100` | C100 | Decode the gzip stream with std.compress for package verification. |
 | tools | `gzip_host.c verify_package.c` | Port | Replace hosted file streaming and tar comparison with C100 file APIs. |
-| std | `async.c100 channels.c100 core.c100 io.c100 mem.c100 slice.c100 stream.c100` | C100 | Library types, memory, tasks and stream operations. |
-| std | `base64.c100 compress.c100 csv.c100 http.c100 json.c100 position.c100 text.c100 url.c100 utf8.c100 ws.c100` | C100 | Codecs, source positions and protocol parsing. |
+| std | `async.c100 channels.c100 core.c100 io.c100 mem.c100 net.c100 slice.c100 stream.c100` | C100 | Library types, memory, tasks and stream operations. |
+| std | `base64.c100 compress.c100 csv.c100 dns.c100 http.c100 json.c100 position.c100 text.c100 url.c100 utf8.c100 ws.c100` | C100 | Codecs, source positions and protocol parsing. |
 | std | `fuzz.c100 math.c100 proof.c100 search.c100 test.c100` | C100 | Algorithms, proofs and independent test utilities. |
 | examples/c-api | `caller.c` | Test | External C consumer of the generated header. |
 | examples/c-imports | `adapter.c` | Test | Explicit foreign import implementation. |

@@ -48,12 +48,14 @@ std/channels.c100
 std/compress.c100
 std/core.c100
 std/csv.c100
+std/dns.c100
 std/fuzz.c100
 std/http.c100
 std/io.c100
 std/json.c100
 std/math.c100
 std/mem.c100
+std/net.c100
 std/position.c100
 std/proof.c100
 std/search.c100
@@ -113,7 +115,7 @@ done
 sources='compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100'
 tools='tools/direct.c100 tools/editor.c100 tools/format.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100'
 pin=examples/modules.lock
-network='examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100'
+network='examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100'
 [ -d examples ] && [ ! -L examples ] || fail "invalid examples directory"
 files="$sources $pin $network $stdlib $corpus tests/manifest.json $tools"
 for file in $sources $network $stdlib $corpus tests/manifest.json $tools; do

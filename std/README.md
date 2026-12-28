@@ -1,6 +1,6 @@
 # C100 library
 
-The compiler ships these ordinary C100 sources with the toolchain. The twenty portable modules use no foreign calls, heap allocation or executor. The `std.async` and `std.stream` modules use the hosted task runtime. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
+The compiler ships these ordinary C100 sources with the toolchain. The portable codecs and algorithms need no foreign calls, heap allocation or executor. The `std.async` and `std.stream` modules use the hosted task runtime. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
 
 [std.async](async.c100) yields ready-queue turns and supports [checked virtual delays](../docs/tasks.md#observing-virtual-time) with cooperative cancellation. [std.math.backoff](math.c100) computes bounded retry delays without advancing the clock. See the [retry example](../docs/tasks.md#yielding-and-planning-retries).
 
@@ -20,17 +20,28 @@ for file in std/*.c100; do build/c100 prove "$file" --strict; done
 
 [std.core](core.c100) selects one of two unsigned values. [std.slice](slice.c100) tests a borrowed byte slice for emptiness. [std.math](math.c100) provides an overflow-safe unsigned midpoint and a signed clamp. [std.search](search.c100) provides lower-bound search on an ascending slice of signed integers. The slice may be empty. With duplicate keys, search returns the first matching index. A key larger than every element returns the slice length.
 
+Strict verification reports unknown obligations in the network modules,
+including calls through driver pointers. The [coverage report](../docs/certificate-coverage.md)
+lists independently replayable claims separately.
+
 The verifier checks arithmetic, index safety, the stated result bounds and termination. In the search loop, the invariant establishes that the interval lies within the slice. A nonempty interval has a midpoint strictly below its upper bound. Each branch reduces its length. The result contract covers bounds only. For a nondecreasing input, the [independent bisection proof](../docs/bisect-certificate.md)
 also checks that the result is the first position with a value at least
 as large as the key, or the slice length. The caller must establish the
 ordering premise.
 
-[Stages 1–3](../compiler/README.md) can check and import `std.base64`, `std.channels`, `std.compress`, `std.core`, `std.csv`, `std.fuzz`,
-`std.http`, `std.io`, `std.json`, `std.math`, `std.mem`, `std.position`, `std.proof`, `std.search`, `std.slice`, `std.test`, `std.text`, `std.url`, `std.utf8` and `std.ws` from the installed library. The self-hosted [task profile](../docs/seed-async.md)
+[Stages 1–3](../compiler/README.md) can check and import `std.base64`, `std.channels`, `std.compress`, `std.core`, `std.csv`, `std.dns`, `std.fuzz`,
+`std.http`, `std.io`, `std.json`, `std.math`, `std.mem`, `std.net`, `std.position`, `std.proof`, `std.search`, `std.slice`, `std.test`, `std.text`, `std.url`, `std.utf8` and `std.ws` from the installed library. The self-hosted [task profile](../docs/seed-async.md)
 also supports the asynchronous `std.async` and `std.stream` modules. See the [scanline
 example](../examples/seed_library.c100) for synchronous library calls.
 
 ## Protocols and streams
+
+[std.net](net.c100) handles TCP completion and acceptance, partial
+stream transfers and datagram boundaries under an absolute deadline.
+Applications supply clock, readiness and I/O callbacks. [std.dns](dns.c100)
+encodes and checks bounded DNS A queries and authoritative replies.
+See [driver contracts and examples](../docs/seed-platform.md#library-operations)
+for scripted tests and explicit Linux loopback capabilities.
 
 [std.compress](../docs/compress.md) checks CRC-32 and decodes a bounded
 gzip subset into caller-owned storage. It supports the fixed Huffman

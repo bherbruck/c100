@@ -42,12 +42,10 @@ $name/examples/midpoint.c100
 $name/examples/modules.c100
 $name/examples/modules.lock
 $name/examples/network/datagrams.c100
-$name/examples/network/dns.c100
 $name/examples/network/frames.c100
 $name/examples/network/loopback.c100
 $name/examples/network/resolver.c100
 $name/examples/network/secure.c100
-$name/examples/network/transport.c100
 EOF
 while read -r path; do printf '%s/%s\n' "$name" "$path"; done < "$root/standard" >> "$root/expected"
 while read -r path; do printf '%s/%s\n' "$name" "$path"; done < "$root/corpus" >> "$root/expected"
@@ -62,7 +60,7 @@ EOF
 cmp "$root/names" "$root/expected"
 tar -C "$root" -xf "$archive"
 install=$root/$name
-for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100 examples/network/datagrams.c100 examples/network/dns.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 examples/network/transport.c100 std/*.c100 tests/cases/*.c100 tests/manifest.json tools/direct.c100 tools/editor.c100 tools/format.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100; do
+for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100 examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 std/*.c100 tests/cases/*.c100 tests/manifest.json tools/direct.c100 tools/editor.c100 tools/format.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100; do
     cmp "$path" "$install/$path"
 done
 cmp tools/direct.sh "$install/bin/c100"

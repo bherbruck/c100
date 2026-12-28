@@ -14,72 +14,21 @@ NETWORK = ROOT / "examples/network"
 MODE = "--linux-loopback"
 APP = (NETWORK / "loopback.c100").read_bytes()
 UDP = (NETWORK / "datagrams.c100").read_bytes()
-TRANSPORT = (NETWORK / "transport.c100").read_bytes()
-FRAMES = (NETWORK / "frames.c100").read_bytes()
-BUNDLE = b"\0".join((APP, TRANSPORT, FRAMES))
-PACKETS = b"\0".join((UDP, TRANSPORT, FRAMES))
-DNS = (NETWORK / "dns.c100").read_bytes()
-RESOLVER = b"\0".join(((NETWORK / "resolver.c100").read_bytes(), TRANSPORT, DNS))
+RESOLVER = (NETWORK / "resolver.c100").read_bytes()
+
+
+def project(stream, mode, source, status=0):
+    # Real installed standard modules require the trusted source root on
+    # descriptor 4. A client bundle may never supply its own std modules.
+    with tempfile.TemporaryDirectory() as tmp:
+        entry = Path(tmp) / "input.c100"
+        entry.write_bytes(source)
+        return command(["/bin/sh", "-c", 'exec "$1" "$2" < "$3" 3< "$4" 4< "$5"',
+                        "network", stream, mode, entry, NETWORK, ROOT], status=status)
 
 # Independent wire fixtures. Reject every truncated prefix and mutations
 # to echoed fields, compression pointers, type, class and answer length.
-DNS_CHECKS = b"""module wire;
-import dns;
-i32 main() {
-    u8[9] host=[110,111,100,101,46,116,101,115,116];
-    u8[27] ask=[18,52,1,0,0,1,0,0,0,0,0,0,4,110,111,100,101,4,116,101,115,116,0,0,1,0,1];
-    u8[44] packet=[18,52,133,0,0,1,0,1,0,0,0,0,4,110,111,100,101,4,116,101,115,116,0,0,1,0,1,
-                   192,12,0,1,0,1,0,0,0,60,0,4,127,0,0,1,99];
-    auto ok=dns.answer(view(ask,0,27),view(packet,0,43));
-    #check(ok.error==0 && ok.address==2130706433 && ok.ttl==60);
-    usize i=0;
-    while (i<43) {
-        auto bad=dns.answer(view(ask,0,27),view(packet,0,i));
-        #check(bad.error==-74 && bad.address==0 && bad.ttl==0);
-        if (i<33 || i==37 || i==38) {
-            packet[i]=packet[i]+1;
-            auto changed=dns.answer(view(ask,0,27),view(packet,0,43));
-            #check(changed.error==-74);
-            packet[i]=packet[i]-1;
-        }
-        i=i+1;
-    }
-    auto extra=dns.answer(view(ask,0,27),view(packet,0,44));
-    #check(extra.error==-74);
-    packet[28]=27;
-    auto cycle=dns.answer(view(ask,0,27),view(packet,0,43));
-    #check(cycle.error==-74);
-    packet[0]=0;
-    #check(dns.respond(view(ask,0,27),view(host,0,9),2130706433,60,view_mut(packet,0,42))==0);
-    #check(packet[0]==0);
-    #check(dns.respond(view(ask,0,27),view(host,0,9),2130706433,60,view_mut(packet,0,44))==43);
-    #check(packet[43]==99);
-    ask[12]=192;
-    #check(dns.respond(view(ask,0,27),view(host,0,9),2130706433,60,view_mut(packet,0,44))==0);
-    i=0;
-    while (i<256) {
-        ask[12]=cast<u8>(i);
-        auto fuzz=dns.answer(view(ask,0,27),view(packet,0,43));
-        #check((i==4 && fuzz.error==0) || (i!=4 && fuzz.error==-74));
-        i=i+1;
-    }
-    ask[0]=0;
-    #check(dns.query(view(host,0,9),4660,view_mut(ask,0,26))==0 && ask[0]==0);
-    host[0]=45;
-    #check(dns.query(view(host,0,9),4660,view_mut(ask,0,27))==0);
-    host[0]=110;
-    host[3]=46;
-    #check(dns.query(view(host,0,9),4660,view_mut(ask,0,27))==0);
-    host[3]=101;
-    #check(dns.query(view(host,0,9),4660,view_mut(ask,0,27))==27);
-    i=0;
-    while (i<27) {
-        if (i!=2 && i!=7) { #check(ask[i]==packet[i]); }
-        i=i+1;
-    }
-    return 0;
-}
-""" + b"\0" + DNS
+DNS_CHECKS = (NETWORK / "wire.c100").read_bytes()
 
 
 def declarations(source):
@@ -216,43 +165,7 @@ i32 main() {
 
 # Deterministic short writes, partial failure and oversized counts exercise
 # the same C100 policy independently of the host's TCP buffering choices.
-SCRIPTED = b"""module scripted;
-import transport;
-i64 clock() { return 7; }
-i64 wait(i64 key, i64 timer, i32 direction, i32 timeout) {
-    if (timeout!=13) { return -5; }
-    return 0;
-}
-i64 read(i64 key, slice_mut<u8> bytes) {
-    if (bytes.len==1) { return -110; }
-    bytes[0]=42;
-    return 1;
-}
-i64 write(i64 key, slice<u8> bytes) {
-    if (key==2) { return 9; }
-    if (key==3) { return 0; }
-    if (cast<usize>(bytes[0])!=bytes.len) { return -5; }
-    return 1;
-}
-i32 main() {
-    auto driver=transport.Driver{clock:clock,wait:wait,read:read,write:write};
-    auto budget=transport.deadline(driver,13,0);
-    #check(budget.until==20);
-    #check(transport.ready(driver,1,transport.Budget{until:7,timer:0},0)==-110);
-    #check(transport.ready(driver,1,transport.deadline(driver,0,0),0)==-22);
-    u8[4] bytes=[4,3,2,1];
-    auto sent=transport.write_all(driver,1,view(bytes,0,4),4,budget);
-    #check(sent.count==4 && sent.error==0);
-    auto oversized=transport.write_all(driver,2,view(bytes,0,4),4,budget);
-    #check(oversized.count==0 && oversized.error==-5);
-    auto stuck=transport.write_all(driver,3,view(bytes,0,4),4,budget);
-    #check(stuck.count==0 && stuck.error==-5);
-    auto partial=transport.read_exact(driver,1,view_mut(bytes,0,4),budget);
-    #check(partial.count==3 && partial.error==-110 && !partial.eof);
-    #check(bytes[0]==42 && bytes[1]==42 && bytes[2]==42 && bytes[3]==1);
-    return 0;
-}
-""" + b"\0" + TRANSPORT
+SCRIPTED = (NETWORK / "partial.c100").read_bytes()
 
 
 READ = b"""module app;
@@ -297,7 +210,7 @@ def refusals(stream):
     ):
         err = command([stream, MODE], source, status=1)
         assert err.startswith(code), (source, err)
-    assert command([stream, "--modules"], BUNDLE, status=1).startswith(b"E0700")
+    assert project(stream, "--project", APP, status=1).startswith(b"E0700")
 
 
 def limit_descriptors():
@@ -375,24 +288,29 @@ def main():
     args = parser.parse_args()
     tools = tool_env()
     if args.zero:
-        for name in ("loopback.c100", "datagrams.c100", "resolver.c100"):
+        for name in ("loopback.c100", "datagrams.c100", "resolver.c100", "wire.c100", "partial.c100"):
             command([args.zero, "check", NETWORK / name, "--json"])
     refusals(args.stream)
-    app = command([args.stream, MODE], BUNDLE)
+    # The bundled format lacks an installation grant. Reject attempts
+    # to supply the standard transport there even with matching bytes.
+    fake = APP + b"\0" + (ROOT/"std/net.c100").read_bytes() + b"\0" + (NETWORK/"frames.c100").read_bytes()
+    assert command([args.stream, MODE], fake, status=1).startswith(b"E0301")
+    assert command([args.stream, "--modules"], RESOURCES, status=1).startswith(b"E0700")
+    app = project(args.stream, MODE+"-project", APP)
     assert b"define internal i64 @c100_import_linux_listen" in app
     assert b"define i32 @main(" not in app and b"declare i64 @c100_import_" not in app
-    packets = command([args.stream, MODE], PACKETS)
-    wire = command([args.stream, "--modules"], DNS_CHECKS)
-    resolver = command([args.stream, MODE], RESOLVER)
+    packets = project(args.stream, MODE+"-project", UDP)
+    wire = project(args.stream, "--project", DNS_CHECKS)
+    resolver = project(args.stream, MODE+"-project", RESOLVER)
     datagrams = command([args.stream, MODE], DATAGRAMS)
     resources = command([args.stream, MODE], RESOURCES)
     bounds = command([args.stream, MODE], READ + b"i64 n=linux_read(1,view_mut(a,0,2)); return 0;}")
-    scripted = command([args.stream, "--modules"], SCRIPTED)
-    v6 = [command([args.stream, MODE], ipv6(source))
-          for source in (BUNDLE, PACKETS, RESOLVER, DATAGRAMS, RESOURCES)]
+    scripted = project(args.stream, "--project", SCRIPTED)
+    v6 = [project(args.stream, MODE+"-project", ipv6(source)) for source in (APP, UDP, RESOLVER)]
+    v6 += [command([args.stream, MODE], ipv6(source)) for source in (DATAGRAMS, RESOURCES)]
     mixed = command([args.stream, MODE], MIXED)
     denied = command([args.stream, MODE], V6_FAILURE)
-    assert command([args.stream, "--modules"], ipv6(BUNDLE), status=1).startswith(b"E0700")
+    assert project(args.stream, "--project", ipv6(APP), status=1).startswith(b"E0700")
     with tempfile.TemporaryDirectory() as name:
         folder = Path(name)
         (folder / "symlink").symlink_to("one request.bin")

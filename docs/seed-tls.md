@@ -58,18 +58,12 @@ and `--print-result` in combination with the TLS profile.
 The project flags are `--linux-loopback-tls-project`,
 `--linux-loopback-tls-project-locked` and `--linux-loopback-tls-lock`.
 They use the [project descriptors](direct-dist.md#project-input).
-For a NUL-separated bundle, set `C100_IR` to the path of `bin/c100-ir`.
+Set `C100_IR` to the path of `bin/c100-ir`. The project command
+uses the checkout as the trusted standard library for `std.net`.
 
 ```sh
 mkdir -p build
-{
-    cat examples/network/secure.c100
-    printf '\000'
-    cat examples/network/transport.c100
-    printf '\000'
-    cat examples/network/frames.c100
-} > build/secure.bundle
-"$C100_IR" --linux-loopback-tls < build/secure.bundle > build/secure.ll
+"$C100_IR" --linux-loopback-tls-project < examples/network/secure.c100 3< examples/network 4< . > build/secure.ll
 llc -O=2 -filetype=obj -o build/secure.o build/secure.ll
 ld -e _start --dynamic-linker /lib64/ld-linux-x86-64.so.2 --fatal-warnings \
     -o build/secure build/secure.o -l:libssl.so.3 -l:libcrypto.so.3 -lc
@@ -114,7 +108,7 @@ A pending operation returns `-11` for read readiness or `-115` for write
 readiness. Either operation can require either direction. Use
 `linux_wait` with the indicated direction and the remaining time from one
 absolute deadline. A timer cancellation returns `-125` from the wait.
-The [transport helpers](../examples/network/transport.c100) recompute the
+The [transport helpers](../std/net.c100) recompute the
 remaining wait after an interrupt.
 
 Retry only the pending operation with the same size and write bytes.

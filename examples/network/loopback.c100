@@ -1,5 +1,5 @@
 module loopback;
-import transport;
+import std.net;
 import frames;
 
 // These exact private prototypes select operations in --linux-loopback.
@@ -21,14 +21,14 @@ bool cleanup(i64 key) {
     return linux_close(key)==0 && linux_close(key)==-9;
 }
 
-bool exchange(transport.Driver io, i64 client, i64 server) {
+bool exchange(net.Driver io, i64 client, i64 server) {
     u8[5] request=[4,112,105,110,103];
     u8[5] input=[0,0,0,0,0];
     u8[5] output=[0,0,0,0,0];
     // The optional read-only file supplies exactly one request.
     i64 file=linux_file();
     if (file>0) {
-        auto loaded=transport.read_exact(io,file,view_mut(request,0,5),transport.deadline(io,2000,0));
+        auto loaded=net.read_exact(io,file,view_mut(request,0,5),net.deadline(io,2000,0));
         auto end=linux_read(file,view_mut(input,0,1));
         if (!cleanup(file) || loaded.count!=5 || end!=0 || linux_file()!=-13) { return false; }
     } else { if (file!=-13) { return false; } }
@@ -38,8 +38,8 @@ bool exchange(transport.Driver io, i64 client, i64 server) {
     if (linux_wait(server,0,0,0)!=-11 || linux_wait(server,0,0,1)!=-110) { return false; }
     i64 timer=linux_timer(5);
     if (timer<0) { return false; }
-    auto cancelledRead=transport.read_exact(io,server,view_mut(input,0,5),transport.deadline(io,2000,timer));
-    auto sent=transport.write_all(io,client,view(request,0,5),2,transport.deadline(io,2000,0));
+    auto cancelledRead=net.read_exact(io,server,view_mut(input,0,5),net.deadline(io,2000,timer));
+    auto sent=net.write_all(io,client,view(request,0,5),2,net.deadline(io,2000,0));
     i64 queued=linux_wait(server,timer,0,0);
     if (!cleanup(timer)) { return false; }
     if (cancelledRead.error!=-125 || cancelledRead.count!=0 || queued!=-125) { return false; }
@@ -47,34 +47,30 @@ bool exchange(transport.Driver io, i64 client, i64 server) {
     if (linux_shutdown(client)!=0) { return false; }
 
     // Wait for EOF even if the peer's FIN follows its final payload.
-    auto received=transport.read_exact(io,server,view_mut(input,0,5),transport.deadline(io,2000,0));
-    auto eof=transport.read_exact(io,server,view_mut(output,0,1),transport.deadline(io,2000,0));
+    auto received=net.read_exact(io,server,view_mut(input,0,5),net.deadline(io,2000,0));
+    auto eof=net.read_exact(io,server,view_mut(output,0,1),net.deadline(io,2000,0));
     if (received.count!=5 || !eof.eof || eof.count!=0) { return false; }
     if (frames.respond(view(input,0,5),view_mut(output,0,5))!=5) { return false; }
-    auto reply=transport.write_all(io,server,view(output,0,5),2,transport.deadline(io,2000,0));
+    auto reply=net.write_all(io,server,view(output,0,5),2,net.deadline(io,2000,0));
     if (reply.count!=5 || linux_shutdown(server)!=0) { return false; }
     // Read past the payload to verify a short read followed by EOF.
     u8[6] response=[0,0,0,0,0,99];
-    auto finalRead=transport.read_exact(io,client,view_mut(response,0,6),transport.deadline(io,2000,0));
+    auto finalRead=net.read_exact(io,client,view_mut(response,0,6),net.deadline(io,2000,0));
     return finalRead.error==0 && finalRead.eof && finalRead.count==5 &&
            response[5]==99 && frames.expected(view(response,0,5));
 }
 
-bool serve(transport.Driver io, i64 listener, i64 client) {
-    auto budget=transport.deadline(io,2000,0);
-    if (transport.ready(io,client,budget,1)!=0 || linux_connected(client)!=0) { return false; }
-    i64 server=-11;
-    while (server==-11 || server==-4) {
-        if (transport.ready(io,listener,budget,0)!=0) { return false; }
-        server=linux_accept(listener);
-    }
+bool serve(net.Driver io, i64 listener, i64 client) {
+    auto budget=net.deadline(io,2000,0);
+    auto tcp=net.Tcp{clock:linux_clock,wait:linux_wait,connected:linux_connected,accept:linux_accept};
+    i64 server=net.accept_connected(tcp,listener,client,budget);
     if (server<0) { return false; }
     bool ok=exchange(io,client,server);
     return cleanup(server) && ok;
 }
 
 i32 main() {
-    transport.Driver io=transport.Driver{clock:linux_clock,wait:linux_wait,read:linux_read,write:linux_write};
+    net.Driver io=net.Driver{clock:linux_clock,wait:linux_wait,read:linux_read,write:linux_write};
     i64 listener=linux_listen();
     if (listener<0) { return 1; }
     i64 client=linux_connect(listener);

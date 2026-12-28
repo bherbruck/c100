@@ -1,5 +1,5 @@
 module datagrams;
-import transport;
+import std.net;
 import frames;
 
 #extern_c i64 linux_clock();
@@ -11,23 +11,23 @@ import frames;
 #extern_c i64 linux_close(i64 key);
 
 bool exchange(i64 server, i64 client, i64 timer) {
-    auto io=transport.Datagrams{clock:linux_clock,wait:linux_wait,send:linux_send,receive:linux_recv};
+    auto io=net.Datagrams{clock:linux_clock,wait:linux_wait,send:linux_send,receive:linux_recv};
     u8[5] request=[4,112,105,110,103];
     u8[6] input=[0,0,0,0,0,99];
     u8[5] reply=[0,0,0,0,0];
-    auto cancel=transport.deadline_with(linux_clock,2000,timer);
-    if (transport.receive_packet(io,server,client,view_mut(input,0,6),cancel)!=-125) { return false; }
+    auto cancel=net.deadline_with(linux_clock,2000,timer);
+    if (net.receive_packet(io,server,client,view_mut(input,0,6),cancel)!=-125) { return false; }
 
-    auto budget=transport.deadline_with(linux_clock,2000,0);
-    if (transport.send_packet(io,client,server,view(request,0,5),budget)!=5) { return false; }
-    if (transport.send_packet(io,client,server,view(request,0,0),budget)!=0) { return false; }
+    auto budget=net.deadline_with(linux_clock,2000,0);
+    if (net.send_packet(io,client,server,view(request,0,5),budget)!=5) { return false; }
+    if (net.send_packet(io,client,server,view(request,0,0),budget)!=0) { return false; }
     // The expired timer beats readability without consuming the first packet.
-    if (transport.receive_packet(io,server,client,view_mut(input,0,6),cancel)!=-125) { return false; }
-    if (transport.receive_packet(io,server,client,view_mut(input,0,6),budget)!=5 || input[5]!=99) { return false; }
-    if (transport.receive_packet(io,server,client,view_mut(input,0,6),budget)!=0) { return false; }
+    if (net.receive_packet(io,server,client,view_mut(input,0,6),cancel)!=-125) { return false; }
+    if (net.receive_packet(io,server,client,view_mut(input,0,6),budget)!=5 || input[5]!=99) { return false; }
+    if (net.receive_packet(io,server,client,view_mut(input,0,6),budget)!=0) { return false; }
     if (frames.respond(view(input,0,5),view_mut(reply,0,5))!=5) { return false; }
-    if (transport.send_packet(io,server,client,view(reply,0,5),budget)!=5) { return false; }
-    return transport.receive_packet(io,client,server,view_mut(input,0,6),budget)==5 &&
+    if (net.send_packet(io,server,client,view(reply,0,5),budget)!=5) { return false; }
+    return net.receive_packet(io,client,server,view_mut(input,0,6),budget)==5 &&
            frames.expected(view(input,0,5)) && input[5]==99;
 }
 

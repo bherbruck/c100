@@ -1,0 +1,54 @@
+module partial;
+import std.net;
+i64 clock() { return 7; }
+i64 wait(i64 key, i64 timer, i32 direction, i32 timeout) {
+    if (timeout!=13) { return -5; }
+    if (timer==9) { return -125; }
+    if (timer==10) { return 1; }
+    return 0;
+}
+i64 read(i64 key, slice_mut<u8> bytes) {
+    if (bytes.len==1) { return -110; }
+    bytes[0]=42;
+    return 1;
+}
+i64 write(i64 key, slice<u8> bytes) {
+    if (key==2) { return 9; }
+    if (key==3) { return 0; }
+    if (cast<usize>(bytes[0])!=bytes.len) { return -5; }
+    return 1;
+}
+i64 connected(i64 key) {
+    if (key==7) { return -111; }
+    return 0;
+}
+i64 accept(i64 key) { return key; }
+i64 send(i64 local, i64 peer, slice<u8> bytes) { return 2; }
+i64 receive(i64 local, i64 peer, slice_mut<u8> bytes) { return 9; }
+i32 main() {
+    auto driver=net.Driver{clock:clock,wait:wait,read:read,write:write};
+    auto budget=net.deadline(driver,13,0);
+    #check(budget.until==20);
+    auto tcp=net.Tcp{clock:clock,wait:wait,connected:connected,accept:accept};
+    #check(net.accept_connected(tcp,4,8,budget)==4);
+    #check(net.accept_connected(tcp,4,7,budget)==-111);
+    #check(net.accept_connected(tcp,4,7,net.deadline(driver,13,9))==-125);
+    #check(net.accept_connected(tcp,4,7,net.deadline(driver,13,10))==-5);
+    #check(net.accept_connected(tcp,0,8,budget)==-5);
+    #check(net.ready(driver,1,net.Budget{until:7,timer:0},0)==-110);
+    #check(net.ready(driver,1,net.deadline(driver,0,0),0)==-22);
+    u8[4] bytes=[4,3,2,1];
+    auto packets=net.Datagrams{clock:clock,wait:wait,send:send,receive:receive};
+    #check(net.send_packet(packets,1,2,view(bytes,0,4),budget)==-5);
+    #check(net.receive_packet(packets,1,2,view_mut(bytes,0,4),budget)==-5);
+    auto sent=net.write_all(driver,1,view(bytes,0,4),4,budget);
+    #check(sent.count==4 && sent.error==0);
+    auto oversized=net.write_all(driver,2,view(bytes,0,4),4,budget);
+    #check(oversized.count==0 && oversized.error==-5);
+    auto stuck=net.write_all(driver,3,view(bytes,0,4),4,budget);
+    #check(stuck.count==0 && stuck.error==-5);
+    auto partial=net.read_exact(driver,1,view_mut(bytes,0,4),budget);
+    #check(partial.count==3 && partial.error==-110 && !partial.eof);
+    #check(bytes[0]==42 && bytes[1]==42 && bytes[2]==42 && bytes[3]==1);
+    return 0;
+}

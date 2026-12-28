@@ -136,6 +136,9 @@ both optimization settings. Keep timing separate from CI correctness.
   The [cooperative executor](tasks.md) is single-threaded.
 - [x] Provide [bounded socket and DNS operations](network.md) to C hosts of checked transforms.
 - [x] Exercise [C100 clients and servers](network-programs.md) through explicit grants, deterministic scripts, loopback TCP and UDP, DNS and verified TLS with every compiler stage.
+- [x] Ship checked [transport and DNS modules](seed-platform.md#library-operations).
+  Exercise IPv4 and IPv6-only loopback TCP, UDP and verified TLS without
+  a C frontend. Connections to arbitrary remote peers remain unavailable.
 - [ ] Require explicit network capabilities for Linux TCP clients and
   servers, UDP, DNS, IPv4 and IPv6. Test nonblocking connections,
   partial reads and writes, timeouts, backpressure, cancellation, orderly

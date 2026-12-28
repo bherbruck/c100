@@ -1080,7 +1080,31 @@ def loopback_commands(folder):
     lock.write_bytes(lock.read_bytes()+b"x")
     assert run("build","--locked",lock,"-o",app,status=1).startswith(b"E0304 ")
     assert app.read_bytes() == old
-    print("Standalone loopback passed locked builds, file grants, refusal and rollback")
+    # The packaged transport is a real graph dependency. A stale
+    # library pin must stop the build before replacing the program.
+    lock = folder/"library lock"
+    run("lock", "-o", lock)
+    net = folder/"std/net.c100"
+    saved = net.read_bytes()
+    try:
+        net.write_bytes(saved + b"// changed driver policy\n")
+        assert run("build", "--locked", lock, "-o", app, status=1).startswith(b"E0304 ")
+        assert app.read_bytes() == old
+    finally:
+        net.write_bytes(saved)
+    run("run", "--locked", lock)
+    for stem in ("loopback", "datagrams", "resolver"):
+        source = folder/(stem + "6.c100")
+        original = (base/(stem + ".c100")).read_bytes()
+        source.write_bytes(original.replace(b"linux_datagram(", b"linux_datagram6(")
+                           .replace(b"linux_listen(", b"linux_listen6("))
+        run("run", "--root", base, "--opt", "2")
+    for name in ("wire.c100", "partial.c100"):
+        for mode in (["interpret"], ["run", "--opt", "0"], ["run", "--opt", "2"]):
+            result = subprocess.run([cli, mode[0], base/name, *mode[1:]], cwd=folder,
+                                    env=env, capture_output=True, timeout=20, check=True)
+            assert result.stdout == (b"0\n" if mode[0]=="interpret" else b""), result
+    print("Standalone loopback passed IPv4/IPv6, library pins, file grants, refusal and rollback")
 
 
 def stream_commands(folder):
@@ -1406,6 +1430,7 @@ if __name__ == "__main__":
                 path.write_bytes(archive.extractfile(entry).read())
                 path.chmod(0o700)
             corpus = [Path("tests/manifest.json"), Path("std/math.c100"),
+                      Path("std/net.c100"), Path("std/dns.c100"),
                       *sorted(p.relative_to(BUILD.parent) for p in (BUILD.parent / "tests/cases").glob("*.c100"))]
             for rel in corpus:
                 entry = archive.getmember(f"{NAME}/{rel}")

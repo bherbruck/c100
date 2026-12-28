@@ -7,21 +7,21 @@ import shutil
 import subprocess
 import tempfile
 
+from test_seed_platform import project
 from test_seed_stream import ROOT, command, tool_env
 
 MODE = "--linux-loopback-tls"
 NETWORK = ROOT / "examples/network"
 APP = (NETWORK / "secure.c100").read_bytes()
-MODULES = b"\0" + (NETWORK / "transport.c100").read_bytes() + b"\0" + (NETWORK / "frames.c100").read_bytes()
 LAUNCH = ("--tls", "root.pem", "local.pem", "leaf.key")
 
 # The server withholds its handshake. Exercise a real stalled client,
 # cancellation, refusal of application bytes and irreversible failure.
 STALLED = b"""
     i64 rc=linux_handshake(client);
-    auto budget=transport.deadline_with(linux_clock,2000,0);
+    auto budget=net.deadline_with(linux_clock,2000,0);
     while (rc==-115) {
-        #check(transport.ready_with(linux_clock,linux_wait,client,budget,1)==0);
+        #check(net.ready_with(linux_clock,linux_wait,client,budget,1)==0);
         rc=linux_handshake(client);
     }
     #check(rc==-11 && linux_wait(client,0,0,1)==-110);
@@ -37,7 +37,7 @@ STALLED = b"""
 
 # A read retry cannot switch sizes or turn into an unrelated operation.
 PENDING = b"""
-    auto budget=transport.deadline_with(linux_clock,2000,0);
+    auto budget=net.deadline_with(linux_clock,2000,0);
     #check(both(linux_handshake,client,server,budget));
     u8[2] data=[71,72];
     #check(linux_pull(server,view_mut(data,0,0))==-22);
@@ -52,13 +52,13 @@ PENDING = b"""
 
 # An unclean peer close must not turn into authenticated EOF.
 TRUNCATED = b"""
-    auto budget=transport.deadline_with(linux_clock,2000,0);
+    auto budget=net.deadline_with(linux_clock,2000,0);
     #check(both(linux_handshake,client,server,budget));
     #check(linux_close(server)==0);
     u8[1] data=[99];
     i64 rc=linux_pull(client,view_mut(data,0,1));
     while (pending(rc)) {
-        #check(transport.ready_with(linux_clock,linux_wait,client,budget,want_direction(rc))==0);
+        #check(net.ready_with(linux_clock,linux_wait,client,budget,want_direction(rc))==0);
         rc=linux_pull(client,view_mut(data,0,1));
     }
     return rc==-71 && data[0]==99;
@@ -104,7 +104,7 @@ def rejection(stream):
                 "linux_pull(i64 key,slice<u8> data)", "linux_push(i64 key,slice_mut<u8> data)"):
         source = f"module invalid; #extern_c i64 {sig}; i32 main(){{return 0;}}"
         assert command([stream, MODE], source.encode(), status=1).startswith(b"E0400")
-    assert command([stream, "--linux-loopback"], APP + MODULES, status=1).startswith(b"E0400")
+    assert project(stream, "--linux-loopback-project", APP, status=1).startswith(b"E0400")
     plain = command([stream, "--linux-loopback"],
                     b"module plain; #extern_c i64 linux_listen(); i32 main(){return 0;}")
     assert b"@SSL_" not in plain and b"@OPENSSL_" not in plain
@@ -152,8 +152,7 @@ def cli_cases(cli, folder, tools, audit):
     planner = cli.with_name("c100-plan")
     root = folder / "deps $ dir"
     root.mkdir()
-    for filename in ("frames.c100", "transport.c100"):
-        shutil.copyfile(NETWORK / filename, root / filename)
+    shutil.copyfile(NETWORK / "frames.c100", root / "frames.c100")
     source = folder / "secure.c100"
     source.write_bytes(APP)
     lock = folder / "tls lock"
@@ -257,7 +256,7 @@ def main():
     cases = {"secure": APP, "stalled": variant(STALLED), "pending": variant(PENDING),
              "truncated": variant(TRUNCATED), "trap": variant(b" #check(false); return false;")}
     cases["secure6"] = APP.replace(b"linux_listen(", b"linux_listen6(")
-    modules = {name: command([args.stream, MODE], source + MODULES) for name, source in cases.items()}
+    modules = {name: project(args.stream, MODE+"-project", source) for name, source in cases.items()}
     with tempfile.TemporaryDirectory(prefix="C100 TLS ") as name:
         folder = Path(name)
         credentials(folder)

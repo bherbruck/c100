@@ -1,4 +1,4 @@
-module dns;
+module std.dns;
 
 // A bounded A/IN exchange with one authoritative record. Use only the
 // DNS wire representation here. Socket and time capabilities live outside.

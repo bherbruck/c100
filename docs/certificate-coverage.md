@@ -47,8 +47,10 @@ specific proofs use [the publication gate](build-certificates.md).
 
 The [independent regression](../tools/test_certificate_coverage.py)
 compares the scan with the source index and individual issuance and
-replay operations. Of 144 named functions across 22 standard modules,
-41 have replayable claims and 103 remain unsupported. All eight
+replay operations. Of 162 named functions across 24 standard modules,
+42 have replayable claims and 120 remain unsupported. The additional
+byte predicate covers `std.dns.host_byte`. It makes no claim about a
+whole DNS message, network driver or peer. All eight
 functions in [std.io](../std/io.c100) have replayable claims.
 
 ## Coverage matrix

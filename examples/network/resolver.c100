@@ -1,6 +1,6 @@
 module resolver;
-import transport;
-import dns;
+import std.net;
+import std.dns;
 
 #extern_c i64 linux_clock();
 #extern_c i64 linux_timer(i32 ms);
@@ -12,24 +12,24 @@ import dns;
 
 // A deterministic authority for node.test. No system resolver, search
 // path, public DNS request or connection to the returned address.
-bool serve(transport.Datagrams io, i64 authority, i64 client, transport.Budget budget) {
+bool serve(net.Datagrams io, i64 authority, i64 client, net.Budget budget) {
     u8[9] zone=[110,111,100,101,46,116,101,115,116];
     u8[32] incoming=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
     u8[48] reply=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
-    i64 n=transport.receive_packet(io,authority,client,view_mut(incoming,0,32),budget);
+    i64 n=net.receive_packet(io,authority,client,view_mut(incoming,0,32),budget);
     if (n<=0) { return false; }
     usize size=dns.respond(view(incoming,0,cast<usize>(n)),view(zone,0,9),2130706433,60,view_mut(reply,0,48));
-    return size>0 && transport.send_packet(io,authority,client,view(reply,0,size),budget)==cast<i64>(size);
+    return size>0 && net.send_packet(io,authority,client,view(reply,0,size),budget)==cast<i64>(size);
 }
 
-bool resolve(transport.Datagrams io, i64 client, i64 authority, slice<u8> host, u16 id, bool known) {
+bool resolve(net.Datagrams io, i64 client, i64 authority, slice<u8> host, u16 id, bool known) {
     u8[32] request=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
     u8[48] reply=[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
     usize size=dns.query(host,id,view_mut(request,0,32));
-    auto budget=transport.deadline_with(io.clock,2000,0);
-    if (size==0 || transport.send_packet(io,client,authority,view(request,0,size),budget)!=cast<i64>(size)) { return false; }
+    auto budget=net.deadline_with(io.clock,2000,0);
+    if (size==0 || net.send_packet(io,client,authority,view(request,0,size),budget)!=cast<i64>(size)) { return false; }
     if (!serve(io,authority,client,budget)) { return false; }
-    i64 n=transport.receive_packet(io,client,authority,view_mut(reply,0,48),budget);
+    i64 n=net.receive_packet(io,client,authority,view_mut(reply,0,48),budget);
     if (n<=0) { return false; }
     auto answer=dns.answer(view(request,0,size),view(reply,0,cast<usize>(n)));
     if (known) { return answer.error==0 && answer.address==2130706433 && answer.ttl==60; }
@@ -37,13 +37,13 @@ bool resolve(transport.Datagrams io, i64 client, i64 authority, slice<u8> host, 
 }
 
 bool exchange(i64 client, i64 authority) {
-    auto io=transport.Datagrams{clock:linux_clock,wait:linux_wait,send:linux_send,receive:linux_recv};
+    auto io=net.Datagrams{clock:linux_clock,wait:linux_wait,send:linux_send,receive:linux_recv};
     u8[9] host=[110,111,100,101,46,116,101,115,116];
     i64 timer=linux_timer(5);
     if (timer<0) { return false; }
-    auto budget=transport.deadline_with(io.clock,2000,timer);
+    auto budget=net.deadline_with(io.clock,2000,timer);
     u8[1] empty=[99];
-    i64 got=transport.receive_packet(io,client,authority,view_mut(empty,0,1),budget);
+    i64 got=net.receive_packet(io,client,authority,view_mut(empty,0,1),budget);
     if (linux_close(timer)!=0 || got!=-125 || empty[0]!=99) { return false; }
     if (!resolve(io,client,authority,view(host,0,9),4660,true)) { return false; }
     host[0]=109;

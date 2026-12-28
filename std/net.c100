@@ -1,4 +1,4 @@
-module transport;
+module std.net;
 
 // Callers choose the operations. One absolute deadline covers every
 // retry, including interrupted waits, and every short transfer.
@@ -37,7 +37,31 @@ pub i64 ready_with(Clock clock, Wait wait, i64 key, Budget budget, i32 direction
         i64 remaining = budget.until-now;
         if (remaining > 60000) { return -22; }
         i64 status = wait(key,budget.timer,direction,cast<i32>(remaining));
+        if (status > 0) { return -5; }
         if (status != -4) { return status; }
+    }
+    return -110;
+}
+
+pub type KeyOperation = fn(i64) -> i64;
+pub struct Tcp { Clock clock; Wait wait; KeyOperation connected; KeyOperation accept; };
+
+// Complete a nonblocking connection and accept a peer under one deadline.
+// The caller retains the listener and client and must close the returned
+// positive peer key. Readiness alone never establishes connect success.
+pub i64 accept_connected(Tcp io, i64 listener, i64 client, Budget budget) {
+    i64 state=ready_with(io.clock,io.wait,client,budget,1);
+    if (state!=0) { return state; }
+    i64 status=io.connected(client);
+    if (status<0) { return status; }
+    if (status!=0) { return -5; }
+    while (true) {
+        i64 pending=ready_with(io.clock,io.wait,listener,budget,0);
+        if (pending!=0) { return pending; }
+        i64 peer=io.accept(listener);
+        if (peer==-11 || peer==-4) { continue; }
+        if (peer==0) { return -5; }
+        return peer;
     }
     return -110;
 }
@@ -103,7 +127,9 @@ pub i64 receive_packet(Datagrams io, i64 local, i64 peer, slice_mut<u8> bytes, B
         i64 status=ready_with(io.clock,io.wait,local,budget,0);
         if (status!=0) { return status; }
         i64 got=io.receive(local,peer,bytes);
-        if (got!=-4 && got!=-11) { return got; }
+        if (got==-4 || got==-11) { continue; }
+        if (got>=0 && cast<usize>(got)>bytes.len) { return -5; }
+        return got;
     }
     return -110;
 }

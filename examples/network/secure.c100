@@ -1,5 +1,5 @@
 module secure;
-import transport;
+import std.net;
 import frames;
 
 #extern_c i64 linux_clock();
@@ -28,7 +28,7 @@ i32 want_direction(i64 status) {
 
 // Run both peers on one thread. A TLS step may want either readiness
 // direction. Poll both before waiting briefly for another round.
-bool both(Step step, i64 client, i64 server, transport.Budget budget) {
+bool both(Step step, i64 client, i64 server, net.Budget budget) {
     i64 left=-115;
     i64 right=-11;
     while (left!=0 || right!=0) {
@@ -51,10 +51,10 @@ bool both(Step step, i64 client, i64 server, transport.Budget budget) {
             i64 wait=linux_wait(client,budget.timer,want_direction(left),1);
             if (wait!=0 && wait!=-110 && wait!=-4) { return false; }
         } else {
-            if (left!=0 && transport.ready_with(linux_clock,linux_wait,client,budget,want_direction(left))!=0) {
+            if (left!=0 && net.ready_with(linux_clock,linux_wait,client,budget,want_direction(left))!=0) {
                 return false;
             }
-            if (right!=0 && transport.ready_with(linux_clock,linux_wait,server,budget,want_direction(right))!=0) {
+            if (right!=0 && net.ready_with(linux_clock,linux_wait,server,budget,want_direction(right))!=0) {
                 return false;
             }
         }
@@ -64,14 +64,14 @@ bool both(Step step, i64 client, i64 server, transport.Budget budget) {
 
 // Always try buffered TLS operations before waiting on the kernel socket.
 // Retry only an unfinished step, with the same write bytes or read length.
-bool send(i64 stream, slice<u8> payload, transport.Budget budget) {
+bool send(i64 stream, slice<u8> payload, net.Budget budget) {
     usize i=0;
     while (i<payload.len) {
         usize end=payload.len;
         if (end-i>2) { end=i+2; }
         i64 n=linux_push(stream,view(payload,i,end));
         if (pending(n)) {
-            if (transport.ready_with(linux_clock,linux_wait,stream,budget,want_direction(n))!=0) { return false; }
+            if (net.ready_with(linux_clock,linux_wait,stream,budget,want_direction(n))!=0) { return false; }
             continue;
         }
         if (n<=0 || cast<usize>(n)>end-i) { return false; }
@@ -80,12 +80,12 @@ bool send(i64 stream, slice<u8> payload, transport.Budget budget) {
     return true;
 }
 
-bool receive(i64 stream, slice_mut<u8> payload, transport.Budget budget) {
+bool receive(i64 stream, slice_mut<u8> payload, net.Budget budget) {
     usize i=0;
     while (i<payload.len) {
         i64 n=linux_pull(stream,view_mut(payload,i,payload.len));
         if (pending(n)) {
-            if (transport.ready_with(linux_clock,linux_wait,stream,budget,want_direction(n))!=0) { return false; }
+            if (net.ready_with(linux_clock,linux_wait,stream,budget,want_direction(n))!=0) { return false; }
             continue;
         }
         if (n<=0 || cast<usize>(n)>payload.len-i) { return false; }
@@ -95,7 +95,7 @@ bool receive(i64 stream, slice_mut<u8> payload, transport.Budget budget) {
 }
 
 bool exchange(i64 client, i64 server) {
-    auto budget=transport.deadline_with(linux_clock,2000,0);
+    auto budget=net.deadline_with(linux_clock,2000,0);
     if (!both(linux_handshake,client,server,budget)) { return false; }
     u8[5] request=[4,112,105,110,103];
     u8[5] input=[0,0,0,0,0];
@@ -109,15 +109,9 @@ bool exchange(i64 client, i64 server) {
 }
 
 bool serve(i64 listener, i64 client) {
-    auto budget=transport.deadline_with(linux_clock,2000,0);
-    if (transport.ready_with(linux_clock,linux_wait,client,budget,1)!=0 || linux_connected(client)!=0) {
-        return false;
-    }
-    i64 server=-11;
-    while (server==-11 || server==-4) {
-        if (transport.ready_with(linux_clock,linux_wait,listener,budget,0)!=0) { return false; }
-        server=linux_accept(listener);
-    }
+    auto budget=net.deadline_with(linux_clock,2000,0);
+    auto tcp=net.Tcp{clock:linux_clock,wait:linux_wait,connected:linux_connected,accept:linux_accept};
+    i64 server=net.accept_connected(tcp,listener,client,budget);
     if (server<0) { return false; }
     bool ok=exchange(client,server);
     return linux_close(server)==0 && ok;
