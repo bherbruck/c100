@@ -188,7 +188,7 @@ the installed products from [the package manifest](../tools/distribution.txt).
 | examples/c-imports | `adapter.c` | Test | Explicit foreign import implementation. |
 | examples/network | `deadline_host.c deadline_script.c loopback.c script.c` | Test | Trusted loopback grants and deterministic socket fixtures. |
 | bench | `combined.c kernels.c combined_driver.c frame_driver.c staging_driver.c` | Test | Optimized C references and timing drivers for issues 3 and 4. |
-| bench | `geometry.c geometry.rs pipeline.cpp pipeline.rs pipeline_start.c` | Test | Application comparisons and startup measurements. These programs are excluded from the standalone toolchain. |
+| bench | `geometry.c geometry.rs mesh.c mesh.rs pipeline.cpp pipeline.rs pipeline_start.c` | Test | Application comparisons and startup measurements. These programs are excluded from the standalone toolchain. |
 | tools | `test_arena.c test_callbacks.c test_map_threads.c test_parallel.c test_strict.c test_watch_events.c` | Test | Independent C checks of storage, foreign calls, scheduling, arithmetic and watch events. |
 | tools | `test_network.c test_network_deadlines.c test_network_tls.c` | Test | Socket, deadline and TLS integration tests. |
 
