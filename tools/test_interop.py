@@ -111,7 +111,7 @@ int main(void) {
 """
 
 
-def execution(tmp, build=build):
+def execution(tmp, build=build, *, program=PROGRAM):
     demo = tmp / "demo"
     exe = tmp / "caller"
     build(DEMO / "numbers.c100", demo)
@@ -123,7 +123,7 @@ def execution(tmp, build=build):
     build(mod, alt)
     mod.write_text("module serviceZdone; pub i32 answer(){return 84;}")
     build(mod, literal)
-    program, caller = PROGRAM, CALLER
+    caller = CALLER
     for ty, ctype, test in TYPES:
         program += f"pub {ty} same_{ty}({ty} x){{return x;}}\n"
         caller += (f"    {{ {ctype} y; assert(!c100_serviceZdone_same_{ty}"

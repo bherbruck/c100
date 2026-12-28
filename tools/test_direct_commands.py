@@ -188,6 +188,135 @@ def exercise_optimizer(folder):
     print("Optimizer selection and atomic failure checks passed")
 
 
+def export_tests(folder):
+    # Only the independent C caller needs cc. All production steps use
+    # the binaries extracted from the release and the LLVM toolchain.
+    cli = folder / "bin/c100"
+    source = folder / "numbers.c100"
+    samples = BUILD.parent / "examples/c-api"
+    source.write_bytes((samples / "numbers.c100").read_bytes())
+
+    def export(dest, *args, src=source, status=0, **tools):
+        p = subprocess.run([cli, "build", src, "--c-api", "-o", dest, *args], cwd=folder,
+                           env={**os.environ, **tools}, capture_output=True, timeout=30)
+        assert p.returncode == status and not p.stdout, (args, p)
+        assert not list(folder.rglob(".c100.*"))
+        return p.stderr
+
+    for level in ("0", "2"):
+        dest = folder / ("api $" + level)
+        export(dest, "--opt", level)
+        assert sorted(f.name for f in dest.iterdir()) == ["c100.h", "libc100.so"]
+        lib = dest / "libc100.so"
+        out = folder / "caller"
+        subprocess.run([os.environ.get("CC", "cc"), "-std=c99", "-I", dest, samples / "caller.c",
+                        lib, "-o", out], timeout=30, check=True)
+        assert subprocess.check_output([out], timeout=10) == b"sum = 42\ncaught T0004\nquotient = 42\n"
+        old = lib.read_bytes()
+        export(dest, status=2)
+        assert lib.read_bytes() == old
+    assert (folder / "api $0/c100.h").read_bytes() == (folder / "api $2/c100.h").read_bytes()
+
+    absent = folder / "unpublished"
+    for options in (["--root", "."], ["--locked", "pin"], ["--print-result"], ["--c-api"],
+                    ["--export", "add"], ["--opt", "1"]):
+        export(absent, *options, status=2)
+    oversized = folder / "oversized.c100"
+    with oversized.open("wb") as stream:
+        stream.truncate(2097153)
+    assert b"exceeds 2 MiB" in export(absent, src=oversized, status=2)
+    bad = folder / "unsupported.c100"
+    bad.write_text("module bad; pub i32 first(slice<i32> v){return v[0];}")
+    assert export(absent, src=bad, status=1, C100_LLC="false").startswith(b"E0700 ")
+    bad.write_text("module bad; import std.math; pub i32 answer(){return 42;}")
+    assert export(absent, src=bad, status=1).startswith(b"E0301 ")
+    for tool in ("C100_LLC", "C100_LD", "C100_OPT"):
+        export(absent, "--opt", "2", status=2, **{tool: "false"})
+    assert not absent.exists()
+
+    indirect = folder / "indirect"
+    indirect.symlink_to(folder, target_is_directory=True)
+    export(indirect / absent.name, status=2)
+    export(absent, src=indirect / source.name, status=2)
+    link = folder / "link"
+    link.symlink_to(absent)
+    export(link, status=2)
+    assert link.is_symlink() and not absent.exists()
+
+    wrapper = folder / "tool shim"
+
+    def shim(body):
+        wrapper.write_text("#!/bin/sh\nset -eu\n" + body + "\n")
+        wrapper.chmod(0o700)
+
+    # Even a successful backend warning prevents publication.
+    shim('echo frame-warning >&2; exec "${C100_LLC_REAL:-llc}" "$@"')
+    err = export(absent, status=2, C100_LLC=str(wrapper),
+                 C100_LLC_REAL=os.environ.get("C100_LLC", "llc"))
+    assert b"frame-warning" in err and not absent.exists()
+
+    # A stale linker result with a different exported function, followed
+    # by a truncated image. Both must be refused without loading either.
+    bad.write_text("module other; pub i32 one(){return 1;}")
+    stale = folder / "stale"
+    export(stale, src=bad)
+    shim('while [ "$1" != -o ]; do shift; done; cp stale/libc100.so "$2"')
+    for _ in range(2):
+        err = export(absent, status=2, C100_LD=str(wrapper))
+        assert b"invalid library" in err and not absent.exists()
+        (stale / "libc100.so").write_bytes(b"truncated")
+
+    # Preserve a directory created after the destination check, even
+    # when the racing directory is empty.
+    linker = dict(C100_LD=str(wrapper), LD_REAL=os.environ.get("C100_LD", "ld"))
+    shim('mkdir unpublished; exec "$LD_REAL" "$@"')
+    export(absent, status=2, **linker)
+    assert absent.is_dir() and not list(absent.iterdir())
+    target = folder / "target"
+    target.mkdir()
+    shim('mv target original; ln -s unpublished target; exec "$LD_REAL" "$@"')
+    export(target / "published", status=2, **linker)
+    assert target.is_symlink() and not list(absent.iterdir()) and not list((folder / "original").iterdir())
+    # Exercise the same scalar caller used by the hosted builds, including
+    # all integer widths, thread-local trap status, depth and fuel. Supply
+    # its private helper in the root since stream exports cannot import it.
+    import test_interop as interop
+
+    def library(path, dest, *args):
+        export(dest, *args, src=path)
+
+    local = interop.PROGRAM.replace("import helper;", "i32 value(i32 n){return n+1;}")
+    interop.execution(folder, library, program=local.replace("helper.value(n)", "value(n)"))
+    source.write_text("module scalar; pub f64 same(f64 x){return x;}"
+                      "pub f32 sum(f32 a,f32 b){return a+b;}")
+    dest = folder / "floating"
+    export(dest, "--opt", "2")
+    caller = folder / "numbers.c"
+    caller.write_text("""#include "c100.h"
+#include <assert.h>
+#include <fenv.h>
+#include <string.h>
+int main(void) {
+    uint64_t payload=UINT64_C(0x7ff8000000000123), bits=0;
+    double x, y;
+    memcpy(&x, &payload, sizeof x);
+    assert(c100_scalar_same(x, &y)==0);
+    memcpy(&bits, &y, sizeof bits);
+    assert(bits==payload);
+    float f=21;
+    assert(!fesetround(FE_DOWNWARD));
+    assert(c100_scalar_sum(f, f, &f)==14 && f==21);
+    assert(!fesetround(FE_TONEAREST));
+    assert(c100_scalar_sum(f, f, &f)==0 && f==42);
+    return 0;
+}
+""")
+    subprocess.run([interop.CC, "-std=c99", "-I", dest, caller, dest / "libc100.so",
+                    "-lm", "-o", out], timeout=30, check=True)
+    subprocess.run([out], timeout=10, check=True)
+    print("Standalone ABI 1 passed C calls, traps, ELF checks, warnings, refusal and publication races")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         folder = Path(tmp)
@@ -202,3 +331,4 @@ if __name__ == "__main__":
         verify(folder / "bin/c100-plan")
         exercise_programs(folder)
         exercise_optimizer(folder)
+        export_tests(folder)

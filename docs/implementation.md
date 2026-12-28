@@ -39,7 +39,10 @@ The shell adapter `tools/direct.sh` is installed as `bin/c100` and
 invokes the planner, compiler, LLVM, GNU ld, generated application and
 the file utilities listed in the package guide. With an explicit
 `C100_OPT` and `--opt 2`, the command adapter runs LLVM `opt` on the
-checked IR before llc. The package includes
+checked IR before llc. For standalone ABI 1 builds, the planner emits
+a GNU ld export list and checks the resulting ELF function symbols.
+The adapter runs both compiler modes on one private copy, then uses
+LLVM PIC lowering and GNU ld to create the library. The package includes
 `tools/package.c100`, compiled at packaging time with the same stream
 services. The package also includes the standard library sources and both
 examples. The adapter generates a temporary C100 module importing each

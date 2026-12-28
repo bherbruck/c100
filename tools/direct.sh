@@ -12,6 +12,7 @@ usage() {
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
         'c100 check FILE [--root DIR] [--locked PIN]' \
         'c100 lock FILE [--root DIR] -o PIN' \
+        'c100 build FILE --c-api [--opt 0|2] -o NEW_DIR' \
         'c100 build FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result] -o FILE' \
         'c100 run FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result]' >&2
     exit 2
@@ -57,6 +58,7 @@ if [ "$outarg" != 0 ]; then
     case $out in */|*.c100) fail 'invalid output path' ;; esac
     [ ! -L "$out" ] || fail 'symlink output'
     if [ -e "$out" ]; then
+        case $actions in '15 '*) fail 'C API requires a new directory' ;; esac
         [ -f "$out" ] || fail 'expected a regular output'
         for input in "$source" "$pin" "$bin/c100" "$bin/c100-plan" "$bin/c100-ir"; do
             if [ -n "$input" ] && [ "$out" -ef "$input" ]; then fail 'output aliases an input'; fi
@@ -78,7 +80,7 @@ compile() {
         "$bin/c100-ir" "$1" < "$source" 3< "$root" 4< "$bin/.."
     fi
 }
-lower() {
+optimize() {
     ir=$work/module.ll
     # Optional optimizer. A separate file preserves each tool's exit status
     # and prevents a partial translation from reaching the next stage.
@@ -88,9 +90,76 @@ lower() {
         ir=$work/optimized.ll
         [ -s "$ir" ] || fail 'missing optimized IR'
     fi
+}
+lower() {
+    optimize "$1"
     "${C100_LLC:-llc}" -filetype=obj "$1" -o "$work/module.o" - < "$ir" ||
         fail 'LLVM code generation failed'
     [ -s "$work/module.o" ] || fail 'missing object'
+}
+# Hold a directory descriptor while walking one component at a time.
+# Reject indirect parents, including links higher in the supplied path.
+api_parent() {
+    rest=$1/
+    case $1 in /*) exec 6< / ;; *) exec 6< . ;; esac
+    while [ -n "$rest" ]; do
+        part=${rest%%/*}
+        rest=${rest#*/}
+        case $part in ''|.) continue ;; esac
+        dir=/proc/self/fd/6/$part
+        [ -d "$dir" ] && [ ! -L "$dir" ] || fail 'invalid API directory component'
+        exec 8< "$dir"
+        [ ! -L "$dir" ] && [ "$dir" -ef /proc/self/fd/8 ] || fail 'API directory changed'
+        exec 6<&8 8<&-
+    done
+}
+api_snapshot() {
+    requested_parent=$parent
+    api_parent "$parent"
+    exec 7<&6
+    parent=/proc/self/fd/7
+    out=$parent/${out##*/}
+    [ ! -e "$out" ] && [ ! -L "$out" ] || fail 'C API requires a new directory'
+    scratch
+    staging=$work
+    [ -d "$staging" ] && [ ! -L "$staging" ] || fail 'invalid API staging path'
+    exec 9< "$staging"
+    work=/proc/self/fd/9
+    trap 'if [ ! -L "$staging" ] && [ "$staging" -ef "$work" ]; then rm -rf "$staging"; fi' EXIT
+    [ ! -L "$staging" ] && [ "$staging" -ef "$work" ] || fail 'API staging path changed'
+    api_parent "$root"
+    src=/proc/self/fd/6/${source##*/}
+    [ -f "$src" ] && [ ! -L "$src" ] || fail 'invalid API input'
+    bytes=$(wc -c < "$src") || fail 'cannot inspect API input'
+    [ "$bytes" -le 2097152 ] || fail 'API input exceeds 2 MiB'
+    cp -P -- "$src" "$work/source" || fail 'cannot snapshot API input'
+    [ -f "$work/source" ] && [ ! -L "$work/source" ] || fail 'invalid API input'
+    exec 6<&-
+    mkdir "$work/api" || fail 'cannot stage API files'
+}
+api_lower() {
+    optimize "$1"
+    status=0
+    "${C100_LLC:-llc}" -filetype=obj "$1" -relocation-model=pic \
+        -mtriple=x86_64-unknown-linux-gnu -o "$work/module.o" - \
+        < "$ir" 2> "$work/diagnostics" || status=$?
+    # LLVM reports excessive native stack frames as warnings.
+    if [ "$status" != 0 ] || [ -s "$work/diagnostics" ]; then
+        cat "$work/diagnostics" >&2
+        fail 'LLVM library code generation failed'
+    fi
+    [ -f "$work/module.o" ] && [ ! -L "$work/module.o" ] || fail 'missing API object'
+    "$bin/c100-plan" --tokens < "$work/module.o" || fail 'invalid API object'
+}
+api_inspect() {
+    lib=$work/api/libc100.so
+    [ -f "$lib" ] && [ ! -L "$lib" ] || fail 'missing API library'
+    {
+        cat "$work/api/c100.h"
+        printf '\000'
+        cat "$lib"
+    } > "$work/image"
+    "$bin/c100-plan" --tokens < "$work/image" || fail 'invalid library or ABI symbol set'
 }
 perform() {
     for action in $actions; do
@@ -125,6 +194,26 @@ perform() {
                     cat "$work/result" >&2
                     exit 3
                 } ;;
+            15) api_snapshot ;;
+            16)
+                "$bin/c100-ir" --c-api-header < "$work/source" > "$work/api/c100.h"
+                "$bin/c100-plan" --tokens < "$work/api/c100.h" > "$work/map" ||
+                    fail 'invalid ABI header' ;;
+            17) "$bin/c100-ir" --c-api < "$work/source" > "$work/module.ll" ;;
+            18) api_lower -O=0 ;;
+            19) api_lower -O=2 ;;
+            20)
+                "${C100_LD:-ld}" -m elf_x86_64 -shared -z defs --fatal-warnings \
+                    --build-id=none --version-script "$work/map" -o "$work/api/libc100.so" \
+                    "$work/module.o" || fail 'library link failed' ;;
+            21) api_inspect ;;
+            22)
+                api_parent "$requested_parent"
+                [ /proc/self/fd/6 -ef "$parent" ] || fail 'API parent replaced during build'
+                [ ! -L "$staging" ] && [ "$staging" -ef "$work" ] || fail 'API staging path changed'
+                # GNU mv -n leaves the source in place if another creator wins.
+                mv -nT -- "$work/api" "$out" || fail 'cannot publish API directory'
+                [ ! -e "$work/api" ] || fail 'API destination already exists' ;;
             *) fail 'unknown command action' ;;
         esac
     done
