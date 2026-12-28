@@ -538,6 +538,41 @@ async i32 root() {
         assert result() == 42
 
 
+def task_callbacks(src, native):
+    source = """module jobs;
+type Step = async fn(i32) -> i32 #effects(suspend);
+async i32 compute(i32 n){await yield_now();return n+1;}
+async i32 apply(Step cb,i32 value){
+    auto cold = cb(value);
+    scope { auto work = spawn cold; return await work; }
+}
+async i32 root(){return await apply(compute,41);}
+"""
+    with session(src, source, 3, native) as (query, reload):
+        handle = query("handle root")["handle"]
+
+        def answer():
+            assert query("start " + handle)["pending"]
+            return query("drain")
+
+        moved = "// shift 🚦\n" + source.replace("n+1", "n+2")
+        counts(reload(1, moved), 2, 1)
+        assert answer()["value"] == 43
+        counts(reload(2, moved), 3, 0)
+        # Changing implementation effects must recheck the conversion in
+        # root. Changing signature invalidates its use of the named task.
+        for bad in (moved.replace("yield_now()", "sleep_ticks(2)"),
+                    moved.replace("compute(i32 n)", "compute(i32 n,i32 m)"),
+                    moved.replace("async i32 compute", "i32 compute").replace("await yield_now();", ""),
+                    moved.replace("async fn", "fn"), moved+"i32 cb(){return 3;}",
+                    moved.replace("await work", "await work+await work")):
+            result = reload(3, bad)
+            assert not result["ok"] and result["diagnostics"], result
+            assert answer()["value"] == 43
+        counts(reload(3, source), 2, 1)
+        assert answer()["value"] == 42
+
+
 def tasks(src, native):
     source = """module jobs;
 async i32 compute(i32 n) {
@@ -613,6 +648,7 @@ def main():
         src = Path(tmp) / "edit.c100"
         for native in (False, True):
             tasks(src, native)
+            task_callbacks(src, native)
             cancel_tasks(src, native)
             ordered_headers(src, native)
             tags_and_loans(src, native)

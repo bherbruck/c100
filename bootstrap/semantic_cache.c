@@ -167,7 +167,7 @@ static bool sequence(const Type *t) {
  * thin callback parameters, and the parameters when invoked. The
  * checker revisits the whole call when conversions may be required. */
 static bool thin_callback(const Type *t) {
-    if (t->kind!=TY_FN || t->representation!=CALL_THIN || (t->flags & F_ASYNC) ||
+    if (t->kind!=TY_FN || t->representation!=CALL_THIN ||
         !replay_type(t->elem)) return false;
     for (const Node *p=t->decl->params; p; p=p->next)
         if (!replay_type(p->type)) return false;
