@@ -182,6 +182,7 @@ jobs:
           build/c100 run examples/quarter.c100 --require-cert lower_quarter build/quarter.cert
           build/c100 prove std/mem.c100 --certify find_byte -o build/find.cert --strict --json
           build/c100 replay-proof std/mem.c100 find_byte build/find.cert --json
+          PATH="" build/c100 check std/mem.c100 --require-cert find_byte@slice-scan-v2 build/find.cert --json
           build/c100 prove std/mem.c100 --certify fill -o build/fill.cert --strict --json
           build/c100 replay-proof std/mem.c100 fill build/fill.cert --json
           build/c100 prove std/mem.c100 --certify compare -o build/compare.cert --strict --json
@@ -258,6 +259,9 @@ jobs:
           PATH="" build/c100 doc --project examples/project --locked build > build/project-api.md
           PATH="" build/c100 doc --project examples/project > build/project-unlocked.md
           cmp build/project-api.md build/project-unlocked.md
+          PATH="" build/c100 prove --project examples/project --certificate-coverage --json --locked build > build/project-coverage.json
+          PATH="" build/c100 prove --project examples/project --certificate-coverage --json > build/unlocked-coverage.json
+          cmp build/project-coverage.json build/unlocked-coverage.json
           PATH="" build/c100 fmt tools/format.c100 --check
           PATH="" build/c100 fmt --project examples/project --check --locked build
           PATH="" build/c100 fmt --project examples/async_project --check --locked build/message-pins
