@@ -7001,6 +7001,13 @@ i32 loopStatement(i32 t) {
     i32 test = tree(1);
     expect(41);
     save(INVARIANTS, 0);
+    // The checker links invariants newest first. Keep the inventory's
+    // original event interval instead so every backedge uses source order.
+    i32 outerClauses=0;
+    if (inventoryMode()) {
+        outerClauses=iv(IV_LOOP);
+        ivSet(IV_LOOP,iv(IV_EVENTS)+1);
+    }
     while (peek() == INVARIANT) {
         i32 clause = at();
         save(CLAUSE, INVARIANT);
@@ -7038,7 +7045,10 @@ i32 loopStatement(i32 t) {
     }
     permitWait(test);
     i32 v = emit(test, BOOL);
-    if (inventoryMode()) { ivNote(WHILE,t,test,t); if (provingLoop()) { ivNote(-6,reg(VARIANT),io_get(LEFT,reg(VARIANT)),reg(VARIANT)); } }
+    if (inventoryMode()) {
+        if (provingLoop()) { ivNote(-6,reg(VARIANT),io_get(LEFT,reg(VARIANT)),reg(VARIANT)); }
+        ivNote(WHILE,t,test,t);
+    }
     if (irMode()) { irLoopTest(t,test); }
     if (interpreting()) {
         vmExpr(test,0);
@@ -7067,13 +7077,8 @@ i32 loopStatement(i32 t) {
     i32 ignored = block();
     save(LOOPS, reg(LOOPS) - 1);
     if (inventoryMode()) {
-        i32 q=reg(INVARIANTS);
-        while (q!=0) {
-            ivNote(-5,q,io_get(LEFT,q),q);
-            q=io_get(RIGHT,q);
-        }
-        i32 variantSite=reg(VARIANT);
-        if (variantSite!=0 && kind(variantSite)==DECREASES) { ivNote(DECREASES,variantSite,io_get(LEFT,variantSite),variantSite); }
+        if (ignored==0) { ivRepeat(t); }
+        ivSet(IV_LOOP,outerClauses);
         ivNote(-2,t,test,0);
     }
     if (ignored == 0 && reg(OWNED) != reg(LOOP_OWNED)) { fail(500, start(t), finish(at() - 1)); }
@@ -7148,6 +7153,7 @@ i32 statement() {
             if (k == BREAK) { save(LOOP_HEADER, -1); }
             else { backedge(); }
         }
+        if (inventoryMode() && k==CONTINUE) { ivRepeat(t); }
         advance();
         expect(59);
         if (reg(OWNED) != reg(LOOP_OWNED)) {
@@ -13534,6 +13540,7 @@ const i32 IV_ASYNC=18;
 const i32 IV_POINTS=19;
 const i32 IV_REQUIRED=20;
 const i32 IV_OMITTED=21;
+const i32 IV_LOOP=22;
 i32 iv(i32 i) { return io_get(VM_FRAME,i); }
 void ivSet(i32 i,i32 n) { set(VM_FRAME,i,n); }
 i32 ivInc(i32 i,i32 maximum) {
@@ -13569,6 +13576,18 @@ void ivNote(i32 op,i32 t,i32 root,i32 end) {
     set(VM_ARG,n+1,t);
     set(VM_ARG,n+2,root);
     set(VM_ARG,n+3,end);
+}
+
+// Capture an explicit continue or a reachable fallthrough. The event
+// points back to the innermost loop's clauses, without duplicating them
+// in the parser's event table for each jump.
+void ivRepeat(i32 t) {
+    i32 first=iv(IV_LOOP);
+    i32 variantSite=0;
+    if (provingLoop()) { variantSite=reg(VARIANT); }
+    if (variantSite!=0 || ivEvent(first,0)==INVARIANT) {
+        ivNote(CONTINUE,t,first,variantSite);
+    }
 }
 
 void ivClose(i32 s,i32 body) {
@@ -14088,7 +14107,7 @@ i32 ivExpr(i32 t,i32 depth) {
             i32 limit=ivOp(45,ivNew(IV_HIGH,0,0,U64,0),ignored);
             ivGuard(t,IV_TIMER,ivOp(LE,clock,limit));
         }
-        if (op==ALLOC) { ivGuard(t,IV_ALLOC,0); }
+        if (op==ALLOC || op==SCOPED) { ivGuard(t,IV_ALLOC,0); }
         if (op==63) {
             i32 saved=iv(IV_CHAIN);
             i32 test=0;
@@ -14181,6 +14200,27 @@ bool ivContradiction(i32 test) {
     return false;
 }
 
+// Each path around the loop must establish every invariant, then
+// evaluate and decrease the variant. A terminating branch contributes
+// no implicit edge. Keep local guard assumptions on this edge only.
+void ivBackedge(i32 first,i32 variantSite) {
+    i32 saved=iv(IV_CHAIN);
+    while (ivEvent(first,0)==INVARIANT) {
+        ivTick();
+        i32 q=ivEvent(first,1);
+        i32 value=ivExpr(ivEvent(first,2),0);
+        ivRecord(q,q,IV_STEP,value,0,0);
+        first=first+1;
+    }
+    if (variantSite!=0) {
+        ivSet(IV_REQUIRED,1);
+        i32 after=ivExpr(io_get(LEFT,variantSite),0);
+        ivSet(IV_REQUIRED,0);
+        ivRecord(variantSite,variantSite,IV_VARIANT,0,0,0);
+    }
+    ivSet(IV_CHAIN,saved);
+}
+
 void ivAnalyze(i32 f) {
     ivSet(IV_CONTEXT,f);
     ivSet(IV_OWNER,f);
@@ -14233,7 +14273,24 @@ void ivAnalyze(i32 f) {
             }
             continue;
         }
-        if (op==PROVE || op==DECREASES || op== -6) { ivSet(IV_REQUIRED,1); }
+        if (op==CONTINUE) {
+            ivBackedge(root,end);
+            continue;
+        }
+        if (op==INVARIANT) {
+            // Entry and the arbitrary iteration header are different
+            // contexts. Both evaluate the checked predicate. Select
+            // preservation even if no backedge will generate it.
+            i32 saved=iv(IV_CHAIN);
+            i32 initial=ivExpr(root,0);
+            ivRecord(t,t,IV_INIT,initial,0,0);
+            ivSet(IV_CHAIN,saved);
+            i32 header=ivExpr(root,0);
+            i32 selected=ivSelect(t,IV_STEP,t);
+            continue;
+        }
+        if (op== -6) { i32 selected=ivSelect(t,IV_VARIANT,t); }
+        if (op==PROVE || op== -6) { ivSet(IV_REQUIRED,1); }
         i32 value=ivExpr(root,0);
         ivSet(IV_REQUIRED,0);
         if (op==IF || op==WHILE) {
@@ -14252,9 +14309,6 @@ void ivAnalyze(i32 f) {
         }
         if (op==RETURN) { ivExit(t,end,value,5,0); }
         if (op==125) { ivExit(t,end,0,7,0); }
-        if (op==INVARIANT) { ivRecord(t,t,IV_INIT,value,0,0); }
-        if (op== -5) { ivRecord(t,t,IV_STEP,value,0,0); }
-        if (op==DECREASES) { ivRecord(t,t,IV_VARIANT,0,0,0); }
         if (op== -4 && io_get(VM_LOW,t)==0) {
             if (handle(bindingType(t)) && (kind(root)==40 || kind(root)==SPAWN)) { value= -1; }
             set(VM_MID,t,value);

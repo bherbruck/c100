@@ -63,6 +63,65 @@ def exercise(folder, cli, zero):
     assert report(cli, ROOT/"examples/quarter.c100", "--strict")["proved"] == 37
 
     path = folder/"source.c100"
+    # A continue reaches the same clauses as a normal iteration end.
+    # A break or return does not. Sites are selected in both cases.
+    def ordered(data):
+        return [(g["kind"],g["start"],g["mandatory"]) for g in data["obligations"]]
+
+    for body, edges in [("if(side){continue;}",2), ("if(side){continue;}else{continue;}",2),
+                        ("if(true){continue;}",1), ("if(false){continue;}",1),
+                        ("continue;",1), ("break;",0), ("return i;",0)]:
+        path.write_text("""module sites;
+            #pure #terminates u32 via(u32 n,bool side){
+                u32 i=0;
+                while(i<n)#invariant(i<=n)#decreases(n-i){
+                    i=i+1;
+            """ + body + "}return i;}")
+        direct, other = compare(path, "--strict")
+        assert ordered(direct) == ordered(other)
+        for kind in ("invariant preservation","decreases"):
+            selected = [s for s in direct["inventory"]["sites"] if s["kind"] == kind]
+            assert len(selected) == 1 and selected[0]["generated"] == edges
+            if edges == 2:
+                goals = [g for g in direct["obligations"] if g["siteId"] == selected[0]["id"]]
+                assert [g["path"][0][2] for g in goals] == [True, False]
+        assert direct["inventory"]["siteCounts"]["notGenerated"] == (2 if not edges else 0)
+        if edges == 2:
+            timed, _ = compare(path, "--timeout", "0", status=1)
+            assert timed["inventory"]["symbolic"]["timeout"] == len(direct["obligations"])
+
+    # The header and entry both evaluate checked invariant expressions.
+    # Preserve source order and restore the enclosing loop on inner exit.
+    path.write_text("""module sites;
+        u32 nested(u32 n,bool inner,bool outer) {
+            u32 i=0;
+            while(i<n)#invariant(i<=n)#invariant(i+1<=n) {
+                i=i+1;
+                while(i<n)#invariant(i<=n) {
+                    i=i+1;
+                    if(inner){continue;}
+                }
+                if(outer){continue;}
+            }
+            return i;
+        }
+    """)
+    direct, other = compare(path)
+    assert ordered(direct) == ordered(other)
+    steps = [s for s in direct["inventory"]["sites"] if s["kind"] == "invariant preservation"]
+    assert [s["generated"] for s in steps] == [2,2,2]
+    assert any(s["kind"] == "overflow" and s["generated"] == 4
+               for s in direct["inventory"]["sites"])
+
+    # A scoped allocation can exhaust resources even when ownership
+    # guarantees that every exit releases the arena.
+    regions = ROOT/"examples/regions.c100"
+    direct, _ = compare(regions)
+    allocation, = [g for g in direct["obligations"] if g["kind"] == "allocation"]
+    assert allocation["analysis"] == "unsupported" and allocation["enforcement"] == "guarded"
+    strict = report(cli, regions, "--strict", status=1)
+    assert strict["obligations"][allocation["id"]-1]["enforcement"] == "blocked"
+
     # Keep the opaque call separate from the corresponding equality.
     graph = counted["inventory"]["formulas"]
     premise = next(checks.chain(graph, graph["roots"][-1]))
@@ -206,7 +265,9 @@ def exercise(folder, cli, zero):
 
 def coverage(cli, zero, baseline):
     """Compare symbolic decisions only where every compiler issued an inventory."""
-    compilers = {"before": baseline, "after": cli, "stageZero": zero}
+    compilers = {"after": cli, "stageZero": zero}
+    if baseline:
+        compilers["before"] = baseline
     paths = sorted((ROOT/"examples").rglob("*.c100"))
     totals = {name: Counter() for name in compilers}
     missing = {name: [] for name in compilers}
@@ -226,17 +287,21 @@ def coverage(cli, zero, baseline):
                 checks.check_graph(data)
             assert data["inventory"]["symbolic"] == checks.tally(data["obligations"])
             reports[name] = data
+        if "after" not in reports or "stageZero" not in reports:
+            continue
+        new, reference = reports["after"], reports["stageZero"]
+        assert sites(reference) == sites(new), path
+        assert occurrences(reference) == occurrences(new), path
         if len(reports) < len(compilers):
             continue
         for name, data in reports.items():
             totals[name].update(data["inventory"]["symbolic"])
             totals[name]["reports"] += 1
             totals[name]["selected"] += data["inventory"]["siteCounts"]["selected"]
-        old, new = reports["before"], reports["after"]
         unknown.update(g["kind"] for g in new["obligations"] if g["status"] == "unknown")
-        if old["inventory"]["symbolic"] != new["inventory"]["symbolic"]:
+        if baseline and reports["before"]["inventory"]["symbolic"] != new["inventory"]["symbolic"]:
             changes.append(str(path.relative_to(ROOT)))
-        assert sites(old) == sites(new) and occurrences(old) == occurrences(new), path
+    assert missing["stageZero"] == missing["after"] and totals["after"]["reports"]
     print(json.dumps({"entries":len(paths),"withoutInventory":missing,
                       "common":totals,"changed":changes,"standaloneUnknown":unknown},indent=2))
 
@@ -245,9 +310,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--zero", type=Path, required=True)
+    parser.add_argument("--examples", action="store_true", help="compare all example sites and occurrences")
     parser.add_argument("--baseline", type=Path, help="compare example coverage with an earlier installation")
     args = parser.parse_args()
     with TemporaryDirectory() as folder:
         exercise(Path(folder),args.cli.resolve(),args.zero.resolve())
-    if args.baseline:
-        coverage(args.cli.resolve(), args.zero.resolve(), args.baseline.resolve())
+    if args.examples or args.baseline:
+        coverage(args.cli.resolve(), args.zero.resolve(), args.baseline.resolve() if args.baseline else None)

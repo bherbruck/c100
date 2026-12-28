@@ -48,6 +48,15 @@ return expressions can add specialized checks in another function's
 context. A separate pass joins those checks to their lexical owner.
 Active terms and facts refer to earlier IDs in the same analysis context.
 
+The inventory evaluates invariant expressions at entry and again at the
+loop header. Each reachable `continue` and normal end of the body generates
+its own preservation checks in source order, then the variant checks when
+a `#decreases` clause is present. Nested loops have distinct sets of clauses.
+A `break` or `return` skips those checks. The sites remain visible even
+when no path reaches them. A scoped arena allocation has an allocation
+obligation just like an ordinary allocation. Releasing the arena on all
+exits does not guarantee that an allocation will succeed.
+
 The decision procedure folds nonnegative constants through `4294967295`.
 It checks arithmetic and cast bounds in the source type. A product above
 this folding limit stays symbolic. The pass also handles guarded unsigned
@@ -116,32 +125,40 @@ python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100
 
 ### Example coverage
 
-The optional comparative run takes an earlier installed standalone
-compiler. It checks that both standalone builds select the same sites
-and generate the same obligation occurrences for every common report.
+Use `--examples` to compare the current standalone installation with stage
+zero. Use `--baseline` to include an earlier standalone installation in
+the totals. The test compares the two current compilers by source site,
+generated count, obligation kind, module, function and mandatory flag.
 
 ```sh
+python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 --examples
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 \
-    --baseline /path/to/2d71233/bin/c100
+    --baseline /path/to/2c9c807/bin/c100
 ```
 
 Each of the 74 `examples/**/*.c100` entries was run individually with
-`prove FILE --json` and default import resolution. All three builds issued
+`prove FILE --json` and default import resolution. All builds issued
 inventories on the same 65 entries. Nine entries without reports were
 excluded. Imported definitions count once per report in which they occur.
-The two implementations select different sets of proof contexts.
 
 | Compiler | Selected sites | Generated obligations | Proved | Unsupported | Inconclusive |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Standalone `2d71233` | 4,531 | 4,891 | 4,337 | 513 | 41 |
-| Standalone with nested quotients and identities | 4,531 | 4,891 | 4,356 | 496 | 39 |
+| Standalone `2c9c807` | 4,531 | 4,891 | 4,356 | 496 | 39 |
+| Standalone with explicit loop edges and arena allocation | 4,532 | 5,053 | 4,517 | 497 | 39 |
 | Stage zero 0.77 | 4,532 | 5,053 | 4,789 | 43 | 221 |
 
-No run reported refutations or timeouts. The 19 new standalone proofs
-come from `quarter` (14), `modules` (4) and `count` (1). One `clock` query
-changed from unsupported to inconclusive. Among the 535 remaining
+No run reported refutations or timeouts. Nested quotients and identities
+added 19 proofs in `quarter` (14), `modules` (4) and `count` (1). One
+`clock` query changed from unsupported to inconclusive. Explicit loop
+edges account for 161 previously unreported mandatory checks. The
+remaining new obligation is a guarded allocation in `regions`.
+
+The two current inventories agree on the sites and generated occurrences
+in this sample. They still differ on symbolic decisions. Of 536 standalone
 unknowns, the largest groups are overflow (158), index bounds (132),
-assertions (80), view bounds (48) and casts (44).
+assertions (80), view bounds (48) and casts (44). Other programs can have
+different occurrence counts when a solver prunes additional paths.
 
 ## Version and scope
 
