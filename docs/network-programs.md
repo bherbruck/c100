@@ -1,5 +1,7 @@
 # C100 programs with explicit network access
 
+For C100-only loopback TCP and a read-only launch file on Linux x86-64, see the [direct platform binding](seed-platform.md).
+
 See [socket deadlines](network-deadlines.md) for cancellation during a blocked operation using an explicit host grant.
 
 A synchronous Linux x86-64 C100 executable can use a trusted
