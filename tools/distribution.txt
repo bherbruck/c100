@@ -75,6 +75,7 @@
 - bench/live-compiler.py
 - bench/live-mixed.json
 - bench/live-mixed.md
+- bench/live-proof-coverage.json
 - bench/live-service.json
 - bench/live-service.md
 - bench/live-service.py

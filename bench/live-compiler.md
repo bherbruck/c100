@@ -82,3 +82,29 @@ compares unchanged source bytes and copies checked VM data for
 eligible scalar bodies. More complex functions still require checking.
 This benchmark measures the persistent interpreter. See the separate
 [native patch measurements](direct-live-native.md) for native work.
+
+## Editing the compiler after the proof coverage changes
+
+Both standalone installations reused 1,319 of 1,451 functions and
+rechecked 132 on the same 1,626,607 bytes of compiler source. The median
+changed by less than 0.4%. There is no clear speedup. Even with about
+91% semantic reuse, an edit still took over half a second through the
+first interpreted result. This measurement includes loading the file,
+parsing and publication. It cannot attribute the delay to a single pass.
+
+| Compiler source | Cold launch (ms) | Median (ms) | p95 (ms) | Rejected edit (ms) | Peak process (KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `f0834c7` | 559.42 | 581.53 | 613.57 | 663.89 | 32,024 |
+| `3161a49` | 511.74 | 579.45 | 604.12 | 642.16 | 32,060 |
+
+Both processes ran on CPU 3 on a shared Linux host with LLVM 19 builds.
+The [raw results](live-proof-coverage.json) include source and executable
+hashes. The runner checked every revision, response and rollback. Set
+`BEFORE` and `AFTER` to the two extracted installation directories.
+
+```sh
+git show 3161a49:compiler/seed.c100 > build/edit-source.c100
+taskset -c 3 python3 bench/live-compiler.py \
+  "$BEFORE/bin/c100-ir" "$AFTER/bin/c100-ir" build/edit-source.c100 \
+  --reuse-both --rounds 21
+```
