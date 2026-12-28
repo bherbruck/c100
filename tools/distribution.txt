@@ -69,6 +69,7 @@
 - bench/kernels.c
 - bench/kernels.c100
 - bench/kernels.py
+- bench/live-0.92.json
 - bench/live-compiler.json
 - bench/live-compiler.md
 - bench/live-compiler.py

@@ -43,3 +43,42 @@ rechecking of complex modules. The [simple function reuse results](live-service.
 measure a different workload.
 
 See [semantic reuse on the compiler](live-mixed.md) for the subsequent mixed-module comparison.
+
+## Editing the 0.92 compiler
+
+The same 1,478,664-byte source contains 1,394 functions. Both installed
+compilers rechecked 122 functions and reused 1,272 after each edit.
+The measured medians differ by less than 1% on this busy host. This
+comparison shows no clear speedup. Reusing 91% of the bodies still
+leaves over half a second of median edit latency in this run.
+
+| Installed compiler | Cold launch (ms) | Median (ms) | p95 (ms) | Rejected edit (ms) | Peak process (KiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0.91 | 756.43 | 563.81 | 675.59 | 773.53 | 30,080 |
+| 0.92 | 803.58 | 568.70 | 684.65 | 347.62 | 30,000 |
+
+The [21 measured pairs](live-0.92.json) follow two warmups. The clock
+starts after writing the file and stops after the first interpreted
+`digit(48)` response. Cold launch starts before process creation and
+includes the first call. Rejection measures one edit through the
+`E0301` diagnostic. A separate call verified the last good result.
+Cold and rejected timings are single observations. Linux `wait4`
+reports the largest resident set of the server or any reaped child.
+This excludes the runner and does not sum simultaneous processes.
+
+Reproduce on Linux with the [0.91](https://github.com/bherbruck/c100/commit/703b4d9)
+and [0.92](https://github.com/bherbruck/c100/commit/dde8b75) standalone
+compilers. Set the two variables to the absolute paths of their
+`bin/c100-ir` executables. Use the 0.92 compiler source for both.
+The run used LLVM 19.1.7, GNU ld 2.44, logical CPU 3 and a shared
+four-CPU quota. Concurrent builds affected scheduling.
+
+```sh
+taskset -c 3 python3 bench/live-compiler.py "$OLD" "$NEW" compiler/seed.c100 --reuse-both
+```
+
+The scanner still reads the entire input. The mixed-module planner
+compares unchanged source bytes and copies checked VM data for
+eligible scalar bodies. More complex functions still require checking.
+This benchmark measures the persistent interpreter. See the separate
+[native patch measurements](direct-live-native.md) for native work.

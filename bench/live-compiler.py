@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import random
 import statistics
@@ -17,11 +18,30 @@ def exchange(process, command=None):
     return json.loads(process.stdout.readline())
 
 
-def measure(path, original, rounds, reuse=False):
+def finish(child):
+    # Linux includes the largest high-water mark among reaped descendants.
+    # This captures the forked checker, not the sum of concurrent processes.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        pid, status, usage = os.wait4(child.pid, os.WNOHANG)
+        if pid:
+            child.returncode = os.waitstatus_to_exitcode(status)
+            if child.returncode:
+                raise subprocess.CalledProcessError(child.returncode, child.args)
+            return usage.ru_maxrss
+        time.sleep(0.01)
+    raise subprocess.TimeoutExpired(child.args, 5)
+
+
+def measure(path, original, rounds, reuse=False, reuse_both=False):
     plain = original.read_bytes()
     changed = plain.replace(b"48 <= c", b"49 <= c", 1)
     assert plain != changed and plain.count(b"48 <= c") == 1
     counts = {}
+    count = None
+    cold = {}
+    peak = {}
+    rejected = {}
     samples = {key: [] for key in path}
     order = list(path)
     shuffle = random.Random(75)
@@ -31,13 +51,17 @@ def measure(path, original, rounds, reuse=False):
         servers = {}
         try:
             for key, binary in path.items():
+                begin = time.monotonic_ns()
                 child = subprocess.Popen([binary,"--live",source], stdin=subprocess.PIPE,
                                          stdout=subprocess.PIPE, env={"PATH":""})
                 servers[key] = child
                 info = exchange(child)
                 assert info["ok"] and info["semantic_checked"] > 1000
-                count = info["semantic_checked"]
+                if count is None:
+                    count = info["semantic_checked"]
+                assert count == info["semantic_checked"]
                 assert exchange(child,"call digit 48")["value"] == 1
+                cold[key] = (time.monotonic_ns() - begin) / 1e6
             for rev in range(1,rounds+3):
                 source.write_bytes(changed if rev%2 else plain)
                 shuffle.shuffle(order)
@@ -50,7 +74,7 @@ def measure(path, original, rounds, reuse=False):
                     assert info["ok"] and info["revision"] == rev+1
                     checks = (info["semantic_checked"],info["semantic_reused"])
                     assert sum(checks)==count and counts.setdefault(key,checks)==checks
-                    if reuse and key=="after":
+                    if reuse_both or (reuse and key=="after"):
                         assert checks[1]>0 and checks[0]>0
                     else:
                         assert checks==(count,0)
@@ -58,19 +82,23 @@ def measure(path, original, rounds, reuse=False):
                     if rev>2:
                         samples[key].append(elapsed/1e6)
             source.write_bytes(plain.replace(b"48 <= c",b"xx <= c",1))
-            for child in servers.values():
+            for key, child in servers.items():
+                begin = time.monotonic_ns()
                 bad = exchange(child,f"reload {rounds+3}")
+                rejected[key] = (time.monotonic_ns() - begin) / 1e6
+                assert bad["revision"] == rounds + 3
                 assert not bad["ok"] and bad["diagnostics"][0]["code"]=="E0301"
                 assert exchange(child,"call digit 48")["value"] == 1-rounds%2
                 child.stdin.write(b"quit\n")
                 child.stdin.flush()
-                assert child.wait(timeout=5) == 0
+                peak[key] = finish(child)
         finally:
             for child in servers.values():
                 if child.poll() is None:
                     child.kill()
                     child.wait()
     rows = {key:dict(checked=counts[key][0], reused=counts[key][1],
+                     cold_ms=cold[key], peak_process_kib=peak[key], rejected_ms=rejected[key],
                      median_ms=statistics.median(v),p95_ms=sorted(v)[(95*rounds-1)//100],
                      sha256=hashlib.sha256(path[key].read_bytes()).hexdigest(),samples_ms=v)
             for key,v in samples.items()}
@@ -84,9 +112,11 @@ if __name__ == "__main__":
     parser.add_argument("after",type=Path)
     parser.add_argument("source",type=Path)
     parser.add_argument("--rounds",type=int,default=21)
-    parser.add_argument("--reuse",action="store_true",help="require body reuse in the second compiler")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--reuse-both", action="store_true", help="require semantic reuse from both builds")
+    modes.add_argument("--reuse",action="store_true",help="require body reuse in the second compiler")
     args=parser.parse_args()
     if args.rounds<1:
         parser.error("positive rounds required")
     print(json.dumps(measure(dict(before=args.before.resolve(),after=args.after.resolve()),
-                             args.source,args.rounds,args.reuse),indent=2))
+                             args.source,args.rounds,args.reuse,args.reuse_both),indent=2))
