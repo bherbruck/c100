@@ -104,9 +104,12 @@ def exercise(folder, cli, zero):
     assert report(cli, ROOT/"examples/quarter.c100", "--strict")["proved"] == 37
 
     path = folder/"source.c100"
+    narrow = ("module signed;#terminates i8 f(i32 n){"
+              "if(n>127 || n < -128){return -1;}return cast<i8>(n);}")
     for source, total in (
         (SAFE, 44),
         (ENDPOINTS, 9),
+        (narrow, 2),
         ("module p; i32 f(i32 x) #requires(x>=0){#prove(x>=0);return x;}"
          "u32 dec(u32 n){if(n==0){return 0;}#prove(n>0);return n-1;}", 3),
     ):
@@ -123,6 +126,20 @@ def exercise(folder, cli, zero):
         for args in (("interpret",path), ("run",path,"--opt","0"), ("run",path,"--opt","2")):
             result = subprocess.run([cli,*args], capture_output=True, timeout=30)
             assert (result.returncode,result.stderr) == (101,oracle.stderr), result
+
+    path.write_text(narrow + "i32 main(){return 0;}")
+    unit = subprocess.check_output([cli,"emit-llvm",path], timeout=30)
+    start = narrow.index("cast<i8>(n)")
+    end = start + len("cast<i8>(n)")
+    assert f"i32 9, i32 {start}, i32 {end})".encode() in unit
+
+    for guard, n in (("n>127 || n< -129", -129), ("n>128 || n< -128", 128)):
+        source = ("module signed;i8 f(i32 n){if(" + guard +
+                  "){return -1;}return cast<i8>(n);}i32 main(){auto x=f(" + str(n) + ");return 0;}")
+        traps(source, b"T0009")
+        blocked, _ = compare(path, "--strict", status=1)
+        assert any(g["kind"] == "cast" and g["enforcement"] == "blocked"
+                   for g in blocked["obligations"])
 
     traps(GUARD, b"T0003")
     guarded, _ = compare(path)
