@@ -13,6 +13,70 @@ build/c100 test --stage 3
 
 Use `test FILE` to run the entry function of one file directly in the interpreter. Its exit code is the program result. With no file, the command instead runs the installed corpus using stage zero, including when launched from another directory. `--stage N` chooses which binary checks and compiles each case. The runner itself stays on stage zero. `--lint` validates the corpus without launching a compiler. The [Python acceptance harness](../tools/test.py) remains an independent check in the full suite.
 
+## Testing a local project offline
+
+Use `c100 test --project DIR` to run the project's own tests. The installed
+C100 coordinator needs only the stage-zero driver and its tools. You can
+run the [example](../examples/project/tests/range.c100) without Clang,
+Make, Python or any programs on PATH.
+
+```sh
+PATH='' build/c100 test --project examples/project
+```
+
+```text
+PASS tests/range.c100
+Ran 1 project test, 0 failures
+```
+
+Put standalone C100 programs in `DIR/tests/`. The coordinator selects
+every direct entry with the exact suffix `.c100` and runs them in byte
+order. Use a nonempty basename and printable ASCII. Each selected entry
+must be a regular file. The test directory and selected entries cannot be
+symlinks. Nested directories and other extensions are ignored. Discovery
+reads no project manifest and runs no hooks. The inventory is limited to
+16,384 directory entries and 4,096 tests. Empty suites fail.
+
+Each file needs a synchronous `i32 main()`. Use `#check` for assertions
+and return zero on success. The runner invokes the installed interpreter
+in a fresh process per file with standard input set to `/dev/null`.
+It supplies `DIR` as the module root so tests can import the project's
+libraries and installed `std.*` modules. Different tests can declare
+the same names. No test executable, cache or lock is written.
+
+To pin dependencies, give each test its own [lock](lock.md). For
+`tests/NAME.c100` the runner expects `LOCKDIR/NAME.c100.lock`. Relative
+directory arguments resolve from the caller's working directory.
+
+```sh
+build/c100 lock examples/project/tests/range.c100 --root examples/project -o build/range.c100.lock
+build/c100 test --project examples/project --locked build
+```
+
+The runner checks that each required lock exists as a regular file before
+starting the suite. The compiler verifies its contents against the actual
+imports in each child. Use a trusted, stable checkout during the run.
+Separate processes isolate compiler and program state. They do not
+snapshot the tree or sandbox changes to the filesystem.
+
+A source rejection, stale lock, language trap or nonzero result fails that
+test. The runner reports the file and cause on stderr and continues with
+the remaining tests. A completed run exits 0 for all passing or 1 for any
+failure. An invalid inventory, missing lock, deadline or tool failure
+exits 2 without a completed summary.
+
+To reproduce an individual result with the full signed value, run
+
+```sh
+build/c100 run examples/project/tests/range.c100 --root examples/project --print-result
+```
+
+For synchronous programs `--print-result` writes the decimal result to
+stdout and exits 0 on normal return. Source errors, tool failures and
+traps retain statuses 1, 2 and 101. The runner uses this option to catch
+results such as 256 and distinguish a returned 101 from a trap. Plain
+`run FILE` and `test FILE` keep the original process exit behavior.
+
 ## Checking every compiler generation
 
 Use `build/c100 test --stage all` after bootstrap or from an extracted
@@ -68,4 +132,4 @@ The runner checks schema 1, revision, success flag, diagnostic messages, source 
 
 ## Host boundary
 
-The [host](../bootstrap/accept.c) provides fixed process actions, bounded byte streams and file metadata. No manifest entry supplies a shell command, compiler path or output destination. Each invocation uses a private temporary directory. The supported limits are 4,096 files, a 1 MiB manifest, 16 MiB per fixture, 1 MiB per child output stream and 15 seconds per subprocess. A timeout or output overflow terminates the subprocess group. The installed suite and compiler binaries are trusted code. Process limits do not provide a sandbox.
+The [host](../bootstrap/accept.c) provides fixed process actions, bounded byte streams and file metadata. No manifest entry supplies a shell command, compiler path or output destination. Each native suite uses a private temporary directory. The supported limits are 4,096 files, a 1 MiB manifest, 16 MiB per fixture, 1 MiB per child output stream and 15 seconds per subprocess. A timeout or output overflow terminates the subprocess group. The installed suite, compiler binaries and local project are trusted code. Process limits do not provide a sandbox.

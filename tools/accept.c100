@@ -4,6 +4,7 @@ module accept;
 // The host provides bounded byte streams, case registration and child processes.
 i32 io_get(i32 bank, i32 offset) { return -1; }
 i32 io_case(i32 start, i32 end, i32 expect) { return -1; }
+i32 io_entry(i32 row) { return -1; }
 i32 io_count() { return 0; }
 i32 io_mode() { return -1; }
 i32 io_select(i32 stage) { return -1; }
@@ -12,8 +13,9 @@ i32 io_exec(i32 id, i32 mode) { return -1; }
 i32 io_exists() { return 0; }
 i32 io_report(i32 id, i32 reason) { return 0; }
 
-// io_mode returns -1 for lint, one stage index, or the stage count for all.
+// io_mode returns -1 for lint, a stage index, ALL_STAGES or PROJECT.
 const i32 ALL_STAGES = 4;
+const i32 PROJECT = 5;
 
 const i32 MANIFEST = 0;
 const i32 OUTPUT = 1;
@@ -31,6 +33,9 @@ const i32 WRONG_ARTIFACT = 5;
 const i32 RUN_STATUS = 6;
 const i32 WRONG_TRAP = 7;
 const i32 TOOL_FAILURE = 8;
+const i32 REJECTED = 9;
+const i32 TRAPPED = 10;
+const i32 NONZERO = 11;
 
 bool digit(i32 c) { return 48 <= c && c <= 57; }
 
@@ -441,15 +446,62 @@ i32 exercise(i32 id, i32 want, i32 size) {
     return 0;
 }
 
+// Inspect a bounded, byte-sorted directory inventory. Never interpret a
+// path as a shell command. io_case registers an inventory row in this mode.
+bool discoverProject() {
+    i32 row = 0;
+    i32 count = 0;
+    auto n = io_entry(row);
+    while (n >= 0) {
+        if (n >= 5 && chunk(PATH, n - 5, n) == 46099049 && chunk(PATH, n - 2, n) == 48048) {
+            if (n == 5) { return false; }
+            i32 pos = 0;
+            while (pos < n) {
+                auto c = io_get(PATH, pos);
+                if (c < 32 || c > 126 || c == 47) { return false; }
+                pos = pos + 1;
+            }
+            if (io_case(row, n, 0) != 0) { return false; }
+            count = count + 1;
+        }
+        row = row + 1;
+        n = io_entry(row);
+    }
+    return count > 0 && count == io_count();
+}
+
+// The child's process status reports compilation and traps. Read the full
+// decimal result separately so 2, 101 and multiples of 256 are unambiguous.
+i32 projectVerdict(i32 id) {
+    auto status = io_exec(id, PROJECT);
+    if (status == 1) { return REJECTED; }
+    if (status == 101) { return TRAPPED; }
+    if (status != 0) { return TOOL_FAILURE; }
+    i32 begin = 0;
+    if (io_get(OUTPUT, 0) == 45) { begin = 1; }
+    auto end = numberEnd(OUTPUT, begin);
+    if (end < 0 || end - begin > 10 || io_get(OUTPUT, end) != 10 ||
+    io_get(OUTPUT, end + 1) != -1) { return TOOL_FAILURE; }
+    if (io_get(OUTPUT, 0) != 48) { return NONZERO; }
+    return 0;
+}
+
 i32 runStage(i32 stage, i32 count) {
-    if (io_select(stage) != 0) { return 2; }
+    i32 compiler = stage;
+    if (stage == PROJECT) { compiler = 0; }
+    if (io_select(compiler) != 0) { return 2; }
     i32 id = 0;
     i32 status = 0;
     while (id < count) {
-        i32 want = io_info(id, 0);
-        i32 size = io_info(id, 1);
-        if (want < 0 || size <= 0) { return 2; }
-        i32 reason = exercise(id, want, size);
+        i32 reason = 0;
+        if (stage == PROJECT) {
+            reason = projectVerdict(id);
+        } else {
+            i32 want = io_info(id, 0);
+            i32 size = io_info(id, 1);
+            if (want < 0 || size <= 0) { return 2; }
+            reason = exercise(id, want, size);
+        }
         if (io_report(id, reason) != 0 || reason == TOOL_FAILURE) { return 2; }
         if (reason != 0) { status = 1; }
         id = id + 1;
@@ -458,10 +510,14 @@ i32 runStage(i32 stage, i32 count) {
 }
 
 i32 main() {
+    auto mode = io_mode();
+    if (mode == PROJECT) {
+        if (!discoverProject()) { return 2; }
+        return runStage(mode, io_count());
+    }
     // Validate the entire manifest once before exercising any compiler.
     i32 count = manifest();
     if (count <= 0 || io_count() != count) { return 2; }
-    auto mode = io_mode();
     if (mode == -1) { return 0; }
     if (mode != ALL_STAGES) { return runStage(mode, count); }
 

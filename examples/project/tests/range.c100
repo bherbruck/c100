@@ -1,0 +1,9 @@
+module tests.range_boundary;
+import support.limits;
+import support.range;
+
+i32 main() {
+    #check(range.remaining(0) == limits.Maximum);
+    #check(range.remaining(limits.Maximum) == 0);
+    return 0;
+}

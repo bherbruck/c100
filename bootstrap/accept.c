@@ -15,16 +15,19 @@
 #include <unistd.h>
 
 extern char **environ;
-enum { GET=1, REGISTER, COUNT, MODE, SELECT, INFO, EXEC, EXISTS, REPORT };
+enum { GET=1, REGISTER, COUNT, MODE, SELECT, INFO, EXEC, EXISTS, REPORT, ENTRY };
 static const ToolService api[] = {
     [GET]={"io_get",2}, [REGISTER]={"io_case",3}, [COUNT]={"io_count",0},
     [MODE]={"io_mode",0}, [SELECT]={"io_select",1}, [INFO]={"io_info",2}, [EXEC]={"io_exec",2},
-    [EXISTS]={"io_exists",0}, [REPORT]={"io_report",2}, {0}
+    [EXISTS]={"io_exists",0}, [REPORT]={"io_report",2}, [ENTRY]={"io_entry",1}, {0}
 };
-enum { MAX_CASES=4096, LIMIT=1024*1024, TIMEOUT=15000 };
+enum { MAX_CASES=4096, MAX_ENTRIES=16384, LIMIT=1024*1024, TIMEOUT=15000 };
+/* Service constants shared with tools/accept.c100. */
+enum { PROJECT=5, NONZERO=11 };
 typedef struct {
-    char *path;
+    char *path, *lock;
     unsigned size, expected;
+    bool executed;
 } Case;
 typedef struct {
     unsigned char *data;
@@ -36,7 +39,9 @@ typedef struct {
 } Stage;
 typedef struct {
     Context *ctx;
-    const char *root;
+    const char *locks;
+    char *root, **entries;
+    unsigned rows;
     DIR *directory;
     Stage stages[ACCEPT_ALL];
     unsigned requested, active;
@@ -44,7 +49,7 @@ typedef struct {
     Buffer bank[4];
     Case *cases;
     unsigned registered, count, failures;
-    bool lint, failed;
+    bool project, lint, failed;
     int last_exit;
 } Suite;
 
@@ -174,22 +179,88 @@ static bool read_text(int dir, const char *name, size_t limit, Buffer *out) {
     return true;
 }
 
+static int by_name(const void *a, const void *b) {
+    return strcmp(*(char *const *)a,*(char *const *)b);
+}
+
 /* O_NOFOLLOW protects one component at a time. Keep the enumerated
  * directory open while registering each manifest basename. */
 static bool inventory(Suite *s) {
     int flags = O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC;
     int root = open(s->root,flags);
-    if (root<0) return false;
-    int fd = read_text(root,"manifest.json",LIMIT,&s->bank[0]) ? openat(root,"cases",flags) : -1;
+    if (root<0) {
+        if (s->project) fprintf(stderr,"c100 test: cannot open project %s\n",s->root);
+        return false;
+    }
+    int fd = -1;
+    if (s->project) {
+        if (s->locks) {
+            int dir = open(s->locks,flags);
+            if (dir<0 || close(dir)) {
+                fprintf(stderr,"c100 test: cannot open lock directory %s\n",s->locks);
+                close(root);
+                return false;
+            }
+        }
+        fd = openat(root,"tests",flags);
+        if (fd<0) fprintf(stderr,"c100 test: cannot open %s/tests\n",s->root);
+        s->entries = arena_alloc(s->ctx,MAX_ENTRIES*sizeof *s->entries);
+    } else if (read_text(root,"manifest.json",LIMIT,&s->bank[0])) fd = openat(root,"cases",flags);
     close(root);
     if (fd<0) return false;
     s->directory = fdopendir(fd);
     if (!s->directory) { close(fd); return false; }
-    errno = 0;
-    struct dirent *file;
-    while ((file=readdir(s->directory)))
-        if (suffix(file->d_name) && ++s->count>MAX_CASES) return false;
-    return !errno && s->count>0;
+    for (;;) {
+        errno = 0;
+        struct dirent *file = readdir(s->directory);
+        if (!file) {
+            if (errno) return false;
+            break;
+        }
+        const char *name = file->d_name;
+        if (!strcmp(name,".") || !strcmp(name,"..")) continue;
+        if (s->project) {
+            if (s->rows>=MAX_ENTRIES) return false;
+            s->entries[s->rows++] = arena_str(s->ctx,name);
+        }
+        /* Independently require a verdict for every .c100 entry. */
+        if (suffix(name) && ++s->count>MAX_CASES) return false;
+    }
+    if (s->project) {
+        qsort(s->entries,s->rows,sizeof *s->entries,by_name);
+        if (!s->count) fputs("c100 test: no .c100 tests found in tests/\n",stderr);
+    }
+    return s->count>0;
+}
+
+/* Registration accepts only an inventory row. The installed C100 tool
+ * cannot supply a path to a child process. Preflight the complete suite
+ * before launching even the first interpreter. */
+static bool project_case(Suite *s, unsigned row) {
+    if (row>=s->rows || s->registered>=s->count) return false;
+    const char *name = s->entries[row];
+    if (!suffix(name)) return false;
+    struct stat st;
+    if (fstatat(dirfd(s->directory),name,&st,AT_SYMLINK_NOFOLLOW) || !S_ISREG(st.st_mode)) {
+        fprintf(stderr,"c100 test: missing or unsafe test tests/%s\n",name);
+        return false;
+    }
+    size_t size = strlen(s->root)+strlen(name)+sizeof "/tests/";
+    char *path = arena_alloc(s->ctx,size);
+    snprintf(path,size,"%s/tests/%s",s->root,name);
+    if (s->registered && strcmp(s->cases[s->registered-1].path,path)>=0) return false;
+    char *lock = NULL;
+    if (s->locks) {
+        size = strlen(s->locks)+strlen(name)+sizeof "/.lock";
+        lock = arena_alloc(s->ctx,size);
+        snprintf(lock,size,"%s/%s.lock",s->locks,name);
+        if (lstat(lock,&st) || !S_ISREG(st.st_mode)) {
+            fprintf(stderr,"c100 test: missing or unsafe lock %s\n",lock);
+            return false;
+        }
+    }
+    s->cases[s->registered++] = (Case){.path=path,.lock=lock};
+    return true;
 }
 
 static bool add_case(Suite *s, size_t first, size_t end, unsigned expected) {
@@ -209,7 +280,7 @@ static bool add_case(Suite *s, size_t first, size_t end, unsigned expected) {
 
     Buffer fixture;
     if (!read_text(dirfd(s->directory),path+prefix+6,16*1024*1024,&fixture)) return false;
-    s->cases[s->registered++] = (Case){path,(unsigned)fixture.used,expected};
+    s->cases[s->registered++] = (Case){.path=path,.size=(unsigned)fixture.used,.expected=expected};
     free(fixture.data);
     return true;
 }
@@ -220,8 +291,17 @@ static bool emitted(Suite *s) {
 }
 
 static int execute(Suite *s, Case *c, unsigned mode) {
-    if (s->lint || s->active>=ACCEPT_ALL || s->registered!=s->count || mode>4) return -1;
+    if (s->lint || s->active>=ACCEPT_ALL || s->registered!=s->count) return -1;
     char *compiler = s->stages[s->active].compiler;
+    if (s->project) {
+        if (mode!=PROJECT || c->executed) return -1;
+        c->executed = true;
+        char *args[] = {compiler,"run",c->path,"--root",s->root,"--print-result",
+                        c->lock ? "--locked" : NULL,c->lock,NULL};
+        s->last_exit = invoke_case(args,s->bank+1);
+        return s->last_exit;
+    }
+    if (mode>4) return -1;
     char *check[] = {compiler,"check",c->path,"--json",NULL};
     char *build[] = {compiler,"build",c->path,"-o",s->executable,"--opt",mode==1?"0":"2",NULL};
     char *run[] = {s->executable,NULL};
@@ -239,12 +319,23 @@ static int execute(Suite *s, Case *c, unsigned mode) {
 static uint32_t service(void *data, unsigned id, const uint64_t *args) {
     Suite *s = data;
     if (id==COUNT) return s->count;
-    if (id==MODE) return s->lint ? UINT32_MAX : s->requested;
+    if (id==MODE) return s->project ? PROJECT : s->lint ? UINT32_MAX : s->requested;
     if (id==EXISTS) return emitted(s);
     unsigned i = (unsigned)args[0];
     if (id==GET) {
         if (i>=4 || args[1]>=s->bank[i].used) return UINT32_MAX;
         return s->bank[i].data[args[1]];
+    }
+    if (id==ENTRY) {
+        if (!s->project || i>=s->rows) return UINT32_MAX;
+        char *name = s->entries[i];
+        s->bank[3] = (Buffer){(unsigned char *)name,strlen(name)};
+        return (uint32_t)s->bank[3].used;
+    }
+    if (id==REGISTER && s->project) {
+        if (project_case(s,i)) return 0;
+        s->failed = true;
+        return UINT32_MAX;
     }
     if (id==REGISTER) {
         if (add_case(s,i,args[1],(unsigned)args[2])) return 0;
@@ -274,15 +365,22 @@ static uint32_t service(void *data, unsigned id, const uint64_t *args) {
         return (uint32_t)result;
     }
     if (id==REPORT) {
+        if (s->project && !c->executed) { s->failed=true; return UINT32_MAX; }
         static const char *why[] = {"unknown","check status","diagnostic envelope","missing error",
-            "build status","binary existence","program exit","trap code","tool failure"};
+            "build status","binary existence","program exit","trap code","tool failure",
+            "source rejected","program trapped","nonzero result"};
         unsigned reason = (unsigned)args[1];
         ++stage->completed;
-        if (!reason) return 0;
+        if (!reason) {
+            if (s->project) printf("PASS %s\n",relative);
+            return 0;
+        }
         ++stage->failures;
         if (s->requested==ACCEPT_ALL) fprintf(stderr,"Stage %u: ",s->active);
-        fprintf(stderr,"FAIL %s: %s (last exit %d)\n",relative,
-                reason<sizeof why/sizeof *why ? why[reason] : why[0],s->last_exit);
+        if (s->project && reason==NONZERO)
+            fprintf(stderr,"FAIL %s: main returned %.*s",relative,(int)s->bank[1].used,(char *)s->bank[1].data);
+        else fprintf(stderr,"FAIL %s: %s (last exit %d)\n",relative,
+                     reason<sizeof why/sizeof *why ? why[reason] : why[0],s->last_exit);
         Buffer *errors = &s->bank[2];
         if (errors->used) fprintf(stderr,"%.*s\n",errors->used>500 ? 500 : (int)errors->used,
                                   (char *)errors->data);
@@ -292,10 +390,12 @@ static uint32_t service(void *data, unsigned id, const uint64_t *args) {
     return UINT32_MAX;
 }
 
-int acceptance(Context *ctx, int stage, bool lint) {
+static int suite(Context *ctx, int stage, bool lint, char *project, const char *locks) {
     char tmp[] = "/tmp/c100-test-XXXXXX", exe[PATH_MAX];
     Suite s = {.ctx=ctx,.lint=lint,.requested=stage,.active=ACCEPT_ALL};
-    s.root = sibling(ctx,"../tests");
+    s.project = project!=NULL;
+    s.locks = locks;
+    s.root = project ? project : sibling(ctx,"../tests");
     if (!s.root) return 2;
     if (!lint) {
         ssize_t n = readlink("/proc/self/exe",exe,sizeof exe);
@@ -316,8 +416,10 @@ int acceptance(Context *ctx, int stage, bool lint) {
         }
         s.bank[1].data = arena_alloc(ctx,LIMIT+1);
         s.bank[2].data = arena_alloc(ctx,LIMIT+1);
-        if (!mkdtemp(tmp)) { perror("c100 test"); return 2; }
-        snprintf(s.executable,sizeof s.executable,"%s/program",tmp);
+        if (!project) {
+            if (!mkdtemp(tmp)) { perror("c100 test"); return 2; }
+            snprintf(s.executable,sizeof s.executable,"%s/program",tmp);
+        }
     }
     int result = 2;
     if (inventory(&s)) {
@@ -327,12 +429,13 @@ int acceptance(Context *ctx, int stage, bool lint) {
     }
     if (s.directory && closedir(s.directory)) s.failed = true;
     free(s.bank[0].data);
-    if (!lint) {
+    if (!lint && !project) {
         unlink(s.executable);
         if (rmdir(tmp)) { perror("c100 test: cleanup"); return 2; }
     }
     if (result==2 || s.failed || s.registered!=s.count) {
-        fputs("c100 test: invalid manifest or tool failure\n",stderr);
+        if (project) fputs("c100 test: cannot complete project tests in tests/ (invalid inventory or tool failure)\n",stderr);
+        else fputs("c100 test: invalid manifest or tool failure\n",stderr);
         return 2;
     }
     for (unsigned i=0; i<ACCEPT_ALL; ++i) {
@@ -341,7 +444,10 @@ int acceptance(Context *ctx, int stage, bool lint) {
             return 2;
         }
     }
-    if (s.requested==ACCEPT_ALL) {
+    if (project) {
+        printf("Ran %u project test%s, %u failure%s\n",s.count,s.count==1?"":"s",
+               s.failures,s.failures==1?"":"s");
+    } else if (s.requested==ACCEPT_ALL) {
         for (unsigned i=0; i<ACCEPT_ALL; ++i) {
             unsigned failures = s.stages[i].failures;
             printf("Stage %u: %u case%s, %u failure%s\n",i,s.count,s.count==1?"":"s",
@@ -351,6 +457,14 @@ int acceptance(Context *ctx, int stage, bool lint) {
                s.count,s.count==1?"":"s",(unsigned)ACCEPT_ALL,s.count*ACCEPT_ALL,
                s.failures,s.failures==1?"":"s");
     } else printf("%s %u cases, %u failures\n",lint?"Linted":"Ran",s.count,s.failures);
-    if (fflush(stdout)) return 2;
+    if (fflush(stdout) || ferror(stdout)) return 2;
     return result || s.failures ? 1 : 0;
+}
+
+int acceptance(Context *ctx, int stage, bool lint) {
+    return suite(ctx,stage,lint,NULL,NULL);
+}
+
+int project_tests(Context *ctx, char *root, const char *locks) {
+    return suite(ctx,0,false,root,locks);
 }

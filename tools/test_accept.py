@@ -248,6 +248,95 @@ exec "$DRIVER" "$@"
     tool.write_text(original)
 
 
+def project_tests(root, env):
+    # Empty PATH, no native backend, no installed acceptance corpus.
+    project = root.parent / 'checkout "space" $(false)'
+    tests = project / "tests"
+    locks = root.parent / "test pins"
+    locks.mkdir()
+    shutil.copy2(ROOT / "tools/lock.c100", root / "tools")
+    args = ("--project", project.name)
+    pinned = (*args, "--locked", locks.name)
+    for invalid in (("--project",), ("--project", ""), args, pinned, (*args, "--locked"),
+                    (*args, "--locked", ""), (*args, "--stage", "0"), (*args, "--lint")):
+        invoke(root, env, *invalid, status=2)
+    tests.mkdir(parents=True)
+    (tests / "nested").mkdir()
+    (tests / "nested/bad.c100").write_text("invalid")
+    (tests / "manifest.json").write_text("invalid")
+    for hook in (project / "build.sh", tests / "test.sh"):
+        hook.write_text("#!/bin/sh\n: > invoked\n")
+        hook.chmod(0o755)
+    assert "no .c100" in invoke(root, env, *args, status=2).stderr
+
+    last = tests / "z.c100"
+    last.write_text("module independent; i32 main() { return 0; }")
+    # Identical module and function names are local to each test program.
+    first = tests / "a $(touch invoked) 'quoted'.c100"
+    first.write_text("module independent; import lib; i32 main() { return lib.run(); }")
+    dep = project / "lib.c100"
+    dep.write_text("module lib; pub i32 run() { return 0; }")
+    passed = [f"PASS tests/{f.name}" for f in (first, last)] + ["Ran 2 project tests, 0 failures"]
+    assert invoke(root, env, *args).stdout.splitlines() == passed
+    for case in (first, last):
+        missing = invoke(root, env, *pinned, status=2)
+        assert not missing.stdout and "missing or unsafe lock" in missing.stderr, missing
+        subprocess.run([root / "build/c100", "lock", case, "--root", project,
+                        "-o", locks / (case.name + ".lock")], env=env, check=True, timeout=10)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        reports = list(pool.map(lambda opts: invoke(root, env, *opts), [pinned, args] * 2))
+    assert all(report.stdout.splitlines() == passed for report in reports)
+    assert not any(root.parent.rglob("invoked"))
+
+    # Even a broken installed coordinator cannot count unexecuted tests
+    # as passing, or misreport a child tool failure as a test failure.
+    tool = root / "tools/accept.c100"
+    source = tool.read_text()
+    tool.write_text(source.replace("reason = projectVerdict(id);", "reason = 0;"))
+    assert not invoke(root, env, *args, status=2).stdout
+    tool.write_text(source)
+    writer = root / "tools/lock.c100"
+    writer.rename(root / "saved")
+    failed = invoke(root, env, *pinned, status=2)
+    assert not failed.stdout and "tool failure" in failed.stderr
+    (root / "saved").rename(writer)
+
+    dep.write_text(dep.read_text() + "\n")
+    stale = invoke(root, env, *pinned, status=1, summary="Ran 2 project tests, 1 failure")
+    assert "E0304" in stale.stderr and "PASS tests/z.c100" in stale.stdout, stale
+    assert invoke(root, env, *args).stdout.splitlines() == passed
+    first.write_text("module independent; import lib; i32 main() { return lib.run() + 256; }")
+    for name, body in (("b", "return 2;"), ("c", "return 101;"), ("d", "return -2147483648;"),
+                       ("e", "return 1 / 0;"), ("f", "return unknown;")):
+        (tests / f"{name}.c100").write_text(f"module independent; i32 main() {{ {body} }}")
+    (tests / "g.c100").write_text("module library;")
+    bad = invoke(root, env, *args, status=1, summary="Ran 8 project tests, 7 failures")
+    assert "PASS tests/z.c100" in bad.stdout, bad
+    for number in (256, 2, 101, -2147483648):
+        assert f"main returned {number}\n" in bad.stderr, bad
+    assert "T0002" in bad.stderr and "E0301" in bad.stderr and "Missing i32 main" in bad.stderr, bad
+    assert "program trapped" in bad.stderr and bad.stderr.count("source rejected") == 2, bad
+
+    # No test may run until the final inventory row passes preflight.
+    unsafe = tests / "zz.c100"
+    for make in (lambda: unsafe.symlink_to(last), lambda: os.mkfifo(unsafe)):
+        make()
+        fail = invoke(root, env, *args, status=2)
+        assert not fail.stdout and "unsafe test" in fail.stderr and "FAIL" not in fail.stderr, fail
+        unsafe.unlink()
+    unsafe = tests / "z\nunsafe.c100"
+    unsafe.write_text(last.read_text())
+    assert not invoke(root, env, *args, status=2).stdout
+    unsafe.unlink()
+    for item in (tests, locks, locks / (last.name + ".lock")):
+        saved = root.parent / "saved"
+        item.rename(saved)
+        item.symlink_to(saved)
+        assert not invoke(root, env, *pinned, status=2).stdout
+        item.unlink()
+        saved.rename(item)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="c100 accept ") as temp:
         root = Path(temp) / '''installation "quoted" 'single' $1 $(false)'''
@@ -262,6 +351,9 @@ def main():
         manifest(root, CASES)
 
         restricted = dict(os.environ, PATH=str(root / "commands"), C100_CLANG="/missing/clang")
+        (root / "tests").rename(root / "frozen")
+        project_tests(root, restricted)
+        (root / "frozen").rename(root / "tests")
         invoke(root, restricted, "--lint", summary="Linted 3 cases, 0 failures")
         invoke(root, restricted, root / "tests" / CASES[0]["file"], status=42)
         for args in (("--stage",), ("--stage", "4"), ("--stage", "-1"),
@@ -283,7 +375,7 @@ def main():
         mock_stage(root, restricted)
         tool.unlink()
         invoke(root, restricted, "--lint", status=2)
-    print("Installed acceptance runner passed stage selection, manifest, diagnostics and trap checks")
+    print("Installed acceptance runner passed project tests, stage selection, manifest, diagnostics and trap checks")
 
 
 if __name__ == "__main__":
