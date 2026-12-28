@@ -290,8 +290,12 @@ i32 main(){
     check(src)
     for case in [
         "auto a=[x];auto f=fn[&a]()->i32{return a[0];};",
-        "auto a=[x];auto v=view(a,0,1);auto f=fn[v]()->i32{return v[0];};",
         "Option<i32> a=Some(x);auto f=fn[a]()->Option<i32>{return a;};",
+    ]:
+        src.write_text(BASE+"i32 main(){i32 x=42;"+case+"return 42;}")
+        check(src)
+    for case in [
+        "auto a=[x];auto v=view(a,0,1);auto f=fn[v]()->i32{return v[0];};",
         "auto a=["+",".join(["x"]*256)+"];auto f=fn[a,x]()->i32{return x;};",
     ]:
         src.write_text(BASE+"i32 main(){i32 x=42;"+case+"return 42;}")

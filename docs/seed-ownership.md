@@ -160,7 +160,9 @@ if no other owner or handle would escape cleanup.
   parent. The checker keeps a pending write reserved across evaluation
   of its right-hand side.
 - A shared pointer can be copied into a [local closure](seed-lambdas.md).
-  Copying the closure preserves the loan. The checker keeps the loan
+  This includes [whole arrays and tagged values](seed-lambdas.md#array-and-tagged-captures)
+  borrowed from a local, an owner or an enclosing field. Copying the
+  closure preserves the loan. The checker keeps the loan
   through invocation, including evaluation of later arguments and
   [borrowed callbacks](seed-borrowed.md). Owners and mutable pointers
   cannot be captured.
@@ -396,9 +398,8 @@ Reading through a shared pointer can remain pure.
   The borrowed value must be a supported scalar, enum, struct, fixed
   array, `Option` or `Result`. Array elements may be scalar, enum or
   struct values.
-- Pointer arithmetic, nested pointers, capturing loans of whole arrays
-  or tags in lambdas, and storing pointers in aggregates are outside
-  this profile. Use named function declarations for pointer
+- Pointer arithmetic, nested pointers and storing pointers in aggregates
+  are outside this profile. Use named function declarations for pointer
   parameters and owner results. A callback type alias cannot contain
   pointer slots.
 - At most 30 owner and task handle declarations, including parameters,
@@ -413,6 +414,7 @@ python3 tools/test_seed_aggregate_ownership.py
 python3 tools/test_seed_tagged_ownership.py
 python3 tools/test_seed_propagation.py --matrix
 python3 tools/test_seed_projected_loans.py
+python3 tools/test_seed_loan_captures.py
 python3 tools/test_seed_projected_views.py
 python3 tools/test_seed_projected_proofs.py
 python3 tools/test_seed_borrowed.py

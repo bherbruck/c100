@@ -310,10 +310,6 @@ TRAPS = [
     (TABLE+"auto q=&(*p)[1].items[18446744073709551615];free(p);", b"T0006"),
 ]
 
-OUTSIDE = [
-    LOCAL+"auto q=&c.items;auto f=fn[q]()->u8{return (*q)[1];};",
-]
-
 
 def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="projected loans ") as tmp:
@@ -338,10 +334,9 @@ def main():
         ]:
             src.write_text(PREFIX+declaration)
             check(src, code)
-        for statement in OUTSIDE:
-            src.write_text(PREFIX+"i32 main(){"+statement+"return 0;}")
-            check(src, stages=STAGES[:1])
-            check(src, "E0200", STAGES[1:])
+        src.write_text(PREFIX+"i32 main(){"+LOCAL+"auto q=&c.items;"
+                       "auto f=fn[q]()->u8{return (*q)[1];};auto value=f();return 0;}")
+        check(src)
         # The seed conservatively reserves an immediate view across
         # its subscript. The same read via a named slice works above.
         src.write_text(PREFIX+"i32 main(){"+MUT+"auto p=&mut view_mut(s,0,2)[slot(&s[0])];return 0;}")

@@ -364,10 +364,10 @@ loans allow reads. Writes require a writable owner or mutable loan.
 Use `&p.data[0]` or `&mut p.data[0]` to [borrow a field or
 element](../docs/seed-ownership.md#borrowing-a-field-or-element).
 The address refers to the selected part of the object. The loan
-checker tracks conflicts across the entire source object. Capturing
-a loan of an entire array or tagged value in a lambda requires stage
-zero, since its C wrapper can be local to an enclosing block. Structs
-and arrays still cannot contain pointers, borrowed callbacks or slices.
+checker tracks conflicts across the entire source object. A
+[local closure](../docs/seed-lambdas.md#array-and-tagged-captures)
+can capture a shared loan of a whole array, `Option` or `Result`.
+Structs and arrays cannot contain pointers, borrowed callbacks or slices.
 
 ## Read-only slices
 
@@ -880,6 +880,7 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_tagged_ownership.py
     python3 tools/test_seed_propagation.py
     python3 tools/test_seed_projected_loans.py
+    python3 tools/test_seed_loan_captures.py
     python3 tools/test_seed_projected_views.py
     python3 tools/test_seed_projected_proofs.py
     python3 tools/test_seed_sanitize.py

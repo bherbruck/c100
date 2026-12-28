@@ -277,11 +277,10 @@ def main():
             check(src, stages=STAGES[:1])
             check(src, "E0200" if depth == 33 else None, stages=STAGES[1:])
 
-        # Pointers to lexical tag wrappers cannot cross a lambda interface.
+        # A shared pointer to a tagged value can cross a lifted lambda interface.
         src.write_text(PREFIX+"i32 main(){T v=None;auto p=&v;"
                        "auto f=fn[p]()->T{return *p;};auto value=f();return 0;}")
-        check(src, stages=STAGES[:1])
-        check(src, "E0200", stages=STAGES[1:])
+        check(src)
     print("Seed tagged owners, loans, match joins, typed storage and rollback passed")
 
 

@@ -817,6 +817,9 @@ i32 arrayID(i32 elem, i32 count, i32 t) {
 // 16384 hash buckets. Links are one-based, with zero for an empty chain.
 // Entries store success type, error type (zero for Option), depth, link.
 const i32 TAG_TABLE = 212992;
+// The last cell before the tag table records how many sequence
+// typedefs are visible at file scope, independent of the block stack.
+const i32 FILE_TYPES = TAG_TABLE - 1;
 const i32 BUCKETS = 245760;
 #pure i32 tagIndex(i32 k) { return TAG_TABLE + 4 * (k - TAG_BASE); }
 i32 successType(i32 k) { return io_get(PATH_BYTES, tagIndex(k)); }
@@ -1391,7 +1394,7 @@ void ensureSequence(i32 k) {
         if (tagged(b) || sequence(b)) { ensureSequence(b); }
         n = reg(TYPE_COUNT);
     }
-    if (n >= TAG_TABLE) { reject(200, at()); }
+    if (n >= FILE_TYPES) { reject(200, at()); }
     set(PATH_BYTES, n, k);
     save(TYPE_COUNT, n + 1);
     /* typedef struct{ */ chars(116121112); chars(101100101); chars(102032115);
@@ -1777,9 +1780,9 @@ void hold(i32 token, i32 action) {
 
 void checkAccess(i32 path, i32 node, i32 action, i32 from) {
     i32 root = origin(path);
-    // A view of a record field can conflict with captured references
+    // Views of arrays and fields can conflict with captured references
     // or a pending write even in a function with no explicit pointers.
-    if (reg(POINTERS) == 1 || recordType(bindingType(root))) {
+    if (reg(POINTERS) == 1 || recordType(bindingType(root)) || arrayType(bindingType(root))) {
         if (action == EXCLUSIVE) { checkShared(root, node); }
         if (reg(DESTINATION) != 0 && origin(reg(DESTINATION)) == root &&
             (action == SHARE || action == EXCLUSIVE)) { reject(500, node); }
@@ -1964,6 +1967,29 @@ i32 variant(i32 t) {
     return t;
 }
 
+bool fileWrapper(i32 ty) {
+    i32 n = io_get(PATH_BYTES, FILE_TYPES);
+    i32 i = 0;
+    while (i < n) {
+        if (io_get(PATH_BYTES, i) == ty) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+// Preserve the actual shared pointer when its wrapper is canonical.
+// An inferred array can have a block-local wrapper. Pass only the
+// typed elements in that case, as for a by-value array capture.
+i32 captureBuffer(i32 ty) {
+    if (arrayType(ty)) { return ty; }
+    if (sharedPtr(ty) && arrayType(pointee(ty)) && !fileWrapper(pointee(ty))) {
+        return pointee(ty);
+    }
+    return 0;
+}
+
+i32 captureLayout(i32 cap) { return io_get(RIGHT, cap + 1); }
+
 void captureError(i32 code, i32 cap) {
     if (kind(cap - 1) == 38) { fail(code, start(cap - 1), finish(cap)); }
     reject(code, cap);
@@ -1983,21 +2009,17 @@ void bindCaptures(i32 s) {
             source >= cap) { captureError(400, cap); }
         i32 ty = bindingType(source);
         if (handle(ty) || ownedPtr(ty) || mutPtr(ty) || mutableSlice(ty) || closure(ty) || callbackRef(ty)) { captureError(500, cap); }
-        if (sliceType(ty) || tagged(ty) || (sharedPtr(ty) && kind(cap - 1) == 38)) { captureError(200, cap); }
-        // Array and tag wrappers can be local to the enclosing block.
-        // They cannot cross the out-of-line lambda interface.
-        if (sharedPtr(ty) && (arrayType(pointee(ty)) || tagged(pointee(ty)))) { captureError(200, cap); }
-        if (recordType(ty) || (reg(POINTERS) == 1 && (sharedPtr(ty) || scalar(ty)))) {
+        if (sliceType(ty)) { captureError(200, cap); }
+        i32 item = ty;
+        if (sharedPtr(ty)) { item = pointee(ty); }
+        if (tagged(item) && !fileWrapper(item)) { captureError(200, cap); }
+        if (objectTypeID(ty) || (reg(POINTERS) == 1 && (sharedPtr(ty) || scalar(ty)))) {
             if (kind(cap - 1) == 38) {
                 set(END, cap - 1, finish(cap));
                 checkAccess(source, cap - 1, SHARE, cap);
             } else { checkAccess(source, cap, READ, cap); }
         }
         if (kind(cap - 1) == 38 && source == reg(DESTINATION)) { captureError(500, cap); }
-        if (arrayType(ty)) {
-            if (kind(cap - 1) == 38) { captureError(200, cap); }
-            checkAccess(source, cap, READ, cap);
-        }
         i32 prior = firstCapture(s);
         while (prior != cap) {
             if (io_get(LEFT, prior) == source) { captureError(302, cap); }
@@ -2005,7 +2027,14 @@ void bindCaptures(i32 s) {
         }
         set(LEFT, cap, source);
         set(VALUE, cap, ty);
-        size = size + tagCells(ty);
+        // Charge any reconstructed array against the callee's local
+        // budget even when the environment itself holds just a pointer.
+        i32 buffer = captureBuffer(ty);
+        // Store on the following comma or closing bracket. The name
+        // token is reused as a declaration inside the lifted body.
+        set(RIGHT, cap + 1, buffer);
+        if (buffer != 0) { size = size + tagCells(buffer); }
+        else { size = size + tagCells(ty); }
         if (size > 256) { captureError(200, cap); }
         cap = nextCapture(cap);
     }
@@ -2722,12 +2751,11 @@ void adapterHeader(i32 t) {
     put(41);
 }
 
-void contextField(i32 ty, i32 i) {
-    bool buffer = arrayType(ty);
-    if (buffer) { ty = arrayElement(ty); }
+void contextField(i32 ty, i32 i, i32 buffer) {
+    if (buffer != 0) { ty = arrayElement(buffer); }
     else { put(42); }
-    /* (const  */ put(40); chars(99111110); chars(115116032);
-    typeName(ty); /* *)z[ */ chars(42041000); chars(122091000); num(i); put(93);
+    put(40); typeName(ty); /* const  */ chars(99111110); chars(115116032);
+    /* *)z[ */ chars(42041000); chars(122091000); num(i); put(93);
 }
 
 void adapters() {
@@ -2739,12 +2767,12 @@ void adapters() {
         if (io_get(SYMBOL, s) != VOID) { /* return  */ chars(114101116); chars(117114110); put(32); }
         i32 cap = firstCapture(s);
         if (cap == 0) {
-            put(40); contextField(-s, 0); put(41);
+            put(40); contextField(-s, 0, 0); put(41);
         } else { functionName(s); }
         put(40);
         i32 index = 0;
         while (cap != 0) {
-            contextField(valueType(cap), index);
+            contextField(valueType(cap), index, captureLayout(cap));
             index = index + 1;
             cap = nextCapture(cap);
             if (cap != 0 || io_get(ARITY, s) != 0) { put(44); }
@@ -2757,6 +2785,29 @@ void adapters() {
         }
         put(41); line(); put(125); put(10);
         t = io_get(RIGHT, t);
+    }
+}
+
+// A direct call loads shared fields. A borrowed adapter instead needs
+// their addresses. An array buffer has identical element type in both.
+void captureField(i32 source, i32 cap, bool adapter) {
+    i32 ty = valueType(cap);
+    bool shared = kind(cap - 1) == 38;
+    bool buffer = captureLayout(cap) != 0;
+    bool indirect = shared && buffer && sharedPtr(ty);
+    if (indirect) { put(40); put(42); }
+    if (!buffer) {
+        if (shared && !adapter) { put(42); }
+        if (!shared && adapter) { put(38); }
+    }
+    if (adapter) { variable(source); }
+    else { temp(source); }
+    put(46); variable(cap);
+    if (indirect) { put(41); }
+    if (buffer) {
+        if (shared || sharedPtr(ty)) { /* -> */ put(45); put(62); }
+        else { put(46); }
+        put(100);
     }
 }
 
@@ -2773,10 +2824,7 @@ i32 borrowValue(i32 t) {
     i32 slots = 0;
     if (cap == 0) { put(38); variable(source); slots = 1; }
     while (cap != 0) {
-        bool buffer = arrayType(valueType(cap));
-        if (!buffer && kind(cap - 1) != 38) { put(38); }
-        variable(source); put(46); variable(cap);
-        if (buffer) { put(46); put(100); }
+        captureField(source, cap, true);
         slots = slots + 1;
         cap = nextCapture(cap);
         if (cap != 0) { put(44); }
@@ -2814,9 +2862,7 @@ i32 call(i32 t) {
         if (arg != 0) { put(44); }
     }
     while (cap != 0) {
-        if (kind(cap - 1) == 38) { put(42); }
-        temp(callee); put(46); variable(cap);
-        if (arrayType(valueType(cap))) { put(46); put(100); }
+        captureField(callee, cap, false);
         cap = nextCapture(cap);
         if (cap != 0 || arg != 0) { put(44); }
     }
@@ -3107,9 +3153,9 @@ i32 environment(i32 s) {
     i32 cap = firstCapture(s);
     while (cap != 0) {
         bool shared = kind(cap - 1) == 38;
-        if (shared) { /* const  */ chars(99111110); chars(115116032); }
         typeName(valueType(cap));
-        if (shared) { put(42); }
+        // Qualify the binding, including when it is itself a pointer.
+        if (shared) { /* const * */ chars(99111110); chars(115116032); put(42); }
         variable(cap); line();
         cap = nextCapture(cap);
     }
@@ -6164,15 +6210,25 @@ void hostParameter() {
 void captureArrays(i32 s) {
     i32 cap = firstCapture(s);
     while (cap != 0) {
-        i32 ty = valueType(cap);
-        if (arrayType(ty)) {
+        i32 ty = captureLayout(cap);
+        if (ty != 0) {
             ensureSequence(ty);
-            typeName(ty); variable(cap); line();
+            bool loaned = sharedPtr(valueType(cap));
+            typeName(ty);
+            if (loaned) { put(97); num(cap); }
+            else { variable(cap); }
+            line();
             /* for(int i=0;i< */ chars(102111114); chars(40105110); chars(116032105);
             chars(61048059); chars(105060000); num(arrayLength(ty));
             /* ;++i) */ chars(59043043); chars(105041000);
-            variable(cap); /* .d[i]=d */ chars(46100091); chars(105093061); put(100);
+            if (loaned) { put(97); num(cap); }
+            else { variable(cap); }
+            /* .d[i]=d */ chars(46100091); chars(105093061); put(100);
             num(cap); /* [i] */ chars(91105093); line();
+            if (loaned) {
+                typeName(valueType(cap)); variable(cap);
+                /* =&a */ chars(61038097); num(cap); line();
+            }
         }
         cap = nextCapture(cap);
     }
@@ -7094,9 +7150,10 @@ void lambdaHeader(i32 s, i32 pass) {
     while (cap != 0) {
         if (pass == 1) { declare(cap, CONST, cap, cap); }
         i32 ty = valueType(cap);
-        if (arrayType(ty)) {
+        i32 buffer = captureLayout(cap);
+        if (buffer != 0) {
             /* const  */ chars(99111110); chars(115116032);
-            typeName(arrayElement(ty)); put(42); put(100); num(cap);
+            typeName(arrayElement(buffer)); put(42); put(100); num(cap);
         } else { typeName(ty); variable(cap); }
         cap = nextCapture(cap);
         if (cap != 0 || io_get(ARITY, s) != 0) { put(44); }
@@ -7203,6 +7260,19 @@ void lambdaBodies() {
     }
 }
 
+// A local value in a type argument is a type error, not an unknown
+// module name. Defer unresolved names until body checking has that scope.
+bool knownTagNames(i32 t) {
+    i32 last = typeEnd(t);
+    i32 i = t + 2;
+    while (i < last) {
+        if (kind(i) == ID && kind(i - 1) != 46 && !tagSpelling(i) &&
+            io_get(TYPE_BINDING, i) == 0 && lookup(i) == 0) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
 // Discover all explicit applications before emitting a body. Each '::'
 // links to the selected declaration and its concrete function name. The
 // ordinary expression parser rechecks the binding at the point of use.
@@ -7226,6 +7296,22 @@ void discoverCalls(i32 depth) {
             enclosing = declareLambda(enclosing);
             nested = nested + 1;
             continue;
+        }
+        // Hoist inline tagged local types before emitting any function.
+        // The enclosing function and its lifted lambdas must use the
+        // same C struct type, including for nested payloads. Only look
+        // in declaration positions: Option and Result are ordinary
+        // identifiers in expressions such as "if (Option < 5)".
+        if (k == ID && tagSpelling(at())) {
+            i32 prior = kind(at() - 1);
+            if (prior == 123 || prior == 125 || prior == 59 || prior == CONST ||
+                prior == OWN || prior == MUT) {
+                if (localName(at()) && knownTagNames(at())) {
+                    i32 item = readType();
+                    ensureSlot(item);
+                    continue;
+                }
+            }
         }
         if (k != APPLY) { advance(); continue; }
         i32 site = at();
@@ -7474,6 +7560,7 @@ void compile() {
     constants();
     visitModules(Phase.Calls);
     instantiate();
+    set(PATH_BYTES, FILE_TYPES, reg(TYPE_COUNT));
     visitModules(Phase.Bodies);
     instanceBodies();
     lambdaBodies();

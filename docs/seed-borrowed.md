@@ -73,9 +73,9 @@ per pointer against the existing 1,024-slot function budget.
 - A [thin callback](seed-callable-fields.md) can accept a named
   `fn_ref` parameter. The thin callback itself can be stored in a
   record or array. No borrowed value travels with it.
-- The [ownership profile](seed-ownership.md) covers separate `i32`
-  pointer arguments and captures of shared pointers. Borrowed calls
-  remain synchronous.
+- A [shared capture](seed-lambdas.md#array-and-tagged-captures)
+  can refer to a whole array, `Option` or `Result`. Its storage
+  stays borrowed through the synchronous call and any forwarding.
 
 Run the differential suite after bootstrap.
 

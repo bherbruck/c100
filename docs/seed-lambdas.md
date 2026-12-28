@@ -75,21 +75,63 @@ is rejected.
 The generated C99 environment is a block-local struct with one typed
 field per capture. Copy fields are initialized at the literal. Shared
 fields hold pointers to the enclosing bindings. Calls pass the field
-values to a file-scope function using hidden typed parameters. For an
-array snapshot the callee receives a read-only element buffer and
-copies it into its own array wrapper. No heap or host bridge is needed.
+values to a file-scope function using hidden typed parameters. No
+heap or host bridge is needed.
+
+## Array and tagged captures
+
+Capture an array, `Option` or `Result` by value for a snapshot. Use
+`&name` in the capture list to borrow the original binding. A shared
+pointer can itself be captured by value or shared reference. Either
+form keeps the underlying storage borrowed until the last use of
+every closure copy, including a [borrowed callback](seed-borrowed.md).
+
+```c100
+module packet;
+i32 main() {
+    auto bytes = [10, 40];
+    Option<i32> extra = Some(2);
+    auto p = &bytes;
+    auto read = fn[p, &extra]() -> i32 {
+        match (extra) {
+            Some(n) => { return (*p)[1] + n; }
+            None => { return (*p)[1]; }
+        }
+    };
+    auto last = read;
+    auto answer = last();
+    bytes[1] = 0;
+    extra = None;
+    return answer;
+}
+```
+
+The example returns 42. Moving either assignment before `last()`
+conflicts with the captured loan and produces `E0500`. If the array
+is a field in a heap object, the same check prevents moving or freeing
+the owner before the last use.
+
+The generated C shares a file-scope type declaration for each captured
+tag and its payloads. A shared pointer to an array with a file-scope
+wrapper passes directly. A locally inferred array may have a wrapper
+visible only in the creating block. In that case the helper takes a
+read-only element buffer and reconstructs the immutable array inside
+its own scope. Array value captures use this same element interface.
+No pointer to a local wrapper is treated as a pointer to another
+struct type.
 
 ## Boundaries
 
-- Capture scalar values, enums, records and thin callbacks by copy
-  or shared reference. Fixed arrays and [shared integer pointers](seed-ownership.md)
-  support copying. A copied pointer keeps its loan. The seed rejects
-  directly captured shared arrays, read-only slices and tagged values
-  with `E0200`. Mutable slices and closures cannot be captured.
+- Scalars, enums, records, fixed arrays, tagged values, thin callbacks
+  and [shared pointers](seed-ownership.md) support both capture modes.
+  Read-only slice captures remain unsupported (`E0200`). Mutable slices,
+  owners, mutable pointers and closures cannot be captured.
   A captured closure in an explicitly typed array can produce `E0500`
   in the seed and `E0400` in stage zero. Both reject the program.
 - A literal can have at most 64 captures totaling at most 256 value
-  cells. Shared fields count at the size of their contents. Environment
+  cells. Shared fields count at the size of their contents. A pointer
+  counts as one cell unless its array is reconstructed in the helper,
+  in which case the full array counts toward the limit. Environment
   temporaries and hidden parameters count toward the existing 1,024
   temporary budget per function.
 - The seed permits up to 64 parameters and 32 nested literals. Each
@@ -108,6 +150,7 @@ After building stage zero, run these checks from the repository root.
 ```sh
 build/c100 bootstrap
 python3 tools/test_seed_lambdas.py
+python3 tools/test_seed_loan_captures.py
 ```
 
 The suite compares diagnostic codes and byte ranges, generated C,
