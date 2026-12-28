@@ -1731,6 +1731,79 @@ def manifest_commands(folder):
     print("Direct manifest interpreter, native parity and invalid inventory tests passed")
 
 
+def bench_commands(folder):
+    import json
+    import shutil
+
+    cli = folder / "bin/c100"
+    tools = folder / "benchmark tools"
+    tools.mkdir()
+    for tool in ("cat", "cp", "mktemp", "rm"):
+        (tools / tool).symlink_to(shutil.which(tool))
+    original = folder / 'benchmark "$ file.c100'
+    source = b"""module edit;
+i32 delta(i32 x) { return x+2; }
+i32 go(i32 x) { return delta(x); }
+i32 main() { return go(40); }
+"""
+    original.write_bytes(source)
+    env = dict(PATH=str(tools), TMPDIR=str(folder), C100_LLC="/missing", C100_LD="/missing")
+
+    def run(*args, failure=False):
+        saved = original.read_bytes()
+        p = subprocess.run([cli, "bench", original, *args], env=env,
+                           capture_output=True, timeout=90)
+        assert original.read_bytes() == saved and not list(folder.glob(".c100.*"))
+        if failure:
+            assert p.returncode == 2 and p.stderr and not p.stdout, (args, p)
+            return
+        assert not p.returncode and not p.stderr, (p.returncode, p.stderr[:500])
+        r = json.loads(p.stdout)
+        assert r["schema"] == 1 and r["engine"] == "standalone-vm"
+        n = r["samples"]
+        times = r["times_us"]
+        assert len(r["cold_us"]) == 2 and min(r["cold_us"]) >= 0
+        assert len(times) == len(r["ready_us"]) == len(r["reused"]) == n
+        assert all(0 <= a <= b for a, b in zip(r["ready_us"], times))
+        assert r["p50_us"] == sorted(times)[(n-1)//2]
+        assert r["p95_us"] == sorted(times)[(n*95-1)//100]
+        assert r["peak_rss_kib"] > 0
+        assert sum(r["reused"]) == r["totals"]["semantic_reused"]
+        return r
+
+    call = ("--call", "go", "40")
+    edit = ("--replace", "x+2", "x-1")
+    for count, warm in [(1, 0), (6, 1), (21, 3)]:
+        r = run(*edit, "--warmup", str(warm), "--samples", str(count), *call)
+        assert (r["warmup"], r["samples"]) == (warm, count)
+        assert r["results"] == [42, 39]
+        assert r["reused"] == [2] * count and r["totals"]["semantic_checked"] == count
+    for variant in ("x+2", "x/0", "garbage", "true", "x*2147483647"):
+        run("--replace", "x+2", variant, *call, failure=True)
+    for prefix in ("x", "absent", "", "i32"):
+        run("--replace", prefix, "1", *call, failure=True)
+    for option in (("--warmup", "65"), ("--samples", "257"), ("--samples", "0"),
+                   ("--warmup", "-1"), ("--samples", "1", "--samples", "1"), ("--native",)):
+        run(*edit, *option, *call, failure=True)
+    for args in [(), ("--call", "unknown"), ("--call", "go"),
+                 ("--call", "go", "40\nquit"), ("--call", "go", "2147483648")]:
+        run(*edit, *args, failure=True)
+    run("--replace", "i32 delta", "u32 delta", *call, failure=True)
+    original.write_bytes(source + b"// aaa")
+    run("--replace", "aa", "b", *call, failure=True)
+    original.write_bytes(source + b"\0")
+    run(*edit, *call, failure=True)
+    original.write_bytes(b"module unsigned;u64 result64(){return 18446744073709551615;}")
+    r = run("--replace", "615", "614", "--samples", "2", "--call", "result64")
+    assert r["results"] == [2**64 - 1, 2**64 - 2]
+    original.write_bytes((BUILD.parent / "compiler/seed.c100").read_bytes())
+    r = run("--replace", "48 <= c", "49 <= c", "--samples", "2", "--warmup", "0",
+            "--call", "digit", "48")
+    assert r["results"] == [1, 0] and min(r["reused"]) > 1000
+    assert r["totals"]["semantic_checked"] >= 2
+    print("Standalone bench passed clean results, compiler edits, counts, quantiles and rollback")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         folder = Path(tmp)
@@ -1754,6 +1827,7 @@ if __name__ == "__main__":
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(archive.extractfile(entry).read())
                 assert path.read_bytes() == (BUILD.parent / rel).read_bytes()
+        bench_commands(folder)
         discovery_commands(folder)
         installed_commands(folder)
         native_cache(folder)

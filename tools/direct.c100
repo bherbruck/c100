@@ -2657,9 +2657,111 @@ i32 discover(bool render) {
     return present(cmd,query,target,json,f+2,fields);
 }
 
+// The edited file is a private snapshot. Keep the original and
+// replacement in the request as bytes, never as a shell expression.
+// Count overlapping occurrences too. Use a prefix table so a long
+// source and an almost matching repeated needle still take linear time.
+i32 editSource() {
+    i32 stop=limit(1);
+    if (stop<2 || stop>65537) { return 2; }
+    i32 replacement=stop+1;
+    i32 end=limit(replacement);
+    if (end<=replacement || end-replacement>65536) { return 2; }
+    i32 width=stop-1;
+    i32 i=0;
+    if (end-replacement==width) {
+        while (i<width && io_read(1+i)==io_read(replacement+i)) { i=i+1; }
+        if (i==width) { return 2; }
+    }
+    i32 n=0;
+    i=1;
+    while (i<width) {
+        while (n>0 && io_read(n+1)!=io_read(i+1)) { n=io_get(0,n-1); }
+        if (io_read(n+1)==io_read(i+1)) { n=n+1; }
+        i32 stored=io_set(0,i,n);
+        i=i+1;
+    }
+    n=0;
+    i=end+1;
+    i32 hit=0;
+    while (io_read(i)>0) {
+        while (n>0 && io_read(n+1)!=io_read(i)) { n=io_get(0,n-1); }
+        if (io_read(n+1)==io_read(i)) { n=n+1; }
+        i=i+1;
+        if (n==width) {
+            if (hit!=0) { return 2; }
+            hit=i-width;
+            n=io_get(0,n-1);
+        }
+    }
+    if (hit==0 || io_read(i)!= -1) { return 2; }
+    i32 p=end+1;
+    while (p<hit) { put(io_read(p)); p=p+1; }
+    p=replacement;
+    while (p<end) { put(io_read(p)); p=p+1; }
+    p=hit+width;
+    while (p<i) { put(io_read(p)); p=p+1; }
+    return io_finish();
+}
+
+// bench FILE --replace FROM TO [--samples N] [--warmup N] --call F [ARG ...]
+i32 benchPlan(i32 cursor) {
+    i32 end=limit(cursor+1);
+    if (end<0 || (io_read(cursor+1)==45 && io_read(cursor+2)==45)) { return 2; }
+    i32 start=end+1;
+    end=limit(start);
+    if (end-start!=9 || triple(start,end)!=45045114 || triple(start+3,end)!=101112108 ||
+        triple(start+6,end)!=97099101) { return 2; }
+    end=limit(end+1);
+    if (end<0) { return 2; }
+    end=limit(end+1);
+    if (end<0) { return 2; }
+    i32 count=5;
+    i32 samples= -1;
+    i32 warm= -1;
+    while (true) {
+        start=end+1;
+        end=limit(start);
+        if (end<0) { return 2; }
+        if (end-start==6 && triple(start,end)==45045099 && triple(start+3,end)==97108108) { break; }
+        bool runs=end-start==9 && triple(start,end)==45045115 &&
+            triple(start+3,end)==97109112 && triple(start+6,end)==108101115;
+        bool pre=end-start==8 && triple(start,end)==45045119 &&
+            triple(start+3,end)==97114109 && triple(start+6,end)==117112000;
+        start=end+1;
+        end=limit(start);
+        i32 value=natural(start,end);
+        if (value<0) { return 2; }
+        if (runs && samples<0 && value>0 && value<=256) { samples=value; }
+        else {
+            if (!pre || warm>=0 || value>64) { return 2; }
+            warm=value;
+        }
+        count=count+2;
+    }
+    i32 skip=count+1;
+    i32 name=end+1;
+    end=limit(name);
+    if (end<0 || !taskName(name,end)) { return 2; }
+    count=skip+1;
+    while (io_read(end+1)>0) {
+        start=end+1;
+        end=limit(start);
+        if (end<0 || count-skip>64 || !watchArgument(start,end)) { return 2; }
+        count=count+1;
+    }
+    if (end-name>32762 || io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
+    if (samples<0) { samples=30; }
+    if (warm<0) { warm=3; }
+    send(count); send(0); send(0); send(0);
+    send(192); send(skip); send(samples); send(warm);
+    return io_finish();
+}
+
 i32 commandPlan() {
     i32 end = limit(0);
     if (end < 0) { return 2; }
+    if (end==5 && triple(0,end)==98101110 && triple(3,end)==99104000) { return benchPlan(end); }
     i32 command = keyword(0,end);
     if (command>=SEARCH && command<=CAPABILITIES) { return discover(false); }
     if (command==TOOLCHAIN) {
@@ -2967,6 +3069,9 @@ i32 main() {
     }
     if (io_mode() == 2) { return exportPlan(); }
     if (io_mode() == 1) { return testResult(); }
-    if (io_host() == 1) { return cachePlan(); }
+    if (io_host() == 1) {
+        if (io_read(0)==69) { return editSource(); }
+        return cachePlan();
+    }
     return commandPlan();
 }

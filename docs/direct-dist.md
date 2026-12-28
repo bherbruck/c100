@@ -693,6 +693,52 @@ unchanged machine code and links a new static image. Edits outside all
 declarations can avoid both compilation and linking. A failed tool or
 rejected edit preserves the running image.
 
+## Time edits to the compiler
+
+From the root of a standalone installation, run
+
+```sh
+bin/c100 bench compiler/seed.c100 --replace '48 <= c' '49 <= c' \
+    --samples 21 --warmup 2 --call digit 48
+```
+
+This changes the first decimal digit recognized by the lexer. The
+original returns 1 and the edited version returns 0. No edit is written
+to the input file. The installed C100 planner copies the unchanged
+prefix and suffix around exactly one occurrence of the requested bytes.
+It counts overlapping matches. Both strings must be nonempty, distinct
+and at most 65,536 bytes. The source, both strings and three framing
+bytes must fit in 2 MiB. A source containing NUL is rejected.
+
+Select a synchronous function returning an integer or Boolean in one
+module supported by the live interpreter. Pass up to 64 integer or
+Boolean arguments. The planner checks their syntax. The interpreter
+checks types and ranges. Choose 1 to 256 samples and 0 to 64 warmups.
+The defaults are 30 and 3 respectively.
+
+The compiler first checks and calls the edited and original modules
+independently with reuse disabled. Then it alternates reloads, starting
+with the edit. Warmups also alternate. Every call must agree with the
+clean return type and all scalar result bits for that revision. Failed
+checks, incompatible declarations, traps and inconsistent results
+abort the benchmark with exit 2 and no partial timing report.
+
+The JSON fields `results` and `cold_us` list the original then the edit.
+`times_us` runs from immediately before reloading the private file
+through the first completed call. `ready_us` stops at checked publication
+in the same sample. This includes file reads and child process startup.
+Initial CLI startup, snapshot preparation, comparison and report writing
+are outside the timer. `p50_us` and `p95_us` use nearest ranks over the
+measured `times_us` values. `reused` reports skipped bodies per edit and
+`totals` sums only measured iterations. `peak_rss_kib` is the larger of
+the compiler's own and its largest waited child's high-water marks.
+Concurrent memory use can be higher.
+
+The shell adapter uses `cp`, `cat`, `mktemp` and `rm`. The compiler uses
+Linux CLOCK_MONOTONIC and getrusage. No external timer, language runtime
+or code generation tool is required. Project graphs, native patches,
+async functions and guarded campaigns remain outside this command.
+
 ## Keep a checked program running
 
 ```sh
