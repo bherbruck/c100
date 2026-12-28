@@ -74,6 +74,74 @@ int test_runner(void) {
 """
 
 
+TREES = """module trees;
+i32 branch(i32 n) {
+    if(n<2){return n;}
+    return branch(n-1)+branch(n-2);
+}
+i32 later(i32 n) {
+    if(n==0){return 7;}
+    return later(n-1)+later(1/0);
+}
+i32 earlier(i32 n) {
+    if(n<=0){return 1;}
+    return earlier(2147483647+n)-earlier(n-1);
+}
+u16 factorial(u16 n) {
+    if(n<=1){return 1;}
+    return n*factorial(n-1);
+}
+u8 ascending(u8 n) {
+    if(n>=240){return 42;}
+    return ascending(n+1);
+}
+i32 checked(i32 n) {
+    if(n<2){return n;}
+    #check(n!=2);
+    return checked(n-1);
+}
+i32 transform_main(slice<u8> src, slice_mut<u8> dst) {
+    dst[0]=13;
+    if(src[0]==0){return branch(8);}
+    if(src[0]==1){return later(2);}
+    if(src[0]==2){return earlier(2);}
+    if(src[0]==3){return cast<i32>(factorial(8));}
+    if(src[0]==4){return cast<i32>(factorial(9));}
+    if(src[0]==5){return cast<i32>(ascending(230));}
+    return checked(5);
+}
+"""
+
+
+def check_trees(frames):
+    # The left operand of later needs three active frames before the
+    # right argument traps. In earlier the first argument overflows
+    # before either child can enter, even with no scratch left.
+    costs = [("branch", 8), ("later", 3), ("earlier", 1), ("factorial", 8),
+             ("factorial", 9), ("ascending", 11), ("checked", 4)]
+    exact = [2+frames["transform_main"]+depth*frames[name] for name, depth in costs]
+    return """
+int test_runner(void) {
+    const size_t exact[]={EXACT};
+    const int traps[]={0,2,1,0,1,0,3};
+    const int answers[]={21,0,0,40320,0,42,0};
+    for(uint8_t tag=0;tag<7;++tag){
+        for(unsigned step=0;step<3;++step){
+            uint8_t out=75;
+            int32_t result=83;
+            size_t cells=step==2 ? CELLS-1 : exact[tag]-1+step;
+            scratch[cells]=12345;
+            int status=step ? traps[tag] : 7;
+            CHECK(checked_run(scratch,cells,&tag,1,&out,1,&result)==status);
+            CHECK(out==(status ? 75 : 13) && result==(status ? 83 : answers[tag]));
+            CHECK(scratch[cells]==12345);
+        }
+    }
+    return 0;
+}
+""".replace("EXACT", ",".join(map(str, exact)))
+
+
 IDENTITY = """module identity;
 i32 down(i32 n){
     if(n<2){return n;}
@@ -301,6 +369,10 @@ def probe(tmp, args, name, source, tests):
             assert ir.count(b", 16843009\n") == 3
         if name == "identity":
             # The contract on the second recurrence prevents bypassing its guard.
+            assert len(re.findall(rb"icmp ult i32 %x\d+, 512", ir)) == 2
+        if name == "trees":
+            # Three binary and two unary trees. checked keeps its extra guard.
+            assert len(re.findall(rb"icmp ult i32 %x\d+, 512", ir)) == 3*6+2*2
             assert ir.count(b"icmp ult i32 %next, 512") == 1
         actual = re.findall(rb"^%needed = add i64 0, (\d+)", ir, re.M)
         assert list(map(int, actual)) == list(frames.values()), (name, actual, frames)
@@ -341,6 +413,12 @@ def retain_checks(stream):
                    IDENTITY.replace("down(i32 n){", "down(i32 n) #ensures(result>=0){")):
         ir = run(stream, "--transform", data=source.encode())
         assert b"icmp ult i32 %next, 512" not in ir
+        assert not re.search(rb"icmp ult i32 %x\d+, 512", ir)
+    for expression in ("down(down(n-1))", "down(n-1)+down(1)+down(0)",
+                       "contracted(n-1)+down(n-1)", "down(n-1)+1+1+1+1+1+1+1"):
+        source = IDENTITY.replace("return down(n-1);", "return "+expression+";")
+        ir = run(stream, "--transform", data=source.encode())
+        assert not re.search(rb"icmp ult i32 %x\d+, 512", ir)
 
 
 def reject(stream):
@@ -375,6 +453,7 @@ def main():
         tmp = Path(folder)
         probe(tmp, args, "transform", abi.SOURCE, abi.CHECK_TRANSFORM)
         probe(tmp, args, "guards", GUARDS, CHECK_GUARDS)
+        probe(tmp, args, "trees", TREES, check_trees)
         probe(tmp, args, "identity", IDENTITY, check_identity)
         probe(tmp, args, "products", PRODUCTS, CHECK_PRODUCTS)
         probe(tmp, args, "limited", LIMITED, CHECK_LIMITED)

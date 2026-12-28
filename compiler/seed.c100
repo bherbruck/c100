@@ -12644,23 +12644,126 @@ void irThinAdapter(i32 t) {
     /* }\n */ irChars(125010000);
 }
 
-// A direct unary self-call can answer its opening identity case locally.
-// Require the exact first statement if (x < literal) { return x; } and
-// a body immediately after the parameter list, excluding contracts.
-// The argument has already been evaluated once. Any failed frame or
-// depth test calls the original function, preserving trap precedence.
-i32 irIdentityCase(i32 s, i32 ty, i32 arg) {
+// Require a unary self-call with a body immediately after the argument
+// list (no contracts). The first statement compares the parameter to
+// an integer literal and returns that parameter or an integer literal.
+i32 irBaseParameter(i32 s, i32 ty) {
     if (s != reg(CURRENT) || io_get(ARITY,s) != 1 || integerWidth(ty) == 0) { return 0; }
     i32 p = typeEnd(firstType(s))+1;
-    if (io_get(VALUE,s+1) < p+13 || bindingType(p) != ty || kind(p+1) != 41 ||
+    if (io_get(VALUE,s+1) < p+13 || bindingType(p) != ty) { return 0; }
+    i32 rank = precedence(kind(p+6));
+    if (kind(p+1) != 41 ||
         kind(p+2) != 123 || kind(p+3) != IF || kind(p+4) != 40 ||
-        kind(p+5) != ID || io_get(LEFT,p+5) != p || kind(p+6) != 60 ||
+        kind(p+5) != ID || io_get(LEFT,p+5) != p || (rank != 3 && rank != 4) ||
         io_get(LEFT,p+6) != p+5 || io_get(RIGHT,p+6) != p+7 || kind(p+7) != INT ||
         valueType(p+7) != ty || kind(p+8) != 41 || kind(p+9) != 123 ||
-        kind(p+10) != RETURN || kind(p+11) != ID || io_get(LEFT,p+11) != p ||
+        kind(p+10) != RETURN || valueType(p+11) != ty ||
+        (kind(p+11) != INT && (kind(p+11) != ID || io_get(LEFT,p+11) != p)) ||
         kind(p+12) != 59 || kind(p+13) != 125) { return 0; }
-    i32 threshold = irFresh();
-    irDef(threshold); /* or  */ irChars(111114032); irType(ty); /*  0,  */ irText(67835936); irMagnitude(magnitude(p+7,0)); irByte(10);
+    return p;
+}
+
+// A small pure recursive body can be expanded locally. Count only
+// self-calls through the resolved declaration. Reject other names,
+// indirect calls, stores, conversions and all noninteger operations.
+// Both the syntax budget and expression depth bound emitted code.
+i32 irTreeCalls(i32 t, i32 s, i32 p, i32 depth) {
+    if (depth > 6 || valueType(t) != bindingType(p)) { return -1; }
+    i32 op = kind(t);
+    i32 a = io_get(LEFT,t);
+    i32 b = io_get(RIGHT,t);
+    if (op == INT || (op == ID && a == p)) { return 0; }
+    if (op == 40) {
+        if (!directName(a) || io_get(LEFT,a) != s || b == 0 || io_get(NEXT,b) != 0 ||
+            irTreeCalls(b,s,p,depth+1) != 0) { return -1; }
+        return 1;
+    }
+    if (a == 0 || b == 0 || !(op == 43 || op == 45 || op == 42 || op == 47 || op == 37)) { return -1; }
+    i32 lhs = irTreeCalls(a,s,p,depth+1);
+    i32 rhs = irTreeCalls(b,s,p,depth+1);
+    if (lhs < 0 || rhs < 0) { return -1; }
+    return lhs+rhs;
+}
+
+bool irSmallRecursion(i32 s, i32 p) {
+    // At the final semicolon the complete return tree is resolved.
+    // Two expansion levels and at most two calls give at most seven
+    // body copies. No input-dependent unrolling or compile-time calls.
+    if (at() != io_get(VALUE,s+1) || at() > p+44 || kind(p+14) != RETURN) { return false; }
+    i32 count = irTreeCalls(reg(LAST_EXPR),s,p,0);
+    return count > 0 && count <= 2;
+}
+
+struct RecursiveFrame { i32 arg; i32 depth; i32 budget; i32 levels; };
+
+i32 irTreeLiteral(i32 t) {
+    i32 v = irFresh();
+    irDef(v); /* or  */ irChars(111114032); irType(valueType(t)); /*  0,  */ irText(67835936); irMagnitude(magnitude(t,0)); irByte(10);
+    return v;
+}
+
+i32 irTreeExpr(i32 t, RecursiveFrame frame) {
+    if (kind(t) == ID) { return frame.arg; }
+    if (kind(t) == INT) { return irTreeLiteral(t); }
+    if (kind(t) == 40) {
+        i32 child = irTreeExpr(io_get(RIGHT,t),frame);
+        return irTreeCall(child,frame.depth,frame.budget,frame.levels);
+    }
+    i32 left = irTreeExpr(io_get(LEFT,t),frame);
+    i32 right = irTreeExpr(io_get(RIGHT,t),frame);
+    return irBinary(t,valueType(t),left,right);
+}
+
+// Carry the checked depth and scratch balance by value, one logical
+// frame per expansion. Never precheck a later call. The first failing
+// argument, entry guard or operation must keep its place in the tree.
+i32 irTreeCall(i32 arg, i32 depth, i32 budget, i32 levels) {
+    i32 s = reg(CURRENT);
+    i32 p = typeEnd(firstType(s))+1;
+    i32 ty = bindingType(p);
+    if (levels == 0) {
+        i32 v = irFresh();
+        irDef(v); /* call  */ irText(8818208995); irType(ty); irByte(32); irFunction(s);
+        /* (i32  */ irText(8695641256); irRef(depth); /* , ptr %api, i64  */ irText(8125220535809085484); irText(142538910996073); irRef(budget);
+        /* ,  */ irChars(44032000); irValue(ty,arg); /* )\n */ irChars(41010000);
+        i32 pass = irApiCheck();
+        return v;
+    }
+    i32 shallow = irFresh();
+    i32 fits = irFresh();
+    irDef(shallow); /* icmp ult i32  */ irText(2371624221749768681); irText(67934697); irRef(depth); /* , 512\n */ irText(357122789420);
+    irGuard(shallow,11,start(io_get(ARITY,s+1)),finish(io_get(VALUE,s+1)));
+    irDef(fits); /* icmp uge i64  */ irText(2363157982215893481); irText(67967849); irRef(budget); /* , %needed\n */ irText(7263060651416309804); irChars(10000000);
+    irGuard(fits,7,start(s),finish(s));
+    i32 base = irBinary(p+6,ty,arg,irTreeLiteral(p+7));
+    i32 leaf = irFresh();
+    i32 more = irFresh();
+    i32 done = irFresh();
+    i32 join = irFresh();
+    irBranch(base,leaf,more);
+    irLabel(leaf);
+    i32 leafValue = arg;
+    if (kind(p+11) == INT) { leafValue = irTreeLiteral(p+11); }
+    irJump(join);
+    irLabel(more);
+    i32 deeper = irFresh();
+    i32 remaining = irFresh();
+    irDef(deeper); /* add i32  */ irText(18236081436176993); irRef(depth); /* , 1\n */ irText(21778476);
+    irDef(remaining); /* sub i64  */ irText(18244980608383731); irRef(budget); /* , %needed\n */ irText(7263060651416309804); irChars(10000000);
+    RecursiveFrame nested = RecursiveFrame{arg:arg,depth:deeper,budget:remaining,levels:levels-1};
+    i32 value = irTreeExpr(reg(LAST_EXPR),nested);
+    irJump(done);
+    irLabel(done);
+    irJump(join);
+    irLabel(join);
+    i32 merged = irFresh();
+    irDef(merged); /* phi  */ irText(68842608); irType(ty); /*  [  */ irChars(32091032); irRef(leafValue); /* , %b */ irText(206131244); irNum(leaf);
+    /*  ], [  */ irText(1124007095968); irRef(value); /* , %b */ irText(206131244); irNum(done); /*  ]\n */ irChars(32093010);
+    return merged;
+}
+
+i32 irIdentityCase(i32 p, i32 ty, i32 arg) {
+    i32 threshold = irTreeLiteral(p+7);
     i32 base = irBinary(p+6,ty,io_get(NATIVE_NAMES,arg),threshold);
     i32 shallow = irFresh();
     i32 fits = irFresh();
@@ -12697,7 +12800,21 @@ i32 irCall(i32 t, i32 depth) {
     }
     i32 ty = valueType(t);
     i32 leaf = 0;
-    if (irTransform() && code == 0) { leaf = irIdentityCase(s,ty,io_get(RIGHT,t)); }
+    if (irTransform() && code == 0) {
+        i32 paramSite = irBaseParameter(s,ty);
+        if (paramSite != 0) {
+            if (irSmallRecursion(s,paramSite)) {
+                i32 here = irFresh();
+                i32 scratchBudget = irFresh();
+                irDef(here); /* add i32 %next, 0\n */ irText(2684367060839510625); irText(5841717334782702);
+                irDef(scratchBudget); /* add i64 %remaining, 0\n */ irText(2684375960011747937); irText(7484322283628753650); irText(21762092);
+                return irTreeCall(io_get(NATIVE_NAMES,io_get(RIGHT,t)),here,scratchBudget,2);
+            }
+            if (kind(paramSite+11) == ID && kind(paramSite+6) == 60) {
+                leaf = irIdentityCase(paramSite,ty,io_get(RIGHT,t));
+            }
+        }
+    }
     i32 v = irFresh();
     if (irAggregate(ty)) { v = irBuffer(ty); ty = VOID; }
     if (ty != VOID) { irDef(v); }
