@@ -13644,6 +13644,7 @@ const i32 IV_NUM=1;
 const i32 IV_VAR=2;
 const i32 IV_HIGH=3;
 const i32 IV_LOW=4;
+const i32 IV_WIDE=5;
 i32 ivNew(i32 op,i32 a,i32 b,i32 ty,i32 token) {
     i32 n=ivInc(IV_TERMS,42000);
     set(VM_SIZE,6*n,op);
@@ -13661,12 +13662,22 @@ i32 ivLiteral(i32 termRef) {
     return -1;
 }
 
-// Fold only nonnegative constants representable in i32. Checked
-// arithmetic in a wider source type stays symbolic beyond this subset.
+// Reserve negative row entries for sentinels. The upper half of u32
+// uses a separate tag and a nonnegative offset. Fold in i64, guarding
+// multiplication before computing it. Larger expressions stay symbolic.
+i32 ivUInt(i64 n) {
+    if (n<0 || n>4294967295) { return 0; }
+    if (n<=2147483647) { return ivNumber(cast<i32>(n)); }
+    return ivNew(IV_WIDE,cast<i32>(n-2147483648),0,0,0);
+}
+i64 ivKnown(i32 ref) {
+    if (ivTerm(ref,0)==IV_WIDE) { return 2147483648+cast<i64>(ivTerm(ref,1)); }
+    return cast<i64>(ivLiteral(ref));
+}
 i32 ivOp(i32 op,i32 a,i32 b) {
     if (a==0 || (op!=33 && b==0)) { return 0; }
-    i64 x=cast<i64>(ivLiteral(a));
-    i64 y=cast<i64>(ivLiteral(b));
+    i64 x=ivKnown(a);
+    i64 y=ivKnown(b);
     if (x>=0 && op==33) { return ivTruth(x==0); }
     if (x>=0 && y>=0) {
         if (op==EQ) { return ivTruth(x==y); }
@@ -13677,10 +13688,10 @@ i32 ivOp(i32 op,i32 a,i32 b) {
         i64 n= -1;
         if (op==43) { n=x+y; }
         if (op==45) { n=x-y; }
-        if (op==42) { n=x*y; }
+        if (op==42 && (y==0 || x<=4294967295/y)) { n=x*y; }
         if (op==47 && y!=0) { n=x/y; }
         if (op==37 && y!=0) { n=x%y; }
-        if (n>=0 && n<=2147483647) { return ivNumber(cast<i32>(n)); }
+        if (n>=0 && n<=4294967295) { return ivUInt(n); }
     }
     return ivNew(op,a,b,0,0);
 }
@@ -13688,12 +13699,13 @@ i32 ivOp(i32 op,i32 a,i32 b) {
 i32 ivBound(i32 ty,i32 x) {
     if (x==0) { return 0; }
     i32 width=cast<i32>(integerWidth(ty));
-    i32 n=ivLiteral(x);
+    i64 n=ivKnown(x);
     if (n>=0) {
         if (width==8) { return ivTruth(n<=255); }
         if (width==16) { return ivTruth(n<=65535); }
         if (width== -8) { return ivTruth(n<=127); }
         if (width== -16) { return ivTruth(n<=32767); }
+        if (width== -32) { return ivTruth(n<=2147483647); }
         if (width!=0) { return ivNumber(1); }
     }
     i32 low=ivNew(IV_LOW,0,0,ty,0);
@@ -13761,6 +13773,44 @@ bool ivAddBound(i32 predicate) {
     return false;
 }
 
+// The current chain is newest first. Chase only facts about these
+// exact terms. A verified lo <= r <= hi can strengthen x <= y into
+// hi <= y or x <= lo. Never infer equality or a rounding direction
+// from interval membership. Refuse unrelated or reversed premises.
+bool ivCan(i32 test,i32 depth) {
+    if (test==0 || depth>8) { return false; }
+    if (ivLiteral(test)==1) { return true; }
+    i32 op=ivTerm(test,0);
+    i32 x=ivTerm(test,1);
+    i32 y=ivTerm(test,2);
+    if (op==AND) { return ivCan(x,depth+1) && ivCan(y,depth+1); }
+    if (op!=LE && op!=EQ) { return false; }
+    if (ivSameValue(x,y)) { return true; }
+    i32 fact=iv(IV_CHAIN);
+    while (fact!=0) {
+        ivTick();
+        i32 role=ivFact(fact,0);
+        if (ivFact(fact,7)!=0 && (role==IV_ENSURES ||
+            (role==IV_SOURCE && kind(ivFact(fact,2))==REQUIRES))) {
+            i32 prior=ivFact(fact,1);
+            i32 relation=ivTerm(prior,0);
+            i32 a=ivTerm(prior,1);
+            i32 b=ivTerm(prior,2);
+            if (relation==op && ivSameValue(a,x) && ivSameValue(b,y)) { return true; }
+            if (op==EQ && relation==EQ && ivSameValue(a,y) && ivSameValue(b,x)) { return true; }
+            if (op==LE && role==IV_ENSURES && relation==AND &&
+                ivTerm(a,0)==LE && ivTerm(b,0)==LE && ivTerm(a,2)==ivTerm(b,1)) {
+                i32 middle=ivTerm(a,2);
+                if (x==middle) { x=ivTerm(b,2); }
+                if (y==middle) { y=ivTerm(a,1); }
+                if (ivSameValue(x,y) || (ivKnown(x)>=0 && ivKnown(x)<=ivKnown(y))) { return true; }
+            }
+        }
+        fact=ivFact(fact,4);
+    }
+    return false;
+}
+
 void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
     i32 site=ivSelect(t,op,end);
     if (iv(IV_PRUNE)!=0) { return; }
@@ -13774,8 +13824,9 @@ void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
         if (io_mode()==INV_EXPIRED) { verdict=IV_TIMEOUT; }
         else {
             if (ivLiteral(predicate)==0 || op==IV_EMPTY) { verdict=IV_FAILED; }
-            if (ivLiteral(predicate)==1 || op==IV_PROVE || (op==IV_ADD && ivAddBound(predicate)) ||
-                (iv(IV_THEOREM)!=0 && (op==IV_ADD || op==IV_NZ || op==IV_POST))) { verdict=IV_PROVED; }
+            if (verdict==IV_OPEN && (ivLiteral(predicate)==1 || op==IV_PROVE ||
+                ((op==IV_PRE || op==IV_POST || op==IV_CHECK) && ivCan(predicate,0)) || (op==IV_ADD && ivAddBound(predicate)) ||
+                (iv(IV_THEOREM)!=0 && (op==IV_ADD || op==IV_NZ || op==IV_POST)))) { verdict=IV_PROVED; }
             if (summary && ivFn(f,10)==0) { verdict=IV_PROVED; }
         }
     }
@@ -13824,6 +13875,24 @@ void ivGuard(i32 t,i32 op,i32 predicate) {
     ivLearn(IV_SAFE,predicate,0,t,true);
 }
 
+// Only a mandatory totality proof discharges this opaque helper's
+// identity postcondition. Keep the call-result variable distinct and
+// its verified equality visible in the caller's formula.
+bool ivIdentity(i32 s) {
+    if (kind(s)!=ID || asyncDecl(s) || !terminating(s) || io_get(ARITY,s)!=1) { return false; }
+    i32 binding=typeEnd(firstType(s))+1;
+    i32 ty=io_get(SYMBOL,s);
+    if (integerWidth(ty)==0 || ty!=bindingType(binding) || io_get(VM_LOW,binding)!=0) { return false; }
+    i32 q=io_get(ARITY,s-1);
+    if (kind(q)!=ENSURES || io_get(RIGHT,q)!=0) { return false; }
+    i32 predicate=io_get(LEFT,q);
+    if (kind(predicate)!=EQ) { return false; }
+    i32 a=io_get(LEFT,predicate);
+    i32 b=io_get(RIGHT,predicate);
+    return (kind(a)==RESULT && certParameter(b,binding)) ||
+           (kind(b)==RESULT && certParameter(a,binding));
+}
+
 i32 ivCall(i32 t,i32 depth) {
     i32 a=io_get(LEFT,t);
     i32 arg=io_get(RIGHT,t);
@@ -13852,7 +13921,10 @@ i32 ivCall(i32 t,i32 depth) {
     }
     // Bind call inputs into the caller's term namespace. No recursive
     // inlining or reuse of a previous function's symbolic values.
-    bool fresh=child!=caller && caller==iv(IV_CONTEXT);
+    i32 divisor=ivFn(child,8);
+    bool pure=inferredBound(s)==0;
+    bool outer=caller==iv(IV_CONTEXT);
+    bool fresh=child!=caller && child!=iv(IV_CONTEXT) && (outer || (pure && divisor!=0));
     if (fresh) {
         i32 p=firstType(s);
         arg=io_get(RIGHT,t);
@@ -13876,25 +13948,41 @@ i32 ivCall(i32 t,i32 depth) {
                 ivSet(IV_OWNER,caller);
             }
             ivRecord(t,t,IV_PRE,test,q,ivFn(child,1));
-            if (ivLiteral(test)!=1) { known=false; }
+            if (!ivCan(test,0)) { known=false; }
             ivLearn(IV_REQUIRES,test,t,q,true);
         }
         q=io_get(RIGHT,q);
     }
     i32 value=0;
-    bool inlineCall=fresh && ivFn(child,9)!=0 && inferredBound(s)==0;
+    bool inlineCall=fresh && outer && ivFn(child,9)!=0 && pure;
     if (terminating(ivFn(caller,0)) && !terminating(s) && !handle(valueType(t))) {
         if (inlineCall) { i32 selected=ivSelect(t,IV_CALL_TOTAL,t); }
         else { ivGuard(t,IV_CALL_TOTAL,0); }
     }
     if (inlineCall) {
+        i32 prior=iv(IV_THEOREM);
+        ivSet(IV_THEOREM,0);
+        if (known) { ivSet(IV_THEOREM,divisor); }
         ivSet(IV_OWNER,child);
         value=ivExpr(ivFn(child,9),depth+1);
         ivSet(IV_OWNER,caller);
+        ivSet(IV_THEOREM,prior);
     }
     ivSet(IV_CHAIN,saved);
-    if (!known) { value=0; }
-    if (value!=0 && ivFn(child,8)!=0) {
+    if (!known) { return 0; }
+    // At the one-body specialization limit, evaluate only a recognized
+    // quotient on ordered concrete inputs, using the exact divisor and
+    // a separate nonnegative floor division at each source call.
+    if (fresh && !outer && divisor>0 && io_mode()!=INV_EXPIRED) {
+        i32 firstArg=io_get(RIGHT,t);
+        i64 lo=ivKnown(io_get(VM_LOW,firstArg));
+        i64 hi=ivKnown(io_get(VM_LOW,io_get(NEXT,firstArg)));
+        i64 maximum=certMaximum(cast<i32>(integerWidth(io_get(SYMBOL,s))));
+        if (lo>=0 && lo<=hi && hi<=maximum) { value=ivUInt(lo+(hi-lo)/cast<i64>(divisor)); }
+    }
+    bool identity=fresh && outer && pure && !inlineCall && ivIdentity(s);
+    if (identity) { value=ivNew(IV_VAR,-5,t,io_get(SYMBOL,s),t); }
+    if (value!=0 && (divisor!=0 || identity)) {
         i32 before=iv(IV_OUT);
         ivSet(IV_OUT,value);
         q=io_get(ARITY,s-1);
@@ -13942,8 +14030,8 @@ i32 ivExpr(i32 t,i32 depth) {
     if (op==INT) {
         if (floatType(ty)) { return 0; }
         u64 n=magnitude(t,0);
-        if (n>2147483647) { return 0; }
-        return ivNumber(cast<i32>(n));
+        if (n>4294967295) { return 0; }
+        return ivUInt(cast<i64>(n));
     }
     if (op==TRUE || op==FALSE) { return ivTruth(op==TRUE); }
     if (op==ID) {
@@ -14071,7 +14159,7 @@ i32 ivExpr(i32 t,i32 depth) {
 }
 
 bool ivSameValue(i32 x,i32 y) {
-    return x==y || (ivLiteral(x)>=0 && ivLiteral(x)==ivLiteral(y));
+    return x!=0 && y!=0 && (x==y || (ivKnown(x)>=0 && ivKnown(x)==ivKnown(y)));
 }
 
 // Opposite integer inequalities contradict if either is strict. Test
@@ -14491,18 +14579,20 @@ void ivReportTerm(i32 i) {
         if (a== -2) { /* await-result */ irText2(8343984214508076001,1914485); }
         if (a== -3) { /* tag */ irText(1700084); }
         if (a== -4) { /* payload */ irText(443167570555120); }
+        if (a== -5) { /* call-result */ irText2(8495925879096684771,14956); }
         if (a>=0) { /* input */ irText(31385728873); }
         /* ","source": */ irText2(7334054470649157154,7458);
-        if (a<= -3) {
+        if (a== -3 || a== -4) {
             ivSource(ivFn(f,1),ivTerm(i,5),ivTerm(i,5));
             /* ,"container": */ irText2(7985875715284848940,122206565); irNum(b);
         } else { ivSource(ivFn(f,1),b,ivTerm(i,5)); }
         if (a>=0) { /* ,"input": */ irText(4198994976398004524); irNum(a); }
     } else {
-        if (op<=IV_LOW) {
+        if (op<=IV_WIDE) {
             /* number","value":" */ irText2(2474881473150941934,19396580704202998);
             if (op==IV_NUM) { irNum(a); }
-            else { ivLimit(ty,op==IV_LOW); }
+            if (op==IV_WIDE) { ivMagnitude(cast<u64>(ivKnown(i))); }
+            if (op==IV_LOW || op==IV_HIGH) { ivLimit(ty,op==IV_LOW); }
             irByte(34);
         } else {
             if (op==43) { /* add */ irText(1651297); }

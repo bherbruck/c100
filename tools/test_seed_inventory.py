@@ -44,7 +44,8 @@ def exercise(folder, cli, zero):
     timed, _ = compare(sample, "--timeout", "0")
     assert timed["timeout"] and timed["inventory"]["symbolic"]["timeout"] == 9
     count = ROOT/"examples/count.c100"
-    counted, _ = compare(count)
+    counted, _ = compare(count, "--strict")
+    assert counted["proved"] == 10
     assert counted["termination"]["proved"] == 1
     assert counted["inventory"]["formulas"]["truncated"]
     assert any(c.get("verifier") == "mandatory" for c in counted["inventory"]["formulas"]["roots"])
@@ -58,7 +59,69 @@ def exercise(folder, cli, zero):
     assert set(calls["dependencies"]) == {"quarter", "std.math"}
     assert any(g["module"] != g["origin"] for g in calls["obligations"])
 
+    assert calls["proved"] == 37
+    assert report(cli, ROOT/"examples/quarter.c100", "--strict")["proved"] == 37
+
     path = folder/"source.c100"
+    # Keep the opaque call separate from the corresponding equality.
+    graph = counted["inventory"]["formulas"]
+    premise = next(checks.chain(graph, graph["roots"][-1]))
+    assert premise["role"] == "callee-ensures"
+    left, right = graph["terms"][premise["test"]-1]["args"]
+    assert graph["terms"][left-1]["role"] == "call-result"
+    assert graph["terms"][right-1]["value"] == "17"
+    for bad in (count.read_text().replace("== 17", "== 18"),
+                count.read_text().replace("== 17", "== count_to(18)"),
+                count.read_text().replace("result == n", "result <= n"),
+                count.read_text().replace(" #terminates", "")):
+        path.write_text(bad)
+        failure = report(cli, path, "--strict", status=1)
+        assert failure["obligations"][-1]["enforcement"] == "blocked"
+    path.write_text(count.read_text().replace("return i;", "return 0;"))
+    failed = subprocess.run([cli,"prove",path,"--json"],capture_output=True)
+    assert failed.returncode == 1 and b'"inventory"' not in failed.stdout
+
+    # Check both nesting orders, exact divisors and independent floors.
+    # For K=3, q(q(0,2),2) is 0. Rounding only at the end gives 1.
+    source = """module sites;
+        #pure u32 q(u32 a,u32 b) #requires(a<=b) #ensures(a<=result && result<=b) {
+            return a+(b-a)/3;
+        }
+        #pure u32 part(u32 a,u32 b) #requires(a<=b) #ensures(a<=result && result<=b) {
+            return q(q(a,b),b);
+        }
+        void verify(){#check(part(0,2)==0);}
+    """
+    for bits, divisor in [(8,1), (8,3), (16,5), (32,2), (32,3), (32,2147483647)]:
+        maximum = (1 << bits)-1
+        for upper in [False, True]:
+            assertions = []
+            for lo, hi in [(0,2), (2,12), (maximum,maximum), (maximum-7,maximum), (0,maximum)]:
+                mid = lo+(hi-lo)//divisor
+                value = mid+(hi-mid)//divisor if upper else lo+(mid-lo)//divisor
+                assertions.append(f"#check(part({lo},{hi})=={value});")
+            body = source.replace("u32",f"u{bits}").replace("/3",f"/{divisor}")
+            if not upper:
+                body = body.replace("q(q(a,b),b)","q(a,q(a,b))")
+            path.write_text(body.replace("#check(part(0,2)==0);","".join(assertions)))
+            checked = report(cli, path, "--strict")
+            assert checked["proved"] == len(checked["obligations"])
+    for original, changed, target in (
+            ("==0","==1","check"), ("a+(b-a)/3","a+((b-a)+2)/3","check"),
+            ("q(q(a,b),b)","q(q(b,a),b)","requires"), ("/3","/0","nonzero divisor"),
+            ("q(q(a,b),b)","q(q(a,b),a)","requires"),
+            ("result<=b) {\n            return q","result==b) {\n            return q","ensures")):
+        path.write_text(source.replace(original,changed))
+        failure = report(cli, path, "--strict", status=1)
+        assert any(g["kind"] == target and g["enforcement"] == "blocked"
+                   for g in failure["obligations"]), changed
+    path.write_text("""module sites;
+        i32 wide(){u32 n=4294967295; auto square=n*n; return cast<i32>(n);}
+    """)
+    wide = report(cli, path, "--strict", status=1)
+    assert [(g["kind"],g["status"]) for g in wide["obligations"]] == [
+        ("overflow","unknown"), ("cast","refuted")]
+
     path.write_text("""module sites;
         type Op=fn(i32)->i32;
         i32 apply(Op f, i32 x){return f(x);}
@@ -141,10 +204,50 @@ def exercise(folder, cli, zero):
     print("Standalone obligation inventory, strict and zero budgets, typed sites, formulas and locked imports passed")
 
 
+def coverage(cli, zero, baseline):
+    """Compare symbolic decisions only where every compiler issued an inventory."""
+    compilers = {"before": baseline, "after": cli, "stageZero": zero}
+    paths = sorted((ROOT/"examples").rglob("*.c100"))
+    totals = {name: Counter() for name in compilers}
+    missing = {name: [] for name in compilers}
+    changes = []
+    unknown = Counter()
+    for path in paths:
+        reports = {}
+        for name, cc in compilers.items():
+            run = subprocess.run([cc,"prove",path,"--json"],cwd=ROOT,capture_output=True,timeout=30)
+            assert run.returncode in (0,1), (name,path,run.stderr[:300])
+            data = json.loads(run.stdout) if run.stdout else {}
+            if "inventory" not in data:
+                assert run.returncode == 1
+                missing[name].append(str(path.relative_to(ROOT)))
+                continue
+            if name != "stageZero":
+                checks.check_graph(data)
+            assert data["inventory"]["symbolic"] == checks.tally(data["obligations"])
+            reports[name] = data
+        if len(reports) < len(compilers):
+            continue
+        for name, data in reports.items():
+            totals[name].update(data["inventory"]["symbolic"])
+            totals[name]["reports"] += 1
+            totals[name]["selected"] += data["inventory"]["siteCounts"]["selected"]
+        old, new = reports["before"], reports["after"]
+        unknown.update(g["kind"] for g in new["obligations"] if g["status"] == "unknown")
+        if old["inventory"]["symbolic"] != new["inventory"]["symbolic"]:
+            changes.append(str(path.relative_to(ROOT)))
+        assert sites(old) == sites(new) and occurrences(old) == occurrences(new), path
+    print(json.dumps({"entries":len(paths),"withoutInventory":missing,
+                      "common":totals,"changed":changes,"standaloneUnknown":unknown},indent=2))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", type=Path, required=True)
     parser.add_argument("--zero", type=Path, required=True)
+    parser.add_argument("--baseline", type=Path, help="compare example coverage with an earlier installation")
     args = parser.parse_args()
     with TemporaryDirectory() as folder:
         exercise(Path(folder),args.cli.resolve(),args.zero.resolve())
+    if args.baseline:
+        coverage(args.cli.resolve(), args.zero.resolve(), args.baseline.resolve())
