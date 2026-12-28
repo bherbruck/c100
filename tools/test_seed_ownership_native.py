@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 
 import test_seed_ownership as scalar
+import test_seed_projected_views as views
 import test_seed_aggregate_ownership as objects
 import test_seed_tagged_ownership as tagged
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, run, tool_env
@@ -47,6 +48,13 @@ i32 main(){
 
 def fixtures():
     yield PACKED, 42
+    for program in (views.POINTERS, views.ORDER, views.RECORDS):
+        yield program, 42
+    for body, trap in views.TRAPS:
+        yield views.PREFIX + "i32 main(){" + body + "return 0;}", trap
+    for expr in ("view_mut(*t,0,3)", "view(*t,2,1)", "view(*t,0,18446744073709551615)"):
+        yield (views.PREFIX + "i32 main(){" + views.TABLE +
+               "auto v=" + expr + ";free(t);return 0;}"), b"T0006"
     for program in (scalar.TRANSFERS, scalar.FLOW, scalar.LOANS, scalar.ARENAS,
                     scalar.TYPED, scalar.QUALIFIED, objects.RECORDS, objects.ARRAYS,
                     objects.ORDER, objects.PROJECTIONS, objects.CLIENT, tagged.OWNERS,
@@ -108,7 +116,8 @@ def check(folder, compiler, tools):
         for level in (0, 2):
             _, exe = compile_module(folder, "owner", ir, level, tools)
             assert run(exe, status=status) == reference, (i, level)
-    for prefix, suite in ((objects.P_PREFIX, objects.P_BAD), (objects.PREFIX, objects.BAD)):
+    for prefix, suite in ((objects.P_PREFIX, objects.P_BAD), (objects.PREFIX, objects.BAD),
+                          (views.PREFIX, views.CASES)):
         for code, cases in suite.items():
             for text in cases:
                 data = (prefix+"i32 main(){"+text+"return 0;}").encode()

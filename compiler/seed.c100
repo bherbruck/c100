@@ -21279,7 +21279,11 @@ i32 irView(i32 t, i32 depth) {
     i32 base = io_get(LEFT,t);
     i32 k = valueType(base);
     i32 ty = irSliceItem(valueType(t));
-    if ((kind(base) != ID && !arrayField(base)) || !sequence(k) || element(k) != ty) { reject(700,t); }
+    // A checked array dereference yields its storage address in irExpr.
+    // Keep that address through the bound checks, just as for a field.
+    bool indirect = kind(base) == DEREF && arrayType(k);
+    if (kind(base) != ID && !arrayField(base) && !indirect) { reject(700,t); }
+    if (!sequence(k) || element(k) != ty) { reject(700,t); }
     i32 storage = irExpr(base,depth+1);
     i32 lo = irExpr(io_get(RIGHT,t),depth+1);
     i32 hi = irExpr(io_get(TYPE_BINDING,t),depth+1);

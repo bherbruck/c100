@@ -60,8 +60,10 @@ Each by-value argument and result has independent storage, including
 when it comes from a field or a subscript.
 
 Shared and exclusive views keep the seed's loan rules and pass a data
-address and length. Views of scalars, enums and records can start at a named array, another
-view or a projected array field such as `view_mut(a.rows[i].x, 1, 3)`.
+address and length. Views of scalars, enums and records can start at a
+named array, another named view, a [dereferenced array](../tools/test_seed_ownership_native.py)
+such as `view_mut(*t, 0, 2)` or a projected field such as
+`view_mut(a.rows[i].x, 1, 3)`.
 The view borrows the original storage. See the [record tests](../tools/test_seed_record_native.py)
 for copies, nested bounds checks and loan conflicts. Use the explicit
 [foreign object modes](seed-imports.md#direct-llvm-imports) for C imports. [Direct C exports](seed-exports.md#direct-llvm-exports)
