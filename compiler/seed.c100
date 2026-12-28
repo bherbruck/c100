@@ -11048,6 +11048,204 @@ void nativeSequence(i32 op,i32 arg,i32 t) {
     nativeFlag(op==VM_TARGET); nativeArg(vmExtent(ty)); nativeEndCall(t);
 }
 
+// Borrowed parameters remain one guest cell through any number of
+// forwarding calls. Keep a private list of sites for this revision,
+// separate from the table of address-taken thin targets.
+const i32 LIVE_BORROW_HEAD=66993;
+const i32 LIVE_BORROW_CALL=66992;
+const i32 LIVE_BORROW_OWNER=66991;
+
+void nativeBorrow(i32 owner,i32 t) {
+    i32 a=io_get(LEFT,t);
+    i32 ty=valueType(a);
+    if (kind(t)!=ERASE || kind(a)!=ID || !callbackRef(valueType(t)) ||
+        ty>=0 || callbackRef(ty) || asyncDecl(-ty)) { reject(700,t); }
+    i32 target=0;
+    i32 env=0;
+    if (closure(ty)) {
+        target=0-ty;
+        if (io_get(VM_LOW,target)!=owner) { reject(700,t); }
+        env=io_get(VM_HIGH,target);
+    }
+    if (io_get(VM_HIGH,t)==0) {
+        set(VM_HIGH,t,owner);
+        set(VM_MID,t,io_get(VM_FRAME,LIVE_BORROW_HEAD));
+        set(VM_FRAME,LIVE_BORROW_HEAD,t);
+    }
+    if (io_get(VM_HIGH,t)!=owner) { reject(700,t); }
+    set(VM_FRAME,LIVE_BORROW_OWNER,owner);
+    /* call void @lend(i32 %depth, i32 %base */ irText5(7265361395332100323,3734226428619333664,3229594981832937522,8341661748407628960,101);
+    nativeArg(owner); nativeArg(t); nativeArg(target); nativeArg(env); /* )\n */ irText(1321);
+}
+
+void nativeBorrowInvoke(i32 t,i32 arg,i32 ty) {
+    if (kind(io_get(LEFT,t))!=ID || asyncDecl(-ty)) { reject(700,t); }
+    set(VM_FRAME,LIVE_BORROW_CALL,1);
+    /* call void @borrowed(i32 %next */ irText4(7265361395332100323,7345300173296803872,7339905333470057572,14968);
+    nativeArg(arg); nativeArg(nativeShape(-ty)); nativeArg(nativePermissions(-ty,false)); nativeEndCall(t);
+}
+
+// A borrowed closure keeps its original lexical frame and enters its
+// body directly. A thin callback adds one logical adapter frame at
+// the source borrow, even through a forwarding call in another module.
+void nativeBorrowCase(i32 t) {
+    i32 owner=io_get(VM_HIGH,t);
+    i32 target=0-valueType(io_get(LEFT,t));
+    /* site */ irText(213726451); irNum(t); /* :\ncall void @verifyowner(i32 %creator */ irText5(8064965510249891130,7409489216423866985,3734226907258812409,8064125244461895730,114); nativeArg(owner); /* )\n */ irText(1321);
+    if (firstCapture(target)!=0) {
+        /* call void @verifythin(i32 %shape, i32 %allow, i32 %words */ irText6(7265361395332100323,8427250092095676448,2684367060856452328,3734189317708870771,3238017105335504946,8277577812694332576); irText(14820);
+        nativeArg(nativeShape(target)); nativeArg(nativePermissions(target,true)); nativeArg(io_get(VM_SIZE,target+1));
+        /* )\ncall void @unpack(i32 0, i32 0 */ irText4(8064965510249891113,7188804347558900329,2330825026438845547,12952836585); nativeArg(target); /* , i32 %words, i32 %a, i32 %b)\n */ irText4(8065547823430127660,2334218423713460850,2684367060838592677,169186);
+        /* call void @local */ irText2(7265361395332100323,478348727492640); irNum(target); /* (i32 %next, i32 %outer, i32 %a, i32 %b)\n */ irText5(8704254294969087144,8019364555872802420,3632053055968082549,2334218423713157792,21655845);
+    } else {
+        i32 id=io_get(VM_MID,owner);
+        if (id<1 || id>io_get(VM_FRAME,LIVE_COUNT)) { reject(700,t); }
+        i32 ownerStart=nativeOrigin(io_get(VM_FRAME,LIVE_NAMES+id-1));
+        /* call void @adapter(i32 %next */ irText4(7265361395332100323,8271937713554874400,8704254294969087144,116);
+        nativeArg(id); nativeArg(start(t)-ownerStart); nativeArg(finish(t)-ownerStart); /* )\n */ irText(1321);
+        /* call void @indirect(i32 %deeper, i32 %words, i32 %shape, i32 %allow, i32 %a, i32 %b)\n */ irText6(7265361395332100323,7191064767201173536,7334275833935844468,3632053055968082021,2331122049323225760,8125518035936909801); irText4(7010558239341811301,3632053055978731116,2334218423713157792,21655845);
+    }
+    /* ret void\n */ irText(777336576280441586);
+}
+
+void nativeBorrowDispatch() {
+    i32 t=io_get(VM_FRAME,LIVE_BORROW_HEAD);
+    if (t==0 && io_get(VM_FRAME,LIVE_BORROW_CALL)==0) { return; }
+    nativeBorrowStorage();
+    if (io_get(VM_FRAME,LIVE_BORROW_CALL)==0) { return; }
+    nativeBorrowHeader();
+    while (t!=0) {
+        /* i32  */ irText(67934697); irNum(t); /* , label %site */ irText2(2684623863781462060,213726451); irNum(t); irByte(10);
+        t=io_get(VM_MID,t);
+    }
+    /* ]\nbad:\ncall void @badthin()\nunreachable\n */ irText5(7045364667446232413,4630143859404846700,2977366774742855906,7048572183686920842,22640226);
+    t=io_get(VM_FRAME,LIVE_BORROW_HEAD);
+    while (t!=0) {
+        nativeBorrowCase(t);
+        t=io_get(VM_MID,t);
+    }
+    /* }\n */ irText(1405);
+}
+
+// One active creator per logical depth. A creator may lend several
+// different values at once. The cell records its frame and declaration,
+// while each borrowed value records its own site and selected target.
+void nativeBorrowStorage() {
+    //|@creators = internal global [512 x i64] zeroinitializer, comdat($revision)
+    //|define internal ptr @creator(i32 %depth) comdat($revision) {
+    //|  %ok = icmp ult i32 %depth, 512
+    //|  br i1 %ok, label %index, label %bad
+    //|bad:
+    //|  call void @badthin()
+    //|  unreachable
+    //|index:
+    //|  %entry = getelementptr i64, ptr @creators, i32 %depth
+    //|  ret ptr %entry
+    //|}
+    //|define internal void @lend(i32 %depth, i32 %base, i32 %owner, i32 %site, i32 %literal, i32 %offset) comdat($revision) {
+    //|  %entry = call ptr @creator(i32 %depth)
+    //|  %top = load i32, ptr @sp
+    //|  %index = sub i32 %top, 1
+    //|  %p = call ptr @slot(i32 0, i32 %index)
+    //|  %value = load i64, ptr %p
+    //|  %target = trunc i64 %value to i32
+    //|  %thin = icmp eq i32 %literal, 0
+    //|  %expected = select i1 %thin, i32 %target, i32 %literal
+    //|  %env = add i32 %base, %offset
+    //|  %address = select i1 %thin, i32 0, i32 %env
+    //|  %high = lshr i64 %value, 32
+    //|  %actual = trunc i64 %high to i32
+    //|  %same = icmp eq i32 %expected, %target
+    //|  %valid = icmp eq i32 %address, %actual
+    //|  %consistent = and i1 %same, %valid
+    //|  %present = icmp ne i32 %target, 0
+    //|  %ok = and i1 %consistent, %present
+    //|  br i1 %ok, label %bind, label %bad
+    //|bad:
+    //|  call void @badthin()
+    //|  unreachable
+    //|bind:
+    //|  %frame = zext i32 %base to i64
+    //|  %parent = zext i32 %owner to i64
+    //|  %upper = shl i64 %frame, 32
+    //|  %active = or i64 %upper, %parent
+    //|  store i64 %active, ptr %entry
+    //|  %where = zext i32 %site to i64
+    //|  %level = zext i32 %depth to i64
+    //|  %id = zext i32 %target to i64
+    //|  %at = shl i64 %where, 41
+    //|  %by = shl i64 %level, 32
+    //|  %tag = or i64 %at, %by
+    //|  %descriptor = or i64 %tag, %id
+    //|  store i64 %descriptor, ptr %p
+    //|  ret void
+    //|}
+    //|define internal void @unlend(i32 %depth) comdat($revision) {
+    //|  %entry = call ptr @creator(i32 %depth)
+    //|  store i64 0, ptr %entry
+    //|  ret void
+    //|}
+    irBlob(17918261231690081088,3545998165999970080,12716512083894083634,12716592545329092207,2605538424440972162,18069471620474959498,13513723105393541477,7526764862220580519,2605538424441010473,8872137118477547146,14097239732697401098,734703795105723504);
+    irBlob(7105405618547848135,18421010698141305498,10639798746125474402,774445831440206559,8756581554881872790,8333835838525703931,14545793815222993892,14054183071104999552,7250915246708188666,16458532865890618550,12713230120570443106,10075794182747513316);
+    irBlob(17954089692826071012,8541679400622779759,9730725322956202345,9971973196120425888,8390421062675244987,13731161288212981864,17327814617586102387,9797442935567114869,13147306331877261424,12139667848418041996,8117323685304860295,16106431266541569802);
+    irBlob(10293294043475390307,7828357409506887434,8128583737128244329,8403378864715504809,7846650169350461032,9905280932305949801,8047481551314969754,7249255030404114022,8403378864716477322,8548082990816466536,7820897021264955146,9396045934304061555);
+    irBlob(9911144549366303372,7523097600885776261,7881707846709991712,7249855802127935845,12393491705461044398,12570518023151723497,12926323834842608838,8331207100136068577,9730779055223303521,11773938523733985904,9940438162220695924,15174282680081474743);
+    irBlob(17566020770579771566,764031506339750555,11124735111875107426,10006879247485266036,10836235470512416966,7308604914266513764,7337879622048971401,9971374775274494240,8044401789581751406,9730738212001836663,12640593637083738229,760125809257181798);
+    irBlob(8480180833510278791,7965286027553173616,12016858102435482228,7307221817288656288,11304496261752326538,10193545393317796128,8390421212598008457,9920171083495448680,2370794960559853178,7811758241889289945,17813005957075597231,13812377780135486087);
+    irBlob(7022386198354234742,8746745547436034407,8100131176272070410,7449363556426426228,7166286592507292590,752284375914146162,7348400191823341789,13142806002048956545,17953996238806548620,8541679400622779759,9730725322956202345,9971973196120425888);
+    irBlob(8390421062675244987,11575992808463509608,755772307725252997,0,0,0,0,0,0,0,0,0);
+}
+
+void nativeBorrowHeader() {
+    //|define internal void @verifyowner(i32 %actual, i32 %expected) comdat($revision) {
+    //|  %same = icmp eq i32 %actual, %expected
+    //|  br i1 %same, label %pass, label %bad
+    //|bad:
+    //|  call void @badthin()
+    //|  unreachable
+    //|pass:
+    //|  ret void
+    //|}
+    //|define internal void @adapter(i32 %depth, i32 %source, i32 %a, i32 %b) comdat($revision) {
+    //|  %prior = load i32, ptr @owner
+    //|  store i32 %source, ptr @owner
+    //|  %fits = icmp ult i32 %depth, 512
+    //|  call void @guard(i1 %fits, i32 11, i32 %a, i32 %b)
+    //|  store i32 %prior, ptr @owner
+    //|  ret void
+    //|}
+    //|define internal void @borrowed(i32 %next, i32 %words, i32 %shape, i32 %allow, i32 %a, i32 %b) comdat($revision) {
+    //|  %top = load i32, ptr @sp
+    //|  %count = add i32 %words, 1
+    //|  %index = sub i32 %top, %count
+    //|  %p = call ptr @slot(i32 0, i32 %index)
+    //|  %raw = load i64, ptr %p
+    //|  %tag = lshr i64 %raw, 32
+    //|  %low = trunc i64 %tag to i32
+    //|  %depth = and i32 %low, 511
+    //|  %site = lshr i32 %low, 9
+    //|  %caller = sub i32 %next, 1
+    //|  %older = icmp ult i32 %depth, %caller
+    //|  br i1 %older, label %resolve, label %bad
+    //|resolve:
+    //|  %entry = call ptr @creator(i32 %depth)
+    //|  %frame = load i64, ptr %entry
+    //|  %creator = trunc i64 %frame to i32
+    //|  %base = lshr i64 %frame, 32
+    //|  %outer = trunc i64 %base to i32
+    //|  %target = and i64 %raw, 4294967295
+    //|  store i64 %target, ptr %p
+    //|  %deeper = add i32 %next, 1
+    //|  switch i32 %site, label %bad [
+    irBlob(12715632040715090627,13164143170054350441,14908194003089784972,7885795428725991792,16242643866772618084,7022104723085863347,10049066540049458541,14342386587335184046,8346701297124991347,10637953540701184667,2924639858039390116,7089062490400592808);
+    irBlob(16779745305526536895,17906705721090276618,9262979557129034495,8462109649694650563,2982197012367500146,9954125861704527865,755232725998332278,8052030287907506311,8030942816193506935,7959953729936126581,15615233043831655088,3855759080299930484);
+    irBlob(8460011507345404465,8338527410852357313,7125928143112749612,8052057256564617640,9010270040572849783,7133693569423557386,9262979411218494119,8314954945408585326,10080293399306990564,17953990122523621277,8541679400622779759,9730725322956202345);
+    irBlob(752228400049058009,7249257685264065415,9797442946489350051,15682486586119340950,9730718447882710640,13147306331877261424,12139667848418041996,8117323685605503623,8317173688956126986,10124786172701930088,7196617555025168138,760784120268813487);
+    irBlob(7257420406253994887,9797353620259708323,11777590820478754017,12728446924840138653,9400365296811931120,15615299753362819063,11866536917485200244,11218577088674466480,7105384396406879114,7311150271018175130,10433081639945930657,14087414350540933731);
+    irBlob(7021787501856060528,8756581687579796845,9622406502776276746,7308604914269119455,7337879500007332128,8243469073861799049,8036403658665323873,7111012148310561909,8396691638899992021,7021867616134883009,3907211571980698231,8408204055468913207);
+    irBlob(7332853097198708417,14875006271736098928,15472247858118754932,786610833237795235,0,0,0,0,0,0,0,0);
+}
+
 // Thin values in the guest stack are positive declaration tokens. Never
 // reuse a body that materializes such a token or checks a generation-local
 // signature. VM_MID/HIGH/LOW at s+1 are scratch after body checking;
@@ -11058,12 +11256,13 @@ bool nativeThinSites(i32 s) {
     i32 pc=io_get(VM_ADDR,s);
     while (io_get(VM_OP,pc)!=VM_RETURN) {
         i32 op=io_get(VM_OP,pc);
-        if (op==VM_FUNCTION || op==VM_INVOKE) {
+        if (op==VM_FUNCTION || op==VM_INVOKE || op==VM_BORROW) {
             found=true;
             i32 t=io_get(VM_SITE,pc);
+            if (op==VM_BORROW) { set(VM_HIGH,t,0); }
             if (op==VM_INVOKE) { t=io_get(LEFT,t); }
             i32 ty=valueType(t);
-            if (ty>=0 || callbackRef(ty) || asyncDecl(-ty)) { reject(700,t); }
+            if (ty>=0 || (op==VM_FUNCTION && callbackRef(ty)) || asyncDecl(-ty)) { reject(700,t); }
             set(VM_MID,1-ty,0);
             set(VM_HIGH,1-ty,0);
         }
@@ -11233,6 +11432,7 @@ void nativeCaptures(i32 s,bool creating,i32 t) {
 void nativeClosure(i32 outer,i32 op,i32 arg,i32 t) {
     i32 ty=valueType(t);
     if (op==VM_INVOKE) { ty=valueType(io_get(LEFT,t)); }
+    if (op==VM_INVOKE && callbackRef(ty)) { nativeBorrowInvoke(t,arg,ty); return; }
     if (!closure(ty)) { nativeThin(outer,-ty,op,arg,t); return; }
     i32 s=0-ty;
     if (op==VM_FUNCTION) {
@@ -11266,12 +11466,18 @@ void nativeInstruction(i32 pc,i32 s) {
     /* pc */ irText(12784); irNum(pc); /* :\n */ irText(1338);
     nativeTick(t);
     if (op == VM_RETURN) {
+        if (io_get(VM_FRAME,LIVE_BORROW_OWNER)==s) { /* call void @unlend(i32 %depth)\n */ irText4(7265361395332100323,2939086041532686368,8422178951854332393,169192); }
         /* store i32 %base, ptr @sp\n */ irText3(3632053071269067379,8088661946212586144,47859760642420);
         if (io_get(SYMBOL,arg) != VOID) {
             nativeWords(io_get(VM_SIZE,arg+1)*2,vmWidth(io_get(SYMBOL,arg)),true,t);
         }
         /* store i32 %prior, ptr @owner\n */ irText4(3632053071269067379,2331118026824094368,7340268691421706864,1394);
         /* ret void\n */ irText(777336576280441586); return;
+    }
+    if (op==VM_BORROW) {
+        nativeBorrow(s,t);
+        nativePC(pc+1);
+        return;
     }
     if (op==VM_FUNCTION || op==VM_INVOKE) {
         nativeClosure(s,op,arg,t);
@@ -11298,7 +11504,11 @@ void nativeInstruction(i32 pc,i32 s) {
         irMagnitude(n.size); /* , ptr  */ irText(1130358378540); irRef(addr); irByte(10);
     }
     if (op == VM_LOAD || op == VM_STORE) {
-        if (!closure(valueType(t))) { nativeValue(valueType(t),t); }
+        if (callbackRef(valueType(t))) {
+            if (op!=VM_LOAD || kind(t)!=ID) { reject(700,t); }
+        } else {
+            if (!closure(valueType(t))) { nativeValue(valueType(t),t); }
+        }
         nativeWords(arg,vmWidth(valueType(t)),op == VM_LOAD,t);
     }
     if (op == VM_TAG) { nativeTag(-1,arg,vmWidth(valueType(t)),positiveTag(kind(t)),t); }
@@ -11335,7 +11545,8 @@ void nativeFunction(i32 s) {
     i32 p = firstType(s);
     i32 i = 0;
     while (i < count) {
-        nativeValue(bindingType(typeEnd(p)+1),p);
+        i32 input=bindingType(typeEnd(p)+1);
+        if (!callbackRef(input)) { nativeValue(input,p); }
         p = nextType(p);
         i = i+1;
     }
@@ -11473,9 +11684,9 @@ void nativeGeneration() {
     i32 i = 1;
     while (i<end) {
         i32 k = kind(i);
-        if (k == TYPE && !tagSpelling(i+3)) { nativeValue(io_get(TYPE_BINDING,i+1),i+1); }
+        if (k == TYPE && !tagSpelling(i+3) && !callbackRef(io_get(TYPE_BINDING,i+1))) { nativeValue(io_get(TYPE_BINDING,i+1),i+1); }
         if (k == STRUCT) { nativeRecord(i+1); }
-        if (k==ENUM || k==REF_SIG || k==ASYNC_SIG) { reject(700,i); }
+        if (k==ENUM || k==ASYNC_SIG) { reject(700,i); }
         i = i+1;
     }
     set(NATIVE_NAMES,0,0);
@@ -11484,6 +11695,9 @@ void nativeGeneration() {
     set(VM_MID,0,0);
     set(VM_HIGH,0,0);
     set(VM_LOW,0,0);
+    set(VM_FRAME,LIVE_BORROW_HEAD,0);
+    set(VM_FRAME,LIVE_BORROW_CALL,0);
+    set(VM_FRAME,LIVE_BORROW_OWNER,0);
     i32 local=reg(LAMBDA_HEAD);
     while (local!=0) {
         bool checkedSites=nativeThinSites(local);
@@ -11520,6 +11734,7 @@ void nativeGeneration() {
         nativeFunction(local);
         local=io_get(LINK,local);
     }
+    nativeBorrowDispatch();
     nativeThinDispatch();
     if (patch) {
         i = 0;

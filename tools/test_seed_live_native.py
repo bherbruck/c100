@@ -1148,6 +1148,46 @@ pub Op pick(){return inc;}
             if proc.poll() is None:
                 proc.kill()
 
+    borrowed_project(args, entry, leaf, issue, cold)
+
+
+def borrowed_project(args, entry, leaf, issue, cold):
+    """An imported adapter must trap at its original borrow site."""
+    from test_seed_native import THUNK_DEPTH
+    entry.write_text("module root;import leaf;i32 a(){return leaf.down(170);}"
+                     "i32 b(){return a();}i32 main(){return b();}")
+    depth = THUNK_DEPTH.replace("module depth;", "module leaf;").replace("i32 down", "pub i32 down")
+    leaf.write_text(depth.replace("n==0", "n<=1"))
+    issue()
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, env=ENV) as proc:
+        def ask(line):
+            print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        try:
+            assert json.loads(proc.stdout.readline())["native_emitted"] == 5
+            assert ask("call main") == cold() and ask("call @3")["value"] == 42
+            for rev, prefix in enumerate(("", "/* shift borrow */"), 1):
+                shifted = depth.replace("auto step", prefix+"auto step")
+                leaf.write_text(shifted)
+                blocked = ask(f"reload {rev}")
+                assert blocked["revision"] == rev and blocked["diagnostics"][0]["code"] == "E0304"
+                if rev == 1:
+                    assert ask("call @3")["value"] == 42
+                issue()
+                row = ask(f"reload {rev}")
+                assert row["native_emitted"] == 2 and row["native_reused"] == 3, row
+                trap = ask("call @3")
+                assert trap == {**cold(), "revision": rev+1} and trap["trap"] == "T0011", trap
+                assert trap["origin"] == "leaf"
+                assert shifted[trap["start"]:trap["end"]] == "borrow_fn(step)"
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
 
 def missing_patch(module, folder, tools):
     # Simulate a successful compiler process that wrote no patch. GNU ld
@@ -1222,7 +1262,7 @@ def captures(exe, source, tools):
                "i32 down(i32 n){if(n==0){return 42;}auto step=" + literal +
                ";return invoke(borrow_fn(step));}i32 a(){return down(170);}"
                "i32 b(){return a();}i32 main(){return b();}")
-    _, safe, trapped = compare(recurse, "call a\ncall main\nquit\n")
+    safe, trapped = all_three(recurse, "call a\ncall main\nquit\n")
     assert safe["value"] == 42 and trapped["trap"] == "T0011"
     assert recurse[trapped["start"]:trapped["end"]] == literal
     for capture in ("x", "&x"):
@@ -1232,8 +1272,9 @@ def captures(exe, source, tools):
                      "call read\nquit\n")[0]["value"] == 42
     assert all_three("module hot;i32 a(){return 42;}i32 b(){auto f=a;return f();}",
                      "call b\nquit\n")[0]["value"] == 42
-    for rejected in (recurse, CAPTURE_ROWS,
-                     "module hot;type F=fn_ref()->i32;i32 a(){return 42;}",
+    assert all_three("module hot;type F=fn_ref()->i32;i32 a(){return 42;}",
+                     "call a\nquit\n")[0]["value"] == 42
+    for rejected in (CAPTURE_ROWS,
                      "module hot;type F=async fn()->i32;i32 a(){return 42;}"):
         source.write_text(rejected)
         denied, = batch(native(exe, source, tools), "", 1)
@@ -1551,9 +1592,189 @@ i32 main(){Op f=inc;auto g=other;auto h=change;return f(41);}
             assert run.returncode == 2 and not run.stdout and not run.stderr, run
 
 
+def borrowed_values(exe, source, tools):
+    """The hosted engine, VM and static live image must agree exactly."""
+    from test_borrowed import BAD, CONTEXTUAL, CONTRACT, FORWARD
+    from test_seed_borrowed import REJECT, SIDE_EFFECTS, STORED
+    from test_seed_native import ZERO, fixtures
+
+    def compare(text, expected=42):
+        source.write_text(text)
+        lines = "call main\nquit\n"
+        reference = batch([ZERO, "live", source], lines)[1]
+        direct = batch([exe, "--live", source], lines)[1]
+        opened, actual = batch(native(exe, source, tools), lines)
+        assert opened["native"] and actual == direct, (actual, direct)
+        for key in ("ok", "value", "trap", "start", "end"):
+            assert actual.get(key) == reference.get(key), (actual, reference)
+        if isinstance(expected, int):
+            assert actual["value"] == expected, actual
+        else:
+            code, span = expected
+            assert actual["trap"] == code and text[actual["start"]:actual["end"]] == span, actual
+
+    names = {"borrowed", "captures", "adapters", "borrow_guard",
+             "depth_limit", "depth_invoke", "depth_source", "depth_site"}
+    for name, text, expected in fixtures():
+        if name in names:
+            compare(text, expected)
+            names.remove(name)
+    assert not names
+    # Keep the dispatch record and copied closure. The generic invocation
+    # and its declaration are outside the live profile.
+    stored = "\n".join(line for line in STORED.splitlines() if "generic" not in line)
+    for text in (FORWARD, CONTRACT, CONTEXTUAL, stored, SIDE_EFFECTS):
+        compare(text)
+    # Recursive activations of the very same literal own different
+    # frames. Each outer borrow survives the inner call and its unwind.
+    compare("""module frames;
+type Read=fn_ref()->i32;
+i32 pair(Read first,Read second){return first()*100+second();}
+i32 relay(Read prior,i32 n){
+    i32 local=n;
+    auto get=fn[&local]()->i32{return local;};
+    if(n>0){#check(relay(borrow_fn(get),n-1)==100*n+n-1);}
+    return pair(prior,borrow_fn(get));
+}
+i32 main(){
+    i32 k=42;
+    auto parent=fn[&k]()->i32{
+        auto initial=fn[k]()->i32{return k;};
+        return relay(borrow_fn(initial),16);
+    };
+    return parent()-4174;
+}
+""")
+
+    # No extra guest cells for forwarding and no adapter instruction
+    # ticks. A pending descriptor must still fit the checked value stack.
+    source.write_text("""module bounds;
+type Read=fn_ref()->i32;
+i32 repeat(Read f){while(true){i32 x=f();}return 0;}
+i32 wide(Read f,i32 n){auto a=[""" + ",".join(["1"]*256) + """];
+    auto b=a;if(n>0){return wide(f,n-1);}return f();
+}
+i32 read(i32 n){
+    auto plain=fn()->i32{return 42;};
+    if(n<0){return repeat(borrow_fn(plain));}
+    return wide(borrow_fn(plain),n);
+}
+""")
+    lines = "call read 511\ncall read -1\ncall read 1\nquit\n"
+    replies = batch(native(exe, source, tools), lines)[1:]
+    assert replies == batch([exe, "--live", source], lines)[1:]
+    assert [r.get("value", r.get("trap")) for r in replies] == ["T0010", "T0010", 42]
+
+    for code, text in [*BAD, *REJECT]:
+        source.write_text(text)
+        expected = batch([ZERO, "live", source], "", 1)[0]["diagnostics"][0]
+        assert expected["code"] == code
+        vm = batch([exe, "--live", source], "", 1)[0]["diagnostics"][0]
+        denied, = batch(native(exe, source, tools), "", 1)
+        assert denied["revision"] == 0 and denied["diagnostics"][0] == vm, denied
+        if "mut i32*" in text or "free(alloc(" in text:
+            assert vm["code"] == "E0700"  # Outside both live profiles.
+        else:
+            for key in ("code", "start", "end"):
+                assert vm[key] == expected[key], (text, vm, expected)
+
+
+def borrowed_reload(exe, source, tools):
+    original = """module owner;
+type Step=fn_ref(i32)->i32 #pure;
+#pure i32 use(Step f,i32 x){return f(x);}
+#pure i32 relay(Step f,i32 x){return use(f,x);}
+#pure i32 inc(i32 n){return n+1;}
+i32 tick(i32 n){auto f=inc;return relay(borrow_fn(f),n);}
+i32 read(){return tick(41);}
+"""
+    captured = original.replace("auto f=inc;", "i32 bias=2;auto f=fn[&bias](i32 x)->i32{return x+bias;};")
+    source.write_text(original)
+    with subprocess.Popen(native(exe, source, tools), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, env=ENV) as proc:
+        def ask(line):
+            print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        def patch(rev, text, emitted=2):
+            source.write_text(text)
+            row = ask(f"reload {rev}")
+            assert row["ok"] and row["revision"] == rev+1, row
+            assert row["native_emitted"] == emitted and row["native_reused"] == 5-emitted, row
+
+        try:
+            assert json.loads(proc.stdout.readline())["native_emitted"] == 5
+            assert ask("handle tick")["handle"] == "@4"
+            assert ask("call use 1 2")["error"] == "invalid scalar arguments"
+            assert ask("step @4")["value"] == 1
+            patch(1, captured)
+            assert ask("step @4")["value"] == 3
+            source.write_text(captured.replace("return relay", "bias=8;return relay"))
+            rejected = ask("reload 2")
+            assert rejected["revision"] == 2 and rejected["diagnostics"][0]["code"] == "E0500"
+            assert ask("call read")["value"] == 43
+            failed = captured.replace("x+bias", "x/0")
+            patch(2, failed)
+            trap = ask("step @4")
+            assert trap["trap"] == "T0002" and failed[trap["start"]:trap["end"]] == "x/0", trap
+            patch(3, original.replace("n+1", "n+3"), 3)
+            assert ask("step @4")["value"] == 6 and ask("call read")["value"] == 44
+            # Remove all creation sites, then add a private closure back.
+            direct = original.replace("auto f=inc;return relay(borrow_fn(f),n);", "return inc(n);")
+            patch(4, direct, 3)
+            assert ask("step @4")["value"] == 7
+            patch(5, captured)
+            assert ask("step @4")["value"] == 9 and not ask("call @6")["ok"]
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def borrowed_gate(exe, folder, tools):
+    """Private test images must reject a dead, nonancestor or unknown borrower."""
+    source = folder / "borrowed.c100"
+    source.write_text("""module gate;
+type Read=fn_ref()->i32;
+i32 invoke(Read f){return f();}
+i32 main(){
+    i32 value=42;
+    auto read=fn[&value]()->i32{return value;};
+    return invoke(borrow_fn(read));
+}
+""")
+    log = folder / "borrowed.trace"
+    args = [shutil.which("strace"), "-qq", "-f", "-s", "262144", "-e", "trace=pwrite64",
+            "-o", log, *native(exe, source, tools)]
+    assert batch(args, "call main\nquit\n")[1]["value"] == 42
+    row, = [line for line in log.read_text().splitlines() if "define internal void @borrowed(" in line]
+    module, _ = json.JSONDecoder().raw_decode(row.split(", ", 1)[1])
+    assert module.count("call void @unlend(i32 %depth)") == 1
+    request = (2).to_bytes(4, "little") + bytes(768)
+    for name, before, after in (
+        ("live", "", ""),
+        ("released", "store i64 %active, ptr %entry", "store i64 0, ptr %entry"),
+        ("nonancestor", "%depth = and i32 %low, 511", "%depth = or i32 511, 0"),
+        ("nosite", "%at = shl i64 %where, 41", "%at = shl i64 0, 41"),
+        ("notarget", "store i64 %target, ptr %p", "store i64 0, ptr %p"),
+    ):
+        if before:
+            assert module.count(before) == 1, name
+        local = module.replace(before, after)
+        _, image = compile_module(folder, "borrow-"+name, local.encode(), 2, tools)
+        run = subprocess.run([image], input=request, capture_output=True, timeout=10, env=ENV)
+        if name == "live":
+            assert run.returncode == 0 and len(run.stdout) == 16 and run.stdout[12:] == b"*\0\0\0"
+        else:
+            assert run.returncode == 2 and not run.stdout and not run.stderr, run
+
+
 def exercise(exe, folder, tools):
     source = folder / "hot $ file.c100"
     count = differential(exe, source, tools)
+    borrowed_values(exe, source, tools)
+    borrowed_reload(exe, source, tools)
     thin_values(exe, source, tools)
     thin_reload(exe, source, tools)
     captures(exe, source, tools)
@@ -1583,7 +1804,9 @@ def main():
         assert module.count(flag) == 1
         variant = module.replace(flag, flag[:-1]+b"2")
         _, optimized = compile_module(folder, "guest-O2", variant, 0, tools)
+        borrowed_gate(optimized, folder, tools)
         thin_gate(optimized, folder, tools)
+        borrowed_reload(optimized, folder / "guest.c100", tools)
         thin_reload(optimized, folder / "guest.c100", tools)
         capture_reload(optimized, folder / "guest.c100", tools)
         floating(optimized, folder / "guest.c100", tools)

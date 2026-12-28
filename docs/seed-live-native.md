@@ -134,7 +134,7 @@ Each function may have up to 64 arguments. No main function is required.
 Imports require project mode. Every reachable module must fit this
 profile. A record can have up to 64 fields. Each fixed array occupies
 at most 256 guest cells, counting the full width of records and nested arrays.
-Direct record-valued and tagged fields, pointers, tasks, erased
+Direct record-valued and tagged fields, pointers, tasks, async
 callbacks, generics, enums and foreign code are outside this profile.
 There is no automatic interpreter fallback.
 
@@ -228,8 +228,49 @@ helper reads shared bindings from their checked slots in the enclosing
 frame. Its own frame, captured parameters and instructions count toward
 the usual stack, depth and fuel limits. No closure can escape a call,
 cross a generation or receive a public handle. Only a literal without
-captures can supply a thin slot. Calls through `fn_ref` remain outside
-the native profile.
+captures can supply a thin slot.
+
+## Borrowed callbacks
+
+Use `borrow_fn(name)` as a complete argument to a synchronous
+`fn_ref` parameter. The named local can hold a closure or a thin
+function. A borrowed parameter can be called or forwarded directly.
+For example, `call tick 40` returns 42. The two calls share the same
+binding of `delta`. The assignment after the call is legal because the
+loan has ended.
+
+```c100
+module borrowed;
+type Step=fn_ref(i32)->i32 #pure;
+#pure i32 apply(Step f,i32 n){return f(n);}
+#pure i32 twice(Step f,i32 n){return apply(f,apply(f,n));}
+i32 tick(i32 n){
+    i32 delta=1;
+    auto add=fn[&delta](i32 x)->i32{return x+delta;};
+    i32 value=twice(borrow_fn(add),n);
+    delta=0;
+    return value;
+}
+```
+
+The checker rejects storing, capturing, returning or borrowing a
+`fn_ref` again. A borrow cannot conflict with a pending write. Ordinary
+signature, contract and effect checks apply to the initial borrow and
+every forwarding call. Neither a borrowed callback nor its environment
+can cross the scalar command boundary.
+
+Each borrowed value occupies one guest cell holding its selected target,
+borrow site and creator depth. The image reserves 512 private entries
+(4 KiB) to identify active borrowing frames by declaration and guest
+stack offset. A call checks the site and verifies that its creator is
+an active ancestor before dispatch. A normal return clears the entry.
+A failed invocation discards the process and all loan state.
+
+A borrowed closure enters its body directly with access to the original
+lexical frame. A borrowed thin function uses one extra logical frame
+for its adapter. Hitting the 512-frame limit at this adapter reports
+`T0011` at the original `borrow_fn(name)` in the module that created
+the borrow. Forwarding preserves that location.
 
 ## Require a certificate
 
@@ -330,10 +371,11 @@ tokens or inferred effects reject the revision. Within that compatible
 interface, the compiler compares each complete function declaration
 byte for byte, including comments and whitespace. It emits LLVM
 definitions for changed declarations and for each declaration containing
-a lambda, creating a thin function value or making an indirect call.
-Each group includes its private helpers. The dispatcher shares the
-revision marker's COMDAT group. Replacing these together keeps
-selectors, signature groups and capture layouts in the same revision.
+a lambda, creating a thin function value, borrowing a callback or
+making an indirect call. Each group includes its private helpers.
+The dispatchers and borrowing table share the revision marker's
+COMDAT group. Replacing these together keeps selectors, borrow sites,
+signature groups and capture layouts in the same revision.
 Other identical callers retain their machine code even when a callee
 changes. The linker resolves their existing references to the new
 implementation.
@@ -429,6 +471,9 @@ guest objects and compare the trap ranges against the interpreter.
 Thin function tests replace and remove private dispatch targets,
 check trap ranges and locked imports, and inject invalid selectors
 into isolated copies of emitted code to check runtime rejection.
+Borrowed callback tests include nested active frames, forwarding across
+calls, shifted borrow sites in locked imports, and rejection of invalid
+creator and target identities.
 The suite exercises rollback after failed calls, failed publication,
 descriptor exhaustion and a successful linker exit
 with no executable. Syscall traces check the actual LLVM function
