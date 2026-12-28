@@ -36,6 +36,7 @@ static char install[MAX_PATH], header[MAX_PATH];
 static unsigned char data[MAX_BYTES + MAX_SOURCES + 1];
 static int cells[BANKS][MAX_ITEMS];
 static char *input, *output, *bridge, *adapter, *c_object, *opt = "-O0";
+static int compiler_stream;
 static int mode, json, print_result, has_tasks, has_float, has_map;
 static const char *async_name;
 static size_t async_length;
@@ -87,6 +88,7 @@ void c100_host_init(int argc, char **argv) {
     int byte_source = 0, native = 0, opts = 0;
     for (int i = 3; i < argc; ++i) {
         if (!strcmp(argv[i], "--root") && i + 1 < argc && !root && *argv[i+1]) root = argv[++i];
+        else if (!strcmp(argv[i], "--compiler") && !compiler_stream && mode == EMIT_LLVM) compiler_stream = 1;
         else if (!strcmp(argv[i], "--native") && !native && mode == BUILD) native = 1;
         else if (!strcmp(argv[i], "--json") && (mode == CHECK_ONLY ||
                  (!json && (mode == BUILD || mode == EMIT_LLVM)))) json = 1;
@@ -135,6 +137,7 @@ void c100_host_init(int argc, char **argv) {
         } else fail("invalid option");
     }
     if (native) mode = LLVM_BUILD;
+    if (compiler_stream && print_result) fail("--compiler cannot print a program result");
     if (json && mode == BUILD) fail("--json needs check, emit-llvm or build --native");
     if ((mode == EMIT_LLVM || mode == LLVM_BUILD) &&
         (opts > 1 || bridge || adapter || api || c_object || nrequested || async_name || byte_source))
@@ -220,7 +223,7 @@ int io_export(int begin, int end) {
         if (strlen(requested[i]) == n && !memcmp(requested[i], data + begin, n)) return 1;
     return 0;
 }
-int io_host(void) { return bridge != NULL; }
+int io_host(void) { return bridge != NULL || compiler_stream; }
 
 /* Only a validated source span is compared with the requested entry.
  * Arguments never enter the generated C as identifiers or source text. */
