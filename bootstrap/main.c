@@ -302,6 +302,7 @@ static int usage(FILE *stream) {
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX | --stdin | --input-file [PATH]] ...\n"
           "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
+          "       c100 serve --project DIR --session NAME [--watch] [--locked LOCKDIR] [--extend] [--require-cert FUNCTION[@RULE] ARTIFACT | --derive-cert FUNCTION[@RULE]]... [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 serve FILE --session NAME [--watch] [--extend] [--root DIR] [--require-cert FUNCTION[@RULE] ARTIFACT | --derive-cert FUNCTION[@RULE]]... [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 client NAME COMMAND [ARGS...]\n"
           "       c100 bench FILE --replace FROM TO [--native [--llvm-lib ABS_PATH]] [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]\n"
@@ -476,7 +477,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
                 if (EQS(argv[i],"--save") && same_file(argv[i+1],o.locked)) return usage(stderr);
     }
     bool checking=EQS(cmd,"check");
-    bool project=(run || build || checking || watching) && EQS(argv[2],"--project");
+    bool project=(run || build || checking || watching || serving) && EQS(argv[2],"--project");
     bool entry=false, optimized=false;
     char *lock_path=NULL;
     if (project && (argc<4 || !*argv[3])) return usage(stderr);
@@ -517,7 +518,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
         }
         /* Project entries share the ordinary option grammar above. Never
          * accept a second root, alternate ABI, hook or implicit entry. */
-        else if (project && !watching) return usage(stderr);
+        else if (project && !watching && !serving) return usage(stderr);
         else if (!project && EQS(arg,"--root") && i+1<argc && !o.root) o.root = argv[++i];
         else if (proof && EQS(arg,"--proof-cache") && !proof_cache && i+1<argc && *argv[i+1])
             proof_cache=argv[++i];
@@ -586,7 +587,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
     if (lock_path) o.locked=lock_path;
     if (build && (!o.output || !*o.output || (o.shared && o.host) || (o.core && (o.host || o.shared)) ||
                   (!EQS(o.opt,"0") && !EQS(o.opt,"2")))) return usage(stderr);
-    if (project && watching) o.watch_project=argv[3];
+    if (project && (watching || serving)) o.live_project=argv[3];
     else if (project) {
         int status=project_entry(c,inputs,&o,argv[3],lock_path);
         if (status) {
@@ -637,7 +638,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
     if ((!async && (trace || hex)) || (!trace && configured)) return usage(stderr);
     if (o.cache_dir && (!*o.cache_dir || async || o.shared || o.core || o.host)) return usage(stderr);
     if (async && (o.shared || o.core || o.host)) return usage(stderr);
-    o.executable = !async && (o.watch_project || entry || run || (build && !o.shared && !o.core));
+    o.executable = !async && (o.live_project || entry || run || (build && !o.shared && !o.core));
     if (o.llvm_lib && !o.shared) return usage(stderr);
     if (serving) return session ? serve(&o,session,automatic) : usage(stderr);
     if (watching) return watch(&o,action);

@@ -63,6 +63,7 @@ bool register_lock(LockPlan *, unsigned index, char *path, const struct stat *);
 int lock_step(LockPlan *, unsigned index, unsigned step);
 int finish_locks(LockPlan *, int status);
 typedef struct ProofInputs ProofInputs;
+int project_freeze(const Options *, ProofInputs **snapshot, unsigned *failed);
 int freeze_proofs(Context *, const RequiredProofs *, ProofInputs **, unsigned *);
 bool proofs_current(const ProofInputs *, const RequiredProofs *);
 bool sources_current(Context *, const Options *);

@@ -809,7 +809,7 @@ static bool same_inode(const struct stat *a, const struct stat *b) {
 /* Subscribe before validating even the first candidate. If an editor
  * replaces a missing or invalid directory, lock, entry or tool, the
  * attempt that saw it missing must still arm a usable subscription. */
-static bool watch_entry(Context *ctx, struct ProjectEntry *e, const char *root, const char *locks) {
+static bool live_entry_inputs(Context *ctx, struct ProjectEntry *e, const char *root, const char *locks) {
     watch_child(ctx->watch,root,"main.c100");
     if (locks) watch_child(ctx->watch,locks,"main.c100.lock");
     e->planner_path=sibling(ctx,"../tools/accept.c100");
@@ -828,7 +828,7 @@ static bool watch_entry(Context *ctx, struct ProjectEntry *e, const char *root, 
  * snapshot and optional canonical lock go to the ordinary driver. */
 int project_entry(Context *ctx, Context *inputs, Options *o, char *root, const char *locks) {
     struct ProjectEntry *e=arena_alloc(ctx,sizeof *e);
-    if (ctx->watch && !watch_entry(ctx,e,root,locks)) return 2;
+    if (o->live_project && !live_entry_inputs(ctx,e,root,locks)) return 2;
     Case file={0};
     Suite s={.ctx=ctx,.root=root,.locks=locks,.project=true,.entry="main.c100",
              .active=ACCEPT_ALL,.batch_mode=ENTRY_PLAN,.cases=&file,.roots=&e->root,.lock_files=&e->lock};
@@ -870,14 +870,23 @@ int project_entry(Context *ctx, Context *inputs, Options *o, char *root, const c
     return 0;
 }
 
+/* The snapshot used by a background worker must also authorize commit.
+ * The entry metadata and the job refer to the same immutable inputs. */
+int project_freeze(const Options *o, ProofInputs **snapshot, unsigned *failed) {
+    struct ProjectEntry *e=o->entry;
+    int status=freeze_proofs(e->inputs,o->required,&e->proofs,failed);
+    *snapshot=e->proofs;
+    return status;
+}
+
 /* Use the live compiler's evidence snapshot. Keep tool bytes out of the
  * user's revision. If an input cannot be frozen, diagnose the first
  * failure in request order without crediting an unchecked prefix. */
 int project_replay(Context *ctx, const Options *o, unsigned *checked) {
-    struct ProjectEntry *e=o->entry;
+    ProofInputs *snapshot=NULL;
     unsigned failed=0;
-    int status=freeze_proofs(e->inputs,o->required,&e->proofs,&failed);
-    if (!status) return replay_frozen(ctx,o->required,e->proofs,checked);
+    int status=project_freeze(o,&snapshot,&failed);
+    if (!status) return replay_frozen(ctx,o->required,snapshot,checked);
     /* Include the failed slot. For example, an absent root function is
      * rejected before opening its artifact in ordinary standalone mode. */
     RequiredProofs prefix=*o->required;

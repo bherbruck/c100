@@ -20,7 +20,7 @@ typedef struct {
     Context *previous;
     Program *cache;
     struct ProjectEntry *entry;
-    char *watch_project; /* resolve a fresh entry for every watch attempt */
+    char *live_project; /* resolve a fresh entry for every watch or session attempt */
 } Options;
 bool same_file(const char *, const char *);
 bool set_script(Context *, Program *, const char *);

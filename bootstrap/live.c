@@ -73,6 +73,7 @@ typedef struct {
  * The worker sees a fork snapshot. It never touches the active table. */
 typedef struct ProofJob {
     Snapshot next;
+    Options options; /* candidate-owned paths, never the server's directory arguments */
     Context inputs;
     ProofInputs *frozen;
     pid_t worker;
@@ -466,10 +467,10 @@ static bool candidate(Snapshot *current, Options *request, Watch *files, Snapsho
     }
     Snapshot next = {.rev=current->rev+1, .config=config, .ctx={.pool=current->ctx.pool}};
     next.ctx.watch=files;
-    if (o.watch_project) {
+    if (o.live_project) {
         /* Never keep a pointer into a prior attempt. The source, paths and
          * metadata have exactly the same lifetime as the candidate tree. */
-        int status=project_entry(&next.ctx,inputs,&o,o.watch_project,o.locked);
+        int status=project_entry(&next.ctx,inputs,&o,o.live_project,o.locked);
         if (status) {
             respond(current,status==1 ? "rejected" : "tool failure",&next.ctx);
             discard(&next);
@@ -568,17 +569,17 @@ static int publish(Snapshot *current,Options o,Watch *files) {
     int rc=0;
     if (o.required) {
         unsigned checked;
-        /* Even foreground construction uses a closed, immutable tool set.
-         * Plain replay keeps the original synchronous file contract. */
-        if (o.entry) rc=project_replay(&next.ctx,&o,&checked);
+        /* Eligibility for project publication requires the same complete
+         * evidence and constructor snapshot as a prepared job. */
+        if (o.entry) rc=project_freeze(&o,&frozen,&checked);
         else {
             for (unsigned i=0;i<o.required->count;i++) {
                 if (!current->automatic && o.required->artifact[i]) continue;
                 rc=freeze_proofs(&inputs,o.required,&frozen,&checked);
                 break;
             }
-            if (!rc) rc=replay_frozen(&next.ctx,o.required,frozen,&checked);
         }
+        if (!rc) rc=replay_frozen(&next.ctx,o.required,frozen,&checked);
         if (rc) {
             reply(current,proof_error(rc),&next.ctx,o.required->function[checked]);
             discard(&next);
@@ -614,9 +615,14 @@ static void prepare(Snapshot *s,Options *o) {
     if (s->ticket==UINT_MAX) { respond(s,"ticket limit, restart required",NULL); return; }
     ProofJob *job=calloc(1,sizeof *job);
     if (!job) { respond(s,"proof worker unavailable",NULL); return; }
-    if (!candidate(s,o,s->automatic ? s->automatic->files : NULL,&job->next,&job->inputs)) { free(job); return; }
+    /* Resolution changes --locked from a directory to a file and attaches
+     * the candidate's source snapshot. Never retain either after discard. */
+    job->options=*o;
+    Watch *files=s->automatic ? s->automatic->files : NULL;
+    if (!candidate(s,&job->options,files,&job->next,&job->inputs)) { free(job); return; }
     unsigned failed;
-    int rc=freeze_proofs(&job->inputs,o->required,&job->frozen,&failed);
+    int rc=job->options.entry ? project_freeze(&job->options,&job->frozen,&failed)
+                              : freeze_proofs(&job->inputs,o->required,&job->frozen,&failed);
     if (!rc) {
         job->base=s->rev;
         job->failed=o->required->count;
@@ -661,7 +667,7 @@ static void finish_job(Snapshot *s,Options *o,const char *arg,bool cancel) {
     /* Transfer ownership of next to install. Tickets are never reused,
      * even after a failed installation or an explicit discard. */
     s->job=NULL;
-    install(s,job->next,*o,job->frozen);
+    install(s,job->next,job->options,job->frozen);
     context_free(&job->inputs);
     free(job);
 }

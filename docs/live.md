@@ -107,6 +107,58 @@ Each invocation connects to the same live compiler and returns one JSON line. Us
 
 Sessions share the active code, handles, scalar state and pending task. Use distinct names for independent projects and tests. The startup file, import root and engine belong to the server. Clients cannot select another file or compile arbitrary command lines. This is a local, same-user trust boundary. Both ends verify the peer user ID on an abstract Unix socket. Anyone running as that user can call or stop the session. Stopping the process discards the in-memory cache and socket. There is no TCP port, background autostart or disk cache. By default, publication requires a client command.
 
+### Sharing a project entry
+
+Use `serve --project DIR --session NAME` to share the
+[project entry](acceptance.md#checking-building-and-running-a-project-entry)
+across clients. The planner selects `DIR/main.c100` and resolves imports
+relative to `DIR` on every attempt. Start with a valid synchronous `main`.
+The server runs no project hooks, tests or implicit calls. The first
+publication must succeed before it serves clients.
+
+```sh
+PATH='' build/c100 lock --project examples/project --entry -o build/session-pins
+PATH='' build/c100 serve --project examples/project --session demo --locked build/session-pins
+```
+
+From a second terminal, inspect the shared state, explicitly call the
+entry and request a checked update.
+
+```sh
+build/c100 client demo status
+build/c100 client demo call main
+build/c100 client demo reload 1
+build/c100 client demo stop
+```
+
+The server fixes the project directory, optional lock directory, proof
+requirements and backend at startup. The same local user may connect,
+call functions, change shared state or stop the session. Clients cannot
+supply a different entry, root, lock or policy in an update request.
+Use a trusted project, toolchain and parent directories. The
+[foreground watcher](#watching-a-project-entry) describes the path and
+publication checks.
+
+Each proof job owns the resolved entry and lock paths for its candidate.
+A failed or discarded job leaves the server settings untouched. You can
+combine supplied and derived [proof requirements](live-certificates.md)
+and pin exact rule versions. A stale source, replaced lock, changed proof
+input or failed native link leaves the active generation intact.
+`--native`, `--llvm-lib` and `--extend` work as in file sessions. For
+example, after creating the [midpoint fixture](acceptance.md#entry-certificate-requirements),
+start a watched native session with a derived claim.
+
+```sh
+build/c100 serve --project build/quotient --session math --watch --native \
+    --locked build/quotient-pins --derive-cert midpoint@ordered-quotient-v1
+```
+
+A client disconnect after dispatch does not cancel a job or release
+a pending async root. Reconnect and inspect `status` before retrying.
+Another client can poll or drain a pinned root. A manual commit that
+returned `busy` can then be retried with its ticket. For automatic
+publication, use `update` to follow a queued edit after the drain.
+
 ### Watch a shared session
 
 Start with a valid file. Use this mode when multiple clients need the same
