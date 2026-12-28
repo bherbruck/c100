@@ -64,3 +64,22 @@ output aliases of source and adapter files.
 The C adapter executes with the program's privileges. Header checks
 do not establish the safety of its implementation. Use only trusted
 sources, compiler and installation. The profile targets Linux x86-64.
+
+## Linking one additional C dependency
+
+An adapter can call into a separately compiled object or shared library.
+For example, build a provider with its own headers and feature macros, then
+pass its path alongside `--c-imports`.
+
+```sh
+cc -c provider.c -o build/provider.o
+build/stage3 build app.c100 --c-imports bridge.c --c-object build/provider.o -o build/app
+python3 tools/test_c_object.py build/stage3
+```
+
+The host accepts a single trusted regular file with a little-endian
+x86-64 ELF64 relocatable or shared-object header. It resolves the path
+and passes it directly to the linker, regardless of its suffix. Output
+aliases of the dependency are rejected. The linker checks sections,
+relocations and symbol resolution. A shared library must also be available
+to the dynamic loader at execution time.

@@ -3,6 +3,7 @@
 #define _XOPEN_SOURCE 700
 #include "../runtime/host.h"
 #include "lock_stream.h"
+#include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <spawn.h>
@@ -32,7 +33,7 @@ static char install[MAX_PATH], header[MAX_PATH];
  * an unambiguous EOF position. All offsets remain signed 32-bit values. */
 static unsigned char data[MAX_BYTES + MAX_SOURCES + 1];
 static int cells[BANKS][MAX_ITEMS];
-static char *input, *output, *bridge, *adapter, *opt = "-O0";
+static char *input, *output, *bridge, *adapter, *c_object, *opt = "-O0";
 static int mode, json, print_result, has_tasks, has_float, has_map;
 static const char *async_name;
 static size_t async_length;
@@ -102,6 +103,8 @@ void c100_host_init(int argc, char **argv) {
                  !output && i + 1 < argc) output = argv[++i];
         else if (!strcmp(argv[i], "--c-imports") && mode == BUILD && !adapter &&
                  i + 1 < argc && *argv[i+1]) adapter = argv[++i];
+        else if (!strcmp(argv[i], "--c-object") && mode == BUILD && !c_object &&
+                 i + 1 < argc && *argv[i+1]) c_object = argv[++i];
         else if (!strcmp(argv[i], "--host") && i + 1 < argc && !bridge && mode != TOKENS) {
             bridge = argv[++i];
             if (strcmp(bridge, "bootstrap/host.c")) fail("expected --host bootstrap/host.c");
@@ -116,7 +119,8 @@ void c100_host_init(int argc, char **argv) {
         (print_result && script_length < 0) ||
         (async_name && (bridge || (mode != BUILD && mode != EMIT_C))))
         fail("invalid async options");
-    if (adapter && (bridge || async_name || lock)) fail("invalid C import options");
+    if ((c_object && !adapter) || (adapter && (bridge || async_name || lock)))
+        fail("invalid C import options");
     if (bridge && (print_result || lock || mode == WRITE_LOCK || mode == C_HEADER)) fail("invalid host options");
     if (mode == WRITE_LOCK && (!output || !*output)) fail("lock requires -o PATH");
     if (mode == BUILD && (!output || !*output)) fail("build requires -o PATH");
@@ -134,7 +138,7 @@ void c100_host_init(int argc, char **argv) {
             >= (int)sizeof header) fail("installation path too long");
         struct stat src, dest;
         const char *sources[] = {input, header, "runtime/host.h", bridge ? bridge : adapter ? adapter : lock,
-                                 bridge ? "bootstrap/lock_stream.h" : NULL, NULL};
+                                 bridge ? "bootstrap/lock_stream.h" : c_object, NULL};
         if (!stat(output, &dest)) {
             for (size_t i = 0; sources[i]; ++i)
                 if (!stat(sources[i], &src) && src.st_ino == dest.st_ino && src.st_dev == dest.st_dev)
@@ -501,13 +505,30 @@ static int seed_cc(char **cmd) {
     return done > 0 && WIFEXITED(status) && !WEXITSTATUS(status);
 }
 
+/* Match the driver's trusted ELF input profile. Reject named pipes and
+ * scripts before launch. The linker checks sections and relocations. */
+static int native_dependency(const char *path, char *resolved) {
+    struct stat st;
+    if (!realpath(path, resolved) || stat(resolved, &st) || !S_ISREG(st.st_mode)) return 0;
+    FILE *f = fopen(resolved, "rb");
+    if (!f) return 0;
+    Elf64_Ehdr h;
+    int ok = fread(&h, sizeof h, 1, f) == 1 &&
+             !memcmp(h.e_ident, ELFMAG, SELFMAG) &&
+             h.e_ident[EI_CLASS] == ELFCLASS64 && h.e_ident[EI_DATA] == ELFDATA2LSB &&
+             h.e_machine == EM_X86_64 && (h.e_type == ET_REL || h.e_type == ET_DYN);
+    return !fclose(f) && ok;
+}
+
 /* stdin is the unpublished translation unit. An absolute temporary output
  * in the destination directory avoids Clang option or response-file parsing. */
 static int compile_native(void) {
     char *cc = getenv("C100_CLANG");
     if (!cc || !*cc) cc = "clang";
     int fd[5], used = 0;
-    char declarations[MAX_PATH], source[MAX_PATH];
+    char declarations[MAX_PATH], source[MAX_PATH], object[MAX_PATH];
+    if (c_object && !native_dependency(c_object, object))
+        fail("expected a separate Linux x86-64 C object or shared library");
     if (adapter) {
         struct stat meta;
         if (!realpath(adapter, source) || stat(source, &meta) || !S_ISREG(meta.st_mode))
@@ -579,6 +600,11 @@ static int compile_native(void) {
         cmd[argc++] = "-x";
         cmd[argc++] = "none";
         cmd[argc++] = obj;
+        if (c_object) {
+            /* Keep the ELF out of the driver's suffix-based source detection. */
+            cmd[argc++] = "-Xlinker";
+            cmd[argc++] = object;
+        }
     }
     if (print_result) cmd[argc++] = "-DC100_TEST_RESULT";
     if (has_tasks || has_float || has_map) {
