@@ -404,6 +404,7 @@ const i32 NATIVE_THEN_PROOF = 103;
 const i32 PROOF_THEN_NATIVE = 104;
 const i32 RENDER = 70;
 const i32 VERIFY_FORMAT = 71;
+const i32 FORMAT_AFTER_JSON = 234;
 const i32 DOCUMENT_FILE = 90;
 const i32 DOCUMENT_PROJECT = 91;
 const i32 CHECK_FORMAT_PROJECT = 107;
@@ -1156,8 +1157,12 @@ i32 streamPlan(i32 command, i32 cursor) {
         if (io_read(end+1)>0) {
             i32 start=end+1;
             end=limit(start);
-            if (end<0 || keyword(start,end)!=CLEAN) { return 2; }
-            action=VERIFY_FORMAT;
+            if (end<0) { return 2; }
+            if (keyword(cursor+1,start-1)==JSON) { action=FORMAT_AFTER_JSON; }
+            else {
+                if (keyword(start,end)==CLEAN) { action=VERIFY_FORMAT; }
+                else { if (keyword(start,end)!=JSON) { return 2; } }
+            }
             count=3;
         }
     }

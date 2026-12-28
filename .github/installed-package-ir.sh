@@ -538,8 +538,9 @@ exercise_cli() {
         if ($2=="/install/bin/c100-fmt") {
             formatter=1
             if ($4!=$2) reject()
-            if (NF==5) renders++
-            else if (NF==7 && $6=="--check") fmtchecks++
+            if (NF!=9 || $6!="--format-project") reject()
+            if ($8=="R") renders++
+            else if ($8=="K") fmtchecks++
             else reject()
             next
         }

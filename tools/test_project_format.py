@@ -1,18 +1,25 @@
 """Read-only single-file and reachable project formatting under an empty PATH."""
+import argparse
 import os
 from pathlib import Path
 import select
 import shutil
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve(strict=True)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("compiler", nargs="?", type=Path, default=ROOT / "build/c100")
+parser.add_argument("--standalone", action="store_true")
+opts = parser.parse_args()
+CC = opts.compiler.resolve(strict=True)
 
 
 def run(*args, status=0):
-    p = subprocess.run([driver, *args], cwd=work, env=offline, timeout=30, capture_output=True)
+    env = offline
+    if opts.standalone and args[0] == "lock":
+        env = dict(offline, PATH=str(utilities))
+    p = subprocess.run([driver, *args], cwd=work, env=env, timeout=30, capture_output=True)
     assert p.returncode == status, (args, p.returncode, p.stdout[:300], p.stderr[:500])
     if not status:
         assert not p.stderr, p
@@ -29,10 +36,21 @@ def image():
 with tempfile.TemporaryDirectory(prefix='fmt "check" ') as tmp:
     work = Path(tmp)
     install = work / "tools installed"
-    (install / "build").mkdir(parents=True)
-    (install / "tools").mkdir()
-    driver = Path(shutil.copy2(CC, install / "build/c100"))
-    formatter = Path(shutil.copy2(ROOT / "tools/format.c100", install / "tools"))
+    if opts.standalone:
+        driver = install / "bin/c100"
+        driver.parent.mkdir(parents=True)
+        for name in ("c100", "c100-plan", "c100-ir", "c100-fmt"):
+            shutil.copy2(CC.parent / name, driver.parent)
+        formatter = driver.with_name("c100-fmt")
+        utilities = work / "lock tools"
+        utilities.mkdir()
+        for name in ("mkdir", "mktemp", "cp", "cmp", "mv", "rm"):
+            (utilities / name).symlink_to(shutil.which(name))
+    else:
+        (install / "build").mkdir(parents=True)
+        (install / "tools").mkdir()
+        driver = Path(shutil.copy2(CC, install / "build/c100"))
+        formatter = Path(shutil.copy2(ROOT / "tools/format.c100", install / "tools"))
     hook = work / "clang"
     hook.write_text("#!/bin/sh\n: > invoked\nexit 2\n")
     hook.chmod(0o755)
@@ -55,6 +73,13 @@ with tempfile.TemporaryDirectory(prefix='fmt "check" ') as tmp:
         assert image() == before
         src.write_bytes(canonical)
         assert not run("fmt", src, "--check").stdout
+    if opts.standalone:
+        # Framing must not take two bytes away from the source limit.
+        src.write_bytes(b" " * (4194304 - 1) + b"\n")
+        assert run("fmt", src).stdout == b"\n"
+        run("fmt", src, "--check", status=1)
+        src.write_bytes(b" " * 4194305)
+        run("fmt", src, status=2)
     for data in (b"\xff", b"/*", b"\r", b"{" * 513):
         src.write_bytes(data)
         p = run("fmt", src, "--check", status=1)
@@ -68,7 +93,8 @@ with tempfile.TemporaryDirectory(prefix='fmt "check" ') as tmp:
     alias.unlink()
     run("fmt", alias, "--check", status=2)
 
-    planner = Path(shutil.copy2(ROOT / "tools/accept.c100", install / "tools"))
+    if not opts.standalone:
+        planner = Path(shutil.copy2(ROOT / "tools/accept.c100", install / "tools"))
     shutil.copytree(ROOT / "std", install / "std")
     for project, count in [("project", 3), ("async_project", 1)]:
         report = run("fmt", "--project", ROOT / "examples" / project, "--check")
@@ -120,7 +146,8 @@ with tempfile.TemporaryDirectory(prefix='fmt "check" ') as tmp:
     assert run(*args).stdout == good
     assert run("fmt", "--project", root.name + "/", "--check").stdout == good
 
-    writer = Path(shutil.copy2(ROOT / "tools/lock.c100", install / "tools"))
+    if not opts.standalone:
+        writer = Path(shutil.copy2(ROOT / "tools/lock.c100", install / "tools"))
     run("lock", "--project", root, "-o", pins)
     (pins / "extra").write_text("unrelated")
     before = image()
@@ -185,17 +212,34 @@ with tempfile.TemporaryDirectory(prefix='fmt "check" ') as tmp:
                     proc.kill()
 
     # Reject a coordinator that skips a file, changes order or hides a mismatch.
-    original = planner.read_text()
-    for expr in ("0", "io_format(id + 1)"):
-        planner.write_text(original.replace("auto status = io_format(id);", f"auto status = {expr};"))
+    if opts.standalone:
+        # The same lexer and compiler supply the file and project maps.
+        # In particular a partial map cannot be a well-formed empty file.
+        for flag in ("R", "K"):
+            for raw in (b"", b"x", b"x\0", b"x\0\2more", b"\0\2\0\2",
+                        b"x" * (4194304 + 1) + b"\0\2"):
+                bad = subprocess.run([formatter, "--format-project", flag], input=raw,
+                                     capture_output=True, env=offline, timeout=10)
+                assert bad.returncode == 2 and not bad.stdout, (bad.returncode, raw[:40])
+        engine = driver.with_name("c100-ir")
+        engine.rename(work / "saved")
+        engine.write_text("#!/bin/sh\nprintf 'module incomplete;'\nexit 2\n")
+        engine.chmod(0o700)
+        run("fmt", first, status=2)
+        run(*locked, status=2)
+        (work / "saved").replace(engine)
+    else:
+        original = planner.read_text()
+        for expr in ("0", "io_format(id + 1)"):
+            planner.write_text(original.replace("auto status = io_format(id);", f"auto status = {expr};"))
+            run(*args, status=2)
+        planner.write_text(original.replace("return outcome;", "return 0;"))
+        first.write_bytes(saved + b" ")
         run(*args, status=2)
-    planner.write_text(original.replace("return outcome;", "return 0;"))
-    first.write_bytes(saved + b" ")
-    run(*args, status=2)
-    planner.write_text(original)
-    first.write_bytes(saved)
-    writer.unlink()
-    run(*locked, status=2)
+        planner.write_text(original)
+        first.write_bytes(saved)
+        writer.unlink()
+        run(*locked, status=2)
     assert run(*args).stdout == good
     formatter.unlink()
     run(*args, status=2)

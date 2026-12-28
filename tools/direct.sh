@@ -22,7 +22,7 @@ help_text() {
         'c100 doc FILE [--root DIR] [--locked PIN]' \
         'c100 doc --project DIR [--locked DIR]' \
         'c100 fmt --project DIR --check [--locked DIR]' \
-        'c100 fmt FILE [--check]' \
+        'c100 fmt FILE [--check | --json]' \
         'c100 mcp [ROOT] | mcp --project DIR [--locked PINS]' \
         'c100 search TEXT | describe ID | examples ID | capabilities [--target TRIPLE] [--json]' \
         'c100 status [--json] | index|status FILE [--bindings] [--root DIR] [--locked PIN]' \
@@ -421,6 +421,7 @@ EOF
     132|133|134)
         source=$bin/../tests/manifest.json
         resolve_source "$@" ;;
+    234) actions=70; source=$3; resolve_source "$@" ;;
     111|112|113) source=$3; resolve_source "$@" ;;
     210|'210 '*|135|136|137|'135 '*|'136 '*|'137 '*|119|120|121|'119 '*|'120 '*|'121 '*)
         read -r op options <<EOF
@@ -744,6 +745,11 @@ compile() {
 }
 # Keep private report frames on an anonymous pipe. The join checks for
 # two identical complete passes and the final success byte before writing.
+format_report() {
+    (graph_pass --format-project && graph_pass --format-project && printf '\002') |
+        "$bin/c100-ir" --format-project J |
+        "$bin/c100-fmt" --format-project C
+}
 graph_pass() {
     while IFS= read -r name; do
         source=$base/$name
@@ -827,11 +833,7 @@ case $actions in
             { [ "$?" = 1 ] && exit 1; fail 'documentation snapshot or capacity failure'; }
         exit 0 ;;
     107)
-        report=$(
-            (graph_pass --format-project && graph_pass --format-project && printf '\002') |
-                "$bin/c100-ir" --format-project J |
-                "$bin/c100-fmt" --format-project C
-        ) || { [ "$?" = 1 ] && exit 1; fail 'invalid or incomplete project format check'; }
+        report=$(format_report) || { [ "$?" = 1 ] && exit 1; fail 'invalid or incomplete project format check'; }
         # The formatter only returns printable relative paths and a
         # checked count. These names are display data, never file inputs.
         seen=0
@@ -854,6 +856,13 @@ case $actions in
 $report
 EOF
         [ -n "$files" ] || fail 'missing formatter counts'
+        # Diagnostics can block on the consumer. Before publishing a
+        # summary, check the inventory, locks and formatting results
+        # again if any paths were printed.
+        if [ "$seen" -gt 0 ]; then
+            current_report=$(format_report) || fail 'project changed during format check'
+            [ "$current_report" = "$report" ] || fail 'format report changed'
+        fi
         file_word=files
         failure_word=failures
         if [ "$files" = 1 ]; then file_word=file; fi
@@ -1589,13 +1598,21 @@ perform() {
     for action in $actions; do
         case $action in
             70|71)
-                scratch
-                "$bin/c100-ir" --format-map < "$source" > "$work/format-map"
-                if [ "$action" = 71 ]; then set -- --check; else set --; fi
-                "$bin/c100-fmt" "$@" < "$work/format-map" || {
-                    status=$?
-                    if [ "$status" != 1 ]; then fail 'formatter failed'; fi
-                    printf 'c100 fmt: formatting differs or nesting limit exceeded in %s\n' "$source" >&2
+                kind=R
+                if [ "$action" = 71 ]; then kind=K; fi
+                (
+                    if "$bin/c100-ir" --format-map < "$source"; then
+                        printf '\000\002'
+                    elif [ "$?" = 1 ]; then
+                        printf '\000\003'
+                    else exit 2; fi
+                ) | "$bin/c100-fmt" --format-project "$kind" || {
+                    case $? in
+                        1) printf 'c100 fmt: would reformat %s\n' "$source" >&2 ;;
+                        3) ;; # The lexer already emitted its diagnostic.
+                        4) printf 'c100 fmt: nesting limit exceeded in %s\n' "$source" >&2 ;;
+                        *) fail 'formatter failed' ;;
+                    esac
                     exit 1
                 } ;;
             63) compile --project > /dev/null ;;

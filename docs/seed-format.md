@@ -7,6 +7,15 @@ returns zero. A formatting difference, invalid source encoding, lexer
 error or excessive indentation returns one. A failure to read the
 input or a tool resource failure returns two.
 
+All three formatting commands work with an empty PATH and no writable
+temporary directory. For a single file, the launcher pipes the brace
+map from the compiler to the formatter. It appends NUL and byte 2 on
+success, NUL and byte 3 on a lexer rejection. A missing or malformed
+terminator fails the command, even on an empty input. The formatter
+validates the full frame before writing a result. In compatibility
+mode, `fmt --json FILE` and `fmt FILE --json` also return plain source
+as they do in the development compiler.
+
 ## Check a project
 
 Run `bin/c100 fmt --project DIR --check` to check distinct project files
@@ -36,8 +45,11 @@ compares two passes over file identities, paths and reversible brace maps.
 Each pass can contain 16,384 module visits and up to 4 MiB minus one byte
 of framed data, including repeated imports. Each graph has the usual
 4 MiB source and compiler token limits. Both checks finish before any
-mismatch is printed. Use a stable checkout because changes after the last
-read can escape detection. The standalone formatter receives the first
+mismatch is printed. When any files differ, the launcher repeats
+the two passes after printing the paths. A stale lock, changed inventory
+or changed report suppresses the summary. Use a stable checkout because
+an edit preserving the same report on an unlocked graph or a change
+after the last read can escape detection. The standalone formatter receives the first
 map for each physical project file and compares it in place.
 
 ## What changes

@@ -8,6 +8,7 @@ i32 io_read(i32 offset) { return -1; }
 i32 io_get(i32 bank, i32 offset) { return 0; }
 i32 io_write(i32 byte) { return 0; }
 i32 io_mode() { return 0; }
+i32 io_async(i32 offset, i32 index) { return 0; }
 i32 io_finish() { return 0; }
 
 const i32 TAB = 9;
@@ -36,6 +37,8 @@ i32 brace(i32 pos, i32 byte, bool direct) {
 }
 
 const i32 FORMAT_GRAPH = 100;
+const i32 FILE_CHECK = 101;
+const i32 FILE_RENDER = 102;
 
 // Project records are delimited by NUL. Compare in place and reserve the
 // output buffer for mismatch paths. The ordinary single-file path keeps
@@ -43,13 +46,14 @@ const i32 FORMAT_GRAPH = 100;
 i32 render(i32 base, i32 mode) {
     bool direct = mode != 0;
     bool project = mode == FORMAT_GRAPH;
-    bool check = mode == 1 || project;
+    bool framed = mode == FILE_CHECK || mode == FILE_RENDER;
+    bool check = mode == 1 || mode == FILE_CHECK || project;
     i32 written = base;
     bool changed = false;
     i32 pos = base;
     i32 byte = io_read(pos);
     i32 depth = 0;
-    while (byte >= 0 && (!project || byte != 0)) {
+    while (byte >= 0 && (!(project || framed) || byte != 0)) {
         while (byte == SPACE || byte == TAB) {
             pos = pos + 1;
             byte = io_read(pos);
@@ -65,11 +69,14 @@ i32 render(i32 base, i32 mode) {
         // braces so comments, including multiline comments, stay opaque.
         i32 first = pos;
         i32 end = first;
-        while (byte >= 0 && (!project || byte != 0) && byte != CR && byte != LF) {
+        while (byte >= 0 && (!(project || framed) || byte != 0) && byte != CR && byte != LF) {
             if (byte == OPEN || byte == CLOSE || byte == MARK_OPEN || byte == MARK_CLOSE) {
                 i32 token = brace(pos, byte, direct);
                 if (token == OPEN) {
-                    if (depth == MAX_DEPTH) { return 1; }
+                    if (depth == MAX_DEPTH) {
+                        if (framed) { return 4; }
+                        return 1;
+                    }
                     depth = depth + 1;
                 }
                 if (token == CLOSE && depth > 0) { depth = depth - 1; }
@@ -163,9 +170,29 @@ i32 projectCheck() {
     return io_finish();
 }
 
+// The launcher appends NUL and a success marker only after the lexer
+// exits. Reject a missing or truncated frame before rendering any bytes.
+// The private wide input stream leaves room for both marker bytes even
+// at the exact 4 MiB map limit.
+i32 framedFile(i32 mode) {
+    i32 end = 0;
+    while (io_read(end) > 0) { end = end + 1; }
+    if (end > 4194304 || io_read(end) != 0 || io_read(end + 2) >= 0) { return 2; }
+    if (io_read(end + 1) == 3) { return 3; }
+    if (io_read(end + 1) != 2) { return 2; }
+    return render(0, mode);
+}
+
 i32 main() {
     i32 mode = io_mode();
-    if (mode == FORMAT_GRAPH) { return projectCheck(); }
+    if (mode == FORMAT_GRAPH) {
+        if (io_async(-2, -2) != 2) { return 2; }
+        i32 command = io_async(-2, 0);
+        if (command == 67) { return projectCheck(); }
+        if (command == 75) { return framedFile(FILE_CHECK); }
+        if (command == 82) { return framedFile(FILE_RENDER); }
+        return 2;
+    }
     if (mode != 0 && mode != 1 && mode != 8) { return 2; }
     return render(0, mode);
 }
