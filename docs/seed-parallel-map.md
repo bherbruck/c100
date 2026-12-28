@@ -223,13 +223,63 @@ until shutdown. No live replacement or unloading can race outstanding
 jobs. Supporting live maps will require retaining each submitted
 generation until its final acknowledgment or worker reap.
 
-The C100 compiler selects the runtime in `irBatchRuntime`. The queue,
-handshake and worker loops still use direct LLVM templates emitted by
-C100. Separating the ordinary C100 scheduling code from the OS bindings
-remains open. The ownership transitions in `poolRun` and `poolWorker`
-are distinct from the socket, stack transfer and process primitives.
-The implementation uses an index per claim. It does not yet select a
-width based on CPU quotas or job cost.
+### Checked scheduling policy
+
+The first five functions in [the C100 packer](../tools/pack-ir.c100)
+are ordinary C100. The direct compiler embeds the checked code for
+these functions in map programs. The scheduler runs at its own call
+depth on the owner. It neither spends the worker's depth allowance nor
+resets the depth passed to a job.
+
+| C100 function | Generated name | Responsibility |
+| --- | --- | --- |
+| `teamWidth` | `@queue0` | Validate lengths and the worker cap, then choose empty, serial or parallel execution. |
+| `growTeam` | `@queue1` | Start missing workers and require each readiness handshake. |
+| `dispatchTeam` | `@queue2` | Activate the selected workers, then collect every acknowledgment. |
+| `firstFailure` | `@queue3` | Select the record for the earliest unsuccessful input, including a cancellation racing a trap. |
+| `stopTeam` | `@queue4` | Visit every recorded worker, even after an earlier cleanup error. |
+
+Both process policies share width validation and failure selection.
+The persistent pool also uses the C100 growth, dispatch and teardown
+loops. The isolated path retains its launch gate and per-batch joins.
+C100 functions call private typed operations supplied by the runtime.
+Direct LLVM still handles the atomic claim and stop operations, memory
+layout and transfers, stack reset, process and socket operations, and
+the worker's per-job loop. Each claim is one index. CPU quotas and job
+cost do not yet adjust the worker count.
+
+#### Regenerate the checked functions
+
+Use the unoptimized LLVM text emitted by the trusted stream compiler.
+After [building the packer](direct-dist.md#edit-llvm-templates), keep
+its `build/pack.ll` and `build/pack` together. From the project root run
+
+```sh
+set -eu
+{ cat compiler/seed.c100; printf '\000'; cat build/pack.ll; } |
+    build/pack --modules >build/refreshed.c100
+{ cat build/refreshed.c100; printf '\000'; cat build/pack.ll; } |
+    build/pack --check-modules
+build/pack --check <build/refreshed.c100
+```
+
+Review the diff before replacing `compiler/seed.c100`. The two-input
+mode finds the `//+pool` marker and replaces that literal block with
+the first five scalar functions from the packer's module. It renames
+their definitions to avoid collisions with application symbols. Their
+bodies, including contracts, overflow checks and stack restoration,
+remain byte-identical to the compiler's output. The packer is a text
+transformer and assumes compiler-generated input. It cannot verify
+arbitrary LLVM.
+
+The ordinary one-input `--check` verifies each template's packed bytes.
+The two-input `--check-modules` additionally checks the scheduling
+functions against a fresh compilation. Run the native tests after
+editing those functions or changing scalar code generation. They
+recompile the source, compare the generated bodies directly, and run
+the same C100 functions with test callbacks under stage zero, the
+standalone VM and the native backend. The failure cases check the
+record-length precondition and that cleanup continues after an error.
 
 The [direct tests](../tools/test_seed_parallel_native.py) compare the
 serial oracle, three self-hosted stages and the stream compiler. They
