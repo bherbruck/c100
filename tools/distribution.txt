@@ -273,6 +273,7 @@
 - docs/0.119.md
 - docs/0.120.md
 - docs/0.121.md
+- docs/0.122.md
 - docs/0.12.md
 - docs/0.13.md
 - docs/0.14.md
