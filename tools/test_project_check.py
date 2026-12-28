@@ -1,17 +1,25 @@
 """Offline check-only project mode, isolated tool install and adversarial inputs."""
+import argparse
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve(strict=True)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("compiler", nargs="?", type=Path, default=ROOT / "build/c100")
+parser.add_argument("--standalone", action="store_true")
+opts = parser.parse_args()
+CC = opts.compiler.resolve(strict=True)
 
 
 def run(*args, status=0):
-    p = subprocess.run([driver, *args], env=offline, cwd=work, capture_output=True,
+    env = offline
+    if opts.standalone and args[0] == "lock":
+        env = dict(offline, PATH=str(utilities))
+    p = subprocess.run([driver, *args], env=env, cwd=work, capture_output=True,
                        text=True, timeout=30)
     assert p.returncode == status, (args, p.returncode, p.stdout, p.stderr)
     if status == 2:
@@ -29,17 +37,31 @@ def image(folder):
 with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
     work = Path(tmp)
     install = work / "toolchain"
-    (install / "build").mkdir(parents=True)
-    (install / "tools").mkdir()
-    driver = Path(shutil.copy2(CC, install / "build/c100"))
-    planner = Path(shutil.copy2(ROOT / "tools/accept.c100", install / "tools"))
-    shutil.copytree(ROOT / "std", install / "std")
+    if opts.standalone:
+        driver = install / "bin" / "c100"
+        driver.parent.mkdir(parents=True)
+        for name in ("c100", "c100-plan", "c100-ir"):
+            shutil.copy2(CC.parent / name, driver.parent)
+        shutil.copytree(CC.parent.parent / "std", install / "std")
+        utilities = work / "lock tools"
+        utilities.mkdir()
+        for name in ("mkdir", "mktemp", "cp", "cmp", "mv", "rm"):
+            (utilities / name).symlink_to(shutil.which(name))
+    else:
+        (install / "build").mkdir(parents=True)
+        (install / "tools").mkdir()
+        driver = Path(shutil.copy2(CC, install / "build/c100"))
+        planner = Path(shutil.copy2(ROOT / "tools/accept.c100", install / "tools"))
+        shutil.copytree(ROOT / "std", install / "std")
     sentinel = work / "invoked"
     hook = work / "clang"
     hook.write_text("#!/bin/sh\n: > invoked\nexit 2\n")
     hook.chmod(0o755)
     offline = dict(os.environ, PATH="", C100_CLANG=str(hook), TMPDIR="/unavailable")
-    assert "check --project DIR [--locked LOCKDIR]" in run("--help").stdout
+    if opts.standalone:
+        assert "check --project DIR [--entry" in run("--help").stdout
+    else:
+        assert "check --project DIR [--locked LOCKDIR]" in run("--help").stdout
     for project in ("project", "async_project"):
         output = run("check", "--project", ROOT / "examples" / project)
         assert "Checked 1 project root, 0 failures" in output.stdout
@@ -88,7 +110,14 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
     assert rejected.stdout == "Checked 3 project roots, 3 failures\n", rejected
     expected = ""
     for p, code in zip(inputs, ("E0301", "E0001", "E0700")):
-        msg = run("check", p.relative_to(work), "--root", root.name, status=1).stderr
+        cmd = ("check", p.relative_to(work), "--root", root.name)
+        if opts.standalone:
+            diagnostic = json.loads(run(*cmd, "--json", status=1).stdout)["diagnostics"][0]
+            assert diagnostic["code"] == code, diagnostic
+            msg = (f'{diagnostic["file"]}: {code} at [{diagnostic["start"]},{diagnostic["end"]}) '
+                   f'{diagnostic["message"]}\n')
+        else:
+            msg = run(*cmd, status=1).stderr
         assert code in msg, msg
         expected += msg + f"FAIL tests/{p.name}: source rejected\n"
     assert rejected.stderr == expected, rejected
@@ -108,7 +137,8 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
     assert "E0302" in run(*args, status=1).stderr
     shadow.unlink()
 
-    writer = Path(shutil.copy2(ROOT / "tools/lock.c100", install / "tools"))
+    if not opts.standalone:
+        writer = Path(shutil.copy2(ROOT / "tools/lock.c100", install / "tools"))
     run("lock", "--project", root, "-o", locks)
     (locks / "unrelated").write_text("other pins may share this directory")
     before = image(work)
@@ -164,24 +194,37 @@ with tempfile.TemporaryDirectory(prefix="project check ") as tmp:
         malformed.unlink()
     oversized = cases / "oversized.c100"
     with oversized.open("wb") as f:
-        f.truncate(16 * 1024 * 1024 + 1)
-    assert "source exceeds 16 MiB" in run(*args, status=2).stderr
+        f.truncate((4 if opts.standalone else 16) * 1024 * 1024 + 1)
+    limit = "source limit 4 MiB" if opts.standalone else "source exceeds 16 MiB"
+    assert limit in run(*args, status=2).stderr
     oversized.unlink()
 
     # A broken planner cannot skip, reorder or report success on rejection.
-    source = planner.read_text()
-    for replacement in ("0", "io_check(id + 1)"):
-        planner.write_text(source.replace("auto status = io_check(id);",
-                                          f"auto status = {replacement};"))
+    if opts.standalone:
+        planner = driver.with_name("c100-plan")
+        for raw in (b"\0C2\0000a.c100\0\0", b"\0C1\0000a.c100\0",
+                    b"\0C1\0002a.c100\0\0", b"\0C2\0000a.c100\0000a.c100\0\0",
+                    b"\0C2\0000z.c100\0000a.c100\0\0", b"\0C1\0000../a.c100\0\0",
+                    b"\0C1\0000a.c100\0\0garbage"):
+            bad = subprocess.run([planner, "--interpret"], env=offline, input=raw,
+                                 capture_output=True, timeout=5)
+            assert bad.returncode == 2 and not bad.stdout, (bad, raw)
+        driver.with_name("c100-ir").unlink()
         assert not run(*args, status=2).stdout
-    leaf.write_text(original + " ")
-    planner.write_text(source.replace("return verdict;", "return 0;"))
-    assert "E0304" in run(*pinned, status=2).stderr
-    planner.write_text(source)
-    leaf.write_text(original)
-    writer.unlink()
-    assert not run(*pinned, status=2).stdout
-    assert run(*args).stdout.splitlines() == good
+    else:
+        source = planner.read_text()
+        for replacement in ("0", "io_check(id + 1)"):
+            planner.write_text(source.replace("auto status = io_check(id);",
+                                              f"auto status = {replacement};"))
+            assert not run(*args, status=2).stdout
+        leaf.write_text(original + " ")
+        planner.write_text(source.replace("return verdict;", "return 0;"))
+        assert "E0304" in run(*pinned, status=2).stderr
+        planner.write_text(source)
+        leaf.write_text(original)
+        writer.unlink()
+        assert not run(*pinned, status=2).stdout
+        assert run(*args).stdout.splitlines() == good
     assert not sentinel.exists()
 
 print("Offline project checks, full diagnostics, import boundaries, locks and planner guards passed")

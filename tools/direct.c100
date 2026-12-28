@@ -1666,6 +1666,62 @@ bool earlier(i32 a,i32 b) {
     return io_read(a)<io_read(b);
 }
 
+bool suiteName(i32 p,i32 end) {
+    if (end-p<=5 || end-p>255 || triple(end-5,end)!=46099049 || triple(end-2,end)!=48048000) { return false; }
+    while (p<end) {
+        i32 c=io_read(p);
+        if (c<32 || c>126 || c==47) { return false; }
+        p=p+1;
+    }
+    return true;
+}
+
+// NUL C count NUL, one status byte and a terminated name per root,
+// then a final empty name. A broken compiler or producer must never
+// leave a successful prefix of a check on the screen.
+i32 suiteResults() {
+    i32 p=endDigits(2);
+    i32 n=natural(2,p);
+    if (n<1 || n>4096 || io_read(p)!=0) { return 2; }
+    p=p+1;
+    i32 i=0;
+    i32 failures=0;
+    i32 last=0;
+    while (i<n) {
+        i32 status=io_read(p);
+        if (status!=48 && status!=49) { return 2; }
+        if (status==49) { failures=failures+1; }
+        p=p+1;
+        i32 end=limit(p);
+        if (!suiteName(p,end) || (i!=0 && !earlier(last,p))) { return 2; }
+        i32 saved=io_set(0,i,p);
+        last=p;
+        p=end+1;
+        i=i+1;
+    }
+    if (io_read(p)!=0 || io_read(p+1)!= -1) { return 2; }
+    i=0;
+    while (i<n) {
+        p=io_get(0,i);
+        if (io_read(p-1)==48) {
+            /* OK tests/ */ lit(3451960316547048911);
+            copyRange(p,limit(p)); put(10);
+        }
+        i=i+1;
+    }
+    /* Checked  */ lit(18457702426047555);
+    i32 written=io_number(n);
+    /*  project root */ lit(65741100223871008); lit(31373130016);
+    if (n!=1) { put(115); }
+    put(44); put(32); written=io_number(failures);
+    /*  failure */ lit(57363371900039968);
+    if (failures!=1) { put(115); }
+    put(10);
+    if (io_finish()!=0) { return 2; }
+    if (failures!=0) { return 1; }
+    return 0;
+}
+
 i32 catalogue() {
     i32 n=0;
     i32 seen=0;
@@ -1675,13 +1731,7 @@ i32 catalogue() {
         if (end<0 || end-p>255 || seen==16384) { return 2; }
         seen=seen+1;
         if (end-p>=5 && triple(end-5,end)==46099049 && triple(end-2,end)==48048000) {
-            if (end-p==5 || n==4096) { return 2; }
-            i32 j=p;
-            while (j<end) {
-                i32 c=io_read(j);
-                if (c<32 || c>126 || c==47) { return 2; }
-                j=j+1;
-            }
+            if (n==4096 || !suiteName(p,end)) { return 2; }
             i32 slot=io_set(0,n,p);
             n=n+1;
         }
@@ -4141,7 +4191,10 @@ i32 main() {
         if (io_read(0)==33) { return caseResult(); }
         return caseList();
     }
-    if (io_mode()==50) { return catalogue(); }
+    if (io_mode()==50) {
+        if (io_read(0)==0 && io_read(1)==67) { return suiteResults(); }
+        return catalogue();
+    }
     // Private archive mode preserves embedded NUL bytes. Accept only
     // ELF64 little-endian x86-64 relocatables. ld validates sections.
     if (io_mode() == 66) {

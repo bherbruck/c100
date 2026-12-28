@@ -21776,7 +21776,8 @@ i32 jsonNames() { if (namedEntry()) { return 4; } return 2; }
 
 bool jsonArgs() {
     i32 size=io_async(-2,-2);
-    if (size<8 || io_async(-2,1)!=0 || io_async(-2,0)<48 ||
+    // Private '.' and '/' are unlocked and locked suite diagnostics.
+    if (size<8 || io_async(-2,1)!=0 || io_async(-2,0)<46 ||
         (io_async(-2,0)>53 && !certificateDiagnostic() && !guardDiagnostic())) { return false; }
     i32 i=jsonNames();
     i32 fields=0;
@@ -22116,12 +22117,16 @@ i32 guardFailure() {
     return outcome;
 }
 
-void jsonDiagnostic(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note,i32 name) {
-    /* {"code":"E */ irText2(2482762325580894587,69);
+void diagnosticDigits(i32 code) {
     if (code<1000) { irByte(48); }
     if (code<100) { irByte(48); }
     if (code<10) { irByte(48); }
     irNum(code);
+}
+
+void jsonDiagnostic(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note,i32 name) {
+    /* {"code":"E */ irText2(2482762325580894587,69);
+    diagnosticDigits(code);
     /* ","severity":"error","file":" */ irChars(34044034); irChars(115101118); irChars(101114105); irChars(116121034); irChars(58034101); irChars(114114111); irChars(114034044); irChars(34102105); irChars(108101034); irChars(58034000);
     i32 base=jsonPath(begin);
     /* ","start": */ irChars(34044034); irChars(115116097); irChars(114116034); irChars(58000000); irNum(begin-base);
@@ -22198,6 +22203,21 @@ void jsonTypeError(i32 begin,i32 end,i32 item) {
 }
 
 void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
+    // Suite checks use the same graph as check --json. Only the
+    // failing root emits text, directly to the diagnostic descriptor.
+    if (io_async(-2,0)<48) {
+        if (code==0) { return; }
+        i32 base=jsonPath(begin);
+        irByte(58); irByte(32); irByte(69); diagnosticDigits(code);
+        /*  at [ */ irText(24496648352);
+        irNum(begin-base); irByte(44); irNum(end-base);
+        irByte(41); irByte(32);
+        if (id!=0) { capacityMessage(id,limit,requested,false); }
+        else { jsonMessage(code,begin,end); }
+        irByte(10);
+        i32 delivered=io_finish();
+        return;
+    }
     if (proofDiagnostic()) {
         if (code==0) { return; }
         irNum(code); irByte(32); irNum(begin); irByte(32); irNum(end); irByte(10);

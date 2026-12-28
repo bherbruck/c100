@@ -381,6 +381,16 @@ each test needs a synchronous `i32 main()` returning exactly zero. The
 suite continues after a rejected source, trap or nonzero result.
 Checking and creating suite locks need no such entry.
 
+A suite check with no `--entry` reports `OK tests/NAME` for each successful
+root and a final count on stdout. The compiler sends the first failure per
+rejected root to stderr, including the failing file, file-relative byte
+range, code and diagnostic. It escapes control characters in paths using
+JSON conventions. The launcher continues checking the remaining files.
+The C100 planner requires a complete set of ordered statuses before
+printing any successes. A source rejection returns 1. An unreadable or
+oversized input, interrupted compiler or incomplete result set returns 2.
+A check does not execute tests, even if they have a valid entry point.
+
 Use `test --project DIR --async NAME` to select a zero-argument async
 `i32` or `u32` function in each test root. For the checkout fixture,
 set `cli` to the absolute path of the installed `bin/c100` and run

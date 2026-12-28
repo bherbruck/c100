@@ -393,7 +393,7 @@ case $actions in
                 directory "$root/tests"
                 base=$path
                 names=$(directory_names "$base" | "$bin/c100-plan" --interpret) ||
-                    fail 'empty or invalid test inventory' ;;
+                    fail 'no .c100 tests or invalid test inventory' ;;
         esac
         if [ "$project" = 157 ]; then
             proof_options=$actions
@@ -2175,6 +2175,36 @@ EOF
 esac
 if [ -z "$entries" ]; then
     case $guard_actions in '15 '*|31|'47 '*) perform "$@" ;; *) perform ;; esac
+    exit 0
+fi
+
+# The planner validates the complete status stream before displaying
+# any successes. A failed or interrupted producer omits the sentinel.
+check_roots() {
+    printf '\000C%s\000' "$total" || exit 2
+    while IFS= read -r name; do
+        source=$base/$name
+        if [ -n "$pins" ]; then pin=$pins/$name.lock; fi
+        case $actions in
+            1) kind=. ;;
+            2) kind=/ ;;
+            *) exit 2 ;;
+        esac
+        status=0
+        compile --check-json "$kind" "$source" "$root" "$bin/.." >&2 || status=$?
+        case $status in
+            0) ;;
+            1) printf 'FAIL tests/%s: source rejected\n' "$name" >&2 ;;
+            *) fail "cannot check tests/$name (tool or input failure, source limit 4 MiB)" ;;
+        esac
+        printf '%s%s\000' "$status" "$name" || exit 2
+    done <<EOF
+$names
+EOF
+    printf '\000'
+}
+if [ "$project" = 62 ] && [ "$1" = check ]; then
+    check_roots | "$bin/c100-plan" --interpret
     exit 0
 fi
 
