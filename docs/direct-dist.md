@@ -223,6 +223,23 @@ for the freestanding ABI, or `--c-imports` for a hosted object with
 foreign calls. Use `bin/c100 c-header FILE` for the adapter declarations.
 The two import commands accept a single source or a local module stream.
 
+## Evaluate a function
+
+```sh
+bin/c100 eval examples/midpoint.c100 midpoint 40 44
+bin/c100-ir --eval midpoint 40 44 <examples/midpoint.c100
+```
+
+Both commands print `42`. Reverse the arguments to see the precondition
+trap at the original source range. The interpreter checks the whole
+module before selecting a function by name. No main function is required.
+Use decimal integer arguments in range for the parameter type, or
+`true` and `false` for booleans. Results print as decimal, booleans
+or `void`. A bad invocation returns status 2. At most 64 arguments
+are accepted. The function name and arguments together may occupy
+32,768 bytes including a NUL terminator for each word. Arguments are
+data and cannot introduce source code.
+
 ## Interpret a single module
 
 The installed compiler can check and execute one module from standard

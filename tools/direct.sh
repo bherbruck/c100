@@ -10,6 +10,7 @@ fail() {
 usage() {
     printf '%s\n' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
+        'c100 eval FILE FUNCTION [ARG ...]' \
         'c100 interpret FILE' \
         'c100 tokens FILE' \
         'c100 c-header FILE' \
@@ -264,6 +265,10 @@ perform() {
         esac
     done
 }
+if [ "$actions" = 33 ]; then
+    shift 2
+    exec "$bin/c100-ir" --eval "$@" < "$source"
+fi
 if [ -z "$entries" ]; then
     perform
     exit 0

@@ -35,6 +35,7 @@ const i32 EMIT_LLVM = 20;
 const i32 IMPORTS = 21;
 const i32 TRANSFORM = 22;
 const i32 TRANSFORM_ARM = 23;
+const i32 EVAL = 24;
 
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
@@ -54,6 +55,8 @@ i32 keyword(i32 start, i32 end) {
     i32 b = triple(start+3,end);
     i32 c = triple(start+6,end);
     i32 size = end-start;
+    // eval
+    if (size == 4 && a == 101118097 && b == 108000000) { return EVAL; }
     // interpret
     if (size == 9 && a == 105110116 && b == 101114112 && c == 114101116) { return INTERPRET; }
     // tokens
@@ -146,6 +149,7 @@ const i32 LLVM_TRANSFORM = 29;
 const i32 LLVM_TRANSFORM_ARM = 30;
 const i32 LLVM_EXPORTS = 31;
 const i32 LLVM_PRINT = 32;
+const i32 VM_EVAL = 33;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -423,6 +427,18 @@ i32 streamPlan(i32 command, i32 cursor) {
     if (end < 0) { return 2; }
     i32 count = 2;
     i32 action = LLVM;
+    if (command == EVAL) {
+        // File, name and up to 64 scalar inputs. Only the compiler
+        // knows the signature and can validate the argument types.
+        i32 first = end+1;
+        while (io_read(end+1) > 0) {
+            end = limit(end+1);
+            count = count+1;
+            if (end < 0 || end-first >= 32768 || count > 67) { return 2; }
+        }
+        if (count < 3) { return 2; }
+        action = VM_EVAL;
+    }
     if (command == INTERPRET) { action = VM_RUN; }
     if (command == TOKENS) { action = TOKEN_SPANS; }
     if (command == C_HEADER) { action = ADAPTER_HEADER; }
@@ -450,7 +466,7 @@ i32 main() {
     i32 end = limit(0);
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);
-    if (command >= INTERPRET && command <= EMIT_LLVM) { return streamPlan(command,end); }
+    if (command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
     if (command == TEST) { return testPlan(end); }
     if (command < CHECK || command > RUN) { return 2; }
     end = limit(end+1);

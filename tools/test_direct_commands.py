@@ -460,6 +460,9 @@ def stream_commands(folder):
     bridge = b"module demo;#extern_c i32 helper();i32 main(){return helper();}"
     transform = b"module demo;i32 transform_main(slice<u8> src,slice_mut<u8> dst){return 0;}"
     cases = [
+        ("eval", ["dec","-99"], ["--eval","dec","-99"], b"module demo; i32 dec(i32 x){return x-1;}", 0),
+        ("eval", ["main"], ["--eval","main"], main, 0),
+        ("eval", ["missing"], ["--eval","missing"], main, 2),
         ("interpret", [], ["--interpret"], main, 0),
         ("interpret", [], ["--interpret"], main.replace(b"-123", b"1/0"), 101),
         ("interpret", [], ["--interpret"], main.replace(b"-123", b"true"), 1),

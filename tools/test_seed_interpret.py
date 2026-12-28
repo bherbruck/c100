@@ -185,7 +185,53 @@ def loans(folder, exe):
             assert actual == expected, (suffix, mode, expected, actual)
 
 
+def evaluate(folder, exe):
+    # A library without main. Interpreted calls keep the original spans,
+    # including evaluation of guards and unrelated declarations.
+    path = folder / "library.c100"
+    source = """module library;
+type Index = usize;
+Index inc(Index i){return i+1;}
+bool sign(i64 x, bool y){return (x < 0) == y;}
+void guard(i32 n) #requires(n > 0){#check(n != 1);}
+i32[1] out(){return [1];}
+i32 first(i32[1] a){return a[0];}
+"""
+    cases = [("guard", ["2"], 0), ("guard", ["0"], 101), ("guard", ["1"], 101),
+             ("sign", ["-9223372036854775808", "true"], 0),
+             ("sign", ["0", "true"], 0), ("inc", ["42"], 0),
+             ("inc", ["18446744073709551615"], 101)]
+    for kind in ("i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize"):
+        bits = 64 if kind.endswith("size") else int(kind[1:])
+        signed = kind.startswith("i")
+        name = "eval_" + kind
+        source += f"{kind} {name}({kind} x){{return x;}}\n"
+        lo, hi = -(1 << (bits-1)) if signed else 0, (1 << (bits-signed))-1
+        cases.extend((name, [str(x)], 0) for x in (lo, hi))
+        cases.extend((name, [str(x)], 2) for x in (lo-1, hi+1))
+    path.write_text(source)
+    data = path.read_bytes()
+    for name, args, status in cases:
+        out, err = run(ZERO, "eval", path, name, *args, status=status)
+        actual = command([exe, "--eval", name, *args], data, status)
+        if status == 2:
+            assert actual == b"c100: invalid scalar invocation\n"
+        else:
+            assert actual == (err if status else out), (name, args, actual, out, err)
+    for args in ([], [""], ["guard"], ["guard", ""], ["guard", "+"], ["guard", "-"],
+                 ["guard", " 2"], ["guard", "2 "], ["guard", "2", "3"], ["missing"],
+                 ["out"], ["first", "1"], ["sign", "2", "1"], ["guard", "0"*32762],
+                 ["guard", "2"] + ["0"]*64):
+        command([exe, "--eval", *args], data, 2)
+    assert command([exe, "--eval", "guard", "0"*32760+"2"], data) == b"void\n"
+    assert command([exe, "--eval", "guard", "2"], data+b"i32 invalid(){return false;}", 1)
+    params = ",".join(f"i32 a{i}" for i in range(64))
+    many = f"module many; i32 last({params}){{return a63;}}".encode()
+    assert command([exe, "--eval", "last", *map(str, range(64))], many) == b"63\n"
+
+
 def check(folder, exe):
+    evaluate(folder, exe)
     count = manifest(exe)
     for name, text, result in cases():
         path = folder / (name + ".c100")

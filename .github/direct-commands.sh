@@ -25,6 +25,8 @@ printf '42\n' | cmp - answer
 printf '0\n' | cmp - answer
 
 # Execution by the checked interpreter needs no compiler or linker.
+C100_LLC=/missing C100_LD=/missing C100_OPT=/missing "$cli" eval "$1/examples/midpoint.c100" midpoint 40 44 > answer
+printf '42\n' | cmp - answer
 C100_LLC=/missing C100_LD=/missing C100_OPT=/missing "$cli" interpret "$1/examples/midpoint.c100" > answer
 printf '0\n' | cmp - answer
 
