@@ -50,6 +50,22 @@ def verify(directory):
     run("run", COUNT)
 
     src = directory / "proof.c100"
+    # A total caller must establish the runtime guard of a specialized
+    # helper before relying on it, even if its return is a plain argument.
+    leaf = "module helpers; i32 f(i32 x) #ensures(PRED){return x;}"
+    caller = "#terminates i32 g(){return f(1);} i32 main(){return g();}"
+    for pred in ("false", "result == 0", "x > 1"):
+        src.write_text(leaf.replace("PRED", pred) + caller)
+        data = report("prove", src, status=1)
+        assert data["termination"]["proved"] == 0
+        assert any(o["function"] == "g" and o["kind"] == "ensures"
+                   and o["status"] == "refuted" and o["mandatory"] for o in data["obligations"])
+        run("check", src, status=1)
+    src.write_text(leaf.replace("PRED", "result == x") + caller)
+    run("check", src)
+    src.write_text(leaf.replace("PRED", "false") + caller.replace("#terminates", ""))
+    assert "T0005" in run("run", src, status=101).stderr
+
     for body in [
         "void f() {u8[1] a=[1]; auto prev=a[0]; a[0]=2; auto x=a[0]; #prove(prev==x);}",
         # Memory loads get fresh values. A pointer or call may change the index.
