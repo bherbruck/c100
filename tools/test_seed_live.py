@@ -166,6 +166,8 @@ i32 main(){return A()+B();}
                                text.replace("return 22;", "auto p=alloc(22);auto x=*p;free(p);return x;"),
                                text.replace("return 22;", "i32 x=22;i32* p=&x;return *p;"),
                                text.replace("return 22;", "arena a{auto p=alloc(a,22);return *p;}"),
+                               text.replace("i32 "+a+"()", "async i32 "+a+"()"),
+                               text+"type Async=async fn()->i32;",
                                text.replace("return 22;","return false;"),
                                text.replace("return 22;","return unknown;"),
                                text.replace("return 22;","#prove(false);return 22;")):

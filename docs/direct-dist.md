@@ -330,6 +330,44 @@ data and cannot introduce source code. An evaluated function can use
 owners and loans internally. Pointer parameters and pointer results
 are rejected at the command boundary.
 
+### Run a cooperative task
+
+Select a zero-argument async function returning `i32` or `u32` in the
+entry module. For example, both commands below print `42`.
+
+```sh
+bin/c100-ir --eval answer <examples/async.c100
+bin/c100-ir --eval race --input-hex 2a <examples/cancel.c100
+```
+
+The VM checks constructor arguments and preconditions immediately.
+The body starts only after `spawn` inside a `scope`, or on the first
+`await`. Each task and join handle must be consumed once. Independent
+jobs share a single FIFO queue and run cooperatively. Virtual time
+advances only when the queue empties. Equal deadlines wake in
+registration order. A completed join returns without yielding.
+Cancellation wakes a sleeping job and leaves it responsible for
+finishing and returning its result.
+
+Replay public input with two hex digits per byte after `--input-hex`.
+The flag, script and terminating NUL bytes must fit the same 32,768-byte
+argument buffer as the entry name. The default script is empty.
+A read yields before consuming input. If cancelled before dispatch,
+it returns `None` and leaves the next byte untouched. The same checked
+program and input repeat the FIFO schedule. The VM does not read
+files, terminals or sockets for task input. Use the hosted tools for
+schedule exploration and trace files.
+
+The same task entry syntax works with `--eval-project` and
+`--eval-project-locked`. The VM admits up to 4,096 outstanding tasks
+including the root, cold constructors and unjoined results.
+Suspended frames and pending results share the value heap described
+below. Exhausting either the task table or heap traps with `T0007`.
+The [checker limits](seed-async.md) on live owners, loans, captured
+arguments and suspension state also apply. Each dispatched job starts
+with zero synchronous calls active and shares the run's instruction
+budget. Live reload rejects async declarations.
+
 ## Interpret a project
 
 ```sh
@@ -475,9 +513,10 @@ free buddy blocks on release. If no block fits, execution traps with
 reserves its payload in the current frame. Each site reuses those
 slots across loop iterations, and the loan ends at scope exit.
 
-The raw `--interpret` and `--eval` streams accept a single synchronous
-module without imports. Tasks fall outside this profile. Unsupported
-constructs are rejected even in functions that would never run.
+The raw `--interpret` and `--eval` streams accept a single module
+without imports. The default `--interpret` entry remains synchronous
+`i32 main()`. Unsupported constructs are rejected even in functions
+that would never run.
 
 The C100 checker lowers expressions and control flow into a private
 instruction buffer. The interpreter uses explicit frames and the same
