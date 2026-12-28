@@ -338,12 +338,19 @@ a callee leaves the caller's original array intact.
     build/stage2 build examples/seed_arrays.c100 -o build/seed-arrays
     build/seed-arrays
 
-Each array or struct may contain up to 256 scalar cells in total.
-An array counts its length times the size of its element. A struct
-counts the sum of its fields, with a minimum of one cell for an empty
-struct. For example, a record with a `usize` length and `u8[65]` buffer
-costs 66 cells. Three fit in one array. Four exceed the limit. Arrays
-whose elements are themselves arrays still require stage zero.
+Each fixed array can hold up to 256 logical cells. Each struct can hold
+up to 512. An array counts its length times the size of its element.
+A struct counts the sum of its fields, with a minimum of one cell for
+an empty struct. For example, a record with a `usize` length and a
+`u8[256]` buffer costs 257 cells. It fits as a record and exceeds the
+array limit even for a single element. The checker resolves forward
+references before enforcing both bounds, including arrays inside
+`Option` and `Result`. Arrays of arrays still require stage zero.
+
+The [temporary budget](#implementation-limits) applies independently. Constructing
+a record from two literal `u64[256]` tables would require 1,027
+temporary slots in one function, exceeding the 1,024-slot limit even
+though its declaration is valid.
 
 ## Whole-object ownership
 

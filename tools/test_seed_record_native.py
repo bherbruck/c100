@@ -274,6 +274,67 @@ i32 main() {{
 """
 
 
+# A full array plus metadata used to fail during record layout. Keep
+# scalar span, copy and loan checks on both sides of the old boundary.
+LARGE = "module big;struct Packet{u8[256] data;bool valid;};i32 main(){return 0;}"
+
+
+def full_packet():
+    values = ",".join(map(str, range(256)))
+    return f"""module full;
+struct Packet {{ u8[256] data; bool valid; }};
+Packet make() {{ return Packet{{data:[{values}],valid:true}}; }}
+i32 read(Packet p) {{
+    Packet copy=p;
+    auto last=view_mut(copy.data,255,256);
+    last[0]=42;
+    copy.valid=false;
+    #check(p.data[255]==255 && p.valid && !copy.valid);
+    return cast<i32>(copy.data[255]);
+}}
+i32 main() {{ return read(make()); }}
+"""
+
+
+def large_record(n=254):
+    # Independent logical and physical boundaries. Each u64 occupies
+    # a full cell, so the second field begins at offset 256 in both.
+    values = ",".join(map(str, range(256)))
+    tail = ",".join(map(str, range(n)))
+    return f"""module split;
+struct Split {{ u64[256] first; u64[{n}] second; }};
+Split make() {{ return Split{{first:[{values}],second:[{tail}]}}; }}
+i32 check_copy(Split p) {{
+    auto copy=p;
+    copy.second[253]=42;
+    #check(p.second[253]==253 && copy.first[255]==255 && copy.second[0]==0);
+    return cast<i32>(copy.second[253]);
+}}
+i32 main() {{ return check_copy(make()); }}
+"""
+
+
+def record_frame(n):
+    # A yield saves both the entry and current copies of each parameter.
+    args = ",".join(f"Pair v{i}" for i in range(n))
+    return ("module frames;struct Pair{u64[256] a;u64[256] b;};"
+            f"async void f({args}){{await yield_now();}}i32 main(){{return 42;}}")
+
+
+def record_limits():
+    # The array limit applies to each occurrence, including through
+    # aliases, forward layouts and inactive alternatives.
+    for field in ("Rows items;", "Option<Rows> items;", "Result<u8,Rows> items;"):
+        yield "module forward;struct Outer{" + field + "};type Rows=Row[129];" + \
+              "struct Row{u8 x;u8 y;};i32 main(){return 0;}"
+    yield "module over;struct S{u64[256] a;u64[256] b;bool c;};i32 main(){return 0;}"
+    yield "module over;struct S{Option<T> x;};struct T{u8[256] a;u8[256] b;};i32 main(){return 0;}"
+    yield LARGE + "type List=Packet[1];"
+    yield LARGE + "void use(Packet p){auto f=fn[p]()->bool{return p.valid;};}"
+    yield record_frame(9)  # 9,216 cells exceed the 8,192-word task frame
+    yield large_record(255)  # 1,025 temporary slots, though only 511 record cells
+
+
 def deep(n):
     decl, init, field = "", "42", "value"
     for i in range(n):
@@ -338,6 +399,16 @@ def record_fixtures():
     yield "widths", widths(), 42
     yield "wide", wide(), 42
     yield "packet", packet(), 42
+    yield "full_layout", LARGE, 0
+    yield "record_frame", record_frame(8), 42
+    yield "full_packet", full_packet(), 42
+    yield "full_trap", full_packet().replace("last[0]=42", "last[1]=1/0"), ("T0006", "last[1]")
+    yield "large_copy", large_record(), 42
+    yield "large_owner", large_record().replace("return check_copy(make());",
+        "own Split* p=alloc(make());p.second[253]=42;i32 x=cast<i32>(p.second[253]);free(p);return x;"), 42
+    yield "max_layout", ("module limits;struct S{u64[256] a;u64[256] b;};"
+                         "Option<S> empty(){return None;}i32 main(){match(empty()){"
+                         "Some(v)=>{return 1;}None=>{return 42;}}}"), 42
     yield "deep", deep(32), 42
     yield "loops", LOOPS, 50000
     for i, (body, code, span) in enumerate([
@@ -386,13 +457,13 @@ def reject(folder, env):
         ("E0400", DISPATCH.replace("Some(Err(t.ops))", "Some(Err([1,2]))")),
         ("E0400", "module wrong;struct R{f32 x;};i32 main(){R r=R{x:true};return 0;}"),
         ("E0400", DISPATCH.replace("ops:[inc,dec]", "ops:[1,2]")),
-        ("E0200", "module big;struct TooBig{u8[256] data;bool b;};i32 main(){return 0;}"),
+        *(("E0200", bad) for bad in record_limits()),
         ("E0400", FIELDS.replace("x:[20,40,41]", "x:[20,40]")),
         ("E0400", FIELDS.replace("Sheet a=make(r)", "const Sheet a=make(r)")),
         ("E0500", FIELDS.replace("v[1]=v[0]+1;", "a.tail=0;v[1]=v[0]+1;")),
         ("E0400", DISPATCH.replace("x:inc,ops:", "x:true,ops:")),
         ("E0200", wide("auto another=block;")),
-        ("E0200", wide().replace("Row d;", "Row d;bool tail;")),
+        ("E0400", wide().replace("Row d;", "Row d;bool tail;")),
         ("E0200", deep(33)),
         ("E0400", COPY.replace("copy.last = 1", "copy.last = false")),
         ("E0400", COPY.replace("auto copy", "const auto copy")),
