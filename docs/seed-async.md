@@ -1,9 +1,10 @@
 # Cooperative tasks in the self-hosted compiler
 
 Stages 1–3 check and compile a subset of [cooperative tasks](tasks.md).
-The seed checks C100 source and emits C99. The native executable uses the
+The C99 backend uses the
 same [scheduler](../runtime/task.c) as the stage-zero interpreter and LLVM
-backend. Execution is single-threaded on Linux x86-64.
+backend. The [direct LLVM backend](#direct-llvm-tasks) emits its own executor.
+Execution is single-threaded on Linux x86-64.
 
 ## Build and run
 
@@ -46,6 +47,88 @@ Pick at most one input mode.
 
 Use stage zero for interpretation, schedule exploration and trace replay.
 The seed has no `run` or `schedule` command.
+
+## Direct LLVM tasks
+
+Use `--native` with the same entry selection and input modes. The C100
+compiler emits a second executor directly in LLVM. Only `llc` and `ld`
+run after checking. No runtime object, C compiler or C library is needed.
+
+```sh
+build/stage3 build examples/cancel.c100 --native --async race --input-hex 2a --print-result -o build/race
+build/race
+build/stage3 build examples/packets.c100 --native --async example --stdin -o build/sum
+printf '\003abc\001x' | build/sum
+echo $?
+```
+
+The first command builds a program that prints 42. The second program
+returns 4. The `--print-result` option accepts only scripted input and
+prints a decimal result with the entry type's signedness. To inspect
+the module use `emit-llvm FILE --async NAME` with the same input options.
+The direct backend also accepts synchronous entry through `main` in a
+program that declares tasks.
+
+The [standalone compiler](direct-dist.md) takes the entry name immediately
+after `--async`. Supply input options after the name. With scripted input,
+place an optional `--print-result` last. Use a single module or prefix
+`--async` with `--modules` or `--locked` for a module stream or pinned
+stream. Directory mode cannot be combined with this standalone option.
+File and TCP input belong to the resulting program. The compiler takes
+neither the runtime path nor the descriptor.
+
+```sh
+bin/c100-ir --async race --input-hex 2a --print-result < examples/cancel.c100 > build/race.ll
+llc -filetype=obj -O=2 -o build/race.o build/race.ll
+ld -static --fatal-warnings --build-id=none -o build/race build/race.o
+build/race
+```
+
+### Execution and limits
+
+* Checking still applies the loan, ownership, spill, effect and frame
+  limits below, including for suspended expression operands. The direct
+  backend also applies its [usual input limits](seed-native.md#input-profile).
+  C exports and compiler host bridges cannot include tasks.
+* A constructor checks preconditions and copies the arguments into a
+  private task mapping before returning a cold handle. Named async
+  callbacks point at these constructors. On first dispatch the body
+  starts with zero synchronous calls active. Each synchronous chain may
+  enter 512 frames. The executor preserves the current instruction,
+  registers and stack on suspension. Postconditions precede delivery.
+  The single join copies the completed result and releases the mapping.
+* Each live task, including a cold or completed unjoined task, reserves
+  8 MiB of virtual stack space, a guard page and 33 pages of metadata,
+  argument and result space. Linux allocates physical pages on demand.
+  Mapping, protection or release errors trap with T0007. The compiler
+  enables inline stack probes in task programs. The guard protects the
+  mapping boundary, but exhausting the physical stack can still terminate
+  the process with an OS fault. The checked depth limit alone cannot
+  bound arbitrary stack consumption.
+* The FIFO queue and virtual clock run on one Linux x86-64 thread. A
+  small System V assembly routine switches between the scheduler and a
+  task's stack. Equal deadlines wake together in registration order.
+  Waiting on an already complete child does not yield. Cancellation
+  removes a sleeping or blocked task from its wait queue before waking it.
+* Scripted reads perform no input system calls. For descriptor input,
+  `poll` blocks only when both the ready queue and timers are empty.
+  One reader at a time receives notification. Cancellation before
+  dispatch consumes no byte. A stale readiness event returns the task
+  to the front of the reader queue. A failed read traps at the await
+  span with T0013. File mode opens a regular file without following a
+  final symlink. TCP mode validates a private duplicate of a connected
+  IPv4 or IPv6 TCP stream with receive low-water mark 1 and uses
+  nonblocking receives without changing the caller's descriptor flags.
+  Invalid launch arguments for either mode exit with status 2.
+* Use stage zero for tracing, replay and randomized schedule exploration.
+  The direct executable implements the default deterministic order.
+
+Run `python3 tools/test_seed_task_native.py` for differential examples,
+callbacks, nested awaits, depth boundaries, cancellation, trap spans,
+descriptor behavior and 512 combinations of sleeps and joins against
+an independent FIFO model for each of three scripts. Run
+`python3 tools/test_seed_stream.py` for standalone option checks and
+byte comparisons against the hosted LLVM emitter.
 
 ## Supported source
 
@@ -149,7 +232,7 @@ bound even when the last assigned function happens to do less. An
 unannotated slot allows unknown effects. Task creation additionally costs
 `alloc`, awaiting costs `suspend`, and spawning costs `spawn`.
 
-## Native boundary
+## C99 boundary
 
 The seed emits a cold constructor and a poll function for each async
 function. Async callbacks point to the constructor with its exact C

@@ -217,38 +217,39 @@ def exercise(args, src):
     rejected(args, src)
 
 
-with tempfile.TemporaryDirectory(prefix="TCP input ") as folder:
-    work = Path(folder)
-    cleanup(work)
-    source = work / "reader.c100"
-    source.write_text(SOURCE)
-    flags = [source, "--async", "test", "--input-tcp"]
-    exercise([CC, "run", *flags], source)
-    for other in (["--stdin"], ["--input-hex", ""], ["--trace"], ["--input-file", source],
-                  ["--input-tcp", "3"], ["--print-result"]):
-        run([CC, "run", *flags, "3", *other], 2)
-    run([CC, "schedule", source, "test", "--input-tcp", "3"], 2)
-    for opts in (["--shared"], ["--freestanding"], ["--host", "bootstrap/host.c"]):
-        run([CC, "build", *flags, *opts, "-o", work/"bad"], 2)
-    assert not (work/"bad").exists()
-    for cc in STAGES:
-        target = work / "read"
-        for opt in ("0", "2"):
-            run([cc, "build", *flags, "--opt", opt, "-o", target])
-            exercise([target], source)
-            run([target, "3", "4"], 2)
-        for invalid in ([source, "--input-tcp"], [*flags, "3"], [*flags, "--stdin"],
-                        [*flags, "--input-file"], [*flags, "--input-hex", "00"],
-                        [*flags, "--input-tcp"], [*flags, "--print-result"]):
-            run([cc, "build", *invalid, "-o", work/"bad"], 2)
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="TCP input ") as folder:
+        work = Path(folder)
+        cleanup(work)
+        source = work / "reader.c100"
+        source.write_text(SOURCE)
+        flags = [source, "--async", "test", "--input-tcp"]
+        exercise([CC, "run", *flags], source)
+        for other in (["--stdin"], ["--input-hex", ""], ["--trace"], ["--input-file", source],
+                      ["--input-tcp", "3"], ["--print-result"]):
+            run([CC, "run", *flags, "3", *other], 2)
+        run([CC, "schedule", source, "test", "--input-tcp", "3"], 2)
+        for opts in (["--shared"], ["--freestanding"], ["--host", "bootstrap/host.c"]):
+            run([CC, "build", *flags, *opts, "-o", work/"bad"], 2)
         assert not (work/"bad").exists()
-        # A descriptor argument cannot grant access to ordinary scripted builds.
-        run([cc, "build", source, "--async", "test", "--input-hex", "2a", "-o", target])
-        with connection() as (reader, writer):
-            writer.sendall(b"!")
-            fd = reader.fileno()
-            run([target, str(fd)], 42, pass_fds=(fd,))
-            reader.settimeout(2)
-            assert reader.recv(1) == b"!"
-    assert "tcp" in json.loads(run([CC, "capabilities", "--json"]).stdout)["executor"]["hostedInput"]
-print("Hosted TCP input passed loopback, EOF, cancellation, reset, descriptor and isolation checks")
+        for cc in STAGES:
+            target = work / "read"
+            for opt in ("0", "2"):
+                run([cc, "build", *flags, "--opt", opt, "-o", target])
+                exercise([target], source)
+                run([target, "3", "4"], 2)
+            for invalid in ([source, "--input-tcp"], [*flags, "3"], [*flags, "--stdin"],
+                            [*flags, "--input-file"], [*flags, "--input-hex", "00"],
+                            [*flags, "--input-tcp"], [*flags, "--print-result"]):
+                run([cc, "build", *invalid, "-o", work/"bad"], 2)
+            assert not (work/"bad").exists()
+            # A descriptor argument cannot grant access to ordinary scripted builds.
+            run([cc, "build", source, "--async", "test", "--input-hex", "2a", "-o", target])
+            with connection() as (reader, writer):
+                writer.sendall(b"!")
+                fd = reader.fileno()
+                run([target, str(fd)], 42, pass_fds=(fd,))
+                reader.settimeout(2)
+                assert reader.recv(1) == b"!"
+        assert "tcp" in json.loads(run([CC, "capabilities", "--json"]).stdout)["executor"]["hostedInput"]
+    print("Hosted TCP input passed loopback, EOF, cancellation, reset, descriptor and isolation checks")

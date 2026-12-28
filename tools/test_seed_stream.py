@@ -38,6 +38,7 @@ def check(folder, first, source, level, tools):
         assert module == first, (generation, "compiler changed its own translation")
 
     services(folder, exe)
+    tasks(folder, exe, level, tools)
     specializations(folder, exe, level, tools)
     acceptance(folder, exe, level, tools)
 
@@ -58,6 +59,47 @@ def check(folder, first, source, level, tools):
     command([exe, "--print-result", "--compiler"], source, 2)
     command([exe], bytes(2 * 1024 * 1024 + 1), 2)
     print(f"Direct compiler -O{level} passed three generations, application and rejection checks")
+
+
+def tasks(folder, compiler, level, tools):
+    from test_seed_async_callbacks import FORWARD, WORKERS
+
+    data = (ROOT / "examples/cancel.c100").read_bytes()
+    src = folder / "race.c100"
+    src.write_bytes(data)
+    for flags in (
+        ["--input-hex", "2A", "--print-result"],
+        ["--input-hex", "2a"+"00"*32767, "--print-result"],
+        ["--print-result"], ["--stdin"], ["--input-file"], ["--input-tcp"],
+    ):
+        args = ["--async", "race", *flags]
+        ir = command([compiler, *args], data)
+        assert ir == command([SEEDS[-1], "emit-llvm", src, *args])
+        _, exe = compile_module(folder, "race", ir, level, tools)
+        if "--print-result" in flags:
+            assert command([exe]) == (b"42\n" if "--input-hex" in flags else b"-1\n")
+        elif flags == ["--stdin"]:
+            command([exe], b"*", status=42)
+        else:
+            command([exe], status=2)
+    args = ["--async", "answer", "--print-result"]
+    wide = b"module wide;async u32 answer(){await yield_now();return 4294967295;}"
+    _, exe = compile_module(folder, "wide", command([compiler, *args], wide), level, tools)
+    assert command([exe]) == b"4294967295\n"
+    bundle = FORWARD.encode() + b"\0" + WORKERS.encode()
+    pin = command([compiler, "--lock"], bundle)
+    ir = command([compiler, "--modules", *args], bundle)
+    assert command([compiler, "--locked", *args], bundle + b"\0\0" + pin) == ir
+    assert command([compiler, "--locked", *args], bundle, 1).startswith(b"E0304 ")
+    _, exe = compile_module(folder, "callbacks", ir, level, tools)
+    assert command([exe]) == b"42\n"
+    for bad in (["--async"], ["--async", "race", "--stdin", "--print-result"],
+                ["--async", "race", "--input-hex", "2"],
+                ["--async", "race", "--input-hex", "2x"],
+                ["--async", "race", "--input-hex", "00"*32769],
+                ["--project", "--async", "race"]):
+        command([compiler, *bad], data, 2)
+    assert command([compiler, "--async", "rac"], data, 1).startswith(b"E0400 ")
 
 
 def specializations(folder, compiler, level, tools):
