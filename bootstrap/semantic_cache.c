@@ -245,7 +245,7 @@ static bool simple(const Node *n, const SemanticChanges *changes, bool arguments
         case N_PAUSE: case N_READ_BYTE:
             /* Parsed as await again. A new ordinary callable of the
              * same name could change the type of the whole expression. */
-            if (changes && (changes->contextual & contextual_bit(n->pause_call->left->name)))
+            if (changes && (changes->contextual & contextual_bit(n->detail.pause_call->left->name)))
                 return false;
             break;
         case N_SCOPE: case N_AWAIT: case N_SPAWN: case N_TRY: break;

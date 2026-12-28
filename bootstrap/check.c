@@ -192,9 +192,9 @@ static void bind(Checker *c, Node *n, bool global) {
 }
 
 static Node *qualified(Checker *c, Node *n, Node *qual, const char *name) {
-    if (!qual || qual->kind != N_IMPORT || !qual->imported)
+    if (!qual || qual->kind != N_IMPORT || !qual->detail.imported)
         FAIL(n,"E0301","Expected an imported module");
-    Node *d = find(*bucket(qual->imported,name), name);
+    Node *d = find(*bucket(qual->detail.imported,name), name);
     if (!d || !(d->flags & F_PUB)) FAIL(n,"E0301","Unknown public name '%s'",name);
     return d;
 }
@@ -693,7 +693,7 @@ static Type *consume(Checker *c, Node *n) {
                 expr(c,a->args,U32);
                 n->effects |= EFFECT_CLOCK;
             } else if (a->args) BAD(a,"%s takes no arguments",name);
-            n->pause_call = a;
+            n->detail.pause_call = a;
             n->kind = input ? N_READ_BYTE : N_PAUSE;
             n->left = a->args;
             if (input) n->effects |= EFFECT_IO;
@@ -1028,7 +1028,7 @@ static Type *variant(Checker *c, Node *n, Node *id, Type *expected) {
     n->name = id->name;
     n->kind = N_VARIANT;
     n->value = success;
-    n->variant_callee = n->left;
+    n->detail.variant_callee = n->left;
     n->left = NULL;
     return expected;
 }
@@ -1464,7 +1464,7 @@ static void replay_body(Checker *c, Node *n, const Node *prior) {
             n->name=id->name;
             n->kind=N_VARIANT;
             n->value=prior->value;
-            n->variant_callee=n->left;
+            n->detail.variant_callee=n->left;
             n->left=NULL;
             Type *ok=replay_payload(c,n,prior->type->elem);
             Type *err=replay_payload(c,n,prior->type->error);

@@ -89,7 +89,7 @@ bool numerical_clause(Context *c,Node *fn,Node *q,Type *boolean,Type *u64) {
         diagnose(c,ratio->span,"E0400","Expected rational(u64 literal, positive u64 literal)");
         return true;
     }
-    q->variant_callee=q->left;
+    q->detail.variant_callee=q->left;
     q->kind=N_ACCURACY;
     q->type=boolean;
     q->left=word(c,ratio->args,u64,num);

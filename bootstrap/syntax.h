@@ -40,17 +40,15 @@ enum {
 
 struct Node {
     NodeKind kind;
+    unsigned flags;
     Span span;
     char *name; /* identifier, dotted path, operator, literal spelling or array length */
-    unsigned flags;
     Node *next; /* sibling list, NULL-terminated, always in source order */
     Node *type_ref; /* declared type, function result, element or cast type. NULL for auto */
     Node *params; /* parameters, record fields, enum members or match binding */
     Node *type_params; /* N_FUNC template names (N_PARAM) */
     Node *type_args; /* type application or explicit generic call */
     Node *effect_names; /* N_ID list, empty #effects() distinguished by F_EFFECTS */
-    Node *variant_callee; /* original N_CALL left, for syntax-only cloning */
-    Node *pause_call; /* original await operand for N_PAUSE and N_READ_BYTE */
     Node *generic_origin, *generic_parent, *generic_use; /* specialization provenance */
     Node *clauses; /* requires, ensures, invariant, decreases (each predicate in left) */
     Node *body; /* N_BLOCK for functions/if/while/arena. First statement for N_BLOCK */
@@ -59,15 +57,22 @@ struct Node {
     Node *left; /* first operand, callee, base, initializer, condition or statement expression */
     Node *right; /* second operand, index, assignment RHS */
     Node *args; /* call arguments, array elements, record fields (N_INIT with value in left) */
-    Module *module; /* containing module. Import has full path in name and target in imported */
-    Module *imported;
+    Module *module; /* containing module. Imports have the full path in name. */
     Type *type;
     Node *binding;
     uint64_t value;
     unsigned index, effects, state;
-    size_t clause_offset; /* byte after the opening parenthesis, relative to the clause */
     unsigned height; /* bounded during construction */
-    unsigned capture_byte_offset, closure_bytes, closure_align;
+    size_t clause_offset; /* byte after the opening parenthesis, relative to the clause */
+    /* These fields belong to disjoint node kinds. Keep clause_offset
+     * separate: N_ACCURACY also retains its original call for cloning. */
+    union {
+        Node *variant_callee; /* N_VARIANT or N_ACCURACY */
+        Node *pause_call; /* N_PAUSE or N_READ_BYTE */
+        Module *imported; /* N_IMPORT */
+        unsigned capture_byte_offset; /* N_CAPTURE */
+        struct { unsigned bytes, align; } closure; /* N_LAMBDA */
+    } detail;
     void *codegen;
 };
 

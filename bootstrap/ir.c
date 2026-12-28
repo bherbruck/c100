@@ -43,7 +43,7 @@ static void limit(Builder *b) {
     longjmp(b->stop, 1);
 }
 
-unsigned capture_offset(Node *p) { return p->capture_byte_offset; }
+unsigned capture_offset(Node *p) { return p->detail.capture_byte_offset; }
 
 unsigned capture_alignment(Node *p) {
     if (p->flags & F_REF) return 8;
@@ -66,24 +66,24 @@ unsigned closure_size(Type *t) {
     if (t->representation == CALL_THIN) return 8;
     if (t->representation == CALL_BORROWED) return 16;
     Node *decl = t->decl;
-    if (decl->closure_bytes) return decl->closure_bytes;
+    if (decl->detail.closure.bytes) return decl->detail.closure.bytes;
     unsigned n = 0, max_align = 1;
     for (Node *p = decl->captures; p; p = p->next) {
         unsigned align = capture_alignment(p);
         if (max_align < align) max_align = align;
         n = aligned(n,align);
-        p->capture_byte_offset = n;
+        p->detail.capture_byte_offset = n;
         unsigned size = capture_size(p);
         if (!size || size > 8*FRAME_LIMIT-n) return 0;
         n += size;
     }
-    decl->closure_align = max_align;
-    return decl->closure_bytes = aligned(n,max_align);
+    decl->detail.closure.align = max_align;
+    return decl->detail.closure.bytes = aligned(n,max_align);
 }
 
 unsigned closure_alignment(Type *t) {
     if (t->representation != CALL_CLOSURE) return 8;
-    return closure_size(t) ? t->decl->closure_align : 0;
+    return closure_size(t) ? t->decl->detail.closure.align : 0;
 }
 
 unsigned storage_cells(Type *t) {
