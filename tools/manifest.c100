@@ -60,7 +60,10 @@ bool source(i32 row, i32 size) {
     auto b = io_byte(row, dot + 2);
     if (size - dot == 3) {
         return (a == 115 && b == 104) || (a == 112 && b == 121) ||
-        (a == 109 && b == 100); // .sh .py .md
+        (a == 109 && b == 100) || (a == 114 && b == 115); // .sh .py .md .rs
+    }
+    if (size - dot == 4) {
+        return a == 99 && b == 112 && io_byte(row, dot + 3) == 112; // .cpp
     }
     if (size - dot != 5) { return false; }
     auto c = io_byte(row, dot + 3);

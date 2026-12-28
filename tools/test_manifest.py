@@ -13,7 +13,7 @@ ENV = dict(os.environ, PATH="", C100_CLANG="/nonexistent/clang")
 ROOTS = ("bootstrap", "compiler", "runtime", "tools", "spec", "std",
          "docs", "bench", "examples", "tests")
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
-SUFFIXES = (".c", ".h", ".sh", ".c100", ".py", ".md", ".json")
+SUFFIXES = (".c", ".h", ".sh", ".c100", ".py", ".md", ".json", ".rs", ".cpp")
 GENERATE, CHECK = "--manifest", "--check-manifest"
 
 
