@@ -143,8 +143,8 @@ A normal join releases the mapping once, with release failures reported
 at the runtime span `[0,0)`. A fatal trap still exits the process. Linux
 then reclaims any remaining mappings, including suspended ancestors.
 
-The assembly context switch, stack addresses, task header and FIFO
-executor remain platform-specific templates. Follow the
+The assembly context switch, stack addresses and task header remain
+platform-specific templates. Follow the
 [regeneration procedure](seed-parallel-map.md#regenerate-the-checked-functions)
 after editing the checked functions. The native tests inject reservation,
 protection and release failures with `strace`, including nested tasks
@@ -209,6 +209,76 @@ print([statistics.median(t) for t in times], "ns/child")
 print(statistics.median(b/a for a, b in zip(*times)), "new/old")
 PYTHON
 ```
+
+### Checked FIFO scheduler
+
+Four functions in [tools/pack-ir.c100](../tools/pack-ir.c100) now drive
+the direct task executor. They use opaque task handles and private typed
+callbacks. A zero link ends a queue. There is no per-turn allocation.
+
+* `appendReady` clears the outgoing link, appends a task behind any
+  existing work and sets the head when the queue was empty.
+* `delayTask` checks the virtual deadline before yielding a cancelled
+  task. Positive delays enter the timer list behind every equal deadline.
+  A zero delay always consumes one queue turn.
+* `cancelTask` ignores completed tasks and repeated requests. It removes
+  a sleeping task or blocked reader from its wait queue before appending
+  it to the ready queue. A notified reader is already runnable.
+* `driveTasks` advances time only when idle. It wakes a complete group
+  of tied timers in order, checks input readiness, removes one task from
+  the FIFO and resumes it. A completed child wakes its waiting parent.
+  Root completion returns to the native entry for result retrieval
+  and stack release.
+
+The private LLVM adapters access task fields, swap stacks and handle
+descriptor polling and notification. Construction, argument snapshots,
+single-join enforcement and consumption of completed results still use
+the native task wrappers. This change adds no tracing API to programs.
+
+`tools/test_seed_task_native.py` records each return to the scheduler
+in a test-only module. It checks task ID, state, virtual time, input
+cursor and cancellation count against the independent FIFO model.
+Each of three input scripts has 4,045 turns across 512 combinations.
+The uninstrumented differential tests still run at both optimization
+levels. Separate fault fixtures check that virtual clock overflow, a
+missing timer during cancellation and an empty queue before completion
+retain the runtime trap `T0012 at [0,0)`.
+
+#### Dispatch measurements
+
+Reproduce the paired comparison with two stream compilers, LLVM
+`opt` and `llc`, and GNU ld. Set `C100_OPT` to the absolute path of
+`opt`. Use an available CPU in place of 3 if needed.
+
+```sh
+taskset -c 3 python3 tools/test_seed_task_native.py --benchmark "$OLD" "$NEW"
+```
+
+The benchmark builds uninstrumented programs with the default O2
+optimization passes and llc O2. It times process launch through exit,
+verifies the checked result and prints the raw samples. Two warmup
+pairs precede 31 measured pairs with alternating launch order.
+Yield and sleep each run two million suspensions. The FIFO test runs
+all 512 cases with the full input and includes task creation, forced
+cancellation, input, joins and stack teardown.
+
+The table compares the 0.92 stream compiler at `dde8b75` with the
+checked FIFO scheduler on a shared Xeon Platinum 8573C host. Both used
+CPU 3, LLVM 19.1.7 and GNU ld 2.44. The times are separate elapsed-time
+medians. The last columns show median ratios of the paired samples
+(new divided by old). Child CPU includes user and system time.
+
+| Operation | 0.92 | Checked FIFO | Wall ratio | CPU ratio |
+|---|---:|---:|---:|---:|
+| Yield | 31.78 ns | 31.25 ns | 0.969 | 0.977 |
+| Sleep three ticks | 36.08 ns | 33.65 ns | 0.940 | 0.920 |
+| FIFO case | 18.80 µs | 20.37 µs | 1.076 | 1.042 |
+
+An initial profile found two calls to the diagnostic reporter on every
+successful yield. The scheduler now branches to that reporter only on
+a failed check. The full FIFO case still cost 4.2% more CPU in this
+run. It includes two stack mappings per case, and elapsed timings vary
+with host load. These samples do not isolate the cause of that difference.
 
 ## Supported source
 
