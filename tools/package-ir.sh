@@ -60,7 +60,7 @@ for file in $stdlib; do
 done
 [ "$#" -eq 0 ] || fail "unexpected standard source"
 sources='compiler/seed.c100 docs/direct-dist.md examples/midpoint.c100 examples/modules.c100'
-tools='tools/package-ir.sh tools/package.c100'
+tools='tools/direct.c100 tools/package-ir.sh tools/package.c100'
 pin=examples/modules.lock
 files="$sources $pin $stdlib $tools"
 for file in $sources $stdlib $tools; do
@@ -82,17 +82,30 @@ compiler=$work/bin/c100-ir
 [ ! -L bin ] && [ ! -L bin/c100-ir ] || fail "invalid compiler path"
 if [ -e bin/c100-ir ]; then
     [ -f bin/c100-ir ] && [ ! -L "$pin" ] && [ -f "$pin" ] || fail "missing direct compiler or pin"
+    adapter=bin/c100
     bin/c100-ir --compiler < "$src" > "$work/first.ll"
 else
     [ ! -L build/stage3 ] && [ -f build/stage3 ] || fail "invalid stage 3"
+    adapter=tools/direct.sh
     build/stage3 emit-llvm "$src" --compiler > "$work/first.ll"
 fi
+[ ! -L "$adapter" ] && [ -f "$adapter" ] || fail "invalid command adapter"
+cp -P "$adapter" "$work/bin/c100"
+[ ! -L "$work/bin/c100" ] && [ -s "$work/bin/c100" ] || fail "invalid command adapter"
 link_module "$work/first"
 "$work/first" --compiler < "$src" > "$compiler.ll"
 link_module "$compiler"
 for ext in .ll .o ''; do
     cmp "$work/first$ext" "$compiler$ext" || fail "self-rebuild mismatch $ext"
 done
+
+# Build the installed command planner from its source, then check a
+# representative invocation before creating the distribution.
+"$compiler" --compiler < "$work/tools/direct.c100" > "$work/bin/c100-plan.ll"
+link_module "$work/bin/c100-plan"
+printf '%s\000' run main.c100 --locked pin --print-result --opt 2 '' |
+    "$work/bin/c100-plan" > "$work/plan"
+printf '7 0 4 0 7 9 10 12 ' | cmp - "$work/plan" || fail "invalid command plan"
 
 # Check every installed root in isolation from the checkout. Also resolve
 # the entire catalog as imports so replacing a standard root with an
@@ -133,10 +146,11 @@ link_module "$work/package"
 # Use a regular temporary file so a failed read cannot end a pipeline
 # with an apparently successful consumer.
 {
-    printf '+ %s/bin/c100-ir\n' "$name"
+    programs='bin/c100 bin/c100-ir bin/c100-plan'
+    for file in $programs; do printf '+ %s/%s\n' "$name" "$file"; done
     for file in $files; do printf '%s\n' "- $name/$file"; done
     printf '\000'
-    for file in bin/c100-ir $files; do
+    for file in $programs $files; do
         size=$(wc -c < "$work/$file")
         printf '%s\n' "$size"
         cat "$work/$file"

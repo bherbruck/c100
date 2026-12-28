@@ -22,7 +22,9 @@ awk '$2 ~ /^std\/.*[.]c100$/ {print $2}' tools/distribution.txt > "$root/standar
 printf '%s\n' std/*.c100 | cmp - "$root/standard"
 [ -s "$root/standard" ]
 cat > "$root/expected" <<EOF
+$name/bin/c100
 $name/bin/c100-ir
+$name/bin/c100-plan
 $name/compiler/seed.c100
 $name/docs/direct-dist.md
 $name/examples/midpoint.c100
@@ -31,15 +33,20 @@ $name/examples/modules.lock
 EOF
 while read -r path; do printf '%s/%s\n' "$name" "$path"; done < "$root/standard" >> "$root/expected"
 cat >> "$root/expected" <<EOF
+$name/tools/direct.c100
 $name/tools/package-ir.sh
 $name/tools/package.c100
 EOF
 cmp "$root/names" "$root/expected"
 tar -C "$root" -xf "$archive"
 install=$root/$name
-for path in compiler/seed.c100 docs/direct-dist.md examples/midpoint.c100 examples/modules.c100 std/*.c100 tools/package-ir.sh tools/package.c100; do
+for path in compiler/seed.c100 docs/direct-dist.md examples/midpoint.c100 examples/modules.c100 std/*.c100 tools/direct.c100 tools/package-ir.sh tools/package.c100; do
     cmp "$path" "$install/$path"
 done
+cmp tools/direct.sh "$install/bin/c100"
+[ -x "$install/bin/c100" ] && [ -x "$install/bin/c100-plan" ] || exit 1
+readelf -lW "$install/bin/c100-plan" > "$root/plan.elf"
+if grep -E 'INTERP|DYNAMIC' "$root/plan.elf"; then exit 1; fi
 # Rebuild the pin from the original checkout and compare the exact bytes.
 "$install/bin/c100-ir" --lock-project < examples/modules.c100 3< examples 4< . > "$root/pin"
 cmp "$root/pin" "$install/examples/modules.lock"
@@ -147,7 +154,7 @@ awk -F'"' -v catalog="$root/standard" '
             links++
             if (NF!=21 || $4!=$2 || $6!="-static" || $8!="-e" || $10!="_start" ||
                 $12!="--build-id=none" || $14!="--fatal-warnings" || $16!="-o" ||
-                $18 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|mid|modules|package)$/ ||
+                $18 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|bin\/c100-plan|mid|modules|package)$/ ||
                 $20!=$18 ".o") reject()
             input=$20
             output=$18
@@ -156,13 +163,13 @@ awk -F'"' -v catalog="$root/standard" '
         if ($2=="/bin/llc") {
             backends++
             if (NF!=15 || $4!=$2 || $6!="-filetype=obj" || $8!="-O=2" || $10!="-o" ||
-                $12 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|mid|modules|package)[.]o$/ ||
+                $12 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|bin\/c100-plan|mid|modules|package)[.]o$/ ||
                 $14!="-") reject()
             next
         }
         if ($2 ~ /^\/bin\/(sh|mkdir|mktemp|rm|cp|cmp|cat|wc)$/) next
         if ($2=="bin/c100-ir") { seed++; next }
-        if ($2 ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|mid|modules|package)$/) {
+        if ($2 ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-ir|bin\/c100-plan|mid|modules|package)$/) {
             generated++
             if ($2 ~ /\/bin\/c100-ir$/) {
                 compiler=1
@@ -195,8 +202,64 @@ awk -F'"' -v catalog="$root/standard" '
             if (written[path] != readlock[path]) bad=1
             if (path ~ /^std\/(math|core|search|slice)[.]c100$/ && readlock[path]!=1) bad=1
         }
-        if (bad || seed!=1 || links!=5 || reads!=5 || backends!=5 ||
-            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+9) exit 1
+        if (bad || seed!=1 || links!=6 || reads!=6 || backends!=6 ||
+            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+11) exit 1
     }
 ' "$root"/work/trace.*
 echo 'The extracted direct compiler reproduced the archive offline.'
+
+# Exercise the installed CLI separately from the repack. The clean
+# project directory contains no checkout, compiler or prebuilt outputs.
+mkdir "$root/project"
+cp .github/direct-commands.sh "$root/commands.sh"
+docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
+    --security-opt=no-new-privileges --user "$(id -u):$(id -g)" \
+    --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
+    -e C100_LLC=/bin/llc -e C100_LD=/bin/ld -v "$root/project:/project" \
+    -v "$root/commands.sh:/commands.sh:ro" -w /project "$image" \
+    /bin/strace -ff -qq -s 1024 -o trace -e trace=execve,execveat,open,openat,openat2,creat \
+    /bin/sh /commands.sh /install
+awk -F'"' '
+    function reject() { print "Unexpected CLI operation:", $0; bad=1 }
+    FNR==1 { linker=0 }
+    /^execve/ {
+        if ($1!="execve(" || $0 !~ / = 0$/) reject()
+        if ($2=="/install/bin/c100") { commands++; next }
+        if ($2=="/install/bin/c100-plan") { plans++; next }
+        if ($2=="/install/bin/c100-ir") { compiles++; next }
+        if ($2=="/bin/llc") {
+            if (NF!=15 || $4!=$2 || $6!="-filetype=obj" || $10!="-o" ||
+                $12 !~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/module[.]o$/ || $14!="-") reject()
+            if ($8=="-O=0") debug++
+            else if ($8=="-O=2") opt++
+            else reject()
+            next
+        }
+        if ($2=="/bin/ld") {
+            linker=1
+            links++
+            if (NF!=21 || $4!=$2 || $6!="-static" || $8!="-e" || $10!="_start" ||
+                $12!="--build-id=none" || $14!="--fatal-warnings" || $16!="-o" ||
+                $18 !~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/product$/) reject()
+            output=$18
+            input=output
+            sub(/product$/, "module.o", input)
+            if ($20!=input) reject()
+            next
+        }
+        if ($2 ~ /^\/bin\/(sh|mkdir|mktemp|rm|cp|cmp|cat|mv)$/) next
+        if ($2=="./@response file" || $2 ~ /^([.]\/)+[.]c100[.][A-Za-z0-9]+\/product$/) next
+        reject()
+    }
+    linker && /^(open|creat)/ && / = [0-9]+$/ {
+        if ($2 ~ /^\/lib\// || $2 ~ /^\/proc\// || $2=="/dev/null") next
+        if ($2==input && /O_RDONLY/) { reads++; next }
+        if ($2==output) next
+        reject()
+    }
+    END {
+        print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links"
+        if (bad || commands<20 || plans!=commands || !compiles || debug!=5 ||
+            opt!=1 || links!=5 || reads!=links) exit 1
+    }
+' "$root"/project/trace.*

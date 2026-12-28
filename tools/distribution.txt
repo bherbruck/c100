@@ -482,6 +482,8 @@
 - tools/ci.c100
 - tools/decimal.c100
 - tools/derive.c100
+- tools/direct.c100
+- tools/direct.sh
 - tools/discover.c100
 - tools/dist.c100
 - tools/distribution.txt
@@ -546,6 +548,7 @@
 - tools/test_decimal.py
 - tools/test_derive_jobs.py
 - tools/test_developer.py
+- tools/test_direct_commands.py
 - tools/test_discovery.py
 - tools/test_dist.py
 - tools/test_doc.py

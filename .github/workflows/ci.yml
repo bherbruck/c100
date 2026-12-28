@@ -402,3 +402,5 @@ jobs:
         run: sh .github/installed-self.sh
       - name: Reproduce the extracted direct package offline
         run: sh .github/installed-package-ir.sh
+      - name: Cross-check the packaged C100 command planner on the test host
+        run: python3 tools/test_direct_commands.py
