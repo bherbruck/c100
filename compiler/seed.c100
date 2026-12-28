@@ -2698,6 +2698,13 @@ bool checkedByte(i32 base, i32 index) {
     return op == 42 && (y == 0 || x <= limit / y);
 }
 
+// A nonnegative source fits any integer destination if it does not
+// exceed that destination's positive limit. Plain decimal tokens have
+// no sign. A negative literal has its own minus node and is excluded.
+bool nonnegativeCast(i32 dest, i32 source) {
+    return integerWidth(dest) != 0 && (kind(source) == INT || integerWidth(valueType(source)) > 0);
+}
+
 // Each expression has a separate safety obligation. Here we bound the
 // value on normal return. Unknown arithmetic gets the full type range.
 // In particular a previously read byte is not a fact about a later read.
@@ -2854,7 +2861,7 @@ void safeExpression(i32 t, i32 depth) {
     }
     if (k == CAST) {
         safeExpression(b, depth + 1);
-        requireProof(integerWidth(valueType(t)) > 0 &&
+        requireProof(nonnegativeCast(valueType(t), b) &&
                      (unsignedMax(b, depth + 1) <= literalLimit(valueType(t), 0) ||
                       safePlus(b, 0, valueType(t))));
         return;
@@ -3507,8 +3514,7 @@ i32 rangeExpr(i32 t, i32 depth) {
     }
     if (k == CAST) {
         i32 key = rangeExpr(b, depth + 1);
-        rangeRequire(integerWidth(valueType(t)) > 0 &&
-                     (integerWidth(valueType(b)) > 0 || kind(b) == INT));
+        rangeRequire(nonnegativeCast(valueType(t), b));
         u64 limit = literalLimit(valueType(t), 0);
         rangeRequire(unsignedMax(b, depth + 1) <= limit || belowLimit(key, limit));
         return t;
