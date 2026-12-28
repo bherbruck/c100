@@ -1477,6 +1477,9 @@ void signatureType(i32 s) {
     }
     while (n > 0) {
         i32 ty = namedType(t);
+        // The caller's scope may no longer be visible when printing a
+        // callback array in a type argument. Retain only checked IDs.
+        if (navigating() && alias(s)) { set(VM_SIZE,t,ty); }
         typeName(ty);
         if (callbackRef(ty)) { put(44); contextType(); }
         t = nextType(t);
@@ -19486,6 +19489,44 @@ void navUse(i32 t,i32 s) {
     }
 }
 
+// Keep the checked tuple for each original use. Synthetic calls in a
+// specialized body have no independent spelling in the document.
+// VM_FRAME holds the original limit, count and up to 1024 descriptors.
+// VM_SIZE[0] remains available for the bounded type printer.
+void navApplication(i32 name,i32 s,i32 item) {
+    if (name>=io_get(VM_FRAME,0) || io_get(VM_ARG,s)!=12) { return; }
+    i32 tupleIndex=io_get(VM_SIZE,item);
+    if (tupleIndex==0) {
+        tupleIndex=io_get(VM_FRAME,1)+1;
+        set(VM_FRAME,1,tupleIndex);
+        set(VM_FRAME,tupleIndex+1,item);
+        set(VM_SIZE,item,tupleIndex);
+    }
+    set(VM_ADDR,name,tupleIndex);
+}
+
+// NAV3 prepends one entry per referenced specialization.
+// Each entry has its template name offset followed by NUL-terminated
+// display text. The fourth offset on a use selects a one-based entry.
+void navArguments(i32 count) {
+    navOffset(count);
+    i32 i=1;
+    while (i<=count) {
+        i32 item=io_get(VM_FRAME,i+1);
+        i32 s=io_get(SYMBOL,item);
+        navOffset(io_get(VM_SITE,s));
+        i32 j=0;
+        while (j<io_get(ARITY,s)) {
+            if (j!=0) { irByte(44); irByte(32); }
+            set(VM_SIZE,0,4096);
+            docType(io_get(TYPE_BINDING,item+2+j*2));
+            j=j+1;
+        }
+        irByte(0);
+        i=i+1;
+    }
+}
+
 // Each record contains a one-byte LSP kind and four little-endian
 // 24-bit offsets. Kind zero links a use to the declaring name's start.
 // NAV2 adds the checked signature end on function declarations only.
@@ -19547,7 +19588,10 @@ void editorDiagnostic(i32 code,i32 begin,i32 end) {
 
 void navFinish() {
     if (editorOverlay()) { editorGraph(1,editorField(0)); }
-    irByte(78); irByte(65); irByte(86); irByte(2);
+    irByte(78); irByte(65); irByte(86);
+    i32 count=io_get(VM_FRAME,1);
+    if (count==0) { irByte(2); }
+    else { irByte(3); navArguments(count); }
     i32 t=1;
     while (t<io_get(VM_FRAME,0)) {
         i32 s=io_get(VM_OP,t);
@@ -19562,7 +19606,7 @@ void navFinish() {
                     navOffset(sigEnd);
                 }
             } else {
-                navOffset(io_get(VM_SITE,s)); navOffset(0);
+                navOffset(io_get(VM_SITE,s)); navOffset(io_get(VM_ADDR,t));
             }
         }
         t=t+1;
@@ -19696,11 +19740,71 @@ void docQualified(i32 s) {
     docName(certOwner(s),46); irByte(46); indexName(s);
 }
 
+void docEffectBit(i32 bit) {
+    if (bit==1) { /* alloc */ irText(26809677409); }
+    if (bit==2) { /* external */ irText(61229015867669605); }
+    if (bit==4) { /* block */ irText(28932044386); }
+    if (bit==8) { /* suspend */ irText(443611571092211); }
+    if (bit==16) { /* spawn */ irText(29779064947); }
+    if (bit==32) { /* io */ irText(14313); }
+    if (bit==64) { /* clock */ irText(28932044387); }
+    if (bit==128) { /* random */ irText(3775219347698); }
+    if (bit==256) { /* foreign */ irText(487352568690662); }
+}
+
+// Only arrays may introduce callbacks in a generic type argument.
+// Print the same checked signature as the index, including effects.
+// Each recursively printed parameter or result shares the node budget.
+void navCallback(i32 s) {
+    if (asyncDecl(s)) { /* async  */ irText(1126319421921); }
+    if (callbackRef(-s)) { /* fn_ref( */ irText(179453906384742); }
+    else { /* fn( */ irText(669542); }
+    i32 t=firstType(s);
+    i32 i=0;
+    while (i<io_get(ARITY,s)) {
+        if (i!=0) { irByte(44); }
+        if (io_get(VM_SIZE,0)==0) { /* ... */ irText(759598); break; }
+        docType(io_get(VM_SIZE,t));
+        t=nextType(t);
+        i=i+1;
+    }
+    /* )-> */ irText(1021609);
+    docType(io_get(SYMBOL,s));
+    i32 mask=declaredBound(s);
+    if (mask!=UNKNOWN) {
+        /*  #effects( */ irText2(8352364413492744608,40);
+        i32 bit=1;
+        while (bit<=256) {
+            if (mask/bit%2!=0) {
+                if (mask%bit!=0) { irByte(44); }
+                docEffectBit(bit);
+            }
+            bit=bit*2;
+        }
+        irByte(41);
+    }
+    if (terminating(s)) { /*  #terminates */ irText2(7051976687465861536,1897204); }
+}
+
 // Error payload names use the same type expansion budget as the index.
 void docType(i32 k) {
     i32 budget=io_get(VM_SIZE,0);
     if (budget==0) { /* ... */ irText(759598); return; }
     set(VM_SIZE,0,budget-1);
+    if (navigating()) {
+        if (k<0) { navCallback(-k); return; }
+        if (k==VOID) { /* void */ irText(211449846); return; }
+        if (pointer(k)) {
+            if (ownedPtr(k)) { /* own  */ irText(68926447); }
+            if (mutPtr(k)) { /* mut  */ irText(69024493); }
+            docType(pointee(k)); irByte(42); return;
+        }
+        if (sliceType(k)) {
+            if (mutableSlice(k)) { /* slice_mut< */ irText2(8425028731516122739,60); }
+            else { /* slice< */ irText(2088905635443); }
+            docType(element(k)); irByte(62); return;
+        }
+    }
     if (enumType(k)) { docQualified(k-ENUM_BASE); return; }
     if (recordType(k)) { docQualified(k-STRUCT_BASE); return; }
     if (arrayType(k)) {
@@ -19755,15 +19859,7 @@ void docEffects(i32 mask) {
     while (bit<=256) {
         if (mask/bit%2!=0) {
             if (mask%bit!=0) { /* ,  */ irText(4140); }
-            if (bit==1) { /* alloc */ irText(26809677409); }
-            if (bit==2) { /* external */ irText(61229015867669605); }
-            if (bit==4) { /* block */ irText(28932044386); }
-            if (bit==8) { /* suspend */ irText(443611571092211); }
-            if (bit==16) { /* spawn */ irText(29779064947); }
-            if (bit==32) { /* io */ irText(14313); }
-            if (bit==64) { /* clock */ irText(28932044387); }
-            if (bit==128) { /* random */ irText(3775219347698); }
-            if (bit==256) { /* foreign */ irText(487352568690662); }
+            docEffectBit(bit);
         }
         bit=bit*2;
     }
@@ -21464,6 +21560,7 @@ void discoverCalls(i32 depth) {
         i32 item = reg(bucket);
         while (item != 0 && !sameInstance(item, s)) { item = io_get(LINK, item); }
         if (item == 0) { item = enqueueInstance(s, depth, bucket, site); }
+        if (navigating()) { navApplication(name,s,item); }
         set(LEFT, site, io_get(VALUE, item));
         set(RIGHT, site, s);
         set(OPERAND, site, at());
