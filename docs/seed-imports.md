@@ -127,6 +127,21 @@ aligned copies of borrowed ranges, with a nonnull address for each
 empty view. Only mutable views copy back after a normal return. The
 adapter must follow the declarations and lifetime rules above.
 
+The direct import and loopback wrappers use `chargeView` from the
+[checked C100 runtime functions](../tools/pack-ir.c100). It checks
+each length and cell width before multiplication, reserves one extra
+word per descriptor and returns the next offset. Zero signals refusal.
+Up to 32 extra words are outside the 1,048,576-cell payload budget.
+Every view must pass before the first allocation or copy. The mapping,
+ABI copies and release still use the native wrapper. The
+[import tests](../tools/test_seed_import_native.py) call that wrapper
+with disjoint static arrays to exercise empty, exact-limit and oversized
+inputs beyond the ordinary local array limits. On a separate comparison
+with `5a04199`, 10,000 calls with either one or 32 fixed two-byte shared
+views produced byte-identical optimized binaries for each case (LLVM
+19.1.7, default O2 passes, llc O2). Variable lengths still run checked
+arithmetic.
+
 The [network program test](../tools/test_network_programs.py) exercises
 the same interface with deterministic partial operations, denied
 capabilities, TCP, UDP, local DNS and OpenSSL on loopback. The adapter,

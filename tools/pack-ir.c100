@@ -71,6 +71,40 @@ bool stopTeam(usize existing,WorkerStep stopWorker) {
     return clean;
 }
 
+// Task mappings are private opaque Linux handles. The callbacks alone
+// translate a handle to an address. One guard page, an 8 MiB downward
+// stack and 33 pages for the task header, arguments and result. Publish
+// the handle only after protection succeeds. A failed rollback is fatal
+// through the same T0007 path and must never cause a second release.
+type MapRegion = fn(usize bytes)->isize;
+type PageOp = fn(isize handle,usize bytes)->isize;
+
+isize acquireTask(MapRegion reserve,PageOp protect,PageOp release) {
+    isize handle=reserve(8527872);
+    if (handle<=0) { return 0; }
+    if (protect(handle,4096)!=0) {
+        isize ignored=release(handle,8527872);
+        return 0;
+    }
+    return handle;
+}
+
+bool releaseTask(isize handle,PageOp release) {
+    return handle>0 && release(handle,8527872)==0;
+}
+
+// Foreign views share a payload budget, plus one unique address per
+// descriptor even for empty views. Return the next offset in words,
+// or zero for refusal. Bound both factors before the product and
+// validate the accumulated offset before adding to it.
+#pure usize chargeView(usize offset,usize views,usize count,usize width) {
+    if (views>=32 || offset<views || offset>1048576+views) { return 0; }
+    if (count>1048576 || width==0 || width>1048576) { return 0; }
+    usize next=offset+count*width+1;
+    if (next>1048576+views+1) { return 0; }
+    return next;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -182,11 +216,11 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the five leading scalar policy functions
+// checked --compiler output. Only the eight leading scalar policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
-// User programs also use @f<token>, so rebind these five definitions to a
-// private @queue0..4 namespace. They have no inter-function references.
-bool scheduleMode() { return io_mode()==10 || io_mode()==11; }
+// User programs also use @f<token>, so rebind definitions to private names
+// @queue0..4, @pages5..6 and @views7. No inter-function references.
+bool policyMode() { return io_mode()==10 || io_mode()==11; }
 bool comparing() { return io_mode()==1 || io_mode()==11; }
 
 bool bytesAt(i32 p,u64 text) {
@@ -198,21 +232,30 @@ bool bytesAt(i32 p,u64 text) {
     return true;
 }
 
-bool scheduleMarker(i32 p) {
-    return indent(p) && bytesAt(p+4,/* //+pool\n */ 751097762277961519);
+i32 policyMarker(i32 p) {
+    if (!indent(p)) { return 0; }
+    if (bytesAt(p+4,/* //+pool\n */ 751097762277961519)) { return 1; }
+    if (bytesAt(p+4,/* //+task\n */ 750820625285328687)) { return 2; }
+    if (bytesAt(p+4,/* //+view\n */ 754182966236360495)) { return 3; }
+    return 0;
 }
 
 bool digitAt(i32 p) { return io_read(p)>=48 && io_read(p)<=57; }
 
 i32 functionID(i32 p) {
-    // Only the scalar return types used by the scheduling ABI.
+    // Only the scalar return types used by the runtime ABI.
     if (!bytesAt(p,/* define i */ 7575166098126300516) || !bytesAt(p+8,/* nternal  */ 2336349433691993198)) { return 0; }
     if (bytesAt(p+16,/* i64 @f */ 112425604232809) && digitAt(p+22)) { return p+21; }
     if (bytesAt(p+16,/* i1 @f */ 439162515817) && digitAt(p+21)) { return p+20; }
     return 0;
 }
 
-i32 policyBytes(i32 p) {
+i32 policyBytes(i32 p,i32 policy) {
+    i32 first=0;
+    i32 limit=5;
+    u64 prefix=435761280369;
+    if (policy==2) { first=5; limit=7; prefix=495622513008; }
+    if (policy==3) { first=7; limit=8; prefix=495924373878; }
     i32 total=io_read(-2);
     while (io_read(p)>=0) { p=p+1; }
     p=p+1;
@@ -228,21 +271,25 @@ i32 policyBytes(i32 p) {
     }
     i32 index=0;
     i32 n=0;
-    while (index<5) {
+    while (index<limit) {
+        if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3)) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7)) { return -1; }
         while (true) {
             bool end=io_read(p)==125 && io_read(p+1)==10;
             while (true) {
                 if (n>=262136) { return -1; }
                 if (p==f) {
-                    // queue + ordinal
-                    i32 ignored=io_set(0,n,113);
-                    ignored=io_set(0,n+1,117);
-                    ignored=io_set(0,n+2,101);
-                    ignored=io_set(0,n+3,117);
-                    ignored=io_set(0,n+4,101);
-                    ignored=io_set(0,n+5,48+index);
+                    // Runtime group + ordinal. Reset the output above
+                    // when skipping earlier groups in the same module.
+                    u64 name=prefix;
+                    i32 i=0;
+                    while (i<5) {
+                        i32 stored=io_set(0,n+i,cast<i32>(name%256));
+                        name=name/256;
+                        i=i+1;
+                    }
+                    i32 ignored=io_set(0,n+5,48+index);
                     n=n+6;
                     p=p+1;
                     while (digitAt(p)) { p=p+1; }
@@ -283,17 +330,20 @@ void renderPolicy(i32 n) {
 }
 
 i32 main() {
-    if (io_mode()!=8 && io_mode()!=1 && !scheduleMode()) { return 2; }
-    bool policy=false;
-    bool found=false;
+    if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
+    i32 policy=0;
+    bool pool=false;
+    bool task=false;
+    bool views=false;
     i32 p=0;
     i32 blocks=0;
     while (io_read(p)>=0) {
-        if (!literal(p) && !policy) {
-            if (scheduleMode() && scheduleMarker(p)) {
-                if (found) { return 2; }
-                policy=true;
-                found=true;
+        if (!literal(p) && policy==0) {
+            if (policyMode()) {
+                policy=policyMarker(p);
+                if (policy==1) { if (pool) { return 2; } pool=true; }
+                if (policy==2) { if (task) { return 2; } task=true; }
+                if (policy==3) { if (views) { return 2; } views=true; }
             }
             if (generated(p)) { return 2; }
             while (io_read(p)>=0) {
@@ -305,11 +355,11 @@ i32 main() {
             continue;
         }
         i32 n=0;
-        if (policy) {
-            n=policyBytes(p);
+        if (policy!=0) {
+            n=policyBytes(p,policy);
             if (n<0) { return 2; }
             renderPolicy(n);
-            policy=false;
+            policy=0;
             while (literal(p)) {
                 while (io_read(p)!=10) {
                     if (io_read(p)<0) { return 2; }
@@ -340,7 +390,7 @@ i32 main() {
             p=p+3;
         }
     }
-    if (blocks==0 || policy || (scheduleMode() && !found)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && (!pool || !task || !views))) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

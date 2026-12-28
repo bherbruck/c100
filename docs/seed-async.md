@@ -129,12 +129,86 @@ build/race
 * Use stage zero for tracing, replay and randomized schedule exploration.
   The direct executable implements the default deterministic order.
 
+### Stack allocation and rollback
+
+The direct executor embeds `acquireTask` and `releaseTask` from the
+[checked C100 runtime functions](../tools/pack-ir.c100). Three private
+callbacks issue `mmap`, `mprotect` and `munmap`. C100 treats a positive
+mapping result as an opaque handle and returns it to the constructor
+only once the low guard page is inaccessible. On protection failure
+it tries to unmap that reservation exactly once. Even if cleanup fails,
+the constructor traps at its original declaration span without publishing
+a handle. Failed initial reservations never reach either page operation.
+A normal join releases the mapping once, with release failures reported
+at the runtime span `[0,0)`. A fatal trap still exits the process. Linux
+then reclaims any remaining mappings, including suspended ancestors.
+
+The assembly context switch, stack addresses, task header and FIFO
+executor remain platform-specific templates. Follow the
+[regeneration procedure](seed-parallel-map.md#regenerate-the-checked-functions)
+after editing the checked functions. The native tests inject reservation,
+protection and release failures with `strace`, including nested tasks
+and failed rollback. They check call order, mapping addresses, lengths,
+trap spans and unpublished results at both optimization levels.
+
 Run `python3 tools/test_seed_task_native.py` for differential examples,
 callbacks, nested awaits, depth boundaries, cancellation, trap spans,
 descriptor behavior and 512 combinations of sleeps and joins against
 an independent FIFO model for each of three scripts. Run
 `python3 tools/test_seed_stream.py` for standalone option checks and
 byte comparisons against the hosted LLVM emitter.
+
+#### Cost of the allocation policy
+
+A Linux x86-64 comparison with `5a04199` ran this program 31 times per
+compiler after two warmups each. Each pair alternated which binary ran
+first. Both were pinned to CPU 3 on a shared Xeon Platinum 8573C host.
+The timer covers process launch through exit, divided by 10,000 children.
+The median of the paired new/old ratios was **1.013**. The two separate
+medians were 15.88 and 17.04 microseconds per child. The wide variation
+on this host makes small differences inconclusive.
+
+```c100
+module bench;
+async i32 child(){await yield_now();return 42;}
+async i32 answer(){
+    i32 i=0;
+    i32 total=0;
+    while(i<10000){i32 childValue=await child();total=total+childValue;i=i+1;}
+    #check(total==420000);
+    return 0;
+}
+```
+
+To reproduce, save the program as `bench.c100` and set `OLD` and `NEW`
+to the respective stream executables. This run used LLVM 19.1.7 and
+GNU ld 2.44.
+
+```sh
+set -eu
+for name in old new; do
+    compiler=$OLD
+    if [ "$name" = new ]; then compiler=$NEW; fi
+    "$compiler" --async answer <bench.c100 >"$name.ll"
+    opt '-passes=default<O2>' -S "$name.ll" -o "$name.opt.ll"
+    llc -filetype=obj -relocation-model=pic -O=2 "$name.opt.ll" -o "$name.o"
+    ld -static -e _start -o "$name" "$name.o"
+done
+taskset -c 3 python3 - <<'PYTHON'
+import statistics, subprocess, time
+times = [[], []]
+for trial in range(-2, 31):
+    for i in (trial % 2, 1 - trial % 2):
+        start = time.perf_counter_ns()
+        result = subprocess.run([("./old", "./new")[i]], input=b"", stdout=subprocess.PIPE, check=True)
+        elapsed = time.perf_counter_ns() - start
+        assert not result.stdout
+        if trial >= 0:
+            times[i].append(elapsed / 10000)
+print([statistics.median(t) for t in times], "ns/child")
+print(statistics.median(b/a for a, b in zip(*times)), "new/old")
+PYTHON
+```
 
 ## Supported source
 
