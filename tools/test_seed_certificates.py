@@ -1,5 +1,6 @@
 """Exercise the standalone P1 issuer and checker against C100-CERT 1."""
 import argparse
+from fractions import Fraction
 from itertools import product
 import json
 import operator
@@ -159,6 +160,132 @@ def check_orders(issue, replay, interchange):
         assert issue(changed, "f", 1).startswith(b"E0700")
 
 
+def check_ieee(issue, replay, interchange):
+    product_src = (ROOT / "examples/numerical/accuracy.c100").read_bytes()
+    multiply_add = (ROOT / "examples/numerical/multiply_add.c100").read_bytes()
+
+    def reject_rows(source, name, good, tag, count):
+        rows = [line for line in good.splitlines(True) if line.startswith(tag)]
+        assert len(rows) == count
+        for row in rows:
+            for field, new in product(range(1, 5), (b"0", b"2147483647")):
+                words = row.split()
+                words[field] = new if words[field] != new else b"1"
+                bad = good.replace(row, b" ".join(words)+b"\n", 1)
+                assert replay(source, bad, name, 1).startswith(b"E0700")
+        for bad in (good.replace(rows[0], b""), good.replace(rows[1], rows[0]),
+                    good.replace(b"strict-ieee-v1", b"strict-ieee-v2"),
+                    good.replace(b"nearest-even-gradual-v1", b"truncate-v1"),
+                    good.replace(b"finite-result", b"finite-inputs")):
+            assert replay(source, bad, name, 1).startswith(b"E0700")
+
+    for source, name, tag, count in ((product_src, "product", b"prd ", 2),
+                                     (multiply_add, "fused", b"fma ", 3),
+                                     (multiply_add, "separate", b"mad ", 3)):
+        reject_rows(source, name, interchange(source, name), tag, count)
+
+    # Independently compute the half-gaps as rational numbers. These
+    # include a power-of-two endpoint, equal exponents and a ten-binade gap.
+    for width, precision in ((32, 24), (64, 53)):
+        ty = f"f{width}"
+        scale = 1 << (precision-19)
+        source = product_src.replace(b"f64", ty.encode()).replace(b"1000000000", str(scale).encode())
+        good = interchange(source, "product")
+        assert Fraction(json.loads(replay(source, good, "product"))["halfGap"]) == Fraction(1, scale)
+        too_tight = source.replace(f"1, {scale}".encode(), f"1, {scale+1}".encode())
+        assert issue(too_tight, "product", 1).startswith(b"E0701")
+        assert replay(too_tight, good, "product", 1).startswith(b"E0701")
+        for a, b, c in ((1, 1, 1), (1, 1, 1000), (7, 9, 1), (1000, 1000, 1000)):
+            p = precision-((a*b).bit_length()-1)
+            z = precision-((a*b+c).bit_length()-1)
+            evidence = []
+            for rounds in (1, 2):
+                bound = Fraction(1, 1 << z)
+                if rounds == 2:
+                    bound += Fraction(1, 1 << p)
+                op = "fma(x,y,z)" if rounds == 1 else "x*y+z"
+                quote = f"{bound.numerator},{bound.denominator}"
+                code = (f"module ieee; {ty} f({ty} x,{ty} y,{ty} z)"
+                        "#requires(finite(x)&&finite(y)&&finite(z))"
+                        f"#requires(abs(x)<={a}.0&&abs(y)<={b}.0&&abs(z)<={c}.0)"
+                        "#ensures(finite(result))"
+                        "#ensures(abs(real(result)-(real(x)*real(y)+real(z)))"
+                        f"<=rational({quote})){{return {op};}}").encode()
+                proof = interchange(code, "f")
+                report = json.loads(replay(code, proof, "f"))
+                assert report["roundings"] == rounds
+                assert Fraction(report["errorEnclosure"]) == bound
+                assert report["inputRadii"] == [a, b, c]
+                evidence.append((code, proof))
+                wide = code.replace(quote.encode(), b"18446744073709551615,18446744073709551615")
+                interchange(wide, "f")
+                assert replay(wide, proof, "f", 1).startswith(b"E0700")
+            # Replace only the proof rows, retaining the source-matched
+            # header. The arithmetic claim can be valid under both modes.
+            fused, separate = evidence
+            switched = separate[1].split(b"\nmad ")[0]+b"\nmad "+fused[1].split(
+                b"\nfma ", 1)[1].replace(b"\nfma ", b"\nmad ")
+            assert replay(separate[0], switched, "f", 1).startswith(b"E0700")
+            assert replay(separate[0], fused[1], "f", 1).startswith(b"E0700")
+    good = issue(product_src, "product")
+    for old, new in ((b"return x * y;", b"return y * x;"),
+                     (b"return x * y;", b"#check(true);return x * y;"),
+                     (b"1000.0", b"999.0"), (b"1000000000", b"0"),
+                     (b"real(x)", b"real(y)")):
+        changed = product_src.replace(old, new, 1)
+        assert issue(changed, "product", 1) == replay(changed, good, "product", 1)
+    # A direct call has an extra dependency. Never certify it as an
+    # ordinary two-rounding expression just because its bound is valid.
+    child = product_src.split(b";", 1)[1]
+    linked = multiply_add.replace(b"return x * y + z;", b"return product(x,y) + z;")+child
+    assert issue(linked, "separate", 1).startswith(b"E0700")
+    assert replay(linked, issue(multiply_add, "separate"), "separate", 1).startswith(b"E0700")
+
+
+def guarded_ieee(stream):
+    # Optional integration with the guarded live service. Each accepted
+    # revision has an independently readable integer result for rollback.
+    data = (ROOT / "examples/numerical/multiply_add.c100").read_bytes()
+    data += b"\ni32 revision(){return 1;}\n"
+    with tempfile.TemporaryDirectory(prefix="guarded ieee ") as tmp:
+        src = Path(tmp) / "run.c100"
+        proof = Path(tmp) / "run.cert"
+        issue = [stream, "--certify", "separate"]
+        good = run(tmp, *issue, data=data)
+        src.write_bytes(data)
+        proof.write_bytes(good)
+        with subprocess.Popen([stream, "--live", src, "--require-cert", "separate", proof],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env={"PATH": ""}) as proc:
+            def request(command=None):
+                if command:
+                    proc.stdin.write(command.encode()+b"\n")
+                    proc.stdin.flush()
+                return json.loads(proc.stdout.readline())
+
+            try:
+                assert request()["revision"] == 1
+                for invalid in (good[:-1], good.replace(b"mad 34", b"mad 2147483647"),
+                                run(tmp, stream, "--certify", "fused", data=data)):
+                    proof.write_bytes(invalid)
+                    assert not request("reload 1")["ok"]
+                    assert request("call revision")["value"] == 1
+                proof.write_bytes(good)
+                updated = data.replace(b"return x * y + z;", b"return fma(x,y,z);").replace(b"return 1;", b"return 2;")
+                src.write_bytes(updated)
+                assert not request("reload 1")["ok"]
+                assert request("call revision")["value"] == 1
+                proof.write_bytes(run(tmp, *issue, data=updated))
+                assert request("reload 1")["revision"] == 2
+                assert request("call revision")["value"] == 2
+                proc.stdin.write(b"quit\n")
+                proc.stdin.flush()
+                assert proc.wait(timeout=5) == 0 and not proc.stderr.read()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+
 def exercise(folder, stream, zero):
     isolated = folder / "empty"
     isolated.mkdir()
@@ -263,6 +390,7 @@ def exercise(folder, stream, zero):
     assert issue(SOURCE) == good
     assert run(isolated, stream, "--eval", "midpoint", "40", "44", data=SOURCE) == b"42\n"
     check_orders(issue, replay, interchange)
+    check_ieee(issue, replay, interchange)
     assert not list(isolated.iterdir())
 
 
@@ -270,10 +398,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stream", type=Path, required=True)
     parser.add_argument("--zero", type=Path, default=ROOT / "build/c100")
+    parser.add_argument("--guarded-live", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="proof interchange ") as tmp:
         exercise(Path(tmp), args.stream.resolve(strict=True), args.zero.resolve(strict=True))
-    print("standalone quotient, clamp, extrema and Boolean certificates passed")
+    if args.guarded_live:
+        guarded_ieee(args.stream.resolve(strict=True))
+    print("standalone integer and numerical certificates passed")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
-# Integer certificates with the standalone compiler
+# Integer and numerical certificates with the standalone compiler
 
 The Linux x86-64 stream compiler can issue and replay five integer
-rules using only its own executable. It accepts the same `C100-CERT 1`
+rules and three numerical rules using only its own executable. It accepts the same `C100-CERT 1`
 artifact bytes as stage zero. Run from the direct package directory.
 
 ```sh
@@ -23,7 +23,7 @@ Both commands take exactly one function name. The total input limit is
 2 MiB, including the separator and evidence. The artifact limit is 8 KiB.
 
 A successful replay writes JSON naming the checked function, its
-half-open source byte span, integer width, trust assumptions and checked
+half-open source byte span, operand width, trust assumptions and checked
 claims. Selection reports include signedness. For `midpoint`, the
 reported divisor is two. The proof
 establishes safe subtraction, a nonzero divisor, safe addition and the
@@ -62,11 +62,50 @@ bin/c100-ir --certify least <tests/replay/scalars.c100 >build/least.cert
 } | bin/c100-ir --replay-proof least
 ```
 
+## Strict floating-point evidence
+
+| Rule | Claim | Rows |
+| --- | --- | ---: |
+| [`ieee-product-v1`](float-proofs.md) | A product of finite operands with magnitudes at most 1,000 is finite and within the claimed absolute error. | 2 |
+| [`ieee-fma-v1`](multiply-add-proofs.md) | A fused multiply-add has one rounding at the sum. | 3 |
+| [`ieee-mul-add-v1`](multiply-add-proofs.md) | A separate multiplication and addition have two roundings. | 3 |
+
+Use the exact clauses from the [product](../examples/numerical/accuracy.c100)
+or [multiply-add](../examples/numerical/multiply_add.c100) examples.
+All inputs and the result must share one format, `f32` or `f64`. The
+three-input rules accept individual integer radii from 1 through 1,000.
+The represented operands determine the claim. It excludes initial
+conversion from real inputs and general floating-point programs.
+
+```sh
+src=examples/numerical/multiply_add.c100
+bin/c100-ir --certify separate <"$src" >build/separate.cert
+{
+    cat "$src"
+    printf '\000'
+    cat build/separate.cert
+} | bin/c100-ir --replay-proof separate
+```
+
+Both commands require the ordinary accuracy proof to succeed first.
+The checker binds the submitted radii to the typed guard literals and
+validates product and sum ranges, exponent intervals, rounding count
+and exact error units. No proposed exponent is used in a power until
+checked. Replay uses integer arithmetic to check the dyadic grid,
+including subnormals, under round-to-nearest ties-to-even. For the
+separate case, the two half-gaps are aligned before addition. Replay
+retains the exact numerator and denominator as decimal strings. A
+change to either field requires matching evidence even if the ratio
+is mathematically unchanged. A helper call requires separate dependency
+evidence and cannot use a direct two-rounding certificate.
+
 ## Reading a refusal
 
 Both commands run the ordinary seed checker, including mandatory
 theorems in unselected functions. Any source error stops the command.
-Proof refusals return 1 with `E0700` on standard error. The span helps
+A checked numerical counterexample reports `E0701`. An unresolved
+accuracy obligation or rejected proof reports `E0700`. Both exit with
+status 1. For a certificate refusal, the span on standard error helps
 identify what failed.
 
 | Span | Interpretation |
@@ -116,7 +155,10 @@ remain in the [stage-zero driver](certificates.md).
 From the repository, the [interchange test](../tools/test_seed_certificates.py)
 checks both issuers against both replay paths and tests mutations of
 source, header, numeric fields and row dependencies. It also compares
-branch selection against an independent oracle on concrete inputs.
+branch selection against an independent oracle on concrete inputs and
+uses exact rational arithmetic to check both floating formats. When
+testing a stream with guarded live sessions, add `--guarded-live` to
+exercise rejection of stale numerical evidence and revision rollback.
 
 ```sh
 python3 tools/test_seed_certificates.py --stream bin/c100-ir --zero build/c100
