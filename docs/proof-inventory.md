@@ -57,6 +57,21 @@ when no path reaches them. A scoped arena allocation has an allocation
 obligation just like an ordinary allocation. Releasing the arena on all
 exits does not guarantee that an allocation will succeed.
 
+For [async proofs](seed-async.md#proofs-after-suspension), a task call can
+establish a creation precondition. Named cold handles and spawned joins
+retain the identity of that call. A successful scalar await can introduce
+a `callee-ensures` fact. Its source is the await, its basis is the worker
+clause and its arguments refer to the terms at creation. Arithmetic in
+a supported postcondition adds checks in the caller at completion.
+This projection covers known entry guards and distinct direct workers
+with scalar comparison, addition and subtraction expressions. Other
+contracts retain their lexical checks and runtime guards. The inventory
+tracks private scalar writes in a straight-line proof body and
+can specialize immutable worker inputs fixed by distinct literal
+equalities. The ordinary task allocation guard remains. A zero-tick
+sleep fits the unsigned virtual clock at any current time. A positive
+delay can still have an unresolved deadline check.
+
 The decision procedure folds nonnegative constants through `4294967295`.
 It checks arithmetic and cast bounds in the source type. A product above
 this folding limit stays symbolic. The pass also handles guarded unsigned

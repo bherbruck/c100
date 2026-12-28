@@ -7642,7 +7642,10 @@ i32 valueStatement(i32 t, i32 k) {
             i32 v = expression(valueType(target));
             if (irMode()) { irAssign(target,s,reg(LAST_EXPR)); }
             if (reg(POLLING)!=0 && kind(target)==ID) { pollWrite(s,reg(LAST_EXPR)); }
-            if (inventoryMode()) { ivNote(0,target,reg(LAST_EXPR),target); }
+            if (inventoryMode()) {
+                if (reg(POLLING)!=0 && kind(target)==ID) { ivNote(-7,s,reg(LAST_EXPR),target); }
+                else { ivNote(0,target,reg(LAST_EXPR),target); }
+            }
             if (interpreting()) {
                 // Hold a checked destination across all RHS evaluation.
                 if (kind(target) != ID) { vmPlace(target,0); }
@@ -14298,6 +14301,7 @@ void ivRecord(i32 t,i32 end,i32 op,i32 predicate,i32 related,i32 exitEnd) {
             if (ivLiteral(predicate)==0 || op==IV_EMPTY) { verdict=IV_FAILED; }
             if (verdict==IV_OPEN && (ivLiteral(predicate)==1 || op==IV_PROVE ||
                 ((op==IV_PRE || op==IV_POST || op==IV_CHECK) && ivCan(predicate,0)) || (op==IV_ADD && ivAddBound(predicate)) ||
+                (op==IV_TIMER && ivTerm(ivTerm(predicate,2),0)==IV_HIGH) ||
                 (iv(IV_THEOREM)!=0 && (op==IV_ADD || op==IV_NZ || op==IV_POST)))) { verdict=IV_PROVED; }
             if (summary && ivFn(f,10)==0) { verdict=IV_PROVED; }
         }
@@ -14440,6 +14444,12 @@ i32 ivCall(i32 t,i32 depth) {
         ivSet(IV_OWNER,caller);
         ivSet(IV_THEOREM,prior);
     }
+    if (handle(valueType(t)) && fresh && known) {
+        // Bind completion to this particular creation in this context.
+        // Its normal continuation retains the checked creation guards.
+        set(VM_MID,t,iv(IV_CONTEXT));
+        return 0;
+    }
     ivSet(IV_CHAIN,saved);
     if (!known) { return 0; }
     // At the one-body specialization limit, evaluate only a recognized
@@ -14486,6 +14496,62 @@ void ivExit(i32 t,i32 end,i32 value,i32 how,i32 depth) {
         q=io_get(RIGHT,q);
     }
     ivSet(IV_OUT,saved);
+}
+
+// A negative local term is a handle's creation token. Spawn transfers
+// that identity. The callee's current bindings are not a snapshot, so
+// bind the original actual terms again only at successful completion.
+i32 ivCreation(i32 a) {
+    if (kind(a)==SPAWN) { a=io_get(LEFT,a); }
+    if (kind(a)==40) { return a; }
+    if (kind(a)==ID && io_get(VM_MID,io_get(LEFT,a))<0) {
+        return -io_get(VM_MID,io_get(LEFT,a));
+    }
+    return 0;
+}
+
+bool ivCompletionExpr(i32 t,i32 depth) {
+    if (t==0 || depth>48) { return false; }
+    ivTick();
+    i32 k=kind(t);
+    if (k==ID || k==INT || k==TRUE || k==FALSE || k==RESULT) {
+        return integerWidth(valueType(t))!=0 || valueType(t)==BOOL;
+    }
+    if (k!=43 && k!=45 && k!=EQ && k!=NE && k!=LE && k!=GE && k!=60 && k!=62) { return false; }
+    return ivCompletionExpr(io_get(LEFT,t),depth+1) && ivCompletionExpr(io_get(RIGHT,t),depth+1);
+}
+
+void ivComplete(i32 t,i32 creation,i32 value,i32 depth) {
+    i32 caller=iv(IV_CONTEXT);
+    if (creation==0 || io_get(VM_MID,creation)!=caller ||
+        iv(IV_OWNER)!=caller || !directName(io_get(LEFT,creation))) { return; }
+    i32 s= -valueType(io_get(LEFT,creation));
+    i32 child=io_get(VM_OP,s);
+    if (child==0 || caller==child || !asyncDecl(s)) { return; }
+    i32 arg=io_get(RIGHT,creation);
+    i32 p=firstType(s);
+    while (arg!=0) {
+        ivTick();
+        i32 ref=io_get(VM_LOW,arg);
+        if (ref!=0 && ivTerm(ref,3)!=caller) { return; }
+        set(VM_MID,typeEnd(p)+1,ref);
+        p=nextType(p);
+        arg=io_get(NEXT,arg);
+    }
+    i32 q=io_get(ARITY,s-1);
+    i32 before=iv(IV_OUT);
+    ivSet(IV_OUT,value);
+    while (q!=0) {
+        ivTick();
+        if (kind(q)==ENSURES && ivCompletionExpr(io_get(LEFT,q),0)) {
+            ivSet(IV_OWNER,child);
+            i32 test=ivExpr(io_get(LEFT,q),depth+1);
+            ivSet(IV_OWNER,caller);
+            ivLearn(IV_ENSURES,test,t,q,true);
+        }
+        q=io_get(RIGHT,q);
+    }
+    ivSet(IV_OUT,before);
 }
 
 // Traverse only typed operand edges. A node outside the formula
@@ -14550,14 +14616,19 @@ i32 ivExpr(i32 t,i32 depth) {
         if (op==WAIT) {
             // A directly created handle retains its statically checked
             // target. Other awaits still need an explicit obligation.
-            if (kind(a)==40 || (kind(a)==ID && io_get(VM_MID,io_get(LEFT,a))== -1)) {
-                i32 selected=ivSelect(t,IV_WAIT,t);
-            } else { ivGuard(t,IV_WAIT,0); }
-            if (integerWidth(ty)!=0 || ty==BOOL) { return ivNew(IV_VAR,-2,t,ty,t); }
+            i32 creation=ivCreation(a);
+            if (creation!=0) { i32 selected=ivSelect(t,IV_WAIT,t); }
+            else { ivGuard(t,IV_WAIT,0); }
+            if (integerWidth(ty)!=0 || ty==BOOL) {
+                i32 completed=ivNew(IV_VAR,-2,t,ty,t);
+                ivComplete(t,creation,completed,depth);
+                return completed;
+            }
         }
         if (op==PAUSE && a!=0) {
             i32 clock=ivNew(IV_VAR,-1,t,U64,t);
-            i32 limit=ivOp(45,ivNew(IV_HIGH,0,0,U64,0),ignored);
+            i32 limit=ivNew(IV_HIGH,0,0,U64,0);
+            if (ivLiteral(ignored)!=0) { limit=ivOp(45,limit,ignored); }
             ivGuard(t,IV_TIMER,ivOp(LE,clock,limit));
         }
         if (op==ALLOC || op==SCOPED) { ivGuard(t,IV_ALLOC,0); }
@@ -14674,6 +14745,47 @@ void ivBackedge(i32 first,i32 variantSite) {
     ivSet(IV_CHAIN,saved);
 }
 
+// Checked equalities can fix immutable poll inputs. Keep each original
+// assumption in the graph. Validate this whole group before substitution
+// and decline repeated bindings, aliases and mutable parameters.
+void ivPollInputs(i32 head) {
+    i32 q=head;
+    while (q!=0) {
+        ivTick();
+        if (kind(q)==REQUIRES) {
+            i32 test=io_get(LEFT,q);
+            if (kind(test)!=EQ) { return; }
+            i32 a=io_get(LEFT,test);
+            i32 b=io_get(RIGHT,test);
+            if (kind(a)!=ID || kind(b)!=INT || integerWidth(valueType(a))==0) { return; }
+            i32 binding=io_get(LEFT,a);
+            if (io_get(SYMBOL,binding)!=ID || io_get(ARITY,binding)<=0 ||
+                io_get(VM_LOW,binding)!=0) { return; }
+            i32 ref=io_get(VM_MID,binding);
+            if (ref<=0 || ivTerm(ref,0)!=IV_VAR || ivTerm(ref,3)!=iv(IV_CONTEXT) ||
+                ivTerm(ref,5)!=binding) { return; }
+            i32 earlier=head;
+            while (earlier!=q) {
+                ivTick();
+                if (kind(earlier)==REQUIRES &&
+                    certParameter(io_get(LEFT,io_get(LEFT,earlier)),binding)) { return; }
+                earlier=io_get(RIGHT,earlier);
+            }
+        }
+        q=io_get(RIGHT,q);
+    }
+    q=head;
+    while (q!=0) {
+        ivTick();
+        if (kind(q)==REQUIRES) {
+            i32 test=io_get(LEFT,q);
+            i32 n=ivExpr(io_get(RIGHT,test),0);
+            if (n!=0) { set(VM_MID,io_get(LEFT,io_get(LEFT,test)),n); }
+        }
+        q=io_get(RIGHT,q);
+    }
+}
+
 void ivAnalyze(i32 f) {
     ivSet(IV_CONTEXT,f);
     ivSet(IV_OWNER,f);
@@ -14707,6 +14819,8 @@ void ivAnalyze(i32 f) {
         }
         q=io_get(RIGHT,q);
     }
+    if (asyncDecl(s) && ivFn(f,11)==0) { ivPollInputs(io_get(ARITY,s-1)); }
+    bool linear=asyncDecl(s) && io_get(VM_LOW,s+1)!=0;
     i32 i=ivFn(f,2);
     while (i<=ivFn(f,3)) {
         i32 op=ivEvent(i,0);
@@ -14767,8 +14881,10 @@ void ivAnalyze(i32 f) {
         }
         if (op==RETURN) { ivExit(t,end,value,5,0); }
         if (op==125) { ivExit(t,end,0,7,0); }
-        if (op== -4 && io_get(VM_LOW,t)==0) {
-            if (handle(bindingType(t)) && (kind(root)==40 || kind(root)==SPAWN)) { value= -1; }
+        if ((op== -4 && io_get(VM_LOW,t)==0) ||
+            (linear && (op== -4 || op== -7) && io_get(ARITY,t)==0 &&
+             (integerWidth(bindingType(t))!=0 || bindingType(t)==BOOL))) {
+            if (handle(bindingType(t)) && (kind(root)==40 || kind(root)==SPAWN)) { value= -ivCreation(root); }
             set(VM_MID,t,value);
         }
     }
@@ -15147,7 +15263,12 @@ void ivReportFact(i32 i) {
     if (basis!=0) {
         /* ,"basis": */ irText(4198990166812561708);
         if (role==IV_REQUIRES || role==IV_ENSURES) {
-            m=ivFn(io_get(VM_OP,-valueType(io_get(LEFT,source))),1);
+            i32 target=valueType(io_get(LEFT,source));
+            if (kind(source)==WAIT) {
+                if (joinHandle(target)) { target=JOIN_BASE-target; }
+                else { target=TASK_BASE-target; }
+            }
+            m=ivFn(io_get(VM_OP,-target),1);
         }
         ivSource(m,basis,basis);
     }
@@ -15490,6 +15611,9 @@ void pollBody(i32 s, i32 k, i32 outer) {
     if (returns == 0 && reg(OWNED) != 0) { fail(500, start(s), finish(at() - 1)); }
     if (inventoryMode()) {
         if (returns==0) { ivNote(125,at()-1,0,at()-1); }
+        // Reconstruct writes only for a whole straight-line, alias-free
+        // proof body. Parameter postconditions always use entry values.
+        if (reg(WRITES)>=0 && reg(POINTERS)==0) { set(VM_LOW,s+1,1); }
         ivClose(s,0);
     }
     if (k != VOID && returns == 0) { fail(400, start(io_get(ARITY, s + 1)), finish(at() - 1)); }

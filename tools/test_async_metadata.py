@@ -56,10 +56,27 @@ async i32 sum(i32 x,i32 y) #requires(x==40) #requires(y==2) #ensures(result==x+y
 }
 """
 
+CANCELLED = """module testing;
+async i32 f(i32 n) #ensures(result==n) {
+    await yield_now(); return n;
+}
+async i32 answer() {
+    auto t=f(42);
+    scope {
+        auto child=spawn t;
+        request_cancel(child);
+        i32 y=await child;
+        #prove(y==42);
+        return y;
+    }
+}
+"""
+
 PROOF_CASES = [
     (PROGRAM, 42),
     (PRIVATE+"async i32 answer(){return await f(42);}", 42),
     (FORWARD, 42),
+    (CANCELLED, 42),
     (PROGRAM.replace("return x+1;", "x=x+1; return x;"), 42),
     # The worker violates the postcondition. No value reaches the caller.
     (PROGRAM.replace("return x+1;", "return x;"), "T0005"),
