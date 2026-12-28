@@ -1250,6 +1250,11 @@ The same task entry syntax works with `--eval-project` and
 including the root, cold constructors and unjoined results.
 Suspended frames and pending results share the value heap described
 below. Exhausting either the task table or heap traps with `T0007`.
+A full table reports the complete async declaration span. This
+table is specific to the interpreter. A chain of 4,097 simultaneous
+tasks can finish under the bootstrap's managed storage budget even
+when the interpreter rejects its final constructor. Native allocation
+depends on the available [mapping space](seed-async.md#execution-and-limits).
 The [checker limits](seed-async.md) on live owners, loans, captured
 arguments and suspension state also apply. Each dispatched job starts
 with zero synchronous calls active and shares the run's instruction

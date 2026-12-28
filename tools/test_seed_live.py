@@ -353,6 +353,7 @@ i32 sync(){return 7;}
                        "async i32 ok(){return 42;}")
         rows = batch([src], "start recursion\ndrain\nstart ok\ndrain\nquit\n")
         assert rows[2]["trap"] == "T0007" and rows[2]["task"] == 4096 and not rows[2]["pending"]
+        assert (rows[2]["start"], rows[2]["end"]) == (15, 63)
         assert rows[4]["task"] == 1 and rows[4]["value"] == 42
 
         # Project calls use root handles and report dependency-local spans.

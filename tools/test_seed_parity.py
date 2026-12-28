@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import subprocess
 import tempfile
 
@@ -121,18 +122,80 @@ def compare_vm(zero, stream, source, data, origin, digest):
     return "matchedTrap", reference
 
 
-def compare_native(cli, opt, source, origin, reference):
+def compare_tasks(zero, stream, cli, opt, source, data, origin, digest, native, tasks):
+    """Exercise zero-argument task entries on an empty input script."""
+    def invoke(*args, stdin=b""):
+        return subprocess.run(args, input=stdin, env={"PATH": "", "LC_ALL": "C"},
+                              capture_output=True, timeout=30)
+
+    names = re.findall(rb"\basync\s+[iu]32\s+(\w+)\s*\(\s*\)", data)
+    for token in dict.fromkeys(names):
+        name = token.decode()
+        case = f"{origin} ({name})"
+        flags = ["--async", name]
+        emitted = invoke(stream, *flags, "--print-result", stdin=data)
+        if not emitted.returncode:
+            assert not emitted.stderr and b"@task_switch" in emitted.stdout, case
+            verified = invoke(opt, "-passes=verify", "-disable-output", "-", stdin=emitted.stdout)
+            assert not verified.returncode and not verified.stderr, (case, verified.stderr[:300])
+            tasks["verified"] += 1
+            # Both entries deliberately run forever. Verify their IR,
+            # never run them in an engine without a step budget.
+            if (digest == "f88ca8642828ab593677741e1c1ee0f7c33003adcd3ed3a3d4c84bc39947e249"
+                    and name in {"forever", "spin"}):
+                tasks["unboundedLoopExcluded"] += 1
+                continue
+
+        ref = invoke(zero, "run", source, *flags, "--print-result")
+        vm = invoke(stream, "--eval", name, stdin=data)
+        if emitted.returncode:
+            assert ref.returncode == 1 and not ref.stdout and (
+                b"E0600 C imports require build --c-imports" in ref.stderr), (case, ref.stderr[:160])
+            assert emitted.returncode == vm.returncode == 1 and not emitted.stdout and not vm.stdout
+            assert re.fullmatch(rb"E0700 at \[\d+,\d+\)\n", emitted.stderr) and (
+                vm.stderr == emitted.stderr), (case, emitted.stderr, vm.stderr)
+            tasks["explicitAdapter"] += 1
+            continue
+        expected = ref.returncode, ref.stdout, ref.stderr
+        assert expected == (vm.returncode, vm.stdout, vm.stderr), (case, expected, vm)
+        if ref.returncode == 0:
+            assert not ref.stderr and re.fullmatch(rb"-?\d+\n", ref.stdout), (case, expected)
+            tasks["matchedResult"] += 1
+        else:
+            assert ref.returncode == 101 and not ref.stdout and re.fullmatch(
+                rb"T[0-9]{4} at \[\d+,\d+\)\n", ref.stderr), (case, expected)
+            tasks["matchedTrap"] += 1
+        if native:
+            # This exact entry allocates child tasks until allocation
+            # fails. Bound the fresh executable's private stack mappings.
+            recursive = (digest == "f44cc7f32eb27672f324310cb635801765c70a60135f7aef0952960b3a8c11d1"
+                         and name == "recursion")
+            if recursive:
+                assert expected == (101, b"", b"T0007 at [15,63)\n"), (case, expected)
+            outcome = compare_native(cli, opt, source, case, expected, flags, recursive)
+            tasks["native" + outcome.removeprefix("matched")] += 1
+
+
+def bound_task_mappings():
+    cap = 256 * 1024 * 1024
+    soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    if soft == resource.RLIM_INFINITY or soft > cap:
+        resource.setrlimit(resource.RLIMIT_AS, (cap, hard))
+
+
+def compare_native(cli, opt, source, origin, reference, flags=(), bound=False):
     """Build via the shipped optimizer and linker path. Run without a host."""
     if reference is None:
         # Only the digest-pinned infinite loop in compare_vm lacks an oracle.
         return "unboundedLoopExcluded"
     exe = source.parent / "probe"
     assert not exe.exists()
-    compiled = subprocess.run([cli, "build", source, "--print-result", "--opt", "2", "-o", exe],
+    compiled = subprocess.run([cli, "build", source, *flags, "--print-result", "--opt", "2", "-o", exe],
                               input=b"", env=dict(os.environ, C100_OPT=str(opt), LC_ALL="C"),
                               capture_output=True, timeout=30)
     assert compiled.returncode == 0 and exe.is_file(), (origin, compiled.stderr[:500])
-    native = subprocess.run([exe], input=b"", env={"PATH": "", "LC_ALL": "C"},
+    native = subprocess.run([exe], input=b"", preexec_fn=bound_task_mappings if bound else None,
+                            env={"PATH": "", "LC_ALL": "C"},
                             capture_output=True, timeout=30)
     exe.unlink()
     observed = native.returncode, native.stdout, native.stderr
@@ -141,6 +204,7 @@ def compare_native(cli, opt, source, origin, reference):
 
 
 def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
+    tasks = Counter()
     optimized = Counter()
     execution = Counter()
     emission = Counter()
@@ -165,6 +229,8 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
                 execution[outcome] += 1
                 if native:
                     optimized[compare_native(cli, opt, source, origin, reference)] += 1
+        if vm and got is None and expected is None:
+            compare_tasks(zero, stream, cli, opt, source, data, origin, digest.hex(), native, tasks)
         if got == expected:
             counts["rejected" if got else "accepted"] += 1
             continue
@@ -188,6 +254,12 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     if vm:
         assert sum(execution.values()) == emission["verified"]
         report["vm"] = execution
+        report["async"] = tasks
+        assert tasks["verified"] == tasks["matchedResult"] + tasks["matchedTrap"] + tasks["unboundedLoopExcluded"]
+        if native:
+            assert tasks["nativeResult"] == tasks["matchedResult"]
+            assert tasks["nativeTrap"] == tasks["matchedTrap"]
+        print("Async entry outcomes", json.dumps(tasks, sort_keys=True))
         print("Interpreter outcomes", json.dumps(execution, sort_keys=True))
     if native:
         assert sum(optimized.values()) == emission["verified"]
@@ -207,7 +279,7 @@ if __name__ == "__main__":
     parser.add_argument("--baseline", type=Path, help="fail on new or changed differences")
     parser.add_argument("--require-parity", action="store_true", help="fail on any difference")
     parser.add_argument("--compare-vm", action="store_true",
-                        help="run verified, adapter-free main functions in both interpreters")
+                        help="compare adapter-free main and async entries in both interpreters")
     parser.add_argument("--compare-native", action="store_true",
                         help="build through the installed CLI at O2 and compare with stage zero")
     args = parser.parse_args()
@@ -238,6 +310,11 @@ if __name__ == "__main__":
             if not args.compare_vm or any(report["vm"][key] < previous["vm"][key]
                                           for key in ("matchedResult", "matchedTrap")):
                 raise SystemExit("Missing or reduced interpreter comparison coverage")
+        if "async" in previous:
+            if not args.compare_vm or any(report["async"][key] < previous["async"].get(key, 0)
+                                          for key in ("verified", "matchedResult", "matchedTrap",
+                                                      "nativeResult", "nativeTrap")):
+                raise SystemExit("Missing or reduced async comparison coverage")
         if "nativeO2" in previous:
             if not args.compare_native or any(report["nativeO2"][key] < previous["nativeO2"][key]
                                               for key in ("matchedResult", "matchedTrap")):

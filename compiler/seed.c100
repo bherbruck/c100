@@ -12539,7 +12539,12 @@ i32 vmCreate(i32 base, i32 sp, i32 pc, i32 t) {
     if (job != 0) { jobSet(JOB_FREE,jobGet(job)); }
     else {
         i32 fresh = jobGet(JOB_FRESH);
-        if (fresh >= 4096) { reject(-7,t); }
+        // The task table fills at construction. Use the declaration
+        // span, as in irTaskBody. The trace slot may replace VM_ARG,
+        // but VM_SITE still holds the constructor's name token.
+        if (fresh >= 4096) {
+            fail(-7,start(io_get(ARITY,t+1)),finish(io_get(VALUE,t+1)));
+        }
         job = JOB_TABLE+fresh*JOB_STRIDE;
         jobSet(JOB_FRESH,fresh+1);
     }

@@ -672,9 +672,11 @@ def asynchronous(folder, exe):
     chain = ("module chain;async i32 recur(i32 n){if(n==0){return 42;}return await recur(n-1);}"
              "async i32 run(){return await recur(4094);}")
     assert command([exe, "--eval", "run"], chain.encode()) == b"42\n"
-    start = chain.index("recur")
-    expected = f"T0007 at [{start},{start+5})\n".encode()
-    assert command([exe, "--eval", "run"], chain.replace("4094", "4095").encode(), 101) == expected
+    overflow = chain.replace("4094", "4095")
+    start = overflow.index("async")
+    end = overflow.index("async i32 run")
+    expected = f"T0007 at [{start},{end})\n".encode()
+    assert command([exe, "--eval", "run"], overflow.encode(), 101) == expected
     return count
 
 

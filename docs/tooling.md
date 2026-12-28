@@ -24,7 +24,7 @@ The default switch requires the remaining language, diagnostics, proof,
 runtime, tooling and packaging checks in [issue 6](https://github.com/bherbruck/c100/issues/6).
 The [independent literal comparison](../tools/test_seed_parity.py)
 measures acceptance and first errors. The optional execution checks run
-the accepted synchronous subset through both interpreters and an
+synchronous and async entries through both interpreters and an
 optimized standalone build.
 Its totals change as the validation suite grows. A matching count alone
 cannot establish equivalent traps, resource bounds or code generation.
@@ -57,8 +57,8 @@ bootstrap driver reports E0600 and the raw emitter reports E0700 for those
 cases. Neither may publish partial output. CI enforces the recorded minimum
 number of verified programs and fails on any new emission refusal outside
 that adapter boundary. This is a narrow sample of literal entry points.
-It omits aliases, asynchronous entries and other signatures. The separate
-execution suites compare results and trap spans.
+It omits aliases and other signatures. Async entries have a separate
+comparison below.
 
 With `--compare-vm`, the job runs each verified main in the direct
 interpreter. It compares the full signed decimal result or the trap
@@ -75,7 +75,23 @@ standard output and standard error byte for byte, including full-width
 results and trap spans. The baseline records separate minimum counts
 for successful results and traps.
 
-Two inputs have explicit resource expectations tied to their exact
+The same interpreter comparison also selects each distinct name
+matching a literal zero-argument `async i32` or `async u32` declaration
+in an accepted module. It runs the entry with an empty input script
+and verifies the standalone LLVM IR. The native comparison requires the
+same result or trap as stage zero. Counts in `async` are per entry.
+The two intentionally endless entries in one digest-pinned module
+receive IR verification only. An entry calling foreign code requires
+an explicit adapter and must fail cleanly without one.
+
+The recursive task in the [live tests](../tools/test_seed_live.py)
+creates children until the engine runs out of storage. Its native test
+sets a 256 MiB address space ceiling to bound stack reservations. All
+three engines must report T0007 at the full declaration. They can reach
+the limit at different task counts. The [interpreter test](../tools/test_seed_interpret.py)
+separately checks the 4,096-task boundary.
+
+Two synchronous inputs have explicit resource expectations tied to their exact
 source digests. An intentionally endless loop runs only in the direct
 VM, where it must hit the instruction limit at the loop condition.
 Ordinary stage-zero runs have no instruction limit. The million-iteration
