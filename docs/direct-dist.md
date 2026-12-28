@@ -2,7 +2,7 @@
 
 The direct package includes a statically linked C100 compiler, a C100
 command planner, their sources, standard library sources, the C100
-archive writer, shell adapters and two examples. Install LLVM llc and
+archive writer, shell adapters, and three examples. Install LLVM llc and
 GNU ld to build executables. The compiler and planner themselves do
 not need dynamic libraries.
 
@@ -222,6 +222,13 @@ Use one optional flag after the file with `emit-llvm`. Choose
 for the freestanding ABI, or `--c-imports` for a hosted object with
 foreign calls. Use `bin/c100 c-header FILE` for the adapter declarations.
 The two import commands accept a single source or a local module stream.
+
+## Own a loopback connection
+
+Use `--linux-loopback` to build or run a program with the narrow Linux
+socket and file interface. The [loopback walkthrough](seed-platform.md)
+also shows how to lock this project and grant a read-only file.
+No foreign adapter or C compiler is needed.
 
 ## Evaluate a function
 

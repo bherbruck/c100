@@ -26,7 +26,7 @@ if [ "$check" = 1 ] && [ ! -f "$out" ]; then fail "missing $out"; fi
 work=$(mktemp -d build/.ir-dist.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 trap 'exit 2' HUP INT TERM
-mkdir "$work/bin" "$work/compiler" "$work/docs" "$work/examples" "$work/std" "$work/tools"
+mkdir "$work/bin" "$work/compiler" "$work/docs" "$work/examples" "$work/examples/network" "$work/std" "$work/tools"
 
 # Never collect paths from the environment or include an unknown source.
 # Require the entire direct library to match this explicit, ordered set.
@@ -59,11 +59,13 @@ for file in $stdlib; do
     shift
 done
 [ "$#" -eq 0 ] || fail "unexpected standard source"
-sources='compiler/seed.c100 docs/direct-dist.md examples/midpoint.c100 examples/modules.c100'
+sources='compiler/seed.c100 docs/direct-dist.md docs/seed-platform.md examples/midpoint.c100 examples/modules.c100'
 tools='tools/direct.c100 tools/package-ir.sh tools/package.c100'
 pin=examples/modules.lock
-files="$sources $pin $stdlib $tools"
-for file in $sources $stdlib $tools; do
+network='examples/network/frames.c100 examples/network/loopback.c100 examples/network/transport.c100'
+[ -d examples ] && [ ! -L examples ] || fail "invalid examples directory"
+files="$sources $pin $network $stdlib $tools"
+for file in $sources $network $stdlib $tools; do
     [ ! -L "${file%/*}" ] && [ ! -L "$file" ] && [ -f "$file" ] || fail "invalid input $file"
     cp -P "$file" "$work/$file"
     [ ! -L "$work/$file" ] && [ -f "$work/$file" ] || fail "invalid copy $file"

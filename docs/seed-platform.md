@@ -8,6 +8,26 @@ and both endpoints are C100. The compiler emits internal LLVM routines
 for the Linux system calls. The executable needs neither a C frontend nor
 a C runtime, external adapter or daemon.
 
+## Use the direct installation
+
+From the extracted package, run
+
+```sh
+mkdir -p build
+src=examples/network/loopback.c100
+bin/c100 lock "$src" --linux-loopback -o build/loop.lock
+bin/c100 build "$src" --linux-loopback --locked build/loop.lock --opt 2 -o build/ping
+build/ping
+printf '\004ping' > build/request.bin
+bin/c100 run "$src" --linux-loopback --locked build/loop.lock --input-file build/request.bin
+```
+
+The planner rejects combinations with async tasks, exports or result
+printing. Only the application receives the path. Use `--root DIR` to
+override the import directory. The raw project flags are
+`--linux-loopback-project`, `--linux-loopback-project-locked` and
+`--linux-loopback-lock`. They use the [project descriptors](direct-dist.md#project-input).
+
 ## Run from the checkout
 
 Use the stream binary from the [direct distribution](direct-dist.md).

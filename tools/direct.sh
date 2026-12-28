@@ -9,6 +9,7 @@ fail() {
 }
 usage() {
     printf '%s\n' \
+        'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH)' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
         'c100 interpret FILE [--root DIR] [--locked PIN]' \
@@ -55,7 +56,14 @@ esac
 # belongs to compilation and which belongs only to program execution.
 task=
 runtime_arg=
+grant=
 case $actions in
+    '37 '*)
+        read -r prefix inputarg actions <<EOF
+$actions
+EOF
+        pick "$inputarg" "$@"
+        grant=$selected ;;
     '23 '*)
         read -r prefix entryarg inputmode inputarg actions <<EOF
 $actions
@@ -217,7 +225,8 @@ perform() {
                 [ -s "$work/product" ] && [ ! -L "$work/product" ] || fail 'invalid product'
                 mv -T -- "$work/product" "$out" || fail 'publication failed' ;;
             12)
-                if [ -n "$runtime_arg" ]; then "$work/product" "$runtime_arg"
+                if [ -n "$grant" ]; then "$work/product" --input-file "$grant"
+                elif [ -n "$runtime_arg" ]; then "$work/product" "$runtime_arg"
                 else "$work/product"; fi ;;
             14)
                 "$work/product" > "$work/result" || {
@@ -264,6 +273,9 @@ perform() {
             30) "$bin/c100-ir" --transform-aarch64 < "$source" ;;
             31) "$bin/c100-ir" --c-api < "$source" ;;
             32) "$bin/c100-ir" --print-result < "$source" ;;
+            34) scratch; compile --linux-loopback-project > "$work/module.ll" ;;
+            35) scratch; compile --linux-loopback-project-locked > "$work/module.ll" ;;
+            36) scratch; compile --linux-loopback-lock > "$work/product" ;;
             *) fail 'unknown command action' ;;
         esac
     done

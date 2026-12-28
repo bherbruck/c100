@@ -422,3 +422,4 @@ jobs:
           python3 tools/test_seed_transform_native.py --stream "$direct" --zero build/c100
           python3 tools/test_network_programs.py --tls --stream "$direct" build/c100
           python3 tools/test_seed_import_native.py --stream "$direct" --zero build/c100
+          python3 tools/test_seed_platform.py --stream "$direct" --zero build/c100 --trace

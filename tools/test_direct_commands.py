@@ -451,6 +451,38 @@ int main(void) {
     print("Standalone ABI 1 passed C calls, traps, ELF checks, warnings, refusal and publication races")
 
 
+def loopback_commands(folder):
+    cli = folder / "bin/c100"
+    env = dict(os.environ, TMPDIR=str(folder), C100_CLANG="/missing/clang", CC="/missing/cc")
+    base = BUILD.parent/"examples/network"
+    source = base/"loopback.c100"
+    lock = folder/"owner lock"
+    app = folder/"ping"
+    data = folder/"input $name"
+    data.write_bytes(b"\x04ping")
+
+    def run(action, *args, status=0):
+        p = subprocess.run([cli,action,source,"--linux-loopback",*args], cwd=folder,
+                           env=env, capture_output=True, timeout=15)
+        assert p.returncode == status and not p.stdout, (args,p.returncode,p.stderr[:300])
+        return p.stderr
+
+    run("lock","--root",base,"-o",lock)
+    run("build","--locked",lock,"-o",app)
+    old = app.read_bytes()
+    subprocess.run([app],check=True,timeout=10)
+    run("run","--locked",lock,"--root",base,"--input-file",data,"--opt","2")
+    data.write_bytes(b"")
+    run("run","--input-file",data,status=1)
+    for flags in (["--input-file",data], ["--input-tcp"], ["--stdin"], ["--print-result"],
+                  ["--c-api"], ["--async","main"], ["--linux-loopback"]):
+        run("build","-o",app,*flags,status=2)
+    lock.write_bytes(lock.read_bytes()+b"x")
+    assert run("build","--locked",lock,"-o",app,status=1).startswith(b"E0304 ")
+    assert app.read_bytes() == old
+    print("Standalone loopback passed locked builds, file grants, refusal and rollback")
+
+
 def stream_commands(folder):
     # Neither the CLI nor streams may discover tools from the surrounding host.
     env = dict(PATH="", C100_LLC="/missing", C100_LD="/missing", C100_OPT="/missing")
@@ -527,6 +559,7 @@ if __name__ == "__main__":
                 path.write_bytes(archive.extractfile(entry).read())
                 path.chmod(0o700)
         stream_commands(folder)
+        loopback_commands(folder)
         verify(folder / "bin/c100-plan")
         task_plans(folder / "bin/c100-plan")
         exercise_tasks(folder)

@@ -328,6 +328,7 @@
 - docs/seed-native.md
 - docs/seed-ownership.md
 - docs/seed-parallel-map.md
+- docs/seed-platform.md
 - docs/seed-remainders.md
 - docs/seed-transform.md
 - docs/seed-ws.md
@@ -380,10 +381,12 @@
 - examples/network/deadlines.c100
 - examples/network/frames.c100
 - examples/network/loopback.c
+- examples/network/loopback.c100
 - examples/network/program.c100
 - examples/network/reply.c100
 - examples/network/script.c
 - examples/network/scripted.c100
+- examples/network/transport.c100
 - examples/numerical/accuracy.c100
 - examples/numerical/increment_delta.c100
 - examples/numerical/multiply_add.c100
@@ -718,6 +721,7 @@
 - tools/test_seed_ownership_native.py
 - tools/test_seed_parallel_map.py
 - tools/test_seed_parallel_native.py
+- tools/test_seed_platform.py
 - tools/test_seed_projected_loans.py
 - tools/test_seed_projected_proofs.py
 - tools/test_seed_projected_views.py

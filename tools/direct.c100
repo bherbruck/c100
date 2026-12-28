@@ -36,6 +36,7 @@ const i32 IMPORTS = 21;
 const i32 TRANSFORM = 22;
 const i32 TRANSFORM_ARM = 23;
 const i32 EVAL = 24;
+const i32 LOOPBACK = 25;
 
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
@@ -55,6 +56,10 @@ i32 keyword(i32 start, i32 end) {
     i32 b = triple(start+3,end);
     i32 c = triple(start+6,end);
     i32 size = end-start;
+    // --linux-loopback
+    if (size == 16 && a == 45045108 && b == 105110117 && c == 120045108 &&
+        triple(start+9,end) == 111111112 && triple(start+12,end) == 98097099 &&
+        triple(start+15,end) == 107000000) { return LOOPBACK; }
     // eval
     if (size == 4 && a == 101118097 && b == 108000000) { return EVAL; }
     // interpret
@@ -150,6 +155,10 @@ const i32 LLVM_TRANSFORM_ARM = 30;
 const i32 LLVM_EXPORTS = 31;
 const i32 LLVM_PRINT = 32;
 const i32 VM_EVAL = 33;
+const i32 NET_COMPILE = 34;
+const i32 NET_PINNED = 35;
+const i32 NET_LOCK = 36;
+const i32 NET_GRANT = 37;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -499,6 +508,7 @@ i32 main() {
     i32 output = 0;
     bool print = false;
     bool api = false;
+    bool local = false;
     i32 task = 0;
     i32 input = 0;
     i32 argument = 0;
@@ -510,6 +520,10 @@ i32 main() {
         if (end < 0) { return 2; }
         index = index+1;
         i32 key = keyword(start,end);
+        if (key == LOOPBACK && !local && (native || command == LOCK)) {
+            local = true;
+            continue;
+        }
         if (key == C_API && command == BUILD && !api) {
             api = true;
             continue;
@@ -559,7 +573,9 @@ i32 main() {
         } else { return 2; }
     }
     if (io_read(end+2) != -1 || (publish && output == 0)) { return 2; }
-    if ((input != 0 && task == 0) || (print && input >= STDIN) || (api && task != 0)) { return 2; }
+    if (local && (task != 0 || api || print ||
+        (input != 0 && (command != RUN || input != FILE_INPUT)))) { return 2; }
+    if ((input != 0 && task == 0 && !local) || (print && input >= STDIN) || (api && task != 0)) { return 2; }
 
     send(index);
     send(root);
@@ -581,7 +597,7 @@ i32 main() {
         return io_finish();
     }
     if (command == LOCK) {
-        send(WRITE_PIN);
+        if (local) { send(NET_LOCK); } else { send(WRITE_PIN); }
         send(PUBLISH);
         return io_finish();
     }
@@ -591,10 +607,15 @@ i32 main() {
         send(input);
         send(argument);
     }
-    if (pin != 0) {
-        if (print) { send(TRANSLATE_PIN_PRINT); } else { send(TRANSLATE_PIN); }
+    if (local) {
+        if (input == FILE_INPUT) { send(NET_GRANT); send(argument); }
+        if (pin != 0) { send(NET_PINNED); } else { send(NET_COMPILE); }
     } else {
-        if (print) { send(TRANSLATE_PRINT); } else { send(TRANSLATE); }
+        if (pin != 0) {
+            if (print) { send(TRANSLATE_PIN_PRINT); } else { send(TRANSLATE_PIN); }
+        } else {
+            if (print) { send(TRANSLATE_PRINT); } else { send(TRANSLATE); }
+        }
     }
     if (opt == 2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
     send(LINK);
