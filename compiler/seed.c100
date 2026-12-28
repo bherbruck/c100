@@ -24749,13 +24749,29 @@ i32 bindingApiCaps(i32 s) {
     return count;
 }
 
+// The declaration and signature belong to the original template. Each
+// concrete function retains its own first call, checked parameter types,
+// contracts, effects and proof status. The command knows root bytes only.
+// Keep the standard file marker between fields for MCP path expansion.
+void bindingApiUse(i32 item,i32 s) {
+    i32 firstSite=io_get(VM_HIGH,item);
+    if (firstSite<=0 || io_get(VM_HIGH,firstSite)!=s || io_get(VM_MID,firstSite)>=io_get(VM_SIZE,firstSite)) { reject(700,s); }
+    /* ,"firstUse":{"start": */ irText3(8334988215991243052,8269685999956562277,954740); irNum(io_get(VM_MID,firstSite));
+    /* ,"file":null,"end": */ irText3(7959139474598367532,2506740457302341237,58); irNum(io_get(VM_SIZE,firstSite)); irByte(125);
+}
+
 void bindingApiRow(i32 s,u64 revision) {
-    /* {"schema":1,"id":" */ irText2(2505047228301496699,2482762292400953530); docQualified(s);
+    i32 originName=s;
+    i32 item= -io_get(VM_OP,s);
+    if (item>0) { originName=io_get(SYMBOL,item); }
+    /* {"schema":1,"id":" */ irText2(2505047228301496699,2482762292400953530); docQualified(originName);
     /* ","revision": */ irText2(7631252495310296610,122206063); writeRevision(revision);
-    /* ,"public": */ irText2(2506155774967550252,58); ivBool(io_get(PUBLIC,s)==1);
-    /* ,"start": */ irText(4198994869305004332); irNum(io_get(VM_LOW,s));
-    /* ,"end": */ irText(256282004640044); irNum(io_get(VM_HIGH,s));
-    bindingSignature(s); irByte(34); irByte(44);
+    /* ,"public": */ irText2(2506155774967550252,58); ivBool(io_get(PUBLIC,originName)==1);
+    /* ,"start": */ irText(4198994869305004332); irNum(io_get(VM_LOW,originName));
+    /* ,"end": */ irText(256282004640044); irNum(io_get(VM_HIGH,originName));
+    bindingSignature(originName); irByte(34);
+    if (item>0) { bindingApiUse(item,s); }
+    irByte(44);
     bindingApiCallable(s,0);
     /* ,"parameters":[ */ irText2(8416021604466430252,3142378649957);
     i32 p=firstType(s);
@@ -24765,7 +24781,9 @@ void bindingApiRow(i32 s,u64 revision) {
         i32 last=typeEnd(p);
         i32 ty=io_get(VM_MID,last+1);
         /* {"name":" */ irText(2482762327967633787); indexName(last+1);
-        /* ","type": */ irText(4198928836328986146); bindingApiText(io_get(VM_SITE,p),io_get(VM_END,last));
+        /* ","type": */ irText(4198928836328986146);
+        if (item>0) { bindingApiResolved(ty); }
+        else { bindingApiText(io_get(VM_SITE,p),io_get(VM_END,last)); }
         /* ,"mode": */ irText(32804128291508524); bindingApiMode(ty);
         if (ty<0) {
             /* ,"callable":{ */ irText2(7837819602090905900,258904421); bindingApiCallable(-ty,1); irByte(125);
@@ -24801,6 +24819,20 @@ void bindingApi(u64 revision) {
             bindingApiRow(t,revision);
         }
         t=t+1;
+    }
+    // Follow the instance queue, including uses discovered while checking
+    // other instances. The tuple registry on original tokens is a subset.
+    i32 item=reg(INSTANCE_HEAD);
+    while (item!=0) {
+        i32 originName=io_get(SYMBOL,item);
+        if (io_get(VALUE,originName)==1) {
+            i32 s=io_get(VALUE,item);
+            if (io_get(VM_OP,s)!= -item) { reject(700,s); }
+            if (!first) { irByte(44); }
+            first=false;
+            bindingApiRow(s,revision);
+        }
+        item=io_get(OPERAND,item);
     }
     irByte(93);
 }
@@ -25868,6 +25900,7 @@ void function(i32 pass) {
             skipGroup();
         }
         if (io_mode()==DOC_GRAPH && pass==0) { docSave(first,s,at()); set(VM_LOW,s,resultStart); }
+        if (pass==2 && bindingIndex()) { set(VM_SIZE,s+1,at()); }
         if (navigating() && pass==0) {
             navSignature(s);
             // A named concrete declaration and its opening parenthesis
@@ -26815,6 +26848,9 @@ i32 enqueueInstance(i32 s, i32 depth, i32 bucket, i32 site) {
     i32 dest = item + 1 + count * 2;
     set(PUBLIC, item, dest);
     set(VALUE, item, dest + s - first);
+    // At discovery the cursor is on the first application's opening
+    // parenthesis. bindingCall later records the checked expression span.
+    if (bindingIndex()) { set(VM_HIGH,item,at()); }
     if (inventoryMode()) {
         set(VM_LOW,io_get(VALUE,item),at());
         set(VM_MID,io_get(VALUE,item),reg(MODULE_ID));

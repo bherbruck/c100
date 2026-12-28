@@ -2281,12 +2281,17 @@ def discovery_commands(folder):
         for field in ("schema", "ok", "module", "revision", "runtimeABI", "target",
                       "executor", "diagnostics", "templates"):
             assert report[field] == hosted[field], (path, field, report[field])
-        # The API table covers concrete source declarations. Synthetic
-        # instances have a firstUse and remain outside this projection.
-        expected = [row for row in hosted["api"] if "firstUse" not in row]
-        assert report["api"] == expected, (path, report["api"], expected)
-        assert all(row["revision"] == report["revision"] and not row["typeArguments"]
-                   for row in report["api"])
+        # Compare every root declaration and concrete specialization.
+        # Multiple caller instances may contribute the same source range.
+        from collections import Counter
+        for row in hosted["api"]:
+            if "firstUse" in row:
+                assert Path(row["firstUse"]["file"]) == path
+                row["firstUse"]["file"] = None
+        expected = Counter(json.dumps(r, sort_keys=True) for r in hosted["api"])
+        actual = Counter(json.dumps(r, sort_keys=True) for r in report["api"])
+        assert actual == expected, (path, next(iter(expected-actual), None), next(iter(actual-expected), None))
+        assert all(row["revision"] == report["revision"] for row in report["api"])
         return report, hosted["symbols"]
 
     examples = BUILD.parent / "examples"
@@ -2309,11 +2314,73 @@ def discovery_commands(folder):
                            b"async i32 answer(){return await one::<i32>(42);}"
                            b"T unused<T,U>(T x,U y) /* } */ {return x;}")
         template_report, _ = detail(source)
-        assert [f["id"] for f in template_report["api"]] == ["kind.answer"]
+        answer, instance = template_report["api"]
+        assert answer["id"] == "kind.answer" and instance["id"] == "kind.one"
+        assert instance["typeArguments"] == ["i32"] and instance["kind"] == "async"
+        assert instance["signature"] == "pub async T one<T>(T x)"
+        assert instance["public"] and instance["result"] == "i32"
+        use = instance["firstUse"]
+        assert use["file"] is None and source.read_bytes()[use["start"]:use["end"]] == b"one::<i32>(42)"
         templates = template_report["templates"]
         assert [t["kind"] for t in templates] == ["async", "sync"]
         assert [t["typeParameters"] for t in templates] == [["T"], ["T", "U"]]
         assert all(t["verification"] == "unknown" for t in templates)
+        # Only an instantiated body has an actual verification status.
+        source.write_text("""module small;
+            #pure #terminates T id<T>(T n) #ensures(result==n){return n;}
+            i32 main(){auto x=id::<u8>(1);return id::<i32>(41);}
+        """)
+        verified, _ = detail(source)
+        assert verified["templates"][0]["verification"] == "unknown"
+        checked = [r for r in verified["api"] if r["id"] == "small.id"]
+        assert len(checked) == 2 and all(r["verification"] == "verified" for r in checked)
+        # The nested id calls have no independent original name tokens
+        # for each specialization. Two outer<Box> uses still share one row.
+        source.write_text("""module cases;
+            enum Fault{Bad, Closed};
+            struct Box { i32 x; };
+            type Transform=fn(i32)->i32 #pure;
+            #pure i32 same(i32 n){return n;}
+            pub #pure Result<T,E> wrap<T,E>(bool ok,T value,E err)
+                #requires( true /* ) */ ) #ensures(true){if(ok){return Ok(value);}return Err(err);}
+            T id<T>(T n){return n;}
+            T outer<T>(T n){return id::<T>(n);}
+            i32 invoke<T>(T f){return f(0);}
+            i32 main(){
+              auto b=Box{x:1};
+              auto a=outer::<Box>(b);
+              auto typed=wrap::<Box,Fault>(true,b,Fault.Bad);
+              auto d=outer::<Box>(a);
+              auto cb=invoke::<Transform>(same);
+              return outer::<i32>(d.x);
+            }
+        """)
+        api = detail(source)[0]["api"]
+        instances = [r for r in api if "firstUse" in r]
+        assert len(instances) == 6
+        by_type = {(r["id"], tuple(r["typeArguments"])): r for r in instances}
+        box = by_type["cases.outer", ("cases.Box",)]
+        use = box["firstUse"]
+        assert source.read_bytes()[use["start"]:use["end"]] == b"outer::<Box>(b)"
+        assert by_type["cases.id", ("cases.Box",)]["firstUse"] == by_type["cases.id", ("i32",)]["firstUse"]
+        tagged = by_type["cases.wrap", ("cases.Box", "cases.Fault")]
+        assert tagged["requires"] == [" true /* ) */ "] and tagged["ensures"] == ["true"]
+        assert tagged["errors"] == ["cases.Fault.Bad", "cases.Fault.Closed"]
+        assert tagged["public"] and tagged["parameters"][1]["type"] == "cases.Box"
+        invoke, = [r for r in instances if r["id"] == "cases.invoke"]
+        assert invoke["parameters"][0]["callable"]["effects"] == invoke["effects"] == []
+        # Editing in a new callback tuple must not inherit the existing
+        # specialization's effect summary, even with the same actual function.
+        source.write_text(source.read_text()
+                          .replace("type Transform=", "type Allocator=fn(i32)->i32 #effects(alloc);type Transform=")
+                          .replace("auto cb=", "auto mem=invoke::<Allocator>(same); auto cb="))
+        variants = [r for r in detail(source)[0]["api"] if r["id"] == "cases.invoke"]
+        assert len(variants) == 2
+        assert {tuple(r["effectSummary"]["inferred"]) for r in variants} == {(), ("alloc",)}
+        assert {r["allocation"] for r in variants} == {"none", "possible"}
+        # A valid tuple followed by an invalid one cannot publish a prefix.
+        source.write_text(source.read_text().replace("return outer::<i32>(d.x);", "return outer::<i32>(true);"))
+        assert not run("index", source, "--bindings", status=1).stdout
         # Preserve escaped source spellings, contract text, typed errors,
         # and the distinction between a slot's promised and inferred effects.
         source.write_text("""module codec;

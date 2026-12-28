@@ -52,11 +52,13 @@ runtime behavior, additional diagnostics and message wording.
 With `--cli`, each accepted input also goes through
 `index --bindings` in the installed compiler. The job compares
 revision, executor, target and runtime ABI with stage zero, then
-compares complete rows for templates, named concrete declarations,
-call sites and task events. Row order may differ. Duplicate rows
-and per-instance type arguments count. This check excludes the
-hosted API's synthetic specializations and the `symbols` table.
-Separate editor and MCP tests exercise name resolution and imports.
+compares complete rows for templates, named declarations, generic
+specializations, call sites and task events. The comparison checks the
+hosted `firstUse.file` against the input path and normalizes that field
+to the CLI's null root marker. It compares all other API fields directly,
+including the first-use byte span. Row order may differ. Duplicate rows
+and per-instance type arguments count. Separate editor and MCP tests
+exercise name resolution and imports in the `symbols` table.
 
 The LLVM check selects accepted inputs containing the text `i32 main()`
 with optional whitespace. For each, CI requests LLVM from both backends

@@ -171,12 +171,24 @@ qualified nominal names and callback signatures.
 
 ### Call sites and tasks
 
-The `api` table lists named, concrete root declarations in source
-order. It gives the signature, parameter and result modes, effect
-summary, error types, contracts, verification state and target
-capabilities. Imported functions appear at their uses. The compiler
-can conservatively omit a capability when it cannot classify a
-mutable slice operation or executor interaction.
+The `api` table lists named concrete root functions in source order,
+then checked specializations of root templates in discovery order.
+Rows include the signature, parameter and result modes, effect summary,
+error types, contracts, verification state and target capabilities.
+Imported functions appear at their uses. The compiler can conservatively
+omit a capability when it cannot classify a mutable slice operation
+or executor interaction.
+
+A specialization retains the template's qualified `id`, declaration
+span, visibility and source `signature`. Its ordered `typeArguments`,
+parameter and result types, and effect summary describe that instance.
+Repeated applications of the same instance share a row. Unused templates
+appear only in `templates`. A specialization's `firstUse` records the
+first application that caused the checker to instantiate it. The
+half-open byte range may be shared by several instances when the
+call occurs inside another template. The MCP server fills in the root
+`file` from the checked request. The CLI reports `null` for that file,
+as it does for root symbols.
 
 The `calls` table records each checked invocation in root bodies,
 including calls within specializations. Identify a site by `caller`,
@@ -201,9 +213,9 @@ through an intermediate local, spawn, cancellation and join. Joining
 does not charge the task body's effects again.
 
 The [hosted index](discovery.md#where-the-information-comes-from)
-also emits synthetic instance API rows and duplicate name uses from
-their bodies. The standalone `symbols` table follows original name
-tokens. Type displays and selection spans can differ. Expanded reports
+also emits duplicate name uses from specialization bodies. The
+standalone `symbols` table follows original name tokens. Type displays
+and selection spans can differ. Expanded reports
 still have the compact JSON size limit. A report that exceeds it
 produces `-32603` with no partial results.
 

@@ -224,9 +224,12 @@ def compare_index(zero, cli, source, origin, totals):
     for key in ("api", "calls", "taskEvents", "templates"):
         wanted = expected[key]
         if key == "api":
-            # The standalone API lists concrete declarations. Instance
-            # dispatch and type arguments are compared below in calls.
-            wanted = [row for row in wanted if "firstUse" not in row]
+            # The CLI indexes a byte snapshot with no root filename.
+            # Check its provenance before normalizing only this field.
+            for row in wanted:
+                if "firstUse" in row:
+                    assert row["firstUse"]["file"] == str(source), (origin, row)
+                    row["firstUse"]["file"] = None
         a, b = rows(wanted), rows(actual[key])
         assert a == b, (origin, key, next(iter(a-b), None), next(iter(b-a), None))
         totals[key] += len(wanted)
