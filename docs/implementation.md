@@ -1,6 +1,6 @@
 # Who builds and runs C100
 
-The Linux x86-64 default in 0.86 is the C99 driver `build/c100`.
+The Linux x86-64 default in 0.87 is the C99 driver `build/c100`.
 Use the installed self-hosted compiler for [issue #6](https://github.com/bherbruck/c100/issues/6).
 
 ```sh
