@@ -17,6 +17,94 @@ sys.path.insert(0, str(ROOT / "bench"))
 from direct import kernel_cases, combined_cases, split_program
 
 
+IDENTITY = """module identity;
+i32 down(i32 n){
+    if(n<2){return n;}
+    return down(n-1);
+}
+i32 contracted(i32 n) #requires(n>=2) {
+    if(n<2){return n;}
+    return contracted(n-1);
+}
+i32 transform_main(slice<u8> src, slice_mut<u8> dst){
+    dst[0]=91;
+    if(src[0]==0){return down(511);}
+    if(src[0]==1){return down(512);}
+    if(src[0]==2){return contracted(2);}
+    return down(2);
+}
+"""
+
+
+def check_identity(frames):
+    return """
+int test_runner(void) {
+    for(uint8_t tag=0;tag<4;++tag){
+        for(unsigned extra=0;extra<3;++extra){
+            uint8_t dst=3;
+            int32_t result=417;
+            size_t exact = 2 + ROOT + CHILD * (tag==3 ? 2 : 511);
+            size_t cells = extra==2 ? CELLS : exact-1+extra;
+            int code = tag==2 ? 4 : !extra ? 7 : tag==1 ? 11 : 0;
+            CHECK(checked_run(scratch,cells,&tag,1,&dst,1,&result)==code);
+            CHECK(dst==(code ? 3 : 91) && result==(code ? 417 : 1));
+        }
+    }
+    return 0;
+}
+""".replace("ROOT", str(frames["transform_main"])).replace("CHILD", str(frames["down"]))
+
+
+PRODUCTS = """module products;
+i32 dot(slice<u8> a,slice<u8> b,usize start,usize end,usize x,usize y,
+        usize row,usize col,usize stride,i32 seed) {
+    usize i=start;
+    i32 total=seed;
+    while(i<end){
+        total=total+cast<i32>(a[x+row*stride+i])*cast<i32>(b[y+i*stride+col]);
+        i=i+1;
+    }
+    return total;
+}
+i32 transform_main(slice<u8> src,slice_mut<u8> dst){
+    dst[0]=21;
+    auto a=view(src,1,src.len);
+    usize big=18446744073709551615;
+    u8 tag=src[0];
+    if(tag==0){return dot(a,a,0,a.len,0,0,0,0,1,0);}
+    if(tag==1){return dot(a,a,2,6,1,1,1,1,2,-3);}
+    if(tag==2){return dot(a,a,0,2,big,big,big,big,big,0);}
+    if(tag==3){return dot(a,a,0,2,big,0,1,0,1,0);}
+    if(tag==4){return dot(a,a,0,2,a.len,big,0,1,1,0);}
+    if(tag==5){return dot(a,a,0,a.len+1,0,0,0,0,1,2147483647);}
+    if(tag==6){return dot(a,a,0,1,0,0,0,0,1,-2147483648);}
+    if(tag==7){return dot(a,a,1,1,big,big,big,big,big,-17);}
+    if(tag==8){return dot(a,view(a,0,3),0,4,0,0,0,0,1,0);}
+    return dot(a,a,0,a.len,0,0,0,0,1,0);
+}
+"""
+
+
+CHECK_PRODUCTS = """
+int test_runner(void) {
+    static uint8_t src[66053];
+    const int traps[]={0,0,1,1,6,1,0,0,6,0};
+    const int values[]={16*65025,4*65025-3,0,0,0,0,65025-2147483647-1,-17,0,0};
+    for(unsigned tag=0;tag<10;++tag){
+        src[0]=tag;
+        for(int i=1;i<=16;++i) src[i]=tag==9 ? 0 : 255;
+        uint8_t dst=29;
+        int32_t result=83;
+        size_t count=tag==9 ? sizeof(src) : 17;
+        CHECK(checked_run(scratch,CELLS,src,count,&dst,1,&result)==traps[tag]);
+        CHECK(dst==(traps[tag] ? 29 : 21));
+        CHECK(result==(traps[tag] ? 83 : values[tag]));
+    }
+    return 0;
+}
+"""
+
+
 GUARDS = """module guards;
 i32 worker(u8 n) #requires(n!=4) {
     if(n==1){return 2147483647+1;}
@@ -150,6 +238,11 @@ def probe(tmp, args, name, source, tests):
         caller(tmp, tests, arm)
         mode = "--transform-aarch64" if arm else "--transform"
         ir = run(args.stream, mode, data=source.encode(), env={"PATH": ""})
+        if name in ("products", "kernels", "combined", "split"):
+            assert ir.count(b"icmp ult i128") == 2
+        if name == "identity":
+            # The contract on the second recurrence prevents bypassing its guard.
+            assert ir.count(b"icmp ult i32 %next, 512") == 1
         actual = re.findall(rb"^%needed = add i64 0, (\d+)", ir, re.M)
         assert list(map(int, actual)) == list(frames.values()), (name, actual, frames)
         assert b"@guard(" not in ir and b"asm " not in ir
@@ -174,6 +267,21 @@ def probe(tmp, args, name, source, tests):
                 abi.invalid_buffers(fn)
                 wrapped_endpoints(fn)
     print(name, "passed on x86-64 and AArch64 at O0, O2 and opt + O2", flush=True)
+
+
+def retain_checks(stream):
+    # A changing multiplier, non-unit step, division, or additional
+    # loop guard requires the complete checked path.
+    for source in (PRODUCTS.replace("row*stride+i", "row*i+i"),
+                   PRODUCTS.replace("i=i+1", "i=i+2"),
+                   PRODUCTS.replace("i*stride+col", "i/stride+col"),
+                   PRODUCTS.replace("while(i<end){", "while(i<end) #invariant(i<=end){")):
+        ir = run(stream, "--transform", data=source.encode())
+        assert b"icmp ult i128" not in ir
+    for source in (IDENTITY.replace("return n;", "return n+1;"),
+                   IDENTITY.replace("down(i32 n){", "down(i32 n) #ensures(result>=0){")):
+        ir = run(stream, "--transform", data=source.encode())
+        assert b"icmp ult i32 %next, 512" not in ir
 
 
 def reject(stream):
@@ -202,11 +310,14 @@ def main():
     args = parser.parse_args()
     args.stream = args.stream.resolve(strict=True)
     reject(args.stream)
+    retain_checks(args.stream)
     combined = (ROOT/"bench/combined.c100").read_text()
     with tempfile.TemporaryDirectory(prefix="direct core ") as folder:
         tmp = Path(folder)
         probe(tmp, args, "transform", abi.SOURCE, abi.CHECK_TRANSFORM)
         probe(tmp, args, "guards", GUARDS, CHECK_GUARDS)
+        probe(tmp, args, "identity", IDENTITY, check_identity)
+        probe(tmp, args, "products", PRODUCTS, CHECK_PRODUCTS)
         probe(tmp, args, "recursive", RECURSION, budget)
         probe(tmp, args, "reductions", reduction.SOURCE, reduction.CHECK_REDUCTION)
         probe(tmp, args, "kernels", (ROOT/"bench/kernels.c100").read_text(), workloads(kernel_cases()))

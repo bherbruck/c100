@@ -57,13 +57,27 @@ def run(args, tmp):
                     '-o', lib], check=True)
     ref = ct.CDLL(str(lib)).reference
     ref.argtypes = [ct.c_void_p,ct.c_size_t]*2
+    times, thread, expected = measure(libraries, ref, args.rounds, args.warmup, args.staging)
+    labels = ['C', *libraries]
+    print('CPU', cpu, 'objects', objects)
+    print('Median microseconds', *labels)
+    for name, row in times.items():
+        print(name, *(f'{median(row[tag]):.3f}' for tag in labels), 'result', expected[name][0])
+    if args.json:
+        args.json.write_text(json.dumps(dict(cpu=cpu, staging=args.staging, rounds=args.rounds, warmup=args.warmup,
+            clang=subprocess.check_output([clang, '--version'], text=True).splitlines()[0],
+            objects=objects, times_us=times, thread_us=thread, results={k:v[0] for k,v in expected.items()}), indent=2)+'\n')
+
+
+def measure(libraries, ref, rounds, warmup, staging=False):
+    """Share the timed calls and validation with the direct ABI comparison."""
     scratch = (ct.c_uint64 * CELLS)()
     result = ct.c_int32()
     rng = random.Random(3100)
     inputs = [(bytes([0,28]), b''), (b'\1', b'\xa5'*100000),
               (b'\2', rng.randbytes(2048)), (b'\3'+rng.randbytes(100000), b''),
               (b'\4', b''), (b'\5'+rng.randbytes(96*96), b'')]
-    if args.staging:
+    if staging:
         # An unknown tag returns -1 after dispatch while the ABI still
         # stages and publishes the same number of input and output bytes.
         inputs = [(b'\xff' + data[1:], initial) for data, initial in inputs]
@@ -71,7 +85,7 @@ def run(args, tmp):
     times = {k: {tag: [] for tag in labels} for k in LABELS}
     thread = {k: {tag: [] for tag in labels} for k in LABELS}
     expected = {}
-    for cycle in range(args.rounds + args.warmup):
+    for cycle in range(rounds + warmup):
         for idx in rng.sample(range(6), 6):
             name = LABELS[idx]
             src, initial = inputs[idx]
@@ -99,10 +113,10 @@ def run(args, tmp):
                 actual = (answer, out.raw)
                 assert expected.setdefault(name, actual) == actual, (name, tag, answer)
                 assert buf.raw == src+b'\0' and out.raw[-1] == 127
-                if cycle >= args.warmup:
+                if cycle >= warmup:
                     times[name][tag].append(elapsed/1000)
                     thread[name][tag].append(cpu_ns/1000)
-    if args.staging:
+    if staging:
         for name, (_, initial) in zip(LABELS, inputs):
             assert expected[name] == (-1, initial+b'\x7f')
     else:
@@ -110,14 +124,7 @@ def run(args, tmp):
         assert expected['insertion'][1][:-1] == bytes(sorted(inputs[2][1]))
         assert expected['sum'][0] == sum(inputs[3][0][1:])
         assert expected['gcds'][0] == sum(math.gcd(i,100000) for i in range(1,100001))
-    print('CPU', cpu, 'objects', objects)
-    print('Median microseconds', *labels)
-    for name, row in times.items():
-        print(name, *(f'{median(row[tag]):.3f}' for tag in labels), 'result', expected[name][0])
-    if args.json:
-        args.json.write_text(json.dumps(dict(cpu=cpu, staging=args.staging, rounds=args.rounds, warmup=args.warmup,
-            clang=subprocess.check_output([clang, '--version'], text=True).splitlines()[0],
-            objects=objects, times_us=times, thread_us=thread, results={k:v[0] for k,v in expected.items()}), indent=2)+'\n')
+    return times, thread, expected
 
 
 if __name__ == '__main__':

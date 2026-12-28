@@ -10704,7 +10704,7 @@ void irApiTick() {
 
 // A failed call skips every remaining expression and postcondition.
 // Its inert return value is never visible to a successful continuation.
-void irApiCheck() {
+i32 irApiCheck() {
     i32 status = irFresh();
     i32 ok = irFresh();
     i32 pass = irFresh();
@@ -10712,6 +10712,7 @@ void irApiCheck() {
     irDef(ok); /* icmp eq i32  */ irText(7584562230907859433); irChars(51050032); irRef(status); /* , 0\n */ irText(21762092);
     /* br i1  */ irText(1112885705058); irRef(ok); /* , label %b */ irText(2684623863781462060); irChars(98000000); irNum(pass); /* , label %fault\n */ irText(2684623863781462060); irText(374964318438);
     irLabel(pass);
+    return pass;
 }
 
 void irApiFault(i32 ty) {
@@ -12180,6 +12181,39 @@ void irThinAdapter(i32 t) {
     /* }\n */ irChars(125010000);
 }
 
+// A direct unary self-call can answer its opening identity case locally.
+// Require the exact first statement if (x < literal) { return x; } and
+// a body immediately after the parameter list, excluding contracts.
+// The argument has already been evaluated once. Any failed frame or
+// depth test calls the original function, preserving trap precedence.
+i32 irIdentityCase(i32 s, i32 ty, i32 arg) {
+    if (s != reg(CURRENT) || io_get(ARITY,s) != 1 || integerWidth(ty) == 0) { return 0; }
+    i32 p = typeEnd(firstType(s))+1;
+    if (io_get(VALUE,s+1) < p+13 || bindingType(p) != ty || kind(p+1) != 41 ||
+        kind(p+2) != 123 || kind(p+3) != IF || kind(p+4) != 40 ||
+        kind(p+5) != ID || io_get(LEFT,p+5) != p || kind(p+6) != 60 ||
+        io_get(LEFT,p+6) != p+5 || io_get(RIGHT,p+6) != p+7 || kind(p+7) != INT ||
+        valueType(p+7) != ty || kind(p+8) != 41 || kind(p+9) != 123 ||
+        kind(p+10) != RETURN || kind(p+11) != ID || io_get(LEFT,p+11) != p ||
+        kind(p+12) != 59 || kind(p+13) != 125) { return 0; }
+    i32 threshold = irFresh();
+    irDef(threshold); /* or  */ irChars(111114032); irType(ty); /*  0,  */ irText(67835936); irMagnitude(magnitude(p+7,0)); irByte(10);
+    i32 base = irBinary(p+6,ty,io_get(NATIVE_NAMES,arg),threshold);
+    i32 shallow = irFresh();
+    i32 fits = irFresh();
+    i32 room = irFresh();
+    i32 fast = irFresh();
+    irDef(shallow); /* icmp ult i32 %next, 512\n */ irText(2371624221749768681); irText(8426682895079086569); irText(357122789420);
+    irDef(fits); /* icmp uge i64 %remaining, %needed\n */ irText(2363157982215893481); irText(7051396296309807977); irText(7947306769646778217); irText(370654393061);
+    irDef(room); /* and i1  */ irText(142449370019681); irPair(shallow,fits); irByte(10);
+    irDef(fast); /* and i1  */ irText(142449370019681); irPair(base,room); irByte(10);
+    i32 leaf = irFresh();
+    i32 full = irFresh();
+    irBranch(fast,leaf,full);
+    irLabel(full);
+    return leaf;
+}
+
 i32 irCall(i32 t, i32 depth) {
     i32 callee = io_get(LEFT,t);
     // Evaluate a computed callee once, before its arguments.
@@ -12199,6 +12233,8 @@ i32 irCall(i32 t, i32 depth) {
         p = io_get(NEXT,p);
     }
     i32 ty = valueType(t);
+    i32 leaf = 0;
+    if (irTransform() && code == 0) { leaf = irIdentityCase(s,ty,io_get(RIGHT,t)); }
     i32 v = irFresh();
     if (irAggregate(ty)) { v = irBuffer(ty); ty = VOID; }
     if (ty != VOID) { irDef(v); }
@@ -12215,7 +12251,19 @@ i32 irCall(i32 t, i32 depth) {
         p = io_get(NEXT,p);
     }
     /* )\n */ irChars(41010000);
-    if (irApi() || irTransform()) { irApiCheck(); }
+    i32 pass = 0;
+    if (irApi() || irTransform()) { pass = irApiCheck(); }
+    if (leaf != 0) {
+        i32 join = irFresh();
+        irJump(join);
+        irLabel(leaf);
+        irJump(join);
+        irLabel(join);
+        i32 merged = irFresh();
+        irDef(merged); /* phi  */ irText(68842608); irType(ty); /*  [  */ irChars(32091032); irRef(v); /* , %b */ irText(206131244); irNum(pass);
+        /*  ], [  */ irText(1124007095968); irRef(io_get(NATIVE_NAMES,io_get(RIGHT,t))); /* , %b */ irText(206131244); irNum(leaf); /*  ]\n */ irChars(32093010);
+        return merged;
+    }
     return v;
 }
 
@@ -13941,15 +13989,141 @@ bool irReduction(i32 t) {
            kind(a+19) == INT && magnitude(a+19,0) == 1 && kind(a+20) == 59 && kind(a+21) == 125;
 }
 
-void irReduce(i32 t, i32 head) {
+// Recognize a contiguous row times a strided column. The optional
+// offsets, both strides, row, column and upper bound must be pure,
+// invariant usize names or literals. The only writes are to the loop
+// counter and the accumulator. Check AST edges as well as token positions.
+bool irInvariantIndex(i32 t, i32 i) {
+    return valueType(t) == USIZE && (kind(t) == INT || (kind(t) == ID && !irSameId(t,i)));
+}
+
+i32 irDotPrefix(i32 castSite) {
+    if (kind(castSite+8) == 43) { return 2; }
+    return 0;
+}
+
+bool irDotOperand(i32 c, i32 i, i32 ty, bool row) {
+    // cast<T>(xs[bias + x * stride + y]) or cast<T>(xs[x * stride + y])
+    i32 xs = c+5;
+    i32 index = c+6;
+    if (kind(c) != CAST || valueType(c) != ty || io_get(RIGHT,c) != index ||
+        kind(xs) != ID || !sliceType(valueType(xs)) || element(valueType(xs)) != U8 ||
+        kind(index) != INDEX || io_get(LEFT,index) != xs || valueType(index) != U8) { return false; }
+    i32 x = c+7+irDotPrefix(c);
+    i32 left = x+1;
+    if (x != c+7) {
+        left = c+8;
+        if (!irInvariantIndex(c+7,i) || io_get(LEFT,left) != c+7 || io_get(RIGHT,left) != x+1) { return false; }
+    }
+    if (kind(x+1) != 42 || io_get(LEFT,x+1) != x || io_get(RIGHT,x+1) != x+2 ||
+        !irInvariantIndex(x+2,i) || kind(x+3) != 43 || io_get(LEFT,x+3) != left ||
+        io_get(RIGHT,x+3) != x+4 || io_get(RIGHT,index) != x+3 ||
+        kind(x+5) != 93 || kind(x+6) != 41) { return false; }
+    if (row) { return irInvariantIndex(x,i) && irSameId(x+4,i); }
+    return irSameId(x,i) && irInvariantIndex(x+4,i);
+}
+
+bool irDotReduction(i32 t) {
+    // while (i < n) { a = a + cast<T>(...) * cast<T>(...); i = i + 1; }
+    if (irApi() || reg(CLAUSE) != 0 || at()-t < 48 || at()-t > 52 || io_get(PUBLIC,t) != t+6) { return false; }
+    i32 i = t+2;
+    i32 a = t+7;
+    i32 ty = valueType(a);
+    if (kind(i) != ID || valueType(i) != USIZE || kind(t+3) != 60 ||
+        io_get(LEFT,t+3) != i || io_get(RIGHT,t+3) != t+4 || !irInvariantIndex(t+4,i) ||
+        (ty != I32 && ty != U32) || kind(a+1) != 61 || !irSameId(a,a+2) ||
+        kind(a+3) != 43 || io_get(LEFT,a+3) != a+2) { return false; }
+    i32 c = a+4;
+    i32 product = c+14+irDotPrefix(c);
+    i32 step = product+16+irDotPrefix(product+1);
+    if (at() != step+7 || kind(product) != 42 || io_get(RIGHT,a+3) != product ||
+        io_get(LEFT,product) != c || io_get(RIGHT,product) != product+1 ||
+        !irDotOperand(c,i,ty,true) || !irDotOperand(product+1,i,ty,false)) { return false; }
+    return kind(step-1) == 59 && irSameId(i,step) && kind(step+1) == 61 &&
+        irSameId(i,step+2) && kind(step+3) == 43 && io_get(LEFT,step+3) == step+2 &&
+        io_get(RIGHT,step+3) == step+4 && kind(step+4) == INT && magnitude(step+4,0) == 1 &&
+        kind(step+5) == 59 && kind(step+6) == 125;
+}
+
+struct DotOperand { i32 base; i32 prefix; i32 fixed; i32 stride; i32 fits; };
+
+i32 irDotWide(i32 value) {
+    if (value == 0) { return 0; }
+    i32 wide = irFresh();
+    irDef(wide); /* zext i64  */ irText(2335357517910913786); irRef(value); /*  to i128\n */ irText(752322751978273312);
+    return wide;
+}
+
+// Nonnegative operands make the mathematical index monotone. Its
+// maximum is bounded by (2^64-1)^2 + 2*(2^64-1) = 2^128-1. Thus
+// comparing the wide last index to the slice length also proves every
+// intermediate fits a usize. Failed checks transfer to the original
+// loop before any element load or store.
+i32 irDotIndex(DotOperand dotItem, i32 pos, bool row, bool wide) {
+    i32 x = pos;
+    i32 y = dotItem.fixed;
+    if (row) { x = dotItem.fixed; y = pos; }
+    i32 bias = dotItem.prefix;
+    i32 stride = dotItem.stride;
+    if (wide) {
+        x = irDotWide(x);
+        y = irDotWide(y);
+        bias = irDotWide(bias);
+        stride = irDotWide(stride);
+    }
+    i32 product = irFresh();
+    irDef(product);
+    if (wide) { /* mul i128  */ irText(2337589820812638957); } else { /* mul i64  */ irText(18244980608547565); }
+    irPair(x,stride); irByte(10);
+    if (bias != 0) {
+        i32 offset = irFresh();
+        irDef(offset);
+        if (wide) { /* add i128  */ irText(2337589820812505697); } else { /* add i64  */ irText(18244980608414305); }
+        irPair(bias,product); irByte(10);
+        product = offset;
+    }
+    i32 index = irFresh();
+    irDef(index);
+    if (wide) { /* add i128  */ irText(2337589820812505697); } else { /* add i64  */ irText(18244980608414305); }
+    irPair(product,y); irByte(10);
+    return index;
+}
+
+DotOperand irDotAccess(i32 c, i32 last, bool row) {
+    i32 xs = irExpr(c+5,0);
+    i32 ptr = irSlicePart(xs,0);
+    i32 length = irDotWide(irSlicePart(xs,1));
+    i32 x = c+7+irDotPrefix(c);
+    i32 fixed = x+4;
+    if (row) { fixed = x; }
+    i32 bias = 0;
+    if (x != c+7) { bias = irExpr(c+7,0); }
+    DotOperand dotItem = DotOperand{base:ptr,prefix:bias,fixed:irExpr(fixed,0),stride:irExpr(x+2,0),fits:irFresh()};
+    i32 maxIndex = irDotIndex(dotItem,last,row,true);
+    irDef(dotItem.fits); /* icmp ult i128  */ irText(2371624221749768681); irText(8708200681); irPair(maxIndex,length); irByte(10);
+    return dotItem;
+}
+
+i32 irDotByte(DotOperand dotItem, i32 pos, bool row) {
+    i32 index = irDotIndex(dotItem,pos,row,false);
+    i32 cell = irElementAddress(dotItem.base,index,U8);
+    i32 v = irReadItem(cell,U8);
+    i32 wide = irFresh();
+    irDef(wide); /* zext i8  */ irText(18264305721815802); irRef(v); /*  to i32\n */ irText(5851182461090336);
+    return wide;
+}
+
+void irReduce(i32 t, i32 head, bool dot) {
     i32 i = t+2;
     i32 xs = t+4;
     i32 a = t+9;
     i32 k = valueType(xs);
-    i32 item = element(k);
+    i32 item = 0;
     i32 first = irExpr(i,0);
     i32 seq = irExpr(xs,0);
-    i32 n = irExtent(k,seq);
+    i32 n = seq;
+    if (dot) { a = t+7; }
+    else { item = element(k); n = irExtent(k,seq); }
     i32 init = irExpr(a,0);
     // A strict unsigned range makes each read valid and excludes
     // wraparound of the last increment. An empty range does no writes.
@@ -13960,7 +14134,8 @@ void irReduce(i32 t, i32 head) {
     irLabel(check);
     // All terms are nonnegative. The sum of the remaining elements
     // fits UINT32_MAX before adding the initial accumulator if the trip
-    // count fits UINT32_MAX / max(item). Otherwise use the checked loop.
+    // count fits UINT32_MAX / max(term). Each byte product fits
+    // either 32-bit type and is bounded by 255 * 255 = 65025.
     i32 count = irFresh();
     i32 fits = irFresh();
     i32 bound = irFresh();
@@ -13970,10 +14145,14 @@ void irReduce(i32 t, i32 head) {
     i32 both = irFresh();
     irDef(count); /* sub i64  */ irText(18244980608383731); irPair(n,first); irByte(10);
     irDef(fits); /* icmp ule i64  */ irText(2363179972448449001); irText(67967849); irRef(count);
-    if (item == U8) { /* , 16843009\n */ irText(3486012213809664044); irChars(57010000); } else { /* , 65537\n */ irText(5873158778097708); }
+    if (dot) { /* , 66051\n */ irText(5846837878427692); } else {
+        if (item == U8) { /* , 16843009\n */ irText(3486012213809664044); irChars(57010000); } else { /* , 65537\n */ irText(5873158778097708); }
+    }
     // No nowrap flags on the speculative bound calculation.
     irDef(bound); /* mul i64  */ irText(18244980608547565); irRef(count);
-    if (item == U8) { /* , 255\n */ irText(357936435244); } else { /* , 65535\n */ irText(5864362685075500); }
+    if (dot) { /* , 65025\n */ irText(5864326983159852); } else {
+        if (item == U8) { /* , 255\n */ irText(357936435244); } else { /* , 65535\n */ irText(5864362685075500); }
+    }
     irDef(startWide);
     if (valueType(a) == I32) { /* sext i32  */ irText(2334218423864537843); } else { /* zext i32  */ irText(2334218423864537850); }
     irRef(init); /*  to i64\n */ irText(5860081633327648);
@@ -13983,6 +14162,20 @@ void irReduce(i32 t, i32 head) {
     irDef(both); /* and i1  */ irText(142449370019681); irPair(fits,safe); irByte(10);
     i32 fast = irFresh();
     i32 done = irFresh();
+    DotOperand lhs = DotOperand{base:0,prefix:0,fixed:0,stride:0,fits:0};
+    DotOperand rhs = lhs;
+    if (dot) {
+        i32 last = irFresh();
+        irDef(last); /* sub i64  */ irText(18244980608383731); irRef(n); /* , 1\n */ irText(21778476);
+        i32 c = a+4;
+        lhs = irDotAccess(c,last,true);
+        rhs = irDotAccess(c+15+irDotPrefix(c),last,false);
+        i32 inBounds = irFresh();
+        irDef(inBounds); /* and i1  */ irText(142449370019681); irPair(lhs.fits,rhs.fits); irByte(10);
+        i32 ready = irFresh();
+        irDef(ready); /* and i1  */ irText(142449370019681); irPair(both,inBounds); irByte(10);
+        both = ready;
+    }
     irBranch(both,fast,head);
     irLabel(fast);
     i32 pos = irFresh();
@@ -13993,10 +14186,16 @@ void irReduce(i32 t, i32 head) {
     /*  ], [  */ irText(1124007095968); irRef(next); /* , %b */ irText(206131244); irNum(fast); /*  ]\n */ irChars(32093010);
     irDef(sum); /* phi i32 [  */ irText(6575477138887701616); irChars(32000000); irRef(init); /* , %b */ irText(206131244); irNum(check);
     /*  ], [  */ irText(1124007095968); irRef(total); /* , %b */ irText(206131244); irNum(fast); /*  ]\n */ irChars(32093010);
-    i32 cell = irCellAddress(k,seq,pos);
-    i32 v = irReadItem(cell,item);
     i32 termValue = irFresh();
-    irDef(termValue); /* zext  */ irText(8835183354); irValue(item,v); /*  to i32\n */ irText(5851182461090336);
+    if (dot) {
+        i32 x = irDotByte(lhs,pos,true);
+        i32 y = irDotByte(rhs,pos,false);
+        irDef(termValue); /* mul i32  */ irText(18236081436310253); irPair(x,y); irByte(10);
+    } else {
+        i32 cell = irCellAddress(k,seq,pos);
+        i32 v = irReadItem(cell,item);
+        irDef(termValue); /* zext  */ irText(8835183354); irValue(item,v); /*  to i32\n */ irText(5851182461090336);
+    }
     irDef(total); /* add i32  */ irText(18236081436176993); irPair(sum,termValue); irByte(10);
     irDef(next); /* add i64  */ irText(18244980608414305); irRef(pos); /* , 1\n */ irText(21778476);
     i32 again = irFresh();
@@ -14031,11 +14230,12 @@ void irLoopEnd(i32 token, i32 leaves) {
     i32 head = io_get(NATIVE_NAMES,token);
     if (leaves == 0) { irRestore(token); irJump(head); }
     irLabel(head+3);
-    if (irReduction(token)) {
+    bool dot = irDotReduction(token);
+    if (dot || irReduction(token)) {
         // The guarded clone shares the original loop's logical frame.
         i32 saved = io_get(NATIVE_NAMES,1);
         if (irTransform()) { set(NATIVE_NAMES,1,-1); }
-        irReduce(token,head);
+        irReduce(token,head,dot);
         if (irTransform()) { set(NATIVE_NAMES,1,saved); }
     }
     else { irJump(head); }

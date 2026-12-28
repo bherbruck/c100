@@ -1,0 +1,150 @@
+# End-to-end transform benchmarks
+
+All 18 workload medians met the 2× optimized C target in the new direct
+build **with LLVM optimization** on this machine. The slowest ratio was
+1.89× C by thread CPU time and 1.95× C by wall time. With llc alone,
+several workloads still exceeded 2× C, particularly insertion sort and
+the contiguous sum. These results are specific to the inputs, machine
+and toolchain. The target concerns medians, with no latency guarantee
+for individual calls.
+
+Both direct compilers use the public `c100_transform` ABI in
+[runtime/core.h](../runtime/core.h). Timing includes validation,
+input and output staging, scratch and depth checks, arithmetic, bounds
+checks and output publication. The optimized C references have direct
+access to caller buffers. Earlier [checked-body measurements](direct-results.md)
+excluded the ABI costs.
+
+## Runtime
+
+The tables report median thread CPU microseconds per call. Stage 0 is
+the C99 bootstrap compiler at version 0.58 with `--freestanding --opt 2`.
+The direct compilers are `781adb9` before and `3898174` after
+[guarded loop and call shortcuts](../docs/freestanding.md#checked-loop-and-call-shortcuts).
+The llc columns use `llc -O=2` on the emitted LLVM. The opt columns
+also run `opt -passes='default<O2>'` first. Both ratios compare the
+optimized direct build with Clang on the corresponding clock.
+Lower ratios are better.
+
+The [raw measurements](transform-results.json) include individual clocks,
+p95, tool versions, compiler and source hashes, outputs, object metadata
+and build stage timings. The [runner](transform.py) pins the parent and
+children to logical CPU 2 on an Intel Xeon Platinum 8573C. It uses Clang,
+llc and opt 19.1.7 and GCC 14.2.0. Each workload has 31 randomized rounds.
+
+### Issue 3 kernels
+
+The original [ctypes harness](kernels.py) runs four warmups and uses
+262,144 scratch cells. It resets each output outside the timed region
+and checks the input, every output byte, the end guard and the result.
+The runner independently verifies expected values. The C reference
+uses Clang `-O2 -std=c99 -shared -fPIC` and all calls include ctypes
+and timing overhead.
+
+| Workload | C | Stage 0 | llc before | llc after | opt before | opt after | CPU / C | Wall / C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib28 | 1,342.05 | 1,366.59 | 4,226.30 | 2,969.56 | 2,989.13 | 2,535.12 | 1.89× | 1.90× |
+| sieve | 136.46 | 146.24 | 661.82 | 646.75 | 251.11 | 252.84 | 1.85× | 1.95× |
+| insertion | 781.32 | 590.33 | 2,663.88 | 2,659.20 | 598.44 | 623.85 | 0.80× | 0.80× |
+| sum | 13.70 | 12.73 | 105.76 | 110.18 | 19.38 | 18.66 | 1.36× | 1.38× |
+| gcds | 4,712.95 | 4,686.47 | 6,577.54 | 6,083.25 | 4,656.05 | 4,721.54 | 1.00× | 1.01× |
+| square | 436.61 | 451.97 | 3,256.35 | 661.75 | 1,057.90 | 543.57 | 1.24× | 1.24× |
+
+### Issue 4 combined dispatch
+
+The unchanged [driver](combined_driver.c) and [measurement loop](combined.py)
+use one million scratch cells, three warmups per process and respectively
+5, 10, 5, 100, 3 and 4 timed repetitions per workload. Each sample is
+the mean per call for that process. The harness verifies the returned
+value and complete final output against the expected data. The same
+GCC-built driver calls Clang `-O2 -std=c17` or a freestanding object.
+
+| Workload | C | Stage 0 | llc before | llc after | opt before | opt after | CPU / C | Wall / C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib28 | 1,353.94 | 1,391.25 | 3,949.13 | 2,833.96 | 3,513.67 | 2,478.72 | 1.83× | 1.83× |
+| sieve | 340.34 | 312.96 | 761.98 | 769.18 | 329.41 | 346.21 | 1.02× | 1.01× |
+| insertion | 641.48 | 630.99 | 2,869.05 | 2,832.19 | 1,117.69 | 629.80 | 0.98× | 0.98× |
+| sum | 13.79 | 10.70 | 109.63 | 107.34 | 18.23 | 17.50 | 1.27× | 1.26× |
+| gcds | 4,978.56 | 5,119.92 | 6,391.82 | 6,543.84 | 5,219.70 | 5,155.56 | 1.04× | 1.04× |
+| square | 280.64 | 389.63 | 2,317.53 | 485.08 | 576.36 | 460.40 | 1.64× | 1.64× |
+
+### Issue 4 split dispatch
+
+The split variant uses the same C baseline, inputs, driver and clocks.
+The existing `split_program` extracts helper functions without changing
+the loop bodies.
+
+| Workload | C | Stage 0 | llc before | llc after | opt before | opt after | CPU / C | Wall / C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fib28 | 1,353.94 | 1,391.24 | 3,971.27 | 2,877.75 | 3,521.43 | 2,472.89 | 1.83× | 1.81× |
+| sieve | 340.34 | 327.74 | 759.67 | 746.90 | 328.80 | 328.31 | 0.96× | 0.96× |
+| insertion | 641.48 | 628.83 | 2,837.72 | 2,868.37 | 624.20 | 635.47 | 0.99× | 0.97× |
+| sum | 13.79 | 10.29 | 109.65 | 109.39 | 17.12 | 18.36 | 1.33× | 1.32× |
+| gcds | 4,978.56 | 5,147.39 | 6,471.33 | 6,721.19 | 5,208.26 | 5,222.93 | 1.05× | 1.05× |
+| square | 280.64 | 423.40 | 2,293.51 | 521.19 | 566.49 | 503.27 | 1.79× | 1.79× |
+
+## Build costs
+
+Median milliseconds across 11 measured object builds following one
+warmup in randomized order. The runner records elapsed time and summed
+child CPU time, including compiler launch. Timing ends at the object,
+before linking the benchmark caller. The kernels C object here uses
+the same C flags with `-c` in place of `-shared`. Its text excludes a
+libc `memset` dependency. All C100 objects had empty `nm -u` output.
+
+| Source | Build | Text bytes | Object bytes | Child CPU ms | Wall ms |
+| --- | --- | ---: | ---: | ---: | ---: |
+| kernels | C | 980 | 2528 | 68.42 | 90.11 |
+| combined | C | 1188 | 2720 | 69.85 | 91.40 |
+| kernels | stage0 | 6813 | 9864 | 286.08 | 362.31 |
+| kernels | before-llc | 3156 | 4872 | 66.81 | 86.99 |
+| kernels | before-opt | 2302 | 3128 | 150.55 | 213.99 |
+| kernels | after-llc | 3444 | 5176 | 69.71 | 92.57 |
+| kernels | after-opt | 2494 | 3320 | 154.49 | 205.51 |
+| combined | stage0 | 4989 | 7216 | 268.87 | 317.95 |
+| combined | before-llc | 2324 | 3600 | 55.87 | 77.74 |
+| combined | before-opt | 2088 | 2640 | 131.90 | 164.21 |
+| combined | after-llc | 2628 | 3912 | 58.41 | 80.33 |
+| combined | after-opt | 2391 | 2944 | 140.69 | 183.72 |
+| split | stage0 | 6157 | 9200 | 287.26 | 394.20 |
+| split | before-llc | 2916 | 4640 | 61.99 | 79.74 |
+| split | before-opt | 2103 | 3104 | 145.00 | 201.23 |
+| split | after-llc | 3172 | 4904 | 68.18 | 96.08 |
+| split | after-opt | 2423 | 3424 | 153.76 | 194.30 |
+
+## Interpretation and limits
+
+* The guarded product loop brings the kernels square from 7.46× to
+  1.52× C even with llc alone. The optimized version fell from 2.42×
+  to 1.24×. The check covers both final indices and the accumulator
+  before entering the fast loop. The original checked path handles
+  possible overflow, short slices and all other failed guards.
+* Small recursive calls previously entered a frame and read the nested
+  status for each base case. A guarded identity return reduced optimized
+  Fibonacci from 2.23× to 1.89× C in kernels. A depth or scratch failure
+  still takes the original callee path. Contracts exclude the shortcut.
+* The new optimized objects add 192–320 text bytes. LLVM optimization
+  takes roughly twice the compile CPU time of llc alone. LLVM retains
+  a per-element overflow branch in the kernels sieve when the source
+  compares the index with a cached length. The contiguous sum still
+  pays for a separate input copy. Other timing changes can reflect
+  code layout, optimizer decisions and host contention. This run
+  cannot isolate them.
+* The [direct ABI suite](../tools/test_seed_transform_native.py)
+  independently checks both architectures, including dirty scratch,
+  exact frame limits, depth ties, signed accumulation, maximum-width
+  index arithmetic, trap ordering, guard retention and rollback.
+
+## Reproduce
+
+Use the two static stream compilers built from the revisions above.
+Both were built with llc at O0 on Linux x86-64. Provide the stage-zero
+0.58 driver with its matching runtime and make LLVM 19, GCC, GNU nm
+and size available. From the source checkout, run
+
+```sh
+mkdir -p build
+python3 bench/transform.py --zero /path/to/0.58/c100 \
+  --before /path/to/781adb9/stream --after /path/to/3898174/stream \
+  --cpu 2 --rounds 31 --build-rounds 11 --json build/transform-results.json
+```
