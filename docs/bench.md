@@ -107,6 +107,13 @@ The second command calls `midpoint` directly and its clean answers are
 44 and 42. It makes no claim about other calls, whole-program behavior
 or native-code correctness.
 
+A [byte predicate pin](predicate-certificate.md) can include an exact
+accepted set. For example, `--derive-cert "digit@byte-predicate-v1=$digits"`
+requires both snapshots to accept precisely the bytes in the 64-digit
+lowercase hexadecimal mask. Swapping one accepted byte for another
+changes this claim even if the number accepted stays the same. The
+report preserves the complete mask in `requiredRule`.
+
 ### Reading a project report
 
 Planning, acquiring the original root, creating the private edit and

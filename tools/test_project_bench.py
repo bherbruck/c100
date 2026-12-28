@@ -153,6 +153,40 @@ with tempfile.TemporaryDirectory(prefix='edit "$ offline" ') as tmp:
     run("bench", *project, "--locked", str(alias) + "/", *edit, *call, status=2)
     assert not (work / "invoked").exists()
 
+    # Pin all 256 answers for a predicate calling an imported helper.
+    # Swapping A for B keeps the set size but changes the exact claim.
+    predicate = work / "predicate"
+    predicate.mkdir()
+    (predicate / "digits.c100").write_text(
+        "module digits; pub bool digit(u8 n){return n>=48 && n<=57;}")
+    app = predicate / "main.c100"
+    app.write_text("module app; import digits; bool accepts(u8 c){return digits.digit(c)||c==65;}"
+                   "i32 decode(u8 c){if(accepts(c)){return 1;}return 0;} i32 main(){return 0;}")
+    masks = [f"{sum(1 << n for n in [*range(48, 58), extra]):064x}" for extra in (65, 66)]
+    selectors = ["accepts@byte-predicate-v1=" + mask for mask in masks]
+    evidence = work / "accepts.proof"
+    predicate_pins = work / "predicate locks"
+    run("lock", "--project", predicate, "--entry", "-o", predicate_pins)
+    run("prove", app, "--certify", "accepts", "-o", evidence)
+    fixed = ("--project", predicate, "--locked", predicate_pins, "--samples", "2", "--warmup", "0")
+    change_caller = ("--replace", "return 1;", "return 2;", "--call", "decode", "65")
+    change_set = ("--replace", "c==65", "c==66", "--call", "decode", "65")
+    before = image()
+    for flag, tail in (("--require-cert", (evidence,)), ("--derive-cert", ())):
+        data = bench(*fixed, flag, selectors[0], *tail, *change_caller)
+        assert data["project"]["requirements"][0]["requiredRule"] == "byte-predicate-v1=" + masks[0]
+        assert [int(x, 16) for x in data["project"]["result_bits"]] == [1, 2]
+        assert data["totals"]["certificate_replays"] == 2
+        assert "E0700" in run("bench", *fixed, flag, selectors[1], *tail, *change_caller, status=1)
+        assert "E0700" in run("bench", *fixed, flag, selectors[0], *tail, *change_set, status=1)
+        run("bench", *fixed, flag, selectors[0][:-1], *tail, *change_caller, status=2)
+    unpinned = bench(*fixed, "--derive-cert", "accepts@byte-predicate-v1", *change_set)
+    assert [int(x, 16) for x in unpinned["project"]["result_bits"]] == [1, 0]
+    # The edited side matches the new pin. The original must still fail.
+    assert "original input failed" in run("bench", *fixed, "--derive-cert", selectors[1],
+                                          *change_set, status=1)
+    assert image() == before
+
     # The host checks a complete schedule, both ranks and entry selection.
     planner = tools / "accept.c100"
     coordinator = tools / "bench.c100"
