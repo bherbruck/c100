@@ -11,6 +11,7 @@ typedef struct {
     const uint64_t *input;
     uint64_t *staged;
     size_t count, next, failed, running;
+    unsigned caller_depth;
     int trap, cancellable;
     uint64_t start, end;
     pthread_mutex_t gate;
@@ -35,7 +36,9 @@ static void *work(void *arg) {
          * replace the failure only if they have an earlier index. */
         size_t i = map->next++;
         pthread_mutex_unlock(&map->gate);
-        Machine m = {0};
+        /* Account for the caller's frames without exposing its stack,
+         * regions, unwind target or scheduler to the worker. */
+        Machine m = {.depth = map->caller_depth};
         uint64_t option[2] = {0};
         int trap = invoke(&m, map->job, map->input[i],
                           map->cancellable ? option : &map->staged[i]);
@@ -104,7 +107,7 @@ static uint64_t batch(Machine *m, MapJob job, const uint64_t *args,
     if (pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &prior))
         rt_fail(m, ALLOCATION, start, end);
     Map map = {
-        .job = job, .input = (const uint64_t *)(uintptr_t)in,
+        .caller_depth = m->depth, .job = job, .input = (const uint64_t *)(uintptr_t)in,
         .count = count, .failed = count, .cancellable = cancellable,
         .gate = PTHREAD_MUTEX_INITIALIZER, .done = PTHREAD_COND_INITIALIZER
     };

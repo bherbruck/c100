@@ -276,7 +276,7 @@ static unsigned depth;
 #define C100_MAP_JOB(id,fn,A,B) \
     void c100_job_##id(Machine *m, uint64_t *result, uint64_t *args) { \
         _Static_assert(sizeof(A)<=8 && sizeof(B)<=8, "map scalar"); \
-        depth = 0; c100_worker = m; \
+        depth = m->depth; c100_worker = m; \
         A x; memcpy(&x, &args[1], sizeof x); \
         B y = fn(x); *result = 0; memcpy(result, &y, sizeof y); \
         c100_worker = NULL; \
@@ -287,7 +287,7 @@ static unsigned depth;
 #define C100_TRY_JOB(id,fn,A,B,O) \
     void c100_job_##id(Machine *m, uint64_t *result, uint64_t *args) { \
         _Static_assert(sizeof(A)<=8 && sizeof(B)<=8, "map scalar"); \
-        depth = 0; c100_worker = m; \
+        depth = m->depth; c100_worker = m; \
         A x; memcpy(&x, &args[1], sizeof x); \
         O y = fn(x); result[0] = y.ok; result[1] = 0; \
         _Static_assert(sizeof y.p.v == sizeof(B), "map payload"); \
@@ -308,6 +308,7 @@ static inline uint64_t c100_invoke_map(Machine *m, MapJob job, const uint64_t *a
 static inline uint64_t c100_run_map(MapJob job, uint64_t *cells, size_t count, size_t workers,
                                     int start, int end, int cancellable) {
     Machine m = {0};
+    m.depth = depth;
     uint64_t args[5] = {(uintptr_t)cells, count, (uintptr_t)(cells + count), count, workers};
     uint64_t stop = c100_invoke_map(&m, job, args, start, end, cancellable);
     rt_clear(&m);

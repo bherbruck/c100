@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, run, tool_env
-from test_seed_parallel_map import BATCH, ORDERED, TRY, TRY_WORDS, TRY_WORKER
+from test_seed_parallel_map import BATCH, ORDERED, TRY, TRY_WORDS, TRY_WORKER, depth_cases
 from test_seed_stream import command, compile_module
 
 
@@ -117,6 +117,7 @@ invoke:
 
 
 def cases():
+    yield from depth_cases()
     yield "packed", PACKED, 42
     yield "packed-serial", PACKED.replace(",3);", ",1);"), 42
     yield "example", TRY, 0
@@ -209,7 +210,7 @@ def exercise(folder, stream, tools):
             for _ in range(12 if name == "ordered" else 1):
                 assert run(exe, status=status) == reference, (name, level)
             if name in ("cancel", "trap-first", "cancel-twice", "trap-twice",
-                        "packed-cancel", "packed-trap"):
+                        "packed-cancel", "packed-trap", "depth-cancel", "depth-trap"):
                 race = force_reverse_completion(watch_output(ir, name.startswith("packed-")))
                 _, reversed_order = compile_module(folder, "reverse", race, level, tools)
                 assert run(reversed_order, status=status) == reference, (name, level)
