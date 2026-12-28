@@ -26,11 +26,47 @@ if [ "$check" = 1 ] && [ ! -f "$out" ]; then fail "missing $out"; fi
 work=$(mktemp -d build/.ir-dist.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 trap 'exit 2' HUP INT TERM
-mkdir "$work/bin" "$work/compiler" "$work/docs" "$work/examples" "$work/tools"
-files='compiler/seed.c100 docs/direct-dist.md examples/midpoint.c100 tools/package-ir.sh tools/package.c100'
-for file in $files; do
+mkdir "$work/bin" "$work/compiler" "$work/docs" "$work/examples" "$work/std" "$work/tools"
+
+# Never collect paths from the environment or include an unknown source.
+# Require the entire direct library to match this explicit, ordered set.
+stdlib='std/async.c100
+std/base64.c100
+std/channels.c100
+std/compress.c100
+std/core.c100
+std/csv.c100
+std/fuzz.c100
+std/http.c100
+std/io.c100
+std/json.c100
+std/math.c100
+std/mem.c100
+std/position.c100
+std/proof.c100
+std/search.c100
+std/slice.c100
+std/stream.c100
+std/test.c100
+std/text.c100
+std/url.c100
+std/utf8.c100
+std/ws.c100'
+[ ! -L std ] && [ -d std ] || fail "invalid standard library"
+set -- std/*.c100
+for file in $stdlib; do
+    if [ "$#" -eq 0 ] || [ "$1" != "$file" ]; then fail "expected $file"; fi
+    shift
+done
+[ "$#" -eq 0 ] || fail "unexpected standard source"
+sources='compiler/seed.c100 docs/direct-dist.md examples/midpoint.c100 examples/modules.c100'
+tools='tools/package-ir.sh tools/package.c100'
+pin=examples/modules.lock
+files="$sources $pin $stdlib $tools"
+for file in $sources $stdlib $tools; do
     [ ! -L "${file%/*}" ] && [ ! -L "$file" ] && [ -f "$file" ] || fail "invalid input $file"
-    cp "$file" "$work/$file"
+    cp -P "$file" "$work/$file"
+    [ ! -L "$work/$file" ] && [ -f "$work/$file" ] || fail "invalid copy $file"
 done
 
 # Use stdin and a fixed target to avoid including a random temporary
@@ -43,9 +79,12 @@ link_module() {
 
 src=$work/compiler/seed.c100
 compiler=$work/bin/c100-ir
-if [ -e bin/c100-ir ] || [ -L bin/c100-ir ]; then
+[ ! -L bin ] && [ ! -L bin/c100-ir ] || fail "invalid compiler path"
+if [ -e bin/c100-ir ]; then
+    [ -f bin/c100-ir ] && [ ! -L "$pin" ] && [ -f "$pin" ] || fail "missing direct compiler or pin"
     bin/c100-ir --compiler < "$src" > "$work/first.ll"
 else
+    [ ! -L build/stage3 ] && [ -f build/stage3 ] || fail "invalid stage 3"
     build/stage3 emit-llvm "$src" --compiler > "$work/first.ll"
 fi
 link_module "$work/first"
@@ -55,8 +94,34 @@ for ext in .ll .o ''; do
     cmp "$work/first$ext" "$compiler$ext" || fail "self-rebuild mismatch $ext"
 done
 
-# Independently check that the compiler in the archive can build both
-# an ordinary application and the archive writer with the stream adapter.
+# Check every installed root in isolation from the checkout. Also resolve
+# the entire catalog as imports so replacing a standard root with an
+# unrelated, valid local module cannot bypass its declared name check.
+printf 'module catalog;\n' > "$work/catalog.c100"
+for file in $stdlib; do
+    "$compiler" --check-project < "$work/$file" 3< "$work" 4< "$work" > "$work/check"
+    [ ! -s "$work/check" ] || fail "unexpected checker output for $file"
+    module=${file#std/}
+    printf 'import std.%s;\n' "${module%.c100}" >> "$work/catalog.c100"
+done
+"$compiler" --check-project < "$work/catalog.c100" 3< "$work/examples" 4< "$work" > "$work/check"
+[ ! -s "$work/check" ] || fail "unexpected catalog output"
+
+# The pin is generated in a full release, checked against the shipped
+# pin when repacking, and consumed by the actual application build.
+app=$work/examples/modules.c100
+"$compiler" --lock-project < "$app" 3< "$work/examples" 4< "$work" > "$work/$pin"
+[ -s "$work/$pin" ] || fail "missing module lock"
+if [ -e bin/c100-ir ]; then
+    cmp "$pin" "$work/$pin" || fail "stale installed module lock"
+fi
+"$compiler" --project-locked-print-result < "$app" 3< "$work/examples" 4< "$work" \
+    5< "$work/$pin" > "$work/modules.ll"
+link_module "$work/modules"
+"$work/modules" > "$work/result"
+printf '0\n' | cmp - "$work/result" || fail "standard library result mismatch"
+
+# Also build a single-file program and the archive writer itself.
 "$compiler" --print-result < "$work/examples/midpoint.c100" > "$work/mid.ll"
 link_module "$work/mid"
 "$work/mid" > "$work/result"

@@ -1,8 +1,9 @@
 # Standalone C100 compiler for Linux x86-64
 
 This directory contains a statically linked compiler, the C100 sources
-for the compiler and archive writer, a shell process and file adapter,
-and a midpoint example. The compiler reads standard input and emits
+for the compiler and archive writer, the standard library sources,
+a shell process and file adapter, a midpoint example and a locked
+four-import example. The compiler reads standard input and emits
 LLVM IR on standard output. Install LLVM llc and GNU ld to create
 executables. The compiler itself uses no dynamic libraries.
 
@@ -27,8 +28,9 @@ status before using its file. A failed command can leave an empty file.
 
 The direct backend supports checked scalar programs, integer and floating-point
 arithmetic, views and records containing arrays. Some language features still require the full
-toolchain. There is no C fallback, bundled standard library, runtime
-object, interpreter or editor service. Single-source and bundled modes use only
+toolchain. Checking a standard module does not guarantee native lowering
+of all its features. There is no C fallback, installed runtime object,
+interpreter or editor service. Single-source and bundled modes use only
 standard streams. Project modes accept explicit directory descriptors. The compiler accepts at most 2 MiB of input
 and buffers up to 64 MiB of output. Use the trusted `--compiler` profile
 only when compiling the included tool sources.
@@ -38,21 +40,31 @@ only when compiling the included tool sources.
 Use Linux x86-64 with openat2 support (Linux 5.6 or later). Supply the
 regular entry file on standard input, its project directory on descriptor
 3 and the trusted installation root containing std/ on descriptor 4.
-The small archive does not bundle that library. For a local-only project
-an empty directory works as the installation root. These descriptors are
+Use the extracted directory itself as that root. For a local-only project
+an empty directory also works. These descriptors are
 explicit inputs only in project modes. The linker remains a separate step.
 
-From a checkout or full installation with the static compiler on PATH,
-this example creates a lock, verifies it and emits LLVM IR.
+From the extracted installation, check the shipped lock and compile the
+example using `std.core`, `std.math`, `std.search` and `std.slice`. The
+program exercises midpoint, clamp and binary search and prints `0`.
 
 ```sh
-set -e
+set -eu
 mkdir -p build
-c100-ir --check-project < examples/midpoint.c100 3< examples 4< .
-c100-ir --lock-project < examples/midpoint.c100 3< examples 4< . > build/pin.new
-mv build/pin.new build/pin
-c100-ir --project-locked-print-result < examples/midpoint.c100 \
-    3< examples 4< . 5< build/pin > build/mid.ll
+bin/c100-ir --check-project-locked < examples/modules.c100 \
+    3< examples 4< . 5< examples/modules.lock
+bin/c100-ir --project-locked-print-result < examples/modules.c100 \
+    3< examples 4< . 5< examples/modules.lock > build/modules.ll
+llc -filetype=obj -O=2 -o build/modules.o - < build/modules.ll
+ld -static -e _start --build-id=none --fatal-warnings -o build/modules build/modules.o
+build/modules
+```
+
+To reproduce the lock without overwriting the shipped copy, run
+
+```sh
+bin/c100-ir --lock-project < examples/modules.c100 3< examples 4< . > build/modules.lock
+cmp examples/modules.lock build/modules.lock
 ```
 
 Use `--project` for an unlocked translation or `--project-print-result`
@@ -96,7 +108,13 @@ The shell selects the local direct compiler if present. Otherwise it
 starts with the full installation's self-hosted stage 3. The compiler
 translates `compiler/seed.c100`, then its output translates that source
 again. Both generations must match in IR, object and executable bytes.
-The second compiler builds and runs the midpoint example and builds
+The second compiler checks every standard module against the staged
+installation. An additional import of the complete catalog checks that
+every module declares its expected name. Packaging requires the exact
+list of standard sources in the adapter and rejects symlinked inputs.
+The full distribution generates `examples/modules.lock`. A repack
+requires the original pin to match. The compiler builds and runs both
+examples, including the locked import graph, then compiles
 `tools/package.c100` with its stream services. This C100 writer receives
 an ordered list of names and length-prefixed bytes, validates the names,
 and emits a deterministic ustar archive with zero timestamps. Its input
