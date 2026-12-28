@@ -557,8 +557,8 @@ exact source range. If every declaration qualifies for reuse, no LLVM
 tool runs.
 
 The `native_emitted` and `native_reused` fields in a successful reload
-or status response count top-level function definitions for that
-publication. A function with nested literals counts once.
+or status response count ordinary definitions and concrete generic
+instances for that publication. A function with nested literals counts once.
 The `semantic_checked` and `semantic_reused` fields describe the separate
 checker. For example, a contract can require a fresh check even when
 its function has reusable native code. These counts exclude the runtime,

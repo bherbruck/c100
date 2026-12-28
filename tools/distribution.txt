@@ -98,6 +98,8 @@
 - bench/move-before.json
 - bench/move-pair.json
 - bench/move-results.md
+- bench/native-compiler.json
+- bench/native-compiler.md
 - bench/numerical_proofs.py
 - bench/packed-results.json
 - bench/packed-results.md

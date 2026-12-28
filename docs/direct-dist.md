@@ -958,13 +958,14 @@ failed edit, rejected tool or bad result stops the run without a report.
 The original file stays untouched.
 
 The engine name is `standalone-native`. The totals add
-`native_emitted` and `native_reused` for top-level definitions in
-the measured patches. These counts are independent of checker reuse.
+`native_emitted` and `native_reused` for ordinary definitions and
+concrete instances in the measured patches. These counts are independent of checker reuse.
 The additional `native` phase covers the native profile and dependency
 checks, emission, machine code generation, linking and startup probe.
 The remaining compatibility and publication work stays in `publish`.
 Startup of the first user call is in `execute`. Peak RSS now includes
-waited backend and linker descendants.
+waited backend and linker descendants. See the [full compiler
+measurements](../bench/native-compiler.md).
 
 ## Keep a checked program running
 
