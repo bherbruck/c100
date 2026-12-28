@@ -184,6 +184,17 @@ status=0
 base=$root/base
 mkdir -p "$base/bin" "$base/lib" "$base/lib64" "$base/tmp" "$install/build" "$root/work"
 mv "$install" "$base/install"
+# A distinct, read-only source tree contains no stage, executable tool,
+# precomputed pin or generated object. Build only from source paths in
+# the direct distribution and the checkout version of the CLI adapter.
+mkdir -p "$base/source/build" "$root/upgraded"
+while IFS= read -r entry; do
+    file=${entry#"$name/"}
+    case $file in bin/*|examples/modules.lock) continue ;; esac
+    mkdir -p "$base/source/${file%/*}"
+    cp "$file" "$base/source/$file"
+done < "$root/names"
+cp tools/direct.sh "$base/source/tools/direct.sh"
 cp "$archive" "$root/work/"
 cp -L "${C100_LLC:-$(command -v llc)}" "$base/bin/llc"
 cp -L "${C100_LD:-$(command -v ld)}" "$base/bin/ld"
@@ -222,6 +233,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         if (!count) exit 1
     }
     function allowed(path) {
+        if (self==2) return path ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(stage[123]|bin\/c100-(fmt|plan|lsp)|mid|modules|pack|package|compare-(c100-(fmt|plan|lsp)|pack|package))$/
         if (self) return path ~ /^\/proc\/self\/fd\/9\/rebuild\/(stage[123]|bin\/c100-(fmt|plan|lsp)|mid|modules|pack|package|compare-(c100-(fmt|plan|lsp)|pack|package))$/
         return path ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(first|bin\/c100-(fmt|ir|lsp|plan)|mid|modules|pack|package)$/
     }
@@ -252,8 +264,19 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
             next
         }
         if ($2 ~ /^\/bin\/(sh|mkdir|mktemp|rm|cp|cmp|cat|wc)$/) next
-        if ($2=="bin/c100-ir") { seed++; next }
-        if (self && $2=="/install/bin/c100") {
+        if (self==2 && $2=="/bin/mv") {
+            if (NF!=11 || $4!=$2 || $6!="-T" || $8 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/output$/ ||
+                $10!="build/c100-ir-linux-x86_64.tar") reject()
+            published++
+            next
+        }
+        if ($2==(self==2 ? "/install/bin/c100-ir" : "bin/c100-ir")) {
+            if (NF!=7 || $4!=$2 || $6!="--compiler") reject()
+            seed++
+            verifier=1
+            next
+        }
+        if (self==1 && $2=="/install/bin/c100") {
             if (NF!=9 || $4!=$2 || $6!="self-rebuild" || $8!="--verify") reject()
             commands++
             next
@@ -264,7 +287,8 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
             next
         }
         if ((!self && allowed($2) && $2 !~ /\/c100-lsp$/) ||
-            (self && $2 ~ /^\/proc\/self\/fd\/9\/rebuild\/(stage[12]|bin\/c100-(fmt|ir|plan)|mid|modules|pack|package|compare-package)$/)) {
+            (self==2 && $2 ~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/(stage[12]|bin\/c100-(fmt|ir|plan)|mid|modules|pack|package|compare-package)$/) ||
+            (self==1 && $2 ~ /^\/proc\/self\/fd\/9\/rebuild\/(stage[12]|bin\/c100-(fmt|ir|plan)|mid|modules|pack|package|compare-package)$/)) {
             if (self && $2 ~ /\/stage[12]$/) {
                 if ($6!="--compiler" || NF!=7 || $4!=$2) reject()
                 if ($2 ~ /1$/) one++
@@ -325,13 +349,14 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         }
         for (path in linked) if (!assembled[path]) bad=1
         if (planChecks!=(self ? 3 : 2) || fixtures!=26 || verdicts!=27 || suite!=26) bad=1
-        if (self && (commands!=1 || plans!=1 || one!=1 || two!=6)) bad=1
+        if (self && (commands!=(self==1 ? 1 : 0) || plans!=1 || one!=1 || two!=6)) bad=1
+        if (published!=(self==2 ? 1 : 0)) bad=1
         expected=self ? 15 : 9
         print "rebuild", self, "stages", one+two, "links", links, "objects", reads, "runs", generated, "plans", planChecks, "modules", checks
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected || verified!=1 || maps!=1 || fmtchecks!=1 ||
             checks!=count+1 || lock!=1 || locked!=1 || generated!=count+(self ? 25 : 17)+80) exit 1
     }
-' "$root/work/$2".*
+' "${3:-$root/work}/$2".*
 }
 audit_rebuild 0 trace
 # Exercise the user-facing command inside the same offline, read-only
@@ -344,7 +369,18 @@ docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
     /bin/strace -ff -qq -s 1024 -o build/self -e trace=execve,execveat,open,openat,openat2,creat \
     /install/bin/c100 self-rebuild --verify
 audit_rebuild 1 self
-echo 'The extracted direct compiler reproduced the archive offline.'
+# Upgrade from a trusted installed compiler and planner into an empty
+# output mount. Compare the result against the cold-bootstrap archive.
+docker run --rm --pull=never --read-only --network=none --cap-drop=ALL \
+    --security-opt=no-new-privileges --user "$(id -u):$(id -g)" \
+    --tmpfs /tmp:mode=1777 -e LC_ALL=C -e PATH=/bin -e LD_LIBRARY_PATH=/lib \
+    -e C100_LLC=/bin/llc -e C100_LD=/bin/ld \
+    -v "$root/upgraded:/source/build" -w /source "$image" \
+    /bin/strace -ff -qq -s 1024 -o build/upgrade -e trace=execve,execveat,open,openat,openat2,creat \
+    /bin/sh tools/package-ir.sh --from-installed /install
+cmp "$archive" "$root/upgraded/$name.tar"
+audit_rebuild 2 upgrade "$root/upgraded"
+echo 'The extracted direct compiler reproduced the archive offline and rebuilt a clean source tree.'
 
 # Exercise the installed CLI separately from the repack. The clean
 # project directory contains no checkout, compiler or prebuilt outputs.

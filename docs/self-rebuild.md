@@ -48,6 +48,18 @@ midpoint of 40 and 44. Use the same target, LLVM binary, linker, flags
 and input naming convention in every generation. Passing different IR
 filenames to the backend may embed different source names in the objects.
 
+## Build from a checkout
+
+The [source upgrade](direct-dist.md#build-a-clean-source-checkout-with-an-installed-compiler)
+uses the planner and compiler from a trusted standalone release.
+From 0.91 onward the checkout includes the adapter for this command.
+
+```sh
+sh tools/package-ir.sh --from-installed "$C100_HOME"
+```
+
+The separate cold bootstrap remains available for a first installation.
+
 ## Upgrade the standalone compiler from 0.89 to 0.90
 
 For this pair of versions, only `compiler/seed.c100` and the generated

@@ -1029,6 +1029,32 @@ the installed shell scripts as source. Keep inputs stable throughout
 the build. Rebuilding assumes a trusted starting compiler, planner,
 adapters and backend. It cannot establish source or binary provenance.
 
+## Build a clean source checkout with an installed compiler
+
+Run this command in the trusted checkout you want to build. Set
+`C100_HOME` to the absolute path of the earlier standalone installation.
+Use a private build directory and keep the checkout and tools stable.
+
+```sh
+sh tools/package-ir.sh --from-installed "$C100_HOME"
+```
+
+Only the installed `bin/c100-plan` and `bin/c100-ir` bootstrap this
+operation. The planner supplies its three-stage rebuild sequence.
+The new checkout supplies the adapter, compiler, library and tool
+sources and tests. The new compiler generates the dependency lock.
+Stages 2 and 3 must produce identical compiler IR, objects and binaries.
+They independently build the tools and both writers must agree on
+archive bytes. The rebuilt planner must agree on the requested steps.
+Only then does the command replace `build/c100-ir-linux-x86_64.tar`.
+An incompatible starting compiler or plan fails the build. There is
+no retry with a C compiler. The previous installation stays untouched.
+
+Use a trusted checkout because this command executes its scripts and
+freshly built binaries. For an installed source snapshot use
+`bin/c100 self-rebuild` instead. Its adapter runs from the installation,
+independently of the current project.
+
 ## Build or reproduce this distribution
 
 From a trusted full installation containing `build/stage3`, or from this

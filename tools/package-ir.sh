@@ -10,15 +10,25 @@ fail() {
 }
 
 check=0
+installed=
 self=
 if [ "$#" -eq 2 ] && [ "$1" = --self ]; then
     # Internal entry for bin/c100. Only numeric C100 plan actions.
     self=$2
     case $self in ''|*[!0-9\ ]*) fail 'invalid rebuild plan' ;; esac
+elif [ "$#" -eq 2 ] && [ "$1" = --from-installed ]; then
+    installed=$2
+    case $installed in /*) ;; *) fail 'expected absolute installation path' ;; esac
+    for dir in "$installed" "$installed/bin"; do
+        [ ! -L "$dir" ] && [ -d "$dir" ] || fail 'invalid installed directory'
+    done
+    for tool in "$installed/bin/c100-ir" "$installed/bin/c100-plan"; do
+        [ ! -L "$tool" ] && [ -f "$tool" ] && [ -x "$tool" ] || fail 'missing installed tool'
+    done
 elif [ "$#" -eq 1 ] && [ "$1" = --check ]; then
     check=1
 elif [ "$#" -ne 0 ]; then
-    fail 'usage: sh tools/package-ir.sh [--check]'
+    fail 'usage: sh tools/package-ir.sh [--check | --from-installed ABSOLUTE_DIR]'
 fi
 llc=${C100_LLC:-llc}
 ld=${C100_LD:-ld}
@@ -161,7 +171,20 @@ link_module() {
 src=$work/compiler/seed.c100
 compiler=$work/bin/c100-ir
 [ ! -L bin ] && [ ! -L bin/c100-ir ] || fail "invalid compiler path"
-if [ -e bin/c100-ir ] || [ -n "$self" ]; then
+if [ -n "$installed" ]; then
+    # Bootstrap a trusted source checkout with the installed planner and
+    # compiler only. No local stage or lock is an input to this operation.
+    adapter=tools/direct.sh
+    printf '%s\000' self-rebuild -o NEW_DIR '' | "$installed/bin/c100-plan" > "$work/request"
+    printf '\n' >> "$work/request"
+    IFS= read -r plan < "$work/request" || fail "missing rebuild plan"
+    case $plan in
+        '3 0 0 3 '*\ ) self=${plan#'3 0 0 3 '}; self=${self% } ;;
+        *) fail 'invalid installed planner response' ;;
+    esac
+    case $self in ''|*[!0-9\ ]*) fail 'invalid installed rebuild actions' ;; esac
+    printf '3 0 0 3 %s \n' "$self" | cmp - "$work/request" >&2 || fail 'trailing plan data'
+elif [ -e bin/c100-ir ] || [ -n "$self" ]; then
     [ -f bin/c100-ir ] && [ ! -L "$pin" ] && [ -f "$pin" ] || fail "missing direct compiler or pin"
     adapter=bin/c100
 else
@@ -173,6 +196,7 @@ cp -P "$adapter" "$work/bin/c100"
 [ ! -L "$work/bin/c100" ] && [ -s "$work/bin/c100" ] || fail "invalid command adapter"
 if [ -n "$self" ]; then
     current=bin/c100-ir
+    if [ -n "$installed" ]; then current=$installed/bin/c100-ir; fi
     count=0
     state=start
     for action in $self; do
@@ -196,6 +220,7 @@ if [ -n "$self" ]; then
             *) fail 'invalid rebuild action' ;;
         esac
     done
+    if [ -n "$installed" ] && [ "${finish:-}" != 85 ]; then fail 'missing publish action'; fi
     [ "$state" = ready ] || fail 'incomplete rebuild plan'
 else
     if [ -e bin/c100-ir ]; then
@@ -301,7 +326,10 @@ link_module "$work/package"
 if [ -n "$self" ]; then
     "$work/compare-package" --archive < "$work/input" > "$work/other.tar"
     cmp "$work/output" "$work/other.tar" >&2 || fail 'archive writer mismatch'
-    if [ "$finish" = 84 ]; then
+    if [ -n "$installed" ]; then
+        mv -T "$work/output" "$out"
+        printf '%s\n' "$out"
+    elif [ "$finish" = 84 ]; then
         for file in $programs; do
             [ -f "$file" ] && [ ! -L "$file" ] && [ -x "$file" ] &&
                 cmp "$file" "$work/$file" >&2 || fail "installed executable mismatch $file"

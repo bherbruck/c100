@@ -16,6 +16,53 @@ def inventory(root):
             for p in root.rglob("*") if p.is_file()}
 
 
+def upgrade_failures(folder, install, env):
+    # A trusted source tree and a separately selected installation.
+    # Leave unusable local stages to catch any implicit fallback.
+    source = folder / "new $ checkout"
+    shutil.copytree(install, source, ignore=shutil.ignore_patterns("bin", "modules.lock"))
+    shutil.copyfile(install/"bin/c100", source/"tools/direct.sh")
+    (source/"build").mkdir()
+    product = source/"build"/(NAME + ".tar")
+    product.write_bytes(b"previous archive")
+    marker = source/"called"
+    for program in ("stage3", "c100"):
+        exe = source/"build"/program
+        exe.write_text("#!/bin/sh\n: >called\nexit 1\n")
+        exe.chmod(0o700)
+
+    picked = folder/"earlier $ installation"
+    (picked/"bin").mkdir(parents=True)
+    planner = picked/"bin/c100-plan"
+    compiler = picked/"bin/c100-ir"
+
+    def reject(path):
+        p = subprocess.run(["/bin/sh", "tools/package-ir.sh", "--from-installed", path],
+                           cwd=source, capture_output=True, timeout=30, env=env)
+        assert p.returncode and not p.stdout, (path, p)
+        assert product.read_bytes() == b"previous archive"
+        assert not marker.exists() and not list((source/"build").glob(".ir-dist.*"))
+
+    reject("relative")
+    reject(picked)
+    compiler.symlink_to(install/"bin/c100-ir")
+    shutil.copyfile(install/"bin/c100-plan", planner)
+    planner.chmod(0o700)
+    reject(picked)
+    compiler.unlink()
+    compiler.write_text("#!/bin/sh\n: >called\nexit 1\n")
+    compiler.chmod(0o700)
+    for reply in ("", "3 0 0 3 80 unexpected ", "3 0 0 3 80 81 \\ntrailing",
+                  "3 0 0 3 80 81 81 81 82 83 85 \\0"):
+        planner.write_text("#!/bin/sh\nprintf '" + reply + "'\n")
+        reject(picked)
+    # A valid plan followed by a rejected compiler input is terminal.
+    shutil.copyfile(install/"bin/c100-plan", planner)
+    shutil.copyfile(install/"bin/c100-ir", compiler)
+    (source/"compiler/seed.c100").write_text("module broken; i32 main(){return true;}")
+    reject(picked)
+
+
 def exercise(folder, archive):
     # Only the independent test reads tar. The installed command runs
     # without tar, make, Python, a C toolchain or the original checkout.
@@ -38,6 +85,7 @@ def exercise(folder, archive):
     env = dict(os.environ, PATH=str(tools), TMPDIR=str(folder),
                C100_LLC=str(Path(llc).absolute()), C100_LD=str(Path(ld).absolute()),
                C100_OPT="/missing", CDPATH="/missing")
+    upgrade_failures(folder, install, env)
     # The adapter must run its own script even from an unrelated project.
     (folder / "tools").mkdir()
     (folder / "tools/package-ir.sh").write_text("exit 17\n")
