@@ -212,6 +212,21 @@ pairs, seeded pseudo-random inputs and single-bit mutations of samples
 that added branch coverage. The 64-bit coverage map may collide. A finite
 fuzz run provides test evidence only.
 
+The [C100 coordinator](../tools/fuzz.c100) chooses the boundary,
+mutation and random trials and the order of shrink probes.
+[std.fuzz.boundary](../std/fuzz.c100) returns raw bits for a zero-based
+trial and parameter index. Pass width 1 for a Boolean or 8, 16, 32 or
+64 for an integer. The final flag selects a signed integer. Every pair
+of adjacent parameters visits all 49 combinations of seven edge slots
+in the first 49 trials. Some slots have equal values. See the
+[overflow example](../examples/fuzz.c100).
+
+The C99 adapter runs checked IR, stores coverage and witnesses, and
+performs SplitMix64 and bit operations. [Batch measurements](../bench/fuzz.md)
+include loading both C100 files. The driver compares both sources again
+before reporting or publishing a witness. Replay executes the recorded
+arguments directly and does not load the campaign.
+
 The default seed is 1. The default sample count is 1,000 with a limit of
 1,000,000. The default instruction allowance is 100,000 per execution and
 the maximum is 100,000,000. VM storage and frame limits match the exhaustive

@@ -89,10 +89,11 @@ with tempfile.TemporaryDirectory(prefix='fuzz "$ offline" ') as tmp:
     tools.mkdir(parents=True)
     (work / "install/build").mkdir()
     driver = Path(shutil.copy2(CC, work / "install/build/c100"))
-    for name in ("accept", "lock", "cert", "derive"):
+    for name in ("accept", "lock", "cert", "derive", "fuzz"):
         shutil.copy2(ROOT / "tools" / (name + ".c100"), tools)
     (work / "install/std").mkdir()
     shutil.copy2(ROOT / "std/math.c100", work / "install/std")
+    shutil.copy2(ROOT / "std/fuzz.c100", work / "install/std")
     root = work / "app $(touch invoked)"
     root.mkdir()
     hook = root / "build.sh"
@@ -209,7 +210,7 @@ with tempfile.TemporaryDirectory(prefix='fuzz "$ offline" ') as tmp:
     for args in ((*risk, *save), replay):
         assert "E0700" in reject(*args, *wrong, status=1)
     assert not new.exists()
-    for target in (src, leaf, lock, proofs[1], tools / "accept.c100", tools / "lock.c100", tape, new):
+    for target in (src, leaf, lock, proofs[1], tools / "accept.c100", tools / "lock.c100", tools / "fuzz.c100", work / "install/std/fuzz.c100", tape, new):
         interrupt(again, target)
     interrupt((*replay, *policy), lib)
     assert report(*replay, *policy)["reproduced"]

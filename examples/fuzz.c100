@@ -1,0 +1,19 @@
+module edge_pairs;
+import std.fuzz;
+
+// Find an ordered pair that overflows the naive midpoint sum.
+// Test the overflow condition without performing the invalid addition.
+i32 main() {
+    u32 trial = 0;
+    while (trial < 49) {
+        u64 a = fuzz.boundary(trial, 0, 32, false);
+        u64 b = fuzz.boundary(trial, 1, 32, false);
+        if (a <= b && a + b > 4294967295) {
+            #check(trial == 1);
+            #check(a == 4294967295 && b == a);
+            return 0;
+        }
+        trial = trial + 1;
+    }
+    return 1;
+}

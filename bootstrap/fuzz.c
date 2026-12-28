@@ -16,7 +16,7 @@
 /* Fuzzing and replay execute checked IR, with no native or foreign calls.
  * Keep the work and storage independently bounded for each invocation. */
 enum { MAX_ARGS = 32, MAX_CASES = 1000000, MAX_FUEL = 100000000,
-       MAX_BYTES = 65536, CORPUS = 64, BOUNDARIES = 7 };
+       MAX_BYTES = 65536, CORPUS = 64 };
 typedef struct { uint64_t v[MAX_ARGS]; } Input;
 typedef struct {
     Context *c;
@@ -54,35 +54,6 @@ static uint64_t random_word(uint64_t *state) {
     x = (x ^ (x >> 27)) * UINT64_C(0x94d049bb133111eb);
     return x ^ (x >> 31);
 }
-static uint64_t boundary(Type *t, unsigned i) {
-    uint64_t m = mask(t), hi = t->is_signed ? m / 2 : m;
-    switch (i) {
-    case 0: return 0;
-    case 1: return hi;
-    case 2: return t->is_signed ? hi + 1 : 1;
-    case 3: return hi - 1;
-    case 4: return 1;
-    case 5: return m;
-    default: return hi / 2 + 1;
-    }
-}
-static Input sample(const Witness *w, uint64_t *state, unsigned run, Input *pool, unsigned used) {
-    Input in = {0};
-    if (run < BOUNDARIES * BOUNDARIES) {
-        for (unsigned i = 0; i < w->count; i++) {
-            unsigned j = (run % BOUNDARIES + i * (run / BOUNDARIES)) % BOUNDARIES;
-            in.v[i] = boundary(w->types[i], j);
-        }
-    } else if (used && w->count && (run & 1)) {
-        in = pool[random_word(state) % used];
-        unsigned i = (unsigned)(random_word(state) % w->count);
-        in.v[i] ^= UINT64_C(1) << (random_word(state) % w->types[i]->bits);
-    } else {
-        for (unsigned i = 0; i < w->count; i++)
-            in.v[i] = random_word(state) & mask(w->types[i]);
-    }
-    return in;
-}
 static Outcome run(Witness *w, Input in) {
     return evaluate(w->c, w->fn, in.v, w->fuel);
 }
@@ -100,29 +71,109 @@ static bool matches(Outcome a, Outcome b) {
     return a.trap == b.trap && a.span.start == b.span.start && a.span.end == b.span.end &&
            a.span.source == b.span.source;
 }
-static int shrink(Witness *w) {
-    int reductions = 0;
-    for (unsigned i = 0; i < w->count; i++) {
-        Type *t = w->types[i];
-        uint64_t value = w->input.v[i], m = mask(t);
-        bool negative = t->is_signed && value > m/2;
-        uint64_t mag = negative ? (-value & m) : value;
-        for (unsigned bit = t->bits; bit-- > 0;) {
-            uint64_t smaller = mag & ~(UINT64_C(1) << bit);
-            if (smaller == mag) continue;
-            Input in = w->input;
-            in.v[i] = negative ? (-smaller & m) : smaller;
-            Outcome out = run(w, in);
-            if (out.trap < 0) return -1;
-            if (!rejected(w, out) && matches(out, w->out)) {
-                ++reductions;
-                mag = smaller;
-                w->input = in;
-                w->out = out;
-            }
+/* Only the installed coordinator can access these services. Every target
+ * invocation uses a fresh evaluate() without the coordinator's ToolIO. */
+enum { CONFIG=1, WIDTH, EDGE, BATCH, REDUCE };
+static const ToolService api[] = {
+    {NULL,0}, {"io_config",1}, {"io_width",1}, {"io_edge",5},
+    {"io_batch",3}, {"io_reduce",2}, {NULL,0}
+};
+typedef struct {
+    Witness *w;
+    Input pool[CORPUS], edges, prior;
+    uint64_t state, coverage;
+    unsigned runs, used, accepted, rejected, reductions, ready, probes;
+    bool seeded, failed;
+} Campaign;
+
+static uint32_t attempt(Campaign *c, uint64_t mode) {
+    Witness *w=c->w;
+    unsigned trial=c->accepted+c->rejected;
+    if (trial>=c->runs || w->out.trap) return UINT32_MAX;
+    if (mode==0 && !trial && c->seeded) w->input=c->prior;
+    else if (mode==1 && c->ready==w->count) w->input=c->edges;
+    else if (mode==2 && c->used && w->count) {
+        w->input=c->pool[random_word(&c->state)%c->used];
+        unsigned i=(unsigned)(random_word(&c->state)%w->count);
+        w->input.v[i] ^= UINT64_C(1) << (random_word(&c->state)%w->types[i]->bits);
+    } else if (mode==3) {
+        for (unsigned i=0; i<w->count; ++i)
+            w->input.v[i]=random_word(&c->state)&mask(w->types[i]);
+    } else return UINT32_MAX;
+    c->ready=0;
+    w->out=run(w,w->input);
+    if (w->out.trap<0) return UINT32_MAX;
+    if (rejected(w,w->out)) {
+        ++c->rejected;
+        w->out.trap=0;
+        return 1;
+    }
+    ++c->accepted;
+    if (w->out.trap) return 2;
+    if ((w->out.coverage & ~c->coverage) && c->used<CORPUS)
+        c->pool[c->used++]=w->input;
+    c->coverage |= w->out.coverage;
+    return 0;
+}
+
+static uint32_t reduce_bit(Campaign *c, unsigned i, unsigned bit) {
+    Witness *w=c->w;
+    uint64_t value=w->input.v[i], m=mask(w->types[i]);
+    bool negative=w->types[i]->is_signed && value>m/2;
+    uint64_t mag=negative ? (-value & m) : value;
+    uint64_t smaller=mag & ~(UINT64_C(1)<<bit);
+    if (smaller==mag) return 0;
+    Input in=w->input;
+    in.v[i]=negative ? (-smaller & m) : smaller;
+    Outcome out=run(w,in);
+    if (out.trap<0) return UINT32_MAX;
+    if (!rejected(w,out) && matches(out,w->out)) {
+        ++c->reductions;
+        w->input=in;
+        w->out=out;
+    }
+    return 0;
+}
+
+static uint32_t service(void *data, unsigned id, const uint64_t *args) {
+    Campaign *c=data;
+    Witness *w=c->w;
+    uint64_t i=args[0];
+    if (c->failed) return UINT32_MAX;
+    if (id==CONFIG && i<5) {
+        unsigned values[]={c->runs,w->count,c->seeded,c->used,w->out.trap>0};
+        return values[i];
+    }
+    if (id==WIDTH && i<w->count) {
+        Type *t=w->types[i];
+        return t->is_signed ? 0u-t->bits : t->bits;
+    }
+    if (id==EDGE && i<w->count && i==c->ready && !w->out.trap) {
+        uint64_t word=0;
+        for (unsigned j=1; j<=4; ++j) {
+            if (args[j]>UINT16_MAX) { c->failed=true; return UINT32_MAX; }
+            word |= args[j] << (16*(j-1));
+        }
+        if (word<=mask(w->types[i])) {
+            c->edges.v[c->ready++]=word;
+            return 0;
         }
     }
-    return reductions;
+    uint32_t status=UINT32_MAX;
+    if (id==BATCH && args[2] && args[2]<=256) {
+        unsigned used=c->used;
+        for (unsigned j=0; j<args[2]; ++j) {
+            uint32_t result=attempt(c,args[j%2]);
+            if (result==UINT32_MAX) { c->failed=true; return UINT32_MAX; }
+            if (result==2 || c->used!=used) return j+1;
+        }
+        return (uint32_t)args[2];
+    }
+    if (id==REDUCE && i<w->count && args[1]<w->types[i]->bits && w->out.trap>0 &&
+        c->probes++<MAX_ARGS*64)
+        status=reduce_bit(c,(unsigned)i,(unsigned)args[1]);
+    if (status==UINT32_MAX) c->failed=true;
+    return status;
 }
 
 /* The operation stream affects the fuel, coverage and path recorded below.
@@ -239,7 +290,13 @@ invalid:
     return NULL;
 }
 
-static bool current(Context *ctx, const Options *o, const FuzzPlan *p) {
+static bool current(Context *ctx, const Options *o, const FuzzPlan *p, Module *tools) {
+    for (Module *m=tools; m; m=m->next) {
+        if (!source_current(m->source)) {
+            error("fuzz coordinator or library changed");
+            return false;
+        }
+    }
     if (!o->entry) return true;
     if (!project_entry_current(ctx,o)) return false;
     if (!p->input || project_file_current(p->input,&p->prior)) return true;
@@ -250,7 +307,7 @@ static bool current(Context *ctx, const Options *o, const FuzzPlan *p) {
 /* Keep the complete JSON invisible until the last freshness check. An
  * anonymous inode cannot be swapped under the writer. linkat never
  * replaces another process's result, even in a publication race. */
-static bool publish(const Options *o, const FuzzPlan *p, const Witness *w) {
+static bool publish(const Options *o, const FuzzPlan *p, const Witness *w, Module *tools) {
     const char *leaf;
     int dir=project_new_parent(o,&leaf);
     if (dir<0) return false;
@@ -264,7 +321,7 @@ static bool publish(const Options *o, const FuzzPlan *p, const Witness *w) {
         char path[64];
         snprintf(path,sizeof path,"/proc/self/fd/%d",fd);
         ok=length>0 && length<MAX_BYTES && !fflush(f) && !ferror(f) && !fsync(fd) &&
-           current(w->c,o,p) && !linkat(AT_FDCWD,path,dir,leaf,AT_SYMLINK_FOLLOW);
+           current(w->c,o,p,tools) && !linkat(AT_FDCWD,path,dir,leaf,AT_SYMLINK_FOLLOW);
         if (fclose(f)) ok=false;
     } else if (fd>=0) close(fd);
     return !close(dir) && ok;
@@ -362,7 +419,7 @@ static void envelope(Witness *w, bool ok) {
            w->c->revision, ok ? "true" : "false");
 }
 
-int fuzz_command(Context *ctx, const Options *o, const FuzzPlan *p) {
+static int execute(Context *ctx, const Options *o, const FuzzPlan *p, Context *tool) {
     Witness w = {.c = ctx, .seed = p->seed, .fuel = p->fuel};
     if (!p->function) {
         if (!read_witness(o,p,&w)) return error("invalid witness or source revision mismatch");
@@ -370,7 +427,7 @@ int fuzz_command(Context *ctx, const Options *o, const FuzzPlan *p) {
         if (actual.trap < 0) return error("interpreter failure");
         bool ok = matches(actual, w.out) && actual.coverage == w.out.coverage &&
                   actual.path == w.out.path && !rejected(&w, actual);
-        if (!current(ctx,o,p)) return 2;
+        if (!current(ctx,o,p,NULL)) return 2;
         envelope(&w, ok);
         printf("\"reproduced\":%s,\"witness\":", ok ? "true" : "false");
         write_witness(stdout, &w);
@@ -380,42 +437,45 @@ int fuzz_command(Context *ctx, const Options *o, const FuzzPlan *p) {
     Node *fn=find_function(ctx,p->function);
     if (!target(&w, fn)) return error("expected a #pure target with up to 32 integer or bool arguments");
 
-    Input pool[CORPUS];
-    uint64_t state = w.seed, coverage = 0;
-    unsigned used = 0, rejected_count = 0, accepted = 0;
-    int reductions = 0;
-    Witness previous = {.c = ctx};
-    if (p->input && (!read_witness(o,p,&previous) || previous.fn != fn))
-        return error("invalid prior witness for this target and revision");
-    for (unsigned i = 0; i < p->runs; ++i) {
-        w.input = p->input && !i ? previous.input : sample(&w, &state, i, pool, used);
-        w.out = run(&w, w.input);
-        if (w.out.trap < 0) return error("interpreter failure");
-        if (rejected(&w, w.out)) { ++rejected_count; w.out.trap = 0; continue; }
-        ++accepted;
-        if (w.out.trap) {
-            reductions = shrink(&w);
-            if (reductions < 0) return error("interpreter failure during shrinking");
-            break;
-        }
-        if ((w.out.coverage & ~coverage) && used < CORPUS) pool[used++] = w.input;
-        coverage |= w.out.coverage;
+    Campaign c={.w=&w,.runs=(unsigned)p->runs,.state=w.seed,.seeded=p->input!=NULL};
+    ToolIO io={.data=&c,.invoke=service};
+    Program *program=load_tool(tool,"../tools/fuzz.c100",api,&io);
+    if (!program) return 2;
+    if (p->input) {
+        Witness previous={.c=ctx};
+        if (!read_witness(o,p,&previous) || previous.fn!=fn)
+            return error("invalid prior witness for this target and revision");
+        c.prior=previous.input;
     }
+    Outcome result=evaluate_tool(tool,program->entry->decl,NULL,UINT64_C(4000000000),&io);
+    if (result.trap || result.value || c.failed || c.ready ||
+        (!w.out.trap && c.accepted+c.rejected!=c.runs))
+        return error("incomplete fuzz campaign or interpreter failure");
     if (w.out.trap && p->output) {
-        if (!(o->entry ? publish(o,p,&w) : save(p->output,&w))) return error("cannot create new witness file");
-    } else if (!current(ctx,o,p)) return 2;
-    bool ok = accepted && !w.out.trap;
+        if (o->entry) {
+            if (!publish(o,p,&w,tool->modules)) return error("cannot create new witness file");
+        } else if (!current(ctx,o,p,tool->modules) || !save(p->output,&w))
+            return error("cannot create new witness file");
+    } else if (!current(ctx,o,p,tool->modules)) return 2;
+    bool ok = c.accepted && !w.out.trap;
     envelope(&w, ok);
-    const char *status = !accepted ? "vacuous" : ok ? "passed" :
+    const char *status = !c.accepted ? "vacuous" : ok ? "passed" :
                          (w.out.trap == FUEL || w.out.trap == STACK) ? "limit" : "trap";
     printf("\"status\":\"%s\",", status);
     printf("\"accepted\":%u,\"rejected\":%u,\"vacuous\":%s,\"coverage\":%" PRIu64
-           ",\"reductions\":%d,\"witness\":",
-           accepted, rejected_count, accepted ? "false" : "true", coverage, reductions);
+           ",\"reductions\":%u,\"witness\":",
+           c.accepted, c.rejected, c.accepted ? "false" : "true", c.coverage, c.reductions);
     if (w.out.trap) write_witness(stdout, &w);
     else fputs("null", stdout);
     puts("}");
     return fflush(stdout) || ferror(stdout) ? 2 : ok ? 0 : 1;
+}
+
+int fuzz_command(Context *ctx, const Options *o, const FuzzPlan *p) {
+    Context tool={0};
+    int status=execute(ctx,o,p,&tool);
+    context_free(&tool);
+    return status;
 }
 
 /* A separate finite-domain backend. Every scalar bit pattern is visited

@@ -1,0 +1,83 @@
+module campaign;
+import std.fuzz;
+
+// The installed coordinator is separate from the program under test.
+// The adapter owns raw words, the private corpus and checked executions.
+i32 io_config(i32 key) { return -1; }
+i32 io_width(i32 arg) { return 0; }
+i32 io_edge(i32 arg, i32 a, i32 b, i32 c, i32 d) { return 2; }
+i32 io_batch(i32 first, i32 second, i32 limit) { return -1; }
+i32 io_reduce(i32 arg, i32 bit) { return -1; }
+
+const i32 PRIOR = 0;
+const i32 EDGES = 1;
+const i32 MUTATE = 2;
+const i32 RANDOM = 3;
+
+
+i32 edges(i32 trial, i32 count) {
+    i32 i = 0;
+    while (i < count) {
+        i32 width = io_width(i);
+        bool negative = width < 0;
+        if (negative) { width = -width; }
+        u64 v = fuzz.boundary(cast<u32>(trial), cast<u32>(i), cast<u32>(width), negative);
+        // Host calls accept signed i32 values. Transfer four 16-bit pieces.
+        i32 a = cast<i32>(v % 65536);
+        v = v / 65536;
+        i32 b = cast<i32>(v % 65536);
+        v = v / 65536;
+        i32 c = cast<i32>(v % 65536);
+        i32 d = cast<i32>(v / 65536);
+        if (io_edge(i, a, b, c, d) != 0) { return 2; }
+        i = i + 1;
+    }
+    return 0;
+}
+
+i32 shrink(i32 count) {
+    i32 i = 0;
+    while (i < count) {
+        i32 bit = io_width(i);
+        if (bit < 0) { bit = -bit; }
+        while (bit > 0) {
+            bit = bit - 1;
+            if (io_reduce(i, bit) != 0) { return 2; }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+i32 main() {
+    i32 runs = io_config(0);
+    i32 count = io_config(1);
+    i32 trial = 0;
+    while (trial < runs) {
+        i32 first = RANDOM;
+        i32 second = RANDOM;
+        i32 limit = runs - trial;
+        if (limit > 256) { limit = 256; }
+        if (trial < 49) {
+            limit = 1;
+            if (trial == 0 && io_config(2) == 1) {
+                first = PRIOR;
+            } else {
+                if (edges(trial, count) != 0) { return 2; }
+                first = EDGES;
+            }
+        } else {
+            // The adapter stops at the first corpus change or failure.
+            // Recompute the parity and mutation policy after every batch.
+            if (count > 0 && io_config(3) > 0) {
+                if (trial % 2 == 1) { first = MUTATE; }
+                else { second = MUTATE; }
+            }
+        }
+        i32 completed = io_batch(first, second, limit);
+        if (completed <= 0 || completed > limit) { return 2; }
+        if (io_config(4) == 1) { return shrink(count); }
+        trial = trial + completed;
+    }
+    return 0;
+}

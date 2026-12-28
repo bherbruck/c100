@@ -1,0 +1,28 @@
+module std.fuzz;
+
+// Return the raw bits of a scalar edge case. For each pair of adjacent
+// parameters the first 49 trials visit every pair of the seven slots.
+// The same sequence repeats for later trials. Width one denotes a bool.
+pub #pure #terminates u64 boundary(u32 trial, u32 parameter, u32 width, bool negative)
+    #requires((width == 1 && !negative) || width == 8 || width == 16 || width == 32 || width == 64)
+{
+    u32 index = (trial % 7 + (parameter % 7) * ((trial / 7) % 7)) % 7;
+    u64 mask = 1;
+    if (width == 8) { mask = 255; }
+    if (width == 16) { mask = 65535; }
+    if (width == 32) { mask = 4294967295; }
+    if (width == 64) { mask = 18446744073709551615; }
+    u64 high = mask;
+    if (negative) { high = mask / 2; }
+
+    if (index == 0) { return 0; }
+    if (index == 1) { return high; }
+    if (index == 2) {
+        if (negative) { return mask / 2 + 1; }
+        return 1;
+    }
+    if (index == 3 && high > 0) { return high - 1; }
+    if (index == 4) { return 1; }
+    if (index == 5) { return mask; }
+    return high / 2 + 1;
+}
