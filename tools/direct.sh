@@ -10,6 +10,7 @@ fail() {
 help_text() {
     printf '%s\n' \
         'c100 --help | --version' \
+        'c100 ci [--plan] [--opt 2]' \
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH)' \
         'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
         'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
@@ -106,6 +107,53 @@ EOF
             *) fail 'invalid extension plan' ;;
         esac
         growth=--extend ;;
+esac
+# Installed CI uses fixed commands only. Check the complete schedule
+# before touching the working directory or invoking a child command.
+case $actions in
+    '220 '*|'221 '*)
+        request=${actions%% *}
+        jobs=${actions#* }
+        case $jobs in
+            '222 223 224 225 226 227 228 229'|'222 223 224 225 226 227 228 230') ;;
+            *) fail 'incomplete installed validation plan' ;;
+        esac
+        if [ "$request" = 220 ]; then
+            work=$(mktemp -d "${TMPDIR:-.}/.c100.XXXXXXXX") || fail 'cannot create validation directory'
+            trap 'rm -rf -- "$work"' EXIT
+            trap 'exit 2' HUP INT TERM PIPE
+        fi
+        sample=$bin/../examples/midpoint.c100
+        for job in $jobs; do
+            case $job in
+                222) label=check-lock ;;
+                223) label=examples ;;
+                224) label=fuzz ;;
+                225) label=issue ;;
+                226) label=replay ;;
+                227) label=acceptance-O0 ;;
+                228) label=acceptance-O2 ;;
+                229) label=self-rebuild ;;
+                230) label=self-rebuild-O2 ;;
+            esac
+            if [ "$request" = 221 ]; then printf '%s\n' "$label"; continue; fi
+            printf 'CI %s\n' "$label" >&2
+            case $job in
+                222) "$bin/c100" check "$bin/../examples/modules.c100" --locked "$bin/../examples/modules.lock" ;;
+                223) "$bin/c100" test --examples ;;
+                224) "$bin/c100" fuzz "$sample" midpoint --seed 84 --runs 1000 ;;
+                225) "$bin/c100" prove "$sample" --certify midpoint -o "$work/mid.cert" --json > "$work/issued" ;;
+                226)
+                    "$bin/c100" replay-proof "$sample" midpoint "$work/mid.cert" --json > "$work/replayed"
+                    cmp -s -- "$work/issued" "$work/replayed" || fail 'certificate reports disagree'
+                    "$bin/c100" check "$sample" --require-cert midpoint@ordered-quotient-v1 "$work/mid.cert" ;;
+                227) "$bin/c100" test --opt 0 ;;
+                228) "$bin/c100" test --opt 2 ;;
+                229) "$bin/c100" self-rebuild --verify ;;
+                230) "$bin/c100" self-rebuild --opt 2 --verify ;;
+            esac
+        done
+        exit 0 ;;
 esac
 case $actions in
     187) help_text; exit 0 ;;

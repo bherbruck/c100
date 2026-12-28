@@ -8,6 +8,7 @@ already rebuilds its own compiler and tools without a C compiler.
 
 | Workflow | Implementation and limits |
 | --- | --- |
+| Validate an installation | [`ci --plan` and `ci`](direct-dist.md#validate-the-installed-toolchain) cover locked inputs, examples, trials, proof replay, both native levels and self-verification. |
 | Rebuild an installation | The C100 compiler emits LLVM IR. A shell adapter invokes LLVM and GNU ld. `self-rebuild --verify` compares stage 2 and 3 IR, objects, executables and rebuilt tools. |
 | Check, build, test and run | The C100 checker, VM and native emitter handle files and project entries. `test` runs the installed manifest. [`test --examples`](direct-dist.md#test-the-published-library-examples) checks references and executes published examples. Synchronous file and project builds support [executable reuse](build-cache.md#standalone-builds). [Supported profiles](direct-dist.md) differ by mode. |
 | Diagnose and prove | `check --json` reports the first error. [Project proofs](acceptance.md) and [coverage](seed-certificates.md) use standalone checking. The [proof comparison](proof-inventory.md#example-coverage) requires each positive stage-zero decision on the measured examples. Unknown obligations and omitted formula graphs remain explicit. |

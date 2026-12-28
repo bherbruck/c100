@@ -115,6 +115,51 @@ def distribution(folder, install, archive, env):
     print("Compressed standalone packaging, independent decode, mismatch and exclusive publication passed")
 
 
+def installed_ci(folder, install, env):
+    """The real CLI validates the finite schedule before starting any job."""
+    before = inventory(install)
+    cli = install / "bin/c100"
+    names = ["check-lock", "examples", "fuzz", "issue", "replay",
+             "acceptance-O0", "acceptance-O2", "self-rebuild"]
+
+    def invoke(*options, status=0, **overrides):
+        p = subprocess.run([cli, "ci", *options], cwd=folder, capture_output=True,
+                           env={**env, **overrides}, timeout=300)
+        assert p.returncode == status, (options, p.returncode, p.stdout[-300:], p.stderr[-300:])
+        assert not list(folder.rglob(".c100.*"))
+        return p
+
+    plan = invoke("--plan", PATH="")
+    assert not plan.stderr and plan.stdout.decode().splitlines() == names
+    for options in (["--opt", "2", "--plan"], ["--plan", "--opt", "2"]):
+        p = invoke(*options, PATH="")
+        assert not p.stderr and p.stdout == plan.stdout[:-1]+b"-O2\n"
+    for options in (["--plan", "--plan"], ["--opt", "2", "--opt", "2"],
+                    ["--opt", "0"], ["--opt", "02"], ["--plan", "bad"], ["--opt"], [""]):
+        p = invoke(*options, status=2, PATH="")
+        assert not p.stdout and b"CI " not in p.stderr
+
+    # No later example, proof or native command may run with stale inputs.
+    lock = install / "examples/modules.lock"
+    saved = lock.read_bytes()
+    lock.write_bytes(saved+b" ")
+    try:
+        p = invoke(status=1)
+        assert b"E0304" in p.stderr and b"CI examples" not in p.stderr
+    finally:
+        lock.write_bytes(saved)
+    # Trigger an error after issuing and replaying evidence. Check cleanup
+    # above and require that self-verification was never entered.
+    p = invoke(status=2, C100_LLC="/missing")
+    assert b"CI acceptance-O0" in p.stderr and b"CI acceptance-O2" not in p.stderr
+    p = invoke(C100_OPT="off")
+    observed = [line[3:] for line in p.stderr.decode().splitlines() if line.startswith("CI ")]
+    assert observed == names, observed
+    assert p.stdout.count(b"26 cases, 0 failures") == 2 and b"stages 2 and 3" in p.stdout, p.stdout[-500:]
+    assert inventory(install) == before
+    print("Installed CI passed lock, examples, trials, replay, O0, O2 and self-verification")
+
+
 def exercise(folder, archive):
     # Only the independent test reads tar. The installed command runs
     # without tar, make, Python, a C toolchain or the original checkout.
@@ -229,7 +274,11 @@ if [ "${2##*/}" = "$ALTER" ]; then printf 'different' >> "$2"; fi
         if tool in ("pack", "package", "gzip") or (dest / "bin" / tool).exists():
             assert linked.count(tool) == linked.count("compare-" + tool) == 1, linked
     assert inventory(dest) == original
-    rebuild("--verify", source=dest, status=0)
+    # The final job still runs self-rebuild --verify and checks its output.
+    # Certificate pinning also needs dd in the isolated tool directory.
+    (tools / "dd").symlink_to(shutil.which("dd"))
+    installed_ci(folder, dest, env)
+    (tools / "dd").unlink()
     assert inventory(dest) == original
     opt = os.environ.get("C100_OPT")
     if opt and opt != "off":

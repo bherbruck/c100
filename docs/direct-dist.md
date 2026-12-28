@@ -2727,6 +2727,40 @@ immediately after the name. Append `--require-cert NAME[@RULE] CERT` after
 the name and optional tool paths to guard publication. The ordinary
 `client` command works with all four variants.
 
+## Validate the installed toolchain
+
+From any writable directory, select a trusted installation. To see
+the jobs without running applications or looking up tools, use
+
+```sh
+PATH='' /opt/c100/bin/c100 ci --plan
+```
+
+Use `c100 ci` to execute the jobs in that order. The C100 planner
+selects the full sequence before the launcher starts the first job.
+
+1. Check the packaged modules example against its import lock.
+2. Resolve and run all published standard library examples.
+3. Run 1,000 deterministic midpoint trials with seed 84.
+4. Produce a midpoint certificate in private temporary storage.
+5. Replay it, compare the reports and require the ordered quotient rule.
+6. Check the installed acceptance manifest with native application
+   optimization levels 0 and 2. Each run also uses the interpreter.
+7. Run `self-rebuild --verify` and compare the compiler and rebuilt tools
+   with the installed bytes.
+
+For an installation built by `self-rebuild --opt 2`, use `ci --opt 2`.
+This selects full optimization for compiler reproduction. Both application
+levels always run. See [LLVM optimization](#llvm-optimization) for tools and
+version requirements. Validation needs the same file utilities as the
+individual commands, including GNU dd for evidence. Use a writable private
+`TMPDIR` for a read-only working directory. The first failed job stops the
+run. The installation stays unchanged.
+
+This command validates a trusted Linux x86-64 installation without stage
+zero, a C frontend, Make or Python. The [source checks](ci.md), independent
+oracles, sanitizer and cross-target jobs remain separate release checks.
+
 ### Acceptance cases
 
 Run `bin/c100 test` to check the installed `tests/manifest.json` and

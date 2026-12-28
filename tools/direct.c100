@@ -3782,9 +3782,54 @@ i32 benchPlan(i32 cursor) {
     return io_finish();
 }
 
+// Validate the whole installed CI request before emitting any work.
+// --opt 2 selects the profile of the installed compiler being compared.
+// The acceptance suite always exercises both application profiles.
+const i32 CI_RUN=220;
+const i32 CI_LIST=221;
+const i32 CI_LOCK=222;
+const i32 CI_EXAMPLES=223;
+const i32 CI_TRIALS=224;
+const i32 CI_ISSUE=225;
+const i32 CI_REPLAY=226;
+const i32 CI_DEBUG=227;
+const i32 CI_OPT=228;
+const i32 CI_VERIFY=229;
+const i32 CI_VERIFY_OPT=230;
+
+i32 ciPlan(i32 cursor) {
+    bool preview=false;
+    bool full=false;
+    i32 count=1;
+    i32 end=cursor;
+    while (io_read(end+1)>0) {
+        i32 start=end+1;
+        end=limit(start);
+        if (end<0) { return 2; }
+        if (end-start==6 && triple(start,end)==45045112 && triple(start+3,end)==108097110 && !preview) {
+            preview=true;
+            count=count+1;
+        } else {
+            if (keyword(start,end)!=OPT || full || io_read(end+1)!=50 || io_read(end+2)!=0) { return 2; }
+            full=true;
+            end=end+2;
+            count=count+2;
+        }
+    }
+    if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
+    send(count); send(0); send(0); send(0);
+    if (preview) { send(CI_LIST); } else { send(CI_RUN); }
+    send(CI_LOCK); send(CI_EXAMPLES); send(CI_TRIALS);
+    send(CI_ISSUE); send(CI_REPLAY);
+    send(CI_DEBUG); send(CI_OPT);
+    if (full) { send(CI_VERIFY_OPT); } else { send(CI_VERIFY); }
+    return io_finish();
+}
+
 i32 commandPlan() {
     i32 end = limit(0);
     if (end < 0) { return 2; }
+    if (end==2 && triple(0,end)==99105000) { return ciPlan(end); }
     if (end==5 && triple(0,end)==98101110 && triple(3,end)==99104000) { return benchPlan(end); }
     i32 command = keyword(0,end);
     if (command==INSTALL_STATUS) {
