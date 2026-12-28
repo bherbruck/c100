@@ -51,8 +51,14 @@ def compare(cli, zero):
                 modules += 1
         standard = sorted((ROOT/"std").glob("*.c100"))
         entry = root/"main.c100"
+        # Each compiler recognizes its own installed directory. Use a
+        # separate project copy so this really is a shadow in both.
+        shadow = root/"shadow"
+        shadow.mkdir()
         for lib in standard:
-            check(lib, status=1)  # The std namespace is reserved.
+            copy = shadow/lib.name
+            shutil.copyfile(lib, copy)
+            check(copy, status=1)
             entry.write_text(f"module probe; import std.{lib.stem}; i32 main(){{return 0;}}\n")
             check(entry)
         assert modules >= 103 and len(standard) >= 22
