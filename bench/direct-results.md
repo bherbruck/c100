@@ -1,5 +1,7 @@
 # Direct checked function performance
 
+See the [0.57 follow-up](direct-frames.md) for the changes to guards and loop storage.
+
 LLVM's `default<O2>` pipeline sped up these checked C100 bodies by
 2.49–3.47× across the three source layouts, using the geometric mean
 of the six per-workload speedups. **Only GCD reached the 2× C target

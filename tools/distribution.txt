@@ -22,6 +22,8 @@
 - bench/compaction.md
 - bench/diagnostics-results.md
 - bench/diagnostics.py
+- bench/direct-frames.json
+- bench/direct-frames.md
 - bench/direct-results.json
 - bench/direct-results.md
 - bench/direct.py

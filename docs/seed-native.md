@@ -143,8 +143,10 @@ Use [the library profile](seed-exports.md#direct-llvm-exports) to export scalar 
 * Argument evaluation follows source order. Conditional edges skip the
   unused side of short-circuit expressions. Every normal return checks
   postconditions against the original parameters and the computed result.
-* A loop checks invariants before the condition. Its stack mark reclaims
-  local storage on back edges and exits, including nested jumps. The
+* A loop checks invariants before the condition. Scalar declarations
+  reuse slots local to each call and rerun their initializers. Stack
+  marks reclaim dynamic aggregate and closure storage on back edges
+  and exits, including nested jumps. The
   regression test repeats a nested loop a million times on a 512 KiB stack.
   This does not establish a memory bound for arbitrary source programs.
 
