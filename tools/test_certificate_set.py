@@ -2,10 +2,10 @@
 from pathlib import Path
 import json
 import os
-import subprocess
+import shutil
 import tempfile
 
-from test_live_certificate import BASE, IO_ERROR, REJECTED, instrument, run, start
+from test_live_certificate import BASE, CC, IO_ERROR, REJECTED, instrument, run, start
 
 NAMES = ["midpoint", "third", "fourth"]
 SECOND = BASE[BASE.index("#pure"):BASE.index("i32 tick")].replace("midpoint","third").replace("/ 2","/ 3")
@@ -15,10 +15,11 @@ i32 main(){return cast<i32>(third(40,52));}
 EDIT = PROGRAM.replace("/ 3", "/ 6").replace("n+1", "n+2")
 
 
-def issue(name):
-    reply = json.loads(run("prove", src, "--certify", name, "-o", paths[name], "--json"))
+def issue(name, dest=None):
+    dest = dest or paths[name]
+    reply = json.loads(run("prove", src, "--certify", name, "-o", dest, "--json"))
     assert reply["certificate"]=="checked"
-    return paths[name].read_bytes()
+    return dest.read_bytes()
 
 
 def reset():
@@ -92,6 +93,48 @@ def standalone():
         options.extend(["--require-cert",n,paths[n]])
     assert len(json.loads(run("check",src,*options,"--json"))["certificates"])==16
     run("check",src,*options,*flags[:3],status=2)
+
+
+def mixed():
+    # Change the goal type, number of rows and rule between invocations.
+    # An earlier successful replay must never replace a later verdict.
+    root = Path(__file__).resolve().parents[1]
+    source = "module mix;\n"
+    for stem in ("math", "core"):
+        source += (root/"std"/(stem+".c100")).read_text().split(";",1)[1]
+    src.write_text(source)
+    names = ["midpoint", "clamp", "select_u32"]
+    options = []
+    files = {}
+    for name in names:
+        files[name] = folder / (name+".mixed")
+        issue(name, files[name])
+        options.extend(["--require-cert", name, files[name]])
+    # A newly published revision must also load a fresh checker.
+    driver = folder/"build/c100"
+    checker = folder/"tools/cert.c100"
+    driver.parent.mkdir()
+    checker.parent.mkdir()
+    shutil.copy2(CC, driver)
+    shutil.copy2(root/"tools/cert.c100", checker)
+    with start("live",src,*options,cc=driver) as (proc, read):
+        assert [x["function"] for x in read()["activeCertificates"]] == names
+        good = files["clamp"].read_bytes()
+        changed = good.replace(b"ord 0 0 0 2", b"ord 0 0 0 1")
+        assert good != changed
+        files["clamp"].write_bytes(changed)
+        rejected = read("reload 1")
+        assert rejected["failedCertificate"]=="clamp" and rejected["error"]==REJECTED
+        assert rejected["revision"]==1 and read("call clamp 90 40 42")["value"]==42
+        files["clamp"].write_bytes(good)
+        checker.unlink()
+        failed = read("reload 1")
+        assert failed["revision"]==1 and failed["error"]==IO_ERROR, failed
+        shutil.copy2(root/"tools/cert.c100", checker)
+        assert read("reload 1")["revision"]==2
+        assert read("call select_u32 false 0 42")["value"]==42
+        proc.stdin.write(b"quit\n")
+        assert proc.wait(timeout=10)==0
 
 
 def live(native):
@@ -168,6 +211,7 @@ with tempfile.TemporaryDirectory(prefix="multiple proofs ") as tmp:
     paths={n:folder/(n+".cert") for n in NAMES}
     flags=[arg for n in NAMES for arg in ("--require-cert",n,paths[n])]
     standalone()
+    mixed()
     live(False)
     live(True)
     watch()

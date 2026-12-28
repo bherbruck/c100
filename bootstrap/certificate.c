@@ -38,7 +38,15 @@ static const RuleInfo rules[]={
         "[\"false\",\"true\",\"selected-binder\"]",
         "boolean-cases-v1","binder-substitution-v1"}
 };
+/* One immutable checker program per requirement set. Its arena and
+ * service bindings never outlive the single publication attempt. */
 typedef struct {
+    Context context;
+    Program *program;
+    unsigned *services;
+} ReplayKernel;
+typedef struct {
+    ReplayKernel *kernel;
     unsigned width, divisor, offered;
     const char *cache;
     long long derive_ns, replay_ns;
@@ -261,18 +269,23 @@ static int solve(ProofData *d,bool generate) {
     static const ToolService api[]={
         [GOAL]={"io_goal",1},[STEP]={"io_step",2},{0}
     };
-    Context tool={0};
-    ToolIO io={.invoke=generate ? offer : read_fact,.data=d};
+    ReplayKernel local={0};
+    ReplayKernel *tool=generate || !d->kernel ? &local : d->kernel;
+    ToolIO io={.invoke=generate ? offer : read_fact,.data=d,.services=tool->services};
     struct timespec begin,end;
     if (clock_gettime(CLOCK_MONOTONIC,&begin)) return 2;
-    Program *p=generate ? load_tool(&tool,"../tools/derive.c100",maker,&io)
-                        : load_tool(&tool,"../tools/cert.c100",api,&io);
+    if (!tool->program) {
+        tool->program=generate ? load_tool(&tool->context,"../tools/derive.c100",maker,&io)
+                               : load_tool(&tool->context,"../tools/cert.c100",api,&io);
+        tool->services=io.services;
+    }
     int rc=2;
-    if (p) {
-        Outcome out=evaluate_tool(&tool,p->entry->decl,NULL,1000000,&io);
+    if (tool->program) {
+        /* Each invocation has its own fact buffer, interpreter and fuel. */
+        Outcome out=evaluate_tool(&tool->context,tool->program->entry->decl,NULL,1000000,&io);
         if (!out.trap && out.value<=1) rc=(int)out.value;
     }
-    context_free(&tool);
+    if (tool==&local) context_free(&local.context);
     if (clock_gettime(CLOCK_MONOTONIC,&end)) return 2;
     long long ns=(end.tv_sec-begin.tv_sec)*1000000000LL+end.tv_nsec-begin.tv_nsec;
     if (generate) d->derive_ns+=ns;
@@ -512,8 +525,8 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
     return ferror(stdout)?2:status;
 }
 
-static int replay_one(Context *c,const char *name,const char *path) {
-    ProofData d={0};
+static int replay_one(Context *c,const char *name,const char *path,ReplayKernel *kernel) {
+    ProofData d={.kernel=kernel};
     Node *fn=find_function(c,name);
     if (!reconstruct(fn,&d)) return 1;
     return execute(c,fn,&d,path,true);
@@ -522,11 +535,14 @@ static int replay_one(Context *c,const char *name,const char *path) {
 /* Certificates are separate scoped claims. No replay can supply an
  * assumption for another. A failure stops the whole publication. */
 int replay_required(Context *c,const RequiredProofs *set,unsigned *checked) {
+    ReplayKernel kernel={0};
+    int rc=0;
     *checked=0;
     for (unsigned i=0; i<set->count; ++i) {
-        int rc=replay_one(c,set->function[i],set->artifact[i]);
-        if (rc) return rc;
+        rc=replay_one(c,set->function[i],set->artifact[i],&kernel);
+        if (rc) break;
         ++*checked;
     }
-    return 0;
+    context_free(&kernel.context);
+    return rc;
 }

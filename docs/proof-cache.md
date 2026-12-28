@@ -52,3 +52,35 @@ tool's loading and execution. A hit skips construction. A rejected candidate
 followed by a successful retry counts both replays. See the
 [paired measurements](../bench/certificate-results.md) for whole-command
 timings including the compiler process and file operations.
+
+## Multiple requirements in a single candidate
+
+A [required set](build-certificates.md#requiring-several-functions-together)
+loads the installed replay kernel once. A fresh interpreter checks each
+function with an independent fact buffer, source-derived goal and fuel
+budget. Nothing from that loaded program survives into the next candidate.
+A missing checker on a retry blocks the candidate. The previous generation
+keeps serving requests. This reuse works without an on-disk lemma cache.
+
+The [set benchmark](../bench/proof_sets.py) builds sixteen independent
+quotient certificates for a shared input file. It times a fresh check
+process for each selection size, alternating ascending and descending order.
+Issuance is outside the timer. Both drivers used the same source file,
+GCC `-O2` and logical CPU 3 on Linux x86-64. The table shows median /
+nearest-rank p95 in milliseconds over 40 checks after two warm-ups.
+
+| Required functions | Load per proof | Load per candidate |
+| ---: | ---: | ---: |
+| 1 | 3.477 / 3.821 | 3.589 / 4.376 |
+| 2 | 4.193 / 5.058 | 3.583 / 4.260 |
+| 8 | 8.477 / 11.253 | 3.590 / 4.753 |
+| 16 | 14.215 / 17.070 | 3.781 / 5.355 |
+
+Only checks with more than one requirement avoid repeated loading.
+The [earlier implementation](https://github.com/bherbruck/c100/commit/10dfbc3)
+loads the tool on every proof. Build each driver beside its own tools and
+pass its path to the current benchmark.
+
+```sh
+taskset -c 3 python3 bench/proof_sets.py --compiler build/c100 --samples 40 --json build/sets.json
+```

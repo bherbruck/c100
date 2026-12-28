@@ -34,6 +34,7 @@
 - bench/patch.py
 - bench/pending-results.md
 - bench/pending.py
+- bench/proof_sets.py
 - bench/results.md
 - bench/seed-llvm.md
 - bench/seed-results.md

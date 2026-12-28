@@ -47,8 +47,8 @@ def expect(reply, revision, error=None):
 
 
 @contextmanager
-def start(*args, env=None):
-    with subprocess.Popen([CC, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+def start(*args, env=None, cc=CC):
+    with subprocess.Popen([cc, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           bufsize=0, env=env) as p:
         def read(command=None):
             if command:
