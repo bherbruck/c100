@@ -34,10 +34,10 @@ def check(src, code=None, stages=STAGES):
     assert len(answers) == 1, (src.read_text(), answers)
 
 
-def compare(src, out, text, trap=None):
+def compare(src, out, text, trap=None, status=42):
     src.write_text(text)
     check(src)
-    status = 101 if trap else 42
+    status = 101 if trap else status
     expected = run(STAGES[0], "run", src, status=status)
     if trap:
         assert expected[1].startswith(trap), expected
@@ -161,13 +161,8 @@ def main():
         compare(src, out, body("i32 x=1;auto f=fn[x](i32 n)->i32{return main()+x;};"
                                "return apply(borrow_fn(f),1);"), b"T0011")
         for code, text in BAD + REJECT:
-            # The seed cannot reach ownership or effects for pointer and heap syntax.
             src.write_text(text)
-            if "&mut k" in text or "alloc(x)" in text:
-                check(src, code, STAGES[:1])
-                check(src, "E0200", STAGES[1:])
-            else:
-                check(src, code)
+            check(src, code)
         # A host bridge can widen an otherwise pure source after inference.
         src.write_text(PURE+"i32 io_read(i32 x){return 42;}i32 main(){i32 x=1;"
                        "auto g=fn[x]()->i32{return io_read(x);};return call(borrow_fn(g));}")

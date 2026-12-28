@@ -82,7 +82,8 @@ copies it into its own array wrapper. No heap or host bridge is needed.
 ## Boundaries
 
 - Capture scalar values, enums, records and thin callbacks by copy
-  or shared reference. Fixed arrays support copying. The seed rejects
+  or shared reference. Fixed arrays and [shared integer pointers](seed-ownership.md)
+  support copying. A copied pointer keeps its loan. The seed rejects
   directly captured shared arrays, read-only slices and tagged values
   with `E0200`. Mutable slices and closures cannot be captured.
   A captured closure in an explicitly typed array can produce `E0500`

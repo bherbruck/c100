@@ -68,6 +68,12 @@ const i32 LAMBDA_HEAD = 55;
 const i32 LAMBDA_TAIL = 56;
 const i32 DESTINATION = 57;
 const i32 ADAPTERS = 58;
+const i32 OWNED = 59;
+const i32 OWNER_BIT = 60;
+const i32 LOOP_OWNED = 61;
+const i32 POINTERS = 62;
+const i32 REGION = 63;
+const i32 LOOP_TOKEN = 28;
 const i32 CONV_BASE = 8192;
 
 // Additional indexed banks hold relative path bytes, visibility and
@@ -156,6 +162,16 @@ const i32 PROVE = 323;
 const i32 REF_SIG = 324;
 const i32 INLINE_REF = 325;
 const i32 ERASE = 326;
+const i32 OWN = 327;
+const i32 MUT = 328;
+const i32 SHARED = 329;
+const i32 MOVE = 330;
+const i32 ALLOC = 331;
+const i32 FREE = 332;
+const i32 ARENA = 333;
+const i32 SCOPED = 334;
+const i32 DEREF = 335;
+const i32 ADDRESS = 336;
 const i32 APPLY = 58058;
 // Nominal IDs sit above every lexer code. The declaring token uniquely
 // identifies an enum even when another module uses the same spelling.
@@ -228,16 +244,16 @@ i32 keyword(i32 t) {
     if (word(t, /* type */ 116121112, 101000000) == 1) { return TYPE; }
     if (word(t, /* struct */ 115116114, 117099116) == 1) { return STRUCT; }
     if (word(t, /* enum */ 101110117, 109000000) == 1) { return ENUM; }
-    if (word(t, /* mut */ 109117116, 0) == 1) { return UNSUPPORTED; }
-    if (word(t, /* own */ 111119110, 0) == 1) { return UNSUPPORTED; }
+    if (word(t, /* mut */ 109117116, 0) == 1) { return MUT; }
+    if (word(t, /* own */ 111119110, 0) == 1) { return OWN; }
     if (word(t, /* slice */ 115108105, 99101000) == 1) { return SLICE; }
     if (longWord(t, /* slice_mut */ 115108105, 99101095, 109117116) == 1) { return MUT_SLICE; }
     if (word(t, /* fn */ 102110000, 0) == 1) { return FN; }
     if (word(t, /* break */ 98114101, 97107000) == 1) { return BREAK; }
     if (longWord(t, /* continue */ 99111110, 116105110, 117101000) == 1) { return CONTINUE; }
-    if (word(t, /* arena */ 97114101, 110097000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* arena */ 97114101, 110097000) == 1) { return ARENA; }
     if (word(t, /* auto */ 97117116, 111000000) == 1) { return AUTO; }
-    if (word(t, /* move */ 109111118, 101000000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* move */ 109111118, 101000000) == 1) { return MOVE; }
     if (word(t, /* cast */ 99097115, 116000000) == 1) { return CAST; }
     if (word(t, /* i8 */ 105056000, 0) == 1) { return I8; }
     if (word(t, /* i16 */ 105049054, 0) == 1) { return I16; }
@@ -249,8 +265,8 @@ i32 keyword(i32 t) {
     if (word(t, /* u64 */ 117054052, 0) == 1) { return U64; }
     if (word(t, /* usize */ 117115105, 122101000) == 1) { return USIZE; }
     if (word(t, /* bool */ 98111111, 108000000) == 1) { return BOOL; }
-    if (word(t, /* alloc */ 97108108, 111099000) == 1) { return UNSUPPORTED; }
-    if (word(t, /* free */ 102114101, 101000000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* alloc */ 97108108, 111099000) == 1) { return ALLOC; }
+    if (word(t, /* free */ 102114101, 101000000) == 1) { return FREE; }
     if (word(t, /* view */ 118105101, 119000000) == 1) { return VIEW; }
     if (longWord(t, /* view_mut */ 118105101, 119095109, 117116000) == 1) { return MUT_VIEW; }
     if (longWord(t, /* #requires */ 35114101, 113117105, 114101115) == 1) { return REQUIRES; }
@@ -673,6 +689,8 @@ bool erasure(i32 t) {
            longWord(t, /* borrow_fn */ 98111114, 114111119, 95102110) == 1 && lookup(t) == 0;
 }
 
+#pure bool loan(i32 k) { return k == SHARED || k == MUT; }
+#pure bool pointer(i32 k) { return k == OWN || loan(k); }
 #pure bool enumType(i32 k) { return k >= ENUM_BASE && k < STRUCT_BASE; }
 #pure bool recordType(i32 k) { return k >= STRUCT_BASE && k < ARRAY_BASE; }
 #pure bool arrayType(i32 k) { return k >= ARRAY_BASE && k < SLICE_BASE; }
@@ -783,6 +801,8 @@ i32 baseEnd(i32 t) {
 }
 
 i32 typeEnd(i32 t) {
+    if (kind(t) == OWN || kind(t) == MUT) { return t + 2; }
+    if (kind(t) == I32 && kind(t + 1) == 42) { return t + 1; }
     if (kind(t) == INLINE_REF) { return io_get(OPERAND, t); }
     return endAtDepth(t, 0);
 }
@@ -847,6 +867,11 @@ i32 resolveBase(i32 t, i32 scope, i32 depth) {
 }
 
 i32 resolveType(i32 t, i32 scope, i32 depth) {
+    if (kind(t) == OWN || kind(t) == MUT) {
+        if (kind(t + 1) != I32 || kind(t + 2) != 42) { reject(200, t); }
+        return kind(t);
+    }
+    if (kind(t) == I32 && kind(t + 1) == 42) { return SHARED; }
     if (kind(t) == INLINE_REF) { return io_get(TYPE_BINDING, t); }
     if (tagSpelling(t)) {
         i32 k = io_get(TYPE_BINDING, t);
@@ -857,7 +882,7 @@ i32 resolveType(i32 t, i32 scope, i32 depth) {
         i32 b = 0;
         i32 middle = typeEnd(t + 2) + 1;
         if (middle != end) { b = resolveType(middle + 1, scope, depth + 1); }
-        if (sliceType(a) || sliceType(b) || callbackRef(a) || callbackRef(b)) { fail(500, start(t), finish(end)); }
+        if (pointer(a) || pointer(b) || sliceType(a) || sliceType(b) || callbackRef(a) || callbackRef(b)) { fail(500, start(t), finish(end)); }
         if (a < 0 || b < 0) { reject(200, t); }
         if (!dataType(a) || (middle != end && !dataType(b))) { fail(400, start(t), finish(end)); }
         k = internTag(a, b, t);
@@ -868,7 +893,7 @@ i32 resolveType(i32 t, i32 scope, i32 depth) {
         i32 end = typeEnd(t);
         i32 item = resolveBase(t + 2, scope, depth);
         if (item == VOID) { fail(400, start(t), finish(end)); }
-        if (sliceType(item) || callbackRef(item)) { fail(500, start(t), finish(end)); }
+        if (pointer(item) || sliceType(item) || callbackRef(item)) { fail(500, start(t), finish(end)); }
         if (!elementType(item)) { reject(200, t); }
         if (kind(t) == MUT_SLICE) { return MUT_BASE + packElement(item); }
         return SLICE_BASE + packElement(item);
@@ -878,7 +903,7 @@ i32 resolveType(i32 t, i32 scope, i32 depth) {
     if (kind(last + 1) != 91) { return elem; }
     if (kind(last + 2) != INT) { reject(100, last + 2); }
     if (kind(last + 3) != 93) { reject(100, last + 3); }
-    if (sliceType(elem) || callbackRef(elem)) { fail(500, start(t), finish(last + 3)); }
+    if (pointer(elem) || sliceType(elem) || callbackRef(elem)) { fail(500, start(t), finish(last + 3)); }
     i32 i = start(last + 2);
     u64 n = 0;
     while (i < finish(last + 2)) {
@@ -1163,7 +1188,7 @@ type TypeTest = fn(i32) -> bool #pure;
 
 #pure bool scalar(i32 k) { return integerWidth(k) != 0 || k == BOOL || enumType(k); }
 #pure bool dataType(i32 k) { return scalar(k) || recordType(k) || sequence(k) || tagged(k); }
-#pure bool slotType(i32 k) { return k < 0 || dataType(k); }
+#pure bool slotType(i32 k) { return k < 0 || pointer(k) || dataType(k); }
 
 // Regular functions can return a named callback. A callback alias
 // restricts its result to a data type or void.
@@ -1175,6 +1200,8 @@ i32 readResult(TypeTest accepts) {
 }
 
 void typeName(i32 k) {
+    if (k == SHARED) { /* sp  */ chars(115112032); return; }
+    if (k == OWN || k == MUT) { /* op  */ chars(111112032); return; }
     if (k < 0) { signatureName(-k); put(32); return; }
     if (sequence(k) || tagged(k)) { put(121); num(k); put(32); return; }
     if (recordType(k)) { put(115); num(k - STRUCT_BASE); put(32); return; }
@@ -1341,6 +1368,7 @@ i32 commonType(i32 t, i32 a, i32 z) {
         if (precedence(kind(t)) >= 5) { return PENDING_TRY; }
         reject(400, t);
     }
+    if (pointer(x) || pointer(y)) { reject(400, t); }
     if (recordType(x) || recordType(y) || sequence(x) || sequence(y)) { reject(400, t); }
     if (x < 0 || y < 0 || x == VOID || y == VOID) { reject(400, t); }
     if (x == y) { return x; }
@@ -1429,7 +1457,7 @@ i32 arrayLiteral() {
     i32 n = 0;
     while (true) {
         i32 item = tree(1);
-        if (sliceType(valueType(item)) || closure(valueType(item)) || callbackRef(valueType(item))) { reject(500, item); }
+        if (pointer(valueType(item)) || sliceType(valueType(item)) || closure(valueType(item)) || callbackRef(valueType(item))) { reject(500, item); }
         n = n + 1;
         if (head == 0) { head = item; }
         else { set(NEXT, last, item); }
@@ -1453,11 +1481,12 @@ i32 arrayLiteral() {
 // array. Parameters start their own roots. Locals have no export flag,
 // leaving their PUBLIC slots available to cache the root.
 i32 origin(i32 s) {
-    if (sliceType(bindingType(s)) && io_get(PUBLIC, s) != 0) { return io_get(PUBLIC, s); }
+    if ((loan(bindingType(s)) || sliceType(bindingType(s))) && io_get(PUBLIC, s) != 0) { return io_get(PUBLIC, s); }
     return s;
 }
 
 i32 borrowPath(i32 t) {
+    if (kind(t) == ADDRESS) { return io_get(LEFT, t); }
     if (viewKeyword(kind(t))) { t = io_get(LEFT, t); }
     if (kind(t) != ID) { reject(500, t); }
     return io_get(LEFT, t);
@@ -1468,7 +1497,7 @@ i32 borrowPath(i32 t) {
 bool via(i32 path, i32 ancestor) {
     while (path != 0) {
         if (path == ancestor) { return true; }
-        if (!sliceType(bindingType(path))) { return false; }
+        if (!loan(bindingType(path)) && !sliceType(bindingType(path))) { return false; }
         path = io_get(OPERAND, path);
     }
     return false;
@@ -1483,11 +1512,13 @@ i32 lastUse(i32 s) {
     if (last != 0) { return last; }
     last = io_get(VALUE, reg(CURRENT) + 1);
     while (last > s && (kind(last) != ID || equal(last, s) == 0)) {
-        // Neither slices nor closures can be captured by another literal.
-        // Skip nested bodies only. The current lambda starts before s.
+        // Nested bodies have independent scopes. A shared pointer can
+        // still appear in their explicit list of captured bindings.
         if (kind(last) == 125) {
             i32 first = io_get(TYPE_BINDING, last);
-            if (first > s && first < last && kind(first) == FN) { last = first; }
+            if (first > s && first < last && kind(first) == FN) {
+                last = firstType(io_get(LEFT, first)) - 1;
+            }
         }
         last = last - 1;
     }
@@ -1495,23 +1526,28 @@ i32 lastUse(i32 s) {
     return last;
 }
 
+bool capturesRoot(i32 ty, i32 source) {
+    i32 cap = firstCapture(-ty);
+    while (cap != 0) {
+        i32 binding = io_get(LEFT, cap);
+        if (kind(cap - 1) == 38 && binding == source) { return true; }
+        if (valueType(cap) == SHARED && origin(binding) == source) { return true; }
+        cap = nextCapture(cap);
+    }
+    return false;
+}
+
 // Only auto locals can store a closure. A copy keeps every shared
 // capture of its literal live until that copy's own last use.
 void checkShared(i32 source, i32 node) {
     if (reg(LAMBDA_HEAD) == 0) { return; }
     i32 from = at();
-    if (reg(LOOPS) != 0) { from = reg(OUTER_LOOP); }
+    if (reg(LOOP_TOKEN) != 0) { from = reg(OUTER_LOOP); }
     i32 local = reg(SCOPE);
     while (local != source && local != 0) {
         i32 tag = io_get(SYMBOL, local);
-        if ((tag == ID || tag == CONST) && closure(bindingType(local))) {
-            i32 cap = firstCapture(-bindingType(local));
-            while (cap != 0) {
-                if (kind(cap - 1) == 38 && io_get(LEFT, cap) == source &&
-                    lastUse(local) >= from) { reject(500, node); }
-                cap = nextCapture(cap);
-            }
-        }
+        if ((tag == ID || tag == CONST) && closure(bindingType(local)) &&
+            capturesRoot(bindingType(local), source) && lastUse(local) >= from) { reject(500, node); }
         local = io_get(LINK, local);
     }
 }
@@ -1521,9 +1557,10 @@ const i32 SHARE = 1;
 const i32 EXCLUSIVE = 2;
 const i32 RESERVE = 3;
 const i32 KEEP = 4;
+const i32 CALL_LOANS = 5;
 
 #pure i32 mode(i32 ty) {
-    if (mutableSlice(ty)) { return EXCLUSIVE; }
+    if (ty == MUT || mutableSlice(ty)) { return EXCLUSIVE; }
     return SHARE;
 }
 
@@ -1542,10 +1579,24 @@ void hold(i32 token, i32 action) {
 
 void checkAccess(i32 path, i32 node, i32 action, i32 from) {
     i32 root = origin(path);
+    if (reg(POINTERS) == 1) {
+        if (action == EXCLUSIVE) { checkShared(root, node); }
+        if (reg(DESTINATION) != 0 && origin(reg(DESTINATION)) == root &&
+            (action == SHARE || action == EXCLUSIVE)) { reject(500, node); }
+    }
     i32 token = reg(HELD);
     while (token != 0) {
         i32 link = io_get(PUBLIC, token);
         i32 held = link % 8;
+        if (held == CALL_LOANS) {
+            // The textual last use of the callee or a borrowed
+            // callback can precede the last argument of this call.
+            i32 source = token;
+            if (kind(token) == ERASE) { source = io_get(LEFT, token); }
+            if (action == EXCLUSIVE && capturesRoot(valueType(source), root)) { reject(500, node); }
+            token = link / 8;
+            continue;
+        }
         i32 other = borrowPath(token);
         if (origin(other) == root) {
             if (held == KEEP) {
@@ -1560,19 +1611,39 @@ void checkAccess(i32 path, i32 node, i32 action, i32 from) {
         }
         token = link / 8;
     }
-    if (reg(LOOPS) != 0) { from = reg(OUTER_LOOP); }
+    // The guard itself repeats. LOOPS counts bodies only, whereas
+    // LOOP_TOKEN also covers the guard of the outermost loop.
+    if (reg(LOOP_TOKEN) != 0) { from = reg(OUTER_LOOP); }
     i32 local = reg(SCOPE);
     while (local != 0) {
         i32 tag = io_get(SYMBOL, local);
-        if ((tag == ID || tag == CONST) && sliceType(bindingType(local)) &&
+        if ((tag == ID || tag == CONST) &&
+            (loan(bindingType(local)) || sliceType(bindingType(local))) &&
             origin(local) == root && conflicts(mode(bindingType(local)), action) &&
             !via(path, local) && lastUse(local) >= from) { reject(500, node); }
         local = io_get(LINK, local);
     }
 }
 
-void borrowArgument(i32 arg) {
+void borrowArgument(i32 arg, i32 param) {
+    if (kind(arg) == ERASE && closure(valueType(io_get(LEFT, arg)))) { hold(arg, CALL_LOANS); }
     i32 ty = valueType(arg);
+    if (pointer(ty)) {
+        pointerMode(arg);
+        i32 expected = namedType(param);
+        if (expected == OWN && ty == OWN) {
+            if (kind(arg) == ID) { reject(500, arg); }
+            return;
+        }
+        if (ty == OWN && expected == SHARED && kind(arg) == ID) { needOwner(arg); }
+        else { if (ty != expected || !loan(ty)) { reject(400, arg); } }
+        if (kind(arg) == SCOPED) { return; }
+        i32 source = borrowPath(arg);
+        if (ty == MUT && io_get(SYMBOL, source) != ID) { reject(500, arg); }
+        checkAccess(source, arg, mode(ty), at());
+        hold(arg, mode(ty));
+        return;
+    }
     if (!sliceType(ty)) { return; }
     i32 path = borrowPath(arg);
     if (mutableSlice(ty) && io_get(SYMBOL, path) != ID) { reject(500, arg); }
@@ -1704,8 +1775,14 @@ void bindCaptures(i32 s) {
         if ((tag != ID && tag != CONST) || source <= io_get(ARITY, reg(CURRENT) + 1) ||
             source >= cap) { captureError(400, cap); }
         i32 ty = bindingType(source);
-        if (mutableSlice(ty) || closure(ty) || callbackRef(ty)) { captureError(500, cap); }
-        if (sliceType(ty) || tagged(ty)) { captureError(200, cap); }
+        if (ty == OWN || ty == MUT || mutableSlice(ty) || closure(ty) || callbackRef(ty)) { captureError(500, cap); }
+        if (sliceType(ty) || tagged(ty) || (ty == SHARED && kind(cap - 1) == 38)) { captureError(200, cap); }
+        if (reg(POINTERS) == 1 && (ty == SHARED || ty == I32)) {
+            if (kind(cap - 1) == 38) {
+                set(END, cap - 1, finish(cap));
+                checkAccess(source, cap - 1, SHARE, cap);
+            } else { checkAccess(source, cap, READ, cap); }
+        }
         if (kind(cap - 1) == 38 && source == reg(DESTINATION)) { captureError(500, cap); }
         if (arrayType(ty)) {
             if (kind(cap - 1) == 38) { captureError(200, cap); }
@@ -1747,6 +1824,126 @@ i32 lambdaValue(i32 t) {
     return t;
 }
 
+// Ownership and early propagation are separate seed profiles. A ? can
+// also exit while an earlier argument still holds a temporary owner.
+void pointerMode(i32 t) {
+    if (reg(POINTERS) == 2) { reject(200, t); }
+    if (terminating(reg(CURRENT)) || provingLoop()) { unproved(reg(CURRENT)); }
+    save(POINTERS, 1);
+}
+
+void propagationMode(i32 t) {
+    if (reg(POINTERS) == 1) { reject(200, t); }
+    save(POINTERS, 2);
+}
+
+// One bit per in-scope owner, recycled only at a lexical block exit.
+// A clear bit denotes a moved or freed binding that can be refilled.
+void addOwner(i32 s) {
+    i32 bit = reg(OWNER_BIT);
+    if (bit >= 1073741824) { reject(200, s); }
+    set(OPERAND, s, bit);
+    save(OWNED, reg(OWNED) + bit);
+    save(OWNER_BIT, bit * 2);
+}
+
+bool liveOwner(i32 s) {
+    i32 bit = io_get(OPERAND, s);
+    return bit > 0 && reg(OWNED) / bit % 2 == 1;
+}
+
+void needOwner(i32 t) {
+    if (kind(t) != ID || !liveOwner(io_get(LEFT, t))) { reject(500, t); }
+}
+
+void consume(i32 t, i32 node) {
+    if (kind(t) != ID) { reject(500, t); }
+    i32 s = io_get(LEFT, t);
+    if (!liveOwner(s)) { reject(500, node); }
+    checkAccess(s, node, EXCLUSIVE, t);
+    save(OWNED, reg(OWNED) - io_get(OPERAND, s));
+}
+
+i32 allocation(i32 t) {
+    bool release = kind(t) == FREE;
+    advance();
+    expect(40);
+    bool scoped = !release && peek() == ID && kind(at() + 1) == 44;
+    if (scoped) {
+        i32 r = lookup(at());
+        if (r == 0) { reject(301, at()); }
+        if (io_get(SYMBOL, r) != ARENA) { reject(400, at()); }
+        if (r != reg(REGION)) { reject(500, at()); }
+        advance();
+        expect(44);
+    }
+    i32 a = tree(1);
+    expect(41);
+    set(END, t, finish(at() - 1));
+    set(LEFT, t, a);
+    if (release) {
+        if (valueType(a) != OWN) { reject(500, t); }
+        if (kind(a) == ID) { consume(a, a); }
+        includeEffects(reg(CURRENT), EXTERNAL);
+        set(VALUE, t, VOID);
+    } else {
+        i32 ty = valueType(a);
+        if (pointer(ty) || sliceType(ty) || callbackRef(ty) || closure(ty)) { reject(500, a); }
+        if (ty != I32 && ty != INT) { reject(200, a); }
+        includeEffects(reg(CURRENT), 1);
+        if (scoped) { set(KIND, t, SCOPED); set(VALUE, t, MUT); }
+        else { set(VALUE, t, OWN); }
+    }
+    return t;
+}
+
+i32 pointerExpr(i32 t) {
+    if (reg(CLAUSE) != 0) { reject(400, t); }
+    pointerMode(t);
+    i32 k = kind(t);
+    if (k == ALLOC || k == FREE) { return allocation(t); }
+    advance();
+    bool exclusive = k == 38 && peek() == MUT;
+    if (exclusive) { advance(); }
+    i32 a = tree(7);
+    i32 ty = valueType(a);
+    set(END, t, finish(at() - 1));
+    set(LEFT, t, a);
+    if (k == MOVE) {
+        if (ty != OWN) { reject(500, a); }
+        consume(a, t);
+        includeEffects(reg(CURRENT), EXTERNAL);
+        set(VALUE, t, OWN);
+        return t;
+    }
+    if (k == 42) {
+        if (!pointer(ty)) { reject(400, a); }
+        if (ty == OWN) {
+            needOwner(a);
+            checkAccess(io_get(LEFT, a), a, READ, a);
+        }
+        if (kind(a) != ID) { reject(200, a); }
+        if (ty != SHARED) { includeEffects(reg(CURRENT), EXTERNAL); }
+        set(KIND, t, DEREF);
+        set(VALUE, t, I32);
+        return t;
+    }
+    if (pointer(ty)) { reject(500, a); }
+    if (ty != I32) { reject(200, a); }
+    i32 place = a;
+    if (kind(a) == DEREF) { a = io_get(LEFT, a); }
+    if (kind(a) != ID) { reject(500, a); }
+    i32 source = io_get(LEFT, a);
+    if (source <= io_get(ARITY, reg(CURRENT) + 1) || source >= t) { reject(500, a); }
+    if (exclusive && (io_get(SYMBOL, source) != ID || valueType(a) == SHARED)) { reject(500, place); }
+    set(KIND, t, ADDRESS);
+    set(LEFT, t, source);
+    if (exclusive) { set(VALUE, t, MUT); }
+    else { set(VALUE, t, SHARED); }
+    checkAccess(source, place, mode(valueType(t)), t);
+    return t;
+}
+
 i32 primary() {
     i32 t = at();
     i32 k = peek();
@@ -1768,6 +1965,7 @@ i32 primary() {
         skipGroup();
         rejectClause(t);
     }
+    if (k == 38 || k == 42 || k == MOVE || k == ALLOC || k == FREE) { return pointerExpr(t); }
     if (viewKeyword(k)) { return makeView(); }
     if (k == CAST) {
         advance();
@@ -1848,6 +2046,7 @@ i32 primary() {
         set(VALUE, t, -s);
         return t;
     }
+    if (tag == ARENA) { reject(400, t); }
     if (tag == TYPE_ARG) { reject(301, t); }
     if (tag == TEMPLATE) { reject(400, t); }
     if (peek() == 46 && (tag == ENUM || (alias(s) && enumType(io_get(TYPE_BINDING, s))))) {
@@ -1868,7 +2067,8 @@ i32 primary() {
     if (tag == IMPORT || tag == ENUM || tag == STRUCT || alias(s)) { reject(400, t); }
     if (tag == ID || tag == CONST) {
         set(VALUE, t, bindingType(s));
-        if (sequence(valueType(t))) { checkAccess(s, t, READ, t); }
+        if (sequence(valueType(t)) || (reg(POINTERS) == 1 &&
+            (valueType(t) == I32 || loan(valueType(t))))) { checkAccess(s, t, READ, t); }
     }
     else { set(VALUE, t, -s); }
     return t;
@@ -1932,12 +2132,13 @@ i32 invocation(i32 target) {
     set(START, t, start(target));
     i32 count = 0;
     i32 outer = reg(HELD);
+    if (closure(valueType(target))) { hold(target, CALL_LOANS); }
     if (peek() != 41) {
         i32 param = 0;
         if (io_get(ARITY, s) > 0) { param = firstType(s); }
         i32 arg = argument(param);
         if (io_get(ARITY, s) == 0) { reject(400, arg); }
-        borrowArgument(arg);
+        borrowArgument(arg, param);
         set(RIGHT, t, arg);
         count = 1;
         while (peek() == 44) {
@@ -1946,7 +2147,7 @@ i32 invocation(i32 target) {
             else { param = 0; }
             i32 nextArg = argument(param);
             if (count >= io_get(ARITY, s)) { reject(400, nextArg); }
-            borrowArgument(nextArg);
+            borrowArgument(nextArg, param);
             set(NEXT, arg, nextArg);
             arg = nextArg;
             count = count + 1;
@@ -1958,6 +2159,7 @@ i32 invocation(i32 target) {
     save(HELD, outer);
     recordCall(at() - 1, target);
     set(VALUE, t, io_get(SYMBOL, s));
+    if (pointer(valueType(t))) { pointerMode(t); }
     return t;
 }
 
@@ -1985,6 +2187,7 @@ i32 tree(i32 min) {
         if (postfix > 128) { reject(200, at()); }
         if (peek() == 63) {
             i32 t = at();
+            propagationMode(t);
             advance();
             set(START, t, start(a));
             set(LEFT, t, a);
@@ -2050,7 +2253,9 @@ i32 tree(i32 min) {
         i32 t = at();
         i32 level = precedence(peek());
         advance();
+        i32 incoming = reg(OWNED);
         i32 z = tree(level + 1);
+        if (level <= 2 && reg(OWNED) != incoming) { reject(500, t); }
         set(LEFT, t, a);
         set(RIGHT, t, z);
         set(START, t, start(a));
@@ -2458,6 +2663,40 @@ i32 environment(i32 s) {
     return v;
 }
 
+i32 pointerValue(i32 t) {
+    i32 k = kind(t);
+    i32 a = io_get(LEFT, t);
+    if (k == FREE) {
+        i32 v = 0;
+        if (kind(a) == ID) { v = atom(a); }
+        else { v = emit(a, OWN); }
+        /* free( */ chars(102114101); chars(101040000); temp(v); put(41); line();
+        return 0;
+    }
+    if (k == MOVE) { return atom(a); }
+    if (k == ALLOC || k == SCOPED) {
+        i32 v = emit(a, I32);
+        i32 dest = newTemp(valueType(t));
+        if (k == SCOPED) {
+            // A region slot is a fresh C local at this declaration.
+            // Its address cannot be returned, stored or transferred.
+            put(38); temp(v);
+        } else {
+            /* box( */ chars(98111120); put(40); temp(v); put(44);
+            position(start(t)); put(44); position(finish(t)); put(41);
+        }
+        line();
+        return dest;
+    }
+    i32 dest = newTemp(valueType(t));
+    if (k == ADDRESS) {
+        if (!pointer(bindingType(a))) { put(38); }
+        variable(a);
+    } else { put(42); variable(io_get(LEFT, a)); }
+    line();
+    return dest;
+}
+
 i32 atom(i32 t) {
     i32 k = kind(t);
     i32 ty = valueType(t);
@@ -2465,6 +2704,9 @@ i32 atom(i32 t) {
     if (k == 63) { return tryValue(t); }
     if (k == 40) { return call(t); }
     if (k == ERASE) { return borrowValue(t); }
+    if (k == ADDRESS || k == DEREF || k == ALLOC || k == FREE || k == SCOPED || k == MOVE) {
+        return pointerValue(t);
+    }
     if (k == ARRAY) { return arrayValue(t); }
     if (viewKeyword(k)) { return viewValue(t); }
     if (k == INDEX || k == LENGTH || k == 46) { return readPlace(t); }
@@ -2574,6 +2816,11 @@ i32 emit(i32 root, i32 expected) {
         if (kind(t) == ARRAY && arrayType(want) && arrayLength(ty) == arrayLength(want)) {
             ty = want;
             set(VALUE, t, ty);
+        }
+        if (ty == OWN && kind(t) == ID) {
+            if (want == OWN) { reject(500, t); }
+            // The sole implicit conversion is an immediate argument.
+            if (want == SHARED && io_get(PUBLIC, t) != 0) { return atom(t); }
         }
         if (ty != want) {
             conversion(t, want);
@@ -4487,7 +4734,21 @@ void theorem(i32 t) {
 i32 statement() {
     i32 t = at();
     i32 k = peek();
-    if (k == ID && matchHead(t)) { return matchStatement(); }
+    if (k == ID && matchHead(t)) { propagationMode(t); return matchStatement(); }
+    if (k == ARENA) {
+        pointerMode(t);
+        advance();
+        i32 region = at();
+        expect(ID);
+        i32 saved = reg(REGION);
+        i32 outer = reg(SCOPE);
+        declare(region, ARENA, region, region);
+        save(REGION, region);
+        i32 leaves = block();
+        save(SCOPE, outer);
+        save(REGION, saved);
+        return leaves;
+    }
     if (k == 123) { return block(); }
     if (k == BREAK || k == CONTINUE) {
         if (reg(LOOPS) == 0) {
@@ -4500,6 +4761,11 @@ i32 statement() {
         }
         advance();
         expect(59);
+        if (reg(OWNED) != reg(LOOP_OWNED)) {
+            save(CURSOR, io_get(PUBLIC, reg(LOOP_TOKEN)));
+            skipBlock();
+            fail(500, start(reg(LOOP_TOKEN)), finish(at() - 1));
+        }
         if (k == BREAK) { /* break */ chars(98114101); chars(97107000); }
         else { /* continue */ chars(99111110); chars(116105110); chars(117101000); }
         line();
@@ -4518,6 +4784,7 @@ i32 statement() {
         if (ty == VOID) { obligation(t, 0); }
         else { obligation(t, reg(LAST_EXPR)); }
         expect(59);
+        if (reg(OWNED) != 0) { fail(500, start(t), finish(at() - 1)); }
         returnValue(v);
         return 1;
     }
@@ -4543,7 +4810,10 @@ i32 statement() {
         i32 writes = reg(WRITES);
         if (provingLoop()) { rangePredicate(root, true, true, 0); }
         if (proving) { premise(t + 1, root); }
+        i32 incoming = reg(OWNED);
         i32 a = block();
+        i32 yes = reg(OWNED);
+        save(OWNED, incoming);
         i32 after = reg(RANGE_HEAD);
         save(FACTS, prior);
         if (provingLoop()) {
@@ -4558,6 +4828,10 @@ i32 statement() {
             z = block();
         }
         save(FACTS, prior);
+        if (a == 0) {
+            if (z == 0 && reg(OWNED) != yes) { fail(500, start(t), finish(at() - 1)); }
+            save(OWNED, yes);
+        }
         // Only one arm reaches the join if the other returns.
         if (proving && a != z) {
             if (a == 1) { save(FACTS, opposite); }
@@ -4582,6 +4856,10 @@ i32 statement() {
         i32 priorHeader = reg(LOOP_HEADER);
         i32 priorLo = reg(OLD_LO);
         i32 priorHi = reg(OLD_HI);
+        i32 outerOwners = reg(LOOP_OWNED);
+        i32 outerToken = reg(LOOP_TOKEN);
+        save(LOOP_TOKEN, t);
+        save(LOOP_OWNED, reg(OWNED));
         if (reg(LOOPS) == 0) { save(OUTER_LOOP, t); }
         advance();
         i32 arrays = reg(TYPE_COUNT);
@@ -4639,9 +4917,18 @@ i32 statement() {
         /* if(! */ chars(105102040); put(33); temp(v); /* )break; */ chars(41098114); chars(101097107); put(59);
         // The condition is inside the generated for loop, so continue
         // reevaluates it and both jumps target the innermost loop.
+        set(PUBLIC, t, at());
+        if (reg(LOOP_OWNED) != reg(OWNED)) {
+            skipBlock();
+            fail(500, start(t), finish(at() - 1));
+        }
         save(LOOPS, reg(LOOPS) + 1);
         i32 ignored = block();
         save(LOOPS, reg(LOOPS) - 1);
+        if (ignored == 0 && reg(OWNED) != reg(LOOP_OWNED)) { fail(500, start(t), finish(at() - 1)); }
+        save(OWNED, reg(LOOP_OWNED));
+        save(LOOP_OWNED, outerOwners);
+        save(LOOP_TOKEN, outerToken);
         if (provingLoop()) {
             confirmBindings(t, writes, incoming, framed);
             loopExit(test, ignored, framed);
@@ -4662,10 +4949,10 @@ i32 statement() {
         tag = CONST;
         advance();
         k = peek();
-        if (!scalar(k) && k != AUTO && k != ID && !sliceKeyword(k)) { reject(400, at()); }
+        if (!scalar(k) && k != OWN && k != MUT && k != AUTO && k != ID && !sliceKeyword(k)) { reject(400, at()); }
     }
     bool sliceDecl = sliceKeyword(k) && !(k == SLICE && kind(t + 1) == 46);
-    if (tag == CONST || scalar(k) || sliceDecl || k == AUTO || (k == ID && kind(typeEnd(t) + 1) == ID)) {
+    if (tag == CONST || scalar(k) || k == OWN || k == MUT || sliceDecl || k == AUTO || (k == ID && kind(typeEnd(t) + 1) == ID)) {
         k = readType();
         if (k != AUTO && !slotType(k)) { reject(400, t); }
         if (sequence(k) || tagged(k)) { ensureSequence(k); }
@@ -4674,6 +4961,7 @@ i32 statement() {
         expect(61);
         i32 root = tree(1);
         if (k == AUTO) { k = inferred(root); }
+        if (pointer(k)) { pointerMode(root); }
         if (callbackRef(k)) {
             if (!callbackRef(valueType(root))) { reject(400, root); }
             reject(500, root);
@@ -4694,6 +4982,17 @@ i32 statement() {
         }
         declare(s, tag, t, at());
         set(VALUE, s, k);
+        if (k == OWN) {
+            addOwner(s);
+            set(PUBLIC, s, t);
+            set(TYPE_BINDING, s, at());
+        }
+        if (loan(k) && kind(root) != SCOPED) {
+            if (k == MUT && kind(root) == ID) { reject(500, root); }
+            i32 path = borrowPath(root);
+            set(OPERAND, s, path);
+            set(PUBLIC, s, origin(path));
+        }
         if (sliceType(k)) {
             if (mutableSlice(k) && kind(root) == ID) { reject(500, root); }
             i32 parent = borrowPath(root);
@@ -4704,6 +5003,19 @@ i32 statement() {
         typeName(k); variable(s); put(61); temp(v);
     } else {
         i32 target = tree(1);
+        if (peek() == 61 && kind(target) == DEREF) {
+            i32 a = io_get(LEFT, target);
+            i32 path = io_get(LEFT, a);
+            if (valueType(a) == SHARED || io_get(SYMBOL, path) != ID) { reject(400, target); }
+            checkAccess(path, target, EXCLUSIVE, at());
+            advance();
+            save(DESTINATION, path);
+            i32 v = expression(I32);
+            save(DESTINATION, 0);
+            expect(59);
+            put(42); variable(path); put(61); temp(v); line();
+            return 0;
+        }
         if (peek() == 61) {
             if (provingLoop()) {
                 if (kind(target) == INDEX) {
@@ -4738,14 +5050,17 @@ i32 statement() {
             i32 s = borrowPath(base);
             if (io_get(SYMBOL, s) != ID) { reject(400, target); }
             checkShared(s, target);
-            if (sliceType(valueType(base)) || closure(valueType(base)) || callbackRef(valueType(base))) {
+            if (loan(valueType(base)) || sliceType(valueType(base)) || closure(valueType(base)) || callbackRef(valueType(base))) {
                 if (access == 0) {
                     while (peek() != 59 && peek() != 0) { advance(); }
                     fail(500, start(target), finish(at()));
                 }
                 if (!mutableSlice(valueType(base))) { reject(400, target); }
             }
-            if (sequence(valueType(base))) { checkAccess(s, target, EXCLUSIVE, at()); }
+            if (sequence(valueType(base)) || (reg(POINTERS) == 1 && valueType(base) == I32)) {
+                checkAccess(s, target, EXCLUSIVE, at());
+            }
+            bool full = valueType(base) == OWN && liveOwner(s);
             advance();
             i32 place = 0;
             if (temporary) { place = emit(base, valueType(base)); }
@@ -4759,6 +5074,10 @@ i32 statement() {
             save(DESTINATION, s);
             i32 v = expression(valueType(target));
             save(DESTINATION, 0);
+            if (valueType(base) == OWN) {
+                if (full) { fail(500, start(target), finish(at())); }
+                save(OWNED, reg(OWNED) + io_get(OPERAND, s));
+            }
             if (provingLoop()) {
                 // A store changes no length. The graph records immutable
                 // snapshots of reads and never assumes any current element.
@@ -4793,6 +5112,7 @@ i32 statement() {
 
 i32 block() {
     enter();
+    i32 ownerBase = reg(OWNER_BIT);
     i32 arrays = reg(TYPE_COUNT);
     i32 outer = reg(SCOPE);
     expect(123);
@@ -4803,6 +5123,17 @@ i32 block() {
         leaves = statement();
     }
     expect(125);
+    if (leaves == 0 && reg(OWNED) >= ownerBase) {
+        i32 local = reg(SCOPE);
+        while (local != outer) {
+            if (bindingType(local) == OWN && liveOwner(local)) {
+                fail(500, start(io_get(PUBLIC, local)), finish(io_get(TYPE_BINDING, local)));
+            }
+            local = io_get(LINK, local);
+        }
+        reject(500, at() - 1);
+    }
+    save(OWNER_BIT, ownerBase);
     put(125); put(10);
     save(SCOPE, outer);
     save(TYPE_COUNT, arrays);
@@ -4925,7 +5256,22 @@ void functionBody(i32 s, i32 k, i32 count) {
     }
     contracts(s, count);
     loopStart(s);
+    save(POINTERS, 0);
+    save(OWNED, 0);
+    save(OWNER_BIT, 1);
+    i32 p = firstType(s);
+    i32 remaining = count;
+    while (remaining > 0) {
+        i32 name = typeEnd(p) + 1;
+        if (pointer(bindingType(name))) { pointerMode(name); }
+        if (bindingType(name) == OWN) { addOwner(name); }
+        p = nextType(p);
+        remaining = remaining - 1;
+    }
     i32 returns = block();
+    if (returns == 0 && reg(OWNED) != 0) {
+        fail(500, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
+    }
     if (k != VOID && returns == 0) {
         fail(400, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
     }
@@ -5001,7 +5347,7 @@ void function(i32 pass) {
             }
             save(ENTRY, s);
         }
-        if (sliceType(k) || callbackRef(k)) {
+        if (loan(k) || sliceType(k) || callbackRef(k)) {
             if (kind(first - 1) == PUB) { first = first - 1; }
             fail(500, start(first), finish(at() - 1));
         }
@@ -5110,7 +5456,7 @@ void callbackSignature(i32 s, bool check) {
             advance();
             skipGroup();
         }
-        if (sliceType(ty) || callbackRef(ty)) { fail(500, start(begin), finish(at() - 1)); }
+        if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { fail(500, start(begin), finish(at() - 1)); }
         set(SYMBOL, s, ty);
         signatureInfo(s);
         set(ARITY, s, count);
@@ -5336,7 +5682,7 @@ void recordLayout() {
         }
         if (ty == STRUCT_BASE + s) { fail(400, start(first), finish(io_get(OPERAND, s))); }
         if (ty == VOID) { fail(400, start(begin), finish(at() - 1)); }
-        if (sliceType(ty) || callbackRef(ty)) { fail(500, start(begin), finish(at() - 1)); }
+        if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { fail(500, start(begin), finish(at() - 1)); }
         if (!slotType(ty) || count >= 64) { reject(200, begin); }
         if (last == 0) { set(ARITY, s, name); }
         else { set(LINK, last, name); }
@@ -5740,7 +6086,7 @@ i32 declareLambda(i32 parent) {
     i32 body = at();
     skipBlock();
     set(END, t, finish(at() - 1));
-    if (sliceType(resultType) || callbackRef(resultType)) { reject(500, t); }
+    if (loan(resultType) || sliceType(resultType) || callbackRef(resultType)) { reject(500, t); }
     if (sequence(resultType) || tagged(resultType)) { ensureSequence(resultType); }
     i32 s = reg(LEX_NEXT) + 1;
     if (s + 1 >= 262142) { reject(200, t); }
@@ -5832,7 +6178,7 @@ void discoverCalls(i32 depth) {
             if (peek() == 62 || peek() == 44) { reject(100, t); }
             if (count >= io_get(ARITY, s)) { fail(400, start(t), finish(typeEnd(t))); }
             i32 ty = readType();
-            if (sliceType(ty) || callbackRef(ty)) { fail(500, start(t), finish(at() - 1)); }
+            if (pointer(ty) || sliceType(ty) || callbackRef(ty)) { fail(500, start(t), finish(at() - 1)); }
             if (ty == VOID) { reject(400, t); }
             if (!dataType(ty)) { reject(200, t); }
             if (sequence(ty) || tagged(ty)) { ensureSequence(ty); }

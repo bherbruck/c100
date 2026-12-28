@@ -22,6 +22,18 @@ static inline void trap(int code, int start, int end) {
     exit(101);
 }
 
+/* The seed owns only individual i32 objects. A region slot instead
+ * lives in the declaring C block. The compiler checks both lifetimes. */
+typedef int *op;
+typedef const int *sp;
+
+static inline op box(int value, int start, int end) {
+    op ptr = malloc(sizeof *ptr);
+    if (!ptr) trap(7, start, end);
+    *ptr = value;
+    return ptr;
+}
+
 /* Generated functions push once and pop before every normal return. */
 static unsigned depth;
 static inline void p(int start, int end) {
