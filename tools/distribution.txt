@@ -71,6 +71,7 @@
 - bootstrap/proof.c
 - bootstrap/proof.h
 - bootstrap/rebuild.c
+- bootstrap/reduction.h
 - bootstrap/schedule.c
 - bootstrap/sema.h
 - bootstrap/semantic_cache.c
@@ -344,6 +345,7 @@
 - tools/test_proof_cache.py
 - tools/test_rebuild.py
 - tools/test_recursion.py
+- tools/test_reduction.py
 - tools/test_schedule.py
 - tools/test_seed_arrays.py
 - tools/test_seed_base64.py

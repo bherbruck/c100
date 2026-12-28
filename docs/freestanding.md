@@ -270,3 +270,25 @@ callee signature. Arrays, other pointer origins, escaped index addresses,
 unsupported constructs and oversized bodies keep ordinary staging.
 [Tests](../tools/test_packed.py) compare both paths at scratch boundaries
 and on traps and verify which layout each compilation used.
+
+## Guarded reductions
+
+The [loop selector](../bootstrap/reduction.h) recognizes private counted
+loops with a unit step, an exclusive integer upper bound and a 32-bit sum
+of bytes or products of two bytes. The upper bound, slice descriptors and
+any other inputs must be invariant. It requires the packed representation
+and permits exactly two local updates, the sum and the counter.
+
+On entry, runtime guards bound each unsigned index calculation at the
+last iteration. Only monotone additions and multiplications are allowed,
+and each intermediate must fit. For a nonnegative accumulator, the upper
+bound on total growth is the number of iterations times 255 or 65,025.
+The count is checked before multiplication. When any test fails the
+original loop still runs, preserving the first failing operation, trap
+and span. Guards themselves never touch a slice element.
+
+One contiguous byte stream can use unaligned 16-byte loads with one
+through sixteen scalar iterations remaining. The last scalar pass also
+reconstructs the final temporary cells. [Host and cross-target
+tests](../tools/test_reduction.py) cover stride, short slices, all tail
+sizes, intermediate overflow, negative initial values and trap ordering.

@@ -477,6 +477,8 @@ static void local_instruction(Emitter *e, const Leaf *leaf, Ins x, unsigned pc) 
     instruction(e,x,pc);
 }
 
+#include "reduction.h"
+
 static void bridge(Emitter *e, Function *f) {
     unsigned count = f->input-1;
     for (unsigned i = 1; i <= count; i++) {
@@ -521,6 +523,7 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
          "declare i64 @rt_alloc(ptr,ptr,i32,i32,i64,i64)\n"
          "declare void @rt_free(ptr,i64,i64,i64)\n"
          "declare i64 @rt_mark(ptr)\ndeclare void @rt_release(ptr,i64)\n",target,move_helper(e));
+    if (packed) line("declare i32 @llvm.vector.reduce.add.v16i32(<16 x i32>)\n");
     if (core) line("declare void @llvm.memset.inline.p0.i64(ptr, i8, i64, i1)\n"
                    "declare i64 @c100_recursive_budget(ptr, i32)\n");
     if (p->tasks)
@@ -581,6 +584,7 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
             } else move_bytes(e,(Pointer){"%frame"},(Pointer){"%args"},(uint64_t)f->input*8);
             line("  br label %%i0\n");
         }
+        unsigned backedge=LEAF_OPS;
         for (unsigned i = 0; i < f->count; ++i) {
             line("i%u:\n", i);
             /* A live trap carries (slot, one-based instruction), with zero
@@ -591,6 +595,14 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
             if (shared)
                 line("  call void @rt_tick(ptr %%m, i64 %zu, i64 %zu)\n",
                      x.span.start, x.span.end);
+            if (local && packed && !leaf.recursive) {
+                if (i==backedge) {
+                    line("  br label %%slow%" PRIu64 "\n",x.imm);
+                    backedge=LEAF_OPS;
+                    continue;
+                }
+                if (backedge==LEAF_OPS) backedge=version_reduction(e,&leaf,f,i);
+            }
             if (local && leaf.recursive && x.op==K_CALL) recursive_call(e,f,x,i);
             else if (local && leaf.recursive && x.op==K_RET && x.imm) {
                 unsigned result = load(e,x.a);

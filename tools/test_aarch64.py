@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 import test_transform as transform
+import test_reduction as reduction
 
 ROOT = Path(__file__).resolve().parents[1]
 CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve()
@@ -242,7 +243,7 @@ def harness(obj, unit, code, opt, arm, clobber=False):
     tmp = obj.parent
     exe = tmp / "image"
     src, entry = tmp / "host.c", tmp / "start.S"
-    writing = code in (transform.CHECK_TRANSFORM, transform.CHECK_GUNZIP)
+    writing = code in (transform.CHECK_TRANSFORM, transform.CHECK_GUNZIP, reduction.CHECK_REDUCTION)
     symbol = "c100_transform" if writing else "c100_run"
     preamble = transform.PREAMBLE if writing else HARNESS
     src.write_text(preamble + code)
@@ -296,6 +297,9 @@ def main():
         assert {"examples/packet.c100", "examples/binary.c100", "examples/chunked.c100"} <= published
         rewrite = tmp / "rewrite.c100"
         rewrite.write_text(transform.SOURCE)
+        reduced = tmp / "reduce.c100"
+        reduced.write_text(reduction.SOURCE)
+        cases.append((reduced, reduction.CHECK_REDUCTION))
         assert "examples/gunzip.c100" in published
         cases += [(rewrite, transform.CHECK_TRANSFORM), (transform.EXAMPLE, transform.CHECK_GUNZIP)]
         for path in sorted(published - {"examples/packet.c100", "examples/gunzip.c100"}):
