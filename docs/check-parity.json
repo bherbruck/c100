@@ -7,5 +7,9 @@
   "gaps": [],
   "inputs": 630,
   "installedCLI": true,
+  "llvm": {
+    "explicitAdapter": 8,
+    "verified": 222
+  },
   "schema": 1
 }

@@ -1,7 +1,8 @@
 """Check isolated module literals embedded in the independent validation suite.
 
 These are static test inputs, including incomplete source fragments. Only run
-the compilers' checking commands. No test module is imported or executed.
+the checkers and, optionally, the LLVM emitters and verifier.
+No test module is imported or executed.
 """
 import argparse
 import ast
@@ -60,7 +61,34 @@ def check(argv, data=None):
     return m[1].decode(), int(m[2]), int(m[3])
 
 
-def compare(zero, stream, source, cli=None):
+def verify_emission(zero, stream, opt, source, data, origin):
+    """A checker match can still hide a refusal or invalid direct LLVM IR."""
+    def invoke(argv, stdin=b""):
+        return subprocess.run(argv, input=stdin, capture_output=True, timeout=20,
+                              env={"PATH": "", "LC_ALL": "C"})
+
+    ref = invoke([zero, "llvm", source])
+    direct = invoke([stream, "--print-result"], data)
+    if ref.returncode:
+        # Foreign calls require an explicit adapter in both engines. The
+        # driver's policy diagnostic differs from the raw emitter's refusal.
+        assert (ref.returncode == 1 and not ref.stdout and
+                b"E0600 C imports require build --c-imports" in ref.stderr), (origin, ref.stderr[:160])
+        assert (direct.returncode == 1 and not direct.stdout and
+                re.fullmatch(rb"E0700 at \[([0-9]+),([0-9]+)\)\n", direct.stderr)), (
+                    origin, direct.returncode, direct.stderr[:160])
+        return "explicitAdapter"
+    assert ref.stdout and not ref.stderr, (origin, ref.stderr[:160])
+    assert direct.returncode == 0 and direct.stdout and not direct.stderr, (
+        origin, direct.returncode, direct.stderr[:160])
+    assert b"define " in direct.stdout and b"@c100_start(" in direct.stdout, origin
+    verified = invoke([opt, "-passes=verify", "-disable-output", "-"], direct.stdout)
+    assert verified.returncode == 0 and not verified.stderr, (origin, verified.stderr[:300])
+    return "verified"
+
+
+def compare(zero, stream, source, cli=None, opt=None):
+    emission = Counter()
     counts = Counter()
     gaps = []
     corpus = hashlib.sha256()
@@ -74,6 +102,8 @@ def compare(zero, stream, source, cli=None):
             actual_revision, diagnostic = check([cli, "check", source, "--json"])
             assert (actual_revision, diagnostic) == (revision, got), (
                 origin, revision, actual_revision, diagnostic, got)
+        if opt and got is None and expected is None and re.search(rb"\bi32\s+main\s*\(\s*\)", data):
+            emission[verify_emission(zero, stream, opt, source, data, origin)] += 1
         if got == expected:
             counts["rejected" if got else "accepted"] += 1
             continue
@@ -89,8 +119,12 @@ def compare(zero, stream, source, cli=None):
         gaps.append(dict(origin=origin, sha256=digest.hex(), kind=kind, reference=expected, standalone=got))
         print(origin, "stage zero", expected, "standalone", got)
     print(sum(counts.values()), "unique module literals", json.dumps(counts, sort_keys=True))
-    return dict(schema=1, installedCLI=bool(cli), corpusSHA256=corpus.hexdigest(),
-                inputs=sum(counts.values()), counts=counts, gaps=gaps)
+    report = dict(schema=1, installedCLI=bool(cli), corpusSHA256=corpus.hexdigest(),
+                  inputs=sum(counts.values()), counts=counts, gaps=gaps)
+    if opt:
+        print("LLVM emission for accepted i32 main() literals", json.dumps(emission, sort_keys=True))
+        report["llvm"] = emission
+    return report
 
 
 if __name__ == "__main__":
@@ -98,6 +132,8 @@ if __name__ == "__main__":
     parser.add_argument("--zero", required=True, type=Path)
     parser.add_argument("--stream", required=True, type=Path)
     parser.add_argument("--cli", type=Path, help="compare installed check --json to both engines")
+    parser.add_argument("--verify-llvm", type=Path, metavar="OPT",
+                        help="also compare i32 main() emission and verify direct IR with LLVM opt")
     parser.add_argument("--report", type=Path, help="write the current corpus and all differences")
     parser.add_argument("--baseline", type=Path, help="fail on new or changed differences")
     parser.add_argument("--require-parity", action="store_true", help="fail on any difference")
@@ -105,7 +141,8 @@ if __name__ == "__main__":
     previous = json.loads(args.baseline.read_bytes()) if args.baseline else None
     with tempfile.TemporaryDirectory() as directory:
         report = compare(args.zero.resolve(strict=True), args.stream.resolve(strict=True),
-                         Path(directory) / "input.c100", args.cli and args.cli.resolve(strict=True))
+                         Path(directory) / "input.c100", args.cli and args.cli.resolve(strict=True),
+                         args.verify_llvm and args.verify_llvm.resolve(strict=True))
     if args.report:
         args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     counts = report["counts"]
@@ -116,6 +153,9 @@ if __name__ == "__main__":
     if previous is not None:
         if previous["schema"] != 1 or (previous["installedCLI"] and not args.cli):
             raise SystemExit("Parity baseline requires matching comparison modes")
+        if "llvm" in previous:
+            if not args.verify_llvm or report["llvm"]["verified"] < previous["llvm"]["verified"]:
+                raise SystemExit("Missing or reduced direct LLVM coverage")
         # Identify cases by exact input bytes, independent of line numbers.
         # A resolved gap is welcome. Replacing it with a new one is not.
         def identity(row):
