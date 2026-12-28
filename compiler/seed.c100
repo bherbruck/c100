@@ -7296,7 +7296,11 @@ i32 valueStatement(i32 t, i32 k) {
                 save(DESTINATION, path);
                 i32 v = expression(valueType(target));
                 if (irMode()) { irAssign(target,path,reg(LAST_EXPR)); }
-                if (interpreting()) { reject(700,target); }
+                if (interpreting()) {
+                    vmPlace(target,0);
+                    vmExpr(reg(LAST_EXPR),0);
+                    vmEmit(VM_WRITE,0,target);
+                }
                 save(DESTINATION, 0);
                 expect(59);
                 emitPlace(base, place, access, target);
@@ -7669,12 +7673,11 @@ bool interpreting() { return io_mode() == 50 || io_mode() == 51 || vmProject() |
 void vmProfile(i32 t) {
     while (kind(t) != 0) {
         i32 k = kind(t);
-        // Only a capture list can contain '&'. The parser checks its shape.
-        if (k == FN && kind(t+1) == 91) {
+        // Live revisions retain neither capture environments nor loans.
+        if (k == FN && kind(t+1) == 91 && liveMode()) { reject(700,t); }
+        if (k == OWN || k == MUT || k == MOVE || k == 38 ||
+            k == ARENA || k == ALLOC || k == FREE) {
             if (liveMode()) { reject(700,t); }
-            t = t+2;
-            while (kind(t) == 38 || kind(t) == ID || kind(t) == 44) { t = t+1; }
-            if (kind(t) != 93) { reject(700,t); }
             t = t+1;
             continue;
         }
@@ -7699,6 +7702,10 @@ void vmScalar(i32 k, i32 t) {
 }
 
 void vmType(i32 k, i32 t) {
+    if (pointer(k)) {
+        if (liveMode()) { reject(700,t); }
+        k = pointee(k);
+    }
     if (sequence(k)) { k = element(k); }
     if (k < 0) {
         if (asyncDecl(-k)) { reject(700,t); }
@@ -7757,6 +7764,10 @@ const i32 VM_FLOAT = 28;
 const i32 VM_FUNCTION = 29;
 const i32 VM_INVOKE = 30;
 const i32 VM_BORROW = 31;
+const i32 VM_DEREF = 32;
+const i32 VM_ALLOC = 33;
+const i32 VM_SCOPED = 34;
+const i32 VM_FREE = 35;
 // Guards encode the trap number above this base.
 const i32 VM_GUARD = 100;
 
@@ -7824,13 +7835,17 @@ i32 vmLocation(i32 t) {
 // Never turn a projected field of a temporary into a borrowed address.
 bool vmStable(i32 t) {
     while (kind(t) == 46 || kind(t) == INDEX) { t = io_get(LEFT,t); }
-    return kind(t) == ID || kind(t) == RESULT || viewKeyword(kind(t));
+    return kind(t) == ID || kind(t) == RESULT || kind(t) == DEREF || viewKeyword(kind(t));
 }
 
 i32 vmField(i32 t) { return io_get(VM_ADDR,io_get(RIGHT,t)); }
 
 void vmPlace(i32 t, i32 depth) {
     if (depth > 128) { reject(700,t); }
+    if (kind(t) == DEREF) { vmExpr(io_get(LEFT,t),depth+1); return; }
+    // An implicit pointer field access uses the object, not the
+    // address of the local variable holding its descriptor.
+    if (pointer(valueType(t))) { vmExpr(t,depth+1); return; }
     if (kind(t) == 46) {
         vmPlace(io_get(LEFT,t),depth+1);
         vmEmit(VM_FIELD,vmField(t),t);
@@ -7906,7 +7921,36 @@ void vmExpr(i32 t, i32 depth) {
         else { vmEmit(VM_CALL,-valueType(a),t); }
         return;
     }
+    if (op == FREE) {
+        vmExpr(a,depth+1);
+        vmEmit(VM_FREE,vmWidth(pointee(valueType(a))),t);
+        return;
+    }
     vmType(valueType(t),t);
+    if (op == ADDRESS) {
+        if (b != 0) { vmPlace(b,depth+1); }
+        else {
+            i32 location = io_get(VM_ADDR,a);
+            if (pointer(bindingType(a))) { vmEmit(VM_LOAD,location,t); }
+            else { vmEmit(VM_REF,location,t); }
+        }
+        return;
+    }
+    if (op == MOVE) { vmExpr(a,depth+1); return; }
+    if (op == DEREF || (op == 46 && pointer(valueType(a)))) {
+        vmPlace(t,depth+1);
+        vmEmit(VM_DEREF,vmWidth(valueType(t)),t);
+        return;
+    }
+    if (op == ALLOC || op == SCOPED) {
+        i32 ty = pointee(valueType(t));
+        vmExpr(a,depth+1);
+        // A scoped allocation cannot escape its block. Each site
+        // reuses its own frame storage when reached again in a loop.
+        if (op == SCOPED) { vmEmit(VM_SCOPED,vmLocal(t,ty),t); }
+        else { vmEmit(VM_ALLOC,vmWidth(ty),t); }
+        return;
+    }
     if (directName(t)) {
         i32 offset = 0;
         if (closure(valueType(t))) { offset = vmEnvironment(-valueType(t)); }
@@ -8063,7 +8107,110 @@ void vmCopy(i32 dst, i32 src, i32 width) {
     }
 }
 
-// A descriptor holds a stack index and an extent, never a host pointer.
+// Heap addresses start past the last stack slot. Outside live mode
+// VM_FRAME holds only 1,024 call words and the entry selector. Use
+// its remaining space for a binary buddy tree (nodes 1..65535),
+// per-cell accessible widths, then three words per heap cell.
+const i32 VM_HEAP = 262144;
+const i32 VM_HEAP_SIZE = 32768;
+const i32 VM_TREE = 2048;
+const i32 VM_BOUNDS = 67584;
+const i32 VM_DATA = 100352;
+
+// Zero means wholly free. A negative node is an allocated block
+// recording its exact payload width. A positive node stores one
+// plus the largest free block in the two subtrees.
+i32 vmAvailable(i32 node, i32 size) {
+    i32 state = io_get(VM_FRAME,VM_TREE+node);
+    if (state == 0) { return size; }
+    if (state < 0) { return 0; }
+    return state-1;
+}
+
+void vmUpdate(i32 node, i32 size, i32 state) {
+    set(VM_FRAME,VM_TREE+node,state);
+    while (node > 1) {
+        node = node/2;
+        i32 left = vmAvailable(node*2,size);
+        i32 right = vmAvailable(node*2+1,size);
+        i32 value = 0;
+        if (left != size || right != size) {
+            if (right > left) { left = right; }
+            value = left+1;
+        }
+        set(VM_FRAME,VM_TREE+node,value);
+        size = size*2;
+    }
+}
+
+// One bounded descent, then coalesce on the way back. A release
+// must name the start of a live allocation with the exact same width.
+i32 vmHeap(i32 address, i32 width, i32 t) {
+    bool release = address != 0;
+    i32 size = VM_HEAP_SIZE;
+    i32 node = 1;
+    i32 first = VM_HEAP;
+    if (liveMode() || width <= 0 || width > size) { reject(-7,t); }
+    if (!release && vmAvailable(node,size) < width) { reject(-7,t); }
+    while (size/2 >= width) {
+        size = size/2;
+        node = node*2;
+        if ((release && address >= first+size) || (!release && vmAvailable(node,size) < width)) {
+            node = node+1;
+            first = first+size;
+        }
+    }
+    i32 state = io_get(VM_FRAME,VM_TREE+node);
+    if (release) {
+        if (address != first || state != -width) { reject(-7,t); }
+        vmUpdate(node,size,0);
+    } else {
+        if (state != 0) { reject(-7,t); }
+        vmUpdate(node,size,-width);
+    }
+    i32 i = 0;
+    while (i < width) {
+        i32 remaining = 0;
+        if (!release) { remaining = width-i; }
+        set(VM_FRAME,VM_BOUNDS+(first-VM_HEAP)+i,remaining);
+        i = i+1;
+    }
+    return first;
+}
+
+// All payload transfers go through the operand stack. Verify the
+// entire projected range before reading or writing the first cell.
+void vmTransfer(i32 dst, i32 src, i32 width, i32 t) {
+    if (dst < VM_HEAP && src < VM_HEAP) {
+        if (dst < 0 || src < 0 || dst > VM_HEAP-width || src > VM_HEAP-width) { reject(-10,t); }
+        vmCopy(dst,src,width);
+        return;
+    }
+    bool store = dst >= VM_HEAP;
+    i32 atHeap = src;
+    i32 atStack = dst;
+    if (store) { atHeap = dst; atStack = src; }
+    i32 offset = atHeap-VM_HEAP;
+    if (liveMode() || atStack < 0 || atStack > VM_HEAP-width ||
+        offset >= VM_HEAP_SIZE || io_get(VM_FRAME,VM_BOUNDS+offset) < width) { reject(-7,t); }
+    i32 cellWord = VM_DATA+offset*3;
+    i32 i = 0;
+    while (i < width) {
+        if (store) {
+            set(VM_FRAME,cellWord,io_get(VM_LOW,atStack+i));
+            set(VM_FRAME,cellWord+1,io_get(VM_MID,atStack+i));
+            set(VM_FRAME,cellWord+2,io_get(VM_HIGH,atStack+i));
+        } else {
+            set(VM_LOW,atStack+i,io_get(VM_FRAME,cellWord));
+            set(VM_MID,atStack+i,io_get(VM_FRAME,cellWord+1));
+            set(VM_HIGH,atStack+i,io_get(VM_FRAME,cellWord+2));
+        }
+        i = i+1;
+        cellWord = cellWord+3;
+    }
+}
+
+// A descriptor holds a VM index and an extent, never a host pointer.
 // Check the complete usize before narrowing to an offset. A zero-length
 // tail may start one past the allocation, but no access can use it.
 void vmDescriptor(i32 top, i32 address, i32 length) {
@@ -8073,8 +8220,30 @@ void vmDescriptor(i32 top, i32 address, i32 length) {
 }
 
 #pure i32 vmExtent(i32 ty) {
+    if (pointer(ty)) { ty = pointee(ty); }
     if (arrayType(ty)) { return arrayLength(ty); }
     return 1;
+}
+
+i32 vmPointer(i32 op, i32 arg, i32 t, i32 base, i32 sp) {
+    if (op == VM_FREE) {
+        i32 address = io_get(VM_MID,sp-1);
+        if (address < VM_HEAP) { reject(-7,t); }
+        i32 ignored = vmHeap(address,arg,t);
+        return sp-1;
+    }
+    if (op == VM_DEREF) {
+        if (sp-1+arg > VM_HEAP) { reject(-10,t); }
+        vmTransfer(sp-1,io_get(VM_MID,sp-1),arg,t);
+        return sp-1+arg;
+    }
+    i32 width = arg;
+    i32 address = base+arg;
+    if (op == VM_ALLOC) { address = vmHeap(0,width,t); }
+    else { width = vmWidth(pointee(valueType(t))); }
+    vmTransfer(address,sp-width,width,t);
+    vmDescriptor(sp-width,address,vmExtent(valueType(t)));
+    return sp-width+1;
 }
 
 i32 vmSequence(i32 op, i32 arg, i32 t, i32 base, i32 sp) {
@@ -8097,7 +8266,7 @@ i32 vmSequence(i32 op, i32 arg, i32 t, i32 base, i32 sp) {
     if (op == VM_WRITE) {
         i32 width = vmWidth(valueType(t));
         i32 dst = sp-width-1;
-        vmCopy(io_get(VM_MID,dst),dst+1,width);
+        vmTransfer(io_get(VM_MID,dst),dst+1,width,t);
         return dst;
     }
     if (op == VM_VIEW) {
@@ -8132,7 +8301,7 @@ i32 vmSequence(i32 op, i32 arg, i32 t, i32 base, i32 sp) {
         if (op == VM_TARGET) { vmDescriptor(top,address,1); }
         else {
             if (top+width > 262144) { reject(-10,t); }
-            vmCopy(top,address,width);
+            vmTransfer(top,address,width,t);
             return top+width;
         }
     }
@@ -9067,6 +9236,10 @@ void vmExecute() {
             }
             continue;
         }
+        if (op >= VM_DEREF && op <= VM_FREE) {
+            sp = vmPointer(op,arg,t,base,sp);
+            continue;
+        }
         if (op >= VM_REF && op <= VM_ZERO) {
             sp = vmSequence(op,arg,t,base,sp);
             continue;
@@ -9192,6 +9365,7 @@ void vmExecute() {
             continue;
         }
         if (op == VM_DONE) {
+            if (!liveMode() && io_get(VM_FRAME,VM_TREE+1) != 0) { reject(-7,t); }
             if (liveMode()) { liveResult(io_get(SYMBOL,entry)); }
             else { vmPrint(io_get(SYMBOL,entry)); }
             return;
