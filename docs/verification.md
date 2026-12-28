@@ -1,5 +1,7 @@
 # Verifying a C100 program
 
+[Addendum 003](../spec/C100-Addendum-003.md) proposes independently checkable proof certificates and floating-point verification. The commands below describe the current verifier.
+
 Run these commands from the repository root after `make`. The stage-zero
 compiler performs verification in-process. These commands need no Clang,
 external solver or network access.
