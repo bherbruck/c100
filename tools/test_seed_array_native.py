@@ -5,7 +5,7 @@ import resource
 import subprocess
 import tempfile
 
-from test_seed_native import BUILD, SEEDS, ZERO, oracle, run, tool_env
+from test_seed_native import BUILD, ROOT, SEEDS, ZERO, oracle, run, tool_env
 
 
 COPY = """module copy;
@@ -67,10 +67,11 @@ i32 main(){
         usize j=0;
         while(j<current.len){
             auto scratch=[current[j],current[j]];
+            auto peeked=view(scratch,0,scratch.len);
             j=j+1;
             if(j==1){continue;}
             if(j==3){break;}
-            current[j-1]=scratch[0];
+            current[j-1]=peeked[0];
         }
         state=current;
         if(i%2==0){continue;}
@@ -87,6 +88,60 @@ i32 main(){
     i32[2] cells=[40,42];
     // The trap position counts UTF-8 bytes, including λ.
     BODY
+}
+"""
+
+
+SLICES = """module slices;
+type Bytes = slice<u8>;
+type Writer = slice_mut<u8>;
+usize bump(Writer x) #requires(x.len>0) #ensures(result==x.len){
+    x[0]=x[0]+1;
+    return x.len;
+}
+void forward(slice_mut<u8> v) {
+    auto child=view_mut(v,1,v.len);
+    #check(bump(child)==1);
+    v[0]=v[1];
+}
+#pure #terminates u8 read(Bytes x) #requires(x.len > 0){return x[0];}
+i32 main(){
+    u8[4] bytes=[7,39,41,5];
+    forward(view_mut(bytes,1,3));
+    #check(bytes[0]==7 && bytes[1]==42 && bytes[2]==42 && bytes[3]==5);
+    Bytes r=view(bytes,1,bytes.len);
+    auto s=r;
+    #check(s.len==3 && view(r,3,3).len==0);
+    #check(read(view(s,0,1))==42 && view(r,0,r.len)[2]==5);
+    view_mut(bytes,2,bytes.len)[1]=42;
+    return cast<i32>(bytes[3]);
+}
+"""
+
+def limbs():
+    # Compile the seed's actual arithmetic bodies, including its 171-word
+    # local arrays, sliced limb updates, backward comparisons and borrows.
+    source = (ROOT / "compiler/seed.c100").read_text()
+    start = source.index("const u64 FP_RADIX")
+    end = source.index("u64 decimalBits(", start)
+    return "module limbs;\n" + source[start:end] + """
+i32 main(){
+    DecimalLimbs a=decimalBlank();
+    DecimalLimbs b=decimalBlank();
+    a[0]=FP_RADIX-1;
+    b[0]=1;
+    auto n=decimalMul(view_mut(a,0,a.len),1,2,3);
+    #check(n==2 && a[0]==1 && a[1]==2);
+    #check(decimalCompare(view(a,0,n),view(b,0,1))==1);
+    n=decimalSub(view_mut(a,0,a.len),n,view(b,0,1));
+    #check(n==2 && a[0]==0 && a[1]==2);
+    n=decimalSub(view_mut(a,0,a.len),n,view(b,0,1));
+    #check(n==2 && a[0]==FP_RADIX-1 && a[1]==1);
+    b[0]=FP_RADIX-1;
+    b[1]=1;
+    #check(decimalCompare(view(a,0,n),view(b,0,2))==0);
+    #check(decimalSub(view_mut(a,0,a.len),n,view(b,0,2))==0);
+    return 42;
 }
 """
 
@@ -134,6 +189,10 @@ def cases():
     yield "widths", widths(), 42
     yield "tables", tables(), 42
     yield "loops", LOOPS, 10000
+    yield "slices", SLICES, 42
+    yield "limbs", limbs(), 42
+    yield "require", SLICES.replace("read(view(s,0,1))", "read(view(s,0,0))"), (
+        "T0004", "#requires(x.len > 0)")
     for i, (body, code, span) in enumerate((
         ("return cells[18446744073709551615];", "T0006", "cells[18446744073709551615]"),
         ("cells[index()]=1/0; return 0;", "T0006", "cells[index()]"),
@@ -143,6 +202,13 @@ def cases():
         ("auto n=pick(false).len; return 0;", "T0004", "#requires(good)"),
         ("auto n=[2/0,cells[index()]].len; return 0;", "T0002", "2/0"),
         ("cells[0]=cells[cells.len]; return 0;", "T0006", "cells[cells.len]"),
+        ("return view(cells,2,2)[0];", "T0006", "view(cells,2,2)[0]"),
+        ("auto x=view(cells,0,1);return view(x,0,2)[0];", "T0006", "view(x,0,2)"),
+        ("auto n=view(cells,2,1).len;return 0;", "T0006", "view(cells,2,1)"),
+        ("view_mut(cells,0,1)[1]=1/0;return 0;", "T0006", "view_mut(cells,0,1)[1]"),
+        ("view_mut(cells,0,3)[trouble()]=0;return 0;", "T0006", "view_mut(cells,0,3)"),
+        ("return view(cells,18446744073709551615,trouble())[0];", "T0002", "1/0"),
+        ("return view(cells,0,18446744073709551615)[0];", "T0006", "view(cells,0,18446744073709551615)"),
     )):
         yield f"guard{i}", GUARDS.replace("BODY", body), (code, span)
 
@@ -165,7 +231,7 @@ def compare(folder, env):
         for level in ("0", "2"):
             cc = SEEDS[(i + int(level)) % len(SEEDS)]
             args = (cc, "build", src, "--opt", level, "--print-result", "-o", out)
-            if name in ("copy", "widths", "tables", "loops"):
+            if isinstance(expected, int):
                 run(*args)
                 assert run(out, status=status) == streams, (cc, level, name, "legacy")
                 out.unlink()
@@ -187,13 +253,26 @@ def rejection(folder, env):
         ("E0400", "i32 main(){i32[1] a=[1];bool b=false;return a[b];}"),
         ("E0401", "i32 main(){u8[1] bytes=[256];return 0;}"),
         ("E0700", "i32 f(){return 0;} i32 main(){auto a=[f];return a[0]();}"),
+        ("E0600", "#pure void bad(slice_mut<u8> x){x[0]=1;}i32 main(){return 42;}"),
+        ("E0500", "slice<u8> bad(slice<u8> x){return x;}i32 main(){return 42;}"),
+        ("E0700", "void bad(slice<f64> x){}i32 main(){return 42;}"),
         ("E0700", "i32 main(){f32[1] a=[1];return 0;}"),
-        ("E0700", "i32 main(){auto a=[1];auto v=view(a,0,1);return v[0];}"),
+        ("E0700", "i32 main(){auto a=[1];auto v=view(a,0,1);auto p=&v[0];return *p;}"),
+        ("E0400", "i32 main(){auto a=[1];auto v=view(a,0,1);v[0]=1;return 0;}"),
+        ("E0500", "i32 main(){auto a=[1];auto v=view(a,0,1);a[0]=2;return v[0];}"),
+        ("E0500", "i32 main(){auto a=[1];auto v=view(a,0,1);auto w=view_mut(v,0,1);return w[0];}"),
+        ("E0500", "i32 main(){auto a=[1];auto v=view_mut(a,0,1);auto w=v;return w[0];}"),
+        ("E0500", "i32 main(){auto a=[1];auto v=view_mut(a,0,1);auto w=view_mut(v,0,1);"
+                  "v[0]=1;return w[0];}"),
+        ("E0500", "i32 main(){auto a=[1];auto v=view(a,0,1);auto w=[v];return 0;}"),
+        ("E0500", "i32 main(){auto v=view([1],0,1);return v[0];}"),
+        ("E0500", "i32 two(slice_mut<i32> a,slice_mut<i32> b){return 0;}"
+                  "i32 main(){auto a=[1];auto v=view_mut(a,0,1);return two(v,v);}"),
         ("E0200", f"i32 main(){{u16[257] a={table(257)};return 42;}}"),
         ("E0200", f"i32 main(){{u8[256] a={table(256)};auto b=a;auto c=b;auto d=c;return 42;}}"),
     )):
         src.write_text("module unsupported; " + decl)
-        run(ZERO, "check", src, status=int(code in ("E0400", "E0401")))
+        run(ZERO, "check", src, status=int(code in ("E0400", "E0401", "E0500", "E0600")))
         for cc in SEEDS:
             for args in [("emit-llvm", src), ("build", src, "--native", "-o", out)]:
                 text, errors = run(cc, *args, "--json", status=1, env=blocked)
@@ -208,7 +287,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="array values ") as tmp:
         compare(Path(tmp), env)
         rejection(Path(tmp), env)
-    print("Seed LLVM fixed-array values, calling convention, bounds, loop storage and refusals passed")
+    print("Seed LLVM arrays, slices, copies, bounds, loop storage and refusals passed")
 
 
 if __name__ == "__main__":
