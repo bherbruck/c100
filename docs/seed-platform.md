@@ -83,7 +83,7 @@ descriptors on process exit.
 
 ### Ownership and waiting
 
-Both plaintext and TLS programs include five checked functions from
+Both plaintext and TLS programs include six checked functions from
 [the C100 runtime source](../tools/pack-ir.c100). The
 [rebuild check](seed-parallel-map.md#checked-scheduling-policy)
 compares these functions with the embedded LLVM on each release.
@@ -97,8 +97,18 @@ for validating requests and committing provider results.
 | `installResource` | `@slots25` | Issue one fresh positive key or discard the descriptor. |
 | `waitResource` | `@waits26` | Validate the request and give a ready timer priority over data. |
 | `drainResources` | `@waits27` | Close every live entry before TLS provider teardown, continuing after a failed close. |
+| `startEndpoint` | `@ports43` | Control bind, listen and connect, transfer ownership or close on error. |
 
-The LLVM adapter owns slot field access, Linux syscalls and OpenSSL
+The adapter builds a loopback address or resolves a live listener before
+requesting a socket. The C100 policy rejects a missing address, an unknown
+kind or a mismatched UDP address length before creation. It calls listen
+only after a successful TCP bind. Only a nonblocking connect can treat
+`-EINPROGRESS` as a pending success. Other setup errors release the private
+descriptor once and preserve the original error, even if close fails.
+Installation takes ownership on entry. A full table or a TLS setup failure
+cannot cause the caller to close the same descriptor twice.
+
+The LLVM adapter owns slot field access, address layouts, Linux syscalls and OpenSSL
 calls. Publication writes the descriptor and kind before the key.
 Revocation clears the key before releasing TLS state. A close error
 never makes the key live again. A successful poll returns one plus

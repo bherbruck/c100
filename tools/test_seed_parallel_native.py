@@ -829,7 +829,43 @@ isize observePair(isize fd,isize timer,bool writing,i32 delay){
     if(delay==4){return 1;}
     return 0;
 }
+isize makeSocket(usize kind,usize width){
+    #check((kind==1 && width==16) || (kind==2 && width==28) ||
+           (kind==16 && width==16) || (kind==32 && width==28));
+    return 9;
+}
+isize noSocket(usize kind,usize width){return -24;}
+isize beginSocket(isize fd,usize address,usize width){
+    #check(fd==9 && address==11 && (width==16 || width==28));
+    return 0;
+}
+isize pendingSocket(isize fd,usize address,usize width){return -115;}
+isize strangeSocket(isize fd,usize address,usize width){return 1;}
+isize giveSocket(isize fd,usize kind){
+    #check(fd==9);
+    if(kind==32){return -24;}
+    return cast<isize>(kind)+1;
+}
+isize neverGive(isize fd,usize kind){#check(false);return -5;}
+isize readySocket(isize fd){#check(fd==9);return 0;}
+void endpointPolicy(){
+    #check(startEndpoint(1,0,16,noSocket,beginSocket,forbiddenInput,neverGive,forbiddenInput)==-22);
+    #check(startEndpoint(1,11,15,noSocket,beginSocket,forbiddenInput,neverGive,forbiddenInput)==-22);
+    #check(startEndpoint(8,11,28,noSocket,beginSocket,forbiddenInput,neverGive,forbiddenInput)==-22);
+    #check(startEndpoint(32,11,16,noSocket,beginSocket,forbiddenInput,neverGive,forbiddenInput)==-22);
+    #check(startEndpoint(16,11,28,noSocket,beginSocket,forbiddenInput,neverGive,forbiddenInput)==-22);
+    #check(startEndpoint(1,11,16,noSocket,beginSocket,forbiddenInput,neverGive,forbiddenInput)==-24);
+    #check(startEndpoint(1,11,16,makeSocket,pendingSocket,forbiddenInput,neverGive,fakeRelease)==-115);
+    #check(startEndpoint(1,11,16,makeSocket,beginSocket,fakeRelease,neverGive,fakeRelease)==-4);
+    #check(startEndpoint(1,11,16,makeSocket,beginSocket,readySocket,giveSocket,forbiddenInput)==2);
+    #check(startEndpoint(2,11,28,makeSocket,pendingSocket,forbiddenInput,giveSocket,forbiddenInput)==3);
+    #check(startEndpoint(2,11,28,makeSocket,beginSocket,forbiddenInput,giveSocket,forbiddenInput)==3);
+    #check(startEndpoint(2,11,28,makeSocket,strangeSocket,forbiddenInput,neverGive,fakeRelease)==-5);
+    #check(startEndpoint(16,11,16,makeSocket,beginSocket,forbiddenInput,giveSocket,forbiddenInput)==17);
+    #check(startEndpoint(32,11,28,makeSocket,beginSocket,forbiddenInput,giveSocket,forbiddenInput)==-24);
+}
 void resourcePolicy(){
+    endpointPolicy();
     #check(findResource(41,keyAt)==15 && findResource(0,keyAt)==0 && findResource(8,keyAt)==-1);
     #check(installResource(9,8,9223372036854775806,locate,slotPublish,forbiddenInput)==9223372036854775806);
     #check(installResource(9,8,9223372036854775807,locate,slotPublish,fakeRelease)==-75);
@@ -932,6 +968,10 @@ def checked_policy(folder, stream, tools):
     assert rest
     for name, fixture in [
         ("ok", POLICY_CASE),
+        ("bind-close", POLICY_CASE.replace("neverGive,fakeRelease)==-115", "neverGive,forbiddenInput)==-115")),
+        ("listen-close", POLICY_CASE.replace("neverGive,fakeRelease)==-4", "neverGive,forbiddenInput)==-4")),
+        ("listen-start", POLICY_CASE.replace("beginSocket,readySocket", "beginSocket,forbiddenInput")),
+        ("connect-install", POLICY_CASE.replace("pendingSocket,forbiddenInput,giveSocket", "pendingSocket,forbiddenInput,neverGive")),
         ("park-join", POLICY_CASE.replace("taskState,checkJoin,badInput", "taskState,badLink,badInput")),
         ("park-read", POLICY_CASE.replace("taskState,checkReader,badInput", "taskState,badLink,badInput")),
         ("park-timer", POLICY_CASE.replace("noInput,checkSleep,none", "noInput,noDelay,none")),
@@ -997,7 +1037,7 @@ def checked_policy(folder, stream, tools):
     assert command([stream, "--modules"], b"x"*4194305, 2) == b""
     emitted = command([stream, "--print-result"], BATCH.encode())
     definitions = re.findall(rb'^define internal i(?:64|1) @f\d+\([^\n]+\n.*?^}\n', pack_ir, re.M | re.S)
-    assert len(definitions) >= 43
+    assert len(definitions) >= 44
     job = b"module job;async i32 test(){return 0;}"
     roles = {"pages", "tasks", "joins", "turns", "parks"}
     modules = [(emitted, {"queue", "reaps", "stops", "works"}),
@@ -1009,8 +1049,8 @@ def checked_policy(folder, stream, tools):
     views = command([stream, "--c-imports"],
                     b"module ffi;#extern_c void use(slice<u8> data);i32 main(){return 0;}")
     net = b"module net;#extern_c i64 linux_listen();i32 main(){return 0;}"
-    modules.append((command([stream, "--linux-loopback"], net), {"slots", "waits", "files", "views"}))
-    modules.append((command([stream, "--linux-loopback-tls"], net), {"slots", "waits", "views", "steps"}))
+    modules.append((command([stream, "--linux-loopback"], net), {"ports", "slots", "waits", "files", "views"}))
+    modules.append((command([stream, "--linux-loopback-tls"], net), {"ports", "slots", "waits", "views", "steps"}))
     modules.append((views, {"views", "cells"}))
     modules.append((command([stream, "--c-api"], b"module x;pub void f(slice<u8> a){}"), {"range", "stage"}))
     modules.append((command([stream, "--c-api"], b"module x;pub i32 f(){return 42;}"), set()))
@@ -1021,7 +1061,7 @@ def checked_policy(folder, stream, tools):
     prefixes = (["queue"] * 5 + ["pages"] * 2 + ["views"] + ["tasks"] * 4
                 + ["reads"] * 2 + ["files", "socks", "cells", "reaps", "gates", "stops"]
                 + ["works", "works", "doors"] + ["slots"] * 3 + ["waits"] * 2 + ["buddy"] * 3
-                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3 + ["bytes", "parks"])
+                + ["steps"] * 2 + ["joins"] * 3 + ["range", "stage"] + ["turns"] * 3 + ["bytes", "parks", "ports"])
     for i, prefix in enumerate(prefixes):
         expected = re.sub(rb"@f\d+\(", f"@{prefix}{i}(".encode(), definitions[i], count=1)
         if prefix in ("range", "stage"):
@@ -1038,7 +1078,7 @@ def checked_policy(folder, stream, tools):
             assert module.count(expected) == (prefix in role), (prefix, i, role)
     groups = (b"pool", b"task", b"view", b"fifo", b"read", b"file", b"sock", b"heap",
               b"reap", b"gate", b"stop", b"work", b"door", b"slot", b"wait", b"live", b"mark", b"span",
-              b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park")
+              b"prep", b"done", b"join", b"take", b"args", b"copy", b"turn", b"byte", b"park", b"port")
     markers = [b"    //+" + group + b"\n    //|\n" for group in groups]
     compact = b"".join(markers)
     stale = command([pack, "--modules"], compact + b"\0" + pack_ir)
@@ -1052,7 +1092,7 @@ def checked_policy(folder, stream, tools):
     for broken in (pair, b"PKX1"+pair, b"PKC1", b"PKE1"+pair[:-1], b"PKC1"+pair[:-5],
                    b"PKC1"+compact[:-1]+b"\0"+pack_ir+b"\0END1",
                    b"PKC1"+compact+b"\0"+pack_ir[:-1]+b"\0END1",
-                   b"PKC1"+pair+b"x", b"PKC1"+compact+b"\0"+pack_ir[:pack_ir.index(definitions[42])]+b"\0END1",
+                   b"PKC1"+pair+b"x", b"PKC1"+compact+b"\0"+pack_ir[:pack_ir.index(definitions[43])]+b"\0END1",
                    b"PKE1"+pair.replace(b"END1", b"STOP"), b"PKE1"+pair+b"\0END1",
                    b"PKC1"+b"x"*4194305+pair, b"PKC1"+b"x"*8388605):
         assert command([pack, "--archive"], broken, 2) == b""
@@ -1063,11 +1103,12 @@ def checked_policy(folder, stream, tools):
                        (25, b"9223372036854775807"), (26, b"60000"), (27, b"16"),
                        (28, b"65536"), (29, b"32768"), (30, b"294912"), (31, b"16384"),
                        (32, b"16384"), (33, b" 4\n"), (34, b" 6\n"), (35, b"8192"), (36, b"1048576"), (37, b"1048576"),
-                       (38, b" 0\n"), (39, b" 5\n"), (40, b" 6\n"), (41, b"32768"), (42, b"4294967295")):
+                       (38, b" 0\n"), (39, b" 5\n"), (40, b" 6\n"), (41, b"32768"), (42, b"4294967295"),
+                       (43, b"115")):
         changed = pack_ir.replace(definitions[i], definitions[i].replace(literal, b"999", 1))
         assert changed != pack_ir
         assert command([pack, "--check-modules"], stale + b"\0" + changed, 1) == b""
-        if i in (41, 42):
+        if i in (41, 42, 43):
             assert command([pack, "--archive"], b"PKC1"+stale+b"\0"+changed+b"\0END1", 1) == b""
     for marker in markers:
         for malformed in (compact + marker, compact.replace(marker, b"")):
@@ -1075,7 +1116,7 @@ def checked_policy(folder, stream, tools):
     # Reject mismatched signatures, swapped targets, malformed spans
     # or a guard that could return into the old unreachable instruction.
     # Visit this policy first so each rejected variant stops early.
-    reordered = b"".join(markers[-5:]+markers[:-5])
+    reordered = b"".join(markers[-6:]+markers[:-6])
     assert command([pack, "--modules"], reordered + b"\0" + pack_ir).startswith(b"    //+args")
     original = definitions[36]
     for pattern, replacement in (
@@ -1113,11 +1154,11 @@ def checked_policy(folder, stream, tools):
         invalid = reordered + b"\0" + pack_ir.replace(original, modified)
         assert command([pack, "--modules"], invalid, 2) == b""
         assert command([pack, "--archive"], b"PKC1"+invalid+b"\0END1", 2) == b""
-    # All task policies must keep their scalar and callback slots.
+    # Task and endpoint policies must keep their scalar and callback slots.
     # A nonlocal function reference or missing policy is also invalid.
-    task_first = b"".join(markers[-3:]+markers[:-3])
+    task_first = b"".join(markers[-4:]+markers[:-4])
     assert command([pack, "--modules"], task_first + b"\0" + pack_ir).startswith(b"    //+turn")
-    for original in definitions[38:43]:
+    for original in definitions[38:44]:
         for modified in (original.replace(b"ptr %p", b"i64 %p", 1),
                          original.replace(b"@guard", b"@f1", 1), b""):
             assert modified != original

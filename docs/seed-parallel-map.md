@@ -341,6 +341,8 @@ The `//+turn` block handles [task activation and completion](seed-async.md#check
 The `//+park` block checks suspension and resumption for waits and pauses.
 Only scripted input uses `//+byte`. The packer checks the parameter
 types and callback counts of all five functions in those three blocks.
+The `//+port` block controls [TCP and UDP endpoint setup](seed-platform.md#ownership-and-waiting).
+The packer checks its three scalar arguments and five callbacks.
 Only programs using the corresponding runtime receive each block.
 The packer renames definitions to avoid collisions with application symbols.
 Ordinary program policies retain byte-identical bodies, including contracts,
@@ -357,7 +359,7 @@ remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all forty-three runtime
+The two-input verification additionally checks all forty-four runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run

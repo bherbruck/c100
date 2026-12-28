@@ -855,6 +855,31 @@ bool parkTask(usize item,usize reason,usize ticks,QueueHead current,ReadTask sta
     return current()==item && state(item)==2;
 }
 
+// The adapter supplies a private, validated loopback sockaddr. The
+// descriptor stays private until install takes ownership, including on
+// installation failure. Bind/listen failures cannot publish a key.
+type OpenEndpoint = fn(usize kind,usize width)->isize;
+type StartEndpoint = fn(isize fd,usize address,usize width)->isize;
+type GiveEndpoint = fn(isize fd,usize kind)->isize;
+
+isize startEndpoint(usize kind,usize address,usize width,OpenEndpoint create,
+                    StartEndpoint start,InspectInput listen,GiveEndpoint install,
+                    InspectInput release) {
+    if (address==0 || (width!=16 && width!=28)) { return -22; }
+    if (kind!=1 && kind!=2 && !(kind==16 && width==16) &&
+        !(kind==32 && width==28)) { return -22; }
+    isize fd=create(kind,width);
+    if (fd<0) { return fd; }
+    isize status=start(fd,address,width);
+    if (status==0 && kind==1) { status=listen(fd); }
+    if (status==0 || (kind==2 && status==-115)) {
+        return install(fd,kind);
+    }
+    isize ignored=release(fd);
+    if (status>0) { return -5; }
+    return status;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -966,14 +991,14 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the forty-three leading scalar policy functions
+// checked --compiler output. Only the forty-four leading scalar policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
 // @socks15, @cells16, @reaps17, @gates18, @stops19, @works20..21, @doors22
 // @slots23..25, @waits26..27, @buddy28..30, @steps31..32, @joins33..35,
-// @range36 and @stage37 for library exports, @turns38..40, @bytes41
-// and @parks42.
+// @range36 and @stage37 for library exports, @turns38..40, @bytes41,
+// @parks42 and @ports43.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -1039,6 +1064,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+turn\n */ 751664036603178799)) { return 25; }
     if (bytesAt(p+4,/* //+byte\n */ 749132977713917743)) { return 26; }
     if (bytesAt(p+4,/* //+park\n */ 750819525706592047)) { return 27; }
+    if (bytesAt(p+4,/* //+port\n */ 753352860626530095)) { return 28; }
     return 0;
 }
 
@@ -1085,7 +1111,7 @@ i32 policyNumber(i32 p) {
 }
 
 // Validate the scalar arguments and private callback slots before
-// binding a library or task adapter. For library policies the return
+// binding an export, task or socket adapter. For library policies the return
 // position also identifies where to insert the frame warning.
 i32 policySignature(i32 name,i32 index) {
     i32 p=policyDigits(name+1);
@@ -1099,6 +1125,7 @@ i32 policySignature(i32 name,i32 index) {
     if (index==40) { ints=1; limit=6; }
     if (index==41) { ints=2; limit=8; }
     if (index==42) { ints=3; limit=9; }
+    if (index==43) { ints=3; limit=8; }
     while (i<limit) {
         if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
@@ -1221,6 +1248,7 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==25) { first=38; limit=41; prefix=495774233972; }
     if (policy==26) { first=41; limit=42; prefix=495623371106; }
     if (policy==27) { first=42; limit=43; prefix=495723897200; }
+    if (policy==28) { first=43; limit=44; prefix=495874895728; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -1244,14 +1272,14 @@ i32 policyBytes(i32 p,i32 policy) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40)) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37 || index==40 || index==43)) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
         bool library=index==36 || index==37;
         i32 calls=0;
-        if (library || (index>=38 && index<=42)) {
+        if (library || (index>=38 && index<=43)) {
             i32 position=policySignature(f,index);
             if (position==0) { return -1; }
             if (library) { extension=position; }
@@ -1361,7 +1389,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[27] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[28] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -1428,7 +1456,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=27)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=28)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

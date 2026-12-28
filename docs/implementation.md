@@ -108,7 +108,8 @@ the [staging and publication decision](seed-exports.md#checked-export-ranges)
 for those exports, the cumulative scratch budget for foreign views and
 the mapping sizes and release checks for owners and foreign buffers. For loopback
 programs the [resource policy](seed-platform.md#ownership-and-waiting)
-checks keys, kinds, publication, cancellation priority and cleanup.
+checks keys, kinds, bind and connection setup, publication, cancellation
+priority and cleanup.
 [The C100 TLS policy](seed-tls.md) checks verification, retry,
 read publication and shutdown. The OS adapter invokes OpenSSL.
 The templates still implement task field access, stack switching, descriptor
