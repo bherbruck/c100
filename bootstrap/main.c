@@ -360,6 +360,7 @@ static int usage(FILE *stream) {
           "       c100 run --project DIR [--print-result] [--locked LOCKDIR] [--require-cert FUNCTION[@RULE] ARTIFACT]...\n"
           "       c100 check|lock|build FILE --freestanding [--target TRIPLE] ...\n"
           "       c100 rebuild [--sanitize] | bootstrap [--verify]\n"
+          "       c100 ci [--plan]\n"
           "       c100 dist [--check]\n"
           "       c100 package [--manifest|--check-manifest|--gzip|--verify]\n"
           "       c100 c-header FILE\n"
@@ -566,6 +567,10 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
     if (EQS(cmd,"rebuild")) {
         if (argc==2) return rebuild_tool(c,false);
         if (argc==3 && EQS(argv[2],"--sanitize")) return rebuild_tool(c,true);
+        return usage(stderr);
+    }
+    if (EQS(cmd,"ci")) {
+        if (argc==2 || (argc==3 && EQS(argv[2],"--plan"))) return ci_tool(c,argc==3);
         return usage(stderr);
     }
     if (EQS(cmd,"dist")) {

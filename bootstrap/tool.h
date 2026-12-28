@@ -90,6 +90,7 @@ int bench_tool(Context *, int argc, char **argv);
 int rebuild_tool(Context *, bool sanitize);
 typedef enum { PACKAGE_TAR, PACKAGE_GZIP, PACKAGE_VERIFY } PackageMode;
 FILE *package_input(const char *, struct stat *);
+int ci_tool(Context *, bool list);
 int dist_tool(Context *, bool);
 int package_tool(Context *, PackageMode);
 int manifest_tool(Context *, bool check);

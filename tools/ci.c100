@@ -1,0 +1,37 @@
+module ci;
+
+// Plan the offline source checks. The host accepts only fixed actions,
+// validates the complete plan and starts no child until this returns.
+i32 io_enqueue(i32 action) { return 2; }
+
+const i32 INVENTORY = 0;
+const i32 REBUILD = 1;
+const i32 INCREMENTAL = 2;
+const i32 INSTRUMENT = 3;
+const i32 SANITIZE = 4;
+const i32 BOOTSTRAP = 5;
+const i32 ROUNDING = 6;
+const i32 ACCEPT = 10;
+const i32 EXAMPLES = 11;
+const i32 FUZZ = 12;
+const i32 ISSUE = 13;
+const i32 REPLAY = 14;
+const i32 DIST = 15;
+const i32 REPRODUCE = 16;
+
+i32 main() {
+    if (io_enqueue(INVENTORY) != 0) { return 2; }
+    if (io_enqueue(REBUILD) != 0 || io_enqueue(INCREMENTAL) != 0) { return 2; }
+    if (io_enqueue(INSTRUMENT) != 0 || io_enqueue(SANITIZE) != 0) { return 2; }
+    if (io_enqueue(BOOTSTRAP) != 0) { return 2; }
+    i32 stage = 0;
+    while (stage <= 3) {
+        if (io_enqueue(ROUNDING + stage) != 0) { return 2; }
+        stage = stage + 1;
+    }
+    if (io_enqueue(ACCEPT) != 0 || io_enqueue(EXAMPLES) != 0) { return 2; }
+    if (io_enqueue(FUZZ) != 0) { return 2; }
+    if (io_enqueue(ISSUE) != 0 || io_enqueue(REPLAY) != 0) { return 2; }
+    if (io_enqueue(DIST) != 0) { return 2; }
+    return io_enqueue(REPRODUCE);
+}
