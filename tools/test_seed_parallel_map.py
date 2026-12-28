@@ -111,11 +111,60 @@ i32 main(){
 """
 
 
-def execute(src, out, text, trap=None, entry=None):
+# At caller depth 511 the worker can enter, but a nested helper traps.
+# Reverse the failure race and verify that input order still wins.
+DEPTH_RACE = """module budget;
+#pure #terminates i32 keep(i32 x){return x;}
+#pure #terminates Option<i32> maybe(i32 x){
+    if(x==0){return None;}if(x==1){return Some(x);}
+    return Some(keep(x));
+}
+i32 descend(i32 n){
+    if(n>0){return descend(n-1);}
+    auto src=[1,SOURCE];
+    auto dst=[0,8,9];
+    auto status=parallel_try_map(view(src,0,3),view_mut(dst,0,3),maybe,3);
+    match(status){Ok(nItems)=>{return 1;} Err(i)=>{#check(i==1);}}
+    #check(dst[0]==0 && dst[1]==8);
+    return 42;
+}
+i32 main(){return descend(509);}
+"""
+
+
+def depth_cases():
+    # Count main, descend and its n recursive entries. Width two starts
+    # forked workers. Each must see the same budget as the serial path.
+    for optional in (False, True):
+        if optional:
+            worker = "Option<i32> keep(i32 x){return Some(x);}"
+            invoke = ("auto status=parallel_try_map(ARGS);"
+                      "match(status){Ok(nItems)=>{#check(nItems==NITEMS);}Err(i)=>{return 1;}}")
+        else:
+            worker = "i32 keep(i32 x){return x;}"
+            invoke = "parallel_map(ARGS);"
+        source = ("module depth;#pure #terminates " + worker +
+                  "i32 descend(i32 n){if(n>0){return descend(n-1);}"
+                  "auto src=[42,7];auto dst=[1,2];" + invoke +
+                  "return dst[0];}i32 main(){return descend(RECUR);}")
+        for width in (1, 2):
+            for depth, count, expected in (
+                (511, 2, 42), (512, 2, "T0011"), (512, 0, 1),
+            ):
+                args = f"view(src,0,{count}),view_mut(dst,0,{count}),keep,{width}"
+                text = source.replace("ARGS", args).replace("NITEMS", str(count))
+                yield f"depth_{depth}_{optional}_{width}_{count}", text.replace("RECUR", str(depth-2)), expected
+
+
+    yield "depth-cancel", DEPTH_RACE.replace("SOURCE", "0,2"), 42
+    yield "depth-trap", DEPTH_RACE.replace("SOURCE", "2,0"), "T0011"
+
+
+def execute(src, out, text, trap=None, entry=None, expected=0):
     src.write_text(text)
     check(src)
     args = ["--async", entry] if entry else []
-    status = 101 if trap else 0
+    status = 101 if trap else expected
     reference = run(ZERO, "run", src, *args, status=status)
     if trap:
         assert reference[1].startswith(trap + b" at ["), reference
@@ -254,6 +303,11 @@ def installed(src, out):
 def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed map ") as tmp:
         src, out = Path(tmp) / "job.c100", Path(tmp) / "exe"
+        for _, text, expected in depth_cases():
+            if isinstance(expected, int):
+                execute(src, out, text, expected=expected)
+            else:
+                execute(src, out, text, expected.encode())
         execute(src, out, BATCH)
         execute(src, out, SCALARS)
         execute(src, out, ORDERED, b"T0004")
