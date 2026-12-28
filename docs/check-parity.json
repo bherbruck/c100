@@ -1,24 +1,11 @@
 {
-  "corpusSHA256": "d980006a71031b4daa493be7c2ed806f9bf98a2d55796c170a3eb822b556ce68",
+  "corpusSHA256": "88022be6ccfcdafd2c955d18b132a4dda39232185101b17499b8a1b3ecc099c1",
   "counts": {
-    "accepted": 522,
-    "rejected": 103,
-    "standalone rejection": 1
+    "accepted": 526,
+    "rejected": 103
   },
-  "gaps": [
-    {
-      "kind": "standalone rejection",
-      "origin": "test_seed_record_native.py:364",
-      "reference": null,
-      "sha256": "07717a5c65a378037a22d413565d465805011d40011db52af3a5f31fbdc97c01",
-      "standalone": [
-        "E0200",
-        31,
-        32
-      ]
-    }
-  ],
-  "inputs": 626,
+  "gaps": [],
+  "inputs": 629,
   "installedCLI": true,
   "schema": 1
 }
