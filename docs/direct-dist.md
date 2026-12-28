@@ -25,6 +25,54 @@ use `bin/c100 mcp ROOT`. The [MCP guide](seed-mcp.md) lists supported
 queries and how the server confines file reads to its root. This
 profile also resolves project imports and discovers the server's own tools.
 
+## Use a project directory
+
+Choose an application root explicitly. The C100 planner selects
+`main.c100` and its reachable imports for an entry command. For example,
+start in an extracted package with a writable current directory.
+
+```sh
+mkdir demo demo/tests
+cp examples/midpoint.c100 demo/main.c100
+cp examples/midpoint.c100 demo/tests/average.c100
+bin/c100 lock --project demo --entry -o app-pins
+bin/c100 lock --project demo --entry --verify app-pins
+bin/c100 check --project demo --entry --locked app-pins
+bin/c100 interpret --project demo --locked app-pins
+bin/c100 run --project demo --print-result
+bin/c100 build --project demo --locked app-pins -o application
+bin/c100 lock --project demo -o test-pins
+bin/c100 lock --project demo --verify test-pins
+bin/c100 check --project demo --locked test-pins
+bin/c100 test --project demo --locked test-pins
+bin/c100 test --project demo --opt 2
+```
+
+Both interpreter calls and project verification work with an empty PATH.
+As with file commands, `run` builds a temporary executable. Use
+`interpret` for a printed result with no LLVM tools. Check, run and
+build accept the same entry certificate requirements as the file
+commands. Builds compile a private entry snapshot and dependency lock
+and recheck both before replacing the executable.
+
+Without `--entry`, check, lock and test use only direct children of
+`tests/` with a printable ASCII name and the exact suffix `.c100`.
+The shell enumerates names, including hidden ones. The planner validates
+the list and sorts by byte value. No project scripts run. All selected
+files must be regular, with nonempty stems. The planner accepts up to
+16,384 directory entries and 4,096 selected files within the 2 MiB input
+limit. Empty suites fail. Tests use fresh interpreters by default or
+one native optimization level with `--opt 0` or `--opt 2`. A test needs
+a synchronous `i32 main()` returning exactly zero. The suite continues
+after a rejected source, trap or nonzero result. Checking and creating
+suite locks need no such entry. Use file commands for async tasks.
+
+Use a new directory for each lock set. Each file is an ordinary direct
+package lock named after the source with `.lock` appended. Verification
+rejects extra files. Use trusted, stable directories throughout. Checks
+of path types, snapshots and imports do not exclude concurrent writes
+after the last check. The source-bootstrap package uses its own locks.
+
 ## Build or run an application
 
 From the extracted directory, run

@@ -12,6 +12,10 @@ usage() {
         'c100 lock|build|run FILE --linux-loopback [--root DIR] (run also accepts --input-file PATH)' \
         'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
         'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
+        'c100 check --project DIR [--entry] [--locked DIR]' \
+        'c100 lock --project DIR [--entry] (-o NEW_DIR | --verify DIR)' \
+        'c100 interpret|test --project DIR [--locked DIR] (test also accepts --opt 0|2)' \
+        'c100 run|build --project DIR [--locked DIR] [--opt 0|2] [--print-result] (build requires -o FILE)' \
         'c100 mcp [ROOT]' \
         'c100 index FILE' \
         'c100 lsp [ROOT]' \
@@ -58,8 +62,59 @@ resolve_source() {
     if [ "$dirarg" != 0 ]; then pick "$dirarg" "$@"; root=$selected; fi
     [ -d "$root" ] && [ ! -L "$root" ] || fail 'invalid project root'
 }
+# Expand one level of names as data. The planner selects, validates and
+# orders the suite before the first compiler invocation.
+directory() {
+    path=$1
+    while [ "${path%/}" != "$path" ] && [ "$path" != / ]; do path=${path%/}; done
+    [ -d "$path" ] && [ -r "$path" ] && [ -x "$path" ] && [ ! -L "$path" ] ||
+        fail 'expected a readable directory'
+}
+directory_names() {
+    set +f
+    for file in "$1"/* "$1"/.[!.]* "$1"/..?*; do
+        if [ -e "$file" ] || [ -L "$file" ]; then
+            printf '%s\000' "${file##*/}" || exit 2
+        fi
+    done
+    printf '\000'
+}
+project=
 entries=
 case $actions in
+    '61 '*|'62 '*|66|67|68|69)
+        project=${actions%% *}
+        actions=${actions#* }
+        directory "$3"
+        root=$path
+        pins=
+        if [ "$pinarg" != 0 ]; then
+            pick "$pinarg" "$@"
+            directory "$selected"
+            pins=$path
+            pinarg=0
+        fi
+        case $project in
+            61|66|68) base=$root; names=main.c100 ;;
+            *)
+                directory "$root/tests"
+                base=$path
+                names=$(directory_names "$base" | "$bin/c100-plan" --interpret) ||
+                    fail 'empty or invalid test inventory' ;;
+        esac
+        total=0
+        while IFS= read -r name; do
+            [ -f "$base/$name" ] && [ ! -L "$base/$name" ] || fail 'expected a regular entry'
+            if [ -n "$pins" ]; then
+                [ -f "$pins/$name.lock" ] && [ ! -L "$pins/$name.lock" ] || fail 'invalid project lock'
+            fi
+            total=$((total+1))
+        done <<EOF
+$names
+EOF
+        source=$base/main.c100
+        if [ "$project" = 62 ]; then entries=project; fi ;;
+
     54) shift; exec "$bin/c100-ir" --client "$@" ;;
     57) exec "$bin/c100-lsp" --mcp "$bin/c100-ir" "${2:-.}" "$bin/.." ;;
     51) if [ "$argc" = 2 ]; then exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "$2" "$bin/.."; fi
@@ -119,6 +174,7 @@ EOF
         [ -f "$certificate" ] && [ ! -L "$certificate" ] || fail 'invalid certificate file' ;;
 esac
 pin=
+if [ "$project" = 61 ] && [ -n "$pins" ]; then pin=$pins/main.c100.lock; fi
 if [ "$pinarg" != 0 ]; then
     pick "$pinarg" "$@"
     pin=$selected
@@ -168,6 +224,44 @@ compile() {
         "$bin/c100-ir" "$@" < "$source" 3< "$root" 4< "$bin/.."
     fi
 }
+case $project in
+    66|67|68|69)
+        if [ -z "$pins" ]; then
+            [ ! -e "$out" ] && [ ! -L "$out" ] || fail 'lock set requires a new directory'
+            [ ! "$parent" -ef "$root/tests" ] || fail 'cannot publish under tests'
+            scratch
+            pins=$work/locks
+            mkdir "$pins"
+        else
+            # Every expected name was validated above. Count all directory
+            # entries here so hidden extras and broken links also fail.
+            count=0
+            set +f
+            for f in "$pins"/* "$pins"/.[!.]* "$pins"/..?*; do
+                if [ -e "$f" ] || [ -L "$f" ]; then count=$((count+1)); fi
+            done
+            set -f
+            [ "$total" = "$count" ] || fail 'unexpected lock set entry'
+        fi
+        while IFS= read -r name; do
+            source=$base/$name
+            pin=
+            if [ -n "$out" ]; then compile --lock-project > "$pins/$name.lock"; fi
+            pin=$pins/$name.lock
+            case $project in
+                66|68) compile --project-locked > /dev/null ;;
+                67|69) compile --check-project-locked ;;
+            esac
+        done <<EOF
+$names
+EOF
+        if [ -n "$out" ]; then
+            mv -Tn -- "$pins" "$out" || fail 'cannot publish lock set'
+            [ ! -e "$pins" ] || fail 'lock set already exists'
+        fi
+        exit 0 ;;
+esac
+
 # Multi-pass proof requests use one root snapshot and one private lock.
 # An import can change between passes. Require the exact same bytes in
 # every proof and in the final check, translation or VM campaign.
@@ -275,6 +369,13 @@ api_inspect() {
 perform() {
     for action in $actions; do
         case $action in
+            63) compile --project > /dev/null ;;
+            64) compile --project-locked > /dev/null ;;
+            65)
+                if [ -n "$pin" ]; then result=$(compile --interpret-project-locked)
+                else result=$(compile --interpret-project)
+                fi
+                if [ "$result" != 0 ]; then printf 'Returned %s\n' "$result" >&2; exit 3; fi ;;
             1) compile --check-project ;;
             2) compile --check-project-locked ;;
             3) scratch; compile --lock-project > "$work/product" ;;
@@ -290,6 +391,17 @@ perform() {
                 [ -f "$work/product" ] && [ -x "$work/product" ] || fail 'missing executable' ;;
             11)
                 [ -s "$work/product" ] && [ ! -L "$work/product" ] || fail 'invalid product'
+                if [ "$project" = 61 ]; then
+                    [ -f "$base/main.c100" ] && [ ! -L "$base/main.c100" ] &&
+                        cmp -- "$source" "$base/main.c100" || fail 'project entry changed'
+                    if [ -n "$pins" ]; then
+                        [ -f "$pins/main.c100.lock" ] && [ ! -L "$pins/main.c100.lock" ] &&
+                            cmp -- "$pin" "$pins/main.c100.lock" || fail 'project lock changed'
+                    fi
+                    compile --check-project-locked
+                    [ ! -L "$out" ] || fail 'symlink output'
+                    [ ! -e "$out" ] || [ -f "$out" ] || fail 'invalid destination'
+                fi
                 mv -T -- "$work/product" "$out" || fail 'publication failed' ;;
             12)
                 if [ -n "$tls_ca" ]; then "$work/product" --tls "$tls_ca" "$tls_chain" "$tls_key"
@@ -378,6 +490,7 @@ case $actions in
     53) exec "$bin/c100-ir" --serve "$4" "$source" --require-cert "$6" "$7" ;;
     48) exec "$bin/c100-ir" --live "$source" --require-cert "$4" "$5" ;;
     '47 '*) proof_snapshot ;;
+    *) if [ "$project" = 61 ] && [ -n "$out" ]; then proof_snapshot; fi ;;
 esac
 while [ "$actions" != "${actions#47 }" ]; do
     read -r prefix namearg certarg actions <<EOF
@@ -423,9 +536,7 @@ fi
 passed=0
 failed=0
 errors=0
-for index in $entries; do
-    pick "$index" "$@"
-    source=$selected
+test_one() {
     printf 'TEST %s\n' "$source" >&2
     set +e
     (set -e; resolve_source "$@"; perform)
@@ -439,7 +550,22 @@ for index in $entries; do
         *) errors=$((errors+1)); label='ERROR (tool or input)' ;;
     esac
     printf '%s %s\n' "$label" "$source" >&2
-done
+}
+if [ "$project" = 62 ]; then
+    while IFS= read -r name; do
+        source=$base/$name
+        if [ -n "$pins" ]; then pin=$pins/$name.lock; fi
+        test_one "$@" < /dev/null
+    done <<EOF
+$names
+EOF
+else
+    for index in $entries; do
+        pick "$index" "$@"
+        source=$selected
+        test_one "$@"
+    done
+fi
 printf '%s passed, %s failed, %s errors\n' "$passed" "$failed" "$errors"
 if [ "$errors" -ne 0 ]; then exit 2; fi
 if [ "$failed" -ne 0 ]; then exit 1; fi

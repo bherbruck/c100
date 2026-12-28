@@ -24,6 +24,18 @@ printf '42\n' | cmp - answer
 "$cli" run "$1/examples/modules.c100" --locked "$1/examples/modules.lock" --print-result > answer
 printf '0\n' | cmp - answer
 
+# Exercise project planning, test discovery and a pinned offline run.
+mkdir demo demo/tests
+cp "$1/examples/midpoint.c100" demo/main.c100
+cp demo/main.c100 'demo/tests/.first case.c100'
+"$cli" lock --project demo --entry -o entry-pins
+PATH='' "$cli" check --project demo --entry --locked entry-pins
+PATH='' "$cli" interpret --project demo --locked entry-pins > answer
+printf '0\n' | cmp - answer
+"$cli" lock --project demo -o suite-pins
+PATH='' "$cli" test --project demo --locked suite-pins > answer
+printf '1 passed, 0 failed, 0 errors\n' | cmp - answer
+
 # Execution by the checked interpreter needs no compiler or linker.
 C100_LLC=/missing C100_LD=/missing C100_OPT=/missing "$cli" eval "$1/examples/midpoint.c100" midpoint 40 44 > answer
 printf '42\n' | cmp - answer

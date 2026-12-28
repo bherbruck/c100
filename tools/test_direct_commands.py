@@ -711,6 +711,113 @@ def stream_commands(folder):
     print("Standalone interpretation, token spans and LLVM emission passed with empty PATH")
 
 
+def project_commands(folder):
+    """Exercise the actual launcher, including directory discovery without PATH."""
+    cli=folder/"bin/c100"
+    planner=folder/"bin/c100-plan"
+    app=folder/"project $ \n root"
+    tests=app/"tests"
+    tests.mkdir(parents=True)
+    entry=app/"main.c100"
+    helper=app/"helper.c100"
+    helper.write_text("module helper; pub i32 delta(){return 0;}\n")
+    program="module demo; import helper; i32 main(){return helper.delta();}\n"
+    entry.write_text(program)
+    pins=folder/"entry pins"
+    suite=folder/"test pins"
+    out=folder/"product"
+    def invoke(command,*args,status=0,offline=True):
+        env={"PATH":""} if offline else os.environ
+        proc=subprocess.run([cli,command,"--project",app,*args],
+                            env=env,capture_output=True,timeout=15)
+        assert proc.returncode==status,(args,proc)
+        return proc
+    invoke("test",status=2)
+    invoke("check","--entry")
+    invoke("lock","--entry","-o",pins,offline=False)
+    assert [p.name for p in pins.iterdir()]==["main.c100.lock"]
+    invoke("lock","--entry","--verify",pins)
+    invoke("lock","--entry","-o",pins,offline=False,status=2)
+    invoke("check","--locked",pins,"--entry")
+    assert invoke("interpret","--locked",pins).stdout==b"0\n"
+    assert invoke("run","--print-result","--locked",pins,offline=False).stdout==b"0\n"
+    invoke("build","-o",out,"--locked",pins,"--opt","2",offline=False)
+    subprocess.run([out],check=True,env={"PATH":""},timeout=5)
+    saved=out.read_bytes()
+    # A dependency changed by the trusted linker must not publish a stale
+    # executable. The same applies to the root and the supplied pin.
+    linker=folder/"racing linker"
+    linker.write_text('#!/bin/sh\nset -e\n"$ORIGINAL" "$@"\nprintf "\\n" >> "$REPLACE"\n')
+    linker.chmod(0o700)
+    for target in (helper,entry,pins/"main.c100.lock"):
+        prior=target.read_bytes()
+        env=dict(os.environ,ORIGINAL=os.environ.get("C100_LD","ld"),
+                 C100_LD=str(linker),REPLACE=str(target))
+        result=subprocess.run([cli,"build","--project",app,"--locked",pins,"-o",out],
+                              capture_output=True,env=env,timeout=15)
+        assert target.read_bytes()!=prior and result.returncode in (1,2),result
+        assert out.read_bytes()==saved
+        target.write_bytes(prior)
+    entry.write_text("module demo; i32 other(){return 0;}")
+    invoke("check","--entry",status=1)
+    invoke("build","-o",out,"--locked",pins,status=1,offline=False)
+    assert out.read_bytes()==saved
+    entry.write_text("module demo; async i32 main(){return 0;}")
+    invoke("check","--entry",status=1)
+    entry.unlink()
+    entry.symlink_to(helper)
+    invoke("check","--entry",status=2)
+    entry.unlink()
+    # The suite does not depend on a main.c100 or read nested entries.
+    (tests/"nested").mkdir()
+    (tests/"nested"/"skip.c100").write_text("broken")
+    (tests/"README").write_text("ignore")
+    cases=["a b.c100",".dot.c100"," -\\*.c100","x$.c100","b.c100"]
+    for name in cases:
+        (tests/name).write_text(program)
+    invoke("lock","-o",suite,offline=False)
+    invoke("lock","--verify",suite)
+    invoke("check","--locked",suite)
+    run=invoke("test","--locked",suite)
+    assert run.stdout==b"5 passed, 0 failed, 0 errors\n"
+    offsets=[run.stderr.index(b"TEST "+os.fsencode(tests/name)+b"\n") for name in sorted(cases)]
+    assert offsets==sorted(offsets)
+    invoke("test","--locked",suite,"--opt","0",offline=False)
+    extra=suite/".extra"
+    extra.symlink_to("missing")
+    invoke("lock","--verify",suite,status=2)
+    extra.unlink()
+    helper.write_text("module helper; pub i32 delta(){return 256;}\n")
+    invoke("lock","--verify",suite,status=1)
+    invoke("check","--locked",suite,status=1)
+    entry.write_text(program)
+    invoke("check","--entry","--locked",pins,status=1)
+    (tests/cases[0]).write_text("module t; i32 main(){return 42/0;}")
+    (tests/cases[1]).write_text("module t; i32 main(){return 0;}")
+    run=invoke("test",status=1)
+    assert b"Returned 256" in run.stderr and b"T0002" in run.stderr
+    assert run.stdout==b"1 passed, 4 failed, 0 errors\n"
+    for name in (".c100","bad\nname.c100","bad\t.c100","é.c100","alias.c100"):
+        bad=tests/name
+        if name=="alias.c100":
+            bad.symlink_to(entry)
+        else:
+            bad.write_text(program)
+        assert b"TEST " not in invoke("test",status=2).stderr
+        bad.unlink()
+    for cmd,args in [("test",["--entry"]),("check",["--entry","--entry"]),
+                     ("lock",["-o",out,"--verify",pins]),("run",["--root",app]),
+                     ("build",["--entry","-o",out]),("interpret",["--print-result"])]:
+        invoke(cmd,*args,status=2)
+    for raw in (b"\0",b"a.c100\0",b"../a.c100\0\0",b"a.c100\0a.c100\0\0",
+                b"z.c100\0"+b"a\0"*16384+b"\0",
+                b"".join(f"{i}.c100\0".encode() for i in range(4097))+b"\0"):
+        proc=subprocess.run([planner,"--interpret"],input=raw,capture_output=True,timeout=5)
+        assert proc.returncode==2
+    print("Project entries, ordered test discovery, lock sets and offline interpretation passed")
+
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         folder = Path(tmp)
@@ -722,6 +829,7 @@ if __name__ == "__main__":
                 assert entry.isfile() and entry.mode == 0o755
                 path.write_bytes(archive.extractfile(entry).read())
                 path.chmod(0o700)
+        project_commands(folder)
         stream_commands(folder)
         from test_seed_live import live_commands, reuse, guarded_live, shared_sessions
         live_commands(folder)

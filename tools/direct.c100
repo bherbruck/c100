@@ -64,6 +64,10 @@ const i32 MCP = 44;
 const i32 INDEX = 45;
 const i32 NATIVE_FLAG = 47;
 
+const i32 PROJECT = 48;
+const i32 ENTRY_FLAG = 49;
+const i32 VERIFY_SET = 50;
+
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
 i32 triple(i32 start, i32 end) {
@@ -82,6 +86,12 @@ i32 keyword(i32 start, i32 end) {
     i32 b = triple(start+3,end);
     i32 c = triple(start+6,end);
     i32 size = end-start;
+    // --project
+    if (size == 9 && a == 45045112 && b == 114111106 && c == 101099116) { return PROJECT; }
+    // --entry
+    if (size == 7 && a == 45045101 && b == 110116114 && c == 121000000) { return ENTRY_FLAG; }
+    // --verify
+    if (size == 8 && a == 45045118 && b == 101114105 && c == 102121000) { return VERIFY_SET; }
     // serve
     if (size == 5 && a == 115101114 && b == 118101000) { return SERVE; }
     // client
@@ -779,7 +789,183 @@ i32 sessionPlan(i32 command,i32 end) {
     return io_finish();
 }
 
+// The adapter enumerates directory entries without interpreting their
+// names. Select printable direct children here, including dotfiles.
+// The terminating empty name is mandatory even on a truncated pipe.
+bool earlier(i32 a,i32 b) {
+    while (io_read(a)==io_read(b) && io_read(a)!=0) { a=a+1; b=b+1; }
+    return io_read(a)<io_read(b);
+}
+
+i32 catalogue() {
+    i32 n=0;
+    i32 seen=0;
+    i32 p=0;
+    while (io_read(p)!=0) {
+        i32 end=limit(p);
+        if (end<0 || end-p>255 || seen==16384) { return 2; }
+        seen=seen+1;
+        if (end-p>=5 && triple(end-5,end)==46099049 && triple(end-2,end)==48048000) {
+            if (end-p==5 || n==4096) { return 2; }
+            i32 j=p;
+            while (j<end) {
+                i32 c=io_read(j);
+                if (c<32 || c>126 || c==47) { return 2; }
+                j=j+1;
+            }
+            i32 slot=io_set(0,n,p);
+            n=n+1;
+        }
+        p=end+1;
+    }
+    if (n==0 || io_read(p+1)!= -1) { return 2; }
+
+    // Merge sorted runs. No recursion or dependence on the host locale.
+    i32 width=1;
+    i32 bank=0;
+    while (width<n) {
+        i32 start=0;
+        while (start<n) {
+            i32 left=start;
+            i32 mid=start+width;
+            i32 right=mid;
+            i32 end=mid+width;
+            if (mid>n) { mid=n; }
+            if (end>n) { end=n; }
+            while (start<end) {
+                i32 cur=0;
+                if (right>=end || (left<mid && earlier(io_get(bank,left),io_get(bank,right)))) {
+                    cur=io_get(bank,left);
+                    left=left+1;
+                } else {
+                    cur=io_get(bank,right);
+                    right=right+1;
+                }
+                i32 ignored=io_set(1-bank,start,cur);
+                start=start+1;
+            }
+        }
+        bank=1-bank;
+        width=width*2;
+    }
+    i32 i=0;
+    while (i<n) {
+        p=io_get(bank,i);
+        if (i>0 && !earlier(io_get(bank,i-1),p)) { return 2; }
+        while (io_read(p)>0) { put(io_read(p)); p=p+1; }
+        put(10);
+        i=i+1;
+    }
+    return io_finish();
+}
+
+const i32 APP = 61;
+const i32 SUITE = 62;
+const i32 CHECK_MAIN = 63;
+const i32 CHECK_PIN_MAIN = 64;
+const i32 TEST_VM = 65;
+const i32 APP_LOCK = 66;
+const i32 SUITE_LOCK = 67;
+const i32 APP_VERIFY = 68;
+const i32 SUITE_VERIFY = 69;
+
+// Parse --project DIR as an explicit authority. There is no implicit
+// search of parent directories or execution of project configuration.
+i32 projectPlan(i32 command,i32 start) {
+    i32 end=limit(start);
+    if (end<0) { return 2; }
+    i32 index=3;
+    i32 pin=0;
+    i32 output=0;
+    i32 opt= -1;
+    bool entry=command==RUN || command==BUILD || command==INTERPRET;
+    bool print=false;
+    i32 guards=0;
+    while (io_read(end+1)!=0) {
+        start=end+1;
+        end=limit(start);
+        if (end<0) { return 2; }
+        index=index+1;
+        i32 key=keyword(start,end);
+        if (key==ENTRY_FLAG && !entry && (command==CHECK || command==LOCK)) {
+            entry=true;
+            continue;
+        }
+        if (key==PRINT && !print && (command==RUN || command==BUILD)) {
+            print=true;
+            continue;
+        }
+        start=end+1;
+        end=limit(start);
+        if (end<0) { return 2; }
+        index=index+1;
+        if (key==PIN && command!=LOCK && pin==0) { pin=index; continue; }
+        if (key==VERIFY_SET && command==LOCK && pin==0) { pin=index; continue; }
+        if (key==OUTPUT && output==0 && (command==LOCK || command==BUILD)) {
+            output=index;
+            continue;
+        }
+        if (key==OPT && opt== -1 && end==start+1 &&
+            (command==RUN || command==BUILD || command==TEST)) {
+            opt=io_read(start)-48;
+            if (opt!=0 && opt!=2) { return 2; }
+            continue;
+        }
+        if (key==REQUIRE_CERT && (command==RUN || command==BUILD || command==CHECK) &&
+            guards<32 && taskName(start,end)) {
+            i32 ignored=io_set(0,guards,index);
+            guards=guards+1;
+            end=limit(end+1);
+            if (end<0) { return 2; }
+            index=index+1;
+            continue;
+        }
+        return 2;
+    }
+    if (io_read(end+2)!= -1 || (!entry && guards!=0) ||
+        (command==BUILD && output==0) ||
+        (command==LOCK && (pin==0)==(output==0))) { return 2; }
+    send(index); send(3); send(pin); send(output);
+    if (command==LOCK) {
+        if (entry) {
+            if (pin==0) { send(APP_LOCK); } else { send(APP_VERIFY); }
+        } else {
+            if (pin==0) { send(SUITE_LOCK); } else { send(SUITE_VERIFY); }
+        }
+        return io_finish();
+    }
+    if (entry) { send(APP); } else { send(SUITE); }
+    emitRequirements(guards);
+    bool pinned=pin!=0 || guards!=0 || command==BUILD;
+    if (command==CHECK) {
+        if (entry) {
+            if (pinned) { send(CHECK_PIN_MAIN); } else { send(CHECK_MAIN); }
+        } else {
+            if (pinned) { send(VERIFY_PIN); } else { send(VERIFY); }
+        }
+    } else {
+        if (command==INTERPRET) { send(VM_RUN); }
+        else {
+            if (command==TEST && opt<0) { send(TEST_VM); }
+            else {
+                if (print || command==TEST) {
+                    if (pinned) { send(TRANSLATE_PIN_PRINT); } else { send(TRANSLATE_PRINT); }
+                } else {
+                    if (pinned) { send(TRANSLATE_PIN); } else { send(TRANSLATE); }
+                }
+                if (opt==2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
+                send(LINK);
+                if (command==TEST) { send(TEST_RESULT); }
+                if (command==BUILD) { send(PUBLISH); }
+                if (command==RUN) { send(EXECUTE); }
+            }
+        }
+    }
+    return io_finish();
+}
+
 i32 main() {
+    if (io_mode()==50) { return catalogue(); }
     if (io_mode() == 66) { return 2; }
     if (io_mode() == 2) { return exportPlan(); }
     if (io_mode() == 1) { return testResult(); }
@@ -801,6 +987,10 @@ i32 main() {
     }
     if (command == FUZZ || command == ENUMERATE) { return samplePlan(command,end); }
     if (command == PROVE || command == REPLAY) { return certificatePlan(command,end); }
+    if ((command>=CHECK && command<=RUN) || command==TEST || command==INTERPRET) {
+        i32 next=limit(end+1);
+        if (next>0 && keyword(end+1,next)==PROJECT) { return projectPlan(command,next+1); }
+    }
     if (command == INDEX || command == LIVE || command == EVAL || (command >= INTERPRET && command <= EMIT_LLVM)) { return streamPlan(command,end); }
     if (command == TEST) { return testPlan(end); }
     if (command < CHECK || command > RUN) { return 2; }
