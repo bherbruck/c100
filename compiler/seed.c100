@@ -8875,8 +8875,9 @@ bool liveSimple() {
     return true;
 }
 
-// A complex module still has a stable top-level namespace once every
-// signature has been checked. Index that exact scope only. A lookup
+// A mixed module indexes the types first and extends that scope with
+// each checked declaration. Other complex modules can still index the
+// exact global scope after all signatures have been checked. A lookup
 // starting inside a local scope must walk its prefix before using this
 // table. The index lives in otherwise unused pre-execution stack cells.
 // This optimization does not authorize reusing any type or body checks.
@@ -8891,6 +8892,18 @@ void liveIndexModule() {
         s=io_get(LINK,s);
     }
     set(VM_FRAME,LIVE_ROOT,first);
+    set(VM_FRAME,LIVE_STARTED,1);
+}
+
+void liveExtend(i32 s) {
+    // The old root must be the immediate tail. Otherwise leave the
+    // prefix unindexed and walk it with ordinary scope lookup.
+    if (s==0 || s==io_get(VM_FRAME,LIVE_ROOT) ||
+        io_get(LINK,s)!=io_get(VM_FRAME,LIVE_ROOT)) { return; }
+    i32 bucket=liveBucket(s);
+    set(VM_LOW,s,io_get(VM_FRAME,bucket));
+    set(VM_FRAME,bucket,s);
+    set(VM_FRAME,LIVE_ROOT,s);
 }
 
 void liveDeclaration(i32 s) {
@@ -15182,6 +15195,8 @@ void resolveAliases() {
 }
 
 void collectDeclarations() {
+    bool indexing=liveMode() && io_get(VM_FRAME,LIVE_MIXED)!=0;
+    if (indexing) { liveIndexModule(); }
     while (peek() != 0) {
         i32 first = at();
         bool exported = peek() == PUB;
@@ -15200,6 +15215,7 @@ void collectDeclarations() {
                     set(ARITY, reg(SCOPE) + 1, first);
                 }
             }
+            if (indexing) { liveExtend(reg(SCOPE)); }
             if (exported) { set(PUBLIC, reg(SCOPE), 1); }
         }
     }
