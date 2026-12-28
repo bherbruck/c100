@@ -117,7 +117,7 @@ below covers same-version rebuilds.
   stream adapter, including [the package writer](../tools/package.c100).
 * The emitted compiler uses Linux x86-64 system calls for standard input,
   standard output, diagnostics and process exit. The generated adapter
-  provides thirteen banks of 262,144 32-bit cells. Input is limited to
+  provides thirteen banks of 288,000 32-bit cells. Input is limited to
   2 MiB and translation output to 64 MiB. There is no dynamic loader,
   startup object, bundled backend, stage-zero library or implicit import.
 * The compiler buffers the translation until checking succeeds. It
