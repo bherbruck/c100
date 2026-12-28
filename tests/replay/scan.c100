@@ -1,0 +1,10 @@
+module scan;
+#pure #terminates usize seek(slice<u8> data,u8 value)
+    #ensures(result<=data.len) {
+    usize i=0;
+    while(i<data.len) #invariant(i<=data.len) #decreases(data.len-i) {
+        if(data[i]==value){return i;}
+        i=i+1;
+    }
+    return data.len;
+}

@@ -20,17 +20,7 @@ BOUNDS = ["invariant-entry", "variant-bounds", "index-safe", "invariant-step",
 GOALS = BOUNDS + ["prefix-exclusion", "first-match", "absence"]
 OPS = {"==": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operator.le,
        ">": operator.gt, ">=": operator.ge}
-BASE = """module scan;
-#pure #terminates usize seek(slice<u8> data,u8 value)
-    #ensures(result<=data.len) {
-    usize i=0;
-    while(i<data.len) #invariant(i<=data.len) #decreases(data.len-i) {
-        if(data[i]==value){return i;}
-        i=i+1;
-    }
-    return data.len;
-}
-"""
+BASE = (ROOT / "tests/replay/scan.c100").read_text()
 ENTRY = """
 i32 probe(){
     u8[6] raw=[3,1,2,3,4,3];
@@ -41,32 +31,7 @@ i32 main(){return probe();}
 """
 
 # Frozen v1 artifact for BASE. Do not synthesize from the new header.
-LEGACY = b"""C100-CERT 1
-profile checked-slice-v1 x86_64-pc-linux-gnu
-rule slice-scan-v1
-module scan
-function seek
-forall a slice<u8> v u8 cursor usize64
-requires true
-i=0
-while i<a.len
-invariant i<=a.len
-decreases a.len-i
-if a[i]==v return i
-i=i+1
-return a.len
-ensures result<=a.len
-goals invariant-entry variant-bounds index-safe invariant-step add-safe strict-decrease early-bound exit-bound termination
-dependencies shared-slice-usize-v1 linear-induction-v1
-ind 1 1 6 0
-ind 2 1 3 1
-ind 5 1 6 0
-ind 10 1 6 0
-ind 11 1 2 1
-ind 11 1 6 0
-ind 10 1 6 1
-ind 4 1 7 1
-"""
+LEGACY = (ROOT / "tests/replay/scan-v1.txt").read_bytes()
 
 
 def run(*args, status=0, cc=CC, native=False):

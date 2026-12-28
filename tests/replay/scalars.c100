@@ -1,0 +1,44 @@
+module scalars;
+
+i64 least(i64 x, i64 y)
+    #ensures(result <= x && result <= y && (result == x || result == y))
+{
+    if (x < y) { return x; }
+    return y;
+}
+
+u16 greatest(u16 x, u16 y)
+    #ensures(result >= x && result >= y && (result == x || result == y))
+{
+    if (x >= y) { return x; }
+    return y;
+}
+
+i32 sum(i32 a, i32 b)
+    #requires(-30 <= a && a <= 20)
+    #requires(a < b && b <= 100)
+    #ensures(-59 <= result && result <= 120)
+{
+    auto t = a + b;
+    return (t - a) + a;
+}
+
+// The <= comparison selects the unconditional safety rule.
+#pure #terminates usize split(slice<i32> values, i32 key)
+    #ensures(result <= values.len)
+{
+    usize lo = 0;
+    usize hi = values.len;
+    while (lo < hi)
+        #invariant(lo <= hi && hi <= values.len)
+        #decreases(hi - lo)
+    {
+        usize mid = lo + (hi - lo) / 2;
+        if (values[mid] <= key) {
+            lo = mid + 1;
+            continue;
+        }
+        hi = mid;
+    }
+    return lo;
+}

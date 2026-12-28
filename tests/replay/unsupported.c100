@@ -1,0 +1,28 @@
+module unsupported;
+
+// These are valid programs outside the replay rules. They may still
+// carry executable guards and ordinary static checks.
+i32 square(i32 x) { return x * x; }
+
+void release(own i32* value) { free(value); }
+
+u32 countdown(u32 n) {
+    while (n > 0) {
+        n = n - 1;
+    }
+    return n;
+}
+
+f64 quotient(f64 x, f64 y) { return x / y; }
+
+async u32 later(u32 x) {
+    await yield_now();
+    return x;
+}
+
+f64 distance_squared(f64 x, f64 y) { return x * x + y * y; }
+
+Option<u8> maybe(u8 x) {
+    if (x == 0) { return None; }
+    return Some(x);
+}

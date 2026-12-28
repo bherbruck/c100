@@ -24,10 +24,12 @@ The compiler reconstructs the selected function's typed goal on each request.
 The canonical lemma identifies the target, integer profile, width,
 premises, operations, branch or loop structure, conclusions, selected
 safety goals and versioned proof rules. Locations and parameter spellings do
-not participate. [Ordered calls](call-certificate.md), [byte predicates](predicate-certificate.md) and [slice equality](equal-certificate.md)
-include each reachable helper's identity, signature, typed goal and dependencies. Every such helper
-requires independent replay before its consumer. Other rules accept no
-helper calls or foreign assumptions.
+not participate. Rules that admit calls, including [ordered calls](call-certificate.md),
+[byte predicates](predicate-certificate.md) and [slice equality](equal-certificate.md),
+include each reachable helper's identity, signature, typed goal and
+dependencies. Every such helper requires independent replay before its
+consumer. [Numerical dependency replay](numerical-dependencies.md) uses
+the same cache protocol with its own strict floating-point profile.
 
 Use a dedicated private cache directory. The compiler creates it with mode
 0700. It checks the directory owner and rejects group or public access.

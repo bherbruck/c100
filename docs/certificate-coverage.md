@@ -53,46 +53,84 @@ functions in [std.io](../std/io.c100) have replayable claims.
 
 ## Coverage matrix
 
-| Rule or domain | Inputs and checked claim | Positive and adversarial cases |
-| --- | --- | --- |
-| `checked-affine-v1` | [Affine arithmetic](affine-certificate.md) on one or two signed or unsigned 8-, 16- or 32-bit inputs. Check an entry witness, both bounds for every addition and subtraction, and result comparisons. | [Generated arithmetic](../tools/test_affine_certificate.py). Reject infeasible assumptions, unsafe intermediate operations, altered coefficients, stale premises and forged bounds. |
-| `ordered-quotient-v1` | Ordered `u8`, `u16`, or `u32` inputs, positive representable divisor up to 2³¹−1. Subtraction and addition fit, division is defined, and the result lies between the inputs. | [Midpoint and alternative divisors](../tools/test_certificate.py). Reject a changed coefficient, forward reference, zero divisor or weakened premise. |
-| `branch-selection-v1` | Three integers of one fixed-width type with ordered lower and upper bounds. Check both branches, the final exit and the result range. | [Clamp and generated functions](../tools/test_order_certificate.py). Reject a changed exit, missing rank class or false bound. |
-| `integer-minimum-v1` | Two integers of one fixed-width type. The result equals an input and is no greater than either input. | [Minimum tests](../tools/test_selection_certificate.py). Reject swapped returns and an incorrect binder on equal inputs. |
-| `integer-maximum-v1` | Two integers of one fixed-width type. The result equals an input and is no less than either input. | [Maximum tests](../tools/test_selection_certificate.py). Reject reversed comparisons and omitted, duplicate or reordered cases. |
-| `boolean-selection-v1` | A Boolean and two integers of one fixed-width type. The true case returns the first integer and the false case returns the second. | [Standard selector](../std/core.c100) and [selector tests](../tools/test_selection_certificate.py). Reject a changed condition, exit, binder or claim. |
-| `slice-scan-v2` | [Shared slice scan](scan-certificate.md) over a stable integer slice. Check the cursor invariant, read, arithmetic, termination and both result bounds. Prove the first index satisfying the actual comparison or length on absence. | [find_byte and generated scans](../tools/test_scan_certificate.py). Reject changed predicates, skipped indices, forged rank cases, false exhaustion or stale evidence. |
-| `slice-scan-v1` | [Legacy replay](scan-certificate.md#existing-artifacts) retains the original safety, termination and result bounds. | [Compatibility tests](../tools/test_scan_certificate.py) reject attempts to relabel old evidence as a first-match proof. |
-| `slice-bisect-v2` | [Lower bound](bisect-certificate.md) checks safety, termination and result bounds for every valid input. The separate `conditional` object proves the first position at least the key or absence on nondecreasing inputs. | [Sorted and unsorted examples](../tools/test_bisect_certificate.py). Reject omitted ordering assumptions, misclassified duplicate keys, forged intervals and stale evidence. |
-| `slice-bisect-v1` | [Bisection safety](bisect-certificate.md#unconditional-integer-induction) for other comparisons and legacy files. No first-position claim. | [Generated loops](../tools/test_bisect_certificate.py). Reject unsafe guards, invalid divisors or strides, a forged integer cut or mixed rule versions. |
-| `slice-fill-v1` | [Exclusive slice fill](fill-certificate.md) with one direct store. Check entry, bounds, arithmetic, strict progress, termination, the stored value and exactly one write per index. | [fill and generated loops](../tools/test_fill_certificate.py). Reject a skipped or duplicate index, wrong payload, incomplete prefix, forged exit or stale artifact. |
-| `slice-compare-v1` | [Two shared slices](compare-certificate.md) with fixed-width integers. Check both indices, arithmetic, termination, agreement up to the first difference, exhaustion, lexicographic order and both postconditions. | [compare and generated orderings](../tools/test_compare_certificate.py). Reject unsafe reads, exchanged slice facts, skipped elements, wrong signs and incorrect exhaustion. |
-| `slice-equal-v1` | [Slice equality](equal-certificate.md) replays the direct comparison dependency and checks termination, the length guard, argument binding and exact equality of lengths and contents. | [equal and generated wrappers](../tools/test_equal_certificate.py). Reject a repeated argument, wrong comparison, changed contract, forged dependency or stale live proof. |
-| `byte-read-v1` | [Typed byte reads](read-certificate.md) return the exact offset error or decoded unsigned 16-bit or 32-bit value. Check both guards, index arithmetic, byte weighting and all intermediate bounds. | [Four std.io readers and variants](../tools/test_read_certificate.py). Reject changed error tags, unsafe displacements, stale order, forged positions or repeated digits. |
-| `byte-write-v1` | [Typed byte writes](write-certificate.md) preserve all bytes on both errors. Check each successful store, byte order, unchanged prefix and suffix and the returned offset. | [Four std.io writers and variants](../tools/test_write_certificate.py). Reject premature writes, wrong divisors, repeated indices, incorrect returns and forged frames. |
-| `byte-predicate-v1` | [Byte predicates](predicate-certificate.md) and their direct dependencies. Check the exact accepted set and termination over all 256 inputs. | [JSON and HTTP predicates](../tools/test_predicate_certificate.py). Reject forged membership, unsupported arguments, circular dependencies and changed sets under a pin. |
-| `byte-prefix-v1` | [Predicate-controlled prefix scans](prefix-certificate.md) replay the accepted byte set and prove where the first rejected byte occurs, or exhaustion. | [JSON digits and HTTP whitespace](../tools/test_prefix_certificate.py). Reject unsafe steps, stale predicate proofs, wrong starts and altered acceptance masks. |
-| `byte-fold-v1` | [Positional sums](fold-certificate.md) prove the exact argument permutation, radix, weights, arithmetic safety and tight bounds of a checked byte fold. | [Compression, UTF-8 and JSON examples](../tools/test_fold_certificate.py). Reject repeated inputs, mixed multipliers, false coefficients and forged extrema. |
-| `mapped-byte-fold-v1` | [Mapped windows](fold-certificate.md#mapped-fold) replay the map and fold dependencies and check the offset, reads, exact composition and tight bounds. | [JSON unit values](../tools/test_fold_certificate.py). Reject wrong displacements, stale children, invalid witnesses and changed output policies. |
-| `byte-literal-v1` | [Literal windows](window-certificate.md#literal-matching) prove exact sequence equality, guarded subtraction and reads, and false on invalid ranges. | [OPTIONS and CONNECT](../tools/test_window_certificate.py). Reject a repeated index, changed comparison, forged byte or wrong literal pin. |
-| `byte-range-v1` | [Universal byte membership](window-certificate.md#universal-membership) proves the exact allowed set, valid empty cases and false on invalid ranges. | [HTTP text and generated predicates](../tools/test_window_certificate.py). Reject stale helper evidence, skipped elements, changed guards and forged accepted sets. |
-| `byte-map-v1` | [Byte conversions](map-certificate.md) prove the first return, arithmetic safety and exact output on every input. | [JSON and Base64 conversions](../tools/test_map_certificate.py). Reject zero modulus, selected overflow, forged results and padding. |
-| `byte-result-map-v1` | [Tagged byte conversions](map-certificate.md) prove each `Ok` byte or exact `Err` member. | [UTF-8 and Base64 helpers](../tools/test_map_certificate.py). Reject tag collisions, stale enum order and mismatched output pins. |
-| `byte-partition-v1` | [Byte classifier](byte-certificate.md) with ordered literal cuts. Check complete coverage, first exit and the result bound on all 256 inputs. | [width and generated classifiers](../tools/test_byte_certificate.py). Reject a gap, wrong boundary, unreachable arm, changed operator or forged out-of-range value. |
-| General integer and Boolean expressions | Unsupported beyond the exact rules above. | No arbitrary arithmetic, conversions or propositional formulas. |
-| Other memory, ownership and resources | Read proofs cover scan, prefix, guarded and mapped windows, bisection, comparison, equality and byte decoding. Write proofs cover fill and byte encoding. | No initialization, loan, move, allocation, task or scheduling evidence. |
-| `ordered-calls-v1` | [Direct calls](call-certificate.md) over ordered unsigned inputs. Replay each reachable range theorem and prove the preconditions at each use. | [Quarter, shared dependencies and substitution tests](../tools/test_call_certificate.py). Reject stale imports, cycles and reversed operands. |
-| Other typed errors | Limited to byte conversions and the two offset errors of a byte reader or writer. | No general `Result`, `Option`, `match` or propagation proofs. |
-| Other calls and loops | Unsupported beyond byte predicates, prefix scans, byte ranges, mapped windows, ordered calls, scan, bisection, fill, comparison and equality. | No arbitrary contracts or general induction. |
-| `ieee-product-v1` | [Bounded product](float-proofs.md) with one rounding. | [Exact replay and adversarial inputs](../tools/test_float_proofs.py). |
-| `ieee-fma-v1` and `ieee-mul-add-v1` | [Fused or separate multiply-add](multiply-add-proofs.md) over three bounded operands. | [One and two ties, changed operations, domains, pins and evidence](../tools/test_float_madd.py). |
-| Floating point and mathematical libraries | [Bounded product](float-proofs.md) and replayed counterexamples | General transcendentals and interval proofs remain open. |
+Run the [matrix checker](../tools/test_certificate_matrix.py) after building
+the compiler on hosted Linux x86-64.
+
+```sh
+python3 tools/test_certificate_matrix.py build/c100
+```
+
+The checker reads these rows and the [driver registry](../bootstrap/certificate.c).
+For each of the 28 current issuance rules it compares individual issuance,
+module coverage and independent replay. The remaining rule, `slice-scan-v1`,
+only replays [frozen evidence](../tests/replay/scan-v1.txt). For all 29
+it compares the bound goals with the reported claims and checks the
+profile, evidence format and rule pin. It rejects a wrong pin, an
+extra goal and a modified proof row in separate trials. The linked suites
+exercise additional source mutations and boundary cases separately.
+
+| Rule | Inputs and checked claim | Positive and adversarial cases | Runnable function |
+| --- | --- | --- | --- |
+| `checked-affine-v1` | [Affine arithmetic](affine-certificate.md) on one or two signed or unsigned 8-, 16- or 32-bit inputs. Check an entry witness, both bounds for every addition and subtraction, and result comparisons. | [Generated arithmetic](../tools/test_affine_certificate.py). Reject infeasible assumptions, unsafe intermediate operations, altered coefficients, stale premises and forged bounds. | [sum](../tests/replay/scalars.c100) |
+| `ordered-quotient-v1` | Ordered `u8`, `u16`, or `u32` inputs, positive representable divisor up to 2³¹−1. Subtraction and addition fit, division is defined, and the result lies between the inputs. | [Midpoint and alternative divisors](../tools/test_certificate.py). Reject a changed coefficient, forward reference, zero divisor or weakened premise. | [midpoint](../examples/midpoint.c100) |
+| `branch-selection-v1` | Three integers of one fixed-width type with ordered lower and upper bounds. Check both branches, the final exit and the result range. | [Clamp and generated functions](../tools/test_order_certificate.py). Reject a changed exit, missing rank class or false bound. | [clamp](../std/math.c100) |
+| `integer-minimum-v1` | Two integers of one fixed-width type. The result equals an input and is no greater than either input. | [Minimum tests](../tools/test_selection_certificate.py). Reject swapped returns and an incorrect binder on equal inputs. | [least](../tests/replay/scalars.c100) |
+| `integer-maximum-v1` | Two integers of one fixed-width type. The result equals an input and is no less than either input. | [Maximum tests](../tools/test_selection_certificate.py). Reject reversed comparisons and omitted, duplicate or reordered cases. | [greatest](../tests/replay/scalars.c100) |
+| `boolean-selection-v1` | A Boolean and two integers of one fixed-width type. The true case returns the first integer and the false case returns the second. | [Standard selector](../std/core.c100) and [selector tests](../tools/test_selection_certificate.py). Reject a changed condition, exit, binder or claim. | [select_u32](../std/core.c100) |
+| `slice-scan-v2` | [Shared slice scan](scan-certificate.md) over a stable integer slice. Check the cursor invariant, read, arithmetic, termination and both result bounds. Prove the first index satisfying the actual comparison or length on absence. | [find_byte and generated scans](../tools/test_scan_certificate.py). Reject changed predicates, skipped indices, forged rank cases, false exhaustion or stale evidence. | [find_byte](../std/mem.c100) |
+| `slice-scan-v1` | [Legacy replay](scan-certificate.md#existing-artifacts) retains the original safety, termination and result bounds. | [Compatibility tests](../tools/test_scan_certificate.py) reject attempts to relabel old evidence as a first-match proof. | [seek](../tests/replay/scan.c100) |
+| `slice-bisect-v2` | [Lower bound](bisect-certificate.md) checks safety, termination and result bounds for every valid input. The separate `conditional` object proves the first position at least the key or absence on nondecreasing inputs. | [Sorted and unsorted examples](../tools/test_bisect_certificate.py). Reject omitted ordering assumptions, misclassified duplicate keys, forged intervals and stale evidence. | [lower_bound](../std/search.c100) |
+| `slice-bisect-v1` | [Bisection safety](bisect-certificate.md#unconditional-integer-induction) for other comparisons and legacy files. No first-position claim. | [Generated loops](../tools/test_bisect_certificate.py). Reject unsafe guards, invalid divisors or strides, a forged integer cut or mixed rule versions. | [split](../tests/replay/scalars.c100) |
+| `slice-fill-v1` | [Exclusive slice fill](fill-certificate.md) with one direct store. Check entry, bounds, arithmetic, strict progress, termination, the stored value and exactly one write per index. | [fill and generated loops](../tools/test_fill_certificate.py). Reject a skipped or duplicate index, wrong payload, incomplete prefix, forged exit or stale artifact. | [fill](../std/mem.c100) |
+| `slice-compare-v1` | [Two shared slices](compare-certificate.md) with fixed-width integers. Check both indices, arithmetic, termination, agreement up to the first difference, exhaustion, lexicographic order and both postconditions. | [compare and generated orderings](../tools/test_compare_certificate.py). Reject unsafe reads, exchanged slice facts, skipped elements, wrong signs and incorrect exhaustion. | [compare](../std/mem.c100) |
+| `slice-equal-v1` | [Slice equality](equal-certificate.md) replays the direct comparison dependency and checks termination, the length guard, argument binding and exact equality of lengths and contents. | [equal and generated wrappers](../tools/test_equal_certificate.py). Reject a repeated argument, wrong comparison, changed contract, forged dependency or stale live proof. | [equal](../std/mem.c100) |
+| `byte-read-v1` | [Typed byte reads](read-certificate.md) return the exact offset error or decoded unsigned 16-bit or 32-bit value. Check both guards, index arithmetic, byte weighting and all intermediate bounds. | [Four std.io readers and variants](../tools/test_read_certificate.py). Reject changed error tags, unsafe displacements, stale order, forged positions or repeated digits. | [read_u32_be](../std/io.c100) |
+| `byte-write-v1` | [Typed byte writes](write-certificate.md) preserve all bytes on both errors. Check each successful store, byte order, unchanged prefix and suffix and the returned offset. | [Four std.io writers and variants](../tools/test_write_certificate.py). Reject premature writes, wrong divisors, repeated indices, incorrect returns and forged frames. | [write_u32_le](../std/io.c100) |
+| `byte-predicate-v1` | [Byte predicates](predicate-certificate.md) and their direct dependencies. Check the exact accepted set and termination over all 256 inputs. | [JSON and HTTP predicates](../tools/test_predicate_certificate.py). Reject forged membership, unsupported arguments, circular dependencies and changed sets under a pin. | [token_byte](../std/http.c100) |
+| `byte-prefix-v1` | [Predicate-controlled prefix scans](prefix-certificate.md) replay the accepted byte set and prove where the first rejected byte occurs, or exhaustion. | [JSON digits and HTTP whitespace](../tools/test_prefix_certificate.py). Reject unsafe steps, stale predicate proofs, wrong starts and altered acceptance masks. | [digits](../std/json.c100) |
+| `byte-fold-v1` | [Positional sums](fold-certificate.md) prove the exact argument permutation, radix, weights, arithmetic safety and tight bounds of a checked byte fold. | [Compression, UTF-8 and JSON examples](../tools/test_fold_certificate.py). Reject repeated inputs, mixed multipliers, false coefficients and forged extrema. | [little](../std/compress.c100) |
+| `mapped-byte-fold-v1` | [Mapped windows](fold-certificate.md#mapped-fold) replay the map and fold dependencies and check the offset, reads, exact composition and tight bounds. | [JSON unit values](../tools/test_fold_certificate.py). Reject wrong displacements, stale children, invalid witnesses and changed output policies. | [unit_value](../std/json.c100) |
+| `byte-literal-v1` | [Literal windows](window-certificate.md#literal-matching) prove exact sequence equality, guarded subtraction and reads, and false on invalid ranges. | [OPTIONS and CONNECT](../tools/test_window_certificate.py). Reject a repeated index, changed comparison, forged byte or wrong literal pin. | [options_method](../std/http.c100) |
+| `byte-range-v1` | [Universal byte membership](window-certificate.md#universal-membership) proves the exact allowed set, valid empty cases and false on invalid ranges. | [HTTP text and generated predicates](../tools/test_window_certificate.py). Reject stale helper evidence, skipped elements, changed guards and forged accepted sets. | [text_bytes](../std/http.c100) |
+| `byte-map-v1` | [Byte conversions](map-certificate.md) prove the first return, arithmetic safety and exact output on every input. | [JSON and Base64 conversions](../tools/test_map_certificate.py). Reject zero modulus, selected overflow, forged results and padding. | [symbol](../std/base64.c100) |
+| `byte-result-map-v1` | [Tagged byte conversions](map-certificate.md) prove each `Ok` byte or exact `Err` member. | [UTF-8 and Base64 helpers](../tools/test_map_certificate.py). Reject tag collisions, stale enum order and mismatched output pins. | [sextet](../std/base64.c100) |
+| `byte-partition-v1` | [Byte classifier](byte-certificate.md) with ordered literal cuts. Check complete coverage, first exit and the result bound on all 256 inputs. | [width and generated classifiers](../tools/test_byte_certificate.py). Reject a gap, wrong boundary, unreachable arm, changed operator or forged out-of-range value. | [width](../std/position.c100) |
+| `ordered-calls-v1` | [Direct calls](call-certificate.md) over ordered unsigned inputs. Replay each reachable range theorem and prove the preconditions at each use. | [Quarter, shared dependencies and substitution tests](../tools/test_call_certificate.py). Reject stale imports, cycles and reversed operands. | [lower_quarter](../examples/quarter.c100) |
+| `ieee-product-v1` | [Bounded product](float-proofs.md) checks finiteness, the exact range and an absolute error bound after one rounding. | [Product proofs and counterexamples](../tools/test_float_proofs.py). Reject altered exponents and replay a witness against a too-tight bound. | [product](../examples/numerical/accuracy.c100) |
+| `ieee-fma-v1` | [Fused multiply-add](multiply-add-proofs.md) checks finiteness and absolute error for the exact product plus addend rounded once. | [One-rounding tests](../tools/test_float_madd.py). Reject evidence for two operations or a changed domain. | [fused](../examples/numerical/multiply_add.c100) |
+| `ieee-mul-add-v1` | [Separate multiplication and addition](multiply-add-proofs.md) bounds both rounding errors, including the rounded intermediate. | [Two-rounding tests](../tools/test_float_madd.py). Reject fused evidence, a changed enclosure or an invalid bound. | [separate](../examples/numerical/multiply_add.c100) |
+| `ieee-product-add-v1` | [Product helper followed by addition](numerical-dependencies.md) checks argument binding and callee preconditions, replays the product dependency and bounds the sum and both rounding errors. | [Dependency tests](../tools/test_float_dependencies.py). Reject altered helper evidence, stale contracts and changed call bindings. See the [reuse benchmark](../bench/numerical_proofs.py). | [blend](../examples/numerical/product_add.c100) |
 
 For the selection rules, fixed-width types are `i8`, `u8`, `i16`, `u16`,
 `i32`, `u32`, `i64` and `u64`. Payload parameters and result use the same
 type. The extractor rejects `usize`, asynchronous functions and generic
 instances. The [quotient](certificates.md) and [clamp](order-certificate.md)
 pages describe their existing evidence formats.
+
+## Uncovered obligations
+
+The [six domains](../spec/C100-Addendum-003.md) are independent. The
+checker verifies that each linked function type-checks and receives
+`unsupported`, no checked claims and no artifact. This describes the
+replay boundary. The ordinary checker and executable guards still apply.
+
+| Domain | Outside current replay | Unsupported functions |
+| --- | --- | --- |
+| Integer and Boolean | General nonlinear arithmetic, arbitrary conversions and propositional formulas | [square](../tests/replay/unsupported.c100) |
+| Memory | General initialization, ownership consumption, loan validity and allocation | [release](../tests/replay/unsupported.c100) |
+| Functions and loops | Arbitrary calls, general induction, `Option` and `Result` propagation beyond the listed rules | [countdown](../tests/replay/unsupported.c100) and [maybe](../tests/replay/unsupported.c100) |
+| Floating point | General division, relative errors, ULP bounds and arbitrary interval arithmetic | [quotient](../tests/replay/unsupported.c100) |
+| Tasks and resources | Frame ownership, scheduler progress, cancellation and peak storage | [later](../tests/replay/unsupported.c100) |
+| Domain libraries | Geometry, linear algebra and general approximation lemmas | [distance_squared](../tests/replay/unsupported.c100) |
+
+## Replayable counterexample
+
+[increment_delta](../examples/numerical/increment_delta.c100) produces
+a refutation. The checker replays the witness, rejects
+a changed result word and checks that no artifact was published. The
+[numerical tests](../tools/test_float_proofs.py) also exercise nonfinite
+inputs and a failed product bound. For executable floating-point behavior,
+see the [bit-pattern tests](../tools/test_float.py).
 
 ## Issue and replay
 
@@ -150,8 +188,10 @@ equal payload values would miss a swapped return.
 
 ## Trust and regression tests
 
-The [constructor](../tools/derive.c100) proposes rows. The separately
-invocable [kernel](../tools/cert.c100) recomputes every required case.
+For the integer rules the [constructor](../tools/derive.c100) proposes rows. The separately
+invocable [kernel](../tools/cert.c100) recomputes each required case. The
+[numerical rules](numerical-dependencies.md) also invoke the
+[rounding checker](../tools/rounding.c100).
 The header binds the module, function, target, rule, profile, signedness,
 width, control flow, postcondition, goals and dependencies. Renaming local
 parameters preserves that binding. Changing a comparison from `<` to

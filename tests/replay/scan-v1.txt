@@ -1,0 +1,25 @@
+C100-CERT 1
+profile checked-slice-v1 x86_64-pc-linux-gnu
+rule slice-scan-v1
+module scan
+function seek
+forall a slice<u8> v u8 cursor usize64
+requires true
+i=0
+while i<a.len
+invariant i<=a.len
+decreases a.len-i
+if a[i]==v return i
+i=i+1
+return a.len
+ensures result<=a.len
+goals invariant-entry variant-bounds index-safe invariant-step add-safe strict-decrease early-bound exit-bound termination
+dependencies shared-slice-usize-v1 linear-induction-v1
+ind 1 1 6 0
+ind 2 1 3 1
+ind 5 1 6 0
+ind 10 1 6 0
+ind 11 1 2 1
+ind 11 1 6 0
+ind 10 1 6 1
+ind 4 1 7 1
