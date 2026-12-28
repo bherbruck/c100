@@ -12488,7 +12488,12 @@ void checkImport(i32 first, i32 s, i32 ty, i32 count) {
     if (loopbackMode() && !platformSignature(s,ty,count)) { fail(400,start(first),finish(at()-1)); }
     if (reg(MODULE_ID) != 1 || mainName(s)) { fail(400,start(first),finish(at()-1)); }
     if (sliceType(ty) || loan(ty) || callbackRef(ty)) { fail(500,start(first),finish(at()-1)); }
-    if (io_host() != 0 || (!checkingOnly() && !writingC() && !importStream())) {
+    // A supplied pin authenticates the graph, not an implementation
+    // of a foreign function. Keep the file proof policy independent
+    // of whether the launcher needed to generate a private lock.
+    if (proofDiagnostic()) { set(VM_FRAME,1,1); }
+    if (proofDiagnostic() || (io_mode()>=INV_NORMAL && io_mode()<=INV_EXPIRED) ||
+        io_host() != 0 || (!checkingOnly() && !writingC() && !importStream())) {
         fail(600,start(first),finish(at()-1));
     }
     i32 channel = 0;
@@ -14901,9 +14906,14 @@ void graphRevision() {
 
 const i32 CHECK_JSON=131;
 
+// Private variants 4 and 5 replay a rejected file proof, with the
+// copied dependency pin when present. Echo its graph coordinates for
+// the launcher's comparison before giving the file-relative report.
+bool proofDiagnostic() { return io_mode()==CHECK_JSON && io_async(-2,0)>=52; }
+
 bool jsonArgs() {
     i32 size=io_async(-2,-2);
-    if (size<8 || io_async(-2,1)!=0 || io_async(-2,0)<48 || io_async(-2,0)>51) { return false; }
+    if (size<8 || io_async(-2,1)!=0 || io_async(-2,0)<48 || io_async(-2,0)>53) { return false; }
     i32 i=2;
     i32 fields=0;
     while (i<size) {
@@ -14994,12 +15004,20 @@ void jsonMessage(i32 code) {
     if (code==400) { /* Type or signature mismatch */ irChars(84121112); irChars(101032111); irChars(114032115); irChars(105103110); irChars(97116117); irChars(114101032); irChars(109105115); irChars(109097116); irChars(99104000); return; }
     if (code==401) { /* Value outside the target type */ irChars(86097108); irChars(117101032); irChars(111117116); irChars(115105100); irChars(101032116); irChars(104101032); irChars(116097114); irChars(103101116); irChars(32116121); irChars(112101000); return; }
     if (code==500) { /* Ownership or borrowing violation */ irChars(79119110); irChars(101114115); irChars(104105112); irChars(32111114); irChars(32098111); irChars(114114111); irChars(119105110); irChars(103032118); irChars(105111108); irChars(97116105); irChars(111110000); return; }
+    if (code==600 && proofDiagnostic() && io_get(VM_FRAME,1)!=0) {
+        /* C imports require build --c-imports ADAPTER.c */ irText5(8352430730486894659,2363205971229636896,7159233596335225570,2371096374295622829,7159960540965528129);
+        return;
+    }
     if (code==600) { /* Effect restriction violated */ irChars(69102102); irChars(101099116); irChars(32114101); irChars(115116114); irChars(105099116); irChars(105111110); irChars(32118105); irChars(111108097); irChars(116101100); return; }
     if (code==700 || code==701) { /* Required proof not established */ irChars(82101113); irChars(117105114); irChars(101100032); irChars(112114111); irChars(111102032); irChars(110111116); irChars(32101115); irChars(116097098); irChars(108105115); irChars(104101100); return; }
     /* Source check failed */ irChars(83111117); irChars(114099101); irChars(32099104); irChars(101099107); irChars(32102097); irChars(105108101); irChars(100000000);
 }
 
 void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
+    if (proofDiagnostic()) {
+        if (code==0) { return; }
+        irNum(code); irByte(32); irNum(begin); irByte(32); irNum(end); irByte(10);
+    }
     /* {"schema":1,"revision": */ irChars(123034115); irChars(99104101); irChars(109097034); irChars(58049044); irChars(34114101); irChars(118105115); irChars(105111110); irChars(34058000);
     graphRevision();
     if (code==0) { /* ,"ok":true,"diagnostics":[]}\n */ irChars(44034111); irChars(107034058); irChars(116114117); irChars(101044034); irChars(100105097); irChars(103110111); irChars(115116105); irChars(99115034); irChars(58091093); irChars(125010000); return; }
@@ -33923,7 +33941,7 @@ void compile() {
     if (reg(SELECT_TASK) != 0) {
         if (reg(TASK_ENTRY) == 0) { fail(400, 0, 0); }
     } else {
-        bool checkEntry=editorEntry() || (io_mode()==CHECK_JSON && io_async(-2,0)>=50);
+        bool checkEntry=editorEntry() || (io_mode()==CHECK_JSON && !proofDiagnostic() && io_async(-2,0)>=50);
         if (reg(ENTRY) == 0 && !liveMode() && !evaluating() && (checkEntry || !checkingOnly()) && io_mode() != 4 && !makePin() && io_mode() != C_HEADER && !foreignHeader() && !exportMode()) { fail(301, 0, 0); }
     }
     if (irMode()) {
