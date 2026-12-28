@@ -154,17 +154,14 @@ def tag_theorems(cli, zero):
             assert inspect(cli, "check", 1) == reference
             assert inspect(cli, "prove", 1)["diagnostics"] == inspect(zero, "prove", 1)["diagnostics"]
 
-        for body in [flow % "", flow % "r=None;r=Some(1);", result % "r=Ok(3);"]:
+        for body in [flow % "", flow % "r=None;r=Some(1);", result % "r=Ok(3);", branch]:
             write(body)
             assert inspect(cli, "check", 0) == inspect(zero, "check", 0)
             for cc in (cli, zero):
                 report = inspect(cc, "prove", 0)
                 assert not any(o["kind"] == "prove" for o in report["obligations"]), report
 
-        # Stage zero can refute even the unreachable Some arm after
-        # read(None). Cross-check the continuation with the actual VM.
-        write(branch)
-        assert not inspect(cli, "prove", 0)["obligations"]
+        # Independently cross-check both continuations with the actual VM.
         for value, status in (("None", 0), ("Some(2)", 101)):
             write(branch.replace("read(None)", f"read({value})").replace("#prove", "#check"))
             p = subprocess.run([cli.with_name("c100-ir"), "--interpret"], input=src.read_bytes(),

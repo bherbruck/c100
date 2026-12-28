@@ -969,6 +969,21 @@ static bool propagates(Node *list) {
     return false;
 }
 
+/* Do not inline '?' into the caller. For a checked return Some(x?)
+ * or Ok(x?), an explicit constructor argument fixes the outer tag
+ * even when evaluation exits the helper early. Preserve only that bit.
+ * The payload, actual evaluation and termination checks stay separate. */
+static bool preserves_tag(const Node *fn, const Node *stmt, const Node *arg) {
+    if (!arg || arg->next || arg->kind!=N_VARIANT || fn->effects || fn->clauses ||
+        !fn->params || fn->params->next || !same_type(fn->params->type,fn->type->elem) ||
+        !stmt || stmt->next || stmt->kind!=N_RETURN) return false;
+    const Node *value=stmt->left;
+    if (!value || value->kind!=N_VARIANT || !value->value) return false;
+    const Node *operand=value->args;
+    return operand && !operand->next && operand->kind==N_TRY &&
+           operand->left->kind==N_ID && operand->left->binding==fn->params;
+}
+
 static FormKind accuracy_form(Node *q);
 
 /* A normal synchronous return or a successful await has already passed
@@ -1141,6 +1156,8 @@ static Term *call(Proof *p, State *s, Node *n) {
         --p->depth;
     } else if (p->terminating && (!direct || !(target->flags & F_TERMINATES)))
         obligation(p, s, n, "call termination", NULL);
+    if (!p->depth && direct && target!=p->fn && preserves_tag(target,stmt,n->args))
+        tagged(p,result,n->type,n)->success = number(c,n->args->value!=0);
     s->facts = args.facts;
     completed(p,s,signature,args.vars,result,n,prove_guards);
     return result;

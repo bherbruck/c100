@@ -133,6 +133,36 @@ def guards(path, tmp):
     assert differential(path, tmp, 101).stderr.startswith("T0002")
 
 
+def returned_tags(path):
+    # The failure edge exits only the callee. Its caller receives the
+    # original alternative and still executes every reachable assertion.
+    for ty, ok, fail, pattern in [("Option<i32>", "Some", "None", "None"),
+                                  ("Result<i32,bool>", "Ok", "Err(false)", "Err(e)")]:
+        helper = f"module flow; {ty} read({ty} r){{return {ok}(r?);}} "
+        for arg in (fail, f"{ok}(2)"):
+            for reject_success in (False, True):
+                yes, no = ("#prove(false);", "") if reject_success else ("", "#prove(false);")
+                body = (f"i32 main(){{auto x=read({arg}); match(x){{"
+                        f"{pattern}=>{{{no}}}{ok}(i)=>{{{yes}}}}} return 0;}}")
+                path.write_text(helper + body)
+                if reject_success == (arg != fail):
+                    assert "E0701" in run(CC, "check", path, status=1).stderr
+                else:
+                    assert not report(path, "--strict")
+        # The actual constructor can still trap during evaluation.
+        body = f"i32 main(){{auto x=read({ok}(1/0));return 0;}}"
+        path.write_text(helper + body)
+        assert any(o["status"] == "refuted" for o in report(path, "--strict", status=1))
+        # Changing the returned tag invalidates the identity immediately.
+        body = (f"i32 main(){{auto x=read({fail});match(x){{"
+                f"{ok}(i)=>{{#prove(false);}}{pattern}=>{{}}}}return 0;}}")
+        path.write_text(helper.replace("r?", "1") + body)
+        run(CC, "check", path, status=1)
+        # Knowing the returned tag cannot prove a helper terminates.
+        path.write_text(helper + "#terminates " + body)
+        assert "E0700" in run(CC, "check", path, status=1).stderr
+
+
 def proof_checks(path):
     for body in [
         "i32 f(Result<i32,i32> r){match(r){Err(e)=>{#prove(false);return e;}Ok(x)=>{return x;}}}",
@@ -231,6 +261,7 @@ with tempfile.TemporaryDirectory() as directory:
     folder = Path(directory)
     path = folder / "flow.c100"
     resource_checks(path, folder)
+    returned_tags(path)
     guards(path, folder)
     proof_checks(path)
     messages(folder)
