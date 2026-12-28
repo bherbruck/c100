@@ -191,7 +191,30 @@ def byte_offsets(path, report, cli):
     assert not checks_by_start and proved >= 56
 
 
+def library_inventory(folder, cli, zero):
+    # Include all installed declarations. Every import must resolve
+    # from the corresponding installation, never a project shadow.
+    graph=folder/"catalog.c100"
+    imports="".join(f"import std.{module.stem};\n"
+                    for module in sorted((ROOT/"std").glob("*.c100")))
+    graph.write_text("module catalog;\n"+imports)
+    reports=[]
+    for compiler in (cli,zero):
+        proc=subprocess.run([compiler,"prove",graph,"--strict","--json"],
+                            capture_output=True,timeout=60)
+        assert proc.returncode==0,(compiler,proc.stderr[:200],proc.stdout[:300])
+        d=json.loads(proc.stdout)
+        assert d["ok"] and d["strict"] and not d["timeout"]
+        assert d["proved"]==len(d["obligations"])==1821
+        assert d["unknown"]==d["refuted"]==0
+        assert all(g["status"]=="proved" for g in d["obligations"])
+        reports.append(d)
+    assert sites(reports[0])==sites(reports[1])
+    assert occurrences(reports[0])==occurrences(reports[1])
+
+
 def exercise(folder, cli, zero):
+    library_inventory(folder,cli,zero)
     def report(cc, path, *args, status=0):
         checks.CC = cc
         return checks.report(path, *args, status=status)
