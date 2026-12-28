@@ -1,6 +1,6 @@
 # C100 library
 
-The compiler ships these ordinary C100 sources with the toolchain. The eighteen portable modules use no foreign calls, heap allocation or executor. The `std.async` and `std.stream` modules use the hosted task runtime. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
+The compiler ships these ordinary C100 sources with the toolchain. The twenty portable modules use no foreign calls, heap allocation or executor. The `std.async` and `std.stream` modules use the hosted task runtime. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
 
 [std.async](async.c100) yields ready-queue turns with cooperative cancellation. [std.math.backoff](math.c100) computes bounded retry delays without advancing the clock. See the [retry example](../docs/tasks.md#yielding-and-planning-retries).
 
@@ -26,7 +26,7 @@ as large as the key, or the slice length. The caller must establish the
 ordering premise.
 
 [Stages 1–3](../compiler/README.md) can check and import `std.base64`, `std.channels`, `std.compress`, `std.core`, `std.csv`, `std.fuzz`,
-`std.http`, `std.io`, `std.json`, `std.math`, `std.mem`, `std.position`, `std.search`, `std.slice`, `std.text`, `std.url`, `std.utf8` and `std.ws` from the installed library. The self-hosted [task profile](../docs/seed-async.md)
+`std.http`, `std.io`, `std.json`, `std.math`, `std.mem`, `std.position`, `std.proof`, `std.search`, `std.slice`, `std.test`, `std.text`, `std.url`, `std.utf8` and `std.ws` from the installed library. The self-hosted [task profile](../docs/seed-async.md)
 also supports the asynchronous `std.async` and `std.stream` modules. See the [scanline
 example](../examples/seed_library.c100) for synchronous library calls.
 
@@ -54,6 +54,10 @@ components. Split a request target into components before decoding them.
 Base64. Both libraries leave caller buffers unchanged on errors.
 
 [std.fuzz](fuzz.c100) generates deterministic edge inputs for [scalar fuzzing](../docs/verification.md#fuzzing-and-replay). [Example](../examples/fuzz.c100).
+
+[std.proof](proof.c100) compares nonnegative fractions with 64-bit terms.
+[std.test](test.c100) locates the first mismatch between two byte fixtures.
+The [worked example](../docs/rational-order.md) combines them.
 
 ## Working with bytes
 

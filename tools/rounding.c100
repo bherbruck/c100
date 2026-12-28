@@ -1,5 +1,6 @@
 module tools.rounding;
 import tools.ieee;
+import std.proof;
 
 // Experimental Addendum 003 P3. These three fixed mathematical questions
 // are independent of source parsing, proof artifacts and code generation.
@@ -233,7 +234,13 @@ pub #pure i32 product_bound(u32 width, u64 numerator, u64 denominator, i32 top, 
     // A separate endpoint replay is a regression check of the evaluator.
     if (multiply_bits(width, input, input) != output) { return DISAGREEMENT; }
     // Only the recomputed negative spacing exponent reaches this shift.
-    if (compare(shifted(numerator, 1 - spacing), shifted(denominator, 0)) < 0) { return 0; }
+    i32 wide = compare(shifted(numerator, 1 - spacing), shifted(denominator, 0));
+    // Cross-check by Euclidean division using the fixed half gaps from
+    // the two format tables, independent of the supplied exponent.
+    u64 scale = 32;
+    if (width == 64) { scale = 17179869184; }
+    if (proof.compare(numerator, denominator, 1, scale) != wide) { return DISAGREEMENT; }
+    if (wide < 0) { return 0; }
     return 1;
 }
 

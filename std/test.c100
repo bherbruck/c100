@@ -1,0 +1,17 @@
+module std.test;
+
+// Find the first differing byte in two test outputs. A missing byte
+// differs at the end of the shorter slice. Equal outputs give None.
+pub #pure #terminates
+Option<usize> first_mismatch(slice<u8> actual, slice<u8> expected) {
+    usize i = 0;
+    while (i < actual.len && i < expected.len)
+        #invariant(i <= actual.len && i <= expected.len)
+        #decreases(actual.len - i)
+    {
+        if (actual[i] != expected[i]) { return Some(i); }
+        i = i + 1;
+    }
+    if (actual.len != expected.len) { return Some(i); }
+    return None;
+}

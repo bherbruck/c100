@@ -43,7 +43,7 @@ values identify rejected attempts.
 | --- | --- |
 | `-1` | Invalid width, zero denominator, nonfinite or over-width encoding, or input outside the product domain |
 | `-2` | Incorrect proposed binade, spacing, sign, intermediate or result |
-| `-3` | A checked trace or endpoint disagrees with `tools.ieee` |
+| `-3` | The evaluator, wide integers or rational comparison disagree |
 
 Width is a `u32` equal to 32 or 64. The binade and spacing exponents are
 `i32`. All other arguments are `u64`. An encoding for binary32 must fit in
@@ -86,7 +86,10 @@ subnormal. All possible rounded endpoints in this domain are finite.
 | 64 | 52 | 1074 | 19 | −33 | `2^-33` | `1/17179869184` |
 
 After validating the supplied exponents, `product_bound` compares
-`n * 2^(1-spacing)` with `d` in wide integers. The evaluator separately
+`n * 2^(1-spacing)` with `d` in wide integers. The [rational comparison](../std/proof.c100)
+also compares `n/d` directly with the fixed half gap from the table
+using successive quotients and remainders. A disagreement about the
+ordering, including equality, returns −3. The evaluator separately
 runs the exact endpoint product `1000 * 1000` as a consistency check.
 The enclosure follows from the grid argument, independently of sampling.
 
