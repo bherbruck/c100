@@ -26,7 +26,7 @@ Run `sh bootstrap/stage0.sh` or `make` at the repository root. The build compile
 | `live FILE [--native]` | Start a versioned line-oriented session |
 | `test [FILE \| --lint \| --stage 0..3]` | Run the [C100 acceptance suite](../docs/acceptance.md), lint its manifest or execute one file |
 | `fmt FILE` | Run the [C100 formatter](../tools/format.c100) with tokenized braces. Writes to stdout |
-| `doc FILE` | Generate Markdown function signatures and effects on stdout |
+| `doc FILE` | Run the [C100 Markdown generator](../tools/doc.c100) on checked declarations |
 | `status [FILE]` | Report target and ABI information or the current source index |
 | `search TEXT`, `describe ID`, `examples ID`, `capabilities` | [Discover installed public APIs](../docs/discovery.md) with optional `--target TRIPLE` and `--json` |
 | `lsp` and `mcp [ROOT]` | Start a stdio language server or read-only agent service |
@@ -38,6 +38,10 @@ The toolchain resolves `std.*` separately in `../std` relative to the stage-zero
 Use `--host bootstrap/host.c` with build only for the [trusted self-hosting profile](../docs/ffi.md). Use `--shared` to produce a native live image with the private slot ABI. The two options are exclusive. Standalone executable builds require a root `main`.
 
 Successful commands exit 0. Source errors exit 1. Invalid invocations, file and tool errors exit 2. Run propagates the low byte of the program result. A [trap](../runtime/README.md) exits 101 with a code on stderr. Evaluation prints the full scalar and exits 0. Fuzz and replay have [additional outcomes](../docs/verification.md).
+
+## Module documentation
+
+`build/c100 doc examples/generics.c100` checks the module and writes Markdown to stdout. The installed C100 renderer attaches adjacent line comments, preserves the declared signatures and reports declared type parameters, typed error alternatives and inferred effects. Each template appears once in source order. Async functions distinguish creation effects from poll effects. The [adapter](document.c) uses the [index](index.c) effect and error formatting routines and the checked module's spans. Only the tool runs in the interpreter. A rejected input produces JSON diagnostics instead of a partial document. Output is limited to 64 MiB.
 
 ## Formatting
 

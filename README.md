@@ -21,7 +21,7 @@ i32 main() {
 
 ## Try it
 
-Use Linux x86-64 and a C99 compiler. Run `sh bootstrap/stage0.sh` in place of `make` for a clean source bootstrap without GNU Make or Python. GNU Make 4.2+ supports incremental C builds. The native backend needs Clang with opaque-pointer LLVM IR support. Set `C100_CLANG` to an executable path if `clang` is absent from PATH. The build does no downloading. The full regression suite, editor services and packaging use Python 3.12 with its standard library. The formatter, [acceptance runner](docs/acceptance.md) and self-hosting build coordinator are written in C100.
+Use Linux x86-64 and a C99 compiler. Run `sh bootstrap/stage0.sh` in place of `make` for a clean source bootstrap without GNU Make or Python. GNU Make 4.2+ supports incremental C builds. The native backend needs Clang with opaque-pointer LLVM IR support. Set `C100_CLANG` to an executable path if `clang` is absent from PATH. The build does no downloading. The full regression suite, editor services and packaging use Python 3.12 with its standard library. The formatter, documentation generator, [acceptance runner](docs/acceptance.md) and self-hosting build coordinator are written in C100.
 
 ```sh
 make
@@ -29,6 +29,7 @@ build/c100 check examples/midpoint.c100 --json
 build/c100 eval examples/midpoint.c100 midpoint 40 44
 build/c100 run examples/midpoint.c100
 build/c100 fmt examples/midpoint.c100
+build/c100 doc examples/midpoint.c100
 build/c100 prove examples/midpoint.c100 --strict
 build/c100 build examples/midpoint.c100 -o build/midpoint --opt 2
 build/midpoint

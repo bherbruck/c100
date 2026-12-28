@@ -33,6 +33,7 @@ typedef struct {
 typedef struct {
     Context *ctx;
     const char *root;
+    DIR *directory;
     char *compiler;
     char executable[128];
     Buffer bank[4];
@@ -138,54 +139,73 @@ static bool suffix(const char *name) {
     return n>=5 && !strcmp(name+n-5,".c100");
 }
 
-static int inventory(const char *path) {
-    DIR *dir = opendir(path);
-    if (!dir) return -1;
-    int count = 0;
+/* Both the JSON manifest and the fixtures must be bounded ordinary
+ * files. Open without blocking on FIFOs. JSON has its own whitespace rules,
+ * so do not apply the C100 scanner's restrictions on line endings. */
+static bool read_text(int dir, const char *name, size_t limit, Buffer *out) {
+    int fd = openat(dir,name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
+    if (fd<0) return false;
+    struct stat st;
+    if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<=0 || (uint64_t)st.st_size>limit) {
+        close(fd);
+        return false;
+    }
+    size_t size = (size_t)st.st_size, used = 0;
+    unsigned char *bytes = malloc(size+1);
+    while (bytes && used<=size) {
+        ssize_t n = read(fd,bytes+used,size+1-used);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) {
+            if (n<0) used=0;
+            break;
+        }
+        used += (size_t)n;
+    }
+    if (close(fd) || used!=size || !fixture_text(bytes,size)) {
+        free(bytes);
+        return false;
+    }
+    *out = (Buffer){bytes,size};
+    return true;
+}
+
+/* O_NOFOLLOW protects one component at a time. Keep the enumerated
+ * directory open while registering each manifest basename. */
+static bool inventory(Suite *s) {
+    int flags = O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC;
+    int root = open(s->root,flags);
+    if (root<0) return false;
+    int fd = read_text(root,"manifest.json",LIMIT,&s->bank[0]) ? openat(root,"cases",flags) : -1;
+    close(root);
+    if (fd<0) return false;
+    s->directory = fdopendir(fd);
+    if (!s->directory) { close(fd); return false; }
     errno = 0;
     struct dirent *file;
-    while ((file=readdir(dir))) {
-        if (suffix(file->d_name) && ++count>MAX_CASES) break;
-    }
-    int bad = errno;
-    if (closedir(dir) || bad || count>MAX_CASES) return -1;
-    return count;
+    while ((file=readdir(s->directory)))
+        if (suffix(file->d_name) && ++s->count>MAX_CASES) return false;
+    return !errno && s->count>0;
 }
 
 static bool add_case(Suite *s, size_t first, size_t end, unsigned expected) {
     Buffer input = s->bank[0];
     if (first>=end || end>input.used || end-first>NAME_MAX+6 || s->registered>=s->count) return false;
     const unsigned char *file = input.data+first;
-    size_t length = end-first, prefix = strlen(s->root);
+    size_t length = end-first, prefix = strlen(s->root)+1;
     if (length<11 || memcmp(file,"cases/",6) || memchr(file+6,'/',length-6) ||
         memchr(file,0,length) || memchr(file,'\\',length)) return false;
     char *path = arena_alloc(s->ctx,prefix+length+1);
-    memcpy(path,s->root,prefix);
+    memcpy(path,s->root,prefix-1);
+    path[prefix-1] = '/';
     memcpy(path+prefix,file,length);
     if (!suffix(path)) return false;
     for (unsigned i=0; i<s->registered; ++i)
         if (!strcmp(s->cases[i].path,path)) return false;
 
-    int fd = open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
-    if (fd<0) return false;
-    struct stat st;
-    bool valid = !fstat(fd,&st) && S_ISREG(st.st_mode) && st.st_size>0 && st.st_size<=16*1024*1024;
-    if (valid) {
-        size_t size = (size_t)st.st_size;
-        unsigned char *bytes = malloc(size);
-        size_t used = 0;
-        while (bytes && used<size) {
-            ssize_t n = read(fd,bytes+used,size-used);
-            if (n<0 && errno==EINTR) continue;
-            if (n<=0) break;
-            used += n;
-        }
-        valid = used==size && fixture_text(bytes,size);
-        free(bytes);
-    }
-    close(fd);
-    if (!valid) return false;
-    s->cases[s->registered++] = (Case){path,(unsigned)st.st_size,expected};
+    Buffer fixture;
+    if (!read_text(dirfd(s->directory),path+prefix+6,16*1024*1024,&fixture)) return false;
+    s->cases[s->registered++] = (Case){path,(unsigned)fixture.used,expected};
+    free(fixture.data);
     return true;
 }
 
@@ -228,7 +248,7 @@ static uint32_t service(void *data, unsigned id, const uint64_t *args) {
     }
     if (i>=s->registered) { s->failed=true; return UINT32_MAX; }
     Case *c = &s->cases[i];
-    const char *relative = c->path+strlen(s->root);
+    const char *relative = c->path+strlen(s->root)+1;
     s->bank[3] = (Buffer){(unsigned char *)relative,strlen(relative)};
     if (id==INFO) return args[1] ? c->size : c->expected;
     if (id==EXEC) {
@@ -254,19 +274,8 @@ static uint32_t service(void *data, unsigned id, const uint64_t *args) {
 int acceptance(Context *ctx, int stage, bool lint) {
     char tmp[] = "/tmp/c100-test-XXXXXX", exe[PATH_MAX];
     Suite s = {.ctx=ctx,.lint=lint};
-    s.root = sibling(ctx,"../tests/");
-    char *directory = sibling(ctx,"../tests/cases");
-    char *manifest = sibling(ctx,"../tests/manifest.json");
-    if (!s.root || !directory || !manifest) return 2;
-    int count = inventory(directory);
-    Source *src = load_source(ctx,manifest);
-    if (count<=0 || !src || src->length>LIMIT) {
-        fputs("c100 test: invalid test directory or manifest\n",stderr);
-        return 2;
-    }
-    s.count = (unsigned)count;
-    s.cases = arena_alloc(ctx,sizeof(Case)*s.count);
-    s.bank[0] = (Buffer){(unsigned char *)src->data,src->length};
+    s.root = sibling(ctx,"../tests");
+    if (!s.root) return 2;
     if (!lint) {
         ssize_t n = readlink("/proc/self/exe",exe,sizeof exe);
         if (n<0 || n>=(ssize_t)sizeof exe) return 2;
@@ -282,8 +291,14 @@ int acceptance(Context *ctx, int stage, bool lint) {
         if (!mkdtemp(tmp)) { perror("c100 test"); return 2; }
         snprintf(s.executable,sizeof s.executable,"%s/program",tmp);
     }
-    ToolIO io = {.data=&s,.invoke=service};
-    int result = run_tool(ctx,"../tools/accept.c100",api,&io);
+    int result = 2;
+    if (inventory(&s)) {
+        s.cases = arena_alloc(ctx,sizeof(Case)*s.count);
+        ToolIO io = {.data=&s,.invoke=service};
+        result = run_tool(ctx,"../tools/accept.c100",api,&io);
+    }
+    if (s.directory && closedir(s.directory)) s.failed = true;
+    free(s.bank[0].data);
     if (!lint) {
         unlink(s.executable);
         if (rmdir(tmp)) { perror("c100 test: cleanup"); return 2; }

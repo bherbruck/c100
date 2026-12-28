@@ -205,7 +205,7 @@ static int driver(Context *c, int argc, char **argv) {
     }
     if (argc==3 && argv[2][0]!='-' && EQS(cmd,"status")) cmd="index";
     if (EQS(cmd,"schedule") || EQS(cmd,"search") || EQS(cmd,"describe") || EQS(cmd,"examples") || EQS(cmd,"capabilities") ||
-        EQS(cmd,"lsp") || EQS(cmd,"mcp") || EQS(cmd,"doc") ||
+        EQS(cmd,"lsp") || EQS(cmd,"mcp") ||
         EQS(cmd,"status")) return adapter(cmd, argc-2, argv+2);
     if (EQS(cmd,"bootstrap")) return argc==2 ? bootstrap_tool() : usage(stderr);
     if (argc < 3) return usage(stderr);
@@ -215,10 +215,10 @@ static int driver(Context *c, int argc, char **argv) {
     const char *session = NULL;
     const char *action = NULL;
     bool eval = EQS(cmd,"eval"), fuzz = EQS(cmd,"fuzz") || EQS(cmd,"replay");
-    if (!serving && !watching && !build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
+    if (!EQS(cmd,"doc") && !serving && !watching && !build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
         !EQS(cmd,"index") && !EQS(cmd,"live") && !EQS(cmd,"ir") && !EQS(cmd,"llvm") && !EQS(cmd,"tokens")) return usage(stderr);
     Options o = {.file=argv[2], .opt="0", .timeout=-1};
-    if (EQS(cmd,"index")) o.json = true;
+    if (EQS(cmd,"doc") || EQS(cmd,"index")) o.json = true;
     const char *finite = NULL, *async = NULL, *hex = NULL;
     uint64_t seed = 0;
     unsigned steps = 10000;
@@ -226,7 +226,7 @@ static int driver(Context *c, int argc, char **argv) {
     if (eval && argc < 4) return usage(stderr);
     for (int i=3; !eval && !fuzz && i<argc; i++) {
         char *arg = argv[i];
-        if ((proof || EQS(cmd,"check")) && EQS(arg,"--json")) o.json = true;
+        if ((proof || EQS(cmd,"check") || EQS(cmd,"doc")) && EQS(arg,"--json")) o.json = true;
         else if (EQS(arg,"--root") && i+1<argc && !o.root) o.root = argv[++i];
         else if (proof && EQS(arg,"--exhaustive") && i+1<argc && !finite) finite = argv[++i];
         else if (proof && EQS(arg,"--strict")) o.strict = true;
@@ -299,6 +299,7 @@ static int driver(Context *c, int argc, char **argv) {
                 if (run) return drive_entry(c,p,trace,seed,steps);
             }
             if (finite) return exhaustive(c,find_function(c,finite),strict,o.timeout,o.json);
+            if (EQS(cmd,"doc")) return document_module(c->modules);
             if (EQS(cmd,"index")) { index_module(c); return 0; }
             if (build) return native(c, p, &o);
             if (run || eval) return invoke(c,find_function(c,run?"main":argv[3]),

@@ -63,7 +63,7 @@ esac
 def invoke(root, env, *args, status=0, summary=None):
     # Run outside the installed tree. The working directory has no tests.
     run = subprocess.run([root / "build/c100", "test", *args], env=env,
-                         cwd=root.parent, text=True, capture_output=True, timeout=30)
+                         cwd=root.parent, text=True, capture_output=True, timeout=5 if "--lint" in args else 30)
     assert run.returncode == status, (args, status, run.returncode, run.stdout, run.stderr)
     if summary:
         assert summary in run.stdout.splitlines(), (args, run.stdout, run.stderr)
@@ -81,6 +81,7 @@ def invalid(root, env):
     invoke(root, env, "--lint", status=2)
     full = json.dumps(CASES).encode()
     for data in (b"[", b"[]", b"{}", b"\xff", full + b" trailing", full[:-1] + b",]",
+                 full + b" " * (1024*1024),
                  full.replace(b'"expect": 42', b'"expect": 42, "expect": 42'),
                  CASES[:-1], [CASES[0], CASES[0], CASES[2]], CASES + [CASES[0]]):
         manifest(root, data)
@@ -96,14 +97,26 @@ def invalid(root, env):
         invoke(root, env, "--lint", status=2)
     manifest(root, CASES)
     first = root / "tests" / CASES[0]["file"]
-    first.rename(root / "outside")
+    # Symlinks at any level of the inventory must fail even if they lead
+    # to otherwise valid input. A named pipe must never block registration.
+    outside = root.parent / "outside"
+    for item in (root / "tests", first.parent, first, path):
+        item.rename(outside)
+        item.symlink_to(outside, target_is_directory=outside.is_dir())
+        invoke(root, env, "--lint", status=2)
+        item.unlink()
+        if outside.is_file():
+            os.mkfifo(item)
+            invoke(root, env, "--lint", status=2)
+            item.unlink()
+        outside.rename(item)
+    first.rename(outside)
     invoke(root, env, "--lint", status=2)
-    first.symlink_to(root / "outside")
-    invoke(root, env, "--lint", status=2)
-    first.unlink()
-    first.write_text(" \r\n\t")
-    invoke(root, env, "--lint", status=2)
-    (root / "outside").replace(first)
+    for data in (b"", b" \r\n\t", b"\xff"):
+        first.write_bytes(data)
+        invoke(root, env, "--lint", status=2)
+    outside.replace(first)
+    manifest(root, json.dumps(CASES, indent=2).replace("\n", "\r").encode())
     invoke(root, env, "--lint", summary="Linted 3 cases, 0 failures")
 
 

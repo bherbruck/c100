@@ -89,6 +89,7 @@ test: all
 	python3 tools/test_abi.py $(TEST_CC)
 	python3 tools/test_service.py $(TEST_CC)
 	python3 tools/test_format.py $(TEST_CC)
+	python3 tools/test_doc.py $(TEST_CC)
 	python3 tools/test_proof.py $(TEST_CC)
 	python3 tools/test_extension_syntax.py $(TEST_CC)
 	python3 tools/test_extension_sema.py $(TEST_CC)

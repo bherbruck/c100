@@ -1,0 +1,173 @@
+module doc;
+
+// The compiler resolves source declarations and exposes their checked
+// metadata. The C100 program extracts adjacent prose and writes Markdown.
+i32 io_get(i32 bank, i32 offset) { return -1; }
+i32 io_count() { return 0; }
+i32 io_info(i32 id, i32 field) { return -1; }
+i32 io_write(i32 byte) { return 0; }
+
+const i32 SOURCE = 0;
+const i32 MODULE = 1;
+const i32 NAME = 2;
+const i32 PARAMETERS = 3;
+const i32 ERRORS = 4;
+const i32 EFFECTS = 5;
+const i32 CREATION = 6;
+const i32 LF = 10;
+
+bool put(i32 c) { return io_write(c) == 0; }
+
+// Fixed labels use the seed compiler's decimal packing, three digits per
+// byte. The final group can be shorter. Source and metadata stay UTF-8.
+bool chars(i32 bytes) {
+    if (bytes >= 1000000 && !put(bytes / 1000000)) { return false; }
+    if (bytes >= 1000 && !put(bytes / 1000 % 1000)) { return false; }
+    return put(bytes % 1000);
+}
+
+bool text(i32 bank) {
+    i32 pos = 0;
+    i32 c = io_get(bank, pos);
+    while (c >= 0) {
+        if (!put(c)) { return false; }
+        pos = pos + 1;
+        c = io_get(bank, pos);
+    }
+    return true;
+}
+
+bool copy(i32 first, i32 end) {
+    while (first < end) {
+        if (!put(io_get(SOURCE, first))) { return false; }
+        first = first + 1;
+    }
+    return true;
+}
+
+bool blank(i32 c) { return c == 32 || (9 <= c && c <= 13); }
+
+i32 left(i32 first, i32 end) {
+    while (first < end && blank(io_get(SOURCE, first))) { first = first + 1; }
+    return first;
+}
+
+// A declaration starts with a token. Its signature can end in a line
+// comment containing Unicode whitespace before the opening brace.
+i32 trailing(i32 first, i32 end) {
+    if (end <= first) { return 0; }
+    i32 c = io_get(SOURCE, end - 1);
+    if (blank(c) || (28 <= c && c <= 31)) { return 1; }
+    if (end - first < 2 || c < 128) { return 0; }
+    i32 b = io_get(SOURCE, end - 2);
+    if (b == 194 && (c == 133 || c == 160)) { return 2; }
+    if (end - first < 3) { return 0; }
+    i32 a = io_get(SOURCE, end - 3);
+    if (a == 225 && b == 154 && c == 128) { return 3; }
+    if (a == 226 && b == 128 && ((128 <= c && c <= 138) || c == 168 ||
+    c == 169 || c == 175)) { return 3; }
+    if (a == 226 && b == 129 && c == 159) { return 3; }
+    if (a == 227 && b == 128 && c == 128) { return 3; }
+    return 0;
+}
+
+bool signature(i32 first, i32 end) {
+    i32 width = trailing(first, end);
+    while (width > 0) {
+        end = end - width;
+        width = trailing(first, end);
+    }
+    return copy(first, end);
+}
+
+// Walk backward by whole lines to the first adjacent // comment. A blank
+// line intervening between prose and a declaration cuts off the earlier text.
+i32 commentStart(i32 end) {
+    i32 start = end;
+    while (start > 0) {
+        i32 pos = start;
+        if (io_get(SOURCE, pos - 1) == LF) { pos = pos - 1; }
+        while (pos > 0 && io_get(SOURCE, pos - 1) != LF) { pos = pos - 1; }
+        i32 slash = left(pos, start);
+        if (slash + 1 >= start || io_get(SOURCE, slash) != 47 ||
+        io_get(SOURCE, slash + 1) != 47) { return start; }
+        start = pos;
+    }
+    return start;
+}
+
+bool documentation(i32 end) {
+    while (end > 0 && (io_get(SOURCE, end - 1) == 32 || io_get(SOURCE, end - 1) == 9)) {
+        end = end - 1;
+    }
+    i32 pos = commentStart(end);
+    if (pos == end) { return put(LF); }
+    while (pos < end) {
+        i32 next = pos;
+        while (next < end && io_get(SOURCE, next) != LF) { next = next + 1; }
+        i32 first = left(left(pos, next) + 2, next);
+        i32 last = next;
+        while (last > first && blank(io_get(SOURCE, last - 1))) { last = last - 1; }
+        if (!copy(first, last) || !put(LF)) { return false; }
+        pos = next + 1;
+    }
+    return true;
+}
+
+bool effectList(i32 bank) {
+    if (io_get(bank, 0) < 0) {
+        // none
+        return chars(110111110) && put(101) && put(LF);
+    }
+    return text(bank) && put(LF);
+}
+
+bool details(bool suspended) {
+    if (io_get(PARAMETERS, 0) >= 0) {
+        // Generic type parameters
+        return chars(10071101) && chars(110101114) && chars(105099032) &&
+        chars(116121112) && chars(101032112) && chars(97114097) &&
+        chars(109101116) && chars(101114115) && put(32) && text(PARAMETERS) && put(LF);
+    }
+    if (io_get(ERRORS, 0) >= 0) {
+        // Error alternatives
+        if (!chars(10069114) || !chars(114111114) || !chars(32097108) ||
+        !chars(116101114) || !chars(110097116) || !chars(105118101) ||
+        !chars(115032) || !text(ERRORS) || !put(LF)) { return false; }
+    }
+    if (suspended) {
+        // Creation effects
+        if (!chars(10067114) || !chars(101097116) || !chars(105111110) ||
+        !chars(32101102) || !chars(102101099) || !chars(116115032) ||
+        !effectList(CREATION)) { return false; }
+        // Inferred poll effects
+        return chars(73110102) && chars(101114114) && chars(101100032) &&
+        chars(112111108) && chars(108032101) && chars(102102101) &&
+        chars(99116115) && put(32) && effectList(EFFECTS);
+    }
+    // Inferred effects
+    return chars(10073110) && chars(102101114) && chars(114101100) &&
+    chars(32101102) && chars(102101099) && chars(116115032) && effectList(EFFECTS);
+}
+
+bool section(i32 id) {
+    i32 start = io_info(id, 0);
+    i32 end = io_info(id, 1);
+    i32 kind = io_info(id, 2);
+    if (start < 0 || end <= start || kind < 0) { return false; }
+    // Heading, fenced signature, adjacent documentation and checked metadata.
+    return chars(10035035) && put(32) && text(NAME) &&
+    chars(10010096) && chars(96096099) && put(LF) && signature(start, end) &&
+    chars(10096096) && chars(96010) && documentation(start) && details(kind == 1);
+}
+
+i32 main() {
+    i32 count = io_count();
+    if (count < 0 || !chars(35032) || !text(MODULE) || !put(LF)) { return 2; }
+    i32 id = 0;
+    while (id < count) {
+        if (!section(id)) { return 2; }
+        id = id + 1;
+    }
+    return 0;
+}

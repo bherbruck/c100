@@ -1,4 +1,4 @@
-#include "driver.h"
+#include "tool.h"
 #include <inttypes.h>
 #include <string.h>
 
@@ -43,69 +43,69 @@ static const char *source_name(Node *n) {
 /* Emit checked specialization types, including qualified nominal names.
  * Keep a bound on expanding aliases that share large type subgraphs.
  * All emitted names use the identifier alphabet, never raw source bytes. */
-static void type_name(Type *t, unsigned *budget) {
-    if (!*budget) { fputs("...",stdout); return; }
+static void type_name(FILE *out, Type *t, unsigned *budget) {
+    if (!*budget) { fputs("...",out); return; }
     --*budget;
     switch (t->kind) {
     case TY_ENUM: case TY_STRUCT:
-        printf("%s.%s",t->decl->module->name,t->decl->name);
+        fprintf(out,"%s.%s",t->decl->module->name,t->decl->name);
         break;
     case TY_PTR:
-        if (t->flags & F_OWN) fputs("own ",stdout);
-        else if (t->flags & F_MUT) fputs("mut ",stdout);
-        type_name(t->elem,budget);
-        putchar('*');
+        if (t->flags & F_OWN) fputs("own ",out);
+        else if (t->flags & F_MUT) fputs("mut ",out);
+        type_name(out,t->elem,budget);
+        fputc('*',out);
         break;
     case TY_SLICE:
-        fputs(t->flags & F_MUT ? "slice_mut<" : "slice<",stdout);
-        type_name(t->elem,budget);
-        putchar('>');
+        fputs(t->flags & F_MUT ? "slice_mut<" : "slice<",out);
+        type_name(out,t->elem,budget);
+        fputc('>',out);
         break;
     case TY_ARRAY:
-        type_name(t->elem,budget);
-        printf("[%" PRIu64 "]",t->length);
+        type_name(out,t->elem,budget);
+        fprintf(out,"[%" PRIu64 "]",t->length);
         break;
     case TY_OPTION: case TY_RESULT:
-        fputs(t->error ? "Result<" : "Option<",stdout);
-        type_name(t->elem,budget);
-        if (t->error) { putchar(','); type_name(t->error,budget); }
-        putchar('>');
+        fputs(t->error ? "Result<" : "Option<",out);
+        type_name(out,t->elem,budget);
+        if (t->error) { fputc(',',out); type_name(out,t->error,budget); }
+        fputc('>',out);
         break;
     case TY_TASK: case TY_JOIN:
-        fputs(t->kind == TY_TASK ? "Task<" : "Join<",stdout);
-        type_name(t->elem,budget);
-        putchar('>');
+        fputs(t->kind == TY_TASK ? "Task<" : "Join<",out);
+        type_name(out,t->elem,budget);
+        fputc('>',out);
         break;
     case TY_FN:
-        if (t->flags & F_ASYNC) fputs("async ",stdout);
-        fputs(t->representation == CALL_BORROWED ? "fn_ref(" : "fn(",stdout);
+        if (t->flags & F_ASYNC) fputs("async ",out);
+        fputs(t->representation == CALL_BORROWED ? "fn_ref(" : "fn(",out);
         for (Node *a=t->decl->params; a; a=a->next) {
-            if (a != t->decl->params) putchar(',');
-            type_name(a->type,budget);
-            if (!*budget && a->next) { fputs(",...",stdout); break; }
+            if (a != t->decl->params) fputc(',',out);
+            type_name(out,a->type,budget);
+            if (!*budget && a->next) { fputs(",...",out); break; }
         }
-        fputs(")->",stdout);
-        type_name(t->elem,budget);
+        fputs(")->",out);
+        type_name(out,t->elem,budget);
         if (t->effects.declared != EFFECT_UNKNOWN) {
-            fputs(" #effects(",stdout);
+            fputs(" #effects(",out);
             bool first = true;
             for (unsigned i=0; effect_names[i]; ++i) if (t->effects.declared & (1u << i)) {
-                if (!first) putchar(',');
-                fputs(effect_names[i],stdout);
+                if (!first) fputc(',',out);
+                fputs(effect_names[i],out);
                 first = false;
             }
-            putchar(')');
+            fputc(')',out);
         }
-        if (t->flags & F_TERMINATES) fputs(" #terminates",stdout);
+        if (t->flags & F_TERMINATES) fputs(" #terminates",out);
         break;
-    default: fputs(t->name,stdout); break;
+    default: fputs(t->name,out); break;
     }
 }
 
 static void resolved(Type *t) {
     unsigned budget = 4096;
     putchar('"');
-    type_name(t,&budget);
+    type_name(stdout,t,&budget);
     putchar('"');
 }
 
@@ -128,15 +128,27 @@ static void errors(Type *t) {
         }
     }
     fputs(",\"errors\":[",stdout);
-    if (t->kind == TY_OPTION) fputs("\"None\"",stdout);
-    if (t->kind == TY_RESULT) {
-        if (t->error->kind == TY_ENUM) {
-            Node *d = t->error->decl;
-            for (Node *m=d->params; m; m=m->next)
-                printf("%s\"%s.%s.%s\"",m == d->params ? "" : ",",d->module->name,d->name,m->name);
-        } else resolved(t->error);
-    }
+    error_names(stdout,t,true);
     putchar(']');
+}
+
+void error_names(FILE *out, Type *t, bool json) {
+    if (t->kind == TY_OPTION) fputs(json ? "\"None\"" : "None",out);
+    if (t->kind != TY_RESULT) return;
+    if (t->error->kind == TY_ENUM) {
+        Node *d = t->error->decl;
+        for (Node *m=d->params; m; m=m->next) {
+            if (m!=d->params) fputs(json ? "," : ", ",out);
+            if (json) fputc('"',out);
+            fprintf(out,"%s.%s.%s",d->module->name,d->name,m->name);
+            if (json) fputc('"',out);
+        }
+    } else {
+        unsigned budget = 4096;
+        if (json) fputc('"',out);
+        type_name(out,t->error,&budget);
+        if (json) fputc('"',out);
+    }
 }
 
 static const char *mode(Type *t) {
@@ -146,20 +158,23 @@ static const char *mode(Type *t) {
     return (t->flags & F_MUT) ? "exclusive" : "shared";
 }
 
-static void effects(unsigned mask) {
+void effect_names_list(FILE *out, unsigned mask, bool json) {
     if (mask == EFFECT_UNKNOWN) {
-        fputs("\"unknown\"",stdout);
+        fputs(json ? "\"unknown\"" : "unknown",out);
         return;
     }
-    putchar('[');
+    if (json) fputc('[',out);
     bool first = true;
     for (unsigned i=0; effect_names[i]; ++i) if (mask & (1u<<i)) {
-        if (!first) putchar(',');
-        json_string(stdout,effect_names[i]);
+        if (!first) fputs(json ? "," : ", ",out);
+        if (json) json_string(out,effect_names[i]);
+        else fputs(effect_names[i],out);
         first = false;
     }
-    putchar(']');
+    if (json) fputc(']',out);
 }
+
+static void effects(unsigned mask) { effect_names_list(stdout,mask,true); }
 
 static void clauses(Node *fn, NodeKind which) {
     bool first = true;

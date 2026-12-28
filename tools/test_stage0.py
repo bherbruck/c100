@@ -32,7 +32,9 @@ with tempfile.TemporaryDirectory(prefix="c100 bootstrap ") as tmp:
     for folder in ("bootstrap", "runtime", "std"):
         shutil.copytree(ROOT / folder, root / folder)
     (root / "tools").mkdir()
-    shutil.copyfile(ROOT / "tools/format.c100", root / "tools/format.c100")
+    for name in ("format", "doc", "accept"):
+        shutil.copyfile(ROOT / f"tools/{name}.c100", root / f"tools/{name}.c100")
+    shutil.copytree(ROOT / "tests", root / "tests")
     for name in ("midpoint", "async"):
         shutil.copyfile(ROOT / f"examples/{name}.c100", root / f"{name}.c100")
     (root / "bootstrap/host.c").write_text("#error host bridge must be excluded\n")
@@ -46,6 +48,8 @@ with tempfile.TemporaryDirectory(prefix="c100 bootstrap ") as tmp:
     run(root, env, "build/c100", "check", "midpoint.c100")
     run(root, env, "build/c100", "test", "midpoint.c100")
     run(root, env, "build/c100", "status", "midpoint.c100")
+    run(root, env, "build/c100", "test", "--lint")
+    assert "## midpoint" in run(root, env, "build/c100", "doc", "midpoint.c100").stdout
     formatted = run(root, env, "build/c100", "fmt", "tools/format.c100")
     assert formatted.stdout == (root / "tools/format.c100").read_text()
     result = run(root, env, "build/c100", "eval", "midpoint.c100", "midpoint", "40", "44")

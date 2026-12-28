@@ -1,5 +1,6 @@
 #include "tool.h"
 #include <string.h>
+#include <stdlib.h>
 
 /* Installed tools get only their own named, signed-i32 host calls. Ordinary
  * user programs, including the files being checked, never see this table. */
@@ -36,4 +37,27 @@ int run_tool(Context *ctx, const char *relative, const ToolService *api, ToolIO 
         return 2;
     }
     return (int)out.value;
+}
+
+/* Keep generated text private until the entire tool succeeds. */
+uint32_t tool_write(ToolOutput *out, uint64_t byte) {
+    if (byte>255 || out->size>=64*1024*1024) out->failed = true;
+    if (out->failed) return 2;
+    if (out->size==out->capacity) {
+        size_t capacity = out->capacity ? out->capacity*2 : 4096;
+        unsigned char *data = realloc(out->data,capacity);
+        if (!data) { out->failed=true; return 2; }
+        out->data = data;
+        out->capacity = capacity;
+    }
+    out->data[out->size++] = (unsigned char)byte;
+    return 0;
+}
+
+int tool_finish(ToolOutput *out, int status) {
+    if (out->failed) status = 2;
+    if (!status && ((out->size && fwrite(out->data,1,out->size,stdout)!=out->size) ||
+                    fflush(stdout))) status = 2;
+    free(out->data);
+    return status;
 }
