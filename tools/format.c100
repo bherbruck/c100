@@ -1,0 +1,73 @@
+module format;
+
+// The formatter adapter provides the source, lexer brace map and output.
+// The ordinary stubs describe the three calls to the C100 type checker.
+i32 io_read(i32 offset) { return -1; }
+i32 io_get(i32 bank, i32 offset) { return 0; }
+i32 io_write(i32 byte) { return 0; }
+
+const i32 TAB = 9;
+const i32 LF = 10;
+const i32 CR = 13;
+const i32 SPACE = 32;
+const i32 OPEN = 123;
+const i32 CLOSE = 125;
+const i32 MAX_DEPTH = 512;
+
+i32 main() {
+    i32 pos = 0;
+    i32 byte = io_read(pos);
+    i32 depth = 0;
+    while (byte >= 0) {
+        while (byte == SPACE || byte == TAB) {
+            pos = pos + 1;
+            byte = io_read(pos);
+        }
+
+        // Only a leading closing token dedents the current line.
+        i32 indent = depth;
+        if (depth > 0 && byte == CLOSE && io_get(0, pos) == CLOSE) {
+            indent = depth - 1;
+        }
+
+        // Remember the last nonblank byte. Consult the lexer only at
+        // braces so comments, including multiline comments, stay opaque.
+        i32 first = pos;
+        i32 end = first;
+        while (byte >= 0 && byte != CR && byte != LF) {
+            if (byte == OPEN || byte == CLOSE) {
+                i32 token = io_get(0, pos);
+                if (token == OPEN) {
+                    if (depth == MAX_DEPTH) { return 1; }
+                    depth = depth + 1;
+                }
+                if (token == CLOSE && depth > 0) { depth = depth - 1; }
+            }
+            pos = pos + 1;
+            if (byte != SPACE && byte != TAB) { end = pos; }
+            byte = io_read(pos);
+        }
+
+        if (first < end) {
+            i32 spaces = indent * 4;
+            while (spaces > 0) {
+                if (io_write(SPACE) != 0) { return 2; }
+                spaces = spaces - 1;
+            }
+            while (first < end) {
+                if (io_write(io_read(first)) != 0) { return 2; }
+                first = first + 1;
+            }
+        }
+        if (io_write(LF) != 0) { return 2; }
+        if (byte == CR) {
+            pos = pos + 1;
+            byte = io_read(pos);
+        }
+        if (byte == LF) {
+            pos = pos + 1;
+            byte = io_read(pos);
+        }
+    }
+    return 0;
+}

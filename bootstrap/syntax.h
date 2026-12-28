@@ -112,5 +112,6 @@ Source *load_source(Context *ctx, const char *path);
 Source *source_text(Context *ctx, const char *path, const char *data, size_t length);
 Module *parse_module(Context *ctx, Source *source); /* caller links into ctx->modules */
 Node *clone_syntax(Context *ctx, Node *node); /* one subtree in the same module */
+unsigned char *brace_tokens(Context *, Source *);
 void dump_tokens(Context *ctx, Source *source, FILE *out);
 #endif

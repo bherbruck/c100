@@ -8,6 +8,7 @@ typedef struct {
     Outcome out;
     uint64_t fuel;
     Function **table;
+    ToolIO *tool;
 } VM;
 
 static void poll_frame(Machine *, uint64_t *, uint64_t *);
@@ -70,7 +71,9 @@ static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args
         case K_JUMP: pc = x.imm; break;
         case K_CALL: {
             Function *callee = vm->table[*a];
-            if (callee->decl->flags & F_ASYNC) *d = create(vm,callee,v+x.b);
+            if (vm->tool && vm->tool->services[callee->id])
+                *d = vm->tool->invoke(vm->tool->data,vm->tool->services[callee->id],v+x.b+1);
+            else if (callee->decl->flags & F_ASYNC) *d = create(vm,callee,v+x.b);
             else execute(vm,callee,d,v+x.b,NULL);
             break;
         }
@@ -109,6 +112,10 @@ static void run_vm(VM *vm, Function *fn, const uint64_t *in) {
 }
 
 Outcome evaluate(Context *c, Node *function, const uint64_t *args, uint64_t fuel) {
+    return evaluate_tool(c,function,args,fuel,NULL);
+}
+
+Outcome evaluate_tool(Context *c, Node *function, const uint64_t *args, uint64_t fuel, ToolIO *tool) {
     Function *fn = function->codegen;
     if (!c || !fn || fn->result != 1) return (Outcome){.trap=-1};
     unsigned count = 0;
@@ -124,6 +131,7 @@ Outcome evaluate(Context *c, Node *function, const uint64_t *args, uint64_t fuel
         free(vm); free(in);
         return (Outcome){.trap=-1};
     }
+    vm->tool = tool;
     vm->table = fn->table;
     vm->fuel = fuel;
     if (count) memcpy(in+1, args, count*8);

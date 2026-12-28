@@ -25,7 +25,7 @@ Run `sh bootstrap/stage0.sh` or `make` at the repository root. The build compile
 | `client NAME COMMAND [ARGS...]` | Send one request to a named session |
 | `live FILE [--native]` | Start a versioned line-oriented session |
 | `test [FILE]` | Run the acceptance manifest or execute one file's main |
-| `fmt FILE` | Reindent lines using tokenized braces, preserving comments. Writes to stdout |
+| `fmt FILE` | Run the [C100 formatter](../tools/format.c100) with tokenized braces. Writes to stdout |
 | `doc FILE` | Generate Markdown function signatures and effects on stdout |
 | `status [FILE]` | Report target and ABI information or the current source index |
 | `search TEXT`, `describe ID`, `examples ID`, `capabilities` | [Discover installed public APIs](../docs/discovery.md) with optional `--target TRIPLE` and `--json` |
@@ -38,6 +38,10 @@ The toolchain resolves `std.*` separately in `../std` relative to the stage-zero
 Use `--host bootstrap/host.c` with build only for the [trusted self-hosting profile](../docs/ffi.md). Use `--shared` to produce a native live image with the private slot ABI. The two options are exclusive. Standalone executable builds require a root `main`.
 
 Successful commands exit 0. Source errors exit 1. Invalid invocations, file and tool errors exit 2. Run propagates the low byte of the program result. A [trap](../runtime/README.md) exits 101 with a code on stderr. Evaluation prints the full scalar and exits 0. Fuzz and replay have [additional outcomes](../docs/verification.md).
+
+## Formatting
+
+The compiler runs the installed C100 formatter in its interpreter. The user file is input data. The [adapter](format.c) supplies source bytes, lexer brace positions and a private output buffer. Braces in comments never affect indentation. Each level uses four spaces. Output uses LF, trims line-end whitespace and goes to stdout only after success. The tool limits indentation to 512 levels, generated output to 64 MiB and execution to four billion VM instructions. It requires no Clang or Python and never writes the input file. The Python implementation remains an independent regression oracle.
 
 ## Pipeline
 

@@ -20,3 +20,31 @@ jobs:
           nm --version
       - name: Check, sanitize, bootstrap and package
         run: make ci
+
+  source-bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Bootstrap and exercise the tools without Make or Python on PATH
+        run: |
+          set -eu
+          tools=$(mktemp -d)
+          for name in sh cc as ld mkdir mv rm rmdir cmp; do
+            ln -s "$(command -v "$name")" "$tools/$name"
+          done
+          export C100_CLANG="$(command -v clang)"
+          export PATH="$tools"
+          sh bootstrap/stage0.sh
+          build/c100 bootstrap
+          cmp build/stage2 build/stage3
+          build/stage3 check compiler/build.c100 --json
+          build/stage3 check tools/format.c100 --json
+          build/c100 fmt tools/format.c100 > build/formatted.c100
+          cmp tools/format.c100 build/formatted.c100
+          build/c100 test examples/midpoint.c100
+          build/c100 status examples/midpoint.c100 > build/status.json
+          build/c100 build examples/modules.c100 -o build/modules
+          build/modules

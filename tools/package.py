@@ -50,6 +50,8 @@ def main():
             ["build/c100", "build", "examples/packet.c100", "--freestanding",
              "--opt", "2", "-o", "build/packet.o"],
             ["build/c100", "doc", "examples/ownership.c100"],
+            ["build/c100", "fmt", "tools/format.c100"],
+            ["build/c100", "test", "examples/midpoint.c100"],
             ["build/c100", "schedule", "examples/async.c100", "answer"],
             ["build/c100", "build", "examples/stream.c100", "--async", "packet",
              "--input-hex", "00", "-o", "build/stream"],

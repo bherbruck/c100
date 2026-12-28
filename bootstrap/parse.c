@@ -155,6 +155,16 @@ static Token *lex(Context *ctx, Source *src) {
     }
 }
 
+unsigned char *brace_tokens(Context *ctx, Source *src) {
+    Token *head = lex(ctx,src);
+    if (!head) return NULL;
+    unsigned char *map = arena_alloc(ctx,src->length);
+    for (Token *t=head; t->kind!=END; t=t->next)
+        if (t->kind==OP && (*t->text=='{' || *t->text=='}'))
+            map[t->span.start] = (unsigned char)*t->text;
+    return map;
+}
+
 void dump_tokens(Context *ctx, Source *src, FILE *out) {
     for (Token *t = lex(ctx, src); t && t->kind != END; t = t->next)
         fprintf(out, "%zu %zu\n", t->span.start, t->span.end);

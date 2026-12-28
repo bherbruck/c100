@@ -31,6 +31,8 @@ with tempfile.TemporaryDirectory(prefix="c100 bootstrap ") as tmp:
     env.pop("CC", None)
     for folder in ("bootstrap", "runtime", "std"):
         shutil.copytree(ROOT / folder, root / folder)
+    (root / "tools").mkdir()
+    shutil.copyfile(ROOT / "tools/format.c100", root / "tools/format.c100")
     for name in ("midpoint", "async"):
         shutil.copyfile(ROOT / f"examples/{name}.c100", root / f"{name}.c100")
     (root / "bootstrap/host.c").write_text("#error host bridge must be excluded\n")
@@ -42,6 +44,10 @@ with tempfile.TemporaryDirectory(prefix="c100 bootstrap ") as tmp:
     before = snapshot(build)
     assert all(data for _, data in before.values())
     run(root, env, "build/c100", "check", "midpoint.c100")
+    run(root, env, "build/c100", "test", "midpoint.c100")
+    run(root, env, "build/c100", "status", "midpoint.c100")
+    formatted = run(root, env, "build/c100", "fmt", "tools/format.c100")
+    assert formatted.stdout == (root / "tools/format.c100").read_text()
     result = run(root, env, "build/c100", "eval", "midpoint.c100", "midpoint", "40", "44")
     assert result.stdout.strip() == "42"
     run(root, env, "build/c100", "run", "async.c100", "--async", "answer", status=42)

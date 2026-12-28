@@ -123,6 +123,10 @@ def main():
         same("LLVM IR", translations[0][1], ir)
     same("stage 2/3 executable", STAGES[2].read_bytes(), STAGES[3].read_bytes())
     print("Token boundaries, generated C, LLVM IR and stage 2/3 binaries match")
+    for cc in STAGES[1:]:
+        for tool in ("tools/format.c100", "compiler/build.c100"):
+            run(cc, "check", tool, "--json")
+    print("Self-hosted stages accepted the formatter and build coordinator")
     for cc in STAGES[2:]:
         profile_tests(cc)
         result = run(sys.executable, "tools/test.py", "--compiler", cc)
