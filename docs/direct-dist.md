@@ -391,7 +391,7 @@ bin/c100-ir --project-locked --async read --input-hex 2a --print-result \
     < build/reader.c100 3< build 4< . 5< build/reader.lock > build/reader.ll
 ```
 
-## Build a scalar C library
+## Build a C library
 
 From a writable directory in the extracted installation, run
 
@@ -410,14 +410,35 @@ stores 42. A checked failure returns its trap status and preserves the
 previous output value.
 
 By default the standalone command exports all public functions of the
-**entry module** using Linux x86-64 ABI 1. Public functions in imported modules
-can be called by C100 code but remain private to the library. Inputs and
-results may use the integer types, `bool`, `f32` and `f64`. A `void`
-result omits the output pointer. Provide valid C objects and at least
+**entry module** on Linux x86-64. Public functions in imported modules
+can be called by C100 code but remain private to the library. Scalar
+signatures use ABI 1 for the integer types, `bool`, `f32` and `f64`. ABI 2
+adds [by-value records](seed-exports.md#direct-llvm-exports) declared
+publicly in the entry module with up to 64 scalar fields. A `void`
+result omits the output pointer.
+
+For example, build a library that takes and returns a record.
+
+```sh
+printf '%s\n' 'module ranges; pub struct Pair { i32 lo; i32 hi; }; pub Pair shift(Pair p,i32 n){p.lo=p.lo+n;p.hi=p.hi+n;return p;}' > build/ranges.c100
+bin/c100 build build/ranges.c100 --c-api --opt 2 -o build/ranges
+```
+
+Include the generated `c100.h` in a C11 caller. The header checks record
+layout and field types at compile time. The following call stores 3 and
+5 in `p.field_lo` and `p.field_hi` on success. If either addition
+overflows, the caller retains the original pair.
+
+```c
+c100_record_Pair p = {1, 3};
+int status = c100_ranges_shift(p, 2, &p);
+```
+
+Provide valid C objects and at least
 8 MiB of available thread stack. Depth and execution fuel limits still
 apply. The full graph must fit the export profile. Allocation, arenas,
-parallel maps, async tasks, C imports, unused templates and aggregate
-interfaces are excluded. The command rejects `--require-cert` and
+parallel maps, async tasks, C imports, unused templates and view or
+other aggregate signatures are excluded. The command rejects `--require-cert` and
 `--print-result`. Optional callback support still needs the separate
 callback headers and runtime.
 

@@ -678,13 +678,13 @@ i32 exportPlan() {
     i32 pos = 0;
     while (io_read(pos) > 0) {
         if (triple(pos,pos+3) == 101120116) {
-            // extern int c100abi1_
+            // extern int c100abi1_ or extern int c100abi2_
             if (count >= 64 || triple(pos+3,pos+20) != 101114110 ||
                 triple(pos+6,pos+20) != 32105110 ||
                 triple(pos+9,pos+20) != 116032099 ||
                 triple(pos+12,pos+20) != 49048048 ||
                 triple(pos+15,pos+20) != 97098105 ||
-                triple(pos+18,pos+20) != 49095000) { return 2; }
+                (triple(pos+18,pos+20) != 49095000 && triple(pos+18,pos+20) != 50095000)) { return 2; }
             i32 start = pos+11;
             pos = pos+20;
             while (io_read(pos) != 40) {

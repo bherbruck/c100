@@ -1,4 +1,4 @@
-"""Differential tests of the standalone System V C import boundary."""
+"""Differential tests of the standalone System V C boundary."""
 import argparse
 import json
 import os
@@ -430,6 +430,167 @@ def mismatches(work, stream, zero):
     assert b"c100_import_negate" in err, err
 
 
+def export_cases():
+    # Each small record must fit entirely in the available integer and
+    # SSE registers. A spill must leave both classes available afterwards.
+    source = ["""module outbound;
+pub struct One { i32 value; };
+pub struct Pair { i64 x; i64 y; };
+pub struct Mixed { f64 x; i32 y; };
+pub struct Reverse { i32 x; f64 y; };
+pub struct F32s { f32 x; f32 y; };
+pub struct F64s { f64 x; f64 y; };
+pub struct Three { f32 x; f32 y; f32 z; };
+pub struct Bits { u8 tag; f32 real; };
+pub struct Odd { u16 start; u8 mid; u16 end; };
+pub struct Big { bool valid; f64 real; u8 marker; i16 value; };
+pub Big bump(Big b,i16 delta,bool accept) #ensures(accept) {
+    b.value=b.value+delta;
+    return b;
+}
+pub Three select(Big b, Three t, Reverse r, One n){
+    #check(b.valid && n.value==42 && r.x==-17 && r.y==2.5);
+    return t;
+}
+pub Odd same(Odd a){return a;}
+pub Bits bits(Bits a){return a;}
+pub i32 read(One a){return a.value;}
+pub void check(One a){#check(a.value==42);}
+pub One make(i32 n){return One{value:n};}
+pub i32 scalar(i32 n){return n;}
+"""]
+    caller = [r"""
+#include "c100.h"
+#include <assert.h>
+#include <string.h>
+typedef c100_record_Big Big;
+
+static void rollback(void) {
+    const uint64_t payload=UINT64_C(0x7ff8000000001234);
+    Big a={true,0.0,233,40};
+    memcpy(&a.field_real,&payload,8);
+    Big b;
+    unsigned char saved[sizeof b];
+    memset(&b,0xa5,sizeof b);
+    memcpy(saved,&b,sizeof b);
+    assert(c100_outbound_bump(a,2,false,&b)==5);
+    assert(memcmp(&b,saved,sizeof b)==0);
+    assert(c100_outbound_bump(a,INT16_MAX,true,&b)==1);
+    assert(memcmp(&b,saved,sizeof b)==0);
+    assert(c100_outbound_bump(a,INT16_MAX,true,NULL)==-1);
+    assert(c100_outbound_bump(a,INT16_MAX,true,(Big *)((unsigned char *)&b+1))==-1);
+    assert(c100_outbound_bump(a,INT16_MAX,true,(Big *)(UINTPTR_MAX-sizeof b+1))==-1);
+    assert(memcmp(&b,saved,sizeof b)==0);
+    assert(c100_outbound_bump(a,2,true,&b)==0);
+    assert(b.field_valid && b.field_marker==233 && b.field_value==42 && a.field_value==40);
+    assert(memcmp(&b.field_real,&payload,8)==0);
+    const unsigned char *bytes=(const unsigned char *)&b;
+    for(unsigned i=1;i<8;i++) assert(bytes[i]==0xa5);
+    assert(bytes[17]==0xa5 && bytes[20]==0xa5 && bytes[23]==0xa5);
+    assert(c100_outbound_bump(b,-2,true,&b)==0 && b.field_value==40);
+}
+
+int main(void) {
+    rollback();
+    c100_record_One one={0};
+    int32_t n=0;
+    assert(c100_outbound_check(one)==3);
+    assert(!c100_outbound_make(42,&one));
+    assert(!c100_outbound_check(one));
+    assert(!c100_outbound_read(one,&n) && n==42);
+    assert(!c100_outbound_scalar(17,&n) && n==17);
+    c100_record_Three three={3.25f,-0.0f,0.0f}, copy={0};
+    uint32_t payload=UINT32_C(0xffc01234);
+    memcpy(&three.field_z,&payload,4);
+    assert(!c100_outbound_select((Big){true,0,0,0},three,
+                                 (c100_record_Reverse){-17,2.5},one,&copy));
+    assert(!memcmp(&three,&copy,sizeof three));
+    c100_record_Odd odd[3]={{0,0,0},{0,0,0},{0,0,0}};
+    _Static_assert(sizeof(odd[0])==6 && _Alignof(c100_record_Odd)==2,"non-power-of-two");
+    assert(!c100_outbound_same((c100_record_Odd){1,2,3},odd+1));
+    assert(odd[1].field_start==1 && odd[1].field_mid==2 && odd[1].field_end==3);
+    c100_record_Bits bits={249,-0.0f};
+    uint32_t word=0;
+    assert(!c100_outbound_bits(bits,&bits));
+    memcpy(&word,&bits.field_real,4);
+    assert(bits.field_tag==249 && word==UINT32_C(0x80000000));
+"""]
+    for i, (gp, fp, record) in enumerate((
+        (4, 0, "Pair"), (5, 0, "Pair"), (7, 0, "F32s"),
+        (0, 6, "F64s"), (0, 7, "F64s"), (0, 9, "Pair"),
+        (5, 7, "Mixed"), (6, 7, "Mixed"), (5, 8, "Mixed"), (5, 8, "Reverse"),
+    )):
+        args, values, checks = [], [], []
+        for count, ty, prefix in ((gp, "i64", "n"), (fp, "f64", "d")):
+            for index in range(count):
+                param = f"{prefix}{index}"
+                value = f"{index+1}" if ty == "i64" else f"{index+1}.5"
+                args.append(ty+" "+param)
+                values.append(value)
+                checks.append(f"{param}=={value}")
+        a = "-27" if record in ("Pair", "Reverse") else "-2.25"
+        b = "19" if record in ("Pair", "Mixed") else "4.5"
+        args.extend([record+" r", "i16 last", "f64 end"])
+        values.extend([f"(c100_record_{record}){{{a},{b}}}", "-19", "17.5"])
+        checks.extend(["last==-19", "end==17.5"])
+        source.append(f"pub {record} probe{i}({','.join(args)}){{#check({' && '.join(checks)});return r;}}")
+        caller.append(f"    c100_record_{record} r{i};")
+        caller.append(f"    assert(!c100_outbound_probe{i}({','.join(values)},&r{i}));")
+        caller.append(f"    assert(r{i}.field_x=={a} && r{i}.field_y=={b});")
+    return "\n".join(source), "\n".join(caller+["    return 0;", "}", ""])
+
+
+def installed_exports(work, cli, stream, zero):
+    work.mkdir()
+    source, caller = export_cases()
+    root, host = work/"outbound.c100", work/"client.c"
+    root.write_text(source)
+    host.write_text(caller)
+    oracle = work/"reference"
+    clean(zero, "build", root, "--c-api", "--opt", "2", "-o", oracle)
+    header = (oracle/"c100.h").read_bytes()
+    assert header == clean(stream, "--c-api-header", data=root.read_bytes(), isolated=True)
+    # Link the same C11 client against the reference and both installed
+    # builds. Production takes no C source or object from the caller.
+    pin = work/"entry.lock"
+    clean(cli, "lock", root, "-o", pin)
+    for level in ("0", "2"):
+        dest = work/("direct "+level)
+        clean(cli, "build", root, "--c-api", "--locked", pin, "--opt", level, "-o", dest)
+        assert (dest/"c100.h").read_bytes() == header
+        assert not clean("nm", "-u", dest/"libc100.so")
+        for library in (dest, oracle):
+            client = work/"client"
+            clean(CC, *WARNINGS, "-O"+level, "-I", dest, host, library/"libc100.so", "-o", client)
+            clean(client, isolated=True)
+
+    # Record symbols and the header agree on the encoded ABI version.
+    planner = cli.parent/"c100-plan"
+    library = (dest/"libc100.so").read_bytes()
+    for version in (b"1", b"3"):
+        wrong = header.replace(b"extern int c100abi2_", b"extern int c100abi"+version+b"_", 1)
+        assert wrong != header
+        assert not run(planner, "--tokens", data=wrong+b"\0"+library, status=2)[0]
+    clean(cli, "build", root, "--c-api", "--export", "bump", "-o", work/"only")
+    chosen = (work/"only/c100.h").read_bytes()
+    assert chosen == clean(stream, "--c-api-header", "bump", data=root.read_bytes(), isolated=True)
+    assert b"c100_record_Big" in chosen and b"c100_record_Pair" not in chosen
+    for field in ("u8[4] member;", "One member;", "Option<i32> member;"):
+        root.write_text("module bad; pub struct One{i32 n;};pub struct Bad{"+field+"};pub Bad id(Bad r){return r;}")
+        rejected(stream, root.read_bytes(), "E0400", ("--c-api","--c-api-header"))
+        run(cli, "build", root, "--c-api", "-o", work/"missing", status=1)
+        assert not (work/"missing").exists()
+    # Each by-value argument needs a private copy. Keeping these
+    # buffers in the entry block makes LLVM diagnose oversized frames
+    # before linking, even without any optimization passes.
+    fields = "".join(f"u64 x{i};" for i in range(64))
+    params = ",".join(f"R a{i}" for i in range(19))
+    root.write_text(f"module large;pub struct R{{{fields}}};pub i32 f({params}){{return 42;}}")
+    _, error = run(cli, "build", root, "--c-api", "--opt", "0", "-o", work/"missing", status=2)
+    assert b"stack frame" in error and b"8192" in error and not (work/"missing").exists(), error[:300]
+    print("Installed System V record exports, register classes, padding and rollback passed")
+
+
 def installed(work, cli, zero):
     work.mkdir()
     src, dep, pin = work/"app.c100", work/"lib dir", work/"deps.lock"
@@ -514,6 +675,7 @@ def main():
         work = Path(folder)
         if args.cli:
             installed(work/"cli", args.cli.resolve(strict=True), zero)
+            installed_exports(work/"exports", args.cli.resolve(strict=True), stream, zero)
         negatives(work, stream, zero)
         mismatches(work, stream, zero)
         positives(work, stream, zero)

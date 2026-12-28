@@ -22365,14 +22365,13 @@ void apiSymbol(bool array) {
 void encodeApi(i32 s, bool register) {
     i32 resultType = io_get(SYMBOL,s);
     bool extended = recordType(resultType);
-    if (irApi() && extended) { reject(700,s); }
     i32 allowed = 0;
     if (resultType != VOID && !cValue(resultType)) { reject(400,s); }
     i32 i = 0;
     i32 p = firstType(s);
     while (i < io_get(ARITY,s)) {
         i32 k = namedType(p);
-        if (irApi() && (recordType(k) || sliceType(k))) { reject(700,p); }
+        if (irApi() && sliceType(k)) { reject(700,p); }
         if (sliceType(k)) {
             if (mutableSlice(k)) { allowed = EXTERNAL; }
             extended = true;
@@ -22774,7 +22773,7 @@ void cApi() {
     while (i < reg(C_RECORDS)) { apiRecord(reg(C_FIRST+i)); i = i+1; }
     channel = apiChannel(257);
     i = 0;
-    while (i < reg(C_RECORDS)) {
+    while (!irApi() && i < reg(C_RECORDS)) {
         recordTransfer(reg(C_FIRST+i),true);
         recordTransfer(reg(C_FIRST+i),false);
         i = i+1;
@@ -23124,7 +23123,7 @@ void irImportType(i32 ty) {
 // otherwise an SSE register. An argument which does not entirely fit in
 // registers goes to memory and consumes no registers. Never interpret
 // the padding of an incoming record as a C100 field.
-struct ForeignLayout { i32 size; i32 slots; bool lowInt; bool highInt; };
+struct ForeignLayout { i32 size; i32 align; i32 slots; bool lowInt; bool highInt; };
 
 i32 foreignSize(i32 k) {
     if (k == BOOL) { return 1; }
@@ -23151,7 +23150,22 @@ ForeignLayout foreignLayout(i32 k) {
         field = io_get(LINK,field);
     }
     bytes = (bytes+align-1)/align*align;
-    return ForeignLayout{size:bytes,slots:(bytes+7)/8,lowInt:lo,highInt:hi};
+    return ForeignLayout{size:bytes,align:align,slots:(bytes+7)/8,lowInt:lo,highInt:hi};
+}
+
+// SysV passes the entire record in memory if either register class
+// cannot fit. A stacked argument leaves both classes available to
+// later parameters. The return value is the number of GPRs or -1.
+i32 foreignRegisters(ForeignLayout shape, i32 ints, i32 sse) {
+    i32 gp = 0;
+    if (shape.lowInt) { gp = 1; }
+    if (shape.highInt) { gp = gp+1; }
+    if (shape.slots > 2 || ints+gp > 6 || sse+shape.slots-gp > 8) { return -1; }
+    return gp;
+}
+
+void irForeignStack(ForeignLayout shape) {
+    /* ptr byval([ */ irText2(7837349454970403440,11688); irNum(shape.slots); /*  x i64]) align 8 */ irText2(2329334777052150816,247419861890657);
 }
 
 void irForeignLane(ForeignLayout shape, i32 laneIndex) {
@@ -23271,11 +23285,9 @@ void irImportSignature(i32 s, i32 ty, i32 count, bool callSite) {
         i32 k = bindingType(name);
         if (recordType(k)) {
             ForeignLayout shape = foreignLayout(k);
-            i32 gp = 0;
-            if (shape.lowInt) { gp = 1; }
-            if (shape.highInt) { gp = gp+1; }
-            if (shape.slots > 2 || ints+gp > 6 || sse+shape.slots-gp > 8) {
-                /* ptr byval([ */ irText2(7837349454970403440,11688); irNum(shape.slots); /*  x i64]) align 8 */ irText2(2329334777052150816,247419861890657);
+            i32 gp = foreignRegisters(shape,ints,sse);
+            if (gp < 0) {
+                irForeignStack(shape);
                 if (callSite) { irByte(32); irRef(io_get(NATIVE_NAMES,name-1)); }
             } else {
                 ints = ints+gp;
@@ -23913,29 +23925,121 @@ void irApiType(i32 ty) {
     if (ty == I8 || ty == I16) { /*  signext */ irText(65833460257421728); }
 }
 
-// ABI 1 exposes scalar parameters in the platform calling convention.
+// An export always returns a status. Its final result pointer is an
+// ordinary parameter, even for a large record. There is no hidden sret.
+void irApiSignature(i32 s, i32 count) {
+    i32 ints = 0;
+    i32 sse = 0;
+    i32 p = firstType(s);
+    i32 i = 0;
+    while (i < count) {
+        if (i != 0) { /* ,  */ irChars(44032000); }
+        i32 k = namedType(p);
+        if (recordType(k)) {
+            ForeignLayout shape = foreignLayout(k);
+            i32 gp = foreignRegisters(shape,ints,sse);
+            // The parameter type tokens are idle after body lowering.
+            // Zero marks a register argument, otherwise record its byval pointer.
+            if (gp < 0) {
+                i32 address = irFresh();
+                irForeignStack(shape); irByte(32); irRef(address);
+                set(NATIVE_NAMES,p,address);
+            } else {
+                set(NATIVE_NAMES,p,0);
+                ints = ints+gp;
+                sse = sse+shape.slots-gp;
+                i32 lane = 0;
+                while (lane < shape.slots) {
+                    if (lane != 0) { /* ,  */ irChars(44032000); }
+                    irForeignLane(shape,lane);
+                    /*  %lane */ irText(3500066673312); irNum(i); irByte(95); irNum(lane);
+                    lane = lane+1;
+                }
+            }
+        } else {
+            if (floatType(k)) {
+                if (sse < 8) { sse = sse+1; }
+            } else {
+                if (ints < 6) { ints = ints+1; }
+            }
+            irApiType(k); /*  %a */ irChars(32037097); irNum(i);
+        }
+        p = nextType(p);
+        i = i+1;
+    }
+}
+
+// Keep every record buffer in entry, so LLVM's stack-size diagnostic
+// sees the complete frame even without optimization. Only storage is
+// reserved here. Argument decoding follows output range validation.
+void irApiStorage(i32 s, i32 count) {
+    i32 p = firstType(s);
+    while (count > 0) {
+        i32 k = namedType(p);
+        if (recordType(k)) {
+            if (io_get(NATIVE_NAMES,p) == 0) {
+                i32 laneSlot = irFresh();
+                irDef(laneSlot); /* alloca i64, i64  */ irText2(3950363920350000737,142538910996020); irNum(foreignLayout(k).slots); irByte(10);
+                // Negative marks private storage for register lanes.
+                set(NATIVE_NAMES,p,-laneSlot);
+            }
+            set(NATIVE_NAMES,typeEnd(p)+1,irBuffer(k));
+        }
+        p = nextType(p);
+        count = count-1;
+    }
+}
+
+// Reconstitute register lanes without floating arithmetic. The public
+// padding and inactive register bits never enter the private cells.
+void irApiArgument(i32 p, i32 k, i32 i) {
+    i32 native = io_get(NATIVE_NAMES,p);
+    if (native < 0) {
+        ForeignLayout shape = foreignLayout(k);
+        native = -native;
+        i32 lane = 0;
+        while (lane < shape.slots) {
+            i32 addr = irOffset(native,lane);
+            /* store  */ irText(1126864517747); irForeignLane(shape,lane);
+            /*  %lane */ irText(3500066673312); irNum(i); irByte(95); irNum(lane);
+            /* , ptr  */ irText(1130358378540); irRef(addr); irByte(10);
+            lane = lane+1;
+        }
+    }
+    i32 local = io_get(NATIVE_NAMES,typeEnd(p)+1);
+    irForeignFields(k,local,native,true);
+    set(NATIVE_NAMES,p,local);
+}
+
+// ABI 1 uses scalar parameters only. ABI 2 adds by-value records.
 // Internally strict floating numbers travel as their exact bit patterns.
 void irApiWrapper(i32 s) {
     i32 ty = io_get(SYMBOL,s);
     i32 count = io_get(ARITY,s);
     /* define i32 @ */ irText2(3734191278615278308,1052722); apiSymbol(false); irByte(40);
-    i32 p = firstType(s);
-    i32 i = 0;
-    while (i < count) {
-        if (i != 0) { /* ,  */ irChars(44032000); }
-        irApiType(namedType(p)); /*  %a */ irChars(32037097); irNum(i);
-        p = nextType(p);
-        i = i+1;
-    }
+    irApiSignature(s,count);
     if (ty != VOID) {
         if (count != 0) { /* ,  */ irChars(44032000); }
         /* ptr %result */ irText2(8495925876789918320,14956);
     }
     /* ) "warn-stack-size"="8192" {\nentry:\n */ irText4(8312443790680428585,7346962650707325172,2325205181732003490,753763149686588795);
+    irApiStorage(s,count);
+    i32 resultSlot = 0;
+    i32 actual = ty;
+    if (recordType(ty)) {
+        resultSlot = irBuffer(ty);
+        actual = VOID;
+    }
     if (ty != VOID) {
         i32 width = apiWidth(ty);
+        i32 align = width;
+        if (recordType(ty)) {
+            ForeignLayout shape = foreignLayout(ty);
+            width = shape.size;
+            align = shape.align;
+        }
         /* %addr = ptrtoint ptr %result to i64\n */ irText4(8088734341919223973,8088978912144341364,7848594577008638324,750090449065939060);
-        /* %low = and i64 %addr,  */ irText3(7981084331927664165,7260529390580813924,67844452); irNum(width-1); irByte(10);
+        /* %low = and i64 %addr,  */ irText3(7981084331927664165,7260529390580813924,67844452); irNum(align-1); irByte(10);
         /* %aligned = icmp eq i64 %low, 0\n */ irText4(2362586014695501989,8199510686829269053,8637817404376593568,21762092);
         /* %nonnull = icmp ne i64 %addr, 0\n */ irText4(2367120643056203557,7339886107954925629,7262482289656706208,2785547890);
         /* %fits = icmp ule i64 %addr, - */ irText4(7584331183955800869,7584509717517186787,3235153699100170806,5792); irNum(width+1); irByte(10);
@@ -23948,10 +24052,11 @@ void irApiWrapper(i32 s) {
     //|%fuel = getelementptr i32, ptr %api, i64 1
     //|store i32 10000000, ptr %fuel
     irBlob(7178046803394191653,746909759800797793,750254377636250336,7036468678874195493,16515195580027201904,760392995830818277,0,0,0,0,0,0);
-    p = firstType(s);
-    i = 0;
+    i32 p = firstType(s);
+    i32 i = 0;
     while (i < count) {
         i32 k = namedType(p);
+        if (recordType(k)) { irApiArgument(p,k,i); }
         if (floatType(k)) {
             /* %bits */ irText(31115079973); irNum(i); /*  = bitcast  */ irText2(8341668880569605792,4212); irApiType(k);
             /*  %a */ irChars(32037097); irNum(i); /*  to  */ irText(68942368); irType(k); irByte(10);
@@ -23959,15 +24064,19 @@ void irApiWrapper(i32 s) {
         p = nextType(p);
         i = i+1;
     }
-    if (ty != VOID) { /* %answer =  */ irText2(4414032514645733541,32); }
-    /* call  */ irText(8818208995); irType(ty); irByte(32); irFunction(s); /* (i32 0, ptr %api */ irText2(8088660102766982312,465669290735988);
+    if (actual != VOID) { /* %answer =  */ irText2(4414032514645733541,32); }
+    /* call  */ irText(8818208995); irType(actual); irByte(32); irFunction(s); /* (i32 0, ptr %api */ irText2(8088660102766982312,465669290735988);
+    if (resultSlot != 0) { /* , ptr  */ irText(1130358378540); irRef(resultSlot); }
     p = firstType(s);
     i = 0;
     while (i < count) {
         i32 k = namedType(p);
         /* ,  */ irChars(44032000); irType(k);
-        if (floatType(k)) { /*  %bits */ irText(3982730236576); } else { /*  %a */ irChars(32037097); }
-        irNum(i);
+        if (recordType(k)) { irByte(32); irRef(io_get(NATIVE_NAMES,p)); }
+        else {
+            if (floatType(k)) { /*  %bits */ irText(3982730236576); } else { /*  %a */ irChars(32037097); }
+            irNum(i);
+        }
         p = nextType(p);
         i = i+1;
     }
@@ -23975,7 +24084,14 @@ void irApiWrapper(i32 s) {
     if (ty != VOID) {
         /* %success = icmp eq i32 %status, 0\n */ irText4(2371091526324156837,8199510686829269053,7055395871630619808,45638416661236);
         /* br i1 %success, label %commit, label %done\ncommit:\n */ irText6(8495641587687635298,7050527497078272483,7916130889834902242,7839512471903353449,8054172464159724192,359411644141);
-        /* store  */ irText(1126864517747); irType(ty); /*  %answer, ptr %result\nbr label %done\ndone:\n */ irText5(3235158754967704224,8343983917100775456,7050529897476601461,7340233121844638434,46000674435594);
+        if (recordType(ty)) {
+            i32 addr = irFresh();
+            irDef(addr); /* getelementptr i8, ptr %result, i64 0\n */ irText5(7983676176075666151,2330862714372307060,8495925876789918320,3477009494428039788,10);
+            irForeignFields(ty,resultSlot,addr,false);
+            /* br label %done\ndone:\n */ irText3(2367089200400447842,7989262964594831909,171365);
+        } else {
+            /* store  */ irText(1126864517747); irType(ty); /*  %answer, ptr %result\nbr label %done\ndone:\n */ irText5(3235158754967704224,8343983917100775456,7050529897476601461,7340233121844638434,46000674435594);
+        }
     }
     /* ret i32 %status\n}\n */ irText2(2684367060839772914,790992648043788915);
 }
