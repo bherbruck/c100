@@ -1116,7 +1116,14 @@ compiler limits unresolved alias chains to 128, combined block and
 expression recursion to 128 and parameters to 64. The 1,024 temporary
 slots per function charge one slot per expression temporary plus one for
 each scalar cell in a copied record or array. A slice temporary costs two
-slots. The compiler reports the first error using byte offsets. Integer overloads, inferred function signatures, rich diagnostics
+slots. A direct synchronous call to a named function with integer
+or Boolean parameters and result can retire the argument slots once the
+call finishes. All arguments must be nonnegative integer literals,
+Boolean literals or integer or Boolean names. The C emitter reserves the
+result outside a nested block and declares the argument copies inside it.
+All copies must fit alongside the result and any earlier live temporaries.
+Other calls retain the conservative per-function charges. The compiler
+reports the first error using byte offsets. Integer overloads, inferred function signatures, rich diagnostics
 and library-only builds are outside this profile.
 
 ### Token and type storage

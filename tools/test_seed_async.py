@@ -6,6 +6,8 @@ import shutil
 import subprocess
 import tempfile
 
+from test_async import SCOPED_CASES
+from test_async_helpers import peak_call, retry_checks, retry_program
 from test_async_sema import CASES
 from test_async_metadata import PROOF_CASES, PROOF_REFUSALS
 from test_seed_borrowed import BUILD, NO_TOOLS, ROOT, STAGES, check, run
@@ -284,6 +286,25 @@ def execute(src, exe, entry, value, data=None, *, clock=None, cancellations=None
         assert got == expected, (cc, opt, src.read_text(), got, expected)
 
 
+def scoped_calls(src, exe):
+    # All seed stages must agree on emitted C and both optimized and
+    # unoptimized executables must preserve task results and trap spans.
+    src.write_text(retry_program(retry_checks()))
+    execute(src, exe, "example", 42)
+    for value, body in SCOPED_CASES:
+        src.write_text("module scoped;\n" + body)
+        execute(src, exe, "answer", value)
+    src.write_text(peak_call(1020))
+    check(src)
+    for cc in SEEDS:
+        unit, _ = run(cc, "emit-c", src, "--async", "example", env=NO_TOOLS)
+        # The first argument and subsequent return share a slot. The
+        # third argument still reaches the last allowed slot at the call.
+        assert unit.count(b"int t1022=") == 2 and b"int t1024=42;" in unit, unit[-600:]
+    src.write_text(peak_call(1021))
+    check(src, "E0200", SEEDS)
+
+
 def close_stdin():
     os.close(0)
 
@@ -454,6 +475,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed async ") as tmp:
         folder = Path(tmp)
         src, exe = folder / "tasks.c100", folder / "test binary"
+        scoped_calls(src, exe)
         proofs(src, exe)
         diagnostics(src)
         limits(src)

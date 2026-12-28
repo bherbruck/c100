@@ -18,9 +18,30 @@ def answer(text, declarations=ID):
     return declarations + "async i32 answer(){" + text + "}"
 
 
+# The first call result stays live while later argument slots are reused.
+# In the return it must also survive a suspension in the right operand.
+SCALAR_CALLS = """
+i32 diff(i32 a, i32 b){return a-b;}
+i32 choose(bool yes, i32 a, i32 b){if(yes){return a;}return b;}
+async i32 pause(i32 value){await yield_now();return value;}
+i32 checked(i32 n) #requires(n>0){return n;}
+i32 divide(i32 n){return 1/n;}
+"""
+SCOPED_CASES = [
+    (42, answer("""
+        i32 base=80;
+        #check(diff(diff(63,7),diff(15,1))==42);
+        return diff(choose(true,base,9),await pause(diff(42,4)));
+        """, SCALAR_CALLS)),
+    ("T0004", answer("return diff(checked(0),divide(0));", SCALAR_CALLS)),
+    ("T0002", answer("return diff(divide(0),checked(0));", SCALAR_CALLS)),
+]
+
+
 # A trap before await distinguishes eager creation checks from lazy body execution.
 # Racing distinguishable traps exposes queue order without host effects.
 CASES = [
+    *SCOPED_CASES,
     (42, answer("auto cold=id(41); i32 x=1; await yield_now(); return x+await cold;")),
     (42, answer("Step f=id; async fn(i32)->i32 g=f; return await g(42);",
                 "type Step=async fn(i32)->i32;" + ID)),
