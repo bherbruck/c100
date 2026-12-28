@@ -60,6 +60,23 @@ sh tools/package-ir.sh --from-installed "$C100_HOME"
 
 The separate cold bootstrap remains available for a first installation.
 
+### 0.90 to 0.91 results
+
+On Linux x86-64 with LLVM 19.1.7 and GNU ld 2.44, the
+[0.90 compiler and planner](https://github.com/bherbruck/c100/commit/9bc8d25)
+rebuilt the 0.91 checkout. All 26 installed cases passed at O2.
+The separate C99 bootstrap through hosted stage 3 produced an identical
+3,399,168-byte standalone tar. Its SHA-256 was
+`dad07b583109759b12cf168919821b501882e50c962d6021ca9f67648d52c721`.
+
+The [offline audit](../.github/installed-package-ir.sh) also rebuilt
+a clean copy of the same sources from the 0.91 installation. Both
+the self-rebuild and clean checkout used 15 single-object links each.
+The archive-only repack used nine. The audit checks the executable
+paths, argument lists and object inputs for each run. These checks
+cover the standalone package. The [production checklist](production.md)
+tracks the remaining differences from the full distribution.
+
 ## Upgrade the standalone compiler from 0.89 to 0.90
 
 For this pair of versions, only `compiler/seed.c100` and the generated
