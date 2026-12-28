@@ -1,5 +1,5 @@
 /* Guarded versioning of a counted, read-only byte reduction. Only entered
- * for a private leaf with proven packed byte accesses. Every local read in
+ * for a private or compact frame with checked packed accesses. Each read in
  * the iteration is invariant except the two explicit updates. Other cells
  * are single-definition temporaries, read only after their definition.
  * Clone the full block, including temporary writes and final loop test. */
@@ -17,8 +17,8 @@ typedef struct {
 typedef struct {
     unsigned first, branch, end, counter, total, term;
     uint64_t maximum;
-    Range limit, data[LEAF_CELLS];
-    bool local[LEAF_CELLS];
+    Range limit, data[PACKED_CELLS];
+    bool local[PACKED_CELLS];
 } Reduction;
 
 static bool offset_range(Range r) {
@@ -146,7 +146,7 @@ static unsigned upper_value(Emitter *e, const Reduction *r, const unsigned *uppe
 }
 
 static void reduction_guards(Emitter *e, const Function *f, const Reduction *r) {
-    unsigned upper[LEAF_OPS]={0};
+    unsigned upper[PACKED_OPS]={0};
     const Range *v=r->data;
     unsigned start=load(e,r->counter), stop=upper_value(e,r,upper,r->limit);
     unsigned total=load(e,r->total);
@@ -183,15 +183,15 @@ static void reduction_guards(Emitter *e, const Function *f, const Reduction *r) 
     /* A single contiguous byte term can consume whole vectors. Leave
      * at least one scalar iteration to reconstruct all temporary cells.
      * The preceding range proof covers the entire reduction. */
-    unsigned base=LEAF_CELLS;
+    unsigned base=PACKED_CELLS;
     if (r->term!=255) return;
     for (unsigned i=r->branch+1; i<r->end; ++i) {
         Ins x=f->code[i];
         if (x.op!=K_INDEX) continue;
-        if (base!=LEAF_CELLS || v[x.b].kind!=R_LOCAL || v[x.b].slot!=r->counter) return;
+        if (base!=PACKED_CELLS || v[x.b].kind!=R_LOCAL || v[x.b].slot!=r->counter) return;
         base=v[x.a].slot;
     }
-    if (base==LEAF_CELLS) return;
+    if (base==PACKED_CELLS) return;
     unsigned data=load(e,base);
     line("  br label %%chunk%u\nchunk%u:\n",r->first,r->first);
     unsigned at=load(e,r->counter), left=++e->id, tail=++e->id;
@@ -214,20 +214,20 @@ static void reduction_guards(Emitter *e, const Function *f, const Reduction *r) 
 }
 
 static unsigned version_reduction(Emitter *e, const Leaf *leaf, const Function *f, unsigned first) {
-    if (!leaf->leader[first]) return LEAF_OPS;
+    if (!leaf->leader[first]) return PACKED_OPS;
     unsigned end=first;
     while (end<f->count && f->code[end].op!=K_JUMP) ++end;
-    if (end>=f->count || f->code[end].imm!=first) return LEAF_OPS;
+    if (end>=f->count || f->code[end].imm!=first) return PACKED_OPS;
     Reduction r;
-    if (!reduction_plan(&r,leaf,f,first,end)) return LEAF_OPS;
+    if (!reduction_plan(&r,leaf,f,first,end)) return PACKED_OPS;
     reduction_guards(e,f,&r);
     /* Only the clone can use the proven ranges. All incoming edges to
      * the original body keep the ordinary checks, even interior jumps. */
-    line("  br label %%i%u\n",first+LEAF_OPS);
+    line("  br label %%i%u\n",first+PACKED_OPS);
     for (unsigned pc=first; pc<=end; ++pc) {
         Ins x=f->code[pc];
-        line("i%u:\n",pc+LEAF_OPS);
-        if (pc==end) x.imm+=LEAF_OPS;
+        line("i%u:\n",pc+PACKED_OPS);
+        if (pc==end) x.imm+=PACKED_OPS;
         if (x.op==K_OP && (x.imm>>16)<=MUL) {
             /* All terms, products and partial sums fit their declared
              * widths. Keep the zero-extended cell representation. */
@@ -242,10 +242,10 @@ static unsigned version_reduction(Emitter *e, const Leaf *leaf, const Function *
             line("  %%v%u = ptrtoint ptr %%v%u to i64\n",z,addr);
             store(e,x.dst,z);
         } else {
-            local_instruction(e,leaf,x,pc+LEAF_OPS);
+            local_instruction(e,leaf,x,pc+PACKED_OPS);
             continue;
         }
-        line("  br label %%i%u\n",pc+LEAF_OPS+1);
+        line("  br label %%i%u\n",pc+PACKED_OPS+1);
     }
     line("slow%u:\n",first);
     return end;

@@ -9,13 +9,16 @@ typedef struct {
     FILE *out;
     unsigned id;
     bool core, async, patch, packed;
+    const unsigned *map; /* one-based private offsets, zero stays in scratch */
     bool byte_index[PACKED_CELLS];
 } Emitter;
 #define line(...) fprintf(e->out, __VA_ARGS__)
 
 static unsigned ptr(Emitter *e, unsigned offset) {
     unsigned id = ++e->id;
-    line("  %%v%u = getelementptr i64, ptr %%frame, i64 %u\n", id, offset);
+    unsigned private=e->map ? e->map[offset] : 0;
+    line("  %%v%u = getelementptr i64, ptr %s, i64 %u\n",id,
+         private ? "%hot" : "%frame",private ? private-1 : offset);
     return id;
 }
 static unsigned load(Emitter *e, unsigned slot) {
@@ -193,6 +196,14 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
         break;
     }
     case K_COPY: case K_LOAD: case K_STORE:
+        if (e->map && x.op==K_COPY && x.imm==2) {
+            /* Packed descriptors may straddle the private/spilled boundary. */
+            a=load(e,x.a);
+            b=load(e,x.a+1);
+            store(e,x.dst,a);
+            store(e,x.dst+1,b);
+            break;
+        }
         if (x.op == K_LOAD) {
             b = load(e, x.a);
             a = ++e->id;
@@ -336,9 +347,9 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
  * a callee. Scratch reservation, zero initialization and traps stay intact. */
 enum { LEAF_CELLS=128, LEAF_OPS=512 };
 typedef struct {
-    unsigned address[LEAF_CELLS]; /* local cell + 1, zero for ordinary data */
+    unsigned address[PACKED_CELLS]; /* local cell + 1, zero for ordinary data */
     unsigned defined[LEAF_CELLS];
-    bool leader[LEAF_OPS];
+    bool leader[PACKED_OPS];
     bool recursive;
 } Leaf;
 
@@ -436,6 +447,91 @@ static bool private_frame(Leaf *leaf, const Function *f, bool optimize) {
 
 static bool private_leaf(Leaf *leaf, const Function *f) {
     return private_frame(leaf,f,false);
+}
+
+/* Only after packed_program has checked every function. A local address is
+ * a single-block token for K_LOAD/K_STORE. Byte addresses point into the
+ * staged slices. Neither can escape into a call, a copy or a return.
+ *
+ * A temporary first written and last used in one basic block may share a
+ * private cell with temporaries in OTHER blocks. All other values keep a
+ * distinct home, including locals accessed through address tokens. A call
+ * uses the original contiguous scratch ABI. Spill excess cells individually
+ * to their original offsets, never enlarge the native frame for a big loop. */
+enum { PERMANENT=PACKED_OPS+1, SCRATCH };
+static void touch(unsigned *home, unsigned at, unsigned n, unsigned block, bool write) {
+    for (unsigned i=at; i<at+n; ++i) {
+        if (!home[i] && write) home[i]=block;
+        else if (home[i]!=SCRATCH && home[i]!=block) home[i]=PERMANENT;
+    }
+}
+
+static unsigned compact_frame(Leaf *leaf, const Function *f, unsigned *map) {
+    unsigned home[PACKED_CELLS]={0};
+    unsigned used[PACKED_OPS+1]={0};
+    bool loop=false;
+    memset(leaf,0,sizeof *leaf);
+    for (unsigned pc=0; pc<f->count; ++pc) {
+        Ins x=f->code[pc];
+        if (x.op==K_BRANCH || x.op==K_JUMP) {
+            if (x.imm<=pc) loop=true;
+            leaf->leader[x.imm]=true;
+        }
+        if ((x.op==K_BRANCH || x.op==K_JUMP || x.op==K_RET) && pc+1<f->count)
+            leaf->leader[pc+1]=true;
+    }
+    if (!loop) return 0;
+    for (unsigned i=0; i<f->input; ++i)
+        home[i]=f->input<=LEAF_CELLS ? PERMANENT : SCRATCH;
+    unsigned block=1;
+    for (unsigned pc=0; pc<f->count; ++pc) {
+        if (leaf->leader[pc]) block=pc+1;
+        Ins x=f->code[pc];
+        unsigned a=0,b=0,d=0;
+        switch (x.op) {
+        case K_ADDR:
+            leaf->address[x.dst]=x.a+1;
+            continue;
+        case K_CONST: d=1; break;
+        case K_COPY: a=d=(unsigned)x.imm; break;
+        case K_VIEW: a=b=d=2; break;
+        case K_INDEX: a=2; b=d=1; break;
+        case K_OP: a=b=d=1; break;
+        case K_CAST: a=d=1; break;
+        case K_GUARD: case K_BRANCH: a=1; break;
+        case K_JUMP: continue;
+        case K_RET: a=(unsigned)x.imm; break;
+        case K_CALL:
+            a=1;
+            for (unsigned j=0; j<x.imm; ++j) home[x.b+j]=SCRATCH;
+            home[x.dst]=SCRATCH; /* packed_signature guarantees one result cell */
+            break;
+        case K_LOAD: case K_STORE: {
+            unsigned at=x.op==K_LOAD ? x.a : x.dst;
+            if (leaf->address[at])
+                touch(home,leaf->address[at]-1,(unsigned)x.imm,PERMANENT,false);
+            else touch(home,at,1,block,false);
+            if (x.op==K_LOAD) d=(unsigned)x.imm;
+            else a=(unsigned)x.imm;
+            break;
+        }
+        default: return 0;
+        }
+        touch(home,x.a,a,block,false);
+        if (b) touch(home,x.b,b,block,false);
+        touch(home,x.dst,d,block,true);
+    }
+    unsigned fixed=0, peak=0;
+    for (unsigned i=0; i<f->slots; ++i)
+        map[i]=home[i]==PERMANENT && fixed<LEAF_CELLS ? ++fixed : 0;
+    for (unsigned i=0; i<f->slots; ++i) {
+        if (!home[i] || home[i]>=PERMANENT) continue;
+        unsigned n=++used[home[i]];
+        if (fixed+n>LEAF_CELLS) continue;
+        map[i]=fixed+n;
+        if (n>peak) peak=n;
+    }
+    return fixed+peak;
 }
 
 /* Keep the first ordinary runtime frame. Nested calls never expose their
@@ -596,6 +692,24 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
         Leaf leaf;
         bool local = core && !e->async &&
             (optimize ? private_frame(&leaf,f,true) : private_leaf(&leaf,f));
+        unsigned map[PACKED_CELLS];
+        unsigned hot=packed && core && !local ? compact_frame(&leaf,f,map) : 0;
+        e->map=hot ? map : NULL;
+        if (core) {
+            bool loop=false,call=false;
+            for (unsigned i=0; i<f->count; ++i) {
+                Ins x=f->code[i];
+                loop|=(x.op==K_BRANCH || x.op==K_JUMP) && x.imm<=i;
+                call|=x.op==K_CALL;
+            }
+            line("  ; frame=%s cells=%u ops=%u loop=%u call=%u private=%u whole=%s compact=%s\n",
+                 local ? (leaf.recursive ? "recursive" : "leaf") : hot ? "compact" : "scratch",
+                 f->slots,f->count,(unsigned)loop,(unsigned)call,local ? f->slots : hot,
+                 local ? "accepted" : f->slots>LEAF_CELLS ? "cells" : f->count>LEAF_OPS ? "ops" :
+                 loop && call ? "loop-call" : !loop && !call ? "acyclic" : "unsupported",
+                 local ? "unneeded" : hot ? "accepted" : !optimize ? "disabled" :
+                 !packed ? "outside-packed-profile" : !loop ? "acyclic" : "no-candidates");
+        }
         if (e->async) coroutine(e,f);
         else {
             line("  %s = call ptr @rt_enter(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n",
@@ -610,10 +724,15 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
                 continue;
             }
             if (local) zero_local(e,f);
-            move_bytes(e,(Pointer){"%frame"},(Pointer){"%args"},(uint64_t)f->input*8);
+            if (hot) {
+                line("  %%hot = alloca [%u x i64], align 8\n",hot);
+                line("  call void @llvm.memset.inline.p0.i64(ptr %%hot, i8 0, i64 %u, i1 false)\n",hot*8);
+            }
+            Pointer dest=hot && map[0] ? (Pointer){"%hot"} : (Pointer){"%frame"};
+            move_bytes(e,dest,(Pointer){"%args"},(uint64_t)f->input*8);
             line("  br label %%i0\n");
         }
-        unsigned backedge=LEAF_OPS;
+        unsigned backedge=PACKED_OPS;
         for (unsigned i = 0; i < f->count; ++i) {
             line("i%u:\n", i);
             /* A live trap carries (slot, one-based instruction), with zero
@@ -624,15 +743,15 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
             if (shared)
                 line("  call void @rt_tick(ptr %%m, i64 %zu, i64 %zu)\n",
                      x.span.start, x.span.end);
-            if (local && packed) {
+            if ((local || hot) && packed) {
                 if (i==backedge) {
                     line("  br label %%slow%" PRIu64 "\n",x.imm);
-                    backedge=LEAF_OPS;
+                    backedge=PACKED_OPS;
                     continue;
                 }
-                if (backedge==LEAF_OPS) backedge=version_reduction(e,&leaf,f,i);
+                if (backedge==PACKED_OPS) backedge=version_reduction(e,&leaf,f,i);
             }
-            if (local) local_instruction(e,&leaf,x,i);
+            if (local || hot) local_instruction(e,&leaf,x,i);
             else instruction(e, x, i);
         }
         line("}\n");
