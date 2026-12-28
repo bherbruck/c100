@@ -2203,12 +2203,14 @@ i32 watchPlan(i32 cursor) {
     i32 action=WATCH_STATUS;
     i32 guards=0;
     i32 backend=0;
+    bool grow=false;
     while (io_read(end+1)>0) {
         i32 start=end+1;
         end=limit(start);
         if (end<0) { return 2; }
         count=count+1;
         i32 flag=keyword(start,end);
+        if (flag==EXTEND && !grow) { grow=true; continue; }
         if (flag==NATIVE_FLAG && backend==0) {
             if (io_read(end+1)!=47) { return 2; }
             end=limit(end+1);
@@ -2264,7 +2266,9 @@ i32 watchPlan(i32 cursor) {
         if (action==WATCH_CALL) { action=WATCH_FILE_CALL; }
         if (action==WATCH_STEP) { action=WATCH_FILE_STEP; }
     }
-    send(count); send(root); send(pin); send(0); send(action);
+    send(count); send(root); send(pin); send(0);
+    if (grow) { send(EXTEND); send(0); }
+    send(action);
     if (backend!=0) { send(START_NATIVE); send(backend); }
     emitRequirements(guards);
     return io_finish();

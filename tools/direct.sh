@@ -52,8 +52,8 @@ help_text() {
         'c100 replay-proof FILE NAME[@RULE] CERT [--root DIR] [--locked PIN] [--json]' \
         'c100 serve FILE --session NAME [--extend] [--watch] [--require-cert FUNCTION[@RULE] CERT]' \
         'c100 serve --project DIR --session NAME [--extend] [--watch] [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
-        'c100 watch FILE [--root DIR] [--locked PIN] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
-        'c100 watch --project DIR [--locked DIR] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
+        'c100 watch FILE [--extend] [--root DIR] [--locked PIN] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
+        'c100 watch --project DIR [--extend] [--locked DIR] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 client NAME COMMAND [ARG ...]' \
         'c100 live --project DIR [--extend] [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
         'c100 live FILE [--extend] --native /path/to/llc /path/to/ld [--require-cert NAME[@RULE] CERT]' \
@@ -400,6 +400,7 @@ EOF
             pins=$path
             prefix=$((prefix+2))
         fi
+        if [ -n "$growth" ]; then prefix=$((prefix+1)); fi
         # Resolve paths while their original argv positions are available.
         backend=
         case $options in
@@ -426,16 +427,16 @@ EOF
         case $op in
             135|136|137)
                 if [ "$pinarg" != 0 ]; then
-                    exec "$bin/c100-ir" --watch-file-locked "$entry" "$pin" "$@" \
+                    exec "$bin/c100-ir" ${growth:+"$growth"} --watch-file-locked "$entry" "$pin" "$@" \
                         < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins" 6< "$base"
                 fi
-                exec "$bin/c100-ir" --watch-file "$entry" "$@" \
+                exec "$bin/c100-ir" ${growth:+"$growth"} --watch-file "$entry" "$@" \
                     < /dev/null 3< "$root" 4< "$bin/.." 6< "$base" ;;
         esac
         if [ "$pinarg" != 0 ]; then
-            exec "$bin/c100-ir" --watch-project-locked "$@" < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins"
+            exec "$bin/c100-ir" ${growth:+"$growth"} --watch-project-locked "$@" < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins"
         fi
-        exec "$bin/c100-ir" --watch-project "$@" < /dev/null 3< "$root" 4< "$bin/.." ;;
+        exec "$bin/c100-ir" ${growth:+"$growth"} --watch-project "$@" < /dev/null 3< "$root" 4< "$bin/.." ;;
     '172 '*|'173 '*)
         directory "$3"
         root=$path

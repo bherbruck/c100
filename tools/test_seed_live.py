@@ -1059,7 +1059,7 @@ i32 main(){return tick(40);}
         assert denied.returncode == 1 and json.loads(denied.stdout)["diagnostics"][0]["code"] == "E0700"
         save(entry, app)
         for flags in (["--native", "llc", "ld"], ["--locked"], ["--watch", "--watch"],
-                      ["--root", root], ["--session", name], ["--extend"],
+                      ["--root", root], ["--session", name], ["--extend", "--extend"],
                       ["--require-cert", "tick"], [*guard, *guard]):
             bad = subprocess.run([*serve, *flags], capture_output=True, env=offline, timeout=5)
             assert bad.returncode == 2 and not bad.stdout

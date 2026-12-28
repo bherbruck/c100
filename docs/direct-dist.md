@@ -1112,16 +1112,18 @@ step state and handle assignments.
 
 To allow growth on every reload, start the session with `--extend`.
 Place it immediately after a file for `live`, or after the session name
-for `serve`. A watched server applies the same checks on automatic saves.
+for `serve`. For a foreground watch, put it before the
+action. Watches apply the same checks on automatic saves.
 
 ```sh
 bin/c100 live hot.c100 --extend
+bin/c100 watch hot.c100 --extend --call main
 bin/c100 live --project project --extend --native /usr/bin/llc /usr/bin/ld
 bin/c100 serve hot.c100 --session edit --extend --watch
 bin/c100 serve --project project --session example --extend --watch
 ```
 
-The raw compiler takes `--extend` immediately before a live or server
+The raw compiler takes `--extend` immediately before a live, watch or server
 mode, for example `bin/c100-ir --extend --live hot.c100`. A client cannot
 enable growth for subsequent saves. Use the single `extend REV`
 command to request one insertion in a fixed session.
@@ -2157,7 +2159,7 @@ and proof dependencies disable this optimization. A failed edit keeps
 the last accepted snapshot. The response reports semantic_checked and
 semantic_reused counts for the published revision.
 Add [`--native LLC LD`](#native-foreground-watches) for synchronous native
-execution. Foreground watches do not accept `--extend`.
+execution. Use [`--extend`](#insert-helpers-in-a-running-program) to allow new private helpers.
 
 ## Watch a project in the interpreter
 

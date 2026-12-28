@@ -384,10 +384,37 @@ i32 tick(i32 n){return n+cast<i32>(center(40,44));}
         quiet()
 
 
+def growth(cli, work, backend):
+    root = work / "watch growth"
+    root.mkdir()
+    src = root / "main.c100"
+    base = "module hot; i32 main(){return 0;} i32 tick(i32 n){return n+1;}"
+    more = ("module hot; i32 helper(i32 n){return n+2;} i32 main(){return 0;}"
+            " i32 tick(i32 n){return helper(n);}")
+    for tools in ([], backend):
+        for file in (True, False):
+            put(src, base)
+            with watch(cli, src if file else root, *tools, "--extend", "--step", "tick",
+                       file=file, timeout=20) as (event, quiet):
+                event(1)
+                event(1, value=1)
+                put(src, more)
+                event(2)
+                event(2, value=3)
+                put(src, base)
+                event(2, False, error="incompatible interface")
+                quiet()
+                put(src, more.replace("n+2", "n+4"))
+                event(3)
+                event(3, value=7)
+                quiet()
+
+
 def native_watches(cli, work, log):
     from test_seed_native import tool_env
     env = tool_env()
     backend = ["--native", env["C100_LLC"], env["C100_LD"]]
+    growth(cli, work, backend)
     file_evidence(cli, work / "native guarded", backend, log)
     # Carry both path words, two tool paths and the requirement without
     # reducing the raw action's 64-argument allowance.
@@ -404,7 +431,7 @@ def native_watches(cli, work, log):
     subprocess.run([cli, "prove", entry, "--certify", "midpoint", "-o", cert], check=True, timeout=10)
     guard = ["--require-cert", "midpoint", cert]
     action = ["--call", "last", *map(str, range(64))]
-    with watch(cli, entry, "--locked", pins / "main.c100.lock", *backend, *guard, *action,
+    with watch(cli, entry, "--locked", pins / "main.c100.lock", "--extend", *backend, *guard, *action,
                file=True) as (event, quiet):
         event(1, native=True)
         event(1, value=63)
@@ -500,7 +527,7 @@ def file_guards(cli, work):
     os.mkfifo(fifo)
     for args in ([*call, "64"], [pin], [fifo], [src, "--locked", pin], [src, "--locked", fifo],
                  [src, "--root", root, "--root", root], [src, "--locked", src, "--locked", src],
-                 [src, "--root"], [src, "--locked"], [src, "--extend"], [src, "--native"]):
+                 [src, "--root"], [src, "--locked"], [src, "--extend", "--extend"], [src, "--native"]):
         p = subprocess.run([cli, "watch", *args], capture_output=True, env=OFFLINE, timeout=5)
         assert p.returncode == 2 and not p.stdout, args
     for basename in ("", ".", "..", "nested/name", "/outside", "x" * 256):
@@ -647,7 +674,7 @@ def main():
         assert compare(cli, root) == compare(args.zero.resolve(), work / "oracle")
         pinned(cli, root, work / "trace" if args.trace else None)
         guarded(cli, work / "protected")
-        for bad in ([], ["--call"], ["--step", "tick", "3"], ["--native"], ["--extend"],
+        for bad in ([], ["--call"], ["--step", "tick", "3"], ["--native"], ["--extend", "--extend"],
                     ["--require-cert", "x"], ["--require-cert", "x@unknown", root],
                     ["--require-cert", "x", root, "--require-cert", "y", root],
                     ["--locked"], ["--locked", root, "--locked", root], ["-o", "program"],
