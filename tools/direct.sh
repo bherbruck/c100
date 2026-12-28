@@ -26,7 +26,7 @@ help_text() {
         'c100 search TEXT | describe ID | examples ID | capabilities [--target TRIPLE] [--json]' \
         'c100 status [--json] | index|status FILE [--bindings] [--root DIR] [--locked PIN]' \
         'c100 dist [--from DIR] (-o NEW_ARCHIVE.tar.gz | --check ARCHIVE.tar.gz)' \
-        'c100 bench FILE --replace FROM TO [--samples N] [--warmup N] --call NAME [ARG ...]' \
+        'c100 bench FILE --replace FROM TO [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
         'c100 self-rebuild --verify | -o NEW_DIR (insert --opt 2 before either option for full compiler optimization)' \
         'c100 lsp [ROOT] | lsp --project DIR [--locked PINS]' \
         'c100 test --examples' \
@@ -1618,7 +1618,7 @@ perform() {
     done
 }
 case $actions in
-    '192 '*)
+    '192 '*|'205 '*)
         read -r op skip samples warm <<EOFPLAN
 $actions
 EOFPLAN
@@ -1628,13 +1628,22 @@ EOFPLAN
         { printf 'E%s\000%s\000' "$4" "$5"; cat "$work/original"; } > "$work/input"
         "$bin/c100-plan" --compiler < "$work/input" > "$work/candidate" ||
             fail 'expected one unambiguous change within the source limit'
+        if [ "$op" = 205 ]; then
+            bench_llc=$7
+            bench_ld=$8
+        fi
         shift "$skip"
         {
             printf 'call %s %s\ncall' "$samples" "$warm"
             printf ' %s' "$@"
             printf '\n'
         } > "$work/arguments"
-        "$bin/c100-ir" --bench "$work/original" "$work/candidate" < "$work/arguments" ||
+        if [ "$op" = 205 ]; then
+            set -- --bench-native "$work/original" "$work/candidate" "$bench_llc" "$bench_ld"
+        else
+            set -- --bench "$work/original" "$work/candidate"
+        fi
+        "$bin/c100-ir" "$@" < "$work/arguments" ||
             fail 'benchmark failed during reload, execution or result comparison'
         exit 0 ;;
 esac

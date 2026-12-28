@@ -3432,7 +3432,7 @@ i32 editSource() {
     return io_finish();
 }
 
-// bench FILE --replace FROM TO [--samples N] [--warmup N] --call F [ARG ...]
+// bench FILE --replace FROM TO [--native LLC LD] [--samples N] [--warmup N] --call F [ARG ...]
 i32 benchPlan(i32 cursor) {
     i32 end=limit(cursor+1);
     if (end<0 || (io_read(cursor+1)==45 && io_read(cursor+2)==45)) { return 2; }
@@ -3445,6 +3445,7 @@ i32 benchPlan(i32 cursor) {
     end=limit(end+1);
     if (end<0) { return 2; }
     i32 count=5;
+    i32 action=192;
     i32 samples= -1;
     i32 warm= -1;
     while (true) {
@@ -3452,6 +3453,16 @@ i32 benchPlan(i32 cursor) {
         end=limit(start);
         if (end<0) { return 2; }
         if (end-start==6 && triple(start,end)==45045099 && triple(start+3,end)==97108108) { break; }
+        if (count==5 && keyword(start,end)==NATIVE_FLAG) {
+            if (io_read(end+1)!=47) { return 2; }
+            end=limit(end+1);
+            if (end<0 || io_read(end+1)!=47) { return 2; }
+            end=limit(end+1);
+            if (end<0) { return 2; }
+            action=205;
+            count=count+3;
+            continue;
+        }
         bool runs=end-start==9 && triple(start,end)==45045115 &&
             triple(start+3,end)==97109112 && triple(start+6,end)==108101115;
         bool pre=end-start==8 && triple(start,end)==45045119 &&
@@ -3482,7 +3493,7 @@ i32 benchPlan(i32 cursor) {
     if (samples<0) { samples=30; }
     if (warm<0) { warm=3; }
     send(count); send(0); send(0); send(0);
-    send(192); send(skip); send(samples); send(warm);
+    send(action); send(skip); send(samples); send(warm);
     return io_finish();
 }
 

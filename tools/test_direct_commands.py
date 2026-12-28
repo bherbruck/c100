@@ -2861,7 +2861,9 @@ i32 main() { return go(40); }
             return
         assert not p.returncode and not p.stderr, (p.returncode, p.stderr[:500])
         r = json.loads(p.stdout)
-        assert r["schema"] == 1 and r["engine"] == "standalone-vm"
+        native = "--native" in args
+        engine = "standalone-native" if native else "standalone-vm"
+        assert r["schema"] == 1 and r["engine"] == engine
         n = r["samples"]
         times = r["times_us"]
         assert len(r["cold_us"]) == 2 and min(r["cold_us"]) >= 0
@@ -2871,8 +2873,13 @@ i32 main() { return go(40); }
         assert r["p95_us"] == sorted(times)[(n*95-1)//100]
         assert r["peak_rss_kib"] > 0
         phases = r["phase_totals_us"]
-        assert set(phases) == {"snapshot", "lex", "declarations", "plan",
-                               "bodies", "finish", "publish", "execute"}
+        expected = {"snapshot", "lex", "declarations", "plan",
+                    "bodies", "finish", "publish", "execute"}
+        if native:
+            expected.add("native")
+            t = r["totals"]
+            assert t["native_emitted"] + t["native_reused"] == t["semantic_checked"] + t["semantic_reused"]
+        assert set(phases) == expected
         assert all(type(t) is int and t >= 0 for t in phases.values())
         assert sum(phases.values()) == sum(times)
         assert sum(times) - phases["execute"] == sum(r["ready_us"])
@@ -2886,6 +2893,28 @@ i32 main() { return go(40); }
         assert (r["warmup"], r["samples"]) == (warm, count)
         assert r["results"] == [42, 39]
         assert r["reused"] == [2] * count and r["totals"]["semantic_checked"] == count
+    llc = Path(shutil.which(os.environ.get("C100_LLC", "llc"))).resolve()
+    ld = Path(shutil.which(os.environ.get("C100_LD", "ld"))).resolve()
+    native = ("--native", llc, ld)
+    fast = ("--samples", "4", "--warmup", "1")
+    r = run(*edit, *native, *fast, *call)
+    assert r["results"] == [42, 39] and r["reused"] == [2]*4
+    assert r["totals"]["native_emitted"] == 4 and r["totals"]["native_reused"] == 8
+    r = run("--replace", "module edit;", "module edit; // gap", *native, *fast, *call)
+    assert r["results"] == [42, 42] and r["totals"]["native_emitted"] == 0
+    for option in (("--native", "llc", ld), ("--native", llc, "/missing-ld"),
+                   ("--native", "/bin/false", ld), ("--native", llc, "/bin/false"),
+                   (*native, *native), (*fast, *native)):
+        run(*edit, *option, *call, failure=True)
+    for variant in ("x/0", "garbage", "true", "x*2147483647"):
+        run("--replace", "x+2", variant, *native, *fast, *call, failure=True)
+    # The largest request packet and longest distributions must not overlap.
+    params = ",".join(f"i32 a{i}" for i in range(64))
+    original.write_text(f"module many;i32 pick({params}){{return a63+1;}}")
+    r = run("--replace", "a63+1", "a63+2", *native, "--samples", "256",
+            "--warmup", "0", "--call", "pick", *map(str, range(64)))
+    assert r["results"] == [64, 65] and r["totals"]["native_emitted"] == 256
+    original.write_bytes(source)
     for variant in ("x+2", "x/0", "garbage", "true", "x*2147483647"):
         run("--replace", "x+2", variant, *call, failure=True)
     for prefix in ("x", "absent", "", "i32"):
