@@ -207,6 +207,142 @@ quit
     assert result[1]["trap"] == "T0010"
 
 
+def records(exe, source, tools):
+    # Copies must survive slot mutation. read can propagate a four-cell
+    # error with the assignment target still below its call on the stack.
+    program = """module records;
+struct Row { i8 low; bool flag; i32 num; u64 last; };
+struct Unit {};
+struct Box { i32 arg; };
+Unit empty(){return Unit{};}
+Box make(i32 x){return Box{arg:x};}
+i32 unbox(Box b){return b.arg;}
+Row construct(i32 n) {
+    return Row{low:-128,flag:true,num:n,last:18446744073709551615};
+}
+i32 next(i32 n) #requires(n>=0){return n+1;}
+Row update(Row r) {
+    r.num=next(r.num);
+    r.low=42;
+    r.flag=false;
+    return r;
+}
+i32 tick(i32 n){
+    Unit one=empty();
+    Unit two=one;
+    Row r=construct(n);
+    Row copy=r;
+    copy=update(copy);
+    #check(r.num==n && r.low==-128 && r.flag);
+    #check(copy.low==42 && !copy.flag && copy.last==18446744073709551615);
+    return unbox(make(copy.num));
+}
+Result<i32,Row> read(i32 x){
+    if(x<0){return Err(construct(x));}
+    return Ok(x);
+}
+Result<Row,Row> write(i32 x){
+    Row r=construct(1);
+    r.num=read(x)?;
+    return Ok(update(r));
+}
+i32 parse(i32 x){
+    match(write(x)){Ok(r)=>{return r.num;}Err(e)=>{return e.num;}}
+}
+i32 main(){return tick(41);}
+"""
+    source.write_text(program)
+    oracle(source, program, 42)
+    commands = """call main
+call tick 2147483647
+call tick -2
+call parse -9
+call parse 41
+call empty
+call make 1
+call unbox 1
+quit
+"""
+    args = native(exe, source, tools)
+    log = source.with_suffix(".record-trace")
+    traced = [shutil.which("strace"), "-f", "-qq", "-s", "65536", "-e",
+              "trace=execveat,pwrite64", "-o", log, *args]
+    replies = batch(traced, commands)
+    assert replies[1:] == batch([exe, "--live", source], commands)[1:], replies
+    assert replies[1]["value"] == 42 and replies[2]["trap"] == "T0001"
+    assert replies[3]["trap"] == "T0004"
+    assert replies[4]["value"] == -9 and replies[5]["value"] == 42
+    assert all(r["error"] == "invalid scalar arguments" for r in replies[6:])
+    # A single-cell record (including an empty one) cannot become a
+    # scalar dispatcher entry. The probe and five valid calls run.
+    trace = log.read_text()
+    assert trace.count('["live"], NULL, AT_EMPTY_PATH') == 6
+    assert re.findall(r"\\nrun(\d+):", trace) == ["5", "7", "10", "11"]
+
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, env=ENV, text=True) as proc:
+        def query(line=None):
+            if line:
+                print(line, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        try:
+            initial = query()
+            handle = query("handle tick")["handle"]
+            assert query("step "+handle)["value"] == 1
+            # A wider integer occupies the same number of guest cells.
+            incompatible = program.replace("i8 low", "i16 low")
+            source.write_text(incompatible)
+            oracle(source, incompatible, 42)
+            assert query("reload 1")["error"] == "incompatible interface"
+            assert query("status") == initial and query("call main")["value"] == 42
+            # Keep the ABI but insert an unsupported local. Refuse the
+            # changed producer without invalidating the old generation.
+            source.write_text(program.replace("r.low=42;", "i32[2] a=[0,1];r.low=42;"))
+            assert query("reload 1")["diagnostics"][0]["code"] == "E0700"
+            assert query("status") == initial
+            trapped = program.replace("next(r.num)", "next(r.num+2147483646)")
+            source.write_text(trapped)
+            patch = query("reload 1")
+            assert patch["native_emitted"] == 1 and patch["native_reused"] == 10, patch
+            failure = query("step "+handle)
+            assert failure["trap"] == "T0001" and failure["start"] == trapped.index("n+1")
+            # The rejected candidates and the trapped step left state at 1.
+            changed = program.replace("next(r.num)", "next(r.num+1)")
+            source.write_text(changed)
+            patch = query("reload 2")
+            assert patch["native_emitted"] == 1 and patch["native_reused"] == 10, patch
+            assert query("step "+handle)["value"] == 3
+            assert query("call parse 40")["value"] == 42
+            assert query("reload 3")["native_emitted"] == 0
+            print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0 and not proc.stderr.read()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+    # An assignment spanning a recursive call keeps its descriptor slot.
+    # Even a full-width scalar record must obey the VM's cell limit.
+    fields = "".join(f"i32 f{i};" for i in range(64))
+    values = ",".join(f"f{i}:{i}" for i in range(64))
+    copies = "".join(f"Wide c{i}=w;" for i in range(7))
+    source.write_text("module wide;struct Wide{"+fields+"};"
+                      "i32 dive(Wide w,i32 n){"+copies+
+                      "if(n>0){w.f63=dive(w,n-1);}return w.f63;}"
+                      "i32 start(i32 n){return dive(Wide{"+values+"},n);}")
+    commands = "call start 2\ncall start 511\nquit\n"
+    replies = batch(args, commands)
+    assert replies[1:] == batch([exe, "--live", source], commands)[1:], replies
+    assert replies[1]["value"] == 63 and replies[2]["trap"] == "T0010"
+
+    for field in ("f32", "Option<i32>", "i32[1]", "Other"):
+        source.write_text("module reject;struct Other{i32 x;};i32 main(){return 42;}"
+                          "struct Hidden{"+field+" x;};")
+        assert batch([exe, "--live", source], "call main\nquit\n")[1]["value"] == 42
+        failed, = batch(args, "", 1)
+        assert failed["diagnostics"][0]["code"] == "E0700", failed
+
+
 @contextmanager
 def limit_fds(pid, limit):
     previous = resource.prlimit(pid, resource.RLIMIT_NOFILE)
@@ -555,8 +691,15 @@ i32 main(){return tick(13);}
                          "vm", *grants], "call main\nquit\n")
         return replies[1]
 
-    # The initial native gate must traverse past the first module's EOF.
-    leaf.write_text(template+"struct Hidden { i32 x; };")
+    # A scalar record is supported even after the final function.
+    template += "struct Hidden { i32 x; };"
+    leaf.write_text(template)
+    issue()
+    assert batch(args, "call main\nquit\n")[1] == cold()
+    # The initial profile gate must check even unused nested records in
+    # imports. The interpreter's wider profile accepts this declaration.
+    template = template.replace("return n+1;", "Hidden h=Hidden{x:n+1};return h.x;")
+    leaf.write_text(template+"struct Nested { Hidden x; };")
     issue()
     assert cold()["value"] == 42
     failed, = batch(args, "", 1)
@@ -600,6 +743,13 @@ i32 main(){return tick(13);}
             assert query("reload 1")["diagnostics"][0]["code"] == "E0304"
             assert query("status") == initial and query("call main")["value"] == 42
             compare(1, 1, 45)
+            # An updated lock cannot authorize a field layout change.
+            leaf.write_text(template.replace("n+1}", "n+2,y:true}").replace("i32 x;", "i32 x;bool y;"))
+            issue()
+            assert cold()["value"] == 45
+            assert query("reload 2")["error"] == "incompatible interface"
+            assert query("call main")["value"] == 45
+            leaf.write_text(template.replace("n+1", "n+2"))
             # A fresh valid pin does not permit changed binding order.
             entry.write_text(main.replace("import left; import right;", "import right; import left;"))
             issue()
@@ -641,6 +791,24 @@ pub Found find(i32 n){if(n<0){return None;}return Some(n+1);}
     opened, result = batch(args, "call main\nquit\n")
     assert opened["native_emitted"] == 3 and result == cold() and result["value"] == 42
 
+    # Mutating a record argument in a different module leaves the
+    # caller's original copy unchanged. Only the scalar entry is public.
+    entry.write_text("""module root; import leaf;
+i32 main(){
+    auto input=leaf.Point{x:41,ok:true};
+    leaf.Point output=leaf.bump(input);
+    #check(input.x==41 && output.ok);
+    return output.x;
+}
+""")
+    leaf.write_text("""module leaf;
+pub struct Point{ i32 x; bool ok; };
+pub Point bump(Point p){if(p.ok){p.x=p.x+1;}return p;}
+""")
+    issue()
+    opened, result = batch(args, "call main\nquit\n")
+    assert opened["native_emitted"] == 2 and result == cold() and result["value"] == 42
+
 
 def missing_patch(module, folder, tools):
     # Simulate a successful compiler process that wrote no patch. GNU ld
@@ -675,6 +843,7 @@ def exercise(exe, folder, tools):
     source = folder / "hot $ file.c100"
     count = differential(exe, source, tools)
     tagged(exe, source, tools)
+    records(exe, source, tools)
     replace(exe, source, tools)
     failures(exe, source, tools)
     trace(exe, source, tools)

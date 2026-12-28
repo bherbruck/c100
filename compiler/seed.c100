@@ -9735,10 +9735,9 @@ bool liveMixed() {
 
 bool liveInteger(i32 k) { return k==BOOL || integerWidth(k)!=0; }
 
-// Check both syntax and lowered operations. In particular, auto or an
-// alias can hide a callback or an aggregate behind an identifier.
-bool liveScalarBody(i32 s) {
-    if (asyncDecl(s) || terminating(s)) { return false; }
+// A one-cell record can have exactly the same width as an integer.
+// Test the actual types before exposing a scalar protocol entry.
+bool liveScalarSignature(i32 s) {
     i32 resultType=io_get(SYMBOL,s);
     if (resultType!=VOID && !liveInteger(resultType)) { return false; }
     i32 param=firstType(s);
@@ -9748,6 +9747,13 @@ bool liveScalarBody(i32 s) {
         param=nextType(param);
         count=count-1;
     }
+    return true;
+}
+
+// Check both syntax and lowered operations. In particular, auto or an
+// alias can hide a callback or an aggregate behind an identifier.
+bool liveScalarBody(i32 s) {
+    if (asyncDecl(s) || terminating(s) || !liveScalarSignature(s)) { return false; }
     i32 t=io_get(ARITY,s+1);
     i32 last=io_get(VALUE,s+1);
     while (t<last) {
@@ -10309,10 +10315,23 @@ void nativeTransfer(i32 dst,i32 src) {
     /* call void @copy(ptr  */ irText3(7265361395332100323,8421911412870799392,4210); irRef(dst); /* , ptr  */ irText(1130358378540); irRef(src); /* )\n */ irText(1321);
 }
 
-// internTag checks each payload edge once. Never expand a shared
-// type graph while lowering copies of its checked, fixed-width layout.
+// internTag checks each payload edge once. Record definitions are
+// validated after layout, including unused and imported declarations.
 void nativeValue(i32 ty,i32 t) {
-    if (!tagged(ty)) { nativeScalar(ty,t); }
+    if (!tagged(ty) && !recordType(ty)) { nativeScalar(ty,t); }
+}
+
+void nativeRecord(i32 s) {
+    i32 field=io_get(ARITY,s);
+    i32 width=0;
+    while (field!=0) {
+        nativeScalar(valueType(field),field);
+        if (io_get(VM_ADDR,field)!=width) { reject(700,field); }
+        width=width+1;
+        field=io_get(LINK,field);
+    }
+    if (width==0) { width=1; }
+    if (vmWidth(STRUCT_BASE+s)!=width) { reject(700,s); }
 }
 
 void nativeWords(i32 offset,i32 width,bool load,i32 t) {
@@ -10425,6 +10444,43 @@ void nativeBranch(i32 pc,i32 op,i32 arg,i32 t) {
     nativePC(arg);
 }
 
+// Flat fields are one checked cell each. An assignment's only possible
+// receiver is a named frame slot. Keep the VM's descriptor cell live
+// across RHS calls and early returns for identical bounds and fuel, but
+// never store an address in it. Recompute the fixed slot at VM_WRITE.
+void nativeRecordInstruction(i32 pc,i32 op,i32 arg,i32 t) {
+    if (op==VM_ZERO) {
+        if (kind(t)!=RECORD || !recordType(valueType(t)) || io_get(LINK,t)!=0) { reject(700,t); }
+        irWriteCell(nativePush(t),U64,0);
+        return;
+    }
+    if (op==VM_REF) {
+        if (kind(t)!=ID || !recordType(valueType(t)) || arg!=io_get(VM_ADDR,io_get(LEFT,t)) ||
+            io_get(VM_OP,pc+1)!=VM_FIELD || io_get(LEFT,io_get(VM_SITE,pc+1))!=t) { reject(700,t); }
+        irWriteCell(nativePush(t),U64,0);
+        return;
+    }
+    i32 receiver=io_get(LEFT,t);
+    if (kind(t)!=46 || !recordType(valueType(receiver))) { reject(700,t); }
+    nativeScalar(valueType(t),t);
+    i32 width=vmWidth(valueType(receiver));
+    i32 field=vmField(t);
+    if (field<0 || field>=width || (op!=VM_WRITE && arg!=field)) { reject(700,t); }
+    if (op==VM_EXTRACT) {
+        nativeDrop(width-field-1);
+        i32 src=nativePop();
+        nativeDrop(field);
+        nativeTransfer(nativePush(t),src);
+        return;
+    }
+    if (kind(receiver)!=ID) { reject(700,t); }
+    if (op==VM_WRITE) {
+        i32 destination=io_get(VM_ADDR,io_get(LEFT,receiver))+field;
+        nativeTransfer(nativeSlot(destination),nativePop());
+        nativeDrop(1);
+    }
+}
+
 void nativeInstruction(i32 pc) {
     i32 op = io_get(VM_OP,pc);
     i32 arg = io_get(VM_ARG,pc);
@@ -10440,6 +10496,11 @@ void nativeInstruction(i32 pc) {
         /* ret void\n */ irText(777336576280441586); return;
     }
     if (op == VM_TRY) { nativeTry(pc,arg,t); return; }
+    if (op==VM_REF || op==VM_FIELD || op==VM_WRITE || op==VM_EXTRACT || op==VM_ZERO) {
+        nativeRecordInstruction(pc,op,arg,t);
+        nativePC(pc+1);
+        return;
+    }
     if (op == VM_FALSE || op == VM_LOGIC || op == VM_POSITIVE || op == VM_NEGATIVE || op >= VM_GUARD) {
         nativeBranch(pc,op,arg,t);
         return;
@@ -10515,15 +10576,8 @@ void nativeFunction(i32 s) {
     /* }\n */ irText(1405);
 }
 
-// Only scalar signatures fit the live protocol packet. Every tag
-// takes at least two cells, so argument count equals width iff all
-// arguments are scalar. liveTarget also checks this before exec.
-bool nativeCallable(i32 s) {
-    return !tagged(io_get(SYMBOL,s)) && io_get(ARITY,s) == io_get(VM_SIZE,s+1);
-}
-
 void nativeEntry(i32 s,i32 id) {
-    if (!nativeCallable(s)) { return; }
+    if (!liveScalarSignature(s)) { return; }
     i32 ty = io_get(SYMBOL,s);
     /* run */ irText(1817330); irNum(id); /* :\ncall void @arguments(i32  */ irText3(8064965510249891130,7920599836658250345,2334218426009859941); irNum(io_get(ARITY,s)); /* )\n */ irText(1321);
     // The VM wraps every call in two synthetic instructions.
@@ -10615,7 +10669,8 @@ void nativeGeneration() {
     while (i<end) {
         i32 k = kind(i);
         if (k == TYPE && !tagSpelling(i+3)) { reject(700,i); }
-        if (k == FN || k == ENUM || k == STRUCT || k == 91 || k == 93 ||
+        if (k == STRUCT) { nativeRecord(i+1); }
+        if (k == FN || k == ENUM || k == 91 || k == 93 ||
             k == DECIMAL || floatType(k) || sliceKeyword(k) || viewKeyword(k)) { reject(700,i); }
         i = i+1;
     }
@@ -10656,7 +10711,7 @@ void nativeGeneration() {
     nativeDispatch();
     i = 0;
     while (i < count) {
-        if (nativeCallable(io_get(VM_FRAME,LIVE_NAMES+i))) {
+        if (liveScalarSignature(io_get(VM_FRAME,LIVE_NAMES+i))) {
             /* i32  */ irText(67934697); irNum(i+1); /* , label %run */ irText2(2684623863781462060,1817330); irNum(i+1); irByte(10);
         }
         i = i+1;
