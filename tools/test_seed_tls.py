@@ -98,7 +98,7 @@ def credentials(folder):
 
 
 def rejection(stream):
-    for sig in ("linux_file()", "linux_datagram()", "linux_read(i64 key,slice_mut<u8> data)",
+    for sig in ("linux_file()", "linux_datagram()", "linux_datagram6()", "linux_read(i64 key,slice_mut<u8> data)",
                 "linux_write(i64 key,slice<u8> data)", "linux_shutdown(i64 key)",
                 "linux_handshake(u64 key)", "linux_finish(i32 key)",
                 "linux_pull(i64 key,slice<u8> data)", "linux_push(i64 key,slice_mut<u8> data)"):
@@ -131,7 +131,11 @@ def run(exe, args=LAUNCH, status=0, trace=False):
         calls = exe.with_suffix(".log").read_text()
         assert calls.count("execve(") == 1 and "clone(" not in calls and "clone3(" not in calls
         assert calls.count("connect(") == 1 and calls.count("bind(") == 1
-        assert calls.count('inet_addr("127.0.0.1")') >= 3
+        if exe.name == "secure6":
+            assert calls.count('inet_pton(AF_INET6, "::1"') >= 3 and "AF_INET," not in calls
+            assert calls.count("IPV6_V6ONLY, [1], 4) = 0") == 2
+        else:
+            assert calls.count('inet_addr("127.0.0.1")') >= 3
         opened = re.findall(r"\b(?:socket|accept4)\(.*\) += (\d+)$", calls, re.M)
         assert len(opened) == 3
         rest = calls[calls.index("accept4("):]
@@ -252,6 +256,7 @@ def main():
     tools = tool_env()
     cases = {"secure": APP, "stalled": variant(STALLED), "pending": variant(PENDING),
              "truncated": variant(TRUNCATED), "trap": variant(b" #check(false); return false;")}
+    cases["secure6"] = APP.replace(b"linux_listen(", b"linux_listen6(")
     modules = {name: command([args.stream, MODE], source + MODULES) for name, source in cases.items()}
     with tempfile.TemporaryDirectory(prefix="C100 TLS ") as name:
         folder = Path(name)
@@ -262,6 +267,9 @@ def main():
             apps = {name: build(folder, name, ir, level, tools) for name, ir in modules.items()}
             app = apps["secure"]
             run(app, trace=args.trace)
+            run(apps["secure6"], trace=args.trace)
+            run(apps["secure6"], ("--tls", "other.pem", "local.pem", "leaf.key"), 1, trace=args.trace)
+            run(apps["secure6"], ("--tls", "root.pem", "wrong.pem", "leaf.key"), 1)
             for other in ("stalled", "pending", "truncated"):
                 run(apps[other])
             run(apps["trap"], status=101, trace=args.trace)

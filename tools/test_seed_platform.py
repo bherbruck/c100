@@ -178,6 +178,42 @@ i32 main() {
 }
 """
 
+def ipv6(source):
+    return source.replace(b"linux_datagram(", b"linux_datagram6(").replace(
+        b"linux_listen(", b"linux_listen6(")
+
+
+# Reject incompatible families before any I/O. The queued packet must
+# still be available after an attempt to read it with the wrong peer.
+MIXED = b"module mixed;\n" + declarations(UDP) + b"""
+#extern_c i64 linux_datagram6();
+i32 main() {
+    i64 v4=linux_datagram();
+    i64 v6=linux_datagram6();
+    i64 other=linux_datagram6();
+    #check(v4>0 && v6>0 && other>0);
+    u8[1] msg=[42];
+    u8[1] saved=[71];
+    #check(linux_send(v4,v6,view(msg,0,1))==-97);
+    #check(linux_send(v6,v4,view(msg,0,1))==-97);
+    #check(linux_send(other,v6,view(msg,0,1))==1);
+    #check(linux_recv(v6,v4,view_mut(saved,0,1))==-97 && saved[0]==71);
+    #check(linux_recv(v6,other,view_mut(saved,0,1))==1 && saved[0]==42);
+    #check(linux_close(other)==0 && linux_close(v4)==0 && linux_close(v6)==0);
+    return 0;
+}
+"""
+
+# Test host injects a setsockopt failure on every socket. A leaked fd
+# would hit the 32-descriptor limit before this loop finishes.
+V6_FAILURE = b"module denied;\n" + declarations(ipv6(APP)) + b"""
+i32 main() {
+    i32 i=0;
+    while (i<48) { #check(linux_listen6()==-1); i=i+1; }
+    return 0;
+}
+"""
+
 # Deterministic short writes, partial failure and oversized counts exercise
 # the same C100 policy independently of the host's TCP buffering choices.
 SCRIPTED = b"""module scripted;
@@ -235,7 +271,8 @@ def refusals(stream):
         "i64 linux_write(i64 fd,slice_mut<u8> data)",
         "i64 linux_write(i64 fd,slice<u32> data)",
         "i64 linux_wait(i64 fd,i64 timer,i32 direction,i64 timeout)",
-        "i64 linux_datagram(i32 port)", "i64 linux_recv(i64 fd,slice_mut<u8> data)",
+        "i64 linux_datagram6(i64 fd)", "i64 linux_listen6(i32 port)", "i64 linux_listen60()",
+        "u64 linux_datagram6()", "i64 linux_datagram(i32 port)", "i64 linux_recv(i64 fd,slice_mut<u8> data)",
         "i64 linux_send(i64 fd,u64 peer,slice<u8> data)",
         "i64 linux_send(i64 fd,i64 peer,slice_mut<u8> data)",
         "i64 linux_recv(i64 fd,i64 peer,slice<u8> data)",
@@ -289,15 +326,26 @@ def exercise(folder, app):
     run(app, "--input-file", path, path, status=2)
 
 
-def trace(folder, app):
+def verify_family(calls, v6, transport, minimum):
+    family = "AF_INET6" if v6 else "AF_INET"
+    assert calls.count(f"socket({family}, SOCK_{transport}|SOCK_CLOEXEC|SOCK_NONBLOCK") == 2
+    if v6:
+        assert calls.count("IPV6_V6ONLY, [1], 4) = 0") == 2
+        assert calls.count('inet_pton(AF_INET6, "::1"') >= minimum
+        assert "AF_INET," not in calls
+    else:
+        assert calls.count('inet_addr("127.0.0.1")') >= minimum
+        assert "AF_INET6" not in calls
+
+
+def trace(folder, app, v6=False):
     log = folder / "calls"
     path = folder / "one request.bin"
     path.write_bytes(b"\4ping")
     run(shutil.which("strace"), "-qq", "-f", "-o", log, app, "--input-file", path)
     calls = log.read_text()
     assert calls.count("execve(") == 1 and not re.search(r"\b(?:clone3?|vfork|fork)\(", calls)
-    assert calls.count("socket(AF_INET, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK") == 2
-    assert calls.count('inet_addr("127.0.0.1")') >= 3
+    verify_family(calls, v6, "STREAM", 3)
     assert "timerfd_create(CLOCK_MONOTONIC" in calls
     assert calls.count("MSG_NOSIGNAL") == 6 and calls.count("SHUT_WR") == 2
     opened = re.findall(r"\b(?:open|socket|accept4|timerfd_create)\(.*\) += (\d+)$", calls, re.M)
@@ -305,12 +353,12 @@ def trace(folder, app):
     assert len(opened) == 5 and sorted(opened) == sorted(closed), (opened, closed)
 
 
-def trace_packets(folder, app, count):
+def trace_packets(folder, app, count, v6=False):
     log = folder / "packets"
     run(shutil.which("strace"), "-qq", "-f", "-o", log, app)
     calls = log.read_text()
-    assert calls.count("socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC|SOCK_NONBLOCK") == 2
-    assert calls.count("bind(") == 2 and calls.count('inet_addr("127.0.0.1")') >= 8
+    verify_family(calls, v6, "DGRAM", 8)
+    assert calls.count("bind(") == 2
     assert calls.count("sendto(") == count and calls.count("recvfrom(") == count
     assert calls.count("MSG_TRUNC") == count and calls.count("MSG_NOSIGNAL") == count
     assert calls.count("execve(") == 1 and "open(" not in calls and "openat(" not in calls
@@ -340,6 +388,11 @@ def main():
     resources = command([args.stream, MODE], RESOURCES)
     bounds = command([args.stream, MODE], READ + b"i64 n=linux_read(1,view_mut(a,0,2)); return 0;}")
     scripted = command([args.stream, "--modules"], SCRIPTED)
+    v6 = [command([args.stream, MODE], ipv6(source))
+          for source in (BUNDLE, PACKETS, RESOLVER, DATAGRAMS, RESOURCES)]
+    mixed = command([args.stream, MODE], MIXED)
+    denied = command([args.stream, MODE], V6_FAILURE)
+    assert command([args.stream, "--modules"], ipv6(BUNDLE), status=1).startswith(b"E0700")
     with tempfile.TemporaryDirectory() as name:
         folder = Path(name)
         (folder / "symlink").symlink_to("one request.bin")
@@ -359,11 +412,25 @@ def main():
             run(udp)
             exe = build("loopback", app)
             exercise(folder, exe)
+            run(build("mixed", mixed))
+            tcp6, udp6, dns6, messages6, resources6 = [
+                build("ipv6-" + str(i), ir) for i, ir in enumerate(v6)]
+            exercise(folder, tcp6)
+            for program in (udp6, dns6, messages6, resources6):
+                run(program)
             if args.trace:
+                log = folder / "setup"
+                run(shutil.which("strace"), "-qq", "-o", log, "-e", "inject=setsockopt:error=EPERM",
+                    build("denied", denied))
+                calls = log.read_text()
+                assert calls.count("INJECTED") == calls.count("close(") == 48 and "bind(" not in calls
+                trace(folder, tcp6, True)
+                trace_packets(folder, udp6, 3, True)
+                trace_packets(folder, dns6, 4, True)
                 trace(folder, exe)
                 trace_packets(folder, udp, 3)
                 trace_packets(folder, dns, 4)
-    print("Checked C100 TCP and UDP loopback, DNS, read-only grant, deadlines and cancellation at O0 and O2")
+    print("Checked C100 IPv4 and IPv6 TCP and UDP loopback, DNS, read-only grant, deadlines and cancellation at O0 and O2")
 
 
 if __name__ == "__main__":

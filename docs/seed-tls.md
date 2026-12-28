@@ -14,6 +14,12 @@ arbitrary imports. Both use process-local checked handles with a 16-slot
 limit, a kernel-chosen loopback port, timers and explicit close. Async
 tasks and parallel workers are outside both profiles.
 
+The example uses IPv4. To use IPv6, replace the declaration and call
+of `linux_listen()` with `linux_listen6()`. The connection then uses
+[IPv6-only loopback](seed-platform.md#selecting-ipv6). The TLS identity
+remains `localhost`, with the same CA and SAN checks. Neither family
+permits plaintext fallback.
+
 ## Build and run
 
 Use a trusted [direct installation](direct-dist.md). Set `CA` to a PEM

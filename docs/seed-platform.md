@@ -93,10 +93,12 @@ with their sign reversed. These include `-9` for a bad key or kind,
 | Operation | Behavior |
 | --- | --- |
 | `linux_listen()` | Bind nonblocking TCP to 127.0.0.1 on a kernel-selected port, listen with backlog 16 and return a listener key. |
+| `linux_listen6()` | Bind nonblocking TCP to `::1` on a kernel-selected port and return a listener key. |
 | `linux_connect(listener)` | Start a nonblocking connection to this live listener and return a stream key. |
 | `linux_connected(stream)` | After write readiness, check SO_ERROR and getpeername. Success is 0. |
-| `linux_accept(listener)` | Return a stream key for a 127.0.0.1 peer or `-11` when the queue is empty. |
+| `linux_accept(listener)` | Return a stream key for a loopback peer in the listener’s address family or `-11` when the queue is empty. |
 | `linux_datagram()` | Bind a nonblocking IPv4 UDP socket to 127.0.0.1 on a kernel-selected port and return a datagram key. |
+| `linux_datagram6()` | Bind a nonblocking IPv6 UDP socket to `::1` on a kernel-selected port and return a datagram key. |
 | `linux_send(local, peer, buffer)` | Send one byte view from a UDP key to a live UDP peer key. Return bytes sent. |
 | `linux_recv(local, peer, buffer)` | Receive one datagram from the expected UDP endpoint into a mutable byte view. Return bytes received. |
 | `linux_file()` | Consume the sole read-only launch grant. Absent or already consumed returns `-13`. |
@@ -123,16 +125,30 @@ return the completed prefix count even on failure. The example limits
 writes to two bytes per call, checks that a timed cancellation leaves
 queued data intact and verifies EOF with an untouched sentinel byte.
 
+## Selecting IPv6
+
+For TCP replace both the declaration and invocation of `linux_listen()`
+with `linux_listen6()`. The connector uses the live listener's family.
+For UDP use `linux_datagram6()` at both endpoints. The same clock, timer,
+wait and close operations work on either family. The profile requires
+Linux IPv6 loopback support for these calls. It never retries over IPv4.
+
+Every IPv6 socket requires a successful `IPV6_V6ONLY` before bind or
+connect. An option failure closes the socket and returns the error.
+Only `::1` with scope ID zero is accepted. Both families check the
+kernel address length and exact loopback address before use.
+
 ## Datagram boundaries
 
 The UDP operations require two live datagram keys, even for a zero-length
 view. Invalid keys return `-9` before touching the queue. The kernel supplies
 the peer address from its bound socket. The receiver checks the source
-family, IPv4 address and port against that endpoint. This compares addresses
+family, loopback address and port against that endpoint. Mixing IPv4 and
+IPv6 keys returns `-97` before sending or consuming a message. This compares addresses
 only. A port may be reused after its original socket closes.
 
 One send transmits one message. An empty message returns 0 and is distinct
-from an empty queue (`-11`). The IPv4 binding rejects views over 65,507 bytes
+from an empty queue (`-11`). Each family rejects views over 65,507 bytes
 with `-90`. Language limits on array and view sizes still apply. A wrong
 sender (`-13`) or message too large for the receive view (`-90`) consumes
 one datagram and leaves the entire destination unchanged. The compiler
