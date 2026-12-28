@@ -478,7 +478,9 @@ could reuse every object. The current revision remains callable.
 
 For a [shared project server](direct-dist.md#share-a-project-entry), run
 `bin/c100 serve --project hot --session demo --native /absolute/llc /absolute/ld`.
-The server also accepts `--locked pins` and `--watch`. A valid synchronous
+The server also accepts `--locked pins`, `--watch` and one
+`--require-cert NAME[@RULE] CERT`. A watched server retries on certificate
+changes, including repairs after a failed replay. A valid synchronous
 `main` is required. Use `bin/c100 client demo call main` to call it.
 
 Raw clients use `bin/c100-ir --live-project-native LLC LD 3< hot 4< .`

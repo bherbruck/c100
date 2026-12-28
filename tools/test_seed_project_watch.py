@@ -108,6 +108,51 @@ def compare(tool, root):
     return result
 
 
+def guarded(cli, root):
+    """A proof-only change must retry the foreground action exactly once."""
+    root.mkdir()
+    entry = root / "main.c100"
+    helper = root / "helper.c100"
+    proof = root.parent / "evidence $ file"
+    pins = root.parent / "guarded pins"
+    args = ["--require-cert", "center@ordered-calls-v1", proof]
+    params = ",".join(f"i32 a{i}" for i in range(64))
+    put(entry, """module main;
+import helper;
+#pure u32 center(u32 x,u32 y) #requires(x<=y) #ensures(x<=result && result<=y) {
+    return helper.half(x,y);
+}
+i32 main(){return cast<i32>(center(40,44));}
+i32 tick(i32 n){return n+main();}
+""" + f"i32 last({params}){{return a63;}}")
+    put(helper, ("module helper;pub #pure u32 half(u32 x,u32 y) #requires(x<=y) "
+                 "#ensures(x<=result && result<=y){return x+(y-x)/2;}"))
+    subprocess.run([cli, "lock", "--project", root, "--entry", "-o", pins], check=True, timeout=10)
+    subprocess.run([cli, "prove", entry, "--certify", "center", "-o", proof], check=True, timeout=10)
+    good = proof.read_text()
+    proof.unlink()
+    with watch(cli, root, *args, "--locked", pins, "--step", "tick") as (event, quiet):
+        assert event(0, False)["diagnostics"][0]["code"] == "E0700"
+        quiet()
+        put(proof, good)
+        event(1)
+        event(1, value=42)
+        put(proof, good[:-1])
+        assert event(1, False)["diagnostics"][0]["code"] == "E0700"
+        quiet()
+        put(proof, good)
+        event(2)
+        event(2, value=84)
+        quiet()
+    with watch(cli, root, "--locked", pins, *args) as (event, quiet):
+        event(1)
+        quiet()
+    with watch(cli, root, *args, "--call", "last", *map(str, range(64))) as (event, quiet):
+        event(1)
+        event(1, value=63)
+        quiet()
+
+
 def pinned(cli, root, log):
     entry = root / "main.c100"
     leaf = root / "nested/value.c100"
@@ -436,7 +481,10 @@ def main():
         root = work / "project $(touch invoked)"
         assert compare(cli, root) == compare(args.zero.resolve(), work / "oracle")
         pinned(cli, root, work / "trace" if args.trace else None)
+        guarded(cli, work / "protected")
         for bad in ([], ["--call"], ["--step", "tick", "3"], ["--native"], ["--extend"],
+                    ["--require-cert", "x"], ["--require-cert", "x@unknown", root],
+                    ["--require-cert", "x", root, "--require-cert", "y", root],
                     ["--locked"], ["--locked", root, "--locked", root], ["-o", "program"],
                     ["--call", "main", "--locked", root], ["--step", "1"],
                     ["--call", "add", "1", "2.0"], ["--call", "fn", *(["0"] * 65)]):

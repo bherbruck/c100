@@ -1013,9 +1013,54 @@ i32 main(){return tick(40);}
             time.sleep(.25)
             assert client("status")["revision"] == 4
         save(dep, base)
+        # Named sessions keep the guard fixed while accepting new client
+        # requests. Both automatic and explicit attempts must replay it.
+        guarded = app + ("#pure u32 center(u32 a,u32 b) #requires(a<=b) "
+                         "#ensures(a<=result && result<=b){return math.midpoint(a,b);}")
+        save(entry, guarded)
+        issue()
+        proof = work / "project $ proof"
+        subprocess.run([cli, "prove", entry, "--certify", "center", "-o", proof],
+                       check=True, timeout=10)
+        good = proof.read_text()
+        guard = ["--require-cert", "center@ordered-calls-v1", proof]
+        for policy in ([], ["--locked", pins]):
+            with shared(*backend, *guard, *policy) as initial:
+                assert client("step", "tick")["value"] == 2
+                save(proof, good[:-1])
+                assert not client("reload", "1", "--require-cert", "center", str(lock))["ok"]
+                failed = client("reload", "1")
+                assert failed["revision"] == 1 and failed["diagnostics"][0]["code"] == "E0700"
+                assert client("status") == initial
+                assert client("call", "center", "40", "44")["value"] == 42
+                save(proof, good)
+                assert client("reload", "1")["revision"] == 2
+                assert client("step", "tick")["value"] == 4
+            with shared(*guard, *policy, "--watch", *backend):
+                proof.unlink()
+                assert update(1, False)["diagnostics"][0]["code"] == "E0700"
+                assert client("call", "main")["value"] == 42
+                save(proof, good)
+                accepted = update(2, True)
+                if native:
+                    assert accepted["native_emitted"] == 0 and accepted["native_reused"] == 8
+                save(dep, base.replace("n+2", "n+4"))
+                if policy:
+                    assert update(2, False)["diagnostics"][0]["code"] == "E0304"
+                    issue()
+                update(3, True)
+                assert client("call", "main")["value"] == 44
+                time.sleep(.25)
+                assert client("status")["revision"] == 3
+            save(dep, base)
+        proof.unlink()
+        denied = subprocess.run([*serve, "--watch", *backend, *guard], capture_output=True,
+                                env=offline, timeout=10)
+        assert denied.returncode == 1 and json.loads(denied.stdout)["diagnostics"][0]["code"] == "E0700"
+        save(entry, app)
         for flags in (["--native", "llc", "ld"], ["--locked"], ["--watch", "--watch"],
                       ["--root", root], ["--session", name], ["--extend"],
-                      ["--require-cert", "tick", lock]):
+                      ["--require-cert", "tick"], [*guard, *guard]):
             bad = subprocess.run([*serve, *flags], capture_output=True, env=offline, timeout=5)
             assert bad.returncode == 2 and not bad.stdout
         # A named project requires main even though live can open a library.
@@ -1684,17 +1729,18 @@ i32 bad(i32 n){return n/0;}
         proof = root / "proof"
         subprocess.run([cli, "prove", src, "--certify", "midpoint", "-o", proof], check=True, timeout=8)
         good = proof.read_bytes()
-        with serve(*args, "--watch", "--require-cert", "midpoint", proof):
-            assert request("start", "guarded")["pending"]
-            proof.write_bytes(good[:-1])
-            update("queued", 1, 1)
-            assert request("drain")["value"] == 42
-            update("rejected", 2, 1)
-            assert request("start", "guarded")["generation"] == 1
-            proof.write_bytes(good)
-            update("queued", 2, 1)
-            assert request("drain")["value"] == 42
-            update("active", 3, 2)
+        for target in (args, ["--project", root, "--session", name]):
+            with serve(*target, "--watch", "--require-cert", "midpoint", proof):
+                assert request("start", "guarded")["pending"]
+                proof.write_bytes(good[:-1])
+                update("queued", 1, 1)
+                assert request("drain")["value"] == 42
+                update("rejected", 2, 1)
+                assert request("start", "guarded")["generation"] == 1
+                proof.write_bytes(good)
+                update("queued", 2, 1)
+                assert request("drain")["value"] == 42
+                update("active", 3, 2)
         with serve(*args, "--require-cert", "midpoint", proof):
             assert request("start", "guarded")["pending"]
             proof.write_bytes(proof.read_bytes()[:-1])

@@ -50,9 +50,9 @@ help_text() {
         'c100 prove FILE --certify NAME -o CERT [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME[@RULE] CERT [--root DIR] [--locked PIN] [--json]' \
         'c100 watch FILE [--root DIR] [--locked PIN] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
-        'c100 watch --project DIR [--locked DIR] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
+        'c100 watch --project DIR [--locked DIR] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 serve FILE --session NAME [--watch] [--require-cert FUNCTION[@RULE] CERT]' \
-        'c100 serve --project DIR --session NAME [--watch] [--locked PINS] [--native /path/to/llc /path/to/ld]' \
+        'c100 serve --project DIR --session NAME [--watch] [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
         'c100 client NAME COMMAND [ARG ...]' \
         'c100 live --project DIR [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
         'c100 live FILE --native /path/to/llc /path/to/ld [--require-cert NAME[@RULE] CERT]' \
@@ -246,6 +246,16 @@ pick() {
     while [ "$n" -gt 1 ]; do shift; n=$((n-1)); done
     selected=$1
 }
+# The planner allows one evidence path for each project session.
+# Capture the original words before changing the tool or action arguments.
+live_guard() {
+    read -r guard namearg certarg <<EOF
+$options
+EOF
+    [ "$guard" = 47 ] || fail 'invalid live requirement'
+    pick "$namearg" "$@"; selector=$selected
+    pick "$certarg" "$@"; evidence=$selected
+}
 # Append the selected argv words without re-tokenizing names as shell
 # text. Original positions remain valid until every path is resolved.
 case $actions in
@@ -373,20 +383,30 @@ EOF
         fi
         exec "$bin/c100-ir" --watch-file "$entry" "$@" \
             < /dev/null 3< "$root" 4< "$bin/.." 6< "$base" ;;
-    119|120|121)
+    119|120|121|'119 '*|'120 '*|'121 '*)
         directory "$3"
         root=$path
-        shift 3
+        prefix=3
         if [ "$pinarg" != 0 ]; then
-            directory "$2"
+            pick "$pinarg" "$@"
+            directory "$selected"
             pins=$path
-            shift 2
+            prefix=$((prefix+2))
         fi
-        case $actions in
+        read -r op options <<EOF
+$actions
+EOF
+        if [ -n "$options" ]; then
+            live_guard "$@"
+            prefix=$((prefix+3))
+        fi
+        shift "$prefix"
+        case $op in
             119) set -- status ;;
             120) shift; set -- call "$@" ;;
             121) shift; set -- step "$@" ;;
         esac
+        if [ -n "$options" ]; then set -- --require-cert "$selector" "$evidence" "$@"; fi
         if [ "$pinarg" != 0 ]; then
             exec "$bin/c100-ir" --watch-project-locked "$@" < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins"
         fi
@@ -403,7 +423,10 @@ EOF
             pins=$path
             option=$option-locked
         fi
-        backend=${actions#* }
+        read -r op backend options <<EOF
+$actions
+EOF
+        if [ -n "$options" ]; then live_guard "$@"; fi
         if [ "$backend" = 0 ]; then
             set --
         else
@@ -411,6 +434,7 @@ EOF
             pick "$((backend+1))" "$@"
             set -- "$llc" "$selected"
         fi
+        if [ -n "$options" ]; then set -- "$@" --require-cert "$selector" "$evidence"; fi
         if [ "$pinarg" != 0 ]; then
             exec "$bin/c100-ir" "$option" "$name" "$@" < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins"
         fi
@@ -1751,13 +1775,8 @@ EOF
         # Forward the path to the reload worker, which reads the evidence
         # alongside the current entry and imports in each candidate.
         if [ -n "$options" ]; then
-            read -r guard namearg certarg <<EOF
-$options
-EOF
-            [ "$guard" = 47 ] || fail 'invalid live requirement'
-            pick "$namearg" "$@"; target=$selected
-            pick "$certarg" "$@"
-            set -- --require-cert "$target" "$selected"
+            live_guard "$@"
+            set -- --require-cert "$selector" "$evidence"
         else
             set --
         fi

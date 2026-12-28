@@ -1305,10 +1305,9 @@ revision, handles and state in place. The certificate covers the selected
 claim only. Ordinary checks and runtime traps still apply.
 
 Raw clients append the same three arguments to `--live-project` or
-`--live-project-locked`. Named project servers and watch commands do not
-accept certificate requirements.
-
-Use [serve](#share-a-project-entry) to share a project across clients.
+`--live-project-locked`. The same requirement works on a
+[foreground project watch](#watch-a-project-in-the-interpreter) and a
+[shared project server](#share-a-project-entry).
 
 ## Evaluate a function
 
@@ -2095,8 +2094,16 @@ PATH='' bin/c100 watch --project watch-demo --locked watch-pins --call main
 Stop the process with Ctrl+C. Omit `--call main` to check each revision
 without running application code. The project watcher requires a synchronous
 `i32 main()` and never searches for tests, builds executables or invokes
-project hooks. Only root functions can be actions. After any lock option,
-choose at most one of the following.
+project hooks. Only root functions can be actions. Before the action, you
+can also [require a certificate](#require-a-certificate-on-each-project-reload)
+for an entry function. The lock and requirement can appear in either order.
+
+```sh
+bin/c100 watch --project guarded-demo --locked guarded-pins \
+    --require-cert center@ordered-calls-v1 center.cert --call center 40 44
+```
+
+Choose at most one action.
 
 * `--call NAME [ARG ...]` accepts up to 64 scalar arguments expressed as
   decimal integers or `true` and `false`. Their types and ranges must
@@ -2121,11 +2128,18 @@ metadata including change and modification times. Reading a file does
 not trigger another update. Changes during a short burst can coalesce.
 Use a stable tree and publish individual files by atomic replacement.
 The process reserves a 9 MiB shared mapping for up to 2,052 probes.
-Each attempt resolves the graph and checks the current pin. A single
-module can reuse the same [scalar bodies](#watch-a-file-in-the-interpreter)
-as a file watch. The watch command currently supports
-the interpreter without certificate requirements. To watch a shared
-project, use [serve with --watch](#share-a-project-entry).
+Each attempt resolves the graph and checks the current pin. The watcher
+also probes the supplied certificate path, even if it was missing during
+the last attempt. Replacing only that file triggers another check. A
+rejected proof prevents the action from running. Guarded sessions
+recheck the whole program. An unguarded single module can reuse the
+same [scalar bodies](#watch-a-file-in-the-interpreter) as a file watch.
+
+Raw clients use `bin/c100-ir --watch-project [--require-cert NAME[@RULE] CERT]`
+followed by `status`, `call NAME [ARG ...]` or `step NAME`, with the same
+directory grants as `--live-project`. Use `--watch-project-locked` for a
+pinned graph. To watch a shared project or use native execution, use
+[serve with --watch](#share-a-project-entry).
 
 ## Share a running session
 
@@ -2290,7 +2304,20 @@ Omit `--locked project-pins` for unpinned development. Add
 `--native /absolute/llc /absolute/ld` to use the
 [native project profile](seed-live-native.md#reload-a-project).
 Specify `--session NAME` immediately after the project directory.
-The watch, lock and native options may then appear in any order.
+The watch, lock, native and certificate options may then appear in any order.
+For example, using the [guarded entry](#require-a-certificate-on-each-project-reload)
+above, run
+
+```sh
+bin/c100 serve --project guarded-demo --session center --watch \
+    --require-cert center@ordered-calls-v1 center.cert --locked guarded-pins
+```
+
+The server fixes the selector and evidence path at startup. Each manual
+or automatic publication rechecks the current file against the candidate.
+With `--watch`, replacing evidence alone triggers a retry. A pending task
+keeps its current generation until it finishes or is dropped. The server
+then checks any queued edits before publishing.
 
 The server holds the project, installation and optional lock directory
 grants for its lifetime. Native mode also pins both tools. Clients cannot
@@ -2304,15 +2331,15 @@ locked project, review the new entry lock and replace `main.c100.lock`
 inside the original lock directory. The watcher retries automatically.
 An interpreted project server can [start a task](#resume-a-task-from-another-client)
 declared in the root module. The synchronous `main` requirement still
-applies. Project servers exclude certificate requirements and background
-proof jobs.
+applies. Project servers exclude background proof jobs.
 
 Raw clients use `bin/c100-ir --serve-project NAME 3< ROOT 4< INSTALL`.
 Use `--serve-project-watch` for automatic reloads. Append `-locked` to
 either flag and pass the pin directory on descriptor 5 for a locked
 session. To run native code, supply the two absolute tool paths
-immediately after the name. The ordinary `client` command works with
-all four variants.
+immediately after the name. Append `--require-cert NAME[@RULE] CERT` after
+the name and optional tool paths to guard publication. The ordinary
+`client` command works with all four variants.
 
 ### Acceptance cases
 
