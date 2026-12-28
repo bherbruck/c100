@@ -9,7 +9,7 @@ import signal
 import subprocess
 import tempfile
 
-from test_lsp import CC, ROOT, Client, position, span
+from test_lsp import CC, ROOT, STANDALONE, Client, install_cli, position, span
 
 ENTRY = """module app;
 import support.lib;
@@ -17,6 +17,9 @@ import std.math;
 i32 saved(){return lib.get();}
 i32 main(){#check(false);return saved();}
 """
+if STANDALONE:
+    # Capture the library before the lease on the transitive import.
+    ENTRY = ENTRY.replace("import support.lib;\nimport std.math;", "import std.math;\nimport support.lib;")
 BUFFER = ENTRY.replace("saved", "unsaved")
 LIB = "module support.lib; import leaf;\n/* 🌙 */ pub i32 get(){return leaf.value();}"
 LEAF = "module leaf;\r\n/* 🧪 */ pub i32 value(){return 41;}"
@@ -118,13 +121,16 @@ def interrupt(target, update=False):
 with tempfile.TemporaryDirectory(prefix='lsp "$ offline" ') as tmp:
     work = Path(tmp)
     install = work / "compiler"
-    for name in ("build", "tools", "std"):
-        (install / name).mkdir(parents=True)
-    driver = Path(shutil.copy2(CC, install / "build/c100"))
-    for name in ("accept", "lsp", "lock"):
-        shutil.copy2(ROOT / "tools" / (name+".c100"), install / "tools")
-    for name in ("math", "position", "utf8", "json"):
-        shutil.copy2(ROOT / "std" / (name+".c100"), install / "std")
+    if STANDALONE:
+        driver = install_cli(install)
+    else:
+        for name in ("build", "tools", "std"):
+            (install / name).mkdir(parents=True)
+        driver = Path(shutil.copy2(CC, install / "build/c100"))
+        for name in ("accept", "lsp", "lock"):
+            shutil.copy2(ROOT / "tools" / (name+".c100"), install / "tools")
+        for name in ("math", "position", "utf8", "json"):
+            shutil.copy2(ROOT / "std" / (name+".c100"), install / "std")
     root = work / "🚀 $(touch invoked) #1"
     (root / "support").mkdir(parents=True)
     entry = root / "main.c100"
@@ -145,8 +151,14 @@ with tempfile.TemporaryDirectory(prefix='lsp "$ offline" ') as tmp:
     pins = work / "entry pins"
     lock = pins / "main.c100.lock"
     locked = ("--locked", pins)
-    assert "lsp [--project DIR" in run("--help").stdout
-    run("lock", *project, "--entry", "-o", pins)
+    if STANDALONE:
+        assert "lsp --project DIR" in run("--help").stdout
+        # Lock directory construction needs the launcher's file utilities.
+        # The language server and all checks still run with an empty PATH.
+        subprocess.run([driver, "lock", *project, "--entry", "-o", pins], cwd=work, check=True)
+    else:
+        assert "lsp [--project DIR" in run("--help").stdout
+        run("lock", *project, "--entry", "-o", pins)
     initial = lock.read_bytes()
     oracle = work / "oracle"
     shutil.copytree(root, oracle)
@@ -163,8 +175,13 @@ with tempfile.TemporaryDirectory(prefix='lsp "$ offline" ') as tmp:
         backup.rename(target)
 
     with server() as c:
-        assert "diagnosticProvider" not in c.request("initialize")["capabilities"]
-        bad_query("diagnostic", doc, -32601)
+        caps = c.request("initialize")["capabilities"]
+        if STANDALONE:
+            assert caps["diagnosticProvider"] == dict(interFileDependencies=False, workspaceDiagnostics=False)
+            bad_query("diagnostic", doc, -32602)
+        else:
+            assert "diagnosticProvider" not in caps
+            bad_query("diagnostic", doc, -32601)
 
     # A saved source cannot reappear under a different module name while
     # editing its declaration. Guard both spelling and filesystem aliases.
@@ -174,7 +191,8 @@ with tempfile.TemporaryDirectory(prefix='lsp "$ offline" ') as tmp:
     with server() as c:
         c.request("initialize")
         c.notify("textDocument/didOpen", textDocument=dict(uri=saved.as_uri(), version=1, text=overlay))
-        assert c.diagnostics(saved.as_uri(), 1)[0]["code"] == "E0303"
+        # Without a grant the standalone server must not read saved.c100.
+        assert c.diagnostics(saved.as_uri(), 1)[0]["code"] == ("E0301" if STANDALONE else "E0303")
     saved.unlink()
     entry.write_text("module saved; pub i32 earlier(){return 42;}")
     for link in (saved.symlink_to, saved.hardlink_to):
@@ -182,7 +200,8 @@ with tempfile.TemporaryDirectory(prefix='lsp "$ offline" ') as tmp:
         with server(*project) as c:
             c.request("initialize")
             c.notify("textDocument/didOpen", textDocument=dict(doc, version=1, text=overlay))
-            assert c.diagnostics(uri, 1)[0]["code"] == "E0303"
+            code = "E0301" if STANDALONE and saved.is_symlink() else "E0303"
+            assert c.diagnostics(uri, 1)[0]["code"] == code
             assert query("documentSymbol") == []
         saved.unlink()
     entry.write_text(ENTRY)
@@ -214,7 +233,11 @@ with tempfile.TemporaryDirectory(prefix='lsp "$ offline" ') as tmp:
         parity(4, BUFFER.replace("return unsaved()", "/*🌙*/return absent()"))
         parity(5, BUFFER.replace("return unsaved()", "#prove(false);return unsaved()"))
         parity(6, BUFFER.replace("import std.math;", ""))
-        assert not edit(7, BUFFER) and c.stats["semantic_reused"] > 0
+        assert not edit(7, BUFFER)
+        if STANDALONE:
+            c.work()
+        else:
+            assert c.stats["semantic_reused"] > 0
 
         # Pull fresh diagnostics without editing the entry. An invalid
         # import, new std shadow or stale lock cannot serve old symbols.
@@ -244,7 +267,11 @@ with tempfile.TemporaryDirectory(prefix='lsp "$ offline" ') as tmp:
         shadow.write_text("module std.math;")
         assert pull()[0]["code"] == "E0302"
         shadow.unlink()
-        for file in (entry, lib, lock, install / "tools/accept.c100", install / "tools/lock.c100"):
+        # The installed compiler reads library sources directly and uses
+        # no hosted acceptance or lock scripts.
+        inputs = ([install / "std/math.c100"] if STANDALONE else
+                  [install / "tools/accept.c100", install / "tools/lock.c100"])
+        for file in (entry, lib, lock, *inputs):
             interrupt(file)
             assert not pull()
         interrupt(entry, update=True)
@@ -254,6 +281,10 @@ with tempfile.TemporaryDirectory(prefix='lsp "$ offline" ') as tmp:
                  contentChanges=[dict(range=span(fresh, "fresh", i), text="after") for i in (0, 1)])
         assert not c.diagnostics(uri, 11)
         assert [s["name"] for s in query("documentSymbol")] == ["after", "main"]
+        if STANDALONE:
+            # A fresh graph probe can now reuse the checked outline.
+            assert not edit(12, fresh.replace("fresh", "after"))
+            c.work(diagnostic=True)
         c.notify("textDocument/didClose", textDocument=doc)
         assert not c.diagnostics(uri, None)
         bad_query("diagnostic", doc, -32602)
@@ -285,5 +316,25 @@ with tempfile.TemporaryDirectory(prefix='lsp "$ offline" ') as tmp:
         leaf.unlink()
         leaf.write_bytes(LEAF.encode())
         assert not pull()
+        if STANDALONE:
+            # Never clip ranges to the diagnostic message limit, quote
+            # arbitrary source spans, or re-read one document as another.
+            for version, length in enumerate((4096, 4097), 3):
+                name = "_" + "A" * (length - 2) + "5"
+                text = BUFFER.replace("return unsaved()", "/* 🐳 */return " + name)
+                (oracle / "main.c100").write_text(text)
+                check = run("check", "--project", oracle, "--entry", "--json", status=1)
+                expected, = json.loads(check.stdout)["diagnostics"]
+                item, = edit(version, text)
+                message = f"Unknown name '{name}'" if length == 4096 else "Unresolved name or module"
+                assert item["code"] == expected["code"] == "E0301"
+                assert item["message"] == expected["message"] == message
+                assert item["range"] == span(text, name)
+                assert expected["file"] == str(oracle / "main.c100")
+                assert text.encode()[expected["start"]:expected["end"]] == name.encode()
+            text = BUFFER.replace("import support.lib;", "import absent;")
+            item, = edit(5, text)
+            assert item["code"] == "E0301" and item["message"] == "Unresolved name or module", item
+            assert item["range"] == span(text, "import absent;")
     assert not (work / "invoked").exists() and entry.read_text() == ENTRY and lock.read_bytes() == initial
 print("Project LSP entry overlays, lock refresh, imported diagnostics, stale input rejection and recovery passed")

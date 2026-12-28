@@ -22023,7 +22023,20 @@ void accuracyFields(AccuracyNotice note) {
     irByte(93); irByte(125);
 }
 
-void jsonMessage(i32 code) {
+// Diagnostic payloads can be byte spans from malformed input or from
+// an imported file. Quote only complete, bounded ASCII identifiers.
+bool unresolvedIdentifier(i32 first,i32 end) {
+    if (first<0 || first>=end || end-first>4096 || end>io_read(-2)) { return false; }
+    if (letter(io_read(first))==0) { return false; }
+    i32 i=first+1;
+    while (i<end) {
+        if (letter(io_read(i))==0 && digit(io_read(i))==0) { return false; }
+        i=i+1;
+    }
+    return true;
+}
+
+void jsonMessage(i32 code,i32 first,i32 end) {
     if (guardDiagnostic() && io_get(VM_FRAME,2)<0) {
         /* Required certificate  */ irText3(2362586152696574674,7045783995075572451,537332);
         if (io_get(VM_FRAME,2)== -1) { /* rejected */ irText(56743210558075634); }
@@ -22038,6 +22051,13 @@ void jsonMessage(i32 code) {
     if (code==1) { /* Invalid source bytes or token */ irChars(73110118); irChars(97108105); irChars(100032115); irChars(111117114); irChars(99101032); irChars(98121116); irChars(101115032); irChars(111114032); irChars(116111107); irChars(101110000); return; }
     if (code==100) { /* Invalid syntax or expression depth */ irChars(73110118); irChars(97108105); irChars(100032115); irChars(121110116); irChars(97120032); irChars(111114032); irChars(101120112); irChars(114101115); irChars(115105111); irChars(110032100); irChars(101112116); irChars(104000000); return; }
     if (code==200) { /* Unsupported construct or compiler limit */ irChars(85110115); irChars(117112112); irChars(111114116); irChars(101100032); irChars(99111110); irChars(115116114); irChars(117099116); irChars(32111114); irChars(32099111); irChars(109112105); irChars(108101114); irChars(32108105); irChars(109105116); return; }
+    if (code==301 && unresolvedIdentifier(first,end)) {
+        /* Unknown name */ irText2(7944837646635431765,1668833);
+        irByte(32); irByte(39);
+        while (first<end) { irByte(io_read(first)); first=first+1; }
+        irByte(39);
+        return;
+    }
     if (code==301) { /* Unresolved name or module */ irChars(85110114); irChars(101115111); irChars(108118101); irChars(100032110); irChars(97109101); irChars(32111114); irChars(32109111); irChars(100117108); irChars(101000000); return; }
     if (code==302) { /* Conflicting declaration */ irChars(67111110); irChars(102108105); irChars(99116105); irChars(110103032); irChars(100101099); irChars(108097114); irChars(97116105); irChars(111110000); return; }
     if (code==303) { /* Invalid module graph */ irChars(73110118); irChars(97108105); irChars(100032109); irChars(111100117); irChars(108101032); irChars(103114097); irChars(112104000); return; }
@@ -22114,7 +22134,7 @@ void jsonDiagnostic(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Ac
     }
     if (id!=0) { capacityFields(id,limit,requested); }
     else { /* ,"message":" */ irChars(44034109); irChars(101115115); irChars(97103101); irChars(34058034);
-        if (note.clause==0) { jsonMessage(code); }
+        if (note.clause==0) { jsonMessage(code,begin,end); }
         else {
             if (note.rule==0) { /* Multiply-add enclosure insufficient and no checked counterexample */ irText6(3311187541815409357,8059630746536063585,8495965148773399283,2371632487655437158,7549866406349191009,8493662480440685029); irText2(8132242838203759214,13036); }
             else { accuracyWords(note,true); }

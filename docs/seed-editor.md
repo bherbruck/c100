@@ -179,7 +179,10 @@ An edit batch applies its changes in order. Each range refers to the
 result of the preceding change. A full replacement resets the text.
 Invalid ranges, positions splitting a surrogate pair, mismatched
 `rangeLength` and budget failures reject the whole batch. Positions
-beyond the line or document clamp to its end. Stale versions are ignored.
+beyond the line or document clamp to its end. The server rejects
+reversed ranges before clamping, including two positions past the end
+of the same line. An empty insertion still counts toward the change
+and work limits. Stale versions are ignored.
 
 In single-document mode the server retains current diagnostics and
 one previous clean text for exact undo or repair. The
@@ -190,6 +193,13 @@ do not recheck source. On any other edit the checker runs a full
 byte span. The server maps that span to UTF-16 and supplies a short
 message. A checker execution failure yields an infrastructure diagnostic
 and cannot populate the success cache.
+
+An unresolved identifier of at most 4,096 bytes appears in the
+`E0301` message in both the editor and `check --json`. The complete
+span must be one ASCII identifier. A longer name or an entire
+`import` clause keeps its full range and a generic message. The
+server uses the checked dependency snapshot for related locations,
+even when the entry and dependency use different line endings.
 
 ## Navigation in unsaved documents
 
@@ -349,9 +359,20 @@ Neither mode provides a sandbox for an untrusted checker.
 
 ```sh
 python3 tools/test_seed_editor.py --stream "$C100_IR" --zero build/c100 --trace --large
+python3 tools/test_lsp.py "$C100_HOME/bin/c100" --standalone
+python3 tools/test_project_lsp.py "$C100_HOME/bin/c100" --standalone
 ```
 
-The suite builds at LLC levels 0 and 2. The optional `--zero` compares
+The two shared suites use an isolated installation with the catalogue
+entries needed by their fixtures. The project suite creates its lock
+before removing `PATH` for the server. It compares unsaved diagnostics
+with a fresh entry check and uses Linux file leases to change captured
+inputs during navigation and edits. Single-file compiler edits exercise
+the exact undo cache. The standalone server still checks changed text
+as a whole and reports `diagnostic_reused`. Function-level semantic and
+IR reuse counters belong to the hosted server.
+
+The seed-specific suite builds at LLC levels 0 and 2. The optional `--zero` compares
 diagnostics and shared navigation cases with the stage-zero server.
 Graph and entry tests exercise relative launches, transitive diagnostics,
 documented local and installed signatures, lock changes, concurrent edits

@@ -4,13 +4,29 @@ import os
 from pathlib import Path
 import random
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve()
+STANDALONE = "--standalone" in sys.argv[1:]
+ARGS = [arg for arg in sys.argv[1:] if arg != "--standalone"]
+CC = Path(ARGS[0] if ARGS else ROOT / "build/c100").resolve()
+
+
+def install_cli(folder):
+    # Like test_seed_editor, use an isolated installation containing
+    # just the catalogue inputs needed here. No global package mutation.
+    for name in ("bin", "std", "examples"):
+        (folder / name).mkdir(parents=True)
+    for name in ("c100", "c100-ir", "c100-lsp", "c100-plan"):
+        shutil.copy2(CC.parent / name, folder / "bin")
+    for name in ("math", "slice"):
+        shutil.copy2(CC.parent.parent / "std" / (name + ".c100"), folder / "std")
+    shutil.copy2(CC.parent.parent / "examples/quarter.c100", folder / "examples")
+    return folder / "bin/c100"
 
 
 class Client:
@@ -28,7 +44,7 @@ class Client:
     def receive(self):
         # Editor clients wait for the reply with stdin open. Check flushing and
         # byte framing, allowing both fragmented and back-to-back messages.
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + (120 if STANDALONE else 15)
         while True:
             header, sep, body = self.pending.partition(b"\r\n\r\n")
             if sep:
@@ -63,6 +79,19 @@ class Client:
         assert params["uri"] == uri and params.get("version") == version, params
         self.stats = params.get("c100")
         return params["diagnostics"]
+
+    def work(self, checked=None, semantic=None, ir=None, diagnostic=False):
+        if STANDALONE:
+            # The installed editor reports exact snapshot reuse. The
+            # hosted server additionally tracks work by function.
+            assert self.stats == {"diagnostic_reused": diagnostic}, self.stats
+        else:
+            if checked is not None:
+                assert self.stats["semantic_checked"] == checked, self.stats
+            if semantic is not None:
+                assert self.stats["semantic_reused"] == semantic, self.stats
+            if ir is not None:
+                assert self.stats["reused"] == ir, self.stats
 
     def open(self, uri, text):
         self.notify("textDocument/didOpen", textDocument={
@@ -244,6 +273,7 @@ def incremental(client, folder):
         {"text": "", "range": {"start": a}}, {"text": "", "rangeLength": 0},
         ranged(b, a, ""), ranged(point(1, 1000), point(1, 999), ""),
         ranged(a, point(0, 3), ""), ranged(split, b, ""), ranged(a, split, ""),
+        ranged(point(999, 1), point(998, 4), ""),
         insert(point(-1, 0), ""), insert(point(1, 2.5), ""), insert(point(1, True), ""),
         insert(point(2147483648, 0), ""), insert({"line": 1}, ""), insert(None, ""),
         dict(ranged(a, b, ""), rangeLength=1), dict(ranged(a, b, ""), rangeLength=-1),
@@ -325,8 +355,8 @@ def spelling_collisions(client, folder):
             assert len(errors) == 1 and errors[0]["code"] == "E0301", errors
             assert errors[0]["range"] == span(source, "7")
             continue
-        assert not errors and client.stats["semantic_checked"] == 1, (errors, client.stats)
-        assert client.stats["semantic_reused"] == client.stats["reused"] == 5, client.stats
+        assert not errors, errors
+        client.work(1, 5, 5)
         for name, decl in zip(names, declarations):
             target = client.request("textDocument/definition", textDocument=dict(uri=uri),
                                     position=span(source, name, 1)["start"])
@@ -344,23 +374,25 @@ def retention(client, folder):
     body = "sink(1);" * 300
     source += "".join(f"void f{i}(){{{body}}}\n" for i in range(160))
     client.open(uri, source)
-    assert client.stats["semantic_checked"] == 162
+    client.work(162)
     client.notify("textDocument/didChange", textDocument=dict(uri=uri, version=2),
                   contentChanges=[{"range": span(source, "48"), "text": "49"}])
     assert not client.diagnostics(uri, 2)
-    assert client.stats["semantic_checked"] == 1, client.stats
-    assert client.stats["semantic_reused"] == client.stats["reused"] == 161
+    client.work(1, 161, 161)
     client.notify("textDocument/didClose", textDocument=dict(uri=uri))
     assert not client.diagnostics(uri, None)
 
 
-def reuse(client, folder):
+def compiler_edits(client, folder):
     uri = (folder / "work.c100").as_uri()
     doc = {"uri": uri}
     source = (ROOT/"compiler/seed.c100").read_text()
     client.open(uri, source)
-    n = client.stats["semantic_checked"]
-    assert n > 100 and not client.stats["semantic_reused"]
+    n = None
+    if not STANDALONE:
+        n = client.stats["semantic_checked"]
+        assert n > 100
+    client.work(semantic=0)
     # Use the same span for all edits, including a failed name lookup and repair.
     where = span(source, "48 <= c")
     for version, edit in enumerate(["49 <= c", "xx <= c", "48 <= c"], 2):
@@ -368,10 +400,16 @@ def reuse(client, folder):
                       contentChanges=[{"range": where, "text": edit}])
         errors = client.diagnostics(uri, version)
         if version == 3:
-            assert errors and errors[0]["code"] == "E0301" and client.stats is None
+            assert errors and errors[0]["code"] == "E0301"
+            if STANDALONE:
+                client.work()
+                assert errors[0]["message"] == "Unknown name 'xx'", errors
+            else:
+                assert client.stats is None
         else:
-            assert not errors and client.stats["semantic_checked"] == 1, (errors, client.stats)
-            assert client.stats["semantic_reused"] == client.stats["reused"] == n-1
+            assert not errors, errors
+            others = n-1 if n is not None else None
+            client.work(1, others, others)
     # Insert and remove an ordinary helper in the actual compiler. All
     # unchanged bodies survive both edits, even with shifted source spans.
     header = "i32 digit(i32 c) {"
@@ -383,17 +421,21 @@ def reuse(client, folder):
         client.notify("textDocument/didChange", textDocument=dict(doc, version=version),
                       contentChanges=[{"range": span(before, old), "text": new}])
         assert not client.diagnostics(uri, version)
-        assert client.stats["semantic_reused"] == n and client.stats["semantic_checked"] == checked
-        assert client.stats["reused"] == n
+        client.work(checked, n, n, diagnostic=version == 6)
     client.notify("textDocument/didClose", textDocument=doc)
     assert not client.diagnostics(uri, None)
+
+
+def dependencies(client, folder):
+    uri = (folder / "work.c100").as_uri()
+    doc = {"uri": uri}
     # Reopen the same URI, then change the dependency on disk between queries.
     dep = folder / "util.c100"
     decl = "pub i32 answer(){return 42;}"
     dep.write_text("module util;" + decl)
     source = "module work; import util; i32 main(){return util.answer();}"
     client.open(uri, source)
-    assert client.stats["semantic_reused"] == 0
+    client.work(semantic=0)
     def definition():
         return client.request("textDocument/definition", textDocument=doc,
                               position=span(source, "answer")["start"])
@@ -436,7 +478,7 @@ i32 value(){auto local=bias;return local;}
     entry = "i32 main(){return direct()+callback();}\n"
     original = start + direct + callback + entry
     client.open(uri, original)
-    assert client.stats["semantic_checked"] == 6
+    client.work(6)
     version = 1
 
     def update(text, reused=None, checked=None, code=None):
@@ -461,14 +503,13 @@ i32 value(){auto local=bias;return local;}
             assert got == expected, (got, expected)
         else:
             assert clean.returncode == 0 and data["ok"] and not got, (data, got)
-            stats = client.stats
-            assert (stats["semantic_reused"], stats["semantic_checked"]) == (reused, checked), stats
+            client.work(checked, reused)
 
     # Reordering by itself reuses every body. The live interface comparison
     # remains independent and still prevents reuse of incompatible IR.
     reordered = "/* 🧪 */ " + start + entry + callback + direct
     update(reordered, 6, 0)
-    assert not client.stats["reused"]
+    client.work(ir=0)
     edited = reordered + "i32 extra(){return direct();}"
     update(edited, 6, 1)
     update(edited, 7, 0)
@@ -485,7 +526,7 @@ i32 value(){auto local=bias;return local;}
     # The dependent constant has identical syntax and a new evaluated value.
     changed = reordered.replace("offset=40", "offset=41")
     update(changed, 5, 1)
-    assert client.stats["reused"] == 5, client.stats
+    client.work(ir=5)
     update(changed.replace("const i32 bias=offset+1;", "const bool bias=true;"), code="E0400")
     proof = changed.replace("return local;", "#prove(bias==42);return local;")
     update(proof, 5, 1)
@@ -570,7 +611,9 @@ def large_text(client, folder):
 
 
 def session(folder, shutdown):
-    with subprocess.Popen([CC, "lsp"], cwd=folder, env=dict(os.environ, PATH=""),
+    # Explicit import grants are independent of initialize.rootUri.
+    command = [CC, "lsp"] + ([folder] if STANDALONE else [])
+    with subprocess.Popen(command, cwd=folder, env=dict(os.environ, PATH=""),
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
         try:
             client = Client(proc)
@@ -590,7 +633,24 @@ def session(folder, shutdown):
                 documents(client, folder)
                 incremental(client, folder)
                 unicode_batches(client, folder)
-                reuse(client, folder)
+                if STANDALONE:
+                    # The full compiler is an import-free source. Exercise
+                    # the standalone undo cache without any filesystem grant.
+                    with subprocess.Popen([CC, "lsp"], cwd=folder, env=dict(os.environ, PATH=""),
+                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as single:
+                        try:
+                            local = Client(single)
+                            local.request("initialize")
+                            compiler_edits(local, folder)
+                            assert local.request("shutdown") is None
+                            local.notify("exit")
+                            assert single.wait(timeout=10) == 0
+                        finally:
+                            if single.poll() is None:
+                                single.kill()
+                else:
+                    compiler_edits(client, folder)
+                dependencies(client, folder)
                 spelling_collisions(client, folder)
                 retention(client, folder)
                 declarations(client, folder)
@@ -649,8 +709,8 @@ def text_differential(folder):
 
     actual = responses(CC, False)
     assert actual == responses(CC, True), "Different replies for equivalent lexical keys"
-    if len(sys.argv) > 2:
-        assert actual == responses(Path(sys.argv[2]).resolve(), False), "Baseline replies changed"
+    if len(ARGS) > 1:
+        assert actual == responses(Path(ARGS[1]).resolve(), False), "Baseline replies changed"
 
 
 def document_limits(args, folder):
@@ -708,6 +768,8 @@ def broken_frames(folder):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="c100 editor é ") as tmp:
+        if STANDALONE:
+            CC = install_cli(Path(tmp) / "install")
         session(Path(tmp), True)
         session(Path(tmp), False)
         text_differential(Path(tmp))
