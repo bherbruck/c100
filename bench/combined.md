@@ -233,3 +233,13 @@ python3 bench/combined.py --compiler before "$OLD" --compiler after build/c100 \
     --unused-helper --cpu 2 --rounds 21 --compile-rounds 7 \
     --json build/reach.json --markdown build/reach.md
 ```
+
+## Scheduling noise
+
+The combined runner reports both elapsed and thread CPU time. Each
+measurement uses the same call, checks the same result and compares all
+output bytes. The CPU interval encloses both monotonic clock reads.
+It excludes time when the thread was descheduled. Use the two metrics
+together on a shared build machine. The JSON retains every sample under
+`times_us` and `thread_us`, with medians and nearest-rank P95 values
+for each. Earlier reports include only elapsed time.
