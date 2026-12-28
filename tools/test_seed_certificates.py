@@ -523,6 +523,52 @@ def project_proofs(folder, stream, zero):
     assert command("--replay-proof-project", "test", 1).startswith(b"E0700")
 
 
+def check_partitions(issue, replay, interchange):
+    def classify(ty, cuts):
+        signature = f"module bounds; #pure #terminates {ty} width(u8 c)"
+        body = "".join(f"if(c{op}{n}){{return {i+1};}}" for i,(op,n) in enumerate(cuts))
+        return (signature + "#ensures(1<=result&&result<=8){" + body + "return 8;}").encode()
+
+    for ty in ("u8", "u16", "u32", "u64", "usize"):
+        for length in range(1,8):
+            cuts = [("<",n+1) if i%2 else ("<=",n)
+                    for i,n in enumerate([0,1,2,3,4,5,254][:length])]
+            proof = interchange(classify(ty,cuts),"width")
+            rows = [list(map(int, row.split()[1:])) for row in proof.splitlines() if row.startswith(b"cut ")]
+            for b in range(256):
+                first = next((i for i,(op,n) in enumerate(cuts) if OPS[op](b,n)),length)
+                value = first+1 if first<length else 8
+                assert [(j,v) for lo,hi,j,v in rows if lo<=b<hi] == [(first,value)]
+
+    program = classify("u32",[("<",128),("<=",239)])
+    proof = interchange(program, "width")
+    for row in proof.splitlines(True):
+        if not row.startswith(b"cut "):
+            continue
+        for field in range(1,5):
+            parts = row.split()
+            parts[field] = str(int(parts[field])+1).encode()
+            invalid = proof.replace(row,b" ".join(parts)+b"\n")
+            assert replay(program,invalid,"width",1).startswith(b"E0700")
+    # A contiguous trace can still claim the wrong first exit.
+    forged = proof.replace(b" 128 ",b" 127 ")
+    assert replay(program,forged,"width",1).startswith(b"E0700")
+    # Accurate rows for the edited source must not authorize a result
+    # outside the declared interval, or a classifier with a dead arm.
+    wrong = program.replace(b"return 1",b"return 0")
+    forged = proof.replace(b"return 1",b"return 0").replace(b"cut 0 128 0 1",b"cut 0 128 0 0")
+    assert issue(wrong,"width",1) == replay(wrong,forged,"width",1)
+    for invalid in (classify("u32",[("<",0)]), classify("u16",[("<=",255)]),
+                    classify("usize",[("<",100),("<",99)]),
+                    classify("u8",[("<",n) for n in range(1,9)]),
+                    program.replace(b"#pure",b""), program.replace(b"#terminates",b""),
+                    program.replace(b"return 1;",b"return 1+0;"),
+                    program.replace(b"1<=result",b"1<result"),
+                    program.replace(b"u8 c",b"u16 c")):
+        assert issue(invalid,"width",1).startswith(b"E0700")
+        assert replay(invalid,proof,"width",1).startswith(b"E0700")
+
+
 def check_predicates(issue, replay, interchange):
     def source(expr, prefix=""):
         return f"module predicates; {prefix} bool accept(u8 c){{return {expr};}}".encode()
@@ -759,6 +805,7 @@ def exercise(folder, stream, zero):
     check_orders(issue, replay, interchange)
     check_calls(issue, replay, interchange)
     check_predicates(issue, replay, interchange)
+    check_partitions(issue, replay, interchange)
     check_ieee(issue, replay, interchange)
     project_proofs(folder, stream, zero)
     coverage(folder, stream, zero)
