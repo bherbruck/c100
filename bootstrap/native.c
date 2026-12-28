@@ -263,6 +263,23 @@ int native(Context *c, Program *p, Options *o) {
     return native_selected(c,p,o,NULL);
 }
 
+/* A separately compiled trusted dependency can use its own feature-test
+ * macros and headers. Never feed text or a directory through to the linker
+ * as a script. The native linker validates sections and relocations. */
+static bool native_dependency(const char *path, char *resolved) {
+    struct stat st;
+    if (!realpath(path,resolved) || stat(resolved,&st) || !S_ISREG(st.st_mode))
+        return false;
+    FILE *f=fopen(resolved,"rb");
+    if (!f) return false;
+    Elf64_Ehdr h;
+    bool ok=fread(&h,sizeof h,1,f)==1 &&
+            !memcmp(h.e_ident,ELFMAG,SELFMAG) &&
+            h.e_ident[EI_CLASS]==ELFCLASS64 && h.e_ident[EI_DATA]==ELFDATA2LSB &&
+            h.e_machine==EM_X86_64 && (h.e_type==ET_REL || h.e_type==ET_DYN);
+    return !fclose(f) && ok;
+}
+
 int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
     if (o->cache_dir && (selected || o->shared || o->host || o->core || p->tasks)) {
         fputs("c100: --cache supports ordinary synchronous executable builds only\n", stderr);
@@ -286,6 +303,11 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
             fputs("c100: output would overwrite proof or lock input\n",stderr);
             return 2;
         }
+        if (o->c_object && !stat(o->c_object,&src) &&
+            src.st_ino == dst.st_ino && src.st_dev == dst.st_dev) {
+            fputs("c100: output would overwrite C object\n",stderr);
+            return 2;
+        }
         if ((o->host || o->c_imports) && !stat(o->host ? o->host : o->c_imports,&src) &&
             src.st_ino == dst.st_ino && src.st_dev == dst.st_dev) {
             fputs("c100: output would overwrite host source\n", stderr);
@@ -300,7 +322,11 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
     char *dir = arena_str(c, dest);
     char *slash = strrchr(dir, '/');
     if (slash) slash[1] = 0; else dir = ".";
-    char parent[PATH_MAX], host[PATH_MAX];
+    char parent[PATH_MAX], host[PATH_MAX], object[PATH_MAX];
+    if (o->c_object && !native_dependency(o->c_object,object)) {
+        fputs("c100: expected a separate Linux x86-64 C object or shared library\n",stderr);
+        return 2;
+    }
     const char *adapter=o->host ? o->host : o->c_imports;
     if (!realpath(dir, parent) || (adapter && !realpath(adapter,host))) {
         perror("c100: path"); return 2;
@@ -349,6 +375,12 @@ int native_selected(Context *c, Program *p, Options *o, const bool *selected) {
         cmd[9]="-x";
         cmd[10]="c";
         cmd[11]=host;
+        if (o->c_object) {
+            cmd[12]="-x";
+            cmd[13]="none";
+            cmd[14]="-Xlinker";
+            cmd[15]=object;
+        }
     }
     if (o->shared) { cmd[6] = "-shared"; cmd[7] = "-fPIC"; }
     if (p->tasks) {

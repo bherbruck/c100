@@ -64,3 +64,24 @@ cooperative tasks, interpreter execution, live replacement, execution
 during verification, build caching and freestanding targets.
 See [the conformance cases](../tools/test_imports.py) for rejection
 paths and preservation of previous output.
+
+## Link a precompiled dependency
+
+Use `--c-object PATH` once with `--c-imports ADAPTER.c` when a native
+dependency needs a separate translation unit. For example, a provider
+can set its own feature-test macros before including system headers.
+
+```sh
+cc -std=c11 -O2 -c provider.c -o build/provider.o
+build/c100 build main.c100 --c-imports adapter.c --c-object build/provider.o -o build/program
+```
+
+Use a trusted Linux x86-64 relocatable object or shared library. The
+driver checks the ELF header, resolves an absolute path, and gives the
+linker one input. No C100 source can select the file. The generated
+declarations cover the adapter boundary. The host developer must ensure
+ABI compatibility between the adapter and its provider. Keep all input
+paths and dependencies stable through linking. With a shared library
+also provide the trusted library and its dependencies at execution time.
+The distribution does not bundle them. A link failure leaves any
+previous executable in place.

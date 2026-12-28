@@ -114,6 +114,7 @@ test: all
 	python3 tools/test_network.py $(TEST_CC)
 	python3 tools/test_interop.py $(TEST_CC)
 	python3 tools/test_imports.py $(TEST_CC)
+	python3 tools/test_c_object.py $(TEST_CC)
 	python3 tools/test_service.py $(TEST_CC)
 	python3 tools/test_examples.py $(TEST_CC)
 	python3 tools/test_mcp.py $(TEST_CC)

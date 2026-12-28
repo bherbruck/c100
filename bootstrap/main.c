@@ -358,10 +358,10 @@ static int usage(FILE *stream) {
           "       c100 dist [--check]\n"
           "       c100 package [--manifest|--check-manifest|--gzip|--verify]\n"
           "       c100 c-header FILE\n"
-          "       c100 build FILE --c-imports ADAPTER.c --opt 0|2 -o PATH\n"
+          "       c100 build FILE --c-imports ADAPTER.c [--c-object PATH] --opt 0|2 -o PATH\n"
           "       c100 build FILE --c-api -o NEWDIR [--export NAME]... [--opt 0|2]\n"
-          "       c100 build FILE -o PATH [--locked PATH] [--require-cert FUNCTION[@RULE] ARTIFACT]... [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
-          "       c100 prove FILE --certificate-coverage --json [--strict]\n"
+          "       c100 build FILE -o PATH [--locked PATH] [--require-cert FUNCTION[@RULE] ARTIFACT]... [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n", stream);
+    fputs("       c100 prove FILE --certificate-coverage --json [--strict]\n"
           "       c100 prove --project DIR --certificate-coverage --json [--locked LOCKDIR]\n"
           "       c100 prove FILE --certify FUNCTION -o ARTIFACT [--proof-cache DIR] [--strict] [--json]\n"
           "       c100 replay-proof FILE FUNCTION ARTIFACT [--json]\n"
@@ -655,6 +655,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
         }
         else if (build && EQS(arg,"--cache") && i+1<argc && !o.cache_dir) o.cache_dir = argv[++i];
         else if (build && EQS(arg,"--c-imports") && !o.c_imports && i+1<argc) o.c_imports=argv[++i];
+        else if (build && EQS(arg,"--c-object") && !o.c_object && i+1<argc) o.c_object=argv[++i];
         else if (build && EQS(arg,"--host") && i+1<argc) o.host = argv[++i];
         else if (profile && EQS(arg,"--freestanding")) o.core = true;
         else if (profile && EQS(arg,"--target") && i+1<argc && !o.target) o.target = argv[++i];
@@ -694,6 +695,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
         return project_checks(c,argv[3],lock_path);
     }
     o.inspect_c = header || checking || EQS(cmd,"index") || EQS(cmd,"doc");
+    if (o.c_object && (!o.c_imports || !*o.c_object)) return usage(stderr);
     if (o.c_imports && (!*o.c_imports || o.host || o.shared || o.core || o.cache_dir ||
                         o.required || async || project || interop || lock_path || o.locked))
         return usage(stderr);

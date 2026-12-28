@@ -14,7 +14,7 @@ typedef struct {
 typedef struct {
     const char *file, *root, *output, *opt, *host, *cache_dir, *llvm_lib, *locked, *target;
     const RequiredProofs *required;
-    const char *c_imports;
+    const char *c_imports, *c_object;
     bool inspect_c;
     bool json, strict, shared, executable, core, extend;
     long timeout;
