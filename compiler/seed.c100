@@ -3722,9 +3722,10 @@ i32 argument(i32 param) {
     i32 expected = namedType(param);
     if (!callbackRef(expected)) {
         i32 arg=tree(1);
-        // Boolean and numeric arguments cannot convert to one another.
         // Diagnose the argument before checking the enclosing result.
+        // A borrowed slice cannot satisfy a non-slice parameter.
         i32 ty=valueType(arg);
+        if (sliceType(ty) && !sliceType(expected)) { reject(400,arg); }
         if ((expected==BOOL && (ty==INT || floatHint(ty) || numberType(ty))) ||
             (ty==BOOL && numberType(expected))) { reject(400,arg); }
         return arg;
@@ -20974,10 +20975,9 @@ void revisionWord(u64 wordValue) {
 
 // FNV-1a in two 32-bit limbs. Multiplication by 2^40+435 is exact
 // in the temporary widths. Truncate explicitly at the limb boundary.
-u64 revisionValue() {
+u64 revisionThrough(i32 limit) {
     u64 high=3421674724;
     u64 low=2216829733;
-    i32 limit=io_read(-2);
     // The single-source reader has no graph size query. Include the
     // same final boundary as a project containing just this module.
     if (limit<0) {
@@ -21010,6 +21010,7 @@ u64 revisionValue() {
     return high*U32_BASE+low;
 }
 
+u64 revisionValue() { return revisionThrough(io_read(-2)); }
 void graphRevision() { writeRevision(revisionValue()); }
 void writeRevision(u64 id) {
     irByte(34); irByte(114);
@@ -21282,7 +21283,20 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Accurac
         irNum(code); irByte(32); irNum(begin); irByte(32); irNum(end); irByte(10);
     }
     /* {"schema":1,"revision": */ irChars(123034115); irChars(99104101); irChars(109097034); irChars(58049044); irChars(34114101); irChars(118105115); irChars(105111110); irChars(34058000);
-    graphRevision();
+    // An invalid parse has no dependency graph beyond this file.
+    // Match the bootstrap's parse snapshot even when the syntax retry
+    // finds a broken expression after we have loaded its imports.
+    // Never shorten a checked, semantic, lock or proof revision.
+    if (code==100) {
+        i32 n=1;
+        i32 parseEnd=io_read(-2);
+        while (n<=io_get(VM_FRAME,0)) {
+            i32 base=io_get(VM_FRAME,3*n);
+            if (base>begin) { parseEnd=base-1; break; }
+            n=n+1;
+        }
+        writeRevision(revisionThrough(parseEnd));
+    } else { graphRevision(); }
     if (code==0) { /* ,"ok":true,"diagnostics":[]}\n */ irChars(44034111); irChars(107034058); irChars(116114117); irChars(101044034); irChars(100105097); irChars(103110111); irChars(115116105); irChars(99115034); irChars(58091093); irChars(125010000); return; }
     /* ,"ok":false,"diagnostics":[{"code":"E */ irChars(44034111); irChars(107034058); irChars(102097108); irChars(115101044); irChars(34100105); irChars(97103110); irChars(111115116); irChars(105099115); irChars(34058091); irChars(123034099); irChars(111100101); irChars(34058034); irChars(69000000);
     if (code<1000) { irByte(48); }
@@ -26935,6 +26949,13 @@ void checkModuleEnd() {
         if (k==125) {
             if (opened==0) { reject(100,t); }
             opened=opened-1;
+        }
+        // Even without a symbol table, an infix-only operator cannot
+        // start a return value, initializer or array element. Minus and
+        // dereference also have prefix forms.
+        if (k==RETURN || k==61 || k==91) {
+            i32 next=kind(t+1);
+            if (next!=45 && next!=42 && precedence(next)>0) { reject(100,t+1); }
         }
         t=t+1;
     }

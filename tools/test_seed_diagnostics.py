@@ -634,6 +634,20 @@ def compare(cli, zero):
         check(*args, status=1)
         src.write_text("module entry; import sub.value; i32 main(){return value.answer();}")
         check(*args, status=1)
+        lib.write_text("module sub.value; pub struct R{i32 x;}; pub R keep(R v){return v;}")
+        src.write_text("module entry; import sub.value; i32 main(){i32[2] a=[1,2];"
+                       "value.keep(view_mut(a,0,2));return 0;}")
+        check(*args, status=1)
+        # Parse failures identify the prefix through the failing file.
+        # Changes to a later file affect a checked revision only.
+        src.write_text("module entry; import sub.value; i32 main(){return %1;}")
+        truncated = check(*args, status=1)
+        lib.write_text(lib.read_text() + "// updated")
+        assert check(*args, status=1) == truncated
+        src.write_text("module entry; import sub.value; i32 main(){return 0;}")
+        complete = check(*args)
+        lib.write_text(lib.read_text() + " again")
+        assert check(*args) != complete
         # The 212th proof edge used to share storage with diagnostic
         # state. Check truth, refutation and subsequent error recovery.
         prefix = "module edges; i32 main(){" + "".join(

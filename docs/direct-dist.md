@@ -51,7 +51,9 @@ each terminating NUL. Keep all inputs stable. Snapshot or revalidation
 errors can stop the command without a report.
 
 The revision tracks the exact file bytes visited in import order, with
-a separator after each file. An early error can stop graph discovery.
+a separator after each file. For a syntax error (`E0100`), the display
+revision ends at the file that failed to parse, even when the compiler
+read ahead. Successful checks include the complete graph.
 Treat the ID as a display aid. The lock and certificate paths still
 compare their full inputs independently.
 
