@@ -25,6 +25,7 @@ usage() {
         'c100 search TEXT | describe ID | examples ID | capabilities [--target TRIPLE] [--json]' \
         'c100 index FILE' \
         'c100 dist [--from DIR] (-o NEW_ARCHIVE.tar.gz | --check ARCHIVE.tar.gz)' \
+        'c100 bench FILE --replace FROM TO [--samples N] [--warmup N] --call NAME [ARG ...]' \
         'c100 self-rebuild --verify | -o NEW_DIR' \
         'c100 lsp [ROOT] | lsp --project DIR [--locked PINS]' \
         'c100 test --examples' \
@@ -1409,6 +1410,27 @@ perform() {
         esac
     done
 }
+case $actions in
+    '192 '*)
+        read -r op skip samples warm <<EOFPLAN
+$actions
+EOFPLAN
+        scratch
+        cp -P -- "$source" "$work/original" || fail 'cannot snapshot benchmark input'
+        [ -f "$work/original" ] && [ ! -L "$work/original" ] || fail 'invalid benchmark input'
+        { printf 'E%s\000%s\000' "$4" "$5"; cat "$work/original"; } > "$work/input"
+        "$bin/c100-plan" --compiler < "$work/input" > "$work/candidate" ||
+            fail 'expected one unambiguous change within the source limit'
+        shift "$skip"
+        {
+            printf 'call %s %s\ncall' "$samples" "$warm"
+            printf ' %s' "$@"
+            printf '\n'
+        } > "$work/arguments"
+        "$bin/c100-ir" --bench "$work/original" "$work/candidate" < "$work/arguments" ||
+            fail 'benchmark failed during reload, execution or result comparison'
+        exit 0 ;;
+esac
 # By default rebuild only the installation. An explicit --from
 # authorizes a trusted source checkout, including its package adapter.
 case $actions in
