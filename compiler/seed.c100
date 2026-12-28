@@ -7056,7 +7056,7 @@ i32 statement() {
             i32 s = reg(CURRENT);
             if (ty != VOID) {
                 vmExpr(reg(LAST_EXPR),0);
-                vmEmit(VM_STORE,io_get(ARITY,s)*2,t);
+                vmEmit(VM_STORE,io_get(VM_SIZE,s+1)*2,reg(LAST_EXPR));
             }
             vmEmit(VM_POST,s,t);
         }
@@ -7189,12 +7189,12 @@ i32 valueStatement(i32 t, i32 k) {
         i32 v = emit(root, k);
         if (irMode()) { irStore(s,k,root,true); }
         if (interpreting()) {
-            vmScalar(k,s);
+            vmType(k,s);
             i32 location = io_get(VM_SIZE,reg(CURRENT));
-            set(VM_SIZE,reg(CURRENT),location+1);
+            set(VM_SIZE,reg(CURRENT),location+vmWidth(k));
             set(VM_ADDR,s,location);
             vmExpr(root,0);
-            vmEmit(VM_STORE,location,s);
+            vmEmit(VM_STORE,location,root);
         }
         if (provingLoop()) {
             i32 key = rangeExpr(root, 0);
@@ -7312,9 +7312,12 @@ i32 valueStatement(i32 t, i32 k) {
             i32 v = expression(valueType(target));
             if (irMode()) { irAssign(target,s,reg(LAST_EXPR)); }
             if (interpreting()) {
-                if (kind(target) != ID) { reject(700,target); }
+                // Hold a checked destination across all RHS evaluation.
+                if (kind(target) == INDEX) { vmIndex(target,0,true); }
+                else { if (kind(target) != ID) { reject(700,target); } }
                 vmExpr(reg(LAST_EXPR),0);
-                vmEmit(VM_STORE,io_get(VM_ADDR,s),target);
+                if (kind(target) == INDEX) { vmEmit(VM_WRITE,0,target); }
+                else { vmEmit(VM_STORE,io_get(VM_ADDR,s),target); }
             }
             save(DESTINATION, 0);
             if (ownedPtr(valueType(base))) {
@@ -7621,6 +7624,7 @@ void vmProfile() {
     while (kind(t) != 0) {
         i32 k = kind(t);
         if (!(k == ID || k == INT || k == MODULE || k == BOOL || integerWidth(k) != 0 ||
+            k == TYPE || k == 91 || k == 93 || sliceKeyword(k) || viewKeyword(k) ||
             k == VOID || k == RETURN || k == IF || k == ELSE || k == TRUE || k == FALSE ||
             k == CHECK || k == AUTO || k == CONST || k == PUB || k == REQUIRES || k == ENSURES ||
             k == CAST || k == WHILE || k == BREAK || k == CONTINUE || k == INVARIANT ||
@@ -7635,6 +7639,18 @@ void vmProfile() {
 
 void vmScalar(i32 k, i32 t) {
     if (k != BOOL && integerWidth(k) == 0) { reject(700,t); }
+}
+
+void vmType(i32 k, i32 t) {
+    if (sequence(k)) { k = element(k); }
+    vmScalar(k,t);
+}
+
+// Use one value slot for each array element, even a single byte. A
+// slice occupies one descriptor slot. The checker forbids escaping it.
+#pure i32 vmWidth(i32 k) {
+    if (arrayType(k)) { return arrayLength(k); }
+    return 1;
 }
 
 // Three instruction columns. Address and end are indexed by declaration
@@ -7662,6 +7678,12 @@ const i32 VM_CALL = 9;
 const i32 VM_POST = 10;
 const i32 VM_RETURN = 11;
 const i32 VM_DONE = 12;
+const i32 VM_REF = 13;
+const i32 VM_VIEW = 14;
+const i32 VM_LEN = 15;
+const i32 VM_READ = 16;
+const i32 VM_TARGET = 17;
+const i32 VM_WRITE = 18;
 // Guards encode the trap number above this base.
 const i32 VM_GUARD = 100;
 
@@ -7677,19 +7699,58 @@ void vmEmit(i32 op, i32 arg, i32 t) {
 }
 
 void vmBegin(i32 s, i32 k, i32 count) {
-    if (k != VOID) { vmScalar(k,s); }
+    if (k != VOID) { vmType(k,s); }
     set(VM_ADDR,s,vmHere());
-    // Parameters, entry copies for ensures, result, then all locals.
-    set(VM_SIZE,s,count*2+1);
+    // Arguments are already contiguous, in source order. The '(' of
+    // the signature records their total width for the call and return.
     i32 p = firstType(s);
     i32 i = 0;
+    i32 width = 0;
     while (i < count) {
         i32 name = typeEnd(p)+1;
-        vmScalar(bindingType(name),name);
-        set(VM_ADDR,name,i);
+        i32 ty = bindingType(name);
+        vmType(ty,name);
+        set(VM_ADDR,name,width);
+        width = width+vmWidth(ty);
         p = nextType(p);
         i = i+1;
     }
+    set(VM_SIZE,s+1,width);
+    // Parameters, entry copies for ensures, result, then all locals.
+    set(VM_SIZE,s,width*2+vmWidth(k));
+}
+
+i32 vmLocation(i32 t) {
+    i32 width = io_get(VM_SIZE,reg(CURRENT)+1);
+    if (kind(t) == RESULT) { return width*2; }
+    i32 location = io_get(VM_ADDR,io_get(LEFT,t));
+    if (reg(CLAUSE) == ENSURES) { return location+width; }
+    return location;
+}
+
+// Named arrays and slices yield a descriptor. An array literal or
+// call instead leaves all of its temporary elements on the stack.
+// Return the temporary width so the consumer can discard them.
+i32 vmStorage(i32 t, i32 depth) {
+    i32 k = valueType(t);
+    if (!sequence(k)) { reject(700,t); }
+    vmType(k,t);
+    if (arrayType(k) && (kind(t) == ID || kind(t) == RESULT)) {
+        vmEmit(VM_REF,vmLocation(t),t);
+        return 0;
+    }
+    vmExpr(t,depth+1);
+    if (arrayType(k)) { return vmWidth(k); }
+    return 0;
+}
+
+void vmIndex(i32 t, i32 depth, bool writing) {
+    i32 width = vmStorage(io_get(LEFT,t),depth);
+    vmExpr(io_get(RIGHT,t),depth+1);
+    if (writing) {
+        if (width != 0) { reject(700,t); }
+        vmEmit(VM_TARGET,0,t);
+    } else { vmEmit(VM_READ,width,t); }
 }
 
 void vmExpr(i32 t, i32 depth) {
@@ -7706,15 +7767,29 @@ void vmExpr(i32 t, i32 depth) {
         vmEmit(VM_CALL,-valueType(a),t);
         return;
     }
-    vmScalar(valueType(t),t);
-    if (op == RESULT) {
-        vmEmit(VM_LOAD,io_get(ARITY,reg(CURRENT))*2,t);
+    vmType(valueType(t),t);
+    if (op == ARRAY) {
+        while (a != 0) {
+            vmExpr(a,depth+1);
+            a = io_get(NEXT,a);
+        }
         return;
     }
-    if (op == ID && io_get(VM_ADDR,a) != -1) {
-        i32 location = io_get(VM_ADDR,a);
-        if (reg(CLAUSE) == ENSURES) { location = location+io_get(ARITY,reg(CURRENT)); }
-        vmEmit(VM_LOAD,location,t);
+    if (op == INDEX) { vmIndex(t,depth,false); return; }
+    if (op == LENGTH) {
+        i32 width = vmStorage(a,depth);
+        vmEmit(VM_LEN,width,t);
+        return;
+    }
+    if (viewKeyword(op)) {
+        if (vmStorage(a,depth) != 0) { reject(700,t); }
+        vmExpr(b,depth+1);
+        vmExpr(io_get(TYPE_BINDING,t),depth+1);
+        vmEmit(VM_VIEW,0,t);
+        return;
+    }
+    if (op == RESULT || (op == ID && io_get(VM_ADDR,a) != -1)) {
+        vmEmit(VM_LOAD,vmLocation(t),t);
         return;
     }
     if (op == ID || op == TRUE || op == FALSE || op == INT || (op == 45 && a == 0 && b == 0)) {
@@ -7786,6 +7861,71 @@ Number vmGet(i32 location) {
     return Number{negative:neg,size:high*RADIX+cast<u64>(io_get(VM_LOW,location))};
 }
 
+// Local loads, stores and argument snapshots never overlap. When a
+// returned array overlaps the argument area, the destination starts
+// at or below the source, so copying forwards is safe.
+void vmCopy(i32 dst, i32 src, i32 width) {
+    i32 i = 0;
+    while (i < width) {
+        set(VM_LOW,dst+i,io_get(VM_LOW,src+i));
+        set(VM_MID,dst+i,io_get(VM_MID,src+i));
+        set(VM_HIGH,dst+i,io_get(VM_HIGH,src+i));
+        i = i+1;
+    }
+}
+
+// A descriptor holds a stack index and an extent, never a host pointer.
+// Check the complete usize before narrowing to an offset. A zero-length
+// tail may start one past the allocation, but no access can use it.
+void vmDescriptor(i32 top, i32 address, i32 length) {
+    set(VM_MID,top,address);
+    set(VM_LOW,top,length);
+    set(VM_HIGH,top,0);
+}
+
+i32 vmSequence(i32 op, i32 arg, i32 t, i32 base, i32 sp) {
+    if (op == VM_REF) {
+        if (sp >= 262144) { reject(-10,t); }
+        vmDescriptor(sp,base+arg,arrayLength(valueType(t)));
+        return sp+1;
+    }
+    if (op == VM_WRITE) {
+        vmCopy(io_get(VM_MID,sp-2),sp-1,1);
+        return sp-2;
+    }
+    if (op == VM_VIEW) {
+        Number lo = vmGet(sp-2);
+        Number hi = vmGet(sp-1);
+        i32 limit = io_get(VM_LOW,sp-3);
+        if (lo.size > hi.size || hi.size > cast<u64>(limit)) { reject(-6,t); }
+        i32 originIndex = io_get(VM_MID,sp-3);
+        vmDescriptor(sp-3,originIndex+cast<i32>(lo.size),cast<i32>(hi.size-lo.size));
+        return sp-2;
+    }
+    // A positive arg means a temporary array immediately below the
+    // optional index. Consume it after computing the length or element.
+    i32 top = sp;
+    if (op != VM_LEN) { top = top-1; }
+    i32 address = top-arg;
+    i32 length = arg;
+    top = address;
+    if (arg == 0) {
+        top = top-1;
+        address = io_get(VM_MID,top);
+        length = io_get(VM_LOW,top);
+    }
+    if (op == VM_LEN) {
+        vmPut(top,Number{negative:false,size:cast<u64>(length)});
+    } else {
+        Number index = vmGet(sp-1);
+        if (index.size >= cast<u64>(length)) { reject(-6,t); }
+        address = address+cast<i32>(index.size);
+        if (op == VM_TARGET) { vmDescriptor(top,address,1); }
+        else { vmCopy(top,address,1); }
+    }
+    return top+1;
+}
+
 void numericFault(i32 t, i32 code) {
     // Constant evaluation must still diagnose E0401, even for --interpret.
     if (interpreting() && io_get(VM_OP,0) < 0) {
@@ -7826,16 +7966,26 @@ void vmExecute() {
         if (fuel == 0) { reject(-10,t); }
         fuel = fuel-1;
         pc = pc+1;
-        if (op == VM_LITERAL || op == VM_LOAD) {
+        if (op == VM_LITERAL) {
             if (sp >= 262144) { reject(-10,t); }
-            if (op == VM_LITERAL) { vmPut(sp,evaluate(t,0)); }
-            else { vmPut(sp,vmGet(base+arg)); }
+            vmPut(sp,evaluate(t,0));
             sp = sp+1;
             continue;
         }
-        if (op == VM_STORE) {
-            sp = sp-1;
-            vmPut(base+arg,vmGet(sp));
+        if (op == VM_LOAD || op == VM_STORE) {
+            i32 width = vmWidth(valueType(t));
+            if (op == VM_LOAD) {
+                if (sp+width > 262144) { reject(-10,t); }
+                vmCopy(sp,base+arg,width);
+                sp = sp+width;
+            } else {
+                sp = sp-width;
+                vmCopy(base+arg,sp,width);
+            }
+            continue;
+        }
+        if (op >= VM_REF && op <= VM_WRITE) {
+            sp = vmSequence(op,arg,t,base,sp);
             continue;
         }
         if (op == VM_UNARY) {
@@ -7868,15 +8018,11 @@ void vmExecute() {
             set(VM_FRAME,depth*2,pc);
             set(VM_FRAME,depth*2+1,base);
             depth = depth+1;
-            i32 count = io_get(ARITY,arg);
+            i32 count = io_get(VM_SIZE,arg+1);
             base = sp-count;
             sp = base+io_get(VM_SIZE,arg);
             if (sp > 262144) { reject(-10,t); }
-            i32 i = 0;
-            while (i < count) {
-                vmPut(base+count+i,vmGet(base+i));
-                i = i+1;
-            }
+            vmCopy(base+count,base,count);
             pc = io_get(VM_ADDR,arg);
             continue;
         }
@@ -7884,8 +8030,9 @@ void vmExecute() {
         if (op == VM_RETURN) {
             sp = base;
             if (io_get(SYMBOL,arg) != VOID) {
-                vmPut(sp,vmGet(base+io_get(ARITY,arg)*2));
-                sp = sp+1;
+                i32 width = vmWidth(io_get(SYMBOL,arg));
+                vmCopy(sp,base+io_get(VM_SIZE,arg+1)*2,width);
+                sp = sp+width;
             }
             depth = depth-1;
             pc = io_get(VM_FRAME,depth*2);
@@ -9326,6 +9473,7 @@ void aliasName() {
         set(PUBLIC, s + 1, 262144);
     }
     if (refWord(at())) { set(KIND, at(), REF_SIG); }
+    if (interpreting() && callbackToken(at())) { reject(700,at()); }
     if (callbackToken(at())) {
         // The next pass checks the signature, then emits its typedef.
         set(TYPE_BINDING, s, -s);
@@ -9856,6 +10004,7 @@ void resolveAliases() {
             if (callbackToken(at() + 3)) { callbackType(false); }
             else {
                 i32 resolved = namedType(at() + 1);
+                if (interpreting()) { vmType(resolved,at()+1); }
                 skipType();
             }
         } else {

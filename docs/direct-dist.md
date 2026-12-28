@@ -223,7 +223,7 @@ for the freestanding ABI, or `--c-imports` for a hosted object with
 foreign calls. Use `bin/c100 c-header FILE` for the adapter declarations.
 The two import commands accept a single source or a local module stream.
 
-## Interpret a scalar program
+## Interpret a single module
 
 The installed compiler can check and execute one module from standard
 input. No linker, LLVM tools, C frontend or temporary files are needed.
@@ -247,8 +247,29 @@ functions, short-circuit operators, branches and loops including
 parameter entry values in postconditions. Loop invariants run before
 every condition test. Proof-only expressions never run.
 
-Use a single synchronous module. Imports, aliases, aggregate types,
-pointers, callbacks, floating-point values, generics and tasks fall
+Fixed arrays of up to 256 integers or Booleans have value semantics.
+Arguments, assignments and return values copy their elements. Pass
+`view(a, lo, hi)` or `view_mut(a, lo, hi)` to a helper to borrow the
+half-open range instead. The interpreter supports aliases of these
+types, `.len`, indexing and reborrowing. The checker rejects conflicting
+loans and escaping slices before execution. Invalid ranges and indices
+trap with `T0006`. An indexed assignment checks its destination before
+evaluating its right-hand side.
+
+```sh
+bin/c100-ir --interpret <<'EOF'
+module demo;
+void bump(slice_mut<i32> tail) { tail[0] = tail[0] + 1; }
+i32 main() {
+    auto a = [7, 41];
+    bump(view_mut(a, 1, a.len));
+    return a[1];
+}
+EOF
+```
+
+This prints `42`. Use a single synchronous module. Imports, records,
+enums, tagged values, pointers, callbacks, floats, generics and tasks fall
 outside this profile. Unsupported constructs are rejected even in
 functions that would never run.
 
@@ -257,7 +278,8 @@ instruction buffer. The interpreter uses explicit frames and the same
 checked integer arithmetic as constant evaluation. Calls beyond 512
 active frames trap with `T0011`. Each run has a budget of 10,000,000
 interpreter instructions and 262,144 value slots shared by arguments,
-entry copies, results, locals and temporary operands. Exhausting either
+entry copies, results, locals and temporary operands. Each array element
+uses one slot, including a byte. A slice uses one slot. Exhausting either
 budget traps with `T0010`. Instruction counts are specific to this
 interpreter. The compiler rejects expression nesting beyond 128 levels
 or more than 262,143 instructions during lowering.
