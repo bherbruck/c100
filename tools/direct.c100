@@ -3534,10 +3534,30 @@ i32 editSource() {
     return io_finish();
 }
 
-// bench FILE --replace FROM TO [--native LLC LD] [--samples N] [--warmup N] --call F [ARG ...]
+// bench FILE | --project DIR [--locked PINS], followed by one private
+// replacement, optional native backend, sample counts and a scalar call.
 i32 benchPlan(i32 cursor) {
     i32 end=limit(cursor+1);
-    if (end<0 || (io_read(cursor+1)==45 && io_read(cursor+2)==45)) { return 2; }
+    if (end<0) { return 2; }
+    bool project=keyword(cursor+1,end)==PROJECT;
+    i32 count=2;
+    i32 pin=0;
+    if (project) {
+        end=limit(end+1);
+        if (end<0) { return 2; }
+        count=3;
+        i32 option=limit(end+1);
+        if (option<0) { return 2; }
+        if (keyword(end+1,option)==PIN) {
+            end=limit(option+1);
+            if (end<0) { return 2; }
+            count=5;
+            pin=count;
+        }
+    } else {
+        if (io_read(cursor+1)==45 && io_read(cursor+2)==45) { return 2; }
+    }
+    i32 fromArg=count+2;
     i32 start=end+1;
     end=limit(start);
     if (end-start!=9 || triple(start,end)!=45045114 || triple(start+3,end)!=101112108 ||
@@ -3546,8 +3566,9 @@ i32 benchPlan(i32 cursor) {
     if (end<0) { return 2; }
     end=limit(end+1);
     if (end<0) { return 2; }
-    i32 count=5;
+    count=count+3;
     i32 action=192;
+    i32 backend=0;
     i32 samples= -1;
     i32 warm= -1;
     while (true) {
@@ -3555,7 +3576,16 @@ i32 benchPlan(i32 cursor) {
         end=limit(start);
         if (end<0) { return 2; }
         if (end-start==6 && triple(start,end)==45045099 && triple(start+3,end)==97108108) { break; }
-        if (count==5 && keyword(start,end)==NATIVE_FLAG) {
+        i32 key=keyword(start,end);
+        if (project && key==PIN && pin==0) {
+            end=limit(end+1);
+            if (end<0) { return 2; }
+            count=count+2;
+            pin=count;
+            continue;
+        }
+        if (key==NATIVE_FLAG && backend==0 && samples<0 && warm<0) {
+            backend=count+2;
             if (io_read(end+1)!=47) { return 2; }
             end=limit(end+1);
             if (end<0 || io_read(end+1)!=47) { return 2; }
@@ -3594,8 +3624,11 @@ i32 benchPlan(i32 cursor) {
     if (end-name>32762 || io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
     if (samples<0) { samples=30; }
     if (warm<0) { warm=3; }
-    send(count); send(0); send(0); send(0);
+    send(count);
+    if (project) { send(3); send(pin); send(0); send(APP); }
+    else { send(0); send(0); send(0); }
     send(action); send(skip); send(samples); send(warm);
+    if (project) { send(fromArg); send(backend); }
     return io_finish();
 }
 

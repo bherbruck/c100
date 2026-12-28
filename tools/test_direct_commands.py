@@ -2844,6 +2844,127 @@ def manifest_commands(folder):
     print("Direct manifest interpreter, native parity and invalid inventory tests passed")
 
 
+def project_bench_commands(folder):
+    import json
+    import shutil
+
+    cli = folder / "bin/c100"
+    root = folder / 'bench app "$ dir'
+    pins = folder / "bench pins"
+    tools = folder / "project benchmark tools"
+    root.mkdir()
+    pins.mkdir()
+    tools.mkdir()
+    for tool in ("cat", "cmp", "cp", "mktemp", "rm"):
+        (tools / tool).symlink_to(shutil.which(tool))
+    env = dict(PATH=str(tools), TMPDIR=str(folder), C100_LLC="/missing", C100_LD="/missing")
+    src = root / "main.c100"
+    dep = root / "lib.c100"
+    leaf = root / "leaf.c100"
+    pin = pins / "main.c100.lock"
+    src.write_text("module demo; import lib; i32 go(i32 n){return lib.inc(n)+2;}"
+                   "i32 main(){return go(39);}")
+    dep.write_text("module lib; import leaf; pub i32 inc(i32 n){return leaf.add(n);}")
+    leaf.write_text("module leaf; pub i32 add(i32 n){return n+1;}")
+    (root / "ignored.c100").write_text("invalid unrelated module")
+    pin.write_bytes(subprocess.check_output(
+        ["/bin/sh", "-c", 'exec "$1" --lock-project < "$2/main.c100" 3< "$2" 4< "$3"',
+         "lock", cli.with_name("c100-ir"), root, folder], env=env))
+    locked = ("--locked", pins)
+    edit = ("--replace", "inc(n)+2", "inc(n)+4")
+    call = ("--call", "go", "39")
+    counts = ("--samples", "2", "--warmup", "1")
+    native = ("--native", *(Path(shutil.which(os.environ.get("C100_"+name, name.lower()))).resolve()
+                             for name in ("LLC", "LD")))
+
+    def inputs():
+        return {p: (p.stat().st_ino, p.stat().st_ctime_ns, p.read_bytes())
+                for parent in (root, pins) for p in parent.iterdir() if p.is_file()}
+
+    def run(*args, failure=False, change=None):
+        before = inputs()
+        process = subprocess.run([cli, "bench", "--project", root, *args], capture_output=True,
+                                 env=dict(env, BENCH_EDIT=str(change or "")), timeout=60)
+        if change is None:
+            assert inputs() == before, "benchmark modified its inputs"
+        assert not list(folder.glob(".c100.*"))
+        if failure:
+            assert process.returncode == 2 and not process.stdout and process.stderr, (args, process)
+            return
+        assert process.returncode == 0 and not process.stderr, process
+        data = json.loads(process.stdout)
+        assert data["schema"] == 1 and len(data["cold_us"]) == 2
+        assert data["engine"] == ("standalone-native" if "--native" in args else "standalone-vm")
+        assert data["samples"] == 2 and data["warmup"] == 1
+        assert len(data["times_us"]) == len(data["ready_us"]) == len(data["reused"]) == 2
+        assert sum(data["times_us"]) == sum(data["phase_totals_us"].values())
+        assert sum(data["ready_us"]) + data["phase_totals_us"]["execute"] == sum(data["times_us"])
+        assert (data["p50_us"], data["p95_us"]) == (min(data["times_us"]), max(data["times_us"]))
+        return data
+
+    for options in ((), locked, native, (*locked, *native)):
+        data = run(*edit, *options, *counts, *call)
+        assert data["results"] == [42, 44]
+        assert data["project"] == dict(entry="main.c100", locked="--locked" in options,
+                                       requirements=[], result_bits=["000000000000002a", "000000000000002c"])
+        totals = data["totals"]
+        assert totals["semantic_checked"] + totals["semantic_reused"] == 8
+        if "--native" in options:
+            assert totals["native_emitted"] == 2 and totals["native_reused"] == 6
+    data = run(*locked, "--replace", "inc(n)+2", "inc(n)-41", *counts, *call)
+    assert data["results"] == [42, -1] and data["project"]["result_bits"][1] == "00000000ffffffff"
+    for args in [(*edit, *locked, *locked, *call), (*edit, "--locked", pin, *call),
+                 (*edit, "--root", root, *call), (*edit, "--samples", "0", *call),
+                 (*edit, *call, *locked), (*edit, "--call", "inc", "39"),
+                 (*edit, "--call", "go", "2147483648"), (*edit, "--native", native[1], "/bin/true", *call),
+                 ("--replace", "n", "z", *call), ("--replace", "i32 main", "i32 other", *call),
+                 ("--replace", "i32 go", "u32 go", *call), ("--replace", "import lib;", "import lib;import leaf;", *call),
+                 ("--replace", "+2", "+missing", *call), ("--replace", "+2", "/0", *native, *counts, *call)]:
+        run(*args, failure=True)
+    for path in (leaf, pin):
+        original = path.read_bytes()
+        path.write_bytes(original + b" ")
+        run(*edit, *locked, *counts, *call, failure=True)
+        path.write_bytes(original)
+    for path in (leaf, src, pin):
+        backup = path.with_name("saved")
+        path.rename(backup)
+        path.symlink_to(backup)
+        run(*edit, *locked, *counts, *call, failure=True)
+        path.unlink()
+        backup.rename(path)
+    # Check installed imports and exact 64-bit results beyond the
+    # precision of a double. A project-local std shadow must fail.
+    base = src.read_bytes()
+    src.write_text("module demo; import std.math; "
+                   "u64 large(){return 18446744073709551615;} "
+                   "i32 main(){return math.clamp(42,0,42);}")
+    wide = ("--replace", "615", "614", *counts, "--call", "large")
+    assert run(*wide)["project"]["result_bits"] == ["ffffffffffffffff", "fffffffffffffffe"]
+    shadow = root / "std"
+    shadow.mkdir()
+    shutil.copy2(folder / "std/math.c100", shadow)
+    run(*wide, failure=True)
+    src.write_bytes(base)
+    # Simulate a concurrent save after the final sample but before
+    # publication. Every kind of stale input invalidates the whole report.
+    stream = cli.with_name("c100-ir")
+    saved = stream.with_suffix(".saved")
+    stream.rename(saved)
+    try:
+        stream.write_text('#!/bin/sh\n"$0.saved" "$@" || exit $?\n'
+                          'case "$1" in --bench-project*) printf " " >> "$BENCH_EDIT" ;; esac\n')
+        stream.chmod(0o700)
+        for path in (src, leaf, pin):
+            original = path.read_bytes()
+            run(*edit, *locked, *counts, *call, failure=True, change=path)
+            assert path.read_bytes() == original + b" "
+            path.write_bytes(original)
+    finally:
+        saved.replace(stream)
+    print("Standalone project bench passed VM/native edits, graph locks, result bits and stale input checks")
+
+
 def bench_commands(folder):
     import json
     import shutil
@@ -2976,6 +3097,7 @@ if __name__ == "__main__":
                 path.write_bytes(archive.extractfile(entry).read())
                 assert path.read_bytes() == (BUILD.parent / rel).read_bytes()
         bench_commands(folder)
+        project_bench_commands(folder)
         identity_commands(folder)
         discovery_commands(folder)
         source_limits(folder)

@@ -4,8 +4,10 @@ For the [installed standalone equivalent](direct-dist.md#time-edits-to-the-compi
 replace `build/c100` in the first example with `bin/c100`. The standalone
 command reads two private file snapshots. It reports wall time through
 checked publication and first execution, including snapshot reads. The
-development compiler below uses in-memory edits and also accepts projects,
-native publication and async functions.
+[standalone project benchmark](direct-dist.md#time-edits-to-a-project-entry)
+supports entry edits with imports, optional locks and native publication.
+The development compiler below uses in-memory edits and also accepts
+async functions and certificate requirements.
 
 ```sh
 build/c100 bench compiler/seed.c100 --replace '48 <= c' '49 <= c' \

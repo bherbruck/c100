@@ -26,6 +26,7 @@ help_text() {
         'c100 search TEXT | describe ID | examples ID | capabilities [--target TRIPLE] [--json]' \
         'c100 status [--json] | index|status FILE [--bindings] [--root DIR] [--locked PIN]' \
         'c100 dist [--from DIR] (-o NEW_ARCHIVE.tar.gz | --check ARCHIVE.tar.gz)' \
+        'c100 bench --project DIR --replace FROM TO [--locked PINS] [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
         'c100 bench FILE --replace FROM TO [--native LLC LD] [--samples N] [--warmup N] --call NAME [ARG ...]' \
         'c100 self-rebuild --verify | -o NEW_DIR (insert --opt 2 before either option for full compiler optimization)' \
         'c100 lsp [ROOT] | lsp --project DIR [--locked PINS]' \
@@ -1676,29 +1677,68 @@ perform() {
 }
 case $actions in
     '192 '*|'205 '*)
-        read -r op skip samples warm <<EOFPLAN
+        read -r op skip samples warm fromarg backendarg <<EOFPLAN
 $actions
 EOFPLAN
         scratch
+        kind=--bench
+        if [ "$project" = 61 ]; then
+            kind=--bench-project
+            pick "$fromarg" "$@"; from=$selected
+            pick "$((fromarg+1))" "$@"; to=$selected
+        else
+            from=$4 to=$5 backendarg=7
+        fi
         cp -P -- "$source" "$work/original" || fail 'cannot snapshot benchmark input'
         [ -f "$work/original" ] && [ ! -L "$work/original" ] || fail 'invalid benchmark input'
-        { printf 'E%s\000%s\000' "$4" "$5"; cat "$work/original"; } > "$work/input"
+        { printf 'E%s\000%s\000' "$from" "$to"; cat "$work/original"; } > "$work/input"
         "$bin/c100-plan" --compiler < "$work/input" > "$work/candidate" ||
             fail 'expected one unambiguous change within the source limit'
         if [ "$op" = 205 ]; then
-            bench_llc=$7
-            bench_ld=$8
+            pick "$backendarg" "$@"; bench_llc=$selected
+            pick "$((backendarg+1))" "$@"; bench_ld=$selected
         fi
         shift "$skip"
         {
-            printf 'call %s %s\ncall' "$samples" "$warm"
+            printf 'call %s %s' "$samples" "$warm"
+            if [ "$project" = 61 ]; then
+                if [ -n "$pin" ]; then printf ' 1'; else printf ' 0'; fi
+            fi
+            printf '\ncall'
             printf ' %s' "$@"
             printf '\n'
         } > "$work/arguments"
         if [ "$op" = 205 ]; then
-            set -- --bench-native "$work/original" "$work/candidate" "$bench_llc" "$bench_ld"
+            set -- "$kind-native" "$work/original" "$work/candidate" "$bench_llc" "$bench_ld"
         else
-            set -- --bench "$work/original" "$work/candidate"
+            set -- "$kind" "$work/original" "$work/candidate"
+        fi
+        if [ "$project" = 61 ]; then
+            # Both cold checks and every timed reload consume one private
+            # lock. Never use a candidate's own imports as its reference.
+            if [ -n "$pin" ]; then
+                cp -P -- "$pin" "$work/main.c100.lock" || fail 'cannot snapshot benchmark lock'
+                [ -f "$work/main.c100.lock" ] && [ ! -L "$work/main.c100.lock" ] || fail 'invalid benchmark lock'
+            else
+                compile --lock-project > "$work/main.c100.lock" || fail 'cannot snapshot benchmark graph'
+            fi
+            "$bin/c100-ir" "$@" < "$work/arguments" 3< "$root" 4< "$bin/.." 5< "$work" > "$work/report" ||
+                fail 'project benchmark failed during reload, execution or result comparison'
+            # A save during the last native link must invalidate the
+            # distribution too. Recheck the graph before publishing it.
+            supplied=$pin
+            pin=$work/main.c100.lock
+            directory "$root"
+            [ -f "$source" ] && [ ! -L "$source" ] || fail 'stale benchmark entry'
+            compile --check-project-locked || fail 'stale benchmark imports'
+            cmp -s -- "$source" "$work/original" || fail 'stale benchmark entry'
+            if [ -n "$supplied" ]; then
+                directory "$pins"
+                [ -f "$supplied" ] && [ ! -L "$supplied" ] &&
+                    cmp -s -- "$supplied" "$pin" || fail 'stale benchmark lock'
+            fi
+            cat "$work/report"
+            exit 0
         fi
         "$bin/c100-ir" "$@" < "$work/arguments" ||
             fail 'benchmark failed during reload, execution or result comparison'

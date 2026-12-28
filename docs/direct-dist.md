@@ -938,8 +938,58 @@ The public command requires a distinct edit.
 
 The shell adapter uses `cp`, `cat`, `mktemp` and `rm`. The compiler uses
 Linux CLOCK_MONOTONIC and getrusage. No external timer, language runtime
-or code generation tool is required for the interpreter. Project graphs,
-async functions and guarded campaigns remain outside this command.
+or code generation tool is required for the interpreter. Benchmarks of
+async functions and campaigns requiring certificates remain unsupported.
+
+### Time edits to a project entry
+
+Run these commands from a checkout containing `examples/project`.
+Set `C100_HOME` to the extracted standalone installation. Choose a new
+directory for `reviewed-pins`.
+
+```sh
+"$C100_HOME/bin/c100" bench --project examples/project --replace '== 42' '>= 42' \
+    --samples 5 --warmup 1 --call main
+"$C100_HOME/bin/c100" lock --project examples/project --entry -o reviewed-pins
+"$C100_HOME/bin/c100" bench --project examples/project --replace '== 42' '>= 42' \
+    --locked reviewed-pins \
+    --native "$(realpath "$(command -v llc)")" "$(realpath "$(command -v ld)")" \
+    --samples 5 --warmup 1 --call main
+```
+
+The edit applies only to `DIR/main.c100`. Select a synchronous scalar
+function declared in that entry, which must also have a synchronous
+`main`. Imported helpers can be called by the project. They cannot be
+selected directly with `--call`. The project's build scripts and test
+files are never run.
+
+Every run takes a private copy of `PINS/main.c100.lock` or generates a
+private lock from the original graph. The original and edited entry
+bytes remain in private files. Each reload opens the actual entry for
+identity checks, reads the selected overlay, resolves imports under the
+granted project and installation roots and compares the graph to the
+same lock. A change to the import list or a dependency invalidates the
+run. Before publishing timings, the launcher checks the graph again and
+uses `cmp` to compare the entry and any supplied lock with their initial
+bytes. Keep the project and installation stable during measurement.
+These checks do not provide filesystem isolation or detect a transient
+change restored between checks.
+
+The JSON `project` object includes `entry`, `locked` (whether the caller
+supplied the pin directory), an empty `requirements` list and
+`result_bits` for the original and edited calls. Each hexadecimal value
+uses the declared result width, zero extended to 64 bits. For example,
+`i32` −1 is `00000000ffffffff`. Both cold native results must also
+match a fresh execution in the checked interpreter outside the timed
+interval. All warmups and samples compare the type and complete return
+value with their own cold result.
+
+Project `snapshot` time includes opening the physical entry and the
+private entry overlay. Dependency reads, lexing of imports and lock
+verification are included in `declarations`. Graphs with imports currently
+recheck every body. The native backend can still reuse code for unchanged
+functions. Lock preparation, final validation and report publication
+are outside the timed intervals.
 
 ### Measure native patches
 
