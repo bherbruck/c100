@@ -1,0 +1,143 @@
+# Who builds and runs C100
+
+The Linux x86-64 default in 0.49 is the C99 driver `build/c100`.
+Use the installed self-hosted compiler for [issue #6](https://github.com/bherbruck/c100/issues/6).
+
+```sh
+build/stage3 emit-llvm examples/midpoint.c100
+build/stage3 build examples/midpoint.c100 --native --opt 2 --print-result -o build/mid
+build/mid
+```
+
+The second command sends C100-generated LLVM IR on standard input to
+`llc`. GNU `ld` links **only** the resulting `module.o` into a static ELF.
+The module defines Linux process entry, integer printing, trap reporting
+and exit via system calls. There is no startup object, installed runtime
+object, libc, generated C, C header or stage-zero invocation in this path.
+Unsupported checked constructs fail before code generation can publish a
+program. [The offline test](https://github.com/bherbruck/c100/blob/main/.github/installed-native.sh)
+uses Docker and strace to observe both optimization settings. Rebuilding
+stage 3 still takes the bootstrap path below.
+
+`C100_LLC` and `C100_LD` select the direct tools. `CC` selects the cold
+bootstrap compiler and `C100_CLANG` the legacy application driver.
+
+## How the other paths differ
+
+* **Cold build.** [stage0.sh](../bootstrap/stage0.sh) uses sh, mkdir, mv,
+  rm, rmdir and a C99 compiler. It links all `bootstrap/*.c` except `host.c`
+  with `runtime/trap.c` and `runtime/task.c` in interpreter mode, libdl and
+  libm. Four PIC objects are built separately. The optional Make path keeps
+  per-file objects and dependency files. The C100 rebuild scheduler compares
+  preprocessed `.i` files and caches the resulting objects and executable.
+* **Bootstrap.** Stage zero builds the coordinator and stage 1 from C100
+  using LLVM IR, Clang, `host.o` and the appropriate host source. Stages 1
+  and 2 each translate the seed to C on stdin with `seed_rt.h` and
+  `bootstrap/host.c`. Clang produces stages 2 and 3. The
+  [verification pass](../compiler/README.md) also compares generated C
+  and optimized LLVM text. This fixed point still depends on a C frontend.
+* **Default application build.** Stage zero gives `unit.ll` and the selected
+  runtime to Clang. Stages 1–3 instead pass a C translation unit and the
+  seed header. Tasks add `task.o` and a hosted or shared entry object.
+  Native maps add `runtime/map.c` and pthreads. Strict floats use libm.
+  Hosted links rely on the platform driver for startup files and libc.
+  Freestanding stage-zero builds combine LLVM with `runtime/core.c` into
+  a relocatable object using `-nostdlib -r`, with LLD on AArch64.
+* **Explicit foreign code.** Import adapters receive generated declarations.
+  The seed separately builds `adapter.o`. Either driver may add a requested
+  foreign ELF object or library. Exports produce `c100.h` and `libc100.so`
+  with a generated linker map. Stage zero compiles generated `adapter.c`,
+  LLVM and `shared.o`. The seed emits the wrapper in its generated C.
+  Network programs explicitly link the selected adapter, with libssl
+  and libcrypto for optional OpenSSL 3. DNS can use a separate helper.
+* **Packaging.** The writer builds a C100 compressor with its C file adapter.
+  Verification separately links `decoder.o` from `examples/gunzip.c100`
+  and the freestanding core with `verify_package.c`. The clean distribution
+  job repeats the cold build. Removing Clang from the scalar path leaves
+  both packaging dependencies in place.
+
+## Component assignments
+
+Each row names files relative to its directory. **Port** means move the
+stated behavior into C100. **Host** identifies an OS or foreign interface
+and its allowed scope. **Test** is independent validation or example code.
+C100 sources may still need the stage-zero interpreter. **Output** labels
+the installed products from [the package manifest](../tools/distribution.txt).
+
+| Directory | Files | Role | Responsibility or next step |
+| --- | --- | --- | --- |
+| build | `c100` | Output | Development compiler. Replace after parity and a clean installed self-rebuild. |
+| build | `stage1 stage2 stage3` | Output | Successive seed executables. Compare stage 2 with stage 3 byte for byte. |
+| build | `runtime.o host.o shared.o` | Output | Hosted, host-service and shared variants of trap.c. |
+| build | `task.o` | Output | Hosted task runtime from task.c. |
+| . | `Makefile` | Test | Optional C build, independent Python suites, benchmarks and sanitizer runs. |
+| bootstrap | `stage0.sh` | Host | Retain the offline cold build for machines without C100. |
+| compiler | `build.c100 seed.c100` | C100 | Stage ordering, seed frontend, checked C translation and opt-in scalar LLVM translation. |
+| compiler | `build_host.c` | Port | Move comparison and publication policy into build.c100. Keep process and file primitives. |
+| compiler | `seed_rt.h` | Port | Replace generated C helpers with native checked operations, storage and trap handling. |
+| bootstrap | `host.c` | Port | Move CLI, dependency selection, diagnostics and link recipes to the seed. Keep byte I/O and process calls. |
+| bootstrap | `main.c driver.h engine.h source.c syntax.h parse.c` | Port | Unify command dispatch, source snapshots, parsing and span diagnostics with the seed. |
+| bootstrap | `check.c generic.h sema.h ownership.c` | Port | Match generic specialization, effects, ownership flow and loan diagnostics in the seed. |
+| bootstrap | `ir.c ir.h interp.c tool.c tool.h` | Port | Implement checked lowering, interpretation and named tool service dispatch in C100. |
+| bootstrap | `proof.c proof.h certificate.c numerical.c numerical.h linear.c linear.h decimal.c decimal.h` | Port | Reconstruct typed claims, replay premises, integer ranges and decimal conversions in the self-hosted frontend. |
+| bootstrap | `llvm.c packed.h reduction.h` | Port | Extend seed LLVM lowering through hosted and freestanding ABIs and guarded optimizations. |
+| bootstrap | `native.c build_cache.c build_cache.h llvm_object.c` | Port | Move target and object selection, cache validation and LLVM worker policy to C100. |
+| bootstrap | `imports.c imports.h interop.c interop.h export_elf.h` | Port | Share C declaration checking, ABI generation and ELF export validation across stages. |
+| bootstrap | `semantic_cache.c semantic_cache.h live.c patch.c patch.h` | Port | Reuse checked bodies, pin dispatch generations and commit or roll back patches in C100. |
+| bootstrap | `session.c session.h watch.c watch.h` | Port | Own session protocol and refresh policy in C100. Keep socket and filesystem notifications as host calls. |
+| bootstrap | `accept.c lock.c lock_stream.h project_lock.c` | Port | Move project traversal, test invocation, snapshot and lock publication rules into the self-hosted tools. |
+| bootstrap | `bench.c fuzz.c explore.c schedule.c` | Port | Run measured edits, input execution, shrinking and deterministic task replay on the C100 engine. |
+| bootstrap | `discovery.c document.c format.c index.c lsp.c mcp.c` | Port | Serve tokens, checked declarations, editor updates and agent requests from the same self-hosted queries. |
+| bootstrap | `ci.c rebuild.c dist.c manifest.c package.c` | Port | Migrate command recipes and artifact validation to C100. Leave file and process operations at the boundary. |
+| runtime | `trap.c runtime.h cast.h codes.h core.c core.h` | Port | Preserve traps, scratch limits, depth, ownership bookkeeping, alias checks and staged writes in a C100 runtime. |
+| runtime | `strict.h` | Port | Lower strict IEEE operations and enforce the floating environment in the native backend. |
+| runtime | `host.h` | Host | Fixed scalar service signatures for explicitly hosted compiler and tool builds. |
+| runtime | `task.c task.h map.c map.h parallel.c parallel.h` | Port | Implement scheduling, cancellation, ordered joins and cleanup in C100 over OS threads and waits. |
+| runtime | `callback.c callback.h` | Host | Optional C embedding ABI for loading, replacing and draining typed callback registrations. |
+| runtime | `network.c network.h network_adapter.c network_filter.c network_tls.h network_resolver.c tcp.h` | Port | Move grants, deadlines, buffer policy and connection lifecycle into the library. Keep socket calls, system DNS and OpenSSL bindings. |
+| tools | `accept.c100 bench.c100 ci.c100 dist.c100 lock.c100 manifest.c100 package.c100 rebuild.c100` | C100 | Project, measurement, build, validation and archive policies. |
+| tools | `cert.c100 derive.c100 decimal.c100 ieee.c100 rounding.c100` | C100 | Certificate kernel and constructor, decimal reference, arithmetic and rounding evidence. |
+| tools | `discover.c100 doc.c100 format.c100 fuzz.c100 lsp.c100 mcp.c100 schedule.c100` | C100 | Discovery, rendering, campaigns, protocol handling and schedule exploration. |
+| tools | `gzip.c100` | C100 | Compress release tar streams. |
+| examples | `gunzip.c100` | C100 | Decode the gzip stream with std.compress for package verification. |
+| tools | `gzip_host.c verify_package.c` | Port | Replace hosted file streaming and tar comparison with C100 file APIs. |
+| std | `async.c100 channels.c100 core.c100 io.c100 mem.c100 slice.c100 stream.c100` | C100 | Library types, memory, tasks and stream operations. |
+| std | `base64.c100 compress.c100 csv.c100 http.c100 json.c100 position.c100 text.c100 url.c100 utf8.c100 ws.c100` | C100 | Codecs, source positions and protocol parsing. |
+| std | `fuzz.c100 math.c100 proof.c100 search.c100 test.c100` | C100 | Algorithms, proofs and independent test utilities. |
+| examples/c-api | `caller.c` | Test | External C consumer of the generated header. |
+| examples/c-imports | `adapter.c` | Test | Explicit foreign import implementation. |
+| examples/network | `deadline_host.c deadline_script.c loopback.c script.c` | Test | Trusted loopback grants and deterministic socket fixtures. |
+| bench | `combined.c kernels.c combined_driver.c frame_driver.c staging_driver.c` | Test | Optimized C references and timing drivers for issues 3 and 4. |
+| tools | `test_arena.c test_callbacks.c test_map_threads.c test_parallel.c test_strict.c test_watch_events.c` | Test | Independent C checks of storage, foreign calls, scheduling, arithmetic and watch events. |
+| tools | `test_network.c test_network_deadlines.c test_network_tls.c` | Test | Socket, deadline and TLS integration tests. |
+
+## Process and loader sites
+
+These are direct C call sites, including callers of the shared launcher.
+The compiler drivers can start an assembler and a linker. Separate Python
+oracles also build temporary C and LLVM fixtures, launch compilers and
+programs, and run QEMU for AArch64. They are outside application builds.
+
+| C source | Executed or dynamically loaded dependencies |
+| --- | --- |
+| `bootstrap/native.c` | Clang, current driver and generated bootstrap coordinator. |
+| `compiler/build_host.c` | Development and seed stages, plus Clang for verification. |
+| `bootstrap/host.c` | Clang by default, or llc and GNU ld for the direct path. |
+| `bootstrap/interop.c` | Clang for C library exports. |
+| `bootstrap/llvm_object.c` | Explicit LLVM shared library, forked object worker and ld for live images. |
+| `bootstrap/patch.c` | Live shared images containing selected functions and the shared runtime. |
+| `bootstrap/live.c` | Forked proof worker using a frozen generation. |
+| `bootstrap/mcp.c` | Current compiler via /proc/self/exe for selected requests. |
+| `bootstrap/accept.c` | Selected stage and generated test executable. |
+| `bootstrap/ci.c` | Development, instrumented and seed executables in the validation plan. |
+| `bootstrap/rebuild.c` | Host C compiler for preprocessing, compilation and linking. |
+| `bootstrap/package.c` | Current compiler, Clang, compressor and package verifier. |
+| `bootstrap/dist.c` | Shell cold build, development compiler and extracted stages. |
+| `runtime/callback.c` | Explicitly registered C100 shared libraries. |
+| `runtime/network.c` | Configured resolver helper for bounded DNS lookups. |
+
+Run `python3 tools/test_implementation.py` from a checkout or extracted
+release. It checks source coverage, shipped artifacts and direct process
+and library calls. This is a source scan. Use the isolated job
+for observed dependencies and the
+[production checklist](production.md) for the cutover criteria.
