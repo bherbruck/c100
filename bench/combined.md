@@ -74,3 +74,65 @@ output or undefined symbol stops the run.
   and object hashes, output hashes, all sample series and summaries. The
   generated split source matches the issue script byte for byte with SHA-256
   `384ab90583b1980b92c27a2d7c6f477db0ade4dbe89fdb7ac51fa05138d858a0`.
+
+## Results and remaining costs
+
+[Recorded run](combined-results.md) · [Raw samples](combined-results.json)
+· [Storage rules](../docs/freestanding.md#compact-loop-storage)
+
+The run used the 269b464 baseline and the emitter in 13e83c1 on CPU 3,
+31 randomized rounds and 11 timed builds per object. Both drivers were
+built with GCC using `-O2 -g -Werror`. Timing includes the complete
+transform call. Separate copies were built from the two source trees.
+
+The combined function has 353 logical cells and 382 instructions.
+The original selector refused frames above 128 cells. A call to
+Fibonacci in a disjoint branch also ruled out the loop-only path.
+The new plan uses 51 private cells and reserves all 353 logical cells.
+The generated LLVM includes a decision comment for each freestanding
+function. It records the original size, calls, loops, selected mode,
+private count and why each whole or compact plan was declined.
+The [two-shape tests](../tools/test_combined.py) compare all output
+bytes with C and check rollback, spans on x86-64, alias rejection,
+scratch limits and recursive depth. CI checks correctness without
+putting a timing threshold on shared runners.
+
+### Independent limits
+
+A [generated IR probe](../tools/test_compact.py) varies one dimension
+at a time. It starts with a real byte sum, adds unused cells or true
+guards and optionally calls another function on the empty-input path.
+Each generated module runs with exact and insufficient scratch. To
+capture the emitted LLVM and assembly for both compilers, point OLD at
+a separate source checkout of 269b464 with its compiler built.
+
+```sh
+python3 tools/test_compact.py "$OLD/build/c100" --baseline "$OLD" --save build/prior
+python3 tools/test_compact.py build/c100 --save build/current
+```
+
+| Cells | Instructions | Separate call | Prior guarded vector loop | Current guarded vector loop |
+| ---: | ---: | --- | --- | --- |
+| 127, 128 | 64 | no | yes | yes |
+| 129 | 64 | no | no | yes |
+| 64 | 511, 512 | no | yes | yes |
+| 64 | 513 | no | no | yes |
+| 64 | 64 | no | yes | yes |
+| 64 | 64 | yes | no | yes |
+| 1,024 | 4,096 | yes | no | yes |
+| 1,025 | 64 | no | no | no |
+| 64 | 4,097 | no | no | no |
+
+On Clang 19 x86-64, the optimized sum used a 16-byte LLVM load and a
+`psadbw` reduction in assembly. Before the change, the cases just over
+each original limit and the disjoint call lacked both. The original
+scalar checked path remains available. A separate 256-cell case forces
+a descriptor into the last private cell and its length into scratch.
+
+GCD still spends the most time per call and uses a data-dependent
+remainder loop. Matrix square had the largest ratio to C, even with
+similar times for the two C100 shapes. Neither additional promotion
+nor larger frame limits can establish that all remaining checks on
+arbitrary input dimensions are redundant. The packed profile limits
+and the cost of spilling in blocks with many live values remain areas
+for further work.

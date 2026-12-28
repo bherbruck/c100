@@ -237,9 +237,46 @@ with no jump into the middle. It checks all cells of every operand.
 The selected code replaces those pairs with direct frame transfers.
 Calls, captures, escaping addresses, indirect access to local addresses,
 joins across an address lifetime, oversized frames and unsupported
-operations retain the original lowering. [Tests](../tools/test_leaf.py)
+operations fall outside this whole-frame optimization. [Tests](../tools/test_leaf.py)
 inspect the actual selected functions, stress overlapping ranges and
 compare loop results, exact scratch thresholds and depth failures.
+
+## Compact loop storage
+
+A second path handles loops that miss whole-frame promotion in an
+optimized freestanding [byte transform](../bench/combined.md). It
+requires the packed byte checks on the entire program. The checked
+profile excludes escaping frame addresses, indirect calls, captures,
+untyped storage and non-scalar results. A direct call can take slice
+descriptors referring to staged bytes. It cannot take a pointer to a
+promoted cell.
+
+The emitter gives every live-across-block value and addressable local
+a unique private cell or its original scratch location. A temporary may
+reuse another block's cell only when its first access is a write and
+every access belongs to the same block. Branch targets, fallthrough
+after branches and code following returns all start new blocks.
+Guards can terminate execution but cannot skip a definition and resume
+in the same block. The planner first maps persistent cells, then gives
+each block the same remaining budget. Excess cells keep their own
+scratch offsets. Two-cell transfers load both words before writing
+either, including when the descriptor straddles the budget boundary.
+
+Call arguments and results stay in scratch. Every invocation reserves
+the original number of cells and checks logical depth. The extra
+zero-initialized private array is bounded by 128 cells per activation,
+including recursive activations. The native stack also holds machine
+state and compiler spills. A caller with a constrained stack must allow
+for its maximum nesting depth. Ordinary scratch accounting cannot
+measure native stack capacity.
+
+The original typed operations and guard spans remain in place. A
+recognized reduction can use the existing guarded fast path, with the
+checked loop on guard failure. Analysis and cloned labels use the packed
+profile's 1,024-cell and 4,096-instruction bounds. A function beyond
+either limit prevents packed staging for the program. Tests at both
+boundaries check the fallback. The historical 128-cell whole-frame
+budget stays fixed.
 
 ## Bounded scalar recursion
 

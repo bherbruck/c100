@@ -6,6 +6,13 @@
 - bench/cache.py
 - bench/certificate-results.md
 - bench/certificate.py
+- bench/combined-results.json
+- bench/combined-results.md
+- bench/combined.c
+- bench/combined.c100
+- bench/combined.md
+- bench/combined.py
+- bench/combined_driver.c
 - bench/compaction.md
 - bench/diagnostics-results.md
 - bench/diagnostics.py
@@ -123,6 +130,7 @@
 - docs/0.22.md
 - docs/0.23.md
 - docs/0.24.md
+- docs/0.25.1.md
 - docs/0.25.md
 - docs/0.4.md
 - docs/0.5.md
@@ -332,6 +340,8 @@
 - tools/test_certificate.py
 - tools/test_certificate_set.py
 - tools/test_chunked.py
+- tools/test_combined.py
+- tools/test_compact.py
 - tools/test_compress.py
 - tools/test_core.py
 - tools/test_core_cast.py
