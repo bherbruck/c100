@@ -302,7 +302,7 @@ static int usage(FILE *stream) {
           "       c100 build --project DIR -o PATH [--opt 0|2] [--locked LOCKDIR] [--require-cert FUNCTION[@RULE] ARTIFACT]...\n"
           "       c100 run --project DIR [--print-result] [--locked LOCKDIR] [--require-cert FUNCTION[@RULE] ARTIFACT]...\n"
           "       c100 check|lock|build FILE --freestanding [--target TRIPLE] ...\n"
-          "       c100 rebuild|bootstrap\n"
+          "       c100 rebuild [--sanitize] | bootstrap\n"
           "       c100 dist [--check]\n"
           "       c100 package [--manifest|--check-manifest|--gzip|--verify]\n"
           "       c100 build FILE -o PATH [--locked PATH] [--require-cert FUNCTION[@RULE] ARTIFACT]... [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
@@ -453,7 +453,11 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
     if (EQS(cmd,"schedule")) return explore_tool(c,argc,argv);
     if (EQS(cmd,"mcp")) return argc<=3 ? mcp_server(c,argc==3 ? argv[2] : ".") : usage(stderr);
     if (EQS(cmd,"lsp")) return argc==2 ? lsp_server(c) : usage(stderr);
-    if (EQS(cmd,"rebuild")) return argc==2 ? rebuild_tool(c) : usage(stderr);
+    if (EQS(cmd,"rebuild")) {
+        if (argc==2) return rebuild_tool(c,false);
+        if (argc==3 && EQS(argv[2],"--sanitize")) return rebuild_tool(c,true);
+        return usage(stderr);
+    }
     if (EQS(cmd,"dist")) {
         if (argc==2 || (argc==3 && EQS(argv[2],"--check"))) return dist_tool(c,argc==3);
         return usage(stderr);

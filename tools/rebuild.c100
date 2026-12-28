@@ -8,6 +8,8 @@ i32 io_preprocess(i32 source, i32 variant) { return -1; }
 i32 io_object(i32 reuse) { return -1; }
 i32 io_driver(i32 reuse) { return -1; }
 i32 io_publish() { return 2; }
+// Drivers predating this service can still rebuild the normal profile.
+i32 io_sanitize() { return 0; }
 
 const i32 CONFIG = 0;
 const i32 UNIT = 1;
@@ -17,6 +19,7 @@ const i32 INTERPRETER = 0;
 const i32 NATIVE = 1;
 const i32 HOST = 2;
 const i32 SHARED = 3;
+const i32 SANITIZED = 4;
 
 // Return 0 on reuse, 1 on compilation and -1 on failure.
 i32 object(i32 source, i32 variant, bool clean) {
@@ -31,6 +34,10 @@ i32 main() {
     i32 trap = io_count();
     if (trap < 0) { return 2; }
     i32 task = trap + 1;
+    i32 sanitize = io_sanitize();
+    if (sanitize < 0 || sanitize > 1) { return 2; }
+    i32 profile = INTERPRETER;
+    if (sanitize == 1) { profile = SANITIZED; }
     i32 config = io_same(CONFIG);
     if (config < 0) { return 2; }
     bool clean = config == 0;
@@ -39,20 +46,22 @@ i32 main() {
     bool relink = clean;
     i32 source = 0;
     while (source <= task) {
-        i32 changed = object(source, INTERPRETER, clean);
+        i32 changed = object(source, profile, clean);
         if (changed < 0) { return 2; }
         if (changed != 0) { relink = true; }
         source = source + 1;
     }
 
-    // These four PIC objects ship beside the driver. Changing only a PIC
-    // variant does not change the driver link.
-    i32 variant = NATIVE;
-    while (variant <= SHARED) {
-        if (object(trap, variant, clean) < 0) { return 2; }
-        variant = variant + 1;
+    // Only the ordinary build owns the PIC runtime linked into user
+    // programs. Instrument the driver and both of its runtime units.
+    if (sanitize == 0) {
+        i32 variant = NATIVE;
+        while (variant <= SHARED) {
+            if (object(trap, variant, clean) < 0) { return 2; }
+            variant = variant + 1;
+        }
+        if (object(task, NATIVE, clean) < 0) { return 2; }
     }
-    if (object(task, NATIVE, clean) < 0) { return 2; }
 
     // Removing a source can change the ordered link inputs without causing
     // any compilation. A missing driver also requires a fresh link.

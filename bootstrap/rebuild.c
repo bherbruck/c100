@@ -17,14 +17,29 @@
 
 /* Only the installed scheduler gets this adapter. It chooses source indices
  * and profiles, never arbitrary paths or compiler arguments. */
-enum { COUNT=1, SAME, PREPROCESS, OBJECT, DRIVER, PUBLISH };
+enum { COUNT=1, SAME, PREPROCESS, OBJECT, DRIVER, PUBLISH, SANITIZE };
 enum { CONFIG, UNIT, INPUTS };
-enum { INTERPRETER, NATIVE, HOST, SHARED };
+enum { INTERPRETER, NATIVE, HOST, SHARED, SANITIZED };
 enum { MAX_SOURCES=4096 };
-#define CACHE "build/.rebuild"
 #define OPT "-O2","-g"
-#define FLAGS "-std=c99",OPT,"-Wall","-Wextra","-Wpedantic"
+#define SAN "-O1","-g","-fno-omit-frame-pointer","-fno-pie","-fsanitize=address,undefined","-fno-sanitize-recover=all"
+#define WARN "-Wall","-Wextra","-Wpedantic"
 #define LIBS "-ldl"
+
+/* Separate cache ownership and public destinations. Compile flags also
+ * drive preprocessing, including __SANITIZE_ADDRESS__ and PIE macros. */
+typedef struct {
+    const char *cache, *owner, *stamp, *driver;
+    char *compile[12], *link[10];
+} Profile;
+static const Profile normal = {
+    "build/.rebuild","C100 stage-zero rebuild cache v1\n","build/.compile","c100",
+    {"-std=c99",OPT,WARN}, {OPT}
+};
+static const Profile instrumented = {
+    "build/.rebuild.sanitize","C100 sanitized rebuild cache v1\n","build/.sancompile","c100-sanitize",
+    {"-std=c99",SAN,WARN}, {SAN,"-no-pie"}
+};
 /* The preprocessor emits GNU line markers and strips fallthrough comments. */
 #define PREPROCESSED "-Wno-gnu-line-marker","-Wno-implicit-fallthrough"
 static char *const profiles[] = {"-DC100_INTERPRETER",NULL,"-DC100_HOST","-DC100_SHARED"};
@@ -33,6 +48,7 @@ enum { NOUTPUT = sizeof outputs/sizeof *outputs };
 
 typedef struct {
     Context *ctx;
+    const Profile *mode;
     char *cc, *exe, *tmp, *stage;
     char *sources[MAX_SOURCES+2], *objects[MAX_SOURCES+2];
     unsigned count, linked, compiled, reused, published;
@@ -194,6 +210,18 @@ static bool run(Rebuild *r, char **argv, const char *capture) {
     return !interrupted && WIFEXITED(status) && !WEXITSTATUS(status);
 }
 
+/* Use exactly the option vectors recorded in the cache identity. */
+static bool invoke_cc(Rebuild *r, char *const flags[], char *const args[]) {
+    char *argv[MAX_SOURCES+32] = {r->cc};
+    size_t n=1;
+    for (size_t i=0; flags[i]; ++i) argv[n++]=flags[i];
+    for (size_t i=0; args[i]; ++i) {
+        if (n>=sizeof argv/sizeof *argv-1) return false;
+        argv[n++]=args[i];
+    }
+    return run(r,argv,NULL);
+}
+
 static bool field(FILE *f, const char *text) {
     return fputs(text,f)>=0 && fputc(0,f)!=EOF;
 }
@@ -213,22 +241,30 @@ static int configuration(Rebuild *r) {
     }
     FILE *f = fopen(key,"ab");
     if (!f) return -1;
-    const char *args[] = {"rebuild-v1",r->cc,r->exe,cwd,FLAGS,"-fPIC",PREPROCESSED,LIBS,
+    const char *args[] = {"rebuild-v2",r->cc,r->exe,cwd,r->mode->driver,"-fPIC",PREPROCESSED,LIBS,
                           profiles[INTERPRETER],profiles[HOST],profiles[SHARED],NULL};
     bool ok = fprintf(f,"%c%ju %ju %jd %jd %ld%c",0,(uintmax_t)st.st_dev,(uintmax_t)st.st_ino,
                       (intmax_t)st.st_size,(intmax_t)st.st_ctim.tv_sec,st.st_ctim.tv_nsec,0)>0;
     for (int i=0; args[i]; ++i) if (!field(f,args[i])) ok = false;
+    for (int i=0; r->mode->compile[i]; ++i) if (!field(f,r->mode->compile[i])) ok=false;
+    if (!field(f,"")) ok=false;
+    for (int i=0; r->mode->link[i]; ++i) if (!field(f,r->mode->link[i])) ok=false;
     if (fclose(f) || !ok) return -1;
-    return same_bytes(key,CACHE "/config") && same_bytes(target,CACHE "/target");
+    return same_bytes(key,path(r,r->mode->cache,"config")) &&
+           same_bytes(target,path(r,r->mode->cache,"target"));
 }
 
 static int preprocess(Rebuild *r, uint64_t source, uint64_t profile) {
-    if (source>=r->count+2 || profile>SHARED || r->object) return -1;
+    if (source>=r->count+2 || r->object) return -1;
+    if (r->mode==&instrumented) {
+        if (profile!=SANITIZED) return -1;
+        profile=INTERPRETER;
+    } else if (profile>SHARED) return -1;
     char *file = r->sources[source];
     const char *base;
     r->pic = profile!=INTERPRETER;
     if (!r->pic) {
-        if (r->linked>=r->count+2) return -1;
+        if (source!=r->linked) return -1;
         base = source<r->count ? join(r->ctx,"bootstrap.",strrchr(file,'/')+1) :
                source==r->count ? "interp.trap" : "interp.task";
     } else if (source==r->count) base = outputs[profile-1];
@@ -236,15 +272,15 @@ static int preprocess(Rebuild *r, uint64_t source, uint64_t profile) {
     else return -1;
     char *name = join(r->ctx,base,".i");
     r->input = path(r,r->stage,name);
-    r->previous = path(r,CACHE,name);
+    r->previous = path(r,r->mode->cache,name);
     const char *obj = r->pic ? base : join(r->ctx,base,".o");
     r->object = path(r,r->stage,obj);
-    r->cached = path(r,CACHE,obj);
-    char *argv[] = {r->cc,FLAGS,"-E",file,"-o",r->input,NULL,NULL,NULL};
+    r->cached = path(r,r->mode->cache,obj);
+    char *argv[] = {"-E",file,"-o",r->input,NULL,NULL,NULL};
     size_t n = sizeof argv/sizeof *argv-3;
     if (r->pic) argv[n++] = "-fPIC";
     argv[n] = profiles[profile];
-    if (!run(r,argv,NULL) || !artifact(r->input)) {
+    if (!invoke_cc(r,r->mode->compile,argv) || !artifact(r->input)) {
         fprintf(stderr,"c100: preprocessing failed for %s\n",file);
         return -1;
     }
@@ -258,9 +294,9 @@ static int make_object(Rebuild *r, uint64_t reuse) {
         if (reuse_pair(r,r->cached,r->object)) return -1;
         r->reused++;
     } else {
-        char *argv[] = {r->cc,FLAGS,PREPROCESSED,"-c",r->input,"-o",r->object,
+        char *argv[] = {PREPROCESSED,"-c",r->input,"-o",r->object,
                         r->pic ? "-fPIC" : NULL,NULL};
-        if (!run(r,argv,NULL) || !checked(r,r->object,false,true)) {
+        if (!invoke_cc(r,r->mode->compile,argv) || !checked(r,r->object,false,true)) {
             fprintf(stderr,"c100: compilation failed for %s\n",r->input);
             return -1;
         }
@@ -278,21 +314,22 @@ static int inputs(Rebuild *r) {
     for (unsigned i=0; i<r->linked; ++i)
         if (!field(f,strrchr(r->objects[i],'/')+1)) ok = false;
     if (fclose(f) || !ok) return -1;
-    return same_bytes(key,CACHE "/inputs") && checked(r,CACHE "/c100",true,false);
+    return same_bytes(key,path(r,r->mode->cache,"inputs")) &&
+           checked(r,path(r,r->mode->cache,"c100"),true,false);
 }
 
 static int make_driver(Rebuild *r, uint64_t reuse) {
     if (r->linked!=r->count+2 || reuse>1) return -1;
     char *dest = path(r,r->stage,"c100");
-    if (reuse) return reuse_pair(r,CACHE "/c100",dest);
-    char *argv[MAX_SOURCES+12] = {r->cc,OPT};
-    unsigned n = 3;
+    if (reuse) return reuse_pair(r,path(r,r->mode->cache,"c100"),dest);
+    char *argv[MAX_SOURCES+6] = {0};
+    unsigned n = 0;
     for (unsigned i=0; i<r->linked; ++i) argv[n++] = r->objects[i];
     argv[n++] = LIBS;
     argv[n++] = "-o";
     argv[n] = dest;
     r->relink = true;
-    if (!run(r,argv,NULL) || !checked(r,dest,true,true)) {
+    if (!invoke_cc(r,r->mode->link,argv) || !checked(r,dest,true,true)) {
         fputs("c100: driver link failed\n",stderr);
         return -1;
     }
@@ -304,6 +341,7 @@ static uint32_t service(void *data, unsigned id, const uint64_t *args) {
     if (interrupted || r->ready) return UINT32_MAX;
     switch (id) {
     case COUNT: return r->count;
+    case SANITIZE: return r->mode==&instrumented;
     case SAME:
         if (args[0]==CONFIG) return configuration(r);
         if (args[0]==UNIT && r->object)
@@ -329,11 +367,11 @@ static bool claim(Rebuild *r) {
     char *marker = path(r,r->stage,"owner");
     FILE *f = fopen(marker,"wbx");
     if (!f) return false;
-    bool ok = fputs("C100 stage-zero rebuild cache v1\n",f)>=0;
+    bool ok = fputs(r->mode->owner,f)>=0;
     if (fclose(f) || !ok) return false;
-    if (!directory(CACHE,false)) return errno==ENOENT;
-    if (same_bytes(marker,CACHE "/owner")) return true;
-    fputs("c100: refusing to replace an unrecognized " CACHE " directory\n",stderr);
+    if (!directory(r->mode->cache,false)) return errno==ENOENT;
+    if (same_bytes(marker,path(r,r->mode->cache,"owner"))) return true;
+    fprintf(stderr,"c100: refusing to replace an unrecognized %s directory\n",r->mode->cache);
     return false;
 }
 
@@ -356,10 +394,11 @@ static void discard(const char *name) {
  * driver last. Commit the entire graph together after successful publication. */
 static bool publish(Rebuild *r) {
     char *dest[NOUTPUT], *before[NOUTPUT] = {0}, *after[NOUTPUT] = {0};
-    for (int i=0; i<NOUTPUT; ++i) {
+    int first = r->mode==&instrumented ? NOUTPUT-1 : 0;
+    for (int i=first; i<NOUTPUT; ++i) {
         bool driver = i==NOUTPUT-1;
         char *src = path(r,r->stage,outputs[i]);
-        dest[i] = path(r,"build",outputs[i]);
+        dest[i] = path(r,"build",driver ? r->mode->driver : outputs[i]);
         if (!artifact(src) || (driver && access(src,X_OK))) return false;
         struct stat st;
         bool exists = !lstat(dest[i],&st);
@@ -380,22 +419,22 @@ static bool publish(Rebuild *r) {
     /* Make cannot see a foreign compiler invocation in its command stamp. */
     if (r->published) {
         struct stat st;
-        if (!lstat("build/.compile",&st)) {
-            if (!S_ISREG(st.st_mode) || unlink("build/.compile")) return false;
+        if (!lstat(r->mode->stamp,&st)) {
+            if (!S_ISREG(st.st_mode) || unlink(r->mode->stamp)) return false;
         } else if (errno!=ENOENT) return false;
     }
-    int i = 0;
+    int i = first;
     for (; i<NOUTPUT; ++i)
         if (after[i] && rename(after[i],dest[i])) goto rollback;
     if (r->compiled || r->relink) {
-        if (directory(CACHE,false)) {
-            if (renameat2(AT_FDCWD,r->stage,AT_FDCWD,CACHE,RENAME_EXCHANGE)) goto rollback;
-        } else if (rename(r->stage,CACHE)) goto rollback;
+        if (directory(r->mode->cache,false)) {
+            if (renameat2(AT_FDCWD,r->stage,AT_FDCWD,r->mode->cache,RENAME_EXCHANGE)) goto rollback;
+        } else if (rename(r->stage,r->mode->cache)) goto rollback;
     }
     return true;
 rollback:
     perror("c100: publish");
-    while (i-- > 0) {
+    while (i-- > first) {
         if (!after[i]) continue;
         if (before[i] ? rename(before[i],dest[i]) : unlink(dest[i]))
             perror("c100: rollback");
@@ -414,21 +453,22 @@ static bool checkout(void) {
     return (!exe[len] || !strcmp(exe+len," (deleted)")) && directory("build",false);
 }
 
-int rebuild_tool(Context *ctx) {
+int rebuild_tool(Context *ctx, bool sanitize) {
     if (!checkout()) {
         fputs("c100: run build/c100 rebuild from its trusted source root\n",stderr);
         return 2;
     }
     static const ToolService api[] = {
         [COUNT]={"io_count",0}, [SAME]={"io_same",1}, [PREPROCESS]={"io_preprocess",2},
-        [OBJECT]={"io_object",1}, [DRIVER]={"io_driver",1}, [PUBLISH]={"io_publish",0}, {0}
+        [OBJECT]={"io_object",1}, [DRIVER]={"io_driver",1}, [PUBLISH]={"io_publish",0},
+        [SANITIZE]={"io_sanitize",0}, {0}
     };
-    Rebuild r = {.ctx=ctx,.cc=getenv("CC")};
+    Rebuild r = {.ctx=ctx,.cc=getenv("CC"),.mode=sanitize ? &instrumented : &normal};
     if (!r.cc || !*r.cc) r.cc = "cc";
     r.exe = resolve_cc(&r);
     char temp[] = "build/.rebuild-XXXXXX";
     int lock = open("build",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
-    if (lock<0 || flock(lock,LOCK_EX) || !directory(CACHE,true)) {
+    if (lock<0 || flock(lock,LOCK_EX) || !directory(r.mode->cache,true)) {
         if (lock>=0) close(lock);
         fputs("c100: cannot lock build directory or invalid rebuild cache\n",stderr);
         return 2;
@@ -448,8 +488,9 @@ int rebuild_tool(Context *ctx) {
     if (mkdir(r.stage,0700) || !claim(&r)) goto done;
     ToolIO io = {.data=&r,.invoke=service};
     if (!run_tool(ctx,"../tools/rebuild.c100",api,&io) && r.ready && publish(&r)) {
-        printf("{\"schema\":1,\"compiled\":%u,\"reused\":%u,\"linked\":%s,\"published\":%u}\n",
-               r.compiled,r.reused,r.relink ? "true" : "false",r.published);
+        printf("{\"schema\":1,\"compiled\":%u,\"reused\":%u,\"linked\":%s,\"published\":%u%s}\n",
+               r.compiled,r.reused,r.relink ? "true" : "false",r.published,
+               sanitize ? ",\"profile\":\"sanitize\"" : "");
         status = fflush(stdout) || ferror(stdout) ? 2 : 0;
     }
 done:

@@ -86,7 +86,7 @@ FuzzPlan *fuzz_plan(Context *, Options *, bool replay, int argc, char **argv);
 int fuzz_command(Context *, const Options *, const FuzzPlan *);
 int project_new_parent(const Options *, const char **leaf);
 int bench_tool(Context *, int argc, char **argv);
-int rebuild_tool(Context *);
+int rebuild_tool(Context *, bool sanitize);
 typedef enum { PACKAGE_TAR, PACKAGE_GZIP, PACKAGE_VERIFY } PackageMode;
 FILE *package_input(const char *, struct stat *);
 int dist_tool(Context *, bool);
