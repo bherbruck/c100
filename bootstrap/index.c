@@ -37,7 +37,7 @@ static void signature(FILE *out, Node *fn) {
 }
 
 const char *index_name(Node *n) {
-    return n->generic_origin ? n->generic_origin->name : n->name;
+    return node_extra(n)->generic_origin ? node_extra(n)->generic_origin->name : n->name;
 }
 
 /* Emit checked specialization types, including qualified nominal names.
@@ -116,8 +116,8 @@ static void resolved(FILE *out, Type *t) {
 
 static void arguments(FILE *out, Node *fn) {
     fputc('[',out);
-    for (Node *a=fn->type_args; a; a=a->next) {
-        if (a != fn->type_args) fputc(',',out);
+    for (Node *a=node_extra(fn)->type_args; a; a=a->next) {
+        if (a != node_extra(fn)->type_args) fputc(',',out);
         resolved(out,a->type);
     }
     fputc(']',out);
@@ -188,7 +188,7 @@ static void clauses(FILE *out, Node *fn, NodeKind which) {
         if (q->kind == which || (which==N_ENSURES && q->kind==N_ACCURACY)) {
         if (!first) fputc(',',out);
         Span expression = q->span;
-        expression.start += q->clause_offset;
+        expression.start += node_extra(q)->clause_offset;
         --expression.end; /* exclude the outer closing parenthesis */
         spelling(out,expression);
         first = false;
@@ -231,7 +231,7 @@ static void callable(FILE *out, Type *type, Use use) {
     for (Node *a = fn->params; a; a=a->next)
         fprintf(out,"%s\"%s\"",a == fn->params ? "" : ",",mode(a->type));
     fputs("],\"result\":",out);
-    if (fn->generic_origin) resolved(out,type->elem);
+    if (node_extra(fn)->generic_origin) resolved(out,type->elem);
     else spelling(out,fn->type_ref->span);
     fputs(",\"typeArguments\":",out);
     arguments(out,fn);
@@ -241,9 +241,9 @@ static void callable(FILE *out, Type *type, Use use) {
     fputs(",\"ensures\":",out);
     clauses(out,fn,N_ENSURES);
     fprintf(out,",\"size\":%u,\"alignment\":%u,\"captures\":[",closure_size(type),closure_alignment(type));
-    for (Node *a=fn->captures; a; a=a->next)
+    for (Node *a=node_extra(fn)->captures; a; a=a->next)
         fprintf(out,"%s{\"name\":\"%s\",\"mode\":\"%s\",\"offset\":%u,\"size\":%u,\"alignment\":%u}",
-               a==fn->captures ? "" : ",",a->name,a->flags & F_REF ? "shared" : "copy",
+               a==node_extra(fn)->captures ? "" : ",",a->name,a->flags & F_REF ? "shared" : "copy",
                capture_offset(a),capture_size(a),capture_alignment(a));
     fputc(']',out);
 }
@@ -260,7 +260,7 @@ static bool memory_only(Node *nodes) {
         if (n->kind == N_ARENA || n->kind == N_LAMBDA ||
             (n->type && n->type->kind == TY_PTR)) return false;
         if (!memory_only(n->left) || !memory_only(n->right) || !memory_only(n->args) ||
-            !memory_only(n->body) || !memory_only(n->other)) return false;
+            !memory_only(n->body) || !memory_only(node_extra(n)->other)) return false;
     }
     return true;
 }
@@ -287,7 +287,7 @@ static bool executor_only(Node *nodes, bool *found) {
                          (n->type->kind==TY_SLICE && (n->type->flags & F_MUT))))) return false;
         if (!executor_only(n->left,found) || !executor_only(n->right,found) ||
             !executor_only(n->args,found) || !executor_only(n->body,found) ||
-            !executor_only(n->other,found)) return false;
+            !executor_only(node_extra(n)->other,found)) return false;
     }
     return true;
 }
@@ -315,8 +315,8 @@ void index_fields(FILE *out, Context *ctx, Node *fn, const char *target) {
            fn->module->name,index_name(fn),ctx->revision,fn->flags & F_PUB ? "true" : "false",
            fn->span.start,fn->span.end);
     signature(out,fn);
-    if (fn->generic_use) {
-        Span use = fn->generic_use->span;
+    if (node_extra(fn)->generic_use) {
+        Span use = node_extra(fn)->generic_use->span;
         fputs(",\"firstUse\":{\"file\":",out);
         json_string(out,use.source->path);
         fprintf(out,",\"start\":%zu,\"end\":%zu}",use.start,use.end);
@@ -326,7 +326,7 @@ void index_fields(FILE *out, Context *ctx, Node *fn, const char *target) {
     fputs(",\"parameters\":[",out);
     for (Node *a = fn->params; a; a=a->next) {
         fprintf(out,"%s{\"name\":\"%s\",\"type\":",a == fn->params ? "" : ",",a->name);
-        if (fn->generic_origin) resolved(out,a->type);
+        if (node_extra(fn)->generic_origin) resolved(out,a->type);
         else spelling(out,a->type_ref->span);
         fprintf(out,",\"mode\":\"%s\"",mode(a->type));
         if (a->type->kind == TY_FN) {
@@ -459,12 +459,12 @@ static void visit(Node *n, Node *caller, Stream stream, bool *first, Collector *
             putchar('}');
         }
         visit(n->type_ref,caller,stream,first,refs);
-        if (!n->generic_origin) visit(n->type_args,caller,stream,first,refs);
+        if (!node_extra(n)->generic_origin) visit(node_extra(n)->type_args,caller,stream,first,refs);
         visit(n->params,caller,stream,first,refs);
-        visit(n->captures,caller,stream,first,refs);
+        visit(node_extra(n)->captures,caller,stream,first,refs);
         visit(n->clauses,caller,stream,first,refs);
         visit(n->body,caller,stream,first,refs);
-        visit(n->other,caller,stream,first,refs);
+        visit(node_extra(n)->other,caller,stream,first,refs);
         visit(n->left,caller,stream,first,refs);
         visit(n->right,caller,stream,first,refs);
         visit(n->args,caller,stream,first,refs);
@@ -520,8 +520,8 @@ void index_module(Context *ctx) {
                fn->span.start,fn->span.end,ctx->revision);
         signature(stdout,fn);
         printf(",\"kind\":\"%s\",\"typeParameters\":[",fn->flags & F_ASYNC ? "async" : "sync");
-        for (Node *a=fn->type_params; a; a=a->next) {
-            if (a != fn->type_params) putchar(',');
+        for (Node *a=node_extra(fn)->type_params; a; a=a->next) {
+            if (a != node_extra(fn)->type_params) putchar(',');
             json_string(stdout,a->name);
         }
         fputs("]}",stdout);

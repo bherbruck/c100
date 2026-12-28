@@ -38,6 +38,19 @@ enum {
     F_NOBLOCK = 256, F_EFFECTS = 512, F_FN_REF = 1024, F_ASYNC = 2048, F_C_IMPORT = 4096
 };
 
+/* Rare syntax and specialization links share the owning node's arena.
+ * Keep the common case (literals, names and operators) allocation-free
+ * beyond the node itself. */
+typedef struct {
+    Node *type_params; /* N_FUNC template names (N_PARAM) */
+    Node *type_args; /* type application or explicit generic call */
+    Node *effect_names; /* N_ID list, empty #effects() distinguished by F_EFFECTS */
+    Node *generic_origin, *generic_parent, *generic_use; /* specialization provenance */
+    Node *other; /* else N_BLOCK or NULL */
+    Node *captures; /* lambda captures (F_REF if by reference) */
+    size_t clause_offset; /* byte after the opening parenthesis, relative to the clause */
+} NodeExtra;
+
 struct Node {
     NodeKind kind;
     unsigned flags;
@@ -46,14 +59,8 @@ struct Node {
     Node *next; /* sibling list, NULL-terminated, always in source order */
     Node *type_ref; /* declared type, function result, element or cast type. NULL for auto */
     Node *params; /* parameters, record fields, enum members or match binding */
-    Node *type_params; /* N_FUNC template names (N_PARAM) */
-    Node *type_args; /* type application or explicit generic call */
-    Node *effect_names; /* N_ID list, empty #effects() distinguished by F_EFFECTS */
-    Node *generic_origin, *generic_parent, *generic_use; /* specialization provenance */
     Node *clauses; /* requires, ensures, invariant, decreases (each predicate in left) */
     Node *body; /* N_BLOCK for functions/if/while/arena. First statement for N_BLOCK */
-    Node *other; /* else N_BLOCK or NULL */
-    Node *captures; /* lambda captures (F_REF if by reference) */
     Node *left; /* first operand, callee, base, initializer, condition or statement expression */
     Node *right; /* second operand, index, assignment RHS */
     Node *args; /* call arguments, array elements, record fields (N_INIT with value in left) */
@@ -63,7 +70,6 @@ struct Node {
     uint64_t value;
     unsigned index, effects, state;
     unsigned height; /* bounded during construction */
-    size_t clause_offset; /* byte after the opening parenthesis, relative to the clause */
     /* These fields belong to disjoint node kinds. Keep clause_offset
      * separate: N_ACCURACY also retains its original call for cloning. */
     union {
@@ -73,8 +79,14 @@ struct Node {
         unsigned capture_byte_offset; /* N_CAPTURE */
         struct { unsigned bytes, align; } closure; /* N_LAMBDA */
     } detail;
+    NodeExtra *extra;
     void *codegen;
 };
+
+static inline const NodeExtra *node_extra(const Node *n) {
+    static const NodeExtra empty = {0};
+    return n->extra ? n->extra : &empty;
+}
 
 struct Module {
     Source *source;
@@ -120,6 +132,10 @@ typedef struct {
 
 /* Initialize Context with {0}. Pointers stay valid until context_free. */
 void *arena_alloc(Context *ctx, size_t size); /* zero-filled */
+static inline NodeExtra *extend_node(Context *ctx, Node *n) {
+    if (!n->extra) n->extra = arena_alloc(ctx, sizeof *n->extra);
+    return n->extra;
+}
 char *arena_str(Context *ctx, const char *s);
 void context_free(Context *ctx);
 void arena_adopt(Context *owner, Context *child);

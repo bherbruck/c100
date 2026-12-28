@@ -219,7 +219,7 @@ static bool ref(Node *n, Node *param) {
 /* Recognize the entire function, including the order and number of
  * clauses and statements. x and y denote binders, not textual names. */
 static bool ordered_signature(Node *fn) {
-    if (!fn || fn->type_params || fn->generic_origin || (fn->flags & F_ASYNC) ||
+    if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags & F_ASYNC) ||
         !fn->params || !fn->params->next || fn->params->next->next) return false;
     Node *x=fn->params,*y=x->next;
     Type *t=fn->type->elem;
@@ -284,7 +284,7 @@ static bool comparison(Node *fn,Node *test,unsigned count,unsigned *out) {
 }
 
 static bool select_range(Node *fn,ProofData *d) {
-    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC)) return false;
+    if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags&F_ASYNC)) return false;
     Type *t=fn->type->elem;
     if (!integer_width(t)) return false;
     unsigned count=0;
@@ -305,7 +305,7 @@ static bool select_range(Node *fn,ProofData *d) {
     for (unsigned i=0;i<3;i++) {
         Node *ret=stmt;
         if (i<2) {
-            if (!stmt || stmt->kind!=N_IF || stmt->other || !stmt->body) return false;
+            if (!stmt || stmt->kind!=N_IF || node_extra(stmt)->other || !stmt->body) return false;
             if (!comparison(fn,stmt->left,3,d->branch+i*3)) return false;
             ret=stmt->body->body;
             stmt=stmt->next;
@@ -333,7 +333,7 @@ static bool negation(Node *expr,Node *flag) {
  * conditional equality on each exit. No restriction on the entry domain.
  * Body and claim are extracted separately: the kernel checks agreement. */
 static bool select_pair(Node *fn,ProofData *d) {
-    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC)) return false;
+    if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags&F_ASYNC)) return false;
     Type *t=fn->type->elem;
     Node *first=fn->params;
     if (!integer_width(t) || !first) return false;
@@ -345,8 +345,8 @@ static bool select_pair(Node *fn,ProofData *d) {
     if (!post || post->kind!=N_ENSURES || post->next) return false;
     Node *claim=post->left;
     Node *stmt=fn->body ? fn->body->body : NULL;
-    if (!stmt || stmt->kind!=N_IF || !stmt->body || (stmt->other && stmt->next)) return false;
-    Node *yes=stmt->body->body,*no=stmt->other ? stmt->other->body : stmt->next;
+    if (!stmt || stmt->kind!=N_IF || !stmt->body || (node_extra(stmt)->other && stmt->next)) return false;
+    Node *yes=stmt->body->body,*no=node_extra(stmt)->other ? node_extra(stmt)->other->body : stmt->next;
     if (!yes || yes->kind!=N_RETURN || yes->next || !no || no->kind!=N_RETURN || no->next)
         return false;
     Rule rule;
@@ -378,7 +378,7 @@ static bool select_pair(Node *fn,ProofData *d) {
         else return false;
     }
     d->rule=rule;
-    d->explicit_else=stmt->other!=NULL;
+    d->explicit_else=node_extra(stmt)->other!=NULL;
     d->width=t->bits;
     d->signed_type=t->is_signed;
     return true;
@@ -397,7 +397,7 @@ static bool scan_literal(Node *n,Type *cursor,unsigned *field) {
 }
 
 static bool slice_test(Node *branch,Node *slice,Node *index,unsigned *test) {
-    if (!branch || branch->kind!=N_IF || branch->other || !branch->body) return false;
+    if (!branch || branch->kind!=N_IF || node_extra(branch)->other || !branch->body) return false;
     Node *value=slice->next;
     unsigned k=0;
     while (k<6 && !op(branch->left,comparisons[k])) k++;
@@ -468,7 +468,7 @@ static bool cursor_clauses(Node *loop,Node *slice,Node *i) {
  * the increment. No other statement, escape, call or slice origin.
  * The kernel must derive the entry, stride and guard strictness. */
 static bool fill_loop(Node *fn,ProofData *d) {
-    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC) ||
+    if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags&F_ASYNC) ||
         !(fn->flags&F_TERMINATES) || fn->clauses || fn->type->elem->kind!=TY_VOID ||
         fn->type->effects.inferred!=EFFECT_EXTERNAL) return false;
     Node *first=fn->params,*second=first ? first->next : NULL;
@@ -547,7 +547,7 @@ static bool scan(Node *fn,ProofData *d) {
  * bounded loop and one read. Leave the entry, guard strictness, stride
  * and both exits to the kernel, independently of symbolic verification. */
 static bool slice_loop(Node *fn,ProofData *d) {
-    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC) ||
+    if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags&F_ASYNC) ||
         !(fn->flags&F_PURE) || !(fn->flags&F_TERMINATES)) return false;
     Node *slice=fn->params,*value=slice ? slice->next : NULL;
     Type *cursor=fn->type->elem;
@@ -587,7 +587,7 @@ static unsigned order_literal(Node *expr,Type *result) {
  * must be lengths of the original parameters. */
 static bool order_exits(Node *stmt,Node *a,Node *b,Type *cursor,Type *result,unsigned *r) {
     for (unsigned j=0;j<2;j++,stmt=stmt->next) {
-        if (!stmt || stmt->kind!=N_IF || stmt->other || !stmt->body) return false;
+        if (!stmt || stmt->kind!=N_IF || node_extra(stmt)->other || !stmt->body) return false;
         Node *ret=stmt->body->body;
         if (!ret || ret->kind!=N_RETURN || ret->next ||
             (r[6+j]=order_literal(ret->left,result))>2) return false;
@@ -607,7 +607,7 @@ static bool order_exits(Node *stmt,Node *a,Node *b,Type *cursor,Type *result,uns
 }
 
 static bool compare_loop(Node *fn,ProofData *d) {
-    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC) ||
+    if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags&F_ASYNC) ||
         !(fn->flags&F_PURE) || !(fn->flags&F_TERMINATES)) return false;
     Node *a=fn->params,*b=a ? a->next : NULL,*i=fn->body ? fn->body->body : NULL;
     Type *result=fn->type->elem;
@@ -723,7 +723,7 @@ static bool byte_stores(Node *s,Node *fn,ProofData *d) {
 }
 
 static bool byte_codec(Node *fn,ProofData *d) {
-    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC) ||
+    if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags&F_ASYNC) ||
         !(fn->flags&F_TERMINATES) || fn->clauses) return false;
     Type *result=fn->type->elem;
     Node *bytes=fn->params,*offset=bytes ? bytes->next : NULL;
@@ -752,7 +752,7 @@ static bool byte_codec(Node *fn,ProofData *d) {
     unsigned *r=d->branch;
     Node *s=fn->body ? fn->body->body : NULL;
     for (unsigned j=0;j<2;j++,s=s->next) {
-        if (!s || s->kind!=N_IF || s->other || !s->body) return false;
+        if (!s || s->kind!=N_IF || node_extra(s)->other || !s->body) return false;
         Node *payload=result_payload(s->body->body,result,false);
         if (!payload || payload->kind!=N_DOT ||
             (payload->binding!=invalid && payload->binding!=short_read)) return false;
@@ -810,7 +810,7 @@ static bool byte_codec(Node *fn,ProofData *d) {
  * Unused fields are zero in a fresh ProofData. No source claim or cut
  * ordering is assumed merely because the program type-checks. */
 static bool byte_partition(Node *fn,ProofData *d) {
-    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC) ||
+    if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags&F_ASYNC) ||
         !(fn->flags&F_PURE) || !(fn->flags&F_TERMINATES) ||
         !fn->params || fn->params->next || fn->params->type->kind!=TY_INT ||
         strcmp(fn->params->type->name,"u8")) return false;
@@ -827,7 +827,7 @@ static bool byte_partition(Node *fn,ProofData *d) {
     Node *n=fn->body ? fn->body->body : NULL;
     unsigned at=4;
     while (n && n->kind==N_IF) {
-        if (at>=25 || n->other || !n->body ||
+        if (at>=25 || node_extra(n)->other || !n->body ||
             (!op(n->left,"<") && !op(n->left,"<=")) || !ref(n->left->left,fn->params) ||
             !scan_literal(n->left->right,fn->params->type,&r[at+1])) return false;
         Node *ret=n->body->body;
@@ -855,7 +855,7 @@ static bool ordered_term(ProofGraph *g,ProofData *d,Node *term,unsigned depth,
     Node *x=d->subject->params;
     if (ref(term,x)) { *result=0; return true; }
     if (ref(term,x->next)) { *result=1; return true; }
-    if (nesting>=CALLS || !term || term->kind!=N_CALL || term->type_args ||
+    if (nesting>=CALLS || !term || term->kind!=N_CALL || node_extra(term)->type_args ||
         !term->left || (term->left->kind!=N_ID && term->left->kind!=N_DOT) ||
         !term->args || !term->args->next || term->args->next->next) return false;
     Node *fn=term->left->binding;
@@ -906,13 +906,13 @@ static ProofData *ordered_function(ProofGraph *g,Node *fn,unsigned depth) {
  * the callee's declared (one-way) postcondition. Extract both functions
  * and the actual argument bindings even for a qualified imported call. */
 static ProofData *slice_equality(ProofGraph *g,Node *fn) {
-    if (!fn || fn->type_params || fn->generic_origin || (fn->flags&F_ASYNC) ||
+    if (!fn || node_extra(fn)->type_params || node_extra(fn)->generic_origin || (fn->flags&F_ASYNC) ||
         !(fn->flags&F_PURE) || !(fn->flags&F_TERMINATES) ||
         fn->type->elem->kind!=TY_BOOL) return NULL;
     Node *a=fn->params,*b=a ? a->next : NULL;
     Node *guard=fn->body ? fn->body->body : NULL,*last=guard ? guard->next : NULL;
     if (!b || b->next || !last || last->next || last->kind!=N_RETURN ||
-        guard->kind!=N_IF || guard->other || !guard->body) return NULL;
+        guard->kind!=N_IF || node_extra(guard)->other || !guard->body) return NULL;
     Node *early=guard->body->body,*test=last->left;
     if (!early || early->next || early->kind!=N_RETURN || !early->left ||
         early->left->kind!=N_BOOL || (!op(test,"==") && !op(test,"!="))) return NULL;
@@ -920,7 +920,7 @@ static ProofData *slice_equality(ProofGraph *g,Node *fn) {
     unsigned *r=d->branch;
     r[8]=test->right->kind==N_CALL;
     Node *call=r[8] ? test->right : test->left;
-    if (call->kind!=N_CALL || call->type_args || !call->left ||
+    if (call->kind!=N_CALL || node_extra(call)->type_args || !call->left ||
         (call->left->kind!=N_ID && call->left->kind!=N_DOT) ||
         !call->args || !call->args->next || call->args->next->next) return NULL;
     Node *target=call->left->binding;
@@ -1021,7 +1021,7 @@ static bool affine_expr(ProofData *d,Node *n,unsigned depth,unsigned *out) {
 }
 
 static bool affine_function(ProofGraph *g,Node *fn) {
-    if (!fn || fn->generic_origin || fn->type_params || (fn->flags&F_ASYNC) ||
+    if (!fn || node_extra(fn)->generic_origin || node_extra(fn)->type_params || (fn->flags&F_ASYNC) ||
         !fn->params || (fn->params->next && fn->params->next->next)) return false;
     Type *t=fn->type->elem;
     if (!integer_width(t) || t->bits>32 || !same_type(fn->params->type,t) ||
@@ -1074,7 +1074,7 @@ static bool predicate_expr(ProofData *d,Node *x,Node *n,Node **targets,unsigned 
         k=P_NOT;
         if (!predicate_expr(d,x,n->left,targets,depth+1)) return false;
     } else if (n->kind==N_CALL) {
-        if (d->uses>=CALLS || n->type_args || !n->left ||
+        if (d->uses>=CALLS || node_extra(n)->type_args || !n->left ||
             (n->left->kind!=N_ID && n->left->kind!=N_DOT) ||
             !n->left->binding || n->left->binding->kind!=N_FUNC ||
             !ref(n->args,x) || n->args->next) return false;
@@ -1097,8 +1097,8 @@ static bool predicate_expr(ProofData *d,Node *x,Node *n,Node **targets,unsigned 
  * vertices can be premises. A cycle or an unsupported child excludes
  * the whole candidate, even if Boolean simplification could hide it. */
 static ProofData *predicate(ProofGraph *g,Node *fn,unsigned depth) {
-    if (!fn || !fn->module || !fn->name || !fn->body || fn->type_params ||
-        fn->generic_origin || fn->clauses || (fn->flags&F_ASYNC) ||
+    if (!fn || !fn->module || !fn->name || !fn->body || node_extra(fn)->type_params ||
+        node_extra(fn)->generic_origin || fn->clauses || (fn->flags&F_ASYNC) ||
         fn->type->elem->kind!=TY_BOOL || fn->type->effects.inferred ||
         !fn->params || fn->params->next) return NULL;
     Type *t=fn->params->type;
@@ -1156,7 +1156,7 @@ static bool map_exit(Node *stmt,Type *result,Node *x,unsigned *r) {
 }
 
 static bool byte_map(Node *fn,ProofData *d) {
-    if (!fn || !fn->body || fn->type_params || fn->generic_origin ||
+    if (!fn || !fn->body || node_extra(fn)->type_params || node_extra(fn)->generic_origin ||
         fn->clauses || (fn->flags&F_ASYNC) || fn->type->effects.inferred ||
         !fn->params || fn->params->next) return false;
     Node *x=fn->params,*s=fn->body->body;
@@ -1184,7 +1184,7 @@ static bool byte_map(Node *fn,ProofData *d) {
     }
     unsigned *exit=r+3;
     for (;s && s->kind==N_IF;s=s->next,exit+=7) {
-        if (r[0]>=7 || s->other || !s->body || !map_exit(s->body->body,result,x,exit+5))
+        if (r[0]>=7 || node_extra(s)->other || !s->body || !map_exit(s->body->body,result,x,exit+5))
             return false;
         Node *test=s->left;
         if (op(test,"&&") || op(test,"||")) {
@@ -1212,7 +1212,7 @@ static bool prefix_range(Node *range,Node *slice,Node *start,Node *i) {
 }
 
 static ProofData *prefix_scan(ProofGraph *g,Node *fn) {
-    if (!fn || !fn->body || fn->type_params || fn->generic_origin ||
+    if (!fn || !fn->body || node_extra(fn)->type_params || node_extra(fn)->generic_origin ||
         (fn->flags&F_ASYNC) || fn->type->effects.inferred) return NULL;
     Node *slice=fn->params,*start=slice ? slice->next : NULL;
     Type *pos=fn->type->elem;
@@ -1236,7 +1236,7 @@ static ProofData *prefix_scan(ProofGraph *g,Node *fn) {
         i=first;
         r[2]=1; /* requires S<=L */
     } else {
-        if (first->kind!=N_IF || first->other || !first->body) return NULL;
+        if (first->kind!=N_IF || node_extra(first)->other || !first->body) return NULL;
         Node *early=first->body->body,*test=first->left;
         while (r[2]<6 && !op(test,comparisons[r[2]])) r[2]++;
         if (r[2]>=6 || !ref(test->left,start) || !length_of(test->right,slice,pos) ||
@@ -1254,7 +1254,7 @@ static ProofData *prefix_scan(ProofGraph *g,Node *fn) {
         r[6]=1;
         call=call->left;
     }
-    if (!call || call->kind!=N_CALL || call->type_args || !call->left ||
+    if (!call || call->kind!=N_CALL || node_extra(call)->type_args || !call->left ||
         (call->left->kind!=N_ID && call->left->kind!=N_DOT) ||
         !call->left->binding || call->left->binding->kind!=N_FUNC ||
         !call->args || call->args->next || call->args->kind!=N_INDEX ||
@@ -1285,7 +1285,7 @@ static ProofData *prefix_scan(ProofGraph *g,Node *fn) {
  * the initial cast). Keep repeated binders and mixed radices visible
  * for independent rejection in replay. */
 static bool fold_word(Node *fn) {
-    if (!fn || !fn->body || fn->type_params || fn->generic_origin ||
+    if (!fn || !fn->body || node_extra(fn)->type_params || node_extra(fn)->generic_origin ||
         (fn->flags&F_ASYNC) || fn->type->effects.inferred) return false;
     Type *word=fn->type->elem;
     return word->kind==TY_INT && word->bits==32 && !word->is_signed;
@@ -1341,7 +1341,7 @@ static bool byte_fold(Node *fn,ProofData *out) {
 }
 
 static Node *fold_target(Node *call) {
-    if (!call || call->kind!=N_CALL || call->type_args || !call->left ||
+    if (!call || call->kind!=N_CALL || node_extra(call)->type_args || !call->left ||
         (call->left->kind!=N_ID && call->left->kind!=N_DOT) ||
         !call->left->binding || call->left->binding->kind!=N_FUNC) return NULL;
     return call->left->binding;
@@ -1491,7 +1491,7 @@ static bool all_bytes(ProofGraph *g,ProofData *d,Node *bytes,Node *guard) {
         x->left->kind!=N_INDEX || !ref(x->left->left,bytes) || !ref(x->left->right,i) ||
         !same_type(x->left->type,x->type)) return false;
     Node *branch=x->next,*targets[CALLS];
-    if (!branch || branch->kind!=N_IF || branch->other || !branch->body ||
+    if (!branch || branch->kind!=N_IF || node_extra(branch)->other || !branch->body ||
         !window_return(branch->body->body,r+7) ||
         !predicate_expr(d,x,branch->left,targets,0)) return false;
     Node *step=branch->next;
@@ -1508,7 +1508,7 @@ static bool all_bytes(ProofGraph *g,ProofData *d,Node *bytes,Node *guard) {
 }
 
 static ProofData *window_match(ProofGraph *g,Node *fn) {
-    if (!fn || !fn->body || fn->generic_origin || fn->type_params || fn->clauses ||
+    if (!fn || !fn->body || node_extra(fn)->generic_origin || node_extra(fn)->type_params || fn->clauses ||
         (fn->flags&F_ASYNC) || fn->type->effects.inferred || fn->type->elem->kind!=TY_BOOL)
         return NULL;
     Node *bytes=fn->params,*start=bytes ? bytes->next : NULL,*end=start ? start->next : NULL;
@@ -1518,7 +1518,7 @@ static ProofData *window_match(ProofGraph *g,Node *fn) {
         pos->kind!=TY_INT || pos->bits!=64 || pos->is_signed || strcmp(pos->name,"usize") ||
         !same_type(end->type,pos)) return NULL;
     Node *guard=fn->body->body;
-    if (!guard || guard->kind!=N_IF || guard->other || !guard->body || !guard->next)
+    if (!guard || guard->kind!=N_IF || node_extra(guard)->other || !guard->body || !guard->next)
         return NULL;
     ProofData d={.subject=fn,.width=8};
     if (guard->next->kind==N_RETURN) {
@@ -2631,7 +2631,7 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
     struct timespec begin,end;
     bool timed=cache && json && !clock_gettime(CLOCK_MONOTONIC,&begin);
     ProofGraph graph={0};
-    ProofData *root=fn && fn->type_params ? NULL : reconstruct(&graph,fn);
+    ProofData *root=fn && node_extra(fn)->type_params ? NULL : reconstruct(&graph,fn);
     bool supported=root!=NULL;
     int status=!supported ? 1 : batch->unavailable ? 2 :
         execute(c,&graph,path,replay,cache,&batch->kernel,&batch->constructor);
@@ -2790,7 +2790,7 @@ int write_coverage(FILE *out,Module *m,CoverageTotals *sum) {
     json_string(out,m->name);
     fprintf(out,",\"whole_program\":false,\"native_code\":false,\"functions\":[");
     for (;;) {
-        while (ordinary && (ordinary->kind!=N_FUNC || ordinary->generic_origin))
+        while (ordinary && (ordinary->kind!=N_FUNC || node_extra(ordinary)->generic_origin))
             ordinary=ordinary->next;
         if (!ordinary && !generic) break;
         Node **at=generic && (!ordinary || generic->span.start<ordinary->span.start) ?

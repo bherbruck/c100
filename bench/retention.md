@@ -142,3 +142,26 @@ python3 bench/retention.py --compiler build/c100-probe --sample build/seed-a321b
 The regression in [test_lsp.py](../tools/test_lsp.py) uses a separate
 fixed workload of 48,000 calls. Editing a single literal in another
 function must preserve the other 161 semantic results and IR bodies.
+
+## Sparse syntax metadata
+
+The 0.99 compiler (`e91c595`) exceeded the same budget at 1,526
+functions. Even one edit in `digit` rechecked the entire module.
+Generic arguments, specialization provenance, effects, captures,
+clause offsets and else blocks now use an optional record owned by the
+current syntax arena. Common nodes shrink from 240 to 176 bytes on
+Linux x86-64. A syntax clone copies the optional syntax into its own
+arena and resolves specialization provenance again.
+
+| Layout | Functions | Open bytes | First edit bytes | Checked on edit | Checked on repair |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Inline | 1,526 | 68,544,720 | 68,544,720 | 1,526 | 1,526 |
+| Sparse | 1,526 | 55,758,960 | 53,300,240 | 1 | 1 |
+| Sparse plus 2,400 lines | 1,606 | 58,410,384 | 55,951,664 | 1 | 1 |
+| Sparse plus 4,800 lines | 1,686 | 61,061,840 | 58,603,120 | 1 | 1 |
+
+Use the same linker probe with GCC 14.2.0 at `-O0` on each bootstrap,
+using `git show e91c595:compiler/seed.c100` for both the source and the
+sample. The initial reduction of 12,785,760 bytes keeps both edits
+within the unchanged 64 MiB retention policy. Larger snapshots still
+fall back to full checking.

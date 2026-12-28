@@ -36,7 +36,7 @@ static uint64_t mask(Type *t) { return UINT64_MAX >> (64 - t->bits); }
 static bool fuzz_scalar(Type *t) { return t->kind == TY_BOOL || t->kind == TY_INT; }
 
 static bool target(Witness *w, Node *fn) {
-    if (!fn || fn->kind != N_FUNC || fn->type_params || fn->generic_origin || !fn->codegen ||
+    if (!fn || fn->kind != N_FUNC || node_extra(fn)->type_params || node_extra(fn)->generic_origin || !fn->codegen ||
         !(fn->flags & F_PURE) || (fn->flags & F_ASYNC) || fn->effects ||
         (!fuzz_scalar(fn->type->elem) && fn->type->elem->kind != TY_VOID))
         return false;

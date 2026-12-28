@@ -107,20 +107,20 @@ static bool shape(Node *a, Node *b, bool top) {
             !!a->name != !!b->name || (a->name && strcmp(a->name,b->name))) return false;
         if ((a->kind == N_FUNC || a->kind == N_FN_TYPE) && (a->type || b->type) &&
             !interface(a->type,b->type)) return false;
-        if (!!a->generic_origin != !!b->generic_origin) return false;
-        if (a->generic_origin) {
-            Node *x=a->type_args, *y=b->type_args;
+        if (!!node_extra(a)->generic_origin != !!node_extra(b)->generic_origin) return false;
+        if (node_extra(a)->generic_origin) {
+            Node *x=node_extra(a)->type_args, *y=node_extra(b)->type_args;
             for (; x && y; x=x->next, y=y->next)
                 if (!field_type(x->type,y->type)) return false;
             if (x || y) return false;
-        } else if (!child_shape(a->type_args,b->type_args)) return false;
-        if (!child_shape(a->type_params,b->type_params) ||
-            !child_shape(a->effect_names,b->effect_names) ||
+        } else if (!child_shape(node_extra(a)->type_args,node_extra(b)->type_args)) return false;
+        if (!child_shape(node_extra(a)->type_params,node_extra(b)->type_params) ||
+            !child_shape(node_extra(a)->effect_names,node_extra(b)->effect_names) ||
             !child_shape(a->params,b->params) || !child_shape(a->type_ref,b->type_ref) ||
             !child_shape(a->clauses,b->clauses) || !child_shape(a->left,b->left) ||
             !child_shape(a->right,b->right) || !child_shape(a->args,b->args) ||
-            !child_shape(a->captures,b->captures)) return false;
-        if (!top && (!child_shape(a->body,b->body) || !child_shape(a->other,b->other))) return false;
+            !child_shape(node_extra(a)->captures,node_extra(b)->captures)) return false;
+        if (!top && (!child_shape(a->body,b->body) || !child_shape(node_extra(a)->other,node_extra(b)->other))) return false;
     }
     return a == b;
 }
@@ -147,7 +147,7 @@ bool structural_edit(Context *prior, Context *next, EditKind kind) {
             !shape(x->imports,y->imports,true)) return false;
         Node *a=x->decls;
         for (Node *b=y->decls; b; b=b->next) {
-            if (kind==EDIT_HELPERS && x==prior->modules && b->kind==N_FUNC && !b->generic_origin &&
+            if (kind==EDIT_HELPERS && x==prior->modules && b->kind==N_FUNC && !node_extra(b)->generic_origin &&
                 !(b->flags & F_PUB) &&
                 strcmp(b->name,"main") && !semantic_global(x,b->name)) {
                 changed=true;
@@ -243,7 +243,7 @@ static void sites(Snapshot *s, Site **buckets, Function *owner, Node *parent, No
             continue;
         }
         sites(s,buckets,owner,n,n->body);
-        sites(s,buckets,owner,n,n->other);
+        sites(s,buckets,owner,n,node_extra(n)->other);
         sites(s,buckets,owner,n,n->left);
         sites(s,buckets,owner,n,n->right);
         sites(s,buckets,owner,n,n->args);
@@ -257,7 +257,7 @@ static void init_slots(Snapshot *s) {
     for (Function *f=s->p->first; f; f=f->next) {
         if (f->decl->kind == N_LAMBDA) lambdas = true;
         else s->visible[f->id] = f->decl->kind == N_FUNC &&
-            !f->decl->generic_origin && f->decl->module == s->ctx.modules;
+            !node_extra(f->decl)->generic_origin && f->decl->module == s->ctx.modules;
     }
     if (!lambdas) return;
     s->sites = arena_alloc(&s->ctx,count*sizeof(*s->sites));
@@ -284,13 +284,13 @@ static bool environments(Snapshot *a, Snapshot *b, bool growing) {
         if (growing && p->kind!=N_FUNC && p->kind!=N_LAMBDA) return false;
         if (p->kind != N_LAMBDA) continue;
         if (!same_site(&a->sites[x->id],&b->sites[y->id]) ||
-            !interface(p->type,q->type) || !shape(p->captures,q->captures,false) ||
+            !interface(p->type,q->type) || !shape(node_extra(p)->captures,node_extra(q)->captures,false) ||
             !shape(p->params,q->params,false) || !shape(p->type_ref,q->type_ref,false) ||
             !shape(p->clauses,q->clauses,false)) return false;
-        if (!p->captures) continue;
+        if (!node_extra(p)->captures) continue;
         if (closure_size(p->type) != closure_size(q->type) ||
             closure_alignment(p->type) != closure_alignment(q->type)) return false;
-        for (Node *i=p->captures,*j=q->captures; i; i=i->next,j=j->next)
+        for (Node *i=node_extra(p)->captures,*j=node_extra(q)->captures; i; i=i->next,j=j->next)
             if (!field_type(i->type,j->type) || capture_offset(i) != capture_offset(j) ||
                 capture_size(i) != capture_size(j) || capture_alignment(i) != capture_alignment(j))
                 return false;

@@ -300,9 +300,10 @@ static Node *node(Parser *p, NodeKind kind) {
 /* Check the constructed tree too. A long left-associated chain can grow
  * much deeper than the recursive descent stack that built it. */
 static Node *finish(Parser *p, Node *n) {
-    Node *children[] = {n->type_ref, n->params, n->clauses, n->body, n->other,
-                        n->captures, n->left, n->right, n->args, n->type_args,
-                        n->type_params, n->effect_names};
+    const NodeExtra *extra = node_extra(n);
+    Node *children[] = {n->type_ref, n->params, n->clauses, n->body, extra->other,
+                        extra->captures, n->left, n->right, n->args, extra->type_args,
+                        extra->type_params, extra->effect_names};
     unsigned height = 1;
     for (size_t i = 0; i < sizeof children / sizeof *children; ++i)
         for (Node *c = children[i]; c; c = c->next)
@@ -366,7 +367,7 @@ static unsigned flags(Parser *p, Node *decl) {
         if (f == F_EFFECTS) {
             expect(p, "(");
             if (!eat(p, ")")) {
-                decl->effect_names = names(p, N_ID);
+                extend_node(p->ctx,decl)->effect_names = names(p, N_ID);
                 expect(p, ")");
             }
         }
@@ -391,7 +392,7 @@ static Node *clauses(Parser *p, bool loop) {
         else break;
         Node *n = node(p, k);
         advance(p);
-        n->clause_offset = p->token->span.end - n->span.start;
+        extend_node(p->ctx,n)->clause_offset = p->token->span.end - n->span.start;
         n->left = parenthesized(p);
         *tail = finish(p, n);
         tail = &n->next;
@@ -431,7 +432,7 @@ static Node *base(Parser *p) {
     if (kind(p->token) == PRIMITIVE) n->name = advance(p);
     else {
         n->name = path(p, false);
-        if (is(p->token, "<")) n->type_args = type_args(p);
+        if (is(p->token, "<")) extend_node(p->ctx,n)->type_args = type_args(p);
     }
     return finish(p, n);
 }
@@ -498,7 +499,7 @@ static Node *lambda(Parser *p) {
     Node *n = node(p, N_LAMBDA);
     advance(p);
     if (eat(p, "[")) {
-        Node **tail = &n->captures;
+        Node **tail = &extend_node(p->ctx,n)->captures;
         do {
             Node *capture = node(p, N_CAPTURE);
             if (eat(p, "&")) capture->flags |= F_REF;
@@ -595,7 +596,7 @@ static Node *prefix(Parser *p) {
     for (;;) {
         if (is(p->token, "(") || is(p->token, "::")) {
             n = combine(p, N_CALL, n);
-            if (eat(p, "::")) n->type_args = type_args(p);
+            if (eat(p, "::")) extend_node(p->ctx,n)->type_args = type_args(p);
             expect(p, "(");
             if (!eat(p, ")")) n->args = args(p, ")", false);
         } else if (is(p->token, "[")) {
@@ -747,7 +748,7 @@ static Node *statement(Parser *p) {
         n->kind = N_IF;
         n->left = parenthesized(p);
         n->body = block(p);
-        if (eat(p, "else")) n->other = block(p);
+        if (eat(p, "else")) extend_node(p->ctx,n)->other = block(p);
     } else if (eat(p, "while")) {
         n->kind = N_WHILE;
         n->left = parenthesized(p);
@@ -859,13 +860,13 @@ static Node *decl(Parser *p) {
         n->type_ref = type(p);
         n->name = id(p);
         if (eat(p, "<")) {
-            n->type_params = names(p, N_PARAM);
+            extend_node(p->ctx,n)->type_params = names(p, N_PARAM);
             expect(p, ">");
         }
         n->params = params(p, false);
         n->clauses = clauses(p, false);
         if (n->flags & F_C_IMPORT) {
-            if (n->flags != F_C_IMPORT || n->clauses || n->type_params)
+            if (n->flags != F_C_IMPORT || n->clauses || node_extra(n)->type_params)
                 error(p,"Expected a private synchronous C import prototype");
             Node *empty = node(p,N_BLOCK);
             expect(p,";");
@@ -889,7 +890,6 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
         Node *copy = arena_alloc(p->ctx,sizeof(*copy));
         copy->kind = n->kind;
         copy->height = n->height;
-        copy->clause_offset = n->clause_offset;
         copy->flags = n->flags;
         copy->module = p->module;
         copy->span = (Span){p->module->source, offset+(n->span.start-base), offset+(n->span.end-base)};
@@ -897,8 +897,12 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
         /* Most of these links are empty. The new node is zero-filled. */
 #define CHILD(field) do { if (n->field) copy->field = clone_tree(p,n->field,base,offset,true); } while (0)
         CHILD(params); CHILD(type_ref); CHILD(clauses); CHILD(body);
-        CHILD(type_params); CHILD(type_args); CHILD(effect_names);
-        CHILD(other); CHILD(captures); CHILD(right); CHILD(args);
+        if (n->extra) {
+            extend_node(p->ctx,copy)->clause_offset = n->extra->clause_offset;
+            CHILD(extra->type_params); CHILD(extra->type_args); CHILD(extra->effect_names);
+            CHILD(extra->other); CHILD(extra->captures);
+        }
+        CHILD(right); CHILD(args);
         if (n->kind == N_ACCURACY) {
             copy->kind = N_ENSURES;
             copy->right = NULL;

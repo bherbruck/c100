@@ -213,7 +213,7 @@ static bool exports(Context *c, Program *p, const CExports *request, Interface *
             }
     }
     for (Node *n=root->decls; n; n=n->next) {
-        if (n->kind!=N_FUNC || !(n->flags & F_PUB) || n->generic_origin) continue;
+        if (n->kind!=N_FUNC || !(n->flags & F_PUB) || node_extra(n)->generic_origin) continue;
         if (request->count) {
             unsigned i=0;
             while (i<request->count && strcmp(n->name,request->names[i])) ++i;

@@ -68,7 +68,7 @@ unsigned closure_size(Type *t) {
     Node *decl = t->decl;
     if (decl->detail.closure.bytes) return decl->detail.closure.bytes;
     unsigned n = 0, max_align = 1;
-    for (Node *p = decl->captures; p; p = p->next) {
+    for (Node *p = node_extra(decl)->captures; p; p = p->next) {
         unsigned align = capture_alignment(p);
         if (max_align < align) max_align = align;
         n = aligned(n,align);
@@ -427,13 +427,13 @@ static unsigned expr(Builder *b, Node *n) {
         break;
     case N_LAMBDA: {
         Function *fn = declare(b, n);
-        if (!n->captures) {
+        if (!node_extra(n)->captures) {
             entry_constant(b,n,r,fn);
             break;
         }
         /* Only the inline payload is stored. No per-instance code word,
            allocation, or indirection through another closure value. */
-        for (Node *p = n->captures; p; p = p->next) {
+        for (Node *p = node_extra(n)->captures; p; p = p->next) {
             unsigned ptr = variable(b, p, p->binding);
             if (p->flags & F_REF) ptr = address(b,p,ptr);
             emit(b,p,K_PACK,r,ptr,capture_offset(p),capture_size(p));
@@ -514,10 +514,10 @@ static void statement(Builder *b, Node *n) {
         unsigned cond = expr(b, n->left);
         unsigned skip = emit(b, n, K_BRANCH, 0, cond, 0, 0);
         statement(b, n->body);
-        if (n->other) {
+        if (node_extra(n)->other) {
             unsigned end = emit(b, n, K_JUMP, 0, 0, 0, 0);
             patch(b, skip);
-            statement(b, n->other);
+            statement(b, node_extra(n)->other);
             patch(b, end);
         } else patch(b, skip);
         break;
@@ -590,7 +590,7 @@ static void function(Builder *b, Function *f) {
             emit(b, p, K_COPY, local->entry, local->slot, 0, w);
         }
     }
-    for (Node *p = decl->captures; p; p = p->next) {
+    for (Node *p = node_extra(decl)->captures; p; p = p->next) {
         unsigned w = p->flags & F_REF ? 1 : width(b, p->type);
         unsigned at = slots(b, w);
         bind(b, p, at);
@@ -706,12 +706,12 @@ static bool pin_slots(Context *ctx, Program *p, Program *previous, const Module 
         const Node *instance=prior->instances;
         for (Node *d=m->decls; d; d=d->next) if (d->kind==N_FUNC) {
             const Node *was;
-            if (d->generic_origin) {
+            if (node_extra(d)->generic_origin) {
                 /* The interface comparison matched every concrete type
                  * argument and template header in order. Generated entries
                  * reside in the module tail, outside the symbol table. */
-                if (!instance || !instance->generic_origin || strcmp(instance->name,d->name) ||
-                    strcmp(instance->generic_origin->name,d->generic_origin->name)) return false;
+                if (!instance || !node_extra(instance)->generic_origin || strcmp(instance->name,d->name) ||
+                    strcmp(node_extra(instance)->generic_origin->name,node_extra(d)->generic_origin->name)) return false;
                 was=instance;
                 instance=instance->next;
             } else was=semantic_global(prior,d->name);
