@@ -100,7 +100,10 @@ uses an extracted archive and audits those executions independently.
   The [stream import modes](seed-imports.md#direct-llvm-imports) emit the
   declarations and the application module with a hosted main. The caller
   supplies the trusted foreign adapter, startup objects and platform
-  libraries to the linker. For exported libraries the direct emitter
+  libraries to the linker. The [installed CLI](direct-dist.md#installed-builds-with-imports)
+  invokes llc and GNU ld with glibc startup files and the selected object.
+  Only an explicit foreign source request invokes C100_CC or cc, with a
+  generated C11 header for that adapter. For exported libraries the direct emitter
   supplies the scalar wrapper, ABI checks and header.
   The hosted seed separately builds `adapter.o`. Either driver may add a requested
   foreign ELF object or library. Exports produce `c100.h` and `libc100.so`

@@ -923,6 +923,46 @@ with a separate tar reader. The full distribution remains unchanged.
 
 ## Foreign application objects
 
+### Installed builds with imports
+
+With the standalone installation on Linux x86-64, provide a trusted
+adapter as an ELF object or explicitly request compilation of its C
+source. The compiler emits LLVM for the C100 program in both cases.
+
+~~~sh
+app=examples/c-imports/samples.c100
+bin/c100 lock "$app" --c-imports -o build/app.pin
+bin/c100 c-header "$app" --locked build/app.pin > build/imports.h
+cc -std=c11 -include build/imports.h -c examples/c-imports/adapter.c -o build/adapter.o
+bin/c100 run "$app" --c-object build/adapter.o --locked build/app.pin
+bin/c100 build "$app" --c-imports examples/c-imports/adapter.c --opt 2 -o build/samples
+build/samples
+~~~
+
+Use `--root DIR` for local modules. A lock pins C100 dependencies.
+The root, foreign input and its dependencies are trusted, editable inputs
+outside the lock. With `--c-imports ADAPTER.c`, the driver snapshots the
+root, binds the two translations to the same lock and force-includes
+the generated header while compiling that file. Only this explicit
+option launches a C frontend (`C100_CC`, default `cc`). Use `--c-object`
+alongside it to supply one extra object. With `--c-object` alone the
+driver runs no C frontend. The caller must have built the adapter
+against the exact declarations. The linker cannot check C types.
+
+Both forms use one link step with GNU ld to produce a dynamically
+linked executable. The link includes crt1.o, crti.o and crtn.o from
+/usr/lib/x86_64-linux-gnu, the generated application object, the
+requested foreign objects and libc. The interpreter is
+/lib64/ld-linux-x86-64.so.2. The CLI emitter defines the executable's
+null DSO handle for exit handlers. This profile requires the glibc
+development files. Use little-endian x86-64 ELF relocatables up to
+8 MiB each. Shared libraries, compiler-specific support libraries,
+async entries and additional link flags are outside this command.
+Source aliases, missing symbols, type conflicts against the header,
+and stale dependency pins prevent publication.
+
+### Raw compiler modes
+
 Use `bin/c100-ir --c-header` and `bin/c100-ir --c-imports` on identical
 input containing private `#extern_c` declarations. The first mode writes
 the C11 prototypes. The second writes LLVM IR with a hosted `main`.

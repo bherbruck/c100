@@ -73,6 +73,12 @@ const i32 DOCUMENT = 65;
 const i32 FORMAT = 51;
 const i32 CLEAN = 52;
 const i32 MANIFEST = 95;
+const i32 OBJECT_FILE = 98;
+const i32 FOREIGN_OBJECT = 127;
+const i32 FOREIGN_LOWER = 128;
+const i32 FOREIGN_LINK = 129;
+const i32 FOREIGN_LOCK = 130;
+const i32 FOREIGN_HEADER = 131;
 const i32 PROJECT = 48;
 const i32 ENTRY_FLAG = 49;
 const i32 VERIFY_SET = 50;
@@ -180,6 +186,8 @@ i32 keyword(i32 start, i32 end) {
     if (size == 8 && a == 99045104 && b == 101097100 && c == 101114000) { return C_HEADER; }
     // emit-llvm
     if (size == 9 && a == 101109105 && b == 116045108 && c == 108118109) { return EMIT_LLVM; }
+    // --c-object
+    if (size == 10 && a == 45045099 && b == 45111098 && c == 106101099 && triple(start+9,end) == 116000000) { return OBJECT_FILE; }
     // --c-imports
     if (size == 11 && a == 45045099 && b == 45105109 && c == 112111114 && triple(start+9,end) == 116115000) { return IMPORTS; }
     // --transform
@@ -615,7 +623,7 @@ i32 streamPlan(i32 command, i32 cursor) {
     i32 root = 0;
     i32 pin = 0;
     i32 prefix = 2;
-    if (command == DOCUMENT || command == EVAL || command == INTERPRET) {
+    if (command == DOCUMENT || command == EVAL || command == INTERPRET || command == C_HEADER) {
         while (io_read(end+1) > 0) {
             i32 next = limit(end+1);
             if (next < 0) { return 2; }
@@ -689,7 +697,10 @@ i32 streamPlan(i32 command, i32 cursor) {
     }
     if (command == TOKENS) { action = TOKEN_SPANS; }
     if (command == INDEX) { action = CHECKED_INDEX; }
-    if (command == C_HEADER) { action = ADAPTER_HEADER; }
+    if (command == C_HEADER) {
+        action = ADAPTER_HEADER;
+        if (root != 0 || pin != 0) { action = FOREIGN_HEADER; }
+    }
     if (command == EMIT_LLVM && io_read(end+1) != 0) {
         i32 start = end+1;
         end = limit(start);
@@ -1429,7 +1440,12 @@ i32 main() {
         return caseList();
     }
     if (io_mode()==50) { return catalogue(); }
-    if (io_mode() == 66) { return 2; }
+    // Private archive mode preserves embedded NUL bytes. Accept only
+    // ELF64 little-endian x86-64 relocatables. ld validates sections.
+    if (io_mode() == 66) {
+        if (io_read(63)<0 || !elfHeader(0,1) || field(20,4)!=1) { return 2; }
+        return 0;
+    }
     if (io_mode() == 2) { return exportPlan(); }
     if (io_mode() == 1) { return testResult(); }
     if (io_host() == 1) { return cachePlan(); }
@@ -1471,6 +1487,9 @@ i32 main() {
     bool api = false;
     bool local = false;
     bool secure = false;
+    bool adapterLock = false;
+    i32 object = 0;
+    i32 adapter = 0;
     i32 credentials = 0;
     i32 task = 0;
     i32 input = 0;
@@ -1487,6 +1506,10 @@ i32 main() {
         if ((key == LOOPBACK || key == LOOPBACK_TLS) && !local && (native || command == LOCK)) {
             local = true;
             secure = key == LOOPBACK_TLS;
+            continue;
+        }
+        if (key == IMPORTS && command == LOCK && !adapterLock) {
+            adapterLock = true;
             continue;
         }
         if (key == TLS_FILES) {
@@ -1531,6 +1554,14 @@ i32 main() {
             index = index+1;
             continue;
         }
+        if (key == IMPORTS && native && adapter == 0) {
+            adapter = index;
+            continue;
+        }
+        if (key == OBJECT_FILE && native && object == 0) {
+            object = index;
+            continue;
+        }
         if (key == TASK && native && task == 0 && taskName(start,end)) {
             task = index;
             continue;
@@ -1566,11 +1597,21 @@ i32 main() {
     if ((input != 0 && task == 0 && !local) || (print && input >= STDIN) || (api && task != 0)) { return 2; }
 
     if (guards > 0 && (api || task != 0 || local)) { return 2; }
+    if ((adapterLock || object!=0 || adapter!=0) && (local || task!=0 || api || print || guards!=0)) { return 2; }
     send(index);
     send(root);
     send(pin);
     send(output);
     emitRequirements(guards);
+    if (adapterLock) { send(FOREIGN_LOCK); send(PUBLISH); return io_finish(); }
+    if (object!=0 || adapter!=0) {
+        send(FOREIGN_OBJECT); send(object); send(adapter);
+        send(FOREIGN_LOWER);
+        if (opt==2) { send(LOWER_OPT); } else { send(LOWER_DEBUG); }
+        send(FOREIGN_LINK);
+        if (publish) { send(PUBLISH); } else { send(EXECUTE); }
+        return io_finish();
+    }
     if (api) {
         if (print || root != 0 || pin != 0) { return 2; }
         send(API_SNAPSHOT);

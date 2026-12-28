@@ -86,6 +86,10 @@ to the dynamic loader at execution time.
 
 ## Direct LLVM imports
 
+The [installed CLI](direct-dist.md#installed-builds-with-imports) handles
+graph resolution, optional dependency pins, header generation, explicitly
+requested foreign builds and linking. For manual builds use these raw modes.
+
 On Linux x86-64 the standalone compiler emits a C11 header and a checked
 LLVM application with a platform `main`. Feed each mode the same root or
 the same NUL-separated local module stream, root first, dependencies in
@@ -108,7 +112,9 @@ Use the examples from the source checkout with the extracted binaries.
 Only the explicitly selected C source needs a C frontend. The last
 command that uses `cc` selects the platform startup objects, linker and
 C library. The resulting program runs through the standard C startup
-and returns through the CRT, including normal exit handlers. A fatal trap\nwrites its diagnostic before calling the platform exit function with\nstatus 101, so registered adapter exit handlers run on both paths.
+and returns through the CRT, including normal exit handlers. A fatal trap
+writes its diagnostic before calling the platform exit function with
+status 101, so registered adapter exit handlers run on both paths.
 
 The wrapper implements the AMD64 System V convention for flat records
 with natural alignment. Records over 16 bytes pass through memory.

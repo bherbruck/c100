@@ -41,7 +41,10 @@ usage() {
         'ordinary check, build, run, fuzz and exhaustive accept up to 32 --require-cert NAME CERT pairs' \
         'c100 interpret FILE [--root DIR] [--locked PIN]' \
         'c100 tokens FILE' \
-        'c100 c-header FILE' \
+        'c100 c-header FILE [--root DIR] [--locked PIN]' \
+        'c100 lock FILE --c-imports [--root DIR] -o PIN' \
+        'c100 build|run FILE --c-imports ADAPTER.c [--c-object EXTRA.o] [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
+        'c100 build|run FILE --c-object ADAPTER.o [--root DIR] [--locked PIN] [--opt 0|2] (build requires -o OUTPUT)' \
         'c100 emit-llvm FILE [--print-result | --c-api | --c-imports | --transform | --transform-aarch64]' \
         'c100 check FILE [--root DIR] [--locked PIN]' \
         'c100 lock FILE [--root DIR] -o PIN' \
@@ -170,6 +173,23 @@ EOF
             if [ "$inputmode" = 13 ]; then script=$selected; else runtime_arg=$selected; fi
         fi ;;
 esac
+adapter=
+foreign_source=
+case $actions in
+    '127 '*)
+        read -r prefix objectarg adapterarg actions <<EOF
+$actions
+EOF
+        if [ "$objectarg" != 0 ]; then
+            pick "$objectarg" "$@"; adapter=$selected
+            [ -f "$adapter" ] && [ ! -L "$adapter" ] || fail 'invalid adapter object'
+        fi
+        if [ "$adapterarg" != 0 ]; then
+            pick "$adapterarg" "$@"
+            case $selected in /*) foreign_source=$selected ;; *) foreign_source=./$selected ;; esac
+            [ -f "$foreign_source" ] && [ ! -L "$foreign_source" ] || fail 'invalid adapter source'
+        fi ;;
+esac
 cache_path=
 case $actions in
     '72 '*)
@@ -211,7 +231,7 @@ if [ "$outarg" != 0 ]; then
             '80 '*) fail 'self-rebuild requires a new directory' ;;
         esac
         [ -f "$out" ] || fail 'expected a regular output'
-        for input in "$source" "$pin" "$bin/c100" "$bin/c100-plan" "$bin/c100-ir" "$bin/c100-fmt" "$bin/c100-lsp"; do
+        for input in "$source" "$pin" "$adapter" "$foreign_source" "$bin/c100" "$bin/c100-plan" "$bin/c100-ir" "$bin/c100-fmt" "$bin/c100-lsp"; do
             if [ -n "$input" ] && [ "$out" -ef "$input" ]; then fail 'output aliases an input'; fi
         done
     fi
@@ -748,6 +768,52 @@ perform() {
                 fi ;;
             25) "$bin/c100-ir" --tokens < "$source" ;;
             26) "$bin/c100-ir" --c-header < "$source" ;;
+            131)
+                if [ -n "$pin" ]; then compile --c-header-project-locked
+                else compile --c-header-project; fi ;;
+            130) scratch; compile --c-imports-lock > "$work/product" ;;
+            128)
+                scratch
+                if [ -n "$adapter" ]; then
+                    bytes=$(wc -c < "$adapter") || fail 'cannot inspect adapter'
+                    [ "$bytes" -le 8388608 ] || fail 'adapter exceeds 8 MiB'
+                    cp -P -- "$adapter" "$work/adapter.o" || fail 'cannot snapshot adapter'
+                    [ -f "$work/adapter.o" ] && [ ! -L "$work/adapter.o" ] || fail 'invalid adapter snapshot'
+                    "$bin/c100-plan" --archive < "$work/adapter.o" || fail 'expected an x86-64 ELF object'
+                fi
+                if [ -n "$foreign_source" ]; then
+                    # Bind the two passes to one root and identical dependencies.
+                    cp -P -- "$source" "$work/root" || fail 'cannot snapshot root'
+                    source=$work/root
+                    [ -f "$source" ] && [ ! -L "$source" ] || fail 'invalid root snapshot'
+                    if [ -n "$pin" ]; then
+                        cp -P -- "$pin" "$work/pin" || fail 'cannot snapshot dependency lock'
+                        [ -f "$work/pin" ] && [ ! -L "$work/pin" ] || fail 'invalid lock snapshot'
+                    else
+                        compile --c-imports-lock > "$work/pin"
+                    fi
+                    pin=$work/pin
+                    compile --c-header-project-locked > "$work/imports.h"
+                fi
+                if [ -n "$pin" ]; then compile --c-imports-project-locked > "$work/module.ll"
+                else compile --c-imports-project > "$work/module.ll"; fi ;;
+            129)
+                set --
+                if [ -n "$foreign_source" ]; then
+                    "${C100_CC:-cc}" -std=c11 -Werror -fno-lto -include "$work/imports.h" \
+                        -x c -c "$foreign_source" -o "$work/foreign.o" || fail 'adapter compilation failed'
+                    "$bin/c100-plan" --archive < "$work/foreign.o" || fail 'invalid compiled adapter'
+                    set -- "$work/foreign.o"
+                fi
+                if [ -n "$adapter" ]; then set -- "$@" "$work/adapter.o"; fi
+                # Use the system C runtime startup for explicitly hosted
+                # foreign adapters. Never feed a user's filename to ld.
+                crt=/usr/lib/x86_64-linux-gnu
+                "${C100_LD:-ld}" -e _start --dynamic-linker /lib64/ld-linux-x86-64.so.2 \
+                    --build-id=none --fatal-warnings -o "$work/product" \
+                    "$crt/crt1.o" "$crt/crti.o" "$work/module.o" "$@" \
+                    -lc "$crt/crtn.o" || fail 'adapter link failed'
+                [ -f "$work/product" ] && [ -x "$work/product" ] || fail 'missing executable' ;;
             27) "$bin/c100-ir" < "$source" ;;
             28) "$bin/c100-ir" --c-imports < "$source" ;;
             29) "$bin/c100-ir" --transform < "$source" ;;

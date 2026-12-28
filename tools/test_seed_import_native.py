@@ -345,14 +345,90 @@ def mismatches(work, stream, zero):
     assert b"c100_import_negate" in err, err
 
 
+def installed(work, cli, zero):
+    work.mkdir()
+    src, dep, pin = work/"app.c100", work/"lib dir", work/"deps.lock"
+    dep.mkdir()
+    lib = dep/"helper.c100"
+    lib.write_text("module helper; pub i32 value(){return 40;}")
+    root = ("module demo; import helper; #extern_c i32 start(i32 x); "
+            "i32 main(){ return start(helper.value()); }\n")
+    src.write_text(root)
+    adapter, header = work/"@bridge $x.c", work/"imports.h"
+    obj, app = work/"@object $y", work/"saved"
+    code = """
+#include <stdlib.h>
+#include <stdio.h>
+static _Thread_local int delta=2;
+static void done(void) { puts("done"); }
+int32_t c100_import_start(int32_t x){
+    if(atexit(done)) return -1;
+    return x+delta;
+}
+"""
+    adapter.write_text(code)
+    graph = [src, "--root", dep]
+    clean(cli, "lock", *graph, "--c-imports", "-o", pin)
+    locked = [*graph, "--locked", pin]
+    header.write_bytes(clean(cli, "c-header", *locked))
+    assert header.read_bytes() == clean(zero, "c-header", *graph)
+    clean(CC, *WARNINGS, "-include", header, "-c", adapter, "-o", obj)
+    expected = b"done\n"
+    source = ["--c-imports", adapter]
+    prebuilt = ["--c-object", obj]
+    for opt in ("0", "2"):
+        for flags in (source, prebuilt):
+            assert clean(cli, "run", *locked, *flags, "--opt", opt, status=42) == expected
+            clean(cli, "build", *graph, *flags, "-o", app, "--opt", opt)
+            assert clean(app, status=42) == expected
+    previous = app.read_bytes()
+    # A separately selected provider is only linked for a trusted adapter.
+    consumer = work/"consumer.c"
+    consumer.write_text("extern int32_t provider(int32_t);\n"
+                        "int32_t c100_import_start(int32_t n){return provider(n);}\n")
+    provider = work/"provider.o"
+    clean(CC, "-x", "c", "-c", "-", "-o", provider, data=b"int provider(int x){return x+2;}\n")
+    clean(cli, "run", *locked, "--c-imports", consumer, "--c-object", provider, status=42)
+    build = [cli, "build", *locked, "-o", app]
+    run(*build, "--c-imports", consumer, status=2)
+    adapter.write_text(code.replace("int32_t x", "uint32_t x"))
+    run(*build, *source, status=2)
+    adapter.write_text(code)
+    lib.write_text(lib.read_text().replace("40", "38"))
+    for flags in (source, prebuilt):
+        assert run(*build, *flags, status=1)[1].startswith(b"E0304 at ")
+    assert run(cli, "c-header", *locked, status=1)[0] == b""
+    lib.write_text(lib.read_text().replace("38", "40"))
+    for flags in (source, prebuilt):
+        run(cli, "build", *graph, *flags, "-o", flags[1], status=2)
+        for invalid in (flags, ["--print-result"], ["--async", "task"], ["--linux-loopback"], ["--c-api"]):
+            run(*build, *flags, *invalid, status=2)
+    bad = work/"bad.o"
+    for data in (b"SECTIONS {}", b"\x7fELF", obj.read_bytes()[:18]+b"\xb7"+obj.read_bytes()[19:]):
+        bad.write_bytes(data)
+        run(*build, "--c-object", bad, status=2)
+    bad.unlink()
+    bad.symlink_to(obj)
+    run(*build, "--c-object", bad, status=2)
+    assert app.read_bytes() == previous
+    src.write_text(root.replace("return start(helper.value());", "i32 x=start(helper.value());return x/0;"))
+    for flags in (source, prebuilt):
+        out, err = run(cli, "run", *locked, *flags, status=101)
+        assert out == expected and err.startswith(b"T0002 at ["), (out, err)
+    print("Standalone CLI foreign objects, explicit adapters, CRT, locks and rollback passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--stream", type=Path, required=True)
     parser.add_argument("--zero", type=Path, required=True)
+    parser.add_argument("--cli", type=Path)
     args = parser.parse_args()
     stream, zero = args.stream.resolve(strict=True), args.zero.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="native imports ") as folder:
         work = Path(folder)
+        if args.cli:
+            installed(work/"cli", args.cli.resolve(strict=True), zero)
         negatives(work, stream, zero)
         mismatches(work, stream, zero)
         positives(work, stream, zero)
