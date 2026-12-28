@@ -25,18 +25,65 @@ Ordinary builds and the self-hosted compiler keep their existing backends.
 [The loader](../bootstrap/patch.c) still selects changed synchronous
 functions and puts references to unchanged functions through slots.
 The [adapter](../bootstrap/llvm_object.c) initializes the target once,
-then forks a short-lived child for each compilation. The child parses
+then forks an isolated worker for up to 128 object emissions. The worker parses
 the generated IR, verifies the module and emits a position-independent
-object at optimization level zero. Its LLVM context and module live
-until that child exits. This isolates code generation failures from the
-active snapshot. The parent links a private shared object with the same
+object at optimization level zero. It disposes of its context, module
+and target machine before acknowledging each request. A worker crash
+during a request or a broken channel rejects the edit. The next
+compilation starts a new worker. A location-only edit needs no request.
+The parent links a private shared object with the same
 runtime and checks every selected entry before activating it. Async
 sessions still replace a complete image after active tasks drain.
 A failed load, generation or link rejects publication. There is no
 automatic backend change. LLVM verification concerns IR structure.
 C100's contracts and proof checks still run before code generation.
 
-## Measurements
+The driver sends only its own temporary file names over a private
+sequenced socket. The worker drops inherited descriptors with Linux
+`close_range` and exits on channel closure or parent death. If that
+system call is unavailable, each child handles just one request.
+On glibc the worker also asks the allocator to release unused heap pages
+after IR inputs of at least 256 KiB. Forked workers share some memory with
+the driver. Driver-only RSS omits the cost of keeping a worker alive.
+
+## Distinct edits with a retained worker
+
+The [paired benchmark](../bench/llvm_edits.py) changes an integer
+returned by the compiler's digit test and by the language server's
+escape decoder. Every edit within a session produces a different
+value. It counts only samples with one function rechecked and emitted,
+all remaining bodies reused and the expected value returned through
+the original handle. Run on Linux with a trusted absolute library path
+and select an available logical CPU.
+
+```sh
+python3 bench/llvm_edits.py --before ../baseline/build/c100 --cpu 2 \
+    --llvm-lib /lib/x86_64-linux-gnu/libLLVM-19.so --json build/edits.json
+```
+
+Using the 0.27 source files for both drivers, I ran two rounds with
+the order reversed in the second. Each session started with a full
+native build and a call, then five warmups and 150 measured edits.
+The timer includes writing and replacing the file, reporting publication
+and receiving the first correct answer. Each session crossed a worker
+retirement. Cold times include process startup. These development
+measurements used LLVM 19 on a shared machine under concurrent test load.
+
+| Source | Driver | Edits | Cold ms | Answer p50 / p95 ms | Max sampled sum PSS KiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| compiler/seed.c100 | before | 300 | 2523.82 | 21.955 / 46.906 | 50,192 |
+| compiler/seed.c100 | current | 300 | 1732.90 | 14.395 / 28.176 | 79,958 |
+| tools/lsp.c100 | before | 300 | 395.35 | 15.904 / 17.541 | 19,465 |
+| tools/lsp.c100 | current | 300 | 449.69 | 11.655 / 14.425 | 29,317 |
+
+The final column is the largest sampled sum of proportional set sizes
+for the idle driver and any worker, including samples on either side of
+worker retirement. It omits transient peaks during compilation and
+linking. The faster patch path uses more memory between edits. Each
+changed body still requires IR parsing, code generation, linking and
+loading. No object cache or JIT is involved.
+
+## Earlier measurements
 
 On this Linux machine with LLVM 19, both backends ran 50 generated edits
 and 30 edits of the compiler. Each cell shows median / p95 milliseconds to the first
@@ -57,6 +104,6 @@ linking, loading and execution. Results on other machines will vary.
 See the linked reports for the command lines and checks.
 
 Run `python3 tools/test_llvm.py build/c100 "$lib"` to test loader errors,
-linker failure, handle stability, trap locations, image retirement, compiler
+linker failure, worker retirement and crash recovery, background proof gates, handle stability, trap locations, image retirement, compiler
 edits and async fallback. The [CI job](../.github/workflows/ci.yml) also
 runs this suite with a sanitized driver.

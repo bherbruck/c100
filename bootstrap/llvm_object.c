@@ -1,17 +1,26 @@
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include "driver.h"
 #include "../runtime/runtime.h"
 #include <dlfcn.h>
 #include <errno.h>
+#include <signal.h>
+#include <stdlib.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <sys/stat.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 /* Optional Linux x86-64 live backend. The normal bootstrap works without
  * LLVM headers or libraries. Use only the stable C interfaces in LLVM 17-20.
- * Each child creates one context and exits after writing an object, so a
- * codegen abort cannot corrupt a published snapshot. The single-threaded
- * driver keeps the library mapped and initialized between edits. */
+ * The single-threaded driver pins the library. One isolated worker processes
+ * a bounded batch of requests, using a new context and module each time.
+ * An LLVM abort rejects the pending edit without taking down the session. */
 typedef struct LLVMOpaqueContext *LLVMContextRef;
 typedef struct LLVMOpaqueMemoryBuffer *LLVMMemoryBufferRef;
 typedef struct LLVMOpaqueModule *LLVMModuleRef;
@@ -25,6 +34,10 @@ typedef struct LLVMTarget *LLVMTargetRef;
     X(void, InitializeX86TargetMC, (void)) \
     X(void, InitializeX86AsmPrinter, (void)) \
     X(LLVMContextRef, ContextCreate, (void)) \
+    X(void, ContextDispose, (LLVMContextRef)) \
+    X(void, DisposeModule, (LLVMModuleRef)) \
+    X(void, DisposeMessage, (char *)) \
+    X(void, DisposeTargetMachine, (LLVMTargetMachineRef)) \
     X(int, CreateMemoryBufferWithContentsOfFile, (const char *,LLVMMemoryBufferRef *,char **)) \
     X(int, ParseIRInContext, (LLVMContextRef,LLVMMemoryBufferRef,LLVMModuleRef *,char **)) \
     X(int, VerifyModule, (LLVMModuleRef,int,char **)) \
@@ -93,19 +106,97 @@ static int object(const char *ir, char *out) {
         dprintf(STDERR_FILENO,"c100: LLVM code generation: %s\n",error ? error : "failed");
         return 2;
     }
+    if (error) backend.DisposeMessage(error);
+    backend.DisposeTargetMachine(machine);
+    backend.DisposeModule(module);
+    backend.ContextDispose(ctx);
     return 0;
 }
 
-int live_object(const char *path, const char *ir, char *obj, char *out, char *rt, char *tasks) {
-    if (!start(path)) return 2;
-    pid_t child = fork();
-    if (child<0) { perror("c100: fork"); return 2; }
-    if (!child) _exit(object(ir,obj));
-    int status;
-    while (waitpid(child,&status,0)<0) {
-        if (errno!=EINTR) { perror("c100: waitpid"); return 2; }
+/* Paths are private, driver-generated names under /tmp/c100-live-*.
+ * Only one request is outstanding. A reply is valid only after emission
+ * and cleanup. Any error closes the channel and retires this worker. */
+enum { BATCH = 128, READY = 1, LAST = 2 };
+typedef struct { char ir[128], obj[128]; } Request;
+static struct { pid_t pid, parent; int fd; unsigned jobs; } worker;
+
+static bool transfer(int fd, void *data, size_t n, bool write_packet) {
+    ssize_t r;
+    do {
+        r = write_packet ? send(fd,data,n,MSG_NOSIGNAL) : recv(fd,data,n,MSG_TRUNC);
+    } while (r<0 && errno==EINTR);
+    return r==(ssize_t)n;
+}
+
+static void serve_objects(int fd, pid_t parent) {
+    /* Never hold a client socket, proof channel, watch or terminal input
+     * alive after the driver closes it. Keep stderr for LLVM diagnostics. */
+    if (prctl(PR_SET_PDEATHSIG,SIGKILL) || getppid()!=parent ||
+        dup2(fd,STDIN_FILENO)<0) _exit(2);
+    close(STDOUT_FILENO);
+    if (fd==STDERR_FILENO) close(fd);
+    /* Older kernels may lack close_range. Preserve the one-shot path in
+     * that case so no inherited descriptor outlives this compilation. */
+    unsigned char done=LAST;
+#ifdef SYS_close_range
+    if (!syscall(SYS_close_range,3U,~0U,0U)) done=READY;
+#endif
+    for (;;) {
+        Request r;
+        if (!transfer(STDIN_FILENO,&r,sizeof r,false)) _exit(0);
+        if (r.ir[sizeof r.ir-1] || r.obj[sizeof r.obj-1] || object(r.ir,r.obj)) _exit(2);
+#ifdef __GLIBC__
+        /* Do not retain a cold, whole-program emission's high-water mark
+         * while processing small patches. This is only a memory hint. */
+        struct stat st;
+        if (!stat(r.ir,&st) && st.st_size>=262144) malloc_trim(0);
+#endif
+        if (!transfer(STDIN_FILENO,&done,sizeof done,true)) _exit(2);
+        if (done==LAST) _exit(0);
     }
-    if (!WIFEXITED(status) || WEXITSTATUS(status)) return 2;
+}
+
+static void retire(void) {
+    if (worker.pid<=0 || getpid()!=worker.parent) return;
+    close(worker.fd);
+    while (waitpid(worker.pid,NULL,0)<0 && errno==EINTR) {}
+    worker.pid=0;
+}
+
+static bool launch(void) {
+    int pair[2];
+    if (!worker.parent) {
+        if (atexit(retire)) return false;
+        worker.parent=getpid();
+    }
+    if (socketpair(AF_UNIX,SOCK_SEQPACKET|SOCK_CLOEXEC,0,pair)) return false;
+    pid_t child=fork();
+    if (!child) {
+        close(pair[0]);
+        serve_objects(pair[1],worker.parent);
+        _exit(2);
+    }
+    close(pair[1]);
+    if (child<0) { close(pair[0]); return false; }
+    worker.pid=child;
+    worker.fd=pair[0];
+    worker.jobs=0;
+    return true;
+}
+
+int live_object(const char *path, const char *ir, char *obj, char *out, char *rt, char *tasks) {
+    Request r={0};
+    if (strlen(ir)>=sizeof r.ir || strlen(obj)>=sizeof r.obj || !start(path)) return 2;
+    memcpy(r.ir,ir,strlen(ir)+1);
+    memcpy(r.obj,obj,strlen(obj)+1);
+    unsigned char done=0;
+    if ((!worker.pid && !launch()) || !transfer(worker.fd,&r,sizeof r,true) ||
+        !transfer(worker.fd,&done,sizeof done,false) || (done!=READY && done!=LAST)) {
+        retire();
+        fputs("c100: LLVM worker failed\n",stderr);
+        return 2;
+    }
+    if (done==LAST || ++worker.jobs==BATCH) retire();
     char *link[] = {"ld","-shared","-z","noexecstack","-o",out,obj,rt,tasks,NULL};
     return spawn_tool(link);
 }

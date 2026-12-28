@@ -2,7 +2,9 @@
 import json
 import os
 from pathlib import Path
+import signal
 import shutil
+import time
 import subprocess
 import sys
 import tempfile
@@ -71,6 +73,89 @@ def failures(src):
         assert request("call invoke")["value"] == 61
 
 
+def children(proc):
+    # Linux /proc/PID/task/PID/children is optional on some kernels.
+    ids = []
+    for entry in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            tail = entry.read_text().rsplit(")", 1)[1].split()
+            if int(tail[1]) == proc.pid:
+                ids.append(int(entry.parent.name))
+        except (FileNotFoundError, PermissionError, ProcessLookupError):
+            pass
+    return ids
+
+
+def worker(proc):
+    ids = children(proc)
+    assert len(ids) == 1, ids
+    return ids[0]
+
+
+def recycle(src):
+    src.write_text(SOURCE)
+    with session(src, ENV, LIB) as (proc, request):
+        assert request()["ok"]
+        handle = request("call saved")["handle"]
+        initial = worker(proc)
+        # A batch includes the cold image. Check values across retirement.
+        for rev in range(1, 129):
+            src.write_text(SOURCE.replace("n+1", f"n+{1+rev}"))
+            reply = request(f"reload {rev}")
+            assert reply["revision"] == rev+1 and reply["native_emitted"] == 1, reply
+            assert request("call "+handle+" 41")["value"] == 42+rev
+            if rev in (1, 126):
+                assert worker(proc) == initial
+            if rev == 127:
+                assert children(proc) == []
+        new = worker(proc)
+        assert new != initial
+        # The next edit must fail, not fall through to another backend.
+        os.kill(new, signal.SIGKILL)
+        src.write_text(SOURCE)
+        reply = request("reload 129")
+        assert reply["revision"] == 129 and reply["error"] == "native build failed", reply
+        assert children(proc) == []
+        assert request("call "+handle+" 41")["value"] == 170
+        assert request("reload 129")["revision"] == 130
+        assert request("call "+handle+" 41")["value"] == 42
+        last = worker(proc)
+    assert not Path(f"/proc/{last}").exists()
+
+
+def proof_workers(src):
+    from test_live_certificate import BASE, UPDATE, expect, issue, start
+    artifact = src.with_suffix(".cert")
+    src.write_text(BASE)
+    issue(src, artifact)
+    with start("live", src, "--native", "--llvm-lib", LIB,
+               "--require-cert", "midpoint", artifact, env=ENV) as (proc, read):
+        expect(read(), 1)
+        compiler = worker(proc)
+        src.write_text(UPDATE)
+        for ticket, state in ((1, "rejected"), (2, "checked"), (3, "checked")):
+            if ticket == 2:
+                issue(src, artifact)
+            assert read("prepare 1")["proofJob"]["ticket"] == ticket
+            deadline = time.monotonic() + 10
+            while (job := read("status")["proofJob"])["state"] == "running":
+                assert time.monotonic() < deadline
+                time.sleep(.005)
+            assert job["state"] == state and read("call tick 5")["value"] == 6
+            if ticket == 1:
+                expect(read("commit 1"), 1, "certificate rejected")
+                assert worker(proc) == compiler
+            elif ticket == 2:
+                os.kill(compiler, signal.SIGKILL)
+                expect(read("commit 2"), 1, "native build failed")
+                assert read("call tick 5")["value"] == 6
+            else:
+                expect(read("commit 3"), 2)
+                assert read("call tick 5")["value"] == 9
+        proc.stdin.write(b"quit\n")
+        assert proc.wait(timeout=10) == 0
+
+
 def seed(src):
     source = (ROOT/"compiler/seed.c100").read_text()
     src.write_text(source)
@@ -87,6 +172,8 @@ with tempfile.TemporaryDirectory(prefix="c100 native test ") as folder:
     src = Path(folder)/"sample.c100"
     failures(src)
     seed(src)
+    recycle(src)
+    proof_workers(src)
     retirement(src, LIB)
     async_fallback(src, LIB)
-print(f"Verified compiler edits, bindings, rollback, trap spans, retirement and async with {LIB.name}")
+print(f"Verified compiler edits, worker restart, proof gates, rollback, trap spans, retirement and async with {LIB.name}")

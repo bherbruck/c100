@@ -35,7 +35,9 @@ Both quantiles use nearest rank, including the lower middle sample for an
 even sample count at p50. The default is 30 samples after three warm-up
 edits. The limits are 1–256 measured edits and 0–64 warm-ups. Reuse
 counts sum only the measured edits. Peak resident memory covers the
-whole process, including cold runs and the coordinator.
+driver process, including cold runs and the coordinator. It excludes
+child processes. The [distinct-edit comparison](llvm-live.md#distinct-edits-with-a-retained-worker)
+samples the memory of both the driver and the LLVM worker.
 
 ## Native edit timing
 

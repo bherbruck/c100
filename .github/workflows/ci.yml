@@ -27,6 +27,7 @@ jobs:
           python3 tools/test_llvm.py build/c100 "$lib"
           python3 tools/test_extend.py build/c100 "$lib"
           python3 tools/test_bench.py build/c100 "$lib"
+          python3 bench/llvm_edits.py --rounds 1 --samples 3 --warmup 1 --llvm-lib "$lib"
           python3 bench/extensions.py --samples 35 --warmup 0 --llvm-lib "$lib"
           ASAN_OPTIONS=detect_leaks=1 python3 tools/test_llvm.py build/c100-sanitize "$lib"
       - name: Check real compiler diagnostics and recovery
