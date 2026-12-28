@@ -63,6 +63,8 @@ const i32 INSTANCE_TAIL = 51;
 const i32 INSTANCE_COUNT = 52;
 const i32 THEOREM = 53;
 const i32 PROOF_EXPR = 54;
+const i32 LAMBDA_HEAD = 55;
+const i32 LAMBDA_TAIL = 56;
 const i32 CONV_BASE = 8192;
 
 // Additional indexed banks hold relative path bytes, visibility and
@@ -874,6 +876,7 @@ i32 readType() {
 }
 
 i32 firstType(i32 s) {
+    if (kind(s) == FN) { return io_get(ARITY, s + 1) + 2; }
     if (alias(s)) { return s + 4; }
     return s + 2;
 }
@@ -917,6 +920,7 @@ void includeEffects(i32 s, i32 incoming) {
 }
 
 bool directName(i32 t) {
+    if (kind(t) == FN) { return true; }
     return kind(t) == ID && valueType(t) < 0 && io_get(LEFT, t) == -valueType(t);
 }
 
@@ -1406,6 +1410,12 @@ i32 lastUse(i32 s) {
     if (last != 0) { return last; }
     last = io_get(VALUE, reg(CURRENT) + 1);
     while (last > s && (kind(last) != ID || equal(last, s) == 0)) {
+        // No use in a captureless function can refer to an outer loan.
+        // Skip nested bodies only. The current lambda starts before s.
+        if (kind(last) == 125) {
+            i32 first = io_get(TYPE_BINDING, last);
+            if (first > s && first < last && kind(first) == FN) { last = first; }
+        }
         last = last - 1;
     }
     set(TYPE_BINDING, s, last);
@@ -1582,9 +1592,31 @@ i32 variant(i32 t) {
     return t;
 }
 
+// A lambda parameter cannot shadow a visible local. No enclosing local
+// enters the body scope. Queue the definition exactly once, even for
+// literals in a short-circuited operand or a nested lambda.
+i32 lambdaValue(i32 t) {
+    i32 s = io_get(LEFT, t);
+    if (s == 0 || reg(CLAUSE) != 0) { reject(400, t); }
+    i32 p = firstType(s);
+    i32 count = io_get(ARITY, s);
+    while (count > 0) {
+        i32 name = typeEnd(p) + 1;
+        if (lookup(name) != 0) { fail(302, start(p), finish(name)); }
+        p = nextType(p);
+        count = count - 1;
+    }
+    if (reg(LAMBDA_HEAD) == 0) { save(LAMBDA_HEAD, s); }
+    else { set(LINK, reg(LAMBDA_TAIL), s); }
+    save(LAMBDA_TAIL, s);
+    save(CURSOR, io_get(VALUE, s + 1) + 1);
+    return t;
+}
+
 i32 primary() {
     i32 t = at();
     i32 k = peek();
+    if (k == FN) { return lambdaValue(t); }
     if (k == 91) { return arrayLiteral(); }
     if (k == INT || k == TRUE || k == FALSE) {
         advance();
@@ -2126,7 +2158,7 @@ i32 atom(i32 t) {
         put(114); line();
         return v;
     }
-    if (k == ID) {
+    if (k == ID || k == FN) {
         i32 s = io_get(LEFT, t);
         i32 tag = io_get(SYMBOL, s);
         i32 v = newTemp(ty);
@@ -2936,7 +2968,9 @@ void safeExpression(i32 t, i32 depth) {
                       safePlus(b, 0, valueType(t))));
         return;
     }
-    if (k == ID || k == RESULT || k == MEMBER || k == INT || k == TRUE || k == FALSE ||
+    // Materializing a thin pointer does not run its body. A call still
+    // needs a proved target below, even if the callee is a literal.
+    if (k == FN || k == ID || k == RESULT || k == MEMBER || k == INT || k == TRUE || k == FALSE ||
         (k == 45 && a == 0 && b == 0)) { return; }
     if (k == 40) {
         i32 s = -valueType(a);
@@ -3611,7 +3645,7 @@ i32 rangeExpr(i32 t, i32 depth) {
     if (simpleRange(t)) { return rangeAtom(t); }
     if (k == TRUE) { return TRUTH; }
     if (k == FALSE) { return -TRUTH; }
-    if (k == MEMBER || (k == 45 && b == 0)) { return t; }
+    if (k == FN || k == MEMBER || (k == 45 && b == 0)) { return t; }
     if (k == INDEX) {
         rangeRequire(kind(a) == ID);
         i32 index = rangeExpr(b, depth + 1);
@@ -3899,6 +3933,11 @@ i32 proofSite(i32 s) {
     i32 first = 0;
     i32 token = at();
     while (token < io_get(VALUE, s + 1)) {
+        // Nested functions select and discharge their own proof requests.
+        if (kind(token) == FN && io_get(LEFT, token) != 0) {
+            token = io_get(VALUE, io_get(LEFT, token) + 1) + 1;
+            continue;
+        }
         if (kind(token) == DECREASES) { return token; }
         if (kind(token) == PROVE && first == 0) { first = token; }
         token = token + 1;
@@ -4006,6 +4045,10 @@ void frameBindings() {
         proofStep(0);
         t = t + 1;
         if (kind(t) == 0) { reject(100, t); }
+        if (kind(t) == FN && io_get(LEFT, t) != 0) {
+            t = io_get(VALUE, io_get(LEFT, t) + 1);
+            continue;
+        }
         if (kind(t) == 123) { blocks = blocks + 1; }
         if (kind(t) == 125) { blocks = blocks - 1; }
         if (kind(t) == ID) {
@@ -4125,7 +4168,10 @@ i32 statement() {
     if (k == ID && matchHead(t)) { return matchStatement(); }
     if (k == 123) { return block(); }
     if (k == BREAK || k == CONTINUE) {
-        if (reg(LOOPS) == 0) { reject(400, t); }
+        if (reg(LOOPS) == 0) {
+            if (kind(t + 1) == 59) { fail(400, start(t), finish(t + 1)); }
+            reject(400, t);
+        }
         if (provingLoop()) {
             if (k == BREAK) { save(LOOP_HEADER, -1); }
             else { backedge(); }
@@ -4509,6 +4555,32 @@ void hostParameter() {
     declare(t, ID, first, t);
 }
 
+void functionBody(i32 s, i32 k, i32 count) {
+    save(CURRENT, s);
+    save(TEMP, 0);
+    save(FACTS, 0);
+    if (terminating(s)) {
+        set(LINK, s + 1, reg(TERMS));
+        save(TERMS, s);
+    }
+    // Generated code balances p (push) and q (pop) on every exit.
+    /* {p( */ chars(123112040);
+    position(start(io_get(ARITY, s + 1))); put(44);
+    position(finish(io_get(VALUE, s + 1))); put(41); line();
+    contracts(s, count);
+    loopStart(s);
+    i32 returns = block();
+    if (k != VOID && returns == 0) {
+        fail(400, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
+    }
+    if (returns == 0) { obligation(at() - 1, 0); }
+    if (reg(POST) != 0) { leaveFunction(k); }
+    else {
+        if (returns == 0) { /* q(); */ chars(113040041); line(); }
+    }
+    put(125); put(10);
+}
+
 void function(i32 pass) {
     i32 first = at();
     i32 flags = promises();
@@ -4602,28 +4674,7 @@ void function(i32 pass) {
             if (flags != 0) { fail(600, start(first), finish(at() - 1)); }
         }
     } else {
-        save(CURRENT, s);
-        save(TEMP, 0);
-        save(FACTS, 0);
-        if (terminating(s)) {
-            set(LINK, s + 1, reg(TERMS));
-            save(TERMS, s);
-        }
-        // Generated code balances p (push) and q (pop) on every exit.
-        /* {p( */ chars(123112040);
-        position(start(s)); put(44); position(finish(s)); put(41); line();
-        contracts(s, count);
-        loopStart(s);
-        i32 returns = block();
-        if (k != VOID && returns == 0) {
-            fail(400, start(io_get(ARITY, s + 1)), finish(io_get(VALUE, s + 1)));
-        }
-        if (returns == 0) { obligation(at() - 1, 0); }
-        if (reg(POST) != 0) { leaveFunction(k); }
-        else {
-            if (returns == 0) { /* q(); */ chars(113040041); line(); }
-        }
-        put(125); put(10);
+        functionBody(s, k, count);
         save(SCOPE, outer);
     }
 }
@@ -5204,13 +5255,120 @@ i32 enqueueInstance(i32 s, i32 depth, i32 bucket, i32 site) {
     return item;
 }
 
+// Both prototypes and definitions have ordinary C99 file scope. Reuse
+// the named function parameter checks when binding the definition.
+void lambdaHeader(i32 s, i32 pass) {
+    typeName(io_get(SYMBOL, s));
+    functionName(s);
+    put(40);
+    save(CURSOR, firstType(s));
+    i32 i = 0;
+    while (i < io_get(ARITY, s)) {
+        if (i != 0) { expect(44); put(44); }
+        parameter(pass, i + 1);
+        i = i + 1;
+    }
+    if (i == 0) { typeName(VOID); }
+    put(41);
+    save(CURSOR, io_get(PUBLIC, s + 1));
+}
+
+// Reserve the same three metadata slots used around named functions.
+// The fn expression itself keeps its source span and direct binding.
+// The signature belongs to the module (or concrete generic instance),
+// independent of the surrounding function's mutable scope and loans.
+i32 declareLambda(i32 parent) {
+    i32 t = at();
+    advance();
+    if (peek() == 91) {
+        if (kind(at() + 1) == 93) { reject(100, at() + 1); }
+        reject(200, t);
+    }
+    expect(40);
+    i32 count = 0;
+    if (peek() != 41) {
+        while (true) {
+            i32 first = at();
+            i32 ty = readType();
+            expect(ID);
+            if (ty == VOID) { fail(400, start(first), finish(at() - 1)); }
+            if (!slotType(ty)) { reject(200, first); }
+            if (sequence(ty) || tagged(ty)) { ensureSequence(ty); }
+            count = count + 1;
+            if (count > 64) { reject(200, t); }
+            if (peek() != 44) { break; }
+            advance();
+        }
+    }
+    expect(41);
+    expect(45062);
+    i32 resultType = readResult(slotType);
+    i32 body = at();
+    skipBlock();
+    set(END, t, finish(at() - 1));
+    if (sliceType(resultType)) { reject(500, t); }
+    if (sequence(resultType) || tagged(resultType)) { ensureSequence(resultType); }
+    i32 s = reg(LEX_NEXT) + 1;
+    if (s + 1 >= 262142) { reject(200, t); }
+    save(LEX_NEXT, s + 2);
+    set(KIND, s, FN);
+    set(START, s, start(t));
+    set(END, s, finish(t));
+    set(SYMBOL, s, resultType);
+    set(SYMBOL, s - 1, UNKNOWN);
+    set(ARITY, s, count);
+    set(ARITY, s + 1, t);
+    set(VALUE, s + 1, at() - 1);
+    // Backlink on the closing brace for the lexical last-use scan.
+    set(TYPE_BINDING, at() - 1, t);
+    set(PUBLIC, s - 1, parent);
+    set(PUBLIC, s, reg(MODULE_ID));
+    set(PUBLIC, s + 1, body);
+    set(TYPE_BINDING, s, reg(SCOPE));
+    set(LEFT, t, s);
+    set(VALUE, t, -s);
+    signatureType(s);
+    lambdaHeader(s, 0);
+    line();
+    return s;
+}
+
+void lambdaBodies() {
+    i32 s = reg(LAMBDA_HEAD);
+    while (s != 0) {
+        i32 m = io_get(PUBLIC, s);
+        save(MODULE_ID, m);
+        save(SOURCE_BASE, io_get(VALUE, m));
+        save(SCOPE, io_get(TYPE_BINDING, s));
+        lambdaHeader(s, 1);
+        functionBody(s, io_get(SYMBOL, s), io_get(ARITY, s));
+        s = io_get(LINK, s);
+    }
+}
+
 // Discover all explicit applications before emitting a body. Each '::'
 // links to the selected declaration and its concrete function name. The
 // ordinary expression parser rechecks the binding at the point of use.
 void discoverCalls(i32 depth) {
+    i32 enclosing = 0;
+    i32 nested = 0;
     while (peek() != 0) {
         if (skipTemplate()) { continue; }
-        if (peek() != APPLY) { advance(); continue; }
+        i32 k = peek();
+        if (k == TYPE) { skipType(); continue; }
+        if (k == FN) {
+            // Bound rescans of nested blocks and defer every body until
+            // all prototypes and concrete generic targets are available.
+            while (enclosing != 0 && at() > io_get(VALUE, enclosing + 1)) {
+                enclosing = io_get(PUBLIC, enclosing - 1);
+                nested = nested - 1;
+            }
+            if (nested >= 32) { reject(200, at()); }
+            enclosing = declareLambda(enclosing);
+            nested = nested + 1;
+            continue;
+        }
+        if (k != APPLY) { advance(); continue; }
         i32 site = at();
         i32 name = site - 1;
         if (kind(name) != ID) { reject(400, site); }
@@ -5410,6 +5568,7 @@ void compile() {
     instantiate();
     visitModules(Phase.Bodies);
     instanceBodies();
+    lambdaBodies();
     checkEffects();
     proveTermination();
     if (reg(ENTRY) != 0) {
