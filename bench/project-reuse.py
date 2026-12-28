@@ -14,10 +14,10 @@ def cpu():
     return usage.ru_utime + usage.ru_stime
 
 
-def run(cli, root, edit, call, expected, count, samples, backend):
+def run(cli, root, edit, call, expected, count, samples, backend, guard):
     start = cpu()
     raw = subprocess.check_output(
-        [cli, "bench", "--project", root, "--replace", *edit, *backend,
+        [cli, "bench", "--project", root, *guard, "--replace", *edit, *backend,
          "--samples", str(samples), "--warmup", "1", "--call", *call], timeout=180)
     elapsed = round((cpu() - start) * 1_000_000)
     row = json.loads(raw)
@@ -25,6 +25,9 @@ def run(cli, root, edit, call, expected, count, samples, backend):
     if (row["results"] != expected or len(row["times_us"]) != samples or
             totals["semantic_checked"] + totals["semantic_reused"] != count * samples or
             sum(row["times_us"]) != sum(row["phase_totals_us"].values())):
+        raise ValueError(row)
+    if guard and (totals["certificate_replays"] != samples or totals["proof_reused"] or
+                  totals["semantic_reused"] != totals["ir_reused"]):
         raise ValueError(row)
     return dict(command_cpu_us=elapsed, **row)
 
@@ -44,13 +47,24 @@ def compare(args, root):
     hashes = {name: hashlib.sha256(path.with_name("c100-ir").read_bytes()).hexdigest()
               for name, path in builds}
     runs = []
-    for workload, directory, edit, call, expected, count in [
+    workloads = [
             ("example", sample, ("42) == 42", "41) == 41"), ["main"], [0, 0], 3),
-            ("transitive", root, ("step(x)+2", "step(x)+4"), ["entry", "39"], [42, 44], 131)]:
+            ("transitive", root, ("step(x)+2", "step(x)+4"), ["entry", "39"], [42, 44], 131)]
+    guard = []
+    if args.quotient:
+        with (root / "main.c100").open("a") as src:
+            src.write("#pure u32 midpoint(u32 a,u32 b) #requires(a<=b) "
+                      "#ensures(a<=result && result<=b){return a+(b-a)/2;}")
+        proof = root / "midpoint.cert"
+        subprocess.run([args.before, "prove", root / "main.c100", "--certify", "midpoint",
+                        "-o", proof], check=True, stdout=subprocess.DEVNULL, timeout=60)
+        guard = ["--require-cert", "midpoint@ordered-quotient-v1", proof]
+        workloads = [("guarded", root, ("step(x)+2", "step(x)+4"), ["entry", "39"], [42, 44], 132)]
+    for workload, directory, edit, call, expected, count in workloads:
         for engine, samples, backend in engines:
             for pair in range(args.pairs):
                 for name, cli in builds[::1 if pair % 2 == 0 else -1]:
-                    row = run(cli, directory, edit, call, expected, count, samples, backend)
+                    row = run(cli, directory, edit, call, expected, count, samples, backend, guard)
                     runs.append(dict(workload=workload, build=name, pair=pair, **row))
     return dict(compiler_sha256=hashes, runs=runs)
 
@@ -59,6 +73,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("before", type=Path, help="installed bin/c100 before the change")
     parser.add_argument("after", type=Path, help="installed bin/c100 after the change")
+    parser.add_argument("--quotient", action="store_true",
+                        help="replay one identical supplied midpoint certificate on every edit")
     parser.add_argument("--llc", default=shutil.which("llc"))
     parser.add_argument("--ld", default=shutil.which("ld"))
     parser.add_argument("--pairs", type=int, default=2)

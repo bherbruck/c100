@@ -3064,7 +3064,7 @@ def project_bench_commands(folder):
         assert not list(folder.glob(".c100.*"))
         if failure:
             assert process.returncode == 2 and not process.stdout and process.stderr, (args, process)
-            return
+            return process
         assert process.returncode == 0 and not process.stderr, process
         data = json.loads(process.stdout)
         assert data["schema"] == 1 and len(data["cold_us"]) == 2
@@ -3144,17 +3144,31 @@ def project_bench_commands(folder):
                                                          requiredRule=rule)],
                                       result_bits=["000000000000002a", "000000000000002c"])
         totals = row["totals"]
-        assert totals["certificate_replays"] == 2 and totals["semantic_checked"] == 10
-        assert totals["semantic_reused"] == totals["ir_reused"] == totals["proof_reused"] == 0
-        assert row["results"] == [42, 44] and row["reused"] == [0, 0]
+        assert totals["certificate_replays"] == 2 and totals["semantic_checked"] == 4, row
+        assert totals["semantic_reused"] == totals["ir_reused"] == 6 and totals["proof_reused"] == 0
+        assert row["results"] == [42, 44] and row["reused"] == [3, 3]
         if backend:
             assert totals["native_emitted"] == 2 and totals["native_reused"] == 8
         # Both quotients are legal. Only the original satisfies this proof.
         run(*locked, "--replace", ")/2", ")/3", *backend, *guard, *counts, *call, failure=True)
     guarded = src.read_bytes()
+    # Relocate the unchanged quotient and the imported graph, then
+    # change only trivia inside the certified body. Its edited bytes
+    # require the full path even though the checked quotient is the same.
+    row = run(*guard, *locked, "--replace", "inc(n)+2", "inc(n)+3+1", *counts, *call)
+    assert row["results"] == [42, 44] and row["reused"] == [3, 3], row
+    row = run(*guard, "--replace", ")/2", ") / 2", *counts, *call)
+    assert row["results"] == [42, 42] and row["reused"] == [0, 0], row
+    assert row["totals"]["certificate_replays"] == 2 and row["totals"]["proof_reused"] == 0
+    # A second contract, even on an unrelated helper, must not
+    # enter the scalar importer. No unchecked guards may be copied.
+    src.write_bytes(guarded.replace(b"go(i32 n)", b"go(i32 n) #requires(n>0)"))
+    row = run(*guard, *locked, *edit, *counts, *call)
+    assert row["reused"] == [0, 0] and row["totals"]["semantic_checked"] == 10, row
     src.write_bytes(guarded + b"async i32 later(){await yield_now();return go(39);}")
     row = run(*edit, *counts, "--require-cert", "midpoint", proof, "--call", "later")
     assert row["results"] == [42, 44] and row["totals"]["certificate_replays"] == 2
+    assert row["reused"] == [0, 0] and row["totals"]["semantic_checked"] == 12, row
     assert row["project"]["requirements"] == [dict(function="midpoint", evidence="supplied")]
     assert not row["project"]["locked"]
     src.write_bytes(guarded)
@@ -3205,8 +3219,8 @@ def project_bench_commands(folder):
                 src.write_bytes(guarded)
             original = path.read_bytes()
             options = guard if path == proof else ()
-            run(*edit, *locked, *options, *counts, *call, failure=True, change=path)
-            assert path.read_bytes() == original + b" "
+            denied = run(*edit, *locked, *options, *counts, *call, failure=True, change=path)
+            assert path.read_bytes() == original + b" ", (path, denied)
             path.write_bytes(original)
     finally:
         saved.replace(stream)

@@ -10886,6 +10886,10 @@ const i32 LIVE_SAME = 133000;
 const i32 LIVE_OPEN = 327680;
 
 const i32 LIVE_MIXED = 66996;
+// CERT_STATE doubles as scratch for native naming. Keep only the
+// identity of a successfully replayed, body-local quotient here.
+// Reusing this index never substitutes for a fresh proof.
+const i32 LIVE_QUOTIENT = 66987;
 
 // A scalar-looking function can still borrow a parameter, even when
 // its body never dereferences it. Distinguish this '*' from multiply.
@@ -10974,10 +10978,15 @@ bool liveScalarBody(i32 s) {
 // are checked afresh and must match, even after the last function.
 // vmEmit clears LIVE_SIMPLE if an inferred value needs nonscalar IR.
 bool liveScalarGraph() {
+    bool guarded=liveRequired();
     i32 t=1;
     while (t<io_get(VM_FRAME,LIVE_GRAPH_END)) {
         i32 k=kind(t);
-        if (k!=0 && k!=IMPORT && k!=46 && k!=CONST && !liveScalarToken(t)) { return false; }
+        if (k!=0 && k!=IMPORT && k!=46 && k!=CONST && !liveScalarToken(t)) {
+            // livePlan must additionally prove that these belong only
+            // to the single selected, self-contained proof below.
+            if (!guarded || (k!=REQUIRES && k!=ENSURES && k!=RESULT)) { return false; }
+        }
         t=t+1;
     }
     return true;
@@ -11057,6 +11066,16 @@ void livePlan() {
     i32 i = 1;
     i32 j = 1;
     bool graph=liveProject() && !mixed;
+    i32 selected=0;
+    bool guarded=liveRequired();
+    if (guarded) {
+        // Only the exact ordered quotient on two parameters and a
+        // positive literal is independent of all other bodies. Use
+        // the published typed goal to qualify the prior snapshot.
+        if (!graph) { return; }
+        selected=liveOld(VM_FRAME,LIVE_QUOTIENT);
+        if (selected<=0) { return; }
+    }
     // Compare the complete lexical stream even though declarations and
     // bodies arrive in reverse module order. LIVE_NAMES is scratch until
     // vmBegin records the new module's actual execution order.
@@ -11091,6 +11110,22 @@ void livePlan() {
             j=prevBrace;
         } else {
             while (i < brace) {
+                if (guarded && (kind(i)==REQUIRES || kind(i)==ENSURES) && prior!=selected) { return; }
+                // The checker widens spans inside contracts. Compare the
+                // selected function from its name through the final brace
+                // as source bytes, then always recheck it and replay.
+                if (guarded && prior==selected && i==s) {
+                    if (s>=io_get(CERT_STATE,CERT_EOF) || !vmMatches(s,true) ||
+                        end-s!=prevEnd-prior) { return; }
+                    i32 a=start(s);
+                    i32 b=liveOld(START,prior);
+                    if (finish(end)-a!=liveOld(END,prevEnd)-b) { return; }
+                    while (a<finish(end)) {
+                        if (io_read(a)!=io_lock(15,b,0)) { return; }
+                        a=a+1; b=b+1;
+                    }
+                    break;
+                }
                 if (!liveSameToken(i,j)) { return; }
                 if (graph && kind(i)==ID) { set(VM_MID,j,i); }
                 i = i+1;
@@ -11098,6 +11133,12 @@ void livePlan() {
             }
         }
         set(VM_MID,prior,s);
+        if (guarded && prior==selected) {
+            selected=0;
+            i=end+1; j=prevEnd+1;
+            ordinal=ordinal+1;
+            continue;
+        }
         // Checking widens token spans to enclose whole expressions.
         // Compare the original body bytes between their checked braces.
         i32 currentByte = start(brace);
@@ -11119,6 +11160,7 @@ void livePlan() {
         ordinal = ordinal+1;
     }
     if (graph) {
+        if (selected!=0) { return; }
         i32 stop=io_get(VM_FRAME,LIVE_GRAPH_END);
         if (stop-i!=liveOld(VM_FRAME,LIVE_GRAPH_END)-j) { return; }
         while (i<stop) {
@@ -13290,7 +13332,12 @@ i32 liveReload(i32 rev,bool grow) {
         compile();
         // Certificate replay is mandatory before interface comparison
         // and any reuse or emission of native code, even on an exact hit.
-        if (guarded) { certFinish(); }
+        if (guarded) {
+            certFinish();
+            if (liveProject() && certGoal(2)==CERT_QUOTIENT && io_get(CERT_STATE,CERT_DIVISOR)>0) {
+                set(VM_FRAME,LIVE_QUOTIENT,io_get(CERT_STATE,CERT_FUNCTION));
+            }
+        }
         benchStamp(805);
         if (liveProject()) {
             // A file watch can follow a library. Only the project entry
@@ -50876,9 +50923,10 @@ void compile() {
     if (liveMode()) { set(VM_FRAME,LIVE_GRAPH_END,reg(LEX_NEXT)); }
     if (liveProject()) {
         // Always resolve imports and verify the current lock before
-        // considering reuse. Guarded sessions require full proof inputs.
+        // considering reuse. Guarded scalar reuse requires livePlan's
+        // closed-goal check. The proof function is always checked anew.
         if (singleLiveModule() && liveMixed()) { set(VM_FRAME,LIVE_MIXED,1); }
-        if (reg(MODULE_HEAD)!=1 && !liveRequired() && liveScalarGraph()) {
+        if ((reg(MODULE_HEAD)!=1 || liveRequired()) && liveScalarGraph()) {
             set(VM_FRAME,LIVE_SIMPLE,1);
         }
     }
