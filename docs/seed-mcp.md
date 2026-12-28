@@ -1,7 +1,7 @@
 # Standalone read-only MCP in C100
 
 The [editor executable](../tools/editor.c100) has a separate MCP mode
-for checking sources, listing their functions, reporting symbolic
+for checking sources, indexing declarations and uses, reporting symbolic
 obligations and certificate coverage, replaying a named proof and
 discovering the server's own tools. It shares the LSP JSON
 parser. A pinned [direct compiler](direct-dist.md) handles each compiler
@@ -30,7 +30,8 @@ build/c100-lsp --mcp "$C100_IR" "$PWD" <<'REQUESTS'
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","id":2,"method":"tools/list"}
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"c100_index","arguments":{"file":"examples/midpoint.c100"}}}
-{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"c100_prove","arguments":{"file":"examples/midpoint.c100","function":"midpoint"}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"c100_index","arguments":{"file":"examples/midpoint.c100","scope":"bindings"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"c100_prove","arguments":{"file":"examples/midpoint.c100","function":"midpoint"}}}
 REQUESTS
 ```
 
@@ -99,18 +100,13 @@ a source without imports.
 | Tool | Required strings | Result |
 | --- | --- | --- |
 | `c100_check` | `file` | Check the import graph and report the first diagnostic code with byte span |
-| `c100_index` | `file` | Checked entry module name and ordinary root function declarations, with half-open UTF-8 byte spans |
+| `c100_index` | `file` | Checked root functions by default. Set `scope` to `bindings` for declarations and bound uses |
 | `c100_prove` | `file` | Symbolic proof inventory including imported concrete functions. Supplying an optional `function` requests certificate issue and replay for that root function instead |
 | `c100_certificate_coverage` | `file` | Root function coverage with checked, unsupported, rejected and failed counts |
 | `c100_search` | `query` | ASCII case-insensitive substring search of server tool names and descriptions |
 | `c100_describe` | `id` | Input schema and description of a tool such as `c100_prove` |
 | `c100_examples` | `id` | Sample arguments for the named tool |
 | `c100_capabilities` | none | This server's target, limits and tool list |
-
-The index appears only after all checks succeed. It omits declarations
-from dependencies, references, types, generic
-templates and private specializations. A rejected source produces no
-partial index.
 
 A file-only `c100_prove` returns the [symbolic inventory](proof-inventory.md)
 in ordinary mode. Inspect each status and enforcement decision. Optional
@@ -123,9 +119,54 @@ bytes. A successful replay covers one typed function, lists certificate
 dependencies for supported call graphs and explicitly
 excludes whole-program and native-code verification.
 
-The [stage-zero server](mcp.md) also supports a richer
-symbol index and installed library discovery. This profile accepts no
-target override. Discovery describes only this server.
+The [stage-zero server](mcp.md) also supports installed library
+discovery. This profile accepts no target override. Discovery describes
+only this server.
+
+## Indexing declarations and uses
+
+Omitting `scope` or passing `"scope":"functions"` gives a compact index
+of ordinary root function declarations. Use this form on large files,
+such as the compiler itself. The CLI `index` command uses the same compact
+format. Both index scopes publish a complete report only after checking
+the graph, mandatory proofs and any entry lock. A rejected source has no
+partial index.
+
+Pass `"scope":"bindings"` to `c100_index` for the declarations and bound
+name occurrences in the requested source file. For example, to follow
+calls in a locked entry, send
+
+```json
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"c100_index","arguments":{"file":"main.c100","scope":"bindings"}}}
+```
+
+Each row of `symbols` has a `name`, `kind`, checked display `type` and
+a boolean `declaration`. All spans are half-open UTF-8 byte offsets.
+`start` and `end` select the declaration or use in the requested file.
+`definition` and `definitionEnd` select its declaration in `file`. Use
+these three definition fields together to distinguish names repeated
+in different scopes. The root file uses the supplied relative path.
+For an import, `file` is the module path relative to its directory
+grant, such as `support/lib.c100` under the project or `std/math.c100`
+under the installation. An imported function use spans the qualifier
+and name. A field use selects its name. The index lists no unrelated
+declarations from dependencies.
+
+Functions, constants, aliases, structs and enums have module-qualified
+IDs. Function rows include the original `signature`, ordered
+`typeArguments` and inferred `effects` mask. A generic declaration
+appears once with kind `template` and null effects. A concrete call
+has kind `function` with the selected instance's types and effects.
+`Task<T>` and `Join<T>` bindings have `linear:true`. The editor and MCP
+share the checker's bindings and bounded type printer, including
+qualified nominal names and callback signatures.
+
+Compared with the [hosted index](discovery.md#where-the-information-comes-from),
+the direct report follows original name tokens in source order.
+Type displays and selection spans can differ. It omits synthetic
+specialization bodies, detailed callable layout and separate API,
+call and task tables. Expanded reports still have the compact JSON
+size limit. A report that exceeds it produces `-32603`.
 
 ## Authority and limits
 
@@ -150,7 +191,7 @@ malicious hard links. Isolate untrusted projects separately.
 
 The child uses anonymous files, an empty environment, a 20-second alarm
 and a fixed action selected from `--editor-check`, `--editor-symbols`,
-`--editor-inventory`, `--editor-coverage`, `--editor-certify` and
+`--editor-bindings`, `--editor-inventory`, `--editor-coverage`, `--editor-certify` and
 `--editor-replay`. Only the last two receive a validated function name.
 The fixed `--mcp-file`, `--mcp-main` and `--mcp-locked` prefixes distinguish
 the new file reports and project entry workers. Descriptor 3 supplies
@@ -175,6 +216,10 @@ python3 tools/test_seed_mcp.py --stream "$C100_IR" --zero build/c100 --trace
 The suite builds the service at LLVM levels 0 and 2 and exercises all
 eight tools, imported proofs, entry lock changes, stale inputs, malformed
 and oversized lines, denied paths, root and checker replacement after
-startup and indexing the actual compiler.
-Optional `--zero` compares the shared subset with stage zero. Optional
+startup and indexing the actual compiler. Binding tests cover escaped
+file names, same-named locals, imported generics, lock rejection,
+concurrent edits and report overflow.
+Optional `--zero` compares the shared subset with stage zero, including
+all symbol rows for the midpoint and async examples after normalizing
+paths, plus concrete generic calls. Optional
 `--trace` checks the process and file syscall boundary with strace.

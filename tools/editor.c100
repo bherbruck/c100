@@ -402,6 +402,7 @@ const i32 FILE_KEY=18;
 const i32 FUNCTION_KEY=19;
 const i32 QUERY_KEY=20;
 const i32 OK_KEY=21;
+const i32 SCOPE_KEY=25;
 
 const i32 POSITION=22;
 const i32 CONTEXT=23;
@@ -416,6 +417,7 @@ i32 fieldName(i32 t) {
     if (/* file */ same(t,4,213595366,0,0)) { return FILE_KEY; }
     if (/* function */ same(t,8,62416317159553766,0,0)) { return FUNCTION_KEY; }
     if (/* query */ same(t,5,32721435377,0,0)) { return QUERY_KEY; }
+    if (/* scope */ same(t,5,27348693491,0,0)) { return SCOPE_KEY; }
     if (/* ok */ same(t,2,13807,0,0)) { return OK_KEY; }
     if (/* jsonrpc */ same(t,7,439285729458666,0,0)) { return RPC; }
     if (/* id */ same(t,2,12905,0,0)) { return ID; }
@@ -1632,7 +1634,7 @@ void describe(i32 tool) {
     if (tool==CHECK_TOOL) { /* Check a root-relative C100 file and its imports */ lit(8233007857788351555); lit(8413765543936210927); lit(2333077414891584361); lit(2362625131370198246); lit(8277549519829006953); lit(14836); }
     if (tool==PROVE_TOOL) { /* Report proof obligations or issue and replay a certificate for one root function */ lit(8277760869161251538); lit(7481520317158504431); lit(8277197883774237281); lit(7981085729125889184); lit(2374390305219448932); lit(7623934080659804257); lit(2370511000563429603); lit(2371637231574677359); lit(62416317159553766); }
     if (tool==COVERAGE_TOOL) { /* Report certificate coverage for root functions */ lit(7333693797273711314); lit(7343549232954636914); lit(7336231397916144032); lit(8421660462233154336); lit(7989288596422882080); lit(115); }
-    if (tool==INDEX_TOOL) { /* List checked function declarations and byte spans in one C100 file */ lit(7191020562336773324); lit(8414900786443137771); lit(7050824120499156969); lit(7008110605126938866); lit(8305085933985215086); lit(8016894738441154800); lit(7368101759172489966); lit(1668713); }
+    if (tool==INDEX_TOOL) { /* List root functions or checked bindings and references by byte span */ lit(8421660462237414604); lit(7989288596422882080); lit(7191020562332504179); lit(7622829788588749547); lit(8233023729162843118); lit(8343920473185809253); lit(2363215311808655648); lit(232290419); }
     if (tool==SEARCH_TOOL) { /* Search tool names and descriptions in this server */ lit(8063839470523806419); lit(2371030228035712623); lit(8270807038307153761); lit(7584571357430364265); lit(7342700959738171502); lit(240745330); }
     if (tool==DESCRIBE_TOOL) { /* Describe a tool by its c100_ name */ lit(2363135601651020484); lit(8774282452395692129); lit(3486005026310927520); lit(3499798270047); }
     if (tool==EXAMPLES_TOOL) { /* Show sample arguments for a tool by its c100_ name */ lit(8132242647893668947); lit(7339696684054098668); lit(7008106238871140974); lit(2374392090873035296); lit(6872705847871208041); lit(27342173984); }
@@ -1670,6 +1672,7 @@ void schema(i32 tool) {
         if (key==FILE_KEY && mcpEntry()) { /* :{"type":"string","const":"main.c100"} */ lit(4198928836328996282); lit(3190131242873731490); lit(2482762845001609634); lit(3486005030058356973); lit(16034); }
         else { /* :{"type":"string"} */ lit(4198928836328996282); lit(9026796359945894306); }
     }
+    if (tool==INDEX_TOOL) { /* ,"scope":{"type":"string","enum":["functions","bindings"]} */ lit(4198928833610305836); lit(2482762328823370107); lit(2474881097624500851); lit(7369417114739636069); lit(2515185069410809717); lit(7484321941390135596); lit(263672179); }
     if (tool==PROVE_TOOL) { /* ,"function":{"type":"string"} */ lit(8058016288103567660); lit(7341403551357112686); lit(7484322424057011490); lit(16034); }
     /* },"required":[ */ lit(8274193946876876413); lit(24549831269); keyName(key);
     /* ],"additionalProperties":false},"annotations":{"readOnlyHint":true}} */ lit(7631814826484340317); lit(7341359514489747311); lit(7047263802940357234); lit(7988687629866072556); lit(2515185069410777711); lit(7971251555389717946); lit(8391485554758401260); lit(33818245874);
@@ -1825,16 +1828,31 @@ void checked(i32 id,Diagnostic diag) {
 
 // Validate the compiler report as one compact JSON object before
 // embedding it twice. Preserve the ID before recycling the token table.
-void childReport(i32 id, i32 rc, i32 size) {
+void childReport(i32 id, i32 rc, i32 size,i32 file) {
     // A completed analysis may itself report a blocked obligation.
     // Only accept a compact object consistent with the child status.
     if (rc!=0 && (rc!=1 || io_read(0)!=123)) { checked(id,diagnostic(rc,size,0)); return; }
     i32 n=0;
-    while (n<MAX_REPORT && io_read(n)>=32) {
-        put(OUTPUT+n,io_read(n));
-        n=n+1;
+    i32 pos=0;
+    while (n<MAX_REPORT && pos<MAX_REPORT && io_read(pos)>=32) {
+        // The worker sees a byte snapshot, never the client's path.
+        // Its fixed ,"file":null, token cannot appear inside a quoted
+        // signature because all embedded quotes are escaped. Echo only
+        // the validated file argument and parse the expanded object.
+        if (file!=0 && pos>=8 && io_read(pos)==110 &&
+            noteWord(pos-8,32804130426294572) && noteWord(pos,12039437038)) {
+            set(OUT,n);
+            original(file);
+            n=get(OUT);
+            set(OUT,0);
+            pos=pos+4;
+        } else {
+            put(OUTPUT+n,io_read(pos));
+            n=n+1;
+            pos=pos+1;
+        }
     }
-    if (n==0 || n>=MAX_REPORT || io_read(n)!=10 || io_read(n+1)!=-1) {
+    if (n==0 || n>=MAX_REPORT || pos>=MAX_REPORT || io_read(pos)!=10 || io_read(pos+1)!=-1) {
         failure(id,32603); return;
     }
     i32 raw=io_get(RAW,id);
@@ -1857,7 +1875,7 @@ void childReport(i32 id, i32 rc, i32 size) {
 }
 
 void projectQuery(i32 id,i32 tool,i32 value,i32 target) {
-    if (target!=0 && !proofName(target)) { failure(id,32602); return; }
+    if (tool==PROVE_TOOL && target!=0 && !proofName(target)) { failure(id,32602); return; }
     i32 n=0;
     i32 limit=LIMIT;
     if (mcpEntry()) {
@@ -1870,11 +1888,15 @@ void projectQuery(i32 id,i32 tool,i32 value,i32 target) {
         limit=n;
     }
     if (tool==CHECK_TOOL) { checked(id,diagnostic(checker(22,SOURCE,n),limit,0)); return; }
+    if (tool==INDEX_TOOL && target!=0) {
+        childReport(id,checker(47,SOURCE,n),limit,value);
+        return;
+    }
     if (target==0) {
         i32 action=24;
         if (tool==PROVE_TOOL) { action=44; }
         if (tool==COVERAGE_TOOL) { action=45; }
-        childReport(id,checker(action,SOURCE,n),limit);
+        childReport(id,checker(action,SOURCE,n),limit,0);
         return;
     }
     // Replay reconstructs the goal independently against the same entry
@@ -1882,7 +1904,7 @@ void projectQuery(i32 id,i32 tool,i32 value,i32 target) {
     i32 issued=checker(25,SOURCE,n);
     if (issued!=0) { checked(id,diagnostic(issued,limit,0)); return; }
     if (io_read(0)<0 || io_read(8192)>=0) { failure(id,32603); return; }
-    childReport(id,checker(26,SOURCE,n),limit);
+    childReport(id,checker(26,SOURCE,n),limit,0);
 }
 
 bool argument(i32 value) {
@@ -1908,6 +1930,7 @@ void callTool(i32 id,i32 params) {
     i32 required=requiredKey(tool);
     i32 value=0;
     i32 target=0;
+    bool scoped=false;
     if (args>0) {
         i32 k=args+1;
         while (k<io_get(NEXT,args)) {
@@ -1915,8 +1938,16 @@ void callTool(i32 id,i32 params) {
             if (!argument(k+1)) { failure(id,32602); return; }
             if (required!=0 && key==required && value==0) { value=k+1; }
             else {
-                if (tool==PROVE_TOOL && key==FUNCTION_KEY && target==0) { target=k+1; }
-                else { failure(id,32602); return; }
+                if (tool==INDEX_TOOL && key==SCOPE_KEY && !scoped) {
+                    scoped=true;
+                    if (/* bindings */ same(k+1,8,65196051402568930,0,0)) { target=k+1; }
+                    else {
+                        if (!/* functions */ same(k+1,9,8349039631521266406,0,0)) { failure(id,32602); return; }
+                    }
+                } else {
+                    if (tool==PROVE_TOOL && key==FUNCTION_KEY && target==0) { target=k+1; }
+                    else { failure(id,32602); return; }
+                }
             }
             k=io_get(NEXT,k+1);
         }
