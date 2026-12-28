@@ -111,9 +111,10 @@ module rows;
 async i32 answer(){
     auto a=[[1,2,3],[4,5,42]];
     auto copy=a;
+    auto cell=fn[copy]()->i32{return copy[1][2];};
     a[1][2]=9;
     await yield_now();
-    return copy[1][2];
+    return cell();
 }
 C100
 printf 'start answer\npoll\nreload 1\ndrain\nreload 1\nquit\n' |
