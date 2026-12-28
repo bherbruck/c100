@@ -8278,7 +8278,11 @@ const i32 C_EFFECTS = 487;
 const i32 IR_IMPORTS = 33;
 const i32 IR_PROTOTYPES = 34;
 const i32 IR_LOOPBACK = 35;
-bool loopbackMode() { return io_mode() == IR_LOOPBACK; }
+const i32 LOOPBACK_PROJECT = 36;
+const i32 LOOPBACK_PINNED = 37;
+const i32 LOOPBACK_LOCK = 38;
+bool loopbackProject() { return io_mode() >= LOOPBACK_PROJECT && io_mode() <= LOOPBACK_LOCK; }
+bool loopbackMode() { return io_mode() == IR_LOOPBACK || loopbackProject(); }
 bool importStream() { return loopbackMode() || io_mode() == IR_IMPORTS || io_mode() == IR_PROTOTYPES; }
 bool writingC() { return io_mode() == C_HEADER || io_mode() == IMPORT_BUILD || io_mode() == IR_PROTOTYPES; }
 
@@ -8664,7 +8668,7 @@ void importFunction(i32 pass) {
         signatureType(s);
     } else {
         if (io_mode() == IMPORT_BUILD) { importBody(s,ty,count,first); }
-        if (loopbackMode() || io_mode() == IR_IMPORTS) { irImportBody(s,ty,count,first); }
+        if ((loopbackMode() && !makePin()) || io_mode() == IR_IMPORTS) { irImportBody(s,ty,count,first); }
         save(SCOPE,outer);
     }
 }
@@ -10893,19 +10897,19 @@ const i32 PROJECT_LOCKED = 18;
 const i32 CHECK_PROJECT_LOCKED = 19;
 bool pinnedDirectory() {
     return io_mode() == PROJECT_LOCKED || io_mode() == CHECK_PROJECT_LOCKED ||
-           io_mode() == 54 || io_mode() == 55;
+           io_mode() == 54 || io_mode() == 55 || io_mode() == LOOPBACK_PINNED;
 }
 bool directoryMode() {
-    return vmProject() || (io_mode() >= IR_PROJECT && !irApi() && !interpreting() &&
+    return vmProject() || loopbackProject() || (io_mode() >= IR_PROJECT && !irApi() && !interpreting() &&
                            !irTransform() && !importStream());
 }
-bool makePin() { return io_mode() == LOCK_MODULES || io_mode() == LOCK_PROJECT; }
+bool makePin() { return io_mode() == LOCK_MODULES || io_mode() == LOCK_PROJECT || io_mode() == LOOPBACK_LOCK; }
 bool checkingOnly() {
     return io_mode() == 1 || io_mode() == CHECK_MODULES || io_mode() == CHECK_LOCKED || io_mode() == CHECK_PROJECT || io_mode() == CHECK_PROJECT_LOCKED;
 }
 bool pinnedStream() { return io_mode() == IR_LOCKED || io_mode() == CHECK_LOCKED; }
 bool moduleStream() { return io_mode() >= IR_MODULES && !directoryMode() && !irApi() && !interpreting() && !irTransform(); }
-bool irMode() { return loopbackMode() || io_mode() == IR_IMPORTS || irTransform() || irApi() || io_mode() == 8 || io_mode() == 9 || io_mode() == IR_MODULES || io_mode() == IR_LOCKED || io_mode() == IR_PROJECT || io_mode() == PROJECT_LOCKED; }
+bool irMode() { return (loopbackMode() && !makePin()) || io_mode() == IR_IMPORTS || irTransform() || irApi() || io_mode() == 8 || io_mode() == 9 || io_mode() == IR_MODULES || io_mode() == IR_LOCKED || io_mode() == IR_PROJECT || io_mode() == PROJECT_LOCKED; }
 void irByte(i32 c) { if (io_mode() != IR_API_HEADER) { i32 ignored = io_write(c); } }
 void irNum(i32 n) { if (io_mode() != IR_API_HEADER) { i32 ignored = io_number(n); } }
 // Longer fragments store up to nine nonzero 7-bit characters, low
@@ -15145,6 +15149,9 @@ void irStream0() {
     /* @flag21 = private constant [12 x i8] c"--interpret\00"\n */ irText(4413744884943106880); irText(2363214492696623136); irText(2371632353202911203); irText(6733344369594374363); irText(7343606597490880928); irText(2477194093734443122); irText(10);
     /* @flag19 = private constant [8 x i8] c"--c-api\00"\n */ irText(4413780034955457344); irText(2363214492696623136); irText(2371632353202911203); irText(2358447262101150811); irText(7629525952135647587); irText(2756450396);
     /* @platform_flag = private constant [17 x i8] c"--linux-loopback\00"\n */ irText(7918945764023941184); irText(8088734338960274271); irText(8054269222764524786); irText(3582195306571053550); irText(7152127178990030903); irText(3310664105543292578); irText(6689973062548060140); irText(21534768);
+    /* @net_project = private constant [25 x i8] c"--linux-loopback-project\00"\n */ irText(7701097664189396800); irText(7630717365836919269); irText(8349039402818547958); irText(2335902394641789172); irText(3262168561322971256); irText(8059393600080475693); irText(8277817730472130671); irText(2477194093730035055); irChars(10000000);
+    /* @net_locked = private constant [32 x i8] c"--linux-loopback-project-locked\00"\n */ irText(7766386527207782208); irText(8562411075896095333); irText(8423907778734160481); irText(8665147362229696353); irText(3268077423592092832); irText(8061356950710629612); irText(8063063389229314416); irText(7766386513785975530); irText(45161683300965);
+    /* @net_lock = private constant [22 x i8] c"--linux-loopback-lock\00"\n */ irText(7766386527207782208); irText(8413809661979401888); irText(7981455644181450853); irText(7584590651113001076); irText(7627045436568121016); irText(7125186636681198318); irText(6689973546128175585); irText(21534768);
     /* @import_flag = private constant [12 x i8] c"--c-imports\00"\n */ irText(7403868957882152128); irText(7630717365836706028); irText(8349039402818547958); irText(2334209146735014132); irText(3262168561322971256); irText(8423349264023515565); irText(352825650803);
     /* @foreign_header = private constant [11 x i8] c"--c-header\00"\n */ irText(6907852562395558720); irText(2340327638194221800); irText(7152164422979058032); irText(6575769435210839919); irText(2358447262101149873); irText(7046903536670167395); irText(5780695462752996);
     /* @flag20 = private constant [15 x i8] c"--c-api-header\00"\n */ irText(4413740486896595776); irText(2363214492696623136); irText(2371632353202911203); irText(6733344369594423515); irText(8125258003611431328); irText(6693922611102619369); irText(21534768);
@@ -15312,7 +15319,15 @@ void irStream2Part1() {
     /*   store i32 %reader, ptr @mode\n */ irText(7584509922241204256); irText(7334542104697772339); irText(7890451233025562226); irText(22639215);
     /*   %ci_mode = select i1 %ci, i32 33, i32 %library\n */ irText(7268729528261365792); irText(7191038245345382501); irText(3230080569387405428); irText(2330838868578596000); irText(8270200331494529513); irText(22968673);
     /*   %ch_mode = select i1 %ch, i32 34, i32 %ci_mode\n */ irText(7268729527992930336); irText(7191038245345382501); irText(3229517619433984116); irText(2330843266625107104); irText(7908223202206980585); irText(22639215);
-    /*   %platform_mode = select i1 %platform, i32 35, i32 %ch_mode\n */ irText(8056327368975405088); irText(4413975303521040114); irText(7584575374841444768); irText(8056327368975405105); irText(3693173377369585394); irText(7154673427417667125); irText(47477876813800);
+    /* %net_local = call i1 @equals(ptr %arg, ptr @net_project)\n */ irText(7045810586828502821); irText(2367119952744239212); irText(7837344782917048553); irText(8269335723884942451); irText(7962508827063490151); irText(7191029792749648485); irChars(116041010);
+    /*   %net_pinned = call i1 @equals(ptr %arg, ptr @net_locked)\n */ irText(7629519596257103904); irText(7045461509301434222); irText(8199648659443824236); irText(2370533336570081525); irText(8280361607670575269); irText(7196667539135111200); irText(2771989227);
+    /*   %net_writing = call i1 @equals(ptr %arg, ptr @net_lock)\n */ irText(8281978592272404512); irText(7151985616494426729); irText(7313988244219836001); irText(8280361901617609457); irText(8421873580389192352); irText(8059613360671428722); irText(21657059);
+    /*   %net_plain = select i1 %platform, i32 35, i32 %ch_mode\n */ irText(7845692378370887712); irText(7839584992695661793); irText(8091422129894797797); irText(2331096141256274156); irText(7584257121362680297); irText(8060175897617504563); irChars(100101010);
+    /*   %net_read = select i1 %net_local, i32 36, i32 %net_plain\n */ irText(7342415120012234784); irText(7339063755586155105); irText(7339905333313682019); irText(2331091155891728372); irText(7584257155722418665); irText(8124444451157842227); irText(2916774124);
+    /*   %net_verified = select i1 %net_pinned, i32 37, i32 %net_read\n */ irText(7344666919825920032); irText(2340327157168452850); irText(3590076602974417651); irText(7985940966017831584); irText(2334218423713215214); irText(2684367060838587315); irText(777301047369347822);
+    /*   %platform_mode = select i1 %net_writing, i32 38, i32 %net_verified\n */ irText(8056327368975405088); irText(4413975303521040114); irText(7584575374841444768); irText(8281978592272404529); irText(3734189318241679977); irText(3632053055845617714); irText(8271945930634924704); irText(370654475113);
+    /*   %net_dir = icmp uge i32 %platform_mode, 36\n */ irText(7622764196816048160); irText(2369376220934525042); irText(2684367060839527413); irText(6907338197384590960); irText(751200649772349421);
+    /*   %net_reader = select i1 %net_dir, i32 15, i32 %reader\n */ irText(7342415120012234784); irText(7342699084737245793); irText(2684364498799227628); irText(2331117819283714798); irText(7584257120825809385); irText(7334542104697772339); irChars(114010000);
     /*   %cAPI = select i1 %header, i32 32, i32 %platform_mode\n */ irText(4413851458653999136); irText(7584575374841444768); irText(8271866830495764529); irText(3198907048754040876); irText(7050879077863716000); irText(7268729529367786356); irChars(101010000);
     /* %x86 = call i1 @equals(ptr %arg, ptr @flag45)\n */ irText(7045461509204229157); irText(8199648659443824236); irText(2370533336570081525); irText(8280361607670575269); irText(2984429966824415264); irChars(10000000);
     /* %arm = call i1 @equals(ptr %arg, ptr @flag46)\n */ irText(7045461509320519845); irText(8199648659443824236); irText(2370533336570081525); irText(8280361607670575269); irText(2984992916777836576); irChars(10000000);
@@ -15322,7 +15337,7 @@ void irStream2Part1() {
     /* %vm_graph = call i1 @equals(ptr %arg, ptr @vm_project)\n */ irText(7557470730099325733); irText(7584540498613247648); irText(8347852570478252081); irText(7486536371249428520); irText(7920988449972949036); irText(3020102455778916447); irChars(10000000);
     /*   %vm_pinned = call i1 @equals(ptr %arg, ptr @vm_locked)\n */ irText(7985940964173238304); irText(7837262824137634542); irText(8494798257589473388); irText(2684650771095287393); irText(2370533334273620321); irText(7338491892574419776); irChars(100041010);
     /*   %vm_dir = or i1 %vm_graph, %vm_pinned\n */ irText(8274118563766816800); irText(2333890482161589920); irText(7557470730099325733); irText(7985940964173238316); irText(22622958);
-    /*   %vm_mode = select i1 %vm_dir, i32 15, i32 %reader\n */ irText(7268729529374953504); irText(7191038245345382501); irText(6907353228019126388); irText(2334218423713445092); irText(2684367060838587057); irText(47924798583538);
+    /* %vm_mode = select i1 %vm_dir, i32 15, i32 %net_reader\n */ irText(2363144602551810853); irText(2371584109953470525); irText(7622763960708110569); irText(3846779501114037874); irText(7339905333470056492); irText(785199899992698868);
     /*   store i32 %vm_mode, ptr @mode\n */ irText(7584509922241204256); irText(8060176074516470067); irText(4630205810101400292); irText(2897819629);
     /*   %vm_plain = select i1 %interpret, i32 50, i32 %iface\n */ irText(7050881091540439072); irText(7339063755586156393); irText(7985608929887926883); irText(2331126481731498740); irText(7584256950100859369); irText(7333979186688170291); irChars(10000000);
     /*   %vm_free = select i1 %vm_graph, i32 52, i32 %vm_plain\n */ irText(7342445186947567648); irText(7191038245345382501); irText(6907353228019126388); irText(3734189318514178407); irText(3632053055833067570); irText(7621132382510092960); irChars(110010000);
