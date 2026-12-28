@@ -38,6 +38,22 @@ $name/docs/seed-live-native.md
 $name/docs/seed-mcp.md
 $name/docs/seed-platform.md
 $name/docs/seed-tls.md
+$name/examples/base64.c100
+$name/examples/binary.c100
+$name/examples/channels.c100
+$name/examples/chunked.c100
+$name/examples/clock.c100
+$name/examples/compress.c100
+$name/examples/csv_fields.c100
+$name/examples/fuzz.c100
+$name/examples/gunzip.c100
+$name/examples/http.c100
+$name/examples/json_encode.c100
+$name/examples/json_members.c100
+$name/examples/json_pointer.c100
+$name/examples/json_tokens.c100
+$name/examples/memory.c100
+$name/examples/message.c100
 $name/examples/midpoint.c100
 $name/examples/modules.c100
 $name/examples/modules.lock
@@ -46,6 +62,17 @@ $name/examples/network/frames.c100
 $name/examples/network/loopback.c100
 $name/examples/network/resolver.c100
 $name/examples/network/secure.c100
+$name/examples/packet.c100
+$name/examples/packets.c100
+$name/examples/positions.c100
+$name/examples/quarter.c100
+$name/examples/ratios.c100
+$name/examples/retry.c100
+$name/examples/seed_library.c100
+$name/examples/seed_tags.c100
+$name/examples/unicode.c100
+$name/examples/url.c100
+$name/examples/ws.c100
 EOF
 while read -r path; do printf '%s/%s\n' "$name" "$path"; done < "$root/standard" >> "$root/expected"
 while read -r path; do printf '%s/%s\n' "$name" "$path"; done < "$root/corpus" >> "$root/expected"
@@ -60,9 +87,12 @@ EOF
 cmp "$root/names" "$root/expected"
 tar -C "$root" -xf "$archive"
 install=$root/$name
-for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100 examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 std/*.c100 tests/cases/*.c100 tests/manifest.json tools/direct.c100 tools/editor.c100 tools/format.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100; do
+for path in compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100 std/*.c100 tests/cases/*.c100 tests/manifest.json tools/direct.c100 tools/editor.c100 tools/format.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100; do
     cmp "$path" "$install/$path"
 done
+# Check all shipped standalone samples, including those referenced only by
+# the freestanding catalogue, independently of the package adapter.
+for path in "$install"/examples/*.c100; do cmp "examples/${path##*/}" "$path"; done
 cmp tools/direct.sh "$install/bin/c100"
 [ -x "$install/bin/c100" ] && [ -x "$install/bin/c100-plan" ] || exit 1
 [ -x "$install/bin/c100-lsp" ] && [ -x "$install/bin/c100-fmt" ] || exit 1
@@ -265,7 +295,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
         }
         if ($2 ~ /^\/bin\/(sh|mkdir|mktemp|rm|cp|cmp|cat|wc)$/) next
         if (self==2 && $2=="/bin/mv") {
-            if (NF!=11 || $4!=$2 || $6!="-T" || $8 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/output$/ ||
+            if (NF!=11 || $4!="mv" || $6!="-T" || $8 !~ /^build\/[.]ir-dist[.][A-Za-z0-9]+\/output$/ ||
                 $10!="build/c100-ir-linux-x86_64.tar") reject()
             published++
             next
@@ -397,9 +427,18 @@ exercise_cli() {
         -v "$root/commands.sh:/commands.sh:ro" -w /project "$@" "$image" \
         /bin/strace -ff -qq -s 1024 -o trace -e trace=execve,execveat,open,openat,openat2,creat,renameat2 \
         /bin/sh /commands.sh /install
-    awk -F'"' -v requested="$requested" '
+    samples=$(printf '%s\n' "$base"/install/examples/*.c100 | wc -l)
+    awk -F'"' -v requested="$requested" -v samples="$samples" -v inventory="$root/standard" '
+    BEGIN {
+        while ((getline path < inventory)>0) { shipped[path]=1; modules++ }
+        close(inventory)
+    }
     function reject() { print "Unexpected CLI operation:", $0; bad=1 }
-    FNR==1 { linker=0; map=""; editor=formatter=0 }
+    FNR==1 { linker=0; map=""; editor=formatter=scan=0 }
+    scan && /^(open|creat)/ && / = [0-9]+$/ {
+        if (scan==2 || $1!="openat2(4, " || !($2 in shipped) || !/O_RDONLY/ ||
+            !/RESOLVE_NO_SYMLINKS/ || !/RESOLVE_BENEATH/) reject()
+    }
     formatter && /^(open|creat)/ { reject() }
     editor && /^(open|creat)/ && / = [0-9]+$/ {
         if (editor==2 && $2=="/install/bin/.." && /O_PATH/ && /O_NOFOLLOW/ && /O_DIRECTORY/) { catalogs++; next }
@@ -452,6 +491,7 @@ exercise_cli() {
         if ($2=="/install/bin/c100-plan") {
             if ($6=="--tokens") inspections++
             else if ($6=="--interpret" && NF==7 && $4==$2) projectPlans++
+            else if ($6=="--document" && NF==9 && $4==$2 && $8=="0") { queries++; scan=2 }
             else if ($6=="--editor-check" && NF==7 && $4==$2) banners++
             else if ($6=="--editor-symbols" && NF==7 && $4==$2) cases++
             else if ($6=="--symbols" && NF==7 && $4==$2) verdicts++
@@ -461,6 +501,13 @@ exercise_cli() {
         }
         if ($2=="/install/bin/c100-ir") {
             compiles++
+            if ($6=="--document") {
+                scan=1
+                if (NF!=11 || $4!=$2 || $8!="0") reject()
+                if ($10=="C") moduleScans++
+                else if ($10=="E") sampleScans++
+                else reject()
+            }
             if ($6=="--format-map") maps++
             next
         }
@@ -521,6 +568,7 @@ exercise_cli() {
         print commands, "commands,", plans, "plans,", compiles, "compiler runs,", links, "links,", passes+0, "optimizer calls"
         if (bad || editors!=1 || editorChecks!=1 || pins!=2 || servers!=1 ||
             roots!=1 || catalogs!=1 || documents!=1 || symbols!=1 || commands<20 || plans!=commands || saved!=1 || cases!=3 ||
+            queries!=2 || moduleScans!=queries*modules || sampleScans!=queries*samples ||
             projectPlans!=2 || !renders || !fmtchecks || maps!=renders+fmtchecks || !compiles || debug!=24 ||
             llcVersions!=opt || optVersions!=passes || banners!=llcVersions+optVersions ||
             fixtures!=78 || verdicts!=133 || opt!=22 || passes!=requested*opt || links!=45 || reads!=links ||

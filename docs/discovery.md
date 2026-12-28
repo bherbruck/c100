@@ -33,6 +33,11 @@ in the function ID, signature or adjacent comments. Queries and target
 names accept up to 4,096 UTF-8 bytes each. Use `--` before a positional
 argument that starts with a hyphen. A malformed request exits 2.
 
+The [standalone distribution](direct-dist.md#discover-the-installed-standard-library)
+also supports these four CLI commands. Its installed compiler gathers
+checked metadata for the C100 command planner. The standalone editor
+and MCP servers have separate command sets.
+
 ## Shared queries
 
 | CLI | LSP extension | Read-only MCP tool | Arguments |
@@ -77,8 +82,9 @@ A direct description or example query for those functions reports
 `unavailable`.
 
 Each published AArch64 example passes the same entry and instruction
-checks as a freestanding build. Its `entry` identifies either
-`i32 main()` or `i32 bytes_main(slice<u8>)`. The server skips examples
+checks as a freestanding build. Its `entry` identifies one of
+`i32 main()`, `i32 bytes_main(slice<u8>)` or
+`i32 transform_main(slice<u8>, slice_mut<u8>)`. The server skips examples
 referencing any unavailable standard library export. Build the returned
 source as a relocatable object, for example with
 

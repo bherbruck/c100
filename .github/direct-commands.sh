@@ -36,6 +36,12 @@ printf 'module sample;\ni32 main() {\nreturn 0; // }\n}' > messy.c100
 printf 'module sample;\ni32 main() {\n    return 0; // }\n}\n' | cmp - clean.c100
 "$cli" fmt clean.c100 --check
 
+# Installed catalogue paths stay usable without a backend or external utilities.
+PATH='' "$cli" search "unsigned midpoint" > answer
+case $(cat answer) in *'std.math.midpoint '*) ;; *) exit 1 ;; esac
+PATH='' "$cli" examples std.compress --target=aarch64-linux-gnu --json > answer
+case $(cat answer) in *'"entry":"transform_main"'*) ;; *) exit 1 ;; esac
+
 # Exercise project planning, test discovery and a pinned offline run.
 mkdir demo demo/tests
 cp "$1/examples/midpoint.c100" demo/main.c100

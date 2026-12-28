@@ -122,13 +122,44 @@ done
 for file in tests/cases/.*.c100 tests/cases/.c100; do
     if [ -e "$file" ] || [ -L "$file" ]; then fail "unexpected hidden test source"; fi
 done
-sources='compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md examples/midpoint.c100 examples/modules.c100'
+sources='compiler/seed.c100 docs/direct-dist.md docs/seed-certificates.md docs/seed-editor.md docs/seed-format.md docs/seed-live-native.md docs/seed-mcp.md docs/seed-platform.md docs/seed-tls.md'
+# Top-level examples referenced by the installed discovery catalogue,
+# ordered around the generated lock and the nested network examples.
+samples='examples/base64.c100
+examples/binary.c100
+examples/channels.c100
+examples/chunked.c100
+examples/clock.c100
+examples/compress.c100
+examples/csv_fields.c100
+examples/fuzz.c100
+examples/gunzip.c100
+examples/http.c100
+examples/json_encode.c100
+examples/json_members.c100
+examples/json_pointer.c100
+examples/json_tokens.c100
+examples/memory.c100
+examples/message.c100
+examples/midpoint.c100
+examples/modules.c100'
+more_samples='examples/packet.c100
+examples/packets.c100
+examples/positions.c100
+examples/quarter.c100
+examples/ratios.c100
+examples/retry.c100
+examples/seed_library.c100
+examples/seed_tags.c100
+examples/unicode.c100
+examples/url.c100
+examples/ws.c100'
 tools='tools/direct.c100 tools/editor.c100 tools/format.c100 tools/pack-ir.c100 tools/package-ir.sh tools/package.c100'
 pin=examples/modules.lock
 network='examples/network/datagrams.c100 examples/network/frames.c100 examples/network/loopback.c100 examples/network/resolver.c100 examples/network/secure.c100'
 [ -d examples ] && [ ! -L examples ] || fail "invalid examples directory"
-files="$sources $pin $network $stdlib $corpus tests/manifest.json $tools"
-for file in $sources $network $stdlib $corpus tests/manifest.json $tools; do
+files="$sources $samples $pin $network $more_samples $stdlib $corpus tests/manifest.json $tools"
+for file in $sources $samples $network $more_samples $stdlib $corpus tests/manifest.json $tools; do
     [ ! -L "${file%/*}" ] && [ ! -L "$file" ] && [ -f "$file" ] || fail "invalid input $file"
     cp -P "$file" "$work/$file"
     [ ! -L "$work/$file" ] && [ -f "$work/$file" ] || fail "invalid copy $file"

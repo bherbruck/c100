@@ -17245,7 +17245,191 @@ void docFrame(i32 n,i32 m) {
     irByte(0);
 }
 
+// Private checked inventory frames consumed by c100-plan. All strings are
+// NUL-delimited. Only source declarations in the root become exports, but
+// every dependency contributes to the graph revision.
+bool catalogueMode() {
+    return io_mode()==DOC_GRAPH && io_async(-2,-2)==4 && io_async(-2,0)==48 &&
+        (io_async(-2,2)==67 || io_async(-2,2)==69);
+}
+void catalogueSpan(i32 begin,i32 end) {
+    if (!docCopy(begin,end)) { fail(700,0,0); }
+    irByte(0);
+}
+void catalogueContracts(i32 t,i32 end,i32 tag) {
+    while (t<end) {
+        if (kind(t)==tag) {
+            i32 first=finish(t+1);
+            t=t+2;
+            i32 depth=1;
+            while (depth>0 && t<end) {
+                if (kind(t)==40) { depth=depth+1; }
+                if (kind(t)==41) { depth=depth-1; }
+                t=t+1;
+            }
+            catalogueSpan(first,start(t-1));
+        } else { t=t+1; }
+    }
+    irByte(0);
+}
+// Classify the shipped scalar and slice surfaces conservatively. A write
+// through a slice can provide core only if every callee is directly known,
+// synchronous and effect-free. Unknown masks never imply availability.
+i32 catalogueCaps(i32 s) {
+    i32 mask=declaredBound(s);
+    if (mask==UNKNOWN) { mask=inferredBound(s); }
+    if (mask==0 && !asyncDecl(s)) { return 1; }
+    if (mask==1 && !asyncDecl(s)) { return 2; }
+    if (asyncDecl(s)) {
+        if ((mask!=10 && mask!=42 && mask!=74) || mask!=inferredBound(s)) { return 0; }
+    } else {
+        if (mask!=2 || inferredBound(s)!=2) { return 0; }
+        i32 p=firstType(s);
+        i32 n=io_get(ARITY,s);
+        while (n>0 && kind(p)!=MUT_SLICE) { p=nextType(p); n=n-1; }
+        if (n==0) { return 0; }
+        i32 edge=io_get(OPERAND,s+1);
+        while (edge!=0) {
+            i32 f=io_get(TYPE_BINDING,edge);
+            if (f==0 || inferredBound(f)!=0 || asyncDecl(f)) { return 0; }
+            edge=io_get(LINK,edge);
+        }
+    }
+    bool observed=false;
+    i32 t=io_get(VM_END,s);
+    while (t<io_get(VALUE,s+1)) {
+        if (kind(t)==CANCEL || kind(t)==CANCELLED) { observed=true; }
+        if (kind(t)==FN || kind(t)==ARENA || kind(t)==SPAWN || kind(t)==WAIT ||
+            pointer(valueType(t))) { return 0; }
+        if (asyncDecl(s)) {
+            if (mutableSlice(valueType(t))) { return 0; }
+            if (directName(t) && inferredBound(-valueType(t))!=0) { return 0; }
+        }
+        t=t+1;
+    }
+    if (!asyncDecl(s)) { return 1; }
+    if (!observed) { return 0; }
+    if (mask==42) { return 4; }
+    return 3;
+}
+void catalogueModeByte(i32 p) {
+    if (kind(p)==SLICE) { irByte(49); }
+    else { if (kind(p)==MUT_SLICE) { irByte(50); } else { irByte(48); } }
+}
+void catalogueParams(i32 s) {
+    i32 p=firstType(s);
+    i32 n=io_get(ARITY,s);
+    while (n>0) {
+        i32 e=typeEnd(p);
+        indexName(e+1); irByte(0);
+        catalogueSpan(start(p),finish(e));
+        catalogueModeByte(p);
+        i32 fnType=bindingType(e+1);
+        if (fnType<0) {
+            i32 f= -fnType;
+            if (!alias(f) || asyncDecl(f) || declaredBound(f)!=UNKNOWN ||
+                !scalar(io_get(SYMBOL,f))) { reject(700,p); }
+            irByte(58);
+            i32 a=firstType(f);
+            i32 count=io_get(ARITY,f);
+            while (count>0) { catalogueModeByte(a); a=nextType(a); count=count-1; }
+            irByte(58);
+            set(VM_SIZE,0,4096); docType(io_get(SYMBOL,f));
+        }
+        irByte(0);
+        n=n-1; p=nextType(p);
+    }
+    irByte(0);
+}
+void catalogueFunction(i32 s,i32 first,i32 base) {
+    i32 opening=io_get(VM_END,s);
+    if (opening<=0 || io_get(VM_LOW,s)==0) { reject(700,s); }
+    docQualified(s); irByte(0);
+    irNum(start(first)-base); irByte(0);
+    irNum(finish(io_get(VALUE,s+1))-base); irByte(0);
+    catalogueSpan(start(first),start(opening));
+    if (!docDocumentation(start(first))) { fail(700,0,0); }
+    irByte(0);
+    catalogueSpan(start(io_get(VM_LOW,s)),finish(s-1));
+    if (asyncDecl(s)) { irByte(49); } else { irByte(48); }
+    if (terminating(s)) { irByte(49); } else { irByte(48); }
+    irNum(catalogueCaps(s)); irByte(0);
+    docEffects(declaredBound(s)); irByte(0);
+    docEffects(inferredBound(s)); irByte(0);
+    i32 k=io_get(SYMBOL,s);
+    if (tagged(k)) {
+        set(VM_SIZE,0,4096);
+        docType(successType(k)); irByte(0);
+        if (errorType(k)!=0) { docType(errorType(k)); }
+        irByte(0);
+        docErrors(errorType(k)); irByte(0);
+    } else { irByte(0); irByte(0); irByte(0); }
+    catalogueContracts(s+2,opening,REQUIRES);
+    catalogueContracts(s+2,opening,ENSURES);
+    catalogueParams(s);
+}
+void catalogueRows() {
+    bool library=io_async(-2,2)==67;
+    i32 root=io_get(VM_ARG,1);
+    if (library) {
+        if (word(root+1,115116100,0)!=1 || kind(root+2)!=46) { reject(303,root); }
+        docName(root,46); irByte(0);
+    }
+    bool core=true;
+    i32 entries=0;
+    i32 n=1;
+    while (n<=io_get(VM_ARG,0)) {
+        i32 m=io_get(VM_ARG,n);
+        catalogueSpan(io_get(VALUE,m),start(io_get(VM_OP,m)));
+        i32 i=m;
+        while (i<io_get(VM_OP,m)) {
+            if (n==1 && io_get(VM_SITE,i)!=0 &&
+                (mainName(i) || irBytesName(i) || irTransformName(i))) { entries=entries+1; }
+            if ((io_get(VM_SITE,i)!=0 && asyncDecl(i)) || kind(i)==ALLOC ||
+                kind(i)==FREE || kind(i)==ARENA) { core=false; }
+            i=i+1;
+        }
+        n=n+1;
+    }
+    irByte(0);
+    if (core && (library || entries==1)) { irByte(49); } else { irByte(48); }
+    irByte(0);
+    i32 t=root+1;
+    i32 entry=0;
+    while (t<io_get(VM_OP,root)) {
+        i32 first=io_get(VM_SITE,t);
+        if (first!=0) {
+            if (library && kind(first)==PUB) { catalogueFunction(t,first,io_get(VALUE,root)); }
+            if (mainName(t) && !asyncDecl(t)) { entry=1; }
+            if (entry==0 && !asyncDecl(t) && io_get(SYMBOL,t)==I32 &&
+                (irBytesName(t) || irTransformName(t))) {
+                i32 p=firstType(t);
+                if (io_get(ARITY,t)>0 && bindingType(typeEnd(p)+1)==SLICE_BASE+packElement(U8)) {
+                    if (irBytesName(t) && io_get(ARITY,t)==1) { entry=2; }
+                    if (irTransformName(t) && io_get(ARITY,t)==2 &&
+                        bindingType(typeEnd(nextType(p))+1)==MUT_BASE+packElement(U8)) { entry=4; }
+                }
+            }
+            if (asyncDecl(t) && io_get(SYMBOL,t)==I32 && io_get(ARITY,t)==0 &&
+                finish(t)-start(t)==7 && triple(start(t),finish(t))==101120097 &&
+                triple(start(t)+3,finish(t))==109112108 && io_read(start(t)+6)==101 &&
+                entry==0) { entry=3; }
+        }
+        if (!library && kind(t)==ID) {
+            i32 target=io_get(LEFT,t);
+            if (target>0 && io_get(VALUE,t)==-target && io_get(VM_SITE,target)!=0 &&
+                io_get(PUBLIC,target)!=0 && certOwner(target)!=root) {
+                docQualified(target); irByte(0);
+            }
+        }
+        t=t+1;
+    }
+    irByte(0);
+    if (!library) { irNum(entry); irByte(0); }
+}
+
 void docRender() {
+    if (catalogueMode()) { catalogueRows(); return; }
     bool project=io_async(-2,-2)>2;
     i32 n=1;
     while (n<=io_get(VM_ARG,0)) {
@@ -17301,6 +17485,7 @@ bool docRequest() {
     if (io_mode()==PROVE_ENTRY) {
         return n==4 && io_async(-2,2)>=48 && io_async(-2,2)<=51;
     }
+    if (catalogueMode()) { return true; }
     if (n==2) { return io_mode()==DOC_GRAPH; }
     if (n<10) { return false; }
     i32 i=2;
@@ -17475,6 +17660,7 @@ void function(i32 pass) {
     bool polling = asyncModifier();
     if (polling && irTransform()) { reject(700,at()); }
     if (polling) { advance(); }
+    i32 resultStart=at();
     i32 k = readResult(slotType);
     requireStorage(k,first);
     i32 s = at();
@@ -17533,7 +17719,7 @@ void function(i32 pass) {
             advance();
             skipGroup();
         }
-        if (io_mode()==DOC_GRAPH && pass==0) { docSave(first,s,at()); }
+        if (io_mode()==DOC_GRAPH && pass==0) { docSave(first,s,at()); set(VM_LOW,s,resultStart); }
         skipBlock();
         if (polling) { taskSignature(s, first, k, count); }
         if (irTransform() && reg(MODULE_ID) == 1) { irTransformSignature(s,first,k,count); }
