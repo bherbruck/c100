@@ -28,6 +28,7 @@ jobs:
           python3 tools/test_auto_session.py build/c100 "$lib"
           python3 bench/auto_session.py --samples 2 --warmup 0 --llvm-lib "$lib"
           python3 tools/test_extend.py build/c100 "$lib"
+          python3 tools/test_project_watch.py build/c100 "$lib"
           python3 tools/test_bench.py build/c100 "$lib"
           python3 bench/llvm_edits.py --rounds 1 --samples 3 --warmup 1 --llvm-lib "$lib"
           python3 bench/extensions.py --samples 35 --warmup 0 --llvm-lib "$lib"
@@ -257,6 +258,7 @@ jobs:
           build/c100 test --stage all
           PATH="" build/c100 lock --project examples/project --entry -o build/entry-pins
           PATH="" build/c100 lock --project examples/project --entry --verify build/entry-pins
+          PATH="" build/c100 check --project examples/project --entry --locked build/entry-pins --json
           PATH="" build/c100 run --project examples/project --locked build/entry-pins
           build/c100 build --project examples/project --opt 2 --locked build/entry-pins -o build/project-main
           build/project-main

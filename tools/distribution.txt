@@ -64,6 +64,13 @@
 - bench/seed-llvm.md
 - bench/seed-results.md
 - bench/seed.py
+- bench/staging-combined.json
+- bench/staging-combined.md
+- bench/staging-frame.json
+- bench/staging-results.json
+- bench/staging.md
+- bench/staging.py
+- bench/staging_driver.c
 - bench/task-replay-repeat.json
 - bench/task-replay.json
 - bench/task-replay.md
@@ -171,6 +178,7 @@
 - docs/0.34.md
 - docs/0.35.md
 - docs/0.36.md
+- docs/0.37.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -455,6 +463,7 @@
 - tools/test_project_entry.py
 - tools/test_project_format.py
 - tools/test_project_lock.py
+- tools/test_project_watch.py
 - tools/test_proof.py
 - tools/test_proof_cache.py
 - tools/test_proof_jobs.py
@@ -497,6 +506,7 @@
 - tools/test_seed_nested.py
 - tools/test_seed_ownership.py
 - tools/test_seed_projected_loans.py
+- tools/test_seed_projected_views.py
 - tools/test_seed_sanitize.py
 - tools/test_seed_slices.py
 - tools/test_seed_std.py
