@@ -1,6 +1,6 @@
 # Editing the compiler's digit predicate
 
-Each trial saves a private copy of [the seed compiler](../compiler/seed.c100) (27,676 bytes, 75 functions). It alternates the lower bound in `digit` between 48 and 49. Every call to `digit(48)` must alternate between 0 and 1. Every warm session must publish exactly the next revision.
+Each trial saves a private copy of [the seed compiler](../compiler/seed.c100) (36,758 bytes, 87 functions). It alternates the lower bound in `digit` between 48 and 49. Every call to `digit(48)` must alternate between 0 and 1. Every warm session must publish exactly the next revision.
 
 ## Interpreter
 
@@ -8,14 +8,14 @@ Median / nearest-rank p95 wall time in milliseconds over 200 edits per mode afte
 
 | Mode | Save to value | Rename to value | Save to reload reply | Syntax reused | IR reused | Rechecked | Emitted |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| eval | 4.996 / 6.612 | 4.887 / 6.559 | — | — | — | — | — |
-| live | 2.055 / 3.544 | 1.945 / 3.441 | 1.966 / 3.359 | 113 | 74 | 1 | — |
-| watch | 1.971 / 3.692 | 1.844 / 3.586 | 1.967 / 3.686 | 113 | 74 | 1 | — |
+| eval | 5.719 / 6.775 | 5.601 / 6.609 | — | — | — | — | — |
+| live | 2.461 / 3.085 | 2.338 / 2.947 | 2.386 / 2.998 | 139 | 86 | 1 | — |
+| watch | 2.338 / 2.979 | 2.208 / 2.775 | 2.335 / 2.976 | 139 | 86 | 1 | — |
 
 Save-to-value time compared with fresh `eval`
 
-- `live` median 58.9% lower, p95 46.4% lower
-- `watch` median 60.6% lower, p95 44.2% lower
+- `live` median 57.0% lower, p95 54.5% lower
+- `watch` median 59.1% lower, p95 56.0% lower
 
 Each mode uses the same compiler binary and its own file. The order rotates every round. Save time starts before writing a sibling temporary file. Rename time starts immediately before replacing the source with that file. Both end when the caller decodes the new result. The reload column ends at the first decoded reply. Watch can buffer both replies until the automatic call finishes.
 
@@ -31,8 +31,8 @@ Separate `--native` trials include Clang compilation, linking and image loading.
 
 | Mode | Save to value | Rename to value | Save to reload reply | Syntax reused | IR reused | Rechecked | Emitted |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| live | 57.719 / 62.628 | 57.599 / 62.560 | 57.314 / 62.507 | 113 | 74 | 1 | 1 |
-| watch | 59.490 / 64.263 | 59.317 / 64.165 | 59.485 / 64.258 | 113 | 74 | 1 | 1 |
+| live | 52.440 / 56.565 | 52.305 / 56.424 | 52.368 / 56.474 | 139 | 86 | 1 | 1 |
+| watch | 51.304 / 63.173 | 51.148 / 62.986 | 51.299 / 63.167 | 139 | 86 | 1 | 1 |
 
 ## Reproduction
 

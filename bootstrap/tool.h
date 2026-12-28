@@ -15,5 +15,6 @@ int tool_finish(ToolOutput *, int status);
 int document_module(Module *);
 void error_names(FILE *, Type *, bool json);
 void effect_names_list(FILE *, unsigned mask, bool json);
+int package_tool(Context *);
 int acceptance(Context *, int stage, bool lint);
 #endif

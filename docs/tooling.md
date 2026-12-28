@@ -13,8 +13,9 @@
 | Document a module | [C100 Markdown generator](../tools/doc.c100) using the compiler's checked declarations, errors and effects |
 | Editor, agent, discovery and schedule commands | Python adapters over the compiler's checked metadata and command protocols |
 | Acceptance | [C100 runner](acceptance.md) for installed stages, checked independently by Python |
-| Additional test harnesses, benchmark reports and packaging | Python standard library |
+| Package stages and sources | [C100 tar writer](../tools/package.c100) and [bounded file adapter](../bootstrap/package.c). Python independently verifies the archive, compresses and smoke-tests it |
+| Additional test harnesses and benchmark reports | Python standard library |
 
 An installed compiler can already check, run, build, format, document and watch individual C100 programs without Make or Python. Rebuilding the development compiler, testing the toolchain and producing a distribution have separate dependencies. The self-hosted seed supports a subset of stage zero.
 
-The [source bootstrap CI job](../.github/workflows/ci.yml) starts from a clean checkout. Its restricted PATH contains a shell, the C toolchain and basic filesystem utilities. It supplies Clang separately by absolute path. It builds all stages, checks the coordinator and formatter with stage 3, compares the formatter's output on its own source, runs all 26 cases against all four stages and runs interpreted and native programs. The full CI job also exercises Make, Python and sanitizers.
+The [source bootstrap CI job](../.github/workflows/ci.yml) starts from a clean checkout. Its restricted PATH contains a shell, the C toolchain and basic filesystem utilities. It supplies Clang separately by absolute path. It builds all stages, checks the coordinator, formatter, acceptance runner, documentation generator and packager with stage 3, compares the formatter's output on its own source, runs all 26 cases against all four stages and runs interpreted and native programs before creating a tar archive. The full CI job also exercises Make, Python and sanitizers.

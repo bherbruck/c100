@@ -1,0 +1,97 @@
+module std.io;
+
+// InvalidOffset means offset > bytes.len. A valid starting position with
+// too few remaining bytes (including offset == bytes.len) is Truncated.
+pub enum ByteError { InvalidOffset, Truncated };
+
+// Read a 16-bit unsigned little-endian integer at a byte offset.
+pub #pure #terminates
+Result<u16, ByteError> read_u16_le(slice<u8> bytes, usize offset) {
+    if (offset > bytes.len) { return Err(ByteError.InvalidOffset); }
+    if (bytes.len - offset < 2) { return Err(ByteError.Truncated); }
+    u16 a = cast<u16>(bytes[offset]);
+    u16 b = cast<u16>(bytes[offset + 1]);
+    return Ok(b * 256 + a);
+}
+
+// Read a 16-bit unsigned big-endian integer at a byte offset.
+pub #pure #terminates
+Result<u16, ByteError> read_u16_be(slice<u8> bytes, usize offset) {
+    if (offset > bytes.len) { return Err(ByteError.InvalidOffset); }
+    if (bytes.len - offset < 2) { return Err(ByteError.Truncated); }
+    u16 a = cast<u16>(bytes[offset]);
+    u16 b = cast<u16>(bytes[offset + 1]);
+    return Ok(a * 256 + b);
+}
+
+// Read a 32-bit unsigned little-endian integer at a byte offset.
+pub #pure #terminates
+Result<u32, ByteError> read_u32_le(slice<u8> bytes, usize offset) {
+    if (offset > bytes.len) { return Err(ByteError.InvalidOffset); }
+    if (bytes.len - offset < 4) { return Err(ByteError.Truncated); }
+    u32 a = cast<u32>(bytes[offset]);
+    u32 b = cast<u32>(bytes[offset + 1]);
+    u32 c = cast<u32>(bytes[offset + 2]);
+    u32 d = cast<u32>(bytes[offset + 3]);
+    return Ok(((d * 256 + c) * 256 + b) * 256 + a);
+}
+
+// Read a 32-bit unsigned big-endian integer at a byte offset.
+pub #pure #terminates
+Result<u32, ByteError> read_u32_be(slice<u8> bytes, usize offset) {
+    if (offset > bytes.len) { return Err(ByteError.InvalidOffset); }
+    if (bytes.len - offset < 4) { return Err(ByteError.Truncated); }
+    u32 a = cast<u32>(bytes[offset]);
+    u32 b = cast<u32>(bytes[offset + 1]);
+    u32 c = cast<u32>(bytes[offset + 2]);
+    u32 d = cast<u32>(bytes[offset + 3]);
+    return Ok(((a * 256 + b) * 256 + c) * 256 + d);
+}
+
+// Write a 16-bit unsigned little-endian integer and return the next byte offset.
+// On error the destination stays unchanged.
+pub #effects(external) #terminates
+Result<usize, ByteError> write_u16_le(slice_mut<u8> bytes, usize offset, u16 value) {
+    if (offset > bytes.len) { return Err(ByteError.InvalidOffset); }
+    if (bytes.len - offset < 2) { return Err(ByteError.Truncated); }
+    bytes[offset] = cast<u8>(value % 256);
+    bytes[offset + 1] = cast<u8>((value / 256) % 256);
+    return Ok(offset + 2);
+}
+
+// Write a 16-bit unsigned big-endian integer and return the next byte offset.
+// On error the destination stays unchanged.
+pub #effects(external) #terminates
+Result<usize, ByteError> write_u16_be(slice_mut<u8> bytes, usize offset, u16 value) {
+    if (offset > bytes.len) { return Err(ByteError.InvalidOffset); }
+    if (bytes.len - offset < 2) { return Err(ByteError.Truncated); }
+    bytes[offset] = cast<u8>((value / 256) % 256);
+    bytes[offset + 1] = cast<u8>(value % 256);
+    return Ok(offset + 2);
+}
+
+// Write a 32-bit unsigned little-endian integer and return the next byte offset.
+// On error the destination stays unchanged.
+pub #effects(external) #terminates
+Result<usize, ByteError> write_u32_le(slice_mut<u8> bytes, usize offset, u32 value) {
+    if (offset > bytes.len) { return Err(ByteError.InvalidOffset); }
+    if (bytes.len - offset < 4) { return Err(ByteError.Truncated); }
+    bytes[offset] = cast<u8>(value % 256);
+    bytes[offset + 1] = cast<u8>((value / 256) % 256);
+    bytes[offset + 2] = cast<u8>((value / 65536) % 256);
+    bytes[offset + 3] = cast<u8>((value / 16777216) % 256);
+    return Ok(offset + 4);
+}
+
+// Write a 32-bit unsigned big-endian integer and return the next byte offset.
+// On error the destination stays unchanged.
+pub #effects(external) #terminates
+Result<usize, ByteError> write_u32_be(slice_mut<u8> bytes, usize offset, u32 value) {
+    if (offset > bytes.len) { return Err(ByteError.InvalidOffset); }
+    if (bytes.len - offset < 4) { return Err(ByteError.Truncated); }
+    bytes[offset] = cast<u8>((value / 16777216) % 256);
+    bytes[offset + 1] = cast<u8>((value / 65536) % 256);
+    bytes[offset + 2] = cast<u8>((value / 256) % 256);
+    bytes[offset + 3] = cast<u8>(value % 256);
+    return Ok(offset + 4);
+}

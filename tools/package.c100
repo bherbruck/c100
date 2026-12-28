@@ -1,0 +1,111 @@
+module package;
+
+// Build a deterministic POSIX ustar stream. The host exposes a bounded
+// manifest and one open regular file at a time. No command is executed.
+i32 io_manifest(i32 index) { return -1; }
+i32 io_open(i32 start, i32 end) { return -1; }
+i32 io_name(i32 index) { return -1; }
+i32 io_write(i32 byte) { return -1; }
+i32 io_copy() { return -1; }
+
+bool zeroes(i32 count) {
+    while (count > 0) {
+        if (io_write(0) != 0) { return false; }
+        count = count - 1;
+    }
+    return true;
+}
+
+// Zero-padded octal digits followed by a NUL byte.
+#pure
+i32 octal(i32 value, i32 remaining) {
+    if (remaining == 0) { return 0; }
+    while (remaining > 1) {
+        value = value / 8;
+        remaining = remaining - 1;
+    }
+    return 48 + value % 8;
+}
+
+i32 header_byte(i32 index, i32 mode, i32 size, i32 checksum) {
+    if (index < 100) {
+        auto c = io_name(index);
+        if (c < 0) { return 0; }
+        return c;
+    }
+    if (index < 108) { return octal(mode, 107 - index); }
+    if (index < 116) { return octal(0, 115 - index); }
+    if (index < 124) { return octal(0, 123 - index); }
+    if (index < 136) { return octal(size, 135 - index); }
+    if (index < 148) { return octal(0, 147 - index); }
+    if (index < 156) {
+        if (checksum < 0 || index == 155) { return 32; }
+        return octal(checksum, 154 - index);
+    }
+    if (index == 156) { return 48; }
+    // ustar, NUL, version 00
+    if (index == 257) { return 117; }
+    if (index == 258) { return 115; }
+    if (index == 259) { return 116; }
+    if (index == 260) { return 97; }
+    if (index == 261) { return 114; }
+    if (index == 263 || index == 264) { return 48; }
+    if (329 <= index && index < 337) { return octal(0, 336 - index); }
+    if (337 <= index && index < 345) { return octal(0, 344 - index); }
+    return 0;
+}
+
+bool store(i32 start, i32 end, i32 mode) {
+    auto size = io_open(start, end);
+    if (size < 0 || io_name(100) >= 0) { return false; }
+    i32 sum = 0;
+    i32 i = 0;
+    while (i < 345) {
+        sum = sum + header_byte(i, mode, size, -1);
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 345) {
+        if (io_write(header_byte(i, mode, size, sum)) != 0) { return false; }
+        i = i + 1;
+    }
+    if (!zeroes(512 - i) || io_copy() != 0) { return false; }
+    return zeroes((512 - size % 512) % 512);
+}
+
+bool ordered(i32 previous, i32 start) {
+    while (io_manifest(previous) == io_manifest(start)) {
+        if (io_manifest(start) <= 10) { return false; }
+        previous = previous + 1;
+        start = start + 1;
+    }
+    return io_manifest(previous) < io_manifest(start);
+}
+
+i32 main() {
+    i32 pos = 0;
+    i32 prev = -1;
+    while (io_manifest(pos) >= 0) {
+        // Manifest lines are "+ path" for executables or "- path" for data.
+        auto flag = io_manifest(pos);
+        if ((flag != 43 && flag != 45) || io_manifest(pos + 1) != 32) { return 2; }
+        pos = pos + 2;
+        auto start = pos;
+        bool first = true;
+        while (io_manifest(pos) != 10) {
+            auto c = io_manifest(pos);
+            if (c < 32 || c > 126 || c == 92) { return 2; }
+            if (first && (c == 46 || c == 47 || c == 32)) { return 2; }
+            first = c == 47;
+            pos = pos + 1;
+        }
+        if (first || (prev >= 0 && !ordered(prev, start))) { return 2; }
+        i32 mode = 420;
+        if (flag == 43) { mode = 493; }
+        if (!store(start, pos, mode)) { return 2; }
+        prev = start;
+        pos = pos + 1;
+    }
+    if (prev < 0 || !zeroes(1024)) { return 2; }
+    return 0;
+}

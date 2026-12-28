@@ -1,19 +1,19 @@
 """Package the checked local stages with their runtime and matching sources."""
 from pathlib import Path
 import gzip
-import os
+import shutil
 import subprocess
 import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "c100-0.3-linux-x86_64"
+NAME = "c100-0.4-linux-x86_64"
 BUILD = ROOT / "build"
 BINS = ("c100", "stage1", "stage2", "stage3", "runtime.o", "host.o", "shared.o", "task.o")
 
 
 def main():
-    files = [ROOT / "README.md", ROOT / "Makefile"]
+    files = [ROOT / "README.md", ROOT / "Makefile", ROOT / "tools/distribution.txt"]
     for directory in ("bootstrap", "compiler", "runtime", "tools", "spec", "std",
                       "docs", "bench", "examples", "tests"):
         files.extend(f for f in (ROOT/directory).rglob("*")
@@ -22,19 +22,24 @@ def main():
     with tempfile.TemporaryDirectory(dir=BUILD) as folder:
         tmp = Path(folder)
         archive = tmp / (NAME + ".tar.gz")
-        # Metadata is independent of checkout time, uid and temporary names.
-        with archive.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw,
-                                                     mtime=0) as stream, \
-                tarfile.open(fileobj=stream, mode="w") as output:
-            for file in sorted(files):
-                if file.is_symlink():
-                    raise ValueError(f"unexpected symlink: {file}")
-                member = output.gettarinfo(file, str(Path(NAME) / file.relative_to(ROOT)))
-                member.mtime = member.uid = member.gid = 0
-                member.uname = member.gname = ""
-                member.mode = 0o755 if os.access(file, os.X_OK) else 0o644
-                with file.open("rb") as handle:
-                    output.addfile(member, handle)
+        subprocess.run([BUILD / "c100", "package"], cwd=ROOT, check=True, timeout=30)
+        plain = BUILD / (NAME + ".tar")
+        # Independently check contents and metadata before compression.
+        with tarfile.open(plain, "r:") as package:
+            members = package.getmembers()
+            expected = sorted(files, key=str)
+            assert len(members) == len(expected), "Update tools/distribution.txt"
+            for member, file in zip(members, expected):
+                assert member.name == NAME + "/" + file.relative_to(ROOT).as_posix(), member.name
+                assert member.isreg() and not file.is_symlink(), member.name
+                assert member.uid == member.gid == member.mtime == 0
+                executable = file == ROOT / "bootstrap/stage0.sh" or (
+                    file.parent == BUILD and file.suffix != ".o")
+                assert member.mode == (0o755 if executable else 0o644)
+                assert package.extractfile(member).read() == file.read_bytes(), member.name
+        with plain.open("rb") as source, archive.open("wb") as raw, gzip.GzipFile(
+                filename="", mode="wb", fileobj=raw, mtime=0) as stream:
+            shutil.copyfileobj(source, stream)
         with tarfile.open(archive, "r:gz") as package:
             package.extractall(tmp, filter="data")
         install = tmp / NAME
@@ -48,12 +53,14 @@ def main():
             ["build/c100", "run", "examples/generics.c100"],
             ["build/c100", "run", "examples/message.c100"],
             ["build/c100", "run", "examples/memory.c100"],
+            ["build/c100", "run", "examples/binary.c100"],
             ["build/c100", "build", "examples/packet.c100", "--freestanding",
              "--opt", "2", "-o", "build/packet.o"],
             ["build/c100", "doc", "examples/ownership.c100"],
             ["build/c100", "fmt", "tools/format.c100"],
             ["build/c100", "test", "examples/midpoint.c100"],
             ["build/c100", "test", "--lint"],
+            ["build/c100", "package"],
             ["build/c100", "test", "--stage", "3"],
             ["build/c100", "schedule", "examples/async.c100", "answer"],
             ["build/c100", "build", "examples/stream.c100", "--async", "packet",
@@ -64,6 +71,7 @@ def main():
             ["build/seed-midpoint"],
         ]:
             subprocess.run(command, cwd=install, check=True, timeout=30, stdout=subprocess.DEVNULL)
+        assert (install / "build" / plain.name).read_bytes() == plain.read_bytes()
         destination = BUILD / archive.name
         archive.replace(destination)
         print(f"Verified {destination}")

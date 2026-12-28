@@ -164,7 +164,7 @@ int invoke(Context *c, Node *fn, int argc, char **argv, bool run) {
 
 static int usage(FILE *stream) {
     fputs("usage: c100 check FILE [--json] [--root DIR]\n"
-          "       c100 bootstrap\n"
+          "       c100 bootstrap|package\n"
           "       c100 build FILE -o PATH [--opt 0|2] [--host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX] ...\n"
@@ -184,7 +184,7 @@ static int driver(Context *c, int argc, char **argv) {
     if (argc < 2) return usage(stderr);
     const char *cmd = argv[1];
     if (EQS(cmd,"--help")) { usage(stdout); return 0; }
-    if (EQS(cmd,"--version")) { puts("c100 0.3 (stage 0, " C100_TARGET ")"); return 0; }
+    if (EQS(cmd,"--version")) { puts("c100 " C100_VERSION " (stage 0, " C100_TARGET ")"); return 0; }
     if (EQS(cmd,"fmt")) {
         if (argc==3) return format_source(c,argv[2]);
         if (argc==4 && EQS(argv[2],"--json")) return format_source(c,argv[3]);
@@ -207,6 +207,7 @@ static int driver(Context *c, int argc, char **argv) {
     if (EQS(cmd,"schedule") || EQS(cmd,"search") || EQS(cmd,"describe") || EQS(cmd,"examples") || EQS(cmd,"capabilities") ||
         EQS(cmd,"lsp") || EQS(cmd,"mcp") ||
         EQS(cmd,"status")) return adapter(cmd, argc-2, argv+2);
+    if (EQS(cmd,"package")) return argc==2 ? package_tool(c) : usage(stderr);
     if (EQS(cmd,"bootstrap")) return argc==2 ? bootstrap_tool() : usage(stderr);
     if (argc < 3) return usage(stderr);
     bool build = EQS(cmd,"build"), proof = EQS(cmd,"prove"), run = EQS(cmd,"run");

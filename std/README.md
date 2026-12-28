@@ -27,6 +27,21 @@ prefix comes first. Both `equal` and `compare` can return early.
 `fill` writes one byte value across an exclusive mutable view, leaving
 the rest of the buffer unchanged. See the [worked example](../examples/memory.c100).
 
+## Reading and writing binary fields
+
+[std.io](io.c100) operates on buffers supplied by the caller. For example,
+`io.read_u32_be(bytes, offset)` reads four big-endian bytes and returns
+`Result<u32, ByteError>`. The matching `io.write_u32_be(bytes, offset, value)`
+requires a mutable slice and returns the next offset on success. Substitute
+`u16` for a two-byte field or `le` for little-endian order.
+
+An offset past the end returns `InvalidOffset`. An offset within the buffer
+or exactly at the end returns `Truncated` if the full field will not fit.
+Writers check the full range before the first store. The [binary example](../examples/binary.c100)
+shows both byte orders. Strict proofs cover arithmetic, access bounds and
+termination. The [differential suite](../tools/test_io.py) checks byte order
+and verifies that rejected writes leave the buffer intact.
+
 ## Parsing a borrowed byte slice
 
 [std.text](text.c100) reads one message from `slice<u8>`. Its first byte

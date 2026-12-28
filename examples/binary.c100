@@ -1,0 +1,51 @@
+module binary;
+import std.io;
+
+#pure #terminates
+bool equals<T>(Result<T, io.ByteError> item, T expected) {
+    match (item) {
+        Ok(value) => { return value == expected; }
+        Err(code) => { return false; }
+    }
+}
+
+#pure #terminates
+bool failed<T>(Result<T, io.ByteError> item, io.ByteError expected) {
+    match (item) {
+        Ok(value) => { return false; }
+        Err(code) => { return code == expected; }
+    }
+}
+
+// Write a mixed-endian record. Each success points at the next field.
+#effects(external) #terminates
+Result<usize, io.ByteError> encode(slice_mut<u8> out) {
+    usize next = io.write_u16_be(out, 0, 258)?;
+    next = io.write_u16_le(out, next, 65535)?;
+    next = io.write_u32_le(out, next, 67305985)?;
+    return io.write_u32_be(out, next, 4294967295);
+}
+
+#terminates
+i32 main() {
+    u8[12] data = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    if (!equals::<usize>(encode(view_mut(data, 0, data.len)), 12)) { return 1; }
+    auto bytes = view(data, 0, data.len);
+    if (!equals::<u16>(io.read_u16_be(bytes, 0), 258)) { return 2; }
+    if (!equals::<u16>(io.read_u16_le(bytes, 2), 65535)) { return 3; }
+    if (!equals::<u32>(io.read_u32_le(bytes, 4), 67305985)) { return 4; }
+    if (!equals::<u32>(io.read_u32_be(bytes, 8), 4294967295)) { return 5; }
+
+    // The same four bytes [1, 2, 3, 4] have a different big-endian value.
+    if (!equals::<u32>(io.read_u32_be(bytes, 4), 16909060)) { return 6; }
+    if (!failed::<u16>(io.read_u16_be(bytes, 11), io.ByteError.Truncated)) { return 7; }
+    usize invalid = 18446744073709551615;
+    if (!failed::<u32>(io.read_u32_le(bytes, invalid), io.ByteError.InvalidOffset)) { return 8; }
+
+    // Even a partially fitting write leaves every byte intact.
+    auto dst = view_mut(data, 0, data.len);
+    if (!failed::<usize>(io.write_u32_be(dst, 9, 0), io.ByteError.Truncated)) { return 9; }
+    if (!failed::<usize>(io.write_u16_le(dst, invalid, 0), io.ByteError.InvalidOffset)) { return 10; }
+    if (data[9] != 255 || data[10] != 255 || data[11] != 255) { return 11; }
+    return 0;
+}
