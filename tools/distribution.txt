@@ -243,6 +243,7 @@
 - docs/compiler.md
 - docs/compress.md
 - docs/csv.md
+- docs/direct-dist.md
 - docs/discovery.md
 - docs/dist.md
 - docs/editor.md
@@ -492,6 +493,7 @@
 - tools/lsp.c100
 - tools/manifest.c100
 - tools/mcp.c100
+- tools/package-ir.sh
 - tools/package.c100
 - tools/package.py
 - tools/rebuild.c100

@@ -6,6 +6,9 @@ That compiler can then reproduce itself from the same source. Each
 generation emits plain LLVM IR, reads its input on standard input and
 writes the translation to standard output. It needs no C runtime.
 
+For a redistributable installation with the compiler, its source and a
+self-hosted archive writer, use [the direct package](direct-dist.md).
+
 Start in a clean, writable directory. Set `release` to the absolute path
 of the extracted distribution. Only the first compilation needs the
 installed `build/stage3`. The rest use the new executable, the C100
@@ -48,7 +51,8 @@ filenames to the backend may embed different source names in the objects.
   with a process exit status. **--print-result** selects decimal output
   instead. **--compiler** builds the trusted seed compiler with its
   thirteen host service declarations. The flags are mutually exclusive.
-  Use the compiler flag only for the trusted compiler source.
+  Reserve that flag for the trusted compiler and tools written for its
+  stream adapter, including [the package writer](../tools/package.c100).
 * The emitted compiler uses Linux x86-64 system calls for standard input,
   standard output, diagnostics and process exit. The generated adapter
   provides thirteen banks of 262,144 32-bit cells. Input is limited to

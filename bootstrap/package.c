@@ -183,8 +183,8 @@ int package_tool(Context *ctx, PackageMode mode) {
         return 2;
     }
     static const ToolService api[] = {
-        [MANIFEST]={"io_manifest",1}, [OPEN]={"io_open",2}, [NAME_BYTE]={"io_name",1},
-        [WRITE]={"io_write",1}, [COPY]={"io_copy",0}, {0}
+        [MANIFEST]={"archive_manifest",1}, [OPEN]={"archive_open",2}, [NAME_BYTE]={"archive_name",1},
+        [WRITE]={"io_write",1}, [COPY]={"archive_copy",0}, {0}
     };
     Archive a = {0};
     struct stat info;

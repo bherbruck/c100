@@ -28,6 +28,14 @@ The [isolated rebuild](../.github/installed-self.sh) traces these jobs.
 `C100_LLC` and `C100_LD` select the direct tools. `CC` selects the cold
 bootstrap compiler and `C100_CLANG` the legacy application driver.
 
+The optional [direct package](direct-dist.md) carries one static
+executable built from `compiler/seed.c100`. It includes
+`tools/package.c100`, compiled at packaging time with the same stream
+services. The `tools/package-ir.sh` adapter invokes the installed
+compiler, generated applications and writer, LLVM, GNU ld and the
+file utilities listed in the package guide. The [isolated repack check](../.github/installed-package-ir.sh)
+uses an extracted archive and audits those executions independently.
+
 ## How the other paths differ
 
 * **Cold build.** [stage0.sh](../bootstrap/stage0.sh) uses sh, mkdir, mv,
