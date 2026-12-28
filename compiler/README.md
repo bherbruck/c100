@@ -1024,7 +1024,8 @@ call depth to 512. No generated source reaches Clang until the compiler
 accepts the whole file.
 
 The profile accepts up to 1,024 source files, 128 import edges along one
-path and 2 MiB of source bytes across the project. The token budget is
+path and 4 MiB across the project, including one byte between files.
+The hosted and direct seed compilers charge the same separators. The token budget is
 524,285 slots, including one separator between files and any generic
 expansions. Lifted lambdas also consume slots. Relative import paths
 may use at most 4,095 bytes including the `.c100` extension. The

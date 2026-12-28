@@ -761,7 +761,7 @@ i32 graphRead(i32 size,bool complete) {
         i32 low=graphFirst(i);
         i32 high=graphLast(i);
         i32 dir=io_read(at+6);
-        if ((dir!=3 && dir!=4) || high<low || high>2097152 || low<=prev ||
+        if ((dir!=3 && dir!=4) || high<low || high>4194304 || low<=prev ||
             (complete && low!=prev+1)) { return -1; }
         i32 name=at+7;
         at=name;
@@ -1128,9 +1128,9 @@ i32 navNext(i32 record) {
     return record+13;
 }
 
-// A 2 MiB graph needs at most 8193 checkpoints. Reserve the next
+// A 4 MiB graph needs at most 16385 checkpoints. Reserve the next
 // region in the same banks for NAV3's validated tuple strings.
-const i32 NAV_TYPES=10000;
+const i32 NAV_TYPES=16385;
 bool typeByte(i32 c) {
     return digit(c) || (c>=65 && c<=90) || (c>=97 && c<=122) ||
            c==95 || c==32 || c==44 || c==46 || c==60 || c==62 || c==91 || c==93 ||
@@ -1651,7 +1651,7 @@ void discover(i32 id,i32 tool,i32 value) {
             /* "entry":"main.c100","locked": */ lit(2482763016544432802); lit(3486005030058356973); lit(7263091371702523426); lit(7458);
             if (io_lock(28,0,0)==2) { /* true, */ lit(12024904052); } else { /* false, */ lit(1539183423718); }
         }
-        /* "imports":true,"source_bytes":2000000,"graph_bytes":2097152,"tools":[ */ lit(2515211562371478690); lit(8063283255622548026); lit(7343654749024614773); lit(3485998880075452787); lit(6904514173681047088); lit(3487168297504160994); lit(8063846191750470585); lit(3142378649199);
+        /* "imports":true,"source_bytes":2000000,"graph_bytes":4194304,"tools":[ */ lit(2515211562371478690); lit(8063283255622548026); lit(7343654749024614773); lit(3485998880075452787); lit(6904514173681047088); lit(3560351791448931554); lit(8063846192276888121); lit(3142378649199);
         i32 i=1;
         while (i<=COVERAGE_TOOL) {
             if (i!=1) { emit(44); }

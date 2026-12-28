@@ -137,8 +137,9 @@ below covers same-version rebuilds.
   provides 23 banks of 524,288 signed 32-bit cells. This includes the
   thirteen compiler banks in the [host ABI](ffi.md) and ten additional
   banks for the interpreter and other standalone services. Each live
-  image maps 49 MiB of virtual memory for a 4 KiB header, 46 MiB of
-  banks and the source snapshot. Compiler input is limited to 2 MiB
+  image maps 51 MiB of virtual memory for a 4 KiB header, 46 MiB of
+  banks and the source snapshot, including a one-byte oversize probe.
+  Compiler input is limited to 4 MiB
   and translation output to 64 MiB. There is no dynamic loader,
   startup object, bundled backend, stage-zero library or implicit import.
 * The compiler buffers the translation until checking succeeds. It
@@ -186,7 +187,7 @@ mv pin.new pin
 ```
 
 Use `--locked` for process exit status instead of decimal output.
-The 2 MiB bound includes the lock. The compiler compares the canonical
+The 4 MiB bound includes the lock. The compiler compares the canonical
 Linux x86-64 file-driver lock byte for byte. It never loads paths from
 the lock. A missing, stale, truncated or extended lock gives E0304.
 Dependency source bytes, names, import order and configuration must match.

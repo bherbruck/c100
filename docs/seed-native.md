@@ -292,7 +292,7 @@ shared, supply main, left, shared, right.
 ```
 
 The compiler checks each declared module name, export visibility and
-cycle, then rejects leftover input. The 2 MiB input bound applies to
+cycle, then rejects leftover input. The 4 MiB input bound applies to
 the whole stream. Compile diagnostics refer to positions in the stream.
 The stream receives all bytes from the caller. It has no file lookup,
 lock directory or installed standard library and rejects `std.*` imports.

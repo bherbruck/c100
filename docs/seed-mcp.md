@@ -141,7 +141,7 @@ with no fallback. It reads an entry snapshot of at most 2,000,000 bytes.
 The direct compiler resolves imports under those same restrictions and
 rejects cycles, mismatched module names, repeated dependency identities
 and project shadows of separately installed standard modules. The graph
-is limited to 1,024 files, import depth 128 and 2 MiB including a
+is limited to 1,024 files, import depth 128 and 4 MiB including a
 separator byte for each dependency. Imported files must be regular.
 A standard library module cannot be the entry snapshot because the
 compiler requires the original installed file identity for such entries.

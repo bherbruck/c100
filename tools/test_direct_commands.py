@@ -415,8 +415,8 @@ def export_tests(folder):
         export(absent, *options, status=2)
     oversized = folder / "oversized.c100"
     with oversized.open("wb") as stream:
-        stream.truncate(2097153)
-    assert b"exceeds 2 MiB" in export(absent, src=oversized, status=2)
+        stream.truncate(4194305)
+    assert b"exceeds 4 MiB" in export(absent, src=oversized, status=2)
     bad = folder / "unsupported.c100"
     bad.write_text("module bad; pub i32 first(slice<i32> v){return v[0];}")
     assert export(absent, src=bad, status=1, C100_LLC="false").startswith(b"E0700 ")
@@ -1593,6 +1593,26 @@ exec "$REAL_LLC" "$@"
     print("Standalone native cache passed hits, corruption, dependency edits, rollback and concurrent publication")
 
 
+def source_limits(folder):
+    cli = folder / "bin/c100"
+    with tempfile.TemporaryDirectory(dir=folder) as name:
+        src = Path(name) / "big.c100"
+        good = b"module app; i32 main(){return 42;}".rjust(4194304)
+        out = Path(name) / "previous"
+        out.write_bytes(b"previous")
+
+        def check(*args, status=0):
+            p = subprocess.run([cli, *args], cwd=name, env={"PATH": ""}, capture_output=True, timeout=30)
+            assert p.returncode == status and not p.stdout, (args, p)
+
+        src.write_bytes(good)
+        check("check", src)
+        src.write_bytes(good+b" ")
+        check("check", src, status=2)
+        check("build", src, "-o", out, status=2)
+        assert out.read_bytes() == b"previous"
+
+
 def installed_commands(folder):
     import json
 
@@ -1722,7 +1742,7 @@ def manifest_commands(folder):
         fixture.unlink()
         single()
         manifest.write_text('['+entry+','+entry.replace('one case', '.hidden')+']')
-        for bad in [b'', b' \t\n', b'bad\x00', b'\xed\xa0\x80', b'\xff', b'\xe2', b'x'*2097153]:
+        for bad in [b'', b' \t\n', b'bad\x00', b'\xed\xa0\x80', b'\xff', b'\xe2', b'x'*4194305]:
             extra.write_bytes(bad)
             run(2)
         assert not (folder / "engine-launched").exists()
@@ -1835,6 +1855,7 @@ if __name__ == "__main__":
                 assert path.read_bytes() == (BUILD.parent / rel).read_bytes()
         bench_commands(folder)
         discovery_commands(folder)
+        source_limits(folder)
         installed_commands(folder)
         native_cache(folder)
         manifest_commands(folder)

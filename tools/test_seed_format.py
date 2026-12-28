@@ -51,7 +51,7 @@ def limits(stream, formatter):
     assert mapped == tokens and command([formatter], mapped) == tokens + b"\n"
     error = command([stream, "--format-map"], tokens + b";", status=1)
     assert error.startswith(b"E0100"), error
-    size = b" " * 2097152
+    size = b" " * 4194304
     assert command([stream, "--format-map"], size) == size
     command([stream, "--format-map"], size + b" ", status=2)
     command([formatter], size + b" ", status=2)

@@ -79,6 +79,19 @@ i32 main(){return read();}
                 assert same["semantic_reused"] == same["reused"] == 5 and not same["semantic_checked"]
                 assert request("status") == same
                 assert request("step tick")["value"] == 2*edits-1
+                # All declaration offsets now land in the upper half of
+                # the live snapshot. Exercise both fresh and prior reads.
+                large = base.replace("n+1","n+7").rjust(4194304)
+                file.write_text(large)
+                assert request(f"reload {edits+3}")["ok"]
+                assert request("call "+handle+" 2")["value"] == 9
+                file.write_text(large+" ")
+                rejected = request(f"reload {edits+4}")
+                assert not rejected["ok"] and rejected["revision"] == edits+4, rejected
+                assert request("call "+handle+" 2")["value"] == 9
+                file.write_text(base)
+                assert request(f"reload {edits+4}")["ok"]
+                assert request("call "+handle+" 2")["value"] == 3
                 assert len(os.listdir(f"/proc/{proc.pid}/fd")) == 3
                 proc.stdin.write(b"quit\n")
                 proc.stdin.flush()
@@ -215,7 +228,7 @@ i32 main(){return math.clamp(tick(40),0,100);}
                     (dep, base+"async i32 task(){return 0;}", None),
                     (tail, settings.replace("100", "200"), "incompatible interface"),
                     (helper, util.replace("next", "renamed"), None),
-                    (dep, base+" "*2097152, None)):
+                    (dep, base+" "*4194304, None)):
                 old = path.read_text()
                 save(path, text)
                 response = request("reload 5", False)

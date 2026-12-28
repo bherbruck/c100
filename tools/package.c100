@@ -39,7 +39,7 @@ i32 archive_open(i32 start, i32 end) {
         size = size*10 + (ch-48);
         pos = pos+1;
     }
-    if (pos == first || size > 2097152 || (size > 0 && io_read(pos+size) < 0)) {
+    if (pos == first || size > 4194304 || (size > 0 && io_read(pos+size) < 0)) {
         return -1;
     }
     i32 ignored = io_set(0,FIRST,start);

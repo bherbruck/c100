@@ -55,7 +55,7 @@ def main():
         compare(src)
         src.write_text(TEMPLATES.replace("return x;", "return x+;", 1))
         assert b"E0100" in run("doc", src, expected=1)
-        src.write_bytes(b"module a; // " + b"a" * 2097152)
+        src.write_bytes(b"module a; // " + b"a" * 4194304)
         run("doc", src, expected=2)
 
         root = work / "project $(touch invoked)"

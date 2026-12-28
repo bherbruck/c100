@@ -21,7 +21,7 @@ standard output. The second reads source bytes, one NUL separator and
 the exact artifact through EOF, including its final newline. Extra bytes
 invalidate the artifact. Use a file or pipe that preserves the final newline.
 Both single-file commands take exactly one function name. Their total
-input limit is 2 MiB, including the separator and evidence. The artifact
+input limit is 4 MiB, including the separator and evidence. The artifact
 limit is 8 KiB.
 
 A successful replay writes JSON naming the checked function, its
