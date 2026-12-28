@@ -265,6 +265,11 @@ const i32 API_OPT = 19;
 const i32 API_LINK = 20;
 const i32 API_INSPECT = 21;
 const i32 API_PUBLISH = 22;
+const i32 API_CREATE_PIN = 140;
+const i32 API_COPY_PIN = 141;
+const i32 API_VALIDATE = 142;
+const i32 API_LOCK_SET = 143;
+const i32 API_VERIFY_SET = 144;
 // Prefix the translation actions with three numbers. Keep the entry,
 // script bytes and runtime path or descriptor out of the plan itself.
 const i32 TASK_ARGS = 23;
@@ -1117,6 +1122,21 @@ const i32 PROJECT_LIVE_PIN = 97;
 const i32 PROJECT_NATIVE = 114;
 const i32 PROJECT_NATIVE_PIN = 115;
 
+// The root header, module and final validation all consume the same
+// dependency lock, even if the caller did not provide one.
+i32 apiPlan(i32 opt,i32 pin) {
+    send(API_SNAPSHOT);
+    if (pin==0) { send(API_CREATE_PIN); } else { send(API_COPY_PIN); }
+    send(API_HEADER);
+    send(API_MODULE);
+    if (opt==2) { send(API_OPT); } else { send(API_DEBUG); }
+    send(API_LINK);
+    send(API_INSPECT);
+    send(API_VALIDATE);
+    send(API_PUBLISH);
+    return io_finish();
+}
+
 // Parse --project DIR as an explicit authority. There is no implicit
 // search of parent directories or execution of project configuration.
 i32 projectPlan(i32 command,i32 start) {
@@ -1130,6 +1150,7 @@ i32 projectPlan(i32 command,i32 start) {
     bool entry=command==RUN || command==BUILD || command==INTERPRET || command==LIVE;
     bool print=false;
     bool checkFormat=false;
+    bool api=false;
     i32 guards=0;
     while (io_read(end+1)!=0) {
         start=end+1;
@@ -1139,6 +1160,10 @@ i32 projectPlan(i32 command,i32 start) {
         i32 key=keyword(start,end);
         if (key==CLEAN && command==FORMAT && !checkFormat) {
             checkFormat=true;
+            continue;
+        }
+        if (key==C_API && !api && (command==BUILD || command==LOCK)) {
+            api=true;
             continue;
         }
         if (key==ENTRY_FLAG && !entry && (command==CHECK || command==LOCK)) {
@@ -1188,10 +1213,15 @@ i32 projectPlan(i32 command,i32 start) {
         (command==BUILD && output==0) ||
         (command==LOCK && (pin==0)==(output==0))) { return 2; }
     if (command==FORMAT && !checkFormat) { return 2; }
+    if (api && (!entry || print || guards!=0)) { return 2; }
     send(index); send(3); send(pin); send(output);
     if (command==FORMAT) { send(CHECK_FORMAT_PROJECT); return io_finish(); }
     if (command==DOCUMENT) { send(DOCUMENT_PROJECT); return io_finish(); }
     if (command==LOCK) {
+        if (api) {
+            if (pin==0) { send(API_LOCK_SET); } else { send(API_VERIFY_SET); }
+            return io_finish();
+        }
         if (entry) {
             if (pin==0) { send(APP_LOCK); } else { send(APP_VERIFY); }
         } else {
@@ -1200,6 +1230,7 @@ i32 projectPlan(i32 command,i32 start) {
         return io_finish();
     }
     if (entry) { send(APP); } else { send(SUITE); }
+    if (api) { return apiPlan(opt,pin); }
     if (command==LIVE) {
         if (backend!=0) {
             if (pin==0) { send(PROJECT_NATIVE); } else { send(PROJECT_NATIVE_PIN); }
@@ -1711,15 +1742,8 @@ i32 main() {
         return io_finish();
     }
     if (api) {
-        if (print || root != 0 || pin != 0) { return 2; }
-        send(API_SNAPSHOT);
-        send(API_HEADER);
-        send(API_MODULE);
-        if (opt == 2) { send(API_OPT); } else { send(API_DEBUG); }
-        send(API_LINK);
-        send(API_INSPECT);
-        send(API_PUBLISH);
-        return io_finish();
+        if (print) { return 2; }
+        return apiPlan(opt,pin);
     }
     if (command == CHECK) {
         if (pin != 0 || guards > 0) { send(VERIFY_PIN); } else { send(VERIFY); }

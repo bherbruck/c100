@@ -13,7 +13,7 @@ usage() {
         'c100 lock|build FILE --linux-loopback-tls [--root DIR] -o OUTPUT' \
         'c100 run FILE --linux-loopback-tls --tls CA CHAIN KEY [--root DIR] [--locked PIN] [--opt 0|2]' \
         'c100 check --project DIR [--entry] [--locked DIR]' \
-        'c100 lock --project DIR [--entry] (-o NEW_DIR | --verify DIR)' \
+        'c100 lock --project DIR [--entry [--c-api]] (-o NEW_DIR | --verify DIR)' \
         'c100 interpret|test --project DIR [--locked DIR] (test also accepts --opt 0|2)' \
         'c100 run|build --project DIR [--locked DIR] [--opt 0|2] [--print-result] (build requires -o FILE)' \
         'c100 doc FILE [--root DIR] [--locked PIN]' \
@@ -50,7 +50,8 @@ usage() {
         'c100 emit-llvm FILE [--print-result | --c-api | --c-imports | --transform | --transform-aarch64]' \
         'c100 check FILE [--root DIR] [--locked PIN]' \
         'c100 lock FILE [--root DIR] -o PIN' \
-        'c100 build FILE --c-api [--opt 0|2] -o NEW_DIR' \
+        'c100 build --project DIR --c-api [--locked PINS] [--opt 0|2] -o NEW_DIR' \
+        'c100 build FILE --c-api [--root DIR] [--locked PIN] [--opt 0|2] -o NEW_DIR' \
         'c100 build FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result] -o FILE' \
         'c100 run FILE [--root DIR] [--locked PIN] [--opt 0|2] [--print-result]' \
         'build and run also accept --async NAME [--input-hex HEX | --stdin | --input-file | --input-tcp]' \
@@ -95,7 +96,7 @@ directory_names() {
 project=
 entries=
 case $actions in
-    '61 '*|'62 '*|66|67|68|69|91|107)
+    '61 '*|'62 '*|66|67|68|69|91|107|143|144)
         project=${actions%% *}
         actions=${actions#* }
         directory "$3"
@@ -108,7 +109,7 @@ case $actions in
             pinarg=0
         fi
         case $project in
-            61|66|68) base=$root; names=main.c100 ;;
+            61|66|68|143|144) base=$root; names=main.c100 ;;
             *)
                 directory "$root/tests"
                 base=$path
@@ -355,7 +356,7 @@ EOF
         exit 0 ;;
 esac
 case $project in
-    66|67|68|69)
+    66|67|68|69|143|144)
         if [ -z "$pins" ]; then
             [ ! -e "$out" ] && [ ! -L "$out" ] || fail 'lock set requires a new directory'
             [ ! "$parent" -ef "$root/tests" ] || fail 'cannot publish under tests'
@@ -380,6 +381,7 @@ case $project in
             pin=$pins/$name.lock
             case $project in
                 66|68) compile --project-locked > /dev/null ;;
+                143|144) compile --c-api-project-locked > /dev/null ;;
                 67|69) compile --check-project-locked ;;
             esac
         done <<EOF
@@ -583,17 +585,41 @@ publish_directory() {
     mv -nT -- "$1" "$out" || fail 'cannot publish directory'
     [ ! -e "$1" ] || fail 'destination already exists'
 }
+# The entry, import root and supplied pin may be in different trees.
+# Validate each path independently without resolving any indirect parent.
+api_file() {
+    case $1 in */*) container=${1%/*}; container=${container:-/} ;; *) container=. ;; esac
+    open_parent "$container"
+    src=/proc/self/fd/6/${1##*/}
+    [ -f "$src" ] && [ ! -L "$src" ] || fail 'invalid API input'
+}
 api_snapshot() {
     reserve_directory
-    open_parent "$root"
-    src=/proc/self/fd/6/${source##*/}
-    [ -f "$src" ] && [ ! -L "$src" ] || fail 'invalid API input'
+    api_source=$source
+    api_pin=$pin
+    api_root=$root
+    api_file "$source"
     bytes=$(wc -c < "$src") || fail 'cannot inspect API input'
     [ "$bytes" -le 2097152 ] || fail 'API input exceeds 2 MiB'
     cp -P -- "$src" "$work/source" || fail 'cannot snapshot API input'
     [ -f "$work/source" ] && [ ! -L "$work/source" ] || fail 'invalid API input'
-    exec 6<&-
+    source=$work/source
+    open_parent "$root"
+    exec 3<&6 6<&-
+    root=/proc/self/fd/3
     mkdir "$work/api" || fail 'cannot stage API files'
+}
+api_validate() {
+    open_parent "$api_root"
+    [ /proc/self/fd/6 -ef "$root" ] || fail 'API root changed'
+    api_file "$api_source"
+    cmp -- "$source" "$src" > /dev/null || fail 'API entry changed'
+    if [ -n "$api_pin" ]; then
+        api_file "$api_pin"
+        cmp -- "$pin" "$src" > /dev/null || fail 'API lock changed'
+    fi
+    exec 6<&-
+    compile --check-project-locked
 }
 api_lower() {
     optimize "$1"
@@ -781,11 +807,20 @@ perform() {
                     exit 3
                 } ;;
             15) api_snapshot ;;
+            140)
+                compile --lock-project > "$work/pin"
+                pin=$work/pin ;;
+            141)
+                api_file "$pin"
+                cp -P -- "$src" "$work/pin" || fail 'cannot snapshot API lock'
+                [ -f "$work/pin" ] && [ ! -L "$work/pin" ] || fail 'invalid API lock'
+                exec 6<&-
+                pin=$work/pin ;;
             16)
-                "$bin/c100-ir" --c-api-header < "$work/source" > "$work/api/c100.h"
+                compile --c-api-header-project-locked > "$work/api/c100.h"
                 "$bin/c100-plan" --tokens < "$work/api/c100.h" > "$work/map" ||
                     fail 'invalid ABI header' ;;
-            17) "$bin/c100-ir" --c-api < "$work/source" > "$work/module.ll" ;;
+            17) compile --c-api-project-locked > "$work/module.ll" ;;
             18) api_lower -O=0 ;;
             19) api_lower -O=2 ;;
             20)
@@ -793,6 +828,7 @@ perform() {
                     --build-id=none --version-script "$work/map" -o "$work/api/libc100.so" \
                     "$work/module.o" || fail 'library link failed' ;;
             21) api_inspect ;;
+            142) api_validate ;;
             22) publish_directory "$work/api" ;;
             24)
                 if [ -n "$pin" ]; then compile --interpret-project-locked
@@ -933,6 +969,7 @@ EOF
     53) exec "$bin/c100-ir" --serve "$4" "$source" --require-cert "$6" "$7" ;;
     48) exec "$bin/c100-ir" --live "$source" --require-cert "$4" "$5" ;;
     '47 '*) proof_snapshot ;;
+    '15 '*) : ;;
     *) if [ "$project" = 61 ] && [ -n "$out" ]; then proof_snapshot; fi ;;
 esac
 while [ "$actions" != "${actions#47 }" ]; do

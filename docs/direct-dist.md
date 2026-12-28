@@ -282,26 +282,59 @@ the inline call `c100_mathlib_add(40, 2, &answer)` returns status 0 and
 stores 42. A checked failure returns its trap status and preserves the
 previous output value.
 
-The standalone command exports every public function from **one module**
-using Linux x86-64 ABI 1. Inputs and results may use the integer types,
-`bool`, `f32` and `f64`. A `void` result omits the output pointer.
-Provide valid C objects and at least 8 MiB of available thread stack.
-Depth and execution fuel limits still apply. This mode excludes imports,
-allocation, arenas, parallel maps, async tasks and aggregate interfaces.
-It rejects `--export`, `--root`, `--locked` and `--print-result`. Optional
-callback support still needs the separate callback headers and runtime.
+The standalone command exports the public functions of the **entry
+module** using Linux x86-64 ABI 1. Public functions in imported modules
+can be called by C100 code but remain private to the library. Inputs and
+results may use the integer types, `bool`, `f32` and `f64`. A `void`
+result omits the output pointer. Provide valid C objects and at least
+8 MiB of available thread stack. Depth and execution fuel limits still
+apply. The full graph must fit the export profile. Allocation, arenas,
+parallel maps, async tasks, C imports, unused templates and aggregate
+interfaces are excluded. The command rejects `--export`, `--require-cert`
+and `--print-result`. Optional callback support still needs the separate
+callback headers and runtime.
 
-The adapter takes a private source snapshot for the header and IR,
-rejects LLVM code generation warnings, and links one position-independent
-object with a restricted export list. The C100 planner checks the ELF
-dynamic function symbols against the header without loading the library.
+For file builds use `--root DIR` to select a local import directory
+other than the entry file's parent. Create a dependency pin with
+`bin/c100 lock FILE [--root DIR] -o PIN` and supply `--locked PIN`
+to the build. Directory builds select `main.c100` as the library entry.
+They do not require a `main` function. Use a lock directory as follows.
+
+```sh
+mkdir -p build/exports
+printf '%s\n' 'module helper; import std.math; pub i32 value(i32 n){return math.clamp(n,0,42);}' > build/exports/helper.c100
+printf '%s\n' 'module demo; import helper; pub i32 answer(i32 n){return helper.value(n);}' > build/exports/main.c100
+bin/c100 lock --project build/exports --entry --c-api -o build/api-pins
+bin/c100 lock --project build/exports --entry --c-api --verify build/api-pins
+bin/c100 build --project build/exports --c-api --locked build/api-pins -o build/demo
+```
+
+Both forms use the normal project resolver and installed standard library.
+The adapter snapshots the entry and supplied pin, generating a private
+lock if none was supplied. It holds the import directory open and checks
+the same pin during header and IR generation. Before publication it checks
+the entry and supplied pin against the snapshots and validates the graph
+again. Keep the input tree stable throughout the build. These checks
+cannot prevent a write after the last read.
+
+Raw `bin/c100-ir --c-api-header-project-locked` and
+`bin/c100-ir --c-api-project-locked` take a regular entry file on standard
+input, import and installation directories on descriptors 3 and 4 and
+the lock **file** on descriptor 5. Existing raw `--c-api-header` and
+`--c-api` remain single-module operations.
+
+The adapter rejects LLVM code generation warnings and links one
+position-independent object with a restricted export list. The C100
+planner checks the ELF dynamic function symbols against the header
+without loading the library.
 The object, header, and combined header plus separator plus library
 must each fit the 2 MiB stream limit. Inputs and the output parent must
 use paths free of symbolic links. Use a trusted, stable directory tree
-and tools. Linux procfs, GNU `cp`, `wc`, `mkdir` and GNU `mv -nT` with Linux
-no-replace rename support are required. A failed build leaves no partial
-directory. An existing destination, including a concurrent creator,
-wins. This provides atomic visibility without crash durability.
+and tools. Linux procfs and openat2, GNU `cp`, `cmp`, `wc`, `mkdir` and
+`mv -nT` with Linux no-replace rename support are required. A failed
+build leaves no partial directory. An existing destination, including a
+concurrent creator, wins. This provides atomic visibility without crash
+durability.
 
 ## Optional LLVM optimization
 
