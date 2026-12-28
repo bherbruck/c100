@@ -116,6 +116,14 @@ fits varies. Split large groups of assertions into helper functions
 and pass each helper a view of the same data. Each function has its own
 budget and all checks still execute.
 
+A direct call to a synchronous named function can reuse argument
+slots after the call. This applies when the parameters and result are
+integers or booleans and all arguments are plain nonnegative integer
+literals, boolean literals or scalar names. Each copy and the result
+still count together at the call. Only the result stays reserved after
+it returns. This rule also applies inside an async body. It leaves
+suspension storage, stack depth and runtime scratch checks unchanged.
+
 A plain diagnostic retains the original half-open byte span and adds a
 second line. For example,
 
@@ -1529,10 +1537,13 @@ These compare interpreted execution and native builds at both optimization
 levels. The installed path checks the FIFO trace and generation pinning in
 the live VM and verifies that native live refuses tasks. It uses
 `eval FILE example --trace` for cancellation and timing and proves the
-installed `std.async` as a dependency. The 200 retry checks exceed the
-[temporary slot limit](#identify-an-exhausted-compiler-resource) in one
-body. The suite verifies that diagnostic, then runs the same checks in
-order in four helpers called by the async entry.
+installed `std.async` as a dependency. The same 200 retry checks run
+first in one async body and then in four helpers. Each inline comparison
+keeps three slots for the call result, the expected value and the
+comparison result. The three arguments to `math.backoff` only need slots
+during their call. The single body peaks at 601 slots and the suite
+replays its execution trace. A separate test fills all 1,024 slots and
+checks that a call requiring a 1,025th slot still fails with `E0200`.
 
 ### Capture values in a live session
 

@@ -2332,7 +2332,7 @@ void ensureSlot(i32 k) {
 
 void temp(i32 x) { put(116); num(x); }
 
-i32 newTemp(i32 k) {
+i32 declareTemp(i32 k) {
     i32 x = reg(TEMP) + 1;
     // Charge each copied field against the temporary budget.
     if (objectTypeID(k)) { x = x + tagCells(k); }
@@ -2342,6 +2342,11 @@ i32 newTemp(i32 k) {
     save(TEMP, x);
     typeName(k);
     temp(x);
+    return x;
+}
+
+i32 newTemp(i32 k) {
+    i32 x=declareTemp(k);
     put(61);
     return x;
 }
@@ -4375,12 +4380,43 @@ void retain(i32 v, i32 ty) {
     save(SPILLS, top + 1);
 }
 
+// A synchronous call of a named function can retire its argument
+// copies immediately if all of them are simple integer or Boolean
+// values. No expression in this scope can suspend, retain an address,
+// create a type declaration or transfer ownership.
+bool callScalar(i32 ty) { return ty==BOOL || integerWidth(ty)!=0; }
+
+bool scopedCall(i32 t,i32 target,i32 s) {
+    if (kind(target)!=ID || !directName(target) || asyncDecl(s) ||
+        !callScalar(valueType(t)) || io_get(RIGHT,t)==0) { return false; }
+    i32 param=firstType(s);
+    i32 arg=io_get(RIGHT,t);
+    while (arg!=0) {
+        i32 k=kind(arg);
+        if (k==ID) {
+            if (!callScalar(valueType(arg))) { return false; }
+        } else { if (k!=INT && k!=TRUE && k!=FALSE) { return false; } }
+        if (!callScalar(namedType(param))) { return false; }
+        param=nextType(param);
+        arg=io_get(NEXT,arg);
+    }
+    return true;
+}
+
 i32 call(i32 t) {
     i32 target = io_get(LEFT, t);
     i32 s = -valueType(target);
     i32 callee = 0;
     i32 cap = firstCapture(s);
     i32 mark = reg(SPILLS);
+    // The enclosing expression can retain this result across later
+    // calls or an await. Reserve it below all the argument slots.
+    i32 dest = 0;
+    bool scoped=cap==0 && scopedCall(t,target,s);
+    if (scoped) {
+        dest=declareTemp(valueType(t));
+        line(); put(123);
+    }
     if (cap != 0 || !directName(target)) {
         callee = emit(target, -s);
         retain(callee, -s);
@@ -4396,8 +4432,8 @@ i32 call(i32 t) {
         arg = io_get(NEXT, arg);
     }
     if (reg(POLLING) != 0) { save(SPILLS, mark); }
-    i32 dest = 0;
-    if (valueType(t) != VOID) { dest = newTemp(valueType(t)); }
+    if (scoped) { temp(dest); put(61); }
+    else { if (valueType(t) != VOID) { dest = newTemp(valueType(t)); } }
     if (callee == 0 || cap != 0) { functionName(s); } else { temp(callee); }
     put(40);
     arg = io_get(RIGHT, t);
@@ -4422,6 +4458,9 @@ i32 call(i32 t) {
     }
     put(41);
     line();
+    // Every argument and the result were charged at the call. The
+    // closing brace ends only the lifetimes of those argument copies.
+    if (scoped) { put(125); save(TEMP,dest); }
     return dest;
 }
 
