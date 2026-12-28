@@ -5478,6 +5478,27 @@ i32 boundLiteral(i32 t) {
     return 0;
 }
 
+// On normal return a checked usize sum is at least either addend.
+// Use literal floors only, never a second read of a mutable operand.
+// A write replaces a local's negative initializer with a write chain.
+// The initializer has its own safety obligation, including overflow.
+bool literalViewOrder(i32 lo, i32 hi) {
+    if (valueType(lo) != USIZE || valueType(hi) != USIZE) { return false; }
+    i32 lower = boundLiteral(lo);
+    if (lower == 0) { return false; }
+    if (kind(hi) == ID) {
+        i32 init = io_get(OPERAND, io_get(LEFT, hi));
+        if (init >= 0) { return false; }
+        hi = -init;
+    }
+    u64 n = magnitude(lower, 0);
+    if (kind(hi) == INT) { return n <= magnitude(hi, 0); }
+    if (kind(hi) != 43 || valueType(hi) != USIZE) { return false; }
+    i32 a = boundLiteral(io_get(LEFT, hi));
+    i32 b = boundLiteral(io_get(RIGHT, hi));
+    return (a != 0 && n <= magnitude(a, 0)) || (b != 0 && n <= magnitude(b, 0));
+}
+
 // A proved guard "n <= len - offset" leaves n available bytes.
 // An index requires a strict inequality, whereas the cursor returned
 // after a write may equal len. Do not form offset+n in the verifier.
@@ -5929,7 +5950,7 @@ void safeExpression(i32 t, i32 depth) {
             u64 n = knownExtent(io_get(LEFT, hi));
             if (n > 0 && n <= extent && atMost(b, n, depth + 1)) { return; }
         }
-        requireProof(ordered(b, hi, false));
+        requireProof(ordered(b, hi, false) || literalViewOrder(b, hi));
         if (natural(hi, 0) || (extent > 0 && atMost(hi, extent, depth + 1))) { return; }
         requireProof(kind(a) == ID);
         i32 distance = 0;

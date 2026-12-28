@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 
 from test_intervals import SAFE, MIXED, WITNESSES
+from test_position import PROBE
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
@@ -51,6 +52,37 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed termination ") as tmp:
 
     def source(decl, body="return 0;"):
         path.write_text("module app;\n" + decl + "\ni32 main(){" + body + "}\n")
+
+    # The std.position adapter starts its text immediately after a header.
+    # Its checked end includes a byte count which can be zero.
+    path.write_text(PROBE)
+    check(path)
+    window = """#pure #terminates i32 window(slice<u8> packet,slice<u8> other){
+        if(packet.len<7){return 2;}
+        usize start=7;
+        usize end=cast<usize>(packet[0])+start;
+        if(end>packet.len){return 3;}
+        auto text=view(packet,start,end);
+        return 0;
+    }"""
+    source(window)
+    check(path)
+    source(window.replace("cast<usize>(packet[0])+start", "7"))
+    check(path)
+    # Neither the literal floor nor the upper guard suffices on its own.
+    # Every input read and the addition itself must still be proved safe.
+    for old, new in (
+        ("cast<usize>(packet[0])+start", "6"),
+        ("+start", "+6"),
+        ("+start", "*start"),
+        ("cast<usize>(packet[0])", "packet.len"),
+        ("packet[0]", "packet[7]"),
+        ("end>packet.len", "end>other.len"),
+        ("if(end>", "if(packet[1]==0){end=6;} if(end>"),
+        ("if(end>", "start=8; if(end>"),
+    ):
+        source(window.replace(old, new))
+        check(path, "E0700")
 
     # Exercise the real declarations independently of std import support.
     for name in ("math", "core", "slice"):
