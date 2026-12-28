@@ -750,6 +750,7 @@
 - tools/test_seed_imports.py
 - tools/test_seed_interpret.py
 - tools/test_seed_invariants.py
+- tools/test_seed_inventory.py
 - tools/test_seed_io.py
 - tools/test_seed_json.py
 - tools/test_seed_lambdas.py
