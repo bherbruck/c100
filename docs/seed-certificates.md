@@ -1,7 +1,7 @@
 # Integer and numerical certificates with the standalone compiler
 
 The Linux x86-64 stream compiler can issue and replay six integer
-rules, two byte rules and four numerical rules using only its own
+rules, three byte rules and four numerical rules using only its own
 executable. It accepts the same `C100-CERT 1`
 artifact bytes as stage zero. Run from the direct package directory.
 
@@ -137,6 +137,23 @@ The [width classifier](../std/position.c100) illustrates this distinction.
 Its result is always between one and four. A caller still needs to
 validate the UTF-8 input separately.
 
+## Verifying a positional sum of bytes
+
+A [`byte-fold-v1` proof](fold-certificate.md) checks a left-associated
+sum of two, three or four `u8` arguments. The first widens to `u32`.
+Each step multiplies the accumulator by a common radix from 2 through
+256, then adds another widened input. The expression may store a single
+prefix in a local `u32`. Every input must occur exactly once.
+
+The issuer derives bounds with the geometric sum formula. Replay checks
+the parameter permutation and each coefficient, then computes the
+intermediate product and sum bounds step by step. Both 16-bit halves
+of each bound must match the submitted rows. The reported maximum
+is attained when all inputs are 255. For the little-endian helper in
+[`std.compress`](../std/compress.c100), the weights are 16,777,216,
+65,536, 256 and 1, in reverse parameter order. Its maximum is
+4,294,967,295.
+
 ## Strict floating-point evidence
 
 | Rule | Claim | Rows |
@@ -200,7 +217,7 @@ c100 check "$src" --locked build/product.lock --require-cert blend build/blend.c
 ```
 
 The entry directory is the default import root. Override it with
-`--root DIR`. All twelve rules support an entry that imports modules.
+`--root DIR`. All thirteen rules support an entry that imports modules.
 The selected function must belong to the entry. Its dependency uses
 the fully qualified name of the resolved declaration, even when two
 modules export the same function name. A valid lock binds the module
