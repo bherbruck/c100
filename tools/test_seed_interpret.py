@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 
 from test_seed_array_native import array_fixtures
+from test_seed_float_native import BAD, fixtures as float_fixtures, proof_example
 from test_seed_generics import AGGREGATES, RECURSION, chain, count, params
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, oracle, run, scalar_fixtures, tool_env
 from test_seed_record_native import FIELDS, TAGS, TAG_FLOW, TAG_POST, deep, record_fixtures, wide
@@ -14,6 +15,35 @@ def cases():
     yield from scalar_fixtures()
     yield from array_fixtures()
     yield from record_fixtures()
+    yield "float_bits", """module bitcopy;
+const f64 minus=-0.0;
+T id<T>(T x){return x;}
+type Tagged=Option<Result<f32,f64>>;
+i32 main(){
+    #check(minus==0 && !(minus<0) && !(minus>0));
+    #check(f64_bits(id::<f64>(minus))==9223372036854775808);
+    f64 tiny=f64_from_bits(1);
+    f64 large=f64_from_bits(9218868437227405311);
+    #check(fma(tiny,tiny,large)==large);
+    #check(!finite(fma(large,large,tiny)));
+    #check(f64_bits(fma(-tiny,tiny,minus))==9223372036854775808);
+    Tagged value=Some(Ok(f32_from_bits(2143289345)));
+    match(value){
+        None=>{return 1;}
+        Some(resultValue)=>{
+            match(resultValue){
+                Err(n)=>{return 2;}
+                Ok(x)=>{
+                    #check(f32_bits(x)==2143289345);
+                    #check(f32_bits(-x)==4290772993);
+                    #check(f32_bits(x+0)==2143289344);
+                }
+            }
+        }
+    }
+    return 42;
+}
+""", 42
     yield "generic_aggregates", AGGREGATES, 42
     yield "generic_recursion", RECURSION, 42
     yield "generic_alias", """module identity;
@@ -209,17 +239,10 @@ def rejection(exe):
         assert command([exe, "--interpret"], prefix + suffix, 1) == expected
     for suffix in [
         b"void f(){auto a=[main];}",
-        b"struct Bad{f32 x;};",
-        b"type Bad=Option<Result<i32,f64>>;",
-        b"type Bad=f32[2];",
-        b"type Bad=slice<f64>;",
         b"type Bad=i32*;",
         b"async i32 f(){return 0;}",
         b"i32 f(i32* p){return 0;}",
-        b"i32 f(f32 n){return 0;}",
-        b"const f32 x=1;",
         b"void f(){auto fnptr=main;}",
-        b"void f<T>(){}void g(){f::<f32>();}",
     ]:
         error = command([exe, "--interpret"], prefix + suffix, 1)
         assert error.startswith(b"E0700 at ["), (suffix, error)
@@ -274,6 +297,47 @@ def loans(folder, exe):
             assert actual == expected, (suffix, mode, expected, actual)
 
 
+def floating(folder, exe):
+    # These fixtures include exact rational arithmetic oracles, conversion
+    # boundaries, fused cancellation and storage in fields and views.
+    path = folder / "float.c100"
+    total = 0
+    for name, text, trap in float_fixtures():
+        path.write_text(text)
+        status = 101 if trap else 0
+        expected = command([ZERO, "run", path, "--print-result"], status=status)
+        if trap:
+            assert expected.startswith(trap.encode() + b" at ["), name
+        else:
+            assert expected == b"42\n", name
+        actual = command([exe, "--interpret"], text.encode(), status)
+        assert actual == expected, (name, expected, actual)
+        total += 1
+    rejected = ["module invalid;i32 main(){" + bad + "return 0;}" for bad in BAD]
+    rejected.append(proof_example().replace("17179869184", "17179869185"))
+    for text in rejected:
+        expected = command([exe, "--check"], text.encode(), 1)
+        if text == rejected[-1]:
+            assert expected.startswith(b"E0701 at ["), expected
+        assert command([exe, "--interpret"], text.encode(), 1) == expected
+    return total
+
+
+def wrong_environment(folder, module, tools):
+    # Simulate flush-to-zero at compiler startup. A floating operation
+    # must report the user's source span, not a site in the interpreter.
+    mark = b"define void @c100_start(ptr %stack) noreturn {\n"
+    patch = (b"%ctl = alloca i32\nstore i32 40832, ptr %ctl\n"
+             b'call void asm sideeffect "ldmxcsr ($0)", "r,~{memory}"(ptr %ctl)\n')
+    assert module.count(mark) == 1
+    _, exe = compile_module(folder, "bad-env", module.replace(mark, mark+patch), 0, tools)
+    source = b"module env;i32 main(){f64 x=1;return cast<i32>(x+1);}"
+    start = source.index(b"x+1")
+    trap = f"T0014 at [{start},{start+3})\n".encode()
+    assert command([exe, "--interpret"], source, 101) == trap
+    assert command([exe, "--interpret"], source.replace(b"f64", b"i32")) == b"2\n"
+
+
 def generic_rejections(exe):
     source = "module late;i32 main(){return 1/0;}"
     for code, text in [
@@ -312,7 +376,7 @@ def layouts(exe):
 
 
 def check(folder, exe):
-    count = manifest(exe)
+    count = manifest(exe) + floating(folder, exe)
     for name, text, result in cases():
         path = folder / (name + ".c100")
         path.write_text(text)
@@ -334,6 +398,7 @@ def main():
     module = command([SEEDS[-1], "emit-llvm", ROOT / "compiler/seed.c100", "--compiler"])
     with tempfile.TemporaryDirectory(prefix="interpret ", dir=BUILD) as tmp:
         folder = Path(tmp)
+        wrong_environment(folder, module, tools)
         for level in (0, 2):
             _, exe = compile_module(folder, f"interpreter-O{level}", module, level, tools)
             check(folder, exe)

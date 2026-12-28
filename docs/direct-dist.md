@@ -175,7 +175,17 @@ requires a concrete use of each template. It limits each template to
 32 parameters, expansion chains to 48 levels and the module to 1,024
 instances. The separate 512-frame limit applies at execution time.
 
-Use a single synchronous module. Imports, pointers, callbacks, floats
+The interpreter evaluates `f32` and `f64` operations using exact
+integer intermediates. Arithmetic rounds to the selected width with
+ties to even. `fma(x,y,z)` rounds once after the sum, while `x*y+z`
+rounds twice. Copies preserve signed zeros and NaN payloads. Arithmetic
+NaNs have the canonical quiet encoding. Converting a float to an integer
+truncates toward zero. NaN, infinity and out-of-range results trap with
+`T0009`. The same target floating-point control checks apply to
+interpreted and native operations. An incompatible environment traps
+with `T0014` at the operation's source span.
+
+Use a single synchronous module. Imports, pointers, callbacks
 and tasks fall outside this profile. Unsupported constructs are rejected even in
 functions that would never run.
 
