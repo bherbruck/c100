@@ -1,0 +1,9 @@
+module numbers;
+
+pub #pure i32 add(i32 left, i32 right) {
+    return left + right;
+}
+
+pub #pure u64 divide(u64 x, u64 by) #requires(by > 0) {
+    return x / by;
+}

@@ -1,5 +1,6 @@
 #define _XOPEN_SOURCE 700
 #include "tool.h"
+#include "interop.h"
 #include "watch.h"
 #include "session.h"
 #include "proof.h"
@@ -337,6 +338,7 @@ static int usage(FILE *stream) {
           "       c100 rebuild [--sanitize] | bootstrap [--verify]\n"
           "       c100 dist [--check]\n"
           "       c100 package [--manifest|--check-manifest|--gzip|--verify]\n"
+          "       c100 build FILE --c-api -o NEWDIR [--export NAME]... [--opt 0|2]\n"
           "       c100 build FILE -o PATH [--locked PATH] [--require-cert FUNCTION[@RULE] ARTIFACT]... [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE --certificate-coverage --json [--strict]\n"
           "       c100 prove --project DIR --certificate-coverage --json [--locked LOCKDIR]\n"
@@ -527,7 +529,8 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
         certify=argv[3];
         evidence=argv[4];
     }
-    bool print_result = false;
+    bool print_result = false, interop = false;
+    CExports exports = {0};
     bool locking = EQS(cmd,"lock");
     bool profile = locking || build || EQS(cmd,"check");
     if (!replay && !locking && !EQS(cmd,"doc") && !serving && !watching && !build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
@@ -632,6 +635,14 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
         else if (profile && EQS(arg,"--freestanding")) o.core = true;
         else if (profile && EQS(arg,"--target") && i+1<argc && !o.target) o.target = argv[++i];
         else if (build && EQS(arg,"--shared")) o.shared = true;
+        else if (build && EQS(arg,"--c-api") && !interop) interop = true;
+        else if (build && EQS(arg,"--export") && exports.count<C_API_EXPORTS &&
+                 i+1<argc && *argv[i+1]) {
+            const char *name=argv[++i];
+            for (unsigned j=0; j<exports.count; ++j)
+                if (EQS(name,exports.names[j])) return usage(stderr);
+            exports.names[exports.count++]=name;
+        }
         else if (serving && EQS(arg,"--watch") && !automatic) automatic=true;
         else if (serving && EQS(arg,"--session") && !session && i+1<argc) session = argv[++i];
         else if (interactive && EQS(arg,"--extend") && !o.extend) o.extend = true;
@@ -658,6 +669,9 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
         if (o.json || o.required) return usage(stderr);
         return project_checks(c,argv[3],lock_path);
     }
+    if (exports.count && !interop) return usage(stderr);
+    if (interop && (o.host || o.cache_dir || o.shared || o.core || async || print_result))
+        return usage(stderr);
     if (lock_path) o.locked=lock_path;
     if (build && (!o.output || !*o.output || (o.shared && o.host) || (o.core && (o.host || o.shared)) ||
                   (!EQS(o.opt,"0") && !EQS(o.opt,"2")))) return usage(stderr);
@@ -712,7 +726,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
     if ((!async && (trace || hex)) || (!trace && configured)) return usage(stderr);
     if (o.cache_dir && (!*o.cache_dir || async || o.shared || o.core || o.host)) return usage(stderr);
     if (async && (o.shared || o.core || o.host)) return usage(stderr);
-    o.executable = !async && (o.live_project || entry || run || (build && !o.shared && !o.core));
+    o.executable = !async && (o.live_project || entry || run || (build && !o.shared && !o.core && !interop));
     if (o.llvm_lib && !o.shared) return usage(stderr);
     if (serving) return session ? serve(&o,session,automatic) : usage(stderr);
     if (watching) return watch(&o,action);
@@ -757,6 +771,7 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
             if (EQS(cmd,"doc")) return document_module(c->modules);
             if (EQS(cmd,"index")) { index_module(c); return 0; }
             if (build) {
+                if (interop) return c_api(c,p,&o,&exports);
                 p->print_result=print_result;
                 return native(c, p, &o);
             }
