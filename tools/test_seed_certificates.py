@@ -378,6 +378,33 @@ def guarded_replay(stream):
             proc.stdin.flush()
             assert proc.wait(timeout=5) == 0 and not proc.stderr.read()
 
+        # Changing the modulus changes both the bound and all results.
+        # Require a matching table before switching to the new revision.
+        app = (b"module mapped;u8 f(u8 x){u8 d=x%16;if(d<10){return d;}return 99;}"
+               b"i32 main(){return cast<i32>(f(15));}")
+        src.write_bytes(app)
+        proof.write_bytes(run(tmp, stream, "--certify", "f", data=app))
+        with subprocess.Popen([stream, "--live", src, "--require-cert", "f", proof],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env={"PATH": ""}) as proc:
+            assert request()["revision"] == 1
+            assert request("call main")["value"] == 99
+            changed = app.replace(b"%16", b"%10")
+            src.write_bytes(changed)
+            assert not request("reload 1")["ok"]
+            assert request("call main")["value"] == 99
+            updated = run(tmp, stream, "--certify", "f", data=changed)
+            assert updated.endswith(b" 0 0\n")
+            proof.write_bytes(updated[:-2]+b"1\n")
+            assert not request("reload 1")["ok"]
+            assert request("call main")["value"] == 99
+            proof.write_bytes(updated)
+            assert request("reload 1")["revision"] == 2
+            assert request("call main")["value"] == 5
+            proc.stdin.write(b"quit\n")
+            proc.stdin.flush()
+            assert proc.wait(timeout=5) == 0 and not proc.stderr.read()
+
 
 def interval_fn(name, expression):
     return (f"#pure u32 {name}(u32 x,u32 y)#requires(x<=y)"
@@ -555,6 +582,97 @@ def window(data, name="test"):
     return (f"bool {name}(slice<u8> a,usize s,usize e){{"
             f"if(e>a.len||s>e||e-s!={len(data)}){{return false;}}"
             "return "+" && ".join(tests)+";}").encode()
+
+
+def check_maps(issue, replay, interchange):
+    def source(body, flags=""):
+        return f"module maps;{flags}u8 f(u8 x){{{body}}}".encode()
+
+    def exact(data, expected):
+        artifact = interchange(data, "f")
+        result = json.loads(replay(data, artifact, "f"))
+        assert result["rule"] == "byte-map-v1" and result["profile"] == "checked-byte-v1"
+        values = bytes(expected(i) for i in range(256))
+        assert result["outputMap"] == values.hex()
+        words = [int(w) for line in artifact.splitlines() if line.startswith(b"map ")
+                 for w in line.split()[1:]]
+        padded = values + bytes(8)
+        assert words == [sum(padded[i+j] << (9*j) for j in range(3)) for i in range(0,264,3)]
+        return artifact
+
+    for op, compare in OPS.items():
+        for cutoff in (0, 129, 255):
+            data = source(f"if(x{op}{cutoff}){{return 255-x;}}return x;")
+            exact(data, lambda x: 255-x if compare(x, cutoff) else x)
+
+    # Read guards in order. Overflow in an unselected expression must
+    # never be evaluated, even when that arm's guard is also true.
+    data = source("if(x<10||x==255){return 1;}"
+                  "if(x<10){return x-10;}"
+                  "if(x>=10&&x<=20){return x+10;}"
+                  "if(x<=30){return x-20;}"
+                  "if(x<40){return 40+x;}"
+                  "if(x<50){return 50-x;}"
+                  "if(x==255){return x+1;}return x;", "pub #pure ")
+    def conversion(x):
+        if x < 10 or x == 255:
+            return 1
+        if x <= 20:
+            return x+10
+        if x <= 30:
+            return x-20
+        if x < 40:
+            return 40+x
+        return 50-x if x < 50 else x
+    proof = exact(data, conversion)
+    assert issue(data.replace(b"return x;", b"if(x==100){return x;}return x;"), "f", 1).startswith(b"E0700")
+
+    # Change each encoded byte and every unused digit, including
+    # padding that would otherwise be discarded after input 255.
+    lines = proof.splitlines(keepends=True)
+    base = next(i for i,line in enumerate(lines) if line.startswith(b"map "))
+    for slot in range(264):
+        i = base + slot//12
+        j = 1 + slot%12//3
+        words = lines[i].split()
+        words[j] = str(int(words[j]) ^ (1 << (9*(slot%3)))).encode()
+        forged = b"".join(lines[:i]+[b" ".join(words)+b"\n"]+lines[i+1:])
+        assert replay(data, forged, "f", 1).startswith(b"E0700")
+    first = lines[base].split()[1]
+    for word in (int(first)+2**27, int(first)+256, 2147483647, 2147483648):
+        forged = proof.replace(b"map "+first, b"map "+str(word).encode(), 1)
+        assert replay(data, forged, "f", 1).startswith(b"E0700")
+
+    for decl, divisor in (("u8",1), ("auto",16), ("const u8",255)):
+        body = f"{decl} v=(x)%({divisor});if(v<10){{return 48+v;}}return v;"
+        data = source(body)
+        proof = exact(data, lambda x: 48+x%divisor if x%divisor<10 else x%divisor)
+        for flags in ("#pure ", "#effects(io) "):
+            changed = source(body, flags)
+            interchange(changed, "f")
+            assert replay(changed, proof, "f", 1).startswith(b"E0700")
+        for old,new in (("v<10","v<11"), (f"%({divisor})","%17"), ("48+v","47+v")):
+            assert replay(source(body.replace(old,new)), proof, "f", 1).startswith(b"E0700")
+
+    # Match a forged header to the *current* source while keeping
+    # rows that would be correct only under wrapping byte arithmetic.
+    for test, good, unsafe in (("x==255","0","x+1"), ("x==0","255","x-1"),
+                               ("x==1","0","255+x"), ("x==2","255","1-x")):
+        body = f"if({test}){{return {good};}}return x;"
+        proof = interchange(source(body), "f")
+        changed = source(body.replace("return "+good, "return "+unsafe))
+        forged = proof.replace(b"return "+good.encode(), b"return "+unsafe.replace("x","v").encode())
+        assert issue(changed, "f", 1).startswith(b"E0700")
+        assert replay(changed, forged, "f", 1).startswith(b"E0700")
+
+    for body in ("u8 v=x%0;if(v<10){return v;}return 0;",
+                 "u8 v=x%16;if(v<10){return x;}return 0;",
+                 "u8 v=x%16;if(x<10){return v;}return 0;",
+                 "u8 v=x%16;v=2;if(v<10){return v;}return 0;",
+                 "if(x<10){return (x+1)+1;}return x;",
+                 "if(x<10){return x;}return x+1;",
+                 "if(x<10){return x;}else{return 0;}"):
+        assert issue(source(body), "f", 1).startswith(b"E0700")
 
 
 def check_windows(issue, replay, interchange):
@@ -843,6 +961,13 @@ def coverage(folder, stream, zero):
     assert [r["certificate"] for r in scan(windows, 1)["functions"]] == [
         "checked", "rejected", "checked", "checked"]
 
+    maps = (b"module more;u8 first(u8 x){u8 v=x%16;if(v<10){return 48+v;}return v;}"
+            b"u8 bad(u8 x){if(x==255){return x+1;}return x;}"
+            b"u8 last(u8 y){if(y>=5){return y-5;}return y;}" + window(b"a"))
+    rows = scan(maps, 1)["functions"]
+    assert [r["certificate"] for r in rows] == ["checked", "rejected", "checked", "checked"]
+    assert "outputMap" not in rows[1]
+
     # Cross-check source membership independently, including private
     # declarations, on every installed standard library module.
     total = 0
@@ -857,6 +982,14 @@ def coverage(folder, stream, zero):
             return [(r["function"], r["start"], r["end"]) for r in report["functions"]]
         assert spans(observed) == spans(baseline), source
         for row, ref in zip(observed["functions"],baseline["functions"]):
+            if ref["rule"] == "byte-map-v1":
+                name = ref["function"]
+                assert row["ok"] and row["outputMap"] == ref["outputMap"]
+                proof = folder/"mapped.cert"
+                run(folder, zero, "prove", original, "--certify", name, "-o", proof, "--json")
+                issue = 'exec "$1" --certify-project "$4" < "$2" 3< "$3" 4< "$3"'
+                direct = run(folder, "/bin/sh", "-c", issue, "map", stream, source, ROOT, name)
+                assert direct == proof.read_bytes()
             if row["ok"]:
                 assert ref["ok"] and row["checked"] == ref["checked"] and row["rule"] == ref["rule"]
                 if row["rule"] == "byte-fold-v1":
@@ -986,6 +1119,7 @@ def exercise(folder, stream, zero):
     check_calls(issue, replay, interchange)
     check_predicates(issue, replay, interchange)
     check_partitions(issue, replay, interchange)
+    check_maps(issue, replay, interchange)
     check_windows(issue, replay, interchange)
     check_folds(issue, replay, interchange)
     check_ieee(issue, replay, interchange)

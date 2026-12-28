@@ -1,7 +1,7 @@
 # Integer and numerical certificates with the standalone compiler
 
 The Linux x86-64 stream compiler can issue and replay six integer
-rules, four byte rules and four numerical rules using only its own
+rules, five byte rules and four numerical rules using only its own
 executable. It accepts the same `C100-CERT 1`
 artifact bytes as stage zero. Run from the direct package directory.
 
@@ -120,6 +120,43 @@ it with an independent specification. The standalone gate takes a
 function name and artifact. The stage-zero driver also supports pinning
 an explicit expected mask.
 
+## Exact byte conversions
+
+The [`byte-map-v1` rule](map-certificate.md) proves the exact returned
+byte and checked arithmetic for all 256 possible inputs of a synchronous,
+effect-free `u8 f(u8 x)`. It accepts an optional initial local
+`u8 v = x % K;` with a positive literal divisor, then one to seven
+ordered guards with one return each and a final default return.
+Without a local, the guards and returns use the original parameter.
+Each guard compares that same binding with a byte literal or combines
+two such tests with `&&` or `||`. A return can be a literal, the binding,
+or one addition or subtraction of the two in either order. Tagged
+`Result` conversions still require stage zero.
+
+From the direct installation directory, verify the actual encoder.
+
+```sh
+mkdir -p build
+bin/c100-ir --certify-project symbol <std/base64.c100 3<. 4<. >build/symbol.cert
+bin/c100-ir --replay-proof-project symbol <std/base64.c100 3<. 4<. 6<build/symbol.cert
+```
+
+Read two lowercase hex digits per input from `outputMap`, starting at
+input 0. For `symbol` the first three outputs are `414243` (ABC).
+The report describes every byte, including values outside the usual
+Base64 alphabet index range. An application can compare this table
+with its own specification.
+
+The issuer walks guards backwards from the default to find the first
+matching exit. Replay scans forwards and checks only the selected
+expression for each input. It checks addition and subtraction by
+inverting the equation in a wider signed type. Each of 22 rows holds
+four words with three nine-bit digits per word, low digit first.
+Replay rejects results above 255, nonzero high bits, and any nonzero
+padding in the last eight digit positions. A proof with the right
+output bytes still fails if the current signature, modulus, tests or
+return expressions differ from its reconstructed goal.
+
 ## Matching an exact byte sequence
 
 The [`byte-literal-v1` rule](window-certificate.md#literal-matching)
@@ -141,10 +178,13 @@ bin/c100-ir --replay-proof-project options_method <std/http.c100 3<. 4<. 6<build
 ```
 
 The replay report gives `4f5054494f4e53` for `OPTIONS`. The same rule
-checks `connect_method` against `CONNECT`. Across the 25 standard modules,
-these two proofs raise the standalone count from 16 to 18 of 165 named
-functions. The stage-zero checker covers 42. Neither recognizer proof
+checks `connect_method` against `CONNECT`. Neither recognizer proof
 establishes the correctness of its HTTP caller.
+
+Across 25 standard modules, the two HTTP recognizers and five byte
+conversions (`symbol` plus JSON’s `simple_escape`, `short_escape`,
+`nibble` and `hex_digit`) raise standalone coverage from 16 to 23 of
+165 named functions. Stage zero covers 42 on the same sources.
 
 Replay checks the three order classes for each guard, one successful
 witness, all byte comparison outcomes and a separate row per read.
