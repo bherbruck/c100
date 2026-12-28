@@ -14,7 +14,48 @@ In the extracted direct package, configure your editor to run
 `bin/c100 lsp` over stdio. The launcher always supplies the
 adjacent compiler as the checker. For imports use `bin/c100 lsp ROOT`
 with one explicit project directory. It also grants access to the
-installed standard library.
+installed standard library. To edit a project's `main.c100` with
+entry checks and optional dependency locks, use
+[`bin/c100 lsp --project DIR`](#editing-a-project-entry).
+
+## Editing a project entry
+
+For a locked session, generate an entry lock once and start the server
+with the resulting directory. For an unlocked session, omit the first
+command and the `--locked` option and its argument.
+
+```sh
+bin/c100 lock --project examples/project --entry -o editor-pins
+bin/c100 lsp --project examples/project --locked editor-pins
+```
+
+The launcher pins the project, installation and optional lock directories.
+Startup requires a regular `main.c100` within the document byte limit,
+valid UTF-8 without a BOM, NUL or bare carriage return, and a regular
+`main.c100.lock` when locked. Syntax errors can be repaired in the editor.
+Open only the canonical absolute file URI for `DIR/main.c100`. Use the
+physical directory path and uppercase percent escapes for UTF-8 bytes
+outside letters, digits, slash and `-._~`.
+
+The unsaved text replaces the root, including its import list. Each
+accepted edit, diagnostic pull and navigation query checks the entry
+signature, mandatory proofs and current on-disk dependencies. Locked
+checks compare the complete entry lock against the selected graph.
+A mismatch yields `E0304`. The saved entry's device and inode remain its
+identity, so imports through a hard link to it fail with `E0303`.
+The standalone reader rejects symlinks beneath the directory grants,
+including aliases to the entry. The server never runs `main` or writes
+sources or locks.
+
+The checker reopens the saved entry and optional lock relative to the
+pinned directories. It records successful and failed file probes, then
+rechecks their status and file metadata before returning a result.
+The server also rechecks the directory identities before and after each
+check. A detected concurrent change, unavailable entry or lock, or a
+mismatched query version returns `-32801`. Retry after the inputs
+stabilize. An accepted edit retains its text and version even on an
+availability failure and publishes a diagnostic. Keep the project and
+toolchain trusted. A change after the final probe can escape detection.
 
 ## Build and launch from source
 
@@ -40,7 +81,7 @@ new checker after replacing the executable.
 
 ## Read-only project mode
 
-The raw server accepts an explicit source directory, followed by an
+For independent buffers, the raw server accepts a source directory and an
 optional trusted installation directory containing `std/`. For example,
 with the installation extracted in `$C100_HOME`, launch it using
 
@@ -67,7 +108,10 @@ There is no filesystem watcher or cross-document publication.
 Project checks use the [same pinned roots and import limits](seed-mcp.md#authority-and-limits)
 as MCP. The checker child receives a private entry snapshot on stdin,
 project directory descriptor 3 and optional installation directory
-descriptor 4, with a fixed checker operation and a 20-second alarm. No client-selected path becomes a command argument.
+descriptor 4, with a fixed checker operation and a 20-second alarm.
+The entry profile adds a fixed `--entry` or `--locked` switch, with
+descriptor 5 for the lock directory when locked. No client-selected
+path becomes a command argument.
 
 ## Supported requests
 
@@ -77,8 +121,8 @@ and per-document pull diagnostics. The server handles `initialize`,
 `textDocument/didChange`, `textDocument/didClose` and
 `textDocument/diagnostic`. Opening or changing a document publishes the
 current diagnostics. Closing discards the document and clears them.
-Each URI identifies an in-memory buffer. The server never opens the file
-named by the URI.
+Each URI identifies an in-memory buffer. The server derives no file
+paths from client URIs.
 
 An edit batch applies its changes in order. Each range refers to the
 result of the preceding change. A full replacement resets the text.
@@ -129,9 +173,9 @@ every 256 source bytes. This avoids rescanning the entire source for
 each outline item. A checker failure or response budget failure returns
 a JSON-RPC error without publishing a partial list.
 
-The [stage-zero server](editor.md) supports richer queries and project
-overlays. The standalone service has no workspace diagnostics or
-function-level incremental semantic checking.
+Compared with the [stage-zero server](editor.md), the standalone
+service has no imported locations in `relatedInformation`. It also lacks
+workspace diagnostics and function-level incremental semantic checking.
 
 ## Limits and process boundary
 
@@ -165,7 +209,10 @@ python3 tools/test_seed_editor.py --stream "$C100_IR" --zero build/c100 --trace 
 ```
 
 The suite builds at LLC levels 0 and 2. The optional `--zero` compares
-diagnostics and shared navigation cases with the stage-zero server. The optional
+diagnostics and shared navigation cases with the stage-zero server.
+Entry tests exercise the installed command, lock changes, concurrent
+edits using Linux file leases and recovery from unavailable inputs.
+The optional
 `--trace` uses strace to verify the pinned executable, fixed arguments,
 process count, project reads and reuse across an edit and repair.
 The optional `--large` runs all four navigation requests on the compiler's

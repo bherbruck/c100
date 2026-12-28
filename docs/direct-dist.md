@@ -34,7 +34,9 @@ compare their full inputs independently.
 Configure an LSP client to launch `bin/c100 lsp` from the extracted
 package. The server tracks UTF-16 edits and reports the first diagnostic
 for each standalone module. Identical text and exact repairs can reuse
-cached results. For imports, start `bin/c100 lsp ROOT`.
+cached results. For imports, start `bin/c100 lsp ROOT`. To check the
+unsaved project entry with optional locks, start
+[`bin/c100 lsp --project DIR [--locked PINS]`](seed-editor.md#editing-a-project-entry).
 The launcher grants the specified project and installed standard
 library directories. The editor also resolves definitions, references,
 outlines and hover text in the open buffer. Changed functions still need
