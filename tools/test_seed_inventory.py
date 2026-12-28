@@ -1509,11 +1509,12 @@ def coverage(cli, zero, baseline):
     differences = {}
     unknown = Counter()
 
+    def proved(data):
+        return occurrences({"obligations": [g for g in data["obligations"] if g["status"] == "proved"]})
+
     def compare_proofs(name, left, right):
         # Count source occurrences with multiplicity, independently of
         # obligation IDs and the order of branch traversal.
-        def proved(data):
-            return occurrences({"obligations": [g for g in data["obligations"] if g["status"] == "proved"]})
         delta = proved(left) - proved(right)
         differences.setdefault(name, Counter()).update(k[0] for k in delta.elements())
 
@@ -1536,6 +1537,11 @@ def coverage(cli, zero, baseline):
         new, reference = reports["after"], reports["stageZero"]
         assert sites(reference) == sites(new), path
         assert occurrences(reference) == occurrences(new), path
+        # The earlier installation is optional and can lack a feature.
+        # Enforce this release gate even when it issued no report.
+        lost = proved(reference) - proved(new)
+        if lost:
+            raise AssertionError((path, "stage-zero-only proofs", lost))
         if len(reports) < len(compilers):
             continue
         for name, data in reports.items():

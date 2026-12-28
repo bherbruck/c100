@@ -293,13 +293,46 @@ termination proof, certificate, or native correctness guarantee.
 Use `--examples` to compare the current standalone installation with stage
 zero. Use `--baseline` to include an earlier standalone installation in
 the totals. The test compares the two current compilers by source site,
-generated count, obligation kind, module, function and mandatory flag.
+generated count, obligation kind, module, function, mandatory flag,
+callee clause and exit. A check inside a postcondition carries the
+same exit as the postcondition. A passing result at one return cannot
+replace a missing proof at another. The example check fails if the
+standalone compiler misses a stage-zero proof, even when the optional
+baseline lacks that example.
 
 ```sh
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 --examples
 python3 tools/test_seed_inventory.py --cli bin/c100 --zero build/c100 \
-    --baseline /path/to/110df28/bin/c100
+    --baseline /path/to/f0834c7/bin/c100
 ```
+
+The standalone build at `3161a49` matches every stage-zero proof on
+the 66 common reports. Both sides count 4,694 selected sites and
+5,221 obligations. Nine of the 75 entries produce no inventory on
+either path and remain outside these figures.
+
+| Compiler | Proved | Unsupported | Inconclusive |
+| --- | ---: | ---: | ---: |
+| Stage zero | 5,004 | 36 | 181 |
+| Standalone `f0834c7` | 5,005 | 128 | 88 |
+| Standalone `3161a49` | 5,018 | 107 | 96 |
+
+The standalone compiler gained 13 proofs without losing any. Two
+conversions use the range of a fresh typed operand, and three enum
+postconditions rely on branch tests against the same nominal input.
+Two product preconditions come from the exact call checked by the
+mandatory numerical verifier. The standalone inventory marks their
+IEEE formulas as omitted. The other six gains cover signed packet
+length arithmetic, ordered unsigned midpoints and zero-length
+arguments to functions whose postconditions bound the return value.
+
+The 14 additional standalone proofs cover five index bounds, five
+overflow checks, two assertions, one view and one invariant entry.
+The remaining 203 unknown results still need guards or strict refusal.
+This comparison measures proof coverage only. It does not establish
+matching diagnostics, independent replay or general feature parity.
+
+#### Earlier comparisons
 
 Each `examples/**/*.c100` entry was run individually with
 `prove FILE --json` and default import resolution. Imported definitions count
