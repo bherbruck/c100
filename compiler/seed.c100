@@ -273,7 +273,8 @@ void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 reques
     }
     if (code<0 && evaluating() && jobGet(TRACE_LIMIT)>0) { traceFinish(false,-code,begin,end); }
     if ((io_mode()==CHECK_JSON || namedEntry()) && code>0) {
-        checkJson(code,begin,end,id,limit,requested,note);
+        if (textEntry()) { ivTextFailure(code,begin,end,id,limit,requested); }
+        else { checkJson(code,begin,end,id,limit,requested,note); }
     } else {
         if (!editorProject() && (inventoryMode() || certificateCoverage())) {
             coverageFailure(code,begin,end,id,limit,requested,note);
@@ -22275,6 +22276,13 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Accurac
         }
     }
     irByte(93);
+    // A checked, refuted local theorem stops the mandatory pass before
+    // inventory creation. Count exactly that decision. Never treat an
+    // unknown, a rejected certificate or a timeout as a refutation.
+    if (code==701 && reg(THEOREM)!=0 && reg(PROOF_EXPR)==0 &&
+        (namedEntry() || (proofDiagnostic() && io_async(-2,0)<=53))) {
+        /* ,"partial":true,"refuted":1 */ irText3(7837292112998306092,8233903034768104738,3563626202069300069);
+    }
     accuracyFields(note);
     irByte(125); irByte(10);
     i32 sent=io_finish();
@@ -22398,10 +22406,15 @@ bool ivNamedReport() {
 }
 bool ivStrict() { return io_mode()==INV_STRICT || (io_mode()==PROVE_ENTRY && io_async(-2,2)%2==1); }
 bool ivExpired() { return io_mode()==INV_EXPIRED || (io_mode()==PROVE_ENTRY && io_async(-2,2)%4>=2); }
-// The high selector bit requests an installed standard-library root.
-// These are checked like entry reports, but must have std.* identity
-// instead of an executable entry point.
-bool libraryInventory() { return io_mode()==PROVE_ENTRY && io_async(-2,2)>=52; }
+// Every selector uses the two low bits for strict and expired.
+// JSON 0..3 and text D..G require a synchronous main. JSON 4..6 and
+// text H..J require installed std.* identity. Text L..N checks a file.
+bool textEntry() { return namedEntry() && io_async(-2,2)>=68; }
+bool libraryInventory() {
+    if (io_mode()!=PROVE_ENTRY) { return false; }
+    i32 option=io_async(-2,2);
+    return (option>=52 && option<=54) || (option>=72 && option<=74);
+}
 const i32 IV_MATCH= -70;
 const i32 IV_TAG_ARM= -71;
 const i32 IV_TAG_END= -72;
@@ -25219,6 +25232,16 @@ i32 ivSourceEnd(i32 t) {
     return t;
 }
 
+void ivVerdict(i32 status) {
+    if (status==IV_PROVED) { /* proved */ irText(3463335115120); }
+    else { if (status==IV_FAILED) { /* refuted */ irText(443306370249458); } else { /* unknown */ irText(487903953876853); } }
+}
+
+void ivEnforcement(i32 i,i32 status) {
+    if (status==IV_PROVED) { /* static */ irText(3430044695155); }
+    else { if (ivGoal(i,9)!=0) { /* blocked */ irText(443303916729954); } else { /* guarded */ irText(443302068910823); } }
+}
+
 void ivReportGoal(i32 i) {
     i32 site=ivGoal(i,0);
     i32 f=ivGoal(i,1);
@@ -25232,11 +25255,9 @@ void ivReportGoal(i32 i) {
     ivCoords(m,t,end);
     /* ,"kind":" */ irText(2482762293893058860); ivKind(op);
     /* ","status":" */ irText2(8353001996582164002,564514);
-    if (status==IV_PROVED) { /* proved */ irText(3463335115120); }
-    else { if (status==IV_FAILED) { /* refuted */ irText(443306370249458); } else { /* unknown */ irText(487903953876853); } }
+    ivVerdict(status);
     /* ","enforcement":" */ irText2(7198369822041216546,19396584715941605);
-    if (status==IV_PROVED) { /* static */ irText(3430044695155); }
-    else { if (ivGoal(i,9)!=0) { /* blocked */ irText(443303916729954); } else { /* guarded */ irText(443302068910823); } }
+    ivEnforcement(i,status);
     /* ","origin":" */ irText2(7985901726679471650,564514); ivModule(m);
     /* ","ordinal": */ irText2(7051976378247845410,954732); irNum(ivGoal(i,8));
     /* ,"expression": */ irText2(8351810709031047468,15642376169); ivSnippet(t,end);
@@ -25554,9 +25575,83 @@ void ivDiagnostics() {
     }
 }
 
+// Preserve ordinary printable path bytes. Quote control bytes so an
+// arbitrary user filename cannot forge another diagnostic or a frame.
+void ivTextLocation(i32 first,i32 last) {
+    i32 p=IV_PATH_LEFT;
+    while (iv(p)!=0) {
+        i32 c=iv(p);
+        if (c<32) { jsonChar(c); } else { irByte(c); }
+        p=p+1;
+    }
+    irByte(58); irNum(first); irByte(45); irNum(last); irByte(58); irByte(32);
+}
+
+void ivTextFailure(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
+    irByte(4);
+    i32 base=jsonPathBytes(begin,IV_PATH_LEFT);
+    ivTextLocation(begin-base,end-base);
+    irByte(69);
+    if (code<1000) { irByte(48); }
+    if (code<100) { irByte(48); }
+    if (code<10) { irByte(48); }
+    irNum(code); irByte(32);
+    if (id!=0) { capacityMessage(id,limit,requested,false); }
+    else { jsonMessage(code); }
+    irByte(10);
+    i32 sent=io_finish();
+}
+
+// After analysis, module tokens in VM_OP can hold the heads of
+// occurrence lists. Reassemble caller groups in discovery order without
+// changing lexical owners, proof IDs, formula tables or guard decisions.
+const i32 IV_TEXT_LINK=332000;
+void ivTextReport() {
+    irByte(4);
+    i32 m=reg(MODULE_HEAD);
+    while (m!=0) { set(VM_OP,m,0); m=io_get(LINK,m); }
+    i32 i=iv(IV_GOALS);
+    while (i>0) {
+        m=ivFn(ivGoal(i,1),1);
+        ivSet(IV_TEXT_LINK+i,io_get(VM_OP,m));
+        set(VM_OP,m,i);
+        i=i-1;
+    }
+    i32 table=jsonTable();
+    i32 row=0;
+    while (row<=iv(table)) {
+        m=1;
+        if (row!=0) { m=iv(table+4096+row); }
+        i=io_get(VM_OP,m);
+        while (i>0) {
+            auto issue=ivIssue(i);
+            ivPathBytes(issue.m,IV_PATH_LEFT);
+            i32 offset=io_get(VALUE,issue.m);
+            ivTextLocation(start(issue.first)-offset,finish(issue.last)-offset);
+            ivKind(issue.op); irByte(32);
+            i32 status=ivGoal(i,4);
+            ivVerdict(status); irByte(32); irByte(40);
+            ivEnforcement(i,status); irByte(41); irByte(10);
+            i=iv(IV_TEXT_LINK+i);
+        }
+        row=row+1;
+    }
+    if (iv(IV_ASYNC)!=0) {
+        /* Scheduler progress unknown ( */ irText4(8271902701789000147,8351810706596476960,2368294715309931168,40); irNum(iv(IV_ASYNC));
+        /*  async functions,  */ irText2(8488303566572548256,2331122392102679022); irNum(iv(IV_POINTS));
+        /*  suspension points) */ irText3(7631273904383556000,8352412931879090031,41); irByte(10);
+    }
+    irNum(iv(64+IV_PROVED)); /*  proved,  */ irText(2331056114058967072);
+    irNum(iv(64+IV_UNSUPPORTED)+iv(64+IV_OPEN)+iv(64+IV_TIMEOUT)); /*  unknown,  */ irText2(3232985843765066400,32);
+    irNum(iv(64+IV_FAILED)); /*  refuted */ irText(56743215391930656);
+    if (ivExpired()) { /*  (timeout) */ irText2(8425037735927813152,41); }
+    irByte(10);
+}
+
 void ivReport() {
     i32 i=1;
     while (i<=iv(IV_FNS)) { ivAnalyze(i); i=i+1; }
+    if (textEntry()) { ivTextReport(); return; }
     /* {"schema":1,"revision": */ irChars(123034115); irChars(99104101); irChars(109097034); irChars(58049044); irChars(34114101); irChars(118105115); irChars(105111110); irChars(34058000); graphRevision(); /* ,"ok": */ irChars(44034111); irChars(107034058); ivBool(iv(IV_BLOCK)==0);
     /* ,"diagnostics":[ */ irText2(8349598109620834604,402224466949364); ivDiagnostics();
     /* ],"obligations":[ */ irText2(7048035999156835933,51484731792684276);
@@ -27435,8 +27530,10 @@ bool docRequest() {
     if (io_read(-2)>4194304 || n<2 || io_async(-2,1)!=0 ||
         (io_async(-2,0)!=48 && io_async(-2,0)!=49)) { return false; }
     if (io_mode()==PROVE_ENTRY) {
-        return n>=4 && io_async(-2,2)>=48 && io_async(-2,2)<=54 &&
-               io_async(-2,3)==0 && (n==4 || jsonArgs());
+        if (n<4 || io_async(-2,3)!=0) { return false; }
+        i32 option=io_async(-2,2);
+        if (option>=48 && option<=54) { return n==4 || jsonArgs(); }
+        return option>=68 && option<=78 && option!=75 && n>4 && jsonArgs();
     }
     if (n>264) { return false; }
     if (catalogueMode()) { return true; }
@@ -27477,7 +27574,11 @@ void proofFrame() {
 i32 proofPublish(i32 end,bool invalid) {
     i32 i=0;
     while (i<end && io_read(i)!=0) { i=i+1; }
-    if (i==0 || io_read(i-1)!=10 || io_read(0)!=123) { return 2; }
+    bool text=io_async(-2,0)==84;
+    i32 skip=0;
+    if (text) { skip=1; }
+    if (i<=skip || io_read(i-1)!=10 || (text && io_read(0)!=4) ||
+        (!text && io_read(0)!=123)) { return 2; }
     i32 status=1;
     if (invalid) {
         // A second-pass diagnostic after a complete first pass means
@@ -27487,7 +27588,8 @@ i32 proofPublish(i32 end,bool invalid) {
         if (i+2>=end || io_read(i+1)<1 || io_read(i+1)>2) { return 2; }
         status=io_read(i+1)-1;
     }
-    if (!docCopy(0,i) || io_finish()!=0) { return 2; }
+    if (!docCopy(skip,i) || io_finish()!=0) { return 2; }
+    if (text && invalid) { return 3; }
     return status;
 }
 
@@ -50759,7 +50861,7 @@ void compile() {
     provePolls();
     proveTermination();
     if (inventoryMode()) {
-        if (io_mode()==PROVE_ENTRY && !libraryInventory()) {
+        if (io_mode()==PROVE_ENTRY && !libraryInventory() && io_async(-2,2)<76) {
             if (reg(ENTRY)==0) { fail(301,0,0); }
             if (asyncDecl(reg(ENTRY))) { fail(400,0,0); }
         }
@@ -50807,7 +50909,8 @@ i32 main() {
     if (io_mode()==CLI_BINDINGS && (io_async(-2,-2)!=2 || (io_async(-2,0)!=48 && io_async(-2,0)!=49))) { return 2; }
     // Only the archive writer and project joins may consume a wide binary stream.
     if (reportGraph() || io_mode()==PROVE_ENTRY) {
-        if (io_async(-2,-2)==2 && io_async(-2,0)==74) { return docJoin(); }
+        if (io_async(-2,-2)==2 && (io_async(-2,0)==74 ||
+            (io_mode()==PROVE_ENTRY && io_async(-2,0)==84))) { return docJoin(); }
         if (!docRequest()) { return 2; }
     }
     if (io_mode() == 66) { return 2; }

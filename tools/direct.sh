@@ -45,9 +45,9 @@ help_text() {
         'c100 schedule FILE [--root DIR] [--locked PIN] NAME [--seed N] [--steps N] [--runs N] [--input-hex HEX] [--shrink] [--save FILE]' \
         'c100 schedule FILE [--root DIR] [--locked PIN] NAME --replay FILE' \
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...] [--fuel N]' \
-        'c100 prove --project DIR --entry [--locked PINS] [--strict] [--timeout 0] --json' \
+        'c100 prove --project DIR --entry [--locked PINS] [--strict] [--timeout 0] [--json]' \
         'c100 prove --project DIR --certificate-coverage --json [--locked PINS]' \
-        'c100 prove FILE --json [--strict | --timeout 0] [--root DIR] [--locked PIN]' \
+        'c100 prove FILE [--json] [--strict | --timeout 0] [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certificate-coverage --json [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certify NAME -o CERT [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME[@RULE] CERT [--root DIR] [--locked PIN] [--json]' \
@@ -402,7 +402,9 @@ case $actions in
         total=0
         while IFS= read -r name; do
             if [ "$project" = 157 ] && { [ ! -f "$base/$name" ] || [ -L "$base/$name" ]; }; then
-                printf '%s\n' '{"schema":1,"revision":null,"ok":false,"diagnostics":[]}'
+                if [ "$proof_options" -lt 4 ]; then
+                    printf '%s\n' '{"schema":1,"revision":null,"ok":false,"diagnostics":[]}'
+                fi
                 fail 'missing or unsafe application entry'
             fi
             [ -f "$base/$name" ] && [ ! -L "$base/$name" ] || fail 'expected a regular entry'
@@ -781,8 +783,35 @@ joined_proof() {
     (entry_proof_pass && entry_proof_pass && printf '\002') | "$bin/c100-ir" --prove-entry J ||
         { [ "$?" = 1 ] && exit 1; fail 'incomplete entry proof'; }
 }
+# Status 3 is a checked first-pass diagnostic. Never expose a partial
+# first report when a second pass fails. The join enforces both rules.
+text_proof() {
+    status=0
+    summary=$( (entry_proof_pass && entry_proof_pass && printf '\002') | "$bin/c100-ir" --prove-entry T) || status=$?
+    case $status in
+        0|1) printf '%s\n' "$summary"; exit "$status" ;;
+        3) printf '%s\n' "$summary" >&2; exit 1 ;;
+        *) fail 'incomplete text proof' ;;
+    esac
+}
 case $actions in
-    157) joined_proof; exit 0 ;;
+    157)
+        case $proof_options in
+            0|1|2|3) joined_proof; exit 0 ;;
+            4) proof_options=D ;;
+            5) proof_options=E ;;
+            6) proof_options=F ;;
+            7) proof_options=G ;;
+            *) fail 'invalid proof options' ;;
+        esac
+        text_proof ;;
+    231|232|233)
+        if [ "$source" -ef "$bin/../std/${source##*/}" ]; then
+            case $actions in 231) proof_options=H ;; 232) proof_options=I ;; 233) proof_options=J ;; esac
+        else
+            case $actions in 231) proof_options=L ;; 232) proof_options=M ;; 233) proof_options=N ;; esac
+        fi
+        text_proof ;;
     158)
         (graph_pass --scan-graph && graph_pass --scan-graph repeat && printf '\002') | "$bin/c100-ir" --scan-graph J ||
             { [ "$?" = 1 ] && exit 1; fail 'incomplete certificate scan or tool failure'; }
