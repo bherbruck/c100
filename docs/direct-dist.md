@@ -1027,8 +1027,9 @@ Quit or end of input drops any pending run. In a project only root
 functions can start a run, but imported tasks can participate.
 
 The installed task commands work in interpreted file and project
-sessions, including [manual named servers](#resume-a-task-from-another-client).
-Native live, watchers and edit benchmarks still reject async declarations.
+sessions, including [manual](#resume-a-task-from-another-client) and
+[watched](#save-an-edit-while-a-task-runs) named servers.
+Native live and edit benchmarks still reject async declarations.
 Live sessions also exclude async callback signatures.
 
 ### Capture values in a live session
@@ -1838,6 +1839,9 @@ It rejects symlinks and nonregular files at the watched names.
 
 Place both options before an optional `--call NAME [ARG ...]` or
 `--step NAME`. Without an action the watcher only checks the graph.
+Foreground watchers check async declarations. The `--call` and `--step`
+actions require synchronous functions. To poll tasks across edits, use
+a [watched named server](#save-an-edit-while-a-task-runs).
 File and project watches share the action, rollback and polling rules
 [below](#watch-a-project-in-the-interpreter). Each detected edit resolves
 the graph again and verifies the current lock. For a single module the
@@ -1924,8 +1928,9 @@ reloads with the same base can succeed. Clients can use the live
 `call`, `step` and `handle` commands. State and handles belong to the
 server. The source path and any `--require-cert FUNCTION CERT` pair
 are fixed at launch. Put that pair after `--watch` when using both.
-The live single-module restrictions apply. Use a manual server for
-[async tasks](#resume-a-task-from-another-client).
+The live single-module restrictions apply. Async tasks can run with
+[manual reload](#resume-a-task-from-another-client) or with
+[automatic updates](#save-an-edit-while-a-task-runs).
 
 With automatic reload, `update` returns the last attempted publication,
 including errors. `status` reports the active revision. The server
@@ -1995,6 +2000,48 @@ worker closes its copies of the public sockets and uses
 worker on completion and checks for unexpected worker exit even when
 no clients are connected. No task survives a server restart.
 
+### Save an edit while a task runs
+
+Start a watched interpreter.
+
+```sh
+bin/c100 serve examples/async.c100 --session jobs --watch
+```
+
+In another terminal, start the task and suspend it after one poll.
+
+```sh
+bin/c100 client jobs start answer
+bin/c100 client jobs poll
+bin/c100 client jobs status
+```
+
+Save a change to the body of `answer`. Query `bin/c100 client jobs update`
+until it reports `"state":"queued"`. Then run `bin/c100 client jobs drain`.
+The old task still returns 42 at tick 3. A subsequent `update` reports
+the new attempt. Finish with `bin/c100 client jobs stop`.
+
+When the checked graph contains async declarations, `status` and `update`
+include a `watch` object. Its `attempt` starts at 1, counts checks including
+failures and saturates at 2,147,483,647. A revision advances only on
+publication. The state has three possible values.
+
+| State | Meaning |
+| --- | --- |
+| `active` | The latest attempt published. |
+| `queued` | A task pins the active generation. A detected edit awaits its release. |
+| `rejected` | `update` reports the failed attempt. `status` describes the retained image. |
+
+While a task is pending, the server records a change without compiling
+or publishing it. Further saves coalesce. A successful completion,
+trap or loss of the worker releases the pin. Before the next publication
+the server reads the latest files and checks any required certificate
+or project lock. A rejection preserves the prior revision, handles and
+step state. Fix the input to trigger a retry. Stopping the server drops
+the pending task and queued save. The installed server also accepts an
+explicit `reload REVISION` while idle. A matching reload request while
+pinned returns `busy`.
+
 ### Share a project entry
 
 Start a foreground server for a directory containing `main.c100` and
@@ -2036,7 +2083,7 @@ revision, code and step state intact. A watched server monitors the
 including missing imports and the lock. For a dependency edit in a
 locked project, review the new entry lock and replace `main.c100.lock`
 inside the original lock directory. The watcher retries automatically.
-A manual interpreted project server can [start a task](#resume-a-task-from-another-client)
+An interpreted project server can [start a task](#resume-a-task-from-another-client)
 declared in the root module. The synchronous `main` requirement still
 applies. Project servers exclude certificate requirements and background
 proof jobs.

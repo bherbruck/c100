@@ -10354,12 +10354,52 @@ i32 liveIndex() {
     return 0;
 }
 
-// Manual interpreted sessions pin one root. A named server remains
-// the only public session endpoint even while the worker is suspended.
-bool liveInteractive() {
-    if (liveNative()) { return false; }
+// A named server owns the task channel in both manual and watched
+// modes. Foreground watches accept async declarations but never
+// start a task through a synchronous call or step action.
+bool namedLive() {
     i32 role=io_lock(23,0,0);
-    return role==1 || (role==0 && (!liveProject() || io_lock(39,-1,0)<0));
+    return role==1 || role==3;
+}
+
+bool liveInteractive() {
+    return !liveNative() && (io_lock(23,0,0)==0 || namedLive());
+}
+
+// Only a checked image declaring a task can pin a watched generation.
+// A task-free watcher retains its original reporting protocol.
+const i32 LIVE_TASKS=1031;
+const i32 WATCH_DIRTY=24;
+const i32 WATCH_ATTEMPT=25;
+const i32 WATCH_FAILED=26;
+bool taskWatch() {
+    return io_lock(23,0,0)==3 && io_get(VM_FRAME,LIVE_TASKS)!=0;
+}
+
+void watchFields() {
+    if (!taskWatch()) { return; }
+    /* ,"watch":{"attempt": */ irText3(4198941582411288876,8422214191969489275,7458); irNum(liveRead(WATCH_ATTEMPT));
+    /* ,"state":" */ irText2(4198928967326814508,34);
+    if (liveRead(WATCH_DIRTY)!=0) { /* queued */ irText(3463332854513); }
+    else {
+        if (liveRead(WATCH_FAILED)!=0) { /* rejected */ irText(56743210558075634); }
+        else { /* active */ irText(3502231073249); }
+    }
+    /* "} */ irText(16034);
+}
+
+// Count attempts (including failures) separately from publications.
+// The stored report never contains progress from a pinned scheduler.
+void watchReport(i32 before,i32 rev,i32 op) {
+    liveSend(WATCH_DIRTY,0);
+    if (rev!=0 && taskWatch()) {
+        i32 attempt=liveRead(WATCH_ATTEMPT);
+        if (attempt<2147483647) { liveSend(WATCH_ATTEMPT,attempt+1); }
+        if (rev==before) { liveSend(WATCH_FAILED,1); }
+        else { liveSend(WATCH_FAILED,0); }
+        watchFields();
+    }
+    i32 saved=io_lock(29,op,0);
 }
 
 // Only an executing child borrows the checker's dead workspace for
@@ -10430,7 +10470,7 @@ void liveRestoreState() {
 // Synchronous calls always run in separate copies of the VM.
 void liveWait(bool initial) {
     if (jobGet(LIVE_DRAIN)!=0) { return; }
-    if (io_lock(23,0,0)==1) {
+    if (namedLive()) {
         i32 resume=io_lock(12,3,0);
         if (resume==10) { jobSet(LIVE_DRAIN,1); }
         else { if (resume!=9) { liveEnd(99); } }
@@ -10561,9 +10601,10 @@ void liveError(i32 rev,i32 code) {
     if (code == 12) { /* ,"error":"no async run" */ irText3(4198985974691746092,7196162445736146722,9359423776); }
     if (code == 13) { /* ,"error":"invalid input script" */ irText4(4198985974691746092,2362603536578753698,8270804671958628201,73218153); }
     if (code == 8) { /* ,"error":"source unavailable" */ irText4(4198985974691746092,8449200536107612578,7837819601285918958,4453); }
-    if (io_lock(23,0,0)==1 && liveRead(14)==3) {
+    if (namedLive() && liveRead(14)==3) {
         liveMetrics();
         liveProgress(true);
+        watchFields();
         return;
     }
     /* ,"diagnostics":[] */ irText2(8349598109620834604,52756570135131380);
@@ -10612,7 +10653,7 @@ bool liveIdentical() {
 void liveStatus(i32 rev) {
     liveHeader(rev,true);
     liveMetrics();
-    if (io_lock(23,0,0)==1 && liveRead(14)==3) { liveProgress(true); }
+    if (namedLive() && liveRead(14)==3) { liveProgress(true); watchFields(); }
 }
 
 void liveMetrics() {
@@ -11255,7 +11296,7 @@ i32 liveExecute(i32 index,i32 cmd) {
     liveSend(4,io_get(VM_FRAME,LIVE_NAMES+index-1));
     liveSend(5,cmd);
     i32 launch=0;
-    if (cmd==8 && io_lock(23,0,0)==1) { launch=2; }
+    if (cmd==8 && namedLive()) { launch=2; }
     i32 status = io_lock(12,launch,0);
     if (status == 0) {
         if (jobGet(LIVE_RUNNING)!=0) {
@@ -11343,7 +11384,9 @@ bool sessionPinned(i32 rev,i32 cmd) {
     // A killed worker can never publish a stale scalar or trap packet.
     if (io_lock(12,4,0)!=3) {
         liveSend(14,0);
-        if (cmd==9 || cmd==10) { liveError(rev,7); liveProgress(false); return true; }
+        // Do not start another root ahead of a queued replacement
+        // if this very command discovered that the worker was lost.
+        if (cmd>=8) { liveError(rev,7); liveProgress(false); return true; }
         return false;
     }
     if (cmd==8) { liveError(rev,11); return true; }
@@ -11610,19 +11653,28 @@ i32 liveSession() {
     }
     if (role==3 && !liveProject()) { bool initial=watchChanged(); }
     i32 rev = liveReload(0);
-    if (role==3) { i32 saved=io_lock(29,1,0); }
+    if (role==3) { watchReport(0,rev,1); }
     liveFlush();
     if (rev == 0) { return 1; }
     while (true) {
         i32 cmd = 0;
         if (role==1 || role==3) {
-            if (role==3 && rev<2147483647 && watchChanged()) {
-                rev=sessionReload(rev);
-                i32 saved=io_lock(29,2,0);
+            if (role==3 && rev<2147483647) {
+                // Metadata changes are hints. Keep the dirty bit even
+                // when a later probe matches, but read the graph, pin
+                // and proof only once the last frame has been dropped.
+                if ((liveRead(14)!=3 || liveRead(WATCH_DIRTY)==0) && watchChanged()) {
+                    liveSend(WATCH_DIRTY,1);
+                }
+                if (liveRead(WATCH_DIRTY)!=0 && liveRead(14)!=3) {
+                    i32 previous=rev;
+                    rev=sessionReload(rev);
+                    watchReport(previous,rev,2);
+                }
             }
             cmd=sessionRequest();
             if (cmd==6 || cmd== -1) {
-                if (role==1 && liveRead(14)==3) {
+                if (liveRead(14)==3) {
                     if (cmd==6) { liveStatus(rev); }
                     i32 reaped=io_lock(12,6,0);
                 } else { if (cmd==6) { liveHeader(rev,true); } }
@@ -11630,16 +11682,25 @@ i32 liveSession() {
                 sessionFlush();
                 return 0;
             }
-            if (role==1 && sessionPinned(rev,cmd)) { sessionFlush(); continue; }
+            if (sessionPinned(rev,cmd)) { sessionFlush(); continue; }
             if (cmd== -2) { continue; }
         } else {
             cmd=liveLine();
             if (cmd==6) { return 0; }
         }
         if (cmd == 0) { liveError(rev,6); }
-        if (cmd == 4) { liveStatus(rev); }
+        if (cmd == 4) {
+            liveStatus(rev);
+            if (role==3 && liveRead(14)!=3) { watchFields(); }
+        }
         if (cmd == 7) {
-            if (role==3) { i32 loaded=io_lock(29,0,0); }
+            if (role==3) {
+                // A queued edit has no candidate yet. Report the
+                // pinned root, even after a previously rejected save.
+                if (liveRead(14)==3 && (liveRead(WATCH_DIRTY)!=0 || liveRead(WATCH_FAILED)==0)) {
+                    liveStatus(rev);
+                } else { i32 loaded=io_lock(29,0,0); }
+            }
             else { liveError(rev,6); }
         }
         if (cmd == 5) {
@@ -11647,10 +11708,11 @@ i32 liveSession() {
             if (liveNumber(startArg) != rev || rev >= 2147483647 ||
                 liveAfter(startArg) != io_async(-2,-2)) { liveError(rev,1); }
             else {
-                if (role==1 && liveRead(14)==3) { liveError(rev,11); }
+                if (liveRead(14)==3) { liveError(rev,11); }
                 else {
+                    i32 previous=rev;
                     rev=sessionReload(rev);
-                    if (role==3) { i32 saved=io_lock(29,1,0); }
+                    if (role==3) { watchReport(previous,rev,1); }
                 }
             }
         }
@@ -24043,7 +24105,10 @@ void function(i32 pass) {
     expect(ID);
     // Host declarations are checked, including their inert stub bodies.
     // Only their prototypes are forwarded to the native compiler.
-    if (liveMode() && polling && !liveInteractive()) { reject(700,s); }
+    if (liveMode() && polling) {
+        if (!liveInteractive()) { reject(700,s); }
+        set(VM_FRAME,LIVE_TASKS,1);
+    }
     if (pass == 1 && external(s) == 1) {
         i32 saved = reg(SCOPE);
         expect(40);

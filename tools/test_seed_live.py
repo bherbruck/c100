@@ -1129,10 +1129,6 @@ i32 bad(i32 n){return n/0;}
 """ + (examples / "cancel.c100").read_text().split(";", 1)[1]
         src.write_text(data)
         args = [src, "--session", name]
-        # Automatic publication must remain outside this profile.
-        watched = subprocess.run([cli, "serve", *args, "--watch"], env=offline,
-                                 capture_output=True, timeout=5)
-        assert watched.returncode == 1 and json.loads(watched.stdout)["diagnostics"][0]["code"] == "E0700"
         with serve(*args) as proc:
             initial = fds(proc)
             assert not children(proc)
@@ -1206,6 +1202,78 @@ i32 bad(i32 n){return n/0;}
             stopped, = children(proc)
         assert not Path(f"/proc/{stopped}").exists()
 
+        def update(state, attempt, revision):
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline:
+                item = request("update")
+                if item.get("watch") == {"attempt": attempt, "state": state}:
+                    assert item["revision"] == revision and item["ok"] == (state != "rejected"), item
+                    if state == "queued":
+                        assert item["pending"] and item["generation"] == revision
+                    return item
+                time.sleep(.02)
+            raise AssertionError((state, attempt, revision, item))
+
+        def save(path, value):
+            candidate = path.with_suffix(".new")
+            candidate.write_text(value)
+            candidate.replace(path)
+
+        save(src, data)
+        with serve(*args, "--watch") as proc:
+            assert update("active", 1, 1) == request("status")
+            handle = request("handle", "answer")["handle"]
+            assert request("start", handle)["pending"]
+            assert request("poll")["task"] == 1
+            # Observe a broken edit without attempting to compile it. A
+            # second save before the drain supersedes the first one.
+            save(src, data.replace("a + b", "false"))
+            assert update("queued", 1, 1)["task"] == 1
+            save(src, edited)
+            assert request("reload", "1")["error"] == "busy"
+            assert request("start", "race")["error"] == "busy"
+            assert request("step", "tick")["value"] == 1
+            assert request("status")["watch"] == {"attempt": 1, "state": "queued"}
+            assert request("drain")["value"] == 42
+            update("active", 2, 2)
+            assert request("start", handle)["generation"] == 2
+            save(src, data.replace("a + b", "false"))
+            update("queued", 2, 2)
+            abandon(b"drain\0")
+            assert update("rejected", 3, 2)["diagnostics"][0]["code"] == "E0400"
+            active = request("status")
+            assert active["ok"] and active["watch"]["state"] == "rejected"
+            assert request("start", handle)["generation"] == 2
+            save(src, edited.replace("i32 tick", "async i32 tick"))
+            update("queued", 3, 2)
+            assert request("drain")["value"] == 43
+            assert update("rejected", 4, 2)["error"] == "incompatible interface"
+            assert request("step", "tick")["value"] == 2
+            assert request("start", "race", "--input-hex", "ff")["pending"]
+            save(src, trap)
+            update("queued", 4, 2)
+            assert request("drain")["value"] == 255
+            update("active", 5, 3)
+            assert request("start", handle)["pending"]
+            assert request("poll")["pending"]
+            save(src, data)
+            update("queued", 5, 3)
+            fault = request("drain")
+            assert fault["trap"] == "T0002" and not fault["pending"] and fault["generation"] == 3
+            update("active", 6, 4)
+            assert request("start", handle)["pending"]
+            save(src, edited)
+            update("queued", 6, 4)
+            worker, = children(proc)
+            os.kill(worker, signal.SIGKILL)
+            update("active", 7, 5)
+            assert request("step", "tick")["value"] == 3
+            assert request("start", handle)["pending"]
+            save(src, data)
+            update("queued", 7, 5)
+            stopped, = children(proc)
+        assert not Path(f"/proc/{stopped}").exists()
+
         # Only a project root can start a task. A changed dependency must
         # satisfy the original pin before the checked image can be replaced.
         src.write_text("module app;import lib;async i32 root(){return await lib.run();}"
@@ -1226,10 +1294,41 @@ i32 bad(i32 n){return n/0;}
             assert request("start", "root")["generation"] == 1
             assert request("drain")["value"] == 42
 
+        save(lib, lib.read_text().replace("43", "42"))
+        with serve("--project", root, "--session", name, "--locked", pins, "--watch"):
+            assert request("start", "root")["pending"]
+            assert request("poll")["pending"]
+            save(lib, lib.read_text().replace("42", "43"))
+            update("queued", 1, 1)
+            assert request("drain")["value"] == 42
+            assert update("rejected", 2, 1)["diagnostics"][0]["code"] == "E0304"
+            assert request("start", "root")["pending"]
+            fresh = root / "renewed"
+            subprocess.run([cli, "lock", "--project", root, "--entry", "-o", fresh],
+                           check=True, timeout=8)
+            (fresh / "main.c100.lock").replace(pins / "main.c100.lock")
+            update("queued", 2, 1)
+            assert request("drain")["value"] == 42
+            update("active", 3, 2)
+            assert request("start", "root")["generation"] == 2
+            assert request("drain")["value"] == 43
+
         src.write_text((examples / "midpoint.c100").read_text() +
                        "async u32 guarded(){await yield_now();return midpoint(40,44);}")
         proof = root / "proof"
         subprocess.run([cli, "prove", src, "--certify", "midpoint", "-o", proof], check=True, timeout=8)
+        good = proof.read_bytes()
+        with serve(*args, "--watch", "--require-cert", "midpoint", proof):
+            assert request("start", "guarded")["pending"]
+            proof.write_bytes(good[:-1])
+            update("queued", 1, 1)
+            assert request("drain")["value"] == 42
+            update("rejected", 2, 1)
+            assert request("start", "guarded")["generation"] == 1
+            proof.write_bytes(good)
+            update("queued", 2, 1)
+            assert request("drain")["value"] == 42
+            update("active", 3, 2)
         with serve(*args, "--require-cert", "midpoint", proof):
             assert request("start", "guarded")["pending"]
             proof.write_bytes(proof.read_bytes()[:-1])

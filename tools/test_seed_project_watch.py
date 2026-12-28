@@ -393,6 +393,28 @@ def compiler_edits(cli, work):
         quiet()
 
 
+def async_declarations(tool, root):
+    """Foreground watches check async bodies but run only synchronous actions."""
+    root.mkdir()
+    src = root / "main.c100"
+    code = ("module background;async i32 work(){await yield_now();return 7;}"
+            "i32 main(){return 42;}")
+    put(src, code)
+    with watch(tool, src, "--call", "work", file=True) as (event, quiet):
+        event(1)
+        event(1, False, error="async function requires start")
+        quiet()
+    with watch(tool, root, "--call", "main") as (event, quiet):
+        event(1)
+        event(1, value=42)
+        put(src, code.replace("return 7", "return false"))
+        assert event(1, False)["diagnostics"][0]["code"] == "E0400"
+        put(src, code.replace("return 42", "return 43"))
+        event(2)
+        event(2, value=43)
+        quiet()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--zero", required=True, type=Path)
@@ -405,6 +427,8 @@ def main():
         log = work / "file.trace" if args.trace else None
         assert file_edits(cli, work / "file", log) == file_edits(args.zero.resolve(), work / "reference")
         file_guards(cli, work)
+        async_declarations(cli, work / "async")
+        async_declarations(args.zero.resolve(), work / "async zero")
         indexed_edits(cli, work)
         mixed_edits(cli, work)
         large_live_table(cli, work)
