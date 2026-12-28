@@ -184,7 +184,8 @@ static void effects(FILE *out, unsigned mask) { effect_names_list(out,mask,true)
 static void clauses(FILE *out, Node *fn, NodeKind which) {
     bool first = true;
     fputc('[',out);
-    for (Node *q = fn->clauses; q; q=q->next) if (q->kind == which) {
+    for (Node *q = fn->clauses; q; q=q->next)
+        if (q->kind == which || (which==N_ENSURES && q->kind==N_ACCURACY)) {
         if (!first) fputc(',',out);
         Span expression = q->span;
         expression.start += q->clause_offset;

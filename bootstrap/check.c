@@ -1,5 +1,6 @@
 #include "sema.h"
 #include "decimal.h"
+#include "numerical.h"
 #include "semantic_cache.h"
 #include <errno.h>
 #include <setjmp.h>
@@ -1146,6 +1147,7 @@ static uint64_t constant(Checker *c, Node *n) {
 }
 
 static void clause(Checker *c, Node *n) {
+    if (n->kind==N_ENSURES && numerical_clause(c->ctx,c->fn,n,BOOL,U64)) return;
     c->clause = n->kind;
     if (n->kind == N_DECREASES) {
         Type *t = expr(c,n->left,NULL);

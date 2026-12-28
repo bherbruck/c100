@@ -75,10 +75,10 @@ typedef struct Site {
  * and facts. Sources and types belong to the enclosing checked program. */
 enum { SNAPSHOT_BYTES=32*1024*1024, FORMULA_NODES=65536, LABEL_BYTES=4*1024*1024 };
 typedef enum {
-    FORM_PREDICATE, FORM_UNSUPPORTED, FORM_REFUTED, FORM_INFEASIBLE, FORM_SUMMARY
+    FORM_PREDICATE, FORM_UNSUPPORTED, FORM_REFUTED, FORM_INFEASIBLE, FORM_SUMMARY, FORM_PRODUCT
 } FormKind;
 static const char *const form_names[]={
-    "predicate", "unsupported", "entry-refuted", "entry-infeasible", "termination-summary"
+    "predicate", "unsupported", "entry-refuted", "entry-infeasible", "termination-summary", "ieee-product-v1"
 };
 typedef struct Origin {
     const void *object;
@@ -328,6 +328,7 @@ static void candidates(Proof *p, Definition *def, Node *nodes) {
         case N_PROVE: SITE("prove"); break;
         case N_CHECK: SITE("check"); break;
         case N_ENSURES: SITE("ensures"); break;
+        case N_ACCURACY: SITE("accuracy"); break;
         case N_DECREASES: SITE("decreases"); break;
         case N_INVARIANT: SITE("invariant entry"); SITE("invariant preservation"); break;
         default: break;
@@ -1177,8 +1178,17 @@ static void postconditions(Proof *p, State s, Term *result, Node *exit) {
     }
     s.vars = p->entry;
     bind(p,&s,NULL,result);
-    for (Node *q=p->fn->clauses; q; q=q->next)
-        if (q->kind == N_ENSURES) assertion(p,&s,q,"ensures");
+    for (Node *q=p->fn->clauses; q; q=q->next) {
+        /* Only the validated product schema sets this marker. Its proof
+         * covers both finite(result) and the exact rational bound. */
+        if (q->kind==N_ACCURACY)
+            record(p,s,q,"accuracy",q->value==1 ? PROVED : UNKNOWN,true,FORM_PRODUCT,NULL);
+        else if (q->kind==N_ENSURES) {
+            if (q->next && q->next->kind==N_ACCURACY && q->next->value==1)
+                record(p,s,q,"ensures",PROVED,false,FORM_PRODUCT,NULL);
+            else assertion(p,&s,q,"ensures");
+        }
+    }
     p->exit=NULL;
 }
 

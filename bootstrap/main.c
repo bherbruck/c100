@@ -1,6 +1,7 @@
 #define _XOPEN_SOURCE 700
 #include "tool.h"
 #include "interop.h"
+#include "numerical.h"
 #include "watch.h"
 #include "session.h"
 #include "proof.h"
@@ -188,7 +189,9 @@ static bool elaborate(Context *c, Options *o) {
     struct stat disk;
     imports(c, root, project_root(c,o), 0, o->overlay && !stat(o->file,&disk) ? &disk : NULL,o);
     if (c->failed || c->errors || (o->locked && !check_lock(c,o->locked,o->target))) return false;
-    if (!check_program(c,root,o->executable)) return false;
+    /* Proof-only clauses have no executable fallback. Check them even for
+     * interface queries, cached builds and candidate live generations. */
+    if (!check_program(c,root,o->executable) || !numerical_check(c,o->timeout)) return false;
     if (c->uses_float && (o->core || o->host)) {
         diagnose(c,(Span){root->source,0,0},"E0200","Floating operations require a hosted target without a custom host");
         return false;
