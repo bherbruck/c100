@@ -200,6 +200,88 @@ def compiler_edit(args, folder):
                 proc.kill()
 
 
+def project_session(exe, stream, folder, trace):
+    project = folder / "project"
+    project.mkdir()
+    entry = folder / "unsaved.c100"
+    entry.write_text("This disk content must never be opened.")
+    (project / "pkg").mkdir()
+    (project / "pkg/util.c100").write_text(
+        "module pkg.util; import values; pub i32 value(){return values.answer();}")
+    values = project / "values.c100"
+    clean = "module values; pub i32 answer(){return 42;}"
+    values.write_text(clean)
+    (folder / "outside.c100").write_text("module outside;")
+    (project / "escape.c100").symlink_to(folder / "outside.c100")
+    cmd = [exe, "--stdio", stream, project, ROOT]
+    if trace:
+        log = folder / "project.log"
+        cmd = [shutil.which("strace"), "-qq", "-f", "-s", "256", "-o", log, "-e",
+               "trace=execve,execveat,open,openat,openat2", *cmd]
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          env={"PATH": ""}, cwd=folder) as proc:
+        try:
+            c = Client(proc)
+            caps = c.request("initialize", rootUri=folder.as_uri())["capabilities"]
+            assert caps["diagnosticProvider"]["interFileDependencies"]
+            c.notify("initialized")
+            # Renaming a root must not redirect imports to a replacement tree.
+            moved = folder / "moved"
+            project.rename(moved)
+            project.mkdir()
+            values = moved / "values.c100"
+            uri = entry.as_uri()
+            doc = {"uri": uri}
+            source = ("module app; import std.math;\r\n/*🍎*/ import pkg . util;"
+                      "\r\ni32 main(){return util.value();}")
+            c.open(uri, source)
+            assert not c.stats["diagnostic_reused"]
+
+            def pull():
+                result = c.request("textDocument/diagnostic", textDocument=doc)
+                assert result["kind"] == "full"
+                return result["items"]
+
+            values.write_text(clean.replace("42", "missing"))
+            first, = pull()
+            assert first["code"] == "E0301" and first["message"].startswith("Imported module")
+            assert first["range"] == span(source, "import pkg . util;")
+            c.change(uri, 2, source)
+            assert c.diagnostics(uri, 2) == [first] and not c.stats["diagnostic_reused"]
+            values.write_text(clean)
+            assert not pull()
+            # Restore the original entry after changing a dependency. A clean
+            # undo baseline alone is insufficient evidence of a clean project.
+            renamed = source.replace("value()", "unknown()")
+            c.change(uri, 3, renamed)
+            broken, = c.diagnostics(uri, 3)
+            assert broken["code"] == "E0301" and not broken["message"].startswith("Imported")
+            values.write_text("module values; i32 invalid(")
+            c.change(uri, 4, source)
+            syntax, = c.diagnostics(uri, 4)
+            assert syntax["message"].startswith("Imported") and syntax["range"] == first["range"]
+            values.write_text(clean)
+            c.change(uri, 5, source)
+            assert not c.diagnostics(uri, 5) and not c.stats["diagnostic_reused"]
+            # Ignore the client rootUri. Only the explicitly pinned project is visible.
+            for version, module in enumerate(("outside", "escape"), 6):
+                c.change(uri, version, f"module app; import {module};")
+                denied, = c.diagnostics(uri, version)
+                assert denied["code"] == "E0301", denied
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    if trace:
+        actions = log.read_text()
+        assert "unsaved.c100" not in actions and actions.count("execve(") == 1
+        assert 'openat2(3, "pkg/util.c100"' in actions
+        assert 'openat2(4, "std/math.c100"' in actions
+        assert actions.count('["c100-ir", "--editor-check"]') == 9
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--stream", type=Path, required=True)
@@ -223,6 +305,9 @@ def main():
             if reference is not None:
                 assert actual == reference
             recovery(launch, folder)
+            sub = folder / str(level)
+            sub.mkdir()
+            project_session(exe, stream, sub, args.trace)
             if args.large and level == 2:
                 compiler_edit(launch, folder)
             if args.trace:
