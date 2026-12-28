@@ -26,8 +26,8 @@ Stages 1–3 also support [`parallel_try_map`](parallel-map.md#cooperative-cance
 with the same effects, loans and limits. The [example](../examples/parallel/try_map.c100)
 uses a worker returning `Option<i32>` to cancel on negative input. Compile
 and run it with the hosted C backend. The [direct LLVM backend](seed-native.md)
-rejects both batch forms with `E0700` and preserves any existing executable.
-It has no worker runtime or automatic fallback to C.
+rejects this cancellable form with `E0700` and preserves any existing
+executable. It never retries using the C backend.
 
 ```sh
 build/stage3 build examples/parallel/try_map.c100 --opt 2 -o build/try-batch
@@ -76,3 +76,63 @@ Native builds use the installed seed runtime header, `build/shared.o`,
 the hosted task runtime and block the caller while the batch is in progress.
 The compiler host bridge and the C import adapter cannot be combined
 with this profile.
+
+## Direct LLVM workers
+
+On Linux x86-64 the direct compiler can build synchronous `parallel_map`
+over its supported scalar views. Use the [ordinary example](../examples/parallel/batch.c100)
+with either the installed seed driver or the standalone stream compiler.
+
+```sh
+build/stage3 build examples/parallel/batch.c100 --native --opt 2 -o build/batch
+build/batch
+python3 tools/test_seed_parallel_native.py
+```
+
+The generated static executable includes a typed thunk for each map.
+Each job starts with depth zero, gets one scalar by value and returns
+one scalar into private staging. Worker purity and termination, operand
+types and both loans are checked before emission. The view expressions
+and worker count are evaluated once in source order. Run-time checks
+include equal lengths, the 65,536-job ceiling, the 1–16 worker bound,
+alignment, address arithmetic and disjoint storage. Invalid batches
+trap with T0006. The direct compiler's current array layout limits each
+backing array to 256 cells. A valid empty batch starts no worker.
+
+The pool width is the smaller of the requested count and input length.
+At width one the caller executes jobs in order with a fresh depth budget.
+The generated loop stages the complete result on the stack. At larger
+widths the generated program uses these Linux primitives.
+
+* `mmap` creates shared anonymous storage for a claim counter, a release
+  gate, 16 private failure records and one 64-bit cell per result.
+* `fork` gives each worker a private address space and stack. All children
+  close their copy of the write end of a common pipe and wait for EOF
+  with `read`. The parent sets the release gate only after every launch
+  succeeds, then closes the last writer. A partial launch releases the
+  children with the gate closed. No job runs on a partial launch.
+* Atomic fetch-add assigns consecutive indices. A trapped worker sets
+  the counter's stop bit and records the index, trap code and source
+  span. New claims observe the stop bit and perform no more jobs.
+  Already claimed jobs finish in isolation. The parent retries interrupted
+  `wait4` calls, joins every launched PID and selects the failure with
+  the lowest index. Only the parent reports a trap.
+* A successful join copies staged words into private scratch before
+  `munmap`. The only write to the destination follows successful cleanup
+  and a final failure check. Resource failures, abnormal worker exits
+  or failed joins trap with T0007 at the map expression. The direct
+  backend keeps the destination unchanged on all of these paths.
+
+Process workers require a single-threaded standalone executable, ordinary
+child reaping and access to the above system calls plus `pipe`, `close`
+and `exit`. The compiler, linker and executable need no C worker object
+or pthread library. Available process and descriptor limits can restrict
+pool creation. Process startup can dominate short batches. Use width one
+to request ordered local execution.
+
+The [direct test](../tools/test_seed_parallel_native.py) compares the
+interpreter, three self-hosted stages and the stream compiler. It checks
+race ordering and exact spans at both optimization levels. Separate
+instrumented runs inspect the destination before a failing program exits.
+The test uses host-side `strace` syscall injection to exercise resource
+failures, partial launch, interrupted waits, cleanup and reaping.

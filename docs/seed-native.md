@@ -42,7 +42,10 @@ Shared and exclusive views keep the seed's loan rules and pass a data
 address and length. Views of scalars, enums and records can start at a named array, another
 view or a projected array field such as `view_mut(a.rows[i].x, 1, 3)`.
 The view borrows the original storage. See the [record tests](../tools/test_seed_record_native.py)
-for copies, nested bounds checks and loan conflicts. Closures, tasks, parallel maps and C bindings remain outside this path.
+for copies, nested bounds checks and loan conflicts. Closures, tasks,
+cancellable maps and C bindings remain outside this path.
+[Direct parallel maps](seed-parallel-map.md#direct-llvm-workers) work over
+supported scalar views, subject to the same loan and worker rules.
 Unsupported constructs such as owned allocation produce a diagnostic
 before any backend process starts. A direct LLVM build never retries
 with C. Use `check` for the full seed language. A successful check alone
@@ -137,6 +140,7 @@ python3 tools/test_seed_array_native.py
 python3 tools/test_seed_record_native.py
 python3 tools/test_seed_float_native.py
 python3 tools/test_seed_modules_native.py
+python3 tools/test_seed_parallel_native.py
 python3 tools/test_implementation.py
 ```
 
