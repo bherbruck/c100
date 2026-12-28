@@ -14431,13 +14431,10 @@ void irPrelude0() {
 }
 
 void irPrelude1() {
+    if (io_mode() == IR_IMPORTS) { /* declare void @exit(i32) noreturn\n */ irText(8521258640959140580); irText(8418321906672415983); irText(8277538060892959912); irText(373366291045); return; }
     /* define internal void @exit(i32 %code) noreturn {\n */ irText(7985589326853026532); irText(8064965507324621556); irText(2948071901412995689); irText(7334603587949730281); irText(8280944539439173673); irText(22990958);
     /*   %n = zext i32 %code to i64\n */ irText(7346639734401749024); irText(7154673427417676408); irText(3950364405783949935); irChars(52010000);
-    if (io_mode() == IR_IMPORTS) {
-        /*   call void asm sideeffect "syscall", "{rax},{rdi},~{rcx},~{r11},~{memory}"(i64 231, i64 %n)\n */ irText(8064965510249893920); irText(7630931132399759977); irText(2371584108344734436); irText(2511235140995152290); irText(3241434011182600236); irText(8284364264059779451); irText(3558912293043403875); irText(8277536052076320381); irText(3621124682520510201); irText(2684375960010823859); irChars(110041010);
-    } else {
-        /*   call void asm sideeffect "syscall", "{rax},{rdi},~{rcx},~{r11},~{memory}"(i64 60, i64 %n)\n */ irText(8064965510249893920); irText(7630931132399759977); irText(2371584108344734436); irText(2511235140995152290); irText(3241434011182600236); irText(8284364264059779451); irText(3558912293043403875); irText(8277536052076320381); irText(3909355058672221945); irText(7947307031359657520); irChars(41010000);
-    }
+    /*   call void asm sideeffect "syscall", "{rax},{rdi},~{rcx},~{r11},~{memory}"(i64 60, i64 %n)\n */ irText(8064965510249893920); irText(7630931132399759977); irText(2371584108344734436); irText(2511235140995152290); irText(3241434011182600236); irText(8284364264059779451); irText(3558912293043403875); irText(8277536052076320381); irText(3909355058672221945); irText(7947307031359657520); irChars(41010000);
     /*   unreachable\n */ irText(7550151937012617248); irText(2897949025);
     /* }\n */ irChars(125010000);
 }

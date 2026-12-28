@@ -108,8 +108,7 @@ Use the examples from the source checkout with the extracted binaries.
 Only the explicitly selected C source needs a C frontend. The last
 command that uses `cc` selects the platform startup objects, linker and
 C library. The resulting program runs through the standard C startup
-and returns through the CRT, including normal exit handlers. Fatal traps
-terminate the process with status 101 and do not invoke foreign cleanup.
+and returns through the CRT, including normal exit handlers. A fatal trap\nwrites its diagnostic before calling the platform exit function with\nstatus 101, so registered adapter exit handlers run on both paths.
 
 The wrapper implements the AMD64 System V convention for flat records
 with natural alignment. Records over 16 bytes pass through memory.
