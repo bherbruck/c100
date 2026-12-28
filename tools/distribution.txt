@@ -278,6 +278,7 @@
 - docs/seed-json.md
 - docs/seed-lambdas.md
 - docs/seed-ownership.md
+- docs/seed-parallel-map.md
 - docs/seed-remainders.md
 - docs/seed-transform.md
 - docs/seed-ws.md
@@ -621,6 +622,7 @@
 - tools/test_seed_mutable.py
 - tools/test_seed_nested.py
 - tools/test_seed_ownership.py
+- tools/test_seed_parallel_map.py
 - tools/test_seed_projected_loans.py
 - tools/test_seed_projected_proofs.py
 - tools/test_seed_projected_views.py

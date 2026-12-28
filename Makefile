@@ -256,6 +256,7 @@ bootstrap: all
 	python3 tools/test_seed_float.py
 	python3 tools/test_seed_float_proofs.py
 	python3 tools/test_seed_imports.py
+	python3 tools/test_seed_parallel_map.py
 	python3 tools/test_clock.py build/c100 --stages
 	python3 tools/test_tcp.py build/c100
 	python3 tools/test_async_project.py build/c100

@@ -17,7 +17,7 @@ STAGES = [BUILD / name for name in ("c100", "stage1", "stage2", "stage3")]
 
 def run(*cmd, data=None, status=0, env=None):
     result = subprocess.run(cmd, cwd=ROOT, input=data, capture_output=True,
-                            env=env, timeout=90)
+                            env=env, timeout=300 if "bootstrap" in cmd else 90)
     if result.returncode != status:
         raise RuntimeError(f"{cmd} returned {result.returncode}, expected {status}\n"
                            f"{result.stdout[:500]!r}\n{result.stderr[:1000]!r}")

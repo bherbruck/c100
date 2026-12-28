@@ -14,6 +14,8 @@ build/batch
 parallel_map(view(input, 0, 5), view_mut(output, 0, 5), add_five, 3);
 ```
 
+The [self-hosted stages](seed-parallel-map.md) can also check and build the example.
+
 The third argument names a synchronous `#pure #terminates` function
 taking one scalar by value and returning one scalar. Its input and result
 types must match the element types of the shared input and exclusive output.
