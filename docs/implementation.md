@@ -33,7 +33,10 @@ The [isolated rebuild](../.github/installed-self.sh) traces these jobs.
 The [standalone CLI](direct-dist.md) can also execute checked
 programs inside the static compiler. Only that interpreter uses the
 instruction and frame banks. [Named sessions](direct-dist.md#share-a-running-session) use Linux Unix sockets,
-peer credentials, poll and file metadata. [Native scalar live sessions](seed-live-native.md) pin LLVM and GNU ld
+peer credentials, poll and file metadata. For a pending interpreted task,
+a private socket pair connects the server to the scheduler worker.
+The Linux adapter uses a parent-death signal and reaps the child with
+`wait4`. C100 decides when the generation can accept an edit. [Native scalar live sessions](seed-live-native.md) pin LLVM and GNU ld
 and build an isolated executable. The direct interpreter also supports explicit project live sessions
 and a lock directory. It rechecks all reachable dependencies before publication.
 
