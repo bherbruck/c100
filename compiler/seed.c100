@@ -1718,16 +1718,23 @@ u64 decimalBits(i32 t, i32 ty) {
         else { n = decimalMul(view_mut(a,0,171), n, factor, 0); }
         scale = scale - step;
     }
-    i32 e = 0;
+    return roundedRatio(bias,precision,unit,view_mut(a,0,171),n,view_mut(b,0,171),d,0);
+}
+
+// Round (a / b) * 2^e once to nearest, ties to even. The numerator
+// and denominator are both nonzero. Normalization consumes both.
+u64 roundedRatio(i32 bias, i32 precision, u64 unit, slice_mut<u64> a, usize n,
+                 slice_mut<u64> b, usize d, i32 e) {
+    u64 infinity = cast<u64>(2*bias+1)*unit;
     while (decimalCompare(view(a,0,n),view(b,0,d)) >= 0) {
-        factor = 2;
+        u64 factor = 2;
         i32 shift = 1;
         if (n > d + 1) { factor = 536870912; shift = 29; }
         d = decimalMul(view_mut(b,0,171), d, factor, 0);
         e = e + shift;
     }
     while (decimalCompare(view(a,0,n),view(b,0,d)) < 0) {
-        factor = 2;
+        u64 factor = 2;
         i32 shift = 1;
         if (d > n + 1) { factor = 536870912; shift = 29; }
         n = decimalMul(view_mut(a,0,171), n, factor, 0);
@@ -4138,7 +4145,9 @@ i32 atom(i32 t) {
     i32 v = newTemp(ty);
     if (floatType(ty)) {
         if (!floatLeaf(t)) { reject(400,t); }
-        emitNumber(storageKind(ty),floatLiteral(t),false); line();
+        u64 raw = floatLiteral(t);
+        if (interpreting()) { vmRememberBits(t,raw); }
+        emitNumber(storageKind(ty),raw,false); line();
         return v;
     }
     if (k == TRUE) { put(49); }
@@ -7657,7 +7666,7 @@ bool interpreting() { return io_mode() == 50 || io_mode() == 51 || vmProject() |
 void vmProfile(i32 t) {
     while (kind(t) != 0) {
         i32 k = kind(t);
-        if (!(k == ID || k == INT || k == MODULE || (k == IMPORT && vmProject()) ||
+        if (!(k == ID || k == INT || k == DECIMAL || k == MODULE || (k == IMPORT && vmProject()) ||
             k == BOOL || integerWidth(k) != 0 ||
             k == ENUM || k == STRUCT || k == 58 || k == 63 || k == ARM_ARROW || k == APPLY ||
             k == TYPE || k == 91 || k == 93 || sliceKeyword(k) || viewKeyword(k) ||
@@ -7674,7 +7683,7 @@ void vmProfile(i32 t) {
 }
 
 void vmScalar(i32 k, i32 t) {
-    if (k != BOOL && !enumType(k) && integerWidth(k) == 0) { reject(700,t); }
+    if (!scalar(k)) { reject(700,t); }
 }
 
 void vmType(i32 k, i32 t) {
@@ -7727,6 +7736,7 @@ const i32 VM_POSITIVE = 24;
 const i32 VM_NEGATIVE = 25;
 const i32 VM_BIND = 26;
 const i32 VM_DROP = 27;
+const i32 VM_FLOAT = 28;
 // Guards encode the trap number above this base.
 const i32 VM_GUARD = 100;
 
@@ -7845,6 +7855,16 @@ void vmExpr(i32 t, i32 depth) {
         return;
     }
     vmType(valueType(t),t);
+    if (floatBuiltin(op)) {
+        i32 count = 0;
+        while (b != 0) {
+            vmExpr(b,depth+1);
+            b = io_get(NEXT,b);
+            count = count+1;
+        }
+        vmEmit(VM_FLOAT,count,t);
+        return;
+    }
     if (op >= SOME && op <= ERR) {
         i32 used = 0;
         if (op != NONE) {
@@ -7897,7 +7917,8 @@ void vmExpr(i32 t, i32 depth) {
         vmEmit(VM_LOAD,vmLocation(t),t);
         return;
     }
-    if (op == ID || op == MEMBER || op == TRUE || op == FALSE || op == INT || (op == 45 && a == 0 && b == 0)) {
+    if (op == ID || op == MEMBER || op == TRUE || op == FALSE || op == INT || op == DECIMAL ||
+        (op == 45 && a == 0 && b == 0)) {
         vmEmit(VM_LITERAL,0,t);
         return;
     }
@@ -8089,7 +8110,235 @@ void numericFault(i32 t, i32 code) {
     reject(401,t);
 }
 
+// The bootstrap host ABI remains integer-only. Float values occupy
+// ordinary unsigned payloads. Decimal literals have already been
+// rounded by the checker, so save their three limbs on the literal
+// token (never a declaration, loop head or parameter list).
+void vmRememberBits(i32 t, u64 raw) {
+    set(VM_ADDR,t,cast<i32>(raw%RADIX));
+    set(VM_END,t,cast<i32>(raw/RADIX%RADIX));
+    set(VM_SIZE,t,cast<i32>(raw/RADIX/RADIX));
+}
+
+#pure Number vmBits(u64 raw) { return Number{negative:false,size:raw}; }
+
+Number vmLiteral(i32 t) {
+    if (!floatType(valueType(t)) || !floatLeaf(t)) { return evaluate(t,0); }
+    u64 upper = cast<u64>(io_get(VM_SIZE,t))*RADIX+cast<u64>(io_get(VM_END,t));
+    return vmBits(upper*RADIX+cast<u64>(io_get(VM_ADDR,t)));
+}
+
+void vmFloatEnv(i32 t) {
+    if (io_async(-14,-14) != 0) { reject(-14,t); }
+}
+
+#pure u64 fpInfinity(ProductGrid g) { return cast<u64>(2*g.bias+1)*g.unit; }
+
+#pure u64 fpSigned(ProductGrid g, bool negative, u64 magnitudeBits) {
+    if (negative) { return fpInfinity(g)+g.unit+magnitudeBits; }
+    return magnitudeBits;
+}
+
+usize fpDigits(slice_mut<u64> a, u64 x) {
+    usize n = 0;
+    while (x != 0) {
+        a[n] = x%RADIX;
+        x = x/RADIX;
+        n = n+1;
+    }
+    return n;
+}
+
+// Supply an additional power of two directly to the common ratio
+// rounder. Division and format conversions round only at the end.
+u64 fpRatio(ProductGrid g, u64 x, u64 y, i32 scale) {
+    if (x == 0) { return 0; }
+    auto a = decimalBlank();
+    auto b = decimalBlank();
+    usize n = fpDigits(view_mut(a,0,171),x);
+    usize d = fpDigits(view_mut(b,0,171),y);
+    return roundedRatio(g.bias,g.fraction+1,g.unit,view_mut(a,0,171),n,view_mut(b,0,171),d,scale);
+}
+
+// Each significand uses at most 53 bits and hence two base-10^9
+// limbs. Even the two cross terms plus carry fit in u64.
+usize fpProduct(slice_mut<u64> a, u64 x, u64 y) {
+    u64 z = (x%RADIX)*(y%RADIX);
+    a[0] = z%RADIX;
+    z = (x%RADIX)*(y/RADIX)+(x/RADIX)*(y%RADIX)+z/RADIX;
+    a[1] = z%RADIX;
+    z = (x/RADIX)*(y/RADIX)+z/RADIX;
+    a[2] = z%RADIX;
+    a[3] = z/RADIX;
+    usize n = 4;
+    while (n != 0 && a[n-1] == 0) { n = n-1; }
+    return n;
+}
+
+usize fpAlign(slice_mut<u64> a, usize n, i32 shift) {
+    if (n == 0) { return 0; }
+    while (shift >= 29) {
+        n = decimalMul(a,n,536870912,0);
+        shift = shift-29;
+    }
+    if (shift == 0) { return n; }
+    return decimalMul(a,n,powerTwo(shift),0);
+}
+
+usize fpAdd(slice_mut<u64> a, usize n, slice<u64> b) {
+    u64 carry = 0;
+    usize i = 0;
+    while (i < n || i < b.len || carry != 0) {
+        if (i < n) { carry = carry+a[i]; }
+        if (i < b.len) { carry = carry+b[i]; }
+        a[i] = carry%RADIX;
+        carry = carry/RADIX;
+        i = i+1;
+    }
+    return i;
+}
+
+// Maximum binary64 product exponent is 2*971 at 106 significant
+// bits. The smallest addend exponent is -1074. In the reverse case
+// the addend reaches bit 1023 above a product exponent of -2148.
+// Both aligned exact sums fit in 3200 bits, well below 171 limbs.
+u64 fpSum(ProductGrid g, GridPoint x, GridPoint y, GridPoint z, bool minus, bool negAdd) {
+    auto a = decimalBlank();
+    auto b = decimalBlank();
+    usize n = fpProduct(view_mut(a,0,171),x.coefficient,y.coefficient);
+    usize d = fpDigits(view_mut(b,0,171),z.coefficient);
+    if (n == 0 && d == 0) { return fpSigned(g,minus && negAdd,0); }
+    i32 scale = x.exponent+y.exponent;
+    if (n == 0 || (d != 0 && z.exponent < scale)) { scale = z.exponent; }
+    n = fpAlign(view_mut(a,0,171),n,x.exponent+y.exponent-scale);
+    d = fpAlign(view_mut(b,0,171),d,z.exponent-scale);
+    if (minus == negAdd) {
+        n = fpAdd(view_mut(a,0,171),n,view(b,0,d));
+    } else {
+        i32 order = decimalCompare(view(a,0,n),view(b,0,d));
+        if (order == 0) { return 0; }
+        if (order < 0) {
+            d = decimalSub(view_mut(b,0,171),d,view(a,0,n));
+            a[0] = 1;
+            return fpSigned(g,negAdd,roundedRatio(g.bias,g.fraction+1,g.unit,view_mut(b,0,171),d,view_mut(a,0,171),1,scale));
+        }
+        n = decimalSub(view_mut(a,0,171),n,view(b,0,d));
+    }
+    b[0] = 1;
+    return fpSigned(g,minus,roundedRatio(g.bias,g.fraction+1,g.unit,view_mut(a,0,171),n,view_mut(b,0,171),1,scale));
+}
+
+// Add and subtract use an exact multiplier of one. Multiply supplies
+// a zero with the product sign. Only fma has a nontrivial third term.
+u64 fpCompute(i32 ty, i32 op, u64 x, u64 y, u64 z) {
+    ProductGrid g = productGrid(ty);
+    u64 inf = fpInfinity(g);
+    u64 sign = inf+g.unit;
+    u64 nan = inf+g.unit/2;
+    if (op == 43 || op == 45) {
+        z = y;
+        if (op == 45) { z = flipSign(ty,y); }
+        y = cast<u64>(g.bias)*g.unit;
+    }
+    bool minus = (x >= sign) != (y >= sign);
+    if (op == 42) { z = fpSigned(g,minus,0); }
+    bool negAdd = z >= sign;
+    x = x%sign;
+    y = y%sign;
+    z = z%sign;
+    if (x > inf || y > inf || z > inf) { return nan; }
+    if (op == 47) {
+        if ((x == 0 && y == 0) || (x == inf && y == inf)) { return nan; }
+        if (x == inf || y == 0) { return fpSigned(g,minus,inf); }
+        if (x == 0 || y == inf) { return fpSigned(g,minus,0); }
+        GridPoint p = gridPoint(g,x);
+        GridPoint q = gridPoint(g,y);
+        return fpSigned(g,minus,fpRatio(g,p.coefficient,q.coefficient,p.exponent-q.exponent));
+    }
+    if (x == inf || y == inf) {
+        if (x == 0 || y == 0 || (z == inf && minus != negAdd)) { return nan; }
+        return fpSigned(g,minus,inf);
+    }
+    if (z == inf) { return fpSigned(g,negAdd,inf); }
+    return fpSum(g,gridPoint(g,x),gridPoint(g,y),gridPoint(g,z),minus,negAdd);
+}
+
+Number vmBinary(i32 t, Number a, Number b) {
+    i32 ty = valueType(io_get(LEFT,t));
+    if (!floatType(ty)) { return combineNumbers(t,a,b); }
+    vmFloatEnv(t);
+    if (valueType(t) != BOOL) { return vmBits(fpCompute(ty,kind(t),a.size,b.size,0)); }
+    // Nonnegative finite encodings and infinity have numeric order.
+    ProductGrid g = productGrid(ty);
+    u64 inf = fpInfinity(g);
+    u64 sign = inf+g.unit;
+    u64 x = a.size%sign;
+    u64 y = b.size%sign;
+    if (x > inf || y > inf) { return booleanNumber(kind(t) == NE); }
+    return combineNumbers(t,Number{negative:a.size > sign,size:x},Number{negative:b.size > sign,size:y});
+}
+
+Number vmFloatCast(i32 t, i32 from, i32 to, Number x) {
+    if (from == to) { return x; }
+    vmFloatEnv(t);
+    if (!floatType(from)) {
+        ProductGrid g = productGrid(to);
+        return vmBits(fpSigned(g,x.negative,fpRatio(g,x.size,1,0)));
+    }
+    ProductGrid src = productGrid(from);
+    u64 inf = fpInfinity(src);
+    u64 sign = inf+src.unit;
+    u64 mag = x.size%sign;
+    bool neg = x.size >= sign;
+    GridPoint p = gridPoint(src,mag);
+    if (floatType(to)) {
+        ProductGrid g = productGrid(to);
+        if (mag > inf) { return vmBits(fpInfinity(g)+g.unit/2); }
+        if (mag == inf) { return vmBits(fpSigned(g,neg,fpInfinity(g))); }
+        return vmBits(fpSigned(g,neg,fpRatio(g,p.coefficient,1,p.exponent)));
+    }
+    // Truncate toward zero, including negative fractions that become
+    // zero when converting to an unsigned integer.
+    if (mag >= inf || p.exponent >= 64) { reject(-9,t); }
+    u64 n = 0;
+    if (p.exponent >= 0) {
+        u64 scale = powerTwo(p.exponent);
+        if (p.coefficient > MAX_DECIMAL/scale) { reject(-9,t); }
+        n = p.coefficient*scale;
+    } else {
+        if (p.exponent > -64) { n = p.coefficient/powerTwo(-p.exponent); }
+    }
+    return checkedNumber(t,neg,n);
+}
+
+Number vmFloatCall(i32 t, i32 first) {
+    Number x = vmGet(first);
+    i32 op = kind(t);
+    if (op == BITS32 || op == BITS64 || op == FROM32 || op == FROM64) { return x; }
+    vmFloatEnv(t);
+    i32 ty = valueType(io_get(RIGHT,t));
+    if (op == FUSED) {
+        Number y = vmGet(first+1);
+        Number z = vmGet(first+2);
+        return vmBits(fpCompute(ty,op,x.size,y.size,z.size));
+    }
+    ProductGrid g = productGrid(ty);
+    u64 inf = fpInfinity(g);
+    u64 mag = x.size%(inf+g.unit);
+    if (op == ABS) { return vmBits(mag); }
+    return booleanNumber(mag < inf);
+}
+
+
 Number vmUnary(i32 t, Number n) {
+    if (kind(t) == CAST) {
+        i32 from = valueType(io_get(RIGHT,t));
+        if (floatType(from) || floatType(valueType(t))) { return vmFloatCast(t,from,valueType(t),n); }
+    }
+    if (kind(t) == 45 && floatType(valueType(t))) {
+        vmFloatEnv(t);
+        return vmBits(flipSign(valueType(t),n.size));
+    }
     if (kind(t) == 33) { return booleanNumber(n.size == 0); }
     return checkedNumber(t,n.negative != (kind(t) == 45),n.size);
 }
@@ -8502,7 +8751,7 @@ void vmExecute() {
         pc = pc+1;
         if (op == VM_LITERAL) {
             if (sp >= 262144) { reject(-10,t); }
-            vmPut(sp,evaluate(t,0));
+            vmPut(sp,vmLiteral(t));
             sp = sp+1;
             continue;
         }
@@ -8554,13 +8803,19 @@ void vmExecute() {
             }
             continue;
         }
+        if (op == VM_FLOAT) {
+            sp = sp-arg;
+            vmPut(sp,vmFloatCall(t,sp));
+            sp = sp+1;
+            continue;
+        }
         if (op == VM_UNARY) {
             vmPut(sp-1,vmUnary(t,vmGet(sp-1)));
             continue;
         }
         if (op == VM_BINARY) {
             sp = sp-1;
-            vmPut(sp-1,combineNumbers(t,vmGet(sp-1),vmGet(sp)));
+            vmPut(sp-1,vmBinary(t,vmGet(sp-1),vmGet(sp)));
             continue;
         }
         if (op == VM_JUMP) { pc = arg; continue; }
@@ -15400,6 +15655,8 @@ void irEntry() {
         /* (i32 0)\nret i32 %result\n}\n */ irText(8220377197728036008); irText(8235537337986595429); irText(6179630312421861);
         return;
     }
+    // Even an integer-only stream compiler checks the target FP mode.
+    if (io_host() == 1 && io_get(NATIVE_NAMES,1) == 0) { irFloatHelpers0(); }
     if (io_host() == 1) {
         /* define void @c100_start(ptr %stack) noreturn {\ncall void @init(ptr %stack)\n */ irText(8064965270285431524); irText(6872705847936954985); irText(8280361901898627699); irText(2329397976178152096); irText(2368272932833900526); irText(8064965510249891195); irText(2948071558889353833); irText(7188822090003036784); irChars(107041010);
     } else {
@@ -16305,6 +16562,15 @@ void irTaskOptions3() {
 void irTaskOptions4() {
     /* define internal i32 @io_async(i32 %depth, i32 %a, i32 %b) {\n */ irText(7985589326853026532); irText(3734191515654468340); irText(8784138027937042482); irText(7226731021455733230); irText(3632053055947356261); irText(2334218423713157792); irText(376682737957);
     /* entry:\n */ irText(46006051616613);
+    /*   %f1 = icmp eq i32 %a, -14\n */ irText(7584331166208577568); irText(3734191688363292387); irText(3774778461309718578); irChars(10000000);
+    /*   %f2 = icmp eq i32 %b, -14\n */ irText(7584331166477013024); irText(3734191688363292387); irText(3774778461311815730); irChars(10000000);
+    /*   %env = and i1 %f1, %f2\n */ irText(2340327778050199584); irText(7370846189515257697); irText(45725910570545);
+    /*   br i1 %env, label %float, label %task_mode\n */ irText(2684364498795008032); irText(7333416423313487717); irText(3236266785913786476); irText(8379654532335433248); irText(777877533717363169);
+    /* float:\n */ irText(46004673705574);
+    /*   %fpok = call i1 @fpEnv()\n */ irText(4414002070010023968); irText(2333890480545755552); irText(743836894453576512);
+    /*   %fpstatus = select i1 %fpok, i32 0, i32 14\n */ irText(8413801208925999136); irText(7339063755586157045); irText(8128035268103518819); irText(3477000595255801327); irText(750065955278311468);
+    /*   ret i32 %fpstatus\n */ irText(3632053075268374560); irText(8496471324382302880); irChars(115010000);
+    /* task_mode:\n */ irText(7334603947274727668); irChars(58010000);
     /*   switch i32 %a, label %name [i32 -9, label %print i32 -2, label %script i32 0, label %selected]\n */ irText(2364829225140932640); irText(7800431411546855913); irText(7909368960860647777); irText(4132758077453029477); irText(2684623863781462060); irText(3632053075287112048); irText(7333416423312365216); irText(8422197041893560428); irText(7800429726615270560); irText(7839585156868960609); irText(47202978050533);
     /* print:\n */ irText(46004700871024);
     /*   %printing = load i32, ptr @printing\n */ irText(7631836992305188896); irText(7260857452007535598); irText(8280361607558395040); irText(7985959070674460704); irChars(103010000);
