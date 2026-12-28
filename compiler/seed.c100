@@ -6044,7 +6044,22 @@ bool literalIncrements(i32 s) {
             save(FACTS,io_get(PUBLIC,edge));
             bool fits = safePlus(arg,b,ty);
             save(FACTS,0);
-            if (!fits) { return false; }
+            if (!fits) {
+                // A direct return in a zero-input, unguarded proof root
+                // supplies a concrete witness. Unknown branches or
+                // inferred intermediate callers cannot establish reachability.
+                i32 caller=io_get(VALUE,edge);
+                i32 event=io_get(SYMBOL,caller+1);
+                if (kind(arg)==INT && magnitude(arg,0)>literalLimit(ty,0)-magnitude(b,0) &&
+                    io_get(TYPE_BINDING,caller+1)==1 && io_get(ARITY,caller)==0 &&
+                    io_get(ARITY,caller-1)==0 && event==caller+4 &&
+                    kind(event)==RETURN && kind(event-1)==123 &&
+                    io_get(PUBLIC,event)==0 && io_get(OPERAND,event)==0 &&
+                    io_get(TYPE_BINDING,event)==callNode) {
+                    fail(701,start(t),finish(t));
+                }
+                return false;
+            }
             used = true;
         }
         edge = io_get(OPERAND,edge);
@@ -21354,7 +21369,8 @@ void jsonMessage(i32 code) {
         return;
     }
     if (code==600) { /* Effect restriction violated */ irChars(69102102); irChars(101099116); irChars(32114101); irChars(115116114); irChars(105099116); irChars(105111110); irChars(32118105); irChars(111108097); irChars(116101100); return; }
-    if (code==700 || code==701) { /* Required proof not established */ irChars(82101113); irChars(117105114); irChars(101100032); irChars(112114111); irChars(111102032); irChars(110111116); irChars(32101115); irChars(116097098); irChars(108105115); irChars(104101100); return; }
+    if (code==701) { /* Required proof refuted */ irChars(82101113); irChars(117105114); irChars(101100032); irChars(112114111); irChars(111102032); irChars(114101102); irChars(117116101); irChars(100000000); return; }
+    if (code==700) { /* Required proof not established */ irChars(82101113); irChars(117105114); irChars(101100032); irChars(112114111); irChars(111102032); irChars(110111116); irChars(32101115); irChars(116097098); irChars(108105115); irChars(104101100); return; }
     /* Source check failed */ irChars(83111117); irChars(114099101); irChars(32099104); irChars(101099107); irChars(32102097); irChars(105108101); irChars(100000000);
 }
 

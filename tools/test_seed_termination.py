@@ -250,6 +250,16 @@ bool valid(u32 x){return x>0;}
         source(decl)
         check(path)
 
+    # Only unconditional direct calls supply a witness. A second caller
+    # must not inherit the first caller's precondition.
+    for decl in (
+        guarded + "#terminates i32 fail(){return f(2147483647);}",
+        "u8 f(u8 x){return 2+x;}#terminates u8 g(){return f(254);}",
+        "u64 f(u64 x){return x+1;}#terminates u64 g(){return f(18446744073709551615);}",
+    ):
+        source(decl)
+        check(path, "E0701")
+
     # Include calls through unmarked intermediate helpers, repeated
     # edges and explicit promises in cycles. Preserve failure rollback.
     for decl in (
