@@ -33,7 +33,7 @@ static char install[MAX_PATH], header[MAX_PATH];
 static unsigned char data[MAX_BYTES + MAX_SOURCES + 1];
 static int cells[BANKS][MAX_ITEMS];
 static char *input, *output, *bridge, *adapter, *opt = "-O0";
-static int mode, json, print_result, has_tasks, has_float;
+static int mode, json, print_result, has_tasks, has_float, has_map;
 static const char *async_name;
 static size_t async_length;
 /* As in stage zero, a script is at most 65536 hexadecimal digits.
@@ -173,6 +173,10 @@ int io_host(void) { return bridge != NULL; }
 int io_async(int begin, int end) {
     /* Seed-selected runtime dependencies. Only static compiler flags
      * and the installed headers can be requested through these tags. */
+    if (begin == -4 && end == -4) {
+        has_map = 1;
+        return 0;
+    }
     if (begin == -3 && end == -3) {
         has_float = 1;
         return 0;
@@ -513,21 +517,26 @@ static int compile_native(void) {
         fd[used++] = pass;
         snprintf(declarations, sizeof declarations, "/proc/self/fd/%d", pass);
     }
-    char include_dir[MAX_PATH], tasks[MAX_PATH], runtime[MAX_PATH];
+    char include_dir[MAX_PATH], tasks[MAX_PATH], runtime[MAX_PATH], map[MAX_PATH];
     if (!bridge) {
         char relative[] = "compiler/seed_rt.h";
         fd[used++] = installed_input(relative, 0, header);
     }
-    if (has_tasks || has_float) {
+    if (has_tasks || has_float || has_map) {
         char dir[] = "runtime", task[] = "build/task.o", entry[] = "build/runtime.o", shared[] = "build/shared.o";
         int headers_fd = installed_input(dir, 1, include_dir);
         fd[used++] = headers_fd;
-        if (has_tasks) {
-            fd[used++] = installed_input(task, 0, tasks);
+        if (has_tasks) fd[used++] = installed_input(task, 0, tasks);
+        if (has_tasks || has_map)
             fd[used++] = installed_input(async_name ? entry : shared, 0, runtime);
+        if (has_map) {
+            char workers[] = "runtime/map.c";
+            fd[used++] = installed_input(workers, 0, map);
         }
-        const char *headers[] = {"task.h", "runtime.h", "codes.h", "strict.h"};
-        for (size_t i = has_tasks ? 0 : 2; i < (has_float ? 4u : 3u); ++i) {
+        const char *headers[] = {"codes.h", "runtime.h", "task.h", "strict.h", "map.h"};
+        const int required[] = {1, has_map || has_tasks, has_tasks, has_float, has_map};
+        for (size_t i = 0; i < sizeof headers / sizeof headers[0]; ++i) {
+            if (!required[i]) continue;
             struct stat src, dest;
             if (fstatat(headers_fd, headers[i], &src, AT_SYMLINK_NOFOLLOW) || !S_ISREG(src.st_mode))
                 fail("missing installed runtime header");
@@ -554,7 +563,7 @@ static int compile_native(void) {
         fail("out of memory");
     }
     snprintf(dest, capacity, "%s/program", tmp);
-    char *cmd[26] = {cc, "-std=c99", "-D_XOPEN_SOURCE=700", opt, "-Wl,--build-id=none",
+    char *cmd[32] = {cc, "-std=c99", "-D_XOPEN_SOURCE=700", opt, "-Wl,--build-id=none",
                      "-include", header, "-x", "c", "-", "-o", dest};
     int argc = 0;
     while (cmd[argc]) ++argc;
@@ -572,7 +581,7 @@ static int compile_native(void) {
         cmd[argc++] = obj;
     }
     if (print_result) cmd[argc++] = "-DC100_TEST_RESULT";
-    if (has_tasks || has_float) {
+    if (has_tasks || has_float || has_map) {
         cmd[argc++] = "-iquote";
         cmd[argc++] = include_dir;
     }
@@ -580,11 +589,17 @@ static int compile_native(void) {
         cmd[argc++] = "-DC100_STRICT";
         cmd[argc++] = "-lm";
     }
-    if (has_tasks) {
-        cmd[argc++] = "-DC100_ASYNC";
+    if (has_map) {
+        cmd[1] = "-std=c11";
+        cmd[argc++] = "-DC100_MAP";
+        cmd[argc++] = "-pthread";
+        cmd[argc++] = map;
+    }
+    if (has_tasks || has_map) {
+        if (has_tasks) cmd[argc++] = "-DC100_ASYNC";
         cmd[argc++] = "-x";
         cmd[argc++] = "none";
-        cmd[argc++] = tasks;
+        if (has_tasks) cmd[argc++] = tasks;
         cmd[argc++] = runtime;
     }
     cmd[argc] = NULL;
@@ -618,6 +633,7 @@ static int compile_native(void) {
 int io_finish(void) {
     if ((lock || mode == WRITE_LOCK) && !lock_complete_ok) lock_failure();
     if (async_name && !has_tasks) return io_error(400, 0, 0);
+    if (has_map && (bridge || adapter)) return io_error(200, 0, 0);
     if (adapter && has_tasks) return io_error(600, 0, 0);
     if (writing_header || (prototypes && (fflush(prototypes) || fseek(prototypes, 0, SEEK_SET))))
         fail("header write failed");

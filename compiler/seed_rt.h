@@ -25,7 +25,20 @@
 static Machine *c100_machine;
 #endif
 
+#ifdef C100_MAP
+#include <string.h>
+#include "map.h"
+static _Thread_local Machine *c100_worker;
+#endif
+
 static inline void trap(int code, int start, int end) {
+#ifdef C100_MAP
+    if (c100_worker) {
+        Machine *m = c100_worker;
+        c100_worker = NULL;
+        rt_fail(m, code, start, end);
+    }
+#endif
 #ifdef C100_ASYNC
     if (c100_machine) rt_fail(c100_machine, code, start, end);
 #endif
@@ -237,7 +250,72 @@ static inline int64_t fs(int from, int to, uint64_t a, int start, int end) {
 #endif
 
 /* Generated functions push once and pop before every normal return. */
+#ifdef C100_MAP
+static _Thread_local unsigned depth;
+#else
 static unsigned depth;
+#endif
+#ifdef C100_MAP
+/* map.c invokes every thunk under its own worker Machine's setjmp.
+ * A worker trap never targets the parent's stack or task scheduler. */
+#define C100_MAP_JOB(id,fn,A,B) \
+    void c100_job_##id(Machine *m, uint64_t *result, uint64_t *args) { \
+        _Static_assert(sizeof(A)<=8 && sizeof(B)<=8, "map scalar"); \
+        depth = 0; c100_worker = m; \
+        A x; memcpy(&x, &args[1], sizeof x); \
+        B y = fn(x); *result = 0; memcpy(result, &y, sizeof y); \
+        c100_worker = NULL; \
+    }
+
+/* Keep the caller's Machine and both staging arrays outside the
+ * setjmp frame. No C100 output is touched until the join succeeds. */
+static inline void c100_invoke_map(Machine *m, MapJob job, const uint64_t *args,
+                                   int start, int end) {
+    if (!setjmp(m->unwind)) rt_parallel(m, job, args, start, end);
+}
+
+static inline void c100_run_map(MapJob job, uint64_t *cells, size_t count, size_t workers,
+                                int start, int end) {
+    Machine m = {0};
+    uint64_t args[5] = {(uintptr_t)cells, count, (uintptr_t)(cells + count), count, workers};
+    c100_invoke_map(&m, job, args, start, end);
+    rt_clear(&m);
+    if (m.trap) {
+        free(cells);
+        trap(m.trap, (int)m.start, (int)m.end);
+    }
+}
+
+static inline uint64_t *c100_map_cells(const void *input, size_t a, size_t size_a,
+                                       void *output, size_t b, size_t size_b, size_t width,
+                                       int start, int end) {
+    if (a != b || a > C100_MAP_MAX_JOBS || !width || width > C100_MAP_MAX_WORKERS)
+        trap(BOUNDS, start, end);
+    if (!a) return NULL;
+    uintptr_t x = (uintptr_t)input, y = (uintptr_t)output;
+    if (!x || !y || x > UINTPTR_MAX - a*size_a || y > UINTPTR_MAX - b*size_b ||
+        (x < y + b*size_b && y < x + a*size_a)) trap(BOUNDS, start, end);
+    uint64_t *cells = calloc(2*a, sizeof *cells);
+    if (!cells) trap(ALLOCATION, start, end);
+    return cells;
+}
+
+#define C100_MAP_CALL(id,in,out,T,w,s,e) do { \
+    extern void c100_job_##id(Machine *, uint64_t *, uint64_t *); \
+    uint64_t *cells = c100_map_cells((in).d,(in).n,sizeof *(in).d, \
+                                     (out).d,(out).n,sizeof *(out).d,w,s,e); \
+    if (cells) { \
+        for (size_t i=0; i<(in).n; ++i) { \
+            uint64_t v = 0; memcpy(&v, &(in).d[i], sizeof *(in).d); cells[i]=v; \
+        } \
+        c100_run_map(c100_job_##id, cells, (in).n, w, s, e); \
+        for (size_t i=0; i<(out).n; ++i) { \
+            T v; memcpy(&v, &cells[(in).n+i], sizeof v); (out).d[i]=v; \
+        } \
+        free(cells); \
+    } \
+} while (0)
+#endif
 static inline void p(int start, int end) {
     if (++depth > 512) trap(11, start, end);
 }

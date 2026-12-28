@@ -23,7 +23,8 @@ const i32 LINK = 4;
 const i32 SYMBOL = 5;
 const i32 ARITY = 6;
 const i32 VALUE = 7;
-const i32 PRODUCT = 0;
+// Positive for a product clause, negative for a unary IEEE leaf.
+const i32 SPECIAL_PROOF = 0;
 const i32 CURSOR = 1;
 const i32 SCOPE = 2;
 const i32 TEMP = 3;
@@ -209,6 +210,8 @@ const i32 ABS = 355;
 const i32 PENDING_FMA = 356;
 const i32 ACCURACY = 357;
 const i32 C_IMPORT = 358;
+const i32 BATCH = 359;
+const i32 TOTAL_FLOAT_RETURN = 360;
 
 // Carry the originating declaration in the type of each local handle.
 // Reserve one 262144-token range on each side of the packed callback
@@ -2770,6 +2773,59 @@ i32 floatCall(i32 t, i32 k) {
     return t;
 }
 
+bool batchName(i32 t) {
+    i32 i = start(t);
+    i32 end = finish(t);
+    return end-i == 12 && /* parallel_map */ triple(i,end) == 112097114 &&
+           triple(i+3,end) == 97108108 && triple(i+6,end) == 101108095 &&
+           triple(i+9,end) == 109097112;
+}
+
+#pure bool batchScalar(i32 k) { return numberType(k) || k == BOOL; }
+
+// Acquire both complete loans in source order, before checking the
+// width expression. Neither view may be invalidated by a later argument.
+i32 parallelBatch(i32 t) {
+    expect(40);
+    i32 outer = reg(HELD);
+    i32 count = 0;
+    i32 last = 0;
+    while (peek() != 41) {
+        i32 a = tree(1);
+        count = count+1;
+        if (count <= 2 && sliceType(valueType(a))) { borrowArgument(a,0); }
+        if (last == 0) { set(RIGHT,t,a); }
+        else { set(NEXT,last,a); }
+        last = a;
+        if (peek() != 44) { break; }
+        advance();
+        if (peek() == 41) { reject(100,at()); }
+    }
+    expect(41);
+    set(END,t,finish(at()-1));
+    save(HELD,outer);
+    if (count != 4) { reject(400,t); }
+    i32 input = io_get(RIGHT,t);
+    i32 output = io_get(NEXT,input);
+    i32 worker = io_get(NEXT,output);
+    i32 inType = valueType(input);
+    i32 outType = valueType(output);
+    if (!sliceType(inType) || mutableSlice(inType) || !mutableSlice(outType)) { reject(500,t); }
+    if (!batchScalar(element(inType)) || !batchScalar(element(outType))) { reject(400,t); }
+    if (kind(worker) != ID || !directName(worker)) { reject(400,worker); }
+    i32 s = -valueType(worker);
+    if (kind(s) != ID || asyncDecl(s) || !terminating(s) || io_get(LINK,s-1)/4%2 == 0 ||
+        io_get(ARITY,s) != 1 || namedType(firstType(s)) != element(inType) ||
+        io_get(SYMBOL,s) != element(outType)) { reject(400,worker); }
+    set(KIND,t,BATCH);
+    set(VALUE,t,VOID);
+    // alloc | external_write | block | spawn. A worker is checked
+    // independently by the existing effect and termination passes.
+    includeEffects(reg(CURRENT),23);
+    i32 ignored = io_async(-4,-4);
+    return t;
+}
+
 i32 primary() {
     i32 t = at();
     i32 k = peek();
@@ -2790,10 +2846,15 @@ i32 primary() {
             if (name-t+reg(DEPTH) >= 128) { reject(100,name); }
             name = name+1;
         }
-        if (kind(name) == ID && kind(name+1) == 41 && floatOp(name) != 0) {
+        if (kind(name) == ID && kind(name+1) == 41 &&
+            (floatOp(name) != 0 || (reg(CLAUSE) == 0 && batchName(name)))) {
             i32 last = name;
             while (last-name < name-t && kind(last+1) == 41) { last = last+1; }
             if (last-name == name-t && kind(last+1) == 40 && lookup(name) == 0) {
+                if (batchName(name)) {
+                    save(CURSOR,last+1);
+                    return parallelBatch(name);
+                }
                 save(CURSOR,last);
                 return floatCall(name,floatOp(name));
             }
@@ -2867,6 +2928,7 @@ i32 primary() {
     }
     i32 s = lookup(t);
     if (peek() == 123) { return construct(t, s); }
+    if (s == 0 && peek() == 40 && batchName(t)) { return parallelBatch(t); }
     if (s == 0 && peek() == 40 && longWord(t, /* now_ticks */ 110111119, 95116105, 99107115) == 1) {
         skipGroup();
         set(END, t, finish(at() - 1));
@@ -3200,9 +3262,42 @@ void contextField(i32 ty, i32 i, i32 buffer) {
     /* *)z[ */ chars(42041000); chars(122091000); num(i); put(93);
 }
 
+// Like other callback adapters the actual thunk follows all generated
+// functions. The runtime owns the thread-local machine and ordered join.
+void batchJob(i32 t) {
+    i32 input = io_get(RIGHT,t);
+    i32 output = io_get(NEXT,input);
+    i32 worker = io_get(NEXT,output);
+    /* C100_MAP_JOB( */ chars(67049048); chars(48095077); chars(65080095); chars(74079066); put(40);
+    num(t); put(44); functionName(-valueType(worker)); put(44);
+    typeName(element(valueType(input))); put(44);
+    typeName(element(valueType(output))); put(41); put(10);
+}
+
+i32 emitBatch(i32 t) {
+    i32 input = io_get(RIGHT,t);
+    i32 output = io_get(NEXT,input);
+    i32 width = io_get(NEXT,io_get(NEXT,output));
+    i32 a = emit(input,valueType(input));
+    i32 b = emit(output,valueType(output));
+    i32 w = emit(width,USIZE);
+    /* C100_MAP_CALL( */ chars(67049048); chars(48095077); chars(65080095); chars(67065076); chars(76040000);
+    num(t); put(44); temp(a); put(44); temp(b); put(44);
+    typeName(element(valueType(output))); put(44); temp(w);
+    put(44); position(start(t)); put(44); position(finish(t)); put(41); line();
+    set(OPERAND,t,reg(ADAPTERS));
+    save(ADAPTERS,t);
+    return 0;
+}
+
 void adapters() {
     i32 t = reg(ADAPTERS);
     while (t != 0) {
+        if (kind(t) == BATCH) {
+            batchJob(t);
+            t = io_get(OPERAND,t);
+            continue;
+        }
         i32 s = -valueType(io_get(LEFT, t));
         adapterHeader(t);
         put(123);
@@ -3896,6 +3991,7 @@ i32 taskValue(i32 t) {
 i32 atom(i32 t) {
     i32 k = kind(t);
     i32 ty = valueType(t);
+    if (k == BATCH) { return emitBatch(t); }
     if (floatBuiltin(k)) { return emitFloatCall(t); }
     if (k >= SOME && k <= ERR) { return variantValue(t); }
     if (k == 63) { return tryValue(t); }
@@ -4030,7 +4126,7 @@ i32 emit(i32 root, i32 expected) {
             i32 ignored = io_async(-3,-3);
             if (kind(t) == 37) { reject(400,t); }
             if (reg(CLAUSE) == PROVE || reg(CLAUSE) == DECREASES ||
-                (terminating(reg(CURRENT)) && reg(PRODUCT) == 0)) {
+                (terminating(reg(CURRENT)) && reg(SPECIAL_PROOF) == 0)) {
                 reject(700,t);
             }
         }
@@ -4901,6 +4997,7 @@ void safeExpression(i32 t, i32 depth) {
 }
 
 void proveFunction(i32 s) {
+    if (kind(io_get(SYMBOL,s+1)) == TOTAL_FLOAT_RETURN) { return; }
     // A verified product has a single return, no calls or loops and
     // only total operations. Keep its frame in the ordinary depth graph.
     i32 annotation = io_get(ARITY,s-1);
@@ -5304,7 +5401,7 @@ void contracts(i32 s, i32 count) {
         i32 t = at();
         save(CLAUSE, peek());
         advance();
-        if (t == reg(PRODUCT)) {
+        if (t == reg(SPECIAL_PROOF)) {
             skipGroup();
             set(KIND,t,ACCURACY);
             if (prior == 0) { set(ARITY,s-1,t); }
@@ -7511,6 +7608,54 @@ void captureSequences(i32 s) {
     }
 }
 
+// A total unary float function may use only operations that cannot
+// trap in the strict profile. In particular, integer arithmetic and
+// float-to-integer conversions still require separate proof.
+bool totalFloatTree(i32 t, i32 param, i32 depth) {
+    if (depth >= 48 || t == 0) { return false; }
+    i32 k = kind(t);
+    if (k == ID) { return io_get(LEFT,t) == param; }
+    if (floatLeaf(t) || k == TRUE || k == FALSE) { return true; }
+    i32 a = io_get(LEFT,t);
+    i32 b = io_get(RIGHT,t);
+    if (floatBuiltin(k)) {
+        while (b != 0) {
+            if (!totalFloatTree(b,param,depth+1)) { return false; }
+            b = io_get(NEXT,b);
+        }
+        return true;
+    }
+    if (k == 33 || (floatType(valueType(t)) && (k == CAST || (k == 45 && a == 0)))) {
+        return totalFloatTree(b,param,depth+1);
+    }
+    return precedence(k) != 0 && (valueType(t) == BOOL || floatType(valueType(t))) &&
+           totalFloatTree(a,param,depth+1) && totalFloatTree(b,param,depth+1);
+}
+
+bool floatLeafCandidate(i32 s, i32 ty, i32 count) {
+    if (!terminating(s) || count != 1 || kind(s) != ID || !batchScalar(ty)) { return false; }
+    i32 arg = bindingType(typeEnd(firstType(s))+1);
+    if (!batchScalar(arg) || (!floatType(arg) && !floatType(ty))) { return false; }
+    i32 first = at();
+    if (peek() == REQUIRES) { advance(); skipGroup(); }
+    bool ok = peek() == 123 && kind(at()+1) == RETURN;
+    save(CURSOR,first);
+    return ok;
+}
+
+void checkFloatLeaf(i32 s, i32 body) {
+    i32 param = typeEnd(firstType(s))+1;
+    i32 clause = io_get(ARITY,s-1);
+    // A finite guard always admits zero. Its executable entry check
+    // is retained, including inside each independently invoked job.
+    if (clause != 0 && (kind(clause) != REQUIRES || io_get(RIGHT,clause) != 0 ||
+        !productGuard(io_get(LEFT,clause),param,bindingType(param),true))) { unproved(s); }
+    i32 event = io_get(SYMBOL,s+1);
+    if (event != body+1 || kind(event) != RETURN || io_get(PUBLIC,event) != 0 ||
+        !totalFloatTree(reg(LAST_EXPR),param,0)) { unproved(s); }
+    set(KIND,event,TOTAL_FLOAT_RETURN);
+}
+
 void functionBody(i32 s, i32 k, i32 count) {
     save(CURRENT, s);
     save(TEMP, 0);
@@ -7528,8 +7673,11 @@ void functionBody(i32 s, i32 k, i32 count) {
         captureSequences(s);
     }
     i32 product = productRequest(s,count,k);
-    save(PRODUCT,product);
+    bool unary = floatLeafCandidate(s,k,count);
+    if (unary) { save(SPECIAL_PROOF,-s); }
+    else { save(SPECIAL_PROOF,product); }
     contracts(s, count);
+    i32 body = at();
     // block rejects statements following an unconditional return.
     if (product != 0 && kind(at()+1) != RETURN) { reject(700,product); }
     loopStart(s);
@@ -7555,11 +7703,12 @@ void functionBody(i32 s, i32 k, i32 count) {
     }
     if (returns == 0) { obligation(at() - 1, 0); }
     if (product != 0) { checkProduct(s,k,product); }
+    if (unary) { checkFloatLeaf(s,body); }
     if (reg(POST) != 0) { leaveFunction(k); }
     else {
         if (returns == 0) { /* q(); */ chars(113040041); line(); }
     }
-    save(PRODUCT,0);
+    save(SPECIAL_PROOF,0);
     put(125); put(10);
 }
 
