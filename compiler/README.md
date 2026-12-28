@@ -1025,15 +1025,33 @@ accepts the whole file.
 
 The profile accepts up to 1,024 source files, 128 import edges along one
 path and 2 MiB of source bytes across the project. The token budget is
-287,997 slots, including one separator between files and any generic
-expansions. Relative import
-paths may use at most 4,095 bytes including the `.c100` extension. The
+524,285 slots, including one separator between files and any generic
+expansions. Lifted lambdas also consume slots. Relative import paths
+may use at most 4,095 bytes including the `.c100` extension. The
 compiler limits unresolved alias chains to 128, combined block and
 expression recursion to 128 and parameters to 64. The 1,024 temporary
 slots per function charge one slot per expression temporary plus one for
 each scalar cell in a copied record or array. A slice temporary costs two
 slots. The compiler reports the first error using byte offsets. Integer overloads, inferred function signatures, rich diagnostics
 and library-only builds are outside this profile.
+
+### Token and type storage
+
+Each compiler bank has 524,288 cells. Token storage reserves slot
+zero and two trailing slots. Task handles, packed callbacks, join handles, enums and
+records each have a separate range of declaration numbers above the
+token positions. Tagged types keep the full introducing token separate
+from the hash chain link. Array values encode length minus one in eight
+bits. The largest encodable array type ID is 812,670,975, below the first
+slice ID of 900,000,000.
+
+Pointers use compact element ranks for arrays. The maximum payload
+271,736,831 fits the stride of 280,000,000. Ownership and the two loan
+modes occupy disjoint ranges ending below 2,140,000,000. Increasing the
+token limit requires checking these bounds again, along with the bank
+layouts in the host and stream adapters. An installed compiler must
+still be able to read the compiler source used for the upgrade. Build
+an intermediate release first if that source exceeds its token budget.
 
 ## Host boundary
 

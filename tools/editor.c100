@@ -1157,7 +1157,7 @@ i32 navigation(i32 slot,i32 base,i32 size) {
     while (io_read(end)>=0) {
         count=count+1;
         i32 next=navNext(end);
-        if (count>287998 || next-header>4194304 || io_read(next-1)<0) { return -1; }
+        if (count>524286 || next-header>8388608 || io_read(next-1)<0) { return -1; }
         i32 start=coord(end+1);
         i32 last=coord(end+4);
         i32 low=coord(end+7);

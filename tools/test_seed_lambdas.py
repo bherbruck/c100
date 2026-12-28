@@ -359,10 +359,10 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed lambda ") as tmp:
                    "{}auto f=fn()->void{};return 0;}")
     check(src, "E0200", STAGES[1:])
 
-    # Empty blocks use tokens but no temporaries. At 287993 tokens the
+    # Empty blocks use tokens but no temporaries. At 524281 tokens the
     # compiler can still append the lambda's three reserved metadata cells.
-    for blocks, diagnostic in ((143985, None), (143986, "E0200"),
-                               (143987, "E0200"), (143988, "E0100")):
+    for blocks, diagnostic in ((262129, None), (262130, "E0200"),
+                               (262131, "E0200"), (262132, "E0100")):
         src.write_text("module demo; i32 main(){" + "{}"*blocks +
                        "auto f=fn()->void{};return 0;}")
         check(src, diagnostic, STAGES[1:])

@@ -45,7 +45,7 @@ def trace(folder, args, source):
 
 def limits(stream, formatter):
     # No full token table is needed, so formatting may exceed the
-    # ordinary compiler's 287997 token cap while retaining lexer limits.
+    # ordinary compiler's 524285 token cap while retaining lexer limits.
     tokens = b";" * 999999
     mapped = command([stream, "--format-map"], tokens)
     assert mapped == tokens and command([formatter], mapped) == tokens + b"\n"
