@@ -1,0 +1,154 @@
+module dns;
+
+// A bounded A/IN exchange with one authoritative record. Use only the
+// DNS wire representation here. Socket and time capabilities live outside.
+pub struct Answer { i32 error; u32 address; u32 ttl; };
+
+bool host_byte(u8 ch) {
+    return (ch>=97 && ch<=122) || (ch>=48 && ch<=57) || ch==45;
+}
+
+bool hostname(slice<u8> text) {
+    if (text.len==0 || text.len>253) { return false; }
+    usize i=0;
+    usize length=0;
+    while (i<text.len) {
+        u8 ch=text[i];
+        if (ch==46) {
+            if (length==0 || text[i-1]==45) { return false; }
+            length=0;
+        } else {
+            if (!host_byte(ch) || (length==0 && ch==45) || length==63) { return false; }
+            length=length+1;
+        }
+        i=i+1;
+    }
+    return length>0 && text[i-1]!=45;
+}
+
+// Host names must be lowercase ASCII without the final root dot.
+// Validate the complete request before modifying the output.
+pub usize query(slice<u8> name, u16 id, slice_mut<u8> output) {
+    if (!hostname(name) || output.len<name.len+18) { return 0; }
+    output[0]=cast<u8>(id/256);
+    output[1]=cast<u8>(id%256);
+    usize i=2;
+    while (i<12) { output[i]=0; i=i+1; }
+    output[2]=1;
+    output[5]=1;
+    usize label=12;
+    i=0;
+    while (i<name.len) {
+        if (name[i]==46) {
+            output[label]=cast<u8>(12+i-label);
+            label=13+i;
+        } else { output[13+i]=name[i]; }
+        i=i+1;
+    }
+    output[label]=cast<u8>(12+i-label);
+    output[13+i]=0;
+    output[14+i]=0;
+    output[15+i]=1;
+    output[16+i]=0;
+    output[17+i]=1;
+    return i+18;
+}
+
+bool question(slice<u8> packet) {
+    if (packet.len<19 || packet.len>271 || packet[2]!=1 || packet[3]!=0 ||
+        packet[4]!=0 || packet[5]!=1) { return false; }
+    usize end=packet.len-5;
+    if (packet[end]!=0 || packet[end+1]!=0 || packet[end+2]!=1 ||
+        packet[end+3]!=0 || packet[end+4]!=1) { return false; }
+    usize i=6;
+    while (i<12) {
+        if (packet[i]!=0) { return false; }
+        i=i+1;
+    }
+    while (i<end) {
+        usize count=cast<usize>(packet[i]);
+        i=i+1;
+        if (count<1 || count>63 || count>end-i || packet[i]==45 ||
+            packet[i+count-1]==45) { return false; }
+        usize stop=i+count;
+        while (i<stop) {
+            if (!host_byte(packet[i])) { return false; }
+            i=i+1;
+        }
+    }
+    return i==end;
+}
+
+bool matches(slice<u8> name, slice<u8> packet) {
+    if (name.len+18!=packet.len) { return false; }
+    usize i=12;
+    while (i<packet.len-5) {
+        if (i!=12 && name[i-13]!=46) { return false; }
+        usize next=i+1+cast<usize>(packet[i]);
+        i=i+1;
+        while (i<next) {
+            if (packet[i]!=name[i-13]) { return false; }
+            i=i+1;
+        }
+    }
+    return true;
+}
+
+void put_word(slice_mut<u8> output, usize i, u32 value) {
+    output[i]=cast<u8>(value/16777216);
+    output[i+1]=cast<u8>(value/65536%256);
+    output[i+2]=cast<u8>(value/256%256);
+    output[i+3]=cast<u8>(value%256);
+}
+
+u32 word(slice<u8> input, usize i) {
+    u32 a=cast<u32>(input[i])*256+cast<u32>(input[i+1]);
+    u32 b=cast<u32>(input[i+2])*256+cast<u32>(input[i+3]);
+    return a*65536+b;
+}
+
+// An exact match produces one compressed answer. Other valid names get
+// an authoritative negative response. A malformed request gets no reply.
+pub usize respond(slice<u8> request, slice<u8> name, u32 address, u32 ttl, slice_mut<u8> output) {
+    if (!hostname(name) || !question(request) || ttl>2147483647) { return 0; }
+    usize n=request.len;
+    bool known=matches(name,request);
+    if (output.len<n || (known && output.len<n+16)) { return 0; }
+    usize i=0;
+    while (i<n) { output[i]=request[i]; i=i+1; }
+    output[2]=133;
+    if (!known) { output[3]=3; return n; }
+    output[7]=1;
+    output[n]=192;
+    output[n+1]=12;
+    output[n+2]=0;
+    output[n+3]=1;
+    output[n+4]=0;
+    output[n+5]=1;
+    put_word(output,n+6,ttl);
+    output[n+10]=0;
+    output[n+11]=4;
+    put_word(output,n+12,address);
+    return n+16;
+}
+
+// The only accepted compression pointer names the already validated
+// question. Never follow packet-controlled offsets or return partial data.
+pub Answer answer(slice<u8> request, slice<u8> packet) {
+    auto bad=Answer{error:-74,address:0,ttl:0};
+    usize n=request.len;
+    if (!question(request) || packet.len<n || packet[2]!=133) { return bad; }
+    usize i=0;
+    while (i<n) {
+        if (i!=2 && i!=3 && i!=7 && packet[i]!=request[i]) { return bad; }
+        i=i+1;
+    }
+    if (packet[3]==3 && packet[7]==0 && packet.len==n) {
+        return Answer{error:-2,address:0,ttl:0};
+    }
+    if (packet[3]!=0 || packet[7]!=1 || packet.len!=n+16 ||
+        packet[n]!=192 || packet[n+1]!=12 || packet[n+2]!=0 || packet[n+3]!=1 ||
+        packet[n+4]!=0 || packet[n+5]!=1 || packet[n+10]!=0 ||
+        packet[n+11]!=4 || packet[n+6]>127) { return bad; }
+    return Answer{error:0,address:word(packet,n+12),ttl:word(packet,n+6)};
+}
