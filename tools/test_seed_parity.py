@@ -203,7 +203,38 @@ def compare_native(cli, opt, source, origin, reference, flags=(), bound=False):
     return "matchedTrap" if native.returncode else "matchedResult"
 
 
+def compare_index(zero, cli, source, origin, totals):
+    """Check full rows, preserving duplicate calls in different instantiations."""
+    def index(argv):
+        proc = subprocess.run(argv, capture_output=True, env={"PATH": "", "LC_ALL": "C"},
+                              timeout=20)
+        assert proc.returncode == 0 and not proc.stderr, (origin, argv, proc.stderr[:160])
+        report = json.loads(proc.stdout)
+        assert report["ok"], (origin, argv)
+        return report
+
+    expected = index([zero, "index", source])
+    actual = index([cli, "index", source, "--bindings"])
+    for key in ("revision", "module", "executor", "target", "runtimeABI"):
+        assert actual[key] == expected[key], (origin, key, expected[key], actual[key])
+
+    def rows(items):
+        return Counter(json.dumps(item, sort_keys=True) for item in items)
+
+    for key in ("api", "calls", "taskEvents", "templates"):
+        wanted = expected[key]
+        if key == "api":
+            # The standalone API lists concrete declarations. Instance
+            # dispatch and type arguments are compared below in calls.
+            wanted = [row for row in wanted if "firstUse" not in row]
+        a, b = rows(wanted), rows(actual[key])
+        assert a == b, (origin, key, next(iter(a-b), None), next(iter(b-a), None))
+        totals[key] += len(wanted)
+    totals["modules"] += 1
+
+
 def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
+    index = Counter()
     tasks = Counter()
     optimized = Counter()
     execution = Counter()
@@ -221,6 +252,8 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
             actual_revision, diagnostic = check([cli, "check", source, "--json"])
             assert (actual_revision, diagnostic) == (revision, got), (
                 origin, revision, actual_revision, diagnostic, got)
+        if cli and got is None and expected is None:
+            compare_index(zero, cli, source, origin, index)
         if opt and got is None and expected is None and re.search(rb"\bi32\s+main\s*\(\s*\)", data):
             kind = verify_emission(zero, stream, opt, source, data, origin)
             emission[kind] += 1
@@ -248,6 +281,10 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
     print(sum(counts.values()), "unique module literals", json.dumps(counts, sort_keys=True))
     report = dict(schema=1, installedCLI=bool(cli), corpusSHA256=corpus.hexdigest(),
                   inputs=sum(counts.values()), counts=counts, gaps=gaps)
+    if cli:
+        assert index["modules"] == counts["accepted"]
+        print("Checked bindings", json.dumps(index, sort_keys=True))
+        report["bindings"] = index
     if opt:
         print("LLVM emission for accepted i32 main() literals", json.dumps(emission, sort_keys=True))
         report["llvm"] = emission
@@ -272,7 +309,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zero", required=True, type=Path)
     parser.add_argument("--stream", required=True, type=Path)
-    parser.add_argument("--cli", type=Path, help="compare installed check --json to both engines")
+    parser.add_argument("--cli", type=Path, help="compare installed check --json and index --bindings")
     parser.add_argument("--verify-llvm", type=Path, metavar="OPT",
                         help="also compare i32 main() emission and verify direct IR with LLVM opt")
     parser.add_argument("--report", type=Path, help="write the current corpus and all differences")
@@ -303,6 +340,10 @@ if __name__ == "__main__":
     if previous is not None:
         if previous["schema"] != 1 or (previous["installedCLI"] and not args.cli):
             raise SystemExit("Parity baseline requires matching comparison modes")
+        if "bindings" in previous:
+            if not args.cli or any(report["bindings"][key] < value
+                                   for key, value in previous["bindings"].items()):
+                raise SystemExit("Missing or reduced index comparison coverage")
         if "llvm" in previous:
             if not args.verify_llvm or report["llvm"]["verified"] < previous["llvm"]["verified"]:
                 raise SystemExit("Missing or reduced direct LLVM coverage")

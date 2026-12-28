@@ -13,7 +13,7 @@ already rebuilds its own compiler and tools without a C compiler.
 | Diagnose and prove | `check --json` reports the first error. [Project proofs](acceptance.md) and [coverage](seed-certificates.md) use standalone checking. The [proof comparison](proof-inventory.md#example-coverage) requires each positive stage-zero decision on the measured examples. Unknown obligations and omitted formula graphs remain explicit. |
 | Fuzz and replay | The [standalone VM](direct-dist.md#fuzz-and-enumerate-checked-functions) runs file and project campaigns, shrinks traps and replays cases in its own format. |
 | Discover libraries | The C100 planner joins checked exports to installed examples for [status, search, describe, examples and capabilities](direct-dist.md#discover-the-installed-standard-library). |
-| Inspect source | [File queries](direct-dist.md#inspect-declarations-and-references) can check locks and return declaration and reference spans using the MCP binding engine. The compact function list remains the default for a single file. |
+| Inspect source | [File queries](direct-dist.md#inspect-declarations-and-references) can check locks and return declaration and reference spans, concrete APIs, checked calls and task events using the MCP binding engine. The compact function list remains the default for a single file. |
 | Resume async work | [Named servers](direct-dist.md#resume-a-task-from-another-client) retain a pending interpreter task across clients. [Watched servers](direct-dist.md#save-an-edit-while-a-task-runs) queue edits until the task releases its generation. Native sessions remain synchronous. |
 | Upgrade a checkout | [Use an installed compiler and planner](direct-dist.md#build-a-clean-source-checkout-with-an-installed-compiler) to rebuild the standalone package with LLVM and GNU ld. |
 | Edit a project | C100 handles formatting, documentation, [editor queries on unsaved entries](seed-editor.md#editing-a-project-entry), optional lock checks, watch, live reload and shared sessions. Check command-specific limits before switching a project. |
@@ -48,6 +48,15 @@ comparing totals across versions. The inputs are static, import-free
 module literals from the Python validation sources. Some are deliberately
 unfinished or malformed. The initial checker comparison excludes generated cases, imports,
 runtime behavior, additional diagnostics and message wording.
+
+With `--cli`, each accepted input also goes through
+`index --bindings` in the installed compiler. The job compares
+revision, executor, target and runtime ABI with stage zero, then
+compares complete rows for templates, named concrete declarations,
+call sites and task events. Row order may differ. Duplicate rows
+and per-instance type arguments count. This check excludes the
+hosted API's synthetic specializations and the `symbols` table.
+Separate editor and MCP tests exercise name resolution and imports.
 
 The LLVM check selects accepted inputs containing the text `i32 main()`
 with optional whitespace. For each, CI requests LLVM from both backends

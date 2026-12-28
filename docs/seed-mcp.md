@@ -169,12 +169,43 @@ has kind `function` with the selected instance's types and effects.
 share the checker's bindings and bounded type printer, including
 qualified nominal names and callback signatures.
 
-Compared with the [hosted index](discovery.md#where-the-information-comes-from),
-the direct report follows original name tokens in source order.
-Type displays and selection spans can differ. It omits synthetic
-specialization bodies, detailed callable layout and separate API,
-call and task tables. Expanded reports still have the compact JSON
-size limit. A report that exceeds it produces `-32603`.
+### Call sites and tasks
+
+The `api` table lists named, concrete root declarations in source
+order. It gives the signature, parameter and result modes, effect
+summary, error types, contracts, verification state and target
+capabilities. Imported functions appear at their uses. The compiler
+can conservatively omit a capability when it cannot classify a
+mutable slice operation or executor interaction.
+
+The `calls` table records each checked invocation in root bodies,
+including calls within specializations. Identify a site by `caller`,
+`callerTypeArguments` and its byte range. The same range can occur
+in multiple instances. The rows follow checker traversal order,
+which can differ from source and execution order.
+
+- `callee` gives the source spelling. `target` gives a qualified
+  name only for direct calls of named functions. A closure can be
+  direct with a null target.
+- `dispatch` and `consumed` indicate which effects apply. Direct
+  calls use inferred effects. Indirect calls rely on the declared
+  bound. An unknown bound stays unknown through a mutable slot.
+- `representation`, `size`, `alignment` and `captures` describe
+  the checked callable. Capture offsets are in bytes. A shared
+  capture uses a pointer slot.
+
+Each row in `taskEvents` gives the operation and its own effects.
+For example, `spawn` has a separate `pollEffects` field for the
+task body. The `creation` range identifies the original constructor
+through an intermediate local, spawn, cancellation and join. Joining
+does not charge the task body's effects again.
+
+The [hosted index](discovery.md#where-the-information-comes-from)
+also emits synthetic instance API rows and duplicate name uses from
+their bodies. The standalone `symbols` table follows original name
+tokens. Type displays and selection spans can differ. Expanded reports
+still have the compact JSON size limit. A report that exceeds it
+produces `-32603` with no partial results.
 
 ## Authority and limits
 
