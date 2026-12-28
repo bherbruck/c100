@@ -342,11 +342,12 @@ resolve_source() {
     if [ "$dirarg" != 0 ]; then pick "$dirarg" "$@"; root=$selected; fi
     [ -d "$root" ] && [ ! -L "$root" ] || fail 'invalid project root'
 }
-# Only a validated project entry JSON plan has a report when its initial
-# inputs are unavailable. No graph revision or diagnostics exist yet.
+# The planner owns the failure report for an unavailable initial input.
+# Pass only the command and fixed actions from the validated plan.
 input_failure() {
-    if [ "$1" = entry_json ]; then
-        printf '%s\n' '{"schema":1,"revision":"r0000000000000000","ok":false,"diagnostics":[]}'
+    if [ -n "$1" ]; then
+        printf '\000E%s\000%s\000%s\000' "$1" "$project" "$input_end" |
+            "$bin/c100-plan" --interpret || fail 'invalid project input report'
     fi
     fail "$2"
 }
@@ -386,12 +387,8 @@ case $actions in
     '61 '*|'62 '*|'66 68'|'67 69'|68|69|91|107|'143 144'|144|'157 '*|158)
         project=${actions%% *}
         actions=${actions#* }
-        # Check plans may start with several certificate replay actions.
-        # Proof modes 0 through 3 request JSON, including strict and timeout.
-        input_mode=plain
-        case "$1:$project:${actions##* }" in
-            check:61:164|prove:157:[0-3]) input_mode=entry_json ;;
-        esac
+        input_mode=$1
+        input_end=${actions##* }
         directory "$3" "$input_mode"
         root=$path
         pins=
@@ -415,15 +412,10 @@ case $actions in
         fi
         total=0
         while IFS= read -r name; do
-            if [ "$project" = 157 ] || [ "$input_mode" = entry_json ]; then
-                [ -f "$base/$name" ] && [ ! -L "$base/$name" ] && [ -r "$base/$name" ] ||
-                    input_failure "$input_mode" 'missing or unsafe application entry'
-            else
-                [ -f "$base/$name" ] && [ ! -L "$base/$name" ] || fail 'expected a regular entry'
-            fi
+            [ -f "$base/$name" ] && [ ! -L "$base/$name" ] && [ -r "$base/$name" ] ||
+                input_failure "$input_mode" 'missing or unsafe project entry'
             if [ -n "$pins" ]; then
-                [ -f "$pins/$name.lock" ] && [ ! -L "$pins/$name.lock" ] &&
-                    { [ "$input_mode" != entry_json ] || [ -r "$pins/$name.lock" ]; } ||
+                [ -f "$pins/$name.lock" ] && [ ! -L "$pins/$name.lock" ] && [ -r "$pins/$name.lock" ] ||
                     input_failure "$input_mode" 'invalid project lock'
             fi
             total=$((total+1))

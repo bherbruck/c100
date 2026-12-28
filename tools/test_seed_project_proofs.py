@@ -55,6 +55,30 @@ def entry_inputs(cli, zero):
     target.write_text("module demo; i32 main(){return 0;}")
     failure = {"schema": 1, "revision": "r0000000000000000", "ok": False, "diagnostics": []}
 
+    def frame(command, project, final):
+        return b"\0E" + b"\0".join((command, project, final, b""))
+
+    def planner(packet, status=0):
+        proc = subprocess.run([cli.with_name("c100-plan"), "--interpret"], cwd=work,
+                              env=OFFLINE, input=packet, capture_output=True, timeout=10)
+        assert proc.returncode == status, (packet, proc)
+        return proc.stdout
+
+    check = frame(b"check", b"61", b"164")
+    assert json.loads(planner(check)) == failure
+    for n in range(8):
+        output = planner(frame(b"prove", b"157", str(n).encode()))
+        if n < 4:
+            assert json.loads(output) == failure
+        else:
+            assert output == b""
+    for packet in (frame(b"prove", b"61", b"164"), frame(b"build", b"61", b"164"),
+                   frame(b"check", b"62", b"164"), frame(b"check", b"61", b"63")):
+        assert planner(packet) == b""
+    for packet in (check[:-1], check + b"\0", frame(b"check", b"061", b"164"),
+                   frame(b"prove", b"157", b"-1"), frame(b"prove", b"157", b"")):
+        assert planner(packet, 2) == b""
+
     def missing(directory, *options):
         for command in ("check", "prove"):
             args = (command, "--project", directory, "--entry", *options)

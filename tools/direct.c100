@@ -4203,6 +4203,31 @@ i32 filePlan(i32 command, i32 end) {
     return io_finish();
 }
 
+// Initial project input failure. The adapter has already obtained a
+// valid plan. Only JSON entry checks and proofs have a diagnostic frame
+// before the compiler reads the graph. Guard actions precede REPORT_CHECK.
+// NUL E command NUL first-action NUL last-action NUL.
+i32 entryFailure() {
+    i32 name=limit(2);
+    if (name<0) { return 2; }
+    i32 command=keyword(2,name);
+    i32 first=limit(name+1);
+    if (first<0) { return 2; }
+    i32 last=limit(first+1);
+    if (last<0 || io_read(last+1)!= -1) { return 2; }
+    i32 project=natural(name+1,first);
+    i32 action=natural(first+1,last);
+    if (project<0 || action<0) { return 2; }
+    if ((command==CHECK && project==APP && action==REPORT_CHECK) ||
+        (command==PROVE && project==ENTRY_PROOF && action<4)) {
+        /* {"schema":1,"revision":"r */ lit(2505047228301496699); lit(8346255529966508218); lit(502561175746537);
+        /* 0000000000000000 */ lit(3485998880071096368); lit(212768486332464);
+        /* ","ok":false,"diagnostics":[]} */ lit(7047263800812672546); lit(7477003571466697196); lit(4198989958009911278); lit(2059995);
+        put(10);
+    }
+    return io_finish();
+}
+
 i32 main() {
     if (io_mode()==89) { return discover(true); }
     if (io_mode()==81) { return llvmVersion(); }
@@ -4225,6 +4250,7 @@ i32 main() {
         return caseList();
     }
     if (io_mode()==50) {
+        if (io_read(0)==0 && io_read(1)==69) { return entryFailure(); }
         if (io_read(0)==0 && io_read(1)==67) { return suiteResults(); }
         return catalogue();
     }
