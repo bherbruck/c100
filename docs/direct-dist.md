@@ -127,15 +127,25 @@ PATH='' bin/c100 search "empty slice" --json
 bin/c100 describe std.math.midpoint
 bin/c100 examples std.text --target aarch64-linux-gnu --json
 bin/c100 capabilities --json
+bin/c100 status
 ```
 
-These four CLI queries run offline through the installed C100 compiler
+These CLI queries run offline through the installed C100 compiler
 and command planner. Each request checks the standard modules and
 top-level examples from the trusted installation, including their
 imports. It neither executes those examples nor reads a caller project.
 The compiler reports resolved references, signatures, checked bounds,
 effects and source spans. The planner joins examples by referenced
 function, sorts rows and renders plain text or schema 1 JSON.
+
+`status` and `status --json` show the installed launcher path, query
+names and the host capabilities report, including the checked catalogue
+revision. This revision is independent of the installation directory.
+For another target use `capabilities --target TRIPLE --json`.
+`status FILE` is an alias for the standalone `index FILE` and returns
+the compact root-function list. Locked filenames and the full hosted
+file index are outside that alias. Use the [MCP bindings query](seed-mcp.md)
+for declaration and use spans.
 
 Search words are ASCII letters and digits. Every word must occur in the
 qualified name, signature or adjacent comments, ignoring ASCII case.

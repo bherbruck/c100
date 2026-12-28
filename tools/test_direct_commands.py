@@ -2137,6 +2137,31 @@ def discovery_commands(folder):
         return revision
 
     hosted = compare("capabilities")
+    # Status uses the same validated discovery snapshot. Its executable
+    # path belongs to the installation and must be escaped independently.
+    status = json.loads(run("status").stdout)
+    assert status == json.loads(run("status", "--json").stdout)
+    assert status["indexRevision"] == status["revision"] == hosted
+    reference_status = json.loads(run("status", exe=reference).stdout)
+    assert Path(status.pop("compiler")) == cli.resolve()
+    assert Path(reference_status.pop("compiler")) == reference.resolve()
+    assert status["queries"] == reference_status["queries"]
+    for report in (status, reference_status):
+        assert report.pop("indexRevision") == report.pop("revision")
+    assert status == reference_status
+    source = folder / "examples/midpoint.c100"
+    assert run("status", source).stdout == run("index", source).stdout
+    for args in (("--json", "--json"), ("--target", arm), ("--target="+arm,),
+                 ("--", "--json"), (source, "--json")):
+        run("status", *args, status=2)
+    # Relocation changes the launcher path but leaves the index intact.
+    import shutil
+    with tempfile.TemporaryDirectory(dir=folder.parent) as tmp:
+        moved = Path(tmp) / 'mounted "here"\n'
+        shutil.copytree(folder, moved, symlinks=True)
+        result = json.loads(run("status", exe=moved / "bin/c100").stdout)
+        assert Path(result["compiler"]) == (moved / "bin/c100").resolve()
+        assert result["indexRevision"] == hosted
     assert compare("search", "STD") == hosted
     assert compare("search", "empty slice", "--target=x86_64-pc-linux-gnu") == hosted
     assert compare("describe", "std.math.midpoint") == hosted
@@ -2206,6 +2231,7 @@ def discovery_commands(folder):
     bad.unlink()
     bad.write_text("module zzz; #pure #terminates i32 unproved(i32 n){return n+1;}")
     run("capabilities", "--json", status=2)
+    run("status", status=2)
     bad.unlink()
     assert compare("capabilities") == hosted
     print("Standalone discovery matched checked host and freestanding catalogues and rejected partial scans")

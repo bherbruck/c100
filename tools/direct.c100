@@ -121,6 +121,8 @@ i32 keyword(i32 start, i32 end) {
     if (size==10 && a==45045101 && b==120097109 && c==112108101 && triple(start+9,end)==115000000) { return TEST_EXAMPLES; }
     if (size==8 && a==101120097 && b==109112108 && c==101115000) { return EXAMPLES; }
     if (size==12 && a==99097112 && b==97098105 && c==108105116 && triple(start+9,end)==105101115) { return CAPABILITIES; }
+    // status
+    if (size==6 && a==115116097 && b==116117115) { return INSTALL_STATUS; }
     // toolchain
     if (size == 9 && a == 116111111 && b == 108099104 && c == 97105110) { return TOOLCHAIN; }
     // doc
@@ -2697,6 +2699,7 @@ const i32 EXAMPLES=157;
 const i32 CAPABILITIES=158;
 const i32 TEST_EXAMPLES=159;
 const i32 DISCOVER=190;
+const i32 INSTALL_STATUS=185;
 const i32 RUN_EXAMPLES=191;
 
 void remember(i32 bank,i32 i,i32 x) { i32 saved=io_set(bank,i,x); }
@@ -3124,6 +3127,15 @@ i32 examplePlan(i32 count,i32 samples) {
 }
 
 i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
+    // Consume the install path separately from the checked catalog.
+    // Relocating the compiler must not affect source graph revisions.
+    i32 launcher=0;
+    if (cmd==INSTALL_STATUS) {
+        launcher=f;
+        if (f>=fields || discoveryHead(f)!=47 || !validText(discoveryPos(f),discoveryStop(f))) { return 2; }
+        f=f+1;
+        cmd=CAPABILITIES;
+    }
     i32 profile=keyword(discoveryPos(target),discoveryStop(target));
     bool core=profile==ARM_TARGET;
     bool supported=core || profile==X86_TARGET;
@@ -3220,6 +3232,13 @@ i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
     if (!supported) { modules=0; max=0; ok=false; }
     if (json) {
         header(target,core,ok,supported,cmd==DESCRIBE,hash);
+        if (launcher!=0) {
+            /* ,"compiler": */
+            lit(7339081265468461356); lit(954738);
+            stringField(launcher);
+            /* ,"queries":["check","prove","index","search","describe","examples","capabilities"] */
+            lit(8343946998910308652); lit(7766342410205322530); lit(2507338956841457186); lit(3190205699076018476); lit(3190135265343142306); lit(7333451831977800226); lit(7845753303268365858); lit(7053067037807524325); lit(2515145283763647714); lit(93);
+        }
         if (!ok || cmd==CAPABILITIES) {
             /* ,"modules":[ */ lit(8343960295847973164); lit(1498402); moduleList(modules,true,false); put(93);
         }
@@ -3300,7 +3319,8 @@ i32 discover(bool render) {
         if (fields<5) { return 2; }
         return present(TEST_EXAMPLES,0,3,false,4,fields);
     }
-    if (cmd<SEARCH || cmd>CAPABILITIES) { return 2; }
+    bool statusRequest=cmd==INSTALL_STATUS;
+    if (!statusRequest && (cmd<SEARCH || cmd>CAPABILITIES)) { return 2; }
     bool json=false;
     bool positional=false;
     i32 target=0;
@@ -3330,7 +3350,11 @@ i32 discover(bool render) {
         }
         f=f+1;
     }
-    if (f>=fields || (cmd==CAPABILITIES)!=(query==0) ||
+    if (statusRequest) {
+        if (target!=0 || query!=0) { return 2; }
+        json=true;
+    }
+    if (f>=fields || (statusRequest || cmd==CAPABILITIES)!=(query==0) ||
         (query!=0 && !validText(discoveryPos(query),discoveryStop(query))) ||
         (target!=0 && !validText(discoveryPos(target),discoveryStop(target)))) { return 2; }
     if (!render) {
@@ -3450,6 +3474,10 @@ i32 commandPlan() {
     if (end < 0) { return 2; }
     if (end==5 && triple(0,end)==98101110 && triple(3,end)==99104000) { return benchPlan(end); }
     i32 command = keyword(0,end);
+    if (command==INSTALL_STATUS) {
+        if (io_read(end+1)>0 && io_read(end+1)!=45) { return streamPlan(INDEX,end); }
+        return discover(false);
+    }
     if (command>=SEARCH && command<=CAPABILITIES) { return discover(false); }
     if (command==TOOLCHAIN) {
         if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
@@ -3503,6 +3531,10 @@ i32 commandPlan() {
     if (command == SELF_REBUILD) { return rebuildPlan(end); }
     if (command == TEST) { return testPlan(end); }
     if (command < CHECK || command > RUN) { return 2; }
+    return filePlan(command,end);
+}
+
+i32 filePlan(i32 command, i32 end) {
     end = limit(end+1);
     if (end < 0) { return 2; }
     i32 nativeCache=0;

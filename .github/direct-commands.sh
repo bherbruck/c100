@@ -45,6 +45,8 @@ printf 'module sample;\ni32 main() {\n    return 0; // }\n}\n' | cmp - clean.c10
 "$cli" fmt clean.c100 --check
 
 # Installed catalogue paths stay usable without a backend or external utilities.
+PATH='' "$cli" status > answer
+case $(cat answer) in *'"compiler":"'"$cli"'","queries":["check","prove","index"'*) ;; *) exit 1 ;; esac
 PATH='' "$cli" search "unsigned midpoint" > answer
 case $(cat answer) in *'std.math.midpoint '*) ;; *) exit 1 ;; esac
 PATH='' "$cli" examples std.compress --target=aarch64-linux-gnu --json > answer

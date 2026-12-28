@@ -23,7 +23,7 @@ usage() {
         'c100 fmt FILE [--check]' \
         'c100 mcp [ROOT] | mcp --project DIR [--locked PINS]' \
         'c100 search TEXT | describe ID | examples ID | capabilities [--target TRIPLE] [--json]' \
-        'c100 index FILE' \
+        'c100 index FILE | status [FILE | --json]' \
         'c100 dist [--from DIR] (-o NEW_ARCHIVE.tar.gz | --check ARCHIVE.tar.gz)' \
         'c100 bench FILE --replace FROM TO [--samples N] [--warmup N] --call NAME [ARG ...]' \
         'c100 self-rebuild --verify | -o NEW_DIR (insert --opt 2 before either option for full compiler optimization)' \
@@ -93,6 +93,12 @@ if [ "$actions" = 190 ] || [ "$actions" = 191 ]; then
         export LC_ALL=C
         set +f
         printf '%s\000' "$@" '' x86_64-pc-linux-gnu || exit 2
+        if [ "$1" = status ]; then
+            # Resolve directory components without a PATH lookup. Putting
+            # the filename last preserves even trailing newlines in PWD.
+            launcher=$(CDPATH= cd -P -- "$bin" && printf '%s/c100' "${PWD%/}") || exit 2
+            printf '%s\000' "$launcher" || exit 2
+        fi
         for where in std examples; do
             dir=$home/$where
             [ -d "$dir" ] && [ ! -L "$dir" ] || exit 2
