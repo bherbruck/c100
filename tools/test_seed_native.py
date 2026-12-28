@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
 import subprocess
 import tempfile
@@ -81,7 +82,33 @@ i32 main(){return step(41);}
 RECURSE = "i32 down(i32 n){if(n==0){return 42;}return down(n-1);}"
 
 
+LOOPS = """module nested;
+const i32 LO = -4;
+const u64 BIG = 18446744073709551615;
+i32 bump(i32 x) #requires(x >= LO) #ensures(result > x && x >= LO) { return x + 1; }
+i32 main(){
+    i32 i = LO;
+    i32 total = 0;
+    while (i < 1000000) #invariant(i >= LO) {
+        i = bump(i);
+        if (i < 0) { continue; }
+        i32 j = 0;
+        while (j < 3) {
+            const i32 c = 2;
+            j = j + 1;
+            if (j == c) { break; }
+            total = total + 1;
+        }
+    }
+    #check(BIG > cast<u64>(i));
+    return cast<i32>(cast<u64>(total));
+}
+"""
+
+
 def fixtures():
+    yield "loops", LOOPS.replace("1000000","41"), 42
+    yield "invariant", LOOPS.replace("i >= LO", "i < 5"), ("T0008", "#invariant(i < 5)")
     yield "midpoint", (ROOT / "examples/midpoint.c100").read_text(), 0
     yield "widths", widths(), 42
     yield "control", CONTROL, -2147483648
@@ -158,6 +185,20 @@ def differential(folder, env):
             native = run(out, status=status)
             assert native == streams, (seed, opt, name, native, streams)
             out.unlink()
+
+
+def stack_limit(folder, env):
+    src, out = folder / "loops.c100", folder / "loops"
+    src.write_text(LOOPS)
+    def small_stack():
+        _, hard = resource.getrlimit(resource.RLIMIT_STACK)
+        resource.setrlimit(resource.RLIMIT_STACK, (512 * 1024, hard))
+    for opt in ("0", "2"):
+        run(SEEDS[-1], "build", src, "--native", "--opt", opt, "--print-result",
+            "-o", out, env=env)
+        result = subprocess.run([out], env=env, capture_output=True,
+                                timeout=30, preexec_fn=small_stack)
+        assert (result.returncode, result.stdout, result.stderr) == (0, b"1000001\n", b""), result
 
 
 def refusal(folder, env):
@@ -237,6 +278,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="native seed '") as tmp:
         folder = Path(tmp)
         differential(folder, env)
+        stack_limit(folder, env)
         refusal(folder, env)
     print("Seed LLVM parity, checked widths, traps, depth, contracts and rollback passed")
 
