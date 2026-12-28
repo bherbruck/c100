@@ -21,6 +21,7 @@ usage() {
         'c100 fmt --project DIR --check [--locked DIR]' \
         'c100 fmt FILE [--check]' \
         'c100 mcp [ROOT]' \
+        'c100 search TEXT | describe ID | examples ID | capabilities [--target TRIPLE] [--json]' \
         'c100 index FILE' \
         'c100 self-rebuild --verify | -o NEW_DIR' \
         'c100 lsp [ROOT]' \
@@ -75,6 +76,52 @@ read -r argc dirarg pinarg outarg actions <<EOF
 $plan
 EOF
 [ "$argc" = "$#" ] && [ -n "$actions" ] || fail 'incomplete command plan'
+# Keep the scanner off the user's PATH and out of the working tree.
+# A missing final marker invalidates the whole scan, including any
+# successful compilation earlier in the pipeline.
+if [ "$actions" = 190 ]; then
+    home=$bin/..
+    catalogue() (
+        export LC_ALL=C
+        set +f
+        printf '%s\000' "$@" '' x86_64-pc-linux-gnu || exit 2
+        for where in std examples; do
+            dir=$home/$where
+            [ -d "$dir" ] && [ ! -L "$dir" ] || exit 2
+            for path in "$dir"/.*.c100 "$dir"/.c100; do
+                if [ -e "$path" ] || [ -L "$path" ]; then exit 2; fi
+            done
+            for path in "$dir"/*.c100; do
+                [ -f "$path" ] && [ ! -L "$path" ] || exit 2
+                case ${path##*/} in *[!a-zA-Z0-9_.-]*) exit 2 ;; esac
+                if [ "$where" = std ]; then
+                    printf 'M\000' || exit 2
+                    kind=C
+                else
+                    printf 'E\000examples/%s\000' "${path##*/}" || exit 2
+                    kind=E
+                fi
+                "$bin/c100-ir" --document 0 "$kind" < "$path" 3< "$home" 4< "$home" || exit 2
+            done
+        done
+        printf 'Z\000'
+    )
+    # JSON status reports go to stdout. A plain unavailable reason goes
+    # to stderr. Preserve every newline in the returned example sources.
+    status=0
+    answer=$(
+        code=0
+        catalogue "$@" | "$bin/c100-plan" --document 0 || code=$?
+        printf .
+        exit "$code"
+    ) || status=$?
+    case $status/$dirarg in
+        0/*|1/1) printf '%s' "${answer%.}" ;;
+        1/0) printf '%s' "${answer%.}" >&2 ;;
+        *) fail 'cannot read installed library and examples' ;;
+    esac
+    exit "$status"
+fi
 # The release backend is a matched pair. A second PATH search could
 # silently pick up an unrelated optimizer. Resolve it beside llc unless
 # the caller explicitly selects another trusted executable.

@@ -112,6 +112,10 @@ i32 keyword(i32 start, i32 end) {
     i32 b = triple(start+3,end);
     i32 c = triple(start+6,end);
     i32 size = end-start;
+    if (size==6 && a==115101097 && b==114099104) { return SEARCH; }
+    if (size==8 && a==100101115 && b==99114105 && c==98101000) { return DESCRIBE; }
+    if (size==8 && a==101120097 && b==109112108 && c==101115000) { return EXAMPLES; }
+    if (size==12 && a==99097112 && b==97098105 && c==108105116 && triple(start+9,end)==105101115) { return CAPABILITIES; }
     // toolchain
     if (size == 9 && a == 116111111 && b == 108099104 && c == 97105110) { return TOOLCHAIN; }
     // doc
@@ -1853,7 +1857,617 @@ i32 llvmVersion() {
     return 2;
 }
 
+// Discovery consumes only checked, NUL-framed compiler metadata. No
+// imported code runs. Bank 0 stores field offsets, 1..3 sorted export,
+// module and example indices. Bank 4 links each row to its graph. Bank
+// 5 stores revision bytes. Bank 6 caches the selection for each row.
+const i32 SEARCH=155;
+const i32 DESCRIBE=156;
+const i32 EXAMPLES=157;
+const i32 CAPABILITIES=158;
+const i32 DISCOVER=190;
+
+void remember(i32 bank,i32 i,i32 x) { i32 saved=io_set(bank,i,x); }
+i32 discoveryPos(i32 f) { return io_get(0,f); }
+i32 discoveryStop(i32 f) { return discoveryPos(f+1)-1; }
+i32 discoveryHead(i32 f) { return io_read(discoveryPos(f)); }
+bool empty(i32 f) { return discoveryHead(f)==0; }
+i32 afterList(i32 f) {
+    while (discoveryPos(f)>0 && !empty(f)) { f=f+1; }
+    return f+1;
+}
+bool equalField(i32 p,i32 f) {
+    return sameRange(discoveryPos(f),discoveryPos(f+1),p);
+}
+bool validText(i32 p,i32 end) {
+    if (end-p>4096) { return false; }
+    bool content=false;
+    while (p<end) {
+        i32 c=io_read(p);
+        if (c!=32 && (c<9 || c>13)) { content=true; }
+        p=p+1;
+        if (c>=128) {
+            i32 b=io_read(p);
+            if (c<194 || c>244 || (c==224 && b<160) || (c==237 && b>159) ||
+                (c==240 && b<144) || (c==244 && b>143)) { return false; }
+            i32 n=1;
+            if (c>=224) { n=2; }
+            if (c>=240) { n=3; }
+            while (n>0) {
+                if (io_read(p)<128 || io_read(p)>191) { return false; }
+                p=p+1; n=n-1;
+            }
+        }
+    }
+    return content;
+}
+
+// The low and high halves implement FNV-1a with checked arithmetic.
+// These presentation revisions never authorize proof or code reuse.
+const u64 BASIS=14695981039346656037;
+const u64 BASE32=4294967296;
+u64 mixByte(u64 hash,i32 c) {
+    u64 x=hash%256;
+    u64 lo=hash%BASE32-x;
+    u64 bit=1;
+    while (bit!=256) {
+        if (x%2!=cast<u64>(c%2)) { lo=lo+bit; }
+        bit=bit*2; x=x/2; c=c/2;
+    }
+    u64 partial=lo*435;
+    u64 hi=(hash/BASE32*435+lo*256+partial/BASE32)%BASE32;
+    return hi*BASE32+partial%BASE32;
+}
+u64 mixField(u64 hash,i32 f) {
+    i32 p=discoveryPos(f);
+    while (p<discoveryStop(f)) { hash=mixByte(hash,io_read(p)); p=p+1; }
+    return mixByte(hash,255);
+}
+void graphRevision(i32 f) {
+    i32 first=f;
+    u64 hash=BASIS;
+    while (!empty(f)) { hash=mixField(hash,f); f=f+1; }
+    i32 i=15;
+    while (i>=0) {
+        remember(5,first*16+i,cast<i32>(hash%16));
+        hash=hash/16; i=i-1;
+    }
+}
+void discoveryDigit(i32 n) {
+    if (n<10) { put(48+n); } else { put(87+n); }
+}
+void graphId(i32 f) {
+    put(114);
+    i32 i=0;
+    while (i<16) { discoveryDigit(io_get(5,f*16+i)); i=i+1; }
+}
+void indexId(u64 hash) {
+    put(105);
+    u64 scale=1152921504606846976;
+    while (scale!=0) {
+        discoveryDigit(cast<i32>(hash/scale%16));
+        scale=scale/16;
+    }
+}
+
+// Packed ASCII literals are written low seven bits first.
+void lit(u64 x) {
+    while (x!=0) { put(cast<i32>(x%128)); x=x/128; }
+}
+void escaped(i32 first,i32 end) {
+    while (first<end) {
+        i32 c=io_read(first);
+        if (c<32) {
+            put(92); put(117); put(48); put(48); discoveryDigit(c/16); discoveryDigit(c%16);
+        } else {
+            if (c==34 || c==92) { put(92); }
+            put(c);
+        }
+        first=first+1;
+    }
+}
+void quote(i32 first,i32 end) {
+    put(34); escaped(first,end); put(34);
+}
+void stringField(i32 f) { quote(discoveryPos(f),discoveryStop(f)); }
+void plain(i32 f) { copyRange(discoveryPos(f),discoveryStop(f)); }
+void discoveryStrings(i32 f) {
+    put(91);
+    while (!empty(f)) {
+        stringField(f); f=f+1;
+        if (!empty(f)) { put(44); }
+    }
+    put(93);
+}
+void separated(i32 first,i32 end) {
+    put(91);
+    while (first<end) {
+        i32 p=first;
+        while (p<end && io_read(p)!=44) { p=p+1; }
+        quote(first,p); first=p+2;
+        if (first<end) { put(44); }
+    }
+    put(93);
+}
+i32 fold(i32 c) {
+    if (65<=c && c<=90) { return c+32; }
+    return c;
+}
+bool discoveryWord(i32 c) {
+    return (48<=c && c<=57) || (97<=fold(c) && fold(c)<=122);
+}
+bool contains(i32 f,i32 first,i32 end) {
+    i32 start=discoveryPos(f);
+    while (start<=discoveryStop(f)-(end-first)) {
+        i32 p=first;
+        while (p<end && fold(io_read(start+p-first))==fold(io_read(p))) { p=p+1; }
+        if (p==end) { return true; }
+        start=start+1;
+    }
+    return false;
+}
+// Same all-words query as tools/discover.c100 over ID, signature, prose.
+bool matches(i32 row,i32 p) {
+    bool found=false;
+    while (io_read(p)>0) {
+        if (discoveryWord(io_read(p))) {
+            i32 first=p;
+            while (discoveryWord(io_read(p))) { p=p+1; }
+            if (!contains(row,first,p) && !contains(row+3,first,p) &&
+                !contains(row+4,first,p)) { return false; }
+            found=true;
+        } else { p=p+1; }
+    }
+    return found;
+}
+bool insert(i32 bank,i32 count,i32 row) {
+    i32 i=count;
+    while (i>0) {
+        i32 other=io_get(bank,i-1);
+        if (!earlier(discoveryPos(row),discoveryPos(other))) {
+            if (equalField(discoveryPos(other),row)) { return false; }
+            break;
+        }
+        remember(bank,i,other); i=i-1;
+    }
+    remember(bank,i,row);
+    return true;
+}
+bool used(i32 sample,i32 row) {
+    i32 f=afterList(sample+1)+1;
+    while (!empty(f)) {
+        if (equalField(discoveryPos(f),row)) { return true; }
+        f=f+1;
+    }
+    return false;
+}
+void effects(i32 f) {
+    if (discoveryHead(f)==117) { /* "unknown" */ lit(2512409903385787042); return; }
+    if (discoveryHead(f)==110) { /* [] */ lit(11995); return; }
+    separated(discoveryPos(f),discoveryStop(f)-1);
+}
+void discoveryMode(i32 c) {
+    if (c==49) { /* "shared" */ lit(19583604207794594); return; }
+    if (c==50) { /* "exclusive" */ lit(8562415666223526562); lit(4453); return; }
+    /* "value" */ lit(153035549997858);
+}
+void callback(i32 f) {
+    i32 i=discoveryPos(f)+2;
+    /* ,"callable":{"kind":"sync","representation":"thin","callingConvention":"c100", */ lit(7837819602090905900); lit(7268149379430519141); lit(3190113654983400738); lit(7983702565988170018); lit(2482762637759033588); lit(7045469721836811380); lit(8565211104498316908); lit(2482762637759035237); lit(1521056749795);
+    /* "effectSummary":{"version":2,"declared":"unknown","inferred":"unknown","published":"unknown"}, */ lit(8477976950908498594); lit(2519457329210488557); lit(4198968380092101366); lit(8269650283765208626); lit(7987058803642774117); lit(7412262061744045039); lit(8450135082839882085); lit(2474881340571104750); lit(7263078725709249264); lit(8637828626725248290); lit(94327150);
+    /* "effects":"unknown","allocation":"unknown","modes":[ */ lit(2515211044269961890); lit(7993818380318363962); lit(7045810590277211682); lit(7992352024527893748); lit(7873612760607356779); lit(402224466981487);
+    while (i<discoveryStop(f) && io_read(i)!=58) {
+        discoveryMode(io_read(i)); i=i+1;
+        if (io_read(i)!=58) { put(44); }
+    }
+    /* ],"result": */ lit(8419998053532472925); lit(7458); quote(i+1,discoveryStop(f));
+    /* ,"typeArguments":[],"errors":[],"resultMode":"value","requires":[],"ensures":[], */ lit(7486397854273835308); lit(6590045671072036597); lit(8351291740038665821); lit(8343983817198329122); lit(4198928421247334005); lit(2474881030790085410); lit(2515145590073750258); lit(8495965011751431610); lit(25181958654718706);
+    /* "size":8,"alignment":8,"captures":[]} */ lit(3202315617358739874); lit(7983676483979391138); lit(8125493264495055220); lit(6752840977301158644); lit(125);
+}
+void allocation(i32 f) {
+    if (discoveryHead(f)==117) { /* "unknown" */ lit(2512409903385787042); }
+    else { if (discoveryHead(f)==97) { /* "possible" */ lit(7339050240243922978); lit(34); } else { /* "none" */ lit(1195575605026); } }
+}
+void rowFields(i32 r,i32 samples,i32 target) {
+    i32 effective=r+7;
+    if (discoveryHead(effective)==117) { effective=r+8; }
+    i32 pre=r+12;
+    i32 post=afterList(pre);
+    i32 args=afterList(post);
+    bool task=io_read(discoveryPos(r+6))==49;
+    i32 cap=io_read(discoveryPos(r+6)+2)-48;
+    /* "id": */ lit(15642211490); stringField(r);
+    /* ,"revision":" */ lit(8058012098329612588); lit(72257902); graphId(io_get(4,r)+1);
+    /* ","public":true,"start": */ lit(7193289942784054818); lit(8305960628806032674); lit(2002236780788); plain(r+1);
+    /* ,"end": */ lit(256282004640044); plain(r+2);
+    /* ,"signature": */ lit(8496471114988179756); lit(122204914); stringField(r+3);
+    /* ,"kind": */ lit(32804096603509036); if (task) { /* "async" */ lit(152964979028130); } else { /* "sync" */ lit(1195038898594); }
+    /* ,"representation":"thin","callingConvention":"c100","effectSummary":{"version":2,"declared": */ lit(7343004392460423468); lit(4198968380093921902); lit(7153036820198603298); lit(7989121026921018977); lit(4198968380094132982); lit(7297151991511019938); lit(7916156749704950630); lit(7344398867806189921); lit(3198937920031062514); lit(7263122088485548578); lit(7458);
+    effects(r+7); /* ,"inferred": */ lit(7342498167769420076); lit(954724); effects(r+8);
+    /* ,"published": */ lit(7559194556877246764); lit(122204773); effects(effective);
+    /* },"effects": */ lit(8414860688772077181); lit(954739); effects(effective);
+    if (task) {
+        /* ,"creationEffects":["alloc"],"pollEffects": */ lit(8058016216961831212); lit(2515211044269957870); lit(2506182165887757754); lit(7389196868561442397); lit(256286043730662); effects(effective);
+        /* ,"pollAllocation": */ lit(7843308364166336812); lit(4198968380093919727); allocation(effective);
+        /* ,"frameAllocation":"dynamic","requiresAt":"creation", */ lit(7819259877256696108); lit(2512374514444728300); lit(7193294304611733818); lit(8274193946876876322); lit(8270449301529852389); lit(24923141121585381);
+        /* "ensuresAt":"completion","progress":"unknown","requiresExecutor":true,"allocation":"required" */ lit(4748931008466498210); lit(7845753778527441268); lit(8089785542704265829); lit(4198990506687592434); lit(2512409903385787042); lit(7342459138040697132); lit(8277567385427124979); lit(7008923936123329826); lit(7989288595862845036); lit(8274193946876878114); lit(569957);
+    } else {
+        /* ,"allocation": */ lit(8413726303636181292); lit(15642376169); allocation(effective);
+    }
+    /* ,"modes":[ */ lit(4198990025376616748); lit(91);
+    i32 p=args;
+    while (!empty(p)) {
+        if (p!=args) { put(44); }
+        discoveryMode(discoveryHead(p+2)); p=p+3;
+    }
+    /* ],"result": */ lit(8419998053532472925); lit(7458); stringField(r+5);
+    /* ,"typeArguments":[] */ lit(7486397854273835308); lit(6590045671072036597); lit(93);
+    if (!empty(r+9)) {
+        /* ,"family": */ lit(2518553767913820460); lit(58);
+        if (empty(r+10)) { /* "Option" */ lit(19627925894342562); }
+        else { /* "Result","errorType": */ lit(3190188351981971746); lit(8138940859566305954); lit(954725); stringField(r+10); }
+        /* ,"successType": */ lit(8351810190139248940); lit(2002205293780); stringField(r+9);
+    }
+    /* ,"errors": */ lit(2515202664008601900); lit(58);
+    if (empty(r+11)) { /* [] */ lit(11995); }
+    else { separated(discoveryPos(r+11)+20,discoveryStop(r+11)-1); }
+    /* ,"resultMode":"value","requires": */ lit(5614215975713673516); lit(7837346454939726447); lit(8494799976101622517); lit(2002234472809); discoveryStrings(pre);
+    /* ,"ensures": */ lit(8343986688151343404); lit(7458); discoveryStrings(post);
+    /* ,"size":8,"alignment":8,"captures":[],"parameters":[ */ lit(4068029400308568364); lit(7339665895336726828); lit(7045469727632177774); lit(6590045667054156400); lit(7339609096549078621); lit(402224467194612);
+    p=args;
+    while (!empty(p)) {
+        if (p!=args) { put(44); }
+        /* {"name": */ lit(32804130678083963); stringField(p);
+        /* ,"type": */ lit(32804131533820204); stringField(p+1);
+        /* ,"mode": */ lit(32804128291508524); discoveryMode(discoveryHead(p+2));
+        if (discoveryStop(p+2)>discoveryPos(p+2)+1) { callback(p+2); }
+        put(125); p=p+3;
+    }
+    /* ],"targets":[ */ lit(8415995795778082397); lit(191795571); stringField(target);
+    /* ],"availability":"available","verification": */ lit(7050850376306169437); lit(2482763017058202850); lit(7339049963465767777); lit(7623934008485254690); lit(32804440469483747);
+    if (io_read(discoveryPos(r+6)+1)==49) { /* "verified" */ lit(7263082677091793698); lit(34); } else { /* "unknown" */ lit(2512409903385787042); }
+    /* ,"stability":"experimental","capabilities": */ lit(7627311157373358380); lit(7341398637777829108); lit(2511187418241791218); lit(7841764272927985964); lit(256286012373609);
+    if (cap==0) { /* null */ lit(228276974); }
+    else {
+        /* ["core" */ lit(153034751005019);
+        if (cap>=2) { /* ,"alloc" */ lit(19579548170998060); }
+        if (cap>=3) { /* ,"async" */ lit(19579517315600684); }
+        if (cap>=4) { /* ,"io" */ lit(9361314092); }
+        put(93);
+    }
+    /* ,"documentation": */ lit(7983676723436261676); lit(32804440469483764); quote(discoveryPos(r+4),discoveryStop(r+4)-1);
+    /* ,"examples":[ */ lit(7339111945512505644); lit(191795571);
+    bool first=true;
+    i32 j=0;
+    while (j<samples) {
+        i32 sample=io_get(3,j);
+        if (used(sample,r)) {
+            if (!first) { put(44); }
+            stringField(sample); first=false;
+        }
+        j=j+1;
+    }
+    put(93);
+}
+void sampleFields(i32 sample,i32 count,i32 target,bool core,bool json) {
+    i32 entry=discoveryHead(afterList(afterList(sample+1)+1));
+    if (!json) {
+        plain(sample); put(10);
+        if (core) {
+            /* Freestanding entry  */ lit(7268114525993924934); lit(8783659153426610025); lit(32);
+            if (entry==52) { /* transform_main\n */ lit(7918945763782588788); lit(373347088095); }
+            else { if (entry==50) { /* bytes_main\n */ lit(7621136201792961762); lit(1390); } else { /* main\n */ lit(2916774125); } }
+        }
+        plain(sample+1); put(10);
+        return;
+    }
+    /* {"id": */ lit(2002203070843); stringField(sample);
+    /* ,"source": */ lit(2507255497841496364); lit(58); stringField(sample+1);
+    if (core) {
+        if (entry==52) { /* ,"entry":"transform_main" */ lit(4199016864625021228); lit(8277505747000801826); lit(153341543542765); }
+        else { if (entry==50) { /* ,"entry":"bytes_main" */ lit(4199016864625021228); lit(7051369959747645730); lit(571241); } else { /* ,"entry":"main" */ lit(4199016864625021228); lit(1197980808866); } }
+    }
+    if (entry==51) { /* ,"asyncEntry":"example" */ lit(7965618109857419564); lit(7057586002660850036); lit(9340401773); }
+    /* ,"symbols":[ */ lit(8347913489263415596); lit(1498402);
+    i32 i=0;
+    bool first=true;
+    while (i<count) {
+        i32 row=io_get(1,i);
+        if (used(sample,row)) {
+            if (!first) { put(44); }
+            stringField(row); first=false;
+        }
+        i=i+1;
+    }
+    /* ],"revision":" */ lit(7631252495310296669); lit(9249011567); graphId(sample+1);
+    /* ","target": */ lit(8415995795778082338); lit(7458); stringField(target); put(125);
+}
+void plainRow(i32 r,bool search) {
+    plain(r);
+    if (search) {
+        put(32);
+        i32 i=discoveryPos(r+4);
+        while (i<discoveryStop(r+4) && io_read(i)!=10) { put(io_read(i)); i=i+1; }
+        put(10);
+    } else {
+        put(10);
+        i32 end=discoveryStop(r+3);
+        while (end>discoveryPos(r+3) && io_read(end-1)<=32) { end=end-1; }
+        copyRange(discoveryPos(r+3),end); put(10);
+        plain(r+4);
+        if (!empty(r+11)) { copyRange(discoveryPos(r+11)+1,discoveryStop(r+11)); }
+    }
+}
+void header(i32 target,bool core,bool ok,bool supported,bool describe,u64 hash) {
+    /* {"schema":1,"ok": */ lit(2505047228301496699); lit(32804337240185018); if (ok) { /* true */ lit(213743988); } else { /* false */ lit(27354935526); }
+    /* ,"diagnostics":[],"target": */ lit(8349598109620834604); lit(3223290707803960564); lit(4198994424234539554); stringField(target);
+    /* ,"runtimeABI":4,"indexRevision":" */ lit(7339644353142100268); lit(7585382988793405761); lit(8346255521557869166); lit(1183873480681); indexId(hash);
+    /* ","executor": */ lit(8424984962312738338); lit(122206575);
+    if (!supported || core) { /* null */ lit(228276974); }
+    else {
+        /* {"kind":"cooperative","queue":"fifo","clock":"virtual","frameAllocation":"dynamic", */ lit(2482762293893058939); lit(7631780123449751523); lit(8488114911045006070); lit(2512897878088651109); lit(4198954775231385900); lit(2511187454239341346); lit(7819259877256696108); lit(2512374514444728300); lit(7193294304611733818); lit(5666);
+        /* "progress":"unknown","cancellation":"cooperative","input":"scripted-bytes", */ lit(8351810706596476962); lit(8637828626725248290); lit(7334036187877413230); lit(4198968380093920876); lit(8413791931816735138); lit(8132838002123176809); lit(7630663035895986805); lit(7343654735600777840); lit(725363);
+        /* "hostedInput":["stdin","file","tcp"]} */ lit(7967873997138031650); lit(8423572829003135728); lit(7841779682064970980); lit(6720992557977506149); lit(125);
+    }
+    if (core) { /* ,"profile":"freestanding","coreABI":2 */ lit(7339080922414453036); lit(8423867856890404130); lit(2474881097624270689); lit(4198804095416186851); lit(50); }
+    if (!ok || !describe) {
+        /* ,"revision":" */ lit(8058012098329612588); lit(72257902); indexId(hash);
+        /* ","availability": */ lit(7050850376306169378); lit(32804819768653026); if (ok) { /* "available" */ lit(7837819601285918882); lit(4453); } else { /* "unavailable" */ lit(7050850376307423906); lit(72971874); }
+        /* ,"targets":[ */ lit(8352373281516228908); lit(1498402);
+        if (supported) { stringField(target); }
+        else { /* "x86_64-pc-linux-gnu","aarch64-linux-gnu" */ lit(8096013859611884578); lit(7447796749231134435); lit(7198308057070746350); lit(8713263851076655976); lit(9373987757); }
+        put(93);
+    }
+}
+void moduleList(i32 count,bool json,bool reason) {
+    i32 i=0;
+    while (i<count) {
+        i32 m=io_get(2,i);
+        if (json || reason) {
+            if (i>0) { put(44); if (reason) { put(32); } }
+            if (reason) { plain(m); } else { stringField(m); }
+        } else { plain(m); put(10); }
+        i=i+1;
+    }
+}
+void reportCaps(i32 max,bool json) {
+    if (json) {
+        /* ,"capabilities":[ */ lit(7841764272927985964); lit(51484731773713001);
+        if (max>=2) { /* "alloc", */ lit(24922763170623650); }
+        if (max>=3) { /* "async", */ lit(24922762929565858); }
+        if (max>=1) { /* "core" */ lit(1195583992226); }
+        if (max>=4) { /* ,"io" */ lit(9361314092); }
+        put(93);
+    } else {
+        if (max>=2) { /* alloc\n */ lit(370407061089); }
+        if (max>=3) { /* async\n */ lit(370405177825); }
+        /* core\n */ lit(2898048995);
+        if (max>=4) { /* io\n */ lit(178153); }
+    }
+}
+void unavailable(i32 query,i32 target,i32 modules,bool supported,bool json) {
+    if (json) { /* ,"reason":" */ lit(2512374852950462764); lit(4410); }
+    if (!supported) {
+        /* Unsupported target  */ lit(8423349264855136085); lit(8415995795778056805); lit(32);
+        if (json) { escaped(discoveryPos(target),discoveryStop(target)); } else { plain(target); }
+        /* . This toolchain supports x86_64-pc-linux-gnu and aarch64-linux-gnu (freestanding only). */ lit(8063839850070347822); lit(8305125132017923695); lit(8665435474975537269); lit(3298817918566390584); lit(8493117574752220396); lit(7198308056652558496); lit(8713263851076655976); lit(7342443276491535277); lit(7484321941373663717); lit(203751597782944);
+    } else {
+        if (json) { escaped(discoveryPos(query),discoveryStop(query)); } else { plain(query); }
+        /*  is unavailable for  */ lit(7056445137741477024); lit(8055958070479058537); lit(4210); plain(target);
+        /* . Installed modules:  */ lit(7843449378408910894); lit(7339133630241321573); lit(531827); moduleList(modules,json,true); put(46);
+    }
+    if (json) { put(34); } else { put(10); }
+}
+
+i32 present(i32 cmd,i32 query,i32 target,bool json,i32 f,i32 fields) {
+    i32 profile=keyword(discoveryPos(target),discoveryStop(target));
+    bool core=profile==ARM_TARGET;
+    bool supported=core || profile==X86_TARGET;
+    i32 count=0;
+    i32 samples=0;
+    i32 modules=0;
+    i32 max=0;
+    u64 hash=mixField(BASIS,target);
+    while (f<fields && discoveryHead(f)==77) {
+        i32 m=f+1;
+        if (m>=fields || empty(m)) { return 2; }
+        f=afterList(m+1);
+        if (f>=fields || f>16382) { return 2; }
+        graphRevision(m+1);
+        bool allowed=!core || discoveryHead(f)==49;
+        f=f+1;
+        bool published=false;
+        while (f<fields && !empty(f)) {
+            i32 r=f;
+            if (r+12>=fields || discoveryStop(r+6)-discoveryPos(r+6)!=3) { return 2; }
+            i32 cap=io_read(discoveryPos(r+6)+2)-48;
+            f=afterList(afterList(r+12));
+            while (f<fields && !empty(f)) { f=f+3; }
+            if (f>=fields) { return 2; }
+            f=f+1;
+            if (allowed && (!core || cap==1)) {
+                if (cap>max) { max=cap; }
+                if (!insert(1,count,r)) { return 2; }
+                remember(4,r,m); count=count+1;
+                published=true;
+            }
+        }
+        if (published) {
+            if (!insert(2,modules,m)) { return 2; }
+            modules=modules+1;
+        }
+        f=f+1;
+    }
+    if (count==0) { return 2; }
+    while (f<fields && discoveryHead(f)==69) {
+        i32 sample=f+1;
+        if (sample>=fields || empty(sample)) { return 2; }
+        f=afterList(sample+1);
+        if (f>=fields || f>16382) { return 2; }
+        bool allowed=!core || discoveryHead(f)==49;
+        f=f+1;
+        bool found=false;
+        while (f<fields && !empty(f)) {
+            i32 i=0;
+            while (i<count && !equalField(discoveryPos(f),io_get(1,i))) { i=i+1; }
+            if (i<count) { found=true; }
+            else { if (core) { allowed=false; } }
+            f=f+1;
+        }
+        f=f+1;
+        if (f>=fields) { return 2; }
+        i32 entry=discoveryHead(f);
+        if (allowed && found && (entry==49 || (core && (entry==50 || entry==52)) || (!core && entry==51))) {
+            graphRevision(sample+1);
+            if (!insert(3,samples,sample)) { return 2; }
+            samples=samples+1;
+        }
+        f=f+1;
+    }
+    if (f+1!=fields || discoveryHead(f)!=90 || discoveryStop(f)!=discoveryPos(f)+1) { return 2; }
+    bool ok=cmd==SEARCH || cmd==CAPABILITIES;
+    i32 i=0;
+    while (i<count) {
+        i32 r=io_get(1,i);
+        i32 moduleIndex=io_get(4,r);
+        hash=mixField(hash,r);
+        if ((cmd==SEARCH && matches(r,discoveryPos(query))) ||
+            (cmd==DESCRIBE && equalField(discoveryPos(query),r)) ||
+            (cmd==EXAMPLES && (equalField(discoveryPos(query),r) || equalField(discoveryPos(query),moduleIndex)))) {
+            remember(6,r,1); ok=true;
+        }
+        i=i+1;
+    }
+    // The catalogue digest covers checked source graphs and the target,
+    // independently of query spelling or presentation.
+    i=0;
+    while (i<modules+samples) {
+        i32 key=io_get(2,i);
+        if (i>=modules) { key=io_get(3,i-modules); }
+        hash=mixField(hash,key);
+        i32 j=0;
+        while (j<16) { hash=mixByte(hash,io_get(5,(key+1)*16+j)); j=j+1; }
+        i=i+1;
+    }
+    if (!supported) { modules=0; max=0; ok=false; }
+    if (json) {
+        header(target,core,ok,supported,cmd==DESCRIBE,hash);
+        if (!ok || cmd==CAPABILITIES) {
+            /* ,"modules":[ */ lit(8343960295847973164); lit(1498402); moduleList(modules,true,false); put(93);
+        }
+        if (!supported || (ok && cmd==CAPABILITIES)) { reportCaps(max,true); }
+    }
+    if (!ok) { unavailable(query,target,modules,supported,json); }
+    else {
+        if (cmd==CAPABILITIES && !json) {
+            plain(target); put(10); reportCaps(max,false); moduleList(modules,false,false);
+            if (core) { /* Profile freestanding, core ABI 2\n */ lit(7368336932328962384); lit(7622829518716760818); lit(2363206172385424366); lit(357087469889); }
+            else { /* Executor cooperative fifo virtual clock\n */ lit(2370511504412343365); lit(7631780123449751523); lit(8521302211241194230); lit(7838096676110547305); lit(22737391); }
+        }
+        bool first=true;
+        if (cmd==EXAMPLES) {
+            if (json) { /* ,"examples":[ */ lit(7339111945512505644); lit(191795571); }
+            i=0;
+            while (i<samples) {
+                i32 sample=io_get(3,i);
+                i32 j=0;
+                while (j<count) {
+                    i32 r=io_get(1,j);
+                    if (io_get(6,r)!=0 && used(sample,r)) {
+                        if (json && !first) { put(44); }
+                        sampleFields(sample,count,target,core,json);
+                        first=false; break;
+                    }
+                    j=j+1;
+                }
+                i=i+1;
+            }
+            if (json) { put(93); }
+        }
+        if (cmd==SEARCH || cmd==DESCRIBE) {
+            if (json && cmd==SEARCH) { /* ,"matches":[ */ lit(8343942089452245292); lit(1498402); }
+            i=0;
+            while (i<count) {
+                i32 r=io_get(1,i);
+                if (io_get(6,r)!=0) {
+                    if (json) {
+                        if (!first || cmd==DESCRIBE) { put(44); }
+                        if (cmd==SEARCH) { /* {"schema":1, */ lit(2505047228301496699); lit(727226); }
+                        rowFields(r,samples,target);
+                        if (cmd==SEARCH) { put(125); }
+                    } else { plainRow(r,cmd==SEARCH); }
+                    first=false;
+                }
+                i=i+1;
+            }
+            if (json && cmd==SEARCH) { put(93); }
+        }
+    }
+    if (json) { put(125); put(10); }
+    if (io_finish()!=0) { return 2; }
+    if (!ok) { return 1; }
+    return 0;
+}
+
+i32 discover(bool render) {
+    i32 p=0;
+    i32 fields=0;
+    while (io_read(p)>=0) {
+        if (fields>=16383) { return 2; }
+        remember(0,fields,p); fields=fields+1;
+        while (io_read(p)>0) { p=p+1; }
+        if (io_read(p)!=0) { return 2; }
+        p=p+1;
+    }
+    remember(0,fields,p);
+    if (fields<2) { return 2; }
+    i32 cmd=keyword(0,discoveryStop(0));
+    if (cmd<SEARCH || cmd>CAPABILITIES) { return 2; }
+    bool json=false;
+    bool positional=false;
+    i32 target=0;
+    i32 query=0;
+    i32 f=1;
+    while (f<fields && !empty(f)) {
+        i32 key=keyword(discoveryPos(f),discoveryStop(f));
+        if (!positional && discoveryStop(f)-discoveryPos(f)==2 && discoveryHead(f)==45 && io_read(discoveryPos(f)+1)==45) {
+            positional=true;
+        } else {
+            if (!positional && key==JSON && !json) { json=true; }
+            else {
+                i32 start=discoveryPos(f);
+                bool attached=discoveryStop(f)-start>=9 && keyword(start,start+8)==TARGET_FLAG && io_read(start+8)==61;
+                if (!positional && target==0 && (attached || key==TARGET_FLAG)) {
+                    if (attached) { remember(0,fields+1,start+9); remember(0,fields+2,discoveryStop(f)+1); target=fields+1; }
+                    else {
+                        f=f+1;
+                        if (f>=fields || discoveryHead(f)==45) { return 2; }
+                    }
+                    if (!attached) { target=f; }
+                } else {
+                    if (query!=0 || (!positional && discoveryHead(f)==45)) { return 2; }
+                    query=f;
+                }
+            }
+        }
+        f=f+1;
+    }
+    if (f>=fields || (cmd==CAPABILITIES)!=(query==0) ||
+        (query!=0 && !validText(discoveryPos(query),discoveryStop(query))) ||
+        (target!=0 && !validText(discoveryPos(target),discoveryStop(target)))) { return 2; }
+    if (!render) {
+        if (f+1!=fields) { return 2; }
+        send(f); if (json) { send(1); } else { send(0); }
+        send(0); send(0); send(DISCOVER);
+        return io_finish();
+    }
+    if (target==0) { target=f+1; }
+    if (f+2>=fields) { return 2; }
+    return present(cmd,query,target,json,f+2,fields);
+}
+
 i32 main() {
+    if (io_mode()==89) { return discover(true); }
     if (io_mode()==81) { return llvmVersion(); }
     if (io_mode()==82) { return witnessWords(); }
     if (io_mode()==87) { return fixture(); }
@@ -1882,6 +2496,7 @@ i32 main() {
     i32 end = limit(0);
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);
+    if (command>=SEARCH && command<=CAPABILITIES) { return discover(false); }
     if (command==TOOLCHAIN) {
         if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
         send(1); send(0); send(0); send(0); send(REPORT_BACKEND);

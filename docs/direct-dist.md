@@ -48,6 +48,46 @@ use `bin/c100 mcp ROOT`. The [MCP guide](seed-mcp.md) lists supported
 queries and how the server confines file reads to its root. This
 profile also resolves project imports and discovers the server's own tools.
 
+## Discover the installed standard library
+
+```sh
+PATH='' bin/c100 search "empty slice" --json
+bin/c100 describe std.math.midpoint
+bin/c100 examples std.text --target aarch64-linux-gnu --json
+bin/c100 capabilities --json
+```
+
+These four CLI queries run offline through the installed C100 compiler
+and command planner. Each request checks the standard modules and
+top-level examples from the trusted installation, including their
+imports. It neither executes those examples nor reads a caller project.
+The compiler reports resolved references, signatures, checked bounds,
+effects and source spans. The planner joins examples by referenced
+function, sorts rows and renders plain text or schema 1 JSON.
+
+Search words are ASCII letters and digits. Every word must occur in the
+qualified name, signature or adjacent comments, ignoring ASCII case.
+Use `--` before a positional argument starting with a hyphen. Queries
+and explicit targets must contain nonblank UTF-8 text up to 4,096 bytes.
+An empty search result succeeds. An unavailable ID or target exits 1.
+Invalid arguments or an incomplete scan exit 2 without publishing rows.
+
+The default target is `x86_64-pc-linux-gnu`. Select
+`--target=aarch64-linux-gnu` for the freestanding catalogue. It omits
+graphs with async functions, allocation, free or arenas and publishes
+only exports with a known core capability. Samples need one compatible
+entry named `main`, `bytes_main` or `transform_main`. Discovery reports
+source availability. A native build still checks the selected backend's
+type and instruction limits.
+
+This catalogue covers the shipped library signatures and sample set.
+It is separate from LSP and MCP queries. Each source revision covers
+the checked graph. The standalone `indexRevision` summarizes its target,
+export IDs, module and example paths and graph revisions. Its value can
+differ from the bootstrap's presentation hash. Never use either digest
+to approve a dependency lock or proof. A scan is bounded to 2 MiB of
+framed input and 16,383 fields.
+
 ## Generate checked Markdown
 
 Run `bin/c100 doc FILE` to print all functions in one module. Use
