@@ -1,6 +1,6 @@
 # C100
 
-C100 is a small systems language with checked arithmetic, explicit ownership, function contracts and live code replacement. This repository builds a C99 development compiler and a smaller compiler written in C100 that can compile itself.
+C100 is a small systems language with checked arithmetic, explicit ownership, function contracts and live code replacement. On Linux x86-64 the standalone compiler, written in C100, rebuilds itself and its tools using LLVM and GNU ld. The C99 driver remains the default while [full parity](docs/production.md#cutover-checks) is in progress.
 
 ```c
 module demo;
@@ -21,6 +21,33 @@ i32 main() {
 
 ## Try it
 
+### From the standalone installation
+
+The [standalone Linux x86-64 package](docs/direct-dist.md) includes
+a C100 command planner, editor and formatter. Run these commands from its
+extracted directory with LLVM `llc`, matching `opt` and GNU ld. On
+llc-only installations use `C100_OPT=off` for the
+[code-generation-only path](docs/direct-dist.md#llvm-optimization).
+
+```sh
+bin/c100 eval examples/midpoint.c100 midpoint 40 44
+bin/c100 self-rebuild --verify
+bin/c100 dist -o ../c100-ir-linux-x86_64.tar.gz
+bin/c100 toolchain
+bin/c100 bench compiler/seed.c100 --replace '48 <= c' '49 <= c' --samples 3 --warmup 0 --call digit 48
+bin/c100 check examples/modules.c100 --locked examples/modules.lock
+bin/c100 build examples/midpoint.c100 --opt 2 -o answer
+./answer
+```
+
+The first command prints `42`. The second checks that stages 2 and 3
+produce identical compiler IR, objects and executables. These commands
+need no C frontend, Make or Python. To build from a trusted checkout
+with a previous standalone installation, see the
+[upgrade procedure](docs/direct-dist.md#build-a-clean-source-checkout-with-an-installed-compiler).
+
+### From a fresh checkout or the source distribution
+
 Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.116 distribution](docs/0.116.md), skip the first command.
 
 ```sh
@@ -36,29 +63,6 @@ build/c100 prove std/io.c100 --certificate-coverage --json
 build/c100 doc examples/midpoint.c100
 build/c100 prove examples/midpoint.c100 --strict
 build/c100 test --lint
-```
-
-The [standalone Linux x86-64 package](docs/direct-dist.md) also includes
-a C100 command planner, editor and formatter. Run these commands from its
-extracted directory with LLVM `llc`, matching `opt` and GNU ld. On
-llc-only installations use `C100_OPT=off` for the
-[code-generation-only path](docs/direct-dist.md#llvm-optimization).
-
-```sh
-bin/c100 self-rebuild --verify
-bin/c100 dist -o ../c100-ir-linux-x86_64.tar.gz
-bin/c100 toolchain
-bin/c100 bench compiler/seed.c100 --replace '48 <= c' '49 <= c' --samples 3 --warmup 0 --call digit 48
-bin/c100 check examples/modules.c100 --locked examples/modules.lock
-bin/c100 build examples/midpoint.c100 --opt 2 -o answer
-./answer
-```
-
-With the source-bootstrap toolchain on Linux x86-64, [rebuild the compiler](docs/self-rebuild.md) or build a [program directly with LLVM](docs/seed-native.md). This path uses `llc` and GNU `ld` and works without a C compiler.
-
-```sh
-build/stage3 build examples/midpoint.c100 --native --opt 2 --print-result -o build/answer
-build/answer
 ```
 
 The default build and cold bootstrap commands below need Clang with opaque-pointer LLVM IR support. Set `C100_CLANG` to an executable path if `clang` is absent from PATH. From a trusted checkout, run the [acceptance tests](docs/acceptance.md) and compile the example with both the development compiler and the self-hosted compiler.
@@ -81,6 +85,15 @@ build/c100 test --project examples/project --stage all
 build/c100 package
 build/c100 package --gzip
 build/c100 package --verify
+```
+
+After the cold bootstrap, stage 3 can also build a
+[program directly with LLVM](docs/seed-native.md). The following
+application build uses `llc` and GNU `ld` without a C compiler.
+
+```sh
+build/stage3 build examples/midpoint.c100 --native --opt 2 --print-result -o build/answer
+build/answer
 ```
 
 Use `build/c100 bootstrap --verify` to compare generated C and optimized LLVM IR before installing the stages. The [C100 build coordinator](compiler/build.c100) compiles three generations and compares the last two before publication. The formatter, documentation generator, library queries, schedule explorer, [MCP](docs/mcp.md) and [editor](docs/editor.md) handlers, packager, [gzip writer and decoder](docs/gzip.md) and acceptance runner also run in C100. These commands work without Make or Python. For incremental C builds run [`build/c100 rebuild`](docs/rebuild.md). Use [`--locked PATH`](docs/lock.md) to pin project imports and [`--cache DIR`](docs/build-cache.md) to reuse ordinary native executables across builds. GNU Make 4.2+ is also supported. The independent [validation suite](compiler/README.md) and additional benchmarks use Python 3.12 with its standard library.

@@ -1,7 +1,12 @@
 # Who builds and runs C100
 
 The Linux x86-64 default in 0.116 is the C99 driver `build/c100`.
-Use the installed self-hosted compiler for [issue #6](https://github.com/bherbruck/c100/issues/6).
+The separate [standalone installation](direct-dist.md) uses
+`bin/c100` and rebuilds without the C99 driver. The
+[cutover checklist](production.md#cutover-checks) tracks
+[issue #6](https://github.com/bherbruck/c100/issues/6).
+
+The following commands use the cold bootstrap's stage 3 executable.
 
 ```sh
 build/stage3 emit-llvm examples/midpoint.c100
@@ -98,7 +103,8 @@ decisions come from this module. It also controls
 task stack reservations, rollback and release, FIFO dispatch, timer wakeups,
 cancellation, single-waiter joins, result consumption,
 [range and alias checks for borrowed exports](seed-exports.md#checked-export-ranges),
-the cumulative scratch budget for foreign views and
+the [staging and publication decision](seed-exports.md#checked-export-ranges)
+for those exports, the cumulative scratch budget for foreign views and
 the mapping sizes and release checks for owners and foreign buffers. For loopback
 programs the [resource policy](seed-platform.md#ownership-and-waiting)
 checks keys, kinds, publication, cancellation priority and cleanup.
