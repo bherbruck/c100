@@ -175,8 +175,20 @@ Function hovers include the written signature, contracts and immediately
 preceding `//` comment lines. A blank line separates unrelated comments.
 The parser supplies the body delimiter so braces in comments and contract
 expressions do not shorten the signature. Hover preserves written type
-names, including `auto`. It does not expand inferred types. If the
-document fails checking or the position is unbound, hover returns `null` and
+names, including `auto`. It does not expand inferred local types.
+
+On an explicit generic call, hover over the function name to see the
+checked type arguments between the signature and its comments. For
+example, if module `app` defines `type Row=Item;`, hovering over `pick`
+in `lib.pick::<Row,Option<u8>>(x)` shows
+`Type arguments app.Item, Option<u8>`. The template declaration itself
+has no concrete argument list. Aliases resolve in the caller's module,
+and records and enums include their defining module. Callback arrays
+show the checked signature and declared effects. Selecting different
+specializations still leads to the same template definition and
+reference list.
+
+If the document fails checking or the position is unbound, hover returns `null` and
 the other requests return empty lists. Synthetic declarations and
 references in uninstantiated generic bodies may have no recorded binding.
 
@@ -193,7 +205,11 @@ The server keeps one checked navigation result for a single-document
 version until another compiler request, close or version change. Project
 queries always recheck dependencies. The compiler emits a private binary
 table of declaration ranges and uses linked to declaring name offsets.
-For graph queries the checker includes the original dependency bytes
+For a generic application, the NAV3 format adds a table of checked type
+argument lists. Calls with the same template and arguments share a row.
+The editor validates row lengths, display characters and declaration
+offsets before caching the table. The NAV2 format remains valid for
+ordinary bindings. For graph queries the checker includes the original dependency bytes
 and relative module paths from the same snapshot. Diagnostics include
 only the affected dependency. The editor validates file boundaries,
 identifier paths and record bounds before using them. It never opens a
@@ -218,8 +234,11 @@ pre-edit snapshots. A malformed JSON payload consumes one known-length
 frame. Invalid framing stops the server with status 2. Navigation accepts
 a compiler table up to 8 MiB and declaration names up to 4,096 bytes.
 Function hovers accept up to 65,536 source bytes for the signature and
-adjacent documentation. Excess returns a request error with no partial
-hover. Responses including the dependency snapshot are capped at 12 MiB.
+adjacent documentation. The compiler prints each concrete type using
+a 4,096-node expansion budget, showing `...` for an omitted subtree.
+Each argument list must fit in 65,536 bytes and the whole table still
+counts toward the 8 MiB limit. Excess returns a request error with no
+partial hover. Responses including the dependency snapshot are capped at 12 MiB.
 Outlines and reference lists stop with an error if another item is
 needed after the response has passed 900,000 bytes.
 

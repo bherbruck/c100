@@ -148,6 +148,59 @@ def recovery(args, folder):
     assert not batch([args[0], "--stdio", folder], b"", folder, 2)
 
 
+def specialized_types(exe, stream, folder, level, tools):
+    # One table entry per concrete tuple, including nonadjacent calls
+    # with a type alias. A declaration alone has no type arguments.
+    src = (b"module test; type A=i32; void accept<T>(){} i32 main(){"
+           b"accept::<i32>(); accept::<u32>(); accept::<A>();return 0;}")
+    nav = command([stream, "--navigation"], src)
+    assert nav.startswith(b"NAV\3\2\0\0"), nav[:24]
+    assert nav.count(b"i32\0") == nav.count(b"u32\0") == 1
+    # A test checker with the same host ABI returns a different malformed
+    # response for each version. Only a complete, bounded table may be cached.
+    def offset(n):
+        return n.to_bytes(3, "little")
+
+    header = b"NAV\3" + offset(1) + offset(0)
+    name = b"\x0c" + b"".join(map(offset, (0, 1, 0, 1, 1)))
+    use = b"\0" + b"".join(map(offset, (2, 3, 0, 1)))
+    valid = header + b"i32\0" + name + use
+    samples = [header + b'i32"\0' + name + use, header + b"i32",
+               header + b"\0" + name + use, b"NAV\3"+offset(1025),
+               valid[:-3]+offset(2), valid[:-6]+offset(1)+offset(1), valid]
+    source = ("module fake; i32 io_mode(){return 0;}i32 io_read(i32 i){return -1;}"
+              "i32 io_write(i32 c){return 0;}i32 io_finish(){return 0;}void put(i32 c){i32 n=io_write(c);}"
+              "i32 main(){if(io_mode()==85){")
+    for n, data in enumerate(samples):
+        source += f"if(io_read(1)=={48+n}){{" + "".join(f"put({b});" for b in data) + "}"
+    module = command([stream, "--compiler"], (source + "}return io_finish();}").encode())
+    _, fake = compile_module(folder, "fake", module, level, tools)
+    with subprocess.Popen([exe, "--stdio", fake], env={"PATH": ""}, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            c = Client(proc)
+            c.request("initialize")
+            uri = (folder / "test types.c100").as_uri()
+            c.open(uri, "f0f")
+            for n in range(len(samples)):
+                if n:
+                    c.change(uri, n+1, f"f{n}f")
+                    assert not c.diagnostics(uri, n+1)
+                c.send(dict(id=99, method="textDocument/hover", params=dict(
+                    textDocument=dict(uri=uri), position=dict(line=0, character=2))))
+                response = c.receive()
+                if n+1 == len(samples):
+                    assert "result" in response and response["result"]["contents"]["value"] == "f\n\nType arguments i32", response
+                else:
+                    assert response["error"]["code"] == -32603 and "result" not in response, response
+            c.request("shutdown")
+            c.notify("exit")
+            assert proc.wait(timeout=10) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
 def audit(exe, stream, folder):
     checker = folder / "pinned checker"
     shutil.copyfile(stream, checker)
@@ -517,6 +570,47 @@ def graph_session(driver, folder, zero, trace):
                     assert not c.diagnostics(uri, 3)
                     generic = ask("hover", position=span(api, "identity")["start"])
                     assert generic["contents"]["value"] == "T identity<T>(T x)\n\nGeneric."
+                # Both servers must use the caller's checked type arguments
+                # even though the declaration and documentation are imported.
+                typed_signature = "pub T sample<T,U>(T x)"
+                decl = typed_signature+"{return x;}"
+                old = dep.read_bytes()
+                try:
+                    imported = "module helper;\n// Typed 🌙.\n"+decl
+                    dep.write_text(imported)
+                    src = ("module client; import helper; struct Item{i32 n;}; type A=Item; "
+                           "enum Flag{Down,Up}; type Box=Result<Option<A>,Flag>; type Bytes=u8[2];\n"
+                           "type Hook=fn(Item x,slice_mut<u8> y)->u32 #effects(io,alloc);\n"
+                           "i32 main(){/*🌙*/ auto a=helper.sample::<A,Box>(A{n:42});"
+                           "auto b=helper.sample::<u32,Bytes>(40);"
+                           "auto z=helper.sample::<Item,Box>(a);"
+                           "auto same=helper.sample::<Item,Hook[2]>(z);return helper.sample::<i32,Box>(same.n);}")
+                    c.change(uri, 4, src)
+                    assert not c.diagnostics(uri, 4)
+                    box = "Result<Option<client.Item>,client.Flag>"
+                    hook = "client.Item, fn(client.Item,slice_mut<u8>)->u32 #effects(alloc,io)[2]"
+                    for i, types in enumerate(("client.Item, "+box, "u32, u8[2]", "client.Item, "+box, hook, "i32, "+box)):
+                        selected = span(src, "sample", i)
+                        info = ask("hover", position=selected["start"])
+                        assert info["contents"]["value"] == typed_signature+"\n\nType arguments "+types+"\n\nTyped 🌙.", info
+                        if direct:
+                            assert info["range"] == selected
+                    key = span(src, "sample")["start"]
+                    assert ask("definition", position=key) == [dict(uri=dep.as_uri(), range=span(imported, decl))]
+                    if direct:
+                        assert ask("references", position=key, context={"includeDeclaration":False}) == [
+                            dict(uri=uri, range=span(src, "sample", i)) for i in range(5)]
+                    # A changed imported template cannot retain the old tuple.
+                    dep.write_text(imported.replace("<T,U>", "<T>"))
+                    assert ask("hover", position=key) is None
+                    dep.write_text(imported.replace("Typed", "Fresh"))
+                    assert ask("hover", position=key)["contents"]["value"].endswith("Fresh 🌙.")
+                    c.change(uri, 5, src.replace("Bytes=u8[2]", "Bytes=u16[2]"))
+                    assert not c.diagnostics(uri, 5)
+                    info = ask("hover", position=span(src, "sample", 1)["start"])
+                    assert "Type arguments u32, u16[2]" in info["contents"]["value"], info
+                finally:
+                    dep.write_bytes(old)
                 c.request("shutdown")
                 c.notify("exit")
                 assert proc.wait(timeout=10) == 0
@@ -559,10 +653,11 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
     leaf = project / "leaf.c100"
     original = "module app; import support . lib; import std.math;\ni32 saved(){return lib.answer();}\n" \
                "i32 main(){#check(false);return saved();}"
-    overlay = original.replace("saved", "buffer")
+    overlay = original.replace("saved", "buffer").replace("lib.answer()", "lib.identity::<i32>(lib.answer())")
     entry.write_text(original)
     declaration = "pub i32 answer(){return leaf.get();}"
-    library = "module support.lib; import leaf;\r\n/* 🌙 */ " + declaration
+    library = ("module support.lib; import leaf;\r\n/* 🌙 */ " + declaration +
+               "\npub T identity<T>(T x){return x;}")
     dep.write_bytes(library.encode())
     value = "module leaf;\r\n/* 🐬 */ pub i32 get(){return 42;}"
     leaf.write_text(value)
@@ -644,6 +739,9 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                 definition = dict(uri=dep.as_uri(), range=span(library, declaration))
                 assert query("definition", position=point) == [definition]
                 assert query("hover", position=point)["contents"]["value"] == "pub i32 answer()"
+                identity = span(overlay, "identity")["start"]
+                assert query("hover", position=identity)["contents"]["value"] == (
+                    "pub T identity<T>(T x)\n\nType arguments i32")
                 denied("documentSymbol", version=0)
                 denied("diagnostic", version=2)
                 for other in (dep.as_uri(), doc["uri"].replace("main", "%6dain")):
@@ -665,6 +763,7 @@ def entry_session(exe, stream, folder, level, tools, zero, trace):
                         mismatch, = pull()
                         assert mismatch["code"] == "E0304" and "relatedInformation" not in mismatch
                         assert query("definition", position=point) == []
+                        assert query("hover", position=identity) is None
                         assert not query("definition", position=span(overlay, "buffer", 1)["start"])
                         target.write_bytes(content)
                         assert not pull()
@@ -806,6 +905,7 @@ def main():
             if reference is not None:
                 assert actual == reference and symbols == outline
             recovery(launch, folder)
+            specialized_types(exe, stream, folder, level, tools)
             sub = folder / str(level)
             sub.mkdir()
             project_session(exe, stream, sub, args.trace)
