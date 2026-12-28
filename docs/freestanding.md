@@ -166,7 +166,7 @@ The standalone command does not yet support the packet profile,
 project imports or locks for these objects.
 
 The standalone x86-64 stream compiler accepts a single source on standard
-input and emits LLVM IR for the same `c100_transform` ABI 2 on either
+input and emits LLVM IR for `c100_run` or `c100_transform` on either
 target. From a source checkout with the direct compiler installed at
 `bin/c100-ir`, run the following with LLVM 19.
 
@@ -183,7 +183,7 @@ do
 done
 ```
 
-Both `nm` commands should produce no output. The object exports only
+Both `nm` commands should produce no output. Each kernel object exports only
 `c100_transform`. It contains the complete entry, validation, staging,
 checked calls and publication code. No stage-zero executable, runtime
 object, C compiler or target sysroot participates in the build.
@@ -191,11 +191,15 @@ The optimization pass is optional. Check command status before using
 any redirected output. A source error exits with status 1 and writes
 a diagnostic with a byte interval to standard error.
 
-Use a single non-generic `transform_main` with the signature above.
+Use a single non-generic `bytes_main` or `transform_main` with the signature
+above. Both stream flags select the entry from the root declaration.
+A `bytes_main` object exports only `c100_run`. A plain `main` or a
+combination of entry declarations is rejected.
 The direct profile covers integer and Boolean calculations, enums,
 byte slices and views, direct function calls, checked casts, contracts,
-loops and bounded call depth. Other root entries, imports, allocation,
-pointer operations, aggregate values, floating point, indirect calls,
+loops and bounded call depth. `Option` and `Result` with scalar payloads
+support construction, copies, calls and matching. Nested tags, `?` propagation,
+imports, allocation, pointer operations, other aggregates, floating point, indirect calls,
 workers and tasks are outside this profile. Unsupported operations in
 unused concrete functions also cause rejection. The direct flags do
 not provide the wider stage-zero language profile or its project driver.
@@ -216,12 +220,13 @@ memory. A local status word propagates the first trap to the caller
 without publishing either result.
 
 The [cross-target test](../tools/test_seed_transform_native.py) needs
-a stage-zero executable solely to check slot counts, Clang and LLD for
+a stage-zero executable for slot counts and reference byte objects, Clang and LLD for
 independent C callers, and `qemu-aarch64` for the second architecture.
 It compares every workload from issues #3 and #4, including split dispatch,
 under llc at O0 and O2 and after LLVM optimization. It also checks ABI
 registers, rejection, range validation, scratch boundaries, recursion,
-guard failures and rollback.
+guard failures and rollback. The byte tests run the same caller against both
+compilers and check successful reuse of scratch after traps.
 
 ```sh
 python3 tools/test_seed_transform_native.py --stream bin/c100-ir --zero build/c100
