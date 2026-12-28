@@ -24,8 +24,8 @@ A false test gives `n <= i`. These two bounds prove `#prove(i == n);`.
 A `break` could bypass the false test, so the checker discards the
 corresponding exit facts if the loop has a break.
 
-The forward checker tracks unsigned values, copies, literal bounds and
-the lengths of named slices and arrays. Assignments create new snapshots.
+The forward checker tracks unsigned values, Booleans, copies, literal
+bounds and the lengths of named slices and arrays. Assignments create new snapshots.
 After two branches rejoin, any possibly changed binding loses its old
 bounds. In a function with no `#terminates` or `#decreases` obligation, an
 executable check can supply facts to a later assertion on its success path.
@@ -44,17 +44,49 @@ proof of a Boolean combination follows short-circuit evaluation. Both
 operands are type-checked and assumptions about the right operand's
 execution path expire at the end of the expression.
 
+## Boolean guards and copies
+
+A true branch learns its condition. A false branch learns the negation.
+If one branch returns, facts from the other branch still hold on its
+continuation. In the following example, reaching the assignment means
+that both flags were true.
+
+```c
+void reset(bool ready, bool enabled) {
+    if (!ready || !enabled) { return; }
+    bool saved = ready;
+    ready = false;
+    #prove(saved && enabled && !ready);
+}
+```
+
+Boolean equality links two snapshots. Inequality links one snapshot to
+the negation of the other. These links can be followed in either direction
+and composed. For example, `a == b && b != c` implies `a != c`.
+Assigning a new value to `b` changes which snapshot its name denotes.
+Copies still refer to the values they observed.
+
+When a loop may write a flag, the checker forgets its initial value
+before reasoning about any iteration. A Boolean invariant must hold on
+entry and on every backedge. A `break` can bypass the invariant check,
+so the checker discards that assumption at the exit. The tests include
+writes inside nested loops, `match` arms and conditional branches.
+
 ## Limits and diagnostics
 
 The expression follows the [contract rules](../spec/language.md#7-contracts-and-verification).
 Calls, subscripts, casts and `result` are forbidden in local theorems.
 The bounded checker handles a subset of arithmetic and order relations.
-Boolean variables, general signed arithmetic and reasoning from arbitrary
-helper results can remain unknown. The same
+The Boolean rules cover names, literals, negation and equality. The
+checker can track a stored comparison as a Boolean value without inferring
+bounds on the comparison's operands. General signed arithmetic and
+reasoning from arbitrary helper results can remain unknown. The same
 [seed proof limits](../compiler/README.md#restricted-termination-proofs)
 apply, including the finite precondition witness search and the requirement
 for explicit variants in loops using this forward proof. Stage zero and
-the seed may discharge different sets of valid theorems.
+the seed may discharge different sets of valid theorems. The tests
+independently enumerate all eight input triples for selected Boolean
+implications, including cases where stage zero returns unknown.
 
 In an unmarked function, a refuted assertion gives `E0701` and an
 unresolved one gives `E0700`. Unsafe arithmetic can point directly to

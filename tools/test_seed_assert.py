@@ -1,4 +1,5 @@
 """Cross-check local theorem safety, diagnostics and absence from generated code."""
+import itertools
 import json
 from pathlib import Path
 import subprocess
@@ -96,10 +97,118 @@ i32 main() {
 """
 
 
+FLAGS = """
+module flags;
+const bool ENABLED = true;
+#terminates bool identity(bool b) #ensures(result == b) {
+    #prove(b || !b);
+    #prove(!(b && !b));
+    return b;
+}
+#terminates void off(bool b) #requires(!b) {
+    #prove(!b);
+    #prove(b == false);
+}
+void branch(bool b, bool c) {
+    if (b) {
+        #prove(b && b == true);
+        #prove(b || 1 / 0 == 0);
+        bool saved = b;
+        b = false;
+        #prove(saved && !b);
+    } else {
+        #prove(!b && b == false);
+        #prove(!b || 1 / 0 == 0);
+        b = !b;
+        #prove(b);
+    }
+    if (!b) { #prove(!b); } else { #prove(b); }
+    if (b == c && c) { #prove(b); }
+    if (b != c) { #prove(b != c); }
+    if (b || c) { return; }
+    #prove(!b && !c);
+}
+void flip(bool b) {
+    bool inverse = !b;
+    b = !b;
+    #prove(inverse == b);
+}
+void guard(bool b, bool c) {
+    #check(b == c);
+    #prove(b == c);
+    if (!b || !c) { return; }
+    #prove(b && c);
+}
+void loop(bool b, u32 n) {
+    if (!b) { return; }
+    while (n > 0) #invariant(b) #decreases(n) {
+        #prove(b);
+        b = false;
+        #prove(!b);
+        b = true;
+        n = n - 1;
+    }
+    #prove(b);
+}
+i32 main() {
+    #prove(ENABLED);
+    #check(identity(true) && !identity(false));
+    flip(false);
+    flip(true);
+    off(false);
+    guard(false, false);
+    guard(true, true);
+    branch(true, true);
+    branch(true, false);
+    branch(false, true);
+    branch(false, false);
+    loop(false, 4);
+    loop(true, 0);
+    loop(true, 4);
+    return 0;
+}
+"""
+
+
+def truth_tables(path):
+    # Stage zero can report unknown for complemented identities. Check
+    # all eight possible input triples independently of either prover.
+    for ab, bc in itertools.product(("==", "!="), repeat=2):
+        guard = f"a{ab}b && b{bc}c"
+        states = [(a, b, c) for a, b, c in itertools.product((False, True), repeat=3)
+                  if (a == b) == (ab == "==") and (b == c) == (bc == "==")]
+        assert len(states) == 2
+        for change, update in (
+            ("", lambda a, b, c: (a, c)),
+            ("a=!a;", lambda a, b, c: (not a, c)),
+            ("c=!b;", lambda a, b, c: (a, not b)),
+            ("bool old=a;a=!a;c=old;", lambda a, b, c: (not a, a)),
+        ):
+            for expr, evaluate in (
+                ("a==c", lambda a, c: a == c),
+                ("!a==c", lambda a, c: (not a) == c),
+                ("a!=!c", lambda a, c: a != (not c)),
+                ("!a!=!c", lambda a, c: (not a) != (not c)),
+                ("a", lambda a, c: a),
+            ):
+                outcomes = {evaluate(*update(*state)) for state in states}
+                code = None if outcomes == {True} else "E0701" if outcomes == {False} else "E0700"
+                path.write_text("module table;void f(bool a,bool b,bool c){"
+                                f"if({guard}){{{change}#prove({expr});}}}}")
+                check(path, code, STAGES[1:])
+
+
 with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed assert ") as tmp:
     path, exe = Path(tmp) / "case.c100", Path(tmp) / "app"
     assert len({run(cc, "tokens", COUNT).stdout for cc in STAGES}) == 1
     compare(COUNT, exe)
+    path.write_text(FLAGS)
+    compare(path, exe)
+    path.write_text(FLAGS.replace("guard(true, true);", "guard(true, false);"))
+    compare(path, exe, 101, b"T0003")
+    path.write_text(FLAGS.replace("off(false);", "off(true);"))
+    compare(path, exe, 101, b"T0004")
+    truth_tables(path)
     path.write_text(ORDERS)
     compare(path, exe, 42)
     # A theorem can rely on reaching a guard's success continuation.
@@ -174,8 +283,49 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed assert ") as tmp:
         path.write_text("module bad;" + decl)
         check(path, code)
 
+    # Invalidate Boolean snapshots at writes, joins and each loop head.
+    for code, body in (
+        ("E0701", "if(b){#prove(!b);}"),
+        ("E0701", "if(b){#prove(b!=true);}"),
+        ("E0701", "if(b==c){#prove(b!=c);}"),
+        ("E0701", "if(b!=c){#prove(b==c);}"),
+        ("E0701", "#prove(b&&!b);"),
+        ("E0701", "#check(b);b=!b;#prove(b);"),
+        ("E0701", "if(!b){bool old=b;b=true;#prove(old);}"),
+        ("E0701", "if(b){bool copy=b;b=false;#prove(copy==b);}"),
+        ("E0701", "if(b){if(c){b=false;}else{return;}#prove(b);}"),
+        ("E0700", "if(b){if(c){b=false;}#prove(b);}"),
+        ("E0700", "if(!b){if(c){b=true;}#prove(!b);}"),
+        ("E0700", "if(b==c){c=d;#prove(b==c);}"),
+        ("E0700", "if(b){b=!c;c=false;#prove(b);}"),
+        ("E0700", "if(b||c){#prove(b);}"),
+        ("E0700", "if(b==c&&c==d&&d==b){#prove(b);}"),
+        ("E0700", "if(b&&c){#prove(b);}#prove(c);"),
+        ("E0700", "#prove(b||!b);#prove(!b);"),
+        ("E0700", "if(b){#prove(!b||c);}"),
+        ("E0700", "if(b){#prove(b&&c);}"),
+        ("E0700", "if(b){match(v){Some(x)=>{b=x;}None=>{return;}}#prove(b);}"),
+        ("E0700", "if(b){while(n>0)#decreases(n){#prove(b);b=false;n=n-1;}}"),
+        ("E0700", "if(b){while(n>0)#decreases(n){b=false;n=n-1;continue;}#prove(b);}"),
+        ("E0700", "if(b){while(n>0)#invariant(b)#decreases(n){b=false;break;}#prove(b);}"),
+        ("E0700", "if(b){while(n>0)#decreases(n){u32 k=n;while(k>0)#decreases(k)"
+                  "{b=false;k=k-1;}n=n-1;}#prove(b);}"),
+        ("E0700", "if(b){while(n>0)#decreases(n){n=n-1;match(v){Some(x)=>{b=false;}"
+                  "None=>{continue;}}}#prove(b);}"),
+    ):
+        path.write_text("module bad;void f(bool b,bool c,bool d,u32 n,Option<bool> v){" + body + "}")
+        check(path, code)
+
+    # The converse of the skipped divisions in FLAGS must fail. Stage
+    # zero reports the unresolved theorem. The seed identifies the
+    # refuted divisor check on the reachable right-hand path.
+    for body in ("if(b){#prove(!b||1/0==0);}", "if(!b){#prove(!b&&1/0==0);}"):
+        path.write_text("module rhs;void f(bool b){" + body + "}")
+        check(path, "E0700", STAGES[:1])
+        check(path, "E0701", STAGES[1:])
+
     # Unsupported proofs must fail closed even for unused functions.
-    path.write_text("module limit;void f(bool b){if(b){#prove(b);}}i32 main(){return 0;}")
+    path.write_text("module limit;void f(i32 x){if(x>0){#prove(x>0);}}i32 main(){return 0;}")
     check(path, stages=STAGES[:1])
     check(path, "E0700", STAGES[1:])
     exe.write_bytes(b"previous")
@@ -184,4 +334,4 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed assert ") as tmp:
         run(cc, "build", path, "-o", exe, status=1)
         assert exe.read_bytes() == b"previous"
 
-print("Seed local theorem checks, unsigned bounds, guard retention and diagnostic spans passed")
+print("Seed local theorem checks, Boolean snapshots, unsigned bounds, guards and spans passed")
