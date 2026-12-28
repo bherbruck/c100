@@ -11,7 +11,6 @@ typedef struct Type Type; /* Defined by sema. */
 typedef struct Source {
     char *path, *data;
     size_t length;
-    struct Token *tokens;
     struct ParsedDecl *syntax; /* source order, unaffected by specialization */
 } Source;
 typedef struct {

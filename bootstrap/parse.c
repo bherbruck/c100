@@ -4,19 +4,22 @@
 
 /* Token text excludes trivia. Keeping byte offsets independent of text is
  * important for paths separated by comments and folded signed literals. */
-typedef enum { END, ID, WORD, PRIMITIVE, INT, OP, DIRECTIVE } TokenKind;
+enum { TOKEN_LIMIT = 1000000 };
+typedef enum { END, ID, WORD, PRIMITIVE, INT, OP, DIRECTIVE, CACHED } TokenKind;
 typedef struct Token {
     TokenKind kind;
     Span span;
     char *text;
     struct Token *next;
-    Node *cached;
+    struct ParsedDecl *cached; /* borrowed for this parse only */
+    bool *retry; /* only set on cached tokens */
 } Token;
 
 /* Semantic specialization may move a template out of its module's decls
  * and append generated functions. Retain only the original syntax order. */
 typedef struct ParsedDecl {
     Node *decl;
+    size_t tokens;
     struct ParsedDecl *next;
 } ParsedDecl;
 
@@ -43,7 +46,7 @@ static TokenKind classify(const char *s) {
     return ID;
 }
 
-static Token *lex(Context *ctx, Source *src) {
+static Token *lex(Context *ctx, Source *src, Module *prior, bool *retry) {
     if (!src) return NULL;
     const char *s = src->data;
     size_t i = 0, count = 0;
@@ -51,10 +54,7 @@ static Token *lex(Context *ctx, Source *src) {
     /* Jump over unchanged declarations only at a neutral lexical boundary.
        Relex all intervening trivia, so unbalanced comment edits invalidate
        every declaration they cover. Each declaration ends in } or ;. */
-    Module *prior = ctx->baseline;
-    while (prior && strcmp(prior->source->path,src->path)) prior = prior->next;
     ParsedDecl *source_decl = prior ? prior->source->syntax : NULL;
-    Token *old = prior ? prior->source->tokens : NULL;
     size_t prefix = 0, suffix = 0;
     if (prior) {
         Source *prev = prior->source;
@@ -72,25 +72,18 @@ static Token *lex(Context *ctx, Source *src) {
                 span.end = src->length - (prior->source->length-span.end);
             } else { source_decl = source_decl->next; continue; }
             if (i < span.start) break;
-            if (i == span.start) {
-                while (old->span.start < decl->span.start) old = old->next;
-                bool first = true;
-                while (old->span.start < decl->span.end) {
-                    Token *t = arena_alloc(ctx, sizeof *t);
-                    *tail = t;
-                    tail = &t->next;
-                    t->kind = old->kind;
-                    t->text = arena_str(ctx,old->text);
-                    t->cached = first ? decl : NULL;
-                    first = false;
-                    t->span = (Span){src, i + (old->span.start-decl->span.start),
-                                         i + (old->span.end-decl->span.start)};
-                    if (++count > 1000000) {
-                        diagnose(ctx,t->span,"E0100","Token limit exceeded");
-                        return NULL;
-                    }
-                    old = old->next;
-                }
+            /* Count the original tokens even across repeated reuse. If
+             * the limit falls inside this range, lex it normally below. */
+            if (i == span.start && source_decl->tokens <= TOKEN_LIMIT-count) {
+                count += source_decl->tokens;
+                Token *t = arena_alloc(ctx, sizeof *t);
+                *tail = t;
+                tail = &t->next;
+                t->kind = CACHED;
+                t->text = "";
+                t->span = (Span){src, i, span.end};
+                t->cached = source_decl;
+                t->retry = retry;
                 i = span.end;
             }
             source_decl = source_decl->next;
@@ -136,7 +129,7 @@ static Token *lex(Context *ctx, Source *src) {
             diagnose(ctx, (Span){src, start, i}, "E0001", "Unexpected source character");
             return NULL;
         }
-        if (++count > 1000000) {
+        if (++count > TOKEN_LIMIT) {
             diagnose(ctx, (Span){src, start, i}, "E0100", "Token limit exceeded");
             return NULL;
         }
@@ -149,14 +142,13 @@ static Token *lex(Context *ctx, Source *src) {
         t->kind = kind == ID ? classify(t->text) : kind;
         if (kind == END) {
             t->next = t; /* lookahead past EOF stays at EOF */
-            src->tokens = head;
             return head;
         }
     }
 }
 
 unsigned char *brace_tokens(Context *ctx, Source *src) {
-    Token *head = lex(ctx,src);
+    Token *head = lex(ctx, src, NULL, NULL);
     if (!head) return NULL;
     unsigned char *map = arena_alloc(ctx,src->length);
     for (Token *t=head; t->kind!=END; t=t->next)
@@ -166,7 +158,7 @@ unsigned char *brace_tokens(Context *ctx, Source *src) {
 }
 
 void dump_tokens(Context *ctx, Source *src, FILE *out) {
-    for (Token *t = lex(ctx, src); t && t->kind != END; t = t->next)
+    for (Token *t = lex(ctx, src, NULL, NULL); t && t->kind != END; t = t->next)
         fprintf(out, "%zu %zu\n", t->span.start, t->span.end);
 }
 
@@ -174,7 +166,7 @@ typedef struct {
     Context *ctx;
     Module *module;
     Token *token;
-    size_t end;
+    size_t end, consumed;
     unsigned depth;
     bool async_body;
     jmp_buf recovery;
@@ -184,12 +176,32 @@ static Node *expr(Parser *p, int precedence);
 static Node *type(Parser *p);
 static Node *block(Parser *p);
 
-static bool is(Token *t, const char *s) { return !strcmp(t->text, s); }
+/* Grammar lookahead and error recovery may cross a boundary that was
+ * a declaration start in the previous revision. In that case the opaque
+ * token cannot answer the query. Retry with full tokens before accepting
+ * either the parse or its diagnostics. Only try_decl can skip a range. */
+static TokenKind kind(Token *t) {
+    if (t->cached) *t->retry = true;
+    return t->kind;
+}
+
+static bool is(Token *t, const char *s) {
+    return kind(t) != CACHED && !strcmp(t->text, s);
+}
+
+static Token *ahead(Token *t, unsigned steps) {
+    while (steps--) {
+        if (t->cached) *t->retry = true;
+        t = t->next;
+    }
+    return t;
+}
 
 static char *advance(Parser *p) {
     Token *t = p->token;
+    ++p->consumed;
     p->end = t->span.end;
-    p->token = t->next;
+    p->token = ahead(t, 1);
     return t->text;
 }
 
@@ -200,7 +212,7 @@ static bool eat(Parser *p, const char *s) {
 }
 
 static void error(Parser *p, const char *message) {
-    if (p->token->kind == DIRECTIVE)
+    if (kind(p->token) == DIRECTIVE)
         diagnose(p->ctx, p->token->span, "E0200", "Unsupported or misplaced directive %s", p->token->text);
     else diagnose(p->ctx, p->token->span, "E0100", "%s", message);
     longjmp(p->recovery, 1);
@@ -214,7 +226,7 @@ static void expect(Parser *p, const char *s) {
 }
 
 static char *id(Parser *p) {
-    if (p->token->kind != ID) error(p, "Expected identifier");
+    if (kind(p->token) != ID) error(p, "Expected identifier");
     return advance(p);
 }
 
@@ -255,13 +267,13 @@ static char *path(Parser *p, bool full) {
         advance(p);
         /* The portable module std.slice uses the existing type keyword
            contextually, without reserving any additional identifier. */
-        if (full && is(first,"std") && is(p->token,"slice") && p->token == first->next->next)
+        if (full && is(first,"std") && is(p->token,"slice") && p->token == ahead(first, 2))
             advance(p);
         else id(p);
     } while (full && is(p->token, "."));
     char *s = arena_alloc(p->ctx, p->end - first->span.start + 1);
     size_t i = 0;
-    for (Token *t = first; t != p->token; t = t->next) {
+    for (Token *t = first; t != p->token; t = ahead(t, 1)) {
         size_t n = t->span.end - t->span.start;
         memcpy(s + i, t->text, n);
         i += n;
@@ -340,7 +352,7 @@ static Node *params(Parser *p, bool optional_names) {
     do {
         Node *n = node(p, N_PARAM);
         n->type_ref = type(p);
-        if (!optional_names || p->token->kind == ID) n->name = id(p);
+        if (!optional_names || kind(p->token) == ID) n->name = id(p);
         *tail = finish(p, n);
         tail = &n->next;
     } while (eat(p, ","));
@@ -361,7 +373,7 @@ static Node *type_args(Parser *p) {
 
 static Node *base(Parser *p) {
     Node *n = node(p, N_TYPE);
-    if (p->token->kind == PRIMITIVE) n->name = advance(p);
+    if (kind(p->token) == PRIMITIVE) n->name = advance(p);
     else {
         n->name = path(p, false);
         if (is(p->token, "<")) n->type_args = type_args(p);
@@ -372,11 +384,11 @@ static Node *base(Parser *p) {
 static Node *type(Parser *p) {
     enter(p);
     Node *n = node(p, N_PTR);
-    if (is(p->token, "async") && is(p->token->next, "fn")) {
+    if (is(p->token, "async") && is(ahead(p->token, 1), "fn")) {
         n->flags |= F_ASYNC;
         advance(p);
     }
-    bool ref = is(p->token, "fn_ref") && is(p->token->next, "(");
+    bool ref = is(p->token, "fn_ref") && is(ahead(p->token, 1), "(");
     if (ref || is(p->token, "fn")) {
         advance(p);
         n->kind = N_FN_TYPE;
@@ -400,7 +412,7 @@ static Node *type(Parser *p) {
         if (n->flags) expect(p, "*");
         else if (eat(p, "[")) {
             n->kind = N_ARRAY_TYPE;
-            if (p->token->kind != INT) error(p, "Expected positive array length");
+            if (kind(p->token) != INT) error(p, "Expected positive array length");
             n->name = advance(p);
             expect(p, "]");
         } else if (!eat(p, "*")) n = n->type_ref;
@@ -456,7 +468,7 @@ static Node *atom(Parser *p) {
     if (is(t, "(")) return parenthesized(p);
     if (is(t, "fn")) return lambda(p);
     Node *n = node(p, N_ID);
-    if (t->kind == INT) {
+    if (kind(t) == INT) {
         n->kind = N_INT;
         n->name = advance(p);
     } else if (is(t, "true") || is(t, "false")) {
@@ -471,10 +483,10 @@ static Node *atom(Parser *p) {
         n->type_ref = base(p);
         expect(p, ">");
         n->left = parenthesized(p);
-    } else if (is(t,"slice") && is(t->next,".")) {
+    } else if (is(t,"slice") && is(ahead(t, 1),".")) {
         n->name = advance(p);
-    } else if (t->kind == ID) {
-        if (is(t->next, "{") || (is(t->next, ".") && is(t->next->next->next, "{"))) {
+    } else if (kind(t) == ID) {
+        if (is(ahead(t, 1), "{") || (is(ahead(t, 1), ".") && is(ahead(t, 3), "{"))) {
             n->kind = N_RECORD;
             n->name = path(p, false);
             expect(p, "{");
@@ -494,11 +506,11 @@ static Node *combine(Parser *p, NodeKind kind, Node *left) {
 static Node *prefix(Parser *p) {
     Token *t = p->token;
     if (is(t, "await") || is(t, "spawn")) {
-        Token *u = t->next;
+        Token *u = ahead(t, 1);
         /* Keep ordinary calls, subscripts and arithmetic on existing
          * identifiers in synchronous code. Unambiguous uses outside async
          * still reach the checker for a targeted diagnostic. */
-        if (u->kind == ID || u->kind == INT || is(u, "fn") || is(u, "cast") ||
+        if (kind(u) == ID || kind(u) == INT || is(u, "fn") || is(u, "cast") ||
             is(u, "true") || is(u, "false") || is(u, "!") || is(u, "&") ||
             is(u, "move") || is(u, "slice") ||
             (p->async_body && (is(u, "(") || is(u, "[") || is(u, "-") || is(u, "*")))) {
@@ -512,7 +524,7 @@ static Node *prefix(Parser *p) {
         Node *n = node(p, N_UNARY);
         n->name = advance(p);
         if (is(t, "&") && eat(p, "mut")) n->name = "&mut";
-        bool negate_literal = is(t, "-") && p->token->kind == INT;
+        bool negate_literal = is(t, "-") && kind(p->token) == INT;
         n->left = expr(p, 7);
         if (negate_literal && n->left->kind == N_INT) {
             char *digits = n->left->name;
@@ -578,10 +590,10 @@ static Node *expr(Parser *p, int min) {
 static Token *after_group(Token *t) {
     unsigned depth = 0;
     do {
-        if (t->kind == END) return t;
+        if (kind(t) == END) return t;
         if (is(t, "(")) ++depth;
         if (is(t, ")")) --depth;
-        t = t->next;
+        t = ahead(t, 1);
     } while (depth);
     return t;
 }
@@ -594,14 +606,14 @@ static Token *after_type_args(Token *t) {
     if (!is(t, "<")) return t;
     unsigned depth = 0;
     do {
-        if (t->kind == END || is(t, ";") || is(t, "{") || is(t, "}")) return t;
+        if (kind(t) == END || is(t, ";") || is(t, "{") || is(t, "}")) return t;
         if (is(t, "(")) {
             t = after_group(t);
             continue;
         }
         if (is(t, "<")) ++depth;
         if (is(t, ">")) --depth;
-        t = t->next;
+        t = ahead(t, 1);
     } while (depth);
     return t;
 }
@@ -609,39 +621,39 @@ static Token *after_type_args(Token *t) {
 /* A function type can also be the start of a captureless lambda. Look
  * past the parameter list and result type before picking a production. */
 static bool function_local(Token *t) {
-    t = t->next;
+    t = ahead(t, 1);
     if (!is(t, "(")) return false;
     t = after_group(t);
     if (!is(t, "->")) return false;
-    t = t->next;
-    if (t->kind != ID && t->kind != PRIMITIVE) return false;
-    t = t->next;
-    if (is(t, ".")) t = t->next->next;
+    t = ahead(t, 1);
+    if (kind(t) != ID && kind(t) != PRIMITIVE) return false;
+    t = ahead(t, 1);
+    if (is(t, ".")) t = ahead(t, 2);
     t = after_type_args(t);
-    while (t->kind == DIRECTIVE) {
-        t = t->next;
+    while (kind(t) == DIRECTIVE) {
+        t = ahead(t, 1);
         if (is(t, "(")) t = after_group(t);
     }
-    return t->kind == ID && is(t->next, "=");
+    return kind(t) == ID && is(ahead(t, 1), "=");
 }
 
 /* T * p = ... and T[N] p = ... are declarations only when the full
  * prefix matches. Otherwise parse the multiplication or subscript. */
 static bool local(Token *t) {
-    if (is(t,"slice") && is(t->next,".")) return false;
-    if (is(t, "async") && is(t->next, "fn")) return function_local(t->next);
-    if (is(t, "fn") || (is(t, "fn_ref") && is(t->next, "(")))
+    if (is(t,"slice") && is(ahead(t, 1),".")) return false;
+    if (is(t, "async") && is(ahead(t, 1), "fn")) return function_local(ahead(t, 1));
+    if (is(t, "fn") || (is(t, "fn_ref") && is(ahead(t, 1), "(")))
         return function_local(t);
-    if (t->kind != ID)
-        return t->kind == PRIMITIVE || is(t, "auto") || is(t, "const") ||
+    if (kind(t) != ID)
+        return kind(t) == PRIMITIVE || is(t, "auto") || is(t, "const") ||
                is(t, "own") || is(t, "mut") || is(t, "slice") || is(t, "slice_mut");
-    t = t->next;
-    if (is(t, ".") && t->next->kind == ID) t = t->next->next;
+    t = ahead(t, 1);
+    if (is(t, ".") && kind(ahead(t, 1)) == ID) t = ahead(t, 2);
     t = after_type_args(t);
-    if (is(t, "*")) t = t->next;
-    else if (is(t, "[") && t->next->kind == INT && is(t->next->next, "]"))
-        t = t->next->next->next;
-    return t->kind == ID && is(t->next, "=");
+    if (is(t, "*")) t = ahead(t, 1);
+    else if (is(t, "[") && kind(ahead(t, 1)) == INT && is(ahead(t, 2), "]"))
+        t = ahead(t, 3);
+    return kind(t) == ID && is(ahead(t, 1), "=");
 }
 
 static Node *arm(Parser *p) {
@@ -662,13 +674,13 @@ static Node *statement(Parser *p) {
     Token *t = p->token;
     if (is(t, "{")) return block(p);
     Node *n = node(p, N_EXPR);
-    if (is(t, "scope") && is(t->next, "{") &&
-        !(t->next->next->kind == ID && is(t->next->next->next, ":")) &&
-        !(is(t->next->next, "}") && is(t->next->next->next, ";"))) {
+    if (is(t, "scope") && is(ahead(t, 1), "{") &&
+        !(kind(ahead(t, 2)) == ID && is(ahead(t, 3), ":")) &&
+        !(is(ahead(t, 2), "}") && is(ahead(t, 3), ";"))) {
         advance(p);
         n->kind = N_SCOPE;
         n->body = block(p);
-    } else if (is(t, "match") && is(t->next, "(") && is(after_group(t->next), "{")) {
+    } else if (is(t, "match") && is(ahead(t, 1), "(") && is(after_group(ahead(t, 1)), "{")) {
         advance(p);
         n->kind = N_MATCH;
         n->left = parenthesized(p);
@@ -724,7 +736,7 @@ static Node *block(Parser *p) {
     Node **tail = &n->body;
     expect(p, "{");
     while (!eat(p, "}")) {
-        if (p->token->kind == END) error(p, "Unclosed block");
+        if (kind(p->token) == END) error(p, "Unclosed block");
         *tail = statement(p);
         tail = &(*tail)->next;
     }
@@ -736,9 +748,9 @@ static Node *block(Parser *p) {
  * function name. Consume the modifier only when another type follows. */
 static bool async_modifier(Token *t) {
     if (!is(t, "async")) return false;
-    t = t->next;
-    if (t->kind == ID) return !is(after_type_args(t->next), "(");
-    return t->kind == PRIMITIVE || is(t, "fn") || is(t, "mut") || is(t, "own") ||
+    t = ahead(t, 1);
+    if (kind(t) == ID) return !is(after_type_args(ahead(t, 1)), "(");
+    return kind(t) == PRIMITIVE || is(t, "fn") || is(t, "mut") || is(t, "own") ||
            is(t, "slice") || is(t, "slice_mut");
 }
 
@@ -855,10 +867,14 @@ Node *clone_syntax(Context *ctx, Node *n) {
 /* Recover at a full declaration boundary. Never publish a partial module. */
 static Node *try_decl(Parser *p) {
     if (p->token->cached) {
-        Node *old = p->token->cached;
-        p->token->cached = NULL;
+        Node *old = p->token->cached->decl;
         Node *copy = clone_tree(p,old,old->span.start,p->token->span.start,false);
-        while (p->token->span.start < copy->span.end) advance(p);
+        Token *range = p->token;
+        p->consumed += range->cached->tokens;
+        p->end = range->span.end;
+        p->token = range->next;
+        range->cached = NULL;
+        range->retry = NULL;
         p->ctx->parsed_reused++;
         return copy;
     }
@@ -868,11 +884,12 @@ static Node *try_decl(Parser *p) {
     p->depth = 0;
     p->async_body = false;
     p->token = start;
-    while (p->token->kind != END) {
+    while (kind(p->token) != END) {
         if (eat(p, "{")) ++braces;
         else if (eat(p, "}")) {
             if (!braces || !--braces) {
-                eat(p, ";");
+                /* A cached declaration never starts with a semicolon. */
+                if (!p->token->cached) eat(p, ";");
                 break;
             }
         } else if (!braces && eat(p, ";")) break;
@@ -881,9 +898,7 @@ static Node *try_decl(Parser *p) {
     return NULL;
 }
 
-Module *parse_module(Context *ctx, Source *source) {
-    Token *head = lex(ctx, source);
-    if (!head) return NULL;
+static Module *parse_tokens(Context *ctx, Source *source, Token *head) {
     unsigned initial = ctx->errors;
     Module *m = arena_alloc(ctx, sizeof *m);
     m->source = source;
@@ -896,7 +911,8 @@ Module *parse_module(Context *ctx, Source *source) {
     m->name = path(p, true);
     expect(p, ";");
     Node **tail = &m->imports;
-    while (is(p->token, "import")) {
+    /* Import directives are never cached as declarations. */
+    while (!p->token->cached && is(p->token, "import")) {
         Node *n = node(p, N_IMPORT);
         advance(p);
         n->name = path(p, true);
@@ -907,14 +923,39 @@ Module *parse_module(Context *ctx, Source *source) {
     tail = &m->decls;
     ParsedDecl **syntax = &source->syntax;
     while (p->token->kind != END && ctx->errors < 100) {
+        size_t before = p->consumed;
         Node *n = try_decl(p);
         if (n) {
             *tail = n;
             tail = &n->next;
             *syntax = arena_alloc(ctx,sizeof **syntax);
             (*syntax)->decl = n;
+            (*syntax)->tokens = p->consumed - before;
             syntax = &(*syntax)->next;
         }
     }
     return initial == ctx->errors && !ctx->failed ? m : NULL;
+}
+
+Module *parse_module(Context *ctx, Source *source) {
+    if (!source) return NULL;
+    Module *prior = ctx->diagnostics || ctx->errors || ctx->failed ? NULL : ctx->baseline;
+    while (prior && strcmp(prior->source->path,source->path)) prior = prior->next;
+    bool retry = false;
+    Token *head = lex(ctx, source, prior, &retry);
+    if (!head) return NULL;
+    unsigned reused = ctx->parsed_reused;
+    Module *m = parse_tokens(ctx,source,head);
+    if (!retry || ctx->failed) return m;
+
+    /* The edit can join an unchanged suffix to the preceding declaration
+     * (e.g. by inserting "pub "). Only try_decl can accept an opaque range.
+     * Repeat with ordinary tokens for accurate recovery and diagnostics.
+     * Reuse was disabled if any earlier diagnostics were present. */
+    ctx->errors = 0;
+    ctx->diagnostics = NULL;
+    ctx->parsed_reused = reused;
+    source->syntax = NULL;
+    head = lex(ctx, source, NULL, NULL);
+    return head ? parse_tokens(ctx,source,head) : NULL;
 }

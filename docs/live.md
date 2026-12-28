@@ -143,7 +143,22 @@ The default engine uses checked IR. Both engines limit each live call to ten mil
 
 For synchronous native sessions the first publication compiles all functions. On later edits the [native patch loader](../bootstrap/patch.c) compares lowered operations, operands and frame layouts per slot. An unchanged slot retains its machine code. Changed functions compile together in a new private image and all entries resolve before the active table switches. Transitive calls use the same table. Byte positions for traps come from the active IR, including after comment-only edits. Such an edit can bypass Clang entirely. The loader releases images that no longer own slots. If all 32 images still own code and the patch needs a new image, the loader selects the two with the fewest remaining IR instructions in total. It recompiles their surviving slots together with the changed functions. A successful update then holds 31 images. Until every replacement entry resolves, the old generation remains callable. Async programs use whole images and pin the running generation until completion.
 
-The lexer reuses token ranges of byte-identical declarations in unchanged prefixes and suffixes. It scans the intervening trivia and enters a cached range only in neutral lexical state. The parser copies syntax into a fresh arena. [Semantic reuse](../bootstrap/semantic_cache.c) requires matching module paths, imports, ordered type declarations and template headers.
+The lexer scans intervening trivia and reuses byte-identical declarations
+in unchanged prefixes and suffixes only at neutral lexical boundaries.
+It records one range per reused declaration, including the original
+token count. If the token limit would fall inside a range, the lexer
+scans it normally to identify the offending token.
+
+Only the top-level declaration parser can consume a range. It copies
+the syntax into the new arena and rebases its spans. If lookahead or
+error recovery needs to inspect that range, the parser retries the
+module with ordinary tokens. For example, inserting `pub ` just
+before a function changes its interface even if all its previous bytes
+are unchanged. [Boundary tests](../tools/test_live.py) compare diagnostics
+with a fresh check and verify that the previous revision stays callable.
+See the [compiler edit comparison](bench.md#declaration-ranges).
+
+[Semantic reuse](../bootstrap/semantic_cache.c) requires matching module paths, imports, ordered type declarations and template headers.
 
 The checker pairs ordinary functions and scalar constants by module and name. Inserting, removing or moving a helper can preserve the type checks of unrelated bodies. New global names can conflict with existing parameter or local names, so replay checks that each name is still free at its binding site. Removing or changing a function header invalidates its direct callers and users that pass it as a callback, including qualified references from another module. The checker reevaluates constants and rechecks consumers when a declaration or its value changes, including changes through another constant.
 

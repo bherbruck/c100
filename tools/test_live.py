@@ -14,6 +14,52 @@ i32 main(){return answer();}
 """
 
 
+def declaration_ranges(src):
+    # Exercise a reused suffix reached by a different syntactic path.
+    body = "i32 main(){return 4;}"
+    src.write_text("module hot; " + body)
+    with subprocess.Popen([CC, "live", src], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as proc:
+        def request(cmd):
+            print(cmd, file=proc.stdin, flush=True)
+            return json.loads(proc.stdout.readline())
+
+        try:
+            assert json.loads(proc.stdout.readline())["ok"]
+            for rev in (1, 2):
+                src.write_text("module hot;" + " " * (rev + 1) + body)
+                reply = request(f"reload {rev}")
+                assert reply["ok"] and reply["syntax_reused"] == 1, reply
+
+            for prefix in ("pub ", "#pure ", "pub pub ", "i32 f(){return 0;",
+                           "/* ", "i32 x(", "i32 x() { return +; } "):
+                src.write_text("module hot; " + prefix + body)
+                clean = subprocess.run([CC, "check", src, "--json"], timeout=5,
+                                       capture_output=True)
+                expected = json.loads(clean.stdout)
+                reply = request("reload 3")
+                assert not reply["ok"] and reply["revision"] == 3, reply
+                assert reply["diagnostics"] == expected["diagnostics"], reply
+                if prefix in ("pub ", "#pure "):
+                    assert expected["ok"] and "incompatible" in reply["error"], reply
+                else:
+                    assert not expected["ok"], expected
+
+            # Three module tokens plus 999,992 operators put the millionth
+            # token at the opening brace. The diagnostic must select return.
+            src.write_text("module hot;" + "+" * 999992 + " " + body)
+            reply = request("reload 3")
+            assert not reply["ok"] and reply["revision"] == 3, reply
+            error, = reply["diagnostics"]
+            assert error["code"] == "E0100" and error["message"] == "Token limit exceeded"
+            assert src.read_text()[error["start"]:error["end"]] == "return", error
+            assert request("call main")["value"] == 4
+        finally:
+            if proc.poll() is None:
+                print("quit", file=proc.stdin, flush=True)
+            assert proc.wait(timeout=10) == 0
+
+
 def session(src, native):
     src.write_text(BASE)
     with subprocess.Popen([CC,"live",src] + (["--native"] if native else []),
@@ -178,6 +224,7 @@ def callable_session(src, native):
 
 
 with tempfile.TemporaryDirectory() as tmp:
+    declaration_ranges(Path(tmp)/"ranges.c100")
     for native in (False,True):
         callable_session(Path(tmp)/"values.c100", native)
         session(Path(tmp)/"edit.c100",native)

@@ -65,6 +65,49 @@ measured generation. Memory excludes separate compiler and linker
 processes. See the [consolidation measurements](../bench/compaction.md)
 for a different experiment that keeps inserting new helpers.
 
+## Declaration ranges
+
+On the 193,898-byte [seed compiler](../compiler/seed.c100) at `bd18bc5`,
+the lexer used to copy every token of an unchanged declaration on each
+edit. The [range implementation](live.md#publication-and-reuse) copies
+the syntax tree and retains a token count. These measurements include
+the first call to `digit(48)` for the in-memory benchmark and end at
+diagnostic receipt for the editor and live rejection tests.
+
+| Experiment | Before, median / p95 ms | Ranges, median / p95 ms |
+| --- | ---: | ---: |
+| In-memory edit and call | 9.017 / 11.750 | 6.617 / 8.378 |
+| LSP range edit | 9.568 / 11.936 | 8.164 / 9.160 |
+| LSP unresolved name | 5.962 / 7.576 | 4.407 / 5.389 |
+| LSP repair | 9.690 / 11.634 | 8.118 / 9.427 |
+| Live incomplete expression | 4.032 / 4.865 | 3.203 / 4.337 |
+
+The first row pools six runs of the command at the top of this page for
+each binary. Reverse their order each round. Sort the 600 measured
+`times_us` values per binary and select ranks 300 and 570. Each edit
+rechecked one function and reused 293 semantic results and IR bodies.
+The median of the 12 clean reference compilations and calls per binary
+was 19.816 ms before and 20.329 ms after. Cold builds still scan
+the entire source. These are local timings under concurrent load,
+with both drivers pinned to logical CPU 3 on Linux x86-64, Intel Xeon
+Platinum 8573C. They are sensitive to allocator state and scheduling.
+
+For reproduction use a separate checkout at `bd18bc5` and build both
+drivers with `make CFLAGS='-O2 -g -Werror' all`. Use the same source for
+both and select an available CPU. The editor comparison alternates
+server order. The separate diagnostic runs used the baseline first.
+
+```sh
+before=../baseline/build/c100
+taskset -c 3 python3 bench/editor_compare.py "$before" build/c100 \
+    --rounds 4 --samples 10 --warmup 2
+for driver in "$before" build/c100
+do
+    taskset -c 3 python3 bench/diagnostics.py --compiler "$driver" \
+        --samples 20 --warmup 3
+done
+```
+
 ## Earlier interpreter results
 
 With the 0.18 development build on Linux x86-64 under concurrent test
