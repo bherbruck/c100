@@ -1,7 +1,7 @@
 """Exercise the standalone P1 issuer and checker against C100-CERT 1."""
 import argparse
 from fractions import Fraction
-from itertools import product
+from itertools import permutations, product
 import json
 import operator
 from pathlib import Path
@@ -523,6 +523,62 @@ def project_proofs(folder, stream, zero):
     assert command("--replay-proof-project", "test", 1).startswith(b"E0700")
 
 
+def check_folds(issue, replay, interchange):
+    def source(order, radix, split):
+        params = ",".join(f"u8 b{i}" for i in range(len(order)))
+        body = f"module folded; u32 fold({params}){{"
+        expr = ""
+        for i, pos in enumerate(order):
+            if i and i == split:
+                body += f"u32 high={expr};"
+                expr = "high"
+            widened = f"cast<u32>(b{pos})"
+            expr = f"({expr}*{radix}+{widened})" if i else widened
+        return f"{body}return {expr};}}".encode()
+
+    for n in range(2,5):
+        for case, order in enumerate(permutations(range(n))):
+            base = (256,2,3,64,16,255)[case%6]
+            program = source(order,base,case%n)
+            proof = interchange(program,"fold")
+            row = json.loads(replay(program,proof,"fold"))
+            assert row["rule"] == "byte-fold-v1" and row["radix"] == base
+            assert row["parameterOrder"] == list(order)
+            assert row["weights"] == [base**p for p in reversed(range(n))]
+            assert row["minimumValue"] == 0 and row["maximumValue"] == sum(row["weights"])*255
+            for values in product((0,1,255),repeat=n):
+                value = 0
+                for k in order:
+                    value = base*value+values[k]
+                assert value == sum(w*values[k] for k,w in zip(row["parameterOrder"],row["weights"]))
+
+    program = source((3,2,1,0),256,2)
+    good = issue(program,"fold")
+    for i, line in enumerate(good.splitlines(True)):
+        if not line.startswith(b"fld "):
+            continue
+        for j in range(1,5):
+            altered = good.splitlines(True)
+            words = line.split()
+            words[j] = str(int(words[j])+1).encode()
+            altered[i] = b" ".join(words)+b"\n"
+            assert replay(program,b"".join(altered),"fold",1).startswith(b"E0700")
+    # The initializer must be used in order and the verified positions
+    # form a permutation even when source and trace agree on a duplicate.
+    repeated = source((3,2,1,1),256,2)
+    forged = good.replace(b"arg0",b"arg1").replace(b"fld 3 0 256",b"fld 3 1 256")
+    assert replay(repeated,forged,"fold",1) == issue(repeated,"fold",1)
+    for invalid in (source((0,1),0,0),source((0,1),1,1),source((0,1),257,0),
+                    source((0,1,2,3),2147483647,0),source((0,1,2,3),4294967295,0),
+                    program.replace(b"return",b"high=0;return"),
+                    program.replace(b"return",b"#check(true);return"),
+                    program.replace(b"*256",b"*255",1),program.replace(b"*256",b"/256"),
+                    program.replace(b"u8 b0",b"u16 b0"),program.replace(b"b1)",b"b1+0)"),
+                    source((0,1),2,0).replace(b"return",b"u32 unused=1/0;return")):
+        assert issue(invalid,"fold",1).startswith(b"E0700")
+        assert replay(invalid,good,"fold",1).startswith(b"E0700")
+
+
 def check_partitions(issue, replay, interchange):
     def classify(ty, cuts):
         signature = f"module bounds; #pure #terminates {ty} width(u8 c)"
@@ -691,6 +747,8 @@ def coverage(folder, stream, zero):
         for row, ref in zip(observed["functions"],baseline["functions"]):
             if row["ok"]:
                 assert ref["ok"] and row["checked"] == ref["checked"] and row["rule"] == ref["rule"]
+                if row["rule"] == "byte-fold-v1":
+                    assert row["weights"] == ref["weights"] and row["maximumValue"] == ref["maximumValue"]
                 if row["rule"] == "byte-predicate-v1":
                     assert row["acceptedMask"] == ref["acceptedMask"] and row["acceptedBytes"] == ref["acceptedBytes"]
             else:
@@ -806,6 +864,7 @@ def exercise(folder, stream, zero):
     check_calls(issue, replay, interchange)
     check_predicates(issue, replay, interchange)
     check_partitions(issue, replay, interchange)
+    check_folds(issue, replay, interchange)
     check_ieee(issue, replay, interchange)
     project_proofs(folder, stream, zero)
     coverage(folder, stream, zero)
