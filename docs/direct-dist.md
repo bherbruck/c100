@@ -1320,9 +1320,10 @@ revision, handles and state in place. The certificate covers the selected
 claim only. Ordinary checks and runtime traps still apply.
 
 Raw clients append the same three arguments to `--live-project` or
-`--live-project-locked`. The same requirement works on a
-[foreground project watch](#watch-a-project-in-the-interpreter) and a
-[shared project server](#share-a-project-entry).
+`--live-project-locked`. The same requirement works on
+[foreground file watches](#watch-a-file-in-the-interpreter),
+[project watches](#watch-a-project-in-the-interpreter) and
+[shared project servers](#share-a-project-entry).
 
 ## Evaluate a function
 
@@ -2070,9 +2071,25 @@ must exist at startup. Missing files can appear later. The watcher
 keeps the original directory handles even if a directory is renamed.
 It rejects symlinks and nonregular files at the watched names.
 
-Place both options before an optional `--call NAME [ARG ...]` or
-`--step NAME`. Without an action the watcher only checks the graph.
-Foreground watchers check async declarations. The `--call` and `--step`
+Add one `--require-cert NAME[@RULE] CERT` to check a function in the
+watched file against the current graph. For example, from a writable
+installation run
+
+```sh
+bin/c100 prove examples/midpoint.c100 --certify midpoint -o midpoint.cert
+bin/c100 watch examples/midpoint.c100 --require-cert midpoint midpoint.cert \
+    --call midpoint 40 44
+```
+
+Try replacing the certificate with a truncated copy. The watcher reports
+`E0700` and skips the action. Restoring the original proof triggers another
+attempt without a source edit. The evidence path is separate from the
+source and import grants. A stale dependency lock must also be renewed
+before an updated certificate can authorize an edit.
+
+Place all options before an optional `--call NAME [ARG ...]` or
+`--step NAME`. Without an action the watcher only publishes the revision.
+The default interpreter checks async declarations. The `--call` and `--step`
 actions require synchronous functions. To poll tasks across edits, use
 a [watched named server](#save-an-edit-while-a-task-runs).
 File and project watches share the action, rollback and polling rules
@@ -2089,8 +2106,8 @@ edges and validates effects before committing. Imports, termination
 and proof dependencies disable this optimization. A failed edit keeps
 the last accepted snapshot. The response reports semantic_checked and
 semantic_reused counts for the published revision.
-The foreground command does not accept `--native`, `--extend` or
-`--require-cert`.
+Add [`--native LLC LD`](#native-foreground-watches) for synchronous native
+execution. Foreground watches do not accept `--extend`.
 
 ## Watch a project in the interpreter
 
@@ -2108,8 +2125,7 @@ PATH='' bin/c100 watch --project watch-demo --locked watch-pins --call main
 
 Stop the process with Ctrl+C. Omit `--call main` to check each revision
 without running application code. The project watcher requires a synchronous
-`i32 main()` and never searches for tests, builds executables or invokes
-project hooks. Only root functions can be actions. Before the action, you
+`i32 main()` and never searches for tests or invokes project hooks. Only root functions can be actions. Before the action, you
 can also [require a certificate](#require-a-certificate-on-each-project-reload)
 for an entry function. The lock and requirement can appear in either order.
 
@@ -2147,14 +2163,37 @@ Each attempt resolves the graph and checks the current pin. The watcher
 also probes the supplied certificate path, even if it was missing during
 the last attempt. Replacing only that file triggers another check. A
 rejected proof prevents the action from running. Guarded sessions
-recheck the whole program. An unguarded single module can reuse the
-same [scalar bodies](#watch-a-file-in-the-interpreter) as a file watch.
-
-Raw clients use `bin/c100-ir --watch-project [--require-cert NAME[@RULE] CERT]`
-followed by `status`, `call NAME [ARG ...]` or `step NAME`, with the same
-directory grants as `--live-project`. Use `--watch-project-locked` for a
-pinned graph. To watch a shared project or use native execution, use
+recheck the whole program. An unguarded interpreter session with one module
+can reuse the same [scalar bodies](#watch-a-file-in-the-interpreter) as a
+file watch. To share the session across clients, use
 [serve with --watch](#share-a-project-entry).
+
+### Native foreground watches
+
+For a synchronous file or project, pass `--native LLC LD` with absolute
+paths to both executables. For example, using the guarded project above,
+run
+
+```sh
+bin/c100 watch --project guarded-demo --native /usr/bin/llc /usr/bin/ld \
+    --locked guarded-pins --require-cert center center.cert --call main
+```
+
+The watcher opens the tools at startup. Every edit goes through the
+[native live checks](seed-live-native.md#scope-and-safety), including any
+requested lock and proof replay before compilation or reuse. Unchanged
+definitions can be reused. A rejected edit or failed build keeps the
+last accepted image and step state. The watcher runs no action until
+publication succeeds. Native images stay private to the session.
+
+Raw clients use `--watch-project` or `--watch-project-locked` with the same
+directory grants as `--live-project`. For a file, use `--watch-file LEAF`
+or `--watch-file-locked LEAF PIN`. Supply the import root on descriptor 3,
+the installation on 4, the lock directory when needed on 5 and the source
+directory on 6. LEAF and PIN are basenames. For either form, append
+`[--native LLC LD] [--require-cert NAME[@RULE] CERT]` in this order, then
+`status`, `call NAME [ARG ...]` or `step NAME`. The installed CLI accepts
+options in any order before the action.
 
 ## Share a running session
 

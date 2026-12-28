@@ -20,7 +20,7 @@ action. A session keeps one backend and one library identity.
 The [standalone file watcher](direct-dist.md#watch-a-file-in-the-interpreter)
 accepts `bin/c100 watch FILE [--root DIR] [--locked PIN]` followed
 by an optional `--call` or `--step`. PIN is a lock file for this source.
-The interpreter checks the full graph after each detected change. It
+The watcher checks the graph after each detected change. It
 polls metadata at 100 ms intervals while idle. The source and lock
 parents and the import root must exist when the session starts.
 
@@ -30,8 +30,11 @@ The [standalone package](direct-dist.md#watch-a-project-in-the-interpreter)
 also supports `bin/c100 watch --project DIR [--locked LOCKDIR]` with
 optional `--call` or `--step`. It polls metadata on the files attempted
 by the latest check, including missing dependencies. It requires existing
-project and lock directories. The inotify, native and certificate options
-described here apply to the development driver.
+project and lock directories. For either standalone command, you can
+[select native execution](direct-dist.md#native-foreground-watches)
+with `--native LLC LD` and supply one `--require-cert NAME[@RULE] CERT`
+before the action. The development driver uses the inotify and backend
+options described below.
 
 To compare both drivers on edits, lock renewal, traps and step rollback,
 run `python3 tools/test_seed_project_watch.py --cli build/c100-ir-linux-x86_64/bin/c100 --zero build/c100 --trace`.

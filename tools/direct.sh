@@ -49,10 +49,10 @@ help_text() {
         'c100 prove FILE --certificate-coverage --json [--root DIR] [--locked PIN]' \
         'c100 prove FILE --certify NAME -o CERT [--proof-cache DIR] [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME[@RULE] CERT [--root DIR] [--locked PIN] [--json]' \
-        'c100 watch FILE [--root DIR] [--locked PIN] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
-        'c100 watch --project DIR [--locked DIR] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 serve FILE --session NAME [--extend] [--watch] [--require-cert FUNCTION[@RULE] CERT]' \
         'c100 serve --project DIR --session NAME [--extend] [--watch] [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
+        'c100 watch FILE [--root DIR] [--locked PIN] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
+        'c100 watch --project DIR [--locked DIR] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT] [--call FUNCTION [ARG ...] | --step FUNCTION]' \
         'c100 client NAME COMMAND [ARG ...]' \
         'c100 live --project DIR [--extend] [--locked PINS] [--native /path/to/llc /path/to/ld] [--require-cert NAME[@RULE] CERT]' \
         'c100 live FILE [--extend] --native /path/to/llc /path/to/ld [--require-cert NAME[@RULE] CERT]' \
@@ -262,7 +262,7 @@ pick() {
     while [ "$n" -gt 1 ]; do shift; n=$((n-1)); done
     selected=$1
 }
-# The planner allows one evidence path for each project session.
+# The planner allows one evidence path for each project or watch session.
 # Capture the original words before changing the tool or action arguments.
 live_guard() {
     read -r guard namearg certarg <<EOF
@@ -368,61 +368,69 @@ EOF
         source=$bin/../tests/manifest.json
         resolve_source "$@" ;;
     111|112|113) source=$3; resolve_source "$@" ;;
-    135|136|137)
-        watch_input "$2"
-        entry=$leaf
-        base=$path
-        root=$base
-        prefix=2
-        if [ "$dirarg" != 0 ]; then
-            pick "$dirarg" "$@"
-            directory "$selected"
-            root=$path
-            prefix=$((prefix+2))
-        fi
-        if [ "$pinarg" != 0 ]; then
-            pick "$pinarg" "$@"
-            watch_input "$selected"
-            pin=$leaf
-            pins=$path
-            prefix=$((prefix+2))
-        fi
-        shift "$prefix"
-        case $actions in
-            135) set -- status ;;
-            136) shift; set -- call "$@" ;;
-            137) shift; set -- step "$@" ;;
-        esac
-        if [ "$pinarg" != 0 ]; then
-            exec "$bin/c100-ir" --watch-file-locked "$entry" "$pin" "$@" \
-                < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins" 6< "$base"
-        fi
-        exec "$bin/c100-ir" --watch-file "$entry" "$@" \
-            < /dev/null 3< "$root" 4< "$bin/.." 6< "$base" ;;
-    119|120|121|'119 '*|'120 '*|'121 '*)
-        directory "$3"
-        root=$path
-        prefix=3
-        if [ "$pinarg" != 0 ]; then
-            pick "$pinarg" "$@"
-            directory "$selected"
-            pins=$path
-            prefix=$((prefix+2))
-        fi
+    135|136|137|'135 '*|'136 '*|'137 '*|119|120|121|'119 '*|'120 '*|'121 '*)
         read -r op options <<EOF
 $actions
 EOF
+        case $op in
+            135|136|137)
+                watch_input "$2"
+                entry=$leaf
+                base=$path
+                root=$base
+                prefix=2
+                if [ "$dirarg" != 0 ]; then
+                    pick "$dirarg" "$@"
+                    directory "$selected"
+                    root=$path
+                    prefix=$((prefix+2))
+                fi ;;
+            *)
+                directory "$3"
+                root=$path
+                prefix=3 ;;
+        esac
+        if [ "$pinarg" != 0 ]; then
+            pick "$pinarg" "$@"
+            case $op in
+                135|136|137) watch_input "$selected"; pin=$leaf ;;
+                *) directory "$selected" ;;
+            esac
+            pins=$path
+            prefix=$((prefix+2))
+        fi
+        # Resolve paths while their original argv positions are available.
+        backend=
+        case $options in
+            '59 '*)
+                read -r start llcarg options <<EOF
+$options
+EOF
+                pick "$llcarg" "$@"; backend=$selected
+                pick "$((llcarg+1))" "$@"; linker=$selected
+                prefix=$((prefix+3)) ;;
+        esac
         if [ -n "$options" ]; then
             live_guard "$@"
             prefix=$((prefix+3))
         fi
         shift "$prefix"
         case $op in
-            119) set -- status ;;
-            120) shift; set -- call "$@" ;;
-            121) shift; set -- step "$@" ;;
+            119|135) set -- status ;;
+            120|136) shift; set -- call "$@" ;;
+            121|137) shift; set -- step "$@" ;;
         esac
         if [ -n "$options" ]; then set -- --require-cert "$selector" "$evidence" "$@"; fi
+        if [ -n "$backend" ]; then set -- --native "$backend" "$linker" "$@"; fi
+        case $op in
+            135|136|137)
+                if [ "$pinarg" != 0 ]; then
+                    exec "$bin/c100-ir" --watch-file-locked "$entry" "$pin" "$@" \
+                        < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins" 6< "$base"
+                fi
+                exec "$bin/c100-ir" --watch-file "$entry" "$@" \
+                    < /dev/null 3< "$root" 4< "$bin/.." 6< "$base" ;;
+        esac
         if [ "$pinarg" != 0 ]; then
             exec "$bin/c100-ir" --watch-project-locked "$@" < /dev/null 3< "$root" 4< "$bin/.." 5< "$pins"
         fi

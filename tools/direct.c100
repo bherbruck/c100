@@ -2202,13 +2202,24 @@ i32 watchPlan(i32 cursor) {
     i32 pin=0;
     i32 action=WATCH_STATUS;
     i32 guards=0;
+    i32 backend=0;
     while (io_read(end+1)>0) {
         i32 start=end+1;
         end=limit(start);
         if (end<0) { return 2; }
         count=count+1;
         i32 flag=keyword(start,end);
-        if (project && flag==REQUIRE_CERT && guards==0) {
+        if (flag==NATIVE_FLAG && backend==0) {
+            if (io_read(end+1)!=47) { return 2; }
+            end=limit(end+1);
+            if (end<0 || io_read(end+1)!=47) { return 2; }
+            end=limit(end+1);
+            if (end<0) { return 2; }
+            backend=count+1;
+            count=count+2;
+            continue;
+        }
+        if (flag==REQUIRE_CERT && guards==0) {
             i32 name=end+1;
             end=limit(name);
             if (end<0 || !addRequirement(guards,count+1,name,end)) { return 2; }
@@ -2254,6 +2265,7 @@ i32 watchPlan(i32 cursor) {
         if (action==WATCH_STEP) { action=WATCH_FILE_STEP; }
     }
     send(count); send(root); send(pin); send(0); send(action);
+    if (backend!=0) { send(START_NATIVE); send(backend); }
     emitRequirements(guards);
     return io_finish();
 }

@@ -285,6 +285,169 @@ def file_edits(tool, directory, log=None):
     return events
 
 
+def file_evidence(cli, work, backend=(), log=None):
+    """Guard a library with distinct source, import, lock and proof directories."""
+    work.mkdir()
+    root = work / "imports"
+    root.mkdir()
+    src = work / "library $.c100"
+    helper = root / "helper.c100"
+    decoy = work / "helper.c100"
+    pin = work / "locks" / "selected.pin"
+    pin.parent.mkdir()
+    cert = work.parent / "watch $.cert"
+    body = """module demo;
+import helper;
+#pure u32 center(u32 x,u32 y) #requires(x<=y) #ensures(x<=result && result<=y){
+    return helper.half(x,y);
+}
+i32 tick(i32 n){return n+cast<i32>(center(40,44));}
+"""
+    base = ("module helper;pub #pure u32 half(u32 x,u32 y) #requires(x<=y)"
+            " #ensures(x<=result && result<=y){return x+(y-x)/2;}")
+    put(src, body)
+    put(helper, base)
+    put(decoy, "invalid")
+    graph = [src, "--root", root]
+    policy = ["--require-cert", "center@ordered-calls-v1", cert]
+
+    def issue():
+        tmp = pin.with_suffix(".tmp")
+        subprocess.run([cli, "lock", *graph, "-o", tmp], check=True, timeout=10)
+        tmp.replace(pin)
+
+    def certify():
+        tmp = work / "new proof"
+        subprocess.run([cli, "prove", *graph, "--certify", "center", "--locked", pin,
+                        "-o", tmp], check=True, timeout=10)
+        tmp.replace(cert)
+
+    issue()
+    cert.unlink(missing_ok=True)
+    # Pin tools by open executable, even if both names change between edits.
+    tools = []
+    if backend:
+        tools = ["--native", work / "LLVM pin", work / "linker pin"]
+        for link, tool in zip(tools[1:], backend[1:]):
+            link.symlink_to(tool)
+    with watch(cli, src, *policy, "--locked", pin, *tools, "--root", root, "--step", "tick",
+               file=True, log=log) as (event, quiet):
+        def reject(rev, code):
+            assert event(rev, False)["diagnostics"][0]["code"] == code
+            quiet()
+
+        reject(0, "E0700")
+        certify()
+        first = event(1)
+        assert first.get("native", False) == bool(backend)
+        event(1, value=42)
+        for link in tools[1:]:
+            link.unlink()
+        put(decoy, "still invalid")
+        quiet()
+        put(helper, base.replace("/2", "/3"))
+        reject(1, "E0304")
+        issue()
+        reject(1, "E0700")
+        certify()
+        edit = event(2)
+        if backend:
+            assert edit["native_emitted"] == 1 and edit["native_reused"] == 2, edit
+        event(2, value=83)
+        saved = cert.read_text()
+        put(cert, saved[:-1])
+        reject(2, "E0700")
+        put(cert, saved)
+        repair = event(3)
+        if backend:
+            assert repair["native_emitted"] == 0 and repair["native_reused"] == 3, repair
+        event(3, value=124)
+        invalid = body.replace("n+cast<i32>(center(40,44))", "1/(n-124)")
+        put(src, invalid)
+        event(4)
+        trap = event(4, False, trap="T0002")
+        assert invalid[trap["start"]:trap["end"]] == "1/(n-124)", trap
+        put(src, body)
+        event(5)
+        event(5, value=165)
+        quiet()
+    if log:
+        trace = log.read_text()
+        # The initial image, one dependency patch and two changes to tick.
+        # No launch on stale pins, rejected evidence or an identical repair.
+        assert trace.count("-filetype=obj") == trace.count("-static") == 4, trace[-1000:]
+        assert trace.count('"/proc/self/fd/3"') == 3, trace[-1000:]
+    with watch(cli, *graph, *backend, *policy, "--call", "center", "40", "44",
+               file=True) as (event, quiet):
+        event(1)
+        event(1, value=41)
+        quiet()
+
+
+def native_watches(cli, work, log):
+    from test_seed_native import tool_env
+    env = tool_env()
+    backend = ["--native", env["C100_LLC"], env["C100_LD"]]
+    file_evidence(cli, work / "native guarded", backend, log)
+    # Carry both path words, two tool paths and the requirement without
+    # reducing the raw action's 64-argument allowance.
+    project = work / "native project"
+    project.mkdir()
+    entry = project / "main.c100"
+    params = ",".join(f"i32 a{i}" for i in range(64))
+    source = (Path(__file__).resolve().parents[1] / "examples/midpoint.c100").read_text()
+    source += f"i32 last({params}){{return a63;}}"
+    put(entry, source)
+    pins = work / "native pins"
+    cert = work / "native proof"
+    subprocess.run([cli, "lock", "--project", project, "--entry", "-o", pins], check=True, timeout=10)
+    subprocess.run([cli, "prove", entry, "--certify", "midpoint", "-o", cert], check=True, timeout=10)
+    guard = ["--require-cert", "midpoint", cert]
+    action = ["--call", "last", *map(str, range(64))]
+    with watch(cli, entry, "--locked", pins / "main.c100.lock", *backend, *guard, *action,
+               file=True) as (event, quiet):
+        event(1, native=True)
+        event(1, value=63)
+        quiet()
+    with watch(cli, project, *backend, *guard, "--locked", pins, *action) as (event, quiet):
+        event(1, native=True)
+        event(1, value=63)
+        put(entry, source.replace("return a63;", "return a63-1;"))
+        event(2, native_emitted=1, native_reused=2)
+        event(2, value=62)
+        good = cert.read_text()
+        put(cert, good[:-1])
+        assert event(2, False)["diagnostics"][0]["code"] == "E0700"
+        quiet()
+        put(cert, good)
+        event(3, native_emitted=0, native_reused=3)
+        event(3, value=62)
+    # A failed pin or launch must not turn into a successful VM call.
+    with watch(cli, project, "--native", "/bin/false", backend[2], "--call", "last",
+               *map(str, range(64))) as (event, quiet):
+        event(0, False, error="worker failed")
+        quiet()
+    with watch(cli, entry, *backend, file=True) as (event, quiet):
+        event(1, native=True)
+        quiet()
+        put(entry, source+"async i32 extra(){return 1;}")
+        assert event(1, False)["diagnostics"][0]["code"] == "E0700"
+        quiet()
+        put(entry, source)
+        event(2, native=True)
+        quiet()
+    for target in ([entry], ["--project", project]):
+        for flags in (backend+backend, guard+guard, backend[:-1], ["--native", "llc", "ld"],
+                      backend[:2]+["/"], guard[:-1], [*backend, *guard, *action, "64"]):
+            p = subprocess.run([cli, "watch", *target, *flags], capture_output=True, env=OFFLINE, timeout=5)
+            assert p.returncode == 2 and not p.stdout, (target, flags, p)
+    engine = cli.with_name("c100-ir")
+    for raw in (["--watch-file-locked", "name", "pin"], ["--watch-project"]):
+        for args in (backend, backend[:-1], backend+guard, backend+guard[:-1], backend+backend+["status"]):
+            p = subprocess.run([engine, *raw, *args], capture_output=True, env=OFFLINE, timeout=5)
+            assert p.returncode == 2 and not p.stdout, (raw, args, p)
+
+
 def file_guards(cli, work):
     # Missing files are recoverable. No watch input may follow a symlink,
     # read a FIFO, run an implicit action or be retargeted by a directory swap.
@@ -472,6 +635,8 @@ def main():
         log = work / "file.trace" if args.trace else None
         assert file_edits(cli, work / "file", log) == file_edits(args.zero.resolve(), work / "reference")
         file_guards(cli, work)
+        file_evidence(cli, work / "guarded file")
+        native_watches(cli, work, work / "native.trace" if args.trace else None)
         async_declarations(cli, work / "async")
         async_declarations(args.zero.resolve(), work / "async zero")
         indexed_edits(cli, work)

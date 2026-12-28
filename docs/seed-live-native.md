@@ -476,6 +476,12 @@ graph as the initial image or patch. Missing, stale or malformed evidence
 blocks publication before either native tool runs, even for a patch that
 could reuse every object. The current revision remains callable.
 
+For [automatic foreground updates](direct-dist.md#native-foreground-watches)
+use `bin/c100 watch FILE --native /absolute/llc /absolute/ld` or substitute
+`--project DIR` for FILE. Optional lock and certificate checks run for each
+candidate. Add `--call NAME [ARG ...]` or `--step NAME` last to invoke an
+action after successful publication.
+
 For a [shared project server](direct-dist.md#share-a-project-entry), run
 `bin/c100 serve --project hot --session demo --native /absolute/llc /absolute/ld`.
 The server also accepts `--locked pins`, `--watch` and one
