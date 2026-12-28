@@ -1,6 +1,7 @@
 """Direct process workers, ordered failures and publication boundaries."""
 from pathlib import Path
 import re
+import signal
 import subprocess
 import tempfile
 
@@ -187,9 +188,17 @@ WAIT_FAULTS = ("wait4:error=EINTR:when=1", "wait4:error=EINTR:when=1+2",
 def inject(folder, exe, fault, workers, text):
     # Observe just the parent, including repeated waits on the same PID.
     log = folder / "trace"
-    attempt = subprocess.run(["strace", "-qq", "-o", log, "-e",
-                              "trace=mmap,munmap,pipe,close,fork,wait4,socketpair,read,sendto,shutdown", "-e", "inject="+fault,
-                              exe], capture_output=True, timeout=15)
+    # A sibling exiting can cause a kernel restart of wait4. strace
+    # counts that re-entry against when=N even though the program never
+    # saw a return. Keep SIGCHLD pending for numbered wait injections.
+    blocked = {signal.SIGCHLD} if fault.startswith("wait4:") else set()
+    saved = signal.pthread_sigmask(signal.SIG_BLOCK, blocked)
+    try:
+        attempt = subprocess.run(["strace", "-qq", "-o", log, "-e",
+                                  "trace=mmap,munmap,pipe,close,fork,wait4,socketpair,read,sendto,shutdown", "-e", "inject="+fault,
+                                  exe], capture_output=True, timeout=15)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, saved)
     trace = log.read_text()
     assert "INJECTED" in trace, trace
     launched = re.findall(r"^fork\(\)\s+= (\d+)$", trace, re.M)
