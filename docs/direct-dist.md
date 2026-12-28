@@ -311,7 +311,7 @@ byte-identical reload without a proof requirement keeps the complete checked sna
 can reuse unchanged bodies when all signatures match. More complex changes
 receive a full check. Diagnostics report a code and byte range.
 The hosted driver provides the richer diagnostic messages, native reload,
-shared sessions, async commands and file watcher.
+project sessions, async commands and project watching.
 
 The raw command is `bin/c100-ir --live FILE`. It needs Linux x86-64 with
 fork, wait4, memfd_create, ftruncate and mmap. The caller supplies a regular
@@ -736,3 +736,50 @@ It covers the checked VM under these limits. There is no wall clock
 deadline. Resource limits yield `unknown`, never a proof. The command
 exits 0 for a nonvacuous pass or proof, 1 for a failed check, trap,
 limit or empty feasible domain and 2 for invalid arguments or tool errors.
+
+## Share a running session
+
+Start one server in the foreground. It prints the initial publication
+and stays alive until a client stops it or the process exits.
+
+    bin/c100 serve examples/midpoint.c100 --session math --watch
+
+In another terminal, use the same installation.
+
+    bin/c100 client math status
+    bin/c100 client math call midpoint 40 44
+    bin/c100 client math update
+    bin/c100 client math stop
+
+Omit `--watch` to publish only on `client math reload REVISION`.
+Use the current revision from `status`. Exactly one of two competing
+reloads with the same base can succeed. Clients can use the live
+`call`, `step` and `handle` commands. State and handles belong to the
+server. The source path and any `--require-cert FUNCTION CERT` pair
+are fixed at launch. Put that pair after `--watch` when using both.
+The live single-module restrictions apply.
+
+With automatic reload, `update` returns the last attempted publication,
+including errors. `status` reports the active revision. The server
+checks source and evidence metadata before servicing another client
+and roughly every 100 ms while idle. It observes writes, deletion and
+atomic replacement using device, inode, size and change and modification
+times. Access time is ignored. Very short-lived changes can coalesce.
+Use explicit reload if metadata does not reflect a change. A failed
+check preserves code and state. Saving a file never invokes application
+functions. The server serializes checks and calls, so a large edit can
+delay requests.
+
+Session names accept 1 to 64 ASCII letters, digits, underscores, dots
+or hyphens. Linux abstract Unix sockets disappear on exit. The address
+contains a protocol prefix, the effective user ID and the name. Both
+ends check peer credentials. All processes with that user ID in the
+same network namespace are trusted to call, edit or stop sessions.
+There is no filesystem socket or network listener. Use trusted paths.
+
+One client sends one NUL-delimited argument vector in a sequenced packet.
+The name and request together fit 32,768 bytes. The server waits up to
+one second for the packet after accepting a peer. The client waits up
+to 30 seconds for one reply. Exit 2 means transport or invocation failure.
+Inspect the JSON `ok` field for the command result. A lost reply does
+not roll back an executed command. Check status before retrying.

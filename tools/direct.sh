@@ -19,7 +19,7 @@ usage() {
         'c100 eval FILE [--root DIR] [--locked PIN] FUNCTION [ARG ...]' \
         'c100 prove FILE --certify NAME -o CERT [--root DIR] [--locked PIN] [--json]' \
         'c100 replay-proof FILE NAME CERT [--root DIR] [--locked PIN] [--json]' \
-        'c100 serve FILE --session NAME [--require-cert FUNCTION CERT]' \
+        'c100 serve FILE --session NAME [--watch] [--require-cert FUNCTION CERT]' \
         'c100 client NAME COMMAND [ARG ...]' \
         'c100 live FILE [--require-cert NAME CERT]' \
         'ordinary check, build, run, fuzz and exhaustive accept up to 32 --require-cert NAME CERT pairs' \
@@ -360,6 +360,8 @@ perform() {
 # Replay each requirement against the exact bytes used by the compiler.
 # The root still refers to the original project, never the scratch directory.
 case $actions in
+    55) exec "$bin/c100-ir" --serve-watch "$4" "$source" ;;
+    56) exec "$bin/c100-ir" --serve-watch "$4" "$source" --require-cert "$7" "$8" ;;
     52) exec "$bin/c100-ir" --serve "$4" "$source" ;;
     53) exec "$bin/c100-ir" --serve "$4" "$source" --require-cert "$6" "$7" ;;
     48) exec "$bin/c100-ir" --live "$source" --require-cert "$4" "$5" ;;

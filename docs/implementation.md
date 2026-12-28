@@ -32,7 +32,9 @@ the directory, validates identities and compares locks. The caller invokes llc a
 The [isolated rebuild](../.github/installed-self.sh) traces these jobs.
 The [standalone CLI](direct-dist.md) can also execute checked
 programs inside the static compiler. Only that interpreter uses the
-instruction and frame banks. The hosted engine still owns native and shared live sessions.
+instruction and frame banks. [Named sessions](direct-dist.md#share-a-running-session) use Linux Unix sockets,
+peer credentials, poll and file metadata. Native live compilation and
+project sessions still use the hosted engine.
 
 `C100_LLC` and `C100_LD` select the direct tools. `CC` selects the cold
 bootstrap compiler and `C100_CLANG` the legacy application driver.

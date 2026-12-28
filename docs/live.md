@@ -87,6 +87,8 @@ A session also owns one signed 32-bit state value, initially zero. For a functio
 
 ## Sharing a warm compiler
 
+The [direct package](direct-dist.md#share-a-running-session) also supports named single-module sessions and automatic reload on Linux x86-64.
+
 Start a named session in one terminal from the repository root.
 
 ```sh

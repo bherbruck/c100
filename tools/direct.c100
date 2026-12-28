@@ -57,6 +57,8 @@ const i32 SERVE = 40;
 const i32 CLIENT = 41;
 const i32 SESSION = 42;
 
+const i32 WATCH = 43;
+
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
 i32 triple(i32 start, i32 end) {
@@ -81,6 +83,8 @@ i32 keyword(i32 start, i32 end) {
     if (size == 6 && a == 99108105 && b == 101110116) { return CLIENT; }
     // --session
     if (size == 9 && a == 45045115 && b == 101115115 && c == 105111110) { return SESSION; }
+    // --watch
+    if (size == 7 && a == 45045119 && b == 97116099 && c == 104000000) { return WATCH; }
     // lsp
     if (size == 3 && a == 108115112) { return LSP; }
     // fuzz
@@ -231,6 +235,8 @@ const i32 START_EDITOR = 51;
 const i32 START_SESSION = 52;
 const i32 REQUIRE_SESSION = 53;
 const i32 CLIENT_REQUEST = 54;
+const i32 WATCH_SESSION = 55;
+const i32 WATCH_REQUIRED = 56;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -705,6 +711,16 @@ i32 sessionPlan(i32 command,i32 end) {
     if (server) {
         action=START_SESSION;
         if (io_read(end+1)>0) {
+            i32 option=end+1;
+            i32 next=limit(option);
+            if (next<0) { return 2; }
+            if (keyword(option,next)==WATCH) {
+                end=next;
+                count=count+1;
+                action=WATCH_SESSION;
+            }
+        }
+        if (io_read(end+1)>0) {
             i32 flag=end+1;
             end=limit(flag);
             if (end<0 || keyword(flag,end)!=REQUIRE_CERT) { return 2; }
@@ -713,8 +729,9 @@ i32 sessionPlan(i32 command,i32 end) {
             if (end<0 || !taskName(fnName,end)) { return 2; }
             end=limit(end+1);
             if (end<0) { return 2; }
-            count=7;
-            action=REQUIRE_SESSION;
+            count=count+3;
+            if (action==WATCH_SESSION) { action=WATCH_REQUIRED; }
+            else { action=REQUIRE_SESSION; }
         }
     } else {
         while (io_read(end+1)>0) {

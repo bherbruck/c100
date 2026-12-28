@@ -321,6 +321,59 @@ def shared_sessions(folder):
             finally:
                 if proc.poll() is None:
                     proc.kill()
+        import time
+
+        def await_update(revision, ok):
+            deadline = time.monotonic()+6
+            while time.monotonic() < deadline:
+                report = request("update")
+                if report["revision"] == revision and report["ok"] == ok:
+                    return report
+                time.sleep(.02)
+            raise AssertionError(report)
+
+        src.write_text(base)
+        with subprocess.Popen([*server,"--watch"],stdout=subprocess.PIPE,env=env) as proc:
+            try:
+                assert json.loads(proc.stdout.readline()) == request("update")
+                assert request("step","tick")["value"] == 1
+                replace = src.with_suffix(".tmp")
+                replace.write_text(base.replace("n+1","true"))
+                os.replace(replace,src)
+                assert await_update(1,False)["diagnostics"]
+                assert request("status")["ok"] and request("call","read")["value"]==43
+                replace.write_text(base.replace("n+1","n+2"))
+                os.replace(replace,src)
+                assert await_update(2,True)["semantic_reused"]==1
+                assert request("step","tick")["value"]==3
+                src.unlink()
+                assert await_update(2,False)["error"]=="source unavailable"
+                assert request("call","read")["value"]==44
+                src.write_text(base)
+                await_update(3,True)
+                time.sleep(.25)
+                assert request("stop")["revision"]==3
+                assert proc.wait(timeout=4)==0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        src.write_bytes((Path(__file__).resolve().parents[1]/"examples/midpoint.c100").read_bytes())
+        subprocess.run([cli,"prove",src,"--certify","midpoint","-o",proof],check=True)
+        with subprocess.Popen([*server,"--watch","--require-cert","midpoint",proof],
+                              stdout=subprocess.PIPE,env=env) as proc:
+            try:
+                assert json.loads(proc.stdout.readline())["revision"]==1
+                saved = proof.read_bytes()
+                proof.write_bytes(saved[:-1])
+                assert await_update(1,False)["diagnostics"]
+                assert request("call","midpoint","4","6")["value"]==5
+                proof.write_bytes(saved)
+                assert await_update(2,True)["semantic_reused"]==0
+                request("stop")
+                assert proc.wait(timeout=4)==0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
         for args in ([*server,"extra"],[cli,"client",name],[*server[:-1],"x"*65],
                      [*server[:-1],"bad/name"],[*server[:-1],"bad name"]):
             assert subprocess.run(args,env=env,capture_output=True,timeout=4).returncode==2
