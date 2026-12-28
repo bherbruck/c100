@@ -344,7 +344,12 @@ static unsigned expr(Builder *b, Node *n) {
         unsigned fn=expr(b,job);
         a=expr(b,job->next);
         emit(b,job->next,K_COPY,params+4,a,0,1);
-        emit(b,n,K_PARALLEL,0,fn,params,0);
+        if (n->type->kind==TY_RESULT) {
+            /* Return the first cancelled index, or count if committed.
+             * Form the Result tag in ordinary checked IR for both engines. */
+            emit(b,n,K_PARALLEL,r+1,fn,params,1);
+            emit(b,n,K_OP,r,r+1,params+1,(EQ<<16)|encoding(n->type->elem));
+        } else emit(b,n,K_PARALLEL,0,fn,params,0);
         break;
     }
     case N_FLOAT_BUILTIN:
@@ -658,7 +663,7 @@ static bool valid(Function *f, Ins x) {
     case K_BRANCH: return x.b <= 1 && x.imm < f->count;
     case K_JUMP: return x.imm < f->count;
     case K_CALL: return range(f,x.b,x.imm);
-    case K_PARALLEL: return range(f,x.b,5) && !x.imm;
+    case K_PARALLEL: return range(f,x.b,5) && x.imm<=1;
     case K_AWAIT: return (f->decl->flags & F_ASYNC) && range(f,x.dst,x.imm);
     case K_READ_BYTE: return (f->decl->flags & F_ASYNC) && range(f,x.dst,2);
     case K_CANCEL: case K_CANCELLED: case K_NOW_TICKS:

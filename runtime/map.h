@@ -2,9 +2,9 @@
 #define C100_MAP_H
 #include "runtime.h"
 
-/* Native Linux parallel_map. The checker supplies a synchronous, pure,
- * terminating scalar job with no environment. Views are disjoint arrays
- * of C100 cells, borrowed until all workers have joined. */
+/* Native Linux parallel batches. The checker supplies a synchronous, pure,
+ * terminating scalar or optional-scalar job with no environment. Views
+ * are disjoint arrays of C100 cells, borrowed until all workers join. */
 #define C100_MAP_MAX_WORKERS 16u
 #define C100_MAP_MAX_JOBS 65536u
 
@@ -15,4 +15,26 @@ typedef void (*MapJob)(Machine *, uint64_t *result, uint64_t *args);
  * lowest failed index on the calling machine, never across threads. */
 void rt_parallel(Machine *m, MapJob job, const uint64_t *args,
                  uint64_t start, uint64_t end);
+
+/* A None result requests cancellation. The lowest cancelled index (or
+ * count on success) becomes the Result payload in checked IR. An earlier
+ * trap takes precedence, exactly as in a serial scan. */
+uint64_t rt_parallel_try(Machine *m, MapJob job, const uint64_t *args,
+                         uint64_t start, uint64_t end);
+
+#ifdef C100_SHARED
+void rt_parallel_serial(Machine *, MapJob, const uint64_t *, uint64_t, uint64_t);
+uint64_t rt_parallel_try_serial(Machine *, MapJob, const uint64_t *, uint64_t, uint64_t);
+#endif
+
+/* All engines use the same admission checks before any user work. */
+static inline int map_arguments(const uint64_t *args) {
+    if (!args || args[1] != args[3] || args[1] > C100_MAP_MAX_JOBS ||
+        !args[4] || args[4] > C100_MAP_MAX_WORKERS) return 0;
+    if (!args[1]) return 1;
+    uint64_t bytes=args[1]*sizeof(uint64_t), in=args[0], out=args[2];
+    return in && out && !(in % sizeof(uint64_t)) && !(out % sizeof(uint64_t)) &&
+           in <= UINTPTR_MAX - bytes && out <= UINTPTR_MAX - bytes &&
+           (in >= out+bytes || out >= in+bytes);
+}
 #endif

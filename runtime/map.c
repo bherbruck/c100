@@ -11,7 +11,7 @@ typedef struct {
     const uint64_t *input;
     uint64_t *staged;
     size_t count, next, failed, running;
-    int trap;
+    int trap, cancellable;
     uint64_t start, end;
     pthread_mutex_t gate;
     pthread_cond_t done;
@@ -29,15 +29,19 @@ static int invoke(Machine *m, MapJob job, uint64_t input, uint64_t *result) {
 static void *work(void *arg) {
     Map *map = arg;
     pthread_mutex_lock(&map->gate);
-    while (!map->trap && map->next < map->count) {
+    while (!map->trap && map->failed == map->count && map->next < map->count) {
         /* Claims are strictly ascending. On a failure, all lower indices
          * have already been claimed. Let those in-flight jobs finish and
          * replace the failure only if they have an earlier index. */
         size_t i = map->next++;
         pthread_mutex_unlock(&map->gate);
         Machine m = {0};
-        int trap = invoke(&m, map->job, map->input[i], &map->staged[i]);
-        if (trap) {
+        uint64_t option[2] = {0};
+        int trap = invoke(&m, map->job, map->input[i],
+                          map->cancellable ? option : &map->staged[i]);
+        /* None and traps compete by index. An earlier None replaces a
+         * later trap with zero, but failed still prevents further claims. */
+        if (trap || (map->cancellable && !option[0])) {
             pthread_mutex_lock(&map->gate);
             if (i < map->failed) {
                 map->failed = i;
@@ -46,7 +50,7 @@ static void *work(void *arg) {
                 map->end = m.end;
             }
             pthread_mutex_unlock(&map->gate);
-        }
+        } else if (map->cancellable) map->staged[i] = option[1];
         rt_clear(&m);
         pthread_mutex_lock(&map->gate);
     }
@@ -86,19 +90,13 @@ static int launch(Map *map, size_t width) {
     return error;
 }
 
-void rt_parallel(Machine *m, MapJob job, const uint64_t *args,
-                 uint64_t start, uint64_t end) {
-    if (!args || !job || args[1] != args[3] || args[1] > C100_MAP_MAX_JOBS ||
-        !args[4] || args[4] > C100_MAP_MAX_WORKERS)
-        rt_fail(m, BOUNDS, start, end);
-    if (!args[1]) return;
+static uint64_t batch(Machine *m, MapJob job, const uint64_t *args,
+                      uint64_t start, uint64_t end, int cancellable) {
+    if (!job || !map_arguments(args)) rt_fail(m, BOUNDS, start, end);
+    if (!args[1]) return 0;
     size_t count = args[1], width = args[4] < count ? args[4] : count;
     size_t bytes = count * sizeof(uint64_t);
     uint64_t in = args[0], out = args[2];
-    if (!in || !out || in % sizeof(uint64_t) || out % sizeof(uint64_t) ||
-        in > UINTPTR_MAX - bytes || out > UINTPTR_MAX - bytes ||
-        (in < out + bytes && out < in + bytes))
-        rt_fail(m, BOUNDS, start, end);
 
     /* Do not let cancellation at a condition wait or join unwind storage
      * while another thread can still reference it. */
@@ -107,16 +105,27 @@ void rt_parallel(Machine *m, MapJob job, const uint64_t *args,
         rt_fail(m, ALLOCATION, start, end);
     Map map = {
         .job = job, .input = (const uint64_t *)(uintptr_t)in,
-        .count = count, .failed = count,
+        .count = count, .failed = count, .cancellable = cancellable,
         .gate = PTHREAD_MUTEX_INITIALIZER, .done = PTHREAD_COND_INITIALIZER
     };
     map.staged = calloc(count, sizeof(uint64_t));
     int error = !map.staged || launch(&map, width);
     pthread_cond_destroy(&map.done);
     pthread_mutex_destroy(&map.gate);
-    if (!error && !map.trap) memcpy((void *)(uintptr_t)out, map.staged, bytes);
+    if (!error && map.failed == count) memcpy((void *)(uintptr_t)out, map.staged, bytes);
     free(map.staged);
     pthread_setcancelstate(prior, NULL);
     if (error) rt_fail(m, ALLOCATION, start, end);
     if (map.trap) rt_fail(m, map.trap, map.start, map.end);
+    return map.failed;
+}
+
+void rt_parallel(Machine *m, MapJob job, const uint64_t *args,
+                 uint64_t start, uint64_t end) {
+    batch(m, job, args, start, end, 0);
+}
+
+uint64_t rt_parallel_try(Machine *m, MapJob job, const uint64_t *args,
+                         uint64_t start, uint64_t end) {
+    return batch(m, job, args, start, end, 1);
 }

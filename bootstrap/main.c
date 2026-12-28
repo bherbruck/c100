@@ -199,7 +199,7 @@ static bool elaborate(Context *c, Options *o) {
     if (o->phase && clock_gettime(CLOCK_MONOTONIC,&o->phase[1])) return false;
     if (!numerical_check(c,o->timeout)) return false;
     if (c->uses_parallel && (o->core || o->host || o->c_imports || o->cache_dir)) {
-        diagnose(c,(Span){root->source,0,0},"E0200","parallel_map requires hosted execution without a custom adapter or build cache");
+        diagnose(c,(Span){root->source,0,0},"E0200","Parallel batches require hosted execution without a custom adapter or build cache");
         return false;
     }
     if (c->uses_float && !rt_float_supported()) {

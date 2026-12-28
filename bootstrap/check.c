@@ -747,30 +747,39 @@ static Type *float_builtin(Checker *c, Node *n, Type *expected) {
 
 /* A parallel worker receives one scalar by value. The only shared
  * access belongs to the checked batch, never to a worker callback. */
-static Type *parallel_map(Checker *c, Node *n) {
+static Type *parallel_map(Checker *c, Node *n, bool cancellable) {
+    const char *name=n->left->name;
     Node *input=n->args;
     if (!input || !input->next || !input->next->next || !input->next->next->next ||
         input->next->next->next->next)
-        BAD(n,"Expected parallel_map(input, output, worker, workers)");
+        BAD(n,"Expected %s(input, output, worker, workers)",name);
     Node *output=input->next, *worker=output->next;
     Type *a=expr(c,input,NULL), *b=expr(c,output,NULL);
     if (a->kind!=TY_SLICE || (a->flags&F_MUT) || b->kind!=TY_SLICE || !(b->flags&F_MUT))
-        RESOURCE(n,"parallel_map requires a shared input and exclusive output view");
+        RESOURCE(n,"%s requires a shared input and exclusive output view",name);
+    if (output->kind==N_ID && !place(output,true))
+        RESOURCE(output,"Cannot pass a const binding for mutation");
     if (!(numeric(a->elem) || a->elem==BOOL) || !(numeric(b->elem) || b->elem==BOOL))
-        BAD(n,"parallel_map requires scalar elements");
+        BAD(n,"%s requires scalar elements",name);
     Type *job=expr(c,worker,NULL);
     Node *fn=worker->binding;
     unsigned promises=F_PURE|F_TERMINATES;
     if (job->kind!=TY_FN || !fn || fn->kind!=N_FUNC || (fn->flags&promises)!=promises ||
         (fn->flags & F_ASYNC) || !fn->params || fn->params->next ||
-        !same_type(fn->params->type,a->elem) || !same_type(job->elem,b->elem))
-        BAD(worker,"Expected a named #pure #terminates scalar worker matching both views");
+        !same_type(fn->params->type,a->elem))
+        BAD(worker,"Expected a named #pure #terminates scalar worker matching the input");
+    Type *result=job->elem;
+    if (cancellable) {
+        if (result->kind!=TY_OPTION) BAD(worker,"Expected worker returning Option of the output element");
+        result=result->elem;
+    }
+    if (!same_type(result,b->elem)) BAD(worker,"Worker result does not match the output view");
     expr(c,worker->next,USIZE);
     n->kind=N_PARALLEL;
     n->effects=EFFECT_SPAWN|EFFECT_ALLOC|EFFECT_EXTERNAL|EFFECT_BLOCK;
     c->ctx->uses_parallel=true;
     effect(c,n->effects);
-    return VOID;
+    return cancellable ? tagged(c,n,USIZE,USIZE) : VOID;
 }
 
 static Type *call(Checker *c, Node *n, Type *expected) {
@@ -783,7 +792,8 @@ static Type *call(Checker *c, Node *n, Type *expected) {
     if (!n->type_args && n->left->kind == N_ID) {
         const char *name = n->left->name;
         if (intrinsic(name)) return builtin(c,n,expected);
-        if (IS(name,"parallel_map") && !lookup(c,n->module,name)) return parallel_map(c,n);
+        if ((IS(name,"parallel_map") || IS(name,"parallel_try_map")) && !lookup(c,n->module,name))
+            return parallel_map(c,n,IS(name,"parallel_try_map"));
         if ((IS(name,"cancelled") || IS(name,"request_cancel") || IS(name,"now_ticks")) &&
             !lookup(c,n->module,name)) {
             require_async(c,n);

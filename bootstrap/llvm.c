@@ -387,7 +387,12 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
         } else line("  %%v%u = getelementptr ptr, ptr @slots, i64 %%v%u\n", z, a);
         a = ++e->id;
         line("  %%v%u = load ptr, ptr %%v%u\n", a, z);
-        if (x.op==K_PARALLEL)
+        if (x.op==K_PARALLEL && x.imm) {
+            unsigned index=++e->id;
+            line("  %%v%u = call i64 @%s(ptr %%m, ptr %%v%u, ptr %%v%u, i64 %zu, i64 %zu)\n"
+                 "  store i64 %%v%u, ptr %%v%u\n",index,
+                 e->shared ? "rt_parallel_try_serial" : "rt_parallel_try",a,b,s,end,index,d);
+        } else if (x.op==K_PARALLEL)
             line("  call void @%s(ptr %%m, ptr %%v%u, ptr %%v%u, i64 %zu, i64 %zu)\n",
                  e->shared ? "rt_parallel_serial" : "rt_parallel",a,b,s,end);
         else line("  call void %%v%u(ptr %%m, ptr %%v%u, ptr %%v%u)\n", a, d, b);
@@ -818,6 +823,8 @@ static bool module(Program *p, FILE *out, bool host, bool shared, bool core, con
     if (!core && !host)
         line("declare void @rt_parallel(ptr,ptr,ptr,i64,i64)\n"
              "declare void @rt_parallel_serial(ptr,ptr,ptr,i64,i64)\n"
+             "declare i64 @rt_parallel_try(ptr,ptr,ptr,i64,i64)\n"
+             "declare i64 @rt_parallel_try_serial(ptr,ptr,ptr,i64,i64)\n"
              "declare void @rt_float_env(ptr,i64,i64)\n"
              "declare i64 @rt_float_cast(ptr,i32,i32,i64,i64,i64)\n"
              "declare float @llvm.fma.f32(float,float,float)\n"

@@ -92,17 +92,22 @@ static void execute(VM *vm, Function *fn, uint64_t *result, const uint64_t *args
             /* Deterministic reference execution. Keep the whole result
              * private until the last worker has completed. */
             uint64_t *params=v+x->b, count=params[1];
-            if (count!=params[3] || count>C100_MAP_MAX_JOBS || !params[4] || params[4]>C100_MAP_MAX_WORKERS)
-                rt_fail(m,BOUNDS,s,e);
+            if (!map_arguments(params)) rt_fail(m,BOUNDS,s,e);
+            if (x->imm) *d=count;
             if (!count) break;
             uint64_t *input=(uint64_t *)(uintptr_t)params[0];
             uint64_t *output=(uint64_t *)(uintptr_t)params[2];
             uint64_t *temp=(uint64_t *)(uintptr_t)rt_alloc(m,NULL,(unsigned)count,0,s,e);
             for (uint64_t i=0;i<count;++i) {
                 uint64_t arg[2]={0,input[i]};
-                execute(vm,vm->table[*a],temp+i,arg,NULL);
+                uint64_t option[2]={0};
+                execute(vm,vm->table[*a],x->imm ? option : temp+i,arg,NULL);
+                if (x->imm) {
+                    if (!option[0]) { *d=i; break; }
+                    temp[i]=option[1];
+                }
             }
-            move_cells(output,temp,count);
+            if (!x->imm || *d==count) move_cells(output,temp,count);
             rt_free(m,(uintptr_t)temp,s,e);
             break;
         }

@@ -55,6 +55,8 @@ static void unexpected(Machine *m, uint64_t *out, uint64_t *args) {
     abort();
 }
 
+static uint64_t try_call(Machine *m, MapJob job, uint64_t *args, int live);
+
 static void invalid(void) {
     uint64_t a = (uintptr_t)input, b = (uintptr_t)output;
     uint64_t cases[][5] = {
@@ -65,8 +67,15 @@ static void invalid(void) {
         {UINTPTR_MAX - 7, 1, b, 1, 1}, {a, 1, UINTPTR_MAX - 7, 1, 1},
         {a, 1, a, 1, 1}, {a, 2, a + 8, 2, 2}, {a + 8, 2, a, 2, 1}
     };
-    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i)
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
         expect(unexpected, cases[i], BOUNDS, BEGIN, END);
+        for (int live=0;live<=1;++live) {
+            Machine m={0};
+            assert(try_call(&m,unexpected,cases[i],live)==UINT64_MAX);
+            assert(m.trap==BOUNDS && m.start==BEGIN && m.end==END);
+            rt_clear(&m);
+        }
+    }
     uint64_t empty[] = {0, 0, 0, 0, 16};
     expect(unexpected, empty, 0, 0, 0);
     uint64_t adjacent[] = {a, 2, a + 16, 2, 16};
@@ -148,6 +157,92 @@ static void ordering(void) {
     assert(!pthread_barrier_destroy(&barrier));
 }
 
+/* A cancelling worker can race a trap on a different worker. The
+ * destructor of the highest claimed index wakes the other workers only
+ * after the coordinator has recorded that outcome and stopped dispatch. */
+enum race { BOTH_CANCEL, HIGH_TRAPS, LOW_TRAPS };
+static enum race race_case;
+static void option_race(Machine *m, uint64_t *out, uint64_t *args) {
+    size_t i=args[1];
+    assert(i<WIDTH && m->fuel==10000000);
+    out[0]=1;
+    out[1]=i+1;
+    meet();
+    rt_enter(m, 16, 8, 9);
+    rt_alloc(m, NULL, 4, 0, 8, 9);
+    if (i==WIDTH-1) {
+        assert(!pthread_setspecific(marker,&marker));
+        if (race_case==HIGH_TRAPS) rt_fail(m,ZERO,30,31);
+        out[0]=0;
+        return;
+    }
+    pthread_mutex_lock(&gate);
+    while (!exited) pthread_cond_wait(&done,&gate);
+    pthread_mutex_unlock(&gate);
+    if (i==1) {
+        if (race_case==LOW_TRAPS) rt_fail(m,OVERFLOW,10,11);
+        out[0]=0;
+    }
+}
+
+static void optional(Machine *m, uint64_t *out, uint64_t *args) {
+    (void)m;
+    out[0]=1;
+    out[1]=args[1]+1;
+}
+
+static void stop_at_seven(Machine *m, uint64_t *out, uint64_t *args) {
+    assert(args[1]==serial++);
+    optional(m,out,args);
+    if (args[1]==7) out[0]=0;
+}
+
+static uint64_t try_call(Machine *m, MapJob job, uint64_t *args, int live) {
+    if (setjmp(m->unwind)) return UINT64_MAX;
+    if (live) return rt_parallel_try_serial(m,job,args,BEGIN,END);
+    return rt_parallel_try(m,job,args,BEGIN,END);
+}
+
+static void try_batch(MapJob job, size_t n, size_t width, int live, size_t stop, int trap) {
+    Machine m={0};
+    uint64_t args[]={(uintptr_t)input,n,(uintptr_t)output,n,width};
+    for (size_t i=0;i<n;++i) {
+        input[i]=i;
+        output[i]=UINT64_MAX;
+    }
+    uint64_t index=try_call(&m,job,args,live);
+    assert(index==(trap ? UINT64_MAX : stop) && m.trap==trap);
+    if (trap==OVERFLOW) assert(m.start==10 && m.end==11);
+    if (trap==ALLOCATION || trap==BOUNDS) assert(m.start==BEGIN && m.end==END);
+    for (size_t i=0;i<n;++i) {
+        assert(input[i]==i);
+        assert(output[i]==(!trap && stop==n ? i+1 : UINT64_MAX));
+    }
+    assert(!m.depth && !m.bytes);
+    rt_clear(&m);
+}
+
+static void cooperatively_stop(void) {
+    for (int live=0;live<=1;++live) {
+        try_batch(unexpected,0,1,live,0,0);
+        try_batch(unexpected,0,0,live,0,BOUNDS);
+        serial=0;
+        try_batch(stop_at_seven,N,1,live,7,0);
+        assert(serial==8);
+        try_batch(optional,C100_MAP_MAX_JOBS,C100_MAP_MAX_WORKERS,live,C100_MAP_MAX_JOBS,0);
+    }
+    assert(!pthread_barrier_init(&barrier,NULL,WIDTH));
+    assert(!pthread_key_create(&marker,signal_exit));
+    for (int i=0;i<21;++i) {
+        race_case=i%3;
+        exited=0;
+        try_batch(option_race,N,WIDTH,0,1,race_case==LOW_TRAPS ? OVERFLOW : 0);
+        assert(exited);
+    }
+    assert(!pthread_key_delete(marker));
+    assert(!pthread_barrier_destroy(&barrier));
+}
+
 static void hold(Machine *m, uint64_t *out, uint64_t *args) {
     calculate(m, out, args);
     meet();
@@ -215,6 +310,19 @@ static void failures(void) {
     fail_join = 2;
     run(calculate, N, WIDTH, ALLOCATION, BEGIN, END);
     assert(started == WIDTH && joined == WIDTH - 1);
+    started = joined = 0;
+    fail_alloc = 1;
+    try_batch(unexpected,N,WIDTH,0,0,ALLOCATION);
+    assert(!started && !joined);
+    fail_alloc = 0;
+    fail_create = 3;
+    try_batch(unexpected,N,WIDTH,0,0,ALLOCATION);
+    assert(started==2 && joined==2);
+    started = joined = 0;
+    fail_join = 1;
+    serial = 0;
+    try_batch(stop_at_seven,N,1,0,0,ALLOCATION);
+    assert(started==1 && joined==0 && serial==8);
     injecting = 0;
 }
 #endif
@@ -226,6 +334,7 @@ int main(void) {
     run(calculate, N, 1, 0, 0, 0);
     run(calculate, C100_MAP_MAX_JOBS, C100_MAP_MAX_WORKERS, 0, 0, 0);
     ordering();
+    cooperatively_stop();
     cancellation();
 #ifdef MAP_INJECT
     failures();

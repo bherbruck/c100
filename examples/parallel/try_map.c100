@@ -1,0 +1,29 @@
+module try_map;
+
+// Negative values ask the batch to stop. Valid results are staged
+// until every worker has returned Some.
+#pure #terminates
+Option<i32> normalize(i32 x) #requires(x < 1000) {
+    if (x < 0) { return None; }
+    return Some(x + 1);
+}
+
+i32 main() {
+    i32[4] input = [2, -1, 0, -2];
+    i32[4] output = [7, 8, 9, 10];
+    auto batch = parallel_try_map(view(input, 0, 4), view_mut(output, 0, 4), normalize, 3);
+    match (batch) {
+        Ok(count) => { return 1; }
+        Err(index) => { #check(index == 1); }
+    }
+    #check(output[0] == 7 && output[1] == 8 && output[2] == 9 && output[3] == 10);
+
+    input[1] = 0;
+    input[3] = 5;
+    match (parallel_try_map(view(input, 0, 4), view_mut(output, 0, 4), normalize, 1)) {
+        Ok(count) => { #check(count == 4); }
+        Err(index) => { return 2; }
+    }
+    #check(output[0] == 3 && output[1] == 1 && output[2] == 1 && output[3] == 6);
+    return 0;
+}

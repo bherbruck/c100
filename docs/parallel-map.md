@@ -16,10 +16,12 @@ parallel_map(view(input, 0, 5), view_mut(output, 0, 5), add_five, 3);
 
 The [self-hosted stages](seed-parallel-map.md) can also check and build the example.
 
-The third argument names a synchronous `#pure #terminates` function
+For `parallel_map` the third argument names a synchronous `#pure #terminates` function
 taking one scalar by value and returning one scalar. Its input and result
 types must match the element types of the shared input and exclusive output.
-The normal borrow checker enforces disjoint access. All borrows end under
+The normal borrow checker enforces disjoint access. A named output view
+must be writable. Both loans remain active during evaluation of the
+worker count and the entire batch. All borrows end under
 the ordinary lifetime rules. No thread receives a view or capture.
 The operation may allocate, spawn, block and perform external effects.
 
@@ -40,8 +42,59 @@ execution and independent worker machines. The cooperative executor is
 still single-threaded. This scope provides no handle to retain or cancel
 individual jobs.
 
-Freestanding, custom host and cached object builds currently reject the
-operation. The proof inventory records a guarded batch obligation. Run
+## Cooperative cancellation
+
+The hosted stage-zero compiler also accepts
+[`parallel_try_map`](../examples/parallel/try_map.c100). Run the example
+with `build/c100 run examples/parallel/try_map.c100`. It first cancels,
+checks every destination element and then runs a successful batch.
+
+```c
+#pure #terminates
+Option<i32> normalize(i32 x) #requires(x < 1000) {
+    if (x < 0) { return None; }
+    return Some(x + 1);
+}
+```
+
+```c
+auto batch = parallel_try_map(view(input, 0, 4), view_mut(output, 0, 4), normalize, 3);
+```
+
+The inputs, worker count, loans, limits and effects follow the same rules
+as `parallel_map`. The worker returns an `Option` of the output element
+type. The caller gets a `Result<usize,usize>` and can use `match` or the
+ordinary `?` operator with a compatible enclosing return type.
+
+- Each `Some(value)` stages a result privately. If every job succeeds,
+  the batch joins all workers, commits the entire view and returns
+  `Ok(count)`. An empty valid batch returns `Ok(0)`.
+- A worker returning `None` requests cancellation. The batch returns
+  `Err(index)` when the first unsuccessful input cancelled. This index
+  is zero-based **within the input view**. No output elements change.
+- If the first unsuccessful input trapped, the batch raises that trap at
+  its original span. A later speculative trap cannot override an earlier
+  cancellation. An earlier trap takes precedence over a later cancellation.
+  Launch, staging and join failures remain T0007. None of these failure
+  paths commits staged output.
+
+The scheduler assigns input indices in ascending order. Once it records a
+cancellation or trap under its lock, no worker claims another job. Previously
+claimed jobs run to completion or trap. The caller waits for all workers
+before returning the result.
+Any lower index was already claimed, so a later completion can still
+replace the recorded outcome. This agrees with a one-worker scan for job
+results and traps, subject to the resource limits above. Cancellation is
+cooperative at job boundaries. No code interrupts a running worker, polls
+an external token or cancels an async task.
+
+## Validation and limits
+
+Freestanding, custom host, C import and cached object builds reject both
+operations. The proof inventory records a guarded batch obligation. Run
 `python3 tools/test_parallel_map.py build/c100` to check native results,
-ordered traps, rejected loans, launch failures and live replacement. Set
+ordered traps, rejected loans, launch failures and live replacement.
+That test also forces cancellation races in the pthread runtime. Run
+`python3 tools/test_parallel_try_map.py build/c100` for the typed cancellation
+cases, propagation, rollback and live reloads. Set
 `C100_LLVM_LIB` to include the in-process LLVM backend.
