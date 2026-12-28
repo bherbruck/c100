@@ -14942,11 +14942,11 @@ void checkImport(i32 first, i32 s, i32 ty, i32 count) {
     if (reg(MODULE_ID) != 1 || mainName(s)) { fail(400,start(first),finish(at()-1)); }
     if (sliceType(ty) || loan(ty) || callbackRef(ty)) { fail(500,start(first),finish(at()-1)); }
     // A supplied pin authenticates the graph, not an implementation
-    // of a foreign function. Keep the file proof policy independent
+    // of a foreign function. Keep every proof and coverage request independent
     // of whether the launcher needed to generate a private lock.
     if (proofDiagnostic()) { set(VM_FRAME,1,1); }
     if (proofDiagnostic() || io_mode()==ISSUE_PROJECT || io_mode()==ISSUE_PINNED ||
-        io_mode()==CERT_LEMMAS || (io_mode()>=INV_NORMAL && io_mode()<=INV_EXPIRED) ||
+        io_mode()==CERT_LEMMAS || inventoryMode() || certificateCoverage() ||
         io_host() != 0 || (!checkingOnly() && !writingC() && !importStream())) {
         fail(600,start(first),finish(at()-1));
     }
