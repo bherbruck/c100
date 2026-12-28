@@ -1,6 +1,5 @@
-/* Experimental, one-way hosted C interface. The C compiler owns the platform
- * calling convention. Only checked, one-cell scalar values cross the adapter.
- * Keep the internal LLVM slots and runtime local to this one shared object. */
+/* Hosted C exports. The C compiler owns the platform calling convention.
+ * Keep the internal LLVM slots and runtime local to this shared object. */
 #define _GNU_SOURCE
 #include "interop.h"
 #include "numerical.h"
@@ -8,43 +7,58 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-enum { MAX_ARGS = 64, MAX_NAME = 128 };
+enum { MAX_ARGS = 64, MAX_NAME = 128, MAX_RECORDS = 64, MAX_FIELDS = 64, MAX_SYMBOL = 8192 };
 
 typedef struct {
-    const char *name, *c_type, *raw_type;
+    const char *name, *c_type;
     char code;
-} Scalar;
+    unsigned size, align, cells;
+    Node *record;
+} Shape;
 
-static const Scalar *scalar_type(const Type *t) {
-    static const Scalar types[] = {
-        {"void", "void", NULL, 'v'}, {"bool", "bool", NULL, 'b'},
-        {"i8", "int8_t", "uint8_t", 'a'}, {"u8", "uint8_t", "uint8_t", 'A'},
-        {"i16", "int16_t", "uint16_t", 'h'}, {"u16", "uint16_t", "uint16_t", 'H'},
-        {"i32", "int32_t", "uint32_t", 'i'}, {"u32", "uint32_t", "uint32_t", 'I'},
-        {"i64", "int64_t", "uint64_t", 'l'}, {"u64", "uint64_t", "uint64_t", 'L'},
-        {"isize", "ptrdiff_t", "uint64_t", 'z'}, {"usize", "size_t", "uint64_t", 'Z'}
+static const Shape *scalar_type(const Type *t) {
+#define SCALAR(T,C,K,N) {#T,#C,K,N,N,1,NULL}
+    static const Shape types[] = {
+        SCALAR(void,void,'v',0), SCALAR(bool,bool,'b',1),
+        SCALAR(i8,int8_t,'a',1), SCALAR(u8,uint8_t,'A',1),
+        SCALAR(i16,int16_t,'h',2), SCALAR(u16,uint16_t,'H',2),
+        SCALAR(i32,int32_t,'i',4), SCALAR(u32,uint32_t,'I',4),
+        SCALAR(i64,int64_t,'l',8), SCALAR(u64,uint64_t,'L',8),
+        SCALAR(isize,ptrdiff_t,'z',8), SCALAR(usize,size_t,'Z',8),
+        SCALAR(f32,float,'f',4), SCALAR(f64,double,'d',8)
     };
-    if (t->kind != TY_BOOL && t->kind != TY_VOID && t->kind != TY_INT) return NULL;
+#undef SCALAR
+    if (t->kind!=TY_BOOL && t->kind!=TY_VOID && t->kind!=TY_INT && t->kind!=TY_FLOAT)
+        return NULL;
     for (unsigned i=0; i<sizeof types/sizeof *types; ++i)
         if (!strcmp(t->name,types[i].name)) return &types[i];
     return NULL;
 }
 
 typedef struct {
+    const Shape *type;
+    unsigned slot;
+    bool view, mut;
+} Parameter;
+
+typedef struct {
     Function *fn;
-    unsigned argc;
-    const Scalar *result, *args[MAX_ARGS];
-    char symbol[3*MAX_NAME+MAX_ARGS+32];
+    unsigned argc, views;
+    const Shape *result;
+    Parameter args[MAX_ARGS];
+    char *symbol;
 } Export;
 
 typedef struct {
     char *module;
-    unsigned count;
+    unsigned count, records;
+    Shape layouts[MAX_RECORDS];
     Export items[C_API_EXPORTS];
 } Interface;
 
@@ -58,45 +72,116 @@ static bool name_ok(const char *s, bool module) {
     return true;
 }
 
+static unsigned aligned(unsigned offset, unsigned align) {
+    return (offset+align-1) & ~(align-1);
+}
+
+/* Flat scalar records have one private cell per field. The public record
+ * follows the natural LP64 C layout, checked in both translation units. */
+static const Shape *shape(Context *c, Interface *api, Type *t) {
+    if (t->kind!=TY_STRUCT) return scalar_type(t);
+    Node *n=t->decl;
+    if (!n || n->module!=c->modules || !(n->flags & F_PUB) ||
+        !n->params || !name_ok(n->name,false)) return NULL;
+    for (unsigned i=0; i<api->records; ++i)
+        if (api->layouts[i].record==n) return &api->layouts[i];
+    if (api->records==MAX_RECORDS) return NULL;
+    Shape *s=&api->layouts[api->records++];
+    char *name=arena_alloc(c,sizeof "c100_record_"+strlen(n->name));
+    sprintf(name,"c100_record_%s",n->name);
+    *s=(Shape){n->name,name,'R',0,1,0,n};
+    for (Node *f=n->params; f; f=f->next) {
+        const Shape *field=scalar_type(f->type);
+        if (!field || !field->size || !name_ok(f->name,false) ||
+            s->cells==MAX_FIELDS || f->index!=s->cells) return NULL;
+        if (field->align>s->align) s->align=field->align;
+        s->size=aligned(s->size,field->align)+field->size;
+        ++s->cells;
+    }
+    s->size=aligned(s->size,s->align);
+    return s->cells==storage_cells(t) ? s : NULL;
+}
+
+static bool append(char *symbol, size_t *length, const char *fmt, ...) {
+    va_list args;
+    va_start(args,fmt);
+    int n=vsnprintf(symbol+*length,MAX_SYMBOL-*length,fmt,args);
+    va_end(args);
+    if (n<0 || (size_t)n>=MAX_SYMBOL-*length) return false;
+    *length+=(size_t)n;
+    return true;
+}
+
+static bool encode(char *symbol, size_t *length, const Shape *s) {
+    if (!s->record) return append(symbol,length,"%c",s->code);
+    if (!append(symbol,length,"R%zu_%s%u_",strlen(s->name),s->name,s->cells)) return false;
+    for (Node *f=s->record->params; f; f=f->next)
+        if (!append(symbol,length,"%c%zu_%s",scalar_type(f->type)->code,
+                    strlen(f->name),f->name)) return false;
+    return true;
+}
+
+/* Preserve existing scalar symbols. In the extended ABI, names are
+ * length-prefixed and every record carries its ordered field signature. */
+static bool signature(Context *c, Interface *api, Export *e) {
+    const char *name=e->fn->decl->name;
+    bool extended=e->views || e->result->record;
+    for (unsigned i=0; i<e->argc; ++i)
+        if (e->args[i].type->record) extended=true;
+    char symbol[MAX_SYMBOL];
+    size_t len=0;
+    if (extended) {
+        if (!append(symbol,&len,"c100abi2_%s_%zu_%s_",api->module,strlen(name),name)) return false;
+    } else if (!append(symbol,&len,"c100abi1_%s_%s_",api->module,name)) return false;
+    if (!encode(symbol,&len,e->result)) return false;
+    for (unsigned i=0; i<e->argc; ++i) {
+        Parameter a=e->args[i];
+        if (a.view && !append(symbol,&len,"%c",a.mut ? 'M' : 'S')) return false;
+        if (!encode(symbol,&len,a.type)) return false;
+    }
+    e->symbol=arena_str(c,symbol);
+    return true;
+}
+
 static bool add_export(Context *c, Interface *api, Node *n) {
     if (api->count == C_API_EXPORTS || !name_ok(n->name,false)) {
         diagnose(c,n->span,"E0400","C API limit exceeded (64 functions, 128 bytes per name)");
         return false;
     }
-    if ((n->flags & F_ASYNC) || n->type->effects.inferred || n->type->effects.published) {
-        diagnose(c,n->span,"E0600","C API needs synchronous functions with empty inferred and published effects");
-        return false;
-    }
     Export *e=&api->items[api->count++];
     e->fn=n->codegen;
-    e->result=scalar_type(n->type->elem);
+    e->result=shape(c,api,n->type->elem);
     if (!e->result) {
-        diagnose(c,n->span,"E0400","C API result must be an integer, bool or void");
+        diagnose(c,n->span,"E0400","C API result must be a scalar, void or public root record with 1 to 64 scalar fields");
         return false;
     }
+    unsigned input=1, allowed=0;
     for (Node *a=n->params; a; a=a->next) {
-        const Scalar *type=scalar_type(a->type);
-        if (!type || type->code=='v' || e->argc==MAX_ARGS) {
-            diagnose(c,a->span,"E0400","C API accepts at most 64 integer or bool arguments");
+        bool view=a->type->kind==TY_SLICE;
+        bool mut=view && (a->type->flags & F_MUT);
+        const Shape *type=shape(c,api,view ? a->type->elem : a->type);
+        if (!type || !type->size || e->argc==MAX_ARGS) {
+            diagnose(c,a->span,"E0400","C API accepts up to 64 arguments of scalar, public root scalar record or borrowed slice type");
             return false;
         }
-        e->args[e->argc++]=type;
+        e->args[e->argc++]=(Parameter){type,input,view,mut};
+        if (view) ++e->views;
+        input+=view ? 2 : type->cells;
+        if (mut) allowed=EFFECT_EXTERNAL;
     }
-    if (!e->fn || e->fn->decl!=n || e->fn->input!=e->argc+1 || e->fn->result!=1) {
+    if ((n->flags & F_ASYNC) || ((n->type->effects.inferred | n->type->effects.published) & ~allowed)) {
+        diagnose(c,n->span,"E0600","C API allows no effects except external_write with a mutable view");
+        return false;
+    }
+    if (!e->fn || e->fn->decl!=n || e->fn->input!=input || e->fn->result!=e->result->cells) {
         c->failed=true;
         fputs("c100: inconsistent C API entry layout\n",stderr);
         return false;
     }
-    /* One character per exact type. Reading from the rightmost '_'
-     * recovers the entire signature independently of source spelling. */
-    int size=snprintf(e->symbol,sizeof e->symbol,"c100abi1_%s_%s_%c",
-                      api->module,n->name,e->result->code);
-    if (size<0 || (size_t)size+e->argc>=sizeof e->symbol) {
-        c->failed=true;
+    if (!signature(c,api,e)) {
+        diagnose(c,n->span,"E0400","C API encoded signature must fit in 8191 bytes");
         return false;
     }
-    for (unsigned i=0; i<e->argc; ++i) e->symbol[size++]=e->args[i]->code;
-    e->symbol[size]=0;
     return true;
 }
 
@@ -147,23 +232,53 @@ static bool exports(Context *c, Program *p, const CExports *request, Interface *
 
 static void prototype(FILE *out, const Export *e) {
     fputc('(',out);
-    for (unsigned i=0; i<e->argc; ++i)
-        fprintf(out,"%s%s a%u",i ? ", " : "",e->args[i]->c_type,i);
-    if (e->result->code!='v') fprintf(out,"%s%s *out",e->argc ? ", " : "",e->result->c_type);
+    for (unsigned i=0; i<e->argc; ++i) {
+        const Parameter *a=&e->args[i];
+        if (i) fputs(", ",out);
+        if (a->view) fprintf(out,"%s%s *a%u, size_t n%u",a->mut ? "" : "const ",a->type->c_type,i,i);
+        else fprintf(out,"%s a%u",a->type->c_type,i);
+    }
+    if (e->result->size) fprintf(out,"%s%s *out",e->argc ? ", " : "",e->result->c_type);
     else if (!e->argc) fputs("void",out);
     fputc(')',out);
 }
 
+/* A prior import or export header can supply the same declaration. Check
+ * names, offsets and C types even if its declaration guard was already set. */
+static void record_header(FILE *out, const Shape *s) {
+    const char *name=s->c_type;
+    fprintf(out,"\n#ifndef C100_RECORD_%s_DEFINED\n#define C100_RECORD_%s_DEFINED\n"
+                "#define C100_RECORD_%s_FIELD_COUNT %u\n"
+                "typedef struct %s {\n",s->name,s->name,s->name,s->cells,name);
+    for (Node *f=s->record->params; f; f=f->next)
+        fprintf(out,"    %s field_%s;\n",scalar_type(f->type)->c_type,f->name);
+    fprintf(out,"} %s;\n#endif\n"
+                "_Static_assert(C100_RECORD_%s_FIELD_COUNT==%u && sizeof(%s)==%u && "
+                "_Alignof(%s)==%u, \"C100 %s layout\");\n",
+                name,s->name,s->cells,name,s->size,name,s->align,name);
+    unsigned offset=0;
+    for (Node *f=s->record->params; f; f=f->next) {
+        const Shape *field=scalar_type(f->type);
+        offset=aligned(offset,field->align);
+        fprintf(out,"_Static_assert(offsetof(%s,field_%s)==%u && "
+                    "_Generic(&((%s *)0)->field_%s,%s *:1,default:0), \"C100 %s.field_%s\");\n",
+                name,f->name,offset,name,f->name,field->c_type,name,f->name);
+        offset+=field->size;
+    }
+}
+
 static void header(FILE *out, const Interface *api) {
-    fprintf(out,"/* Generated by C100. Experimental C99 ABI 1, Linux x86-64.\n"
+    fprintf(out,"/* Generated by C100. Experimental Linux x86-64 API.\n"
                 " * Status 0 succeeds. Positive codes are C100 traps. On failure\n"
-                " * the result is untouched. Call the c100_ inline functions. */\n"
+                " * the result and mutable views are untouched. Call the c100_ inline functions. */\n"
                 "#ifndef C100_API1_%s_H\n#define C100_API1_%s_H\n"
                 "#include <stdint.h>\n#include <stddef.h>\n#include <stdbool.h>\n"
                 "#if !defined(__linux__) || !defined(__x86_64__) || UINTPTR_MAX != UINT64_MAX\n"
                 "#error C100 API requires x86-64 Linux LP64\n#endif\n"
-                "#define C100_CALL_BAD_OUTPUT (-1)\n#define C100_CALL_NO_MEMORY (-2)\n",
+                "#define C100_CALL_BAD_OUTPUT (-1)\n#define C100_CALL_NO_MEMORY (-2)\n"
+                "#define C100_CALL_BAD_VIEW (-3)\n#define C100_CALL_ALIAS (-4)\n",
                 api->module,api->module);
+    for (unsigned j=0; j<api->records; ++j) record_header(out,&api->layouts[j]);
     for (unsigned j=0; j<api->count; ++j) {
         const Export *e=&api->items[j];
         fprintf(out,"\nextern int %s",e->symbol);
@@ -171,16 +286,86 @@ static void header(FILE *out, const Interface *api) {
         fprintf(out,";\nstatic inline int c100_%s_%s",api->module,e->fn->decl->name);
         prototype(out,e);
         fprintf(out," {\n    return %s(",e->symbol);
-        for (unsigned i=0; i<e->argc; ++i) fprintf(out,"%sa%u",i ? ", " : "",i);
-        if (e->result->code!='v') fprintf(out,"%sout",e->argc ? ", " : "");
+        for (unsigned i=0; i<e->argc; ++i) {
+            fprintf(out,"%sa%u",i ? ", " : "",i);
+            if (e->args[i].view) fprintf(out,", n%u",i);
+        }
+        if (e->result->size) fprintf(out,"%sout",e->argc ? ", " : "");
         fputs(");\n}\n",out);
     }
     fputs("#endif\n",out);
 }
 
+/* Copy only scalar object representations. C record padding never enters
+ * the runtime. All destination cells start at zero, so copying fewer than
+ * eight bytes preserves the canonical little-endian low-bit representation. */
+static void record_codec(FILE *out, const Shape *s) {
+    fprintf(out,"static inline void pack_%s(uint64_t *to, const %s *from) {\n",
+            s->name,s->c_type);
+    for (Node *f=s->record->params; f; f=f->next)
+        fprintf(out,"    memcpy(to+%u,&from->field_%s,%u);\n",
+                f->index,f->name,scalar_type(f->type)->size);
+    fprintf(out,"}\nstatic inline void unpack_%s(%s *to, const uint64_t *from) {\n",
+            s->name,s->c_type);
+    for (Node *f=s->record->params; f; f=f->next)
+        fprintf(out,"    memcpy(&to->field_%s,from+%u,%u);\n",
+                f->name,f->index,scalar_type(f->type)->size);
+    fputs("}\n",out);
+}
+
+static void transfer(FILE *out, const Shape *s, const char *object, const char *cells, bool pack) {
+    const char *dst=pack ? cells : object, *src=pack ? object : cells;
+    if (s->record) fprintf(out,"%spack_%s(%s,%s);\n",pack ? "" : "un",s->name,dst,src);
+    else fprintf(out,"memcpy(%s,%s,%u);\n",dst,src,s->size);
+}
+
+static void preflight(FILE *out, const Export *e) {
+    if (e->result->size || e->views)
+        fprintf(out,"    Range ranges[%u]; size_t count=0; int error;\n",
+                e->views+(e->result->size ? 1 : 0));
+    if (e->result->size)
+        fprintf(out,"    error=claim(ranges,&count,out,1,%u,%u,1,C100_CALL_BAD_OUTPUT);\n"
+                    "    if (error) return error;\n",e->result->size,e->result->align);
+    if (!e->views) return;
+    fputs("    size_t total=0;\n",out);
+    for (unsigned i=0; i<e->argc; ++i) {
+        const Parameter *a=&e->args[i];
+        if (!a->view) continue;
+        fprintf(out,"    if (n%u>(1048576-total)/%u) return C100_CALL_BAD_VIEW;\n"
+                    "    total+=n%u*%u;\n"
+                    "    error=claim(ranges,&count,a%u,n%u,%u,%u,%d,C100_CALL_BAD_VIEW);\n"
+                    "    if (error) return error;\n",
+                i,a->type->cells,i,a->type->cells,i,i,a->type->size,a->type->align,a->mut);
+    }
+    /* Zero length views also have a valid (possibly one-past) private
+     * pointer. C100 checks the bounds before it dereferences that pointer. */
+    fputs("    uint64_t *buffers=calloc(total ? total : 1,sizeof *buffers);\n"
+          "    if (!buffers) return C100_CALL_NO_MEMORY;\n"
+          "    size_t cursor=0;\n",out);
+}
+
+static void view_copy(FILE *out, const Parameter *a, unsigned i, bool pack) {
+    char object[64], cells[64];
+    snprintf(object,sizeof object,"a%u+k",i);
+    snprintf(cells,sizeof cells,"view%u+k*%u",i,a->type->cells);
+    fprintf(out,"    %sfor (size_t k=0;k<n%u;++k) ",pack ? "" : "if (!status) ",i);
+    transfer(out,a->type,object,cells,pack);
+}
+
 static void adapter(FILE *out, const Interface *api) {
     fputs("#include \"c100.h\"\n#include \"runtime.h\"\n"
           "#include <stdlib.h>\n#include <string.h>\n"
+          "typedef struct { uintptr_t lo,hi; int write; } Range;\n"
+          "static inline int claim(Range *r,size_t *count,const void *p,size_t n,\n"
+          "                        size_t size,size_t align,int write,int bad) {\n"
+          "    if (!n) return 0;\n"
+          "    uintptr_t lo=(uintptr_t)p;\n"
+          "    if (!p || lo%align || n>(UINTPTR_MAX-lo)/size) return bad;\n"
+          "    uintptr_t hi=lo+n*size;\n"
+          "    for (size_t i=0;i<*count;++i)\n"
+          "        if ((write || r[i].write) && lo<r[i].hi && r[i].lo<hi) return C100_CALL_ALIAS;\n"
+          "    r[(*count)++]=(Range){lo,hi,write};\n"
+          "    return 0;\n}\n"
           "typedef void (*Entry)(Machine *, uint64_t *, uint64_t *);\n"
           "static int call(Entry entry, uint64_t *result, uint64_t *args) {\n"
           "    Machine *m=calloc(1,sizeof *m);\n"
@@ -189,27 +374,38 @@ static void adapter(FILE *out, const Interface *api) {
           "    if (!setjmp(m->unwind)) entry(m,result,args);\n"
           "    int status=m->trap;\n"
           "    rt_clear(m);\n    free(m);\n    return status;\n}\n",out);
+    for (unsigned j=0; j<api->records; ++j) record_codec(out,&api->layouts[j]);
     for (unsigned j=0; j<api->count; ++j) {
         const Export *e=&api->items[j];
         fprintf(out,"extern void f%u(Machine *, uint64_t *, uint64_t *);\nint %s",
                 e->fn->id,e->symbol);
         prototype(out,e);
         fputs(" {\n",out);
-        if (e->result->code!='v') fputs("    if (!out) return C100_CALL_BAD_OUTPUT;\n",out);
-        fputs("    uint64_t value=0, args[]={0",out);
+        preflight(out,e);
+        fprintf(out,"    uint64_t value[%u]={0}, args[%u]={0};\n",e->fn->result,e->fn->input);
         for (unsigned i=0; i<e->argc; ++i) {
-            const char *raw=e->args[i]->raw_type;
-            fprintf(out,", (%s)a%u",raw ? raw : "bool",i);
+            const Parameter *a=&e->args[i];
+            if (a->view) {
+                fprintf(out,"    uint64_t *view%u=buffers+cursor; cursor+=n%u*%u;\n"
+                            "    args[%u]=(uintptr_t)view%u; args[%u]=n%u;\n",
+                        i,i,a->type->cells,a->slot,i,a->slot+1,i);
+                view_copy(out,a,i,true);
+            } else {
+                char object[64],cells[64];
+                snprintf(object,sizeof object,"&a%u",i);
+                snprintf(cells,sizeof cells,"args+%u",a->slot);
+                fputs("    ",out);
+                transfer(out,a->type,object,cells,true);
+            }
         }
-        fprintf(out,"};\n    int status=call(f%u,&value,args);\n",e->fn->id);
-        if (e->result->code=='b') fputs("    if (!status) *out=value!=0;\n",out);
-        else if (e->result->code!='v') {
-            /* Copy two's-complement object bits, avoiding out-of-range
-             * unsigned-to-signed conversions at the C boundary. */
-            fprintf(out,"    if (!status) {\n        %s bits=(%s)value;\n"
-                        "        memcpy(out,&bits,sizeof bits);\n    }\n",
-                    e->result->raw_type,e->result->raw_type);
+        fprintf(out,"    int status=call(f%u,value,args);\n",e->fn->id);
+        if (e->result->size) {
+            fputs("    if (!status) ",out);
+            transfer(out,e->result,"out","value",false);
         }
+        for (unsigned i=0; i<e->argc; ++i)
+            if (e->args[i].mut) view_copy(out,&e->args[i],i,false);
+        if (e->views) fputs("    free(buffers);\n",out);
         fputs("    return status;\n}\n",out);
     }
 }
@@ -329,7 +525,7 @@ int c_api(Context *c, Program *p, const Options *o, const CExports *request) {
     char *clang=getenv("C100_CLANG");
     char *cmd[]={clang ? clang : "clang","--target=" C100_TARGET,
                  !strcmp(o->opt,"2") ? "-O2" : "-O0", "-o",path[LIBRARY],
-                 "-std=c99","-I",headers,"-shared","-fPIC","-Wl,-z,defs",
+                 "-std=c11","-I",headers,"-shared","-fPIC","-Wl,-z,defs",
                  "-Xlinker","--version-script","-Xlinker",path[MAP],
                  path[ADAPTER],path[IR],rt,c->uses_float ? "-lm" : NULL,NULL};
     if (spawn_tool(cmd) || !library(path[LIBRARY],api)) {

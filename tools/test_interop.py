@@ -1,4 +1,4 @@
-"""Exercise the experimental C99 API through compiled callers and real ELF links."""
+"""Exercise the experimental C API through compiled callers and real ELF links."""
 import os
 from pathlib import Path
 import subprocess
@@ -25,8 +25,8 @@ def build(src, dest, *args, status=0, env=None):
     return p
 
 
-def link(src, out, *apis, status=0):
-    return run(CC, "-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic",
+def link(src, out, *apis, status=0, standard="c99"):
+    return run(CC, f"-std={standard}", "-Wall", "-Wextra", "-Werror", "-pedantic",
                "-I", apis[0], src, *(a / "libc100.so" for a in apis),
                "-pthread", "-o", out, status=status)
 
@@ -144,12 +144,192 @@ def execution(tmp):
     assert (tmp / "api 0/c100.h").read_bytes() == (tmp / "api 2/c100.h").read_bytes()
 
 
+DATA = """
+module data;
+pub struct Sample { bool active; f64 real; f32 weight; u8 label; i16 bias; };
+pub Sample identity(Sample x) {return x;}
+pub Sample choose(i32 i, Sample x, slice<Sample> values, usize j) {
+    if(i<0){return x;}
+    return values[j];
+}
+pub Sample patch(slice_mut<Sample> values, Sample x, bool ok) #ensures(ok) {
+    values[0]=x;
+    values[1].bias=values[1].bias+1;
+    return values[0];
+}
+pub i32 copy(slice<i32> from, slice_mut<i32> to, usize n) {
+    usize i=0;
+    while(i<n) { to[i]=from[i]; i=i+1; }
+    return 42;
+}
+pub void pair(slice_mut<i32> a, slice_mut<i32> b, bool ok) {
+    a[0]=1; b[0]=2; #check(ok);
+}
+pub i32 share(slice<i32> a, slice<i32> b){return a[1]+b[0];}
+pub usize length(slice<u8> a){return a.len;}
+pub f32 add(f32 a,f32 b){return a+b;}
+pub f64 div(f64 a,f64 b){return a/b;}
+pub i64 integer(f64 a){return cast<i64>(a);}
+pub f32 same(f32 a){return a;}
+pub void invert(slice_mut<bool> x){x[0]=!x[0];}
+pub u8 plus(slice_mut<u8> x, slice<u8> y){x[1]=x[1]+y[0];return x[1];}
+pub void accumulate(slice_mut<f32> x,f32 y){x[0]=x[0]+y;}
+"""
+
+DATA_CALLER = r"""
+#include "c100.h"
+#include "c100.h"
+#include <assert.h>
+#include <string.h>
+#include <stdlib.h>
+#include <xmmintrin.h>
+
+typedef c100_record_Sample Sample;
+_Static_assert(sizeof(Sample)==24 && _Alignof(Sample)==8, "natural LP64 layout");
+_Static_assert(offsetof(Sample,field_weight)==16 && offsetof(Sample,field_bias)==22, "offsets");
+
+static uint32_t bits(float x) {uint32_t u;memcpy(&u,&x,4);return u;}
+static uint64_t wide(double x) {uint64_t u;memcpy(&u,&x,8);return u;}
+
+static void floating(void) {
+    float f=0;
+    double d=0;
+    uint32_t payload=0xffc12345;
+    memcpy(&f,&payload,4);
+    assert(!c100_data_same(f,&f) && bits(f)==payload);
+    assert(!c100_data_add(f,2,&f) && bits(f)==0x7fc00000);
+    assert(!c100_data_div(-0.0,2,&d) && wide(d)==UINT64_C(0x8000000000000000));
+    assert(!c100_data_div(0,0,&d) && wide(d)==UINT64_C(0x7ff8000000000000));
+    int64_t n=41;
+    assert(c100_data_integer(d,&n)==9 && n==41);
+    assert(c100_data_integer(0x1p63,&n)==9 && n==41);
+    assert(!c100_data_integer(-3.5,&n) && n==-3);
+    unsigned original=_mm_getcsr();
+    f=1.0f;
+    _mm_setcsr(original|_MM_ROUND_DOWN);
+    assert(c100_data_add(f,1,&f)==14 && f==1.0f);
+    assert(c100_data_accumulate(&f,1,1)==14 && f==1.0f);
+    _mm_setcsr(original);
+    assert(!c100_data_accumulate(&f,1,1) && f==2.0f);
+}
+
+static void records(void) {
+    Sample input={true,-0.0,0x1p-149f,255,-321}, value={0};
+    assert(!c100_data_identity(input,&value));
+    assert(value.field_active && wide(value.field_real)==UINT64_C(0x8000000000000000));
+    assert(bits(value.field_weight)==1 && value.field_label==255 && value.field_bias==-321);
+    Sample a[2]={{false,1,3,20,10},{true,-4,6,21,11}};
+    assert(!c100_data_choose(0,input,a,2,1,&value) && value.field_bias==11);
+    assert(!c100_data_choose(-1,input,NULL,0,0,&value) && value.field_bias==-321);
+    assert(c100_data_choose(0,input,a,2,1,a+1)==C100_CALL_ALIAS);
+    assert(c100_data_patch(a,2,input,true,a)==C100_CALL_ALIAS);
+    unsigned char snapshot[sizeof a];
+    memcpy(snapshot,a,sizeof a);
+    value.field_bias=72;
+    assert(c100_data_patch(a,2,input,false,&value)==5 && !memcmp(a,snapshot,sizeof a));
+    assert(c100_data_patch(a,1,input,true,&value)==6 && !memcmp(a,snapshot,sizeof a));
+    assert(c100_data_patch(a,209716,input,true,&value)==C100_CALL_BAD_VIEW);
+    assert(value.field_bias==72);
+    a[1].field_bias=INT16_MAX;
+    assert(c100_data_patch(a,2,input,true,&value)==1);
+    assert(a[0].field_bias==10 && a[1].field_bias==INT16_MAX && value.field_bias==72);
+    a[1].field_bias=11;
+    assert(!c100_data_patch(a,2,input,true,&value));
+    assert(a[0].field_bias==-321 && a[1].field_bias==12 && value.field_bias==-321);
+}
+
+static void views(void) {
+    size_t n=41;
+    assert(c100_data_length(NULL,1,&n)==C100_CALL_BAD_VIEW && n==41);
+    assert(c100_data_length((uint8_t *)UINTPTR_MAX,1,&n)==C100_CALL_BAD_VIEW);
+    assert(c100_data_length((uint8_t *)&n,SIZE_MAX,&n)==C100_CALL_BAD_VIEW);
+    assert(!c100_data_length(NULL,0,&n) && n==0);
+    uint8_t *bytes=calloc(1048577,1);
+    assert(bytes);
+    assert(!c100_data_length(bytes,1048576,&n) && n==1048576);
+    assert(c100_data_length(bytes,1048577,&n)==C100_CALL_BAD_VIEW && n==1048576);
+    uint8_t u=99;
+    bytes[1]=200;bytes[2]=32;
+    assert(c100_data_plus(bytes,1048576,&u,1,bytes+1048576)==C100_CALL_BAD_VIEW);
+    assert(c100_data_plus(bytes,2,bytes+1,1,&u)==C100_CALL_ALIAS && u==99);
+    assert(!c100_data_plus(bytes,2,bytes+2,1,&u) && u==232 && bytes[1]==232);
+    free(bytes);
+    bool b=true;
+    assert(!c100_data_invert(&b,1) && !b);
+    int32_t a[]={1,2,3,4}, out=55;
+    assert(c100_data_copy(NULL,0,NULL,0,0,NULL)==C100_CALL_BAD_OUTPUT);
+    assert(!c100_data_copy(NULL,0,NULL,0,0,&out) && out==42);
+    assert(c100_data_copy(NULL,0,NULL,0,1,&out)==6 && out==42);
+    assert(c100_data_copy(a,3,a+2,2,2,&out)==C100_CALL_ALIAS);
+    assert(c100_data_copy(a,2,a+2,2,2,a)==C100_CALL_ALIAS);
+    assert(c100_data_copy(a,2,a+2,2,2,a+3)==C100_CALL_ALIAS);
+    assert(c100_data_pair(a+1,2,a,2,true)==C100_CALL_ALIAS);
+    assert(c100_data_pair(a,1,a+1,1,false)==3);
+    assert(c100_data_copy(a,1,a+2,2,2,&out)==6);
+    assert(a[0]==1 && a[1]==2 && a[2]==3 && a[3]==4 && out==42);
+    assert(!c100_data_share(a,3,a+1,3,&out) && out==4);
+    assert(!c100_data_pair(a+2,1,a+3,1,true) && a[2]==1 && a[3]==2);
+    assert(!c100_data_copy(a+1,1,a+2,1,1,&out) && a[2]==2 && out==42);
+}
+
+int main(void) {floating(); records(); views();return 0;}
+"""
+
+
+def extended(tmp):
+    src, caller, exe = tmp / "data.c100", tmp / "data.c", tmp / "data"
+    src.write_text(DATA)
+    caller.write_text(DATA_CALLER)
+    for opt in ("0", "2"):
+        api = tmp / f"data {opt}"
+        build(src, api, "--opt", opt)
+        link(caller, exe, api, standard="c11")
+        assert not run(exe).stderr
+    assert (tmp / "data 0/c100.h").read_bytes() == (api / "c100.h").read_bytes()
+    # The caller's packing settings and any earlier definition must agree.
+    for prefix in ("#pragma pack(1)\n", """
+#include <stdint.h>
+#include <stdbool.h>
+#define C100_RECORD_Sample_DEFINED
+#define C100_RECORD_Sample_FIELD_COUNT 5
+typedef struct c100_record_Sample {
+    bool field_active; double field_real; float field_weight;
+    int8_t field_label; int16_t field_bias;
+} c100_record_Sample;
+"""):
+        caller.write_text(prefix + DATA_CALLER)
+        p = link(caller, exe, api, standard="c11", status=1)
+        assert "C100 c100_record_Sample" in p.stderr, p.stderr
+    # A field in trailing padding can change the platform register class
+    # even with all earlier field types, offsets, total size and alignment intact.
+    for i, suffix in enumerate(("u8 extra;", "")):
+        src.write_text("module layout" + str(i) + ";pub struct Pair{f64 x;f32 y;"
+                       + suffix + "};pub Pair f(Pair p){return p;}")
+        build(src, tmp / f"layout{i}")
+    caller.write_text('#include "layout0/c100.h"\n#include "layout1/c100.h"\n'
+                      'int main(void){return 0;}\n')
+    p = link(caller, exe, api, standard="c11", status=1)
+    assert "C100 c100_record_Pair layout" in p.stderr, p.stderr
+    # Changing field names, same-width field types or view mutability must
+    # break stale links even when the platform call convention is identical.
+    caller.write_text('#include "data 0/c100.h"\nint main(void){\n'
+                      'c100_record_Sample a={0};return c100_data_choose(-1,a,0,0,0,&a);}\n')
+    link(caller, exe, api, standard="c11")
+    for i, (old, new) in enumerate([("u8 label", "i8 label"), ("u8 label", "u8 other"),
+                                     ("slice<Sample>", "slice_mut<Sample>")]):
+        changed = tmp / f"stale{i}"
+        src.write_text(DATA.replace(old, new))
+        build(src, changed, "--export", "choose")
+        p = link(caller, exe, changed, standard="c11", status=1)
+        assert "c100abi2_data_6_choose_" in p.stderr, p.stderr
+
+
 def compatibility(tmp):
     src = tmp / "select.c100"
     src.write_text("""module select;
 pub u64 id(u64 x){return x;}
 pub i32 next(i32 x){return x+1;}
-pub usize unsupported(slice<u8> x){return x.len;}
+pub i32 unsupported(i32* x){return *x;}
 pub T identity<T>(T value){return value;}
 i32 hidden(){return 0;}
 """)
@@ -177,10 +357,21 @@ i32 hidden(){return 0;}
 
 def rejection(tmp):
     src, dest = tmp / "bad.c100", tmp / "missing"
+    (tmp / "recordlib.c100").write_text("module recordlib; pub struct Data{u8 x;};")
     rejected = [
+        ("E0400", "import recordlib;pub usize f(slice<recordlib.Data> x){return x.len;}"),
         ("E0301", "i32 hidden(){return 42;}"),
         ("E0400", "pub i32 f(i32* x){return *x;}"),
-        ("E0400", "pub usize f(slice<u8> x){return x.len;}"),
+        ("E0400", "enum Kind{A};pub usize f(slice<Kind> x){return x.len;}"),
+        ("E0400", "struct Private{i32 x;};pub Private f(Private x){return x;}"),
+        ("E0400", "pub struct Empty{};pub Empty f(Empty x){return x;}"),
+        ("E0400", "pub struct A{i32 x;};pub struct B{A x;};pub usize f(slice<B> x){return x.len;}"),
+        ("E0400", "pub struct Huge{" + "".join(f"i32 a{i};" for i in range(65))
+         + "};pub Huge f(Huge x){return x;}"),
+        ("E0400", "pub struct Long{" + "".join(f"i32 {'x'*100}{i};" for i in range(64))
+         + "};pub Long f(Long x){return x;}"),
+        ("E0600", "pub #effects(external_write) void f(slice<u8> x){}"),
+        ("E0600", "pub #effects(alloc) void f(slice_mut<u8> x){}"),
         ("E0400", "enum Kind { A }; pub Kind f(){return Kind.A;}"),
         ("E0400", "pub Option<i32> f(){return Some(1);}"),
         ("E0400", "pub T f<T>(T x){return x;}"),
@@ -254,8 +445,9 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="C API, $draft ", dir=ROOT / "build") as path:
         tmp = Path(path)
         execution(tmp)
+        extended(tmp)
         compatibility(tmp)
         rejection(tmp)
         policies(tmp)
         publication(tmp)
-    print("C99 calls, opt 0/2, typed exports, isolation, trap recovery and atomic publication passed")
+    print("C99/C11 calls, records, floats, transactional views, opt 0/2, typed exports, isolation, trap recovery and atomic publication passed")

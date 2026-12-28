@@ -1,7 +1,8 @@
-# Experimental C99 callers
+# Experimental C callers
 
 Stage zero can turn public, synchronous C100 functions into a Linux x86-64
-shared library for ordinary C99 callers. This is a one-way, scalar interface.
+shared library. Use C11 for headers with records. Scalar and scalar-view
+headers work with C99. This page covers calls from C into C100.
 C100 still checks the whole program, including private code and contracts.
 Building the library does not run its code or load it into the compiler.
 
@@ -43,13 +44,14 @@ With no `--export`, every public root function must qualify. Repeat
 implement an export, but cannot be named directly. A private `main` is
 never invoked as a process entry. An `io_*` name uses its C100 body.
 
-* Both inferred and published effects must be empty. A checked `#pure`
-  declaration or a function with no declared bound and no inferred effects
-  qualifies. A broader declared bound such as `#noalloc` alone does not.
+* Both inferred and published effects must be empty, except that functions
+  taking at least one mutable view may have `external_write`. A broader
+  declared bound such as `#noalloc` alone does not qualify.
 * Only non-generic functions may be exported. Async programs, including
   those containing private async functions, are unsupported.
 * Up to 64 exports with at most 64 parameters each are supported. The
-  module path and each exported name must each fit in 128 ASCII bytes.
+  module path, function, record and field names must each fit in 128
+  ASCII bytes. Each encoded linker symbol is limited to 8,191 bytes.
 * Use a file root with optional `--root`, `--opt 0|2`, [`--locked`](lock.md)
   and [`--require-cert`](certificates.md). This profile excludes project entry
   selection, host hooks, raw shared images, the executable cache, async
@@ -57,7 +59,7 @@ never invoked as a process entry. An `io_*` name uses its C100 body.
 
 ## Calling convention
 
-Include `c100.h`. A function accepts its arguments by value in source order.
+Include `c100.h`. Pass arguments in source order.
 For a non-void result, pass a final pointer to writable, properly aligned
 storage of the exact C type. Void functions omit that argument. The C
 return value is always an `int` status.
@@ -70,28 +72,94 @@ if (status == 0) {
 }
 ```
 
-| C100 | C99 |
+| C100 | C |
 | --- | --- |
 | `bool` | `bool` from `<stdbool.h>` |
 | `i8`, `i16`, `i32`, `i64` | `int8_t`, `int16_t`, `int32_t`, `int64_t` |
 | `u8`, `u16`, `u32`, `u64` | `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` |
 | `usize`, `isize` | `size_t`, `ptrdiff_t` |
+| `f32`, `f64` | `float`, `double` |
+| Public root record `Sample` | `c100_record_Sample` by value |
+| `slice<T>` | `const T *`, then `size_t` element count |
+| `slice_mut<T>` | `T *`, then `size_t` element count |
 
-There is no implicit conversion for enums, aggregates, pointers, slices,
-callables or tagged values across this boundary. Use a typed scalar wrapper
-in the C100 module. C is responsible for valid arguments and output
-storage. The adapter can detect a null pointer but cannot validate other
-C addresses or contain a fault in the caller.
+The adapter copies scalar bits, including signed zeros and NaN payloads.
+C100 floating operations retain strict arithmetic and environment checks.
+For example, executing a floating addition under downward rounding returns
+14 (T0014). Compile callers for the ordinary LP64 ABI without fast math.
+
+## Records and borrowed views
+
+Export up to 64 public records defined in the root module, each with 1–64
+scalar fields. The header declares the struct tag and typedef
+`c100_record_NAME` with members `field_NAME` in declaration order. C11
+assertions check the field count, member types and offsets, size and
+alignment even when another generated header already supplied the type.
+Keep same-named records identical across headers used together. Packing
+or a conflicting definition can fail compilation. Only fields cross the
+boundary. Padding is never copied into C100 or written back to C.
+
+For example, build this root with `--c-api`.
+
+```c100
+module samples;
+pub struct Reading { f64 value; u8 channel; };
+pub void update(slice_mut<Reading> values, f64 x) {
+    values[0].value = x;
+    #check(values[0].channel != 0);
+}
+```
+
+A C11 caller can pass a local array.
+
+```c
+#include "c100.h"
+#include <assert.h>
+
+int main(void) {
+    c100_record_Reading values[] = {{1.0, 0}};
+    assert(c100_samples_update(values, 1, 2.0) == 3);
+    assert(values[0].field_value == 1.0);
+    values[0].field_channel = 4;
+    assert(c100_samples_update(values, 1, 2.0) == 0);
+    assert(values[0].field_value == 2.0);
+    return 0;
+}
+```
+
+Views borrow arrays of supported scalars or records for one synchronous
+call. A null pointer is allowed for zero elements. Nonempty shared views
+may overlap each other. Mutable views and the result must each be
+disjoint from every other nonempty caller range. The adapter checks all
+ranges before reading input. It copies each view into private storage
+and copies mutable elements and the result back only on success. There
+is a combined limit of 1,048,576 eight-byte staging cells per call.
+Count one cell per scalar or record field per element, counting each
+shared view separately. No caller pointer escapes into the program.
+
+C is responsible for valid, initialized input objects, valid writable
+mutable arrays and output storage, and synchronization during the call.
+Address arithmetic checks cannot detect an unmapped page, a dangling
+pointer, a forged length within the limit or two virtual mappings of
+the same underlying storage. Caller faults and data races are outside
+the rollback guarantee.
+
+Returned views, raw pointers, enums, nested records, arrays by value,
+callables and tagged values are unsupported across this boundary.
+
+## Statuses
 
 | Status | Meaning |
 | --- | --- |
 | 0 | Success, result written if present |
 | Positive | Numeric [C100 trap code](../runtime/README.md), for example 4 for T0004 |
-| `C100_CALL_BAD_OUTPUT` (−1) | Null result pointer, function not invoked |
-| `C100_CALL_NO_MEMORY` (−2) | Cannot allocate a fresh invocation |
+| `C100_CALL_BAD_OUTPUT` (−1) | Invalid result address |
+| `C100_CALL_NO_MEMORY` (−2) | Cannot allocate a fresh invocation or view staging storage |
+| `C100_CALL_BAD_VIEW` (−3) | Null nonempty, misaligned or wrapping range, or staging limit exceeded |
+| `C100_CALL_ALIAS` (−4) | Overlap involving a writable range |
 
-On a nonzero status, the result remains untouched. No trap unwinds through
-the caller. Each invocation owns a fresh runtime machine and releases
+On a nonzero status, the result and mutable views remain untouched.
+No trap unwinds through the caller. Each invocation owns a fresh runtime machine and releases
 it on success or trap. Independent threads may call the same library if
 they synchronize any shared output storage. Calls use the hosted limits
 of 512 frames and 128 MiB of managed storage, plus 10,000,000 checked
@@ -106,9 +174,11 @@ The module part encodes each dot as `Zd`, underscore as `Zu` and capital
 `math.words.add32` becomes `c100_mathZdwords_add32`. Use only these inline
 calls. The underlying external symbols include the ABI version and exact
 type sequence. A changed argument or result type breaks a stale link,
-including a change from `usize` to `u64` on LP64. Body changes, reordered
-same-type parameters and contract changes need caller review because
-their type signatures can remain identical.
+including a change from `usize` to `u64` on LP64. Scalar signatures retain
+the `c100abi1_` symbols. Record and view signatures use `c100abi2_`, which
+also binds view mutability, record names and ordered field names and
+types. Body changes, reordered same-type parameters and contract changes
+need caller review because their type signatures can remain identical.
 
 The driver compiles the adapters against the generated header, hides
 private slots and runtime helpers with a linker export list, and compares
@@ -117,9 +187,9 @@ publishes `c100.h` and `libc100.so` together by a single directory rename
 that refuses an existing destination. Use a new directory for each build.
 Clang, its linker and the installed runtime remain trusted. A successful
 export check establishes neither the honesty of those tools nor the
-correctness of the machine code. The separate [bootstrap host ABI](ffi.md)
-is the limited facility for C100 tools to call trusted native services.
+correctness of the machine code. See the separate [bootstrap host ABI](ffi.md)
+for C100 tools that call trusted native services.
 
 Run `python3 tools/test_interop.py` for a real C compiler and linker test,
-including two optimization levels, stale signatures, concurrent calls,
-guard recovery, policy checks and failed publication.
+including two optimization levels, stale signatures, conflicting record
+layouts, concurrent calls, rollback, policy checks and failed publication.
