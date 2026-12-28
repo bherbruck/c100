@@ -103,6 +103,44 @@ def entry(cli, zero, trace):
     assert not report(cli, *command, "--json", status=2)["ok"]
 
 
+def foreign_entry(cli, zero, trace):
+    """A valid dependency lock cannot authorize an unmodeled foreign call."""
+    root = work / "foreign entry"
+    root.mkdir()
+    source = root / "main.c100"
+    pins = work / "ordinary locks"
+    header = "module demo; "
+    source.write_text(header + "i32 main(){return 0;}")
+    run(zero, "lock", "--project", root, "--entry", "-o", pins)
+    foreign = "#extern_c i32 step(i32 x);"
+    tests = root / "tests"
+    tests.mkdir()
+    case = tests / "foreign.c100"
+    case.write_bytes(source.read_bytes())
+    suite = work / "suite locks"
+    run(zero, "lock", "--project", root, "-o", suite)
+    source.write_text(header + foreign + " i32 main(){return step(0);}")
+    case.write_bytes(source.read_bytes())
+    command = ("prove", "--project", root, "--entry", "--json")
+    for lock in ((), ("--locked", pins)):
+        for flags in ((), ("--strict",), ("--timeout", "0"), ("--strict", "--timeout", "0")):
+            for tool in (zero, cli):
+                data = report(tool, *command, *lock, *flags, status=1,
+                              trace=trace and tool == cli and flags == ("--strict",))
+                assert "inventory" not in data and "obligations" not in data, data
+                first = data["diagnostics"][0]
+                assert first["code"] == "E0600", first
+                assert source.read_bytes()[first["start"]:first["end"]] == foreign.encode(), first
+
+    for locked in (False, True):
+        file_pin = ("--locked", pins / "main.c100.lock") if locked else ()
+        suite_pin = ("--locked", suite) if locked else ()
+        for tool in (zero, cli):
+            data = report(tool, "prove", source, *SCAN, *file_pin, status=1)
+            assert data["diagnostics"][0]["code"] == "E0600" and "functions" not in data
+            assert not run(tool, "prove", "--project", root, *SCAN, *suite_pin, status=1)
+
+
 def coverage(cli, zero, trace):
     root = work / 'suite $(touch invoked)'
     tests = root / "tests"
@@ -216,6 +254,7 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="proof paths ") as folder:
         work = Path(folder)
         entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
+        foreign_entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         coverage(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         assert not (work / "proof").exists() and not (work / "invoked").exists()
     print("Offline project proof inventory, coverage, locks and stale report checks passed")
