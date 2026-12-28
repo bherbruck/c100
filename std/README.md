@@ -23,8 +23,8 @@ for file in std/*.c100; do build/c100 prove "$file" --strict; done
 The release verifier checks the network modules in strict mode. For
 [thin driver fields](../docs/proof-inventory.md#driver-dispatch), it checks
 whether the field may be invoked. The caller supplies checked implementations
-or trusted platform adapters. The standalone inventory still has open
-obligations. The [coverage report](../docs/certificate-coverage.md)
+or trusted platform adapters. Standalone packaging verifies the locked
+graph of all standard modules before publication. The [coverage report](../docs/certificate-coverage.md)
 lists independently replayable claims separately.
 
 The verifier checks arithmetic, index safety, the stated result bounds and termination. In the search loop, the invariant establishes that the interval lies within the slice. A nonempty interval has a midpoint strictly below its upper bound. Each branch reduces its length. The result contract covers bounds only. For a nondecreasing input, the [independent bisection proof](../docs/bisect-certificate.md)
