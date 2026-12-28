@@ -39,7 +39,10 @@ bootstrap compiler and `C100_CLANG` the legacy application driver.
 * **Default application build.** Stage zero gives `unit.ll` and the selected
   runtime to Clang. Stages 1–3 instead pass a C translation unit and the
   seed header. Tasks add `task.o` and a hosted or shared entry object.
-  Native maps add `runtime/map.c` and pthreads. Strict floats use libm.
+  Both [hosted batch operations](parallel-map.md) add `runtime/map.c`
+  and pthreads. The interpreter and live generations execute serially.
+  The self-hosted direct LLVM path rejects these operations.
+  Strict floats use libm.
   Hosted links rely on the platform driver for startup files and libc.
   Freestanding stage-zero builds combine LLVM with `runtime/core.c` into
   a relocatable object using `-nostdlib -r`, with LLD on AArch64.
@@ -92,7 +95,9 @@ the installed products from [the package manifest](../tools/distribution.txt).
 | runtime | `trap.c runtime.h cast.h codes.h core.c core.h` | Port | Preserve traps, scratch limits, depth, ownership bookkeeping, alias checks and staged writes in a C100 runtime. |
 | runtime | `strict.h` | Port | Lower strict IEEE operations and enforce the floating environment in the native backend. |
 | runtime | `host.h` | Host | Fixed scalar service signatures for explicitly hosted compiler and tool builds. |
-| runtime | `task.c task.h map.c map.h parallel.c parallel.h` | Port | Implement scheduling, cancellation, ordered joins and cleanup in C100 over OS threads and waits. |
+| runtime | `task.c task.h` | Port | Move cooperative task scheduling, cancellation and cleanup to C100. |
+| runtime | `map.c map.h` | Port | Move synchronous worker admission, ordered cancellation, joins and staged output to C100 over OS threads and waits. |
+| runtime | `parallel.c parallel.h` | Port | Port the C host adapter for independent freestanding jobs, retaining isolated scratch and trap state. |
 | runtime | `callback.c callback.h` | Host | Optional C embedding ABI for loading, replacing and draining typed callback registrations. |
 | runtime | `network.c network.h network_adapter.c network_filter.c network_tls.h network_resolver.c tcp.h` | Port | Move grants, deadlines, buffer policy and connection lifecycle into the library. Keep socket calls, system DNS and OpenSSL bindings. |
 | tools | `accept.c100 bench.c100 ci.c100 dist.c100 lock.c100 manifest.c100 package.c100 rebuild.c100` | C100 | Project, measurement, build, validation and archive policies. |

@@ -1,6 +1,8 @@
 # Experimental parallel batches
 
-For the language operation and its guarantees see [parallel_map](parallel-map.md).
+For hosted C100 jobs, see [`parallel_map`](parallel-map.md) and
+[`parallel_try_map`](parallel-map.md#cooperative-cancellation). This page
+covers the separate C adapter for freestanding objects.
 
 A Linux x86-64 C host can evaluate independent inputs to one checked
 C100 program on multiple POSIX threads. Link the optional adapter in

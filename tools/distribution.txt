@@ -362,6 +362,7 @@
 - examples/packet.c100
 - examples/packets.c100
 - examples/parallel/batch.c100
+- examples/parallel/try_map.c100
 - examples/positions.c100
 - examples/project/main.c100
 - examples/project/support/limits.c100
@@ -607,6 +608,7 @@
 - tools/test_parallel.c
 - tools/test_parallel.py
 - tools/test_parallel_map.py
+- tools/test_parallel_try_map.py
 - tools/test_patch.py
 - tools/test_position.py
 - tools/test_predicate_certificate.py

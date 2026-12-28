@@ -25,7 +25,9 @@ output view declared `const`.
 Stages 1–3 also support [`parallel_try_map`](parallel-map.md#cooperative-cancellation)
 with the same effects, loans and limits. The [example](../examples/parallel/try_map.c100)
 uses a worker returning `Option<i32>` to cancel on negative input. Compile
-and run it with the hosted C backend.
+and run it with the hosted C backend. The [direct LLVM backend](seed-native.md)
+rejects both batch forms with `E0700` and preserves any existing executable.
+It has no worker runtime or automatic fallback to C.
 
 ```sh
 build/stage3 build examples/parallel/try_map.c100 --opt 2 -o build/try-batch

@@ -81,9 +81,16 @@ The C99 source bootstrap and independent oracles keep separate jobs.
 
 - [x] Run [bounded batches](parallel.md) of independent freestanding jobs on Linux worker threads.
 - [x] Check [parallel_map](parallel-map.md) loans, effects and scalar worker types. Join workers before publishing ordered output. Exercise serial replay and live rollback.
+- [x] Support [cooperative batch cancellation](parallel-map.md#cooperative-cancellation)
+  in the hosted interpreter, live backends and all four hosted compiler
+  stages. Test competing cancellations and traps, first-index ordering,
+  mandatory joins and unchanged output on failure.
+- [ ] Implement both batch operations on the direct LLVM path. Replace the
+  C worker scheduler and adapters while preserving loan checks, per-job
+  trap isolation, cancellation ordering, cleanup and synchronous joins.
 - [x] Read from [one inherited TCP connection](tcp.md) and expose [virtual ticks](tasks.md#observing-virtual-time) for deadline checks.
-- [ ] Execute work simultaneously under a checked transfer and sharing
-  model. Test explicit bounded scopes, ordered results, mandatory joins, cancellation,
+- [ ] Extend checked transfer and sharing beyond scalar batches to parallel
+  task scopes. Test ordered results, mandatory joins, cancellation,
   failure cleanup, deterministic replay and live-generation lifetime.
   The [cooperative executor](tasks.md) is single-threaded.
 - [x] Provide [bounded socket and DNS operations](network.md) to C hosts of checked transforms.

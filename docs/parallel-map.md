@@ -44,7 +44,8 @@ individual jobs.
 
 ## Cooperative cancellation
 
-The hosted stage-zero compiler also accepts
+Both stage zero and the [self-hosted C backend](seed-parallel-map.md)
+accept
 [`parallel_try_map`](../examples/parallel/try_map.c100). Run the example
 with `build/c100 run examples/parallel/try_map.c100`. It first cancels,
 checks every destination element and then runs a successful batch.
@@ -91,7 +92,13 @@ an external token or cancels an async task.
 ## Validation and limits
 
 Freestanding, custom host, C import and cached object builds reject both
-operations. The proof inventory records a guarded batch obligation. Run
+operations. The self-hosted direct LLVM path (`emit-llvm` and
+`build --native`) also rejects them. Hosted builds still use the C
+worker runtime and POSIX threads. The direct path needs worker startup,
+per-worker trap handling, cancellation and join support before it can
+execute a batch. Async task migration remains outside both operations.
+
+The proof inventory records a guarded batch obligation. Run
 `python3 tools/test_parallel_map.py build/c100` to check native results,
 ordered traps, rejected loans, launch failures and live replacement.
 That test also forces cancellation races in the pthread runtime. Run

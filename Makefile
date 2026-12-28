@@ -113,6 +113,7 @@ test: all
 	python3 tools/test_abi.py $(TEST_CC)
 	python3 tools/test_parallel.py $(TEST_CC)
 	python3 tools/test_parallel_map.py $(TEST_CC)
+	python3 tools/test_parallel_try_map.py $(TEST_CC)
 	python3 tools/test_network.py $(TEST_CC)
 	python3 tools/test_network_programs.py $(TEST_CC)
 	python3 tools/test_network_deadlines.py $(TEST_CC)
