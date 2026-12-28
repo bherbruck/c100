@@ -207,10 +207,9 @@ const i32 ARRAY_BASE = 3000000;
 const i32 SLICE_BASE = 1300000000;
 const i32 MUT_BASE = 1400000000;
 const i32 TAG_BASE = 1500000000;
-// A scalar pointer retains both its access mode and the entire payload
-// type ID. This distinguishes enum declarations and same-width integers.
+// Three disjoint pointer modes above all value types.
 const i32 PTR_BASE = 1600000000;
-const i32 PTR_STRIDE = 2000000;
+const i32 PTR_STRIDE = 160000000;
 const i32 ARM_ARROW = 61062;
 const i32 OR = 124124;
 const i32 AND = 38038;
@@ -721,12 +720,39 @@ bool erasure(i32 t) {
 
 #pure bool joinHandle(i32 k) { return k >= JOIN_BASE && k < ENUM_BASE; }
 #pure bool handle(i32 k) { return (k >= TASK_BASE && k < TASK_BASE + 262144) || joinHandle(k); }
-// OWN, MUT and SHARED are consecutive mode tokens. Scalar IDs, including
-// the largest enum token, are below PTR_STRIDE. PTR_BASE is a multiple.
+// A pointer identifies its mode and the exact payload type. Repack only
+// array IDs. Element ranks 0..511 hold primitives, then two disjoint
+// bands of 262144 declaration tokens identify nominal enums and records.
+// Length 1..256 needs eight bits. The largest packed item is less than
+// 138 million, below PTR_STRIDE, and all three modes fit a signed i32.
+#pure bool objectTypeID(i32 k) { return recordType(k) || arrayType(k); }
+
+#pure bool addressable(i32 k) {
+    if (arrayType(k)) { k = arrayElement(k); }
+    return scalar(k) || recordType(k);
+}
+
 #pure i32 addressType(i32 access, i32 item) {
+    if (arrayType(item)) {
+        i32 rank = arrayElement(item);
+        if (enumType(rank)) { rank = 512 + rank - ENUM_BASE; }
+        if (recordType(rank)) { rank = 512 + 262144 + rank - STRUCT_BASE; }
+        item = ARRAY_BASE + rank * 256 + arrayLength(item) - 1;
+    }
     return PTR_BASE + (access - OWN) * PTR_STRIDE + item;
 }
-#pure i32 pointee(i32 ty) { return ty % PTR_STRIDE; }
+
+#pure i32 pointee(i32 ty) {
+    i32 item = ty % PTR_STRIDE;
+    if (item < ARRAY_BASE) { return item; }
+    i32 packed = item - ARRAY_BASE;
+    i32 elem = packed / 256;
+    if (elem >= 512 + 262144) { elem = STRUCT_BASE + elem - 512 - 262144; }
+    else { if (elem >= 512) { elem = ENUM_BASE + elem - 512; } }
+    return ARRAY_BASE + elem * 512 + packed % 256 + 1;
+}
+
+#pure bool objectPointer(i32 k) { return pointer(k) && objectTypeID(pointee(k)); }
 #pure bool ownedPtr(i32 k) { return k >= PTR_BASE && k < PTR_BASE + PTR_STRIDE; }
 #pure bool mutPtr(i32 k) { return k >= PTR_BASE + PTR_STRIDE && k < PTR_BASE + 2 * PTR_STRIDE; }
 #pure bool sharedPtr(i32 k) { return k >= PTR_BASE + 2 * PTR_STRIDE && k < PTR_BASE + 3 * PTR_STRIDE; }
@@ -921,7 +947,7 @@ i32 resolveType(i32 t, i32 scope, i32 depth) {
             fail(500, start(t), finish(star));
         }
         if (item == VOID) { fail(400, start(t), finish(star)); }
-        if (!scalar(item)) { reject(200, t); }
+        if (!addressable(item)) { reject(200, t); }
         return addressType(access, item);
     }
     if (kind(t) == INLINE_REF) { return io_get(TYPE_BINDING, t); }
@@ -1290,6 +1316,11 @@ void pointerSuffix(i32 ty) {
 
 void typeName(i32 k) {
     if (handle(k)) { /* task  */ chars(116097115); chars(107032000); return; }
+    if (objectPointer(k)) {
+        if (sharedPtr(k)) { /* const  */ chars(99111110); chars(115116032); }
+        typeName(pointee(k)); put(42);
+        return;
+    }
     if (pointer(k)) {
         if (sharedPtr(k)) { put(115); } else { put(111); }
         put(112); pointerSuffix(k); put(32);
@@ -1881,7 +1912,10 @@ void bindCaptures(i32 s) {
         i32 ty = bindingType(source);
         if (handle(ty) || ownedPtr(ty) || mutPtr(ty) || mutableSlice(ty) || closure(ty) || callbackRef(ty)) { captureError(500, cap); }
         if (sliceType(ty) || tagged(ty) || (sharedPtr(ty) && kind(cap - 1) == 38)) { captureError(200, cap); }
-        if (reg(POINTERS) == 1 && (sharedPtr(ty) || scalar(ty))) {
+        // An inferred array wrapper can be local to the enclosing
+        // block. It cannot cross the out-of-line lambda interface.
+        if (sharedPtr(ty) && arrayType(pointee(ty))) { captureError(200, cap); }
+        if (reg(POINTERS) == 1 && (sharedPtr(ty) || scalar(ty) || recordType(ty))) {
             if (kind(cap - 1) == 38) {
                 set(END, cap - 1, finish(cap));
                 checkAccess(source, cap - 1, SHARE, cap);
@@ -1995,7 +2029,7 @@ i32 allocation(i32 t) {
         i32 ty = valueType(a);
         if (handle(ty) || pointer(ty) || sliceType(ty) || callbackRef(ty) || closure(ty)) { reject(500, a); }
         if (ty == INT) { ty = I32; }
-        if (!scalar(ty)) { reject(200, a); }
+        if (!addressable(ty)) { reject(200, a); }
         includeEffects(reg(CURRENT), 1);
         if (scoped) { set(KIND, t, SCOPED); set(VALUE, t, addressType(MUT, ty)); }
         else { set(VALUE, t, addressType(OWN, ty)); }
@@ -2010,7 +2044,8 @@ i32 allocationType(i32 t, i32 hint) {
     if (pointer(hint) && (kind(t) == ALLOC || kind(t) == SCOPED)) {
         i32 a = io_get(LEFT, t);
         i32 item = pointee(hint);
-        if (valueType(a) == INT && integerWidth(item) != 0) {
+        if ((valueType(a) == INT && integerWidth(item) != 0) ||
+            (kind(a) == ARRAY && arrayType(item) && arrayLength(item) == arrayLength(valueType(a)))) {
             if (kind(t) == SCOPED) { set(VALUE, t, addressType(MUT, item)); }
             else { set(VALUE, t, addressType(OWN, item)); }
         } else {
@@ -2052,7 +2087,8 @@ i32 pointerExpr(i32 t) {
         return t;
     }
     if (handle(ty) || pointer(ty)) { reject(500, a); }
-    if (!scalar(ty)) { reject(200, a); }
+    if (!addressable(ty)) { reject(200, a); }
+    if (kind(a) == INDEX || kind(a) == 46) { reject(200, a); }
     i32 place = a;
     if (kind(a) == DEREF) { a = io_get(LEFT, a); }
     if (kind(a) != ID) { reject(500, a); }
@@ -2340,7 +2376,7 @@ i32 primary() {
     if (tag == ID || tag == CONST) {
         set(VALUE, t, bindingType(s));
         if (sequence(valueType(t)) || (reg(POINTERS) == 1 &&
-            (scalar(valueType(t)) || loan(valueType(t))))) { checkAccess(s, t, READ, t); }
+            (scalar(valueType(t)) || recordType(valueType(t)) || loan(valueType(t))))) { checkAccess(s, t, READ, t); }
     }
     else { set(VALUE, t, -s); }
     return t;
@@ -2462,6 +2498,13 @@ i32 tree(i32 min) {
     i32 a = primary();
     i32 postfix = 0;
     while (peek() == 40 || peek() == 46 || peek() == 91 || peek() == 63) {
+        // Whole-object dereferences copy values. A projected place
+        // would instead need to retain its source address across index
+        // evaluation and reserve that address through a following store.
+        if ((peek() == 91 || peek() == 46) &&
+            ((kind(a) == DEREF && objectTypeID(valueType(a))) || objectPointer(valueType(a)))) {
+            reject(200, a);
+        }
         postfix = postfix + 1;
         if (postfix > 128) { reject(200, at()); }
         if (peek() == 63) {
@@ -2976,6 +3019,15 @@ i32 pointerValue(i32 t) {
     if (k == ALLOC || k == SCOPED) {
         i32 v = emit(a, pointee(valueType(t)));
         i32 dest = newTemp(valueType(t));
+        if (k == ALLOC && objectPointer(valueType(t))) {
+            // v already holds the complete value. Allocate for the
+            // actual C type including padding, then establish that
+            // object's effective type by assigning through its T *.
+            /* box(sizeof * */ chars(98111120); chars(40115105); chars(122101111); chars(102032042);
+            temp(dest); put(44); position(start(t)); put(44); position(finish(t)); put(41); line();
+            put(42); temp(dest); put(61); temp(v); line();
+            return dest;
+        }
         if (k == SCOPED) {
             // A region slot is a fresh C local at this declaration.
             // Its address cannot be returned, stored or transferred.
@@ -5469,8 +5521,13 @@ i32 statement() {
             set(OPERAND, s, parent);
             set(PUBLIC, s, origin(parent));
         }
-        if (tag == CONST && reg(POLLING) == 0) { /* const  */ chars(99111110); chars(115116032); }
-        typeName(k); variable(s); put(61); temp(v);
+        // For an explicit T * declarator the second qualifier follows
+        // the star. A constant binding need not have a constant target.
+        bool fixed = tag == CONST && reg(POLLING) == 0;
+        if (fixed && !objectPointer(k)) { /* const  */ chars(99111110); chars(115116032); }
+        typeName(k);
+        if (fixed && objectPointer(k)) { /* const  */ chars(99111110); chars(115116032); }
+        variable(s); put(61); temp(v);
     } else {
         i32 target = tree(1);
         if (peek() == 61 && kind(target) == DEREF) {
@@ -5527,7 +5584,8 @@ i32 statement() {
                 }
                 if (!mutableSlice(valueType(base))) { reject(400, target); }
             }
-            if (sequence(valueType(base)) || (reg(POINTERS) == 1 && scalar(valueType(base)))) {
+            if (sequence(valueType(base)) || (reg(POINTERS) == 1 &&
+                (scalar(valueType(base)) || recordType(valueType(base))))) {
                 checkAccess(s, target, EXCLUSIVE, at());
             }
             bool full = ownedPtr(valueType(base)) && liveOwner(s);

@@ -49,7 +49,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - Named parameters, forward calls, mutual recursion and `void` functions.
 - Named thin function aliases with scalar, struct, array or slice parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals, [record fields and array elements](../docs/seed-callable-fields.md) can store, copy and reassign them.
 - [Cooperative tasks](../docs/seed-async.md) with direct calls and named async callbacks, scoped spawning, checked suspension, typed results, cancellation, timers and byte input.
-- [Owned and borrowed scalar values](../docs/seed-ownership.md), including moves, mutable access, shared captures and scoped arena storage.
+- [Owned and borrowed scalars](../docs/seed-ownership.md) and [whole structs and arrays](#whole-object-ownership), including moves, mutable access, shared captures and scoped arena storage.
 - [Borrowed synchronous callbacks](../docs/seed-borrowed.md) with first-order data signatures. Forward a `fn_ref` parameter directly or pass a local function slot or closure with `borrow_fn`.
 - Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
 - Checked `cast<T>(x)` between any two supported integer types. The operand is typed independently of the target and evaluated once. An out-of-range conversion traps with `T0009`.
@@ -306,7 +306,7 @@ reject indexing and array constructors.
 Arrays copy by value when assigned, passed or returned. A callback with
 an array result uses a named alias for the result type. The seed wraps
 each distinct array type in a C struct to preserve these copy semantics.
-The compiler itself iterates over a `Phase[8]` array of declaration passes.
+The compiler itself iterates over a `Phase[7]` array of declaration passes.
 The [array example](../examples/seed_arrays.c100) checks that an update in
 a callee leaves the caller's original array intact.
 
@@ -319,6 +319,47 @@ counts the sum of its fields, with a minimum of one cell for an empty
 struct. For example, a record with a `usize` length and `u8[65]` buffer
 costs 66 cells. Three fit in one array. Four exceed the limit. Arrays
 whose elements are themselves arrays still require stage zero.
+
+## Whole-object ownership
+
+An owner can hold a copyable struct or a fixed array of scalars, enums or
+structs. Use an alias for the array in a pointer type, as in
+`type Row = u64[2]` and `own Row* p = alloc([1,42])`. Matching a pointer
+checks the access mode, the nominal struct or enum identity and the
+exact array length and element type. Type aliases preserve this identity.
+
+```c
+module bundles;
+type Row = u64[2];
+struct Box { Row data; };
+#pure Box read(Box* p) { return *p; }
+void store(mut Box* p, Box b) { *p = b; }
+i32 main() {
+    auto p = alloc(Box{data:[1,42]});
+    auto saved = read(p);
+    store(&mut *p, Box{data:[0,0]});
+    free(p);
+    return cast<i32>(saved.data[1]);
+}
+```
+
+The example returns 42. A read copies the entire value, so replacing or
+freeing the object leaves earlier copies intact. Use `move p` to transfer
+ownership. Use `alloc(r, value)` in `arena r` for storage that expires on
+scope exit and cannot be freed or transferred.
+
+The generated C evaluates the initializer before allocating storage.
+It requests `sizeof *ptr` bytes from `malloc`, including any padding, and
+initializes the object through a pointer to its actual C type. Allocation
+failure traps with `T0007` at the allocation expression. The existing
+cell and temporary limits apply to copies and scoped storage.
+
+The seed supports whole-value loads and stores. To change one field or
+element, read into a local, update that local and write it back.
+Projections through a pointer such as `(*p).data` and `(*p)[0]` require
+stage zero. So does capturing a loan of an entire array in a lambda,
+since its C wrapper can be local to an enclosing block. Structs and
+arrays still cannot contain pointers, borrowed callbacks or slices.
 
 ## Read-only slices
 
@@ -796,6 +837,8 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_nested.py
     python3 tools/test_seed_slices.py
     python3 tools/test_seed_mutable.py
+    python3 tools/test_seed_ownership.py
+    python3 tools/test_seed_aggregate_ownership.py
     python3 tools/test_seed_sanitize.py
 
 ## Implementation limits

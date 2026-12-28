@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
+from test_seed_aggregate_ownership import ARRAYS, ORDER, RECORDS
 from test_seed_ownership import ARENAS, FLOW, LOANS, TRANSFERS, TYPED
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,11 +39,11 @@ with tempfile.TemporaryDirectory(prefix="seed checks ", dir=ROOT/"build") as tmp
     unit = work / "owner.c"
     app = work / "owner"
     examples = [(ROOT/f"examples/{name}.c100").read_text() for name in ("ownership", "regions")]
-    for text in [*examples, TRANSFERS, FLOW, LOANS, ARENAS, TYPED]:
+    for text in [*examples, TRANSFERS, FLOW, LOANS, ARENAS, TYPED, ARRAYS, ORDER, RECORDS]:
         owner.write_text(text)
         unit.write_bytes(run(compiler, "emit-c", owner))
         for opt in ("-O0", "-O2"):
-            run(os.environ.get("CC", "cc"), "-std=c99", "-pedantic-errors", opt, "-fno-pie", "-no-pie",
+            run(os.environ.get("CC", "cc"), "-std=c99", "-pedantic-errors", "-fstrict-aliasing", opt, "-fno-pie", "-no-pie",
                 "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                 "-include", "compiler/seed_rt.h", unit, "-o", app)
             run(app, expected=0 if text in examples else 42)

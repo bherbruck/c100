@@ -353,6 +353,10 @@ def main():
         for snippet in [
             body("auto p=alloc([42]);free(p);"),
             body("auto p=alloc(Box{x:1});free(p);", "struct Box{i32 x;};"),
+        ]:
+            src.write_text("module objects;"+snippet)
+            check(src)
+        for snippet in [
             body(OWNER+"Option<i32> o=Some(42);match(o){Some(n)=>{free(p);}None=>{free(p);}}"),
             body("", "Option<i32> get(Option<i32> o){auto x=alloc(1);free(x);return Some(o?);}"),
         ]:

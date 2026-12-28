@@ -112,6 +112,14 @@ static inline void c100_task_result(uint64_t *value, int is_signed) {
     }
 #endif
 
+/* Compute the size at the typed call site. malloc supplies suitable
+ * alignment for every object type used by the seed. */
+static inline void *box(size_t bytes, int start, int end) {
+    void *ptr = malloc(bytes);
+    if (!ptr) trap(7, start, end);
+    return ptr;
+}
+
 /* Use the C type of the payload at allocation, load and store. A shared
  * loan points to const storage. Qualifying the pointer typedef itself
  * makes the binding immutable without changing its referent. */
@@ -119,8 +127,7 @@ static inline void c100_task_result(uint64_t *value, int is_signed) {
     typedef type *op##key;                                            \
     typedef const type *sp##key;                                      \
     static inline op##key box##key(type value, int start, int end) {   \
-        op##key ptr = malloc(sizeof *ptr);                            \
-        if (!ptr) trap(7, start, end);                                \
+        op##key ptr = box(sizeof *ptr, start, end);                   \
         *ptr = value;                                                 \
         return ptr;                                                   \
     }
