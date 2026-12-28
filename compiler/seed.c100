@@ -2268,6 +2268,14 @@ bool sleepName(i32 t) { return (/* sleep_ticks */ finish(t) - start(t) == 11 &&
            triple(start(t) + 6, finish(t)) == 116105099 &&
            triple(start(t) + 9, finish(t)) == 107115000); }
 
+// A wait happens after evaluating the operand. Retain the next
+// token for lexical loan liveness, and the exact set of handles and
+// owners still live before any later operands of this expression.
+void suspensionState(i32 t) {
+    set(RIGHT, t, at());
+    set(TYPE_BINDING, t, reg(OWNED));
+}
+
 i32 pauseExpr(i32 t, i32 name) {
     bool timer = sleepName(name);
     bool input = longWord(name, /* read_byte */ 114101097, 100095098, 121116101) == 1;
@@ -2292,6 +2300,7 @@ i32 pauseExpr(i32 t, i32 name) {
         fail(400, start(name), finish(at()));
     }
     set(END, t, finish(at() - 1));
+    suspensionState(t);
     if (input) {
         set(KIND, t, READ_BYTE);
         i32 ty = internTag(U8, 0, t);
@@ -2345,6 +2354,7 @@ i32 taskExpr(i32 t) {
         set(VALUE, t, JOIN_BASE + (ty - TASK_BASE));
     } else {
         set(KIND, t, WAIT);
+        suspensionState(t);
         i32 s = ty - TASK_BASE;
         if (joinHandle(ty)) { s = ty - JOIN_BASE; }
         set(VALUE, t, io_get(SYMBOL, s));
@@ -2352,13 +2362,57 @@ i32 taskExpr(i32 t) {
     return t;
 }
 
-// The poll switch may resume only where no enclosing C expression
-// temporary survives. A trailing ? inspects the resumed result itself.
-void permitWait(i32 root) {
-    if (kind(root) == 63) { root = io_get(LEFT, root); }
-    if (kind(root) == PAUSE || kind(root) == WAIT || kind(root) == READ_BYTE) {
-        set(TYPE_BINDING, root, -1);
+// Admit continuations only in expression paths that preserve every
+// preceding operand. No suspension can cross a reserved destination,
+// subscript or view bound. Walk long left spines iteratively.
+// A negative encoding marks a checked site and preserves its live set.
+void suspensionSites(i32 t, i32 depth) {
+    if (depth >= 128 && t != 0) { reject(200, t); }
+    while (t != 0) {
+        i32 k = kind(t);
+        if (k == PAUSE || k == WAIT || k == READ_BYTE) {
+            set(TYPE_BINDING, t, -1 - io_get(TYPE_BINDING, t));
+            t = io_get(LEFT, t);
+            continue;
+        }
+        if (k == SPAWN || k == 63 || k == 46 || k == LENGTH || k == INDEX ||
+            k == ALLOC || k == SCOPED || k == FREE) {
+            t = io_get(LEFT, t);
+            continue;
+        }
+        if (precedence(k) > 0) {
+            suspensionSites(io_get(RIGHT, t), depth + 1);
+            t = io_get(LEFT, t);
+            continue;
+        }
+        if (k == CAST || k == 33 || (k >= SOME && k <= ERR)) {
+            t = io_get(RIGHT, t);
+            continue;
+        }
+        if (k == 40 || k == ARRAY) {
+            i32 item = io_get(RIGHT, t);
+            if (k == ARRAY) { item = io_get(LEFT, t); }
+            while (item != 0) {
+                suspensionSites(item, depth + 1);
+                item = io_get(NEXT, item);
+            }
+            if (k == ARRAY) { return; }
+            t = io_get(LEFT, t);
+            continue;
+        }
+        if (k == RECORD) {
+            i32 field = io_get(LINK, t);
+            while (field != 0) {
+                suspensionSites(io_get(RIGHT, field), depth + 1);
+                field = io_get(LINK, field);
+            }
+        }
+        return;
     }
+}
+
+void permitWait(i32 root) {
+    if (reg(POLLING) != 0) { suspensionSites(root, 0); }
 }
 
 i32 primary() {
@@ -2855,20 +2909,42 @@ i32 borrowValue(i32 t) {
     return dest;
 }
 
+// Poll emission runs after generic discovery and never runs the proof
+// engine. Use their otherwise idle scratch registers for a bounded stack
+// of (temporary, type) pairs. Only completed operands of enclosing
+// expressions are live. A conditional right operand has no slot unless
+// execution actually takes that path.
+const i32 SPILLS = 4096;
+void retain(i32 v, i32 ty) {
+    if (reg(POLLING) == 0) { return; }
+    i32 top = reg(SPILLS);
+    if (top >= 1024 || v <= 0 || v > 1024) { reject(200, at()); }
+    save(SPILLS + 2 * top + 1, v);
+    save(SPILLS + 2 * top + 2, ty);
+    save(SPILLS, top + 1);
+}
+
 i32 call(i32 t) {
     i32 target = io_get(LEFT, t);
     i32 s = -valueType(target);
     i32 callee = 0;
     i32 cap = firstCapture(s);
-    if (cap != 0 || !directName(target)) { callee = emit(target, -s); }
+    i32 mark = reg(SPILLS);
+    if (cap != 0 || !directName(target)) {
+        callee = emit(target, -s);
+        retain(callee, -s);
+    }
     i32 param = firstType(s);
     i32 arg = io_get(RIGHT, t);
     while (arg != 0) {
-        i32 v = emit(arg, namedType(param));
+        i32 expected = namedType(param);
+        i32 v = emit(arg, expected);
         set(OPERAND, arg, v);
+        retain(v, expected);
         param = nextType(param);
         arg = io_get(NEXT, arg);
     }
+    if (reg(POLLING) != 0) { save(SPILLS, mark); }
     i32 dest = 0;
     if (valueType(t) != VOID) { dest = newTemp(valueType(t)); }
     if (callee == 0 || cap != 0) { functionName(s); } else { temp(callee); }
@@ -2915,12 +2991,15 @@ i32 operation(i32 t, i32 a, i32 z, i32 k) {
 // C initializer evaluation order is unspecified. Compute each field
 // value first so that calls and traps always follow C100 source order.
 i32 recordValue(i32 t) {
+    i32 mark = reg(SPILLS);
     i32 name = io_get(LINK, t);
     while (name != 0) {
         i32 v = emit(io_get(RIGHT, name), valueType(name));
         set(OPERAND, name, v);
+        retain(v, valueType(name));
         name = io_get(LINK, name);
     }
+    if (reg(POLLING) != 0) { save(SPILLS, mark); }
     i32 dest = newTemp(valueType(t));
     put(123);
     name = io_get(LINK, t);
@@ -2946,11 +3025,14 @@ i32 arrayValue(i32 t) {
         item = io_get(NEXT, item);
     }
     item = io_get(LEFT, t);
+    i32 mark = reg(SPILLS);
     while (!table && item != 0) {
         i32 v = emit(item, elem);
         set(OPERAND, item, v);
+        retain(v, elem);
         item = io_get(NEXT, item);
     }
+    if (reg(POLLING) != 0) { save(SPILLS, mark); }
     i32 dest = newTemp(valueType(t));
     put(123); put(123);
     item = io_get(LEFT, t);
@@ -3249,41 +3331,65 @@ i32 taskWords(i32 k) {
     return tagCells(k);
 }
 
-void slot(i32 offset, i32 binding, i32 n, bool restore) {
+void slot(i32 offset, i32 binding, i32 n, bool restore, bool temporary) {
     if (restore) { /* LOAD( */ chars(76079065); chars(68040000); }
     else { /* SAVE( */ chars(83065086); chars(69040000); }
-    num(offset); put(44); variable(binding); put(44); num(n); put(41); line();
+    num(offset); put(44);
+    if (temporary) { temp(binding); } else { variable(binding); }
+    put(44); num(n); put(41); line();
 }
 
 // Keep the constructor's parameter snapshot at the start of the frame.
 // Reuse the suffix at every suspension. Save and restore see exactly
 // the same lexical scope, including enclosing match arm bindings.
 i32 transferLocals(i32 t, bool restore) {
+    i32 live = -1 - io_get(TYPE_BINDING, t);
     i32 atWord = reg(ARG_WORDS);
     i32 local = reg(SCOPE);
     if (reg(REGION) != 0) { reject(500, t); }
     while (local != reg(FILE_SCOPE)) {
         i32 ty = bindingType(local);
         if (loan(ty) || sliceType(ty) || callbackRef(ty)) {
-            i32 from = t;
+            i32 from = io_get(RIGHT, t);
             if (reg(LOOP_TOKEN) != 0) { from = reg(OUTER_LOOP); }
             if (lastUse(local) >= from) { reject(500, t); }
         } else {
+            bool needed = true;
+            if (ownedPtr(ty) || handle(ty)) {
+                i32 bit = io_get(OPERAND, local);
+                if (bit <= 0) { reject(200, t); }
+                needed = live / bit % 2 == 1;
+            }
             if (ownedPtr(ty)) {
-                if (liveOwner(local)) { reject(500, t); }
+                if (needed) { reject(500, t); }
             } else {
                 // Thin code pointers are copied as objects by SAVE and
                 // LOAD. Never carry a local environment across polls.
                 if (closure(ty) || local == 0) { reject(200, t); }
-                if (!handle(ty) || liveOwner(local)) {
+                if (needed) {
                     i32 n = taskWords(ty);
                     if (atWord + n > 8192) { reject(200, t); }
-                    slot(atWord, local, n, restore);
+                    slot(atWord, local, n, restore, false);
                     atWord = atWord + n;
                 }
             }
         }
         local = io_get(LINK, local);
+    }
+    // A moved owner or an ephemeral loan can still belong to an
+    // earlier argument even when no local binding keeps it live.
+    i32 i = 0;
+    while (i < reg(SPILLS)) {
+        i32 v = reg(SPILLS + i * 2 + 1);
+        i32 ty = reg(SPILLS + i * 2 + 2);
+        if (pointer(ty) || sliceType(ty) || callbackRef(ty) || closure(ty) || handle(ty)) {
+            reject(500, t);
+        }
+        i32 n = taskWords(ty);
+        if (n <= 0 || atWord + n > 8192) { reject(200, t); }
+        slot(atWord, v, n, restore, true);
+        atWord = atWord + n;
+        i = i + 1;
     }
     return atWord;
 }
@@ -3303,10 +3409,7 @@ i32 taskValue(i32 t) {
         /* CANCELLED() */ chars(67065078); chars(67069076); chars(76069068); chars(40041000); line();
         return v;
     }
-    if (k != SPAWN && io_get(TYPE_BINDING, t) != -1) {
-        if (reg(DESTINATION) != 0) { reject(500, t); }
-        reject(200, t);
-    }
+    if (k != SPAWN && io_get(TYPE_BINDING, t) >= 0) { reject(500, t); }
     i32 v = 0;
     if (k == WAIT || k == SPAWN) {
         if (kind(a) == ID) { v = atom(a); }
@@ -3510,7 +3613,10 @@ i32 finishTree(i32 root, i32 t, i32 a) {
             temp(a); put(61); temp(z); line();
             put(125);
         } else {
+            i32 mark = reg(SPILLS);
+            retain(a, k);
             i32 z = emit(io_get(RIGHT, t), k);
+            if (reg(POLLING) != 0) { save(SPILLS, mark); }
             a = operation(t, a, z, k);
         }
     }
@@ -6352,7 +6458,7 @@ void constructor(i32 s) {
     while (remaining > 0) {
         i32 name = typeEnd(arg) + 1;
         i32 n = taskWords(bindingType(name));
-        slot(offset, name, n, false);
+        slot(offset, name, n, false, false);
         offset = offset + n;
         arg = nextType(arg);
         remaining = remaining - 1;
@@ -6368,6 +6474,7 @@ void constructor(i32 s) {
 void pollBody(i32 s, i32 k, i32 outer) {
     save(POLLING, s);
     save(CURRENT, s);
+    save(SPILLS, 0);
     save(FILE_SCOPE, outer);
     save(TEMP, 0);
     save(FACTS, 0);
@@ -6387,7 +6494,7 @@ void pollBody(i32 s, i32 k, i32 outer) {
         i32 n = taskWords(bindingType(name));
         if (offset + n > 8192) { reject(200, name); }
         typeName(bindingType(name)); variable(name); line();
-        slot(offset, name, n, true);
+        slot(offset, name, n, true, false);
         offset = offset + n;
         arg = nextType(arg);
         remaining = remaining - 1;

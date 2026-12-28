@@ -58,9 +58,7 @@ async i32 answer() {
     scope {
         auto left = spawn job;
         auto right = spawn delayed(21);
-        i32 a = await left;
-        i32 b = await right;
-        return a + b;
+        return await left + await right;
     }
 }
 ```
@@ -78,17 +76,24 @@ parameters and results, including arrays, records, enums, `Option` and
   Handles cannot be copied, stored in arrays or records, captured or
   returned. Both sides of a reachable branch join must agree on which
   handles remain live. Loop backedges preserve the incoming set.
-- A suspension can be the initializer of a new local, the expression of a
-  `return`, the scrutinee of a `match`, the complete condition of an
-  `if`, `while` or `#check`, or a statement for a void operation.
-  Split arithmetic and calls into steps as in the example. Write
-  `(await read_byte())?` to propagate a missing result. The seed rejects
-  `return await left + await right;` and `return await f(await g());`.
-  Assigning an awaited result directly to an existing place also leaves
-  a reserved destination across suspension and fails the lifetime check.
+- You can nest `await` in arithmetic, comparisons, casts, short-circuit
+  conditions, calls, array and record literals, and tagged values. For
+  example, `return await f(await g());` waits for `g` before creating the
+  task for `f`. Write `(await read_byte())?` to propagate a missing result.
+  Completed operands retain their values across each suspension. Side
+  effects run once in source order. A skipped operand creates no task.
+- Use these expressions in local initializers, returns, `match` scrutinees,
+  `if` and `while` conditions, `#check` and expression statements.
+  A reserved destination, subscript or view bound cannot span a suspension.
+  Compute the result in a fresh local before assigning it or using it
+  as an index.
 - Other cold or spawned handles may survive suspension. A live owner,
   borrowed slice, shared or mutable pointer, borrowed callback or active
-  arena cannot. Lambdas inside async bodies remain outside this profile.
+  arena cannot. This includes earlier arguments of an unfinished call.
+  For example, `consume(move p, await id(1))` would hold the owner while
+  waiting. A synchronous `release(move p)` that frees the owner and
+  returns an integer may complete before a later `+ await id(1)`.
+  Lambdas inside async bodies remain outside this profile.
 - Use `await yield_now()` to requeue the current task, `await sleep_ticks(n)`
   for a virtual `u32` delay and `await read_byte()` for an `Option<u8>`.
   `request_cancel(join)` is idempotent. A sleeping child wakes and can
@@ -153,8 +158,10 @@ A pending await stores the child's result in the waiting parent's frame.
 Up to 30 task handle declarations can share a lexical scope, including
 enclosing bindings. Consumption does not free a declaration slot until
 block exit. The frame limit is 8,192 words including the original
-arguments, saved locals and a pending result. The seed can reject a
-large frame even when only a few locals are used after resumption.
+arguments, saved locals, completed operands and a pending result.
+Each suspension reuses space after the original arguments. Only operands
+still needed by the enclosing expression occupy slots. The seed can reject
+a large frame even when only a few locals are used after resumption.
 The shared runtime owns task storage,
 timers, input and unwinding. Traps end execution with status 101 and
 report the code and source byte range on standard error.
@@ -189,6 +196,11 @@ Run `python3 tools/test_seed_async_callbacks.py` for cross-stage callback
 execution, typed C99 emission, signature and effect rejection, and guard
 trap locations. It also checks that an alias-only synchronous program can
 build without the task runtime.
+
+Run `python3 tools/test_seed_async_expressions.py` for nested awaits,
+typed intermediate values, short-circuit evaluation, exact trap spans,
+ownership checks and the frame size boundary. The generated polls for
+representative cases also run under `python3 tools/test_seed_sanitize.py`.
 
 Run `python3 tools/test_task_fifo.py` to compare against a separate
 Python queue model. It varies parent and child delays, cancellation and

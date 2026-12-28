@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import tempfile
 
+from test_seed_async_expressions import FLOW as EXP_FLOW, TYPED as EXP_TYPED, HANDLES
 from test_seed_aggregate_ownership import ARRAYS, ORDER, PROJECTIONS, RECORDS
 from test_seed_loan_captures import LOCAL, NAMED, NESTED
 from test_seed_projected_loans import FIELDS, ORDER as LOAN_ORDER, SLICES, SLICE_ORDER
@@ -68,7 +69,13 @@ with tempfile.TemporaryDirectory(prefix="seed checks ", dir=ROOT/"build") as tmp
     fault = work / "fault.c100"
     fault.write_text("module fault; async i32 child(){await yield_now();return 1/0;}"
                      "async i32 answer(){return await child();}")
+    polls = []
+    for i, program in enumerate((HANDLES, EXP_TYPED, EXP_FLOW)):
+        path = work / f"expressions{i}.c100"
+        path.write_text(program)
+        polls.append((path, "answer", "", 42))
     for source, entry, data, status in [
+        *polls,
         ("examples/async.c100", "answer", "", 42),
         ("examples/cancel.c100", "race", "2a", 42),
         ("examples/stream.c100", "packet", "02ff00", 2),

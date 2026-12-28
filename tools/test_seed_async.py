@@ -226,6 +226,7 @@ UNJOINED = ID+"async i32 test(){scope {auto j=spawn id(1);request_cancel(j);retu
 BAD = [
     ("E0400", "async Option<u8> f(){auto v=await read_byte()?;return Some(v);}"),
     ("E0500", UNJOINED),
+    ("E0500", "async usize idx(){return 0;}async i32 test(){auto a=[1,2];return a[await idx()];}"),
     ("E0500", ID+"async i32 test(){scope {auto t=id(1);auto j=spawn t;"
      "auto n=await j;return await t;}}"),
     ("E0500", ID+"async i32 test(){auto t=id(1);{auto f=fn[t]()->i32{return 0;};}return await t;}"),
@@ -244,10 +245,8 @@ BAD = [
 ]
 
 # Stage zero accepts these programs. The seed must explicitly decline
-# forms that need a wider suspension or callable profile.
+# forms that need a wider callable profile.
 LIMITS = [
-    ID+"async i32 test(){return await id(20)+await id(22);}",
-    ID+"async i32 test(){return await id(await id(42));}",
     ID+"async i32 test(){async fn(i32)->i32 f=id;return await f(42);}",
 ]
 
@@ -398,6 +397,9 @@ def limits(src):
         src.write_text(f"module large;async void f({args}){{await yield_now();}}")
         check(src, stages=[ZERO])
         check(src, "E0200" if count > 16 else None, SEEDS)
+    for expr in ("await id(20)+await id(22)", "await id(await id(42))"):
+        src.write_text("module nested;"+ID+"async i32 test(){return "+expr+";}")
+        check(src)
     for text in LIMITS:
         src.write_text("module demo;\n" + text)
         check(src, stages=[ZERO])
