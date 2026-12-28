@@ -85,3 +85,22 @@ cc -std=c99 -O2 -Ibootstrap -DC100_INTERPRETER -Wl,--wrap=compile \
 python3 bench/retention.py --compiler build/c100-probe --sample build/original.c100 \
     build/original.c100 compiler/seed.c100
 ```
+
+## Snapshot lifetime after adding the editor and native live service
+
+The larger compiler at `ae47342` crossed the same 64 MiB threshold.
+With exactly those 1,266,542 source bytes and 1,092 functions, the
+probe above measured the following arena capacities on Linux x86-64.
+
+| Stage-zero snapshot | Open bytes | First edit bytes | Functions checked on edit | Functions checked on repair |
+| --- | ---: | ---: | ---: | ---: |
+| Original allocator | 69,167,664 | 69,167,664 | 1,092 | 1,092 |
+| Temporary ownership graph and packed token strings | 58,939,056 | 56,349,200 | 1 | 1 |
+
+The updated allocator releases each ownership graph when its function
+check returns. All diagnostics and syntax still belong to the snapshot.
+Lexer spellings and cloned names use byte-aligned chunks within the
+snapshot's arena. No string storage is borrowed from the previous
+revision. This reduced the initial capacity by 10,228,608 bytes without
+changing the retention budget. Use the same probe on both revisions
+with the source from `git show ae47342:compiler/seed.c100` and `--lines 0`.

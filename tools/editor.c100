@@ -1,8 +1,8 @@
 module editor;
 
 // Compile this tool with --compiler. --stdio pins a checker selected by
-// the launcher. LSP never opens documents from disk. --mcp adds one
-// read-only root for C100 sources. Neither protocol runs user programs.
+// the launcher. Only explicit project modes can open dependencies.
+// LSP always reads entry text from the client, never from the URI.
 i32 io_mode() { return 0; }
 i32 io_lock(i32 action, i32 a, i32 b) { return 0; }
 i32 io_get(i32 bank, i32 index) { return 0; }
@@ -698,12 +698,15 @@ void display(i32 code, i32 base, i32 size, i32 first, i32 last) {
     /* {"range":{"start": */ lit(4198928524100014459); lit(4198994869305004411); writePoint(base,size,first); /* ,"end": */ lit(256282004640044); writePoint(base,size,last);
     /* },"severity":1,"source":"c100", */ lit(7630671953172928125); lit(8063283241538862324); lit(3586705689033636213); lit(92837936);
     if (code<0) { /* "message":"Compiler unavailable"} */ lit(2507272505383286434); lit(7339081265467937082); lit(7841760592437006450); lit(4304307695969); return; }
+    bool dependency=code>=5000;
+    if (dependency) { code=code-5000; }
     /* "code":"E */ lit(4991370569285628322);
     emit(48+code/1000);
     emit(48+code/100%10);
     emit(48+code/10%10);
     emit(48+code%10);
     /* ","message":" */ lit(7477048085448267298); lit(72257893);
+    if (dependency) { /* Imported module:  */ lit(2362586223819372233); lit(18272984778749933); }
     if (code==301) { /* Unknown name */ lit(7944837646635431765); lit(1668833); }
     else { if (code==400) { /* Type mismatch */ lit(7919482543676341460); lit(219740769); } else { /* Source rejected by C100 */ lit(7342137527158798291); lit(8774282174843646698); lit(12986376608); } }
     /* "} */ lit(16034);
@@ -762,7 +765,15 @@ void document(i32 params, i32 kind, i32 id) {
     i32 rev=integer(version);
     if (kind==PULL) {
         if (version!=0 && rev!=meta(slot,REV)) { invalid(id); return; }
-        publish(uri,slot,base,id,true);
+        // Only standalone documents can reuse a result from text alone.
+        // A pull must observe changed imports even with the same version.
+        if (io_mode()==80) {
+            auto fresh=check(base,old);
+            update(slot,ERROR,fresh.code);
+            update(slot,LOW,fresh.low);
+            update(slot,HIGH,fresh.high);
+        }
+        publish(uri,slot,base,id,io_mode()==57);
         return;
     }
     if (rev<0) { invalid(id); return; }
@@ -782,7 +793,7 @@ void document(i32 params, i32 kind, i32 id) {
         size=staged.size;
     }
     if (get(USED)-old+size>MAX_TEXT) { invalid(id); return; }
-    bool reused=exists && meta(slot,ERROR)>=0 && old==size && equal(base,buffer,size);
+    bool reused=io_mode()==57 && exists && meta(slot,ERROR)>=0 && old==size && equal(base,buffer,size);
     if (!reused) {
         // Retain one previous clean text for exact repairs. No fingerprints,
         // stale spans or assumptions about which edits leave a body valid.
@@ -790,7 +801,7 @@ void document(i32 params, i32 kind, i32 id) {
         if (get(SAVED)==slot+1 && size==get(SAVED_SIZE) && equal(BASELINE,buffer,size)) {
             reused=true;
         } else { diag=check(buffer,size); }
-        if (exists && meta(slot,ERROR)==0) {
+        if (io_mode()==57 && exists && meta(slot,ERROR)==0) {
             copy(BASELINE,base,old);
             set(SAVED,slot+1);
             set(SAVED_SIZE,old);
@@ -845,7 +856,9 @@ i32 request(i32 size) {
         if (id>0) {
             begin(id);
             /* ,"result":{"capabilities":{"textDocumentSync":2,"positionEncoding":"utf-16", */ lit(2515739432082772268); lit(7621646954466426298); lit(8895888676248958188); lit(8486961098843060770); lit(2506178207848051437); lit(8418300272925415738); lit(7622833983775815657); lit(3300526829689418734); lit(92838705);
-            /* "diagnosticProvider":{"interFileDependencies":false,"workspaceDiagnostics":false}}}} */ lit(8423912143631053346); lit(7334577872542380521); lit(7343606594702053746); lit(7341313959113941874); lit(2515145279210615406); lit(8594191004407984954); lit(4957213109681584495); lit(7193325709658026217); lit(9064566712490168691); lit(2064125);
+            /* "diagnosticProvider":{"interFileDependencies": */ lit(8423912143631053346); lit(7334577872542380521); lit(7343606594702053746); lit(7341313959113941874); lit(2515145279210615406); lit(58);
+            if (io_mode()==80) { /* true */ lit(213743988); } else { /* false */ lit(27354935526); }
+            /* ,"workspaceDiagnostics":false}}}} */ lit(7053146499139359020); lit(8349598109620318947); lit(7837276904556655860); lit(4328785933043);
         }
         return -1;
     }
@@ -903,8 +916,8 @@ void toolName(i32 tool) {
 }
 
 void describe(i32 tool) {
-    if (tool==CHECK_TOOL) { /* Check one root-relative C100 file without imports */ lit(7340230804313306179); lit(7839581056255392032); lit(3486644857527237217); lit(7633182655474405424); lit(8132275002951857268); lit(243087727); }
-    if (tool==PROVE_TOOL) { /* Issue and replay an ordered-quotient-v1 certificate for one function */ lit(7268111636051589577); lit(7008136545938536736); lit(7263122223808630894); lit(8421053245119363245); lit(7631854442858183469); lit(8055958072624477414); lit(7992650216322617458); lit(29762419299); }
+    if (tool==CHECK_TOOL) { /* Check a root-relative C100 file and its imports */ lit(8233007857788351555); lit(8413765543936210927); lit(2333077414891584361); lit(2362625131370198246); lit(8277549519829006953); lit(14836); }
+    if (tool==PROVE_TOOL) { /* Issue and replay a certificate for one root function */ lit(7268111636051589577); lit(7008136545938536736); lit(7193263794760020384); lit(8016912555401902689); lit(7368403007740326638); lit(487627477809013); }
     if (tool==INDEX_TOOL) { /* List checked function declarations and byte spans in one C100 file */ lit(7191020562336773324); lit(8414900786443137771); lit(7050824120499156969); lit(7008110605126938866); lit(8305085933985215086); lit(8016894738441154800); lit(7368101759172489966); lit(1668713); }
     if (tool==SEARCH_TOOL) { /* Search tool names and descriptions in this server */ lit(8063839470523806419); lit(2371030228035712623); lit(8270807038307153761); lit(7584571357430364265); lit(7342700959738171502); lit(240745330); }
     if (tool==DESCRIBE_TOOL) { /* Describe a tool by its c100_ name */ lit(2363135601651020484); lit(8774282452395692129); lit(3486005026310927520); lit(3499798270047); }
@@ -993,7 +1006,7 @@ bool includes(i32 query,i32 beginPos,i32 endPos) {
 void discover(i32 id,i32 tool,i32 value) {
     if (tool==CAPS_TOOL) {
         /* {"schema":1,"ok":true,"scope":"server","target":"x86_64-pc-linux-gnu", */ lit(2505047228301496699); lit(8391485245639825594); lit(8133377344272956146); lit(7344749970912612709); lit(7336305584440545650); lit(3944829774564594036); lit(8493128515338376884); lit(194713916921592);
-        /* "imports":false,"source_bytes":2000000,"certificate":"ordered-quotient-v1","tools":[ */ lit(2515211562371478690); lit(8305960628256273210); lit(8427232152818334447); lit(3485998880628718053); lit(7631854442862286896); lit(2482762329846510822); lit(8168284179989608815); lit(8528642824680060917); lit(8347913937635447089); lit(1498402);
+        /* "imports":true,"source_bytes":2000000,"graph_bytes":2097152,"tools":[ */ lit(2515211562371478690); lit(8063283255622548026); lit(7343654749024614773); lit(3485998880075452787); lit(6904514173681047088); lit(3487168297504160994); lit(8063846191750470585); lit(3142378649199);
         i32 i=1;
         while (i<=CAPS_TOOL) {
             if (i!=1) { emit(44); }
@@ -1076,11 +1089,13 @@ void checked(i32 id,Diagnostic diag) {
     if (diag.code==0) { /* {"schema":1,"ok":true,"diagnostics":[]} */ lit(2505047228301496699); lit(8391485245639825594); lit(7477003571466697458); lit(4198989958009911278); lit(2059995); }
     else {
         /* {"schema":1,"ok":false,"diagnostics":[{"code":"E */ lit(2505047228301496699); lit(7382678929108834490); lit(7049137351695332961); lit(2515136487691646823); lit(2507259787815611834); lit(1134906);
-        emit(48+diag.code/1000);
-        emit(48+diag.code/100%10);
-        emit(48+diag.code/10%10);
-        emit(48+diag.code%10);
+        i32 code=diag.code%5000;
+        emit(48+code/1000);
+        emit(48+code/100%10);
+        emit(48+code/10%10);
+        emit(48+code%10);
         /* ","start": */ lit(2515765133463557666); lit(58); number(diag.low); /* ,"end": */ lit(256282004640044); number(diag.high);
+        if (diag.code>=5000) { /* ,"dependency":true */ lit(7334599278900875564); lit(7344187521055486446); }
         /* }]} */ lit(2060029);
     }
     report(id,diag.code==0);
@@ -1124,19 +1139,13 @@ void projectQuery(i32 id,i32 tool,i32 value,i32 target) {
         childReport(id,io_lock(24,SOURCE,n),n);
         return;
     }
-    // Issue for the named function, then replay against the identical
-    // source snapshot. Never infer a proof from successful type checking.
+    // Replay consumes the previous child's bounded certificate on
+    // descriptor 6. Both children receive the same root snapshot and
+    // resolve imports afresh under the same directory descriptors.
     i32 issued=io_lock(25,SOURCE,n);
     if (issued!=0) { checked(id,diagnostic(issued,n)); return; }
-    i32 i=0;
-    if (n==LIMIT) { failure(id,32603); return; }
-    put(SOURCE+n,0);
-    while (io_read(i)>=0 && i<8192 && n+1+i<LIMIT) {
-        put(SOURCE+n+1+i,io_read(i));
-        i=i+1;
-    }
-    if (i==0 || io_read(i)!=-1) { failure(id,32603); return; }
-    childReport(id,io_lock(26,SOURCE,n+1+i),n);
+    if (io_read(0)<0 || io_read(8192)>=0) { failure(id,32603); return; }
+    childReport(id,io_lock(26,SOURCE,n),n);
 }
 
 bool argument(i32 value) {
@@ -1227,7 +1236,7 @@ i32 mcp() {
 
 i32 main() {
     if (io_mode()==70) { return mcp(); }
-    if (io_mode()!=57) { return 2; }
+    if (io_mode()!=57 && io_mode()!=80) { return 2; }
     while (true) {
         i32 size=frame();
         if (size==-1) { return 0; }

@@ -429,8 +429,8 @@ static const char *validate(Flow *f, Event *e, uint64_t *out) {
     return NULL;
 }
 
-void check_ownership(Context *ctx, Node *function) {
-    Flow f = {.ctx=ctx,.async=(function->flags & F_ASYNC) != 0};
+static void analyze_flow(Context *ctx, Node *function, Context *scratch) {
+    Flow f = {.ctx=scratch,.async=(function->flags & F_ASYNC) != 0};
     f.first = step(&f,function,NONE,NULL);
     for (Node *p=function->params; p; p=p->next) {
         if (owner(p->type) || borrow(p->type)) {
@@ -448,14 +448,14 @@ void check_ownership(Context *ctx, Node *function) {
     }
     size_t bytes = words * sizeof(uint64_t);
     for (Event *e=f.last; e; e=e->previous) {
-        e->live = arena_alloc(ctx,bytes);
-        e->owned = arena_alloc(ctx,bytes);
+        e->live = arena_alloc(scratch,bytes);
+        e->owned = arena_alloc(scratch,bytes);
     }
     liveness(&f,words);
-    Event **queue = arena_alloc(ctx,f.events * sizeof *queue);
+    Event **queue = arena_alloc(scratch,f.events * sizeof *queue);
     f.first->reached = true;
     queue[0] = f.first;
-    uint64_t *out = arena_alloc(ctx,bytes);
+    uint64_t *out = arena_alloc(scratch,bytes);
     for (unsigned i=0,end=1; i<end; i++) {
         Event *e = queue[i];
         memcpy(out,e->owned,bytes);
@@ -478,4 +478,13 @@ void check_ownership(Context *ctx, Node *function) {
             }
         }
     }
+}
+
+/* The event graph points into the checked tree, never the reverse.
+ * Diagnostics belong to the caller. Retire all per-function dataflow
+ * storage on every exit, including a resource limit or a failed join. */
+void check_ownership(Context *ctx, Node *function) {
+    Context scratch = {.pool=ctx->pool};
+    analyze_flow(ctx, function, &scratch);
+    context_free(&scratch);
 }

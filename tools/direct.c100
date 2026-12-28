@@ -41,6 +41,7 @@ const i32 LIVE = 26;
 const i32 PROVE = 27;
 const i32 REPLAY = 28;
 const i32 CERTIFY = 29;
+const i32 COVERAGE = 46;
 const i32 JSON = 30;
 const i32 LOOPBACK_TLS = 31;
 const i32 TLS_FILES = 32;
@@ -61,6 +62,7 @@ const i32 WATCH = 43;
 
 const i32 MCP = 44;
 const i32 INDEX = 45;
+const i32 NATIVE_FLAG = 47;
 
 // Compare literal ASCII triples, padding the last triple with zeroes.
 // The range excludes the separator. Flags always match in full.
@@ -92,6 +94,8 @@ i32 keyword(i32 start, i32 end) {
     if (size == 3 && a == 109099112) { return MCP; }
     // index
     if (size == 5 && a == 105110100 && b == 101120000) { return INDEX; }
+    // --native
+    if (size == 8 && a == 45045110 && b == 97116105 && c == 118101000) { return NATIVE_FLAG; }
     // lsp
     if (size == 3 && a == 108115112) { return LSP; }
     // fuzz
@@ -118,6 +122,11 @@ i32 keyword(i32 start, i32 end) {
     if (size == 5 && a == 112114111 && b == 118101000) { return PROVE; }
     // replay-proof
     if (size == 12 && a == 114101112 && b == 108097121 && c == 45112114 && triple(start+9,end) == 111111102) { return REPLAY; }
+    // --certificate-coverage
+    if (size == 22 && a == 45045099 && b == 101114116 && c == 105102105 &&
+        triple(start+9,end) == 99097116 && triple(start+12,end) == 101045099 &&
+        triple(start+15,end) == 111118101 && triple(start+18,end) == 114097103 &&
+        triple(start+21,end) == 101000000) { return COVERAGE; }
     // --certify
     if (size == 9 && a == 45045099 && b == 101114116 && c == 105102121) { return CERTIFY; }
     // --json
@@ -229,6 +238,7 @@ const i32 VM_LIVE = 38;
 const i32 ISSUE_CERT = 39;
 const i32 VERIFY_CERT = 40;
 const i32 PRINT_CERT = 41;
+const i32 COVERAGE_REPORT = 60;
 const i32 TLS_COMPILE = 42;
 const i32 TLS_PINNED = 43;
 const i32 TLS_LOCK = 44;
@@ -246,6 +256,7 @@ const i32 WATCH_SESSION = 55;
 const i32 WATCH_REQUIRED = 56;
 const i32 START_MCP = 57;
 const i32 CHECKED_INDEX = 58;
+const i32 START_NATIVE = 59;
 
 void send(i32 value) {
     i32 status = io_number(value);
@@ -561,14 +572,19 @@ i32 streamPlan(i32 command, i32 cursor) {
         if (io_read(end+1) > 0) {
             i32 flag = end+1;
             end = limit(flag);
-            if (end < 0 || keyword(flag,end) != REQUIRE_CERT) { return 2; }
+            if (end < 0) { return 2; }
+            i32 mode = keyword(flag,end);
+            if (mode != REQUIRE_CERT && mode != NATIVE_FLAG) { return 2; }
             i32 name = end+1;
             end = limit(name);
-            if (end < 0 || !taskName(name,end)) { return 2; }
+            if (end < 0) { return 2; }
+            if (mode == REQUIRE_CERT && !taskName(name,end)) { return 2; }
+            if (mode == NATIVE_FLAG && (io_read(name) != 47 || io_read(end+1) != 47)) { return 2; }
             end = limit(end+1);
             if (end < 0) { return 2; }
             count = 5;
-            action = GUARDED_LIVE;
+            if (mode == NATIVE_FLAG) { action = START_NATIVE; }
+            else { action = GUARDED_LIVE; }
         }
     }
     if (command == TOKENS) { action = TOKEN_SPANS; }
@@ -605,6 +621,7 @@ i32 certificatePlan(i32 command, i32 cursor) {
     i32 root = 0;
     i32 pin = 0;
     bool report = false;
+    bool scan = false;
     if (!issue) {
         i32 target = end+1;
         end = limit(target);
@@ -619,6 +636,7 @@ i32 certificatePlan(i32 command, i32 cursor) {
         if (end < 0) { return 2; }
         i32 key = keyword(flag,end);
         count = count+1;
+        if (issue && key == COVERAGE && !scan) { scan = true; continue; }
         if (key == JSON && !report) { report = true; continue; }
         i32 start = end+1;
         end = limit(start);
@@ -634,6 +652,11 @@ i32 certificatePlan(i32 command, i32 cursor) {
         return 2;
     }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
+    if (scan) {
+        if (!report || name != 0 || output != 0) { return 2; }
+        send(count); send(root); send(pin); send(0); send(COVERAGE_REPORT);
+        return io_finish();
+    }
     if (issue && (name == 0 || output == 0)) { return 2; }
     send(count); send(root); send(pin); send(output);
     if (issue) {
@@ -764,7 +787,7 @@ i32 main() {
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);
     if (command == SERVE || command == CLIENT) { return sessionPlan(command,end); }
-    if (command == MCP) {
+    if (command == MCP || command == LSP) {
         i32 count=1;
         if (io_read(end+1)>0) {
             end=limit(end+1);
@@ -772,12 +795,8 @@ i32 main() {
             count=2;
         }
         if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
-        send(count); send(0); send(0); send(0); send(START_MCP);
-        return io_finish();
-    }
-    if (command == LSP) {
-        if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
-        send(1); send(0); send(0); send(0); send(START_EDITOR);
+        send(count); send(0); send(0); send(0);
+        if (command == MCP) { send(START_MCP); } else { send(START_EDITOR); }
         return io_finish();
     }
     if (command == FUZZ || command == ENUMERATE) { return samplePlan(command,end); }

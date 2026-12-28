@@ -504,6 +504,86 @@ def project_proofs(folder, stream, zero):
         assert forged != good and command("--replay-proof-project", "range", 1).startswith(b"E0700")
 
 
+def coverage(folder, stream, zero):
+    """Compare inventories and claims independently of the selected target."""
+    src = folder / "inventory.c100"
+
+    def scan(data, status=0, reference=True):
+        src.write_bytes(data)
+        def report(*args):
+            p = subprocess.run(args, cwd=folder, input=data, capture_output=True,
+                               env={"PATH": ""}, timeout=20)
+            assert p.returncode == status, (args, status, p.returncode, p.stderr[:400])
+            assert len(p.stdout.splitlines()) == 1
+            result = json.loads(p.stdout)
+            assert result["ok"] == (status == 0)
+            return result
+        seen = report(stream, "--certificate-coverage")
+        if reference:
+            expected = report(zero, "prove", src, "--certificate-coverage", "--json")
+            for row in expected["functions"]:
+                assert row["trusted"][2] == "C100 checker and interpreter"
+                row["trusted"][2] = "C100 stream checker"
+            assert seen == expected, (seen, expected)
+        if "functions" in seen:
+            for row in seen["functions"]:
+                assert row["ok"] == bool(row["checked"]) == (row["certificate"] == "checked")
+                if row["ok"]:
+                    name = row["function"]
+                    proof = run(folder, stream, "--certify", name, data=data)
+                    assert row == json.loads(run(folder, stream, "--replay-proof", name,
+                                                 data=data+b"\0"+proof))
+        return seen
+
+    assert not scan(b"module empty;")["functions"]
+    mixed = (b"module mixed; void f(){} void g(){} pub T identity<T>(T x){return x;}"
+             b"i32 use(){return identity::<i32>(42);} async i32 later(){return 42;}" +
+             interval_fn("bad", "half(y,x)") + interval_fn("half", "x+(y-x)/2") +
+             interval_fn("cycle", "cycle(x,y)") + interval_fn("quarter", "half(x,half(x,y))"))
+    rows = scan("// moved \u2603\n".encode()+mixed, 1)["functions"]
+    assert [r["function"] for r in rows] == [
+        "f","g","identity","use","later","bad","half","cycle","quarter"]
+    assert [r["certificate"] for r in rows][-4:] == ["rejected","checked","unsupported","checked"]
+    for data in (SOURCE, local_product(), (ROOT/"examples/numerical/multiply_add.c100").read_bytes(),
+                 pair("select","c"), pair("max","x>y"), pair("min","x<y"), clamp()):
+        scan(data)
+    scan(clamp(exits="xbx"), 1)
+    # An exact byte count matters. Failure of one declaration must not
+    # prevent replay of the following independent proof.
+    prototype = b"module cap;" + interval_fn("m", "x+(y-x)/2")
+    size = len(run(folder, stream, "--certify", "m", data=prototype))
+    name = "m"*(8193-size)
+    data = b"module cap;" + b"".join(interval_fn(n, "x+(y-x)/2") for n in (name,name+"x","tail"))
+    result = scan(data, 2)
+    assert result["summary"] == dict(total=3, checked=2, failed=1, rejected=0, unsupported=0)
+    assert result["functions"][1]["failure"] == "artifact-size-limit"
+    assert result["functions"][1]["limitBytes"] == 8192
+    for invalid in (SOURCE+b"void unrelated(){#prove(false);}", SOURCE+b"i32 broken(){return true;}"):
+        bad = scan(invalid, 1, reference=False)
+        assert bad["diagnostics"] and "functions" not in bad
+
+    # Cross-check source membership independently, including private
+    # declarations, on every installed standard library module.
+    total = 0
+    for source in sorted((ROOT/"std").glob("*.c100")):
+        script = 'exec "$1" --certificate-coverage-project < "$2" 3< "$3" 4< "$3"'
+        observed = json.loads(run(folder, "/bin/sh", "-c", script, "coverage", stream, source, ROOT))
+        original = zero.parent.parent / "std" / source.name
+        if not original.is_file():
+            original = source
+        baseline = json.loads(run(folder, zero, "prove", original, "--certificate-coverage", "--json"))
+        def spans(report):
+            return [(r["function"], r["start"], r["end"]) for r in report["functions"]]
+        assert spans(observed) == spans(baseline), source
+        for row, ref in zip(observed["functions"],baseline["functions"]):
+            if row["ok"]:
+                assert ref["ok"] and row["checked"] == ref["checked"] and row["rule"] == ref["rule"]
+            else:
+                assert row["certificate"] == "unsupported" and not row["checked"]
+        total += observed["summary"]["total"]
+    assert total > 100
+
+
 def exercise(folder, stream, zero):
     isolated = folder / "empty"
     isolated.mkdir()
@@ -611,6 +691,7 @@ def exercise(folder, stream, zero):
     check_calls(issue, replay, interchange)
     check_ieee(issue, replay, interchange)
     project_proofs(folder, stream, zero)
+    coverage(folder, stream, zero)
     assert not list(isolated.iterdir())
 
 

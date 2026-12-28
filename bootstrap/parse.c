@@ -47,10 +47,39 @@ static TokenKind classify(const char *s) {
     return ID;
 }
 
+/* Only the spellings survive parsing. Pack immutable byte strings
+ * without paying the arena's object alignment for each punctuation
+ * token. These chunks are owned by the new snapshot, including names
+ * copied from cached declarations. No string aliases the prior tree. */
+typedef struct {
+    char *next;
+    size_t remaining;
+} Spellings;
+
+static char *spelling(Context *ctx, Spellings *text, const char *bytes, size_t n) {
+    if (n>4095) {
+        char *copy=arena_alloc(ctx,n+1);
+        memcpy(copy,bytes,n);
+        copy[n]=0;
+        return copy;
+    }
+    if (text->remaining<=n) {
+        text->remaining=4096;
+        text->next=arena_alloc(ctx,text->remaining);
+    }
+    char *copy=text->next;
+    memcpy(copy,bytes,n);
+    copy[n]=0;
+    text->next+=n+1;
+    text->remaining-=n+1;
+    return copy;
+}
+
 static Token *lex(Context *ctx, Context *tokens, Source *src, Module *prior, bool *retry) {
     if (!src) return NULL;
     const char *s = src->data;
     size_t i = 0, count = 0;
+    Spellings text={0};
     Token *head = NULL, **tail = &head;
     /* Jump over unchanged declarations only at a neutral lexical boundary.
        Relex all intervening trivia, so unbalanced comment edits invalidate
@@ -163,8 +192,7 @@ static Token *lex(Context *ctx, Context *tokens, Source *src, Module *prior, boo
         *tail = t;
         tail = &t->next;
         t->span = (Span){src, start, i};
-        t->text = arena_alloc(ctx, i - start + 1);
-        memcpy(t->text, s + start, i - start);
+        t->text = spelling(ctx,&text,s+start,i-start);
         t->kind = kind == ID ? classify(t->text) : kind;
         if (kind == END) {
             t->next = t; /* lookahead past EOF stays at EOF */
@@ -195,6 +223,7 @@ typedef struct {
     size_t end, consumed;
     unsigned depth;
     bool async_body;
+    Spellings names;
     jmp_buf recovery;
 } Parser;
 
@@ -864,7 +893,7 @@ static Node *clone_tree(Parser *p, Node *n, size_t base, size_t offset, bool lis
         copy->flags = n->flags;
         copy->module = p->module;
         copy->span = (Span){p->module->source, offset+(n->span.start-base), offset+(n->span.end-base)};
-        if (n->name) copy->name = arena_str(p->ctx,n->name);
+        if (n->name) copy->name = spelling(p->ctx,&p->names,n->name,strlen(n->name));
         /* Most of these links are empty. The new node is zero-filled. */
 #define CHILD(field) do { if (n->field) copy->field = clone_tree(p,n->field,base,offset,true); } while (0)
         CHILD(params); CHILD(type_ref); CHILD(clauses); CHILD(body);

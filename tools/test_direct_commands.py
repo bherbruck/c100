@@ -552,6 +552,25 @@ def certificates(folder):
     helper.write_bytes(product)
     assert json.loads(execute(*export, *project)) == report
 
+    # Project coverage reads a lock with an empty PATH and writes no
+    # evidence. A stale lock fails before any row can claim a theorem.
+    scan = ("prove", caller, "--certificate-coverage", "--json")
+    blank = dict(PATH="", C100_LLC="/missing", C100_LD="/missing")
+    def inventory(status):
+        p = subprocess.run([cli, *scan, *locked], cwd=folder, env=blank, capture_output=True, timeout=10)
+        assert p.returncode == status, (status, p.returncode, p.stderr)
+        return json.loads(p.stdout)
+    assert inventory(0)["functions"] == [report]
+    assert json.loads(execute(*scan,*project))["functions"] == [report]
+    for invalid in (scan[:-1], (*scan,"--certificate-coverage"), (*scan,"--certify","blend"),
+                    (*scan,"-o",artifact), (*scan,"--proof-cache",root), (*scan,"--strict")):
+        execute(*invalid, status=2)
+    helper.write_bytes(product+b"\n")
+    stale = inventory(1)
+    assert "functions" not in stale and stale["diagnostics"][0]["code"] == "E0304"
+    assert artifact.read_bytes() == original
+    helper.write_bytes(product)
+
     # Every consuming command must see the same imports as every proof.
     # Force an edit after successful replay, before returning to the adapter.
     source.write_bytes(data.replace(b"module demo;", b"module demo; import lib;") +

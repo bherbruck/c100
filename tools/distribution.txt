@@ -263,6 +263,7 @@
 - docs/0.71.md
 - docs/0.72.md
 - docs/0.73.md
+- docs/0.74.md
 - docs/0.8.md
 - docs/0.9.md
 - docs/acceptance.md
@@ -343,6 +344,7 @@
 - docs/seed-imports.md
 - docs/seed-json.md
 - docs/seed-lambdas.md
+- docs/seed-live-native.md
 - docs/seed-mcp.md
 - docs/seed-native.md
 - docs/seed-ownership.md
@@ -737,6 +739,7 @@
 - tools/test_seed_lambdas.py
 - tools/test_seed_library.py
 - tools/test_seed_live.py
+- tools/test_seed_live_native.py
 - tools/test_seed_loan_captures.py
 - tools/test_seed_lock.py
 - tools/test_seed_madd.py
