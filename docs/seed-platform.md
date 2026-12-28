@@ -139,11 +139,41 @@ discards the staged bytes on failure. On success only the received prefix
 changes. The example uses the same absolute deadlines and timer checks
 as the stream helpers. Cancellation at the wait leaves queued data intact.
 
+## Local DNS resolution
+
+The [resolver](../examples/network/resolver.c100) uses the same UDP
+authority to exchange DNS packets with a deterministic server on
+127.0.0.1. Build it with the loopback flag and no file argument.
+For a raw module bundle, supply `resolver.c100`, `transport.c100`
+and `dns.c100` in that order. Run from a checkout with a direct
+installation using
+
+```sh
+bin/c100 run examples/network/resolver.c100 --linux-loopback
+```
+
+The application first checks a cancelled wait. It then sends two
+transactions with separate IDs. The server answers `node.test` with
+127.0.0.1 and a TTL of 60 seconds, and returns NXDOMAIN for `mode.test`.
+Both sides use the same C100 datagram helpers and share one deadline per
+transaction. They exchange no public DNS traffic and open no files.
+The returned address grants no authority to connect to it.
+
+The [wire codec](../examples/network/dns.c100) accepts one A/IN question
+with a lowercase ASCII hostname, no final dot and no empty labels. Labels
+contain 1 to 63 letters, digits or internal hyphens. It checks the echoed
+question, ID, flags and counts. A successful reply must be authoritative
+with one A record, a pointer back to the question, a 31-bit TTL and four
+address bytes. A malformed reply yields `-74` and a negative reply yields
+`-2`. Neither returns a usable address. The example limits queries to 32
+bytes and replies to 48. It does not implement a recursive resolver,
+search domains, DNSSEC, retries over TCP, caching or arbitrary name servers.
+
 ## Limits and verification
 
 Loopback confines addresses but does not authenticate peers. Other local
 processes can connect to the listener. This mode has no arbitrary remote
-connections, DNS, TLS or filesystem writes. Use a trusted launch path.
+connections, system resolver, TLS or filesystem writes. Use a trusted launch path.
 The final path component must be a regular file and cannot be a symlink.
 Parent directory traversal uses normal Linux path resolution. Even a
 nonblocking regular file read may block on storage. The deadline does

@@ -76,3 +76,34 @@ pub Transfer write_all(Driver driver, i64 key, slice<u8> bytes, usize chunk, Bud
     }
     return Transfer{count:done,error:0,eof:false};
 }
+
+pub type Send = fn(i64, i64, slice<u8>) -> i64;
+pub type Receive = fn(i64, i64, slice_mut<u8>) -> i64;
+pub struct Datagrams { Clock clock; Wait wait; Send send; Receive receive; };
+
+// Each successful invocation sends exactly one message. Never split or
+// retry a short send as a second packet.
+pub i64 send_packet(Datagrams io, i64 local, i64 peer, slice<u8> bytes, Budget budget) {
+    while (true) {
+        i64 status=ready_with(io.clock,io.wait,local,budget,1);
+        if (status!=0) { return status; }
+        i64 sent=io.send(local,peer,bytes);
+        if (sent==-4 || sent==-11) { continue; }
+        if (sent<0) { return sent; }
+        if (cast<usize>(sent)!=bytes.len) { return -5; }
+        return sent;
+    }
+    return -110;
+}
+
+// A zero count is a complete empty packet. Only EINTR and EAGAIN are
+// retried. A bad sender or oversized packet is consumed once.
+pub i64 receive_packet(Datagrams io, i64 local, i64 peer, slice_mut<u8> bytes, Budget budget) {
+    while (true) {
+        i64 status=ready_with(io.clock,io.wait,local,budget,0);
+        if (status!=0) { return status; }
+        i64 got=io.receive(local,peer,bytes);
+        if (got!=-4 && got!=-11) { return got; }
+    }
+    return -110;
+}
