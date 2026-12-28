@@ -238,7 +238,10 @@ uses [the direct emitter](seed-native.md) for the example above.
 A [standalone compiler](self-rebuild.md) can also translate it with
 `./c100-ir --print-result < build/round.c100 > build/round.ll`.
 This profile covers scalar values, constants, calls, contracts and
-arithmetic. Floating arrays, slices and record fields remain unsupported.
+arithmetic. Records, arrays, views and typed error payloads preserve
+integer encodings when copying floats. Each stored value occupies one
+64-bit cell, with the high half cleared for binary32. Copying leaves
+signed zero and NaN payloads unchanged.
 The checker still replays mandatory exact product and multiply-add claims
 before publishing any IR.
 

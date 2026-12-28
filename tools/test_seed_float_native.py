@@ -78,7 +78,44 @@ def proof_example():
     return proof + "\ni32 main(){return cast<i32>(fused(2,10,1)+separate(2,10,1));}"
 
 
+CELLS = """module payloads;
+type Small = f32[2];
+type Window = slice_mut<f64>;
+struct Packet { f32 ratio; f64 number; Small pair; f64[3] wide; };
+#effects(external) void update(Window w){
+    #check(w.len == 2);
+    w[0] = w[1];
+    w[1] = 42.0;
+}
+Packet change(Packet p){
+    p.pair[1] = p.ratio;
+    p.number = p.wide[0];
+    update(view_mut(p.wide,1,3));
+    return p;
+}
+i32 main(){
+    f32 a = f32_from_bits(2143289345);
+    f64 b = f64_from_bits(18444492273895866434);
+    Packet p = Packet{ratio:a,number:1.0,pair:[-0.0,2.0],wide:[b,3.0,-0.0]};
+    Packet q = change(p);
+    #check(f32_bits(q.ratio)==2143289345);
+    #check(f64_bits(q.number)==18444492273895866434);
+    #check(f32_bits(q.pair[0])==2147483648);
+    #check(f32_bits(q.pair[1])==2143289345);
+    #check(f64_bits(q.wide[1])==9223372036854775808);
+    #check(p.number==1.0 && p.wide[1]==3.0 && p.pair[1]==2.0);
+    return cast<i32>(q.wide[2]);
+}
+"""
+
+
 def fixtures():
+    yield "storage", CELLS, None
+    yield "bounds", CELLS.replace("view_mut(p.wide,1,3)", "view_mut(p.wide,2,4)"), "T0006"
+    yield "array", ("module array; i32 main(){f32[2] pair=[41,42];"
+                    "return cast<i32>(pair[1]);}"), None
+    yield "field", ("module single;struct Unused{f32 x;};"
+                    "i32 main(){f32[1] a=[1];return cast<i32>(a[0])+41;}"), None
     yield "vectors", VECTORS, None
     yield "shadow", SHADOW, None
     yield "casts", casts(), None

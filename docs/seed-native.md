@@ -29,7 +29,7 @@ return. The ordinary semantic checker runs. The emitter preserves
 verifier still checks mandatory proof expressions.
 
 Direct compilation also handles nominal enums, thin function pointers,
-fixed arrays of integers, Booleans, enums or records, and borrowed
+fixed arrays of integers, floats, Booleans, enums or records, and borrowed
 views. A record can contain inline arrays, including arrays of records
 with their own array fields. The checked layout assigns up to 256
 64-bit cells in declaration order. Indexing checks the element count
@@ -42,10 +42,8 @@ Shared and exclusive views keep the seed's loan rules and pass a data
 address and length. Views of scalars, enums and records can start at a named array, another
 view or a projected array field such as `view_mut(a.rows[i].x, 1, 3)`.
 The view borrows the original storage. See the [record tests](../tools/test_seed_record_native.py)
-for copies, nested bounds checks and loan conflicts. Float arrays, float slices,
-float fields, closures,
-tasks, parallel maps and C bindings remain outside this path.
-Unsupported constructs such as float array declarations produce a diagnostic
+for copies, nested bounds checks and loan conflicts. Closures, tasks, parallel maps and C bindings remain outside this path.
+Unsupported constructs such as owned allocation produce a diagnostic
 before any backend process starts. A direct LLVM build never retries
 with C. Use `check` for the full seed language. A successful check alone
 does not establish support in this backend. Direct expression lowering
@@ -144,7 +142,7 @@ compiler, LLVM code generator, linker, resolved libraries and a tracing
 observer. The outer host needs Docker, strace, binutils and shell tools.
 The script checks process arguments, file access, static linking, the
 midpoint result, separate and fused rounding, overflow, a failed precondition and rejection of an
-unsupported float array. Python runs separate differential checks, including
+unsupported allocation. Python runs separate differential checks, including
 the legacy C and interpreter oracles, without entering that container.
 
 The [component inventory](implementation.md) identifies the remaining

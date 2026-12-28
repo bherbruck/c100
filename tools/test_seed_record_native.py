@@ -349,7 +349,7 @@ def reject(folder, env):
         ("E0400", TAGS.replace("Result<i32[5], i32[3]>", "Result<i32[5], i32[2]>")),
         ("E0500", "module bad;type T=Option<slice<u8>>;i32 main(){return 0;}"),
         ("E0700", "module bad;type Op=fn(i32)->i32;type T=Option<Result<i32,Op[2]>>;i32 main(){return 0;}"),
-        ("E0700", "module unused;struct Unused{f32 x;};i32 main(){return 0;}"),
+        ("E0400", "module wrong;struct R{f32 x;};i32 main(){R r=R{x:true};return 0;}"),
         ("E0700", "module unused;type Op=fn(i32)->i32;struct Unused{Op[2] ops;};i32 main(){return 0;}"),
         ("E0200", "module big;struct TooBig{u8[256] data;bool b;};i32 main(){return 0;}"),
         ("E0400", FIELDS.replace("x:[20,40,41]", "x:[20,40]")),

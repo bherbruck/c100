@@ -8670,7 +8670,7 @@ void projectLock() {
 
 // Keep the version and target in sync with the distribution header.
 // The native graph test compares the complete pin with the file driver.
-const i32 LOCK_MINOR = 53;
+const i32 LOCK_MINOR = 54;
 void streamLockHeader() {
     /* C100-lock 1  */ lockByte(67); lockByte(49); lockByte(48); lockByte(48); lockByte(45); lockByte(108); lockByte(111); lockByte(99); lockByte(107); lockByte(32); lockByte(49); lockByte(32);
     /* 0. */ lockByte(48); lockByte(46);
@@ -10056,10 +10056,10 @@ void irProfile(i32 first) {
         i32 k = kind(i);
         bool sliceAlias = k == TYPE && kind(i+1) == ID && kind(i+2) == 61 &&
                           sliceKeyword(kind(i+3)) && kind(i+4) == 60 &&
-                          (kind(i+5) == BOOL || kind(i+5) == ID || integerWidth(kind(i+5)) != 0) && kind(i+6) == 62 && kind(i+7) == 59;
+                          (kind(i+5) == BOOL || kind(i+5) == ID || numberType(kind(i+5))) && kind(i+6) == 62 && kind(i+7) == 59;
         if (sliceAlias || sliceKeyword(k) || viewKeyword(k)) { i = i + 1; continue; }
         bool fixedAlias = k == TYPE && kind(i+1) == ID && kind(i+2) == 61 &&
-                          (kind(i+3) == BOOL || integerWidth(kind(i+3)) != 0) &&
+                          (kind(i+3) == BOOL || numberType(kind(i+3))) &&
                           (kind(i+4) == 59 || (kind(i+4) == 91 && kind(i+5) == INT && kind(i+6) == 93));
         bool namedAlias = k == TYPE && kind(i+1) == ID && kind(i+2) == 61 &&
                           kind(i+3) == ID && (kind(i+4) == 59 ||
@@ -10605,7 +10605,7 @@ i32 irBinary(i32 t, i32 ty, i32 a, i32 b) {
 // private storage and supplies a separate output buffer for aggregate results.
 #pure bool irFieldType(i32 k) {
     if (arrayType(k)) { k = arrayElement(k); }
-    return tagged(k) || recordType(k) || enumType(k) || k == BOOL || integerWidth(k) != 0;
+    return floatType(k) || tagged(k) || recordType(k) || enumType(k) || k == BOOL || integerWidth(k) != 0;
 }
 
 i32 irItem(i32 k) {
@@ -10797,7 +10797,7 @@ i32 irFieldAddress(i32 t, i32 depth) {
 }
 
 // Tags use a full discriminant cell followed by the larger payload.
-#pure bool irPayload(i32 ty) { return floatType(ty) || irFieldType(ty); }
+#pure bool irPayload(i32 ty) { return irFieldType(ty); }
 
 // All aggregate transfers copy the complete layout. Zero the inactive
 // tail so moving a smaller variant never reads uninitialized memory.
