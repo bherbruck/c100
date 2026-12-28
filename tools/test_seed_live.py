@@ -248,6 +248,125 @@ i32 main(){return math.clamp(tick(40),0,100);}
             entry.unlink()
             root.rmdir()
             original.rename(root)
+        # The same client packet can address either project engine.
+        import time
+        import uuid
+        from concurrent.futures import ThreadPoolExecutor
+        name = "project-"+uuid.uuid4().hex
+        serve = [cli, "serve", "--project", str(root)+"//", "--session", name]
+
+        def client(*words, status=0):
+            p = subprocess.run([cli, "client", name, *words], env=offline, cwd=work,
+                               capture_output=True, timeout=12)
+            assert p.returncode == status, (words, p.returncode, p.stderr)
+            if status:
+                assert not p.stdout
+                return None
+            assert not p.stderr and p.stdout.count(b"\n")==1
+            return json.loads(p.stdout)
+
+        @contextmanager
+        def shared(*options):
+            command = [*serve, *options]
+            with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, cwd=work, env=offline) as proc:
+                try:
+                    initial = json.loads(proc.stdout.readline())
+                    assert initial["revision"] == 1 and initial.get("native", False) == native
+                    assert initial == client("status")
+                    duplicate = subprocess.run(command, capture_output=True, env=offline, timeout=6)
+                    assert duplicate.returncode == 2 and not duplicate.stdout
+                    yield initial
+                    assert client("stop")["ok"]
+                    assert proc.wait(timeout=5) == 0 and not proc.stdout.read() and not proc.stderr.read()
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+            client("status", status=2)
+
+        def update(rev, ok):
+            until = time.monotonic()+10
+            while time.monotonic()<until:
+                item = client("update")
+                if item["revision"] == rev and item["ok"] is ok:
+                    return item
+                time.sleep(.02)
+            raise AssertionError(item)
+
+        with shared(*backend) as initial:
+            handle = client("handle", "tick")["handle"]
+            assert client("step", handle)["value"] == 2
+            assert client("call", "plus")["error"] == "unknown function"
+            save(dep, base.replace("n+2", "n+3"))
+            for extra in (("--project", root), ("--locked", pins), ("--native", "/bin/false")):
+                assert not client("reload", "1", *extra)["ok"]
+            assert client("status") == initial and client("call", "main")["value"] == 42
+            with ThreadPoolExecutor(4) as pool:
+                replies = list(pool.map(lambda _: client("reload", "1"), range(4)))
+            assert sum(r["ok"] for r in replies) == 1 and all(r["revision"] == 2 for r in replies)
+            assert client("step", handle)["value"] == 5
+            save(entry, app.replace("tick(i32 n)", "tick(i32 n) #requires(n>0)"))
+            assert client("reload", "2")["error"] == "incompatible interface"
+            assert client("call", "main")["value"] == 43
+            save(entry, app)
+            save(dep, base)
+        with shared("--watch", *backend) as initial:
+            save(dep, base.replace("n+2", "true"))
+            assert update(1, False)["diagnostics"]
+            assert client("status") == initial and client("call", "main")["value"] == 42
+            save(dep, base)
+            update(2, True)
+            # Explicit reload must replace the probe list as well.
+            assert client("reload", "2")["revision"] == 3
+            assert client("update") == client("status")
+            save(dep, base.replace("n+2", "n+3"))
+            update(4, True)
+            assert client("call", "main")["value"] == 43
+        save(dep, base)
+        issue()
+        with shared(*backend, "--locked", pins) as initial:
+            save(dep, base.replace("n+2", "n+3"))
+            assert client("reload", "1")["diagnostics"][0]["code"] == "E0304"
+            assert client("status") == initial and client("call", "main")["value"] == 42
+            save(dep, base)
+            assert client("reload", "1")["revision"] == 2
+        # A dependency edit is rejected until the reviewed lock changes.
+        # Metadata of each failed attempt drives the next automatic retry.
+        with shared("--locked", pins, *backend, "--watch") as initial:
+            assert client("update") == initial
+            assert client("step", "tick")["value"] == 2
+            save(dep, base.replace("n+2", "n+4"))
+            assert update(1, False)["diagnostics"][0]["code"] == "E0304"
+            assert client("call", "main")["value"] == 42
+            issue()
+            active = update(2, True)
+            if native:
+                assert active["native_emitted"] == 1 and active["native_reused"] == 6
+            assert client("step", "tick")["value"] == 6
+            dep.unlink()
+            update(2, False)
+            assert client("call", "main")["value"] == 44
+            save(dep, base.replace("n+2", "n+4"))
+            update(3, True)
+            assert client("step", "tick")["value"] == 10
+            lock.unlink()
+            assert update(3, False)["diagnostics"][0]["code"] == "E0304"
+            issue()
+            update(4, True)
+            time.sleep(.25)
+            assert client("status")["revision"] == 4
+        save(dep, base)
+        for flags in (["--native", "llc", "ld"], ["--locked"], ["--watch", "--watch"],
+                      ["--root", root], ["--session", name], ["--extend"],
+                      ["--require-cert", "tick", lock]):
+            bad = subprocess.run([*serve, *flags], capture_output=True, env=offline, timeout=5)
+            assert bad.returncode == 2 and not bad.stdout
+        # A named project requires main even though live can open a library.
+        save(entry, "module bare; i32 read(){return 42;}")
+        for flags in ([], ["--watch"]):
+            bad = subprocess.run([*serve, *flags, *backend], capture_output=True, env=offline, timeout=5)
+            assert bad.returncode == 1 and json.loads(bad.stdout)["diagnostics"][0]["code"] == "E0301"
+        save(entry, app)
         issue()
         if native:
             with session([*launch, "--locked", pins, *backend]) as request:

@@ -1276,6 +1276,8 @@ const i32 PROJECT_LIVE = 96;
 const i32 PROJECT_LIVE_PIN = 97;
 const i32 PROJECT_NATIVE = 114;
 const i32 PROJECT_NATIVE_PIN = 115;
+const i32 PROJECT_SERVE = 172;
+const i32 PROJECT_SERVE_WATCH = 173;
 
 // The root header, module and final validation all consume the same
 // dependency lock, even if the caller did not provide one.
@@ -1303,6 +1305,16 @@ i32 projectPlan(i32 command,i32 start) {
     i32 opt= -1;
     i32 backend=0;
     bool entry=command==RUN || command==BUILD || command==INTERPRET || command==LIVE;
+    bool watching=false;
+    if (command==SERVE) {
+        start=end+1;
+        end=limit(start);
+        if (end<0 || keyword(start,end)!=SESSION) { return 2; }
+        start=end+1;
+        end=limit(start);
+        if (end<0 || end-start>64) { return 2; }
+        index=5;
+    }
     bool print=false;
     bool checkFormat=false;
     bool reportCheck=false;
@@ -1315,6 +1327,7 @@ i32 projectPlan(i32 command,i32 start) {
         if (end<0) { return 2; }
         index=index+1;
         i32 key=keyword(start,end);
+        if (key==WATCH && command==SERVE && !watching) { watching=true; continue; }
         if (key==JSON && command==CHECK && !reportCheck) { reportCheck=true; continue; }
         if (key==CLEAN && command==FORMAT && !checkFormat) {
             checkFormat=true;
@@ -1336,7 +1349,7 @@ i32 projectPlan(i32 command,i32 start) {
         end=limit(start);
         if (end<0) { return 2; }
         index=index+1;
-        if (key==NATIVE_FLAG && command==LIVE && backend==0) {
+        if (key==NATIVE_FLAG && (command==LIVE || command==SERVE) && backend==0) {
             if (io_read(start)!=47 || io_read(end+1)!=47) { return 2; }
             backend=index;
             end=limit(end+1);
@@ -1381,6 +1394,11 @@ i32 projectPlan(i32 command,i32 start) {
     if (!api && exports!=0) { return 2; }
     send(index); send(3); send(pin); send(output);
     emitExports(exports);
+    if (command==SERVE) {
+        if (watching) { send(PROJECT_SERVE_WATCH); } else { send(PROJECT_SERVE); }
+        send(backend);
+        return io_finish();
+    }
     if (command==FORMAT) { send(CHECK_FORMAT_PROJECT); return io_finish(); }
     if (command==DOCUMENT) { send(DOCUMENT_PROJECT); return io_finish(); }
     if (command==LOCK) {
@@ -1770,6 +1788,10 @@ i32 main() {
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);
     if (command == WATCH_COMMAND) { return watchPlan(end); }
+    if (command == SERVE) {
+        i32 next=limit(end+1);
+        if (next>0 && keyword(end+1,next)==PROJECT) { return projectPlan(command,next+1); }
+    }
     if (command == SERVE || command == CLIENT) { return sessionPlan(command,end); }
     if (command == MCP || command == LSP) {
         i32 count=1;
