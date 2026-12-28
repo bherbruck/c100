@@ -23,7 +23,7 @@ usage() {
         'c100 mcp [ROOT]' \
         'c100 index FILE' \
         'c100 self-rebuild --verify | -o NEW_DIR' \
-        'c100 lsp [ROOT]' \
+        'c100 lsp [ROOT] | lsp --project DIR [--locked PINS]' \
         'c100 test [--opt 0|2]' \
         'c100 test --manifest FILE [--opt 0|2]' \
         'c100 test [--root DIR] [--opt 0|2] [--] FILE ...' \
@@ -306,8 +306,20 @@ EOF
         exec "$bin/c100-ir" "$option" "$name" "$@" < /dev/null 3< "$root" 4< "$bin/.." ;;
     54) shift; exec "$bin/c100-ir" --client "$@" ;;
     57) exec "$bin/c100-lsp" --mcp "$bin/c100-ir" "${2:-.}" "$bin/.." ;;
-    51) if [ "$argc" = 2 ]; then exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "$2" "$bin/.."; fi
-        exec "$bin/c100-lsp" --stdio "$bin/c100-ir" ;;
+    51) case $argc in
+            1) exec "$bin/c100-lsp" --stdio "$bin/c100-ir" ;;
+            2) exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "$2" "$bin/.." ;;
+        esac
+        # Canonical absolute paths identify the entry URI independently
+        # of the client. The suffix preserves trailing newlines in names.
+        directory "$3"
+        root=$(CDPATH= cd -P -- "$path" && printf '%s.' "$PWD") || fail 'invalid project root'
+        if [ "$argc" = 5 ]; then
+            directory "$5"
+            pins=$(CDPATH= cd -P -- "$path" && printf '%s.' "$PWD") || fail 'invalid lock directory'
+            exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "${root%.}" "$bin/.." --entry "${pins%.}"
+        fi
+        exec "$bin/c100-lsp" --stdio "$bin/c100-ir" "${root%.}" "$bin/.." --entry ;;
     '13 '*)
         actions=${actions#13 }
         entries=${actions#* 0 }

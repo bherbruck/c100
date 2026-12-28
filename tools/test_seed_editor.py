@@ -1,8 +1,10 @@
 """Exercise the standalone C100 editor over stdio without a host runtime."""
 import argparse
+import fcntl
 import json
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 
@@ -393,6 +395,194 @@ def project_session(exe, stream, folder, trace):
         assert actions.count('["c100-ir", "--project-navigation"]') == 4
 
 
+def entry_session(exe, stream, folder, level, tools, zero):
+    """Exercise the installed command with launcher-selected grants."""
+    package = folder / "entry tools"
+    binary = package / "bin"
+    binary.mkdir(parents=True)
+    (package / "std").mkdir()
+    shutil.copy2(ROOT / "std/math.c100", package / "std")
+    driver = Path(shutil.copy2(ROOT / "tools/direct.sh", binary / "c100"))
+    driver.chmod(0o700)
+    shutil.copy2(exe, binary / "c100-lsp")
+    shutil.copy2(stream, binary / "c100-ir")
+    plan = command([stream, "--compiler"], (ROOT / "tools/direct.c100").read_bytes())
+    compile_module(binary, "c100-plan", plan, level, tools)
+
+    project = folder / "entry 🌙 $ # %"
+    project.mkdir()
+    pins = folder / "entry locks"
+    pins.mkdir()
+    entry = project / "main.c100"
+    lock = pins / "main.c100.lock"
+    dep = project / "lib.c100"
+    leaf = project / "leaf.c100"
+    original = "module app; import lib; import std.math;\ni32 saved(){return lib.answer();}\n" \
+               "i32 main(){#check(false);return saved();}"
+    overlay = original.replace("saved", "buffer")
+    entry.write_text(original)
+    dep.write_text("module lib; import leaf; pub i32 answer(){return leaf.get();}")
+    value = "module leaf; pub i32 get(){return 42;}"
+    leaf.write_text(value)
+    # Use the normal lock writer with the same two directory grants.
+    pin = command(["/bin/sh", "-c", 'exec "$1" --lock-project < "$2/main.c100" 3< "$2" 4< "$3"',
+                   "lock", stream, project, package])
+    lock.write_bytes(pin)
+    flags = ["lsp", "--project", project]
+    locked = ["--locked", pins]
+    for bad in [["lsp", "--project"], ["lsp", "--locked", pins], flags+locked+locked,
+                flags+["--entry"], flags+["--locked", lock], flags+["--locked", ""]]:
+        command([driver, *bad], status=2)
+    for item in (project, pins, lock, entry):
+        moved = item.with_name("unsafe")
+        item.rename(moved)
+        item.symlink_to(moved)
+        command([driver, *flags, *locked], status=2)
+        item.unlink()
+        moved.rename(item)
+    for broken in (b"\xff", b"\xef\xbb\xbfmodule app;", b"module\x00", b"\rX"):
+        entry.write_bytes(broken)
+        command([driver, *flags, *locked], status=2)
+    entry.write_text("broken but editable")
+    doc = {"uri": entry.as_uri()}
+
+    def query(kind, **args):
+        return c.request("textDocument/"+kind, textDocument=doc, **args)
+
+    def denied(kind, code=-32801, **extra):
+        c.send(dict(id="denied", method="textDocument/"+kind,
+                    params=dict(textDocument=dict(doc, **extra))))
+        msg = c.receive()
+        assert msg["id"] == "denied" and msg["error"]["code"] == code and "result" not in msg, msg
+
+    def pull():
+        response = query("diagnostic")
+        assert response["kind"] == "full"
+        return response["items"]
+
+    def edit(rev, source):
+        c.change(doc["uri"], rev, source)
+        errors = c.diagnostics(doc["uri"], rev)
+        assert errors == pull()
+        return errors
+
+    def interrupt(target):
+        # Hold the final import behind a write lease while replacing a
+        # captured input. A nonblocking reader may instead see EAGAIN.
+        saved = target.read_bytes()
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGIO})
+        try:
+            with leaf.open("r+b") as gate:
+                fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_WRLCK)
+                c.send(dict(id=99, method="textDocument/documentSymbol", params=dict(textDocument=doc)))
+                assert signal.sigtimedwait({signal.SIGIO}, 10) is not None
+                target.write_bytes(saved+b" ")
+                fcntl.fcntl(gate, fcntl.F_SETLEASE, fcntl.F_UNLCK)
+                reply = c.receive()
+                assert reply["id"] == 99 and reply["error"]["code"] == -32801, reply
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+            target.write_bytes(saved)
+        assert not pull()
+
+    def exercise(compiler, options):
+        nonlocal c
+        with subprocess.Popen([compiler, *flags, *options], env={"PATH": ""}, cwd=folder,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                c = Client(proc)
+                caps = c.request("initialize", rootUri=folder.as_uri())["capabilities"]
+                assert caps["diagnosticProvider"]["interFileDependencies"]
+                c.open(doc["uri"], overlay)
+                assert not pull()
+                assert [x["name"] for x in query("documentSymbol")] == ["buffer", "main"]
+                assert query("definition", position=span(overlay, "buffer", 1)["start"])
+                denied("documentSymbol", version=0)
+                denied("diagnostic", version=2)
+                for other in (dep.as_uri(), doc["uri"].replace("main", "%6dain")):
+                    c.notify("textDocument/didOpen", textDocument=dict(uri=other, version=2, text=overlay))
+                    assert c.receive()["method"] == "window/logMessage"
+                    denied("diagnostic", -32602, uri=other)
+                for rev, broken in enumerate((overlay.replace("main()", "other()"),
+                                              overlay.replace("main()", "main(i32 x)"),
+                                              overlay.replace("#check(false)", "#prove(false)")), 2):
+                    assert edit(rev, broken) and query("documentSymbol") == []
+                assert not edit(5, overlay)
+                if options:
+                    assert edit(6, overlay.replace("import std.math;", ""))[0]["code"] == "E0304"
+                    assert not edit(7, overlay)
+                    for target in (lock, leaf):
+                        content = target.read_bytes()
+                        target.write_bytes(content+b" ")
+                        assert query("documentSymbol") == []
+                        assert pull()[0]["code"] == "E0304"
+                        assert not query("definition", position=span(overlay, "buffer", 1)["start"])
+                        target.write_bytes(content)
+                        assert not pull()
+                    for target in (entry, lock, dep):
+                        interrupt(target)
+                    lock.unlink()
+                    denied("diagnostic")
+                    denied("documentSymbol")
+                    newer = overlay.replace("buffer", "after")
+                    c.change(doc["uri"], 8, newer)
+                    issue, = c.diagnostics(doc["uri"], 8)
+                    assert issue["message"] == "Project inputs unavailable or changed" and c.stats is None
+                    lock.write_bytes(pin)
+                    assert not pull()
+                    c.notify("textDocument/didChange", textDocument=dict(doc, version=9),
+                             contentChanges=[dict(range=span(newer, "after", i), text="fresh")
+                                             for i in (1, 0)])
+                    assert not c.diagnostics(doc["uri"], 9)
+                    assert [x["name"] for x in query("documentSymbol")] == ["fresh", "main"]
+                    entry.rename(project / "saved")
+                    entry.symlink_to(project / "saved")
+                    denied("documentSymbol")
+                    entry.unlink()
+                    (project / "saved").rename(entry)
+                    assert not pull()
+                    if compiler == driver:
+                        # A replacement directory cannot acquire the original grant.
+                        for selected in (pins, project):
+                            moved = folder / "renamed"
+                            selected.rename(moved)
+                            shutil.copytree(moved, selected)
+                            denied("diagnostic")
+                            denied("documentSymbol")
+                            shutil.rmtree(selected)
+                            moved.rename(selected)
+                            assert not pull()
+                else:
+                    leaf.write_text(value.replace("42", "missing"))
+                    assert pull()[0]["code"] == "E0301" and query("documentSymbol") == []
+                    leaf.write_text(value)
+                    assert not pull()
+                    saved = project / "saved.c100"
+                    entry.write_text("module saved; pub i32 old(){return 0;}")
+                    saved.hardlink_to(entry)
+                    alias = "module app; import saved; i32 main(){return saved.old();}"
+                    assert edit(6, alias)[0]["code"] == "E0303"
+                    saved.unlink()
+                    saved.symlink_to(entry)
+                    assert edit(7, alias) and query("documentSymbol") == []
+                    saved.unlink()
+                    entry.write_text("broken but editable")
+                c.notify("textDocument/didClose", textDocument=doc)
+                assert not c.diagnostics(doc["uri"], None)
+                denied("diagnostic", -32602)
+                c.request("shutdown")
+                c.notify("exit")
+                assert proc.wait(timeout=10) == 0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+    c = None
+    for compiler in [driver] + ([zero.resolve()] if zero else []):
+        exercise(compiler, locked)
+        exercise(compiler, [])
+        assert entry.read_text() == "broken but editable" and lock.read_bytes() == pin
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--stream", type=Path, required=True)
@@ -421,6 +611,7 @@ def main():
             sub = folder / str(level)
             sub.mkdir()
             project_session(exe, stream, sub, args.trace)
+            entry_session(exe, stream, sub, level, tools, args.zero)
             if args.large and level == 2:
                 compiler_edit(launch, folder)
             if args.trace:

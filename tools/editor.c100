@@ -3,6 +3,7 @@ module editor;
 // Compile this tool with --compiler. --stdio pins a checker selected by
 // the launcher. Only explicit project modes can open dependencies.
 // LSP always reads entry text from the client, never from the URI.
+i32 io_async(i32 a,i32 b) { return 0; }
 i32 io_mode() { return 0; }
 i32 io_lock(i32 action, i32 a, i32 b) { return 0; }
 i32 io_get(i32 bank, i32 index) { return 0; }
@@ -490,6 +491,7 @@ void failure(i32 id, i32 code) {
         if (io_mode()==70) { /* Invalid tool or arguments */ lit(8377138748529162057); lit(8269316550169409519); lit(509790819941095); }
         else { /* Invalid document, position or parameters */ lit(7224217243922315081); lit(2331126787473240559); lit(2368259326385911792); lit(7339609096549054831); lit(243053300); }
     }
+    if (code==32801) { /* Project inputs unavailable or changed */ lit(7584575374837414224); lit(7052026818624059502); lit(2363179337053270262); lit(7336287989169404271); lit(100); }
     if (code==32603) { /* Compiler unavailable */ lit(2370467245875492803); lit(7116728984281839477); lit(13036); }
     /* "}} */ lit(2064034);
 }
@@ -497,6 +499,61 @@ void failure(i32 id, i32 code) {
 void invalid(i32 id) {
     if (id>0) { failure(id,32602); }
     else { /* {"jsonrpc":"2.0","method":"window/logMessage","params":{"type":1,"message":"Invalid document update"}} */ lit(7197257391450788219); lit(2474879190542359842); lit(2482762294159553261); lit(8059402360182256887); lit(2507272505383282407); lit(2515180192704237868); lit(4198928836328996282); lit(7477048085448267313); lit(7837349070305661285); lit(7339696545816130153); lit(7343549269223684718); lit(2064034); }
+}
+
+// An entry server has one canonical, byte-for-byte URI. This never
+// grants access to a client path, even if it decodes to the same bytes.
+// Entry URI storage is shared with REPORT, used only by the MCP server.
+const i32 ENTRY_URI=33000000;
+const i32 ENTRY_SIZE=13;
+bool entryMode() { return get(ENTRY_SIZE)>0; }
+void stale(i32 id) {
+    if (entryMode()) { failure(id,32801); } else { invalid(id); }
+}
+
+i32 hexDigit(i32 n) {
+    if (n<10) { return n+48; }
+    return n+55;
+}
+
+bool entryStart() {
+    // io_async supplies the launcher path only, including its final NUL.
+    i32 n=io_async(-2,-2)-1;
+    if (n<1 || n>4095 || io_async(-2,0)!=47) { return false; }
+    set(OUT,0);
+    /* file:// */ lit(208338876576998);
+    i32 i=0;
+    while (i<n) {
+        i32 c=io_async(-2,i);
+        if (digit(c) || (lower(c)>=97 && lower(c)<=122) || c==45 || c==46 ||
+            c==47 || c==95 || c==126) { emit(c); }
+        else { emit(37); emit(hexDigit(c/16)); emit(hexDigit(c%16)); }
+        i=i+1;
+    }
+    if (n>1) { emit(47); }
+    /* main.c100 */ lit(3486005030058356973);
+    if (get(OUT)>4096) { return false; }
+    set(ENTRY_SIZE,get(OUT));
+    copy(ENTRY_URI,OUTPUT,get(OUT));
+    set(OUT,0);
+    // A saved source can contain syntax errors. The entry grant still
+    // requires a regular, bounded UTF-8 file with valid line endings.
+    i32 size=io_lock(28,3,0);
+    if (size<0 || (size>=3 && byte(SOURCE)==239 && byte(SOURCE+1)==187 && byte(SOURCE+2)==191)) { return false; }
+    set(CURSOR,SOURCE);
+    set(END,SOURCE+size);
+    set(FREE,POOL);
+    while (cur()>=0) {
+        if (cur()==0) { return false; }
+        if (cur()>=128) {
+            if (!multibyte()) { return false; }
+        } else {
+            bool cr=cur()==13;
+            advance();
+            if (cr && cur()!=10) { return false; }
+        }
+    }
+    return true;
 }
 
 bool hex(i32 c) { return digit(c) || (lower(c)>=97 && lower(c)<=102); }
@@ -507,6 +564,7 @@ bool fileUri(i32 uri) {
     if (!string(uri)) { return false; }
     i32 size=io_get(SIZE,uri);
     i32 base=io_get(BASE,uri);
+    if (entryMode()) { return size==get(ENTRY_SIZE) && equal(base,ENTRY_URI,size); }
     if (size<=8 || size>4096 || packed(base,base+8)!=26666986687378662 || byte(base+size-1)==47) { return false; }
     i32 i=8;
     while (i<size) {
@@ -668,9 +726,17 @@ Snapshot changes(i32 base, i32 size, i32 edits, i32 available) {
 // a broken checker invocation into an empty diagnostic list.
 struct Diagnostic { i32 code; i32 low; i32 high; };
 
+i32 checker(i32 action,i32 base,i32 size) {
+    // Never serve a result for a directory replaced under the same name.
+    if (entryMode() && io_lock(28,2,0)!=0) { return 2; }
+    i32 status=io_lock(action,base,size);
+    if (entryMode() && io_lock(28,2,0)!=0) { return 2; }
+    return status;
+}
+
 Diagnostic check(i32 base, i32 size) {
     set(NAV_SLOT,0);
-    return diagnostic(io_lock(22,base,size),size);
+    return diagnostic(checker(22,base,size),size);
 }
 Diagnostic diagnostic(i32 rc, i32 size) {
     if (rc==0) { return Diagnostic{code:0,low:0,high:0}; }
@@ -710,6 +776,7 @@ void display(i32 code, i32 base, i32 size, i32 first, i32 last) {
     if (code==0) { return; }
     /* {"range":{"start": */ lit(4198928524100014459); lit(4198994869305004411); writePoint(base,size,first); /* ,"end": */ lit(256282004640044); writePoint(base,size,last);
     /* },"severity":1,"source":"c100", */ lit(7630671953172928125); lit(8063283241538862324); lit(3586705689033636213); lit(92837936);
+    if (code<0 && entryMode()) { /* "message":"Project inputs unavailable or changed"} */ lit(2507272505383286434); lit(8414860828654965050); lit(8449262693669123232); lit(7837819601285918958); lit(7981402296936026213); lit(33627386599); return; }
     if (code<0) { /* "message":"Compiler unavailable"} */ lit(2507272505383286434); lit(7339081265467937082); lit(7841760592437006450); lit(4304307695969); return; }
     bool dependency=code>=5000;
     if (dependency) { code=code-5000; }
@@ -720,8 +787,14 @@ void display(i32 code, i32 base, i32 size, i32 first, i32 last) {
     emit(48+code%10);
     /* ","message":" */ lit(7477048085448267298); lit(72257893);
     if (dependency) { /* Imported module:  */ lit(2362586223819372233); lit(18272984778749933); }
-    if (code==301) { /* Unknown name */ lit(7944837646635431765); lit(1668833); }
-    else { if (code==400) { /* Type mismatch */ lit(7919482543676341460); lit(219740769); } else { /* Source rejected by C100 */ lit(7342137527158798291); lit(8774282174843646698); lit(12986376608); } }
+    if (code==304) { /* Project lock mismatch */ lit(7800748156951198032); lit(7051457579051577839); lit(1716724); }
+    else {
+        if (code==301) { /* Unknown name */ lit(7944837646635431765); lit(1668833); }
+        else {
+            if (code==400) { /* Type mismatch */ lit(7919482543676341460); lit(219740769); }
+            else { /* Source rejected by C100 */ lit(7342137527158798291); lit(8774282174843646698); lit(12986376608); }
+        }
+    }
     /* "} */ lit(16034);
 }
 
@@ -736,9 +809,11 @@ void publish(i32 uri,i32 slot,i32 base,i32 id,bool reused) {
         original(uri);
         if (meta(slot,NAME)>0) {
             /* ,"version": */ lit(7989288566070808876); lit(7458); number(meta(slot,REV));
-            /* ,"c100":{"diagnostic_reused": */ lit(8895886359801680172); lit(8423912143631053346); lit(7263127171879137769); lit(7458);
-            if (reused) { /* true */ lit(213743988); } else { /* false */ lit(27354935526); }
-            emit(125);
+            if (!entryMode() || code==0) {
+                /* ,"c100":{"diagnostic_reused": */ lit(8895886359801680172); lit(8423912143631053346); lit(7263127171879137769); lit(7458);
+                if (reused) { /* true */ lit(213743988); } else { /* false */ lit(27354935526); }
+                emit(125);
+            }
         }
         /* ,"diagnostics":[ */ lit(8349598109620834604); lit(402224466949364);
     }
@@ -778,11 +853,12 @@ void document(i32 params, i32 kind, i32 id) {
     i32 version=field(doc,VERSION);
     i32 rev=integer(version);
     if (kind==PULL) {
-        if (version!=0 && rev!=meta(slot,REV)) { invalid(id); return; }
+        if (version!=0 && rev!=meta(slot,REV)) { stale(id); return; }
         // Only standalone documents can reuse a result from text alone.
         // A pull must observe changed imports even with the same version.
         if (io_mode()==80) {
             auto fresh=check(base,old);
+            if (entryMode() && fresh.code<0) { stale(id); return; }
             update(slot,ERROR,fresh.code);
             update(slot,LOW,fresh.low);
             update(slot,HIGH,fresh.high);
@@ -881,7 +957,7 @@ i32 navigation(i32 slot,i32 base,i32 size) {
         return get(NAV_LIMIT);
     }
     set(NAV_SLOT,0);
-    i32 rc=io_lock(27,base,size);
+    i32 rc=checker(27,base,size);
     if (rc==1 && diagnostic(rc,size).code>0) { return 0; }
     if (rc!=0 || io_read(0)!=78 || io_read(1)!=65 || io_read(2)!=86 || io_read(3)!=1) { return -1; }
     i32 end=4;
@@ -1014,7 +1090,7 @@ void navigate(i32 id,i32 kind,i32 params) {
     i32 slot=lookup(uri,false);
     if (slot<0) { invalid(id); return; }
     i32 version=field(doc,VERSION);
-    if (version!=0 && integer(version)!=meta(slot,REV)) { invalid(id); return; }
+    if (version!=0 && integer(version)!=meta(slot,REV)) { stale(id); return; }
     i32 base=baseOf(slot);
     i32 size=meta(slot,BYTES);
     i32 pos=0;
@@ -1032,6 +1108,7 @@ void navigate(i32 id,i32 kind,i32 params) {
         include=ch==116;
     }
     i32 end=navigation(slot,base,size);
+    if (end<0 && entryMode()) { stale(id); return; }
     if (end<0) { failure(id,32603); return; }
     set(NAV_POINTS,1);
     begin(id);
@@ -1471,6 +1548,7 @@ i32 mcp() {
 i32 main() {
     if (io_mode()==70) { return mcp(); }
     if (io_mode()!=57 && io_mode()!=80) { return 2; }
+    if (io_mode()==80 && io_lock(28,0,0)>0 && !entryStart()) { return 2; }
     while (true) {
         i32 size=frame();
         if (size==-1) { return 0; }

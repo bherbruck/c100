@@ -1896,9 +1896,27 @@ i32 main() {
     if (command == MCP || command == LSP) {
         i32 count=1;
         if (io_read(end+1)>0) {
-            end=limit(end+1);
+            i32 first=end+1;
+            end=limit(first);
             if (end<0) { return 2; }
             count=2;
+            if (command==LSP) {
+                i32 key=keyword(first,end);
+                if (key==PIN) { return 2; }
+                if (key==PROJECT) {
+                    end=limit(end+1);
+                    if (end<0) { return 2; }
+                    count=3;
+                    if (io_read(end+1)>0) {
+                        first=end+1;
+                        end=limit(first);
+                        if (end<0 || keyword(first,end)!=PIN) { return 2; }
+                        end=limit(end+1);
+                        if (end<0) { return 2; }
+                        count=5;
+                    }
+                }
+            }
         }
         if (io_read(end+1)!=0 || io_read(end+2)!= -1) { return 2; }
         send(count); send(0); send(0); send(0);
