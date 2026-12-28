@@ -87,6 +87,7 @@ test: all
 	python3 tools/test_live.py $(TEST_CC)
 	python3 tools/test_watch.py $(TEST_CC)
 	python3 tools/test_session.py $(TEST_CC)
+	python3 tools/test_auto_session.py $(TEST_CC)
 	python3 tools/test_bench.py $(TEST_CC)
 	python3 tools/test_semantic_cache.py $(TEST_CC)
 	python3 tools/test_patch.py $(TEST_CC)
@@ -190,6 +191,8 @@ bootstrap: all
 	python3 tools/test_seed_borrowed.py
 	python3 tools/test_seed_lock.py
 	python3 tools/test_seed_ownership.py
+	python3 tools/test_seed_async.py
+	python3 tools/test_task_fifo.py
 	python3 tools/test_seed_callbacks.py
 	python3 tools/test_seed_widths.py
 	python3 tools/test_seed_wide.py

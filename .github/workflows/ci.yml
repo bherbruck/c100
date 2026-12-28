@@ -25,6 +25,8 @@ jobs:
           lib=$(ldconfig -p | awk '/libLLVM(-18[.]so|[.]so[.]18)/ && /x86-64/ && !found {print $NF; found=1}')
           test -n "$lib"
           python3 tools/test_llvm.py build/c100 "$lib"
+          python3 tools/test_auto_session.py build/c100 "$lib"
+          python3 bench/auto_session.py --samples 2 --warmup 0 --llvm-lib "$lib"
           python3 tools/test_extend.py build/c100 "$lib"
           python3 tools/test_bench.py build/c100 "$lib"
           python3 bench/llvm_edits.py --rounds 1 --samples 3 --warmup 1 --llvm-lib "$lib"
@@ -64,6 +66,14 @@ jobs:
           build/c100 bootstrap
           cmp build/stage2 build/stage3
           build/stage3 check compiler/build.c100 --json
+          build/stage3 build examples/async.c100 --async answer --opt 2 -o build/answer
+          result=0
+          build/answer || result=$?
+          test "$result" = 42
+          build/stage3 build examples/packets.c100 --async example --input-hex 034331300100 -o build/packets
+          result=0
+          build/packets || result=$?
+          test "$result" = 4
           for item in ownership regions; do
             build/stage3 build "examples/$item.c100" --opt 2 -o "build/$item"
             "build/$item"

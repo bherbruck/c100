@@ -1,6 +1,7 @@
 - Makefile
 - README.md
 - bench/README.md
+- bench/auto_session.py
 - bench/bootstrap.md
 - bench/cache-results.md
 - bench/cache.py
@@ -144,6 +145,7 @@
 - docs/0.26.md
 - docs/0.27.md
 - docs/0.28.md
+- docs/0.29.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -191,6 +193,7 @@
 - docs/rounding.md
 - docs/scan-certificate.md
 - docs/seed-assert.md
+- docs/seed-async.md
 - docs/seed-borrowed.md
 - docs/seed-callable-fields.md
 - docs/seed-compress.md
@@ -348,6 +351,7 @@
 - tools/test_async.py
 - tools/test_async_metadata.py
 - tools/test_async_sema.py
+- tools/test_auto_session.py
 - tools/test_base64.py
 - tools/test_bench.py
 - tools/test_bisect_certificate.py
@@ -420,6 +424,7 @@
 - tools/test_schedule.py
 - tools/test_seed_arrays.py
 - tools/test_seed_assert.py
+- tools/test_seed_async.py
 - tools/test_seed_base64.py
 - tools/test_seed_binary.py
 - tools/test_seed_borrowed.py
@@ -468,6 +473,7 @@
 - tools/test_stream.py
 - tools/test_syntax.py
 - tools/test_target.py
+- tools/test_task_fifo.py
 - tools/test_transform.py
 - tools/test_url.py
 - tools/test_utf8.py

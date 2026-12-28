@@ -38,7 +38,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 
 [seed.c100](seed.c100) is the complete self-hosted compiler source. The profile covers every feature used by that source.
 
-- Dotted module names, offline project and standard library imports. Executables require a root `i32 main()`. Libraries can be checked separately. A module can export functions, scalar constants, enums, structs and type aliases with `pub`. Only the root entry starts the program.
+- Dotted module names, offline project and standard library imports. Executables use a root `i32 main()` or an explicitly selected [async entry](../docs/seed-async.md). Libraries can be checked separately. A module can export functions, scalar constants, enums, structs and type aliases with `pub`. Only the root entry starts the program.
 - The scalar types `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize` and `bool` for constants, locals, parameters and return values. Top-level constants accept decimal or boolean literals and enum members. Only signed literals may have a leading minus.
 - Nominal enums, named scalar aliases, qualified members and equality tests.
 - Nominal structs with up to 64 fields, including nested structs and inline arrays, ordered construction and mutable field access.
@@ -48,6 +48,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - [Explicit generic functions](#explicit-generic-functions) with checked concrete instances.
 - Named parameters, forward calls, mutual recursion and `void` functions.
 - Named thin function aliases with scalar, struct, array or slice parameters and a non-borrowed or `void` result. Named functions can accept and return callbacks. Locals, [record fields and array elements](../docs/seed-callable-fields.md) can store, copy and reassign them.
+- [Cooperative tasks](../docs/seed-async.md) with direct async calls, scoped spawning, checked suspension, typed results, cancellation, timers and byte input.
 - [Owned and borrowed i32 values](../docs/seed-ownership.md), including moves, mutable access, shared captures and scoped arena storage.
 - [Borrowed synchronous callbacks](../docs/seed-borrowed.md) with first-order data signatures. Forward a `fn_ref` parameter directly or pass a local function slot or closure with `borrow_fn`.
 - Initialized locals with explicit types or `auto`, optional local `const`, assignment, lexical blocks, `if`/`else`, `while`, `break`, `continue`, `return`, void calls and `#check`. The initializer is checked before the name enters scope. Each block rejects statements after an unconditional jump.
@@ -436,8 +437,8 @@ no network lookup. Stages 1–3 resolve `std.*` against the installed library
 beside the compiler's binary directory. A project cannot substitute its
 own standard library. The installed `std.base64`, `std.compress`, `std.core`, `std.csv`,
 `std.http`, `std.io`, `std.json`, `std.math`, `std.mem`, `std.position`, `std.search`,
-`std.slice`, `std.text`, `std.url`, `std.utf8` and `std.ws` sources fit the seed
-profile. Only `std.stream` still requires stage 0.
+`std.slice`, `std.stream`, `std.text`, `std.url`, `std.utf8` and `std.ws` sources fit the
+seed profile.
 
     build/stage3 check std/math.c100 --json
     build/stage3 build examples/seed_library.c100 -o build/scanline

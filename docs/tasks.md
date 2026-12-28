@@ -1,7 +1,7 @@
 # Cooperative tasks
 
-Stage zero 0.28 runs a single-threaded executor on Linux x86-64. The
-interpreter and LLVM backend use the same [scheduler](../runtime/task.c).
+Stage zero 0.29 runs a single-threaded executor on Linux x86-64. The
+interpreter, LLVM backend and [self-hosted C99 backend](seed-async.md) use the same [scheduler](../runtime/task.c).
 Every run owns its queue and virtual clock. The default byte source is a script. Ordinary
 synchronous programs still use `i32 main()` and do not link the task object.
 
