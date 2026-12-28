@@ -754,6 +754,28 @@ isize claimExport(usize table,usize slot,usize used,usize base,usize count,
     return offset;
 }
 
+// The validated frame is private to this invocation. Keep all checked
+// arithmetic before the first resource acquisition. A failed invocation
+// must discard staged changes and preserve its original trap status.
+type RunExport = fn(usize frame,isize handle)->isize;
+type PublishExport = fn(usize frame,isize handle)->void;
+isize stageExport(usize frame,usize used,MapRegion reserve,PageOp release,
+                  RunExport invoke,PublishExport publish) {
+    if (frame==0 || used>1048576) { return -3; }
+    usize bytes=used*8;
+    if (bytes==0) { bytes=8; }
+    isize handle=reserve(bytes);
+    if (handle<0) { return -2; }
+    if (handle==0) {
+        isize ignored=release(handle,bytes);
+        return -2;
+    }
+    isize status=invoke(frame,handle);
+    if (status==0) { publish(frame,handle); }
+    isize done=release(handle,bytes);
+    return status;
+}
+
 // Rebuild literal blocks in compiler/seed.c100 from the adjacent //| lines.
 // The dictionary is frozen. Pairs can use only earlier codes, and expand
 // in little-endian order. Never interpret user-supplied IR as instructions.
@@ -865,13 +887,13 @@ void emit(i32 size) {
 }
 
 // --modules and --check-modules take seed.c100, NUL, then this tool's
-// checked --compiler output. Only the thirty-seven leading scalar policy functions
+// checked --compiler output. Only the thirty-eight leading scalar policy functions
 // are copied. Keep guards, call depth, contracts and loop stack restoration.
 // User programs also use @f<token>, so rebind definitions to private names
 // @queue0..4, @pages5..6, @views7, @tasks8..11, @reads12..13, @files14,
 // @socks15, @cells16, @reaps17, @gates18, @stops19, @works20..21, @doors22
 // @slots23..25, @waits26..27, @buddy28..30, @steps31..32, @joins33..35,
-// and @range36 for library exports.
+// @range36 and @stage37 for library exports.
 // No inter-function references.
 bool policyMode() { return io_mode()==10 || io_mode()==11 || io_mode()==66; }
 bool comparing() {
@@ -933,6 +955,7 @@ i32 policyMarker(i32 p) {
     if (bytesAt(p+4,/* //+join\n */ 751654115060952879)) { return 21; }
     if (bytesAt(p+4,/* //+take\n */ 749122979332042543)) { return 22; }
     if (bytesAt(p+4,/* //+args\n */ 753059303655157551)) { return 23; }
+    if (bytesAt(p+4,/* //+copy\n */ 754758036268724015)) { return 24; }
     return 0;
 }
 
@@ -946,7 +969,7 @@ i32 functionID(i32 p) {
     return 0;
 }
 
-// Only claimExport crosses a C library boundary. Its ten checked
+// claimExport and stageExport cross a C library boundary. Their checked
 // failures must return to the caller. Require the compiler's exact
 // depth, arithmetic and conversion guard shapes, including the two
 // adjacent labels, before adapting the failure terminator. Other
@@ -979,14 +1002,17 @@ i32 policyNumber(i32 p) {
 }
 
 // Require the exact internal scalar signature before inserting the
-// library frame warning. The two pointer arguments are private callbacks.
-i32 exportSignature(i32 name) {
+// library frame warning. All pointer arguments are private callbacks.
+i32 exportSignature(i32 name,bool stage) {
     i32 p=policyDigits(name+1);
     if (p==0 || !bytesAt(p,/* (i32 %de */ 7306005315713198376) || !bytesAt(p+8,/* pth */ 6845552)) { return 0; }
     p=p+11;
     i32 i=0;
-    while (i<11) {
-        if (i<8) {
+    i32 ints=8;
+    i32 limit=11;
+    if (stage) { ints=2; limit=6; }
+    while (i<limit) {
+        if (i<ints) {
             if (!bytesAt(p,/* , i64 %p */ 8080900515009470508)) { return 0; }
             p=p+8;
         } else {
@@ -1006,6 +1032,45 @@ i32 exportSignature(i32 name) {
         !bytesAt(p+8,/* iltins"  */ 2315540076474690665) ||
         !bytesAt(p+16,/* {\n */ 2683)) { return 0; }
     return p+15;
+}
+
+// All stageExport guard edges must precede acquisition. After the
+// checked product, only reserve, release of zero, invocation, publication
+// and final release can appear, in exactly this lexical order.
+bool exportStageCall(i32 p,i32 calls,i32 guards) {
+    if (calls==0) {
+        return guards==1 && bytesAt(p,/* call { i */ 7575189952425386339) &&
+               bytesAt(p+8,/* 64, i1 } */ 9016260781576827958) &&
+               bytesAt(p+16,/*  @llvm.u */ 8443806706758860832) &&
+               bytesAt(p+24,/* mul.with */ 7526756837843826029) &&
+               bytesAt(p+32,/* .overflo */ 8028904877209317166) &&
+               bytesAt(p+40,/* w.i64( */ 44204716273271);
+    }
+    if (guards!=2 || calls>5) { return false; }
+    if (calls==4) {
+        if (!bytesAt(p,/* call voi */ 7597420978027389283) ||
+            !bytesAt(p+8,/* d %x */ 2015699044)) { return false; }
+        p=p+12;
+    } else {
+        if (!bytesAt(p,/* call i64 */ 3762310126693540195) ||
+            !bytesAt(p+8,/*  %x */ 7873824)) { return false; }
+        p=p+11;
+    }
+    p=policyDigits(p);
+    if (p==0 || !bytesAt(p,/* (i32 %ne */ 7308820065480304936) ||
+            !bytesAt(p+8,/* xt */ 29816)) { return false; }
+    p=p+10;
+    // Only reserve takes a single i64. The remaining callbacks
+    // take two, in addition to their private depth argument.
+    i32 args=2;
+    if (calls==1) { args=1; }
+    while (args>0) {
+        if (!bytesAt(p,/* , i64 %x */ 8657361267312893996)) { return false; }
+        p=policyDigits(p+8);
+        if (p==0) { return false; }
+        args=args-1;
+    }
+    return bytesAt(p,/* )\n */ 2601);
 }
 
 i32 exportGuard(i32 branch,i32 label,i32 call,i32 index) {
@@ -1064,6 +1129,7 @@ i32 policyBytes(i32 p,i32 policy) {
     if (policy==21) { first=33; limit=35; prefix=495773642602; }
     if (policy==22) { first=35; limit=36; prefix=495773642602; }
     if (policy==23) { first=36; limit=37; prefix=435526984050; }
+    if (policy==24) { first=37; limit=38; prefix=435526136947; }
     i32 total=io_read(-2);
     if (io_mode()==66) {
         p=io_get(1,2);
@@ -1087,18 +1153,20 @@ i32 policyBytes(i32 p,i32 policy) {
     while (index<limit) {
         if (index<=first) { n=0; }
         i32 f=functionID(p);
-        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36)) { return -1; }
+        if (f==0 || (f-p==21)!=(index==0 || index==3 || index==5 || index==7 || (index>=13 && index<=16) || (index>=22 && index<=32) || index==36 || index==37)) { return -1; }
         i32 guards=0;
         i32 branch=0;
         i32 label=0;
         i32 extension=0;
-        if (index==36) {
-            extension=exportSignature(f);
+        bool library=index==36 || index==37;
+        i32 calls=0;
+        if (library) {
+            extension=exportSignature(f,index==37);
             if (extension==0) { return -1; }
         }
         while (true) {
             bool end=io_read(p)==125 && io_read(p+1)==10;
-            if (index==36 && bytesAt(p,/* call voi */ 7597420978027389283) && bytesAt(p+8,/* d @guard */ 7237954708009132132)) {
+            if (library && bytesAt(p,/* call voi */ 7597420978027389283) && bytesAt(p+8,/* d @guard */ 7237954708009132132)) {
                 i32 after=exportGuard(branch,label,p,guards);
                 if (after==0 || n>262016) { return -1; }
                 // Replace the original call and unreachable with an
@@ -1162,7 +1230,11 @@ i32 policyBytes(i32 p,i32 policy) {
                 if (byte!=10 && (byte<32 || byte>126)) { return -1; }
                 // Forbid links to user functions or packer data. Only the
                 // internal guard and LLVM intrinsics are shared.
-                if (byte==64 && p+1!=f && (index==36 || !bytesAt(p,/* @guard( */ 11369441492559680)) &&
+                if (index==37 && byte==99 && bytesAt(p,/* call  */ 139257995619)) {
+                    if (!exportStageCall(p,calls,guards)) { return -1; }
+                    calls=calls+1;
+                }
+                if (byte==64 && p+1!=f && (library || !bytesAt(p,/* @guard( */ 11369441492559680)) &&
                     !bytesAt(p,/* @llvm. */ 51047673130048)) { return -1; }
                 i32 stored=io_set(0,n,byte);
                 n=n+1;
@@ -1172,6 +1244,7 @@ i32 policyBytes(i32 p,i32 policy) {
             if (end) { break; }
         }
         if (index==36 && guards!=10) { return -1; }
+        if (index==37 && (guards!=2 || calls!=6)) { return -1; }
         index=index+1;
     }
     while (p<total) {
@@ -1196,7 +1269,7 @@ void renderPolicy(i32 n) {
 i32 main() {
     if (io_mode()!=8 && io_mode()!=1 && !policyMode()) { return 2; }
     i32 policy=0;
-    bool[23] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
+    bool[24] found=[false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false,false];
     i32 markers=0;
     i32 p=0;
     i32 blocks=0;
@@ -1263,7 +1336,7 @@ i32 main() {
         }
     }
     if (io_mode()==66 && p!=limit) { return 2; }
-    if (blocks==0 || policy!=0 || (policyMode() && markers!=23)) { return 2; }
+    if (blocks==0 || policy!=0 || (policyMode() && markers!=24)) { return 2; }
     if (comparing()) {
         if (io_get(1,1)!=0 || io_get(1,0)!=p) { return 1; }
         return 0;

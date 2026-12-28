@@ -547,6 +547,13 @@ def view_cases():
     # The pair spills in its entirety. The scalar that follows uses r9.
     source = DATA + """
 pub struct Pair { i64 x; i64 y; };
+pub Pair swap(Pair p,slice_mut<i32> v,bool ok,i8 a,u8 b,i16 c,u16 d) {
+    #check(a==-128 && b==255 && c==-32768 && d==65535);
+    v[0]=7;
+    #check(ok);
+    return Pair{x:p.y,y:p.x};
+}
+pub f64 first_real(slice<Sample> rows){return rows[0].real;}
 pub Pair spill(i64 a,i64 b,i64 c,slice<i32> v,Pair p,i32 n,f64 f) {
     #check(a==1 && b==2 && c==3 && v[0]==4 && n==-7 && f==2.5);
     return p;
@@ -582,6 +589,13 @@ static void edge_cases(void) {
     c100_record_Pair pair={-27,19};
     assert(!c100_data_spill(1,2,3,&x,1,pair,-7,2.5,&pair));
     assert(pair.field_x==-27 && pair.field_y==19);
+    /* Two register lanes, then a view. The by-value argument may
+       share its caller storage with the result. */
+    assert(c100_data_swap(pair,&x,1,false,-128,255,-32768,65535,&pair)==3);
+    assert(pair.field_x==-27 && pair.field_y==19 && x==4);
+    assert(!c100_data_swap(pair,&x,1,true,-128,255,-32768,65535,&pair));
+    assert(pair.field_x==19 && pair.field_y==-27 && x==7);
+    x=4;
     /* No read of the first pointer before validation of the last. */
     const int32_t *unreadable=(const int32_t *)(uintptr_t)4096;
     int32_t *invalid=(int32_t *)(uintptr_t)1;
@@ -606,6 +620,8 @@ static void edge_cases(void) {
     assert(c100_data_read_active(rows,2,(bool *)((char *)rows+1))==C100_CALL_ALIAS);
     uint64_t payload=UINT64_C(0xfff8000000000042);
     memcpy(&rows[0].field_real,&payload,8);
+    double real=0;
+    assert(!c100_data_first_real(rows,2,&real) && wide(real)==payload);
     unsigned char expected[sizeof rows];
     memcpy(expected,rows,sizeof expected);
     expected[0]=1;
@@ -682,36 +698,79 @@ def export_guard_faults(work, stream):
     # at the original branch, preserving the ordinary condition. Even
     # failures in the final view must unwind to the C caller with the
     # exact trap number and without publishing either output.
-    source = b"module guards;pub i32 touch(slice_mut<i32> x){x[0]=12;return 42;}"
+    source = (b"module guards;pub i32 touch(slice_mut<i32> x){if (x.len==0){return 9;}"
+              b"i32 previous=x[0];x[0]=12;#check(previous!=0);return 42;}")
     (work/"c100.h").write_bytes(clean(stream, "--c-api-header", data=source, isolated=True))
     module = clean(stream, "--c-api", data=source, isolated=True)
     faults = []
 
     def inject(match):
         condition, targets, index, trap = match.groups()
-        assert len(faults) == int(index)
+        assert int(index) == (len(faults) if len(faults) < 10 else len(faults)-10)
+        selector = str(len(faults)).encode()
         faults.append(int(trap))
         return (b"%selector"+index+b" = load i32, ptr @forced\n"
-                b"%good"+index+b" = icmp ne i32 %selector"+index+b", "+index+b"\n"
+                b"%good"+index+b" = icmp ne i32 %selector"+index+b", "+selector+b"\n"
                 b"%pass"+index+b" = and i1 "+condition+b", %good"+index+b"\n"
                 b"br i1 %pass"+index+targets)
 
     pattern = (rb"br i1 (%x\d+)(, label %b\d+, label %b\d+\nb\d+:\n"
                rb"%failure(\d+) = call i64 @guard\(i1 false, i32 (\d+),)")
     modified = re.sub(pattern, inject, module) + b"@forced = global i32 0\n"
-    assert faults == [11, 1, 1, 1, 2, 1, 1, 1, 1, 9]
+    assert faults == [11, 1, 1, 1, 2, 1, 1, 1, 1, 9, 11, 1]
+    # Interpose only at the two private syscall callbacks. At release
+    # the caller must see the complete result or its original bytes.
+    pages = b"ptr @map_views, ptr @unmap_views"
+    assert modified.count(pages) == 1
+    modified = modified.replace(pages, b"ptr @reserve_test, ptr @release_test")
+    modified += (b"declare i64 @reserve_test(i32, i64)\n"
+                 b"declare i64 @release_test(i32, i64, i64)\n")
     host, obj, exe = work/"trap.c", work/"trap.o", work/"trap"
     host.write_text("""#include "c100.h"
 #include <assert.h>
 extern int32_t forced;
+static int32_t value=23, out=7, pair[]={23,31};
+static uint64_t storage[2];
+static int mode, acquired, dropped;
+int64_t reserve_test(int32_t depth, uint64_t bytes) {
+    assert(depth==1 && bytes==(mode==4 ? 16 : 8));
+    ++acquired;
+    if(mode==1) return -12;
+    if(mode==2) return 0;
+    return (intptr_t)storage;
+}
+int64_t release_test(int32_t depth, int64_t handle, uint64_t bytes) {
+    assert(depth==1 && bytes==(mode==4 ? 16 : 8));
+    assert(handle==(mode==2 ? 0 : (intptr_t)storage));
+    ++dropped;
+    if(mode==2) assert(value==23 && out==7);
+    if(mode==3) assert(value==0 && out==7);
+    if(mode==4) assert(pair[0]==12 && pair[1]==31 && out==42);
+    if(mode==5) assert(out==9);
+    return -1;
+}
 int main(void) {
-    const int codes[]={11,1,1,1,2,1,1,1,1,9};
-    int32_t value=23, out=7;
-    for(forced=0;forced<10;++forced) {
+    const int codes[]={11,1,1,1,2,1,1,1,1,9,11,1};
+    for(forced=0;forced<12;++forced) {
         assert(c100_guards_touch(&value,1,&out)==codes[forced]);
         assert(value==23 && out==7);
     }
-    assert(!c100_guards_touch(&value,1,&out) && value==12 && out==42);
+    assert(!acquired && !dropped);
+    mode=1;
+    assert(c100_guards_touch(&value,1,&value)==C100_CALL_ALIAS && !acquired);
+    assert(c100_guards_touch(&value,1,&out)==C100_CALL_NO_MEMORY && acquired==1 && !dropped);
+    mode=2;
+    assert(c100_guards_touch(&value,1,&out)==C100_CALL_NO_MEMORY && acquired==2 && dropped==1);
+    assert(value==23 && out==7);
+    mode=3;
+    value=0;
+    assert(c100_guards_touch(&value,1,&out)==3 && acquired==3 && dropped==2);
+    assert(!value && out==7 && storage[0]==12);
+    mode=4;
+    assert(!c100_guards_touch(pair,2,&out) && pair[0]==12 && pair[1]==31 && out==42);
+    assert(acquired==4 && dropped==3);
+    mode=5;
+    assert(!c100_guards_touch(NULL,0,&out) && out==9 && acquired==5 && dropped==4);
     return 0;
 }
 """)
@@ -792,9 +851,10 @@ def installed_exports(work, cli, stream, zero):
     # before linking, even without any optimization passes.
     fields = "".join(f"u64 x{i};" for i in range(64))
     params = ",".join(f"R a{i}" for i in range(19))
-    root.write_text(f"module large;pub struct R{{{fields}}};pub i32 f({params}){{return 42;}}")
-    _, error = run(cli, "build", root, "--c-api", "--opt", "0", "-o", work/"missing", status=2)
-    assert b"stack frame" in error and b"8192" in error and not (work/"missing").exists(), error[:300]
+    for prefix in ("", "slice<u8> bytes,"):
+        root.write_text(f"module large;pub struct R{{{fields}}};pub i32 f({prefix}{params}){{return 42;}}")
+        _, error = run(cli, "build", root, "--c-api", "--opt", "0", "-o", work/"missing", status=2)
+        assert b"stack frame" in error and b"8192" in error and not (work/"missing").exists(), error[:300]
     print("Installed System V record exports, register classes, padding and rollback passed")
 
 

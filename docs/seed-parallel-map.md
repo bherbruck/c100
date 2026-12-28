@@ -335,23 +335,25 @@ The `//+prep` and `//+done` blocks implement the
 [TLS request and completion checks](seed-tls.md#checked-operation-state).
 The `//+join` and `//+take` blocks handle [task joins and result
 consumption](seed-async.md#checked-fifo-scheduler).
-The `//+args` block checks [borrowed ranges in C exports](seed-exports.md#checked-export-ranges).
+The `//+args` and `//+copy` blocks check [borrowed ranges in C exports](seed-exports.md#checked-export-ranges)
+and control staging, publication and cleanup.
 Only programs using the corresponding runtime receive each block.
 The packer renames definitions to avoid collisions with application symbols.
 Ordinary program policies retain byte-identical bodies, including contracts,
 overflow checks and stack restoration.
 
-A C library must return failure to its caller. For `//+args` only, the
-packer adds the 8,192-byte stack warning and adapts the ten guard failure
-blocks to return a status. It requires the scalar signature, the expected
+A C library must return failure to its caller. For `//+args` and `//+copy`
+the packer adds the 8,192-byte stack warning and adapts guard failure
+blocks to return a status. It requires the scalar signatures, the expected
 trap numbers in order, the conditional branches and matching block labels,
-bounded source spans and the exact `unreachable` terminators. Unexpected
-forms fail regeneration. All condition computations and branch targets
+bounded source spans and the exact `unreachable` terminators. For `//+copy`
+it also checks the sequence of callback forms and requires both guards
+before the first callback. Unexpected forms fail regeneration. All condition computations and branch targets
 remain unchanged. This transformation assumes the trusted compiler's
 unoptimized output. It cannot verify arbitrary LLVM.
 
 The ordinary one-input `--check` verifies each template's packed bytes.
-The two-input verification additionally checks all thirty-seven runtime
+The two-input verification additionally checks all thirty-eight runtime
 functions against a fresh compilation. Run the native tests after
 editing those functions or changing scalar code generation. They
 recompile the source, compare the generated bodies directly, and run

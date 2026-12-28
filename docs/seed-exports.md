@@ -100,18 +100,38 @@ a range. A failure returns the first applicable ABI error before mapping
 scratch storage or loading caller data.
 
 The policy uses integer addresses only for validation. Private callbacks
-read and write the table. The LLVM adapter retains the original caller
-pointers for staging and publication, handles mapping and cleanup, and
-keeps the success check before output stores. A library with no borrowed
-views uses the existing direct result check.
+read and write the table. After the last range passes, the wrapper reuses
+the table's stack space for the invocation. It stores the original view
+pointers, counts and checked staging offsets. Each by-value argument and
+the private result also have space in this frame, which remains subject
+to the 8,192-byte stack warning. No caller pointer is reconstructed from
+an address used in a range comparison.
+
+The checked C100 function `stageExport` validates the final charge, then
+requests one private mapping through a syscall callback. Empty views
+still need a valid base. A negative mapping result returns −2 directly.
+A mapping at address zero is released once before returning −2. For a
+positive handle, the policy calls a private function to copy input views
+and run the checked body. Status zero permits a second private function
+to publish the result and mutable views. A trap skips publication. The
+policy releases the mapping once in either case and preserves the call
+status. A host that forbids cleanup remains unsupported.
+
+Both functions use a fixed callback set selected by the compiler. The
+generated callbacks move typed values, preserving bit patterns and
+record padding. The original caller pointers remain private to these
+adapters. The policy sees only opaque handles. Libraries without borrowed
+views use the existing direct result check and omit both policies.
 
 The [packer](seed-parallel-map.md#regenerate-the-checked-functions)
-retains the policy's guards and source spans. The private guard returns
+retains both policies' guards and source spans. The private guard returns
 the trap number with bit 32 set. Only values from 0 through 1,048,576
 are valid staging offsets. On failure the wrapper returns the low 32
 bits, preserving both negative ABI errors and positive trap numbers.
-Tests force each guard failure in a separate test module, check both
-caller outputs and repeat the call successfully at O0 and O2.
+All guards in the staging policy precede acquisition. In a test-only
+module the tests force every guard failure and replace the two syscall
+callbacks with observers. They check the status, requested size, release
+count and caller-visible bytes at release at O0 and O2.
 
 ### Standalone producer
 

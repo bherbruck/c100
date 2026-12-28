@@ -30048,10 +30048,16 @@ void irImportBody(i32 s, i32 ty, i32 count, i32 first) {
     irFinishFrame();
 }
 
-void irApiType(i32 ty) {
+// Extension attributes belong only on ABI parameters. Frame loads and
+// stores use the underlying value type, including narrow integers.
+void irApiCellType(i32 ty) {
     if (ty == F32) { /* float */ irText(31343769190); return; }
     if (ty == F64) { /* double */ irText(3499532056548); return; }
     irType(ty);
+}
+
+void irApiType(i32 ty) {
+    irApiCellType(ty);
     if (ty == BOOL || ty == U8 || ty == U16) { /*  zeroext */ irText(65833460548861216); }
     if (ty == I8 || ty == I16) { /*  signext */ irText(65833460257421728); }
 }
@@ -30112,7 +30118,7 @@ i32 irApiSignature(i32 s, i32 count) {
 // Keep every record buffer in entry, so LLVM's stack-size diagnostic
 // sees the complete frame even without optimization. Only storage is
 // reserved here. Argument decoding follows output range validation.
-void irApiStorage(i32 s, i32 count) {
+void irApiStorage(i32 s, i32 count, bool staged) {
     i32 p = firstType(s);
     while (count > 0) {
         i32 k = namedType(p);
@@ -30123,7 +30129,7 @@ void irApiStorage(i32 s, i32 count) {
                 // Negative marks private storage for register lanes.
                 set(NATIVE_NAMES,p,-laneSlot);
             }
-            set(NATIVE_NAMES,typeEnd(p)+1,irBuffer(k));
+            if (!staged) { set(NATIVE_NAMES,typeEnd(p)+1,irBuffer(k)); }
         }
         p = nextType(p);
         count = count-1;
@@ -30703,11 +30709,190 @@ void irExportPolicy() {
     irBlob(10054627262331188773,3852307258396468125,7017625867001215280,3474861593666587270,2669093482011659145,11352318155976357238,7104745849091416419,11532162917487,0,0,0,0);
 }
 
+void irExportStagePolicy() {
+    //+copy
+    //|define internal i64 @stage37(i32 %depth, i64 %p5440, i64 %p5443, ptr %p5446, ptr %p5449, ptr %p5452, ptr %p5455) "no-builtins" "warn-stack-size"="8192" {
+    //|entry:
+    //|  br label %frame
+    //|body:
+    //|%next = add i32 %depth, 1
+    //|%x3436 = icmp ult i32 %depth, 512
+    //|br i1 %x3436, label %b3437, label %b3438
+    //|b3438:
+    //|%failure0 = call i64 @guard(i1 false, i32 11, i32 28532, i32 29071)
+    //|ret i64 %failure0
+    //|b3437:
+    //|%out = alloca i64
+    //|store i64 %p5440, ptr %v5440
+    //|store i64 %p5443, ptr %v5443
+    //|store ptr %p5446, ptr %v5446
+    //|store ptr %p5449, ptr %v5449
+    //|store ptr %p5452, ptr %v5452
+    //|store ptr %p5455, ptr %v5455
+    //|%x3442 = load i64, ptr %v5440
+    //|%x3443 = or i64 0, 0
+    //|%x3444 = icmp eq i64 %x3442, %x3443
+    //|br i1 %x3444, label %b3446, label %b3445
+    //|b3446:
+    //|br label %b3448
+    //|b3445:
+    //|%x3449 = load i64, ptr %v5443
+    //|%x3450 = or i64 0, 1048576
+    //|%x3451 = icmp ugt i64 %x3449, %x3450
+    //|br label %b3447
+    //|b3447:
+    //|br label %b3448
+    //|b3448:
+    //|%x3452 = phi i1 [ %x3444, %b3446 ], [ %x3451, %b3447 ]
+    //|br i1 %x3452, label %b3439, label %b3440
+    //|b3439:
+    //|%x3453 = or i64 0, -3
+    //|store i64 %x3453, ptr %out
+    //|br label %post
+    //|b3440:
+    //|br label %b3441
+    //|b3441:
+    //|%x3454 = load i64, ptr %v5443
+    //|%x3455 = or i64 0, 8
+    //|%x3457 = call { i64, i1 } @llvm.umul.with.overflow.i64(i64 %x3454,i64 %x3455)
+    //|%x3458 = extractvalue { i64, i1 } %x3457, 1
+    //|%x3459 = xor i1 %x3458, true
+    //|br i1 %x3459, label %b3460, label %b3461
+    //|b3461:
+    //|%failure1 = call i64 @guard(i1 false, i32 1, i32 28732, i32 28738)
+    //|ret i64 %failure1
+    //|b3460:
+    //|%x3456 = extractvalue { i64, i1 } %x3457, 0
+    //|store i64 %x3456, ptr %v5475
+    //|%x3465 = load i64, ptr %v5475
+    //|%x3466 = or i64 0, 0
+    //|%x3467 = icmp eq i64 %x3465, %x3466
+    //|br i1 %x3467, label %b3462, label %b3463
+    //|b3462:
+    //|%x3468 = or i64 0, 8
+    //|store i64 %x3468, ptr %v5475
+    //|br label %b3464
+    //|b3463:
+    //|br label %b3464
+    //|b3464:
+    //|%x3469 = load ptr, ptr %v5446
+    //|%x3470 = load i64, ptr %v5475
+    //|%x3471 = call i64 %x3469(i32 %next, i64 %x3470)
+    //|store i64 %x3471, ptr %v5494
+    //|%x3475 = load i64, ptr %v5494
+    //|%x3476 = or i64 0, 0
+    //|%x3477 = icmp slt i64 %x3475, %x3476
+    //|br i1 %x3477, label %b3472, label %b3473
+    //|b3472:
+    //|%x3478 = or i64 0, -2
+    //|store i64 %x3478, ptr %out
+    //|br label %post
+    //|b3473:
+    //|br label %b3474
+    //|b3474:
+    //|%x3482 = load i64, ptr %v5494
+    //|%x3483 = or i64 0, 0
+    //|%x3484 = icmp eq i64 %x3482, %x3483
+    //|br i1 %x3484, label %b3479, label %b3480
+    //|b3479:
+    //|%x3485 = load ptr, ptr %v5449
+    //|%x3486 = load i64, ptr %v5494
+    //|%x3487 = load i64, ptr %v5475
+    //|%x3488 = call i64 %x3485(i32 %next, i64 %x3486, i64 %x3487)
+    //|store i64 %x3488, ptr %v5521
+    //|%x3489 = or i64 0, -2
+    //|store i64 %x3489, ptr %out
+    //|br label %post
+    //|b3480:
+    //|br label %b3481
+    //|b3481:
+    //|%x3490 = load ptr, ptr %v5452
+    //|%x3491 = load i64, ptr %v5440
+    //|%x3492 = load i64, ptr %v5494
+    //|%x3493 = call i64 %x3490(i32 %next, i64 %x3491, i64 %x3492)
+    //|store i64 %x3493, ptr %v5536
+    //|%x3497 = load i64, ptr %v5536
+    //|%x3498 = or i64 0, 0
+    //|%x3499 = icmp eq i64 %x3497, %x3498
+    //|br i1 %x3499, label %b3494, label %b3495
+    //|b3494:
+    //|%x3500 = load ptr, ptr %v5455
+    //|%x3501 = load i64, ptr %v5440
+    //|%x3502 = load i64, ptr %v5494
+    //|call void %x3500(i32 %next, i64 %x3501, i64 %x3502)
+    //|br label %b3496
+    //|b3495:
+    //|br label %b3496
+    //|b3496:
+    //|%x3504 = load ptr, ptr %v5449
+    //|%x3505 = load i64, ptr %v5494
+    //|%x3506 = load i64, ptr %v5475
+    //|%x3507 = call i64 %x3504(i32 %next, i64 %x3505, i64 %x3506)
+    //|store i64 %x3507, ptr %v5561
+    //|%x3508 = load i64, ptr %v5536
+    //|store i64 %x3508, ptr %out
+    //|br label %post
+    //|post:
+    //|%answer = load i64, ptr %out
+    //|ret i64 %answer
+    //|frame:
+    //|%v5561 = alloca i64
+    //|%v5536 = alloca i64
+    //|%v5521 = alloca i64
+    //|%v5494 = alloca i64
+    //|%v5475 = alloca i64
+    //|%v5455 = alloca ptr
+    //|%v5452 = alloca ptr
+    //|%v5449 = alloca ptr
+    //|%v5446 = alloca ptr
+    //|%v5443 = alloca i64
+    //|%v5440 = alloca i64
+    //|br label %body
+    //|}
+    irBlob(10777262310178552515,9262978881796007777,3762037056901247171,3689631398853161012,8117234976224014502,3762036922964522037,3834028061903696437,8458373006767562793,2459003276385086569,3272927898229457271,3546622352519690977,9628707527254487609);
+    irBlob(7021787576889090425,2711581922926195821,14097221873493659246,3708756038114636912,14097239732684993332,734703795105723504,11184183023916064437,3702692505036534626,3689630490894545716,8461253666968805688,13940162092028932234,7310339890895500900);
+    irBlob(4049512510019191340,3976741361136995381,7811882122315081777,3977580291204549237,11352318418996897185,3850771058185888099,3761690372471796788,3689631398851764439,16143772113570199206,11976817657877921993,14546638024327050614,8549583838986465408);
+    irBlob(9280194841687634997,3852449265833227632,8106701293347812660,3762043519967245365,3761688179871724853,3761690372477477426,9886303005814826455,8657562812842804903,3708907709277680691,3761688182172824628,3761688181912963635,11184184123426249524);
+    irBlob(3702533067277349730,7104745851619521588,3761457909816636467,3761688179881620788,3761690372477477433,3473740083249875507,3472699930895099785,8657337086660393012,8387802247780971571,8695950826875877551,7104745852525425715,3761457909799859251);
+    irBlob(3702690209417213748,3761688084932473908,3617855271325770040,8683198004714827913,3761458614124164147,8683040697036584500,3761458614073898035,8691583386988328756,3761458532486296627,15507076812245776691,8657503125733913442,2343744863804404787);
+    irBlob(8696415739888632368,8391736240289166387,762638241305244938,2356967208404661090,3702793647238111897,3761482216797975604,3762043521337537589,3833745773909652276,4071869929352562997,13850597677319333130,10411513734324714272,15595249926919318636);
+    irBlob(12715472843043272494,9286003969458937190,9469148294265713528,2713477278116051072,9641794726750598008,9690374643361150150,3761482607034930220,3761482218246125365,3708888735258589493,13111233631458178356,7105335737778927774,3761458532452807731);
+    irBlob(11615124511793542966,3569794763129447973,13142842322566809280,13991669689267658801,3210001348917603377,15035329148597318338,17837198382639179439,8657503087129539426,14305066880127546419,3208387163619458676,3833745775443910804,3761482810571326007);
+    irBlob(3834591011957782069,16299994024167089418,735554811519739526,12072239882575247397,3708755900671991942,3761482810711815732,3906367122463143222,3978424716500055306,7105328045492495003,3761457909732881459,3905803367957475894,4071869929352563000);
+    irBlob(4050482310539108362,13045297781847455398,7064603225707682080,11034018791011267635,3761457911074927458,4122539904567976323,3905804181065615842,16298587748795163914,735554811519739526,12664176265334585381,9262978890433049464,3977860964676849262);
+    irBlob(3977860964314818608,735275535566284337,9719389457034213413,2669003149464139430,9702874788140430200,3761482217709252640,8696297414622197559,3761482803396949043,3761482736822007351,3618418220917798711,7064515277676044955,3708755667402044467);
+    irBlob(3467919767195105076,3708907669918199170,753356160068237108,7064623271347036341,11034018791011333171,3702533063032714082,3761482216798172980,3762043521337537080,4049918556023436345,15529027381383104819,12675720042209572901,3708905823854146424);
+    irBlob(3708888793537001524,3977860869478692916,7122223132561283897,3708755667519484979,3852449917275813940,3761482214265140276,3762043521337538104,4049918556023436345,3977863154591261239,4051045260483430965,13129462085521551296,3708931398609830028);
+    irBlob(4049918558710675508,4049918558352746551,2735710502762489400,9702874801042109304,12673140562048725024,8462164989538743160,10767949037047188084,13087795010067456522,7131230331816024352,3708755667385332787,3852449917275486516,3761482214264681780);
+    irBlob(3762043521337536825,3618981171232626484,3763096367873296098,13849476175459001610,10139344633318308015,3761482903248072320,3618981171243069753,3691038765279600808,2669005322734368422,11999526983986066296,8657337086593283446,2343744863888553011);
+    irBlob(4121976150074819120,3979269141431314745,13045301088972142766,7105335754958796958,3761458532520113203,3763096358937572665,14547441763019662753,2669004231795898022,11999526958065333112,3708755899363636598,3852449629512806453,8683195872813791540);
+    irBlob(14874967961103578419,14209191304385578356,2356974913508946808,7064518584800862873,11034018791045018675,3702533071656203106,3833539810836232500,3762043522461611056,3473739278696724788,4121978342667117109,3904679372105517620,3834591011957802722);
+    irBlob(13850592184056161546,10139348992726890671,3833540497286000256,3904679372116014384,3976736966152544424,8657597670882637478,8549669248772879667,8696415739939337525,8391736240372725043,762638241305244938,8607424685087747952,753356160073392816);
+    irBlob(7352883368724770768,3852307906383667570,7017625867001083445,3905523805592029830,2669093482011659145,11352318130106217846,3762042965200363875,9683130202125317177,9886869254336554250,8513222242889604491,7178046802517898293,3833747964343011681);
+    irBlob(777259491170945330,10054630539458344485,3852307259520541597,7017625867001410612,3689631398943328969,2669093482011659145,11352318125844739446,7104745849091416419,11532162917487,0,0,0);
+}
+
+void irExportPages() {
+    //|define internal i64 @map_views(i32 %depth, i64 %size) "warn-stack-size"="8192" {
+    //|  %handle = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}"(i64 9, i64 0, i64 %size, i64 3, i64 34, i64 -1, i64 0)
+    //|  ret i64 %handle
+    //|}
+    //|define internal i64 @unmap_views(i32 %depth, i64 %handle, i64 %size) "warn-stack-size"="8192" {
+    //|  %rc = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},~{rcx},~{r11},~{memory}"(i64 11, i64 %handle, i64 %size)
+    //|  ret i64 %rc
+    //|}
+    irBlob(7894958548661435075,8320230340222218337,14224747450714852534,13940648693077474017,8854408283303521646,3618977892731265637,7257384253736558626,8295751275757617343,2459190136720942507,4405226470821296499,7270912485303542204,3595975202261034857);
+    irBlob(13582498284051162928,13416559450563180643,2485276331024939902,7312405184623747294,3543663528363635615,13791349619170322635,17906705721090276618,8529659783020515462,14087414349664052585,13791349619531740272,8584459201889886661,16225743533136244417);
+    irBlob(4121136853726422394,7165938436185006642,12354253858906605248,8296229525833278821,13564035595032097657,7594449375878150241,13436599149491053031,7889038510423915646,3540073546828589007,16268619668240516401,748568062737278330,2685);
+}
+
 // Only the opaque table handle is converted back to a pointer. Caller
 // addresses pass into the policy as integers and are never reconstructed.
 // Keep the original arguments for staging after every range has passed.
 void irApiClaimRuntime() {
     irExportPolicy();
+    irExportStagePolicy();
+    irExportPages();
     //|define internal i64 @guard(i1 %ok, i32 %code, i32 %start, i32 %end) "warn-stack-size"="8192" {
     //|  %status = zext i32 %code to i64
     //|  %marked = or i64 %status, 4294967296
@@ -30781,15 +30966,40 @@ i32 irApiClaim(i32 rangeIndex, i32 used, i32 k, i32 i) {
     return total;
 }
 
+// Reuse the validated range table as an invocation-local frame. A
+// view needs three cells for the original pointer, count and offset.
+// The output row holds its pointer and private result. A large record
+// can extend that row. Each other argument uses its normal cell count.
+i32 irExportResultCells(i32 ty) {
+    if (ty==VOID) { return 0; }
+    if (recordType(ty) && irCells(ty)>2) { return irCells(ty)+1; }
+    return 3;
+}
+
+i32 irExportArgumentCells(i32 k) {
+    if (sliceType(k)) { return 3; }
+    return irCells(k);
+}
+
+i32 irExportField(i32 index) {
+    i32 field=irFresh();
+    irDef(field); /* getelementptr i64, ptr %ranges, i64  */ irText4(7983676176075666151,3200048646361790580,7981444147097450528,2335357517759836903); irNum(index); irByte(10);
+    return field;
+}
+
 // Validate the entire boundary before allocation or any caller loads.
-// One private mapping owns all copies. The minimum allocation supplies
-// a non-null base for an all-empty call. Linux returns a negative errno
-// on failure. Release even a mapping at zero before refusing it.
-void irApiReserve(i32 s, i32 ty, i32 count, i32 views) {
+i32 irApiReserve(i32 s, i32 ty, i32 count) {
     i32 rangeIndex = 0;
     i32 used = 0;
-    if (ty != VOID) { views = views+1; }
-    /* %ranges = alloca [3 x i64], i64  */ irText4(4414036908386580773,6575685498111209632,3223119065436262451,8699884704); irNum(views); irByte(10);
+    i32 n=irExportResultCells(ty);
+    i32 t=firstType(s);
+    i32 j=0;
+    while (j<count) {
+        n=n+irExportArgumentCells(namedType(t));
+        t=nextType(t);
+        j=j+1;
+    }
+    /* %ranges = alloca i64, i64  */ irText3(4414036908386580773,7584491814642200736,18244980607490614); irNum(n); irByte(10);
     if (ty != VOID) {
         used = irApiClaim(0,0,ty,0);
         rangeIndex = 1;
@@ -30806,105 +31016,73 @@ void irApiReserve(i32 s, i32 ty, i32 count, i32 views) {
         i = i+1;
         p = nextType(p);
     }
-    /* %bytes = shl i64  */ irText2(2340327672587907365,18244980608545907); irRef(used); /* , 3\n */ irText(21811244);
-    //|%empty = icmp eq i64 %bytes, 0
-    //|%size = select i1 %empty, i64 8, i64 %bytes
-    //|%handle = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}"(i64 9, i64 0, i64 %size, i64 3, i64 34, i64 -1, i64 0)
-    //|%failed = icmp slt i64 %handle, 0
-    //|br i1 %failed, label %nomem, label %mapped
-    //|mapped:
-    //|%null = icmp eq i64 %handle, 0
-    //|br i1 %null, label %releasezero, label %call
-    //|releasezero:
-    irBlob(7111159044498613541,8854399949923916921,8405236012267991141,8330666875851153273,9709971235905479946,7306434481432155424,8320808376960050790,8674421328050266788,16278095260255019495,4100298976639083751,13436599149491010023,7889038510423915646);
-    irBlob(4116534299132012495,11471687934044915147,2713642187569968179,7814788456833966438,15529184904421617524,11219148821594807989,8097874120956276590,12857900499886322288,7543504554565707169,7971008327708533943,8819690463915896024,15402181028946341808);
-    irBlob(693363571301,0,0,0,0,0,0,0,0,0,0,0);
-    irApiRelease();
-    //|br label %nomem
-    //|nomem:
-    //|ret i32 -2
-    //|call:
-    //|%scratch = inttoptr i64 %handle to ptr
-    irBlob(778961585922711733,3297427270576992110,8242558348481006130,12648598647566161595,777391145371350888,0,0,0,0,0,0,0);
+    return used;
 }
 
-void irApiRelease() {
-    //|call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},~{rcx},~{r11},~{memory}"(i64 11, i64 %handle, i64 %size)
-    irBlob(12354253858906605220,8296229525833278821,13564035595032097657,7594449375878150241,13436599149491053031,7889038510423915646,3540073546828589007,16268619668240516401,11036026,0,0,0);
+// Store actual pointers in the frame. The integers used for address
+// comparisons never become staging sources or publication destinations.
+void irExportCapture(i32 s,i32 ty,i32 count) {
+    if (ty!=VOID) { /* store ptr %result, ptr %ranges\n */ irText4(8280361622994418291,3236315372462052000,7981444147097450528,22868711); }
+    i32 p=firstType(s);
+    i32 base=irExportResultCells(ty);
+    i32 i=0;
+    while (i<count) {
+        i32 k=namedType(p);
+        i32 frameCell=irExportField(base);
+        if (sliceType(k)) {
+            i32 length=irExportField(base+1);
+            i32 offset=irExportField(base+2);
+            /* store ptr %buf */ irText2(8280361622994418291,27627393696); irNum(i); /* , ptr  */ irText(1130358378540); irRef(frameCell); irByte(10);
+            /* store i64 %len */ irText2(3777857109205187187,29741486752); irNum(i); /* , ptr  */ irText(1130358378540); irRef(length); irByte(10);
+            /* store i64  */ irText2(3777857109205187187,32); irRef(io_get(NATIVE_NAMES,p)); /* , ptr  */ irText(1130358378540); irRef(offset); irByte(10);
+        } else {
+            if (recordType(k)) {
+                set(NATIVE_NAMES,typeEnd(p)+1,frameCell);
+                irApiArgument(p,k,i);
+            } else {
+                /* store  */ irText(1126864517747); irApiCellType(k); /*  %a */ irText(1594016); irNum(i); /* , ptr  */ irText(1130358378540); irRef(frameCell); irByte(10);
+            }
+        }
+        base=base+irExportArgumentCells(k);
+        p=nextType(p);
+        i=i+1;
+    }
 }
 
 // Reuse the C-import copy loops. For an export, %buf is the caller's
 // storage and %p is the private descriptor passed to the checked body.
 // Even byte views are charged a full cell per element, as in C11.
-void irApiView(i32 p, i32 k, i32 i) {
+void irApiView(i32 field, i32 k, i32 i, bool stage) {
+    i32 frameCell=irExportField(field);
+    i32 length=irExportField(field+1);
+    i32 offset=irExportField(field+2);
+    /* %buf */ irText(215839013); irNum(i); /*  = load ptr, ptr  */ irText2(8088908098326503072,18519791674014068); irRef(frameCell); irByte(10);
+    /* %len */ irText(232355365); irNum(i); /*  = load i64, ptr  */ irText2(7584504940061007520,18519791674006070); irRef(length); irByte(10);
+    i32 index=irFresh();
+    irDef(index); /* load i64, ptr  */ irText2(3200048646332119020,8830924832); irRef(offset); irByte(10);
     i32 base = irFresh();
-    irDef(base); /* getelementptr i64, ptr %scratch, i64  */ irText5(7983676176075666151,3200048646361790580,8270804821202516000,3777857093883198049,32); irRef(io_get(NATIVE_NAMES,p)); irByte(10);
+    irDef(base); /* getelementptr i64, ptr %scratch, i64  */ irText5(7983676176075666151,3200048646361790580,8270804821202516000,3777857093883198049,32); irRef(index); irByte(10);
     i32 part = irFresh();
     irDef(part); /* insertvalue { ptr, i64 } poison, ptr  */ irText5(7837349287611397993,3235224462893265653,8061588374148723872,8280361607685208553,32); irRef(base); /* , 0\n */ irText(21762092);
     /* %p */ irText(14373); irNum(i); /*  = insertvalue { ptr, i64 }  */ irText4(8423305386905837216,8089007017349034230,9025444235348490612,32); irRef(part); /* , i64 %len */ irText2(7338779434106376236,110); irNum(i); /* , 1\n */ irText(21778476);
-    irImportCopy(i,element(k),true);
+    irImportCopy(i,element(k),stage);
 }
 
-void irApiCommit(i32 s, i32 count) {
-    i32 i = 0;
-    i32 p = firstType(s);
-    while (i < count) {
-        i32 k = namedType(p);
-        if (sliceType(k) && mutableSlice(k)) { irImportCopy(i,element(k),false); }
-        i = i+1;
-        p = nextType(p);
-    }
-}
-
-// ABI 1 uses scalar parameters only. ABI 2 adds records and views.
-// Internally strict floating numbers travel as their exact bit patterns.
-bool irApiWrapper(i32 s) {
-    i32 ty = io_get(SYMBOL,s);
-    i32 count = io_get(ARITY,s);
-    /* define i32 @ */ irText2(3734191278615278308,1052722); apiSymbol(false); irByte(40);
-    i32 views = irApiSignature(s,count);
-    if (ty != VOID) {
-        if (count != 0) { /* ,  */ irChars(44032000); }
-        /* ptr %result */ irText2(8495925876789918320,14956);
-    }
-    if (views != 0) { /* ) "no-builtins" "warn-stack-size"="8192" {\nentry:\n */ irText6(7632345103306625065,8594135925751708268,7766325234654493025,4054635040978139565,7983241504842620081,2807986548); }
-    else { /* ) "warn-stack-size"="8192" {\nentry:\n */ irText4(8312443790680428585,7346962650707325172,2325205181732003490,753763149686588795); }
-    irApiStorage(s,count);
-    i32 resultSlot = 0;
-    i32 actual = ty;
-    if (recordType(ty)) {
-        resultSlot = irBuffer(ty);
-        actual = VOID;
-    }
+// Share the typed call and output store sequences with the no-view path.
+void irExportContext() {
     //|%api = alloca [2 x i32]
     //|store i32 0, ptr %api
     //|%fuel = getelementptr i32, ptr %api, i64 1
     //|store i32 10000000, ptr %fuel
     irBlob(7178046803394191653,746909759800797793,750254377636250336,7036468678874195493,16515195580027201904,760392995830818277,0,0,0,0,0,0);
-    if (views != 0) { irApiReserve(s,ty,count,views); }
-    if (views == 0 && ty != VOID) {
-        i32 width = apiWidth(ty);
-        i32 align = width;
-        if (recordType(ty)) {
-            ForeignLayout shape = foreignLayout(ty);
-            width = shape.size;
-            align = shape.align;
-        }
-        /* %addr = ptrtoint ptr %result to i64\n */ irText4(8088734341919223973,8088978912144341364,7848594577008638324,750090449065939060);
-        /* %low = and i64 %addr,  */ irText3(7981084331927664165,7260529390580813924,67844452); irNum(align-1); irByte(10);
-        /* %aligned = icmp eq i64 %low, 0\n */ irText4(2362586014695501989,8199510686829269053,8637817404376593568,21762092);
-        /* %nonnull = icmp ne i64 %addr, 0\n */ irText4(2367120643056203557,7339886107954925629,7262482289656706208,2785547890);
-        /* %fits = icmp ule i64 %addr, - */ irText4(7584331183955800869,7584509717517186787,3235153699100170806,5792); irNum(width+1); irByte(10);
-        /* %valid = and i1 %aligned, %nonnull\n */ irText4(2340327158248405797,7010558219325618017,2684342355277509868,6108231048607726);
-        /* %ok = and i1 %valid, %fits\n */ irText3(7268111625135781797,7627276643912676512,785828993649088100);
-        /* br i1 %ok, label %call, label %bad\nbad:\nret i32 -1\ncall:\n */ irText6(7772813847494670690,2684623863781462060,7116726461773066467,7067716879181690469,7584575446844355169,7837262065028307251); irText(171372);
-    }
+}
+
+void irExportCall(i32 s,i32 count,i32 actual,i32 resultSlot,bool staged) {
     i32 p = firstType(s);
     i32 i = 0;
     while (i < count) {
         i32 k = namedType(p);
-        if (recordType(k)) { irApiArgument(p,k,i); }
-        if (sliceType(k)) { irApiView(p,k,i); }
+        if (!staged && recordType(k)) { irApiArgument(p,k,i); }
         if (floatType(k)) {
             /* %bits */ irText(31115079973); irNum(i); /*  = bitcast  */ irText2(8341668880569605792,4212); irApiType(k);
             /*  %a */ irChars(32037097); irNum(i); /*  to  */ irText(68942368); irType(k); irByte(10);
@@ -30930,23 +31108,139 @@ bool irApiWrapper(i32 s) {
         i = i+1;
     }
     /* )\n%status = load i32, ptr %api\n */ irText4(8353001996582208809,7584504940061007520,2684650771077339443,22706273);
-    if (ty != VOID || views != 0) {
+}
+
+void irExportWrite(i32 ty,i32 resultSlot) {
+    if (recordType(ty)) {
+        i32 addr = irFresh();
+        irDef(addr); /* getelementptr i8, ptr %result, i64 0\n */ irText5(7983676176075666151,2330862714372307060,8495925876789918320,3477009494428039788,10);
+        irForeignFields(ty,resultSlot,addr,false);
+    }
+    if (ty != VOID && !recordType(ty)) {
+        /* store  */ irText(1126864517747); irType(ty); /*  %answer, ptr %result\n */ irText3(3235158754967704224,8343983917100775456,22886005);
+    }
+}
+
+// The checked policy invokes the first callback once per successful
+// reservation. Only a successful invocation permits the second callback.
+// Both use the same fixed layout and no caller-controlled code pointers.
+void irExportCallback(i32 s,i32 ty,i32 count,bool stage) {
+    if (stage) { /* define internal i64 @execute */ irText4(7985589326853026532,3950364297768252148,8424984962313228340,101); }
+    else { /* define internal void @publish */ irText4(7985589326853026532,8064965507324621556,7627281027798938217,13427); }
+    irNum(s);
+    /* (i32 %depth, i64 %frame, i64 %handle) */ irText5(8127749562200552616,2684375960010830964,3950362099816364390,7339059203279507508,41);
+    //| "no-builtins" "warn-stack-size"="8192" {
+    //|entry:
+    //|%ranges = inttoptr i64 %frame to ptr
+    //|%scratch = inttoptr i64 %handle to ptr
+    irBlob(7599087893540119072,8584459172061803628,16225743533136244417,4121136853726422394,8756581017367618098,12282272104903222689,7021787673125287022,8297049750547490157,15669270683554902627,15645715544779829128,2761,0);
+    i32 actual=ty;
+    i32 resultSlot=0;
+    if (recordType(ty)) {
+        resultSlot=irExportField(1);
+        actual=VOID;
+    }
+    if (stage) { irExportContext(); }
+    else {
+        if (ty!=VOID) {
+            /* %result = load ptr, ptr %ranges\n */ irText4(4414041550719908133,8280361622690330144,7053926774448328748,2927195118);
+            if (actual!=VOID) {
+                i32 answer=irExportField(1);
+                /* %answer = load  */ irText2(4414032514645733541,1126560429600); irType(ty); /* , ptr  */ irText(1130358378540); irRef(answer); irByte(10);
+            }
+            irExportWrite(ty,resultSlot);
+        }
+    }
+    i32 p=firstType(s);
+    i32 field=irExportResultCells(ty);
+    i32 i=0;
+    while (i<count) {
+        i32 k=namedType(p);
+        if (sliceType(k)) {
+            if (stage || mutableSlice(k)) { irApiView(field,k,i,stage); }
+        } else {
+            if (stage) {
+                i32 frameCell=irExportField(field);
+                if (recordType(k)) { set(NATIVE_NAMES,p,frameCell); }
+                else {
+                    /* %a */ irText(12453); irNum(i); /*  = load  */ irText(18457566078574240); irApiCellType(k); /* , ptr  */ irText(1130358378540); irRef(frameCell); irByte(10);
+                }
+            }
+        }
+        field=field+irExportArgumentCells(k);
+        p=nextType(p);
+        i=i+1;
+    }
+    if (stage) {
+        irExportCall(s,count,actual,resultSlot,true);
+        if (actual!=VOID) {
+            i32 output=irExportField(1);
+            /* store  */ irText(1126864517747); irType(ty); /*  %answer, ptr  */ irText2(3235158754967704224,8830924832); irRef(output); irByte(10);
+        }
+        /* %code = sext i32 %status to i64\nret i64 %code\n}\n */ irText6(8304907120543527333,2684367060839775333,8063839853316962931,2371593326312666272,7334603587949763433,179850);
+    } else { /* ret void\n}\n */ irText2(777336576280441586,1405); }
+}
+
+void irExportTransaction(i32 s,i32 ty,i32 count) {
+    i32 used=irApiReserve(s,ty,count);
+    irExportCapture(s,ty,count);
+    /* %frame = ptrtoint ptr %ranges to i64\n */ irText5(2340327193659093797,2371632626740804208,7484287218305776240,3777857111892441573,10);
+    /* %status = call i64 @stage37(i32 0, i64 %frame, i64  */ irText6(4414037461605104037,3777857111071420832,3992325887744598048,7584256944501486760,7339609097733937718,1113585242156); irRef(used);
+    /* , ptr @map_views, ptr @unmap_views, ptr @execute */ irText6(7051230771937021996,2331122698656002032,7051435989056404080,2331122698656002032,7191091008214186608,1669749); irNum(s);
+    /* , ptr @publish */ irText2(8494071502555844652,28160194146); irNum(s);
+    /* )\n%code = trunc i64 %status to i32\nret i32 %code\n}\n */ irText6(4413975303499105577,3950363992034949664,8353001996582211636,8220416902784875040,7154673427417676389,377174454895);
+    irExportCallback(s,ty,count,true);
+    irExportCallback(s,ty,count,false);
+}
+
+// ABI 1 uses scalar parameters only. ABI 2 adds records and views.
+// Internally strict floating numbers travel as their exact bit patterns.
+bool irApiWrapper(i32 s) {
+    i32 ty = io_get(SYMBOL,s);
+    i32 count = io_get(ARITY,s);
+    /* define i32 @ */ irText2(3734191278615278308,1052722); apiSymbol(false); irByte(40);
+    i32 views = irApiSignature(s,count);
+    if (ty != VOID) {
+        if (count != 0) { /* ,  */ irChars(44032000); }
+        /* ptr %result */ irText2(8495925876789918320,14956);
+    }
+    if (views != 0) { /* ) "no-builtins" "warn-stack-size"="8192" {\nentry:\n */ irText6(7632345103306625065,8594135925751708268,7766325234654493025,4054635040978139565,7983241504842620081,2807986548); }
+    else { /* ) "warn-stack-size"="8192" {\nentry:\n */ irText4(8312443790680428585,7346962650707325172,2325205181732003490,753763149686588795); }
+    irApiStorage(s,count,views!=0);
+    if (views!=0) { irExportTransaction(s,ty,count); return true; }
+    i32 resultSlot = 0;
+    i32 actual = ty;
+    if (recordType(ty)) {
+        resultSlot = irBuffer(ty);
+        actual = VOID;
+    }
+    irExportContext();
+    if (ty != VOID) {
+        i32 width = apiWidth(ty);
+        i32 align = width;
+        if (recordType(ty)) {
+            ForeignLayout shape = foreignLayout(ty);
+            width = shape.size;
+            align = shape.align;
+        }
+        /* %addr = ptrtoint ptr %result to i64\n */ irText4(8088734341919223973,8088978912144341364,7848594577008638324,750090449065939060);
+        /* %low = and i64 %addr,  */ irText3(7981084331927664165,7260529390580813924,67844452); irNum(align-1); irByte(10);
+        /* %aligned = icmp eq i64 %low, 0\n */ irText4(2362586014695501989,8199510686829269053,8637817404376593568,21762092);
+        /* %nonnull = icmp ne i64 %addr, 0\n */ irText4(2367120643056203557,7339886107954925629,7262482289656706208,2785547890);
+        /* %fits = icmp ule i64 %addr, - */ irText4(7584331183955800869,7584509717517186787,3235153699100170806,5792); irNum(width+1); irByte(10);
+        /* %valid = and i1 %aligned, %nonnull\n */ irText4(2340327158248405797,7010558219325618017,2684342355277509868,6108231048607726);
+        /* %ok = and i1 %valid, %fits\n */ irText3(7268111625135781797,7627276643912676512,785828993649088100);
+        /* br i1 %ok, label %call, label %bad\nbad:\nret i32 -1\ncall:\n */ irText6(7772813847494670690,2684623863781462060,7116726461773066467,7067716879181690469,7584575446844355169,7837262065028307251); irText(171372);
+    }
+    irExportCall(s,count,actual,resultSlot,false);
+    if (ty != VOID) {
         /* %success = icmp eq i32 %status, 0\n */ irText4(2371091526324156837,8199510686829269053,7055395871630619808,45638416661236);
         /* br i1 %success, label %commit, label %done\ncommit:\n */ irText6(8495641587687635298,7050527497078272483,7916130889834902242,7839512471903353449,8054172464159724192,359411644141);
-        if (recordType(ty)) {
-            i32 addr = irFresh();
-            irDef(addr); /* getelementptr i8, ptr %result, i64 0\n */ irText5(7983676176075666151,2330862714372307060,8495925876789918320,3477009494428039788,10);
-            irForeignFields(ty,resultSlot,addr,false);
-        }
-        if (ty != VOID && !recordType(ty)) {
-            /* store  */ irText(1126864517747); irType(ty); /*  %answer, ptr %result\n */ irText3(3235158754967704224,8343983917100775456,22886005);
-        }
-        if (views != 0) { irApiCommit(s,count); }
+        irExportWrite(ty,resultSlot);
         /* br label %done\ndone:\n */ irText3(2367089200400447842,7989262964594831909,171365);
     }
-    if (views != 0) { irApiRelease(); }
     /* ret i32 %status\n}\n */ irText2(2684367060839772914,790992648043788915);
-    return views != 0;
+    return false;
 }
 
 void irGuard(i32 v, i32 code, i32 begin, i32 end) {
