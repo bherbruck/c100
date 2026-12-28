@@ -19882,6 +19882,7 @@ bool pinnedDirectory() {
            io_mode() == 54 || io_mode() == 55 || io_mode() == LOOPBACK_PINNED || io_mode() == TLS_PINNED;
 }
 bool directoryMode() {
+    if (isolatedBatches()) { return false; }
     if (coreProject()) { return true; }
     return irApiProject() || foreignDirectory() || certificateProject() || vmProject() || loopbackProject() || (io_mode() >= IR_PROJECT && io_mode() != NAV_SINGLE && io_mode() != SYMBOL_INDEX && !irApi() && !interpreting() &&
                            !irTransform() && !importStream() && !certificateMode());
@@ -19897,8 +19898,9 @@ bool checkingOnly() {
     return inventoryMode() || certificateMode() || navigating() || indexQuery() || io_mode() == EDITOR_CHECK || io_mode() == 1 || io_mode() == CHECK_MODULES || io_mode() == CHECK_LOCKED || io_mode() == CHECK_PROJECT || io_mode() == CHECK_PROJECT_LOCKED;
 }
 bool pinnedStream() { return io_mode() == IR_LOCKED || io_mode() == CHECK_LOCKED; }
-bool moduleStream() { return io_mode() >= IR_MODULES && io_mode() != NAV_SINGLE && io_mode() != SYMBOL_INDEX && !directoryMode() && !irApi() && !interpreting() && !certificateMode(); }
-bool irMode() { return (loopbackMode() && !makePin()) || foreignProgram() || irTransform() || irApi() || io_mode() == 8 || io_mode() == 9 || io_mode() == IR_MODULES || io_mode() == IR_LOCKED || io_mode() == IR_PROJECT || io_mode() == PROJECT_LOCKED; }
+bool isolatedBatches() { return io_mode() == 142 || io_mode() == 143; }
+bool moduleStream() { return !isolatedBatches() && io_mode() >= IR_MODULES && io_mode() != NAV_SINGLE && io_mode() != SYMBOL_INDEX && !directoryMode() && !irApi() && !interpreting() && !certificateMode(); }
+bool irMode() { return isolatedBatches() || (loopbackMode() && !makePin()) || foreignProgram() || irTransform() || irApi() || io_mode() == 8 || io_mode() == 9 || io_mode() == IR_MODULES || io_mode() == IR_LOCKED || io_mode() == IR_PROJECT || io_mode() == PROJECT_LOCKED; }
 void irByte(i32 c) { if (!irApiHeader()) { i32 ignored = io_write(c); } }
 void irNum(i32 n) { if (!irApiHeader()) { i32 ignored = io_number(n); } }
 // Longer fragments store up to nine nonzero 7-bit characters, low
@@ -22170,7 +22172,9 @@ void irBatchJob(i32 t) {
 // Evaluate the borrowed views and the dynamic worker count once in
 // source order. Only the root module name occupies token number two.
 i32 irBatch(i32 t, i32 depth) {
-    if (irApi()) { reject(700,t); }
+    if (irApi() || irTransform()) { reject(700,t); }
+    // Only standalone executables have a known single-threaded owner.
+    if (foreignProgram() || io_host() == 1) { reject(600,t); }
     set(NATIVE_NAMES,2,1);
     i32 input = io_get(RIGHT,t);
     i32 output = io_get(NEXT,input);
@@ -22215,7 +22219,22 @@ void irBatchRuntime0() {
     //|trap:
     //|  %record = load ptr, ptr @jobRecord
     //|  %parent = icmp eq ptr %record, null
+    irBlob(7252951896207354432,14522809851565897898,8028299699261304352,17918260981206565730,7935564143918933792,17906705721090272472,9237364854572279807,16456686041427076339,11237544343048825186,752208364236551012,9586730795404735332,7252875171535614049);
+    irBlob(12200922571171875298,7965286026887980199,7252875171420825972,44775796354,0,0,0,0,0,0,0,0);
+    if (isolatedBatches()) {
     //|  br i1 %parent, label %report, label %stop
+    irBlob(9987704616741073095,3081474139268976,0,0,0,0,0,0,0,0,0,0);
+    } else {
+    //|  br i1 %parent, label %cleanup, label %stop
+    //|cleanup:
+    //|  %clean = call i1 @poolStop()
+    //|  br i1 %clean, label %report, label %failed
+    //|failed:
+    //|  call void @report(i1 false, i32 7, i32 %a, i32 %b, i32 808464468, i32 101)
+    //|  unreachable
+    irBlob(7177458449261883591,788857379582490559,7171878435994189667,8029760426898143167,7189900221765735276,11201762274980902847,7018308830742798694,10015905050275245161,10044751416783054704,16456685441520526707,9454243297519348834,3544387616775878196);
+    irBlob(7089062490400592808,2751,0,0,0,0,0,0,0,0,0,0);
+    }
     //|report:
     //|  call void @report(i1 false, i32 %code, i32 %a, i32 %b, i32 808464468, i32 101)
     //|  unreachable
@@ -22228,12 +22247,18 @@ void irBatchRuntime0() {
     //|  store i32 %a, ptr %lo
     //|  store i32 %b, ptr %hi
     //|  store atomic i32 %code, ptr %status release, align 4
+    irBlob(18421010697508319370,7358936450834329738,16484141535930446731,4048798471625565281,3585476873279537972,7549874518192828720,9773359388315050593,13747768322909900643,8317420150854938474,8051179823263876874,12042756715542964589,3203024060135211209);
+    irBlob(4049922662216117698,9970813195779605299,18118955174369626732,17843090918757541518,12061636674996379015,18116125905275494244,3719802487323666062,17368868250836005130,2373689926444540579,8026438608270225339,9953082125984310979,7955443314682353087);
+    irBlob(668704,0,0,0,0,0,0,0,0,0,0,0);
+    if (isolatedBatches()) {
     //|  call void @exit(i32 0)
+    irBlob(2345450410816283795,43056,0,0,0,0,0,0,0,0,0,0);
+    } else {
+    //|  call void @poolEnter()
+    irBlob(5002495810529633427,2821248110,0,0,0,0,0,0,0,0,0,0);
+    }
     //|  unreachable
-    irBlob(7252951896207354432,14522809851565897898,8028299699261304352,17918260981206565730,7935564143918933792,17906705721090272472,9237364854572279807,16456686041427076339,11237544343048825186,752208364236551012,9586730795404735332,7252875171535614049);
-    irBlob(12200922571171875298,7965286026887980199,7252875171420825972,7021330666660327042,8405810970126216842,8405810967701788059,8405810971807093665,16457687455846379958,3198369794487447395,3905891037141285058,10639808202725796920,774445831440206559);
-    irBlob(7883990280328835733,4855565852516934259,7813612357467072911,8242547661765052772,10332243573698754413,3544946168686669161,2321749863919007540,10774592094801457606,7172728489575151035,10303001779840705703,734824943868676774,7172728489574492295);
-    irBlob(7035732069000897703,7540823082341670310,7596850995946130025,13516893214940046179,9396151216211260277,10595338387238381963,3467926429487792036,7089062490400592808,2751,0,0,0);
+    irBlob(13790692111597363091,10,0,0,0,0,0,0,0,0,0,0);
     /* }\n */ irChars(125010000);
 }
 
@@ -22574,6 +22599,11 @@ void irBatchRuntime12() {
     //|  %healthy = and i1 %joined, %released
     //|  call void @guard(i1 %healthy, i32 7, i32 %a, i32 %b)
     //|  br label %resolve
+    irBlob(16107020096697253731,7914267683299811693,14728572217045250848,9377238190004576800,8674468861514104098,13582499005608846567,13416559450563180643,2485276331024939902,7018987176883986654,9775174569655886986,7917240088203214730,10044549476565282913);
+    irBlob(7682688753788872820,12886416511147873903,7260213163829007114,7526794144904130998,7125928143222877305,7813590917622839720,62582,0,0,0,0,0);
+}
+
+void irBatchResolve() {
     //|resolve:
     //|  %detail = load [4 x i32], ptr %failed
     //|  %trap = extractvalue [4 x i32] %detail, 1
@@ -22590,11 +22620,9 @@ void irBatchRuntime12() {
     //|  call void @guard(i1 %ok, i32 %trap, i32 %begin, i32 %finish)
     //|  br label %commit
     //|commit:
-    irBlob(16107020096697253731,7914267683299811693,14728572217045250848,9377238190004576800,8674468861514104098,13582499005608846567,13416559450563180643,2485276331024939902,7018987176883986654,9775174569655886986,7917240088203214730,10044549476565282913);
-    irBlob(7682688753788872820,12886416511147873903,7260213163829007114,7526794144904130998,7125928143222877305,7813590917622839720,7311150271018234998,16315531418566690721,7396702304484734186,7027171273594399073,8502361542519327088,9249705856276425317);
-    irBlob(9797442916503895396,14305066881741448546,8655976665135316596,7811882494713683342,7526475926994563714,7311029347606187657,7241891067293873386,9730646580144988605,8097900544030782318,11197553336909245826,7757967796702787427,10846815856180552458);
-    irBlob(18335498260930197699,6741457771942274421,15529093664994059392,9922390644958916743,2339835058173824634,8317990937406637785,11631577199382063544,9399119648930788231,7260213163829007319,8097900823373164982,7636667452791022308,8026427326737180787);
-    irBlob(7885080993767910765,41400,0,0,0,0,0,0,0,0,0,0);
+    irBlob(9773204225670476682,3813108989774904676,7593463311443589152,9903522806711890540,16890035713264223694,13647173910149996596,7305551042663180641,18335498260930205287,6741457771942274421,3639590648735949952,14882541288531068682,3812971591977191045);
+    irBlob(7042895894765533216,12929420058110880873,3279307042835392869,13214576592739551223,7136634936716135779,8701964414285079479,7311029347606187657,7241891067293873386,8108686609268433341,14878355722637701999,9716833374078149492,7617965692166331658);
+    irBlob(17548171956855376563,10653126862752293865,3582161335681023908,7125944074567480192,7526475928564033381,7885080996157110696,11653184352608783032,0,0,0,0,0);
     // Staging uses one private word per result in either layout. Narrow
     // only on the final commit and only for an output slice of bytes.
     //|  br i1 %dstByte, label %packed, label %wide
@@ -22620,20 +22648,480 @@ void irBatchRuntime12() {
     /* declare i64 @llvm.umin.i64(i64, i64)\n */ irText5(7584509918466077412,3376533580133440054,2911818273959606005,2983875864100150121,10);
 }
 
+// Linux x86-64, single owner, at most 16 private worker processes.
+// Shared layout in bytes: claim counter at 0, failure records at 8,
+// job pointer/size/depth at 264, 16 handshakes at 288, source at 352,
+// staged words at 524640. Each data region holds 65536 eight-byte cells.
+// No worker retains a pointer into application memory between batches.
+// One AF_UNIX socketpair per worker signals readiness, work and completion.
+// sendto(MSG_NOSIGNAL) suppresses SIGPIPE, read sees EOF on peer death.
+// The actual ownership handoff is a release store and an acquire load.
+void irGlobalsPart0() {
+    //|@poolStack = internal global ptr null
+    //|@poolBase = internal global ptr null
+    //|@poolCount = internal global i64 0
+    //|@poolLinks = internal global [16 x i32] zeroinitializer
+    //|@poolPids = internal global [16 x i64] zeroinitializer
+    //|@poolLo = internal global i32 0
+    //|@poolHi = internal global i32 0
+    //|@workerLink = internal global i32 -1
+    //|@workerState = internal global ptr null
+    irBlob(14300146441999315008,10043763185249987179,8088476393361252553,17918246034063781743,7935564143918933792,7813586406412545240,7431212796150247235,8088701465453617821,12282278902040915823,3596840508072599800,12716512084028301366,12716592545329092207);
+    irBlob(12344485804489326602,10043763185249987187,2332168032542405098,7605288637264015482,7813586406412562554,7105949178369044300,7813586406426002059,7105949178369042760,12712438503814185611,11342070438939039308,12067185156931357538,2375836731683614827);
+    irBlob(15595438609629617511,2668,0,0,0,0,0,0,0,0,0,0);
+}
+
+void irPoolSignalPart0() {
+    //|define internal i1 @poolSignal(i32 %fd, i1 %send) {
+    //|entry:
+    //|  %byte = alloca i8
+    //|  store i8 1, ptr %byte
+    //|  %op = select i1 %send, i64 44, i64 0
+    //|  br label %retry
+    //|retry:
+    //|  %n = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}"(i64 %op, i32 %fd, ptr %byte, i64 1, i64 16384, i64 0, i64 0)
+    //|  %again = icmp eq i64 %n, -4
+    //|  br i1 %again, label %retry, label %done
+    //|done:
+    //|  %ok = icmp eq i64 %n, 1
+    //|  ret i1 %ok
+    //|}
+    irBlob(8111146723938007747,10047081520778997615,8331145170410048694,9628707527254959264,10054739688239374713,2365499258097984413,17475948546202183217,11485481368147496432,9987049627792913460,9773226280824240517,8295751275757617262,2459190136720942507);
+    irBlob(4405226470821296499,7270912485303542204,3595975202261034857,13582498284051162928,13416559450563180643,2485276331024939902,7108479454941446366,3690191504478805113,7018685779563852856,735262677394254230,9622674624012050887,7328312020806441849);
+    irBlob(17834939176163968929,11532170927837,0,0,0,0,0,0,0,0,0,0);
+}
+
+// Workers abandon the fork-site stack, including any cooperative fiber,
+// and always start on the child's own copy of the process entry stack.
+// A checked trap sets the stop bit and failure record, then takes this
+// same nonreturning path to acknowledge the failed job. Pure workers
+// cannot own heap allocations, handles or external cleanup obligations.
+void irPoolEnterPart0() {
+    //|define internal void @poolEnter() noreturn {
+    //|  %top = load ptr, ptr @poolStack
+    //|  call void asm sideeffect "movq $0, %rsp; andq $$-16, %rsp; callq *$1; ud2", "r,r,~{memory}"(ptr %top, ptr @poolWorker)
+    //|  unreachable
+    //|}
+    irBlob(8030199578389510851,2317428376107052143,8872212703795793262,8124152752216049418,750911965805440879,8295751275764032659,2459190136720942507,12551571883242712941,8170856973020984178,8263601951110079520,3035551098577055859,2464142400339783972);
+    irBlob(8898598782614250114,15707467522668744557,12058225753174621808,7549874518192861291,11532167504481,0,0,0,0,0,0,0);
+}
+
+void irPoolWorkerPart0() {
+    //|define internal void @poolWorker() noinline noreturn {
+    //|entry:
+    //|  %fd = load i32, ptr @workerLink
+    //|  %state = load ptr, ptr @workerState
+    //|  %record = load ptr, ptr @jobRecord
+    //|  %shared = load ptr, ptr @jobClaims
+    //|  %task = getelementptr i8, ptr %shared, i64 264
+    //|  %size = getelementptr i8, ptr %shared, i64 272
+    //|  %depth = getelementptr i8, ptr %shared, i64 280
+    //|  %src = getelementptr i8, ptr %shared, i64 352
+    //|  %staged = getelementptr i8, ptr %shared, i64 524640
+    //|  br label %reply
+    //|reply:
+    //|  store atomic i32 2, ptr %state release, align 4
+    //|  %sent = call i1 @poolSignal(i32 %fd, i1 true)
+    //|  br i1 %sent, label %wait, label %error
+    //|wait:
+    //|  %received = call i1 @poolSignal(i32 %fd, i1 false)
+    //|  br i1 %received, label %acquire, label %stop
+    //|acquire:
+    //|  %flag = load atomic i32, ptr %state acquire, align 4
+    //|  %ready = icmp eq i32 %flag, 1
+    //|  br i1 %ready, label %dispatch, label %error
+    //|dispatch:
+    //|  %job = load ptr, ptr %task
+    //|  %n = load i64, ptr %size
+    //|  %caller = load i32, ptr %depth
+    irBlob(8030199578389510851,2965814331038985327,2334437374985989664,8872212703795793262,7234618979015565322,5526035109796286178,14547448773808384918,16966277713396987838,14547300416452462346,7252951896207354558,16313315901211641610,7606372385707179721);
+    irBlob(18116808622486483821,11485457100670478035,18115020185219531570,11485457100670478035,8390421090550298418,9971365895904426856,8247084701076070244,9971365895904426851,10774591844264419172,7526542831657314145,9454236723646335585,8749491916650887639);
+    irBlob(2373856021483391498,11975848091357900731,9396151216211291029,9730647258783246731,8029760426898150003,10139444917368869740,8468210495112111744,7023253472095479909,7023093858207570872,12876184287829270968,6011302127053345984,7386058104538818409);
+    irBlob(7310339890901953636,11219224670753179560,17480048547485544902,9773244851917276682,7885727222460813158,14276669846741476201,7451640451245372785,8762468337599127662,14409128914094302185,8102936035395738250,7208758264591013563,7676282033516082025);
+    irBlob(7770244991798108783,8854541440641828618,14098112787807242228,174617712,0,0,0,0,0,0,0,0);
+}
+
+void irPoolWorkerPart1() {
+    //|  call void @batchWork(i32 %caller, ptr %job, ptr %src, ptr %staged, i64 %n, ptr %shared, ptr %record)
+    //|  br label %reply
+    //|stop:
+    //|  call void @exit(i32 0)
+    //|  unreachable
+    //|error:
+    //|  call void @exit(i32 2)
+    //|  unreachable
+    //|}
+    irBlob(12058342627615941779,7685024034732160619,10783415701002936943,7526542396959647585,7252875172051716705,8749491916650887592,14915821444858549514,16110405216692385464,12685161729704380042,13316862230497699698,10006879247645314230,755772129573693638);
+}
+
+void irPoolStatePart0() {
+    //|define internal ptr @poolState(ptr %base, i64 %index) {
+    //|  %states = getelementptr i8, ptr %base, i64 288
+    //|  %state = getelementptr i32, ptr %states, i64 %index
+    //|  ret ptr %state
+    //|}
+    irBlob(8111204998054279875,7132834794696372079,2317516264702305749,15274930016820333179,4051043525009433254,10783463570425612042,15927675813592658923,2952235622695113,0,0,0,0);
+}
+
+void irPoolReceivePart0() {
+    //|define internal i1 @poolReceive(ptr %base, i64 %index) {
+    //|  %slot = getelementptr i32, ptr @poolLinks, i64 %index
+    //|  %fd = load i32, ptr %slot
+    //|  %got = call i1 @poolSignal(i32 %fd, i1 false)
+    //|  %state = call ptr @poolState(ptr %base, i64 %index)
+    //|  %flag = load atomic i32, ptr %state acquire, align 4
+    //|  %finished = icmp eq i32 %flag, 2
+    //|  %ok = and i1 %got, %finished
+    //|  ret i1 %ok
+    //|}
+    irBlob(8111146723938007747,18213794570899844975,2988353405084620130,18119280320330758944,10830150429786029710,9730722726330856299,8402999638942180454,10418163444332594954,7955443073795714928,10677019207994750603,10774765787190879776,7813586407767261419);
+    irBlob(14224009619246380115,7462295840409306006,10260160294827008226,7599105042027353510,3756123479658431114,16839636801600259850,9730645480551966371,8390038560806767091,15927739193831848622,45047542686,0,0);
+}
+
+// Drop ALL inherited owner endpoints before signaling ready, including
+// those of older workers when a later request increases the high water
+// mark. This lets every worker see EOF if the owner dies.
+void irPoolInitChildPart0() {
+    //|define internal void @poolInitChild(ptr %base, i64 %index, i32 %child, i32 %parent) noreturn {
+    //|entry:
+    //|  %closed = call i1 @closeFd(i32 %parent)
+    //|  br i1 %closed, label %next, label %error
+    //|next:
+    //|  %i = phi i64 [0, %entry], [%inc, %close]
+    //|  %done = icmp eq i64 %i, %index
+    //|  br i1 %done, label %ready, label %close
+    //|close:
+    //|  %slot = getelementptr i32, ptr @poolLinks, i64 %i
+    //|  %fd = load i32, ptr %slot
+    //|  %ok = call i1 @closeFd(i32 %fd)
+    //|  %inc = add i64 %i, 1
+    //|  br i1 %ok, label %next, label %error
+    //|ready:
+    //|  %records = getelementptr i8, ptr %base, i64 8
+    //|  %record = getelementptr [4 x i32], ptr %records, i64 %index
+    //|  %state = call ptr @poolState(ptr %base, i64 %index)
+    //|  store ptr %base, ptr @jobClaims
+    //|  store ptr %record, ptr @jobRecord
+    //|  store ptr %state, ptr @workerState
+    //|  store i32 %child, ptr @workerLink
+    //|  call void @poolEnter()
+    //|  unreachable
+    //|error:
+    //|  call void @exit(i32 2)
+    //|  unreachable
+    irBlob(8030199578389510851,7595395230963690607,10864201643264337004,16457398140151298243,7935388123474321776,755233021253481677,8330924319886116256,7310359671105437874,9971374747393877062,12858794412949927022,12065900533405085339,9901594383269916170);
+    irBlob(11578245475851659376,7175964131220879749,9730692635200152494,10857731955892794212,11197553293944060099,17614595618711902858,11345561013537971555,7813586408535161716,9730706241653282380,8402999638942180454,11341067255215785738,7386058103881885043);
+    irBlob(7249257611026475108,7970232005738785199,9946946838032250062,7252875171535616410,11485821044360739699,18114787647158684216,9990775689850139882,8701964679798630243,8111204759317612298,7132834794696372079,17413300740671497685,8028438630322307273);
+    irBlob(17368821826667365218,7691695883687723209,17368805584170803823,7757300545048903881,15466470574522651568,12712438505920556137,8142407602751116876,12117168367516544879,13790692111597363091,18421010698360500234,10639809235043924174,774445831440206559);
+}
+
+void irPoolInitChildPart1() {
+    //|}
+    irBlob(2685,0,0,0,0,0,0,0,0,0,0,0);
+}
+
+// Keep the PID before checking a close or acknowledgment failure.
+// No dispatch starts until the complete requested team is ready.
+void irPoolAddPart0() {
+    //|define internal i1 @poolAdd(ptr %base, i64 %index) {
+    //|entry:
+    //|  %pair = alloca [2 x i32]
+    //|  %rc = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},~{rcx},~{r11},~{memory}"(i64 53, i64 1, i64 524289, i64 0, ptr %pair)
+    //|  %ok = icmp eq i64 %rc, 0
+    //|  br i1 %ok, label %launch, label %error
+    //|launch:
+    //|  %parent = load i32, ptr %pair
+    //|  %second = getelementptr i32, ptr %pair, i64 1
+    //|  %child = load i32, ptr %second
+    //|  %pid = call i64 asm sideeffect "syscall", "={rax},{rax},~{rcx},~{r11},~{memory}"(i64 57)
+    //|  %forked = icmp eq i64 %pid, 0
+    //|  br i1 %forked, label %start, label %owner
+    //|start:
+    //|  call void @poolInitChild(ptr %base, i64 %index, i32 %child, i32 %parent)
+    //|  unreachable
+    //|owner:
+    //|  %closed = call i1 @closeFd(i32 %child)
+    //|  %launched = icmp sgt i64 %pid, 0
+    //|  br i1 %launched, label %remember, label %discard
+    //|remember:
+    //|  %link = getelementptr i32, ptr @poolLinks, i64 %index
+    //|  %slot = getelementptr i64, ptr @poolPids, i64 %index
+    //|  store i32 %parent, ptr %link
+    //|  store i64 %pid, ptr %slot
+    //|  %total = add i64 %index, 1
+    //|  store i64 %total, ptr @poolCount
+    irBlob(8111146723938007747,7132686291605155695,2317516264702305749,8108627197408840315,7017625867005356385,9730692811369493226,2336758117351580530,2363376494436526963,2486588033969255202,16679188866751642685,16679192167056894308,13436599149491007537);
+    irBlob(7889038510423915646,3828303922980300751,3617571606570835763,8244227729340971320,9395479347494881192,11229408528784672727,11661754090574541488,10295919716239241351,8324633922728194214,7021294952103850921,7812010908114186857,7256329738804716132);
+    irBlob(15357422891401512714,7378696526835687533,2496247058929950924,7054739702464455298,9131743564206619256,14946738522532426172,3978121984285178279,12675858801650730920,7757281891669158768,8606268338694626226,10637912169603838062,7947002243338796964);
+    irBlob(7132686326635709368,15484634200250082773,7965286028454161513,7019078319015700596,11650933695250612066,10418163710691206023,10139401864583814499,10342420218548704896,12642843800586344159,15483252132399983472,11218575314815458226,9946873508761135460);
+    irBlob(10839187531692691309,7813586408535161707,8701964679799084620,13728936992361907978,14227904009698504560,7021292074728735638,750859156280602250,8402999639421267953,7249257782260107018,12678186565768550063,7813586408534930649,44910473027);
+}
+
+void irPoolAddPart1() {
+    //|  br i1 %closed, label %handshake, label %error
+    //|handshake:
+    //|  %ready = call i1 @poolReceive(ptr %base, i64 %index)
+    //|  ret i1 %ready
+    //|discard:
+    //|  %ignored = call i1 @closeFd(i32 %parent)
+    //|  br label %error
+    //|error:
+    //|  ret i1 false
+    //|}
+    irBlob(13215984297264899015,12725876683935609700,7526470141153552242,8762468340135717729,5939244533015418048,14224009619243820457,11135887703478420374,7260193421638503033,13863431427018295201,7225574199398731924,8389795306941746358,767708364298828200);
+    irBlob(7359045470744179376,45062845323,0,0,0,0,0,0,0,0,0,0);
+}
+
+// EINTR is transparent. After other wait failures make one further
+// reap attempt while retaining the original failure for the caller.
+void irPoolReapPart0() {
+    //|define internal i1 @poolReap(i64 %pid) {
+    //|entry:
+    //|  %status = alloca i32
+    //|  br label %wait
+    //|wait:
+    //|  %normal = phi i1 [true, %entry], [%valid, %retry]
+    //|  %r = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},~{rcx},~{r11},~{memory}"(i64 61, i64 %pid, ptr %status, i64 0, i64 0)
+    //|  %got = icmp eq i64 %r, %pid
+    //|  br i1 %got, label %inspect, label %retry
+    //|retry:
+    //|  %interrupted = icmp eq i64 %r, -4
+    //|  %valid = and i1 %normal, %interrupted
+    //|  %again = or i1 %normal, %interrupted
+    //|  br i1 %again, label %wait, label %failed
+    //|inspect:
+    //|  %word = load i32, ptr %status
+    //|  %clean = icmp eq i32 %word, 0
+    //|  %healthy = and i1 %normal, %clean
+    //|  ret i1 %healthy
+    //|failed:
+    //|  ret i1 false
+    //|}
+    irBlob(8111146723938007747,16028418161614024559,11532165173903847552,8319762137536887173,13333626195718015881,7023093930933066016,9911135970840256952,7310896812664645744,2691888540266373294,746886727677684734,2336758117351584391,2363376494436526963);
+    irBlob(2486588033969255202,16679188866751642685,16679192167056894308,13436599149491007537,7889038510423915646,3900361517018228687,8483538866155865393,16822192998583958899,7477957437718164143,11226471612878124143,11635477940216104330,7249793149899675271);
+    irBlob(9730647314954104809,12064754607185308670,8103509361909730157,10836055847005217948,12577266950245099401,748895444871074966,7023253214089142727,770797686095256504,12067262855551939478,8319762138055762532,8620991087116519178,10044549476565279911);
+    irBlob(7970919129940584564,772296295968370087,8748370418217819869,15970241932326692362,756029089565253780,0,0,0,0,0,0,0);
+}
+
+// Shutdown also breaks a blocked read if close fails. Reap the full
+// recorded prefix before releasing the mapping, even on error paths.
+void irPoolStopPart0() {
+    //|define internal i1 @poolStop() {
+    //|entry:
+    //|  %shared = load ptr, ptr @poolBase
+    //|  %empty = icmp eq ptr %shared, null
+    //|  br i1 %empty, label %idle, label %init
+    //|idle:
+    //|  ret i1 true
+    //|init:
+    //|  %n = load i64, ptr @poolCount
+    //|  store ptr null, ptr @poolBase
+    //|  store i64 0, ptr @poolCount
+    //|  br label %scan
+    //|scan:
+    //|  %i = phi i64 [0, %init], [%next, %stop]
+    //|  %ok = phi i1 [true, %init], [%good, %stop]
+    //|  %done = icmp eq i64 %i, %n
+    //|  br i1 %done, label %release, label %stop
+    //|stop:
+    //|  %slot = getelementptr i32, ptr @poolLinks, i64 %i
+    //|  %fd = load i32, ptr %slot
+    //|  %id = getelementptr i64, ptr @poolPids, i64 %i
+    //|  %pid = load i64, ptr %id
+    //|  %r = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},~{rcx},~{r11},~{memory}"(i64 48, i32 %fd, i64 2)
+    //|  %ended = icmp eq i64 %r, 0
+    //|  %closed = call i1 @closeFd(i32 %fd)
+    //|  %joined = call i1 @poolReap(i64 %pid)
+    //|  %clean = and i1 %closed, %joined
+    irBlob(8111146723938007747,2965744433333301103,9773226281193339680,13747768258971396211,9796689570701471600,8322874115982927205,7843140257377313128,12365610743773906698,11655222423193033663,13301087335067194589,8030127622135383969,17368823415900957807);
+    irBlob(8030127510298435785,2343826689945136239,8017370987516444208,7166239797899064543,7604224304857942711,12551790024496541833,14874867694210758806,17548005871690559092,8468432597484597385,2691888541324455525,6769637766133149543,7615562117917476618);
+    irBlob(11197553293944057518,788857379404234634,18119280320340685461,10830150429786029710,7234618330211251051,9730718164486360802,7813586408534637483,8108461103504403280,8252576574529266347,12354253858906605248,8296229525833278821,13564035595032097657);
+    irBlob(7594449375878150241,13436599149491053031,7889038510423915646,3756246328942372815,9775118651373315128,15529100564992517280,10418163710691206023,10139401864583814499,10839999958982354560,7813586407763787954,12353515470733796690,7257420746813835176);
+    irBlob(8028421367208436638,701078,0,0,0,0,0,0,0,0,0,0);
+}
+
+void irPoolStopPart1() {
+    //|  %normal = and i1 %ended, %clean
+    //|  %good = and i1 %ok, %normal
+    //|  %next = add i64 %i, 1
+    //|  br label %scan
+    //|release:
+    //|  %drop = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},~{rcx},~{r11},~{memory}"(i64 11, ptr %shared, i64 1048928)
+    //|  %released = icmp eq i64 %drop, 0
+    //|  %healthy = and i1 %ok, %released
+    //|  ret i1 %healthy
+    //|}
+    irBlob(7257420556463992455,13240411031460946078,13225212210523375370,10046870437556887140,7249257684978796298,8329724968892000687,11629936631385601891,15357422892592817287,7378696526835687533,2496247058929950924,7054739702464455298,9131859578469017464);
+    irBlob(3544821634197644220,9041442236259860154,7526542132474076706,4049914954598615649,15402181565877858873,15529241038256335282,9906063705142290567,15402181734646572215,8397917430178712242,45047511400,0,0);
+}
+
+// Copy the input loan on every dispatch. Addresses in the current
+// stack or heap can differ from the snapshots at the original forks.
+// Publish a single batch only after each selected worker acknowledges
+// all its claims. A control error aborts through the parent's guard.
+void irPoolRunPart0() {
+    //|define internal i1 @poolRun(i32 %caller, ptr %job, ptr %src, i64 %n, i1 %srcByte, i64 %width, ptr %scratch, ptr %failed, i32 %a, i32 %b) {
+    //|entry:
+    //|  store i32 %a, ptr @poolLo
+    //|  store i32 %b, ptr @poolHi
+    //|  %current = load ptr, ptr @poolBase
+    //|  %new = icmp eq ptr %current, null
+    //|  br i1 %new, label %allocate, label %init
+    //|allocate:
+    //|  %addr = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},{r10},{r8},{r9},~{rcx},~{r11},~{memory}"(i64 9, i64 0, i64 1048928, i64 3, i64 33, i64 -1, i64 0)
+    //|  %ok = icmp sgt i64 %addr, 0
+    //|  %fresh = inttoptr i64 %addr to ptr
+    //|  br i1 %ok, label %init, label %error
+    //|init:
+    //|  %shared = phi ptr [%current, %entry], [%fresh, %allocate]
+    //|  store ptr %shared, ptr @poolBase
+    //|  %old = load i64, ptr @poolCount
+    //|  br label %grow
+    //|grow:
+    //|  %k = phi i64 [%old, %init], [%larger, %add]
+    //|  %enough = icmp uge i64 %k, %width
+    //|  br i1 %enough, label %prepare, label %add
+    //|add:
+    //|  %added = call i1 @poolAdd(ptr %shared, i64 %k)
+    //|  %larger = add i64 %k, 1
+    //|  br i1 %added, label %grow, label %error
+    //|prepare:
+    //|  %task = getelementptr i8, ptr %shared, i64 264
+    irBlob(8111146723938007747,9262979603871068015,8333456391165882532,8247109256319689586,8406944820034617955,12022002355281307240,16456685968362660198,8756581017367619938,8029760623609115041,13718707670581464172,9730705704665182064,14547317764478104931);
+    irBlob(17642080148787261630,7169952611341528711,15595545996212990581,10059765470196075116,10019023278039589789,8242883125322671005,12354253858906605248,8296229525833278821,13564035595032097657,7594449375878150241,3472811291954373095,7186758443676940519);
+    irBlob(9131665284132682360,16006493987088067963,4049914954605345056,3689467563809976889,13038914505200971167,9399685987807029107,7974300935665387479,2338041772091431284,13300990020804069849,11653229008324309147,8109123149559788423,8247607307102939496);
+    irBlob(6735561642877415050,12567421798433774466,14551423269508193675,8124041323325453184,8036661256845553519,8029760624233964652,2357927376986260332,8243569151012136857,7525666072266110831,12566288084903822953,8254857716952840342,9730692631560630375);
+    irBlob(7455063118687072160,7526829407758692197,11198314227538380554,7249277568848792176,12854569143741225482,4714265434370643136,7244710051829277796,12711254434058365893,14409128931810908809,8606223202247664794,8109417270095294619,18116808622496385633);
+    irBlob(11485457100670478035,688946,0,0,0,0,0,0,0,0,0,0);
+}
+
+void irPoolRunPart1() {
+    //|  %size = getelementptr i8, ptr %shared, i64 272
+    //|  %depth = getelementptr i8, ptr %shared, i64 280
+    //|  %buffer = getelementptr i8, ptr %shared, i64 352
+    //|  %staged = getelementptr i8, ptr %shared, i64 524640
+    //|  %records = getelementptr i8, ptr %shared, i64 8
+    //|  store atomic i32 0, ptr %shared monotonic, align 4
+    //|  store ptr %job, ptr %task
+    //|  store i64 %n, ptr %size
+    //|  store i32 %caller, ptr %depth
+    //|  br i1 %srcByte, label %bytes, label %cells
+    //|bytes:
+    //|  %pos = phi i64 [0, %prepare], [%advance, %bytes]
+    //|  %from = getelementptr i8, ptr %src, i64 %pos
+    //|  %to = getelementptr i8, ptr %buffer, i64 %pos
+    //|  %value = load i8, ptr %from
+    //|  store volatile i8 %value, ptr %to
+    //|  %advance = add i64 %pos, 1
+    //|  %more = icmp ult i64 %advance, %n
+    //|  br i1 %more, label %bytes, label %begin
+    //|cells:
+    //|  call void @copy_cells(ptr %buffer, ptr %src, i64 %n)
+    //|  br label %begin
+    //|begin:
+    //|  br label %send
+    //|send:
+    //|  %i = phi i64 [0, %begin], [%next, %sent]
+    //|  %record = getelementptr [4 x i32], ptr %records, i64 %i
+    irBlob(8333581237188485511,3618416485783462248,15274917410474526474,3647744768695890854,12710959652650080056,7244710051823670267,7031674871070667679,7018987179615171175,15529313330356249738,15274929437299411591,4080090332923458470,7163377008957780234);
+    irBlob(7244710051823628482,7163453994981092640,735248297721695106,8405513985201326577,16259805206610078677,14098149904701584506,7165917255810184304,8330666875153054018,8746564917165646747,9904382534620378012,8119480962031118448,2691888540549214346);
+    irBlob(8746745176794822298,8030593815735530396,14223337889211874157,15275041735176318832,8126095056512049830,16313574961267241839,17368815238335866579,18338890501714120675,8546291723559921013,8119819268065158071,13028189727793247087,7305884740554290392);
+    irBlob(7105498708481568430,10837742502479633529,11858999760911164170,7822017389531390975,12011212796439231603,2358101073616663155,7305413186644435609,11561753034222573159,7604223949399067236,12551790024496541833,2691888540750931298,746984507503332974);
+    irBlob(3813136444246166151,12061636674167142432,44724220772,0,0,0,0,0,0,0,0,0);
+}
+
+void irPoolRunPart2() {
+    //|  store [4 x i32] zeroinitializer, ptr %record
+    //|  %slot = getelementptr i32, ptr @poolLinks, i64 %i
+    //|  %fd = load i32, ptr %slot
+    //|  %flag = call ptr @poolState(ptr %shared, i64 %i)
+    //|  store atomic i32 1, ptr %flag release, align 4
+    //|  %woke = call i1 @poolSignal(i32 %fd, i1 true)
+    //|  br i1 %woke, label %sent, label %error
+    //|sent:
+    //|  %next = add i64 %i, 1
+    //|  %all = icmp eq i64 %next, %width
+    //|  br i1 %all, label %await, label %send
+    //|await:
+    //|  %j = phi i64 [0, %sent], [%inc, %joined]
+    //|  %ack = call i1 @poolReceive(ptr %shared, i64 %j)
+    //|  br i1 %ack, label %joined, label %error
+    //|joined:
+    //|  %inc = add i64 %j, 1
+    //|  %last = icmp eq i64 %inc, %width
+    //|  br i1 %last, label %inspect, label %await
+    //|inspect:
+    //|  call void @batchFailure(ptr %shared, i64 %width, ptr %failed)
+    //|  %codeptr = getelementptr i32, ptr %failed, i64 1
+    //|  %code = load i32, ptr %codeptr
+    //|  %success = icmp eq i32 %code, 0
+    //|  br i1 %success, label %stage, label %done
+    //|stage:
+    //|  call void @copy_cells(ptr %scratch, ptr %staged, i64 %n)
+    irBlob(2332176828635343601,7605288637264015482,748907484020125818,8124087988467364743,14227833941064970095,12001778977833683561,7462295837758233971,6011302127053359552,7244710051829312372,7885727222716721605,7462295971561628521,7605315769634621984);
+    irBlob(17543639351339019879,7813586407763787877,9262979243563247955,7310895945077253222,15164635232465307560,11660508874811814043,12638396369469337223,7975850349371556457,749977617753339086,11220825636960182983,13286031634389573747,9685387306188048289);
+    irBlob(6593935962889138410,12868595489240749605,10418163407139572317,14151903575553306480,7693666083934860284,10840000043864737704,8028241000041323442,11135541051822027414,10776981930435587940,8406944720295997417,8329015627532929640,772474501460642928);
+    irBlob(18421010698981110678,8461253666443541346,14223645674111761546,7593463311626447735,9854842882885202540,12856766903290859259,10296006581301016479,8324634018728338342,11811098437215282037,8463327853185036131,7031697313368466275,7031795444533126503);
+    irBlob(17466084862189462887,8357681918558560121,7449399802447229539,2825831858,0,0,0,0,0,0,0,0);
+}
+
+void irPoolRunPart3() {
+    //|  br label %done
+    //|done:
+    //|  ret i1 true
+    //|error:
+    //|  ret i1 false
+    //|}
+    irBlob(12926725881784246457,17615131892512563557,7359045470744179376,45062845323,0,0,0,0,0,0,0,0);
+}
+
+void irPoolRuntime() {
+    irGlobalsPart0();
+    irPoolSignalPart0();
+    irPoolEnterPart0();
+    irPoolWorkerPart0();
+    irPoolWorkerPart1();
+    irPoolStatePart0();
+    irPoolReceivePart0();
+    irPoolInitChildPart0();
+    irPoolInitChildPart1();
+    irPoolAddPart0();
+    irPoolAddPart1();
+    irPoolReapPart0();
+    irPoolStopPart0();
+    irPoolStopPart1();
+    irPoolRunPart0();
+    irPoolRunPart1();
+    irPoolRunPart2();
+    irPoolRunPart3();
+}
+
 void irBatchRuntime() {
     irBatchRuntime0();
     irBatchRuntime1();
     irBatchRuntime2();
-    irBatchRuntime3();
-    irBatchRuntime4();
-    irBatchRuntime5();
-    irBatchRuntime6();
-    irBatchRuntime7();
+    if (isolatedBatches()) {
+        irBatchRuntime3();
+        irBatchRuntime4();
+        irBatchRuntime5();
+        irBatchRuntime6();
+        irBatchRuntime7();
+    } else { irPoolRuntime(); }
     irBatchRuntime8();
     irBatchRuntime9();
     irBatchRuntime10();
-    irBatchRuntime11();
-    irBatchRuntime12();
+    if (isolatedBatches()) {
+        irBatchRuntime11();
+        irBatchRuntime12();
+    } else {
+    //|allocate:
+    //|  %okPool = call i1 @poolRun(i32 %caller, ptr %job, ptr %src, i64 %n, i1 %srcByte, i64 %width, ptr %scratch, ptr %failed, i32 %a, i32 %b)
+    //|  call void @guard(i1 %okPool, i32 7, i32 %a, i32 %b)
+    //|  br label %resolve
+    irBlob(5833155071883582859,8030077104159485807,11853628936297802863,8247118284351776432,7165917080287364451,7526829408147765570,7396835538568967078,7125928145280854369,7260213163829007272,7813586271984431542,12133511455181357612,8533317935997460665);
+    irBlob(244,0,0,0,0,0,0,0,0,0,0,0);
+    }
+    irBatchResolve();
 }
 
 void irScheduler0() {
@@ -24822,10 +25310,23 @@ void irEntry() {
             /* define void @c100_start(ptr %stack) noreturn {\ncall void @input(ptr %stack)\n */ irText6(8064965270285431524,6872705847936954985,8280361901898627699,2329397976178152096,2368272932833900526,8064965510249891195); irText3(8425042442050876009,7055395871765903400,21657059);
         } else { /* define void @c100_start() noreturn {\n */ irText5(8064965270285431524,6872705847936954985,7944531468357237363,8881586198952900975,10); }
     }
+    bool pooled = io_get(NATIVE_NAMES,2) != 0 && !isolatedBatches();
+    if (pooled) {
+    //|  %top = call ptr @llvm.stacksave()
+    //|  store ptr %top, ptr @poolStack
+    irBlob(7812778649772415367,7022074744651279734,15672748742994847094,8382162557333454448,682950,0,0,0,0,0,0,0);
+    }
     if (reg(TASK_ENTRY) != 0) { irTaskEntry(); }
     else {
         /* %result = call i32 @f */ irText3(4414041550719908133,3632053073135301024,1679392);
         irNum(reg(ENTRY)); /* (i32 0)\n */ irText(5811477404251304);
+    }
+    if (pooled) {
+    //|  %finished = call i1 @poolStop()
+    //|  %lo = load i32, ptr @poolLo
+    //|  %hi = load i32, ptr @poolHi
+    //|  call void @guard(i1 %finished, i32 7, i32 %lo, i32 %hi)
+    irBlob(10718763274824448647,8131622327385288848,8124087881779619880,7532000374940266351,7813586408535155305,8460011507345418568,8316453615413126337,16473573940123185768,11037032,0,0,0);
     }
     if (io_async(-9,-9) != 0) {
         /* call void @print(i32 %result)\ncall void @exit(i32 0)\n */ irText6(7265361395332100323,7589079353512435744,7848594577008630067,8521289221105947892,8418321906672415983,5811477404251304);
@@ -25353,6 +25854,8 @@ void irStream0() {
     //|@compiler = internal global i32 0
     //|@printing = internal global i32 0
     //|@flag1 = private constant [11 x i8] c"--compiler\00"
+    //|@isolated = private constant [11 x i8] c"--isolated\00"
+    //|@isolatedResult = private constant [18 x i8] c"--isolated-result\00"
     //|@flag2 = private constant [15 x i8] c"--print-result\00"
     irBlob(8243662901528192576,9901039975647440993,8410355429362348488,17968750601168171498,3295348118092852514,730398276316721096,12930795913171555904,13228677366453225609,6760879545306442356,3272896291560825593,4614539136692613994,8097879393301914483);
     irBlob(12810640217935863656,3596815584248199659,3252436062290059315,7021788215071961901,14429544351088273520,6879676829626889839,18008683009827901286,2320534591052944819,14424234809773380472,6663504046674245231,8458727001493742309,14450194744990487149);
@@ -25387,7 +25890,8 @@ void irStream0() {
     irBlob(8800136834716808761,8820734631366520752,8317990828207246000,14018406693300402346,8421572301722501335,14018406693300402346,9901095455742312663,8410355429362348488,17968750601167712746,16527301159185886498,7165919078635276834,10043763185249987173);
     irBlob(4120853274132953322,8048066813542758432,770250130009471126,2375836512524266560,14429770436657192295,2375836220299502703,3546363612566297959,6760879546649032752,10045763400085043744,7312404610162915945,14018406693300402346,17918260977512693975);
     irBlob(3474222046938752800,10265990750536939826,7618004176143523933,8026329375559018891,7431212797149342117,10865005396457382557,11342070438938777204,7462295536259992418,10787240323177810225,15237964734871008439,11920855784354937181,4614539136692415593);
-    irBlob(16983576161372573542,3833102544886150137,3255296560075077664,8419606540674438856,170059100,0,0,0,0,0,0,0);
+    irBlob(14450191502979068777,16894329955771083697,2520148629325361457,7249827209000070445,8030878284300608860,8419606382380358799,13228677366453225609,6760879545390328436,10335606565405270777,6662187739538875548,3632029293821436645,13228677366453225609);
+    irBlob(6760879545339996788,3275408615500751609,730398274847536010,0,0,0,0,0,0,0,0,0);
 }
 
 void irStream1() {
@@ -25792,6 +26296,17 @@ void irStream2Part0() {
     //|  store i32 %scan_mode, ptr @interface
     //|  br label %input
     //|other:
+    //|  %fresh = call i1 @equals(ptr %arg, ptr @isolated)
+    //|  %show_fresh = call i1 @equals(ptr %arg, ptr @isolatedResult)
+    //|  %per_batch = or i1 %fresh, %show_fresh
+    //|  br i1 %per_batch, label %isolated_mode, label %ordinary_mode
+    //|isolated_mode:
+    //|  %fresh_mode = select i1 %show_fresh, i32 143, i32 142
+    //|  %show_result = zext i1 %show_fresh to i32
+    //|  store i32 %fresh_mode, ptr @interface
+    //|  store i32 %show_result, ptr @printing
+    //|  br label %input
+    //|ordinary_mode:
     //|  %self = call i1 @equals(ptr %arg, ptr @flag1)
     //|  %print = call i1 @equals(ptr %arg, ptr @flag2)
     //|  %s = zext i1 %self to i32
@@ -25832,13 +26347,15 @@ void irStream2Part0() {
     irBlob(13949447568077830594,3585693280581869433,11813235132073885237,8545122228711820659,2358185012871075518,7166082927379388057,11643323966726758327,14596329947739157383,7187296138191670133,13214532758123083375,14596329946581918815,7187296138191670133);
     irBlob(12137879825539954287,13877402858189714311,13978174386265034900,8097384677756878439,14438460568141015190,7166245874485193327,7166263238494281655,7166219911619960759,8331280569576415159,14438460568143574883,13214533030352022127,12715473071528064863);
     irBlob(12711537970950530913,7306916330961068810,11135818269879142305,13214532857509048496,3585477509810997343,7166219910048263221,10227802019702661047,10840269544332959436,3690631914763829804,8029178951923631882,13214532857509048515,7166322998686763103);
-    irBlob(13991685408277553079,13214532879596007991,14082595225584962143,7881219510691426570,17637898053891310447,753356164101120185,10192639510188684399,8325877848994005094,3559971701903573500,10418163444993263528,13720148079821944266,9904409161987755878);
-    irBlob(2334708984557391482,8459008516316368601,10049160865866871743,7462296075546786931,13864459474603321395,13978174386265034900,9775120610599812711,7898935006736314312,8026169298084258927,13865362616643905652,13978174386265034900,9775121710111440487);
-    irBlob(14596329946602302425,7403468920305453941,7268636658381514639,8325877848994005183,3992317266131141116,14739701475615868840,3585477509810997406,17321274119815310384,13991676519527664781,17321556602442146865,3203080145063562381,17321837070458827458);
-    irBlob(3224406768815623309,8108461073955369410,8325877848994005142,4064374860169069052,13869229131582310312,13978174386265034900,9775126108157951591,14596329947655791517,7403468920305453941,7594344028086298511,14596329946701852787,7403468920305453941);
-    irBlob(10840313459530360719,7738201889493856878,8759343441250660018,8115148488563787530,748692867307941014,12715525199319033223,16443541374499382889,11442676816893381220,3761000661059016304,10718692910125544676,7476534429602925200,9775118178979899070);
-    irBlob(14596329946622751626,7403468920305453941,8328993717351442319,10049160865866894448,7462296075546786931,8819607618242229297,8325877848994005093,3559971701903573500,9904470464930490421,8325658667565489831,9914232140160726232,7399076021163957927);
-    irBlob(4101662090,0,0,0,0,0,0,0,0,0,0,0);
+    irBlob(13991685408277553079,13214532879596007991,14082595225584962143,7881219510691426570,17637898053891310447,753356164101120185,9972807553377662063,10049160865866868851,8030878827037195379,8027793362270854287,10718681958594273143,7476534429602925200);
+    irBlob(5937042348645247422,12713810905651508069,7394531848643895903,8606212258984915850,8126475496344675935,8316349533485424560,14082594816288132975,7881151745280485275,11281358133060617071,7388051574484721508,17348832705104081802,6879089450238790797);
+    irBlob(3761000659817826918,9730645144641874995,15596962077144475763,7526533626783762804,2335243445051815791,8325579715457486553,15318640929144659816,8027793483764123238,14465127526160818039,11034022541396440214,10836970266705621142,9773307549714446785);
+    irBlob(8487755416290626931,10333155747893638027,13867874940594172263,13978174386265034900,9775118411576557159,10192664606187096435,8029222190087479398,14596329946604336484,7403468920305453941,8390032965596571535,8325877848994005096,3776144484017357308);
+    irBlob(12072405033657337768,12570601495838289310,12238117516197785442,8325877848994005099,3848202078055285244,10718694245983160232,7476534429602925200,7099828289192027838,8487755416296449247,10333155747893638027,17322486160909940583,3228072061257567373);
+    irBlob(9730652351503544770,7757967810647421025,9796689710149648940,11559572144636424290,9730697577619401843,7268636757775478883,748411388036263103,8487755416293765255,10333155747893638027,7379623487551846503,8325877848994005113,4136432454206996988);
+    irBlob(10718763287444293544,7476534429602925200,9775115979956643518,10718700770115676516,7476534429602925200,9775117079468271294,11357699520120919664,8102936035718228835,14739701470006507919,16443259899524575390,11442676816876604003,3585477153261203574);
+    irBlob(10227787483939398707,13991754330373398220,8244231127970362417,18191036657905472704,3616785841356957633,10718695586141996968,7476534429602925200,9775119278491526846,14596329948092330902,7403468920305453941,9972807581358450575,8487755416290556517);
+    irBlob(10333155747893638027,13792668066627531111,12570225390823901555,7897773375527351178,14731401471872960918,268806526756526,0,0,0,0,0,0);
 }
 
 void irStream2Part1() {
