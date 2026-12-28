@@ -529,7 +529,7 @@ def certificate_cache(folder):
     cache.chmod(0o755)
     run(*request,"-o",target,status=2)
     cache.chmod(0o700)
-    link = folder / "indirect"
+    link = folder / "indirect-cache"
     link.symlink_to(cache)
     for path in (link,link/"child"):
         run(*request[:-1],path,"-o",target,status=2)
