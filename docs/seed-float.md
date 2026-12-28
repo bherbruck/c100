@@ -66,6 +66,59 @@ preserve NaN payloads. Unary minus toggles the sign bit, and `abs` clears
 it. Arithmetic NaNs have the canonical quiet encoding. Comparisons with
 a NaN are unordered. `finite` excludes NaNs and infinities.
 
+## Exact product contracts
+
+After bootstrapping, check the [product example](../examples/numerical/accuracy.c100)
+and run the cross-stage regression tests.
+
+```sh
+build/stage3 check examples/numerical/accuracy.c100 --json
+python3 tools/test_seed_float_proofs.py
+```
+
+The final postcondition has a dedicated compile-time interpretation.
+
+```c100
+f64 product(f64 x, f64 y)
+    #requires(finite(x) && finite(y))
+    #requires(abs(x) <= 1000.0 && abs(y) <= 1000.0)
+    #ensures(finite(result))
+    #ensures(abs(real(result) - real(x) * real(y)) <= rational(1, 1000000000))
+{
+    return x * y;
+}
+```
+
+Use either `f64` throughout or `f32` throughout. Parameters may be renamed.
+The checked form requires an ordinary synchronous, nongeneric function
+with these four clauses in order and a single return of the parameter
+product. The first three predicates remain executable guards. The
+fourth describes exact real values of the stored operands and rounded
+result. Its two `rational` arguments must be unsigned decimal integer
+literals in the `u64` range with a nonzero denominator. Declarations
+named `real`, `abs` or `rational` block this special interpretation.
+
+The seed carries out integer replay directly in the compiler. It checks
+the endpoints 1000 and 1000000 and walks the spacing of each exponent
+field from zero through the binade containing the maximum product.
+The maximum half gap is 1/32 for binary32 or 1/17179869184 for binary64.
+A bound at least this large passes. For binary32 change the example to
+`rational(1, 32)` or a looser bound. See [the grid argument](rounding.md).
+
+For tighter bounds the seed recomputes a witness using 768 and the
+second representable value above it. It verifies the exact product,
+the tie between adjacent output encodings, the even endpoint and the
+strict violation before reporting E0701. An unsupported product shape,
+an inconclusive replay or more than 64 exact goals in the module graph
+gives E0700. Failure prevents C or executable publication.
+
+This check covers only the stored product under the strict floating
+profile. Input conversion and measurement errors are outside the bound.
+The self-hosted stages do not issue certificate files or provide the
+stage-zero proof CLI. Ordinary executable postconditions such as the
+[increment example](../examples/numerical/increment_delta.c100) can
+still trap at runtime.
+
 ## Execution boundary
 
 The existing integer, pointer and aggregate representations carry
@@ -75,8 +128,10 @@ already-evaluated operands. `x*y+z` has two rounding steps and
 A cast to an integer truncates toward zero, then traps with T0009 on
 a non-finite or out-of-range result. Unsupported floating environments
 trap with T0014 at a checked operation. The seed keeps executable
-contracts and rejects unsupported symbolic floating claims. No new
-proof rule or floating entry point is provided.
+contracts and rejects unsupported symbolic floating claims. Ordinary
+comparisons treat both zeros as equal and every NaN as unequal to
+itself. Use a bit predicate to test a zero sign or NaN payload.
+Callable signatures retain these distinctions in the predicate syntax.
 
 Ordinary seed builds select the required installed headers and libm.
 To compile emitted synchronous C manually from the checkout, use the
