@@ -3278,6 +3278,10 @@ def imported_type_errors(folder, zero):
                 # one must not displace the first checked call's own span.
                 compare(entry, "i32 ok(){return library.increase::<i32>(0);}"
                         f"bool bad(){{return ({target}) && {target};}}", [("increase", target)])
+                compare(entry, "bool bad(){auto f=fn()->bool{return " + target +
+                        ";};return f();}", [("increase", target)])
+                compare(entry, "bool bad(){return (fn()->bool{return " + target +
+                        ";})();}", [("increase", target)])
                 compare(entry, "bool bad(){return wrap::<bool>(true);}"
                         "T wrap<T>(T n){return (library.increase)::<T>(n);}",
                         [("wrap", "wrap::<bool>(true)"), ("increase", "library.increase)::<T>(n)")])

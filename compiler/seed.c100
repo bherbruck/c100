@@ -21353,9 +21353,25 @@ void jsonDiagnostic(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Ac
     irByte(125);
 }
 
+// A lifted lambda is checked after the instantiated bodies. On an
+// earlier error, recover the original use from the still-unlowered
+// call tokens. Never run semantic checks or scan past the module EOF.
+i32 pendingUseEnd(i32 opening) {
+    i32 depth=0;
+    i32 t=opening;
+    while (t<reg(LEX_NEXT) && kind(t)!=0) {
+        if (kind(t)==40) { depth=depth+1; }
+        if (kind(t)==41) {
+            depth=depth-1;
+            if (depth==0) { return finish(t); }
+        }
+        t=t+1;
+    }
+    return 0;
+}
+
 // Report the original E0400 and up to eight applications, just as the
-// hosted checker does. A failure before the caller was checked has no
-// use span. Never borrow a span from another call to the same template.
+// hosted checker does. Never borrow a span from a duplicate use.
 void jsonTypeError(i32 begin,i32 end,i32 item) {
     i32[9] lo=[begin,0,0,0,0,0,0,0,0];
     i32[9] hi=[end,0,0,0,0,0,0,0,0];
@@ -21365,6 +21381,10 @@ void jsonTypeError(i32 begin,i32 end,i32 item) {
     while (item!=0 && count<=8) {
         i32 a=io_get(VM_MID,item);
         i32 b=io_get(VM_SIZE,item);
+        if (a<0) {
+            a=start(-a);
+            b=pendingUseEnd(b);
+        }
         if (b<=a) { break; }
         if (a!=previous) {
             usize j=count;
@@ -27771,7 +27791,7 @@ bool knownTagNames(i32 t) {
 // Discover all explicit applications before emitting a body. Each '::'
 // links to the selected declaration and its concrete function name. The
 // ordinary expression parser rechecks the binding at the point of use.
-void discoverCalls(i32 depth) {
+void discoverCalls(i32 depth,i32 parentItem) {
     i32 enclosing = 0;
     i32 nested = 0;
     i32 planned=0;
@@ -27907,7 +27927,18 @@ void discoverCalls(i32 depth) {
         i32 bucket = INSTANCE_BUCKETS + hash;
         i32 item = reg(bucket);
         while (item != 0 && !sameInstance(item, s)) { item = io_get(LINK, item); }
-        if (item == 0) { item = enqueueInstance(s, depth, bucket, site); }
+        if (item == 0) {
+            item = enqueueInstance(s, depth, bucket, site);
+            if (jsonInstances() && enclosing!=0 && site<io_get(VALUE,enclosing+1)) {
+                // Negative values distinguish unlowered tokens from
+                // checked byte offsets written by jsonApplication.
+                i32 first=name;
+                if (kind(name-1)==46) { first=beforeGroups(name-1); }
+                set(VM_MID,item,-first);
+                set(VM_SIZE,item,at());
+                set(VM_LOW,item,parentItem);
+            }
+        }
         if (navigating()) { navApplication(name,s,item); }
         set(LEFT, site, io_get(VALUE, item));
         set(RIGHT, site, s);
@@ -27936,7 +27967,7 @@ void instantiate() {
             set(ARITY, io_get(VALUE, item) + 1, io_get(VALUE, s + 1) - 1);
         }
         selectInstance(item);
-        discoverCalls(io_get(ARITY, item) + 1);
+        discoverCalls(io_get(ARITY, item) + 1,item);
         item = io_get(OPERAND, item);
     }
 }
@@ -28467,7 +28498,7 @@ void visitModules(Phase phase) {
         if (phase == Phase.Sequences) { resolveSequences(); }
         if (phase == Phase.Aliases || phase == Phase.Signatures) { resolveAliases(phase==Phase.Signatures); }
         if (phase == Phase.Declarations) { collectDeclarations(); }
-        if (phase == Phase.Calls) { discoverCalls(1); }
+        if (phase == Phase.Calls) { discoverCalls(1,0); }
         if (phase == Phase.Bodies) { checkBodies(); }
         save(RETRY_SYNTAX,0);
         set(SYMBOL, m, reg(SCOPE));
