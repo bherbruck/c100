@@ -72,6 +72,40 @@ static void fail_if(Emitter *e, unsigned bad, unsigned code, Span sp) {
     line("  call void @rt_fail(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n  unreachable\nok%u:\n",
          code, sp.start, sp.end, bad);
 }
+/* Mirror runtime/cast.h on the full source cell, even if its high bits
+ * are noncanonical. Only negative magnitudes wrap at the source width.
+ * No signed LLVM negation flags, including for the minimum i64. */
+static void core_cast(Emitter *e, Ins x, unsigned a) {
+    uint64_t to = UINT64_MAX >> (64 - (x.imm & 255));
+    uint64_t positive = (x.imm & SIGNED) ? to/2 : to;
+    unsigned bad = ++e->id;
+    if (!(x.b & SIGNED)) {
+        /* A passing unsigned source is already in the target encoding. */
+        line("  %%v%u = icmp ugt i64 %%v%u, %" PRIu64 "\n", bad, a, positive);
+        fail_if(e, bad, CAST, x.span);
+        store(e, x.dst, a);
+        return;
+    }
+
+    uint64_t from = UINT64_MAX >> (64 - (x.b & 255));
+    uint64_t negative = (x.imm & SIGNED) ? positive+1 : 0;
+    unsigned neg = ++e->id, inv = ++e->id, low = ++e->id;
+    unsigned mag = ++e->id, limit = ++e->id;
+    line("  %%v%u = icmp ugt i64 %%v%u, %" PRIu64 "\n", neg, a, from/2);
+    line("  %%v%u = sub i64 0, %%v%u\n", inv, a);
+    line("  %%v%u = and i64 %%v%u, %" PRIu64 "\n", low, inv, from);
+    line("  %%v%u = select i1 %%v%u, i64 %%v%u, i64 %%v%u\n", mag, neg, low, a);
+    line("  %%v%u = select i1 %%v%u, i64 %" PRIu64 ", i64 %" PRIu64 "\n",
+         limit, neg, negative, positive);
+    line("  %%v%u = icmp ugt i64 %%v%u, %%v%u\n", bad, mag, limit);
+    fail_if(e, bad, CAST, x.span);
+    unsigned minus = ++e->id, value = ++e->id, result = ++e->id;
+    line("  %%v%u = sub i64 0, %%v%u\n", minus, mag);
+    line("  %%v%u = select i1 %%v%u, i64 %%v%u, i64 %%v%u\n", value, neg, minus, mag);
+    line("  %%v%u = and i64 %%v%u, %" PRIu64 "\n", result, value, to);
+    store(e, x.dst, result);
+}
+
 static unsigned compare(Emitter *e, const char *op, unsigned bits, unsigned a, unsigned b) {
     unsigned z = ++e->id;
     line("  %%v%u = icmp %s i%u %%v%u, %%v%u\n", z, op, bits, a, b);
@@ -184,6 +218,10 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
     case K_OP: number(e, x); break;
     case K_CAST:
         a = load(e, x.a);
+        if (e->core) {
+            core_cast(e, x, a);
+            break;
+        }
         line("  %%v%u = call i64 @rt_cast(ptr %%m, i32 %u, i32 %" PRIu64 ", i64 %%v%u, i64 %zu, i64 %zu)\n",
              z, x.b, x.imm, a, s, end);
         store(e, x.dst, z);

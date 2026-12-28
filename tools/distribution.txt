@@ -13,6 +13,7 @@
 - bench/editor.py
 - bench/editor_compare.py
 - bench/edits.py
+- bench/kernel_counts.py
 - bench/kernels.c
 - bench/kernels.c100
 - bench/kernels.py
@@ -297,6 +298,7 @@
 - tools/test_chunked.py
 - tools/test_compress.py
 - tools/test_core.py
+- tools/test_core_cast.py
 - tools/test_csv.py
 - tools/test_decimal.py
 - tools/test_discovery.py

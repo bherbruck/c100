@@ -209,3 +209,14 @@ library calls even on a different supported Clang version. A malformed,
 stripped, extended-index or dynamic symbol table fails the build and leaves
 the previous object in place. This is a check on a trusted backend's output,
 not a general ELF verifier.
+
+## Checked integer conversion
+
+The core backend emits the sign, magnitude, range comparison and result
+mask directly in LLVM IR. The source and destination widths are validated
+by the IR checker. The range check still branches to the original CAST
+trap with its exact source span. [Differential tests](../tools/test_core_cast.py)
+compare the generated code against [the runtime](../runtime/cast.h) on
+boundary values, noncanonical high bits and arbitrary raw cells. Use
+`python3 bench/kernel_counts.py build/c100` to count helper calls separately
+from timing on x86-64 with the GNU linker.
