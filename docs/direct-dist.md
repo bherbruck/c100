@@ -328,6 +328,22 @@ build accept the same entry certificate requirements as the file
 commands. Builds compile a private entry snapshot and dependency lock
 and recheck both before replacing the executable.
 
+For project executables, choose an output outside the selected lock
+directory. Its parent can contain that directory. An existing output
+must be a regular file with one link, so another name for an imported
+source is never a valid destination. The launcher uses GNU `stat` before
+compilation and again before publication. It checks the device, inode,
+size and modification and change times of the output, launcher, planner
+and checker. A change stops publication and leaves any intervening edit
+in place. Keep these directories stable and trusted throughout. These
+checks cannot exclude writes after the last comparison.
+
+Run the shared entry checks from a checkout with the installed CLI.
+
+```sh
+python3 tools/test_project_entry.py --standalone "$C100_HOME/bin/c100"
+```
+
 Without `--entry`, check, lock and test use only direct children of
 `tests/` with a printable ASCII name and the exact suffix `.c100`.
 The shell enumerates names, including hidden ones. The planner validates

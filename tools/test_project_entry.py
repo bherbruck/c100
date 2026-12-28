@@ -1,17 +1,31 @@
 """Offline entry planning, pinned project runs and guarded native publication."""
+import argparse
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve(strict=True)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("compiler", nargs="?", type=Path)
+parser.add_argument("--standalone", action="store_true")
+options = parser.parse_args()
+STANDALONE = options.standalone
+default = ROOT / ("build/c100-ir-linux-x86_64/bin/c100" if STANDALONE else "build/c100")
+CC = (options.compiler or default).resolve(strict=True)
 
 
 def run(*args, status=0, env=None):
+    if STANDALONE and env is None:
+        # Only native runs and storage operations need host tools. Point
+        # rejected builds at a backend sentinel to detect premature lowering.
+        if args[0] == "run" and status in (0, 42, 101):
+            env = native
+        elif (args[0] in ("build", "run", "prove") or "--require-cert" in args
+              or (args[0] == "lock" and "-o" in args)):
+            env = guarded
     p = subprocess.run([driver, *args], cwd=work, env=offline if env is None else env,
                        capture_output=True, text=True, timeout=60)
     assert p.returncode == status, (args, p.returncode, p.stdout, p.stderr)
@@ -37,22 +51,36 @@ def execute(code):
 with tempfile.TemporaryDirectory(prefix='entry "$ offline" ') as tmp:
     work = Path(tmp)
     install = work / "toolchain"
-    (install / "build").mkdir(parents=True)
-    (install / "tools").mkdir()
-    driver = Path(shutil.copy2(CC, install / "build/c100"))
-    planner = Path(shutil.copy2(ROOT / "tools/accept.c100", install / "tools"))
-    shutil.copy2(ROOT / "tools/lock.c100", install / "tools")
-    kernel = Path(shutil.copy2(ROOT / "tools/cert.c100", install / "tools"))
-    shutil.copy2(ROOT / "tools/derive.c100", install / "tools")
-    shutil.copy2(CC.parent / "runtime.o", install / "build")
-    shutil.copytree(ROOT / "std", install / "std")
+    if STANDALONE:
+        (install / "bin").mkdir(parents=True)
+        driver = Path(shutil.copy2(CC, install / "bin/c100"))
+        planner = Path(shutil.copy2(CC.with_name("c100-plan"), install / "bin"))
+        kernel = Path(shutil.copy2(CC.with_name("c100-ir"), install / "bin"))
+        for name in ("c100-fmt", "c100-lsp"):
+            shutil.copy2(CC.with_name(name), install / "bin")
+    else:
+        (install / "build").mkdir(parents=True)
+        (install / "tools").mkdir()
+        driver = Path(shutil.copy2(CC, install / "build/c100"))
+        planner = Path(shutil.copy2(ROOT / "tools/accept.c100", install / "tools"))
+        shutil.copy2(ROOT / "tools/lock.c100", install / "tools")
+        kernel = Path(shutil.copy2(ROOT / "tools/cert.c100", install / "tools"))
+        shutil.copy2(ROOT / "tools/derive.c100", install / "tools")
+        shutil.copy2(CC.parent / "runtime.o", install / "build")
+    shutil.copytree(CC.parent.parent / "std" if STANDALONE else ROOT / "std", install / "std")
     sentinel = work / "invoked"
     hook = work / "clang"
     hook.write_text("#!/bin/sh\n: > invoked\nexit 2\n")
     hook.chmod(0o755)
     offline = dict(os.environ, PATH="", C100_CLANG=str(hook), TMPDIR="/unavailable")
+    native = dict(os.environ)
+    guarded = dict(native, C100_LLC=str(hook), C100_LD=str(hook))
     help_text = run("--help").stdout
-    assert "run --project DIR" in help_text and "build --project DIR" in help_text
+    if STANDALONE:
+        assert "run|build --project DIR" in help_text
+        assert run("interpret", "--project", ROOT / "examples/project").stdout == "0\n"
+    else:
+        assert "run --project DIR" in help_text and "build --project DIR" in help_text
     run("run", "--project", ROOT / "examples/project")
 
     root = work / "tree $(touch invoked)"
@@ -113,15 +141,20 @@ with tempfile.TemporaryDirectory(prefix='entry "$ offline" ') as tmp:
     run(*command, status=42)
     assert not run(*check).stdout
     assert report(*check) == report("check", Path(root.name) / entry.name, "--root", root.name)
-    assert "Published 1" in run(*create).stdout
-    assert "Verified 1" in run(*verify).stdout
+    if STANDALONE:
+        assert run("interpret", "--project", root.name).stdout == "298\n"
+        assert not run(*create).stdout
+        assert not run(*verify).stdout
+        assert run("interpret", "--project", root.name, *locked).stdout == "298\n"
+    else:
+        assert "Published 1" in run(*create).stdout
+        assert "Verified 1" in run(*verify).stdout
     assert list(pins.iterdir()) == [lock]
     run("lock", entry, "--root", root, "-o", "reference.lock")
     canonical = lock.read_bytes()
     assert canonical == (work / "reference.lock").read_bytes()
     run(*create, status=2)
     assert run(*command, "--print-result", *locked).stdout == "298\n"
-    native = dict(os.environ)
     for opt in ("0", "2"):
         run(*build, *locked, "--opt", opt, "-o", output, env=native)
         assert not execute(42)
@@ -158,14 +191,23 @@ with tempfile.TemporaryDirectory(prefix='entry "$ offline" ') as tmp:
     # invalidate the lock directory. A backend must never be reached here.
     (root / "std").mkdir()
     shadow = root / "std/math.c100"
-    for path in (entry, leaf, lib, lock, install / "std/math.c100", driver, planner,
-                 install / "tools/lock.c100", install / "build/runtime.o"):
+    protected = [entry, leaf, lib, lock, install / "std/math.c100", driver, planner]
+    if STANDALONE:
+        protected.extend([kernel, install / "bin/c100-fmt", install / "bin/c100-lsp"])
+    else:
+        protected.extend([install / "tools/lock.c100", install / "build/runtime.o"])
+    for path in protected:
         for dest in (path, linked):
             if dest == linked:
                 os.link(path, dest)
             run(*build, *locked, "-o", dest, status=2)
             if dest == linked:
                 linked.unlink()
+    if STANDALONE:
+        linked.symlink_to(pins, target_is_directory=True)
+        run(*build, *locked, "-o", linked / "extra", status=2)
+        linked.unlink()
+        assert not extra.exists()
     linked.symlink_to(output)
     for dest in (linked, root, shadow, extra, work / "absent/bin", str(work / "dir") + "/"):
         run(*build, *locked, "-o", dest, status=2)
@@ -178,15 +220,36 @@ with tempfile.TemporaryDirectory(prefix='entry "$ offline" ') as tmp:
     # Simulate concurrent edits after IR generation. Produce an executable
     # in the private staging directory so the driver reaches publication.
     fake = work / "backend"
-    fake.write_text('#!/bin/sh\ncp /bin/true "$3" || exit 1\nprintf " " >> "$EDIT"\n')
+    destination = "$7" if STANDALONE else "$3"
+    fake.write_text(f'#!/bin/sh\ncp /bin/true "{destination}" || exit 1\nprintf " " >> "$EDIT"\n')
+    backend = {"C100_LD" if STANDALONE else "C100_CLANG": str(fake)}
     fake.chmod(0o755)
     for path in (entry, leaf, lock, output):
         before = path.read_bytes()
-        changed = dict(native, C100_CLANG=str(fake), EDIT=str(path))
-        run(*build, *locked, "-o", output, env=changed, status=2)
+        changed = dict(native, EDIT=str(path), **backend)
+        status = 1 if STANDALONE and path == leaf else 2
+        rejected = run(*build, *locked, "-o", output, env=changed, status=status)
+        if status == 1:
+            assert "E0304" in rejected.stderr, rejected
         assert path.read_bytes() == before + b" "
         path.write_bytes(before)
         assert output.read_bytes() == original and not list(root.glob(".c100-*"))
+        assert not list(root.glob(".c100.*"))
+
+    if STANDALONE:
+        # Insert a competing output after the final stat, at the actual
+        # rename. A skipped no-clobber move is not a successful publish.
+        competitor = work / "competing product"
+        tools = work / "publication tools"
+        tools.mkdir()
+        mover = tools / "mv"
+        mover.write_text('#!/bin/sh\nprintf winner > "$COMPETING"\nexec "$REAL_MV" "$@"\n')
+        mover.chmod(0o755)
+        race = dict(native, PATH=str(tools) + os.pathsep + native["PATH"],
+                    REAL_MV=shutil.which("mv"), COMPETING=str(competitor))
+        run(*build, *locked, "-o", competitor, env=race, status=2)
+        assert competitor.read_bytes() == b"winner"
+        assert not list(work.glob(".c100.*"))
 
     # Entry bodies are intentionally editable under the ordinary lock.
     entry.write_text(main.replace("math.clamp(lib.get(),0,1000)", "-1"))
@@ -239,7 +302,7 @@ with tempfile.TemporaryDirectory(prefix='entry "$ offline" ') as tmp:
         linked.unlink()
     for path in (third, kernel):
         before = path.read_bytes()
-        changed = dict(native, C100_CLANG=str(fake), EDIT=str(path))
+        changed = dict(native, EDIT=str(path), **backend)
         run(*build, *locked, *both, "-o", output, env=changed, status=2)
         assert path.read_bytes() == before + b" " and output.read_bytes() == original
         path.write_bytes(before)
@@ -272,10 +335,17 @@ with tempfile.TemporaryDirectory(prefix='entry "$ offline" ') as tmp:
     assert report(*check, *locked, *both)["ok"]
 
     # A damaged planner cannot claim success without selecting the entry.
-    planner.write_text(planner.read_text().replace("return io_case(0, 9, 0) == 0;", "return true;"))
-    run(*command, status=2)
-    report(*check, *both, status=2)
+    if STANDALONE:
+        # An installed planner that exits successfully without emitting
+        # a plan must fail before any execution, checking or publication.
+        planner.write_text("#!/bin/sh\nexit 0\n")
+        run(*command, status=2)
+        assert not run(*check, *both, "--json", status=2).stdout
+    else:
+        planner.write_text(planner.read_text().replace("return io_case(0, 9, 0) == 0;", "return true;"))
+        run(*command, status=2)
+        report(*check, *both, status=2)
     run(*verify, status=2)
     run(*build, "-o", output, status=2)
-    assert not sentinel.exists()
+    assert output.read_bytes() == original and not sentinel.exists()
 print("Project entry checks, locks, certificate requirements, runs and guarded native builds passed")
