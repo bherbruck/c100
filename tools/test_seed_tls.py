@@ -1,5 +1,6 @@
 """Direct TLS loopback with temporary trust roots and no C compiler or adapter."""
 import argparse
+import os
 from pathlib import Path
 import re
 import shutil
@@ -141,10 +142,108 @@ def run(exe, args=LAUNCH, status=0, trace=False):
             assert "ping" not in rest and "PING" not in rest
 
 
+def cli_cases(cli, folder, tools, audit):
+    # The planner consumes argv as NUL-separated fields. It emits fixed
+    # actions and indices only, even for names containing shell syntax.
+    planner = cli.with_name("c100-plan")
+    root = folder / "deps $ dir"
+    root.mkdir()
+    for filename in ("frames.c100", "transport.c100"):
+        shutil.copyfile(NETWORK / filename, root / filename)
+    source = folder / "secure.c100"
+    source.write_bytes(APP)
+    lock = folder / "tls lock"
+    product = folder / "tls app"
+    credentials = ("--tls", "ca $file", "server ' chain", "key\nfile")
+    for src, dst in zip(LAUNCH[1:], credentials[1:]):
+        shutil.copyfile(folder / src, folder / dst)
+    base = ("--root", root, MODE)
+    pin = ("--locked", lock)
+
+    def plan(argv, expected):
+        data = b"\0".join(os.fsencode(value) for value in argv) + b"\0\0"
+        out = command([planner], data, status=0 if expected else 2)
+        assert out.split() == expected.split(), (argv, out)
+
+    plan(["run", source, *credentials, "--root", root, *pin, MODE, "--opt", "2"],
+         b"13 8 10 0 45 4 5 6 43 9 46 12")
+    plan(["build", source, MODE, *pin, "-o", product], b"7 0 5 7 43 8 46 11")
+    plan(["lock", source, MODE, "-o", lock], b"5 0 0 5 44 11")
+    for args in [
+        ["run", source, MODE], ["run", source, *credentials],
+        ["run", source, "--linux-loopback", *credentials],
+        ["run", source, MODE, *credentials, *credentials],
+        ["run", source, MODE, "--tls", "ca", "chain", "--print-result"],
+        ["run", source, MODE, "--tls", "", "chain", "key"],
+        ["build", source, MODE, *credentials, "-o", product],
+        ["lock", source, MODE, *credentials, "-o", lock],
+        ["check", source, MODE], ["interpret", source, MODE],
+    ]:
+        plan(args, b"")
+    for flags in ([MODE], ["--linux-loopback"], ["--c-api"], ["--async", "go"],
+                  ["--input-file"], ["--input-tcp"], ["--input-hex", "00"],
+                  ["--stdin"], ["--print-result"]):
+        plan(["build", source, MODE, "-o", product, *flags], b"")
+    for length in (1, 2, 3):
+        plan(["run", source, MODE, *credentials[:length]], b"")
+
+    def invoke(*args, status=0, trace=False, **overrides):
+        env = dict(tools, PATH=os.environ["PATH"], TMPDIR=str(folder), CC="/missing/cc")
+        env.update(overrides)
+        cmd = [cli, *args]
+        if trace:
+            cmd = [shutil.which("strace"), "-qq", "-f", "-s", "500", "-o", "commands",
+                   "-e", "trace=execve", *cmd]
+        p = subprocess.run(cmd, capture_output=True, cwd=folder, env=env, timeout=20)
+        assert p.returncode == status and not p.stdout, (cmd, p.returncode, p.stderr[:400])
+        if not status:
+            assert not p.stderr, p.stderr[:400]
+        assert not list(folder.glob(".c100.*")), args
+        if trace:
+            calls = (folder / "commands").read_text().splitlines()
+            children = [line for line in calls if "execve(" in line and " = 0" in line]
+            assert any("--linux-loopback-tls-project-locked" in line for line in children), children
+            assert any("-l:libssl.so.3" in line and "-l:libcrypto.so.3" in line for line in children)
+            products = [line for line in children if re.search(r'execve\("[^"]*/product"', line)]
+            assert len(products) == 1, children
+            for line in children[1:]:
+                if line == products[0]:
+                    assert '"--tls"' in line and "ca $file" in line
+                else:
+                    assert "ca $file" not in line and "server ' chain" not in line, line
+        return p.stderr
+
+    invoke("lock", source, *base, "-o", lock)
+    original = lock.read_bytes()
+    invoke("build", source, *base, "-o", product)
+    run(product, credentials)
+    invoke("build", source, *base, *pin, "--opt", "2", "-o", product)
+    run(product, credentials)
+    image = product.read_bytes()
+    for value in credentials[1:]:
+        assert os.fsencode(value) not in image and os.fsencode(value) not in original
+    invoke("run", source, *credentials, *pin, *base, "--opt", "2", trace=audit)
+    invoke("run", source, *base, *credentials)
+    invoke("run", source, *base, *pin, "--tls", "other.pem", "local.pem", "leaf.key", status=1)
+    invoke("run", source, *base, *pin, "--tls", "root.pem", "wrong.pem", "leaf.key", status=1)
+    invoke("run", source, *base, "--tls", "missing", "local.pem", "leaf.key", status=2)
+    invoke("run", source, *base, "--tls", "root.pem", "local.pem", root, status=2)
+    invoke("run", source, *base, *credentials, "--input-file", source, status=2)
+    invoke("build", source, "--root", root, "--linux-loopback", "-o", product, status=1)
+    invoke("build", source, *base, *pin, "-o", product, status=2, C100_LD="/missing/ld")
+    assert product.read_bytes() == image
+    (root / "frames.c100").write_bytes((root / "frames.c100").read_bytes() + b"\n")
+    err = invoke("build", source, *base, *pin, "-o", product, status=1)
+    assert err.startswith(b"E0304 "), err
+    assert product.read_bytes() == image and lock.read_bytes() == original
+    print("Direct TLS CLI passed project lock, provider selection, credential isolation and rollback")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--stream", type=Path, required=True)
     parser.add_argument("--zero", type=Path)
+    parser.add_argument("--cli", type=Path)
     parser.add_argument("--trace", action="store_true")
     args = parser.parse_args()
     if args.zero:
@@ -157,6 +256,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="C100 TLS ") as name:
         folder = Path(name)
         credentials(folder)
+        if args.cli:
+            cli_cases(args.cli.resolve(), folder, tools, args.trace)
         for level in (0, 2):
             apps = {name: build(folder, name, ir, level, tools) for name, ir in modules.items()}
             app = apps["secure"]
