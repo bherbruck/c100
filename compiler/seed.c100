@@ -936,10 +936,17 @@ const i32 ARRAY_CELLS = 256;
 // The largest standalone record temporary must fit with its identifier.
 // Additional temporaries in the same function still count independently.
 const i32 TEMP_SLOTS = 1024;
-const i32 RECORD_CELLS = TEMP_SLOTS - 1;
+const i32 RECORD_VALUE_CELLS = TEMP_SLOTS - 1;
+// The language checks declarations in units of eight bytes against
+// PTRDIFF_MAX. A declaration can be valid without any storage for it.
+const u64 MAX_LAYOUT = 1152921504606846975;
+const u64 LAYOUT_RADIX = 1073741824;
 i32 cells(i32 k) {
     if (recordType(k)) {
         i32 count = io_get(VALUE, k - STRUCT_BASE);
+        if (count < 0) { reject(200,k-STRUCT_BASE); }
+        // Forward references get a provisional width. defineField checks
+        // every array edge again when its element layout is available.
         if (count != 0) { return count; }
     }
     return 1;
@@ -954,7 +961,7 @@ i32 arrayID(i32 elem, i32 count, i32 t) {
 // Tag IDs are structural across imports and aliases. After graph loading
 // the high end of the path bank holds 8192 four-cell entries followed by
 // 16384 hash buckets. Links are one-based, with zero for an empty chain.
-// Entries store success type, error type (zero for Option), depth, link.
+// Entries store success type, error type (zero for Option), depth and size, source token and link.
 const i32 TAG_TABLE = 212992;
 // The last cell before the tag table records how many sequence
 // typedefs are visible at file scope, independent of the block stack.
@@ -986,7 +993,7 @@ i32 internTag(i32 a, i32 b, i32 t) {
     while (link != 0) {
         i32 k = TAG_BASE + link - 1;
         if (successType(k) == a && errorType(k) == b) { return k; }
-        link = io_get(PATH_BYTES, tagIndex(k) + 3);
+        link = io_get(PATH_BYTES, tagIndex(k) + 3) % 8192;
     }
     i32 depth = payloadDepth(a);
     if (payloadDepth(b) > depth) { depth = payloadDepth(b); }
@@ -998,25 +1005,83 @@ i32 internTag(i32 a, i32 b, i32 t) {
     set(PATH_BYTES, index, a);
     set(PATH_BYTES, index + 1, b);
     set(PATH_BYTES, index + 2, depth + 1);
-    set(PATH_BYTES, index + 3, io_get(PATH_BYTES, bucket));
+    // The previous head is at most n (8191), leaving 18 bits for
+    // the token that introduced this tag, including across modules.
+    set(PATH_BYTES, index + 3, t * 8192 + io_get(PATH_BYTES, bucket));
     set(PATH_BYTES, bucket, n + 1);
     save(TAG_COUNT, n + 1);
     return k;
 }
 
-// A union costs the size of its largest alternative. Walk the interned
-// DAG only once per node by memoizing sizes after record layout.
+// A materializable payload costs at most 1023 record cells plus
+// 32 discriminants. The two larger codes store the heavier alternative
+// of a declaration-only tag. Follow that edge alone on a cache hit, so
+// a shared binary DAG costs at most one depth-bounded walk per edge.
+const i32 LAYOUT_OK = 2048;
+const i32 LAYOUT_ERR = 2049;
+bool declarationOnly(i32 k) {
+    if (recordType(k)) { return io_get(VALUE,k-STRUCT_BASE) < 0; }
+    return tagged(k) && io_get(PATH_BYTES,tagIndex(k)+2)/4096 >= LAYOUT_OK;
+}
+
+// Query only completed layouts. Split large sizes into two nonnegative
+// 30-bit limbs on the struct keyword, separate from the nominal name,
+// its field list, and the height used for cycle detection.
+u64 layoutCells(i32 k, i32 site) {
+    if (arrayType(k)) {
+        i32 stride = cells(arrayElement(k));
+        if (arrayLength(k) > ARRAY_CELLS/stride) { reject(200,site); }
+        return cast<u64>(arrayLength(k)*stride);
+    }
+    if (recordType(k)) {
+        i32 s = k-STRUCT_BASE;
+        i32 n = io_get(VALUE,s);
+        if (n == 0) { reject(200,site); }
+        if (n > 0) { return cast<u64>(n); }
+        return cast<u64>(io_get(LEFT,s-1))*LAYOUT_RADIX+cast<u64>(io_get(RIGHT,s-1));
+    }
+    if (!tagged(k)) { return 1; }
+    i32 index = tagIndex(k)+2;
+    i32 packed = io_get(PATH_BYTES,index);
+    i32 cached = packed/4096;
+    if (cached == LAYOUT_OK) { return 1+layoutCells(successType(k),site); }
+    if (cached == LAYOUT_ERR) { return 1+layoutCells(errorType(k),site); }
+    if (cached != 0) { return cast<u64>(cached); }
+    u64 a = layoutCells(successType(k),site);
+    u64 b = layoutCells(errorType(k),site);
+    i32 code = LAYOUT_OK;
+    if (b > a) { a = b; code = LAYOUT_ERR; }
+    if (a >= MAX_LAYOUT) {
+        i32 intro = io_get(PATH_BYTES,index+1)/8192;
+        if (tagSpelling(intro)) { fail(400,start(intro),finish(payloadEnd(intro))); }
+        reject(400,site);
+    }
+    if (!declarationOnly(successType(k)) && !declarationOnly(errorType(k))) {
+        code = cast<i32>(a+1);
+    }
+    set(PATH_BYTES,index,packed+code*4096);
+    return a+1;
+}
+
+// Never supply an offset or a partial width to a value consumer. Even
+// a smaller active alternative needs room for the entire tagged union.
 i32 tagCells(i32 k) {
     if (arrayType(k)) { return arrayLength(k) * cells(arrayElement(k)); }
     if (!tagged(k)) { return cells(k); }
-    i32 index = tagIndex(k) + 2;
-    i32 packed = io_get(PATH_BYTES, index);
-    if (packed >= 4096) { return packed / 4096; }
-    i32 a = tagCells(successType(k));
-    i32 b = tagCells(errorType(k));
-    if (b > a) { a = b; }
-    set(PATH_BYTES, index, packed + (a + 1) * 4096);
-    return a + 1;
+    i32 cached = io_get(PATH_BYTES,tagIndex(k)+2)/4096;
+    if (cached > 0 && cached < LAYOUT_OK) { return cached; }
+    u64 n = layoutCells(k,at());
+    if (declarationOnly(k)) { reject(200,at()); }
+    return cast<i32>(n);
+}
+
+void requireStorage(i32 ty, i32 site) {
+    if (pointer(ty)) { ty = pointee(ty); }
+    if (sliceType(ty)) { ty = element(ty); }
+    if (tagged(ty) && io_get(PATH_BYTES,tagIndex(ty)+2) < 4096) {
+        u64 size = layoutCells(ty,site);
+    }
+    if (declarationOnly(ty)) { reject(200,site); }
 }
 
 bool tagSpelling(i32 t) {
@@ -1584,6 +1649,13 @@ void typeName(i32 k) {
     /* void  */ chars(118111105); chars(100032000);
 }
 
+// The C bridge only needs a type name for an unmaterialized declaration.
+// Never ask a host compiler to lay out an enormous unused object.
+void opaqueType(i32 ty) {
+    /* typedef struct  */ chars(116121112); chars(101100101); chars(102032115); chars(116114117); chars(99116032);
+    typeName(ty); typeName(ty); line();
+}
+
 // Arrays own their cells. Each slice type has its own C struct with a
 // checked length and a pointer, const-qualified for a shared loan.
 // Reuse the path scratch bank after resolving the complete import graph.
@@ -1605,6 +1677,10 @@ void ensureSequence(i32 k) {
     if (n >= FILE_TYPES) { reject(200, at()); }
     set(PATH_BYTES, n, k);
     save(TYPE_COUNT, n + 1);
+    if (tagged(k)) {
+        u64 size = layoutCells(k,at());
+        if (declarationOnly(k)) { opaqueType(k); return; }
+    }
     /* typedef struct{ */ chars(116121112); chars(101100101); chars(102032115);
     chars(116114117); chars(99116123);
     if (tagged(k)) {
@@ -1638,10 +1714,8 @@ void temp(i32 x) { put(116); num(x); }
 i32 newTemp(i32 k) {
     i32 x = reg(TEMP) + 1;
     // Charge each copied field against the temporary budget.
-    if (recordType(k)) { x = x + io_get(VALUE, k - STRUCT_BASE); }
-    if (arrayType(k)) { x = x + arrayLength(k) * cells(arrayElement(k)); }
+    if (objectTypeID(k)) { x = x + tagCells(k); }
     if (sliceType(k)) { x = x + 1; }
-    if (tagged(k)) { x = x + tagCells(k); }
     if (closure(k)) { x = x + io_get(SYMBOL, -k + 1); }
     if (x > TEMP_SLOTS) { reject(200, at()); }
     save(TEMP, x);
@@ -7949,6 +8023,7 @@ i32 valueStatement(i32 t, i32 k) {
             k = valueType(root);
         }
         if (k == AUTO) { k = inferred(root); }
+        requireStorage(k,s);
         permitWait(root);
         if (pointer(k)) { pointerMode(root); }
         if (callbackRef(k)) {
@@ -11891,6 +11966,7 @@ void skipBlock() {
 void parameter(i32 definition, i32 index) {
     i32 first = at();
     i32 k = readType();
+    requireStorage(k,first);
     if (!slotType(k)) { reject(200, first); }
     i32 t = at();
     expect(ID);
@@ -17396,6 +17472,7 @@ void function(i32 pass) {
     if (polling && irTransform()) { reject(700,at()); }
     if (polling) { advance(); }
     i32 k = readResult(slotType);
+    requireStorage(k,first);
     i32 s = at();
     expect(ID);
     // Host declarations are checked, including their inert stub bodies.
@@ -18059,7 +18136,7 @@ i32 defineField(i32 ty, i32 depth, i32 field) {
 
 // The struct keyword caches the height of the completed layout. A
 // negative mark detects a by-value cycle, including one through an array.
-// Store the transitive scalar size on the name. Check height even on a
+// Store the materializable size or -1 on the name. Check height even on a
 // cache hit so the limit is independent of declaration order.
 i32 defineRecord(i32 s, i32 depth) {
     i32 height = io_get(VALUE, s - 1);
@@ -18068,30 +18145,42 @@ i32 defineRecord(i32 s, i32 depth) {
     if (height > 0) { return height; }
     set(VALUE, s - 1, -1);
     height = 1;
-    i32 total = 0;
+    u64 total = 0;
     i32 field = io_get(ARITY, s);
     while (field != 0) {
         i32 ty = valueType(field);
         i32 child = defineField(ty, depth + 1, field);
         if (height <= child) { height = child + 1; }
-        if (interpreting()) { set(VM_ADDR,field,total); }
-        // Charge resolved sizes, including the tag and larger alternative.
-        total = total + tagCells(ty);
-        if (total > RECORD_CELLS) { reject(200, field); }
+        u64 width = layoutCells(ty,field);
+        if (width > MAX_LAYOUT-total) { fail(400,start(s-1),finish(io_get(OPERAND,s))); }
+        total = total + width;
         if (arrayType(ty) || tagged(ty)) { ensureSequence(ty); }
         field = io_get(LINK, field);
     }
+    if (total > cast<u64>(RECORD_VALUE_CELLS)) {
+        set(LEFT,s-1,cast<i32>(total/LAYOUT_RADIX));
+        set(RIGHT,s-1,cast<i32>(total%LAYOUT_RADIX));
+        set(VALUE,s,-1);
+        set(VALUE,s-1,height);
+        opaqueType(STRUCT_BASE+s);
+        return height;
+    }
     /* typedef struct{ */ chars(116121112); chars(101100101); chars(102032115);
     chars(116114117); chars(99116123);
+    i32 offset = 0;
     field = io_get(ARITY, s);
     while (field != 0) {
+        if (interpreting()) {
+            set(VM_ADDR,field,offset);
+            offset = offset+tagCells(valueType(field));
+        }
         typeName(valueType(field)); variable(field); line();
         field = io_get(LINK, field);
     }
     // Keep the C99 placeholder in the layout budget too.
     if (total == 0) { integer(); put(122); line(); total = 1; }
     put(125); typeName(STRUCT_BASE + s); line();
-    set(VALUE, s, total);
+    set(VALUE, s, cast<i32>(total));
     set(VALUE, s - 1, height);
     return height;
 }
@@ -18420,6 +18509,7 @@ i32 declareLambda(i32 parent) {
     expect(41);
     expect(45062);
     i32 resultType = readResult(slotType);
+    requireStorage(resultType,t);
     i32 body = at();
     skipBlock();
     set(END, t, finish(at() - 1));
@@ -21037,6 +21127,7 @@ i32 irCells(i32 k) {
         return arrayLength(k)*irCells(item);
     }
     if (recordType(k)) {
+        i32 budget = cells(k);
         i32 field = io_get(ARITY,k-STRUCT_BASE);
         if (field == 0) { return 1; }
         i32 total = 0;
@@ -21044,7 +21135,7 @@ i32 irCells(i32 k) {
             total = total + irCells(valueType(field));
             field = io_get(LINK,field);
         }
-        if (total > cells(k)) { reject(700,reg(CURRENT)); }
+        if (total > budget) { reject(700,reg(CURRENT)); }
         return total;
     }
     return 1;
@@ -21229,7 +21320,7 @@ i32 irIndex(i32 t, i32 depth) {
 }
 
 // Every field is a whole-cell interval in declaration order. The layout
-// pass checks nominal field types and bounds the total at RECORD_CELLS.
+// pass checks nominal field types and bounds stored values at RECORD_VALUE_CELLS.
 i32 irOffset(i32 storage, i32 offset) {
     if (offset == 0) { return storage; }
     i32 address = irFresh();

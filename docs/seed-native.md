@@ -35,8 +35,11 @@ Direct compilation also handles nominal enums, thin function pointers,
 fixed arrays of integers, floats, Booleans, enums or records, and borrowed
 views. A record can contain inline arrays, including arrays of records
 with their own array fields. The checker allows 1,023 logical cells
-per record and 256 per fixed array. Each byte counts as one logical
-cell. A full byte array can share a record with other fields. The
+per stored record and 256 per fixed array. An unused record declaration
+can describe any larger size up to the target address limit within
+the same field, array and nesting bounds. It allocates no LLVM storage.
+Each byte counts as one logical cell. A full byte array can share a
+record with other fields. The
 checker still charges every copied cell against the function's
 1,024 temporary slots and each captured value against the closure's
 256-cell budget.
@@ -76,7 +79,10 @@ written directly into the fresh record buffer. A short final byte group
 retains zero padding. Mixed arrays keep their own storage and evaluate
 each element in order. The [record tests](../tools/test_seed_record_native.py)
 exercise 513 and 1,023 logical cells, including full-width and packed
-storage and the independent per-function temporary limit.
+storage and the independent per-function temporary limit. They also
+check that a 1,024-cell record declaration compiles, a value of that
+type fails with `E0200`, and the first record and tag layouts beyond
+the target address range fail with `E0400`.
 
 ## Owned values and loans
 

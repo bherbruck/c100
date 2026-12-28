@@ -26,10 +26,11 @@ alternative. Constructing, copying and changing a field need no allocation.
 
 The record layout pass visits both alternatives before emitting the containing
 type. A path through a record's fields may contain up to 32 records and tags
-combined. Inline arrays contribute their element's depth. The 1,023-cell record
-limit charges one cell for the discriminant and the larger alternative's size
-for the payload. A repeated layout is checked at every use, including when an
-earlier declaration already computed its size. Cycles through either alternative
+combined. Inline arrays contribute their element's depth. The 1,023-cell
+storage limit for a record value charges one cell for the discriminant
+and the larger alternative's size for the payload. Larger declarations
+can be checked without allocating a value. The checker verifies the depth
+at each use even when the size is cached. Cycles through either alternative
 are rejected. Named thin [callback fields](seed-callable-fields.md) also participate
 in the dependency order. The seed excludes arrays of tags and borrowed fields.
 

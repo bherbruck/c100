@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 from test_seed_array_native import small_stack
-from test_seed_native import BUILD, ROOT, SEEDS, oracle, run, tool_env
+from test_seed_native import BUILD, ROOT, SEEDS, ZERO, oracle, run, tool_env
 
 
 COPY = """module records;
@@ -354,6 +354,44 @@ def record_frame(n):
             f"async void f({args}){{await yield_now();}}i32 main(){{return 42;}}")
 
 
+UNUSED_TAG = ("module over;struct S{Option<T> x;};"
+              "struct T{u8[256] a;u8[256] b;u8[256] c;u8[255] d;};")
+
+
+def max_layout():
+    # P_i = 16^i. M_i = M_(i-1) + 15 * P_i = 16^(i+1)-1.
+    # At i=14 the record fills every complete eight-byte target slot.
+    types = ["module edge;struct P0{};"]
+    for i in range(15):
+        if i:
+            types.append(f"struct P{i}{{" + "".join(f"P{i-1} p{j};" for j in range(16)) + "};")
+        prefix = f"M{i-1} saved;" if i else ""
+        types.append(f"struct M{i}{{" + prefix + "".join(f"P{i} p{j};" for j in range(15)) + "};")
+    return "".join(types)
+
+
+def layout_errors():
+    for extra in ("struct Bad{M14 value;bool extra;};", "type Over=Option<M14>;",
+                  "struct Bad{Result<u8,M14> data;};", "type Over=Result<M14,u8>;"):
+        yield "E0400", max_layout() + extra + "i32 main(){return 0;}"
+
+
+def storage_errors():
+    # Stage zero supports these values. Each seed backend must reject
+    # before it could use a partial width or a missing field offset.
+    for extra in (
+        "void take(S x){}", "void take(S* x){}", "void take(slice<S> x){}",
+        "async void take(S x){await yield_now();}",
+        "void local(){auto value=S{x:None};}",
+        "void local(){Result<i32,S> x=Ok(42);}",
+        "void local(){own Option<S>* p=alloc(None);free(p);}",
+        "void local(){auto f=fn(S arg)->void{};}",
+        "type Fn=fn()->S;void project(Fn f){auto x=f().x;}",
+        "type Rows=S[1];", "type Rows=Option<S[1]>;",
+    ):
+        yield UNUSED_TAG + extra + "i32 main(){return 0;}"
+
+
 def record_limits():
     # The array limit applies to each occurrence, including through
     # aliases, forward layouts and inactive alternatives.
@@ -361,8 +399,7 @@ def record_limits():
         yield "module forward;struct Outer{" + field + "};type Rows=Row[129];" + \
               "struct Row{u8 x;u8 y;};i32 main(){return 0;}"
     yield record_layout(1024) + "i32 main(){return 0;}"
-    yield ("module over;struct S{Option<T> x;};"
-           "struct T{u8[256] a;u8[256] b;u8[256] c;u8[255] d;};i32 main(){return 0;}")
+    yield from storage_errors()
     # Legal 1023-cell layout, two independent temporaries need 1025 slots.
     yield record_layout(1023) + "void extra(Wide x){auto y=x;auto z=1;}i32 main(){return 0;}"
     yield LARGE + "type List=Packet[1];"
@@ -427,6 +464,12 @@ def fixtures():
 def record_fixtures():
     from test_semantic_cache import TAGGED
 
+    yield "unused_tag_1024", UNUSED_TAG + "i32 main(){return 0;}", 0
+    # Full address range with repeated children, aliases and a callback
+    # signature. No value of any wide type is needed by the executable.
+    yield "max_layout", (max_layout() + "type View=slice<M14>;type Fn=fn(M14)->M14;"
+                         "type Wide=Result<M13,P14>;struct Root{Wide a;Wide b;};"
+                         "i32 main(){return 42;}"), 42
     yield "guarded_tag", TAGGED + """
 i32 main(){
     #check(answer(-2147483648)==-2147483647);
@@ -538,7 +581,20 @@ def reject(folder, env):
     src, out = folder / "bad.c100", folder / "installed"
     out.write_bytes(b"saved")
     blocked = dict(env, C100_LLC="/missing/llc", C100_LD="/missing/ld")
+    for text in storage_errors():
+        src.write_text(text)
+        run(ZERO, "check", src)
+    for _, text in layout_errors():
+        src.write_text(text)
+        spans = set()
+        for cc in (ZERO, *SEEDS):
+            raw, _ = run(cc, "check", src, "--json", status=1)
+            diagnostic = json.loads(raw)["diagnostics"][0]
+            assert diagnostic["code"] == "E0400", diagnostic
+            spans.add((diagnostic["start"], diagnostic["end"]))
+        assert len(spans) == 1, spans
     for code, text in [
+        *layout_errors(),
         ("E0400", TAG_FLOW.replace("Err(8)?", "None?")),
         ("E0401", TAG_FLOW.replace("Err(8)?", "Err(256)?")),
         ("E0401", initialized_layout(1023, packed=True).replace("00042", "256")),

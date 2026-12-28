@@ -746,7 +746,9 @@ every condition test. Proof-only expressions never run.
 Enums, records and fixed arrays have value semantics. Arguments,
 assignments and returns copy the whole value. The interpreter accepts
 up to 64 fields per record, 32 levels of nested records, 1,023 scalar
-slots per record and 256 per fixed array. Fields occupy consecutive
+slots per stored record and 256 per fixed array. [Unused record
+declarations](../compiler/README.md) can describe larger layouts within
+the target address range. Fields occupy consecutive
 slots in declaration order. Even an empty record occupies one slot.
 A record containing a full `u8[256]` and a flag occupies 257 slots.
 The array limit still applies to each array inside a record.

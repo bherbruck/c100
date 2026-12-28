@@ -232,6 +232,19 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
     unit = run(STAGES[3], "emit-c", path).stdout
     assert unit.count(b"typedef struct{") == 10, unit[:500]
 
+    # The same DAG can describe an unused 1024-cell declaration.
+    path.write_text("module demo;" + dag + "struct Huge{R9 a;R9 b;};i32 main(){return 0;}")
+    compare(path, out, 0)
+
+    # Shared tagged aliases above the value limit still need bounded
+    # layout checks. Expanding this graph would visit 2^31 leaves.
+    unused = "struct S{u8[256] a;u8[256] b;u8[256] c;u8[256] d;u8 other;};"
+    path.write_text("module demo;" + unused + "i32 main(){return 0;}")
+    compare(path, out, 0)
+    aliases = "type X0=S;" + "".join(f"type X{i+1}=Result<X{i},X{i}>;" for i in range(31))
+    path.write_text("module demo;" + unused + aliases + "i32 main(){return 0;}")
+    compare(path, out, 0)
+
     for op in ("view", "view_mut"):
         path.write_text("module demo;struct S{u8[2] data;};void f(S s){auto x="
                         + op + "(s.data,0,2);}i32 main(){return 0;}")
@@ -244,10 +257,11 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
     for decl, code in [
         (chain(33, False), "E0200"),
         (chain(33, True), "E0200"),
-        (dag + "struct Huge{R9 a;R9 b;};", "E0200"),
+        (dag + "struct Huge{R9 a;R9 b;};void take(Huge x){}", "E0200"),
         ("struct Outer{Rows values;};type Rows=Row[129];struct Row{i32 a;i32 b;};", "E0200"),
         ("struct Row{u8[65] data;};type Rows=Row[4];", "E0200"),
-        ("struct S{u8[256] a;u8[256] b;u8[256] c;u8[256] d;u8 other;};", "E0200"),
+        (unused + "void take(S x){}", "E0200"),
+        (unused + aliases + "void take(X31 x){}", "E0200"),
         ("struct S{u8[256] data;};void f(S s){auto a=s;auto b=a;auto c=b;auto d=c;}", "E0200"),
         ("type Item=Option<i32>;struct S{Item[1] values;};", "E0200"),
         ("struct S{u8[2] data;};#terminates void f(S s){s.data[0]=1;}", "E0700"),
