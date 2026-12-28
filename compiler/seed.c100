@@ -5141,7 +5141,15 @@ i32 rangeExpr(i32 t, i32 depth) {
         }
         return t;
     }
-    if ((k == 47 || k == 37) && kind(b) == INT && magnitude(b, 0) != 0) { return t; }
+    if (k == 47 || k == 37) {
+        // For unsigned x and positive y, both x/y and x%y are at
+        // most x. Only the remainder is strictly below y. Use the
+        // operand snapshots so later writes cannot move these bounds.
+        rangeRequire(ranged(0, y, true));
+        rangeEdge(1, t, x);
+        if (k == 37) { rangeEdge(2, t, y); }
+        return t;
+    }
     if (k == 43 && kind(b) == INT && magnitude(b, 0) == 1) {
         unitStep(t, x, true);
         rangeRequire(boundedStep(t, x, y, true));
@@ -5166,7 +5174,8 @@ i32 rangeExpr(i32 t, i32 depth) {
     i32 lo = rangeAtom(io_get(RIGHT, delta));
     i32 hi = rangeAtom(io_get(LEFT, delta));
     rangeRequire(x == lo && ranged(lo, hi, false));
-    bool inside = magnitude(io_get(RIGHT, b), 0) > 1 && ranged(lo, hi, true);
+    i32 divisor = io_get(RIGHT, b);
+    bool inside = kind(divisor) == INT && magnitude(divisor, 0) > 1 && ranged(lo, hi, true);
     rangeEdge(1, lo, t);
     if (inside) { rangeEdge(2, t, hi); }
     else { rangeEdge(1, t, hi); }
