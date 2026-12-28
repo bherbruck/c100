@@ -1,6 +1,7 @@
 """Exercise the installed single-module compiler without a C runtime."""
 import json
 import os
+import struct
 from pathlib import Path
 import subprocess
 import tempfile
@@ -38,6 +39,7 @@ def check(folder, first, source, level, tools):
         module = command([exe, "--compiler"], source)
         assert module == first, (generation, "compiler changed its own translation")
 
+    cell_bounds(folder, first, level, tools)
     root_scope_lookup(folder, exe, level, tools)
     library(folder, exe, level, tools)
     services(folder, exe)
@@ -64,6 +66,52 @@ def check(folder, first, source, level, tools):
     command([exe, "--print-result", "--compiler"], source, 2)
     source_limits(folder, exe, level)
     print(f"Direct compiler -O{level} passed three generations, application and rejection checks")
+
+
+def cell_bounds(folder, module, level, tools):
+    # Exercise the emitted accessors with coordinates that a well-formed
+    # program never supplies. Isolate them from normal compiler startup.
+    assert module.count(b"call void @init(ptr %stack)\ncall void @select_banks()\n") == 1
+    probe = module[:module.index(b"define internal void @write(")]
+    for line in module.splitlines(keepends=True):
+        if line.startswith((b"@cells =", b"@live_table =", b"@interface =")):
+            probe += line
+    probe += module[module.index(b"@bank_limit ="):module.index(b"define internal i32 @io_write(")]
+    probe += b"""
+define void @c100_start(ptr %stack) noreturn {
+  %packet = alloca [3 x i32]
+  %n = call i64 asm sideeffect "syscall", "={rax},{rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 0, i64 0, ptr %packet, i64 12)
+  %full = icmp eq i64 %n, 12
+  br i1 %full, label %go, label %bad
+go:
+  %iface = load i32, ptr %packet
+  %b = getelementptr i32, ptr %packet, i32 1
+  %i = getelementptr i32, ptr %packet, i32 2
+  %bank = load i32, ptr %b
+  %index = load i32, ptr %i
+  store i32 %iface, ptr @interface
+  call void @select_banks()
+  %written = call i32 @io_set(i32 0, i32 %bank, i32 %index, i32 42)
+  %value = call i32 @io_get(i32 0, i32 %bank, i32 %index)
+  %ok = icmp eq i32 %value, 42
+  br i1 %ok, label %done, label %bad
+done:
+  call void @exit(i32 0)
+  unreachable
+bad:
+  call void @exit(i32 3)
+  unreachable
+}
+"""
+    _, exe = compile_module(folder, "cell-bounds", probe, level, tools)
+    expanded = {*range(50, 57), 85, 86, 89, 90, 91, 95, 96, 97, 100, 127, 128, 131, 145, 147}
+    for mode in [-1, *range(150), 2**31 - 1]:
+        limit = 23 if mode in expanded else 13
+        command([exe], struct.pack("<iii", mode, limit - 1, 524287))
+        command([exe], struct.pack("<iii", mode, limit, 0), 2)
+    for mode in (0, 90):
+        for bank, index in [(-1, 0), (0, -1), (0, 524288), (2**31 - 1, 0)]:
+            command([exe], struct.pack("<iii", mode, bank, index), 2)
 
 
 def root_scope_lookup(folder, compiler, level, tools):
