@@ -159,18 +159,24 @@ static bool require_certificates(Context *c, Options *o) {
         /* Names are ASCII identifiers. Keep the original single-function
          * report and make unattempted obligations explicit for a set. */
         size_t size=192;
-        for (unsigned i=0; i<set->count; ++i) size+=strlen(set->function[i])+96;
+        for (unsigned i=0; i<set->count; ++i)
+            size+=strlen(set->function[i])+96+(set->rule[i] ? strlen(set->rule[i])+24 : 0);
         char *fields=arena_alloc(c,size);
         size_t used=snprintf(fields,size,",\"certificate\":\"%s\",\"scope\":\"typed-ast\","
                                         "\"whole_program\":false,\"native_code\":false",result);
         if (set->count==1) {
-            snprintf(fields+used,size-used,",\"function\":\"%s\"",set->function[0]);
+            used+=snprintf(fields+used,size-used,",\"function\":\"%s\"",set->function[0]);
+            if (set->rule[0])
+                snprintf(fields+used,size-used,",\"requiredRule\":\"%s\"",set->rule[0]);
         } else {
             used+=snprintf(fields+used,size-used,",\"certificates\":[");
             for (unsigned i=0; i<set->count; ++i) {
                 const char *status=i<checked ? "checked" : i==checked ? result : "skipped";
-                used+=snprintf(fields+used,size-used,"%s{\"function\":\"%s\",\"status\":\"%s\"}",
+                used+=snprintf(fields+used,size-used,"%s{\"function\":\"%s\",\"status\":\"%s\"",
                                i?",":"",set->function[i],status);
+                if (set->rule[i])
+                    used+=snprintf(fields+used,size-used,",\"requiredRule\":\"%s\"",set->rule[i]);
+                fields[used++]='}';
             }
             strcpy(fields+used,"]");
         }
@@ -276,7 +282,7 @@ int invoke(Context *c, Node *fn, int argc, char **argv, bool run) {
 }
 
 static int usage(FILE *stream) {
-    fputs("usage: c100 check FILE [--json] [--root DIR] [--locked PATH] [--require-cert FUNCTION ARTIFACT]...\n"
+    fputs("usage: c100 check FILE [--json] [--root DIR] [--locked PATH] [--require-cert FUNCTION[@RULE] ARTIFACT]...\n"
           "       c100 check --project DIR [--locked LOCKDIR]\n"
           "       c100 lock FILE [--root DIR] -o PATH\n"
           "       c100 lock --project DIR (-o NEW_LOCKDIR | --verify LOCKDIR)\n"
@@ -284,19 +290,19 @@ static int usage(FILE *stream) {
           "       c100 rebuild|bootstrap\n"
           "       c100 dist [--check]\n"
           "       c100 package [--manifest|--check-manifest|--gzip|--verify]\n"
-          "       c100 build FILE -o PATH [--locked PATH] [--require-cert FUNCTION ARTIFACT]... [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
+          "       c100 build FILE -o PATH [--locked PATH] [--require-cert FUNCTION[@RULE] ARTIFACT]... [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE --certificate-coverage --json [--strict]\n"
           "       c100 prove FILE --certify FUNCTION -o ARTIFACT [--proof-cache DIR] [--strict] [--json]\n"
           "       c100 replay-proof FILE FUNCTION ARTIFACT [--json]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
           "       c100 run|build FILE --async FUNCTION [--input-hex HEX | --stdin | --input-file [PATH]] ...\n"
           "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
-          "       c100 serve FILE --session NAME [--watch] [--extend] [--root DIR] [--require-cert FUNCTION ARTIFACT | --derive-cert FUNCTION]... [--native [--llvm-lib ABS_PATH]]\n"
+          "       c100 serve FILE --session NAME [--watch] [--extend] [--root DIR] [--require-cert FUNCTION[@RULE] ARTIFACT | --derive-cert FUNCTION[@RULE]]... [--native [--llvm-lib ABS_PATH]]\n"
           "       c100 client NAME COMMAND [ARGS...]\n"
           "       c100 bench FILE --replace FROM TO [--native [--llvm-lib ABS_PATH]] [--samples N] [--warmup N] [--root DIR] [--locked PATH] --call FUNCTION [ARGS...]\n"
-          "       c100 watch FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--root DIR] [--require-cert FUNCTION ARTIFACT]... [--call FUNCTION ARGS... | --step FUNCTION]\n"
-          "       c100 live FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--require-cert FUNCTION ARTIFACT | --derive-cert FUNCTION]...\n"
-          "       c100 run FILE [--print-result] [--locked PATH] [--require-cert FUNCTION ARTIFACT]...\n"
+          "       c100 watch FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--root DIR] [--require-cert FUNCTION[@RULE] ARTIFACT]... [--call FUNCTION ARGS... | --step FUNCTION]\n"
+          "       c100 live FILE [--extend] [--native [--llvm-lib ABS_PATH]] [--require-cert FUNCTION[@RULE] ARTIFACT | --derive-cert FUNCTION[@RULE]]...\n"
+          "       c100 run FILE [--print-result] [--locked PATH] [--require-cert FUNCTION[@RULE] ARTIFACT]...\n"
           "       c100 ir|llvm|tokens|index FILE\n"
           "       c100 eval|fuzz FILE FUNCTION [--locked PATH] ... | replay FILE WITNESS [--locked PATH]\n"
           "       c100 search|describe|examples|capabilities ...\n"
@@ -502,7 +508,14 @@ static int driver(Context *c, int argc, char **argv) {
                  ((serving || EQS(cmd,"live")) && EQS(arg,"--derive-cert"))) {
             bool derive=EQS(arg,"--derive-cert");
             if (required.count==REQUIRED_LIMIT || argc-i < (derive ? 2 : 3)) return usage(stderr);
-            const char *name=argv[++i], *path=derive ? NULL : argv[++i];
+            char *name=arena_str(c,argv[++i]);
+            const char *path=derive ? NULL : argv[++i];
+            char *rule=strchr(name,'@');
+            if (rule) {
+                *rule++=0;
+                if (!certificate_rule(rule)) return usage(stderr);
+                required.rule[required.count]=rule;
+            }
             if (!*name || (*name>='0' && *name<='9') ||
                 name[strspn(name,"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")] ||
                 (path && (!*path || !strncmp(path,"--",2)))) return usage(stderr);

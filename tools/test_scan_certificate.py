@@ -178,6 +178,72 @@ def legacy():
     assert proof.read_bytes() == LEGACY
 
 
+def pinned():
+    source.write_text(BASE+ENTRY)
+    report(*issue)
+    original=proof.read_bytes()
+    v1=["--require-cert","seek@slice-scan-v1",proof]
+    v2=["--require-cert","seek@slice-scan-v2",proof]
+    for name in ("@slice-scan-v1","seek@","seek@@slice-scan-v2",
+                 "seek@unsupported","seek@slice-scan","seek@slice-scan-v3"):
+        run("check",source,"--require-cert",name,proof,status=2)
+    run("check",source,*v2,*v1,status=2)
+    run("check",source,*flags,*v2,status=2)
+    assert report("check",source,*v2)["requiredRule"]=="slice-scan-v2"
+    failed=report("check",source,*v1,status=1)
+    assert failed["certificate"]=="rejected" and failed["requiredRule"]=="slice-scan-v1"
+    assert report("check",source,"--require-cert","seek@slice-fill-v1",proof,
+                  status=1)["certificate"]=="rejected"
+    # A populated native cache cannot satisfy a policy on the caller's
+    # behalf. Keep both the old executable and its cache on rejection.
+    out=folder/"pinned"
+    build=["build",source,"--cache",folder/"build-cache","-o",out]
+    run(*build,*v2,native=True)
+    binary=out.read_bytes()
+    def cache_records():
+        return {f:f.read_bytes() for f in (folder/"build-cache").glob("*/*.bin")}
+    before=cache_records()
+    assert before
+    proof.write_bytes(LEGACY)
+    run(*build,*v2,status=1)
+    assert out.read_bytes()==binary and cache_records()==before
+    assert report("check",source,*v1)["certificate"]=="checked"
+    assert report("check",source,*v2,status=1)["certificate"]=="rejected"
+    run("run",source,*v2,status=1)
+    # The second item is not attempted after a wrong root rule.
+    result=report("check",source,*v2,"--require-cert","probe",folder/"missing",status=1)
+    assert result["certificates"]==[
+        {"function":"seek","status":"rejected","requiredRule":"slice-scan-v2"},
+        {"function":"probe","status":"skipped"}]
+    for native in (False,True):
+        source.write_text(BASE+ENTRY)
+        proof.write_bytes(original)
+        with start("live",source,*v2,*(["--native"] if native else []),cc=CC) as (p,read):
+            assert read()["activeCertificate"]["requiredRule"]=="slice-scan-v2"
+            source.write_text(BASE+ENTRY.replace("return cast","return 1+cast"))
+            proof.write_bytes(LEGACY)
+            assert read("reload 1")["error"]=="certificate rejected"
+            assert read("prepare 1")["proofJob"]["ticket"]==1
+            proof.write_bytes(original)
+            wait(read,1,"rejected")
+            assert read("commit 1")["error"]=="certificate rejected"
+            assert read("call probe")["value"]==2
+            assert read("prepare 1")["proofJob"]["ticket"]==2
+            wait(read,2)
+            assert read("commit 2")["activeCertificate"]["revision"]==2
+            assert read("call probe")["value"]==3
+            quit_session(p)
+    # In-memory issuance always constructs the current rule.
+    with start("live",source,"--derive-cert",v2[1],cc=CC) as (p,read):
+        row=read()["activeCertificate"]
+        assert row["requiredRule"]=="slice-scan-v2" and row["evidence"]=="derived"
+        quit_session(p)
+    with start("live",source,"--derive-cert",v1[1],cc=CC) as (p,read):
+        row=read()
+        assert row["revision"]==0 and row["error"]=="certificate rejected",row
+        assert p.wait(timeout=15)==1
+
+
 def mutate():
     source.write_text(BASE)
     report(*issue)
@@ -342,6 +408,7 @@ with tempfile.TemporaryDirectory(prefix="scan certificate ") as tmp:
     flags = ["--require-cert","seek",proof]
     count = oracle()
     legacy()
+    pinned()
     mutate()
     cache()
     live(False)

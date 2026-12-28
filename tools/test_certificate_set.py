@@ -93,6 +93,16 @@ def standalone():
         options.extend(["--require-cert",n,paths[n]])
     assert len(json.loads(run("check",src,*options,"--json"))["certificates"])==16
     run("check",src,*options,*flags[:3],status=2)
+    pinned=options.copy()
+    for i in range(1,len(pinned),3):
+        pinned[i]+="@ordered-quotient-v1"
+    rows=json.loads(run("check",src,*pinned,"--json"))["certificates"]
+    assert rows==[dict(function=n,status="checked",requiredRule="ordered-quotient-v1")
+                  for n in names]
+    pinned[-2]=names[-1]+"@branch-selection-v1"
+    rows=json.loads(run("check",src,*pinned,"--json",status=1))["certificates"]
+    assert [r["status"] for r in rows]==["checked"]*15+["rejected"]
+    assert rows[-1]["requiredRule"]=="branch-selection-v1"
 
 
 def mixed():

@@ -19,6 +19,27 @@ succeed before lowering, execution or a native cache lookup. A stale claim,
 invalid proof or missing artifact leaves any previous executable in place.
 To recover, inspect the changes and issue appropriate evidence separately.
 
+## Requiring a particular rule
+
+Use `FUNCTION@RULE` to require an exact version of the root proof rule.
+For example, a [scan](scan-certificate.md) using v2 proves first match
+or absence. A valid v1 file proves the older safety and termination claims.
+
+```sh
+build/c100 prove std/mem.c100 --strict --certify find_byte -o build/find.cert --json
+build/c100 check std/mem.c100 --json --require-cert find_byte@slice-scan-v2 build/find.cert
+```
+
+A pinned check reports `requiredRule`. A different rule, even a newer
+version, fails the check. Without a pin the artifact selects any
+compatible rule. Unknown rule names and repeated functions, including
+a mix of pinned and unpinned requests for one name, are usage errors.
+
+This option checks the rule used in replay. To require a particular
+predicate, divisor or byte order, inspect the reconstructed claim and
+retain that artifact separately. A rule alone guarantees neither caller
+safety nor the correctness of the executable.
+
 ## Requiring several functions together
 
 Repeat `--require-cert` for up to 16 distinct root functions. Each file

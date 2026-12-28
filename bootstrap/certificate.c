@@ -1624,13 +1624,24 @@ int certificate_coverage(Context *c) {
     return fflush(stdout) || ferror(stdout) ? 2 : rc;
 }
 
-static int check_one(Context *c,const char *name,const char *path,ReplayKernel *kernel,
-                     ReplayKernel *constructor) {
+bool certificate_rule(const char *name) {
+    for (size_t i=1;i<sizeof rules/sizeof *rules;++i)
+        if (rules[i].name && !strcmp(name,rules[i].name)) return true;
+    return false;
+}
+
+static int check_one(Context *c,const char *name,const char *path,const char *rule,
+                     ReplayKernel *kernel,ReplayKernel *constructor) {
     if (!path && !constructor->source) return 2;
     ProofGraph graph={0};
     Node *fn=find_function(c,name);
-    if (!reconstruct(&graph,fn)) return 1;
-    return execute(c,&graph,path,path!=NULL,NULL,kernel,constructor);
+    ProofData *root=reconstruct(&graph,fn);
+    if (!root) return 1;
+    int rc=execute(c,&graph,path,path!=NULL,NULL,kernel,constructor);
+    /* Only replay knows which rule was actually discharged. A legacy
+     * artifact can establish less than a newly reconstructed goal. */
+    if (!rc && rule && strcmp(rule,rules[root->rule].name)) return 1;
+    return rc;
 }
 
 /* Separate bundles never share assumptions. A failure in any bundle
@@ -1646,7 +1657,7 @@ int replay_frozen(Context *c,const RequiredProofs *set,const ProofInputs *inputs
     *checked=0;
     for (unsigned i=0; i<set->count; ++i) {
         kernel.evidence=inputs && set->artifact[i] ? &inputs->artifacts[i] : NULL;
-        rc=check_one(c,set->function[i],set->artifact[i],&kernel,&constructor);
+        rc=check_one(c,set->function[i],set->artifact[i],set->rule[i],&kernel,&constructor);
         if (rc) break;
         ++*checked;
     }

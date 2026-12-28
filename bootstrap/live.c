@@ -427,6 +427,10 @@ static void reply(Snapshot *s, const char *err, Context *candidate, const char *
             if (i) fputc(',',s->out);
             fputs("{\"function\":",s->out);
             json_string(s->out,s->checked->function[i]);
+            if (s->checked->rule[i]) {
+                fputs(",\"requiredRule\":",s->out);
+                json_string(s->out,s->checked->rule[i]);
+            }
             if (!s->checked->artifact[i]) fputs(",\"evidence\":\"derived\"",s->out);
             fprintf(s->out,",\"revision\":%u,\"scope\":\"typed-ast\",\"status\":\"checked\"}",s->rev);
         }

@@ -133,12 +133,11 @@ the nine original safety, bound and termination claims. V1 has no
 missing rows and extra rows fail replay. A v1 cache record cannot supply
 a v2 hit.
 
-For first-match guarantees, issue a fresh certificate, check the
-`slice-scan-v2` rule and the desired `predicate` in the replay report,
-then keep that file for [required replay](build-certificates.md).
-The publication gate checks the supplied artifact's own claim. It does
-not pin a minimum rule version if the artifact is replaced. A live
-`--derive-cert` request always constructs the current rule.
+For first-match guarantees, [require the exact rule](build-certificates.md#requiring-a-particular-rule)
+with `--require-cert find_byte@slice-scan-v2 build/find.cert`. A replaced
+v1 file will fail this check. Inspect the `predicate` in the replay
+report and retain the file if you also need a particular comparison.
+A live `--derive-cert` request always constructs the current rule.
 
 ## Scope and tests
 

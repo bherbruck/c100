@@ -16,6 +16,23 @@ build/c100 serve examples/midpoint.c100 --session arithmetic --require-cert midp
 
 Run each foreground command separately. Put the option before a watch action. The server selects the function and artifact at startup. Session clients cannot change either one. The option also works with `--native` and the optional LLVM backend.
 
+## Requiring a particular rule
+
+The [exact rule requirement](build-certificates.md#requiring-a-particular-rule)
+also works for live publication. Run either command after issuing the
+file in the linked example, or use the second command alone.
+
+```sh
+build/c100 live std/mem.c100 --require-cert find_byte@slice-scan-v2 build/find.cert
+build/c100 live std/mem.c100 --derive-cert find_byte@slice-scan-v2
+```
+
+Active entries include `requiredRule` when pinned. The in-memory
+constructor always issues the current rule. A pin to a legacy rule
+therefore requires a file with that legacy proof. A mismatch rejects
+the candidate, including when background work finishes after the file
+has changed. Each job checks its frozen inputs.
+
 ## Several required functions
 
 Use the [same repeated options as a build](build-certificates.md#requiring-several-functions-together).

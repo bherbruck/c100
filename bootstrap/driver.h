@@ -8,6 +8,8 @@ typedef struct {
     unsigned count;
     /* Only --derive-cert requests have a null artifact path. */
     const char *function[REQUIRED_LIMIT], *artifact[REQUIRED_LIMIT];
+    /* Optional exact root rule, including its version. */
+    const char *rule[REQUIRED_LIMIT];
 } RequiredProofs;
 typedef struct {
     const char *file, *root, *output, *opt, *host, *cache_dir, *llvm_lib, *locked, *target;
