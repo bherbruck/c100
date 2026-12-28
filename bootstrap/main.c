@@ -334,7 +334,7 @@ static int usage(FILE *stream) {
           "       c100 build --project DIR -o PATH [--opt 0|2] [--locked LOCKDIR] [--require-cert FUNCTION[@RULE] ARTIFACT]...\n"
           "       c100 run --project DIR [--print-result] [--locked LOCKDIR] [--require-cert FUNCTION[@RULE] ARTIFACT]...\n"
           "       c100 check|lock|build FILE --freestanding [--target TRIPLE] ...\n"
-          "       c100 rebuild [--sanitize] | bootstrap\n"
+          "       c100 rebuild [--sanitize] | bootstrap [--verify]\n"
           "       c100 dist [--check]\n"
           "       c100 package [--manifest|--check-manifest|--gzip|--verify]\n"
           "       c100 build FILE -o PATH [--locked PATH] [--require-cert FUNCTION[@RULE] ARTIFACT]... [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
@@ -508,7 +508,10 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
         if (argc==3 && EQS(argv[2],"--verify")) return package_tool(c,PACKAGE_VERIFY);
         return usage(stderr);
     }
-    if (EQS(cmd,"bootstrap")) return argc==2 ? bootstrap_tool() : usage(stderr);
+    if (EQS(cmd,"bootstrap")) {
+        if (argc==2 || (argc==3 && EQS(argv[2],"--verify"))) return bootstrap_tool(argc==3);
+        return usage(stderr);
+    }
     if (argc < 3) return usage(stderr);
     bool build = EQS(cmd,"build"), proof = EQS(cmd,"prove"), run = EQS(cmd,"run");
     if (EQS(cmd,"client")) return argc<4 ? usage(stderr) : session_client(argv[2],argc-3,argv+3);

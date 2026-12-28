@@ -5,7 +5,18 @@ Run from a trusted source root on Linux x86-64 with a C99 compiler and Clang. Se
     sh bootstrap/stage0.sh
     build/c100 bootstrap
 
-The first command builds the C99 driver. The second compiles and runs the [build coordinator](build.c100) with a [small host adapter](build_host.c). The coordinator builds three stages in a private directory, compares the last two executables byte for byte and requests one rename per stage. A compiler error or failed comparison preserves the previous stages. The individual renames are atomic. An interruption during final installation can leave a mixed set, so rerun the command after an interrupted installation.
+The first command builds the C99 driver. The second compiles and runs the [C100 coordinator](build.c100) with its [host adapter](build_host.c). It builds three compilers in a private directory. Before publishing any of them, it requires byte equality for each of these comparisons.
+
+* Stage 2 and stage 3 executables.
+* Token boundaries from stages 0–3 for both `compiler/seed.c100` and `compiler/build.c100`.
+
+For release verification, the following command adds two comparisons before publication. It checks the generated C for the hosted seed from stages 1–3 and the optimized LLVM IR from three independent Clang invocations at `-O2`. Keeping those extra translation and optimization passes explicit saves time on routine bootstraps.
+
+    build/c100 bootstrap --verify
+
+The coordinator uses neither Make nor Python. It fixes the locale, time zone, source epoch and flags. Each IR comparison invocation receives the identical verified C bytes on stdin, so the path of a temporary file cannot change the module name. Each verification subprocess must finish successfully within 90 seconds and produce a nonempty output smaller than 64 MiB or the inherited file-size limit, whichever is smaller. Outputs are held in sealed Linux memory files. A source rejection returns 1. A failed comparison or tool returns 2.
+
+A failed build or comparison preserves all previous stages. Cooperating coordinators serialize installation. They reject existing symlinks or non-regular outputs, prepare rollback links and restore earlier stages on a failed rename. Each rename is atomic. Readers can observe a mixed set during installation, and a crash or a failed rollback can leave one behind. Rerun bootstrap after an interrupted installation.
 
 For independent checks with Python 3 and Make, run the following command.
 

@@ -382,7 +382,7 @@ done:
 /* Build the trusted tool from this driver's own checkout. The coordinator
  * decides the order, requests a fixed-point comparison and publishes only
  * after all compilers succeed. This path has no Make or Python dependency. */
-int bootstrap_tool(void) {
+int bootstrap_tool(bool verify) {
     char exe[PATH_MAX], local[PATH_MAX];
     ssize_t n = readlink("/proc/self/exe",exe,sizeof exe);
     if (n<0 || n>=(ssize_t)sizeof exe) return 2;
@@ -398,7 +398,7 @@ int bootstrap_tool(void) {
                      "--opt","2","-o",tool,NULL};
     int status = spawn_tool(build);
     if (!status) {
-        char *run[] = {tool,exe,tmp,NULL};
+        char *run[] = {tool,exe,tmp,verify ? "--verify" : NULL,NULL};
         status = spawn_tool(run);
     }
     unlink(tool);

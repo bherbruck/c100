@@ -90,7 +90,7 @@ for size limits, supported declarations and a complete project example.
 
 ## Build coordinator
 
-The exact `--host compiler/build_host.c` argument selects a separate service list for [the coordinator](../compiler/build.c100). It accepts `io_build_stage(from, to)`, `io_compare_stages(a, b)` and `io_publish_stage(i)` with signed 32-bit stage numbers and status results. The host restricts transitions to consecutive stages and requires a successful stage 2/3 comparison before publication. This profile cannot access the seed source-loading services. Run `build/c100 bootstrap` only in a trusted checkout. It compiles and executes repository code with the current user's permissions.
+The exact `--host compiler/build_host.c` argument selects a separate service list for [the coordinator](../compiler/build.c100). It accepts `io_build_stage(from, to)`, `io_compare_stages(a, b)`, `io_verify_all()`, `io_verify_stage(kind, stage)` and `io_publish_stage(i)` with signed 32-bit values and status results. The host requires consecutive builds and a stage 2/3 executable comparison. Verification kinds 0 and 1 select seed and coordinator token dumps in stage order 0–3. With `--verify`, `io_verify_all()` returns 1 and requires kinds 2 and 3, generated seed C and Clang IR, in pairs for each of stages 1–3. Otherwise it returns 0. Only after every comparison succeeds can three consecutive publication requests install the batch. See [bootstrap checks](../compiler/README.md) for resource limits and the optional optimized IR comparison. This profile cannot access the seed source-loading services. Run `build/c100 bootstrap` only in a trusted checkout. It compiles and executes repository code with the current user's permissions.
 
 ## Layout and portability
 

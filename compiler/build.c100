@@ -4,9 +4,36 @@ module bootstrap;
 // without the explicit host fail closed instead of reporting false success.
 i32 io_build_stage(i32 compiler, i32 output) { return 2; }
 i32 io_compare_stages(i32 left, i32 right) { return 2; }
+i32 io_verify_all() { return 2; }
+i32 io_verify_stage(i32 output, i32 stage) { return 2; }
 i32 io_publish_stage(i32 stage) { return 2; }
 
 const i32 LAST = 3;
+const i32 SEED_TOKENS = 0;
+const i32 COORDINATOR_TOKENS = 1;
+const i32 GENERATED_C = 2;
+const i32 LLVM_IR = 3;
+
+// Compare token boundaries against stage zero, including both inputs
+// that determine this bootstrap. No example checkout is required.
+bool tokens(i32 output) {
+    i32 stage = 0;
+    while (stage <= LAST) {
+        if (io_verify_stage(output, stage) != 0) { return false; }
+        stage = stage + 1;
+    }
+    return true;
+}
+
+bool translations() {
+    i32 stage = 1;
+    while (stage <= LAST) {
+        if (io_verify_stage(GENERATED_C, stage) != 0) { return false; }
+        if (io_verify_stage(LLVM_IR, stage) != 0) { return false; }
+        stage = stage + 1;
+    }
+    return true;
+}
 
 i32 main() {
     i32 stage = 1;
@@ -17,6 +44,9 @@ i32 main() {
     }
     i32 comparison = io_compare_stages(LAST - 1, LAST);
     if (comparison != 0) { return comparison; }
+    if (!tokens(SEED_TOKENS) || !tokens(COORDINATOR_TOKENS)) { return 2; }
+    i32 verify = io_verify_all();
+    if (verify != 0 && (verify != 1 || !translations())) { return 2; }
     stage = 1;
     while (stage <= LAST) {
         i32 published = io_publish_stage(stage);

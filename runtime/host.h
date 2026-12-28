@@ -24,6 +24,8 @@ void c100_host_init(int argc, char **argv);
 #define C100_BUILD_SERVICES(X)                 \
     X(io_build_stage,    2, (int, int))         \
     X(io_compare_stages, 2, (int, int))         \
+    X(io_verify_all,     0, (void))             \
+    X(io_verify_stage,   2, (int, int))         \
     X(io_publish_stage,  1, (int))
 
 /* Only bounded byte and scratch storage for tools/gzip.c100. */
