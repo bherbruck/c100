@@ -160,6 +160,7 @@
 - docs/0.29.md
 - docs/0.30.md
 - docs/0.31.md
+- docs/0.32.md
 - docs/0.4.md
 - docs/0.5.md
 - docs/0.6.md
@@ -184,6 +185,7 @@
 - docs/discovery.md
 - docs/dist.md
 - docs/editor.md
+- docs/equal-certificate.md
 - docs/explore.md
 - docs/ffi.md
 - docs/fill-certificate.md
@@ -395,6 +397,7 @@
 - tools/test_dist.py
 - tools/test_doc.py
 - tools/test_driver.py
+- tools/test_equal_certificate.py
 - tools/test_explore.py
 - tools/test_extend.py
 - tools/test_extension_flow.py
@@ -433,6 +436,7 @@
 - tools/test_packed.py
 - tools/test_patch.py
 - tools/test_position.py
+- tools/test_project_check.py
 - tools/test_project_lock.py
 - tools/test_proof.py
 - tools/test_proof_cache.py
@@ -453,6 +457,7 @@
 - tools/test_seed_callable_fields.py
 - tools/test_seed_callbacks.py
 - tools/test_seed_compress.py
+- tools/test_seed_constants.py
 - tools/test_seed_contracts.py
 - tools/test_seed_decreases.py
 - tools/test_seed_effect_sets.py

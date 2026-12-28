@@ -21,7 +21,7 @@ i32 main() {
 
 ## Try it
 
-Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.31 distribution](docs/0.31.md), skip the first command.
+Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.32 distribution](docs/0.32.md), skip the first command.
 
 ```sh
 sh bootstrap/stage0.sh
@@ -44,6 +44,7 @@ build/c100 bootstrap
 build/stage3 build examples/midpoint.c100 --opt 2 -o build/seed-midpoint
 build/seed-midpoint
 build/c100 test --stage all
+build/c100 check --project examples/project
 build/c100 test --project examples/project
 build/c100 test --project examples/project --stage all
 build/c100 package
@@ -93,8 +94,8 @@ The initial result is 1. For an in-memory benchmark without modifying the source
 | Execution | [Driver, IR, runtime and command reference](bootstrap/README.md), [trap codes](runtime/README.md) |
 | Functions and storage | [Function values and closure layouts](examples/callables.c100), [callbacks](examples/callback.c100), [records and views](examples/ledger.c100), [loans and closures](examples/ownership.c100), [regions](examples/regions.c100) |
 | Typed errors and generics | [Match and propagation](docs/semantics.md), [explicit specialization](docs/generics.md), [combined example](examples/generics.c100) |
-| Async execution | [Tasks, cancellation, virtual I/O and replay](docs/tasks.md), [self-hosted tasks](docs/seed-async.md), [example](examples/async.c100), [latency with pending tasks](bench/pending-results.md) |
-| Native performance | [Small copies and six kernels](bench/kernel-results.md), [combined and split loops](bench/combined-results.md) |
+| Async execution | [Tasks, cancellation, virtual I/O and replay](docs/tasks.md), [self-hosted tasks](docs/seed-async.md), [example](examples/async.c100), [latency with pending tasks](bench/async-patches.md), [editing task code](bench/task-replay.md) |
+| Native performance | [Small copies and six kernels](bench/kernel-results.md), [combined and split loops](bench/combined-results.md), [short calls and remaining overhead](bench/frame.md) |
 | Embedding | [Freestanding objects](docs/freestanding.md), [byte parser](examples/packet.c100), [CSV fields](docs/csv.md), [JSON documents](docs/json.md), [borrowed callbacks](examples/borrowed.c100) |
 | Protocols | [HTTP/1.1 lines, headers and chunked bodies](docs/http.md), [WebSocket frame headers](docs/ws.md), [async messages](docs/stream.md), [Base64](docs/base64.md), [URL components](docs/url.md) |
 | Library | [Portable modules](std/README.md), [API discovery](docs/discovery.md), [module imports](examples/modules.c100) |
@@ -106,4 +107,4 @@ The [original roadmap](docs/roadmap.md) and [compiler design](docs/compiler.md) 
 
 No project license has been selected.
 
-Stage zero 0.31 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md) and virtual time. The [freestanding compiler](docs/freestanding.md) can cross-compile synchronous code for AArch64 Linux. General OS event handling, parallel execution and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.
+Stage zero 0.32 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md) and virtual time. The [freestanding compiler](docs/freestanding.md) can cross-compile synchronous code for AArch64 Linux. General OS event handling, parallel execution and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.

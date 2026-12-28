@@ -94,6 +94,7 @@ test: all
 	python3 tools/test_extend.py $(TEST_CC)
 	python3 tools/test_build_cache.py $(TEST_CC)
 	python3 tools/test_lock.py $(TEST_CC)
+	python3 tools/test_project_check.py $(TEST_CC)
 	python3 tools/test_project_lock.py $(TEST_CC)
 	python3 tools/test_abi.py $(TEST_CC)
 	python3 tools/test_service.py $(TEST_CC)
@@ -194,6 +195,7 @@ bootstrap: all
 	python3 tools/test_seed_lambdas.py
 	python3 tools/test_seed_borrowed.py
 	python3 tools/test_seed_lock.py
+	python3 tools/test_seed_constants.py
 	python3 tools/test_seed_ownership.py
 	python3 tools/test_seed_async.py
 	python3 tools/test_seed_async_callbacks.py

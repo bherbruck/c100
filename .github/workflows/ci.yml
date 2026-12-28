@@ -132,6 +132,9 @@ jobs:
           reply=$(printf '%s\n' '{"jsonrpc":"2.0","method":"ping","id":1}' | build/c100 mcp)
           [ "$reply" = '{"jsonrpc":"2.0","id":1,"result":{}}' ]
           build/c100 run examples/json_members.c100
+          printf '%s\n' 'module frozen;' 'const u16 total=cast<u16>(items)*256;' 'const u8 items=6*7;' 'i32 main(){#check(total==10752);return 0;}' > build/constants.c100
+          build/stage3 build build/constants.c100 -o build/constants
+          build/constants
           build/stage3 build examples/seed_enums.c100 -o build/seed-enums
           build/seed-enums
           build/stage3 build examples/seed_structs.c100 -o build/seed-structs
@@ -230,6 +233,7 @@ jobs:
           build/c100 doc tools/doc.c100 > build/doc.md
           build/c100 test --lint
           build/c100 test --stage all
+          PATH="" build/c100 check --project examples/project
           build/c100 test --project examples/project
           build/c100 lock examples/project/tests/range.c100 --root examples/project -o build/range.c100.lock
           build/stage3 lock examples/project/tests/range.c100 --root examples/project -o build/seed.lock
@@ -242,6 +246,7 @@ jobs:
           build/c100 test --project examples/async_project --stage all --locked build --async verify --input-hex 0200ff
           PATH="" build/c100 lock --project examples/async_project -o build/message-pins
           PATH="" build/c100 lock --project examples/async_project --verify build/message-pins
+          PATH="" build/c100 check --project examples/async_project --locked build/message-pins
           PATH="" build/c100 test --project examples/async_project --locked build/message-pins --async verify --input-hex 0200ff
           build/c100 bench examples/async.c100 --native --replace "return x;" "return x+2;" --samples 4 --warmup 1 --call answer
           build/c100 fmt tools/format.c100 > build/formatted.c100
