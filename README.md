@@ -21,7 +21,7 @@ i32 main() {
 
 ## Try it
 
-Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.41 distribution](docs/0.41.md), skip the first command.
+Start on Linux x86-64 with a C99 compiler. The source bootstrap uses the system shell and builds offline. If you extracted the [0.42 distribution](docs/0.42.md), skip the first command.
 
 ```sh
 sh bootstrap/stage0.sh
@@ -115,4 +115,4 @@ The [original roadmap](docs/roadmap.md) and [compiler design](docs/compiler.md) 
 
 No project license has been selected.
 
-Stage zero 0.41 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md) and virtual time. The [freestanding compiler](docs/freestanding.md) can cross-compile synchronous code for AArch64 Linux. General OS event handling, parallel execution and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.
+Stage zero 0.42 supports cooperative tasks with scripted input, [hosted standard input](docs/tasks.md#hosted-standard-input), [file input](docs/stream.md) and virtual time. The [freestanding compiler](docs/freestanding.md) can cross-compile synchronous code for AArch64 Linux. General OS event handling, parallel execution and [typed macros](docs/macros.md) remain future work. See the [extension status](docs/addendum-001.md) for remaining gates and test commands.

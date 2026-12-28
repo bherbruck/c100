@@ -90,6 +90,7 @@ test: all
 	python3 tools/test_auto_session.py $(TEST_CC)
 	python3 tools/test_bench.py $(TEST_CC)
 	python3 tools/test_semantic_cache.py $(TEST_CC)
+	python3 tools/test_nested_cache.py $(TEST_CC)
 	python3 tools/test_patch.py $(TEST_CC)
 	python3 tools/test_extend.py $(TEST_CC)
 	python3 tools/test_build_cache.py $(TEST_CC)
@@ -103,6 +104,7 @@ test: all
 	python3 tools/test_project_session.py $(TEST_CC)
 	python3 tools/test_project_bench.py $(TEST_CC)
 	python3 tools/test_project_fuzz.py $(TEST_CC)
+	python3 tools/test_project_lsp.py $(TEST_CC)
 	python3 tools/test_fuzz_campaign.py $(TEST_CC)
 	python3 tools/test_rebuild_sanitize.py $(TEST_CC)
 	python3 tools/test_project_lock.py $(TEST_CC)
@@ -113,6 +115,8 @@ test: all
 	python3 tools/test_lsp.py $(TEST_CC)
 	$(CC) $(CFLAGS) $(WARN) -Ibootstrap -ffunction-sections -Wl,--gc-sections tools/test_arena.c bootstrap/source.c -o build/test-arena
 	build/test-arena
+	$(CC) $(CFLAGS) $(WARN) -Ibootstrap -ffunction-sections -Wl,--gc-sections tools/test_watch_events.c bootstrap/watch.c bootstrap/source.c -o build/test-watch-events
+	build/test-watch-events
 	python3 tools/test_discovery.py $(TEST_CC)
 	python3 tools/test_format.py $(TEST_CC)
 	python3 tools/test_doc.py $(TEST_CC)
@@ -130,6 +134,7 @@ test: all
 	python3 tools/test_predicate_certificate.py $(TEST_CC)
 	python3 tools/test_map_certificate.py $(TEST_CC)
 	python3 tools/test_prefix_certificate.py $(TEST_CC)
+	python3 tools/test_fold_certificate.py $(TEST_CC)
 	python3 tools/test_fill_certificate.py $(TEST_CC)
 	python3 tools/test_compare_certificate.py $(TEST_CC)
 	python3 tools/test_equal_certificate.py $(TEST_CC)
@@ -227,6 +232,7 @@ bootstrap: all
 	python3 tools/test_seed_tagged_ownership.py
 	python3 tools/test_seed_propagation.py
 	python3 tools/test_seed_loan_captures.py
+	python3 tools/test_seed_slice_captures.py
 	python3 tools/test_seed_async.py
 	python3 tools/test_seed_async_callbacks.py
 	python3 tools/test_async_project.py build/c100

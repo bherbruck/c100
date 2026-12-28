@@ -190,6 +190,7 @@
 - docs/0.4.md
 - docs/0.40.md
 - docs/0.41.md
+- docs/0.42.md
 - docs/0.5.md
 - docs/0.6.md
 - docs/0.7.md
@@ -219,6 +220,7 @@
 - docs/explore.md
 - docs/ffi.md
 - docs/fill-certificate.md
+- docs/fold-certificate.md
 - docs/freestanding.md
 - docs/generics.md
 - docs/gzip.md
@@ -452,6 +454,7 @@
 - tools/test_extension_sema.py
 - tools/test_extension_syntax.py
 - tools/test_fill_certificate.py
+- tools/test_fold_certificate.py
 - tools/test_format.py
 - tools/test_fuzz_campaign.py
 - tools/test_generics.py
@@ -480,6 +483,7 @@
 - tools/test_mcp.py
 - tools/test_mem.py
 - tools/test_move_object.py
+- tools/test_nested_cache.py
 - tools/test_numerical_profile.py
 - tools/test_order_certificate.py
 - tools/test_package.py
@@ -497,6 +501,7 @@
 - tools/test_project_format.py
 - tools/test_project_fuzz.py
 - tools/test_project_lock.py
+- tools/test_project_lsp.py
 - tools/test_project_session.py
 - tools/test_project_watch.py
 - tools/test_proof.py
@@ -547,6 +552,7 @@
 - tools/test_seed_projected_views.py
 - tools/test_seed_propagation.py
 - tools/test_seed_sanitize.py
+- tools/test_seed_slice_captures.py
 - tools/test_seed_slices.py
 - tools/test_seed_std.py
 - tools/test_seed_structs.py
@@ -576,6 +582,7 @@
 - tools/test_url.py
 - tools/test_utf8.py
 - tools/test_watch.py
+- tools/test_watch_events.c
 - tools/test_write_certificate.py
 - tools/test_ws.py
 - tools/verify_package.c

@@ -57,3 +57,12 @@ proof, and verifies a clean distribution twice. The separate host-side
 test oracles continue to use Make and Python. The check exercises a
 trusted source build. It provides no guarantee for untrusted builds
 or for a different host compiler and library layout.
+
+The [isolated toolchain job](../.github/source-only.sh) extracts the committed
+source tree into a separate filesystem with no network access. It mounts
+the C compiler, Clang, headers, libraries, linker and the small set of shell
+utilities needed by the bootstrap. It checks that Make and Python are
+unavailable, builds regular and instrumented compilers, compares the
+self-hosted stages, runs acceptance, examples, fuzzing and proof replay,
+and compares two distribution builds. The outer CI harness uses Git, tar
+and bubblewrap to prepare the environment.
