@@ -17,7 +17,8 @@ typedef struct {
     unsigned depth;
     Task *root, *current, *head, *tail, *timers;
     Task *readers, *read_tail, *notified;
-    int use_stdin, eof;
+    /* Zero selects scripts, one borrows stdin, negative values own fd -1-input. */
+    int input, eof;
     uint64_t created, steps, now, last_task;
     unsigned last_fn;
     const uint8_t *script;

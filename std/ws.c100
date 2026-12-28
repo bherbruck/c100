@@ -1,0 +1,95 @@
+module std.ws;
+import std.io;
+
+pub enum Opcode { Continuation, Text, Binary, Close, Ping, Pong };
+
+pub enum FrameError {
+    InvalidOffset, Truncated, ReservedBits, ReservedOpcode,
+    FragmentedControl, ControlTooLarge, InvalidCloseLength,
+    NonCanonicalLength, LengthHighBit
+};
+
+pub struct Header {
+    bool fin;
+    Opcode opcode;
+    u64 payload_length;
+    Option<usize> mask_offset;
+    usize payload_offset;
+};
+
+#pure #terminates
+Result<Opcode, FrameError> opcode(u8 code) {
+    if (code == 0) { return Ok(Opcode.Continuation); }
+    if (code == 1) { return Ok(Opcode.Text); }
+    if (code == 2) { return Ok(Opcode.Binary); }
+    if (code == 8) { return Ok(Opcode.Close); }
+    if (code == 9) { return Ok(Opcode.Ping); }
+    if (code == 10) { return Ok(Opcode.Pong); }
+    return Err(FrameError.ReservedOpcode);
+}
+
+#pure #terminates
+Result<u32, FrameError> word(slice<u8> bytes, usize at) {
+    match (io.read_u32_be(bytes, at)) {
+        Ok(n) => { return Ok(n); }
+        Err(code) => { return Err(FrameError.Truncated); }
+    }
+}
+
+#pure #terminates
+Result<Header, FrameError> finish(usize size, usize at, bool fin, Opcode op, u64 length, bool masked)
+    #requires(at <= size)
+{
+    if (!masked) {
+        return Ok(Header{fin: fin, opcode: op, payload_length: length,
+                         mask_offset: None, payload_offset: at});
+    }
+    if (size - at < 4) { return Err(FrameError.Truncated); }
+    return Ok(Header{fin: fin, opcode: op, payload_length: length,
+                     mask_offset: Some(at), payload_offset: at + 4});
+}
+
+// Parse one WebSocket frame header without extensions. Return byte offsets
+// into the supplied slice. The payload need not have arrived yet.
+pub #pure #terminates
+Result<Header, FrameError> parse_header(slice<u8> bytes, usize offset) {
+    if (offset > bytes.len) { return Err(FrameError.InvalidOffset); }
+    usize available = bytes.len - offset;
+    if (available < 2) { return Err(FrameError.Truncated); }
+    u8 first = bytes[offset];
+    u8 second = bytes[offset + 1];
+    if (first % 128 >= 16) { return Err(FrameError.ReservedBits); }
+    bool fin = first >= 128;
+    u8 code = first % 16;
+    Opcode op = opcode(code)?;
+    bool masked = second >= 128;
+    u8 tag = second % 128;
+
+    if (code >= 8) {
+        if (!fin) { return Err(FrameError.FragmentedControl); }
+        if (tag > 125) { return Err(FrameError.ControlTooLarge); }
+        if (op == Opcode.Close && tag == 1) { return Err(FrameError.InvalidCloseLength); }
+    }
+    if (tag < 126) {
+        return finish(bytes.len, offset + 2, fin, op, cast<u64>(tag), masked);
+    }
+    if (tag == 126) {
+        if (available < 4) { return Err(FrameError.Truncated); }
+        match (io.read_u16_be(bytes, offset + 2)) {
+            Ok(length) => {
+                if (length < 126) { return Err(FrameError.NonCanonicalLength); }
+                return finish(bytes.len, offset + 4, fin, op, cast<u64>(length), masked);
+            }
+            Err(error) => { return Err(FrameError.Truncated); }
+        }
+    }
+
+    // Network order, with the most significant bit required to be zero.
+    if (available < 10) { return Err(FrameError.Truncated); }
+    u32 high = word(bytes, offset + 2)?;
+    u32 low = word(bytes, offset + 6)?;
+    if (high >= 2147483648) { return Err(FrameError.LengthHighBit); }
+    u64 length = cast<u64>(high) * 4294967296 + cast<u64>(low);
+    if (length < 65536) { return Err(FrameError.NonCanonicalLength); }
+    return finish(bytes.len, offset + 10, fin, op, length, masked);
+}

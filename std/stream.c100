@@ -1,0 +1,54 @@
+module std.stream;
+import std.text;
+
+pub enum ReadError { End, Cancelled, Truncated, Oversize };
+
+// The prefix is at index zero. The next size bytes hold the payload.
+// The remaining bytes are zero. The message owns its inline storage.
+pub struct Message {
+    usize size;
+    u8[65] bytes;
+};
+
+#pure #terminates
+Result<Message, ReadError> decode(u8[65] data, usize count) {
+    if (count > data.len) { return Err(ReadError.Oversize); }
+    match (text.parse_message(view(data, 0, count))) {
+        Ok(length) => { return Ok(Message{size: length, bytes: data}); }
+        Err(error) => {
+            if (error == text.MessageError.Oversize) { return Err(ReadError.Oversize); }
+            return Err(ReadError.Truncated);
+        }
+    }
+}
+
+// Read one length-prefixed message from the executor's byte stream.
+// End indicates clean EOF before the prefix. A partial payload is Truncated.
+// Oversize consumes only the prefix. Cancellation never restores earlier bytes.
+pub async Result<Message, ReadError> read_message() {
+    u8[65] data = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    usize count = 0;
+    while (count < data.len)
+        #invariant(count <= data.len)
+    {
+        auto next = await read_byte();
+        if (cancelled()) { return Err(ReadError.Cancelled); }
+        match (next) {
+            Some(byte) => {
+                data[count] = byte;
+                count = count + 1;
+            }
+            None => {
+                if (count == 0) { return Err(ReadError.End); }
+                break;
+            }
+        }
+        if (count > cast<usize>(data[0]) || data[0] > 64) { break; }
+    }
+    return decode(data, count);
+}

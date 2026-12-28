@@ -1,6 +1,6 @@
 # Cooperative tasks
 
-Stage zero 0.7 runs a single-threaded executor on Linux x86-64. The
+Stage zero 0.8 runs a single-threaded executor on Linux x86-64. The
 interpreter and LLVM backend use the same [scheduler](../runtime/task.c).
 Every run owns its queue and virtual clock. The default byte source is a script. Ordinary
 synchronous programs still use `i32 main()` and do not link the task object.
@@ -92,6 +92,16 @@ build/c100 run examples/stream.c100 --async packet --input-hex 0443313030 --trac
 The first trace ends with value 42 and one cancellation request. The
 second parses a four-byte payload using the same [library function](../std/text.c100)
 as the [freestanding program](../examples/packet.c100).
+
+## Hosted file input
+
+For regular files, [the input-file profile](stream.md#file-access) opens one
+caller-selected file at launch. Run
+`build/c100 run examples/packets.c100 --async example --input-file PATH`
+or build with `--input-file` and supply the path when invoking the binary.
+Files share the FIFO byte reader with standard input. Open failures exit
+2. A failed read traps at the suspended operation. The command cannot
+combine a file with a script, standard input or a replay trace.
 
 ## Hosted standard input
 

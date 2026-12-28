@@ -18,6 +18,7 @@ void rt_cancel(Machine *, uint64_t handle);
 uint64_t rt_cancelled(Machine *);
 void rt_script(Machine *, const uint8_t *bytes, uint64_t length);
 void rt_stdin(Machine *);
+int rt_input_file(Machine *, const char *);
 void rt_read_byte(Machine *, unsigned resume, uint64_t *out, uint64_t start, uint64_t end);
 void rt_start(Machine *, uint64_t handle);
 int rt_step(Machine *, uint64_t *out);

@@ -1,0 +1,10 @@
+module support.range;
+import support.limits;
+
+u64 distance(u64 value) {
+    return limits.Maximum - value;
+}
+
+pub u64 remaining(u64 value) {
+    return distance(value);
+}

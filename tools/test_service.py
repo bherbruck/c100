@@ -82,7 +82,7 @@ def mcp(src):
 def discovery(folder):
     # Compare the entire response across all interfaces at one revision.
     queries = [
-        ("search", {"query": "empty slice"}),
+        ("search", {"query": "empty slice borrowed"}),
         ("describe", {"id": "std.slice.is_empty"}),
         ("examples", {"id": "std.math"}),
         ("capabilities", {}),
@@ -106,9 +106,9 @@ def discovery(folder):
     replies = run("mcp", folder, data=b"\n".join(agent) + b"\n").splitlines()
     assert [json.loads(r)["result"]["structuredContent"] for r in replies] == cli
     hits, entry, examples, caps, wasm, missing = cli
-    assert caps["runtimeABI"] == 4 and caps["capabilities"] == ["core"]
+    assert caps["runtimeABI"] == 4 and caps["capabilities"] == ["alloc", "async", "core", "io"]
     assert {"std.math", "std.core", "std.search", "std.slice", "std.text", "std.mem", "std.io",
-            "std.utf8", "std.csv", "std.json"} <= set(caps["modules"])
+            "std.utf8", "std.csv", "std.json", "std.stream", "std.http", "std.ws"} <= set(caps["modules"])
     assert wasm["availability"] == missing["availability"] == "unavailable"
     assert not wasm["capabilities"] and wasm["indexRevision"] != caps["indexRevision"]
     assert entry["indexRevision"] == hits["indexRevision"] == examples["indexRevision"]
@@ -148,13 +148,14 @@ def discovery(folder):
             source = ROOT / example["id"]
             assert source.read_text() == example["source"]
             assert json.loads(run("index", source))["revision"] == example["revision"]
-            run("run", source)
+            args = ["--async", example["asyncEntry"]] if "asyncEntry" in example else []
+            run("run", source, *args)
             binary = folder / "published example"
-            run("build", source, "-o", binary, "--opt", "2")
+            run("build", source, *args, "-o", binary, "--opt", "2")
             subprocess.run([binary], check=True, timeout=10)
     assert {"examples/modules.c100", "examples/message.c100", "examples/memory.c100",
             "examples/binary.c100", "examples/unicode.c100", "examples/json_tokens.c100",
-            "examples/csv_fields.c100"} <= published
+            "examples/csv_fields.c100", "examples/packets.c100", "examples/http.c100", "examples/ws.c100"} <= published
     parser = json.loads(run("describe", "std.text.parse_message", "--json"))
     assert parser["family"] == "Result" and parser["successType"] == "usize"
     assert parser["errorType"] == "std.text.MessageError"

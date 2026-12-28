@@ -39,7 +39,11 @@ def catalogue():
         index = query("index", src, ROOT)
         if not index["ok"]:
             raise ValueError(f"cannot index {src.name}: {index['diagnostics']}")
-        if not any(e["id"] == index["module"] + ".main" for e in index["api"]):
+        entries_by_id = {e["id"]: e for e in index["api"]}
+        async_entry = index["module"] + ".main" not in entries_by_id
+        entry = entries_by_id.get(index["module"] + (".example" if async_entry else ".main"))
+        if (not entry or entry["parameters"] or entry["result"] != "i32" or
+                (entry["kind"] == "async") != async_entry):
             continue
         used = sorted({s["id"] for s in index["symbols"]
                        if not s["declaration"] and s.get("id") in entries})
@@ -50,6 +54,8 @@ def catalogue():
             entries[identifier]["examples"].append(name)
         examples.append(dict(id=name, source=src.read_bytes().decode(), symbols=used,
                              revision=index["revision"], target=target))
+        if async_entry:
+            examples[-1]["asyncEntry"] = "example"
     return target, abi, json.loads(executor), entries, examples
 
 
@@ -131,7 +137,7 @@ for term in ("STD", "empty slice", "Copy...bytes", "!!!", "💡", "--target", "u
     assert compare("search", query=term) == rev
 for key in (*sorted(data[3]), "std.absent", "std", "--json"):
     assert compare("describe", id=key) == rev
-for key in ("std", "std.math", "std.json", "std.slice.is_empty", "std.absent", "--"):
+for key in ("std", "std.math", "std.json", "std.stream", "std.slice.is_empty", "std.absent", "--"):
     assert compare("examples", id=key) == rev
 for target in ("wasm32", "--json", 'a"b\n'):
     assert compare("capabilities", target=target) != rev
@@ -162,7 +168,7 @@ with tempfile.TemporaryDirectory(prefix="c100 installed ") as tmp:
     assert native("capabilities", "--json", cc=cc)["indexRevision"] == rev
     src = root / "std/math.c100"
     src.write_text(src.read_text().replace("pub ", "// Café\n// Second line\npub ", 1))
-    changed = native("search", "Second line", "--json", cc=cc)
+    changed = native("search", "math Second line", "--json", cc=cc)
     assert changed["indexRevision"] != rev
     assert changed["matches"][0]["documentation"].endswith("Café\nSecond line")
     sample = root / changed["matches"][0]["examples"][0]

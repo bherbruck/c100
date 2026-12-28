@@ -5,6 +5,7 @@ module seed;
 i32 io_mode() { return 0; }
 i32 io_host() { return 0; }
 i32 io_read(i32 offset) { return -1; }
+i32 io_load(i32 offset, i32 count) { return -1; }
 i32 io_get(i32 bank, i32 index) { return 0; }
 i32 io_set(i32 bank, i32 index, i32 value) { return 0; }
 i32 io_write(i32 ch) { return 0; }
@@ -34,6 +35,17 @@ const i32 FLAGS = 11;
 const i32 BOUND = 12;
 const i32 CONVERSIONS = 13;
 const i32 ALIAS_CHECK = 14;
+const i32 MODULE_HEAD = 15;
+const i32 MODULE_ID = 16;
+const i32 SOURCE_BASE = 17;
+const i32 LEX_NEXT = 18;
+const i32 CONV_BASE = 32;
+
+// Additional indexed banks hold relative path bytes, visibility and
+// resolved local type names. These are separate from the register file.
+const i32 PATH_BYTES = 9;
+const i32 PUBLIC = 10;
+const i32 TYPE_BINDING = 11;
 
 void set(i32 bank, i32 key, i32 value) {
     i32 ignored = io_set(bank, key, value);
@@ -86,6 +98,8 @@ const i32 I64 = 288;
 const i32 U64 = 289;
 const i32 ISIZE = 290;
 const i32 USIZE = 291;
+const i32 IMPORT = 292;
+const i32 PUB = 293;
 const i32 OR = 124124;
 const i32 AND = 38038;
 const i32 EQ = 61061;
@@ -141,8 +155,8 @@ i32 keyword(i32 t) {
     if (word(t, /* false */ 102097108, 115101000) == 1) { return FALSE; }
     if (word(t, /* #check */ 35099104, 101099107) == 1) { return CHECK; }
     if (word(t, /* const */ 99111110, 115116000) == 1) { return CONST; }
-    if (word(t, /* import */ 105109112, 111114116) == 1) { return UNSUPPORTED; }
-    if (word(t, /* pub */ 112117098, 0) == 1) { return UNSUPPORTED; }
+    if (word(t, /* import */ 105109112, 111114116) == 1) { return IMPORT; }
+    if (word(t, /* pub */ 112117098, 0) == 1) { return PUB; }
     if (word(t, /* type */ 116121112, 101000000) == 1) { return TYPE; }
     if (word(t, /* struct */ 115116114, 117099116) == 1) { return UNSUPPORTED; }
     if (word(t, /* enum */ 101110117, 109000000) == 1) { return UNSUPPORTED; }
@@ -196,13 +210,13 @@ i32 punctuation(i32 c) {
     return 0;
 }
 
-void validate() {
-    i32 i = 0;
+void validate(i32 base) {
+    i32 i = base;
     while (io_read(i) >= 0) {
         i32 c = io_read(i);
         i32 d = io_read(i + 1);
         if (c == 0 || (c == 13 && d != 10)) { fail(1, i, i + 1); }
-        if (i == 0 && c == 239 && d == 187 && io_read(2) == 191) { fail(1, 0, 3); }
+        if (i == base && c == 239 && d == 187 && io_read(i + 2) == 191) { fail(1, i, i + 3); }
         i32 n = 1;
         if (c >= 128) {
             if (c < 194 || c > 244 || (c == 224 && d < 160) ||
@@ -276,16 +290,21 @@ i32 scan(i32 t, i32 offset) {
     return c;
 }
 
-void lex() {
-    validate();
-    i32 t = 1;
-    i32 k = scan(t, trivia(0));
+// Give every file its own EOF token and all declarations unique IDs.
+i32 lex(i32 base) {
+    validate(base);
+    i32 first = reg(LEX_NEXT);
+    if (first >= 262142) { fail(100, base, base); }
+    i32 t = first;
+    i32 k = scan(t, trivia(base));
     while (k != 0) {
         set(KIND, t, k);
         if (t >= 262142) { fail(100, start(t), finish(t)); }
         t = t + 1;
         k = scan(t, trivia(finish(t - 1)));
     }
+    save(LEX_NEXT, t + 1);
+    return first;
 }
 
 void dump() {
@@ -329,8 +348,7 @@ i32 equal(i32 a, i32 z) {
     return 1;
 }
 
-i32 lookup(i32 t) {
-    i32 s = reg(SCOPE);
+i32 lookupIn(i32 t, i32 s) {
     while (s != 0) {
         if (equal(t, s) == 1) { return s; }
         s = io_get(LINK, s);
@@ -338,11 +356,15 @@ i32 lookup(i32 t) {
     return 0;
 }
 
+i32 lookup(i32 t) { return lookupIn(t, reg(SCOPE)); }
+
 bool resultName(i32 t) { return word(t, /* result */ 114101115, 117108116) == 1; }
 
 void declare(i32 t, i32 k, i32 first, i32 last) {
-    if (resultName(t)) { fail(302, start(first), finish(last)); }
-    if (lookup(t) != 0) { reject(302, t); }
+    if (resultName(t) || lookup(t) != 0) {
+        if (kind(first - 1) == PUB) { first = first - 1; }
+        fail(302, start(first), finish(last));
+    }
     set(LINK, t, reg(SCOPE));
     set(SYMBOL, t, k);
     save(SCOPE, t);
@@ -385,6 +407,7 @@ i32 external(i32 t) {
 i32 hostArity(i32 t) {
     if (longWord(t, /* io_mode */ 105111095, 109111100, 101000000) == 1) { return 0; }
     if (longWord(t, /* io_host */ 105111095, 104111115, 116000000) == 1) { return 0; }
+    if (longWord(t, /* io_load */ 105111095, 108111097, 100000000) == 1) { return 2; }
     if (longWord(t, /* io_read */ 105111095, 114101097, 100000000) == 1) { return 1; }
     if (word(t, /* io_get */ 105111095, 103101116) == 1) { return 2; }
     if (word(t, /* io_set */ 105111095, 115101116) == 1) { return 3; }
@@ -472,9 +495,15 @@ bool alias(i32 s) { return kind(s - 1) == TYPE; }
 
 i32 namedType(i32 t) {
     if (kind(t) != ID) { return kind(t); }
-    i32 s = lookup(t);
-    if (s == 0) { reject(301, t); }
-    if (!alias(s)) { reject(400, t); }
+    // A public signature can mention its own module's callback alias.
+    // Subsequent callers must not rebind that type in the caller's scope.
+    i32 s = io_get(TYPE_BINDING, t);
+    if (s == 0) {
+        s = lookup(t);
+        if (s == 0) { reject(301, t); }
+        if (!alias(s)) { reject(400, t); }
+        set(TYPE_BINDING, t, s);
+    }
     return -s;
 }
 
@@ -548,7 +577,7 @@ void conversion(i32 t, i32 want) {
 }
 
 void checkEffects() {
-    i32 next = 16;
+    i32 next = CONV_BASE;
     while (next < reg(CONVERSIONS)) {
         next = next + 2;
         i32 t = reg(next - 1);
@@ -573,7 +602,7 @@ void checkEffects() {
         }
     }
     next = reg(CONVERSIONS);
-    while (next > 16) {
+    while (next > CONV_BASE) {
         i32 t = reg(next - 1);
         if (directName(t) && !fitsBound(inferredBound(-valueType(t)), declaredBound(reg(next)))) {
             reject(600, t);
@@ -601,6 +630,8 @@ bool samePredicate(i32 a, i32 b) {
             return false;
         }
         if (k == ID) {
+            // A qualified constant carries its import binding too.
+            if (io_get(RIGHT, a) != io_get(RIGHT, b)) { return false; }
             return x == y || (io_get(ARITY, x) > 0 && io_get(ARITY, x) == io_get(ARITY, y));
         }
         if (k == TRUE || k == FALSE || k == RESULT) { return true; }
@@ -757,8 +788,12 @@ i32 precedence(i32 op) {
     return 0;
 }
 
+// Host diagnostics accept global offsets. Executable traps report the
+// byte offsets in the function's own source, as in the stage-zero VM.
+void position(i32 offset) { num(offset - reg(SOURCE_BASE)); }
+
 void span(i32 t) {
-    put(44); num(start(t)); put(44); num(finish(at() - 1)); put(41);
+    put(44); position(start(t)); put(44); position(finish(at() - 1)); put(41);
 }
 
 // INT as a provisional type means all operands are untyped integers.
@@ -876,9 +911,20 @@ i32 primary() {
     }
     i32 s = lookup(t);
     if (s == 0) { reject(301, t); }
+    if (peek() == 46) {
+        advance();
+        i32 member = at();
+        expect(ID);
+        set(END, t, finish(member));
+        if (io_get(SYMBOL, s) != IMPORT) { reject(400, t); }
+        set(RIGHT, t, s);
+        i32 target = io_get(VALUE, s);
+        s = lookupIn(member, io_get(SYMBOL, target));
+        if (s == 0 || io_get(PUBLIC, s) == 0) { reject(301, t); }
+    }
     i32 tag = io_get(SYMBOL, s);
     set(LEFT, t, s);
-    if (alias(s)) { reject(400, t); }
+    if (tag == IMPORT || alias(s)) { reject(400, t); }
     if (tag == ID || tag == CONST) { set(VALUE, t, bindingType(s)); }
     else { set(VALUE, t, -s); }
     return t;
@@ -980,7 +1026,7 @@ i32 operation(i32 t, i32 a, i32 z, i32 k) {
     num(bits); put(44); num(kind(t)); put(44);
     if (a == 0) { put(48); } else { temp(a); }
     put(44); temp(z);
-    put(44); num(start(t)); put(44); num(finish(t)); put(41); line();
+    put(44); position(start(t)); put(44); position(finish(t)); put(41); line();
     return v;
 }
 
@@ -1012,7 +1058,7 @@ i32 atom(i32 t) {
         if (integerWidth(from) < 0) { /* c( */ chars(99040000); }
         else { /* d( */ chars(100040000); }
         num(cast<i32>(integerWidth(ty))); put(44); temp(input);
-        put(44); num(start(t)); put(44); num(finish(t)); put(41); line();
+        put(44); position(start(t)); put(44); position(finish(t)); put(41); line();
         return dest;
     }
     if (k == 33) {
@@ -1098,7 +1144,7 @@ void guard(i32 clause, i32 code) {
     i32 v = emit(io_get(LEFT, clause), BOOL);
     /* if(! */ chars(105102040); put(33); temp(v);
     /* )trap( */ chars(41116114); chars(97112040); num(code);
-    put(44); num(start(clause)); put(44); num(finish(clause)); put(41); line();
+    put(44); position(start(clause)); put(44); position(finish(clause)); put(41); line();
 }
 
 // Parse with only parameters and globals in scope. Emit preconditions in
@@ -1390,10 +1436,11 @@ void function(i32 pass) {
     expect(41);
     put(41);
     if (pass == 0) {
+        if (external(s) == 1 && reg(MODULE_ID) != 1) { reject(700, s); }
         if (external(s) == 1 && (k != I32 || count != hostArity(s))) { reject(400, s); }
         if (count > 64) { reject(200, s); }
         set(ARITY, s, count);
-        if (word(s, /* main */ 109097105, 110000000) == 1) {
+        if (reg(MODULE_ID) == 1 && word(s, /* main */ 109097105, 110000000) == 1) {
             if (k != I32 || count != 0) { reject(400, s); }
             save(ENTRY, s);
         }
@@ -1421,7 +1468,7 @@ void function(i32 pass) {
         save(TEMP, 0);
         // Generated code balances p (push) and q (pop) on every exit.
         /* {p( */ chars(123112040);
-        num(start(s)); put(44); num(finish(s)); put(41); line();
+        position(start(s)); put(44); position(finish(s)); put(41); line();
         contracts(s, count);
         i32 returns = block();
         if (k != VOID && returns == 0) { reject(400, s); }
@@ -1502,12 +1549,103 @@ void callbackType(bool check) {
     expect(59);
 }
 
-void compile() {
-    save(CURSOR, 1);
-    expect(MODULE);
+// An import exposes just its last component as a qualifier. Whitespace
+// and comments between name components never enter the filesystem path.
+i32 moduleName() {
+    i32 first = at();
     expect(ID);
+    if (peek() == 46 && word(first, /* std */ 115116100, 0) == 1) {
+        reject(200, first);
+    }
+    while (peek() == 46) { advance(); expect(ID); }
+    return at() - 1;
+}
+
+bool sameModule(i32 a, i32 b) {
+    while (equal(a, b) == 1) {
+        if (kind(a + 1) != 46) { return kind(b + 1) != 46; }
+        if (kind(b + 1) != 46) { return false; }
+        a = a + 2;
+        b = b + 2;
+    }
+    return false;
+}
+
+i32 loadPath(i32 first, i32 last) {
+    i32 t = first;
+    i32 n = 0;
+    while (t <= last) {
+        if (n + finish(t) - start(t) > 4090) { return -301; }
+        if (kind(t) == 46) {
+            set(PATH_BYTES, n, 47);
+            n = n + 1;
+        } else {
+            i32 i = start(t);
+            while (i < finish(t)) {
+                set(PATH_BYTES, n, io_read(i));
+                i = i + 1;
+                n = n + 1;
+            }
+        }
+        t = t + 1;
+    }
+    // .c100
+    set(PATH_BYTES, n, 46);
+    set(PATH_BYTES, n + 1, 99);
+    set(PATH_BYTES, n + 2, 49);
+    set(PATH_BYTES, n + 3, 48);
+    set(PATH_BYTES, n + 4, 48);
+    return io_load(0, n + 5);
+}
+
+// The module keyword anchors the module list, its own namespace, source
+// base, first declaration and DFS completion flag. An edge to an unfinished
+// module closes a cycle. An edge to a finished module reuses its symbols.
+void resolveModule(i32 m, i32 base, i32 request, i32 last, i32 depth) {
+    if (depth > 128) { fail(303, base, base); }
+    save(CURSOR, m);
+    save(SCOPE, 0);
+    expect(MODULE);
+    i32 end = moduleName();
     expect(59);
-    save(CONVERSIONS, 16);
+    if (request != 0 && !sameModule(m + 1, request)) {
+        fail(303, start(request - 1), finish(last + 1));
+    }
+    set(LINK, m, reg(MODULE_HEAD));
+    save(MODULE_HEAD, m);
+    set(VALUE, m, base);
+    while (peek() == IMPORT) {
+        i32 clause = at();
+        advance();
+        i32 first = at();
+        i32 qualifier = moduleName();
+        expect(59);
+        i32 resume = at();
+        i32 child = reg(MODULE_HEAD);
+        while (child != 0 && !sameModule(child + 1, first)) {
+            child = io_get(LINK, child);
+        }
+        if (child != 0) {
+            if (io_get(OPERAND, child) == 0) { fail(303, start(clause), finish(resume - 1)); }
+        } else {
+            i32 offset = loadPath(first, qualifier);
+            if (offset < 0) { fail(-offset, start(clause), finish(resume - 1)); }
+            i32 scope = reg(SCOPE);
+            child = lex(offset);
+            resolveModule(child, offset, first, qualifier, depth + 1);
+            save(SCOPE, scope);
+            save(CURSOR, resume);
+        }
+        if (lookup(qualifier) != 0) { fail(302, start(clause), finish(resume - 1)); }
+        declare(qualifier, IMPORT, clause, resume - 1);
+        set(VALUE, qualifier, child);
+    }
+    set(SYMBOL, m, reg(SCOPE));
+    set(ARITY, m, at());
+    set(OPERAND, m, 1);
+}
+
+void collectAliases() {
     while (peek() != 0) {
         if (peek() == TYPE) { callbackType(false); }
         else {
@@ -1515,22 +1653,35 @@ void compile() {
             else { advance(); }
         }
     }
-    save(CURSOR, 4);
-    // Collect all signatures before any body, including recursive calls.
+}
+
+void collectDeclarations() {
     while (peek() != 0) {
+        i32 first = at();
+        bool exported = peek() == PUB;
+        if (exported) { advance(); }
         if (peek() == TYPE) {
+            if (exported) { reject(200, first); }
             i32 last = io_get(OPERAND, at() + 1);
             if (last <= at()) { reject(100, at()); }
             save(CURSOR, last + 1);
-        }
-        else {
+        } else {
             if (peek() == CONST) { constant(); }
-            else { function(0); }
+            else {
+                function(0);
+                if (exported) {
+                    if (external(reg(SCOPE)) == 1) { fail(700, start(first), finish(at() - 1)); }
+                    set(ARITY, reg(SCOPE) + 1, first);
+                }
+            }
+            if (exported) { set(PUBLIC, reg(SCOPE), 1); }
         }
     }
-    if (reg(ENTRY) == 0) { reject(400, at()); }
-    save(CURSOR, 4);
+}
+
+void checkBodies() {
     while (peek() != 0) {
+        if (peek() == PUB) { advance(); }
         if (peek() == TYPE) { callbackType(true); }
         else {
             if (peek() == CONST) {
@@ -1539,12 +1690,36 @@ void compile() {
             } else { function(1); }
         }
     }
+}
+
+void compile() {
+    save(CONVERSIONS, CONV_BASE);
+    resolveModule(1, 0, 0, 0, 0);
+    // Resolve every signature before any body, including recursive calls.
+    i32 pass = 0;
+    while (pass < 3) {
+        i32 m = reg(MODULE_HEAD);
+        while (m != 0) {
+            save(MODULE_ID, m);
+            save(SOURCE_BASE, io_get(VALUE, m));
+            save(SCOPE, io_get(SYMBOL, m));
+            save(CURSOR, io_get(ARITY, m));
+            if (pass == 0) { collectAliases(); }
+            if (pass == 1) { collectDeclarations(); }
+            if (pass == 2) { checkBodies(); }
+            set(SYMBOL, m, reg(SCOPE));
+            m = io_get(LINK, m);
+        }
+        if (pass == 1 && reg(ENTRY) == 0) { reject(400, at()); }
+        pass = pass + 1;
+    }
     checkEffects();
     /* ENTRY( */ chars(69078084); chars(82089040); functionName(reg(ENTRY)); put(41); put(10);
 }
 
 i32 main() {
-    lex();
+    save(LEX_NEXT, 1);
+    i32 first = lex(0);
     if (io_mode() == 2) { dump(); } else { compile(); }
     return io_finish();
 }

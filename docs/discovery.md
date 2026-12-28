@@ -116,7 +116,7 @@ Symbols carrying task or join handles have `linear: true`.
 
 The separate `executor` field on the index and discovery responses
 describes the hosted cooperative FIFO scheduler, virtual clock, scripted
-byte input, optional hosted standard input and cooperative cancellation. An unsupported target has no
+byte input, optional standard input or file input and cooperative cancellation. An unsupported target has no
 executor. The `capabilities` list on the discovery command continues to
 describe the installed public library. Running an async program requires
 the hosted executor even when all its imports are portable core modules.
@@ -128,6 +128,10 @@ toolchain modules. Contiguous `//` comments immediately above a declaration
 supply documentation. References resolved in executable examples determine
 which example paths to attach. The integration suite compiles and runs
 published examples. Queries themselves never execute an example.
+An executable example has a synchronous `i32 main()` or, when there is no
+main, an `async i32 example()` entry. In the latter case `examples` adds
+`"asyncEntry":"example"` to the sample. Pass `--async example` to run
+or build that sample. The default script is empty.
 
 A `verified` function has passed mandatory `#terminates` verification
 for its stated contracts in the current compiler. Other functions report
@@ -138,7 +142,11 @@ A leaf operation on a mutable slice can report `core` while retaining
 its `external` effect. This rule requires an inferred and published
 external effect alone, with no calls, pointers, closures or arenas.
 A project function whose external effects do not identify a capability
-reports null. Metadata never grants access to resources.
+reports null. The compiler can also recognize cancellation as the only
+source of an external effect in an async body. This requires matching
+published and inferred effects and excludes pointer operations, mutable
+slices, external calls, task edges and closures. The effect stays visible.
+Metadata never grants access to resources.
 
 Each function record carries its compiler source `revision`. A discovery
 response also carries an `indexRevision` over the target, ABI, resolved

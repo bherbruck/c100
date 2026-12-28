@@ -38,7 +38,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 
 [seed.c100](seed.c100) is the complete self-hosted compiler source. The profile covers every feature used by that source.
 
-- One unqualified module and a required zero-argument i32 main.
+- Dotted module names, offline project imports and a required root `i32 main()`. A module can export functions and scalar constants with `pub`. Only the root entry starts the program.
 - The scalar types `i8`, `u8`, `i16`, `u16`, `i32`, `u32`, `i64`, `u64`, `isize`, `usize` and `bool` for constants, locals, parameters and return values. Top-level constants accept decimal or boolean literals. Only signed literals may have a leading minus.
 - Named parameters, forward calls, mutual recursion and `void` functions.
 - Named thin function aliases with scalar parameters and a scalar or `void` result. Named functions can accept and return callbacks. Locals can store, copy and reassign them.
@@ -47,7 +47,7 @@ The run fixes the locale, timezone, source epoch, working directory and flags, d
 - Checked `#pure`, `#noalloc` and `#noblock` promises on functions, including mutually recursive functions.
 - Executable `#requires` and `#ensures` clauses on scalar and void functions. The seed checks predicates at runtime. Use stage 0 for static verification.
 - Arithmetic and ordering on matching integers, equality on matching scalars, and boolean logic with short-circuit evaluation. A typed arithmetic peer or the enclosing declaration, argument or return type selects literal width. Unconstrained integers default to `i32`.
-- The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including imports, records, ownership, live edits and proofs.
+- The compiler rejects extensions beyond this profile. Use stage 0 for the wider development language, including standard-library imports, records, ownership, live edits and proofs.
 
 For example, both sides of this comparison use `u32`. The leading decimal literal receives its width from the parameter.
 
@@ -138,6 +138,54 @@ A false precondition traps with `T0004`, a false postcondition with `T0005`
 and a failed body `#check` with `T0003`. Arithmetic traps retain their own
 code and expression span. Replaced host stubs cannot carry contracts.
 
+## Offline project imports
+
+The compiler looks for `import numbers.step;` at `numbers/step.c100`
+relative to the project root. The default root is the directory containing
+the explicitly supplied source file. Use `--root DIR` on `check`, `emit-c`
+or `build` to set one project root for the entire graph. The root source
+can have any basename and may be outside that directory.
+
+For example, save this library as `project/numbers/step.c100`.
+
+```c
+module numbers.step;
+pub const i32 UNIT = 1;
+i32 add(i32 a, i32 b) { return a + b; }
+pub #pure i32 next(i32 x) { return add(x, UNIT); }
+```
+
+Save this entry point as `app.c100` next to the `project` directory.
+
+```c
+module demo.app;
+import numbers.step;
+i32 main() { return step.next(40) + step.UNIT; }
+```
+
+    build/stage2 check app.c100 --root project --json
+    build/stage2 build app.c100 --root project --opt 2 -o build/example
+    build/example
+    echo $?
+
+The example exits with status 42. The final module component, `step`,
+is the only qualifier the import introduces. `step.add` is private.
+Aliases stay local to their declaring module. Imported function signatures
+retain their defining types, predicates and checked effect bounds.
+
+Each file must declare the requested module name. The seed visits shared
+dependencies once, collects all declarations before checking any body,
+and rejects cycles, qualifier collisions and attempts to shadow a visible
+name. It refuses symlinks at every imported path component, duplicate
+physical files and output paths that would overwrite an input. It performs
+no network lookup. Stages 1–3 reject `std.*` with `E0200`. Use stage 0 for
+the toolchain standard library.
+
+A diagnostic includes the originating filename and its local byte range.
+JSON revisions cover the loaded sources in depth-first order. The
+`tokens` command scans only the explicitly supplied source. Runtime traps
+report byte ranges within the function's own source file.
+
 ## Thin callbacks and effects
 
 The [callback example](../examples/callback.c100) passes a named function to
@@ -194,6 +242,7 @@ to compare the seed with stage zero at both optimization levels.
     python3 tools/test_seed_callbacks.py
     python3 tools/test_seed_widths.py
     python3 tools/test_seed_wide.py
+    python3 tools/test_seed_modules.py
 
 ## Implementation limits
 
@@ -210,10 +259,15 @@ evaluates its right operand.
 call depth to 512. No generated source reaches Clang until the compiler
 accepts the whole file.
 
-The profile limits input to 2 MiB, tokens to 262,141, combined block and expression recursion to 128, parameters to 64 and expression temporaries to 1,024 per function. It reports the first error using byte offsets. Integer overloads, inferred function signatures, rich diagnostics and library-only builds are outside this profile.
+The profile accepts up to 1,024 source files, 128 import edges along one
+path and 2 MiB of source bytes across the project. The token budget is
+262,141 slots, including one separator between files. Relative import
+paths may use at most 4,095 bytes including the `.c100` extension. The
+compiler limits combined block and expression recursion to 128, parameters
+to 64 and expression temporaries to 1,024 per function. It reports the first error using byte offsets. Integer overloads, inferred function signatures, rich diagnostics and library-only builds are outside this profile.
 
 ## Host boundary
 
-The [host bridge](../bootstrap/host.c) supplies checked buffer indices, source bytes, output, process arguments and Clang invocation through the [host ABI](../docs/ffi.md). Its nine i32 functions replace matching stubs only for an explicit host build. Stages 1–3 require the exact path bootstrap/host.c and literal-return stubs. Ordinary builds never substitute host implementations. Avoid enabling host mode for untrusted inputs.
+The [host bridge](../bootstrap/host.c) supplies checked buffer indices, source bytes, output, process arguments and Clang invocation through the [host ABI](../docs/ffi.md). Its ten i32 functions replace matching stubs only for an explicit host build. Stages 1–3 require the exact path bootstrap/host.c and literal-return stubs. Ordinary builds never substitute host implementations. Avoid enabling host mode for untrusted inputs.
 
 The generated C references the runtime header in this directory. Rebuild all stages with `build/c100 bootstrap` after changing the header or seed source. Build from the repository root. Finished ordinary executables use the system C runtime and can run independently of the source tree.

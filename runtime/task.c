@@ -1,4 +1,8 @@
+#define _POSIX_C_SOURCE 200809L
 #include "task.h"
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
 #include <string.h>
 #include <errno.h>
 #include <poll.h>
@@ -150,7 +154,33 @@ void rt_script(Machine *m, const uint8_t *bytes, uint64_t length) {
 
 void rt_stdin(Machine *m) {
     require(m,!m->root && !m->script);
-    m->use_stdin = 1;
+    m->input = 1;
+}
+
+/* The caller selects exactly one regular file. Never wait for a FIFO
+ * writer while validating a path or borrow a terminal as a file. */
+int rt_input_file(Machine *m, const char *path) {
+    require(m,!m->root && !m->script && !m->input);
+    if (!path || !*path) {
+        fputs("c100: expected one input file path\n",stderr);
+        return 2;
+    }
+    int fd;
+    do { fd = open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK|O_NOCTTY); }
+    while (fd<0 && errno==EINTR);
+    if (fd<0) { perror("c100: cannot open input file"); return 2; }
+    struct stat st;
+    if (fstat(fd,&st) || !S_ISREG(st.st_mode)) {
+        close(fd);
+        fputs("c100: expected a regular input file\n",stderr);
+        return 2;
+    }
+    m->input = -1-fd;
+    return 0;
+}
+
+static int input_fd(Machine *m) {
+    return m->input<0 ? -1-m->input : STDIN_FILENO;
 }
 
 void rt_read_byte(Machine *m, unsigned resume, uint64_t *out, uint64_t start, uint64_t end) {
@@ -159,7 +189,7 @@ void rt_read_byte(Machine *m, unsigned resume, uint64_t *out, uint64_t start, ui
     t->read = out;
     t->pc = resume;
     m->transition = "read";
-    if (!m->use_stdin || t->cancelled) { enqueue(m,t); return; }
+    if (!m->input || t->cancelled) { enqueue(m,t); return; }
     t->read_start = start;
     t->read_end = end;
     t->state = READING;
@@ -169,14 +199,14 @@ void rt_read_byte(Machine *m, unsigned resume, uint64_t *out, uint64_t start, ui
     m->read_tail = t;
 }
 
-/* Standard input has one consumer. Preserve its descriptor flags. An
+/* Hosted input has one consumer. Preserve its descriptor flags. An
  * idle machine sleeps in poll. Runnable tasks and timers never wait for
  * input. The default scripted machine performs no system I/O. */
 static void notify_reader(Machine *m) {
     if (!m->readers || m->notified) return;
     Task *t = m->readers;
     if (!m->eof) {
-        struct pollfd fd = {STDIN_FILENO, POLLIN, 0};
+        struct pollfd fd = {input_fd(m), POLLIN, 0};
         int status;
         do { status = poll(&fd,1,m->head || m->timers ? 0 : -1); }
         while (status<0 && errno==EINTR);
@@ -191,9 +221,9 @@ static int complete_read(Machine *m, Task *t) {
     int present = 0;
     uint8_t byte = 0;
     if (t==m->notified) m->notified = NULL;
-    if (!t->cancelled && m->use_stdin && !m->eof) {
+    if (!t->cancelled && m->input && !m->eof) {
         ssize_t n;
-        do { n = read(STDIN_FILENO,&byte,1); } while (n<0 && errno==EINTR);
+        do { n = read(input_fd(m),&byte,1); } while (n<0 && errno==EINTR);
         if (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK)) {
             /* A nonblocking descriptor can lose readiness before dispatch.
              * Retry at the front of the wait queue, without resuming twice. */
@@ -206,7 +236,7 @@ static int complete_read(Machine *m, Task *t) {
         if (n<0) rt_fail(m,INPUT_ERROR,t->read_start,t->read_end);
         if (!n) m->eof = 1;
         else { present = 1; ++m->cursor; }
-    } else if (!t->cancelled && !m->use_stdin && m->cursor<m->length) {
+    } else if (!t->cancelled && !m->input && m->cursor<m->length) {
         present = 1;
         byte = m->script[m->cursor++];
     }

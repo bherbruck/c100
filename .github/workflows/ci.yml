@@ -56,6 +56,8 @@ jobs:
           [ "$result" -eq 42 ]
           build/stage3 build examples/midpoint.c100 --opt 2 -o build/seed-midpoint
           build/seed-midpoint
+          build/stage3 build examples/project/main.c100 -o build/seed-project
+          build/seed-project
           build/c100 doc tools/doc.c100 > build/doc.md
           build/c100 test --lint
           for stage in 0 1 2 3; do
@@ -79,4 +81,11 @@ jobs:
           build/c100 run examples/json_tokens.c100
           build/c100 run examples/csv_fields.c100
           printf '\000' | build/c100 run examples/stream.c100 --async packet --stdin
+          build/c100 run examples/http.c100
+          build/c100 run examples/ws.c100
+          build/c100 describe std.stream.read_message --json
+          printf '\000\000' > build/incoming
+          build/c100 run examples/packets.c100 --async example --input-file build/incoming
+          build/c100 build examples/packets.c100 --async example --input-file -o build/packets
+          build/packets build/incoming
           build/c100 package

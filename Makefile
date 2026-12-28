@@ -113,6 +113,10 @@ test: all
 	python3 tools/test_schedule.py $(TEST_CC)
 	python3 tools/test_explore.py $(TEST_CC)
 	python3 tools/test_stdin.py $(TEST_CC)
+	python3 tools/test_input_file.py $(TEST_CC)
+	python3 tools/test_stream.py $(TEST_CC)
+	python3 tools/test_http.py $(TEST_CC)
+	python3 tools/test_ws.py $(TEST_CC)
 
 .PHONY: sanitize
 sanitize: all build/c100-sanitize
@@ -131,6 +135,7 @@ bootstrap: all
 	python3 tools/test_seed_callbacks.py
 	python3 tools/test_seed_widths.py
 	python3 tools/test_seed_wide.py
+	python3 tools/test_seed_modules.py
 
 .PHONY: dist bench
 dist: bootstrap

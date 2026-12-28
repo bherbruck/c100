@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <inttypes.h>
+#include <unistd.h>
 
 struct Block {
     Block *next, *prev;
@@ -46,6 +47,10 @@ static void release(Machine *m, Block **list, Block *p) {
 }
 
 void rt_clear(Machine *m) {
+    if (m->input<0) {
+        close(-1-m->input);
+        m->input = 0;
+    }
     while (m->heap) release(m, &m->heap, m->heap);
     while (m->region) release(m, &m->region, m->region);
     while (m->frames) release(m, &m->frames, m->frames);
@@ -130,7 +135,9 @@ int main(int argc, char **argv) {
         fprintf(stderr, "T%04d at [%" PRIu64 ",%" PRIu64 ")\n", m->trap, m->start, m->end);
         value = 101;
     } else {
-        c100_entry(m, &value, NULL);
+        /* Only an entry compiled for explicit file input reads this argument. */
+        uint64_t argument = argc==2 ? (uintptr_t)argv[1] : 0;
+        c100_entry(m, &value, &argument);
     }
     rt_clear(m);
     free(m);

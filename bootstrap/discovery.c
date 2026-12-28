@@ -20,7 +20,7 @@ typedef struct {
 typedef struct {
     const char *path, *source;
     uint64_t revision;
-    bool *used, selected;
+    bool *used, selected, async;
 } Sample;
 typedef struct {
     Context *ctx;
@@ -157,8 +157,16 @@ static bool collect(Catalogue *c, const char *name, bool library) {
     else if (library) {
         for (Node *fn=unit.modules->decls; fn && ok; fn=fn->next)
             if (fn->kind==N_FUNC && (fn->flags & F_PUB)) ok = add_row(c,&unit,fn);
-    } else if (find_function(&unit,"main")) {
+    } else {
+        bool async = !find_function(&unit,"main");
+        Node *entry = find_function(&unit,async ? "example" : "main");
+        if (!entry || entry->params || !!(entry->flags & F_ASYNC)!=async ||
+            strcmp(entry->type->elem->name,"i32")) {
+            context_free(&unit);
+            return true;
+        }
         Sample *s = c->examples+c->samples;
+        s->async = async;
         s->used = arena_alloc(c->ctx,c->count*sizeof(bool));
         index_references(unit.modules,record_ref,c);
         for (unsigned i=0; i<c->count; ++i) if (s->used[i]) {
@@ -272,6 +280,7 @@ static void sample(Catalogue *c, Sample *s) {
     json_string(stdout,s->path);
     fputs(",\"source\":",stdout);
     json_string(stdout,s->source);
+    if (s->async) fputs(",\"asyncEntry\":\"example\"",stdout);
     fputs(",\"symbols\":[",stdout);
     bool first = true;
     for (unsigned i=0; i<c->count; ++i) if (s->used[i]) {

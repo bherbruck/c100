@@ -263,12 +263,34 @@ static bool slice_writer(Node *fn) {
     return false;
 }
 
+/* Cancellation observes mutable executor state. Retain the external
+ * effect, but allow the async capability for a body whose only external
+ * operations are executor primitives. Exclude task edges, pointer and
+ * mutable slice operations, and every potentially external call. */
+static bool executor_only(Node *nodes, bool *found) {
+    for (Node *n=nodes; n; n=n->next) {
+        if (n->kind==N_CANCELLED || n->kind==N_CANCEL) *found = true;
+        if (n->kind==N_CALL && (!n->left->type || n->left->type->kind!=TY_FN ||
+            (n->left->type->effects.published & EFFECT_EXTERNAL))) return false;
+        if (n->kind==N_LAMBDA || n->kind==N_ARENA || n->kind==N_SPAWN || n->kind==N_AWAIT ||
+            (n->type && (n->type->kind==TY_PTR ||
+                         (n->type->kind==TY_SLICE && (n->type->flags & F_MUT))))) return false;
+        if (!executor_only(n->left,found) || !executor_only(n->right,found) ||
+            !executor_only(n->args,found) || !executor_only(n->body,found) ||
+            !executor_only(n->other,found)) return false;
+    }
+    return true;
+}
+
 /* Capabilities form a prefix for each supported profile. */
 const char *const capabilities[] = {"core","alloc","async","io",NULL};
 
 unsigned index_capabilities(Node *fn) {
     unsigned mask = fn->type->effects.published;
     if (fn->flags & F_ASYNC) {
+        bool observed = false;
+        if ((mask & EFFECT_EXTERNAL) && mask==fn->type->effects.inferred &&
+            executor_only(fn->body,&observed) && observed) mask &= ~EFFECT_EXTERNAL;
         if (mask & ~(EFFECT_ALLOC | EFFECT_SUSPEND | EFFECT_SPAWN | EFFECT_CLOCK | EFFECT_IO)) return 0;
         return mask & EFFECT_IO ? 4 : 3;
     }
@@ -444,7 +466,7 @@ void index_references(Module *module, IndexRef add, void *data) {
 const char executor_json[] =
     "{\"kind\":\"cooperative\",\"queue\":\"fifo\",\"clock\":\"virtual\","
     "\"frameAllocation\":\"dynamic\",\"progress\":\"unknown\","
-    "\"cancellation\":\"cooperative\",\"input\":\"scripted-bytes\",\"hostedInput\":[\"stdin\"]}";
+    "\"cancellation\":\"cooperative\",\"input\":\"scripted-bytes\",\"hostedInput\":[\"stdin\",\"file\"]}";
 
 void index_module(Context *ctx) {
     bool first = true;

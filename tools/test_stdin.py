@@ -152,7 +152,7 @@ def main(work):
     run([CC, "build", STREAM, "--stdin", "--async", "packet", "--shared", "-o", work/"bad"], 2)
     assert not (work/"bad").exists()
     profile = json.loads(run([CC,"index",STREAM]).stdout)["executor"]
-    assert profile["input"] == "scripted-bytes" and profile["hostedInput"] == ["stdin"]
+    assert profile["input"] == "scripted-bytes" and profile["hostedInput"] == ["stdin", "file"]
 
 
 with tempfile.TemporaryDirectory(prefix="c100 stdin ") as folder:

@@ -1,6 +1,6 @@
 # C100 library
 
-The compiler ships these ordinary C100 sources with the toolchain. They use no foreign calls, heap allocation or executor. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
+The compiler ships these ordinary C100 sources with the toolchain. The twelve portable modules use no foreign calls, heap allocation or executor. The async `std.stream` module uses the hosted task runtime. Programs import them by their dotted module names regardless of project root. The x86-64 toolchain provides hosted execution and a [freestanding object profile](../docs/freestanding.md).
 
 Run from the repository root.
 
@@ -17,6 +17,19 @@ for file in std/*.c100; do build/c100 prove "$file" --strict; done
 [std.core](core.c100) selects one of two unsigned values. [std.slice](slice.c100) tests a borrowed byte slice for emptiness. [std.math](math.c100) provides an overflow-safe unsigned midpoint and a signed clamp. [std.search](search.c100) provides lower-bound search on an ascending slice of signed integers. The slice may be empty. With duplicate keys, search returns the first matching index. A key larger than every element returns the slice length.
 
 The verifier checks arithmetic, index safety, the stated result bounds and termination. In the search loop, the invariant establishes that the interval lies within the slice. A nonempty interval has a midpoint strictly below its upper bound. Each branch reduces its length. The result contract covers bounds only. Ordering of the input and the first-match property are outside the current contract language.
+
+## Protocols and streams
+
+[std.http](../docs/http.md) reads HTTP/1.1 request lines, response status
+lines, individual fields and header sections. [std.ws](../docs/ws.md)
+reads a WebSocket frame header, including the payload length and optional
+mask location. Both operate on borrowed slices. Transport, handshake and
+message framing remain caller responsibilities.
+
+[std.stream](../docs/stream.md) reads length-prefixed messages asynchronously
+and returns typed errors for EOF, truncation, oversize and cancellation.
+It requires a hosted executor. Strict verification covers local safety.
+Suspension and completion depend on the input source.
 
 ## Working with bytes
 

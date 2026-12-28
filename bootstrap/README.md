@@ -13,6 +13,7 @@ Run `sh bootstrap/stage0.sh` or `make` at the repository root. The build compile
 | `build FILE -o PATH [--opt 0\|2]` | Emit textual LLVM IR, compile and link. Default optimization is 0 |
 | `build FILE --cache DIR -o PATH` | Reuse [checked native build results](../docs/build-cache.md) in a trusted local directory |
 | `build FILE --freestanding -o PATH` | Produce a [relocatable core object](../docs/freestanding.md) with caller-provided storage |
+| `run FILE --async FUNCTION --input-file PATH` | Read one [regular file](../docs/stream.md). For `build`, omit PATH and pass it to the binary |
 | `run FILE --async FUNCTION --stdin` | Use standard input for [hosted reads](../docs/tasks.md#hosted-standard-input). On `build` the executable reads at run time |
 | `run FILE --async FUNCTION [--input-hex HEX] [--trace]` | Drive a cooperative task. Native `build` also accepts the entry and script options |
 | `schedule FILE FUNCTION [--seed N] [--runs N] [--save PATH]` | [Explore or replay a bounded schedule](../docs/tasks.md) |

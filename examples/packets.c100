@@ -1,0 +1,24 @@
+module packets;
+import std.stream;
+
+// Sum payload lengths until clean EOF, using a single reader.
+// For example, --input-hex 034331300100 supplies two packets totalling four bytes.
+async i32 example() {
+    i32 total = 0;
+    while (true) {
+        match (await stream.read_message()) {
+            Ok(message) => {
+                i32 length = cast<i32>(message.size);
+                if (total > 2147483647 - length) { return 4; }
+                total = total + length;
+            }
+            Err(error) => {
+                if (error == stream.ReadError.End) { return total; }
+                if (error == stream.ReadError.Truncated) { return -1; }
+                if (error == stream.ReadError.Oversize) { return -2; }
+                return -3;
+            }
+        }
+    }
+    return total;
+}

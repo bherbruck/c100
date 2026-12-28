@@ -167,7 +167,7 @@ static int usage(FILE *stream) {
           "       c100 rebuild|bootstrap|package\n"
           "       c100 build FILE -o PATH [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
-          "       c100 run|build FILE --async FUNCTION [--input-hex HEX | --stdin] ...\n"
+          "       c100 run|build FILE --async FUNCTION [--input-hex HEX | --stdin | --input-file [PATH]] ...\n"
           "       c100 schedule FILE FUNCTION [--seed N] [--runs N] [--steps N] [--save PATH | --replay PATH]\n"
           "       c100 serve FILE --session NAME [--root DIR] [--native]\n"
           "       c100 client NAME COMMAND [ARGS...]\n"
@@ -225,7 +225,8 @@ static int driver(Context *c, int argc, char **argv) {
     const char *finite = NULL, *async = NULL, *hex = NULL;
     uint64_t seed = 0;
     unsigned steps = 10000;
-    bool trace = false, configured = false, use_stdin = false;
+    bool trace = false, configured = false, use_stdin = false, file_input = false;
+    const char *input_path = NULL;
     if (eval && argc < 4) return usage(stderr);
     for (int i=3; !eval && !fuzz && i<argc; i++) {
         char *arg = argv[i];
@@ -240,6 +241,13 @@ static int driver(Context *c, int argc, char **argv) {
             if (errno || *end || !*argv[i] || o.timeout<0) return usage(stderr);
         } else if ((build || run) && EQS(arg,"--async") && i+1<argc && !async) async = argv[++i];
         else if ((build || run) && EQS(arg,"--input-hex") && i+1<argc && !hex) hex = argv[++i];
+        else if ((build || run) && EQS(arg,"--input-file") && !file_input) {
+            file_input = true;
+            if (run) {
+                if (i+1>=argc || !*argv[i+1] || !strncmp(argv[i+1],"--",2)) return usage(stderr);
+                input_path = argv[++i];
+            }
+        }
         else if ((build || run) && EQS(arg,"--stdin") && !use_stdin) use_stdin = true;
         else if (run && EQS(arg,"--trace")) trace = true;
         else if (run && (EQS(arg,"--seed") || EQS(arg,"--steps")) && i+1<argc) {
@@ -276,7 +284,8 @@ static int driver(Context *c, int argc, char **argv) {
     }
     if (build && (!o.output || !*o.output || (o.shared && o.host) || (o.core && (o.host || o.shared)) ||
                   (!EQS(o.opt,"0") && !EQS(o.opt,"2")))) return usage(stderr);
-    if (use_stdin && (!async || trace || hex)) return usage(stderr);
+    if (use_stdin && file_input) return usage(stderr);
+    if ((use_stdin || file_input) && (!async || trace || hex)) return usage(stderr);
     if ((!async && (trace || hex)) || (!trace && configured)) return usage(stderr);
     if (o.cache_dir && (!*o.cache_dir || async || o.shared || o.core || o.host)) return usage(stderr);
     if (async && (o.shared || o.core || o.host)) return usage(stderr);
@@ -303,6 +312,8 @@ static int driver(Context *c, int argc, char **argv) {
                 }
                 p->entry = entry->codegen;
                 p->use_stdin = use_stdin;
+                p->file_input = file_input;
+                p->input_path = input_path;
                 if (!set_script(c,p,hex)) return usage(stderr);
                 if (run) return drive_entry(c,p,trace,seed,steps);
             }

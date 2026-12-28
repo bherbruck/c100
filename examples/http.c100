@@ -1,0 +1,65 @@
+module http_sample;
+import std.http;
+import std.mem;
+
+#pure #terminates
+Result<bool, http.HttpError> request(slice<u8> bytes) {
+    http.RequestLine line = http.read_request(bytes, 0, true)?;
+    if (line.method_end != 3 || line.target_start != 4 || line.target_end != 10) {
+        return Ok(false);
+    }
+    http.HeaderBlock block = http.read_headers(bytes, line.next, true)?;
+    if (block.count != 2 || block.next != bytes.len) { return Ok(false); }
+
+    // The first field ends in CRLF. Simulate a split between CR and LF.
+    if (bytes.len < 40) { return Ok(false); }
+    match (http.read_header(view(bytes, 0, 40), line.next, false)) {
+        Ok(early) => { return Ok(false); }
+        Err(code) => { if (code != http.HttpError.NeedMore) { return Ok(false); } }
+    }
+    http.Header host = http.read_header(bytes, line.next, true)?;
+    http.Header id = http.read_header(bytes, host.next, true)?;
+    http.Header blank = http.read_header(bytes, id.next, true)?;
+    if (host.done || id.done || !blank.done || blank.next != block.next) { return Ok(false); }
+
+    // Borrow just the trimmed value of X-Id.
+    usize start = id.value_start;
+    usize end = id.value_end;
+    if (start > end || end > bytes.len) { return Ok(false); }
+    u8[1] expected = [55];
+    return Ok(mem.equal(view(bytes, start, end), view(expected, 0, 1)));
+}
+
+#terminates
+i32 main() {
+    // GET /q?x=1 HTTP/1.1, Host: example.test, X-Id: TAB 7 SP, blank line.
+    u8[53] data = [
+        71, 69, 84, 32, 47, 113, 63, 120, 61, 49, 32, 72, 84, 84, 80, 47, 49, 46, 49, 13, 10,
+        72, 111, 115, 116, 58, 32, 101, 120, 97, 109, 112, 108, 101, 46, 116, 101, 115, 116, 13, 10,
+        88, 45, 73, 100, 58, 9, 55, 32, 13, 10, 13, 10
+    ];
+    match (request(view(data, 0, data.len))) {
+        Ok(valid) => { if (!valid) { return 1; } }
+        Err(code) => { return 2; }
+    }
+
+    // HTTP/1.1 204 No Content followed by the empty header section.
+    u8[27] response = [
+        72, 84, 84, 80, 47, 49, 46, 49, 32, 50, 48, 52, 32,
+        78, 111, 32, 67, 111, 110, 116, 101, 110, 116, 13, 10, 13, 10
+    ];
+    auto bytes = view(response, 0, response.len);
+    match (http.read_status(bytes, 0, true)) {
+        Err(code) => { return 3; }
+        Ok(status) => {
+            if (status.code != 204 || status.reason_start != 13 || status.reason_end != 23) {
+                return 4;
+            }
+            match (http.read_headers(bytes, status.next, true)) {
+                Err(code) => { return 5; }
+                Ok(block) => { if (block.count != 0 || block.next != bytes.len) { return 6; } }
+            }
+        }
+    }
+    return 0;
+}

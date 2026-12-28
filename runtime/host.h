@@ -9,6 +9,7 @@ void c100_host_init(int argc, char **argv);
 #define C100_HOST_SERVICES(X)               \
     X(io_mode,   0, (void))                 \
     X(io_host,   0, (void))                 \
+    X(io_load,   2, (int, int))             \
     X(io_read,   1, (int))                  \
     X(io_get,    2, (int, int))             \
     X(io_set,    3, (int, int, int))        \

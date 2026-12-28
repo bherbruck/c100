@@ -1,0 +1,281 @@
+module std.http;
+
+pub enum HttpError {
+    InvalidOffset, NeedMore, Truncated, InvalidLineEnd,
+    InvalidMethod, InvalidTarget, UnsupportedTarget, InvalidVersion, UnsupportedVersion,
+    InvalidStatus, InvalidReason, InvalidHeaderName, InvalidHeaderValue, ObsoleteFold
+};
+
+pub struct RequestLine {
+    usize method_start;
+    usize method_end;
+    usize target_start;
+    usize target_end;
+    usize next;
+};
+
+pub struct StatusLine {
+    u16 code;
+    usize reason_start;
+    usize reason_end;
+    usize next;
+};
+
+pub struct Header {
+    usize name_start;
+    usize name_end;
+    usize value_start;
+    usize value_end;
+    usize next;
+    bool done;
+};
+
+pub struct HeaderBlock {
+    usize count;
+    usize next;
+};
+
+// Resolve the line boundary before interpreting any content. Return the
+// position of CR. A lone LF or a CR followed by anything else is invalid.
+#pure #terminates
+Result<usize, HttpError> line_end(slice<u8> bytes, usize offset, bool final) {
+    if (offset > bytes.len) { return Err(HttpError.InvalidOffset); }
+    usize i = offset;
+    while (i < bytes.len)
+        #invariant(i <= bytes.len)
+        #decreases(bytes.len - i)
+    {
+        if (bytes[i] == 10) { return Err(HttpError.InvalidLineEnd); }
+        if (bytes[i] == 13) {
+            usize after = i + 1;
+            if (after >= bytes.len) { break; }
+            if (bytes[after] != 10) { return Err(HttpError.InvalidLineEnd); }
+            return Ok(i);
+        }
+        i = i + 1;
+    }
+    if (final) { return Err(HttpError.Truncated); }
+    return Err(HttpError.NeedMore);
+}
+
+#pure #terminates
+bool alpha_num(u8 c) {
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+}
+
+// RFC 9110 tchar in an HTTP method or field name.
+#pure #terminates
+bool token_byte(u8 c) {
+    return alpha_num(c) || c == 33 || (c >= 35 && c <= 39) || c == 42 || c == 43
+        || c == 45 || c == 46 || c == 94 || c == 95 || c == 96 || c == 124 || c == 126;
+}
+
+#pure #terminates
+bool hex(u8 c) {
+    return (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102);
+}
+
+// A path may contain pchar or slash. A question mark starts the query,
+// whose bytes may also include additional literal question marks.
+#pure #terminates
+bool origin_form(slice<u8> bytes, usize start, usize end) {
+    if (start >= end || end > bytes.len || bytes[start] != 47) { return false; }
+    usize i = start;
+    while (i < end)
+        #invariant(i <= end && end <= bytes.len)
+        #decreases(end - i)
+    {
+        u8 c = bytes[i];
+        if (c == 37) {
+            if (end - i < 3 || !hex(bytes[i + 1]) || !hex(bytes[i + 2])) { return false; }
+            i = i + 3;
+            continue;
+        }
+        if (!alpha_num(c) && c != 33 && c != 36 && !(c >= 38 && c <= 47)
+            && c != 58 && c != 59 && c != 61 && c != 63 && c != 64
+            && c != 95 && c != 126) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+#pure #terminates
+bool options_method(slice<u8> bytes, usize i, usize end) {
+    if (end > bytes.len || i > end || end - i != 7) { return false; }
+    return bytes[i] == 79 && bytes[i + 1] == 80 && bytes[i + 2] == 84
+        && bytes[i + 3] == 73 && bytes[i + 4] == 79 && bytes[i + 5] == 78 && bytes[i + 6] == 83;
+}
+
+#pure #terminates
+bool connect_method(slice<u8> bytes, usize i, usize end) {
+    if (end > bytes.len || i > end || end - i != 7) { return false; }
+    return bytes[i] == 67 && bytes[i + 1] == 79 && bytes[i + 2] == 78
+        && bytes[i + 3] == 78 && bytes[i + 4] == 69 && bytes[i + 5] == 67 && bytes[i + 6] == 84;
+}
+
+// Distinguish a syntactically valid but unsupported version from a malformed one.
+#pure #terminates
+Result<usize, HttpError> version(slice<u8> bytes, usize i, usize end) {
+    if (end > bytes.len || i > end || end - i < 8) { return Err(HttpError.InvalidVersion); }
+    if (bytes[i] != 72 || bytes[i + 1] != 84 || bytes[i + 2] != 84
+        || bytes[i + 3] != 80 || bytes[i + 4] != 47 || bytes[i + 6] != 46) {
+        return Err(HttpError.InvalidVersion);
+    }
+    u8 major = bytes[i + 5];
+    u8 minor = bytes[i + 7];
+    if (major < 48 || major > 57 || minor < 48 || minor > 57) {
+        return Err(HttpError.InvalidVersion);
+    }
+    if (major != 49 || minor != 49) { return Err(HttpError.UnsupportedVersion); }
+    return Ok(i + 8);
+}
+
+// Parse method SP request-target SP HTTP/1.1 CRLF. Supports origin-form
+// and OPTIONS *. The next offset points at the first header line.
+pub #pure #terminates
+Result<RequestLine, HttpError> read_request(slice<u8> bytes, usize offset, bool final) {
+    usize end = line_end(bytes, offset, final)?;
+    if (end < offset || end > bytes.len || bytes.len - end < 2) { return Err(HttpError.InvalidOffset); }
+    usize method = offset;
+    while (method < end && bytes[method] != 32)
+        #invariant(offset <= method && method <= end && end <= bytes.len)
+        #decreases(end - method)
+    {
+        if (!token_byte(bytes[method])) { return Err(HttpError.InvalidMethod); }
+        method = method + 1;
+    }
+    if (method == offset || method >= end) { return Err(HttpError.InvalidMethod); }
+    usize start = method + 1;
+    usize target = start;
+    while (target < end && bytes[target] != 32)
+        #invariant(start <= target && target <= end && end <= bytes.len)
+        #decreases(end - target)
+    {
+        target = target + 1;
+    }
+    if (target <= start || target >= end) { return Err(HttpError.InvalidTarget); }
+    if (connect_method(bytes, offset, method)) { return Err(HttpError.UnsupportedTarget); }
+    if (bytes[start] == 42) {
+        if (target - start != 1 || !options_method(bytes, offset, method)) {
+            return Err(HttpError.InvalidTarget);
+        }
+    } else {
+        if (bytes[start] != 47) { return Err(HttpError.UnsupportedTarget); }
+        if (!origin_form(bytes, start, target)) { return Err(HttpError.InvalidTarget); }
+    }
+    usize after = version(bytes, target + 1, end)?;
+    if (after != end) { return Err(HttpError.InvalidVersion); }
+    return Ok(RequestLine{method_start: offset, method_end: method,
+        target_start: start, target_end: target, next: end + 2});
+}
+
+// HTAB, SP, visible ASCII and opaque obs-text bytes. No other controls.
+#pure #terminates
+bool text_bytes(slice<u8> bytes, usize start, usize end) {
+    if (end > bytes.len || start > end) { return false; }
+    usize i = start;
+    while (i < end)
+        #invariant(i <= end && end <= bytes.len)
+        #decreases(end - i)
+    {
+        u8 c = bytes[i];
+        if ((c < 32 && c != 9) || c == 127) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+#pure #terminates
+u16 decimal_code(u8 hundreds, u8 tens, u8 units) {
+    u16 upper = cast<u16>(hundreds) * 100 + cast<u16>(tens) * 10;
+    return upper + cast<u16>(units);
+}
+
+#pure #terminates
+Result<u16, HttpError> status_code(u8 a, u8 b, u8 c) {
+    if (a < 49 || a > 53 || b < 48 || b > 57 || c < 48 || c > 57) {
+        return Err(HttpError.InvalidStatus);
+    }
+    return Ok(decimal_code(a - 48, b - 48, c - 48));
+}
+
+// Parse HTTP/1.1 SP status-code SP [reason-phrase] CRLF.
+// The second space is mandatory even when the phrase is empty.
+pub #pure #terminates
+Result<StatusLine, HttpError> read_status(slice<u8> bytes, usize offset, bool final) {
+    usize end = line_end(bytes, offset, final)?;
+    if (end < offset || end > bytes.len || bytes.len - end < 2) { return Err(HttpError.InvalidOffset); }
+    usize i = version(bytes, offset, end)?;
+    if (i > end || end - i < 5) { return Err(HttpError.InvalidStatus); }
+    if (bytes[i] != 32 || bytes[i + 4] != 32) { return Err(HttpError.InvalidStatus); }
+    u16 code = status_code(bytes[i + 1], bytes[i + 2], bytes[i + 3])?;
+    usize reason = i + 5;
+    if (!text_bytes(bytes, reason, end)) { return Err(HttpError.InvalidReason); }
+    return Ok(StatusLine{code: code, reason_start: reason, reason_end: end, next: end + 2});
+}
+
+#pure #terminates
+bool ows(u8 c) {
+    return c == 32 || c == 9;
+}
+
+// Read one field, trimming optional spaces and tabs from both sides of
+// the value. A blank CRLF returns done with empty ranges at offset.
+pub #pure #terminates
+Result<Header, HttpError> read_header(slice<u8> bytes, usize offset, bool final) {
+    usize end = line_end(bytes, offset, final)?;
+    if (end < offset || end > bytes.len || bytes.len - end < 2) { return Err(HttpError.InvalidOffset); }
+    if (offset == end) {
+        return Ok(Header{name_start: offset, name_end: offset, value_start: offset,
+            value_end: offset, next: end + 2, done: true});
+    }
+    if (ows(bytes[offset])) { return Err(HttpError.ObsoleteFold); }
+    usize colon = offset;
+    while (colon < end && bytes[colon] != 58)
+        #invariant(offset <= colon && colon <= end && end <= bytes.len)
+        #decreases(end - colon)
+    {
+        if (!token_byte(bytes[colon])) { return Err(HttpError.InvalidHeaderName); }
+        colon = colon + 1;
+    }
+    if (colon == offset || colon >= end) { return Err(HttpError.InvalidHeaderName); }
+    usize start = colon + 1;
+    while (start < end && ows(bytes[start]))
+        #invariant(start <= end && end <= bytes.len)
+        #decreases(end - start)
+    {
+        start = start + 1;
+    }
+    usize stop = end;
+    while (stop > start && ows(bytes[stop - 1]))
+        #invariant(start <= stop && stop <= end && end <= bytes.len)
+        #decreases(stop)
+    {
+        stop = stop - 1;
+    }
+    if (!text_bytes(bytes, start, stop)) { return Err(HttpError.InvalidHeaderValue); }
+    return Ok(Header{name_start: offset, name_end: colon, value_start: start,
+        value_end: stop, next: end + 2, done: false});
+}
+
+// Validate through the first empty line. Count fields without combining
+// repeated names. Return the first unconsumed offset, ignoring later bytes.
+pub #pure #terminates
+Result<HeaderBlock, HttpError> read_headers(slice<u8> bytes, usize offset, bool final) {
+    if (offset > bytes.len) { return Err(HttpError.InvalidOffset); }
+    usize i = offset;
+    usize count = 0;
+    while (i < bytes.len)
+        #invariant(count <= i && i <= bytes.len)
+        #decreases(bytes.len - i)
+    {
+        Header field = read_header(bytes, i, final)?;
+        usize next = field.next;
+        if (next <= i || next > bytes.len) { return Err(HttpError.InvalidOffset); }
+        if (field.done) { return Ok(HeaderBlock{count: count, next: next}); }
+        i = next;
+        count = count + 1;
+    }
+    if (final) { return Err(HttpError.Truncated); }
+    return Err(HttpError.NeedMore);
+}

@@ -1,0 +1,8 @@
+module demo;
+import support.limits;
+import support.range;
+
+i32 main() {
+    #check(range.remaining(limits.Maximum - 42) == 42);
+    return 0;
+}

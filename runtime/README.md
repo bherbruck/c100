@@ -22,13 +22,17 @@ A trap stops the current invocation before the invalid operation. The host relea
 | T0010 | Execution exhausted its instruction allowance |
 | T0011 | Call depth exceeded |
 | T0012 | Invalid executor transition or virtual clock overflow |
-| T0013 | Hosted standard input failed at the reported `await read_byte()` |
+| T0013 | A hosted byte read failed at the reported `await read_byte()` |
 
 The [task runtime](task.c) is linked when a program defines async functions.
 Each outstanding task owns a managed block. Synchronous calls within a poll
 use ordinary call frames. A suspended task keeps its locals, resume point
 and any unconsumed child handles until it resumes. See [execution and
-cancellation](../docs/tasks.md).
+cancellation](../docs/tasks.md). The input selector is zero for scripts,
+one for borrowed standard input, and `-1-fd` for a runtime-owned file.
+The file entry receives its launch argument through the third entry
+parameter. `rt_clear` closes any owned descriptor even on a trap.
+See [file access](../docs/stream.md#file-access).
 
 The private `rt_enter` and `rt_leave` pair pushes and pops frames. `rt_alloc` copies initialized cells into a fresh block. Only the owner can pass the block to `rt_free`. `rt_mark` returns a borrowed region checkpoint and `rt_release` releases all newer region allocations. `rt_clear` releases everything still owned by a machine. `rt_fail` transfers control to that machine's execution boundary. Shared objects use `rt_tick` to bound execution. `rt_number` and `rt_cast` operate on value bits without retaining references. The compiler generates `c100_entry` for ordinary root programs. Arguments and result cells belong to the caller.
 

@@ -1,0 +1,45 @@
+module websocket;
+import std.ws;
+
+// A masked text frame starts one byte into the input. Only the header
+// and the four masking bytes have arrived so far.
+#pure #terminates
+Result<bool, ws.FrameError> text_header(slice<u8> bytes) {
+    ws.Header header = ws.parse_header(bytes, 1)?;
+    if (!header.fin || header.opcode != ws.Opcode.Text) { return Ok(false); }
+    if (header.payload_length != 5 || header.payload_offset != 7) { return Ok(false); }
+    match (header.mask_offset) {
+        None => { return Ok(false); }
+        Some(at) => {
+            if (at >= bytes.len) { return Ok(false); }
+            return Ok(at == 3 && bytes[at] == 55);
+        }
+    }
+}
+
+#terminates
+i32 main() {
+    u8[7] prefix = [0, 129, 133, 55, 250, 33, 61];
+    match (ws.parse_header(view(prefix, 0, 6), 1)) {
+        Err(code) => { if (code != ws.FrameError.Truncated) { return 1; } }
+        Ok(early) => { return 2; }
+    }
+    match (text_header(view(prefix, 0, prefix.len))) {
+        Err(code) => { return 3; }
+        Ok(valid) => { if (!valid) { return 4; } }
+    }
+
+    // Unmasked binary frame with a 64-bit length in network byte order.
+    u8[10] binary = [130, 127, 0, 0, 0, 0, 0, 1, 0, 0];
+    match (ws.parse_header(view(binary, 0, binary.len), 0)) {
+        Err(code) => { return 5; }
+        Ok(h) => {
+            if (h.opcode != ws.Opcode.Binary || h.payload_length != 65536) { return 6; }
+            if (h.payload_offset != binary.len) { return 7; }
+            match (h.mask_offset) {
+                Some(at) => { return 8; }
+                None => { return 0; }
+            }
+        }
+    }
+}
