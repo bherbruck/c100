@@ -80,3 +80,35 @@ The complete flat grid8192 packet contains 4,225 vertices and 8,192
 triangles. C100 rejects it with status 3. The three controls use dynamic
 buffers and check its additional 32,775 words. No smaller replacement
 is counted as a large C100 run.
+
+## An edit through the first validated result
+
+Run the standalone compiler on the 64-face fixture with LLVM 19.1.7.
+The [driver](mesh_edit.py) reverses all three components of the normal
+in the imported kernel, then restores them. Each edit atomically replaces
+the source, builds the application and runs it against the corresponding
+263-word reference. After timing, it requires the opposite reference to
+fail. Before timing, a rejected edit must leave a working, byte-identical
+executable. Input generation, high-precision evaluation and this extra
+validation are outside the interval.
+
+```sh
+taskset -c 3 python3 bench/mesh_edit.py --standalone bin/c100 --pairs 12 --output edits.json
+```
+
+[Raw observations](mesh-edit.json) on Linux x86-64 at `594ff92` include one
+untimed warmup pair followed by 24 measured edits per setting. Each row
+is in milliseconds. P95 uses nearest rank. The phases have independent
+medians. Run includes process startup, input, computation and checking.
+
+| Mode | Edit to result median | P95 | Build median | Build child CPU median | Run median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| O0 | 258.68 | 360.13 | 254.96 | 125.44 | 1.95 |
+| Full O2 | 717.42 | 1271.73 | 716.49 | 678.89 | 1.86 |
+
+The standalone live profile does not yet cover floating-point loopback
+applications. Every edit here requires a full build. Compilation and
+linking account for nearly the entire wait. Other builds shared the
+machine, especially during O0. The child CPU measurements help show
+how much wall time can vary with scheduling. These observations do not
+establish a compute speedup or steady-state kernel throughput.
