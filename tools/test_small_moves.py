@@ -68,7 +68,7 @@ static void test(Op op, int delta, unsigned bytes) {
 int main(void) {
     f.origin.source=&src;
     decl.type=&closure;
-    decl.closure_bytes=80;
+    decl.detail.closure.bytes=80;
     for (unsigned n=0;n<=9;n++) {
         for (int d=-1;d<=1;d++) {
             test(K_COPY,d*8,n*8);
