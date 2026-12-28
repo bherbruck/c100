@@ -1280,6 +1280,108 @@ def project_commands(folder):
 
 
 
+def discovery_commands(folder):
+    """Compare offline checked profiles, including graph revisions and all row metadata."""
+    import json
+    import re
+
+    cli = folder / "bin/c100"
+    reference = BUILD / "c100"
+    env = {"PATH": "", "C100_LLC": "/missing", "C100_LD": "/missing", "C100_OPT": "/missing"}
+    arm = "aarch64-linux-gnu"
+
+    def run(*argv, exe=cli, status=0):
+        result = subprocess.run([exe, *argv], cwd="/", env=env, capture_output=True, timeout=30)
+        assert result.returncode == status, (argv, status, result.returncode, result.stdout[:120], result.stderr)
+        if status == 2:
+            assert not result.stdout and result.stderr, (argv, result)
+        return result
+
+    def plain(*args, status=0):
+        actual = run(*args, status=status)
+        expected = run(*args, status=status, exe=reference)
+        assert actual.stdout == expected.stdout and actual.stderr == expected.stderr, args
+
+    def compare(*args, status=0):
+        def normalized(exe):
+            result = run(*args, "--json", exe=exe, status=status)
+            assert not result.stderr, result.stderr
+            data = json.loads(result.stdout)
+            revision = data.pop("indexRevision")
+            assert re.fullmatch(r"i[0-9a-f]{16}", revision)
+            if data["revision"] == revision:
+                del data["revision"]
+            return data, revision
+
+        data, revision = normalized(cli)
+        assert data == normalized(reference)[0], (args, list(data))
+        return revision
+
+    hosted = compare("capabilities")
+    assert compare("search", "STD") == hosted
+    assert compare("search", "empty slice", "--target=x86_64-pc-linux-gnu") == hosted
+    assert compare("describe", "std.math.midpoint") == hosted
+    assert compare("examples", "std.stream") == hosted
+    assert compare("examples", "std.math.midpoint") == hosted
+    assert compare("describe", 'unknown"\\\n', status=1) == hosted
+    assert compare("capabilities", '--target=a"b\n', status=1) != hosted
+    core = compare("capabilities", "--target", arm)
+    assert core != hosted and compare("search", "std", "--target=" + arm) == core
+    assert compare("examples", "std.text", "--target", arm) == core
+    assert compare("examples", "std.compress", "--target", arm) == core
+    assert compare("describe", "std.stream.read_message", "--target", arm, status=1) == core
+    plain("describe", "std.test.first_mismatch")
+    plain("examples", "std.math")
+    plain("search", "--", "--json")
+    plain("search", "!!!")
+    plain("capabilities", "--target", arm)
+    plain("examples", "missing", status=1)
+    for argv in (("describe",), ("capabilities", "extra"), ("search", " "),
+                 ("examples", "x" * 4097), ("search", b"\xff"), ("search", "bad", "--json", "--json"),
+                 ("search", "--target", "--json"), ("capabilities", "--target="),
+                 ("describe", "--target", arm, "--target=" + arm, "x")):
+        run(*argv, status=2)
+
+    # Recheck whole units, even unused declarations and imports. Do not
+    # publish a partial report after a later read or verification error.
+    std = folder / "std"
+    samples = folder / "examples"
+    extras = {
+        std / "mixed.c100": ("module std.mixed; pub #effects(alloc) i32 broad(){return 2;}"
+                             "pub #pure i32 narrow(){return 1;}"),
+        std / "private_heap.c100": ("module std.private_heap; pub #pure i32 simple(){return 42;}"
+                                    "i32 unused(){auto p=alloc(2);free(p);return 2;}"),
+        std / "indirect.c100": ("module std.indirect; import std.stream; "
+                                "pub #pure i32 simple(){return 42;}"),
+    }
+    for name, suffix in {"ok": "", "async_job": "async i32 unused(){return 0;}",
+                         "arena_job": "i32 unused(){arena r{} return 0;}",
+                         "duplicate_entry": "i32 bytes_main(slice<u8> b){return 1;}",
+                         "wide": "i32 other(){return mixed.broad();}"}.items():
+        extras[samples / (name + ".c100")] = (
+            "module sample; import std.mixed; i32 main(){return mixed.narrow();}" + suffix)
+    for path, source in extras.items():
+        assert not path.exists()
+        path.write_text(source)
+    hosted_data = json.loads(run("describe", "std.mixed.narrow", "--json").stdout)
+    assert hosted_data["indexRevision"] != hosted and len(hosted_data["examples"]) == 5
+    core_data = json.loads(run("search", "std", "--target", arm, "--json").stdout)
+    rows = {row["id"]: row for row in core_data["matches"]}
+    assert rows["std.mixed.narrow"]["examples"] == ["examples/ok.c100"]
+    assert not rows.keys() & {"std.mixed.broad", "std.private_heap.simple", "std.indirect.simple"}
+    for path in extras:
+        path.unlink()
+    bad = samples / "zzz.c100"
+    bad.symlink_to(samples / "modules.c100")
+    run("search", "std", "--json", status=2)
+    bad.unlink()
+    bad.write_text("module zzz; #pure #terminates i32 unproved(i32 n){return n+1;}")
+    run("capabilities", "--json", status=2)
+    bad.unlink()
+    assert compare("capabilities") == hosted
+    print("Standalone discovery matched checked host and freestanding catalogues and rejected partial scans")
+
+
 def installed_commands(folder):
     import json
 
@@ -1429,8 +1531,10 @@ if __name__ == "__main__":
                 assert entry.isfile() and entry.mode == 0o755
                 path.write_bytes(archive.extractfile(entry).read())
                 path.chmod(0o700)
-            corpus = [Path("tests/manifest.json"), Path("std/math.c100"),
-                      Path("std/net.c100"), Path("std/dns.c100"),
+            catalogue = [Path(entry.name).relative_to(NAME) for entry in archive
+                         if Path(entry.name).parent in (Path(NAME, "std"), Path(NAME, "examples"))
+                         and entry.name.endswith(".c100")]
+            corpus = [Path("tests/manifest.json"), *catalogue,
                       *sorted(p.relative_to(BUILD.parent) for p in (BUILD.parent / "tests/cases").glob("*.c100"))]
             for rel in corpus:
                 entry = archive.getmember(f"{NAME}/{rel}")
@@ -1439,6 +1543,7 @@ if __name__ == "__main__":
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(archive.extractfile(entry).read())
                 assert path.read_bytes() == (BUILD.parent / rel).read_bytes()
+        discovery_commands(folder)
         installed_commands(folder)
         manifest_commands(folder)
         project_commands(folder)
