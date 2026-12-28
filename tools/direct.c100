@@ -3,6 +3,7 @@ module direct;
 // The adapter passes argv as NUL-terminated strings, plus one extra NUL.
 // Paths stay in the caller. The plan contains only positional indices
 // and fixed actions. An invalid invocation never exposes a partial plan.
+i32 io_host() { return 0; }
 i32 io_mode() { return 0; }
 i32 io_get(i32 bank, i32 index) { return 0; }
 i32 io_set(i32 bank, i32 index, i32 value) { return 0; }
@@ -44,6 +45,7 @@ const i32 PROVE = 27;
 const i32 REPLAY = 28;
 const i32 CERTIFY = 29;
 const i32 COVERAGE = 46;
+const i32 PROOF_CACHE = 55;
 const i32 JSON = 30;
 const i32 LOOPBACK_TLS = 31;
 const i32 TLS_FILES = 32;
@@ -145,6 +147,9 @@ i32 keyword(i32 start, i32 end) {
     if (size == 5 && a == 112114111 && b == 118101000) { return PROVE; }
     // replay-proof
     if (size == 12 && a == 114101112 && b == 108097121 && c == 45112114 && triple(start+9,end) == 111111102) { return REPLAY; }
+    // --proof-cache
+    if (size == 13 && a == 45045112 && b == 114111111 && c == 102045099 &&
+        triple(start+9,end) == 97099104 && triple(start+12,end) == 101000000) { return PROOF_CACHE; }
     // --certificate-coverage
     if (size == 22 && a == 45045099 && b == 101114116 && c == 105102105 &&
         triple(start+9,end) == 99097116 && triple(start+12,end) == 101045099 &&
@@ -262,6 +267,7 @@ const i32 ISSUE_CERT = 39;
 const i32 VERIFY_CERT = 40;
 const i32 PRINT_CERT = 41;
 const i32 COVERAGE_REPORT = 60;
+const i32 USE_CACHE = 72;
 const i32 TLS_COMPILE = 42;
 const i32 TLS_PINNED = 43;
 const i32 TLS_LOCK = 44;
@@ -674,6 +680,116 @@ i32 streamPlan(i32 command, i32 cursor) {
     return io_finish();
 }
 
+// The private --compiler entry consumes the locked compiler's manifest.
+// L lists slots, B binds cached rows to this request and S splits the
+// independently replayed certificate into reusable local derivations.
+// No operation can declare evidence valid. Every B result needs replay.
+void copyRange(i32 at, i32 end) {
+    while (at<end) { put(io_read(at)); at=at+1; }
+}
+
+bool sameRange(i32 at, i32 end, i32 input) {
+    while (at<end) {
+        if (io_read(at)!=io_read(input)) { return false; }
+        at=at+1;
+        input=input+1;
+    }
+    return true;
+}
+
+// A slot is a length, a newline and an untrusted binary record. Count
+// exact bytes even for oversized records or embedded NULs. An empty
+// record denotes a miss. The adapter reads at most 8193 bytes per slot.
+i32 cacheNumber(i32 at) {
+    i32 n=0;
+    while (true) {
+        i32 c=io_read(at);
+        if (c==10) { return n; }
+        if (c<48 || c>57 || n>819) { return -1; }
+        n=n*10+c-48;
+        at=at+1;
+    }
+    return -1;
+}
+
+i32 cachePlan() {
+    i32 op=io_read(0);
+    if (op!=76 && op!=66 && op!=83) { return 2; }
+    i32 bound=limit(1);
+    if (bound<2 || bound>8193) { return 2; }
+    i32 cursor=bound+1;
+    i32 count=0;
+    while (io_read(cursor)!=255) {
+        i32 seed=io_read(cursor);
+        i32 rows=io_read(cursor+1);
+        i32 start=cursor+2;
+        i32 end=limit(start);
+        if (count>=16 || seed<0 || seed>127 || rows<1 || rows>29 ||
+            end<0 || end-start>8192) { return 2; }
+        i32 slot=seed%64;
+        if (seed>=64) {
+            i32 p=start;
+            while (p<end) { slot=(slot*31+io_read(p))%64; p=p+1; }
+        }
+        if (op==76) {
+            if (slot<10) { put(48); }
+            send(slot);
+        }
+        count=count+1;
+        cursor=end+1;
+    }
+    if (count==0) { return 2; }
+    cursor=cursor+1;
+    if (op==76) {
+        if (io_read(cursor)!= -1) { return 2; }
+        return io_finish();
+    }
+    i32 select=0;
+    i32 size=bound-1;
+    if (op==83) {
+        select=cacheNumber(cursor);
+        if (select<1 || select>count) { return 2; }
+        while (io_read(cursor)!=10) { cursor=cursor+1; }
+        cursor=cursor+1;
+        if (!sameRange(1,bound,cursor)) { return 2; }
+        cursor=cursor+size;
+    } else { copyRange(1,bound); }
+    i32 rec=bound+1;
+    i32 i=1;
+    while (i<=count) {
+        i32 rows=io_read(rec+1);
+        i32 head=rec+2;
+        i32 end=limit(head);
+        i32 width=end-head;
+        i32 stop=cursor+8192;
+        if (op==66) {
+            i32 bytes=cacheNumber(cursor);
+            if (bytes<0 || bytes>8193) { return 2; }
+            while (io_read(cursor)!=10) { cursor=cursor+1; }
+            cursor=cursor+1;
+            if (bytes<=width || bytes>8192 || !sameRange(head,end,cursor)) { return 3; }
+            stop=cursor+bytes;
+            cursor=cursor+width;
+        }
+        i32 first=cursor;
+        while (rows>0 && cursor<stop && io_read(cursor)>=0) {
+            if (io_read(cursor)==10) { rows=rows-1; }
+            cursor=cursor+1;
+        }
+        size=size+cursor-first;
+        if (rows!=0 || size>8192 || width+cursor-first>8192 || (op==66 && cursor!=stop)) {
+            if (op==66) { return 3; }
+            return 2;
+        }
+        if (i==select) { copyRange(head,end); }
+        if (op==66 || i==select) { copyRange(first,cursor); }
+        rec=end+1;
+        i=i+1;
+    }
+    if (io_read(cursor)!= -1) { return 2; }
+    return io_finish();
+}
+
 // Issuance snapshots the source, emits evidence and replays it before
 // publication. Neither the file name nor the target becomes a shell word.
 i32 certificatePlan(i32 command, i32 cursor) {
@@ -687,6 +803,7 @@ i32 certificatePlan(i32 command, i32 cursor) {
     i32 pin = 0;
     bool report = false;
     bool scan = false;
+    i32 cache = 0;
     if (!issue) {
         i32 target = end+1;
         end = limit(target);
@@ -709,6 +826,7 @@ i32 certificatePlan(i32 command, i32 cursor) {
         count = count+1;
         if (key == ROOT && root == 0) { root = count; continue; }
         if (key == PIN && pin == 0) { pin = count; continue; }
+        if (issue && key == PROOF_CACHE && cache == 0) { cache = count; continue; }
         if (issue && key == OUTPUT && output == 0) { output = count; continue; }
         if (issue && key == CERTIFY && name == 0 && taskName(start,end)) {
             name = count;
@@ -718,13 +836,14 @@ i32 certificatePlan(i32 command, i32 cursor) {
     }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
     if (scan) {
-        if (!report || name != 0 || output != 0) { return 2; }
+        if (!report || name != 0 || output != 0 || cache != 0) { return 2; }
         send(count); send(root); send(pin); send(0); send(COVERAGE_REPORT);
         return io_finish();
     }
     if (issue && (name == 0 || output == 0)) { return 2; }
     send(count); send(root); send(pin); send(output);
     if (issue) {
+        if (cache != 0) { send(USE_CACHE); send(cache); }
         send(ISSUE_CERT); send(name); send(PUBLISH);
         if (report) { send(PRINT_CERT); }
     } else { send(VERIFY_CERT); }
@@ -1024,6 +1143,7 @@ i32 main() {
     if (io_mode() == 66) { return 2; }
     if (io_mode() == 2) { return exportPlan(); }
     if (io_mode() == 1) { return testResult(); }
+    if (io_host() == 1) { return cachePlan(); }
     i32 end = limit(0);
     if (end < 0) { return 2; }
     i32 command = keyword(0,end);

@@ -451,6 +451,138 @@ int main(void) {
     print("Standalone ABI 1 passed C calls, traps, ELF checks, warnings, refusal and publication races")
 
 
+def certificate_cache(folder):
+    from concurrent.futures import ThreadPoolExecutor
+    import json
+
+    cli = folder / "bin/c100"
+    source = folder / "cache.c100"
+    target = folder / "bound.cert"
+    cache = folder / "private $ cache"
+    data = (BUILD.parent/"examples/midpoint.c100").read_bytes()
+    source.write_bytes(data)
+    def run(*args, status=0):
+        result = subprocess.run([cli,*args],cwd=folder,capture_output=True,timeout=15)
+        assert result.returncode == status, (args,result.returncode,result.stderr[:300])
+        if status:
+            assert not result.stdout
+            return
+        return json.loads(result.stdout) if result.stdout else None
+
+    def issue(hit, name="midpoint", root=source, art=target):
+        report = run("prove",root,"--json","--proof-cache",cache,"--certify",name,"-o",art)
+        if hit is not None:
+            assert report["cacheHit"] is hit, report
+        assert report["checked"] and not report["native_code"]
+        assert report["cacheHit"] == (report["derive_ns"] == 0)
+        assert report["replay_ns"] > 0 and report["cache_ns"] > 0
+        assert report["lemmaHits"] == int(report["cacheHit"]) and report["lemmas"] == 1
+        assert run("replay-proof",root,name,art)["certificate"] == "checked"
+
+    issue(False)
+    slot, = cache.iterdir()
+    assert slot.name == "c100-proof-34" and cache.stat().st_mode & 0o777 == 0o700
+    lemma = slot.read_bytes()
+    proof = target.read_bytes()
+    assert lemma == proof.replace(b"C100-CERT", b"C100-LEMMA").replace(
+        b"module demo\nfunction midpoint\n", b"module *\nfunction *\n")
+    run("replay-proof",source,"midpoint",slot,status=1)
+    issue(True)
+    source.write_bytes(b"// independent binding\n"+data.replace(b"midpoint",b"lower").replace(b"demo",b"fresh"))
+    issue(True,"lower")
+    assert b"module fresh\nfunction lower\n" in target.read_bytes() and slot.read_bytes()==lemma
+    source.write_bytes(data.replace(b"/ 2",b"/ 66"))
+    issue(False)
+    assert b"/66\n" in slot.read_bytes()
+    source.write_bytes(data)
+    issue(False)
+
+    # A complete hit still needs replay and never invokes the constructor.
+    # Poisoning an otherwise well-formed row must force fresh evidence.
+    stream = folder / "bin/c100-ir"
+    actual = folder / "bin/real-ir"
+    stream.rename(actual)
+    poisoned = lemma.replace(b"lin 4 1 1 1", b"lin 4 1 1 0")
+    assert poisoned != lemma
+    try:
+        stream.write_text('#!/bin/sh\n[ "$1" != --certify-project-locked ] || exit 2\n'
+                          'exec "${0%/*}/real-ir" "$@"\n')
+        stream.chmod(0o700)
+        issue(True)
+        slot.write_bytes(poisoned)
+        request = ("prove",source,"--certify","midpoint","--proof-cache",cache)
+        run(*request,"-o",target,status=2)
+        assert slot.read_bytes()==poisoned and target.read_bytes()==proof
+    finally:
+        actual.replace(stream)
+    for bad in (poisoned, lemma[:-1], lemma+b"\0", lemma+b"x"*8192,
+                lemma.replace(b"linear-v1", b"linear-v0"), lemma.replace(b"u32",b"u16"),
+                lemma.replace(b"x86_64",b"arm64")):
+        assert bad != lemma
+        slot.write_bytes(bad)
+        issue(False)
+        assert slot.read_bytes()==lemma and target.read_bytes()==proof
+
+    for invalid in ((*request,"-o",slot), (*request,"-o",target,"--proof-cache",cache),
+                    ("replay-proof",source,"midpoint",target,"--proof-cache",cache)):
+        run(*invalid,status=2)
+    cache.chmod(0o755)
+    run(*request,"-o",target,status=2)
+    cache.chmod(0o700)
+    link = folder / "indirect"
+    link.symlink_to(cache)
+    for path in (link,link/"child"):
+        run(*request[:-1],path,"-o",target,status=2)
+    assert not (cache/"child").exists()
+    slot.write_bytes(b"unrelated")
+    run(*request,"-o",target,status=2)
+    assert slot.read_bytes()==b"unrelated"
+    slot.unlink()
+    slot.symlink_to(source)
+    run(*request,"-o",target,status=2)
+    slot.unlink()
+    os.link(source,slot)
+    run(*request,"-o",target,status=2)
+    slot.unlink()
+    os.mkfifo(slot)
+    run(*request,"-o",target,status=2)
+    slot.unlink()
+    assert target.read_bytes()==proof and source.read_bytes()==data
+
+    # Concurrent writers collide in four slots. Check every returned
+    # artifact individually, including commands that lost an eviction.
+    def writer(n):
+        root = folder / f"thread{n}.c100"
+        root.write_bytes(data.replace(b"/ 2", f"/ {2+n%4+64*(n//4)}".encode()))
+        issue(None, root=root, art=root.with_suffix(".cert"))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(writer,range(16)))
+    assert len(list(cache.iterdir()))==4 and all(p.name.startswith("c100-proof-") for p in cache.iterdir())
+    # Derive a diamond with a repeated leaf. Reusing one wrapper as
+    # the entry must exclude its former sibling from the header.
+    def interval(name, expr):
+        return (f"#pure u32 {name}(u32 x,u32 y)#requires(x<=y)"
+                f"#ensures(x<=result&&result<=y){{return {expr};}}")
+    source.write_text("module local;"+interval("half","x+(y-x)/2")+
+                      interval("low","half(x,x)")+interval("high","half(y,y)")+
+                      interval("range","half(low(x,x),high(y,y))"))
+    graph = folder / "graph"
+    def bundle(name):
+        return run("prove",source,"--certify",name,"--proof-cache",str(graph)+"/","-o",target,"--json")
+    cold = bundle("range")
+    assert not cold["cacheHit"] and cold["lemmas"] == 4
+    assert bundle("range")["cacheHit"]
+    assert bundle("low")["lemmaHits"] == 2 and bundle("high")["cacheHit"]
+    assert bundle("half")["cacheHit"]
+    assert len(list(graph.iterdir()))==4
+    source.write_bytes(source.read_bytes().replace(b"/2;",b"/66;"))
+    changed = bundle("range")
+    assert not changed["cacheHit"] and changed["lemmaHits"] == 0
+    assert b"/66\n" in target.read_bytes()
+    assert run("replay-proof",source,"range",target)["certificate"] == "checked"
+    print("Direct lemma rebinding, replay on hits, tampering, slot safety and collisions passed")
+
+
 def certificates(folder):
     import json
 
@@ -552,6 +684,32 @@ def certificates(folder):
     helper.write_bytes(product)
     assert json.loads(execute(*export, *project)) == report
 
+    # The root and imported lemma have independent postorder slots.
+    # A corrupt helper invalidates the attempted replay even when the
+    # caller's complete goal and rows still match.
+    directory = folder / "numerical lemmas"
+    cached = (*export, "--proof-cache", directory)
+    assert json.loads(execute(*cached, *locked))["lemmaHits"] == 0
+    warm = json.loads(execute(*cached, *locked))
+    assert warm["cacheHit"] and warm["lemmas"] == warm["lemmaHits"] == 2
+    records = {p:p.read_bytes() for p in directory.iterdir()}
+    child, = [p for p,b in records.items() if b"rule ieee-product-v1" in b and b"pad " not in b]
+    child.write_bytes(records[child].replace(b"prd 52", b"prd 51"))
+    assert child.read_bytes()!=records[child]
+    retry = json.loads(execute(*cached, *locked))
+    assert not retry["cacheHit"] and retry["lemmaHits"] == 1
+    assert {p:p.read_bytes() for p in directory.iterdir()} == records
+    helper.write_bytes(product+b"\n")
+    execute(*cached, *locked, status=1)
+    assert json.loads(execute(*cached, *project))["cacheHit"]
+    helper.write_bytes(product.replace(b"1000000000)", b"999999999)"))
+    changed = json.loads(execute(*cached, *project))
+    assert not changed["cacheHit"] and changed["lemmaHits"] == 0
+    assert artifact.read_bytes()!=original
+    helper.write_bytes(product)
+    execute(*cached, *locked)
+    assert artifact.read_bytes()==original
+
     # Project coverage reads a lock with an empty PATH and writes no
     # evidence. A stale lock fails before any row can claim a theorem.
     scan = ("prove", caller, "--certificate-coverage", "--json")
@@ -591,6 +749,17 @@ def certificates(folder):
                           'if [ "$1" = "$EDIT_AFTER" ]; then\n'
                           '  printf "\\n" >> "$EDIT_DURING_PROOF"\nfi\n')
         stream.chmod(0o700)
+        imported_pin = folder / "numerical pin"
+        execute("lock", caller, *project, "-o", imported_pin)
+        env["EDIT_DURING_PROOF"] = str(helper)
+        env["EDIT_AFTER"] = "--proof-goals-project-locked"
+        for options in (project, (*project, "--locked", imported_pin)):
+            helper.write_bytes(product)
+            artifact.write_bytes(b"previous evidence")
+            execute(*cached, *options, status=1)
+            assert helper.read_bytes() == product+b"\n"
+            assert artifact.read_bytes() == b"previous evidence"
+        helper.write_bytes(product)
         env["EDIT_DURING_PROOF"] = str(lib)
         env["EDIT_AFTER"] = "--replay-proof-project-locked"
         for request in (("check",source,*gate), ("build",source,*gate,"-o",out),
@@ -837,6 +1006,7 @@ if __name__ == "__main__":
         shared_sessions(folder)
         reuse(folder/"bin/c100-ir")
         loopback_commands(folder)
+        certificate_cache(folder)
         certificates(folder)
         verify(folder / "bin/c100-plan")
         task_plans(folder / "bin/c100-plan")
