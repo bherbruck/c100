@@ -1,0 +1,10 @@
+// Intentionally wrong. A failing seed for the verifier and fuzzer.
+module faulty_midpoint;
+
+#pure
+u32 midpoint(u32 a, u32 b)
+    #requires(a <= b)
+    #ensures(a <= result && result <= b)
+{
+    return (a + b) / 2;
+}

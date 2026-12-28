@@ -1,0 +1,309 @@
+#define _POSIX_C_SOURCE 200809L
+#include "proof.h"
+#include "engine.h"
+#include "sema.h"
+#include "../runtime/runtime.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+/* Fuzzing and replay execute checked IR, with no native or foreign calls.
+ * Keep the work and storage independently bounded for each invocation. */
+enum { MAX_ARGS = 32, MAX_CASES = 1000000, MAX_FUEL = 100000000,
+       MAX_BYTES = 65536, CORPUS = 64, BOUNDARIES = 7 };
+typedef struct { uint64_t v[MAX_ARGS]; } Input;
+typedef struct {
+    Context *c;
+    Node *fn;
+    Type *types[MAX_ARGS];
+    unsigned count;
+    uint64_t seed, fuel;
+    Input input;
+    Outcome out;
+} Witness;
+
+static int error(const char *msg) {
+    fprintf(stderr, "c100: %s\n", msg);
+    return 2;
+}
+static uint64_t mask(Type *t) { return UINT64_MAX >> (64 - t->bits); }
+static bool scalar(Type *t) { return t->kind == TY_BOOL || t->kind == TY_INT; }
+
+static bool target(Witness *w, Node *fn) {
+    if (!fn || fn->kind != N_FUNC || !(fn->flags & F_PURE) || fn->effects ||
+        (!scalar(fn->type->elem) && fn->type->elem->kind != TY_VOID))
+        return false;
+    w->fn = fn;
+    for (Node *p = fn->params; p; p = p->next) {
+        if (!scalar(p->type) || w->count == MAX_ARGS) return false;
+        w->types[w->count++] = p->type;
+    }
+    return true;
+}
+static uint64_t random_word(uint64_t *state) {
+    /* SplitMix64, including its specified unsigned wraparound. */
+    uint64_t x = (*state += UINT64_C(0x9e3779b97f4a7c15));
+    x = (x ^ (x >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)) * UINT64_C(0x94d049bb133111eb);
+    return x ^ (x >> 31);
+}
+static uint64_t boundary(Type *t, unsigned i) {
+    uint64_t m = mask(t), hi = t->is_signed ? m / 2 : m;
+    switch (i) {
+    case 0: return 0;
+    case 1: return hi;
+    case 2: return t->is_signed ? hi + 1 : 1;
+    case 3: return hi - 1;
+    case 4: return 1;
+    case 5: return m;
+    default: return hi / 2 + 1;
+    }
+}
+static Input sample(const Witness *w, uint64_t *state, unsigned run, Input *pool, unsigned used) {
+    Input in = {0};
+    if (run < BOUNDARIES * BOUNDARIES) {
+        for (unsigned i = 0; i < w->count; i++) {
+            unsigned j = (run % BOUNDARIES + i * (run / BOUNDARIES)) % BOUNDARIES;
+            in.v[i] = boundary(w->types[i], j);
+        }
+    } else if (used && w->count && (run & 1)) {
+        in = pool[random_word(state) % used];
+        unsigned i = (unsigned)(random_word(state) % w->count);
+        in.v[i] ^= UINT64_C(1) << (random_word(state) % w->types[i]->bits);
+    } else {
+        for (unsigned i = 0; i < w->count; i++)
+            in.v[i] = random_word(state) & mask(w->types[i]);
+    }
+    return in;
+}
+static Outcome run(Witness *w, Input in) {
+    return evaluate(w->c, w->fn, in.v, w->fuel);
+}
+static bool rejected(Witness *w, Outcome out) {
+    /* A failed requirement inside the target is a bug in the caller.
+     * Only a rejection at the target's own entry filters a sample. */
+    if (out.trap != REQUIRE || out.depth != 1) return false;
+    for (Node *q = w->fn->clauses; q; q = q->next)
+        if (q->kind == N_REQUIRES && q->span.source == out.span.source &&
+            q->span.start == out.span.start && q->span.end == out.span.end)
+            return true;
+    return false;
+}
+static bool matches(Outcome a, Outcome b) {
+    return a.trap == b.trap && a.span.start == b.span.start && a.span.end == b.span.end &&
+           a.span.source == b.span.source;
+}
+static int shrink(Witness *w) {
+    int reductions = 0;
+    for (unsigned i = 0; i < w->count; i++) {
+        Type *t = w->types[i];
+        uint64_t value = w->input.v[i], m = mask(t);
+        bool negative = t->is_signed && value > m/2;
+        uint64_t mag = negative ? (-value & m) : value;
+        for (unsigned bit = t->bits; bit-- > 0;) {
+            uint64_t smaller = mag & ~(UINT64_C(1) << bit);
+            if (smaller == mag) continue;
+            Input in = w->input;
+            in.v[i] = negative ? (-smaller & m) : smaller;
+            Outcome out = run(w, in);
+            if (out.trap < 0) return -1;
+            if (!rejected(w, out) && matches(out, w->out)) {
+                ++reductions;
+                mag = smaller;
+                w->input = in;
+                w->out = out;
+            }
+        }
+    }
+    return reductions;
+}
+
+static void write_witness(FILE *f, const Witness *w) {
+    fprintf(f, "{\"schema\":1,\"revision\":\"r%016" PRIx64 "\",\"target\":\"c100-ir64-v1\","
+            "\"module\":\"%s\",\"function\":\"%s\",\"seed\":%" PRIu64 ",\"fuel\":%" PRIu64
+            ",\"memory\":134217728,\"args\":[",
+            w->c->revision, w->fn->module->name, w->fn->name, w->seed, w->fuel);
+    for (unsigned i = 0; i < w->count; i++) {
+        Type *t = w->types[i];
+        uint64_t x = w->input.v[i];
+        if (i) fputc(',', f);
+        if (t->kind == TY_BOOL) fputs(x ? "true" : "false", f);
+        else if (t->is_signed && x > mask(t) / 2) fprintf(f, "-%" PRIu64, -x & mask(t));
+        else fprintf(f, "%" PRIu64, x);
+    }
+    Module *where = w->c->modules;
+    while (where && where->source != w->out.span.source) where = where->next;
+    fprintf(f, "],\"trap\":\"T%04d\",\"origin\":\"%s\",\"start\":%zu,\"end\":%zu,"
+            "\"coverage\":%" PRIu64 "}", w->out.trap, where ? where->name : "",
+            w->out.span.start, w->out.span.end, w->out.coverage);
+}
+
+static bool save(const char *file, const Witness *w) {
+    /* Refuse to overwrite source files or previously saved evidence. */
+    int fd = open(file, O_CREAT | O_WRONLY | O_EXCL, 0600);
+    if (fd < 0) return false;
+    FILE *f = fdopen(fd, "w");
+    if (!f) { close(fd); unlink(file); return false; }
+    write_witness(f, w);
+    fputc('\n', f);
+    bool ok = !ferror(f);
+    if (fclose(f) != 0 || !ok) { unlink(file); return false; }
+    return true;
+}
+
+/* The witness is a canonical JSON record. Accept only this version and
+ * exact layout. Validate every number against the checked signature. */
+static bool take(const char **cursor, const char *token) {
+    size_t n = strlen(token);
+    if (strncmp(*cursor, token, n)) return false;
+    *cursor += n;
+    return true;
+}
+static bool decimal(const char **cursor, uint64_t *value) {
+    if (**cursor < '0' || **cursor > '9') return false;
+    char *end;
+    errno = 0;
+    uintmax_t n = strtoumax(*cursor, &end, 10);
+    if (errno || n > UINT64_MAX) return false;
+    *cursor = end;
+    *value = (uint64_t)n;
+    return true;
+}
+static bool read_witness(const char *file, Witness *w) {
+    FILE *f = fopen(file, "rb");
+    if (!f) return false;
+    char *buf = arena_alloc(w->c, MAX_BYTES + 1);
+    size_t length = fread(buf, 1, MAX_BYTES, f);
+    bool io = !ferror(f);
+    if (fclose(f) || !io || length == MAX_BYTES || memchr(buf, 0, length)) return false;
+    buf[length] = 0;
+    char prefix[96];
+    snprintf(prefix, sizeof prefix, "{\"schema\":1,\"revision\":\"r%016" PRIx64
+             "\",\"target\":\"c100-ir64-v1\",\"module\":\"", w->c->revision);
+    const char *s = buf;
+    if (!take(&s, prefix) || !take(&s, w->c->modules->name) ||
+        !take(&s, "\",\"function\":\"")) return false;
+    for (Node *fn = w->c->modules->decls; fn; fn = fn->next) {
+        const char *next = s;
+        if (take(&next, fn->name) && take(&next, "\",\"seed\":")) {
+            if (!target(w, fn)) return false;
+            s = next;
+            break;
+        }
+    }
+    if (!w->fn || !decimal(&s, &w->seed) || !take(&s, ",\"fuel\":") ||
+        !decimal(&s, &w->fuel) || !w->fuel || w->fuel > MAX_FUEL ||
+        !take(&s, ",\"memory\":134217728,\"args\":[")) return false;
+    for (unsigned i = 0; i < w->count; i++) {
+        Type *t = w->types[i];
+        uint64_t n;
+        if (i && !take(&s, ",")) return false;
+        if (t->kind == TY_BOOL) {
+            if (take(&s, "true")) n = 1;
+            else if (take(&s, "false")) n = 0;
+            else return false;
+        } else {
+            bool negative = take(&s, "-");
+            if ((negative && !t->is_signed) || !decimal(&s, &n) ||
+                n > (t->is_signed ? mask(t) / 2 + negative : mask(t))) return false;
+            if (negative) n = -n & mask(t);
+        }
+        w->input.v[i] = n;
+    }
+    uint64_t trap, start, end;
+    if (!take(&s, "],\"trap\":\"T") || !decimal(&s, &trap) || !trap || trap > STACK ||
+        !take(&s, "\",\"origin\":\"")) return false;
+    for (Module *m = w->c->modules; m; m = m->next) {
+        const char *next = s;
+        if (take(&next, m->name) && take(&next, "\",\"start\":")) {
+            w->out.span.source = m->source;
+            s = next;
+            break;
+        }
+    }
+    if (!w->out.span.source || !decimal(&s, &start) || !take(&s, ",\"end\":") ||
+        !decimal(&s, &end) || start > end || end > w->out.span.source->length ||
+        !take(&s, ",\"coverage\":") || !decimal(&s, &w->out.coverage) ||
+        !take(&s, "}")) return false;
+    w->out.trap = (int)trap;
+    w->out.span.start = (size_t)start;
+    w->out.span.end = (size_t)end;
+    return !*s || !strcmp(s, "\n");
+}
+static void envelope(Witness *w, bool ok) {
+    printf("{\"schema\":1,\"revision\":\"r%016" PRIx64 "\",\"ok\":%s,\"diagnostics\":[],",
+           w->c->revision, ok ? "true" : "false");
+}
+
+int fuzz_command(Context *ctx, int argc, char **argv) {
+    if (argc < 3) return error("expected fuzz FILE FUNCTION or replay FILE WITNESS");
+    Witness w = {.c = ctx, .seed = 1, .fuel = 100000};
+    if (!strcmp(argv[0], "replay")) {
+        if ((argc != 3 && !(argc == 4 && !strcmp(argv[3], "--json"))) ||
+            !read_witness(argv[2], &w)) return error("invalid witness or source revision mismatch");
+        Outcome actual = run(&w, w.input);
+        if (actual.trap < 0) return error("interpreter failure");
+        bool ok = matches(actual, w.out) && actual.coverage == w.out.coverage && !rejected(&w, actual);
+        envelope(&w, ok);
+        printf("\"reproduced\":%s,\"witness\":", ok ? "true" : "false");
+        write_witness(stdout, &w);
+        puts("}");
+        return ok ? 0 : 1;
+    }
+    uint64_t runs = 1000;
+    const char *file = NULL, *prior = NULL;
+    for (int i = 3; i < argc; ++i) {
+        const char *arg = argv[i];
+        if (!strcmp(arg, "--json")) continue;
+        if (++i == argc) return error("missing fuzz option value");
+        const char *s = argv[i];
+        if (!strcmp(arg, "--save")) { file = s; continue; }
+        if (!strcmp(arg, "--from")) { prior = s; continue; }
+        uint64_t value;
+        if (!decimal(&s, &value) || *s) return error("invalid numeric fuzz option");
+        if (!strcmp(arg, "--seed")) w.seed = value;
+        else if (!strcmp(arg, "--fuel")) w.fuel = value;
+        else if (!strcmp(arg, "--runs")) runs = value;
+        else return error("unknown fuzz option");
+    }
+    if (!runs || runs > MAX_CASES || !w.fuel || w.fuel > MAX_FUEL)
+        return error("runs or fuel outside supported range");
+    Node *fn = ctx->modules->decls;
+    while (fn && strcmp(fn->name, argv[2])) fn = fn->next;
+    if (!target(&w, fn)) return error("expected a #pure target with up to 32 integer or bool arguments");
+
+    Input pool[CORPUS];
+    uint64_t state = w.seed, coverage = 0;
+    unsigned used = 0, rejected_count = 0, accepted = 0;
+    int reductions = 0;
+    Witness previous = {.c = ctx};
+    if (prior && (!read_witness(prior, &previous) || previous.fn != fn))
+        return error("invalid prior witness for this target and revision");
+    for (unsigned i = 0; i < runs; ++i) {
+        w.input = prior && !i ? previous.input : sample(&w, &state, i, pool, used);
+        w.out = run(&w, w.input);
+        if (w.out.trap < 0) return error("interpreter failure");
+        if (rejected(&w, w.out)) { ++rejected_count; w.out.trap = 0; continue; }
+        ++accepted;
+        if (w.out.trap) {
+            reductions = shrink(&w);
+            if (reductions < 0) return error("interpreter failure during shrinking");
+            if (file && !save(file, &w)) return error("cannot create new witness file");
+            break;
+        }
+        if ((w.out.coverage & ~coverage) && used < CORPUS) pool[used++] = w.input;
+        coverage |= w.out.coverage;
+    }
+    bool ok = accepted && !w.out.trap;
+    envelope(&w, ok);
+    printf("\"accepted\":%u,\"rejected\":%u,\"vacuous\":%s,\"coverage\":%" PRIu64
+           ",\"reductions\":%d,\"witness\":",
+           accepted, rejected_count, accepted ? "false" : "true", coverage, reductions);
+    if (w.out.trap) write_witness(stdout, &w);
+    else fputs("null", stdout);
+    puts("}");
+    return ok ? 0 : 1;
+}

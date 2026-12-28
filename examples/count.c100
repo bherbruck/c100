@@ -1,0 +1,21 @@
+module count;
+
+#pure #terminates
+u32 count_to(u32 n)
+    #ensures(result == n)
+{
+    u32 i = 0;
+    while (i < n)
+        #invariant(i <= n)
+        #decreases(n - i)
+    {
+        i = i + 1;
+    }
+    #prove(i == n);
+    return i;
+}
+
+i32 main() {
+    #check(count_to(17) == 17);
+    return 0;
+}

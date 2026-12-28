@@ -1,0 +1,98 @@
+#ifndef C100_SYNTAX_H
+#define C100_SYNTAX_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+typedef struct Module Module;
+typedef struct Node Node;
+typedef struct Type Type; /* Defined by sema. */
+typedef struct Source {
+    char *path, *data;
+    size_t length;
+} Source;
+typedef struct {
+    Source *source;
+    size_t start, end;
+} Span;
+
+typedef enum {
+    N_IMPORT, N_FUNC, N_ALIAS, N_STRUCT, N_ENUM, N_CONST,
+    N_PARAM, N_FIELD, N_MEMBER, N_CAPTURE,
+    N_TYPE, N_PTR, N_ARRAY_TYPE, N_SLICE, N_FN_TYPE,
+    N_REQUIRES, N_ENSURES, N_INVARIANT, N_DECREASES,
+    N_BLOCK, N_RETURN, N_BREAK, N_CONTINUE, N_IF, N_WHILE, N_ARENA,
+    N_CHECK, N_PROVE, N_LOCAL, N_ASSIGN, N_EXPR,
+    N_INT, N_BOOL, N_ID, N_BINARY, N_UNARY, N_CALL, N_INDEX, N_DOT,
+    N_ARRAY, N_RECORD, N_INIT, N_CAST, N_LAMBDA
+} NodeKind;
+
+enum {
+    F_PUB = 1, F_PURE = 2, F_NOALLOC = 4, F_TERMINATES = 8,
+    F_MUT = 16, F_OWN = 32, F_CONST = 64, F_REF = 128
+};
+
+struct Node {
+    NodeKind kind;
+    Span span;
+    char *name; /* identifier, dotted path, operator, literal spelling or array length */
+    unsigned flags;
+    Node *next; /* sibling list, NULL-terminated, always in source order */
+    Node *type_ref; /* declared type, function result, element or cast type. NULL for auto */
+    Node *params; /* parameters, record fields, enum members */
+    Node *clauses; /* requires, ensures, invariant, decreases (each predicate in left) */
+    Node *body; /* N_BLOCK for functions/if/while/arena. First statement for N_BLOCK */
+    Node *other; /* else N_BLOCK or NULL */
+    Node *captures; /* lambda captures (F_REF if by reference) */
+    Node *left; /* first operand, callee, base, initializer, condition or statement expression */
+    Node *right; /* second operand, index, assignment RHS */
+    Node *args; /* call arguments, array elements, record fields (N_INIT with value in left) */
+    Module *module; /* containing module. Import has full path in name and target in imported */
+    Module *imported;
+    Type *type;
+    Node *binding;
+    uint64_t value;
+    unsigned index, effects, state;
+    unsigned height; /* bounded during construction */
+    void *codegen;
+};
+
+struct Module {
+    Source *source;
+    char *name;
+    Node *imports, *decls;
+    Module *next;
+    void *symbols;
+};
+
+typedef struct Diagnostic {
+    Span span;
+    const char *code, *message;
+    struct Diagnostic *next;
+} Diagnostic;
+
+typedef struct {
+    struct ArenaBlock *arena;
+    Module *modules;
+    Diagnostic *diagnostics;
+    unsigned errors, proof_reused;
+    bool host; /* native build replaces bootstrap host stubs */
+    bool failed; /* tool failure */
+    uint64_t revision;
+    const char *json_fields; /* trusted extra fields in diagnostics envelope */
+} Context;
+
+/* Initialize Context with {0}. Pointers stay valid until context_free. */
+void *arena_alloc(Context *ctx, size_t size); /* zero-filled */
+char *arena_str(Context *ctx, const char *s);
+void context_free(Context *ctx);
+void diagnose(Context *ctx, Span span, const char *code, const char *format, ...);
+void json_string(FILE *out, const char *str);
+void write_diagnostics(Context *ctx, FILE *out);
+void print_diagnostics(Context *ctx, bool json);
+Source *load_source(Context *ctx, const char *path);
+Source *source_text(Context *ctx, const char *path, const char *data, size_t length);
+Module *parse_module(Context *ctx, Source *source); /* caller links into ctx->modules */
+void dump_tokens(Context *ctx, Source *source, FILE *out);
+#endif

@@ -1,0 +1,20 @@
+#ifndef C100_DRIVER_H
+#define C100_DRIVER_H
+#include "ir.h"
+typedef struct {
+    const char *file, *root, *output, *opt, *host;
+    bool json, strict, shared, executable;
+    long timeout;
+    Context *previous;
+    Program *cache;
+} Options;
+void index_module(Context *);
+Program *compile(Context *, Options *, FILE *report);
+int native(Context *, Program *, Options *);
+int live(Options *);
+bool compatible(Context *a, Context *b);
+bool scalar(Type *, const char *, uint64_t *);
+Node *find_function(Context *, const char *);
+int invoke(Context *, Node *, int argc, char **argv, bool run);
+int adapter(const char *name, int argc, char **argv);
+#endif

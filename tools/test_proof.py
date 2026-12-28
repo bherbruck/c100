@@ -1,0 +1,158 @@
+"""Proof, live invalidation and replay integration tests against the real driver."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+EXAMPLES = ROOT / "examples"
+CC = Path(sys.argv[1]).resolve(strict=True)
+GOOD = EXAMPLES / "midpoint.c100"
+BAD = EXAMPLES / "faulty_midpoint.c100"
+COUNT = EXAMPLES / "count.c100"
+
+
+def run(*args, status=0):
+    result = subprocess.run([CC, *args], capture_output=True, text=True, timeout=20)
+    assert result.returncode == status, (args, status, result)
+    return result
+
+
+def report(*args, status=0):
+    result = run(*args, "--json", status=status)
+    obj = json.loads(result.stdout)
+    assert obj["schema"] == 1 and obj["ok"] == (status == 0), obj
+    return obj
+
+
+def verify(directory):
+    safe = report("prove", GOOD, "--strict")
+    assert safe["proved"] >= 4 and safe["unknown"] == safe["refuted"] == 0
+    assert any(o["kind"] == "ensures" and o["path"] for o in safe["obligations"])
+    bad = report("prove", BAD, "--strict", status=1)
+    assert any(o["kind"] == "overflow" and o["enforcement"] == "blocked"
+               for o in bad["obligations"])
+    timed = report("prove", GOOD, "--timeout", "0")
+    assert timed["timeout"] and timed["unknown"] > 0
+    assert all(o["enforcement"] == "guarded" for o in timed["obligations"])
+    assert "T0004" in run("eval", GOOD, "midpoint", "4", "3", status=101).stderr
+
+    loop = report("prove", COUNT, "--strict")
+    kinds = {o["kind"] for o in loop["obligations"] if o["status"] == "proved"}
+    assert {"decreases", "termination", "invariant entry", "invariant preservation"} <= kinds
+    assert report("prove", COUNT, "--timeout", "0", status=1)["timeout"]
+    run("run", COUNT)
+
+    src = directory / "proof.c100"
+    for body in [
+        "i32 main() { #prove(false); return 0; }",
+        "i32 f(bool x) { #prove(x && true); return 0; }",
+        "i32 f(bool x) { #prove(!(x || false)); return 0; }",
+        "i32 f(i32 x) { #prove(x < 3); return 0; }",
+        "i32 f(i32 x) { #prove(x+1 == x+1); return 0; }",
+        "i32 f(i32 x) { #check(x > 0); x = 0; #prove(x > 0); return 0; }",
+        "i32 f(bool x) { i32 z = 1; if (x) { z = 0; } #prove(z > 0); return z; }",
+        "i32 f(u32 x) { while(x > 0) #decreases(x) { continue; } return 0; }",
+        "#terminates i32 f() { return f(); }",
+        "#terminates i32 f(bool x) { while(true) { if(x) { break; } continue; } return 0; }",
+        "i32 f() { auto g = fn() -> i32 { #prove(false); return 1; }; return g(); }",
+        "i32 f() { #prove(1/0 == 0); return 0; }",
+    ]:
+        src.write_text("module p; " + body)
+        obj = report("check", src, status=1)
+        assert any(d["code"] in ("E0700", "E0701") for d in obj["diagnostics"]), (body, obj)
+    for body in [
+        "i32 f(i32 x) { #check(x > 0); #prove(x > 0); return x; }",
+        "i32 f(i32 x) { if (x < 0) { return 0; } #prove(x >= 0); return x; }",
+        "i32 f(u64 x) { #prove(x <= 18446744073709551615); return 0; }",
+        "i32 f() { #prove(true || 1/0 == 0); return 0; }",
+        "i32 f(u32 x) { #check(x != 0); #prove(x != 0); return 0; }",
+    ]:
+        src.write_text("module p; " + body)
+        report("check", src)
+
+    src.write_text("module p; i32 f(i32 n) #requires(n > 0) #requires(n <= 0) { return n; }")
+    empty = report("prove", src, "--strict", status=1)
+    assert any(o["kind"] == "infeasible precondition" for o in empty["obligations"])
+
+    # Entry holds. The invariant fails after one trip round the loop.
+    src.write_text("module p; i32 main(){ i32 x=0; while(x<1) #invariant(x==0) { x=x+1; } return x; }")
+    ordinary = report("prove", src)
+    assert any(o["kind"] == "invariant preservation" and o["enforcement"] == "guarded"
+               for o in ordinary["obligations"])
+    assert "T0008" in run("run", src, status=101).stderr
+    for opt in ("0", "2"):
+        exe = directory / ("invariant " + opt)
+        run("build", src, "--opt", opt, "-o", exe)
+        child = subprocess.run([exe], capture_output=True, text=True, timeout=10)
+        assert child.returncode == 101 and "T0008" in child.stderr, child
+
+
+def fuzz(directory):
+    clean = report("fuzz", GOOD, "midpoint", "--seed", "84", "--runs", "500")
+    assert clean["accepted"] and clean["rejected"]
+    assert clean["accepted"] + clean["rejected"] == 500
+    assert clean == report("fuzz", GOOD, "midpoint", "--seed", "84", "--runs", "500")
+    path = directory / "new witness.json"
+    data = report("fuzz", BAD, "midpoint", "--save", path, "--seed", "84", status=1)
+    saved = json.loads(path.read_text())
+    assert data["reductions"] > 0 and data["witness"] == saved
+    assert saved["trap"] == "T0001" and saved["args"] == [1, 4294967295]
+    assert report("replay", BAD, path)["reproduced"]
+    prior = report("fuzz", BAD, "midpoint", "--runs", "1", "--from", path, status=1)
+    assert prior["witness"]["args"] == saved["args"]
+    run("replay", GOOD, path, status=2)
+    run("fuzz", BAD, "midpoint", "--save", path, status=2)
+    assert saved == json.loads(path.read_text())
+    path.write_bytes(b'{"schema":1,"revision":null}\x00')
+    run("replay", BAD, path, status=2)
+
+    src = directory / "fuzz.c100"
+    src.write_text("module f; #pure i32 none(i32 x) #requires(false) { return x; }")
+    empty = report("fuzz", src, "none", "--runs", "7", status=1)
+    assert empty["vacuous"] and empty["rejected"] == 7 and not empty["witness"]
+    src.write_text("module f; #pure i32 loop(){ while(true){} return 0; }")
+    assert report("fuzz", src, "loop", "--fuel", "40", status=1)["witness"]["trap"] == "T0010"
+    src.write_text("module f; #pure i32 rec(i32 x) #requires(x > 0) { return rec(0); }")
+    assert report("fuzz", src, "rec", status=1)["witness"]["trap"] == "T0004"
+    src.write_text("module f; #pure i64 abs(i64 n){ if(n<0){return -n;} return n; }")
+    signed = directory / "signed.json"
+    failure = report("fuzz", src, "abs", "--save", signed, status=1)
+    assert failure["witness"]["args"] == [-(2**63)] and report("replay", src, signed)["reproduced"]
+
+
+def live(directory):
+    src = directory / "live.c100"
+    initial = ("module l; i32 f(i32 x) #requires(x >= 0) { #prove(x >= 0); return x; }"
+               " i32 main() { return 1; }")
+    src.write_text(initial)
+    with subprocess.Popen([CC, "live", src], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True) as process:
+        def request(line):
+            print(line, file=process.stdin, flush=True)
+            return json.loads(process.stdout.readline())
+
+        assert json.loads(process.stdout.readline())["ok"]
+        changed = initial.replace("return 1;", "return 2;")
+        src.write_text(changed)
+        assert request("reload 1")["proof_reused"] == 1
+        assert request("call main")["value"] == 2
+        # Changing a premise, or the theorem itself, must defeat reuse.
+        for candidate in [changed.replace("#requires(x >= 0)", "#requires(x >= -1)"),
+                          changed.replace("#prove(x >= 0)", "#prove(x > 0)")]:
+            src.write_text(candidate)
+            fresh = report("check", src, status=1)
+            update = request("reload 2")
+            assert update["diagnostics"] == fresh["diagnostics"], update
+            assert not update["ok"] and update["revision"] == 2
+            assert request("call main")["value"] == 2
+        print("quit", file=process.stdin, flush=True)
+        assert process.wait(timeout=10) == 0
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="c100 proof ") as tmp:
+        for suite in (verify, fuzz, live):
+            suite(Path(tmp))
+    print("Proof, invariant guards, fuzzing, replay and live proof invalidation passed")

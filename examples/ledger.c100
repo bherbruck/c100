@@ -1,0 +1,32 @@
+module ledger;
+
+enum Unit { Items, Boxes };
+struct Entry {
+    Unit unit;
+    i32 count;
+};
+
+i32 sum(slice<Entry> entries) {
+    usize i = 0;
+    i32 total = 0;
+    while (i < entries.len) {
+        #check(entries[i].unit == Unit.Items);
+        total = total + entries[i].count;
+        i = i + 1;
+    }
+    return total;
+}
+
+i32 main() {
+    auto entries = [
+        Entry{unit: Unit.Items, count: 10},
+        Entry{unit: Unit.Items, count: 20},
+        Entry{unit: Unit.Items, count: 11}
+    ];
+    auto tail = view_mut(entries, 1, entries.len);
+    tail[1].count = tail[1].count + 1;
+
+    // The exclusive view expired at its last use, so a shared view is legal.
+    #check(sum(view(entries, 0, entries.len)) == 42);
+    return 0;
+}

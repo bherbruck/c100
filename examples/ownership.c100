@@ -1,0 +1,23 @@
+module ownership;
+
+i32 read(i32* value) {
+    return *value;
+}
+
+void consume(own i32* value) {
+    #check(read(value) == 42);
+    free(value);
+}
+
+i32 main() {
+    auto answer = alloc(21);
+    auto shared = &*answer;
+    auto scale = fn[shared](i32 factor) -> i32 {
+        return *shared * factor;
+    };
+    i32 doubled = scale(2);
+    // Moving the owner before scale's last call would invalidate its capture.
+    *answer = doubled;
+    consume(move answer);
+    return 0;
+}

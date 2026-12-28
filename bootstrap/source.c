@@ -1,0 +1,214 @@
+#include "syntax.h"
+#include <errno.h>
+#include <inttypes.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Each snapshot owns all of its source bytes, trees, types and diagnostics.
+ * A block's flexible array starts at a fundamental alignment for this host. */
+typedef union { long double d; long long n; void *p; } Unit;
+typedef struct ArenaBlock {
+    struct ArenaBlock *next;
+    size_t available;
+    Unit units[];
+} ArenaBlock;
+
+static void exhausted(void) {
+    fputs("c100: out of memory\n", stderr);
+    exit(2);
+}
+
+void *arena_alloc(Context *ctx, size_t size) {
+    size_t units = size ? (size - 1) / sizeof(Unit) + 1 : 1;
+    ArenaBlock *b = ctx->arena;
+    if (!b || units > b->available) {
+        size_t count = units < 4096 ? 4096 : units;
+        if (count > (SIZE_MAX - sizeof *b) / sizeof(Unit)) exhausted();
+        b = calloc(1, sizeof *b + count * sizeof(Unit));
+        if (!b) exhausted();
+        b->available = count;
+        b->next = ctx->arena;
+        ctx->arena = b;
+    }
+    b->available -= units;
+    return b->units + b->available;
+}
+
+void context_free(Context *ctx) {
+    while (ctx->arena) {
+        ArenaBlock *next = ctx->arena->next;
+        free(ctx->arena);
+        ctx->arena = next;
+    }
+    *ctx = (Context){0};
+}
+
+char *arena_str(Context *ctx, const char *s) {
+    return strcpy(arena_alloc(ctx, strlen(s) + 1), s);
+}
+
+static const char *filename(Span s) {
+    return s.source ? s.source->path : "<input>";
+}
+
+static int compare(const Diagnostic *a, const Diagnostic *b) {
+    int order = strcmp(filename(a->span), filename(b->span));
+    if (order) return order;
+    if (a->span.start != b->span.start) return a->span.start < b->span.start ? -1 : 1;
+    if (a->span.end != b->span.end) return a->span.end < b->span.end ? -1 : 1;
+    return strcmp(a->code, b->code);
+}
+
+void diagnose(Context *ctx, Span span, const char *code, const char *format, ...) {
+    if (ctx->errors >= 100) return;
+    if (!format) format = "Invalid diagnostic";
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(NULL, 0, format, args);
+    va_end(args);
+    if (n < 0) {
+        ctx->failed = true;
+        return;
+    }
+    char *message = arena_alloc(ctx, (size_t)n + 1);
+    va_start(args, format);
+    vsnprintf(message, (size_t)n + 1, format, args);
+    va_end(args);
+    Diagnostic *d = arena_alloc(ctx, sizeof *d);
+    *d = (Diagnostic){span, code, message, NULL};
+    Diagnostic **slot = &ctx->diagnostics;
+    while (*slot && compare(*slot, d) <= 0) slot = &(*slot)->next;
+    d->next = *slot;
+    *slot = d;
+    ++ctx->errors;
+}
+
+/* Return the width of one Unicode scalar, rejecting truncated sequences,
+ * overlong encodings, surrogates and values above U+10FFFF. */
+static size_t utf8_width(const unsigned char *s, size_t n) {
+    unsigned a = s[0];
+    if (a < 128) return 1;
+    if (a < 0xc2 || a > 0xf4) return 0;
+    size_t width = a < 0xe0 ? 2 : a < 0xf0 ? 3 : 4;
+    if (width > n) return 0;
+    for (size_t i = 1; i < width; ++i) if ((s[i] & 0xc0) != 0x80) return 0;
+    if ((a == 0xe0 && s[1] < 0xa0) || (a == 0xed && s[1] >= 0xa0) ||
+        (a == 0xf0 && s[1] < 0x90) || (a == 0xf4 && s[1] >= 0x90)) return 0;
+    return width;
+}
+
+void json_string(FILE *out, const char *str) {
+    const unsigned char *s = (const unsigned char *)str;
+    size_t n = strlen(str);
+    fputc('"', out);
+    for (size_t i = 0; i < n;) {
+        size_t width = utf8_width(s + i, n - i);
+        if (!width) {
+            /* Host paths can contain bytes that are not valid UTF-8. */
+            fputs("\\ufffd", out);
+            ++i;
+            continue;
+        }
+        if (s[i] < 32) fprintf(out, "\\u%04x", (unsigned)s[i]);
+        else {
+            if (s[i] == '"' || s[i] == '\\') fputc('\\', out);
+            fwrite(s + i, 1, width, out);
+        }
+        i += width;
+    }
+    fputc('"', out);
+}
+
+void write_diagnostics(Context *ctx, FILE *out) {
+    fputc('[', out);
+    for (Diagnostic *d = ctx->diagnostics; d; d = d->next) {
+        if (d != ctx->diagnostics) fputc(',', out);
+        fputs("{\"code\":", out);
+        json_string(out, d->code);
+        fputs(",\"severity\":\"error\",\"file\":", out);
+        json_string(out, filename(d->span));
+        fprintf(out, ",\"start\":%zu,\"end\":%zu,\"message\":", d->span.start, d->span.end);
+        json_string(out, d->message);
+        fputc('}', out);
+    }
+    fputc(']', out);
+}
+
+void print_diagnostics(Context *ctx, bool json) {
+    if (json) {
+        printf("{\"schema\":1,\"revision\":\"r%016" PRIx64 "\",\"ok\":%s,\"diagnostics\":",
+               ctx->revision, ctx->errors || ctx->failed ? "false" : "true");
+        write_diagnostics(ctx, stdout);
+        if (ctx->json_fields) fputs(ctx->json_fields, stdout);
+        puts("}");
+    } else {
+        for (Diagnostic *d = ctx->diagnostics; d; d = d->next)
+            fprintf(stderr, "%s:%zu-%zu: %s %s\n", filename(d->span), d->span.start,
+                    d->span.end, d->code, d->message);
+    }
+}
+
+enum { MAX_SOURCE = 16 * 1024 * 1024 };
+
+static Source *load_error(Context *ctx, const char *path, const char *reason) {
+    ctx->failed = true;
+    fprintf(stderr, "c100: %s: %s\n", path, reason);
+    return NULL;
+}
+
+Source *source_text(Context *ctx, const char *path, const char *data, size_t length) {
+    if (length > MAX_SOURCE) return load_error(ctx, path, "source exceeds 16 MiB");
+    Source *src = arena_alloc(ctx, sizeof *src);
+    src->path = arena_str(ctx, path);
+    src->data = arena_alloc(ctx, length + 1);
+    if (length) memcpy(src->data, data, length);
+    src->length = length;
+
+    /* Revision is a presentation identifier, never a cache hit criterion. */
+    uint64_t hash = ctx->revision ? ctx->revision : UINT64_C(14695981039346656037);
+    const unsigned char *s = (const unsigned char *)src->data;
+    for (size_t i = 0; i < length; ++i)
+        hash = (hash ^ s[i]) * UINT64_C(1099511628211);
+    ctx->revision = (hash ^ UINT64_C(255)) * UINT64_C(1099511628211);
+
+    for (size_t i = 0; i < length;) {
+        size_t width = utf8_width(s + i, length - i);
+        const char *problem = NULL;
+        if (!width) problem = "Invalid UTF-8";
+        else if (!s[i]) problem = "NUL in source";
+        else if (!i && length >= 3 && !memcmp(s, "\xef\xbb\xbf", 3))
+            problem = "UTF-8 byte order mark is not permitted";
+        else if (s[i] == '\r' && s[i + 1] != '\n') problem = "Expected LF after CR";
+        if (problem) {
+            diagnose(ctx, (Span){src, i, i + (width ? width : 1)}, "E0001", "%s", problem);
+            return NULL;
+        }
+        i += width;
+    }
+    return src;
+}
+
+Source *load_source(Context *ctx, const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return load_error(ctx, path, strerror(errno));
+    size_t used = 0, capacity = 8192;
+    char *bytes = malloc(capacity);
+    if (!bytes) exhausted();
+    while (used <= MAX_SOURCE) {
+        size_t n = fread(bytes + used, 1, capacity - used, f);
+        if (!n) break;
+        used += n;
+        if (used == capacity && used <= MAX_SOURCE) {
+            capacity = used == MAX_SOURCE ? MAX_SOURCE + 1 : capacity * 2;
+            bytes = realloc(bytes, capacity);
+            if (!bytes) exhausted();
+        }
+    }
+    bool bad = ferror(f);
+    if (fclose(f)) bad = true;
+    Source *src = bad ? load_error(ctx, path, "read failed") :
+                        source_text(ctx, path, bytes, used);
+    free(bytes);
+    return src;
+}

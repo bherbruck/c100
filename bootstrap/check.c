@@ -1,0 +1,900 @@
+#include "sema.h"
+#include <errno.h>
+#include <setjmp.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define EACH(n, list) for (Node *n = (list); n; n = n->next)
+#define IS(s, t) (strcmp((s), (t)) == 0)
+#define FAIL(n, code, ...) do { diagnose(c->ctx, (n)->span, code, __VA_ARGS__); longjmp(c->stop, 1); } while (0)
+#define BAD(n, ...) FAIL(n, "E0400", __VA_ARGS__)
+#define RESOURCE(n, ...) FAIL(n, "E0500", __VA_ARGS__)
+
+static Type primitives[] = {
+    { .kind=TY_VOID, .name="void" },
+    { .kind=TY_BOOL, .name="bool", .bits=1 },
+#define INT_TYPE(prefix,b,sign) { .kind=TY_INT, .name=#prefix #b, .bits=b, .is_signed=sign }
+    INT_TYPE(i,32,true), INT_TYPE(u,32,false),
+    { .kind=TY_INT, .name="usize", .bits=64 },
+    { .kind=TY_INT, .name="isize", .bits=64, .is_signed=true },
+    INT_TYPE(i,8,true), INT_TYPE(i,16,true), INT_TYPE(i,64,true),
+    INT_TYPE(u,8,false), INT_TYPE(u,16,false), INT_TYPE(u,64,false),
+};
+#define VOID (&primitives[0])
+#define BOOL (&primitives[1])
+#define I32 (&primitives[2])
+#define USIZE (&primitives[4])
+
+typedef struct Symbol {
+    Node *decl;
+    struct Symbol *next;
+} Symbol;
+
+typedef struct {
+    Symbol *buckets[1021];
+} Symbols;
+
+typedef struct Edge {
+    Node *caller, *callee;
+    struct Edge *next;
+} Edge;
+
+typedef struct Conversion {
+    Node *at, *source;
+    unsigned required;
+    struct Conversion *next;
+} Conversion;
+
+typedef struct {
+    Context *ctx;
+    jmp_buf stop;
+    Symbol *locals, *functions, *contracts;
+    Edge *edges;
+    Conversion *conversions;
+    Node *fn, *region;
+    NodeKind clause;
+    unsigned loops, depth, eval_depth;
+} Checker;
+
+static Type *resolve(Checker *c, Node *n);
+static Type *expr(Checker *c, Node *n, Type *expected);
+static void function(Checker *c, Node *n);
+static uint64_t constant(Checker *c, Node *n);
+static bool block(Checker *c, Node *n);
+static void contract(Checker *c, Node *fn);
+
+static Type *type(Checker *c, TypeKind kind, const char *name) {
+    Type *t = arena_alloc(c->ctx, sizeof *t);
+    t->kind = kind;
+    t->name = name;
+    return t;
+}
+
+/* A long chain of preceding aliases can have shallow parser and resolver
+ * stacks but deep layout/comparison walks. Count the resolved edges too. */
+static void include_type(Checker *c, Node *at, Type *parent, Type *child) {
+    if (child->depth >= 256) BAD(at,"Resolved type nesting limit exceeded");
+    if (parent->depth <= child->depth) parent->depth = child->depth + 1;
+}
+
+static bool borrowed(Type *t) {
+    return (t->kind == TY_PTR && !(t->flags & F_OWN)) || t->kind == TY_SLICE;
+}
+
+static bool owner(Type *t) {
+    return t->kind == TY_PTR && (t->flags & F_OWN);
+}
+
+static bool closure(const Type *t) {
+    return t->kind == TY_FN && t->decl->captures;
+}
+
+static void storable(Checker *c, Node *n, Type *t) {
+    if (t == VOID || t->kind == TY_ARENA) BAD(n, "Expected a value");
+    if (owner(t) || borrowed(t) || closure(t))
+        RESOURCE(n, "Owners, borrows and capturing closures cannot be stored here");
+}
+
+static bool intrinsic(const char *s) {
+    return IS(s,"alloc") || IS(s,"free") || IS(s,"view") || IS(s,"view_mut");
+}
+
+static const char *short_name(Node *n) {
+    const char *p = n->kind == N_IMPORT ? strrchr(n->name, '.') : NULL;
+    return p ? p+1 : n->name;
+}
+
+static Symbol **bucket(Module *m, const char *name) {
+    unsigned h = 0;
+    while (*name) h = h * 31 + (unsigned char)*name++;
+    return &((Symbols *)m->symbols)->buckets[h % 1021];
+}
+
+static Node *find(Symbol *s, const char *name) {
+    for (; s; s = s->next)
+        if (IS(short_name(s->decl), name)) return s->decl;
+    return NULL;
+}
+
+static void push(Checker *c, Symbol **head, Node *n) {
+    Symbol *s = arena_alloc(c->ctx, sizeof *s);
+    s->decl = n;
+    s->next = *head;
+    *head = s;
+}
+
+static Node *lookup(Checker *c, Module *m, const char *name) {
+    Node *local = find(c->locals, name);
+    return local ? local : find(*bucket(m, name), name);
+}
+
+static void bind(Checker *c, Node *n, bool global) {
+    if (!n->name) return;
+    const char *s = short_name(n);
+    if (intrinsic(s) || IS(s,"result") || lookup(c,n->module,s))
+        FAIL(n,"E0302","Name '%s' is reserved or already visible",s);
+    push(c, global ? bucket(n->module,s) : &c->locals, n);
+}
+
+static Node *qualified(Checker *c, Node *n, Node *qual, const char *name) {
+    if (!qual || qual->kind != N_IMPORT || !qual->imported)
+        FAIL(n,"E0301","Expected an imported module");
+    Node *d = find(*bucket(qual->imported,name), name);
+    if (!d || !(d->flags & F_PUB)) FAIL(n,"E0301","Unknown public name '%s'",name);
+    return d;
+}
+
+static Node *named(Checker *c, Node *n) {
+    char *s = n->name, *dot = strchr(s,'.');
+    Node *d;
+    if (dot) {
+        char *part = arena_str(c->ctx, s);
+        part[dot-s] = '\0';
+        d = qualified(c, n, lookup(c,n->module,part), dot+1);
+    } else d = lookup(c,n->module,s);
+    if (!d) FAIL(n,"E0301","Unknown name '%s'",s);
+    return d;
+}
+
+static Node *member(Checker *c, Node *n, Type *t) {
+    EACH(f, t->decl->params) if (IS(f->name,n->name)) return f;
+    FAIL(n,"E0301","Unknown member '%s' of %s",n->name,t->name);
+}
+
+/* Contracts are positional. Constants and enum members have declaration identity. */
+static bool equal_expr(Node *a, Node *b) {
+    if (!a || !b) return a == b;
+    if (a->kind != b->kind || !same_type(a->type,b->type)) return false;
+    if (a->binding != b->binding) {
+        if (!a->binding || !b->binding || a->binding->kind != N_PARAM ||
+            b->binding->kind != N_PARAM || a->binding->index != b->binding->index)
+            return false;
+    }
+    if (a->kind == N_INT || a->kind == N_BOOL) return a->value == b->value;
+    if (a->kind != N_ID && a->name && (!b->name || !IS(a->name,b->name))) return false;
+    return equal_expr(a->left,b->left) && equal_expr(a->right,b->right);
+}
+
+static bool signature(const Type *a, const Type *b) {
+    if (closure(a) || closure(b)) return a == b;
+    if (!same_type(a->elem,b->elem)) return false;
+    Node *x = a->decl->params, *y = b->decl->params;
+    for (; x && y; x=x->next,y=y->next)
+        if (!same_type(x->type,y->type)) return false;
+    if (x || y) return false;
+    x = a->decl->clauses;
+    y = b->decl->clauses;
+    for (; x && y; x=x->next,y=y->next)
+        if (x->kind != y->kind || !equal_expr(x->left,y->left)) return false;
+    return !x && !y;
+}
+
+bool same_type(const Type *a, const Type *b) {
+    if (a == b) return true;
+    if (!a || !b || a->kind != b->kind || a->flags != b->flags) return false;
+    switch (a->kind) {
+    case TY_FN: return signature(a,b);
+    case TY_ARRAY: case TY_PTR: case TY_SLICE:
+        return a->length == b->length && same_type(a->elem,b->elem);
+    default: return false; /* primitive types are interned, records and enums nominal */
+    }
+}
+
+/* Check aggregate size independently of host integer wrap. Scalar slots are
+ * at most eight bytes. The native target cannot address more than PTRDIFF_MAX. */
+static uint64_t storage(Checker *c, Node *at, Type *t) {
+    if (t->kind == TY_ARRAY) {
+        uint64_t size = storage(c,at,t->elem);
+        if (t->length > INT64_MAX / size) BAD(at,"Array size overflows target address space");
+        return size * t->length;
+    }
+    if (t->kind == TY_STRUCT) {
+        if (t->decl->value) return t->decl->value;
+        uint64_t size = 0;
+        EACH(f,t->decl->params) {
+            uint64_t field = storage(c,at,f->type);
+            if (field > INT64_MAX - size) BAD(at,"Record size overflows target address space");
+            size += field;
+        }
+        return t->decl->value = size ? size : 1;
+    }
+    return t->kind == TY_FN ? 16 : 8;
+}
+
+static uint64_t decimal(Checker *c, Node *n, const char *digits) {
+    errno = 0;
+    unsigned long long v = strtoull(digits,NULL,10);
+    if (errno == ERANGE || v > UINT64_MAX) FAIL(n,"E0401","Integer is out of range");
+    return (uint64_t)v;
+}
+
+static void unique_fields(Checker *c, Node *n) {
+    unsigned i=0;
+    EACH(p,n->params) {
+        p->index = i++;
+        if (!p->name) continue;
+        for (Node *q=n->params; q != p; q=q->next)
+            if (q->name && IS(p->name,q->name)) FAIL(p,"E0302","Duplicate name '%s'",p->name);
+    }
+}
+
+static Type *resolve(Checker *c, Node *n) {
+    if (n->type) return n->type;
+    if (n->state || ++c->depth > 256) BAD(n,"Recursive or excessively nested type");
+    n->state = 1;
+    Type *t = NULL;
+    switch (n->kind) {
+    case N_TYPE: {
+        for (size_t i=0; i<sizeof primitives / sizeof *primitives; i++)
+            if (IS(n->name,primitives[i].name)) t = &primitives[i];
+        if (!t) {
+            Node *d = n->binding = named(c,n);
+            if (d->kind != N_ALIAS && d->kind != N_ENUM && d->kind != N_STRUCT)
+                BAD(n,"'%s' is not a type",n->name);
+            t = resolve(c,d);
+        }
+        break;
+    }
+    case N_ALIAS: case N_CONST:
+        t = resolve(c,n->type_ref);
+        if (n->kind == N_CONST && t->kind != TY_INT && t != BOOL && t->kind != TY_ENUM)
+            BAD(n,"Expected a scalar constant");
+        break;
+    case N_ENUM: case N_STRUCT:
+        t = type(c,n->kind == N_ENUM ? TY_ENUM : TY_STRUCT,n->name);
+        t->decl = n;
+        unique_fields(c,n);
+        if (n->kind == N_ENUM) {
+            t->bits = 32;
+            EACH(p,n->params) { p->type=t; p->value=p->index; }
+        } else {
+            EACH(p,n->params) {
+                p->type = resolve(c,p->type_ref);
+                storable(c,p,p->type);
+                include_type(c,p,t,p->type);
+            }
+            storage(c,n,t);
+        }
+        break;
+    case N_PTR: case N_SLICE: case N_ARRAY_TYPE:
+        if (n->kind == N_PTR) t = type(c,TY_PTR,"pointer");
+        else if (n->kind == N_SLICE) t = type(c,TY_SLICE,"slice");
+        else t = type(c,TY_ARRAY,"array");
+        t->elem = resolve(c,n->type_ref);
+        include_type(c,n,t,t->elem);
+        t->flags = n->flags & (F_MUT | F_OWN);
+        storable(c,n,t->elem);
+        if (n->kind == N_ARRAY_TYPE) {
+            t->length = decimal(c,n,n->name);
+            if (!t->length) BAD(n,"Array length must be positive");
+            storage(c,n,t);
+        }
+        break;
+    case N_LAMBDA: case N_FUNC: case N_FN_TYPE:
+        t = type(c,TY_FN,"function");
+        t->decl = n;
+        t->flags = n->flags & (F_PURE | F_NOALLOC | F_TERMINATES);
+        if (t->flags & F_PURE) t->flags |= F_NOALLOC;
+        t->elem = resolve(c,n->type_ref);
+        include_type(c,n,t,t->elem);
+        if (borrowed(t->elem)) RESOURCE(n,"Cannot return a borrow");
+        unique_fields(c,n);
+        EACH(p,n->params) {
+            p->type = resolve(c,p->type_ref);
+            include_type(c,p,t,p->type);
+            if (p->type == VOID) BAD(p,"Parameter cannot be void");
+        }
+        if (n->kind != N_FN_TYPE) push(c,&c->functions,n);
+        if (n->clauses) {
+            if (!c->fn) push(c,&c->contracts,n);
+            else {
+                n->type = t;
+                contract(c,n);
+            }
+        }
+        break;
+    default: BAD(n,"Expected a type declaration");
+    }
+    c->depth--;
+    n->state = 0;
+    return n->type = t;
+}
+
+static uint64_t mask(Type *t) {
+    return UINT64_MAX >> (64 - t->bits);
+}
+
+static void literal(Checker *c, Node *n, Type *t) {
+    bool negative = n->name[0] == '-';
+    uint64_t v = decimal(c,n,n->name + negative);
+    if (negative && !t->is_signed) BAD(n,"Unsigned literal cannot be negative");
+    uint64_t max = t->is_signed ? (mask(t) >> 1) + negative : mask(t);
+    if (v > max) FAIL(n,"E0401","Literal is outside %s range",t->name);
+    n->value = negative ? (-v & mask(t)) : v;
+}
+
+static unsigned permitted(unsigned flags) {
+    if (flags & F_PURE) return 0;
+    return EFFECT_EXTERNAL | ((flags & F_NOALLOC) ? 0 : EFFECT_ALLOC);
+}
+
+static bool direct(Node *n) {
+    return n->kind == N_LAMBDA || (n->binding && n->binding->kind == N_FUNC)
+        || closure(n->type);
+}
+
+static bool assignable(Checker *c, Node *n, Type *target, Type *src) {
+    if (same_type(target,src)) return true;
+    if (target->kind != TY_FN || src->kind != TY_FN || !signature(target,src)) return false;
+    if ((target->flags & F_TERMINATES) && !(src->flags & F_TERMINATES)) return false;
+    unsigned required = permitted(target->flags);
+    if (!(permitted(src->flags) & ~required)) return true;
+    if (!direct(n)) return false;
+    Conversion *p = arena_alloc(c->ctx,sizeof *p);
+    *p = (Conversion){n,src->decl,required,c->conversions};
+    c->conversions = p;
+    return true;
+}
+
+static void effect(Checker *c, unsigned effects) {
+    if (c->fn) c->fn->effects |= effects;
+}
+
+static bool place(Node *n, bool writable) {
+    if (n->kind == N_ID && n->binding) {
+        Node *d = n->binding;
+        return (d->kind == N_LOCAL || d->kind == N_PARAM || d->kind == N_CAPTURE)
+            && (!writable || (!(d->flags & F_CONST) && d->kind != N_CAPTURE));
+    }
+    if ((n->kind == N_DOT && n->binding && n->binding->kind == N_FIELD) ||
+        n->kind == N_INDEX || (n->kind == N_UNARY && IS(n->name,"*"))) {
+        Type *t = n->left->type;
+        if (writable && borrowed(t) && !(t->flags & F_MUT)) return false;
+        if (n->left->kind == N_CALL && borrowed(t))
+            return !writable || (t->flags & F_MUT);
+        return place(n->left,writable);
+    }
+    return false;
+}
+
+static bool temporary(Node *n) {
+    return n->kind == N_CALL || (n->kind == N_UNARY && IS(n->name,"move"));
+}
+
+static Type *value(Checker *c, Node *n, Type *expected) {
+    Type *t = expr(c,n,expected);
+    if (t == VOID || t->kind == TY_ARENA) BAD(n,"Expected a value");
+    if (owner(t) && !temporary(n)) RESOURCE(n,"Named owner requires an explicit move");
+    if (borrowed(t) && (t->flags & F_MUT) && n->kind == N_ID)
+        RESOURCE(n,"Exclusive borrow cannot be copied");
+    return t;
+}
+
+static Type *builtin(Checker *c, Node *n, Type *expected) {
+    const char *name = n->left->name;
+    Node *a = n->args;
+    if (!a) BAD(n,"Missing argument to %s",name);
+    if (IS(name,"alloc")) {
+        bool region = a->next != NULL;
+        if (region) {
+            if (a->kind != N_ID || expr(c,a,NULL)->kind != TY_ARENA || a->next->next)
+                BAD(n,"Expected alloc(arena, value)");
+            if (a->binding != c->region)
+                RESOURCE(a,"Allocation must target the innermost arena");
+            a = a->next;
+        }
+        Type *t = type(c,TY_PTR,"pointer");
+        t->flags = region ? F_MUT : F_OWN;
+        t->elem = value(c,a,expected && expected->kind == TY_PTR ? expected->elem : NULL);
+        storable(c,a,t->elem);
+        include_type(c,n,t,t->elem);
+        effect(c,EFFECT_ALLOC);
+        return t;
+    }
+    if (IS(name,"free")) {
+        if (a->next || !owner(expr(c,a,NULL))) RESOURCE(n,"free requires one live owner");
+        effect(c,EFFECT_EXTERNAL);
+        return VOID;
+    }
+    bool mut = IS(name,"view_mut");
+    if (!a->next || !a->next->next || a->next->next->next)
+        BAD(n,"View requires a source, lower and upper bounds");
+    Type *base = expr(c,a,NULL);
+    if (base->kind != TY_ARRAY && base->kind != TY_SLICE) BAD(a,"Expected an array or slice");
+    if (!place(a,mut) || (mut && borrowed(base) && !(base->flags & F_MUT)))
+        RESOURCE(a,"View requires a compatible, live place");
+    expr(c,a->next,USIZE);
+    expr(c,a->next->next,USIZE);
+    Type *t = type(c,TY_SLICE,"slice");
+    t->flags = mut ? F_MUT : 0;
+    t->elem = base->elem;
+    include_type(c,n,t,t->elem);
+    return t;
+}
+
+static Type *call(Checker *c, Node *n, Type *expected) {
+    if (c->clause) BAD(n,"Calls are forbidden in specifications and constants");
+    if (n->left->kind == N_ID && intrinsic(n->left->name)) return builtin(c,n,expected);
+    Type *f = expr(c,n->left,NULL);
+    if (f->kind != TY_FN) BAD(n,"Expected a callable value");
+    Node *p = f->decl->params;
+    EACH(a,n->args) {
+        if (!p) BAD(a,"Too many arguments");
+        if (borrowed(p->type)) {
+            Type *actual = expr(c,a,NULL);
+            bool implicit = owner(actual) && a->kind == N_ID && p->type->kind == TY_PTR &&
+                !(p->type->flags & F_MUT) && same_type(p->type->elem,actual->elem);
+            if (!implicit && !same_type(p->type,actual)) BAD(a,"Incompatible borrow argument");
+            if ((actual->flags & F_MUT) && a->kind == N_ID && !place(a,true))
+                RESOURCE(a,"Cannot pass a const binding for mutation");
+        } else value(c,a,p->type);
+        p = p->next;
+    }
+    if (p) BAD(n,"Too few arguments");
+    if (!direct(n->left)) effect(c,permitted(f->flags));
+    else {
+        Edge *e = arena_alloc(c->ctx,sizeof *e);
+        *e = (Edge){c->fn,f->decl,c->edges};
+        c->edges = e;
+    }
+    return f->elem;
+}
+
+static Type *unary(Checker *c, Node *n, Type *expected) {
+    const char *op = n->name;
+    Node *a = n->left;
+    if (IS(op,"!")) return expr(c,a,BOOL);
+    if (IS(op,"-")) {
+        Type *t = expr(c,a,expected && expected->kind == TY_INT ? expected : NULL);
+        if (t->kind != TY_INT) BAD(n,"Negation requires an integer");
+        return t;
+    }
+    if (c->clause) BAD(n,"Forbidden operation in a specification or constant");
+    Type *t = expr(c,a,NULL);
+    if (IS(op,"*")) {
+        if (t->kind != TY_PTR) BAD(a,"Expected a pointer");
+        if (owner(t) && a->kind != N_ID) RESOURCE(a,"Cannot abandon a temporary owner");
+        if (t->flags & (F_OWN | F_MUT)) effect(c,EFFECT_EXTERNAL);
+        return t->elem;
+    }
+    if (IS(op,"move")) {
+        if (a->kind != N_ID || !owner(t)) RESOURCE(a,"move requires a named owner");
+        effect(c,EFFECT_EXTERNAL);
+        return t;
+    }
+    bool mut = IS(op,"&mut");
+    if (!place(a,mut)) RESOURCE(a,"Borrow requires a compatible place");
+    storable(c,a,t);
+    Type *p = type(c,TY_PTR,"pointer");
+    p->flags = mut ? F_MUT : 0;
+    p->elem = t;
+    include_type(c,n,p,t);
+    return p;
+}
+
+static bool untyped(Node *n) {
+    if (n->kind == N_INT) return true;
+    if (n->kind == N_UNARY && IS(n->name,"-")) return untyped(n->left);
+    return n->kind == N_BINARY && strchr("+-*/%",n->name[0]) &&
+        untyped(n->left) && untyped(n->right);
+}
+
+static Type *binary(Checker *c, Node *n, Type *expected) {
+    const char *op = n->name;
+    if (IS(op,"&&") || IS(op,"||")) {
+        expr(c,n->left,BOOL);
+        expr(c,n->right,BOOL);
+        return BOOL;
+    }
+    bool arithmetic = strchr("+-*/%",op[0]) != NULL;
+    bool equality = IS(op,"==") || IS(op,"!=");
+    Type *hint = arithmetic && expected && expected->kind == TY_INT ? expected : NULL;
+    Node *a = n->left, *b = n->right;
+    if (!hint && untyped(a) && !untyped(b)) { a=n->right; b=n->left; }
+    Type *t = expr(c,a,hint);
+    expr(c,b,t);
+    if (t->kind != TY_INT && !(equality && (t == BOOL || t->kind == TY_ENUM)))
+        BAD(n,"Incompatible operands for '%s'",op);
+    return arithmetic ? t : BOOL;
+}
+
+static Node *qualified_expr(Checker *c, Node *n) {
+    Node *a=n->left;
+    if (a->kind != N_ID) return NULL;
+    Node *d=lookup(c,a->module,a->name);
+    if (!d || d->kind != N_IMPORT) return NULL;
+    a->binding=d;
+    return qualified(c,n,d,n->name);
+}
+
+static Type *reference(Checker *c, Node *n, Node *d) {
+    if (d->kind != N_CONST && d->kind != N_FUNC && d->kind != N_PARAM &&
+        d->kind != N_CAPTURE && d->kind != N_LOCAL && d->kind != N_ARENA)
+        BAD(n,"Expected a value for '%s'",n->name);
+    if (c->clause == N_CONST && d->kind != N_CONST) BAD(n,"Expected a constant");
+    n->binding = d;
+    return d->type;
+}
+
+static Type *dot(Checker *c, Node *n) {
+    Node *a = n->left;
+    Node *d = qualified_expr(c,n);
+    if (d) return reference(c,n,d);
+    if (a->kind == N_ID && !IS(a->name,"result")) d = named(c,a);
+    else if (a->kind == N_DOT) d = qualified_expr(c,a);
+    if (d && (d->kind == N_ENUM || d->kind == N_ALIAS) && d->type->kind == TY_ENUM) {
+        a->binding = d;
+        a->type = d->type;
+        n->binding = member(c,n,d->type);
+        return d->type;
+    }
+    Type *t = expr(c,a,NULL);
+    if ((t->kind == TY_ARRAY || t->kind == TY_SLICE) && IS(n->name,"len")) return USIZE;
+    if (c->clause) BAD(n,"Only .len or enum members are permitted in specifications");
+    if (t->kind == TY_PTR) {
+        if (owner(t) && a->kind != N_ID) RESOURCE(a,"Cannot abandon a temporary owner");
+        if (t->flags & (F_MUT | F_OWN)) effect(c,EFFECT_EXTERNAL);
+        t = t->elem;
+    }
+    if (t->kind != TY_STRUCT) BAD(n,"Expected a record");
+    n->binding = member(c,n,t);
+    return n->binding->type;
+}
+
+static Type *aggregate(Checker *c, Node *n, Type *expected) {
+    if (n->kind == N_ARRAY) {
+        Type *t = type(c,TY_ARRAY,"array");
+        if (expected && expected->kind == TY_ARRAY) t->elem = expected->elem;
+        if (!t->elem) EACH(a,n->args) if (!untyped(a)) {
+            t->elem = value(c,a,NULL);
+            break;
+        }
+        EACH(a,n->args) {
+            if (!a->type) value(c,a,t->elem);
+            if (!t->elem) t->elem = a->type;
+            storable(c,a,t->elem);
+            t->length++;
+        }
+        if (!t->length) BAD(n,"Expected at least one element");
+        include_type(c,n,t,t->elem);
+        storage(c,n,t);
+        return t;
+    }
+    Node *d = n->binding = named(c,n);
+    if ((d->kind != N_STRUCT && d->kind != N_ALIAS) || d->type->kind != TY_STRUCT)
+        BAD(n,"Expected a record name");
+    Node *p = d->type->decl->params;
+    EACH(a,n->args) {
+        if (!p || !IS(a->name,p->name)) BAD(a,"Expected fields in declaration order");
+        a->binding = p;
+        a->type = value(c,a->left,p->type);
+        p = p->next;
+    }
+    if (p) BAD(n,"Missing field '%s'",p->name);
+    return d->type;
+}
+
+static Type *expr(Checker *c, Node *n, Type *expected) {
+    if (++c->depth > 512) BAD(n,"Expression nesting limit exceeded");
+    if (c->clause && (n->kind == N_ARRAY || n->kind == N_RECORD || n->kind == N_LAMBDA ||
+                      n->kind == N_INDEX || (n->kind == N_CAST && c->clause != N_CONST)))
+        BAD(n,"Forbidden expression in specification or constant");
+    Type *t = NULL;
+    switch (n->kind) {
+    case N_INT:
+        t = expected && expected->kind == TY_INT ? expected : I32;
+        literal(c,n,t);
+        break;
+    case N_BOOL:
+        t = BOOL;
+        n->value = IS(n->name,"true");
+        break;
+    case N_ID:
+        if (IS(n->name,"result")) {
+            if (c->clause != N_ENSURES || c->fn->type->elem == VOID)
+                BAD(n,"result requires a non-void postcondition");
+            t = c->fn->type->elem;
+        } else t = reference(c,n,named(c,n));
+        break;
+    case N_DOT: t = dot(c,n); break;
+    case N_BINARY: t = binary(c,n,expected); break;
+    case N_UNARY: t = unary(c,n,expected); break;
+    case N_CALL: t = call(c,n,expected); break;
+    case N_CAST:
+        t = resolve(c,n->type_ref);
+        if (t->kind != TY_INT || expr(c,n->left,NULL)->kind != TY_INT)
+            BAD(n,"cast requires integer source and destination");
+        break;
+    case N_INDEX: {
+        Type *base = expr(c,n->left,NULL);
+        if (base->kind != TY_ARRAY && base->kind != TY_SLICE) BAD(n,"Expected array or slice");
+        if (base->flags & F_MUT) effect(c,EFFECT_EXTERNAL);
+        expr(c,n->right,USIZE);
+        t = base->elem;
+        break;
+    }
+    case N_ARRAY: case N_RECORD: t = aggregate(c,n,expected); break;
+    case N_LAMBDA:
+        t = resolve(c,n);
+        function(c,n);
+        break;
+    default: BAD(n,"Expected an expression");
+    }
+    n->type = t;
+    if (expected && !assignable(c,n,expected,t))
+        BAD(n,"Expected %s, got %s",expected->name,t->name);
+    c->depth--;
+    return t;
+}
+
+/* Constant evaluation never performs a signed C operation on a user value.
+ * Work in unsigned magnitudes and select the limit using the result sign. */
+static uint64_t encode(Checker *c, Node *n, bool neg, uint64_t magnitude) {
+    Type *t = n->type;
+    uint64_t max = t->is_signed ? (mask(t) >> 1) + neg : mask(t);
+    if ((neg && !t->is_signed && magnitude) || magnitude > max)
+        FAIL(n,"E0401","Constant exceeds %s range",t->name);
+    return neg ? (-magnitude & mask(t)) : magnitude;
+}
+
+static uint64_t eval_inner(Checker *c, Node *n);
+
+static uint64_t eval(Checker *c, Node *n) {
+    if (++c->eval_depth > 512) BAD(n,"Constant evaluation nesting limit exceeded");
+    uint64_t v = eval_inner(c,n);
+    c->eval_depth--;
+    return v;
+}
+
+static uint64_t eval_inner(Checker *c, Node *n) {
+    if (n->kind == N_INT || n->kind == N_BOOL) return n->value;
+    if (n->kind == N_ID || n->kind == N_DOT) {
+        if (n->binding && n->binding->kind == N_MEMBER) return n->binding->value;
+        if (n->binding && n->binding->kind == N_CONST) return constant(c,n->binding);
+        BAD(n,"Expected scalar constant");
+    }
+    uint64_t x = eval(c,n->left);
+    Type *t = n->left->type;
+    uint64_t sign = t->is_signed ? UINT64_C(1) << (t->bits-1) : 0;
+    bool a = (x & sign) != 0;
+    uint64_t u = a ? -x & mask(t) : x;
+    if (n->kind == N_CAST) return encode(c,n,a,u);
+    const char *op = n->name;
+    if (IS(op,"-") && !n->right) return encode(c,n,!a,u);
+    if (IS(op,"!")) return !x;
+    if (IS(op,"&&")) return x && eval(c,n->right);
+    if (IS(op,"||")) return x || eval(c,n->right);
+    uint64_t y = eval(c,n->right);
+    bool b = (y & sign) != 0;
+    uint64_t v = b ? -y & mask(t) : y;
+    if (IS(op,"==")) return x == y;
+    if (IS(op,"!=")) return x != y;
+    if (IS(op,"<")) return (x ^ sign) < (y ^ sign);
+    if (IS(op,">")) return (x ^ sign) > (y ^ sign);
+    if (IS(op,"<=")) return (x ^ sign) <= (y ^ sign);
+    if (IS(op,">=")) return (x ^ sign) >= (y ^ sign);
+    if (IS(op,"+") || IS(op,"-")) {
+        if (IS(op,"-")) b = !b;
+        if (a != b) return u > v ? encode(c,n,a,u-v) : encode(c,n,b,v-u);
+        if (u > UINT64_MAX-v) FAIL(n,"E0401","Constant addition overflow");
+        return encode(c,n,a,u+v);
+    }
+    if (IS(op,"*")) {
+        if (v && u > UINT64_MAX/v) FAIL(n,"E0401","Constant multiplication overflow");
+        return encode(c,n,a!=b,u*v);
+    }
+    if (!v || (a && b && u == sign && v == 1))
+        FAIL(n,"E0401","Invalid constant division or remainder");
+    return IS(op,"/") ? encode(c,n,a!=b,u/v) : encode(c,n,a,u%v);
+}
+
+static uint64_t constant(Checker *c, Node *n) {
+    if (n->state == 2) return n->value;
+    if (n->state || ++c->depth > 256) BAD(n,"Cyclic or excessively nested constant");
+    n->state = 1;
+    n->value = eval(c,n->left);
+    n->state = 2;
+    c->depth--;
+    return n->value;
+}
+
+static void clause(Checker *c, Node *n) {
+    c->clause = n->kind;
+    if (n->kind == N_DECREASES) {
+        Type *t = expr(c,n->left,NULL);
+        if (t->kind != TY_INT || t->is_signed) BAD(n,"Variant must be unsigned");
+    } else expr(c,n->left,BOOL);
+    c->clause = 0;
+}
+
+/* Return true iff control cannot fall through to the next statement. */
+static bool statement(Checker *c, Node *n) {
+    switch (n->kind) {
+    case N_BLOCK: return block(c,n);
+    case N_CHECK: expr(c,n->left,BOOL); break;
+    case N_PROVE: clause(c,n); break;
+    case N_LOCAL: {
+        Type *expected = n->type_ref ? resolve(c,n->type_ref) : NULL;
+        Type *actual = value(c,n->left,expected);
+        n->type = expected ? expected : actual;
+        bind(c,n,false);
+        break;
+    }
+    case N_ASSIGN: {
+        Type *t = expr(c,n->left,NULL);
+        if (!place(n->left,true)) BAD(n->left,"Expected a writable place");
+        if (borrowed(t) || closure(t))
+            RESOURCE(n,"Cannot change a borrow or closure binding");
+        value(c,n->right,t);
+        break;
+    }
+    case N_EXPR:
+        if (n->left->kind != N_CALL || expr(c,n->left,NULL) != VOID)
+            BAD(n,"Expression statement must be a void call");
+        break;
+    case N_IF: {
+        expr(c,n->left,BOOL);
+        bool yes = block(c,n->body);
+        bool no = n->other && block(c,n->other);
+        return yes && no;
+    }
+    case N_WHILE:
+        expr(c,n->left,BOOL);
+        EACH(p,n->clauses) clause(c,p);
+        c->loops++;
+        block(c,n->body);
+        c->loops--;
+        break;
+    case N_BREAK: case N_CONTINUE:
+        if (!c->loops) BAD(n,"Expected an enclosing loop");
+        return true;
+    case N_ARENA: {
+        Symbol *saved = c->locals;
+        n->type = type(c,TY_ARENA,"arena");
+        bind(c,n,false);
+        Node *outer = c->region;
+        c->region = n;
+        bool leaves = block(c,n->body);
+        c->region = outer;
+        c->locals = saved;
+        return leaves;
+    }
+    case N_RETURN: {
+        Type *ret = c->fn->type->elem;
+        if (n->left) value(c,n->left,ret);
+        else if (ret != VOID) BAD(n,"Return value required");
+        return true;
+    }
+    default: BAD(n,"Expected a statement");
+    }
+    return false;
+}
+
+static bool block(Checker *c, Node *n) {
+    Symbol *saved = c->locals;
+    bool leaves = false;
+    EACH(s,n->body) {
+        if (leaves) BAD(s,"Unreachable statement");
+        leaves = statement(c,s);
+    }
+    c->locals = saved;
+    return leaves;
+}
+
+static void function(Checker *c, Node *n) {
+    Node *saved_fn = c->fn;
+    Symbol *saved = c->locals;
+    unsigned loops = c->loops;
+    unsigned i = 0;
+    EACH(cap,n->captures) {
+        Node *d = cap->binding = named(c,cap);
+        if (d->kind != N_LOCAL && d->kind != N_PARAM && d->kind != N_CAPTURE)
+            BAD(cap,"Expected a local capture");
+        if (owner(d->type) || (d->type->flags & F_MUT) || closure(d->type))
+            RESOURCE(cap,"Cannot capture a linear value or local closure");
+        cap->index = i++;
+        cap->type = d->type;
+    }
+    c->fn = n;
+    if (c->ctx->host && n->name && !strncmp(n->name,"io_",3))
+        effect(c,EFFECT_ALLOC | EFFECT_EXTERNAL);
+    c->locals = NULL;
+    c->loops = 0;
+    EACH(cap,n->captures) bind(c,cap,false);
+    EACH(p,n->params) {
+        if (find(saved,p->name)) FAIL(p,"E0302","Parameter shadows '%s'",p->name);
+        bind(c,p,false);
+    }
+    if (!block(c,n->body) && n->type->elem != VOID) BAD(n,"Missing return on a reachable path");
+    c->loops = loops;
+    c->locals = saved;
+    c->fn = saved_fn;
+}
+
+static void contract(Checker *c, Node *fn) {
+    Node *saved = c->fn;
+    Symbol *scope = c->locals;
+    c->fn = fn;
+    c->locals = NULL;
+    EACH(p,fn->params) bind(c,p,false);
+    EACH(p,fn->clauses) clause(c,p);
+    c->locals = scope;
+    c->fn = saved;
+}
+
+static void effects(Checker *c) {
+    bool changed;
+    do {
+        changed = false;
+        for (Edge *e=c->edges; e; e=e->next) {
+            unsigned incoming = e->callee->effects & ~e->caller->effects;
+            if (incoming) {
+                e->caller->effects |= incoming;
+                changed = true;
+            }
+        }
+    } while (changed);
+    for (Symbol *s=c->functions; s; s=s->next) {
+        Node *n = s->decl;
+        if (n->effects & ~permitted(n->flags))
+            FAIL(n,"E0600","Function violates its %s promise",
+                 n->flags & F_PURE ? "#pure" : "#noalloc");
+    }
+    for (Conversion *p=c->conversions; p; p=p->next)
+        if (p->source->effects & ~p->required) FAIL(p->at,"E0600","Incompatible function effects");
+}
+
+static void check(Checker *c, Module *root, bool require_main) {
+    for (Module *m=c->ctx->modules; m; m=m->next) {
+        m->symbols = arena_alloc(c->ctx,sizeof(Symbols));
+        EACH(p,m->imports) bind(c,p,true);
+        EACH(d,m->decls) bind(c,d,true);
+    }
+    for (Module *m=c->ctx->modules; m; m=m->next)
+        EACH(d,m->decls) resolve(c,d);
+    Node *main_fn = lookup(c,root,"main");
+    if (require_main && !main_fn) {
+        diagnose(c->ctx,(Span){root->source,0,0},"E0301","Missing i32 main()");
+        return;
+    }
+    if (main_fn && (main_fn->kind != N_FUNC || main_fn->params || main_fn->type->elem != I32))
+        BAD(main_fn,"Expected i32 main() with no arguments");
+    c->clause = N_CONST;
+    for (Module *m=c->ctx->modules; m; m=m->next)
+        EACH(d,m->decls) if (d->kind == N_CONST) expr(c,d->left,d->type);
+    c->clause = 0;
+    for (Module *m=c->ctx->modules; m; m=m->next)
+        EACH(d,m->decls) if (d->kind == N_CONST) constant(c,d);
+    for (Symbol *s=c->contracts; s; s=s->next) contract(c,s->decl);
+    for (Module *m=c->ctx->modules; m; m=m->next)
+        EACH(d,m->decls) if (d->kind == N_FUNC) function(c,d);
+    effects(c);
+    for (Symbol *s=c->functions; s; s=s->next) check_ownership(c->ctx,s->decl);
+}
+
+bool check_program(Context *ctx, Module *root, bool require_main) {
+    Checker checker = { .ctx=ctx };
+    if (ctx->errors || ctx->failed) return false;
+    if (!setjmp(checker.stop)) check(&checker,root,require_main);
+    return !ctx->errors && !ctx->failed;
+}

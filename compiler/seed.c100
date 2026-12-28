@@ -1,0 +1,771 @@
+module seed;
+
+// C100's self-hosting profile uses exactly these explicit host services.
+// The stage-zero build replaces these stubs only with --host bootstrap/host.c.
+i32 io_mode() { return 0; }
+i32 io_host() { return 0; }
+i32 io_read(i32 offset) { return -1; }
+i32 io_get(i32 bank, i32 index) { return 0; }
+i32 io_set(i32 bank, i32 index, i32 value) { return 0; }
+i32 io_write(i32 ch) { return 0; }
+i32 io_number(i32 value) { return 0; }
+i32 io_error(i32 code, i32 begin, i32 end) { return 1; }
+i32 io_finish() { return 0; }
+
+// Token indices and symbol links start at one. Bank zero holds registers.
+const i32 START = 1;
+const i32 END = 2;
+const i32 KIND = 3;
+const i32 LINK = 4;
+const i32 SYMBOL = 5;
+const i32 ARITY = 6;
+const i32 VALUE = 7;
+const i32 ARG = 8;
+const i32 CURSOR = 1;
+const i32 SCOPE = 2;
+const i32 TEMP = 3;
+const i32 DEPTH = 4;
+const i32 ENTRY = 5;
+const i32 ARG_TOP = 6;
+const i32 CURRENT = 7;
+
+void set(i32 bank, i32 key, i32 value) {
+    i32 ignored = io_set(bank, key, value);
+}
+
+i32 reg(i32 key) { return io_get(0, key); }
+void save(i32 key, i32 value) { set(0, key, value); }
+void put(i32 ch) { i32 ignored = io_write(ch); }
+void num(i32 n) { i32 ignored = io_number(n); }
+
+void fail(i32 code, i32 begin, i32 end) {
+    i32 ignored = io_error(code, begin, end);
+}
+
+// Single punctuation tokens use ASCII codes. Two-byte operators use
+// first * 1000 + second. Reserve the values above 255 for names.
+const i32 ID = 256;
+const i32 INT = 257;
+const i32 MODULE = 258;
+const i32 I32 = 259;
+const i32 VOID = 260;
+const i32 RETURN = 261;
+const i32 IF = 262;
+const i32 ELSE = 263;
+const i32 WHILE = 264;
+const i32 TRUE = 265;
+const i32 FALSE = 266;
+const i32 CHECK = 267;
+const i32 CONST = 268;
+const i32 UNSUPPORTED = 269;
+const i32 OR = 124124;
+const i32 AND = 38038;
+const i32 EQ = 61061;
+const i32 NE = 33061;
+const i32 LE = 60061;
+const i32 GE = 62061;
+
+i32 start(i32 t) { return io_get(START, t); }
+i32 finish(i32 t) { return io_get(END, t); }
+i32 kind(i32 t) { return io_get(KIND, t); }
+
+// The profile has no strings. Pack up to three ASCII bytes per i32,
+// padded on the right with zeros. Only the scanner and printer use this.
+i32 triple(i32 i, i32 end) {
+    i32 x = 0;
+    i32 count = 0;
+    while (count < 3) {
+        x = x * 1000;
+        if (i < end) { x = x + io_read(i); }
+        i = i + 1;
+        count = count + 1;
+    }
+    return x;
+}
+
+i32 word(i32 t, i32 x, i32 y) {
+    i32 i = start(t);
+    i32 end = finish(t);
+    if (end - i <= 6 && triple(i, end) == x && triple(i + 3, end) == y) { return 1; }
+    return 0;
+}
+
+i32 longWord(i32 t, i32 x, i32 y, i32 z) {
+    i32 i = start(t);
+    i32 end = finish(t);
+    if (end - i <= 9 && triple(i, end) == x && triple(i + 3, end) == y &&
+        triple(i + 6, end) == z) { return 1; }
+    return 0;
+}
+
+i32 keyword(i32 t) {
+    if (word(t, /* module */ 109111100, 117108101) == 1) { return MODULE; }
+    if (word(t, /* i32 */ 105051050, 0) == 1) { return I32; }
+    if (word(t, /* void */ 118111105, 100000000) == 1) { return VOID; }
+    if (word(t, /* return */ 114101116, 117114110) == 1) { return RETURN; }
+    if (word(t, /* if */ 105102000, 0) == 1) { return IF; }
+    if (word(t, /* else */ 101108115, 101000000) == 1) { return ELSE; }
+    if (word(t, /* while */ 119104105, 108101000) == 1) { return WHILE; }
+    if (word(t, /* true */ 116114117, 101000000) == 1) { return TRUE; }
+    if (word(t, /* false */ 102097108, 115101000) == 1) { return FALSE; }
+    if (word(t, /* #check */ 35099104, 101099107) == 1) { return CHECK; }
+    if (word(t, /* const */ 99111110, 115116000) == 1) { return CONST; }
+    if (word(t, /* import */ 105109112, 111114116) == 1) { return UNSUPPORTED; }
+    if (word(t, /* pub */ 112117098, 0) == 1) { return UNSUPPORTED; }
+    if (word(t, /* type */ 116121112, 101000000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* struct */ 115116114, 117099116) == 1) { return UNSUPPORTED; }
+    if (word(t, /* enum */ 101110117, 109000000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* mut */ 109117116, 0) == 1) { return UNSUPPORTED; }
+    if (word(t, /* own */ 111119110, 0) == 1) { return UNSUPPORTED; }
+    if (word(t, /* slice */ 115108105, 99101000) == 1) { return UNSUPPORTED; }
+    if (longWord(t, /* slice_mut */ 115108105, 99101095, 109117116) == 1) { return UNSUPPORTED; }
+    if (word(t, /* fn */ 102110000, 0) == 1) { return UNSUPPORTED; }
+    if (word(t, /* break */ 98114101, 97107000) == 1) { return UNSUPPORTED; }
+    if (longWord(t, /* continue */ 99111110, 116105110, 117101000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* arena */ 97114101, 110097000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* auto */ 97117116, 111000000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* move */ 109111118, 101000000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* cast */ 99097115, 116000000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* i8 */ 105056000, 0) == 1) { return UNSUPPORTED; }
+    if (word(t, /* i16 */ 105049054, 0) == 1) { return UNSUPPORTED; }
+    if (word(t, /* i64 */ 105054052, 0) == 1) { return UNSUPPORTED; }
+    if (word(t, /* isize */ 105115105, 122101000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* u8 */ 117056000, 0) == 1) { return UNSUPPORTED; }
+    if (word(t, /* u16 */ 117049054, 0) == 1) { return UNSUPPORTED; }
+    if (word(t, /* u32 */ 117051050, 0) == 1) { return UNSUPPORTED; }
+    if (word(t, /* u64 */ 117054052, 0) == 1) { return UNSUPPORTED; }
+    if (word(t, /* usize */ 117115105, 122101000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* bool */ 98111111, 108000000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* alloc */ 97108108, 111099000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* free */ 102114101, 101000000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* view */ 118105101, 119000000) == 1) { return UNSUPPORTED; }
+    if (longWord(t, /* view_mut */ 118105101, 119095109, 117116000) == 1) { return UNSUPPORTED; }
+    if (word(t, /* result */ 114101115, 117108116) == 1) { return UNSUPPORTED; }
+    if (io_read(start(t)) == 35) { return UNSUPPORTED; }
+    return ID;
+}
+
+i32 digit(i32 c) {
+    if (48 <= c && c <= 57) { return 1; }
+    return 0;
+}
+
+i32 letter(i32 c) {
+    if ((65 <= c && c <= 90) || (97 <= c && c <= 122) || c == 95) { return 1; }
+    return 0;
+}
+
+i32 punctuation(i32 c) {
+    if (c == 33 || c == 37 || c == 38 || (40 <= c && c <= 47) ||
+        (58 <= c && c <= 62) || c == 91 || c == 93 || c == 123 || c == 125) { return 1; }
+    return 0;
+}
+
+void validate() {
+    i32 i = 0;
+    while (io_read(i) >= 0) {
+        i32 c = io_read(i);
+        i32 d = io_read(i + 1);
+        if (c == 0 || (c == 13 && d != 10)) { fail(1, i, i + 1); }
+        if (i == 0 && c == 239 && d == 187 && io_read(2) == 191) { fail(1, 0, 3); }
+        i32 n = 1;
+        if (c >= 128) {
+            if (c < 194 || c > 244 || (c == 224 && d < 160) ||
+                (c == 237 && d > 159) || (c == 240 && d < 144) ||
+                (c == 244 && d > 143)) { fail(1, i, i + 1); }
+            i32 width = 2;
+            if (c >= 224) { width = width + 1; }
+            if (c >= 240) { width = width + 1; }
+            while (n < width) {
+                i32 byte = io_read(i + n);
+                if (byte < 128 || byte > 191) { fail(1, i, i + 1); }
+                n = n + 1;
+            }
+        }
+        i = i + n;
+    }
+}
+
+i32 trivia(i32 offset) {
+    i32 i = offset;
+    while (io_read(i) >= 0) {
+        i32 c = io_read(i);
+        i32 d = io_read(i + 1);
+        if (c == 47 && d == 47) {
+            i = i + 2;
+            while (io_read(i) >= 0 && io_read(i) != 10) { i = i + 1; }
+        } else {
+            if (c == 47 && d == 42) {
+                i32 begin = i;
+                i = i + 2;
+                while (io_read(i) != 42 || io_read(i + 1) != 47) {
+                    if (io_read(i) < 0) { fail(1, begin, i); }
+                    i = i + 1;
+                }
+                i = i + 2;
+            } else {
+                if (c != 32 && c != 9 && c != 10 && c != 13) { return i; }
+                i = i + 1;
+            }
+        }
+    }
+    return i;
+}
+
+i32 scan(i32 t, i32 offset) {
+    i32 i = offset;
+    i32 c = io_read(i);
+    i32 d = io_read(i + 1);
+    set(START, t, i);
+    if (c < 0) { set(END, t, i); return 0; }
+    if (letter(c) == 1 || (c == 35 && letter(d) == 1)) {
+        i = i + 1;
+        while (letter(io_read(i)) == 1 || digit(io_read(i)) == 1) { i = i + 1; }
+        set(END, t, i);
+        return keyword(t);
+    }
+    if (digit(c) == 1) {
+        while (digit(io_read(i)) == 1) { i = i + 1; }
+        if (letter(io_read(i)) == 1) { fail(1, offset, i + 1); }
+        set(END, t, i);
+        return INT;
+    }
+    i32 pair = c * 1000 + d;
+    if (pair == EQ || pair == NE || pair == LE || pair == GE ||
+        pair == OR || pair == AND || pair == 45062) {
+        set(END, t, i + 2);
+        return pair;
+    }
+    if (punctuation(c) == 0) { fail(1, i, i + 1); }
+    set(END, t, i + 1);
+    return c;
+}
+
+void lex() {
+    validate();
+    i32 t = 1;
+    i32 k = scan(t, trivia(0));
+    while (k != 0) {
+        set(KIND, t, k);
+        if (t >= 262142) { fail(100, start(t), finish(t)); }
+        t = t + 1;
+        k = scan(t, trivia(finish(t - 1)));
+    }
+}
+
+void dump() {
+    i32 t = 1;
+    while (kind(t) != 0) {
+        num(start(t)); put(32); num(finish(t)); put(10);
+        t = t + 1;
+    }
+}
+
+// Parser and symbol table. An identifier's declaring token is also its
+// symbol ID. A scope is a head pointer, restored on leaving a block.
+i32 at() { return reg(CURSOR); }
+i32 peek() { return kind(at()); }
+void advance() { save(CURSOR, at() + 1); }
+void reject(i32 code, i32 t) { fail(code, start(t), finish(t)); }
+
+void expect(i32 k) {
+    if (peek() == UNSUPPORTED) { reject(200, at()); }
+    if (peek() != k) { reject(100, at()); }
+    advance();
+}
+
+void enter() {
+    if (reg(DEPTH) >= 128) { reject(100, at()); }
+    save(DEPTH, reg(DEPTH) + 1);
+}
+
+void leave() { save(DEPTH, reg(DEPTH) - 1); }
+
+i32 equal(i32 a, i32 z) {
+    i32 i = start(a);
+    i32 j = start(z);
+    if (finish(a) - i != finish(z) - j) { return 0; }
+    i32 end = finish(a);
+    while (i < end) {
+        if (io_read(i) != io_read(j)) { return 0; }
+        i = i + 1;
+        j = j + 1;
+    }
+    return 1;
+}
+
+i32 lookup(i32 t) {
+    i32 s = reg(SCOPE);
+    while (s != 0) {
+        if (equal(t, s) == 1) { return s; }
+        s = io_get(LINK, s);
+    }
+    return 0;
+}
+
+void declare(i32 t, i32 k) {
+    if (lookup(t) != 0) { reject(302, t); }
+    set(LINK, t, reg(SCOPE));
+    set(SYMBOL, t, k);
+    save(SCOPE, t);
+}
+
+// Accumulate negative values so the signed minimum always fits.
+i32 literal(i32 negative) {
+    i32 t = at();
+    expect(INT);
+    i32 i = start(t);
+    i32 x = 0;
+    while (i < finish(t)) {
+        i32 d = io_read(i) - 48;
+        if (x < -214748364 || (x == -214748364 && d > 7 + negative)) { reject(401, t); }
+        x = x * 10 - d;
+        i = i + 1;
+    }
+    if (negative == 1) { return x; }
+    return -x;
+}
+
+void chars(i32 packed) {
+    put(packed / 1000000);
+    if (packed / 1000 % 1000 != 0) { put(packed / 1000 % 1000); }
+    if (packed % 1000 != 0) { put(packed % 1000); }
+}
+
+void integer() { /* int  */ chars(105110116); put(32); }
+void line() { put(59); put(10); }
+void variable(i32 s) { put(118); num(s); }
+
+i32 external(i32 t) {
+    if (io_host() == 1 && triple(start(t), finish(t)) == 105111095) { return 1; }
+    return 0;
+}
+
+// Only the declared ABI may use the host bridge.
+i32 hostArity(i32 t) {
+    if (longWord(t, /* io_mode */ 105111095, 109111100, 101000000) == 1) { return 0; }
+    if (longWord(t, /* io_host */ 105111095, 104111115, 116000000) == 1) { return 0; }
+    if (longWord(t, /* io_read */ 105111095, 114101097, 100000000) == 1) { return 1; }
+    if (word(t, /* io_get */ 105111095, 103101116) == 1) { return 2; }
+    if (word(t, /* io_set */ 105111095, 115101116) == 1) { return 3; }
+    if (longWord(t, /* io_write */ 105111095, 119114105, 116101000) == 1) { return 1; }
+    if (longWord(t, /* io_number */ 105111095, 110117109, 98101114) == 1) { return 1; }
+    if (longWord(t, /* io_error */ 105111095, 101114114, 111114000) == 1) { return 3; }
+    if (longWord(t, /* io_finish */ 105111095, 102105110, 105115104) == 1) { return 0; }
+    reject(200, t);
+    return -1;
+}
+
+void functionName(i32 s) {
+    if (external(s) == 1) {
+        i32 i = start(s);
+        while (i < finish(s)) {
+            put(io_read(i));
+            i = i + 1;
+        }
+    } else {
+        put(102);
+        num(s);
+    }
+}
+
+// A positive temporary carries i32, a negative one carries bool, and
+// zero represents a void call. Generated C references use the magnitude.
+void temp(i32 x) {
+    put(116);
+    if (x < 0) { num(-x); } else { num(x); }
+}
+
+i32 newTemp() {
+    i32 x = reg(TEMP) + 1;
+    if (x > 1024) { reject(200, at()); }
+    save(TEMP, x);
+    integer();
+    temp(x);
+    put(61);
+    return x;
+}
+
+i32 number(i32 x) {
+    i32 v = newTemp();
+    num(x);
+    line();
+    return v;
+}
+
+void checkInt(i32 v, i32 t) {
+    if (v <= 0) { reject(400, t); }
+}
+
+void checkBool(i32 v, i32 t) {
+    if (v >= 0) { reject(400, t); }
+}
+
+i32 call(i32 s) {
+    i32 top = reg(ARG_TOP);
+    expect(40);
+    if (peek() != 41) {
+        argument();
+        while (peek() == 44) { advance(); argument(); }
+    }
+    expect(41);
+    if (reg(ARG_TOP) - top != io_get(ARITY, s)) { reject(400, at() - 1); }
+    i32 v = 0;
+    if (io_get(SYMBOL, s) == I32) { v = newTemp(); }
+    functionName(s);
+    put(40);
+    i32 i = top;
+    while (i < reg(ARG_TOP)) {
+        if (i != top) { put(44); }
+        temp(io_get(ARG, i));
+        i = i + 1;
+    }
+    put(41);
+    line();
+    save(ARG_TOP, top);
+    return v;
+}
+
+void argument() {
+    i32 t = at();
+    i32 v = expression(1);
+    checkInt(v, t);
+    set(ARG, reg(ARG_TOP), v);
+    save(ARG_TOP, reg(ARG_TOP) + 1);
+}
+
+i32 primary() {
+    i32 t = at();
+    i32 k = peek();
+    if (k == INT) { return number(literal(0)); }
+    if (k == TRUE) { advance(); return -number(1); }
+    if (k == FALSE) { advance(); return -number(0); }
+    if (k == 40) {
+        advance();
+        i32 v = expression(1);
+        expect(41);
+        return v;
+    }
+    if (k == 45) {
+        advance();
+        if (peek() == INT) { return number(literal(1)); }
+        i32 v = expression(7);
+        checkInt(v, t);
+        return binary(t, 45, number(0), v);
+    }
+    if (k == 33) {
+        advance();
+        i32 v = expression(7);
+        checkBool(v, t);
+        temp(v); /* =! */ chars(61033000); temp(v); line();
+        return v;
+    }
+    expect(ID);
+    i32 s = lookup(t);
+    if (s == 0) { reject(301, t); }
+    i32 tag = io_get(SYMBOL, s);
+    if (peek() == 40) {
+        if (tag != I32 && tag != VOID) { reject(400, t); }
+        return call(s);
+    }
+    if (tag == CONST) { return number(io_get(VALUE, s)); }
+    if (tag != ID) { reject(400, t); }
+    i32 v = newTemp();
+    variable(s);
+    line();
+    return v;
+}
+
+i32 precedence(i32 op) {
+    if (op == OR) { return 1; }
+    if (op == AND) { return 2; }
+    if (op == EQ || op == NE) { return 3; }
+    if (op == 60 || op == 62 || op == GE || op == LE) { return 4; }
+    if (op == 43 || op == 45) { return 5; }
+    if (op == 42 || op == 47 || op == 37) { return 6; }
+    return 0;
+}
+
+void span(i32 t) {
+    put(44); num(start(t)); put(44); num(finish(at() - 1)); put(41);
+}
+
+i32 binary(i32 t, i32 op, i32 a, i32 z) {
+    if (op == EQ || op == NE) {
+        if (a == 0 || z == 0 || ((a > 0) != (z > 0))) { reject(400, t); }
+    } else { checkInt(a, t); checkInt(z, t); }
+    i32 v = newTemp();
+    /* b( */ chars(98040000); num(op); put(44); temp(a); put(44); temp(z); span(t); line();
+    if (precedence(op) <= 4) { return -v; }
+    return v;
+}
+
+// Emit each operand once into a local before its consumer. For logical
+// operations the RHS, including its traps, lives inside the branch.
+i32 expression(i32 min) {
+    enter();
+    i32 t = at();
+    i32 a = primary();
+    while (precedence(peek()) >= min) {
+        i32 op = peek();
+        i32 level = precedence(op);
+        advance();
+        if (op == AND || op == OR) {
+            checkBool(a, t);
+            /* if( */ chars(105102040);
+            if (op == OR) { put(33); }
+            temp(a); /* ){ */ chars(41123000);
+            i32 z = expression(level + 1);
+            checkBool(z, t);
+            temp(a); put(61); temp(z); line();
+            put(125);
+        } else {
+            i32 z = expression(level + 1);
+            a = binary(t, op, a, z);
+            if ((level == 3 || level == 4) && precedence(peek()) == level) { reject(100, at()); }
+        }
+    }
+    leave();
+    return a;
+}
+
+i32 condition() {
+    expect(40);
+    i32 t = at();
+    i32 v = expression(1);
+    checkBool(v, t);
+    expect(41);
+    return v;
+}
+
+i32 statement() {
+    i32 t = at();
+    i32 k = peek();
+    if (k == 123) { return block(); }
+    if (k == RETURN) {
+        advance();
+        if (io_get(SYMBOL, reg(CURRENT)) == VOID) {
+            if (peek() != 59) { reject(400, at()); }
+            /* q(); */ chars(113040041); line();
+            /* return */ chars(114101116); chars(117114110);
+        } else {
+            if (peek() == 59) { reject(400, at()); }
+            i32 v = expression(1);
+            checkInt(v, t);
+            /* q(); */ chars(113040041); line();
+            /* return  */ chars(114101116); chars(117114110); put(32); temp(v);
+        }
+        expect(59);
+        line();
+        return 1;
+    }
+    if (k == CHECK) {
+        advance();
+        i32 v = condition();
+        expect(59);
+        /* if(! */ chars(105102040); put(33); temp(v); /* )trap(3 */ chars(41116114); chars(97112040); put(51); span(t); line();
+        return 0;
+    }
+    if (k == IF) {
+        advance();
+        i32 v = condition();
+        /* if( */ chars(105102040); temp(v); put(41);
+        i32 a = block();
+        if (peek() == ELSE) {
+            advance();
+            /* else */ chars(101108115); put(101);
+            i32 z = block();
+            return a * z;
+        }
+        return 0;
+    }
+    if (k == WHILE) {
+        advance();
+        /* for(;;){ */ chars(102111114); chars(40059059); chars(41123000);
+        i32 v = condition();
+        /* if(! */ chars(105102040); put(33); temp(v); /* )break; */ chars(41098114); chars(101097107); put(59);
+        i32 ignored = block();
+        put(125);
+        return 0;
+    }
+    if (k == I32) {
+        advance();
+        i32 s = at();
+        expect(ID);
+        expect(61);
+        i32 v = expression(1);
+        checkInt(v, s);
+        declare(s, ID);
+        integer(); variable(s); put(61); temp(v);
+    } else {
+        if (k == ID && kind(t + 1) == 61) {
+            i32 s = lookup(t);
+            if (s == 0) { reject(301, t); }
+            if (io_get(SYMBOL, s) != ID) { reject(400, t); }
+            advance();
+            advance();
+            i32 v = expression(1);
+            checkInt(v, t);
+            variable(s); put(61); temp(v);
+        } else {
+            i32 v = expression(1);
+            if (v != 0) { reject(400, t); }
+        }
+    }
+    expect(59);
+    line();
+    return 0;
+}
+
+i32 block() {
+    enter();
+    i32 outer = reg(SCOPE);
+    expect(123);
+    put(123); put(10);
+    i32 returns = 0;
+    while (peek() != 125) {
+        if (returns == 1) { reject(400, at()); }
+        returns = statement();
+    }
+    expect(125);
+    put(125); put(10);
+    save(SCOPE, outer);
+    leave();
+    return returns;
+}
+
+void constant() {
+    expect(CONST);
+    expect(I32);
+    i32 t = at();
+    expect(ID);
+    expect(61);
+    i32 negative = 0;
+    if (peek() == 45) { advance(); negative = 1; }
+    i32 n = literal(negative);
+    expect(59);
+    declare(t, CONST);
+    set(VALUE, t, n);
+}
+
+void skipBlock() {
+    expect(123);
+    i32 depth = 1;
+    while (depth > 0) {
+        if (peek() == 0) { reject(100, at()); }
+        if (peek() == 123) { depth = depth + 1; }
+        if (peek() == 125) { depth = depth - 1; }
+        advance();
+    }
+}
+
+void parameter(i32 definition) {
+    expect(I32);
+    i32 t = at();
+    expect(ID);
+    if (definition == 1) { declare(t, ID); }
+    integer();
+    variable(t);
+}
+
+void hostParameter() {
+    expect(I32);
+    i32 t = at();
+    expect(ID);
+    declare(t, ID);
+}
+
+void function(i32 pass) {
+    i32 k = peek();
+    if (k != I32 && k != VOID) { reject(200, at()); }
+    advance();
+    i32 s = at();
+    expect(ID);
+    // Host declarations are checked, including their inert stub bodies.
+    // Only their prototypes are forwarded to the native compiler.
+    if (pass == 1 && external(s) == 1) {
+        i32 saved = reg(SCOPE);
+        expect(40);
+        if (peek() != 41) {
+            hostParameter();
+            while (peek() == 44) { advance(); hostParameter(); }
+        }
+        expect(41);
+        expect(123);
+        expect(RETURN);
+        i32 negative = 0;
+        if (peek() == 45) { advance(); negative = 1; }
+        i32 ignored = literal(negative);
+        expect(59);
+        expect(125);
+        save(SCOPE, saved);
+        return;
+    }
+    i32 outer = reg(SCOPE);
+    if (k == I32) { integer(); } else { /* void  */ chars(118111105); chars(100032000); }
+    functionName(s);
+    expect(40);
+    put(40);
+    i32 count = 0;
+    if (peek() != 41) {
+        parameter(pass);
+        count = 1;
+        while (peek() == 44) {
+            advance();
+            put(44);
+            parameter(pass);
+            count = count + 1;
+        }
+    } else { /* void */ chars(118111105); put(100); }
+    expect(41);
+    put(41);
+    if (pass == 0) {
+        declare(s, k);
+        if (external(s) == 1 && (k != I32 || count != hostArity(s))) { reject(400, s); }
+        if (count > 64) { reject(200, s); }
+        set(ARITY, s, count);
+        if (word(s, /* main */ 109097105, 110000000) == 1) {
+            if (k != I32 || count != 0) { reject(400, s); }
+            save(ENTRY, s);
+        }
+        line();
+        skipBlock();
+    } else {
+        save(CURRENT, s);
+        save(TEMP, 0);
+        // Generated code balances p (push) and q (pop) on every exit.
+        /* {p( */ chars(123112040);
+        num(start(s)); put(44); num(finish(s)); put(41); line();
+        i32 returns = block();
+        if (k == I32 && returns == 0) { reject(400, s); }
+        if (returns == 0) { /* q(); */ chars(113040041); line(); }
+        put(125); put(10);
+        save(SCOPE, outer);
+    }
+}
+
+void compile() {
+    save(CURSOR, 1);
+    expect(MODULE);
+    expect(ID);
+    expect(59);
+    // Collect all signatures before any body, including recursive calls.
+    while (peek() != 0) {
+        if (peek() == CONST) { constant(); } else { function(0); }
+    }
+    if (reg(ENTRY) == 0) { reject(400, at()); }
+    save(CURSOR, 4);
+    while (peek() != 0) {
+        if (peek() == CONST) {
+            while (peek() != 59) { advance(); }
+            advance();
+        } else { function(1); }
+    }
+    /* ENTRY( */ chars(69078084); chars(82089040); functionName(reg(ENTRY)); put(41); put(10);
+}
+
+i32 main() {
+    lex();
+    if (io_mode() == 2) { dump(); } else { compile(); }
+    return io_finish();
+}

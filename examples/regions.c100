@@ -1,0 +1,21 @@
+module regions;
+
+i32 first_positive(slice<i32> numbers) {
+    usize i = 0;
+    while (i < numbers.len) {
+        arena scratch {
+            auto candidate = alloc(scratch, numbers[i]);
+            i = i + 1;
+            // Both exits release this iteration's allocations.
+            if (*candidate <= 0) { continue; }
+            return *candidate;
+        }
+    }
+    return 0;
+}
+
+i32 main() {
+    auto numbers = [-1, 0, 42, 7];
+    #check(first_positive(view(numbers, 0, numbers.len)) == 42);
+    return 0;
+}

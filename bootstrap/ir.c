@@ -1,0 +1,465 @@
+#include "ir.h"
+#include <string.h>
+#include <stdlib.h>
+#include <inttypes.h>
+
+typedef struct Region {
+    unsigned mark;
+    struct Region *parent;
+} Region;
+typedef struct Loop {
+    unsigned top, breaks;
+    Region *outer;
+    struct Loop *parent;
+} Loop;
+typedef struct {
+    Context *ctx;
+    Program *program;
+    Function *fn;
+    Region *region;
+    Loop *loop;
+    unsigned result;
+    bool post;
+    jmp_buf stop;
+} Builder;
+typedef struct { unsigned slot, entry; } Local;
+
+static unsigned expr(Builder *, Node *);
+static void statement(Builder *, Node *);
+
+static void limit(Builder *b) {
+    diagnose(b->ctx, b->fn->decl->span, "E0401", "Function exceeds seed storage limit");
+    longjmp(b->stop, 1);
+}
+
+static unsigned width(Builder *b, Type *t) {
+    uint64_t n = 0;
+    switch (t->kind) {
+    case TY_ARRAY:
+        n = width(b, t->elem);
+        if (!t->length || t->length > FRAME_LIMIT / n) limit(b);
+        return (unsigned)(t->length*n);
+    case TY_STRUCT:
+        for (Node *f = t->decl->params; f; f = f->next) {
+            n += width(b, f->type);
+            if (n > FRAME_LIMIT) limit(b);
+        }
+        return n ? (unsigned)n : 1;
+    case TY_FN: case TY_SLICE: return 2;
+    default: return 1;
+    }
+}
+
+static unsigned slots(Builder *b, unsigned count) {
+    unsigned i = b->fn->slots;
+    if (count > FRAME_LIMIT - i) limit(b);
+    b->fn->slots += count;
+    return i;
+}
+
+static unsigned emit(Builder *b, Node *n, Op op, unsigned dst, unsigned a, unsigned v, uint64_t imm) {
+    Function *f = b->fn;
+    if (f->count == f->capacity) {
+        if (f->capacity >= FRAME_LIMIT) limit(b);
+        f->capacity = f->capacity ? 2*f->capacity : 16;
+        Ins *code = arena_alloc(b->ctx, sizeof(Ins) * f->capacity);
+        if (f->count) memcpy(code, f->code, sizeof(Ins) * f->count);
+        f->code = code;
+    }
+    f->code[f->count] = (Ins){op, dst, a, v, imm, n->span};
+    return f->count++;
+}
+
+static void patch(Builder *b, unsigned at) { b->fn->code[at].imm = b->fn->count; }
+
+static unsigned constant(Builder *b, Node *n, uint64_t x) {
+    unsigned r = slots(b, 1);
+    emit(b, n, K_CONST, r, 0, 0, x);
+    return r;
+}
+
+static unsigned encoding(Type *t) {
+    unsigned bits = t->kind == TY_BOOL ? 1 : t->kind == TY_ENUM ? 32 : t->bits;
+    return (t->is_signed ? SIGNED : 0) | bits;
+}
+
+static Function *declare(Builder *b, Node *decl) {
+    Program *p = b->program;
+    Function *f = arena_alloc(b->ctx, sizeof(*f));
+    f->decl = decl;
+    decl->codegen = f;
+    f->id = ++p->count;
+    if (p->last) p->last->next = f;
+    else p->first = f;
+    p->last = f;
+    return f;
+}
+
+static Local *bind(Builder *b, Node *n, unsigned at) {
+    Local *local = arena_alloc(b->ctx, sizeof(*local));
+    local->slot = local->entry = at;
+    n->codegen = local;
+    return local;
+}
+
+static unsigned address(Builder *b, Node *n, unsigned slot) {
+    unsigned r = slots(b, 1);
+    emit(b, n, K_ADDR, r, slot, 0, 0);
+    return r;
+}
+
+static unsigned variable(Builder *b, Node *n, Node *decl) {
+    Local *local = decl->codegen;
+    unsigned slot = b->post ? local->entry : local->slot;
+    if (decl->kind == N_CAPTURE && (decl->flags & F_REF)) return slot;
+    return address(b, n, slot);
+}
+
+/* Compute an address exactly once. Index and view ops carry an element
+   stride. Their base slot pair holds a data pointer and an element count. */
+static unsigned place(Builder *b, Node *n);
+static unsigned view(Builder *b, Node *base) {
+    if (base->type->kind == TY_SLICE) return expr(b, base);
+    unsigned ptr = place(b, base);
+    unsigned r = slots(b, 2);
+    emit(b, base, K_COPY, r, ptr, 0, 1);
+    emit(b, base, K_CONST, r+1, 0, 0, base->type->length);
+    return r;
+}
+
+static unsigned place(Builder *b, Node *n) {
+    if (n->kind == N_ID && n->binding) return variable(b, n, n->binding);
+    if (n->kind == N_UNARY && !strcmp(n->name, "*")) return expr(b, n->left);
+    if (n->kind == N_INDEX) {
+        unsigned base = view(b, n->left);
+        unsigned i = expr(b, n->right);
+        unsigned r = slots(b, 1);
+        emit(b, n, K_INDEX, r, base, i, width(b, n->type));
+        return r;
+    }
+    if (n->kind == N_DOT && n->binding && n->binding->kind == N_FIELD) {
+        Type *t = n->left->type;
+        unsigned ptr = t->kind == TY_PTR ? expr(b, n->left) : place(b, n->left);
+        if (t->kind == TY_PTR) t = t->elem;
+        unsigned off = 0;
+        for (Node *f = t->decl->params; f && f != n->binding; f = f->next)
+            off += width(b, f->type);
+        unsigned r = slots(b, 1);
+        emit(b, n, K_OFFSET, r, ptr, 0, off);
+        return r;
+    }
+    return address(b, n, expr(b, n));
+}
+
+static unsigned call(Builder *b, Node *n, unsigned r) {
+    Node *a = n->args;
+    if (n->left->kind == N_ID && !n->left->binding) {
+        const char *name = n->left->name;
+        if (!strcmp(name, "alloc")) {
+            Node *payload = a->next ? a->next : a;
+            unsigned v = expr(b, payload);
+            emit(b, n, K_ALLOC, r, v, a != payload, width(b, payload->type));
+        } else if (!strcmp(name, "free")) {
+            unsigned v = expr(b, a);
+            emit(b, n, K_FREE, 0, v, 0, 0);
+        } else {
+            unsigned base = view(b, a);
+            unsigned range = slots(b, 2);
+            unsigned lo = expr(b, a->next);
+            emit(b, n, K_COPY, range, lo, 0, 1);
+            unsigned hi = expr(b, a->next->next);
+            emit(b, n, K_COPY, range+1, hi, 0, 1);
+            emit(b, n, K_VIEW, r, base, range, width(b, n->type->elem));
+        }
+        return r;
+    }
+    unsigned fn = expr(b, n->left);
+    unsigned input = slots(b, 1);
+    emit(b, n, K_COPY, input, fn+1, 0, 1);
+    for (Node *p = a; p; p = p->next) slots(b, width(b, p->type));
+    unsigned dest = input+1;
+    for (; a; a = a->next) {
+        unsigned src = expr(b, a), size = width(b, a->type);
+        emit(b, a, K_COPY, dest, src, 0, size);
+        dest += size;
+    }
+    emit(b, n, K_CALL, r, fn, input, dest-input);
+    return r;
+}
+
+static unsigned expr(Builder *b, Node *n) {
+    unsigned size = width(b, n->type), r = slots(b, size);
+    unsigned a, v;
+    Node *d = n->binding;
+    switch (n->kind) {
+    case N_BOOL: case N_INT:
+        emit(b, n, K_CONST, r, 0, 0, n->value);
+        break;
+    case N_DOT: case N_ID:
+        if (!d && n->kind == N_ID) return b->result;
+        if (!d) {
+            a = expr(b, n->left);
+            if (n->left->type->kind == TY_ARRAY)
+                emit(b, n, K_CONST, r, 0, 0, n->left->type->length);
+            else emit(b, n, K_COPY, r, a+1, 0, 1);
+        } else if (d->kind == N_CONST || d->kind == N_MEMBER) {
+            emit(b, n, K_CONST, r, 0, 0, d->value);
+        } else if (d->kind == N_FUNC) {
+            emit(b, n, K_CONST, r, 0, 0, ((Function *)d->codegen)->id);
+            emit(b, n, K_CONST, r+1, 0, 0, 0);
+        } else {
+            a = place(b, n);
+            emit(b, n, K_LOAD, r, a, 0, size);
+        }
+        break;
+    case N_INDEX:
+        a = place(b, n);
+        emit(b, n, K_LOAD, r, a, 0, size);
+        break;
+    case N_UNARY:
+        if (n->name[0] == '&') return place(b, n->left);
+        a = expr(b, n->left);
+        if (!strcmp(n->name, "move")) return a;
+        if (!strcmp(n->name, "*")) emit(b, n, K_LOAD, r, a, 0, size);
+        else if (!strcmp(n->name, "!")) emit(b, n, K_OP, r, a, a, (NOT<<16)|1);
+        else emit(b, n, K_OP, r, constant(b, n, 0), a, (SUB<<16)|encoding(n->type));
+        break;
+    case N_BINARY: {
+        static const char *const ops[] = {"+","-","*","/","%","==","!=","<","<=",">",">="};
+        a = expr(b, n->left);
+        if (!strcmp(n->name, "&&") || !strcmp(n->name, "||")) {
+            emit(b, n, K_COPY, r, a, 0, 1);
+            unsigned j = emit(b, n, K_BRANCH, 0, a, n->name[0]=='|', 0);
+            v = expr(b, n->right);
+            emit(b, n, K_COPY, r, v, 0, 1);
+            patch(b, j);
+            break;
+        }
+        v = expr(b, n->right);
+        unsigned i = 0;
+        while (i < sizeof(ops)/sizeof(*ops) && strcmp(n->name, ops[i])) i++;
+        if (i > GE) abort();
+        emit(b, n, K_OP, r, a, v, (i<<16)|encoding(n->left->type));
+        break;
+    }
+    case N_CAST:
+        a = expr(b, n->left);
+        emit(b, n, K_CAST, r, a, encoding(n->left->type), encoding(n->type));
+        break;
+    case N_CALL: return call(b, n, r);
+    case N_RECORD: case N_ARRAY:
+        v = r;
+        for (Node *p = n->args; p; p = p->next) {
+            Node *item = n->kind == N_RECORD ? p->left : p;
+            a = expr(b, item);
+            unsigned w = width(b, item->type);
+            emit(b, item, K_COPY, v, a, 0, w);
+            v += w;
+        }
+        break;
+    case N_LAMBDA: {
+        Function *fn = declare(b, n);
+        emit(b, n, K_CONST, r, 0, 0, fn->id);
+        if (!n->captures) {
+            emit(b, n, K_CONST, r+1, 0, 0, 0);
+            break;
+        }
+        unsigned env = b->fn->slots;
+        for (Node *p = n->captures; p; p = p->next)
+            slots(b, p->flags & F_REF ? 1 : width(b, p->type));
+        emit(b, n, K_ADDR, r+1, env, 0, 0);
+        for (Node *p = n->captures; p; p = p->next) {
+            a = variable(b, p, p->binding);
+            unsigned w = p->flags & F_REF ? 1 : width(b, p->type);
+            emit(b, p, p->flags & F_REF ? K_COPY : K_LOAD, env, a, 0, w);
+            env += w;
+        }
+        break;
+    }
+    default: abort();
+    }
+    return r;
+}
+
+static void unwind(Builder *b, Node *n, Region *until) {
+    for (Region *p = b->region; p != until; p = p->parent)
+        emit(b, n, K_RELEASE, 0, p->mark, 0, 0);
+}
+
+static void guard(Builder *b, Node *n, unsigned code) {
+    unsigned v = expr(b, n->left);
+    emit(b, n, K_GUARD, 0, v, 0, code);
+}
+
+static void finish(Builder *b, Node *n) {
+    b->post = true;
+    for (Node *p = b->fn->decl->clauses; p; p = p->next)
+        if (p->kind == N_ENSURES) guard(b, p, ENSURE);
+    b->post = false;
+    unwind(b, n, NULL);
+    emit(b, n, K_RET, 0, b->result, 0, b->fn->result);
+}
+
+static void statement(Builder *b, Node *n) {
+    switch (n->kind) {
+    case N_BLOCK:
+        for (Node *s = n->body; s; s = s->next) statement(b, s);
+        break;
+    case N_LOCAL: {
+        unsigned src = expr(b, n->left);
+        unsigned w = width(b, n->type), dst = slots(b, w);
+        bind(b, n, dst);
+        emit(b, n, K_COPY, dst, src, 0, w);
+        break;
+    }
+    case N_ASSIGN: {
+        unsigned dst = place(b, n->left);
+        unsigned src = expr(b, n->right);
+        emit(b, n, K_STORE, dst, src, 0, width(b, n->left->type));
+        break;
+    }
+    case N_EXPR: expr(b, n->left); break;
+    case N_CHECK: guard(b, n, CHECK); break;
+    case N_PROVE: break; /* discharged before lowering */
+    case N_RETURN:
+        b->result = n->left ? expr(b, n->left) : constant(b, n, 0);
+        finish(b, n);
+        break;
+    case N_IF: {
+        unsigned cond = expr(b, n->left);
+        unsigned skip = emit(b, n, K_BRANCH, 0, cond, 0, 0);
+        statement(b, n->body);
+        if (n->other) {
+            unsigned end = emit(b, n, K_JUMP, 0, 0, 0, 0);
+            patch(b, skip);
+            statement(b, n->other);
+            patch(b, end);
+        } else patch(b, skip);
+        break;
+    }
+    case N_WHILE: {
+        Loop loop = {b->fn->count, 0, b->region, b->loop};
+        b->loop = &loop;
+        for (Node *p = n->clauses; p; p = p->next)
+            if (p->kind == N_INVARIANT) guard(b, p, INVARIANT);
+        unsigned cond = expr(b, n->left);
+        unsigned end = emit(b, n, K_BRANCH, 0, cond, 0, 0);
+        statement(b, n->body);
+        emit(b, n, K_JUMP, 0, 0, 0, loop.top);
+        patch(b, end);
+        while (loop.breaks) {
+            unsigned at = loop.breaks;
+            loop.breaks = b->fn->code[at].imm;
+            patch(b, at);
+        }
+        b->loop = loop.parent;
+        break;
+    }
+    case N_BREAK: case N_CONTINUE:
+        unwind(b, n, b->loop->outer);
+        if (n->kind == N_BREAK)
+            b->loop->breaks = emit(b, n, K_JUMP, 0, 0, 0, b->loop->breaks);
+        else emit(b, n, K_JUMP, 0, 0, 0, b->loop->top);
+        break;
+    case N_ARENA: {
+        Region region = {slots(b, 1), b->region};
+        b->region = &region;
+        emit(b, n, K_MARK, region.mark, 0, 0, 0);
+        statement(b, n->body);
+        unwind(b, n, region.parent);
+        b->region = region.parent;
+        break;
+    }
+    default: abort();
+    }
+}
+
+static void function(Builder *b, Function *f) {
+    Node *decl = f->decl;
+    b->fn = f;
+    f->result = width(b, decl->type->elem);
+    slots(b, 1); /* hidden environment argument */
+    for (Node *p = decl->params; p; p = p->next)
+        bind(b, p, slots(b, width(b, p->type)));
+    f->input = f->slots;
+    if (decl->clauses) {
+        for (Node *p = decl->params; p; p = p->next) {
+            Local *local = p->codegen;
+            unsigned w = width(b, p->type);
+            local->entry = slots(b, w);
+            emit(b, p, K_COPY, local->entry, local->slot, 0, w);
+        }
+    }
+    unsigned off = 0;
+    for (Node *p = decl->captures; p; p = p->next) {
+        unsigned w = p->flags & F_REF ? 1 : width(b, p->type);
+        unsigned at = slots(b, w), ptr = slots(b, 1);
+        bind(b, p, at);
+        emit(b, p, K_OFFSET, ptr, 0, 0, off);
+        emit(b, p, K_LOAD, at, ptr, 0, w);
+        off += w;
+    }
+    for (Node *p = decl->clauses; p; p = p->next)
+        if (p->kind == N_REQUIRES) guard(b, p, REQUIRE);
+    statement(b, decl->body);
+    /* A final terminator also gives unreachable merge edges a valid target. */
+    if (decl->type->elem->kind == TY_VOID) {
+        b->result = constant(b, decl, 0);
+        finish(b, decl);
+    } else emit(b, decl, K_RET, 0, 0, 0, 0);
+}
+
+/* Compatibility has established identical declaration order, public and
+   private signatures, effects, constants, imports and layouts. Compare actual
+   bytes instead of trusting a hash. Rebase origins into the new snapshot. */
+static bool reuse(Context *ctx, Function *f, Function *old) {
+    Span a = f->decl->span, b = old->decl->span;
+    if (a.end-a.start != b.end-b.start ||
+        memcmp(a.source->data+a.start, b.source->data+b.start, a.end-a.start)) return false;
+    f->slots = old->slots;
+    f->input = old->input;
+    f->result = old->result;
+    f->capacity = f->count = old->count;
+    f->code = arena_alloc(ctx, f->count * sizeof(Ins));
+    memcpy(f->code, old->code, f->count * sizeof(Ins));
+    for (unsigned i=0; i<f->count; i++) {
+        Span *s = &f->code[i].span;
+        s->source = a.source;
+        s->start = s->start - b.start + a.start;
+        s->end = s->end - b.start + a.start;
+    }
+    return true;
+}
+
+Program *lower(Context *ctx, Program *previous) {
+    Program *p = arena_alloc(ctx, sizeof(*p));
+    Builder b = {.ctx=ctx, .program=p};
+    if (setjmp(b.stop)) return NULL;
+    for (Module *m = ctx->modules; m; m = m->next)
+        for (Node *d = m->decls; d; d = d->next)
+            if (d->kind == N_FUNC) {
+                Function *f = declare(&b, d);
+                if (m == ctx->modules && !strcmp(d->name, "main")) p->entry = f;
+            }
+    /* Nested lambda IDs depend on body order. Rebuild those generations. */
+    Function *old = previous && previous->count == p->count ? previous->first : NULL;
+    for (Function *f = p->first; f; f = f->next) {
+        if (old && reuse(ctx, f, old)) p->reused++;
+        else function(&b, f);
+        if (old) old = old->next;
+    }
+    return p;
+}
+
+void dump_ir(Program *p, FILE *out) {
+    static const char *const ops[] = {"const","copy","addr","load","store","offset",
+        "index","view","op","cast","guard","branch","jump","call","ret","alloc","free","mark","release"};
+    for (Function *f = p->first; f; f = f->next) {
+        fprintf(out, "fn %u %s slots=%u\n", f->id, f->decl->name ? f->decl->name : "<lambda>", f->slots);
+        for (unsigned i = 0; i < f->count; ++i) {
+            Ins x = f->code[i];
+            fprintf(out, "%5u %-8s %u %u %u %" PRIu64 " [%zu,%zu)\n",
+                    i, ops[x.op], x.dst, x.a, x.b, x.imm, x.span.start, x.span.end);
+        }
+    }
+}

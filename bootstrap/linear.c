@@ -1,0 +1,317 @@
+#include "linear.h"
+#include <limits.h>
+#include <string.h>
+
+/* Exact signed magnitude covers every source integer, including u64.
+ * If an intermediate cannot be represented we discard that derivation.
+ * No overflow, saturation or wraparound can establish a theorem. */
+typedef struct { uint64_t n; int sign; } Z;
+static const Z invalid = {0, 0}, zero = {0, 1}, one = {1, 1};
+static Z pos(uint64_t n) { return (Z){n, 1}; }
+static Z neg(Z a) { return (Z){a.n, a.n ? -a.sign : a.sign}; }
+static Z add(Z a, Z b) {
+    if (!a.sign || !b.sign) return invalid;
+    if (a.sign == b.sign) {
+        if (a.n > UINT64_MAX - b.n) return invalid;
+        return (Z){a.n + b.n, a.sign};
+    }
+    if (a.n == b.n) return zero;
+    return a.n > b.n ? (Z){a.n - b.n, a.sign} : (Z){b.n - a.n, b.sign};
+}
+static Z mul(Z a, Z b) {
+    if (!a.sign || !b.sign || (a.n && b.n > UINT64_MAX / a.n)) return invalid;
+    return a.n && b.n ? (Z){a.n * b.n, a.sign * b.sign} : zero;
+}
+static Z bound(const Type *t, bool upper) {
+    if (!t || !t->bits || t->bits > 64) return invalid;
+    if (!upper) return t->is_signed ? neg(pos(UINT64_C(1) << (t->bits - 1))) : zero;
+    return pos(UINT64_MAX >> (64 - t->bits + (t->is_signed ? 1 : 0)));
+}
+
+struct Term {
+    SymbolOp op;
+    Term *a, *b;
+    Type *type;
+    Z z;
+};
+struct Fact {
+    Term *test;
+    bool positive;
+    Fact *next;
+};
+
+Term *fresh(Context *c, Type *t) {
+    Term *x = arena_alloc(c, sizeof *x);
+    x->op = S_VAR;
+    x->type = t;
+    return x;
+}
+static Term *constant(Context *c, Z z) {
+    Term *x = fresh(c, NULL);
+    x->op = z.sign ? S_NUM : S_BIG;
+    x->z = z;
+    return x;
+}
+Term *number(Context *c, uint64_t n) { return constant(c, pos(n)); }
+Term *minimum(Context *c, Type *t) { return constant(c, bound(t, false)); }
+Term *literal(Context *c, Type *t, uint64_t bits) {
+    if (!t || !t->bits || t->bits > 64) return fresh(c, t);
+    uint64_t mask = UINT64_MAX >> (64 - t->bits);
+    bits &= mask;
+    if (t->is_signed && bits > (mask >> 1))
+        return constant(c, neg(pos((mask ^ bits) + 1)));
+    return number(c, bits);
+}
+Term *combine(Context *c, SymbolOp op, Term *a, Term *b) {
+    if (op == S_NOT && a->op == S_NUM) return number(c, !a->z.n);
+    if (a->op == S_NUM && b && b->op == S_NUM) {
+        Z l = a->z, r = b->z;
+        bool eq = l.n == r.n && l.sign == r.sign;
+        bool lt = l.sign == r.sign ? (l.sign > 0 ? l.n < r.n : l.n > r.n)
+                                   : l.sign < r.sign;
+        switch (op) {
+        case S_ADD: return constant(c, add(l, r));
+        case S_SUB: return constant(c, add(l, neg(r)));
+        case S_MUL: return constant(c, mul(l, r));
+        case S_DIV: case S_REM:
+            if (r.n) {
+                uint64_t n = op == S_DIV ? l.n / r.n : l.n % r.n;
+                int sign = op == S_DIV ? l.sign * r.sign : l.sign;
+                return constant(c, (Z){n, n ? sign : 1});
+            }
+            break;
+        case S_LT: return number(c, lt);
+        case S_LE: return number(c, lt || eq);
+        case S_EQ: return number(c, eq);
+        case S_AND: return number(c, l.n && r.n);
+        case S_OR: return number(c, l.n || r.n);
+        default: break;
+        }
+    }
+    Term *x = fresh(c, NULL);
+    x->op = op;
+    x->a = a;
+    x->b = b;
+    return x;
+}
+Term *fits(Context *c, Type *t, Term *x) {
+    if (x->op == S_BIG) return number(c, 0);
+    Term *lo = combine(c, S_LE, minimum(c, t), x);
+    Term *hi = combine(c, S_LE, x, constant(c, bound(t, true)));
+    return combine(c, S_AND, lo, hi);
+}
+
+Fact *assume(Context *c, Fact *facts, Term *test, bool positive) {
+    Fact *f = arena_alloc(c, sizeof *f);
+    *f = (Fact){test, positive, facts};
+    return f;
+}
+
+/* Each row means sum(coeff[i] * value[i]) + k <= 0. Combine rows
+ * with opposite coefficients to cancel a variable. Unlike a full linear
+ * solver this only tries equal magnitudes and bounded width/depth.
+ * Missing facts make the outcome unknown, never stronger. */
+enum { WIDTH = 10, ROWS = 80, COEFF_LIMIT = 16000, VISITS = 256 };
+typedef struct {
+    Z k;
+    Term *value[WIDTH];
+    int coeff[WIDTH], count;
+    bool strict;
+} Row;
+typedef struct {
+    Row rows[ROWS];
+    int n;
+    bool inconsistent;
+} System;
+
+static int index_of(const Row *r, const Term *x) {
+    for (int i = 0; i < r->count; i++) if (r->value[i] == x) return i;
+    return -1;
+}
+static bool term(Row *r, Term *x, int k) {
+    int i = index_of(r, x);
+    if (i < 0) {
+        if (r->count == WIDTH) return false;
+        i = r->count++;
+        r->value[i] = x;
+        r->coeff[i] = 0;
+    }
+    k += r->coeff[i];
+    if (k > COEFF_LIMIT || k < -COEFF_LIMIT) return false;
+    if (k) r->coeff[i] = k;
+    else {
+        int last = --r->count;
+        r->coeff[i] = r->coeff[last];
+        r->value[i] = r->value[last];
+    }
+    return true;
+}
+static bool expand(Row *r, Term *x, int k, int *budget) {
+    if (--*budget < 0) return false;
+    if (x->op == S_NUM) {
+        Z z = k < 0 ? neg(pos((uint64_t)-k)) : pos((uint64_t)k);
+        r->k = add(r->k, mul(x->z, z));
+        return r->k.sign != 0;
+    }
+    if (x->op == S_ADD || x->op == S_SUB)
+        return expand(r, x->a, k, budget) &&
+               expand(r, x->b, x->op == S_ADD ? k : -k, budget);
+    if (x->op == S_MUL && (x->a->op == S_NUM || x->b->op == S_NUM)) {
+        Term *f = x->a->op == S_NUM ? x->a : x->b;
+        if (!f->z.n) return true;
+        if (f->z.n <= (uint64_t)COEFF_LIMIT / (uint64_t)(k < 0 ? -k : k))
+            return expand(r, f == x->a ? x->b : x->a, k * (int)f->z.n * f->z.sign, budget);
+    }
+    return term(r, x, k);
+}
+static void insert(System *s, const Row *r) {
+    if (!r->k.sign) return;
+    if (!r->count) {
+        if (r->k.sign == 1 && (r->k.n || r->strict)) s->inconsistent = true;
+        return;
+    }
+    if (s->n == ROWS) return;
+    /* Keep only distinct constraints. */
+    for (int i = 0; i < s->n; i++) {
+        Row *p = &s->rows[i];
+        if (p->count != r->count || p->strict != r->strict ||
+            p->k.n != r->k.n || p->k.sign != r->k.sign) continue;
+        int j;
+        for (j = 0; j < p->count; j++) {
+            int at = index_of(r, p->value[j]);
+            if (at < 0 || r->coeff[at] != p->coeff[j]) break;
+        }
+        if (j == p->count) return;
+    }
+    s->rows[s->n++] = *r;
+}
+static void constrain(System *s, Term *a, Term *b, bool strict) {
+    Row r = {.k = zero};
+    int budget = VISITS;
+    if (!expand(&r, a, 1, &budget) || !expand(&r, b, -1, &budget)) return;
+    /* For integers k < 0 means k + 1 <= 0. Keep strictness separately
+     * when that translation would exceed the supported magnitude. */
+    if (strict) {
+        Z adjusted = add(r.k, one);
+        if (adjusted.sign) r.k = adjusted;
+        else r.strict = true;
+    }
+    insert(s, &r);
+}
+static void import_fact(System *s, Term *x, bool positive, int *budget) {
+    if (--*budget < 0 || s->inconsistent || s->n == ROWS) return;
+    if (x->op == S_NOT) import_fact(s, x->a, !positive, budget);
+    else if ((positive && x->op == S_AND) || (!positive && x->op == S_OR)) {
+        import_fact(s, x->a, positive, budget);
+        import_fact(s, x->b, positive, budget);
+    } else if (x->op == S_NUM) {
+        if ((x->z.n != 0) != positive) s->inconsistent = true;
+    } else if (x->op == S_LT || x->op == S_LE) {
+        if (positive) constrain(s, x->a, x->b, x->op == S_LT);
+        else constrain(s, x->b, x->a, x->op == S_LE);
+    } else if (positive && x->op == S_EQ) {
+        constrain(s, x->a, x->b, false);
+        constrain(s, x->b, x->a, false);
+    } else if (x->op == S_VAR) {
+        Row r = {.k = positive ? one : zero};
+        term(&r, x, positive ? -1 : 1);
+        insert(s, &r);
+    }
+}
+static void eliminate(System *s) {
+    int initial = s->n;
+    for (int i = 0; i < initial && s->n < ROWS; i++) {
+        Row *r = &s->rows[i];
+        for (int j = 0; j < r->count; j++) {
+            Term *v = r->value[j];
+            if (v->op != S_VAR || !v->type) continue;
+            Row lo = {.k = bound(v->type, false)}, hi = {.k = neg(bound(v->type, true))};
+            term(&lo, v, -1);
+            term(&hi, v, 1);
+            insert(s, &lo);
+            insert(s, &hi);
+        }
+    }
+    for (int i = 0; i < s->n && !s->inconsistent; i++) {
+        Row *a = &s->rows[i];
+        for (int j = 0; j < i; j++) {
+            Row *b = &s->rows[j];
+            int k;
+            for (k = 0; k < a->count; k++) {
+                int l = index_of(b, a->value[k]);
+                if (l >= 0 && a->coeff[k] == -b->coeff[l]) break;
+            }
+            if (k == a->count) continue;
+            Row sum = *a;
+            sum.k = add(sum.k, b->k);
+            sum.strict |= b->strict;
+            for (k = 0; k < b->count; k++)
+                if (!term(&sum, b->value[k], b->coeff[k])) break;
+            if (k == b->count) insert(s, &sum);
+        }
+    }
+}
+/* Show a <= b (or a < b) by contradicting its negation. */
+static bool contradict(Fact *facts, Term *a, Term *b, bool strict) {
+    System s;
+    s.n = 0;
+    s.inconsistent = false;
+    int budget = VISITS;
+    if (a) constrain(&s, b, a, !strict);
+    for (Fact *f = facts; f && budget > 0 && !s.inconsistent; f = f->next)
+        import_fact(&s, f->test, f->positive, &budget);
+    if (!s.inconsistent) eliminate(&s);
+    return s.inconsistent;
+}
+bool infeasible(Fact *facts) { return contradict(facts, NULL, NULL, false); }
+
+static Verdict invert(Verdict v) {
+    return v == PROVED ? REFUTED : v == REFUTED ? PROVED : UNKNOWN;
+}
+static bool same(Term *a, Term *b, int *budget) {
+    if (a == b) return true;
+    if (!a || !b || --*budget < 0 || a->op != b->op) return false;
+    if (a->op == S_VAR || a->op == S_BIG) return false;
+    if (a->op == S_NUM) return a->z.sign == b->z.sign && a->z.n == b->z.n;
+    return same(a->a, b->a, budget) && same(a->b, b->b, budget);
+}
+static Verdict query(Fact *facts, Term *x, int *budget) {
+    if (--*budget < 0) return UNKNOWN;
+    if (x->op == S_NUM) return x->z.n ? PROVED : REFUTED;
+    int matches = VISITS;
+    for (Fact *f = facts; f && matches > 0; f = f->next, matches--)
+        if (same(f->test, x, &matches)) return f->positive ? PROVED : REFUTED;
+    if (x->op == S_NOT) return invert(query(facts, x->a, budget));
+    if (x->op == S_AND || x->op == S_OR) {
+        bool and_op = x->op == S_AND;
+        Verdict l = query(facts, x->a, budget);
+        Verdict decisive = and_op ? REFUTED : PROVED;
+        if (l == decisive) return l;
+        Fact branch = {x->a, and_op, facts};
+        Verdict r = query(&branch, x->b, budget);
+        if (l == UNKNOWN && r != decisive) return UNKNOWN;
+        return r;
+    }
+    if (x->op == S_VAR) {
+        Term literal_zero = {.op = S_NUM, .z = zero};
+        if (contradict(facts, &literal_zero, x, true)) return PROVED;
+        if (contradict(facts, x, &literal_zero, false)) return REFUTED;
+    }
+    if (x->op == S_LE || x->op == S_LT || x->op == S_EQ) {
+        Term *a = x->a, *b = x->b;
+        if (x->op == S_EQ) {
+            int limit = VISITS;
+            if (same(a, b, &limit)) return PROVED;
+            if (contradict(facts, a, b, false) && contradict(facts, b, a, false)) return PROVED;
+            if (contradict(facts, a, b, true) || contradict(facts, b, a, true)) return REFUTED;
+        } else {
+            if (contradict(facts, a, b, x->op == S_LT)) return PROVED;
+            if (contradict(facts, b, a, x->op == S_LE)) return REFUTED;
+        }
+    }
+    return UNKNOWN;
+}
+Verdict decide(Fact *facts, Term *x) {
+    int budget = VISITS;
+    return query(facts, x, &budget);
+}

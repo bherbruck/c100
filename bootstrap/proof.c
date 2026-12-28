@@ -1,0 +1,515 @@
+#include "proof.h"
+#include "linear.h"
+#include <stdarg.h>
+#include <string.h>
+#include <time.h>
+
+/* A binding denotes one immutable version of a local. Branches share old
+ * terms. Losing track of a write drops the binding, never reuses its facts. */
+typedef struct Binding {
+    Node *decl;
+    Term *value;
+    struct Binding *next;
+} Binding;
+
+typedef struct Reason {
+    Span span;
+    bool positive;
+    struct Reason *next;
+} Reason;
+
+typedef struct {
+    Binding *vars;
+    Fact *facts;
+    Reason *path;
+    bool dead;
+} State;
+
+typedef struct Loop {
+    Node *node, *variant;
+    Term *before;
+    bool breaks, repeats;
+} Loop;
+
+typedef struct {
+    Context *ctx, store;
+    Node *fn;
+    Binding *entry;
+    FILE *out;
+    char *json;
+    size_t used, capacity;
+    unsigned count, unknown, refuted, depth;
+    bool strict, required, timeout, terminating;
+    clock_t start;
+    long limit;
+} Proof;
+
+static bool expired(Proof *p) {
+    if (p->timeout || p->limit < 0) return p->timeout;
+    clock_t now = clock();
+    if (p->limit == 0 || now == (clock_t)-1 || now < p->start ||
+        (double)(now - p->start) * 1000.0 / CLOCKS_PER_SEC >= (double)p->limit)
+        p->timeout = true;
+    return p->timeout;
+}
+
+/* All strings interpolated into the report are static or ASCII identifiers. */
+static void append(Proof *p, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    int len = vsnprintf(NULL, 0, format, args);
+    va_end(args);
+    if (len < 0 || (size_t)len >= (SIZE_MAX / 2) - p->used) {
+        p->ctx->failed = true;
+        return;
+    }
+    if (p->used + (size_t)len >= p->capacity) {
+        p->capacity = 2 * (p->used + (size_t)len + 1);
+        char *newbuf = arena_alloc(p->ctx, p->capacity);
+        if (p->used) memcpy(newbuf, p->json, p->used);
+        p->json = newbuf;
+    }
+    va_start(args, format);
+    vsnprintf(p->json + p->used, p->capacity - p->used, format, args);
+    va_end(args);
+    p->used += (size_t)len;
+}
+
+static void record(Proof *p, State s, Node *at, const char *kind, Verdict verdict,
+                   bool mandatory) {
+    bool blocked = (mandatory || p->strict) && verdict != PROVED;
+    const char *mode = blocked ? "blocked" : verdict == PROVED ? "static" : "guarded";
+    const char *result = verdict == PROVED ? "proved" : verdict == REFUTED ? "refuted" : "unknown";
+    if (blocked)
+        diagnose(p->ctx, at->span, verdict == REFUTED ? "E0701" : "E0700",
+                 "%s %s%s", kind, result, p->timeout ? " (timeout)" : "");
+    if (verdict == REFUTED) ++p->refuted;
+    if (verdict == UNKNOWN) ++p->unknown;
+    if (p->json) {
+        append(p, "%s{\"module\":\"%s\",\"function\":\"%s\",\"start\":%zu,\"end\":%zu,"
+               "\"kind\":\"%s\",\"status\":\"%s\",\"enforcement\":\"%s\",\"path\":[",
+               p->count ? "," : "", p->fn->module->name, p->fn->name ? p->fn->name : "<lambda>",
+               at->span.start, at->span.end, kind, result, mode);
+        unsigned depth = 0;
+        for (Reason *r = s.path; r && depth < 64; r = r->next, ++depth)
+            append(p, "%s[%zu,%zu,%s]", depth ? "," : "", r->span.start, r->span.end,
+                   r->positive ? "true" : "false");
+        append(p, "]}");
+    } else if (p->out)
+        fprintf(p->out, "%s:%zu-%zu: %s %s (%s)\n", at->span.source->path, at->span.start,
+                at->span.end, kind, result, mode);
+    ++p->count;
+}
+
+static Verdict obligation(Proof *p, State *s, Node *at, const char *kind, Term *predicate) {
+    Verdict v = UNKNOWN;
+    if (!expired(p) && predicate) {
+        v = decide(s->facts, predicate);
+        if (expired(p)) v = UNKNOWN;
+    }
+    record(p, *s, at, kind, v, p->required || p->terminating);
+    return v;
+}
+
+static void learn(Proof *p, State *s, Node *origin, Term *test, bool positive) {
+    s->facts = assume(&p->store, s->facts, test, positive);
+    if (origin) {
+        Reason *r = arena_alloc(&p->store, sizeof *r);
+        *r = (Reason){origin->span, positive, s->path};
+        s->path = r;
+    }
+}
+static void bind(Proof *p, State *s, Node *decl, Term *value) {
+    Binding *v = arena_alloc(&p->store, sizeof *v);
+    *v = (Binding){decl, value, s->vars};
+    s->vars = v;
+}
+static Term *lookup(Proof *p, State *s, Node *ref) {
+    Node *d = ref->binding;
+    if (d && (d->kind == N_CONST || d->kind == N_MEMBER))
+        return literal(&p->store, ref->type, d->value);
+    for (Binding *b = s->vars; b; b = b->next)
+        if (b->decl == d) return b->value;
+    Term *v = fresh(&p->store, ref->type);
+    bind(p, s, d, v);
+    return v;
+}
+/* Freshen only bindings that can change. The syntax walk also sees
+ * writes hidden in nested loops or a short-circuit RHS. Pointer writes
+ * and calls with external effects conservatively invalidate all locals. */
+static void forget_writes(Proof *p, State *s, Node *nodes) {
+    for (Node *n = nodes; n; n = n->next) {
+        if (n->kind == N_LAMBDA) continue;
+        if (n->kind == N_ASSIGN) {
+            if (n->left->kind == N_ID)
+                bind(p, s, n->left->binding, fresh(&p->store, n->left->type));
+            else s->vars = NULL;
+        }
+        if (n->kind == N_CALL) {
+            Node *fn = n->left->binding;
+            if (!fn || fn->kind != N_FUNC || (fn->effects & EFFECT_EXTERNAL)) s->vars = NULL;
+        }
+        forget_writes(p, s, n->left);
+        forget_writes(p, s, n->right);
+        forget_writes(p, s, n->args);
+        forget_writes(p, s, n->body);
+        forget_writes(p, s, n->other);
+    }
+}
+static Term *expression(Proof *p, State *s, Node *n);
+
+static Term *checked(Proof *p, State *s, Node *n, Term *value) {
+    Term *test = fits(&p->store, n->type, value);
+    obligation(p, s, n, n->kind == N_CAST ? "cast" : "overflow", test);
+    /* Normal continuation is guarded even when this was not proved. */
+    learn(p, s, NULL, test, true);
+    return value;
+}
+
+static Term *binary(Proof *p, State *s, Node *n) {
+    Context *c = &p->store;
+    const char *op = n->name;
+    Term *a = expression(p, s, n->left);
+    if (!strcmp(op, "&&") || !strcmp(op, "||")) {
+        bool and_op = *op == '&';
+        State right = *s;
+        if (!expired(p) && decide(s->facts, a) == (and_op ? REFUTED : PROVED))
+            return number(c, !and_op);
+        learn(p, &right, n->left, a, and_op);
+        Term *b = expression(p, &right, n->right);
+        /* The right side may have mutated a borrowed variable. */
+        if (right.vars != s->vars) forget_writes(p, s, n->right);
+        return combine(c, and_op ? S_AND : S_OR, a, b);
+    }
+    Term *b = expression(p, s, n->right);
+    if (!strcmp(op, "==")) return combine(c, S_EQ, a, b);
+    if (!strcmp(op, "!=")) return combine(c, S_NOT, combine(c, S_EQ, a, b), NULL);
+    if (!strcmp(op, "<=")) return combine(c, S_LE, a, b);
+    if (!strcmp(op, ">=")) return combine(c, S_LE, b, a);
+    if (*op == '<') return combine(c, S_LT, a, b);
+    if (*op == '>') return combine(c, S_LT, b, a);
+    if (*op == '/' || *op == '%') {
+        Term *z = number(c, 0);
+        Term *nonzero = combine(c, S_NOT, combine(c, S_EQ, b, z), NULL);
+        obligation(p, s, n, "nonzero divisor", nonzero);
+        learn(p, s, NULL, nonzero, true);
+        if (n->type->is_signed) {
+            Term *lowest = combine(c, S_EQ, a, minimum(c, n->type));
+            Term *minus_one = combine(c, S_EQ, b, literal(c, n->type, UINT64_MAX));
+            Term *safe = combine(c, S_NOT, combine(c, S_AND, lowest, minus_one), NULL);
+            obligation(p, s, n, "division overflow", safe);
+            learn(p, s, NULL, safe, true);
+        }
+        Term *q = combine(c, *op == '/' ? S_DIV : S_REM, a, b);
+        /* Truncated division by a positive integer cannot increase a
+         * nonnegative dividend. Keeping q <= a is crucial when a = hi-lo. */
+        if (!expired(p) && decide(s->facts, combine(c, S_LE, z, a)) == PROVED &&
+            decide(s->facts, combine(c, S_LT, z, b)) == PROVED) {
+            learn(p, s, NULL, combine(c, S_LE, z, q), true);
+            learn(p, s, NULL, combine(c, S_LE, q, a), true);
+            if (*op == '%') learn(p, s, NULL, combine(c, S_LT, q, b), true);
+        }
+        return q;
+    }
+    SymbolOp k = *op == '+' ? S_ADD : *op == '-' ? S_SUB : S_MUL;
+    return checked(p, s, n, combine(c, k, a, b));
+}
+
+static Term *length(Proof *p, Type *t, Term *base) {
+    if (t->kind == TY_ARRAY) return number(&p->store, t->length);
+    /* A slice term denotes its length. */
+    return base;
+}
+
+static Term *call(Proof *p, State *s, Node *n) {
+    Context *c = &p->store;
+    Node *callee = n->left;
+    if (callee->kind == N_ID && !callee->binding) {
+        Term *args[3] = {NULL};
+        unsigned count = 0;
+        for (Node *a = n->args; a; a = a->next) {
+            Term *v = expression(p, s, a);
+            if (count < 3) args[count++] = v;
+        }
+        if (!strcmp(callee->name, "alloc")) obligation(p, s, n, "allocation", NULL);
+        if (count == 3) {
+            Term *len = length(p, n->args->type, args[0]);
+            Term *test = combine(c, S_AND, combine(c, S_LE, args[1], args[2]),
+                                combine(c, S_LE, args[2], len));
+            obligation(p, s, n, "view bounds", test);
+            return combine(c, S_SUB, args[2], args[1]);
+        }
+        return fresh(c, n->type);
+    }
+    expression(p, s, callee);
+    Node *target = callee->binding;
+    bool direct = target && target->kind == N_FUNC;
+    Node *signature = direct ? target : callee->type->decl;
+    Node *param = signature->params;
+    State args = {0};
+    for (Node *a = n->args; a; a = a->next) {
+        Term *value = expression(p, s, a);
+        bind(p, &args, param, value);
+        param = param->next;
+    }
+    args.facts = s->facts;
+    args.path = s->path;
+    for (Node *q = signature->clauses; q; q = q->next) if (q->kind == N_REQUIRES) {
+        Term *test = expression(p, &args, q->left);
+        obligation(p, &args, n, "requires", test);
+        learn(p, &args, n, test, true);
+    }
+    if (!direct || (target->effects & EFFECT_EXTERNAL)) s->vars = NULL;
+    if (!direct) obligation(p, s, n, "indirect call", NULL);
+    Term *result = fresh(c, n->type);
+    /* Specialize a leaf return expression. No unfolding of recursion. */
+    Node *stmt = direct && target->body ? target->body->body : NULL;
+    if (stmt && stmt->kind == N_RETURN && stmt->left && !target->effects &&
+        !p->depth && target != p->fn) {
+        ++p->depth;
+        result = expression(p, &args, stmt->left);
+        --p->depth;
+    } else if (p->terminating)
+        obligation(p, s, n, "call termination", NULL);
+    bind(p, &args, NULL, result);
+    for (Node *q = signature->clauses; q; q = q->next) if (q->kind == N_ENSURES) {
+        /* A normal return has passed its guarded postcondition. */
+        Term *test = expression(p, &args, q->left);
+        learn(p, &args, n, test, true);
+    }
+    s->facts = args.facts;
+    return result;
+}
+
+static Term *expression(Proof *p, State *s, Node *n) {
+    Context *c = &p->store;
+    if (!n) return fresh(c, NULL);
+    switch (n->kind) {
+    case N_INT: case N_BOOL: return literal(c, n->type, n->value);
+    case N_ID: return lookup(p, s, n);
+    case N_BINARY: return binary(p, s, n);
+    case N_CALL: return call(p, s, n);
+    case N_CAST: return checked(p, s, n, expression(p, s, n->left));
+    case N_UNARY: {
+        Term *a = expression(p, s, n->left);
+        if (*n->name == '!') return combine(c, S_NOT, a, NULL);
+        if (*n->name == '-') return checked(p, s, n, combine(c, S_SUB, number(c, 0), a));
+        break;
+    }
+    case N_DOT:
+        if (n->binding && (n->binding->kind == N_CONST || n->binding->kind == N_MEMBER))
+            return lookup(p, s, n);
+        if (!n->binding && !strcmp(n->name, "len"))
+            return length(p, n->left->type, expression(p, s, n->left));
+        expression(p, s, n->left);
+        break;
+    case N_INDEX: {
+        Term *a = expression(p, s, n->left);
+        Term *index = expression(p, s, n->right);
+        obligation(p, s, n, "index bounds", combine(c, S_LT, index, length(p, n->left->type, a)));
+        break;
+    }
+    case N_RECORD: case N_ARRAY:
+        for (Node *a = n->args; a; a = a->next)
+            expression(p, s, a->kind == N_INIT ? a->left : a);
+        break;
+    default: break;
+    }
+    return fresh(c, n->type);
+}
+
+static void assertion(Proof *p, State *s, Node *n, const char *kind) {
+    Term *test = expression(p, s, n->left);
+    obligation(p, s, n, kind, test);
+    learn(p, s, n, test, true);
+}
+
+static void block(Proof *p, State *s, Node *block_node, Loop *loop);
+
+static void backedge(Proof *p, State s, Loop *loop) {
+    loop->repeats = true;
+    for (Node *q = loop->node->clauses; q; q = q->next)
+        if (q->kind == N_INVARIANT) assertion(p, &s, q, "invariant preservation");
+    if (!loop->variant) return;
+    p->required = true;
+    Term *after = expression(p, &s, loop->variant->left);
+    obligation(p, &s, loop->variant, "decreases", combine(&p->store, S_LT, after, loop->before));
+    p->required = false;
+}
+
+static void iteration(Proof *p, State *s, Node *n) {
+    Loop loop = {.node = n};
+    State initial = *s, header = *s;
+    forget_writes(p, &header, n->left);
+    forget_writes(p, &header, n->body);
+    for (Node *q = n->clauses; q; q = q->next) {
+        if (q->kind == N_INVARIANT) {
+            assertion(p, &initial, q, "invariant entry");
+            /* A runtime guard precedes the test on every visit. */
+            Term *pred = expression(p, &header, q->left);
+            learn(p, &header, q, pred, true);
+        } else if (q->kind == N_DECREASES) loop.variant = q;
+    }
+    if (loop.variant) {
+        p->required = true;
+        loop.before = expression(p, &header, loop.variant->left);
+        p->required = false;
+    }
+    Term *test = expression(p, &header, n->left);
+    State body = header;
+    learn(p, &body, n->left, test, true);
+    if (expired(p) || decide(header.facts, test) != REFUTED) {
+        block(p, &body, n->body, &loop);
+        if (!body.dead) backedge(p, body, &loop);
+    }
+    if (p->terminating && !loop.variant && loop.repeats)
+        obligation(p, s, n, "loop termination", NULL);
+    *s = loop.breaks ? (State){0} : header;
+    if (!loop.breaks) learn(p, s, n->left, test, false);
+}
+
+static void branch(Proof *p, State *s, Node *n, Loop *loop) {
+    Term *test = expression(p, s, n->left);
+    State yes = *s, no = *s;
+    learn(p, &yes, n->left, test, true);
+    learn(p, &no, n->left, test, false);
+    Verdict v = expired(p) ? UNKNOWN : decide(s->facts, test);
+    if (v == REFUTED) yes.dead = true;
+    else block(p, &yes, n->body, loop);
+    if (v == PROVED) no.dead = true;
+    else if (n->other) block(p, &no, n->other, loop);
+    if (yes.dead) *s = no;
+    else if (no.dead) *s = yes;
+    else if (yes.vars != no.vars) {
+        forget_writes(p, s, n->body);
+        forget_writes(p, s, n->other);
+    }
+}
+
+static void block(Proof *p, State *s, Node *block_node, Loop *loop) {
+    for (Node *n = block_node->body; n && !s->dead; n = n->next) {
+        switch (n->kind) {
+        case N_LOCAL: {
+            Term *v = expression(p, s, n->left);
+            bind(p, s, n, v);
+            break;
+        }
+        case N_ASSIGN: {
+            expression(p, s, n->left);
+            Term *v = expression(p, s, n->right);
+            if (n->left->kind == N_ID) bind(p, s, n->left->binding, v);
+            else s->vars = NULL;
+            break;
+        }
+        case N_EXPR: expression(p, s, n->left); break;
+        case N_BLOCK: block(p, s, n, loop); break;
+        case N_ARENA: block(p, s, n->body, loop); break;
+        case N_IF: branch(p, s, n, loop); break;
+        case N_WHILE: iteration(p, s, n); break;
+        case N_BREAK: loop->breaks = true; s->dead = true; break;
+        case N_CONTINUE: backedge(p, *s, loop); s->dead = true; break;
+        case N_CHECK: assertion(p, s, n, "check"); break;
+        case N_PROVE:
+            p->required = true;
+            assertion(p, s, n, "prove");
+            p->required = false;
+            break;
+        case N_RETURN: {
+            Term *v = expression(p, s, n->left);
+            s->vars = p->entry;
+            bind(p, s, NULL, v);
+            for (Node *q = p->fn->clauses; q; q = q->next)
+                if (q->kind == N_ENSURES) assertion(p, s, q, "ensures");
+            s->dead = true;
+            break;
+        }
+        default: break;
+        }
+    }
+}
+
+/* Traverse lambdas separately, including those nested in dead branches.
+ * Ordinary builds need symbolic execution only for mandatory directives. */
+static void function(Proof *p, Node *fn, Node *old);
+static bool scan(Proof *p, Node *nodes, bool *leaf) {
+    bool mandatory = false;
+    for (Node *n = nodes; n; n = n->next) {
+        if (n->kind == N_LAMBDA) { *leaf = false; function(p, n, NULL); continue; }
+        if (n->kind == N_CALL) *leaf = false;
+        if (n->kind == N_PROVE || n->kind == N_DECREASES) mandatory = true;
+        mandatory |= scan(p, n->left, leaf);
+        mandatory |= scan(p, n->right, leaf);
+        mandatory |= scan(p, n->args, leaf);
+        mandatory |= scan(p, n->body, leaf);
+        mandatory |= scan(p, n->other, leaf);
+        mandatory |= scan(p, n->clauses, leaf);
+    }
+    return mandatory;
+}
+static void function(Proof *p, Node *fn, Node *old) {
+    bool leaf = true;
+    bool mandatory = scan(p, fn->body, &leaf);
+    p->terminating = (fn->flags & F_TERMINATES) != 0;
+    if (!mandatory && !p->terminating && !p->strict && !p->out) return;
+    /* A call-free declaration has no dependency on other function bodies.
+     * The driver has already compared imports, contracts, constants, effects,
+     * type layouts and signatures for the entire generation. Reconfirm the
+     * declaration bytes; fresh reports and failed candidates never reuse. */
+    if (leaf && old && !p->strict && !p->out && p->limit < 0) {
+        Span a = fn->span, b = old->span;
+        if (a.end - a.start == b.end - b.start &&
+            !memcmp(a.source->data + a.start, b.source->data + b.start, a.end - a.start)) {
+            ++p->ctx->proof_reused;
+            return;
+        }
+    }
+    p->fn = fn;
+    unsigned failed = p->unknown + p->refuted;
+    State s = {0};
+    for (Node *a = fn->params; a; a = a->next)
+        bind(p, &s, a, fresh(&p->store, a->type));
+    p->entry = s.vars;
+    for (Node *q = fn->clauses; q; q = q->next) if (q->kind == N_REQUIRES) {
+        Term *test = expression(p, &s, q->left);
+        bool impossible = !expired(p) && decide(s.facts, test) == REFUTED;
+        learn(p, &s, q, test, true);
+        if (impossible || (!expired(p) && infeasible(s.facts))) {
+            record(p, s, q, "infeasible precondition", REFUTED, false);
+            break;
+        }
+    }
+    block(p, &s, fn->body, NULL);
+    if (!s.dead) {
+        s.vars = p->entry;
+        for (Node *q = fn->clauses; q; q = q->next)
+            if (q->kind == N_ENSURES) assertion(p, &s, q, "ensures");
+    }
+    if (p->terminating) {
+        bool ok = !expired(p) && failed == p->unknown + p->refuted;
+        record(p, s, fn, "termination", ok ? PROVED : UNKNOWN, true);
+    }
+    context_free(&p->store);
+}
+void verify(Context *ctx, Context *previous, bool strict, long timeout_ms, FILE *report, bool json) {
+    Proof p = {.ctx = ctx, .out = report, .strict = strict, .start = clock(), .limit = timeout_ms};
+    if (json && report) append(&p, ",\"obligations\":[");
+    Module *prev = previous ? previous->modules : NULL;
+    for (Module *m = ctx->modules; m; m = m->next) {
+        Node *old = prev ? prev->decls : NULL;
+        for (Node *d = m->decls; d; d = d->next) {
+            if (d->kind == N_FUNC && d->body) function(&p, d, old);
+            if (old) old = old->next;
+        }
+        if (prev) prev = prev->next;
+    }
+    if (p.json) {
+        append(&p, "],\"strict\":%s,\"timeout\":%s,\"proved\":%u,\"unknown\":%u,\"refuted\":%u",
+               strict ? "true" : "false", p.timeout ? "true" : "false",
+               p.count - p.unknown - p.refuted, p.unknown, p.refuted);
+        ctx->json_fields = p.json;
+    } else if (report) {
+        fprintf(report, "%u proved, %u unknown, %u refuted%s\n",
+                p.count - p.unknown - p.refuted, p.unknown, p.refuted,
+                p.timeout ? " (timeout)" : "");
+    }
+}

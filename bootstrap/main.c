@@ -1,0 +1,180 @@
+#define _POSIX_C_SOURCE 200809L
+#include "driver.h"
+#include "proof.h"
+#include <errno.h>
+#include <inttypes.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#define EQS(a,b) (!strcmp((a),(b)))
+
+static void imports(Context *c, Module *m, const char *root, unsigned depth) {
+    if (depth > 128) {
+        diagnose(c, (Span){m->source,0,0}, "E0303", "Import depth exceeded");
+        return;
+    }
+    for (Node *n = m->imports; n && !c->errors && !c->failed; n = n->next) {
+        Module **tail = &c->modules;
+        while (*tail && !EQS((*tail)->name, n->name)) tail = &(*tail)->next;
+        if (*tail) {
+            if (!(*tail)->symbols) diagnose(c, n->span, "E0303", "Import cycle through %s", n->name);
+        } else {
+            char *rel = arena_str(c, n->name);
+            for (char *p=rel; *p; p++) if (*p == '.') *p = '/';
+            char *path = arena_alloc(c, strlen(root)+strlen(rel)+8);
+            sprintf(path, "%s/%s.c100", root, rel);
+            if (access(path, R_OK)) {
+                diagnose(c, n->span, "E0301", "Cannot find module %s", n->name);
+                return;
+            }
+            *tail = parse_module(c, load_source(c, path));
+            if (!*tail) return;
+            if (!EQS((*tail)->name, n->name)) {
+                diagnose(c, n->span, "E0303", "Expected module %s, found %s", n->name, (*tail)->name);
+                return;
+            }
+            imports(c, *tail, root, depth+1);
+        }
+        n->imported = *tail;
+    }
+    m->symbols = m; /* finished DFS, replaced by symbol table in sema */
+}
+
+Program *compile(Context *c, Options *o, FILE *report) {
+    c->host = o->host != NULL;
+    Module *root = parse_module(c, load_source(c, o->file));
+    if (!root) return NULL;
+    c->modules = root;
+    char *dir = arena_str(c, o->file), *slash = strrchr(dir, '/');
+    if (slash) slash[1] = 0; else dir = ".";
+    imports(c, root, o->root ? o->root : dir, 0);
+    if (c->failed || c->errors || !check_program(c, root, o->executable)) return NULL;
+    bool reuse = o->previous && compatible(o->previous, c);
+    verify(c, reuse ? o->previous : NULL, o->strict, o->timeout, report, o->json);
+    if (c->errors || c->failed) return NULL;
+    return lower(c, reuse ? o->cache : NULL);
+}
+
+Node *find_function(Context *c, const char *name) {
+    for (Node *n = c->modules->decls; n; n = n->next)
+        if (n->kind == N_FUNC && EQS(n->name,name)) return n;
+    return NULL;
+}
+
+bool scalar(Type *t, const char *s, uint64_t *result) {
+    if (t->kind == TY_BOOL) {
+        *result = EQS(s,"true");
+        return *result || EQS(s,"false");
+    }
+    if (t->kind != TY_INT || !*s) return false;
+    bool neg = *s == '-';
+    if (neg && !t->is_signed) return false;
+    if (neg) ++s;
+    if (*s < '0' || *s > '9') return false;
+    char *end;
+    errno = 0;
+    uint64_t x = strtoull(s, &end, 10);
+    uint64_t mask = UINT64_MAX >> (64-t->bits);
+    if (*end || errno || x > (t->is_signed ? mask/2+neg : mask)) return false;
+    *result = (neg ? -x : x) & mask;
+    return true;
+}
+
+int invoke(Context *c, Node *fn, int argc, char **argv, bool run) {
+    if (!fn) { fputs("c100: unknown function\n", stderr); return 2; }
+    uint64_t *args = arena_alloc(c, sizeof(*args)*(size_t)argc);
+    int i = 0;
+    for (Node *p = fn->params; p; p = p->next) {
+        if (i >= argc || !scalar(p->type, argv[i], &args[i])) {
+            fprintf(stderr, "c100: expected argument %s of type %s\n", p->name, p->type->name);
+            return 2;
+        }
+        ++i;
+    }
+    Type *t = fn->type->elem;
+    if (argc != i || (t->kind != TY_INT && t->kind != TY_BOOL && t->kind != TY_VOID)) {
+        fputs("c100: expected matching scalar interface\n", stderr); return 2;
+    }
+    Outcome result = evaluate(c, fn, args, UINT64_MAX);
+    if (result.trap < 0) return 2;
+    if (result.trap) {
+        fprintf(stderr, "T%04d at [%zu,%zu)\n", result.trap, result.span.start, result.span.end);
+        return 101;
+    }
+    uint64_t x = result.value;
+    if (run) return x & 255;
+    if (t->kind == TY_BOOL) puts(x ? "true" : "false");
+    else if (t->kind == TY_VOID) puts("void");
+    else if (t->is_signed && x >> (t->bits-1)) printf("-%" PRIu64 "\n", -x & (UINT64_MAX >> (64-t->bits)));
+    else printf("%" PRIu64 "\n", x);
+    return 0;
+}
+
+static int usage(void) {
+    fputs("usage: c100 check FILE [--json] [--root DIR]\n"
+          "       c100 build FILE -o PATH [--opt 0|2] [--host FILE.c | --shared]\n"
+          "       c100 prove FILE [--strict] [--timeout MS] [--json]\n"
+          "       c100 run|ir|llvm|tokens|index|live FILE\n"
+          "       c100 eval|fuzz FILE FUNCTION ... | replay FILE WITNESS\n"
+          "       c100 test|fmt|doc|status|lsp|mcp ...\n", stderr);
+    return 2;
+}
+
+static int driver(Context *c, int argc, char **argv) {
+    if (argc < 2) return usage();
+    const char *cmd = argv[1];
+    if (EQS(cmd,"lsp") || EQS(cmd,"mcp") || EQS(cmd,"fmt") || EQS(cmd,"doc") ||
+        EQS(cmd,"status") || EQS(cmd,"test")) return adapter(cmd, argc-2, argv+2);
+    if (argc < 3) return usage();
+    bool build = EQS(cmd,"build"), proof = EQS(cmd,"prove"), run = EQS(cmd,"run");
+    bool eval = EQS(cmd,"eval"), fuzz = EQS(cmd,"fuzz") || EQS(cmd,"replay");
+    if (!build && !proof && !run && !eval && !fuzz && !EQS(cmd,"check") &&
+        !EQS(cmd,"index") && !EQS(cmd,"live") && !EQS(cmd,"ir") && !EQS(cmd,"llvm") && !EQS(cmd,"tokens")) return usage();
+    Options o = {.file=argv[2], .opt="0", .timeout=-1};
+    if (EQS(cmd,"index")) o.json = true;
+    if (eval && argc < 4) return usage();
+    for (int i=3; !eval && !fuzz && i<argc; i++) {
+        char *arg = argv[i];
+        if ((proof || EQS(cmd,"check")) && EQS(arg,"--json")) o.json = true;
+        else if (EQS(arg,"--root") && i+1<argc && !o.root) o.root = argv[++i];
+        else if (proof && EQS(arg,"--strict")) o.strict = true;
+        else if (proof && EQS(arg,"--timeout") && i+1<argc) {
+            char *end;
+            errno = 0;
+            o.timeout = strtol(argv[++i],&end,10);
+            if (errno || *end || !*argv[i] || o.timeout<0) return usage();
+        } else if (build && EQS(arg,"-o") && i+1<argc && !o.output) o.output = argv[++i];
+        else if (build && EQS(arg,"--opt") && i+1<argc) o.opt = argv[++i];
+        else if (build && EQS(arg,"--host") && i+1<argc) o.host = argv[++i];
+        else if (build && EQS(arg,"--shared")) o.shared = true;
+        else if (EQS(cmd,"live") && EQS(arg,"--native")) o.shared = true;
+        else return usage();
+    }
+    if (build && (!o.output || !*o.output || (o.shared && o.host) ||
+                  (!EQS(o.opt,"0") && !EQS(o.opt,"2")))) return usage();
+    o.executable = run || (build && !o.shared);
+    if (EQS(cmd,"live")) return live(&o);
+    if (EQS(cmd,"tokens")) dump_tokens(c, load_source(c,o.file), stdout);
+    else {
+        Program *p = compile(c, &o, proof ? stdout : NULL);
+        if (p) {
+            if (EQS(cmd,"index")) { index_module(c); return 0; }
+            if (build) return native(c, p, &o);
+            if (run || eval) return invoke(c,find_function(c,run?"main":argv[3]),
+                                            run?0:argc-4,run?NULL:argv+4,run);
+            if (fuzz) return fuzz_command(c,argc-1,argv+1);
+            if (EQS(cmd,"ir")) dump_ir(p,stdout);
+            if (EQS(cmd,"llvm")) emit_llvm(p,stdout,false,false);
+        }
+    }
+    print_diagnostics(c,o.json);
+    return c->failed || ferror(stdout) ? 2 : c->errors ? 1 : 0;
+}
+
+int main(int argc, char **argv) {
+    Context c = {0};
+    int status = driver(&c,argc,argv);
+    context_free(&c);
+    return status;
+}

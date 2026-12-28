@@ -1,0 +1,238 @@
+#include "ir.h"
+#include <inttypes.h>
+#include <string.h>
+
+/* Value names are local to one function. All accesses use explicit offsets
+   without inbounds, aliasing or signed overflow assumptions. */
+typedef struct { FILE *out; unsigned id; } Emitter;
+#define line(...) fprintf(e->out, __VA_ARGS__)
+
+static unsigned ptr(Emitter *e, unsigned offset) {
+    unsigned id = ++e->id;
+    line("  %%v%u = getelementptr i64, ptr %%frame, i64 %u\n", id, offset);
+    return id;
+}
+static unsigned load(Emitter *e, unsigned slot) {
+    unsigned p = ptr(e, slot), id = ++e->id;
+    line("  %%v%u = load i64, ptr %%v%u\n", id, p);
+    return id;
+}
+static void store(Emitter *e, unsigned d, unsigned id) {
+    unsigned p = ptr(e, d);
+    line("  store i64 %%v%u, ptr %%v%u\n", id, p);
+}
+static void fail_if(Emitter *e, unsigned bad, unsigned code, Span sp) {
+    line("  br i1 %%v%u, label %%fail%u, label %%ok%u\nfail%u:\n", bad, bad, bad, bad);
+    line("  call void @rt_fail(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n  unreachable\nok%u:\n",
+         code, sp.start, sp.end, bad);
+}
+static unsigned compare(Emitter *e, const char *op, unsigned bits, unsigned a, unsigned b) {
+    unsigned z = ++e->id;
+    line("  %%v%u = icmp %s i%u %%v%u, %%v%u\n", z, op, bits, a, b);
+    return z;
+}
+static unsigned narrow(Emitter *e, unsigned slot, unsigned bits) {
+    unsigned a = load(e, slot);
+    if (bits == 64) return a;
+    unsigned z = ++e->id;
+    line("  %%v%u = trunc i64 %%v%u to i%u\n", z, a, bits);
+    return z;
+}
+
+static void number(Emitter *e, Ins x) {
+    unsigned op = x.imm >> 16, bits = x.imm & 255;
+    char sign = (x.imm & SIGNED) ? 's' : 'u';
+    unsigned a = narrow(e, x.a, bits), b = narrow(e, x.b, bits);
+    unsigned z = ++e->id;
+    if (op <= MUL) {
+        const char *verb[] = {"add", "sub", "mul"};
+        unsigned pair = ++e->id, bad = ++e->id;
+        line("  %%v%u = call {i%u,i1} @llvm.%c%s.with.overflow.i%u(i%u %%v%u, i%u %%v%u)\n",
+             pair, bits, sign, verb[op], bits, bits, a, bits, b);
+        line("  %%v%u = extractvalue {i%u,i1} %%v%u, 1\n", bad, bits, pair);
+        fail_if(e, bad, OVERFLOW, x.span);
+        line("  %%v%u = extractvalue {i%u,i1} %%v%u, 0\n", z, bits, pair);
+    } else if (op == DIV || op == REM) {
+        unsigned zero = ++e->id;
+        line("  %%v%u = icmp eq i%u %%v%u, 0\n", zero, bits, b);
+        fail_if(e, zero, ZERO, x.span);
+        if (sign == 's') {
+            unsigned min = ++e->id, neg = ++e->id, bad = ++e->id;
+            line("  %%v%u = icmp eq i%u %%v%u, %" PRIu64 "\n", min, bits, a, UINT64_C(1)<<(bits-1));
+            line("  %%v%u = icmp eq i%u %%v%u, -1\n", neg, bits, b);
+            line("  %%v%u = and i1 %%v%u, %%v%u\n", bad, min, neg);
+            fail_if(e, bad, OVERFLOW, x.span);
+        }
+        line("  %%v%u = %c%s i%u %%v%u, %%v%u\n", z, sign, op==DIV?"div":"rem", bits, a, b);
+    } else {
+        static const char *const s[] = {"eq","ne","slt","sle","sgt","sge"};
+        static const char *const u[] = {"eq","ne","ult","ule","ugt","uge"};
+        if (op == NOT) line("  %%v%u = xor i1 %%v%u, true\n", z, a);
+        else z = compare(e, (sign=='s' ? s : u)[op-EQ], bits, a, b);
+        bits = 1;
+    }
+    if (bits != 64) {
+        unsigned wide = ++e->id;
+        line("  %%v%u = zext i%u %%v%u to i64\n", wide, bits, z);
+        z = wide;
+    }
+    store(e, x.dst, z);
+}
+
+static void instruction(Emitter *e, Ins x, unsigned pc) {
+    unsigned a, b, d, z = ++e->id;
+    size_t s = x.span.start, end = x.span.end;
+    switch (x.op) {
+    case K_CONST:
+        d = ptr(e, x.dst);
+        line("  store i64 %" PRIu64 ", ptr %%v%u\n", x.imm, d);
+        break;
+    case K_ADDR:
+        a = ptr(e, x.a);
+        line("  %%v%u = ptrtoint ptr %%v%u to i64\n", z, a);
+        store(e, x.dst, z);
+        break;
+    case K_OFFSET:
+        a = load(e, x.a);
+        line("  %%v%u = add i64 %%v%u, %" PRIu64 "\n", z, a, x.imm*8);
+        store(e, x.dst, z);
+        break;
+    case K_COPY: case K_LOAD: case K_STORE:
+        if (x.op == K_LOAD) {
+            b = load(e, x.a);
+            a = ++e->id;
+            line("  %%v%u = inttoptr i64 %%v%u to ptr\n", a, b);
+        } else a = ptr(e, x.a);
+        if (x.op == K_STORE) {
+            b = load(e, x.dst);
+            d = ++e->id;
+            line("  %%v%u = inttoptr i64 %%v%u to ptr\n", d, b);
+        } else d = ptr(e, x.dst);
+        line("  call void @llvm.memmove.p0.p0.i64(ptr %%v%u, ptr %%v%u, i64 %" PRIu64 ", i1 false)\n", d, a, x.imm*8);
+        break;
+    case K_INDEX: case K_VIEW: {
+        unsigned base = load(e, x.a), len = load(e, x.a+1), lo = load(e, x.b);
+        if (x.op == K_VIEW) {
+            unsigned hi = load(e, x.b+1);
+            fail_if(e, compare(e, "ugt", 64, lo, hi), BOUNDS, x.span);
+            fail_if(e, compare(e, "ugt", 64, hi, len), BOUNDS, x.span);
+            unsigned size = ++e->id;
+            line("  %%v%u = sub i64 %%v%u, %%v%u\n", size, hi, lo);
+            store(e, x.dst+1, size);
+        } else fail_if(e, compare(e, "uge", 64, lo, len), BOUNDS, x.span);
+        unsigned off = ++e->id;
+        line("  %%v%u = mul i64 %%v%u, %" PRIu64 "\n", off, lo, x.imm*8);
+        line("  %%v%u = add i64 %%v%u, %%v%u\n", z, base, off);
+        store(e, x.dst, z);
+        break;
+    }
+    case K_OP: number(e, x); break;
+    case K_CAST:
+        a = load(e, x.a);
+        line("  %%v%u = call i64 @rt_cast(ptr %%m, i32 %u, i32 %" PRIu64 ", i64 %%v%u, i64 %zu, i64 %zu)\n",
+             z, x.b, x.imm, a, s, end);
+        store(e, x.dst, z);
+        break;
+    case K_GUARD: case K_BRANCH:
+        a = load(e, x.a);
+        line("  %%v%u = icmp eq i64 %%v%u, %u\n", z, a, x.b);
+        if (x.op == K_GUARD) fail_if(e, z, x.imm, x.span);
+        else {
+            line("  br i1 %%v%u, label %%i%" PRIu64 ", label %%i%u\n", z, x.imm, pc+1);
+            return;
+        }
+        break;
+    case K_JUMP:
+        line("  br label %%i%" PRIu64 "\n", x.imm);
+        return;
+    case K_CALL:
+        a = load(e, x.a);
+        b = ptr(e, x.b);
+        d = ptr(e, x.dst);
+        line("  %%v%u = getelementptr ptr, ptr @slots, i64 %%v%u\n", z, a);
+        a = ++e->id;
+        line("  %%v%u = load ptr, ptr %%v%u\n", a, z);
+        line("  call void %%v%u(ptr %%m, ptr %%v%u, ptr %%v%u)\n", a, d, b);
+        break;
+    case K_RET:
+        if (!x.imm) { line("  unreachable\n"); return; }
+        a = ptr(e, x.a);
+        line("  call void @llvm.memmove.p0.p0.i64(ptr %%out, ptr %%v%u, i64 %" PRIu64 ", i1 false)\n", a, x.imm*8);
+        line("  call void @rt_leave(ptr %%m)\n  ret void\n");
+        return;
+    case K_ALLOC:
+        a = ptr(e, x.a);
+        line("  %%v%u = call i64 @rt_alloc(ptr %%m, ptr %%v%u, i32 %" PRIu64 ", i32 %u, i64 %zu, i64 %zu)\n",
+             z, a, x.imm, x.b, s, end);
+        store(e, x.dst, z);
+        break;
+    case K_FREE:
+        a = load(e, x.a);
+        line("  call void @rt_free(ptr %%m, i64 %%v%u, i64 %zu, i64 %zu)\n", a, s, end);
+        break;
+    case K_MARK:
+        line("  %%v%u = call i64 @rt_mark(ptr %%m)\n", z);
+        store(e, x.dst, z);
+        break;
+    case K_RELEASE:
+        a = load(e, x.a);
+        line("  call void @rt_release(ptr %%m, i64 %%v%u)\n", a);
+        break;
+    }
+    line("  br label %%i%u\n", pc+1);
+}
+
+static void bridge(Emitter *e, Function *f) {
+    unsigned count = f->input-1;
+    for (unsigned i = 1; i <= count; i++) {
+        line("  %%p%u = getelementptr i64, ptr %%args, i64 %u\n", i, i);
+        line("  %%a%u = load i32, ptr %%p%u\n", i, i);
+    }
+    line("  %%value = call i32 @%s(", f->decl->name);
+    for (unsigned i = 1; i <= count; i++) line("%si32 %%a%u", i==1?"":", ", i);
+    line(")\n  %%wide = zext i32 %%value to i64\n  store i64 %%wide, ptr %%out\n  ret void\n}\n");
+    line("declare i32 @%s(", f->decl->name);
+    for (unsigned i = 1; i <= count; i++) line("%si32", i==1?"":", ");
+    line(")\n");
+}
+
+void emit_llvm(Program *p, FILE *out, bool host, bool shared) {
+    Emitter state = {out,0}, *e = &state;
+    line("target triple = \"x86_64-pc-linux-gnu\"\n"
+         "declare void @llvm.memmove.p0.p0.i64(ptr,ptr,i64,i1)\n"
+         "declare ptr @rt_enter(ptr,i32,i64,i64)\ndeclare void @rt_leave(ptr)\n"
+         "declare void @rt_fail(ptr,i32,i64,i64) noreturn\n"
+         "declare i64 @rt_cast(ptr,i32,i32,i64,i64,i64)\n"
+         "declare i64 @rt_alloc(ptr,ptr,i32,i32,i64,i64)\n"
+         "declare void @rt_free(ptr,i64,i64,i64)\n"
+         "declare i64 @rt_mark(ptr)\ndeclare void @rt_release(ptr,i64)\n");
+    const char *ops[] = {"sadd","ssub","smul","uadd","usub","umul"};
+    for (unsigned i = 0; i < 6; ++i)
+        for (unsigned w = 8; w <= 64; w *= 2)
+            line("declare {i%u,i1} @llvm.%s.with.overflow.i%u(i%u,i%u)\n", w, ops[i], w, w, w);
+    line("@slots = private constant [%u x ptr] [ptr null", p->count+1);
+    for (Function *f = p->first; f; f = f->next) line(", ptr @f%u", f->id);
+    line("]\n");
+    for (Function *f = p->first; f; f = f->next) {
+        e->id = 0;
+        line("define %svoid @f%u(ptr %%m, ptr %%out, ptr %%args) {\n", shared?"":"internal ", f->id);
+        if (host && f->decl->name && !strncmp(f->decl->name, "io_", 3)) {
+            bridge(e, f);
+            continue;
+        }
+        line("  %%frame = call ptr @rt_enter(ptr %%m, i32 %u, i64 %zu, i64 %zu)\n",
+             f->slots, f->decl->span.start, f->decl->span.end);
+        line("  call void @llvm.memmove.p0.p0.i64(ptr %%frame, ptr %%args, i64 %u, i1 false)\n", f->input*8);
+        line("  br label %%i0\n");
+        for (unsigned i = 0; i < f->count; ++i) {
+            line("i%u:\n", i);
+            instruction(e, f->code[i], i);
+        }
+        line("}\n");
+    }
+    if (p->entry) {
+        line("define void @c100_entry(ptr %%m, ptr %%out, ptr %%unused) {\n"
+             "  %%env = alloca i64\n  store i64 0, ptr %%env\n"
+             "  call void @f%u(ptr %%m, ptr %%out, ptr %%env)\n  ret void\n}\n", p->entry->id);
+    }
+}

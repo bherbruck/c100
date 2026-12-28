@@ -1,0 +1,34 @@
+#ifndef C100_RUNTIME_H
+#define C100_RUNTIME_H
+#include <stdint.h>
+#include <stddef.h>
+#include <setjmp.h>
+
+enum { ADD, SUB, MUL, DIV, REM, EQ, NE, LT, LE, GT, GE, NOT };
+enum { OVERFLOW=1, ZERO, CHECK, REQUIRE, ENSURE, BOUNDS, ALLOCATION,
+       INVARIANT, CAST, FUEL, STACK };
+#define SIGNED 256u
+#define FRAME_LIMIT (1u<<20)
+
+typedef struct Block Block;
+typedef struct {
+    jmp_buf unwind;
+    Block *heap, *region, *frames;
+    uint64_t bytes;
+    unsigned depth;
+    int trap;
+    uint64_t start, end;
+} Machine;
+
+void rt_clear(Machine *);
+void rt_fail(Machine *, int, uint64_t start, uint64_t end);
+uint64_t *rt_enter(Machine *, unsigned slots, uint64_t start, uint64_t end);
+void rt_leave(Machine *);
+uint64_t rt_alloc(Machine *, uint64_t *src, unsigned n, int arena, uint64_t start, uint64_t end);
+void rt_free(Machine *, uint64_t ptr, uint64_t start, uint64_t end);
+uint64_t rt_mark(Machine *);
+void rt_release(Machine *, uint64_t);
+uint64_t rt_number(Machine *, unsigned op, unsigned type, uint64_t a, uint64_t b,
+                   uint64_t start, uint64_t end);
+uint64_t rt_cast(Machine *, unsigned from, unsigned to, uint64_t a, uint64_t start, uint64_t end);
+#endif

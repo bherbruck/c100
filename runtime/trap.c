@@ -1,0 +1,146 @@
+#include "runtime.h"
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <inttypes.h>
+
+struct Block {
+    Block *next, *prev;
+    size_t bytes;
+    uint64_t data[];
+};
+
+void rt_fail(Machine *m, int trap, uint64_t start, uint64_t end) {
+    m->trap = trap;
+    m->start = start;
+    m->end = end;
+    longjmp(m->unwind, 1);
+}
+
+static uint64_t *reserve(Machine *m, Block **list, unsigned n, uint64_t s, uint64_t e) {
+    if (n > FRAME_LIMIT) rt_fail(m, ALLOCATION, s, e);
+    size_t bytes = sizeof(Block) + sizeof(uint64_t) * n;
+    if (m->bytes + bytes > 128u * 1024 * 1024) rt_fail(m, ALLOCATION, s, e);
+    Block *p = calloc(1, bytes);
+    if (!p) rt_fail(m, ALLOCATION, s, e);
+    m->bytes += bytes;
+    p->bytes = bytes;
+    p->next = *list;
+    if (*list) (*list)->prev = p;
+    *list = p;
+    return p->data;
+}
+
+static void release(Machine *m, Block **list, Block *p) {
+    m->bytes -= p->bytes;
+    if (p->prev) p->prev->next = p->next;
+    else *list = p->next;
+    if (p->next) p->next->prev = p->prev;
+    free(p);
+}
+
+void rt_clear(Machine *m) {
+    while (m->heap) release(m, &m->heap, m->heap);
+    while (m->region) release(m, &m->region, m->region);
+    while (m->frames) release(m, &m->frames, m->frames);
+}
+
+uint64_t *rt_enter(Machine *m, unsigned n, uint64_t s, uint64_t e) {
+    if (++m->depth > 512) rt_fail(m, STACK, s, e);
+    return reserve(m, &m->frames, n, s, e);
+}
+void rt_leave(Machine *m) {
+    release(m, &m->frames, m->frames);
+    m->depth--;
+}
+
+uint64_t rt_alloc(Machine *m, uint64_t *src, unsigned n, int arena, uint64_t s, uint64_t e) {
+    uint64_t *p = reserve(m, arena ? &m->region : &m->heap, n, s, e);
+    memcpy(p, src, sizeof(*p) * n);
+    return (uintptr_t)p;
+}
+void rt_free(Machine *m, uint64_t ptr, uint64_t s, uint64_t e) {
+    if (!ptr) rt_fail(m, ALLOCATION, s, e);
+    Block *p = (Block *)(uintptr_t)(ptr - offsetof(Block, data));
+    release(m, &m->heap, p);
+}
+uint64_t rt_mark(Machine *m) { return (uintptr_t)m->region; }
+void rt_release(Machine *m, uint64_t mark) {
+    while ((uintptr_t)m->region != mark) release(m, &m->region, m->region);
+}
+
+/* Keep only low bits at rest. Split signed operands into sign and magnitude,
+   including INT64_MIN, without ever computing signed -INT64_MIN. */
+static uint64_t mask(unsigned t) { return UINT64_MAX >> (64 - (t & 255)); }
+static int negative(unsigned t, uint64_t x) { return (t & SIGNED) && x > mask(t)/2; }
+static uint64_t limit(unsigned t, int neg) {
+    return (t & SIGNED) ? mask(t)/2 + neg : neg ? 0 : mask(t);
+}
+uint64_t rt_cast(Machine *m, unsigned from, unsigned to, uint64_t a, uint64_t s, uint64_t e) {
+    int neg = negative(from, a);
+    uint64_t mag = neg ? -a & mask(from) : a;
+    if (mag > limit(to, neg)) rt_fail(m, CAST, s, e);
+    return (neg ? -mag : mag) & mask(to);
+}
+
+uint64_t rt_number(Machine *m, unsigned op, unsigned t, uint64_t a, uint64_t b,
+                   uint64_t s, uint64_t e) {
+    uint64_t bits = mask(t);
+    int na = negative(t, a), nb = negative(t, b);
+    int lt = na != nb ? na : a < b;
+    uint64_t x = na ? -a & bits : a, y = nb ? -b & bits : b;
+    switch (op) {
+    case EQ: return a == b;
+    case NE: return a != b;
+    case LT: return lt;
+    case LE: return lt || a == b;
+    case GT: return !lt && a != b;
+    case GE: return !lt;
+    case NOT: return !a;
+    case ADD: case SUB: {
+        uint64_t z = (op == ADD ? a + b : a - b) & bits;
+        int bad = t & SIGNED
+            ? (na == (nb ^ (op == SUB))) && negative(t, z) != na
+            : (op == ADD ? b > bits - a : a < b);
+        if (bad) rt_fail(m, OVERFLOW, s, e);
+        return z;
+    }
+    case MUL:
+        if (x && y > limit(t, na != nb) / x) rt_fail(m, OVERFLOW, s, e);
+        return (a * b) & bits;
+    case DIV: case REM:
+        if (!b) rt_fail(m, ZERO, s, e);
+        if (na && x == bits/2 + 1 && b == bits) rt_fail(m, OVERFLOW, s, e);
+        if (op == REM) return (na ? -(x % y) : x % y) & bits;
+        return (na != nb ? -(x / y) : x / y) & bits;
+    default: abort();
+    }
+}
+
+#ifndef C100_INTERPRETER
+extern void c100_entry(Machine *, uint64_t *, uint64_t *);
+#ifdef C100_HOST
+extern void c100_host_init(int, char **);
+#endif
+#ifndef C100_SHARED
+int main(int argc, char **argv) {
+#ifdef C100_HOST
+    c100_host_init(argc, argv);
+#else
+    (void)argc; (void)argv;
+#endif
+    Machine *m = calloc(1, sizeof(*m));
+    if (!m) return 2;
+    uint64_t value = 0;
+    if (setjmp(m->unwind)) {
+        fprintf(stderr, "T%04d at [%" PRIu64 ",%" PRIu64 ")\n", m->trap, m->start, m->end);
+        value = 101;
+    } else {
+        c100_entry(m, &value, NULL);
+    }
+    rt_clear(m);
+    free(m);
+    return (int)(value & 255);
+}
+#endif
+#endif
