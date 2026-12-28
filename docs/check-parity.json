@@ -2,45 +2,45 @@
   "async": {
     "explicitAdapter": 1,
     "matchedResult": 84,
-    "matchedTrap": 11,
+    "matchedTrap": 12,
     "nativeResult": 84,
-    "nativeTrap": 11,
+    "nativeTrap": 12,
     "unboundedLoopExcluded": 2,
-    "verified": 97
+    "verified": 98
   },
   "bindings": {
     "accuracyNames": 2,
-    "api": 1833,
+    "api": 1849,
     "arenaNames": 39,
-    "calls": 1300,
-    "modules": 744,
-    "symbols": 14182,
-    "taskEvents": 260,
-    "templateNames": 94,
-    "templates": 94
+    "calls": 1308,
+    "modules": 748,
+    "symbols": 14269,
+    "taskEvents": 261,
+    "templateNames": 97,
+    "templates": 97
   },
-  "corpusSHA256": "f2ce1d96e106f4432339b5dc698e4e6e0c08e3256d1c9494199f55200d2e62e4",
+  "corpusSHA256": "693c94ec47dde1257c636dbff547de8e45c351861250c07273bcc3e000b90f73",
   "counts": {
-    "accepted": 744,
-    "rejected": 136
+    "accepted": 748,
+    "rejected": 138
   },
   "gaps": [],
-  "inputs": 880,
+  "inputs": 886,
   "installedCLI": true,
   "llvm": {
     "explicitAdapter": 12,
-    "verified": 303
+    "verified": 305
   },
   "nativeO2": {
-    "matchedResult": 251,
-    "matchedTrap": 51,
+    "matchedResult": 252,
+    "matchedTrap": 52,
     "unboundedLoopExcluded": 1
   },
   "schema": 1,
   "vm": {
     "infiniteLoopDirectOnly": 1,
-    "matchedResult": 250,
+    "matchedResult": 251,
     "matchedResultWithExplicitFuel": 1,
-    "matchedTrap": 51
+    "matchedTrap": 52
   }
 }
