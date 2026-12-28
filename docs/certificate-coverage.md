@@ -5,6 +5,44 @@ A certificate names a single function and the goals reported in its
 `prove --strict` remain separate. None of these rules certifies an entire
 program or generated machine code.
 
+## Check a module
+
+```sh
+PATH='' build/c100 prove std/io.c100 --certificate-coverage --json
+```
+
+The report covers all named root source functions, including private
+declarations. An uninstantiated generic template contributes one
+unsupported row, even when a caller specializes it. Imported functions,
+generated instances and anonymous bodies do not contribute separate
+rows. A checked dependency can still appear in its caller's evidence.
+Each row identifies a source byte range and the same profile, rule,
+assumptions and claims as individual certificate issuance.
+
+The driver checks the source graph once. It constructs and replays
+each supported proof in memory with the installed C100 tools, sharing
+their code and giving each root a fresh derivation graph. A failed
+derivation cannot supply a premise for the next function. The scan
+never writes evidence or consults the proof cache. It accepts
+`--root DIR`, `--locked FILE` and `--strict`. A source or mandatory proof
+failure produces the ordinary diagnostics before the scan begins.
+
+The schema 1 report uses scope `root-source-functions`. Read
+`summary.checked`, `unsupported`, `rejected` and `failed` alongside
+`total`. Top-level `ok` means the scan returned no rejected derivations
+or tool failures. A module containing only unsupported functions or
+zero functions also exits 0. Rejected evidence sets exit 1. A tool
+failure sets exit 2 and prevents subsequent supported rows from using
+that tool. Those rows also report tool failure. Only a row with
+`certificate` equal to `checked` carries claims. For a build requiring
+specific proofs use [the publication gate](build-certificates.md).
+
+The [independent regression](../tools/test_certificate_coverage.py)
+compares the scan with the source index and individual issuance and
+replay operations. Of 134 named functions across 17 standard modules,
+13 have replayable claims and 121 remain unsupported. Four of the
+checked functions are in [std.io](read-certificate.md).
+
 ## Coverage matrix
 
 | Rule or domain | Inputs and checked claim | Positive and adversarial cases |

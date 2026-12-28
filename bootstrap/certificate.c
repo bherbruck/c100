@@ -1379,15 +1379,24 @@ static int execute(Context *c,ProofGraph *g,const char *path,bool replay,
     return replay || !path ? 0 : publish(c,path,bytes,size);
 }
 
-int certificate(Context *c,const char *name,const char *path,bool replay,bool json,const char *cache) {
+typedef struct {
+    ReplayKernel kernel, constructor;
+    unsigned checked, unsupported, rejected, failed;
+} CertificateBatch;
+
+/* Each root has an independent proof graph. The only shared state is
+ * immutable tool code, a tool failure latch and reporting counters. */
+static int report_one(Context *c,CertificateBatch *batch,Node *fn,const char *name,
+                      const char *path,bool replay,bool json,const char *cache) {
     ProofGraph graph={0};
-    ReplayKernel kernel={0},constructor={0};
-    Node *fn=find_function(c,name);
-    ProofData *root=reconstruct(&graph,fn);
+    ProofData *root=fn && fn->type_params ? NULL : reconstruct(&graph,fn);
     bool supported=root!=NULL;
-    int status=supported ? execute(c,&graph,path,replay,cache,&kernel,&constructor) : 1;
-    context_free(&kernel.context);
-    context_free(&constructor.context);
+    int status=!supported ? 1 : batch->failed ? 2 :
+        execute(c,&graph,path,replay,cache,&batch->kernel,&batch->constructor);
+    if (!supported) batch->unsupported++;
+    else if (status==2) batch->failed++;
+    else if (status) batch->rejected++;
+    else batch->checked++;
     ProofData d=root ? *root : (ProofData){0};
     const char *result=!supported ? "unsupported" : status==2 ? "tool failure" :
                        status ? "rejected" : "checked";
@@ -1428,6 +1437,8 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
             if (d.rule!=QUOTIENT) printf(",\"signed\":%s",d.signed_type?"true":"false");
             else printf(",\"divisor\":%u",d.divisor);
         }
+        if (!supported && fn && !path)
+            printf(",\"start\":%zu,\"end\":%zu",fn->span.start,fn->span.end);
         if (d.rule==BYTE_READ && !status) {
             Node *error=d.subject->type->elem->error->decl;
             printf(",\"byteOrder\":\"%s\",\"errorType\":\"%s.%s\"",
@@ -1441,9 +1452,53 @@ int certificate(Context *c,const char *name,const char *path,bool replay,bool js
         if (d.rule==COMPARE || d.rule==EQUAL) printf(",\"integer-total-order-v1\",\"nonnegative-linear-v1\"");
         if (d.rule==COMPOSE || d.rule==BISECT)
             printf(",\"natural-division-v1\",\"nonnegative-linear-v1\"");
-        printf("],\"whole_program\":false,\"native_code\":false}\n");
+        printf("],\"whole_program\":false,\"native_code\":false}");
+        if (path) putchar('\n');
     } else fprintf(status?stderr:stdout,"C100 certificate %s for %s (typed function only)\n",result,name);
     return ferror(stdout)?2:status;
+}
+
+static void release_batch(CertificateBatch *batch) {
+    context_free(&batch->kernel.context);
+    context_free(&batch->constructor.context);
+}
+
+int certificate(Context *c,const char *name,const char *path,bool replay,bool json,const char *cache) {
+    CertificateBatch batch={0};
+    int rc=report_one(c,&batch,find_function(c,name),name,path,replay,json,cache);
+    release_batch(&batch);
+    return rc;
+}
+
+/* Merge the two source-ordered lists. A generic template has no single
+ * concrete theorem. Report it once and never count its specializations
+ * or declarations from imports as additional source functions. */
+int certificate_coverage(Context *c) {
+    CertificateBatch batch={0};
+    Module *m=c->modules;
+    Node *ordinary=m->decls,*generic=m->templates;
+    unsigned total=0;
+    printf("{\"schema\":1,\"scope\":\"root-source-functions\",\"module\":");
+    json_string(stdout,m->name);
+    printf(",\"whole_program\":false,\"native_code\":false,\"functions\":[");
+    for (;;) {
+        while (ordinary && (ordinary->kind!=N_FUNC || ordinary->generic_origin))
+            ordinary=ordinary->next;
+        if (!ordinary && !generic) break;
+        Node **at=generic && (!ordinary || generic->span.start<ordinary->span.start) ?
+                  &generic : &ordinary;
+        Node *fn=*at;
+        *at=fn->next;
+        if (total++) putchar(',');
+        report_one(c,&batch,fn,fn->name,NULL,false,true,NULL);
+        if (ferror(stdout)) break;
+    }
+    release_batch(&batch);
+    int rc=batch.failed ? 2 : batch.rejected ? 1 : 0;
+    printf("],\"summary\":{\"total\":%u,\"checked\":%u,\"unsupported\":%u,"
+           "\"rejected\":%u,\"failed\":%u},\"ok\":%s}\n",
+           total,batch.checked,batch.unsupported,batch.rejected,batch.failed,rc?"false":"true");
+    return fflush(stdout) || ferror(stdout) ? 2 : rc;
 }
 
 static int check_one(Context *c,const char *name,const char *path,ReplayKernel *kernel,

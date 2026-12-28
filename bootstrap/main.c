@@ -285,6 +285,7 @@ static int usage(FILE *stream) {
           "       c100 dist [--check]\n"
           "       c100 package [--manifest|--check-manifest|--gzip|--verify]\n"
           "       c100 build FILE -o PATH [--locked PATH] [--require-cert FUNCTION ARTIFACT]... [--opt 0|2] [--cache DIR | --host FILE.c | --shared | --freestanding]\n"
+          "       c100 prove FILE --certificate-coverage --json [--strict]\n"
           "       c100 prove FILE --certify FUNCTION -o ARTIFACT [--proof-cache DIR] [--strict] [--json]\n"
           "       c100 replay-proof FILE FUNCTION ARTIFACT [--json]\n"
           "       c100 prove FILE [--exhaustive FUNCTION] [--strict] [--timeout MS] [--json]\n"
@@ -409,7 +410,7 @@ static int driver(Context *c, int argc, char **argv) {
     const char *session = NULL;
     const char *action = NULL;
     bool eval = EQS(cmd,"eval"), fuzz = EQS(cmd,"fuzz") || EQS(cmd,"replay");
-    bool replay = EQS(cmd,"replay-proof");
+    bool replay = EQS(cmd,"replay-proof"), coverage=false;
     const char *certify = NULL, *evidence = NULL, *proof_cache = NULL;
     if (replay) {
         if (argc<5) return usage(stderr);
@@ -453,6 +454,7 @@ static int driver(Context *c, int argc, char **argv) {
                  i+1<argc && *argv[i+1]) o.locked = argv[++i];
         else if (proof && EQS(arg,"--proof-cache") && !proof_cache && i+1<argc && *argv[i+1])
             proof_cache=argv[++i];
+        else if (proof && EQS(arg,"--certificate-coverage") && !coverage) coverage=true;
         else if (proof && EQS(arg,"--certify") && i+1<argc && !certify) certify=argv[++i];
         else if (proof && EQS(arg,"-o") && i+1<argc && !evidence) evidence=argv[++i];
         else if (proof && EQS(arg,"--exhaustive") && i+1<argc && !finite) finite = argv[++i];
@@ -545,15 +547,17 @@ static int driver(Context *c, int argc, char **argv) {
                 }
         }
     }
-    if (certify || evidence || proof_cache) {
-        if (!certify || !*certify || !evidence || !*evidence || finite || o.timeout!=-1 ||
+    if (coverage || certify || evidence || proof_cache) {
+        if (coverage) {
+            if (!o.json || certify || evidence || proof_cache || finite || o.timeout!=-1) return usage(stderr);
+        } else if (!certify || !*certify || !evidence || !*evidence || finite || o.timeout!=-1 ||
             (!replay && o.locked && same_file(o.locked,evidence))) return usage(stderr);
         /* Replay needs checked bindings, never a solver verdict or lowered
          * program. Ordinary mandatory gates still apply during issuance. */
         if (elaborate(c,&o)) {
             if (!replay) verify(c,NULL,o.strict,o.timeout,NULL,false);
             if (!c->failed && !c->errors)
-                return certificate(c,certify,evidence,replay,o.json,proof_cache);
+                return coverage ? certificate_coverage(c) : certificate(c,certify,evidence,replay,o.json,proof_cache);
         }
         print_diagnostics(c,o.json);
         return c->failed ? 2 : 1;

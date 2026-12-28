@@ -63,6 +63,7 @@ bool sources_current(Context *, const Options *);
 bool source_current(const Source *);
 int replay_frozen(Context *, const RequiredProofs *, const ProofInputs *, unsigned *);
 int replay_required(Context *, const RequiredProofs *, unsigned *checked);
+int certificate_coverage(Context *);
 int certificate(Context *, const char *, const char *, bool, bool, const char *);
 int bench_tool(Context *, int argc, char **argv);
 int rebuild_tool(Context *);
