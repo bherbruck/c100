@@ -623,7 +623,7 @@ def asynchronous(folder, exe):
         count += 1
 
     invalid = list(tasks.BAD)
-    invalid.extend(("E0200", text) for text in tasks.LIMITS)
+    invalid.append(("E0200", tasks.callback_frame("auto another=read;")))
     invalid.extend((code, callbacks.BASE + body)
                    for code, cases in callbacks.INVALID.items() for body in cases)
     invalid.extend(("E0500", expressions.PREFIX.partition(";")[2] + "async i32 test(){" + body + "}")

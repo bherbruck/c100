@@ -2686,7 +2686,6 @@ i32 lambdaValue(i32 t) {
     i32 s = io_get(LEFT, t);
     if (s == 0 || reg(CLAUSE) != 0) { reject(400, t); }
     bindCaptures(s);
-    if (reg(POLLING) != 0) { reject(200, t); }
     i32 p = firstType(s);
     i32 count = io_get(ARITY, s);
     while (count > 0) {
@@ -4297,6 +4296,19 @@ void slot(i32 offset, i32 binding, i32 n, bool restore, bool temporary) {
     put(44); num(n); put(41); line();
 }
 
+// A copied view or shared pointer is still a loan, even if the list
+// contains no explicit '&'. bindCaptures excludes nested environments.
+bool closureLoan(i32 ty) {
+    if (!closure(ty)) { return false; }
+    i32 cap = firstCapture(-ty);
+    while (cap != 0) {
+        i32 k = valueType(cap);
+        if (kind(cap - 1) == 38 || sharedPtr(k) || sliceType(k)) { return true; }
+        cap = nextCapture(cap);
+    }
+    return false;
+}
+
 // Keep the constructor's parameter snapshot at the start of the frame.
 // Reuse the suffix at every suspension. Save and restore see exactly
 // the same lexical scope, including enclosing match arm bindings.
@@ -4307,7 +4319,7 @@ i32 transferLocals(i32 t, bool restore) {
     if (reg(REGION) != 0) { reject(500, t); }
     while (local != reg(FILE_SCOPE)) {
         i32 ty = bindingType(local);
-        if (loan(ty) || sliceType(ty) || callbackRef(ty)) {
+        if (loan(ty) || sliceType(ty) || callbackRef(ty) || closureLoan(ty)) {
             i32 from = io_get(RIGHT, t);
             if (reg(LOOP_TOKEN) != 0) { from = reg(OUTER_LOOP); }
             if (lastUse(local) >= from) { reject(500, t); }
@@ -4321,11 +4333,12 @@ i32 transferLocals(i32 t, bool restore) {
             if (ownedPtr(ty)) {
                 if (needed) { reject(500, t); }
             } else {
-                // Thin code pointers are copied as objects by SAVE and
-                // LOAD. Never carry a local environment across polls.
-                if (closure(ty) || local == 0) { reject(200, t); }
+                if (local == 0) { reject(200, t); }
                 if (needed) {
                     i32 n = taskWords(ty);
+                    // Charge each copy of an owned environment at its
+                    // full checked layout, not as a thin code pointer.
+                    if (closure(ty)) { n = io_get(SYMBOL, -ty + 1); }
                     if (atWord + n > 8192) { exhausted(t,CAP_ASYNC_FRAME_WORDS,8192,atWord+n); }
                     slot(atWord, local, n, restore, false);
                     atWord = atWord + n;
@@ -24801,6 +24814,9 @@ void discoverCalls(i32 depth) {
             }
         }
         if (k == TYPE) { skipType(); continue; }
+        // Parameter signatures were resolved before declaration checking.
+        // In particular the second word of async fn is not a lambda.
+        if (k==INLINE_REF) { save(CURSOR,typeEnd(at())+1); continue; }
         if ((k==FN || k==ID) && inlineLocal()) {
             inlineSignature();
             continue;
@@ -24978,11 +24994,13 @@ void syntaxContracts() {
 
 void syntaxType() {
     enter();
+    if (inlineAsync(at())) { advance(); }
     if (peek()==FN || refWord(at())) {
         advance();
         syntaxParams(true);
         expect(45062);
         syntaxBase();
+        i32 flags=promises();
         syntaxContracts();
     } else {
         if (syntaxTake(SLICE) || syntaxTake(MUT_SLICE)) {
@@ -25098,7 +25116,7 @@ bool syntaxLocal() {
     if (k==SLICE && kind(at()+1)==46) { return false; }
     if (syntaxPrimitive(k) || k==SLICE || k==MUT_SLICE || k==MUT ||
         k==OWN || k==CONST || k==AUTO) { return true; }
-    if ((k==FN || refWord(at())) && inlineLocal()) { return true; }
+    if ((k==FN || k==ID) && inlineLocal()) { return true; }
     if (!syntaxName(k)) { return false; }
     i32 t=at()+1;
     if (kind(t)==46 && syntaxName(kind(t+1))) { t=t+2; }
@@ -25244,17 +25262,23 @@ void instanceBodies() {
     }
 }
 
-// Discover signature and alias sequence types before any C function
-// prototype, including types whose aliases are declared in a later file.
+// Only the two-word prefix introduces an async inline signature.
+// The contextual name async may be used as an ordinary binding.
+bool inlineAsync(i32 t) {
+    return kind(t)==ID && kind(t+1)==FN && word(t, /* async */ 97115121, 110099000)==1;
+}
+
 // A lambda and a local thin-function type start with the same token.
 // Commit to a type only for a complete declaration prefix ending in
 // a binding name followed by '='. Leave ordinary fn_ref calls alone.
 bool inlineLocal() {
     i32 t=at();
-    if ((kind(t)!=FN && !refWord(t)) || kind(t+1)!=40) { return false; }
     i32 prior=kind(t-1);
     if (prior!=123 && prior!=125 && prior!=59 && prior!=CONST) { return false; }
-    advance();
+    i32 fnToken=t;
+    if (inlineAsync(t)) { fnToken=t+1; }
+    if ((kind(fnToken)!=FN && !refWord(t)) || kind(fnToken+1)!=40) { return false; }
+    save(CURSOR,fnToken+1);
     skipGroup();
     if (peek()!=45062) { save(CURSOR,t); return false; }
     advance();
@@ -25277,12 +25301,20 @@ void inlineSignature() {
     i32 s = reg(LEX_NEXT) + 1;
     if (s + 2 >= TOKEN_LIMIT) { reject(200, t); }
     save(LEX_NEXT, s + 3);
-    if (kind(t)!=FN) { set(KIND,t,REF_SIG); }
+    i32 first = t + 2;
+    if (inlineAsync(t)) {
+        if (liveMode()) { reject(700,t); }
+        set(KIND,t,ASYNC_SIG);
+        set(PUBLIC,s+1,TOKEN_CELLS);
+        first = t + 3;
+    } else {
+        if (kind(t)!=FN) { set(KIND,t,REF_SIG); }
+    }
     set(KIND, s, kind(t));
     // The synthetic signature is never a lambda with an environment.
     set(ARITY,s+1,t);
     set(START, s, start(t));
-    set(LINK, s + 1, t + 2);
+    set(LINK, s + 1, first);
     callbackSignature(s, false);
     set(END, s, finish(at() - 1));
     i32 ignored = defineCallback(s, 0);
@@ -25293,6 +25325,8 @@ void inlineSignature() {
     set(OPERAND, t, at() - 1);
 }
 
+// Discover signature and alias sequence types before any C function
+// prototype, including types whose aliases are declared in a later file.
 void resolveSequences() {
     while (peek() != 0) {
         if (skipTemplate()) { continue; }
@@ -25303,7 +25337,8 @@ void resolveSequences() {
                 skipGroup();
                 continue;
             }
-            if ((kind(at() - 1) == 40 || kind(at() - 1) == 44) && (peek()==FN || refWord(at()))) {
+            if ((kind(at() - 1) == 40 || kind(at() - 1) == 44) &&
+                (peek()==FN || refWord(at()) || inlineAsync(at()))) {
                 inlineSignature();
                 continue;
             }

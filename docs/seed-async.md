@@ -401,7 +401,18 @@ parameters and results, including arrays, records, enums, `Option` and
   For example, `consume(move p, await id(1))` would hold the owner while
   waiting. A synchronous `release(move p)` that frees the owner and
   returns an integer may complete before a later `+ await id(1)`.
-  Lambdas inside async bodies remain outside this profile.
+- An async function can create and call [synchronous lambdas](seed-lambdas.md).
+  A thin function pointer or a local closure containing only owned value
+  copies may survive suspension. Each local copy of a closure counts its
+  full environment toward the 8192-word frame limit. A capture by reference
+  or a copied shared pointer or slice must reach its last use before the
+  poll, including uses through closure copies. Loop checks conservatively
+  include possible uses on the next iteration.
+- In `f(await work())` the callee has already been evaluated. This form is
+  valid for a thin function. A capturing closure would keep its environment
+  address live while waiting, even with only value captures. Bind the
+  result of `await work()` first, then call the closure. Lambda bodies
+  remain synchronous and cannot themselves use `await`.
 - Use `await yield_now()` to requeue the current task, `await sleep_ticks(n)`
   for a virtual `u32` delay and `await read_byte()` for an `Option<u8>`.
   `request_cancel(join)` is idempotent. A sleeping child wakes and can
@@ -491,10 +502,13 @@ async i32 answer() {
 The example returns 42. The seed also supports imported aliases, inferred
 `auto` slots, record fields and fixed arrays of callbacks. Named functions
 can take and return thin pointers, including across suspension. Use a
-declared alias for the callback type. Inline `async fn` declarations and
-callback aliases taking or returning another function directly remain
-outside this profile. Async signatures exclude borrowed parameters and
-results, owners, `fn_ref` and `#terminates`.
+declared alias or write the signature directly on a local or function
+parameter. For example, `async fn(i32) -> i32 #effects(suspend) op = increment;`
+is equivalent to the `Step op` declaration above. Inline signatures use
+the same rules for effects and contracts as aliases. Callback aliases
+taking or returning another function directly remain outside this profile.
+Async signatures exclude borrowed parameters and results, owners, `fn_ref`
+and `#terminates`.
 
 Assignments require the same async calling convention, parameter and
 result types, and matching contracts after renaming parameters by position.
