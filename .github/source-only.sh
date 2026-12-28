@@ -67,6 +67,9 @@ build/c100 rebuild --sanitize
 ASAN_OPTIONS=detect_leaks=1 build/c100-sanitize test
 build/c100 bootstrap --verify
 cmp build/stage2 build/stage3
+for stage in c100 stage1 stage2 stage3; do
+    PATH="" "build/$stage" check tools/rounding.c100 --root . --json
+done
 build/c100 test --stage all
 PATH='' build/c100 test --examples
 PATH='' build/c100 fuzz examples/midpoint.c100 midpoint --runs 1000
