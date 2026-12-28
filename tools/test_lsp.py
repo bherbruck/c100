@@ -306,6 +306,35 @@ def unicode_batches(client, folder):
     assert not client.diagnostics(uri, None)
 
 
+def spelling_collisions(client, folder):
+    # Aa and BB collide under the lexer's multiplier. Exercise both
+    # sides of the chunk boundary and repeated clones after a rejected edit.
+    uri = (folder / "spellings.c100").as_uri()
+    names = ["Aa", "BB", "x"*4095, "y"*4096]
+    declarations = [f"i32 {name}(){{return {i};}}" for i, name in enumerate(names)]
+    source = ("module spellings;\n" + "\n".join(declarations) +
+              "\ni32 sum(){return " + "+".join(name+"()" for name in names) +
+              ";}\ni32 main(){return sum()+7;}")
+    client.open(uri, source)
+    where = span(source, "7;")
+    for version, edit in enumerate(["8;", "Z;", "9;", "7;"], 2):
+        client.notify("textDocument/didChange", textDocument=dict(uri=uri, version=version),
+                      contentChanges=[{"range": where, "text": edit}])
+        errors = client.diagnostics(uri, version)
+        if edit == "Z;":
+            assert len(errors) == 1 and errors[0]["code"] == "E0301", errors
+            assert errors[0]["range"] == span(source, "7")
+            continue
+        assert not errors and client.stats["semantic_checked"] == 1, (errors, client.stats)
+        assert client.stats["semantic_reused"] == client.stats["reused"] == 5, client.stats
+        for name, decl in zip(names, declarations):
+            target = client.request("textDocument/definition", textDocument=dict(uri=uri),
+                                    position=span(source, name, 1)["start"])
+            assert target == [{"uri": uri, "range": span(source, decl)}], target
+    client.notify("textDocument/didClose", textDocument=dict(uri=uri))
+    assert not client.diagnostics(uri, None)
+
+
 def retention(client, folder):
     # Freeze the syntax workload independently of ongoing compiler changes.
     # 48,000 calls used to evict this snapshot on 64-bit hosts, turning a
@@ -562,6 +591,7 @@ def session(folder, shutdown):
                 incremental(client, folder)
                 unicode_batches(client, folder)
                 reuse(client, folder)
+                spelling_collisions(client, folder)
                 retention(client, folder)
                 declarations(client, folder)
                 large_text(client, folder)

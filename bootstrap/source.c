@@ -25,6 +25,22 @@ static void exhausted(void) {
 void *arena_alloc(Context *ctx, size_t size) {
     size_t units = size ? (size - 1) / sizeof(Unit) + 1 : 1;
     ArenaBlock *b = ctx->arena;
+    /* Completed IR bodies leave differently sized tails in earlier slabs.
+     * On a miss only, try a bounded number of blocks in this same arena
+     * before growing it. Move a fit to the front without moving any data. */
+    if (b && units>b->available && units<=SLAB_UNITS) {
+        ArenaBlock **link=&b->next;
+        for (unsigned i=0; i<8 && *link; ++i) {
+            ArenaBlock *candidate=*link;
+            if (units<=candidate->available) {
+                *link=candidate->next;
+                candidate->next=b;
+                b=ctx->arena=candidate;
+                break;
+            }
+            link=&candidate->next;
+        }
+    }
     if (!b || units > b->available) {
         size_t count = units < SLAB_UNITS ? SLAB_UNITS : units;
         if (count > (SIZE_MAX - sizeof *b) / sizeof(Unit)) exhausted();

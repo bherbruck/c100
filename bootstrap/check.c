@@ -71,6 +71,9 @@ typedef struct Conversion {
 
 typedef struct {
     Context *ctx;
+    /* Only global and specialization indexes survive in Module.symbols.
+     * Local scopes, work lists and effect edges die with the checker. */
+    Context temporary;
     jmp_buf stop;
     Symbol *locals, *functions, *contracts;
     Symbols *added; /* new global names in the current module only */
@@ -162,8 +165,8 @@ const Node *semantic_global(const Module *m, const char *name) {
     return find(*bucket(m,name),name);
 }
 
-static void push(Checker *c, Symbol **head, Node *n) {
-    Symbol *s = arena_alloc(c->ctx, sizeof *s);
+static void push(Context *ctx, Symbol **head, Node *n) {
+    Symbol *s = arena_alloc(ctx, sizeof *s);
     s->decl = n;
     s->next = *head;
     *head = s;
@@ -188,7 +191,8 @@ static void bind(Checker *c, Node *n, bool global) {
     if ((type_name && (IS(s,"f32") || IS(s,"f64"))) ||
         intrinsic(s) || IS(s,"result") || lookup(c,n->module,s))
         FAIL(n,"E0302","Name '%s' is reserved or already visible",s);
-    push(c, global ? bucket(n->module,s) : &c->locals, n);
+    if (global) push(c->ctx,bucket(n->module,s),n);
+    else push(&c->temporary,&c->locals,n);
 }
 
 static Node *qualified(Checker *c, Node *n, Node *qual, const char *name) {
@@ -203,7 +207,7 @@ static Node *named(Checker *c, Node *n) {
     char *s = n->name, *dot = strchr(s,'.');
     Node *d;
     if (dot) {
-        char *part = arena_str(c->ctx, s);
+        char *part = arena_str(&c->temporary, s);
         part[dot-s] = '\0';
         d = qualified(c, n, lookup(c,n->module,part), dot+1);
     } else d = lookup(c,n->module,s);
@@ -463,9 +467,9 @@ static Type *resolve(Checker *c, Node *n) {
             if (p->type == VOID) BAD(p,"Parameter cannot be void");
             if (t->flags & F_ASYNC) storable(c,p,p->type);
         }
-        if (n->kind != N_FN_TYPE) push(c,&c->functions,n);
+        if (n->kind != N_FN_TYPE) push(&c->temporary,&c->functions,n);
         if (n->clauses) {
-            if (!c->fn) push(c,&c->contracts,n);
+            if (!c->fn) push(&c->temporary,&c->contracts,n);
             else {
                 n->type = t;
                 contract(c,n);
@@ -526,7 +530,7 @@ static bool convert_function(Checker *c, Node *n, Type *target, Type *src, bool 
     unsigned required = target->effects.declared;
     if (!(src->effects.declared & ~required)) return true;
     if (!is_direct_callee(n)) return false;
-    Conversion *p = arena_alloc(c->ctx,sizeof *p);
+    Conversion *p = arena_alloc(&c->temporary,sizeof *p);
     *p = (Conversion){n,&src->effects,required,c->conversions};
     c->conversions = p;
     return true;
@@ -663,7 +667,7 @@ static void execution(Checker *c, Node *callee) {
      * the narrower fixed point because their target is statically known. */
     if (!is_direct_callee(callee)) effect(c,f->effects.declared);
     else {
-        Edge *e = arena_alloc(c->ctx,sizeof *e);
+        Edge *e = arena_alloc(&c->temporary,sizeof *e);
         *e = (Edge){&c->fn->type->effects,&f->effects,c->edges};
         c->edges = e;
     }
@@ -1388,8 +1392,8 @@ static Symbols *additions(Checker *c, Module *m, const Module *prior) {
     Symbols *added = NULL;
     EACH(d,m->decls) {
         if (semantic_global(prior,d->name)) continue;
-        if (!added) added = arena_alloc(c->ctx,sizeof *added);
-        push(c,slot(added,d->name),d);
+        if (!added) added = arena_alloc(&c->temporary,sizeof *added);
+        push(&c->temporary,slot(added,d->name),d);
     }
     return added;
 }
@@ -1397,7 +1401,7 @@ static Symbols *additions(Checker *c, Module *m, const Module *prior) {
 static void replay_bind(Checker *c, Node *n) {
     if (!n->name) return;
     if (c->added && find(*slot(c->added,n->name),n->name)) bind(c,n,false);
-    else push(c,&c->locals,n);
+    else push(&c->temporary,&c->locals,n);
 }
 
 /* A constructor can depend on a contextual result type without a type
@@ -1654,10 +1658,9 @@ static void check(Checker *c, Module *root, bool require_main) {
             check_ownership(c->ctx,s->decl);
 }
 
-bool check_program(Context *ctx, Module *root, bool require_main) {
-    if (ctx->errors || ctx->failed) return false;
-    Checker *c = arena_alloc(ctx,sizeof *c);
-    c->ctx = ctx;
+/* Keep the checker and its mutable arena outside this setjmp frame.
+ * Both success and a diagnostic jump return through check_program. */
+static void attempt(Checker *c, Module *root, bool require_main) {
     if (!setjmp(c->stop)) check(c,root,require_main);
     else {
         /* Use spans complement the diagnostic on the template body. Avoid
@@ -1668,10 +1671,17 @@ bool check_program(Context *ctx, Module *root, bool require_main) {
             Node *use = node_extra(fn)->generic_use;
             if (last && last->span.source == use->span.source &&
                 last->span.start == use->span.start) continue;
-            diagnose(ctx,use->span,"E0400","While specializing '%s'",node_extra(fn)->generic_origin->name);
+            diagnose(c->ctx,use->span,"E0400","While specializing '%s'",node_extra(fn)->generic_origin->name);
             last = use;
             ++notes;
         }
     }
+}
+
+bool check_program(Context *ctx, Module *root, bool require_main) {
+    if (ctx->errors || ctx->failed) return false;
+    Checker c = {.ctx=ctx, .temporary={.pool=ctx->pool}};
+    attempt(&c,root,require_main);
+    context_free(&c.temporary);
     return !ctx->errors && !ctx->failed;
 }

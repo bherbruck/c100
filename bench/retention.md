@@ -197,3 +197,64 @@ git show b8a84bd:compiler/seed.c100 >build/subject.c100
 python3 bench/retention.py --compiler build/c100-probe \
     --sample build/subject.c100 --lines 0 900 1800 -- build/subject.c100
 ```
+
+## Reclaiming checker and parser storage in 0.115
+
+At `cec42e7` the 2,325,131-byte compiler left just 1,113,456 bytes
+below the 64 MiB limit. The hosted editor now has **5,834,352 bytes
+free** on the same source. Adding 1,200 lines used to cost a full
+recheck on both the edit and the repair. Each now checks one body
+and reuses the other 1,885.
+
+The following measurements apply the changes cumulatively.
+
+| Hosted compiler change | Open arena bytes | First edit arena bytes |
+| --- | ---: | ---: |
+| Original | 65,995,408 | 63,766,096 |
+| Release checker work lists | 64,880,752 | 62,651,440 |
+| Share identical spellings in a parse | 63,766,096 | 61,930,192 |
+| Fill unused space in earlier slabs | 61,274,512 | 59,504,176 |
+
+The checker releases local symbol lists, pending conversions and effect
+edges on both success and error. Global and specialization indexes stay
+with the snapshot. On sources of at least 4,096 bytes the parser uses
+a temporary 2,048-slot table. Reuse requires matching lengths and exact
+bytes. Each new snapshot owns its strings, even when cloning unchanged
+syntax. When a block fills, the allocator checks at most eight earlier
+blocks in the same arena before growing it. Existing objects stay put.
+
+| Source | Functions | Open bytes before | Open bytes after | First edit bytes before | First edit bytes after | Bodies checked before / after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Tiny | 101 | 131,136 | 131,136 | 131,136 | 131,136 | 1 / 1 |
+| Editor | 133 | 3,888,304 | 3,691,600 | 3,757,168 | 3,494,896 | 1 / 1 |
+| Direct CLI | 140 | 6,763,648 | 6,173,536 | 6,501,376 | 5,976,832 | 1 / 1 |
+| Compiler | 1,846 | 65,995,408 | 61,274,512 | 63,766,096 | 59,504,176 | 1 / 1 |
+| Compiler plus 600 lines | 1,866 | 66,543,568 | 61,822,672 | 64,379,824 | 60,052,336 | 1 / 1 |
+| Compiler plus 1,200 lines | 1,886 | 67,222,912 | 62,370,880 | 67,222,912 | 60,600,544 | 1,886 / 1 |
+| Compiler plus 1,800 lines | 1,906 | 67,836,672 | 62,984,640 | 67,836,672 | 61,214,304 | 1,906 / 1 |
+
+The updated bootstrap also retained a 2,046-function variant with
+6,000 extra lines at 67,084,256 bytes. This leaves only 24,608 bytes,
+so the exact mix of added statements matters. These counts measure
+completed snapshot arenas. They exclude the temporary checker and
+parser arenas and do not measure peak process memory or edit latency.
+
+Build the [linker probe](#reproduce) at `cec42e7` and again with these
+changes. We used GCC 14.2.0 with `-O0` on Linux x86-64. Run the same
+inputs in each tree. The three smaller documents include a helper
+for the same one-byte edit and repair as the compiler test.
+
+```sh
+git show cec42e7:compiler/seed.c100 >build/subject.c100
+for tool in direct editor
+do
+    git show cec42e7:tools/$tool.c100 >build/$tool.c100
+    printf '\nbool boundary_probe(i32 c){return 48 <= c;}\n' >>build/$tool.c100
+done
+awk 'BEGIN {print "module tiny;"; for(i=0;i<100;++i) print "void f" i "(){}";
+            print "bool boundary_probe(i32 c){return 48 <= c;}"}' >build/tiny.c100
+python3 bench/retention.py --compiler build/c100-probe --sample build/subject.c100 \
+    --lines 0 -- build/tiny.c100 build/direct.c100 build/editor.c100
+python3 bench/retention.py --compiler build/c100-probe --sample build/subject.c100 \
+    --lines 0 600 1200 1800 6000 -- build/subject.c100
+```

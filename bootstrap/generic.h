@@ -115,11 +115,11 @@ static Type *instantiate(Checker *c, Node *use) {
     Type *signature = resolve(c,fn);
     c->locals = scope;
     c->instance = node_extra(fn)->generic_parent;
-    push(c,index,fn);
+    push(c->ctx,index,fn);
     if (table->last_instance) table->last_instance->next=fn;
     else source->module->instances=fn;
     table->last_instance=fn;
-    Symbol *item = arena_alloc(c->ctx,sizeof *item);
+    Symbol *item = arena_alloc(&c->temporary,sizeof *item);
     item->decl = fn;
     if (c->queue_tail) c->queue_tail->next = item;
     else c->queue = item;

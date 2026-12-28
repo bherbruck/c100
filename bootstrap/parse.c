@@ -51,9 +51,16 @@ static TokenKind classify(const char *s) {
  * without paying the arena's object alignment for each punctuation
  * token. These chunks are owned by the new snapshot, including names
  * copied from cached declarations. No string aliases the prior tree. */
+enum { SPELLING_SLOTS = 2048 };
+typedef struct {
+    char *text;
+    size_t length;
+} Spelling;
+
 typedef struct {
     char *next;
     size_t remaining;
+    Spelling *recent;
 } Spellings;
 
 static char *spelling(Context *ctx, Spellings *text, const char *bytes, size_t n) {
@@ -62,6 +69,15 @@ static char *spelling(Context *ctx, Spellings *text, const char *bytes, size_t n
         memcpy(copy,bytes,n);
         copy[n]=0;
         return copy;
+    }
+    /* A collision only evicts a candidate. One bounded probe and exact
+     * byte equality keep even colliding input linear in the source. */
+    Spelling *slot=NULL;
+    if (text->recent) {
+        unsigned h=0;
+        for (size_t i=0; i<n; ++i) h=h*31+(unsigned char)bytes[i];
+        slot=&text->recent[h%SPELLING_SLOTS];
+        if (slot->text && slot->length==n && !memcmp(slot->text,bytes,n)) return slot->text;
     }
     if (text->remaining<=n) {
         text->remaining=4096;
@@ -72,14 +88,15 @@ static char *spelling(Context *ctx, Spellings *text, const char *bytes, size_t n
     copy[n]=0;
     text->next+=n+1;
     text->remaining-=n+1;
+    if (slot) *slot=(Spelling){copy,n};
     return copy;
 }
 
-static Token *lex(Context *ctx, Context *tokens, Source *src, Module *prior, bool *retry) {
+static Token *lex(Context *ctx, Context *tokens, Source *src, Module *prior, bool *retry,
+                  Spellings *text) {
     if (!src) return NULL;
     const char *s = src->data;
     size_t i = 0, count = 0;
-    Spellings text={0};
     Token *head = NULL, **tail = &head;
     /* Jump over unchanged declarations only at a neutral lexical boundary.
        Relex all intervening trivia, so unbalanced comment edits invalidate
@@ -192,7 +209,7 @@ static Token *lex(Context *ctx, Context *tokens, Source *src, Module *prior, boo
         *tail = t;
         tail = &t->next;
         t->span = (Span){src, start, i};
-        t->text = spelling(ctx,&text,s+start,i-start);
+        t->text = spelling(ctx,text,s+start,i-start);
         t->kind = kind == ID ? classify(t->text) : kind;
         if (kind == END) {
             t->next = t; /* lookahead past EOF stays at EOF */
@@ -202,7 +219,7 @@ static Token *lex(Context *ctx, Context *tokens, Source *src, Module *prior, boo
 }
 
 unsigned char *brace_tokens(Context *ctx, Source *src) {
-    Token *head = lex(ctx, ctx, src, NULL, NULL);
+    Token *head = lex(ctx, ctx, src, NULL, NULL, &(Spellings){0});
     if (!head) return NULL;
     unsigned char *map = arena_alloc(ctx,src->length);
     for (Token *t=head; t->kind!=END; t=t->next)
@@ -212,7 +229,7 @@ unsigned char *brace_tokens(Context *ctx, Source *src) {
 }
 
 void dump_tokens(Context *ctx, Source *src, FILE *out) {
-    for (Token *t = lex(ctx, ctx, src, NULL, NULL); t && t->kind != END; t = t->next)
+    for (Token *t = lex(ctx, ctx, src, NULL, NULL, &(Spellings){0}); t && t->kind != END; t = t->next)
         fprintf(out, "%zu %zu\n", t->span.start, t->span.end);
 }
 
@@ -975,14 +992,12 @@ static Node *try_decl(Parser *p) {
     return NULL;
 }
 
-static Module *parse_tokens(Context *ctx, Source *source, Token *head) {
+static Module *parse_tokens(Context *ctx, Source *source, Parser *p) {
     unsigned initial = ctx->errors;
     Module *m = arena_alloc(ctx, sizeof *m);
     m->source = source;
-    Parser *p = arena_alloc(ctx, sizeof *p);
     p->ctx = ctx;
     p->module = m;
-    p->token = head;
     if (setjmp(p->recovery)) return NULL;
     expect(p, "module");
     m->name = path(p, true);
@@ -1019,8 +1034,13 @@ static Module *parse_tokens(Context *ctx, Source *source, Token *head) {
  * for a recovered parse. Discard them before a possible full retry. */
 static Module *parse_once(Context *ctx, Source *source, Module *prior, bool *retry) {
     Context tokens={0};
-    Token *head=lex(ctx,&tokens,source,prior,retry);
-    Module *m=head ? parse_tokens(ctx,source,head) : NULL;
+    /* The index is private to this parse. Both lexer and syntax clone
+     * copy into the destination snapshot, never borrowing old names. */
+    Parser *p=arena_alloc(&tokens,sizeof *p);
+    if (source->length>=4096)
+        p->names.recent=arena_alloc(&tokens,SPELLING_SLOTS*sizeof(Spelling));
+    p->token=lex(ctx,&tokens,source,prior,retry,&p->names);
+    Module *m=p->token ? parse_tokens(ctx,source,p) : NULL;
     context_free(&tokens);
     return m;
 }
