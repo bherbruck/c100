@@ -552,7 +552,35 @@ i32 propose_map() {
     return 0;
 }
 
+// Reuse the cursor arithmetic with the entry bound supplied by the
+// three start classes. Propose the maximal prefix and its alphabet.
+// A clamped start at L may either enter a zero-trip loop or exit early.
+i32 prefix_scan() {
+    i32 mode = io_goal(3);
+    i32 test = io_goal(5);
+    if (cursor_rows(0) != 0 || io_offer(10,1,6,1) != 0 ||
+        io_offer(4,1,7,0) != 0 || io_offer(7,1,4,1) != 0) { return 2; }
+    if (io_offer(0,mode,test,1) != 0) { return 2; }
+    i32 equal = 1;
+    if (mode == 1 && test == 3) { equal = 2; }
+    if (io_offer(1,mode,test,equal) != 0 || io_offer(2,mode,test,mode*2) != 0) { return 2; }
+    if (io_offer(0,0,1,8) != 0 || io_offer(0,1,2,11) != 0 ||
+        io_offer(0,1,1,14) != 0 || io_offer(0,3,1,16) != 0) { return 2; }
+    auto row = [0,0,0,0];
+    i32 group = 0;
+    while (group < 16) {
+        i32 bits = io_goal(100+group);
+        if (bits < 0 || bits > 65535) { return 2; }
+        if (io_goal(9) == 1) { bits = 65535-bits; }
+        row[cast<usize>(group%4)] = bits;
+        if (group%4 == 3 && io_offer(row[0],row[1],row[2],row[3]) != 0) { return 2; }
+        group = group+1;
+    }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 21) { return prefix_scan(); }
     if (io_goal(2) == 19 || io_goal(2) == 20) { return propose_map(); }
     if (io_goal(2) == 18) { return predicate(); }
     if (io_goal(2) == 17) { return affine(); }

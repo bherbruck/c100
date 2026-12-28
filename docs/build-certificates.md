@@ -37,6 +37,7 @@ a mix of pinned and unpinned requests for one name, are usage errors.
 
 A [byte predicate](predicate-certificate.md#requiring-an-expected-set) can
 also require the exact accepted set with `FUNCTION@byte-predicate-v1=MASK`.
+[Byte prefix scans](prefix-certificate.md#requiring-a-particular-scan) additionally bind the start policy with `FUNCTION@byte-prefix-v1=bounded:MASK` or `FUNCTION@byte-prefix-v1=clamped:MASK`.
 [Byte conversions](map-certificate.md#reading-a-result-or-enforcing-a-policy) accept an exact table of all 256 outputs and, for tagged results, the qualified error enum and its ordered members.
 For other claims such as a particular divisor or byte order, inspect
 the reconstructed claim and retain that artifact separately. A rule alone guarantees neither caller

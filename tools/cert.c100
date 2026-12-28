@@ -190,13 +190,19 @@ i32 check_choice() {
     return 0;
 }
 
-// Tags 6, 10, 11 and 15. Reuse four coefficients as (U, L, I, 1), where U is
+// Tags 6, 10, 11, 15 and 21. Reuse four coefficients as (U, L, I, 1), where U is
 // the usize maximum, L the length and I the cursor at an arbitrary head.
 // The host binds the slice mode, exact loop, indexed access and exits.
 Form scan_form(i32 id, i32 side) {
     i64 start = cast<i64>(io_goal(3));
     i64 gap = 1 - cast<i64>(io_goal(4 + side));
     i64 stride = cast<i64>(io_goal(6));
+    // For 21 the initial I=S is symbolic. The entry case split
+    // proves L-S instead of a literal start at 0. Facts 1 and 8
+    // refer only to that initial I, never an arbitrary loop head.
+    if (io_goal(2) == 21 && (id == 1 || id == 8)) {
+        return Form{u:0, x:1, y:-1, q:0};
+    }
     // 1,2 from length type; 3 from cursor type; 4 the induction
     // hypothesis; 5 the true guard; 6 a unit; 7 the false guard.
     if (id == 1) { return Form{u:0, x:1, y:0, q:0}; }
@@ -219,7 +225,7 @@ Form scan_form(i32 id, i32 side) {
     if (id == 14 && (io_goal(2) == 10 || io_goal(2) == 11)) { return Form{u:0, x:0, y:0, q:0}; }
     // Tag 15 also needs the equality I=L on exhaustion, even when
     // the body explicitly returns L and fact 15 only bounds that L.
-    if (id == 16 && io_goal(2) == 15) { return Form{u:0, x:0, y:0, q:0}; }
+    if (id == 16 && (io_goal(2) == 15 || io_goal(2) == 21)) { return Form{u:0, x:0, y:0, q:0}; }
     // For scan, 14: early return I. 15: fallthrough I or L.
     if (id == 14 || io_goal(7) == 0) { return Form{u:0, x:1, y:-1, q:0}; }
     return Form{u:0, x:0, y:0, q:0};
@@ -1203,7 +1209,75 @@ i32 check_map() {
     return 0;
 }
 
+// Tag 21. Prove the entry premise L-I >= 0 used by cursor_induction.
+// Rank S against L for S<L, S=L and S>L. Actions: 0 outside domain,
+// 1 start at S, 2 return L immediately (an empty suffix).
+bool prefix_start() {
+    i32 mode = io_goal(3);
+    i32 test = io_goal(5);
+    if (mode < 0 || mode > 1 || test < 0 || test > 5 ||
+        (mode == 0 && test != 1)) { return false; }
+    i32 rank = 0;
+    while (rank < 3) {
+        bool holds = ordered_test(test,rank,1);
+        i32 action = io_step(9+rank,3);
+        if (!exact_row(9+rank,rank,mode,test,action)) { return false; }
+        if (mode == 0 && !holds) {
+            if (action != 0 || rank <= 1) { return false; }
+        } else {
+            if (mode == 1 && holds) {
+                if (action != 2 || rank < 1) { return false; }
+            } else {
+                if (action != 1 || rank > 1) { return false; }
+            }
+        }
+        rank = rank+1;
+    }
+    return true;
+}
+
+// Replay supplies the checked predicate on exactly a[I]. For every byte
+// verify the membership bit used to extend the prefix or choose the exit.
+// A negated call complements the set. No evidence defines its own premise.
+bool prefix_set() {
+    i32 negate = io_goal(9);
+    if (negate < 0 || negate > 1) { return false; }
+    i32 group = 0;
+    while (group < 16) {
+        i32 child = io_goal(100+group);
+        i32 claimed = io_step(16+group/4,group%4);
+        if (child < 0 || child > 65535 || claimed < 0 || claimed > 65535) { return false; }
+        i32 bit = 0;
+        while (bit < 16) {
+            if ((claimed%2 == child%2) != (negate == 0)) { return false; }
+            child = child/2;
+            claimed = claimed/2;
+            bit = bit+1;
+        }
+        group = group+1;
+    }
+    return true;
+}
+
+// Endpoints 0,1,2,3 denote S, I, I+stride, L. At every head,
+// S<=I<=L and [S,I) contains only accepted bytes. The guard first
+// tests the bound, so fact 10 is available before any call or load.
+i32 check_prefix() {
+    if (io_goal(0) != 8 || io_goal(7) != 0 || !prefix_start() || !prefix_set()) { return 1; }
+    if (!cursor_induction() || !induction(14,10,6) ||
+        !induction(15,4,7) || !induction(16,7,4)) { return 1; }
+    // Empty on entry. On acceptance, preserve the old interval by
+    // stability, then adjoin exactly the singleton [I,I+1).
+    if (!exact_row(12,0,0,1,8) || io_goal(6) != 1 ||
+        !exact_row(13,0,1,2,11)) { return 1; }
+    // Rejection at I<L returns this index after the accepted prefix.
+    // If the length test fails, fact 16 gives I=L without a read.
+    if (!exact_row(14,0,1,1,14) || !exact_row(15,0,3,1,16)) { return 1; }
+    return 0;
+}
+
 i32 main() {
+    if (io_goal(2) == 21) { return check_prefix(); }
     if (io_goal(2) == 19 || io_goal(2) == 20) { return check_map(); }
     if (io_goal(2) == 18) { return check_predicate(); }
     if (io_goal(2) == 17) { return check_affine(); }

@@ -18,7 +18,7 @@ enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, TOKENS=31, BISECT_ROWS=13,
 typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
     BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND, AFFINE, PREDICATE,
-    BYTE_MAP, RESULT_MAP
+    BYTE_MAP, RESULT_MAP, PREFIX
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -106,7 +106,12 @@ static const RuleInfo rules[]={
         "unsigned-byte-v1","ordered-byte-map-v1"},
     [RESULT_MAP]={"byte-result-map-v1","checked-byte-v1","tag",22,0,
         "[\"byte-coverage\",\"first-exit\",\"arithmetic-safe\",\"exact-ok-values\","
-        "\"exact-errors\",\"termination\"]","unsigned-byte-v1","ordered-result-map-v1"}
+        "\"exact-errors\",\"termination\"]","unsigned-byte-v1","ordered-result-map-v1"},
+    [PREFIX]={"byte-prefix-v1","checked-slice-v1","pfx",20,7,
+        "[\"predicate-replayed\",\"exact-accepted-set\",\"start-bound\","
+        "\"index-safe\",\"add-safe\",\"invariant-step\",\"strict-decrease\","
+        "\"result-bounds\",\"first-rejected\",\"exhaustion\",\"termination\"]",
+        "shared-slice-usize-v1","byte-prefix-induction-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -1156,6 +1161,84 @@ static bool byte_map(Node *fn,ProofData *d) {
     return true;
 }
 
+/* First rejected byte, starting at an argument. A bounded start has
+ * an explicit precondition and an unchanged entry binder. A clamped
+ * start is the cursor itself and must return length on overflow. */
+static bool prefix_range(Node *range,Node *slice,Node *start,Node *i) {
+    if (!op(range,"&&")) return false;
+    Node *lo=range->left,*hi=range->right;
+    return op(lo,"<=") && ref(lo->left,start) && ref(lo->right,i) &&
+           op(hi,"<=") && ref(hi->left,i) && length_of(hi->right,slice,start->type);
+}
+
+static ProofData *prefix_scan(ProofGraph *g,Node *fn) {
+    if (!fn || !fn->body || fn->type_params || fn->generic_origin ||
+        (fn->flags&F_ASYNC) || fn->type->effects.inferred) return NULL;
+    Node *slice=fn->params,*start=slice ? slice->next : NULL;
+    Type *pos=fn->type->elem;
+    if (!start || start->next || slice->type->kind!=TY_SLICE || slice->type->flags ||
+        pos->kind!=TY_INT || strcmp(pos->name,"usize") || pos->bits!=64 || pos->is_signed ||
+        !same_type(pos,start->type)) return NULL;
+    Type *byte=slice->type->elem;
+    if (byte->kind!=TY_INT || byte->is_signed || byte->bits!=8) return NULL;
+    ProofData d={.rule=PREFIX,.width=8,.uses=1,.subject=fn};
+    unsigned *r=d.branch;
+    Node *first=fn->body->body,*i=start;
+    if (!first) return NULL;
+    Node *pre=fn->clauses;
+    if (pre) {
+        Node *post=pre->next;
+        if (pre->kind!=N_REQUIRES || !op(pre->left,"<=") || !ref(pre->left->left,start) ||
+            !length_of(pre->left->right,slice,pos) || !post || post->next ||
+            post->kind!=N_ENSURES || !prefix_range(post->left,slice,start,NULL) ||
+            first->kind!=N_LOCAL || !same_type(first->type,pos) || !ref(first->left,start))
+            return NULL;
+        i=first;
+        r[2]=1; /* requires S<=L */
+    } else {
+        if (first->kind!=N_IF || first->other || !first->body) return NULL;
+        Node *early=first->body->body,*test=first->left;
+        while (r[2]<6 && !op(test,comparisons[r[2]])) r[2]++;
+        if (r[2]>=6 || !ref(test->left,start) || !length_of(test->right,slice,pos) ||
+            !early || early->next || early->kind!=N_RETURN ||
+            !length_of(early->left,slice,pos)) return NULL;
+        r[0]=1;
+    }
+    Node *loop=first->next;
+    if (!loop || loop->kind!=N_WHILE || !loop->body || !op(loop->left,"&&")) return NULL;
+    Node *guard=loop->left->left,*call=loop->left->right;
+    if ((!op(guard,"<") && !op(guard,"<=")) || !ref(guard->left,i) ||
+        !length_of(guard->right,slice,pos)) return NULL;
+    r[1]=op(guard,"<=");
+    if (call->kind==N_UNARY && !strcmp(call->name,"!")) {
+        r[6]=1;
+        call=call->left;
+    }
+    if (!call || call->kind!=N_CALL || call->type_args || !call->left ||
+        (call->left->kind!=N_ID && call->left->kind!=N_DOT) ||
+        !call->left->binding || call->left->binding->kind!=N_FUNC ||
+        !call->args || call->args->next || call->args->kind!=N_INDEX ||
+        !ref(call->args->left,slice) || !ref(call->args->right,i) ||
+        !same_type(call->args->type,byte)) return NULL;
+    if (pre) {
+        Node *inv=loop->clauses,*variant=inv ? inv->next : NULL;
+        if (!variant || variant->next || inv->kind!=N_INVARIANT ||
+            !prefix_range(inv->left,slice,start,i) || variant->kind!=N_DECREASES ||
+            !op(variant->left,"-") || !length_of(variant->left->left,slice,pos) ||
+            !ref(variant->left->right,i) || !same_type(variant->left->type,pos)) return NULL;
+    } else if (!cursor_clauses(loop,slice,i)) return NULL;
+    Node *step=loop->body->body,*last=loop->next;
+    if (!step || step->next || step->kind!=N_ASSIGN || !ref(step->left,i) ||
+        !op(step->right,"+") || !ref(step->right->left,i) ||
+        !same_type(step->right->type,pos) || !scan_literal(step->right->right,pos,r+3) ||
+        !last || last->next || last->kind!=N_RETURN || !ref(last->left,i)) return NULL;
+    r[5]=pos->bits;
+    d.callee[0]=predicate(g,call->left->binding,0);
+    if (!d.callee[0] || g->count>=FUNCTIONS) return NULL;
+    g->entries[g->count]=d;
+    return &g->entries[g->count++];
+}
+
 static ProofData *reconstruct(ProofGraph *g,Node *fn) {
     if (fn && fn->type->elem->kind==TY_BOOL) {
         ProofData *equal=slice_equality(g,fn);
@@ -1171,8 +1254,10 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
     ProofData *d=g->entries;
     if (!(select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) ||
           fill_loop(fn,d) || compare_loop(fn,d) || byte_codec(fn,d) || byte_partition(fn,d) ||
-          affine_function(g,fn) || byte_map(fn,d)))
-        return NULL;
+          affine_function(g,fn) || byte_map(fn,d))) {
+        memset(g,0,sizeof *g);
+        return prefix_scan(g,fn);
+    }
     d->subject=fn;
     g->count=1;
     return d;
@@ -1189,7 +1274,7 @@ static unsigned rows(ProofData *d) {
 /* Unlike ordered calls, the equality proof has multiple rows per call. */
 static unsigned calls(ProofData *d) {
     if (d->rule==EQUAL) return 1;
-    if (d->rule==PREDICATE) return d->uses;
+    if (d->rule==PREDICATE || d->rule==PREFIX) return d->uses;
     return d->rule==COMPOSE ? rows(d) : 0;
 }
 
@@ -1215,6 +1300,8 @@ static uint32_t read_fact(void *data, unsigned id, const uint64_t *args) {
                 unsigned index=(unsigned)args[0]-5;
                 return d->token[index/2][index%2];
             }
+        }
+        if (d->rule==PREDICATE || (d->rule==PREFIX && args[0]>=100)) {
             /* A dependency supplies its checked 16-bit limbs for the
              * same input. Never read a candidate or stale theorem. */
             if (args[0]>=100 && args[0]<100+16*d->uses) {
@@ -1667,6 +1754,22 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
             "goals false true selected-binder\n",
             sign,d->width,r[0] ? "!" : "",pair[r[1]],otherwise,pair[r[2]]);
         break;
+    case PREFIX: {
+        Node *fn=d->subject,*target=d->callee[0]->subject;
+        char entry[96]="requires s<=a.len\ni=s";
+        if (r[0]) snprintf(entry,sizeof entry,"requires true\ni=s\nif i%sa.len return a.len",
+                           comparisons[r[2]]);
+        n=snprintf(body,space,
+            "forall a slice<u8> s usize%u returns usize\nsignature %u %u %u\n%s\n"
+            "bind P %s %s\nwhile i%sa.len && %sP(a[i])\n"
+            "invariant %si<=a.len\ndecreases a.len-i\ni=i+%u\nreturn i\n%s"
+            "ensures result=first j in [min(s,a.len),a.len) failing %sP(a[j]) or a.len\n"
+            "goals %s\n",r[5],fn->flags,fn->type->effects.declared,fn->type->effects.inferred,
+            entry,target->module->name,target->name,comparisons[r[1]],r[6] ? "!" : "",
+            r[0] ? "" : "s<=i && ",r[3],r[0] ? "" : "ensures s<=result && result<=a.len\n",
+            r[6] ? "!" : "",info->goals);
+        break;
+    }
     case SCAN: case FIRST: {
         /* Keep the legacy header byte-for-byte. V2 binds the actual
          * order test in both the body and the stronger conclusion. */
@@ -1983,17 +2086,25 @@ typedef struct {
  * from the least significant end, is one iff the function accepts x.
  * Only expose this value after successful replay of the entire graph. */
 static void predicate_mask(ProofData *d,char out[65]) {
+    unsigned start=d->rule==PREFIX ? 16 : 0;
     for (unsigned i=0;i<16;i++)
-        snprintf(out+4*i,5,"%04x",d->steps[3-i/4][3-i%4]);
+        snprintf(out+4*i,5,"%04x",d->steps[start+3-i/4][3-i%4]);
 }
 
 static void predicate_report(FILE *out,ProofData *d) {
     char mask[65];
+    unsigned start=d->rule==PREFIX ? 16 : 0;
+    if (d->rule==PREFIX) {
+        Node *fn=d->callee[0]->subject;
+        fprintf(out,",\"startPolicy\":\"%s\",\"predicate\":\"%s.%s\",\"predicateNegated\":%s",
+                d->branch[0] ? "clamped" : "bounded",fn->module->name,fn->name,
+                d->branch[6] ? "true" : "false");
+    }
     predicate_mask(d,mask);
     fprintf(out,",\"acceptedMask\":\"%s\",\"acceptedBytes\":[",mask);
     unsigned count=0;
     for (unsigned x=0;x<256;x++)
-        if (d->steps[x/64][(x/16)%4]&(1u<<(x%16)))
+        if (d->steps[start+x/64][(x/16)%4]&(1u<<(x%16)))
             fprintf(out,"%s%u",count++ ? "," : "",x);
     fputc(']',out);
 }
@@ -2083,7 +2194,7 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
         }
         if (!supported && fn && !path)
             fprintf(out,",\"start\":%zu,\"end\":%zu",fn->span.start,fn->span.end);
-        if (d.rule==PREDICATE && !status) predicate_report(out,&d);
+        if ((d.rule==PREDICATE || d.rule==PREFIX) && !status) predicate_report(out,&d);
         if ((d.rule==BYTE_MAP || d.rule==RESULT_MAP) && !status) map_report(out,&d);
         if (d.rule==AFFINE && !status)
             fprintf(out,",\"operations\":%u,\"preconditions\":%u,\"postconditions\":%u",
@@ -2102,6 +2213,8 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
         fprintf(out,",\"checked\":%s,\"trusted\":[\"frontend\",\"goal reconstruction\","
                "\"C100 checker and interpreter\"",status?"[]":info->goals);
         if (supported) fprintf(out,",\"%s\",\"%s\"",info->premise,info->inference);
+        if (d.rule==PREFIX)
+            fprintf(out,",\"linear-induction-v1\",\"unsigned-byte-v1\",\"boolean-table-substitution-v1\"");
         if (d.rule==FIRST) fprintf(out,",\"linear-induction-v1\",\"integer-total-order-v1\"");
         if (d.rule==BYTE_WRITE) fprintf(out,",\"natural-division-v1\",\"euclidean-remainder-v1\"");
         if (d.rule==BYTE_READ || d.rule==BYTE_WRITE)
@@ -2178,11 +2291,18 @@ int certificate_coverage(Context *c) {
     return fflush(stdout) || ferror(stdout) ? 2 : rc;
 }
 
-static const char *pinned_set(const char *name) {
-    const char *base=rules[PREDICATE].name;
+/* An exact prefix policy also binds the caller's input domain. Never
+ * let a new precondition silently replace clamping for the same mask. */
+static const char *pinned_set(const char *name,Rule rule,unsigned clamped) {
+    const char *base=rules[rule].name;
     size_t n=strlen(base);
     if (strncmp(name,base,n) || name[n]!='=') return NULL;
     const char *mask=name+n+1;
+    if (rule==PREFIX) {
+        const char *mode=clamped ? "clamped:" : "bounded:";
+        if (strncmp(mask,mode,strlen(mode))) return NULL;
+        mask+=strlen(mode);
+    }
     return strlen(mask)==64 && strspn(mask,"0123456789abcdef")==64 ? mask : NULL;
 }
 
@@ -2241,7 +2361,8 @@ static bool pinned_map(const char *name,Rule rule,ProofData *d) {
 }
 
 bool certificate_rule(const char *name) {
-    if (pinned_set(name) || pinned_map(name,BYTE_MAP,NULL) ||
+    if (pinned_set(name,PREDICATE,0) || pinned_set(name,PREFIX,0) ||
+        pinned_set(name,PREFIX,1) || pinned_map(name,BYTE_MAP,NULL) ||
         pinned_map(name,RESULT_MAP,NULL)) return true;
     for (size_t i=1;i<sizeof rules/sizeof *rules;++i)
         if (rules[i].name && !strcmp(name,rules[i].name)) return true;
@@ -2261,8 +2382,9 @@ static int check_one(Context *c,const char *name,const char *path,const char *ru
     if (!rc && rule && strcmp(rule,rules[root->rule].name)) {
         if (root->rule==BYTE_MAP || root->rule==RESULT_MAP)
             return pinned_map(rule,root->rule,root) ? 0 : 1;
-        const char *wanted=pinned_set(rule);
-        if (root->rule!=PREDICATE || !wanted) return 1;
+        if (root->rule!=PREDICATE && root->rule!=PREFIX) return 1;
+        const char *wanted=pinned_set(rule,root->rule,root->branch[0]);
+        if (!wanted) return 1;
         char actual[65];
         predicate_mask(root,actual);
         if (strcmp(actual,wanted)) return 1;
