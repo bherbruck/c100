@@ -217,7 +217,43 @@ def tls_files(tmp):
     return adapter(tmp, "secure.c", settings)
 
 
+class Stream:
+    """Use the standalone compiler only for the application and its ABI.
+    The separate host compiler handles the explicit trusted C adapter and CRT.
+    """
+    def __init__(self, path, header):
+        self.path = path.resolve()
+        self.header = header
+
+    def compile(self, mode, bundle):
+        result = subprocess.run([self.path, mode], input=bundle, cwd=ROOT, env=NO_TOOLS,
+                                capture_output=True, timeout=60)
+        assert result.returncode == 0 and not result.stderr, (mode, result.stderr[:500])
+        return result.stdout
+
+    def build(self, source, out, opt, host, obj):
+        base = out.parent
+        bundle = source.read_bytes() + b"\0" + (DEMO/"frames.c100").read_bytes()
+        header = self.compile("--c-header", bundle)
+        assert header == self.header.read_bytes(), source
+        declarations = base/"direct.h"
+        declarations.write_bytes(header)
+        module, application, adapter = base/"app.ll", base/"app.o", base/"host.o"
+        module.write_bytes(self.compile("--c-imports", bundle))
+        llc = os.getenv("C100_LLC", "llc")
+        if opt == "2" and os.getenv("C100_OPT"):
+            optimized = base/"opt.ll"
+            run(os.environ["C100_OPT"], "-passes=default<O2>", "-S", "-o", optimized, module)
+            module = optimized
+        run(llc, "-filetype=obj", "-O="+opt, "-o", application, module)
+        run(CC, "-std=c11", *WARNINGS, "-O"+opt, "-include", declarations,
+            "-c", host, "-o", adapter)
+        run(CC, "-no-pie", application, adapter, *([obj] if obj else []), "-o", out)
+
+
 def build(cc, source, out, opt, host=None, obj=None):
+    if isinstance(cc, Stream):
+        return cc.build(source, out, opt, host, obj)
     flags = []
     if host:
         flags += ["--c-imports", host]
@@ -242,7 +278,7 @@ def check_drivers(tmp, drivers):
     return header
 
 
-def exercise(tmp, drivers, tls):
+def exercise(tmp, drivers, tls, stream=None):
     header = check_drivers(tmp, drivers)
     resolver, obj, exe = tmp / "resolver", tmp / "network.o", tmp / "run"
     run(CC, "-std=c99", *WARNINGS, "-O2", RUNTIME / "network_resolver.c", "-o", resolver)
@@ -266,9 +302,10 @@ def exercise(tmp, drivers, tls):
             run(CC, "-std=c99", *WARNINGS, "-O" + opt, "-DC100_NET_OPENSSL",
                 "-shared", "-fPIC", "-Wl,-z,defs", RUNTIME / "network.c",
                 "-lssl", "-lcrypto", "-o", library)
-        for cc in drivers:
-            build(cc, DEMO / "scripted.c100", exe, opt)
-            run(exe, env=NO_TOOLS)
+        for cc in ([Stream(stream, header)] if stream else drivers):
+            if not stream:
+                build(cc, DEMO / "scripted.c100", exe, opt)
+                run(exe, env=NO_TOOLS)
             build(cc, PROGRAM, exe, opt, DEMO / "script.c")
             assert "socket" not in run("nm", "-u", exe).stdout
             for _ in range(2):
@@ -286,10 +323,11 @@ def exercise(tmp, drivers, tls):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
+    parser.add_argument("--stream", type=Path, help="check the direct import path against the reference header")
     parser.add_argument("--tls", action="store_true", help="include offline OpenSSL 3 tests")
     parser.add_argument("drivers", nargs="*", type=Path, default=[ROOT / "build/c100"])
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="C100 network $ ", dir=ROOT / "build") as directory:
-        exercise(Path(directory), [p.resolve() for p in args.drivers], args.tls)
-    print(f"Network programs passed on {len(args.drivers)} compiler(s) at -O0/-O2"
+        exercise(Path(directory), [p.resolve() for p in args.drivers], args.tls, args.stream)
+    print(f"Network programs passed on {'the direct stream' if args.stream else str(len(args.drivers))+' compiler(s)'} at -O0/-O2"
           + (" including TLS" if args.tls else ""))
