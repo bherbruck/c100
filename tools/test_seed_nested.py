@@ -224,13 +224,13 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
                     "]};box.data[255]=box.data[42];return cast<i32>(box.data[255]);}")
     compare(path, out)
 
-    # Exactly 256 transitive cells. A repeated child is emitted just once.
+    # Exactly 512 transitive cells. A repeated child is emitted just once.
     dag = "struct R0{};" + "".join(
-        f"struct R{i}{{R{i-1} a;R{i-1} b;}};" for i in range(1, 9))
+        f"struct R{i}{{R{i-1} a;R{i-1} b;}};" for i in range(1, 10))
     path.write_text("module demo;" + dag + "i32 main(){return 0;}")
     compare(path, out, 0)
     unit = run(STAGES[3], "emit-c", path).stdout
-    assert unit.count(b"typedef struct{") == 9, unit[:500]
+    assert unit.count(b"typedef struct{") == 10, unit[:500]
 
     for op in ("view", "view_mut"):
         path.write_text("module demo;struct S{u8[2] data;};void f(S s){auto x="
@@ -244,10 +244,10 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed nested ") as tmp:
     for decl, code in [
         (chain(33, False), "E0200"),
         (chain(33, True), "E0200"),
-        (dag + "struct Huge{R8 value;bool extra;};", "E0200"),
+        (dag + "struct Huge{R9 value;bool extra;};", "E0200"),
         ("struct Outer{Rows values;};type Rows=Row[129];struct Row{i32 a;i32 b;};", "E0200"),
         ("struct Row{u8[65] data;};type Rows=Row[4];", "E0200"),
-        ("struct S{u8[256] data;u8 other;};", "E0200"),
+        ("struct S{u8[256] data;u8[256] tail;u8 other;};", "E0200"),
         ("struct S{u8[256] data;};void f(S s){auto a=s;auto b=a;auto c=b;auto d=c;}", "E0200"),
         ("type Item=Option<i32>;struct S{Item[1] values;};", "E0200"),
         ("struct S{u8[2] data;};#terminates void f(S s){s.data[0]=1;}", "E0700"),

@@ -924,6 +924,10 @@ const i32 CALLBACK_BASE = 400000;
     return arrayElement(k);
 }
 
+// Array lengths use eight bits in pointer IDs. Keep their full storage
+// bound distinct from the containing record's transitive layout budget.
+const i32 ARRAY_CELLS = 256;
+const i32 RECORD_CELLS = 512;
 i32 cells(i32 k) {
     if (recordType(k)) {
         i32 count = io_get(VALUE, k - STRUCT_BASE);
@@ -934,7 +938,7 @@ i32 cells(i32 k) {
 
 i32 arrayID(i32 elem, i32 count, i32 t) {
     if (elem == VOID) { reject(400, t); }
-    if (!elementType(elem) || count > 256 / cells(elem)) { reject(200, t); }
+    if (!elementType(elem) || count > ARRAY_CELLS / cells(elem)) { reject(200, t); }
     return ARRAY_BASE + packElement(elem) * 512 + count;
 }
 
@@ -17017,8 +17021,6 @@ i32 defineCallback(i32 s, i32 depth) {
     while (true) {
         i32 child = defineField(ty, depth + 1, s);
         if (height <= child) { height = child + 1; }
-        // A record may have been incomplete at signature collection.
-        if (arrayType(ty) && tagCells(ty) > 256) { reject(200, s); }
         if (sequence(ty) || tagged(ty)) { ensureSequence(ty); }
         if (n == 0) { break; }
         ty = namedType(t);
@@ -17035,7 +17037,15 @@ i32 defineCallback(i32 s, i32 depth) {
 // The tag metadata packs tag-only depth, completed layout height (six
 // bits each) and size. Cache both bounds to handle shared subgraphs.
 i32 defineField(i32 ty, i32 depth, i32 field) {
-    if (sequence(ty)) { ty = element(ty); }
+    if (arrayType(ty)) {
+        // Signature and field collection may see a forward record with
+        // no size yet. Recheck its full width on every array edge, even
+        // under a tag or callback. Arrays do not add a layout level.
+        i32 child = defineField(arrayElement(ty), depth, field);
+        if (tagCells(ty) > ARRAY_CELLS) { reject(200, field); }
+        return child;
+    }
+    if (sliceType(ty)) { ty = element(ty); }
     if (ty < 0) { return defineCallback(-ty, depth); }
     if (recordType(ty)) { return defineRecord(ty - STRUCT_BASE, depth); }
     if (!tagged(ty)) { return 0; }
@@ -17070,7 +17080,7 @@ i32 defineRecord(i32 s, i32 depth) {
         if (interpreting()) { set(VM_ADDR,field,total); }
         // Charge resolved sizes, including the tag and larger alternative.
         total = total + tagCells(ty);
-        if (total > 256) { reject(200, field); }
+        if (total > RECORD_CELLS) { reject(200, field); }
         if (arrayType(ty) || tagged(ty)) { ensureSequence(ty); }
         field = io_get(LINK, field);
     }
@@ -20157,7 +20167,7 @@ i32 irIndex(i32 t, i32 depth) {
 }
 
 // Every field is a whole-cell interval in declaration order. The layout
-// pass already checks nominal field types and bounds the total at 256.
+// pass checks nominal field types and bounds the total at RECORD_CELLS.
 i32 irOffset(i32 storage, i32 offset) {
     if (offset == 0) { return storage; }
     i32 address = irFresh();

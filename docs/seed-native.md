@@ -34,8 +34,12 @@ verifier still checks mandatory proof expressions.
 Direct compilation also handles nominal enums, thin function pointers,
 fixed arrays of integers, floats, Booleans, enums or records, and borrowed
 views. A record can contain inline arrays, including arrays of records
-with their own array fields. The type checker still charges up to 256
-logical cells in declaration order, including one for each byte.
+with their own array fields. The checker allows 512 logical cells
+per record and 256 per fixed array. Each byte counts as one logical
+cell. A full byte array can share a record with other fields. The
+checker still charges every copied cell against the function's
+1,024 temporary slots and each captured value against the closure's
+256-cell budget.
 
 In the private direct layout, `u8` arrays store consecutive bytes.
 A nine-byte array takes two 64-bit words. The last word has zeroed

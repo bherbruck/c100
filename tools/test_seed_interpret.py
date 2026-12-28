@@ -1,5 +1,6 @@
 """Compare the standalone C100 interpreter with the stage-zero oracle."""
 import json
+import subprocess
 from pathlib import Path
 import tempfile
 
@@ -8,7 +9,8 @@ from test_seed_borrowed import CONTEXTUAL, FORWARD, REJECT, SIDE_EFFECTS, STORED
 from test_seed_float_native import BAD, fixtures as float_fixtures, proof_example
 from test_seed_generics import AGGREGATES, RECURSION, chain, count, params
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, fixtures as native_fixtures, oracle, run, tool_env
-from test_seed_record_native import DISPATCH, FIELDS, TAG_BITS, TAGS, TAG_FLOW, TAG_POST, deep, record_fixtures, wide
+from test_seed_record_native import (DISPATCH, FIELDS, TAG_BITS, TAGS, TAG_FLOW, TAG_POST, deep,
+                                     large_record, record_fixtures, record_limits, wide)
 from test_seed_ownership_native import fixtures as ownership_fixtures, objects, scalar, tagged
 from test_seed_parallel_map import BATCH, SCALARS, TRY, TRY_WORDS, TRY_WORKER
 from test_seed_parallel_native import cases as batch_cases
@@ -754,6 +756,44 @@ def generic_rejections(exe):
         assert command([exe, "--interpret"], text.encode(), 1) == expected
 
 
+def wide_frames(folder, exe):
+    # A by-value argument and its entry copy must both fit before
+    # entering a function. The stack fills before the recursion limit.
+    source = large_record()
+    recursive = source.replace("i32 main() { return check_copy(make()); }",
+        "i32 dive(Split value){return dive(value);}i32 main(){return dive(make());}").encode()
+    call = b"dive(value)"
+    start = recursive.index(call)
+    expected = f"T0010 at [{start},{start+len(call)})\n".encode()
+    assert command([exe, "--interpret"], recursive, 101) == expected
+
+    # An edit past cell 256 must use the right field after publication.
+    # A later oversize layout must preserve the previous checked revision.
+    path = folder / "wide-live.c100"
+    path.write_text(source)
+    with subprocess.Popen([exe, "--live", path], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          text=True, env={"PATH": ""}) as child:
+        def request(cmd):
+            print(cmd, file=child.stdin, flush=True)
+            return json.loads(child.stdout.readline())
+
+        try:
+            assert json.loads(child.stdout.readline())["ok"]
+            assert request("call main")["value"] == 42
+            path.write_text(source.replace("second[253]=42", "second[253]=43"))
+            assert request("reload 1")["revision"] == 2
+            assert request("call main")["value"] == 43
+            path.write_text(source.replace("second;", "second;u32[3] extra;"))
+            failure = request("reload 2")
+            assert not failure["ok"] and failure["diagnostics"][0]["code"] == "E0200"
+            assert request("call main")["value"] == 43
+            print("quit", file=child.stdin, flush=True)
+            assert child.wait(timeout=5) == 0
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
 def layouts(exe):
     # Preserve the self-hosted layout budgets and whole-record loans.
     for code, text in [
@@ -763,7 +803,8 @@ def layouts(exe):
         ("E0400", TAG_FLOW.replace("Err(e)=>{break;}", "Ok(e)=>{break;}")),
         ("E0400", TAGS.replace("Result<i32[5], i32[3]>", "Result<i32[5], i32[2]>")),
         ("E0500", "module bad;type T=Option<slice<u8>>;i32 main(){return 0;}"),
-        ("E0200", wide().replace("Row d;", "Row d;bool tail;")),
+        *(("E0200", bad) for bad in record_limits()),
+        ("E0400", wide().replace("Row d;", "Row d;bool tail;")),
         ("E0200", wide().replace("u8 x63;", "u8 x63;u8 extra;")),
         ("E0400", "module bad;struct A{B b;};struct B{A a;};i32 main(){return 0;}"),
         ("E0400", FIELDS.replace("Sheet a=make(r)", "const Sheet a=make(r)")),
@@ -788,6 +829,7 @@ def check(folder, exe):
     rejection(exe)
     loans(folder, exe)
     layouts(exe)
+    wide_frames(folder, exe)
     generic_rejections(exe)
     callback_rejections(exe)
     print(f"{exe.name} interpreted {count} cases and passed rejection, loan and fuel checks")
