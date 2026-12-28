@@ -20,7 +20,7 @@ help_text() {
         'c100 test --project DIR [--locked DIR] [--opt 0|2] [--async NAME [--input-hex HEX]]' \
         'c100 run|build --project DIR [--locked DIR] [--opt 0|2] [--print-result] (build requires -o FILE)' \
         'c100 doc FILE [--root DIR] [--locked PIN]' \
-        'c100 doc --project DIR [--locked DIR]' \
+        'c100 doc --project DIR [--locked LOCKDIR]' \
         'c100 fmt --project DIR --check [--locked DIR]' \
         'c100 fmt FILE [--check | --json]' \
         'c100 mcp [ROOT] | mcp --project DIR [--locked PINS]' \
@@ -783,6 +783,9 @@ graph_pass() {
             [ -f "$pin" ] && [ ! -L "$pin" ] || exit 2
             locked=1
         fi
+        # A producer that returns success without a report must leave
+        # an empty root record, even when both passes skip the same file.
+        case $1 in --document|--format-project) printf '\004' || exit 2 ;; esac
         compile "$1" "$locked" "tests/$name" || {
             if [ "$?" = 1 ] && [ "${2:-}" != repeat ]; then printf '\003'; fi
             exit 2
@@ -852,8 +855,8 @@ case $actions in
         if [ -n "$pin" ]; then compile --document 1; else compile --document 0; fi
         exit 0 ;;
     91)
-        (graph_pass --document && graph_pass --document && printf '\002') | "$bin/c100-ir" --document J ||
-            { [ "$?" = 1 ] && exit 1; fail 'documentation snapshot or capacity failure'; }
+        (graph_pass --document && graph_pass --document repeat && printf '\002') | "$bin/c100-ir" --document J ||
+            { [ "$?" = 1 ] && exit 1; fail 'incomplete documentation snapshot or capacity failure'; }
         exit 0 ;;
     107)
         report=$(format_report) || { [ "$?" = 1 ] && exit 1; fail 'invalid or incomplete project format check'; }

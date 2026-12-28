@@ -147,6 +147,10 @@ def project_checks(folder, cli, zero, trace_calls):
     assert not (folder / "invoked").exists()
 
     # Incomplete joins and incomplete formatter records must not look clean.
+    ir = cli.with_name("c100-ir")
+    graph = b"\4\1" + bytes(16) + b"module x;\0tests/x.c100\0"
+    for omitted in (b"\4" + graph, graph + b"\4"):
+        command([ir, "--format-project", "J"], omitted * 2 + b"\2", status=2)
     fmt = cli.with_name("c100-fmt")
     record = b"\1tests/x.c100\0module x;\0"
     for data in (b"", record, record[:-1] + b"\2", record + b"\2trailing",

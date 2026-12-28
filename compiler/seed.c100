@@ -27222,6 +27222,7 @@ void docSection(i32 s,i32 first,bool project) {
     i32 opening=io_get(VM_END,s);
     bool generic=opening<0;
     if (generic) { opening= -opening; }
+    if (project) { irByte(255); }
     /* \n## */ irText(577930);
     if (project) { irByte(35); }
     irByte(32); indexName(s); /* \n\n```c\n */ irText(47408051913994);
@@ -27475,19 +27476,40 @@ void catalogueRows() {
     if (!library) { irNum(entry); irByte(0); }
 }
 
+// The private project stream advertises its checked module count and
+// the public declarations saved for each rendered module. A three-digit
+// base-255 count fits the token bound without introducing a NUL.
+void docCount(i32 count) {
+    irByte(1+count%255); irByte(1+count/255%255); irByte(1+count/65025);
+}
+
+void docExpected(i32 m) {
+    i32 count=0;
+    i32 t=m+1;
+    while (t<io_get(VM_OP,m)) {
+        i32 first=io_get(VM_SITE,t);
+        if (first!=0 && kind(first)==PUB) { count=count+1; }
+        t=t+1;
+    }
+    irByte(254); docCount(count);
+}
+
 void docRender() {
     if (catalogueMode()) { catalogueRows(); return; }
     bool project=io_async(-2,-2)>2;
+    if (project && io_mode()==DOC_GRAPH) { irByte(5); docCount(io_get(VM_ARG,0)); }
     i32 n=1;
     while (n<=io_get(VM_ARG,0)) {
         i32 m=io_get(VM_ARG,n);
         if (project) {
             docFrame(n,m);
             if (kind(m+2)==46 && word(m+1,115116100,0)==1) {
+                if (io_mode()==DOC_GRAPH) { irByte(253); }
                 irByte(0); n=n+1; continue;
             }
             if (io_mode()==SCAN_GRAPH) { /* {"path":" */ irText(2482762432925929851); }
             if (io_mode()==DOC_GRAPH) {
+                docExpected(m);
                 /* \n##  */ irText(67686794); docName(m,46); /* \n\n     */ irText(1108169196810);
             }
             if (n==1) {
@@ -27627,6 +27649,36 @@ i32 scanFinish() {
     return 0;
 }
 
+i32 docReadCount(i32 pos) {
+    if (io_read(pos)==0 || io_read(pos+1)==0 || io_read(pos+2)==0) { return -1; }
+    return io_read(pos)-1+(io_read(pos+1)-1)*255+(io_read(pos+2)-1)*65025;
+}
+
+// Bytes 253 through 255 do not occur in UTF-8 comments or signatures.
+// 253 alone denotes an installed module with no public output.
+// Validate even repeated modules, which are omitted from the output.
+bool docCheckedBody(i32 body,i32 end,bool publish) {
+    if (end-body==1 && io_read(body)==253) { return true; }
+    if (end-body<9 || io_read(body)!=254) { return false; }
+    i32 remaining=docReadCount(body+1);
+    i32 first=body+4;
+    if (io_read(first)!=10 || io_read(first+1)!=35 || io_read(first+2)!=35 ||
+        io_read(first+3)!=32 || io_read(end-1)!=10) { return false; }
+    i32 i=first;
+    while (i<end) {
+        if (io_read(i)==253 || io_read(i)==254) { return false; }
+        if (io_read(i)==255) {
+            if (remaining<=0 || end-i<8 || io_read(i+1)!=10 ||
+                io_read(i+2)!=35 || io_read(i+3)!=35 || io_read(i+4)!=35 || io_read(i+5)!=32) { return false; }
+            if (publish && !docCopy(first,i)) { return false; }
+            first=i+1;
+            remaining=remaining-1;
+        }
+        i=i+1;
+    }
+    return remaining==0 && (!publish || docCopy(first,end));
+}
+
 // Private two-pass pipe. A final byte comes only after successful
 // validation of every root, pin and inventory. A truncated or inconsistent
 // report never publishes even the project heading.
@@ -27648,8 +27700,28 @@ i32 docJoin() {
     if (!formatting && !collecting) { /* # Project API\n */ irText2(8414860828654964771,2838765728); }
     i32 i=0;
     i32 count=0;
+    // The installed launcher prefixes each expected root with byte 4.
+    // Require a module immediately after each boundary. The raw one-pass
+    // producers and older streams without boundary bytes remain readable.
+    bool bounded=!collecting && io_read(0)==4;
+    bool documents=!collecting && !formatting && (bounded || io_read(0)==5);
+    i32 modules=0;
     while (i<end) {
-        if (io_read(i)!=1 || i+17>=end || count>=16384) { return 2; }
+        bool boundary=bounded && io_read(i)==4;
+        if (boundary) {
+            if (modules!=0) { return 2; }
+            i=i+1;
+        }
+        if (documents) {
+            if (modules==0) {
+                if (i+4>=end || io_read(i)!=5 || (bounded && !boundary)) { return 2; }
+                modules=docReadCount(i+1);
+                if (modules<1 || modules>16384-count) { return 2; }
+                i=i+4;
+            }
+            modules=modules-1;
+        }
+        if (i+17>=end || io_read(i)!=1 || count>=16384) { return 2; }
         count=count+1;
         i32 key=i+1;
         i32 bucket=0;
@@ -27668,6 +27740,7 @@ i32 docJoin() {
         while (i<end && io_read(i)!=0) { i=i+1; }
         if (i>=end) { return 2; }
         i32 old=io_get(VM_ARG,bucket);
+        if (documents && !docCheckedBody(body,i,old==0)) { return 2; }
         if (old==0) {
             set(VM_ARG,bucket,key);
             // Formatter records contain relative path, then brace map.
@@ -27681,12 +27754,13 @@ i32 docJoin() {
                         if (!docCopy(body,i+1) || !docCopy(key+16,body)) { return 2; }
                     }
                 }
-            } else { if (!docCopy(body,i)) { return 2; } }
+            } else { if (!documents && !docCopy(body,i)) { return 2; } }
         } else {
             if (!docEqual(key+16,old+16,body-key-16)) { return 2; }
         }
         i=i+1;
     }
+    if (modules!=0) { return 2; }
     if (collecting) { return scanFinish(); }
     if (formatting) { irByte(2); }
     return io_finish();
