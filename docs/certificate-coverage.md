@@ -47,8 +47,8 @@ specific proofs use [the publication gate](build-certificates.md).
 
 The [independent regression](../tools/test_certificate_coverage.py)
 compares the scan with the source index and individual issuance and
-replay operations. Of 140 named functions across 19 standard modules,
-34 have replayable claims and 106 remain unsupported. All eight
+replay operations. Of 141 named functions across 20 standard modules,
+34 have replayable claims and 107 remain unsupported. All eight
 functions in [std.io](../std/io.c100) have replayable claims.
 
 ## Coverage matrix

@@ -34,6 +34,9 @@
 - bench/frame.md
 - bench/frame_cost.py
 - bench/frame_driver.c
+- bench/fuzz-results.json
+- bench/fuzz.md
+- bench/fuzz.py
 - bench/instance-replay.md
 - bench/instance-results.json
 - bench/instance_replay.py
@@ -186,6 +189,7 @@
 - docs/0.39.md
 - docs/0.4.md
 - docs/0.40.md
+- docs/0.41.md
 - docs/0.5.md
 - docs/0.6.md
 - docs/0.7.md
@@ -232,6 +236,7 @@
 - docs/order-certificate.md
 - docs/position.md
 - docs/predicate-certificate.md
+- docs/prefix-certificate.md
 - docs/proof-cache.md
 - docs/proof-inventory.md
 - docs/read-certificate.md
@@ -272,6 +277,7 @@
 - examples/csv_fields.c100
 - examples/faulty_midpoint.c100
 - examples/finite.c100
+- examples/fuzz.c100
 - examples/generics.c100
 - examples/gunzip.c100
 - examples/http.c100
@@ -331,6 +337,7 @@
 - std/compress.c100
 - std/core.c100
 - std/csv.c100
+- std/fuzz.c100
 - std/http.c100
 - std/io.c100
 - std/json.c100
@@ -382,6 +389,7 @@
 - tools/distribution.txt
 - tools/doc.c100
 - tools/format.c100
+- tools/fuzz.c100
 - tools/gzip.c100
 - tools/gzip_host.c
 - tools/ieee.c100
@@ -445,11 +453,13 @@
 - tools/test_extension_syntax.py
 - tools/test_fill_certificate.py
 - tools/test_format.py
+- tools/test_fuzz_campaign.py
 - tools/test_generics.py
 - tools/test_gzip.py
 - tools/test_http.py
 - tools/test_ieee.py
 - tools/test_input_file.py
+- tools/test_interval.py
 - tools/test_intervals.py
 - tools/test_inventory.py
 - tools/test_io.py
@@ -478,6 +488,7 @@
 - tools/test_patch.py
 - tools/test_position.py
 - tools/test_predicate_certificate.py
+- tools/test_prefix_certificate.py
 - tools/test_project_bench.py
 - tools/test_project_check.py
 - tools/test_project_coverage.py
@@ -494,6 +505,7 @@
 - tools/test_reach.py
 - tools/test_read_certificate.py
 - tools/test_rebuild.py
+- tools/test_rebuild_sanitize.py
 - tools/test_recursion.py
 - tools/test_reduction.py
 - tools/test_rounding.py
@@ -523,6 +535,7 @@
 - tools/test_seed_json.py
 - tools/test_seed_lambdas.py
 - tools/test_seed_library.py
+- tools/test_seed_loan_captures.py
 - tools/test_seed_lock.py
 - tools/test_seed_mem.py
 - tools/test_seed_modules.py

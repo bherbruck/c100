@@ -2,7 +2,7 @@
 
 The [paired driver](fuzz.py) runs the same checked midpoint source
 with seed 1. Both drivers run from their own installations with PATH
-empty. The baseline is cbd1993. Both drivers used the same C build flags on the
+empty. The baseline is cbd1993. We used the same C build flags on the
 two branches before the 0.41 version change. Both report 0.40.
 Each pair must emit byte-identical JSON.
 

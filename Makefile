@@ -103,6 +103,8 @@ test: all
 	python3 tools/test_project_session.py $(TEST_CC)
 	python3 tools/test_project_bench.py $(TEST_CC)
 	python3 tools/test_project_fuzz.py $(TEST_CC)
+	python3 tools/test_fuzz_campaign.py $(TEST_CC)
+	python3 tools/test_rebuild_sanitize.py $(TEST_CC)
 	python3 tools/test_project_lock.py $(TEST_CC)
 	python3 tools/test_abi.py $(TEST_CC)
 	python3 tools/test_service.py $(TEST_CC)
@@ -118,6 +120,7 @@ test: all
 	python3 tools/test_gzip.py $(TEST_CC)
 	python3 tools/test_package_gzip.py $(TEST_CC)
 	python3 tools/test_proof.py $(TEST_CC)
+	python3 tools/test_interval.py $(TEST_CC)
 	python3 tools/test_certificate.py $(TEST_CC)
 	python3 tools/test_order_certificate.py $(TEST_CC)
 	python3 tools/test_selection_certificate.py $(TEST_CC)
@@ -126,6 +129,7 @@ test: all
 	python3 tools/test_affine_certificate.py $(TEST_CC)
 	python3 tools/test_predicate_certificate.py $(TEST_CC)
 	python3 tools/test_map_certificate.py $(TEST_CC)
+	python3 tools/test_prefix_certificate.py $(TEST_CC)
 	python3 tools/test_fill_certificate.py $(TEST_CC)
 	python3 tools/test_compare_certificate.py $(TEST_CC)
 	python3 tools/test_equal_certificate.py $(TEST_CC)
@@ -222,6 +226,7 @@ bootstrap: all
 	python3 tools/test_seed_projected_proofs.py
 	python3 tools/test_seed_tagged_ownership.py
 	python3 tools/test_seed_propagation.py
+	python3 tools/test_seed_loan_captures.py
 	python3 tools/test_seed_async.py
 	python3 tools/test_seed_async_callbacks.py
 	python3 tools/test_async_project.py build/c100

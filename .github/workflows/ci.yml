@@ -81,6 +81,10 @@ jobs:
           cmp build/list tools/distribution.txt
           build/c100 rebuild
           build/c100 rebuild
+          build/c100 rebuild --sanitize
+          build/c100 rebuild --sanitize
+          ASAN_OPTIONS=detect_leaks=1 build/c100-sanitize test
+          PATH="" build/c100 fuzz examples/midpoint.c100 midpoint --runs 1000 --seed 1
           build/c100 bootstrap
           cmp build/stage2 build/stage3
           build/stage3 check compiler/build.c100 --json
