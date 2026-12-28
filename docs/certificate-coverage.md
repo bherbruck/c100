@@ -47,18 +47,17 @@ specific proofs use [the publication gate](build-certificates.md).
 
 The [independent regression](../tools/test_certificate_coverage.py)
 compares the scan with the source index and individual issuance and
-replay operations in stage zero. Of 165 named functions across 25 standard modules,
-42 have replayable claims and 123 remain unsupported, including
-`std.real.sqrt`. The additional
+replay operations in stage zero. Of 167 named functions across 25 standard modules,
+42 have replayable claims and 125 remain unsupported, including
+`std.real.sqrt` and the `std.net` functions `with_connection` and `after_close`. The additional
 byte predicate covers `std.dns.host_byte`. It makes no claim about a
 whole DNS message, network driver or peer. All eight
 functions in [std.io](../std/io.c100) have replayable claims.
 
-On those same declarations the [standalone checker](seed-certificates.md)
-replays claims for 23 and reports 142 unsupported in 0.97. This includes
-the two exact HTTP methods and five byte conversions. The eight typed
-reads and writes in `std.io` still need standalone certificate rules.
-These counts are separate from the symbolic safety inventory.
+The [standalone checker](seed-certificates.md) matches the stage-zero
+classification on all 167 declarations, including the eight typed reads
+and writes in `std.io`. These counts are separate from the symbolic
+safety inventory.
 
 ## Coverage matrix
 

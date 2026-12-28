@@ -415,8 +415,8 @@ against the guarded window, each positional weight against the fold
 and all 256 map outputs against the proposed extrema. Repeating a
 minimizing or maximizing byte attains each reported bound.
 
-The direct compiler and stage zero now check the same 42 of 165
-declarations across 25 standard modules. The remaining 123 have no
+The direct compiler and stage zero now check the same 42 of 167
+declarations across 25 standard modules. The remaining 125 have no
 matching certificate rule. This count measures coverage of the typed
 goals in these modules. It makes no claim about whole programs or
 native code.

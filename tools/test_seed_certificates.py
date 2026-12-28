@@ -1728,7 +1728,7 @@ def coverage(folder, stream, zero):
 
     # Cross-check source membership independently, including private
     # declarations, on every installed standard library module.
-    total = 0
+    total = checked = 0
     for source in sorted((ROOT/"std").glob("*.c100")):
         script = 'exec "$1" --certificate-coverage-project < "$2" 3< "$3" 4< "$3"'
         observed = json.loads(run(folder, "/bin/sh", "-c", script, "coverage", stream, source, ROOT))
@@ -1811,7 +1811,8 @@ def coverage(folder, stream, zero):
                 direct = run(folder, "/bin/sh", "-c", issue, "method", stream, source, ROOT, name)
                 assert direct == proof.read_bytes()
         total += observed["summary"]["total"]
-    assert total > 100
+        checked += observed["summary"]["checked"]
+    assert (total, checked) == (167, 42), (total, checked)
 
 
 def exercise(folder, stream, zero):
