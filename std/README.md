@@ -18,6 +18,15 @@ for file in std/*.c100; do build/c100 prove "$file" --strict; done
 
 The verifier checks arithmetic, index safety, the stated result bounds and termination. In the search loop, the invariant establishes that the interval lies within the slice. A nonempty interval has a midpoint strictly below its upper bound. Each branch reduces its length. The result contract covers bounds only. Ordering of the input and the first-match property are outside the current contract language.
 
+## Working with bytes
+
+[std.mem](mem.c100) searches and compares borrowed slices without allocation.
+`find_byte` returns the first matching position or the slice length.
+`compare` returns −1, 0 or 1 in unsigned lexicographic order. A proper
+prefix comes first. Both `equal` and `compare` can return early.
+`fill` writes one byte value across an exclusive mutable view, leaving
+the rest of the buffer unchanged. See the [worked example](../examples/memory.c100).
+
 ## Parsing a borrowed byte slice
 
 [std.text](text.c100) reads one message from `slice<u8>`. Its first byte

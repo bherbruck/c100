@@ -1,0 +1,28 @@
+module memory;
+import std.mem;
+
+// Read a zero-delimited key and compare its binary payload to a prefix.
+#noalloc #noblock #terminates
+i32 main() {
+    u8[7] record = [107, 101, 121, 0, 128, 255, 0];
+    u8[3] key = [107, 101, 121];
+    auto bytes = view(record, 0, record.len);
+    usize split = mem.find_byte(bytes, 0);
+    if (split >= bytes.len) { return 1; }
+
+    auto name = view(bytes, 0, split);
+    if (!mem.equal(name, view(key, 0, key.len))) { return 2; }
+
+    auto payload = view(bytes, split + 1, bytes.len);
+    if (payload.len < 2) { return 3; }
+    auto prefix = view(payload, 0, 2);
+    if (mem.compare(prefix, payload) != -1) { return 4; }
+    if (mem.compare(payload, prefix) != 1) { return 5; }
+    if (mem.find_byte(prefix, 0) != prefix.len) { return 6; }
+
+    // Clear only the payload after the shared views expire.
+    mem.fill(view_mut(record, split + 1, record.len), 0);
+    u8[7] cleared = [107, 101, 121, 0, 0, 0, 0];
+    if (!mem.equal(view(record, 0, record.len), view(cleared, 0, cleared.len))) { return 7; }
+    return 0;
+}

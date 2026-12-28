@@ -27,7 +27,7 @@ def report(*args, status=0):
 
 
 def verify(directory):
-    for module in ("math", "search", "slice", "core", "text"):
+    for module in ("math", "search", "slice", "core", "text", "mem"):
         lib = report("prove", ROOT / "std" / (module + ".c100"), "--strict")
         assert lib["proved"] > 0 and lib["termination"]["proved"] == lib["termination"]["functions"]
     safe = report("prove", GOOD, "--strict")

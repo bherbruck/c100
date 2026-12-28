@@ -129,6 +129,9 @@ for its stated contracts in the current compiler. Other functions report
 `unknown`. This distinction is separate from target availability. See
 [verification](verification.md) for the scope and limits of those claims.
 Capability metadata for the portable library describes its requirements.
+A leaf operation on a mutable slice can report `core` while retaining
+its `external` effect. This rule requires an inferred and published
+external effect alone, with no calls, pointers, closures or arenas.
 A project function whose external effects do not identify a capability
 reports null. Metadata never grants access to resources.
 

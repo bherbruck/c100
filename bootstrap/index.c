@@ -242,6 +242,27 @@ static void callable(Type *type, Use use) {
     putchar(']');
 }
 
+/* The external effect also covers freeing an owner and invoking an
+ * opaque writer. Only classify leaf operations on caller-owned slices
+ * when there are no calls (including intrinsics) or pointer operations. */
+static bool memory_only(Node *nodes) {
+    for (Node *n=nodes; n; n=n->next) {
+        if (n->kind == N_CALL || n->kind == N_ARENA || n->kind == N_LAMBDA ||
+            (n->type && n->type->kind == TY_PTR)) return false;
+        if (!memory_only(n->left) || !memory_only(n->right) || !memory_only(n->args) ||
+            !memory_only(n->body) || !memory_only(n->other)) return false;
+    }
+    return true;
+}
+
+static bool slice_writer(Node *fn) {
+    if (fn->type->effects.inferred != EFFECT_EXTERNAL || !fn->body) return false;
+    for (Node *a=fn->params; a; a=a->next)
+        if (a->type->kind == TY_SLICE && (a->type->flags & F_MUT))
+            return memory_only(fn->body);
+    return false;
+}
+
 static void entry(Context *ctx, Node *fn) {
     printf("{\"schema\":1,\"id\":\"%s.%s\",\"revision\":\"r%016" PRIx64 "\","
            "\"public\":%s,\"start\":%zu,\"end\":%zu,\"signature\":",
@@ -282,6 +303,7 @@ static void entry(Context *ctx, Node *fn) {
         else if (mask & EFFECT_IO) fputs("[\"core\",\"alloc\",\"async\",\"io\"]",stdout);
         else fputs("[\"core\",\"alloc\",\"async\"]",stdout);
     }
+    else if (mask == EFFECT_EXTERNAL && slice_writer(fn)) fputs("[\"core\"]",stdout);
     else if (mask & ~EFFECT_ALLOC) fputs("null",stdout);
     else if (mask & EFFECT_ALLOC) fputs("[\"core\",\"alloc\"]",stdout);
     else fputs("[\"core\"]",stdout);

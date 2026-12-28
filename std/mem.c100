@@ -1,0 +1,63 @@
+module std.mem;
+
+// Return the first index containing value, or bytes.len when it is absent.
+pub #pure #terminates
+usize find_byte(slice<u8> bytes, u8 value)
+    #ensures(result <= bytes.len)
+{
+    usize i = 0;
+    while (i < bytes.len)
+        #invariant(i <= bytes.len)
+        #decreases(bytes.len - i)
+    {
+        if (bytes[i] == value) { return i; }
+        i = i + 1;
+    }
+    return bytes.len;
+}
+
+// Compare unsigned bytes in order. Return -1 for less, 0 for equal and 1
+// for greater. A proper prefix sorts before the longer slice.
+pub #pure #terminates
+i32 compare(slice<u8> a, slice<u8> b)
+    #ensures(-1 <= result && result <= 1)
+    #ensures(result != 0 || a.len == b.len)
+{
+    usize i = 0;
+    while (i < a.len && i < b.len)
+        #invariant(i <= a.len && i <= b.len)
+        #decreases(a.len - i)
+    {
+        u8 x = a[i];
+        u8 y = b[i];
+        if (x < y) { return -1; }
+        if (x > y) { return 1; }
+        i = i + 1;
+    }
+    if (a.len < b.len) { return -1; }
+    if (a.len > b.len) { return 1; }
+    return 0;
+}
+
+// Return true when the slices have the same length and contents.
+// This comparison may stop at the first different byte.
+pub #pure #terminates
+bool equal(slice<u8> a, slice<u8> b)
+    #ensures(!result || a.len == b.len)
+{
+    if (a.len != b.len) { return false; }
+    return compare(a, b) == 0;
+}
+
+// Set every byte in a mutable slice to value.
+pub #effects(external_write) #noalloc #noblock #terminates
+void fill(slice_mut<u8> bytes, u8 value) {
+    usize i = 0;
+    while (i < bytes.len)
+        #invariant(i <= bytes.len)
+        #decreases(bytes.len - i)
+    {
+        bytes[i] = value;
+        i = i + 1;
+    }
+}

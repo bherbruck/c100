@@ -97,6 +97,7 @@ test: all
 	python3 tools/test_generics.py $(TEST_CC)
 	python3 tools/test_borrowed.py $(TEST_CC)
 	python3 tools/test_core.py $(TEST_CC)
+	python3 tools/test_mem.py $(TEST_CC)
 	python3 tools/test_async.py $(TEST_CC)
 	python3 tools/test_async_sema.py $(TEST_CC)
 	python3 tools/test_async_metadata.py $(TEST_CC)

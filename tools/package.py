@@ -47,6 +47,7 @@ def main():
             ["build/c100", "describe", "std.text.parse_message", "--json"],
             ["build/c100", "run", "examples/generics.c100"],
             ["build/c100", "run", "examples/message.c100"],
+            ["build/c100", "run", "examples/memory.c100"],
             ["build/c100", "build", "examples/packet.c100", "--freestanding",
              "--opt", "2", "-o", "build/packet.o"],
             ["build/c100", "doc", "examples/ownership.c100"],
