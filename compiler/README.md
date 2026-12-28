@@ -618,8 +618,10 @@ replaced under `--host` and unbounded callbacks carry an unknown effect
 that exceeds even an explicit list containing all nine names.
 The checker propagates new effects through reverse direct-call edges
 until the summaries stabilize, including calls inside an unreachable
-branch. A pure function may still trap or diverge. The seed rejects
-`#terminates` on callbacks and callback types nested inside aliases.
+branch. A pure function may still trap or diverge. A synchronous callback
+signature with `#terminates` requires a source that also has that guarantee.
+Indirect calls remain outside the seed's termination proof rules. The seed
+rejects async termination promises and callback types nested inside aliases.
 Local bindings and ordinary parameters accept inline thin signatures
 such as `fn(i32)->i32`, with the same contract and effect checks as
 named types. Parameters also accept inline borrowed signatures or named

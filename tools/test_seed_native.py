@@ -210,6 +210,15 @@ i32 main(){
 
 
 def fixtures():
+    yield "total_callback", """module signatures;
+        type Op=fn(i32)->i32 #terminates;
+        #terminates i32 id(i32 n){return n;}
+        Op get(){return id;}
+        i32 main(){
+            fn(i32)->i32 #terminates f=get();
+            Op[2] a=[id,f];
+            return a[1](42);
+        }""", 42
     yield "inline_functions", INLINE_FUNCS, 42
     yield "inline_precondition", INLINE_FUNCS.replace("checked(positive,41)", "checked(positive,0)"), ("T0004", "#requires(n>0)")
     yield "lambda", (ROOT / "examples/seed_lambdas.c100").read_text(), 0

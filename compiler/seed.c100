@@ -15964,10 +15964,10 @@ void callbackSignature(i32 s, bool check) {
     if (interpreting() && ty != VOID) { vmType(ty,resultStart); }
     if (ty < 0 && !callbackRef(ty)) { reject(400, resultStart); }
     i32 flags = promises();
-    if (reg(TERMINATING) != 0) {
-        if (asyncDecl(s)) { fail(400, start(begin), finish(at() - 1)); }
-        reject(200, flags);
-    }
+    // A synchronous callback may require an already checked total
+    // source. checkEffects enforces this for every conversion. This
+    // never substitutes for a proof of a body or an indirect call.
+    if (reg(TERMINATING) != 0 && asyncDecl(s)) { fail(400, start(begin), finish(at() - 1)); }
     if (check) {
         // Without a predicate, optional labels only need to be distinct
         // within this signature. A predicate introduces a real scope.

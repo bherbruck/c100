@@ -77,7 +77,7 @@ programs using borrowed thin slots can now trap sooner.
 - A borrowed signature takes up to 64 data arguments and returns
   data or `void`, subject to the existing callback result restrictions.
   Use a named alias for contracts that reference module constants.
-  Higher-order `fn_ref` signatures and `#terminates` callback annotations
+  Higher-order `fn_ref` signatures and indirect termination proofs
   remain outside the seed profile.
 - A [thin callback](seed-callable-fields.md) can accept a named
   `fn_ref` parameter. The thin callback itself can be stored in a

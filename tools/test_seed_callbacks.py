@@ -178,10 +178,24 @@ with tempfile.TemporaryDirectory(dir=BUILD) as directory:
         reject(path, BASE+"i32 pos(i32 x) #requires(x>0){return x+1;}i32 main(){"+body+"}", "E0400")
     for code, source in INVALID:
         reject(path, source, code)
-    # A function-level proof cannot be supplied by an arbitrary callback.
     path.write_text("module callbacks; type F=fn()->void #terminates;i32 main(){return 0;}")
-    for cc in STAGES[1:]:
-        run(cc, "check", path, status=1)
+    compare(path, out, 0)
+    total = ("type Op=fn(i32)->i32 #terminates;"
+             "#terminates i32 id(i32 n){return n;}i32 bad(i32 n){return n;}")
+    for body in (
+        "i32 main(){Op f=bad;return f(42);}",
+        "i32 main(){Op f=id;f=bad;return f(42);}",
+        "i32 call(Op f){return f(42);}i32 main(){return call(bad);}",
+        "type P=fn(i32)->i32;i32 main(){P f=id;Op g=f;return g(42);}",
+        "Op get(){return bad;} i32 main(){return get()(42);}",
+        "i32 main(){Op f=fn(i32 n)->i32{return n;};return f(42);}",
+        "i32 main(){Op[2] a=[id,bad];return a[0](42);}",
+        "i32 main(){Op f=id;auto g=f;g=bad;return g(42);}",
+    ):
+        reject(path, total+body, "E0400")
+    path.write_text("module callbacks;"+total+
+                    "Op get(){return id;}i32 main(){Op f=get();return f(42);}")
+    compare(path, out, 42)
     # The same source is valid for ordinary builds. Host replacement makes
     # the named function effectful even when it is only taken as a value.
     path.write_text("module callbacks; " + PURE +
