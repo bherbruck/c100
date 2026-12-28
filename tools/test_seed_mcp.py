@@ -130,13 +130,7 @@ def check_sites(actual, reference):
     def sorted_rows(rows):
         return sorted(json.dumps(row, sort_keys=True) for row in rows)
 
-    fields = ("caller", "start", "end", "target", "dispatch", "consumed", "callee",
-              "callerTypeArguments", "typeArguments", "kind", "representation",
-              "callingConvention", "effects")
-    def calls(report):
-        return sorted_rows({k: c[k] for k in fields} for c in report["calls"])
-
-    assert calls(actual) == calls(reference), (calls(actual), calls(reference))
+    assert sorted_rows(actual["calls"]) == sorted_rows(reference["calls"])
     assert sorted_rows(actual["taskEvents"]) == sorted_rows(reference["taskEvents"])
 
 
@@ -151,7 +145,8 @@ i32 step<T>(T x){return inc(1);}
 i32 main(){
     i32 i=0;
     auto a=fn[i](i32 x)->i32{return inc(x+i);};
-    return apply(inc,step::<i32>(a(1))) + step::<u8>(1) + select /* 🌕 " */ ()(2);
+    auto values=[inc];
+    return values[0](3) + apply(inc,step::<i32>(a(1))) + step::<u8>(1) + select /* 🌕 " */ ()(2);
 }
 async i32 run(i32 x){u64 n=now_ticks();await yield_now();return x;}
 async i32 invoke(Worker f){
@@ -177,6 +172,8 @@ async i32 invoke(Worker f){
                   if c["caller"] == "dispatch.step") == [["i32"], ["u8"]]
     closure, = [c for c in table["calls"] if c["representation"] == "closure"]
     assert closure["dispatch"] == "direct" and closure["target"] is None
+    slot, = [c for c in table["calls"] if c["callee"] == "values[0]"]
+    assert slot["effectSummary"]["inferred"] == slot["effects"] == "unknown"
     events = {e["operation"]: e for e in table["taskEvents"]}
     assert events["await"]["pollEffects"] == "unknown"
     assert events["spawn"]["pollEffects"] == ["suspend", "clock"]

@@ -24648,13 +24648,17 @@ void bindingApiCallable(i32 s,i32 use) {
         begin=p+1;
         last=typeEnd(begin);
     }
-    if (io_get(VM_OP,s)<0 || lambda) { bindingApiResolved(resultType); }
-    else { bindingApiText(io_get(VM_SITE,begin),io_get(VM_END,last)); }
+    if (lambda) { bindingLambdaResult(s); }
+    else {
+        if (io_get(VM_OP,s)<0) { bindingApiResolved(resultType); }
+        else { bindingApiText(io_get(VM_SITE,begin),io_get(VM_END,last)); }
+    }
     /* ,"typeArguments": */ irText3(64465668367257900,19650089236265703,58); bindingCallArgs(s);
     bindingApiErrors(resultType);
     /* ,"resultMode": */ irText2(5614215975713673516,15642227311); bindingApiMode(resultType);
     /* ,"requires": */ irText2(7342459138040697132,954739); bindingApiClauses(s,REQUIRES);
     /* ,"ensures": */ irText2(8343986688151343404,7458); bindingApiClauses(s,ENSURES);
+    if (lambda) { bindingLambdaLayout(s); return; }
     if (borrowed) { /* ,"size":16 */ irText2(3563626242043072812,54); }
     else { /* ,"size":8 */ irText(4068029400308568364); }
     /* ,"alignment":8,"captures":[] */ irText4(7339665895336726828,7045469727632177774,6590045667054156400,93);
