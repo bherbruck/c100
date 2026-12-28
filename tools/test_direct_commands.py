@@ -353,6 +353,30 @@ def exercise_optimizer(folder):
             result = command(*run, C100_OPT=mode)
             assert result.stdout==b"42\n" and not result.stderr
     print("Automatic LLVM O2 and codegen-only paths retain trap spans and strict FP vectors")
+
+    # Exercise the installed project path as well as the raw worker
+    # backend. Full O2 must observe job changes across the handoff even
+    # when all callbacks are inlined and the batch loop is optimized.
+    from test_seed_parallel_native import CANCEL, repeated
+    from test_seed_parallel_map import TRY_WORDS, TRY_WORKER
+    pool = folder / "pool"
+    pool.mkdir()
+    (pool/"worker.c100").write_text(TRY_WORKER)
+    entry = pool/"main.c100"
+    flags = ("run","--project",pool,"--opt","2","--print-result")
+    for sample, answer in ((repeated(128), b"42\n"), (TRY_WORDS, b"0\n"), (CANCEL, b"0\n")):
+        entry.write_text(sample)
+        for mode in ("off",""):
+            result = command(*flags, C100_OPT=mode)
+            assert result.stdout==answer and not result.stderr, (mode, result)
+    entry.write_text(CANCEL.replace("6,0,99", "6,99,0"))
+    serial = entry.read_text().replace("pick,3","pick,1")
+    failures = [command(*flags,status=101,C100_OPT=mode) for mode in ("off","")]
+    entry.write_text(serial)
+    reference = command(*flags,status=101,C100_OPT="off")
+    assert reference.stderr.startswith(b"T0004 at [")
+    assert all(not r.stdout and r.stderr==reference.stderr for r in failures)
+    print("Installed pooled dispatch, imported callbacks, cancellation and ordered traps passed")
     print("Optimizer selection and atomic failure checks passed")
 
 
