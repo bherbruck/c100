@@ -79,8 +79,11 @@ address, ownership and access mode. A shared loan cannot grant a
 mutable loan, and transferring an owner still requires a move.
 Record identity and the restrictions on borrowed callbacks and
 capturing closures also apply.
-Live sessions accept named thin payloads. C interfaces and freestanding
-transforms exclude direct callback payloads.
+Live sessions accept named and inline thin signatures inside tags.
+An interactive VM task can retain a tagged async callback across a
+suspension. [Native live execution](seed-live-native.md#thin-functions)
+requires synchronous callbacks. C interfaces and freestanding transforms
+exclude direct callback payloads.
 
 ## Seed limits
 

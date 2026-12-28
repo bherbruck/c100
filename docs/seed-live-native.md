@@ -48,7 +48,7 @@ Internal calls can also pass and return records, fixed arrays and
 thin functions by value. A record field may contain another record,
 a scalar, a thin function, a fixed array or a tagged value. Array
 elements may also be records or fixed arrays. Nested `Option` and
-`Result` values can carry records, arrays and named thin callbacks.
+`Result` values can carry records, arrays and thin callbacks.
 Use tagged types inline or define a direct alias such as
 `type Answer = Result<i32,bool>;`. Constructors, copies, pattern bindings,
 `match` and `?` all run in native code.
@@ -284,15 +284,15 @@ slot through a mutable view during argument evaluation affects the next
 lookup only. Each value occupies one guest cell and holds an integer
 identifier private to the checked revision.
 
-Use a named thin signature for a callback inside `Option` or either arm
-of `Result`. In this example `call read 41` returns 42 and `call read 0`
-returns -1. The command interface cannot accept or return a callback.
+A callback inside `Option` or either arm of `Result` can use a named or
+inline thin signature. In this example `call read 41` returns 42 and
+`call read 0` returns -1. The native command interface cannot accept or
+return callbacks or tagged values.
 
 ```c100
 module choices;
-type Op=fn(i32)->i32;
 i32 inc(i32 n){return n+1;}
-Option<Op> choose(bool use){if(use){return Some(inc);}return None;}
+Option<fn(i32)->i32> choose(bool use){if(use){return Some(inc);}return None;}
 i32 read(i32 n){
     match(choose(n>0)){
         Some(f)=>{return f(n);}
@@ -303,10 +303,13 @@ i32 read(i32 n){
 
 Matching a callback or propagating it through `?` preserves its checked
 signature and contracts. A compatible reload can change the target.
-The compiler republishes the functions that create selectors and
-the sites that dispatch them. A change to the declared slot type
-requires a restart. Neither a capturing lambda nor a borrowed
-`fn_ref` can occupy the payload.
+The compiler compares the source tokens of declared signatures on reload.
+Changing a parameter to a different record with the same layout, changing
+an effect bound or changing a contract in a declaration requires a restart.
+An inline signature has a private identifier within its checked snapshot.
+If an edit moves these identifiers, the compiler republishes the functions
+that create selectors together with the sites that dispatch them. Neither
+a capturing lambda nor a borrowed `fn_ref` can occupy the payload.
 
 An inferred local storing a captureless lambda has an unrestricted
 effect bound. Use an explicit slot such as `fn(i32)->i32 #pure f`
