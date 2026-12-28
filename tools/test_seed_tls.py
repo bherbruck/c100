@@ -1,0 +1,178 @@
+"""Direct TLS loopback with temporary trust roots and no C compiler or adapter."""
+import argparse
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+from test_seed_stream import ROOT, command, tool_env
+
+MODE = "--linux-loopback-tls"
+NETWORK = ROOT / "examples/network"
+APP = (NETWORK / "secure.c100").read_bytes()
+MODULES = b"\0" + (NETWORK / "transport.c100").read_bytes() + b"\0" + (NETWORK / "frames.c100").read_bytes()
+LAUNCH = ("--tls", "root.pem", "local.pem", "leaf.key")
+
+# The server withholds its handshake. Exercise a real stalled client,
+# cancellation, refusal of application bytes and irreversible failure.
+STALLED = b"""
+    i64 rc=linux_handshake(client);
+    auto budget=transport.deadline_with(linux_clock,2000,0);
+    while (rc==-115) {
+        #check(transport.ready_with(linux_clock,linux_wait,client,budget,1)==0);
+        rc=linux_handshake(client);
+    }
+    #check(rc==-11 && linux_wait(client,0,0,1)==-110);
+    i64 timer=linux_timer(5);
+    #check(timer>0 && linux_wait(client,timer,0,2000)==-125);
+    #check(linux_handshake(timer)==-9 && linux_close(timer)==0);
+    #check(linux_finish(timer)==-9 && linux_close(timer)==-9);
+    u8[1] data=[99];
+    #check(linux_pull(client,view_mut(data,0,1))==-71 && data[0]==99);
+    #check(linux_push(client,view(data,0,1))==-71 && linux_handshake(client)==-71);
+    return true;
+"""
+
+# A read retry cannot switch sizes or turn into an unrelated operation.
+PENDING = b"""
+    auto budget=transport.deadline_with(linux_clock,2000,0);
+    #check(both(linux_handshake,client,server,budget));
+    u8[2] data=[71,72];
+    #check(linux_pull(server,view_mut(data,0,0))==-22);
+    #check(linux_push(server,view(data,0,0))==-22);
+    #check(linux_pull(server,view_mut(data,0,2))==-11);
+    #check(linux_pull(server,view_mut(data,0,2))==-11);
+    #check(linux_pull(server,view_mut(data,0,1))==-71);
+    #check(data[0]==71 && data[1]==72);
+    #check(linux_finish(server)==-71 && linux_push(server,view(data,0,2))==-71);
+    return true;
+"""
+
+# An unclean peer close must not turn into authenticated EOF.
+TRUNCATED = b"""
+    auto budget=transport.deadline_with(linux_clock,2000,0);
+    #check(both(linux_handshake,client,server,budget));
+    #check(linux_close(server)==0);
+    u8[1] data=[99];
+    i64 rc=linux_pull(client,view_mut(data,0,1));
+    while (pending(rc)) {
+        #check(transport.ready_with(linux_clock,linux_wait,client,budget,want_direction(rc))==0);
+        rc=linux_pull(client,view_mut(data,0,1));
+    }
+    return rc==-71 && data[0]==99;
+"""
+
+
+def variant(body):
+    start = APP.index(b"{", APP.index(b"bool exchange(")) + 1
+    end = APP.index(b"\n}", start)
+    source = APP[:start] + body + APP[end:]
+    if body == TRUNCATED:
+        source = source.replace(b"return linux_close(server)==0 && ok;", b"return linux_close(server)==-9 && ok;")
+    return source
+
+
+def credentials(folder):
+    openssl = shutil.which("openssl")
+    assert openssl, "OpenSSL 3 is required for disposable local test certificates"
+
+    def issue(*args):
+        subprocess.run([openssl, *args], cwd=folder, check=True, capture_output=True, timeout=10)
+
+    for name in ("root", "other"):
+        issue("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+              "-nodes", "-days", "1", "-subj", f"/CN={name}", "-addext", "basicConstraints=critical,CA:TRUE",
+              "-keyout", f"{name}.key", "-out", f"{name}.pem")
+    issue("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+          "-subj", "/CN=localhost", "-keyout", "leaf.key", "-out", "leaf.csr")
+    for serial, (name, dns) in enumerate((("local", "localhost"), ("wrong", "other.test"), ("cn", "")), 2):
+        ext = "basicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n"
+        if dns:
+            ext += f"subjectAltName=DNS:{dns}\n"
+        (folder / "extensions").write_text(ext)
+        issue("x509", "-req", "-in", "leaf.csr", "-CA", "root.pem", "-CAkey", "root.key",
+              "-set_serial", str(serial), "-days", "1", "-extfile", "extensions", "-out", f"{name}.pem")
+    issue("pkey", "-in", "leaf.key", "-aes-256-cbc", "-passout", "pass:fixture", "-out", "encrypted.key")
+
+
+def rejection(stream):
+    for sig in ("linux_file()", "linux_datagram()", "linux_read(i64 key,slice_mut<u8> data)",
+                "linux_write(i64 key,slice<u8> data)", "linux_shutdown(i64 key)",
+                "linux_handshake(u64 key)", "linux_finish(i32 key)",
+                "linux_pull(i64 key,slice<u8> data)", "linux_push(i64 key,slice_mut<u8> data)"):
+        source = f"module invalid; #extern_c i64 {sig}; i32 main(){{return 0;}}"
+        assert command([stream, MODE], source.encode(), status=1).startswith(b"E0400")
+    assert command([stream, "--linux-loopback"], APP + MODULES, status=1).startswith(b"E0400")
+    plain = command([stream, "--linux-loopback"],
+                    b"module plain; #extern_c i64 linux_listen(); i32 main(){return 0;}")
+    assert b"@SSL_" not in plain and b"@OPENSSL_" not in plain
+
+
+def build(folder, name, module, level, tools):
+    obj, exe = folder / (name + ".o"), folder / name
+    command([tools["C100_LLC"], "-filetype=obj", f"-O={level}", "-o", obj, "-"], module)
+    command([tools["C100_LD"], "-e", "_start", "--dynamic-linker", "/lib64/ld-linux-x86-64.so.2",
+             "--build-id=none", "--fatal-warnings", "-o", exe, obj,
+             "-l:libssl.so.3", "-l:libcrypto.so.3", "-lc"])
+    return exe
+
+
+def run(exe, args=LAUNCH, status=0, trace=False):
+    cmd = [exe, *args]
+    if trace:
+        cmd = [shutil.which("strace"), "-f", "-qq", "-s", "128", "-o", exe.name + ".log", *cmd]
+    p = subprocess.run(cmd, input=b"", capture_output=True, timeout=10, cwd=exe.parent, env={"PATH": ""})
+    assert p.returncode == status and not p.stdout, (cmd, p.returncode, p.stderr[:400])
+    if status != 101:
+        assert not p.stderr, p.stderr[:400]
+    if trace:
+        calls = exe.with_suffix(".log").read_text()
+        assert calls.count("execve(") == 1 and "clone(" not in calls and "clone3(" not in calls
+        assert calls.count("connect(") == 1 and calls.count("bind(") == 1
+        assert calls.count('inet_addr("127.0.0.1")') >= 3
+        opened = re.findall(r"\b(?:socket|accept4)\(.*\) += (\d+)$", calls, re.M)
+        assert len(opened) == 3
+        rest = calls[calls.index("accept4("):]
+        for fd in opened:
+            assert re.search(rf"\bclose\({fd}\) += 0$", rest, re.M), (fd, rest[-300:])
+        if not status:
+            assert calls.count(r'"\27\3\3') >= 6
+            assert "ping" not in rest and "PING" not in rest
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--stream", type=Path, required=True)
+    parser.add_argument("--zero", type=Path)
+    parser.add_argument("--trace", action="store_true")
+    args = parser.parse_args()
+    if args.zero:
+        command([args.zero, "check", NETWORK / "secure.c100", "--json"])
+    rejection(args.stream)
+    tools = tool_env()
+    cases = {"secure": APP, "stalled": variant(STALLED), "pending": variant(PENDING),
+             "truncated": variant(TRUNCATED), "trap": variant(b" #check(false); return false;")}
+    modules = {name: command([args.stream, MODE], source + MODULES) for name, source in cases.items()}
+    with tempfile.TemporaryDirectory(prefix="C100 TLS ") as name:
+        folder = Path(name)
+        credentials(folder)
+        for level in (0, 2):
+            apps = {name: build(folder, name, ir, level, tools) for name, ir in modules.items()}
+            app = apps["secure"]
+            run(app, trace=args.trace)
+            for other in ("stalled", "pending", "truncated"):
+                run(apps[other])
+            run(apps["trap"], status=101, trace=args.trace)
+            run(app, ("--tls", "other.pem", "local.pem", "leaf.key"), 1, trace=args.trace)
+            for cert in ("wrong.pem", "cn.pem"):
+                run(app, ("--tls", "root.pem", cert, "leaf.key"), 1)
+            for invalid in ((), LAUNCH[:-1], LAUNCH + ("extra",), ("--input-file", *LAUNCH[1:]),
+                            ("--tls", "missing.pem", *LAUNCH[2:]), (*LAUNCH[:-1], "other.key"),
+                            (*LAUNCH[:-1], "encrypted.key")):
+                run(app, invalid, 2)
+    print("Direct TLS 1.3 loopback, trust, SAN, cancellation and no plaintext fallback passed at O0 and O2")
+
+
+if __name__ == "__main__":
+    main()

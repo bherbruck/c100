@@ -6,7 +6,8 @@ its own listener, sends a framed request and returns an uppercase response.
 [Transport policy](../examples/network/transport.c100), [framing](../examples/network/frames.c100)
 and both endpoints are C100. The compiler emits internal LLVM routines
 for the Linux system calls. The executable needs neither a C frontend nor
-a C runtime, external adapter or daemon.
+a C runtime, external adapter or daemon. For a separately authorized
+dynamic provider, see [direct loopback TLS](seed-tls.md).
 
 ## Use the direct installation
 
