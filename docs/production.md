@@ -38,6 +38,20 @@ and [rule matrix](certificate-coverage.md).
 The [component inventory](implementation.md) assigns migration work.
 The C99 source bootstrap and independent oracles keep separate jobs.
 
+### Which compiler can rebuild itself?
+
+The standalone installation can rebuild its compiler, planner, formatter
+and language server directly from C100 source. The compiler emits the
+runtime into LLVM modules. The installation includes library sources
+and uses shell adapters for file and process operations. The
+[offline test](../.github/installed-package-ir.sh) audits executions
+and linker inputs, then compares the archive built from a clean source
+tree with the cold bootstrap's archive. The default distribution still
+uses the separate C99 driver. A working standalone rebuild establishes
+a reproducible starting point for the remaining ports.
+
+### Cutover checks
+
 - [x] [Build midpoint](seed-native.md) and arithmetic and contract failures using the installed C100 compiler, LLVM and a linker. Audit subprocesses and inputs offline with no C frontend, headers, stage zero, Make or Python. Reject unsupported features without fallback.
 - [x] [Rebuild the direct compiler](self-rebuild.md) from the complete seed source. Compare three generations of LLVM IR, objects and executables and run the acceptance manifest.
 - [x] [Upgrade a source checkout](direct-dist.md#build-a-clean-source-checkout-with-an-installed-compiler) with the previous standalone release. Compare the resulting archive with the independent bootstrap.
@@ -59,6 +73,14 @@ The C99 source bootstrap and independent oracles keep separate jobs.
   Test from committed source and the distribution without Make or Python.
   Retain independent validation, compare stage 2 and 3 binaries and require
   token, generated C and optimized IR agreement.
+- [x] Reuse unmodified scalar bodies across imported live programs and
+  [measure entry edits](../bench/project-reuse.md) through the first
+  result in both engines. Resolve the complete graph, remap calls and
+  constants, recheck changed bodies and reject stale locks.
+- [x] Run [named and foreground live sessions](direct-dist.md#share-a-running-session)
+  on files and projects with pinned native tools. Reject a failed
+  certificate before replacing a working generation. Keep existing
+  handles stable on opt-in private helper insertion.
 - [ ] Preserve project locks, artifact identity and atomic replacement
   under failure and concurrency. Compare clean checks with incremental
   edits and shared sessions. Track real compiler edits through diagnostics
@@ -121,6 +143,9 @@ both optimization settings. Keep timing separate from CI correctness.
 - [x] Generate Linux x86-64 headers for [imports](c-imports.md) and [exports](c-api.md) including scalar views and flat records. Compare the [seed import header](seed-imports.md) with stage zero.
 - [x] Compare [all four stages](seed-exports.md) on generated declarations, C object imports, native export calls, layouts, traps and transactional outputs.
 - [x] Bind [typed callback registrations](c-api.md#typed-callbacks) to a generation, drain earlier calls and reject stale replacement and unregister.
+- [x] Validate [ABI 2 borrowed ranges](seed-exports.md#checked-export-ranges)
+  in C100 before staging caller data. Check overlap, alignment, size
+  and budget failures with unchanged output at both optimization levels.
 - [ ] Check imports and exports against explicit C declarations and
   generated headers. Test signed and unsigned widths, views, record
   layout, calling conventions and incompatible signatures on each target.
