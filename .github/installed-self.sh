@@ -139,6 +139,9 @@ test ! -s check.stdout
 trace tokens seed3 /src/midpoint.c100 - --tokens
 head -3 tokens.stdout > prefix
 printf '0 6\n7 11\n11 12\n' | cmp - prefix
+mkdir interpret
+trace interpret seed3 /src/midpoint.c100 - --interpret
+printf '0\n' | cmp - interpret.stdout
 build mid seed3 midpoint --print-result
 mkdir execute
 trace execute mid - -

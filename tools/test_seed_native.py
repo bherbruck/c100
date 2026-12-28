@@ -209,6 +209,10 @@ def fixtures():
     yield "enum_table", THIN.replace("Test copy = accepts;", "Test copy = accepts; const Phase[2] steps = [Phase.Two,Phase.One]; #check(steps[1]==START);"), 42
     yield "computed", THIN, 42
     yield "computed_trap", THIN.replace("return n != 0;", "return 1 / (n - 3) > 0;"), ("T0002", "1 / (n - 3)")
+    yield from scalar_fixtures()
+
+
+def scalar_fixtures():
     yield "loops", LOOPS.replace("1000000","41"), 42
     yield "invariant", LOOPS.replace("i >= LO", "i < 5"), ("T0008", "#invariant(i < 5)")
     yield "midpoint", (ROOT / "examples/midpoint.c100").read_text(), 0
