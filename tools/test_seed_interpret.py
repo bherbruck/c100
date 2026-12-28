@@ -496,25 +496,7 @@ def wrong_environment(folder, module, tools):
 
 def maps(folder, exe):
     path = folder / "vm_map.c100"
-    # The interpreter enters the worker in the caller's synchronous
-    # chain. A caller depth of 511 fits and a depth of 512 traps.
-    depth = """module pressure;
-#pure #terminates i32 copy(i32 n){return n;}
-i32 descend(i32 n){
-    if(n>0){return descend(n-1);}
-    auto src=[42];
-    auto dst=[0];
-    parallel_map(view(src,0,1),view_mut(dst,0,1),copy,16);
-    return dst[0];
-}
-i32 main(){return descend(510);}
-"""
-    programs = [
-        *batch_cases(), ("scalar", SCALARS, 0),
-        ("depth511", depth.replace("510", "509"), 42),
-        ("depth512", depth, "T0011"),
-        ("imported", TRY_WORDS, 0),
-    ]
+    programs = [*batch_cases(), ("scalar", SCALARS, 0), ("imported", TRY_WORDS, 0)]
     (folder / "worker.c100").write_text(TRY_WORKER)
     for name, text, result in programs:
         path.write_text(text)

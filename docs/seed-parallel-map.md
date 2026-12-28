@@ -88,8 +88,7 @@ caller's remaining instruction and call-depth budgets, like stage
 zero. It stores the intermediate values on the operand stack until
 the last successful job. A cancellation returns the first failing
 index without publishing any staged values. Worker entry at caller
-depth 511 succeeds. At depth 512 it traps with `T0011`. The direct
-LLVM workers described below currently start at depth zero.
+depth 511 succeeds. At depth 512 it traps with `T0011`.
 
 ## Direct LLVM workers
 
@@ -106,7 +105,12 @@ python3 tools/test_seed_parallel_native.py
 ```
 
 The generated static executable includes a typed thunk for each map.
-Each job starts with depth zero and gets one scalar by value. For a
+Each job gets one scalar by value and inherits the caller's logical
+call depth. This applies to both serial and forked workers. With
+511 active caller frames, the worker may enter as frame 512. With
+512 active caller frames, a nonempty map traps with `T0011` at the
+worker's declaration before running the body. An empty batch does
+not enter a worker or spend a call frame. For a
 cancellable job the thunk checks the `Option` tag first. Only `Some`
 has a payload to stage. Worker purity and termination, operand
 types and both loans are checked before emission. The view expressions
@@ -123,7 +127,7 @@ width. The successful commit to a `u8` view stores only the low byte
 of each staged word and leaves neighboring bytes untouched.
 
 The pool width is the smaller of the requested count and input length.
-At width one the caller executes jobs in order with a fresh depth budget.
+At width one the caller executes jobs in order on the calling thread.
 The generated loop stages the complete result on the stack. At larger
 widths the generated program uses these Linux primitives.
 
