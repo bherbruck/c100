@@ -396,9 +396,22 @@ truncates toward zero. NaN, infinity and out-of-range results trap with
 interpreted and native operations. An incompatible environment traps
 with `T0014` at the operation's source span.
 
+Thin functions and noncapturing lambdas can be passed, returned and
+stored in records or dispatch tables. The interpreter evaluates a
+computed callee once before its arguments. A closure such as
+`fn[x,&y](i32 z)->i32{return x+y+z;}` copies `x` when created and
+borrows `y` until the last use. A local copy of the closure shares
+its immutable environment. Pass `borrow_fn(local)` to a `fn_ref`
+parameter for a synchronous call. The checker rejects escapes,
+conflicting loans and incompatible signatures, effects and contracts.
+A borrowed thin function uses one extra adapter frame. A borrowed
+closure enters its lifted body directly. The [seed limits on
+captures](seed-lambdas.md#boundaries) apply, including 64 captures
+and 256 value cells per literal.
+
 The raw `--interpret` and `--eval` streams accept a single synchronous
-module without imports. Pointers, callbacks
-and tasks fall outside this profile. Unsupported constructs are rejected even in
+module without imports. Pointers and tasks fall
+outside this profile. Unsupported constructs are rejected even in
 functions that would never run.
 
 The C100 checker lowers expressions and control flow into a private
@@ -406,8 +419,11 @@ instruction buffer. The interpreter uses explicit frames and the same
 checked integer arithmetic as constant evaluation. Calls beyond 512
 active frames trap with `T0011`. Each run has a budget of 10,000,000
 interpreter instructions and 262,144 value slots shared by arguments,
-entry copies, results, locals and temporary operands. Each scalar
-uses one slot, including a byte. A slice uses one slot. Exhausting either
+entry copies, results, locals, capture environments and temporary
+operands. Each scalar, slice or function descriptor uses one slot.
+Each closure site reserves space in the defining frame for the copied
+values and one slot per shared capture. At invocation the callee
+receives read-only copies of the captured values. Exhausting either
 budget traps with `T0010`. Instruction counts are specific to this
 interpreter. The compiler rejects expression nesting beyond 128 levels
 or more than 262,143 instructions during lowering.
