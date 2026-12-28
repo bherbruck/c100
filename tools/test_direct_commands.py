@@ -1190,6 +1190,156 @@ def rule_pins(folder):
     print("Standalone rule pins passed replay, live, campaign, cache and snapshot checks")
 
 
+def exact_pins(folder):
+    """Pin every parameter group independently of the generated JSON."""
+    import json
+    from test_seed_certificates import CURSOR_CASES, MAPPED_SOURCE, PREFIX_SOURCE, window
+
+    cli = folder / "bin/c100"
+    root = folder / "exact policy"
+    root.mkdir()
+    source = root / "main.c100"
+    proof = root / "proof"
+    raw = folder / "bin/c100-ir"
+
+    def run(*args,status=0,**tools):
+        r = subprocess.run([cli,*args],cwd=root,env=dict(os.environ,**tools),
+                           capture_output=True,timeout=15)
+        assert r.returncode==status,(args,r)
+        return r.stdout
+
+    def check(program,name,rule,value,*others):
+        source.write_bytes(program)
+        run("prove",source,"--certify",name,"-o",proof)
+        base = f"{name}@{rule}="
+        report = json.loads(run("replay-proof",source,base+value,proof,"--json"))
+        assert report["requiredRule"]==rule+"="+value and report["rule"]==rule
+        run("check",source,"--require-cert",base+value,proof)
+        for mismatch in others:
+            assert not run("check",source,"--require-cert",base+mismatch,proof,status=1)
+        run("check",source,"--require-cert",base+value,proof)
+        return "--require-cert",base+value,proof
+
+    def mask(lo,hi):
+        return f"{(1 << hi) - (1 << lo):064x}"
+
+    decimal = mask(48,58)
+    check(PREFIX_SOURCE,"accept","byte-predicate-v1",decimal,mask(48,57),mask(49,58))
+    check(PREFIX_SOURCE,"prefix","byte-prefix-v1","clamped:"+decimal,
+          "bounded:"+decimal,"clamped:"+mask(48,59))
+    bounded = PREFIX_SOURCE.replace(
+        b"usize i){\n    if(i>a.len){return a.len;}",
+        b"usize s)#requires(s<=a.len)#ensures(s<=result&&result<=a.len){usize i=s;"
+    ).replace(b"#invariant(i",b"#invariant(s<=i&&i").replace(b"&&accept",b"&&!accept")
+    opposite = f"{int(decimal,16)^((1<<256)-1):064x}"
+    check(bounded,"prefix","byte-prefix-v1","bounded:"+opposite,
+          "clamped:"+opposite,"bounded:"+decimal)
+    check(b"module windows;"+CURSOR_CASES["allowed"][3].encode(),"allowed","byte-range-v1",
+          mask(20,220),mask(20,219),mask(21,220))
+    sequence = b"\0\xff"+bytes(range(14))
+    check(b"module windows;"+window(sequence),"test","byte-literal-v1",
+          sequence.hex(),sequence[:-1].hex(),sequence[::-1].hex())
+
+    # A perfectly good replacement proof can change the accepted set.
+    # An unchanged rule name cannot authorize it under a retained mask.
+    predicate = b"module digits;bool digit(u8 x){return x>=48&&x<=57;}i32 main(){return 0;}"
+    gate = check(predicate,"digit","byte-predicate-v1",decimal)
+    cache, app = root/"native cache",root/"guarded app"
+    compile_cmd = ("build",source,"--cache",cache,"-o",app)
+    run(*compile_cmd,*gate)
+    prior = {p:p.read_bytes() for p in cache.iterdir()}
+    assert prior
+    app.write_bytes(b"unchanged")
+    with subprocess.Popen([cli,"live",source,*gate],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE,env={"PATH":""}) as proc:
+        try:
+            assert json.loads(proc.stdout.readline())["revision"]==1
+            source.write_bytes(predicate.replace(b"<=57",b"<=58"))
+            run("prove",source,"--certify","digit","-o",proof)
+            output,errors = proc.communicate(b"reload 1\ncall digit 58\nquit\n",timeout=10)
+            refused, kept = map(json.loads,output.splitlines())
+            assert not refused["ok"] and refused["revision"]==1 and kept["value"] is False
+            assert proc.returncode==0 and not errors
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    run(*compile_cmd,*gate,status=1)
+    assert app.read_bytes()==b"unchanged" and prior=={p:p.read_bytes() for p in cache.iterdir()}
+    updated = ("--require-cert","digit@byte-predicate-v1="+mask(48,59),proof)
+    run(*compile_cmd,*updated)
+    current = app.read_bytes()
+    assert current!=b"unchanged"
+    run(*compile_cmd,*gate,status=1)
+    assert app.read_bytes()==current
+
+    table = bytes(3 if x<10 else x-5 for x in range(256)).hex()
+    changed = table[:-2]+"00"
+    check(MAPPED_SOURCE,"unit","mapped-byte-fold-v1","16:10:"+table,
+          "16:01:"+table,"15:10:"+table,"16:10:"+changed)
+    check(MAPPED_SOURCE,"join","byte-fold-v1","16:10","16:01","16:102","17:10")
+    members = ",".join(f"M{i}" for i in range(256))
+    enum = (f"module sample;enum Fault{{{members}}};"
+            "Result<u8,Fault> read(u8 x){if(x==0){return Err(Fault.M0);}"
+            "if(x==255){return Err(Fault.M255);}return Ok(x);}").encode()
+    codes = "100"+"".join(f"{i:03x}" for i in range(1,255))+"1ff"
+    tagged = "sample.Fault:"+members+":"+codes
+    check(enum,"read","byte-result-map-v1",tagged,tagged.replace("sample.","sample.x."),
+          tagged.replace("M4,M5","M5,M4"),tagged[:-3]+"0ff",tagged.replace("M13,",""))
+    # The raw reader must also enforce policy syntax, even with no planner.
+    data = enum+b"\0"+proof.read_bytes()
+    for suffix,status in ((tagged,0),(tagged+"0",1),(tagged[:-1],1),('x"',1),("",1)):
+        r = subprocess.run([raw,"--replay-proof","read@byte-result-map-v1="+suffix],
+                           input=data,capture_output=True,timeout=10)
+        assert r.returncode==status
+        if status:
+            assert not r.stdout and r.stderr.startswith(b"E0700 ")
+        else:
+            assert json.loads(r.stdout)["requiredRule"]=="byte-result-map-v1="+tagged
+    program = MAPPED_SOURCE.replace(b"u8 convert",b"pub u8 convert")
+    guard = check(program,"convert","byte-map-v1",table,changed)
+    out = root / "lib"
+    build = ("build",source,"--c-api","-o",out)
+    run(*build,"--require-cert","convert@byte-map-v1="+changed,proof,status=1,C100_LLC="/missing")
+    assert not out.exists()
+    run(*build,*guard)
+    assert (out/"c100.h").is_file()
+
+    examples = BUILD.parent/"examples/numerical"
+    helper = (examples/"accuracy.c100").read_bytes()
+    (root/"accuracy.c100").write_bytes(helper)
+    check(helper,"product","ieee-product-v1","64:1:1000000000","32:1:1000000000",
+          "64:2:2000000000","64:18446744073709551615:1000000000","64:0:1")
+    single = helper.replace(b"f64",b"f32").replace(b"1000000000",b"32")
+    check(single,"product","ieee-product-v1","32:1:32","64:1:32")
+    rounding = (examples/"multiply_add.c100").read_bytes()
+    check(rounding,"fused","ieee-fma-v1","64:1000:1000:1000:1:17179869184",
+          "64:1000:1000:1000:1:8589934592")
+    check(rounding,"separate","ieee-mul-add-v1","64:1000:1000:1000:1:8589934592",
+          "64:1000:999:1000:1:8589934592")
+    exact = "64:800:800:12:1:8589934592:1:1000000000"
+    fields = exact.split(":")
+    changes = [":".join(fields[:i]+[str(v)]+fields[i+1:])
+               for i,v in enumerate((32,799,801,13,2,8589934591,2,999999999))]
+    check((examples/"product_add.c100").read_bytes(),"blend","ieee-product-add-v1",exact,*changes)
+
+    for rule, values in {
+        "byte-predicate-v1": ("",decimal.upper(),decimal[:-1]),
+        "byte-prefix-v1": (decimal,"otherxx:"+decimal,"clamped:"+decimal+"0"),
+        "byte-result-map-v1": ("Fault:Yes:"+codes,"m.E::"+codes,
+                               tagged[:-3]+"200",tagged.replace("M4,","M4,More,")),
+        "byte-map-v1": (table.upper(),table+"0",table[:-1]),
+        "byte-fold-v1": ("016:01","1:01","257:01","10:11","10:02","10:0","10:12340"),
+        "mapped-byte-fold-v1": ("16:10","16:01:"+table[:-1]),
+        "byte-literal-v1": ("","1","aA","00"*17),
+        "ieee-product-v1": ("32:0:0","64:1:1:0","16:2:3","64:18446744073709551616:1"),
+        "ieee-product-add-v1": (exact+":",exact[:-10]+"0",exact.replace("12:","012:"),
+                               exact.replace("12:","0:"),exact.replace("12:","1001:"))
+    }.items():
+        for value in values:
+            run("check",source,"--require-cert","blend@"+rule+"="+value,proof,status=2)
+    print("Exact byte, map, fold, tagged enum and numerical policies passed")
+
+
 def certificates(folder):
     import json
 
@@ -2215,6 +2365,7 @@ if __name__ == "__main__":
         certificate_cache(folder)
         certificates(folder)
         rule_pins(folder)
+        exact_pins(folder)
         verify(folder / "bin/c100-plan")
         task_plans(folder / "bin/c100-plan")
         exercise_tasks(folder)
