@@ -43,7 +43,16 @@ def main():
             raise AssertionError(d)
         check(src, prefix + b"10 < 20 < 30; }", "E0100")
         check(src, prefix + b"true == false != true; }", "E0100")
-        check(src, prefix + b"0; } #comptime i32 x() { return 0; }", "E0200")
+        misplaced = prefix + b"0; } #comptime i32 x() { return 0; }"
+        directive, = check(src, misplaced, "E0200")
+        assert misplaced[directive["start"]:directive["end"]] == b"#comptime"
+        for marker in (b"Option<>", b"Result<i32,>"):
+            bad = b"module m; " + marker + b" f(){return None;}"
+            err, = check(src, bad, "E0100")
+            assert err["start"] == bad.index(b">") and err["end"] == err["start"] + 1
+        deep = b"module m; " + b"Option<" * 2000 + b"i32" + b">" * 2000 + b" f(){return None;}"
+        err, = check(src, deep, "E0100")
+        assert err["start"] == len(b"module m; ") + 128 * len(b"Option<")
         check(src, b"module demo; #pure #pure i32 f(){return 0;}", "E0100")
         check(src, b"module demo; i32 main(){fn()->void {}(); return 0;}")
         check(src, b"module demo; i32 main(){fn()->void f=fn()->void{}; f(); return 0;}")
@@ -51,10 +60,37 @@ def main():
         check(src, b"module demo; i32 main(){return -(2147483648);}", "E0401")
         for chain in [b"!" * 50000 + b"true", b"1+" * 50000 + b"1",
                       b"x" + b".a" * 50000, b"(" * 50000 + b"1" + b")" * 50000]:
-            check(src, prefix + chain + b"; }", "E0100")
+            err, = check(src, prefix + chain + b"; }", "E0100")
+            offset = 127 if chain.startswith((b"!", b"(")) else 1025
+            assert err["start"] == len(prefix) + offset and err["end"] == err["start"] + 1, err
+        # The statement, block and function also contribute to tree height.
+        for ops in range(508, 513):
+            value = prefix + b"1+" * ops + b"1; }"
+            if ops == 508:
+                check(src, value)
+            else:
+                d, = check(src, value, "E0100")
+                assert d["start"] == {509: len(value), 510: len(value), 511: value.index(b"}"),
+                                      512: value.rindex(b";")}[ops]
         errors = check(src, b"module m; i32 f(){return ;+;} i32 g(){return (;}", "E0100")
         if len(errors) != 2 or errors[0]["start"] >= errors[1]["start"]:
             raise AssertionError(errors)
+
+        # Recovery must stay within each declaration, even across a nested
+        # block, a valid lambda, a second deep parse or the error ceiling.
+        first = b"module m; i32 f(){return ;+;} "
+        valid = b"void ok(){fn()->void f=fn()->void{}; f();} "
+        second = b"i32 g(){if(true){return (;}return 1;}"
+        body = first + valid + second
+        errors = check(src, body, "E0100")
+        assert [d["start"] for d in errors] == [body.index(b"+"), body.index(b"(;")+1]
+        nested = first + b"i32 g(){return "
+        errors = check(src, nested + b"("*2000 + b"1" + b")"*2000 + b";}", "E0100")
+        assert [d["start"] for d in errors] == [first.index(b"+"), len(nested)+127]
+        repeated = b"module m; " + b"".join(b"void f%d(){#check();}" % i for i in range(105))
+        errors = check(src, repeated, "E0100")
+        assert len(errors) == 100 and all(d["code"] == "E0100" for d in errors)
+        assert [d["start"] for d in errors] == [i for i in range(len(repeated)) if repeated.startswith(b");", i)][:100]
 
         tokens = b"<> <= >= == != -> && || % ! - #requires 0001 _b".split()
         src.write_bytes(b" /*comment*/ ".join(tokens))

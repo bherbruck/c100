@@ -219,9 +219,13 @@ void diagnose(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested) {
 void diagnoseWithAccuracy(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,AccuracyNotice note) {
     // Give syntax errors priority over secondary name and type failures.
     // Only the failure path parses twice. Disable retry before entering it.
-    if ((code==301 || code==400) && reg(RETRY_SYNTAX)!=0) {
-        save(RETRY_SYNTAX,0);
+    if ((code==301 || code==400 || id==CAP_POSTFIX_DEPTH ||
+        (code==302 && io_mode()==CHECK_JSON)) && reg(RETRY_SYNTAX)==1) {
+        // A syntax retry resets DEPTH. Keep room for a recovery walk
+        // only when the original checker is near the top of its stack.
+        if (reg(DEPTH)<=8) { save(RETRY_SYNTAX,2); } else { save(RETRY_SYNTAX,0); }
         syntaxRetry(reg(MODULE_ID));
+        save(RETRY_SYNTAX,0);
     }
     if (editorProject() && code > 0) {
         if (editorChanged()) { i32 stale=io_error(0,0,0); return; }
@@ -1423,13 +1427,22 @@ i32 endAtDepth(i32 t, i32 depth) {
     if (kind(t) == INLINE_REF) { return io_get(OPERAND,t); }
     if (depth > 0 && inlineTagSlot(t)) { return inlineSlotEnd(t); }
     if (tagSpelling(t)) {
-        if (depth >= 32) { exhausted(t,CAP_TAGGED_TYPE_DEPTH,32,depth+1); }
+        if (depth >= 32) {
+            // Representation capacity is lower than the parser's bound.
+            // Check the refused tail for malformed or too-deep syntax
+            // before reporting capacity. Never allocate the extra type.
+            save(CURSOR,t);
+            save(DEPTH,reg(DEPTH)+depth);
+            syntaxType();
+            exhausted(t,CAP_TAGGED_TYPE_DEPTH,32,depth+1);
+        }
         i32 last = t + 1;
         i32 count = 0;
         while (true) {
             // Consume a whole pointer type even in a forbidden
             // payload position. resolveTag reports the storage error.
             i32 item = last + 1;
+            if (kind(item)==62 || kind(item)==44 || kind(item)==0) { reject(100,item); }
             bool qualified = kind(item) == OWN || kind(item) == MUT;
             if (qualified) { item = item + 1; }
             last = endAtDepth(item, depth + 1);
@@ -3698,7 +3711,7 @@ i32 primary() {
         // e.g. (finite)(x). Keep the span anchored to the identifier.
         i32 name = t;
         while (kind(name) == 40) {
-            if (name-t+reg(DEPTH) >= 128) { reject(100,name); }
+            if (name-t+reg(DEPTH) >= 128) { reject(100,name+1); }
             name = name+1;
         }
         i32 selected=groupedInstance(t,name);
@@ -3986,6 +3999,26 @@ i32 holdIndexedBase(i32 base) {
     return 0;
 }
 
+const i32 TREE_LIMIT=512;
+
+// A statement expression also has a statement, block and enclosing
+// declaration or block. Charge those three nodes before lowering. A
+// statement finishes after ';', a block after its matching '}'. Walk
+// the remaining tokens only on an already excessive flat sequence.
+void statementHeight(i32 height) {
+    if (reg(DEPTH)<2 || reg(CLAUSE)!=0 || reg(CURRENT)==0 || peek()!=59) { return; }
+    if (height+1>TREE_LIMIT) { reject(100,at()+1); }
+    i32 t=at()+1;
+    i32 braces=1;
+    while (t<reg(LEX_NEXT) && kind(t)!=0) {
+        if (kind(t)==123) { braces=braces+1; }
+        if (kind(t)==125) { braces=braces-1; }
+        t=t+1;
+        if (braces==0 && t<reg(LEX_NEXT)) { reject(100,t); }
+    }
+    reject(100,at());
+}
+
 i32 tree(i32 min) {
     enter();
     i32 a = primary();
@@ -4071,12 +4104,17 @@ i32 tree(i32 min) {
             a = dot;
         }
     }
+    // Each binary operation increases the left subtree height even
+    // though this loop uses no additional recursive parser frames.
+    i32 height=1;
     while (precedence(peek()) >= min) {
         i32 t = at();
         i32 level = precedence(peek());
         advance();
         i32 incoming = reg(OWNED);
         i32 z = tree(level + 1);
+        height=height+1;
+        if (height>TREE_LIMIT) { reject(100,at()); }
         if (level <= 2 && reg(OWNED) != incoming) { fail(500,start(a),finish(at()-1)); }
         set(LEFT, t, a);
         set(RIGHT, t, z);
@@ -4103,6 +4141,7 @@ i32 tree(i32 min) {
         a = t;
         if ((level == 3 || level == 4) && precedence(peek()) == level) { reject(100, at()); }
     }
+    if (height+3>TREE_LIMIT && min==1) { statementHeight(height); }
     leave();
     return a;
 }
@@ -21806,7 +21845,12 @@ void checkJson(i32 code,i32 begin,i32 end,i32 id,i32 limit,u64 requested,Accurac
     /* ,"ok":false,"diagnostics":[ */ irText3(7837276904540066092,7984749434574156531,6590045666498394607);
     if (code==400 && id==0 && note.clause==0 && jsonInstances() && io_get(VM_FRAME,JSON_INSTANCE)!=0) {
         jsonTypeError(begin,end,io_get(VM_FRAME,JSON_INSTANCE));
-    } else { jsonDiagnostic(code,begin,end,id,limit,requested,note,0); }
+    } else {
+        if ((code==100 || (code==200 && id==0 && io_read(begin)==35)) &&
+            reg(RETRY_SYNTAX)>0 && reg(DEPTH)<=8 && io_async(-2,0)<=51) {
+            jsonSyntaxErrors(code,begin,end);
+        } else { jsonDiagnostic(code,begin,end,id,limit,requested,note,0); }
+    }
     irByte(93);
     accuracyFields(note);
     irByte(125); irByte(10);
@@ -27938,6 +27982,7 @@ void collectTemplates() {
         i32 flags = promises();
         bool polling=asyncModifier();
         if (polling) { advance(); }
+        if (peek()==UNSUPPORTED) { reject(200,at()); }
         i32 s = typeEnd(at()) + 1;
         if (kind(s) != ID || kind(s + 1) != 60) {
             // Leave ordinary signatures to the regular declaration pass.
@@ -28012,6 +28057,9 @@ const i32 INSTANCE_BUCKETS = 96;
 // Five-word proof edges start at 65. The final complete edge ends
 // at 8189, leaving two registers before the conversion queue. Negative
 // sites identify a generic expansion, positive sites a proof assertion.
+// RETRY_SYNTAX is 1 for retry, 2 for recovery only, or zero outside
+// checked declarations. After terminal JSON rejection its negative
+// value bounds one declaration and DIAGNOSTIC_SITE stores its fault.
 const i32 RETRY_SYNTAX = 8190;
 const i32 DIAGNOSTIC_SITE = 8191;
 
@@ -28470,8 +28518,22 @@ bool syntaxName(i32 k) {
     return k==ID || k==ALLOC || k==FREE || k==VIEW || k==MUT_VIEW;
 }
 
+// The normal parser fails immediately. Only after a rejected plain
+// JSON check, a negative retry register names the declaration boundary.
+// Latch its first error and expose EOF until the syntax walk unwinds.
+void syntaxError() {
+    if (reg(RETRY_SYNTAX)>=0) { reject(100,at()); return; }
+    if (reg(DIAGNOSTIC_SITE)==0) { save(DIAGNOSTIC_SITE,at()); }
+    save(CURSOR,-reg(RETRY_SYNTAX));
+}
+
+void syntaxNeed(i32 k) {
+    if (reg(RETRY_SYNTAX)>=0) { expect(k); }
+    else { if (!syntaxTake(k)) { syntaxError(); } }
+}
+
 void syntaxId() {
-    if (!syntaxName(peek())) { reject(100,at()); }
+    if (!syntaxName(peek())) { syntaxError(); return; }
     advance();
 }
 
@@ -28481,10 +28543,10 @@ void syntaxPath() {
 }
 
 void syntaxArguments() {
-    expect(60);
+    syntaxNeed(60);
     syntaxType();
     while (syntaxTake(44)) { syntaxType(); }
-    expect(62);
+    syntaxNeed(62);
 }
 
 bool syntaxPrimitive(i32 k) {
@@ -28498,20 +28560,20 @@ void syntaxBase() {
 }
 
 void syntaxParams(bool optional) {
-    expect(40);
+    syntaxNeed(40);
     if (syntaxTake(41)) { return; }
     while (true) {
         syntaxType();
         if (!optional || syntaxName(peek())) { syntaxId(); }
         if (!syntaxTake(44)) { break; }
     }
-    expect(41);
+    syntaxNeed(41);
 }
 
 void syntaxPredicate() {
-    expect(40);
-    syntaxExpr();
-    expect(41);
+    syntaxNeed(40);
+    i32 operand=syntaxTree(1);
+    syntaxNeed(41);
 }
 
 void syntaxContracts() {
@@ -28519,23 +28581,25 @@ void syntaxContracts() {
 }
 
 void syntaxType() {
+    if (reg(DEPTH)>=128) { syntaxError(); return; }
     enter();
     if (inlineAsync(at())) { advance(); }
     if (peek()==FN || refWord(at())) {
         advance();
         syntaxParams(true);
-        expect(45062);
+        syntaxNeed(45062);
         syntaxBase();
-        i32 flags=promises();
+        if (reg(RETRY_SYNTAX)<0) { recoverFlags(); }
+        else { i32 flags=promises(); }
         syntaxContracts();
     } else {
         if (syntaxTake(SLICE) || syntaxTake(MUT_SLICE)) {
-            expect(60); syntaxBase(); expect(62);
+            syntaxNeed(60); syntaxBase(); syntaxNeed(62);
         } else {
             bool pointerType=syntaxTake(OWN) || syntaxTake(MUT);
             syntaxBase();
-            if (pointerType || peek()==42) { expect(42); }
-            else { if (syntaxTake(91)) { expect(INT); expect(93); } }
+            if (pointerType || peek()==42) { syntaxNeed(42); }
+            else { if (syntaxTake(91)) { syntaxNeed(INT); syntaxNeed(93); } }
         }
     }
     leave();
@@ -28543,19 +28607,18 @@ void syntaxType() {
 
 void syntaxList(i32 close,bool named) {
     while (true) {
-        if (named) { syntaxId(); expect(58); }
-        syntaxExpr();
+        if (named) { syntaxId(); syntaxNeed(58); }
+        i32 operand=syntaxTree(1);
         if (!syntaxTake(44)) { break; }
     }
-    expect(close);
+    syntaxNeed(close);
 }
 
 void syntaxPrimary() {
     i32 k=peek();
-    if (k==40) { syntaxPredicate(); return; }
     if (syntaxTake(91)) { syntaxList(93,false); return; }
     if (syntaxTake(CAST)) {
-        expect(60); syntaxBase(); expect(62);
+        syntaxNeed(60); syntaxBase(); syntaxNeed(62);
         syntaxPredicate();
         return;
     }
@@ -28568,81 +28631,81 @@ void syntaxPrimary() {
                 syntaxId();
                 if (!syntaxTake(44)) { break; }
             }
-            expect(93);
+            syntaxNeed(93);
         }
         syntaxParams(false);
-        expect(45062);
+        syntaxNeed(45062);
         syntaxType();
         syntaxBlock();
         return;
     }
     if (syntaxName(k) && (kind(at()+1)==123 || (kind(at()+1)==46 &&
         syntaxName(kind(at()+2)) && kind(at()+3)==123))) {
-        syntaxPath(); expect(123);
+        syntaxPath(); syntaxNeed(123);
         if (!syntaxTake(125)) { syntaxList(125,true); }
         return;
     }
     syntaxId();
 }
 
-void syntaxExpr() {
+// Follow the precedence parser's recursion separately from the
+// constructed expression height. Flat binary and postfix sequences
+// are iterative, while prefix operators consume recursive frames.
+i32 syntaxTree(i32 min) {
+    if (reg(DEPTH)>=128) { syntaxError(); return 1; }
     enter();
-    // No AST is produced. All binary operators require another operand
-    // and there is no assignment or comma expression.
-    i32 chain=0;
-    bool equality=false;
-    bool ordering=false;
-    while (true) {
-        while (peek()==33 || peek()==45 || peek()==42 || peek()==38 ||
-               peek()==MOVE || taskPrefix(at())) {
-            i32 k=peek();
-            advance();
-            if (k==38 && peek()==MUT) { advance(); }
-            chain=chain+1;
-            if (chain>128) { reject(100,at()); }
-        }
-        syntaxPrimary();
+    i32 height=1;
+    if (peek()==33 || peek()==45 || peek()==42 || peek()==38 ||
+        peek()==MOVE || taskPrefix(at())) {
+        i32 k=peek();
+        advance();
+        if (k==38 && peek()==MUT) { advance(); }
+        height=syntaxTree(7)+1;
+    } else {
+        if (syntaxTake(40)) { height=syntaxTree(1); syntaxNeed(41); }
+        else { syntaxPrimary(); }
         while (true) {
-            if (chain>128) { reject(100,at()); }
             if (syntaxTake(46)) { syntaxId(); }
             else {
-                if (syntaxTake(91)) { syntaxExpr(); expect(93); }
+                if (syntaxTake(91)) { i32 indexHeight=syntaxTree(1); syntaxNeed(93); }
                 else {
                     if (peek()==APPLY || peek()==40) {
                         if (syntaxTake(APPLY)) { syntaxArguments(); }
-                        expect(40);
+                        syntaxNeed(40);
                         if (!syntaxTake(41)) { syntaxList(41,false); }
                     } else { if (!syntaxTake(63)) { break; } }
                 }
             }
-            chain=chain+1;
+            height=height+1;
+            if (height>TREE_LIMIT) { syntaxError(); }
         }
+    }
+    while (precedence(peek())>=min) {
         i32 level=precedence(peek());
-        if (level==0) { break; }
-        // Equality and ordering are nonassociative within their own
-        // precedence groups. E.g. a<b == c<d has two separate groups.
-        if (level<3) { equality=false; }
-        if (level<4) { ordering=false; }
-        if (level==3) {
-            if (equality) { reject(100,at()); }
-            equality=true;
-        }
-        if (level==4) {
-            if (ordering) { reject(100,at()); }
-            ordering=true;
-        }
         advance();
-        chain=chain+1;
+        i32 right=syntaxTree(level+1);
+        if (height<right) { height=right; }
+        height=height+1;
+        if (height>TREE_LIMIT || ((level==3 || level==4) && precedence(peek())==level)) {
+            syntaxError();
+        }
     }
     leave();
+    return height;
 }
+
+void syntaxExpr() { i32 height=syntaxTree(1); }
 
 bool syntaxLocal() {
     i32 k=peek();
     if (k==SLICE && kind(at()+1)==46) { return false; }
     if (syntaxPrimitive(k) || k==SLICE || k==MUT_SLICE || k==MUT ||
         k==OWN || k==CONST || k==AUTO) { return true; }
-    if ((k==FN || k==ID) && inlineLocal()) { return true; }
+    if (k==FN || k==ID) {
+        if (reg(RETRY_SYNTAX)<0) {
+            if (inlineTagSlot(at())) { return recoverInlineLocal(at()); }
+        } else { if (inlineLocal()) { return true; } }
+    }
     if (!syntaxName(k)) { return false; }
     i32 t=at()+1;
     if (kind(t)==46 && syntaxName(kind(t+1))) { t=t+2; }
@@ -28669,8 +28732,8 @@ bool syntaxLocal() {
 
 void syntaxArm() {
     syntaxId();
-    if (syntaxTake(40)) { syntaxId(); expect(41); }
-    expect(ARM_ARROW);
+    if (syntaxTake(40)) { syntaxId(); syntaxNeed(41); }
+    syntaxNeed(ARM_ARROW);
     syntaxBlock();
 }
 
@@ -28678,8 +28741,8 @@ void syntaxStatement() {
     if (scopeHead(at())) { advance(); syntaxBlock(); return; }
     if (peek()==123) { syntaxBlock(); return; }
     if (peek()==ID && matchHead(at())) {
-        advance(); syntaxPredicate(); expect(123);
-        syntaxArm(); syntaxArm(); expect(125); return;
+        advance(); syntaxPredicate(); syntaxNeed(123);
+        syntaxArm(); syntaxArm(); syntaxNeed(125); return;
     }
     if (syntaxTake(IF)) {
         syntaxPredicate(); syntaxBlock();
@@ -28693,7 +28756,7 @@ void syntaxStatement() {
         return;
     }
     if (syntaxTake(ARENA)) { syntaxId(); syntaxBlock(); return; }
-    if (syntaxTake(BREAK) || syntaxTake(CONTINUE)) { expect(59); return; }
+    if (syntaxTake(BREAK) || syntaxTake(CONTINUE)) { syntaxNeed(59); return; }
     if (syntaxTake(RETURN)) {
         if (peek()!=59) { syntaxExpr(); }
     } else {
@@ -28702,28 +28765,29 @@ void syntaxStatement() {
             if (syntaxLocal()) {
                 if (peek()==CONST) { advance(); }
                 if (!syntaxTake(AUTO)) { syntaxType(); }
-                syntaxId(); expect(61); syntaxExpr();
+                syntaxId(); syntaxNeed(61); syntaxExpr();
             } else {
                 syntaxExpr();
                 if (syntaxTake(61)) { syntaxExpr(); }
             }
         }
     }
-    expect(59);
+    syntaxNeed(59);
 }
 
 void syntaxBlock() {
+    if (reg(DEPTH)>=128) { syntaxError(); return; }
     enter();
-    expect(123);
-    while (peek()!=125) { syntaxStatement(); }
-    expect(125);
+    syntaxNeed(123);
+    while (peek()!=125 && peek()!=0) { syntaxStatement(); }
+    syntaxNeed(125);
     leave();
 }
 
 // Recover original token kinds and endpoints after expression lowering
 // has overwritten them. Reuse the failed module's own lexer range. No
 // caller will resume compilation, emit code or reuse these partial trees.
-void syntaxRetry(i32 m) {
+i32 restoreSyntax(i32 m) {
     i32 pos=trivia(io_get(VALUE,m));
     i32 t=m;
     while (t<reg(LEX_NEXT)) {
@@ -28733,9 +28797,149 @@ void syntaxRetry(i32 m) {
         pos=trivia(finish(t));
         t=t+1;
     }
+    return t;
+}
+
+void syntaxRetry(i32 m) {
+    i32 eof=restoreSyntax(m);
     save(DEPTH,0);
     save(CURSOR,io_get(ARITY,m));
     syntaxDeclarations(true);
+}
+
+// Diagnostic recovery works on raw tokens only. Do not call promises,
+// typeEnd or skipGroup here: these can resolve names, allocate types or
+// emit a second terminal report while the first is being serialized.
+i32 recoverGroup(i32 t,i32 open,i32 close) {
+    if (kind(t)!=open) { return t; }
+    i32 depth=1;
+    t=t+1;
+    while (depth>0 && kind(t)!=0) {
+        if (open==60 && kind(t)==40) { t=recoverGroup(t,40,41); continue; }
+        if (kind(t)==open) { depth=depth+1; }
+        if (kind(t)==close) { depth=depth-1; }
+        t=t+1;
+    }
+    return t;
+}
+
+bool recoverInlineLocal(i32 t) {
+    if (inlineAsync(t)) { t=t+1; }
+    if (kind(t+1)!=40) { return false; }
+    t=recoverGroup(t+1,40,41);
+    if (kind(t)!=45062) { return false; }
+    t=t+1;
+    if (!syntaxName(kind(t)) && !syntaxPrimitive(kind(t))) { return false; }
+    t=t+1;
+    if (kind(t)==46 && syntaxName(kind(t+1))) { t=t+2; }
+    t=recoverGroup(t,60,62);
+    while (kind(t)!=0 && io_read(start(t))==35) { t=recoverGroup(t+1,40,41); }
+    return syntaxName(kind(t)) && kind(t+1)==61;
+}
+
+void recoverNames() {
+    syntaxId();
+    while (syntaxTake(44)) { syntaxId(); }
+}
+
+void recoverFlags() {
+    i32 first=at();
+    while (peek()==PURE || peek()==NOALLOC || peek()==NOBLOCK || peek()==TERMINATES || peek()==EFFECTS) {
+        i32 k=peek();
+        i32 t=first;
+        while (t<at()) {
+            if (kind(t)==k) { syntaxError(); return; }
+            t=t+1;
+        }
+        advance();
+        if (k==EFFECTS) {
+            syntaxNeed(40);
+            if (!syntaxTake(41)) { recoverNames(); syntaxNeed(41); }
+        }
+    }
+}
+
+void recoverDeclaration() {
+    if (peek()==PUB) { advance(); }
+    if (syntaxTake(TYPE)) { syntaxId(); syntaxNeed(61); syntaxType(); syntaxNeed(59); return; }
+    if (syntaxTake(STRUCT)) {
+        syntaxId(); syntaxNeed(123);
+        while (peek()!=125 && peek()!=0) { syntaxType(); syntaxId(); syntaxNeed(59); }
+        syntaxNeed(125); syntaxNeed(59); return;
+    }
+    if (syntaxTake(ENUM)) {
+        syntaxId(); syntaxNeed(123); recoverNames(); syntaxNeed(125); syntaxNeed(59); return;
+    }
+    if (syntaxTake(CONST)) {
+        syntaxType(); syntaxId(); syntaxNeed(61); syntaxExpr(); syntaxNeed(59); return;
+    }
+    bool foreign=syntaxTake(C_IMPORT);
+    recoverFlags();
+    if (peek()==ID && word(at(), /* async */ 97115121,110099000)==1) {
+        i32 k=kind(at()+1);
+        if ((syntaxName(k) && kind(recoverGroup(at()+2,60,62))!=40) || syntaxPrimitive(k) ||
+            k==FN || k==MUT || k==OWN || sliceKeyword(k)) { advance(); save(POLLING,1); }
+    }
+    syntaxType(); syntaxId();
+    if (syntaxTake(60)) { recoverNames(); syntaxNeed(62); }
+    syntaxParams(false);
+    syntaxContracts();
+    if (foreign) { syntaxNeed(59); }
+    else { syntaxBlock(); }
+}
+
+// Synchronize like the independent bootstrap: consume through either
+// a top-level semicolon or the closing brace and optional semicolon.
+// Limit the report to 100 declarations with errors in this file.
+void jsonSyntaxErrors(i32 original,i32 begin,i32 end) {
+    i32 m=reg(MODULE_ID);
+    i32 first=io_get(ARITY,m);
+    i32 eof=restoreSyntax(m);
+    if (first<=m || first>=eof || eof>=reg(LEX_NEXT) || begin<start(first) || begin>=start(eof)) {
+        jsonDiagnostic(original,begin,end,0,0,0,noAccuracy(),0);
+        return;
+    }
+    i32 count=0;
+    while (first<eof && count<100) {
+        i32 next=first;
+        i32 braces=0;
+        while (next<eof) {
+            i32 k=kind(next);
+            next=next+1;
+            if (k==123) { braces=braces+1; }
+            if (k==125) {
+                braces=braces-1;
+                if (braces<=0) {
+                    if (kind(next)==59) { next=next+1; }
+                    break;
+                }
+            }
+            if (k==59 && braces==0) { break; }
+        }
+        // Signature collection may have failed after an earlier
+        // broken body. Keep the actual fault in its source position.
+        if (start(first)<=begin && begin<start(next)) {
+            if (count>0) { irByte(44); }
+            jsonDiagnostic(original,begin,end,0,0,0,noAccuracy(),0);
+            count=count+1;
+        } else {
+            i32 saved=kind(next);
+            set(KIND,next,0);
+            save(CURSOR,first); save(DEPTH,0); save(POLLING,0);
+            save(RETRY_SYNTAX,-next); save(DIAGNOSTIC_SITE,0);
+            recoverDeclaration();
+            set(KIND,next,saved);
+            i32 token=reg(DIAGNOSTIC_SITE);
+            if (token!=0) {
+                if (count>0) { irByte(44); }
+                i32 code=100;
+                if (kind(token)==UNSUPPORTED) { code=200; }
+                jsonDiagnostic(code,start(token),finish(token),0,0,0,noAccuracy(),0);
+                count=count+1;
+            }
+        }
+        first=next;
+    }
 }
 
 void syntaxDeclarations(bool bound) {
@@ -28975,6 +29179,9 @@ void visitModules(Phase phase) {
         save(SOURCE_BASE, io_get(VALUE, m));
         save(SCOPE, io_get(SYMBOL, m));
         save(CURSOR, io_get(ARITY, m));
+        // The early passes have no completed type links for retry,
+        // but rejected JSON checks can still inspect raw declarations.
+        if (io_mode()==CHECK_JSON) { save(RETRY_SYNTAX,2); }
         if (phase==Phase.Sequences || phase==Phase.Declarations ||
             phase==Phase.Signatures || phase==Phase.Calls || phase==Phase.Bodies) { save(RETRY_SYNTAX,1); }
         if (phase == Phase.Types) { collectTypes(); }

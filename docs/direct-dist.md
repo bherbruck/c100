@@ -24,6 +24,20 @@ entries can use `--locked PINS`. Both accept
 [`--require-cert NAME[@RULE] CERT`](#require-evidence-before-using-a-program)
 with `--json`.
 
+After rejecting a plain JSON check during declaration processing,
+the checker can also report syntax failures in other declarations
+of the same file. It reads the original tokens, synchronizes at a
+top-level semicolon or closing brace and emits up to 100 errors in
+source order. This walk never resolves names, generates code or
+publishes a partial result. Deep failures (more than eight active
+parser levels), early import failures and guarded checks can still
+return just the first error.
+
+The parser bounds nesting at 128 levels. The standalone tagged value
+layout has a separate 32-level capacity. A well-formed type beyond
+that capacity reports `E0200`. A nested argument that already exceeds
+the parser limit reports `E0100`.
+
 ~~~sh
 bin/c100 prove examples/midpoint.c100 --certify midpoint -o build/mid.cert
 bin/c100 check examples/midpoint.c100 --json \
@@ -1224,10 +1238,13 @@ The call returns 42. Change `x+1` to `x+2` and enter `reload 1`, then
 a generated instance is available by name or numeric slot. The same
 rule applies to imported templates in projects.
 
-Every changed snapshot containing a template gets a full check. Each
-distinct concrete instance counts once in `semantic_checked` alongside
-ordinary functions. Unused templates receive a syntax check. Compatible
-edits can add or remove specializations through calls in function bodies.
+Every changed snapshot containing a template gets a full check.
+Even a comment-only edit reports zero `syntax_reused` and
+`semantic_reused` in this implementation. The hosted compiler can
+reuse declaration syntax on that edit. Each distinct concrete instance
+counts once in `semantic_checked` alongside ordinary functions. Unused
+templates receive a syntax check. Compatible edits can add or remove
+specializations through calls in function bodies.
 The session compares template signatures, all other declaration tokens
 and inferred effects of ordinary functions before publication. Calls
 retain the last checked code and handles if any check fails. Project
@@ -1235,6 +1252,16 @@ locks, required proofs and the rule against reloading during a pending
 task still apply. [Native patches](seed-live-native.md#function-level-publication)
 replace the private instances and their direct callers together. Async
 templates remain unsupported in both engines.
+
+Run the shared syntax and live rollback tests against an installed
+compiler from a checkout. The live test compares the rejection code
+and byte span with a fresh check and calls the previous generation
+after the rejected edit.
+
+~~~sh
+python3 tools/test_syntax.py build/c100-ir-linux-x86_64/bin/c100
+python3 tools/test_extension_syntax.py --standalone build/c100-ir-linux-x86_64/bin/c100
+~~~
 
 ### Heap ownership in live calls
 

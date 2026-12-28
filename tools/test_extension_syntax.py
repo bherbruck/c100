@@ -1,11 +1,16 @@
 """Contextual generic, effect and typed error syntax, including live re-resolution."""
+import argparse
 import json
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
-CC = Path(sys.argv[1] if len(sys.argv) > 1 else "build/c100").resolve()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("compiler", nargs="?", type=Path)
+parser.add_argument("--standalone", action="store_true", help="test a standalone generic live snapshot")
+options = parser.parse_args()
+default = "build/c100-ir-linux-x86_64/bin/c100" if options.standalone else "build/c100"
+CC = Path(options.compiler or default).resolve()
 SOURCE = """module extension;
 #effects() #noblock T identity<T>(T x) { return x; }
 Result<i32,Option<i32>> ok(i32 x) { return Ok(x); }
@@ -46,7 +51,12 @@ def test_reuse(src):
             assert json.loads(proc.stdout.readline())["ok"]
             src.write_text("// shift byte offsets\n" + SOURCE)
             edited = request("reload 1")
-            assert edited["ok"] and edited["syntax_reused"] == 5, edited
+            if options.standalone:
+                # The installed checker still rebuilds snapshots with templates.
+                assert edited["ok"] and edited["syntax_reused"] == edited["semantic_reused"] == 0, edited
+                assert edited["semantic_checked"] == 5, edited
+            else:
+                assert edited["ok"] and edited["syntax_reused"] == 5, edited
             assert request("call main")["value"] == 42
             # A newly visible ordinary function takes priority over a
             # contextual constructor, even in cached declaration syntax.
@@ -54,7 +64,11 @@ def test_reuse(src):
             clean = check(src, conflict, "E0400")
             rejected = request("reload 2")
             assert not rejected["ok"] and rejected["revision"] == 2
-            assert rejected["diagnostics"] == clean["diagnostics"]
+            expected = clean["diagnostics"]
+            if options.standalone:
+                # Live diagnostics carry the code and source-relative byte range.
+                expected = [{k: d[k] for k in ("code", "start", "end")} for d in expected]
+            assert rejected["diagnostics"] == expected
             assert request("call main")["value"] == 42
         finally:
             print("quit", file=proc.stdin, flush=True)
@@ -85,7 +99,10 @@ def main():
         ]:
             check(src, SOURCE.replace(old, new, 1), "E0100")
         test_reuse(src)
-    print("Contextual syntax, nested type arguments, depth limits and live template reuse passed")
+    if options.standalone:
+        print("Contextual syntax, depth limits, live template rebuild and rollback passed")
+    else:
+        print("Contextual syntax, nested type arguments, depth limits and live template reuse passed")
 
 
 if __name__ == "__main__":
