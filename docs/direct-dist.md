@@ -408,6 +408,12 @@ The runner reports full nonzero signed and unsigned results. It ignores
 `main` here and reports E0400 for missing or incompatible async entries.
 Use individual file commands for live input descriptors.
 
+A successful suite lock operation prints the number of locks and
+their directory after publication or verification. The installed
+launcher returns 1 if the dependency check finds a stale lock during
+publication. It returns 2 for a changed test inventory or a competing
+destination. Neither case replaces the destination.
+
 Use a new directory for each lock set. Each file is an ordinary direct
 package lock named after the source with `.lock` appended. The planner
 orders separate write and verification passes. The launcher copies each

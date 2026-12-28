@@ -667,7 +667,10 @@ parent=${TMPDIR:-.}
 if [ "$outarg" != 0 ]; then
     pick "$outarg" "$@"
     out=$selected
-    case $out in */|*.c100) fail 'invalid output path' ;; esac
+    case $out in
+        */) fail 'invalid output path' ;;
+        *.c100) fail 'output cannot shadow a source file' ;;
+    esac
     [ ! -L "$out" ] || fail 'symlink output'
     if [ "$1" = fuzz ] || [ "$1" = schedule ]; then
         [ ! -e "$out" ] || fail 'case already exists'
@@ -843,7 +846,11 @@ case $project in
                 cp -P -- "$base/$name" "$source" || fail 'cannot snapshot project source'
                 [ -f "$source" ] && [ ! -L "$source" ] || fail 'unsafe project snapshot'
                 pin=
-                compile --lock-project > "$pins/$name.lock"
+                compile --lock-project > "$pins/$name.lock" || {
+                    status=$?
+                    printf 'c100 lock: failed to lock %s\n' "$base/$name" >&2
+                    exit "$status"
+                }
             done <<EOF
 $names
 EOF
@@ -891,6 +898,14 @@ EOF
             mv -Tn -- "$pins" "$out" || fail 'cannot publish lock set'
             [ ! -e "$pins" ] || fail 'lock set already exists'
         fi
+        case $project in
+            67|69)
+                verb=Verified; destination=$pins
+                if [ -n "$out" ]; then verb=Published; destination=$out; fi
+                noun=locks
+                if [ "$total" = 1 ]; then noun=lock; fi
+                printf '%s %s project %s in %s\n' "$verb" "$total" "$noun" "$destination" ;;
+        esac
         exit 0 ;;
 esac
 

@@ -446,6 +446,7 @@ jobs:
           python3 tools/test_service.py --standalone
           python3 tools/test_async_sema.py build/c100-ir-linux-x86_64/bin/c100
           python3 tools/test_project_check.py --standalone build/c100-ir-linux-x86_64/bin/c100
+          python3 tools/test_project_lock.py --standalone build/c100-ir-linux-x86_64/bin/c100
           python3 tools/test_project_lsp.py --standalone build/c100-ir-linux-x86_64/bin/c100
           python3 tools/test_async.py --standalone build/c100-ir-linux-x86_64/bin/c100
           python3 tools/test_async_helpers.py --standalone build/c100-ir-linux-x86_64/bin/c100

@@ -1,22 +1,26 @@
 """Project lock planning, offline verification, stale inputs and atomic publication."""
 from concurrent.futures import ThreadPoolExecutor
+import argparse
 import os
 from pathlib import Path
 import shutil
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve(strict=True)
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("compiler", nargs="?", type=Path, default=ROOT / "build/c100")
+parser.add_argument("--standalone", action="store_true")
+opts = parser.parse_args()
+CC = opts.compiler.resolve(strict=True)
 OFFLINE = dict(os.environ, PATH="", C100_CLANG="/absent/backend")
 
 
 def run(*args, status=0):
     p = subprocess.run([driver, *args], text=True, cwd=work, capture_output=True,
-                       env=OFFLINE, timeout=60)
+                       env=WRITER if "-o" in args else OFFLINE, timeout=60)
     assert p.returncode == status, (args, p.returncode, p.stdout, p.stderr)
     if status:
         assert not p.stdout, p
@@ -28,18 +32,21 @@ def image(folder):
 
 
 def clean():
-    assert not [p for p in work.rglob(".c100-locks-*")], list(work.iterdir())
+    pattern = ".c100.*" if opts.standalone else ".c100-locks-*"
+    assert not list(work.rglob(pattern)), list(work.iterdir())
 
 
-def paused_build(root, dest, mutate):
-    # Stop after all graphs have been checked, but before the entire set
-    # is written. No fixture or hook runs in the compiler process.
+def paused_build(root, dest, mutate, *, changed_import=False):
+    # The installed writer snapshots roots in order. Wait until the
+    # first lock is complete. The hosted writer checks all graphs
+    # before creating the temporary directory.
     cmd = [driver, "lock", "--project", root, "-o", dest]
     with subprocess.Popen(cmd, cwd=work, text=True, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, env=OFFLINE) as proc:
+                          stderr=subprocess.PIPE, env=WRITER) as proc:
         try:
             deadline = time.monotonic() + 30
-            while not list(work.glob(".c100-locks-*")):
+            pattern = ".c100.*/locks/001.c100.lock" if opts.standalone else ".c100-locks-*"
+            while not list(work.glob(pattern)):
                 assert proc.poll() is None and time.monotonic() < deadline
                 time.sleep(.001)
             proc.send_signal(signal.SIGSTOP)
@@ -48,7 +55,11 @@ def paused_build(root, dest, mutate):
             mutate()
             proc.send_signal(signal.SIGCONT)
             out, err = proc.communicate(timeout=60)
-            assert proc.returncode == 2 and not out, (proc.returncode, out, err)
+            # The standalone verifier diagnoses the stale graph itself.
+            stale = opts.standalone and changed_import
+            if stale:
+                assert "E0304" in err, err
+            assert proc.returncode == (1 if stale else 2) and not out, (proc.returncode, out, err)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -58,12 +69,25 @@ def paused_build(root, dest, mutate):
 with tempfile.TemporaryDirectory(prefix='locks "offline" ') as folder:
     work = Path(folder)
     install = work / "standalone"
-    (install / "build").mkdir(parents=True)
-    (install / "tools").mkdir()
-    driver = Path(shutil.copy2(CC, install / "build/c100"))
-    for name in ("accept.c100", "lock.c100"):
-        shutil.copy2(ROOT / "tools" / name, install / "tools")
-    shutil.copytree(ROOT / "std", install / "std")
+    WRITER = OFFLINE
+    if opts.standalone:
+        driver = install / "bin/c100"
+        driver.parent.mkdir(parents=True)
+        for name in ("c100", "c100-plan", "c100-ir"):
+            shutil.copy2(CC.parent / name, driver.parent)
+        shutil.copytree(CC.parent.parent / "std", install / "std")
+        utilities = work / "writer tools"
+        utilities.mkdir()
+        for name in ("mkdir", "mktemp", "cp", "cmp", "mv", "rm", "cat"):
+            (utilities / name).symlink_to(shutil.which(name))
+        WRITER = dict(OFFLINE, PATH=str(utilities))
+    else:
+        (install / "build").mkdir(parents=True)
+        (install / "tools").mkdir()
+        driver = Path(shutil.copy2(CC, install / "build/c100"))
+        for name in ("accept.c100", "lock.c100"):
+            shutil.copy2(ROOT / "tools" / name, install / "tools")
+        shutil.copytree(ROOT / "std", install / "std")
     assert "lock --project" in run("--help").stdout
     root = work / "project $(touch invoked)"
     cases = root / "tests"
@@ -115,22 +139,38 @@ with tempfile.TemporaryDirectory(prefix='locks "offline" ') as folder:
 
     # Publication must also fail if the installed runner skips a required
     # pass, or if the per-file writer fails after opening private storage.
-    planner = install / "tools/accept.c100"
-    source = planner.read_text()
-    planner.write_text(source.replace("step <= CHECK_LOCKS", "step < CHECK_LOCKS"))
-    run(*create, status=2)
-    planner.write_text(source)
-    writer = install / "tools/lock.c100"
-    writer.rename(work / "saved")
-    run(*create, status=2)
-    (work / "saved").rename(writer)
+    if opts.standalone:
+        # Simulate a publisher without a verification action and a failed
+        # snapshot command. Both must leave the destination untouched.
+        planner = driver.with_name("c100-plan")
+        planner.rename(work / "saved")
+        for plan in ("5 3 0 5 67", "5 3 0 5 67 99"):
+            planner.write_text(f"#!/bin/sh\nprintf '%s' '{plan}'\n")
+            planner.chmod(0o700)
+            run(*create, status=2)
+            assert not dest.exists()
+        (work / "saved").replace(planner)
+        copier = utilities / "cp"
+        copier.rename(work / "saved")
+        run(*create, status=2)
+        (work / "saved").rename(copier)
+    else:
+        planner = install / "tools/accept.c100"
+        source = planner.read_text()
+        planner.write_text(source.replace("step <= CHECK_LOCKS", "step < CHECK_LOCKS"))
+        run(*create, status=2)
+        planner.write_text(source)
+        writer = install / "tools/lock.c100"
+        writer.rename(work / "saved")
+        run(*create, status=2)
+        (work / "saved").rename(writer)
     assert not dest.exists()
     clean()
 
     # Identical concurrent destinations have exactly one winner.
     def race(_):
         return subprocess.run([driver, *create], cwd=work, capture_output=True,
-                              env=OFFLINE, timeout=60)
+                              env=WRITER, timeout=60)
     with ThreadPoolExecutor(max_workers=4) as pool:
         reports = list(pool.map(race, range(4)))
     assert sorted(p.returncode for p in reports) == [0, 2, 2, 2], reports
@@ -201,7 +241,12 @@ with tempfile.TemporaryDirectory(prefix='locks "offline" ') as folder:
     for i in range(128):
         (tests / f"{i:03}.c100").write_text(a.read_text())
     target = work / "candidate"
-    paused_build(many, target, lambda: lib.write_bytes(shared.replace(b"42", b"43")))
+    # Stopping the launcher can leave its current compiler child
+    # running. Publish a complete new module atomically so this tests
+    # stale locks, independent of a partial read during file truncation.
+    replacement = work / "edited import"
+    replacement.write_bytes(shared.replace(b"42", b"43"))
+    paused_build(many, target, lambda: replacement.replace(lib), changed_import=True)
     assert not target.exists()
     paused_build(many, target, lambda: (tests / "000.c100").write_text(a.read_text() + " "))
     assert not target.exists()
@@ -215,7 +260,8 @@ with tempfile.TemporaryDirectory(prefix='locks "offline" ') as folder:
         locks = work / f"{fixture}.locks"
         run("lock", "--project", example, "-o", locks)
         run("lock", "--project", example, "--verify", locks)
-        assert "0 failures" in run("test", "--project", example, "--locked", locks, *args).stdout
+        summary = "0 failed, 0 errors" if opts.standalone else "0 failures"
+        assert summary in run("test", "--project", example, "--locked", locks, *args).stdout
     clean()
 
 print("Offline project lock planning, verification, atomic publication and concurrent edits passed")
