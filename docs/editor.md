@@ -147,6 +147,10 @@ a pool of cleared compiler allocation blocks. Together they use at most
 64 MiB of arena storage. The pool holds at most 24 MiB, accepts only
 standard blocks, and is emptied on document close and server exit. One
 server owns the pool. Recycled blocks contain no saved syntax or bindings.
+The parser releases token links after each parse. The syntax tree keeps
+its own spellings, and IR bodies keep only their completed instructions.
+Clean diagnostic updates skip the UTF-16 position table. Requests that
+need ranges still compute it from the current text.
 Subsequent edits and symbol queries for the retained URI
 use the [live compiler](live.md) to validate cached syntax, semantic results,
 proofs and IR. The server rereads imports from disk on every request.
