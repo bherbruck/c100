@@ -8,6 +8,8 @@ the contiguous sum. These results are specific to the inputs, machine
 and toolchain. The target concerns medians, with no latency guarantee
 for individual calls. The [follow-up](#follow-up-on-cached-bounds)
 met the target for all 18 CPU medians and 17 of 18 wall medians.
+The [byte sum and staging run](#byte-sums-and-abi-staging) after
+recursive expansion met the target for all 18 medians on both clocks.
 
 Both direct compilers use the public `c100_transform` ABI in
 [runtime/core.h](../runtime/core.h). Timing includes validation,
@@ -209,3 +211,46 @@ median object build CPU times in milliseconds follow.
 | kernels | 2558 | 2894 | 152.10 | 159.64 |
 | combined | 2391 | 2727 | 146.92 | 138.37 |
 | split | 2423 | 2759 | 134.69 | 167.13 |
+
+## Byte sums and ABI staging
+
+The [paired run](transform-vector.json) compares `a048f73` with `41acebc`
+using the same ABI, runner and settings. The new compiler transfers
+validated data in groups of 16 bytes and emits a horizontal reduction
+for [guarded byte sums](../docs/freestanding.md#checked-loop-and-call-shortcuts).
+The two costs interact because every input byte also passes through
+scratch. For x86-64, llc selected `psadbw` to sum groups of bytes.
+
+The sum rows give median thread CPU microseconds per call. The last
+two columns compare the new optimized object to C on each clock.
+
+| Layout | C | llc before | llc after | opt before | opt after | CPU / C | Wall / C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| kernels | 9.39 | 59.86 | 6.98 | 11.65 | 7.48 | 0.80× | 0.78× |
+| combined | 8.92 | 64.28 | 6.32 | 11.18 | 7.84 | 0.88× | 0.87× |
+| split | 8.92 | 67.44 | 6.23 | 10.40 | 5.66 | 0.63× | 0.63× |
+
+Text sizes in bytes and median object build CPU times in milliseconds
+include the single shared transfer function.
+
+| Layout | Pipeline | Text before | Text after | CPU ms before | CPU ms after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| kernels | llc | 4292 | 4464 | 79.77 | 80.25 |
+| kernels | opt | 2894 | 2744 | 163.74 | 164.90 |
+| combined | llc | 3380 | 3488 | 67.38 | 70.34 |
+| combined | opt | 2727 | 2520 | 155.49 | 154.03 |
+| split | llc | 3924 | 4032 | 75.75 | 77.82 |
+| split | opt | 2759 | 2472 | 164.84 | 165.68 |
+
+All 18 optimized medians remained within 1.60× C on both clocks.
+Fibonacci measured 1.19×, 1.41× and 1.34× C on thread CPU for kernels,
+combined and split. The largest regression was optimized split insertion
+sort, from 1.02× to 1.60×. Disassembly shows the same six instructions
+in its inner loop at different offsets. Code layout is a possible
+contributor. This run does not isolate a cause.
+
+With llc alone, sums fell from 6.37–7.56× to 0.70–0.74× C on thread CPU.
+Insertion sort across the three layouts and the kernels sieve still took
+more than 2× C. Their inner loops retain stack traffic for mutable locals
+in the llc-only objects. The optimized pipeline can keep those counters
+in registers and eliminate redundant checks.

@@ -11960,6 +11960,7 @@ void irOpName(i32 op, bool signedOp, i32 width) {
 }
 void irTuple(i32 width) { /* {  */ irChars(123032000); irWidth(width); /* , i1 }  */ irText(145041150070828); }
 void irIntrinsics() {
+    /* declare i32 @llvm.vector.reduce.add.v16i32(<16 x i32>)\n */ irText(7584509918466077412); irText(3376533580133439795); irText(7342199549711676150); irText(3371387471194028772); irText(3564776758822410486); irText(2989485935594180662); irChars(10000000);
     const i32[3] operations = [43,45,42];
     usize j = 0;
     while (j < 3) {
@@ -14688,12 +14689,28 @@ void irCoreDisjoint() {
 // Transfer only disjoint caller and scratch ranges. noalias belongs
 // to this copy operation, never to the unvalidated public arguments.
 void irCoreTransfer() {
-    /* define internal void @stage(ptr noalias %to, ptr noalias %from, i64 %n) "no-builtins" {\n */ irText(7985589326853026532); irText(8064965507324621556); irText(7336231470279176809); irText(7837318273142962216); irText(2331104986057732329); irText(7627276422991362672); irText(3232387810223208929); irText(2329409022430393504); irText(8419945344745076514); irText(48215376066409);
+    // Share one implementation for input, staged output and publication.
+    /* define internal void @stage(ptr noalias %to, ptr noalias %from, i64 %n) noinline "no-builtins" {\n */ irText(7985589326853026532); irText(8064965507324621556); irText(7336231470279176809); irText(7837318273142962216); irText(2331104986057732329); irText(7627276422991362672); irText(3232387810223208929); irText(2329409022430393504); irText(2363188376621447150); irText(8419945344745076514); irText(48215376066409);
     /* entry:\n */ irText(46006051616613);
-    /*   %empty = icmp eq i64 %n, 0\n */ irText(2374474004735545376); irText(8199510686829269053); irText(2331097872290657440); irChars(48010000);
+    // The complete disjoint ranges have already been validated.
+    // Access a whole group only when all sixteen bytes belong to it.
+    /*   %whole = and i64 %n, -16\n */ irText(2363179785630863392); irText(3777857108928122941); irText(751192297015317152);
+    /*   %small = icmp eq i64 %whole, 0\n */ irText(2367119955602264096); irText(8199510686829269053); irText(8057464380910843040); irText(356550128364);
+    /*   br i1 %small, label %tail, label %blocks\n */ irText(2684364498795008032); irText(7050527495184479987); irText(7841760507447685858); irText(2684623863781462060); irText(47960767067746);
+    /* blocks:\n */ irText(5888566533813858);
+    /*   %pos = phi i64 [0, %entry], [%advance, %blocks]\n */ irText(2340327675262488608); irText(6575486038059938928); irText(8783659153435924016); irText(7056457863851939421); irText(8059623821731787246); irText(2881287651);
+    /*   %src = getelementptr i8, ptr %from, i64 %pos\n */ irText(2340327126318272544); irText(7983676176075666151); irText(2330862714372307060); irText(7917270086960593520); irText(8061607174299340844); irChars(115010000);
+    /*   %dst = getelementptr i8, ptr %to, i64 %pos\n */ irText(2340327710670802976); irText(7983676176075666151); irText(2330862714372307060); irText(2331104986057718384); irText(785807226476239721);
+    /*   %group = load <16 x i8>, ptr %src, align 1\n */ irText(2369411820187897888); irText(3564743304798736445); irText(2330887438448070710); irText(3226771521730820720); irText(748305033027334304);
+    /*   store <16 x i8> %group, ptr %dst, align 1\n */ irText(4341918190534447136); irText(2340995813545089841); irText(8088662324736209829); irText(2331126958851111284); irText(5846133070526049);
+    /*   %advance = add i64 %pos, 16\n */ irText(7196056996639494176); irText(7584505039223214181); irText(2331122426586864182); irChars(49054010);
+    /*   %loop = icmp ult i64 %advance, %whole\n */ irText(4414024059986726944); irText(8419995204617565344); irText(8559518982339409056); irText(7561144663658788705); irText(22640239);
+    /*   br i1 %loop, label %blocks, label %tail\n */ irText(2684364498795008032); irText(7116726461781506028); irText(7766386527846282853); irText(2367089200400438899); irText(372810218021);
+    /* tail:\n */ irText(359394865396);
+    /*   %empty = icmp eq i64 %n, %whole\n */ irText(2374474004735545376); irText(8199510686829269053); irText(2331097872290657440); irText(47480024218533);
     /*   br i1 %empty, label %done, label %copy\n */ irText(2684364498795008032); irText(7050527498691163877); irText(7340233121844638434); irText(2684623863781462060); irText(2939959267);
     /* copy:\n */ irText(359422244835);
-    /*   %i = phi i64 [0, %entry], [%next, %copy]\n */ irText(7557183016970833952); irText(3197957071250804841); irText(3223424595345887904); irText(2331127131071409568); irText(47208638181797);
+    /*   %i = phi i64 [%whole, %tail], [%next, %copy]\n */ irText(7557183016970833952); irText(8596084174607765609); irText(7055052655533176808); irText(7339907355847915113); irText(8782510868149254776); irChars(93010000);
     /*   %a = getelementptr i8, ptr %from, i64 %i\n */ irText(7335943685259481120); irText(8136240011767657204); irText(8421873567752796532); irText(2331096038981062770); irText(47598237719401);
     /*   %b = getelementptr i8, ptr %to, i64 %i\n */ irText(7335943685261578272); irText(8136240011767657204); irText(8421873567752796532); irText(3950362102514405490); irText(2905165876);
     /*   %byte = load i8, ptr %a\n */ irText(4413975855937179680); irText(3202522256504518176); irText(6057390187034656);
@@ -14773,8 +14790,8 @@ void irCoreTransform() {
 void irCoreEntry() {
     irCoreRange();
     irCoreDisjoint();
-    irCoreTransfer();
     irCoreTransform();
+    irCoreTransfer();
 }
 
 void irLinuxLoopback0() {
@@ -15626,6 +15643,52 @@ i32 irDotByte(DotOperand dotItem, i32 pos, bool row) {
     return wide;
 }
 
+// The nonempty range, full extent and maximum growth have already
+// been proved. Consume whole unaligned groups, leaving one through
+// sixteen individual bytes for the original scalar tail. The last
+// group ends strictly before the exclusive slice bound.
+struct ByteTail { i32 block; i32 index; i32 initial; };
+
+ByteTail irByteGroups(i32 k, i32 seq, i32 first, i32 count, i32 init, i32 entry) {
+    i32 less = irFresh();
+    i32 wholeBytes = irFresh();
+    i32 end = irFresh();
+    i32 groups = irFresh();
+    i32 vector = irFresh();
+    i32 tail = irFresh();
+    irDef(less); /* sub i64  */ irText(18244980608383731); irRef(count); /* , 1\n */ irText(21778476);
+    irDef(wholeBytes); /* and i64  */ irText(18244980608415585); irRef(less); /* , -16\n */ irText(358196400172);
+    irDef(end); /* add i64  */ irText(18244980608414305); irPair(first,wholeBytes); irByte(10);
+    irDef(groups); /* icmp ne i64  */ irText(7584509763587371497); irChars(54052032); irRef(wholeBytes); /* , 0\n */ irText(21762092);
+    irBranch(groups,vector,tail);
+    irLabel(vector);
+    i32 pos = irFresh();
+    i32 sum = irFresh();
+    i32 next = irFresh();
+    i32 total = irFresh();
+    irDef(pos); /* phi i64 [  */ irText(6575486038059938928); irChars(32000000); irRef(first); /* , %b */ irText(206131244); irNum(entry);
+    /*  ], [  */ irText(1124007095968); irRef(next); /* , %b */ irText(206131244); irNum(vector); /*  ]\n */ irChars(32093010);
+    irDef(sum); /* phi i32 [  */ irText(6575477138887701616); irChars(32000000); irRef(init); /* , %b */ irText(206131244); irNum(entry);
+    /*  ], [  */ irText(1124007095968); irRef(total); /* , %b */ irText(206131244); irNum(vector); /*  ]\n */ irChars(32093010);
+    i32 addr = irCellAddress(k,seq,pos);
+    i32 bytes = irFresh();
+    i32 wide = irFresh();
+    i32 piece = irFresh();
+    i32 again = irFresh();
+    irDef(bytes); /* load <16 x i8>, ptr  */ irText(2336459881363044332); irText(8421873569261834360); irChars(114032000); irRef(addr); /* , align 1\n */ irText(3549323858951032876); irChars(10000000);
+    irDef(wide); /* zext <16 x i8>  */ irText(2336459881396974330); irText(1116273791096); irRef(bytes); /*  to <16 x i32>\n */ irText(8665164877374683680); irText(360346088608);
+    irDef(piece); /* call i32 @llvm.vector.reduce.add.v16i32(<16 x i32>  */ irText(2334218423847563491); irText(7191080334595405376); irText(7200010259989837812); irText(3919215202856884069); irText(8665164877390453225); irText(1116260332704); irRef(wide); /* )\n */ irChars(41010000);
+    irDef(total); /* add i32  */ irText(18236081436176993); irPair(sum,piece); irByte(10);
+    irDef(next); /* add i64  */ irText(18244980608414305); irRef(pos); /* , 16\n */ irText(2798407724);
+    irDef(again); /* icmp ult i64  */ irText(2371624221749768681); irText(67967849); irPair(next,end); irByte(10);
+    irBranch(again,vector,tail);
+    irLabel(tail);
+    i32 partial = irFresh();
+    irDef(partial); /* phi i32 [  */ irText(6575477138887701616); irChars(32000000); irRef(init); /* , %b */ irText(206131244); irNum(entry);
+    /*  ], [  */ irText(1124007095968); irRef(total); /* , %b */ irText(206131244); irNum(vector); /*  ]\n */ irChars(32093010);
+    return ByteTail{block:tail,index:end,initial:partial};
+}
+
 void irReduce(i32 t, i32 head, bool dot) {
     i32 i = t+2;
     i32 xs = t+4;
@@ -15703,7 +15766,16 @@ void irReduce(i32 t, i32 head, bool dot) {
         irDef(ready); /* and i1  */ irText(142449370019681); irPair(both,inBounds); irByte(10);
         both = ready;
     }
-    irBranch(both,fast,head);
+    if (item == U8) {
+        i32 entry = irFresh();
+        irBranch(both,entry,head);
+        irLabel(entry);
+        ByteTail tail = irByteGroups(k,seq,first,count,init,entry);
+        check = tail.block;
+        first = tail.index;
+        init = tail.initial;
+        irJump(fast);
+    } else { irBranch(both,fast,head); }
     irLabel(fast);
     i32 pos = irFresh();
     i32 sum = irFresh();
