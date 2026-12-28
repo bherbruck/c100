@@ -260,6 +260,7 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
                 verifier=1
             }
             generated++
+            if ($2 ~ /\/bin\/c100-plan$/) planChecks++
             if ($2 ~ /\/pack$/) {
                 if (NF!=7 || $4!=$2 || $6!="--check") reject()
                 verifier=1
@@ -304,10 +305,11 @@ awk -F'"' -v self="$1" -v catalog="$root/standard" '
             if (path ~ /^std\/(math|core|search|slice)[.]c100$/ && readlock[path]!=1) bad=1
         }
         for (path in linked) if (!assembled[path]) bad=1
+        if (planChecks!=(self ? 2 : 1)) bad=1
         if (self && (commands!=1 || plans!=1 || one!=1 || two!=6)) bad=1
         expected=self ? 15 : 9
         if (bad || seed!=1 || links!=expected || reads!=expected || backends!=expected || verified!=1 || maps!=1 || fmtchecks!=1 ||
-            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+(self ? 24 : 17)) exit 1
+            checks!=count+1 || lock!=1 || locked!=1 || generated!=count+(self ? 25 : 17)) exit 1
     }
 ' "$root/work/$2".*
 }
