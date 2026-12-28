@@ -2,6 +2,7 @@
 import ctypes as ct
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 
 from test_leaf import CC, CLANG, ROOT, capture, run
@@ -124,7 +125,30 @@ def build(tmp, path, opt, names):
     return invoke
 
 
+def entry_trap(tmp):
+    source = """module stack;
+i32 walk(i32 n) {
+    if (n == 0) {return 0;}
+    return walk(n-1);
+}
+i32 main() { return walk(513); }
+"""
+    path = tmp / "too_deep.c100"
+    path.write_text(source)
+    start, end = source.index("i32 walk"), source.index("\ni32 main")
+    expected = f"T0011 at [{start},{end})\n".encode()
+    commands = [[CC, "run", path]]
+    for opt in ("0", "2"):
+        exe = tmp / ("walk" + opt)
+        run(CC, "build", path, "--opt", opt, "-o", exe)
+        commands.append([exe])
+    for command in commands:
+        result = subprocess.run(command, capture_output=True, timeout=20)
+        assert (result.returncode, result.stdout, result.stderr) == (101, b"", expected), result
+
+
 def main(tmp):
+    entry_trap(tmp)
     probe(tmp)
     path = tmp / "recursion.c100"
     path.write_text(SOURCE)
