@@ -149,6 +149,36 @@ i32 main(){
                     "#check(n==0);}")
     check(path, "E0700")
 
+    # A subtraction guard gives an upper bound on this same-width sum.
+    # Swapping operands is harmless. A changed addend needs another proof.
+    for ty in ("u8", "u16", "u32", "u64", "usize"):
+        for expression in ("x+y", "y+x", "x+x", "y+y"):
+            path.write_text(f"""module loops;
+#terminates {ty} sum({ty} x, {ty} y, {ty} cap) {{
+    u8 i=1;
+    while(i>0) #decreases(i) {{
+        if (x>cap || y>cap-x) {{return cap;}}
+        return {expression};
+    }}
+    return 0;
+}}
+""")
+            check(path, None if expression in ("x+y", "y+x") else "E0700")
+    # A u32 proof of 254+2 cannot justify performing that addition in u8.
+    path.write_text("""module loops;
+#terminates u8 bad(u32 cap) {
+    u8 i=1;
+    u8 a=254;
+    u8 b=2;
+    while (i>0) #decreases(i) {
+        if (cap<254 || 2>cap-254) {return 0;}
+        return a+b;
+    }
+    return 0;
+}
+""")
+    check(path, "E0700")
+
     # A nested loop cannot write an enclosing variant.
     path.write_text("module loops;#terminates void f(u32 n){while(n>0)#decreases(n){"
                     "while(n>0)#decreases(n){n=n-1;}}}i32 main(){return 0;}")

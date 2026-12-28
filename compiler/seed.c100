@@ -4517,7 +4517,7 @@ i32 matchStatement() {
 
 // Functions with a variant or theorem use a forward proof over immutable
 // values. A path is a persistent list of bindings (tag 0), <= (1) and
-// < (2) edges, bounded usize sums (3) and Boolean equivalences (4).
+// < (2) edges, Boolean equivalences (4) and sums tagged by unsigned type.
 // In the unsigned graph, positive identities denote
 // declarations or expressions. Negative keys denote lengths and derived
 // sums, which occupy disjoint ranges. Zero denotes the literal 0.
@@ -4753,22 +4753,25 @@ bool loopCallee(i32 target, i32 callSite) {
 }
 
 // Add an immutable relation x+y=z. Synthetic sums have keys beyond
-// the host's token limit. A witness must already fit in usize.
-i32 saveSum(i32 x, i32 y, i32 z) {
+// the host's token limit. A witness must already fit in ty. The tag
+// stores its unsigned type code (above 4) so a wide sum cannot justify
+// a narrower operation, even when its operands have the same values.
+i32 saveSum(i32 x, i32 y, i32 z, i32 ty) {
     i32 p = reg(RANGE_FREE);
     if (z == 0) { z = -262144 - p; }
-    rangeEdge(3, x, y);
+    rangeEdge(ty, x, y);
     save(p + 4, z);
     return z;
 }
 
 // Compare both terms independently. x<=a and y<=b imply x+y<=a+b.
 // This both proves representability and preserves progress relations.
-void boundedStep(i32 t, i32 x, i32 y, bool unit) {
+bool boundedStep(i32 t, i32 x, i32 y, bool unit) {
+    i32 before = reg(RANGE_HEAD);
     bool safe = unit;
     i32 p = reg(RANGE_HEAD);
     while (p != 0) {
-        if (reg(p + 1) == 3) {
+        if (reg(p + 1) == valueType(t)) {
             i32 a = reg(p + 2);
             i32 b = reg(p + 3);
             i32 z = reg(p + 4);
@@ -4789,12 +4792,17 @@ void boundedStep(i32 t, i32 x, i32 y, bool unit) {
         }
         p = reg(p);
     }
-    rangeRequire(safe);
+    if (!safe) {
+        // Leave the original facts intact for literal and interval checks.
+        save(RANGE_HEAD, before);
+        return false;
+    }
     if (!unit) {
         if (ranged(0, y, true)) { rangeEdge(2, x, t); }
         else { rangeEdge(1, x, t); }
     }
-    i32 recorded = saveSum(x, y, t);
+    i32 recorded = saveSum(x, y, t, valueType(t));
+    return true;
 }
 
 // A literal bound on any current path can justify an index or a cast.
@@ -4950,11 +4958,10 @@ i32 rangeExpr(i32 t, i32 depth) {
     if ((k == 47 || k == 37) && kind(b) == INT && magnitude(b, 0) != 0) { return t; }
     if (k == 43 && kind(b) == INT && magnitude(b, 0) == 1) {
         unitStep(t, x, true);
-        if (valueType(t) == USIZE) { boundedStep(t, x, y, true); }
+        rangeRequire(boundedStep(t, x, y, true));
         return t;
     }
-    if (k == 43 && valueType(t) == USIZE && simpleRange(a) && simpleRange(b)) {
-        boundedStep(t, x, y, false);
+    if (k == 43 && simpleRange(a) && simpleRange(b) && boundedStep(t, x, y, false)) {
         return t;
     }
     if (k == 42 || k == 43) {
@@ -5098,7 +5105,7 @@ bool knownRange(i32 t, bool yes, bool learn, i32 depth) {
         if (kind(b) == RESULT) { b = reg(RETURNED); }
         return signedAtom(a) && signedAtom(b) && signedPredicate(k, a, b) == yes;
     }
-    if (ty == USIZE && precedence(k) == 4) {
+    if (integerWidth(ty) > 0 && precedence(k) == 4) {
         i32 lo = a;
         i32 hi = b;
         if ((k == 62 || k == GE) == yes) { lo = b; hi = a; }
@@ -5116,20 +5123,20 @@ bool knownRange(i32 t, bool yes, bool learn, i32 depth) {
                 i32 p = reg(RANGE_HEAD);
                 while (p != 0) {
                     proofStep(depth);
-                    if (reg(p + 1) == 3 && ranged(x, reg(p + 2), false) &&
+                    if (reg(p + 1) == ty && ranged(x, reg(p + 2), false) &&
                         ranged(y, reg(p + 3), false) && ranged(reg(p + 4), end, strictSum)) { return true; }
                     p = reg(p);
                 }
                 return false;
             }
-            i32 sum = saveSum(x, y, 0);
+            i32 sum = saveSum(x, y, 0, ty);
             if (strictSum) { rangeEdge(2, sum, end); }
             else { rangeEdge(1, sum, end); }
             if (ranged(0, y, true)) { rangeEdge(2, x, sum); }
         }
         if (learn && kind(lo) == 43 && simpleRange(hi) && simpleRange(io_get(LEFT, lo)) &&
             simpleRange(io_get(RIGHT, lo))) {
-            i32 sum = saveSum(rangeAtom(io_get(LEFT, lo)), rangeAtom(io_get(RIGHT, lo)), 0);
+            i32 sum = saveSum(rangeAtom(io_get(LEFT, lo)), rangeAtom(io_get(RIGHT, lo)), 0, ty);
             if ((k == 60 || k == 62) == yes) { rangeEdge(2, sum, rangeAtom(hi)); }
             else { rangeEdge(1, sum, rangeAtom(hi)); }
         }
