@@ -23829,14 +23829,14 @@ void resolveAliases() {
     }
 }
 
-bool singleModuleWatch() {
+bool singleLiveModule() {
     return liveProject() && reg(MODULE_HEAD)==1 && !liveRequired() &&
-        !liveNative() && io_lock(39,-1,0)>=0;
+        !liveNative();
 }
 
 void collectDeclarations() {
     // Indexing also helps when proof obligations forbid body reuse.
-    bool indexing=singleModuleWatch() || (liveMode() && io_get(VM_FRAME,LIVE_MIXED)!=0);
+    bool indexing=singleLiveModule() || (liveMode() && io_get(VM_FRAME,LIVE_MIXED)!=0);
     if (indexing) { liveIndexModule(); }
     while (peek() != 0) {
         i32 first = at();
@@ -39006,9 +39006,9 @@ void compile() {
     if (liveProject()) {
         set(VM_FRAME,LIVE_GRAPH_END,reg(LEX_NEXT));
         // Only after resolving the graph and checking the current lock
-        // can a foreground watch opt into single-module reuse. No old
+        // can an interpreted project opt into single-module reuse. No old
         // snapshot without this same flag can satisfy livePlan.
-        if (singleModuleWatch() && liveMixed()) { set(VM_FRAME,LIVE_MIXED,1); }
+        if (singleLiveModule() && liveMixed()) { set(VM_FRAME,LIVE_MIXED,1); }
     }
     if (certificateMode() || liveRequired()) { set(CERT_STATE,CERT_GRAPH_END,reg(LEX_NEXT)-1); }
     headerStart();

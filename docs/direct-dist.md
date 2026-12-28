@@ -865,8 +865,10 @@ Omit `--locked live-pins` when editing the imported modules. A locked
 session rereads `main.c100.lock` from that directory for every reload.
 Entry body edits can keep their pin. A changed dependency requires an
 updated pin. Each candidate reopens the entry and reachable imports
-and rechecks the whole graph, including unchanged files. There is no
-semantic reuse in project mode. The compiler compares declarations
+and checks the current lock. Projects with imports and native sessions
+recheck every reachable function. Single-module interpreter sessions
+can reuse [eligible scalar bodies](#watch-a-file-in-the-interpreter).
+The compiler compares declarations
 outside every function body, import order and inferred effects. Failed
 loads, stale pins, invalid code and interface changes keep the previous
 snapshot, revision, handles and step state. Calls use that snapshot
@@ -1595,7 +1597,9 @@ metadata including change and modification times. Reading a file does
 not trigger another update. Changes during a short burst can coalesce.
 Use a stable tree and publish individual files by atomic replacement.
 The process reserves a 9 MiB shared mapping for up to 2,052 probes.
-Each attempt rechecks the graph. The watch command currently supports
+Each attempt resolves the graph and checks the current pin. A single
+module can reuse the same [scalar bodies](#watch-a-file-in-the-interpreter)
+as a file watch. The watch command currently supports
 the interpreter without certificate requirements. To watch a shared
 project, use [serve with --watch](#share-a-project-entry).
 
