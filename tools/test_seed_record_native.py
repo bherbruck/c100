@@ -301,6 +301,64 @@ i32 main(){
 """
 TAG_INLINE_TRAP = TAG_INLINE.replace("return f(41)", "return f(0)")
 
+# Echo and Relay use differently declared nested tags in both their
+# parameters and results. A second contract must stay a distinct instance.
+TAG_NESTED = """module nested;
+type Add=fn(i32 first)->i32 #requires(first>0);
+type Next=fn(i32 next)->i32 #requires(next>0);
+type Strict=fn(i32 arg)->i32 #requires(arg>1);
+type A=Option<Add>;
+type B=Option<Next>;
+type Left=Result<A,A>;
+type Right=Result<B,B>;
+type Extra=Result<Option<Strict>,Option<Strict>>;
+type Relay=fn(Right)->Right;
+i32 inc(i32 n) #requires(n>0){return n+1;}
+Left echo(Left x){return x;}
+T id<T>(T value){return value;}
+i32 read<T>(T* x){
+    match(*x){Some(step)=>{return step(41);}None=>{return -1;}}
+}
+Result<i32,B> apply(Left x){
+    A op=x?;
+    match(op){Some(step)=>{return Ok(step(41));}None=>{return Ok(0);}}
+}
+i32 main(){
+    Relay send=echo;
+    A first=Some(inc);
+    B second=first;
+    #check(read::<A>(&first)==42);
+    #check(read::<B>(&second)==42);
+    auto good=id::<Left>(Ok(first));
+    auto failed=id::<Right>(Err(second));
+    auto extra=id::<Extra>(Err(None));
+    match(apply(send(good))){
+        Ok(n)=>{#check(n==42);}
+        Err(e)=>{return -2;}
+    }
+    match(apply(failed)){
+        Ok(n)=>{return -3;}
+        Err(e)=>{match(e){Some(step)=>{return step(41);}None=>{return -4;}}}
+    }
+}
+"""
+TAG_NESTED_TRAP = TAG_NESTED.replace("return step(41);}None=>{return -4;", "return step(0);}None=>{return -4;")
+
+TAG_NESTED_ERRORS = [
+    ("E0400", "type A=fn(i32 x)->i32 #requires(x>0);type B=fn(i32 y)->i32 #requires(y>1);"
+              "Option<Option<A>> change(Option<Option<B>> z){return z;}"),
+    ("E0400", "type A=fn()->i32;type B=fn()->i32 #pure;"
+              "Result<i32,Option<B>> change(Result<i32,Option<A>> z){return Ok(z?);}"),
+    ("E0400", "type A=fn(i32)->i32;type B=fn(u32)->i32;"
+              "type F=fn(Option<A>)->i32;i32 run(Option<B> v){return 0;}void bad(){F f=run;}"),
+    ("E0400", "type A=fn()->i32;type B=async fn()->i32;"
+              "type F=fn()->Option<A>;Option<B> run(){return None;}void bad(){F f=run;}"),
+    ("E0400", "type F=fn()->i32;Option<Option<F>> capture(i32 n){return Some(Some(fn[n]()->i32{return n;}));}"),
+    ("E0500", "type F=fn_ref()->i32;type Bad=Result<u8,Option<F>>;"),
+    ("E0400", "type A=fn(i32)->i32;type B=fn(i32)->i32;"
+              "Result<Option<A>,u8> change(Result<Option<B>,i8> z){return z;}"),
+]
+
 TAG_CALLBACK_ERRORS = [
     ("E0500", "type Bad=Option<fn_ref(i32)->i32>;"),
     ("E0500", "type Bad=Result<fn()->i32,fn_ref()->i32>;"),
@@ -567,6 +625,8 @@ def fixtures():
     yield "tags", TAGS, 42
     yield "tag_flow", TAG_FLOW, 42
     yield "tag_bits", TAG_BITS, 42
+    yield "tag_nested", TAG_NESTED, 42
+    yield "tag_nested_trap", TAG_NESTED_TRAP, ("T0004", "#requires(n>0)")
     yield "tag_inline", TAG_INLINE, 42
     yield "tag_inline_trap", TAG_INLINE_TRAP, ("T0004", "#requires(n>0)")
     yield "tag_callbacks", TAG_CALLBACKS, 42

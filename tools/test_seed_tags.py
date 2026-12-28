@@ -5,7 +5,7 @@ import re
 import subprocess
 import tempfile
 
-from test_seed_record_native import TAG_CALLBACK_ERRORS
+from test_seed_record_native import TAG_CALLBACK_ERRORS, TAG_NESTED_ERRORS
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
@@ -168,6 +168,7 @@ def body(text):
 
 ERRORS = [
     *TAG_CALLBACK_ERRORS,
+    *TAG_NESTED_ERRORS,
     ("E0400", "Option<u32> f(u32 n){while(n>0)#decreases(Some(n)?){n=n-1;}return Some(n);}"),
     ("E0400", "Option<i32> f() #requires((Some(1))??==0){return Some(1);}"),
     ("E0400", "Option<i32> f() #requires(None?==0){return Some(1);}"),
@@ -289,6 +290,18 @@ with tempfile.TemporaryDirectory(dir=BUILD) as tmp:
         if depth >= 16:
             path.write_text(f"module tags;type Nested={slot};")
             check(path, "E0200" if depth > 16 else None, STAGES[1:])
+    # A successful comparison must not revisit 2**29 shared leaves.
+    aliases = ("module graph;type A=fn(i32)->i32;type B=fn(i32)->i32;"
+               "type X0=Option<A>;type Y0=Option<B>;")
+    for i in range(29):
+        for name in ("X", "Y"):
+            aliases += f"type {name}{i+1}=Result<{name}{i},{name}{i}>;"
+    path.write_text(aliases + "X29 convert(Y29 x){return x;}")
+    check(path)
+    # Value equivalence must not implicitly reinterpret a pointer.
+    path.write_text("module test;type A=fn()->i32;type B=fn()->i32;"
+                    "void bind(Option<A> x){Option<B>* p=&x;}")
+    check(path, "E0400", STAGES[1:])
     http_example(path.parent)
 
 print("Seed tagged data, match scopes, early returns, nested layouts and HTTP fixture passed")

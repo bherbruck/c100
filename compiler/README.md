@@ -716,9 +716,12 @@ The compiler resolves each argument in the caller's scope, then checks
 the concrete signature and body in the defining module. It binds type
 parameters to resolved type identities. A private record therefore keeps
 its identity across modules, and two aliases of the same type share one
-specialization. Calls to the same specialization can recurse. Each
-instance undergoes the ordinary checks for contracts, effects, loans and
-required proofs.
+specialization. By-value templates can share an instance for
+[structurally equivalent tagged callback types](../docs/seed-callable-fields.md#tagged-payloads).
+A template that can expose a pointer keeps separate instances for
+different tag declarations so the pointed-to type stays exact.
+Calls to the same specialization can recurse. Each instance undergoes
+the ordinary checks for contracts, effects, loans and required proofs.
 
 A template with no concrete use is parsed independently. The compiler
 checks its signature, contracts and statement syntax without registering

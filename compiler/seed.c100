@@ -1129,6 +1129,11 @@ i32 addressType(i32 access, i32 item) {
 const i32 ROW_TYPES = 270336;
 const i32 ROW_BUCKETS = 286720;
 const i32 ROW_COUNT = 303104;
+// Two disjoint sets of 8192 entries follow the row table. C layout
+// equality can be known before a single contract has been bound. It
+// must never establish checked signature equality.
+const i32 TAG_LAYOUTS = ROW_COUNT + 1;
+const i32 TAG_SIGNATURES = TAG_LAYOUTS + 8192;
 i32 rowRank(i32 k) {
     i32 bucket=ROW_BUCKETS+(k%16384+k/16384*257)%16384;
     i32 link=io_get(PATH_BYTES,bucket);
@@ -1226,6 +1231,11 @@ i32 payloadDepth(i32 k) {
 // every representation that also carries a borrowed environment.
 bool tagPayload(i32 k) { return dataType(k) || irThin(k); }
 
+// Keep ordinary (non-callable) tags on the exact type-ID path.
+bool callbackTag(i32 k) {
+    return tagged(k) && io_get(PATH_BYTES,TAG_LAYOUTS + k - TAG_BASE) != 0;
+}
+
 i32 internTag(i32 a, i32 b, i32 t) {
     if (a<0 || b<0) {
         if (!tagPayload(a) || (b!=0 && !tagPayload(b))) { reject(500,t); }
@@ -1269,6 +1279,10 @@ i32 internTag(i32 a, i32 b, i32 t) {
     set(PATH_BYTES, index + 2, depth + 1);
     set(PATH_BYTES, index + 3, io_get(PATH_BYTES, bucket));
     set(PATH_BYTES, TAG_ORIGINS + n, t);
+    if (a < 0 || b < 0 || callbackTag(a) || callbackTag(b)) {
+        set(PATH_BYTES,TAG_LAYOUTS + n,-1);
+        set(PATH_BYTES,TAG_SIGNATURES + n,-1);
+    }
     set(PATH_BYTES, bucket, n + 1);
     save(TAG_COUNT, n + 1);
     return k;
@@ -1711,7 +1725,9 @@ void recordCall(i32 edge, i32 target, i32 callNode) {
 
 // Distinct C tag wrappers can exchange values only if their data
 // slots agree and any callback slots have identical checked signatures.
-#pure bool tagSlotShape(i32 a, i32 b) { return a == b || (a < 0 && b < 0); }
+bool tagSlotShape(i32 a, i32 b) {
+    return a == b || (a < 0 && b < 0) || sameTag(a,b,true);
+}
 
 // Conversions are checked after all contract trees and inferred effects
 // are available. Each consumes a source token and a target signature.
@@ -1868,30 +1884,69 @@ bool samePredicate(i32 a, i32 b) {
 // Function aliases have data parameter and result types. A named
 // function may itself take or return one of those aliases. Nested slots
 // require exact flags, even when the outer slot permits weaker effects.
-bool sameSlot(i32 a, i32 b) {
-    if (a == b) { return true; }
-    if (a >= 0 || b >= 0 || callbackRef(a) != callbackRef(b)) { return false; }
-    return io_get(LINK, -a - 1) == io_get(LINK, -b - 1) &&
-           terminating(-a) == terminating(-b) && declaredBound(-a) == declaredBound(-b) && sameSignature(-a, -b);
+bool sameSlot(i32 a, i32 b) { return slotMatch(a,b,false); }
+bool sameSignature(i32 a, i32 b) { return signatureMatch(a,b,false); }
+
+// Negative roots count members, positive links name a parent. Merge
+// by size only after both children match. Repeated children of a
+// shared tag graph then cost a bounded lookup, even across signatures.
+i32 tagRoot(i32 table, i32 k) {
+    while (io_get(PATH_BYTES,table + k - TAG_BASE) > 0) {
+        k = io_get(PATH_BYTES,table + k - TAG_BASE);
+    }
+    return k;
 }
 
-bool sameSignature(i32 a, i32 b) {
+bool sameTag(i32 a, i32 b, bool layout) {
+    if (!callbackTag(a) || !callbackTag(b) || payloadDepth(a) != payloadDepth(b)) { return false; }
+    i32 table = TAG_SIGNATURES;
+    if (layout) { table = TAG_LAYOUTS; }
+    i32 x = tagRoot(table,a);
+    i32 y = tagRoot(table,b);
+    if (x == y) { return true; }
+    if (!slotMatch(successType(a),successType(b),layout) ||
+        !slotMatch(errorType(a),errorType(b),layout)) { return false; }
+    i32 left = table + x - TAG_BASE;
+    i32 right = table + y - TAG_BASE;
+    i32 n = io_get(PATH_BYTES,left);
+    i32 m = io_get(PATH_BYTES,right);
+    if (n <= m) {
+        set(PATH_BYTES,left,n+m);
+        set(PATH_BYTES,right,x);
+    } else {
+        set(PATH_BYTES,right,n+m);
+        set(PATH_BYTES,left,y);
+    }
+    return true;
+}
+
+bool slotMatch(i32 a, i32 b, bool layout) {
+    if (a == b) { return true; }
+    if (a >= 0 || b >= 0) { return sameTag(a,b,layout); }
+    if (callbackRef(a) != callbackRef(b)) { return false; }
+    if (!layout && (io_get(LINK,-a-1) != io_get(LINK,-b-1) ||
+        terminating(-a) != terminating(-b) || declaredBound(-a) != declaredBound(-b))) { return false; }
+    return signatureMatch(-a,-b,layout);
+}
+
+bool signatureMatch(i32 a, i32 b, bool layout) {
     if (a == b) { return true; }
     // The logical result is delivered by await. Keep the constructor
     // convention distinct even if both C signatures return uint64_t.
     if (asyncDecl(a) != asyncDecl(b)) { return false; }
     i32 count = io_get(ARITY, a);
-    if (count != io_get(ARITY, b) || !sameSlot(io_get(SYMBOL, a), io_get(SYMBOL, b))) {
+    if (count != io_get(ARITY, b) || !slotMatch(io_get(SYMBOL, a), io_get(SYMBOL, b), layout)) {
         return false;
     }
     i32 x = firstType(a);
     i32 y = firstType(b);
     while (count > 0) {
-        if (!sameSlot(namedType(x), namedType(y))) { return false; }
+        if (!slotMatch(namedType(x), namedType(y), layout)) { return false; }
         x = nextType(x);
         y = nextType(y);
         count = count - 1;
     }
+    if (layout) { return true; }
     x = io_get(ARITY, a - 1);
     y = io_get(ARITY, b - 1);
     while (x != 0 && y != 0) {
@@ -2015,7 +2070,7 @@ void opaqueType(i32 ty) {
 // Keep a separate file-wide set for late array declarations. The
 // ordinary block stack still controls which wrappers were inferred
 // locally, including charges for reconstructed capture buffers.
-const i32 LATE_ARRAYS = ROW_COUNT + 1;
+const i32 LATE_ARRAYS = TAG_SIGNATURES + 8192;
 const i32 LATE_SLOTS = TOKEN_CELLS - LATE_ARRAYS - 1;
 bool cTranslation() {
     return io_mode()==0 || io_mode()==3 || io_mode()==IMPORT_BUILD || io_mode()==EXPORT_BUILD;
@@ -2058,10 +2113,23 @@ void ensureSequence(i32 k) {
     if (n >= FILE_TYPES) { reject(200, at()); }
     set(PATH_BYTES, n, k);
     save(TYPE_COUNT, n + 1);
-    if (tagged(k)) {
-        u64 size = layoutCells(k,at());
-        if (declarationOnly(k)) { opaqueType(k); return; }
+    if (tagged(k)) { u64 size = layoutCells(k,at()); }
+    // Anonymous C structs with equal fields still denote distinct
+    // types. Reuse a visible typedef so nested copies and calls through
+    // function pointers keep compatible C types, without casts.
+    if (cTranslation() && callbackTag(k)) {
+        i = 0;
+        while (i < n) {
+            i32 prior = io_get(PATH_BYTES,i);
+            if (sameTag(k,prior,true)) {
+                /* typedef  */ chars(116121112); chars(101100101); chars(102032000);
+                typeName(prior); typeName(k); line();
+                return;
+            }
+            i = i + 1;
+        }
     }
+    if (tagged(k) && declarationOnly(k)) { opaqueType(k); return; }
     bool hoist=arrayType(k) && cTranslation() && reg(ALIAS_CHECK)==0 && io_get(PATH_BYTES,LATE_ARRAYS)>0;
     if (hoist) {
         if (!newArrayWrapper(k)) { return; }
@@ -26019,12 +26087,27 @@ const i32 INSTANCE_BUCKETS = 96;
 const i32 RETRY_SYNTAX = 8190;
 const i32 DIAGNOSTIC_SITE = 8191;
 
+// A by-value tag can cross equivalent signature declarations. A
+// pointer still refers to its original concrete type. Keep separate
+// specializations when a template's interface can expose such a pointer.
+bool templatePointer(i32 s) {
+    i32 t = io_get(VALUE,s+1);
+    while (t < io_get(OPERAND,s) && kind(t) != 123) {
+        if (kind(t) == 42) { return true; }
+        t = t + 1;
+    }
+    return false;
+}
+
 bool sameInstance(i32 item, i32 s) {
     if (io_get(SYMBOL, item) != s) { return false; }
     i32 count = io_get(ARITY, s);
     i32 i = 0;
     while (i < count) {
-        if (!sameSlot(io_get(TYPE_BINDING, item + 2 + i * 2), reg(ARG_BASE + i))) { return false; }
+        i32 a = io_get(TYPE_BINDING, item + 2 + i * 2);
+        i32 b = reg(ARG_BASE + i);
+        if (!sameSlot(a,b)) { return false; }
+        if (a != b && callbackTag(a) && templatePointer(s)) { return false; }
         i = i + 1;
     }
     return true;
@@ -26373,6 +26456,7 @@ void discoverCalls(i32 depth) {
             // compare the complete checked signatures in sameInstance.
             i32 key=ty;
             if (ty<0) { key=io_get(ARITY,-ty); }
+            if (callbackTag(ty)) { key=payloadDepth(ty); }
             hash = (hash * 257 + key % 1024) % 1024;
             count = count + 1;
             if (peek() != 44) { break; }

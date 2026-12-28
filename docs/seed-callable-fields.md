@@ -60,16 +60,23 @@ i32 main() {
 }
 ```
 
-When copying a complete tagged value or propagating an error, direct
-callback slots can use different declarations. Their parameter and
-result types, async convention, effect bounds, termination flags and
-positional contracts must agree. Parameter names may differ. The C
-backend evaluates the source once and copies the active alternative
-into the destination wrapper. The direct backend uses the same cell
-layout for equivalent signatures.
+Copying a tag or propagating an error can cross equivalent callback
+declarations. The check descends through nested tags and through tagged
+callback parameters and results. For example, given equivalent `A` and
+`B` signatures, a `Result<Option<A>,u8>` value can be passed to a
+`Result<Option<B>,u8>` parameter. Each slot must agree on parameter
+and result types, async convention, effect bounds, termination flags
+and positional contracts. Parameter names may differ.
 
-This conversion applies to values. Use the same declared tag for
-pointer targets, nested tag slots and tags inside callback signatures.
+The C backend shares compatible wrapper typedefs so indirect calls
+use matching C function types. Copying evaluates the source once and
+reads only the active alternative. The direct backend uses the same
+cell layout for equivalent signatures. The checker compares contracts
+separately after binding their predicates.
+
+These conversions apply to values. Pointer targets must still use the
+same declared tag. Record identity and the restrictions on borrowed
+callbacks and capturing closures also apply.
 Live sessions accept named thin payloads. C interfaces and freestanding
 transforms exclude direct callback payloads.
 

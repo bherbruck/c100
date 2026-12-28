@@ -1839,6 +1839,27 @@ def tagged_callbacks(exe, source, tools):
     trap = compare(failed)
     assert trap["trap"] == "T0004" and failed[trap["start"]:trap["end"]] == "#requires(n>0)"
 
+    # Resolve a callback receiving and returning structurally equal tags
+    # and propagate a nested error through both live implementations.
+    assert compare("""module transfers;
+type A=fn(i32)->i32;
+type B=fn(i32)->i32;
+type Left=Result<Option<A>,Option<A>>;
+type Right=Result<Option<B>,Option<B>>;
+type Relay=fn(Right)->Right;
+Left echo(Left x){return x;}
+i32 inc(i32 n){return n+1;}
+Result<i32,Option<B>> pass(Left x){auto f=x?;return Ok(0);}
+i32 main(){
+    Relay send=echo;
+    Left input=Err(Some(inc));
+    match(pass(send(input))){
+        Ok(n)=>{return -1;}
+        Err(x)=>{match(x){Some(g)=>{return g(41);}None=>{return -2;}}}
+    }
+}
+""")["value"] == 42
+
     # Switch from the shorter to the longer alternative through a view.
     # Neighboring fields and the other array element retain their values.
     assert compare("""module tables;
