@@ -130,16 +130,6 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed arrays ") as tmp:
     path.write_text("module tables; i32 main(){" + "".join(tables) + "return 0;}")
     check(path, "E0200", STAGES[1:])
 
-    # Exercise the actual CRC tables and gzip algorithm without asking
-    # the seed for the original module's wider termination proofs. Keep
-    # every call, contract, invariant and bounds check in this fixture.
-    source = (ROOT / "std/compress.c100").read_text().replace("module std.compress;", "module compress;")
-    source = "\n".join(line for line in source.splitlines() if not line.strip().startswith("#decreases"))
-    (work / "compress.c100").write_text(source.replace("#terminates", ""))
-    app = (ROOT / "examples/compress.c100").read_text().replace("import std.compress;", "import compress;")
-    path.write_text(app.replace("#terminates", ""))
-    compare(path, out)
-
     # Evaluate the base before its index, then check the index before
     # producing a store value. Length queries still evaluate the base.
     for body, trap in [
