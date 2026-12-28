@@ -260,6 +260,7 @@
 - docs/0.69.md
 - docs/0.7.md
 - docs/0.70.md
+- docs/0.71.md
 - docs/0.8.md
 - docs/0.9.md
 - docs/acceptance.md
