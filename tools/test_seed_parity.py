@@ -1,8 +1,15 @@
-"""Check isolated module literals embedded in the independent validation suite.
+"""Check isolated module literals or imported graphs from the independent suite.
 
 These are static test inputs, including incomplete source fragments. Never
 import Python test modules. Execution is opt-in. The interpreters and
 installed native programs receive no foreign adapters or host input.
+Use --imports --zero HOSTED --cli INSTALLED for a separate check-only
+comparison over standard modules, real examples and static graph variants.
+Each local dependency comes from the same example tree or Python file.
+Ambiguous literals produce separate combinations, including malformed
+graphs. No Python assignments, substitutions or calls are evaluated.
+Use --report FILE for the exact origins of differences. --require-parity
+also fails on revision-only mismatches after an identical first diagnostic.
 """
 import argparse
 import ast
@@ -19,14 +26,17 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def literals(path):
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, (bytes, str)):
+            yield f"{path.name}:{node.lineno}", node.value
+
+
 def sources():
     seen = set()
     for path in sorted((ROOT / "tools").glob("test*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Constant) or not isinstance(node.value, (bytes, str)):
-                continue
-            text = node.value
+        for origin, text in literals(path):
             if isinstance(text, bytes):
                 try:
                     text = text.decode()
@@ -37,10 +47,162 @@ def sources():
                     or 'import ' in text or '\0' in text or text in seen):
                 continue
             seen.add(text)
-            yield f"{path.name}:{node.lineno}", text.encode()
+            yield origin, text.encode()
 
 
-def check(argv, data=None):
+# Only collect names for staging files. Both compilers parse the original
+# bytes, including malformed declarations, comments and incomplete snippets.
+NAME = rb'[A-Za-z_][A-Za-z_0-9]*(?:\s*\.\s*[A-Za-z_][A-Za-z_0-9]*)*'
+MODULE = re.compile(rb'\s*module\s+(' + NAME + rb')\s*;')
+IMPORT = re.compile(rb'\bimport\s+(' + NAME + rb')\s*;')
+ENTRY = "@entry.c100"  # Cannot alias a legal module path.
+
+
+def headers(data):
+    plain = re.sub(rb'//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)', b' ', data)
+    module = MODULE.match(plain)
+    if not module:
+        return None, ()
+
+    def compact(word):
+        return b"".join(word.split()).decode("ascii")
+    # Include a partial import as a negative input even without a full name.
+    names = tuple(compact(name) for name in IMPORT.findall(plain))
+    return compact(module[1]), names or (("",) if re.search(rb'\bimport\b', plain) else ())
+
+
+def variants(origin, data, modules):
+    """Expand same-file alternatives, binding each local module only once."""
+    root, imports = headers(data)
+    if not imports:
+        return
+
+    def expand(pending, bound, files, label):
+        if not pending:
+            yield label, files
+            return
+        name, *rest = pending
+        if name in bound or name.startswith("std.") or name not in modules:
+            # Leave a missing module absent. Never look outside this fixture.
+            yield from expand(rest, bound, files, label)
+            return
+        path = name.replace(".", "/") + ".c100"
+        for content, location in modules[name].items():
+            _, more = headers(content)
+            yield from expand(rest + list(more), bound | {name}, {**files, path: content},
+                              f"{label} + {location}")
+    yield from expand(imports, {root}, {ENTRY: data}, origin)
+
+
+def import_cases():
+    """Probe each installed standard module and stage example and literal graphs."""
+    for path in sorted((ROOT / "std").rglob("*.c100")):
+        relative = path.relative_to(ROOT)
+        name = ".".join(relative.with_suffix("").parts)
+        # Avoid contributing a new partial C100 literal to this sweep.
+        probe = "probe"
+        yield "std", str(relative), {ENTRY: f"module {probe}; import {name};\n".encode()}
+
+    examples = ROOT / "examples"
+    samples = {p: p.read_bytes() for p in sorted(examples.rglob("*.c100"))}
+    for src, data in samples.items():
+        if not headers(data)[1]:
+            continue
+        # Project tests and support libraries import from the project root.
+        base = src.parent
+        if base.name in ("tests", "support"):
+            base = base.parent
+        modules = {}
+        for path, content in samples.items():
+            if path.is_relative_to(base):
+                name = ".".join(path.relative_to(base).with_suffix("").parts)
+                modules[name] = {content: str(path.relative_to(ROOT))}
+        for origin, files in variants(str(src.relative_to(ROOT)), data, modules):
+            yield "example", origin, files
+
+    for path in sorted((ROOT / "tools").glob("test*.py")):
+        modules = {}
+        entries = []
+        for origin, value in literals(path):
+            data = value.encode() if isinstance(value, str) else value
+            module, imports = headers(data)
+            if module:
+                modules.setdefault(module, {}).setdefault(data, origin)
+            if imports:
+                entries.append((origin, data))
+        for origin, data in entries:
+            for label, files in variants(origin, data, modules):
+                yield "literal", label, files
+
+
+def compare_imports(zero, cli, work):
+    counts = Counter()
+    groups = {name: Counter() for name in ("std", "example", "literal")}
+    outcomes = {"reference": Counter(), "standalone": Counter()}
+    changed_revisions = 0
+    gaps = []
+    seen = set()
+    corpus = hashlib.sha256()
+    # Standard dependencies are supplied by the installations, never
+    # shadowed by synthetic project files. Require matching source inputs.
+    for path in sorted((ROOT / "std").rglob("*.c100")):
+        rel = path.relative_to(ROOT)
+        data = path.read_bytes()
+        for tool in (zero, cli):
+            assert (tool.parent.parent / rel).read_bytes() == data, (tool, rel)
+        corpus.update(hashlib.sha256(str(rel).encode() + b"\0" + data).digest())
+    for group, origin, files in import_cases():
+        identity = hashlib.sha256()
+        for name, data in sorted(files.items()):
+            identity.update(hashlib.sha256(name.encode() + b"\0" + data).digest())
+        digest = identity.digest()
+        if (group, digest) in seen:
+            continue
+        seen.add((group, digest))
+        corpus.update(group.encode() + digest)
+        with tempfile.TemporaryDirectory(dir=work) as directory:
+            root = Path(directory)
+            for name, data in files.items():
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+            args = ["check", root / ENTRY, "--root", root, "--json"]
+            try:
+                revision, expected = check([zero, *args], files=files)
+                actual, got = check([cli, *args], files=files)
+            except (AssertionError, ValueError, subprocess.TimeoutExpired) as exc:
+                raise AssertionError((origin, exc)) from exc
+        outcomes["reference"]["rejected" if expected else "accepted"] += 1
+        outcomes["standalone"]["rejected" if got else "accepted"] += 1
+        changed_revisions += revision != actual
+        if expected == got and revision == actual:
+            kind = "rejected" if expected else "accepted"
+        else:
+            if expected == got:
+                kind = "different revision"
+            elif got is None:
+                kind = "unexpected acceptance"
+            elif expected is None:
+                kind = "standalone rejection"
+            elif expected[0] != got[0]:
+                kind = "different first code"
+            elif expected[1] != got[1]:
+                kind = "different first file"
+            else:
+                kind = "different first span"
+            gaps.append(dict(origin=origin, sha256=digest.hex(), kind=kind, reference=expected,
+                             standalone=got, referenceRevision=revision, standaloneRevision=actual))
+            print(origin, kind, expected, got, revision, actual)
+        counts[kind] += 1
+        groups[group][kind] += 1
+    print(len(seen), "imported graphs", json.dumps(groups, sort_keys=True))
+    print("Check outcomes", json.dumps(outcomes, sort_keys=True), "revision mismatches", changed_revisions)
+    return dict(schema=1, mode="imports", installedCLI=True, corpusSHA256=corpus.hexdigest(),
+                inputs=len(seen), counts=counts, groups=groups, outcomes=outcomes,
+                revisionMismatches=changed_revisions, gaps=gaps)
+
+
+def check(argv, data=None, *, files=None):
     p = subprocess.run(argv, input=data if data is not None else b"", capture_output=True,
                        env={"PATH": "", "LC_ALL": "C"}, timeout=15)
     assert p.returncode in (0, 1), (argv, p.returncode, p.stderr[:160])
@@ -52,7 +214,14 @@ def check(argv, data=None):
             assert not j["diagnostics"]
             return j["revision"], None
         first = j["diagnostics"][0]
-        assert first["file"] == str(argv[2]) and first["severity"] == "error", first
+        assert first["severity"] == "error", first
+        if files is not None:
+            # Check offsets against the owning file, even in a dependency.
+            name = str(Path(first["file"]).relative_to(argv[2].parent))
+            assert re.fullmatch(r"E\d{4}", first["code"]), first
+            assert name in files and 0 <= first["start"] <= first["end"] <= len(files[name]), first
+            return j["revision"], (first["code"], name, first["start"], first["end"])
+        assert first["file"] == str(argv[2]), first
         return j["revision"], (first["code"], first["start"], first["end"])
     assert not p.stdout
     if not p.returncode:
@@ -373,7 +542,8 @@ def compare(zero, stream, source, cli=None, opt=None, vm=False, native=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--zero", required=True, type=Path)
-    parser.add_argument("--stream", required=True, type=Path)
+    parser.add_argument("--stream", type=Path, help="standalone compiler for isolated literals")
+    parser.add_argument("--imports", action="store_true", help="only compare check --json on imported graphs")
     parser.add_argument("--cli", type=Path, help="compare installed check --json and index --bindings")
     parser.add_argument("--verify-llvm", type=Path, metavar="OPT",
                         help="also compare i32 main() emission and verify direct IR with LLVM opt")
@@ -385,25 +555,40 @@ if __name__ == "__main__":
     parser.add_argument("--compare-native", action="store_true",
                         help="build through the installed CLI at O2 and compare with stage zero")
     args = parser.parse_args()
+    if args.imports:
+        if not args.cli or not __debug__:
+            parser.error("--imports requires --cli and enabled assertions")
+        if args.compare_vm or args.compare_native or args.verify_llvm or args.baseline:
+            parser.error("--imports is a separate check-only corpus without a baseline")
+    elif not args.stream:
+        parser.error("isolated literals require --stream")
     if args.compare_native and not (args.compare_vm and args.cli):
         parser.error("--compare-native requires --compare-vm and --cli")
     if args.compare_vm and (not args.verify_llvm or not __debug__):
         parser.error("--compare-vm requires --verify-llvm and enabled assertions")
     previous = json.loads(args.baseline.read_bytes()) if args.baseline else None
     with tempfile.TemporaryDirectory() as directory:
-        report = compare(args.zero.resolve(strict=True), args.stream.resolve(strict=True),
-                         Path(directory) / "input.c100", args.cli and args.cli.resolve(strict=True),
-                         args.verify_llvm and args.verify_llvm.resolve(strict=True), args.compare_vm,
-                         args.compare_native)
+        if args.imports:
+            report = compare_imports(args.zero.resolve(strict=True), args.cli.resolve(strict=True),
+                                     Path(directory))
+        else:
+            report = compare(args.zero.resolve(strict=True), args.stream.resolve(strict=True),
+                             Path(directory) / "input.c100", args.cli and args.cli.resolve(strict=True),
+                             args.verify_llvm and args.verify_llvm.resolve(strict=True), args.compare_vm,
+                             args.compare_native)
     if args.report:
         args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     counts = report["counts"]
-    if counts["unexpected acceptance"] or counts["accepted"] < 440 or counts["rejected"] < 60:
+    if args.imports:
+        if (counts["unexpected acceptance"] or not counts["rejected"] or
+                any(not group["accepted"] for group in report["groups"].values())):
+            raise SystemExit("Unexpected acceptance or insufficient imported graph coverage")
+    elif counts["unexpected acceptance"] or counts["accepted"] < 440 or counts["rejected"] < 60:
         raise SystemExit("Unexpected acceptance or insufficient corpus coverage")
     if args.require_parity and report["gaps"]:
         raise SystemExit("Standalone check parity incomplete")
     if previous is not None:
-        if previous["schema"] != 1 or (previous["installedCLI"] and not args.cli):
+        if previous["schema"] != 1 or previous.get("mode") == "imports" or (previous["installedCLI"] and not args.cli):
             raise SystemExit("Parity baseline requires matching comparison modes")
         if "bindings" in previous:
             if not args.cli or any(report["bindings"][key] < value
