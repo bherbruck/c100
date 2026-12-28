@@ -1469,10 +1469,31 @@ return status 2 on failure and discard private intermediate files.
 
 The build uses the package utilities listed below, Linux `/proc`,
 `llc -O=2` and `ld`. Set `C100_LLC` and `C100_LD` to absolute tool paths
-or names on a trusted PATH. No `opt` pass runs. The adapter copies
+or names on a trusted PATH. By default no `opt` pass runs. The adapter copies
 the installed shell scripts as source. Keep inputs stable throughout
 the build. Rebuilding assumes a trusted starting compiler, planner,
 adapters and backend. It cannot establish source or binary provenance.
+
+### Optimize the compiler for repeated edits
+
+```sh
+bin/c100 self-rebuild --opt 2 -o ../c100-fast
+../c100-fast/bin/c100 self-rebuild --opt 2 --verify
+```
+
+This mode runs LLVM `default<O2>` before code generation for the
+compiler in stages 2 and 3. It compares the optimized IR as well as
+the original IR, objects and executables. Stage 1 uses ordinary
+code generation to incorporate any changed platform helpers. Tools
+retain their original build pipeline. This option only affects the
+compiler executable. It leaves application optimization settings and
+the standard `dist` recipe unchanged.
+
+Use absolute paths to matching `C100_LLC` and `C100_OPT` or put
+`llc` and its sibling `opt` on an absolute PATH. Missing, disabled or
+version-mismatched optimizers fail before publication. Repeat the
+same option for verification since the two recipes produce different
+compiler bytes.
 
 ## Publish a compressed standalone release
 

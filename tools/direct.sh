@@ -26,7 +26,7 @@ usage() {
         'c100 index FILE' \
         'c100 dist [--from DIR] (-o NEW_ARCHIVE.tar.gz | --check ARCHIVE.tar.gz)' \
         'c100 bench FILE --replace FROM TO [--samples N] [--warmup N] --call NAME [ARG ...]' \
-        'c100 self-rebuild --verify | -o NEW_DIR' \
+        'c100 self-rebuild --verify | -o NEW_DIR (insert --opt 2 before either option for full compiler optimization)' \
         'c100 lsp [ROOT] | lsp --project DIR [--locked PINS]' \
         'c100 test --examples' \
         'c100 test [--opt 0|2]' \
@@ -1666,7 +1666,15 @@ case $actions in
             fi
             exit 0
         fi
-        (unset CDPATH; cd -P "$installation" && exec /bin/sh tools/package-ir.sh --self "$actions") ||
+        set -- --self "$actions"
+        case $actions in
+            '80 183 '*)
+                pipeline
+                case $optimizer in /*) ;; *) fail 'full self-rebuild requires an absolute matching opt' ;; esac
+                case $codegen in /*) ;; *) fail 'full self-rebuild requires an absolute llc' ;; esac
+                set -- "$@" "$optimizer" "$codegen" ;;
+        esac
+        (unset CDPATH; cd -P "$installation" && exec /bin/sh tools/package-ir.sh "$@") ||
             fail 'self-rebuild failed'
         if [ -n "$out" ]; then
             publish_directory "$work/installation"

@@ -155,8 +155,14 @@ def exercise(folder, archive):
 
     dest = folder / "new ; $ install"
     for args in ([], ["--verify", "-o", dest], ["--verify", ""], ["-o"],
-                 ["-o", ""], ["-o", dest, "--opt", "0"], ["--check"]):
+                 ["-o", ""], ["-o", dest, "--opt", "0"], ["--opt", "0", "--verify"],
+                 ["--opt", "02", "--verify"], ["--opt", "2"], ["--check"]):
         assert b"self-rebuild --verify" in rebuild(*args)
+    # Full optimization is an explicit request. A missing or disabled
+    # optimizer cannot produce a codegen-only installation.
+    for optimizer in ("off", "/missing"):
+        rebuild("--opt", "2", "-o", dest, C100_OPT=optimizer)
+        assert not dest.exists() and inventory(install) == original
     rebuild("-o", install)
     indirect = folder / "indirect"
     indirect.symlink_to(folder, target_is_directory=True)
@@ -225,6 +231,28 @@ if [ "${2##*/}" = "$ALTER" ]; then printf 'different' >> "$2"; fi
     assert inventory(dest) == original
     rebuild("--verify", source=dest, status=0)
     assert inventory(dest) == original
+    opt = os.environ.get("C100_OPT")
+    if opt and opt != "off":
+        # A tool that can report its version can still fail during
+        # optimization. Partial output must never reach code generation.
+        broken = folder / "failed optimizer"
+        broken.write_text("""#!/bin/sh
+if [ "$1" = --version ]; then exec "$REAL" --version; fi
+printf 'incomplete'
+exit 1
+""")
+        broken.chmod(0o700)
+        full = folder / "full installation"
+        reason = rebuild("--opt", "2", "-o", full, source=dest, C100_OPT=str(broken), REAL=opt)
+        assert b"compiler optimization failed" in reason and not full.exists()
+        assert inventory(dest) == original
+        rebuild("--opt", "2", "-o", full, source=dest, status=0, C100_OPT=opt)
+        optimized = inventory(full)
+        changed = {file for file in original if original[file] != optimized.get(file)}
+        assert optimized.keys() == original.keys() and changed == {Path("bin/c100-ir")}, changed
+        rebuild("--opt", "2", "--verify", source=full, status=0, C100_OPT=opt)
+        assert inventory(full) == optimized and inventory(dest) == original
+        print("Full O2 compiler stages, unchanged tools and installed identity passed")
     print("Direct stage identity, tools, isolated publication, rollback and self-verification passed")
 
 

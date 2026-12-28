@@ -415,7 +415,7 @@ jobs:
           C100_OPT: /usr/lib/llvm-18/bin/opt
         run: python3 tools/test_direct_commands.py
       - name: Check self-rebuild rollback and cross-generation publication
-        run: python3 tools/test_direct_self.py
+        run: C100_OPT=/usr/lib/llvm-18/bin/opt python3 tools/test_direct_self.py
       - name: Test packaged compiler with cross-target consumers and trusted foreign code
         env:
           C100_OPT: /usr/lib/llvm-18/bin/opt

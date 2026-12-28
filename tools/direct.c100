@@ -364,6 +364,7 @@ const i32 SAMPLE_VM = 49;
 const i32 ENUMERATE_VM = 50;
 const i32 START_EDITOR = 51;
 const i32 BEGIN_REBUILD = 80;
+const i32 OPTIMIZE_STAGES = 183;
 const i32 NEXT_STAGE = 81;
 const i32 COMPARE_STAGES = 82;
 const i32 VERIFY_TOOLS = 83;
@@ -403,8 +404,9 @@ void send(i32 value) {
 
 // Stage 1 incorporates source edits. Require a fixed point at stages 2
 // and 3 and run each of those compilers over every packaged C100 tool.
-void rebuildSteps(bool verify) {
+void rebuildSteps(bool verify, bool full) {
     send(BEGIN_REBUILD);
+    if (full) { send(OPTIMIZE_STAGES); }
     send(NEXT_STAGE); send(NEXT_STAGE); send(NEXT_STAGE);
     send(COMPARE_STAGES); send(VERIFY_TOOLS);
     if (verify) { send(COMPARE_INSTALL); } else { send(PUBLISH_INSTALL); }
@@ -434,7 +436,7 @@ i32 distributionPlan(i32 end) {
     if (source != 0) { count = 5; }
     send(count); send(source); send(0); send(count);
     if (flag == OUTPUT) { send(WRITE_DIST); } else { send(COMPARE_DIST); }
-    rebuildSteps(false);
+    rebuildSteps(false,false);
     return io_finish();
 }
 
@@ -443,6 +445,14 @@ i32 rebuildPlan(i32 end) {
     end = limit(start);
     if (end < 0) { return 2; }
     i32 flag = keyword(start,end);
+    bool full = flag == OPT;
+    if (full) {
+        if (io_read(end+1)!=50 || io_read(end+2)!=0) { return 2; }
+        start=end+3;
+        end=limit(start);
+        if (end<0) { return 2; }
+        flag=keyword(start,end);
+    }
     i32 count = 2;
     i32 output = 0;
     if (flag == OUTPUT) {
@@ -452,8 +462,12 @@ i32 rebuildPlan(i32 end) {
         output = 3;
     } else { if (flag != VERIFY_SET) { return 2; } }
     if (io_read(end+1) != 0 || io_read(end+2) != -1) { return 2; }
+    if (full) {
+        count=count+2;
+        if (output!=0) { output=output+2; }
+    }
     send(count); send(0); send(0); send(output);
-    rebuildSteps(output == 0);
+    rebuildSteps(output == 0,full);
     return io_finish();
 }
 

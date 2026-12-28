@@ -10,6 +10,7 @@ fail() {
 }
 
 check=0
+optimizer=
 installed=
 self=
 dist=
@@ -18,7 +19,12 @@ if [ "$#" -eq 3 ] && [ "$1" = --dist ]; then
     installed=$2
     self=$3
     case $self in ''|*[!0-9\ ]*) fail 'invalid archive plan' ;; esac
-elif [ "$#" -eq 2 ] && [ "$1" = --self ]; then
+elif { [ "$#" -eq 2 ] || [ "$#" -eq 4 ]; } && [ "$1" = --self ]; then
+    if [ "$#" -eq 4 ]; then
+        case $2 in '80 183 '*) ;; *) fail 'unexpected optimizer' ;; esac
+        optimizer=$3
+        C100_LLC=$4
+    fi
     # Internal entry for bin/c100. Only numeric C100 plan actions.
     self=$2
     case $self in ''|*[!0-9\ ]*) fail 'invalid rebuild plan' ;; esac
@@ -183,7 +189,16 @@ done
 # source name in the ELF. Keep the complete IR for comparison.
 assemble() {
     [ -s "$1.ll" ] || fail "missing LLVM IR $1"
-    "$llc" -filetype=obj -O=2 -o "$1.o" - < "$1.ll"
+    module=$1.ll
+    # Stage 1 can include the previous compiler's platform helpers.
+    # Optimize the two fixed-point candidates from the new emitter.
+    if [ -n "$optimizer" ] && { [ "$1" = "$work/stage2" ] || [ "$1" = "$work/stage3" ]; }; then
+        "$optimizer" '-passes=default<O2>' -S -o - - < "$module" > "$1.opt.ll" ||
+            fail 'compiler optimization failed'
+        module=$1.opt.ll
+        [ -s "$module" ] || fail 'empty optimized compiler module'
+    fi
+    "$llc" -filetype=obj -O=2 -o "$1.o" - < "$module"
     [ -f "$1.o" ] && [ ! -L "$1.o" ] && [ -s "$1.o" ] || fail "missing object $1"
     "$ld" -static -e _start --build-id=none --fatal-warnings -o "$1" "$1.o"
     [ -f "$1" ] && [ ! -L "$1" ] && [ -x "$1" ] && [ -s "$1" ] || fail "missing executable $1"
@@ -249,7 +264,9 @@ if [ -n "$self" ]; then
     state=start
     for action in $self; do
         case $state/$action in
-            start/80) state=compile ;;
+            start/80)
+                if [ -n "$optimizer" ]; then state=optimize; else state=compile; fi ;;
+            optimize/183) state=compile ;;
             compile/81)
                 count=$((count+1))
                 [ "$count" -le 3 ] || fail 'too many rebuild stages'
@@ -259,6 +276,9 @@ if [ -n "$self" ]; then
                 assemble "$current" ;;
             compile/82)
                 [ "$count" = 3 ] || fail 'incomplete rebuild'
+                if [ -n "$optimizer" ]; then
+                    cmp "$previous.opt.ll" "$current.opt.ll" >&2 || fail 'self-rebuild mismatch optimized IR'
+                fi
                 compare_module "$previous" "$current"
                 stage2=$previous
                 cp -P "$current" "$compiler"
@@ -307,6 +327,10 @@ printf '7 0 4 0 7 9 10 12 ' | cmp - "$work/plan" || fail "invalid command plan"
 if [ -n "$self" ]; then
     if [ "$finish" = 84 ]; then set -- --verify; header='2 0 0 0'
     else set -- -o NEW_DIR; header='3 0 0 3'; fi
+    if [ -n "$optimizer" ]; then
+        set -- --opt 2 "$@"
+        if [ "$finish" = 84 ]; then header='4 0 0 0'; else header='5 0 0 5'; fi
+    fi
     printf '%s\000' self-rebuild "$@" '' | "$work/bin/c100-plan" > "$work/plan"
     printf '%s %s ' "$header" "$self" | cmp - "$work/plan" >&2 || fail 'incompatible self-rebuild plan'
 fi
