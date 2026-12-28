@@ -30,6 +30,7 @@ usage() {
         'c100 replay-proof FILE NAME CERT [--root DIR] [--locked PIN] [--json]' \
         'c100 serve FILE --session NAME [--watch] [--require-cert FUNCTION CERT]' \
         'c100 client NAME COMMAND [ARG ...]' \
+        'c100 live --project DIR [--locked PINS]' \
         'c100 live FILE --native /path/to/llc /path/to/ld' \
         'c100 live FILE [--require-cert NAME CERT]' \
         'ordinary check, build, run, fuzz and exhaustive accept up to 32 --require-cert NAME CERT pairs' \
@@ -648,6 +649,8 @@ esac
 case $actions in
     55) exec "$bin/c100-ir" --serve-watch "$4" "$source" ;;
     56) exec "$bin/c100-ir" --serve-watch "$4" "$source" --require-cert "$7" "$8" ;;
+    96) exec "$bin/c100-ir" --live-project 3< "$root" 4< "$bin/.." ;;
+    97) exec "$bin/c100-ir" --live-project-locked 3< "$root" 4< "$bin/.." 5< "$pins" ;;
     59) exec "$bin/c100-ir" --live-native "$source" "$4" "$5" ;;
     58) exec "$bin/c100-ir" --symbols < "$source" ;;
     52) exec "$bin/c100-ir" --serve "$4" "$source" ;;

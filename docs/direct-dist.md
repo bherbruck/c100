@@ -410,15 +410,14 @@ an i32-to-i32 function with a signed state initially zero. Only a
 successful step replaces the state. Use the integer and boolean argument
 syntax of `eval`. A line is limited to 32,767 non-redundant bytes.
 
-This direct profile checks a single synchronous module without templates,
+The file command checks a single synchronous module without templates,
 imports, native code, pointers or external effects. It
 compares all declaration tokens outside function bodies, plus the inferred
 effects. This can refuse a change that the hosted driver permits. A
 byte-identical reload without a proof requirement keeps the complete checked snapshot. Compatible scalar edits
 can reuse unchanged bodies when all signatures match. More complex changes
 receive a full check. Diagnostics report a code and byte range.
-The hosted driver provides the richer diagnostic messages, incremental native patches,
-project sessions, async commands and project watching.
+The hosted driver also supports async commands and project watching.
 
 The raw command is `bin/c100-ir --live FILE`. It needs Linux x86-64 with
 fork, wait4, memfd_create, ftruncate and mmap. The caller supplies a regular
@@ -429,6 +428,44 @@ forked copy of the checked program. A shared page carries a scalar result
 or a diagnostic. The child executes no new program. The process boundary
 provides rollback for compiler and VM data. It is unsuitable for running
 untrusted native code. The static compiler starts no LLVM tool or C frontend.
+
+## Reload a project in the interpreter
+
+```sh
+mkdir live-demo
+cp examples/modules.c100 live-demo/main.c100
+bin/c100 lock --project live-demo --entry -o live-pins
+bin/c100 live --project live-demo --locked live-pins
+```
+
+Use `call main`, `status`, `reload 1` and `quit` on separate lines. The
+same handle, call, step and revision rules apply as in the file session.
+Only functions declared in `main.c100` have handles. A module can omit
+the `main` function. Imported functions remain callable through checked
+C100 code. A project trap includes the
+defining module in `origin` and a byte range local to that module. Source
+diagnostics use the graph offsets described under [project input](#project-input).
+
+Omit `--locked live-pins` when editing the imported modules. A locked
+session rereads `main.c100.lock` from that directory for every reload.
+Entry body edits can keep their pin. A changed dependency requires an
+updated pin. Each candidate reopens the entry and reachable imports
+and rechecks the whole graph, including unchanged files. There is no
+semantic reuse in project mode. The compiler compares declarations
+outside every function body, import order and inferred effects. Failed
+loads, stale pins, invalid code and interface changes keep the previous
+snapshot, revision, handles and step state. Calls use that snapshot
+without reopening sources.
+
+Raw clients can use `bin/c100-ir --live-project 3< live-demo 4< .`.
+The locked form uses `--live-project-locked` and additionally takes a
+**directory** on descriptor 5, for example `5< live-pins`. Keep all
+granted directories stable. The grants remain open for the session.
+Publish edits by replacing individual files inside those directories.
+Reload reads the files in turn, so finish related edits before sending
+the command. These modes require Linux openat2 and the same synchronous
+interpreter profile as a file session, extended to project imports.
+There is no native, certificate, watch or shared-session option here.
 
 ## Evaluate a function
 
