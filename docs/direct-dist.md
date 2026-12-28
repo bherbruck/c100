@@ -331,9 +331,16 @@ selected payload into its local binding. A failed `?` skips pending
 operands and stores, then checks the enclosing function's postconditions
 before returning `None` or the original error.
 
+Call generic functions with explicit type arguments such as
+`id::<u8>(42)`. Calls sharing a resolved type tuple use the same
+checked body, including calls through different aliases. The seed
+requires a concrete use of each template. It limits each template to
+32 parameters, expansion chains to 48 levels and the module to 1,024
+instances. The separate 512-frame limit applies at execution time.
+
 The raw `--interpret` and `--eval` streams accept a single synchronous
-module without imports. Pointers, callbacks, floats, generics and tasks fall
-outside this profile. Unsupported constructs are rejected even in
+module without imports. Pointers, callbacks, floats
+and tasks fall outside this profile. Unsupported constructs are rejected even in
 functions that would never run.
 
 The C100 checker lowers expressions and control flow into a private

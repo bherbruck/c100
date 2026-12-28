@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 
 from test_seed_array_native import array_fixtures
+from test_seed_generics import AGGREGATES, RECURSION, chain, count, params
 from test_seed_native import BUILD, ROOT, SEEDS, ZERO, oracle, run, scalar_fixtures, tool_env
 from test_seed_record_native import FIELDS, TAGS, TAG_FLOW, TAG_POST, deep, record_fixtures, wide
 from test_seed_stream import command, compile_module
@@ -13,6 +14,27 @@ def cases():
     yield from scalar_fixtures()
     yield from array_fixtures()
     yield from record_fixtures()
+    yield "generic_aggregates", AGGREGATES, 42
+    yield "generic_recursion", RECURSION, 42
+    yield "generic_alias", """module identity;
+type Small=u8;
+T id<T>(T x){return x;}
+i32 main(){
+    auto x=id::<Small>(id::<u8>(42));
+    auto y=id::<Option<Small>>(Some(x));
+    match(y){Some(v)=>{return cast<i32>(v);}None=>{return -1;}}
+}
+""", 42
+    for i, (contract, arg, code, span) in enumerate([
+        ("#requires(x>0)", 0, "T0004", "#requires(x>0)"),
+        ("#ensures(result==x)", 1, "T0005", "#ensures(result==x)"),
+        ("", 255, "T0001", "x+1"),
+    ]):
+        text = ("module trap; T inc<T>(T x) " + contract + "{return x+1;}"
+                f"i32 main(){{return cast<i32>(inc::<u8>({arg}));}}")
+        yield f"generic_trap{i}", text, (code, span)
+    for generator, limit in [(params, 32), (chain, 48), (count, 1024)]:
+        yield f"generic_{limit}", generator(limit), 0
     yield "tags", TAGS, 42
     yield "tag_flow", TAG_FLOW, 42
     yield "tag_post", TAG_POST, ("T0005", "#ensures(n>0)")
@@ -54,7 +76,7 @@ i32 main(){
 }
 """, 42
     for name in ("count", "finite", "seed_arrays", "seed_slices", "seed_mutable",
-                 "seed_nested", "ledger"):
+                 "seed_nested", "ledger", "generics"):
         yield name, (ROOT / f"examples/{name}.c100").read_text(), 0
     yield "record_stride", """module stride;
 enum State {Idle,Ready};
@@ -197,7 +219,7 @@ def rejection(exe):
         b"i32 f(f32 n){return 0;}",
         b"const f32 x=1;",
         b"void f(){auto fnptr=main;}",
-        b"i32 f<T>(T n){return 1;}",
+        b"void f<T>(){}void g(){f::<f32>();}",
     ]:
         error = command([exe, "--interpret"], prefix + suffix, 1)
         assert error.startswith(b"E0700 at ["), (suffix, error)
@@ -297,6 +319,23 @@ i32 first(i32[1] a){return a[0];}
     assert command([exe, "--eval", "last", *map(str, range(64))], many) == b"63\n"
 
 
+def generic_rejections(exe):
+    source = "module late;i32 main(){return 1/0;}"
+    for code, text in [
+        ("E0400", params(33)), ("E0400", chain(49)), ("E0400", count(1025)),
+        ("E0200", source + "void unused<T>(){}"),
+        ("E0400", source + "T inc<T>(T x){return x+1;}void g(){auto a=inc::<u8>(1);auto b=inc::<bool>(true);}"),
+        ("E0401", source + "void f<T>(T x){}void g(){f::<u8>(256);}"),
+        ("E0500", source + "void f<T>(){}void g(){f::<slice_mut<u8>>();}"),
+        ("E0600", source + "#pure void put<T>(slice_mut<T> x){x[0]=1;}"
+                          "void g(){auto a=[0];put::<i32>(view_mut(a,0,1));}"),
+        ("E0700", source + "#terminates T f<T>(T v){return f::<T>(v);}void g(){auto x=f::<i32>(0);}"),
+    ]:
+        expected = command([exe, "--check"], text.encode(), 1)
+        assert expected.startswith(code.encode() + b" at ["), expected
+        assert command([exe, "--interpret"], text.encode(), 1) == expected
+
+
 def layouts(exe):
     # Preserve the self-hosted layout budgets and whole-record loans.
     for code, text in [
@@ -330,6 +369,7 @@ def check(folder, exe):
     rejection(exe)
     loans(folder, exe)
     layouts(exe)
+    generic_rejections(exe)
     print(f"{exe.name} interpreted {count} cases and passed rejection, loan and fuel checks")
 
 
