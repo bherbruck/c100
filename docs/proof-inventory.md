@@ -37,14 +37,19 @@ as zero obligations. The raw modes `--inventory-locked`,
 entry on standard input, project and installation directories on
 descriptors 3 and 4 and the required lock on descriptor 5.
 
-For installed file proofs, the diagnostics list contains up to 100 blocked
-obligations and generic application notes. Refutations use `E0701`,
-unknowns use `E0700`. They are sorted by filename bytes, source span and
-code. This limit does not truncate the inventory or its blocked count.
-The optional raw suffix `0 FILE ROOT INSTALL` supplies display paths
-only. It uses the same validated UTF-8 packet as `check --json`. The
-compiler never opens those arguments. Without this suffix the raw
-inventory retains its empty diagnostics list and module-relative spans.
+For installed file, library and project entry proofs, the diagnostics list
+contains up to 100 blocked obligations and generic application notes.
+Refutations use `E0701`, unknowns use `E0700`. They are sorted by
+filename bytes, source span and code. This limit does not truncate the
+inventory or its blocked count.
+The raw inventory commands accept an optional `0 FILE ROOT INSTALL`
+suffix. For the private two-pass entry protocol, append `FILE ROOT INSTALL`
+after the lock and proof selectors. These arguments supply display paths
+only. The UTF-8 validator and 32,768-byte argument limit match
+`check --json`. The compiler uses the original descriptors to read the
+inputs and never opens the display paths. Omitting the suffix preserves
+the original raw inventory with its empty diagnostics list and
+module-relative spans.
 
 ### What the standalone pass covers
 

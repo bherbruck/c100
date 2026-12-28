@@ -17,7 +17,7 @@ OFFLINE = {"PATH": "", "TMPDIR": "/unavailable", "C100_CLANG": "/missing", "LC_A
 SCAN = ("--certificate-coverage", "--json")
 
 
-def run(tool, *args, status=0, trace=False, offline=True):
+def run(tool, *args, status=0, trace=False, offline=True, quiet=False):
     command = [tool, *args]
     if trace:
         log = work / "trace"
@@ -26,6 +26,8 @@ def run(tool, *args, status=0, trace=False, offline=True):
     p = subprocess.run(command, cwd=work, env=OFFLINE if offline else None,
                        capture_output=True, timeout=40)
     assert p.returncode == status, (args, p.returncode, p.stderr[:350], p.stdout[:250])
+    if quiet:
+        assert not p.stderr, (args, p.stderr[:350])
     if trace:
         lines = log.read_text().splitlines()
         programs = {s.split('"')[1] for s in lines if 'execve("' in s}
@@ -39,6 +41,86 @@ def report(tool, *args, status=0, **options):
     data = json.loads(run(tool, *args, status=status, **options))
     assert data["schema"] == 1 and data["ok"] == (status == 0)
     return data
+
+
+def entry_diagnostics(cli, zero, trace):
+    # Two long paths exceed the old documentation selector packet limit.
+    root = work / ('entry "é" \\ λ ' + 'r' * 130)
+    sub = root / "sub"
+    sub.mkdir(parents=True)
+    entry = root / "main.c100"
+    dep = sub / "value.c100"
+    pins = work / "reviewed"
+    args = ("prove", "--project", root, "--entry", "--json")
+    file = ("prove", entry, "--root", root, "--json")
+    source = "module demo; import sub.value; // λ\r\ni32 main(){#check(false);return value.answer();}"
+    helper = "module sub.value; // π\r\npub i32 answer(){#check(false);return 42;}"
+    entry.write_text(source)
+    dep.write_text(helper)
+    run(zero, "lock", "--project", root, "--entry", "-o", pins)
+
+    def matched(flags, pinned, status=1, tracing=False):
+        opts = ("--locked", pins) if pinned else ()
+        alone = ("--locked", pins / "main.c100.lock") if pinned else ()
+        direct = report(cli, *args, *flags, *opts, status=status, quiet=True, trace=tracing)
+        ref = report(zero, *args, *flags, *opts, status=status, quiet=True)
+        assert direct["revision"] == ref["revision"]
+        if "--strict" not in flags or "--timeout" not in flags:
+            assert direct == report(cli, *file, *flags, *alone, status=status, offline=False)
+        return direct, ref
+
+    for options in (("--strict",), ("--strict", "--timeout", "0")):
+        direct, ref = matched(options, True, tracing=trace)
+        assert direct["diagnostics"] == ref["diagnostics"]
+        assert [d["file"] for d in direct["diagnostics"]] == [str(entry), str(dep)]
+        assert all(d["message"].endswith(" (timeout)") == ("--timeout" in options)
+                   for d in direct["diagnostics"])
+
+    def location(data):
+        item, = data["diagnostics"]
+        return tuple(item[k] for k in ("code", "file", "start", "end"))
+
+    for change, code, token in [("false", "E0400", b"false"),
+                                ("@", "E0001", b"@"),
+                                ("missing", "E0301", b"missing")]:
+        dep.write_text(helper.replace("return 42", "return " + change))
+        direct, ref = matched((), False)
+        assert location(direct) == location(ref)
+        actual, path, start, end = location(direct)
+        assert (actual, path, dep.read_bytes()[start:end]) == (code, str(dep), token)
+        assert "inventory" not in direct
+    # An inlined overflow keeps the helper's source span. Only the
+    # specialization note points to the caller's application.
+    dep.write_text("module sub.value; pub T add<T>(T x){return x+1;}")
+    entry.write_text(source.replace("#check(false);return value.answer()",
+                                    "return value.add::<i32>(2147483647)"))
+    direct, ref = matched(("--strict",), False)
+    assert direct["diagnostics"] == ref["diagnostics"]
+    assert [(d["file"], d["code"]) for d in direct["diagnostics"]] == [
+        (str(entry), "E0700"), (str(dep), "E0700"), (str(dep), "E0701")]
+
+    dep.write_text(helper)
+    entry.write_text(source.replace("#check", "#prove"))
+    direct, ref = matched((), True)
+    assert direct["diagnostics"] == ref["diagnostics"] and location(direct)[0] == "E0701"
+    assert "inventory" not in direct
+
+    # A valid pin authenticates dependencies, never foreign implementations.
+    entry.write_text(source.replace("i32 main", "#extern_c i32 step(i32 x); i32 main"))
+    for pinned in (False, True):
+        for flags in ((), ("--strict",), ("--timeout", "0")):
+            direct, ref = matched(flags, pinned, tracing=trace and not flags)
+            assert direct == ref and location(direct)[0] == "E0600"
+            assert "inventory" not in direct
+
+    # Malformed display fields cannot select a different graph or relax
+    # the lock and proof selectors. The old raw form is still accepted.
+    script = 'exec "$1" --prove-entry "$4" "$5" "$6" "$7" "$8" < "$2" 3< "$3" 4< "$9"'
+    for locked, mode, name in (("00", "0", "x"), ("0", "00", "x"), ("0", "7", "x"),
+                               ("0", "0", ""), ("0", "0", b"\xff")):
+        assert not run("/bin/sh", "-c", script, "frame", cli.with_name("c100-ir"),
+                       entry, root, locked, mode, name, root, cli.parent.parent,
+                       cli.parent.parent, status=2)
 
 
 def entry(cli, zero, trace):
@@ -253,6 +335,7 @@ if __name__ == "__main__":
     opts = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="proof paths ") as folder:
         work = Path(folder)
+        entry_diagnostics(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         foreign_entry(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
         coverage(opts.cli.resolve(), opts.zero.resolve(), opts.trace)
