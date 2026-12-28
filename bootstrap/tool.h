@@ -6,7 +6,7 @@ typedef struct { const char *name; unsigned arity; } ToolService;
 /* Index zero is reserved for ordinary C100 calls. The last entry is null. */
 Program *load_tool_source(Context *, const char *, const ToolService *, ToolIO *, Source *);
 Program *load_tool(Context *, const char *relative, const ToolService *, ToolIO *);
-int lsp_server(Context *);
+int lsp_server(Context *, char *root, const char *locks);
 char *compiler_query(char **, bool *);
 typedef void (*IndexSymbol)(void *, Node *, Node *);
 void index_symbols(Module *, IndexSymbol, void *);
@@ -55,6 +55,7 @@ typedef struct LockPlan LockPlan;
 int project_checks(Context *, char *root, char *locks);
 int check_project_root(Context *, Options *, int tests, const struct stat *inventory);
 int project_entry(Context *, Context *inputs, Options *, char *root, const char *locks);
+bool project_rejection_current(Context *, const Options *);
 int project_replay(Context *, const Options *, unsigned *checked);
 int project_locks(Context *, char *root, char *destination, bool verify, bool entry);
 bool project_shadow(Context *, const char *root, const char *parent, const char *leaf);

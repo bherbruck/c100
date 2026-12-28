@@ -57,6 +57,7 @@ const i32 RANGE = 32;
 const i32 START = 33;
 const i32 END = 34;
 const i32 RANGE_LENGTH = 35;
+const i32 DIAGNOSTIC = 36;
 const i32 CURRENT_SIZE = 5;
 
 const i32 PARSE_ERROR = 40;
@@ -354,7 +355,7 @@ bool params(slice<u8> data, usize pos, slice_mut<u8> scratch, i32 method) {
                 if (m.done) { break; }
                 pos = m.next;
                 i32 key = name(data, m.key_start, scratch);
-                if (method >= SEARCH) {
+                if (method >= SEARCH && method <= CAPABILITIES) {
                     if (key == QUERY && method == SEARCH) {
                         if (!store(data, m, scratch, QUERY)) { return false; }
                         continue;
@@ -393,13 +394,14 @@ bool params(slice<u8> data, usize pos, slice_mut<u8> scratch, i32 method) {
             }
         }
     }
-    if (method >= SEARCH) { return method == CAPABILITIES || io_get(QUERY) == 1; }
+    if (method >= SEARCH && method <= CAPABILITIES) { return method == CAPABILITIES || io_get(QUERY) == 1; }
     if (!document || io_get(URI) == 0) { return false; }
     if (method == OPEN) { return io_get(TEXT) == 1 && io_get(REVISION) == 1; }
     if (method == CHANGE) {
         // JSON object order is arbitrary. Resolve the target before staging.
         return io_get(REVISION) == 1 && changes < data.len && replacements(data, changes, scratch);
     }
+    if (method == DIAGNOSTIC) { return true; }
     if (method >= HOVER) { return location && io_get(LINE) == 1 && io_get(CHARACTER) == 1; }
     return true;
 }
@@ -446,7 +448,7 @@ i32 process(slice<u8> data, slice_mut<u8> scratch) {
         }
     }
     if (!version || method < 0) { return INVALID; }
-    if (method == 0 || method > CAPABILITIES) {
+    if (method == 0 || (method > CAPABILITIES && method != DIAGNOSTIC)) {
         if (id) { return UNKNOWN; }
         return 0;
     }

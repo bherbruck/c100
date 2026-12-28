@@ -948,16 +948,31 @@ static bool safe_destination(Context *ctx, const Options *o) {
     return true;
 }
 
+static bool entry_paths_current(Context *ctx, const Options *o) {
+    struct ProjectEntry *e=o->entry;
+    return (!e->planner_path || project_file_current(e->planner_path,&e->planner)) &&
+           (!e->writer_path || project_file_current(e->writer_path,&e->writer)) &&
+           current_directory(ctx,o->root,&e->project) && project_file_current(o->file,&e->root) &&
+           (!o->locked || (current_directory(ctx,e->lock_dir,&e->locks) &&
+                           project_file_current(o->locked,&e->lock)));
+}
+
+/* A rejected editor overlay can have an incomplete graph or E0304.
+ * Validate the disk inputs and lock identity before reporting errors.
+ * This never authorizes a program, a symbol result or a cache update. */
+bool project_rejection_current(Context *ctx, const Options *o) {
+    if (!ctx->errors || !entry_paths_current(ctx,o)) return false;
+    Options snapshot=*o;
+    snapshot.locked=NULL;
+    if (!ctx->modules) return source_current(o->entry->disk_entry);
+    return sources_match(ctx,&snapshot,o->entry->disk_entry);
+}
+
 /* Check before running or launching Clang, then again before publication.
  * The lock and all imported bytes must still authorize this snapshot. */
 bool project_entry_current(Context *ctx, const Options *o) {
     struct ProjectEntry *e=o->entry;
-    if ((e->planner_path && !project_file_current(e->planner_path,&e->planner)) ||
-        (e->writer_path && !project_file_current(e->writer_path,&e->writer)) ||
-        !current_directory(ctx,o->root,&e->project) || !project_file_current(o->file,&e->root) ||
-        (o->locked && (!current_directory(ctx,e->lock_dir,&e->locks) ||
-                       !project_file_current(o->locked,&e->lock))) ||
-        !sources_match(ctx,o,e->disk_entry)) {
+    if (!entry_paths_current(ctx,o) || !sources_match(ctx,o,e->disk_entry)) {
         fputs("c100: project entry, imports or lock changed\n",stderr);
         return false;
     }

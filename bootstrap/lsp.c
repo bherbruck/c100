@@ -17,7 +17,7 @@ enum { CLEAR=1, BYTE, SYMBOL, SAVE, NUMBER, GET, SYM, SAME, SEND, RESET_TEXT,
 enum { INIT=1, SHUTDOWN, EXIT, OPEN, CHANGE, CLOSE, SYMBOLS, HOVER, DEFINITION,
        REFERENCES, SEARCH, DESCRIBE, EXAMPLES, CAPS, RPC, VERSION, METHOD, ID,
        PARAMS, DOCUMENT, URI, TEXT, REVISION, CHANGES, POSITION, LINE, CHARACTER,
-       CONTEXT, INCLUDE, QUERY, TARGET, RANGE, START, END, RANGE_LENGTH, LIMIT };
+       CONTEXT, INCLUDE, QUERY, TARGET, RANGE, START, END, RANGE_LENGTH, DIAGNOSTIC, LIMIT };
 enum { PARSE_ERROR=40, INVALID, UNKNOWN, BAD_PARAMS };
 static const char *const words[LIMIT] = {
     NULL,"initialize","shutdown","exit","textDocument/didOpen","textDocument/didChange",
@@ -25,7 +25,8 @@ static const char *const words[LIMIT] = {
     "textDocument/definition","textDocument/references","c100/search","c100/describe",
     "c100/examples","c100/capabilities","jsonrpc","2.0","method","id","params",
     "textDocument","uri","text","version","contentChanges","position","line",
-    "character","context","includeDeclaration","query","target","range","start","end","rangeLength"
+    "character","context","includeDeclaration","query","target","range","start","end","rangeLength",
+    "textDocument/diagnostic"
 };
 typedef struct {
     char *uri, *text;
@@ -51,6 +52,9 @@ typedef struct {
 } Request;
 
 struct Server {
+    char *root;
+    const char *locks;
+    char entry[PATH_MAX];
     Document docs[MAX_OPEN];
     /* One bounded, successful baseline shared by consecutive edits and
      * queries of the same URI. Never cache an unchecked document. */
@@ -102,6 +106,13 @@ static uint32_t save_number(Request *r, unsigned key, size_t a, size_t b) {
  * on the staged document. Never stop on a UTF-8 continuation or inside a
  * surrogate pair. CRLF has no addressable position between its two bytes. */
 typedef struct { unsigned line, column; } Point;
+static void advance(Point *p, const char *text, size_t size, size_t i) {
+    unsigned char c=(unsigned char)text[i];
+    if (c==13 && i+1<size && text[i+1]==10) return;
+    if (c==10 || c==13) { p->line++; p->column=0; }
+    else if ((c & 192)!=128) p->column += c>=240 ? 2 : 1;
+}
+
 static uint32_t walk(const char *text, size_t size, Point *map, Point target) {
     Point p = {0};
     for (size_t i=0; i<size; ++i) {
@@ -111,9 +122,7 @@ static uint32_t walk(const char *text, size_t size, Point *map, Point target) {
             if (p.column==target.column || c==10 || c==13) return (uint32_t)i;
             if (c>=240 && p.column+1==target.column) return UINT32_MAX;
         }
-        if (c==13 && i+1<size && text[i+1]==10) continue;
-        if (c==10 || c==13) { p.line++; p.column=0; }
-        else if ((c & 192)!=128) p.column += c>=240 ? 2 : 1;
+        advance(&p,text,size,i);
     }
     if (map) map[size] = p;
     return (uint32_t)size;
@@ -127,7 +136,7 @@ static Point *positions(Context *ctx, const char *text, size_t size) {
 
 static Document *lookup(Server *s, const char *uri, bool create) {
     Document *empty=NULL;
-    for (unsigned i=0; i<MAX_OPEN; ++i) {
+    for (unsigned i=0; i<(s->root ? 1u : MAX_OPEN); ++i) {
         Document *d=&s->docs[i];
         if (!d->uri) empty=d;
         else if (!strcmp(d->uri,uri)) return d;
@@ -237,7 +246,8 @@ static uint32_t invoke_service(void *data, unsigned op, const uint64_t *args) {
     }
     case SYMBOL:
         if (memchr(r->buffer,0,r->used)) return 0;
-        for (i=1; i<LIMIT; ++i) if (!strcmp(words[i],r->buffer)) return i;
+        for (i=1; i<LIMIT; ++i)
+            if ((i!=DIAGNOSTIC || r->server->root) && !strcmp(words[i],r->buffer)) return i;
         return 0;
     case SAVE:
         if (i>=LIMIT || r->has[i]) return 1;
@@ -306,7 +316,17 @@ static int compare(const void *a, const void *b) {
 }
 
 static void range(FILE *out, Point *map, Span span) {
-    Point a = map[span.start], b = map[span.end];
+    Point a={0}, b;
+    if (map) { a=map[span.start]; b=map[span.end]; }
+    else {
+        /* Imported locations are sparse. Avoid a position table for
+         * every byte in every dependency referenced by diagnostics. */
+        Source *src=span.source;
+        size_t i=0;
+        for (; i<span.start; ++i) advance(&a,src->data,src->length,i);
+        b=a;
+        for (; i<span.end; ++i) advance(&b,src->data,src->length,i);
+    }
     fprintf(out,"{\"start\":{\"line\":%u,\"character\":%u},\"end\":{\"line\":%u,\"character\":%u}}",
             a.line,a.column,b.line,b.column);
 }
@@ -385,25 +405,42 @@ static void hover(FILE *out, Symbol *s) {
 }
 
 static void publish(FILE *out, Request *r, Context *ctx, Point *map, const char *path, Program *p) {
-    fputs("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":",out);
-    json_string(out,r->strings[URI]);
-    if (r->has[REVISION]) fprintf(out,",\"version\":%d",r->number[REVISION]);
-    if (p) fprintf(out,",\"c100\":{\"syntax_reused\":%u,\"semantic_reused\":%u,"
-                      "\"semantic_checked\":%u,\"proof_reused\":%u,\"reused\":%u}",
-                   ctx->parsed_reused,ctx->semantic_reused,ctx->semantic_checked,
-                   ctx->proof_reused,p->reused);
-    fputs(",\"diagnostics\":[",out);
+    if (r->method==DIAGNOSTIC) fputs("\"result\":{\"kind\":\"full\",\"items\":[",out);
+    else {
+        fputs("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":",out);
+        json_string(out,r->strings[URI]);
+        if (r->has[REVISION]) fprintf(out,",\"version\":%d",r->number[REVISION]);
+        if (p) fprintf(out,",\"c100\":{\"syntax_reused\":%u,\"semantic_reused\":%u,"
+                          "\"semantic_checked\":%u,\"proof_reused\":%u,\"reused\":%u}",
+                       ctx->parsed_reused,ctx->semantic_reused,ctx->semantic_checked,
+                       ctx->proof_reused,p->reused);
+        fputs(",\"diagnostics\":[",out);
+    }
     bool first=true;
     for (Diagnostic *d=ctx->diagnostics; d; d=d->next) {
-        if (!d->span.source || strcmp(d->span.source->path,path)) continue;
+        if (!d->span.source) continue;
+        bool imported=ctx->modules ? d->span.source!=ctx->modules->source :
+                                    strcmp(d->span.source->path,path)!=0;
+        if (imported && !r->server->root) continue;
         if (!first) fputc(',',out);
         first=false;
         fputs("{\"range\":",out);
-        range(out,map,d->span);
+        range(out,map,imported ? (Span){0} : d->span);
         fputs(",\"severity\":1,\"source\":\"c100\",\"code\":",out);
         json_string(out,d->code);
         fputs(",\"message\":",out);
         json_string(out,d->message);
+        if (imported) {
+            char resolved[PATH_MAX];
+            const char *file=d->span.source->path;
+            fputs(",\"relatedInformation\":[{\"location\":{\"uri\":",out);
+            file_uri(out,realpath(file,resolved) ? resolved : file);
+            fputs(",\"range\":",out);
+            range(out,NULL,d->span);
+            fputs("},\"message\":",out);
+            json_string(out,d->message);
+            fputs("}]",out);
+        }
         fputc('}',out);
     }
     fputs("]}",out);
@@ -482,11 +519,87 @@ static void drop(Server *s, Document *doc) {
     *doc=(Document){0};
 }
 
+static void failure(FILE *, int code, const char *message);
+
+/* The disk plan has its own arena. Only the editor's root bytes and the
+ * imports read by the compiler contribute to the checked revision. */
+static bool analyze(FILE *out, Server *s, Request *r, Context *ctx, Document *doc,
+                    const char *path, const char *text, size_t size, bool update, Program **accepted) {
+    Context plan={0};
+    Options opts={.file=path,.timeout=-1,.live_project=s->root,.executable=s->root!=NULL};
+    bool valid=true;
+    if (s->root) valid=!project_entry(&plan,&plan,&opts,s->root,s->locks);
+    char *data=NULL;
+    size_t length=0;
+    FILE *reply=s->root ? open_memstream(&data,&length) : out;
+    if (!reply) { context_free(&plan); return false; }
+    bool ok=true;
+    Program *program=NULL;
+    if (valid) {
+        opts.overlay=source_text(ctx,path,text,size);
+        /* Always reread imports. Only the last accepted snapshot can
+         * serve as a baseline, never as the answer to a new request. */
+        if (s->recent==doc) {
+            opts.previous=&s->previous;
+            opts.cache=s->program;
+            ctx->baseline=s->previous.modules;
+        }
+        if (opts.overlay) program=compile(ctx,&opts,NULL);
+        ctx->baseline=NULL;
+        valid=!ctx->failed;
+        if (valid) {
+            Point *map=positions(ctx,text,size);
+            if (update || r->method==DIAGNOSTIC) publish(reply,r,ctx,map,path,program);
+            else ok=symbols(reply,s,r,ctx,doc,map);
+        }
+    }
+    if (s->root) {
+        /* Recheck after rendering, before any reply or baseline escapes.
+         * Invalid UTF-8 and parse failures can occur before an imported
+         * source is attached to the module list. Check those bytes too. */
+        if (fclose(reply)) ok=false;
+        char actual[PATH_MAX];
+        valid=valid && realpath(opts.file,actual) && !strcmp(actual,path) &&
+              (program ? project_entry_current(ctx,&opts) : project_rejection_current(ctx,&opts));
+        if (valid && !program) {
+            Source *last=NULL;
+            for (Diagnostic *d=ctx->diagnostics; d; d=d->next) {
+                Source *src=d->span.source;
+                if (!src || src==last || src==opts.overlay ||
+                    (!opts.overlay && !strcmp(src->path,path))) continue;
+                if (!source_current(src)) { valid=false; break; }
+                last=src;
+            }
+        }
+        context_free(&plan);
+        if (ok && valid && fwrite(data,1,length,out)!=length) ok=false;
+        free(data);
+        if (!valid) {
+            if (!update) failure(out,-32801,"Project inputs unavailable or changed");
+            else {
+                /* Keep a valid edit batch in sync even during an atomic
+                 * file replacement. Never mark this version checked. */
+                fputs("\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":",out);
+                json_string(out,r->strings[URI]);
+                fprintf(out,",\"version\":%d,\"diagnostics\":[{\"range\":",r->number[REVISION]);
+                Point start={0};
+                range(out,&start,(Span){0});
+                fputs(",\"severity\":1,\"source\":\"c100\",\"message\":"
+                      "\"Project inputs unavailable or changed\"}]}",out);
+            }
+            return true;
+        }
+    }
+    *accepted=program;
+    return ok && valid;
+}
+
 static bool document(FILE *out, Server *s, Request *r, Context *ctx, bool *silent) {
     char path[PATH_MAX];
-    if (!filepath(r->strings[URI],path)) return false;
+    if (!filepath(r->strings[URI],path) || (s->root && strcmp(path,s->entry))) return false;
     Document *doc=lookup(s,r->strings[URI],r->method==OPEN);
     if (r->method==CLOSE) {
+        if (s->root && !doc) return false;
         if (doc) drop(s,doc);
         if (doc && s->recent==doc) {
             s->previous.pool=NULL;
@@ -514,21 +627,13 @@ static bool document(FILE *out, Server *s, Request *r, Context *ctx, bool *silen
     if (update && s->bytes-doc->size+r->text_size>MAX_TEXT) return false;
     char *text=update ? r->strings[TEXT] : doc->text;
     size_t size=update ? r->text_size : doc->size;
-    Point *map=positions(ctx,text,size);
-    Source *src=source_text(ctx,path,text,size);
-    Options opts={.file=path,.overlay=src,.timeout=-1};
-    /* Always reread imports. Use the live compiler's validation and
-     * rebinding rules even for symbol queries on unchanged text. */
-    if (s->recent==doc) {
-        opts.previous=&s->previous;
-        opts.cache=s->program;
-        ctx->baseline=s->previous.modules;
+    if (s->root && !update && r->has[REVISION] && r->number[REVISION]!=doc->version) {
+        failure(out,-32801,"Document version changed");
+        return true;
     }
-    Program *program=src ? compile(ctx,&opts,NULL) : NULL;
-    ctx->baseline=NULL;
-    if (ctx->failed) return false;
-    if (!update) return symbols(out,s,r,ctx,doc,map);
-    publish(out,r,ctx,map,path,program);
+    Program *program=NULL;
+    if (!analyze(out,s,r,ctx,doc,path,text,size,update,&program)) return false;
+    if (!update) return true;
     if (program && ctx->arena_bytes<=MAX_RETAINED) {
         context_free(&s->previous);
         s->previous=*ctx;
@@ -596,7 +701,10 @@ static int respond(Server *s, Request *r) {
     case INIT:
         fputs("\"result\":{\"capabilities\":{\"textDocumentSync\":2,\"positionEncoding\":\"utf-16\","
               "\"documentSymbolProvider\":true,\"hoverProvider\":true,\"referencesProvider\":true,"
-              "\"definitionProvider\":true,\"experimental\":{\"c100\":{\"schema\":1,\"methods\":["
+              "\"definitionProvider\":true,",out);
+        if (s->root) fputs("\"diagnosticProvider\":{\"interFileDependencies\":true,"
+                           "\"workspaceDiagnostics\":false},",out);
+        fputs("\"experimental\":{\"c100\":{\"schema\":1,\"methods\":["
               "\"c100/search\",\"c100/describe\",\"c100/examples\",\"c100/capabilities\"]}}}}",out);
         break;
     case SHUTDOWN: fputs("\"result\":null",out); s->shutdown=true; break;
@@ -655,7 +763,7 @@ static int frame(Request *r) {
     return -1;
 }
 
-int lsp_server(Context *ctx) {
+int lsp_server(Context *ctx, char *root, const char *locks) {
     static const ToolService api[]={
         [CLEAR]={"io_clear",0}, [BYTE]={"io_byte",1}, [SYMBOL]={"io_symbol",0},
         [SAVE]={"io_save",2}, [NUMBER]={"io_number",3}, [GET]={"io_get",1},
@@ -664,7 +772,14 @@ int lsp_server(Context *ctx) {
         [OFFSET]={"io_offset",2}, [UNITS]={"io_units",2}, [SPLICE]={"io_splice",2},
         [COPY_RUN]={"io_copy_run",5}, [CACHE]={"io_cache",2}, {0}
     };
-    Server s={.io={.invoke=invoke_service}};
+    Server s={.root=root,.locks=locks,.io={.invoke=invoke_service}};
+    if (root) {
+        Context plan={0};
+        Options opts={.live_project=root};
+        bool ready=!project_entry(&plan,&plan,&opts,root,locks) && realpath(opts.file,s.entry);
+        context_free(&plan);
+        if (!ready) { fputs("c100 lsp: project entry unavailable\n",stderr); return 2; }
+    }
     if (!load_tool(ctx,"../tools/lsp.c100",api,&s.io)) return 2;
     s.prefetch=find_function(ctx,"prefetch");
     s.process=find_function(ctx,"process");

@@ -57,7 +57,8 @@ static char *library(Context *c, Span where, const char *name, const char *proje
     return file;
 }
 
-static void imports(Context *c, Module *m, const char *root, unsigned depth) {
+static void imports(Context *c, Module *m, const char *root, unsigned depth,
+                    const struct stat *overlay) {
     if (depth > 128) {
         diagnose(c, (Span){m->source,0,0}, "E0303", "Import depth exceeded");
         return;
@@ -77,13 +78,22 @@ static void imports(Context *c, Module *m, const char *root, unsigned depth) {
                 diagnose(c, n->span, "E0301", "Cannot find module %s", n->name);
                 return;
             }
+            /* Do not load the saved root again under a second name while
+             * checking its overlay. A same-name edge already hit the cycle
+             * check above. Match a fresh on-disk check of the edited text. */
+            struct stat imported;
+            if (overlay && !stat(path,&imported) && imported.st_dev==overlay->st_dev &&
+                imported.st_ino==overlay->st_ino) {
+                diagnose(c,n->span,"E0303","Expected module %s, found %s",n->name,c->modules->name);
+                return;
+            }
             *tail = parse_module(c, load_source(c, path));
             if (!*tail) return;
             if (!EQS((*tail)->name, n->name)) {
                 diagnose(c, n->span, "E0303", "Expected module %s, found %s", n->name, (*tail)->name);
                 return;
             }
-            imports(c, *tail, root, depth+1);
+            imports(c, *tail, root, depth+1, overlay);
         }
         n->imported = *tail;
     }
@@ -152,7 +162,8 @@ static bool elaborate(Context *c, Options *o) {
     c->modules = root;
     if (!strncmp(root->name,"std.",4) &&
         !library(c,(Span){root->source,0,0},root->name,root->source->path)) return false;
-    imports(c, root, project_root(c,o), 0);
+    struct stat disk;
+    imports(c, root, project_root(c,o), 0, o->overlay && !stat(o->file,&disk) ? &disk : NULL);
     if (c->failed || c->errors || (o->locked && !check_lock(c,o->locked,o->target))) return false;
     return check_program(c, root, o->executable);
 }
@@ -334,7 +345,8 @@ static int usage(FILE *stream) {
           "       c100 fmt --project DIR --check [--locked LOCKDIR]\n"
           "       c100 doc FILE [--root DIR] [--locked PATH]\n"
           "       c100 doc --project DIR [--locked LOCKDIR]\n"
-          "       c100 status|lsp ...\n", stream);
+          "       c100 status ...\n"
+          "       c100 lsp [--project DIR [--locked LOCKDIR]]\n", stream);
     return 2;
 }
 
@@ -452,7 +464,12 @@ static int driver(Context *c, Context *inputs, int argc, char **argv) {
         EQS(cmd,"capabilities") || EQS(cmd,"status")) return discovery_tool(c,argc,argv);
     if (EQS(cmd,"schedule")) return explore_tool(c,argc,argv);
     if (EQS(cmd,"mcp")) return argc<=3 ? mcp_server(c,argc==3 ? argv[2] : ".") : usage(stderr);
-    if (EQS(cmd,"lsp")) return argc==2 ? lsp_server(c) : usage(stderr);
+    if (EQS(cmd,"lsp")) {
+        if (argc==2) return lsp_server(c,NULL,NULL);
+        if ((argc!=4 && argc!=6) || !EQS(argv[2],"--project") || !*argv[3] ||
+            (argc==6 && (!EQS(argv[4],"--locked") || !*argv[5]))) return usage(stderr);
+        return lsp_server(c,argv[3],argc==6 ? argv[5] : NULL);
+    }
     if (EQS(cmd,"rebuild")) {
         if (argc==2) return rebuild_tool(c,false);
         if (argc==3 && EQS(argv[2],"--sanitize")) return rebuild_tool(c,true);

@@ -28,6 +28,72 @@ It runs without Python, Make or Clang.
 * [Discovery](discovery.md) exposes the same four read-only queries as
   the CLI. Finish with `shutdown` and the `exit` notification.
 
+## Editing a project entry
+
+Start one server for a project's `main.c100` when you want the same entry
+checks and dependency policy as
+[`check --project DIR --entry`](acceptance.md#checking-building-and-running-a-project-entry).
+The lock is optional. For a locked session, create the
+[entry lock directory](lock.md#locking-a-project-entry) once before
+launching the server.
+
+```sh
+build/c100 lock --project examples/project --entry -o build/editor-pins
+build/c100 lsp --project examples/project --locked build/editor-pins
+```
+
+Configure the editor with the second command and absolute paths when its
+working directory can vary. To edit without a lock, omit `--locked` and its
+argument. The server starts from the installed [C100 entry planner](../tools/accept.c100).
+The directory, regular entry file and any requested `main.c100.lock` must
+be available at startup. The saved entry must pass the source reader's
+encoding checks. Its syntax and types may still need repairs.
+
+Send `didOpen` for the canonical absolute file URI of `DIR/main.c100`.
+Use the same URI spelling until `didClose`. This mode accepts one open
+document. Use plain `lsp` for independent buffers. The editor's text
+replaces the root in memory. It contributes its own bytes and import list
+to compilation. An import that points back to that saved file under
+another module name fails with `E0303`, including through a symbolic link
+or hard link. Local dependencies come from disk relative to `DIR`,
+and `std.*` comes from the installed library. Entry signature checks and
+mandatory proofs apply. The server never invokes `main`, writes the entry
+or lock, runs hooks or scans `tests/`.
+
+Changes publish diagnostic notifications as usual. An import error in a
+dependency keeps its compiler code and message, with a zero-length anchor
+at the beginning of the entry and the original file URI and UTF-16 range
+in `relatedInformation`. A mismatched lock produces `E0304`. An invalid
+graph supplies no symbols. The previous successful snapshot remains
+available for repairing the document.
+
+Project mode advertises `diagnosticProvider`. After an import or the lock
+changes, request a fresh report without editing the buffer. For example,
+for a project located at `/work/app`, send the following request body.
+
+```json
+{"jsonrpc":"2.0","id":7,"method":"textDocument/diagnostic","params":{"textDocument":{"uri":"file:///work/app/main.c100"}}}
+```
+
+The response contains a full report, for example
+`{"kind":"full","items":[]}` in `result`. There is no background file
+watcher or workspace-wide diagnostic report. Every document query
+rereads the project plan, dependencies and optional lock. If a query
+supplies `textDocument.version`, it must match the open version.
+
+Before sending a reply, the server rechecks the project snapshot.
+A detected concurrent edit, unavailable input or version mismatch returns
+`-32801` on a query. Retry once inputs are stable. A well-formed update
+that encounters unavailable or changing inputs retains the new editor
+text and version for subsequent incremental edits and publishes an
+availability diagnostic. It cannot install a new compiler baseline.
+Malformed edit batches still preserve the prior text and version.
+Keep the project and installed toolchain trusted. These checks cannot
+exclude a filesystem change after the last read.
+
+Run `python3 tools/test_project_lsp.py build/c100` for offline parity,
+lock changes, imported locations, concurrent edits and recovery tests.
+
 ## Applying a batch
 
 The server applies changes in array order. Each `range` starts at the
@@ -101,8 +167,9 @@ the original position. Only a text field at that byte offset can take
 the saved value. Each frame has its own buffer and prefetch instruction
 budget of four billion. See the [paired measurements](../bench/editor-comparison.md).
 
-The service keeps at most 64 documents and 16 MiB of decoded source text, with
-2,000,000 bytes per document including intermediate edits. A batch
+Plain `lsp` keeps at most 64 documents and 16 MiB of decoded source text, with
+2,000,000 bytes per document including intermediate edits. The same per-document
+limit applies in project mode. A batch
 allows up to 1,024 changes and a total of 64 MiB of input snapshots,
 counting the document size in UTF-8 bytes before each change. A frame
 may contain at most 2,000,000 bytes including JSON escapes, with up to
