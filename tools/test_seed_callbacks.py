@@ -155,6 +155,11 @@ INVALID = [
 with tempfile.TemporaryDirectory(dir=BUILD) as directory:
     path = Path(directory) / "seed callbacks.c100"
     out = path.with_suffix(".out")
+    from test_seed_native import INLINE_FUNCS
+    path.write_text(INLINE_FUNCS)
+    compare(path, out, 42)
+    path.write_text(INLINE_FUNCS.replace("checked(positive,41)", "checked(positive,0)"))
+    compare(path, out, "T0004")
     compare(ROOT / "examples/callback.c100", out, 42)
     for source, expected in [
         (FORWARD, 42), (GUARDED, 42), (SAME_BOUND, 42), (WIDE, 42), (RECURSIVE, 42),
@@ -164,6 +169,13 @@ with tempfile.TemporaryDirectory(dir=BUILD) as directory:
     ]:
         path.write_text("module callbacks; " + source)
         compare(path, out, expected)
+    for body in (
+        "fn(i32)->i32 f=inc;return f(true);",
+        "fn(i32)->i32 f=pos;return f(41);",
+        "auto v=1;fn(i32)->i32 f=fn[v](i32 n)->i32{return n+v;};return f(41);",
+        "fn(i32 x)->i32 #requires(x>0) f=inc;return f(41);",
+    ):
+        reject(path, BASE+"i32 pos(i32 x) #requires(x>0){return x+1;}i32 main(){"+body+"}", "E0400")
     for code, source in INVALID:
         reject(path, source, code)
     # A function-level proof cannot be supplied by an arbitrary callback.

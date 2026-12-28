@@ -7303,10 +7303,10 @@ i32 valueStatement(i32 t, i32 k) {
         tag = CONST;
         advance();
         k = peek();
-        if (!scalar(k) && k != OWN && k != MUT && k != AUTO && k != ID && !sliceKeyword(k)) { reject(400, at()); }
+        if (!scalar(k) && k != OWN && k != MUT && k != AUTO && k != ID && k != INLINE_REF && !sliceKeyword(k)) { reject(400, at()); }
     }
     bool sliceDecl = sliceKeyword(k) && !(k == SLICE && kind(t + 1) == 46);
-    if (tag == CONST || scalar(k) || k == OWN || k == MUT || sliceDecl || k == AUTO || (k == ID && localName(t))) {
+    if (tag == CONST || k == INLINE_REF || scalar(k) || k == OWN || k == MUT || sliceDecl || k == AUTO || (k == ID && localName(t))) {
         k = readType();
         if (k != AUTO && !slotType(k)) { reject(400, t); }
         ensureSlot(k);
@@ -16891,6 +16891,10 @@ void discoverCalls(i32 depth) {
         if (skipTemplate()) { continue; }
         i32 k = peek();
         if (k == TYPE) { skipType(); continue; }
+        if ((k==FN || k==ID) && inlineLocal()) {
+            inlineSignature();
+            continue;
+        }
         if (k == FN) {
             i32 prefix = at() - 1;
             if (kind(prefix) == ID && word(prefix, /* async */ 97115121, 110099000) == 1) { reject(200, prefix); }
@@ -17179,6 +17183,7 @@ bool syntaxLocal() {
     if (k==SLICE && kind(at()+1)==46) { return false; }
     if (syntaxPrimitive(k) || k==SLICE || k==MUT_SLICE || k==MUT ||
         k==OWN || k==CONST || k==AUTO) { return true; }
+    if ((k==FN || refWord(at())) && inlineLocal()) { return true; }
     if (!syntaxName(k)) { return false; }
     i32 t=at()+1;
     if (kind(t)==46 && syntaxName(kind(t+1))) { t=t+2; }
@@ -17293,15 +17298,41 @@ void instanceBodies() {
 
 // Discover signature and alias sequence types before any C function
 // prototype, including types whose aliases are declared in a later file.
-// An inline fn_ref on an ordinary function parameter has the same
-// metadata as an alias. Reserve four cells, including its layout cache.
-void inlineRef() {
+// A lambda and a local thin-function type start with the same token.
+// Commit to a type only for a complete declaration prefix ending in
+// a binding name followed by '='. Leave ordinary fn_ref calls alone.
+bool inlineLocal() {
+    i32 t=at();
+    if ((kind(t)!=FN && !refWord(t)) || kind(t+1)!=40) { return false; }
+    i32 prior=kind(t-1);
+    if (prior!=123 && prior!=125 && prior!=59 && prior!=CONST) { return false; }
+    advance();
+    skipGroup();
+    if (peek()!=45062) { save(CURSOR,t); return false; }
+    advance();
+    if (peek()!=ID && !syntaxPrimitive(peek())) { save(CURSOR,t); return false; }
+    save(CURSOR,typeEnd(at())+1);
+    while (peek()==PURE || peek()==NOALLOC || peek()==NOBLOCK || peek()==TERMINATES ||
+           peek()==REQUIRES || peek()==ENSURES || peek()==EFFECTS) {
+        advance();
+        if (peek()==40) { skipGroup(); }
+    }
+    bool decl=peek()==ID && kind(at()+1)==61;
+    save(CURSOR,t);
+    return decl;
+}
+
+// An inline callback type uses the same metadata as an alias. Reserve
+// four cells, including the layout cache, outside the source tokens.
+void inlineSignature() {
     i32 t = at();
     i32 s = reg(LEX_NEXT) + 1;
     if (s + 2 >= 262142) { reject(200, t); }
     save(LEX_NEXT, s + 3);
-    set(KIND, t, REF_SIG);
-    set(KIND, s, REF_SIG);
+    if (kind(t)!=FN) { set(KIND,t,REF_SIG); }
+    set(KIND, s, kind(t));
+    // The synthetic signature is never a lambda with an environment.
+    set(ARITY,s+1,t);
     set(START, s, start(t));
     set(LINK, s + 1, t + 2);
     callbackSignature(s, false);
@@ -17324,8 +17355,8 @@ void resolveSequences() {
                 skipGroup();
                 continue;
             }
-            if ((kind(at() - 1) == 40 || kind(at() - 1) == 44) && refWord(at())) {
-                inlineRef();
+            if ((kind(at() - 1) == 40 || kind(at() - 1) == 44) && (peek()==FN || refWord(at()))) {
+                inlineSignature();
                 continue;
             }
             if (tagSpelling(at()) || sliceKeyword(peek()) || ((peek() == ID || scalar(peek()) || peek() == VOID) &&

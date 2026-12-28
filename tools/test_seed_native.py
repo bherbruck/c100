@@ -190,7 +190,28 @@ i32 main(){auto f=positive;return apply(borrow_fn(f));}
 """
 
 
+INLINE_FUNCS = """module inline;
+#pure i32 inc(i32 n){return n+1;}
+T apply<T>(fn(T)->T f,T n){return f(n);}
+i32 checked(fn(i32 n)->i32 #requires(n > 0) f,i32 arg){return f(arg);}
+i32 positive(i32 n) #requires(n>0){return n+1;}
+i32 main(){
+    const fn(i32 arg)->i32 #pure op=inc;
+    fn(i32)->i32 plain=fn(i32 n)->i32{return n+1;};
+    fn()->void noop=fn()->void{};
+    noop();
+    auto outer=fn[plain](i32 x)->i32{return plain(x);};
+    #check(outer(41)==42);
+    #check(apply::<i32>(plain,41)==42);
+    #check(op(41)==42);
+    return checked(positive,41);
+}
+"""
+
+
 def fixtures():
+    yield "inline_functions", INLINE_FUNCS, 42
+    yield "inline_precondition", INLINE_FUNCS.replace("checked(positive,41)", "checked(positive,0)"), ("T0004", "#requires(n>0)")
     yield "lambda", (ROOT / "examples/seed_lambdas.c100").read_text(), 0
     yield "borrowed", (ROOT / "examples/borrowed.c100").read_text(), 42
     yield "captures", CAPTURES, 42
