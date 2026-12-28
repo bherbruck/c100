@@ -18,7 +18,7 @@ enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, TOKENS=31, BISECT_ROWS=13,
 typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
     BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND, AFFINE, PREDICATE,
-    BYTE_MAP, RESULT_MAP, PREFIX
+    BYTE_MAP, RESULT_MAP, PREFIX, FOLD, MAPPED_FOLD
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -111,7 +111,15 @@ static const RuleInfo rules[]={
         "[\"predicate-replayed\",\"exact-accepted-set\",\"start-bound\","
         "\"index-safe\",\"add-safe\",\"invariant-step\",\"strict-decrease\","
         "\"result-bounds\",\"first-rejected\",\"exhaustion\",\"termination\"]",
-        "shared-slice-usize-v1","byte-prefix-induction-v1"}
+        "shared-slice-usize-v1","byte-prefix-induction-v1"},
+    [FOLD]={"byte-fold-v1","checked-byte-v1","fld",0,10,
+        "[\"widening-safe\",\"multiply-safe\",\"add-safe\",\"argument-permutation\","
+        "\"positional-value\",\"tight-bounds\",\"termination\"]",
+        "unsigned-byte-v1","radix-expansion-v1"},
+    [MAPPED_FOLD]={"mapped-byte-fold-v1","checked-slice-v1","win",0,13,
+        "[\"map-replayed\",\"fold-replayed\",\"entry-witness\",\"offset-safe\","
+        "\"index-safe\",\"mapped-positional-value\",\"tight-bounds\",\"termination\"]",
+        "shared-slice-usize-v1","mapped-window-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -1239,6 +1247,127 @@ static ProofData *prefix_scan(ProofGraph *g,Node *fn) {
     return &g->entries[g->count++];
 }
 
+/* Flatten only a left-associated chain of checked u32 operations.
+ * Field 3 is arity, 4 the optional local split, 5..8 the resolved
+ * argument positions and 9..12 the source radix at each step (0 at
+ * the initial cast). Keep repeated binders and mixed radices visible
+ * for independent rejection in replay. */
+static bool fold_word(Node *fn) {
+    if (!fn || !fn->body || fn->type_params || fn->generic_origin ||
+        (fn->flags&F_ASYNC) || fn->type->effects.inferred) return false;
+    Type *word=fn->type->elem;
+    return word->kind==TY_INT && word->bits==32 && !word->is_signed;
+}
+
+static bool byte_fold(Node *fn,ProofData *out) {
+    if (!fold_word(fn) || fn->clauses) return false;
+    unsigned count=0;
+    for (Node *p=fn->params;p;p=p->next) {
+        Type *t=p->type;
+        if (++count>4 || t->kind!=TY_INT || t->bits!=8 || t->is_signed) return false;
+    }
+    if (count<2) return false;
+    Type *word=fn->type->elem;
+    Node *ret=fn->body->body,*local=NULL;
+    if (ret && ret->kind==N_LOCAL) {
+        if (!same_type(ret->type,word)) return false;
+        local=ret;
+        ret=ret->next;
+    }
+    if (!ret || ret->kind!=N_RETURN || ret->next) return false;
+    ProofData d={.subject=fn,.rule=FOLD,.width=32};
+    unsigned *r=d.branch;
+    r[0]=count;
+    Node *value=ret->left;
+    for (unsigned i=count;i>0;) {
+        if (local && ref(value,local)) {
+            if (i==count) return false;
+            r[1]=i;
+            value=local->left;
+            local=NULL;
+        }
+        i--;
+        if (!value || !same_type(value->type,word)) return false;
+        Node *digit=value;
+        if (i) {
+            if (!op(value,"+") || !op(value->left,"*") ||
+                !same_type(value->left->type,word) ||
+                !scan_literal(value->left->right,word,r+6+i)) return false;
+            digit=value->right;
+            value=value->left->left;
+        }
+        if (!digit || digit->kind!=N_CAST || !same_type(digit->type,word)) return false;
+        unsigned pos=0;
+        Node *param=fn->params;
+        while (param && !ref(digit->left,param)) { pos++; param=param->next; }
+        if (!param) return false;
+        r[2+i]=pos;
+    }
+    if (local) return false; /* never drop an unreferenced initializer */
+    *out=d;
+    return true;
+}
+
+static Node *fold_target(Node *call) {
+    if (!call || call->kind!=N_CALL || call->type_args || !call->left ||
+        (call->left->kind!=N_ID && call->left->kind!=N_DOT) ||
+        !call->left->binding || call->left->binding->kind!=N_FUNC) return NULL;
+    return call->left->binding;
+}
+
+/* Compose two independently replayed dependencies. The precondition
+ * bounds exactly the mapped input window, with subtraction protected
+ * by short-circuit order. Argument zero may use a fresh local. */
+static ProofData *mapped_fold(ProofGraph *g,Node *fn) {
+    if (!fold_word(fn)) return NULL;
+    Node *bytes=fn->params,*offset=bytes ? bytes->next : NULL;
+    if (!offset || offset->next || bytes->type->kind!=TY_SLICE || bytes->type->flags)
+        return NULL;
+    Type *byte=bytes->type->elem,*pos=offset->type;
+    if (byte->kind!=TY_INT || byte->bits!=8 || byte->is_signed ||
+        pos->kind!=TY_INT || strcmp(pos->name,"usize") || pos->bits!=64 || pos->is_signed)
+        return NULL;
+    Node *pre=fn->clauses;
+    if (!pre || pre->next || pre->kind!=N_REQUIRES || !op(pre->left,"&&")) return NULL;
+    ProofData d={.subject=fn,.rule=MAPPED_FOLD,.width=32};
+    unsigned *r=d.branch;
+    r[3]=pos->bits;
+    Node *first=pre->left->left,*second=pre->left->right;
+    if (!op(first,"<=") || !ref(first->left,offset) || !length_of(first->right,bytes,pos) ||
+        !op(second,">=") || !op(second->left,"-") || !same_type(second->left->type,pos) ||
+        !length_of(second->left->left,bytes,pos) || !ref(second->left->right,offset) ||
+        !scan_literal(second->right,pos,r+2)) return NULL;
+    Node *ret=fn->body->body,*local=NULL;
+    if (ret && ret->kind==N_LOCAL) {
+        if (!same_type(ret->type,byte)) return NULL;
+        local=ret;
+        r[1]=1;
+        ret=ret->next;
+    }
+    if (!ret || ret->next || ret->kind!=N_RETURN) return NULL;
+    Node *fold=fold_target(ret->left),*map=NULL;
+    if (!fold || !byte_fold(fold,&g->entries[1])) return NULL;
+    for (Node *arg=ret->left->args;arg;arg=arg->next) {
+        unsigned j=r[0]++;
+        if (j>=4) return NULL;
+        Node *value=arg;
+        if (!j && local) {
+            if (!ref(arg,local)) return NULL;
+            value=local->left;
+        }
+        Node *target=fold_target(value);
+        if (!target || (map && target!=map) || !value->args || value->args->next ||
+            !byte_index(value->args,bytes,offset,j,r)) return NULL;
+        map=target;
+    }
+    if (!byte_map(map,&g->entries[0]) || g->entries[0].rule!=BYTE_MAP) return NULL;
+    d.callee[0]=&g->entries[0];
+    d.callee[1]=&g->entries[1];
+    g->entries[2]=d;
+    g->count=3;
+    return &g->entries[2];
+}
+
 static ProofData *reconstruct(ProofGraph *g,Node *fn) {
     if (fn && fn->type->elem->kind==TY_BOOL) {
         ProofData *equal=slice_equality(g,fn);
@@ -1254,8 +1383,10 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
     ProofData *d=g->entries;
     if (!(select_range(fn,d) || select_pair(fn,d) || slice_loop(fn,d) ||
           fill_loop(fn,d) || compare_loop(fn,d) || byte_codec(fn,d) || byte_partition(fn,d) ||
-          affine_function(g,fn) || byte_map(fn,d))) {
+          affine_function(g,fn) || byte_map(fn,d) || byte_fold(fn,d))) {
         memset(g,0,sizeof *g);
+        if (fn && fn->type->elem->kind==TY_INT && fn->type->elem->bits==32)
+            return mapped_fold(g,fn);
         return prefix_scan(g,fn);
     }
     d->subject=fn;
@@ -1264,6 +1395,8 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
 }
 
 static unsigned rows(ProofData *d) {
+    if (d->rule==FOLD) return 2*d->branch[0];
+    if (d->rule==MAPPED_FOLD) return 18+d->branch[0];
     if (d->rule==AFFINE) return 1+2*d->affine->ops+d->affine->bounds;
     if (d->rule==BYTE_WRITE) return 13+4*(d->width/8);
     if (d->rule==BYTE_READ) return 7+3*(d->width/8);
@@ -1273,6 +1406,7 @@ static unsigned rows(ProofData *d) {
 
 /* Unlike ordered calls, the equality proof has multiple rows per call. */
 static unsigned calls(ProofData *d) {
+    if (d->rule==MAPPED_FOLD) return 2;
     if (d->rule==EQUAL) return 1;
     if (d->rule==PREDICATE || d->rule==PREFIX) return d->uses;
     return d->rule==COMPOSE ? rows(d) : 0;
@@ -1291,6 +1425,23 @@ static uint32_t read_fact(void *data, unsigned id, const uint64_t *args) {
         if (args[0]==0) return d->width;
         if (args[0]==1) return d->divisor;
         if (args[0]==2) return d->rule;
+        /* Only previously replayed declarations can supply positional
+         * weights or mapped payloads to a caller. No evidence field can
+         * redirect the map or fold binding. */
+        if (d->rule==MAPPED_FOLD && args[0]>=32) {
+            ProofData *map=d->callee[0],*fold=d->callee[1];
+            if (!map->verified || map->rule!=BYTE_MAP || !fold->verified || fold->rule!=FOLD)
+                return UINT32_MAX;
+            if (args[0]==32) return fold->branch[0];
+            if (args[0]==33) return fold->branch[7];
+            if (args[0]>=34 && args[0]<34+fold->branch[0]) return fold->branch[args[0]-32];
+            if (args[0]>=38 && args[0]<38+fold->branch[0]) return fold->steps[args[0]-38][3];
+            if (args[0]>=100 && args[0]<188) {
+                unsigned index=(unsigned)args[0]-100;
+                return map->steps[index/4][index%4];
+            }
+            return UINT32_MAX;
+        }
         if (d->rule==BYTE_MAP || d->rule==RESULT_MAP)
             return args[0]<6+7*(d->map[0]+1) ? d->map[args[0]-3] : UINT32_MAX;
         if (d->rule==PREDICATE) {
@@ -1679,6 +1830,34 @@ static int map_goal(char *body,size_t space,ProofData *d) {
     return map_text(body,space,&n,"goals %s\n",rules[d->rule].goals) ? (int)n : -1;
 }
 
+/* Positions are zero-based, listed most significant first. Record
+ * every radix and local boundary before any evidence is interpreted. */
+static int fold_goal(char *body,size_t space,ProofData *d) {
+    Node *fn=d->subject;
+    unsigned *r=d->branch;
+    size_t n=0;
+    if (!map_text(body,space,&n,"signature %u %u %u\n",fn->flags,
+                  fn->type->effects.declared,fn->type->effects.inferred)) return -1;
+    if (d->rule==FOLD) {
+        if (!map_text(body,space,&n,"forall %u u8 arguments returns u32\nlocal-prefix %u\n"
+                      "acc=cast<u32>(arg%u)\n",r[0],r[1],r[2])) return -1;
+        for (unsigned i=1;i<r[0];i++)
+            if (!map_text(body,space,&n,"acc=acc*%u+cast<u32>(arg%u)\n",r[6+i],r[2+i]))
+                return -1;
+        if (!map_text(body,space,&n,"return acc\n")) return -1;
+    } else {
+        Node *map=d->callee[0]->subject,*fold=d->callee[1]->subject;
+        if (!map_text(body,space,&n,"forall a slice<u8> i usize%u returns u32\n"
+                      "requires i<=a.len && a.len-i>=%u\nbind M %s %s\nbind F %s %s\n"
+                      "first-local %u\narg0=M(a[i])\n",r[3],r[2],map->module->name,map->name,
+                      fold->module->name,fold->name,r[1])) return -1;
+        for (unsigned i=1;i<r[0];i++)
+            if (!map_text(body,space,&n,"arg%u=M(a[i+%u])\n",i,r[9+i])) return -1;
+        if (!map_text(body,space,&n,"return F(%u arguments)\n",r[0])) return -1;
+    }
+    return map_text(body,space,&n,"goals %s\n",rules[d->rule].goals) ? (int)n : -1;
+}
+
 static int unit_goal(char *header,const char *format,const char *module,const char *name,ProofData *d) {
     const RuleInfo *info=&rules[d->rule];
     int prefix=snprintf(header,CAP,
@@ -1695,6 +1874,10 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
     size_t space=CAP-prefix;
     int n;
     switch (d->rule) {
+    case FOLD:
+    case MAPPED_FOLD:
+        n=fold_goal(body,space,d);
+        break;
     case BYTE_MAP:
     case RESULT_MAP:
         n=map_goal(body,space,d);
@@ -1923,7 +2106,8 @@ static int goal(char *header,const char *format,const char *module,const char *n
         if (len<0 || len>=CAP-n) return -1;
         memcpy(header+n,part,len);
         n+=len;
-        if (child->rule==COMPOSE || child->rule==COMPARE || child->rule==PREDICATE) continue; /* signature already recorded */
+        if (child->rule==COMPOSE || child->rule==COMPARE || child->rule==PREDICATE ||
+            child->rule==BYTE_MAP || child->rule==FOLD) continue; /* signature already recorded */
         int extra=snprintf(header+n,CAP-n,"signature %u %u %u\n",
             fn->flags,fn->type->effects.declared,fn->type->effects.inferred);
         if (extra<0 || extra>=CAP-n) return -1;
@@ -1945,7 +2129,7 @@ static const char *slot(Context *c,ProofData *d,const char *path,const char *hea
     size_t n=strlen(d->cache)+40;
     char *file=arena_alloc(c,n);
     unsigned key=d->width*7+d->divisor;
-    if (calls(d) || d->rule==AFFINE || d->rule==PREDICATE ||
+    if (calls(d) || d->rule==AFFINE || d->rule==PREDICATE || d->rule==FOLD ||
         d->rule==BYTE_MAP || d->rule==RESULT_MAP) {
         for (int i=0;i<length;i++) key=key*31+(unsigned char)header[i];
     } else if (d->rule!=QUOTIENT) {
@@ -2135,6 +2319,24 @@ static void map_report(FILE *out,ProofData *d) {
     }
 }
 
+static void fold_report(FILE *out,ProofData *d) {
+    ProofData *fold=d->rule==FOLD ? d : d->callee[1];
+    unsigned count=fold->branch[0];
+    fprintf(out,",\"radix\":%u,\"parameterOrder\":[",fold->branch[7]);
+    for (unsigned i=0;i<count;i++) fprintf(out,"%s%u",i ? "," : "",fold->branch[2+i]);
+    fputs("],\"weights\":[",out);
+    for (unsigned i=0;i<count;i++) fprintf(out,"%s%u",i ? "," : "",fold->steps[i][3]);
+    unsigned *last=d->steps[rows(d)-1];
+    unsigned lo=d->rule==FOLD ? 0 : last[0]+65536u*last[1];
+    unsigned hi=last[2]+65536u*last[3];
+    fprintf(out,"],\"minimumValue\":%u,\"maximumValue\":%u",lo,hi);
+    if (d->rule==MAPPED_FOLD) {
+        char values[769];
+        map_values(d->callee[0],values);
+        fprintf(out,",\"windowLength\":%u,\"byteMap\":\"%s\"",count,values);
+    }
+}
+
 /* Each root has an independent proof graph. The only shared state is
  * immutable tool code, a tool failure latch and reporting counters. */
 static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,const char *name,
@@ -2195,6 +2397,7 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
         if (!supported && fn && !path)
             fprintf(out,",\"start\":%zu,\"end\":%zu",fn->span.start,fn->span.end);
         if ((d.rule==PREDICATE || d.rule==PREFIX) && !status) predicate_report(out,&d);
+        if ((d.rule==FOLD || d.rule==MAPPED_FOLD) && !status) fold_report(out,&d);
         if ((d.rule==BYTE_MAP || d.rule==RESULT_MAP) && !status) map_report(out,&d);
         if (d.rule==AFFINE && !status)
             fprintf(out,",\"operations\":%u,\"preconditions\":%u,\"postconditions\":%u",
@@ -2213,6 +2416,8 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
         fprintf(out,",\"checked\":%s,\"trusted\":[\"frontend\",\"goal reconstruction\","
                "\"C100 checker and interpreter\"",status?"[]":info->goals);
         if (supported) fprintf(out,",\"%s\",\"%s\"",info->premise,info->inference);
+        if (d.rule==MAPPED_FOLD)
+            fprintf(out,",\"unsigned-byte-v1\",\"ordered-byte-map-v1\",\"radix-expansion-v1\"");
         if (d.rule==PREFIX)
             fprintf(out,",\"linear-induction-v1\",\"unsigned-byte-v1\",\"boolean-table-substitution-v1\"");
         if (d.rule==FIRST) fprintf(out,",\"linear-induction-v1\",\"integer-total-order-v1\"");
@@ -2360,7 +2565,40 @@ static bool pinned_map(const char *name,Rule rule,ProofData *d) {
     return !strcmp(p,values);
 }
 
+/* An exact fold policy fixes the arity, radix and permutation. A mapped
+ * fold additionally fixes the result for every possible input byte. */
+static bool pinned_fold(const char *name,Rule rule,ProofData *d) {
+    const char *base=rules[rule].name;
+    size_t n=strlen(base);
+    if (strncmp(name,base,n) || name[n]!='=') return false;
+    const char *p=name+n+1;
+    unsigned radix=0,count=0,mask=0;
+    if (*p=='0') return false;
+    while (*p>='0' && *p<='9') {
+        radix=radix*10+(*p++-'0');
+        if (radix>256) return false;
+    }
+    if (radix<2 || *p!=':') return false;
+    ++p;
+    ProofData *fold=d && rule==MAPPED_FOLD ? d->callee[1] : d;
+    while (*p>='0' && *p<='3') {
+        unsigned index=*p++-'0';
+        if (count==4 || (fold && fold->branch[2+count]!=index)) return false;
+        mask|=1u<<index;
+        count++;
+    }
+    if (count<2 || mask!=(1u<<count)-1 ||
+        (fold && (fold->branch[0]!=count || fold->branch[7]!=radix))) return false;
+    if (rule==FOLD) return !*p;
+    if (*p!=':' || strlen(p+1)!=512 || strspn(p+1,"0123456789abcdef")!=512) return false;
+    if (!d) return true;
+    char values[769];
+    map_values(d->callee[0],values);
+    return !strcmp(p+1,values);
+}
+
 bool certificate_rule(const char *name) {
+    if (pinned_fold(name,FOLD,NULL) || pinned_fold(name,MAPPED_FOLD,NULL)) return true;
     if (pinned_set(name,PREDICATE,0) || pinned_set(name,PREFIX,0) ||
         pinned_set(name,PREFIX,1) || pinned_map(name,BYTE_MAP,NULL) ||
         pinned_map(name,RESULT_MAP,NULL)) return true;
@@ -2380,6 +2618,8 @@ static int check_one(Context *c,const char *name,const char *path,const char *ru
     /* Only replay knows which rule was actually discharged. A legacy
      * artifact can establish less than a newly reconstructed goal. */
     if (!rc && rule && strcmp(rule,rules[root->rule].name)) {
+        if (root->rule==FOLD || root->rule==MAPPED_FOLD)
+            return pinned_fold(rule,root->rule,root) ? 0 : 1;
         if (root->rule==BYTE_MAP || root->rule==RESULT_MAP)
             return pinned_map(rule,root->rule,root) ? 0 : 1;
         if (root->rule!=PREDICATE && root->rule!=PREFIX) return 1;

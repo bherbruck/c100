@@ -579,7 +579,94 @@ i32 prefix_scan() {
     return 0;
 }
 
+// Tag 22. Construct positional weights backwards. Independently propose
+// the largest partial sum using the geometric series. All operations
+// fit i64 since B<=256, n<=4 and the largest power is B^4.
+i32 offer_bounds(i64 low, i64 high) {
+    return io_offer(cast<i32>(low%65536),cast<i32>(low/65536),
+                    cast<i32>(high%65536),cast<i32>(high/65536));
+}
+
+i32 propose_fold() {
+    i32 count = io_goal(3);
+    i32 radix = io_goal(10);
+    if (count < 2 || count > 4 || radix < 2 || radix > 256) { return 1; }
+    auto weights = [0,0,0,0];
+    i32 j = count-1;
+    i32 w = 1;
+    while (j >= 0) {
+        weights[cast<usize>(j)] = w;
+        if (j != 0) { w = w*radix; }
+        j = j-1;
+    }
+    j = 0;
+    while (j < count) {
+        i32 factor = radix;
+        if (j == 0) { factor = 0; }
+        if (io_offer(j,io_goal(5+j),factor,weights[cast<usize>(j)]) != 0) { return 2; }
+        j = j+1;
+    }
+    i64 power = 1;
+    i64 base = cast<i64>(radix);
+    j = 0;
+    while (j < count) {
+        power = power*base;
+        i64 sum = 255*(power-1)/(base-1);
+        if (offer_bounds(sum-255,sum) != 0) { return 2; }
+        j = j+1;
+    }
+    return 0;
+}
+
+// Tag 23. Propose a concrete minimal window and a weight for each
+// displacement. Use the first min/max of each block of 16 mapped bytes
+// as witnesses for the tight bounds at the end.
+i32 propose_window() {
+    i32 count = io_goal(3);
+    if (count < 2 || count > 4 || count != io_goal(32)) { return 1; }
+    if (io_offer(count,0,count,0) != 0) { return 2; }
+    i32 i = 0;
+    i64 scale = 0;
+    while (i < count) {
+        i32 j = 0;
+        while (j < count && io_goal(34+j) != i) { j = j+1; }
+        if (j == count) { return 2; }
+        i32 weight = io_goal(38+j);
+        if (io_offer(i,i,count-i-1,weight) != 0) { return 2; }
+        scale = scale+cast<i64>(weight);
+        i = i+1;
+    }
+    i32 low = 256;
+    i32 high = -1;
+    i32 x = 0;
+    while (x < 256) {
+        i32 start = x;
+        i32 a = x;
+        i32 b = x;
+        i32 least = 256;
+        i32 most = -1;
+        while (x < start+16) {
+            i32 data = io_goal(100+x/3);
+            i32 part = x%3;
+            while (part > 0) {
+                data = data/512;
+                part = part-1;
+            }
+            data = data%512;
+            if (data < least) { a = x; least = data; }
+            if (data > most) { b = x; most = data; }
+            x = x+1;
+        }
+        if (io_offer(a,least,b,most) != 0) { return 2; }
+        if (least < low) { low = least; }
+        if (most > high) { high = most; }
+    }
+    return offer_bounds(cast<i64>(low)*scale,cast<i64>(high)*scale);
+}
+
 i32 main() {
+    if (io_goal(2) == 22) { return propose_fold(); }
+    if (io_goal(2) == 23) { return propose_window(); }
     if (io_goal(2) == 21) { return prefix_scan(); }
     if (io_goal(2) == 19 || io_goal(2) == 20) { return propose_map(); }
     if (io_goal(2) == 18) { return predicate(); }
