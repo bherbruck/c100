@@ -18,7 +18,7 @@ enum { GOAL=1, STEP, CAP=8192, FUNCTIONS=16, CALLS=8, TOKENS=31, BISECT_ROWS=13,
 typedef enum {
     UNKNOWN, QUOTIENT, CLAMP, MINIMUM, MAXIMUM, SELECT, SCAN, PARTITION, COMPOSE,
     BISECT, FILL, COMPARE, EQUAL, BYTE_READ, BYTE_WRITE, FIRST, LOWER_BOUND, AFFINE, PREDICATE,
-    BYTE_MAP, RESULT_MAP, PREFIX, FOLD, MAPPED_FOLD
+    BYTE_MAP, RESULT_MAP, PREFIX, FOLD, MAPPED_FOLD, LITERAL_WINDOW, ALL_BYTES
 } Rule;
 typedef struct {
     const char *name, *profile, *row;
@@ -119,7 +119,15 @@ static const RuleInfo rules[]={
     [MAPPED_FOLD]={"mapped-byte-fold-v1","checked-slice-v1","win",0,13,
         "[\"map-replayed\",\"fold-replayed\",\"entry-witness\",\"offset-safe\","
         "\"index-safe\",\"mapped-positional-value\",\"tight-bounds\",\"termination\"]",
-        "shared-slice-usize-v1","mapped-window-v1"}
+        "shared-slice-usize-v1","mapped-window-v1"},
+    [LITERAL_WINDOW]={"byte-literal-v1","checked-slice-v1","lit",0,0,
+        "[\"invalid-range-false\",\"sub-safe\",\"offset-safe\",\"index-safe\","
+        "\"exact-length\",\"exact-literal\",\"termination\"]",
+        "shared-slice-usize-v1","literal-window-v1"},
+    [ALL_BYTES]={"byte-range-v1","checked-slice-v1","rng",24,9,
+        "[\"invalid-range-false\",\"empty-range-true\",\"index-safe\",\"add-safe\","
+        "\"invariant-step\",\"strict-decrease\",\"exact-accepted-set\","
+        "\"all-members\",\"termination\"]","shared-slice-usize-v1","byte-range-induction-v1"}
 };
 typedef struct {
     char bytes[CAP+1];
@@ -157,6 +165,7 @@ struct ProofData {
     /* Per-rule source fields, including comparison and return binders. */
     unsigned branch[26];
     unsigned map[3+8*7];
+    unsigned literal[7+16*3];
     Rule rule;
     bool signed_type, explicit_else;
     Node *subject;
@@ -1030,17 +1039,16 @@ static bool affine_function(ProofGraph *g,Node *fn) {
  * Both operands of && and || must be total, even on a skipped path.
  * No predicate may invoke a callee with any other argument binding. */
 enum { P_AND=6, P_OR, P_NOT, P_CALL };
-static bool predicate_expr(ProofData *d,Node *n,Node **targets,unsigned depth) {
+static bool predicate_expr(ProofData *d,Node *x,Node *n,Node **targets,unsigned depth) {
     if (depth>=TOKENS || !n || !n->type || n->type->kind!=TY_BOOL) return false;
-    Node *x=d->subject->params;
     unsigned k=0,value=0;
     if (op(n,"&&") || op(n,"||")) {
         k=op(n,"&&") ? P_AND : P_OR;
-        if (!predicate_expr(d,n->left,targets,depth+1) ||
-            !predicate_expr(d,n->right,targets,depth+1)) return false;
+        if (!predicate_expr(d,x,n->left,targets,depth+1) ||
+            !predicate_expr(d,x,n->right,targets,depth+1)) return false;
     } else if (n->kind==N_UNARY && !strcmp(n->name,"!")) {
         k=P_NOT;
-        if (!predicate_expr(d,n->left,targets,depth+1)) return false;
+        if (!predicate_expr(d,x,n->left,targets,depth+1)) return false;
     } else if (n->kind==N_CALL) {
         if (d->uses>=CALLS || n->type_args || !n->left ||
             (n->left->kind!=N_ID && n->left->kind!=N_DOT) ||
@@ -1079,7 +1087,7 @@ static ProofData *predicate(ProofGraph *g,Node *fn,unsigned depth) {
     Node *stmt=fn->body->body,*targets[CALLS];
     ProofData d={.subject=fn,.rule=PREDICATE,.width=8};
     if (!stmt || stmt->kind!=N_RETURN || stmt->next ||
-        !predicate_expr(&d,stmt->left,targets,0)) return NULL;
+        !predicate_expr(&d,fn->params,stmt->left,targets,0)) return NULL;
     for (unsigned i=0;i<d.uses;i++) {
         d.callee[i]=predicate(g,targets[i],depth+1);
         if (!d.callee[i]) return NULL;
@@ -1368,11 +1376,141 @@ static ProofData *mapped_fold(ProofGraph *g,Node *fn) {
     return &g->entries[2];
 }
 
+/* Windows use an immutable byte slice and distinct start/end binders.
+ * Keep every comparison and Boolean exit as a premise of replay. */
+static bool window_op(Node *test,unsigned *out) {
+    for (unsigned i=0;i<6;i++)
+        if (op(test,comparisons[i])) { *out=i; return true; }
+    return false;
+}
+
+static bool window_return(Node *stmt,unsigned *out) {
+    if (!stmt || stmt->kind!=N_RETURN || stmt->next ||
+        !stmt->left || stmt->left->kind!=N_BOOL) return false;
+    *out=(unsigned)stmt->left->value;
+    return true;
+}
+
+static bool window_guards(Node *test,Node *bytes,unsigned *limit,unsigned *order) {
+    Node *start=bytes->next,*end=start->next;
+    if (!op(test,"||")) return false;
+    Node *a=test->left,*b=test->right;
+    return window_op(a,limit) && ref(a->left,end) &&
+        length_of(a->right,bytes,start->type) && window_op(b,order) &&
+        ref(b->left,start) && ref(b->right,end);
+}
+
+/* Match a left-associated conjunction in evaluation order. The count
+ * is independent of the stated length. Field triples carry the actual
+ * displacement, comparison and expected byte. */
+static bool literal_window(ProofData *d,Node *bytes,Node *guard) {
+    Node *start=bytes->next,*end=start->next,*test=guard->left;
+    unsigned *r=d->literal;
+    r[5]=start->type->bits;
+    if (!op(test,"||") || !window_guards(test->left,bytes,r,r+1) ||
+        !window_op(test->right,r+2) || !op(test->right->left,"-") ||
+        !same_type(test->right->left->type,start->type) ||
+        !ref(test->right->left->left,end) || !ref(test->right->left->right,start) ||
+        !scan_literal(test->right->right,start->type,r+3) ||
+        !window_return(guard->body->body,r+4)) return false;
+    Node *expr=guard->next->left,*terms[16];
+    while (op(expr,"&&")) {
+        if (r[6]>=15) return false;
+        terms[r[6]++]=expr->right;
+        expr=expr->left;
+    }
+    terms[r[6]++]=expr;
+    for (unsigned j=0;j<r[6];j++) {
+        unsigned *t=r+7+3*j;
+        Node *term=terms[r[6]-1-j];
+        if (!window_op(term,t+1) || !scan_literal(term->right,bytes->type->elem,t+2))
+            return false;
+        Node *read=term->left;
+        if (!read || read->kind!=N_INDEX || !ref(read->left,bytes) ||
+            !same_type(read->type,bytes->type->elem)) return false;
+        Node *at=read->right;
+        if (!j) {
+            if (!ref(at,start)) return false;
+        } else if (!op(at,"+") || !ref(at->left,start) || !same_type(at->type,start->type) ||
+                   !scan_literal(at->right,start->type,t)) return false;
+    }
+    d->rule=LITERAL_WINDOW;
+    return true;
+}
+
+/* Validate the entire loop, including its range guard and local load.
+ * The postfix predicate describes rejection, not the accepted set.
+ * Its free byte variable is the just-loaded local, never a parameter. */
+static bool all_bytes(ProofGraph *g,ProofData *d,Node *bytes,Node *guard) {
+    Node *start=bytes->next,*end=start->next,*i=guard->next;
+    unsigned *r=d->branch;
+    r[5]=start->type->bits;
+    if (!window_guards(guard->left,bytes,r,r+2) || !window_return(guard->body->body,r+6) ||
+        i->kind!=N_LOCAL || !same_type(i->type,start->type) || !ref(i->left,start)) return false;
+    Node *loop=i->next;
+    if (!loop || loop->kind!=N_WHILE || !loop->body ||
+        (!op(loop->left,"<") && !op(loop->left,"<=")) ||
+        !ref(loop->left->left,i) || !ref(loop->left->right,end) ||
+        !window_return(loop->next,r+8)) return false;
+    r[1]=op(loop->left,"<=");
+    Node *inv=loop->clauses,*variant=inv ? inv->next : NULL;
+    if (!variant || variant->next || inv->kind!=N_INVARIANT || variant->kind!=N_DECREASES ||
+        !op(inv->left,"&&") || !op(variant->left,"-") ||
+        !ref(variant->left->left,end) || !ref(variant->left->right,i) ||
+        !same_type(variant->left->type,start->type)) return false;
+    Node *lo=inv->left->left,*hi=inv->left->right;
+    if (!op(lo,"<=") || !ref(lo->left,i) || !ref(lo->right,end) ||
+        !op(hi,"<=") || !ref(hi->left,end) || !length_of(hi->right,bytes,start->type))
+        return false;
+    Node *x=loop->body->body;
+    if (!x || x->kind!=N_LOCAL || !same_type(x->type,bytes->type->elem) || !x->left ||
+        x->left->kind!=N_INDEX || !ref(x->left->left,bytes) || !ref(x->left->right,i) ||
+        !same_type(x->left->type,x->type)) return false;
+    Node *branch=x->next,*targets[CALLS];
+    if (!branch || branch->kind!=N_IF || branch->other || !branch->body ||
+        !window_return(branch->body->body,r+7) ||
+        !predicate_expr(d,x,branch->left,targets,0)) return false;
+    Node *step=branch->next;
+    if (!step || step->next || step->kind!=N_ASSIGN || !ref(step->left,i) ||
+        !op(step->right,"+") || !same_type(step->right->type,start->type) ||
+        !ref(step->right->left,i) || !scan_literal(step->right->right,start->type,r+3))
+        return false;
+    for (unsigned j=0;j<d->uses;j++) {
+        d->callee[j]=predicate(g,targets[j],0);
+        if (!d->callee[j]) return false;
+    }
+    d->rule=ALL_BYTES;
+    return true;
+}
+
+static ProofData *window_match(ProofGraph *g,Node *fn) {
+    if (!fn || !fn->body || fn->generic_origin || fn->type_params || fn->clauses ||
+        (fn->flags&F_ASYNC) || fn->type->effects.inferred || fn->type->elem->kind!=TY_BOOL)
+        return NULL;
+    Node *bytes=fn->params,*start=bytes ? bytes->next : NULL,*end=start ? start->next : NULL;
+    if (!end || end->next || bytes->type->kind!=TY_SLICE || bytes->type->flags) return NULL;
+    Type *byte=bytes->type->elem,*pos=start->type;
+    if (byte->kind!=TY_INT || byte->is_signed || byte->bits!=8 ||
+        pos->kind!=TY_INT || pos->bits!=64 || pos->is_signed || strcmp(pos->name,"usize") ||
+        !same_type(end->type,pos)) return NULL;
+    Node *guard=fn->body->body;
+    if (!guard || guard->kind!=N_IF || guard->other || !guard->body || !guard->next)
+        return NULL;
+    ProofData d={.subject=fn,.width=8};
+    if (guard->next->kind==N_RETURN) {
+        if (guard->next->next || !literal_window(&d,bytes,guard)) return NULL;
+    } else if (!all_bytes(g,&d,bytes,guard)) return NULL;
+    if (g->count>=FUNCTIONS) return NULL;
+    g->entries[g->count]=d;
+    return &g->entries[g->count++];
+}
+
 static ProofData *reconstruct(ProofGraph *g,Node *fn) {
     if (fn && fn->type->elem->kind==TY_BOOL) {
         ProofData *equal=slice_equality(g,fn);
         if (equal) return equal;
         memset(g,0,sizeof *g);
+        if (fn->params && fn->params->next) return window_match(g,fn);
         return predicate(g,fn,0);
     }
     if (ordered_signature(fn)) {
@@ -1395,6 +1533,7 @@ static ProofData *reconstruct(ProofGraph *g,Node *fn) {
 }
 
 static unsigned rows(ProofData *d) {
+    if (d->rule==LITERAL_WINDOW) return 13+d->literal[6];
     if (d->rule==FOLD) return 2*d->branch[0];
     if (d->rule==MAPPED_FOLD) return 18+d->branch[0];
     if (d->rule==AFFINE) return 1+2*d->affine->ops+d->affine->bounds;
@@ -1408,7 +1547,7 @@ static unsigned rows(ProofData *d) {
 static unsigned calls(ProofData *d) {
     if (d->rule==MAPPED_FOLD) return 2;
     if (d->rule==EQUAL) return 1;
-    if (d->rule==PREDICATE || d->rule==PREFIX) return d->uses;
+    if (d->rule==PREDICATE || d->rule==PREFIX || d->rule==ALL_BYTES) return d->uses;
     return d->rule==COMPOSE ? rows(d) : 0;
 }
 
@@ -1444,15 +1583,18 @@ static uint32_t read_fact(void *data, unsigned id, const uint64_t *args) {
         }
         if (d->rule==BYTE_MAP || d->rule==RESULT_MAP)
             return args[0]<6+7*(d->map[0]+1) ? d->map[args[0]-3] : UINT32_MAX;
-        if (d->rule==PREDICATE) {
-            if (args[0]==3) return d->tokens;
-            if (args[0]==4) return d->uses;
-            if (args[0]<5+2*d->tokens) {
-                unsigned index=(unsigned)args[0]-5;
+        if (d->rule==LITERAL_WINDOW)
+            return args[0]<10+3*d->literal[6] ? d->literal[args[0]-3] : UINT32_MAX;
+        if (d->rule==PREDICATE || (d->rule==ALL_BYTES && args[0]>=20)) {
+            unsigned base=d->rule==ALL_BYTES ? 20 : 3;
+            if (args[0]==base) return d->tokens;
+            if (args[0]==base+1) return d->uses;
+            if (args[0]<base+2+2*d->tokens) {
+                unsigned index=(unsigned)args[0]-base-2;
                 return d->token[index/2][index%2];
             }
         }
-        if (d->rule==PREDICATE || (d->rule==PREFIX && args[0]>=100)) {
+        if (d->rule==PREDICATE || ((d->rule==PREFIX || d->rule==ALL_BYTES) && args[0]>=100)) {
             /* A dependency supplies its checked 16-bit limbs for the
              * same input. Never read a candidate or stale theorem. */
             if (args[0]>=100 && args[0]<100+16*d->uses) {
@@ -1762,8 +1904,16 @@ static int affine_goal(char *body,size_t space,ProofData *d) {
 
 static int predicate_goal(char *body,size_t space,ProofData *d) {
     Node *fn=d->subject;
-    int n=snprintf(body,space,"forall x u8\nsignature %u %u %u\n",
-                   fn->flags,fn->type->effects.declared,fn->type->effects.inferred);
+    unsigned *r=d->branch;
+    int n;
+    if (d->rule==ALL_BYTES) {
+        n=snprintf(body,space,"forall a slice<u8> s e usize%u returns bool\n"
+                   "signature %u %u %u\nif e%sa.len || s%se return %s\n"
+                   "i=s\nwhile i%se\ninvariant i<=e && e<=a.len\ndecreases e-i\nx=a[i]\n",
+                   r[5],fn->flags,fn->type->effects.declared,fn->type->effects.inferred,
+                   comparisons[r[0]],comparisons[r[2]],r[6] ? "true" : "false",comparisons[r[1]]);
+    } else n=snprintf(body,space,"forall x u8\nsignature %u %u %u\n",
+                      fn->flags,fn->type->effects.declared,fn->type->effects.inferred);
     for (unsigned i=0;i<d->uses;i++) {
         if (n<0 || (size_t)n>=space) return -1;
         Node *f=d->callee[i]->subject;
@@ -1772,7 +1922,7 @@ static int predicate_goal(char *body,size_t space,ProofData *d) {
         n+=m;
     }
     if (n<0 || (size_t)n>=space) return -1;
-    int m=snprintf(body+n,space-n,"return bool postfix");
+    int m=snprintf(body+n,space-n,"%s bool postfix",d->rule==ALL_BYTES ? "if" : "return");
     if (m<0 || (size_t)m>=space-n) return -1;
     n+=m;
     for (unsigned i=0;i<d->tokens;i++) {
@@ -1783,7 +1933,10 @@ static int predicate_goal(char *body,size_t space,ProofData *d) {
         if (m<0 || (size_t)m>=space-n) return -1;
         n+=m;
     }
-    m=snprintf(body+n,space-n,"\ngoals byte-coverage exact-accepted-set termination\n");
+    if (d->rule==ALL_BYTES)
+        m=snprintf(body+n,space-n," return %s\ni=i+%u\nreturn %s\ngoals %s\n",
+                   r[7] ? "true" : "false",r[3],r[8] ? "true" : "false",rules[d->rule].goals);
+    else m=snprintf(body+n,space-n,"\ngoals byte-coverage exact-accepted-set termination\n");
     return m<0 || (size_t)m>=space-n ? -1 : n+m;
 }
 
@@ -1858,6 +2011,24 @@ static int fold_goal(char *body,size_t space,ProofData *d) {
     return map_text(body,space,&n,"goals %s\n",rules[d->rule].goals) ? (int)n : -1;
 }
 
+static int literal_goal(char *body,size_t space,ProofData *d) {
+    Node *fn=d->subject;
+    unsigned *r=d->literal;
+    size_t n=0;
+    if (!map_text(body,space,&n,"forall a slice<u8> s e usize%u returns bool\n"
+        "signature %u %u %u\nif e%sa.len || s%se || e-s%s%u return %s\n",
+        r[5],fn->flags,fn->type->effects.declared,fn->type->effects.inferred,
+        comparisons[r[0]],comparisons[r[1]],comparisons[r[2]],r[3],r[4] ? "true" : "false"))
+        return -1;
+    for (unsigned j=0;j<r[6];j++) {
+        unsigned *t=r+7+3*j;
+        if (!map_text(body,space,&n,"%sa[s",j ? " && " : "return ")) return -1;
+        if (j && !map_text(body,space,&n,"+%u",t[0])) return -1;
+        if (!map_text(body,space,&n,"]%s%u",comparisons[t[1]],t[2])) return -1;
+    }
+    return map_text(body,space,&n,"\ngoals %s\n",rules[d->rule].goals) ? (int)n : -1;
+}
+
 static int unit_goal(char *header,const char *format,const char *module,const char *name,ProofData *d) {
     const RuleInfo *info=&rules[d->rule];
     int prefix=snprintf(header,CAP,
@@ -1882,6 +2053,10 @@ static int unit_goal(char *header,const char *format,const char *module,const ch
     case RESULT_MAP:
         n=map_goal(body,space,d);
         break;
+    case LITERAL_WINDOW:
+        n=literal_goal(body,space,d);
+        break;
+    case ALL_BYTES:
     case PREDICATE:
         n=predicate_goal(body,space,d);
         break;
@@ -2130,7 +2305,8 @@ static const char *slot(Context *c,ProofData *d,const char *path,const char *hea
     char *file=arena_alloc(c,n);
     unsigned key=d->width*7+d->divisor;
     if (calls(d) || d->rule==AFFINE || d->rule==PREDICATE || d->rule==FOLD ||
-        d->rule==BYTE_MAP || d->rule==RESULT_MAP) {
+        d->rule==BYTE_MAP || d->rule==RESULT_MAP ||
+        d->rule==LITERAL_WINDOW || d->rule==ALL_BYTES) {
         for (int i=0;i<length;i++) key=key*31+(unsigned char)header[i];
     } else if (d->rule!=QUOTIENT) {
         key+=d->signed_type;
@@ -2270,14 +2446,14 @@ typedef struct {
  * from the least significant end, is one iff the function accepts x.
  * Only expose this value after successful replay of the entire graph. */
 static void predicate_mask(ProofData *d,char out[65]) {
-    unsigned start=d->rule==PREFIX ? 16 : 0;
+    unsigned start=d->rule==PREFIX ? 16 : d->rule==ALL_BYTES ? 20 : 0;
     for (unsigned i=0;i<16;i++)
         snprintf(out+4*i,5,"%04x",d->steps[start+3-i/4][3-i%4]);
 }
 
 static void predicate_report(FILE *out,ProofData *d) {
     char mask[65];
-    unsigned start=d->rule==PREFIX ? 16 : 0;
+    unsigned start=d->rule==PREFIX ? 16 : d->rule==ALL_BYTES ? 20 : 0;
     if (d->rule==PREFIX) {
         Node *fn=d->callee[0]->subject;
         fprintf(out,",\"startPolicy\":\"%s\",\"predicate\":\"%s.%s\",\"predicateNegated\":%s",
@@ -2335,6 +2511,12 @@ static void fold_report(FILE *out,ProofData *d) {
         map_values(d->callee[0],values);
         fprintf(out,",\"windowLength\":%u,\"byteMap\":\"%s\"",count,values);
     }
+}
+
+/* Read the literal from checked equality rows in source byte order. */
+static void literal_hex(ProofData *d,char text[33]) {
+    for (unsigned i=0;i<d->literal[6];i++)
+        snprintf(text+2*i,3,"%02x",d->steps[13+i][3]);
 }
 
 /* Each root has an independent proof graph. The only shared state is
@@ -2396,7 +2578,13 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
         }
         if (!supported && fn && !path)
             fprintf(out,",\"start\":%zu,\"end\":%zu",fn->span.start,fn->span.end);
-        if ((d.rule==PREDICATE || d.rule==PREFIX) && !status) predicate_report(out,&d);
+        if (d.rule==LITERAL_WINDOW && !status) {
+            char text[33];
+            literal_hex(&d,text);
+            fprintf(out,",\"literalHex\":\"%s\",\"windowLength\":%u",text,d.literal[6]);
+        }
+        if ((d.rule==PREDICATE || d.rule==PREFIX || d.rule==ALL_BYTES) && !status)
+            predicate_report(out,&d);
         if ((d.rule==FOLD || d.rule==MAPPED_FOLD) && !status) fold_report(out,&d);
         if ((d.rule==BYTE_MAP || d.rule==RESULT_MAP) && !status) map_report(out,&d);
         if (d.rule==AFFINE && !status)
@@ -2418,7 +2606,9 @@ static int report_one(FILE *out,Context *c,CertificateBatch *batch,Node *fn,cons
         if (supported) fprintf(out,",\"%s\",\"%s\"",info->premise,info->inference);
         if (d.rule==MAPPED_FOLD)
             fprintf(out,",\"unsigned-byte-v1\",\"ordered-byte-map-v1\",\"radix-expansion-v1\"");
-        if (d.rule==PREFIX)
+        if (d.rule==ALL_BYTES || d.rule==LITERAL_WINDOW)
+            fprintf(out,",\"integer-total-order-v1\"");
+        if (d.rule==PREFIX || d.rule==ALL_BYTES)
             fprintf(out,",\"linear-induction-v1\",\"unsigned-byte-v1\",\"boolean-table-substitution-v1\"");
         if (d.rule==FIRST) fprintf(out,",\"linear-induction-v1\",\"integer-total-order-v1\"");
         if (d.rule==BYTE_WRITE) fprintf(out,",\"natural-division-v1\",\"euclidean-remainder-v1\"");
@@ -2597,7 +2787,21 @@ static bool pinned_fold(const char *name,Rule rule,ProofData *d) {
     return !strcmp(p+1,values);
 }
 
+static bool pinned_literal(const char *name,ProofData *d) {
+    const char *base=rules[LITERAL_WINDOW].name;
+    size_t n=strlen(base);
+    if (strncmp(name,base,n) || name[n]!='=') return false;
+    const char *text=name+n+1;
+    size_t length=strlen(text);
+    if (!length || length>32 || length%2 || strspn(text,"0123456789abcdef")!=length) return false;
+    if (!d) return true;
+    char actual[33];
+    literal_hex(d,actual);
+    return !strcmp(text,actual);
+}
+
 bool certificate_rule(const char *name) {
+    if (pinned_literal(name,NULL) || pinned_set(name,ALL_BYTES,0)) return true;
     if (pinned_fold(name,FOLD,NULL) || pinned_fold(name,MAPPED_FOLD,NULL)) return true;
     if (pinned_set(name,PREDICATE,0) || pinned_set(name,PREFIX,0) ||
         pinned_set(name,PREFIX,1) || pinned_map(name,BYTE_MAP,NULL) ||
@@ -2618,11 +2822,12 @@ static int check_one(Context *c,const char *name,const char *path,const char *ru
     /* Only replay knows which rule was actually discharged. A legacy
      * artifact can establish less than a newly reconstructed goal. */
     if (!rc && rule && strcmp(rule,rules[root->rule].name)) {
+        if (root->rule==LITERAL_WINDOW) return pinned_literal(rule,root) ? 0 : 1;
         if (root->rule==FOLD || root->rule==MAPPED_FOLD)
             return pinned_fold(rule,root->rule,root) ? 0 : 1;
         if (root->rule==BYTE_MAP || root->rule==RESULT_MAP)
             return pinned_map(rule,root->rule,root) ? 0 : 1;
-        if (root->rule!=PREDICATE && root->rule!=PREFIX) return 1;
+        if (root->rule!=PREDICATE && root->rule!=PREFIX && root->rule!=ALL_BYTES) return 1;
         const char *wanted=pinned_set(rule,root->rule,root->branch[0]);
         if (!wanted) return 1;
         char actual[65];

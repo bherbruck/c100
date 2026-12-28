@@ -466,16 +466,16 @@ i32 intersection(i32 x, i32 y) {
     return both;
 }
 
-i32 predicate() {
+i32 predicate(i32 base, bool complement) {
     auto stack = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
     auto row = [0,0,0,0];
     i32 group = 0;
     while (group < 16) {
         usize top = 0;
         i32 node = 0;
-        while (node < io_goal(3)) {
-            i32 op = io_goal(5+2*node);
-            i32 arg = io_goal(6+2*node);
+        while (node < io_goal(base)) {
+            i32 op = io_goal(base+2+2*node);
+            i32 arg = io_goal(base+3+2*node);
             if (op == 9 || op < 6) {
                 if (op == 9) { stack[top] = io_goal(100+16*arg+group); }
                 else { stack[top] = comparison_bits(op,arg,16*group); }
@@ -491,6 +491,7 @@ i32 predicate() {
             }
             node = node+1;
         }
+        if (complement) { stack[0] = 65535-stack[0]; }
         row[cast<usize>(group%4)] = stack[0];
         if (group%4 == 3 && io_offer(row[0],row[1],row[2],row[3]) != 0) { return 2; }
         group = group+1;
@@ -664,12 +665,47 @@ i32 propose_window() {
     return offer_bounds(cast<i64>(low)*scale,cast<i64>(high)*scale);
 }
 
+// Split a guard into ordered cases, marking which paths must proceed.
+i32 offer_guard(i32 guard, i32 test) {
+    i32 less = 1;
+    if (guard == 2) { less = 0; }
+    if (io_offer(guard,0,test,less) != 0 || io_offer(guard,1,test,1) != 0 ||
+        io_offer(guard,2,test,0) != 0) { return 2; }
+    return 0;
+}
+
+i32 literal_window() {
+    i32 n = io_goal(9);
+    if (offer_guard(0,io_goal(3)) != 0 || offer_guard(1,io_goal(4)) != 0 ||
+        offer_guard(2,io_goal(5)) != 0 || io_offer(n,0,n,n) != 0) { return 2; }
+    if (io_offer(0,4,0,0) != 0 || io_offer(1,4,1,1) != 0 ||
+        io_offer(2,4,0,0) != 0) { return 2; }
+    i32 j = 0;
+    while (j < n) {
+        if (io_offer(j,j,n-1-j,io_goal(12+3*j)) != 0) { return 2; }
+        j = j+1;
+    }
+    return 0;
+}
+
+i32 byte_range() {
+    if (cursor_rows(0) != 0 || io_offer(10,1,6,1) != 0 ||
+        io_offer(4,1,7,0) != 0 || io_offer(7,1,4,1) != 0) { return 2; }
+    if (offer_guard(0,io_goal(3)) != 0 || offer_guard(1,io_goal(5)) != 0 ||
+        io_offer(0,1,10,1) != 0) { return 2; }
+    if (io_offer(0,0,1,8) != 0 || io_offer(0,1,2,11) != 0 ||
+        io_offer(1,0,10,14) != 0 || io_offer(0,3,1,16) != 0) { return 2; }
+    return predicate(20,true);
+}
+
 i32 main() {
+    if (io_goal(2) == 24) { return literal_window(); }
+    if (io_goal(2) == 25) { return byte_range(); }
     if (io_goal(2) == 22) { return propose_fold(); }
     if (io_goal(2) == 23) { return propose_window(); }
     if (io_goal(2) == 21) { return prefix_scan(); }
     if (io_goal(2) == 19 || io_goal(2) == 20) { return propose_map(); }
-    if (io_goal(2) == 18) { return predicate(); }
+    if (io_goal(2) == 18) { return predicate(3,false); }
     if (io_goal(2) == 17) { return affine(); }
     if (io_goal(2) == 13 || io_goal(2) == 14) { return codec(); }
     if (io_goal(2) == 12) { return equality(); }

@@ -48,7 +48,7 @@ specific proofs use [the publication gate](build-certificates.md).
 The [independent regression](../tools/test_certificate_coverage.py)
 compares the scan with the source index and individual issuance and
 replay operations. Of 141 named functions across 20 standard modules,
-38 have replayable claims and 103 remain unsupported. All eight
+41 have replayable claims and 100 remain unsupported. All eight
 functions in [std.io](../std/io.c100) have replayable claims.
 
 ## Coverage matrix
@@ -74,14 +74,16 @@ functions in [std.io](../std/io.c100) have replayable claims.
 | `byte-prefix-v1` | [Predicate-controlled prefix scans](prefix-certificate.md) replay the accepted byte set and prove where the first rejected byte occurs, or exhaustion. | [JSON digits and HTTP whitespace](../tools/test_prefix_certificate.py). Reject unsafe steps, stale predicate proofs, wrong starts and altered acceptance masks. |
 | `byte-fold-v1` | [Positional sums](fold-certificate.md) prove the exact argument permutation, radix, weights, arithmetic safety and tight bounds of a checked byte fold. | [Compression, UTF-8 and JSON examples](../tools/test_fold_certificate.py). Reject repeated inputs, mixed multipliers, false coefficients and forged extrema. |
 | `mapped-byte-fold-v1` | [Mapped windows](fold-certificate.md#mapped-fold) replay the map and fold dependencies and check the offset, reads, exact composition and tight bounds. | [JSON unit values](../tools/test_fold_certificate.py). Reject wrong displacements, stale children, invalid witnesses and changed output policies. |
+| `byte-literal-v1` | [Literal windows](window-certificate.md#literal-matching) prove exact sequence equality, guarded subtraction and reads, and false on invalid ranges. | [OPTIONS and CONNECT](../tools/test_window_certificate.py). Reject a repeated index, changed comparison, forged byte or wrong literal pin. |
+| `byte-range-v1` | [Universal byte membership](window-certificate.md#universal-membership) proves the exact allowed set, valid empty cases and false on invalid ranges. | [HTTP text and generated predicates](../tools/test_window_certificate.py). Reject stale helper evidence, skipped elements, changed guards and forged accepted sets. |
 | `byte-map-v1` | [Byte conversions](map-certificate.md) prove the first return, arithmetic safety and exact output on every input. | [JSON and Base64 conversions](../tools/test_map_certificate.py). Reject zero modulus, selected overflow, forged results and padding. |
 | `byte-result-map-v1` | [Tagged byte conversions](map-certificate.md) prove each `Ok` byte or exact `Err` member. | [UTF-8 and Base64 helpers](../tools/test_map_certificate.py). Reject tag collisions, stale enum order and mismatched output pins. |
 | `byte-partition-v1` | [Byte classifier](byte-certificate.md) with ordered literal cuts. Check complete coverage, first exit and the result bound on all 256 inputs. | [width and generated classifiers](../tools/test_byte_certificate.py). Reject a gap, wrong boundary, unreachable arm, changed operator or forged out-of-range value. |
 | General integer and Boolean expressions | Unsupported beyond the exact rules above. | No arbitrary arithmetic, conversions or propositional formulas. |
-| Other memory, ownership and resources | Read proofs cover scan, prefix, mapped windows, bisection, comparison, equality and byte decoding. Write proofs cover fill and byte encoding. | No initialization, loan, move, allocation, task or scheduling evidence. |
+| Other memory, ownership and resources | Read proofs cover scan, prefix, guarded and mapped windows, bisection, comparison, equality and byte decoding. Write proofs cover fill and byte encoding. | No initialization, loan, move, allocation, task or scheduling evidence. |
 | `ordered-calls-v1` | [Direct calls](call-certificate.md) over ordered unsigned inputs. Replay each reachable range theorem and prove the preconditions at each use. | [Quarter, shared dependencies and substitution tests](../tools/test_call_certificate.py). Reject stale imports, cycles and reversed operands. |
 | Other typed errors | Limited to byte conversions and the two offset errors of a byte reader or writer. | No general `Result`, `Option`, `match` or propagation proofs. |
-| Other calls and loops | Unsupported beyond byte predicates, prefix scans, mapped windows, ordered calls, scan, bisection, fill, comparison and equality. | No arbitrary contracts or general induction. |
+| Other calls and loops | Unsupported beyond byte predicates, prefix scans, byte ranges, mapped windows, ordered calls, scan, bisection, fill, comparison and equality. | No arbitrary contracts or general induction. |
 | Floating point and mathematical libraries | Unsupported for typed source replay. | The separate [rounding experiments](rounding.md) do not establish language support, geometry or approximation results. |
 
 For the selection rules, fixed-width types are `i8`, `u8`, `i16`, `u16`,
