@@ -168,7 +168,8 @@ static void instruction(Emitter *e, Ins x, unsigned pc) {
         break;
     case K_READ_BYTE:
         d = ptr(e,x.dst);
-        line("  call void @rt_read_byte(ptr %%m, i32 %u, ptr %%v%u)\n  ret void\n",pc+1,d);
+        line("  call void @rt_read_byte(ptr %%m, i32 %u, ptr %%v%u, i64 %zu, i64 %zu)\n  ret void\n",
+             pc+1,d,x.span.start,x.span.end);
         return;
     case K_PAUSE:
         a = load(e,x.a);
@@ -276,7 +277,7 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
     if (p->tasks)
         line("declare i64 @rt_create(ptr,ptr,i32,ptr,i32,i32,i32,i64,i64)\n"
              "declare void @rt_cancel(ptr,i64)\ndeclare i64 @rt_cancelled(ptr)\n"
-             "declare void @rt_script(ptr,ptr,i64)\ndeclare void @rt_read_byte(ptr,i32,ptr)\n"
+             "declare void @rt_script(ptr,ptr,i64)\ndeclare void @rt_stdin(ptr)\ndeclare void @rt_read_byte(ptr,i32,ptr,i64,i64)\n"
              "declare i32 @rt_pc(ptr)\ndeclare void @rt_cold(ptr,i32)\n"
              "declare void @rt_pause(ptr,i32,i64)\ndeclare i64 @rt_spawn(ptr,i64)\n"
              "declare i32 @rt_await(ptr,i64,i32,ptr)\ndeclare void @rt_drive(ptr,i64,ptr)\n");
@@ -335,7 +336,8 @@ static void module(Program *p, FILE *out, bool host, bool shared, bool core, con
             line("\"\n");
         }
         line("define void @c100_entry(ptr %%m, ptr %%out, ptr %%unused) {\n");
-        if (p->script_length)
+        if (p->use_stdin) line("  call void @rt_stdin(ptr %%m)\n");
+        else if (p->script_length)
             line("  call void @rt_script(ptr %%m, ptr @script, i64 %zu)\n",p->script_length);
         line("  %%env = alloca i64\n  store i64 0, ptr %%env\n"
              "  %%cold = alloca i64\n  call void @f%u(ptr %%m, ptr %%cold, ptr %%env)\n"

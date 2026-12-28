@@ -1,8 +1,8 @@
 # Cooperative tasks
 
-Stage zero 0.5 runs a single-threaded executor on Linux x86-64. The
+Stage zero 0.6 runs a single-threaded executor on Linux x86-64. The
 interpreter and LLVM backend use the same [scheduler](../runtime/task.c).
-Every run owns its queue, virtual clock and scripted byte source. Ordinary
+Every run owns its queue and virtual clock. The default byte source is a script. Ordinary
 synchronous programs still use `i32 main()` and do not link the task object.
 
 ## Running a task
@@ -80,8 +80,8 @@ still finish normally. The request addresses the specified child only.
 the next byte when its task resumes. An exhausted script or cancelled read
 returns `None`. A cancelled operation leaves the next byte available. The
 [example race](../examples/cancel.c100) demonstrates a cancelled read
-followed by a successful one. No real clock, socket or file service is
-consulted. Provide up to 32,768 bytes of hexadecimal input. Native builds
+followed by a successful one. Scripted runs use no real clock, socket or
+file service. Provide up to 32,768 bytes of hexadecimal input. Native builds
 embed this public test data in the generated executable.
 
 ```sh
@@ -92,6 +92,41 @@ build/c100 run examples/stream.c100 --async packet --input-hex 0443313030 --trac
 The first trace ends with value 42 and one cancellation request. The
 second parses a four-byte payload using the same [library function](../std/text.c100)
 as the [freestanding program](../examples/packet.c100).
+
+## Hosted standard input
+
+Use `--stdin` for a Linux program that needs bytes from the terminal, a
+regular file or a pipe. Building with this option connects the finished
+program to its own standard input at run time. The compiler does not read
+the stream during a build.
+
+```sh
+printf '\004C100' | build/c100 run examples/stream.c100 --async packet --stdin
+echo $?
+build/c100 build examples/stream.c100 --async packet --stdin --opt 2 -o build/packet
+printf '\004C100' | build/packet
+echo $?
+```
+
+Both commands consume five bytes and return 4. Input is raw bytes. The
+caller supplies any framing. A read returns `Some(byte)` on success and
+`None` at EOF or after cancellation. A failed system read traps with
+`T0013` at the source span. A cancelled read leaves its byte for the
+next reader, even if the descriptor was already ready.
+
+The executor queues readers in registration order. It wakes one reader
+at a time and consumes a byte only when that reader resumes. Other tasks
+can run while the pipe is empty. Virtual timers advance when the runnable
+queue drains. A timer can therefore cancel a pending read without waiting
+for wall time. When only input can make progress the executor sleeps in
+`poll`. Supply a descriptor dedicated to this program. The adapter leaves
+its flags unchanged and assumes no competing readers. File or device
+reads can still incur operating system latency.
+
+Only hosted `run` and `build` accept this option with an explicit async
+entry. It cannot be combined with scripted bytes, tracing, shared images,
+the bootstrap host or freestanding objects. Live sessions, schedule
+exploration and replay never enable the adapter.
 
 ## Exploration and replay
 
@@ -131,9 +166,9 @@ a poll function with a switch over valid resume points. Child storage is
 reclaimed once, after delivery. A trap ends the entire invocation and
 releases outstanding storage. See [runtime limits](../runtime/README.md).
 
-There is no parallel execution, OS event backend, external pending input
-or arbitrary task dependency graph. The structured tree and finite input
-source exclude cyclic joins and indefinite waits for external bytes.
+There is no parallel execution, general event loop or arbitrary task
+dependency graph. Scripted input is finite. A hosted read can wait
+indefinitely if its producer stays open and sends no bytes.
 Progress is unknown. A non-yielding loop can starve siblings. Use bounded
 exploration or [live polling](live.md) to inspect potentially nonterminating
 programs. The [pending edit benchmark](../bench/pending-results.md) times

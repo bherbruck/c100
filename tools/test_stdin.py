@@ -1,0 +1,143 @@
+"""Hosted input is opt-in and works through the interpreter and native tasks."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+CC = Path(sys.argv[1] if len(sys.argv) > 1 else ROOT / "build/c100").resolve()
+STREAM = ROOT / "examples/stream.c100"
+RACE = ROOT / "examples/cancel.c100"
+
+SOURCE = """module readers;
+async i32 receive() {
+    match (await read_byte()) {
+        Some(byte) => { return cast<i32>(byte); }
+        None => { return -1; }
+    }
+}
+async i32 pair() {
+    scope {
+        auto a = spawn receive();
+        auto b = spawn receive();
+        i32 second = await b;
+        i32 first = await a;
+        #check(first == 0 && second == 255);
+        return 42;
+    }
+}
+async i32 cancel_waiter() {
+    scope {
+        auto child = spawn receive();
+        await sleep_ticks(10);
+        request_cancel(child);
+        request_cancel(child);
+        i32 received = await child;
+        #check(received == -1);
+        return 42;
+    }
+}
+async i32 middle() {
+    scope {
+        auto a = spawn receive();
+        auto b = spawn receive();
+        auto c = spawn receive();
+        await yield_now();
+        request_cancel(b);
+        i32 first = await a;
+        i32 removed = await b;
+        i32 third = await c;
+        #check(first == 40 && removed == -1 && third == 2);
+        return first + third;
+    }
+}
+async i32 eof() {
+    i32 x = await receive();
+    i32 y = await receive();
+    #check(x == -1 && y == -1);
+    return 42;
+}
+"""
+
+
+def run(args, expected=0, **kwargs):
+    proc = subprocess.run(args, capture_output=True, timeout=10, **kwargs)
+    assert proc.returncode == expected, (args, proc.returncode, proc.stderr, proc.stdout[:200])
+    return proc
+
+
+def commands(src, entry, work):
+    args = [src, "--async", entry, "--stdin"]
+    yield [CC, "run", *args]
+    for opt in ("0", "2"):
+        exe = work / "reader"
+        run([CC, "build", *args, "--opt", opt, "-o", exe])
+        yield [exe]
+
+
+def pipe(args, fragments, expected):
+    # Leave the producer open. A reader that waits for EOF or blocks
+    # a cancellation timer will hang and fail this test.
+    reader, writer = os.pipe()
+    try:
+        os.set_blocking(reader, False)
+        with subprocess.Popen(args, stdin=reader, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+            try:
+                for data in fragments:
+                    os.write(writer, data)
+                stdout, stderr = child.communicate(timeout=10)
+                assert child.returncode == expected, (args, child.returncode, stderr, stdout)
+                assert not os.get_blocking(reader)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+    finally:
+        os.close(writer)
+        os.close(reader)
+
+
+def main(work):
+    src = work / "readers.c100"
+    src.write_text(SOURCE)
+    for args in commands(STREAM, "packet", work):
+        for data, expected in [(b"", 255), (b"\x00", 0), (b"\x03xx", 255),
+                               (b"A", 254), (b"\x04C100", 4), (bytes([64])+bytes(range(64)), 64)]:
+            run(args, expected, input=data)
+        pipe(args, [b"\x04", b"C", b"100"], 4)
+        # A directory is a readable descriptor that fails on read(2).
+        fd = os.open(work, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            trap = run(args, 101, stdin=fd).stderr
+            start = STREAM.read_bytes().index(b"await read_byte()")
+            assert trap == f"T0013 at [{start},{start+17})\n".encode(), trap
+        finally:
+            os.close(fd)
+    for args in commands(src, "pair", work):
+        run(args, 42, input=bytes([0, 255]))
+    for args in commands(src, "eof", work):
+        run(args, 42, input=b"")
+    for args in commands(src, "cancel_waiter", work):
+        pipe(args, [], 42)
+    for args in commands(src, "middle", work):
+        pipe(args, [bytes([40, 2])], 42)
+    for args in commands(RACE, "race", work):
+        pipe(args, [b"*"], 42)
+    # No implicit system input, even with data on descriptor zero.
+    run([CC, "run", STREAM, "--async", "packet"], 255, input=b"\x00")
+    run([CC, "build", STREAM, "--async", "packet", "-o", work / "empty"])
+    run([work / "empty"], 255, input=b"\x00")
+    for flags in [[], ["--stdin"], ["--input-hex", ""], ["--trace"], ["--seed", "42"]]:
+        entry = ["--async", "packet"] if flags else []
+        run([CC, "run", STREAM, *entry, "--stdin", *flags], 2)
+    run([CC, "schedule", STREAM, "packet", "--stdin"], 2)
+    run([CC, "build", STREAM, "--stdin", "--async", "packet", "--shared", "-o", work/"bad"], 2)
+    assert not (work/"bad").exists()
+    profile = json.loads(run([CC,"index",STREAM]).stdout)["executor"]
+    assert profile["input"] == "scripted-bytes" and profile["hostedInput"] == ["stdin"]
+
+
+with tempfile.TemporaryDirectory(prefix="c100 stdin ") as folder:
+    main(Path(folder))
+print("Hosted task input, FIFO reads, cancellation, EOF, error spans and replay isolation passed")

@@ -1,7 +1,7 @@
 #ifndef C100_RUNTIME_H
 #define C100_RUNTIME_H
 #define C100_TARGET "x86_64-pc-linux-gnu"
-#define C100_RUNTIME_ABI 3
+#define C100_RUNTIME_ABI 4
 #include <stdint.h>
 #include <stddef.h>
 #include <setjmp.h>
@@ -16,6 +16,8 @@ typedef struct {
     uint64_t bytes, fuel;
     unsigned depth;
     Task *root, *current, *head, *tail, *timers;
+    Task *readers, *read_tail, *notified;
+    int use_stdin, eof;
     uint64_t created, steps, now, last_task;
     unsigned last_fn;
     const uint8_t *script;

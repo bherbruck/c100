@@ -1,7 +1,7 @@
 module stream;
 import std.text;
 
-// Collect one packet from the deterministic byte source. The parser
+// Collect one packet from scripted bytes or hosted standard input. The parser
 // accepts payloads of at most 64 bytes following a one-byte prefix.
 async i32 packet() {
     u8[65] data = [

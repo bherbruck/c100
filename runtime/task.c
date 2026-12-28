@@ -1,13 +1,16 @@
 #include "task.h"
 #include <string.h>
+#include <errno.h>
+#include <poll.h>
+#include <unistd.h>
 
-typedef enum { INITIAL, COLD, READY, RUNNING, WAITING, SLEEPING, COMPLETE } State;
+typedef enum { INITIAL, COLD, READY, RUNNING, WAITING, SLEEPING, READING, COMPLETE } State;
 struct Task {
     Task *next, *parent;
     Poll poll;
     State state;
     unsigned fn, pc, resultsize;
-    uint64_t number, wake;
+    uint64_t number, wake, read_start, read_end;
     uint64_t *destination, *read;
     int cancelled;
     uint64_t cells[]; /* result followed by persistent local slots */
@@ -29,7 +32,7 @@ static void enqueue(Machine *m, Task *t) {
     m->tail = t;
 }
 
-static void poll(Machine *m, Task *t) {
+static void poll_task(Machine *m, Task *t) {
     Task *outer = m->current;
     m->current = t;
     t->poll(m,t->cells,t->cells + t->resultsize);
@@ -50,7 +53,7 @@ uint64_t rt_create(Machine *m, Poll entry, unsigned id, const uint64_t *input,
     t->number = ++m->created;
     t->resultsize = resultsize;
     memcpy(t->cells + resultsize,input,argcells*8);
-    poll(m,t); /* snapshot parameters and check requires exactly once */
+    poll_task(m,t); /* snapshot parameters and check requires exactly once */
     require(m,t->state == COLD);
     return handle;
 }
@@ -108,6 +111,17 @@ int rt_await(Machine *m, uint64_t handle, unsigned resume, uint64_t *out) {
     return 0;
 }
 
+/* Pending input retains a frame until cancellation or notification.
+ * Only the notified reader can attempt a read, and only at dispatch. */
+static void unqueue_reader(Machine *m, Task *t) {
+    Task **at = &m->readers, *prev = NULL;
+    while (*at && *at!=t) { prev = *at; at = &prev->next; }
+    require(m,*at!=NULL);
+    *at = t->next;
+    if (!*at) m->read_tail = prev;
+    enqueue(m,t);
+}
+
 void rt_cancel(Machine *m, uint64_t handle) {
     Task *child = (Task *)(uintptr_t)handle;
     require(m,child && child != m->current && !child->parent);
@@ -116,7 +130,8 @@ void rt_cancel(Machine *m, uint64_t handle) {
     ++m->cancellations;
     /* Cancellation is a request. Unlink the old timer before making the
      * child ready, never drop the frame or bypass a normal return. */
-    if (child->state == SLEEPING) {
+    if (child->state == READING) unqueue_reader(m,child);
+    else if (child->state == SLEEPING) {
         Task **at = &m->timers;
         while (*at && *at != child) at = &(*at)->next;
         require(m,*at != NULL);
@@ -133,13 +148,72 @@ void rt_script(Machine *m, const uint8_t *bytes, uint64_t length) {
     m->cursor = 0;
 }
 
-void rt_read_byte(Machine *m, unsigned resume, uint64_t *out) {
+void rt_stdin(Machine *m) {
+    require(m,!m->root && !m->script);
+    m->use_stdin = 1;
+}
+
+void rt_read_byte(Machine *m, unsigned resume, uint64_t *out, uint64_t start, uint64_t end) {
     Task *t = m->current;
     require(m,t->state == RUNNING && !t->read);
     t->read = out;
     t->pc = resume;
     m->transition = "read";
-    enqueue(m,t);
+    if (!m->use_stdin || t->cancelled) { enqueue(m,t); return; }
+    t->read_start = start;
+    t->read_end = end;
+    t->state = READING;
+    t->next = NULL;
+    if (m->read_tail) m->read_tail->next = t;
+    else m->readers = t;
+    m->read_tail = t;
+}
+
+/* Standard input has one consumer. Preserve its descriptor flags. An
+ * idle machine sleeps in poll. Runnable tasks and timers never wait for
+ * input. The default scripted machine performs no system I/O. */
+static void notify_reader(Machine *m) {
+    if (!m->readers || m->notified) return;
+    Task *t = m->readers;
+    if (!m->eof) {
+        struct pollfd fd = {STDIN_FILENO, POLLIN, 0};
+        int status;
+        do { status = poll(&fd,1,m->head || m->timers ? 0 : -1); }
+        while (status<0 && errno==EINTR);
+        if (!status) return;
+        if (status<0) rt_fail(m,INPUT_ERROR,t->read_start,t->read_end);
+    }
+    m->notified = t;
+    unqueue_reader(m,t);
+}
+
+static int complete_read(Machine *m, Task *t) {
+    int present = 0;
+    uint8_t byte = 0;
+    if (t==m->notified) m->notified = NULL;
+    if (!t->cancelled && m->use_stdin && !m->eof) {
+        ssize_t n;
+        do { n = read(STDIN_FILENO,&byte,1); } while (n<0 && errno==EINTR);
+        if (n<0 && (errno==EAGAIN || errno==EWOULDBLOCK)) {
+            /* A nonblocking descriptor can lose readiness before dispatch.
+             * Retry at the front of the wait queue, without resuming twice. */
+            t->state = READING;
+            t->next = m->readers;
+            m->readers = t;
+            if (!m->read_tail) m->read_tail = t;
+            return 0;
+        }
+        if (n<0) rt_fail(m,INPUT_ERROR,t->read_start,t->read_end);
+        if (!n) m->eof = 1;
+        else { present = 1; ++m->cursor; }
+    } else if (!t->cancelled && !m->use_stdin && m->cursor<m->length) {
+        present = 1;
+        byte = m->script[m->cursor++];
+    }
+    t->read[0] = present;
+    t->read[1] = byte;
+    t->read = NULL;
+    return 1;
 }
 
 void rt_start(Machine *m, uint64_t handle) {
@@ -151,6 +225,7 @@ void rt_start(Machine *m, uint64_t handle) {
  * ready queue drains. Tied timers preserve registration order. */
 int rt_step(Machine *m, uint64_t *out) {
     require(m,m->root != NULL);
+retry:
     if (!m->head && m->timers) {
         m->now = m->timers->wake;
         while (m->timers && m->timers->wake == m->now) {
@@ -159,6 +234,7 @@ int rt_step(Machine *m, uint64_t *out) {
             enqueue(m,t);
         }
     }
+    notify_reader(m);
     require(m,m->head && m->ready);
     m->choice = 0;
     if (m->rng && m->ready > 1) {
@@ -175,23 +251,18 @@ int rt_step(Machine *m, uint64_t *out) {
     if (previous) previous->next=t->next;
     else m->head = t->next;
     if (!t->next) m->tail = previous;
-    if (t->read) {
-        int has_byte = !t->cancelled && m->cursor < m->length;
-        t->read[0] = has_byte;
-        t->read[1] = has_byte ? m->script[m->cursor++] : 0;
-        t->read = NULL;
-    }
+    if (t->read && !complete_read(m,t)) goto retry;
     m->transition = "complete";
     t->next = NULL;
     t->state = RUNNING;
     ++m->steps;
     m->last_fn = t->fn;
     m->last_task = t->number;
-    poll(m,t);
+    poll_task(m,t);
     if (t->state != RUNNING) return 0;
     t->state = COMPLETE;
     if (t == m->root) {
-        require(m,!m->head && !m->timers);
+        require(m,!m->head && !m->timers && !m->readers && !m->notified);
         consume(m,t,out);
         m->root = NULL;
         return 1;

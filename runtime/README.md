@@ -1,4 +1,4 @@
-# Runtime ABI 3
+# Runtime ABI 4
 
 Thin functions use one nonzero 64-bit entry slot. Capturing closures store their fields inline, padded to the largest field alignment. The enclosing frame reserves whole cells even when the payload is smaller. Calls pass a private temporary environment address for concrete closures. Rebuild compiled images and restart live sessions when updating from earlier versions.
 
@@ -22,6 +22,7 @@ A trap stops the current invocation before the invalid operation. The host relea
 | T0010 | Execution exhausted its instruction allowance |
 | T0011 | Call depth exceeded |
 | T0012 | Invalid executor transition or virtual clock overflow |
+| T0013 | Hosted standard input failed at the reported `await read_byte()` |
 
 The [task runtime](task.c) is linked when a program defines async functions.
 Each outstanding task owns a managed block. Synchronous calls within a poll

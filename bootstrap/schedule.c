@@ -26,13 +26,14 @@ bool set_script(Context *c, Program *p, const char *hex) {
 }
 
 /* This is the same one-poll API used by the live loader. Scripted byte
- * sources have a definite end. No system I/O occurs in the executor. */
+ * sources have a definite end. Traces always use scripted input. */
 int drive_entry(Context *c, Program *p, bool trace, uint64_t seed, unsigned budget) {
     Node *entry = p->entry->decl;
     AsyncRun *run = async_open(entry,trace ? 10000000 : UINT64_MAX,NULL);
     if (!run) return 2;
     Machine *m = async_machine(run);
-    rt_script(m,p->script,p->script_length);
+    if (p->use_stdin) rt_stdin(m);
+    else rt_script(m,p->script,p->script_length);
     m->rng = seed;
     Outcome out = {0};
     uint64_t task, tick;

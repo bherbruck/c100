@@ -111,7 +111,7 @@ Symbols carrying task or join handles have `linear: true`.
 
 The separate `executor` field on the index and discovery responses
 describes the hosted cooperative FIFO scheduler, virtual clock, scripted
-byte input and cooperative cancellation. An unsupported target has no
+byte input, optional hosted standard input and cooperative cancellation. An unsupported target has no
 executor. The `capabilities` list on the discovery command continues to
 describe the installed public library. Running an async program requires
 the hosted executor even when all its imports are portable core modules.

@@ -426,7 +426,7 @@ void index_module(Context *ctx) {
            "\"target\":\"%s\",\"runtimeABI\":%d,"
            "\"executor\":{\"kind\":\"cooperative\",\"queue\":\"fifo\",\"clock\":\"virtual\","
            "\"frameAllocation\":\"dynamic\",\"progress\":\"unknown\","
-           "\"cancellation\":\"cooperative\",\"input\":\"scripted-bytes\"},\"module\":",
+           "\"cancellation\":\"cooperative\",\"input\":\"scripted-bytes\",\"hostedInput\":[\"stdin\"]},\"module\":",
            ctx->revision,C100_TARGET,C100_RUNTIME_ABI);
     json_string(stdout,ctx->modules->name);
     fputs(",\"symbols\":[",stdout);
