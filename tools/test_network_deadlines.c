@@ -19,6 +19,9 @@ static int fail_create, fail_arm, fired, interrupt, stall_write, timer_fd;
 int __real_timerfd_create(int, int);
 int __real_timerfd_settime(int, int, const struct itimerspec *, struct itimerspec *);
 int __real_poll(struct pollfd *, nfds_t, int);
+#ifdef __GLIBC__
+int __real___poll_chk(struct pollfd *, nfds_t, int, size_t);
+#endif
 int __wrap_timerfd_create(int clock, int flags) {
     assert(clock==CLOCK_MONOTONIC && flags==(TFD_NONBLOCK|TFD_CLOEXEC));
     if (fail_create) { errno=EMFILE; return -1; }
@@ -30,7 +33,9 @@ int __wrap_timerfd_settime(int fd, int flags, const struct itimerspec *t, struct
     if (fail_arm) { errno=EIO; return -1; }
     return __real_timerfd_settime(fd,flags,t,prev);
 }
-int __wrap_poll(struct pollfd *p, nfds_t n, int ms) {
+/* Optimized glibc builds may lower poll to __poll_chk. Observe both
+ * symbols and pass the original object size to the checked entry point. */
+static int observe_poll(struct pollfd *p, nfds_t n, int ms, int checked, size_t bytes) {
     int watching=n==3 && p[2].fd>=0;
     if (watching && interrupt && ms>0) {
         --interrupt;
@@ -42,11 +47,28 @@ int __wrap_poll(struct pollfd *p, nfds_t n, int ms) {
         saved=p[1].fd;
         p[1].fd=-1;
     }
-    int rc=__real_poll(p,n,ms);
+    int rc;
+#ifdef __GLIBC__
+    rc=checked ? __real___poll_chk(p,n,ms,bytes) : __real_poll(p,n,ms);
+#else
+    (void)checked;
+    (void)bytes;
+    rc=__real_poll(p,n,ms);
+#endif
     if (saved>=0) p[1].fd=saved;
     if (rc>0 && watching && (p[2].revents&POLLIN)) ++fired;
     return rc;
 }
+
+int __wrap_poll(struct pollfd *p, nfds_t n, int ms) {
+    return observe_poll(p,n,ms,0,0);
+}
+#ifdef __GLIBC__
+int __wrap___poll_chk(struct pollfd *p, nfds_t n, int ms, size_t bytes) {
+    assert(n<=bytes/sizeof *p);
+    return observe_poll(p,n,ms,1,bytes);
+}
+#endif
 
 static unsigned descriptors(void) {
     DIR *d=opendir("/proc/self/fd");

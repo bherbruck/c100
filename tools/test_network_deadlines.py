@@ -15,7 +15,9 @@ SCRIPT = DEMO / "deadline_script.c"
 def harness(tmp, opt, tls):
     exe = tmp / "native"
     flags = ["-std=c99", *WARNINGS, "-O" + opt,
-             "-Wl,--wrap=timerfd_create,--wrap=timerfd_settime,--wrap=poll"]
+             "-Wl,--wrap=timerfd_create,--wrap=timerfd_settime,--wrap=poll,--wrap=__poll_chk"]
+    if opt == "2":
+        flags += ["-U_FORTIFY_SOURCE", "-D_FORTIFY_SOURCE=3"]
     if os.environ.get("C100_NETWORK_SANITIZE") == "1":
         flags += ["-fsanitize=address,undefined", "-fno-sanitize-recover=all",
                   "-fno-omit-frame-pointer", "-g", "-no-pie"]
