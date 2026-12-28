@@ -37,7 +37,7 @@ The `live`, `watch` and `serve` commands accept [`--require-cert FUNCTION ARTIFA
 | `serve FILE --session NAME [--native [--llvm-lib ABS_PATH]]` | Start a [shared live process](../docs/live.md#sharing-a-warm-compiler) |
 | `client NAME COMMAND [ARGS...]` | Send one request to a named session |
 | `live FILE [--native [--llvm-lib ABS_PATH]]` | Start a versioned line-oriented session |
-| `test [FILE \| --lint \| --stage 0..3]` | Run the [C100 acceptance suite](../docs/acceptance.md), lint its manifest or execute one file |
+| `test [FILE \| --lint \| --stage 0\|1\|2\|3\|all]` | Run the [C100 acceptance suite](../docs/acceptance.md), lint its manifest or execute one file |
 | `fmt FILE` | Run the [C100 formatter](../tools/format.c100) with tokenized braces. Writes to stdout |
 | `doc FILE` | Run the [C100 Markdown generator](../tools/doc.c100) on checked declarations |
 | `status [FILE]` | Report target and ABI information or the current source index |

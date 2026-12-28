@@ -287,7 +287,7 @@ static int usage(FILE *stream) {
           "       c100 ir|llvm|tokens|index FILE\n"
           "       c100 eval|fuzz FILE FUNCTION [--locked PATH] ... | replay FILE WITNESS [--locked PATH]\n"
           "       c100 search|describe|examples|capabilities ...\n"
-          "       c100 test [FILE | --lint | --stage 0|1|2|3]\n"
+          "       c100 test [FILE | --lint | --stage 0|1|2|3|all]\n"
           "       c100 mcp [ROOT]\n"
           "       c100 fmt|doc|status|lsp ...\n", stream);
     return 2;
@@ -312,6 +312,8 @@ static int driver(Context *c, int argc, char **argv) {
     if (EQS(cmd,"test")) {
         if (argc==2 || (argc==3 && EQS(argv[2],"--json"))) return acceptance(c,0,false);
         if (argc==3 && EQS(argv[2],"--lint")) return acceptance(c,0,true);
+        if (argc==4 && EQS(argv[2],"--stage") && EQS(argv[3],"all"))
+            return acceptance(c,ACCEPT_ALL,false);
         if (argc==4 && EQS(argv[2],"--stage") && strlen(argv[3])==1 &&
             argv[3][0]>='0' && argv[3][0]<='3') return acceptance(c,argv[3][0]-'0',false);
         if (argc==4 && (EQS(argv[2],"--") || EQS(argv[2],"--json"))) {

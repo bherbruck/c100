@@ -7,12 +7,52 @@ sh bootstrap/stage0.sh
 build/c100 test --lint
 build/c100 test
 build/c100 bootstrap
-build/c100 test --stage 1
-build/c100 test --stage 2
+build/c100 test --stage all
 build/c100 test --stage 3
 ```
 
 Use `test FILE` to run the entry function of one file directly in the interpreter. Its exit code is the program result. With no file, the command instead runs the installed corpus using stage zero, including when launched from another directory. `--stage N` chooses which binary checks and compiles each case. The runner itself stays on stage zero. `--lint` validates the corpus without launching a compiler. The [Python acceptance harness](../tools/test.py) remains an independent check in the full suite.
+
+## Checking every compiler generation
+
+Use `build/c100 test --stage all` after bootstrap or from an extracted
+distribution. The host checks that all four compilers are present and
+executable before starting a child process. The C100 coordinator validates
+the manifest once, then runs the same cases in order on the running
+driver and its siblings `stage1`, `stage2` and `stage3`. Each stage must
+produce a verdict for every fixture. Each verdict covers checking and,
+when the preceding checks succeed, native builds at O0 and O2. Unexpected
+check results stop that case.
+
+A complete run against the frozen corpus prints
+
+```text
+Stage 0: 26 cases, 0 failures
+Stage 1: 26 cases, 0 failures
+Stage 2: 26 cases, 0 failures
+Stage 3: 26 cases, 0 failures
+Ran 26 cases on 4 stages (104 results), 0 failures
+```
+
+A mismatch such as accepting an invalid program identifies the stage and
+fixture on stderr. The runner continues through the remaining cases and
+stages, then exits 1. A missing compiler, failed tool or incomplete run
+exits 2 without a completed summary. Numeric `--stage` selections and
+`--lint` retain their single-line summaries.
+
+For a local check with only the assembler and linker on PATH, use an
+absolute Clang path and the installed toolchain on Linux x86-64.
+
+```sh
+mkdir -p build/accept-tools
+ln -sf "$(command -v as)" build/accept-tools/as
+ln -sf "$(command -v ld)" build/accept-tools/ld
+C100_CLANG="$(command -v clang)" PATH="$PWD/build/accept-tools" build/c100 test --stage all
+```
+
+The [installed-runner regression test](../tools/test_accept.py) also
+exercises concurrent runs, failure reporting and stage selection with
+stand-in compilers in an isolated installation.
 
 ## Manifest and verdicts
 

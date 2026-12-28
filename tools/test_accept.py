@@ -1,4 +1,5 @@
 """Exercise the installed C100 acceptance runner independently of tools/test.py."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -180,6 +181,73 @@ def mock_stage(root, env):
         trial(valid, 0, f"exit {code}")
 
 
+def all_stages(root, env):
+    # Log the selected compiler and actual operations. Delegating to the
+    # installed stage zero lets this test run before bootstrap in a clean tree.
+    log = root / "matrix.log"
+    env = dict(env, LOG=str(log), DRIVER=str(root / "build/c100"), MODE="")
+    stages = [root / f"build/stage{i}" for i in range(1, 4)]
+    manifest(root, CASES)
+    for i, stage in enumerate(stages, 1):
+        # Preflight the complete selection before starting any earlier stage.
+        missing = invoke(root, env, "--stage", "all", status=2)
+        assert f"stage {i}" in missing.stderr and not log.exists(), missing
+        stage.write_text(r'''#!/bin/sh
+stage=${0##*/stage}
+printf '%s %s%s\n' "$stage" "$1" "$6" >> "$LOG"
+if [ "$stage" = 2 ]; then
+    case "$MODE:$1:$2" in
+        unexpected:check:*/unknown.c100) exit 0 ;;
+        failure:build:*) exit 2 ;;
+    esac
+fi
+exec "$DRIVER" "$@"
+''')
+        stage.chmod(0o755)
+    stages[2].chmod(0o644)
+    assert "stage 3" in invoke(root, env, "--stage", "all", status=2).stderr
+    stages[2].chmod(0o755)
+    manifest(root, [*CASES[:2], dict(CASES[2], expect=False)])
+    invoke(root, env, "--stage", "all", status=2)
+    assert not log.exists()
+
+    manifest(root, CASES)
+    # Exercise isolated build artifacts and verdicts in two overlapping runs.
+    other_log = root / "unexpected.log"
+    other = dict(env, MODE="unexpected", LOG=str(other_log))
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        success = pool.submit(invoke, root, env, "--stage", "all")
+        mismatch = invoke(root, other, "--stage", "all", status=1,
+                          summary="Ran 3 cases on 4 stages (12 results), 1 failure")
+        passed = success.result()
+    assert passed.stdout.splitlines() == [
+        *(f"Stage {i}: 3 cases, 0 failures" for i in range(4)),
+        "Ran 3 cases on 4 stages (12 results), 0 failures",
+    ], passed
+    assert log.read_text().splitlines() == [
+        f"{i} {action}" for i in range(1, 4) for _ in CASES
+        for action in ("check", "build0", "build2")
+    ]
+
+    # A false acceptance is a conformance failure. Run the later stage too.
+    assert "Stage 2: FAIL cases/unknown.c100: check status" in mismatch.stderr, mismatch
+    assert "Stage 2: 3 cases, 1 failure" in mismatch.stdout
+    assert other_log.read_text().splitlines()[-1] == "3 build2"
+
+    # Tool failures invalidate the whole run. Never print success for a
+    # partial matrix, even when the installed coordinator skips a stage.
+    log.unlink()
+    failed = invoke(root, dict(env, MODE="failure"), "--stage", "all", status=2)
+    assert "Stage 2: FAIL cases/precedence.c100: tool failure" in failed.stderr, failed
+    assert not failed.stdout and log.read_text().splitlines()[-1] == "2 build0"
+    tool = root / "tools/accept.c100"
+    original = tool.read_text()
+    tool.write_text(original.replace("while (stage < ALL_STAGES)", "while (stage < 3)"))
+    incomplete = invoke(root, env, "--stage", "all", status=2)
+    assert not incomplete.stdout and "incomplete stage 3" in incomplete.stderr, incomplete
+    tool.write_text(original)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="c100 accept ") as temp:
         root = Path(temp) / '''installation "quoted" 'single' $1 $(false)'''
@@ -197,6 +265,7 @@ def main():
         invoke(root, restricted, "--lint", summary="Linted 3 cases, 0 failures")
         invoke(root, restricted, root / "tests" / CASES[0]["file"], status=42)
         for args in (("--stage",), ("--stage", "4"), ("--stage", "-1"),
+                     ("--stage", "all", "1"), ("--stage", "ALL"), ("--stage", "1", "all"),
                      ("--lint", "--stage", "0"), ("--stage", "1"), ("--stage", "3"), ()):
             invoke(root, restricted, *args, status=2)
         invalid(root, restricted)
@@ -210,6 +279,7 @@ def main():
         manifest(root, [dict(CASES[0], expect=43), *CASES[1:]])
         invoke(root, native, status=1, summary="Ran 3 cases, 1 failures")
 
+        all_stages(root, native)
         mock_stage(root, restricted)
         tool.unlink()
         invoke(root, restricted, "--lint", status=2)

@@ -15,10 +15,10 @@
 #include <unistd.h>
 
 extern char **environ;
-enum { GET=1, REGISTER, COUNT, MODE, INFO, EXEC, EXISTS, REPORT };
+enum { GET=1, REGISTER, COUNT, MODE, SELECT, INFO, EXEC, EXISTS, REPORT };
 static const ToolService api[] = {
     [GET]={"io_get",2}, [REGISTER]={"io_case",3}, [COUNT]={"io_count",0},
-    [MODE]={"io_mode",0}, [INFO]={"io_info",2}, [EXEC]={"io_exec",2},
+    [MODE]={"io_mode",0}, [SELECT]={"io_select",1}, [INFO]={"io_info",2}, [EXEC]={"io_exec",2},
     [EXISTS]={"io_exists",0}, [REPORT]={"io_report",2}, {0}
 };
 enum { MAX_CASES=4096, LIMIT=1024*1024, TIMEOUT=15000 };
@@ -31,10 +31,15 @@ typedef struct {
     size_t used;
 } Buffer;
 typedef struct {
+    char *compiler;
+    unsigned completed, failures;
+} Stage;
+typedef struct {
     Context *ctx;
     const char *root;
     DIR *directory;
-    char *compiler;
+    Stage stages[ACCEPT_ALL];
+    unsigned requested, active;
     char executable[128];
     Buffer bank[4];
     Case *cases;
@@ -215,9 +220,10 @@ static bool emitted(Suite *s) {
 }
 
 static int execute(Suite *s, Case *c, unsigned mode) {
-    if (s->lint || s->registered!=s->count || mode>4) return -1;
-    char *check[] = {s->compiler,"check",c->path,"--json",NULL};
-    char *build[] = {s->compiler,"build",c->path,"-o",s->executable,"--opt",mode==1?"0":"2",NULL};
+    if (s->lint || s->active>=ACCEPT_ALL || s->registered!=s->count || mode>4) return -1;
+    char *compiler = s->stages[s->active].compiler;
+    char *check[] = {compiler,"check",c->path,"--json",NULL};
+    char *build[] = {compiler,"build",c->path,"-o",s->executable,"--opt",mode==1?"0":"2",NULL};
     char *run[] = {s->executable,NULL};
     bool running = mode==2 || mode==4;
     if (running) {
@@ -233,7 +239,7 @@ static int execute(Suite *s, Case *c, unsigned mode) {
 static uint32_t service(void *data, unsigned id, const uint64_t *args) {
     Suite *s = data;
     if (id==COUNT) return s->count;
-    if (id==MODE) return s->lint;
+    if (id==MODE) return s->lint ? UINT32_MAX : s->requested;
     if (id==EXISTS) return emitted(s);
     unsigned i = (unsigned)args[0];
     if (id==GET) {
@@ -246,7 +252,18 @@ static uint32_t service(void *data, unsigned id, const uint64_t *args) {
         s->failed = true;
         return UINT32_MAX;
     }
-    if (i>=s->registered) { s->failed=true; return UINT32_MAX; }
+    if (id==SELECT) {
+        if (s->lint || i>=ACCEPT_ALL || !s->stages[i].compiler ||
+            s->registered!=s->count || s->stages[i].completed) {
+            s->failed = true;
+            return UINT32_MAX;
+        }
+        s->active = i;
+        return 0;
+    }
+    if (s->active>=ACCEPT_ALL || i>=s->registered) { s->failed=true; return UINT32_MAX; }
+    Stage *stage = &s->stages[s->active];
+    if (i!=stage->completed) { s->failed=true; return UINT32_MAX; }
     Case *c = &s->cases[i];
     const char *relative = c->path+strlen(s->root)+1;
     s->bank[3] = (Buffer){(unsigned char *)relative,strlen(relative)};
@@ -260,6 +277,10 @@ static uint32_t service(void *data, unsigned id, const uint64_t *args) {
         static const char *why[] = {"unknown","check status","diagnostic envelope","missing error",
             "build status","binary existence","program exit","trap code","tool failure"};
         unsigned reason = (unsigned)args[1];
+        ++stage->completed;
+        if (!reason) return 0;
+        ++stage->failures;
+        if (s->requested==ACCEPT_ALL) fprintf(stderr,"Stage %u: ",s->active);
         fprintf(stderr,"FAIL %s: %s (last exit %d)\n",relative,
                 reason<sizeof why/sizeof *why ? why[reason] : why[0],s->last_exit);
         Buffer *errors = &s->bank[2];
@@ -273,7 +294,7 @@ static uint32_t service(void *data, unsigned id, const uint64_t *args) {
 
 int acceptance(Context *ctx, int stage, bool lint) {
     char tmp[] = "/tmp/c100-test-XXXXXX", exe[PATH_MAX];
-    Suite s = {.ctx=ctx,.lint=lint};
+    Suite s = {.ctx=ctx,.lint=lint,.requested=stage,.active=ACCEPT_ALL};
     s.root = sibling(ctx,"../tests");
     if (!s.root) return 2;
     if (!lint) {
@@ -281,10 +302,17 @@ int acceptance(Context *ctx, int stage, bool lint) {
         if (n<0 || n>=(ssize_t)sizeof exe) return 2;
         exe[n] = 0;
         const char *stages[] = {NULL,"stage1","stage2","stage3"};
-        s.compiler = stage ? sibling(ctx,stages[stage]) : exe;
-        if (!s.compiler || access(s.compiler,X_OK)) {
-            fputs("c100 test: requested compiler unavailable\n",stderr);
-            return 2;
+        /* Resolve every requested compiler before launching the first check. */
+        for (unsigned i=0; i<ACCEPT_ALL; ++i) {
+            if (s.requested!=ACCEPT_ALL && i!=s.requested) continue;
+            char *compiler = i ? sibling(ctx,stages[i]) : exe;
+            struct stat st;
+            if (!compiler || stat(compiler,&st) || !S_ISREG(st.st_mode) ||
+                !st.st_size || access(compiler,X_OK)) {
+                fprintf(stderr,"c100 test: requested compiler unavailable (stage %u)\n",i);
+                return 2;
+            }
+            s.stages[i].compiler = compiler;
         }
         s.bank[1].data = arena_alloc(ctx,LIMIT+1);
         s.bank[2].data = arena_alloc(ctx,LIMIT+1);
@@ -307,7 +335,22 @@ int acceptance(Context *ctx, int stage, bool lint) {
         fputs("c100 test: invalid manifest or tool failure\n",stderr);
         return 2;
     }
-    printf("%s %u cases, %u failures\n",lint?"Linted":"Ran",s.count,s.failures);
+    for (unsigned i=0; i<ACCEPT_ALL; ++i) {
+        if (s.stages[i].compiler && s.stages[i].completed!=s.count) {
+            fprintf(stderr,"c100 test: incomplete stage %u\n",i);
+            return 2;
+        }
+    }
+    if (s.requested==ACCEPT_ALL) {
+        for (unsigned i=0; i<ACCEPT_ALL; ++i) {
+            unsigned failures = s.stages[i].failures;
+            printf("Stage %u: %u case%s, %u failure%s\n",i,s.count,s.count==1?"":"s",
+                   failures,failures==1?"":"s");
+        }
+        printf("Ran %u case%s on %u stages (%u results), %u failure%s\n",
+               s.count,s.count==1?"":"s",(unsigned)ACCEPT_ALL,s.count*ACCEPT_ALL,
+               s.failures,s.failures==1?"":"s");
+    } else printf("%s %u cases, %u failures\n",lint?"Linted":"Ran",s.count,s.failures);
     if (fflush(stdout)) return 2;
     return result || s.failures ? 1 : 0;
 }

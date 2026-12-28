@@ -50,5 +50,6 @@ FILE *package_input(const char *, struct stat *);
 int dist_tool(Context *, bool);
 int package_tool(Context *, PackageMode);
 int manifest_tool(Context *, bool check);
+enum { ACCEPT_ALL = 4 };
 int acceptance(Context *, int stage, bool lint);
 #endif

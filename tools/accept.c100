@@ -5,11 +5,15 @@ module accept;
 i32 io_get(i32 bank, i32 offset) { return -1; }
 i32 io_case(i32 start, i32 end, i32 expect) { return -1; }
 i32 io_count() { return 0; }
-i32 io_mode() { return 1; }
+i32 io_mode() { return -1; }
+i32 io_select(i32 stage) { return -1; }
 i32 io_info(i32 id, i32 field) { return -1; }
 i32 io_exec(i32 id, i32 mode) { return -1; }
 i32 io_exists() { return 0; }
 i32 io_report(i32 id, i32 reason) { return 0; }
+
+// io_mode returns -1 for lint, one stage index, or the stage count for all.
+const i32 ALL_STAGES = 4;
 
 const i32 MANIFEST = 0;
 const i32 OUTPUT = 1;
@@ -437,12 +441,8 @@ i32 exercise(i32 id, i32 want, i32 size) {
     return 0;
 }
 
-i32 main() {
-    // io_case verifies unique, nonblank UTF-8 files in the case directory.
-    // No child process can run until the complete array and count agree.
-    i32 count = manifest();
-    if (count <= 0 || io_count() != count) { return 2; }
-    if (io_mode() == 1) { return 0; }
+i32 runStage(i32 stage, i32 count) {
+    if (io_select(stage) != 0) { return 2; }
     i32 id = 0;
     i32 status = 0;
     while (id < count) {
@@ -450,11 +450,30 @@ i32 main() {
         i32 size = io_info(id, 1);
         if (want < 0 || size <= 0) { return 2; }
         i32 reason = exercise(id, want, size);
-        if (reason != 0) {
-            if (io_report(id, reason) != 0 || reason == TOOL_FAILURE) { return 2; }
-            status = 1;
-        }
+        if (io_report(id, reason) != 0 || reason == TOOL_FAILURE) { return 2; }
+        if (reason != 0) { status = 1; }
         id = id + 1;
+    }
+    return status;
+}
+
+i32 main() {
+    // Validate the entire manifest once before exercising any compiler.
+    i32 count = manifest();
+    if (count <= 0 || io_count() != count) { return 2; }
+    auto mode = io_mode();
+    if (mode == -1) { return 0; }
+    if (mode != ALL_STAGES) { return runStage(mode, count); }
+
+    // Finish the matrix after a conformance mismatch. A failed tool
+    // invalidates the run and must never count as a failed source case.
+    i32 stage = 0;
+    i32 status = 0;
+    while (stage < ALL_STAGES) {
+        auto outcome = runStage(stage, count);
+        if (outcome == 2) { return 2; }
+        if (outcome == 1) { status = 1; }
+        stage = stage + 1;
     }
     return status;
 }
