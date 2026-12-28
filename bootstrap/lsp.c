@@ -548,7 +548,10 @@ static bool analyze(FILE *out, Server *s, Request *r, Context *ctx, Document *do
         ctx->baseline=NULL;
         valid=!ctx->failed;
         if (valid) {
-            Point *map=positions(ctx,text,size);
+            /* A clean diagnostics response contains no ranges. Avoid
+             * retaining a UTF-16 position table in every such snapshot. */
+            Point *map=(!update && r->method!=DIAGNOSTIC) || ctx->diagnostics ?
+                positions(ctx,text,size) : NULL;
             if (update || r->method==DIAGNOSTIC) publish(reply,r,ctx,map,path,program);
             else ok=symbols(reply,s,r,ctx,doc,map);
         }

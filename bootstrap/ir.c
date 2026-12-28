@@ -23,6 +23,8 @@ typedef struct {
     SlotUse *uses;
     Context *ctx;
     Program *program;
+    Ins *scratch;
+    unsigned capacity;
     Function *fn;
     Region *region;
     Loop *loop;
@@ -124,7 +126,8 @@ static unsigned emit(Builder *b, Node *n, Op op, unsigned dst, unsigned a, unsig
         f->capacity = f->capacity ? 2*f->capacity : 16;
         Ins *code = arena_alloc(b->ctx, sizeof(Ins) * f->capacity);
         if (f->count) memcpy(code, f->code, sizeof(Ins) * f->count);
-        f->code = code;
+        f->code = b->scratch = code;
+        b->capacity = f->capacity;
     }
     f->code[f->count] = (Ins){op, dst, a, v, imm, n->span};
     return f->count++;
@@ -754,7 +757,17 @@ Program *lower(Context *ctx, Program *previous, const Module *prior, EditKind ed
         bool checked = edit==EDIT_BODY || (d->kind==N_FUNC && d->body &&
             (d->body->state & BODY_REUSED) && (edit!=EDIT_CONSTANTS || !d->clauses));
         if (old && checked && reuse(ctx, f, old)) p->reused++;
-        else function(&b, f);
+        else {
+            /* Functions are lowered one at a time. Reuse a single growable
+             * instruction buffer and keep only completed instructions in
+             * each body. Slot relocation stores indices, not buffer pointers. */
+            f->code=b.scratch;
+            f->capacity=b.capacity;
+            function(&b, f);
+            f->code=arena_alloc(ctx,f->count*sizeof(Ins));
+            memcpy(f->code,b.scratch,f->count*sizeof(Ins));
+            f->capacity=f->count;
+        }
         if (old) old = old->next;
     }
     if (b.relocating && pin_slots(ctx,p,previous,prior))

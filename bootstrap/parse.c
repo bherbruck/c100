@@ -47,7 +47,7 @@ static TokenKind classify(const char *s) {
     return ID;
 }
 
-static Token *lex(Context *ctx, Source *src, Module *prior, bool *retry) {
+static Token *lex(Context *ctx, Context *tokens, Source *src, Module *prior, bool *retry) {
     if (!src) return NULL;
     const char *s = src->data;
     size_t i = 0, count = 0;
@@ -85,7 +85,7 @@ static Token *lex(Context *ctx, Source *src, Module *prior, bool *retry) {
              * the limit falls inside this range, lex it normally below. */
             if (i == span.start && source_decl->tokens <= TOKEN_LIMIT-count) {
                 count += source_decl->tokens;
-                Token *t = arena_alloc(ctx, sizeof *t);
+                Token *t = arena_alloc(tokens, sizeof *t);
                 *tail = t;
                 tail = &t->next;
                 t->kind = CACHED;
@@ -159,7 +159,7 @@ static Token *lex(Context *ctx, Source *src, Module *prior, bool *retry) {
             diagnose(ctx, (Span){src, start, i}, "E0100", "Token limit exceeded");
             return NULL;
         }
-        Token *t = arena_alloc(ctx, sizeof *t);
+        Token *t = arena_alloc(tokens, sizeof *t);
         *tail = t;
         tail = &t->next;
         t->span = (Span){src, start, i};
@@ -174,7 +174,7 @@ static Token *lex(Context *ctx, Source *src, Module *prior, bool *retry) {
 }
 
 unsigned char *brace_tokens(Context *ctx, Source *src) {
-    Token *head = lex(ctx, src, NULL, NULL);
+    Token *head = lex(ctx, ctx, src, NULL, NULL);
     if (!head) return NULL;
     unsigned char *map = arena_alloc(ctx,src->length);
     for (Token *t=head; t->kind!=END; t=t->next)
@@ -184,7 +184,7 @@ unsigned char *brace_tokens(Context *ctx, Source *src) {
 }
 
 void dump_tokens(Context *ctx, Source *src, FILE *out) {
-    for (Token *t = lex(ctx, src, NULL, NULL); t && t->kind != END; t = t->next)
+    for (Token *t = lex(ctx, ctx, src, NULL, NULL); t && t->kind != END; t = t->next)
         fprintf(out, "%zu %zu\n", t->span.start, t->span.end);
 }
 
@@ -978,15 +978,24 @@ static Module *parse_tokens(Context *ctx, Source *source, Token *head) {
     return initial == ctx->errors && !ctx->failed ? m : NULL;
 }
 
+/* A snapshot owns token spellings used by the AST. The token links and
+ * cached range cursors are needed only until parse_tokens returns, even
+ * for a recovered parse. Discard them before a possible full retry. */
+static Module *parse_once(Context *ctx, Source *source, Module *prior, bool *retry) {
+    Context tokens={0};
+    Token *head=lex(ctx,&tokens,source,prior,retry);
+    Module *m=head ? parse_tokens(ctx,source,head) : NULL;
+    context_free(&tokens);
+    return m;
+}
+
 Module *parse_module(Context *ctx, Source *source) {
     if (!source) return NULL;
     Module *prior = ctx->diagnostics || ctx->errors || ctx->failed ? NULL : ctx->baseline;
     while (prior && strcmp(prior->source->path,source->path)) prior = prior->next;
     bool retry = false;
-    Token *head = lex(ctx, source, prior, &retry);
-    if (!head) return NULL;
     unsigned reused = ctx->parsed_reused;
-    Module *m = parse_tokens(ctx,source,head);
+    Module *m = parse_once(ctx,source,prior,&retry);
     if (!retry || ctx->failed) return m;
 
     /* The edit can join an unchanged suffix to the preceding declaration
@@ -997,6 +1006,5 @@ Module *parse_module(Context *ctx, Source *source) {
     ctx->diagnostics = NULL;
     ctx->parsed_reused = reused;
     source->syntax = NULL;
-    head = lex(ctx, source, NULL, NULL);
-    return head ? parse_tokens(ctx,source,head) : NULL;
+    return parse_once(ctx,source,NULL,NULL);
 }
