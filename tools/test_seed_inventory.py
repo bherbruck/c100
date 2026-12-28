@@ -7,6 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 import test_inventory as checks
+from test_intervals import ENDPOINTS, GUARD, SAFE
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -103,6 +104,42 @@ def exercise(folder, cli, zero):
     assert report(cli, ROOT/"examples/quarter.c100", "--strict")["proved"] == 37
 
     path = folder/"source.c100"
+    for source, total in (
+        (SAFE, 44),
+        (ENDPOINTS, 9),
+        ("module p; i32 f(i32 x) #requires(x>=0){#prove(x>=0);return x;}"
+         "u32 dec(u32 n){if(n==0){return 0;}#prove(n>0);return n-1;}", 3),
+    ):
+        path.write_text(source)
+        direct, other = compare(path, "--strict")
+        assert direct["proved"] == other["proved"] == total
+        exhausted, _ = compare(path, "--timeout", "0", status=1)
+        assert exhausted["timeout"] and not exhausted["proved"]
+
+    def traps(source, code):
+        path.write_text(source)
+        oracle = subprocess.run([zero,"run",path], capture_output=True, timeout=30)
+        assert oracle.returncode == 101 and oracle.stderr.startswith(code)
+        for args in (("interpret",path), ("run",path,"--opt","0"), ("run",path,"--opt","2")):
+            result = subprocess.run([cli,*args], capture_output=True, timeout=30)
+            assert (result.returncode,result.stderr) == (101,oracle.stderr), result
+
+    traps(GUARD, b"T0003")
+    guarded, _ = compare(path)
+    assert guarded["proved"] == 2
+    assert any(g["kind"] == "check" and g["enforcement"] == "guarded" for g in guarded["obligations"])
+    # An unrelated disequality, different width, mutation or alias can
+    # leave the true upper endpoint reachable on the success path.
+    for premise, write, value in [
+            ("x!=126", "", 127), ("x!=-128", "", 127), ("cast<i16>(x)!=32767", "", 127),
+            ("x!=127", "x=127;", 0), ("x!=127", "auto p=&mut x;*p=127;", 0)]:
+        source = ("module endpoints; i8 inc(i8 x){if(" + premise + "){" + write +
+                  "return x+1;}return x;} i32 main(){auto y=inc(" + str(value) + ");return 0;}")
+        traps(source, b"T0001")
+        blocked, _ = compare(path, "--strict", status=1)
+        assert any(g["kind"] == "overflow" and g["enforcement"] == "blocked"
+                   for g in blocked["obligations"]), source
+
     # A continue reaches the same clauses as a normal iteration end.
     # A break or return does not. Sites are selected in both cases.
     def ordered(data):
@@ -295,7 +332,7 @@ def exercise(folder, cli, zero):
         i32 allocate(){auto p=alloc(3);auto x=*p;free(p);return x;}
         i32 square(i32 x){return x*x;}
         void fail(){#check(false);}
-        void pruned(){if(false){#check(false);} #check(true || 1/0==2);}
+        void pruned(){if(false){#prove(false);} #check(true || 1/0==2);}
     """)
     ordinary, other = compare(path)
     assert ordinary["inventory"]["symbolic"] == other["inventory"]["symbolic"]
@@ -303,7 +340,7 @@ def exercise(folder, cli, zero):
     assert strict["inventory"]["enforcement"]["blocked"] == 4
     assert ordinary["inventory"]["symbolic"] == strict["inventory"]["symbolic"]
     assert {s["kind"] for s in strict["inventory"]["sites"] if not s["generated"]} == {
-        "check", "nonzero divisor", "division overflow"}
+        "prove", "nonzero divisor", "division overflow"}
 
     # A guard or dead continuation in one match arm cannot justify
     # pruning another arm or proving a bound there or after the join.

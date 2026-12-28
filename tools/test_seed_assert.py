@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from test_intervals import ENDPOINTS, GUARD
+
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "build"
 COUNT = ROOT / "examples/count.c100"
@@ -324,8 +326,40 @@ with tempfile.TemporaryDirectory(dir=BUILD, prefix="seed assert ") as tmp:
         check(path, "E0700", STAGES[:1])
         check(path, "E0701", STAGES[1:])
 
+    path.write_text(ENDPOINTS)
+    check(path)
+    path.write_text(GUARD)
+    compare(path, exe, 101, b"T0003")
+    for body in (
+        "if(x>0){#prove(x>0);#prove(0<=x);#prove(x!=0);}",
+        "if(x!=-128){#prove(-128<x);}",
+        "if(false){#prove(false);} if(true){}else{#prove(false);}",
+    ):
+        path.write_text("module signs;void f(i8 x){" + body + "}")
+        check(path)
+
+    for code, body in (
+        ("E0700", "if(x==0){return;}#prove(x>0);"),
+        ("E0700", "if(x!=126){#prove(x<126);}"),
+        ("E0700", "if(x!=-127){#prove(x>-127);}"),
+        ("E0700", "if(x>0){}#prove(x>0);"),
+        ("E0700", "if(x>0){#prove(y>0);}"),
+        ("E0701", "if(false){#prove(false);}#prove(false);"),
+        ("E0701", "if(true){}else{#prove(false);}#prove(false);"),
+        ("E0701", "if(x>0){if(false){#prove(false);}#prove(false);}"),
+        ("E0400", "if(false){#prove(1);}"),
+    ):
+        path.write_text("module signs;void f(i8 x,i8 y){" + body + "}")
+        check(path, code)
+
+    # A signed assignment invalidates the premise. Refuse the program
+    # even though the seed may reject the write before the assertion.
+    path.write_text("module signs;void f(i8 x){if(x>0){x=0;#prove(x>0);}}")
+    for cc in STAGES:
+        run(cc, "check", path, status=1)
+
     # Unsupported proofs must fail closed even for unused functions.
-    path.write_text("module limit;void f(i32 x){if(x>0){#prove(x>0);}}i32 main(){return 0;}")
+    path.write_text("module limit;void f(i32 x){if(x>1){#prove(x>0);}}i32 main(){return 0;}")
     check(path, stages=STAGES[:1])
     check(path, "E0700", STAGES[1:])
     exe.write_bytes(b"previous")

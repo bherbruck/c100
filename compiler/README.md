@@ -786,6 +786,15 @@ and the end cursor `offset + 2`. The cursor can equal the length.
 See the [endian codecs](../std/io.c100) and the
 [negative tests](../tools/test_seed_io.py).
 
+Loop-free proofs also accept widening between signed integer types. For
+signed addition, subtraction and multiplication up to `i32`, the checker
+can bound each result using both endpoints of its operands. It computes
+all four products in `i64`, checks the result against the source operation's
+type and rejects an unsafe intermediate even if later arithmetic would
+bring the final result into range. For example, if `x` is an `i8`,
+`127 - 255 * cast<i16>(x)` reaches 32767 at -128. Raising 127 to 128
+would overflow. This interval rule does not multiply `i64` endpoints.
+
 Loop-free functions can reassign unsigned locals. Each assignment checks
 its right-hand side before invalidating comparisons across that write.
 Even a conditional write can invalidate an earlier guard. The verifier can exclude a write when the current path

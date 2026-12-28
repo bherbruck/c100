@@ -44,6 +44,23 @@ proof of a Boolean combination follows short-circuit evaluation. Both
 operands are type-checked and assumptions about the right operand's
 execution path expire at the end of the expression.
 
+## Integer endpoints
+
+A comparison between an unchanged signed parameter and a literal can
+justify another comparison of that pair in either order. For example,
+`x != -128` implies `x > -128` for an `i8`. The same claim with -127
+fails because -128 is still possible. The checker handles signed minima
+as magnitudes, including the minimum of `i64`. Signed parameters never
+inherit the unsigned lower bound of zero. Similarly, excluding a type's
+maximum gives a strict upper bound. These rules do not establish general
+relations between different literals or different parameters.
+
+In a function using only local theorems for mandatory proof, a literal
+`if (false)` leaves its first arm unreachable. A literal `if (true)`
+leaves the else arm unreachable. The checker still binds and type checks
+a theorem inside that arm. The inventory selects its site and generates
+no obligation for that unreachable occurrence.
+
 ## Boolean guards and copies
 
 A true branch learns its condition. A false branch learns the negation.

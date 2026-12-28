@@ -39,9 +39,39 @@ i32 main() {
     return 0;
 }
 """
+
+ENDPOINTS = """module endpoints;
+        u64 inc(u64 x) { if (18446744073709551615==x) {return x;}
+            #prove(x<18446744073709551615); return x+1; }
+        i64 pred(i64 x) { if (x!=-9223372036854775808) {
+            #prove(x>-9223372036854775808); return x-1; } return x; }
+        i8 step(i8 x) { if (127!=x) { #prove(x<127); return x+1; } return x; }
+        #terminates u32 sub(u32 x) { if (x==0) {return 0;} #prove(x>0); return x-1; }
+    """
+GUARD = """module guard;
+        u32 sub(u32 x) { #check(0!=x); #prove(x>0); return x-1; }
+        i32 main() { auto ignored=sub(0); return 0; }
+    """
+MIXED = """
+module corners;
+#terminates i16 product(i8 x, i8 y) { return cast<i16>(x) * cast<i16>(y); }
+#terminates i32 lift(i16 n) { return cast<i32>(n) * 65536; }
+#terminates i64 widen(i32 n) { return cast<i64>(n); }
+i32 main() {
+    if (product(-128,-128)!=16384 || product(-128,127)!=-16256) { return 1; }
+    if (lift(-32768)!=-2147483648 || lift(32767)!=2147418112) { return 2; }
+    if (widen(-2147483648)!=-2147483648) { return 3; }
+    return 0;
+}
+"""
+
 # Each blocked statement must actually fail for the supplied input.
 # Unsupported endpoints must stay unknown even under negation.
 WITNESSES = [
+    ("i8", "-128", "i16 n=128 - 255 * cast<i16>(x) - 1;", "T0001"),
+    ("i16", "-32768", "i32 n=cast<i32>(x) * 65537;", "T0001"),
+    ("i16", "-32768", "i32 n=cast<i32>(x) * -65536;", "T0001"),
+    ("i32", "-2147483648", "i32 n=x*x;", "T0001"),
     ("i8", "-128", "i16 n=cast<i16>(x) * -256;", "T0001"),
     ("i8", "-128", "i16 n=128 - 255 * cast<i16>(x);", "T0001"),
     ("u8", "255", "u16 n=258 * cast<u16>(x);", "T0001"),
@@ -67,6 +97,8 @@ def main():
         report = json.loads(invoke("prove", path, "--strict", "--json").stdout)
         assert report["termination"]["proved"] == 5 and not report["unknown"]
         invoke("run", path)
+        path.write_text(MIXED)
+        invoke("run", path)
         for kind, value, statement, trap in WITNESSES:
             path.write_text(f"module counterexample; void witness({kind} x){{{statement}}}"
                             f" i32 main(){{witness({value});return 0;}}")
@@ -75,6 +107,9 @@ def main():
                        for o in report["obligations"]), (statement, report)
             actual = invoke("run", path, status=101)
             assert actual.stderr.startswith(trap), (statement, actual)
+            path.write_text(path.read_text().replace("void witness", "#terminates void witness"))
+            refusal = invoke("check", path, status=1)
+            assert "E0700" in refusal.stderr or "E0701" in refusal.stderr, (statement, refusal)
     print("Constant-scale interval proofs, signed endpoints and overflow witnesses passed")
 
 
