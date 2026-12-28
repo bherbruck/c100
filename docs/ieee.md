@@ -1,7 +1,7 @@
 # Experimental binary arithmetic reference
 
-The [Addendum 003](../spec/C100-Addendum-003.md) numerical profile is under
-review. [The reference evaluator](../tools/ieee.c100) takes IEEE bit
+The [Addendum 003](../spec/C100-Addendum-003.md) numerical profile was
+[accepted](https://github.com/bherbruck/c100/issues/5#issuecomment-8148362300). [The reference evaluator](../tools/ieee.c100) takes IEEE bit
 patterns as unsigned C100 integers. It does not add floating types to the
 language, certify numerical results or enable native floating-point code
 generation.
@@ -68,6 +68,6 @@ The [independent oracle](../tools/test_numerical_profile.py) uses integer
 encodings and rational arithmetic. The [comparison](../tools/test_ieee.py)
 runs selected examples in the VM and hosted native builds, plus a larger
 corpus through the freestanding ABI at both optimization levels. This
-checks C100 integer implementations against the proposed semantics.
+checks C100 integer implementations against the accepted semantics.
 Conformance of a future floating-point backend remains open.
 See [the experimental rounding checks](rounding.md) for a product enclosure and exact replay of two counterexamples.

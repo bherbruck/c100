@@ -1,6 +1,6 @@
 # Experimental rounding bounds and counterexample replay
 
-[Addendum 003](../spec/C100-Addendum-003.md) proposes a numerical proof
+[Addendum 003](../spec/C100-Addendum-003.md) defines a numerical proof
 profile. This [C100 exercise](../tools/rounding.c100) checks three fixed
 mathematical questions about binary32 and binary64 using unsigned integer
 encodings. It runs independently of the proof artifact checker. It adds no
