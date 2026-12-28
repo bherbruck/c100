@@ -45,6 +45,13 @@ struct Fact {
     Fact *next;
 };
 
+TermView inspect_term(const Term *t) {
+    return (TermView){t->op,t->a,t->b,t->type,t->z.n,t->z.sign<0};
+}
+FactView inspect_fact(const Fact *f) {
+    return (FactView){f->test,f->positive,f->next};
+}
+
 Term *fresh(Context *c, Type *t) {
     Term *x = arena_alloc(c, sizeof *x);
     x->op = S_VAR;

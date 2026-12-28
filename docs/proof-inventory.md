@@ -30,9 +30,44 @@ Potential sites include checked arithmetic and casts, array and view bounds, all
 
 The verifier also emits conditional goals for a failed entry-feasibility check or an unresolved acyclicity check, plus a summary goal for each termination promise. Entries marked `infeasible` have a detected contradiction. `not-established` means there is no positive feasibility evidence in this report. Entry assumptions list the declared preconditions. Multiple preconditions at the same call site produce separate rows with distinct `clause` spans.
 
-Source locations use a module and half-open byte offsets. `path` contains up to 64 recent source premises in reverse order. The parallel `pathOrigins` array locates each premise's module. `pathTruncated` signals earlier source premises beyond this window. The verifier also uses internal facts with no source premise. The report does not serialize the full formulas or derivations.
+Source locations use a module and half-open byte offsets. `path` contains up to 64 recent source premises in reverse order. The parallel `pathOrigins` array locates each premise's module. `pathTruncated` signals earlier source premises beyond this window. The symbolic fact chain can be longer and include internal facts with no corresponding source premise.
 
 Function exit counts refer to paths where the verifier reached an explicit return, a possible error propagated by `?`, or fallthrough. Postcondition checks identify the corresponding `exit` and source. Safety checks such as `nonzero divisor` are separate obligations. A proved postcondition alone cannot exclude traps or prove termination. A symbolic refutation can depend on infeasible premises and supplies no concrete execution witness.
+
+## Reconstructing a symbolic check
+
+`inventory.formulas` has its own `version: 1`. Earlier reports may lack this object. Check the version and find the `roots` row whose `obligationId` matches the obligation. Check `complete` on that row before following any references. The two arrays `terms` and `facts` each use one-based IDs in array order, scoped to this report. All references stay in the same `functionId`. Children precede parents, so a reader can process the arrays in order and preserve sharing. Expanding a shared expression into a tree can take exponential space.
+
+For a `predicate` root, `predicate` points to the term to establish under the assumptions at `facts`. A null head means no assumptions. Starting at the head, follow `previous` to null. Each fact assumes its `test` term when `positive` is true and the negation otherwise. Preserve repeated assumptions and their order, newest first. The verifier also uses intrinsic ranges on typed variables. A complete root records the generated query even when a timeout kept the engine from deciding it. Read the actual outcome from the obligation.
+
+For example, the addition in `midpoint` checks that `a + (b - a) / 2` lies between zero and `4294967295` inclusive. Its fact chain includes the input ordering, the successful subtraction and nonzero-divisor guards, and two inequalities bounding the quotient. The postcondition shares this chain and adds the successful addition guard. In `main` the verifier folds the same addition check to the constant `1` after substituting `40` and `44`. The common `siteId` alone cannot tell these queries apart.
+
+### Term encoding
+
+* `var` names an immutable atom. Its identity is its ID. Different IDs can take the same value, but a reader must never merge them based on spelling or source. `type` gives a shallow type summary including width and signedness where present. A slice atom models only the unsigned `usize` length in elements. Its `exclusive` field describes the declared slice type. An enum or struct atom can include its nominal `declaration` span.
+* `role` and `source` locate an atom's introduction. `input` uses a zero-based `input` index into the function's declared inputs. `binding` and `freshened` cover fresh local versions. `element` is an abstract read, including separate atoms for separate reads of the same element. `tag`, `payload` and `error` reference a `container` term. The internal success tag has null type and is tested as a predicate. Other origins include `variant`, `task`, `await-result`, `clock`, `intrinsic`, `call-result` and `expression`. `opaque` marks missing origin metadata.
+* `number` stores an exact signed decimal string in `value`, including `0` and `1` for folded Booleans. `unrepresentable` records that the symbolic engine lost an exact value outside its signed-magnitude range. No numeric value can be recovered from this marker.
+* `add`, `sub`, `mul`, `div`, `rem`, `lt`, `le`, `eq`, `and` and `or` take two ordered term IDs in `args`. `not` takes one. The verifier works in mathematical integers, with division toward zero and remainder signed like the dividend. Separate guards cover invalid divisor and overflow cases. Casts retain the mathematical value and generate range checks. Comparisons can swap operands or use negation. The terms retain the generated form after substitution and constant folding. Use the source site to recover the original syntax and operation type.
+
+### Fact origins and special roots
+
+A `source` fact points to a branch, contract, assertion or other source premise. `guard` and `division-bound` have null `source` and a `basis` span for the operation that generated the assumption. The first records normal continuation through a runtime guard. The second records an internally derived quotient or remainder bound. `callee-requires` and `callee-ensures` locate the call or completion in `source` and the clause in `basis`, even across modules. A later conclusion relying on a guard supplies no justification for removing that guard.
+
+| Root kind | Meaning |
+| --- | --- |
+| `entry-refuted` | A precondition was directly refuted. The query excludes the precondition itself, even though the source `path` includes it. |
+| `entry-infeasible` | Checking the combined assumptions, including the last precondition, detected inconsistency. There is no separate predicate. |
+| `termination-summary` | The verifier checked for no timeout and no failed or unknown goals in `obligationRange`, a half-open range of obligation IDs in this function. This summary has no symbolic predicate or facts. |
+| `unsupported` | The verifier generated a check with no decision predicate. The root preserves its fact context. |
+| `omitted` | An inspection limit prevented capture. Both references are null and `complete` is false. |
+
+### Inspection limits
+
+`formulas.truncated` is true whenever `omitted` counts one or more incomplete roots. A `snapshot-limit` omits a function whose retained symbolic arena would exceed the cumulative `snapshotByteLimit` of 32 MiB. Later smaller functions may fit. A `node-limit` at 65,536 combined terms and facts or a `label-limit` at 4 MiB of repeated identifier bytes prevents finishing that root and later roots. `nodeLimit` and `labelByteLimit` publish these caps. Ignore any unreachable nodes left by an incomplete traversal.
+
+The verifier captures immutable references during JSON reporting. It traverses and serializes the graph after symbolic decisions finish. Inspection limits affect only the graph. They cannot drop obligations, bypass mandatory errors or change runtime checks. As with any timed run, a positive time budget can yield different results under different execution costs.
+
+`complete` means the root faithfully records the generated inputs or the indicated absence of a predicate. It conveys no solver derivation, proof of feasibility, executable witness or certificate. It covers neither temporary solver subqueries nor every possible execution path.
 
 ## Reading coverage
 

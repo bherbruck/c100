@@ -2,6 +2,7 @@
 #include "semantic_cache.h"
 #include "linear.h"
 #include "../runtime/runtime.h"
+#include <inttypes.h>
 #include <stdarg.h>
 #include <string.h>
 #include <time.h>
@@ -53,7 +54,7 @@ typedef struct Pending {
 
 /* Optional, report-local identities. A source site may yield zero goals
  * (a pruned branch), or many (returns, backedges, inlined expressions).
- * Only typed syntax survives a function's temporary symbolic arena. */
+ * Only JSON reporting retains temporary symbolic arenas. */
 typedef enum { INTEGER, MEMORY, CONTRACT, RESOURCE, FLOATING, LIBRARY, DOMAIN_COUNT } Domain;
 static const char *const domains[] = {
     "integer-boolean", "memory", "functions-loops", "tasks-resources",
@@ -68,16 +69,43 @@ typedef struct Site {
     unsigned id, owner, generated;
     struct Site *next, *collision;
 } Site;
+/* Capture references during verification and inspect them only after
+ * the last decision. A retained function arena owns its roots, atoms
+ * and facts. Sources and types belong to the enclosing checked program. */
+enum { SNAPSHOT_BYTES=32*1024*1024, FORMULA_NODES=65536, LABEL_BYTES=4*1024*1024 };
+typedef enum {
+    FORM_PREDICATE, FORM_UNSUPPORTED, FORM_REFUTED, FORM_INFEASIBLE, FORM_SUMMARY
+} FormKind;
+static const char *const form_names[]={
+    "predicate", "unsupported", "entry-refuted", "entry-infeasible", "termination-summary"
+};
+typedef struct Origin {
+    const void *object;
+    const char *role;
+    Node *source, *basis;
+    Term *container;
+    struct Origin *next;
+} Origin;
+typedef struct Root {
+    FormKind kind;
+    Term *predicate;
+    Fact *facts;
+    struct Root *next;
+} Root;
 typedef struct Definition {
     Node *fn;
     unsigned id, count, returns, propagated;
     bool infeasible, fallthrough;
+    Context snapshot;
+    Root *first, *last;
+    Origin *annotations;
     struct Definition *next;
 } Definition;
 typedef struct {
     Site *buckets[2048], *first, *last;
     Definition *functions, *current;
     unsigned sites, blocked, guarded;
+    size_t retained;
     Coverage overall, domain[DOMAIN_COUNT];
 } Inventory;
 
@@ -108,6 +136,21 @@ typedef struct {
     clock_t start;
     long limit;
 } Proof;
+
+static void annotate(Proof *p, const void *object, const char *role, Node *at,
+                     Node *basis, Term *container) {
+    if (!p->inventory) return;
+    Definition *d=p->inventory->current;
+    Origin *o=arena_alloc(&p->store,sizeof *o);
+    *o=(Origin){object,role,at,basis,container,d->annotations};
+    d->annotations=o;
+}
+
+static Term *atom(Proof *p, Type *type, const char *role, Node *at, Term *container) {
+    Term *v=fresh(&p->store,type);
+    annotate(p,v,role,at,NULL,container);
+    return v;
+}
 
 static bool expired(Proof *p) {
     if (p->timeout || p->limit < 0) return p->timeout;
@@ -308,6 +351,238 @@ static void describe(Proof *p, Type *type) {
     append(p,"}");
 }
 
+/* Reporting is a post-pass. Never use the inspection budget to bound
+ * decide(), prune a path, or change enforcement. IDs follow first use
+ * in obligation order, children before parents. Addresses never escape
+ * the snapshot and do not determine iteration order. */
+enum { GRAPH_BUCKETS=8192 };
+typedef struct Ref {
+    const void *key;
+    const Origin *origin;
+    unsigned id, function, a, b;
+    bool fact;
+    struct Ref *collision, *parent, *next;
+} Ref;
+typedef struct {
+    Context *scratch;
+    Origin *origins[GRAPH_BUCKETS];
+    Ref *seen[GRAPH_BUCKETS], *terms, *facts;
+    Ref **term_tail, **fact_tail;
+    unsigned function, nodes, term_count, fact_count;
+    size_t labels;
+    const char *limit;
+} Graph;
+
+static size_t slot(const void *key) {
+    return ((uintptr_t)key>>4)%GRAPH_BUCKETS;
+}
+
+/* Source identifiers can be much larger than the rest of a vertex.
+ * Bound their repeated serialization independently of node count. */
+static void label(Graph *g, const char *name) {
+    if (!name || g->limit) return;
+    size_t n=strlen(name);
+    if (n>LABEL_BYTES-g->labels) g->limit="label-limit";
+    else g->labels+=n;
+}
+
+static void location_label(Graph *g, const Node *n) {
+    if (n && n->module) label(g,n->module->name);
+}
+
+static Ref *reference(Graph *g, const void *key, bool fact) {
+    if (!key || g->limit) return NULL;
+    size_t h=slot(key);
+    for (Ref *r=g->seen[h]; r; r=r->collision)
+        if (r->key==key) return r;
+    if (g->nodes==FORMULA_NODES) { g->limit="node-limit"; return NULL; }
+    ++g->nodes;
+    Ref *r=arena_alloc(g->scratch,sizeof *r);
+    r->key=key;
+    r->fact=fact;
+    r->function=g->function;
+    for (Origin *o=g->origins[h]; o; o=o->next)
+        if (o->object==key) { r->origin=o; break; }
+    if (r->origin) {
+        location_label(g,r->origin->source);
+        location_label(g,r->origin->basis);
+    }
+    if (!fact) {
+        const Type *t=inspect_term(key).type;
+        if (t) {
+            label(g,t->name);
+            if (t->elem) label(g,t->elem->name);
+            if (t->error) label(g,t->error->name);
+            if (t->kind==TY_STRUCT || t->kind==TY_ENUM) location_label(g,t->decl);
+        }
+    }
+    if (g->limit) return NULL;
+    r->collision=g->seen[h];
+    g->seen[h]=r;
+    return r;
+}
+
+/* The terms and fact lists are persistent DAGs. A single local updated
+ * in a long sequence can have much greater depth than the syntax tree.
+ * Walk iteratively with back-pointers, visiting each shared node once. */
+static unsigned intern(Graph *g, const void *key, bool fact) {
+    Ref *root=reference(g,key,fact);
+    for (Ref *r=root; r && !r->id; ) {
+        const void *a, *b;
+        if (r->fact) {
+            FactView f=inspect_fact(r->key);
+            a=f.next;
+            b=f.test;
+        } else {
+            TermView t=inspect_term(r->key);
+            a=r->origin && r->origin->container ? r->origin->container : t.left;
+            b=t.right;
+        }
+        Ref *left=reference(g,a,r->fact);
+        if (left && !left->id) { left->parent=r; r=left; continue; }
+        Ref *right=reference(g,b,false);
+        if (right && !right->id) { right->parent=r; r=right; continue; }
+        if (g->limit) return 0;
+        r->a=left ? left->id : 0;
+        r->b=right ? right->id : 0;
+        if (r->fact) {
+            r->id=++g->fact_count;
+            *g->fact_tail=r;
+            g->fact_tail=&r->next;
+        } else {
+            r->id=++g->term_count;
+            *g->term_tail=r;
+            g->term_tail=&r->next;
+        }
+        r=r->parent;
+    }
+    return root ? root->id : 0;
+}
+
+static void formula_source(Proof *p, const Origin *o) {
+    append(p,",\"role\":\"%s\",\"source\":",o ? o->role : "opaque");
+    if (o && o->source && o->source->module) source(p,o->source);
+    else append(p,"null");
+    if (o && o->basis && o->basis->module) {
+        append(p,",\"basis\":");
+        source(p,o->basis);
+    }
+}
+
+static void atom_type(Proof *p, const Type *t) {
+    static const char *const kinds[]={
+        [TY_ERROR]="error",[TY_VOID]="void",[TY_INT]="integer",[TY_BOOL]="boolean",
+        [TY_ENUM]="enum",[TY_STRUCT]="struct",[TY_ARRAY]="array",[TY_PTR]="pointer",
+        [TY_SLICE]="slice",[TY_FN]="function",[TY_ARENA]="arena",[TY_OPTION]="option",
+        [TY_RESULT]="result",[TY_TASK]="task",[TY_JOIN]="join"
+    };
+    if (!t) { append(p,"null"); return; }
+    append(p,"{\"kind\":\"%s\",\"name\":\"%s\"",kinds[t->kind],t->name ? t->name : "unknown");
+    if (t->bits)
+        append(p,",\"bits\":%u,\"signed\":%s",t->bits,t->is_signed ? "true" : "false");
+    if (t->kind==TY_SLICE)
+        append(p,",\"model\":\"usize-length\",\"exclusive\":%s",
+               t->flags&F_MUT ? "true" : "false");
+    if (t->elem && t->elem->name) append(p,",\"element\":\"%s\"",t->elem->name);
+    if (t->error && t->error->name) append(p,",\"error\":\"%s\"",t->error->name);
+    if ((t->kind==TY_STRUCT || t->kind==TY_ENUM) && t->decl && t->decl->module) {
+        append(p,",\"declaration\":");
+        source(p,t->decl);
+    }
+    append(p,"}");
+}
+
+static void formula_term(Proof *p, const Ref *r) {
+    static const char *const ops[]={
+        [S_VAR]="var",[S_NUM]="number",[S_BIG]="unrepresentable",
+        [S_ADD]="add",[S_SUB]="sub",[S_MUL]="mul",[S_DIV]="div",[S_REM]="rem",
+        [S_LT]="lt",[S_LE]="le",[S_EQ]="eq",[S_NOT]="not",[S_AND]="and",[S_OR]="or"
+    };
+    TermView t=inspect_term(r->key);
+    append(p,"%s{\"id\":%u,\"functionId\":%u,\"op\":\"%s\"",r->id==1 ? "" : ",",
+           r->id,r->function,ops[t.op]);
+    if (t.op==S_VAR) {
+        append(p,",\"type\":");
+        atom_type(p,t.type);
+        formula_source(p,r->origin);
+        if (r->origin && !strcmp(r->origin->role,"input"))
+            append(p,",\"input\":%u",r->origin->source->index);
+        if (r->a) append(p,",\"container\":%u",r->a);
+    } else if (t.op==S_NUM) {
+        append(p,",\"value\":\"%s%" PRIu64 "\"",t.negative ? "-" : "",t.magnitude);
+    } else if (t.op!=S_BIG) {
+        append(p,",\"args\":[%u",r->a);
+        if (r->b) append(p,",%u",r->b);
+        append(p,"]");
+    }
+    append(p,"}");
+}
+
+static void nullable_id(Proof *p, unsigned id) {
+    if (id) append(p,"%u",id);
+    else append(p,"null");
+}
+
+static void formulas(Proof *p) {
+    Context scratch={0};
+    Graph *g=arena_alloc(&scratch,sizeof *g);
+    g->scratch=&scratch;
+    g->term_tail=&g->terms;
+    g->fact_tail=&g->facts;
+    append(p,"\"formulas\":{\"version\":1,\"nodeLimit\":%u,\"snapshotByteLimit\":%u,"
+           "\"labelByteLimit\":%u,\"roots\":[",FORMULA_NODES,SNAPSHOT_BYTES,LABEL_BYTES);
+    unsigned id=0,omitted=0;
+    for (Definition *d=p->inventory->functions; d; d=d->next) {
+        g->function=d->id;
+        for (Origin *o=d->annotations; o; ) {
+            Origin *next=o->next;
+            size_t h=slot(o->object);
+            o->next=g->origins[h];
+            g->origins[h]=o;
+            o=next;
+        }
+        Root *q=d->first;
+        for (unsigned i=0;i<d->count;i++) {
+            unsigned facts=0,predicate=0;
+            if (q && !g->limit) {
+                facts=intern(g,q->facts,true);
+                predicate=intern(g,q->predicate,false);
+            }
+            ++id;
+            append(p,"%s{\"obligationId\":%u,",id==1 ? "" : ",",id);
+            if (!q || g->limit) {
+                ++omitted;
+                append(p,"\"complete\":false,\"kind\":\"omitted\",\"reason\":\"%s\","
+                       "\"predicate\":null,\"facts\":null}",q ? g->limit : "snapshot-limit");
+            } else {
+                append(p,"\"complete\":true,\"kind\":\"%s\",\"predicate\":",form_names[q->kind]);
+                nullable_id(p,predicate);
+                append(p,",\"facts\":");
+                nullable_id(p,facts);
+                if (q->kind==FORM_SUMMARY)
+                    append(p,",\"obligationRange\":[%u,%u]",id-i,id);
+                append(p,"}");
+            }
+            if (q) q=q->next;
+        }
+    }
+    append(p,"],\"terms\":[");
+    for (Ref *r=g->terms; r; r=r->next) formula_term(p,r);
+    append(p,"],\"facts\":[");
+    for (Ref *r=g->facts; r; r=r->next) {
+        FactView f=inspect_fact(r->key);
+        append(p,"%s{\"id\":%u,\"functionId\":%u,\"test\":%u,\"positive\":%s,\"previous\":",
+               r->id==1 ? "" : ",",r->id,r->function,r->b,f.positive ? "true" : "false");
+        nullable_id(p,r->a);
+        formula_source(p,r->origin);
+        append(p,"}");
+    }
+    append(p,"],\"omitted\":%u,\"truncated\":%s}",omitted,omitted ? "true" : "false");
+    context_free(&scratch);
+    for (Definition *d=p->inventory->functions; d; d=d->next)
+        context_free(&d->snapshot);
+}
+
 static void inventory(Proof *p) {
     Inventory *inv=p->inventory;
     append(p,",\"inventory\":{\"version\":1,\"obligationVersion\":1,"
@@ -379,12 +654,14 @@ static void inventory(Proof *p) {
         append(p,",\"generated\":%u,\"coverage\":\"%s\"}",s->generated,
                s->generated ? "generated" : "not-generated");
     }
-    append(p,"],\"siteCounts\":{\"selected\":%u,\"generated\":%u,\"notGenerated\":%u}}",
+    append(p,"],");
+    formulas(p);
+    append(p,",\"siteCounts\":{\"selected\":%u,\"generated\":%u,\"notGenerated\":%u}}",
            inv->sites,inv->sites-skipped,skipped);
 }
 
 static void record(Proof *p, State s, Node *at, const char *kind, Verdict verdict,
-                   bool mandatory, bool supported) {
+                   bool mandatory, FormKind form, Term *predicate) {
     bool blocked = (mandatory || p->strict) && verdict != PROVED;
     const char *mode = blocked ? "blocked" : verdict == PROVED ? "static" : "guarded";
     const char *result = verdict == PROVED ? "proved" : verdict == REFUTED ? "refuted" : "unknown";
@@ -408,7 +685,13 @@ static void record(Proof *p, State s, Node *at, const char *kind, Verdict verdic
                at->span.start, at->span.end, kind, result, mode, at->module->name, ++p->ordinal);
         snippet(p, at);
         append(p,",\"mandatory\":%s",mandatory ? "true" : "false");
-        classify(p,at,kind,verdict,blocked,supported);
+        classify(p,at,kind,verdict,blocked,form!=FORM_UNSUPPORTED);
+        Definition *d=p->inventory->current;
+        Root *root=arena_alloc(&p->store,sizeof *root);
+        *root=(Root){form,predicate,form==FORM_SUMMARY ? NULL : s.facts,NULL};
+        if (d->last) d->last->next=root;
+        else d->first=root;
+        d->last=root;
         if (use) append(p,",\"firstUse\":{\"module\":\"%s\",\"start\":%zu,\"end\":%zu}",
                         use->module->name,use->span.start,use->span.end);
         append(p, ",\"path\":[");
@@ -435,17 +718,23 @@ static Verdict obligation(Proof *p, State *s, Node *at, const char *kind, Term *
         v = decide(s->facts, predicate);
         if (expired(p)) v = UNKNOWN;
     }
-    record(p, *s, at, kind, v, p->required || p->terminating, predicate!=NULL);
+    record(p, *s, at, kind, v, p->required || p->terminating,
+           predicate ? FORM_PREDICATE : FORM_UNSUPPORTED, predicate);
     return v;
 }
 
-static void learn(Proof *p, State *s, Node *origin, Term *test, bool positive) {
+static void learn_from(Proof *p, State *s, Node *origin, Term *test, bool positive,
+                       const char *role, Node *basis) {
     s->facts = assume(&p->store, s->facts, test, positive);
+    annotate(p,s->facts,role,origin,basis,NULL);
     if (origin) {
         Reason *r = arena_alloc(&p->store, sizeof *r);
         *r = (Reason){origin, positive, s->path};
         s->path = r;
     }
+}
+static void learn(Proof *p, State *s, Node *origin, Term *test, bool positive) {
+    learn_from(p,s,origin,test,positive,"source",NULL);
 }
 static void bind(Proof *p, State *s, Node *decl, Term *value) {
     Binding *v = arena_alloc(&p->store, sizeof *v);
@@ -458,7 +747,7 @@ static Term *lookup(Proof *p, State *s, Node *ref) {
         return literal(&p->store, ref->type, d->value);
     for (Binding *b = s->vars; b; b = b->next)
         if (b->decl == d) return b->value;
-    Term *v = fresh(&p->store, ref->type);
+    Term *v = atom(p,ref->type,"binding",ref,NULL);
     bind(p, s, d, v);
     return v;
 }
@@ -518,7 +807,7 @@ static void forget_writes(Proof *p, State *s, Node *nodes) {
         if (n->kind == N_LAMBDA) continue;
         if (n->kind == N_ASSIGN) {
             if (n->left->kind == N_ID)
-                bind(p, s, n->left->binding, fresh(&p->store, n->left->type));
+                bind(p, s, n->left->binding, atom(p,n->left->type,"freshened",n->left,NULL));
             else if (!element_store(n->left)) invalidate(p,s,true);
         }
         if (n->kind == N_CALL && n->type->kind != TY_TASK && may_write(n->left)) invalidate(p,s,true);
@@ -534,23 +823,23 @@ static void forget_writes(Proof *p, State *s, Node *nodes) {
 static Term *expression(Proof *p, State *s, Node *n);
 static void postconditions(Proof *p, State s, Term *result, Node *exit);
 
-static Tagged *tagged(Proof *p, Term *value, Type *type) {
+static Tagged *tagged(Proof *p, Term *value, Type *type, Node *at) {
     Tagged **bucket = &p->tags[((uintptr_t)value >> 4) & 255];
     for (Tagged *t=*bucket; t; t=t->next)
         if (t->value == value) return t;
     Tagged *t = arena_alloc(&p->store, sizeof *t);
     t->value = value;
-    t->success = fresh(&p->store, NULL);
-    t->payload[1] = fresh(&p->store, type->elem);
-    if (type->error) t->payload[0] = fresh(&p->store, type->error);
+    t->success = atom(p,NULL,"tag",at,value);
+    t->payload[1] = atom(p,type->elem,"payload",at,value);
+    if (type->error) t->payload[0] = atom(p,type->error,"error",at,value);
     t->next = *bucket;
     *bucket = t;
     return t;
 }
 
-static Term *variant(Proof *p, Type *type, bool ok, Term *payload) {
-    Term *v = fresh(&p->store, type);
-    Tagged *t = tagged(p,v,type);
+static Term *variant(Proof *p, Type *type, bool ok, Term *payload, Node *at) {
+    Term *v = atom(p,type,"variant",at,NULL);
+    Tagged *t = tagged(p,v,type,at);
     t->success = number(&p->store, ok);
     t->payload[ok] = payload;
     return v;
@@ -558,12 +847,12 @@ static Term *variant(Proof *p, Type *type, bool ok, Term *payload) {
 
 static Term *propagate(Proof *p, State *s, Node *n) {
     Term *operand = expression(p,s,n->left);
-    Tagged *t = tagged(p,operand,n->left->type);
+    Tagged *t = tagged(p,operand,n->left->type,n->left);
     Verdict v = expired(p) ? UNKNOWN : decide(s->facts,t->success);
     if (!s->dead && v != PROVED) {
         State failure = *s;
         learn(p,&failure,n,t->success,false);
-        Term *result = variant(p,p->fn->type->elem,false,t->payload[0]);
+        Term *result = variant(p,p->fn->type->elem,false,t->payload[0],n);
         postconditions(p,failure,result,n);
     }
     if (v == REFUTED) s->dead = true;
@@ -575,7 +864,7 @@ static Term *checked(Proof *p, State *s, Node *n, Term *value) {
     Term *test = fits(&p->store, n->type, value);
     obligation(p, s, n, n->kind == N_CAST ? "cast" : "overflow", test);
     /* Normal continuation is guarded even when this was not proved. */
-    learn(p, s, NULL, test, true);
+    learn_from(p,s,NULL,test,true,"guard",n);
     return value;
 }
 
@@ -611,27 +900,27 @@ static Term *binary(Proof *p, State *s, Node *n) {
         Term *z = number(c, 0);
         Term *nonzero = combine(c, S_NOT, combine(c, S_EQ, b, z), NULL);
         obligation(p, s, n, "nonzero divisor", nonzero);
-        learn(p, s, NULL, nonzero, true);
+        learn_from(p,s,NULL,nonzero,true,"guard",n);
         if (n->type->is_signed) {
             Term *lowest = combine(c, S_EQ, a, minimum(c, n->type));
             Term *minus_one = combine(c, S_EQ, b, literal(c, n->type, UINT64_MAX));
             Term *safe = combine(c, S_NOT, combine(c, S_AND, lowest, minus_one), NULL);
             obligation(p, s, n, "division overflow", safe);
-            learn(p, s, NULL, safe, true);
+            learn_from(p,s,NULL,safe,true,"guard",n);
         }
         Term *q = combine(c, *op == '/' ? S_DIV : S_REM, a, b);
         /* Truncated division by a positive integer cannot increase a
          * nonnegative dividend. Keeping q <= a is crucial when a = hi-lo. */
         if (!expired(p) && decide(s->facts, combine(c, S_LE, z, a)) == PROVED &&
             decide(s->facts, combine(c, S_LT, z, b)) == PROVED) {
-            learn(p, s, NULL, combine(c, S_LE, z, q), true);
-            learn(p, s, NULL, combine(c, S_LE, q, a), true);
-            if (*op == '%') learn(p, s, NULL, combine(c, S_LT, q, b), true);
+            learn_from(p,s,NULL,combine(c, S_LE, z, q),true,"division-bound",n);
+            learn_from(p,s,NULL,combine(c, S_LE, q, a),true,"division-bound",n);
+            if (*op == '%') learn_from(p,s,NULL,combine(c, S_LT, q, b),true,"division-bound",n);
             /* With a nonempty interval, halving its length selects an
                element strictly before the exclusive upper bound. */
             else if (decide(s->facts, combine(c, S_LT, z, a)) == PROVED &&
                      decide(s->facts, combine(c, S_LT, number(c, 1), b)) == PROVED)
-                learn(p, s, NULL, combine(c, S_LT, q, a), true);
+                learn_from(p,s,NULL,combine(c, S_LT, q, a),true,"division-bound",n);
         }
         return q;
     }
@@ -640,7 +929,7 @@ static Term *binary(Proof *p, State *s, Node *n) {
     if (*op == '-' && !n->type->is_signed) {
         Term *safe = combine(c, S_LE, b, a);
         obligation(p, s, n, "overflow", safe);
-        learn(p, s, NULL, safe, true);
+        learn_from(p,s,NULL,safe,true,"guard",n);
         return combine(c, S_SUB, a, b);
     }
     SymbolOp k = *op == '+' ? S_ADD : *op == '-' ? S_SUB : S_MUL;
@@ -673,13 +962,13 @@ static void completed(Proof *p, State *s, Node *signature, Binding *parameters,
     bind(p,&args,NULL,result);
     for (Node *q=signature->clauses; q; q=q->next) if (q->kind == N_ENSURES) {
         Term *test = expression(p,&args,q->left);
-        learn(p,&args,at,test,true);
+        learn_from(p,&args,at,test,true,"callee-ensures",q);
     }
     s->facts = args.facts;
 }
 
 static Term *create_task(Proof *p, Node *at, Node *signature, Binding *parameters) {
-    Term *handle = fresh(&p->store,at->type);
+    Term *handle = atom(p,at->type,"task",at,NULL);
     Pending **bucket = &p->pending[((uintptr_t)handle >> 4) & 255];
     Pending *task = arena_alloc(&p->store,sizeof *task);
     *task = (Pending){handle,signature,parameters,*bucket};
@@ -689,7 +978,7 @@ static Term *create_task(Proof *p, Node *at, Node *signature, Binding *parameter
 
 static Term *await_task(Proof *p, State *s, Node *n) {
     Term *handle = expression(p,s,n->left);
-    Term *value = fresh(&p->store,n->type);
+    Term *value = atom(p,n->type,"await-result",n,NULL);
     if (s->dead) return value;
     invalidate(p,s,false);
     for (Pending *t=p->pending[((uintptr_t)handle >> 4) & 255]; t; t=t->next) {
@@ -720,7 +1009,7 @@ static Term *call(Proof *p, State *s, Node *n) {
             obligation(p, s, n, "view bounds", test);
             return combine(c, S_SUB, args[2], args[1]);
         }
-        return fresh(c, n->type);
+        return atom(p,n->type,"intrinsic",n,NULL);
     }
     expression(p, s, callee);
     Node *target = callee->binding;
@@ -742,7 +1031,7 @@ static Term *call(Proof *p, State *s, Node *n) {
         p->premise=q;
         obligation(p, &args, n, "requires", test);
         p->premise=NULL;
-        learn(p, &args, n, test, true);
+        learn_from(p,&args,n,test,true,"callee-requires",q);
     }
     if (!direct) obligation(p, s, n, "indirect call", NULL);
     if (n->type->kind == TY_TASK) {
@@ -752,7 +1041,7 @@ static Term *call(Proof *p, State *s, Node *n) {
         return create_task(p,n,signature,args.vars);
     }
     if (may_write(callee)) invalidate(p,s,true);
-    Term *result = fresh(c, n->type);
+    Term *result = atom(p,n->type,"call-result",n,NULL);
     /* Specialize a leaf return expression. No unfolding of recursion. */
     Node *stmt = direct && target->body ? target->body->body : NULL;
     if (stmt && stmt->kind == N_RETURN && stmt->left && !target->effects &&
@@ -773,7 +1062,7 @@ static Term *expression(Proof *p, State *s, Node *n) {
     switch (n->kind) {
     case N_VARIANT: {
         Term *v = n->args ? expression(p,s,n->args) : NULL;
-        return variant(p,n->type,n->value != 0,v);
+        return variant(p,n->type,n->value != 0,v,n);
     }
     case N_TRY: return propagate(p,s,n);
     case N_AWAIT: return await_task(p,s,n);
@@ -794,9 +1083,9 @@ static Term *expression(Proof *p, State *s, Node *n) {
         if (n->left) {
             /* A task can resume at any virtual time. The runtime checks
              * that a timer deadline still fits in the unsigned clock. */
-            static Type clock_type = {.kind=TY_INT,.bits=64};
+            static Type clock_type = {.kind=TY_INT,.bits=64,.name="u64"};
             Term *ticks = expression(p,s,n->left);
-            Term *now = fresh(c,&clock_type);
+            Term *now = atom(p,&clock_type,"clock",n,NULL);
             Term *limit = combine(c,S_SUB,number(c,UINT64_MAX),ticks);
             obligation(p,s,n,"timer deadline",combine(c,S_LE,now,limit));
         }
@@ -837,7 +1126,7 @@ static Term *expression(Proof *p, State *s, Node *n) {
         break;
     default: break;
     }
-    return fresh(c, n->type);
+    return atom(p,n->type,n->kind==N_INDEX ? "element" : "expression",n,NULL);
 }
 
 static void assertion(Proof *p, State *s, Node *n, const char *kind) {
@@ -927,7 +1216,7 @@ static void branch(Proof *p, State *s, Node *n, Loop *loop) {
 static void match(Proof *p, State *s, Node *n, Loop *loop) {
     Term *value = expression(p,s,n->left);
     if (s->dead) return;
-    Tagged *t = tagged(p,value,n->left->type);
+    Tagged *t = tagged(p,value,n->left->type,n->left);
     Verdict v = expired(p) ? UNKNOWN : decide(s->facts,t->success);
     State arms[2] = {*s,*s};
     for (Node *a=n->args; a; a=a->next) {
@@ -1138,14 +1427,20 @@ static void function(Proof *p, Node *fn, Node *old) {
             obligation(p, &s, fn, "acyclic call graph", NULL);
     }
     for (Node *a = fn->params; a; a = a->next)
-        bind(p, &s, a, fresh(&p->store, a->type));
+        bind(p, &s, a, atom(p,a->type,"input",a,NULL));
     p->entry = s.vars;
     for (Node *q = fn->clauses; q; q = q->next) if (q->kind == N_REQUIRES) {
         Term *test = expression(p, &s, q->left);
         bool impossible = !expired(p) && decide(s.facts, test) == REFUTED;
+        Fact *prior=s.facts;
         learn(p, &s, q, test, true);
         if (impossible || (!expired(p) && infeasible(s.facts))) {
-            record(p, s, q, "infeasible precondition", REFUTED, false, true);
+            /* A direct refutation uses the facts before the clause.
+             * The separate consistency check includes the new clause. */
+            State query=s;
+            if (impossible) query.facts=prior;
+            record(p,query,q,"infeasible precondition",REFUTED,false,
+                   impossible ? FORM_REFUTED : FORM_INFEASIBLE,impossible ? test : NULL);
             break;
         }
     }
@@ -1154,10 +1449,22 @@ static void function(Proof *p, Node *fn, Node *old) {
     if (p->terminating) {
         bool ok = !expired(p) && failed == p->unknown + p->refuted;
         if (ok) ++p->total;
-        record(p, s, fn, "termination", ok ? PROVED : UNKNOWN, true, true);
+        record(p,s,fn,"termination",ok ? PROVED : UNKNOWN,true,FORM_SUMMARY,NULL);
     }
     memset(p->tags,0,sizeof p->tags);
     memset(p->pending,0,sizeof p->pending);
+    if (p->inventory) {
+        Inventory *inv=p->inventory;
+        Definition *d=inv->current;
+        if (d->count && p->store.arena_bytes<=SNAPSHOT_BYTES-inv->retained) {
+            d->snapshot=p->store;
+            inv->retained+=p->store.arena_bytes;
+            p->store=(Context){0};
+        } else {
+            d->annotations=NULL;
+            d->first=d->last=NULL;
+        }
+    }
     context_free(&p->store);
 }
 void verify(Context *ctx, Context *previous, bool strict, long timeout_ms, FILE *report, bool json) {

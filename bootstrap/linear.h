@@ -12,6 +12,23 @@ typedef enum {
 } SymbolOp;
 typedef enum { UNKNOWN, PROVED, REFUTED } Verdict;
 
+/* Read-only views of immutable symbolic inputs. Reporting never
+ * invokes the solver or changes the representation used for decisions. */
+typedef struct {
+    SymbolOp op;
+    const Term *left, *right;
+    const Type *type;
+    uint64_t magnitude;
+    bool negative;
+} TermView;
+typedef struct {
+    const Term *test;
+    bool positive;
+    const Fact *next;
+} FactView;
+TermView inspect_term(const Term *term);
+FactView inspect_fact(const Fact *fact);
+
 Term *fresh(Context *c, Type *type);
 Term *number(Context *c, uint64_t n);
 Term *literal(Context *c, Type *type, uint64_t bits);
